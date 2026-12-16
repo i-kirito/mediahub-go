@@ -1,29 +1,12 @@
-# runtime data
-data/*
-!data/.gitkeep
-config/*
-!config/.gitkeep
-
-# databases and journals
+bin/
+data/
+.codex-tasks/
+*.bak
+*.bak-*
+*.bak.*
 *.db
-*.db-*
-*.sqlite3
-*.sqlite3-*
-*-wal
-*-shm
-
-# secrets
+*.db-wal
+*.db-shm
 .env
 .env.*
-config/config.json
-*.pem
-*.key
-
-# logs and caches
-*.log
-__pycache__/
-
-# build artifacts
-overlay/ffprobe
-backups/
-*.bak
+.DS_Store

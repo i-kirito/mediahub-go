@@ -1,0 +1,927 @@
+package cloud115
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"mediahub-go/internal/platform/logx"
+	"mediahub-go/internal/platform/throttle"
+)
+
+const (
+	DefaultBaseURL         = "https://webapi.115.com"
+	DefaultTimeout         = 20 * time.Second
+	DefaultUserAgent       = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	defaultMaxResponseByte = 8 << 20 // 8 MiB
+	defaultMaxErrorBytes   = 4096
+)
+
+var (
+	// ErrNotConfigured indicates the 115 cookie is missing.
+	ErrNotConfigured = errors.New("cloud115: client not configured")
+	// ErrInvalidArgument indicates missing or malformed request parameters.
+	ErrInvalidArgument = errors.New("cloud115: invalid argument")
+	// ErrInvalidProxyURL indicates a malformed proxy URL.
+	ErrInvalidProxyURL = errors.New("cloud115: invalid proxy url")
+	// ErrRiskControl indicates 115 returned a rate-limit or anti-bot risk-control signal.
+	ErrRiskControl = errors.New("cloud115: risk control triggered")
+
+	reCookiePairs = regexp.MustCompile(`(?i)\b(UID|CID|SEID|KID|PHPSESSID|acw_tc|115_lang)=([^;\s,"'&]+)`)
+)
+
+// Client defines the 115 Cloud Drive gateway interface.
+// Every mutating / transfer call MUST acquire a slot from the anti-risk BatchThrottle.
+type Client interface {
+	Configured() bool
+	DryRun() bool
+	AcquireBatchSlot(ctx context.Context) error
+	ThrottleStats() throttle.Stats
+	ListFolders(ctx context.Context, cid string) ([]Folder, error)
+	ListFiles(ctx context.Context, cid string, limit int) ([]FileEntry, error)
+	SearchFiles(ctx context.Context, keyword string, cid string) ([]FileEntry, error)
+	CheckQuota(ctx context.Context) (*QuotaInfo, error)
+	SafeMove(ctx context.Context, req MoveRequest) (*MoveResult, error)
+	SafeDelete(ctx context.Context, req DeleteRequest) (*DeleteResult, error)
+	TransferShare(ctx context.Context, req TransferShareRequest) (*TransferShareResult, error)
+}
+
+// Options configures a 115 HTTPClient with anti-risk BatchThrottle and optional DryRun mode.
+type Options struct {
+	Cookie     string
+	Throttle   *throttle.BatchThrottle
+	BaseURL    string
+	ProxyURL   string
+	Timeout    time.Duration
+	HTTPClient *http.Client
+	DryRun     bool
+	UserAgent  string
+	Logger     *logx.Logger
+}
+
+// HTTPClient wraps 115 Cloud access with mandatory anti-risk batch throttling,
+// DryRun zero-outbound mode, and strict Cookie redaction.
+type HTTPClient struct {
+	cookie     string
+	throttle   *throttle.BatchThrottle
+	baseURL    string
+	proxyURL   string
+	httpClient *http.Client
+	dryRun     bool
+	userAgent  string
+	logger     *logx.Logger
+}
+
+var _ Client = (*HTTPClient)(nil)
+
+// NewClient constructs a 115 gateway client paired with a BatchThrottle (Stage 0 compatible signature).
+func NewClient(cookie string, bt *throttle.BatchThrottle) *HTTPClient {
+	c, _ := NewClientWithOptions(Options{
+		Cookie:   cookie,
+		Throttle: bt,
+	})
+	return c
+}
+
+// NewClientWithOptions constructs a 115 gateway client with DryRun, custom baseURL, proxy, and BatchThrottle.
+func NewClientWithOptions(opts Options) (*HTTPClient, error) {
+	bt := opts.Throttle
+	if bt == nil {
+		bt = throttle.NewBatchThrottle(throttle.Config{})
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
+	if baseURL == "" {
+		baseURL = DefaultBaseURL
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	ua := strings.TrimSpace(opts.UserAgent)
+	if ua == "" {
+		ua = DefaultUserAgent
+	}
+
+	proxyURL := strings.TrimSpace(opts.ProxyURL)
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		if proxyURL != "" {
+			parsedProxy, err := url.Parse(proxyURL)
+			if err != nil || parsedProxy.Scheme == "" || parsedProxy.Host == "" {
+				return nil, fmt.Errorf("%w: %s", ErrInvalidProxyURL, redactCookieSecrets("malformed proxy url", opts.Cookie, proxyURL))
+			}
+			tr.Proxy = http.ProxyURL(parsedProxy)
+		}
+		httpClient = &http.Client{
+			Timeout:   timeout,
+			Transport: tr,
+		}
+	}
+
+	return &HTTPClient{
+		cookie:     strings.TrimSpace(opts.Cookie),
+		throttle:   bt,
+		baseURL:    baseURL,
+		proxyURL:   proxyURL,
+		httpClient: httpClient,
+		dryRun:     opts.DryRun,
+		userAgent:  ua,
+		logger:     opts.Logger,
+	}, nil
+}
+
+func (c *HTTPClient) Configured() bool {
+	return c != nil && c.cookie != ""
+}
+
+func (c *HTTPClient) DryRun() bool {
+	return c != nil && c.dryRun
+}
+
+func (c *HTTPClient) AcquireBatchSlot(ctx context.Context) error {
+	if c == nil || c.throttle == nil {
+		return nil
+	}
+	return c.throttle.Acquire(ctx)
+}
+
+func (c *HTTPClient) ThrottleStats() throttle.Stats {
+	if c == nil || c.throttle == nil {
+		return throttle.Stats{}
+	}
+	return c.throttle.Snapshot()
+}
+
+// RecordRiskError trips the injected BatchThrottle circuit breaker with a cookie-redacted reason.
+func (c *HTTPClient) RecordRiskError(retryAfter time.Duration, reason string) time.Duration {
+	if c == nil || c.throttle == nil {
+		return 0
+	}
+	return c.throttle.RecordRateLimit(retryAfter, redactCookieSecrets(reason, c.cookie, c.proxyURL))
+}
+
+// ListFolders lists child directories under cid (defaults to "0" root).
+func (c *HTTPClient) ListFolders(ctx context.Context, cid string) ([]Folder, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	targetCID := strings.TrimSpace(cid)
+	if targetCID == "" {
+		targetCID = "0"
+	}
+
+	q := url.Values{}
+	q.Set("aid", "1")
+	q.Set("cid", targetCID)
+	q.Set("o", "user_ptime")
+	q.Set("asc", "0")
+	q.Set("offset", "0")
+	q.Set("show_dir", "1")
+	q.Set("limit", "115")
+	q.Set("natsort", "1")
+	q.Set("format", "json")
+
+	body, err := c.doHTTP(ctx, http.MethodGet, "/files", q, nil, false)
+	if err != nil {
+		return nil, err
+	}
+
+	var raw struct {
+		State   any               `json:"state"`
+		ErrNo   int               `json:"errNo"`
+		Errno   int               `json:"errno"`
+		Error   string            `json:"error"`
+		Message string            `json:"message"`
+		Data    []json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode ListFolders response: %w", err))
+	}
+	if err := c.checkAPIState(http.MethodGet, "/files", http.StatusOK, nil, raw.State, firstNonZero(raw.ErrNo, raw.Errno), firstNonEmpty(raw.Error, raw.Message), false); err != nil {
+		return nil, err
+	}
+
+	folders := make([]Folder, 0, len(raw.Data))
+	for _, entry := range raw.Data {
+		var item struct {
+			CID json.RawMessage `json:"cid"`
+			PID json.RawMessage `json:"pid"`
+			FID json.RawMessage `json:"fid"`
+			N   string          `json:"n"`
+			Nam string          `json:"name"`
+			C   int             `json:"c"`
+			Cnt int             `json:"count"`
+			T   string          `json:"t"`
+			Te  string          `json:"te"`
+		}
+		if err := json.Unmarshal(entry, &item); err != nil {
+			continue
+		}
+		// In 115 /files response, files have a non-empty fid, while folders only have cid/pid.
+		fid := rawJSONString(item.FID)
+		folderCID := rawJSONString(item.CID)
+		if fid != "" || folderCID == "" {
+			continue
+		}
+		name := strings.TrimSpace(item.N)
+		if name == "" {
+			name = strings.TrimSpace(item.Nam)
+		}
+		cnt := item.Cnt
+		if cnt == 0 {
+			cnt = item.C
+		}
+		folders = append(folders, Folder{
+			CID:       folderCID,
+			ParentCID: rawJSONString(item.PID),
+			Name:      name,
+			Count:     cnt,
+			UpdatedAt: firstNonEmpty(item.Te, item.T),
+		})
+	}
+	return folders, nil
+}
+
+// ListFiles lists both files and child directories under cid via GET /files.
+func (c *HTTPClient) ListFiles(ctx context.Context, cid string, limit int) ([]FileEntry, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	targetCID := strings.TrimSpace(cid)
+	if targetCID == "" {
+		targetCID = "0"
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1150 {
+		limit = 1150
+	}
+
+	q := url.Values{}
+	q.Set("aid", "1")
+	q.Set("cid", targetCID)
+	q.Set("o", "user_ptime")
+	q.Set("asc", "0")
+	q.Set("offset", "0")
+	q.Set("show_dir", "1")
+	q.Set("limit", strconv.Itoa(limit))
+	q.Set("natsort", "1")
+	q.Set("format", "json")
+
+	body, err := c.doHTTP(ctx, http.MethodGet, "/files", q, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	return c.decodeFileEntries("/files", body)
+}
+
+// SearchFiles searches files and directories in 115 Cloud Drive via GET /files/search.
+func (c *HTTPClient) SearchFiles(ctx context.Context, keyword string, cid string) ([]FileEntry, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	kw := strings.TrimSpace(keyword)
+	if kw == "" {
+		return c.ListFiles(ctx, cid, 200)
+	}
+	targetCID := strings.TrimSpace(cid)
+	if targetCID == "" {
+		targetCID = "0"
+	}
+
+	q := url.Values{}
+	q.Set("search_value", kw)
+	q.Set("cid", targetCID)
+	q.Set("offset", "0")
+	q.Set("limit", "115")
+	q.Set("aid", "1")
+	q.Set("format", "json")
+
+	body, err := c.doHTTP(ctx, http.MethodGet, "/files/search", q, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	return c.decodeFileEntries("/files/search", body)
+}
+
+func (c *HTTPClient) decodeFileEntries(path string, body []byte) ([]FileEntry, error) {
+	var raw struct {
+		State   any               `json:"state"`
+		ErrNo   int               `json:"errNo"`
+		Errno   int               `json:"errno"`
+		Error   string            `json:"error"`
+		Message string            `json:"message"`
+		Data    []json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode %s response: %w", path, err))
+	}
+	if err := c.checkAPIState(http.MethodGet, path, http.StatusOK, nil, raw.State, firstNonZero(raw.ErrNo, raw.Errno), firstNonEmpty(raw.Error, raw.Message), false); err != nil {
+		return nil, err
+	}
+
+	entries := make([]FileEntry, 0, len(raw.Data))
+	for _, entry := range raw.Data {
+		var item struct {
+			FID      json.RawMessage `json:"fid"`
+			FileID   json.RawMessage `json:"file_id"`
+			CID      json.RawMessage `json:"cid"`
+			PID      json.RawMessage `json:"pid"`
+			N        string          `json:"n"`
+			Nam      string          `json:"name"`
+			PC       string          `json:"pc"`
+			PickCode string          `json:"pick_code"`
+			S        json.RawMessage `json:"s"`
+			Size     json.RawMessage `json:"size"`
+			Sha      string          `json:"sha"`
+			Sha1     string          `json:"sha1"`
+			T        string          `json:"t"`
+			Te       string          `json:"te"`
+		}
+		if err := json.Unmarshal(entry, &item); err != nil {
+			continue
+		}
+		fid := firstNonEmpty(rawJSONString(item.FID), rawJSONString(item.FileID))
+		cid := rawJSONString(item.CID)
+		pid := rawJSONString(item.PID)
+		name := firstNonEmpty(item.N, item.Nam)
+		if name == "" && fid == "" && cid == "" {
+			continue
+		}
+		size := rawJSONInt64(item.S)
+		if size == 0 {
+			size = rawJSONInt64(item.Size)
+		}
+		entries = append(entries, FileEntry{
+			FileID:    fid,
+			CID:       cid,
+			ParentCID: pid,
+			Name:      name,
+			PickCode:  firstNonEmpty(item.PC, item.PickCode),
+			Size:      size,
+			Sha1:      firstNonEmpty(item.Sha1, item.Sha),
+			IsDir:     fid == "",
+			UpdatedAt: firstNonEmpty(item.Te, item.T),
+		})
+	}
+	return entries, nil
+}
+
+// CheckQuota fetches 115 account total/used/remaining space quota.
+func (c *HTTPClient) CheckQuota(ctx context.Context) (*QuotaInfo, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+
+	body, err := c.doHTTP(ctx, http.MethodGet, "/files/index_info", nil, nil, false)
+	if err != nil {
+		return nil, err
+	}
+
+	var raw struct {
+		State   any    `json:"state"`
+		ErrNo   int    `json:"errNo"`
+		Errno   int    `json:"errno"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+		Data    struct {
+			SpaceInfo struct {
+				AllTotal struct {
+					Size int64 `json:"size"`
+				} `json:"all_total"`
+				AllUse struct {
+					Size int64 `json:"size"`
+				} `json:"all_use"`
+				AllRemain struct {
+					Size int64 `json:"size"`
+				} `json:"all_remain"`
+			} `json:"space_info"`
+			TotalBytes  int64 `json:"total_bytes"`
+			UsedBytes   int64 `json:"used_bytes"`
+			RemainBytes int64 `json:"remain_bytes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode CheckQuota response: %w", err))
+	}
+	if err := c.checkAPIState(http.MethodGet, "/files/index_info", http.StatusOK, nil, raw.State, firstNonZero(raw.ErrNo, raw.Errno), firstNonEmpty(raw.Error, raw.Message), false); err != nil {
+		return nil, err
+	}
+
+	total := raw.Data.SpaceInfo.AllTotal.Size
+	used := raw.Data.SpaceInfo.AllUse.Size
+	remain := raw.Data.SpaceInfo.AllRemain.Size
+	if total == 0 && raw.Data.TotalBytes > 0 {
+		total = raw.Data.TotalBytes
+		used = raw.Data.UsedBytes
+		remain = raw.Data.RemainBytes
+	}
+	if remain == 0 && total > used {
+		remain = total - used
+	}
+	var usedPct float64
+	if total > 0 {
+		usedPct = (float64(used) / float64(total)) * 100.0
+	}
+	return &QuotaInfo{
+		TotalBytes:  total,
+		UsedBytes:   used,
+		RemainBytes: remain,
+		UsedPercent: usedPct,
+	}, nil
+}
+
+// SafeMove moves 115 file/folder IDs to TargetCID through the mandatory BatchThrottle gate.
+// In DryRun mode, zero outbound HTTP requests are sent.
+func (c *HTTPClient) SafeMove(ctx context.Context, req MoveRequest) (*MoveResult, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	ids := cleanIDs(req.FileIDs)
+	targetCID := strings.TrimSpace(req.TargetCID)
+	if len(ids) == 0 || targetCID == "" {
+		return nil, fmt.Errorf("%w: file_ids and target_cid are required", ErrInvalidArgument)
+	}
+
+	if c.dryRun || req.DryRun {
+		return &MoveResult{
+			OK:         true,
+			DryRun:     true,
+			TargetCID:  targetCID,
+			FileIDs:    ids,
+			MovedCount: len(ids),
+			Message:    "dry-run: zero outbound requests sent",
+		}, nil
+	}
+
+	if err := c.throttle.Acquire(ctx); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: throttle acquire: %w", err))
+	}
+
+	form := url.Values{}
+	form.Set("pid", targetCID)
+	for i, id := range ids {
+		form.Set(fmt.Sprintf("fid[%d]", i), id)
+	}
+
+	body, err := c.doHTTP(ctx, http.MethodPost, "/files/move", nil, form, true)
+	if err != nil {
+		return nil, err
+	}
+
+	msg, err := c.parseMutateResponse(http.MethodPost, "/files/move", body)
+	if err != nil {
+		return nil, err
+	}
+	c.throttle.RecordSuccess()
+
+	return &MoveResult{
+		OK:         true,
+		DryRun:     false,
+		TargetCID:  targetCID,
+		FileIDs:    ids,
+		MovedCount: len(ids),
+		Message:    msg,
+	}, nil
+}
+
+// SafeDelete moves 115 file/folder IDs into the recycle bin through the mandatory BatchThrottle gate.
+// In DryRun mode, zero outbound HTTP requests are sent.
+func (c *HTTPClient) SafeDelete(ctx context.Context, req DeleteRequest) (*DeleteResult, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	ids := cleanIDs(req.FileIDs)
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("%w: file_ids are required", ErrInvalidArgument)
+	}
+	parentCID := strings.TrimSpace(req.ParentCID)
+
+	if c.dryRun || req.DryRun {
+		return &DeleteResult{
+			OK:           true,
+			DryRun:       true,
+			ParentCID:    parentCID,
+			FileIDs:      ids,
+			DeletedCount: len(ids),
+			Message:      "dry-run: zero outbound requests sent",
+		}, nil
+	}
+
+	if err := c.throttle.Acquire(ctx); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: throttle acquire: %w", err))
+	}
+
+	form := url.Values{}
+	if parentCID != "" {
+		form.Set("pid", parentCID)
+	}
+	for i, id := range ids {
+		form.Set(fmt.Sprintf("fid[%d]", i), id)
+	}
+
+	body, err := c.doHTTP(ctx, http.MethodPost, "/rb/delete", nil, form, true)
+	if err != nil {
+		return nil, err
+	}
+
+	msg, err := c.parseMutateResponse(http.MethodPost, "/rb/delete", body)
+	if err != nil {
+		return nil, err
+	}
+	c.throttle.RecordSuccess()
+
+	return &DeleteResult{
+		OK:           true,
+		DryRun:       false,
+		ParentCID:    parentCID,
+		FileIDs:      ids,
+		DeletedCount: len(ids),
+		Message:      msg,
+	}, nil
+}
+
+// TransferShare saves items from a 115 share link into TargetCID through the mandatory BatchThrottle gate.
+// In DryRun mode, zero outbound HTTP requests are sent.
+func (c *HTTPClient) TransferShare(ctx context.Context, req TransferShareRequest) (*TransferShareResult, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	shareCode := strings.TrimSpace(req.ShareCode)
+	receiveCode := strings.TrimSpace(req.ReceiveCode)
+	if shareCode == "" && strings.TrimSpace(req.ShareURL) != "" {
+		parsedCode, parsedPwd := parseShareURL(req.ShareURL)
+		shareCode = parsedCode
+		if receiveCode == "" {
+			receiveCode = parsedPwd
+		}
+	}
+	targetCID := strings.TrimSpace(req.TargetCID)
+	if shareCode == "" || targetCID == "" {
+		return nil, fmt.Errorf("%w: share_code and target_cid are required", ErrInvalidArgument)
+	}
+
+	if c.dryRun || req.DryRun {
+		return &TransferShareResult{
+			OK:        true,
+			DryRun:    true,
+			ShareCode: shareCode,
+			TargetCID: targetCID,
+			Message:   "dry-run: zero outbound requests sent",
+		}, nil
+	}
+
+	if err := c.throttle.Acquire(ctx); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: throttle acquire: %w", err))
+	}
+
+	form := url.Values{}
+	form.Set("share_code", shareCode)
+	form.Set("cid", targetCID)
+	if receiveCode != "" {
+		form.Set("receive_code", receiveCode)
+	}
+	if ids := cleanIDs(req.FileIDs); len(ids) > 0 {
+		form.Set("file_id", strings.Join(ids, ","))
+	}
+
+	body, err := c.doHTTP(ctx, http.MethodPost, "/share/receive", nil, form, true)
+	if err != nil {
+		return nil, err
+	}
+
+	msg, err := c.parseMutateResponse(http.MethodPost, "/share/receive", body)
+	if err != nil {
+		return nil, err
+	}
+	c.throttle.RecordSuccess()
+
+	return &TransferShareResult{
+		OK:        true,
+		DryRun:    false,
+		ShareCode: shareCode,
+		TargetCID: targetCID,
+		Message:   msg,
+	}, nil
+}
+
+func (c *HTTPClient) parseMutateResponse(method, path string, body []byte) (string, error) {
+	var raw struct {
+		State   any    `json:"state"`
+		ErrNo   int    `json:"errNo"`
+		Errno   int    `json:"errno"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if len(strings.TrimSpace(string(body))) == 0 {
+		return "", nil
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return "", c.sanitizeError(fmt.Errorf("cloud115: decode %s response: %w", path, err))
+	}
+	msg := firstNonEmpty(raw.Error, raw.Message)
+	if err := c.checkAPIState(method, path, http.StatusOK, nil, raw.State, firstNonZero(raw.ErrNo, raw.Errno), msg, true); err != nil {
+		return "", err
+	}
+	return msg, nil
+}
+
+func (c *HTTPClient) doHTTP(ctx context.Context, method, path string, query url.Values, form url.Values, isMutation bool) ([]byte, error) {
+	fullURL := c.baseURL + path
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	var bodyReader io.Reader
+	if form != nil {
+		bodyReader = strings.NewReader(form.Encode())
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
+	if err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: build request: %w", err))
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Cookie", c.cookie)
+	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("Referer", c.baseURL+"/")
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115 %s %s: %w", method, path, err))
+	}
+	defer resp.Body.Close()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxResponseByte))
+	if err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: read response body: %w", err))
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet := string(data)
+		if len(snippet) > defaultMaxErrorBytes {
+			snippet = snippet[:defaultMaxErrorBytes]
+		}
+		if isRiskHTTPStatus(resp.StatusCode) || looksLikeRiskMessage(snippet) {
+			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
+			reason := fmt.Sprintf("%s %s http=%d %s", method, path, resp.StatusCode, snippet)
+			if isMutation || isRiskHTTPStatus(resp.StatusCode) {
+				c.RecordRiskError(retryAfter, reason)
+			}
+			return nil, fmt.Errorf("%w: %w: %w",
+				throttle.ErrRateLimited,
+				ErrRiskControl,
+				&APIError{
+					StatusCode:  resp.StatusCode,
+					Method:      method,
+					Path:        path,
+					Message:     snippet,
+					RiskControl: true,
+					cookie:      c.cookie,
+					proxyURL:    c.proxyURL,
+				},
+			)
+		}
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Method:     method,
+			Path:       path,
+			Message:    snippet,
+			cookie:     c.cookie,
+			proxyURL:   c.proxyURL,
+		}
+	}
+
+	return data, nil
+}
+
+func (c *HTTPClient) checkAPIState(method, path string, httpStatus int, headers http.Header, state any, errno int, msg string, recordRisk bool) error {
+	failed := errno != 0
+	if state != nil {
+		switch v := state.(type) {
+		case bool:
+			if !v {
+				failed = true
+			}
+		case float64:
+			if v == 0 {
+				failed = true
+			}
+		case string:
+			if strings.EqualFold(v, "false") || v == "0" {
+				failed = true
+			}
+		}
+	}
+	if !failed {
+		return nil
+	}
+
+	if isRiskErrno(errno) || looksLikeRiskMessage(msg) {
+		var retryAfter time.Duration
+		if headers != nil {
+			retryAfter = parseRetryAfter(headers.Get("Retry-After"))
+		}
+		if recordRisk || isRiskErrno(errno) {
+			c.RecordRiskError(retryAfter, fmt.Sprintf("%s %s errno=%d %s", method, path, errno, msg))
+		}
+		return fmt.Errorf("%w: %w: %w",
+			throttle.ErrRateLimited,
+			ErrRiskControl,
+			&APIError{
+				StatusCode:  httpStatus,
+				ErrNo:       errno,
+				Method:      method,
+				Path:        path,
+				Message:     msg,
+				RiskControl: true,
+				cookie:      c.cookie,
+				proxyURL:    c.proxyURL,
+			},
+		)
+	}
+
+	return &APIError{
+		StatusCode: httpStatus,
+		ErrNo:      errno,
+		Method:     method,
+		Path:       path,
+		Message:    msg,
+		cookie:     c.cookie,
+		proxyURL:   c.proxyURL,
+	}
+}
+
+func isRiskHTTPStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code == http.StatusForbidden || code == http.StatusServiceUnavailable
+}
+
+func isRiskErrno(errno int) bool {
+	switch errno {
+	case 405, 911, 50003, 91002, 990001, 990002, 4100012, 4100013:
+		return true
+	default:
+		return false
+	}
+}
+
+func looksLikeRiskMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, kw := range []string{"rate limit", "too many", "captcha", "risk", "blocked", "风控", "频繁", "验证码", "操作异常"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseRetryAfter(raw string) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(raw); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func parseShareURL(rawURL string) (string, string) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	var code string
+	for i, p := range parts {
+		if p == "s" && i+1 < len(parts) {
+			code = strings.TrimSpace(parts[i+1])
+			break
+		}
+	}
+	if code == "" && len(parts) > 0 {
+		code = strings.TrimSpace(parts[len(parts)-1])
+	}
+	pwd := strings.TrimSpace(u.Query().Get("password"))
+	return code, pwd
+}
+
+func cleanIDs(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, id := range in {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func rawJSONString(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	if strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) {
+		var unq string
+		if json.Unmarshal(raw, &unq) == nil {
+			return strings.TrimSpace(unq)
+		}
+	}
+	return s
+}
+
+func rawJSONInt64(raw json.RawMessage) int64 {
+	s := rawJSONString(raw)
+	if s == "" {
+		return 0
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func firstNonZero(vals ...int) int {
+	for _, v := range vals {
+		if v != 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func (c *HTTPClient) sanitizeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	clean := redactCookieSecrets(err.Error(), c.cookie, c.proxyURL)
+	for _, sentinel := range []error{ErrNotConfigured, ErrInvalidArgument, ErrInvalidProxyURL, ErrRiskControl, throttle.ErrRateLimited, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, sentinel) {
+			return fmt.Errorf("%w: %s", sentinel, strings.TrimPrefix(clean, sentinel.Error()+": "))
+		}
+	}
+	return errors.New(clean)
+}
+
+func redactCookieSecrets(s, cookie, proxyURL string) string {
+	out := s
+	if cookie != "" {
+		out = strings.ReplaceAll(out, cookie, logx.RedactedValue)
+		out = strings.ReplaceAll(out, url.QueryEscape(cookie), logx.RedactedValue)
+		for _, part := range strings.Split(cookie, ";") {
+			kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			val := strings.TrimSpace(kv[1])
+			if len(val) >= 6 {
+				out = strings.ReplaceAll(out, val, logx.RedactedValue)
+				out = strings.ReplaceAll(out, url.QueryEscape(val), logx.RedactedValue)
+			}
+		}
+	}
+	if proxyURL != "" {
+		if u, err := url.Parse(proxyURL); err == nil && u.User != nil {
+			if pass, ok := u.User.Password(); ok && pass != "" {
+				out = strings.ReplaceAll(out, pass, logx.RedactedValue)
+			}
+		}
+	}
+	out = reCookiePairs.ReplaceAllString(out, "${1}="+logx.RedactedValue)
+	return logx.RedactInlineSecrets(out)
+}

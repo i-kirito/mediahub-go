@@ -1,0 +1,122 @@
+package cloud115
+
+import (
+	"fmt"
+	"strings"
+
+	"mediahub-go/internal/platform/logx"
+)
+
+// APIError represents an HTTP or 115 JSON business/risk error with cookie redaction.
+type APIError struct {
+	StatusCode  int
+	ErrNo       int
+	Method      string
+	Path        string
+	Message     string
+	RiskControl bool
+	cookie      string
+	proxyURL    string
+}
+
+func (e *APIError) Error() string {
+	msg := redactCookieSecrets(strings.TrimSpace(e.Message), e.cookie, e.proxyURL)
+	if len(msg) > 256 {
+		msg = msg[:256] + "..."
+	}
+	if e.ErrNo != 0 {
+		if msg == "" {
+			return fmt.Sprintf("cloud115 %s %s: status=%d errno=%d", e.Method, e.Path, e.StatusCode, e.ErrNo)
+		}
+		return fmt.Sprintf("cloud115 %s %s: status=%d errno=%d: %s", e.Method, e.Path, e.StatusCode, e.ErrNo, msg)
+	}
+	if msg == "" {
+		return fmt.Sprintf("cloud115 %s %s: status=%d", e.Method, e.Path, e.StatusCode)
+	}
+	return fmt.Sprintf("cloud115 %s %s: status=%d: %s", e.Method, e.Path, e.StatusCode, msg)
+}
+
+// Folder represents a directory entry returned by 115 ListFolders.
+type Folder struct {
+	CID       string `json:"cid"`
+	ParentCID string `json:"pid"`
+	Name      string `json:"name"`
+	Count     int    `json:"count,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+// FileEntry represents a file or directory entry returned by 115 ListFiles or SearchFiles.
+type FileEntry struct {
+	FileID    string `json:"file_id,omitempty"`
+	CID       string `json:"cid,omitempty"`
+	ParentCID string `json:"pid,omitempty"`
+	Name      string `json:"name"`
+	PickCode  string `json:"pick_code,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	Sha1      string `json:"sha1,omitempty"`
+	IsDir     bool   `json:"is_dir"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+// QuotaInfo represents 115 account storage quota metrics.
+type QuotaInfo struct {
+	TotalBytes  int64   `json:"total_bytes"`
+	UsedBytes   int64   `json:"used_bytes"`
+	RemainBytes int64   `json:"remain_bytes"`
+	UsedPercent float64 `json:"used_percent"`
+}
+
+// MoveRequest configures a SafeMove call.
+type MoveRequest struct {
+	FileIDs   []string `json:"file_ids"`
+	TargetCID string   `json:"target_cid"`
+	DryRun    bool     `json:"dry_run,omitempty"`
+}
+
+// MoveResult summarizes the outcome of SafeMove.
+type MoveResult struct {
+	OK         bool     `json:"ok"`
+	DryRun     bool     `json:"dry_run"`
+	TargetCID  string   `json:"target_cid"`
+	FileIDs    []string `json:"file_ids"`
+	MovedCount int      `json:"moved_count"`
+	Message    string   `json:"message,omitempty"`
+}
+
+// DeleteRequest configures a SafeDelete call (moves items to recycle bin).
+type DeleteRequest struct {
+	FileIDs   []string `json:"file_ids"`
+	ParentCID string   `json:"parent_cid,omitempty"`
+	DryRun    bool     `json:"dry_run,omitempty"`
+}
+
+// DeleteResult summarizes the outcome of SafeDelete.
+type DeleteResult struct {
+	OK           bool     `json:"ok"`
+	DryRun       bool     `json:"dry_run"`
+	ParentCID    string   `json:"parent_cid,omitempty"`
+	FileIDs      []string `json:"file_ids"`
+	DeletedCount int      `json:"deleted_count"`
+	Message      string   `json:"message,omitempty"`
+}
+
+// TransferShareRequest configures a TransferShare call.
+type TransferShareRequest struct {
+	ShareCode   string   `json:"share_code"`
+	ShareURL    string   `json:"share_url,omitempty"`
+	ReceiveCode string   `json:"receive_code,omitempty"`
+	TargetCID   string   `json:"target_cid"`
+	FileIDs     []string `json:"file_ids,omitempty"`
+	DryRun      bool     `json:"dry_run,omitempty"`
+}
+
+// TransferShareResult summarizes the outcome of TransferShare.
+type TransferShareResult struct {
+	OK        bool   `json:"ok"`
+	DryRun    bool   `json:"dry_run"`
+	ShareCode string `json:"share_code"`
+	TargetCID string `json:"target_cid"`
+	Message   string `json:"message,omitempty"`
+}
+
+var _ = logx.RedactedValue

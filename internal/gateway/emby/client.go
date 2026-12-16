@@ -1,0 +1,958 @@
+package emby
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"mediahub-go/internal/platform/logx"
+)
+
+const (
+	DefaultTimeout              = 10 * time.Second
+	DefaultPlaybackFailCacheTTL = 5 * time.Minute
+	DefaultPlaybackFailCacheMax = 2048
+	DefaultItemTypeCacheMax     = 4096
+	defaultMaxResponseBodyBytes = 16 << 20 // 16 MiB
+	defaultMaxErrorBodyBytes    = 4096
+	defaultClientName           = "MediaHub-Go"
+	defaultDeviceName           = "MediaHub-Server"
+	defaultDeviceID             = "mediahub-go-server"
+	defaultClientVersion        = "2.0.0"
+)
+
+var (
+	// ErrNotConfigured is returned when Emby host or API key is missing.
+	ErrNotConfigured = errors.New("emby: client not configured")
+	// ErrInvalidArgument indicates a missing required identifier such as itemID or username.
+	ErrInvalidArgument = errors.New("emby: invalid argument")
+	// ErrPlaybackInfoCached wraps a cached PlaybackInfo failure so callers know Emby was not re-queried.
+	ErrPlaybackInfoCached = errors.New("emby: playback info failure cached")
+)
+
+type itemTypeContextKey struct{}
+
+// WithItemType attaches a known Emby item Type (e.g., "Series", "Season", "Episode", "Movie")
+// to ctx so GetPlaybackInfo can skip non-playable container items without hitting Emby.
+func WithItemType(ctx context.Context, itemType string) context.Context {
+	return context.WithValue(ctx, itemTypeContextKey{}, strings.TrimSpace(itemType))
+}
+
+func itemTypeFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(itemTypeContextKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
+// IsNonPlayableContainerType reports whether an Emby item type is a container
+// (Series, Season, BoxSet, CollectionFolder, Folder, etc.) that cannot be passed
+// to /Items/{id}/PlaybackInfo without triggering Emby HTTP 500 floods.
+func IsNonPlayableContainerType(itemType string) bool {
+	switch strings.ToLower(strings.TrimSpace(itemType)) {
+	case "series", "season", "boxset", "collectionfolder", "folder", "person", "genre", "studio", "playlist":
+		return true
+	default:
+		return false
+	}
+}
+
+// ItemQueryOptions filters Emby GET /Items queries.
+type ItemQueryOptions struct {
+	ParentID        string
+	SeriesID        string
+	IncludeTypes    []string
+	Recursive       bool
+	StartIndex      int
+	Limit           int
+	SearchTerm      string
+	MinPremiereDate string
+	MaxPremiereDate string
+	Fields          string
+}
+
+// Client defines the unified Emby Media Server gateway interface.
+type Client interface {
+	BaseURL() string
+	Configured() bool
+	Ping(ctx context.Context) error
+	GetSystemInfo(ctx context.Context) (*SystemInfo, error)
+	GetItemCounts(ctx context.Context) (*ItemCounts, error)
+	GetVirtualFolders(ctx context.Context) ([]VirtualFolder, error)
+	GetUsers(ctx context.Context) ([]User, error)
+	GetUserByID(ctx context.Context, userID string) (*User, error)
+	AuthenticateByName(ctx context.Context, username, password string) (*AuthResult, error)
+	GetActiveSessions(ctx context.Context) ([]SessionInfo, error)
+	GetLatestItems(ctx context.Context, userID, libraryID string, limit int) ([]MediaItem, error)
+	QueryItems(ctx context.Context, opts ItemQueryOptions) ([]MediaItem, error)
+	GetItemDetail(ctx context.Context, itemID string) (*MediaItem, error)
+	RefreshItem(ctx context.Context, itemID string) error
+	GetPlaybackInfo(ctx context.Context, itemID, userID string) (*PlaybackInfoResponse, error)
+	RestartServer(ctx context.Context) error
+	UpdateUserPolicy(ctx context.Context, userID string, policy UserPolicy) error
+	GetScheduledTasks(ctx context.Context) ([]map[string]any, error)
+	GetScheduledTask(ctx context.Context, taskID string) (map[string]any, error)
+	StartScheduledTask(ctx context.Context, taskID string) error
+	StopScheduledTask(ctx context.Context, taskID string) error
+	UpdateScheduledTask(ctx context.Context, taskID string, task map[string]any) error
+}
+
+// Options configures a production-grade Emby HTTPClient.
+type Options struct {
+	BaseURL                  string
+	APIKey                   string
+	ProxyURL                 string
+	Timeout                  time.Duration
+	HTTPClient               *http.Client
+	Logger                   *logx.Logger
+	PlaybackFailCacheTTL     time.Duration
+	PlaybackFailCacheMaxSize int
+	NowFunc                  func() time.Time
+	ClientName               string
+	DeviceName               string
+	DeviceID                 string
+	ClientVersion            string
+}
+
+type failCacheEntry struct {
+	err       error
+	expiresAt time.Time
+	lastSeen  time.Time
+}
+
+type itemTypeEntry struct {
+	itemType string
+	lastSeen time.Time
+}
+
+// HTTPClient is the default Emby gateway client.
+type HTTPClient struct {
+	baseURL       string
+	apiKey        string
+	httpClient    *http.Client
+	logger        *logx.Logger
+	clientName    string
+	deviceName    string
+	deviceID      string
+	clientVersion string
+
+	failCacheTTL time.Duration
+	failCacheMax int
+	nowFn        func() time.Time
+
+	cacheMu   sync.RWMutex
+	failCache map[string]failCacheEntry
+	itemTypes map[string]itemTypeEntry
+}
+
+// Compile-time check that HTTPClient implements Client.
+var _ Client = (*HTTPClient)(nil)
+
+// NewClient creates an Emby HTTPClient with sensible defaults. Credentials are never logged.
+func NewClient(baseURL, apiKey string, timeout time.Duration) *HTTPClient {
+	c, _ := NewClientWithOptions(Options{
+		BaseURL: baseURL,
+		APIKey:  apiKey,
+		Timeout: timeout,
+	})
+	return c
+}
+
+// NewClientWithOptions creates an Emby HTTPClient supporting optional HTTP proxy,
+// rate-limited error logging, and PlaybackInfo failure caching.
+func NewClientWithOptions(opts Options) (*HTTPClient, error) {
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	failTTL := opts.PlaybackFailCacheTTL
+	if failTTL <= 0 {
+		failTTL = DefaultPlaybackFailCacheTTL
+	}
+	failMax := opts.PlaybackFailCacheMaxSize
+	if failMax <= 0 {
+		failMax = DefaultPlaybackFailCacheMax
+	}
+	nowFn := opts.NowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		if rawProxy := strings.TrimSpace(opts.ProxyURL); rawProxy != "" {
+			parsedProxy, err := url.Parse(rawProxy)
+			if err != nil || parsedProxy.Scheme == "" || parsedProxy.Host == "" {
+				return nil, fmt.Errorf("emby: invalid proxy url")
+			}
+			transport.Proxy = http.ProxyURL(parsedProxy)
+		}
+		httpClient = &http.Client{
+			Timeout:   timeout,
+			Transport: transport,
+		}
+	}
+
+	clientName := strings.TrimSpace(opts.ClientName)
+	if clientName == "" {
+		clientName = defaultClientName
+	}
+	deviceName := strings.TrimSpace(opts.DeviceName)
+	if deviceName == "" {
+		deviceName = defaultDeviceName
+	}
+	deviceID := strings.TrimSpace(opts.DeviceID)
+	if deviceID == "" {
+		deviceID = defaultDeviceID
+	}
+	clientVersion := strings.TrimSpace(opts.ClientVersion)
+	if clientVersion == "" {
+		clientVersion = defaultClientVersion
+	}
+
+	return &HTTPClient{
+		baseURL:       strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
+		apiKey:        strings.TrimSpace(opts.APIKey),
+		httpClient:    httpClient,
+		logger:        opts.Logger,
+		clientName:    clientName,
+		deviceName:    deviceName,
+		deviceID:      deviceID,
+		clientVersion: clientVersion,
+		failCacheTTL:  failTTL,
+		failCacheMax:  failMax,
+		nowFn:         nowFn,
+		failCache:     make(map[string]failCacheEntry),
+		itemTypes:     make(map[string]itemTypeEntry),
+	}, nil
+}
+
+func (c *HTTPClient) BaseURL() string  { return c.baseURL }
+func (c *HTTPClient) Configured() bool { return c.baseURL != "" && c.apiKey != "" }
+
+// RegisterItemType records the Emby Type of an itemID (e.g., "Series", "Season", "Episode")
+// so subsequent GetPlaybackInfo calls automatically skip non-playable container items.
+func (c *HTTPClient) RegisterItemType(itemID, itemType string) {
+	id := strings.TrimSpace(itemID)
+	typ := strings.TrimSpace(itemType)
+	if id == "" || typ == "" {
+		return
+	}
+	now := c.nowFn()
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if len(c.itemTypes) >= DefaultItemTypeCacheMax {
+		c.evictOldestItemTypeLocked()
+	}
+	c.itemTypes[id] = itemTypeEntry{itemType: typ, lastSeen: now}
+}
+
+func (c *HTTPClient) lookupItemType(itemID string) string {
+	c.cacheMu.RLock()
+	entry, ok := c.itemTypes[itemID]
+	c.cacheMu.RUnlock()
+	if !ok {
+		return ""
+	}
+	return entry.itemType
+}
+
+// Ping probes /System/Ping to verify Emby reachability.
+func (c *HTTPClient) Ping(ctx context.Context) error {
+	if !c.Configured() {
+		return nil
+	}
+	req, err := c.newRequest(ctx, http.MethodGet, "/System/Ping", nil, nil, true)
+	if err != nil {
+		return err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, defaultMaxErrorBodyBytes))
+	if resp.StatusCode >= 400 {
+		return &APIError{
+			StatusCode: resp.StatusCode,
+			Method:     http.MethodGet,
+			Path:       "/System/Ping",
+		}
+	}
+	return nil
+}
+
+// GetSystemInfo retrieves Emby server metadata via GET /System/Info.
+func (c *HTTPClient) GetSystemInfo(ctx context.Context) (*SystemInfo, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	var out SystemInfo
+	if err := c.doJSON(ctx, http.MethodGet, "/System/Info", nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetItemCounts retrieves library item counts via GET /Items/Counts.
+func (c *HTTPClient) GetItemCounts(ctx context.Context) (*ItemCounts, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	var out ItemCounts
+	if err := c.doJSON(ctx, http.MethodGet, "/Items/Counts", nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetVirtualFolders retrieves configured media libraries via GET /Library/VirtualFolders.
+func (c *HTTPClient) GetVirtualFolders(ctx context.Context) ([]VirtualFolder, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	var out []VirtualFolder
+	if err := c.doJSON(ctx, http.MethodGet, "/Library/VirtualFolders", nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetUsers retrieves all Emby users via GET /Users.
+func (c *HTTPClient) GetUsers(ctx context.Context) ([]User, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	var out []User
+	if err := c.doJSON(ctx, http.MethodGet, "/Users", nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetUserByID retrieves a single Emby user via GET /Users/{userID}.
+func (c *HTTPClient) GetUserByID(ctx context.Context, userID string) (*User, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return nil, fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	var out User
+	path := "/Users/" + url.PathEscape(uid)
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AuthenticateByName authenticates an Emby user via POST /Users/AuthenticateByName.
+// Neither password nor returned AccessToken is ever written to logs or error messages.
+func (c *HTTPClient) AuthenticateByName(ctx context.Context, username, password string) (*AuthResult, error) {
+	if c.baseURL == "" {
+		return nil, ErrNotConfigured
+	}
+	user := strings.TrimSpace(username)
+	if user == "" {
+		return nil, fmt.Errorf("%w: username is required", ErrInvalidArgument)
+	}
+	payload := map[string]string{
+		"Username": user,
+		"Pw":       password,
+	}
+	var out AuthResult
+	if err := c.doJSON(ctx, http.MethodPost, "/Users/AuthenticateByName", nil, payload, false, &out); err != nil {
+		// Never expose password or token in error messages.
+		var apiErr *APIError
+		if errors.As(err, &apiErr) {
+			return nil, &APIError{
+				StatusCode: apiErr.StatusCode,
+				Method:     apiErr.Method,
+				Path:       apiErr.Path,
+				Message:    "authentication failed",
+			}
+		}
+		return nil, errors.New("emby: authenticate by name request failed")
+	}
+	return &out, nil
+}
+
+// GetActiveSessions retrieves active Emby sessions via GET /Sessions.
+func (c *HTTPClient) GetActiveSessions(ctx context.Context) ([]SessionInfo, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	var out []SessionInfo
+	if err := c.doJSON(ctx, http.MethodGet, "/Sessions", nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetLatestItems retrieves recently added media items.
+// When userID is provided, it queries GET /Users/{userID}/Items/Latest; otherwise GET /Items.
+// Item ID -> Type mappings from returned items are cached to protect subsequent GetPlaybackInfo calls.
+func (c *HTTPClient) GetLatestItems(ctx context.Context, userID, libraryID string, limit int) ([]MediaItem, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	q := url.Values{}
+	q.Set("Limit", strconv.Itoa(limit))
+	q.Set("Fields", "PrimaryImageAspectRatio,BasicSyncInfo,Overview,DateCreated,ProductionYear,ProviderIds,Path")
+	if lib := strings.TrimSpace(libraryID); lib != "" {
+		q.Set("ParentId", lib)
+	}
+
+	uid := strings.TrimSpace(userID)
+	var items []MediaItem
+	if uid != "" {
+		path := "/Users/" + url.PathEscape(uid) + "/Items/Latest"
+		raw, err := c.doRaw(ctx, http.MethodGet, path, q, nil, true)
+		if err != nil {
+			return nil, err
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) > 0 && trimmed[0] == '[' {
+			if err := json.Unmarshal(trimmed, &items); err != nil {
+				return nil, fmt.Errorf("emby: decode latest items array: %w", err)
+			}
+		} else {
+			var wrapped struct {
+				Items []MediaItem `json:"Items"`
+			}
+			if err := json.Unmarshal(trimmed, &wrapped); err != nil {
+				return nil, fmt.Errorf("emby: decode latest items envelope: %w", err)
+			}
+			items = wrapped.Items
+		}
+	} else {
+		q.Set("Recursive", "true")
+		q.Set("SortBy", "DateCreated")
+		q.Set("SortOrder", "Descending")
+		q.Set("IncludeItemTypes", "Movie,Episode,Series")
+		var wrapped struct {
+			Items []MediaItem `json:"Items"`
+		}
+		if err := c.doJSON(ctx, http.MethodGet, "/Items", q, nil, true, &wrapped); err != nil {
+			return nil, err
+		}
+		items = wrapped.Items
+	}
+
+	for _, it := range items {
+		if it.ID != "" && it.Type != "" {
+			c.RegisterItemType(it.ID, it.Type)
+		}
+	}
+	return items, nil
+}
+
+// QueryItems queries Emby items via GET /Items with optional filters.
+func (c *HTTPClient) QueryItems(ctx context.Context, opts ItemQueryOptions) ([]MediaItem, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	fields := strings.TrimSpace(opts.Fields)
+	if fields == "" {
+		fields = "ProviderIds,Path,MediaSources,MediaStreams,ParentId,Overview,ProductionYear,PremiereDate,DateCreated"
+	}
+	q := url.Values{}
+	q.Set("Fields", fields)
+	if opts.Recursive {
+		q.Set("Recursive", "true")
+	}
+	if pid := strings.TrimSpace(opts.ParentID); pid != "" {
+		q.Set("ParentId", pid)
+	}
+	if sid := strings.TrimSpace(opts.SeriesID); sid != "" {
+		q.Set("SeriesId", sid)
+	}
+	if len(opts.IncludeTypes) > 0 {
+		q.Set("IncludeItemTypes", strings.Join(opts.IncludeTypes, ","))
+	}
+	if opts.StartIndex > 0 {
+		q.Set("StartIndex", strconv.Itoa(opts.StartIndex))
+	}
+	if opts.Limit > 0 {
+		q.Set("Limit", strconv.Itoa(opts.Limit))
+	}
+	if term := strings.TrimSpace(opts.SearchTerm); term != "" {
+		q.Set("SearchTerm", term)
+	}
+	if minD := strings.TrimSpace(opts.MinPremiereDate); minD != "" {
+		q.Set("MinPremiereDate", minD)
+	}
+	if maxD := strings.TrimSpace(opts.MaxPremiereDate); maxD != "" {
+		q.Set("MaxPremiereDate", maxD)
+	}
+
+	var wrapped struct {
+		Items []MediaItem `json:"Items"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/Items", q, nil, true, &wrapped); err != nil {
+		return nil, err
+	}
+	for _, it := range wrapped.Items {
+		if it.ID != "" && it.Type != "" {
+			c.RegisterItemType(it.ID, it.Type)
+		}
+	}
+	if wrapped.Items == nil {
+		return []MediaItem{}, nil
+	}
+	return wrapped.Items, nil
+}
+
+// GetItemDetail retrieves full metadata for a single item via GET /Items?Ids={itemID}.
+func (c *HTTPClient) GetItemDetail(ctx context.Context, itemID string) (*MediaItem, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	id := strings.TrimSpace(itemID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: itemID is required", ErrInvalidArgument)
+	}
+	q := url.Values{}
+	q.Set("Ids", id)
+	q.Set("Fields", "ProviderIds,Path,MediaSources,MediaStreams,ParentId,Overview,ProductionYear,PremiereDate,DateCreated,CommunityRating,Genres,ProductionLocations")
+	var wrapped struct {
+		Items []MediaItem `json:"Items"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/Items", q, nil, true, &wrapped); err != nil {
+		return nil, err
+	}
+	if len(wrapped.Items) == 0 {
+		return nil, &APIError{
+			StatusCode: http.StatusNotFound,
+			Method:     http.MethodGet,
+			Path:       "/Items",
+			Message:    "item not found",
+		}
+	}
+	item := wrapped.Items[0]
+	if item.ID != "" && item.Type != "" {
+		c.RegisterItemType(item.ID, item.Type)
+	}
+	return &item, nil
+}
+
+// GetItemAncestors retrieves an item's ancestor chain (including its top-level library)
+// via GET /Items/{itemID}/Ancestors.
+func (c *HTTPClient) GetItemAncestors(ctx context.Context, itemID string) ([]MediaItem, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	id := strings.TrimSpace(itemID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: itemID is required", ErrInvalidArgument)
+	}
+	var out []MediaItem
+	path := "/Items/" + url.PathEscape(id) + "/Ancestors"
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// FetchItemImage downloads an Emby item's image bytes (e.g., Primary poster) via
+// GET /Items/{itemID}/Images/{imageType}.
+func (c *HTTPClient) FetchItemImage(ctx context.Context, itemID, imageType string, maxWidth int) ([]byte, string, error) {
+	if !c.Configured() {
+		return nil, "", ErrNotConfigured
+	}
+	id := strings.TrimSpace(itemID)
+	if id == "" {
+		return nil, "", fmt.Errorf("%w: itemID is required", ErrInvalidArgument)
+	}
+	imgType := strings.TrimSpace(imageType)
+	if imgType == "" {
+		imgType = "Primary"
+	}
+	if maxWidth <= 0 {
+		maxWidth = 600
+	}
+	q := url.Values{}
+	q.Set("maxWidth", strconv.Itoa(maxWidth))
+	q.Set("quality", "85")
+	path := fmt.Sprintf("/Items/%s/Images/%s", url.PathEscape(id), url.PathEscape(imgType))
+	raw, err := c.doRaw(ctx, http.MethodGet, path, q, nil, true)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(raw) == 0 {
+		return nil, "", fmt.Errorf("emby: empty image for item %s", id)
+	}
+	ext := ".jpg"
+	if len(raw) >= 4 && raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4e && raw[3] == 0x47 {
+		ext = ".png"
+	} else if len(raw) >= 12 && string(raw[0:4]) == "RIFF" && string(raw[8:12]) == "WEBP" {
+		ext = ".webp"
+	}
+	return raw, "poster" + ext, nil
+}
+
+// RefreshItem triggers an Emby metadata refresh via POST /Items/{itemID}/Refresh.
+func (c *HTTPClient) RefreshItem(ctx context.Context, itemID string) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	id := strings.TrimSpace(itemID)
+	if id == "" {
+		return fmt.Errorf("%w: itemID is required", ErrInvalidArgument)
+	}
+	q := url.Values{}
+	q.Set("Recursive", "false")
+	q.Set("MetadataRefreshMode", "Default")
+	q.Set("ImageRefreshMode", "Default")
+	path := "/Items/" + url.PathEscape(id) + "/Refresh"
+	_, err := c.doRaw(ctx, http.MethodPost, path, q, nil, true)
+	return err
+}
+
+// RestartServer triggers an Emby server restart via POST /System/Restart.
+func (c *HTTPClient) RestartServer(ctx context.Context) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	_, err := c.doRaw(ctx, http.MethodPost, "/System/Restart", nil, nil, true)
+	return err
+}
+
+// UpdateUserPolicy updates an Emby user's policy via POST /Users/{userID}/Policy.
+func (c *HTTPClient) UpdateUserPolicy(ctx context.Context, userID string, policy UserPolicy) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	id := strings.TrimSpace(userID)
+	if id == "" {
+		return fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	path := "/Users/" + url.PathEscape(id) + "/Policy"
+	_, err := c.doRaw(ctx, http.MethodPost, path, nil, policy, true)
+	return err
+}
+
+// GetPlaybackInfoWithType fetches /Items/{itemID}/PlaybackInfo after checking the explicit itemType
+// against non-playable container types (Series/Season/BoxSet/Folder).
+func (c *HTTPClient) GetPlaybackInfoWithType(ctx context.Context, itemID, userID, itemType string) (*PlaybackInfoResponse, error) {
+	if strings.TrimSpace(itemType) != "" {
+		ctx = WithItemType(ctx, itemType)
+	}
+	return c.GetPlaybackInfo(ctx, itemID, userID)
+}
+
+// GetPlaybackInfo retrieves media stream metadata via GET /Items/{itemID}/PlaybackInfo.
+// It incorporates the MediaHub v1.1.3 stability protections:
+//  1. Skips Series/Season/BoxSet/Folder container items (via context itemType or cached item types).
+//  2. Caches server errors (especially HTTP 500) for 5 minutes to prevent repeated Emby error floods.
+//  3. Logs failures via logx.ErrorRateLimited so upstream 500s never flood logs.
+func (c *HTTPClient) GetPlaybackInfo(ctx context.Context, itemID, userID string) (*PlaybackInfoResponse, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	id := strings.TrimSpace(itemID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: itemID is required", ErrInvalidArgument)
+	}
+	uid := strings.TrimSpace(userID)
+
+	// 1. Container-item guard: Series/Season/etc. cannot be queried via PlaybackInfo.
+	knownType := itemTypeFromContext(ctx)
+	if knownType == "" {
+		knownType = c.lookupItemType(id)
+	}
+	if IsNonPlayableContainerType(knownType) {
+		return &PlaybackInfoResponse{
+			MediaSources: []MediaSource{},
+			Skipped:      true,
+			SkipReason:   "skipped non-playable container type: " + knownType,
+		}, nil
+	}
+
+	// 2. Failure cache check (5-minute default TTL).
+	cacheKey := id + "|" + uid
+	if cachedErr, ok := c.getCachedFailure(cacheKey); ok {
+		return nil, fmt.Errorf("%w: %v", ErrPlaybackInfoCached, cachedErr)
+	}
+
+	q := url.Values{}
+	if uid != "" {
+		q.Set("UserId", uid)
+	}
+	path := "/Items/" + url.PathEscape(id) + "/PlaybackInfo"
+	var out PlaybackInfoResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, q, nil, true, &out); err != nil {
+		// Do not cache caller-initiated context cancellations or deadlines.
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			c.putCachedFailure(cacheKey, err)
+		}
+		if c.logger != nil {
+			statusCode := 0
+			var apiErr *APIError
+			if errors.As(err, &apiErr) {
+				statusCode = apiErr.StatusCode
+			}
+			c.logger.ErrorRateLimited(
+				ctx,
+				"emby:playback_info:"+id,
+				"emby GetPlaybackInfo failed",
+				"item_id", id,
+				"user_id", uid,
+				"status_code", statusCode,
+				"error", err.Error(),
+			)
+		}
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HTTPClient) getCachedFailure(key string) (error, bool) {
+	now := c.nowFn()
+	c.cacheMu.RLock()
+	entry, ok := c.failCache[key]
+	c.cacheMu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	if now.After(entry.expiresAt) || now.Equal(entry.expiresAt) {
+		c.cacheMu.Lock()
+		if cur, still := c.failCache[key]; still && !now.Before(cur.expiresAt) {
+			delete(c.failCache, key)
+		}
+		c.cacheMu.Unlock()
+		return nil, false
+	}
+	return entry.err, true
+}
+
+func (c *HTTPClient) putCachedFailure(key string, err error) {
+	now := c.nowFn()
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if len(c.failCache) >= c.failCacheMax {
+		c.evictExpiredOrOldestFailLocked(now)
+	}
+	c.failCache[key] = failCacheEntry{
+		err:       err,
+		expiresAt: now.Add(c.failCacheTTL),
+		lastSeen:  now,
+	}
+}
+
+func (c *HTTPClient) evictExpiredOrOldestFailLocked(now time.Time) {
+	evicted := false
+	for k, v := range c.failCache {
+		if !now.Before(v.expiresAt) {
+			delete(c.failCache, k)
+			evicted = true
+		}
+	}
+	if evicted && len(c.failCache) < c.failCacheMax {
+		return
+	}
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, v := range c.failCache {
+		if first || v.lastSeen.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = v.lastSeen
+			first = false
+		}
+	}
+	if !first {
+		delete(c.failCache, oldestKey)
+	}
+}
+
+func (c *HTTPClient) evictOldestItemTypeLocked() {
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, v := range c.itemTypes {
+		if first || v.lastSeen.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = v.lastSeen
+			first = false
+		}
+	}
+	if !first {
+		delete(c.itemTypes, oldestKey)
+	}
+}
+
+func (c *HTTPClient) authHeaderValue() string {
+	return fmt.Sprintf(
+		`MediaBrowser Client="%s", Device="%s", DeviceId="%s", Version="%s"`,
+		c.clientName,
+		c.deviceName,
+		c.deviceID,
+		c.clientVersion,
+	)
+}
+
+func (c *HTTPClient) newRequest(ctx context.Context, method, path string, query url.Values, body any, withAPIKey bool) (*http.Request, error) {
+	fullURL := c.baseURL + path
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, fmt.Errorf("emby: marshal request body: %w", err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Emby-Authorization", c.authHeaderValue())
+	if withAPIKey && c.apiKey != "" {
+		req.Header.Set("X-Emby-Token", c.apiKey)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
+}
+
+func (c *HTTPClient) doRaw(ctx context.Context, method, path string, query url.Values, body any, withAPIKey bool) ([]byte, error) {
+	req, err := c.newRequest(ctx, method, path, query, body, withAPIKey)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, defaultMaxErrorBodyBytes))
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Method:     method,
+			Path:       path,
+			Message:    string(errBody),
+		}
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxResponseBodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("emby: read response body: %w", err)
+	}
+	return data, nil
+}
+
+func (c *HTTPClient) doJSON(ctx context.Context, method, path string, query url.Values, body any, withAPIKey bool, out any) error {
+	data, err := c.doRaw(ctx, method, path, query, body, withAPIKey)
+	if err != nil {
+		return err
+	}
+	if out == nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("emby: decode response for %s %s: %w", method, path, err)
+	}
+	return nil
+}
+
+func validateScheduledTaskID(taskID string) (string, error) {
+	id := strings.TrimSpace(taskID)
+	if id == "" {
+		return "", fmt.Errorf("%w: taskID is required", ErrInvalidArgument)
+	}
+	if len(id) > 128 {
+		return "", fmt.Errorf("%w: taskID too long", ErrInvalidArgument)
+	}
+	return id, nil
+}
+
+// GetScheduledTasks lists Emby /ScheduledTasks preserving the raw task payload.
+func (c *HTTPClient) GetScheduledTasks(ctx context.Context) ([]map[string]any, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	var out []map[string]any
+	if err := c.doJSON(ctx, http.MethodGet, "/ScheduledTasks", nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return []map[string]any{}, nil
+	}
+	return out, nil
+}
+
+// GetScheduledTask retrieves a single Emby scheduled task including Triggers.
+func (c *HTTPClient) GetScheduledTask(ctx context.Context, taskID string) (map[string]any, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	id, err := validateScheduledTaskID(taskID)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodGet, "/ScheduledTasks/"+url.PathEscape(id), nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// StartScheduledTask asks Emby to run the scheduled task immediately.
+func (c *HTTPClient) StartScheduledTask(ctx context.Context, taskID string) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	id, err := validateScheduledTaskID(taskID)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodPost, "/ScheduledTasks/Running/"+url.PathEscape(id), nil, nil, true, nil)
+}
+
+// StopScheduledTask cancels a running Emby scheduled task.
+func (c *HTTPClient) StopScheduledTask(ctx context.Context, taskID string) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	id, err := validateScheduledTaskID(taskID)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodDelete, "/ScheduledTasks/Running/"+url.PathEscape(id), nil, nil, true, nil)
+}
+
+// UpdateScheduledTask writes back the full Emby task payload (with Triggers replaced).
+func (c *HTTPClient) UpdateScheduledTask(ctx context.Context, taskID string, task map[string]any) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	id, err := validateScheduledTaskID(taskID)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodPut, "/ScheduledTasks/"+url.PathEscape(id), nil, task, true, nil)
+}

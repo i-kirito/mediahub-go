@@ -1,0 +1,1695 @@
+package library
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Store persists Gaps, Dedupe, and Refiner state using Reader/Writer SQLite separation
+// with an in-memory fallback when no DB handles are wired.
+type Store struct {
+	reader *sql.DB
+	writer *sql.DB
+	nowFn  func() time.Time
+
+	schemaMu    sync.Mutex
+	schemaReady bool
+
+	memMu            sync.RWMutex
+	memGapRecords    map[string]GapRecord // key: series_id|season|episode
+	memGapNextID     int64
+	memGapMeta       GapScanMeta
+	memTransferMarks map[string]GapTransferMark
+	memDedupeItems   []DedupeItem
+	memDedupeNextID  int64
+	memWhitelist     map[string]string
+	memDedupePlans   map[string]DedupePlan
+	memRefinerConfig *RefinerConfig
+	memRefinerItems  map[string]RefinerItem
+	memRefinerPlans  map[string]RefinerPlan
+	memRefinerHist   []RefinerHistoryEntry
+	memHistNextID    int64
+}
+
+// NewStore creates a Store backed by SQLite reader/writer handles (or in-memory if writer is nil).
+func NewStore(reader, writer *sql.DB, nowFn func() time.Time) *Store {
+	if reader == nil && writer != nil {
+		reader = writer
+	}
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	return &Store{
+		reader:           reader,
+		writer:           writer,
+		nowFn:            nowFn,
+		memGapRecords:    make(map[string]GapRecord),
+		memTransferMarks: make(map[string]GapTransferMark),
+		memWhitelist:     make(map[string]string),
+		memDedupePlans:   make(map[string]DedupePlan),
+		memRefinerItems:  make(map[string]RefinerItem),
+		memRefinerPlans:  make(map[string]RefinerPlan),
+	}
+}
+
+func (s *Store) hasSQL() bool {
+	return s != nil && s.writer != nil && s.reader != nil
+}
+
+// Ping verifies reader/writer SQLite connectivity when configured.
+func (s *Store) Ping(ctx context.Context) bool {
+	if !s.hasSQL() {
+		return true
+	}
+	if err := s.reader.PingContext(ctx); err != nil {
+		return false
+	}
+	return s.writer.PingContext(ctx) == nil
+}
+
+// EnsureSchema idempotently creates all library domain tables, columns, and indexes.
+func (s *Store) EnsureSchema(ctx context.Context) error {
+	if !s.hasSQL() {
+		return nil
+	}
+	s.schemaMu.Lock()
+	defer s.schemaMu.Unlock()
+	if s.schemaReady {
+		return nil
+	}
+
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS gap_config (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS gap_records (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			series_id TEXT NOT NULL,
+			series_name TEXT NOT NULL DEFAULT '',
+			tmdb_id TEXT NOT NULL DEFAULT '',
+			library_id TEXT NOT NULL DEFAULT '',
+			library_name TEXT NOT NULL DEFAULT '',
+			season_number INTEGER NOT NULL,
+			episode_number INTEGER NOT NULL,
+			episode_name TEXT NOT NULL DEFAULT '',
+			air_date TEXT NOT NULL DEFAULT '',
+			status INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL DEFAULT '',
+			UNIQUE(series_id, season_number, episode_number)
+		)`,
+		`CREATE TABLE IF NOT EXISTS gap_scan_meta (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			scan_id TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'idle',
+			total_series INTEGER NOT NULL DEFAULT 0,
+			scanned_series INTEGER NOT NULL DEFAULT 0,
+			gap_series INTEGER NOT NULL DEFAULT 0,
+			total_missing INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '',
+			started_at TEXT NOT NULL DEFAULT '',
+			finished_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS gap_transfer_marks (
+			resource_key TEXT PRIMARY KEY,
+			resource_title TEXT NOT NULL DEFAULT '',
+			series_id TEXT NOT NULL DEFAULT '',
+			series_name TEXT NOT NULL DEFAULT '',
+			season_number INTEGER NOT NULL DEFAULT 0,
+			episode_numbers_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT '',
+			response_json TEXT NOT NULL DEFAULT '{}',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS dedupe_config (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS dedupe_results (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			scan_id TEXT NOT NULL DEFAULT '',
+			group_key TEXT NOT NULL,
+			tmdb_id TEXT NOT NULL DEFAULT '',
+			media_type TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			season_num INTEGER NOT NULL DEFAULT 0,
+			episode_num INTEGER NOT NULL DEFAULT 0,
+			item_id TEXT NOT NULL DEFAULT '',
+			file_name TEXT NOT NULL DEFAULT '',
+			file_path TEXT NOT NULL DEFAULT '',
+			dir_path TEXT NOT NULL DEFAULT '',
+			is_strm INTEGER NOT NULL DEFAULT 0,
+			storage_type TEXT NOT NULL DEFAULT '',
+			cloud115_file_id TEXT NOT NULL DEFAULT '',
+			cloud115_cid TEXT NOT NULL DEFAULT '',
+			resolution TEXT NOT NULL DEFAULT '',
+			bitrate INTEGER NOT NULL DEFAULT 0,
+			size_bytes REAL NOT NULL DEFAULT 0,
+			video_codec TEXT NOT NULL DEFAULT '',
+			audio_codec TEXT NOT NULL DEFAULT '',
+			has_hdr INTEGER NOT NULL DEFAULT 0,
+			has_dovi INTEGER NOT NULL DEFAULT 0,
+			has_chi_sub INTEGER NOT NULL DEFAULT 0,
+			has_ass_sub INTEGER NOT NULL DEFAULT 0,
+			score INTEGER NOT NULL DEFAULT 0,
+			classification TEXT NOT NULL DEFAULT '',
+			action_hint TEXT NOT NULL DEFAULT '',
+			is_recommended_del INTEGER NOT NULL DEFAULT 0,
+			is_exempt INTEGER NOT NULL DEFAULT 0,
+			library_name TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS dedupe_whitelist (
+			group_key TEXT PRIMARY KEY,
+			title TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS dedupe_plans (
+			id TEXT PRIMARY KEY,
+			scan_id TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'planned',
+			dry_run INTEGER NOT NULL DEFAULT 1,
+			summary_json TEXT NOT NULL DEFAULT '{}',
+			actions_json TEXT NOT NULL DEFAULT '[]',
+			execution_json TEXT NOT NULL DEFAULT '{}',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			executed_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS refiner_config (
+			key TEXT PRIMARY KEY,
+			value_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS refiner_items (
+			item_id TEXT PRIMARY KEY,
+			title TEXT NOT NULL DEFAULT '',
+			media_type TEXT NOT NULL DEFAULT 'Movie',
+			library_id TEXT NOT NULL DEFAULT '',
+			library_name TEXT NOT NULL DEFAULT '',
+			tmdb_id TEXT NOT NULL DEFAULT '',
+			file_path TEXT NOT NULL DEFAULT '',
+			dir_path TEXT NOT NULL DEFAULT '',
+			is_strm INTEGER NOT NULL DEFAULT 0,
+			storage_type TEXT NOT NULL DEFAULT '',
+			cloud115_file_id TEXT NOT NULL DEFAULT '',
+			cloud115_cid TEXT NOT NULL DEFAULT '',
+			resolution TEXT NOT NULL DEFAULT '',
+			video_codec TEXT NOT NULL DEFAULT '',
+			audio_codec TEXT NOT NULL DEFAULT '',
+			bitrate INTEGER NOT NULL DEFAULT 0,
+			size_bytes INTEGER NOT NULL DEFAULT 0,
+			has_hdr INTEGER NOT NULL DEFAULT 0,
+			has_dovi INTEGER NOT NULL DEFAULT 0,
+			current_quality TEXT NOT NULL DEFAULT '',
+			target_quality TEXT NOT NULL DEFAULT '',
+			score INTEGER NOT NULL DEFAULT 0,
+			upgrade_candidate INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT 'indexed',
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS refiner_plans (
+			id TEXT PRIMARY KEY,
+			item_id TEXT NOT NULL,
+			title TEXT NOT NULL DEFAULT '',
+			current_quality TEXT NOT NULL DEFAULT '',
+			target_quality TEXT NOT NULL DEFAULT '',
+			source_path TEXT NOT NULL DEFAULT '',
+			target_path TEXT NOT NULL DEFAULT '',
+			is_strm INTEGER NOT NULL DEFAULT 0,
+			storage_type TEXT NOT NULL DEFAULT '',
+			cloud115_file_id TEXT NOT NULL DEFAULT '',
+			cloud115_cid TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			candidate_json TEXT NOT NULL DEFAULT '{}',
+			steps_json TEXT NOT NULL DEFAULT '[]',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			executed_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS refiner_history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			plan_id TEXT NOT NULL DEFAULT '',
+			item_id TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL,
+			status TEXT NOT NULL,
+			dry_run INTEGER NOT NULL DEFAULT 1,
+			message TEXT NOT NULL DEFAULT '',
+			details_json TEXT NOT NULL DEFAULT '{}',
+			created_at TEXT NOT NULL
+		)`,
+	}
+
+	for _, stmt := range stmts {
+		if _, err := s.writer.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("library ensure schema: %w", err)
+		}
+	}
+
+	// Safely migrate legacy tables that may have existed without newer v2 columns.
+	colMigrations := []struct {
+		table string
+		col   string
+		def   string
+	}{
+		{"gap_records", "tmdb_id", "TEXT NOT NULL DEFAULT ''"},
+		{"gap_records", "library_id", "TEXT NOT NULL DEFAULT ''"},
+		{"gap_records", "library_name", "TEXT NOT NULL DEFAULT ''"},
+		{"gap_records", "episode_name", "TEXT NOT NULL DEFAULT ''"},
+		{"gap_records", "air_date", "TEXT NOT NULL DEFAULT ''"},
+		{"gap_records", "updated_at", "TEXT NOT NULL DEFAULT ''"},
+		{"gap_transfer_marks", "series_id", "TEXT NOT NULL DEFAULT ''"},
+		{"gap_transfer_marks", "created_at", "TEXT NOT NULL DEFAULT ''"},
+		{"dedupe_results", "scan_id", "TEXT NOT NULL DEFAULT ''"},
+		{"dedupe_results", "dir_path", "TEXT NOT NULL DEFAULT ''"},
+		{"dedupe_results", "is_strm", "INTEGER NOT NULL DEFAULT 0"},
+		{"dedupe_results", "storage_type", "TEXT NOT NULL DEFAULT ''"},
+		{"dedupe_results", "cloud115_file_id", "TEXT NOT NULL DEFAULT ''"},
+		{"dedupe_results", "cloud115_cid", "TEXT NOT NULL DEFAULT ''"},
+		{"dedupe_results", "classification", "TEXT NOT NULL DEFAULT ''"},
+		{"dedupe_results", "action_hint", "TEXT NOT NULL DEFAULT ''"},
+		{"dedupe_results", "library_name", "TEXT NOT NULL DEFAULT ''"},
+		{"dedupe_results", "updated_at", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, m := range colMigrations {
+		if err := s.ensureColumn(ctx, m.table, m.col, m.def); err != nil {
+			return err
+		}
+	}
+
+	indexes := []string{
+		`CREATE INDEX IF NOT EXISTS idx_gap_records_series_status ON gap_records(series_id, status)`,
+		`CREATE INDEX IF NOT EXISTS idx_gap_transfer_marks_updated ON gap_transfer_marks(updated_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_dedupe_results_group ON dedupe_results(group_key)`,
+		`CREATE INDEX IF NOT EXISTS idx_dedupe_results_class ON dedupe_results(classification)`,
+		`CREATE INDEX IF NOT EXISTS idx_refiner_items_candidate ON refiner_items(upgrade_candidate, score)`,
+		`CREATE INDEX IF NOT EXISTS idx_refiner_plans_status ON refiner_plans(status, updated_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_refiner_history_plan ON refiner_history(plan_id, id DESC)`,
+	}
+	for _, idx := range indexes {
+		if _, err := s.writer.ExecContext(ctx, idx); err != nil {
+			return fmt.Errorf("library ensure index: %w", err)
+		}
+	}
+
+	s.schemaReady = true
+	return nil
+}
+
+func (s *Store) ensureColumn(ctx context.Context, table, col, def string) error {
+	rows, err := s.writer.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return fmt.Errorf("pragma table_info(%s): %w", table, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return fmt.Errorf("scan table_info(%s): %w", table, err)
+		}
+		if strings.EqualFold(name, col) {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.writer.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, col, def))
+	if err != nil {
+		return fmt.Errorf("alter table %s add %s: %w", table, col, err)
+	}
+	return nil
+}
+
+// ---------------- Gaps Persistence ----------------
+
+func gapRecordKey(seriesID string, season, episode int) string {
+	return fmt.Sprintf("%s|%d|%d", seriesID, season, episode)
+}
+
+func (s *Store) ReplaceGapRecords(ctx context.Context, records []GapRecord) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		defer s.memMu.Unlock()
+		next := make(map[string]GapRecord, len(records))
+		for _, r := range records {
+			k := gapRecordKey(r.SeriesID, r.SeasonNumber, r.EpisodeNumber)
+			if existing, ok := s.memGapRecords[k]; ok {
+				r.ID = existing.ID
+				r.CreatedAt = existing.CreatedAt
+				if r.Status == 0 {
+					r.Status = existing.Status
+				}
+			} else {
+				s.memGapNextID++
+				r.ID = s.memGapNextID
+				r.CreatedAt = nowStr
+			}
+			r.UpdatedAt = nowStr
+			next[k] = r
+		}
+		s.memGapRecords = next
+		return nil
+	}
+
+	// Preserve existing non-zero status (marked / ignored) for episodes that are still missing.
+	existingStatus := make(map[string]int)
+	rows, err := s.reader.QueryContext(ctx, `SELECT series_id, season_number, episode_number, status FROM gap_records`)
+	if err == nil {
+		for rows.Next() {
+			var sid string
+			var sn, en, st int
+			if scanErr := rows.Scan(&sid, &sn, &en, &st); scanErr == nil && st != 0 {
+				existingStatus[gapRecordKey(sid, sn, en)] = st
+			}
+		}
+		_ = rows.Close()
+	}
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin replace gap records: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM gap_records`); err != nil {
+		return fmt.Errorf("clear gap_records: %w", err)
+	}
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO gap_records (
+			series_id, series_name, tmdb_id, library_id, library_name,
+			season_number, episode_number, episode_name, air_date, status,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return fmt.Errorf("prepare insert gap_records: %w", err)
+	}
+	defer stmt.Close()
+
+	for _, r := range records {
+		st := r.Status
+		if prev, ok := existingStatus[gapRecordKey(r.SeriesID, r.SeasonNumber, r.EpisodeNumber)]; ok && st == 0 {
+			st = prev
+		}
+		created := r.CreatedAt
+		if created == "" {
+			created = nowStr
+		}
+		if _, err := stmt.ExecContext(ctx,
+			r.SeriesID, r.SeriesName, r.TMDBID, r.LibraryID, r.LibraryName,
+			r.SeasonNumber, r.EpisodeNumber, r.EpisodeName, r.AirDate, st,
+			created, nowStr,
+		); err != nil {
+			return fmt.Errorf("insert gap_record %s S%dE%d: %w", r.SeriesID, r.SeasonNumber, r.EpisodeNumber, err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListGapRecords(ctx context.Context, f GapListFilter) ([]GapRecord, int, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, 0, err
+	}
+	limit := clampLimit(f.Limit, defaultPageLimit, maxPageLimit)
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		var filtered []GapRecord
+		searchLower := strings.ToLower(strings.TrimSpace(f.Search))
+		for _, r := range s.memGapRecords {
+			if f.SeriesID != "" && r.SeriesID != f.SeriesID {
+				continue
+			}
+			if f.LibraryID != "" && r.LibraryID != f.LibraryID {
+				continue
+			}
+			if f.LibraryName != "" && !strings.EqualFold(r.LibraryName, f.LibraryName) {
+				continue
+			}
+			if f.Season != nil && r.SeasonNumber != *f.Season {
+				continue
+			}
+			if f.Status != nil && r.Status != *f.Status {
+				continue
+			}
+			if searchLower != "" && !strings.Contains(strings.ToLower(r.SeriesName), searchLower) && !strings.Contains(strings.ToLower(r.EpisodeName), searchLower) {
+				continue
+			}
+			filtered = append(filtered, r)
+		}
+		sort.Slice(filtered, func(i, j int) bool {
+			if filtered[i].SeriesName != filtered[j].SeriesName {
+				return filtered[i].SeriesName < filtered[j].SeriesName
+			}
+			if filtered[i].SeasonNumber != filtered[j].SeasonNumber {
+				return filtered[i].SeasonNumber < filtered[j].SeasonNumber
+			}
+			return filtered[i].EpisodeNumber < filtered[j].EpisodeNumber
+		})
+		total := len(filtered)
+		if offset >= total {
+			return []GapRecord{}, total, nil
+		}
+		end := offset + limit
+		if end > total {
+			end = total
+		}
+		return filtered[offset:end], total, nil
+	}
+
+	var where []string
+	var args []any
+	if v := strings.TrimSpace(f.SeriesID); v != "" {
+		where = append(where, `series_id = ?`)
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(f.LibraryID); v != "" {
+		where = append(where, `library_id = ?`)
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(f.LibraryName); v != "" {
+		where = append(where, `library_name = ?`)
+		args = append(args, v)
+	}
+	if f.Season != nil {
+		where = append(where, `season_number = ?`)
+		args = append(args, *f.Season)
+	}
+	if f.Status != nil {
+		where = append(where, `status = ?`)
+		args = append(args, *f.Status)
+	}
+	if q := strings.TrimSpace(f.Search); q != "" {
+		where = append(where, `(series_name LIKE ? OR episode_name LIKE ?)`)
+		pat := "%" + q + "%"
+		args = append(args, pat, pat)
+	}
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	var total int
+	if err := s.reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM gap_records`+clause, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count gap_records: %w", err)
+	}
+	if total == 0 {
+		return []GapRecord{}, 0, nil
+	}
+
+	qArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, COALESCE(series_id,''), COALESCE(series_name,''), COALESCE(tmdb_id,''),
+		       COALESCE(library_id,''), COALESCE(library_name,''), season_number, episode_number,
+		       COALESCE(episode_name,''), COALESCE(air_date,''), status,
+		       COALESCE(created_at,''), COALESCE(updated_at,'')
+		FROM gap_records`+clause+`
+		ORDER BY series_name ASC, season_number ASC, episode_number ASC
+		LIMIT ? OFFSET ?`, qArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("query gap_records: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]GapRecord, 0, limit)
+	for rows.Next() {
+		var r GapRecord
+		if err := rows.Scan(
+			&r.ID, &r.SeriesID, &r.SeriesName, &r.TMDBID,
+			&r.LibraryID, &r.LibraryName, &r.SeasonNumber, &r.EpisodeNumber,
+			&r.EpisodeName, &r.AirDate, &r.Status,
+			&r.CreatedAt, &r.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scan gap_record: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) GetGapScanMeta(ctx context.Context) (GapScanMeta, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return GapScanMeta{}, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		m := s.memGapMeta
+		if m.Status == "" {
+			m.Status = "idle"
+		}
+		return m, nil
+	}
+	var m GapScanMeta
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT scan_id, status, total_series, scanned_series, gap_series, total_missing,
+		       last_error, started_at, finished_at, updated_at
+		FROM gap_scan_meta WHERE id = 1
+	`).Scan(
+		&m.ScanID, &m.Status, &m.TotalSeries, &m.ScannedSeries, &m.GapSeries, &m.TotalMissing,
+		&m.LastError, &m.StartedAt, &m.FinishedAt, &m.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return GapScanMeta{Status: "idle"}, nil
+	}
+	if err != nil {
+		return GapScanMeta{}, fmt.Errorf("query gap_scan_meta: %w", err)
+	}
+	return m, nil
+}
+
+func (s *Store) SaveGapScanMeta(ctx context.Context, meta GapScanMeta) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	meta.UpdatedAt = formatSQLiteTime(s.nowFn())
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		s.memGapMeta = meta
+		s.memMu.Unlock()
+		return nil
+	}
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO gap_scan_meta (
+			id, scan_id, status, total_series, scanned_series, gap_series, total_missing,
+			last_error, started_at, finished_at, updated_at
+		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			scan_id = excluded.scan_id,
+			status = excluded.status,
+			total_series = excluded.total_series,
+			scanned_series = excluded.scanned_series,
+			gap_series = excluded.gap_series,
+			total_missing = excluded.total_missing,
+			last_error = excluded.last_error,
+			started_at = excluded.started_at,
+			finished_at = excluded.finished_at,
+			updated_at = excluded.updated_at
+	`, meta.ScanID, meta.Status, meta.TotalSeries, meta.ScannedSeries, meta.GapSeries, meta.TotalMissing,
+		meta.LastError, meta.StartedAt, meta.FinishedAt, meta.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("upsert gap_scan_meta: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ListTransferMarks(ctx context.Context) ([]GapTransferMark, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		out := make([]GapTransferMark, 0, len(s.memTransferMarks))
+		for _, m := range s.memTransferMarks {
+			out = append(out, m)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		})
+		return out, nil
+	}
+
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT resource_key, COALESCE(resource_title,''), COALESCE(series_id,''),
+		       COALESCE(series_name,''), season_number, COALESCE(episode_numbers_json,'[]'),
+		       COALESCE(status,''), COALESCE(response_json,'{}'),
+		       COALESCE(created_at,''), COALESCE(updated_at,'')
+		FROM gap_transfer_marks
+		ORDER BY updated_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query gap_transfer_marks: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]GapTransferMark, 0)
+	for rows.Next() {
+		var m GapTransferMark
+		var epsJSON string
+		if err := rows.Scan(
+			&m.ResourceKey, &m.ResourceTitle, &m.SeriesID,
+			&m.SeriesName, &m.SeasonNumber, &epsJSON,
+			&m.Status, &m.ResponseJSON, &m.CreatedAt, &m.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan gap_transfer_mark: %w", err)
+		}
+		m.ID = m.ResourceKey
+		_ = json.Unmarshal([]byte(epsJSON), &m.EpisodeNumbers)
+		if m.EpisodeNumbers == nil {
+			m.EpisodeNumbers = []int{}
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertTransferMark(ctx context.Context, m GapTransferMark) (GapTransferMark, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return GapTransferMark{}, err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	if m.ID == "" {
+		m.ID = m.ResourceKey
+	}
+	if m.CreatedAt == "" {
+		m.CreatedAt = nowStr
+	}
+	m.UpdatedAt = nowStr
+	if m.EpisodeNumbers == nil {
+		m.EpisodeNumbers = []int{}
+	}
+	if m.ResponseJSON == "" {
+		m.ResponseJSON = "{}"
+	}
+
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		if prev, ok := s.memTransferMarks[m.ResourceKey]; ok && prev.CreatedAt != "" {
+			m.CreatedAt = prev.CreatedAt
+		}
+		s.memTransferMarks[m.ResourceKey] = m
+		s.memMu.Unlock()
+		return m, nil
+	}
+
+	epsBytes, _ := json.Marshal(m.EpisodeNumbers)
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO gap_transfer_marks (
+			resource_key, resource_title, series_id, series_name, season_number,
+			episode_numbers_json, status, response_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(resource_key) DO UPDATE SET
+			resource_title = excluded.resource_title,
+			series_id = excluded.series_id,
+			series_name = excluded.series_name,
+			season_number = excluded.season_number,
+			episode_numbers_json = excluded.episode_numbers_json,
+			status = excluded.status,
+			response_json = excluded.response_json,
+			updated_at = excluded.updated_at
+	`, m.ResourceKey, m.ResourceTitle, m.SeriesID, m.SeriesName, m.SeasonNumber,
+		string(epsBytes), m.Status, m.ResponseJSON, m.CreatedAt, m.UpdatedAt)
+	if err != nil {
+		return GapTransferMark{}, fmt.Errorf("upsert gap_transfer_mark: %w", err)
+	}
+	return m, nil
+}
+
+func (s *Store) DeleteTransferMark(ctx context.Context, id string) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	key := strings.TrimSpace(id)
+	if key == "" {
+		return fmt.Errorf("%w: id is required", ErrInvalidArgument)
+	}
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		defer s.memMu.Unlock()
+		if _, ok := s.memTransferMarks[key]; !ok {
+			return ErrNotFound
+		}
+		delete(s.memTransferMarks, key)
+		return nil
+	}
+	res, err := s.writer.ExecContext(ctx, `DELETE FROM gap_transfer_marks WHERE resource_key = ? OR CAST(rowid AS TEXT) = ?`, key, key)
+	if err != nil {
+		return fmt.Errorf("delete gap_transfer_mark: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ---------------- Dedupe Persistence ----------------
+
+func (s *Store) ListDedupeWhitelist(ctx context.Context) (map[string]string, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		out := make(map[string]string, len(s.memWhitelist))
+		for k, v := range s.memWhitelist {
+			out[k] = v
+		}
+		return out, nil
+	}
+	rows, err := s.reader.QueryContext(ctx, `SELECT group_key, COALESCE(title,'') FROM dedupe_whitelist`)
+	if err != nil {
+		return nil, fmt.Errorf("query dedupe_whitelist: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var gk, title string
+		if err := rows.Scan(&gk, &title); err != nil {
+			return nil, err
+		}
+		out[gk] = title
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ReplaceDedupeResults(ctx context.Context, items []DedupeItem) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		defer s.memMu.Unlock()
+		copied := make([]DedupeItem, len(items))
+		for i, it := range items {
+			s.memDedupeNextID++
+			it.ID = s.memDedupeNextID
+			if it.CreatedAt == "" {
+				it.CreatedAt = nowStr
+			}
+			it.UpdatedAt = nowStr
+			copied[i] = it
+		}
+		s.memDedupeItems = copied
+		return nil
+	}
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin replace dedupe_results: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM dedupe_results`); err != nil {
+		return fmt.Errorf("clear dedupe_results: %w", err)
+	}
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO dedupe_results (
+			scan_id, group_key, tmdb_id, media_type, title, season_num, episode_num,
+			item_id, file_name, file_path, dir_path, is_strm, storage_type,
+			cloud115_file_id, cloud115_cid, resolution, bitrate, size_bytes,
+			video_codec, audio_codec, has_hdr, has_dovi, has_chi_sub, has_ass_sub,
+			score, classification, action_hint, is_recommended_del, is_exempt,
+			library_name, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return fmt.Errorf("prepare insert dedupe_results: %w", err)
+	}
+	defer stmt.Close()
+
+	for _, it := range items {
+		created := it.CreatedAt
+		if created == "" {
+			created = nowStr
+		}
+		if _, err := stmt.ExecContext(ctx,
+			it.ScanID, it.GroupKey, it.TMDBID, it.MediaType, it.Title, it.SeasonNum, it.EpisodeNum,
+			it.ItemID, it.FileName, it.FilePath, it.DirPath, boolToInt(it.IsSTRM), it.StorageType,
+			it.Cloud115FileID, it.Cloud115CID, it.Resolution, it.Bitrate, it.SizeBytes,
+			it.VideoCodec, it.AudioCodec, boolToInt(it.HasHDR), boolToInt(it.HasDoVi), boolToInt(it.HasChiSub), boolToInt(it.HasASSSub),
+			it.Score, it.Classification, it.ActionHint, boolToInt(it.IsRecommendedDel), boolToInt(it.IsExempt),
+			it.LibraryName, created, nowStr,
+		); err != nil {
+			return fmt.Errorf("insert dedupe_result %s: %w", it.ItemID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListDedupeResults(ctx context.Context, f DedupeFilter) ([]DedupeItem, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		searchLower := strings.ToLower(strings.TrimSpace(f.Search))
+		var out []DedupeItem
+		for _, it := range s.memDedupeItems {
+			if !f.IncludeExempt && it.IsExempt {
+				continue
+			}
+			if f.MediaType != "" && !strings.EqualFold(it.MediaType, f.MediaType) {
+				continue
+			}
+			if f.Classification != "" && it.Classification != f.Classification {
+				continue
+			}
+			if f.LibraryName != "" && !strings.EqualFold(it.LibraryName, f.LibraryName) {
+				continue
+			}
+			if searchLower != "" && !strings.Contains(strings.ToLower(it.Title), searchLower) && !strings.Contains(strings.ToLower(it.FilePath), searchLower) {
+				continue
+			}
+			out = append(out, it)
+		}
+		return out, nil
+	}
+
+	var where []string
+	var args []any
+	if !f.IncludeExempt {
+		where = append(where, `is_exempt = 0`)
+	}
+	if v := strings.TrimSpace(f.MediaType); v != "" {
+		where = append(where, `LOWER(media_type) = LOWER(?)`)
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(f.Classification); v != "" {
+		where = append(where, `classification = ?`)
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(f.LibraryName); v != "" {
+		where = append(where, `library_name = ?`)
+		args = append(args, v)
+	}
+	if q := strings.TrimSpace(f.Search); q != "" {
+		where = append(where, `(title LIKE ? OR file_path LIKE ?)`)
+		pat := "%" + q + "%"
+		args = append(args, pat, pat)
+	}
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, COALESCE(scan_id,''), group_key, COALESCE(tmdb_id,''), COALESCE(media_type,''),
+		       COALESCE(title,''), season_num, episode_num, COALESCE(item_id,''), COALESCE(file_name,''),
+		       COALESCE(file_path,''), COALESCE(dir_path,''), is_strm, COALESCE(storage_type,''),
+		       COALESCE(cloud115_file_id,''), COALESCE(cloud115_cid,''), COALESCE(resolution,''),
+		       bitrate, size_bytes, COALESCE(video_codec,''), COALESCE(audio_codec,''),
+		       has_hdr, has_dovi, has_chi_sub, has_ass_sub, score,
+		       COALESCE(classification,''), COALESCE(action_hint,''), is_recommended_del, is_exempt,
+		       COALESCE(library_name,''), COALESCE(created_at,''), COALESCE(updated_at,'')
+		FROM dedupe_results`+clause+`
+		ORDER BY group_key ASC, score DESC, id ASC`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query dedupe_results: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]DedupeItem, 0)
+	for rows.Next() {
+		var it DedupeItem
+		var isSTRM, hdr, dovi, chi, ass, recDel, exempt int
+		if err := rows.Scan(
+			&it.ID, &it.ScanID, &it.GroupKey, &it.TMDBID, &it.MediaType,
+			&it.Title, &it.SeasonNum, &it.EpisodeNum, &it.ItemID, &it.FileName,
+			&it.FilePath, &it.DirPath, &isSTRM, &it.StorageType,
+			&it.Cloud115FileID, &it.Cloud115CID, &it.Resolution,
+			&it.Bitrate, &it.SizeBytes, &it.VideoCodec, &it.AudioCodec,
+			&hdr, &dovi, &chi, &ass, &it.Score,
+			&it.Classification, &it.ActionHint, &recDel, &exempt,
+			&it.LibraryName, &it.CreatedAt, &it.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan dedupe_result: %w", err)
+		}
+		it.IsSTRM = isSTRM == 1
+		it.HasHDR = hdr == 1
+		it.HasDoVi = dovi == 1
+		it.HasChiSub = chi == 1
+		it.HasASSSub = ass == 1
+		it.IsRecommendedDel = recDel == 1
+		it.IsExempt = exempt == 1
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SaveDedupePlan(ctx context.Context, p DedupePlan) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	if p.CreatedAt == "" {
+		p.CreatedAt = nowStr
+	}
+	p.UpdatedAt = nowStr
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		s.memDedupePlans[p.ID] = p
+		s.memMu.Unlock()
+		return nil
+	}
+	summaryBytes, _ := json.Marshal(p.Summary)
+	actionsBytes, _ := json.Marshal(p.Actions)
+	if p.ExecutionJSON == "" {
+		p.ExecutionJSON = "{}"
+	}
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO dedupe_plans (
+			id, scan_id, status, dry_run, summary_json, actions_json,
+			execution_json, last_error, created_at, updated_at, executed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			status = excluded.status,
+			dry_run = excluded.dry_run,
+			summary_json = excluded.summary_json,
+			actions_json = excluded.actions_json,
+			execution_json = excluded.execution_json,
+			last_error = excluded.last_error,
+			updated_at = excluded.updated_at,
+			executed_at = excluded.executed_at
+	`, p.ID, p.ScanID, p.Status, boolToInt(p.DryRun), string(summaryBytes), string(actionsBytes),
+		p.ExecutionJSON, p.LastError, p.CreatedAt, p.UpdatedAt, p.ExecutedAt)
+	if err != nil {
+		return fmt.Errorf("upsert dedupe_plan: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) GetDedupePlan(ctx context.Context, id string) (DedupePlan, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return DedupePlan{}, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		p, ok := s.memDedupePlans[id]
+		if !ok {
+			return DedupePlan{}, ErrNotFound
+		}
+		return p, nil
+	}
+	var p DedupePlan
+	var dryRunInt int
+	var sumJSON, actJSON string
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT id, scan_id, status, dry_run, summary_json, actions_json,
+		       execution_json, last_error, created_at, updated_at, executed_at
+		FROM dedupe_plans WHERE id = ?
+	`, id).Scan(
+		&p.ID, &p.ScanID, &p.Status, &dryRunInt, &sumJSON, &actJSON,
+		&p.ExecutionJSON, &p.LastError, &p.CreatedAt, &p.UpdatedAt, &p.ExecutedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DedupePlan{}, ErrNotFound
+	}
+	if err != nil {
+		return DedupePlan{}, fmt.Errorf("query dedupe_plan: %w", err)
+	}
+	p.DryRun = dryRunInt == 1
+	_ = json.Unmarshal([]byte(sumJSON), &p.Summary)
+	_ = json.Unmarshal([]byte(actJSON), &p.Actions)
+	return p, nil
+}
+
+// ---------------- Refiner Persistence ----------------
+
+func (s *Store) GetRefinerConfig(ctx context.Context) (RefinerConfig, bool, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return RefinerConfig{}, false, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		if s.memRefinerConfig == nil {
+			return RefinerConfig{}, false, nil
+		}
+		return *s.memRefinerConfig, true, nil
+	}
+	var raw, updatedAt string
+	err := s.reader.QueryRowContext(ctx, `SELECT value_json, updated_at FROM refiner_config WHERE key = 'default'`).Scan(&raw, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RefinerConfig{}, false, nil
+	}
+	if err != nil {
+		return RefinerConfig{}, false, fmt.Errorf("query refiner_config: %w", err)
+	}
+	var cfg RefinerConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return RefinerConfig{}, false, fmt.Errorf("decode refiner_config: %w", err)
+	}
+	if cfg.UpdatedAt == "" {
+		cfg.UpdatedAt = updatedAt
+	}
+	return cfg, true, nil
+}
+
+func (s *Store) SaveRefinerConfig(ctx context.Context, cfg RefinerConfig) (RefinerConfig, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return RefinerConfig{}, err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	cfg.UpdatedAt = nowStr
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		cp := cfg
+		s.memRefinerConfig = &cp
+		s.memMu.Unlock()
+		return cfg, nil
+	}
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		return RefinerConfig{}, fmt.Errorf("encode refiner_config: %w", err)
+	}
+	_, err = s.writer.ExecContext(ctx, `
+		INSERT INTO refiner_config (key, value_json, updated_at)
+		VALUES ('default', ?, ?)
+		ON CONFLICT(key) DO UPDATE SET
+			value_json = excluded.value_json,
+			updated_at = excluded.updated_at
+	`, string(payload), nowStr)
+	if err != nil {
+		return RefinerConfig{}, fmt.Errorf("upsert refiner_config: %w", err)
+	}
+	return cfg, nil
+}
+
+func (s *Store) UpsertRefinerItems(ctx context.Context, items []RefinerItem) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		for _, it := range items {
+			it.UpdatedAt = nowStr
+			s.memRefinerItems[it.ItemID] = it
+		}
+		s.memMu.Unlock()
+		return nil
+	}
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin upsert refiner_items: %w", err)
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO refiner_items (
+			item_id, title, media_type, library_id, library_name, tmdb_id,
+			file_path, dir_path, is_strm, storage_type, cloud115_file_id, cloud115_cid,
+			resolution, video_codec, audio_codec, bitrate, size_bytes,
+			has_hdr, has_dovi, current_quality, target_quality, score,
+			upgrade_candidate, status, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(item_id) DO UPDATE SET
+			title = excluded.title,
+			media_type = excluded.media_type,
+			library_id = excluded.library_id,
+			library_name = excluded.library_name,
+			tmdb_id = excluded.tmdb_id,
+			file_path = excluded.file_path,
+			dir_path = excluded.dir_path,
+			is_strm = excluded.is_strm,
+			storage_type = excluded.storage_type,
+			cloud115_file_id = CASE WHEN excluded.cloud115_file_id <> '' THEN excluded.cloud115_file_id ELSE refiner_items.cloud115_file_id END,
+			cloud115_cid = CASE WHEN excluded.cloud115_cid <> '' THEN excluded.cloud115_cid ELSE refiner_items.cloud115_cid END,
+			resolution = excluded.resolution,
+			video_codec = excluded.video_codec,
+			audio_codec = excluded.audio_codec,
+			bitrate = excluded.bitrate,
+			size_bytes = excluded.size_bytes,
+			has_hdr = excluded.has_hdr,
+			has_dovi = excluded.has_dovi,
+			current_quality = excluded.current_quality,
+			target_quality = excluded.target_quality,
+			score = excluded.score,
+			upgrade_candidate = excluded.upgrade_candidate,
+			status = excluded.status,
+			updated_at = excluded.updated_at
+	`)
+	if err != nil {
+		return fmt.Errorf("prepare upsert refiner_items: %w", err)
+	}
+	defer stmt.Close()
+
+	for _, it := range items {
+		if _, err := stmt.ExecContext(ctx,
+			it.ItemID, it.Title, it.MediaType, it.LibraryID, it.LibraryName, it.TMDBID,
+			it.FilePath, it.DirPath, boolToInt(it.IsSTRM), it.StorageType, it.Cloud115FileID, it.Cloud115CID,
+			it.Resolution, it.VideoCodec, it.AudioCodec, it.Bitrate, it.SizeBytes,
+			boolToInt(it.HasHDR), boolToInt(it.HasDoVi), it.CurrentQuality, it.TargetQuality, it.Score,
+			boolToInt(it.UpgradeCandidate), it.Status, nowStr,
+		); err != nil {
+			return fmt.Errorf("upsert refiner_item %s: %w", it.ItemID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) GetRefinerItem(ctx context.Context, itemID string) (RefinerItem, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return RefinerItem{}, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		it, ok := s.memRefinerItems[itemID]
+		if !ok {
+			return RefinerItem{}, ErrNotFound
+		}
+		return it, nil
+	}
+	var it RefinerItem
+	var isSTRM, hdr, dovi, cand int
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT item_id, title, media_type, library_id, library_name, tmdb_id,
+		       file_path, dir_path, is_strm, storage_type, cloud115_file_id, cloud115_cid,
+		       resolution, video_codec, audio_codec, bitrate, size_bytes,
+		       has_hdr, has_dovi, current_quality, target_quality, score,
+		       upgrade_candidate, status, updated_at
+		FROM refiner_items WHERE item_id = ?
+	`, itemID).Scan(
+		&it.ItemID, &it.Title, &it.MediaType, &it.LibraryID, &it.LibraryName, &it.TMDBID,
+		&it.FilePath, &it.DirPath, &isSTRM, &it.StorageType, &it.Cloud115FileID, &it.Cloud115CID,
+		&it.Resolution, &it.VideoCodec, &it.AudioCodec, &it.Bitrate, &it.SizeBytes,
+		&hdr, &dovi, &it.CurrentQuality, &it.TargetQuality, &it.Score,
+		&cand, &it.Status, &it.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RefinerItem{}, ErrNotFound
+	}
+	if err != nil {
+		return RefinerItem{}, fmt.Errorf("query refiner_item: %w", err)
+	}
+	it.IsSTRM = isSTRM == 1
+	it.HasHDR = hdr == 1
+	it.HasDoVi = dovi == 1
+	it.UpgradeCandidate = cand == 1
+	return it, nil
+}
+
+func (s *Store) ListRefinerItems(ctx context.Context, f RefinerItemFilter) ([]RefinerItem, int, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, 0, err
+	}
+	limit := clampLimit(f.Limit, defaultPageLimit, maxPageLimit)
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		searchLower := strings.ToLower(strings.TrimSpace(f.Search))
+		var out []RefinerItem
+		for _, it := range s.memRefinerItems {
+			if f.UpgradeOnly && !it.UpgradeCandidate {
+				continue
+			}
+			if f.MediaType != "" && !strings.EqualFold(it.MediaType, f.MediaType) {
+				continue
+			}
+			if f.LibraryName != "" && !strings.EqualFold(it.LibraryName, f.LibraryName) {
+				continue
+			}
+			if f.StorageType != "" && it.StorageType != f.StorageType {
+				continue
+			}
+			if searchLower != "" && !strings.Contains(strings.ToLower(it.Title), searchLower) && !strings.Contains(strings.ToLower(it.FilePath), searchLower) {
+				continue
+			}
+			out = append(out, it)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Score != out[j].Score {
+				return out[i].Score < out[j].Score
+			}
+			return out[i].ItemID < out[j].ItemID
+		})
+		total := len(out)
+		if offset >= total {
+			return []RefinerItem{}, total, nil
+		}
+		end := offset + limit
+		if end > total {
+			end = total
+		}
+		return out[offset:end], total, nil
+	}
+
+	var where []string
+	var args []any
+	if f.UpgradeOnly {
+		where = append(where, `upgrade_candidate = 1`)
+	}
+	if v := strings.TrimSpace(f.MediaType); v != "" {
+		where = append(where, `LOWER(media_type) = LOWER(?)`)
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(f.LibraryName); v != "" {
+		where = append(where, `library_name = ?`)
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(f.StorageType); v != "" {
+		where = append(where, `storage_type = ?`)
+		args = append(args, v)
+	}
+	if q := strings.TrimSpace(f.Search); q != "" {
+		where = append(where, `(title LIKE ? OR file_path LIKE ?)`)
+		pat := "%" + q + "%"
+		args = append(args, pat, pat)
+	}
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	var total int
+	if err := s.reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM refiner_items`+clause, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count refiner_items: %w", err)
+	}
+	if total == 0 {
+		return []RefinerItem{}, 0, nil
+	}
+
+	qArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT item_id, title, media_type, library_id, library_name, tmdb_id,
+		       file_path, dir_path, is_strm, storage_type, cloud115_file_id, cloud115_cid,
+		       resolution, video_codec, audio_codec, bitrate, size_bytes,
+		       has_hdr, has_dovi, current_quality, target_quality, score,
+		       upgrade_candidate, status, updated_at
+		FROM refiner_items`+clause+`
+		ORDER BY score ASC, item_id ASC
+		LIMIT ? OFFSET ?`, qArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("query refiner_items: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]RefinerItem, 0, limit)
+	for rows.Next() {
+		var it RefinerItem
+		var isSTRM, hdr, dovi, cand int
+		if err := rows.Scan(
+			&it.ItemID, &it.Title, &it.MediaType, &it.LibraryID, &it.LibraryName, &it.TMDBID,
+			&it.FilePath, &it.DirPath, &isSTRM, &it.StorageType, &it.Cloud115FileID, &it.Cloud115CID,
+			&it.Resolution, &it.VideoCodec, &it.AudioCodec, &it.Bitrate, &it.SizeBytes,
+			&hdr, &dovi, &it.CurrentQuality, &it.TargetQuality, &it.Score,
+			&cand, &it.Status, &it.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scan refiner_item: %w", err)
+		}
+		it.IsSTRM = isSTRM == 1
+		it.HasHDR = hdr == 1
+		it.HasDoVi = dovi == 1
+		it.UpgradeCandidate = cand == 1
+		out = append(out, it)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) SaveRefinerPlan(ctx context.Context, p RefinerPlan) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	if p.CreatedAt == "" {
+		p.CreatedAt = nowStr
+	}
+	p.UpdatedAt = nowStr
+
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		s.memRefinerPlans[p.ID] = p
+		s.memMu.Unlock()
+		return nil
+	}
+
+	candBytes := []byte("{}")
+	if p.Candidate != nil {
+		candBytes, _ = json.Marshal(p.Candidate)
+	}
+	stepsBytes, _ := json.Marshal(p.Steps)
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO refiner_plans (
+			id, item_id, title, current_quality, target_quality,
+			source_path, target_path, is_strm, storage_type,
+			cloud115_file_id, cloud115_cid, status, candidate_json,
+			steps_json, last_error, created_at, updated_at, executed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			title = excluded.title,
+			current_quality = excluded.current_quality,
+			target_quality = excluded.target_quality,
+			source_path = excluded.source_path,
+			target_path = excluded.target_path,
+			is_strm = excluded.is_strm,
+			storage_type = excluded.storage_type,
+			cloud115_file_id = excluded.cloud115_file_id,
+			cloud115_cid = excluded.cloud115_cid,
+			status = excluded.status,
+			candidate_json = excluded.candidate_json,
+			steps_json = excluded.steps_json,
+			last_error = excluded.last_error,
+			updated_at = excluded.updated_at,
+			executed_at = excluded.executed_at
+	`, p.ID, p.ItemID, p.Title, p.CurrentQuality, p.TargetQuality,
+		p.SourcePath, p.TargetPath, boolToInt(p.IsSTRM), p.StorageType,
+		p.Cloud115FileID, p.Cloud115CID, string(p.Status), string(candBytes),
+		string(stepsBytes), p.LastError, p.CreatedAt, p.UpdatedAt, p.ExecutedAt)
+	if err != nil {
+		return fmt.Errorf("upsert refiner_plan: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) GetRefinerPlan(ctx context.Context, id string) (RefinerPlan, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return RefinerPlan{}, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		p, ok := s.memRefinerPlans[id]
+		if !ok {
+			return RefinerPlan{}, ErrNotFound
+		}
+		return p, nil
+	}
+
+	var p RefinerPlan
+	var isSTRM int
+	var statusStr, candJSON, stepsJSON string
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT id, item_id, title, current_quality, target_quality,
+		       source_path, target_path, is_strm, storage_type,
+		       cloud115_file_id, cloud115_cid, status, candidate_json,
+		       steps_json, last_error, created_at, updated_at, executed_at
+		FROM refiner_plans WHERE id = ?
+	`, id).Scan(
+		&p.ID, &p.ItemID, &p.Title, &p.CurrentQuality, &p.TargetQuality,
+		&p.SourcePath, &p.TargetPath, &isSTRM, &p.StorageType,
+		&p.Cloud115FileID, &p.Cloud115CID, &statusStr, &candJSON,
+		&stepsJSON, &p.LastError, &p.CreatedAt, &p.UpdatedAt, &p.ExecutedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RefinerPlan{}, ErrNotFound
+	}
+	if err != nil {
+		return RefinerPlan{}, fmt.Errorf("query refiner_plan: %w", err)
+	}
+	p.IsSTRM = isSTRM == 1
+	p.Status = RefinerPlanStatus(statusStr)
+	if candJSON != "" && candJSON != "{}" && candJSON != "null" {
+		var c RefinerCandidate
+		if json.Unmarshal([]byte(candJSON), &c) == nil && (c.Title != "" || c.Source != "" || c.FilePath != "" || c.Cloud115FileID != "") {
+			p.Candidate = &c
+		}
+	}
+	_ = json.Unmarshal([]byte(stepsJSON), &p.Steps)
+	if p.Steps == nil {
+		p.Steps = []string{}
+	}
+	return p, nil
+}
+
+func (s *Store) ListRefinerPlans(ctx context.Context, f RefinerPlanFilter) ([]RefinerPlan, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, err
+	}
+	limit := clampLimit(f.Limit, defaultPageLimit, maxPageLimit)
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		var out []RefinerPlan
+		for _, p := range s.memRefinerPlans {
+			if f.ItemID != "" && p.ItemID != f.ItemID {
+				continue
+			}
+			if f.Status != "" && p.Status != f.Status {
+				continue
+			}
+			out = append(out, p)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		})
+		if offset >= len(out) {
+			return []RefinerPlan{}, nil
+		}
+		end := offset + limit
+		if end > len(out) {
+			end = len(out)
+		}
+		return out[offset:end], nil
+	}
+
+	var where []string
+	var args []any
+	if v := strings.TrimSpace(f.ItemID); v != "" {
+		where = append(where, `item_id = ?`)
+		args = append(args, v)
+	}
+	if f.Status != "" {
+		where = append(where, `status = ?`)
+		args = append(args, string(f.Status))
+	}
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+	args = append(args, limit, offset)
+
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, item_id, title, current_quality, target_quality,
+		       source_path, target_path, is_strm, storage_type,
+		       cloud115_file_id, cloud115_cid, status, candidate_json,
+		       steps_json, last_error, created_at, updated_at, executed_at
+		FROM refiner_plans`+clause+`
+		ORDER BY updated_at DESC
+		LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query refiner_plans: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]RefinerPlan, 0)
+	for rows.Next() {
+		var p RefinerPlan
+		var isSTRM int
+		var statusStr, candJSON, stepsJSON string
+		if err := rows.Scan(
+			&p.ID, &p.ItemID, &p.Title, &p.CurrentQuality, &p.TargetQuality,
+			&p.SourcePath, &p.TargetPath, &isSTRM, &p.StorageType,
+			&p.Cloud115FileID, &p.Cloud115CID, &statusStr, &candJSON,
+			&stepsJSON, &p.LastError, &p.CreatedAt, &p.UpdatedAt, &p.ExecutedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan refiner_plan: %w", err)
+		}
+		p.IsSTRM = isSTRM == 1
+		p.Status = RefinerPlanStatus(statusStr)
+		if candJSON != "" && candJSON != "{}" && candJSON != "null" {
+			var c RefinerCandidate
+			if json.Unmarshal([]byte(candJSON), &c) == nil && (c.Title != "" || c.Source != "" || c.FilePath != "" || c.Cloud115FileID != "") {
+				p.Candidate = &c
+			}
+		}
+		_ = json.Unmarshal([]byte(stepsJSON), &p.Steps)
+		if p.Steps == nil {
+			p.Steps = []string{}
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AppendRefinerHistory(ctx context.Context, entry RefinerHistoryEntry) (int64, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return 0, err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	if entry.CreatedAt == "" {
+		entry.CreatedAt = nowStr
+	}
+	if entry.DetailsJSON == "" {
+		entry.DetailsJSON = "{}"
+	}
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		s.memHistNextID++
+		entry.ID = s.memHistNextID
+		s.memRefinerHist = append(s.memRefinerHist, entry)
+		s.memMu.Unlock()
+		return entry.ID, nil
+	}
+
+	res, err := s.writer.ExecContext(ctx, `
+		INSERT INTO refiner_history (
+			plan_id, item_id, title, action, status, dry_run, message, details_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, entry.PlanID, entry.ItemID, entry.Title, entry.Action, entry.Status,
+		boolToInt(entry.DryRun), entry.Message, entry.DetailsJSON, entry.CreatedAt)
+	if err != nil {
+		return 0, fmt.Errorf("insert refiner_history: %w", err)
+	}
+	id, _ := res.LastInsertId()
+	return id, nil
+}
+
+func (s *Store) ListRefinerHistory(ctx context.Context, f RefinerHistoryFilter) ([]RefinerHistoryEntry, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, err
+	}
+	limit := clampLimit(f.Limit, defaultPageLimit, maxPageLimit)
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		var filtered []RefinerHistoryEntry
+		for i := len(s.memRefinerHist) - 1; i >= 0; i-- {
+			h := s.memRefinerHist[i]
+			if f.PlanID != "" && h.PlanID != f.PlanID {
+				continue
+			}
+			if f.ItemID != "" && h.ItemID != f.ItemID {
+				continue
+			}
+			filtered = append(filtered, h)
+		}
+		if offset >= len(filtered) {
+			return []RefinerHistoryEntry{}, nil
+		}
+		end := offset + limit
+		if end > len(filtered) {
+			end = len(filtered)
+		}
+		return filtered[offset:end], nil
+	}
+
+	var where []string
+	var args []any
+	if v := strings.TrimSpace(f.PlanID); v != "" {
+		where = append(where, `plan_id = ?`)
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(f.ItemID); v != "" {
+		where = append(where, `item_id = ?`)
+		args = append(args, v)
+	}
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+	args = append(args, limit, offset)
+
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, plan_id, item_id, title, action, status, dry_run, message, details_json, created_at
+		FROM refiner_history`+clause+`
+		ORDER BY id DESC
+		LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query refiner_history: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]RefinerHistoryEntry, 0)
+	for rows.Next() {
+		var h RefinerHistoryEntry
+		var dryRunInt int
+		if err := rows.Scan(
+			&h.ID, &h.PlanID, &h.ItemID, &h.Title, &h.Action, &h.Status,
+			&dryRunInt, &h.Message, &h.DetailsJSON, &h.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan refiner_history: %w", err)
+		}
+		h.DryRun = dryRunInt == 1
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RefinerStats(ctx context.Context) (itemsIndexed, upgradeCandidates int, plansByStatus map[string]int, historyCount int, err error) {
+	plansByStatus = map[string]int{}
+	if err = s.EnsureSchema(ctx); err != nil {
+		return
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		itemsIndexed = len(s.memRefinerItems)
+		for _, it := range s.memRefinerItems {
+			if it.UpgradeCandidate {
+				upgradeCandidates++
+			}
+		}
+		for _, p := range s.memRefinerPlans {
+			plansByStatus[string(p.Status)]++
+		}
+		historyCount = len(s.memRefinerHist)
+		return
+	}
+
+	_ = s.reader.QueryRowContext(ctx, `SELECT COUNT(1), COALESCE(SUM(CASE WHEN upgrade_candidate = 1 THEN 1 ELSE 0 END), 0) FROM refiner_items`).Scan(&itemsIndexed, &upgradeCandidates)
+	rows, qErr := s.reader.QueryContext(ctx, `SELECT status, COUNT(1) FROM refiner_plans GROUP BY status`)
+	if qErr == nil {
+		for rows.Next() {
+			var st string
+			var cnt int
+			if rows.Scan(&st, &cnt) == nil {
+				plansByStatus[st] = cnt
+			}
+		}
+		_ = rows.Close()
+	}
+	_ = s.reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM refiner_history`).Scan(&historyCount)
+	return
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func parsePositiveInt(s string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}

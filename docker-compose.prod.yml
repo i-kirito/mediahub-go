@@ -1,0 +1,89 @@
+# MediaHub-Go v2.0.0 — Production 4-in-1 Single-Binary Deployment
+# Replaces legacy 3-container Python stack:
+#   - mediahub                (:10307 Admin + :10308 Portal)
+#   - mediahub-edge           (127.0.0.2:19298 PROXY Protocol v2 -> 127.0.0.1:10308)
+#   - mediahub-webhook-bridge (127.0.0.1:10309 -> http://127.0.0.1:10307)
+#
+# DO NOT start while legacy mediahub/mediahub-edge/mediahub-webhook-bridge are running;
+# use scripts/cutover-stage4.sh (after explicit owner confirmation) and scripts/rollback-stage4.sh.
+
+services:
+  mediahub-go:
+    build:
+      context: .
+      dockerfile: Dockerfile.shadow
+    image: mediahub-go:v2.0.0
+    container_name: mediahub-go
+    restart: unless-stopped
+    network_mode: host
+    user: "${PUID:-0}:${PGID:-0}"
+    mem_limit: 256m
+    env_file:
+      - path: .env.prod
+        required: true
+    environment:
+      - TZ=Asia/Shanghai
+      - MH_HOST=0.0.0.0
+      - MH_PORT=10307
+      - MH_PORTAL_LISTEN=127.0.0.1:10308
+      - MH_EDGE_LISTEN=127.0.0.2:19298
+      - MH_EDGE_UPSTREAM=127.0.0.1:10308
+      - MH_EDGE_TRUSTED=127.0.0.1/32,::1/128
+      - MH_EDGE_HEADER_TIMEOUT=5s
+      - MH_WEBHOOK_BRIDGE_LISTEN=127.0.0.1:10309
+      - MH_WEBHOOK_BRIDGE_UPSTREAM=http://127.0.0.1:10307
+      - MH_LEGACY_UPSTREAM=none
+      - MH_CONFIG_DIR=/app/config
+      - MH_DATA_DIR=/app/data
+      - MH_BACKUP_DIR=/app/data/backups
+      - MH_LOG_LEVEL=info
+      - MH_LOG_FORMAT=json
+      - MH_NOTIFY_DRY_RUN=false
+      - MH_STAGE2_DRY_RUN=false
+      - MH_STAGE3_DRY_RUN=false
+      - EP_PRIVATE_MODE=false
+      - LOCAL_AUTH_ENABLED=true
+      - LOCAL_ADMIN_USERNAME=admin
+      - EP_PUBLIC_BASE_URL=https://ep.xazz.top
+      - EP_EMBY_LINK_BASE=https://emby.ikirito.de
+      - EP_HDHIVE_OAUTH_CALLBACK_BASE=https://mh.ikirito.de
+      - EMBY_HOST=http://192.168.31.213:8096
+      - EP_LIBRARY_NOTIFY_EPISODE_QUIET_SECONDS=300
+      - EP_LIBRARY_NOTIFY_DELETE_AFTER_SECONDS=1800
+      - MH_ROUTES_FILE=/app/routing/routes.yaml
+      - MH_ROUTES_RELOAD_INTERVAL=2s
+      - MH_STATUS_ALLOW_REMOTE=false
+      - MH_TELEMETRY_RETENTION_DAYS=30
+      - MH_QUEUE_CONCURRENCY=2
+      - MH_CLOUD115_BATCH_SIZE=5
+      - MH_CLOUD115_BATCH_COOLDOWN=60s
+      - MH_CLOUD115_CIRCUIT_BREAK=10m
+      - MH_TEMPLATES_DIR=/app/templates
+      - MH_STATIC_DIRS=/app/static
+      - MH_CHANGELOG_PATH=/app/CHANGELOG.md
+      - EP_PLAYBACK_DB_SOURCE=/emby-data/playback_reporting.db
+      - EP_PLAYBACK_DB_SNAPSHOT=/app/data/playback-reporting.snapshot.db
+      - EP_PLAYBACK_DB_SNAPSHOT_INTERVAL=30s
+      - DB_PATH=/emby-data/playback_reporting.db
+      - EP_SYSTEM_DB=/app/data/mediahub.db
+    volumes:
+      - /volume2/docker/mediahub/config:/app/config:ro
+      - /volume2/docker/mediahub-go/prod-data:/app/data
+      # Read-only legacy data for scrape-history grouped view and quality insight cache
+      - /volume2/docker/mediahub/data:/legacy-data:ro
+      - /volume2/docker/emby/data:/emby-data:ro
+      - /volume2/docker/mediahub-go/frontend/templates:/app/templates:ro
+      - /volume2/docker/mediahub-go/frontend/static:/app/static:ro
+      - /volume2/docker/mediahub-go/frontend/CHANGELOG.md:/app/CHANGELOG.md:ro
+      - /volume2/docker/mediahub-go/routing:/app/routing:ro
+      - /volume1/media:/media:ro
+      - /volume1/media/115/115影视:/media/115/115影视:ro
+      - /volume1/media/待上传:/media/待上传
+      - /volume1/CloudNAS/CloudDrive/115open/115:/cloud115:ro
+      - /volume2/docker/cms/config:/cms-config:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:10307/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s

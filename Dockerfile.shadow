@@ -1,0 +1,19 @@
+FROM alpine:latest
+RUN addgroup -g 999 mediahub 2>/dev/null || true \
+    && adduser -D -u 999 -G mediahub -h /app mediahub 2>/dev/null || true \
+    && mkdir -p /app/config /app/data \
+    && chown -R 999:999 /app
+WORKDIR /app
+COPY mediahub-linux-amd64 /usr/local/bin/mediahub
+RUN chmod 0755 /usr/local/bin/mediahub
+ENV TZ=Asia/Shanghai \
+    MH_HOST=0.0.0.0 \
+    MH_PORT=10317 \
+    MH_CONFIG_DIR=/app/config \
+    MH_DATA_DIR=/app/data \
+    MH_LEGACY_UPSTREAM=http://127.0.0.1:10307
+EXPOSE 10317
+USER 999:999
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:${MH_PORT:-10317}/healthz >/dev/null || exit 1
+ENTRYPOINT ["/usr/local/bin/mediahub"]

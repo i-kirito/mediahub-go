@@ -1,0 +1,435 @@
+package plugins
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"mediahub-go/internal/platform/logx"
+	"mediahub-go/internal/platform/throttle"
+)
+
+// Option configures a plugins Service instance.
+type Option func(*Service)
+
+// WithDB wires reader and writer handles for mediahub.db persistence.
+func WithDB(reader, writer *sql.DB) Option {
+	return func(s *Service) {
+		s.dbReader = reader
+		s.dbWriter = writer
+	}
+}
+
+// WithSecretKey sets the explicit key used for AES-256-GCM encryption at rest of plugin secrets.
+// When absent, saving any non-empty sensitive config field fails closed with ErrEncryptionKeyRequired.
+func WithSecretKey(key []byte) Option {
+	return func(s *Service) {
+		if len(key) > 0 {
+			s.secretKey = append([]byte(nil), key...)
+		}
+	}
+}
+
+// WithDryRun forces all plugin actions into non-mutating DryRun mode regardless of request flags.
+func WithDryRun(dryRun bool) Option {
+	return func(s *Service) {
+		s.dryRun = dryRun
+	}
+}
+
+// WithThrottle injects the shared single-point 115 anti-risk BatchThrottle.
+func WithThrottle(bt *throttle.BatchThrottle) Option {
+	return func(s *Service) {
+		if bt != nil {
+			s.throttle = bt
+		}
+	}
+}
+
+// WithBackupDir sets the root directory allowed for user_backup export, list, upload, download, and restore.
+func WithBackupDir(dir string) Option {
+	return func(s *Service) {
+		s.backupDir = strings.TrimSpace(dir)
+	}
+}
+
+// WithEmbyRestarter injects the Emby server restart client.
+func WithEmbyRestarter(c EmbyRestarter) Option {
+	return func(s *Service) { s.embyRestarter = c }
+}
+
+// WithCloud115Client injects the 115 Cloud Drive client.
+func WithCloud115Client(c Cloud115Client) Option {
+	return func(s *Service) { s.cloud115 = c }
+}
+
+// WithQuarkClient injects the Quark Pan client.
+func WithQuarkClient(c QuarkClient) Option {
+	return func(s *Service) { s.quark = c }
+}
+
+// WithCMSClient injects the CMS .strm rebuild callback client.
+func WithCMSClient(c CMSClient) Option {
+	return func(s *Service) { s.cms = c }
+}
+
+// WithTelegramClient injects the Telegram channel reader client.
+func WithTelegramClient(c TelegramClient) Option {
+	return func(s *Service) { s.telegram = c }
+}
+
+// WithGapMatcher injects the gap/request matching provider for tg_channel_monitor.
+func WithGapMatcher(m GapMatcher) Option {
+	return func(s *Service) { s.gapMatcher = m }
+}
+
+// WithHDHiveClient injects the HDHive upstream client.
+func WithHDHiveClient(c HDHiveClient) Option {
+	return func(s *Service) { s.hdhive = c }
+}
+
+// WithNotifier injects the notification sender for auto_expire and view_report.
+func WithNotifier(n Notifier) Option {
+	return func(s *Service) { s.notifier = n }
+}
+
+// WithUserDirectory injects the user directory for auto_expire and user_backup.
+func WithUserDirectory(d UserDirectory) Option {
+	return func(s *Service) { s.users = d }
+}
+
+// WithCollectionSyncer injects the smart collection syncer.
+func WithCollectionSyncer(c CollectionSyncer) Option {
+	return func(s *Service) { s.collections = c }
+}
+
+// WithReportProvider injects the viewing report analytics provider.
+func WithReportProvider(p ReportProvider) Option {
+	return func(s *Service) { s.reports = p }
+}
+
+// WithClock overrides the clock for deterministic testing.
+func WithClock(now func() time.Time) Option {
+	return func(s *Service) {
+		if now != nil {
+			s.nowFn = now
+		}
+	}
+}
+
+// WithLogger injects a structured logger.
+func WithLogger(logger *logx.Logger) Option {
+	return func(s *Service) { s.logger = logger }
+}
+
+// WithTemplatesDir configures the external templates directory used to serve bundled plugin panel HTML.
+func WithTemplatesDir(dir string) Option {
+	return func(s *Service) { s.templatesDir = strings.TrimSpace(dir) }
+}
+
+// Service implements the 14-plugin registry, lifecycle management, and plugin domain operations.
+type Service struct {
+	dbReader *sql.DB
+	dbWriter *sql.DB
+	store    *Store
+
+	secretKey    []byte
+	cipher       secretCipher
+	dryRun       bool
+	backupDir    string
+	templatesDir string
+
+	throttle *throttle.BatchThrottle
+	nowFn    func() time.Time
+	logger   *logx.Logger
+
+	embyRestarter EmbyRestarter
+	cloud115      Cloud115Client
+	quark         QuarkClient
+	cms           CMSClient
+	telegram      TelegramClient
+	gapMatcher    GapMatcher
+	hdhive        HDHiveClient
+	notifier      Notifier
+	users         UserDirectory
+	collections   CollectionSyncer
+	reports       ReportProvider
+
+	registryOrder []string
+	registryMap   map[string]PluginDefinition
+
+	configMu sync.Mutex
+	compat   *compatStore
+}
+
+// NewService constructs a plugins Service. Zero-argument NewService() works in memory with safe DryRun defaults.
+func NewService(opts ...Option) *Service {
+	s := &Service{
+		nowFn:       func() time.Time { return time.Now().UTC() },
+		registryMap: make(map[string]PluginDefinition),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	s.cipher = newSecretCipher(s.secretKey)
+	s.store = NewStore(s.dbReader, s.dbWriter, s.nowFn)
+	s.compat = newCompatStore(s.dbReader, s.dbWriter, s.nowFn)
+	if s.throttle == nil {
+		s.throttle = throttle.NewBatchThrottle(throttle.Config{
+			BatchSize:     5,
+			BatchCooldown: 60 * time.Second,
+			NowFunc:       s.nowFn,
+		})
+	}
+	for _, def := range builtinRegistry() {
+		s.registryOrder = append(s.registryOrder, def.ID)
+		s.registryMap[def.ID] = def
+	}
+	return s
+}
+
+// EnsureSchema idempotently initializes all plugin SQLite tables and seeds the 14 plugins.
+func (s *Service) EnsureSchema(ctx context.Context) error {
+	if err := s.store.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	if s.compat != nil {
+		return s.compat.ensureSchema(ctx)
+	}
+	return nil
+}
+
+// DryRun reports whether service-wide forced DryRun mode is enabled.
+func (s *Service) DryRun() bool {
+	return s != nil && s.dryRun
+}
+
+func (s *Service) resolveDryRun(reqDryRun *bool) bool {
+	if s.dryRun {
+		return true
+	}
+	return boolPtrVal(reqDryRun, true)
+}
+
+func (s *Service) lookupDef(id string) (PluginDefinition, bool) {
+	def, ok := s.registryMap[strings.TrimSpace(id)]
+	return def, ok
+}
+
+// ListPlugins returns all 14 plugins merged with persisted enable/retired states.
+func (s *Service) ListPlugins(ctx context.Context) ([]PluginDefinition, error) {
+	states, err := s.store.getAllStates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PluginDefinition, 0, len(s.registryOrder))
+	for _, id := range s.registryOrder {
+		def := s.registryMap[id]
+		if st, ok := states[id]; ok {
+			def.Enabled = st.Enabled && !def.Retired
+			def.UpdatedAt = st.UpdatedAt
+		}
+		if def.Retired {
+			def.Enabled = false
+		}
+		out = append(out, s.enrichPlugin(ctx, def))
+	}
+	return out, nil
+}
+
+// GetPlugin returns a single plugin definition with live state.
+func (s *Service) GetPlugin(ctx context.Context, id string) (PluginDefinition, error) {
+	def, ok := s.lookupDef(id)
+	if !ok {
+		return PluginDefinition{}, fmt.Errorf("%w: plugin %q", ErrNotFound, id)
+	}
+	states, err := s.store.getAllStates(ctx)
+	if err != nil {
+		return PluginDefinition{}, err
+	}
+	if st, exists := states[def.ID]; exists {
+		def.Enabled = st.Enabled && !def.Retired
+		def.UpdatedAt = st.UpdatedAt
+	}
+	if def.Retired {
+		def.Enabled = false
+	}
+	return s.enrichPlugin(ctx, def), nil
+}
+
+// EnablePlugin enables a non-retired plugin. Attempting to enable a retired plugin (e.g. re0_to_fcloudpan)
+// fails with ErrPluginRetired.
+func (s *Service) EnablePlugin(ctx context.Context, id string) (PluginDefinition, error) {
+	def, ok := s.lookupDef(id)
+	if !ok {
+		return PluginDefinition{}, fmt.Errorf("%w: plugin %q", ErrNotFound, id)
+	}
+	if def.Retired {
+		s.store.appendLog(ctx, def.ID, "warn", "blocked attempt to enable retired plugin")
+		return PluginDefinition{}, fmt.Errorf("%w: %s", ErrPluginRetired, def.ID)
+	}
+	st, err := s.store.setPluginEnabled(ctx, def.ID, true)
+	if err != nil {
+		return PluginDefinition{}, err
+	}
+	def.Enabled = st.Enabled
+	def.UpdatedAt = st.UpdatedAt
+	s.store.appendLog(ctx, def.ID, "info", "plugin enabled")
+	return def, nil
+}
+
+// DisablePlugin disables an existing plugin.
+func (s *Service) DisablePlugin(ctx context.Context, id string) (PluginDefinition, error) {
+	def, ok := s.lookupDef(id)
+	if !ok {
+		return PluginDefinition{}, fmt.Errorf("%w: plugin %q", ErrNotFound, id)
+	}
+	if def.Retired {
+		def.Enabled = false
+		return def, nil
+	}
+	st, err := s.store.setPluginEnabled(ctx, def.ID, false)
+	if err != nil {
+		return PluginDefinition{}, err
+	}
+	def.Enabled = st.Enabled
+	def.UpdatedAt = st.UpdatedAt
+	s.store.appendLog(ctx, def.ID, "info", "plugin disabled")
+	return def, nil
+}
+
+// TogglePlugin flips a plugin's enabled state; enabling a retired plugin is rejected with ErrPluginRetired.
+func (s *Service) TogglePlugin(ctx context.Context, id string, explicitEnable *bool) (PluginDefinition, error) {
+	cur, err := s.GetPlugin(ctx, id)
+	if err != nil {
+		return PluginDefinition{}, err
+	}
+	target := !cur.Enabled
+	if explicitEnable != nil {
+		target = *explicitEnable
+	}
+	if target {
+		return s.EnablePlugin(ctx, id)
+	}
+	return s.DisablePlugin(ctx, id)
+}
+
+// GetPluginConfig returns the strictly sanitized plugin configuration (secrets redacted to has_<field> + mask).
+func (s *Service) GetPluginConfig(ctx context.Context, id string) (PluginConfigView, error) {
+	def, err := s.GetPlugin(ctx, id)
+	if err != nil {
+		return PluginConfigView{}, err
+	}
+	row, err := s.store.getRawConfig(ctx, def.ID)
+	if err != nil {
+		return PluginConfigView{}, err
+	}
+	return PluginConfigView{
+		PluginID:  def.ID,
+		Enabled:   def.Enabled,
+		Retired:   def.Retired,
+		Config:    sanitizeConfigMap(row.Config, s.cipher),
+		UpdatedBy: row.UpdatedBy,
+		UpdatedAt: row.UpdatedAt,
+	}, nil
+}
+
+// SavePluginConfig updates a plugin's configuration, preserving omitted/placeholder secrets
+// and encrypting new secrets with AES-256-GCM (fail-closed if no encryption key is configured).
+func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[string]any, actor string) (PluginConfigView, error) {
+	def, err := s.GetPlugin(ctx, id)
+	if err != nil {
+		return PluginConfigView{}, err
+	}
+	if def.Retired {
+		return PluginConfigView{}, fmt.Errorf("%w: %s config is read-only", ErrPluginRetired, def.ID)
+	}
+	if incoming == nil {
+		return PluginConfigView{}, fmt.Errorf("%w: config object is required", ErrInvalidArgument)
+	}
+
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+
+	existingRow, err := s.store.getRawConfig(ctx, def.ID)
+	if err != nil {
+		return PluginConfigView{}, err
+	}
+	merged, err := mergeAndEncryptConfigMap(existingRow.Config, incoming, s.cipher)
+	if err != nil {
+		return PluginConfigView{}, err
+	}
+	saved, err := s.store.saveRawConfig(ctx, def.ID, merged, strings.TrimSpace(actor))
+	if err != nil {
+		return PluginConfigView{}, err
+	}
+	s.store.appendLog(ctx, def.ID, "info", "configuration updated")
+	return PluginConfigView{
+		PluginID:  def.ID,
+		Enabled:   def.Enabled,
+		Retired:   def.Retired,
+		Config:    sanitizeConfigMap(saved.Config, s.cipher),
+		UpdatedBy: saved.UpdatedBy,
+		UpdatedAt: saved.UpdatedAt,
+	}, nil
+}
+
+// ListPluginLogs returns persisted logs for a plugin.
+func (s *Service) ListPluginLogs(ctx context.Context, id, level string, limit int) ([]PluginLogEntry, error) {
+	if _, ok := s.lookupDef(id); !ok {
+		return nil, fmt.Errorf("%w: plugin %q", ErrNotFound, id)
+	}
+	return s.store.listLogs(ctx, id, level, limit)
+}
+
+// ClearPluginLogs deletes persisted logs for a plugin.
+func (s *Service) ClearPluginLogs(ctx context.Context, id string) error {
+	if _, ok := s.lookupDef(id); !ok {
+		return fmt.Errorf("%w: plugin %q", ErrNotFound, id)
+	}
+	return s.store.clearLogs(ctx, id)
+}
+
+func (s *Service) configBool(ctx context.Context, pluginID, key string, fallback bool) bool {
+	row, err := s.store.getRawConfig(ctx, pluginID)
+	if err != nil {
+		return fallback
+	}
+	if v, ok := row.Config[key].(bool); ok {
+		return v
+	}
+	return fallback
+}
+
+func (s *Service) configInt(ctx context.Context, pluginID, key string, fallback int) int {
+	row, err := s.store.getRawConfig(ctx, pluginID)
+	if err != nil {
+		return fallback
+	}
+	switch v := row.Config[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	default:
+		return fallback
+	}
+}
+
+func (s *Service) configString(ctx context.Context, pluginID, key, fallback string) string {
+	row, err := s.store.getRawConfig(ctx, pluginID)
+	if err != nil {
+		return fallback
+	}
+	if v, ok := row.Config[key].(string); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return fallback
+}

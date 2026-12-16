@@ -1,0 +1,458 @@
+package plugins
+
+import (
+	"errors"
+	"time"
+)
+
+// DomainName identifies the MediaHub plugin center and plugin business runtime domain.
+const DomainName = "plugins"
+
+// SQLiteTimeLayout is the fixed-width UTC timestamp layout required for all SQLite text columns.
+const SQLiteTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+var (
+	// ErrNotFound indicates a requested plugin, job, rule, record, or backup file does not exist.
+	ErrNotFound = errors.New("plugins: resource not found")
+	// ErrInvalidArgument indicates invalid caller input or malformed payload.
+	ErrInvalidArgument = errors.New("plugins: invalid argument")
+	// ErrPluginRetired indicates an attempt to enable or execute a permanently retired plugin (e.g. re0_to_fcloudpan).
+	ErrPluginRetired = errors.New("plugins: plugin is retired and cannot be enabled")
+	// ErrPluginDisabled indicates an attempt to run a disabled plugin operation.
+	ErrPluginDisabled = errors.New("plugins: plugin is disabled")
+	// ErrEncryptionKeyRequired indicates an attempt to persist non-empty secret config without an explicit encryption key.
+	ErrEncryptionKeyRequired = errors.New("plugins: encryption key is required to persist secret credentials")
+	// ErrPathTraversal indicates a rejected path traversal or symlink escape attempt in user_backup.
+	ErrPathTraversal = errors.New("plugins: path traversal or symlink escape forbidden")
+	// ErrConfirmationRequired indicates a destructive or live mutation requires explicit confirm=true.
+	ErrConfirmationRequired = errors.New("plugins: explicit confirm=true is required")
+	// ErrInvalidStateTransition indicates a job or resource cannot transition from its current state.
+	ErrInvalidStateTransition = errors.New("plugins: invalid state transition")
+	// ErrDependencyNotConfigured indicates a required external gateway is not wired.
+	ErrDependencyNotConfigured = errors.New("plugins: required external dependency is not configured")
+)
+
+func formatSQLiteTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(SQLiteTimeLayout)
+}
+
+func boolPtrVal(b *bool, fallback bool) bool {
+	if b == nil {
+		return fallback
+	}
+	return *b
+}
+
+// PluginDefinition describes the static metadata and runtime state of one of the 14 built-in plugins.
+type PluginDefinition struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Version       string            `json:"version"`
+	Description   string            `json:"description"`
+	Stage         string            `json:"stage"`
+	Category      string            `json:"category"`
+	Enabled       bool              `json:"enabled"`
+	Retired       bool              `json:"retired"`
+	HasPanel      bool              `json:"has_panel"`
+	Icon          string            `json:"icon"`
+	IconColor     string            `json:"icon_color"`
+	Author        string            `json:"author"`
+	Compatibility string            `json:"compatibility"`
+	Permissions   []string          `json:"permissions"`
+	Panel         *PluginPanelMeta  `json:"panel,omitempty"`
+	Runtime       PluginRuntimeMeta `json:"runtime"`
+	MergedIDs     []string          `json:"merged_ids,omitempty"`
+	Routes        []string          `json:"routes,omitempty"`
+	SecretKeys    []string          `json:"secret_keys,omitempty"`
+	UpdatedAt     string            `json:"updated_at,omitempty"`
+}
+
+// PluginPanelMeta mirrors the legacy PluginBase.get_panel_meta payload consumed by plugin-center.js.
+type PluginPanelMeta struct {
+	ButtonText  string `json:"button_text"`
+	ButtonIcon  string `json:"button_icon"`
+	ButtonColor string `json:"button_color"`
+	HideConfig  bool   `json:"hide_config"`
+	Style       string `json:"style,omitempty"`
+	Script      string `json:"script,omitempty"`
+}
+
+// PluginRuntimeMeta mirrors the legacy runtime block rendered on plugin cards.
+type PluginRuntimeMeta struct {
+	LastRun    string `json:"last_run"`
+	NextRun    string `json:"next_run"`
+	Logs24h    int    `json:"logs_24h"`
+	Errors24h  int    `json:"errors_24h"`
+	RouteCount int    `json:"route_count"`
+}
+
+// PluginConfigView represents a strictly sanitized plugin configuration returned to HTTP callers.
+// Sensitive fields are never returned in plaintext; only masked previews and has_<field> flags are included.
+type PluginConfigView struct {
+	PluginID  string         `json:"plugin_id"`
+	Enabled   bool           `json:"enabled"`
+	Retired   bool           `json:"retired"`
+	Config    map[string]any `json:"config"`
+	UpdatedBy string         `json:"updated_by,omitempty"`
+	UpdatedAt string         `json:"updated_at,omitempty"`
+}
+
+// PluginLogEntry represents one persisted log line in plugin_logs.
+type PluginLogEntry struct {
+	ID        int64  `json:"id"`
+	PluginID  string `json:"plugin_id"`
+	Level     string `json:"level"`
+	Message   string `json:"message"`
+	CreatedAt string `json:"created_at"`
+}
+
+// ---------------- tg_channel_monitor ----------------
+
+// TGChannelConfig configures one monitored Telegram public channel.
+type TGChannelConfig struct {
+	Name    string `json:"name"`
+	URL     string `json:"url"`
+	Enabled bool   `json:"enabled"`
+}
+
+// TGChannelState represents persisted scan state for one monitored Telegram channel.
+type TGChannelState struct {
+	Name          string `json:"name"`
+	URL           string `json:"url"`
+	Enabled       bool   `json:"enabled"`
+	LastMessageID int64  `json:"last_message_id"`
+	LastScanAt    string `json:"last_scan_at,omitempty"`
+	LastStatus    string `json:"last_status,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+	ScannedTotal  int64  `json:"scanned_total"`
+	MatchedTotal  int64  `json:"matched_total"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
+}
+
+// TGMatchRecord represents one deduplicated match record in tg_channel_monitor_state.
+type TGMatchRecord struct {
+	DedupeKey string         `json:"dedupe_key"`
+	Channel   string         `json:"channel"`
+	MessageID int64          `json:"message_id"`
+	Title     string         `json:"title"`
+	TMDBID    string         `json:"tmdb_id,omitempty"`
+	Season    int            `json:"season,omitempty"`
+	Episode   int            `json:"episode,omitempty"`
+	ShareURL  string         `json:"share_url,omitempty"`
+	MatchKind string         `json:"match_kind,omitempty"` // gap, request, missing
+	Status    string         `json:"status"`
+	DryRun    bool           `json:"dry_run"`
+	Detail    map[string]any `json:"detail,omitempty"`
+	CreatedAt string         `json:"created_at"`
+	UpdatedAt string         `json:"updated_at"`
+}
+
+// TGScanRequest triggers a Telegram channel monitor scan.
+type TGScanRequest struct {
+	Channel string `json:"channel,omitempty"`
+	DryRun  *bool  `json:"dry_run,omitempty"`
+	Limit   int    `json:"limit,omitempty"`
+}
+
+// TGScanResult summarizes a Telegram channel monitor scan run.
+type TGScanResult struct {
+	Status       string          `json:"status"`
+	DryRun       bool            `json:"dry_run"`
+	ScannedMsgs  int             `json:"scanned_messages"`
+	MatchedCount int             `json:"matched_count"`
+	SkippedDupes int             `json:"skipped_duplicates"`
+	Transferred  int             `json:"transferred"`
+	Matches      []TGMatchRecord `json:"matches"`
+	Message      string          `json:"message,omitempty"`
+	ExecutedAt   string          `json:"executed_at"`
+}
+
+// ---------------- quark115 ----------------
+
+// QuarkParseRequest asks to parse a Quark share link.
+type QuarkParseRequest struct {
+	ShareURL string `json:"share_url"`
+	Share    string `json:"share,omitempty"`
+	Passcode string `json:"passcode,omitempty"`
+}
+
+// QuarkSubmitRequest submits a Quark-to-115 transfer job.
+type QuarkSubmitRequest struct {
+	ShareURL    string           `json:"share_url"`
+	Passcode    string           `json:"passcode,omitempty"`
+	TargetCID   string           `json:"target_cid,omitempty"`
+	TargetPath  string           `json:"target_path,omitempty"`
+	SeriesID    string           `json:"series_id,omitempty"`
+	SeriesName  string           `json:"series_name,omitempty"`
+	Items       []map[string]any `json:"items,omitempty"`
+	RebuildSTRM *bool            `json:"rebuild_strm,omitempty"`
+	DryRun      *bool            `json:"dry_run,omitempty"`
+}
+
+// QuarkJobItem describes one file inside a quark115 job.
+type QuarkJobItem struct {
+	Index     int    `json:"index"`
+	FileID    string `json:"file_id"`
+	FileName  string `json:"file_name"`
+	Size      int64  `json:"size"`
+	Season    int    `json:"season,omitempty"`
+	Episode   int    `json:"episode,omitempty"`
+	Status    string `json:"status"`
+	FileID115 string `json:"file_id_115,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// Quark115Job represents a persisted job in quark115_jobs.
+type Quark115Job struct {
+	ID             string         `json:"id"`
+	ShareURL       string         `json:"share_url"`
+	ShareCode      string         `json:"share_code"`
+	HasPasscode    bool           `json:"has_passcode"`
+	TargetCID      string         `json:"target_cid"`
+	TargetPath     string         `json:"target_path,omitempty"`
+	SeriesID       string         `json:"series_id,omitempty"`
+	SeriesName     string         `json:"series_name,omitempty"`
+	Status         string         `json:"status"`
+	DryRun         bool           `json:"dry_run"`
+	TotalItems     int            `json:"total_items"`
+	ProcessedItems int            `json:"processed_items"`
+	Items          []QuarkJobItem `json:"items"`
+	STRMRebuilt    bool           `json:"strm_rebuilt"`
+	LastError      string         `json:"last_error,omitempty"`
+	CreatedAt      string         `json:"created_at"`
+	UpdatedAt      string         `json:"updated_at"`
+	FinishedAt     string         `json:"finished_at,omitempty"`
+}
+
+// ---------------- hdhive ----------------
+
+// HDHiveSearchRequest queries HDHive resources.
+type HDHiveSearchRequest struct {
+	Query     string `json:"query"`
+	MediaType string `json:"media_type,omitempty"`
+	TMDBID    string `json:"tmdb_id,omitempty"`
+	Page      int    `json:"page,omitempty"`
+}
+
+// HDHiveCheckinRequest triggers a daily HDHive checkin.
+type HDHiveCheckinRequest struct {
+	AccountID string `json:"account_id,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	DryRun    *bool  `json:"dry_run,omitempty"`
+}
+
+// HDHiveUnlockRequest unlocks an HDHive resource.
+type HDHiveUnlockRequest struct {
+	Slug       string `json:"slug"`
+	ResourceID string `json:"resource_id,omitempty"`
+	Title      string `json:"title,omitempty"`
+	DryRun     *bool  `json:"dry_run,omitempty"`
+}
+
+// HDHiveUnlockRecord represents a persisted unlock history item.
+type HDHiveUnlockRecord struct {
+	ID         int64          `json:"id"`
+	Slug       string         `json:"slug"`
+	Title      string         `json:"title"`
+	ResourceID string         `json:"resource_id,omitempty"`
+	ShareURL   string         `json:"share_url,omitempty"`
+	PointsCost int            `json:"points_cost"`
+	Origin     string         `json:"origin,omitempty"`
+	Status     string         `json:"status"`
+	DryRun     bool           `json:"dry_run"`
+	Detail     map[string]any `json:"detail,omitempty"`
+	ResultData map[string]any `json:"result_data,omitempty"`
+	CreatedAt  string         `json:"created_at"`
+}
+
+// HDHiveCheckinRecord represents a persisted checkin history item.
+type HDHiveCheckinRecord struct {
+	ID           int64  `json:"id"`
+	AccountID    string `json:"account_id"`
+	CheckinDate  string `json:"checkin_date,omitempty"`
+	TriggerType  string `json:"trigger_type,omitempty"`
+	Mode         string `json:"mode"`
+	PointsEarned int    `json:"points_earned"`
+	PointsDelta  int    `json:"points_delta"`
+	Status       string `json:"status"`
+	DryRun       bool   `json:"dry_run"`
+	Message      string `json:"message"`
+	CreatedAt    string `json:"created_at"`
+}
+
+// ---------------- auto_expire ----------------
+
+// AutoExpirePreviewItem describes a user approaching or past expiration.
+type AutoExpirePreviewItem struct {
+	UserID    string `json:"user_id"`
+	Username  string `json:"username"`
+	Name      string `json:"name"`
+	ExpiresAt string `json:"expires_at"`
+	Expire    string `json:"expire"`
+	DaysLeft  int    `json:"days_left"`
+	Expired   bool   `json:"expired"`
+	IsDeleted bool   `json:"is_deleted"`
+	Action    string `json:"action"`
+}
+
+// AutoExpireRunRequest triggers an auto_expire notification scan.
+type AutoExpireRunRequest struct {
+	RemindDays int   `json:"remind_days,omitempty"`
+	DryRun     *bool `json:"dry_run,omitempty"`
+}
+
+// AutoExpireRunResult reports the outcome of an auto_expire run.
+type AutoExpireRunResult struct {
+	Status       string                  `json:"status"`
+	DryRun       bool                    `json:"dry_run"`
+	RemindDays   int                     `json:"remind_days"`
+	MatchedCount int                     `json:"matched_count"`
+	Notified     int                     `json:"notified"`
+	Items        []AutoExpirePreviewItem `json:"items"`
+	ExecutedAt   string                  `json:"executed_at"`
+}
+
+// ---------------- emby_restart ----------------
+
+// EmbyRestartTriggerRequest triggers a manual or scheduled Emby restart.
+type EmbyRestartTriggerRequest struct {
+	ServerID string `json:"server_id,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	DryRun   *bool  `json:"dry_run,omitempty"`
+}
+
+// EmbyRestartRecord represents one row in emby_restart_history.
+type EmbyRestartRecord struct {
+	ID        int64  `json:"id"`
+	Time      string `json:"time"`
+	ServerID  string `json:"server_id"`
+	Mode      string `json:"mode"`
+	Success   bool   `json:"success"`
+	DryRun    bool   `json:"dry_run"`
+	Detail    string `json:"detail"`
+	CreatedAt string `json:"created_at"`
+}
+
+// ---------------- notify_template ----------------
+
+// NotifyTemplatePreviewRequest renders a notification template safely with sample variables.
+type NotifyTemplatePreviewRequest struct {
+	TemplateKey  string            `json:"template_key"`
+	Template     string            `json:"template,omitempty"`
+	TemplateText string            `json:"template_text,omitempty"`
+	Variables    map[string]string `json:"variables,omitempty"`
+}
+
+// NotifyTemplatePreviewResult contains the rendered preview output.
+type NotifyTemplatePreviewResult struct {
+	Status      string   `json:"status"`
+	Success     bool     `json:"success"`
+	TemplateKey string   `json:"template_key"`
+	Rendered    string   `json:"rendered"`
+	Preview     string   `json:"preview"`
+	Variables   []string `json:"variables_used,omitempty"`
+}
+
+// ---------------- smart_collections ----------------
+
+// SmartCollectionRule represents a persisted rule in smart_collection_rules.
+type SmartCollectionRule struct {
+	ID           int64          `json:"id"`
+	Name         string         `json:"name"`
+	SourceType   string         `json:"source_type"`
+	SourceConfig map[string]any `json:"source_config"`
+	MinRating    float64        `json:"min_rating"`
+	UpdateMode   string         `json:"update_mode"`
+	Enabled      bool           `json:"enabled"`
+	LastSyncAt   string         `json:"last_sync_at,omitempty"`
+	LastCount    int            `json:"last_count"`
+	CreatedAt    string         `json:"created_at"`
+	UpdatedAt    string         `json:"updated_at"`
+}
+
+// SmartCollectionSyncRequest triggers collection synchronization.
+type SmartCollectionSyncRequest struct {
+	RuleID int64 `json:"rule_id,omitempty"`
+	DryRun *bool `json:"dry_run,omitempty"`
+}
+
+// SmartCollectionSyncResult reports sync results.
+type SmartCollectionSyncResult struct {
+	Status     string           `json:"status"`
+	DryRun     bool             `json:"dry_run"`
+	Synced     int              `json:"synced"`
+	TotalItems int              `json:"total_items"`
+	Details    []map[string]any `json:"details"`
+	ExecutedAt string           `json:"executed_at"`
+}
+
+// ---------------- user_backup ----------------
+
+// BackupFileInfo describes one backup artifact inside backupDir.
+type BackupFileInfo struct {
+	Filename  string `json:"filename"`
+	Size      int64  `json:"size"`
+	SizeBytes int64  `json:"size_bytes"`
+	CreatedAt string `json:"created_at"`
+}
+
+// BackupExportRequest configures an export of Emby users to backupDir.
+type BackupExportRequest struct {
+	Filename string `json:"filename,omitempty"`
+	Format   string `json:"format,omitempty"` // json (default) or csv
+}
+
+// BackupRestoreRequest configures restoring users from a backup file inside backupDir.
+type BackupRestoreRequest struct {
+	Filename string `json:"filename"`
+	Mode     string `json:"mode,omitempty"` // incremental (default) or overwrite
+	Confirm  bool   `json:"confirm"`
+	DryRun   *bool  `json:"dry_run,omitempty"`
+}
+
+// BackupRestoreResult reports restore or dry-run preview results.
+type BackupRestoreResult struct {
+	Status     string `json:"status"`
+	Filename   string `json:"filename"`
+	Mode       string `json:"mode"`
+	DryRun     bool   `json:"dry_run"`
+	Confirmed  bool   `json:"confirmed"`
+	UserCount  int    `json:"user_count"`
+	Restored   int    `json:"restored"`
+	ExecutedAt string `json:"executed_at"`
+}
+
+// ---------------- view_report ----------------
+
+// ViewReportSendRequest triggers generating and optionally sending a viewing report.
+type ViewReportSendRequest struct {
+	ReportType string `json:"report_type,omitempty"` // daily, weekly, monthly, yearly
+	Target     string `json:"target,omitempty"`
+	DryRun     *bool  `json:"dry_run,omitempty"`
+}
+
+// ViewReportPayload holds a generated viewing report preview.
+type ViewReportPayload struct {
+	ReportType   string           `json:"report_type"`
+	PeriodLabel  string           `json:"period_label"`
+	TotalPlays   int              `json:"total_plays"`
+	TotalMinutes int              `json:"total_minutes"`
+	ActiveUsers  int              `json:"active_users"`
+	TopItems     []map[string]any `json:"top_items"`
+	SummaryText  string           `json:"summary_text"`
+	GeneratedAt  string           `json:"generated_at"`
+}
+
+// ---------------- cloud115 ----------------
+
+// Cloud115TransferRequest transfers a 115 share link to a destination CID.
+type Cloud115TransferRequest struct {
+	ShareURL    string `json:"share_url"`
+	Passcode    string `json:"passcode,omitempty"`
+	TargetCID   string `json:"target_cid"`
+	RebuildSTRM *bool  `json:"rebuild_strm,omitempty"`
+	DryRun      *bool  `json:"dry_run,omitempty"`
+}

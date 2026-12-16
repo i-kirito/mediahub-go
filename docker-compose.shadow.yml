@@ -1,0 +1,80 @@
+# MediaHub-Go v2.0 Stage 4 — NAS Shadow / Pre-Cutover Canary Deployment
+# Runs alongside production MediaHub (:10307/:10308/:19298/:10309) on non-conflicting
+# shadow ports (:10317/:10318/:19299/:10319) with ZERO impact on production containers.
+
+services:
+  mediahub-go-shadow:
+    build:
+      context: .
+      dockerfile: Dockerfile.shadow
+    image: mediahub-go:v2.0.0-shadow
+    container_name: mediahub-go-shadow
+    restart: unless-stopped
+    network_mode: host
+    # Run as UID/GID 0 (matching legacy mediahub container) so read-only /emby-data/playback_reporting.db
+    # can be synced directly without relying on the legacy Python snapshot generator.
+    # All production directories (/app/config, /legacy-data, /emby-data, /app/templates, /app/static) remain strictly :ro.
+    user: "${PUID:-0}:${PGID:-0}"
+    mem_limit: 128m
+    env_file:
+      - path: .env.shadow
+        required: false
+    environment:
+      - TZ=Asia/Shanghai
+      - MH_HOST=0.0.0.0
+      - MH_PORT=10317
+      - MH_LEGACY_UPSTREAM=none
+      - MH_CONFIG_DIR=/app/config
+      - MH_DATA_DIR=/app/data
+      - MH_LOG_LEVEL=info
+      - MH_LOG_FORMAT=json
+      # Shadow safety: DryRun prevents duplicate Telegram/WeCom notifications and any 115/Quark/Emby/downloader mutations
+      - MH_NOTIFY_DRY_RUN=true
+      - MH_STAGE2_DRY_RUN=true
+      - MH_STAGE3_DRY_RUN=true
+      - EP_PRIVATE_MODE=false
+      - MH_BACKUP_DIR=/app/data/backups
+      # Stage 4: Dynamic Strangler Fig hot-reload via routes.yaml (2s polling, zero-restart rollback)
+      - MH_ROUTES_FILE=/app/routing/routes.yaml
+      - MH_ROUTES_RELOAD_INTERVAL=2s
+      - MH_STATUS_ALLOW_REMOTE=false
+      - MH_TELEMETRY_RETENTION_DAYS=30
+      - MH_QUEUE_CONCURRENCY=2
+      - MH_CLOUD115_BATCH_SIZE=5
+      - MH_CLOUD115_BATCH_COOLDOWN=60s
+      - MH_CLOUD115_CIRCUIT_BREAK=10m
+      # Stage 4: Read-only extracted frontend templates, static assets, and v2.0.0 synced CHANGELOG.md
+      - MH_TEMPLATES_DIR=/app/templates
+      - MH_STATIC_DIRS=/app/static
+      - MH_CHANGELOG_PATH=/app/CHANGELOG.md
+      - EP_PUBLIC_BASE_URL=https://ep.xazz.top
+      # PlaybackReporting atomic snapshot sync directly from live Emby DB (:ro) -> local snapshot
+      - EP_PLAYBACK_DB_SOURCE=/emby-data/playback_reporting.db
+      - EP_PLAYBACK_DB_SNAPSHOT=/app/data/playback-reporting.snapshot.db
+      - EP_PLAYBACK_DB_SNAPSHOT_INTERVAL=30s
+      # 4-in-1 loopback shadow listeners (zero conflict with production :10307/:10308/:19298/:10309)
+      - MH_PORTAL_LISTEN=127.0.0.1:10318
+      - MH_EDGE_LISTEN=127.0.0.1:19299
+      - MH_EDGE_UPSTREAM=127.0.0.1:10318
+      - MH_EDGE_TRUSTED=127.0.0.1/32,::1/128
+      - MH_EDGE_HEADER_TIMEOUT=5s
+      - MH_WEBHOOK_BRIDGE_LISTEN=127.0.0.1:10319
+      - MH_WEBHOOK_BRIDGE_UPSTREAM=http://127.0.0.1:10317
+      # Isolated shadow copy of legacy mediahub.db (migrated to schema 0004 in /app/data)
+      - DB_PATH=/emby-data/playback_reporting.db
+      - EP_SYSTEM_DB=/app/data/mediahub.db
+    volumes:
+      - /volume2/docker/mediahub/config:/app/config:ro
+      - /volume2/docker/mediahub/data:/legacy-data:ro
+      - /volume2/docker/emby/data:/emby-data:ro
+      - /volume2/docker/mediahub-go/frontend/templates:/app/templates:ro
+      - /volume2/docker/mediahub-go/frontend/static:/app/static:ro
+      - /volume2/docker/mediahub-go/frontend/CHANGELOG.md:/app/CHANGELOG.md:ro
+      - /volume2/docker/mediahub-go/routing:/app/routing:ro
+      - /volume2/docker/mediahub-go/data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:10317/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s

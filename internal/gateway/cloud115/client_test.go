@@ -1,0 +1,471 @@
+package cloud115
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"mediahub-go/internal/platform/throttle"
+)
+
+func TestCloud115ListFoldersCheckQuotaAndMutateThrottle(t *testing.T) {
+	const cookie = "UID=123456_A1_1700000000; CID=cidsecret987654; SEID=seidsecretabcdef; KID=kidsecret112233"
+
+	var sleepCalls atomic.Int32
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	bt := throttle.NewBatchThrottle(throttle.Config{
+		BatchSize:            2,
+		BatchCooldown:        30 * time.Second,
+		CircuitBreakDuration: 5 * time.Minute,
+		NowFunc:              nowFn,
+		SleepFunc: func(ctx context.Context, d time.Duration) error {
+			sleepCalls.Add(1)
+			advance(d)
+			return nil
+		},
+	})
+
+	var moveCalls, deleteCalls, shareCalls atomic.Int32
+	mux := http.NewServeMux()
+	checkCookie := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Cookie") != cookie {
+			http.Error(w, "invalid cookie: "+cookie, http.StatusUnauthorized)
+			return false
+		}
+		return true
+	}
+
+	mux.HandleFunc("/files", func(w http.ResponseWriter, r *http.Request) {
+		if !checkCookie(w, r) {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state": true,
+			"data": []map[string]any{
+				{"cid": "1001", "pid": "0", "n": "影视", "c": 12},
+				{"cid": "1002", "pid": "0", "n": "动漫", "c": 5},
+				{"fid": "9001", "cid": "0", "n": "readme.txt"}, // file, not folder
+			},
+		})
+	})
+
+	mux.HandleFunc("/files/index_info", func(w http.ResponseWriter, r *http.Request) {
+		if !checkCookie(w, r) {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state": true,
+			"data": map[string]any{
+				"space_info": map[string]any{
+					"all_total":  map[string]any{"size": int64(1000000)},
+					"all_use":    map[string]any{"size": int64(250000)},
+					"all_remain": map[string]any{"size": int64(750000)},
+				},
+			},
+		})
+	})
+
+	mux.HandleFunc("/files/move", func(w http.ResponseWriter, r *http.Request) {
+		if !checkCookie(w, r) {
+			return
+		}
+		moveCalls.Add(1)
+		_ = r.ParseForm()
+		if r.FormValue("pid") != "2002" || r.FormValue("fid[0]") != "f1" {
+			http.Error(w, "unexpected move params", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "message": "moved"})
+	})
+
+	mux.HandleFunc("/rb/delete", func(w http.ResponseWriter, r *http.Request) {
+		if !checkCookie(w, r) {
+			return
+		}
+		deleteCalls.Add(1)
+		_ = r.ParseForm()
+		if r.FormValue("fid[0]") != "f2" {
+			http.Error(w, "unexpected delete params", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "message": "deleted"})
+	})
+
+	mux.HandleFunc("/share/receive", func(w http.ResponseWriter, r *http.Request) {
+		if !checkCookie(w, r) {
+			return
+		}
+		shareCalls.Add(1)
+		_ = r.ParseForm()
+		if r.FormValue("share_code") != "sw3abc" || r.FormValue("receive_code") != "8899" || r.FormValue("cid") != "3003" {
+			http.Error(w, "unexpected share params", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "message": "received"})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Verify Stage 0 signature works.
+	stage0Client := NewClient(cookie, bt)
+	if !stage0Client.Configured() {
+		t.Fatal("expected Stage 0 NewClient to be configured")
+	}
+
+	client, err := NewClientWithOptions(Options{
+		Cookie:     cookie,
+		Throttle:   bt,
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	ctx := context.Background()
+
+	folders, err := client.ListFolders(ctx, "0")
+	if err != nil {
+		t.Fatalf("ListFolders: %v", err)
+	}
+	if len(folders) != 2 || folders[0].CID != "1001" || folders[0].Name != "影视" {
+		t.Fatalf("unexpected folders: %+v", folders)
+	}
+
+	quota, err := client.CheckQuota(ctx)
+	if err != nil {
+		t.Fatalf("CheckQuota: %v", err)
+	}
+	if quota.TotalBytes != 1000000 || quota.UsedBytes != 250000 || quota.RemainBytes != 750000 {
+		t.Fatalf("unexpected quota: %+v", quota)
+	}
+
+	// 1st mutating call -> SafeMove
+	moveRes, err := client.SafeMove(ctx, MoveRequest{FileIDs: []string{"f1"}, TargetCID: "2002"})
+	if err != nil || !moveRes.OK || moveRes.DryRun || moveRes.MovedCount != 1 {
+		t.Fatalf("SafeMove failed: %+v, err=%v", moveRes, err)
+	}
+
+	// 2nd mutating call -> SafeDelete (hits BatchSize=2, sets BatchCooldown=30s)
+	delRes, err := client.SafeDelete(ctx, DeleteRequest{FileIDs: []string{"f2"}, ParentCID: "1001"})
+	if err != nil || !delRes.OK || delRes.DryRun || delRes.DeletedCount != 1 {
+		t.Fatalf("SafeDelete failed: %+v, err=%v", delRes, err)
+	}
+
+	// 3rd mutating call -> TransferShare (must sleep for batch cooldown before executing)
+	trRes, err := client.TransferShare(ctx, TransferShareRequest{
+		ShareURL:  "https://115.com/s/sw3abc?password=8899",
+		TargetCID: "3003",
+	})
+	if err != nil || !trRes.OK || trRes.DryRun || trRes.ShareCode != "sw3abc" {
+		t.Fatalf("TransferShare failed: %+v, err=%v", trRes, err)
+	}
+
+	if sleepCalls.Load() < 1 {
+		t.Fatal("expected BatchThrottle cooldown sleep before 3rd mutating call")
+	}
+	stats := client.ThrottleStats()
+	if stats.TotalAcquired != 3 || stats.BatchesCompleted != 1 {
+		t.Fatalf("unexpected throttle stats: %+v", stats)
+	}
+	if moveCalls.Load() != 1 || deleteCalls.Load() != 1 || shareCalls.Load() != 1 {
+		t.Fatalf("unexpected call counts: move=%d del=%d share=%d", moveCalls.Load(), deleteCalls.Load(), shareCalls.Load())
+	}
+}
+
+func TestCloud115DryRunZeroOutboundRequests(t *testing.T) {
+	const cookie = "UID=dryrun_uid_123456; CID=dryrun_cid_123456; SEID=dryrun_seid_123456"
+
+	var httpHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	bt := throttle.NewBatchThrottle(throttle.Config{BatchSize: 1, BatchCooldown: time.Hour})
+
+	// Client-wide DryRun = true.
+	dryClient, err := NewClientWithOptions(Options{
+		Cookie:     cookie,
+		Throttle:   bt,
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+		DryRun:     true,
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	ctx := context.Background()
+	mRes, err := dryClient.SafeMove(ctx, MoveRequest{FileIDs: []string{"1", "2"}, TargetCID: "99"})
+	if err != nil || !mRes.DryRun || mRes.MovedCount != 2 {
+		t.Fatalf("DryRun SafeMove: %+v, err=%v", mRes, err)
+	}
+	dRes, err := dryClient.SafeDelete(ctx, DeleteRequest{FileIDs: []string{"3"}})
+	if err != nil || !dRes.DryRun || dRes.DeletedCount != 1 {
+		t.Fatalf("DryRun SafeDelete: %+v, err=%v", dRes, err)
+	}
+	tRes, err := dryClient.TransferShare(ctx, TransferShareRequest{ShareCode: "sw999", TargetCID: "88"})
+	if err != nil || !tRes.DryRun || tRes.ShareCode != "sw999" {
+		t.Fatalf("DryRun TransferShare: %+v, err=%v", tRes, err)
+	}
+
+	// Per-request DryRun = true on a non-DryRun client.
+	liveClient, err := NewClientWithOptions(Options{
+		Cookie:     cookie,
+		Throttle:   bt,
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+		DryRun:     false,
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions live: %v", err)
+	}
+	if res, err := liveClient.SafeMove(ctx, MoveRequest{FileIDs: []string{"1"}, TargetCID: "9", DryRun: true}); err != nil || !res.DryRun {
+		t.Fatalf("per-req DryRun SafeMove failed: %+v, err=%v", res, err)
+	}
+
+	if httpHits.Load() != 0 {
+		t.Fatalf("expected ZERO outbound HTTP calls in DryRun mode, got %d", httpHits.Load())
+	}
+}
+
+func TestCloud115RiskControlTripsCircuitBreakerAndRedactsCookie(t *testing.T) {
+	const cookie = "UID=998877_A1_170000; CID=cidsecret998877; SEID=seidsecret998877"
+
+	var mode atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mode.Load() == 0 {
+			w.Header().Set("Retry-After", "120")
+			http.Error(w, "too many requests for cookie="+cookie, http.StatusTooManyRequests)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state":   false,
+			"errNo":   91002,
+			"message": "触发风控验证码 SEID=seidsecret998877",
+		})
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC)
+	bt := throttle.NewBatchThrottle(throttle.Config{
+		BatchSize:               5,
+		BatchCooldown:           time.Second,
+		CircuitBreakDuration:    2 * time.Minute,
+		MaxCircuitBreakDuration: 10 * time.Minute,
+		NowFunc:                 func() time.Time { return now },
+		SleepFunc:               func(ctx context.Context, d time.Duration) error { return ctx.Err() },
+	})
+
+	client, err := NewClientWithOptions(Options{
+		Cookie:     cookie,
+		Throttle:   bt,
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	// 1. HTTP 429 triggers RecordRateLimit and returns redacted error wrapping ErrRateLimited & ErrRiskControl.
+	_, err = client.SafeMove(context.Background(), MoveRequest{FileIDs: []string{"10"}, TargetCID: "20"})
+	if !errors.Is(err, throttle.ErrRateLimited) || !errors.Is(err, ErrRiskControl) {
+		t.Fatalf("expected ErrRateLimited and ErrRiskControl, got %v", err)
+	}
+	assertNoCookieLeak(t, err.Error(), cookie)
+
+	stats := client.ThrottleStats()
+	if stats.State != throttle.StateCircuitOpen || stats.TotalTrips != 1 || stats.ConsecutiveRateLimits != 1 {
+		t.Fatalf("expected circuit_open after 429, got %+v", stats)
+	}
+	assertNoCookieLeak(t, stats.LastTripReason, cookie)
+
+	// 2. While circuit is open, another call blocks and respects ctx cancellation.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := client.SafeDelete(cancelCtx, DeleteRequest{FileIDs: []string{"10"}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled while circuit open, got %v", err)
+	}
+
+	// 3. Advance clock past circuit break and trigger 115 JSON errno 91002 risk control.
+	now = now.Add(15 * time.Minute)
+	mode.Store(1)
+	_, err = client.TransferShare(context.Background(), TransferShareRequest{ShareCode: "sw111", TargetCID: "222"})
+	if !errors.Is(err, ErrRiskControl) || !errors.Is(err, throttle.ErrRateLimited) {
+		t.Fatalf("expected ErrRiskControl on errno 91002, got %v", err)
+	}
+	assertNoCookieLeak(t, err.Error(), cookie)
+
+	// 4. Invalid proxy must fail cleanly without leaking cookie.
+	if _, err := NewClientWithOptions(Options{
+		Cookie:   cookie,
+		ProxyURL: "://bad-proxy",
+	}); !errors.Is(err, ErrInvalidProxyURL) {
+		t.Fatalf("expected ErrInvalidProxyURL, got %v", err)
+	}
+}
+
+func TestCloud115ConcurrentRaceSafety(t *testing.T) {
+	const cookie = "UID=race_uid_123456; CID=race_cid_123456; SEID=race_seid_123456"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "message": "ok"})
+	}))
+	defer srv.Close()
+
+	bt := throttle.NewBatchThrottle(throttle.Config{
+		BatchSize:     3,
+		BatchCooldown: time.Millisecond,
+	})
+	client, err := NewClientWithOptions(Options{
+		Cookie:     cookie,
+		Throttle:   bt,
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := client.SafeMove(context.Background(), MoveRequest{FileIDs: []string{"1"}, TargetCID: "2"}); err != nil {
+				t.Errorf("concurrent SafeMove: %v", err)
+			}
+			_ = client.ThrottleStats()
+		}()
+	}
+	wg.Wait()
+}
+
+func TestCloud115ListFilesAndSearchFilesWithCookieRedaction(t *testing.T) {
+	const cookie = "UID=778899_A1_1700000000; CID=cidlistsecret999; SEID=seidlistsecret999"
+
+	var failSearch atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/files", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != cookie {
+			http.Error(w, "unauthorized cookie="+cookie, http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Query().Get("cid") != "1001" || r.URL.Query().Get("limit") != "200" {
+			http.Error(w, "unexpected /files params", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state": true,
+			"data": []map[string]any{
+				{"cid": "2001", "pid": "1001", "n": "Season 1"},
+				{"fid": "8001", "cid": "1001", "pid": "0", "n": "Show.S01E01.2160p.mkv", "pc": "pc8001", "s": 4294967296, "sha": "abc1"},
+				{"fid": 8002, "cid": 1001, "pid": 0, "n": "Show.S01E02.1080p.mkv", "pc": "pc8002", "s": "2147483648"},
+			},
+		})
+	})
+
+	mux.HandleFunc("/files/search", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != cookie {
+			http.Error(w, "unauthorized cookie="+cookie, http.StatusUnauthorized)
+			return
+		}
+		if failSearch.Load() {
+			http.Error(w, "search failed cookie="+cookie, http.StatusBadRequest)
+			return
+		}
+		if r.URL.Query().Get("search_value") != "Inception" || r.URL.Query().Get("cid") != "0" {
+			http.Error(w, "unexpected /files/search params", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state": true,
+			"data": []map[string]any{
+				{"cid": "3001", "pid": "0", "n": "Inception (2010)"},
+				{"fid": "9101", "cid": "3001", "pid": "0", "n": "Inception.2160p.HEVC.mkv", "pc": "pc9101", "s": 12000000000},
+				{"fid": "9102", "cid": "3001", "pid": "0", "n": "Inception.1080p.H264.mkv", "pc": "pc9102", "s": 5000000000},
+			},
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	client, err := NewClientWithOptions(Options{
+		Cookie:     cookie,
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	ctx := context.Background()
+	listed, err := client.ListFiles(ctx, "1001", 200)
+	if err != nil {
+		t.Fatalf("ListFiles: %v", err)
+	}
+	if len(listed) != 3 {
+		t.Fatalf("expected 3 entries from ListFiles, got %d (%+v)", len(listed), listed)
+	}
+	if !listed[0].IsDir || listed[0].CID != "2001" || listed[0].ParentCID != "1001" {
+		t.Fatalf("expected first entry to be dir, got %+v", listed[0])
+	}
+	if listed[1].IsDir || listed[1].FileID != "8001" || listed[1].CID != "1001" || listed[1].PickCode != "pc8001" || listed[1].Size != 4294967296 {
+		t.Fatalf("unexpected second file entry: %+v", listed[1])
+	}
+	if listed[2].IsDir || listed[2].FileID != "8002" || listed[2].Size != 2147483648 {
+		t.Fatalf("unexpected numeric fid/string size entry: %+v", listed[2])
+	}
+
+	searched, err := client.SearchFiles(ctx, "Inception", "")
+	if err != nil {
+		t.Fatalf("SearchFiles: %v", err)
+	}
+	if len(searched) != 3 || !searched[0].IsDir || searched[1].IsDir || searched[1].FileID != "9101" || searched[2].FileID != "9102" {
+		t.Fatalf("unexpected SearchFiles results: %+v", searched)
+	}
+
+	// Error responses containing Cookie must be strictly redacted.
+	failSearch.Store(true)
+	_, err = client.SearchFiles(ctx, "Inception", "")
+	if err == nil {
+		t.Fatal("expected error when search fails")
+	}
+	for _, secret := range []string{cookie, "778899_A1_1700000000", "cidlistsecret999", "seidlistsecret999"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("SearchFiles error leaked cookie secret %q: %v", secret, err)
+		}
+	}
+}
+
+func assertNoCookieLeak(t *testing.T, s, cookie string) {
+	t.Helper()
+	for _, secret := range []string{cookie, "123456_A1_1700000000", "cidsecret", "seidsecret", "998877_A1_170000"} {
+		if strings.Contains(s, secret) {
+			t.Fatalf("cookie secret %q leaked in %q", secret, s)
+		}
+	}
+}

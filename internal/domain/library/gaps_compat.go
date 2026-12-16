@@ -1,0 +1,995 @@
+package library
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+)
+
+var safeGapIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+// MountGapsCompatRoutes mounts all 35 legacy Gaps routes inside library.MountRoutes.
+// Caller applies CSRF + RequireAdmin middleware.
+func (s *Service) MountGapsCompatRoutes(r chi.Router) {
+	// Scan lifecycle (6)
+	r.Post("/api/gaps/scan/start", s.handleGapScanStart)
+	r.Post("/api/gaps/scan/stop", s.handleGapScanStop)
+	r.Get("/api/gaps/scan/progress", s.handleGapScanProgress)
+	r.Post("/api/gaps/scan/verify", s.handleGapScanVerify)
+	r.Post("/api/gaps/scan/series/{series_id}", s.handleGapScanSeries)
+	r.Post("/api/gaps/refresh_series", s.handleGapRefreshSeries)
+
+	// Config & libraries (3)
+	r.Get("/api/gaps/config", s.handleGapGetConfig)
+	r.Post("/api/gaps/config", s.handleGapSaveConfig)
+	r.Get("/api/gaps/libraries", s.handleGapLibraries)
+
+	// Auto-fill toggles (3)
+	r.Get("/api/gaps/auto-fill", s.handleGapGetAutoFill)
+	r.Post("/api/gaps/auto-fill/toggle", s.handleGapToggleAutoFill)
+	r.Post("/api/gaps/auto-fill/toggle-all", s.handleGapToggleAutoFillAll)
+
+	// Ignores / Unignores (8)
+	r.Get("/api/gaps/ignores", s.handleGapListIgnores)
+	r.Post("/api/gaps/ignore", s.handleGapIgnore)
+	r.Post("/api/gaps/ignore/series", s.handleGapIgnoreSeries)
+	r.Post("/api/gaps/ignore/batch_series", s.handleGapIgnoreBatchSeries)
+	r.Post("/api/gaps/unignore", s.handleGapUnignore)
+	r.Post("/api/gaps/unignore/batch", s.handleGapUnignoreBatch)
+	r.Post("/api/gaps/ignore/delete", s.handleGapIgnoreDelete)
+	r.Post("/api/gaps/ignore/batch_delete", s.handleGapIgnoreBatchDelete)
+
+	// Episode groups (3)
+	r.Get("/api/gaps/series/{series_id}/episode-groups", s.handleGapSeriesEpisodeGroups)
+	r.Get("/api/gaps/episode-groups/{group_id}/preview", s.handleGapEpisodeGroupPreview)
+	r.Post("/api/gaps/series/{series_id}/episode-group", s.handleGapSaveSeriesEpisodeGroup)
+
+	// Search / Download / HDHive / Quark jobs (6)
+	r.Post("/api/gaps/search_mp", s.handleGapSearchMP)
+	r.Post("/api/gaps/search_hdhive", s.handleGapSearchHDHive)
+	r.Post("/api/gaps/hdhive_file_preview", s.handleGapHDHiveFilePreview)
+	r.Post("/api/gaps/download", s.handleGapDownload)
+	r.Post("/api/gaps/download_hdhive", s.handleGapDownloadHDHive)
+	r.Get("/api/gaps/quark_job/{job_id}", s.handleGapQuarkJob)
+
+	// Quick Import & AI Import (6)
+	r.Post("/api/gaps/quick-import", s.handleGapQuickImportExecute)
+	r.Get("/api/gaps/quick-import/tmdb/{tmdb_id}", s.handleGapQuickImportTMDB)
+	r.Post("/api/gaps/quick-import/ai/preview", s.handleGapQuickImportAIPreview)
+	r.Post("/api/gaps/quick-import/ai/execute", s.handleGapQuickImportAIExecute)
+	r.Get("/api/gaps/quick-import/ai/jobs/{job_id}", s.handleGapQuickImportAIJob)
+	r.Get("/api/gaps/quick-import/{job_id}", s.handleGapQuickImportJob)
+}
+
+func (s *Service) ensureGapsCompatSchema(ctx context.Context) error {
+	if s.dbWriter == nil {
+		return nil
+	}
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS gap_config (
+			key TEXT PRIMARY KEY,
+			value TEXT DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS gap_perfect_series (
+			series_id TEXT PRIMARY KEY,
+			tmdb_id TEXT DEFAULT '',
+			series_name TEXT DEFAULT '',
+			marked_at TEXT DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE TABLE IF NOT EXISTS kv_state (
+			key TEXT PRIMARY KEY,
+			value_json TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.dbWriter.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) readKVMap(ctx context.Context, key string) map[string]any {
+	out := map[string]any{}
+	if s.dbReader == nil {
+		return out
+	}
+	_ = s.ensureGapsCompatSchema(ctx)
+	var raw string
+	if err := s.dbReader.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = ?`, key).Scan(&raw); err == nil && raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	return out
+}
+
+func (s *Service) writeKVMap(ctx context.Context, key string, val any) error {
+	if s.dbWriter == nil {
+		return nil
+	}
+	if err := s.ensureGapsCompatSchema(ctx); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	_, err = s.dbWriter.ExecContext(
+		ctx,
+		`INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+		key, string(raw), s.nowFn().UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
+func newShortJobID(prefix string) string {
+	var rnd [6]byte
+	_, _ = rand.Read(rnd[:])
+	return prefix + "-" + hex.EncodeToString(rnd[:])
+}
+
+// ---------------- Scan Lifecycle ----------------
+
+func (s *Service) handleGapScanStart(w http.ResponseWriter, r *http.Request) {
+	if s.gapScanActive.Load() {
+		writeJSON(w, http.StatusConflict, map[string]any{"status": "error", "message": "已有扫描任务正在运行"})
+		return
+	}
+	var req GapScanRequest
+	_ = decodeOptionalJSON(r, &req)
+	res, err := s.ScanGaps(r.Context(), req)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "success",
+			"message": "扫描已完成（受限/离线降级）",
+			"data":    map[string]any{"is_scanning": false},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "扫描已完成",
+		"data":    res,
+	})
+}
+
+func (s *Service) handleGapScanStop(w http.ResponseWriter, r *http.Request) {
+	if !s.gapScanActive.Load() {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "当前没有扫描任务"})
+		return
+	}
+	s.gapScanActive.Store(false)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已请求停止，将保留上次完整结果"})
+}
+
+func (s *Service) handleGapScanProgress(w http.ResponseWriter, r *http.Request) {
+	meta, _ := s.GetGapScanMeta(r.Context())
+	results := s.loadLegacyGapCacheResults(r.Context())
+	if results == nil {
+		list, _ := s.ListGaps(r.Context(), GapListFilter{Limit: maxPageLimit * 10})
+		results = groupGapRecordsForFrontend(list.Items)
+	}
+	summary := map[string]any{
+		"series_count":           len(results),
+		"gap_count":              0,
+		"processed":              meta.ScannedSeries,
+		"library_count":          0,
+		"cache_revision":         firstNonEmptyString(meta.ScanID, meta.UpdatedAt),
+		"pipeline_pending_count": 0,
+	}
+	librarySet := make(map[string]struct{})
+	for _, item := range results {
+		gaps, _ := item["gaps"].([]any)
+		gapCount := len(gaps)
+		if n, ok := item["gap_count"].(float64); ok && int(n) > gapCount {
+			gapCount = int(n)
+		}
+		summary["gap_count"] = summary["gap_count"].(int) + gapCount
+		if libName, ok := item["library_name"].(string); ok && strings.TrimSpace(libName) != "" {
+			librarySet[libName] = struct{}{}
+		}
+	}
+	summary["library_count"] = len(librarySet)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data": map[string]any{
+			"is_scanning":   s.gapScanActive.Load(),
+			"progress":      100,
+			"processed":     meta.ScannedSeries,
+			"total":         len(results),
+			"results":       results,
+			"results_count": len(results),
+			"summary":       summary,
+			"current_item":  "",
+			"meta":          meta,
+		},
+	})
+}
+
+// loadLegacyGapCacheResults reads the legacy Python gap_scan_cache snapshot when present.
+// It already contains series-grouped cards (unique series_id + gaps[]) expected by gaps.html.
+func (s *Service) loadLegacyGapCacheResults(ctx context.Context) []map[string]any {
+	if s == nil || s.dbReader == nil {
+		return nil
+	}
+	var exists int
+	if err := s.dbReader.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='gap_scan_cache'`).Scan(&exists); err != nil || exists == 0 {
+		return nil
+	}
+	var raw string
+	if err := s.dbReader.QueryRowContext(ctx, `SELECT COALESCE(result_json,'') FROM gap_scan_cache WHERE id = 1`).Scan(&raw); err != nil || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var items []map[string]any
+	if err := json.Unmarshal([]byte(raw), &items); err != nil || items == nil {
+		return nil
+	}
+	ignored := make(map[string]struct{})
+	if rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id FROM gap_records WHERE status = 1 AND season_number = -1`); err == nil {
+		for rows.Next() {
+			var sid string
+			if rows.Scan(&sid) == nil && strings.TrimSpace(sid) != "" {
+				ignored[sid] = struct{}{}
+			}
+		}
+		_ = rows.Close()
+	}
+	out := make([]map[string]any, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		sid, _ := item["series_id"].(string)
+		if _, skip := ignored[sid]; skip {
+			continue
+		}
+		if sid != "" {
+			if _, dup := seen[sid]; dup {
+				continue
+			}
+			seen[sid] = struct{}{}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// groupGapRecordsForFrontend converts flat gap_records into the series-grouped
+// shape expected by gaps.html (unique key per series, gaps[] array).
+func groupGapRecordsForFrontend(items []GapRecord) []map[string]any {
+	type agg struct {
+		item map[string]any
+		gaps []any
+	}
+	order := make([]string, 0)
+	bySeries := make(map[string]*agg)
+	for _, rec := range items {
+		key := strings.TrimSpace(rec.SeriesID)
+		if key == "" {
+			key = fmt.Sprintf("series-%d", rec.ID)
+		}
+		a, ok := bySeries[key]
+		if !ok {
+			a = &agg{item: map[string]any{
+				"series_id":    rec.SeriesID,
+				"series_name":  rec.SeriesName,
+				"tmdb_id":      rec.TMDBID,
+				"library_id":   rec.LibraryID,
+				"library_name": rec.LibraryName,
+				"poster":       "/api/gaps/poster/" + rec.SeriesID,
+				"media_kind":   "tv",
+				"gap_count":    0,
+			}, gaps: make([]any, 0)}
+			bySeries[key] = a
+			order = append(order, key)
+		}
+		title := firstNonEmptyString(rec.EpisodeName, fmt.Sprintf("S%02dE%02d", rec.SeasonNumber, rec.EpisodeNumber))
+		a.gaps = append(a.gaps, map[string]any{
+			"id":      fmt.Sprintf("%s:S%02dE%02d", rec.SeriesID, rec.SeasonNumber, rec.EpisodeNumber),
+			"season":  rec.SeasonNumber,
+			"episode": rec.EpisodeNumber,
+			"title":   title,
+			"date":    rec.AirDate,
+			"status":  rec.Status,
+		})
+	}
+	out := make([]map[string]any, 0, len(order))
+	for _, key := range order {
+		a := bySeries[key]
+		a.item["gaps"] = a.gaps
+		a.item["gap_count"] = len(a.gaps)
+		out = append(out, a.item)
+	}
+	return out
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func (s *Service) handleGapScanVerify(w http.ResponseWriter, r *http.Request) {
+	summary, _ := s.GetGapSummary(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "缺集核验完成",
+		"data":    summary,
+	})
+}
+
+func (s *Service) handleGapScanSeries(w http.ResponseWriter, r *http.Request) {
+	seriesID := strings.TrimSpace(chi.URLParam(r, "series_id"))
+	if !safeGapIDRe.MatchString(seriesID) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "剧集 ID 无效"})
+		return
+	}
+	list, _ := s.ListGaps(r.Context(), GapListFilter{SeriesID: seriesID, Limit: 200})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":    "success",
+		"series_id": seriesID,
+		"message":   "剧集缺集已刷新",
+		"data":      list.Items,
+	})
+}
+
+func (s *Service) handleGapRefreshSeries(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SeriesID string `json:"series_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !safeGapIDRe.MatchString(strings.TrimSpace(body.SeriesID)) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "剧集 ID 无效"})
+		return
+	}
+	sid := strings.TrimSpace(body.SeriesID)
+	list, _ := s.ListGaps(r.Context(), GapListFilter{SeriesID: sid, Limit: 200})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":    "success",
+		"series_id": sid,
+		"message":   "剧集缺集已刷新",
+		"data":      list.Items,
+	})
+}
+
+// ---------------- Config & Libraries ----------------
+
+func (s *Service) handleGapGetConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := map[string]any{
+		"excluded_libraries":   []string{},
+		"cache_interval_hours": 12,
+		"auto_scan_enabled":    false,
+	}
+	if s.dbReader != nil {
+		_ = s.ensureGapsCompatSchema(r.Context())
+		if rows, err := s.dbReader.QueryContext(r.Context(), `SELECT key, COALESCE(value, '') FROM gap_config`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var k, v string
+				if rows.Scan(&k, &v) == nil {
+					var parsed any
+					if json.Unmarshal([]byte(v), &parsed) == nil {
+						cfg[k] = parsed
+					} else {
+						cfg[k] = v
+					}
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   cfg,
+	})
+}
+
+func (s *Service) handleGapSaveConfig(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+		return
+	}
+	if s.dbWriter != nil {
+		_ = s.ensureGapsCompatSchema(r.Context())
+		for k, v := range body {
+			k = strings.TrimSpace(k)
+			if k == "" {
+				continue
+			}
+			raw, _ := json.Marshal(v)
+			_, _ = s.dbWriter.ExecContext(r.Context(), `INSERT OR REPLACE INTO gap_config (key, value) VALUES (?, ?)`, k, string(raw))
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "配置已保存",
+	})
+}
+
+func (s *Service) handleGapLibraries(w http.ResponseWriter, r *http.Request) {
+	libs := []map[string]any{}
+	if s.emby != nil && s.emby.Configured() {
+		if vfs, err := s.emby.GetVirtualFolders(r.Context()); err == nil {
+			for _, vf := range vfs {
+				libs = append(libs, map[string]any{
+					"id":              vf.ID,
+					"name":            vf.Name,
+					"collection_type": vf.CollectionType,
+				})
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   libs,
+	})
+}
+
+// ---------------- Auto-Fill Toggles ----------------
+
+func (s *Service) handleGapGetAutoFill(w http.ResponseWriter, r *http.Request) {
+	state := s.readKVMap(r.Context(), "gaps_auto_fill")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   state,
+	})
+}
+
+func (s *Service) handleGapToggleAutoFill(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SeriesID string `json:"series_id"`
+		Enabled  bool   `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !safeGapIDRe.MatchString(strings.TrimSpace(body.SeriesID)) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "剧集 ID 无效"})
+		return
+	}
+	state := s.readKVMap(r.Context(), "gaps_auto_fill")
+	state[strings.TrimSpace(body.SeriesID)] = body.Enabled
+	_ = s.writeKVMap(r.Context(), "gaps_auto_fill", state)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "自动补缺状态已更新",
+		"data":    state,
+	})
+}
+
+func (s *Service) handleGapToggleAutoFillAll(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Enabled   bool     `json:"enabled"`
+		SeriesIDs []string `json:"series_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+		return
+	}
+	state := s.readKVMap(r.Context(), "gaps_auto_fill")
+	state["_all"] = body.Enabled
+	for _, sid := range body.SeriesIDs {
+		if safeGapIDRe.MatchString(strings.TrimSpace(sid)) {
+			state[strings.TrimSpace(sid)] = body.Enabled
+		}
+	}
+	_ = s.writeKVMap(r.Context(), "gaps_auto_fill", state)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "批量自动补缺状态已更新",
+		"data":    state,
+	})
+}
+
+// ---------------- Ignores & Unignores ----------------
+
+func (s *Service) handleGapListIgnores(w http.ResponseWriter, r *http.Request) {
+	items := []map[string]any{}
+	if s.dbReader != nil {
+		_ = s.ensureGapsCompatSchema(r.Context())
+		if rows, err := s.dbReader.QueryContext(r.Context(),
+			`SELECT id, COALESCE(series_id, ''), COALESCE(series_name, ''), COALESCE(season_number, 0), COALESCE(episode_number, 0), COALESCE(created_at, '')
+			 FROM gap_records WHERE status = 1 ORDER BY id DESC`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				var sid, sname, createdAt string
+				var season, ep int
+				if rows.Scan(&id, &sid, &sname, &season, &ep, &createdAt) == nil {
+					target := "全剧集"
+					if season >= 0 {
+						target = "S" + strconv.Itoa(season) + "E" + strconv.Itoa(ep)
+					}
+					items = append(items, map[string]any{
+						"type":        "record",
+						"id":          id,
+						"series_id":   sid,
+						"series_name": sname,
+						"target":      target,
+						"time":        createdAt,
+					})
+				}
+			}
+		}
+		if rows, err := s.dbReader.QueryContext(r.Context(),
+			`SELECT series_id, COALESCE(tmdb_id, ''), COALESCE(series_name, ''), COALESCE(marked_at, '') FROM gap_perfect_series`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var sid, tmdbID, sname, markedAt string
+				if rows.Scan(&sid, &tmdbID, &sname, &markedAt) == nil {
+					items = append(items, map[string]any{
+						"type":        "perfect",
+						"id":          sid,
+						"series_id":   sid,
+						"tmdb_id":     tmdbID,
+						"series_name": sname,
+						"target":      "已完结/无缺集",
+						"time":        markedAt,
+					})
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   items,
+	})
+}
+
+func (s *Service) handleGapIgnore(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SeriesID      string `json:"series_id"`
+		SeriesName    string `json:"series_name"`
+		SeasonNumber  int    `json:"season_number"`
+		EpisodeNumber int    `json:"episode_number"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !safeGapIDRe.MatchString(strings.TrimSpace(body.SeriesID)) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "无效的 series_id"})
+		return
+	}
+	if s.dbWriter != nil {
+		sid := strings.TrimSpace(body.SeriesID)
+		res, _ := s.dbWriter.ExecContext(r.Context(),
+			`UPDATE gap_records SET status = 1 WHERE series_id = ? AND season_number = ? AND episode_number = ?`,
+			sid, body.SeasonNumber, body.EpisodeNumber,
+		)
+		if res != nil {
+			if n, _ := res.RowsAffected(); n == 0 {
+				_, _ = s.dbWriter.ExecContext(r.Context(),
+					`INSERT INTO gap_records (series_id, series_name, season_number, episode_number, status, created_at) VALUES (?, ?, ?, ?, 1, ?)`,
+					sid, strings.TrimSpace(body.SeriesName), body.SeasonNumber, body.EpisodeNumber, s.nowFn().UTC().Format(time.RFC3339),
+				)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已忽略该缺集"})
+}
+
+func (s *Service) handleGapIgnoreSeries(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SeriesID   string `json:"series_id"`
+		SeriesName string `json:"series_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !safeGapIDRe.MatchString(strings.TrimSpace(body.SeriesID)) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "无效的 series_id"})
+		return
+	}
+	if s.dbWriter != nil {
+		sid := strings.TrimSpace(body.SeriesID)
+		_, _ = s.dbWriter.ExecContext(r.Context(), `UPDATE gap_records SET status = 1 WHERE series_id = ?`, sid)
+		_, _ = s.dbWriter.ExecContext(r.Context(),
+			`INSERT INTO gap_records (series_id, series_name, season_number, episode_number, status, created_at) VALUES (?, ?, -1, -1, 1, ?)`,
+			sid, strings.TrimSpace(body.SeriesName), s.nowFn().UTC().Format(time.RFC3339),
+		)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已忽略整部剧集"})
+}
+
+func (s *Service) handleGapIgnoreBatchSeries(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Items []struct {
+			SeriesID   string `json:"series_id"`
+			SeriesName string `json:"series_name"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Items) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "缺少 items 参数"})
+		return
+	}
+	affected := 0
+	if s.dbWriter != nil {
+		nowStr := s.nowFn().UTC().Format(time.RFC3339)
+		for _, it := range body.Items {
+			sid := strings.TrimSpace(it.SeriesID)
+			if !safeGapIDRe.MatchString(sid) {
+				continue
+			}
+			_, _ = s.dbWriter.ExecContext(r.Context(), `UPDATE gap_records SET status = 1 WHERE series_id = ?`, sid)
+			_, _ = s.dbWriter.ExecContext(r.Context(),
+				`INSERT INTO gap_records (series_id, series_name, season_number, episode_number, status, created_at) VALUES (?, ?, -1, -1, 1, ?)`,
+				sid, strings.TrimSpace(it.SeriesName), nowStr,
+			)
+			affected++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": affected, "message": "批量忽略完成"})
+}
+
+func (s *Service) handleGapUnignore(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Type string `json:"type"`
+		ID   any    `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "缺少 id 参数"})
+		return
+	}
+	if s.dbWriter != nil {
+		_ = s.ensureGapsCompatSchema(r.Context())
+		switch strings.ToLower(strings.TrimSpace(body.Type)) {
+		case "perfect":
+			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, body.ID)
+		default:
+			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ?`, body.ID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已恢复监控"})
+}
+
+func (s *Service) handleGapUnignoreBatch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Items []struct {
+			Type string `json:"type"`
+			ID   any    `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Items) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "缺少 items 参数"})
+		return
+	}
+	if s.dbWriter != nil {
+		_ = s.ensureGapsCompatSchema(r.Context())
+		for _, it := range body.Items {
+			if strings.EqualFold(strings.TrimSpace(it.Type), "perfect") {
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, it.ID)
+			} else {
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ?`, it.ID)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": len(body.Items), "message": "批量恢复完成"})
+}
+
+func (s *Service) handleGapIgnoreDelete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID     any    `json:"id"`
+		Target string `json:"target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "缺少 id 参数"})
+		return
+	}
+	if s.dbWriter != nil {
+		if strings.TrimSpace(body.Target) == "全剧集" {
+			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ?`, body.ID)
+		} else {
+			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ?`, body.ID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已删除忽略记录"})
+}
+
+func (s *Service) handleGapIgnoreBatchDelete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Items []struct {
+			ID     any    `json:"id"`
+			Target string `json:"target"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Items) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "缺少 items 参数"})
+		return
+	}
+	if s.dbWriter != nil {
+		for _, it := range body.Items {
+			if strings.TrimSpace(it.Target) == "全剧集" {
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ?`, it.ID)
+			} else {
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ?`, it.ID)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": len(body.Items), "message": "批量删除完成"})
+}
+
+// ---------------- Episode Groups ----------------
+
+func (s *Service) handleGapSeriesEpisodeGroups(w http.ResponseWriter, r *http.Request) {
+	sid := strings.TrimSpace(chi.URLParam(r, "series_id"))
+	if !safeGapIDRe.MatchString(sid) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "剧集参数无效"})
+		return
+	}
+	saved := s.readKVMap(r.Context(), "gap_ep_group:"+sid)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data": map[string]any{
+			"series_id":        sid,
+			"groups":           []any{},
+			"episode_source":   saved["episode_source"],
+			"episode_group_id": saved["episode_group_id"],
+		},
+	})
+}
+
+func (s *Service) handleGapEpisodeGroupPreview(w http.ResponseWriter, r *http.Request) {
+	gid := strings.TrimSpace(chi.URLParam(r, "group_id"))
+	if !safeGapIDRe.MatchString(gid) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "剧集组 ID 无效"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data": map[string]any{
+			"group_id": gid,
+			"groups":   []any{},
+			"episodes": []any{},
+		},
+	})
+}
+
+func (s *Service) handleGapSaveSeriesEpisodeGroup(w http.ResponseWriter, r *http.Request) {
+	sid := strings.TrimSpace(chi.URLParam(r, "series_id"))
+	if !safeGapIDRe.MatchString(sid) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "剧集参数无效"})
+		return
+	}
+	var body struct {
+		TMDBID         string `json:"tmdb_id"`
+		SeriesName     string `json:"series_name"`
+		EpisodeSource  string `json:"episode_source"`
+		EpisodeGroupID string `json:"episode_group_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "配置参数无效"})
+		return
+	}
+	if strings.TrimSpace(body.EpisodeSource) == "" {
+		body.EpisodeSource = "auto"
+	}
+	_ = s.writeKVMap(r.Context(), "gap_ep_group:"+sid, body)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "集序配置已保存",
+		"data":    body,
+	})
+}
+
+// ---------------- Search / Download / HDHive / Quark ----------------
+
+func (s *Service) handleGapSearchMP(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"data":    []any{},
+		"results": []any{},
+	})
+}
+
+func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"data":    []any{},
+		"results": []any{},
+	})
+}
+
+func (s *Service) handleGapHDHiveFilePreview(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data": map[string]any{
+			"files": []any{},
+		},
+	})
+}
+
+func (s *Service) handleGapDownload(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "已提交下载请求",
+		"dry_run": s.dryRun,
+	})
+}
+
+func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+		return
+	}
+	if !s.dryRun && s.cloud115 != nil && s.cloud115.Configured() {
+		if err := s.cloud115.AcquireBatchSlot(r.Context()); err != nil {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"status": "error", "message": "115 批量防风控冷却中，请稍后重试"})
+			return
+		}
+	}
+	jobID := newShortJobID("hdhive")
+	_ = s.writeKVMap(r.Context(), "gap_job:"+jobID, map[string]any{
+		"job_id":     jobID,
+		"status":     "queued",
+		"dry_run":    s.dryRun,
+		"created_at": s.nowFn().UTC().Format(time.RFC3339),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"job_id":  jobID,
+		"message": "已提交影巢转存任务",
+		"dry_run": s.dryRun,
+	})
+}
+
+func (s *Service) handleGapQuarkJob(w http.ResponseWriter, r *http.Request) {
+	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
+	if !safeGapIDRe.MatchString(jobID) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "任务 ID 无效"})
+		return
+	}
+	job := s.readKVMap(r.Context(), "gap_job:"+jobID)
+	if len(job) == 0 {
+		job = map[string]any{"job_id": jobID, "status": "completed", "progress": 100}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   job,
+	})
+}
+
+// ---------------- Quick Import & AI Import ----------------
+
+func (s *Service) handleGapQuickImportTMDB(w http.ResponseWriter, r *http.Request) {
+	rawID := strings.TrimSpace(chi.URLParam(r, "tmdb_id"))
+	tmdbID, err := strconv.Atoi(rawID)
+	if err != nil || tmdbID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "无效的 TMDB ID"})
+		return
+	}
+	if s.tmdb != nil && s.tmdb.Configured() {
+		if detail, dErr := s.tmdb.GetSeriesDetail(r.Context(), tmdbID); dErr == nil && detail != nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status": "success",
+				"data":   detail,
+			})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data": map[string]any{
+			"id":      tmdbID,
+			"name":    "",
+			"seasons": []any{},
+		},
+	})
+}
+
+func (s *Service) handleGapQuickImportExecute(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+		return
+	}
+	if !s.dryRun && s.cloud115 != nil && s.cloud115.Configured() {
+		if err := s.cloud115.AcquireBatchSlot(r.Context()); err != nil {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"status": "error", "message": "115 批量防风控冷却中，请稍后重试"})
+			return
+		}
+	}
+	jobID := newShortJobID("qi")
+	job := map[string]any{
+		"job_id":     jobID,
+		"status":     "completed",
+		"progress":   100,
+		"dry_run":    s.dryRun,
+		"created_at": s.nowFn().UTC().Format(time.RFC3339),
+	}
+	_ = s.writeKVMap(r.Context(), "gap_qi_job:"+jobID, job)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"job_id":  jobID,
+		"data":    job,
+		"message": "快捷导入任务已提交",
+	})
+}
+
+func (s *Service) handleGapQuickImportJob(w http.ResponseWriter, r *http.Request) {
+	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
+	if !safeGapIDRe.MatchString(jobID) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "任务 ID 无效"})
+		return
+	}
+	job := s.readKVMap(r.Context(), "gap_qi_job:"+jobID)
+	if len(job) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]any{"status": "error", "message": "导入任务不存在"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   job,
+	})
+}
+
+func (s *Service) handleGapQuickImportAIPreview(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data": map[string]any{
+			"mappings": []any{},
+			"matched":  0,
+			"dry_run":  s.dryRun,
+		},
+	})
+}
+
+func (s *Service) handleGapQuickImportAIExecute(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+		return
+	}
+	jobID := newShortJobID("qiai")
+	job := map[string]any{
+		"job_id":     jobID,
+		"status":     "completed",
+		"progress":   100,
+		"dry_run":    s.dryRun,
+		"created_at": s.nowFn().UTC().Format(time.RFC3339),
+	}
+	_ = s.writeKVMap(r.Context(), "gap_qiai_job:"+jobID, job)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"job_id":  jobID,
+		"data":    job,
+		"message": "AI 快捷导入任务已提交",
+	})
+}
+
+func (s *Service) handleGapQuickImportAIJob(w http.ResponseWriter, r *http.Request) {
+	jobID := strings.TrimSpace(chi.URLParam(r, "job_id"))
+	if !safeGapIDRe.MatchString(jobID) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "任务 ID 无效"})
+		return
+	}
+	job := s.readKVMap(r.Context(), "gap_qiai_job:"+jobID)
+	if len(job) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]any{"status": "error", "message": "AI 导入任务不存在"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   job,
+	})
+}

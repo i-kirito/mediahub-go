@@ -1,0 +1,645 @@
+package library
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// DefaultRefinerConfig returns safe default quality refinement settings.
+func DefaultRefinerConfig() RefinerConfig {
+	return RefinerConfig{
+		TargetQuality:        "2160p",
+		PreferredVideoCodecs: []string{"hevc", "av1"},
+		PreferHDR:            true,
+		PreferDoVi:           true,
+		MinScoreThreshold:    110,
+		DefaultDryRun:        true,
+		BatchSize115:         5,
+	}
+}
+
+// CanTransitionPlanStatus enforces the Refiner upgrade plan state machine.
+func CanTransitionPlanStatus(from, to RefinerPlanStatus) bool {
+	if from == to {
+		return false
+	}
+	switch from {
+	case PlanStatusPending:
+		return to == PlanStatusApproved || to == PlanStatusExecuting || to == PlanStatusWaitingSource || to == PlanStatusCancelled
+	case PlanStatusApproved:
+		return to == PlanStatusExecuting || to == PlanStatusWaitingSource || to == PlanStatusCancelled
+	case PlanStatusExecuting:
+		return to == PlanStatusWaitingSource || to == PlanStatusReplacing || to == PlanStatusRebuildingSTRM || to == PlanStatusCompleted || to == PlanStatusFailed || to == PlanStatusCancelled
+	case PlanStatusWaitingSource:
+		return to == PlanStatusExecuting || to == PlanStatusReplacing || to == PlanStatusFailed || to == PlanStatusCancelled
+	case PlanStatusReplacing:
+		return to == PlanStatusRebuildingSTRM || to == PlanStatusCompleted || to == PlanStatusFailed
+	case PlanStatusRebuildingSTRM:
+		return to == PlanStatusCompleted || to == PlanStatusFailed
+	case PlanStatusFailed:
+		return to == PlanStatusPending || to == PlanStatusExecuting || to == PlanStatusCancelled
+	case PlanStatusCompleted, PlanStatusCancelled:
+		return false
+	default:
+		return false
+	}
+}
+
+// GetRefinerHealth returns subsystem dependency readiness and refiner counts.
+func (s *Service) GetRefinerHealth(ctx context.Context) (RefinerHealth, error) {
+	cfg, err := s.GetRefinerConfig(ctx)
+	if err != nil {
+		return RefinerHealth{}, err
+	}
+	itemsIndexed, upgradeCandidates, plansByStatus, historyCount, err := s.store.RefinerStats(ctx)
+	if err != nil {
+		return RefinerHealth{}, err
+	}
+	dbHealthy := s.store.Ping(ctx)
+	embyConfigured := s.emby != nil && s.emby.Configured()
+	c115Configured := s.cloud115 != nil && s.cloud115.Configured()
+	cmsConfigured := s.cms != nil && s.cms.Configured()
+	tmdbConfigured := s.tmdb != nil && s.tmdb.Configured()
+
+	status := "ok"
+	if !dbHealthy {
+		status = "degraded"
+	}
+
+	return RefinerHealth{
+		Status:             status,
+		DBHealthy:          dbHealthy,
+		EmbyConfigured:     embyConfigured,
+		Cloud115Configured: c115Configured,
+		CMSConfigured:      cmsConfigured,
+		TMDBConfigured:     tmdbConfigured,
+		DefaultDryRun:      cfg.DefaultDryRun,
+		ItemsIndexed:       itemsIndexed,
+		UpgradeCandidates:  upgradeCandidates,
+		PlansByStatus:      plansByStatus,
+		HistoryCount:       historyCount,
+		CheckedAt:          formatSQLiteTime(s.nowFn()),
+	}, nil
+}
+
+// GetRefinerConfig returns persisted refiner configuration or safe defaults.
+func (s *Service) GetRefinerConfig(ctx context.Context) (RefinerConfig, error) {
+	cfg, found, err := s.store.GetRefinerConfig(ctx)
+	if err != nil {
+		return RefinerConfig{}, err
+	}
+	if !found {
+		return DefaultRefinerConfig(), nil
+	}
+	if cfg.TargetQuality == "" {
+		cfg.TargetQuality = "2160p"
+	}
+	if cfg.BatchSize115 <= 0 {
+		cfg.BatchSize115 = 5
+	}
+	if len(cfg.PreferredVideoCodecs) == 0 {
+		cfg.PreferredVideoCodecs = []string{"hevc", "av1"}
+	}
+	return cfg, nil
+}
+
+// SaveRefinerConfig validates and persists refiner configuration.
+func (s *Service) SaveRefinerConfig(ctx context.Context, cfg RefinerConfig) (RefinerConfig, error) {
+	cfg.TargetQuality = strings.TrimSpace(cfg.TargetQuality)
+	if cfg.TargetQuality == "" {
+		cfg.TargetQuality = "2160p"
+	}
+	if resolutionTier(cfg.TargetQuality) == 0 {
+		return RefinerConfig{}, fmt.Errorf("%w: unsupported target_quality %q", ErrInvalidArgument, cfg.TargetQuality)
+	}
+	if cfg.BatchSize115 <= 0 {
+		cfg.BatchSize115 = 5
+	}
+	if cfg.MinScoreThreshold < 0 {
+		return RefinerConfig{}, fmt.Errorf("%w: min_score_threshold must be non-negative", ErrInvalidArgument)
+	}
+	if len(cfg.PreferredVideoCodecs) == 0 {
+		cfg.PreferredVideoCodecs = []string{"hevc", "av1"}
+	}
+	return s.store.SaveRefinerConfig(ctx, cfg)
+}
+
+// ListRefinerItems returns indexed library items for quality refinement, optionally refreshing from Emby.
+func (s *Service) ListRefinerItems(ctx context.Context, filter RefinerItemFilter) (RefinerItemsResponse, error) {
+	limit := clampLimit(filter.Limit, defaultPageLimit, maxPageLimit)
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	filter.Limit = limit
+	filter.Offset = offset
+
+	if filter.Refresh {
+		if err := s.syncRefinerItemsFromEmby(ctx); err != nil {
+			return RefinerItemsResponse{}, err
+		}
+	}
+
+	items, total, err := s.store.ListRefinerItems(ctx, filter)
+	if err != nil {
+		return RefinerItemsResponse{}, err
+	}
+	return RefinerItemsResponse{
+		Status: "success",
+		Items:  items,
+		Total:  total,
+		Limit:  limit,
+		Offset: offset,
+	}, nil
+}
+
+func (s *Service) syncRefinerItemsFromEmby(ctx context.Context) error {
+	if s.emby == nil || !s.emby.Configured() {
+		return fmt.Errorf("%w: emby client is required to refresh refiner items", ErrDependencyNotConfigured)
+	}
+	cfg, err := s.GetRefinerConfig(ctx)
+	if err != nil {
+		return err
+	}
+	excluded := make(map[string]struct{}, len(cfg.ExcludedLibraries))
+	for _, lib := range cfg.ExcludedLibraries {
+		if norm := strings.ToLower(strings.TrimSpace(lib)); norm != "" {
+			excluded[norm] = struct{}{}
+		}
+	}
+
+	embyItems, err := s.emby.ListItems(ctx, EmbyItemQuery{
+		IncludeTypes: []string{"Movie", "Episode"},
+		Recursive:    true,
+	})
+	if err != nil {
+		return fmt.Errorf("list emby items for refiner: %w", err)
+	}
+
+	targetTier := resolutionTier(cfg.TargetQuality)
+	var out []RefinerItem
+	for _, it := range embyItems {
+		if _, skip := excluded[strings.ToLower(strings.TrimSpace(it.LibraryName))]; skip {
+			continue
+		}
+		if _, skip := excluded[strings.ToLower(strings.TrimSpace(it.LibraryID))]; skip {
+			continue
+		}
+		qa := analyzeMediaQuality(it, nil)
+		tmdbID := extractTMDBID(it.ProviderIDs)
+		tmdbStr := ""
+		if tmdbID > 0 {
+			tmdbStr = strconv.Itoa(tmdbID)
+		}
+		upgradeCand := qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold
+		out = append(out, RefinerItem{
+			ItemID:           it.ID,
+			Title:            it.Name,
+			MediaType:        fallbackString(it.Type, "Movie"),
+			LibraryID:        it.LibraryID,
+			LibraryName:      it.LibraryName,
+			TMDBID:           tmdbStr,
+			FilePath:         qa.FilePath,
+			DirPath:          qa.DirPath,
+			IsSTRM:           qa.IsSTRM,
+			StorageType:      qa.Storage,
+			Resolution:       qa.Resolution,
+			VideoCodec:       qa.VideoCodec,
+			AudioCodec:       qa.AudioCodec,
+			Bitrate:          qa.Bitrate,
+			SizeBytes:        qa.SizeBytes,
+			HasHDR:           qa.HasHDR,
+			HasDoVi:          qa.HasDoVi,
+			CurrentQuality:   qa.Resolution,
+			TargetQuality:    cfg.TargetQuality,
+			Score:            qa.Score,
+			UpgradeCandidate: upgradeCand,
+			Status:           "indexed",
+		})
+	}
+	return s.store.UpsertRefinerItems(ctx, out)
+}
+
+// ListRefinerPlans lists upgrade plans matching filter.
+func (s *Service) ListRefinerPlans(ctx context.Context, filter RefinerPlanFilter) ([]RefinerPlan, error) {
+	return s.store.ListRefinerPlans(ctx, filter)
+}
+
+// CreateRefinerPlan creates a new upgrade plan in pending state enforcing 115 .strm vs local rules.
+func (s *Service) CreateRefinerPlan(ctx context.Context, req CreateRefinerPlanRequest) (RefinerPlan, error) {
+	itemID := strings.TrimSpace(req.ItemID)
+	if itemID == "" {
+		return RefinerPlan{}, fmt.Errorf("%w: item_id is required", ErrInvalidArgument)
+	}
+	cfg, err := s.GetRefinerConfig(ctx)
+	if err != nil {
+		return RefinerPlan{}, err
+	}
+
+	var item RefinerItem
+	loaded, err := s.store.GetRefinerItem(ctx, itemID)
+	if err == nil {
+		item = loaded
+	} else if !errors.Is(err, ErrNotFound) {
+		return RefinerPlan{}, err
+	} else if s.emby != nil && s.emby.Configured() {
+		if embyIt, gErr := s.emby.GetItemDetail(ctx, itemID); gErr == nil && embyIt != nil {
+			qa := analyzeMediaQuality(*embyIt, nil)
+			item = RefinerItem{
+				ItemID:         embyIt.ID,
+				Title:          embyIt.Name,
+				MediaType:      fallbackString(embyIt.Type, "Movie"),
+				LibraryID:      embyIt.LibraryID,
+				LibraryName:    embyIt.LibraryName,
+				FilePath:       qa.FilePath,
+				DirPath:        qa.DirPath,
+				IsSTRM:         qa.IsSTRM,
+				StorageType:    qa.Storage,
+				CurrentQuality: qa.Resolution,
+				Score:          qa.Score,
+			}
+		}
+	}
+
+	title := fallbackString(req.Title, item.Title)
+	if title == "" {
+		title = itemID
+	}
+	sourcePath := fallbackString(req.SourcePath, item.FilePath)
+	isSTRM := item.IsSTRM || isSTRMPath(sourcePath)
+	storageType := item.StorageType
+	if storageType == "" {
+		if isSTRM {
+			storageType = StorageCloud115STRM
+		} else if sourcePath != "" {
+			storageType = StorageLocal
+		} else {
+			storageType = StorageUnknown
+		}
+	}
+	targetQuality := fallbackString(req.TargetQuality, cfg.TargetQuality)
+	if resolutionTier(targetQuality) == 0 {
+		return RefinerPlan{}, fmt.Errorf("%w: unsupported target_quality %q", ErrInvalidArgument, targetQuality)
+	}
+	currentQuality := fallbackString(req.CurrentQuality, item.CurrentQuality)
+	cloud115FileID := fallbackString(req.Cloud115FileID, item.Cloud115FileID)
+	cloud115CID := fallbackString(req.Cloud115CID, fallbackString(item.Cloud115CID, cfg.Target115CID))
+
+	var steps []string
+	if isSTRM {
+		steps = []string{
+			"cloud115.AcquireBatchSlot",
+			"cloud115.PlaceReplacementSource",
+			"cloud115.DeleteOldSource",
+			"cms.RebuildSTRM",
+			"emby.RefreshItem",
+		}
+	} else {
+		steps = []string{
+			"cloud115.AcquireBatchSlot",
+			"cloud115.UploadReplacementTo115",
+			"cms.RebuildSTRM",
+			"local.CleanReplacedFileAfter115Verify",
+		}
+	}
+
+	now := s.nowFn().UTC()
+	nowStr := formatSQLiteTime(now)
+	plan := RefinerPlan{
+		ID:             fmt.Sprintf("rplan-%d", now.UnixNano()),
+		ItemID:         itemID,
+		Title:          title,
+		CurrentQuality: currentQuality,
+		TargetQuality:  targetQuality,
+		SourcePath:     normalizeSlashPath(sourcePath),
+		IsSTRM:         isSTRM,
+		StorageType:    storageType,
+		Cloud115FileID: cloud115FileID,
+		Cloud115CID:    cloud115CID,
+		Status:         PlanStatusPending,
+		Candidate:      req.Candidate,
+		Steps:          steps,
+		CreatedAt:      nowStr,
+		UpdatedAt:      nowStr,
+	}
+
+	if err := s.store.SaveRefinerPlan(ctx, plan); err != nil {
+		return RefinerPlan{}, err
+	}
+	_, _ = s.store.AppendRefinerHistory(ctx, RefinerHistoryEntry{
+		PlanID:  plan.ID,
+		ItemID:  plan.ItemID,
+		Title:   plan.Title,
+		Action:  "plan_created",
+		Status:  string(plan.Status),
+		DryRun:  true,
+		Message: fmt.Sprintf("created upgrade plan %s -> %s (%s)", plan.CurrentQuality, plan.TargetQuality, plan.StorageType),
+	})
+	return plan, nil
+}
+
+// ExecuteRefinerPlan previews (DryRun=true) or executes (DryRun=false && Confirm=true) an upgrade plan
+// while enforcing the state machine and 115 .strm / local source safety gates.
+func (s *Service) ExecuteRefinerPlan(ctx context.Context, planID string, req RefinerExecuteRequest) (RefinerExecuteResult, error) {
+	id := strings.TrimSpace(planID)
+	if id == "" {
+		return RefinerExecuteResult{}, fmt.Errorf("%w: plan id is required", ErrInvalidArgument)
+	}
+
+	dryRun := boolPtrVal(req.DryRun, true)
+	if !dryRun && !req.Confirm {
+		return RefinerExecuteResult{}, ErrConfirmationRequired
+	}
+	if s.dryRun {
+		dryRun = true
+	}
+
+	plan, err := s.store.GetRefinerPlan(ctx, id)
+	if err != nil {
+		return RefinerExecuteResult{}, err
+	}
+
+	if req.Candidate != nil {
+		plan.Candidate = req.Candidate
+	}
+
+	if plan.Candidate != nil {
+		if candFID := strings.TrimSpace(plan.Candidate.Cloud115FileID); candFID != "" &&
+			strings.TrimSpace(plan.Cloud115FileID) != "" &&
+			candFID == strings.TrimSpace(plan.Cloud115FileID) {
+			return RefinerExecuteResult{}, ErrSameSourceAndCandidate
+		}
+		if candPath := strings.TrimSpace(plan.Candidate.FilePath); candPath != "" &&
+			strings.TrimSpace(plan.SourcePath) != "" &&
+			filepath.Clean(normalizeSlashPath(candPath)) == filepath.Clean(normalizeSlashPath(plan.SourcePath)) {
+			return RefinerExecuteResult{}, ErrSameSourceAndCandidate
+		}
+	}
+
+	isSTRM := plan.IsSTRM || isSTRMPath(plan.SourcePath) || strings.EqualFold(plan.StorageType, StorageCloud115STRM)
+	if isSTRM && (req.DeleteLocalOnly || req.Skip115) {
+		return RefinerExecuteResult{}, ErrSTRMDirectDeleteForbidden
+	}
+
+	if !CanTransitionPlanStatus(plan.Status, PlanStatusExecuting) {
+		return RefinerExecuteResult{}, fmt.Errorf("%w: cannot execute plan in status %q", ErrInvalidPlanTransition, plan.Status)
+	}
+
+	if dryRun {
+		histID, _ := s.store.AppendRefinerHistory(ctx, RefinerHistoryEntry{
+			PlanID:  plan.ID,
+			ItemID:  plan.ItemID,
+			Title:   plan.Title,
+			Action:  "plan_dry_run",
+			Status:  string(plan.Status),
+			DryRun:  true,
+			Message: "dry-run preview validated state machine and 115 safety gates",
+		})
+		return RefinerExecuteResult{
+			Status:      "success",
+			Plan:        plan,
+			DryRun:      true,
+			Confirmed:   req.Confirm,
+			Steps:       plan.Steps,
+			STRMRebuilt: false,
+			HistoryID:   histID,
+		}, nil
+	}
+
+	// Lock plan into executing state before external calls.
+	if err := s.transitionPlan(ctx, &plan, PlanStatusExecuting, ""); err != nil {
+		return RefinerExecuteResult{}, err
+	}
+
+	var executedSteps []string
+	var strmRebuilt bool
+
+	failPlan := func(execErr error) (RefinerExecuteResult, error) {
+		_ = s.transitionPlan(ctx, &plan, PlanStatusFailed, execErr.Error())
+		_, _ = s.store.AppendRefinerHistory(ctx, RefinerHistoryEntry{
+			PlanID:  plan.ID,
+			ItemID:  plan.ItemID,
+			Title:   plan.Title,
+			Action:  "plan_failed",
+			Status:  string(PlanStatusFailed),
+			DryRun:  false,
+			Message: execErr.Error(),
+		})
+		return RefinerExecuteResult{}, execErr
+	}
+
+	if isSTRM {
+		if s.cloud115 == nil || !s.cloud115.Configured() {
+			return failPlan(fmt.Errorf("%w: cloud115 client is required for 115 .strm upgrade", ErrDependencyNotConfigured))
+		}
+		if s.cms == nil || !s.cms.Configured() {
+			return failPlan(fmt.Errorf("%w: cms client is required to rebuild .strm", ErrDependencyNotConfigured))
+		}
+		if plan.Candidate == nil {
+			_ = s.transitionPlan(ctx, &plan, PlanStatusWaitingSource, "waiting for replacement candidate")
+			return RefinerExecuteResult{}, fmt.Errorf("%w: candidate source is required to execute 115 upgrade", ErrInvalidArgument)
+		}
+
+		if err := s.transitionPlan(ctx, &plan, PlanStatusReplacing, ""); err != nil {
+			return failPlan(err)
+		}
+
+		targetCID := fallbackString(plan.Candidate.TargetCID, plan.Cloud115CID)
+		var replacementVerified bool
+		if strings.TrimSpace(plan.Candidate.Cloud115FileID) != "" {
+			if targetCID == "" {
+				return failPlan(fmt.Errorf("%w: target_cid is required for 115 replacement move", ErrInvalidArgument))
+			}
+			if err := s.cloud115.MoveFile(ctx, plan.Candidate.Cloud115FileID, targetCID); err != nil {
+				return failPlan(fmt.Errorf("move replacement 115 source: %w", err))
+			}
+			executedSteps = append(executedSteps, "cloud115.MoveFile:"+plan.Candidate.Cloud115FileID)
+			replacementVerified = true
+		} else if strings.TrimSpace(plan.Candidate.FilePath) != "" {
+			if checker, ok := s.cloud115.(interface{ SupportsUpload() bool }); ok && !checker.SupportsUpload() {
+				return failPlan(ErrLocalUploadNotSupported)
+			}
+			upRes, err := s.cloud115.UploadFile(ctx, Cloud115UploadRequest{
+				LocalPath: plan.Candidate.FilePath,
+				TargetCID: targetCID,
+				FileName:  path.Base(normalizeSlashPath(plan.Candidate.FilePath)),
+			})
+			if err != nil {
+				return failPlan(fmt.Errorf("upload replacement to 115: %w", err))
+			}
+			if upRes == nil || strings.TrimSpace(upRes.FileID) == "" {
+				return failPlan(ErrLocalUploadNotSupported)
+			}
+			executedSteps = append(executedSteps, "cloud115.UploadFile:"+upRes.FileID)
+			replacementVerified = true
+		} else {
+			return failPlan(fmt.Errorf("%w: candidate must provide cloud115_file_id or file_path", ErrInvalidArgument))
+		}
+
+		// Delete old 115 source file ONLY after replacement is confirmed in place and distinct from source.
+		if replacementVerified && strings.TrimSpace(plan.Cloud115FileID) != "" && strings.TrimSpace(plan.Cloud115FileID) != strings.TrimSpace(plan.Candidate.Cloud115FileID) {
+			if err := s.cloud115.DeleteFile(ctx, plan.Cloud115FileID); err != nil {
+				return failPlan(fmt.Errorf("delete old 115 source %s: %w", plan.Cloud115FileID, err))
+			}
+			executedSteps = append(executedSteps, "cloud115.DeleteFile:"+plan.Cloud115FileID)
+		}
+
+		if err := s.transitionPlan(ctx, &plan, PlanStatusRebuildingSTRM, ""); err != nil {
+			return failPlan(err)
+		}
+		if _, err := s.cms.RebuildSTRM(ctx, STRMRebuildRequest{
+			CID:        targetCID,
+			TargetPath: normalizeDirPath(plan.SourcePath),
+			Paths:      []string{plan.SourcePath},
+			Reason:     "refiner_upgrade_115",
+		}); err != nil {
+			return failPlan(fmt.Errorf("cms rebuild strm: %w", err))
+		}
+		strmRebuilt = true
+		executedSteps = append(executedSteps, "cms.RebuildSTRM")
+
+		if s.emby != nil && s.emby.Configured() {
+			_ = s.emby.RefreshItem(ctx, plan.ItemID)
+			executedSteps = append(executedSteps, "emby.RefreshItem")
+		}
+	} else {
+		// Local file upgrade: NEVER bare-delete unique local source or fall back to uploading plan.SourcePath!
+		if plan.Candidate == nil || (strings.TrimSpace(plan.Candidate.FilePath) == "" && strings.TrimSpace(plan.Candidate.Cloud115FileID) == "") {
+			return failPlan(ErrUniqueLocalDeleteForbidden)
+		}
+		if err := s.transitionPlan(ctx, &plan, PlanStatusReplacing, ""); err != nil {
+			return failPlan(err)
+		}
+		targetCID := fallbackString(plan.Candidate.TargetCID, plan.Cloud115CID)
+		if strings.TrimSpace(plan.Candidate.Cloud115FileID) != "" {
+			if s.cloud115 == nil || !s.cloud115.Configured() {
+				return failPlan(fmt.Errorf("%w: cloud115 client is required for 115 replacement", ErrDependencyNotConfigured))
+			}
+			if s.cms == nil || !s.cms.Configured() {
+				return failPlan(fmt.Errorf("%w: cms client is required after 115 move", ErrDependencyNotConfigured))
+			}
+			if targetCID == "" {
+				return failPlan(fmt.Errorf("%w: target_cid is required for 115 replacement move", ErrInvalidArgument))
+			}
+			if err := s.cloud115.MoveFile(ctx, plan.Candidate.Cloud115FileID, targetCID); err != nil {
+				return failPlan(fmt.Errorf("move 115 replacement %s: %w", plan.Candidate.Cloud115FileID, err))
+			}
+			executedSteps = append(executedSteps, "cloud115.MoveFile:"+plan.Candidate.Cloud115FileID)
+
+			if err := s.transitionPlan(ctx, &plan, PlanStatusRebuildingSTRM, ""); err != nil {
+				return failPlan(err)
+			}
+			if _, err := s.cms.RebuildSTRM(ctx, STRMRebuildRequest{
+				CID:        targetCID,
+				TargetPath: normalizeDirPath(plan.SourcePath),
+				Reason:     "refiner_move_115_replace_local",
+			}); err != nil {
+				return failPlan(fmt.Errorf("cms rebuild strm: %w", err))
+			}
+			strmRebuilt = true
+			executedSteps = append(executedSteps, "cms.RebuildSTRM")
+		} else if s.cloud115 != nil && s.cloud115.Configured() {
+			if s.cms == nil || !s.cms.Configured() {
+				return failPlan(fmt.Errorf("%w: cms client is required after 115 upload", ErrDependencyNotConfigured))
+			}
+			uploadPath := strings.TrimSpace(plan.Candidate.FilePath)
+			if uploadPath == "" {
+				return failPlan(ErrUniqueLocalDeleteForbidden)
+			}
+			if checker, ok := s.cloud115.(interface{ SupportsUpload() bool }); ok && !checker.SupportsUpload() {
+				return failPlan(ErrLocalUploadNotSupported)
+			}
+
+			upRes, err := s.cloud115.UploadFile(ctx, Cloud115UploadRequest{
+				LocalPath: uploadPath,
+				TargetCID: targetCID,
+				FileName:  path.Base(normalizeSlashPath(uploadPath)),
+			})
+			if err != nil {
+				return failPlan(fmt.Errorf("upload local replacement to 115: %w", err))
+			}
+			if upRes == nil || strings.TrimSpace(upRes.FileID) == "" {
+				return failPlan(ErrLocalUploadNotSupported)
+			}
+			executedSteps = append(executedSteps, "cloud115.UploadFile:"+upRes.FileID)
+
+			if err := s.transitionPlan(ctx, &plan, PlanStatusRebuildingSTRM, ""); err != nil {
+				return failPlan(err)
+			}
+			if _, err := s.cms.RebuildSTRM(ctx, STRMRebuildRequest{
+				CID:        targetCID,
+				TargetPath: normalizeDirPath(plan.SourcePath),
+				Reason:     "refiner_upload_local_to_115",
+			}); err != nil {
+				return failPlan(fmt.Errorf("cms rebuild strm: %w", err))
+			}
+			strmRebuilt = true
+			executedSteps = append(executedSteps, "cms.RebuildSTRM")
+		} else {
+			// Local-only replacement: replacement path MUST exist before removing old source.
+			exists, err := s.localFiles.FileExists(ctx, plan.Candidate.FilePath)
+			if err != nil || !exists {
+				return failPlan(ErrUniqueLocalDeleteForbidden)
+			}
+			executedSteps = append(executedSteps, "verify_replacement_exists:"+plan.Candidate.FilePath)
+		}
+
+		if plan.SourcePath != "" && (plan.Candidate.FilePath == "" || filepath.Clean(normalizeSlashPath(plan.SourcePath)) != filepath.Clean(normalizeSlashPath(plan.Candidate.FilePath))) {
+			if err := s.localFiles.RemoveFile(ctx, plan.SourcePath); err != nil {
+				return failPlan(fmt.Errorf("remove replaced local source %s: %w", plan.SourcePath, err))
+			}
+			executedSteps = append(executedSteps, "local.RemoveFile:"+plan.SourcePath)
+		}
+	}
+
+	plan.Steps = executedSteps
+	plan.ExecutedAt = formatSQLiteTime(s.nowFn())
+	if err := s.transitionPlan(ctx, &plan, PlanStatusCompleted, ""); err != nil {
+		return failPlan(err)
+	}
+
+	detailsBytes, _ := json.Marshal(map[string]any{
+		"steps":        executedSteps,
+		"strm_rebuilt": strmRebuilt,
+	})
+	histID, _ := s.store.AppendRefinerHistory(ctx, RefinerHistoryEntry{
+		PlanID:      plan.ID,
+		ItemID:      plan.ItemID,
+		Title:       plan.Title,
+		Action:      "plan_executed",
+		Status:      string(plan.Status),
+		DryRun:      false,
+		Message:     fmt.Sprintf("upgrade %s -> %s completed", plan.CurrentQuality, plan.TargetQuality),
+		DetailsJSON: string(detailsBytes),
+	})
+
+	return RefinerExecuteResult{
+		Status:      "success",
+		Plan:        plan,
+		DryRun:      false,
+		Confirmed:   true,
+		Steps:       executedSteps,
+		STRMRebuilt: strmRebuilt,
+		HistoryID:   histID,
+	}, nil
+}
+
+func (s *Service) transitionPlan(ctx context.Context, plan *RefinerPlan, next RefinerPlanStatus, lastErr string) error {
+	if !CanTransitionPlanStatus(plan.Status, next) {
+		return fmt.Errorf("%w: %s -> %s", ErrInvalidPlanTransition, plan.Status, next)
+	}
+	plan.Status = next
+	plan.LastError = lastErr
+	return s.store.SaveRefinerPlan(ctx, *plan)
+}
+
+// ListRefinerHistory queries persisted refiner execution & preview history.
+func (s *Service) ListRefinerHistory(ctx context.Context, filter RefinerHistoryFilter) ([]RefinerHistoryEntry, error) {
+	return s.store.ListRefinerHistory(ctx, filter)
+}

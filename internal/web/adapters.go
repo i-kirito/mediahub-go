@@ -1,0 +1,2734 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"mediahub-go/internal/domain/analytics"
+	"mediahub-go/internal/domain/community"
+	"mediahub-go/internal/domain/ingestion"
+	"mediahub-go/internal/domain/library"
+	"mediahub-go/internal/domain/ops"
+	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/sysops"
+	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/gateway/cms"
+	"mediahub-go/internal/gateway/emby"
+	"mediahub-go/internal/gateway/moviepilot"
+	"mediahub-go/internal/gateway/quark"
+	"mediahub-go/internal/gateway/tmdb"
+	"mediahub-go/internal/platform/db"
+	"mediahub-go/internal/platform/logx"
+	"mediahub-go/internal/platform/playback"
+)
+
+// EmbyAnalyticsAdapter adapts an emby.Client (*emby.HTTPClient) to analytics.EmbyProvider
+// without introducing a direct dependency from analytics onto gateway/emby.
+type EmbyAnalyticsAdapter struct {
+	client emby.Client
+}
+
+var _ analytics.EmbyProvider = (*EmbyAnalyticsAdapter)(nil)
+
+// NewEmbyAnalyticsAdapter constructs an EmbyAnalyticsAdapter.
+func NewEmbyAnalyticsAdapter(client emby.Client) *EmbyAnalyticsAdapter {
+	return &EmbyAnalyticsAdapter{client: client}
+}
+
+// MultiEmbyAnalyticsAdapter merges live playback sessions from a primary Emby
+// server with one or more Emby-compatible servers (for example FBZ), while
+// delegating catalog metrics to the primary server.
+type MultiEmbyAnalyticsAdapter struct {
+	primary analytics.EmbyProvider
+	extra   []analytics.EmbyProvider
+}
+
+var _ analytics.EmbyProvider = (*MultiEmbyAnalyticsAdapter)(nil)
+
+// NewMultiEmbyAnalyticsAdapter builds an adapter that reads library/user/recent
+// metrics from primary and merges active sessions from primary + extra.
+func NewMultiEmbyAnalyticsAdapter(primary analytics.EmbyProvider, extra ...analytics.EmbyProvider) *MultiEmbyAnalyticsAdapter {
+	return &MultiEmbyAnalyticsAdapter{primary: primary, extra: extra}
+}
+
+func (a *MultiEmbyAnalyticsAdapter) GetLibraryCounts(ctx context.Context) (analytics.LibraryCounts, error) {
+	if a == nil || a.primary == nil {
+		return analytics.LibraryCounts{Libraries: []analytics.LibraryInfo{}}, nil
+	}
+	return a.primary.GetLibraryCounts(ctx)
+}
+
+func (a *MultiEmbyAnalyticsAdapter) GetUserCount(ctx context.Context) (int, error) {
+	if a == nil || a.primary == nil {
+		return 0, nil
+	}
+	return a.primary.GetUserCount(ctx)
+}
+
+func (a *MultiEmbyAnalyticsAdapter) GetRecentlyAdded(ctx context.Context, limit int) ([]analytics.RecentMediaItem, error) {
+	if a == nil || a.primary == nil {
+		return []analytics.RecentMediaItem{}, nil
+	}
+	return a.primary.GetRecentlyAdded(ctx, limit)
+}
+
+func (a *MultiEmbyAnalyticsAdapter) Ping(ctx context.Context) error {
+	if a == nil || a.primary == nil {
+		return nil
+	}
+	return a.primary.Ping(ctx)
+}
+
+func (a *MultiEmbyAnalyticsAdapter) GetActiveSessions(ctx context.Context) ([]analytics.ActiveSession, error) {
+	if a == nil {
+		return []analytics.ActiveSession{}, nil
+	}
+	providers := make([]analytics.EmbyProvider, 0, len(a.extra)+1)
+	if a.primary != nil {
+		providers = append(providers, a.primary)
+	}
+	providers = append(providers, a.extra...)
+	out := make([]analytics.ActiveSession, 0)
+	seen := make(map[string]bool)
+	var firstErr error
+	for i, p := range providers {
+		if p == nil {
+			continue
+		}
+		sessions, err := p.GetActiveSessions(ctx)
+		if err != nil {
+			if i == 0 && firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for _, sess := range sessions {
+			if sess.SessionID != "" {
+				if seen[sess.SessionID] {
+					continue
+				}
+				seen[sess.SessionID] = true
+			}
+			out = append(out, sess)
+		}
+	}
+	if len(out) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
+}
+
+// FBZLiveAdapter reads FBZ's admin live-activity endpoint and adapts it to
+// analytics.EmbyProvider so FBZ playback can appear in MediaHub's "now playing".
+type FBZLiveAdapter struct {
+	baseURL string
+	token   string
+	client  *http.Client
+}
+
+var _ analytics.EmbyProvider = (*FBZLiveAdapter)(nil)
+
+// NewFBZLiveAdapter constructs a live-sessions provider for an FBZ instance.
+func NewFBZLiveAdapter(baseURL, token string) *FBZLiveAdapter {
+	return &FBZLiveAdapter{
+		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		token:   strings.TrimSpace(token),
+		client:  &http.Client{Timeout: 8 * time.Second},
+	}
+}
+
+type fbzNowPlaying struct {
+	PlaybackSessionID string  `json:"playbackSessionId"`
+	SessionID         string  `json:"sessionId"`
+	UserID            string  `json:"userId"`
+	Username          string  `json:"username"`
+	DisplayName       *string `json:"displayName"`
+	ClientName        *string `json:"clientName"`
+	DeviceName        *string `json:"deviceName"`
+	RemoteAddr        string  `json:"remoteAddr"`
+	ItemID            string  `json:"itemId"`
+	ItemType          string  `json:"itemType"`
+	Title             string  `json:"title"`
+	SeriesID          *string `json:"seriesId"`
+	SeriesTitle       *string `json:"seriesTitle"`
+	PosterItemID      *string `json:"posterItemId"`
+	PlayMethod        string  `json:"playMethod"`
+	IsPaused          bool    `json:"isPaused"`
+	PositionTicks     int64   `json:"positionTicks"`
+	RuntimeTicks      int64   `json:"runtimeTicks"`
+}
+
+type fbzLiveResponse struct {
+	NowPlaying []fbzNowPlaying `json:"nowPlaying"`
+}
+
+func (a *FBZLiveAdapter) fetch(ctx context.Context) ([]fbzNowPlaying, error) {
+	if a == nil || a.baseURL == "" || a.token == "" {
+		return nil, emby.ErrNotConfigured
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.baseURL+"/api/admin/activity/live", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Emby-Token", a.token)
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("fbz live: status %d", resp.StatusCode)
+	}
+	var out fbzLiveResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("fbz live: decode: %w", err)
+	}
+	return out.NowPlaying, nil
+}
+
+func fbzFirstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func fbzDeref(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
+}
+
+func fbzTitleCaseItemType(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "movie":
+		return "Movie"
+	case "episode":
+		return "Episode"
+	case "series":
+		return "Series"
+	case "season":
+		return "Season"
+	case "boxset":
+		return "BoxSet"
+	default:
+		return v
+	}
+}
+
+func (a *FBZLiveAdapter) GetActiveSessions(ctx context.Context) ([]analytics.ActiveSession, error) {
+	items, err := a.fetch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]analytics.ActiveSession, 0, len(items))
+	for _, it := range items {
+		sid := fbzFirstNonEmpty(it.PlaybackSessionID, it.SessionID)
+		user := fbzFirstNonEmpty(fbzDeref(it.DisplayName), it.Username)
+		client := fbzFirstNonEmpty(fbzDeref(it.ClientName), "FBZ")
+		imgID := fbzFirstNonEmpty(fbzDeref(it.PosterItemID), it.ItemID)
+		out = append(out, analytics.ActiveSession{
+			SessionID:          sid,
+			UserID:             it.UserID,
+			UserName:           user,
+			Client:             client,
+			DeviceName:         fbzDeref(it.DeviceName),
+			ItemID:             it.ItemID,
+			ItemName:           it.Title,
+			ItemType:           fbzTitleCaseItemType(it.ItemType),
+			SeriesName:         fbzDeref(it.SeriesTitle),
+			SeriesID:           fbzDeref(it.SeriesID),
+			PrimaryImageItemID: imgID,
+			RunTimeTicks:       it.RuntimeTicks,
+			PositionTicks:      it.PositionTicks,
+			PlaybackMethod:     it.PlayMethod,
+			IsPaused:           it.IsPaused,
+			RemoteAddress:      it.RemoteAddr,
+		})
+	}
+	return out, nil
+}
+
+func (a *FBZLiveAdapter) GetLibraryCounts(ctx context.Context) (analytics.LibraryCounts, error) {
+	return analytics.LibraryCounts{Libraries: []analytics.LibraryInfo{}}, nil
+}
+
+func (a *FBZLiveAdapter) GetUserCount(ctx context.Context) (int, error) { return 0, nil }
+
+func (a *FBZLiveAdapter) GetRecentlyAdded(ctx context.Context, limit int) ([]analytics.RecentMediaItem, error) {
+	return []analytics.RecentMediaItem{}, nil
+}
+
+func (a *FBZLiveAdapter) Ping(ctx context.Context) error {
+	_, err := a.fetch(ctx)
+	return err
+}
+
+func (a *EmbyAnalyticsAdapter) Ping(ctx context.Context) error {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return emby.ErrNotConfigured
+	}
+	return a.client.Ping(ctx)
+}
+
+func (a *EmbyAnalyticsAdapter) GetLibraryCounts(ctx context.Context) (analytics.LibraryCounts, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return analytics.LibraryCounts{Libraries: []analytics.LibraryInfo{}}, emby.ErrNotConfigured
+	}
+	counts, err := a.client.GetItemCounts(ctx)
+	if err != nil {
+		return analytics.LibraryCounts{Libraries: []analytics.LibraryInfo{}}, err
+	}
+
+	out := analytics.LibraryCounts{
+		Movies:     counts.MovieCount,
+		Series:     counts.SeriesCount,
+		Episodes:   counts.EpisodeCount,
+		TotalItems: counts.ItemCount,
+		Libraries:  []analytics.LibraryInfo{},
+	}
+	if out.TotalItems == 0 {
+		out.TotalItems = out.Movies + out.Series + out.Episodes
+	}
+
+	if folders, vfErr := a.client.GetVirtualFolders(ctx); vfErr == nil {
+		libs := make([]analytics.LibraryInfo, 0, len(folders))
+		for _, vf := range folders {
+			libs = append(libs, analytics.LibraryInfo{
+				ID:   vf.ItemID,
+				Name: vf.Name,
+				Type: vf.CollectionType,
+			})
+		}
+		out.Libraries = libs
+	}
+
+	return out, nil
+}
+
+func (a *EmbyAnalyticsAdapter) GetUserCount(ctx context.Context) (int, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return 0, emby.ErrNotConfigured
+	}
+	users, err := a.client.GetUsers(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return len(users), nil
+}
+
+// GetUsers implements analytics.EmbyUsersProvider for /api/dashboard/init.
+func (a *EmbyAnalyticsAdapter) GetUsers(ctx context.Context) ([]analytics.EmbyUserBrief, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []analytics.EmbyUserBrief{}, emby.ErrNotConfigured
+	}
+	users, err := a.client.GetUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]analytics.EmbyUserBrief, 0, len(users))
+	for _, u := range users {
+		out = append(out, analytics.EmbyUserBrief{
+			ID:   u.ID,
+			Name: u.Name,
+		})
+	}
+	return out, nil
+}
+
+func (a *EmbyAnalyticsAdapter) GetActiveSessions(ctx context.Context) ([]analytics.ActiveSession, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []analytics.ActiveSession{}, emby.ErrNotConfigured
+	}
+	sessions, err := a.client.GetActiveSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]analytics.ActiveSession, 0, len(sessions))
+	for _, s := range sessions {
+		if s.NowPlayingItem == nil {
+			continue
+		}
+		as := analytics.ActiveSession{
+			SessionID:          s.ID,
+			UserID:             s.UserID,
+			UserName:           s.UserName,
+			Client:             s.Client,
+			DeviceName:         s.DeviceName,
+			ItemID:             s.NowPlayingItem.ID,
+			ItemName:           s.NowPlayingItem.Name,
+			ItemType:           s.NowPlayingItem.Type,
+			SeriesName:         s.NowPlayingItem.SeriesName,
+			SeriesID:           s.NowPlayingItem.SeriesID,
+			ParentID:           s.NowPlayingItem.ParentID,
+			PrimaryImageItemID: s.NowPlayingItem.PrimaryImageItemID,
+			RunTimeTicks:       s.NowPlayingItem.RunTimeTicks,
+			RemoteAddress:      s.RemoteEndPoint,
+		}
+		if s.PlayState != nil {
+			as.PlaybackMethod = s.PlayState.PlayMethod
+			as.IsPaused = s.PlayState.IsPaused
+			as.PositionTicks = s.PlayState.PositionTicks
+		}
+		out = append(out, as)
+	}
+	return out, nil
+}
+
+func (a *EmbyAnalyticsAdapter) GetRecentlyAdded(ctx context.Context, limit int) ([]analytics.RecentMediaItem, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []analytics.RecentMediaItem{}, emby.ErrNotConfigured
+	}
+	items, err := a.client.GetLatestItems(ctx, "", "", limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]analytics.RecentMediaItem, 0, len(items))
+	for _, it := range items {
+		imgTag := ""
+		if it.ImageTags != nil {
+			imgTag = strings.TrimSpace(it.ImageTags["Primary"])
+		}
+		tmdbID := ""
+		if it.ProviderIDs != nil {
+			tmdbID = strings.TrimSpace(it.ProviderIDs["Tmdb"])
+			if tmdbID == "" {
+				tmdbID = strings.TrimSpace(it.ProviderIDs["tmdb"])
+			}
+		}
+		out = append(out, analytics.RecentMediaItem{
+			ID:                    it.ID,
+			Name:                  it.Name,
+			Type:                  it.Type,
+			SeriesID:              it.SeriesID,
+			SeriesName:            it.SeriesName,
+			SeasonIndex:           it.ParentIndexNumber,
+			EpisodeIndex:          it.IndexNumber,
+			Year:                  it.ProductionYear,
+			DateAdded:             it.DateCreated,
+			ImageTag:              imgTag,
+			SeriesPrimaryImageTag: strings.TrimSpace(it.SeriesPrimaryImageTag),
+			Overview:              it.Overview,
+			TmdbID:                tmdbID,
+		})
+	}
+	return out, nil
+}
+
+// PlaybackAnalyticsAdapter adapts *playback.PlaybackReader to analytics.PlaybackReader.
+type PlaybackAnalyticsAdapter struct {
+	reader *playback.PlaybackReader
+	nowFn  func() time.Time
+}
+
+var _ analytics.PlaybackReader = (*PlaybackAnalyticsAdapter)(nil)
+
+// NewPlaybackAnalyticsAdapter constructs a PlaybackAnalyticsAdapter.
+func NewPlaybackAnalyticsAdapter(reader *playback.PlaybackReader) *PlaybackAnalyticsAdapter {
+	return &PlaybackAnalyticsAdapter{
+		reader: reader,
+		nowFn:  func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (a *PlaybackAnalyticsAdapter) GetPlaybackTotals(ctx context.Context, since time.Time) (analytics.PlaybackTotals, error) {
+	if a == nil || a.reader == nil {
+		return analytics.PlaybackTotals{}, nil
+	}
+	hours := a.nowFn().UTC().Sub(since.UTC()).Hours()
+	days := int(math.Ceil(hours / 24.0))
+	if days < 1 {
+		days = 1
+	}
+	sum, err := a.reader.GetSummary(ctx, days)
+	if err != nil {
+		return analytics.PlaybackTotals{}, err
+	}
+	return analytics.PlaybackTotals{
+		PlayCount:       int(sum.TotalPlays),
+		DurationSeconds: sum.TotalDurationSeconds,
+		DurationHours:   roundHours2(sum.TotalDurationSeconds),
+		UniqueUsers:     int(sum.UniqueUsers),
+	}, nil
+}
+
+func (a *PlaybackAnalyticsAdapter) GetPlaybackTrend(ctx context.Context, days int) ([]analytics.TrendPoint, error) {
+	if a == nil || a.reader == nil {
+		return []analytics.TrendPoint{}, nil
+	}
+	pts, err := a.reader.GetDailyTrend(ctx, days)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]analytics.TrendPoint, 0, len(pts))
+	for _, pt := range pts {
+		out = append(out, analytics.TrendPoint{
+			Date:            pt.Date,
+			PlayCount:       int(pt.PlayCount),
+			DurationSeconds: pt.TotalDurationSeconds,
+			DurationHours:   roundHours2(pt.TotalDurationSeconds),
+			UniqueUsers:     int(pt.UniqueUsers),
+		})
+	}
+	return out, nil
+}
+
+func (a *PlaybackAnalyticsAdapter) GetTopMovies(ctx context.Context, days int, limit int) ([]analytics.TopItemStat, error) {
+	if a == nil || a.reader == nil {
+		return []analytics.TopItemStat{}, nil
+	}
+	items, err := a.reader.GetTopItems(ctx, days, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]analytics.TopItemStat, 0, len(items))
+	for _, it := range items {
+		out = append(out, analytics.TopItemStat{
+			ItemID:          it.ItemID,
+			ItemName:        it.ItemName,
+			ItemType:        it.ItemType,
+			PlayCount:       int(it.PlayCount),
+			DurationSeconds: it.TotalDurationSeconds,
+			DurationHours:   roundHours2(it.TotalDurationSeconds),
+			UniqueUsers:     int(it.UniqueUsers),
+		})
+	}
+	return out, nil
+}
+
+func (a *PlaybackAnalyticsAdapter) GetTopUsers(ctx context.Context, days int, limit int) ([]analytics.TopUserStat, error) {
+	if a == nil || a.reader == nil {
+		return []analytics.TopUserStat{}, nil
+	}
+	users, err := a.reader.GetTopUsers(ctx, days, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]analytics.TopUserStat, 0, len(users))
+	for _, u := range users {
+		out = append(out, analytics.TopUserStat{
+			UserID:          u.UserID,
+			UserName:        u.UserName,
+			PlayCount:       int(u.PlayCount),
+			DurationSeconds: u.TotalDurationSeconds,
+			DurationHours:   roundHours2(u.TotalDurationSeconds),
+			LastPlayedAt:    u.LastPlayedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *PlaybackAnalyticsAdapter) GetClientStats(ctx context.Context, days int, limit int) ([]analytics.ClientStat, error) {
+	if a == nil || a.reader == nil {
+		return []analytics.ClientStat{}, nil
+	}
+	clients, err := a.reader.GetClientDistribution(ctx, days, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]analytics.ClientStat, 0, len(clients))
+	for _, c := range clients {
+		out = append(out, analytics.ClientStat{
+			Client:          c.ClientName,
+			PlayCount:       int(c.PlayCount),
+			DurationSeconds: c.TotalDurationSeconds,
+		})
+	}
+	return out, nil
+}
+
+func (a *PlaybackAnalyticsAdapter) GetRecentHistory(ctx context.Context, limit int, offset int, userID string, search string) ([]analytics.PlaybackHistoryItem, int, error) {
+	if a == nil || a.reader == nil {
+		return []analytics.PlaybackHistoryItem{}, 0, nil
+	}
+
+	q := strings.ToLower(strings.TrimSpace(search))
+	if q == "" {
+		rows, err := a.reader.GetRecentActivity(ctx, limit, offset, userID)
+		if err != nil {
+			return nil, 0, err
+		}
+		items := convertActivityRecords(rows, offset)
+		total := offset + len(items)
+		if strings.TrimSpace(userID) == "" {
+			if sum, sErr := a.reader.GetSummary(ctx, 0); sErr == nil && int(sum.TotalPlays) > total {
+				total = int(sum.TotalPlays)
+			}
+		}
+		return items, total, nil
+	}
+
+	// Filtered search over recent window (up to 500 entries).
+	rows, err := a.reader.GetRecentActivity(ctx, 500, 0, userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	filtered := make([]playback.ActivityRecord, 0, len(rows))
+	for _, row := range rows {
+		if strings.Contains(strings.ToLower(row.ItemName), q) ||
+			strings.Contains(strings.ToLower(row.UserName), q) ||
+			strings.Contains(strings.ToLower(row.ClientName), q) ||
+			strings.Contains(strings.ToLower(row.DeviceName), q) {
+			filtered = append(filtered, row)
+		}
+	}
+	total := len(filtered)
+	if offset >= total {
+		return []analytics.PlaybackHistoryItem{}, total, nil
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return convertActivityRecords(filtered[offset:end], offset), total, nil
+}
+
+func convertActivityRecords(rows []playback.ActivityRecord, baseOffset int) []analytics.PlaybackHistoryItem {
+	out := make([]analytics.PlaybackHistoryItem, 0, len(rows))
+	for i, row := range rows {
+		out = append(out, analytics.PlaybackHistoryItem{
+			ID:             int64(baseOffset + i + 1),
+			DateCreated:    row.DateCreated,
+			UserID:         row.UserID,
+			UserName:       row.UserName,
+			ItemID:         row.ItemID,
+			ItemName:       row.ItemName,
+			ItemType:       row.ItemType,
+			Client:         row.ClientName,
+			DeviceName:     row.DeviceName,
+			PlaybackMethod: row.PlaybackMethod,
+			PlayDuration:   row.PlayDuration,
+			RemoteEndPoint: row.RemoteAddress,
+		})
+	}
+	return out
+}
+
+func roundHours2(secs int64) float64 {
+	return math.Round((float64(secs)/3600.0)*100) / 100
+}
+
+// ---------------- Stage 2: Library Adapters ----------------
+
+// EmbyLibraryAdapter adapts emby.Client to library.EmbyClient.
+type EmbyLibraryAdapter struct {
+	client emby.Client
+}
+
+var _ library.EmbyClient = (*EmbyLibraryAdapter)(nil)
+
+// NewEmbyLibraryAdapter constructs an EmbyLibraryAdapter.
+func NewEmbyLibraryAdapter(client emby.Client) *EmbyLibraryAdapter {
+	return &EmbyLibraryAdapter{client: client}
+}
+
+func (a *EmbyLibraryAdapter) Configured() bool {
+	return a != nil && a.client != nil && a.client.Configured()
+}
+
+func (a *EmbyLibraryAdapter) Ping(ctx context.Context) error {
+	if !a.Configured() {
+		return emby.ErrNotConfigured
+	}
+	return a.client.Ping(ctx)
+}
+
+func (a *EmbyLibraryAdapter) GetVirtualFolders(ctx context.Context) ([]library.EmbyLibrary, error) {
+	if !a.Configured() {
+		return nil, emby.ErrNotConfigured
+	}
+	folders, err := a.client.GetVirtualFolders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]library.EmbyLibrary, 0, len(folders))
+	for _, vf := range folders {
+		out = append(out, library.EmbyLibrary{
+			ID:             vf.ItemID,
+			Name:           vf.Name,
+			CollectionType: vf.CollectionType,
+			Locations:      vf.Locations,
+		})
+	}
+	return out, nil
+}
+
+func (a *EmbyLibraryAdapter) ListItems(ctx context.Context, query library.EmbyItemQuery) ([]library.EmbyMediaItem, error) {
+	if !a.Configured() {
+		return nil, emby.ErrNotConfigured
+	}
+	items, err := a.client.QueryItems(ctx, emby.ItemQueryOptions{
+		ParentID:     query.ParentID,
+		SeriesID:     query.SeriesID,
+		IncludeTypes: query.IncludeTypes,
+		Recursive:    query.Recursive,
+		StartIndex:   query.StartIndex,
+		Limit:        query.Limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]library.EmbyMediaItem, 0, len(items))
+	for _, it := range items {
+		out = append(out, mapEmbyMediaItem(it))
+	}
+	return out, nil
+}
+
+func (a *EmbyLibraryAdapter) GetItemDetail(ctx context.Context, itemID string) (*library.EmbyMediaItem, error) {
+	if !a.Configured() {
+		return nil, emby.ErrNotConfigured
+	}
+	it, err := a.client.GetItemDetail(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	if it == nil {
+		return nil, nil
+	}
+	mapped := mapEmbyMediaItem(*it)
+	return &mapped, nil
+}
+
+func (a *EmbyLibraryAdapter) RefreshItem(ctx context.Context, itemID string) error {
+	if !a.Configured() {
+		return emby.ErrNotConfigured
+	}
+	return a.client.RefreshItem(ctx, itemID)
+}
+
+func mapEmbyMediaItem(it emby.MediaItem) library.EmbyMediaItem {
+	sources := make([]library.EmbyMediaSource, 0, len(it.MediaSources))
+	for _, ms := range it.MediaSources {
+		streams := make([]library.EmbyMediaStream, 0, len(ms.MediaStreams))
+		for _, st := range ms.MediaStreams {
+			streams = append(streams, library.EmbyMediaStream{
+				Type:         st.Type,
+				Codec:        st.Codec,
+				Language:     st.Language,
+				DisplayTitle: st.DisplayTitle,
+				Width:        st.Width,
+				Height:       st.Height,
+				BitRate:      st.BitRate,
+				VideoRange:   st.VideoRange,
+			})
+		}
+		sources = append(sources, library.EmbyMediaSource{
+			ID:        ms.ID,
+			Name:      ms.Name,
+			Path:      ms.Path,
+			Container: ms.Container,
+			Size:      ms.Size,
+			Bitrate:   ms.Bitrate,
+			Streams:   streams,
+		})
+	}
+	return library.EmbyMediaItem{
+		ID:                it.ID,
+		Name:              it.Name,
+		OriginalTitle:     it.OriginalTitle,
+		Type:              it.Type,
+		LibraryID:         it.ParentID,
+		SeriesID:          it.SeriesID,
+		SeriesName:        it.SeriesName,
+		ParentIndexNumber: it.ParentIndexNumber,
+		IndexNumber:       it.IndexNumber,
+		ProductionYear:    it.ProductionYear,
+		Path:              it.Path,
+		Container:         it.Container,
+		ProviderIDs:       it.ProviderIDs,
+		MediaSources:      sources,
+	}
+}
+
+// TMDBLibraryAdapter adapts tmdb.Client to library.TMDBClient.
+type TMDBLibraryAdapter struct {
+	client tmdb.Client
+}
+
+var _ library.TMDBClient = (*TMDBLibraryAdapter)(nil)
+
+// NewTMDBLibraryAdapter constructs a TMDBLibraryAdapter.
+func NewTMDBLibraryAdapter(client tmdb.Client) *TMDBLibraryAdapter {
+	return &TMDBLibraryAdapter{client: client}
+}
+
+func (a *TMDBLibraryAdapter) Configured() bool {
+	return a != nil && a.client != nil && a.client.Configured()
+}
+
+func (a *TMDBLibraryAdapter) GetSeriesDetail(ctx context.Context, tmdbID int) (*library.TMDBSeries, error) {
+	if !a.Configured() {
+		return nil, tmdb.ErrNotConfigured
+	}
+	tv, err := a.client.GetTV(ctx, tmdbID)
+	if err != nil {
+		return nil, err
+	}
+	if tv == nil {
+		return nil, nil
+	}
+	seasons := make([]library.TMDBSeasonSummary, 0, len(tv.Seasons))
+	for _, s := range tv.Seasons {
+		seasons = append(seasons, library.TMDBSeasonSummary{
+			SeasonNumber: s.SeasonNumber,
+			Name:         s.Name,
+			EpisodeCount: s.EpisodeCount,
+			AirDate:      s.AirDate,
+		})
+	}
+	return &library.TMDBSeries{
+		ID:      tv.ID,
+		Name:    tv.Name,
+		Status:  tv.Status,
+		Seasons: seasons,
+	}, nil
+}
+
+func (a *TMDBLibraryAdapter) GetSeasonEpisodes(ctx context.Context, tmdbID int, season int) ([]library.TMDBEpisode, error) {
+	if !a.Configured() {
+		return nil, tmdb.ErrNotConfigured
+	}
+	detail, err := a.client.GetTVSeason(ctx, tmdbID, season)
+	if err != nil {
+		return nil, err
+	}
+	if detail == nil {
+		return []library.TMDBEpisode{}, nil
+	}
+	eps := make([]library.TMDBEpisode, 0, len(detail.Episodes))
+	for _, ep := range detail.Episodes {
+		eps = append(eps, library.TMDBEpisode{
+			ID:            ep.ID,
+			SeasonNumber:  ep.SeasonNumber,
+			EpisodeNumber: ep.EpisodeNumber,
+			Name:          ep.Name,
+			AirDate:       ep.AirDate,
+		})
+	}
+	return eps, nil
+}
+
+// CMSLibraryAdapter adapts cms.Client to library.CMSClient with DryRun protection.
+type CMSLibraryAdapter struct {
+	client cms.Client
+	dryRun bool
+}
+
+var _ library.CMSClient = (*CMSLibraryAdapter)(nil)
+
+// NewCMSLibraryAdapter constructs a CMSLibraryAdapter.
+func NewCMSLibraryAdapter(client cms.Client, dryRun bool) *CMSLibraryAdapter {
+	return &CMSLibraryAdapter{client: client, dryRun: dryRun}
+}
+
+func (a *CMSLibraryAdapter) Configured() bool {
+	return a != nil && a.client != nil && a.client.Configured()
+}
+
+func (a *CMSLibraryAdapter) RebuildSTRM(ctx context.Context, req library.STRMRebuildRequest) (*library.STRMRebuildResult, error) {
+	if !a.Configured() {
+		return nil, cms.ErrNotConfigured
+	}
+	if a.dryRun {
+		return &library.STRMRebuildResult{
+			Success: true,
+			Message: "dry-run: cms rebuild strm skipped",
+		}, nil
+	}
+	syncPath := strings.TrimSpace(req.TargetPath)
+	if syncPath == "" && len(req.Paths) > 0 {
+		syncPath = strings.TrimSpace(req.Paths[0])
+	}
+	res, err := a.client.TriggerSync(ctx, syncPath)
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return &library.STRMRebuildResult{Success: true}, nil
+	}
+	return &library.STRMRebuildResult{
+		Success: res.OK,
+		TaskID:  res.TaskID,
+		Message: res.Message,
+	}, nil
+}
+
+// Cloud115LibraryAdapter adapts cloud115.Client to library.Cloud115Client with DryRun protection.
+type Cloud115LibraryAdapter struct {
+	client cloud115.Client
+	dryRun bool
+}
+
+var _ library.Cloud115Client = (*Cloud115LibraryAdapter)(nil)
+
+// NewCloud115LibraryAdapter constructs a Cloud115LibraryAdapter.
+func NewCloud115LibraryAdapter(client cloud115.Client, dryRun bool) *Cloud115LibraryAdapter {
+	return &Cloud115LibraryAdapter{client: client, dryRun: dryRun}
+}
+
+func (a *Cloud115LibraryAdapter) Configured() bool {
+	return a != nil && a.client != nil && a.client.Configured()
+}
+
+func (a *Cloud115LibraryAdapter) AcquireBatchSlot(ctx context.Context) error {
+	if !a.Configured() {
+		return cloud115.ErrNotConfigured
+	}
+	return a.client.AcquireBatchSlot(ctx)
+}
+
+func (a *Cloud115LibraryAdapter) ListFolders(ctx context.Context, parentCID string) ([]library.Cloud115Folder, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	folders, err := a.client.ListFolders(ctx, parentCID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]library.Cloud115Folder, 0, len(folders))
+	for _, f := range folders {
+		out = append(out, library.Cloud115Folder{
+			CID:       f.CID,
+			ParentCID: f.ParentCID,
+			Name:      f.Name,
+		})
+	}
+	return out, nil
+}
+
+func (a *Cloud115LibraryAdapter) MoveFile(ctx context.Context, fileID, targetCID string) error {
+	if !a.Configured() {
+		return cloud115.ErrNotConfigured
+	}
+	_, err := a.client.SafeMove(ctx, cloud115.MoveRequest{
+		FileIDs:   []string{fileID},
+		TargetCID: targetCID,
+		DryRun:    a.dryRun || a.client.DryRun(),
+	})
+	return err
+}
+
+func (a *Cloud115LibraryAdapter) DeleteFile(ctx context.Context, fileID string) error {
+	if !a.Configured() {
+		return cloud115.ErrNotConfigured
+	}
+	_, err := a.client.SafeDelete(ctx, cloud115.DeleteRequest{
+		FileIDs: []string{fileID},
+		DryRun:  a.dryRun || a.client.DryRun(),
+	})
+	return err
+}
+
+func (a *Cloud115LibraryAdapter) SupportsUpload() bool {
+	return false
+}
+
+func (a *Cloud115LibraryAdapter) UploadFile(_ context.Context, req library.Cloud115UploadRequest) (*library.Cloud115UploadResult, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	if a.dryRun || a.client.DryRun() {
+		return &library.Cloud115UploadResult{
+			TargetCID: req.TargetCID,
+			FileName:  req.FileName,
+			Message:   "dry-run: upload skipped",
+		}, nil
+	}
+	return nil, library.ErrLocalUploadNotSupported
+}
+
+func (a *Cloud115LibraryAdapter) SearchFiles(ctx context.Context, query string, cid string) ([]library.Cloud115File, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	q := strings.TrimSpace(query)
+	targetCID := strings.TrimSpace(cid)
+	var (
+		entries []cloud115.FileEntry
+		err     error
+	)
+	if q != "" {
+		entries, err = a.client.SearchFiles(ctx, q, targetCID)
+	} else if targetCID != "" {
+		entries, err = a.client.ListFiles(ctx, targetCID, 200)
+	} else {
+		return []library.Cloud115File{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]library.Cloud115File, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, library.Cloud115File{
+			FileID:    e.FileID,
+			CID:       e.CID,
+			ParentCID: e.ParentCID,
+			Name:      e.Name,
+			SizeBytes: e.Size,
+			PickCode:  e.PickCode,
+			Sha1:      e.Sha1,
+			IsDir:     e.IsDir,
+		})
+	}
+	return out, nil
+}
+
+// SafeLocalFileOps wraps local filesystem operations with a mandatory DryRun guard
+// and an allowed-roots containment policy.
+type SafeLocalFileOps struct {
+	dryRun       bool
+	allowedRoots []string
+}
+
+var _ library.LocalFileOps = (*SafeLocalFileOps)(nil)
+
+var defaultAllowedLocalRoots = []string{"/media", "/volume1/media"}
+
+// NewSafeLocalFileOps constructs a SafeLocalFileOps instance restricted to default media roots.
+func NewSafeLocalFileOps(dryRun bool) *SafeLocalFileOps {
+	return NewSafeLocalFileOpsWithRoots(dryRun, defaultAllowedLocalRoots...)
+}
+
+// NewSafeLocalFileOpsWithRoots constructs a SafeLocalFileOps instance restricted to custom allowed roots.
+func NewSafeLocalFileOpsWithRoots(dryRun bool, roots ...string) *SafeLocalFileOps {
+	cleaned := make([]string, 0, len(roots))
+	for _, r := range roots {
+		trimmed := strings.TrimSpace(r)
+		if trimmed == "" || !filepath.IsAbs(trimmed) {
+			continue
+		}
+		cleaned = append(cleaned, filepath.Clean(trimmed))
+	}
+	if len(cleaned) == 0 {
+		cleaned = append([]string(nil), defaultAllowedLocalRoots...)
+	}
+	return &SafeLocalFileOps{
+		dryRun:       dryRun,
+		allowedRoots: cleaned,
+	}
+}
+
+func (s *SafeLocalFileOps) FileExists(_ context.Context, path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return !info.IsDir(), nil
+}
+
+func (s *SafeLocalFileOps) RemoveFile(_ context.Context, path string) error {
+	if s != nil && s.dryRun {
+		return errors.New("library: local file removal blocked in dry-run mode")
+	}
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" || strings.Contains(trimmed, "\x00") || !filepath.IsAbs(trimmed) {
+		return errors.New("library: invalid non-absolute local file path")
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(trimmed, "\\", "/"), "/") {
+		if seg == ".." {
+			return errors.New("library: path traversal forbidden in local file removal")
+		}
+	}
+	cleaned := filepath.Clean(trimmed)
+	if strings.HasSuffix(strings.ToLower(cleaned), ".strm") {
+		return library.ErrSTRMDirectDeleteForbidden
+	}
+	roots := defaultAllowedLocalRoots
+	if s != nil && len(s.allowedRoots) > 0 {
+		roots = s.allowedRoots
+	}
+	if !isWithinAllowedRoots(cleaned, roots) {
+		return fmt.Errorf("library: path %q is outside allowed media roots", cleaned)
+	}
+	return os.Remove(cleaned)
+}
+
+func isWithinAllowedRoots(target string, roots []string) bool {
+	resolvedTarget := target
+	if rt, err := filepath.EvalSymlinks(target); err == nil {
+		resolvedTarget = rt
+	} else if parentRT, err := filepath.EvalSymlinks(filepath.Dir(target)); err == nil {
+		resolvedTarget = filepath.Join(parentRT, filepath.Base(target))
+	}
+	for _, root := range roots {
+		cleanRoot := filepath.Clean(root)
+		if isStrictSubpath(cleanRoot, target) {
+			resolvedRoot := cleanRoot
+			if rr, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+				resolvedRoot = rr
+			}
+			if isStrictSubpath(resolvedRoot, resolvedTarget) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isStrictSubpath(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
+// ---------------- Stage 2: Ingestion Adapters ----------------
+
+// DownloaderAdapter implements ingestion.DownloaderClient for qBittorrent & Transmission
+// with strict DryRun delete protection and secret-free error sanitization.
+type DownloaderAdapter struct {
+	dryRun  bool
+	timeout time.Duration
+}
+
+var _ ingestion.DownloaderClient = (*DownloaderAdapter)(nil)
+
+// NewDownloaderAdapter constructs a DownloaderAdapter.
+func NewDownloaderAdapter(dryRun bool) *DownloaderAdapter {
+	return &DownloaderAdapter{
+		dryRun:  dryRun,
+		timeout: 8 * time.Second,
+	}
+}
+
+func (a *DownloaderAdapter) httpClientFor(cfg ingestion.DownloadClientConfig) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if !cfg.VerifyTLS {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	jar, _ := cookiejar.New(nil)
+	timeout := a.timeout
+	if timeout <= 0 {
+		timeout = 8 * time.Second
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		Jar:       jar,
+	}
+}
+
+func (a *DownloaderAdapter) Ping(ctx context.Context, client ingestion.DownloadClientConfig) error {
+	baseURL := strings.TrimRight(strings.TrimSpace(client.BaseURL), "/")
+	if baseURL == "" {
+		return errors.New("downloader base_url is required")
+	}
+	switch strings.ToLower(strings.TrimSpace(client.ClientType)) {
+	case "qbittorrent", "qb":
+		hc := a.httpClientFor(client)
+		if err := a.qbLogin(ctx, hc, baseURL, client.Username, client.Password); err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v2/app/version", nil)
+		if err != nil {
+			return err
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			return redactAdapterError(err, client.Password)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		if resp.StatusCode >= 400 {
+			return fmt.Errorf("qbittorrent ping status %d", resp.StatusCode)
+		}
+		return nil
+	case "transmission":
+		hc := a.httpClientFor(client)
+		_, err := a.trRPC(ctx, hc, baseURL, client.Username, client.Password, "session-get", nil)
+		return err
+	default:
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := a.httpClientFor(client).Do(req)
+		if err != nil {
+			return redactAdapterError(err, client.Password)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		if resp.StatusCode >= 500 {
+			return fmt.Errorf("downloader ping status %d", resp.StatusCode)
+		}
+		return nil
+	}
+}
+
+func (a *DownloaderAdapter) ListTasks(ctx context.Context, client ingestion.DownloadClientConfig) ([]ingestion.DownloadTask, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(client.BaseURL), "/")
+	if baseURL == "" {
+		return nil, errors.New("downloader base_url is required")
+	}
+	switch strings.ToLower(strings.TrimSpace(client.ClientType)) {
+	case "qbittorrent", "qb":
+		hc := a.httpClientFor(client)
+		if err := a.qbLogin(ctx, hc, baseURL, client.Username, client.Password); err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v2/torrents/info", nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			return nil, redactAdapterError(err, client.Password)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("qbittorrent list tasks status %d", resp.StatusCode)
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		if err != nil {
+			return nil, err
+		}
+		var raw []struct {
+			Hash         string  `json:"hash"`
+			Name         string  `json:"name"`
+			State        string  `json:"state"`
+			Progress     float64 `json:"progress"`
+			Size         int64   `json:"size"`
+			Downloaded   int64   `json:"downloaded"`
+			Uploaded     int64   `json:"uploaded"`
+			DlSpeed      int64   `json:"dlspeed"`
+			UpSpeed      int64   `json:"upspeed"`
+			ETA          int64   `json:"eta"`
+			Ratio        float64 `json:"ratio"`
+			NumSeeds     int     `json:"num_seeds"`
+			NumLeechs    int     `json:"num_leechs"`
+			Category     string  `json:"category"`
+			SavePath     string  `json:"save_path"`
+			Tracker      string  `json:"tracker"`
+			AddedOn      int64   `json:"added_on"`
+			CompletionOn int64   `json:"completion_on"`
+		}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return nil, fmt.Errorf("qbittorrent decode tasks: %w", err)
+		}
+		out := make([]ingestion.DownloadTask, 0, len(raw))
+		for _, t := range raw {
+			var addedAt, completedAt string
+			if t.AddedOn > 0 {
+				addedAt = time.Unix(t.AddedOn, 0).UTC().Format(ingestion.SQLiteTimeLayout)
+			}
+			if t.CompletionOn > 0 {
+				completedAt = time.Unix(t.CompletionOn, 0).UTC().Format(ingestion.SQLiteTimeLayout)
+			}
+			out = append(out, ingestion.DownloadTask{
+				ID:              t.Hash,
+				Hash:            t.Hash,
+				Name:            t.Name,
+				State:           t.State,
+				Progress:        math.Round(t.Progress*10000) / 100,
+				SizeBytes:       t.Size,
+				DownloadedBytes: t.Downloaded,
+				UploadedBytes:   t.Uploaded,
+				DownloadSpeed:   t.DlSpeed,
+				UploadSpeed:     t.UpSpeed,
+				ETA:             t.ETA,
+				Ratio:           t.Ratio,
+				Seeds:           t.NumSeeds,
+				Peers:           t.NumLeechs,
+				Category:        t.Category,
+				SavePath:        t.SavePath,
+				Tracker:         t.Tracker,
+				AddedAt:         addedAt,
+				CompletedAt:     completedAt,
+			})
+		}
+		return out, nil
+	case "transmission":
+		hc := a.httpClientFor(client)
+		res, err := a.trRPC(ctx, hc, baseURL, client.Username, client.Password, "torrent-get", map[string]any{
+			"fields": []string{
+				"id", "hashString", "name", "status", "percentDone", "totalSize",
+				"downloadedEver", "uploadedEver", "rateDownload", "rateUpload",
+				"eta", "uploadRatio", "downloadDir", "addedDate", "doneDate",
+			},
+		})
+		if err != nil {
+			return nil, err
+		}
+		var args struct {
+			Torrents []struct {
+				HashString     string  `json:"hashString"`
+				Name           string  `json:"name"`
+				Status         int     `json:"status"`
+				PercentDone    float64 `json:"percentDone"`
+				TotalSize      int64   `json:"totalSize"`
+				DownloadedEver int64   `json:"downloadedEver"`
+				UploadedEver   int64   `json:"uploadedEver"`
+				RateDownload   int64   `json:"rateDownload"`
+				RateUpload     int64   `json:"rateUpload"`
+				ETA            int64   `json:"eta"`
+				UploadRatio    float64 `json:"uploadRatio"`
+				DownloadDir    string  `json:"downloadDir"`
+				AddedDate      int64   `json:"addedDate"`
+				DoneDate       int64   `json:"doneDate"`
+			} `json:"torrents"`
+		}
+		if err := json.Unmarshal(res, &args); err != nil {
+			return nil, fmt.Errorf("transmission decode tasks: %w", err)
+		}
+		out := make([]ingestion.DownloadTask, 0, len(args.Torrents))
+		for _, t := range args.Torrents {
+			state := "paused"
+			switch t.Status {
+			case 3, 4:
+				state = "downloading"
+			case 5, 6:
+				state = "seeding"
+			case 1, 2:
+				state = "queued"
+			}
+			var addedAt, completedAt string
+			if t.AddedDate > 0 {
+				addedAt = time.Unix(t.AddedDate, 0).UTC().Format(ingestion.SQLiteTimeLayout)
+			}
+			if t.DoneDate > 0 {
+				completedAt = time.Unix(t.DoneDate, 0).UTC().Format(ingestion.SQLiteTimeLayout)
+			}
+			out = append(out, ingestion.DownloadTask{
+				ID:              t.HashString,
+				Hash:            t.HashString,
+				Name:            t.Name,
+				State:           state,
+				Progress:        math.Round(t.PercentDone*10000) / 100,
+				SizeBytes:       t.TotalSize,
+				DownloadedBytes: t.DownloadedEver,
+				UploadedBytes:   t.UploadedEver,
+				DownloadSpeed:   t.RateDownload,
+				UploadSpeed:     t.RateUpload,
+				ETA:             t.ETA,
+				Ratio:           t.UploadRatio,
+				SavePath:        t.DownloadDir,
+				AddedAt:         addedAt,
+				CompletedAt:     completedAt,
+			})
+		}
+		return out, nil
+	default:
+		return []ingestion.DownloadTask{}, nil
+	}
+}
+
+func (a *DownloaderAdapter) DeleteTasks(ctx context.Context, client ingestion.DownloadClientConfig, hashes []string, deleteFiles bool) error {
+	if a != nil && a.dryRun {
+		return nil
+	}
+	if len(hashes) == 0 {
+		return nil
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(client.BaseURL), "/")
+	switch strings.ToLower(strings.TrimSpace(client.ClientType)) {
+	case "qbittorrent", "qb":
+		hc := a.httpClientFor(client)
+		if err := a.qbLogin(ctx, hc, baseURL, client.Username, client.Password); err != nil {
+			return err
+		}
+		form := url.Values{}
+		form.Set("hashes", strings.Join(hashes, "|"))
+		form.Set("deleteFiles", strconv.FormatBool(deleteFiles))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v2/torrents/delete", strings.NewReader(form.Encode()))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := hc.Do(req)
+		if err != nil {
+			return redactAdapterError(err, client.Password)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		if resp.StatusCode >= 400 {
+			return fmt.Errorf("qbittorrent delete status %d", resp.StatusCode)
+		}
+		return nil
+	case "transmission":
+		hc := a.httpClientFor(client)
+		_, err := a.trRPC(ctx, hc, baseURL, client.Username, client.Password, "torrent-remove", map[string]any{
+			"ids":               hashes,
+			"delete-local-data": deleteFiles,
+		})
+		return err
+	default:
+		return fmt.Errorf("unsupported downloader client_type %q", client.ClientType)
+	}
+}
+
+func (a *DownloaderAdapter) qbLogin(ctx context.Context, hc *http.Client, baseURL, username, password string) error {
+	if strings.TrimSpace(username) == "" && password == "" {
+		return nil
+	}
+	form := url.Values{}
+	form.Set("username", username)
+	form.Set("password", password)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v2/auth/login", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return redactAdapterError(err, password)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	if resp.StatusCode >= 400 || strings.EqualFold(strings.TrimSpace(string(body)), "Fails.") {
+		return fmt.Errorf("qbittorrent authentication failed (status=%d)", resp.StatusCode)
+	}
+	return nil
+}
+
+func (a *DownloaderAdapter) trRPC(ctx context.Context, hc *http.Client, baseURL, username, password, method string, arguments map[string]any) (json.RawMessage, error) {
+	rpcURL := baseURL + "/transmission/rpc"
+	payload, _ := json.Marshal(map[string]any{
+		"method":    method,
+		"arguments": arguments,
+	})
+	var sessionID string
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, rpcURL, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if username != "" || password != "" {
+			req.SetBasicAuth(username, password)
+		}
+		if sessionID != "" {
+			req.Header.Set("X-Transmission-Session-Id", sessionID)
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			return nil, redactAdapterError(err, password)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusConflict && attempt == 0 {
+			sessionID = resp.Header.Get("X-Transmission-Session-Id")
+			if sessionID != "" {
+				continue
+			}
+		}
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("transmission rpc status %d", resp.StatusCode)
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+		var out struct {
+			Result    string          `json:"result"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(data, &out); err != nil {
+			return nil, fmt.Errorf("transmission decode rpc: %w", err)
+		}
+		if out.Result != "" && out.Result != "success" {
+			return nil, fmt.Errorf("transmission rpc error: %s", out.Result)
+		}
+		return out.Arguments, nil
+	}
+	return nil, errors.New("transmission rpc failed after session negotiation")
+}
+
+// TransferTesterAdapter implements ingestion.TransferBackendTester for real read-only backend probes.
+type TransferTesterAdapter struct{}
+
+var _ ingestion.TransferBackendTester = (*TransferTesterAdapter)(nil)
+
+// NewTransferTesterAdapter constructs a TransferTesterAdapter.
+func NewTransferTesterAdapter() *TransferTesterAdapter {
+	return &TransferTesterAdapter{}
+}
+
+func (a *TransferTesterAdapter) TestBackend(ctx context.Context, backend string, cfg ingestion.TransferSettings) ingestion.TransferTestResult {
+	start := time.Now()
+	switch strings.ToLower(strings.TrimSpace(backend)) {
+	case "115":
+		if strings.TrimSpace(cfg.Cloud115Cookie) == "" {
+			return ingestion.TransferTestResult{Backend: "115", Configured: false, OK: false, Message: "115 cookie not configured"}
+		}
+		// Domestic 115 API connects directly to avoid foreign proxy risk-control triggers.
+		c, err := cloud115.NewClientWithOptions(cloud115.Options{
+			Cookie:  cfg.Cloud115Cookie,
+			DryRun:  true,
+			Timeout: 8 * time.Second,
+		})
+		if err != nil {
+			return ingestion.TransferTestResult{Backend: "115", Configured: true, OK: false, LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}
+		}
+		q, err := c.CheckQuota(ctx)
+		if err != nil {
+			return ingestion.TransferTestResult{Backend: "115", Configured: true, OK: false, LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}
+		}
+		msg := "115 quota verified"
+		if q != nil {
+			msg = fmt.Sprintf("115 quota verified (used=%.1f%%)", q.UsedPercent)
+		}
+		return ingestion.TransferTestResult{Backend: "115", Configured: true, OK: true, LatencyMS: time.Since(start).Milliseconds(), Message: msg}
+	case "cms":
+		if strings.TrimSpace(cfg.CMSBaseURL) == "" || strings.TrimSpace(cfg.CMSAPIToken) == "" {
+			return ingestion.TransferTestResult{Backend: "cms", Configured: false, OK: false, Message: "cms base_url or api_token not configured"}
+		}
+		// Local LAN CMS connects directly (never via external proxy_url).
+		c, err := cms.NewClientWithOptions(cms.Options{
+			BaseURL: cfg.CMSBaseURL,
+			Token:   cfg.CMSAPIToken,
+			Timeout: 8 * time.Second,
+		})
+		if err != nil {
+			return ingestion.TransferTestResult{Backend: "cms", Configured: true, OK: false, LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}
+		}
+		if _, err := c.Health(ctx); err != nil {
+			return ingestion.TransferTestResult{Backend: "cms", Configured: true, OK: false, LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}
+		}
+		return ingestion.TransferTestResult{Backend: "cms", Configured: true, OK: true, LatencyMS: time.Since(start).Milliseconds(), Message: "cms health ok"}
+	case "moviepilot":
+		if strings.TrimSpace(cfg.MoviePilotBaseURL) == "" || strings.TrimSpace(cfg.MoviePilotToken) == "" {
+			return ingestion.TransferTestResult{Backend: "moviepilot", Configured: false, OK: false, Message: "moviepilot base_url or token not configured"}
+		}
+		// Local LAN MoviePilot connects directly (never via external proxy_url).
+		c, err := moviepilot.NewClientWithOptions(moviepilot.Options{
+			BaseURL: cfg.MoviePilotBaseURL,
+			Token:   cfg.MoviePilotToken,
+			Timeout: 8 * time.Second,
+		})
+		if err != nil {
+			return ingestion.TransferTestResult{Backend: "moviepilot", Configured: true, OK: false, LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}
+		}
+		if _, err := c.Health(ctx); err != nil {
+			return ingestion.TransferTestResult{Backend: "moviepilot", Configured: true, OK: false, LatencyMS: time.Since(start).Milliseconds(), Message: err.Error()}
+		}
+		return ingestion.TransferTestResult{Backend: "moviepilot", Configured: true, OK: true, LatencyMS: time.Since(start).Milliseconds(), Message: "moviepilot health ok"}
+	case "cd2":
+		configured := strings.TrimSpace(cfg.CD2BaseURL) != "" && (strings.TrimSpace(cfg.CD2APIToken) != "" || strings.TrimSpace(cfg.CD2Password) != "")
+		if !configured {
+			return ingestion.TransferTestResult{Backend: "cd2", Configured: false, OK: false, Message: "cd2 credentials not configured"}
+		}
+		return ingestion.TransferTestResult{Backend: "cd2", Configured: true, OK: true, LatencyMS: time.Since(start).Milliseconds(), Message: "cd2 configuration verified"}
+	case "quark":
+		configured := strings.TrimSpace(cfg.QuarkCookie) != ""
+		if !configured {
+			return ingestion.TransferTestResult{Backend: "quark", Configured: false, OK: false, Message: "quark cookie not configured"}
+		}
+		return ingestion.TransferTestResult{Backend: "quark", Configured: true, OK: true, LatencyMS: time.Since(start).Milliseconds(), Message: "quark configuration verified"}
+	default:
+		return ingestion.TransferTestResult{Backend: backend, Configured: false, OK: false, Message: "unknown transfer backend"}
+	}
+}
+
+// ---------------- Stage 2: Ops Adapters ----------------
+
+// EmbyUsersAdapter adapts emby.Client to ops.EmbyUserProvider.
+type EmbyUsersAdapter struct {
+	client emby.Client
+}
+
+var _ ops.EmbyUserProvider = (*EmbyUsersAdapter)(nil)
+
+// NewEmbyUsersAdapter constructs an EmbyUsersAdapter.
+func NewEmbyUsersAdapter(client emby.Client) *EmbyUsersAdapter {
+	return &EmbyUsersAdapter{client: client}
+}
+
+func (a *EmbyUsersAdapter) ListUsers(ctx context.Context) ([]ops.EmbyUserSummary, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []ops.EmbyUserSummary{}, nil
+	}
+	users, err := a.client.GetUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ops.EmbyUserSummary, 0, len(users))
+	for _, u := range users {
+		out = append(out, ops.EmbyUserSummary{
+			ID:         u.ID,
+			Name:       u.Name,
+			IsAdmin:    u.Policy.IsAdministrator,
+			IsDisabled: u.Policy.IsDisabled,
+		})
+	}
+	return out, nil
+}
+
+func (a *EmbyUsersAdapter) GetUser(ctx context.Context, userID string) (*ops.EmbyUserSummary, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return nil, nil
+	}
+	u, err := a.client.GetUserByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, nil
+	}
+	return &ops.EmbyUserSummary{
+		ID:         u.ID,
+		Name:       u.Name,
+		IsAdmin:    u.Policy.IsAdministrator,
+		IsDisabled: u.Policy.IsDisabled,
+	}, nil
+}
+
+// EmbyTasksAdapter adapts emby.Client to ops.EmbyTaskProvider.
+type EmbyTasksAdapter struct {
+	client emby.Client
+}
+
+var _ ops.EmbyTaskProvider = (*EmbyTasksAdapter)(nil)
+
+// NewEmbyTasksAdapter constructs an EmbyTasksAdapter.
+func NewEmbyTasksAdapter(client emby.Client) *EmbyTasksAdapter {
+	return &EmbyTasksAdapter{client: client}
+}
+
+func (a *EmbyTasksAdapter) ListScheduledTasks(ctx context.Context) ([]map[string]any, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []map[string]any{}, nil
+	}
+	return a.client.GetScheduledTasks(ctx)
+}
+
+func (a *EmbyTasksAdapter) GetScheduledTask(ctx context.Context, taskID string) (map[string]any, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return nil, emby.ErrNotConfigured
+	}
+	return a.client.GetScheduledTask(ctx, taskID)
+}
+
+func (a *EmbyTasksAdapter) StartScheduledTask(ctx context.Context, taskID string) error {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return emby.ErrNotConfigured
+	}
+	return a.client.StartScheduledTask(ctx, taskID)
+}
+
+func (a *EmbyTasksAdapter) StopScheduledTask(ctx context.Context, taskID string) error {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return emby.ErrNotConfigured
+	}
+	return a.client.StopScheduledTask(ctx, taskID)
+}
+
+func (a *EmbyTasksAdapter) UpdateScheduledTask(ctx context.Context, taskID string, task map[string]any) error {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return emby.ErrNotConfigured
+	}
+	return a.client.UpdateScheduledTask(ctx, taskID, task)
+}
+
+// OpsCalendarAdapter adapts emby.Client to ops.CalendarProvider.
+type OpsCalendarAdapter struct {
+	emby emby.Client
+}
+
+var _ ops.CalendarProvider = (*OpsCalendarAdapter)(nil)
+var _ ops.CalendarMetaProvider = (*OpsCalendarAdapter)(nil)
+
+// NewOpsCalendarAdapter constructs an OpsCalendarAdapter.
+func NewOpsCalendarAdapter(client emby.Client) *OpsCalendarAdapter {
+	return &OpsCalendarAdapter{emby: client}
+}
+
+func (a *OpsCalendarAdapter) GetWeeklyCalendar(ctx context.Context, weekStart, weekEnd string) ([]ops.CalendarEntry, error) {
+	if a == nil || a.emby == nil || !a.emby.Configured() {
+		// Return nil so ops falls back cleanly to SQLite tv_calendar_cache.
+		return nil, nil
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	items, err := a.emby.QueryItems(queryCtx, emby.ItemQueryOptions{
+		IncludeTypes:    []string{"Episode"},
+		Recursive:       true,
+		MinPremiereDate: weekStart + "T00:00:00Z",
+		MaxPremiereDate: weekEnd + "T23:59:59Z",
+		Limit:           200,
+		Fields:          "ProviderIds,Overview,PremiereDate",
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	out := make([]ops.CalendarEntry, 0, len(items))
+	for _, it := range items {
+		airDate := ""
+		if len(it.PremiereDate) >= 10 {
+			airDate = it.PremiereDate[:10]
+		}
+		if airDate == "" {
+			continue
+		}
+		tmdbID := ""
+		if it.ProviderIDs != nil {
+			for _, k := range []string{"Tmdb", "tmdb", "TMDB"} {
+				if v := strings.TrimSpace(it.ProviderIDs[k]); v != "" {
+					tmdbID = v
+					break
+				}
+			}
+		}
+		out = append(out, ops.CalendarEntry{
+			ID:           it.ID,
+			SeriesID:     it.SeriesID,
+			SeriesName:   it.SeriesName,
+			TMDBID:       tmdbID,
+			Season:       it.ParentIndexNumber,
+			Episode:      it.IndexNumber,
+			EpisodeTitle: it.Name,
+			AirDate:      airDate,
+			Status:       "in_library",
+			InLibrary:    true,
+			Overview:     it.Overview,
+		})
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// ServerID returns the Emby server id for the weekly calendar payload.
+func (a *OpsCalendarAdapter) ServerID(ctx context.Context) (string, error) {
+	if a == nil || a.emby == nil || !a.emby.Configured() {
+		return "", nil
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	info, err := a.emby.GetSystemInfo(queryCtx)
+	if err != nil || info == nil {
+		return "", err
+	}
+	return strings.TrimSpace(info.ID), nil
+}
+
+// EmbyURL returns the configured Emby base URL (legacy emby_url field).
+func (a *OpsCalendarAdapter) EmbyURL() string {
+	if a == nil || a.emby == nil {
+		return ""
+	}
+	if b, ok := a.emby.(interface{ BaseURL() string }); ok {
+		return strings.TrimRight(strings.TrimSpace(b.BaseURL()), "/")
+	}
+	return ""
+}
+
+// EmbySearchAdapter adapts emby.Client to ops.MediaSearchProvider.
+type EmbySearchAdapter struct {
+	client emby.Client
+}
+
+var _ ops.MediaSearchProvider = (*EmbySearchAdapter)(nil)
+
+// NewEmbySearchAdapter constructs an EmbySearchAdapter.
+func NewEmbySearchAdapter(client emby.Client) *EmbySearchAdapter {
+	return &EmbySearchAdapter{client: client}
+}
+
+func (a *EmbySearchAdapter) SearchMedia(ctx context.Context, query ops.SearchQuery) ([]ops.SearchResultItem, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []ops.SearchResultItem{}, nil
+	}
+	var includeTypes []string
+	switch strings.ToLower(strings.TrimSpace(query.MediaType)) {
+	case "movie":
+		includeTypes = []string{"Movie"}
+	case "series", "tv":
+		includeTypes = []string{"Series"}
+	case "episode":
+		includeTypes = []string{"Episode"}
+	default:
+		includeTypes = []string{"Movie", "Series", "Episode"}
+	}
+	items, err := a.client.QueryItems(ctx, emby.ItemQueryOptions{
+		SearchTerm:   query.Query,
+		IncludeTypes: includeTypes,
+		Recursive:    true,
+		Limit:        query.Limit,
+		StartIndex:   query.Offset,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ops.SearchResultItem, 0, len(items))
+	for _, it := range items {
+		mt := strings.ToLower(it.Type)
+		tmdbID := ""
+		if it.ProviderIDs != nil {
+			for _, k := range []string{"Tmdb", "tmdb", "TMDB"} {
+				if v := strings.TrimSpace(it.ProviderIDs[k]); v != "" {
+					tmdbID = v
+					break
+				}
+			}
+		}
+		out = append(out, ops.SearchResultItem{
+			ID:        it.ID,
+			Source:    "emby",
+			MediaType: mt,
+			Title:     it.Name,
+			OrigTitle: it.OriginalTitle,
+			Year:      it.ProductionYear,
+			Overview:  it.Overview,
+			TMDBID:    tmdbID,
+			EmbyID:    it.ID,
+			InLibrary: true,
+			Score:     100,
+		})
+	}
+	return out, nil
+}
+
+// TMDBSearchAdapter adapts tmdb.Client to ops.MediaSearchProvider.
+type TMDBSearchAdapter struct {
+	client tmdb.Client
+}
+
+var _ ops.MediaSearchProvider = (*TMDBSearchAdapter)(nil)
+
+// NewTMDBSearchAdapter constructs a TMDBSearchAdapter.
+func NewTMDBSearchAdapter(client tmdb.Client) *TMDBSearchAdapter {
+	return &TMDBSearchAdapter{client: client}
+}
+
+func (a *TMDBSearchAdapter) SearchMedia(ctx context.Context, query ops.SearchQuery) ([]ops.SearchResultItem, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []ops.SearchResultItem{}, nil
+	}
+	page := 1
+	if query.Limit > 0 && query.Offset >= query.Limit {
+		page = (query.Offset / query.Limit) + 1
+	}
+	var resp *tmdb.SearchResponse
+	var err error
+	mt := strings.ToLower(strings.TrimSpace(query.MediaType))
+	switch mt {
+	case "movie":
+		resp, err = a.client.SearchMovie(ctx, query.Query, page)
+	case "series", "tv":
+		resp, err = a.client.SearchTV(ctx, query.Query, page)
+	default:
+		resp, err = a.client.SearchMulti(ctx, query.Query, page)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return []ops.SearchResultItem{}, nil
+	}
+	out := make([]ops.SearchResultItem, 0, len(resp.Results))
+	for _, it := range resp.Results {
+		resMT := strings.ToLower(strings.TrimSpace(it.MediaType))
+		if resMT == "" {
+			if mt == "series" || mt == "tv" {
+				resMT = "tv"
+			} else {
+				resMT = "movie"
+			}
+		}
+		if resMT == "tv" {
+			resMT = "series"
+		}
+		year := 0
+		dateStr := it.ReleaseDate
+		if dateStr == "" {
+			dateStr = it.FirstAirDate
+		}
+		if len(dateStr) >= 4 {
+			year, _ = strconv.Atoi(dateStr[:4])
+		}
+		orig := it.OriginalTitle
+		if orig == "" {
+			orig = it.OriginalName
+		}
+		out = append(out, ops.SearchResultItem{
+			ID:         strconv.Itoa(it.ID),
+			Source:     "tmdb",
+			MediaType:  resMT,
+			Title:      it.DisplayTitle(),
+			OrigTitle:  orig,
+			Year:       year,
+			Overview:   it.Overview,
+			PosterPath: a.client.PosterURL(it.PosterPath, "w500"),
+			TMDBID:     strconv.Itoa(it.ID),
+			InLibrary:  false,
+			Score:      it.Popularity,
+		})
+	}
+	return out, nil
+}
+
+func redactAdapterError(err error, secret string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if secret != "" {
+		msg = strings.ReplaceAll(msg, secret, logx.RedactedValue)
+		msg = strings.ReplaceAll(msg, url.QueryEscape(secret), logx.RedactedValue)
+	}
+	return errors.New(logx.RedactInlineSecrets(msg))
+}
+
+// ---------------- Stage 3: Community Adapters ----------------
+
+// TMDBCommunityAdapter adapts tmdb.Client to community.TMDBSearcher.
+type TMDBCommunityAdapter struct {
+	client tmdb.Client
+}
+
+var _ community.TMDBSearcher = (*TMDBCommunityAdapter)(nil)
+
+// NewTMDBCommunityAdapter constructs a TMDBCommunityAdapter.
+func NewTMDBCommunityAdapter(client tmdb.Client) *TMDBCommunityAdapter {
+	return &TMDBCommunityAdapter{client: client}
+}
+
+func (a *TMDBCommunityAdapter) SearchMulti(ctx context.Context, query string, page int) ([]community.TMDBSearchItem, int, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []community.TMDBSearchItem{}, 0, nil
+	}
+	if page <= 0 {
+		page = 1
+	}
+	resp, err := a.client.SearchMulti(ctx, query, page)
+	if err != nil {
+		return nil, 0, err
+	}
+	if resp == nil {
+		return []community.TMDBSearchItem{}, 0, nil
+	}
+	out := make([]community.TMDBSearchItem, 0, len(resp.Results))
+	for _, it := range resp.Results {
+		mt := strings.ToLower(strings.TrimSpace(it.MediaType))
+		if mt != "movie" && mt != "tv" {
+			continue
+		}
+		dateStr := it.ReleaseDate
+		if dateStr == "" {
+			dateStr = it.FirstAirDate
+		}
+		year := ""
+		if len(dateStr) >= 4 {
+			year = dateStr[:4]
+		}
+		orig := it.OriginalTitle
+		if orig == "" {
+			orig = it.OriginalName
+		}
+		out = append(out, community.TMDBSearchItem{
+			TMDBID:        int64(it.ID),
+			MediaType:     mt,
+			Title:         it.DisplayTitle(),
+			OriginalTitle: orig,
+			Year:          year,
+			ReleaseDate:   dateStr,
+			PosterPath:    a.client.PosterURL(it.PosterPath, "w500"),
+			BackdropPath:  a.client.PosterURL(it.BackdropPath, "w780"),
+			Overview:      it.Overview,
+			VoteAverage:   it.VoteAverage,
+		})
+	}
+	total := resp.TotalResults
+	if total < len(out) {
+		total = len(out)
+	}
+	return out, total, nil
+}
+
+func (a *TMDBCommunityAdapter) GetDetail(ctx context.Context, mediaType string, tmdbID int64) (*community.TMDBSearchItem, error) {
+	if a == nil || a.client == nil || !a.client.Configured() || tmdbID <= 0 {
+		return nil, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "tv", "series":
+		tv, err := a.client.GetTV(ctx, int(tmdbID))
+		if err != nil || tv == nil {
+			return nil, err
+		}
+		year := ""
+		if len(tv.FirstAirDate) >= 4 {
+			year = tv.FirstAirDate[:4]
+		}
+		return &community.TMDBSearchItem{
+			TMDBID:        int64(tv.ID),
+			MediaType:     "tv",
+			Title:         tv.Name,
+			OriginalTitle: tv.OriginalName,
+			Year:          year,
+			ReleaseDate:   tv.FirstAirDate,
+			PosterPath:    a.client.PosterURL(tv.PosterPath, "w500"),
+			BackdropPath:  a.client.PosterURL(tv.BackdropPath, "w780"),
+			Overview:      tv.Overview,
+			VoteAverage:   tv.VoteAverage,
+		}, nil
+	default:
+		mv, err := a.client.GetMovie(ctx, int(tmdbID))
+		if err != nil || mv == nil {
+			return nil, err
+		}
+		year := ""
+		if len(mv.ReleaseDate) >= 4 {
+			year = mv.ReleaseDate[:4]
+		}
+		return &community.TMDBSearchItem{
+			TMDBID:        int64(mv.ID),
+			MediaType:     "movie",
+			Title:         mv.Title,
+			OriginalTitle: mv.OriginalTitle,
+			Year:          year,
+			ReleaseDate:   mv.ReleaseDate,
+			PosterPath:    a.client.PosterURL(mv.PosterPath, "w500"),
+			BackdropPath:  a.client.PosterURL(mv.BackdropPath, "w780"),
+			Overview:      mv.Overview,
+			VoteAverage:   mv.VoteAverage,
+		}, nil
+	}
+}
+
+// EmbyCommunityAdapter adapts emby.Client to community.EmbyLibraryChecker.
+type EmbyCommunityAdapter struct {
+	client       emby.Client
+	embyLinkBase string
+}
+
+var _ community.EmbyLibraryChecker = (*EmbyCommunityAdapter)(nil)
+var _ community.EmbyUserLister = (*EmbyCommunityAdapter)(nil)
+
+// NewEmbyCommunityAdapter constructs an EmbyCommunityAdapter.
+func NewEmbyCommunityAdapter(client emby.Client, embyLinkBase string) *EmbyCommunityAdapter {
+	return &EmbyCommunityAdapter{
+		client:       client,
+		embyLinkBase: strings.TrimRight(strings.TrimSpace(embyLinkBase), "/"),
+	}
+}
+
+// ListCommunityUsers implements community.EmbyUserLister for legacy points user aggregation.
+func (a *EmbyCommunityAdapter) ListCommunityUsers(ctx context.Context) ([]community.EmbyUserInfo, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []community.EmbyUserInfo{}, nil
+	}
+	users, err := a.client.GetUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]community.EmbyUserInfo, 0, len(users))
+	for _, u := range users {
+		out = append(out, community.EmbyUserInfo{
+			ID:               u.ID,
+			Name:             u.Name,
+			LastActivityDate: u.LastActivityDate,
+		})
+	}
+	return out, nil
+}
+
+func (a *EmbyCommunityAdapter) LookupByTMDB(ctx context.Context, mediaType string, tmdbID int64, season int) (*community.LibraryLink, error) {
+	if a == nil || a.client == nil || !a.client.Configured() || tmdbID <= 0 {
+		return nil, nil
+	}
+	wantID := strconv.FormatInt(tmdbID, 10)
+	includeTypes := []string{"Movie", "Series"}
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "movie":
+		includeTypes = []string{"Movie"}
+	case "tv", "series":
+		includeTypes = []string{"Series"}
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	items, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
+		IncludeTypes: includeTypes,
+		Recursive:    true,
+		Limit:        500,
+		Fields:       "ProviderIds,ParentId",
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		if extractEmbyTMDBID(it.ProviderIDs) == wantID {
+			link := &community.LibraryLink{
+				TMDBID:    tmdbID,
+				Season:    season,
+				MediaType: strings.ToLower(it.Type),
+				ItemID:    it.ID,
+				Title:     it.Name,
+				Exists:    true,
+			}
+			if a.embyLinkBase != "" && it.ID != "" {
+				link.EmbyURL = a.embyLinkBase + "/web/index.html#!/item?id=" + url.QueryEscape(it.ID)
+			}
+			return link, nil
+		}
+	}
+	return &community.LibraryLink{TMDBID: tmdbID, Season: season, Exists: false}, nil
+}
+
+func (a *EmbyCommunityAdapter) ListLibraryLinks(ctx context.Context, tmdbIDs []int64) ([]community.LibraryLink, error) {
+	if a == nil || a.client == nil || !a.client.Configured() || len(tmdbIDs) == 0 {
+		return []community.LibraryLink{}, nil
+	}
+	want := make(map[string]int64, len(tmdbIDs))
+	for _, id := range tmdbIDs {
+		if id > 0 {
+			want[strconv.FormatInt(id, 10)] = id
+		}
+	}
+	if len(want) == 0 {
+		return []community.LibraryLink{}, nil
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	items, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
+		IncludeTypes: []string{"Movie", "Series"},
+		Recursive:    true,
+		Limit:        500,
+		Fields:       "ProviderIds,ParentId",
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]community.LibraryLink, 0, len(want))
+	seen := make(map[int64]bool, len(want))
+	for _, it := range items {
+		tidStr := extractEmbyTMDBID(it.ProviderIDs)
+		tid, ok := want[tidStr]
+		if !ok || seen[tid] {
+			continue
+		}
+		seen[tid] = true
+		link := community.LibraryLink{
+			TMDBID:    tid,
+			MediaType: strings.ToLower(it.Type),
+			ItemID:    it.ID,
+			Title:     it.Name,
+			Exists:    true,
+		}
+		if a.embyLinkBase != "" && it.ID != "" {
+			link.EmbyURL = a.embyLinkBase + "/web/index.html#!/item?id=" + url.QueryEscape(it.ID)
+		}
+		out = append(out, link)
+	}
+	return out, nil
+}
+
+func extractEmbyTMDBID(providerIDs map[string]string) string {
+	for _, k := range []string{"Tmdb", "tmdb", "TMDB"} {
+		if v := strings.TrimSpace(providerIDs[k]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// ---------------- Stage 3: Plugin Adapters ----------------
+
+// EmbyRestarterAdapter adapts emby.Client to plugins.EmbyRestarter with mandatory DryRun protection.
+type EmbyRestarterAdapter struct {
+	client emby.Client
+	dryRun bool
+}
+
+var _ plugins.EmbyRestarter = (*EmbyRestarterAdapter)(nil)
+
+// NewEmbyRestarterAdapter constructs an EmbyRestarterAdapter.
+func NewEmbyRestarterAdapter(client emby.Client, dryRun bool) *EmbyRestarterAdapter {
+	return &EmbyRestarterAdapter{client: client, dryRun: dryRun}
+}
+
+func (a *EmbyRestarterAdapter) Configured() bool {
+	return a != nil && a.client != nil && a.client.Configured()
+}
+
+func (a *EmbyRestarterAdapter) RestartServer(ctx context.Context, _ string) error {
+	if !a.Configured() {
+		return emby.ErrNotConfigured
+	}
+	if a.dryRun {
+		return errors.New("plugins: emby server restart blocked in dry-run mode")
+	}
+	return a.client.RestartServer(ctx)
+}
+
+func (a *EmbyRestarterAdapter) GetServerStatus(ctx context.Context, serverID string) (map[string]any, error) {
+	if !a.Configured() {
+		return map[string]any{"configured": false, "server_id": serverID}, emby.ErrNotConfigured
+	}
+	info, err := a.client.GetSystemInfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"configured":          true,
+		"server_id":           info.ID,
+		"server_name":         info.ServerName,
+		"version":             info.Version,
+		"has_pending_restart": info.HasPendingRestart,
+		"is_shutting_down":    info.IsShuttingDown,
+	}, nil
+}
+
+// QuarkPluginAdapter adapts direct quark.Client to plugins.QuarkClient with DryRun protection.
+type QuarkPluginAdapter struct {
+	client quark.Client
+	dryRun bool
+}
+
+var _ plugins.QuarkClient = (*QuarkPluginAdapter)(nil)
+
+// NewQuarkPluginAdapter constructs a QuarkPluginAdapter.
+func NewQuarkPluginAdapter(client quark.Client, dryRun bool) *QuarkPluginAdapter {
+	return &QuarkPluginAdapter{client: client, dryRun: dryRun}
+}
+
+func (a *QuarkPluginAdapter) Configured() bool {
+	return a != nil && a.client != nil && a.client.Configured()
+}
+
+func (a *QuarkPluginAdapter) ParseShare(ctx context.Context, shareURL, passcode string) (*plugins.QuarkShareInfo, error) {
+	if a == nil || a.client == nil {
+		return nil, quark.ErrNotConfigured
+	}
+	pwdID, parsedCode, err := a.client.ParseShareURL(shareURL)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(passcode) == "" {
+		passcode = parsedCode
+	}
+	if !a.client.Configured() {
+		return &plugins.QuarkShareInfo{
+			ShareCode: pwdID,
+			Title:     "quark-" + pwdID,
+			Items:     []plugins.QuarkJobItem{},
+		}, nil
+	}
+	res, err := a.client.GetShareFiles(ctx, pwdID, passcode)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]plugins.QuarkJobItem, 0, len(res.Files))
+	for i, f := range res.Files {
+		items = append(items, plugins.QuarkJobItem{
+			Index:    i,
+			FileID:   f.FID,
+			FileName: f.FileName,
+			Size:     f.Size,
+		})
+	}
+	return &plugins.QuarkShareInfo{
+		ShareCode: pwdID,
+		Title:     res.Title,
+		Items:     items,
+	}, nil
+}
+
+func (a *QuarkPluginAdapter) TransferItem(ctx context.Context, shareCode string, item plugins.QuarkJobItem, targetCID string) (*plugins.Cloud115TransferResult, error) {
+	if !a.Configured() {
+		return nil, quark.ErrNotConfigured
+	}
+	dryRun := a.dryRun || a.client.DryRun()
+	res, err := a.client.SaveShare(ctx, quark.SaveShareRequest{
+		PwdID:       shareCode,
+		FileIDs:     []string{item.FileID},
+		TargetDirID: targetCID,
+		DryRun:      &dryRun,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &plugins.Cloud115TransferResult{
+		Success: true,
+		FileID:  res.TaskID,
+		Message: res.Message,
+	}, nil
+}
+
+// Cloud115PluginAdapter adapts cloud115.Client to plugins.Cloud115Client with DryRun protection.
+// Note: plugins.Service acquires BatchThrottle single-point before invoking TransferShare/UploadFile,
+// so this adapter does not re-acquire BatchThrottle.
+type Cloud115PluginAdapter struct {
+	client cloud115.Client
+	dryRun bool
+}
+
+var _ plugins.Cloud115Client = (*Cloud115PluginAdapter)(nil)
+
+// NewCloud115PluginAdapter constructs a Cloud115PluginAdapter.
+func NewCloud115PluginAdapter(client cloud115.Client, dryRun bool) *Cloud115PluginAdapter {
+	return &Cloud115PluginAdapter{client: client, dryRun: dryRun}
+}
+
+func (a *Cloud115PluginAdapter) Configured() bool {
+	return a != nil && a.client != nil && a.client.Configured()
+}
+
+func (a *Cloud115PluginAdapter) ListFolders(ctx context.Context, parentCID string) ([]plugins.Cloud115Folder, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	folders, err := a.client.ListFolders(ctx, parentCID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]plugins.Cloud115Folder, 0, len(folders))
+	for _, f := range folders {
+		out = append(out, plugins.Cloud115Folder{
+			CID:       f.CID,
+			ParentCID: f.ParentCID,
+			Name:      f.Name,
+		})
+	}
+	return out, nil
+}
+
+func (a *Cloud115PluginAdapter) TransferShare(_ context.Context, shareURL, _, targetCID string) (*plugins.Cloud115TransferResult, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	if a.dryRun || a.client.DryRun() {
+		return &plugins.Cloud115TransferResult{
+			Success:  true,
+			SavePath: targetCID,
+			Message:  "dry-run: 115 share transfer skipped (" + logx.RedactInlineSecrets(shareURL) + ")",
+		}, nil
+	}
+	return nil, errors.New("cloud115: live share transfer requires external 115 share API support")
+}
+
+func (a *Cloud115PluginAdapter) UploadFile(_ context.Context, targetCID, fileName string, _ int64) (*plugins.Cloud115TransferResult, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	if a.dryRun || a.client.DryRun() {
+		return &plugins.Cloud115TransferResult{
+			Success:  true,
+			SavePath: targetCID,
+			Message:  "dry-run: 115 upload skipped for " + fileName,
+		}, nil
+	}
+	return nil, library.ErrLocalUploadNotSupported
+}
+
+// CMSPluginAdapter adapts cms.Client to plugins.CMSClient with DryRun protection.
+type CMSPluginAdapter struct {
+	client cms.Client
+	dryRun bool
+}
+
+var _ plugins.CMSClient = (*CMSPluginAdapter)(nil)
+
+// NewCMSPluginAdapter constructs a CMSPluginAdapter.
+func NewCMSPluginAdapter(client cms.Client, dryRun bool) *CMSPluginAdapter {
+	return &CMSPluginAdapter{client: client, dryRun: dryRun}
+}
+
+func (a *CMSPluginAdapter) Configured() bool {
+	return a != nil && a.client != nil && a.client.Configured()
+}
+
+func (a *CMSPluginAdapter) RebuildSTRM(ctx context.Context, req plugins.STRMRebuildRequest) (*plugins.STRMRebuildResult, error) {
+	if !a.Configured() {
+		return nil, cms.ErrNotConfigured
+	}
+	if a.dryRun {
+		return &plugins.STRMRebuildResult{
+			Success: true,
+			Message: "dry-run: cms rebuild strm skipped",
+		}, nil
+	}
+	res, err := a.client.TriggerSync(ctx, strings.TrimSpace(req.TargetPath))
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return &plugins.STRMRebuildResult{Success: true}, nil
+	}
+	return &plugins.STRMRebuildResult{
+		Success: res.OK,
+		TaskID:  res.TaskID,
+		Message: res.Message,
+	}, nil
+}
+
+// EmbyUserDirAdapter adapts emby.Client to plugins.UserDirectory with DryRun protection on writes.
+type EmbyUserDirAdapter struct {
+	client emby.Client
+	dryRun bool
+}
+
+var _ plugins.UserDirectory = (*EmbyUserDirAdapter)(nil)
+
+// NewEmbyUserDirAdapter constructs an EmbyUserDirAdapter.
+func NewEmbyUserDirAdapter(client emby.Client, dryRun bool) *EmbyUserDirAdapter {
+	return &EmbyUserDirAdapter{client: client, dryRun: dryRun}
+}
+
+func (a *EmbyUserDirAdapter) ListUsers(ctx context.Context) ([]plugins.ManagedUser, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []plugins.ManagedUser{}, nil
+	}
+	users, err := a.client.GetUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]plugins.ManagedUser, 0, len(users))
+	for _, u := range users {
+		out = append(out, plugins.ManagedUser{
+			UserID:   u.ID,
+			Username: u.Name,
+			Enabled:  !u.Policy.IsDisabled,
+			IsAdmin:  u.Policy.IsAdministrator,
+			MaxConns: u.Policy.SimultaneousStreamLimit,
+			Policy: map[string]any{
+				"IsAdministrator":          u.Policy.IsAdministrator,
+				"IsDisabled":               u.Policy.IsDisabled,
+				"IsHidden":                 u.Policy.IsHidden,
+				"EnableAllFolders":         u.Policy.EnableAllFolders,
+				"EnabledFolders":           u.Policy.EnabledFolders,
+				"EnableContentDownloading": u.Policy.EnableContentDownloading,
+				"SimultaneousStreamLimit":  u.Policy.SimultaneousStreamLimit,
+			},
+		})
+	}
+	return out, nil
+}
+
+func (a *EmbyUserDirAdapter) RestoreUsers(_ context.Context, _ []plugins.ManagedUser, _ string) (int, error) {
+	if a == nil || a.dryRun {
+		return 0, errors.New("plugins: user directory restore blocked in dry-run mode")
+	}
+	return 0, errors.New("plugins: live Emby user restore is not enabled in shadow mode")
+}
+
+// PlaybackReportAdapter adapts *playback.PlaybackReader to plugins.ReportProvider.
+type PlaybackReportAdapter struct {
+	reader *playback.PlaybackReader
+}
+
+var _ plugins.ReportProvider = (*PlaybackReportAdapter)(nil)
+
+// NewPlaybackReportAdapter constructs a PlaybackReportAdapter.
+func NewPlaybackReportAdapter(reader *playback.PlaybackReader) *PlaybackReportAdapter {
+	return &PlaybackReportAdapter{reader: reader}
+}
+
+func (a *PlaybackReportAdapter) BuildReport(ctx context.Context, reportType string, now time.Time) (*plugins.ViewReportPayload, error) {
+	rt := strings.ToLower(strings.TrimSpace(reportType))
+	days := 7
+	periodLabel := "近 7 天观影周报"
+	switch rt {
+	case "daily":
+		days = 1
+		periodLabel = "近 24 小时观影日报"
+	case "monthly":
+		days = 30
+		periodLabel = "近 30 天观影月报"
+	case "yearly":
+		days = 365
+		periodLabel = "近 365 天观影年报"
+	default:
+		rt = "weekly"
+	}
+	payload := &plugins.ViewReportPayload{
+		ReportType:  rt,
+		PeriodLabel: periodLabel,
+		TopItems:    []map[string]any{},
+		GeneratedAt: now.UTC().Format(plugins.SQLiteTimeLayout),
+	}
+	if a == nil || a.reader == nil {
+		payload.SummaryText = fmt.Sprintf("%s：播放 0 次，活跃用户 0 人", periodLabel)
+		return payload, nil
+	}
+	sum, err := a.reader.GetSummary(ctx, days)
+	if err == nil {
+		payload.TotalPlays = int(sum.TotalPlays)
+		payload.TotalMinutes = int(sum.TotalDurationSeconds / 60)
+		payload.ActiveUsers = int(sum.UniqueUsers)
+	}
+	if top, err := a.reader.GetTopItems(ctx, days, 5); err == nil {
+		for _, it := range top {
+			payload.TopItems = append(payload.TopItems, map[string]any{
+				"item_id":          it.ItemID,
+				"item_name":        it.ItemName,
+				"item_type":        it.ItemType,
+				"play_count":       it.PlayCount,
+				"duration_minutes": it.TotalDurationSeconds / 60,
+			})
+		}
+	}
+	payload.SummaryText = fmt.Sprintf("%s：累计播放 %d 次，总时长 %d 分钟，活跃用户 %d 人",
+		periodLabel, payload.TotalPlays, payload.TotalMinutes, payload.ActiveUsers)
+	return payload, nil
+}
+
+// ---------------- Stage 3: SysOps Adapters ----------------
+
+// EmbySysOpsAdapter adapts emby.Client to sysops.EmbyProvider with DryRun enforcement on mutations.
+type EmbySysOpsAdapter struct {
+	client emby.Client
+	dryRun bool
+}
+
+var _ sysops.EmbyProvider = (*EmbySysOpsAdapter)(nil)
+
+// NewEmbySysOpsAdapter constructs an EmbySysOpsAdapter.
+func NewEmbySysOpsAdapter(client emby.Client, dryRun bool) *EmbySysOpsAdapter {
+	return &EmbySysOpsAdapter{client: client, dryRun: dryRun}
+}
+
+func (a *EmbySysOpsAdapter) Configured() bool {
+	return a != nil && a.client != nil && a.client.Configured()
+}
+
+func (a *EmbySysOpsAdapter) GetActiveSessions(ctx context.Context) ([]sysops.EmbySession, error) {
+	if !a.Configured() {
+		return []sysops.EmbySession{}, nil
+	}
+	sessions, err := a.client.GetActiveSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sysops.EmbySession, 0, len(sessions))
+	for _, s := range sessions {
+		es := sysops.EmbySession{
+			SessionID:      s.ID,
+			UserID:         s.UserID,
+			UserName:       s.UserName,
+			Client:         s.Client,
+			DeviceID:       s.DeviceID,
+			DeviceName:     s.DeviceName,
+			RemoteEndPoint: s.RemoteEndPoint,
+		}
+		if s.NowPlayingItem != nil {
+			es.IsPlaying = true
+			es.ItemID = s.NowPlayingItem.ID
+			es.ItemName = s.NowPlayingItem.Name
+		}
+		if s.PlayState != nil {
+			es.IsPaused = s.PlayState.IsPaused
+		}
+		out = append(out, es)
+	}
+	return out, nil
+}
+
+func (a *EmbySysOpsAdapter) ListUsers(ctx context.Context) ([]sysops.EmbyUser, error) {
+	if !a.Configured() {
+		return []sysops.EmbyUser{}, nil
+	}
+	users, err := a.client.GetUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sysops.EmbyUser, 0, len(users))
+	for _, u := range users {
+		out = append(out, mapEmbyUserToSysOps(u))
+	}
+	return out, nil
+}
+
+func (a *EmbySysOpsAdapter) GetUserByID(ctx context.Context, userID string) (*sysops.EmbyUser, error) {
+	if !a.Configured() {
+		return nil, nil
+	}
+	u, err := a.client.GetUserByID(ctx, userID)
+	if err != nil || u == nil {
+		return nil, err
+	}
+	mapped := mapEmbyUserToSysOps(*u)
+	return &mapped, nil
+}
+
+func (a *EmbySysOpsAdapter) SetUserDisabled(ctx context.Context, userID string, disabled bool) error {
+	if !a.Configured() {
+		return emby.ErrNotConfigured
+	}
+	if a.dryRun {
+		return errors.New("sysops: emby user disable blocked in dry-run mode")
+	}
+	u, err := a.client.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	pol := u.Policy
+	pol.IsDisabled = disabled
+	return a.client.UpdateUserPolicy(ctx, userID, pol)
+}
+
+func (a *EmbySysOpsAdapter) UpdateUserPolicy(ctx context.Context, userID string, policy sysops.EmbyUserPolicy) error {
+	if !a.Configured() {
+		return emby.ErrNotConfigured
+	}
+	if a.dryRun {
+		return errors.New("sysops: emby user policy update blocked in dry-run mode")
+	}
+	return a.client.UpdateUserPolicy(ctx, userID, emby.UserPolicy{
+		IsAdministrator:          policy.IsAdministrator,
+		IsHidden:                 policy.IsHidden,
+		IsDisabled:               policy.IsDisabled,
+		EnableAllFolders:         policy.EnableAllFolders,
+		EnabledFolders:           policy.EnabledFolders,
+		EnableContentDownloading: policy.EnableContentDownloading,
+		SimultaneousStreamLimit:  policy.SimultaneousStreamLimit,
+	})
+}
+
+func (a *EmbySysOpsAdapter) ListMediaItems(ctx context.Context, limit int) ([]sysops.EmbyMediaItem, error) {
+	if !a.Configured() {
+		return []sysops.EmbyMediaItem{}, nil
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	items, err := a.client.QueryItems(ctx, emby.ItemQueryOptions{
+		IncludeTypes: []string{"Movie", "Episode"},
+		Recursive:    true,
+		Limit:        limit,
+		Fields:       "Path,MediaSources,MediaStreams",
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sysops.EmbyMediaItem, 0, len(items))
+	for _, it := range items {
+		mi := sysops.EmbyMediaItem{
+			ID:   it.ID,
+			Name: it.Name,
+			Type: it.Type,
+			Path: it.Path,
+		}
+		if len(it.MediaSources) > 0 {
+			ms := it.MediaSources[0]
+			mi.SizeBytes = ms.Size
+			mi.Bitrate = ms.Bitrate
+			for _, st := range ms.MediaStreams {
+				mi.Streams = append(mi.Streams, sysops.EmbyMediaStream{
+					Type:         st.Type,
+					Codec:        st.Codec,
+					Language:     st.Language,
+					DisplayTitle: st.DisplayTitle,
+					Width:        st.Width,
+					Height:       st.Height,
+					BitRate:      st.BitRate,
+					VideoRange:   st.VideoRange,
+				})
+			}
+		}
+		out = append(out, mi)
+	}
+	return out, nil
+}
+
+func mapEmbyUserToSysOps(u emby.User) sysops.EmbyUser {
+	return sysops.EmbyUser{
+		ID:               u.ID,
+		Name:             u.Name,
+		LastLoginDate:    u.LastLoginDate,
+		LastActivityDate: u.LastActivityDate,
+		Policy: sysops.EmbyUserPolicy{
+			IsAdministrator:          u.Policy.IsAdministrator,
+			IsHidden:                 u.Policy.IsHidden,
+			IsDisabled:               u.Policy.IsDisabled,
+			EnableAllFolders:         u.Policy.EnableAllFolders,
+			EnabledFolders:           u.Policy.EnabledFolders,
+			EnableContentDownloading: u.Policy.EnableContentDownloading,
+			SimultaneousStreamLimit:  u.Policy.SimultaneousStreamLimit,
+		},
+	}
+}
+
+// PlaybackSysOpsAdapter adapts *playback.PlaybackReader to sysops.PlaybackProvider.
+type PlaybackSysOpsAdapter struct {
+	reader *playback.PlaybackReader
+}
+
+var _ sysops.PlaybackProvider = (*PlaybackSysOpsAdapter)(nil)
+
+// NewPlaybackSysOpsAdapter constructs a PlaybackSysOpsAdapter.
+func NewPlaybackSysOpsAdapter(reader *playback.PlaybackReader) *PlaybackSysOpsAdapter {
+	return &PlaybackSysOpsAdapter{reader: reader}
+}
+
+func (a *PlaybackSysOpsAdapter) Summary(ctx context.Context, days int) (sysops.PlaybackSummary, error) {
+	if a == nil || a.reader == nil {
+		return sysops.PlaybackSummary{}, nil
+	}
+	sum, err := a.reader.GetSummary(ctx, days)
+	if err != nil {
+		return sysops.PlaybackSummary{}, err
+	}
+	return sysops.PlaybackSummary{
+		TotalPlays:           sum.TotalPlays,
+		TotalDurationSeconds: sum.TotalDurationSeconds,
+		UniqueUsers:          sum.UniqueUsers,
+	}, nil
+}
+
+// DBManagerSysOpsAdapter adapts *db.Manager to sysops.DBManagerProvider.
+type DBManagerSysOpsAdapter struct {
+	mgr *db.Manager
+}
+
+var _ sysops.DBManagerProvider = (*DBManagerSysOpsAdapter)(nil)
+
+// NewDBManagerSysOpsAdapter constructs a DBManagerSysOpsAdapter.
+func NewDBManagerSysOpsAdapter(mgr *db.Manager) *DBManagerSysOpsAdapter {
+	return &DBManagerSysOpsAdapter{mgr: mgr}
+}
+
+func (a *DBManagerSysOpsAdapter) MediaHubDB() sysops.DBHandle {
+	if a == nil || a.mgr == nil || a.mgr.MediaHub == nil {
+		return sysops.DBHandle{Name: "mediahub"}
+	}
+	return sysops.DBHandle{
+		Name:   a.mgr.MediaHub.Name,
+		Path:   a.mgr.MediaHub.Path,
+		Reader: a.mgr.MediaHub.Reader,
+		Writer: a.mgr.MediaHub.Writer,
+	}
+}
+
+func (a *DBManagerSysOpsAdapter) TelemetryDB() sysops.DBHandle {
+	if a == nil || a.mgr == nil || a.mgr.Telemetry == nil {
+		return sysops.DBHandle{Name: "telemetry"}
+	}
+	return sysops.DBHandle{
+		Name:   a.mgr.Telemetry.Name,
+		Path:   a.mgr.Telemetry.Path,
+		Reader: a.mgr.Telemetry.Reader,
+		Writer: a.mgr.Telemetry.Writer,
+	}
+}

@@ -1,0 +1,734 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"mediahub-go/internal/domain/analytics"
+	"mediahub-go/internal/domain/auth"
+	"mediahub-go/internal/domain/community"
+	"mediahub-go/internal/domain/notify"
+	"mediahub-go/internal/domain/ops"
+	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/sysops"
+	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/gateway/cms"
+	"mediahub-go/internal/gateway/emby"
+	"mediahub-go/internal/gateway/quark"
+	"mediahub-go/internal/gateway/tmdb"
+	"mediahub-go/internal/platform/config"
+	"mediahub-go/internal/platform/db"
+	"mediahub-go/internal/platform/logx"
+	"mediahub-go/internal/platform/playback"
+	"mediahub-go/internal/platform/queue"
+	"mediahub-go/internal/platform/throttle"
+	"mediahub-go/migrations"
+)
+
+type mockMomoSearcher struct{}
+
+func (mockMomoSearcher) SearchCode(_ context.Context, code string) (*community.MomoCodeResult, error) {
+	return &community.MomoCodeResult{
+		Code:    code,
+		MovieID: "momo-1",
+		Title:   "Sample Title",
+		Magnets: []community.MomoMagnet{
+			{Hash: "0123456789abcdef0123456789abcdef01234567", Name: "Sample 4K", Magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567", Size: "4.2GB"},
+		},
+	}, nil
+}
+
+func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	var destructiveCalls atomic.Int64
+
+	// 1. Mock legacy upstream (:10307)
+	legacyUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("legacy-upstream:" + r.URL.Path))
+	}))
+	defer legacyUpstream.Close()
+
+	// 2. Mock Emby server (restart & policy mutation endpoints MUST NEVER be called in DryRun=true)
+	embyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/System/Ping":
+			_, _ = w.Write([]byte(`"Emby Server"`))
+		case r.URL.Path == "/System/Info":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id":         "srv-1",
+				"ServerName": "ShadowEmby",
+				"Version":    "4.8.10.0",
+			})
+		case r.URL.Path == "/System/Restart":
+			destructiveCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case strings.HasPrefix(r.URL.Path, "/Users/") && strings.HasSuffix(r.URL.Path, "/Policy"):
+			destructiveCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.URL.Path == "/Users":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"Id": "u-admin", "Name": "admin", "Policy": map[string]any{"IsAdministrator": true}},
+				{"Id": "u-member", "Name": "member", "Policy": map[string]any{"IsAdministrator": false}},
+			})
+		case r.URL.Path == "/Users/u-member":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": "u-member", "Name": "member", "Policy": map[string]any{"IsAdministrator": false},
+			})
+		case r.URL.Path == "/Sessions":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"Id":             "sess-a",
+					"UserId":         "u-member",
+					"UserName":       "member",
+					"Client":         "Infuse",
+					"DeviceId":       "dev-1",
+					"DeviceName":     "Apple TV",
+					"RemoteEndPoint": "203.0.113.10",
+					"NowPlayingItem": map[string]any{"Id": "m-1", "Name": "Dune", "Type": "Movie"},
+				},
+				{
+					"Id":             "sess-b",
+					"UserId":         "u-member",
+					"UserName":       "member",
+					"Client":         "Emby Web",
+					"DeviceId":       "dev-2",
+					"DeviceName":     "Chrome",
+					"RemoteEndPoint": "203.0.113.11",
+					"NowPlayingItem": map[string]any{"Id": "m-2", "Name": "Arrival", "Type": "Movie"},
+				},
+			})
+		case r.URL.Path == "/Items":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []map[string]any{
+					{
+						"Id":          "m-1",
+						"Name":        "Dune",
+						"Type":        "Movie",
+						"ProviderIds": map[string]string{"Tmdb": "438631"},
+						"Path":        "/media/115/Movies/Dune.2160p.strm",
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer embyServer.Close()
+
+	// 3. Mock Quark / Cloud115 / CMS / TMDB gateways (mutating endpoints MUST stay at 0 calls)
+	quarkServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "save") {
+			destructiveCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if strings.Contains(r.URL.Path, "token") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": 200,
+				"code":   0,
+				"data":   map[string]any{"stoken": "mock-stoken", "title": "Mock Share"},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": 200,
+			"code":   0,
+			"data": map[string]any{
+				"list": []map[string]any{
+					{"fid": "q-fid-1", "file_name": "Dune.2160p.mkv", "size": 1024000, "dir": false},
+				},
+			},
+		})
+	}))
+	defer quarkServer.Close()
+
+	cloud115Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		destructiveCalls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer cloud115Server.Close()
+
+	cmsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/sync" || r.URL.Path == "/api/sync/lift" {
+			destructiveCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "ok": true})
+	}))
+	defer cmsServer.Close()
+
+	tmdbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{"id": 438631, "media_type": "movie", "title": "Dune", "release_date": "2021-10-22"},
+			},
+			"total_results": 1,
+		})
+	}))
+	defer tmdbServer.Close()
+
+	playbackSrc := filepath.Join(tmp, "playback_reporting.db")
+	createTestPlaybackDB(t, playbackSrc)
+
+	const (
+		secretEmbyKey     = "stage3-secret-emby-key"
+		secretTMDBKey     = "stage3-secret-tmdb-key"
+		secretCMSToken    = "stage3-secret-cms-token"
+		secret115Cookie   = "UID=333_A1_1;CID=secret333;SEID=secret333seid"
+		secretQuarkCookie = "__pus=super-secret-quark-token; b-user-id=u999"
+		secretPluginToken = "hdhive-super-secret-cookie-value-98765"
+		secretAdminPass   = "stage3-admin-pass"
+		secretJWTSecret   = "fedcba9876543210fedcba9876543210"
+	)
+
+	takeoverPrefixes := strings.Join([]string{
+		"/api/auth", "/api/stats", "/api/dashboard", "/api/notify", "/api/v1/webhook",
+		"/api/requests", "/api/announcements", "/api/messages", "/api/feedback", "/api/points",
+		"/api/lottery", "/api/wheel", "/api/scratch", "/api/slot", "/api/guess",
+		"/api/manage/requests", "/api/manage/announcements", "/api/manage/feedback",
+		"/api/user/messages", "/api/user/feedback",
+		"/api/plugins", "/api/plugin-center",
+		"/api/audit", "/api/risk", "/api/insight", "/api/scrape-history",
+		"/api/db", "/api/users", "/api/invites", "/api/operations",
+	}, ",")
+
+	cfg, err := config.LoadWithLookup(func(k string) (string, bool) {
+		switch k {
+		case "MH_DATA_DIR":
+			return filepath.Join(tmp, "data"), true
+		case "MH_CONFIG_DIR":
+			return filepath.Join(tmp, "config"), true
+		case "MH_LEGACY_UPSTREAM":
+			return legacyUpstream.URL, true
+		case "EMBY_HOST":
+			return embyServer.URL, true
+		case "EMBY_API_KEY":
+			return secretEmbyKey, true
+		case "MH_NOTIFY_DRY_RUN":
+			return "true", true
+		case "MH_STAGE2_DRY_RUN":
+			return "true", true
+		case "MH_STAGE3_DRY_RUN":
+			return "true", true
+		case "EP_PRIVATE_MODE":
+			return "false", true
+		case "EP_PLAYBACK_DB_SOURCE":
+			return playbackSrc, true
+		case "EP_PLAYBACK_DB_SNAPSHOT":
+			return filepath.Join(tmp, "data", "playback-reporting.snapshot.db"), true
+		case "LOCAL_AUTH_ENABLED":
+			return "true", true
+		case "LOCAL_ADMIN_USERNAME":
+			return "admin", true
+		case "LOCAL_ADMIN_PASSWORD":
+			return secretAdminPass, true
+		case "JWT_SECRET":
+			return secretJWTSecret, true
+		case "EP_PUBLIC_BASE_URL":
+			return "https://portal.example.com", true
+		case "MH_GO_TAKEOVER_PREFIXES":
+			return takeoverPrefixes, true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("config.LoadWithLookup: %v", err)
+	}
+	cfg.TMDBAPIKey = secretTMDBKey
+	cfg.CMSURL = cmsServer.URL
+	cfg.CMSToken = secretCMSToken
+	cfg.Cloud115Cookie = secret115Cookie
+	cfg.QuarkCookie = secretQuarkCookie
+
+	logger := logx.New(logx.Options{Writer: &bytes.Buffer{}})
+
+	dbMgr, err := db.Open(ctx, db.Options{
+		DataDir:             cfg.DataDir,
+		MediaHubDBPath:      cfg.MediaHubDBPath(),
+		TelemetryDBPath:     cfg.TelemetryDBPath(),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer dbMgr.Close()
+
+	syncer := playback.NewSnapshotSyncer(playback.SyncerConfig{
+		SourcePath:   cfg.PlaybackDBSource,
+		SnapshotPath: cfg.PlaybackSnapshotPath,
+		Interval:     time.Minute,
+		Logger:       logger,
+	})
+	if _, err := syncer.SyncOnce(ctx); err != nil {
+		t.Fatalf("playback sync: %v", err)
+	}
+	playbackReader := playback.NewPlaybackReader(playback.ReaderConfig{SnapshotPath: cfg.PlaybackSnapshotPath})
+	defer playbackReader.Close()
+
+	bt := throttle.NewBatchThrottle(throttle.Config{BatchSize: 5, BatchCooldown: time.Minute})
+	embyClient, err := emby.NewClientWithOptions(emby.Options{BaseURL: cfg.EmbyHost, APIKey: cfg.EmbyAPIKey, Logger: logger})
+	if err != nil {
+		t.Fatalf("emby client: %v", err)
+	}
+	cmsClient, err := cms.NewClientWithOptions(cms.Options{BaseURL: cfg.CMSURL, Token: cfg.CMSToken, Logger: logger})
+	if err != nil {
+		t.Fatalf("cms client: %v", err)
+	}
+	tmdbClient, err := tmdb.NewClientWithOptions(tmdb.Options{APIKey: cfg.TMDBAPIKey, BaseURL: tmdbServer.URL, Logger: logger})
+	if err != nil {
+		t.Fatalf("tmdb client: %v", err)
+	}
+	cloud115Client, err := cloud115.NewClientWithOptions(cloud115.Options{
+		Cookie:   cfg.Cloud115Cookie,
+		BaseURL:  cloud115Server.URL,
+		Throttle: bt,
+		DryRun:   true,
+		Logger:   logger,
+	})
+	if err != nil {
+		t.Fatalf("cloud115 client: %v", err)
+	}
+	dryRunTrue := true
+	quarkClient, err := quark.NewClientWithOptions(quark.Options{
+		Cookie:  cfg.QuarkCookie,
+		BaseURL: quarkServer.URL,
+		DryRun:  &dryRunTrue,
+		Logger:  logger,
+	})
+	if err != nil {
+		t.Fatalf("quark client: %v", err)
+	}
+
+	localAuthEnabled := true
+	authSvc, err := auth.NewService(ctx, auth.ServiceConfig{
+		DB:                 dbMgr.MediaHub,
+		JWTSecret:          cfg.JWTSecret,
+		LocalAuthEnabled:   &localAuthEnabled,
+		LocalAdminUsername: cfg.LocalAdminUsername,
+		LocalAdminPassword: cfg.LocalAdminPassword,
+		Logger:             logger,
+	})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+
+	analyticsSvc := analytics.NewService(
+		analytics.WithEmbyProvider(NewEmbyAnalyticsAdapter(embyClient)),
+		analytics.WithPlaybackReader(NewPlaybackAnalyticsAdapter(playbackReader)),
+		analytics.WithVersion("2.0.0-stage3"),
+	)
+	notifySvc := notify.NewEngine(notify.Config{DryRun: true}, notify.Dependencies{Telemetry: dbMgr.Telemetry, Logger: logger})
+	defer notifySvc.Close(ctx)
+	opsSvc := ops.NewService(ops.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer), ops.WithLogger(logger))
+	if err := opsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("ops EnsureSchema: %v", err)
+	}
+
+	communitySvc := community.NewService(
+		community.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
+		community.WithTMDBSearcher(NewTMDBCommunityAdapter(tmdbClient)),
+		community.WithEmbyChecker(NewEmbyCommunityAdapter(embyClient, "https://emby.example.com")),
+		community.WithMomoSearcher(mockMomoSearcher{}),
+		community.WithPrivateMode(false),
+		community.WithDryRun(true),
+		community.WithLogger(logger),
+	)
+	if err := communitySvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("community EnsureSchema: %v", err)
+	}
+
+	pluginsSvc := plugins.NewService(
+		plugins.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
+		plugins.WithSecretKey(authSvc.DeriveKey("plugins-config")),
+		plugins.WithThrottle(bt),
+		plugins.WithDryRun(true),
+		plugins.WithBackupDir(cfg.BackupDir),
+		plugins.WithEmbyRestarter(NewEmbyRestarterAdapter(embyClient, true)),
+		plugins.WithQuarkClient(NewQuarkPluginAdapter(quarkClient, true)),
+		plugins.WithCloud115Client(NewCloud115PluginAdapter(cloud115Client, true)),
+		plugins.WithCMSClient(NewCMSPluginAdapter(cmsClient, true)),
+		plugins.WithUserDirectory(NewEmbyUserDirAdapter(embyClient, true)),
+		plugins.WithReportProvider(NewPlaybackReportAdapter(playbackReader)),
+		plugins.WithLogger(logger),
+	)
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("plugins EnsureSchema: %v", err)
+	}
+
+	sysopsSvc := sysops.NewService(
+		sysops.WithDBManager(NewDBManagerSysOpsAdapter(dbMgr)),
+		sysops.WithEmbyProvider(NewEmbySysOpsAdapter(embyClient, true)),
+		sysops.WithPlaybackProvider(NewPlaybackSysOpsAdapter(playbackReader)),
+		sysops.WithBackupDir(cfg.BackupDir),
+		sysops.WithDryRun(true),
+		sysops.WithLogger(logger),
+	)
+	if err := sysopsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("sysops EnsureSchema: %v", err)
+	}
+
+	templateEngine := NewTemplateEngine(TemplateEngineOptions{AppVersion: "2.0.0-stage3"})
+	strangler, err := NewStranglerProxy(cfg.LegacyUpstream, NewTakeoverPolicy(cfg.TakeoverPrefixes), logger)
+	if err != nil {
+		t.Fatalf("NewStranglerProxy: %v", err)
+	}
+	jq := queue.New(dbMgr.MediaHub, queue.Options{Concurrency: 1, Logger: logger})
+
+	deps := Dependencies{
+		Config:           cfg,
+		DB:               dbMgr,
+		Queue:            jq,
+		Cloud115Throttle: bt,
+		Strangler:        strangler,
+		Logger:           logger,
+		Build:            BuildInfo{Version: "2.0.0-stage3", Commit: "test", BuildTime: "2026-12-15T00:00:00Z"},
+		StartedAt:        time.Now().UTC(),
+		Emby:             embyClient,
+		PlaybackSyncer:   syncer,
+		Auth:             authSvc,
+		Analytics:        analyticsSvc,
+		Notify:           notifySvc,
+		Templates:        templateEngine,
+		CMS:              cmsClient,
+		TMDB:             tmdbClient,
+		Cloud115:         cloud115Client,
+		Quark:            quarkClient,
+		Ops:              opsSvc,
+		Community:        communitySvc,
+		Plugins:          pluginsSvc,
+		SysOps:           sysopsSvc,
+	}
+
+	mainHandler := NewMainHandler(deps)
+	portalHandler := NewPortalHandler(deps)
+
+	// ---- 1. Verify /api/go/status (loopback-only, version alignment, schema 0004/0002, zero secret leaks) ----
+	lanStatusReq := httptest.NewRequest(http.MethodGet, "/api/go/status", nil)
+	lanStatusReq.RemoteAddr = "192.168.31.99:55555"
+	lanStatusRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(lanStatusRR, lanStatusReq)
+	if lanStatusRR.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-loopback /api/go/status, got %d", lanStatusRR.Code)
+	}
+
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/go/status", nil)
+	statusReq.RemoteAddr = "127.0.0.1:41234"
+	statusRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(statusRR, statusReq)
+	if statusRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 for loopback /api/go/status, got %d: %s", statusRR.Code, statusRR.Body.String())
+	}
+	statusBody := statusRR.Body.String()
+	for _, secret := range []string{secretEmbyKey, secretTMDBKey, secretCMSToken, secret115Cookie, secretQuarkCookie, secretAdminPass, secretJWTSecret} {
+		if strings.Contains(statusBody, secret) {
+			t.Fatalf("/api/go/status leaked secret %q", secret)
+		}
+	}
+	var statusPayload map[string]any
+	if err := json.Unmarshal(statusRR.Body.Bytes(), &statusPayload); err != nil {
+		t.Fatalf("decode /api/go/status: %v", err)
+	}
+	buildMap := statusPayload["build"].(map[string]any)
+	stage1Map := statusPayload["stage1"].(map[string]any)
+	stage3Map := statusPayload["stage3"].(map[string]any)
+	dbMap := statusPayload["databases"].(map[string]any)
+	if buildMap["version"] != "2.0.0-stage3" || stage1Map["app_version"] != "2.0.0-stage3" {
+		t.Fatalf("version mismatch: build=%v stage1=%v", buildMap["version"], stage1Map["app_version"])
+	}
+	if dbMap["mediahub"].(map[string]any)["schema_version"] != "0004" {
+		t.Fatalf("expected mediahub schema_version=0004, got %v", dbMap["mediahub"])
+	}
+	if dbMap["telemetry"].(map[string]any)["schema_version"] != "0002" {
+		t.Fatalf("expected telemetry schema_version=0002, got %v", dbMap["telemetry"])
+	}
+	if stage3Map["community_ready"] != true || stage3Map["plugins_ready"] != true || stage3Map["sysops_ready"] != true ||
+		stage3Map["stage3_dry_run"] != true || stage3Map["quark_configured"] != true || stage3Map["plugin_count"].(float64) != 14 {
+		t.Fatalf("unexpected stage3 status: %+v", stage3Map)
+	}
+
+	// ---- 2. Auth, RBAC, and CSRF enforcement on Main (:10307) ----
+	for _, path := range []string{"/api/plugins", "/api/audit/logs", "/api/risk/status", "/api/db/health", "/api/users/list", "/api/manage/requests/list"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "127.0.0.1:41234"
+		rr := httptest.NewRecorder()
+		mainHandler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized || rr.Header().Get("X-MediaHub-Handler") != "go" {
+			t.Fatalf("unauth GET %s expected 401 go, got %d (%q)", path, rr.Code, rr.Header().Get("X-MediaHub-Handler"))
+		}
+	}
+
+	// Login as admin (local auth)
+	loginBody, _ := json.Marshal(map[string]any{"username": "admin", "password": secretAdminPass, "auth_type": "local"})
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(loginBody))
+	loginReq.RemoteAddr = "127.0.0.1:41234"
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(loginRR, loginReq)
+	if loginRR.Code != http.StatusOK || len(loginRR.Result().Cookies()) == 0 {
+		t.Fatalf("admin login failed: %d %s", loginRR.Code, loginRR.Body.String())
+	}
+	adminCookie := loginRR.Result().Cookies()[0]
+
+	// Create non-admin session directly via authSvc
+	userSess, err := authSvc.CreateSession(ctx, auth.SessionData{
+		UserID:     "u-member",
+		Username:   "member",
+		Role:       "user",
+		AuthSource: "emby",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession for member: %v", err)
+	}
+	userCookie := &http.Cookie{Name: auth.DefaultSessionCookieName, Value: userSess.ID}
+
+	// Non-admin must get 403 on all Stage 3 admin endpoints
+	for _, path := range []string{"/api/plugins", "/api/audit/logs", "/api/db/health", "/api/users/list", "/api/manage/requests/list"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "127.0.0.1:41234"
+		req.AddCookie(userCookie)
+		rr := httptest.NewRecorder()
+		mainHandler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("non-admin GET %s expected 403, got %d (%s)", path, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Cross-origin CSRF attack on Stage 3 admin POST must return 403
+	csrfReq := httptest.NewRequest(http.MethodPost, "/api/plugins/emby_restart/trigger", strings.NewReader(`{}`))
+	csrfReq.Host = "127.0.0.1:10317"
+	csrfReq.RemoteAddr = "127.0.0.1:41234"
+	csrfReq.Header.Set("Origin", "https://evil.attacker.invalid")
+	csrfReq.Header.Set("Content-Type", "application/json")
+	csrfReq.AddCookie(adminCookie)
+	csrfRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(csrfRR, csrfReq)
+	if csrfRR.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 CSRF block, got %d (%s)", csrfRR.Code, csrfRR.Body.String())
+	}
+
+	// ---- 3. Portal (:10308) physical isolation + user portal routes ----
+	for _, blocked := range []string{
+		"/api/plugins", "/api/plugins/emby_restart/status", "/api/audit/logs", "/api/risk/status",
+		"/api/insight/summary", "/api/scrape-history/events", "/api/db/health", "/api/db/restore",
+		"/api/users/list", "/api/invites/list", "/api/operations/batch-disable",
+		"/api/manage/requests/list", "/api/manage/announcements", "/api/manage/feedback",
+		"/api/go/status", "/healthz",
+	} {
+		req := httptest.NewRequest(http.MethodGet, blocked, nil)
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.AddCookie(adminCookie)
+		rr := httptest.NewRecorder()
+		portalHandler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("portal %s expected 404 isolation block, got %d", blocked, rr.Code)
+		}
+	}
+
+	// Public read-only portal endpoints return 200 go; locked code-search MUST mask raw magnet links.
+	for _, pub := range []string{"/api/announcements", "/api/requests/list", "/api/requests/code-search?code=ABP-123"} {
+		req := httptest.NewRequest(http.MethodGet, pub, nil)
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		rr := httptest.NewRecorder()
+		portalHandler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK || rr.Header().Get("X-MediaHub-Handler") != "go" {
+			t.Fatalf("portal GET %s expected 200 go, got %d (%q) body=%s", pub, rr.Code, rr.Header().Get("X-MediaHub-Handler"), rr.Body.String())
+		}
+		if strings.Contains(pub, "code-search") && (strings.Contains(rr.Body.String(), "magnet:?xt=") || strings.Contains(rr.Body.String(), "0123456789abcdef")) {
+			t.Fatalf("portal GET %s leaked raw magnet/hash to unauthenticated caller: %s", pub, rr.Body.String())
+		}
+	}
+
+	// Portal user authenticated routes: 401 when anonymous, 200/201 when logged in
+	unauthSubmit := httptest.NewRequest(http.MethodPost, "/api/requests/submit", strings.NewReader(`{"tmdb_id":438631,"media_type":"movie","title":"Dune"}`))
+	unauthSubmit.RemoteAddr = "127.0.0.1:50000"
+	unauthSubmit.Header.Set("X-Forwarded-Proto", "https")
+	unauthSubmit.Header.Set("Content-Type", "application/json")
+	unauthSubmitRR := httptest.NewRecorder()
+	portalHandler.ServeHTTP(unauthSubmitRR, unauthSubmit)
+	if unauthSubmitRR.Code != http.StatusUnauthorized {
+		t.Fatalf("portal unauth POST /api/requests/submit expected 401, got %d", unauthSubmitRR.Code)
+	}
+
+	authSubmit := httptest.NewRequest(http.MethodPost, "/api/requests/submit", strings.NewReader(`{"tmdb_id":438631,"media_type":"movie","title":"Dune"}`))
+	authSubmit.Host = "portal.example.com"
+	authSubmit.RemoteAddr = "127.0.0.1:50000"
+	authSubmit.Header.Set("X-Forwarded-Proto", "https")
+	authSubmit.Header.Set("Origin", "https://portal.example.com")
+	authSubmit.Header.Set("Content-Type", "application/json")
+	authSubmit.AddCookie(userCookie)
+	authSubmitRR := httptest.NewRecorder()
+	portalHandler.ServeHTTP(authSubmitRR, authSubmit)
+	if authSubmitRR.Code != http.StatusOK && authSubmitRR.Code != http.StatusCreated {
+		t.Fatalf("portal user POST /api/requests/submit expected 200/201, got %d: %s", authSubmitRR.Code, authSubmitRR.Body.String())
+	}
+
+	// Portal user inbox via /api/user/messages/inbox alias (allowed by 23-prefix PortalAllowlist)
+	inboxReq := httptest.NewRequest(http.MethodGet, "/api/user/messages/inbox", nil)
+	inboxReq.RemoteAddr = "127.0.0.1:50000"
+	inboxReq.Header.Set("X-Forwarded-Proto", "https")
+	inboxReq.AddCookie(userCookie)
+	inboxRR := httptest.NewRecorder()
+	portalHandler.ServeHTTP(inboxRR, inboxReq)
+	if inboxRR.Code != http.StatusOK || inboxRR.Header().Get("X-MediaHub-Handler") != "go" {
+		t.Fatalf("portal GET /api/user/messages/inbox expected 200 go, got %d (%q): %s", inboxRR.Code, inboxRR.Header().Get("X-MediaHub-Handler"), inboxRR.Body.String())
+	}
+
+	// ---- 4. Plugins: retired re0_to_fcloudpan 403 + encrypted config at rest + DryRun ----
+	retireReq := httptest.NewRequest(http.MethodPost, "/api/plugins/re0_to_fcloudpan/enable", strings.NewReader(`{}`))
+	retireReq.Host = "127.0.0.1:10317"
+	retireReq.RemoteAddr = "127.0.0.1:41234"
+	retireReq.Header.Set("Origin", "http://127.0.0.1:10317")
+	retireReq.AddCookie(adminCookie)
+	retireRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(retireRR, retireReq)
+	if retireRR.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 enabling retired re0_to_fcloudpan, got %d (%s)", retireRR.Code, retireRR.Body.String())
+	}
+
+	// Save sensitive plugin config -> verify encrypted in DB and redacted in GET
+	saveCfgBody, _ := json.Marshal(map[string]any{"cookie": secretPluginToken, "auto_checkin": true})
+	saveCfgReq := httptest.NewRequest(http.MethodPost, "/api/plugins/hdhive/config", bytes.NewReader(saveCfgBody))
+	saveCfgReq.Host = "127.0.0.1:10317"
+	saveCfgReq.RemoteAddr = "127.0.0.1:41234"
+	saveCfgReq.Header.Set("Origin", "http://127.0.0.1:10317")
+	saveCfgReq.Header.Set("Content-Type", "application/json")
+	saveCfgReq.AddCookie(adminCookie)
+	saveCfgRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(saveCfgRR, saveCfgReq)
+	if saveCfgRR.Code != http.StatusOK {
+		t.Fatalf("save hdhive config failed: %d %s", saveCfgRR.Code, saveCfgRR.Body.String())
+	}
+	if strings.Contains(saveCfgRR.Body.String(), secretPluginToken) {
+		t.Fatalf("save hdhive config response leaked plaintext secret")
+	}
+	var rawCfgJSON string
+	if err := dbMgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT config_json FROM plugin_configs WHERE plugin_id = 'hdhive'`).Scan(&rawCfgJSON); err != nil {
+		t.Fatalf("read plugin_configs: %v", err)
+	}
+	if strings.Contains(rawCfgJSON, secretPluginToken) || !strings.Contains(rawCfgJSON, "enc:v1:") {
+		t.Fatalf("expected encrypted plugin_configs at rest without plaintext secret, got %s", rawCfgJSON)
+	}
+
+	// Trigger DryRun-protected mutating endpoints across Plugins & SysOps
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/plugins/emby_restart/trigger", `{"mode":"manual","dry_run":false}`},
+		{"/api/plugins/quark115/submit", `{"share_url":"https://pan.quark.cn/s/abc12345","target_cid":"0","dry_run":false}`},
+		{"/api/risk/check", `{"dry_run":false}`},
+		{"/api/operations/batch-disable", `{"user_ids":["u-member"],"confirm":true,"dry_run":false}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Host = "127.0.0.1:10317"
+		req.RemoteAddr = "127.0.0.1:41234"
+		req.Header.Set("Origin", "http://127.0.0.1:10317")
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(adminCookie)
+		rr := httptest.NewRecorder()
+		mainHandler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("POST %s expected 200 in DryRun mode, got %d: %s", tc.path, rr.Code, rr.Body.String())
+		}
+	}
+	if got := destructiveCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 destructive upstream calls under Stage3DryRun=true, got %d", got)
+	}
+
+	// ---- 5. Path traversal defense on user_backup & /api/db/restore ----
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/plugins/user_backup/restore", `{"filename":"../../etc/passwd","confirm":true}`},
+		{"/api/db/restore", `{"db":"mediahub","filename":"../mediahub.db","confirm":true}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Host = "127.0.0.1:10317"
+		req.RemoteAddr = "127.0.0.1:41234"
+		req.Header.Set("Origin", "http://127.0.0.1:10317")
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(adminCookie)
+		rr := httptest.NewRecorder()
+		mainHandler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("traversal POST %s expected 400, got %d: %s", tc.path, rr.Code, rr.Body.String())
+		}
+	}
+
+	// ---- 6. Live SQLite hot backup + health check ----
+	bakReq := httptest.NewRequest(http.MethodPost, "/api/db/backup", strings.NewReader(`{"db":"mediahub"}`))
+	bakReq.Host = "127.0.0.1:10317"
+	bakReq.RemoteAddr = "127.0.0.1:41234"
+	bakReq.Header.Set("Origin", "http://127.0.0.1:10317")
+	bakReq.Header.Set("Content-Type", "application/json")
+	bakReq.AddCookie(adminCookie)
+	bakRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(bakRR, bakReq)
+	if bakRR.Code != http.StatusOK {
+		t.Fatalf("POST /api/db/backup failed: %d %s", bakRR.Code, bakRR.Body.String())
+	}
+
+	healthReq := httptest.NewRequest(http.MethodGet, "/api/db/health", nil)
+	healthReq.RemoteAddr = "127.0.0.1:41234"
+	healthReq.AddCookie(adminCookie)
+	healthRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(healthRR, healthReq)
+	if healthRR.Code != http.StatusOK || !strings.Contains(healthRR.Body.String(), `"quick_check":"ok"`) {
+		t.Fatalf("GET /api/db/health expected quick_check=ok, got %d: %s", healthRR.Code, healthRR.Body.String())
+	}
+
+	// ---- 7. EP_PRIVATE_MODE=true disables points/lottery with 404 ----
+	privCommunity := community.NewService(
+		community.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
+		community.WithPrivateMode(true),
+		community.WithDryRun(true),
+	)
+	privDeps := deps
+	privDeps.Community = privCommunity
+	privPortal := NewPortalHandler(privDeps)
+	for _, p := range []string{"/api/points/balance", "/api/lottery/info"} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.AddCookie(userCookie)
+		rr := httptest.NewRecorder()
+		privPortal.ServeHTTP(rr, req)
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("EP_PRIVATE_MODE=true GET %s expected 404, got %d", p, rr.Code)
+		}
+	}
+
+	// ---- 8. Fail-closed 503 when deps.Auth == nil ----
+	noAuthDeps := deps
+	noAuthDeps.Auth = nil
+	noAuthMain := NewMainHandler(noAuthDeps)
+	for _, p := range []string{"/api/plugins", "/api/audit/logs", "/api/manage/requests/list", "/api/announcements"} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		req.RemoteAddr = "127.0.0.1:41234"
+		rr := httptest.NewRecorder()
+		noAuthMain.ServeHTTP(rr, req)
+		if rr.Code != http.StatusServiceUnavailable {
+			t.Fatalf("Auth==nil GET %s expected 503 fail-closed, got %d", p, rr.Code)
+		}
+	}
+}

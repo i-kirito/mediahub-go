@@ -1,0 +1,194 @@
+package plugins
+
+import (
+	"context"
+	"net/http"
+	"time"
+)
+
+// EmbyRestarter decouples emby_restart from the Emby gateway implementation.
+type EmbyRestarter interface {
+	Configured() bool
+	RestartServer(ctx context.Context, serverID string) error
+	GetServerStatus(ctx context.Context, serverID string) (map[string]any, error)
+}
+
+// Cloud115Folder describes a 115 Cloud Drive directory.
+type Cloud115Folder struct {
+	CID       string `json:"cid"`
+	ParentCID string `json:"parent_cid,omitempty"`
+	Name      string `json:"name"`
+	Path      string `json:"path,omitempty"`
+}
+
+// Cloud115TransferResult describes the result of saving a 115 or Quark transfer to 115 Cloud Drive.
+type Cloud115TransferResult struct {
+	Success  bool   `json:"success"`
+	FileID   string `json:"file_id,omitempty"`
+	PickCode string `json:"pick_code,omitempty"`
+	SavePath string `json:"save_path,omitempty"`
+	Message  string `json:"message,omitempty"`
+}
+
+// Cloud115Client decouples cloud115, quark115, and tg_channel_monitor from 115 gateway calls.
+type Cloud115Client interface {
+	Configured() bool
+	ListFolders(ctx context.Context, parentCID string) ([]Cloud115Folder, error)
+	TransferShare(ctx context.Context, shareURL, passcode, targetCID string) (*Cloud115TransferResult, error)
+	UploadFile(ctx context.Context, targetCID, fileName string, size int64) (*Cloud115TransferResult, error)
+}
+
+// QuarkShareInfo represents parsed files inside a Quark share link.
+type QuarkShareInfo struct {
+	ShareCode string         `json:"share_code"`
+	Title     string         `json:"title,omitempty"`
+	Items     []QuarkJobItem `json:"items"`
+}
+
+// QuarkClient decouples quark115 from Quark Pan API calls.
+type QuarkClient interface {
+	Configured() bool
+	ParseShare(ctx context.Context, shareURL, passcode string) (*QuarkShareInfo, error)
+	TransferItem(ctx context.Context, shareCode string, item QuarkJobItem, targetCID string) (*Cloud115TransferResult, error)
+}
+
+// STRMRebuildRequest triggers Cloud Media Sync (CMS) to rebuild .strm files.
+type STRMRebuildRequest struct {
+	TargetPath string `json:"target_path,omitempty"`
+	CID        string `json:"cid,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// STRMRebuildResult reports the result of a CMS .strm rebuild callback.
+type STRMRebuildResult struct {
+	Success bool   `json:"success"`
+	TaskID  string `json:"task_id,omitempty"`
+	Rebuilt int    `json:"rebuilt,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// CMSClient decouples plugins from Cloud Media Sync (CMS) .strm rebuild callbacks.
+type CMSClient interface {
+	Configured() bool
+	RebuildSTRM(ctx context.Context, req STRMRebuildRequest) (*STRMRebuildResult, error)
+}
+
+// TGChannelMessage represents one message fetched from a monitored Telegram public channel.
+type TGChannelMessage struct {
+	Channel   string   `json:"channel"`
+	MessageID int64    `json:"message_id"`
+	Text      string   `json:"text"`
+	ShareURLs []string `json:"share_urls,omitempty"`
+	TMDBID    string   `json:"tmdb_id,omitempty"`
+	Title     string   `json:"title,omitempty"`
+	Season    int      `json:"season,omitempty"`
+	Episode   int      `json:"episode,omitempty"`
+	PostedAt  string   `json:"posted_at,omitempty"`
+}
+
+// TelegramClient decouples tg_channel_monitor from Telegram channel fetching.
+type TelegramClient interface {
+	Configured() bool
+	FetchChannelMessages(ctx context.Context, channel TGChannelConfig, sinceMessageID int64, limit int) ([]TGChannelMessage, error)
+}
+
+// GapMatchTarget represents a missing gap or pending user media request eligible for channel matching.
+type GapMatchTarget struct {
+	MatchKind string `json:"match_kind"` // gap or request
+	Title     string `json:"title"`
+	TMDBID    string `json:"tmdb_id"`
+	Season    int    `json:"season"`
+	Episode   int    `json:"episode"`
+}
+
+// GapMatcher resolves whether a Telegram channel message matches a missing episode or pending request.
+type GapMatcher interface {
+	FindMatchingTarget(ctx context.Context, msg TGChannelMessage) (*GapMatchTarget, error)
+}
+
+// HDHiveSearchItem describes one search hit from HDHive.
+type HDHiveSearchItem struct {
+	Slug        string `json:"slug"`
+	ResourceID  string `json:"resource_id,omitempty"`
+	Title       string `json:"title"`
+	MediaType   string `json:"media_type,omitempty"`
+	TMDBID      string `json:"tmdb_id,omitempty"`
+	Quality     string `json:"quality,omitempty"`
+	Size        string `json:"size,omitempty"`
+	PointsCost  int    `json:"points_cost"`
+	Unlocked    bool   `json:"unlocked"`
+	SourceGroup string `json:"source_group,omitempty"`
+}
+
+// HDHiveCheckinOutcome reports a live HDHive daily checkin response.
+type HDHiveCheckinOutcome struct {
+	Success      bool   `json:"success"`
+	PointsEarned int    `json:"points_earned"`
+	Message      string `json:"message"`
+}
+
+// HDHiveUnlockOutcome reports a live HDHive resource unlock response.
+type HDHiveUnlockOutcome struct {
+	Success    bool   `json:"success"`
+	ShareURL   string `json:"share_url,omitempty"`
+	PointsCost int    `json:"points_cost"`
+	Message    string `json:"message"`
+}
+
+// HDHiveClient decouples hdhive plugin from upstream HDHive API calls.
+type HDHiveClient interface {
+	Configured() bool
+	Search(ctx context.Context, req HDHiveSearchRequest) ([]HDHiveSearchItem, error)
+	Checkin(ctx context.Context, accountID, mode string) (*HDHiveCheckinOutcome, error)
+	Unlock(ctx context.Context, req HDHiveUnlockRequest) (*HDHiveUnlockOutcome, error)
+}
+
+// NotifyMessage describes an outbound notification emitted by auto_expire or view_report.
+type NotifyMessage struct {
+	PluginID string         `json:"plugin_id"`
+	Target   string         `json:"target,omitempty"`
+	UserID   string         `json:"user_id,omitempty"`
+	Title    string         `json:"title"`
+	Body     string         `json:"body"`
+	Metadata map[string]any `json:"metadata,omitempty"`
+}
+
+// Notifier decouples plugins from Telegram/WebPush/Admin notification delivery.
+type Notifier interface {
+	Configured() bool
+	Send(ctx context.Context, msg NotifyMessage) error
+}
+
+// ManagedUser represents an Emby/MediaHub user record used by auto_expire and user_backup.
+type ManagedUser struct {
+	UserID    string    `json:"user_id"`
+	Username  string    `json:"username"`
+	Email     string    `json:"email,omitempty"`
+	Enabled   bool      `json:"enabled"`
+	IsAdmin   bool      `json:"is_admin"`
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	MaxConns  int       `json:"max_conns,omitempty"`
+	Policy    map[string]any `json:"policy,omitempty"`
+}
+
+// UserDirectory decouples auto_expire and user_backup from Emby/local user storage.
+type UserDirectory interface {
+	ListUsers(ctx context.Context) ([]ManagedUser, error)
+	RestoreUsers(ctx context.Context, users []ManagedUser, mode string) (int, error)
+}
+
+// CollectionSyncer decouples smart_collections from Emby collection creation/syncing.
+type CollectionSyncer interface {
+	Configured() bool
+	SyncRule(ctx context.Context, rule SmartCollectionRule, dryRun bool) (int, []map[string]any, error)
+}
+
+// ReportProvider decouples view_report from playback analytics queries.
+type ReportProvider interface {
+	BuildReport(ctx context.Context, reportType string, now time.Time) (*ViewReportPayload, error)
+}
+
+// HTTPDoer decouples outbound HTTP requests for testability.
+type HTTPDoer interface {
+	Do(req *http.Request) (*http.Response, error)
+}

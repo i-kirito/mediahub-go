@@ -1,0 +1,848 @@
+package web
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/gateway/emby"
+)
+
+const (
+	maxProxyImageBytes     = 8 << 20 // 8 MiB per proxied poster
+	maxProxyCacheEntries   = 256
+	proxyCacheTTL          = 30 * time.Minute
+	maxPWAIconUploadBytes  = 10 << 20 // 10 MiB
+	defaultImageMaxWidth   = 600
+	defaultImageQuality    = 85
+	pwaConfigKVKey         = "pwa_config"
+	defaultPWAAppName      = "用户中心 - MediaHub"
+	defaultPWAAppShortName = "用户中心"
+	// defaultUserAvatarURL matches the legacy Python /api/proxy/user_image fallback
+	// (302 redirect) when Emby has no avatar or the image lookup fails.
+	defaultUserAvatarURL = "https://img.hotimg.com/a444d32a033994d5b.png"
+)
+
+var (
+	safeEmbyIDRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	safePWAIconIDRe = regexp.MustCompile(`^custom_icon_[A-Za-z0-9_-]{1,64}$`)
+	safePWAFileRe   = regexp.MustCompile(`^custom_icon_[A-Za-z0-9_-]{1,64}\.png$`)
+	allowedImgTypes = map[string]string{
+		"primary":  "Primary",
+		"backdrop": "Backdrop",
+		"thumb":    "Thumb",
+		"banner":   "Banner",
+		"logo":     "Logo",
+		"art":      "Art",
+		"disc":     "Disc",
+	}
+)
+
+type cachedImage struct {
+	contentType string
+	body        []byte
+	expiresAt   time.Time
+}
+
+type imageRenderParams struct {
+	query string
+	cache string
+}
+
+func parseImageRenderParams(r *http.Request) imageRenderParams {
+	maxWidth := defaultImageMaxWidth
+	if v, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("w"))); err == nil && v >= 64 && v <= 1200 {
+		maxWidth = v
+	}
+	quality := defaultImageQuality
+	if v, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("q"))); err == nil && v >= 30 && v <= 90 {
+		quality = v
+	}
+	if maxWidth == defaultImageMaxWidth && quality == defaultImageQuality {
+		return imageRenderParams{query: fmt.Sprintf("?maxWidth=%d&quality=%d", maxWidth, quality)}
+	}
+	return imageRenderParams{
+		query: fmt.Sprintf("?maxWidth=%d&quality=%d&format=Webp", maxWidth, quality),
+		cache: fmt.Sprintf(":w%dq%d", maxWidth, quality),
+	}
+}
+
+type imageProxyCache struct {
+	mu    sync.RWMutex
+	items map[string]cachedImage
+}
+
+func newImageProxyCache() *imageProxyCache {
+	return &imageProxyCache{items: make(map[string]cachedImage)}
+}
+
+func (c *imageProxyCache) get(key string) (cachedImage, bool) {
+	c.mu.RLock()
+	ent, ok := c.items[key]
+	c.mu.RUnlock()
+	if !ok || time.Now().After(ent.expiresAt) {
+		return cachedImage{}, false
+	}
+	return ent, true
+}
+
+func (c *imageProxyCache) set(key string, img cachedImage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.items) >= maxProxyCacheEntries {
+		// Evict expired first, otherwise clear half to stay bounded.
+		now := time.Now()
+		for k, v := range c.items {
+			if now.After(v.expiresAt) {
+				delete(c.items, k)
+			}
+		}
+		if len(c.items) >= maxProxyCacheEntries {
+			n := 0
+			for k := range c.items {
+				delete(c.items, k)
+				n++
+				if n >= maxProxyCacheEntries/2 {
+					break
+				}
+			}
+		}
+	}
+	c.items[key] = img
+}
+
+func (c *imageProxyCache) clear() int {
+	c.mu.Lock()
+	n := len(c.items)
+	c.items = make(map[string]cachedImage)
+	c.mu.Unlock()
+	return n
+}
+
+type pwaConfigState struct {
+	DefaultIcon  string `json:"default_icon"`
+	AppName      string `json:"app_name"`
+	AppShortName string `json:"app_short_name"`
+}
+
+type pwaIconInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+type proxyPWAHandler struct {
+	deps       Dependencies
+	cache      *imageProxyCache
+	httpClient *http.Client
+
+	pwaMu  sync.RWMutex
+	pwaCfg pwaConfigState
+}
+
+func newProxyPWAHandler(deps Dependencies) *proxyPWAHandler {
+	h := &proxyPWAHandler{
+		deps:  deps,
+		cache: newImageProxyCache(),
+		httpClient: &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		pwaCfg: pwaConfigState{
+			DefaultIcon:  "default",
+			AppName:      defaultPWAAppName,
+			AppShortName: defaultPWAAppShortName,
+		},
+	}
+	h.loadPWAConfig(context.Background())
+	return h
+}
+
+func (h *proxyPWAHandler) mountPublicRoutes(r chi.Router) {
+	// Emby image proxy routes (SSRF-safe: strictly validated IDs, EmbyHost only).
+	r.Get("/api/proxy/image/{item_id}/{img_type}", h.handleProxyItemImage)
+	r.Get("/api/proxy/smart_image", h.handleProxySmartImage)
+	r.Get("/api/proxy/user_image", h.handleProxyUserImageQuery)
+	r.Get("/api/proxy/user_image/{user_id}", h.handleProxyUserImagePath)
+	r.Get("/api/library/image/{item_id}", h.handleLibraryImage)
+	r.Get("/api/gaps/poster/{item_id}", h.handleGapPoster)
+
+	// PWA public read routes (safe on both Main and Portal).
+	r.Get("/api/pwa/config", h.handlePWAConfig)
+	r.Get("/api/pwa/icons", h.handlePWAIcons)
+	r.Get("/api/pwa/manifest.json", h.handlePWAManifest)
+	r.Get("/api/pwa/icon/{filename}", h.handlePWAGetIcon)
+	r.Get("/api/pwa/user_icon", h.handlePWAUserIcon)
+	r.Post("/api/pwa/set_user_icon", h.handlePWASetUserIcon)
+
+	// Standard PWA/manifest/icon routes.
+	r.Get("/manifest.json", h.handleMainManifest)
+	r.Get("/request_manifest.json", func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, "/api/pwa/manifest.json", http.StatusTemporaryRedirect)
+	})
+	r.Get("/favicon.ico", func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, "/static/img/logo-app.png", http.StatusFound)
+	})
+	r.Get("/apple-touch-icon.png", func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, "/static/img/logo-app.png", http.StatusFound)
+	})
+}
+
+func (h *proxyPWAHandler) mountAdminRoutes(admin chi.Router) {
+	admin.Post("/api/proxy/clear_cache", h.handleClearProxyCache)
+	admin.Post("/api/pwa/set_default_icon", h.handlePWASetDefaultIcon)
+	admin.Post("/api/pwa/set_app_name", h.handlePWASetAppName)
+	admin.Post("/api/pwa/upload_icon", h.handlePWAUploadIcon)
+	admin.Delete("/api/pwa/delete_icon/{icon_id}", h.handlePWADeleteIcon)
+}
+
+// ---------------- Image Proxy (strict Emby-host SSRF protection) ----------------
+
+func (h *proxyPWAHandler) embyBaseAndKey() (string, string, bool) {
+	if h.deps.Config == nil {
+		return "", "", false
+	}
+	rawHost := strings.TrimSpace(h.deps.Config.EmbyHost)
+	if rawHost == "" {
+		return "", "", false
+	}
+	u, err := url.Parse(rawHost)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", "", false
+	}
+	return strings.TrimRight(u.String(), "/"), strings.TrimSpace(h.deps.Config.EmbyAPIKey), true
+}
+
+func (h *proxyPWAHandler) proxyEmbyImage(w http.ResponseWriter, r *http.Request, cacheKey, embyRelPath string) bool {
+	if cached, ok := h.cache.get(cacheKey); ok {
+		w.Header().Set("Content-Type", cached.contentType)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("X-Proxy-Cache", "HIT")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(cached.body)
+		return true
+	}
+
+	baseURL, apiKey, ok := h.embyBaseAndKey()
+	if !ok {
+		return false
+	}
+
+	targetURL := baseURL + embyRelPath
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
+	if err != nil {
+		return false
+	}
+	if apiKey != "" {
+		req.Header.Set("X-Emby-Token", apiKey)
+	}
+
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProxyImageBytes+1))
+	if err != nil || len(body) == 0 || len(body) > maxProxyImageBytes {
+		return false
+	}
+
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		ct = "image/jpeg"
+	}
+
+	h.cache.set(cacheKey, cachedImage{
+		contentType: ct,
+		body:        body,
+		expiresAt:   time.Now().Add(proxyCacheTTL),
+	})
+
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-Proxy-Cache", "MISS")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+	return true
+}
+
+func (h *proxyPWAHandler) handleProxyItemImage(w http.ResponseWriter, r *http.Request) {
+	itemID := strings.TrimSpace(chi.URLParam(r, "item_id"))
+	rawType := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "img_type")))
+	if !safeEmbyIDRe.MatchString(itemID) {
+		http.Error(w, "invalid item_id", http.StatusBadRequest)
+		return
+	}
+	imgType, ok := allowedImgTypes[rawType]
+	if !ok {
+		http.Error(w, "invalid img_type", http.StatusBadRequest)
+		return
+	}
+	tag := strings.TrimSpace(r.URL.Query().Get("v"))
+	render := parseImageRenderParams(r)
+	rel := fmt.Sprintf("/Items/%s/Images/%s%s", url.PathEscape(itemID), imgType, render.query)
+	if tag != "" && safeEmbyIDRe.MatchString(tag) {
+		rel += "&tag=" + url.QueryEscape(tag)
+	}
+	if !h.proxyEmbyImage(w, r, "item:"+itemID+":"+imgType+":"+tag+render.cache, rel) {
+		// Missing artwork is common for stale library rows. Redirect to the local
+		// placeholder so browsers do not retry a 404 and delay the rest of the page.
+		http.Redirect(w, r, "/static/img/logo-app-320.png", http.StatusFound)
+	}
+}
+
+func (h *proxyPWAHandler) handleGapPoster(w http.ResponseWriter, r *http.Request) {
+	itemID := strings.TrimSpace(chi.URLParam(r, "item_id"))
+	if itemID == "" || !safeEmbyIDRe.MatchString(itemID) {
+		http.NotFound(w, r)
+		return
+	}
+	rel := fmt.Sprintf("/Items/%s/Images/Primary?maxWidth=300&quality=78", url.PathEscape(itemID))
+	if !h.proxyEmbyImage(w, r, "gap-poster:"+itemID, rel) {
+		// Keep the gaps page image-free instead of emitting a browser 404.
+		http.Redirect(w, r, "/static/img/logo-app.png", http.StatusFound)
+	}
+}
+
+func (h *proxyPWAHandler) handleLibraryImage(w http.ResponseWriter, r *http.Request) {
+	itemID := strings.TrimSpace(chi.URLParam(r, "item_id"))
+	if !safeEmbyIDRe.MatchString(itemID) {
+		http.Error(w, "invalid item_id", http.StatusBadRequest)
+		return
+	}
+	render := parseImageRenderParams(r)
+	rel := fmt.Sprintf("/Items/%s/Images/Primary%s", url.PathEscape(itemID), render.query)
+	if !h.proxyEmbyImage(w, r, "item:"+itemID+":Primary:"+render.cache, rel) {
+		http.Redirect(w, r, "/static/img/logo-app-320.png", http.StatusFound)
+	}
+}
+
+func (h *proxyPWAHandler) handleProxySmartImage(w http.ResponseWriter, r *http.Request) {
+	itemID := strings.TrimSpace(r.URL.Query().Get("item_id"))
+	if itemID == "" || itemID == "undefined" || itemID == "null" || !safeEmbyIDRe.MatchString(itemID) {
+		http.Redirect(w, r, "/static/img/logo-app.png", http.StatusFound)
+		return
+	}
+	rawType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
+	imgType, ok := allowedImgTypes[rawType]
+	if !ok {
+		imgType = "Primary"
+	}
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	render := parseImageRenderParams(r)
+	rel := fmt.Sprintf("/Items/%s/Images/%s%s", url.PathEscape(itemID), imgType, render.query)
+	if h.proxyEmbyImage(w, r, "smart:"+itemID+":"+imgType+render.cache, rel) {
+		return
+	}
+	// Legacy Python fallback: resolve a real item by title (Emby search, then TMDB).
+	if h.trySmartImageFallback(w, r, itemID, imgType, name, render) {
+		return
+	}
+	http.NotFound(w, r)
+}
+
+// trySmartImageFallback mirrors legacy proxy_smart_image's title fallback for stale
+// or missing Emby item IDs (e.g. heavily watched historical rows).
+func (h *proxyPWAHandler) trySmartImageFallback(w http.ResponseWriter, r *http.Request, itemID, imgType, name string, render imageRenderParams) bool {
+	cleanName := strings.TrimSpace(strings.Split(name, " - ")[0])
+	if cleanName == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+
+	if h.deps.Emby != nil && h.deps.Emby.Configured() {
+		items, err := h.deps.Emby.QueryItems(ctx, emby.ItemQueryOptions{
+			SearchTerm:   cleanName,
+			IncludeTypes: []string{"Movie", "Series", "Episode"},
+			Recursive:    true,
+			Limit:        5,
+			Fields:       "SeriesId,ParentId,Type,Name",
+		})
+		if err == nil {
+			for _, it := range items {
+				targetID := strings.TrimSpace(it.ID)
+				targetType := imgType
+				if strings.TrimSpace(it.Type) != "Movie" {
+					if strings.TrimSpace(it.SeriesID) != "" {
+						targetID = strings.TrimSpace(it.SeriesID)
+					} else if strings.TrimSpace(it.ParentID) != "" && it.Type != "Series" {
+						targetID = strings.TrimSpace(it.ParentID)
+					}
+					targetType = "Primary"
+				}
+				if targetID == "" || !safeEmbyIDRe.MatchString(targetID) {
+					continue
+				}
+				rel := fmt.Sprintf("/Items/%s/Images/%s%s", url.PathEscape(targetID), targetType, render.query)
+				if h.proxyEmbyImage(w, r, "smart:"+itemID+":"+imgType+render.cache, rel) {
+					return true
+				}
+			}
+		}
+	}
+
+	if h.deps.TMDB != nil && h.deps.TMDB.Configured() {
+		resp, err := h.deps.TMDB.SearchMulti(ctx, cleanName, 1)
+		if err == nil && resp != nil {
+			for _, res := range resp.Results {
+				path := strings.TrimSpace(res.PosterPath)
+				if strings.EqualFold(imgType, "Backdrop") && strings.TrimSpace(res.BackdropPath) != "" {
+					path = strings.TrimSpace(res.BackdropPath)
+				}
+				if path == "" {
+					continue
+				}
+				imgURL := h.deps.TMDB.PosterURL(path, "w500")
+				if !strings.HasPrefix(imgURL, "https://image.tmdb.org/") {
+					continue
+				}
+				if h.proxyRemoteImage(w, r, "smart:"+itemID+":"+imgType+render.cache, imgURL) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// proxyRemoteImage downloads and caches an allowlisted remote image URL.
+func (h *proxyPWAHandler) proxyRemoteImage(w http.ResponseWriter, r *http.Request, cacheKey, imageURL string) bool {
+	if cached, ok := h.cache.get(cacheKey); ok {
+		w.Header().Set("Content-Type", cached.contentType)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("X-Proxy-Cache", "HIT")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(cached.body)
+		return true
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, imageURL, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProxyImageBytes+1))
+	if err != nil || len(body) == 0 || len(body) > maxProxyImageBytes {
+		return false
+	}
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		ct = "image/jpeg"
+	}
+	h.cache.set(cacheKey, cachedImage{contentType: ct, body: body, expiresAt: time.Now().Add(proxyCacheTTL)})
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-Proxy-Cache", "MISS")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+	return true
+}
+
+func (h *proxyPWAHandler) handleProxyUserImageQuery(w http.ResponseWriter, r *http.Request) {
+	uid := strings.TrimSpace(r.URL.Query().Get("user_id"))
+	h.serveUserImage(w, r, uid)
+}
+
+func (h *proxyPWAHandler) handleProxyUserImagePath(w http.ResponseWriter, r *http.Request) {
+	uid := strings.TrimSpace(chi.URLParam(r, "user_id"))
+	h.serveUserImage(w, r, uid)
+}
+
+func (h *proxyPWAHandler) serveUserImage(w http.ResponseWriter, r *http.Request, userID string) {
+	if userID == "" || userID == "undefined" || userID == "null" || !safeEmbyIDRe.MatchString(userID) {
+		http.Redirect(w, r, defaultUserAvatarURL, http.StatusFound)
+		return
+	}
+	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
+	if tag != "" && !safeEmbyIDRe.MatchString(tag) {
+		tag = ""
+	}
+	cacheKey := "user:" + userID
+	if tag != "" {
+		cacheKey += ":" + tag
+	}
+	rel := fmt.Sprintf("/Users/%s/Images/Primary?width=200&height=200&mode=Crop&quality=90", url.PathEscape(userID))
+	if tag != "" {
+		rel += "&tag=" + url.QueryEscape(tag)
+	}
+	if !h.proxyEmbyImage(w, r, cacheKey, rel) {
+		http.Redirect(w, r, defaultUserAvatarURL, http.StatusFound)
+	}
+}
+
+func (h *proxyPWAHandler) handleClearProxyCache(w http.ResponseWriter, r *http.Request) {
+	cleared := h.cache.clear()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"cleared": cleared,
+		"message": fmt.Sprintf("已清除 %d 个缓存文件", cleared),
+	})
+}
+
+// ---------------- PWA Config, Icons & Manifest ----------------
+
+func (h *proxyPWAHandler) pwaIconsDir() string {
+	base := "."
+	if h.deps.Config != nil && strings.TrimSpace(h.deps.Config.DataDir) != "" {
+		base = h.deps.Config.DataDir
+	}
+	return filepath.Join(base, "pwa_icons")
+}
+
+func (h *proxyPWAHandler) loadPWAConfig(ctx context.Context) {
+	if h.deps.DB == nil || h.deps.DB.MediaHub == nil || h.deps.DB.MediaHub.Reader == nil {
+		return
+	}
+	var raw string
+	err := h.deps.DB.MediaHub.Reader.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = ?`, pwaConfigKVKey).Scan(&raw)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return
+	}
+	var cfg pwaConfigState
+	if json.Unmarshal([]byte(raw), &cfg) != nil {
+		return
+	}
+	h.pwaMu.Lock()
+	if strings.TrimSpace(cfg.DefaultIcon) != "" {
+		h.pwaCfg.DefaultIcon = cfg.DefaultIcon
+	}
+	if strings.TrimSpace(cfg.AppName) != "" {
+		h.pwaCfg.AppName = cfg.AppName
+	}
+	if strings.TrimSpace(cfg.AppShortName) != "" {
+		h.pwaCfg.AppShortName = cfg.AppShortName
+	}
+	h.pwaMu.Unlock()
+}
+
+func (h *proxyPWAHandler) savePWAConfig(ctx context.Context, cfg pwaConfigState) error {
+	h.pwaMu.Lock()
+	h.pwaCfg = cfg
+	h.pwaMu.Unlock()
+
+	if h.deps.DB == nil || h.deps.DB.MediaHub == nil || h.deps.DB.MediaHub.Writer == nil {
+		return nil
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	_, err = h.deps.DB.MediaHub.Writer.ExecContext(
+		ctx,
+		`INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+		pwaConfigKVKey, string(raw), time.Now().UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
+func (h *proxyPWAHandler) getPWAConfig() pwaConfigState {
+	h.pwaMu.RLock()
+	cfg := h.pwaCfg
+	h.pwaMu.RUnlock()
+	if cfg.DefaultIcon == "" {
+		cfg.DefaultIcon = "default"
+	}
+	if cfg.AppName == "" {
+		cfg.AppName = defaultPWAAppName
+	}
+	if cfg.AppShortName == "" {
+		cfg.AppShortName = defaultPWAAppShortName
+	}
+	return cfg
+}
+
+func (h *proxyPWAHandler) listPWAIcons() []pwaIconInfo {
+	icons := []pwaIconInfo{
+		{ID: "default", Name: "默认图标", URL: "/static/img/logo-app-2.png"},
+		{ID: "classic", Name: "经典图标", URL: "/static/img/logo-app.png"},
+		{ID: "light", Name: "浅色图标", URL: "/static/img/logo-light.png"},
+	}
+	entries, err := os.ReadDir(h.pwaIconsDir())
+	if err != nil {
+		return icons
+	}
+	var customNames []string
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		if safePWAFileRe.MatchString(ent.Name()) {
+			customNames = append(customNames, ent.Name())
+		}
+	}
+	sort.Strings(customNames)
+	for _, fn := range customNames {
+		id := strings.TrimSuffix(fn, ".png")
+		suffix := strings.TrimPrefix(id, "custom_icon_")
+		icons = append(icons, pwaIconInfo{
+			ID:   id,
+			Name: "自定义 " + suffix,
+			URL:  "/api/pwa/icon/" + fn,
+		})
+	}
+	return icons
+}
+
+func (h *proxyPWAHandler) resolveIconURL(iconID string) string {
+	for _, ic := range h.listPWAIcons() {
+		if ic.ID == iconID {
+			return ic.URL
+		}
+	}
+	return "/static/img/logo-app-2.png"
+}
+
+func (h *proxyPWAHandler) handlePWAConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := h.getPWAConfig()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"config": cfg,
+		"icons":  h.listPWAIcons(),
+	})
+}
+
+func (h *proxyPWAHandler) handlePWAIcons(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"icons":  h.listPWAIcons(),
+	})
+}
+
+func (h *proxyPWAHandler) handlePWAManifest(w http.ResponseWriter, r *http.Request) {
+	cfg := h.getPWAConfig()
+	iconURL := h.resolveIconURL(cfg.DefaultIcon)
+	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"name":             cfg.AppName,
+		"short_name":       cfg.AppShortName,
+		"start_url":        "/request",
+		"display":          "standalone",
+		"background_color": "#f8fafc",
+		"theme_color":      "#4f46e5",
+		"icons": []map[string]string{
+			{"src": iconURL, "sizes": "192x192", "type": "image/png"},
+			{"src": iconURL, "sizes": "512x512", "type": "image/png"},
+		},
+	})
+}
+
+func (h *proxyPWAHandler) handleMainManifest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"name":             "MediaHub",
+		"short_name":       "MediaHub",
+		"start_url":        "/?v=2",
+		"display":          "standalone",
+		"background_color": "#ffffff",
+		"theme_color":      "#4f46e5",
+		"icons": []map[string]string{
+			{"src": "/static/img/logo-app.png", "sizes": "180x180", "type": "image/png"},
+			{"src": "/static/img/logo-app.png", "sizes": "512x512", "type": "image/png"},
+		},
+	})
+}
+
+func (h *proxyPWAHandler) handlePWAGetIcon(w http.ResponseWriter, r *http.Request) {
+	fn := strings.TrimSpace(chi.URLParam(r, "filename"))
+	if !safePWAFileRe.MatchString(fn) {
+		http.Error(w, "非法文件名", http.StatusBadRequest)
+		return
+	}
+	dir := filepath.Clean(h.pwaIconsDir())
+	full := filepath.Join(dir, fn)
+	if !strings.HasPrefix(full, dir+string(filepath.Separator)) {
+		http.Error(w, "访问被拒绝", http.StatusForbidden)
+		return
+	}
+	data, err := os.ReadFile(full)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (h *proxyPWAHandler) handlePWAUserIcon(w http.ResponseWriter, r *http.Request) {
+	cfg := h.getPWAConfig()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"icon_id": cfg.DefaultIcon,
+		"message": "PWA 图标由管理员统一设置",
+	})
+}
+
+func (h *proxyPWAHandler) handlePWASetUserIcon(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "PWA 图标在安装时确定，无法为每个用户个性化。请联系管理员设置默认图标。",
+	})
+}
+
+func (h *proxyPWAHandler) handlePWASetDefaultIcon(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IconID string `json:"icon_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.IconID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "无效的图标 ID"})
+		return
+	}
+	cfg := h.getPWAConfig()
+	cfg.DefaultIcon = strings.TrimSpace(body.IconID)
+	if err := h.savePWAConfig(r.Context(), cfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "message": "保存失败"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "已设置默认图标",
+	})
+}
+
+func (h *proxyPWAHandler) handlePWASetAppName(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AppName      string `json:"app_name"`
+		AppShortName string `json:"app_short_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+		return
+	}
+	cfg := h.getPWAConfig()
+	if name := strings.TrimSpace(body.AppName); name != "" {
+		cfg.AppName = name
+	}
+	if short := strings.TrimSpace(body.AppShortName); short != "" {
+		cfg.AppShortName = short
+	} else if cfg.AppShortName == "" {
+		cfg.AppShortName = cfg.AppName
+	}
+	if err := h.savePWAConfig(r.Context(), cfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "message": "保存失败"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "应用名称已更新",
+	})
+}
+
+func (h *proxyPWAHandler) handlePWAUploadIcon(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(maxPWAIconUploadBytes); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "无法解析上传文件"})
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		file, _, err = r.FormFile("icon")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请上传图片文件"})
+			return
+		}
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxPWAIconUploadBytes+1))
+	if err != nil || len(data) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "文件内容为空"})
+		return
+	}
+	if len(data) > maxPWAIconUploadBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"status": "error", "message": "图标文件不能超过 10MB"})
+		return
+	}
+	detected := strings.ToLower(http.DetectContentType(data))
+	if !strings.HasPrefix(detected, "image/") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "仅支持 PNG、JPEG、GIF、WebP 格式的图片"})
+		return
+	}
+
+	dir := h.pwaIconsDir()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "message": "图标上传失败"})
+		return
+	}
+	var rnd [4]byte
+	_, _ = rand.Read(rnd[:])
+	suffix := hex.EncodeToString(rnd[:])
+	iconID := "custom_icon_" + suffix
+	fn := iconID + ".png"
+	if err := os.WriteFile(filepath.Join(dir, fn), data, 0o640); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "message": "图标上传失败"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "图标上传成功",
+		"icon": pwaIconInfo{
+			ID:   iconID,
+			Name: "自定义 " + suffix,
+			URL:  "/api/pwa/icon/" + fn,
+		},
+	})
+}
+
+func (h *proxyPWAHandler) handlePWADeleteIcon(w http.ResponseWriter, r *http.Request) {
+	iconID := strings.TrimSpace(chi.URLParam(r, "icon_id"))
+	if !safePWAIconIDRe.MatchString(iconID) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "不能删除内置图标"})
+		return
+	}
+	dir := filepath.Clean(h.pwaIconsDir())
+	full := filepath.Join(dir, iconID+".png")
+	if !strings.HasPrefix(full, dir+string(filepath.Separator)) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"status": "error", "message": "访问被拒绝"})
+		return
+	}
+	if err := os.Remove(full); err != nil {
+		if os.IsNotExist(err) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"status": "error", "message": "图标不存在"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "message": "删除图标失败"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "图标已删除",
+	})
+}
+
+// ensureSQLNullUsed keeps database/sql imported cleanly if needed in future expansions.
+var _ = sql.ErrNoRows

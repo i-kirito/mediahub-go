@@ -1,0 +1,214 @@
+package emby
+
+import (
+	"fmt"
+	"strings"
+
+	"mediahub-go/internal/platform/logx"
+)
+
+// APIError represents a non-2xx HTTP response returned by Emby.
+// Sensitive secrets are always redacted from its string representation.
+type APIError struct {
+	StatusCode int
+	Method     string
+	Path       string
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	msg := logx.RedactInlineSecrets(strings.TrimSpace(e.Message))
+	if len(msg) > 256 {
+		msg = msg[:256] + "..."
+	}
+	if msg == "" {
+		return fmt.Sprintf("emby %s %s: status %d", e.Method, e.Path, e.StatusCode)
+	}
+	return fmt.Sprintf("emby %s %s: status %d: %s", e.Method, e.Path, e.StatusCode, msg)
+}
+
+// SystemInfo mirrors key fields returned by GET /System/Info.
+type SystemInfo struct {
+	ID                         string `json:"Id"`
+	ServerName                 string `json:"ServerName"`
+	Version                    string `json:"Version"`
+	OperatingSystem            string `json:"OperatingSystem"`
+	OperatingSystemDisplayName string `json:"OperatingSystemDisplayName"`
+	LocalAddress               string `json:"LocalAddress"`
+	WanAddress                 string `json:"WanAddress"`
+	HasPendingRestart          bool   `json:"HasPendingRestart"`
+	IsShuttingDown             bool   `json:"IsShuttingDown"`
+	WebSocketPortNumber        int    `json:"WebSocketPortNumber"`
+}
+
+// ItemCounts mirrors GET /Items/Counts.
+type ItemCounts struct {
+	MovieCount      int `json:"MovieCount"`
+	SeriesCount     int `json:"SeriesCount"`
+	EpisodeCount    int `json:"EpisodeCount"`
+	GameCount       int `json:"GameCount"`
+	ArtistCount     int `json:"ArtistCount"`
+	ProgramCount    int `json:"ProgramCount"`
+	GameSystemCount int `json:"GameSystemCount"`
+	TrailerCount    int `json:"TrailerCount"`
+	SongCount       int `json:"SongCount"`
+	AlbumCount      int `json:"AlbumCount"`
+	MusicVideoCount int `json:"MusicVideoCount"`
+	BoxSetCount     int `json:"BoxSetCount"`
+	BookCount       int `json:"BookCount"`
+	ItemCount       int `json:"ItemCount"`
+}
+
+// VirtualFolder mirrors an entry in GET /Library/VirtualFolders.
+type VirtualFolder struct {
+	Name           string   `json:"Name"`
+	ItemID         string   `json:"ItemId"`
+	CollectionType string   `json:"CollectionType"`
+	Locations      []string `json:"Locations"`
+	RefreshStatus  string   `json:"RefreshStatus"`
+}
+
+// UserPolicy holds key Emby user policy flags.
+type UserPolicy struct {
+	IsAdministrator          bool     `json:"IsAdministrator"`
+	IsHidden                 bool     `json:"IsHidden"`
+	IsDisabled               bool     `json:"IsDisabled"`
+	EnableAllFolders         bool     `json:"EnableAllFolders"`
+	EnabledFolders           []string `json:"EnabledFolders"`
+	EnableContentDownloading bool     `json:"EnableContentDownloading"`
+	SimultaneousStreamLimit  int      `json:"SimultaneousStreamLimit"`
+}
+
+// User mirrors an Emby user returned by /Users or /Users/{id}.
+type User struct {
+	ID                      string     `json:"Id"`
+	Name                    string     `json:"Name"`
+	ServerID                string     `json:"ServerId"`
+	HasPassword             bool       `json:"HasPassword"`
+	HasConfiguredPassword   bool       `json:"HasConfiguredPassword"`
+	PrimaryImageTag         string     `json:"PrimaryImageTag"`
+	LastLoginDate           string     `json:"LastLoginDate"`
+	LastActivityDate        string     `json:"LastActivityDate"`
+	Policy                  UserPolicy `json:"Policy"`
+}
+
+// AuthResult mirrors POST /Users/AuthenticateByName.
+// AccessToken must never be logged.
+type AuthResult struct {
+	User        User         `json:"User"`
+	AccessToken string       `json:"AccessToken"`
+	ServerID    string       `json:"ServerId"`
+	SessionInfo *SessionInfo `json:"SessionInfo,omitempty"`
+}
+
+// PlayState holds playback position & state inside an active SessionInfo.
+type PlayState struct {
+	PositionTicks       int64  `json:"PositionTicks"`
+	CanSeek             bool   `json:"CanSeek"`
+	IsPaused            bool   `json:"IsPaused"`
+	IsMuted             bool   `json:"IsMuted"`
+	PlayMethod          string `json:"PlayMethod"`
+	MediaSourceID       string `json:"MediaSourceId"`
+	AudioStreamIndex    int    `json:"AudioStreamIndex"`
+	SubtitleStreamIndex int    `json:"SubtitleStreamIndex"`
+}
+
+// TranscodingInfo describes active transcode metadata on a session.
+type TranscodingInfo struct {
+	AudioCodec           string   `json:"AudioCodec"`
+	VideoCodec           string   `json:"VideoCodec"`
+	Container            string   `json:"Container"`
+	IsVideoDirect        bool     `json:"IsVideoDirect"`
+	IsAudioDirect        bool     `json:"IsAudioDirect"`
+	Bitrate              int64    `json:"Bitrate"`
+	Width                int      `json:"Width"`
+	Height               int      `json:"Height"`
+	CompletionPercentage float64  `json:"CompletionPercentage"`
+	TranscodeReasons     []string `json:"TranscodeReasons"`
+}
+
+// SessionInfo mirrors an active session entry returned by GET /Sessions.
+type SessionInfo struct {
+	ID                    string           `json:"Id"`
+	UserID                string           `json:"UserId"`
+	UserName              string           `json:"UserName"`
+	Client                string           `json:"Client"`
+	DeviceID              string           `json:"DeviceId"`
+	DeviceName            string           `json:"DeviceName"`
+	ApplicationVersion    string           `json:"ApplicationVersion"`
+	RemoteEndPoint        string           `json:"RemoteEndPoint"`
+	LastActivityDate      string           `json:"LastActivityDate"`
+	SupportsRemoteControl bool             `json:"SupportsRemoteControl"`
+	PlayState             *PlayState       `json:"PlayState,omitempty"`
+	NowPlayingItem        *MediaItem       `json:"NowPlayingItem,omitempty"`
+	TranscodingInfo       *TranscodingInfo `json:"TranscodingInfo,omitempty"`
+}
+
+// MediaItem mirrors an Emby library item returned by /Items or /Users/{id}/Items/Latest.
+type MediaItem struct {
+	ID                 string            `json:"Id"`
+	Name               string            `json:"Name"`
+	OriginalTitle      string            `json:"OriginalTitle,omitempty"`
+	Type               string            `json:"Type"`
+	MediaType          string            `json:"MediaType,omitempty"`
+	ParentID           string            `json:"ParentId,omitempty"`
+	PrimaryImageItemID string            `json:"PrimaryImageItemId,omitempty"`
+	SeriesID           string            `json:"SeriesId,omitempty"`
+	SeriesName        string            `json:"SeriesName,omitempty"`
+	SeasonID          string            `json:"SeasonId,omitempty"`
+	SeasonName        string            `json:"SeasonName,omitempty"`
+	ParentIndexNumber int               `json:"ParentIndexNumber,omitempty"`
+	IndexNumber       int               `json:"IndexNumber,omitempty"`
+	ProductionYear        int               `json:"ProductionYear,omitempty"`
+	PremiereDate          string            `json:"PremiereDate,omitempty"`
+	DateCreated           string            `json:"DateCreated,omitempty"`
+	RunTimeTicks          int64             `json:"RunTimeTicks,omitempty"`
+	CommunityRating       float64           `json:"CommunityRating,omitempty"`
+	Genres                []string          `json:"Genres,omitempty"`
+	ProductionLocations   []string          `json:"ProductionLocations,omitempty"`
+	Overview              string            `json:"Overview,omitempty"`
+	Path                  string            `json:"Path,omitempty"`
+	Container             string            `json:"Container,omitempty"`
+	ProviderIDs           map[string]string `json:"ProviderIds,omitempty"`
+	ImageTags             map[string]string `json:"ImageTags,omitempty"`
+	SeriesPrimaryImageTag string            `json:"SeriesPrimaryImageTag,omitempty"`
+	MediaStreams          []MediaStream     `json:"MediaStreams,omitempty"`
+	MediaSources          []MediaSource     `json:"MediaSources,omitempty"`
+}
+
+// MediaStream mirrors a single video/audio/subtitle stream in PlaybackInfo.
+type MediaStream struct {
+	Codec        string `json:"Codec"`
+	Type         string `json:"Type"`
+	Language     string `json:"Language,omitempty"`
+	DisplayTitle string `json:"DisplayTitle,omitempty"`
+	Width        int    `json:"Width,omitempty"`
+	Height       int    `json:"Height,omitempty"`
+	BitRate      int64  `json:"BitRate,omitempty"`
+	Channels     int    `json:"Channels,omitempty"`
+	VideoRange   string `json:"VideoRange,omitempty"`
+}
+
+// MediaSource mirrors a playable media source returned by PlaybackInfo.
+type MediaSource struct {
+	ID                 string        `json:"Id"`
+	Name               string        `json:"Name"`
+	Path               string        `json:"Path"`
+	Container          string        `json:"Container"`
+	Size               int64         `json:"Size"`
+	Bitrate            int64         `json:"Bitrate"`
+	RunTimeTicks       int64         `json:"RunTimeTicks"`
+	Protocol           string        `json:"Protocol"`
+	SupportsDirectPlay bool          `json:"SupportsDirectPlay"`
+	SupportsTranscoding bool         `json:"SupportsTranscoding"`
+	MediaStreams       []MediaStream `json:"MediaStreams,omitempty"`
+}
+
+// PlaybackInfoResponse mirrors /Items/{id}/PlaybackInfo with container-skip metadata.
+type PlaybackInfoResponse struct {
+	MediaSources  []MediaSource `json:"MediaSources"`
+	PlaySessionID string        `json:"PlaySessionId,omitempty"`
+	ErrorCode     string        `json:"ErrorCode,omitempty"`
+	Skipped       bool          `json:"skipped,omitempty"`
+	SkipReason    string        `json:"skip_reason,omitempty"`
+}

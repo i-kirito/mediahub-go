@@ -1,0 +1,287 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+)
+
+const legacySettingsKVKey = "legacy_system_settings"
+
+type settingsCompatHandler struct {
+	deps Dependencies
+
+	mu        sync.RWMutex
+	overrides map[string]any
+}
+
+func newSettingsCompatHandler(deps Dependencies) *settingsCompatHandler {
+	h := &settingsCompatHandler{
+		deps:      deps,
+		overrides: make(map[string]any),
+	}
+	h.loadOverrides(context.Background())
+	return h
+}
+
+func (h *settingsCompatHandler) mountAdminRoutes(admin chi.Router) {
+	admin.Get("/api/settings", h.handleGetSettings)
+	admin.Post("/api/settings", h.handleUpdateSettings)
+	admin.Post("/api/settings/weather_greeting", h.handleUpdateWeatherGreeting)
+}
+
+func (h *settingsCompatHandler) loadOverrides(ctx context.Context) {
+	if h.deps.DB == nil || h.deps.DB.MediaHub == nil || h.deps.DB.MediaHub.Reader == nil {
+		return
+	}
+	var raw string
+	if err := h.deps.DB.MediaHub.Reader.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = ?`, legacySettingsKVKey).Scan(&raw); err != nil || strings.TrimSpace(raw) == "" {
+		return
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(raw), &m) == nil && m != nil {
+		h.mu.Lock()
+		h.overrides = m
+		h.mu.Unlock()
+	}
+}
+
+func (h *settingsCompatHandler) persistOverrides(ctx context.Context, merged map[string]any) error {
+	h.mu.Lock()
+	h.overrides = merged
+	h.mu.Unlock()
+
+	if h.deps.DB == nil || h.deps.DB.MediaHub == nil || h.deps.DB.MediaHub.Writer == nil {
+		return nil
+	}
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return err
+	}
+	_, err = h.deps.DB.MediaHub.Writer.ExecContext(
+		ctx,
+		`INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+		legacySettingsKVKey, string(raw), time.Now().UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
+func maskSecretField(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return ""
+	}
+	return "****"
+}
+
+func (h *settingsCompatHandler) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	data := map[string]any{
+		"server_type":                    "emby",
+		"emby_host":                      "",
+		"emby_api_key":                   "",
+		"tmdb_api_key":                   "",
+		"proxy_url":                      "",
+		"hidden_users":                   []string{},
+		"emby_public_url":                "",
+		"welcome_message":                "",
+		"client_download_url":            "",
+		"moviepilot_url":                 "",
+		"moviepilot_token":               "",
+		"pulse_url":                      "",
+		"user_portal_url":                "",
+		"register_redirect_to_community": "false",
+		"playback_data_mode":             "sqlite",
+		"notify_user_login":              false,
+		"notify_item_deleted":            false,
+		"weather_greeting":               "",
+		"weather_source":                 "wttr",
+		"weather_qweather_key":           "",
+		"weather_qweather_host":          "",
+		"weather_amap_key":               "",
+		"webhook_token":                  "",
+		"webhook_token_source":           "config",
+		"emby_routes":                    []any{},
+	}
+
+	if cfg := h.deps.Config; cfg != nil {
+		data["emby_host"] = cfg.EmbyHost
+		data["emby_api_key"] = maskSecretField(cfg.EmbyAPIKey)
+		data["tmdb_api_key"] = maskSecretField(cfg.TMDBAPIKey)
+		data["proxy_url"] = cfg.ProxyURL
+		data["emby_public_url"] = cfg.EmbyPublicURL
+		data["moviepilot_url"] = cfg.MoviePilotURL
+		data["moviepilot_token"] = maskSecretField(cfg.MoviePilotToken)
+		data["pulse_url"] = cfg.PulseURL
+		data["webhook_token"] = maskSecretField(cfg.WebhookToken)
+	}
+
+	h.mu.RLock()
+	for k, v := range h.overrides {
+		// Never leak secret fields even if present in overrides.
+		switch k {
+		case "emby_api_key", "tmdb_api_key", "moviepilot_token", "webhook_token", "weather_qweather_key", "weather_amap_key":
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				data[k] = "****"
+			}
+		default:
+			data[k] = v
+		}
+	}
+	h.mu.RUnlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   data,
+	})
+}
+
+func validateOptionalURL(raw string, allowSocks bool) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return true
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		return true
+	case "socks5", "socks5h":
+		return allowSocks
+	default:
+		return false
+	}
+}
+
+func (h *settingsCompatHandler) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var payload map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"status":  "error",
+			"message": "请求参数格式错误",
+		})
+		return
+	}
+
+	urlFields := []struct {
+		key        string
+		label      string
+		allowSocks bool
+	}{
+		{"emby_host", "Emby 地址", false},
+		{"emby_public_url", "公网地址", false},
+		{"pulse_url", "站点地址", false},
+		{"user_portal_url", "用户门户地址", false},
+		{"moviepilot_url", "MoviePilot 地址", false},
+		{"client_download_url", "客户端下载地址", false},
+		{"proxy_url", "代理地址", true},
+	}
+	for _, uf := range urlFields {
+		if raw, ok := payload[uf.key]; ok {
+			if s, isStr := raw.(string); isStr && !validateOptionalURL(s, uf.allowSocks) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"status":  "error",
+					"message": uf.label + "不合法",
+				})
+				return
+			}
+		}
+	}
+
+	allowedKeys := map[string]bool{
+		"server_type":                    true,
+		"emby_host":                      true,
+		"proxy_url":                      true,
+		"hidden_users":                   true,
+		"emby_public_url":                true,
+		"welcome_message":                true,
+		"client_download_url":            true,
+		"moviepilot_url":                 true,
+		"pulse_url":                      true,
+		"user_portal_url":                true,
+		"register_redirect_to_community": true,
+		"playback_data_mode":             true,
+		"notify_user_login":              true,
+		"notify_item_deleted":            true,
+		"weather_greeting":               true,
+		"weather_source":                 true,
+		"weather_qweather_host":          true,
+		"emby_routes":                    true,
+	}
+
+	h.mu.RLock()
+	merged := make(map[string]any, len(h.overrides)+len(payload))
+	for k, v := range h.overrides {
+		merged[k] = v
+	}
+	h.mu.RUnlock()
+
+	for k, v := range payload {
+		if !allowedKeys[k] {
+			continue
+		}
+		if s, ok := v.(string); ok && strings.HasPrefix(strings.TrimSpace(s), "****") {
+			continue
+		}
+		merged[k] = v
+	}
+
+	if err := h.persistOverrides(r.Context(), merged); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"status":  "error",
+			"message": "保存配置失败",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "设置保存成功",
+	})
+}
+
+func (h *settingsCompatHandler) handleUpdateWeatherGreeting(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		WeatherGreeting string `json:"weather_greeting"`
+		Greeting        string `json:"greeting"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"status":  "error",
+			"message": "请求参数格式错误",
+		})
+		return
+	}
+	val := strings.TrimSpace(body.WeatherGreeting)
+	if val == "" {
+		val = strings.TrimSpace(body.Greeting)
+	}
+
+	h.mu.RLock()
+	merged := make(map[string]any, len(h.overrides)+1)
+	for k, v := range h.overrides {
+		merged[k] = v
+	}
+	h.mu.RUnlock()
+	merged["weather_greeting"] = val
+
+	if err := h.persistOverrides(r.Context(), merged); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"status":  "error",
+			"message": "保存问候语失败",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"message": "问候语已保存",
+	})
+}

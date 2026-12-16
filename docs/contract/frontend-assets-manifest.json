@@ -1,0 +1,2610 @@
+{
+  "meta": {
+    "generated_at": "2026-12-15",
+    "source": "Read-only scan of NAS mediahub container (/workspace/templates, /workspace/static, /workspace/app/templates, /workspace/overlay/static, /workspace/overlay/refiner_engine/{templates,static})",
+    "recommended_go_template_engine": "flosch/pongo2/v6 (or nikolalohinski/gonja/v2 for macro/call compatibility) to reuse 100% of existing Jinja2 skins in Stage 1 without rewriting 68 templates"
+  },
+  "summary": {
+    "workspace_templates": {
+      "count": 68,
+      "total_bytes": 3037545,
+      "inheritance_summary": {
+        "(standalone)": 38,
+        "layout.html": 30
+      },
+      "jinja_feature_counts": {
+        "call": 1,
+        "macro": 3,
+        "safe": 1,
+        "set": 9,
+        "tojson": 4
+      },
+      "templates_with_special_jinja": [
+        {
+          "path": "layout.html",
+          "extends": null,
+          "features": [
+            "macro",
+            "tojson",
+            "safe",
+            "set"
+          ],
+          "macros": [
+            "nav_permission_class"
+          ],
+          "imports": [],
+          "filters": [
+            "default",
+            "safe",
+            "tojson"
+          ],
+          "custom_filters": []
+        },
+        {
+          "path": "operations.html",
+          "extends": "layout.html",
+          "features": [
+            "set"
+          ],
+          "macros": [],
+          "imports": [],
+          "filters": [],
+          "custom_filters": []
+        },
+        {
+          "path": "plugins.html",
+          "extends": "layout.html",
+          "features": [
+            "tojson"
+          ],
+          "macros": [],
+          "imports": [],
+          "filters": [
+            "tojson"
+          ],
+          "custom_filters": []
+        },
+        {
+          "path": "refine_bridge.html",
+          "extends": "layout.html",
+          "features": [
+            "set"
+          ],
+          "macros": [],
+          "imports": [],
+          "filters": [],
+          "custom_filters": []
+        },
+        {
+          "path": "refine_config.html",
+          "extends": "layout.html",
+          "features": [
+            "set"
+          ],
+          "macros": [],
+          "imports": [],
+          "filters": [],
+          "custom_filters": []
+        },
+        {
+          "path": "refine_history.html",
+          "extends": "layout.html",
+          "features": [
+            "set"
+          ],
+          "macros": [],
+          "imports": [],
+          "filters": [],
+          "custom_filters": []
+        },
+        {
+          "path": "refine_items.html",
+          "extends": "layout.html",
+          "features": [
+            "set"
+          ],
+          "macros": [],
+          "imports": [],
+          "filters": [],
+          "custom_filters": []
+        },
+        {
+          "path": "refine_plans.html",
+          "extends": "layout.html",
+          "features": [
+            "set"
+          ],
+          "macros": [],
+          "imports": [],
+          "filters": [],
+          "custom_filters": []
+        },
+        {
+          "path": "refine_tabs.html",
+          "extends": null,
+          "features": [
+            "macro",
+            "set"
+          ],
+          "macros": [
+            "rtab"
+          ],
+          "imports": [],
+          "filters": [
+            "default"
+          ],
+          "custom_filters": []
+        },
+        {
+          "path": "requests_admin.html",
+          "extends": "layout.html",
+          "features": [
+            "tojson",
+            "set"
+          ],
+          "macros": [],
+          "imports": [],
+          "filters": [
+            "tojson"
+          ],
+          "custom_filters": []
+        },
+        {
+          "path": "macros/widget.html",
+          "extends": null,
+          "features": [
+            "macro",
+            "call"
+          ],
+          "macros": [
+            "widget_card"
+          ],
+          "imports": [],
+          "filters": [],
+          "custom_filters": []
+        },
+        {
+          "path": "request/ai_assistant_drawer.html",
+          "extends": null,
+          "features": [
+            "tojson"
+          ],
+          "macros": [],
+          "imports": [],
+          "filters": [
+            "tojson"
+          ],
+          "custom_filters": []
+        }
+      ]
+    },
+    "app_templates": {
+      "count": 1,
+      "total_bytes": 2629,
+      "inheritance_summary": {
+        "layout.html": 1
+      },
+      "jinja_feature_counts": {},
+      "templates_with_special_jinja": []
+    },
+    "workspace_static": {
+      "count": 108,
+      "total_bytes": 8100226,
+      "by_category_counts": {
+        "css": 24,
+        "img": 11,
+        "js": 50,
+        "vendor": 23
+      },
+      "by_extension_counts": {
+        "js": 56,
+        "css": 26,
+        "png": 10,
+        "(none)": 5,
+        "ttf": 4,
+        "woff2": 4,
+        "txt": 2,
+        "svg": 1
+      }
+    },
+    "overlay_static": {
+      "count": 3,
+      "total_bytes": 200087,
+      "by_category_counts": {
+        "(root)": 3
+      },
+      "by_extension_counts": {
+        "js": 2,
+        "css": 1
+      }
+    },
+    "refiner_templates": {
+      "count": 8,
+      "total_bytes": 539464,
+      "inheritance_summary": {
+        "base.html": 7,
+        "(standalone)": 1
+      },
+      "jinja_feature_counts": {},
+      "templates_with_special_jinja": []
+    },
+    "refiner_static": {
+      "count": 4,
+      "total_bytes": 58231,
+      "by_category_counts": {
+        "(root)": 4
+      },
+      "by_extension_counts": {
+        "css": 3,
+        "js": 1
+      }
+    }
+  },
+  "jinja_runtime_customizations": {
+    "custom_filters": [],
+    "custom_globals": [
+      {
+        "name": "ep_emby_link_base",
+        "source": "overlay/emby_links_patch.py",
+        "behavior": "Returns normalized EP_EMBY_LINK_BASE env var (e.g., https://emby.ikirito.de) or falls back to config.emby_host, stripping /web or /web/index.html suffix; injected into Jinja2 DEFAULT_NAMESPACE and all active Environment.globals."
+      }
+    ],
+    "runtime_html_injections": [
+      {
+        "source": "overlay/ui_integration.py",
+        "targets": [
+          "/users",
+          "/users_manage"
+        ],
+        "injection": "<script src=\"/api/manage/115-binding/ui.js\" defer></script>"
+      },
+      {
+        "source": "overlay/ui_integration.py",
+        "targets": [
+          "/request"
+        ],
+        "injection": "<script src=\"/api/user/115-binding/ui.js\"></script> + 绑定115 profile button"
+      }
+    ],
+    "starlette_compat_note": "overlay/starlette_compat.py patches Starlette 1.0 TemplateResponse(request, name, context) to accept legacy TemplateResponse(name, context) calls from bytecode routers."
+  },
+  "workspace_templates": [
+    {
+      "path": "about.html",
+      "full_path": "/workspace/templates/about.html",
+      "size_bytes": 11945,
+      "lines": 173,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "audit.html",
+      "full_path": "/workspace/templates/audit.html",
+      "size_bytes": 13385,
+      "lines": 295,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "bot.html",
+      "full_path": "/workspace/templates/bot.html",
+      "size_bytes": 189578,
+      "lines": 3105,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "calendar.html",
+      "full_path": "/workspace/templates/calendar.html",
+      "size_bytes": 78772,
+      "lines": 1357,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "clients.html",
+      "full_path": "/workspace/templates/clients.html",
+      "size_bytes": 65427,
+      "lines": 1296,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "content.html",
+      "full_path": "/workspace/templates/content.html",
+      "size_bytes": 73715,
+      "lines": 1523,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "dedupe.html",
+      "full_path": "/workspace/templates/dedupe.html",
+      "size_bytes": 82570,
+      "lines": 1197,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "details.html",
+      "full_path": "/workspace/templates/details.html",
+      "size_bytes": 54117,
+      "lines": 888,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "downloads.html",
+      "full_path": "/workspace/templates/downloads.html",
+      "size_bytes": 55199,
+      "lines": 419,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "gaps.html",
+      "full_path": "/workspace/templates/gaps.html",
+      "size_bytes": 357171,
+      "lines": 6133,
+      "extends": "layout.html",
+      "includes": [
+        "gaps_quick_import_modal.html"
+      ],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "gaps_quick_import_modal.html",
+      "full_path": "/workspace/templates/gaps_quick_import_modal.html",
+      "size_bytes": 23684,
+      "lines": 229,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "history.html",
+      "full_path": "/workspace/templates/history.html",
+      "size_bytes": 55272,
+      "lines": 1077,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "index.html",
+      "full_path": "/workspace/templates/index.html",
+      "size_bytes": 34962,
+      "lines": 303,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "insight.html",
+      "full_path": "/workspace/templates/insight.html",
+      "size_bytes": 43589,
+      "lines": 698,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "layout.html",
+      "full_path": "/workspace/templates/layout.html",
+      "size_bytes": 195660,
+      "lines": 2279,
+      "extends": null,
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [
+        "nav_permission_class"
+      ],
+      "imports": [],
+      "filters": [
+        "default",
+        "safe",
+        "tojson"
+      ],
+      "custom_filters": [],
+      "jinja_features": [
+        "macro",
+        "tojson",
+        "safe",
+        "set"
+      ],
+      "migration_notes": [
+        "Contains Jinja2 macro/call; use Pongo2/Gonja or rewrite macro into Go template partial",
+        "Uses |tojson filter; map to Go template json marshal helper",
+        "Uses |safe filter; map to template.HTML / pongo2 |safe",
+        "Uses {% set %} local variable assignment"
+      ]
+    },
+    {
+      "path": "login.html",
+      "full_path": "/workspace/templates/login.html",
+      "size_bytes": 23268,
+      "lines": 392,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "messages.html",
+      "full_path": "/workspace/templates/messages.html",
+      "size_bytes": 39904,
+      "lines": 572,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "modal_pro.html",
+      "full_path": "/workspace/templates/modal_pro.html",
+      "size_bytes": 74,
+      "lines": 2,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "nav_links.html",
+      "full_path": "/workspace/templates/nav_links.html",
+      "size_bytes": 848,
+      "lines": 15,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "notify_admin.html",
+      "full_path": "/workspace/templates/notify_admin.html",
+      "size_bytes": 19614,
+      "lines": 402,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "operations.html",
+      "full_path": "/workspace/templates/operations.html",
+      "size_bytes": 83254,
+      "lines": 805,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [
+        "set"
+      ],
+      "migration_notes": [
+        "Uses {% set %} local variable assignment",
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "plugins.html",
+      "full_path": "/workspace/templates/plugins.html",
+      "size_bytes": 3576,
+      "lines": 55,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [
+        "tojson"
+      ],
+      "custom_filters": [],
+      "jinja_features": [
+        "tojson"
+      ],
+      "migration_notes": [
+        "Uses |tojson filter; map to Go template json marshal helper",
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "points.html",
+      "full_path": "/workspace/templates/points.html",
+      "size_bytes": 81539,
+      "lines": 699,
+      "extends": "layout.html",
+      "includes": [
+        "modal_pro.html"
+      ],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "refine_bridge.html",
+      "full_path": "/workspace/templates/refine_bridge.html",
+      "size_bytes": 4472,
+      "lines": 120,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [
+        "set"
+      ],
+      "migration_notes": [
+        "Uses {% set %} local variable assignment",
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "refine_common.html",
+      "full_path": "/workspace/templates/refine_common.html",
+      "size_bytes": 53180,
+      "lines": 930,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "refine_config.html",
+      "full_path": "/workspace/templates/refine_config.html",
+      "size_bytes": 17409,
+      "lines": 396,
+      "extends": "layout.html",
+      "includes": [
+        "refine_common.html",
+        "refine_tabs.html"
+      ],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [
+        "set"
+      ],
+      "migration_notes": [
+        "Uses {% set %} local variable assignment",
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "refine_history.html",
+      "full_path": "/workspace/templates/refine_history.html",
+      "size_bytes": 41938,
+      "lines": 838,
+      "extends": "layout.html",
+      "includes": [
+        "refine_common.html",
+        "refine_tabs.html"
+      ],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [
+        "set"
+      ],
+      "migration_notes": [
+        "Uses {% set %} local variable assignment",
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "refine_items.html",
+      "full_path": "/workspace/templates/refine_items.html",
+      "size_bytes": 63107,
+      "lines": 1346,
+      "extends": "layout.html",
+      "includes": [
+        "refine_common.html",
+        "refine_tabs.html"
+      ],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [
+        "set"
+      ],
+      "migration_notes": [
+        "Uses {% set %} local variable assignment",
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "refine_plans.html",
+      "full_path": "/workspace/templates/refine_plans.html",
+      "size_bytes": 160780,
+      "lines": 3760,
+      "extends": "layout.html",
+      "includes": [
+        "refine_common.html",
+        "refine_tabs.html"
+      ],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [
+        "set"
+      ],
+      "migration_notes": [
+        "Uses {% set %} local variable assignment",
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "refine_tabs.html",
+      "full_path": "/workspace/templates/refine_tabs.html",
+      "size_bytes": 2252,
+      "lines": 28,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [
+        "rtab"
+      ],
+      "imports": [],
+      "filters": [
+        "default"
+      ],
+      "custom_filters": [],
+      "jinja_features": [
+        "macro",
+        "set"
+      ],
+      "migration_notes": [
+        "Contains Jinja2 macro/call; use Pongo2/Gonja or rewrite macro into Go template partial",
+        "Uses {% set %} local variable assignment"
+      ]
+    },
+    {
+      "path": "register.html",
+      "full_path": "/workspace/templates/register.html",
+      "size_bytes": 29118,
+      "lines": 546,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "report.html",
+      "full_path": "/workspace/templates/report.html",
+      "size_bytes": 58252,
+      "lines": 1027,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "request.html",
+      "full_path": "/workspace/templates/request.html",
+      "size_bytes": 13447,
+      "lines": 214,
+      "extends": null,
+      "includes": [
+        "request/modal_binding_reminder.html",
+        "request/modal_feedback.html",
+        "request/modal_login.html",
+        "request/modal_msg.html",
+        "request/modal_my_series.html",
+        "request/modal_poster.html",
+        "request/modal_queue.html",
+        "request/modal_request_confirm.html",
+        "request/modal_showcase.html",
+        "request/nav_bottom.html",
+        "request/tab_explore.html",
+        "request/tab_profile.html",
+        "request/tab_search.html"
+      ],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request_login.html",
+      "full_path": "/workspace/templates/request_login.html",
+      "size_bytes": 6725,
+      "lines": 113,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "requests_admin.html",
+      "full_path": "/workspace/templates/requests_admin.html",
+      "size_bytes": 142045,
+      "lines": 1610,
+      "extends": "layout.html",
+      "includes": [
+        "request/ai_assistant_drawer.html",
+        "request/quick_link_files_modal.html"
+      ],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [
+        "tojson"
+      ],
+      "custom_filters": [],
+      "jinja_features": [
+        "tojson",
+        "set"
+      ],
+      "migration_notes": [
+        "Uses |tojson filter; map to Go template json marshal helper",
+        "Uses {% set %} local variable assignment",
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "risk.html",
+      "full_path": "/workspace/templates/risk.html",
+      "size_bytes": 37257,
+      "lines": 481,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "scrape_history.html",
+      "full_path": "/workspace/templates/scrape_history.html",
+      "size_bytes": 10063,
+      "lines": 78,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "settings.html",
+      "full_path": "/workspace/templates/settings.html",
+      "size_bytes": 121361,
+      "lines": 1488,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "tasks.html",
+      "full_path": "/workspace/templates/tasks.html",
+      "size_bytes": 44319,
+      "lines": 660,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "temp_account.html",
+      "full_path": "/workspace/templates/temp_account.html",
+      "size_bytes": 38368,
+      "lines": 723,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "extra_head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "users.html",
+      "full_path": "/workspace/templates/users.html",
+      "size_bytes": 138285,
+      "lines": 1461,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "head",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    },
+    {
+      "path": "macros/widget.html",
+      "full_path": "/workspace/templates/macros/widget.html",
+      "size_bytes": 1006,
+      "lines": 23,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [
+        "widget_card"
+      ],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [
+        "macro",
+        "call"
+      ],
+      "migration_notes": [
+        "Contains Jinja2 macro/call; use Pongo2/Gonja or rewrite macro into Go template partial"
+      ]
+    },
+    {
+      "path": "plugin_panels/auto_expire.html",
+      "full_path": "/workspace/templates/plugin_panels/auto_expire.html",
+      "size_bytes": 3888,
+      "lines": 50,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "plugin_panels/emby_restart.html",
+      "full_path": "/workspace/templates/plugin_panels/emby_restart.html",
+      "size_bytes": 14460,
+      "lines": 156,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "plugin_panels/hdhive.html",
+      "full_path": "/workspace/templates/plugin_panels/hdhive.html",
+      "size_bytes": 16230,
+      "lines": 128,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "plugin_panels/keep_alive.html",
+      "full_path": "/workspace/templates/plugin_panels/keep_alive.html",
+      "size_bytes": 7427,
+      "lines": 86,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "plugin_panels/metadata_translate.html",
+      "full_path": "/workspace/templates/plugin_panels/metadata_translate.html",
+      "size_bytes": 4537,
+      "lines": 43,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "plugin_panels/quark115.html",
+      "full_path": "/workspace/templates/plugin_panels/quark115.html",
+      "size_bytes": 9964,
+      "lines": 124,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "plugin_panels/smart_collections.html",
+      "full_path": "/workspace/templates/plugin_panels/smart_collections.html",
+      "size_bytes": 10945,
+      "lines": 124,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "plugin_panels/temp_account.html",
+      "full_path": "/workspace/templates/plugin_panels/temp_account.html",
+      "size_bytes": 24565,
+      "lines": 262,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "plugin_panels/tg_channel_monitor.html",
+      "full_path": "/workspace/templates/plugin_panels/tg_channel_monitor.html",
+      "size_bytes": 13744,
+      "lines": 157,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "plugin_panels/user_backup.html",
+      "full_path": "/workspace/templates/plugin_panels/user_backup.html",
+      "size_bytes": 20328,
+      "lines": 243,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "plugin_panels/view_report.html",
+      "full_path": "/workspace/templates/plugin_panels/view_report.html",
+      "size_bytes": 25676,
+      "lines": 229,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/ai_assistant_drawer.html",
+      "full_path": "/workspace/templates/request/ai_assistant_drawer.html",
+      "size_bytes": 104454,
+      "lines": 1584,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [
+        "tojson"
+      ],
+      "custom_filters": [],
+      "jinja_features": [
+        "tojson"
+      ],
+      "migration_notes": [
+        "Uses |tojson filter; map to Go template json marshal helper"
+      ]
+    },
+    {
+      "path": "request/modal_binding_reminder.html",
+      "full_path": "/workspace/templates/request/modal_binding_reminder.html",
+      "size_bytes": 1590,
+      "lines": 19,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/modal_feedback.html",
+      "full_path": "/workspace/templates/request/modal_feedback.html",
+      "size_bytes": 4899,
+      "lines": 76,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/modal_login.html",
+      "full_path": "/workspace/templates/request/modal_login.html",
+      "size_bytes": 9553,
+      "lines": 129,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/modal_msg.html",
+      "full_path": "/workspace/templates/request/modal_msg.html",
+      "size_bytes": 9985,
+      "lines": 132,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/modal_my_series.html",
+      "full_path": "/workspace/templates/request/modal_my_series.html",
+      "size_bytes": 16790,
+      "lines": 212,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/modal_poster.html",
+      "full_path": "/workspace/templates/request/modal_poster.html",
+      "size_bytes": 14672,
+      "lines": 163,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/modal_queue.html",
+      "full_path": "/workspace/templates/request/modal_queue.html",
+      "size_bytes": 11106,
+      "lines": 136,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/modal_request_confirm.html",
+      "full_path": "/workspace/templates/request/modal_request_confirm.html",
+      "size_bytes": 18218,
+      "lines": 173,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/modal_showcase.html",
+      "full_path": "/workspace/templates/request/modal_showcase.html",
+      "size_bytes": 6626,
+      "lines": 59,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/nav_bottom.html",
+      "full_path": "/workspace/templates/request/nav_bottom.html",
+      "size_bytes": 5692,
+      "lines": 56,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/quick_link_files_modal.html",
+      "full_path": "/workspace/templates/request/quick_link_files_modal.html",
+      "size_bytes": 13759,
+      "lines": 197,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/tab_explore.html",
+      "full_path": "/workspace/templates/request/tab_explore.html",
+      "size_bytes": 21583,
+      "lines": 271,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/tab_profile.html",
+      "full_path": "/workspace/templates/request/tab_profile.html",
+      "size_bytes": 53035,
+      "lines": 602,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    },
+    {
+      "path": "request/tab_search.html",
+      "full_path": "/workspace/templates/request/tab_search.html",
+      "size_bytes": 23312,
+      "lines": 284,
+      "extends": null,
+      "includes": [],
+      "blocks": [],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": []
+    }
+  ],
+  "app_templates": [
+    {
+      "path": "plugin_base.html",
+      "full_path": "/workspace/app/templates/plugin_base.html",
+      "size_bytes": 2629,
+      "lines": 48,
+      "extends": "layout.html",
+      "includes": [],
+      "blocks": [
+        "content",
+        "plugin_content",
+        "plugin_scripts",
+        "scripts",
+        "title"
+      ],
+      "macros": [],
+      "imports": [],
+      "filters": [],
+      "custom_filters": [],
+      "jinja_features": [],
+      "migration_notes": [
+        "Inherits layout from layout.html"
+      ]
+    }
+  ],
+  "workspace_static": [
+    {
+      "path": "css/admin-ux.css",
+      "full_path": "/workspace/static/css/admin-ux.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 16211
+    },
+    {
+      "path": "css/bot.css",
+      "full_path": "/workspace/static/css/bot.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 1201
+    },
+    {
+      "path": "css/cleanup-history-ui.css",
+      "full_path": "/workspace/static/css/cleanup-history-ui.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 18428
+    },
+    {
+      "path": "css/cleanup-polish.css",
+      "full_path": "/workspace/static/css/cleanup-polish.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 3960
+    },
+    {
+      "path": "css/dashboard.css",
+      "full_path": "/workspace/static/css/dashboard.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 59784
+    },
+    {
+      "path": "css/downloads-fake-seed.css",
+      "full_path": "/workspace/static/css/downloads-fake-seed.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 6100
+    },
+    {
+      "path": "css/downloads-refine.css",
+      "full_path": "/workspace/static/css/downloads-refine.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 43706
+    },
+    {
+      "path": "css/downloads-select-all.css",
+      "full_path": "/workspace/static/css/downloads-select-all.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 1675
+    },
+    {
+      "path": "css/downloads.css",
+      "full_path": "/workspace/static/css/downloads.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 22226
+    },
+    {
+      "path": "css/gaps.css",
+      "full_path": "/workspace/static/css/gaps.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 10058
+    },
+    {
+      "path": "css/layout-beta.css",
+      "full_path": "/workspace/static/css/layout-beta.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 2780
+    },
+    {
+      "path": "css/layout-extra.css",
+      "full_path": "/workspace/static/css/layout-extra.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 10743
+    },
+    {
+      "path": "css/layout.css",
+      "full_path": "/workspace/static/css/layout.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 6818
+    },
+    {
+      "path": "css/messages.css",
+      "full_path": "/workspace/static/css/messages.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 8910
+    },
+    {
+      "path": "css/points.css",
+      "full_path": "/workspace/static/css/points.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 4076
+    },
+    {
+      "path": "css/request.css",
+      "full_path": "/workspace/static/css/request.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 21778
+    },
+    {
+      "path": "css/requests-admin.css",
+      "full_path": "/workspace/static/css/requests-admin.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 5870
+    },
+    {
+      "path": "css/settings-extra.css",
+      "full_path": "/workspace/static/css/settings-extra.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 1445
+    },
+    {
+      "path": "css/settings.css",
+      "full_path": "/workspace/static/css/settings.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 5528
+    },
+    {
+      "path": "css/tailwind.input.css",
+      "full_path": "/workspace/static/css/tailwind.input.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 59
+    },
+    {
+      "path": "css/tailwind.min.css",
+      "full_path": "/workspace/static/css/tailwind.min.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 238555
+    },
+    {
+      "path": "css/users.css",
+      "full_path": "/workspace/static/css/users.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 16533
+    },
+    {
+      "path": "css/plugin-panels/hdhive.css",
+      "full_path": "/workspace/static/css/plugin-panels/hdhive.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 6488
+    },
+    {
+      "path": "css/plugin-panels/metadata_translate.css",
+      "full_path": "/workspace/static/css/plugin-panels/metadata_translate.css",
+      "category": "css",
+      "ext": "css",
+      "size_bytes": 6497
+    },
+    {
+      "path": "img/avatar-default.svg",
+      "full_path": "/workspace/static/img/avatar-default.svg",
+      "category": "img",
+      "ext": "svg",
+      "size_bytes": 321
+    },
+    {
+      "path": "img/favicon.png",
+      "full_path": "/workspace/static/img/favicon.png",
+      "category": "img",
+      "ext": "png",
+      "size_bytes": 22766
+    },
+    {
+      "path": "img/logo-app-2.png",
+      "full_path": "/workspace/static/img/logo-app-2.png",
+      "category": "img",
+      "ext": "png",
+      "size_bytes": 1065563
+    },
+    {
+      "path": "img/logo-app.png",
+      "full_path": "/workspace/static/img/logo-app.png",
+      "category": "img",
+      "ext": "png",
+      "size_bytes": 1065563
+    },
+    {
+      "path": "img/logo-dark.png",
+      "full_path": "/workspace/static/img/logo-dark.png",
+      "category": "img",
+      "ext": "png",
+      "size_bytes": 379023
+    },
+    {
+      "path": "img/logo-light.png",
+      "full_path": "/workspace/static/img/logo-light.png",
+      "category": "img",
+      "ext": "png",
+      "size_bytes": 294133
+    },
+    {
+      "path": "img/mediahub-favicon-v339.png",
+      "full_path": "/workspace/static/img/mediahub-favicon-v339.png",
+      "category": "img",
+      "ext": "png",
+      "size_bytes": 22891
+    },
+    {
+      "path": "img/mediahub-favicon-v340.png",
+      "full_path": "/workspace/static/img/mediahub-favicon-v340.png",
+      "category": "img",
+      "ext": "png",
+      "size_bytes": 26339
+    },
+    {
+      "path": "img/mediahub-logo-v339.png",
+      "full_path": "/workspace/static/img/mediahub-logo-v339.png",
+      "category": "img",
+      "ext": "png",
+      "size_bytes": 886513
+    },
+    {
+      "path": "img/mediahub-logo-v340.png",
+      "full_path": "/workspace/static/img/mediahub-logo-v340.png",
+      "category": "img",
+      "ext": "png",
+      "size_bytes": 196202
+    },
+    {
+      "path": "img/zanshangma.png.png",
+      "full_path": "/workspace/static/img/zanshangma.png.png",
+      "category": "img",
+      "ext": "png",
+      "size_bytes": 204311
+    },
+    {
+      "path": "js/admin-table.js",
+      "full_path": "/workspace/static/js/admin-table.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 7843
+    },
+    {
+      "path": "js/alpine.min.js",
+      "full_path": "/workspace/static/js/alpine.min.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 44758
+    },
+    {
+      "path": "js/api-cache.js",
+      "full_path": "/workspace/static/js/api-cache.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 4379
+    },
+    {
+      "path": "js/app-runtime.js",
+      "full_path": "/workspace/static/js/app-runtime.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 28577
+    },
+    {
+      "path": "js/bot.js",
+      "full_path": "/workspace/static/js/bot.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 66235
+    },
+    {
+      "path": "js/downloads-fake-seed.js",
+      "full_path": "/workspace/static/js/downloads-fake-seed.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 20400
+    },
+    {
+      "path": "js/downloads-flicker-fix.js",
+      "full_path": "/workspace/static/js/downloads-flicker-fix.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 5973
+    },
+    {
+      "path": "js/downloads-select-all.js",
+      "full_path": "/workspace/static/js/downloads-select-all.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 2348
+    },
+    {
+      "path": "js/downloads.js",
+      "full_path": "/workspace/static/js/downloads.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 27607
+    },
+    {
+      "path": "js/emby-links.js",
+      "full_path": "/workspace/static/js/emby-links.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 2569
+    },
+    {
+      "path": "js/gap-episode-groups.js",
+      "full_path": "/workspace/static/js/gap-episode-groups.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 7084
+    },
+    {
+      "path": "js/gaps-quick-import.js",
+      "full_path": "/workspace/static/js/gaps-quick-import.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 20540
+    },
+    {
+      "path": "js/gaps.js",
+      "full_path": "/workspace/static/js/gaps.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 47099
+    },
+    {
+      "path": "js/init.js",
+      "full_path": "/workspace/static/js/init.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 30989
+    },
+    {
+      "path": "js/layout-avatar.js",
+      "full_path": "/workspace/static/js/layout-avatar.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 4377
+    },
+    {
+      "path": "js/layout-beta.js",
+      "full_path": "/workspace/static/js/layout-beta.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 2107
+    },
+    {
+      "path": "js/layout-mobile-nav.js",
+      "full_path": "/workspace/static/js/layout-mobile-nav.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 2564
+    },
+    {
+      "path": "js/layout-navigation.js",
+      "full_path": "/workspace/static/js/layout-navigation.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 1957
+    },
+    {
+      "path": "js/layout-prefetch.js",
+      "full_path": "/workspace/static/js/layout-prefetch.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 2193
+    },
+    {
+      "path": "js/layout-toast.js",
+      "full_path": "/workspace/static/js/layout-toast.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 13123
+    },
+    {
+      "path": "js/messages.js",
+      "full_path": "/workspace/static/js/messages.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 79621
+    },
+    {
+      "path": "js/plugin-center.js",
+      "full_path": "/workspace/static/js/plugin-center.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 102841
+    },
+    {
+      "path": "js/points.js",
+      "full_path": "/workspace/static/js/points.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 60435
+    },
+    {
+      "path": "js/request-ai-assistant.js",
+      "full_path": "/workspace/static/js/request-ai-assistant.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 62743
+    },
+    {
+      "path": "js/request_app.js",
+      "full_path": "/workspace/static/js/request_app.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 134268
+    },
+    {
+      "path": "js/requests-admin.js",
+      "full_path": "/workspace/static/js/requests-admin.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 111146
+    },
+    {
+      "path": "js/settings-ai-llm.js",
+      "full_path": "/workspace/static/js/settings-ai-llm.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 7451
+    },
+    {
+      "path": "js/settings-extra.js",
+      "full_path": "/workspace/static/js/settings-extra.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 12969
+    },
+    {
+      "path": "js/settings-transfer-v41.js",
+      "full_path": "/workspace/static/js/settings-transfer-v41.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 6665
+    },
+    {
+      "path": "js/settings.js",
+      "full_path": "/workspace/static/js/settings.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 94413
+    },
+    {
+      "path": "js/update-guide.js",
+      "full_path": "/workspace/static/js/update-guide.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 8263
+    },
+    {
+      "path": "js/users.js",
+      "full_path": "/workspace/static/js/users.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 166042
+    },
+    {
+      "path": "js/dashboard/charts.js",
+      "full_path": "/workspace/static/js/dashboard/charts.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 10472
+    },
+    {
+      "path": "js/dashboard/details.js",
+      "full_path": "/workspace/static/js/dashboard/details.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 41758
+    },
+    {
+      "path": "js/dashboard/init.js",
+      "full_path": "/workspace/static/js/dashboard/init.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 34609
+    },
+    {
+      "path": "js/dashboard/layout.js",
+      "full_path": "/workspace/static/js/dashboard/layout.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 9293
+    },
+    {
+      "path": "js/dashboard/state.js",
+      "full_path": "/workspace/static/js/dashboard/state.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 6633
+    },
+    {
+      "path": "js/dashboard/utils.js",
+      "full_path": "/workspace/static/js/dashboard/utils.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 7469
+    },
+    {
+      "path": "js/dashboard/widgets.js",
+      "full_path": "/workspace/static/js/dashboard/widgets.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 72925
+    },
+    {
+      "path": "js/plugin-panels/auto_expire.js",
+      "full_path": "/workspace/static/js/plugin-panels/auto_expire.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 9244
+    },
+    {
+      "path": "js/plugin-panels/emby_restart.js",
+      "full_path": "/workspace/static/js/plugin-panels/emby_restart.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 16749
+    },
+    {
+      "path": "js/plugin-panels/hdhive.js",
+      "full_path": "/workspace/static/js/plugin-panels/hdhive.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 38046
+    },
+    {
+      "path": "js/plugin-panels/keep_alive.js",
+      "full_path": "/workspace/static/js/plugin-panels/keep_alive.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 9842
+    },
+    {
+      "path": "js/plugin-panels/metadata_translate.js",
+      "full_path": "/workspace/static/js/plugin-panels/metadata_translate.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 14138
+    },
+    {
+      "path": "js/plugin-panels/quark115.js",
+      "full_path": "/workspace/static/js/plugin-panels/quark115.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 17086
+    },
+    {
+      "path": "js/plugin-panels/smart_collections.js",
+      "full_path": "/workspace/static/js/plugin-panels/smart_collections.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 15733
+    },
+    {
+      "path": "js/plugin-panels/temp_account.js",
+      "full_path": "/workspace/static/js/plugin-panels/temp_account.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 34533
+    },
+    {
+      "path": "js/plugin-panels/tg_channel_monitor.js",
+      "full_path": "/workspace/static/js/plugin-panels/tg_channel_monitor.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 31533
+    },
+    {
+      "path": "js/plugin-panels/user_backup.js",
+      "full_path": "/workspace/static/js/plugin-panels/user_backup.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 39205
+    },
+    {
+      "path": "js/plugin-panels/view_report.js",
+      "full_path": "/workspace/static/js/plugin-panels/view_report.js",
+      "category": "js",
+      "ext": "js",
+      "size_bytes": 15365
+    },
+    {
+      "path": "vendor/chart/LICENSE.txt",
+      "full_path": "/workspace/static/vendor/chart/LICENSE.txt",
+      "category": "vendor",
+      "ext": "txt",
+      "size_bytes": 1093
+    },
+    {
+      "path": "vendor/chart/chart.umd.js",
+      "full_path": "/workspace/static/vendor/chart/chart.umd.js",
+      "category": "vendor",
+      "ext": "js",
+      "size_bytes": 204948
+    },
+    {
+      "path": "vendor/colorthief/LICENSE",
+      "full_path": "/workspace/static/vendor/colorthief/LICENSE",
+      "category": "vendor",
+      "ext": "",
+      "size_bytes": 1080
+    },
+    {
+      "path": "vendor/colorthief/color-thief.umd.js",
+      "full_path": "/workspace/static/vendor/colorthief/color-thief.umd.js",
+      "category": "vendor",
+      "ext": "js",
+      "size_bytes": 6548
+    },
+    {
+      "path": "vendor/dompurify/LICENSE",
+      "full_path": "/workspace/static/vendor/dompurify/LICENSE",
+      "category": "vendor",
+      "ext": "",
+      "size_bytes": 27729
+    },
+    {
+      "path": "vendor/dompurify/purify.min.js",
+      "full_path": "/workspace/static/vendor/dompurify/purify.min.js",
+      "category": "vendor",
+      "ext": "js",
+      "size_bytes": 20931
+    },
+    {
+      "path": "vendor/fontawesome/LICENSE.txt",
+      "full_path": "/workspace/static/vendor/fontawesome/LICENSE.txt",
+      "category": "vendor",
+      "ext": "txt",
+      "size_bytes": 7427
+    },
+    {
+      "path": "vendor/fontawesome/css/all.min.css",
+      "full_path": "/workspace/static/vendor/fontawesome/css/all.min.css",
+      "category": "vendor",
+      "ext": "css",
+      "size_bytes": 102025
+    },
+    {
+      "path": "vendor/fontawesome/webfonts/fa-brands-400.ttf",
+      "full_path": "/workspace/static/vendor/fontawesome/webfonts/fa-brands-400.ttf",
+      "category": "vendor",
+      "ext": "ttf",
+      "size_bytes": 187208
+    },
+    {
+      "path": "vendor/fontawesome/webfonts/fa-brands-400.woff2",
+      "full_path": "/workspace/static/vendor/fontawesome/webfonts/fa-brands-400.woff2",
+      "category": "vendor",
+      "ext": "woff2",
+      "size_bytes": 108020
+    },
+    {
+      "path": "vendor/fontawesome/webfonts/fa-regular-400.ttf",
+      "full_path": "/workspace/static/vendor/fontawesome/webfonts/fa-regular-400.ttf",
+      "category": "vendor",
+      "ext": "ttf",
+      "size_bytes": 63952
+    },
+    {
+      "path": "vendor/fontawesome/webfonts/fa-regular-400.woff2",
+      "full_path": "/workspace/static/vendor/fontawesome/webfonts/fa-regular-400.woff2",
+      "category": "vendor",
+      "ext": "woff2",
+      "size_bytes": 24948
+    },
+    {
+      "path": "vendor/fontawesome/webfonts/fa-solid-900.ttf",
+      "full_path": "/workspace/static/vendor/fontawesome/webfonts/fa-solid-900.ttf",
+      "category": "vendor",
+      "ext": "ttf",
+      "size_bytes": 394628
+    },
+    {
+      "path": "vendor/fontawesome/webfonts/fa-solid-900.woff2",
+      "full_path": "/workspace/static/vendor/fontawesome/webfonts/fa-solid-900.woff2",
+      "category": "vendor",
+      "ext": "woff2",
+      "size_bytes": 150124
+    },
+    {
+      "path": "vendor/fontawesome/webfonts/fa-v4compatibility.ttf",
+      "full_path": "/workspace/static/vendor/fontawesome/webfonts/fa-v4compatibility.ttf",
+      "category": "vendor",
+      "ext": "ttf",
+      "size_bytes": 10172
+    },
+    {
+      "path": "vendor/fontawesome/webfonts/fa-v4compatibility.woff2",
+      "full_path": "/workspace/static/vendor/fontawesome/webfonts/fa-v4compatibility.woff2",
+      "category": "vendor",
+      "ext": "woff2",
+      "size_bytes": 4564
+    },
+    {
+      "path": "vendor/html2canvas/LICENSE",
+      "full_path": "/workspace/static/vendor/html2canvas/LICENSE",
+      "category": "vendor",
+      "ext": "",
+      "size_bytes": 1061
+    },
+    {
+      "path": "vendor/html2canvas/html2canvas.min.js",
+      "full_path": "/workspace/static/vendor/html2canvas/html2canvas.min.js",
+      "category": "vendor",
+      "ext": "js",
+      "size_bytes": 198689
+    },
+    {
+      "path": "vendor/quill/LICENSE",
+      "full_path": "/workspace/static/vendor/quill/LICENSE",
+      "category": "vendor",
+      "ext": "",
+      "size_bytes": 1516
+    },
+    {
+      "path": "vendor/quill/quill.min.js",
+      "full_path": "/workspace/static/vendor/quill/quill.min.js",
+      "category": "vendor",
+      "ext": "js",
+      "size_bytes": 216333
+    },
+    {
+      "path": "vendor/quill/quill.snow.css",
+      "full_path": "/workspace/static/vendor/quill/quill.snow.css",
+      "category": "vendor",
+      "ext": "css",
+      "size_bytes": 24743
+    },
+    {
+      "path": "vendor/sortable/LICENSE",
+      "full_path": "/workspace/static/vendor/sortable/LICENSE",
+      "category": "vendor",
+      "ext": "",
+      "size_bytes": 1085
+    },
+    {
+      "path": "vendor/sortable/Sortable.min.js",
+      "full_path": "/workspace/static/vendor/sortable/Sortable.min.js",
+      "category": "vendor",
+      "ext": "js",
+      "size_bytes": 44136
+    }
+  ],
+  "overlay_static": [
+    {
+      "path": "ep115-existing-users.js",
+      "full_path": "/workspace/overlay/static/ep115-existing-users.js",
+      "category": "(root)",
+      "ext": "js",
+      "size_bytes": 143489
+    },
+    {
+      "path": "scrape-history.css",
+      "full_path": "/workspace/overlay/static/scrape-history.css",
+      "category": "(root)",
+      "ext": "css",
+      "size_bytes": 27613
+    },
+    {
+      "path": "scrape-history.js",
+      "full_path": "/workspace/overlay/static/scrape-history.js",
+      "category": "(root)",
+      "ext": "js",
+      "size_bytes": 28985
+    }
+  ],
+  "refiner_engine": {
+    "templates": [
+      {
+        "path": "base.html",
+        "full_path": "/workspace/overlay/refiner_engine/templates/base.html",
+        "size_bytes": 53785,
+        "lines": 753,
+        "extends": null,
+        "includes": [],
+        "blocks": [
+          "content",
+          "head",
+          "modals",
+          "scripts",
+          "title"
+        ],
+        "macros": [],
+        "imports": [],
+        "filters": [],
+        "custom_filters": [],
+        "jinja_features": [],
+        "migration_notes": []
+      },
+      {
+        "path": "config.html",
+        "full_path": "/workspace/overlay/refiner_engine/templates/config.html",
+        "size_bytes": 29750,
+        "lines": 439,
+        "extends": "base.html",
+        "includes": [],
+        "blocks": [
+          "content",
+          "scripts",
+          "title"
+        ],
+        "macros": [],
+        "imports": [],
+        "filters": [],
+        "custom_filters": [],
+        "jinja_features": [],
+        "migration_notes": [
+          "Inherits layout from base.html"
+        ]
+      },
+      {
+        "path": "dashboard.html",
+        "full_path": "/workspace/overlay/refiner_engine/templates/dashboard.html",
+        "size_bytes": 86072,
+        "lines": 1816,
+        "extends": "base.html",
+        "includes": [],
+        "blocks": [
+          "content",
+          "head",
+          "scripts",
+          "title"
+        ],
+        "macros": [],
+        "imports": [],
+        "filters": [
+          "default"
+        ],
+        "custom_filters": [],
+        "jinja_features": [],
+        "migration_notes": [
+          "Inherits layout from base.html"
+        ]
+      },
+      {
+        "path": "gaps.html",
+        "full_path": "/workspace/overlay/refiner_engine/templates/gaps.html",
+        "size_bytes": 160138,
+        "lines": 3448,
+        "extends": "base.html",
+        "includes": [],
+        "blocks": [
+          "content",
+          "head",
+          "title"
+        ],
+        "macros": [],
+        "imports": [],
+        "filters": [],
+        "custom_filters": [],
+        "jinja_features": [],
+        "migration_notes": [
+          "Inherits layout from base.html"
+        ]
+      },
+      {
+        "path": "history.html",
+        "full_path": "/workspace/overlay/refiner_engine/templates/history.html",
+        "size_bytes": 35389,
+        "lines": 625,
+        "extends": "base.html",
+        "includes": [],
+        "blocks": [
+          "content",
+          "scripts",
+          "title"
+        ],
+        "macros": [],
+        "imports": [],
+        "filters": [],
+        "custom_filters": [],
+        "jinja_features": [],
+        "migration_notes": [
+          "Inherits layout from base.html"
+        ]
+      },
+      {
+        "path": "index.html",
+        "full_path": "/workspace/overlay/refiner_engine/templates/index.html",
+        "size_bytes": 8654,
+        "lines": 190,
+        "extends": "base.html",
+        "includes": [],
+        "blocks": [
+          "content",
+          "scripts",
+          "title"
+        ],
+        "macros": [],
+        "imports": [],
+        "filters": [],
+        "custom_filters": [],
+        "jinja_features": [],
+        "migration_notes": [
+          "Inherits layout from base.html"
+        ]
+      },
+      {
+        "path": "items.html",
+        "full_path": "/workspace/overlay/refiner_engine/templates/items.html",
+        "size_bytes": 56792,
+        "lines": 1136,
+        "extends": "base.html",
+        "includes": [],
+        "blocks": [
+          "content",
+          "head",
+          "scripts",
+          "title"
+        ],
+        "macros": [],
+        "imports": [],
+        "filters": [],
+        "custom_filters": [],
+        "jinja_features": [],
+        "migration_notes": [
+          "Inherits layout from base.html"
+        ]
+      },
+      {
+        "path": "plans.html",
+        "full_path": "/workspace/overlay/refiner_engine/templates/plans.html",
+        "size_bytes": 108884,
+        "lines": 2176,
+        "extends": "base.html",
+        "includes": [],
+        "blocks": [
+          "content",
+          "head",
+          "scripts",
+          "title"
+        ],
+        "macros": [],
+        "imports": [],
+        "filters": [],
+        "custom_filters": [],
+        "jinja_features": [],
+        "migration_notes": [
+          "Inherits layout from base.html"
+        ]
+      }
+    ],
+    "static": [
+      {
+        "path": "dashboard.css",
+        "full_path": "/workspace/overlay/refiner_engine/static/dashboard.css",
+        "category": "(root)",
+        "ext": "css",
+        "size_bytes": 10635
+      },
+      {
+        "path": "dashboard.js",
+        "full_path": "/workspace/overlay/refiner_engine/static/dashboard.js",
+        "category": "(root)",
+        "ext": "js",
+        "size_bytes": 16508
+      },
+      {
+        "path": "plans.css",
+        "full_path": "/workspace/overlay/refiner_engine/static/plans.css",
+        "category": "(root)",
+        "ext": "css",
+        "size_bytes": 31050
+      },
+      {
+        "path": "style.css",
+        "full_path": "/workspace/overlay/refiner_engine/static/style.css",
+        "category": "(root)",
+        "ext": "css",
+        "size_bytes": 38
+      }
+    ]
+  }
+}

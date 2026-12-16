@@ -1,0 +1,1219 @@
+package plugins
+
+import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/robfig/cron/v3"
+
+	"mediahub-go/internal/platform/logx"
+)
+
+var (
+	reTemplateVar    = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_]+)\s*\}\}|\{([a-zA-Z0-9_]+)\}`)
+	allowedBackupExt = map[string]bool{
+		".json": true,
+		".csv":  true,
+		".xlsx": true,
+		".zip":  true,
+		".bak":  true,
+	}
+)
+
+// ---------------- hdhive ----------------
+
+// GetHDHiveStatus returns runtime status and strictly redacted account/credential flags for hdhive.
+func (s *Service) GetHDHiveStatus(ctx context.Context) (map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "hdhive")
+	if err != nil {
+		return nil, err
+	}
+	cfgView, err := s.GetPluginConfig(ctx, "hdhive")
+	if err != nil {
+		return nil, err
+	}
+	checkins, _ := s.store.listHDHiveCheckins(ctx, 10)
+	unlocks, _ := s.store.listHDHiveUnlocks(ctx, 10)
+	return map[string]any{
+		"status":          "success",
+		"plugin_id":       def.ID,
+		"enabled":         def.Enabled,
+		"dry_run":         s.resolveDryRun(nil) || s.configBool(ctx, "hdhive", "dry_run", true),
+		"configured":      s.hdhive != nil && s.hdhive.Configured(),
+		"config":          cfgView.Config, // already strictly sanitized (has_* + mask)
+		"recent_checkins": checkins,
+		"recent_unlocks":  unlocks,
+	}, nil
+}
+
+// SearchHDHive searches HDHive resources through the decoupled HDHiveClient.
+func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "hdhive")
+	if err != nil {
+		return nil, err
+	}
+	if !def.Enabled {
+		return nil, ErrPluginDisabled
+	}
+	if strings.TrimSpace(req.Query) == "" && strings.TrimSpace(req.TMDBID) == "" {
+		return nil, fmt.Errorf("%w: query or tmdb_id is required", ErrInvalidArgument)
+	}
+	if req.Page <= 0 {
+		req.Page = 1
+	}
+	if s.hdhive == nil || !s.hdhive.Configured() {
+		return map[string]any{
+			"status":  "success",
+			"items":   []HDHiveSearchItem{},
+			"total":   0,
+			"message": "hdhive client is not configured",
+		}, nil
+	}
+	items, err := s.hdhive.Search(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []HDHiveSearchItem{}
+	}
+	return map[string]any{
+		"status": "success",
+		"items":  items,
+		"total":  len(items),
+	}, nil
+}
+
+// CheckinHDHive executes or previews a daily HDHive checkin under DryRun protection.
+func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (HDHiveCheckinRecord, error) {
+	def, err := s.GetPlugin(ctx, "hdhive")
+	if err != nil {
+		return HDHiveCheckinRecord{}, err
+	}
+	if !def.Enabled {
+		return HDHiveCheckinRecord{}, ErrPluginDisabled
+	}
+	accountID := strings.TrimSpace(req.AccountID)
+	if accountID == "" {
+		accountID = "primary"
+	}
+	mode := strings.TrimSpace(req.Mode)
+	if mode == "" {
+		mode = s.configString(ctx, "hdhive", "checkin_mode", "normal")
+	}
+	dryRun := s.resolveDryRun(req.DryRun)
+	if dryRun {
+		rec := HDHiveCheckinRecord{
+			AccountID: accountID,
+			Mode:      mode,
+			Status:    "dry_run",
+			DryRun:    true,
+			Message:   "dry_run active: upstream HDHive checkin skipped",
+		}
+		saved, sErr := s.store.addHDHiveCheckin(ctx, rec)
+		if sErr != nil {
+			return HDHiveCheckinRecord{}, sErr
+		}
+		s.store.appendLog(ctx, "hdhive", "info", "checkin simulated in dry_run mode")
+		return saved, nil
+	}
+	if s.hdhive == nil || !s.hdhive.Configured() {
+		return HDHiveCheckinRecord{}, ErrDependencyNotConfigured
+	}
+	outcome, err := s.hdhive.Checkin(ctx, accountID, mode)
+	if err != nil {
+		rec := HDHiveCheckinRecord{
+			AccountID: accountID,
+			Mode:      mode,
+			Status:    "failed",
+			DryRun:    false,
+			Message:   logx.RedactInlineSecrets(err.Error()),
+		}
+		_, _ = s.store.addHDHiveCheckin(ctx, rec)
+		return HDHiveCheckinRecord{}, err
+	}
+	rec := HDHiveCheckinRecord{
+		AccountID:    accountID,
+		Mode:         mode,
+		PointsEarned: outcome.PointsEarned,
+		Status:       "success",
+		DryRun:       false,
+		Message:      logx.RedactInlineSecrets(outcome.Message),
+	}
+	saved, err := s.store.addHDHiveCheckin(ctx, rec)
+	if err != nil {
+		return HDHiveCheckinRecord{}, err
+	}
+	s.store.appendLog(ctx, "hdhive", "info", fmt.Sprintf("checkin completed (+%d points)", outcome.PointsEarned))
+	return saved, nil
+}
+
+// UnlockHDHive unlocks an HDHive resource under DryRun protection and persists the record.
+func (s *Service) UnlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HDHiveUnlockRecord, error) {
+	def, err := s.GetPlugin(ctx, "hdhive")
+	if err != nil {
+		return HDHiveUnlockRecord{}, err
+	}
+	if !def.Enabled {
+		return HDHiveUnlockRecord{}, ErrPluginDisabled
+	}
+	slug := strings.TrimSpace(req.Slug)
+	if slug == "" {
+		return HDHiveUnlockRecord{}, fmt.Errorf("%w: slug is required", ErrInvalidArgument)
+	}
+	dryRun := s.resolveDryRun(req.DryRun)
+	if dryRun {
+		rec := HDHiveUnlockRecord{
+			Slug:       slug,
+			Title:      strings.TrimSpace(req.Title),
+			ResourceID: strings.TrimSpace(req.ResourceID),
+			Status:     "dry_run_preview",
+			DryRun:     true,
+			Detail:     map[string]any{"message": "dry_run active: points not spent"},
+		}
+		return s.store.addHDHiveUnlock(ctx, rec)
+	}
+	if s.hdhive == nil || !s.hdhive.Configured() {
+		return HDHiveUnlockRecord{}, ErrDependencyNotConfigured
+	}
+	out, err := s.hdhive.Unlock(ctx, req)
+	if err != nil {
+		return HDHiveUnlockRecord{}, err
+	}
+	rec := HDHiveUnlockRecord{
+		Slug:       slug,
+		Title:      strings.TrimSpace(req.Title),
+		ResourceID: strings.TrimSpace(req.ResourceID),
+		ShareURL:   logx.RedactInlineSecrets(out.ShareURL),
+		PointsCost: out.PointsCost,
+		Status:     "unlocked",
+		DryRun:     false,
+		Detail:     map[string]any{"message": logx.RedactInlineSecrets(out.Message)},
+	}
+	return s.store.addHDHiveUnlock(ctx, rec)
+}
+
+// ListHDHiveUnlockHistory returns persisted HDHive unlock records with inline secrets scrubbed.
+func (s *Service) ListHDHiveUnlockHistory(ctx context.Context, limit int) ([]HDHiveUnlockRecord, error) {
+	items, err := s.store.listHDHiveUnlocks(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].ShareURL = logx.RedactInlineSecrets(items[i].ShareURL)
+		if items[i].Origin == "" {
+			items[i].Origin = "panel"
+		}
+		if items[i].ResultData == nil && items[i].Detail != nil {
+			items[i].ResultData = items[i].Detail
+		}
+	}
+	return items, nil
+}
+
+// ListHDHiveCheckinHistory returns persisted HDHive checkin history.
+func (s *Service) ListHDHiveCheckinHistory(ctx context.Context, limit int) ([]HDHiveCheckinRecord, error) {
+	items, err := s.store.listHDHiveCheckins(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].PointsDelta = items[i].PointsEarned
+		if items[i].CheckinDate == "" && len(items[i].CreatedAt) >= 10 {
+			items[i].CheckinDate = items[i].CreatedAt[:10]
+		}
+		if items[i].TriggerType == "" {
+			items[i].TriggerType = "manual"
+		}
+	}
+	return items, nil
+}
+
+// ---------------- auto_expire ----------------
+
+// GetAutoExpireStatus returns auto_expire runtime status.
+func (s *Service) GetAutoExpireStatus(ctx context.Context) (map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "auto_expire")
+	if err != nil {
+		return nil, err
+	}
+	preview, _ := s.PreviewAutoExpire(ctx, s.configInt(ctx, "auto_expire", "remind_days", 7))
+	return map[string]any{
+		"status":         "success",
+		"plugin_id":      def.ID,
+		"enabled":        def.Enabled,
+		"dry_run":        s.resolveDryRun(nil) || s.configBool(ctx, "auto_expire", "dry_run", true),
+		"remind_days":    s.configInt(ctx, "auto_expire", "remind_days", 7),
+		"expiring_count": len(preview),
+	}, nil
+}
+
+// PreviewAutoExpire lists users expiring within remindDays without sending notifications.
+func (s *Service) PreviewAutoExpire(ctx context.Context, remindDays int) ([]AutoExpirePreviewItem, error) {
+	if remindDays <= 0 {
+		remindDays = s.configInt(ctx, "auto_expire", "remind_days", 7)
+	}
+	if s.users == nil {
+		return []AutoExpirePreviewItem{}, nil
+	}
+	allUsers, err := s.users.ListUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := s.nowFn().UTC()
+	out := make([]AutoExpirePreviewItem, 0)
+	for _, u := range allUsers {
+		if u.IsAdmin || !u.Enabled || u.ExpiresAt.IsZero() {
+			continue
+		}
+		diff := u.ExpiresAt.UTC().Sub(now)
+		daysLeft := int(diff.Hours() / 24)
+		expired := diff <= 0
+		if expired || daysLeft <= remindDays {
+			action := "remind"
+			if expired {
+				action = "disable_or_warn"
+			}
+			out = append(out, AutoExpirePreviewItem{
+				UserID:    u.UserID,
+				Username:  u.Username,
+				Name:      u.Username,
+				ExpiresAt: formatSQLiteTime(u.ExpiresAt),
+				Expire:    u.ExpiresAt.UTC().Format("2006-01-02"),
+				DaysLeft:  daysLeft,
+				Expired:   expired,
+				IsDeleted: false,
+				Action:    action,
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].DaysLeft < out[j].DaysLeft })
+	return out, nil
+}
+
+// RunAutoExpire scans expiring users and sends notifications ONLY when DryRun is disabled.
+func (s *Service) RunAutoExpire(ctx context.Context, req AutoExpireRunRequest) (AutoExpireRunResult, error) {
+	def, err := s.GetPlugin(ctx, "auto_expire")
+	if err != nil {
+		return AutoExpireRunResult{}, err
+	}
+	if !def.Enabled {
+		return AutoExpireRunResult{}, ErrPluginDisabled
+	}
+	remindDays := req.RemindDays
+	if remindDays <= 0 {
+		remindDays = s.configInt(ctx, "auto_expire", "remind_days", 7)
+	}
+	dryRun := s.resolveDryRun(req.DryRun)
+	items, err := s.PreviewAutoExpire(ctx, remindDays)
+	if err != nil {
+		return AutoExpireRunResult{}, err
+	}
+	notified := 0
+	for _, it := range items {
+		sent := false
+		msg := fmt.Sprintf("user %s expires at %s (days_left=%d)", it.Username, it.ExpiresAt, it.DaysLeft)
+		if !dryRun && s.notifier != nil && s.notifier.Configured() {
+			if nErr := s.notifier.Send(ctx, NotifyMessage{
+				PluginID: "auto_expire",
+				UserID:   it.UserID,
+				Title:    "账号到期提醒",
+				Body:     msg,
+				Metadata: map[string]any{"days_left": it.DaysLeft, "expired": it.Expired},
+			}); nErr == nil {
+				sent = true
+				notified++
+			}
+		}
+		_ = s.store.addAutoExpireRecord(ctx, it, dryRun, sent, msg)
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	s.store.appendLog(ctx, "auto_expire", "info",
+		fmt.Sprintf("run finished: dry_run=%v matched=%d notified=%d", dryRun, len(items), notified))
+	return AutoExpireRunResult{
+		Status:       "success",
+		DryRun:       dryRun,
+		RemindDays:   remindDays,
+		MatchedCount: len(items),
+		Notified:     notified,
+		Items:        items,
+		ExecutedAt:   nowStr,
+	}, nil
+}
+
+// ---------------- emby_restart ----------------
+
+// GetEmbyRestartStatus returns runtime status and last restart record for emby_restart.
+func (s *Service) GetEmbyRestartStatus(ctx context.Context) (map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "emby_restart")
+	if err != nil {
+		return nil, err
+	}
+	history, _ := s.ListEmbyRestartHistory(ctx, 10)
+	var serverStatus map[string]any
+	if s.embyRestarter != nil && s.embyRestarter.Configured() {
+		serverStatus, _ = s.embyRestarter.GetServerStatus(ctx, s.configString(ctx, "emby_restart", "server_id", "default"))
+	}
+	lastRestart := ""
+	if len(history) > 0 {
+		lastRestart = firstNonEmpty(history[0].Time, history[0].CreatedAt)
+	}
+	dryRun := s.resolveDryRun(nil) || s.configBool(ctx, "emby_restart", "dry_run", true)
+	cronExpr := s.configString(ctx, "emby_restart", "cron", "0 4 * * *")
+	return map[string]any{
+		"status":          "success",
+		"success":         true,
+		"plugin_id":       def.ID,
+		"enabled":         def.Enabled,
+		"dry_run":         dryRun,
+		"cron":            cronExpr,
+		"auto_cron":       s.configBool(ctx, "emby_restart", "auto_cron", false),
+		"emby_configured": s.embyRestarter != nil && s.embyRestarter.Configured(),
+		"server_status":   serverStatus,
+		"recent_history":  history,
+		"data": map[string]any{
+			"last_restart":    lastRestart,
+			"enabled":         def.Enabled,
+			"dry_run":         dryRun,
+			"cron":            cronExpr,
+			"emby_configured": s.embyRestarter != nil && s.embyRestarter.Configured(),
+		},
+	}, nil
+}
+
+// TriggerEmbyRestart triggers or dry-run intercepts an Emby server restart.
+// When DryRun is active (default or forced via WithDryRun(true)), it NEVER invokes EmbyRestarter.RestartServer.
+func (s *Service) TriggerEmbyRestart(ctx context.Context, req EmbyRestartTriggerRequest) (map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "emby_restart")
+	if err != nil {
+		return nil, err
+	}
+	if !def.Enabled {
+		return nil, ErrPluginDisabled
+	}
+	serverID := strings.TrimSpace(req.ServerID)
+	if serverID == "" {
+		serverID = s.configString(ctx, "emby_restart", "server_id", "default")
+	}
+	mode := strings.TrimSpace(req.Mode)
+	if mode == "" {
+		mode = "manual"
+	}
+	dryRun := s.resolveDryRun(req.DryRun)
+	if dryRun {
+		rec, err := s.store.addEmbyRestart(ctx, EmbyRestartRecord{
+			ServerID: serverID,
+			Mode:     mode,
+			Success:  true,
+			DryRun:   true,
+			Detail:   "dry_run intercepted: production Emby restart blocked",
+		})
+		if err != nil {
+			return nil, err
+		}
+		s.store.appendLog(ctx, "emby_restart", "info", fmt.Sprintf("dry_run intercepted restart for server %s", serverID))
+		return map[string]any{
+			"status":             "success",
+			"success":            true,
+			"dry_run":            true,
+			"restarted":          false,
+			"blocked_by_dry_run": true,
+			"server_id":          serverID,
+			"record":             rec,
+			"message":            "dry_run 模式：已拦截生产 Emby 重启",
+		}, nil
+	}
+
+	if s.embyRestarter == nil || !s.embyRestarter.Configured() {
+		return nil, ErrDependencyNotConfigured
+	}
+	if err := s.embyRestarter.RestartServer(ctx, serverID); err != nil {
+		_, _ = s.store.addEmbyRestart(ctx, EmbyRestartRecord{
+			ServerID: serverID,
+			Mode:     mode,
+			Success:  false,
+			DryRun:   false,
+			Detail:   logx.RedactInlineSecrets(err.Error()),
+		})
+		return nil, err
+	}
+	rec, err := s.store.addEmbyRestart(ctx, EmbyRestartRecord{
+		ServerID: serverID,
+		Mode:     mode,
+		Success:  true,
+		DryRun:   false,
+		Detail:   "restarted successfully",
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.store.appendLog(ctx, "emby_restart", "info", fmt.Sprintf("restarted emby server %s (mode=%s)", serverID, mode))
+	return map[string]any{
+		"status":             "success",
+		"success":            true,
+		"dry_run":            false,
+		"restarted":          true,
+		"blocked_by_dry_run": false,
+		"server_id":          serverID,
+		"record":             rec,
+		"message":            "重启命令已发送",
+	}, nil
+}
+
+// ListEmbyRestartHistory returns persisted Emby restart logs.
+func (s *Service) ListEmbyRestartHistory(ctx context.Context, limit int) ([]EmbyRestartRecord, error) {
+	items, err := s.store.listEmbyRestarts(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].Time == "" {
+			items[i].Time = items[i].CreatedAt
+		}
+	}
+	return items, nil
+}
+
+// ExplainCron validates a 5-field cron expression and returns its next 3 execution timestamps.
+func (s *Service) ExplainCron(expr string) (map[string]any, error) {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: cron expression is required", ErrInvalidArgument)
+	}
+	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+	sched, err := parser.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid cron expression: %v", ErrInvalidArgument, err)
+	}
+	cur := s.nowFn().UTC()
+	nextRuns := make([]string, 0, 3)
+	for i := 0; i < 3; i++ {
+		cur = sched.Next(cur)
+		nextRuns = append(nextRuns, formatSQLiteTime(cur))
+	}
+	return map[string]any{
+		"status":      "success",
+		"success":     true,
+		"valid":       true,
+		"cron":        trimmed,
+		"description": "Cron 计划: " + trimmed,
+		"next_runs":   nextRuns,
+	}, nil
+}
+
+// ---------------- notify_template ----------------
+
+func buildNotifyTemplatePreviewVars(templateKey, nowText string) map[string]string {
+	isEpisode := strings.Contains(strings.ToLower(templateKey), "episode")
+	title := "沙丘 2 (Dune: Part Two)"
+	cardTitle := "沙丘 2 (Dune: Part Two) (2024)"
+	typeCN, typeIcon, metaLine, tagsLine := "电影", "🎬", "📚 媒体库：4K 电影库", "#沙丘_2 #科幻 #冒险"
+	genres, region := "科幻 / 冒险", "美国"
+	episodeLine, fileLine, seriesName := "", "📦 文件：1 个", "人生切割术 (Severance)"
+	if isEpisode {
+		title = seriesName
+		cardTitle = "人生切割术 (Severance) (2022)"
+		typeCN, typeIcon = "剧集", "📺"
+		metaLine = "📚 媒体库：欧美剧"
+		tagsLine = "#人生切割术 #剧情 #科幻"
+		genres, region = "剧情 / 科幻", "美国"
+		episodeLine = "📺 S02E01-S02E03 · 本次入库 3 集"
+		fileLine = "📦 文件：3 个"
+	}
+	return map[string]string{
+		"title":             title,
+		"card_title":        cardTitle,
+		"series_name":       seriesName,
+		"episode_info":      "S02E01 · Hello, Ms. Cobel",
+		"ep_info":           "S02E01",
+		"type_cn":           typeCN,
+		"type_icon":         typeIcon,
+		"year":              "2024",
+		"rating":            "8.6",
+		"library":           "4K 电影库",
+		"user":              "demo_user",
+		"username":          "demo_user",
+		"progress":          "42%",
+		"ip":                "203.0.113.10",
+		"location":          "上海",
+		"client":            "Infuse",
+		"device":            "Apple TV",
+		"time":              nowText,
+		"overview":          "保罗·厄崔迪与弗雷曼人联手，在厄拉科斯展开命运之战。",
+		"overview_block":    "<b>📖 简介</b>\n<blockquote expandable>保罗·厄崔迪与弗雷曼人联手，在厄拉科斯展开命运之战。</blockquote>",
+		"divider_line":      "━━━━━━━━━━━━━━",
+		"episode_line":      episodeLine,
+		"rating_line":       "⭐ 评分：8.6 / 10",
+		"genre_line":        "🎭 类型：" + genres,
+		"region_line":       "🌏 地区：" + region,
+		"meta_line":         metaLine,
+		"quality_line":      "💿 画质：2160p H265 · CHD · 18.6 G",
+		"file_line":         fileLine,
+		"tags_line":         tagsLine,
+		"quality":           "4K HDR10",
+		"quality_icon":      "🎞️",
+		"video_codec":       "HEVC",
+		"audio_codec":       "Atmos",
+		"resolution":        "2160p",
+		"hdr":               "HDR10",
+		"media_icon":        "🎬",
+		"media_label":       "电影",
+		"subject_with_year": "沙丘 2 (Dune: Part Two) (2024)",
+		"tags":              "科幻 冒险",
+		"source":            "115 网盘",
+		"source_info":       "115 网盘 · 18.6 GB",
+		"subtitle_info":     "内嵌中字",
+		"uploader":          "demo_user",
+		"remark":            "演示数据",
+		"folder":            "/电影/4K",
+		"count":             "1",
+		"size":              "18.6 GB",
+		"tmdb_id":           "693134",
+		"days_left":         "3",
+		"expires_at":        "2026-12-18",
+	}
+}
+
+// PreviewNotifyTemplate renders a notification template safely (HTML-escaping substituted variables).
+func (s *Service) PreviewNotifyTemplate(ctx context.Context, req NotifyTemplatePreviewRequest) (NotifyTemplatePreviewResult, error) {
+	key := strings.TrimSpace(req.TemplateKey)
+	if key == "" {
+		key = "library_new"
+	}
+	tpl := firstNonEmpty(req.Template, req.TemplateText)
+	if tpl == "" {
+		tpl = s.configString(ctx, "notify_template", key, "")
+		if tpl == "" {
+			defaults := defaultPluginConfig("notify_template")
+			if defStr, ok := defaults[key].(string); ok && strings.TrimSpace(defStr) != "" {
+				tpl = defStr
+			} else {
+				return NotifyTemplatePreviewResult{}, fmt.Errorf("%w: template %q not found", ErrNotFound, key)
+			}
+		}
+	}
+
+	vars := buildNotifyTemplatePreviewVars(key, s.nowFn().UTC().Format("2006-01-02 15:04"))
+	for k, v := range req.Variables {
+		vars[strings.TrimSpace(k)] = v
+	}
+	// Values that intentionally carry HTML markup (rendered blocks) must stay raw so the
+	// preview renders the expandable synopsis instead of showing escaped tags.
+	rawVars := map[string]bool{
+		"overview_block": true,
+	}
+
+	used := make([]string, 0)
+	seen := make(map[string]bool)
+	rendered := reTemplateVar.ReplaceAllStringFunc(tpl, func(m string) string {
+		sub := reTemplateVar.FindStringSubmatch(m)
+		if len(sub) < 3 {
+			return ""
+		}
+		name := sub[1]
+		if name == "" {
+			name = sub[2]
+		}
+		if !seen[name] {
+			seen[name] = true
+			used = append(used, name)
+		}
+		val, ok := vars[name]
+		if !ok {
+			return ""
+		}
+		if rawVars[name] {
+			return val
+		}
+		return html.EscapeString(val)
+	})
+
+	return NotifyTemplatePreviewResult{
+		Status:      "success",
+		Success:     true,
+		TemplateKey: key,
+		Rendered:    rendered,
+		Preview:     rendered,
+		Variables:   used,
+	}, nil
+}
+
+// ---------------- smart_collections ----------------
+
+// ListSmartCollections returns all configured smart collection rules.
+func (s *Service) ListSmartCollections(ctx context.Context) ([]SmartCollectionRule, error) {
+	return s.store.listSmartRules(ctx)
+}
+
+// UpsertSmartCollectionRule creates or updates a rule in smart_collection_rules.
+func (s *Service) UpsertSmartCollectionRule(ctx context.Context, rule SmartCollectionRule) (SmartCollectionRule, error) {
+	rule.Name = strings.TrimSpace(rule.Name)
+	if rule.Name == "" {
+		return SmartCollectionRule{}, fmt.Errorf("%w: rule name is required", ErrInvalidArgument)
+	}
+	if rule.MinRating < 0 || rule.MinRating > 10 {
+		return SmartCollectionRule{}, fmt.Errorf("%w: min_rating must be between 0 and 10", ErrInvalidArgument)
+	}
+	saved, err := s.store.upsertSmartRule(ctx, rule)
+	if err != nil {
+		return SmartCollectionRule{}, err
+	}
+	s.store.appendLog(ctx, "smart_collections", "info", fmt.Sprintf("saved rule %q (id=%d)", saved.Name, saved.ID))
+	return saved, nil
+}
+
+// DeleteSmartCollectionRule removes a smart collection rule by ID.
+func (s *Service) DeleteSmartCollectionRule(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return fmt.Errorf("%w: invalid rule id", ErrInvalidArgument)
+	}
+	return s.store.deleteSmartRule(ctx, id)
+}
+
+// SyncSmartCollections synchronizes enabled smart collection rules with DryRun protection.
+func (s *Service) SyncSmartCollections(ctx context.Context, req SmartCollectionSyncRequest) (SmartCollectionSyncResult, error) {
+	def, err := s.GetPlugin(ctx, "smart_collections")
+	if err != nil {
+		return SmartCollectionSyncResult{}, err
+	}
+	if !def.Enabled {
+		return SmartCollectionSyncResult{}, ErrPluginDisabled
+	}
+	dryRun := s.resolveDryRun(req.DryRun)
+	rules, err := s.store.listSmartRules(ctx)
+	if err != nil {
+		return SmartCollectionSyncResult{}, err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	res := SmartCollectionSyncResult{
+		Status:     "success",
+		DryRun:     dryRun,
+		Details:    make([]map[string]any, 0),
+		ExecutedAt: nowStr,
+	}
+	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
+		if req.RuleID > 0 && r.ID != req.RuleID {
+			continue
+		}
+		count := 0
+		var items []map[string]any
+		if s.collections != nil && s.collections.Configured() {
+			cnt, matched, sErr := s.collections.SyncRule(ctx, r, dryRun)
+			if sErr != nil {
+				res.Details = append(res.Details, map[string]any{
+					"rule_id": r.ID,
+					"name":    r.Name,
+					"error":   logx.RedactInlineSecrets(sErr.Error()),
+				})
+				continue
+			}
+			count = cnt
+			items = matched
+		}
+		res.Synced++
+		res.TotalItems += count
+		if !dryRun {
+			r.LastSyncAt = nowStr
+			r.LastCount = count
+			_, _ = s.store.upsertSmartRule(ctx, r)
+		}
+		res.Details = append(res.Details, map[string]any{
+			"rule_id": r.ID,
+			"name":    r.Name,
+			"dry_run": dryRun,
+			"count":   count,
+			"items":   items,
+		})
+	}
+	s.store.appendLog(ctx, "smart_collections", "info",
+		fmt.Sprintf("sync completed: dry_run=%v synced=%d items=%d", dryRun, res.Synced, res.TotalItems))
+	return res, nil
+}
+
+// ---------------- user_backup (strict path traversal + confirm + DryRun gates) ----------------
+
+func (s *Service) ensureBackupDir() (string, error) {
+	dir := strings.TrimSpace(s.backupDir)
+	if dir == "" {
+		return "", fmt.Errorf("%w: backup directory is not configured", ErrDependencyNotConfigured)
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return "", fmt.Errorf("create backup dir: %w", err)
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve backup dir: %w", err)
+	}
+	return realDir, nil
+}
+
+// resolveSafeBackupPath strictly rejects "..", path separators, null bytes, hidden files,
+// disallowed extensions, and any symlink pointing inside or outside backupDir.
+func (s *Service) resolveSafeBackupPath(rawName string, mustExist bool) (string, string, error) {
+	realDir, err := s.ensureBackupDir()
+	if err != nil {
+		return "", "", err
+	}
+	name := strings.TrimSpace(rawName)
+	if unesc, uErr := url.PathUnescape(name); uErr == nil {
+		name = strings.TrimSpace(unesc)
+	}
+	lowerRaw := strings.ToLower(rawName)
+	if name == "" ||
+		strings.ContainsRune(rawName, 0) ||
+		strings.ContainsRune(name, 0) ||
+		strings.Contains(rawName, "..") ||
+		strings.Contains(name, "..") ||
+		strings.ContainsAny(rawName, "/\\") ||
+		strings.ContainsAny(name, "/\\") ||
+		strings.Contains(lowerRaw, "%2e") ||
+		strings.Contains(lowerRaw, "%2f") ||
+		strings.Contains(lowerRaw, "%5c") ||
+		strings.HasPrefix(name, ".") {
+		return "", "", fmt.Errorf("%w: invalid backup filename %q", ErrPathTraversal, rawName)
+	}
+	if filepath.Base(name) != name || filepath.Clean(name) != name {
+		return "", "", fmt.Errorf("%w: filename must be a single clean basename", ErrPathTraversal)
+	}
+	ext := strings.ToLower(filepath.Ext(name))
+	if !allowedBackupExt[ext] {
+		return "", "", fmt.Errorf("%w: unsupported backup extension %q", ErrInvalidArgument, ext)
+	}
+
+	target := filepath.Join(realDir, name)
+	rel, err := filepath.Rel(realDir, target)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return "", "", fmt.Errorf("%w: escaped backup directory", ErrPathTraversal)
+	}
+
+	// Check Lstat on target to forbid symlinks outright.
+	if info, lErr := os.Lstat(target); lErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", "", fmt.Errorf("%w: symlink backup files are forbidden", ErrPathTraversal)
+		}
+		if info.IsDir() {
+			return "", "", fmt.Errorf("%w: target is a directory", ErrPathTraversal)
+		}
+		realTarget, rErr := filepath.EvalSymlinks(target)
+		if rErr != nil {
+			return "", "", fmt.Errorf("%w: cannot resolve target", ErrPathTraversal)
+		}
+		relReal, relErr := filepath.Rel(realDir, realTarget)
+		if relErr != nil || strings.HasPrefix(relReal, "..") || filepath.IsAbs(relReal) {
+			return "", "", fmt.Errorf("%w: symlink escape detected", ErrPathTraversal)
+		}
+	} else if mustExist {
+		if errors.Is(lErr, os.ErrNotExist) {
+			return "", "", fmt.Errorf("%w: backup %q not found", ErrNotFound, name)
+		}
+		return "", "", lErr
+	}
+
+	return target, name, nil
+}
+
+// GetUserBackupStatus returns backup directory summary and sanitized config.
+func (s *Service) GetUserBackupStatus(ctx context.Context) (map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "user_backup")
+	if err != nil {
+		return nil, err
+	}
+	files, _ := s.ListUserBackups(ctx)
+	return map[string]any{
+		"status":       "success",
+		"plugin_id":    def.ID,
+		"enabled":      def.Enabled,
+		"dry_run":      s.resolveDryRun(nil),
+		"configured":   strings.TrimSpace(s.backupDir) != "",
+		"backup_count": len(files),
+	}, nil
+}
+
+// ListUserBackups lists regular non-symlink backup files strictly inside backupDir.
+func (s *Service) ListUserBackups(ctx context.Context) ([]BackupFileInfo, error) {
+	if strings.TrimSpace(s.backupDir) == "" {
+		return []BackupFileInfo{}, nil
+	}
+	realDir, err := s.ensureBackupDir()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(realDir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BackupFileInfo, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || !allowedBackupExt[strings.ToLower(filepath.Ext(name))] {
+			continue
+		}
+		info, iErr := entry.Info()
+		if iErr != nil {
+			continue
+		}
+		out = append(out, BackupFileInfo{
+			Filename:  name,
+			Size:      info.Size(),
+			SizeBytes: info.Size(),
+			CreatedAt: formatSQLiteTime(info.ModTime().UTC()),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
+	return out, nil
+}
+
+// ExportUserBackup exports managed users to a safe file strictly inside backupDir.
+func (s *Service) ExportUserBackup(ctx context.Context, req BackupExportRequest) (BackupFileInfo, error) {
+	def, err := s.GetPlugin(ctx, "user_backup")
+	if err != nil {
+		return BackupFileInfo{}, err
+	}
+	if !def.Enabled {
+		return BackupFileInfo{}, ErrPluginDisabled
+	}
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	if format == "" {
+		format = "json"
+	}
+	if format != "json" && format != "csv" {
+		return BackupFileInfo{}, fmt.Errorf("%w: format must be json or csv", ErrInvalidArgument)
+	}
+	filename := strings.TrimSpace(req.Filename)
+	if filename == "" {
+		filename = fmt.Sprintf("users_backup_%s.%s", s.nowFn().UTC().Format("20060102_150405"), format)
+	}
+	targetPath, cleanName, err := s.resolveSafeBackupPath(filename, false)
+	if err != nil {
+		return BackupFileInfo{}, err
+	}
+
+	var users []ManagedUser
+	if s.users != nil {
+		users, err = s.users.ListUsers(ctx)
+		if err != nil {
+			return BackupFileInfo{}, err
+		}
+	}
+	var payload []byte
+	if format == "csv" {
+		var buf bytes.Buffer
+		w := csv.NewWriter(&buf)
+		_ = w.Write([]string{"user_id", "username", "email", "enabled", "is_admin", "expires_at"})
+		for _, u := range users {
+			_ = w.Write([]string{
+				u.UserID, u.Username, u.Email,
+				fmt.Sprintf("%v", u.Enabled),
+				fmt.Sprintf("%v", u.IsAdmin),
+				formatSQLiteTime(u.ExpiresAt),
+			})
+		}
+		w.Flush()
+		payload = buf.Bytes()
+	} else {
+		payload, err = json.MarshalIndent(map[string]any{
+			"exported_at": formatSQLiteTime(s.nowFn()),
+			"count":       len(users),
+			"users":       users,
+		}, "", "  ")
+		if err != nil {
+			return BackupFileInfo{}, err
+		}
+	}
+
+	if err := os.WriteFile(targetPath, payload, 0o600); err != nil {
+		return BackupFileInfo{}, err
+	}
+	info, err := os.Stat(targetPath)
+	if err != nil {
+		return BackupFileInfo{}, err
+	}
+	s.store.appendLog(ctx, "user_backup", "info", fmt.Sprintf("exported %d users to %s", len(users), cleanName))
+	return BackupFileInfo{
+		Filename:  cleanName,
+		Size:      info.Size(),
+		SizeBytes: info.Size(),
+		CreatedAt: formatSQLiteTime(info.ModTime().UTC()),
+	}, nil
+}
+
+// UploadUserBackup writes an uploaded backup payload safely inside backupDir after strict filename validation.
+func (s *Service) UploadUserBackup(ctx context.Context, rawFilename string, r io.Reader, maxBytes int64) (BackupFileInfo, error) {
+	targetPath, cleanName, err := s.resolveSafeBackupPath(rawFilename, false)
+	if err != nil {
+		return BackupFileInfo{}, err
+	}
+	if maxBytes <= 0 {
+		maxBytes = 10 << 20 // 10 MiB
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return BackupFileInfo{}, err
+	}
+	if int64(len(data)) > maxBytes {
+		return BackupFileInfo{}, fmt.Errorf("%w: uploaded file exceeds max size", ErrInvalidArgument)
+	}
+	if err := os.WriteFile(targetPath, data, 0o600); err != nil {
+		return BackupFileInfo{}, err
+	}
+	s.store.appendLog(ctx, "user_backup", "info", fmt.Sprintf("uploaded backup %s (%d bytes)", cleanName, len(data)))
+	return BackupFileInfo{
+		Filename:  cleanName,
+		Size:      int64(len(data)),
+		SizeBytes: int64(len(data)),
+		CreatedAt: formatSQLiteTime(s.nowFn()),
+	}, nil
+}
+
+// ReadUserBackupFile validates filename and reads raw bytes safely from backupDir.
+func (s *Service) ReadUserBackupFile(ctx context.Context, rawFilename string) (string, []byte, error) {
+	targetPath, cleanName, err := s.resolveSafeBackupPath(rawFilename, true)
+	if err != nil {
+		return "", nil, err
+	}
+	data, err := os.ReadFile(targetPath)
+	if err != nil {
+		return "", nil, err
+	}
+	return cleanName, data, nil
+}
+
+// DeleteUserBackup deletes a backup file safely inside backupDir.
+func (s *Service) DeleteUserBackup(ctx context.Context, rawFilename string) error {
+	targetPath, cleanName, err := s.resolveSafeBackupPath(rawFilename, true)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(targetPath); err != nil {
+		return err
+	}
+	s.store.appendLog(ctx, "user_backup", "info", fmt.Sprintf("deleted backup %s", cleanName))
+	return nil
+}
+
+// RestoreUserBackup previews or restores users from a backup file inside backupDir.
+// Enforces path traversal protection, DryRun gate, and confirm=true requirement for live restores.
+func (s *Service) RestoreUserBackup(ctx context.Context, req BackupRestoreRequest) (BackupRestoreResult, error) {
+	def, err := s.GetPlugin(ctx, "user_backup")
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
+	if !def.Enabled {
+		return BackupRestoreResult{}, ErrPluginDisabled
+	}
+	targetPath, cleanName, err := s.resolveSafeBackupPath(req.Filename, true)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "incremental"
+	}
+	if mode != "incremental" && mode != "overwrite" {
+		return BackupRestoreResult{}, fmt.Errorf("%w: mode must be incremental or overwrite", ErrInvalidArgument)
+	}
+
+	dryRun := s.resolveDryRun(req.DryRun)
+	if !dryRun && !req.Confirm {
+		return BackupRestoreResult{}, ErrConfirmationRequired
+	}
+
+	raw, err := os.ReadFile(targetPath)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
+	users, err := parseBackupUsers(cleanName, raw)
+	if err != nil {
+		return BackupRestoreResult{}, fmt.Errorf("%w: parse backup: %v", ErrInvalidArgument, err)
+	}
+
+	nowStr := formatSQLiteTime(s.nowFn())
+	if dryRun {
+		s.store.appendLog(ctx, "user_backup", "info", fmt.Sprintf("dry_run restore preview for %s (%d users)", cleanName, len(users)))
+		return BackupRestoreResult{
+			Status:     "success",
+			Filename:   cleanName,
+			Mode:       mode,
+			DryRun:     true,
+			Confirmed:  req.Confirm,
+			UserCount:  len(users),
+			Restored:   0,
+			ExecutedAt: nowStr,
+		}, nil
+	}
+
+	if s.users == nil {
+		return BackupRestoreResult{}, ErrDependencyNotConfigured
+	}
+	restored, err := s.users.RestoreUsers(ctx, users, mode)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
+	s.store.appendLog(ctx, "user_backup", "info", fmt.Sprintf("restored %d/%d users from %s (mode=%s)", restored, len(users), cleanName, mode))
+	return BackupRestoreResult{
+		Status:     "success",
+		Filename:   cleanName,
+		Mode:       mode,
+		DryRun:     false,
+		Confirmed:  true,
+		UserCount:  len(users),
+		Restored:   restored,
+		ExecutedAt: nowStr,
+	}, nil
+}
+
+func parseBackupUsers(filename string, raw []byte) ([]ManagedUser, error) {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == ".csv" {
+		r := csv.NewReader(bytes.NewReader(raw))
+		recs, err := r.ReadAll()
+		if err != nil {
+			return nil, err
+		}
+		if len(recs) <= 1 {
+			return []ManagedUser{}, nil
+		}
+		out := make([]ManagedUser, 0, len(recs)-1)
+		for _, row := range recs[1:] {
+			if len(row) < 2 {
+				continue
+			}
+			u := ManagedUser{
+				UserID:   strings.TrimSpace(row[0]),
+				Username: strings.TrimSpace(row[1]),
+				Enabled:  true,
+			}
+			if len(row) > 2 {
+				u.Email = strings.TrimSpace(row[2])
+			}
+			out = append(out, u)
+		}
+		return out, nil
+	}
+	var wrapper struct {
+		Users []ManagedUser `json:"users"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Users != nil {
+		return wrapper.Users, nil
+	}
+	var direct []ManagedUser
+	if err := json.Unmarshal(raw, &direct); err != nil {
+		return nil, err
+	}
+	return direct, nil
+}
+
+// ---------------- view_report ----------------
+
+// GetViewReportStatus returns status for view_report.
+func (s *Service) GetViewReportStatus(ctx context.Context) (map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "view_report")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"status":       "success",
+		"plugin_id":    def.ID,
+		"enabled":      def.Enabled,
+		"dry_run":      s.resolveDryRun(nil) || s.configBool(ctx, "view_report", "dry_run", true),
+		"report_types": []string{"daily", "weekly", "monthly", "yearly"},
+	}, nil
+}
+
+// PreviewViewReport generates a daily/weekly/monthly/yearly report preview without sending outbound messages.
+func (s *Service) PreviewViewReport(ctx context.Context, reportType string) (ViewReportPayload, error) {
+	rt := strings.ToLower(strings.TrimSpace(reportType))
+	if rt == "" {
+		rt = "daily"
+	}
+	switch rt {
+	case "daily", "weekly", "monthly", "yearly":
+	default:
+		return ViewReportPayload{}, fmt.Errorf("%w: unsupported report_type %q", ErrInvalidArgument, reportType)
+	}
+	now := s.nowFn().UTC()
+	if s.reports != nil {
+		p, err := s.reports.BuildReport(ctx, rt, now)
+		if err != nil {
+			return ViewReportPayload{}, err
+		}
+		if p != nil {
+			if p.GeneratedAt == "" {
+				p.GeneratedAt = formatSQLiteTime(now)
+			}
+			if p.TopItems == nil {
+				p.TopItems = []map[string]any{}
+			}
+			return *p, nil
+		}
+	}
+	return ViewReportPayload{
+		ReportType:  rt,
+		PeriodLabel: now.Format("2006-01-02"),
+		TopItems:    []map[string]any{},
+		SummaryText: fmt.Sprintf("[%s] 观影报告: 播放 0 次，活跃用户 0 人", rt),
+		GeneratedAt: formatSQLiteTime(now),
+	}, nil
+}
+
+// SendViewReport generates and optionally delivers a viewing report under strict DryRun protection.
+func (s *Service) SendViewReport(ctx context.Context, req ViewReportSendRequest) (map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "view_report")
+	if err != nil {
+		return nil, err
+	}
+	if !def.Enabled {
+		return nil, ErrPluginDisabled
+	}
+	report, err := s.PreviewViewReport(ctx, req.ReportType)
+	if err != nil {
+		return nil, err
+	}
+	dryRun := s.resolveDryRun(req.DryRun)
+	target := strings.TrimSpace(req.Target)
+	if target == "" {
+		target = s.configString(ctx, "view_report", "target", "admin")
+	}
+
+	sent := false
+	if !dryRun && s.notifier != nil && s.notifier.Configured() {
+		if nErr := s.notifier.Send(ctx, NotifyMessage{
+			PluginID: "view_report",
+			Target:   target,
+			Title:    fmt.Sprintf("观影报告 (%s)", report.ReportType),
+			Body:     report.SummaryText,
+			Metadata: map[string]any{"report_type": report.ReportType, "total_plays": report.TotalPlays},
+		}); nErr != nil {
+			return nil, nErr
+		}
+		sent = true
+	}
+	s.store.appendLog(ctx, "view_report", "info",
+		fmt.Sprintf("report %s processed (dry_run=%v sent=%v)", report.ReportType, dryRun, sent))
+	return map[string]any{
+		"status":  "success",
+		"success": true,
+		"dry_run": dryRun,
+		"sent":    sent,
+		"target":  target,
+		"report":  report,
+		"message": "报告已处理",
+	}, nil
+}
