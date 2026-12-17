@@ -133,6 +133,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Get("/api/plugins/cloud115/folders", s.handleCloud115Folders)
 	r.Post("/api/plugins/cloud115/transfer", s.handleCloud115Transfer)
 	r.Post("/api/plugins/cloud115/transfer_link", s.handleCloud115Transfer)
+	r.Post("/api/plugins/cloud115/offline", s.handleCloud115Offline)
 
 	// P1 legacy frontend compatibility endpoints
 	s.mountCompatRoutes(r)

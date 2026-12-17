@@ -1,0 +1,98 @@
+package plugins
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+// Cloud115OfflineTaskCreator is an optional capability interface: when the injected Cloud115Client
+// implements it, the 115 Web offline-download route (POST /api/plugins/cloud115/offline) works;
+// otherwise the route reports ErrDependencyNotConfigured instead of failing at compile time.
+type Cloud115OfflineTaskCreator interface {
+	CreateOfflineTask(ctx context.Context, offlineURL, targetCID string) (map[string]any, error)
+}
+
+// Cloud115OfflineRequest configures a 115 offline-download submission (magnet / ed2k / direct link → 115 离线下载).
+type Cloud115OfflineRequest struct {
+	URL       string `json:"url"`                  // 离线链接（magnet / ed2k / http 直链）
+	TargetCID string `json:"target_cid,omitempty"` // 115 目标目录 cid，缺省用 cloud115.target_cid 配置或 "0"
+	DryRun    *bool  `json:"dry_run,omitempty"`
+}
+
+// handleCloud115Offline serves POST /api/plugins/cloud115/offline.
+func (s *Service) handleCloud115Offline(w http.ResponseWriter, r *http.Request) {
+	var req Cloud115OfflineRequest
+	if err := decodeRequiredJSON(r, &req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	res, err := s.TransferCloud115Offline(r.Context(), req)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// TransferCloud115Offline submits a 115 Web offline-download task under DryRun and BatchThrottle
+// protections, ported from the Python refiner_engine route POST /cloud115-offline
+// (cloud115.create_offline_task). Offline tasks run asynchronously on 115 servers,
+// so no STRM rebuild is triggered here.
+func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115OfflineRequest) (map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "cloud115")
+	if err != nil {
+		return nil, err
+	}
+	if !def.Enabled {
+		return nil, ErrPluginDisabled
+	}
+	creator, ok := s.cloud115.(Cloud115OfflineTaskCreator)
+	if !ok {
+		return nil, fmt.Errorf("%w: cloud115 offline task is not supported by the injected client", ErrDependencyNotConfigured)
+	}
+	offlineURL := strings.TrimSpace(req.URL)
+	if offlineURL == "" {
+		return nil, fmt.Errorf("%w: url is required", ErrInvalidArgument)
+	}
+	targetCID := strings.TrimSpace(req.TargetCID)
+	if targetCID == "" {
+		targetCID = s.configString(ctx, "cloud115", "target_cid", "0")
+	}
+	dryRun := s.resolveDryRun(req.DryRun)
+	nowStr := formatSQLiteTime(s.nowFn())
+	if dryRun {
+		s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("dry_run offline preview url=%s cid=%s", truncateString(offlineURL, 64), targetCID))
+		return map[string]any{
+			"status":      "success",
+			"dry_run":     true,
+			"submitted":   false,
+			"target_cid":  targetCID,
+			"executed_at": nowStr,
+		}, nil
+	}
+	if s.cloud115 == nil || !s.cloud115.Configured() {
+		return nil, ErrDependencyNotConfigured
+	}
+	if err := s.throttle.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	res, err := creator.CreateOfflineTask(ctx, offlineURL, targetCID)
+	if err != nil {
+		if isRateLimitErr(err) {
+			s.throttle.RecordRateLimit(0, err.Error())
+		}
+		return nil, err
+	}
+	s.throttle.RecordSuccess()
+	s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("offline task submitted cid=%s url=%s", targetCID, truncateString(offlineURL, 64)))
+	return map[string]any{
+		"status":      "success",
+		"dry_run":     false,
+		"submitted":   true,
+		"target_cid":  targetCID,
+		"result":      res,
+		"executed_at": nowStr,
+	}, nil
+}

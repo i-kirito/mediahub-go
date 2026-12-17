@@ -21,6 +21,7 @@ const (
 	DefaultBaseURL         = "https://webapi.115.com"
 	DefaultTimeout         = 20 * time.Second
 	DefaultUserAgent       = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	DefaultOfflineBaseURL  = "https://115.com"
 	defaultMaxResponseByte = 8 << 20 // 8 MiB
 	defaultMaxErrorBytes   = 4096
 )
@@ -36,6 +37,13 @@ var (
 	ErrRiskControl = errors.New("cloud115: risk control triggered")
 
 	reCookiePairs = regexp.MustCompile(`(?i)\b(UID|CID|SEID|KID|PHPSESSID|acw_tc|115_lang)=([^;\s,"'&]+)`)
+
+	// 115 Web 离线下载端点（在 115.com 域名下，与 baseURL 使用的 webapi.115.com 不同）。
+	offlineSpacePath = "/?ct=offline&ac=space"
+	offlineAddPath   = "/web/lixian/?ct=lixian&ac=add_task_url"
+
+	// ed2kFileRE 匹配完整 ed2k 文件链接（哈希允许大小写十六进制）。
+	ed2kFileRE = regexp.MustCompile(`ed2k://\|file\|[^|\r\n]+\|\d+\|[0-9a-fA-F]{32}\|(?:[^|\r\n]*\|)*/`)
 )
 
 // Client defines the 115 Cloud Drive gateway interface.
@@ -52,32 +60,36 @@ type Client interface {
 	SafeMove(ctx context.Context, req MoveRequest) (*MoveResult, error)
 	SafeDelete(ctx context.Context, req DeleteRequest) (*DeleteResult, error)
 	TransferShare(ctx context.Context, req TransferShareRequest) (*TransferShareResult, error)
+	CreateOfflineTask(ctx context.Context, req OfflineTaskRequest) (*OfflineTaskResult, error)
 }
 
 // Options configures a 115 HTTPClient with anti-risk BatchThrottle and optional DryRun mode.
 type Options struct {
-	Cookie     string
-	Throttle   *throttle.BatchThrottle
-	BaseURL    string
-	ProxyURL   string
-	Timeout    time.Duration
-	HTTPClient *http.Client
-	DryRun     bool
-	UserAgent  string
-	Logger     *logx.Logger
+	Cookie   string
+	Throttle *throttle.BatchThrottle
+	BaseURL  string
+	// OfflineBaseURL is the base URL for the 115 Web offline endpoints (default https://115.com).
+	OfflineBaseURL string
+	ProxyURL       string
+	Timeout        time.Duration
+	HTTPClient     *http.Client
+	DryRun         bool
+	UserAgent      string
+	Logger         *logx.Logger
 }
 
 // HTTPClient wraps 115 Cloud access with mandatory anti-risk batch throttling,
 // DryRun zero-outbound mode, and strict Cookie redaction.
 type HTTPClient struct {
-	cookie     string
-	throttle   *throttle.BatchThrottle
-	baseURL    string
-	proxyURL   string
-	httpClient *http.Client
-	dryRun     bool
-	userAgent  string
-	logger     *logx.Logger
+	cookie         string
+	throttle       *throttle.BatchThrottle
+	baseURL        string
+	offlineBaseURL string
+	proxyURL       string
+	httpClient     *http.Client
+	dryRun         bool
+	userAgent      string
+	logger         *logx.Logger
 }
 
 var _ Client = (*HTTPClient)(nil)
@@ -100,6 +112,10 @@ func NewClientWithOptions(opts Options) (*HTTPClient, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
+	}
+	offlineBaseURL := strings.TrimRight(strings.TrimSpace(opts.OfflineBaseURL), "/")
+	if offlineBaseURL == "" {
+		offlineBaseURL = DefaultOfflineBaseURL
 	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
@@ -128,14 +144,15 @@ func NewClientWithOptions(opts Options) (*HTTPClient, error) {
 	}
 
 	return &HTTPClient{
-		cookie:     strings.TrimSpace(opts.Cookie),
-		throttle:   bt,
-		baseURL:    baseURL,
-		proxyURL:   proxyURL,
-		httpClient: httpClient,
-		dryRun:     opts.DryRun,
-		userAgent:  ua,
-		logger:     opts.Logger,
+		cookie:         strings.TrimSpace(opts.Cookie),
+		throttle:       bt,
+		baseURL:        baseURL,
+		offlineBaseURL: offlineBaseURL,
+		proxyURL:       proxyURL,
+		httpClient:     httpClient,
+		dryRun:         opts.DryRun,
+		userAgent:      ua,
+		logger:         opts.Logger,
 	}, nil
 }
 
@@ -637,9 +654,21 @@ func (c *HTTPClient) parseMutateResponse(method, path string, body []byte) (stri
 }
 
 func (c *HTTPClient) doHTTP(ctx context.Context, method, path string, query url.Values, form url.Values, isMutation bool) ([]byte, error) {
-	fullURL := c.baseURL + path
+	return c.doRequest(ctx, method, path, c.baseURL+path, query, form, "", nil, isMutation)
+}
+
+// doRequest is the shared HTTP execution used by doHTTP and the 115 Web offline endpoints:
+// target is the actual request URL (offline endpoints live on 115.com, not the baseURL host webapi.115.com),
+// path is only used for error messages and risk records; an empty referer falls back to baseURL+"/",
+// and extraHeaders are applied after the defaults and may override them.
+func (c *HTTPClient) doRequest(ctx context.Context, method, path, target string, query url.Values, form url.Values, referer string, extraHeaders map[string]string, isMutation bool) ([]byte, error) {
+	fullURL := target
 	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
+		sep := "?"
+		if strings.Contains(fullURL, "?") {
+			sep = "&"
+		}
+		fullURL += sep + query.Encode()
 	}
 
 	var bodyReader io.Reader
@@ -654,9 +683,15 @@ func (c *HTTPClient) doHTTP(ctx context.Context, method, path string, query url.
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Cookie", c.cookie)
 	req.Header.Set("User-Agent", c.userAgent)
-	req.Header.Set("Referer", c.baseURL+"/")
+	if referer == "" {
+		referer = c.baseURL + "/"
+	}
+	req.Header.Set("Referer", referer)
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -706,6 +741,115 @@ func (c *HTTPClient) doHTTP(ctx context.Context, method, path string, query url.
 	}
 
 	return data, nil
+}
+
+// NormalizeED2KURL extracts and normalizes the first ed2k file link from arbitrary text
+// (same behavior as the Python refiner_engine cloud115.normalize_ed2k_url; hash hex is case-insensitive).
+func NormalizeED2KURL(text string) string {
+	return ed2kFileRE.FindString(strings.TrimSpace(text))
+}
+
+// CreateOfflineTask creates a 115 Web offline-download task (magnet / ed2k / direct link → 115 离线下载),
+// ported from the Python refiner_engine cloud115.create_offline_task:
+// GET /?ct=offline&ac=space first to fetch the sign/time bound to the current cookie,
+// then POST /web/lixian/?ct=lixian&ac=add_task_url with the link and target folder.
+// Both endpoints live on the 115.com domain (different from the baseURL host webapi.115.com).
+func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskRequest) (*OfflineTaskResult, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	offlineURL := strings.TrimSpace(req.URL)
+	if offlineURL == "" {
+		return nil, fmt.Errorf("%w: url is required", ErrInvalidArgument)
+	}
+	if strings.HasPrefix(strings.ToLower(offlineURL), "ed2k://") {
+		normalized := NormalizeED2KURL(offlineURL)
+		if normalized == "" {
+			return nil, fmt.Errorf("%w: invalid ed2k url", ErrInvalidArgument)
+		}
+		offlineURL = normalized
+	}
+	targetCID := strings.TrimSpace(req.TargetCID)
+	if targetCID == "" {
+		targetCID = "0"
+	}
+	if c.dryRun || req.DryRun {
+		return &OfflineTaskResult{
+			OK:        true,
+			DryRun:    true,
+			URL:       offlineURL,
+			TargetCID: targetCID,
+			Message:   "dry-run: zero outbound requests sent",
+		}, nil
+	}
+	if err := c.throttle.Acquire(ctx); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: throttle acquire: %w", err))
+	}
+
+	spaceURL := c.offlineBaseURL + offlineSpacePath
+	offlineHeaders := map[string]string{
+		"Accept":           "application/json, text/plain, */*",
+		"X-Requested-With": "XMLHttpRequest",
+	}
+
+	spaceBody, err := c.doRequest(ctx, http.MethodGet, offlineSpacePath, spaceURL, nil, nil, spaceURL, offlineHeaders, false)
+	if err != nil {
+		return nil, err
+	}
+	var space struct {
+		State any             `json:"state"`
+		Sign  string          `json:"sign"`
+		Time  json.RawMessage `json:"time"`
+		Data  struct {
+			Sign string          `json:"sign"`
+			Time json.RawMessage `json:"time"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(spaceBody, &space); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode offline space response: %w", err))
+	}
+	if err := c.checkAPIState(http.MethodGet, offlineSpacePath, http.StatusOK, nil, space.State, 0, "", true); err != nil {
+		return nil, err
+	}
+	sign := firstNonEmpty(space.Sign, space.Data.Sign)
+	timestamp := firstNonEmpty(rawJSONString(space.Time), rawJSONString(space.Data.Time))
+	if sign == "" || timestamp == "" {
+		return nil, c.sanitizeError(errors.New("cloud115: offline space response missing sign/time"))
+	}
+
+	form := url.Values{}
+	form.Set("url", offlineURL)
+	form.Set("wp_path_id", targetCID)
+	form.Set("sign", sign)
+	form.Set("time", timestamp)
+	addBody, err := c.doRequest(ctx, http.MethodPost, offlineAddPath, c.offlineBaseURL+offlineAddPath, nil, form, spaceURL, offlineHeaders, true)
+	if err != nil {
+		return nil, err
+	}
+	var added struct {
+		State   any    `json:"state"`
+		ErrNo   int    `json:"errNo"`
+		Errno   int    `json:"errno"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(addBody, &added); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode offline add response: %w", err))
+	}
+	msg := firstNonEmpty(added.Error, added.Message)
+	if err := c.checkAPIState(http.MethodPost, offlineAddPath, http.StatusOK, nil, added.State, firstNonZero(added.ErrNo, added.Errno), msg, true); err != nil {
+		return nil, err
+	}
+	c.throttle.RecordSuccess()
+
+	return &OfflineTaskResult{
+		OK:        true,
+		DryRun:    false,
+		URL:       offlineURL,
+		TargetCID: targetCID,
+		Message:   msg,
+		Raw:       json.RawMessage(addBody),
+	}, nil
 }
 
 func (c *HTTPClient) checkAPIState(method, path string, httpStatus int, headers http.Header, state any, errno int, msg string, recordRisk bool) error {

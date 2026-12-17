@@ -36,6 +36,7 @@ func builtinRegistry() []PluginDefinition {
 				"GET /api/plugins/cloud115/folders",
 				"POST /api/plugins/cloud115/transfer",
 				"POST /api/plugins/cloud115/transfer_link",
+				"POST /api/plugins/cloud115/offline",
 			},
 		},
 		{

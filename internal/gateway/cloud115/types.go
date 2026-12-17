@@ -1,6 +1,7 @@
 package cloud115
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -117,6 +118,23 @@ type TransferShareResult struct {
 	ShareCode string `json:"share_code"`
 	TargetCID string `json:"target_cid"`
 	Message   string `json:"message,omitempty"`
+}
+
+// OfflineTaskRequest configures a CreateOfflineTask call (115 Web offline download: magnet / ed2k / direct link).
+type OfflineTaskRequest struct {
+	URL       string `json:"url"`                  // 离线链接（magnet / ed2k / http 直链）
+	TargetCID string `json:"target_cid,omitempty"` // 115 目标目录 cid，缺省 "0"（根目录）
+	DryRun    bool   `json:"dry_run,omitempty"`
+}
+
+// OfflineTaskResult summarizes the outcome of CreateOfflineTask.
+type OfflineTaskResult struct {
+	OK        bool            `json:"ok"`
+	DryRun    bool            `json:"dry_run"`
+	URL       string          `json:"url"` // 归一化后的提交链接（ed2k 为标准化形式）
+	TargetCID string          `json:"target_cid"`
+	Message   string          `json:"message,omitempty"`
+	Raw       json.RawMessage `json:"raw,omitempty"` // 115 原始响应
 }
 
 var _ = logx.RedactedValue

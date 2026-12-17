@@ -469,3 +469,176 @@ func assertNoCookieLeak(t *testing.T, s, cookie string) {
 		}
 	}
 }
+
+func TestCloud115CreateOfflineTaskSignFlow(t *testing.T) {
+	var spaceHits, addHits int
+	var gotReferer, gotXRequestedWith, gotURL, gotCID, gotSign, gotTime string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/" && r.URL.Query().Get("ct") == "offline" && r.URL.Query().Get("ac") == "space":
+			spaceHits++
+			gotReferer = r.Header.Get("Referer")
+			gotXRequestedWith = r.Header.Get("X-Requested-With")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"state":true,"sign":"TESTSIGN","time":1890000000}`))
+		case r.URL.Path == "/web/lixian/":
+			addHits++
+			_ = r.ParseForm()
+			gotURL = r.PostFormValue("url")
+			gotCID = r.PostFormValue("wp_path_id")
+			gotSign = r.PostFormValue("sign")
+			gotTime = r.PostFormValue("time")
+			_, _ = w.Write([]byte(`{"state":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClientWithOptions(Options{Cookie: "UID=offlinetest; CID=offcid", OfflineBaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+	raw := "ed2k://|file|Big.Buck.2010.1080p.x264.mkv|1234567890|0123456789ABCDEF0123456789ABCDEF|/"
+	res, err := client.CreateOfflineTask(context.Background(), OfflineTaskRequest{URL: raw, TargetCID: "42"})
+	if err != nil {
+		t.Fatalf("CreateOfflineTask: %v", err)
+	}
+	if spaceHits != 1 || addHits != 1 {
+		t.Fatalf("expected space=1 add=1 calls, got space=%d add=%d", spaceHits, addHits)
+	}
+	if !res.OK || res.DryRun {
+		t.Fatalf("expected live success result, got %+v", res)
+	}
+	if res.URL != raw {
+		t.Fatalf("normalized url = %q, want %q", res.URL, raw)
+	}
+	if gotURL != raw || gotCID != "42" || gotSign != "TESTSIGN" || gotTime != "1890000000" {
+		t.Fatalf("add_task form mismatch: url=%q cid=%q sign=%q time=%q", gotURL, gotCID, gotSign, gotTime)
+	}
+	if gotXRequestedWith != "XMLHttpRequest" {
+		t.Fatalf("X-Requested-With = %q, want XMLHttpRequest", gotXRequestedWith)
+	}
+	if !strings.HasPrefix(gotReferer, srv.URL) || !strings.Contains(gotReferer, "ct=offline") {
+		t.Fatalf("Referer = %q, want offline space url", gotReferer)
+	}
+}
+
+func TestCloud115CreateOfflineTaskNestedSignAndMagnetPassthrough(t *testing.T) {
+	var gotURL, gotCID, gotSign, gotTime string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" && r.URL.Query().Get("ac") == "space" {
+			_, _ = w.Write([]byte(`{"state":true,"data":{"sign":"NESTEDSIGN","time":"1700000000"}}`))
+			return
+		}
+		_ = r.ParseForm()
+		gotURL = r.PostFormValue("url")
+		gotCID = r.PostFormValue("wp_path_id")
+		gotSign = r.PostFormValue("sign")
+		gotTime = r.PostFormValue("time")
+		_, _ = w.Write([]byte(`{"state":true,"error":""}`))
+	}))
+	defer srv.Close()
+
+	client, err := NewClientWithOptions(Options{Cookie: "UID=t; CID=c", OfflineBaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+	magnet := "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=movie"
+	res, err := client.CreateOfflineTask(context.Background(), OfflineTaskRequest{URL: magnet})
+	if err != nil {
+		t.Fatalf("CreateOfflineTask: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected ok result, got %+v", res)
+	}
+	if gotURL != magnet {
+		t.Fatalf("magnet should pass through unchanged, got %q", gotURL)
+	}
+	if gotCID != "0" {
+		t.Fatalf("default target cid = %q, want 0", gotCID)
+	}
+	if gotSign != "NESTEDSIGN" || gotTime != "1700000000" {
+		t.Fatalf("nested sign/time not picked up: sign=%q time=%q", gotSign, gotTime)
+	}
+}
+
+func TestCloud115CreateOfflineTaskDryRunAndValidation(t *testing.T) {
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		_, _ = w.Write([]byte(`{"state":true}`))
+	}))
+	defer srv.Close()
+
+	dryClient, err := NewClientWithOptions(Options{Cookie: "UID=t; CID=c", OfflineBaseURL: srv.URL, DryRun: true})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions dry: %v", err)
+	}
+	res, err := dryClient.CreateOfflineTask(context.Background(), OfflineTaskRequest{URL: "magnet:?xt=urn:btih:x"})
+	if err != nil {
+		t.Fatalf("dry-run CreateOfflineTask: %v", err)
+	}
+	if !res.DryRun || !res.OK {
+		t.Fatalf("expected dry-run ok result, got %+v", res)
+	}
+	if atomic.LoadInt32(&hits) != 0 {
+		t.Fatalf("dry-run sent %d outbound requests", hits)
+	}
+
+	liveClient, err := NewClientWithOptions(Options{Cookie: "UID=t; CID=c", OfflineBaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions live: %v", err)
+	}
+	if _, err := liveClient.CreateOfflineTask(context.Background(), OfflineTaskRequest{URL: "   "}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("empty url: want ErrInvalidArgument, got %v", err)
+	}
+	if _, err := liveClient.CreateOfflineTask(context.Background(), OfflineTaskRequest{URL: "ed2k://|file|x|1|tooshort|/"}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("invalid ed2k: want ErrInvalidArgument, got %v", err)
+	}
+
+	unconfigured, err := NewClientWithOptions(Options{Cookie: "", OfflineBaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions unconfigured: %v", err)
+	}
+	if _, err := unconfigured.CreateOfflineTask(context.Background(), OfflineTaskRequest{URL: "magnet:?xt=urn:btih:x"}); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("missing cookie: want ErrNotConfigured, got %v", err)
+	}
+}
+
+func TestCloud115CreateOfflineTaskMissingSign(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" && r.URL.Query().Get("ac") == "space" {
+			_, _ = w.Write([]byte(`{"state":true}`))
+			return
+		}
+		t.Errorf("add_task_url should not be called when sign/time missing")
+		_, _ = w.Write([]byte(`{"state":true}`))
+	}))
+	defer srv.Close()
+
+	client, err := NewClientWithOptions(Options{Cookie: "UID=t; CID=c", OfflineBaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+	_, err = client.CreateOfflineTask(context.Background(), OfflineTaskRequest{URL: "magnet:?xt=urn:btih:x"})
+	if err == nil || !strings.Contains(err.Error(), "missing sign/time") {
+		t.Fatalf("want missing sign/time error, got %v", err)
+	}
+}
+
+func TestNormalizeED2KURL(t *testing.T) {
+	link := "ed2k://|file|movie.mkv|999|abcdefabcdefabcdefabcdefabcdefab|/"
+	if got := NormalizeED2KURL("  " + link + "  "); got != link {
+		t.Fatalf("trimmed link = %q, want %q", got, link)
+	}
+	if got := NormalizeED2KURL("text before " + link + " text after"); got != link {
+		t.Fatalf("embedded link = %q, want %q", got, link)
+	}
+	if got := NormalizeED2KURL("ed2k://|file|x|1|nothexhexnothexhexnothexno|/"); got != "" {
+		t.Fatalf("invalid ed2k should not match, got %q", got)
+	}
+	if got := NormalizeED2KURL("magnet:?xt=urn:btih:x"); got != "" {
+		t.Fatalf("magnet should not match ed2k regex, got %q", got)
+	}
+}
