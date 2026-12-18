@@ -18,6 +18,14 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 	if !def.Enabled {
 		return nil, resources.Disabled
 	}
+	if q.Automatic {
+		if s.HDHiveGapDryRun(ctx) || s.HDHiveSource(ctx) == "symedia" {
+			return nil, resources.Disabled
+		}
+		if err := s.checkGapUnlockRate(ctx); err != nil {
+			return nil, err
+		}
+	}
 	client := s.activeHDHiveClient(ctx)
 	if client == nil || !client.Configured() {
 		return nil, resources.Unauthorized
@@ -49,7 +57,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 	items, _ := found["items"].([]HDHiveSearchItem)
 	rows := make([]map[string]any, 0, len(items))
 	blocked := false
-	balance, known := hdhiveNumber(account["points"])
+	balance, balanceKnown := hdhiveNumber(account["points"])
 	for _, item := range items {
 		if item.Slug == "" || (item.MediaType != "" && mediaType != "" && item.MediaType != mediaType) ||
 			(item.TMDBID != "" && tmdbID != "" && item.TMDBID != tmdbID) {
@@ -65,6 +73,17 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		}
 		data["validate_status"] = "valid"
 		data["title"], data["name"], data["slug"] = item.Title, item.Title, item.Slug
+		known := item.PointsCost > 0
+		for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
+			if value, ok := hdhiveNumber(data[key]); ok && value == item.PointsCost {
+				known = true
+			}
+		}
+		if q.Automatic && !s.gapUnlockPointsAllowed(ctx, item.Unlocked, known, item.PointsCost) {
+			blocked = true
+			continue
+		}
+		data["unlock_points_known"] = known
 		data["unlock_points"], data["is_unlocked"] = item.PointsCost, item.Unlocked
 		if data["share_size"] == nil {
 			data["share_size"] = item.Size
@@ -75,7 +94,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if data["description"] == nil {
 			data["description"] = item.SourceGroup
 		}
-		if !item.Unlocked && item.PointsCost > 0 && ((known && item.PointsCost > balance) ||
+		if !item.Unlocked && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
 			(q.MaxUnlockPoints != nil && item.PointsCost > *q.MaxUnlockPoints)) {
 			blocked = true
 			continue

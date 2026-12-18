@@ -35,6 +35,10 @@ func (s *Service) ResourceSourceOrder(ctx context.Context) string {
 }
 
 func (s *Service) TransferAiyingResource(ctx context.Context, slug string, dryRun bool) (map[string]any, error) {
+	return s.transferAiyingResource(ctx, slug, dryRun, false)
+}
+
+func (s *Service) transferAiyingResource(ctx context.Context, slug string, dryRun, worker bool) (map[string]any, error) {
 	if s.aiyingTransfers == nil {
 		return nil, errors.New("爱影转存未配置")
 	}
@@ -54,16 +58,7 @@ func (s *Service) TransferAiyingResource(ctx context.Context, slug string, dryRu
 		return nil, errors.New("爱影候选已过期，请重新搜索")
 	}
 
-	identity := candidate.URL
-	if candidate.Kind == "ed2k" {
-		if fields := strings.Split(identity, "|"); len(fields) >= 6 {
-			identity = strings.ToLower(fields[4])
-		}
-	} else if _, code, ok := strings.Cut(identity, "/s/"); ok {
-		identity = code
-	}
-	digest := sha256.Sum256([]byte(candidate.Kind + "\x00" + identity))
-	key := "aiying:" + hex.EncodeToString(digest[:])
+	key := aiyingTransferKey(candidate)
 	marks, err := s.ListTransferMarks(ctx)
 	if err != nil {
 		return nil, errors.New("无法检查转存标记")
@@ -93,7 +88,10 @@ func (s *Service) TransferAiyingResource(ctx context.Context, slug string, dryRu
 		if deleteErr := s.DeleteTransferMark(writeCtx, key); deleteErr != nil {
 			return nil, errors.New("请求尚未发送，但清理转存标记失败")
 		}
-		return nil, errors.New("请求尚未发送，请检查 115 配置与目标目录")
+		if !worker {
+			return nil, errors.New("请求尚未发送，请检查 115 配置与目标目录")
+		}
+		return nil, resources.ErrTransferNotStarted
 	}
 	if err != nil {
 		return nil, errors.New("115 提交结果待核验，请先检查 115 与转存标记")
@@ -114,11 +112,27 @@ func (s *Service) TransferAiyingResource(ctx context.Context, slug string, dryRu
 	default:
 		return nil, errors.New("115 未返回明确回执，请先检查 115 与转存标记")
 	}
+	if worker {
+		mark.Status = "autofill_" + mark.Status
+	}
 	if _, err = s.CreateTransferMark(writeCtx, mark); err != nil {
 		return nil, errors.New("115 已确认提交，转存标记更新失败，请勿重复提交")
 	}
 	return map[string]any{"status": "success", "provider": "aiying", "data": map[string]any{"status": mark.Status},
-		"resource_kind": candidate.Kind, "message": message}, nil
+		"resource_kind": candidate.Kind, "message": message, "transferred": true}, nil
+}
+
+func aiyingTransferKey(candidate resources.TransferCandidate) string {
+	identity := candidate.URL
+	if candidate.Kind == "ed2k" {
+		if fields := strings.Split(identity, "|"); len(fields) >= 6 {
+			identity = strings.ToLower(fields[4])
+		}
+	} else if _, code, ok := strings.Cut(identity, "/s/"); ok {
+		identity = code
+	}
+	digest := sha256.Sum256([]byte(candidate.Kind + "\x00" + identity))
+	return "aiying:" + hex.EncodeToString(digest[:])
 }
 
 func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request, slug string, dryRun bool, tmdbID int64, season int, markRequestPending bool) {

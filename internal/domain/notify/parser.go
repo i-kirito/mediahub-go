@@ -49,6 +49,7 @@ type Event struct {
 	ItemType           string         `json:"item_type,omitempty"`
 	SeriesID           string         `json:"series_id,omitempty"`
 	SeriesName         string         `json:"series_name,omitempty"`
+	SeasonKnown        bool           `json:"-"`
 	SeasonNumber       int            `json:"season_number,omitempty"`
 	EpisodeNumber      int            `json:"episode_number,omitempty"`
 	ProductionYear     int            `json:"production_year,omitempty"`
@@ -285,6 +286,7 @@ func parseWebhookRaw(raw map[string]any) (*Event, error) {
 		ev.SeriesID = firstStringCI(item, "SeriesId", "series_id")
 		ev.SeriesName = firstStringCI(item, "SeriesName", "series_name")
 		ev.SeasonNumber = firstIntCI(item, "ParentIndexNumber", "season_number", "season")
+		ev.SeasonKnown = explicitZero(item, "ParentIndexNumber", "season_number", "season")
 		ev.EpisodeNumber = firstIntCI(item, "IndexNumber", "episode_number", "episode")
 		ev.ProductionYear = firstIntCI(item, "ProductionYear", "production_year", "year")
 		ev.CommunityRating = firstFloat64CI(item, "CommunityRating", "community_rating", "rating")
@@ -459,9 +461,10 @@ func applyFBZWebhook(raw map[string]any, ev *Event) {
 }
 
 type fbzEpisodeEntry struct {
-	season  int
-	episode int
-	itemID  string
+	seasonKnown bool
+	season      int
+	episode     int
+	itemID      string
 }
 
 var fbzDedupeEpisodeRe = regexp.MustCompile(`(?i)s(\d+)e(\d+)`)
@@ -491,7 +494,7 @@ func extractFBZEpisodes(meta map[string]any) []fbzEpisodeEntry {
 		season, _ := strconv.Atoi(m[1])
 		episode, _ := strconv.Atoi(m[2])
 		entries = append(entries, fbzEpisodeEntry{
-			season:  season,
+			season: season, seasonKnown: true,
 			episode: episode,
 			itemID:  stringAt(itemIDs, i),
 		})
@@ -530,24 +533,24 @@ func parseFBZEpisodeRange(defaultSeason int, raw string) []fbzEpisodeEntry {
 		season, _ := strconv.Atoi(m[1])
 		start, _ := strconv.Atoi(m[2])
 		end, _ := strconv.Atoi(m[4])
-		return episodeEntries(season, start, end)
+		return episodeEntries(season, start, end, true)
 	}
 	if m := fbzRangeSameSeasonRe.FindStringSubmatch(s); len(m) == 4 {
 		season, _ := strconv.Atoi(m[1])
 		start, _ := strconv.Atoi(m[2])
 		end, _ := strconv.Atoi(m[3])
-		return episodeEntries(season, start, end)
+		return episodeEntries(season, start, end, true)
 	}
 	if m := fbzSingleSeasonRe.FindStringSubmatch(s); len(m) == 3 {
 		season, _ := strconv.Atoi(m[1])
 		episode, _ := strconv.Atoi(m[2])
-		return []fbzEpisodeEntry{{season: season, episode: episode}}
+		return []fbzEpisodeEntry{{season: season, seasonKnown: true, episode: episode}}
 	}
 	if m := fbzRangeNoSeasonRe.FindStringSubmatch(s); len(m) == 3 {
 		season := defaultSeason
 		start, _ := strconv.Atoi(m[1])
 		end, _ := strconv.Atoi(m[2])
-		return episodeEntries(season, start, end)
+		return episodeEntries(season, start, end, false)
 	}
 	if m := fbzSingleNoSeasonRe.FindStringSubmatch(s); len(m) == 2 {
 		episode, _ := strconv.Atoi(m[1])
@@ -556,13 +559,13 @@ func parseFBZEpisodeRange(defaultSeason int, raw string) []fbzEpisodeEntry {
 	return nil
 }
 
-func episodeEntries(season, start, end int) []fbzEpisodeEntry {
+func episodeEntries(season, start, end int, seasonKnown bool) []fbzEpisodeEntry {
 	if start <= 0 || end < start {
 		return nil
 	}
 	entries := make([]fbzEpisodeEntry, 0, end-start+1)
 	for ep := start; ep <= end; ep++ {
-		entries = append(entries, fbzEpisodeEntry{season: season, episode: ep})
+		entries = append(entries, fbzEpisodeEntry{season: season, seasonKnown: seasonKnown, episode: ep})
 	}
 	return entries
 }
@@ -584,6 +587,7 @@ func applyFBZEpisodeEvent(ev *Event, meta map[string]any, topTitle string, entry
 		stripBrackets(topTitle),
 	)
 	ev.SeasonNumber = entry.season
+	ev.SeasonKnown = explicitZero(meta, "seasonNumber", "season_number") || entry.seasonKnown
 	ev.EpisodeNumber = entry.episode
 	ev.ItemID = entry.itemID
 	if ev.Title == "" {
@@ -808,6 +812,15 @@ func firstBoolCI(m map[string]any, keys ...string) (bool, bool) {
 		}
 	}
 	return false, false
+}
+
+func explicitZero(m map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		if value, ok := lookupCI(m, key); ok && value != nil {
+			return fmt.Sprint(value) == "0"
+		}
+	}
+	return false
 }
 
 func lookupCI(m map[string]any, key string) (any, bool) {

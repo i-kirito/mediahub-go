@@ -13,6 +13,7 @@ const (
 )
 
 type Query struct {
+	Automatic       bool   `json:"-"`
 	Title           string `json:"title"`
 	MediaType       string `json:"media_type"`
 	TMDBID          int    `json:"tmdb_id"`

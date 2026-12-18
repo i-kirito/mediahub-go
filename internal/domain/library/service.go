@@ -166,24 +166,27 @@ func (osLocalFileOps) RemoveFile(_ context.Context, path string) error {
 
 // Service implements Core Media Library Ops (gaps, dedupe, and refiner).
 type Service struct {
-	emby              EmbyClient
-	tmdb              TMDBClient
-	cms               CMSClient
-	cloud115          Cloud115Client
-	gapResources      []GapResourceSearcher
+	emby               EmbyClient
+	tmdb               TMDBClient
+	cms                CMSClient
+	cloud115           Cloud115Client
+	gapResources       []GapResourceSearcher
 	resourceRouter     *resources.MultiSourceRouter
 	aiyingTransfers    AiyingTransfers
 	markRequestPending func(context.Context, int64, int) error
 	aiyingTransferMu   sync.Mutex
-	fbz               FBZMissingClient
-	fbzCache          fbzGapCache
-	gapOffline        GapOfflineSubmitter
-	refinerSearcher   RefinerSearcher
-	refinerTransferer RefinerTransferer
-	localFiles        LocalFileOps
-	logger            *logx.Logger
-	nowFn             func() time.Time
-	dryRun            bool
+	fbz                FBZMissingClient
+	fbzCache           fbzGapCache
+	fbzTMDBMu          sync.Mutex
+	fbzTMDB            map[string]fbzSeriesTMDBEntry
+	autoFill           gapAutoFillWorker
+	gapOffline         GapOfflineSubmitter
+	refinerSearcher    RefinerSearcher
+	refinerTransferer  RefinerTransferer
+	localFiles         LocalFileOps
+	logger             *logx.Logger
+	nowFn              func() time.Time
+	dryRun             bool
 
 	dbReader *sql.DB
 	dbWriter *sql.DB

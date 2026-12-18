@@ -154,9 +154,12 @@ type pwaIconInfo struct {
 }
 
 type proxyPWAHandler struct {
-	deps       Dependencies
-	cache      *imageProxyCache
-	httpClient *http.Client
+	deps         Dependencies
+	cache        *imageProxyCache
+	httpClient   *http.Client
+	imageGate    chan struct{}
+	imageMu      sync.Mutex
+	imageFlights map[string]*imageFlight
 
 	pwaMu  sync.RWMutex
 	pwaCfg pwaConfigState
@@ -177,12 +180,14 @@ type smartTitleTarget struct {
 
 func newProxyPWAHandler(deps Dependencies) *proxyPWAHandler {
 	h := &proxyPWAHandler{
-		deps:      deps,
-		cache:     newImageProxyCache(),
-		smartIDs:  make(map[string]smartTitleTarget),
-		smartGate: make(chan struct{}, 6),
+		deps:         deps,
+		cache:        newImageProxyCache(),
+		imageGate:    make(chan struct{}, 8),
+		imageFlights: make(map[string]*imageFlight),
+		smartIDs:     make(map[string]smartTitleTarget),
+		smartGate:    make(chan struct{}, 6),
 		httpClient: &http.Client{
-			Timeout: 5 * time.Second,
+			Timeout: 15 * time.Second,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -252,63 +257,116 @@ func (h *proxyPWAHandler) embyBaseAndKey() (string, string, bool) {
 	return strings.TrimRight(u.String(), "/"), strings.TrimSpace(h.deps.Config.EmbyAPIKey), true
 }
 
-func (h *proxyPWAHandler) proxyEmbyImage(w http.ResponseWriter, r *http.Request, cacheKey, embyRelPath string) bool {
-	if cached, ok := h.cache.get(cacheKey); ok {
-		w.Header().Set("Content-Type", cached.contentType)
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Header().Set("X-Proxy-Cache", "HIT")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(cached.body)
-		return true
-	}
+type imageFlight struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	image   cachedImage
+	status  int
+}
 
+func (h *proxyPWAHandler) proxyEmbyImage(w http.ResponseWriter, r *http.Request, cacheKey, embyRelPath string) bool {
+	return h.proxyEmbyImageStatus(w, r, cacheKey, embyRelPath) == http.StatusOK
+}
+
+func (h *proxyPWAHandler) proxyEmbyImageStatus(w http.ResponseWriter, r *http.Request, key, path string) int {
+	if r.Context().Err() != nil {
+		return 0
+	}
+	h.imageMu.Lock()
+	if img, ok := h.cache.get(key); ok {
+		h.imageMu.Unlock()
+		writeProxyImage(w, img, "HIT")
+		return http.StatusOK
+	}
+	flight := h.imageFlights[key]
+	if flight == nil {
+		ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+		flight = &imageFlight{done: make(chan struct{}), cancel: cancel}
+		h.imageFlights[key] = flight
+		go func() {
+			defer cancel()
+			img, status := h.fetchProxyImage(ctx, path)
+			h.imageMu.Lock()
+			if h.imageFlights[key] == flight {
+				if status == http.StatusOK {
+					h.cache.set(key, img)
+				}
+				delete(h.imageFlights, key)
+			}
+			flight.image, flight.status = img, status
+			close(flight.done)
+			h.imageMu.Unlock()
+		}()
+	}
+	flight.waiters++
+	h.imageMu.Unlock()
+
+	select {
+	case <-r.Context().Done():
+		h.imageMu.Lock()
+		flight.waiters--
+		if flight.waiters == 0 && h.imageFlights[key] == flight {
+			delete(h.imageFlights, key)
+			flight.cancel()
+		}
+		h.imageMu.Unlock()
+		return 0
+	case <-flight.done:
+		if r.Context().Err() != nil {
+			return 0
+		}
+		if flight.status == http.StatusOK {
+			writeProxyImage(w, flight.image, "MISS")
+		}
+		return flight.status
+	}
+}
+
+func writeProxyImage(w http.ResponseWriter, img cachedImage, cache string) {
+	w.Header().Set("Content-Type", img.contentType)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-Proxy-Cache", cache)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(img.body)
+}
+
+func (h *proxyPWAHandler) fetchProxyImage(ctx context.Context, path string) (cachedImage, int) {
+	select {
+	case h.imageGate <- struct{}{}:
+		defer func() { <-h.imageGate }()
+	case <-ctx.Done():
+		return cachedImage{}, 0
+	}
 	baseURL, apiKey, ok := h.embyBaseAndKey()
 	if !ok {
-		return false
+		return cachedImage{}, 0
 	}
-
-	targetURL := baseURL + embyRelPath
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
 	if err != nil {
-		return false
+		return cachedImage{}, 0
 	}
 	req.Header.Set("User-Agent", mediaHubUserAgent)
 	if apiKey != "" {
 		req.Header.Set("X-Emby-Token", apiKey)
 	}
-
 	resp, err := h.httpClient.Do(req)
 	if err != nil {
-		return false
+		return cachedImage{}, 0
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return cachedImage{}, resp.StatusCode
 	}
-
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProxyImageBytes+1))
 	if err != nil || len(body) == 0 || len(body) > maxProxyImageBytes {
-		return false
+		return cachedImage{}, 0
 	}
-
 	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
 		ct = "image/jpeg"
 	}
-
-	h.cache.set(cacheKey, cachedImage{
-		contentType: ct,
-		body:        body,
-		expiresAt:   time.Now().Add(proxyCacheTTL),
-	})
-
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	w.Header().Set("X-Proxy-Cache", "MISS")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
-	return true
+	return cachedImage{contentType: ct, body: body, expiresAt: time.Now().Add(proxyCacheTTL)}, http.StatusOK
 }
 
 func (h *proxyPWAHandler) handleProxyItemImage(w http.ResponseWriter, r *http.Request) {
@@ -342,18 +400,23 @@ func (h *proxyPWAHandler) handleGapPoster(w http.ResponseWriter, r *http.Request
 		http.NotFound(w, r)
 		return
 	}
-	rel := fmt.Sprintf("/Items/%s/Images/Primary?maxWidth=300&quality=78", url.PathEscape(itemID))
-	if h.proxyEmbyImage(w, r, "gap-poster:"+itemID, rel) {
-		return
-	}
-	// Cached gap rows can carry series IDs that FBZ no longer knows; resolve the
-	// poster by the series title before giving up.
-	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	render := imageRenderParams{query: "?maxWidth=300&quality=78", cache: ":w300q78"}
-	if name != "" && h.trySmartImageFallback(w, r, itemID, "Primary", name, render) {
+	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
+	if safeEmbyIDRe.MatchString(tag) {
+		render.query += "&tag=" + url.QueryEscape(tag)
+		render.cache += ":" + tag
+	}
+	rel := fmt.Sprintf("/Items/%s/Images/Primary%s", url.PathEscape(itemID), render.query)
+	status := h.proxyEmbyImageStatus(w, r, "gap-poster:"+itemID+render.cache, rel)
+	if status == http.StatusOK {
 		return
 	}
-	// Keep the gaps page image-free instead of emitting a browser 404.
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	fallback := imageRenderParams{query: "?maxWidth=300&quality=78", cache: ":w300q78"}
+	if status == http.StatusNotFound && r.Context().Err() == nil && name != "" && h.trySmartImageFallback(w, r, itemID, "Primary", name, fallback) {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, "/static/img/logo-app.png", http.StatusFound)
 }
 

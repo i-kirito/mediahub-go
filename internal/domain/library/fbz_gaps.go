@@ -28,10 +28,11 @@ type FBZMissingClient interface {
 }
 
 type fbzGapCache struct {
-	mu      sync.Mutex
-	rows    []GapRecord
-	summary emby.FBZMissingSummary
-	fetched time.Time
+	refreshMu sync.Mutex
+	mu        sync.Mutex
+	rows      []GapRecord
+	summary   emby.FBZMissingSummary
+	fetched   time.Time
 }
 
 func WithFBZMissingClient(client FBZMissingClient) Option {
@@ -60,27 +61,62 @@ func (s *Service) nativeGaps(ctx context.Context) bool {
 	return s.gapSetting(ctx, "gap_data_source", selfScan) == fbzNative
 }
 
-func (s *Service) fbzGaps(ctx context.Context, refresh bool) ([]GapRecord, emby.FBZMissingSummary, time.Time, error) {
+func (s *Service) rawFBZGaps(ctx context.Context, refresh bool) ([]GapRecord, emby.FBZMissingSummary, time.Time, error) {
 	if s.fbz == nil {
 		return nil, emby.FBZMissingSummary{}, time.Time{}, errors.New("FBZ 未配置，请检查 EMBY_HOST 和 EMBY_API_KEY")
 	}
 	cache := &s.fbzCache
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if refresh || cache.rows == nil || s.nowFn().Sub(cache.fetched) >= fbzCacheTTL {
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		rows, summary, err := fetchFBZGaps(ctx, s.fbz)
-		if err != nil {
-			return nil, summary, time.Time{}, err
-		}
-		cache.rows, cache.summary, cache.fetched = rows, summary, s.nowFn().UTC()
+	snapshot := func() ([]GapRecord, emby.FBZMissingSummary, time.Time) {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		return slices.Clone(cache.rows), cache.summary, cache.fetched
 	}
-	rows := slices.Clone(cache.rows)
+	rows, summary, fetched := snapshot()
+	if !refresh && rows != nil && s.nowFn().Sub(fetched) < fbzCacheTTL {
+		return rows, summary, fetched, nil
+	}
+	cache.refreshMu.Lock()
+	defer cache.refreshMu.Unlock()
+	if !refresh {
+		rows, summary, fetched = snapshot()
+		if rows != nil && s.nowFn().Sub(fetched) < fbzCacheTTL {
+			return rows, summary, fetched, nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	rows, summary, err := fetchFBZGaps(ctx, s.fbz)
+	if err != nil {
+		return nil, summary, time.Time{}, err
+	}
+	fetched = s.nowFn().UTC()
+	cache.mu.Lock()
+	cache.rows, cache.summary, cache.fetched = slices.Clone(rows), summary, fetched
+	cache.mu.Unlock()
+	return rows, summary, fetched, nil
+}
+
+func (s *Service) fbzGaps(ctx context.Context, refresh bool) ([]GapRecord, emby.FBZMissingSummary, time.Time, error) {
+	rows, summary, fetched, err := s.rawFBZGaps(ctx, refresh)
+	if err != nil {
+		return nil, summary, fetched, err
+	}
 	rows = s.filterFBZIgnored(ctx, rows)
 	marks, err := s.ListTransferMarks(ctx)
 	if err != nil {
-		return nil, cache.summary, cache.fetched, errors.New("无法读取本地转存标记")
+		return nil, summary, fetched, errors.New("无法读取本地转存标记")
+	}
+	if s.dbReader != nil {
+		states, err := s.gapAutoFillStates(ctx)
+		if err != nil {
+			return nil, summary, fetched, err
+		}
+		rows = slices.DeleteFunc(rows, func(r GapRecord) bool { return states[episodeKey(r)].status == gapCompleted })
+		for i, row := range rows {
+			if states[episodeKey(row)].status == gapWaiting {
+				rows[i].Status = 1
+			}
+		}
 	}
 	type markKey struct {
 		series string
@@ -112,7 +148,7 @@ func (s *Service) fbzGaps(ctx context.Context, refresh bool) ([]GapRecord, emby.
 			rows[i].Status = 1
 		}
 	}
-	return rows, cache.summary, cache.fetched, nil
+	return rows, summary, fetched, nil
 }
 
 func (s *Service) filterFBZIgnored(ctx context.Context, rows []GapRecord) []GapRecord {
@@ -203,7 +239,7 @@ func fetchFBZGaps(ctx context.Context, client FBZMissingClient) ([]GapRecord, em
 			}
 			seen[key] = true
 			rows = append(rows, GapRecord{
-				ID: int64(len(rows) + 1), SeriesID: id, SeriesName: item.SeriesTitle, SeasonNumber: item.Season,
+				ID: int64(len(rows) + 1), SeriesPosterTag: item.SeriesPosterTag, SeriesID: id, SeriesName: item.SeriesTitle, SeasonNumber: item.Season,
 				EpisodeNumber: item.Episode, EpisodeName: item.Title, AirDate: item.AirDate, TMDBID: string(item.TMDBID),
 				LibraryID: string(item.LibraryID), LibraryName: firstNonEmptyString(item.LibraryName, byLibrary[string(item.LibraryID)]),
 			})
@@ -333,4 +369,46 @@ func (s *Service) saveGapSettings(ctx context.Context, values map[string]any) er
 		}
 	}
 	return tx.Commit()
+}
+
+type fbzSeriesTMDBEntry struct {
+	id      int
+	expires time.Time
+}
+
+func (s *Service) fbzSeriesTMDBID(ctx context.Context, seriesID string) int {
+	client, ok := s.fbz.(interface {
+		FBZSeriesTMDBID(context.Context, string) (int, error)
+	})
+	if !ok || !safeGapIDRe.MatchString(seriesID) {
+		return 0
+	}
+	s.fbzTMDBMu.Lock()
+	entry, found := s.fbzTMDB[seriesID]
+	s.fbzTMDBMu.Unlock()
+	if found && s.nowFn().Before(entry.expires) {
+		return entry.id
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	id, err := client.FBZSeriesTMDBID(ctx, seriesID)
+	if err != nil {
+		return 0
+	}
+	s.fbzTMDBMu.Lock()
+	defer s.fbzTMDBMu.Unlock()
+	if s.fbzTMDB == nil {
+		s.fbzTMDB = make(map[string]fbzSeriesTMDBEntry)
+	}
+	if len(s.fbzTMDB) >= 2048 {
+		oldest := seriesID
+		for key, item := range s.fbzTMDB {
+			if oldest == seriesID || item.expires.Before(s.fbzTMDB[oldest].expires) {
+				oldest = key
+			}
+		}
+		delete(s.fbzTMDB, oldest)
+	}
+	s.fbzTMDB[seriesID] = fbzSeriesTMDBEntry{id, s.nowFn().Add(6 * time.Hour)}
+	return id
 }

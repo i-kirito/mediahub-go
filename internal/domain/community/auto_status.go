@@ -3,6 +3,7 @@ package community
 import (
 	"context"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -527,4 +528,29 @@ func HDHiveResourceMatches(q resources.Query, item map[string]any) bool {
 		episodes[ep] = struct{}{}
 	}
 	return hdhiveResourceCoverage(item, q.Season, episodes) == "match"
+}
+
+// HDHiveGapCoverage requires a single identifiable season and explicit episode or pack evidence.
+func HDHiveGapCoverage(q resources.Query, item map[string]any) ([]int, bool) {
+	known, seasons := coverageSeasons(item)
+	if _, match := seasons[q.Season]; !known || !match || len(seasons) != 1 || q.Season <= 0 {
+		return nil, false
+	}
+	for _, key := range []string{"pan_type", "cloud_type"} {
+		if pan := strings.ToLower(anyToString(item[key])); pan != "" && pan != "115" && pan != "115网盘" {
+			return nil, false
+		}
+	}
+	episodes := coverageEpisodes(item, q.Season)
+	out := make([]int, 0, len(episodes))
+	for ep := range episodes {
+		out = append(out, ep)
+	}
+	if len(out) > 0 {
+		sort.Ints(out)
+		return out, true
+	}
+	text := coverageText(item)
+	return nil, strings.Contains(text, "全集") || strings.Contains(text, "整季") ||
+		strings.Contains(text, "全季") || strings.Contains(text, "完结") || strings.Contains(text, "complete")
 }

@@ -1576,7 +1576,7 @@ button,.custom-select-trigger{border-radius:10px!important}
                             <i class="fa-solid fa-photo-film text-2xl"></i>
                             <span class="text-[10px] font-bold">暂无封面</span>
                         </div>
-                        <img :src="seriesPoster(series)" crossorigin="anonymous" loading="lazy" decoding="async" :data-color-done="false" :onload="`applyThemeColor(this, 'card-${series.series_id}')`" onerror="this.style.display='none'" class="relative z-10 w-full h-full object-cover group-hover/poster:scale-105 transition-transform duration-700 bg-gray-100 dark:bg-[#2C2C2E]">
+                        <img :src="seriesPoster(series)" crossorigin="anonymous" loading="lazy" decoding="async" :data-color-done="false" @load="applyThemeColor($event.target, 'card-' + series.series_id)" onerror="this.style.display='none'" class="relative z-10 w-full h-full object-cover group-hover/poster:scale-105 transition-transform duration-700 bg-gray-100 dark:bg-[#2C2C2E]">
                         <div class="absolute inset-0 z-20 bg-black/40 opacity-0 group-hover/poster:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
                             <i class="fa-solid fa-play text-white/90 text-3xl drop-shadow-lg"></i>
                         </div>
@@ -1849,6 +1849,52 @@ button,.custom-select-trigger{border-radius:10px!important}
             </div>
 
             <div class="flex-1 min-h-[180px] overflow-y-auto p-4 mac-scrollbar space-y-3 bg-gray-50/30 dark:bg-black/10">
+
+                <section class="rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#242426] p-3 space-y-3 text-[12px]">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h4 class="font-bold">定时补集巡检</h4>
+                        <span role="status" class="text-gray-600 dark:text-gray-300" x-text="workerStatus.running ? '运行中' : (workerStatus.config?.enabled ? '等待巡检' : '定时关闭')"></span>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 text-gray-600 dark:text-gray-300">
+                        <span x-text="'上次：' + (shortDateTime(workerStatus.last_run?.finished_at) || '暂无')"></span>
+                        <span x-text="'下次：' + (shortDateTime(workerStatus.next_run_at) || '暂无')"></span>
+                    </div>
+                    <p x-show="workerError || workerPreview" role="status" class="break-words" x-text="workerError || workerPreview"></p>
+                    <details>
+                        <summary class="cursor-pointer font-semibold">巡检设置</summary>
+                        <form x-show="workerConfig" @submit.prevent="saveWorkerConfig()" class="mt-2 grid grid-cols-2 gap-2">
+                            <label class="flex items-center gap-2"><input type="checkbox" x-model="workerConfig.enabled">开启定时巡检</label>
+                            <label class="flex items-center gap-2"><input type="checkbox" x-model="workerConfig.notify_enabled">企微通知</label>
+                            <template x-for="field in workerFields" :key="field.key">
+                                <label class="flex flex-col gap-1">
+                                    <span x-text="field.label"></span>
+                                    <input x-model.number="workerConfig[field.key]" type="number" :min="field.min" :max="field.max" required class="w-full rounded-md border border-gray-200 dark:border-white/10 bg-transparent px-2 py-1">
+                                </label>
+                            </template>
+                            <button type="submit" :disabled="workerBusy" class="col-span-2 justify-self-start rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">保存设置</button>
+                        </form>
+                    </details>
+                    <div class="flex flex-wrap gap-2">
+                        <button type="button" @click="runWorker(true)" :disabled="!workerConfig || workerBusy || workerStatus.running" class="rounded-lg bg-gray-100 px-3 py-1.5 font-semibold dark:bg-white/10 disabled:opacity-50">模拟预演（Dry-Run）</button>
+                        <button type="button" @click="runWorker(false)" :disabled="!workerConfig || workerBusy || workerStatus.running" class="rounded-lg bg-cyan-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">立即执行一轮</button>
+                    </div>
+                    <details x-show="workerStatus.history?.length">
+                        <summary class="cursor-pointer font-semibold">最近执行记录</summary>
+                        <div class="overflow-x-auto">
+                            <table class="mt-2 w-full text-left">
+                                <thead><tr><th>完成时间</th><th>巡检结果</th></tr></thead>
+                                <tbody>
+                                    <template x-for="(run, index) in (workerStatus.history || [])" :key="index">
+                                        <tr class="border-t border-gray-100 dark:border-white/10">
+                                            <td class="whitespace-nowrap py-1 pr-2" x-text="shortDateTime(run.finished_at)"></td>
+                                            <td class="py-1" x-text="workerRunSummary(run)"></td>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                </section>
                 <template x-if="autoFillPanel.loading">
                     <div class="py-20 text-center text-gray-400 apple-card !shadow-none !border-dashed"><i class="fa-solid fa-circle-notch fa-spin text-2xl"></i></div>
                 </template>
@@ -1882,8 +1928,8 @@ button,.custom-select-trigger{border-radius:10px!important}
                                         </span>
                                         <button type="button"
                                                 @click="toggleAutoFillJob(job)"
-                                                :disabled="job.view_state !== 'current' || !autoFillEnabled || !autoFillCache.available"
-                                                :title="job.view_state !== 'current' ? job.view_message : (!autoFillEnabled ? '请先启用全局自动补季/集' : '')"
+                                                :disabled="job.view_state !== 'current' || !autoFillCache.available"
+                                                :title="job.view_state !== 'current' ? job.view_message : ''"
                                                 class="h-8 px-3 rounded-lg text-[11px] font-bold border shadow-sm transition-all active:scale-95"
                                                 :class="job.enabled
                                                     ? 'bg-emerald-50 text-emerald-600 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'
@@ -2775,6 +2821,19 @@ document.addEventListener('alpine:init', () => {
         autoFillCache: { available: false, complete: false, created_at: '' },
         autoFillBusy: false,
         autoFillRun: { is_running: false, progress: 0, total: 0, processed: 0, current_item: '', error: '' },
+        workerConfig: null,
+        workerStatus: {},
+        workerBusy: false,
+        workerError: '',
+        workerPreview: '',
+        workerFields: [
+            { key: 'interval_minutes', label: '巡检间隔（分钟）', min: 10, max: 1440 },
+            { key: 'max_series_per_run', label: '每轮剧集上限', min: 1, max: 50 },
+            { key: 'waiting_cooldown_hours', label: '待入库冷却（小时）', min: 1, max: 8760 },
+            { key: 'airing_backoff_hours', label: '近 14 天播出无源冷却（小时）', min: 1, max: 8760 },
+            { key: 'ended_backoff_hours', label: '旧集无源冷却（小时）', min: 1, max: 8760 },
+            { key: 'max_retries', label: '待入库最多重试次数', min: 0, max: 100 },
+        ],
         autoFillPanel: { open: false, loading: false, filter: 'all', query: '' },
         copiedTitleKey: '',
         _gapTitleCopyTimer: null,
@@ -4325,7 +4384,10 @@ document.addEventListener('alpine:init', () => {
                 if (document.hidden || this.isScanning || this.movieBatch.active) return;
                 this.checkStatusSilent();
                 this.loadTransferMarks();
-                if (this.autoFillPanel.open) this.loadAutoFillJobs();
+                if (this.autoFillPanel.open) {
+                    this.loadAutoFillJobs();
+                    this.loadWorkerStatus();
+                }
             }, 15000);
         },
 
@@ -4786,10 +4848,66 @@ document.addEventListener('alpine:init', () => {
             this.autoFillPanel.filter = 'all';
             this.autoFillPanel.query = '';
             this.loadAutoFillJobs(true);
+            this.loadWorkerStatus(true);
         },
 
         closeAutoFillPanel() {
             this.autoFillPanel.open = false;
+        },
+
+        async workerRequest(path, payload) {
+            const options = payload === undefined ? { cache: 'no-store' } : {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+            };
+            const response = await fetch('/api/gaps/auto-fill/' + path, options);
+            const result = await response.json();
+            if (!response.ok || result.status !== 'success') throw new Error(result.message || '巡检请求失败');
+            return result.data;
+        },
+
+        async loadWorkerStatus(refreshConfig = false) {
+            try {
+                const status = await this.workerRequest('status');
+                this.workerStatus = status;
+                if (refreshConfig || !this.workerConfig) this.workerConfig = { ...status.config };
+            } catch (error) {
+                if (refreshConfig) this.workerError = error.message;
+            }
+        },
+
+        async saveWorkerConfig() {
+            this.workerBusy = true;
+            this.workerError = '';
+            try {
+                this.workerConfig = await this.workerRequest('config', this.workerConfig);
+                await this.loadWorkerStatus();
+            } catch (error) {
+                this.workerError = error.message;
+            } finally {
+                this.workerBusy = false;
+            }
+        },
+
+        workerRunSummary(run) {
+            if (run.error) return run.error;
+            if (run.dry_run) return '预演：' + run.series + ' 部剧，' + run.eligible + ' 集待核对';
+            const details = '检查 ' + run.series + ' 部 · 爱影 ' + run.aiying + ' 次 · 影巢 ' + run.hdhive + ' 次 · 待入库 ' + run.waiting_library + ' 集 · 无资源 ' + run.no_resource + ' 集 · 人工 ' + run.manual_required + ' 集';
+            return details + (run.limit_reason ? ' · 来源触及配额或限制' : '') + (run.notice_error ? ' · 企微发送失败' : '');
+        },
+
+        async runWorker(dryRun) {
+            this.workerBusy = true;
+            this.workerError = '';
+            this.workerPreview = '';
+            try {
+                const run = await this.workerRequest('run', { dry_run: dryRun });
+                if (run.dry_run) this.workerPreview = this.workerRunSummary(run);
+                await this.loadWorkerStatus();
+            } catch (error) {
+                this.workerError = error.message;
+            } finally {
+                this.workerBusy = false;
+            }
         },
 
         autoFillActiveJobs() {
@@ -4824,6 +4942,7 @@ document.addEventListener('alpine:init', () => {
                 error: { label: '失败', icon: 'fa-triangle-exclamation', className: 'bg-red-50 dark:bg-red-500/10 text-red-700 dark:text-red-300' },
                 blocked: { label: '已阻止', icon: 'fa-ban', className: 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300' },
                 disabled: { label: '已关闭', icon: 'fa-pause', className: 'bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400' },
+                waiting_library: { label: '待入库', icon: 'fa-clock', className: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-300' },
                 waiting: { label: '等待', icon: 'fa-clock', className: 'bg-gray-100 dark:bg-white/5 text-gray-600 dark:text-gray-300' },
             };
             return map[status] || map.waiting;
@@ -4835,7 +4954,7 @@ document.addEventListener('alpine:init', () => {
             if (filter === 'unverified') return job.view_state === 'unverified';
             if (job.view_state !== 'current') return false;
             if (filter === 'matched') return this.autoFillJobResults(job).length > 0;
-            if (filter === 'waiting') return ['waiting', 'searching', 'transferring'].includes(status) && !!job?.enabled;
+            if (filter === 'waiting') return ['waiting', 'searching', 'transferring', 'waiting_library'].includes(status) && !!job?.enabled;
             if (filter === 'completed') return status === 'completed';
             if (filter === 'issues') return ['error', 'blocked'].includes(status);
             return true;

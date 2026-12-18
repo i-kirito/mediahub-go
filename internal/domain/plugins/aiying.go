@@ -313,7 +313,12 @@ func (s *Service) SearchAiying(ctx context.Context, q resources.Query) ([]map[st
 	}
 	s.aiying.knownAuthorization.Store(1)
 	out := make([]map[string]any, 0, len(rows))
+	quota, _ := s.aiying.engine.Status()
+	offlineDry := q.Automatic && s.configBool(ctx, "cloud115", "offline_dry_run", true)
 	for _, c := range rows {
+		if offlineDry && c.Kind == "ed2k" {
+			continue
+		}
 		slug, err := s.cacheAiying(q, c)
 		if err != nil {
 			return nil, resources.Failed
@@ -323,7 +328,11 @@ func (s *Service) SearchAiying(ctx context.Context, q resources.Query) ([]map[st
 			"source": []string{"115"}, "video_resolution": []string{c.Quality}, "share_size": c.Size, "remark": c.Scope,
 			"season": c.Season, "episode_numbers": c.Episodes, "type": "115", "pan_type": "115",
 			"unlock_points": 0, "is_unlocked": true, "validate_status": "valid",
+			"provider_backoff": quota.BackoffReason,
 		})
+	}
+	if len(out) == 0 && quota.BackoffReason != "" {
+		return nil, quota.BackoffReason
 	}
 	return out, nil
 }
@@ -353,7 +362,7 @@ func (s *Service) cacheAiying(q resources.Query, c aiying.Candidate) (string, er
 		delete(s.aiying.cache, oldestKey)
 	}
 	s.aiying.cache[slug] = aiyingCacheEntry{hit: resources.TransferCandidate{
-		Title: c.Title, URL: c.URL, Password: c.Password, Kind: c.Kind, Query: q, Season: c.Season, Episodes: c.Episodes,
+		Title: c.Title, URL: c.URL, Password: c.Password, Kind: c.Kind, Query: q, Season: c.Season, Episodes: c.Episodes, Through: c.Through,
 	}, expires: now.Add(aiyingTTL)}
 	return slug, nil
 }
@@ -377,12 +386,16 @@ func (s *Service) TransferAiying(ctx context.Context, c resources.TransferCandid
 	if c.Kind != "ed2k" && c.Kind != "115" {
 		return nil, resources.ErrTransferNotStarted
 	}
-	cid, _, err := s.cloud115Target(ctx, c.Kind == "ed2k")
+	// Automatic share and offline transfers use the same configured library intake directory.
+	cid, _, err := s.cloud115Target(ctx, c.Kind == "ed2k" && !c.Query.Automatic)
 	if err != nil || (cid == "0" && !s.dryRun && !s.configBool(ctx, "cloud115", "dry_run", true)) {
 		return nil, resources.ErrTransferNotStarted
 	}
 	var result map[string]any
 	if c.Kind == "ed2k" {
+		if c.Query.Automatic && s.configBool(ctx, "cloud115", "offline_dry_run", true) {
+			return map[string]any{"dry_run": true}, nil
+		}
 		result, err = s.TransferCloud115Offline(ctx, Cloud115OfflineRequest{URL: c.URL, TargetCID: cid})
 	} else {
 		result, err = s.TransferCloud115Link(ctx, Cloud115TransferRequest{ShareURL: c.URL, Passcode: c.Password, TargetCID: cid})

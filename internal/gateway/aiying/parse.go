@@ -32,22 +32,25 @@ type Candidate struct {
 	Scope    string
 	Season   int
 	Episodes []int
+	Through  int
 }
 
 var (
-	shareLink    = regexp.MustCompile(`(?i)(?:https?://)?(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com)/s/[a-z0-9_-]+(?:\?[^\s<>"'\x60，。；【】]*)?`)
-	ed2kLink     = regexp.MustCompile(`(?i)ed2k://\|file\|[^|\r\n]+\|[0-9]+\|[a-f0-9]{32}(?:\|h=[a-z2-7]{32})?\|/[^\s<>\x60，。；【】]*`)
-	passcode     = regexp.MustCompile(`(?i)(?:提取码|访问码|密码|password)\s*[:：=]?\s*([a-z0-9]{3,12})`)
-	tmdbLabel    = regexp.MustCompile(`(?i)(?:tmdb(?:[ _-]*id)?[\s_:#=-]*|themoviedb\.org/(?:tv|movie)/)([0-9]+)`)
-	seasonLabel  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])S([0-9]{1,2})(?:\b|E|[^a-z0-9])|第\s*([0-9]{1,2}|[一二两三四五六七八九十]+)\s*季`)
-	episodeTail  = regexp.MustCompile(`(?i)^E(?:P)?[0-9]|^[0-9]`)
-	episodeLabel = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:S[0-9]{1,2}[ ._-]*)?E(?:P)?([0-9]{1,3})(?:\s*[-~–—]\s*E?(?:P)?([0-9]{1,3}))?|第\s*([0-9]{1,3})(?:\s*[-~–—]\s*([0-9]{1,3}))?\s*集`)
-	packLabel    = regexp.MustCompile(`(?i)全集|全季|整季|完结|complete(?:\s+season)?|全\s*[0-9]+\s*集`)
-	qualityLabel = regexp.MustCompile(`(?i)2160p|1080p|720p|4K|8K|remux`)
-	sizeLabel    = regexp.MustCompile(`(?i)[0-9]+(?:\.[0-9]+)?\s*(?:TB|GB|MB|TiB|GiB|MiB)`)
-	unsafeSearch = regexp.MustCompile(`(?i)://|(?:115\.com|115cdn\.com|anxia\.com)\s*/|^[/!@]`)
-	movieLabel   = regexp.MustCompile(`(?i)[\[【]\s*(?:[^\s\]】]{0,12}电影|movie|film)\s*[\]】]`)
-	tvLabel      = regexp.MustCompile(`(?i)[\[【]\s*(?:电视剧|剧集|连续剧|短剧|国产剧|美剧|韩剧|日剧|动漫|综艺|tv)\s*[\]】]`)
+	shareLink      = regexp.MustCompile(`(?i)(?:https?://)?(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com)/s/[a-z0-9_-]+(?:\?[^\s<>"'\x60，。；【】]*)?`)
+	ed2kLink       = regexp.MustCompile(`(?i)ed2k://\|file\|[^|\r\n]+\|[0-9]+\|[a-f0-9]{32}(?:\|h=[a-z2-7]{32})?\|/[^\s<>\x60，。；【】]*`)
+	passcode       = regexp.MustCompile(`(?i)(?:提取码|访问码|密码|password)\s*[:：=]?\s*([a-z0-9]{3,12})`)
+	tmdbLabel      = regexp.MustCompile(`(?i)(?:tmdb(?:[ _-]*id)?[\s_:#=-]*|themoviedb\.org/(?:tv|movie)/)([0-9]+)`)
+	seasonLabel    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])S([0-9]{1,2})(?:\b|E|[^a-z0-9])|第\s*([0-9]{1,2}|[一二两三四五六七八九十]+)\s*季`)
+	episodeTail    = regexp.MustCompile(`(?i)^E(?:P)?[0-9]|^[0-9]`)
+	episodeLabel   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:S[0-9]{1,2}[ ._-]*)?E(?:P)?([0-9]{1,3})(?:\s*[-~–—]\s*E?(?:P)?([0-9]{1,3}))?|第\s*([0-9]{1,3})(?:\s*[-~–—]\s*([0-9]{1,3}))?\s*集`)
+	packTotalLabel = regexp.MustCompile(`全\s*([0-9]+)\s*集`)
+	packLabel      = regexp.MustCompile(`(?i)全集|全季|整季|完结|complete(?:\s+season)?|全\s*[0-9]+\s*集`)
+	ongoingLabel   = regexp.MustCompile(`更(?:新)?至\s*(?:第\s*)?([0-9]+)\s*集|热更`)
+	qualityLabel   = regexp.MustCompile(`(?i)2160p|1080p|720p|4K|8K|remux`)
+	sizeLabel      = regexp.MustCompile(`(?i)[0-9]+(?:\.[0-9]+)?\s*(?:[TGM](?:i?B)?)\b`)
+	unsafeSearch   = regexp.MustCompile(`(?i)://|(?:115\.com|115cdn\.com|anxia\.com)\s*/|^[/!@]`)
+	movieLabel     = regexp.MustCompile(`(?i)[\[【]\s*(?:[^\s\]】]{0,12}电影|movie|film)\s*[\]】]`)
+	tvLabel        = regexp.MustCompile(`(?i)[\[【]\s*(?:电视剧|剧集|连续剧|短剧|国产剧|美剧|韩剧|日剧|动漫|综艺|tv)\s*[\]】]`)
 )
 
 func Parse(m Message, q resources.Query, allowPack bool) []Candidate {
@@ -209,11 +212,12 @@ func matchScope(c *Candidate, label string, q resources.Query, allowPack bool) b
 		season = n
 	}
 	episodes := []int{}
-	for _, span := range episodeLabel.FindAllStringIndex(label, -1) {
-		if episodeTail.MatchString(label[span[1]:]) {
+	episodeText := ongoingLabel.ReplaceAllString(label, " ")
+	for _, span := range episodeLabel.FindAllStringIndex(episodeText, -1) {
+		if episodeTail.MatchString(episodeText[span[1]:]) {
 			return false
 		}
-		m := episodeLabel.FindStringSubmatch(label[span[0]:span[1]])
+		m := episodeLabel.FindStringSubmatch(episodeText[span[0]:span[1]])
 		first, _ := strconv.Atoi(m[1] + m[3])
 		last, _ := strconv.Atoi(m[2] + m[4])
 		if last == 0 {
@@ -232,17 +236,31 @@ func matchScope(c *Candidate, label string, q resources.Query, allowPack bool) b
 	if q.MediaType == "tv" && movieLabel.MatchString(label) {
 		return false
 	}
+	pack := packLabel.MatchString(label)
+	if season == 0 && q.MediaType == "tv" && q.Season == 1 && allowPack && (pack || ongoingLabel.MatchString(label)) {
+		season, pack = 1, true
+
+	}
 	if q.Season > 0 && season != q.Season {
 		return false
 	}
 	if q.MediaType == "tv" && season == 0 {
 		return false
 	}
-	if season > 0 && len(episodes) == 0 && !packLabel.MatchString(label) {
+	if season > 0 && len(episodes) == 0 && !pack {
 		return false
 	}
+	if len(episodes) == 0 && season > 0 && pack {
+		c.Through, _ = strconv.Atoi(firstMatch(ongoingLabel, label))
+		if c.Through == 0 {
+			c.Through, _ = strconv.Atoi(firstMatch(packTotalLabel, label))
+		}
+	}
 	if len(q.Episodes) > 0 {
-		if len(episodes) == 0 && (!allowPack || !packLabel.MatchString(label)) {
+		if c.Through > 0 && !slices.ContainsFunc(q.Episodes, func(ep int) bool { return ep <= c.Through }) {
+			return false
+		}
+		if len(episodes) == 0 && (!allowPack || !pack) {
 			return false
 		}
 		for _, ep := range episodes {

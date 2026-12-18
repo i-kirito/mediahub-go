@@ -160,6 +160,7 @@ type Service struct {
 	cms           CMSClient
 	telegram      TelegramClient
 	gapMatcher    GapMatcher
+	gapUnlockMu   sync.Mutex
 	hdhive        HDHiveClient
 	hdhiveSymedia HDHiveClient
 	hdhiveDirect  HDHiveClient

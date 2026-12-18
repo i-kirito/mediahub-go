@@ -39,6 +39,7 @@ func (s *Service) MountGapsCompatRoutes(r chi.Router) {
 
 	// Auto-fill toggles (3)
 	r.Get("/api/gaps/auto-fill", s.handleGapGetAutoFill)
+	s.mountGapAutoFillRoutes(r)
 	r.Post("/api/gaps/auto-fill/toggle", s.handleGapToggleAutoFill)
 	r.Post("/api/gaps/auto-fill/toggle-all", s.handleGapToggleAutoFillAll)
 
@@ -300,12 +301,18 @@ func groupGapRecordsForFrontend(items []GapRecord) []map[string]any {
 		}
 		a, ok := bySeries[key]
 		if !ok {
-			posterURL := "/api/gaps/poster/" + rec.SeriesID
+			posterURL := "/api/gaps/poster/" + url.PathEscape(rec.SeriesID)
+			params := url.Values{}
 			if name := strings.TrimSpace(rec.SeriesName); name != "" {
-				// The series title lets the poster proxy fall back when FBZ no longer
-				// knows the cached series_id (stale ID after a library rebuild).
-				posterURL += "?name=" + url.QueryEscape(name)
+				params.Set("name", name)
 			}
+			if tag := strings.TrimSpace(rec.SeriesPosterTag); tag != "" {
+				params.Set("tag", tag)
+			}
+			if len(params) > 0 {
+				posterURL += "?" + params.Encode()
+			}
+
 			a = &agg{item: map[string]any{
 				"series_id":    rec.SeriesID,
 				"series_name":  rec.SeriesName,
@@ -497,6 +504,46 @@ func (s *Service) handleGapLibraries(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleGapGetAutoFill(w http.ResponseWriter, r *http.Request) {
 	state := s.readKVMap(r.Context(), "gaps_auto_fill")
+	state["enabled"], _ = state["_all"].(bool)
+	if rows, err := s.gapAutoFillRows(r.Context(), s.nativeGaps(r.Context()), true); err == nil {
+		if states, err := s.gapAutoFillStates(r.Context()); err == nil {
+			jobs := map[gapEpisodeKey]map[string]any{}
+			ordered := []map[string]any{}
+			for _, row := range rows {
+				if row.Status != 0 || row.EpisodeNumber <= 0 || row.SeasonNumber < 0 {
+					continue
+				}
+				ep := states[episodeKey(row)]
+				if ep.status == gapCompleted {
+					continue
+				}
+				key := gapEpisodeKey{row.SeriesID, row.SeasonNumber, 0}
+				job := jobs[key]
+				if job == nil {
+					enabled, explicit := state[row.SeriesID].(bool)
+					if !explicit {
+						enabled, _ = state["_all"].(bool)
+					}
+					job = map[string]any{"series_id": row.SeriesID, "series_name": row.SeriesName,
+						"season_number": row.SeasonNumber, "library_name": row.LibraryName, "view_state": "current",
+						"enabled": enabled, "registered": false, "episodes": []int{}, "status": "waiting"}
+					jobs[key] = job
+					ordered = append(ordered, job)
+				}
+				job["episodes"] = append(job["episodes"].([]int), row.EpisodeNumber)
+				if ep.status == gapManual || (ep.status == gapWaiting && job["status"] != "blocked") {
+					job["registered"] = true
+					job["status"] = ep.status
+					if ep.status == gapManual {
+						job["status"], job["last_message"] = "blocked", ep.detail
+					}
+				}
+			}
+			state["jobs"] = ordered
+			state["cache"] = map[string]bool{"available": true, "complete": true}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"data":   state,
@@ -864,7 +911,11 @@ func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) 
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body)
 	q := strings.TrimSpace(firstNonEmptyString(body.Query, body.Keyword, body.Title, body.SeriesName))
-	if q == "" && body.TMDBID == "" {
+	tmdbID, _ := strconv.Atoi(string(body.TMDBID))
+	if tmdbID <= 0 && body.Source != "hhkan" && s.resourceRouter != nil && s.nativeGaps(r.Context()) {
+		tmdbID = s.fbzSeriesTMDBID(r.Context(), string(body.SeriesID))
+	}
+	if q == "" && tmdbID <= 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": []any{}, "results": []any{}})
 		return
 	}
@@ -940,7 +991,6 @@ func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) 
 	providers := make([]map[string]any, 0)
 	var routed resources.Result
 	if s.resourceRouter != nil && body.Source != "hhkan" {
-		tmdbID, _ := strconv.Atoi(string(body.TMDBID))
 		routed = s.resourceRouter.Search(r.Context(), resources.Query{
 			Title: q, TMDBID: tmdbID, SeriesID: string(body.SeriesID), Season: body.Season, Episodes: body.Episodes,
 			MediaType: firstNonEmptyString(body.MediaType, body.Type), Limit: body.Limit, MaxUnlockPoints: body.MaxUnlockPoints,

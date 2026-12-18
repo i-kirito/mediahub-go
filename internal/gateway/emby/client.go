@@ -72,6 +72,7 @@ func IsNonPlayableContainerType(itemType string) bool {
 
 // ItemQueryOptions filters Emby GET /Items queries.
 type ItemQueryOptions struct {
+	IDs             []string
 	ParentID        string
 	SeriesID        string
 	IncludeTypes    []string
@@ -646,6 +647,9 @@ func (c *HTTPClient) QueryItems(ctx context.Context, opts ItemQueryOptions) ([]M
 	}
 	q := url.Values{}
 	q.Set("Fields", fields)
+	if len(opts.IDs) > 0 {
+		q.Set("Ids", strings.Join(opts.IDs, ","))
+	}
 	if opts.Recursive {
 		q.Set("Recursive", "true")
 	}

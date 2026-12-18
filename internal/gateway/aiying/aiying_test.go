@@ -129,6 +129,7 @@ type fakeConversation struct {
 	next     int
 	clicks   []string
 	onSend   func(context.Context) error
+	clickErr error
 	closed   func()
 	query    string
 }
@@ -154,7 +155,7 @@ func (f *fakeConversation) Next(ctx context.Context, _ int32, previous *Message)
 }
 func (f *fakeConversation) Click(_ context.Context, _ Message, b Button) error {
 	f.clicks = append(f.clicks, b.Data)
-	return nil
+	return f.clickErr
 }
 func (f *fakeConversation) Close() {
 	if f.closed != nil {
@@ -176,7 +177,7 @@ func TestSearchPaginatesEditedReplyAndDeduplicates(t *testing.T) {
 	}}
 	e := NewEngine(func(context.Context, Config) (Conversation, error) { return conn, nil })
 	out, err := e.Search(context.Background(), testConfig(), resources.Query{Title: "Severance", Season: 2, MediaType: "tv", Episodes: []int{3}})
-	if err != nil || len(out) != 2 || !reflect.DeepEqual(conn.clicks, []string{next}) || conn.query != "Severance S02" {
+	if err != nil || len(out) != 2 || !reflect.DeepEqual(conn.clicks, []string{next}) || conn.query != "Severance" {
 		t.Fatalf("search=%v err=%v clicks=%v query=%q", out, err, conn.clicks, conn.query)
 	}
 }

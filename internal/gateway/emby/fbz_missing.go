@@ -48,16 +48,17 @@ type FBZMissingSummary struct {
 }
 
 type FBZMissingEpisode struct {
-	SeriesID    FBZID  `json:"seriesId"`
-	SeriesTitle string `json:"seriesTitle"`
-	Season      int    `json:"seasonNumber"`
-	Episode     int    `json:"episodeNumber"`
-	Title       string `json:"episodeTitle"`
-	AirDate     string `json:"airDate"`
-	Status      string `json:"status"`
-	TMDBID      FBZID  `json:"tmdbId"`
-	LibraryID   FBZID  `json:"libraryId"`
-	LibraryName string `json:"libraryName"`
+	SeriesID        FBZID  `json:"seriesId"`
+	SeriesPosterTag string `json:"seriesPosterTag"`
+	SeriesTitle     string `json:"seriesTitle"`
+	Season          int    `json:"seasonNumber"`
+	Episode         int    `json:"episodeNumber"`
+	Title           string `json:"episodeTitle"`
+	AirDate         string `json:"airDate"`
+	Status          string `json:"status"`
+	TMDBID          FBZID  `json:"tmdbId"`
+	LibraryID       FBZID  `json:"libraryId"`
+	LibraryName     string `json:"libraryName"`
 }
 
 type FBZMissingPage struct {
@@ -113,4 +114,24 @@ func (c *HTTPClient) fbzMissingRequest(ctx context.Context, suffix string, query
 	root := &HTTPClient{baseURL: strings.TrimSuffix(c.baseURL, "/emby"), apiKey: c.apiKey, httpClient: &httpClient,
 		clientName: c.clientName, deviceName: c.deviceName, deviceID: c.deviceID, clientVersion: c.clientVersion}
 	return root.doRaw(ctx, http.MethodGet, "/api/admin/missing-episodes"+suffix, query, nil, true)
+}
+
+// FBZSeriesTMDBID reads only the provider identifiers of the requested series.
+func (c *HTTPClient) FBZSeriesTMDBID(ctx context.Context, seriesID string) (int, error) {
+	items, err := c.QueryItems(ctx, ItemQueryOptions{IDs: []string{seriesID}, Fields: "ProviderIds"})
+	if err != nil {
+		return 0, err
+	}
+	for _, item := range items {
+		if item.ID != seriesID {
+			continue
+		}
+		for provider, value := range item.ProviderIDs {
+			if strings.EqualFold(provider, "Tmdb") {
+				id, _ := strconv.Atoi(strings.TrimSpace(value))
+				return max(0, id), nil
+			}
+		}
+	}
+	return 0, nil
 }

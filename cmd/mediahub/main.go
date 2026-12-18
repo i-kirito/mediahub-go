@@ -756,6 +756,11 @@ func run() error {
 		AcceptHDHive: community.HDHiveResourceMatches,
 	}
 	librarySvc.AttachResourceRouter(resourceRouter, pluginsSvc)
+	librarySvc.AttachGapAutoFill(pluginsSvc.TransferHDHiveGap, community.HDHiveGapCoverage, pluginsSvc.HDHiveGapDryRun,
+		pluginsSvc.HDHiveGapPointsLimit, notifySvc.SendGapAutoFillSummary)
+	notifySvc.AttachGapEpisodeAdded(librarySvc.GapEpisodeAdded)
+	librarySvc.StartGapAutoFillWorker(ctx)
+	defer librarySvc.StopGapAutoFillWorker()
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
 	communitySvc.AttachResourceRouter(resourceRouter, librarySvc.TransferAiyingResource)
 
@@ -865,6 +870,7 @@ func run() error {
 
 	cleanupBackground := func() {
 		cancelRun()
+		librarySvc.StopGapAutoFillWorker()
 		pluginsSvc.StopHDHiveAutoCheckin()
 		pluginsSvc.CloseAiying()
 		communitySvc.StopBotRuntime()
@@ -969,6 +975,7 @@ func run() error {
 	}
 
 	cancelRun()
+	librarySvc.StopGapAutoFillWorker()
 	pluginsSvc.StopHDHiveAutoCheckin()
 	pluginsSvc.CloseAiying()
 	communitySvc.StopBotRuntime()

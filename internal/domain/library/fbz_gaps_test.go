@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"mediahub-go/internal/domain/resources"
 
 	"mediahub-go/internal/gateway/emby"
 )
@@ -37,7 +40,7 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 			switch r.URL.Query().Get("cursor") {
 			case "":
 				fmt.Fprint(w, `{"items":[
-					{"seriesId":"S1","seriesTitle":"Severance","seasonNumber":2,"episodeNumber":3,"status":"missing","airDate":"2025-01-29","libraryId":"L1","tmdbId":42},
+					{"seriesId":"S1","seriesTitle":"Severance","seriesPosterTag":"rev1","seasonNumber":2,"episodeNumber":3,"status":"missing","airDate":"2025-01-29","libraryId":"L1","tmdbId":42},
 					{"seriesId":"S1","seasonNumber":2,"episodeNumber":4,"status":"unaired"},
 					{"seriesId":"S2","seasonNumber":1,"episodeNumber":1,"status":"ignored"}
 				],"nextCursor":"v/+=1"}`)
@@ -99,6 +102,7 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 			Results []struct {
 				SeriesName  string `json:"series_name"`
 				LibraryName string `json:"library_name"`
+				Poster      string `json:"poster"`
 				AutoFill    bool   `json:"auto_fill"`
 				Gaps        []struct {
 					Episode, Status int
@@ -110,6 +114,10 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil || len(out.Data.Results) != 1 {
 		t.Fatal(rec.Body.String())
 	}
+	if out.Data.Results[0].Poster != "/api/gaps/poster/S1?name=Severance&tag=rev1" {
+		t.Fatal(out.Data.Results[0].Poster)
+	}
+
 	series := out.Data.Results[0]
 	if series.SeriesName != "Severance" || series.LibraryName != "TV" || !series.AutoFill || len(series.Gaps) != 2 ||
 		series.Gaps[0].Episode != 3 || series.Gaps[0].Status != 1 || series.Gaps[0].Date != "2025-01-29" || series.Gaps[1].Episode != 5 {
@@ -211,5 +219,50 @@ func TestFBZGapsOverlayLocalIgnoresAndMaxItemsCap(t *testing.T) {
 	// Verify 20000 total items cap in fetchFBZGaps.
 	if _, _, err := fetchFBZGaps(ctx, hugeFBZClient{pages: 41, per: 500}); err == nil || !strings.Contains(err.Error(), "安全上限") {
 		t.Fatalf("expected safety limit error above 20000 items, got %v", err)
+	}
+}
+
+func TestFBZSeriesTMDBLookupAndPosterURL(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/Items" || r.URL.Query().Get("Ids") != "abc" || r.URL.Query().Get("Fields") != "ProviderIds" {
+			t.Error(r.URL)
+		}
+		fmt.Fprint(w, `{"Items":[{"Id":"wrong","ProviderIds":{"Tmdb":"111"}},{"Id":"abc","ProviderIds":{"Tmdb":"207347"}}]}`)
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	now := time.Now()
+	s := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithFBZMissingClient(emby.NewClient(server.URL, "fixture", 0)), WithClock(func() time.Time { return now }))
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveGapSettings(ctx, map[string]any{"gap_data_source": fbzNative}); err != nil {
+		t.Fatal(err)
+	}
+	var tmdb int
+	s.AttachResourceRouter(&resources.MultiSourceRouter{HDHive: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+		tmdb = q.TMDBID
+		return nil, nil
+	}}, nil)
+	router := s.Routes()
+	for i := range 3 {
+		if i == 2 {
+			now = now.Add(7 * time.Hour)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("POST", "/api/gaps/search_hdhive", strings.NewReader(`{"series_id":"abc","title":"遮天","tmdb_id":0}`)))
+		if rec.Code != 200 || tmdb != 207347 {
+			t.Fatal(rec.Code, rec.Body.String(), tmdb)
+		}
+	}
+	if calls != 2 {
+		t.Fatal(calls)
+	}
+	grouped := groupGapRecordsForFrontend([]GapRecord{{SeriesID: "abc", SeriesName: "A&B", SeriesPosterTag: "tag1"}})
+	if grouped[0]["poster"] != "/api/gaps/poster/abc?name=A%26B&tag=tag1" {
+		t.Fatal(grouped)
 	}
 }

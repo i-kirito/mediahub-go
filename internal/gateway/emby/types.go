@@ -157,6 +157,7 @@ type SessionInfo struct {
 
 // MediaItem mirrors an Emby library item returned by /Items or /Users/{id}/Items/Latest.
 type MediaItem struct {
+	LocationType          string            `json:"LocationType,omitempty"`
 	ID                    string            `json:"Id"`
 	Name                  string            `json:"Name"`
 	OriginalTitle         string            `json:"OriginalTitle,omitempty"`

@@ -3,8 +3,8 @@ package aiying
 import (
 	"context"
 	"errors"
-	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -148,7 +148,7 @@ func (e *Engine) Search(ctx context.Context, cfg Config, q resources.Query) ([]C
 		return nil, resources.Unauthorized
 	}
 	title := strings.TrimSpace(q.Title)
-	if title == "" && q.TMDBID > 0 {
+	if q.TMDBID > 0 {
 		title = strconv.Itoa(q.TMDBID)
 	}
 	if title == "" || len([]rune(title)) > 150 || strings.ContainsAny(title, "\r\n\x00") || unsafeSearch.MatchString(title) {
@@ -216,6 +216,9 @@ func (e *Engine) Search(ctx context.Context, cfg Config, q resources.Query) ([]C
 	if saveErr := e.persistQuota(accountingCtx); saveErr != nil && err == nil && len(rows) == 0 {
 		err = resources.Failed
 	}
+	if len(rows) > 0 {
+		return rows, nil
+	}
 	return rows, err
 }
 
@@ -236,9 +239,6 @@ func (e *Engine) exchange(ctx context.Context, cfg Config, q resources.Query, ti
 		return nil, resources.Failed
 	}
 
-	if q.Season > 0 && title == q.Title {
-		title += fmt.Sprintf(" S%02d", q.Season)
-	}
 	sent, err := conv.Send(ctx, title)
 	if err != nil {
 		return nil, err
@@ -260,13 +260,17 @@ func (e *Engine) exchange(ctx context.Context, cfg Config, q resources.Query, ti
 			return out, err
 		}
 		if m.ID <= sent {
-			return nil, resources.Failed
+			return out, resources.Failed
 		}
 		if err := e.observe(m.Text); err != nil {
 			if err == resources.NoMatch && len(out) > 0 {
 				return out, nil
 			}
 			return out, err
+		}
+		if previous != nil && pageNumber.ReplaceAllString(m.Text, "") == pageNumber.ReplaceAllString(previous.Text, "") &&
+			slices.Equal(m.Entities, previous.Entities) {
+			break
 		}
 		if declared := firstMatch(pageNumber, m.Text); declared != "" || previous != nil {
 			n, _ := strconv.Atoi(declared)

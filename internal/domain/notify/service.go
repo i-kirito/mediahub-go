@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -197,6 +198,7 @@ type RuntimeBotConfigUpdate struct {
 // 300s episode debounce aggregation, auto-delete scheduling, DryRun shadow switch,
 // and chi HTTP endpoints.
 type Service struct {
+	gapEpisodeAdded func(context.Context, string, int, int) error
 	cfgMu           sync.RWMutex
 	cfg             Config
 	tg              telegram.Client
@@ -789,6 +791,14 @@ func (s *Service) HandleEvent(ctx context.Context, ev *Event) DispatchResult {
 
 	switch ev.EventType {
 	case EventLibraryNew:
+		if s.gapEpisodeAdded != nil && ev.SeriesID != "" && ev.EpisodeNumber > 0 &&
+			(ev.SeasonNumber > 0 || ev.SeasonKnown) {
+			if err := s.gapEpisodeAdded(ctx, ev.SeriesID, ev.SeasonNumber, ev.EpisodeNumber); err != nil {
+				if s.logger != nil {
+					s.logger.Warn("could not reconcile gaps from library event")
+				}
+			}
+		}
 		if s.isLibraryNotifyDisabled() {
 			return DispatchResult{
 				Outcome: OutcomeIgnored,
@@ -2016,4 +2026,25 @@ func truncateStr(s string, maxRunes int) string {
 		return string(r)
 	}
 	return string(r[:maxRunes]) + "..."
+}
+
+// AttachGapEpisodeAdded registers the reconciliation callback before serving webhooks.
+func (s *Service) AttachGapEpisodeAdded(fn func(context.Context, string, int, int) error) {
+	s.gapEpisodeAdded = fn
+}
+
+// SendGapAutoFillSummary sends the inspection summary through the configured WeCom client.
+func (s *Service) SendGapAutoFillSummary(ctx context.Context, message string) error {
+	if s.cfg.DryRun || s.isNotifyDisabled() {
+		return nil
+	}
+	if s.wecom == nil || !s.wecom.Configured() {
+		return errors.New("企微未配置")
+	}
+	if err := s.wecom.SendText(ctx, message); err != nil {
+		s.recordDelivery(ctx, "system", "gap.autofill", OutcomeError, "wecom_send_failed", message, nil)
+		return err
+	}
+	s.recordDelivery(ctx, "system", "gap.autofill", OutcomeSent, "", message, []string{"wecom"})
+	return nil
 }

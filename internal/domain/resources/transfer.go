@@ -13,4 +13,5 @@ type TransferCandidate struct {
 	Query    Query
 	Season   int
 	Episodes []int
+	Through  int
 }

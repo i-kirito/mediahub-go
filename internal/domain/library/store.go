@@ -86,7 +86,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		return nil
 	}
 
-	stmts := []string{
+	stmts := append([]string{
 		`CREATE TABLE IF NOT EXISTS gap_config (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL DEFAULT '',
@@ -255,7 +255,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			details_json TEXT NOT NULL DEFAULT '{}',
 			created_at TEXT NOT NULL
 		)`,
-	}
+	}, gapAutoFillSchema...)
 
 	for _, stmt := range stmts {
 		if _, err := s.writer.ExecContext(ctx, stmt); err != nil {
@@ -490,7 +490,10 @@ func (s *Store) ListGapRecords(ctx context.Context, f GapListFilter) ([]GapRecor
 		return filtered[offset:end], total, nil
 	}
 
-	var where []string
+	where := []string{`(status = 2 OR NOT EXISTS (
+  SELECT 1 FROM gap_autofill_state AS af WHERE af.series_id=gap_records.series_id
+   AND af.season_number=gap_records.season_number AND af.episode_number=gap_records.episode_number AND af.status='completed'
+ ))`}
 	var args []any
 	if v := strings.TrimSpace(f.SeriesID); v != "" {
 		where = append(where, `series_id = ?`)

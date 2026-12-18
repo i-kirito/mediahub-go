@@ -139,19 +139,20 @@ func clampLimit(limit, def, max int) int {
 
 // GapRecord represents a single missing episode detected for a series.
 type GapRecord struct {
-	ID            int64  `json:"id"`
-	SeriesID      string `json:"series_id"`
-	SeriesName    string `json:"series_name"`
-	TMDBID        string `json:"tmdb_id,omitempty"`
-	LibraryID     string `json:"library_id,omitempty"`
-	LibraryName   string `json:"library_name,omitempty"`
-	SeasonNumber  int    `json:"season_number"`
-	EpisodeNumber int    `json:"episode_number"`
-	EpisodeName   string `json:"episode_name,omitempty"`
-	AirDate       string `json:"air_date,omitempty"`
-	Status        int    `json:"status"` // 0=missing, 1=marked/transferring, 2=ignored
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	SeriesPosterTag string `json:"series_poster_tag,omitempty"`
+	ID              int64  `json:"id"`
+	SeriesID        string `json:"series_id"`
+	SeriesName      string `json:"series_name"`
+	TMDBID          string `json:"tmdb_id,omitempty"`
+	LibraryID       string `json:"library_id,omitempty"`
+	LibraryName     string `json:"library_name,omitempty"`
+	SeasonNumber    int    `json:"season_number"`
+	EpisodeNumber   int    `json:"episode_number"`
+	EpisodeName     string `json:"episode_name,omitempty"`
+	AirDate         string `json:"air_date,omitempty"`
+	Status          int    `json:"status"` // 0=missing, 1=marked/transferring, 2=ignored
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 // GapScanMeta tracks the latest or active gap scan execution metadata.
