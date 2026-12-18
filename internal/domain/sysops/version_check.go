@@ -2,6 +2,7 @@ package sysops
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -78,6 +79,29 @@ func (s *Service) updateCheckImageName() string {
 	return strings.TrimSpace(s.updateCheckImage)
 }
 
+func (s *Service) dockerHubToken(ctx context.Context, client *http.Client, image string) (string, error) {
+	tokenReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubAuthTokenURL+"?service=registry.docker.io&scope=repository:"+url.PathEscape(image)+":pull", nil)
+	if err != nil {
+		return "", err
+	}
+	tokenReq.Header.Set("User-Agent", "MediaHub-Go")
+	tokenResp, err := client.Do(tokenReq)
+	if err != nil {
+		return "", err
+	}
+	defer tokenResp.Body.Close()
+	if tokenResp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("Docker Hub 鉴权 HTTP %d", tokenResp.StatusCode)
+	}
+	var tokenPayload struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(tokenResp.Body, 1<<20)).Decode(&tokenPayload); err != nil || strings.TrimSpace(tokenPayload.Token) == "" {
+		return "", fmt.Errorf("Docker Hub 鉴权响应无效")
+	}
+	return tokenPayload.Token, nil
+}
+
 func (s *Service) currentAppVersionLabel() string {
 	raw, _ := s.loadChangelogMarkdown()
 	if entries := parseChangelogMarkdown(raw); len(entries) > 0 && strings.TrimSpace(entries[0].Version) != "" {
@@ -137,6 +161,9 @@ func (s *Service) SystemVersionCheck(ctx context.Context, refresh bool) (map[str
 		return nil, err
 	}
 	release := s.fetchGitHubChangelogEntry(ctx, repo, latest)
+	if release == nil {
+		release = s.fetchDockerHubChangelogLabel(ctx, image, latest)
+	}
 	updateAvailable := compareVersionLabels(latest, current) > 0
 	tagsURL := fmt.Sprintf("%s/%s/tags", dockerHubTagsPageBase, image)
 
@@ -176,31 +203,16 @@ func (s *Service) fetchLatestDockerHubVersion(ctx context.Context, image string)
 	ctx, cancel := context.WithTimeout(ctx, updateCheckHTTPTimeout)
 	defer cancel()
 
-	tokenReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubAuthTokenURL+"?service=registry.docker.io&scope=repository:"+url.PathEscape(image)+":pull", nil)
-	if err != nil {
-		return "", err
-	}
-	tokenReq.Header.Set("User-Agent", "MediaHub-Go")
-	tokenResp, err := client.Do(tokenReq)
+	token, err := s.dockerHubToken(ctx, client, image)
 	if err != nil {
 		return "", fmt.Errorf("获取云端版本失败: %w", err)
-	}
-	defer tokenResp.Body.Close()
-	if tokenResp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("获取云端版本失败: Docker Hub 鉴权 HTTP %d", tokenResp.StatusCode)
-	}
-	var tokenPayload struct {
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(io.LimitReader(tokenResp.Body, 1<<20)).Decode(&tokenPayload); err != nil || strings.TrimSpace(tokenPayload.Token) == "" {
-		return "", fmt.Errorf("获取云端版本失败: Docker Hub 鉴权响应无效")
 	}
 
 	listReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/tags/list", nil)
 	if err != nil {
 		return "", err
 	}
-	listReq.Header.Set("Authorization", "Bearer "+tokenPayload.Token)
+	listReq.Header.Set("Authorization", "Bearer "+token)
 	listReq.Header.Set("User-Agent", "MediaHub-Go")
 	listResp, err := client.Do(listReq)
 	if err != nil {
@@ -269,6 +281,149 @@ func (s *Service) fetchGitHubChangelogEntry(ctx context.Context, repo, version s
 				"summary":     entry.Summary,
 				"items":       entry.Items,
 				"release_url": fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, version),
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, version string) map[string]any {
+	if version == "" {
+		return nil
+	}
+	client := s.updateCheckHTTPClient()
+	ctx, cancel := context.WithTimeout(ctx, updateCheckHTTPTimeout)
+	defer cancel()
+	token, err := s.dockerHubToken(ctx, client, image)
+	if err != nil {
+		return nil
+	}
+	manifestReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/manifests/"+url.PathEscape(version), nil)
+	if err != nil {
+		return nil
+	}
+	manifestReq.Header.Set("Authorization", "Bearer "+token)
+	manifestReq.Header.Set("Accept", strings.Join([]string{
+		"application/vnd.docker.distribution.manifest.list.v2+json",
+		"application/vnd.docker.distribution.manifest.v2+json",
+		"application/vnd.oci.image.index.v1+json",
+		"application/vnd.oci.image.manifest.v1+json",
+	}, ", "))
+	manifestResp, err := client.Do(manifestReq)
+	if err != nil {
+		return nil
+	}
+	defer manifestResp.Body.Close()
+	if manifestResp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var manifest struct {
+		MediaType string `json:"mediaType"`
+		Manifests []struct {
+			Digest   string `json:"digest"`
+			Platform struct {
+				OS           string `json:"os"`
+				Architecture string `json:"architecture"`
+			} `json:"platform"`
+		} `json:"manifests"`
+		Config struct {
+			Digest string `json:"digest"`
+		} `json:"config"`
+	}
+	if err := json.NewDecoder(io.LimitReader(manifestResp.Body, 4<<20)).Decode(&manifest); err != nil {
+		return nil
+	}
+	configDigest := strings.TrimSpace(manifest.Config.Digest)
+	if configDigest == "" && len(manifest.Manifests) > 0 {
+		for _, item := range manifest.Manifests {
+			if item.Platform.OS == "linux" && item.Platform.Architecture == "amd64" {
+				configDigest = strings.TrimSpace(item.Digest)
+				break
+			}
+		}
+		if configDigest == "" {
+			configDigest = strings.TrimSpace(manifest.Manifests[0].Digest)
+		}
+		if configDigest != "" {
+			// The digest above points to a platform manifest; fetch it to find the config.
+			platReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/manifests/"+url.PathEscape(configDigest), nil)
+			if err != nil {
+				return nil
+			}
+			platReq.Header.Set("Authorization", "Bearer "+token)
+			platReq.Header.Set("Accept", "application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json")
+			platResp, err := client.Do(platReq)
+			if err != nil {
+				return nil
+			}
+			defer platResp.Body.Close()
+			if platResp.StatusCode != http.StatusOK {
+				return nil
+			}
+			var plat struct {
+				Config struct {
+					Digest string `json:"digest"`
+				} `json:"config"`
+			}
+			if err := json.NewDecoder(io.LimitReader(platResp.Body, 1<<20)).Decode(&plat); err == nil {
+				configDigest = strings.TrimSpace(plat.Config.Digest)
+			}
+		}
+	}
+	if configDigest == "" {
+		return nil
+	}
+	blobReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/blobs/"+url.PathEscape(configDigest), nil)
+	if err != nil {
+		return nil
+	}
+	blobReq.Header.Set("Authorization", "Bearer "+token)
+	blobResp, err := client.Do(blobReq)
+	if err != nil {
+		return nil
+	}
+	defer blobResp.Body.Close()
+	if blobResp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var config struct {
+		Config map[string]string `json:"config"`
+	}
+	if err := json.NewDecoder(io.LimitReader(blobResp.Body, 4<<20)).Decode(&config); err != nil {
+		return nil
+	}
+	labels := config.Config
+	if labels == nil {
+		return nil
+	}
+	rawChangelog := ""
+	if encoded := strings.TrimSpace(labels["io.mediahub.changelog_b64"]); encoded != "" {
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			if decoded, err = base64.RawStdEncoding.DecodeString(encoded); err != nil {
+				decoded = nil
+			}
+		}
+		if len(decoded) > 0 {
+			rawChangelog = string(decoded)
+		}
+	}
+	if rawChangelog == "" {
+		rawChangelog = strings.TrimSpace(labels["io.mediahub.changelog"])
+	}
+	if rawChangelog == "" {
+		return nil
+	}
+	entries := parseChangelogMarkdown(rawChangelog)
+	target := strings.TrimPrefix(strings.ToLower(version), "v")
+	for _, entry := range entries {
+		if strings.TrimPrefix(strings.ToLower(strings.TrimSpace(entry.Version)), "v") == target {
+			return map[string]any{
+				"version":     normalizeVersionLabel(entry.Version),
+				"date":        entry.Date,
+				"summary":     entry.Summary,
+				"items":       entry.Items,
+				"release_url": fmt.Sprintf("%s/%s/tags", dockerHubTagsPageBase, image),
 			}
 		}
 	}

@@ -10,6 +10,7 @@ RUN go mod download
 COPY . .
 
 ARG VERSION=2.0.3
+ARG CHANGELOG_B64=""
 ARG COMMIT=local
 ARG BUILD_TIME=unknown
 ARG TARGETOS=linux
@@ -33,6 +34,9 @@ COPY --from=builder /out/mediahub /usr/local/bin/mediahub
 COPY frontend/templates/ /app/templates/
 COPY frontend/static/ /app/static/
 COPY frontend/CHANGELOG.md /app/CHANGELOG.md
+
+LABEL io.mediahub.version="${VERSION}" \
+      io.mediahub.changelog_b64="${CHANGELOG_B64}"
 
 ENV TZ=Asia/Shanghai \
     MH_HOST=0.0.0.0 \
