@@ -173,11 +173,12 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 	dryRun := s.resolveDryRun(req.DryRun)
 	if dryRun {
 		rec := HDHiveCheckinRecord{
-			AccountID: accountID,
-			Mode:      mode,
-			Status:    "dry_run",
-			DryRun:    true,
-			Message:   "dry_run active: upstream HDHive checkin skipped",
+			AccountID:   accountID,
+			TriggerType: strings.TrimSpace(req.TriggerType),
+			Mode:        mode,
+			Status:      "dry_run",
+			DryRun:      true,
+			Message:     "dry_run active: upstream HDHive checkin skipped",
 		}
 		saved, sErr := s.store.addHDHiveCheckin(ctx, rec)
 		if sErr != nil {
@@ -204,6 +205,7 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 	}
 	rec := HDHiveCheckinRecord{
 		AccountID:    accountID,
+		TriggerType:  strings.TrimSpace(req.TriggerType),
 		Mode:         mode,
 		PointsEarned: outcome.PointsEarned,
 		Status:       "success",

@@ -281,9 +281,10 @@ func decodeJSONID(raw json.RawMessage) string {
 
 // HDHiveCheckinRequest triggers a daily HDHive checkin.
 type HDHiveCheckinRequest struct {
-	AccountID string `json:"account_id,omitempty"`
-	Mode      string `json:"mode,omitempty"`
-	DryRun    *bool  `json:"dry_run,omitempty"`
+	AccountID   string `json:"account_id,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+	DryRun      *bool  `json:"dry_run,omitempty"`
+	TriggerType string `json:"trigger_type,omitempty"`
 }
 
 // HDHiveUnlockRequest unlocks an HDHive resource.

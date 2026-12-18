@@ -147,7 +147,27 @@ func (a *CMSHDHiveAdapter) AccountInfo(ctx context.Context) (map[string]any, err
 
 // Checkin is intentionally unsupported: the CMS gateway exposes no checkin op.
 func (a *CMSHDHiveAdapter) Checkin(ctx context.Context, accountID, mode string) (*plugins.HDHiveCheckinOutcome, error) {
-	return nil, fmt.Errorf("hdhive checkin is not supported through the CMS gateway")
+	if !a.Configured() {
+		return nil, cms.ErrNotConfigured
+	}
+	resp, err := a.cms.HDHiveProxy(ctx, "checkin", map[string]any{
+		"is_gambler": strings.EqualFold(strings.TrimSpace(mode), "gambler"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := &plugins.HDHiveCheckinOutcome{Success: true}
+	out.Message = hdhiveStr(resp, "message", "msg")
+	if data, ok := resp["data"].(map[string]any); ok {
+		out.PointsEarned = hdhiveInt(data, "points_earned", "points", "point", "integral", "earned")
+		if out.Message == "" {
+			out.Message = hdhiveStr(data, "message", "msg", "summary")
+		}
+	}
+	if strings.TrimSpace(out.Message) == "" {
+		out.Message = "签到成功"
+	}
+	return out, nil
 }
 
 // hdhiveItemsFromProxy maps the CMS gateway's resource list into typed items,

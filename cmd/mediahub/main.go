@@ -742,6 +742,7 @@ func run() error {
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}
+	pluginsSvc.StartHDHiveAutoCheckin(ctx)
 
 	// 洗版转存目标目录复用 cloud115 插件的 target_cid（插件服务建好后才能读到）。
 	refinerAdapter.SetTargetCIDProvider(func() string {
@@ -849,6 +850,7 @@ func run() error {
 
 	cleanupBackground := func() {
 		cancelRun()
+		pluginsSvc.StopHDHiveAutoCheckin()
 		communitySvc.StopBotRuntime()
 		communitySvc.StopQuickImportWorker()
 		routesReloader.Wait()

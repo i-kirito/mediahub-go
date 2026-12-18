@@ -171,6 +171,12 @@ type Service struct {
 
 	configMu sync.Mutex
 	compat   *compatStore
+
+	hdhiveAutoMu      sync.Mutex
+	hdhiveAutoCancel  context.CancelFunc
+	hdhiveAutoWG      sync.WaitGroup
+	hdhiveAutoLastDay string
+	hdhiveAutoRunning bool
 }
 
 // NewService constructs a plugins Service. Zero-argument NewService() works in memory with safe DryRun defaults.

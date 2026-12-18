@@ -72,6 +72,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 
 	// hdhive: 管理面（签到 / 解锁历史 / 设置）继续 admin-only
 	r.Post("/api/plugins/hdhive/checkin", s.handleHDHiveCheckin)
+	r.Post("/api/plugins/hdhive/auto-checkin", s.handleHDHiveAutoCheckin)
 	r.Get("/api/plugins/hdhive/checkins", s.handleHDHiveCheckins)
 	r.Get("/api/plugins/hdhive/unlock-history", s.handleHDHiveUnlockHistory)
 	r.Get("/api/plugins/hdhive/unlock/jobs", s.handleHDHiveUnlockHistory)

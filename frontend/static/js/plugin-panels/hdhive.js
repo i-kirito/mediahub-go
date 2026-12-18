@@ -469,6 +469,10 @@
             symediaKey.placeholder = settings.has_symedia_api_key ? '已配置（留空保持不变）' : 'Symedia → 系统 → 设置 → 常规设置 → API Token';
         }
         hdhiveToggleSymediaFields();
+        const autoCheckin = document.getElementById('hdhive-auto-checkin');
+        if (autoCheckin) autoCheckin.checked = !!settings.auto_checkin;
+        const autoCheckinMode = document.getElementById('hdhive-auto-checkin-mode');
+        if (autoCheckinMode) autoCheckinMode.value = settings.checkin_mode === 'gambler' ? 'gambler' : 'normal';
     }
 
     function renderCheckins(items) {
@@ -684,6 +688,27 @@
         setCustomSelectValue('hdhive-rate-window', '180');
     }
 
+    async function hdhiveRunAutoCheckin() {
+        const button = document.getElementById('hdhive-auto-checkin-run');
+        if (!button || button.disabled) return;
+        button.disabled = true;
+        const original = button.innerHTML;
+        button.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>签到中';
+        try {
+            const body = await request('/api/plugins/hdhive/auto-checkin', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+            });
+            if (body.status !== 'success') throw new Error(body.message || '自动签到失败');
+            toast('success', '自动签到完成', body.message || `已处理 ${body.total || 0} 个账号`);
+            await hdhiveLoadDashboard(false, true);
+        } catch (error) {
+            toast('error', '自动签到失败', error.message);
+        } finally {
+            button.disabled = false;
+            button.innerHTML = original;
+        }
+    }
+
     function hdhiveToggleSymediaFields() {
         const isSymedia = document.getElementById('hdhive-account-source')?.value === 'symedia';
         document.getElementById('hdhive-symedia-url-wrap')?.classList.toggle('hidden', !isSymedia);
@@ -702,6 +727,8 @@
                 account_source: document.getElementById('hdhive-account-source')?.value === 'symedia' ? 'symedia' : 'cms',
                 symedia_base_url: document.getElementById('hdhive-symedia-base-url')?.value.trim() || 'http://127.0.0.1:8095',
                 symedia_api_key: document.getElementById('hdhive-symedia-api-key')?.value || '',
+                auto_checkin: !!document.getElementById('hdhive-auto-checkin')?.checked,
+                checkin_mode: document.getElementById('hdhive-auto-checkin-mode')?.value === 'gambler' ? 'gambler' : 'normal',
                 unlock_rate_count: Number(document.getElementById('hdhive-rate-count').value || 3),
                 unlock_rate_window_seconds: Number(document.getElementById('hdhive-rate-window').value || 60),
                 expiry_reminder_enabled: document.getElementById('hdhive-expiry-enabled').checked,
@@ -739,7 +766,7 @@
         openHDHivePanel, closeHDHivePanel, hdhiveSwitchTab, hdhiveAuthorize,
         hdhiveSetPrimary, hdhiveSaveAccountOptions, hdhiveCheckinAccount,
         hdhiveDeleteAccount, hdhiveUseOfficialRate, hdhiveSaveSettings,
-        hdhiveRefreshAll, hdhiveLoadDashboard, hdhiveHideNotice, hdhiveToggleSymediaFields
+        hdhiveRefreshAll, hdhiveLoadDashboard, hdhiveHideNotice, hdhiveToggleSymediaFields, hdhiveRunAutoCheckin
     });
 })();
 
