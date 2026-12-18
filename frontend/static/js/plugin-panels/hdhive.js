@@ -270,6 +270,12 @@
         return cms?.nickname || cms?.username || 'RE0 账号';
     }
 
+    function hdhiveSourceLabel(data, account) {
+        const source = data?.account_source || account?.source || 'cms';
+        if (source === 'symedia') return 'Symedia';
+        return 'CMS';
+    }
+
     function renderSummary(data) {
         const accounts = data.accounts || [];
         const primary = accounts.find(item => item.is_primary) || accounts[0];
@@ -298,13 +304,13 @@
         if (cms) {
             const vipBadge = cms.is_forever_vip ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[8px] font-black shrink-0">永久 VIP</span>' : '';
             const blockedBadge = cms.is_blocked ? '<span class="px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-500/20 text-red-600 text-[8px] font-black shrink-0">已封禁</span>' : '';
-            const username = cms.username ? `@${esc(cms.username)}` : 'CMS 托管账号';
+            const username = cms.username ? `@${esc(cms.username)}` : `${hdhiveSourceLabel(data, cms)} 托管账号`;
             primaryEl.innerHTML = `
                 <div class="flex items-center gap-3">
                     <div class="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center font-black">${esc(String(cmsAccountName(cms)).slice(0, 1).toUpperCase())}</div>
                     <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-2 min-w-0"><div class="text-[13px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(cmsAccountName(cms))}</div>${vipBadge}${blockedBadge}</div>
-                        <div class="text-[10px] text-gray-400 truncate">${username} · CMS 托管</div>
+                        <div class="text-[10px] text-gray-400 truncate">${username} · ${esc(hdhiveSourceLabel(data, cms))} 托管</div>
                     </div>
                 </div>
                 <div class="grid grid-cols-3 gap-2 mt-4 text-center">
@@ -315,7 +321,7 @@
                 <div class="mt-3 flex items-center gap-2 rounded-xl border border-emerald-100/80 dark:border-emerald-500/15 bg-emerald-50/50 dark:bg-emerald-500/5 px-3 py-2.5">
                     <i class="fa-regular fa-calendar-check text-emerald-500 text-[11px]"></i><span class="text-[9px] text-gray-400">今日签到</span><strong class="ml-auto text-[10px] ${cms.checked_in_today ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-500 dark:text-gray-400'}">${cms.checked_in_today ? '已签到' : '尚未签到'}</strong>
                 </div>`;
-            cacheTimeEl.textContent = 'CMS 实时';
+            cacheTimeEl.textContent = `${hdhiveSourceLabel(data, cms)} 实时`;
             usageEl.innerHTML = `<div class="grid grid-cols-3 gap-2 text-center">
                 <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">账号等级</div><div class="text-[13px] font-black text-purple-500 truncate">${esc(cms.level ?? '-')}</div></div>
                 <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">分享次数</div><div class="text-[13px] font-black text-blue-500">${esc(cms.share_num ?? 0)}</div></div>
@@ -356,7 +362,8 @@
     }
 
     function renderCmsAccountCard(cms) {
-        const username = cms.username ? `@${esc(cms.username)}` : '';
+        const sourceLabel = hdhiveSourceLabel({ account_source: cms.source }, cms);
+        const username = cms.username ? `@${esc(cms.username)}` : `已通过 ${esc(sourceLabel)} 授权`;
         const badges = [
             cms.is_forever_vip ? '<span class="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[9px] font-black">永久 VIP</span>' : '<span class="px-2 py-0.5 rounded-lg bg-gray-100 dark:bg-white/5 text-gray-500 text-[9px] font-black">普通用户</span>',
             cms.is_blocked ? '<span class="px-2 py-0.5 rounded-lg bg-red-100 dark:bg-red-500/20 text-red-600 text-[9px] font-black">已封禁</span>' : '<span class="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-500/20 text-emerald-600 text-[9px] font-black">状态正常</span>'
@@ -371,8 +378,8 @@
             <div class="flex flex-wrap items-start gap-3">
                 <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-500 text-white flex items-center justify-center text-[18px] font-black shrink-0 shadow-md shadow-emerald-500/20">${esc(String(cmsAccountName(cms)).slice(0, 1).toUpperCase())}</div>
                 <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-center gap-2"><h5 class="text-[14px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(cmsAccountName(cms))}</h5><span class="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[9px] font-black">CMS / RE0 账号</span>${badges}</div>
-                    <p class="text-[10px] text-gray-400 mt-1 truncate">${username || '已通过 CMS 授权'} · 账号凭据由 CMS 统一托管</p>
+                    <div class="flex flex-wrap items-center gap-2"><h5 class="text-[14px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(cmsAccountName(cms))}</h5><span class="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[9px] font-black">${esc(sourceLabel)} / RE0 账号</span>${badges}</div>
+                    <p class="text-[10px] text-gray-400 mt-1 truncate">${username || `已通过 ${esc(sourceLabel)} 授权`} · 账号凭据由 ${esc(sourceLabel)} 统一托管</p>
                 </div>
                 <button onclick="hdhiveRefreshAll()" class="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold"><i class="fa-solid fa-rotate mr-1"></i>刷新账号信息</button>
             </div>
@@ -383,7 +390,7 @@
                 <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">累计签到</div><div class="text-[15px] font-black text-emerald-500">${esc(cms.signin_days_total ?? '-')} <span class="text-[9px] font-bold text-gray-400">天</span></div></div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">${detailRows}</div>
-            <p class="mt-3 text-[10px] text-gray-400 leading-relaxed"><i class="fa-solid fa-circle-info mr-1"></i>影巢（RE0）账号的授权与刷新由 CMS 统一管理；如需重新授权或更换账号，请前往 CMS → 转存配置 → RE0账号。</p>
+            <p class="mt-3 text-[10px] text-gray-400 leading-relaxed"><i class="fa-solid fa-circle-info mr-1"></i>影巢（RE0）账号的授权与刷新由 ${esc(sourceLabel)} 统一管理；如需重新授权或更换账号，请前往 ${sourceLabel === 'Symedia' ? 'Symedia → 插件 → HDHive 配置' : 'CMS → 转存配置 → RE0账号'}。</p>
         </article>`;
     }
 
@@ -395,7 +402,9 @@
         const subtitle = document.getElementById('hdhive-account-subtitle');
         if (addBtn) addBtn.style.display = cms ? 'none' : '';
         if (subtitle) subtitle.textContent = cms
-            ? '影巢（RE0）账号由 CMS 统一授权与托管，此处直接复用，无需重复绑定。'
+            ? (data.account_source === 'symedia'
+                ? '影巢（RE0）账号由 Symedia 统一授权与托管，此处直接复用，无需重复绑定。'
+                : '影巢（RE0）账号由 CMS 统一授权与托管，此处直接复用，无需重复绑定。')
             : '主账号用于搜索、解锁和转存，其他账号可以独立签到。';
         let html = '';
         if (cms) {
@@ -450,6 +459,16 @@
         setCustomSelectValue('hdhive-rate-window', String(settings.unlock_rate_window_seconds ?? 60));
         document.getElementById('hdhive-expiry-enabled').checked = !!settings.expiry_reminder_enabled;
         setCustomSelectValue('hdhive-expiry-interval', String(settings.expiry_reminder_interval_hours ?? 6));
+        const sourceSelect = document.getElementById('hdhive-account-source');
+        if (sourceSelect) sourceSelect.value = settings.account_source === 'symedia' ? 'symedia' : 'cms';
+        const symediaUrl = document.getElementById('hdhive-symedia-base-url');
+        if (symediaUrl) symediaUrl.value = settings.symedia_base_url || 'http://127.0.0.1:8095';
+        const symediaKey = document.getElementById('hdhive-symedia-api-key');
+        if (symediaKey) {
+            symediaKey.value = '';
+            symediaKey.placeholder = settings.has_symedia_api_key ? '已配置（留空保持不变）' : 'Symedia → 系统 → 设置 → 常规设置 → API Token';
+        }
+        hdhiveToggleSymediaFields();
     }
 
     function renderCheckins(items) {
@@ -665,6 +684,12 @@
         setCustomSelectValue('hdhive-rate-window', '180');
     }
 
+    function hdhiveToggleSymediaFields() {
+        const isSymedia = document.getElementById('hdhive-account-source')?.value === 'symedia';
+        document.getElementById('hdhive-symedia-url-wrap')?.classList.toggle('hidden', !isSymedia);
+        document.getElementById('hdhive-symedia-key-wrap')?.classList.toggle('hidden', !isSymedia);
+    }
+
     async function hdhiveSaveSettings() {
         const button = document.getElementById('hdhive-save-settings-btn');
         button.disabled = true;
@@ -674,6 +699,9 @@
                 unlock_points_limit: Number(document.getElementById('hdhive-unlock-points-limit').value || 0),
                 hide_over_limit: document.getElementById('hdhive-hide-over-limit').checked,
                 allow_unknown_points: document.getElementById('hdhive-allow-unknown-points').checked,
+                account_source: document.getElementById('hdhive-account-source')?.value === 'symedia' ? 'symedia' : 'cms',
+                symedia_base_url: document.getElementById('hdhive-symedia-base-url')?.value.trim() || 'http://127.0.0.1:8095',
+                symedia_api_key: document.getElementById('hdhive-symedia-api-key')?.value || '',
                 unlock_rate_count: Number(document.getElementById('hdhive-rate-count').value || 3),
                 unlock_rate_window_seconds: Number(document.getElementById('hdhive-rate-window').value || 60),
                 expiry_reminder_enabled: document.getElementById('hdhive-expiry-enabled').checked,
@@ -711,7 +739,7 @@
         openHDHivePanel, closeHDHivePanel, hdhiveSwitchTab, hdhiveAuthorize,
         hdhiveSetPrimary, hdhiveSaveAccountOptions, hdhiveCheckinAccount,
         hdhiveDeleteAccount, hdhiveUseOfficialRate, hdhiveSaveSettings,
-        hdhiveRefreshAll, hdhiveLoadDashboard, hdhiveHideNotice
+        hdhiveRefreshAll, hdhiveLoadDashboard, hdhiveHideNotice, hdhiveToggleSymediaFields
     });
 })();
 

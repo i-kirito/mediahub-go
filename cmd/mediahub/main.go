@@ -723,6 +723,18 @@ func run() error {
 	// now that pluginsSvc exists; the community service is constructed below.
 	autoStatusProvider := web.NewAutoStatusAdapter(moviepilotClient, pluginsSvc)
 	communitySvc.SetAutoStatusProvider(autoStatusProvider)
+
+	// Symedia-owned HDHive account reuse. The adapter reads its connection
+	// settings from the hdhive plugin config on every request, so switching the
+	// reuse source between CMS and Symedia takes effect without a restart.
+	pluginsSvc.SetHDHiveSymediaClient(web.NewSymediaHDHiveAdapter(func(ctx context.Context) web.SymediaHDHiveConfig {
+		baseURL, apiKey, timeoutSeconds := pluginsSvc.HDHiveSymediaSettings(ctx)
+		return web.SymediaHDHiveConfig{
+			BaseURL: baseURL,
+			APIKey:  apiKey,
+			Timeout: time.Duration(timeoutSeconds) * time.Second,
+		}
+	}))
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}

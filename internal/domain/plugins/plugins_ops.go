@@ -46,12 +46,14 @@ func (s *Service) GetHDHiveStatus(ctx context.Context) (map[string]any, error) {
 	}
 	checkins, _ := s.store.listHDHiveCheckins(ctx, 10)
 	unlocks, _ := s.store.listHDHiveUnlocks(ctx, 10)
+	client := s.activeHDHiveClient(ctx)
 	return map[string]any{
 		"status":          "success",
 		"plugin_id":       def.ID,
 		"enabled":         def.Enabled,
 		"dry_run":         s.resolveDryRun(nil) || s.configBool(ctx, "hdhive", "dry_run", true),
-		"configured":      s.hdhive != nil && s.hdhive.Configured(),
+		"configured":      client != nil && client.Configured(),
+		"account_source":  s.HDHiveSource(ctx),
 		"config":          cfgView.Config, // already strictly sanitized (has_* + mask)
 		"recent_checkins": checkins,
 		"recent_unlocks":  unlocks,
@@ -70,10 +72,11 @@ func (s *Service) HDHiveAuthorized(ctx context.Context) bool {
 	if err != nil || !def.Enabled {
 		return false
 	}
-	if s.hdhive == nil || !s.hdhive.Configured() {
+	client := s.activeHDHiveClient(ctx)
+	if client == nil || !client.Configured() {
 		return false
 	}
-	if provider, ok := s.hdhive.(HDHiveAccountProvider); ok && provider != nil {
+	if provider, ok := client.(HDHiveAccountProvider); ok && provider != nil {
 		if info, err := provider.AccountInfo(ctx); err == nil && len(info) > 0 {
 			return true
 		}
@@ -101,8 +104,9 @@ func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (ma
 	}
 	// Keyword queries must first resolve to a TMDB id. The resolver is optional so
 	// direct-API clients keep their own behaviour.
+	client := s.activeHDHiveClient(ctx)
 	if req.TMDBID == "" {
-		if resolver, ok := s.hdhive.(HDHiveQueryResolver); ok {
+		if resolver, ok := client.(HDHiveQueryResolver); ok {
 			candidates, resolveErr := resolver.ResolveQuery(ctx, req.Query)
 			if resolveErr == nil {
 				switch len(candidates) {
@@ -119,7 +123,7 @@ func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (ma
 			}
 		}
 	}
-	if s.hdhive == nil || !s.hdhive.Configured() {
+	if client == nil || !client.Configured() {
 		return map[string]any{
 			"status":    "success",
 			"items":     []HDHiveSearchItem{},
@@ -128,7 +132,7 @@ func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (ma
 			"message":   "hdhive client is not configured",
 		}, nil
 	}
-	items, err := s.hdhive.Search(ctx, req)
+	items, err := client.Search(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -182,10 +186,11 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 		s.store.appendLog(ctx, "hdhive", "info", "checkin simulated in dry_run mode")
 		return saved, nil
 	}
-	if s.hdhive == nil || !s.hdhive.Configured() {
+	client := s.activeHDHiveClient(ctx)
+	if client == nil || !client.Configured() {
 		return HDHiveCheckinRecord{}, ErrDependencyNotConfigured
 	}
-	outcome, err := s.hdhive.Checkin(ctx, accountID, mode)
+	outcome, err := client.Checkin(ctx, accountID, mode)
 	if err != nil {
 		rec := HDHiveCheckinRecord{
 			AccountID: accountID,
@@ -238,10 +243,11 @@ func (s *Service) UnlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HD
 		}
 		return s.store.addHDHiveUnlock(ctx, rec)
 	}
-	if s.hdhive == nil || !s.hdhive.Configured() {
+	client := s.activeHDHiveClient(ctx)
+	if client == nil || !client.Configured() {
 		return HDHiveUnlockRecord{}, ErrDependencyNotConfigured
 	}
-	out, err := s.hdhive.Unlock(ctx, req)
+	out, err := client.Unlock(ctx, req)
 	if err != nil {
 		return HDHiveUnlockRecord{}, err
 	}

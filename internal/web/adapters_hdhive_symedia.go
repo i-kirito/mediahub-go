@@ -1,0 +1,398 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"mediahub-go/internal/domain/plugins"
+)
+
+// SymediaHDHiveConfig describes one Symedia Open API connection.
+type SymediaHDHiveConfig struct {
+	BaseURL string
+	APIKey  string
+	Timeout time.Duration
+}
+
+// SymediaHDHiveAdapter reuses the HDHive (RE0) account owned by Symedia through
+// its Open API (/api/v1/open, X-API-Key auth). It implements the optional
+// plugins.HDHiveAccountProvider extension so the 影巢资源中心 panel can display
+// the Symedia-side account instead of the CMS-hosted one.
+type SymediaHDHiveAdapter struct {
+	configFn func(ctx context.Context) SymediaHDHiveConfig
+}
+
+// NewSymediaHDHiveAdapter wires a config resolver. The resolver is called on
+// every request so plugin settings changes take effect without a restart.
+func NewSymediaHDHiveAdapter(configFn func(ctx context.Context) SymediaHDHiveConfig) *SymediaHDHiveAdapter {
+	return &SymediaHDHiveAdapter{configFn: configFn}
+}
+
+var (
+	_ plugins.HDHiveClient          = (*SymediaHDHiveAdapter)(nil)
+	_ plugins.HDHiveAccountProvider = (*SymediaHDHiveAdapter)(nil)
+)
+
+func (a *SymediaHDHiveAdapter) load(ctx context.Context) SymediaHDHiveConfig {
+	if a == nil || a.configFn == nil {
+		return SymediaHDHiveConfig{}
+	}
+	cfg := a.configFn(ctx)
+	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 10 * time.Second
+	}
+	return cfg
+}
+
+func (a *SymediaHDHiveAdapter) Configured() bool {
+	cfg := a.load(context.Background())
+	return cfg.BaseURL != "" && cfg.APIKey != ""
+}
+
+func (a *SymediaHDHiveAdapter) httpClient(cfg SymediaHDHiveConfig) *http.Client {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	return &http.Client{Timeout: timeout}
+}
+
+func (a *SymediaHDHiveAdapter) doJSON(ctx context.Context, cfg SymediaHDHiveConfig, method, path string, body any) (map[string]any, error) {
+	if cfg.BaseURL == "" || cfg.APIKey == "" {
+		return nil, errors.New("symedia: base url or api key is not configured")
+	}
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, cfg.BaseURL+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-API-Key", cfg.APIKey)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := a.httpClient(cfg).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("symedia: %s %s: %w", method, path, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("symedia: read response: %w", err)
+	}
+	var out map[string]any
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &out); err != nil {
+			return nil, fmt.Errorf("symedia: decode response: %w", err)
+		}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := symediaEnvelopeMessage(out)
+		if msg == "" {
+			msg = strings.TrimSpace(string(data))
+		}
+		if len(msg) > 240 {
+			msg = msg[:240]
+		}
+		return nil, fmt.Errorf("symedia: %s %s: status %d%s", method, path, resp.StatusCode, symediaErrSuffix(msg))
+	}
+	if ok, present := out["ok"].(bool); present && !ok {
+		msg := symediaEnvelopeMessage(out)
+		if msg == "" {
+			msg = "request failed"
+		}
+		return nil, fmt.Errorf("symedia: %s %s: %s", method, path, msg)
+	}
+	return out, nil
+}
+
+func symediaErrSuffix(msg string) string {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return ""
+	}
+	return ": " + msg
+}
+
+func symediaEnvelopeMessage(out map[string]any) string {
+	if out == nil {
+		return ""
+	}
+	for _, key := range []string{"summary", "message", "detail", "error"} {
+		if v, ok := out[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	if data, ok := out["data"].(map[string]any); ok {
+		return symediaEnvelopeMessage(data)
+	}
+	return ""
+}
+
+func symediaData(out map[string]any) map[string]any {
+	if out == nil {
+		return nil
+	}
+	if data, ok := out["data"].(map[string]any); ok {
+		return data
+	}
+	return out
+}
+
+func (a *SymediaHDHiveAdapter) Search(ctx context.Context, req plugins.HDHiveSearchRequest) ([]plugins.HDHiveSearchItem, error) {
+	cfg := a.load(ctx)
+	payload := map[string]any{
+		"query":    strings.TrimSpace(req.Query),
+		"target":   "hdhive",
+		"strategy": "hdhive_first",
+		"limit":    20,
+	}
+	if mediaType := strings.ToLower(strings.TrimSpace(req.MediaType)); mediaType != "" && mediaType != "all" {
+		payload["media_type"] = mediaType
+	}
+	if tmdbID, err := strconv.Atoi(strings.TrimSpace(req.TMDBID)); err == nil && tmdbID > 0 {
+		payload["tmdb_id"] = tmdbID
+	}
+	out, err := a.doJSON(ctx, cfg, http.MethodPost, "/api/v1/open/resources/search", payload)
+	if err != nil {
+		return nil, err
+	}
+	data := symediaData(out)
+	items := symediaExtractItems(data)
+	if req.TMDBID != "" {
+		for i := range items {
+			if strings.TrimSpace(items[i].TMDBID) == "" {
+				items[i].TMDBID = strings.TrimSpace(req.TMDBID)
+			}
+		}
+	}
+	return items, nil
+}
+
+func symediaExtractItems(data map[string]any) []plugins.HDHiveSearchItem {
+	if data == nil {
+		return nil
+	}
+	var raw []any
+	for _, key := range []string{"items", "resources", "results", "list", "records"} {
+		if list, ok := data[key].([]any); ok {
+			raw = list
+			break
+		}
+	}
+	if raw == nil {
+		if list, ok := data["data"].([]any); ok {
+			raw = list
+		}
+	}
+	if raw == nil {
+		return nil
+	}
+	items := make([]plugins.HDHiveSearchItem, 0, len(raw))
+	for _, entry := range raw {
+		m, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		item := plugins.HDHiveSearchItem{
+			Slug:        symediaFirstString(m, "slug", "resource_slug", "hdhive_slug"),
+			ResourceID:  symediaFirstString(m, "resource_id", "id", "resourceId"),
+			Title:       symediaFirstString(m, "title", "name", "resource_title", "video_name"),
+			MediaType:   symediaFirstString(m, "media_type", "type", "mediaType"),
+			TMDBID:      symediaFirstString(m, "tmdb_id", "tmdbid", "tmdb"),
+			Quality:     symediaFirstString(m, "quality", "video_quality", "resolution"),
+			Size:        symediaFirstString(m, "share_size", "size", "file_size", "size_text"),
+			PointsCost:  symediaFirstInt(m, "unlock_points", "points_cost", "points", "score", "cost"),
+			Unlocked:    symediaFirstBool(m, "is_unlocked", "unlocked", "already_unlocked"),
+			SourceGroup: symediaFirstString(m, "source_group", "remark", "group", "source"),
+			Raw:         m,
+		}
+		if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Slug) == "" {
+			continue
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func symediaFirstString(m map[string]any, keys ...string) string {
+	for _, key := range keys {
+		switch v := m[key].(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		case float64:
+			return strconv.FormatInt(int64(v), 10)
+		case int:
+			return strconv.Itoa(v)
+		case json.Number:
+			return v.String()
+		}
+	}
+	return ""
+}
+
+func symediaFirstInt(m map[string]any, keys ...string) int {
+	for _, key := range keys {
+		switch v := m[key].(type) {
+		case float64:
+			return int(v)
+		case int:
+			return v
+		case json.Number:
+			if n, err := v.Int64(); err == nil {
+				return int(n)
+			}
+		case string:
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func symediaFirstBool(m map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		switch v := m[key].(type) {
+		case bool:
+			return v
+		case float64:
+			return v != 0
+		case int:
+			return v != 0
+		case string:
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "1", "true", "yes", "on":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// AccountInfo reads Symedia's system health snapshot and extracts the HDHive
+// (RE0) authorization block. Different Symedia builds nest it under different
+// keys, so the extractor accepts any hdhive/re0/影巢-related object or fields.
+func (a *SymediaHDHiveAdapter) AccountInfo(ctx context.Context) (map[string]any, error) {
+	cfg := a.load(ctx)
+	out, err := a.doJSON(ctx, cfg, http.MethodGet, "/api/v1/open/system/health", nil)
+	if err != nil {
+		return nil, err
+	}
+	data := symediaData(out)
+	info := symediaExtractHDHiveInfo(data)
+	if len(info) == 0 {
+		summary := symediaEnvelopeMessage(out)
+		if summary == "" {
+			summary = "Symedia 未返回影巢授权信息"
+		}
+		return nil, errors.New(summary)
+	}
+	if _, ok := info["source"]; !ok {
+		info["source"] = "symedia"
+	}
+	if _, ok := info["provider_label"]; !ok {
+		info["provider_label"] = "Symedia"
+	}
+	if _, ok := info["authorized"]; !ok {
+		info["authorized"] = symediaInferAuthorized(info, data)
+	}
+	return info, nil
+}
+
+func symediaExtractHDHiveInfo(data map[string]any) map[string]any {
+	if data == nil {
+		return nil
+	}
+	out := make(map[string]any)
+	for _, key := range []string{"hdhive", "hdHive", "HDHive", "re0", "RE0", "yingchao", "影巢"} {
+		if sub, ok := data[key].(map[string]any); ok {
+			for k, v := range sub {
+				out[k] = v
+			}
+		}
+	}
+	for k, v := range data {
+		lk := strings.ToLower(k)
+		if !strings.Contains(lk, "hdhive") && !strings.Contains(lk, "re0") && !strings.Contains(k, "影巢") {
+			continue
+		}
+		if sub, ok := v.(map[string]any); ok {
+			for sk, sv := range sub {
+				out[sk] = sv
+			}
+			continue
+		}
+		out[k] = v
+	}
+	// Normalize common field aliases so the existing panel card can render them.
+	normalize := func(target, source string) {
+		if _, exists := out[target]; exists {
+			return
+		}
+		if v, ok := out[source]; ok {
+			out[target] = v
+		}
+	}
+	normalize("username", "userid")
+	normalize("username", "user_id")
+	normalize("nickname", "display_name")
+	normalize("nickname", "username")
+	normalize("refresh_expires_at", "expires_at")
+	normalize("points", "points_available")
+	normalize("checked_in_today", "checkin_today")
+	return out
+}
+
+func symediaInferAuthorized(info, data map[string]any) bool {
+	for _, m := range []map[string]any{info, data} {
+		if m == nil {
+			continue
+		}
+		if v, ok := m["hdhive_authorized"].(bool); ok {
+			return v
+		}
+		if v, ok := m["authorized"].(bool); ok {
+			return v
+		}
+		if v, ok := m["has_hdhive"].(bool); ok {
+			return v
+		}
+	}
+	if len(info) > 0 {
+		if id := symediaFirstString(info, "userid", "user_id", "id"); id != "" {
+			return true
+		}
+		if name := symediaFirstString(info, "username", "nickname", "display_name"); name != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *SymediaHDHiveAdapter) Checkin(ctx context.Context, accountID, mode string) (*plugins.HDHiveCheckinOutcome, error) {
+	return nil, errors.New("Symedia Open API 暂不支持影巢签到，请在 Symedia 内完成签到")
+}
+
+func (a *SymediaHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
+	return nil, errors.New("Symedia Open API 暂不支持按 slug 解锁，请在影巢资源中心切换回 CMS 或前往 Symedia 转存")
+}

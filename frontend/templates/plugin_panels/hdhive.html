@@ -63,6 +63,25 @@
 
             <section data-hdhive-section="settings" class="hidden space-y-4">
                 <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div class="bg-white dark:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 p-4 space-y-4 lg:col-span-2">
+                        <div><h4 class="text-[13px] font-black text-gray-800 dark:text-gray-200"><i class="fa-solid fa-shuffle text-emerald-500 mr-2"></i>账号复用来源</h4><p class="text-[10px] text-gray-400 mt-1">选择影巢（RE0）账号由哪个服务托管并复用，切换后立即生效。</p></div>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            <label class="block"><span class="text-[11px] font-bold text-gray-500">复用来源</span>
+                                <select id="hdhive-account-source" onchange="hdhiveToggleSymediaFields()" class="mt-1.5 w-full bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-[12px] outline-none focus:ring-2 focus:ring-emerald-500">
+                                    <option value="cms">CMS（默认）</option>
+                                    <option value="symedia">Symedia</option>
+                                </select>
+                            </label>
+                            <label id="hdhive-symedia-url-wrap" class="block hidden"><span class="text-[11px] font-bold text-gray-500">Symedia 地址</span>
+                                <input id="hdhive-symedia-base-url" type="text" placeholder="http://127.0.0.1:8095" class="mt-1.5 w-full bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-[12px] outline-none focus:ring-2 focus:ring-emerald-500">
+                            </label>
+                            <label id="hdhive-symedia-key-wrap" class="block hidden"><span class="text-[11px] font-bold text-gray-500">Symedia API Token</span>
+                                <input id="hdhive-symedia-api-key" type="password" autocomplete="new-password" placeholder="Symedia → 系统 → 设置 → 常规设置 → API Token" class="mt-1.5 w-full bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-[12px] outline-none focus:ring-2 focus:ring-emerald-500">
+                            </label>
+                        </div>
+                        <p class="text-[10px] text-gray-400"><i class="fa-solid fa-circle-info mr-1"></i>选择 Symedia 后，影巢账号信息、搜索与授权状态将复用 Symedia Open API；Symedia 暂不支持的签到与按 slug 解锁会给出提示。</p>
+                    </div>
+
                     <div class="bg-white dark:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 p-4 space-y-4">
                         <div><h4 class="text-[13px] font-black text-gray-800 dark:text-gray-200"><i class="fa-solid fa-coins text-amber-500 mr-2"></i>积分保护</h4><p class="text-[10px] text-gray-400 mt-1">限制适用于网页、缺集、日历和机器人全部入口。</p></div>
                         <label class="flex items-center justify-between gap-3"><span class="text-[12px] font-bold text-gray-600 dark:text-gray-300">启用自动解锁上限</span><input id="hdhive-unlock-limit-enabled" type="checkbox" class="ep-checkbox"></label>

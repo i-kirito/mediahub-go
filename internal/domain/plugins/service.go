@@ -91,6 +91,13 @@ func WithHDHiveClient(c HDHiveClient) Option {
 	return func(s *Service) { s.hdhive = c }
 }
 
+// WithHDHiveSymediaClient injects the optional Symedia-owned HDHive client. When
+// the hdhive plugin's account_source is "symedia", this client replaces the CMS
+// gateway for account reuse, search and status checks.
+func WithHDHiveSymediaClient(c HDHiveClient) Option {
+	return func(s *Service) { s.hdhiveSymedia = c }
+}
+
 // WithNotifier injects the notification sender for view_report.
 func WithNotifier(n Notifier) Option {
 	return func(s *Service) { s.notifier = n }
@@ -153,6 +160,7 @@ type Service struct {
 	telegram      TelegramClient
 	gapMatcher    GapMatcher
 	hdhive        HDHiveClient
+	hdhiveSymedia HDHiveClient
 	notifier      Notifier
 	users         UserDirectory
 	collections   CollectionSyncer
@@ -432,4 +440,60 @@ func (s *Service) configString(ctx context.Context, pluginID, key, fallback stri
 		return strings.TrimSpace(v)
 	}
 	return fallback
+}
+
+// configSecret returns the decrypted plaintext of a sensitive config field.
+func (s *Service) configSecret(ctx context.Context, pluginID, key string) string {
+	row, err := s.store.getRawConfig(ctx, pluginID)
+	if err != nil {
+		return ""
+	}
+	raw, _ := row.Config[key].(string)
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	if plain, ok := s.cipher.decrypt(raw); ok {
+		return strings.TrimSpace(plain)
+	}
+	return ""
+}
+
+// HDHiveSource reports the configured HDHive credential/account reuse source:
+// "cms" (default) or "symedia".
+func (s *Service) HDHiveSource(ctx context.Context) string {
+	source := strings.ToLower(strings.TrimSpace(s.configString(ctx, "hdhive", "account_source", "cms")))
+	if source != "symedia" {
+		return "cms"
+	}
+	return "symedia"
+}
+
+// HDHiveSymediaSettings returns the current Symedia Open API connection settings.
+func (s *Service) HDHiveSymediaSettings(ctx context.Context) (baseURL, apiKey string, timeoutSeconds int) {
+	baseURL = strings.TrimRight(strings.TrimSpace(s.configString(ctx, "hdhive", "symedia_base_url", "http://127.0.0.1:8095")), "/")
+	apiKey = s.configSecret(ctx, "hdhive", "symedia_api_key")
+	timeoutSeconds = s.configInt(ctx, "hdhive", "symedia_timeout_seconds", 10)
+	if timeoutSeconds <= 0 {
+		timeoutSeconds = 10
+	}
+	return baseURL, apiKey, timeoutSeconds
+}
+
+// SetHDHiveSymediaClient wires the Symedia-owned HDHive client after construction.
+func (s *Service) SetHDHiveSymediaClient(c HDHiveClient) {
+	if s == nil {
+		return
+	}
+	s.hdhiveSymedia = c
+}
+
+// activeHDHiveClient resolves the HDHive client for the configured reuse source.
+func (s *Service) activeHDHiveClient(ctx context.Context) HDHiveClient {
+	if s == nil {
+		return nil
+	}
+	if s.HDHiveSource(ctx) == "symedia" && s.hdhiveSymedia != nil && s.hdhiveSymedia.Configured() {
+		return s.hdhiveSymedia
+	}
+	return s.hdhive
 }

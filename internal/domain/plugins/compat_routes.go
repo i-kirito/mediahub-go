@@ -325,14 +325,26 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 	checkins, _ := s.ListHDHiveCheckinHistory(ctx, 20)
 	unlocks, _ := s.ListHDHiveUnlockHistory(ctx, 20)
 
-	// The HDHive credential lives in CMS (RE0 account); fetch its account
-	// snapshot so the panel card shows the real account instead of stale local
-	// rows that carry no OAuth token.
+	// The RE0 credential can be reused from CMS (default) or Symedia. Fetch the
+	// selected provider's account snapshot so the panel card shows the real
+	// account instead of stale local rows that carry no OAuth token.
+	accountSource := s.HDHiveSource(ctx)
+	providerLabel := "CMS"
+	if accountSource == "symedia" {
+		providerLabel = "Symedia"
+	}
+	client := s.activeHDHiveClient(ctx)
 	var cmsAccount map[string]any
 	cmsAccountErr := ""
-	if provider, ok := s.hdhive.(HDHiveAccountProvider); ok && provider != nil {
+	if provider, ok := client.(HDHiveAccountProvider); ok && provider != nil {
 		if info, err := provider.AccountInfo(ctx); err == nil && len(info) > 0 {
 			cmsAccount = info
+			if _, ok := cmsAccount["source"]; !ok {
+				cmsAccount["source"] = accountSource
+			}
+			if _, ok := cmsAccount["provider_label"]; !ok {
+				cmsAccount["provider_label"] = providerLabel
+			}
 		} else if err != nil {
 			cmsAccountErr = err.Error()
 		}
@@ -362,7 +374,9 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 		"plugin_id":         def.ID,
 		"enabled":           def.Enabled,
 		"dry_run":           s.resolveDryRun(nil) || s.configBool(ctx, "hdhive", "dry_run", true),
-		"configured":        s.hdhive != nil && s.hdhive.Configured(),
+		"configured":        client != nil && client.Configured(),
+		"account_source":    accountSource,
+		"account_provider":  providerLabel,
 		"oauth_configured":  true,
 		"accounts":          accounts,
 		"primary_account":   primary,
