@@ -432,23 +432,40 @@ func (a *EmbyAnalyticsAdapter) GetLibraryCounts(ctx context.Context) (analytics.
 
 	if folders, vfErr := a.orderedVirtualFolders(ctx); vfErr == nil {
 		libs := make([]analytics.LibraryInfo, 0, len(folders))
-		for _, vf := range folders {
-			// Emby's /Items/Counts only returns server-wide totals; per-library
-			// counts must come from each folder's recursive item count. Without
-			// this the dashboard shows "0 项" for every library card.
-			itemCount := 0
-			if folderCounter, ok := a.client.(interface {
-				GetLibraryFolderTotal(ctx context.Context, folderID string) (int, error)
-			}); ok {
-				if cnt, err := folderCounter.GetLibraryFolderTotal(ctx, vf.ItemID); err == nil {
-					itemCount = cnt
-				}
+		// Emby's /Items/Counts only returns server-wide totals; per-library counts
+		// must come from each folder's recursive item count. FBZ answers each of
+		// those in ~0.5-1s, so the 17 folders are queried concurrently (bounded) —
+		// serialising them used to add 10s+ to every dashboard build.
+		counts := make([]int, len(folders))
+		sem := make(chan struct{}, 6)
+		var wg sync.WaitGroup
+		folderCounter, hasCounter := a.client.(interface {
+			GetLibraryFolderTotal(ctx context.Context, folderID string) (int, error)
+		})
+		if hasCounter {
+			for i, vf := range folders {
+				wg.Add(1)
+				go func(i int, folderID string) {
+					defer wg.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-ctx.Done():
+						return
+					}
+					if cnt, err := folderCounter.GetLibraryFolderTotal(ctx, folderID); err == nil {
+						counts[i] = cnt
+					}
+				}(i, vf.ItemID)
 			}
+			wg.Wait()
+		}
+		for i, vf := range folders {
 			libs = append(libs, analytics.LibraryInfo{
 				ID:        vf.ItemID,
 				Name:      vf.Name,
 				Type:      vf.CollectionType,
-				ItemCount: itemCount,
+				ItemCount: counts[i],
 			})
 		}
 		out.Libraries = libs

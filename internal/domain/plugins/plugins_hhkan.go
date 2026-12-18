@@ -14,6 +14,7 @@ import (
 // HHKanSearchItem mirrors one result card on the app's search page.
 type HHKanSearchItem struct {
 	I        int      `json:"i"`
+	VodID    string   `json:"vodId"`
 	Title    string   `json:"title"`
 	Texts    []string `json:"texts"`
 	Year     string   `json:"year,omitempty"`
@@ -34,9 +35,10 @@ type HHKanOpenResult struct {
 
 // HHKanBTItem is one torrent entry on the app's "网盘下载" page.
 type HHKanBTItem struct {
-	J    int    `json:"j"`
-	Name string `json:"name"`
-	Size string `json:"size"`
+	J        int    `json:"j"`
+	MagnetID string `json:"magnetId"`
+	Name     string `json:"name"`
+	Size     string `json:"size"`
 }
 
 // HHKanBTResult is the "网盘下载" page of a title.
@@ -151,7 +153,7 @@ func (s *Service) HHKanSearch(ctx context.Context, query string, limit int) (map
 	items := make([]HHKanSearchItem, 0, len(raw))
 	for _, it := range raw {
 		items = append(items, HHKanSearchItem{
-			I: it.I, Title: it.Title, Texts: it.Texts, Year: it.Year, Type: it.Type,
+			I: it.I, VodID: it.VodID, Title: it.Title, Texts: it.Texts, Year: it.Year, Type: it.Type,
 			Rating: it.Rating, Episodes: it.Episodes, Cast: it.Cast, Regions: it.Regions,
 		})
 	}
@@ -168,9 +170,10 @@ func (s *Service) HHKanSearch(ctx context.Context, query string, limit int) (map
 	return out, nil
 }
 
-// HHKanSearchWithBT searches then probes each result for a cloud/BT entry, returning
-// only titles that have at least one torrent. maxProbe bounds the number of detail pages opened.
-func (s *Service) HHKanSearchWithBT(ctx context.Context, query string, limit, maxProbe int) (map[string]any, error) {
+// HHKanSearchWithBT searches then probes every result for a cloud/BT entry, returning
+// only titles that have at least one torrent. probeMax bounds the number of detail pages opened
+// (0 -> plugin config probe_max; -1 -> unlimited).
+func (s *Service) HHKanSearchWithBT(ctx context.Context, query string, limit, probeMax int) (map[string]any, error) {
 	res, err := s.HHKanSearch(ctx, query, limit)
 	if err != nil {
 		return nil, err
@@ -179,26 +182,32 @@ func (s *Service) HHKanSearchWithBT(ctx context.Context, query string, limit, ma
 		return res, nil
 	}
 	rawItems, _ := res["items"].([]HHKanSearchItem)
-	if maxProbe <= 0 {
-		maxProbe = 5
+	if probeMax == 0 {
+		probeMax = s.hhkanProbeMax(ctx)
 	}
-	if maxProbe > len(rawItems) {
-		maxProbe = len(rawItems)
+	if probeMax < 0 || probeMax > len(rawItems) {
+		probeMax = len(rawItems)
 	}
-	probed := make([]map[string]any, 0, maxProbe)
+	probed := make([]map[string]any, 0, probeMax)
 	withBT := 0
-	for k := 0; k < maxProbe; k++ {
+	for k := 0; k < probeMax; k++ {
 		it := rawItems[k]
-		bt, err := s.hhkanBT(ctx, it.I)
 		entry := map[string]any{
 			"i":        it.I,
+			"vodId":    it.VodID,
 			"title":    it.Title,
-			"year":     it.Year,
 			"type":     it.Type,
 			"rating":   it.Rating,
 			"has_bt":   false,
 			"bt_count": 0,
 			"bt_items": []HHKanBTItem{},
+		}
+		var bt *HHKanBTResult
+		var err error
+		if it.VodID != "" {
+			bt, err = s.HHKanBTByVod(ctx, it.VodID)
+		} else {
+			bt, err = s.HHKanBT(ctx, it.I)
 		}
 		if err == nil && bt != nil {
 			entry["has_bt"] = bt.HasBT
@@ -229,7 +238,105 @@ func (s *Service) HHKanSearchWithBT(ctx context.Context, query string, limit, ma
 	return out, nil
 }
 
-// HHKanMagnet resolves the magnet link for title idx / torrent j.
+// HHKanBTByVod returns the torrent page for a vodId (stateless).
+func (s *Service) HHKanBTByVod(ctx context.Context, vodID string) (*HHKanBTResult, error) {
+	ok, err := s.hhkanEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
+	}
+	c := s.hhkanSidecar(ctx)
+	raw, err := c.BTByVod(ctx, vodID)
+	if err != nil {
+		return nil, err
+	}
+	return hhkanBTFrom(raw), nil
+}
+
+func hhkanBTFrom(raw *hhkan.BTResult) *HHKanBTResult {
+	out := &HHKanBTResult{Title: raw.Title, HasBT: raw.HasBT, Count: raw.Count, Note: raw.Note}
+	out.Items = make([]HHKanBTItem, 0, len(raw.Items))
+	for _, b := range raw.Items {
+		out.Items = append(out.Items, HHKanBTItem{J: b.J, MagnetID: b.MagnetID, Name: b.Name, Size: b.Size})
+	}
+	return out
+}
+
+// HHKanMagnetByID resolves a magnet by magnetId (stateless).
+func (s *Service) HHKanMagnetByID(ctx context.Context, magnetID string) (map[string]any, error) {
+	ok, err := s.hhkanEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
+	}
+	m, err := s.hhkanSidecar(ctx).MagnetByID(ctx, magnetID)
+	if err != nil {
+		return nil, fmt.Errorf("hhkan magnet failed: %w", err)
+	}
+	if m.Magnet == "" {
+		return nil, errors.New("no magnet link on this resource")
+	}
+	return map[string]any{
+		"status":    "success",
+		"plugin":    "hhkan",
+		"magnet_id": magnetID,
+		"name":      m.Name,
+		"magnet":    m.Magnet,
+		"info_hash": HHKanInfoHash(m.Magnet),
+		"size":      m.Size,
+		"pan_list":  m.PanList,
+	}, nil
+}
+
+// hhkanSidecar resolves the sidecar client from the plugin's raw config (base_url + token
+// are editable at runtime through the plugin panel, so the client is rebuilt per call).
+func (s *Service) hhkanSidecar(ctx context.Context) *hhkan.Client {
+	row, err := s.store.getRawConfig(ctx, "hhkan")
+	if err != nil {
+		return nil
+	}
+	baseURL, _ := row.Config["base_url"].(string)
+	token, _ := row.Config["token"].(string)
+	timeout := 150.0
+	if v, ok := row.Config["timeout_seconds"].(float64); ok && v > 0 {
+		timeout = v
+	}
+	return hhkan.New(baseURL, token, time.Duration(timeout)*time.Second)
+}
+
+// hhkanConfig returns the plugin's raw config map (merged with defaults), or nil.
+func (s *Service) hhkanConfig(ctx context.Context) map[string]any {
+	row, err := s.store.getRawConfig(ctx, "hhkan")
+	if err != nil {
+		return map[string]any{}
+	}
+	if row.Config == nil {
+		return map[string]any{}
+	}
+	return row.Config
+}
+
+// HHKanBT returns the cloud/BT page for search result idx (falls back to the last search).
+func (s *Service) HHKanBT(ctx context.Context, idx int) (*HHKanBTResult, error) {
+	ok, err := s.hhkanEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
+	}
+	raw, err := s.hhkanSidecar(ctx).BT(ctx, idx)
+	if err != nil {
+		return nil, err
+	}
+	return hhkanBTFrom(raw), nil
+}
+
+// HHKanMagnet resolves the magnet link for torrent j of the last /bt page (legacy, stateful).
 func (s *Service) HHKanMagnet(ctx context.Context, idx, j int) (map[string]any, error) {
 	ok, err := s.hhkanEnabled(ctx)
 	if err != nil {
@@ -238,7 +345,7 @@ func (s *Service) HHKanMagnet(ctx context.Context, idx, j int) (map[string]any, 
 	if !ok {
 		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
 	}
-	m, err := s.hhkanMagnet(ctx, j)
+	m, err := s.hhkanSidecar(ctx).Magnet(ctx, j)
 	if err != nil {
 		return nil, fmt.Errorf("hhkan magnet failed: %w", err)
 	}
@@ -256,73 +363,4 @@ func (s *Service) HHKanMagnet(ctx context.Context, idx, j int) (map[string]any, 
 		"size":      m.Size,
 		"pan_list":  m.PanList,
 	}, nil
-}
-
-// HHKanBT returns the cloud/BT page for search result idx (nil-safe wrapper for adapters).
-func (s *Service) HHKanBT(ctx context.Context, idx int) (*HHKanBTResult, error) {
-	ok, err := s.hhkanEnabled(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, errors.New("hhkan plugin is disabled or sidecar base_url is not configured")
-	}
-	return s.hhkanBT(ctx, idx)
-}
-
-// hhkanBT converts the gateway BT page into the plugin-facing type.
-func (s *Service) hhkanBT(ctx context.Context, idx int) (*HHKanBTResult, error) {
-	c := s.hhkanSidecar(ctx)
-	if c == nil {
-		return nil, errors.New("hhkan sidecar is not configured")
-	}
-	raw, err := c.BT(ctx, idx)
-	if err != nil {
-		return nil, err
-	}
-	out := &HHKanBTResult{Title: raw.Title, HasBT: raw.HasBT, Count: raw.Count, Note: raw.Note}
-	out.Items = make([]HHKanBTItem, 0, len(raw.Items))
-	for _, b := range raw.Items {
-		out.Items = append(out.Items, HHKanBTItem{J: b.J, Name: b.Name, Size: b.Size})
-	}
-	return out, nil
-}
-
-// hhkanMagnet converts the gateway magnet payload into the plugin-facing type.
-func (s *Service) hhkanMagnet(ctx context.Context, j int) (*HHKanMagnetResult, error) {
-	c := s.hhkanSidecar(ctx)
-	if c == nil {
-		return nil, errors.New("hhkan sidecar is not configured")
-	}
-	raw, err := c.Magnet(ctx, j)
-	if err != nil {
-		return nil, err
-	}
-	return &HHKanMagnetResult{Name: raw.Name, Magnet: raw.Magnet, Size: raw.Size, PanList: raw.PanList}, nil
-}
-
-// hhkanSidecar resolves the sidecar client from the plugin's raw config (base_url + token
-// are editable at runtime through the plugin panel, so the client is rebuilt per call).
-func (s *Service) hhkanSidecar(ctx context.Context) *hhkan.Client {
-	row, err := s.store.getRawConfig(ctx, "hhkan")
-	if err != nil {
-		return nil
-	}
-	baseURL, _ := row.Config["base_url"].(string)
-	token, _ := row.Config["token"].(string)
-	timeout := 150.0
-	if v, ok := row.Config["timeout_seconds"].(float64); ok && v > 0 {
-		timeout = v
-	}
-	c := hhkan.New(baseURL, token, time.Duration(timeout)*time.Second)
-	return c
-}
-
-// HHKanRawConfig returns the raw (unredacted) hhkan config for internal wiring.
-func (s *Service) HHKanRawConfig(ctx context.Context) map[string]any {
-	row, err := s.store.getRawConfig(ctx, "hhkan")
-	if err != nil {
-		return map[string]any{}
-	}
-	return row.Config
 }

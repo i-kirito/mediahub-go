@@ -21,8 +21,11 @@ import (
 )
 
 const (
-	defaultCacheTTL        = 30 * time.Second
-	defaultRecentLimit     = 12
+	defaultCacheTTL    = 30 * time.Second
+	defaultRecentLimit = 12
+	// recentCacheTTL keeps the recently-added list for a few minutes; it is the most
+	// expensive Emby call on the dashboard and rarely changes within a minute.
+	recentCacheTTL         = 3 * time.Minute
 	defaultRankingLimit    = 10
 	defaultHistoryLimit    = 20
 	maxRankingLimit        = 100
@@ -184,11 +187,13 @@ func (s *Service) cachedRecentlyAdded(ctx context.Context) ([]RecentMediaItem, e
 	if s.emby == nil {
 		return nil, nil
 	}
-	const fetchLimit = 300
+	// 120 is plenty for every "recently added" surface and keeps the FBZ request
+	// well under the 10s Emby client timeout (300 used to time out).
+	const fetchLimit = 120
 	s.recentMu.Lock()
 	defer s.recentMu.Unlock()
 	now := s.now()
-	if !s.recentFetchedAt.IsZero() && now.Sub(s.recentFetchedAt) < defaultCacheTTL {
+	if !s.recentFetchedAt.IsZero() && now.Sub(s.recentFetchedAt) < recentCacheTTL {
 		return s.recentItems, nil
 	}
 	items, err := s.emby.GetRecentlyAdded(ctx, fetchLimit)
@@ -372,8 +377,28 @@ func (s *Service) buildOverview(ctx context.Context) OverviewResponse {
 			embyHealthy = true
 		}
 
-		if counts, err := s.emby.GetLibraryCounts(ctx); err != nil {
-			warnings = append(warnings, "library_counts: "+err.Error())
+		// These four upstream calls are independent; run them concurrently so the
+		// overview is bounded by the slowest one instead of their sum.
+		var (
+			counts       LibraryCounts
+			countsErr    error
+			userCount    int
+			userCountErr error
+			sessions     []ActiveSession
+			sessionsErr  error
+			recentItems  []RecentMediaItem
+			recentErr    error
+		)
+		var wg sync.WaitGroup
+		wg.Add(4)
+		go func() { defer wg.Done(); counts, countsErr = s.emby.GetLibraryCounts(ctx) }()
+		go func() { defer wg.Done(); sessions, sessionsErr = s.emby.GetActiveSessions(ctx) }()
+		go func() { defer wg.Done(); userCount, userCountErr = s.emby.GetUserCount(ctx) }()
+		go func() { defer wg.Done(); recentItems, recentErr = s.cachedRecentlyAdded(ctx) }()
+		wg.Wait()
+
+		if countsErr != nil {
+			warnings = append(warnings, "library_counts: "+countsErr.Error())
 		} else {
 			if counts.Libraries == nil {
 				counts.Libraries = []LibraryInfo{}
@@ -383,27 +408,24 @@ func (s *Service) buildOverview(ctx context.Context) OverviewResponse {
 			}
 			lib = counts
 		}
-
-		if userCount, err := s.emby.GetUserCount(ctx); err != nil {
-			warnings = append(warnings, "user_count: "+err.Error())
+		if userCountErr != nil {
+			warnings = append(warnings, "user_count: "+userCountErr.Error())
 		} else {
 			ops.TotalUsers = userCount
 		}
-
-		if sessions, err := s.emby.GetActiveSessions(ctx); err != nil {
-			warnings = append(warnings, "active_sessions: "+err.Error())
+		if sessionsErr != nil {
+			warnings = append(warnings, "active_sessions: "+sessionsErr.Error())
 		} else if sessions != nil {
 			ops.ActiveSessions = sessions
 			ops.ActiveSessionCount = len(sessions)
 		}
-
-		if items, err := s.cachedRecentlyAdded(ctx); err != nil {
-			warnings = append(warnings, "recent_added: "+err.Error())
-		} else if items != nil {
-			if len(items) > defaultRecentLimit {
-				items = items[:defaultRecentLimit]
+		if recentErr != nil {
+			warnings = append(warnings, "recent_added: "+recentErr.Error())
+		} else if recentItems != nil {
+			if len(recentItems) > defaultRecentLimit {
+				recentItems = recentItems[:defaultRecentLimit]
 			}
-			recent = items
+			recent = recentItems
 		}
 	}
 

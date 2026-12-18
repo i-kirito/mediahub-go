@@ -34,7 +34,10 @@ type Stage1PageRoute struct {
 	Path       string
 	Template   string
 	ActivePage string
-	Title      string
+	// AdminOnly marks pages that must never render for non-administrators, even by direct URL.
+	// The nav already hides them via the "no-permission" class; this closes the direct-link hole.
+	AdminOnly bool
+	Title     string
 }
 
 // Stage1PageRoutes defines the Stage 1 HTML SSR routes rendered by TemplateEngine.
@@ -64,7 +67,7 @@ var Stage23PageRoutes = []Stage1PageRoute{
 	{Path: "/refiner", Template: "refine_items.html", ActivePage: "refine", Title: "洗版升级"},
 	{Path: "/downloads", Template: "downloads.html", ActivePage: "downloads", Title: "下载中心"},
 	{Path: "/calendar", Template: "calendar.html", ActivePage: "calendar", Title: "追剧日历"},
-	{Path: "/plugins", Template: "plugins.html", ActivePage: "plugins", Title: "插件中心"},
+	{Path: "/plugins", Template: "plugins.html", ActivePage: "plugins", Title: "插件中心", AdminOnly: true},
 	{Path: "/requests_admin", Template: "requests_admin.html", ActivePage: "requests_admin", Title: "求片管理"},
 	{Path: "/messages", Template: "messages.html", ActivePage: "messages", Title: "用户消息"},
 	{Path: "/points", Template: "points.html", ActivePage: "points", Title: "积分中心"},
@@ -436,6 +439,12 @@ func (e *TemplateEngine) MountStage23PagesWithAuth(
 				if requireLogin && isAuthed != nil && !isAuthed(req) {
 					http.Redirect(w, req, "/login", http.StatusTemporaryRedirect)
 					return
+				}
+				if rt.AdminOnly {
+					if p, ok := auth.PrincipalFromContext(req.Context()); !ok || p == nil || !p.IsAdmin() {
+						http.Redirect(w, req, "/", http.StatusFound)
+						return
+					}
 				}
 				e.RenderPage(w, req, rt.Template, map[string]any{
 					"active_page": rt.ActivePage,

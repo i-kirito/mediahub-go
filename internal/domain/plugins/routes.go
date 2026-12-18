@@ -14,21 +14,26 @@ import (
 
 const maxBodyBytes = 1 << 20 // 1 MiB for JSON bodies
 
-// MountRoutes registers the 14-plugin registry, lifecycle management, and plugin-specific HTTP routes.
-// Caller (internal/web/router.go) applies CSRF + Auth + RequireAdmin middleware around this group.
-// MountHHKanRoutes registers the hhkan resource-search surface. It is mounted separately from
-// MountRoutes so it can sit behind RequirePermission("gaps") instead of RequireAdmin: the
-// feature is a resource search tool, not plugin administration, and the gaps page already
-// exposes it to every holder of the "gaps" permission.
-func (s *Service) MountHHKanRoutes(r chi.Router) {
+// MountResourceSearchRoutes registers the search-only surfaces of resource plugins. They sit
+// behind RequirePermission("gaps") instead of RequireAdmin because they are search tools, not
+// plugin administration: the gaps page and the global search expose them to every holder of the
+// "gaps" permission (sub_admin included). Unlock/checkin/settings stay admin-only.
+func (s *Service) MountResourceSearchRoutes(r chi.Router) {
+	// hhkan
 	r.Get("/api/plugins/hhkan/status", s.handleHHKanStatus)
 	r.Get("/api/plugins/hhkan/search", s.handleHHKanSearch)
 	r.Get("/api/plugins/hhkan/search_bt", s.handleHHKanSearchBT)
 	r.Get("/api/plugins/hhkan/bt", s.handleHHKanBT)
 	r.Get("/api/plugins/hhkan/magnet", s.handleHHKanMagnet)
 	r.Post("/api/plugins/hhkan/offline", s.handleHHKanOffline)
+	// hdhive（仅搜索）
+	r.Get("/api/plugins/hdhive/status", s.handleHDHiveStatus)
+	r.Get("/api/plugins/hdhive/search", s.handleHDHiveSearchGet)
+	r.Post("/api/plugins/hdhive/search", s.handleHDHiveSearchPost)
 }
 
+// MountRoutes registers the 14-plugin registry, lifecycle management, and plugin-specific HTTP routes.
+// Caller (internal/web/router.go) applies CSRF + Auth + RequireAdmin middleware around this group.
 func (s *Service) MountRoutes(r chi.Router) {
 	// Generic Plugin Center
 	r.Get("/api/plugins", s.handleListPlugins)
@@ -65,10 +70,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Post("/api/plugins/quark115/submit", s.handleQuarkSubmit)
 	r.Post("/api/plugins/quark115/parse", s.handleQuarkParse)
 
-	// hdhive
-	r.Get("/api/plugins/hdhive/status", s.handleHDHiveStatus)
-	r.Get("/api/plugins/hdhive/search", s.handleHDHiveSearchGet)
-	r.Post("/api/plugins/hdhive/search", s.handleHDHiveSearchPost)
+	// hdhive: 管理面（签到 / 解锁历史 / 设置）继续 admin-only
 	r.Post("/api/plugins/hdhive/checkin", s.handleHDHiveCheckin)
 	r.Get("/api/plugins/hdhive/checkins", s.handleHDHiveCheckins)
 	r.Get("/api/plugins/hdhive/unlock-history", s.handleHDHiveUnlockHistory)

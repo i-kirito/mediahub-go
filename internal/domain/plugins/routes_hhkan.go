@@ -57,21 +57,39 @@ func (s *Service) handleHHKanBT(w http.ResponseWriter, r *http.Request) {
 			"bt_items": []HHKanBTItem{}, "message": "hhkan plugin is disabled or sidecar base_url is not configured"})
 		return
 	}
-	idx, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("i")))
-	bt, err := s.hhkanBT(r.Context(), idx)
+	q := r.URL.Query()
+	vodID := strings.TrimSpace(firstNonEmpty(q.Get("vodId"), q.Get("id")))
+	var bt *HHKanBTResult
+	idx := -1
+	if vodID != "" {
+		bt, err = s.HHKanBTByVod(r.Context(), vodID)
+	} else {
+		idx, _ = strconv.Atoi(strings.TrimSpace(q.Get("i")))
+		bt, err = s.HHKanBT(r.Context(), idx)
+	}
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success", "plugin": "hhkan", "title_idx": idx,
+		"status": "success", "plugin": "hhkan", "title_idx": idx, "vodId": vodID,
 		"title": bt.Title, "has_bt": bt.HasBT, "count": bt.Count, "bt_items": bt.Items, "note": bt.Note,
 	})
 }
 
 func (s *Service) handleHHKanMagnet(w http.ResponseWriter, r *http.Request) {
-	idx, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("i")))
-	j, _ := strconv.Atoi(strings.TrimSpace(firstNonEmpty(r.URL.Query().Get("j"), r.URL.Query().Get("bt_idx"))))
+	q := r.URL.Query()
+	if mid := strings.TrimSpace(firstNonEmpty(q.Get("magnetId"), q.Get("id"))); mid != "" {
+		res, err := s.HHKanMagnetByID(r.Context(), mid)
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	idx, _ := strconv.Atoi(strings.TrimSpace(q.Get("i")))
+	j, _ := strconv.Atoi(strings.TrimSpace(firstNonEmpty(q.Get("j"), q.Get("bt_idx"))))
 	res, err := s.HHKanMagnet(r.Context(), idx, j)
 	if err != nil {
 		writeDomainError(w, err)
@@ -85,6 +103,7 @@ func (s *Service) handleHHKanMagnet(w http.ResponseWriter, r *http.Request) {
 func (s *Service) handleHHKanOffline(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Magnet    string `json:"magnet"`
+		MagnetID  string `json:"magnetId"`
 		InfoHash  string `json:"info_hash"`
 		J         *int   `json:"j"`
 		I         *int   `json:"i"`
@@ -100,18 +119,31 @@ func (s *Service) handleHHKanOffline(w http.ResponseWriter, r *http.Request) {
 		ih := strings.ToLower(strings.TrimSpace(req.InfoHash))
 		magnet = "magnet:?xt=urn:btih:" + ih
 	}
+	// The panel can pass magnetId directly (stateless).
+	if magnet == "" && strings.TrimSpace(req.MagnetID) != "" {
+		m, err := s.HHKanMagnetByID(r.Context(), strings.TrimSpace(req.MagnetID))
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		magnet, _ = m["magnet"].(string)
+		if magnet == "" {
+			writeErrorJSON(w, http.StatusBadGateway, "magnet_missing", "该磁力条目未返回可用链接")
+			return
+		}
+	}
 	// The panel can just pass the torrent index j (from /api/plugins/hhkan/bt) — resolve it here.
 	if magnet == "" && req.J != nil {
 		idx := -1
 		if req.I != nil {
 			idx = *req.I
 		}
-		m, err := s.hhkanMagnet(r.Context(), *req.J)
+		m, err := s.HHKanMagnet(r.Context(), idx, *req.J)
 		if err != nil {
 			writeDomainError(w, err)
 			return
 		}
-		magnet = m.Magnet
+		magnet, _ = m["magnet"].(string)
 		if magnet == "" {
 			writeErrorJSON(w, http.StatusBadGateway, "magnet_missing", "该磁力条目未返回可用链接")
 			return
@@ -145,18 +177,6 @@ func (s *Service) handleHHKanOffline(w http.ResponseWriter, r *http.Request) {
 	}
 	res["plugin"] = "hhkan"
 	writeJSON(w, http.StatusOK, res)
-}
-
-// hhkanConfig returns the plugin's raw config map (merged with defaults), or nil.
-func (s *Service) hhkanConfig(ctx context.Context) map[string]any {
-	view, err := s.GetPluginConfig(ctx, "hhkan")
-	if err != nil {
-		return map[string]any{}
-	}
-	if view.Config == nil {
-		return map[string]any{}
-	}
-	return view.Config
 }
 
 func (s *Service) hhkanDefaultLimit(ctx context.Context) int {

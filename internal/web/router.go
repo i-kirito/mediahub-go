@@ -363,7 +363,7 @@ func mountStage3Routes(r chi.Router, deps Dependencies) {
 				gaps.Use(deps.Auth.CSRFMiddleware())
 				gaps.Use(deps.Auth.AuthMiddleware())
 				gaps.Use(deps.Auth.RequirePermission("gaps"))
-				deps.Plugins.MountHHKanRoutes(gaps)
+				deps.Plugins.MountResourceSearchRoutes(gaps)
 			})
 			r.Group(func(admin chi.Router) {
 				admin.Use(deps.Auth.CSRFMiddleware())

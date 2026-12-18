@@ -120,6 +120,7 @@ func (c *Client) Health(ctx context.Context) (bool, string) {
 // SearchItem is one result card from the app's search page.
 type SearchItem struct {
 	I        int      `json:"i"`
+	VodID    string   `json:"vodId"`
 	Title    string   `json:"title"`
 	Texts    []string `json:"texts"`
 	Tap      []int    `json:"tap"`
@@ -201,10 +202,11 @@ func (c *Client) Open(ctx context.Context, idx int) (*OpenResult, error) {
 
 // BTItem is one torrent entry on the app's "网盘下载" page.
 type BTItem struct {
-	J    int    `json:"j"`
-	Name string `json:"name"`
-	Size string `json:"size"`
-	Tap  []int  `json:"tap"`
+	J        int    `json:"j"`
+	MagnetID string `json:"magnetId"`
+	Name     string `json:"name"`
+	Size     string `json:"size"`
+	Tap      []int  `json:"tap"`
 }
 
 // BTResult is the "网盘下载" page payload.
@@ -215,6 +217,18 @@ type BTResult struct {
 	Items []BTItem `json:"bt_items"`
 	Note  string   `json:"note,omitempty"`
 	Error string   `json:"error,omitempty"`
+}
+
+// BTByVod returns the torrent page for a vodId (stateless; preferred over idx).
+func (c *Client) BTByVod(ctx context.Context, vodID string) (*BTResult, error) {
+	var out BTResult
+	if err := c.get(ctx, "/bt", url.Values{"vodId": {vodID}}, &out); err != nil {
+		return nil, err
+	}
+	if out.Error != "" {
+		return nil, errors.New(out.Error)
+	}
+	return &out, nil
 }
 
 func (c *Client) BT(ctx context.Context, idx int) (*BTResult, error) {
@@ -232,11 +246,24 @@ func (c *Client) BT(ctx context.Context, idx int) (*BTResult, error) {
 type MagnetResult struct {
 	Name     string   `json:"name"`
 	Magnet   string   `json:"magnet"`
+	MagnetID string   `json:"magnetId"`
 	Size     string   `json:"size"`
 	BT       string   `json:"bt"`
 	PanList  []string `json:"pan_list"`
 	Activity string   `json:"activity"`
 	Error    string   `json:"error,omitempty"`
+}
+
+// MagnetByID resolves a magnet directly by magnetId (stateless; preferred over j).
+func (c *Client) MagnetByID(ctx context.Context, magnetID string) (*MagnetResult, error) {
+	var out MagnetResult
+	if err := c.get(ctx, "/magnet", url.Values{"magnetId": {magnetID}}, &out); err != nil {
+		return nil, err
+	}
+	if out.Error != "" {
+		return nil, errors.New(out.Error)
+	}
+	return &out, nil
 }
 
 func (c *Client) Magnet(ctx context.Context, j int) (*MagnetResult, error) {
