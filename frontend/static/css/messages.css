@@ -1,0 +1,185 @@
+/* Extracted from templates/messages.html for browser caching. */
+.apple-card { 
+        background-color: rgba(255, 255, 255, 0.95); 
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        border-radius: 24px; 
+        box-shadow: 0 4px 24px -8px rgba(0,0,0,0.04);
+        border: 1px solid rgba(0,0,0,0.02);
+    }
+    html.dark .apple-card {
+        background-color: rgba(28, 28, 30, 0.85); 
+        box-shadow: 0 4px 24px -8px rgba(0, 0, 0, 0.4);
+        border: 1px solid rgba(255,255,255,0.04);
+    }
+    
+    .chat-bubble-admin {
+        background: linear-gradient(135deg, #007AFF, #5856D6);
+        color: white;
+        border-radius: 18px 18px 4px 18px;
+    }
+    .chat-bubble-user {
+        background: #E5E5EA;
+        border-radius: 18px 18px 18px 4px;
+    }
+    html.dark .chat-bubble-user {
+        background: #2C2C2E;
+    }
+    
+    .emoji-picker {
+        display: none;
+        position: absolute;
+        bottom: 100%;
+        left: 0;
+        margin-bottom: 8px;
+        background: white;
+        border-radius: 16px;
+        box-shadow: 0 8px 32px rgba(0,0,0,0.12);
+        padding: 12px;
+        z-index: 100;
+        width: 280px;
+    }
+    html.dark .emoji-picker {
+        background: #2C2C2E;
+        box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+    }
+    .emoji-picker.show {
+        display: block;
+    }
+    .emoji-btn {
+        font-size: 20px;
+        padding: 6px;
+        cursor: pointer;
+        border-radius: 8px;
+        transition: background 0.15s;
+    }
+    .emoji-btn:hover {
+        background: rgba(0,0,0,0.05);
+    }
+    html.dark .emoji-btn:hover {
+        background: rgba(255,255,255,0.1);
+    }
+    
+    .conversation-item {
+        transition: all 0.2s;
+    }
+    .conversation-item:hover {
+        background: rgba(0,122,255,0.05);
+    }
+    .conversation-item.active {
+        background: rgba(0,122,255,0.1);
+    }
+    html.dark .conversation-item:hover {
+        background: rgba(255,255,255,0.05);
+    }
+    html.dark .conversation-item.active {
+        background: rgba(255,255,255,0.1);
+    }
+    
+    .message-input {
+        resize: none;
+        max-height: 120px;
+        overflow-y: auto;
+    }
+    
+    /* 聊天区域滚动条 */
+    .chat-scroll::-webkit-scrollbar { width: 4px; }
+    .chat-scroll::-webkit-scrollbar-track { background: transparent; }
+    .chat-scroll::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.1); border-radius: 4px; }
+    html.dark .chat-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); }
+
+    /* === 🔔 Toast 通知样式 === */
+    .msg-toast-container { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 99999; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+    .msg-toast-item { padding: 12px 20px; border-radius: 50px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; animation: toastIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); backdrop-filter: blur(20px); box-shadow: 0 8px 24px -8px rgba(0,0,0,0.2); pointer-events: auto; white-space: nowrap; }
+    .msg-toast-item.success { background: rgba(255,255,255,0.98); border: 1px solid rgba(16,185,129,0.2); color: #059669; }
+    .msg-toast-item.error { background: rgba(255,255,255,0.98); border: 1px solid rgba(239,68,68,0.2); color: #dc2626; }
+    .msg-toast-item.warning { background: rgba(255,255,255,0.98); border: 1px solid rgba(245,158,11,0.2); color: #d97706; }
+    .msg-toast-item.info { background: rgba(255,255,255,0.98); border: 1px solid rgba(99,102,241,0.2); color: #4f46e5; }
+    html.dark .msg-toast-item.success { background: rgba(44,44,46,0.98); border-color: rgba(16,185,129,0.3); color: #34d399; }
+    html.dark .msg-toast-item.error { background: rgba(44,44,46,0.98); border-color: rgba(239,68,68,0.3); color: #f87171; }
+    html.dark .msg-toast-item.warning { background: rgba(44,44,46,0.98); border-color: rgba(245,158,11,0.3); color: #fbbf24; }
+    html.dark .msg-toast-item.info { background: rgba(44,44,46,0.98); border-color: rgba(99,102,241,0.3); color: #818cf8; }
+    @keyframes toastIn { from { opacity: 0; transform: translateY(-10px) scale(0.95); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    @keyframes toastOut { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(-10px) scale(0.95); } }
+
+    /* === 🔔 Confirm 确认框样式 === */
+    .msg-confirm-overlay { position: fixed; inset: 0; z-index: 99998; background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); animation: confirmFade 0.2s ease; }
+    .msg-confirm-modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 99999; width: 90%; max-width: 400px; padding: 24px; border-radius: 24px; background: rgba(255,255,255,0.98); backdrop-filter: blur(20px); box-shadow: 0 24px 48px -12px rgba(0,0,0,0.2); border: 1px solid rgba(0,0,0,0.04); animation: confirmIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); }
+    html.dark .msg-confirm-modal { background: rgba(44,44,46,0.98); border-color: rgba(255,255,255,0.08); box-shadow: 0 24px 48px -12px rgba(0,0,0,0.6); }
+    @keyframes confirmFade { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes confirmIn { from { opacity: 0; transform: translate(-50%, -50%) scale(0.9); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+    .msg-confirm-icon { width: 56px; height: 56px; border-radius: 16px; margin: 0 auto 16px; display: flex; align-items: center; justify-content: center; font-size: 24px; }
+    .msg-confirm-icon.warning { background: linear-gradient(135deg, #fef3c7, #fde68a); color: #d97706; }
+    .msg-confirm-icon.danger { background: linear-gradient(135deg, #fee2e2, #fecaca); color: #dc2626; }
+    html.dark .msg-confirm-icon.warning { background: linear-gradient(135deg, rgba(217,119,6,0.2), rgba(217,119,6,0.1)); color: #fbbf24; }
+    html.dark .msg-confirm-icon.danger { background: linear-gradient(135deg, rgba(220,38,38,0.2), rgba(220,38,38,0.1)); color: #f87171; }
+    .msg-confirm-title { font-size: 18px; font-weight: 800; text-align: center; color: #111827; margin-bottom: 8px; }
+    html.dark .msg-confirm-title { color: #f9fafb; }
+    .msg-confirm-message { font-size: 14px; text-align: center; color: #6b7280; line-height: 1.5; white-space: pre-line; }
+    html.dark .msg-confirm-message { color: #9ca3af; }
+    .msg-confirm-buttons { display: flex; gap: 12px; margin-top: 24px; }
+    .msg-confirm-btn { flex: 1; padding: 14px 20px; border-radius: 14px; font-size: 14px; font-weight: 700; cursor: pointer; transition: all 0.2s; }
+    .msg-confirm-btn.cancel { background: #f3f4f6; color: #374151; border: 1px solid #e5e7eb; }
+    .msg-confirm-btn.cancel:hover { background: #e5e7eb; }
+    html.dark .msg-confirm-btn.cancel { background: #374151; color: #d1d5db; border-color: #4b5563; }
+    html.dark .msg-confirm-btn.cancel:hover { background: #4b5563; }
+    .msg-confirm-btn.danger { background: linear-gradient(135deg, #ef4444, #dc2626); color: white; border: none; box-shadow: 0 4px 12px -2px rgba(239,68,68,0.4); }
+    .msg-confirm-btn.danger:hover { box-shadow: 0 6px 16px -2px rgba(239,68,68,0.5); transform: translateY(-1px); }
+    .msg-confirm-btn.primary { background: linear-gradient(135deg, #6366f1, #4f46e5); color: white; border: none; box-shadow: 0 4px 12px -2px rgba(99,102,241,0.4); }
+    .msg-confirm-btn.primary:hover { box-shadow: 0 6px 16px -2px rgba(99,102,241,0.5); transform: translateY(-1px); }
+
+/* Quill 暗色模式 */
+html.dark .ql-toolbar.ql-snow {
+    border-color: rgba(255,255,255,0.1);
+    background: #2C2C2E;
+}
+html.dark .ql-container.ql-snow {
+    border-color: rgba(255,255,255,0.1);
+    background: #2C2C2E;
+}
+html.dark .ql-editor {
+    color: #e5e5e5;
+}
+html.dark .ql-editor.ql-blank::before {
+    color: rgba(255,255,255,0.3);
+}
+html.dark .ql-stroke {
+    stroke: rgba(255,255,255,0.6);
+}
+html.dark .ql-fill {
+    fill: rgba(255,255,255,0.6);
+}
+html.dark .ql-picker {
+    color: rgba(255,255,255,0.6);
+}
+html.dark .ql-picker-options {
+    background: #2C2C2E;
+    border-color: rgba(255,255,255,0.1);
+}
+html.dark .ql-picker-item {
+    color: rgba(255,255,255,0.8);
+}
+html.dark .ql-picker-item:hover {
+    color: #fff;
+}
+
+/* 公告编辑器圆角 */
+.announcement-quill-editor .ql-toolbar {
+    border-top-left-radius: 0.75rem;
+    border-top-right-radius: 0.75rem;
+}
+.announcement-quill-editor .ql-container {
+    border-bottom-left-radius: 0.75rem;
+    border-bottom-right-radius: 0.75rem;
+}
+
+/* 字号样式（公告显示） */
+.ql-editor .ql-size-small { font-size: 0.75rem; }
+.ql-editor .ql-size-normal { font-size: 1rem; }
+.ql-editor .ql-size-large { font-size: 1.5rem; }
+.ql-editor .ql-size-huge { font-size: 2rem; }
+
+/* 对齐样式 */
+.ql-editor .ql-align-center { text-align: center; }
+.ql-editor .ql-align-right { text-align: right; }
+.ql-editor .ql-align-justify { text-align: justify; }

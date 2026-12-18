@@ -1,0 +1,105 @@
+    /* === 🔥 Apple 级极简卡片质感 === */
+    .apple-card {
+        background-color: rgba(255, 255, 255, 0.95);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        border-radius: 24px;
+        padding: 24px;
+        box-shadow: 0 4px 24px -8px rgba(0,0,0,0.04);
+        border: 1px solid rgba(0,0,0,0.02);
+        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    html.dark .apple-card {
+        background-color: rgba(28, 28, 30, 0.85);
+        box-shadow: 0 4px 24px -8px rgba(0, 0, 0, 0.4);
+        border: 1px solid rgba(255,255,255,0.04);
+    }
+
+    @media (min-width: 768px) {
+        .apple-card:hover { transform: translateY(-2px); box-shadow: 0 12px 32px -8px rgba(0,0,0,0.08); }
+        html.dark .apple-card:hover { box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.6); }
+    }
+
+    [x-cloak] { display: none !important; }
+
+    .pulse-list-row { transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); }
+    .pulse-list-row:hover { transform: translateY(-2px); box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.08); }
+    html.dark .pulse-list-row:hover { box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.5); }
+
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    /* 固定头部样式优化 */
+    .sticky-header {
+        box-shadow: 0 4px 20px -4px rgba(0, 0, 0, 0.08);
+    }
+    html.dark .sticky-header {
+        box-shadow: 0 4px 20px -4px rgba(0, 0, 0, 0.4);
+    }
+
+    /* === 🔔 Confirm 确认框样式 === */
+    .confirm-overlay { position: fixed; inset: 0; z-index: 9998; background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); animation: confirm-fade 0.2s ease; }
+    .confirm-modal {
+        position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 9999;
+        width: 90%; max-width: 400px; padding: 24px; border-radius: 24px;
+        background: rgba(255,255,255,0.98); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+        box-shadow: 0 24px 48px -12px rgba(0,0,0,0.2); border: 1px solid rgba(0,0,0,0.04);
+        animation: confirm-in 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    html.dark .confirm-modal { background: rgba(44,44,46,0.98); border-color: rgba(255,255,255,0.08); box-shadow: 0 24px 48px -12px rgba(0,0,0,0.6); }
+    @keyframes confirm-fade { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes confirm-in { from { opacity: 0; transform: translate(-50%, -50%) scale(0.9); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+    .confirm-icon { width: 56px; height: 56px; border-radius: 16px; margin: 0 auto 16px; display: flex; align-items: center; justify-content: center; font-size: 24px; }
+    .confirm-icon.warning { background: linear-gradient(135deg, #fef3c7, #fde68a); color: #d97706; }
+    .confirm-icon.danger { background: linear-gradient(135deg, #fee2e2, #fecaca); color: #dc2626; }
+    html.dark .confirm-icon.warning { background: linear-gradient(135deg, rgba(217,119,6,0.2), rgba(217,119,6,0.1)); color: #fbbf24; }
+    html.dark .confirm-icon.danger { background: linear-gradient(135deg, rgba(220,38,38,0.2), rgba(220,38,38,0.1)); color: #f87171; }
+    .confirm-title { font-size: 18px; font-weight: 800; text-align: center; color: #111827; margin-bottom: 8px; }
+    html.dark .confirm-title { color: #f9fafb; }
+    .confirm-message { font-size: 14px; text-align: center; color: #6b7280; line-height: 1.5; white-space: pre-line; }
+    html.dark .confirm-message { color: #9ca3af; }
+    .confirm-buttons { display: flex; gap: 12px; margin-top: 24px; }
+    .confirm-btn { flex: 1; padding: 14px 20px; border-radius: 14px; font-size: 14px; font-weight: 700; cursor: pointer; transition: all 0.2s; }
+    .confirm-btn.cancel { background: #f3f4f6; color: #374151; border: 1px solid #e5e7eb; }
+    .confirm-btn.cancel:hover { background: #e5e7eb; }
+    html.dark .confirm-btn.cancel { background: #374151; color: #d1d5db; border-color: #4b5563; }
+    html.dark .confirm-btn.cancel:hover { background: #4b5563; }
+    .confirm-btn.danger { background: linear-gradient(135deg, #ef4444, #dc2626); color: white; border: none; box-shadow: 0 4px 12px -2px rgba(239,68,68,0.4); }
+    .confirm-btn.danger:hover { box-shadow: 0 6px 16px -2px rgba(239,68,68,0.5); transform: translateY(-1px); }
+    .request-sheet { max-height: 92vh; max-height: min(92dvh, 780px); overscroll-behavior: contain; }
+    .request-sheet-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-bottom: max(1.25rem, env(safe-area-inset-bottom)); }
+    @media (max-width: 767px) {
+        .request-sheet { height: 92vh; height: min(92dvh, 780px); }
+    }
+
+/* v201: app-runtime assigns data-action-tone="danger" from the button text.
+   admin-ux.css uses !important for hover backgrounds, borders and text colors.
+   Keep the filled destructive confirmation button consistent in every state;
+   do not change generic danger links, disabled state or confirmation behavior. */
+#requests-admin-confirm-modal .confirm-btn.danger {
+    background: #b91c1c !important;
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    font-size: 15px;
+    line-height: 1.4;
+    font-weight: 700;
+    text-shadow: none;
+    border: 1px solid transparent !important;
+}
+#requests-admin-confirm-modal .confirm-btn.danger:hover {
+    background: #991b1b !important;
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+}
+#requests-admin-confirm-modal .confirm-btn.danger:active {
+    background: #7f1d1d !important;
+}
+#requests-admin-confirm-modal .confirm-btn.danger:focus-visible {
+    outline: 3px solid #fb7185 !important;
+    outline-offset: 3px !important;
+}
+#requests-admin-confirm-modal .confirm-btn.danger > * {
+    color: inherit !important;
+    -webkit-text-fill-color: inherit !important;
+}

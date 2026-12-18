@@ -1,0 +1,418 @@
+{% extends "layout.html" %}
+{% block title %}下载中心 - MediaHub{% endblock %}
+{% block head %}
+<script defer src="/static/vendor/chart/chart.umd.js?v=4.4.0"></script>
+<script defer src="/static/js/alpine.min.js?v=3.14.9"></script>
+<link rel="stylesheet" href="/static/css/downloads.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/static/css/downloads-refine.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/static/css/downloads-select-all.css?v=1.3.75-local-beta-v47-select-all-20260903-v1">
+<link rel="stylesheet" href="/static/css/downloads-fake-seed.css?v=1.3.75-local-beta-v47-fake-seed-20260903-v1">
+<link rel="stylesheet" href="/static/css/cleanup-polish.css?v=80">
+<link rel="stylesheet" href="/static/css/cleanup-history-ui.css?v={{ asset_version }}">
+<style>
+  .ch-organized-tag { display:inline-flex; align-items:center; min-height:20px; padding:1px 7px; border-radius:6px; background:rgba(52,211,153,.14); color:#34d399; font-weight:700; }
+  @media (max-width: 1100px) {
+    .dl-hero > div:first-child { min-width: 0; flex: 1; }
+    .dl-hero-actions { width: auto !important; flex: none; display: grid !important; grid-template-columns: repeat(5, 2.4rem); gap: .28rem !important; }
+    .dl-hero-actions .dl-btn,
+    .dl-hero-actions .dl-icon-btn { width: 2.4rem !important; height: 2.4rem; min-width: 2.4rem !important; min-height: 2.4rem; padding: 0 !important; display: flex !important; align-items: center !important; justify-content: center !important; flex: none !important; gap: 0 !important; }
+    .dl-hero-actions .dl-btn > span { display: none; }
+    .dl-hero-actions i { margin: 0 !important; }
+  }
+</style>
+{% endblock %}
+{% block content %}
+<div x-data="downloadCenter()" x-init="init()" x-effect="document.body.classList.toggle('download-overlay-open', !!(traffic.open || clientModal.open || addModal.open || detail.open || confirm.open || moreActionsOpen || fakeSeed.open))" x-cloak class="dl-page max-w-[1800px] mx-auto px-4 sm:px-6 md:px-8 py-4 pb-32">
+  <header class="dl-hero apple-card dl-fake-seed-hero">
+    <div class="flex items-center gap-4 min-w-0">
+      <div class="dl-logo"><i class="fa-solid fa-cloud-arrow-down"></i></div>
+      <div class="min-w-0"><h1>下载中心</h1><p>集中管理下载任务 · 联动缺集与工单入库</p></div>
+    </div>
+    <div class="dl-hero-actions flex items-center gap-2 w-full sm:w-auto">
+      <div class="dl-update-meta" :class="{'is-refreshing':refreshing}"><i class="fa-solid" :class="refreshing?'fa-arrows-rotate fa-spin':'fa-clock'"></i><span x-text="refreshLabel"></span></div>
+      <button class="dl-btn secondary flex-1 sm:flex-none" @click="openTraffic()" :disabled="!clients.length" aria-label="流量统计"><i class="fa-solid fa-chart-column"></i><span>流量统计</span></button>
+      <button class="dl-btn secondary flex-1 sm:flex-none" @click="openAdd()" :disabled="!clients.length" aria-label="添加任务"><i class="fa-solid fa-plus"></i><span>添加任务</span></button>
+      <button class="dl-btn primary flex-1 sm:flex-none" @click="openClient()" aria-label="下载器管理"><i class="fa-solid fa-server"></i><span>下载器</span></button>
+      <button class="dl-btn secondary flex-1 sm:flex-none dl-fake-seed-trigger" @click="openFakeSeed()" :disabled="!clients.length || fakeSeed.loading" aria-label="已整理文件核验"><i class="fa-solid fa-magnifying-glass-chart" :class="{'fa-spin': fakeSeed.loading}"></i><span>已整理核验</span><b class="dl-fake-seed-count" x-show="fakeSeed.loaded && (fakeSeed.summary.actionable_tasks || fakeSeed.summary.suspicious)" x-text="fakeSeed.summary.actionable_tasks || fakeSeed.summary.suspicious"></b></button>
+      <button class="dl-icon-btn" @click="load(true)" :disabled="refreshing" :class="{'animate-spin': refreshing}" aria-label="刷新"><i class="fa-solid fa-rotate"></i></button>
+    </div>
+  </header>
+
+  <div class="dl-operation-stage" x-show="operation.active" x-transition.opacity role="status" aria-live="polite">
+    <span><i class="fa-solid fa-circle-notch fa-spin"></i></span><div><b x-text="operation.label"></b><small x-text="operation.stage"></small></div>
+  </div>
+
+  <template x-if="!loading && !clients.length">
+    <section class="dl-empty apple-card">
+      <div class="dl-empty-icon"><i class="fa-solid fa-plug-circle-xmark"></i></div>
+      <h2>还没有配置下载器</h2>
+      <p>连接 qBittorrent 或 Transmission 后，即可查看速度、管理任务，并与缺集和工单自动关联。</p>
+      <div class="flex gap-3 justify-center flex-wrap"><span><i class="fa-solid fa-check"></i> 自动迁移旧配置</span><span><i class="fa-solid fa-lock"></i> 凭据加密保存</span><span><i class="fa-solid fa-mobile-screen"></i> 手机端管理</span></div>
+      <button class="dl-btn primary mt-5" @click="openClient()"><i class="fa-solid fa-plus"></i> 添加第一个下载器</button>
+    </section>
+  </template>
+
+  <template x-if="clients.length">
+    <div>
+      <section class="dl-stats">
+        <div class="dl-stat blue"><i class="fa-solid fa-arrow-down"></i><div><small>实时下载</small><strong x-text="speed(summary.download_speed)"></strong></div></div>
+        <div class="dl-stat purple"><i class="fa-solid fa-arrow-up"></i><div><small>实时上传</small><strong x-text="speed(summary.upload_speed)"></strong></div></div>
+        <div class="dl-stat green"><i class="fa-solid fa-circle-play"></i><div><small>下载中</small><strong x-text="summary.downloading || 0"></strong></div></div>
+        <div class="dl-stat amber"><i class="fa-solid fa-hourglass-half"></i><div><small>等待/暂停</small><strong x-text="(summary.queued||0)+(summary.paused||0)"></strong></div></div>
+        <div class="dl-stat red"><i class="fa-solid fa-triangle-exclamation"></i><div><small>异常停滞</small><strong x-text="summary.error || 0"></strong></div></div>
+        <div class="dl-stat cyan"><i class="fa-solid fa-hard-drive"></i><div><small>剩余空间</small><strong x-text="size(summary.disk_free)"></strong></div></div>
+      </section>
+
+      <section class="dl-toolbar apple-card">
+        <div class="dl-client-tabs">
+          <button :class="{active:selectedClient==='all'}" @click="selectedClient='all'">全部</button>
+          <template x-for="c in clients" :key="c.id"><button :class="{active:selectedClient===String(c.id)}" @click="selectedClient=String(c.id)"><span class="dl-health" :class="clientError(c.id)?'bad':'ok'"></span><span x-text="c.name"></span></button></template>
+        </div>
+        <div class="dl-tools">
+          <label class="dl-search"><i class="fa-solid fa-magnifying-glass"></i><input x-model.debounce.250ms="query" placeholder="搜索任务、工单或标签"></label>
+          <button class="dl-filter-btn" @click="filterOpen=!filterOpen"><i class="fa-solid fa-sliders"></i><span>筛选排序</span><b x-show="activeFilterCount" x-text="activeFilterCount"></b></button>
+          <div x-show="filterOpen" @click.outside="filterOpen=false" @keydown.escape.window="filterOpen=false" class="dl-filter-menu dl-filter-panel">
+            <header><div><b>筛选与排序</b><small x-text="'当前显示 '+filteredTasks.length+' / '+tasks.length+' 项'"></small></div><button @click="filterOpen=false" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button></header>
+            <div class="dl-filter-body">
+              <section><h4>任务状态</h4><div class="dl-filter-chips"><template x-for="f in filters" :key="f.key"><button @click="statusFilter=f.key" :class="{active:statusFilter===f.key}"><i :class="f.icon"></i><span x-text="f.label"></span><b x-text="countStatus(f.key)"></b></button></template></div></section>
+              <section><h4>排序方式</h4><div class="dl-filter-chips"><template x-for="item in sortOptions" :key="item.key"><button @click="sortBy=item.key" :class="{active:sortBy===item.key}"><i class="fa-solid fa-arrow-down-wide-short"></i><span x-text="item.label"></span></button></template></div></section>
+              <section x-show="siteOptions.length"><h4>资源站点</h4><div class="dl-filter-chips scroll"><button @click="advancedFilters.site='all'" :class="{active:advancedFilters.site==='all'}">全部站点</button><template x-for="site in siteOptions" :key="site"><button @click="advancedFilters.site=site" :class="{active:advancedFilters.site===site}" x-text="site"></button></template></div></section>
+              <section x-show="categoryOptions.length"><h4>分类</h4><div class="dl-filter-chips scroll"><button @click="advancedFilters.category='all'" :class="{active:advancedFilters.category==='all'}">全部分类</button><template x-for="category in categoryOptions" :key="category"><button @click="advancedFilters.category=category" :class="{active:advancedFilters.category===category}" x-text="category"></button></template></div></section>
+              <section x-show="tagOptions.length"><h4>标签</h4><div class="dl-filter-chips scroll"><button @click="advancedFilters.tag='all'" :class="{active:advancedFilters.tag==='all'}">全部标签</button><template x-for="tag in tagOptions" :key="tag"><button @click="advancedFilters.tag=tag" :class="{active:advancedFilters.tag===tag}" x-text="tag"></button></template></div></section>
+              <div class="dl-filter-columns"><section><h4>传输状态</h4><div class="dl-filter-chips"><button @click="advancedFilters.activity='all'" :class="{active:advancedFilters.activity==='all'}">全部</button><button @click="advancedFilters.activity='active'" :class="{active:advancedFilters.activity==='active'}">有速度</button><button @click="advancedFilters.activity='idle'" :class="{active:advancedFilters.activity==='idle'}">空闲</button></div></section><section><h4>工单关联</h4><div class="dl-filter-chips"><button @click="advancedFilters.linked='all'" :class="{active:advancedFilters.linked==='all'}">全部</button><button @click="advancedFilters.linked='linked'" :class="{active:advancedFilters.linked==='linked'}">已关联</button><button @click="advancedFilters.linked='unlinked'" :class="{active:advancedFilters.linked==='unlinked'}">未关联</button></div></section><section><h4>限速状态</h4><div class="dl-filter-chips"><button @click="advancedFilters.limit='all'" :class="{active:advancedFilters.limit==='all'}">全部</button><button @click="advancedFilters.limit='limited'" :class="{active:advancedFilters.limit==='limited'}">已限速</button><button @click="advancedFilters.limit='unlimited'" :class="{active:advancedFilters.limit==='unlimited'}">不限速</button></div></section></div>
+              <section><h4>文件大小</h4><div class="dl-filter-chips"><button @click="advancedFilters.size='all'" :class="{active:advancedFilters.size==='all'}">全部大小</button><button @click="advancedFilters.size='small'" :class="{active:advancedFilters.size==='small'}">小于 10 GB</button><button @click="advancedFilters.size='medium'" :class="{active:advancedFilters.size==='medium'}">10–50 GB</button><button @click="advancedFilters.size='large'" :class="{active:advancedFilters.size==='large'}">50 GB 以上</button></div></section>
+            </div>
+            <footer><button class="reset" @click="resetFilters()"><i class="fa-solid fa-rotate-left"></i>重置条件</button><button class="done" @click="filterOpen=false"><i class="fa-solid fa-check"></i>完成</button></footer>
+          </div>
+        </div>
+      </section>
+
+      <nav class="dl-mobile-statuses" aria-label="下载状态筛选">
+        <template x-for="f in filters.filter(item => ['all','downloading','queued','seeding','error'].includes(item.key))" :key="f.key">
+          <button @click="statusFilter=f.key" :class="{active:statusFilter===f.key}"><i :class="f.icon"></i><span x-text="f.label.replace('任务','').replace('队列','')"></span><b x-text="countStatus(f.key)"></b></button>
+        </template>
+      </nav>
+
+      <section x-show="selected.size" class="dl-batch apple-card">
+        <div class="dl-batch-selection">
+          <span>已选择 <b x-text="selected.size"></b> 项</span>
+          <button type="button" class="dl-select-all-visible" @click="toggleSelectAllVisible()" :aria-pressed="allVisibleSelected()" :aria-label="allVisibleSelected() ? '取消选择当前筛选结果' : '选择当前筛选全部结果'"><i class="fa-solid fa-check-double" aria-hidden="true"></i><span x-text="allVisibleSelected() ? '取消全选' : '全选当前'"></span><small x-text="visibleTaskCount()"></small></button>
+        </div>
+        <div><button @click="batch('resume')"><i class="fa-solid fa-play"></i>继续</button><button @click="batch('pause')"><i class="fa-solid fa-pause"></i>暂停</button><button @click="batch('recheck')"><i class="fa-solid fa-shield"></i>校验</button><button class="danger" @click="confirmDelete(true)"><i class="fa-solid fa-trash"></i>删除</button></div>
+      </section>
+
+      <div x-show="errors.length" class="dl-errors"><template x-for="e in errors"><div><i class="fa-solid fa-circle-exclamation"></i><b x-text="e.name"></b><span x-text="e.message"></span></div></template></div>
+
+      <section class="dl-list">
+        <template x-for="task in filteredTasks" :key="task.client_id+'-'+task.task_id">
+          <article class="dl-task apple-card" @click="openDetail(task)">
+            <label class="dl-check" @click.stop><input type="checkbox" :checked="isSelected(task)" @change="toggleSelect(task)"><span></span></label>
+            <div class="dl-task-icon" :class="task.status"><i :class="taskIcon(task.status)"></i></div>
+            <div class="dl-task-main">
+              <div class="dl-task-title"><h3 x-text="task.link?.title || task.name"></h3><span class="dl-status" :class="task.status" x-text="statusLabel(task.status)"></span></div>
+              <p class="dl-original" x-show="task.link?.title" x-text="task.name"></p>
+              <div class="dl-progress"><span :style="`width:${task.progress}%`" :class="task.status"></span></div>
+              <div class="dl-meta"><span><i class="fa-solid fa-globe"></i> <b x-text="task.site_name || 'DHT/无站点'"></b></span><span><i class="fa-solid fa-arrow-down"></i> <b x-text="size(task.downloaded)"></b></span><span><i class="fa-solid fa-arrow-up"></i> <b x-text="size(task.uploaded)"></b></span><span><i class="fa-solid fa-hard-drive"></i> <b x-text="size(task.size)"></b></span><span><i class="fa-solid fa-gauge-high"></i> <b x-text="limitText(task)"></b></span></div>
+              <div class="dl-badges"><span><i class="fa-solid fa-server"></i><b x-text="task.client_name"></b></span><span x-show="task.category"><i class="fa-solid fa-folder"></i><b x-text="task.category"></b></span><template x-for="tag in (task.tags || []).slice(0,3)" :key="tag"><span class="task-tag"><i class="fa-solid fa-tag"></i><b x-text="tag"></b></span></template><span class="linked" x-show="task.link?.request_id"><i class="fa-solid fa-ticket"></i><b x-text="'TMDB '+task.link?.tmdb_id+(task.link?.season?' · S'+task.link.season:'')"></b></span></div>
+            </div>
+            <div class="dl-task-actions" @click.stop><button x-show="task.status==='paused'" @click="act(task,'resume')" title="继续"><i class="fa-solid fa-play"></i></button><button x-show="task.status!=='paused'" @click="act(task,'pause')" title="暂停"><i class="fa-solid fa-pause"></i></button><button type="button" class="danger" @click="confirmDelete(false,task)" title="删除任务" :aria-label="'删除任务：'+task.name"><i class="fa-solid fa-trash" aria-hidden="true"></i></button><button @click="openDetail(task)" title="详情"><i class="fa-solid fa-chevron-right"></i></button></div>
+          </article>
+        </template>
+        <div x-show="!loading && filteredTasks.length===0" class="dl-no-result"><i class="fa-solid fa-inbox"></i><p>当前筛选下没有任务</p><span x-text="tasks.length?'筛选条件过窄，可以清除条件后查看全部任务':'下载器当前没有返回任何任务'"></span><button x-show="tasks.length" @click="resetFilters();query='';selectedClient='all'">清除筛选</button></div>
+        <template x-if="loading && !tasks.length"><div class="dl-skeleton"><template x-for="i in 5"><div class="apple-card"></div></template></div></template>
+      </section>
+    </div>
+  </template>
+
+  <!-- 已整理核验与自动清理 -->
+  <div x-show="fakeSeed.open" class="dl-modal dl-fake-seed-modal" @keydown.escape.window="closeFakeSeed()">
+    <div class="dl-backdrop" @click="closeFakeSeed()"></div>
+    <section class="dl-sheet dl-fake-seed-sheet" role="dialog" aria-modal="true" aria-labelledby="fakeSeedTitle">
+      <header class="dl-center-modal-header fs-header">
+        <div class="dl-modal-heading">
+          <span class="fs-header-icon"><i class="fa-solid fa-shield-halved"></i></span>
+          <div>
+            <h2 id="fakeSeedTitle">已整理核验与清理</h2>
+            <p>核验「已整理」任务真实文件，并预览或执行下载器自动清理</p>
+          </div>
+        </div>
+        <button type="button" class="dl-fake-seed-close" @click="closeFakeSeed()" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
+      </header>
+
+      <div class="fs-subbar">
+        <div class="cl-tabs" role="tablist" aria-label="核验与清理历史">
+          <button type="button" role="tab" class="dl-btn secondary" :aria-pressed="cleanupHistory.tab==='check'" :aria-selected="cleanupHistory.tab==='check'" @click="cleanupHistory.tab='check'">
+            <i class="fa-solid fa-magnifying-glass-chart" aria-hidden="true"></i>
+            <span>核验概览</span>
+            <em class="fs-tab-badge" x-show="fakeSeed.loaded && fakeSeed.summary.actionable_tasks" x-text="fakeSeed.summary.actionable_tasks"></em>
+          </button>
+          <button type="button" role="tab" class="dl-btn secondary" :aria-pressed="cleanupHistory.tab==='history'" :aria-selected="cleanupHistory.tab==='history'" @click="loadCleanupHistory(); pollCleanup()">
+            <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+            <span>清理历史</span>
+            <em class="fs-tab-badge neutral" x-show="cleanupHistory.total" x-text="cleanupHistory.total"></em>
+          </button>
+        </div>
+
+        <div class="fs-last-run-pill" x-show="cleanupHistory.progress.phase!=='idle' || cleanupHistory.running" aria-live="polite">
+          <span class="fs-last-run-dot" :class="cleanupHistory.running ? 'is-running' : (['error','partial','interrupted','not_found'].includes(cleanupHistory.progress.phase) ? 'is-error' : 'is-ok')"></span>
+          <span x-text="cleanupHistory.running ? ('执行中 '+cleanupHistory.progress.checked+'/'+(cleanupHistory.progress.total||'?')) : ('最近一轮 · 检查 '+(cleanupHistory.progress.checked||0)+' · 命中 '+(cleanupHistory.progress.matched||0)+' · 已删 '+(cleanupHistory.progress.deleted||0))"></span>
+          <time x-show="!cleanupHistory.running && cleanupHistory.progress.finished" x-text="cleanupHistory.progress.finished ? new Date(cleanupHistory.progress.finished*1000).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit'}) : ''"></time>
+        </div>
+      </div>
+
+      <!-- Tab 2: 清理历史 -->
+      <div x-show="cleanupHistory.tab==='history'" class="dl-sheet-body dl-fake-seed-body cl-history ch-body" :aria-busy="cleanupHistory.loading">
+        <div class="ch-toolbar">
+          <div>
+            <h3>清理记录 <span class="ch-count" x-text="'累计 '+cleanupHistory.total+' 条'"></span></h3>
+            <p>已整理缺文件与超时停滞任务的清理执行记录</p>
+          </div>
+          <div class="ch-actions">
+            <button type="button" class="dl-btn secondary ch-icon" title="刷新历史与进度" aria-label="刷新历史与进度" @click="loadCleanupHistory(); pollCleanup()" :disabled="cleanupHistory.loading"><i class="fa-solid fa-rotate" :class="{'fa-spin':cleanupHistory.loading}" aria-hidden="true"></i></button>
+          </div>
+        </div>
+
+        <p class="cl-error" x-show="cleanupHistory.historyError" x-text="cleanupHistory.historyError" role="alert"></p>
+        <p class="cl-error" x-show="cleanupHistory.error && !cleanupHistory.confirmOpen" x-text="cleanupHistory.error" role="alert"></p>
+        <p class="ch-loading" x-show="cleanupHistory.loading" role="status"><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> 正在读取清理历史…</p>
+        <div class="ch-empty" x-show="!cleanupHistory.loading && !cleanupHistory.historyError && !cleanupHistory.items.length"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i><h4>还没有清理记录</h4><p>命中规则并执行清理后，记录会显示在这里。</p></div>
+
+        <div class="ch-list" x-show="!cleanupHistory.loading && cleanupHistory.items.length">
+          <div class="ch-list-heading"><span>历史记录</span><small>按清理时间倒序</small></div>
+          <template x-for="item in cleanupHistory.items" :key="item.id">
+            <article class="ch-entry">
+              <div class="ch-entry-head">
+                <span class="ch-file-icon"><i class="fa-regular fa-file-lines" aria-hidden="true"></i></span>
+                <div class="ch-entry-title"><h4 x-text="item.name"></h4></div>
+                <span class="ch-outcome" :class="cleanupResultTone(item)" x-text="cleanupResultLabel(item)"></span>
+              </div>
+              <div class="ch-entry-meta">
+                <span class="ch-organized-tag" x-show="item.reason?.startsWith('已整理核验：')">已整理</span>
+                <span class="ch-reason" x-text="item.reason?.replace(/^已整理核验：/,'')"></span>
+                <time x-text="new Date(item.timestamp*1000).toLocaleString('zh-CN',{hour12:false})"></time>
+              </div>
+              <div class="ch-entry-footer">
+                <span x-text="item.result"></span>
+                <span class="ch-download-progress">删除前进度 <b x-text="(Number(item.progress)*100).toFixed(1)+'%'"></b></span>
+              </div>
+            </article>
+          </template>
+        </div>
+        <div class="ch-pagination" x-show="cleanupHistory.total>50">
+          <button type="button" class="dl-btn secondary" :disabled="cleanupHistory.loading || !cleanupHistory.offset" @click="loadCleanupHistory(Math.max(0,cleanupHistory.offset-50))">上一页</button>
+          <span x-text="'第 '+(Math.floor(cleanupHistory.offset/50)+1)+' 页'"></span>
+          <button type="button" class="dl-btn secondary" :disabled="cleanupHistory.loading || cleanupHistory.offset+50>=cleanupHistory.total" @click="loadCleanupHistory(cleanupHistory.offset+50)">下一页</button>
+        </div>
+        <p class="ch-footnote"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> 带「已整理」标签：仅移除种子、保留文件。无此标签且命中超时/停滞规则：删除种子及文件。</p>
+      </div>
+
+      <!-- Tab 1: 核验概览 -->
+      <div x-show="cleanupHistory.tab==='check'" class="dl-sheet-body dl-fake-seed-body fs-check-body" aria-live="polite" :aria-busy="fakeSeed.loading ? 'true' : 'false'">
+        <div class="fs-rules-bar" aria-label="自动清理策略">
+          <span class="fs-rule-chip"><i class="fa-regular fa-clock" aria-hidden="true"></i> 每小时自动检查</span>
+          <span class="fs-rule-chip is-safe"><i class="fa-solid fa-tag" aria-hidden="true"></i> 已整理缺文件 → 仅删种子</span>
+          <span class="fs-rule-chip is-warn"><i class="fa-solid fa-hourglass-half" aria-hidden="true"></i> 7天无进展 / 30天未完成 → 删种子及文件</span>
+          <span class="fs-rule-chip is-empty"><i class="fa-regular fa-folder-open" aria-hidden="true"></i> 本地空文件夹 → 清理空目录</span>
+        </div>
+
+        <section class="ch-confirm" x-show="cleanupHistory.confirmOpen" role="alertdialog" aria-labelledby="cleanupConfirmTitle" aria-describedby="cleanupConfirmDescription" @keydown.escape.stop="cancelCleanup()" @keydown.tab.prevent="($event.target===$refs.cleanupCancel ? $refs.cleanupSubmit : $refs.cleanupCancel).focus()">
+          <div class="ch-confirm-copy">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div>
+              <h3 id="cleanupConfirmTitle">确认立即执行核验与清理？</h3>
+              <p id="cleanupConfirmDescription">将扫描所有已启用 qBittorrent 下载器及本地下载目录，清理已整理缺文件任务（<strong class="inline">仅删种子、保留文件</strong>）、超时停滞任务（<strong class="inline">删除种子与文件，不可恢复</strong>）以及残留的<strong class="inline">本地空文件夹</strong>（不涉及正在运行的任务和媒体库目录）。</p>
+            </div>
+          </div>
+          <div class="ch-confirm-actions">
+            <button type="button" class="dl-btn secondary" x-ref="cleanupCancel" @click="cancelCleanup()">取消</button>
+            <button type="button" class="dl-btn danger" x-ref="cleanupSubmit" @click="executeCleanup()" :disabled="cleanupHistory.running">确认清理</button>
+          </div>
+        </section>
+
+        <section class="fs-running-bar" x-show="cleanupHistory.running" aria-live="polite">
+          <div class="fs-running-head">
+            <span><i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> <b x-text="cleanupHistory.progress.phase==='connecting'?'正在连接下载器…':cleanupHistory.progress.phase==='deleting'?'正在清理命中任务…':'正在核验清理条件…'"></b></span>
+            <small x-text="(cleanupHistory.progress.checked||0)+' / '+(cleanupHistory.progress.total||0)+' · 命中 '+(cleanupHistory.progress.matched||0)+' · 已删 '+(cleanupHistory.progress.deleted||0)"></small>
+          </div>
+          <progress aria-label="清理检查进度" :max="cleanupHistory.progress.total||1" :value="cleanupHistory.progress.total ? cleanupHistory.progress.checked : null"></progress>
+        </section>
+
+        <p class="cl-error" x-show="cleanupHistory.error && !cleanupHistory.confirmOpen" x-text="cleanupHistory.error" role="alert"></p>
+
+        <div class="fs-action-bar">
+          <div class="fs-action-copy">
+            <b x-text="'已核验 '+(fakeSeed.summary.checked||0)+' 个已整理任务'+(fakeSeed.summary.total_tasks?' / 共 '+fakeSeed.summary.total_tasks+' 个任务':'')"></b>
+            <small x-text="'待处理 '+(fakeSeed.summary.actionable_tasks||0)+' 项（缺文件 '+(fakeSeed.summary.suspicious||0)+' · 超时停滞 '+(fakeSeed.summary.stale_tasks||0)+' · 空目录 '+(fakeSeed.summary.empty_dirs||0)+'）'+(fakeSeed.summary.unverified?' · '+fakeSeed.summary.unverified+' 项无法核验':'')"></small>
+          </div>
+          <div class="fs-action-btns">
+            <button type="button" class="dl-btn secondary dl-fake-seed-refresh" @click="checkFakeSeeds(true)" :disabled="fakeSeed.loading"><i class="fa-solid fa-rotate" :class="{'fa-spin': fakeSeed.loading}"></i><span>重新检测</span></button>
+            <button type="button" class="dl-btn ch-run" x-ref="cleanupRun" title="核验并清理" aria-label="核验并清理" @click="runCleanupNow()" :disabled="cleanupHistory.loading || cleanupHistory.running"><i class="fa-solid" :class="cleanupHistory.running?'fa-circle-notch fa-spin':'fa-broom'" aria-hidden="true"></i><span>核验并清理</span></button>
+          </div>
+        </div>
+
+        <div x-show="fakeSeed.loaded" class="fs-kpi-grid" role="group" aria-label="核验分类筛选">
+          <button type="button" class="fs-kpi-card is-missing" :class="{'is-active': fakeSeed.filter==='missing'}" @click="setFakeSeedFilter('missing')">
+            <div class="fs-kpi-top"><span>已整理缺文件</span><i class="fa-solid fa-link-slash" aria-hidden="true"></i></div>
+            <strong x-text="fakeSeed.summary.suspicious||0"></strong>
+            <small x-text="'全缺 '+(fakeSeed.summary.all_missing||0)+' · 部分 '+(fakeSeed.summary.partial_missing||0)"></small>
+          </button>
+          <button type="button" class="fs-kpi-card is-stale" :class="{'is-active': fakeSeed.filter==='stale'}" @click="setFakeSeedFilter('stale')">
+            <div class="fs-kpi-top"><span>超时 / 停滞</span><i class="fa-solid fa-hourglass-end" aria-hidden="true"></i></div>
+            <strong x-text="fakeSeed.summary.stale_tasks||0"></strong>
+            <small>7天无进展 / 30天未完成</small>
+          </button>
+          <button type="button" class="fs-kpi-card is-empty" :class="{'is-active': fakeSeed.filter==='empty'}" @click="setFakeSeedFilter('empty')">
+            <div class="fs-kpi-top"><span>本地空文件夹</span><i class="fa-regular fa-folder-open" aria-hidden="true"></i></div>
+            <strong x-text="fakeSeed.summary.empty_dirs||0"></strong>
+            <small x-text="fakeSeed.summary.empty_dirs && !fakeSeed.summary.empty_dirs_writable ? '当前为只读挂载' : '下载目录残留空目录'"></small>
+          </button>
+          <button type="button" class="fs-kpi-card is-healthy" :class="{'is-active': fakeSeed.filter==='healthy'}" @click="setFakeSeedFilter('healthy')">
+            <div class="fs-kpi-top"><span>文件完整</span><i class="fa-solid fa-circle-check" aria-hidden="true"></i></div>
+            <strong x-text="fakeSeed.summary.healthy||0"></strong>
+            <small>点击查看已核验任务</small>
+          </button>
+        </div>
+
+        <div x-show="fakeSeed.loading" class="fs-state-box"><i class="fa-solid fa-circle-notch fa-spin"></i><p>正在核验下载器任务与真实文件状态…</p></div>
+        <div x-show="!fakeSeed.loading && fakeSeed.error" class="dl-errors dl-fake-seed-error" role="alert"><div><i class="fa-solid fa-circle-exclamation"></i><span x-text="fakeSeed.error"></span><button type="button" class="dl-btn secondary dl-fake-seed-retry" @click="checkFakeSeeds(true)">重试</button></div></div>
+        <div x-show="!fakeSeed.loading && fakeSeed.errors.length" class="dl-errors dl-fake-seed-error" role="alert"><template x-for="error in fakeSeed.errors" :key="String(error.client_id||'')+String(error.message||'')"><div><i class="fa-solid fa-circle-exclamation"></i><b x-text="error.name||'下载器'"></b><span x-text="error.message||'检测失败'"></span></div></template></div>
+
+        <div x-show="!fakeSeed.loading && !fakeSeed.error && fakeSeed.loaded && !fakeSeedFilteredRows().length" class="fs-state-box is-ok">
+          <span class="fs-state-icon"><i class="fa-solid fa-circle-check"></i></span>
+          <b x-text="fakeSeedEmptyMessage()"></b>
+          <small x-show="fakeSeed.filter==='actionable' && fakeSeed.summary.healthy > 0">点击上方「文件完整」卡片可查看已通过核验的完整任务</small>
+        </div>
+
+        <div x-show="!fakeSeed.loading && fakeSeed.loaded && fakeSeedFilteredRows().length" class="dl-fake-seed-result-list">
+          <template x-for="row in fakeSeedFilteredRows()" :key="row.row_id">
+            <article class="fs-task-card" :class="'tone-' + fakeSeedRowTone(row)">
+              <div class="fs-task-icon" :class="'tone-' + fakeSeedRowTone(row)">
+                <i class="fa-solid" :class="fakeSeedRowTone(row)==='healthy'?'fa-check':(fakeSeedRowTone(row)==='empty'?'fa-folder-open':(fakeSeedRowTone(row)==='stale'?'fa-hourglass-half':'fa-link-slash'))"></i>
+              </div>
+              <div class="fs-task-main">
+                <div class="fs-task-head">
+                  <h3 x-text="row.name" :title="row.name"></h3>
+                  <span class="fs-task-badge" :class="'tone-' + fakeSeedRowTone(row)" x-text="fakeSeedActionBadge(row)"></span>
+                </div>
+                <p class="fs-task-reason" x-text="row.reason"></p>
+                <div class="fs-task-meta">
+                  <span x-show="row.client_name"><i class="fa-solid fa-server"></i> <b x-text="row.client_name"></b></span>
+                  <span x-show="fakeSeedRowTone(row)==='missing' && row.file_count !== null"><i class="fa-solid fa-file"></i> <b x-text="(row.missing_file_count ?? row.file_count ?? 0)+' / '+(row.file_count||0)+' 缺失'"></b></span>
+                  <span x-show="fakeSeedRowTone(row)==='healthy' && row.file_count !== null"><i class="fa-solid fa-file-circle-check"></i> <b x-text="(row.file_count||0)+' 个文件完整'"></b></span>
+                  <span x-show="fakeSeedRowTone(row)==='empty' && row.mtime"><i class="fa-regular fa-clock"></i> <b x-text="'更新于 '+new Date(row.mtime*1000).toLocaleString('zh-CN',{hour12:false})"></b></span>
+                  <span x-show="fakeSeedRowTone(row)==='stale'"><i class="fa-solid fa-gauge-simple"></i> <b x-text="'进度 '+Number(row.progress||0).toFixed(1)+'%'"></b></span>
+                  <span x-show="fakeSeedRowTone(row)!=='empty' && (row.missing_bytes || row.size)"><i class="fa-solid fa-hard-drive"></i> <b x-text="fakeSeedSize(fakeSeedRowTone(row)==='missing'?(row.missing_bytes||row.size):row.size)"></b></span>
+                </div>
+                <p class="fs-task-path" x-show="row.save_path" x-text="row.save_path" :title="row.save_path"></p>
+              </div>
+            </article>
+          </template>
+        </div>
+
+        <p class="fs-footer-note"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> 核验预览为只读检测，不会修改任务；仅在点击「核验并清理」确认后按规则执行删除。</p>
+      </div>
+    </section>
+  </div>
+
+  <!-- 上传下载流量统计 -->
+  <div x-show="traffic.open" class="dl-modal dl-traffic-modal" @keydown.escape.window="closeTraffic()">
+    <div class="dl-backdrop" @click="closeTraffic()"></div>
+    <section class="dl-traffic-sheet">
+      <header><button type="button" class="dl-traffic-mobile-back" @click="closeTraffic()"><i class="fa-solid fa-arrow-left"></i><span>下载中心</span></button><div class="dl-traffic-title"><span><i class="fa-solid fa-chart-column"></i></span><div><h2>上传下载统计</h2><p>按小时或日期查看所有下载器的实际传输增量</p></div></div><button type="button" class="dl-traffic-close" @click="closeTraffic()" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button></header>
+      <div class="dl-traffic-body">
+        <section class="dl-traffic-controls">
+          <div class="dl-traffic-periods"><button :class="{active:traffic.period==='today'}" @click="setTrafficPeriod('today')">今日</button><button :class="{active:traffic.period==='7d'}" @click="setTrafficPeriod('7d')">近 7 天</button><button :class="{active:traffic.period==='30d'}" @click="setTrafficPeriod('30d')">近 30 天</button><button :class="{active:traffic.period==='90d'}" @click="setTrafficPeriod('90d')">近 90 天</button><button :class="{active:traffic.period==='custom'}" @click="setTrafficPeriod('custom')">自定义</button></div>
+          <div class="dl-traffic-clients"><button :class="{active:traffic.clientId==='all'}" @click="traffic.clientId='all';loadTraffic()">全部下载器</button><template x-for="c in clients" :key="c.id"><button :class="{active:traffic.clientId===String(c.id)}" @click="traffic.clientId=String(c.id);loadTraffic()" x-text="c.name"></button></template></div>
+          <div class="dl-traffic-custom" x-show="traffic.period==='custom'"><label><span>开始日期</span><input type="date" x-model="traffic.start"></label><i class="fa-solid fa-arrow-right"></i><label><span>结束日期</span><input type="date" x-model="traffic.end"></label><button @click="loadTraffic()"><i class="fa-solid fa-magnifying-glass"></i> 查询</button></div>
+        </section>
+
+        <div class="dl-traffic-loading" x-show="traffic.loading && !traffic.loaded"><i class="fa-solid fa-circle-notch fa-spin"></i><span>正在汇总流量数据…</span></div>
+        <div class="dl-traffic-content" x-show="traffic.loaded">
+          <div class="dl-traffic-refreshing" x-show="traffic.loading"><i class="fa-solid fa-circle-notch fa-spin"></i><span>正在更新</span></div>
+          <section class="dl-traffic-summary">
+            <article class="download"><span><i class="fa-solid fa-arrow-down"></i></span><div><small>累计下载</small><strong x-text="size(traffic.data.download_bytes)"></strong></div></article>
+            <article class="upload"><span><i class="fa-solid fa-arrow-up"></i></span><div><small>累计上传</small><strong x-text="size(traffic.data.upload_bytes)"></strong></div></article>
+            <article class="total"><span><i class="fa-solid fa-right-left"></i></span><div><small>总传输量</small><strong x-text="size(traffic.data.total_bytes)"></strong></div></article>
+            <article class="ratio"><span><i class="fa-solid fa-scale-balanced"></i></span><div><small>上传 / 下载</small><strong x-text="traffic.data.upload_download_ratio==null?'—':traffic.data.upload_download_ratio"></strong></div></article>
+          </section>
+
+          <section class="dl-traffic-chart-card">
+            <div class="dl-traffic-card-heading"><div><h3 x-text="traffic.data.granularity==='hour'?'分时流量趋势':'每日流量趋势'"></h3><p>下载与上传分别统计，悬停或点击柱状图可查看准确值</p></div><small x-text="trafficRangeLabel()"></small></div>
+            <div class="dl-traffic-chart" id="downloadTrafficChartHost"><canvas id="downloadTrafficChart"></canvas></div>
+            <div class="dl-traffic-empty" x-show="!traffic.data.total_bytes"><i class="fa-solid fa-chart-simple"></i><b>当前时间段还没有流量记录</b><span>统计从本次升级后开始积累，首次采样仅建立安全基线。</span></div>
+          </section>
+
+          <div class="dl-traffic-lower">
+            <section class="dl-traffic-detail-card"><div class="dl-traffic-card-heading"><div><h3 x-text="traffic.data.granularity==='hour'?'每小时明细':'每日明细'"></h3><p>每个时间段的上传、下载和传输总量</p></div><b x-text="trafficRows.length+' 个时间段'"></b></div><div class="dl-traffic-table"><div class="head"><span>时间</span><span>下载</span><span>上传</span><span>合计</span></div><template x-for="point in trafficRows" :key="point.key"><div><span x-text="point.label"></span><span class="down" x-text="size(point.download_bytes)"></span><span class="up" x-text="size(point.upload_bytes)"></span><strong x-text="size(point.download_bytes+point.upload_bytes)"></strong></div></template></div></section>
+            <section class="dl-traffic-detail-card"><div class="dl-traffic-card-heading"><div><h3>下载器贡献</h3><p>查看每台下载器在当前时间段的占比</p></div></div><div class="dl-traffic-breakdown"><template x-for="client in traffic.data.clients" :key="client.client_id"><article><div><span><i class="fa-solid fa-server"></i></span><div><b x-text="client.name"></b><small x-text="'↓ '+size(client.download_bytes)+' · ↑ '+size(client.upload_bytes)"></small></div><em x-text="trafficShare(client)+'%'"></em></div><div><span :style="'width:'+trafficShare(client)+'%'"></span></div></article></template><div class="dl-traffic-no-clients" x-show="!traffic.data.clients?.length">暂无下载器流量</div></div></section>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 下载器配置 -->
+  <div x-show="clientModal.open" class="dl-modal dl-centered-modal dl-client-modal" @keydown.escape.window="clientModal.open=false">
+    <div class="dl-backdrop" @click="clientModal.open=false"></div><section class="dl-sheet dl-config-sheet">
+      <header class="dl-center-modal-header"><div class="dl-modal-heading"><span class="green"><i class="fa-solid fa-server"></i></span><div><h2>下载器管理</h2><p>统一供下载中心、缺集管理和工单使用</p></div></div><button @click="clientModal.open=false"><i class="fa-solid fa-xmark"></i></button></header>
+      <div class="dl-sheet-body">
+        <div class="dl-client-list" x-show="clients.length && !clientModal.editing"><template x-for="c in clients" :key="c.id"><button @click="editClient(c)"><span class="dl-client-logo"><i :class="c.client_type==='qbittorrent'?'fa-solid fa-circle-down':'fa-solid fa-arrows-rotate'"></i></span><span><b x-text="c.name"></b><small x-text="c.client_type==='qbittorrent'?'qBittorrent':'Transmission'"></small></span><span class="dl-client-badges"><em x-show="c.is_default">默认</em><em class="intercept" x-show="c.gap_intercept_enabled"><i class="fa-solid fa-scissors"></i> 缺集轮询</em></span><i class="fa-solid fa-chevron-right"></i></button></template><button class="add" @click="newClient()"><i class="fa-solid fa-plus"></i> 添加下载器</button></div>
+        <form x-show="clientModal.editing" @submit.prevent="saveClient()" class="dl-form dl-client-form">
+          <div class="dl-type-grid"><button type="button" :class="{active:form.client_type==='qbittorrent'}" @click="form.client_type='qbittorrent'"><i class="fa-solid fa-circle-down"></i><b>qBittorrent</b></button><button type="button" :class="{active:form.client_type==='transmission'}" @click="form.client_type='transmission'"><i class="fa-solid fa-arrows-rotate"></i><b>Transmission</b></button></div>
+          <section class="dl-config-card"><div class="dl-config-card-title"><span><i class="fa-solid fa-link"></i></span><div><b>连接信息</b><small>填写下载器 Web UI 的访问地址与账号</small></div></div><div class="dl-config-fields"><label><span>显示名称</span><input x-model="form.name" required placeholder="家庭下载器"></label><label><span>访问地址</span><input x-model="form.base_url" required placeholder="http://192.168.1.100:8080"></label><div class="grid sm:grid-cols-2 gap-3"><label><span>用户名</span><input x-model="form.username" autocomplete="off"></label><label><span>密码</span><input type="password" x-model="form.password" autocomplete="new-password" :placeholder="form.password_set?'留空保持原密码':'请输入密码'"></label></div><label><span>默认分类</span><input x-model="form.default_category" placeholder="embypulse"></label></div></section>
+          <section class="dl-config-card"><div class="dl-config-card-title"><span class="purple"><i class="fa-solid fa-sliders"></i></span><div><b>运行选项</b><small>控制默认下载器、安全连接与缺集联动</small></div></div><div class="dl-switch-row"><label><input type="checkbox" x-model="form.enabled"><span></span>启用下载器</label><label><input type="checkbox" x-model="form.is_default"><span></span>设为默认</label><label><input type="checkbox" x-model="form.gap_intercept_enabled"><span></span>参与缺集截胡轮询</label><label><input type="checkbox" x-model="form.verify_tls"><span></span>验证 HTTPS 证书</label></div></section>
+          <div class="dl-intercept-help" :class="{'enabled':form.gap_intercept_enabled}"><i class="fa-solid fa-scissors"></i><div><b>缺集截胡轮询</b><p>只有勾选的下载器才会参与。系统会在提交 MoviePilot 前记录任务清单，提交后优先按返回的任务 ID 定位；没有 ID 时只检查新出现的任务，再按名称和大小安全确认，最后按目标集数调整文件优先级。未勾选的下载器不会被连接或修改。若 MoviePilot 可能分发到多台下载器，请勾选所有可能接收任务的下载器。</p></div></div>
+          <div class="dl-test-result" x-show="clientModal.testMessage" :class="clientModal.testOk?'ok':'bad'" x-text="clientModal.testMessage"></div>
+          <footer><button type="button" class="dl-btn danger" x-show="form.id" @click="removeClient()">删除</button><span class="flex-1"></span><button type="button" class="dl-btn secondary" @click="testConnection()" :disabled="clientModal.testing"><i class="fa-solid fa-plug"></i>测试连接</button><button class="dl-btn primary" :disabled="clientModal.saving">保存</button></footer>
+        </form>
+      </div>
+    </section>
+  </div>
+
+  <!-- 添加任务 -->
+  <div x-show="addModal.open" class="dl-modal dl-centered-modal dl-add-modal"><div class="dl-backdrop" @click="addModal.open=false"></div><section class="dl-sheet compact dl-add-sheet"><header class="dl-center-modal-header"><div class="dl-modal-heading"><span><i class="fa-solid fa-cloud-arrow-down"></i></span><div><h2>添加下载任务</h2><p>支持 Magnet 与 HTTP/HTTPS 种子链接</p></div></div><button @click="addModal.open=false"><i class="fa-solid fa-xmark"></i></button></header><form class="dl-sheet-body dl-form dl-add-form" @submit.prevent="submitAdd()"><section class="dl-add-card"><label><span>目标下载器</span><div class="dl-choice-row"><template x-for="c in clients"><button type="button" :class="{active:addModal.client_id===c.id}" @click="addModal.client_id=c.id" x-text="c.name"></button></template></div></label></section><section class="dl-add-card"><label><span>下载链接</span><textarea x-model="addModal.url" rows="4" required placeholder="magnet:?xt=urn:btih:..."></textarea></label><div class="dl-link-hint"><i class="fa-solid fa-shield-halved"></i><span>任务会直接提交到所选下载器，链接仅用于本次操作。</span></div></section><section class="dl-add-card"><div class="grid sm:grid-cols-2 gap-3"><label><span>分类</span><input x-model="addModal.category" placeholder="embypulse"></label><label><span>保存目录（可选）</span><input x-model="addModal.save_path" placeholder="使用下载器默认目录"></label></div></section><footer><button type="button" class="dl-btn secondary" @click="addModal.open=false">取消</button><button class="dl-btn primary"><i class="fa-solid fa-plus"></i>添加任务</button></footer></form></section></div>
+
+  <!-- 任务详情 -->
+  <div x-show="detail.open" class="dl-modal"><div class="dl-backdrop" @click="closeDetail()"></div><aside class="dl-drawer"><header class="dl-detail-header"><button class="dl-detail-back" @click="closeDetail()"><i class="fa-solid fa-arrow-left"></i><span>返回下载中心</span></button><div class="dl-detail-heading"><h2 x-text="detail.task?.link?.title || detail.task?.name"></h2><p x-text="detail.task?.name"></p></div><button class="dl-detail-close" @click="closeDetail()" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button></header><div class="dl-drawer-body">
+    <section class="dl-detail-overview" :class="detail.task?.status">
+      <div class="dl-detail-state"><span><i :class="taskIcon(detail.task?.status)"></i></span><div><small>当前状态</small><b x-text="statusLabel(detail.task?.status)"></b><em x-text="detail.task?.site_name||'DHT/无站点'"></em></div></div>
+      <div class="dl-detail-progress"><strong x-text="(detail.task?.progress||0).toFixed(1)+'%'"></strong><div><span :style="`width:${detail.task?.progress||0}%`" :class="detail.task?.status"></span></div><small x-text="detail.task?.status==='seeding'?'资源已完成，正在做种':('预计剩余 '+eta(detail.task?.eta))"></small></div>
+    </section>
+    <section class="dl-detail-section">
+      <h3><span class="blue"><i class="fa-solid fa-gauge-high"></i></span><span>传输概览<small>实时速度与累计数据</small></span></h3>
+      <div class="dl-detail-grid dl-detail-transfer"><div class="blue"><small>下载速度</small><b x-text="speed(detail.task?.download_speed)"></b></div><div class="purple"><small>上传速度</small><b x-text="speed(detail.task?.upload_speed)"></b></div><div class="green"><small>分享率</small><b x-text="detail.task?.ratio||0"></b></div><div><small>已下载</small><b x-text="size(detail.task?.downloaded)"></b></div><div><small>已上传</small><b x-text="size(detail.task?.uploaded)"></b></div><div><small>文件大小</small><b x-text="size(detail.task?.size)"></b></div></div>
+    </section>
+    <section class="dl-detail-section">
+      <h3><span class="amber"><i class="fa-regular fa-clock"></i></span><span>任务周期<small>完成、做种与活动时间</small></span></h3>
+      <div class="dl-detail-grid"><div><small>完成时间</small><b x-text="dateTime(detail.task?.completed_at)"></b></div><div><small>做种时长</small><b x-text="duration(detail.task?.seeding_time)"></b></div><div><small>活动时长</small><b x-text="duration(detail.task?.time_active)"></b></div></div>
+    </section>
+    <section class="dl-detail-section">
+      <h3><span class="green"><i class="fa-solid fa-server"></i></span><span>任务信息<small>下载器、目录与任务规则</small></span></h3>
+      <div class="dl-detail-grid dl-detail-identity"><div><small>下载器</small><b x-text="detail.task?.client_name"></b></div><div><small>限速情况</small><b x-text="limitText(detail.task)"></b></div><div class="wide"><small>保存目录</small><b x-text="detail.task?.save_path||'-'"></b></div></div>
+      <div class="dl-detail-tags" x-show="detail.task?.category || detail.task?.tags?.length"><span class="category" x-show="detail.task?.category"><i class="fa-solid fa-folder"></i><b x-text="detail.task?.category"></b></span><template x-for="tag in (detail.task?.tags || [])" :key="tag"><span><i class="fa-solid fa-tag"></i><b x-text="tag"></b></span></template></div>
+    </section>
+    <div class="dl-detail-actions" x-show="!confirm.open && !moreActionsOpen" @click.stop><button type="button" class="dl-detail-context-back" @click.stop="closeDetail()"><i class="fa-solid fa-arrow-left"></i>返回</button><button type="button" @click.stop="act(detail.task,detail.task.status==='paused'?'resume':'pause')"><i :class="detail.task?.status==='paused'?'fa-solid fa-play':'fa-solid fa-pause'"></i><span x-text="detail.task?.status==='paused'?'继续':'暂停'"></span></button><button type="button" @click.stop="act(detail.task,'recheck')"><i class="fa-solid fa-shield"></i>校验</button><button type="button" class="dl-detail-desktop-action" @click.stop="act(detail.task,'reannounce')"><i class="fa-solid fa-tower-broadcast"></i>汇报</button><button type="button" class="danger dl-detail-desktop-action" @click.stop="confirmDelete(false,detail.task)"><i class="fa-solid fa-trash"></i>删除</button><button type="button" class="dl-detail-more" @click.stop="moreActionsOpen=true"><i class="fa-solid fa-ellipsis"></i>更多</button></div>
+    <section class="dl-advanced"><h3><i class="fa-solid fa-sliders"></i> 任务设置</h3><div class="grid grid-cols-2 gap-2" x-show="detail.task?.client_type==='qbittorrent'"><label><span>分类</span><input x-model="detail.category"></label><label><span>新增标签</span><input x-model="detail.tags" placeholder="多个标签用逗号分隔"></label></div><div class="flex gap-2 mt-2"><label class="flex-1"><span>下载限速 KB/s（0 为不限速）</span><input type="number" min="0" x-model.number="detail.downloadLimit"></label><button class="dl-btn secondary self-end" @click="saveTaskSettings()">应用</button></div></section>
+    <section class="dl-link-box"><h3><i class="fa-solid fa-link"></i>关联工单</h3><div x-show="detail.task?.link?.request_id" class="linked"><b x-text="detail.task?.link?.title+' · TMDB '+detail.task?.link?.tmdb_id+(detail.task?.link?.season?' · S'+detail.task.link.season:'')"></b><a :href="'/requests_admin?search='+detail.task?.link?.tmdb_id">查看工单</a></div><div x-show="!detail.task?.link?.request_id"><div class="dl-search"><i class="fa-solid fa-magnifying-glass"></i><input x-model="detail.requestQuery" @input.debounce.350ms="searchRequests()" placeholder="搜索片名或 TMDB ID"></div><div class="dl-request-results"><template x-for="r in detail.requests"><button @click="linkRequest(r)"><span><b x-text="r.title"></b><small x-text="(r.year||'')+' · TMDB '+r.tmdb_id+(r.season?' · S'+r.season:'')"></small></span><i class="fa-solid fa-link"></i></button></template></div></div></section>
+    <section class="dl-files"><h3>文件列表 <span x-text="detail.files.length"></span></h3><div x-show="detail.loading" class="py-8 text-center text-gray-400"><i class="fa-solid fa-circle-notch fa-spin"></i></div><template x-for="f in detail.files" :key="f.id"><div><i class="fa-regular fa-file-video"></i><span><b x-text="f.name"></b><small x-text="size(f.size)+' · '+f.progress.toFixed(1)+'%'"></small></span><button @click="setFileWanted(f)" x-text="f.priority===0||f.wanted===false?'恢复':'跳过'"></button></div></template></section>
+    <section class="dl-files" x-show="detail.trackers.length"><h3>Tracker <span x-text="detail.trackers.length"></span></h3><template x-for="t in detail.trackers"><div><i class="fa-solid fa-tower-broadcast"></i><span><b x-text="t.url"></b><small x-text="t.message||t.status||''"></small></span></div></template></section>
+  </div></aside></div>
+
+  <div x-show="moreActionsOpen && detail.open && !confirm.open" class="dl-action-sheet-layer">
+    <div class="dl-action-sheet-backdrop" @click="moreActionsOpen=false"></div>
+    <section class="dl-action-sheet" role="dialog" aria-modal="true" aria-label="更多任务操作">
+      <div class="dl-action-sheet-handle"></div>
+      <header><div><b>更多任务操作</b><small>选择对当前下载任务执行的操作</small></div><button @click="moreActionsOpen=false" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button></header>
+      <button class="dl-action-sheet-item" @click="moreActionsOpen=false; act(detail.task,'reannounce')"><span><i class="fa-solid fa-tower-broadcast"></i></span><span><b>向 Tracker 汇报</b><small>立即更新当前任务的 Tracker 状态</small></span><i class="fa-solid fa-chevron-right"></i></button>
+      <button class="dl-action-sheet-item danger" @click="moreActionsOpen=false; confirmDelete(false,detail.task)"><span><i class="fa-solid fa-trash"></i></span><span><b>删除任务</b><small>可选择是否同时删除已经下载的文件</small></span><i class="fa-solid fa-chevron-right"></i></button>
+      <button class="dl-action-sheet-cancel" @click="moreActionsOpen=false">取消</button>
+    </section>
+  </div>
+
+  <div x-show="confirm.open" class="dl-modal confirm"><div class="dl-backdrop"></div><section class="dl-confirm-box"><div class="danger-icon"><i class="fa-solid fa-trash"></i></div><h2>删除下载任务？</h2><p style="overflow-wrap:anywhere;max-height:8rem;overflow-y:auto" x-text="confirm.tasks.length===1 ? confirm.tasks[0]?.name : '已选择 '+confirm.tasks.length+' 个任务'"></p><p>可以只移除任务，也可以同时删除下载器中的文件。删除文件无法恢复。</p><label><input type="checkbox" x-model="confirm.deleteFiles"><span></span>同时删除已下载文件</label><div><button class="dl-btn secondary" @click="confirm.open=false">取消</button><button class="dl-btn danger" @click="doDelete()">确认删除</button></div></section></div>
+
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/downloads.js?v={{ asset_version }}-download-task-id-v264"></script><script src="/static/js/downloads-flicker-fix.js?v=1.3.75-local-beta.1-20260902-v1"></script><script src="/static/js/downloads-fake-seed.js?v={{ asset_version }}"></script><script src="/static/js/downloads-select-all.js?v=1.3.75-local-beta-v47-select-all-20260903-v1"></script>{% endblock %}
+
+<!-- ep-download-search-task-id-v264 -->

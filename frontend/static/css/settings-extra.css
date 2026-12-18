@@ -1,0 +1,55 @@
+/* Quill 暗色模式 */
+html.dark .ql-toolbar.ql-snow {
+    border-color: rgba(255,255,255,0.1);
+    background: #2C2C2E;
+}
+html.dark .ql-container.ql-snow {
+    border-color: rgba(255,255,255,0.1);
+    background: #1C1C1E;
+}
+html.dark .ql-editor {
+    color: #e5e5e5;
+}
+html.dark .ql-editor.ql-blank::before {
+    color: rgba(255,255,255,0.3);
+}
+html.dark .ql-stroke {
+    stroke: rgba(255,255,255,0.6);
+}
+html.dark .ql-fill {
+    fill: rgba(255,255,255,0.6);
+}
+html.dark .ql-picker {
+    color: rgba(255,255,255,0.6);
+}
+html.dark .ql-picker-options {
+    background: #2C2C2E;
+    border-color: rgba(255,255,255,0.1);
+}
+html.dark .ql-picker-item:hover {
+    color: #fff;
+}
+html.dark .ql-snow .ql-picker.ql-expanded .ql-picker-options {
+    border-color: rgba(255,255,255,0.1);
+}
+
+/* 编辑器圆角修复 */
+.welcome-quill-editor .ql-toolbar {
+    border-top-left-radius: 0.75rem;
+    border-top-right-radius: 0.75rem;
+}
+.welcome-quill-editor .ql-container {
+    border-bottom-left-radius: 0.75rem;
+    border-bottom-right-radius: 0.75rem;
+}
+
+/* 字号样式（内联） */
+.ql-editor .ql-size-small { font-size: 0.75rem; }
+.ql-editor .ql-size-normal { font-size: 1rem; }
+.ql-editor .ql-size-large { font-size: 1.5rem; }
+.ql-editor .ql-size-huge { font-size: 2rem; }
+
+/* 对齐样式 */
+.ql-editor .ql-align-center { text-align: center; }
+.ql-editor .ql-align-right { text-align: right; }
+.ql-editor .ql-align-justify { text-align: justify; }

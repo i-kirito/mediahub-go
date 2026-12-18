@@ -1,0 +1,3759 @@
+{% extends "layout.html" %}
+{% block title %}订阅洗版 - MediaHub{% endblock %}
+{% block head %}
+
+<style id="ep-refine-ui-css">
+  .refine-page {
+    width: 100%;
+    max-width: 1800px;
+    margin: 0 auto;
+    padding: 1rem 1rem 6rem;
+  }
+  @media (min-width: 640px) {
+    .refine-page { padding-left: 1.5rem; padding-right: 1.5rem; }
+  }
+  @media (min-width: 768px) {
+    .refine-page { padding-left: 2rem; padding-right: 2rem; }
+  }
+  .refine-page .plans-page,
+  .refine-page .quality-shell {
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+  }
+
+  /* Force MediaHub solid white cards over Media Refiner translucent styles */
+  .refine-page .apple-card,
+  .refine-page .plan-rule-card,
+  .refine-page .review-card,
+  .refine-page .quality-panel,
+  .refine-page .plans-rules-section,
+  .refine-page .plans-review-section {
+    background: rgba(255,255,255,0.98) !important;
+    backdrop-filter: blur(18px) !important;
+    -webkit-backdrop-filter: blur(18px) !important;
+    border: 1px solid rgba(15, 23, 42, 0.06) !important;
+    box-shadow: 0 8px 28px -12px rgba(15, 23, 42, 0.12) !important;
+  }
+  html.dark .refine-page .apple-card,
+  html.dark .refine-page .plan-rule-card,
+  html.dark .refine-page .review-card,
+  html.dark .refine-page .quality-panel,
+  html.dark .refine-page .plans-rules-section,
+  html.dark .refine-page .plans-review-section {
+    background: rgba(28,28,30,0.94) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+    box-shadow: 0 10px 30px -14px rgba(0,0,0,0.55) !important;
+  }
+
+  .refine-page .apple-card {
+    border-radius: 24px !important;
+  }
+
+  .refine-stat-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0,1fr));
+    gap: 12px;
+  }
+  @media (min-width: 768px) {
+    .refine-stat-grid { grid-template-columns: repeat(4, minmax(0,1fr)); }
+  }
+  .refine-stat {
+    border-radius: 18px !important;
+    border: 1px solid rgba(226,232,240,0.95) !important;
+    background: #fff !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.04) !important;
+    padding: 14px 16px !important;
+  }
+  html.dark .refine-stat {
+    border-color: rgba(255,255,255,0.08) !important;
+    background: rgba(255,255,255,0.04) !important;
+    box-shadow: none !important;
+  }
+  .refine-stat-label {
+    font-size: 10px;
+    font-weight: 900;
+    color: #9ca3af;
+    margin-bottom: 6px;
+    letter-spacing: .02em;
+  }
+  .refine-stat-value {
+    font-size: 22px;
+    font-weight: 900;
+    color: #111827;
+    line-height: 1.1;
+  }
+  html.dark .refine-stat-value { color: #fff; }
+
+  .refine-action {
+    height: 40px;
+    padding: 0 14px;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid transparent;
+    transition: all .15s ease;
+    white-space: nowrap;
+  }
+  .refine-action:active { transform: scale(.96); }
+  .refine-action-primary {
+    background: #4f46e5 !important;
+    color: #fff !important;
+    box-shadow: 0 8px 18px rgba(79,70,229,.25);
+  }
+  .refine-action-primary:hover { background: #4338ca !important; }
+  .refine-action-secondary {
+    background: #fff !important;
+    color: #4b5563 !important;
+    border-color: rgba(226,232,240,.95) !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,.04);
+  }
+  .refine-action-secondary:hover { background: #f8fafc !important; }
+  html.dark .refine-action-secondary {
+    background: rgba(255,255,255,0.04) !important;
+    color: #e5e7eb !important;
+    border-color: rgba(255,255,255,0.08) !important;
+    box-shadow: none !important;
+  }
+  .refine-action-soft {
+    background: rgba(16,185,129,.12) !important;
+    color: #047857 !important;
+    border-color: rgba(16,185,129,.22) !important;
+  }
+  html.dark .refine-action-soft {
+    background: rgba(16,185,129,.14) !important;
+    color: #6ee7b7 !important;
+  }
+
+  /* section shells */
+  .refine-section {
+    border-radius: 24px !important;
+    background: rgba(255,255,255,0.98) !important;
+    border: 1px solid rgba(15, 23, 42, 0.06) !important;
+    box-shadow: 0 8px 28px -12px rgba(15, 23, 42, 0.12) !important;
+    padding: 16px !important;
+  }
+  html.dark .refine-section {
+    background: rgba(28,28,30,0.94) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+  }
+
+  /* hide leftover internal page heroes if any remain */
+  .plans-overview,
+  .quality-hero { display: none !important; }
+
+  /* rule cards should look like EP nested white cards */
+  /* plan-rule-card early base; final look controlled by ep-rule-card-css */
+
+  /* ===== Review section: flatten sticky gray toolbar into single white card ===== */
+  #reviewSection.refine-section {
+    padding: 0 !important;
+    overflow: hidden !important;
+  }
+  #reviewSection .review-section-toolbar {
+    position: static !important;
+    top: auto !important;
+    z-index: auto !important;
+    margin: 0 !important;
+    padding: 14px 16px !important;
+    min-height: 56px !important;
+    background: transparent !important;
+    border-bottom: 1px solid rgba(226,232,240,0.9) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    gap: 12px !important;
+  }
+  html.dark #reviewSection .review-section-toolbar {
+    background: transparent !important;
+    border-bottom-color: rgba(255,255,255,0.08) !important;
+  }
+  #reviewSection .review-toolbar-main,
+  #reviewSection .review-toolbar-actions {
+    gap: 8px !important;
+  }
+  #reviewSection .review-collapse-button {
+    min-height: 36px !important;
+  }
+  #reviewSection .review-collapse-icon {
+    width: 28px !important;
+    height: 28px !important;
+    border-radius: 10px !important;
+    background: #fff7ed !important;
+    color: #ea580c !important;
+  }
+  html.dark #reviewSection .review-collapse-icon {
+    background: rgba(249,115,22,0.14) !important;
+    color: #fb923c !important;
+  }
+  #reviewSection .review-heading-title {
+    font-size: 14px !important;
+    font-weight: 900 !important;
+    color: #111827 !important;
+  }
+  html.dark #reviewSection .review-heading-title { color: #f9fafb !important; }
+  #reviewSection .review-heading-count {
+    min-width: 22px !important;
+    height: 20px !important;
+    border-radius: 999px !important;
+    background: #ffedd5 !important;
+    color: #c2410c !important;
+    font-size: 11px !important;
+  }
+  #reviewSection .review-source-filter {
+    padding: 3px !important;
+    border-radius: 12px !important;
+    border: 1px solid rgba(226,232,240,0.95) !important;
+    background: #f8fafc !important;
+    gap: 2px !important;
+  }
+  html.dark #reviewSection .review-source-filter {
+    background: rgba(255,255,255,0.04) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+  }
+  #reviewSection .review-source-filter-btn {
+    height: 28px !important;
+    padding: 0 8px !important;
+    border-radius: 9px !important;
+    font-size: 11px !important;
+    font-weight: 800 !important;
+    box-shadow: none !important;
+  }
+  #reviewSection .review-source-filter-btn.is-active {
+    background: #fff !important;
+    color: #111827 !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.06) !important;
+  }
+  #reviewSection .review-source-filter-btn[data-review-filter="moviepilot"].is-active {
+    background: #eff6ff !important;
+    color: #1d4ed8 !important;
+  }
+  #reviewSection .review-source-filter-btn[data-review-filter="hdhive"].is-active {
+    background: #f5f3ff !important;
+    color: #6d28d9 !important;
+  }
+  html.dark #reviewSection .review-source-filter-btn.is-active {
+    background: rgba(255,255,255,0.08) !important;
+    color: #f9fafb !important;
+  }
+  #reviewSection .review-toolbar-btn {
+    min-height: 34px !important;
+    border-radius: 10px !important;
+    font-size: 11px !important;
+    font-weight: 800 !important;
+  }
+  #reviewSection .review-toolbar-btn.is-clear {
+    background: #fff !important;
+    color: #dc2626 !important;
+    border: 1px solid rgba(254,202,202,0.95) !important;
+  }
+  #reviewSection .review-toolbar-btn.is-approve {
+    background: #4f46e5 !important;
+    border-color: #4f46e5 !important;
+    color: #fff !important;
+  }
+  #reviewSection #reviewListBody {
+    padding: 14px 16px 16px !important;
+    background: transparent !important;
+  }
+  #reviewSection .review-list {
+    gap: 10px !important;
+  }
+  #reviewSection .review-empty-state,
+  #reviewSection .review-filter-empty {
+    min-height: 140px !important;
+    margin: 0 !important;
+    padding: 28px 16px !important;
+    border: 1px dashed rgba(203,213,225,0.95) !important;
+    border-radius: 16px !important;
+    background: #f8fafc !important;
+    box-shadow: none !important;
+  }
+  html.dark #reviewSection .review-empty-state,
+  html.dark #reviewSection .review-filter-empty {
+    background: rgba(255,255,255,0.03) !important;
+    border-color: rgba(255,255,255,0.1) !important;
+  }
+  #reviewSection .review-empty-icon {
+    width: 40px !important;
+    height: 40px !important;
+    border-radius: 12px !important;
+    margin-bottom: 10px !important;
+    background: #eef2ff !important;
+    color: #6366f1 !important;
+  }
+  html.dark #reviewSection .review-empty-icon {
+    background: rgba(99,102,241,0.16) !important;
+    color: #a5b4fc !important;
+  }
+  /* avoid double card look on cards inside section */
+  #reviewSection .review-card {
+    border-radius: 14px !important;
+    background: #fff !important;
+    border: 1px solid rgba(226,232,240,0.95) !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.04) !important;
+  }
+  html.dark #reviewSection .review-card {
+    background: rgba(255,255,255,0.03) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+  }
+
+
+/* unified tab visual language */
+.apple-card,.refine-section,.plans-page section{border-radius:20px!important;border:1px solid rgba(148,163,184,.18)!important;box-shadow:0 8px 24px -12px rgba(15,23,42,.28)!important}
+button,.custom-select-trigger{border-radius:10px!important}
+</style>
+
+<style>
+    .plans-page,
+    #rule-modal {
+        --plans-border: rgba(226, 232, 240, 0.56);
+        --plans-panel: #fff;
+        --plans-soft: rgba(248, 250, 252, 0.78);
+        --plans-muted: #6b7280;
+    }
+    .plans-page {
+        max-width: 1680px;
+    }
+    html.dark .plans-page,
+    html.dark #rule-modal {
+        --plans-border: rgba(255, 255, 255, 0.06);
+        --plans-panel: rgba(255, 255, 255, 0.04);
+        --plans-soft: rgba(255, 255, 255, 0.05);
+        --plans-muted: #9ca3af;
+    }
+    .plans-page .apple-card {
+        border-color: var(--plans-border);
+    }
+    .plans-head-icon {
+        background: #ecfdf5;
+        border: 1px solid #d1fae5;
+        color: #10b981;
+    }
+    html.dark .plans-head-icon {
+        background: rgba(16, 185, 129, 0.15);
+        border-color: rgba(16, 185, 129, 0.22);
+        color: #34d399;
+    }
+    .plans-stat-strip {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 8px;
+    }
+    .plans-stat-strip > div {
+        border-radius: 14px;
+        background: var(--plans-soft);
+    }
+    .plans-action {
+        min-height: 36px;
+        border: 1px solid var(--plans-border);
+        box-shadow: none;
+        transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, opacity 160ms ease;
+    }
+    .plans-action.bg-brand-500,
+    .plans-action.bg-emerald-500 {
+        border-color: transparent;
+    }
+    .plans-action:active,
+    .review-action-btn:active,
+    .plan-icon-btn:active {
+        transform: scale(0.96);
+    }
+    .plan-rule-card,
+    .review-card {
+        border: 1px solid var(--plans-border);
+        border-color: transparent;
+        background: var(--plans-panel);
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    }
+    .plans-section-title {
+        color: var(--plans-muted);
+        letter-spacing: 0;
+    }
+    .plan-rule-card {
+        position: relative;
+        overflow: hidden;
+        border-radius: 16px;
+        transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+    }
+    .plan-rule-card::before {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 4px;
+        background: #10b981;
+    }
+    .plan-rule-card.is-disabled::before {
+        background: #cbd5e1;
+    }
+    .rule-meta-strip,
+    .review-compare-card {
+        background: var(--plans-soft);
+        border-color: transparent;
+    }
+    .plan-rule-card:hover,
+    .review-card:hover {
+        box-shadow: 0 10px 26px -22px rgba(15, 23, 42, 0.44);
+    }
+    .plan-pill {
+        border: 0;
+    }
+    .review-card {
+        border-left-width: 4px;
+        border-radius: 16px;
+        transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+    }
+    .review-card.is-mp {
+        border-left-color: #2563eb;
+    }
+    .review-card.is-hdhive {
+        border-left-color: #8b5cf6;
+    }
+    .review-compare-card {
+        border: 1px solid transparent;
+        border-radius: 12px;
+        display: grid;
+        grid-template-rows: 18px 34px 14px minmax(22px, auto);
+        min-height: 98px;
+        align-content: start;
+        overflow: hidden;
+    }
+    .review-compare-grid {
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+        align-items: stretch;
+    }
+    .review-compare-grid::before {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 8px;
+        bottom: 8px;
+        width: 1px;
+        background: rgba(203, 213, 225, 0.72);
+        transform: translateX(-0.5px);
+        pointer-events: none;
+    }
+    html.dark .review-compare-grid::before {
+        background: rgba(255, 255, 255, 0.08);
+    }
+    .review-compare-label {
+        height: 18px;
+        display: flex;
+        align-items: center;
+    }
+    .review-compare-title {
+        height: 34px;
+        line-height: 17px;
+        overflow: hidden;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        word-break: break-word;
+    }
+    .review-compare-note {
+        height: 14px;
+        line-height: 14px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .review-badges-row {
+        min-height: 22px;
+        align-content: start;
+    }
+    .review-current {
+        background: var(--plans-soft);
+    }
+    .review-compare-card.review-current {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    .review-current-versions {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        min-width: 0;
+    }
+    .review-current-version {
+        min-width: 0;
+        padding-top: 7px;
+        border-top: 1px dashed rgba(148, 163, 184, 0.28);
+    }
+    .review-current-version:first-child {
+        padding-top: 0;
+        border-top: 0;
+    }
+    .review-current-version-head {
+        display: flex;
+        align-items: flex-start;
+        gap: 6px;
+        min-width: 0;
+    }
+    .review-current-version-head .review-compare-title {
+        flex: 1;
+        min-width: 0;
+    }
+    .review-version-count,
+    .review-version-index {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        min-height: 16px;
+        padding: 1px 5px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.12);
+        color: #64748b;
+        font-size: 8px;
+        font-weight: 800;
+        line-height: 14px;
+    }
+    .review-version-count {
+        margin-left: 5px;
+        background: rgba(139, 92, 246, 0.1);
+        color: #7c3aed;
+    }
+    .review-version-index.is-primary {
+        background: rgba(59, 130, 246, 0.1);
+        color: #2563eb;
+    }
+    html.dark .review-version-count,
+    html.dark .review-version-index {
+        background: rgba(148, 163, 184, 0.12);
+        color: #cbd5e1;
+    }
+    html.dark .review-version-index.is-primary {
+        background: rgba(96, 165, 250, 0.14);
+        color: #bfdbfe;
+    }
+    .review-target {
+        background: var(--plans-soft);
+    }
+    .dark .review-current {
+        background: var(--plans-soft);
+    }
+    .dark .review-target {
+        background: var(--plans-soft);
+    }
+    .review-action-btn {
+        min-width: 28px;
+        height: 28px;
+        border-radius: 9px;
+        transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease, transform 150ms ease;
+    }
+    .review-processing-state {
+        margin-top: 8px;
+        padding: 8px 10px 7px;
+        border: 1px solid rgba(6, 182, 212, 0.18);
+        border-radius: 10px;
+        background: rgba(236, 254, 255, 0.7);
+    }
+    html.dark .review-processing-state {
+        border-color: rgba(34, 211, 238, 0.14);
+        background: rgba(8, 145, 178, 0.09);
+    }
+    .review-processing-summary {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        color: #0e7490;
+        font-size: 10px;
+        line-height: 1.35;
+    }
+    html.dark .review-processing-summary {
+        color: #67e8f9;
+    }
+    .review-processing-label {
+        flex: 0 0 auto;
+        font-weight: 850;
+    }
+    .review-processing-message {
+        min-width: 0;
+        overflow: hidden;
+        color: #64748b;
+        font-weight: 600;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    html.dark .review-processing-message {
+        color: #94a3b8;
+    }
+    .review-processing-elapsed {
+        flex: 0 0 auto;
+        margin-left: auto;
+        color: #0891b2;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 9px;
+        font-weight: 800;
+    }
+    html.dark .review-processing-elapsed {
+        color: #22d3ee;
+    }
+    .review-processing-track {
+        height: 3px;
+        margin-top: 7px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: rgba(14, 116, 144, 0.12);
+    }
+    .review-processing-bar {
+        height: 100%;
+        min-width: 8%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, #06b6d4, #22d3ee);
+        box-shadow: 0 0 8px rgba(6, 182, 212, 0.28);
+        transition: width 240ms ease;
+    }
+    .plans-modal-panel {
+        max-height: min(90dvh, 48rem);
+    }
+    .plans-modal-section {
+        border: 1px solid transparent;
+        background: #f9fafb;
+        border-radius: 14px;
+        padding: 12px;
+    }
+    html.dark .plans-modal-section {
+        background: rgba(255, 255, 255, 0.04);
+    }
+    .plans-modal-section-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 8px;
+        color: #6b7280;
+        font-size: 11px;
+        font-weight: 800;
+    }
+    .plans-modal-section-title::before {
+        content: "";
+        width: 3px;
+        height: 14px;
+        border-radius: 999px;
+        background: #007aff;
+    }
+    .plans-form-control {
+        border: 1px solid rgba(226, 232, 240, 0.62);
+        background: #fff;
+    }
+    html.dark .plans-form-control {
+        border-color: rgba(255, 255, 255, 0.1);
+        background: #2c2c2e;
+    }
+    .plans-drag-handle {
+        color: #9ca3af;
+        font-size: 13px;
+        line-height: 1;
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .plans-page *,
+        #rule-modal {
+            transition-duration: 0.01ms !important;
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+        }
+    }
+    @media (max-width: 640px) {
+        .plans-stat-strip {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .plan-rule-card,
+        .review-card {
+            border-radius: 14px;
+        }
+        .review-compare-grid {
+            grid-template-columns: 1fr;
+        }
+        .review-compare-grid::before {
+            display: none;
+        }
+        .review-processing-summary {
+            align-items: flex-start;
+            flex-wrap: wrap;
+            gap: 3px 7px;
+        }
+        .review-processing-message {
+            order: 3;
+            flex: 1 0 100%;
+            white-space: normal;
+        }
+    }
+</style>
+<link rel="stylesheet" href="/refiner-static/plans.css?v=20260715-2">
+<style id="ep-rule-card-css">
+  /* Flatten rule cards after plans.css */
+  #rulesContainer.rules-grid,
+  .refine-page .rules-grid {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+  @media (min-width: 1100px) {
+    #rulesContainer.rules-grid,
+    .refine-page .rules-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+  }
+
+  .refine-page .plans-rules-section.refine-section,
+  .refine-page #reviewSection.refine-section {
+    background: rgba(255,255,255,0.98) !important;
+  }
+
+  .refine-page .plan-rule-card {
+    position: relative !important;
+    overflow: hidden !important;
+    border-radius: 18px !important;
+    border: 1px solid rgba(226,232,240,0.95) !important;
+    background: #fff !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.04) !important;
+  }
+  .refine-page .plan-rule-card:hover {
+    border-color: rgba(199,210,254,0.95) !important;
+    box-shadow: 0 8px 24px -16px rgba(79,70,229,0.35) !important;
+    transform: none !important;
+  }
+  .refine-page .plan-rule-card.is-disabled {
+    opacity: 0.72 !important;
+    background: #fafafa !important;
+  }
+  /* remove left accent stripe that causes layered color band */
+  .refine-page .plan-rule-card::before {
+    display: none !important;
+    content: none !important;
+    width: 0 !important;
+  }
+
+  .refine-page .plan-rule-main {
+    padding: 14px 14px 8px 14px !important;
+    gap: 12px !important;
+  }
+  .refine-page .plan-rule-title {
+    color: #111827 !important;
+    font-size: 14px !important;
+    font-weight: 900 !important;
+  }
+  .refine-page .plan-rule-subline {
+    color: #9ca3af !important;
+    font-size: 11px !important;
+    margin-top: 6px !important;
+  }
+  .refine-page .plan-rule-status {
+    background: #ecfdf5 !important;
+    color: #047857 !important;
+    border-radius: 999px !important;
+    padding: 3px 8px !important;
+    font-size: 10px !important;
+    font-weight: 800 !important;
+  }
+  .refine-page .plan-rule-card.is-disabled .plan-rule-status {
+    background: #f3f4f6 !important;
+    color: #6b7280 !important;
+  }
+  .refine-page .plan-rule-pills {
+    gap: 6px !important;
+    padding: 0 14px 12px 14px !important;
+    min-height: auto !important;
+  }
+  /* unify chips: soft gray/indigo, no rainbow layering */
+  .refine-page .plan-pill {
+    min-height: 22px !important;
+    padding: 3px 8px !important;
+    border-radius: 999px !important;
+    border: 1px solid rgba(226,232,240,0.95) !important;
+    background: #f8fafc !important;
+    color: #4b5563 !important;
+    font-size: 10px !important;
+    font-weight: 800 !important;
+    box-shadow: none !important;
+  }
+  .refine-page .plan-pill i { opacity: 0.75; }
+  .refine-page .plan-pill-score { background:#eef2ff !important; border-color:#e0e7ff !important; color:#4338ca !important; }
+  .refine-page .plan-pill-target { background:#ecfeff !important; border-color:#cffafe !important; color:#0e7490 !important; }
+  .refine-page .plan-pill-source { background:#f0fdf4 !important; border-color:#dcfce7 !important; color:#15803d !important; }
+  .refine-page .plan-pill-priority { background:#fff7ed !important; border-color:#ffedd5 !important; color:#c2410c !important; }
+  .refine-page .plan-pill-batch { background:#f8fafc !important; border-color:#e5e7eb !important; color:#4b5563 !important; }
+  .refine-page .plan-pill-auto { background:#f5f3ff !important; border-color:#ede9fe !important; color:#6d28d9 !important; }
+  .refine-page .plan-pill-cron { background:#f8fafc !important; border-color:#e5e7eb !important; color:#6b7280 !important; }
+
+  .refine-page .plan-rule-actions {
+    padding: 0 10px 10px 10px !important;
+    gap: 6px !important;
+  }
+  .refine-page .plan-icon-btn {
+    width: 30px !important;
+    height: 30px !important;
+    border-radius: 10px !important;
+    border: 1px solid rgba(226,232,240,0.95) !important;
+    background: #fff !important;
+    color: #6b7280 !important;
+    box-shadow: none !important;
+  }
+  .refine-page .plan-icon-btn:hover {
+    background: #f8fafc !important;
+    color: #111827 !important;
+  }
+  .refine-page .plan-icon-btn.is-run:hover { color:#4f46e5 !important; border-color:#c7d2fe !important; background:#eef2ff !important; }
+  .refine-page .plan-icon-btn.is-edit:hover { color:#0f766e !important; border-color:#99f6e4 !important; background:#f0fdfa !important; }
+  .refine-page .plan-icon-btn.is-delete:hover { color:#dc2626 !important; border-color:#fecaca !important; background:#fef2f2 !important; }
+
+  /* sort footer strip inside card if present */
+  .refine-page .plan-rule-card .plan-rule-footer,
+  .refine-page .plan-rule-card .plan-sort-row {
+    border-top: 1px solid rgba(243,244,246,0.95) !important;
+    background: #fafafa !important;
+  }
+
+  html.dark .refine-page .plan-rule-card {
+    background: rgba(255,255,255,0.03) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+    box-shadow: none !important;
+  }
+  html.dark .refine-page .plan-rule-card.is-disabled {
+    background: rgba(255,255,255,0.02) !important;
+  }
+  html.dark .refine-page .plan-rule-title { color:#f9fafb !important; }
+  html.dark .refine-page .plan-pill {
+    background: rgba(255,255,255,0.04) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+    color: #d1d5db !important;
+  }
+  html.dark .refine-page .plan-icon-btn {
+    background: rgba(255,255,255,0.03) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+    color: #9ca3af !important;
+  }
+</style>
+
+
+<style id="ep-review-flatten-css">
+  /* Must load after plans.css to flatten review toolbar layering */
+  #reviewSection.refine-section {
+    padding: 0 !important;
+    overflow: hidden !important;
+    background: rgba(255,255,255,0.98) !important;
+    border: 1px solid rgba(15, 23, 42, 0.06) !important;
+    box-shadow: 0 8px 28px -12px rgba(15, 23, 42, 0.12) !important;
+  }
+  html.dark #reviewSection.refine-section {
+    background: rgba(28,28,30,0.94) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+  }
+  #reviewSection .review-section-toolbar {
+    position: static !important;
+    top: auto !important;
+    z-index: 1 !important;
+    margin: 0 !important;
+    padding: 14px 16px !important;
+    min-height: 56px !important;
+    background: transparent !important;
+    border-bottom: 1px solid rgba(226,232,240,0.9) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html.dark #reviewSection .review-section-toolbar {
+    background: transparent !important;
+    border-bottom-color: rgba(255,255,255,0.08) !important;
+  }
+  #reviewSection .review-source-filter {
+    background: #f8fafc !important;
+    border: 1px solid rgba(226,232,240,0.95) !important;
+    border-radius: 12px !important;
+  }
+  html.dark #reviewSection .review-source-filter {
+    background: rgba(255,255,255,0.04) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+  }
+  #reviewSection .review-source-filter-btn.is-active {
+    background: #fff !important;
+    color: #111827 !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.06) !important;
+  }
+  #reviewSection .review-source-filter-btn[data-review-filter="moviepilot"].is-active {
+    background: #eff6ff !important;
+    color: #1d4ed8 !important;
+  }
+  #reviewSection .review-source-filter-btn[data-review-filter="hdhive"].is-active {
+    background: #f5f3ff !important;
+    color: #6d28d9 !important;
+  }
+  #reviewSection .review-toolbar-btn.is-clear {
+    background: #fff !important;
+    color: #dc2626 !important;
+    border: 1px solid rgba(254,202,202,0.95) !important;
+  }
+  #reviewSection .review-toolbar-btn.is-approve {
+    background: #4f46e5 !important;
+    border-color: #4f46e5 !important;
+    color: #fff !important;
+  }
+  #reviewSection #reviewListBody {
+    padding: 14px 16px 16px !important;
+    background: transparent !important;
+  }
+  #reviewSection .review-empty-state,
+  #reviewSection .review-filter-empty {
+    min-height: 140px !important;
+    border: 1px dashed rgba(203,213,225,0.95) !important;
+    border-radius: 16px !important;
+    background: #f8fafc !important;
+  }
+  html.dark #reviewSection .review-empty-state,
+  html.dark #reviewSection .review-filter-empty {
+    background: rgba(255,255,255,0.03) !important;
+    border-color: rgba(255,255,255,0.1) !important;
+  }
+  #reviewSection .review-empty-icon {
+    width: 40px !important;
+    height: 40px !important;
+    border-radius: 12px !important;
+    background: #eef2ff !important;
+    color: #6366f1 !important;
+  }
+</style>
+
+
+
+
+<style id="ep-refine-direct-css">
+  /* Page already has MediaHub section tabs; keep content compact */
+  .plans-page, .quality-shell { padding-top: 0 !important; }
+</style>
+
+<style id="ep-refine-compact-layout-css">
+  /*
+   * Refine is often used beside the 240px desktop sidebar. Keep the page
+   * operational at that narrower content width instead of treating it as a
+   * full-width dashboard.
+   */
+  .refine-page {
+    max-width: 1560px;
+    padding-top: 12px;
+  }
+  .refine-page .apple-card,
+  .refine-page .refine-section {
+    border-radius: 18px !important;
+  }
+
+  .refine-page .refine-overview {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center !important;
+    gap: 16px !important;
+    padding: 16px 18px !important;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    container-type: inline-size;
+    container-name: refine-overview;
+  }
+  .refine-page .refine-overview::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(circle at 86% -32%, rgba(16, 185, 129, 0.12), transparent 42%),
+      radial-gradient(circle at 58% 120%, rgba(79, 70, 229, 0.08), transparent 45%);
+  }
+  .refine-overview-brand {
+    gap: 12px !important;
+  }
+  .refine-overview-icon {
+    width: 42px !important;
+    height: 42px !important;
+    border-radius: 13px !important;
+    font-size: 17px !important;
+    box-shadow: 0 7px 16px rgba(16, 185, 129, 0.2) !important;
+  }
+  .refine-overview-copy h2 {
+    font-size: 19px !important;
+    line-height: 1.15 !important;
+    letter-spacing: 0 !important;
+  }
+  .refine-overview-eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+    color: #0f766e;
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    line-height: 1;
+    text-transform: uppercase;
+  }
+  .refine-overview-eyebrow::before {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #10b981;
+    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.12);
+    content: "";
+  }
+  .refine-overview-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 7px;
+    min-width: 0;
+  }
+  .refine-overview-health,
+  .refine-overview-rule {
+    display: inline-flex;
+    min-width: 0;
+    min-height: 25px;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 999px;
+    background: rgba(248, 250, 252, 0.86);
+    color: #64748b;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    padding: 4px 8px;
+  }
+  .refine-overview-health > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .refine-overview-health > i {
+    color: #64748b;
+    font-size: 10px;
+  }
+  .refine-overview-health[data-state="fresh"] {
+    border-color: rgba(16, 185, 129, 0.28);
+    background: rgba(236, 253, 245, 0.88);
+    color: #047857;
+  }
+  .refine-overview-health[data-state="fresh"] > i { color: #10b981; }
+  .refine-overview-health[data-state="stale"] {
+    border-color: rgba(245, 158, 11, 0.3);
+    background: rgba(255, 251, 235, 0.9);
+    color: #b45309;
+  }
+  .refine-overview-health[data-state="stale"] > i { color: #f59e0b; }
+  .refine-overview-rule {
+    color: #4338ca;
+    border-color: rgba(99, 102, 241, 0.22);
+    background: rgba(238, 242, 255, 0.8);
+  }
+  .refine-overview-rule > i {
+    color: #6366f1;
+    font-size: 10px;
+  }
+  .refine-overview-controls {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: flex-end !important;
+    gap: 10px !important;
+    width: auto !important;
+    min-width: 0;
+  }
+  .refine-overview-tabs,
+  .refine-overview-actions {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    min-width: 0;
+  }
+  .refine-overview-tabs > div {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 222px;
+    max-width: 100%;
+    gap: 2px !important;
+    padding: 3px;
+    border: 1px solid rgba(226, 232, 240, 0.92);
+    border-radius: 13px;
+    background: rgba(248, 250, 252, 0.8);
+  }
+  .refine-overview-tabs > div > :is(a, button) {
+    width: 100%;
+    min-width: 0;
+    justify-content: center;
+    border-color: transparent !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    white-space: nowrap;
+    transition: color 150ms ease, background-color 150ms ease, box-shadow 150ms ease !important;
+  }
+  .refine-overview-tabs > div > :is(a, button):hover {
+    background: rgba(255, 255, 255, 0.78) !important;
+    color: #334155 !important;
+  }
+  .refine-overview-tabs > div > .bg-indigo-600 {
+    background: #ffffff !important;
+    color: #3730a3 !important;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12) !important;
+  }
+  .refine-overview-tabs > div > :is(a, button):active {
+    transform: none !important;
+    opacity: 0.82;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .refine-overview-tabs > div > :is(a, button) {
+      transition: none !important;
+    }
+  }
+  .refine-overview-actions .refine-action {
+    min-height: 40px !important;
+  }
+  .refine-overview-actions .refine-action-primary {
+    box-shadow: 0 7px 16px rgba(79, 70, 229, 0.22) !important;
+  }
+
+  .refine-stat-grid {
+    gap: 10px !important;
+  }
+  .refine-stat {
+    min-height: 68px;
+    padding: 12px 14px !important;
+    border-radius: 14px !important;
+  }
+  .refine-stat-label {
+    margin-bottom: 5px !important;
+    letter-spacing: 0 !important;
+  }
+  .refine-stat-value {
+    font-size: 20px !important;
+  }
+  .refine-stat-pending {
+    border-color: rgba(251, 146, 60, 0.28) !important;
+    background: #fffaf4 !important;
+  }
+  .refine-stat-pending .refine-stat-label {
+    color: #c2410c !important;
+  }
+  .refine-stat-pending .refine-stat-value {
+    color: #ea580c !important;
+  }
+  .refine-stat-runtime .refine-stat-value {
+    font-size: 16px !important;
+    line-height: 1.35 !important;
+  }
+
+  .refine-page .plans-rules-section.refine-section {
+    padding: 14px !important;
+  }
+  .refine-page .plans-section-header {
+    min-height: 32px;
+    margin: 0 0 10px !important;
+  }
+  .refine-page .plan-rule-card {
+    border-radius: 14px !important;
+  }
+  .refine-page .plan-rule-main {
+    padding: 14px 14px 9px !important;
+  }
+  .refine-page .plan-rule-pills {
+    padding: 0 14px 12px !important;
+  }
+  .refine-page .rule-meta-strip {
+    min-height: 50px !important;
+    padding: 5px 12px 5px 14px !important;
+  }
+  .refine-page .plan-rule-actions {
+    gap: 7px !important;
+    padding: 0 !important;
+  }
+  .refine-page .plan-icon-btn {
+    width: 40px !important;
+    height: 40px !important;
+    border-radius: 10px !important;
+  }
+  .refine-page .plan-icon-btn.is-run {
+    color: #4338ca !important;
+    border-color: #c7d2fe !important;
+    background: #eef2ff !important;
+  }
+  .refine-page .plan-icon-btn.is-edit {
+    color: #0f766e !important;
+    border-color: #99f6e4 !important;
+    background: #f0fdfa !important;
+  }
+  .refine-page .plan-icon-btn.is-delete {
+    color: #dc2626 !important;
+    border-color: #fecaca !important;
+    background: #fff7f7 !important;
+  }
+
+  #reviewSection.refine-section {
+    border-radius: 18px !important;
+  }
+  #reviewSection .review-section-toolbar {
+    gap: 10px !important;
+  }
+  #reviewSection .review-toolbar-actions {
+    gap: 8px !important;
+  }
+  #reviewSection .review-toolbar-btn {
+    min-height: 40px !important;
+  }
+  #reviewSection .review-card {
+    border-radius: 14px !important;
+  }
+
+  .refine-page button:focus-visible,
+  .refine-page a:focus-visible,
+  #rule-modal button:focus-visible,
+  #rule-modal input:focus-visible,
+  #rule-modal select:focus-visible {
+    outline: none !important;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.24) !important;
+  }
+
+  html.dark .refine-page .apple-card,
+  html.dark .refine-page .refine-section {
+    background: #242426 !important;
+    border-color: rgba(255, 255, 255, 0.12) !important;
+    box-shadow: 0 12px 28px -18px rgba(0, 0, 0, 0.6) !important;
+  }
+  html.dark .refine-page .refine-stat {
+    background: rgba(255, 255, 255, 0.055) !important;
+    border-color: rgba(255, 255, 255, 0.11) !important;
+  }
+  html.dark .refine-page .refine-overview::before {
+    background:
+      radial-gradient(circle at 86% -32%, rgba(52, 211, 153, 0.14), transparent 42%),
+      radial-gradient(circle at 58% 120%, rgba(129, 140, 248, 0.11), transparent 45%);
+  }
+  html.dark .refine-overview-eyebrow {
+    color: #6ee7b7;
+  }
+  html.dark .refine-overview-eyebrow::before {
+    background: #34d399;
+    box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.12);
+  }
+  html.dark .refine-overview-health,
+  html.dark .refine-overview-rule {
+    border-color: rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.055);
+    color: #cbd5e1;
+  }
+  html.dark .refine-overview-health > i { color: #94a3b8; }
+  html.dark .refine-overview-health[data-state="fresh"] {
+    border-color: rgba(52, 211, 153, 0.24);
+    background: rgba(16, 185, 129, 0.13);
+    color: #6ee7b7;
+  }
+  html.dark .refine-overview-health[data-state="fresh"] > i { color: #34d399; }
+  html.dark .refine-overview-health[data-state="stale"] {
+    border-color: rgba(251, 191, 36, 0.26);
+    background: rgba(245, 158, 11, 0.13);
+    color: #fcd34d;
+  }
+  html.dark .refine-overview-health[data-state="stale"] > i { color: #fbbf24; }
+  html.dark .refine-overview-rule {
+    border-color: rgba(129, 140, 248, 0.25);
+    background: rgba(99, 102, 241, 0.14);
+    color: #c7d2fe;
+  }
+  html.dark .refine-overview-rule > i { color: #a5b4fc; }
+  html.dark .refine-overview-tabs > div {
+    border-color: rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.045);
+  }
+  html.dark .refine-overview-tabs > div > :is(a, button) {
+    color: #cbd5e1 !important;
+  }
+  html.dark .refine-overview-tabs > div > :is(a, button):hover {
+    background: rgba(255, 255, 255, 0.1) !important;
+    color: #f8fafc !important;
+  }
+  html.dark .refine-overview-tabs > div > .bg-indigo-600 {
+    background: rgba(99, 102, 241, 0.3) !important;
+    color: #eef2ff !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24) !important;
+  }
+  html.dark .refine-page .refine-stat-pending {
+    background: rgba(234, 88, 12, 0.12) !important;
+    border-color: rgba(251, 146, 60, 0.24) !important;
+  }
+  html.dark .refine-stat-pending .refine-stat-label,
+  html.dark .refine-stat-pending .refine-stat-value {
+    color: #fdba74 !important;
+  }
+  html.dark .refine-page .plan-rule-card,
+  html.dark #reviewSection .review-card {
+    background: rgba(255, 255, 255, 0.055) !important;
+    border-color: rgba(255, 255, 255, 0.11) !important;
+  }
+  html.dark .refine-page .rule-meta-strip {
+    background: rgba(255, 255, 255, 0.035) !important;
+    border-top-color: rgba(255, 255, 255, 0.08) !important;
+  }
+  html.dark .refine-page .plan-icon-btn.is-run {
+    color: #c4b5fd !important;
+    border-color: rgba(167, 139, 250, 0.34) !important;
+    background: rgba(99, 102, 241, 0.16) !important;
+  }
+  html.dark .refine-page .plan-icon-btn.is-edit {
+    color: #99f6e4 !important;
+    border-color: rgba(45, 212, 191, 0.28) !important;
+    background: rgba(13, 148, 136, 0.15) !important;
+  }
+  html.dark .refine-page .plan-icon-btn.is-delete {
+    color: #fda4af !important;
+    border-color: rgba(251, 113, 133, 0.28) !important;
+    background: rgba(225, 29, 72, 0.13) !important;
+  }
+  html.dark #reviewSection .review-section-toolbar,
+  html.dark #reviewSection .review-toolbar-actions {
+    background: transparent !important;
+    border-color: rgba(255, 255, 255, 0.1) !important;
+  }
+  html.dark #reviewSection .review-current {
+    background: rgba(248, 113, 113, 0.08) !important;
+    border-color: rgba(248, 113, 113, 0.16) !important;
+  }
+  html.dark #reviewSection .review-target {
+    background: rgba(16, 185, 129, 0.08) !important;
+    border-color: rgba(52, 211, 153, 0.16) !important;
+  }
+  html.dark .refine-page button:focus-visible,
+  html.dark .refine-page a:focus-visible,
+  html.dark #rule-modal button:focus-visible,
+  html.dark #rule-modal input:focus-visible,
+  html.dark #rule-modal select:focus-visible {
+    box-shadow: 0 0 0 3px rgba(165, 180, 252, 0.3) !important;
+  }
+
+  @media (max-width: 1180px) {
+    .refine-page {
+      padding-right: 14px;
+      padding-left: 14px;
+    }
+    .refine-page .refine-overview {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px !important;
+    }
+    .refine-overview-controls {
+      display: grid !important;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center !important;
+      width: 100%;
+    }
+    .refine-overview-tabs {
+      justify-content: flex-start !important;
+    }
+    .refine-overview-actions {
+      justify-content: flex-end !important;
+    }
+    .refine-stat-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+
+    #reviewSection .review-section-toolbar {
+      align-items: stretch !important;
+      flex-direction: column !important;
+      padding: 13px 14px !important;
+    }
+    #reviewSection .review-toolbar-main {
+      width: 100%;
+      justify-content: space-between;
+      gap: 10px !important;
+    }
+    #reviewSection .review-source-filter {
+      min-width: 0;
+      max-width: 100%;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scrollbar-width: none;
+    }
+    #reviewSection .review-source-filter::-webkit-scrollbar {
+      display: none;
+    }
+    #reviewSection .review-toolbar-actions {
+      width: 100%;
+      justify-content: flex-end;
+      padding-top: 10px;
+      border-top: 1px solid rgba(226, 232, 240, 0.9);
+    }
+    #reviewSection .review-compare-grid {
+      grid-template-columns: minmax(0, 1fr) !important;
+      gap: 7px !important;
+    }
+    #reviewSection .review-flow-indicator {
+      width: 26px;
+      height: 26px;
+      transform: rotate(90deg);
+    }
+  }
+
+  @media (max-width: 840px) {
+    .refine-overview-controls {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 9px !important;
+    }
+    .refine-overview-actions {
+      justify-content: flex-start !important;
+    }
+    #reviewSection .review-card-head {
+      align-items: flex-start;
+      flex-direction: column;
+      gap: 9px;
+    }
+    #reviewSection .review-card-actions {
+      width: 100%;
+      justify-content: flex-end;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .refine-page {
+      padding: 10px 10px 5rem;
+    }
+    .refine-page .apple-card,
+    .refine-page .refine-section,
+    #reviewSection.refine-section {
+      border-radius: 16px !important;
+    }
+    .refine-page .refine-overview {
+      padding: 14px !important;
+    }
+    .refine-overview-brand {
+      gap: 10px !important;
+    }
+    .refine-overview-icon {
+      width: 38px !important;
+      height: 38px !important;
+      border-radius: 12px !important;
+      font-size: 15px !important;
+    }
+    .refine-overview-copy h2 {
+      font-size: 18px !important;
+    }
+    .refine-overview-tabs {
+      width: 100%;
+    }
+    .refine-overview-tabs > div {
+      width: 100%;
+    }
+    .refine-overview-tabs > div > :is(a, button) {
+      min-height: 44px;
+      padding-inline: 8px !important;
+    }
+    .refine-overview-tabs > div > button > span.hidden {
+      display: inline !important;
+    }
+    .refine-overview-actions {
+      display: grid !important;
+      grid-template-columns: 40px minmax(0, 1.15fr) minmax(0, 1fr);
+      width: 100%;
+      gap: 8px !important;
+    }
+    .refine-overview-actions .refine-action {
+      width: 100%;
+      min-width: 0;
+      padding: 0 8px !important;
+      justify-content: center;
+    }
+    .refine-overview-actions .refine-action:first-child {
+      padding: 0 !important;
+    }
+    .refine-overview-actions .refine-action:first-child span {
+      display: none;
+    }
+    .refine-stat {
+      min-height: 64px;
+      padding: 11px 12px !important;
+    }
+    .refine-stat-value {
+      font-size: 19px !important;
+    }
+    .refine-page .plans-rules-section.refine-section {
+      padding: 12px !important;
+    }
+    .refine-page .plan-rule-main {
+      padding: 13px 12px 8px !important;
+    }
+    .refine-page .plan-rule-pills {
+      padding: 0 12px 11px !important;
+    }
+    .refine-page .rule-meta-strip {
+      align-items: flex-start;
+      flex-wrap: wrap;
+      padding: 9px 12px !important;
+    }
+    .refine-page .plan-preference-row {
+      flex: 1 1 100%;
+    }
+    .refine-page .plan-rule-actions {
+      margin-left: auto;
+    }
+
+    #reviewSection .review-toolbar-main {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+    #reviewSection .review-source-filter {
+      width: 100%;
+    }
+    #reviewSection .review-source-filter-btn {
+      min-height: 36px;
+      flex: 1 0 auto;
+    }
+    #reviewSection .review-toolbar-actions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    #reviewSection .review-toolbar-btn {
+      width: 100%;
+      justify-content: center;
+    }
+    #reviewSection #reviewListBody {
+      padding: 12px !important;
+    }
+    #reviewSection .review-card {
+      padding: 12px !important;
+    }
+    #reviewSection .review-card-actions {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 7px;
+    }
+    #reviewSection .review-action-btn {
+      width: 100%;
+      min-width: 0;
+      min-height: 40px;
+      padding: 0 6px;
+    }
+    #reviewSection .review-compare-card {
+      min-height: 94px;
+      padding: 9px 10px;
+    }
+  }
+
+  /*
+   * The sidebar leaves /refine with much less usable width than the viewport.
+   * Container queries keep this header readable at a 969px desktop viewport
+   * without waiting for the browser itself to cross the mobile breakpoint.
+   */
+  @container refine-overview (max-width: 1000px) {
+    .refine-page .refine-overview {
+      grid-template-columns: minmax(0, 1fr) !important;
+      gap: 13px !important;
+    }
+    .refine-overview-controls {
+      display: grid !important;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center !important;
+      width: 100% !important;
+    }
+    .refine-overview-tabs {
+      justify-content: flex-start !important;
+    }
+    .refine-overview-actions {
+      justify-content: flex-end !important;
+    }
+  }
+
+  @container refine-overview (max-width: 700px) {
+    .refine-overview-controls {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 9px !important;
+    }
+    .refine-overview-tabs,
+    .refine-overview-actions {
+      width: 100%;
+    }
+    .refine-overview-actions {
+      justify-content: flex-start !important;
+    }
+  }
+
+  @container refine-overview (max-width: 520px) {
+    .refine-page .refine-overview {
+      padding: 14px !important;
+    }
+    .refine-overview-brand {
+      gap: 10px !important;
+    }
+    .refine-overview-icon {
+      width: 38px !important;
+      height: 38px !important;
+      border-radius: 12px !important;
+      font-size: 15px !important;
+    }
+    .refine-overview-copy h2 {
+      font-size: 18px !important;
+    }
+    .refine-overview-eyebrow {
+      font-size: 9px;
+    }
+    .refine-overview-meta {
+      gap: 5px;
+    }
+    .refine-overview-health,
+    .refine-overview-rule {
+      font-size: 10px;
+      padding: 4px 7px;
+    }
+    .refine-overview-tabs > div {
+      width: 100%;
+    }
+    .refine-overview-tabs > div > :is(a, button) {
+      min-height: 44px;
+      padding-inline: 8px !important;
+    }
+    .refine-overview-tabs > div > button > span.hidden {
+      display: inline !important;
+    }
+    .refine-overview-actions {
+      display: grid !important;
+      grid-template-columns: 40px minmax(0, 1.15fr) minmax(0, 1fr);
+      gap: 8px !important;
+    }
+    .refine-overview-actions .refine-action {
+      width: 100%;
+      min-width: 0;
+      justify-content: center;
+      padding: 0 8px !important;
+    }
+    .refine-overview-actions .refine-action:first-child {
+      padding: 0 !important;
+    }
+    .refine-overview-actions .refine-action:first-child span {
+      display: none;
+    }
+  }
+</style>
+<style id="ep-refine-mediahub-theme">
+  /* --- MediaHub 统一设计语言：订阅洗版页视觉对齐 --- */
+  .refine-page {
+    max-width: none !important;
+    width: 100% !important;
+  }
+
+  /* 顶部总览卡：去除异色薄荷绿光晕，对齐全站苹果卡片与蓝紫主色 */
+  .refine-page .refine-overview {
+    border-radius: 24px !important;
+    background: rgba(255, 255, 255, 0.96) !important;
+    border: 1px solid rgba(15, 23, 42, 0.06) !important;
+    box-shadow: 0 4px 24px -10px rgba(15, 23, 42, 0.08) !important;
+    margin-bottom: 16px !important;
+  }
+  .refine-page .refine-overview::before {
+    display: none !important;
+  }
+  html.dark .refine-page .refine-overview {
+    background: rgba(28, 28, 30, 0.88) !important;
+    border-color: rgba(255, 255, 255, 0.06) !important;
+    box-shadow: 0 10px 28px -16px rgba(0, 0, 0, 0.65) !important;
+  }
+  .refine-overview-icon {
+    background: linear-gradient(135deg, #2563eb, #6366f1) !important;
+    box-shadow: 0 8px 20px -6px rgba(79, 70, 229, 0.48) !important;
+  }
+  .refine-overview-eyebrow {
+    color: #4f46e5 !important;
+  }
+  .refine-overview-eyebrow::before {
+    background: #6366f1 !important;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.14) !important;
+  }
+  html.dark .refine-overview-eyebrow {
+    color: #a5b4fc !important;
+  }
+  html.dark .refine-overview-eyebrow::before {
+    background: #818cf8 !important;
+    box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.18) !important;
+  }
+
+  /* 顶部 Tabs 与操作按钮层次统一 */
+  .refine-overview-tabs > div {
+    background: rgba(241, 245, 249, 0.92) !important;
+    border: 1px solid rgba(15, 23, 42, 0.06) !important;
+    border-radius: 14px !important;
+    padding: 4px !important;
+  }
+  html.dark .refine-overview-tabs > div {
+    background: rgba(255, 255, 255, 0.05) !important;
+    border-color: rgba(255, 255, 255, 0.08) !important;
+  }
+  .refine-overview-tabs > div > .bg-indigo-600 {
+    background: linear-gradient(135deg, #2563eb, #6366f1) !important;
+    color: #ffffff !important;
+    box-shadow: 0 4px 12px -3px rgba(79, 70, 229, 0.45) !important;
+  }
+  .refine-overview-actions .refine-action {
+    border-radius: 12px !important;
+    font-weight: 700 !important;
+    transition: transform 140ms ease, filter 160ms ease, background-color 160ms ease, border-color 160ms ease !important;
+  }
+  .refine-overview-actions .refine-action-primary {
+    background: linear-gradient(135deg, #2563eb, #6366f1) !important;
+    border-color: transparent !important;
+    color: #ffffff !important;
+    box-shadow: 0 6px 16px -5px rgba(79, 70, 229, 0.5) !important;
+  }
+  .refine-overview-actions .refine-action-soft {
+    background: rgba(99, 102, 241, 0.1) !important;
+    border: 1px solid rgba(99, 102, 241, 0.22) !important;
+    color: #4f46e5 !important;
+    box-shadow: none !important;
+  }
+  .refine-overview-actions .refine-action-soft:hover {
+    background: rgba(99, 102, 241, 0.16) !important;
+    border-color: rgba(99, 102, 241, 0.36) !important;
+  }
+  html.dark .refine-overview-actions .refine-action-soft {
+    background: rgba(99, 102, 241, 0.16) !important;
+    border-color: rgba(129, 140, 248, 0.28) !important;
+    color: #c7d2fe !important;
+  }
+  .refine-overview-actions .refine-action-secondary {
+    background: #ffffff !important;
+    border: 1px solid rgba(15, 23, 42, 0.08) !important;
+    color: #475569 !important;
+  }
+  html.dark .refine-overview-actions .refine-action-secondary {
+    background: rgba(255, 255, 255, 0.06) !important;
+    border-color: rgba(255, 255, 255, 0.1) !important;
+    color: #cbd5e1 !important;
+  }
+
+  /* 4 张独立 Apple KPI 卡片（消除套娃双边框） */
+  .refine-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 16px;
+  }
+  .refine-kpi-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 16px 18px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.96);
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    box-shadow: 0 4px 20px -10px rgba(15, 23, 42, 0.07);
+    transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+  }
+  .refine-kpi-card:hover {
+    transform: translateY(-1px);
+    border-color: rgba(99, 102, 241, 0.2);
+  }
+  html.dark .refine-kpi-card {
+    background: rgba(28, 28, 30, 0.88);
+    border-color: rgba(255, 255, 255, 0.06);
+    box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.6);
+  }
+  .refine-kpi-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .refine-kpi-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: #64748b;
+  }
+  html.dark .refine-kpi-label {
+    color: #94a3b8;
+  }
+  .refine-kpi-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+  }
+  .refine-kpi-icon.is-indigo { background: rgba(99, 102, 241, 0.11); color: #4f46e5; }
+  .refine-kpi-icon.is-emerald { background: rgba(16, 185, 129, 0.12); color: #059669; }
+  .refine-kpi-icon.is-amber { background: rgba(245, 158, 11, 0.13); color: #d97706; }
+  .refine-kpi-icon.is-sky { background: rgba(14, 165, 233, 0.12); color: #0284c7; }
+  html.dark .refine-kpi-icon.is-indigo { background: rgba(99, 102, 241, 0.2); color: #a5b4fc; }
+  html.dark .refine-kpi-icon.is-emerald { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+  html.dark .refine-kpi-icon.is-amber { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+  html.dark .refine-kpi-icon.is-sky { background: rgba(14, 165, 233, 0.18); color: #38bdf8; }
+  .refine-kpi-card .refine-stat-value {
+    font-size: 26px !important;
+    font-weight: 800 !important;
+    line-height: 1.1 !important;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+  .refine-kpi-card.is-runtime .refine-stat-value {
+    font-size: 18px !important;
+    padding-top: 4px;
+  }
+  @media (max-width: 900px) {
+    .refine-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  }
+
+  /* 订阅规则区与卡片 */
+  .refine-page .plans-rules-section.refine-section,
+  .refine-page #reviewSection.refine-section {
+    border-radius: 24px !important;
+    background: rgba(255, 255, 255, 0.96) !important;
+    border: 1px solid rgba(15, 23, 42, 0.06) !important;
+    box-shadow: 0 4px 24px -10px rgba(15, 23, 42, 0.07) !important;
+  }
+  html.dark .refine-page .plans-rules-section.refine-section,
+  html.dark .refine-page #reviewSection.refine-section {
+    background: rgba(28, 28, 30, 0.88) !important;
+    border-color: rgba(255, 255, 255, 0.06) !important;
+    box-shadow: 0 12px 28px -18px rgba(0, 0, 0, 0.65) !important;
+  }
+  .refine-page .plan-rule-card {
+    border-radius: 18px !important;
+    border-color: rgba(15, 23, 42, 0.08) !important;
+    background: #f8fafc !important;
+    transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease !important;
+  }
+  .refine-page .plan-rule-card:hover {
+    border-color: rgba(99, 102, 241, 0.28) !important;
+    box-shadow: 0 8px 24px -14px rgba(79, 70, 229, 0.25) !important;
+  }
+  html.dark .refine-page .plan-rule-card {
+    background: rgba(255, 255, 255, 0.035) !important;
+    border-color: rgba(255, 255, 255, 0.08) !important;
+  }
+  /* 开关颜色对齐品牌蓝紫 */
+  .refine-page input:checked + .peer,
+  .refine-page .peer-checked\:bg-emerald-500:checked ~ div,
+  .refine-page .plan-toggle input:checked + span {
+    background-color: #4f46e5 !important;
+  }
+
+  /* 待审核对比卡片：去刺眼薄荷绿，改用柔和品牌蓝紫高光 */
+  #reviewSection .review-card {
+    border-radius: 18px !important;
+    border-color: rgba(15, 23, 42, 0.08) !important;
+    background: #ffffff !important;
+  }
+  html.dark #reviewSection .review-card {
+    background: rgba(255, 255, 255, 0.035) !important;
+    border-color: rgba(255, 255, 255, 0.08) !important;
+  }
+  #reviewSection .review-current {
+    border-radius: 14px !important;
+    background: #f8fafc !important;
+    border: 1px solid rgba(15, 23, 42, 0.07) !important;
+  }
+  html.dark #reviewSection .review-current {
+    background: rgba(255, 255, 255, 0.03) !important;
+    border-color: rgba(255, 255, 255, 0.07) !important;
+  }
+  #reviewSection .review-target {
+    border-radius: 14px !important;
+    background: linear-gradient(135deg, rgba(59, 130, 246, 0.055), rgba(99, 102, 241, 0.065)) !important;
+    border: 1px solid rgba(99, 102, 241, 0.2) !important;
+  }
+  html.dark #reviewSection .review-target {
+    background: linear-gradient(135deg, rgba(59, 130, 246, 0.1), rgba(99, 102, 241, 0.12)) !important;
+    border-color: rgba(129, 140, 248, 0.24) !important;
+  }
+  #reviewSection .review-toolbar-btn.is-approve {
+    background: linear-gradient(135deg, #2563eb, #6366f1) !important;
+    border-color: transparent !important;
+    box-shadow: 0 4px 12px -3px rgba(79, 70, 229, 0.45) !important;
+  }
+</style>
+{% endblock %}
+{% block content %}
+
+<div class="refine-page">
+  <div class="apple-card refine-overview flex flex-col xl:flex-row items-start xl:items-center justify-between gap-5 w-full mb-4 p-5 md:p-6">
+    <div class="refine-overview-brand flex items-center gap-4 pl-1 shrink-0 w-full xl:w-auto min-w-0">
+      <div class="refine-overview-icon w-12 h-12 rounded-[14px] bg-gradient-to-br from-emerald-500 to-cyan-500 text-white flex items-center justify-center text-xl shadow-lg shadow-emerald-500/25 shrink-0">
+        <i class="fa-solid fa-bell"></i>
+      </div>
+      <div class="refine-overview-copy min-w-0">
+        <div class="refine-overview-eyebrow">订阅自动化</div>
+        <h2 class="text-xl md:text-[22px] font-bold tracking-tight text-gray-900 dark:text-white truncate">订阅洗版</h2>
+        <div class="refine-overview-meta" aria-live="polite">
+          <span id="planCacheSummary" class="refine-overview-health" data-state="idle">
+            <i class="fa-solid fa-database"></i>
+            <span id="planCacheTime">等待质量缓存</span>
+          </span>
+          <span class="refine-overview-rule">
+            <i class="fa-solid fa-sliders"></i>
+            <span id="planRuleSummary">规则 0</span>
+          </span>
+        </div>
+      </div>
+    </div>
+    <div class="refine-overview-controls flex flex-col lg:flex-row items-stretch lg:items-center justify-end gap-3 w-full xl:flex-1">
+      <div class="refine-overview-tabs flex flex-wrap items-center gap-2 justify-start lg:justify-end">
+        {% set refine_tab = 'plans' %}
+        {% include 'refine_tabs.html' %}
+      </div>
+      <div class="refine-overview-actions flex flex-wrap items-center gap-2 justify-start lg:justify-end">
+        
+        <button onclick="toggleLogPanel()" class="refine-action refine-action-secondary"><i class="fa-solid fa-clock-rotate-left"></i><span class="hidden sm:inline">活动日志</span></button>
+        <button onclick="runRules()" id="runBtn" class="refine-action refine-action-primary"><i class="fa-solid fa-play"></i><span>运行规则</span></button>
+        <button onclick="openRuleEditor()" class="refine-action refine-action-soft"><i class="fa-solid fa-plus"></i><span>新建规则</span></button>
+
+      </div>
+    </div>
+  </div>
+
+  <div class="refine-kpi-grid" aria-label="订阅洗版概览指标">
+    <div class="refine-kpi-card">
+      <div class="refine-kpi-head">
+        <span class="refine-kpi-label">订阅规则</span>
+        <span class="refine-kpi-icon is-indigo"><i class="fa-solid fa-sliders" aria-hidden="true"></i></span>
+      </div>
+      <div id="planRuleCount" class="refine-stat-value text-gray-900 dark:text-white">0</div>
+    </div>
+    <div class="refine-kpi-card">
+      <div class="refine-kpi-head">
+        <span class="refine-kpi-label">已启用</span>
+        <span class="refine-kpi-icon is-emerald"><i class="fa-solid fa-circle-check" aria-hidden="true"></i></span>
+      </div>
+      <div id="planEnabledCount" class="refine-stat-value text-emerald-600 dark:text-emerald-400">0</div>
+    </div>
+    <div class="refine-kpi-card">
+      <div class="refine-kpi-head">
+        <span class="refine-kpi-label">待审核</span>
+        <span class="refine-kpi-icon is-amber"><i class="fa-solid fa-inbox" aria-hidden="true"></i></span>
+      </div>
+      <div id="planPendingCount" class="refine-stat-value text-amber-600 dark:text-amber-400">0</div>
+    </div>
+    <div class="refine-kpi-card is-runtime">
+      <div class="refine-kpi-head">
+        <span class="refine-kpi-label">运行状态</span>
+        <span class="refine-kpi-icon is-sky"><i class="fa-solid fa-wave-square" aria-hidden="true"></i></span>
+      </div>
+      <div id="planRunState" class="refine-stat-value text-gray-800 dark:text-gray-100 truncate">空闲</div>
+    </div>
+  </div>
+
+<div class="plans-page relative">
+    <!-- 运行状态 -->
+    <div id="runStatus" class="hidden mb-4 apple-card p-4">
+        <div class="flex items-center gap-3">
+            <i class="fa-solid fa-circle-notch fa-spin text-brand-500 text-lg"></i>
+            <div class="flex-1">
+                <div class="text-sm font-bold text-gray-700 dark:text-gray-200" id="runStatusText">运行中...</div>
+                <div class="mt-1 bg-gray-100 dark:bg-apple-hoverDark rounded-full h-2 overflow-hidden">
+                    <div id="runProgressBar" class="bg-brand-500 h-full rounded-full transition-all duration-300" style="width:0%"></div>
+                </div>
+            </div>
+            <span class="text-xs text-gray-500 font-mono" id="runProgressText">0/0</span>
+        </div>
+    </div>
+
+    <!-- 缓存状态 -->
+    <div id="cacheStatus" class="hidden mb-4 apple-card p-3">
+        <div class="flex items-center gap-2 text-xs">
+            <i id="cacheIcon" class="fa-solid fa-database text-gray-400"></i>
+            <span id="cacheText" class="text-gray-500 font-medium">加载缓存状态...</span>
+            <button onclick="checkCacheStatus()" class="ml-auto text-gray-400 hover:text-brand-500 transition-colors" title="刷新">
+                <i class="fa-solid fa-rotate"></i>
+            </button>
+        </div>
+    </div>
+
+    <section class="plans-rules-section refine-section mt-4" aria-labelledby="plansRulesHeading">
+        <div class="plans-section-header">
+            <h2 id="plansRulesHeading" class="plans-section-heading">
+                <span class="plans-section-heading-icon"><i class="fa-solid fa-sliders"></i></span>
+                <span>订阅规则</span>
+            </h2>
+            <span id="planRuleSectionMeta" class="plans-section-meta">0 条规则</span>
+        </div>
+
+        <!-- 加载中 -->
+        <div id="rules-loading" class="text-center py-20 text-gray-400">
+            <i class="fa-solid fa-circle-notch fa-spin text-2xl mb-3 text-brand-500"></i>
+            <p class="text-sm font-bold">正在加载订阅规则...</p>
+        </div>
+
+        <!-- 规则列表 -->
+        <div id="rulesContainer" class="rules-grid"></div>
+    </section>
+
+    <!-- 审核列表 -->
+    <section id="reviewSection" class="refine-section mt-4" aria-labelledby="reviewHeading">
+        <div class="review-section-toolbar">
+            <div class="review-toolbar-main">
+                <button id="reviewCollapseBtn" type="button" class="review-collapse-button select-none" onclick="toggleReviewCollapse()" aria-expanded="true" aria-controls="reviewListBody">
+                    <span class="review-collapse-icon"><i class="fa-solid fa-clipboard-list"></i></span>
+                    <span class="review-heading-copy">
+                        <span id="reviewHeading" class="review-heading-title">待审核</span>
+                        <span id="reviewBadge" class="review-heading-count">0</span>
+                        <span id="reviewCollapsedHint" class="text-[10px] text-gray-400 hidden">已折叠</span>
+                    </span>
+                    <i id="reviewChevron" class="fa-solid fa-chevron-down text-gray-400 text-[9px] transition-transform duration-200"></i>
+                </button>
+                <div id="reviewSourceFilter" class="review-source-filter" role="group" aria-label="按资源来源筛选">
+                    <button type="button" class="review-source-filter-btn is-active" data-review-filter="all" onclick="setReviewSourceFilter('all')" aria-pressed="true">
+                        <span class="review-filter-dot is-all"></span><span>全部</span><span id="reviewFilterAllCount" class="review-filter-count">0</span>
+                    </button>
+                    <button type="button" class="review-source-filter-btn" data-review-filter="moviepilot" onclick="setReviewSourceFilter('moviepilot')" aria-pressed="false">
+                        <span class="review-filter-dot is-mp"></span><span>MP</span><span id="reviewFilterMpCount" class="review-filter-count">0</span>
+                    </button>
+                    <button type="button" class="review-source-filter-btn" data-review-filter="hdhive" onclick="setReviewSourceFilter('hdhive')" aria-pressed="false">
+                        <span class="review-filter-dot is-hdhive"></span><span>影巢</span><span id="reviewFilterHdhiveCount" class="review-filter-count">0</span>
+                    </button>
+                </div>
+            </div>
+            <div class="review-toolbar-actions">
+                <button onclick="clearReviews()" id="clearReviewsBtn" class="review-toolbar-btn is-clear inline-flex items-center opacity-50 pointer-events-none" title="清空全部来源的待审核记录" disabled>
+                    <i class="fa-solid fa-trash-can"></i> 清空记录
+                </button>
+                <button onclick="batchApprove()" id="batchApproveBtn" class="review-toolbar-btn is-approve inline-flex items-center opacity-50 pointer-events-none" title="批准全部来源的待审核项" disabled>
+                    <i class="fa-solid fa-check-double"></i> 全部批准
+                </button>
+            </div>
+        </div>
+        <div id="reviewListBody" class="transition-all duration-200">
+            <div id="reviewContainer" class="review-list">
+                <div class="review-empty-state">
+                    <span class="review-empty-icon"><i class="fa-solid fa-clipboard-check"></i></span>
+                    <div class="font-bold text-gray-500 dark:text-gray-400">暂无待审核项</div>
+                    <div class="text-xs mt-1 text-gray-400 dark:text-gray-500">运行订阅规则后，匹配到的洗版资源会出现在这里。</div>
+                </div>
+            </div>
+            <div id="reviewFilterEmpty" class="review-filter-empty hidden"></div>
+        </div>
+    </section>
+
+    <!-- 活动日志面板 -->
+    <div id="logPanel" class="hidden mt-6 apple-card overflow-hidden">
+        <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center">
+            <h3 class="font-bold text-[15px] flex items-center gap-2"><i class="fa-solid fa-clock-rotate-left text-brand-500"></i> 活动日志</h3>
+            <button onclick="toggleLogPanel()" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-4 max-h-[500px] overflow-y-auto mac-scrollbar min-h-[60px]" id="logContainer">
+            <div class="text-center py-8 text-gray-400"><i class="fa-solid fa-circle-notch fa-spin"></i></div>
+        </div>
+    </div>
+
+    <!-- 空状态 -->
+    <div id="emptyState" class="hidden apple-card p-12 text-center">
+        <i class="fa-solid fa-bell text-5xl mb-4 opacity-20 text-gray-400"></i>
+        <p class="text-gray-400 font-medium">暂无订阅规则</p>
+        <p class="text-xs text-gray-500 mt-2">点击"新建规则"创建第一条自动洗版规则</p>
+    </div>
+</div>
+
+<!-- 规则编辑器 Modal -->
+<div id="rule-modal" class="fixed inset-0 z-[110] hidden opacity-0 transition-opacity duration-200">
+    <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="closeRuleEditor()"></div>
+    <div class="plans-modal-panel absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-xl bg-white dark:bg-apple-cardDark rounded-[24px] shadow-2xl border border-gray-200 dark:border-white/5 overflow-hidden flex flex-col">
+        <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center shrink-0">
+            <h3 class="font-bold text-[15px] flex items-center gap-2"> <span id="rule-modal-title">新建规则</span></h3>
+            <button onclick="closeRuleEditor()" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors w-7 h-7 rounded-full flex items-center justify-center bg-gray-100 dark:bg-white/5 hover:bg-gray-200 dark:hover:bg-white/10 text-sm"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-4 overflow-y-auto mac-scrollbar flex-1 space-y-2.5 text-sm bg-gray-50/70 dark:bg-black/10">
+            <input type="hidden" id="editRuleId" value="">
+
+            <!-- 基本信息 -->
+            <div class="plans-modal-section">
+                <div class="plans-modal-section-title">
+                    <span>基本信息</span>
+                </div>
+                <input id="ruleName" class="w-full px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-300 font-medium focus:ring-2 focus:ring-brand-500 outline-none text-sm placeholder:text-gray-400" placeholder="例如: 升级到1080p HEVC" value="默认规则">
+            </div>
+
+            <!-- 触发条件 -->
+            <div class="plans-modal-section">
+                <div class="plans-modal-section-title">
+                    <span>触发条件</span>
+                    <span class="text-[10px] text-gray-400 ml-auto">满足以下条件的条目执行升级</span>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">质量得分 ≤</label>
+                        <select id="ruleMaxScore" class="w-full px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-300 font-medium focus:ring-2 focus:ring-brand-500 outline-none text-sm">
+                            <option value="30">30 (极低)</option>
+                            <option value="60" selected>60 (低)</option>
+                            <option value="80">80 (中低)</option>
+                            <option value="100">100 (全部)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">当前分辨率 ≤</label>
+                        <select id="ruleMinRes" class="w-full px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-300 font-medium focus:ring-2 focus:ring-brand-500 outline-none text-sm">
+                            <option value="">不限</option>
+                            <option value="720p">720p 及以下</option>
+                            <option value="1080p">1080p 及以下</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 目标要求 -->
+            <div class="plans-modal-section">
+                <div class="plans-modal-section-title">
+                    <span>目标要求</span>
+                    <span class="text-[10px] text-gray-400 ml-auto">搜索什么质量的资源</span>
+                </div>
+                <div class="grid grid-cols-3 gap-2">
+                    <div>
+                        <label class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">目标分辨率</label>
+                        <select id="ruleTargetRes" class="w-full px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-300 font-medium focus:ring-2 focus:ring-brand-500 outline-none text-sm">
+                            <option value="better" selected>更好</option>
+                            <option value="720p">720p</option>
+                            <option value="1080p">1080p</option>
+                            <option value="4k">4K</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">首选编码</label>
+                        <select id="ruleCodec" class="w-full px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-300 font-medium focus:ring-2 focus:ring-brand-500 outline-none text-sm">
+                            <option value="">不限</option>
+                            <option value="hevc" selected>HEVC</option>
+                            <option value="h264">H.264</option>
+                            <option value="av1">AV1</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">首选 HDR</label>
+                        <select id="ruleHdr" class="w-full px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-300 font-medium focus:ring-2 focus:ring-brand-500 outline-none text-sm">
+                            <option value="">不限</option>
+                            <option value="hdr">HDR</option>
+                            <option value="dolby_vision">Dolby Vision</option>
+                            <option value="sdr">SDR</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 来源 + 调度 -->
+            <div class="plans-modal-section">
+                <div class="plans-modal-section-title">
+                    <span>来源与调度</span>
+                </div>
+                <div class="grid grid-cols-3 gap-2">
+                    <div>
+                        <label class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">搜索来源</label>
+                        <select id="ruleSource" class="w-full px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-300 font-medium focus:ring-2 focus:ring-brand-500 outline-none text-sm">
+                            <option value="moviepilot">MoviePilot</option>
+                            <option value="hdhive">影巢</option>
+                            <option value="both">两者</option>
+                        </select>
+                    </div>
+                    <div id="priorityGroup">
+                        <label class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">优先来源 <span class="text-[9px] text-gray-400 font-normal">（两者时）</span></label>
+                        <select id="rulePriority" class="w-full px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-300 font-medium focus:ring-2 focus:ring-brand-500 outline-none text-sm">
+                            <option value="hdhive">影巢</option>
+                            <option value="moviepilot">MoviePilot</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">每次处理</label>
+                        <div class="relative">
+                            <input id="ruleBatchSize" type="number" min="1" max="1000" step="1" inputmode="numeric" value="20"
+                                class="w-full px-3 py-2 pr-8 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-300 font-medium focus:ring-2 focus:ring-brand-500 outline-none text-sm">
+                            <span class="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400 pointer-events-none">条</span>
+                        </div>
+                        <p class="text-[10px] text-gray-400 mt-1">可输入 1-1000</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 排序偏好 — 拖拽排序 -->
+            <div class="plans-modal-section">
+                <div class="plans-modal-section-title">
+                    <span>排序偏好</span>
+                    <span class="text-[10px] text-gray-400 ml-auto">拖拽调整优先级</span>
+                </div>
+                <div id="preferSortable" class="flex flex-col gap-1">
+                    <div class="prefer-item flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 cursor-grab active:cursor-grabbing select-none transition-all hover:border-brand-300 text-sm" data-key="remux">
+                        <span class="drag-handle plans-drag-handle cursor-grab active:cursor-grabbing select-none"><i class="fa-solid fa-grip-vertical"></i></span>
+                        <span class="w-4 text-center text-gray-400"><i class="fa-solid fa-film text-[11px]"></i></span>
+                        <span class="text-sm text-gray-700 dark:text-gray-300">Remux 优先</span>
+                        <button type="button" class="prefer-remove ml-auto w-4 h-4 flex items-center justify-center rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors text-[10px]" title="移除此条件"><i class="fa-solid fa-xmark"></i></button>
+                    </div>
+                    <div class="prefer-item flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 cursor-grab active:cursor-grabbing select-none transition-all hover:border-brand-300 text-sm" data-key="4k">
+                        <span class="drag-handle plans-drag-handle cursor-grab active:cursor-grabbing select-none"><i class="fa-solid fa-grip-vertical"></i></span>
+                        <span class="w-4 text-center text-gray-400"><i class="fa-solid fa-tv text-[11px]"></i></span>
+                        <span class="text-sm text-gray-700 dark:text-gray-300">4K 优先</span>
+                        <button type="button" class="prefer-remove ml-auto w-4 h-4 flex items-center justify-center rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors text-[10px]" title="移除此条件"><i class="fa-solid fa-xmark"></i></button>
+                    </div>
+                    <div class="prefer-item flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 cursor-grab active:cursor-grabbing select-none transition-all hover:border-brand-300 text-sm" data-key="subtitle">
+                        <span class="drag-handle plans-drag-handle cursor-grab active:cursor-grabbing select-none"><i class="fa-solid fa-grip-vertical"></i></span>
+                        <span class="w-4 text-center text-gray-400"><i class="fa-solid fa-closed-captioning text-[11px]"></i></span>
+                        <span class="text-sm text-gray-700 dark:text-gray-300">特效字幕优先</span>
+                        <button type="button" class="prefer-remove ml-auto w-4 h-4 flex items-center justify-center rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors text-[10px]" title="移除此条件"><i class="fa-solid fa-xmark"></i></button>
+                    </div>
+                </div>
+                <div id="preferAddArea" class="flex flex-wrap gap-1 mt-1.5 min-h-[22px]"></div>
+                <p class="text-[10px] text-gray-400 mt-1">拖拽调序，移除后可从下方加回</p>
+            </div>
+
+            <!-- 自动审核 -->
+            <div class="plans-modal-section">
+                <div class="plans-modal-section-title">
+                    <span>自动审核</span>
+                </div>
+                <label class="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-emerald-200 dark:border-emerald-800/20 cursor-pointer select-none has-[:checked]:ring-2 has-[:checked]:ring-emerald-500 has-[:checked]:border-emerald-400 transition-all">
+                    <input type="checkbox" id="ruleAutoApprove" class="accent-emerald-500 w-4 h-4">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-sm font-bold text-emerald-700 dark:text-emerald-300">启用自动审核</span>
+                        <span class="text-[10px] text-emerald-600/50 dark:text-emerald-400/40">勾选的条件全部满足时自动执行</span>
+                    </div>
+                </label>
+                <div id="autoApproveConditions" class="mt-2 flex flex-wrap gap-1.5 transition-all">
+                    <label class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 cursor-pointer select-none has-[:checked]:ring-2 has-[:checked]:ring-emerald-400 has-[:checked]:border-emerald-300 has-[:checked]:bg-emerald-50/50 dark:has-[:checked]:bg-emerald-900/10 transition-all text-xs shadow-sm">
+                        <input type="checkbox" id="autoCondRemux" class="accent-emerald-500 w-3 h-3">
+                        <span class="font-medium text-gray-600 dark:text-gray-400 text-[11px]">Remux</span>
+                    </label>
+                    <label class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 cursor-pointer select-none has-[:checked]:ring-2 has-[:checked]:ring-emerald-400 has-[:checked]:border-emerald-300 has-[:checked]:bg-emerald-50/50 dark:has-[:checked]:bg-emerald-900/10 transition-all text-xs shadow-sm">
+                        <input type="checkbox" id="autoCond4k" class="accent-emerald-500 w-3 h-3">
+                        <span class="font-medium text-gray-600 dark:text-gray-400 text-[11px]">4K</span>
+                    </label>
+                    <label class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 cursor-pointer select-none has-[:checked]:ring-2 has-[:checked]:ring-emerald-400 has-[:checked]:border-emerald-300 has-[:checked]:bg-emerald-50/50 dark:has-[:checked]:bg-emerald-900/10 transition-all text-xs shadow-sm">
+                        <input type="checkbox" id="autoCondSubtitle" class="accent-emerald-500 w-3 h-3">
+                        <span class="font-medium text-gray-600 dark:text-gray-400 text-[11px]">特效字幕</span>
+                    </label>
+                </div>
+                <p id="autoApproveHint" class="text-[10px] text-gray-400 mt-1">未勾选任何条件时，自动审核不生效</p>
+            </div>
+
+            <!-- 定时调度 -->
+            <div class="plans-modal-section">
+                <div class="plans-modal-section-title">
+                    <span>定时调度</span>
+                    <span class="text-[10px] text-gray-400 ml-auto">留空则不自动执行</span>
+                </div>
+                <input id="ruleCron" class="w-full px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-300 font-mono text-sm focus:ring-2 focus:ring-brand-500 outline-none placeholder:text-gray-400" placeholder="0 3 * * *  (每日凌晨3点)">
+                <p class="text-[10px] text-gray-400 mt-1">
+                    格式：<code class="bg-gray-100 dark:bg-white/5 px-1 rounded text-brand-500 font-mono">分 时 日 月 周</code>
+                    <span class="text-gray-500 ml-1.5">每6小时 <code class="bg-gray-100 dark:bg-white/5 px-1 rounded font-mono">0 */6 * * *</code></span>
+                    <span class="text-gray-500 ml-1.5">每晚22点 <code class="bg-gray-100 dark:bg-white/5 px-1 rounded font-mono">0 22 * * *</code></span>
+                </p>
+            </div>
+        </div>
+        <div class="px-4 py-3 border-t border-gray-100 dark:border-white/5 flex justify-end gap-2.5 shrink-0 bg-white dark:bg-apple-cardDark">
+            <button onclick="closeRuleEditor()" class="px-4 py-2 text-sm font-bold text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-apple-hoverDark hover:bg-gray-200 dark:hover:bg-[#3A3A3C] rounded-xl transition-colors active:scale-95">取消</button>
+            <button onclick="saveRule()" class="px-5 py-2 text-sm font-bold text-white bg-brand-500 hover:bg-brand-600 rounded-xl transition-all active:scale-95 shadow-sm">保存规则</button>
+        </div>
+    </div>
+</div>
+</div><!-- plans-page -->
+</div><!-- refine-page -->
+<!-- ep-refine-page-end -->
+{% endblock %}
+
+{% block scripts %}
+{% include 'refine_common.html' %}
+
+
+<script src="/refiner-static/dashboard.js"></script>
+<script>
+// Compat: some refine pages call showToast(type, msg) while EP layout uses (type, title, message)
+(function(){
+  const _orig = window.showToast;
+  window.showToast = function(type, title, message){
+    if (typeof _orig === 'function') {
+      // If only 2 args, treat second as message body.
+      if (message === undefined) return _orig(type, title || '', '');
+      return _orig(type, title || '', message || '');
+    }
+    console.log('[toast]', type, title, message || '');
+  };
+})();
+</script>
+
+<script>
+    let editingRuleId = '';
+    let _reviewCollapsed = false;
+    let _reviewSourceFilter = 'all';
+    let _reviewTotalCount = 0;
+    let _reviewLoadInFlight = false;
+    let _reviewPollTimer = null;
+    let _reviewPollingFast = false;
+    let _lastRunProcessed = -1;
+    const _busyReviewIds = new Set();
+    let _busyBatchApprove = false;
+
+    let embyBaseUrl = '';
+    let embyServerId = '';
+
+    function setPlanText(id, value) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = value;
+    }
+
+    function safeHdhiveDetailUrl(value) {
+        if (!value) return '';
+        try {
+            const url = new URL(String(value));
+            const host = url.hostname.toLowerCase();
+            const validPath = /^\/resource\/[a-z0-9_-]{1,32}\/[a-z0-9_-]{8,128}\/?$/i.test(url.pathname);
+            if (
+                url.protocol !== 'https:'
+                || !['re0.me', 'www.re0.me', 'hdhive.com', 'www.hdhive.com'].includes(host)
+                || url.username
+                || url.password
+                || (url.port && url.port !== '443')
+                || !validPath
+            ) {
+                return '';
+            }
+            return `https://re0.me${url.pathname.replace(/\/$/, '')}`;
+        } catch (error) {
+            return '';
+        }
+    }
+
+    function isEd2kResource(item) {
+        const panType = String(item?.pan_type || '').trim().toLowerCase();
+        const resourceUrl = String(
+            item?.resource_url || item?.page_url || item?.slug || item?.detail_url || ''
+        ).toLowerCase();
+        return panType === 'ed2k' || resourceUrl.includes('/resource/ed2k/');
+    }
+
+    function safeEmbyItemUrl(itemId) {
+        const url = window.EmbyLinks.item(itemId, embyServerId);
+        return url === '#' ? '' : url;
+    }
+
+    function updatePlanRuleStats(rules) {
+        const list = Array.isArray(rules) ? rules : [];
+        const enabled = list.filter(r => r.enabled !== false).length;
+        setPlanText('planRuleCount', list.length);
+        setPlanText('planEnabledCount', enabled);
+        setPlanText('planRuleSummary', `规则 ${list.length}`);
+        setPlanText('planRuleSectionMeta', `${list.length} 条规则 · ${enabled} 已启用`);
+    }
+
+    async function loadReviewDisplayConfig() {
+        try {
+            const cfgResp = await fetch('/api/refiner/config');
+            const cfgJson = await cfgResp.json();
+            if (cfgJson.status === 'success') {
+                embyBaseUrl = cfgJson.data.emby_host || '';
+                embyServerId = cfgJson.data.emby_server_id || '';
+                loadReviews();
+            }
+        } catch(e) {}
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        loadRules();
+        loadReviews();
+        checkCacheStatus();
+        loadReviewDisplayConfig();
+        setInterval(pollStatus, 1000);
+        scheduleReviewPoll(1000);
+
+        // 来源变更时联动优先来源的显隐
+        document.getElementById('ruleSource').addEventListener('change', function() {
+            const pg = document.getElementById('priorityGroup');
+            if (this.value === 'both') {
+                pg.classList.remove('opacity-40', 'pointer-events-none');
+            } else {
+                pg.classList.add('opacity-40', 'pointer-events-none');
+            }
+        });
+
+        // 初始化拖拽排序
+        initPreferDragDrop();
+
+        // 自动审核开关 → 联动条件区域显隐
+        const autoToggle = document.getElementById('ruleAutoApprove');
+        const condArea = document.getElementById('autoApproveConditions');
+        const condHint = document.getElementById('autoApproveHint');
+        const batchInput = document.getElementById('ruleBatchSize');
+        function toggleAutoConds() {
+            const show = autoToggle.checked;
+            condArea.style.opacity = show ? '1' : '0.3';
+            condArea.style.pointerEvents = show ? 'auto' : 'none';
+            if (condHint) condHint.style.opacity = show ? '1' : '0.4';
+        }
+        autoToggle.addEventListener('change', toggleAutoConds);
+        batchInput?.addEventListener('blur', () => {
+            batchInput.value = normalizeBatchSize(batchInput.value);
+        });
+        toggleAutoConds();
+    });
+
+    // ─── 加载规则 ───
+
+    async function loadRules() {
+        const container = document.getElementById('rulesContainer');
+        const loading = document.getElementById('rules-loading');
+        const empty = document.getElementById('emptyState');
+        loading.classList.remove('hidden');
+        empty.classList.add('hidden');
+        container.innerHTML = '';
+
+        try {
+            const resp = await fetch('/api/refiner/subscribe/rules');
+            const json = await resp.json();
+            if (json.status !== 'success') throw new Error(json.message);
+            const rules = json.data || [];
+            loading.classList.add('hidden');
+            updatePlanRuleStats(rules);
+
+            if (rules.length === 0) {
+                empty.classList.remove('hidden');
+                return;
+            }
+
+            empty.classList.add('hidden');
+            container.innerHTML = rules.map(r => renderRuleCard(r)).join('');
+        } catch(e) {
+            loading.classList.add('hidden');
+            updatePlanRuleStats([]);
+            container.innerHTML = `<div class="apple-card p-12 text-center text-red-400">加载失败: ${e.message}</div>`;
+        }
+    }
+
+    const PREFER_LABELS = { remux: 'Remux', '4k': '4K', subtitle: '字幕' };
+    function renderPreferOrderTags(order) {
+        if (!order || order.length === 0) return '';
+        return order.map((k, i) => {
+            const label = PREFER_LABELS[k] || k;
+            return `<span class="plan-preference-pill">${i + 1}. ${label}</span>`;
+        }).join('');
+    }
+
+    function renderRuleCard(r) {
+        const isEnabled = r.enabled !== false;
+        const lastRun = r.last_run || '从未运行';
+        const totalUpgraded = r.total_upgraded || 0;
+        const maxScore = r.max_score || 60;
+        const targetRes = r.target_resolution || '1080p';
+        const targetResLabel = {'better': '更好', '720p': '720p', '1080p': '1080p', '4k': '4K'}[targetRes] || targetRes;
+        const source = r.source || 'moviepilot';
+        const batchSize = r.batch_size || 20;
+        const sourceLabel = { 'moviepilot': 'MoviePilot', 'hdhive': '影巢', 'both': 'MP+影巢' }[source] || source;
+        const priority = r.source_priority || 'hdhive';
+        const priorityLabel = { 'hdhive': '影巢', 'moviepilot': 'MoviePilot' }[priority] || priority;
+
+        // 自动审核条件标签
+        const autoConds = r.auto_approve_conditions || [];
+        const autoCondLabels = { remux: 'Remux', '4k': '4K', subtitle: '字幕' };
+        const autoCondStr = autoConds.length > 0 ? autoConds.map(k => autoCondLabels[k] || k).join('+') : '';
+
+        // 排序偏好标签
+        const prefOrder = r.prefer_order || (r.prefer_remux || r.prefer_4k || r.prefer_subtitle
+            ? [r.prefer_remux && 'remux', r.prefer_4k && '4k', r.prefer_subtitle && 'subtitle'].filter(Boolean)
+            : null);
+
+        return `
+            <article class="plan-rule-card ${isEnabled ? '' : 'is-disabled opacity-60'}">
+                <div class="plan-rule-main">
+                    <div class="min-w-0 flex-1">
+                        <div class="plan-rule-title-row">
+                            <h3 class="plan-rule-title">${escapeHtml(r.name || '未命名')}</h3>
+                            <span class="plan-rule-status">${isEnabled ? '已启用' : '已停用'}</span>
+                        </div>
+                        <div class="plan-rule-subline">
+                            <span><i class="fa-regular fa-clock mr-1"></i>${escapeHtml(lastRun)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>已升级 <strong class="text-emerald-600 dark:text-emerald-400">${totalUpgraded}</strong> 条</span>
+                        </div>
+                    </div>
+                    <label class="plan-toggle" title="${isEnabled ? '停用规则' : '启用规则'}">
+                        <input type="checkbox" class="sr-only" aria-label="${isEnabled ? '停用' : '启用'} ${escapeHtml(r.name || '未命名')}" ${isEnabled ? 'checked' : ''} onchange="toggleRule('${r.id}', this.checked)">
+                        <span class="plan-toggle-track"></span>
+                    </label>
+                </div>
+
+                <div class="plan-rule-pills">
+                    <span class="plan-pill plan-pill-score"><i class="fa-solid fa-gauge-high"></i> ≤${maxScore}分</span>
+                    <span class="plan-pill plan-pill-target"><i class="fa-solid fa-bullseye"></i> ${targetResLabel}</span>
+                    <span class="plan-pill plan-pill-source"><i class="fa-solid fa-cloud"></i> ${sourceLabel}</span>
+                    ${source === 'both' ? `<span class="plan-pill plan-pill-priority"><i class="fa-solid fa-arrow-up-wide-short"></i> ${priorityLabel}优先</span>` : ''}
+                    <span class="plan-pill plan-pill-batch"><i class="fa-solid fa-layer-group"></i> ${batchSize}条</span>
+                    ${r.auto_approve ? `<span class="plan-pill plan-pill-auto"><i class="fa-solid fa-robot"></i> 自动${autoCondStr ? ': ' + autoCondStr : ''}</span>` : ''}
+                    ${r.cron_expression ? `<span class="plan-pill plan-pill-cron font-mono"><i class="fa-regular fa-clock"></i> ${escapeHtml(r.cron_expression)}</span>` : ''}
+                </div>
+
+                <div class="rule-meta-strip">
+                    <div class="plan-preference-row">
+                        <span class="plan-meta-label">排序</span>
+                        ${renderPreferOrderTags(prefOrder)}
+                        ${!prefOrder || prefOrder.length === 0 ? '<span class="text-[10px] text-gray-400">无偏好</span>' : ''}
+                    </div>
+                    <div class="plan-rule-actions">
+                        <button onclick="runRule('${r.id}')" class="plan-icon-btn is-run" title="单独运行此规则" aria-label="运行 ${escapeHtml(r.name || '未命名')}"><i class="fa-solid fa-play text-[9px]"></i></button>
+                        <button onclick="editRule('${r.id}')" class="plan-icon-btn is-edit" title="编辑规则" aria-label="编辑 ${escapeHtml(r.name || '未命名')}"><i class="fa-solid fa-pen text-[10px]"></i></button>
+                        <button onclick="deleteRule('${r.id}')" class="plan-icon-btn is-delete" title="删除规则" aria-label="删除 ${escapeHtml(r.name || '未命名')}"><i class="fa-solid fa-trash-can text-[10px]"></i></button>
+                    </div>
+                </div>
+            </article>
+        `;
+    }
+
+    // ─── 拖拽排序（偏好优先级） ───
+
+    const PREFER_META = {
+        remux:   { label: 'Remux 优先', iconClass: 'fa-solid fa-film' },
+        '4k':    { label: '4K 优先',    iconClass: 'fa-solid fa-tv' },
+        subtitle:{ label: '特效字幕优先', iconClass: 'fa-solid fa-closed-captioning' },
+    };
+
+    function createPreferItem(key) {
+        const meta = PREFER_META[key] || { label: key, iconClass: 'fa-solid fa-tag' };
+        const div = document.createElement('div');
+        div.className = 'prefer-item flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-apple-hoverDark border border-gray-200 dark:border-white/10 cursor-grab active:cursor-grabbing select-none transition-all hover:border-brand-300 text-sm';
+        div.dataset.key = key;
+        div.draggable = true;
+        div.innerHTML = `
+            <span class="drag-handle plans-drag-handle cursor-grab active:cursor-grabbing select-none"><i class="fa-solid fa-grip-vertical"></i></span>
+            <span class="w-4 text-center text-gray-400"><i class="${meta.iconClass} text-[11px]"></i></span>
+            <span class="text-sm text-gray-700 dark:text-gray-300">${meta.label}</span>
+            <button type="button" class="prefer-remove ml-auto w-4 h-4 flex items-center justify-center rounded-full text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors text-[10px]" title="移除此条件"><i class="fa-solid fa-xmark"></i></button>
+        `;
+        return div;
+    }
+
+    function createPreferAddBadge(key) {
+        const meta = PREFER_META[key] || { label: key, iconClass: 'fa-solid fa-tag' };
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'prefer-add-btn inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gray-50 dark:bg-white/5 border border-dashed border-gray-300 dark:border-white/10 text-gray-500 dark:text-gray-400 hover:border-brand-400 hover:text-brand-500 transition-all text-xs font-medium';
+        btn.dataset.key = key;
+        btn.innerHTML = `<i class="fa-solid fa-plus text-[10px]"></i><i class="${meta.iconClass} text-[10px]"></i>${meta.label}`;
+        return btn;
+    }
+
+    function initPreferDragDrop() {
+        const container = document.getElementById('preferSortable');
+        const addArea = document.getElementById('preferAddArea');
+        if (!container) return;
+        let dragEl = null;
+
+        container.addEventListener('dragstart', (e) => {
+            const item = e.target.closest('.prefer-item');
+            if (!item) return;
+            dragEl = item;
+            item.classList.add('opacity-40');
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', item.dataset.key);
+        });
+
+        container.addEventListener('dragend', (e) => {
+            const item = e.target.closest('.prefer-item');
+            if (item) item.classList.remove('opacity-40');
+            dragEl = null;
+            document.querySelectorAll('.prefer-item').forEach(el => {
+                el.classList.remove('border-brand-500', 'ring-2', 'ring-brand-300');
+            });
+        });
+
+        container.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            const target = e.target.closest('.prefer-item');
+            if (!target || target === dragEl) return;
+            document.querySelectorAll('.prefer-item').forEach(el => {
+                el.classList.remove('border-brand-500', 'ring-2', 'ring-brand-300');
+            });
+            target.classList.add('border-brand-500', 'ring-2', 'ring-brand-300');
+            const rect = target.getBoundingClientRect();
+            const midY = rect.top + rect.height / 2;
+            if (e.clientY < midY) {
+                container.insertBefore(dragEl, target);
+            } else {
+                container.insertBefore(dragEl, target.nextSibling);
+            }
+        });
+
+        container.addEventListener('drop', (e) => {
+            e.preventDefault();
+            document.querySelectorAll('.prefer-item').forEach(el => {
+                el.classList.remove('border-brand-500', 'ring-2', 'ring-brand-300');
+            });
+        });
+
+        // 移除按钮 → 移到添加区
+        container.addEventListener('click', (e) => {
+            const btn = e.target.closest('.prefer-remove');
+            if (!btn || !addArea) return;
+            const item = btn.closest('.prefer-item');
+            if (item) {
+                const key = item.dataset.key;
+                item.remove();
+                // 如果不在添加区，放入添加区
+                if (!addArea.querySelector(`[data-key="${key}"]`)) {
+                    addArea.appendChild(createPreferAddBadge(key));
+                }
+            }
+        });
+
+        // 添加区点击 → 加回到排序列表
+        if (addArea) {
+            addArea.addEventListener('click', (e) => {
+                const btn = e.target.closest('.prefer-add-btn');
+                if (!btn) return;
+                const key = btn.dataset.key;
+                btn.remove();
+                container.appendChild(createPreferItem(key));
+                // 新加的可拖拽
+            });
+        }
+    }
+
+    function getPreferOrder() {
+        const container = document.getElementById('preferSortable');
+        if (!container) return [];
+        const keys = [];
+        container.querySelectorAll('.prefer-item').forEach(el => {
+            keys.push(el.dataset.key);
+        });
+        return keys;
+    }
+
+    const AUTO_COND_IDS = { remux: 'autoCondRemux', '4k': 'autoCond4k', subtitle: 'autoCondSubtitle' };
+    function applyAutoApproveConditions(conditions) {
+        for (const [key, id] of Object.entries(AUTO_COND_IDS)) {
+            document.getElementById(id).checked = conditions.includes(key);
+        }
+    }
+    function getAutoApproveConditions() {
+        const result = [];
+        for (const [key, id] of Object.entries(AUTO_COND_IDS)) {
+            if (document.getElementById(id).checked) result.push(key);
+        }
+        return result;
+    }
+
+    function normalizeBatchSize(value) {
+        const n = parseInt(value, 10);
+        if (!Number.isFinite(n) || n < 1) return 1;
+        return Math.min(n, 1000);
+    }
+
+    // 自动审核开关 → 联动条件区域的显隐
+
+    // ─── 规则 CRUD ───
+
+    function applyPreferOrder(order, ruleData) {
+        const container = document.getElementById('preferSortable');
+        const addArea = document.getElementById('preferAddArea');
+        if (!container) return;
+
+        // 所有可用 key
+        const allKeys = Object.keys(PREFER_META);
+
+        // 确定最终激活顺序
+        let activeKeys = order ? order.filter(k => k in PREFER_META) : [];
+        // 向后兼容旧版 bool
+        if (activeKeys.length === 0 && ruleData) {
+            if (ruleData.prefer_remux) activeKeys.push('remux');
+            if (ruleData.prefer_4k) activeKeys.push('4k');
+            if (ruleData.prefer_subtitle) activeKeys.push('subtitle');
+        }
+        // 如果仍然为空 → 全部显示
+        if (activeKeys.length === 0) {
+            activeKeys = [...allKeys];
+        }
+
+        // 重建排序列表
+        container.innerHTML = '';
+        activeKeys.forEach(key => {
+            container.appendChild(createPreferItem(key));
+        });
+
+        // 重建添加区（显示不在活跃列表中的）
+        if (addArea) {
+            addArea.innerHTML = '';
+            const inactiveKeys = allKeys.filter(k => !activeKeys.includes(k));
+            inactiveKeys.forEach(key => {
+                addArea.appendChild(createPreferAddBadge(key));
+            });
+        }
+    }
+
+    function openRuleEditor(ruleData) {
+        editingRuleId = ruleData?.id || '';
+        document.getElementById('rule-modal-title').textContent = editingRuleId ? '编辑规则' : '新建规则';
+        document.getElementById('editRuleId').value = editingRuleId;
+
+        if (ruleData) {
+            document.getElementById('ruleName').value = ruleData.name || '';
+            document.getElementById('ruleMaxScore').value = ruleData.max_score || '60';
+            document.getElementById('ruleMinRes').value = ruleData.min_current_resolution || '';
+            document.getElementById('ruleTargetRes').value = ruleData.target_resolution || '1080p';
+            document.getElementById('ruleCodec').value = ruleData.target_codec || '';
+            document.getElementById('ruleHdr').value = ruleData.target_hdr || '';
+            document.getElementById('ruleSource').value = ruleData.source || 'moviepilot';
+            document.getElementById('rulePriority').value = ruleData.source_priority || 'hdhive';
+            document.getElementById('ruleBatchSize').value = ruleData.batch_size || '20';
+            document.getElementById('ruleAutoApprove').checked = ruleData.auto_approve || false;
+            document.getElementById('ruleCron').value = ruleData.cron_expression || '';
+            // 自动审核条件
+            applyAutoApproveConditions(ruleData.auto_approve_conditions || []);
+            // 排序偏好 — prefer_order，向后兼容旧版 bool
+            applyPreferOrder(ruleData.prefer_order || [], ruleData);
+        } else {
+            document.getElementById('ruleName').value = '1080p → 4K 升级';
+            document.getElementById('ruleMaxScore').value = '60';
+            document.getElementById('ruleMinRes').value = '1080p';
+            document.getElementById('ruleTargetRes').value = '4k';
+            document.getElementById('ruleCodec').value = 'hevc';
+            document.getElementById('ruleHdr').value = 'hdr';
+            document.getElementById('ruleSource').value = 'both';
+            document.getElementById('rulePriority').value = 'hdhive';
+            document.getElementById('ruleBatchSize').value = '20';
+            document.getElementById('ruleAutoApprove').checked = true;
+            document.getElementById('ruleCron').value = '';
+            // 自动审核条件：Remux + 4K（字幕不强制）
+            applyAutoApproveConditions(['remux', '4k']);
+            // 排序偏好：Remux > 4K > HEVC（编码优先在后台支持）
+            applyPreferOrder(['remux', '4k', 'subtitle']);
+        }
+
+        // 初始化优先来源显隐
+        const srcEl = document.getElementById('ruleSource');
+        const pg = document.getElementById('priorityGroup');
+        if (srcEl.value === 'both') {
+            pg.classList.remove('opacity-40', 'pointer-events-none');
+        } else {
+            pg.classList.add('opacity-40', 'pointer-events-none');
+        }
+
+        const modal = document.getElementById('rule-modal');
+        modal.classList.remove('hidden');
+        void modal.offsetWidth;
+        modal.classList.remove('opacity-0');
+    }
+
+    function closeRuleEditor() {
+        const modal = document.getElementById('rule-modal');
+        modal.classList.add('opacity-0');
+        setTimeout(() => modal.classList.add('hidden'), 200);
+    }
+
+    async function saveRule() {
+        const ruleId = document.getElementById('editRuleId').value;
+        const batchSize = normalizeBatchSize(document.getElementById('ruleBatchSize').value);
+        document.getElementById('ruleBatchSize').value = batchSize;
+        const data = {
+            name: document.getElementById('ruleName').value.trim() || '未命名',
+            max_score: parseInt(document.getElementById('ruleMaxScore').value) || 60,
+            min_current_resolution: document.getElementById('ruleMinRes').value,
+            target_resolution: document.getElementById('ruleTargetRes').value,
+            target_codec: document.getElementById('ruleCodec').value,
+            target_hdr: document.getElementById('ruleHdr').value,
+            source: document.getElementById('ruleSource').value,
+            source_priority: document.getElementById('rulePriority').value,
+            batch_size: batchSize,
+            prefer_order: getPreferOrder(),
+            auto_approve: document.getElementById('ruleAutoApprove').checked,
+            auto_approve_conditions: getAutoApproveConditions(),
+            cron_expression: document.getElementById('ruleCron').value.trim(),
+        };
+
+        try {
+            let resp;
+            if (ruleId) {
+                resp = await fetch(`/api/refiner/subscribe/rules/${ruleId}`, {
+                    method: 'PUT',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(data),
+                });
+            } else {
+                resp = await fetch('/api/refiner/subscribe/rules', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(data),
+                });
+            }
+            const json = await resp.json();
+            if (json.status === 'success') {
+                showToast('success', ruleId ? '规则已更新' : '规则已创建');
+                closeRuleEditor();
+                loadRules();
+            } else {
+                showToast('error', json.message || '保存失败');
+            }
+        } catch(e) {
+            showToast('error', '请求失败: ' + e.message);
+        }
+    }
+
+    async function toggleRule(ruleId, enabled) {
+        try {
+            const resp = await fetch(`/api/refiner/subscribe/rules/${ruleId}`, {
+                method: 'PUT',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ enabled }),
+            });
+            const json = await resp.json().catch(() => ({}));
+            if (!resp.ok || json.status !== 'success') {
+                throw new Error(json.message || json.detail || '切换失败');
+            }
+        } catch(e) {
+            showToast('error', e.message || '切换失败');
+            loadRules();
+        }
+    }
+
+    async function editRule(ruleId) {
+        try {
+            const resp = await fetch(`/api/refiner/subscribe/rules/${ruleId}`);
+            const json = await resp.json();
+            if (json.status === 'success' && json.data) {
+                openRuleEditor(json.data);
+            }
+        } catch(e) {
+            showToast('error', '获取规则失败');
+        }
+    }
+
+    async function deleteRule(ruleId) {
+        const confirmed = await showConfirm({
+            type: 'warning',
+            title: '删除规则',
+            message: '确定要删除此订阅规则吗？',
+            confirmText: '删除',
+        });
+        if (!confirmed) return;
+        try {
+            const resp = await fetch(`/api/refiner/subscribe/rules/${ruleId}`, { method: 'DELETE' });
+            const json = await resp.json();
+            if (json.status === 'success') {
+                showToast('success', '规则已删除');
+                loadRules();
+            } else {
+                showToast('error', json.message || '删除失败');
+            }
+        } catch(e) {
+            showToast('error', '请求失败');
+        }
+    }
+
+    // ─── 运行规则 ───
+
+    async function runRules() {
+        await _runWithParam('');
+    }
+
+    async function runRule(ruleId) {
+        await _runWithParam(ruleId);
+    }
+
+    async function _runWithParam(ruleId) {
+        const btn = document.getElementById('runBtn');
+        btn.disabled = true;
+        setPlanText('planRunState', '启动中');
+        btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> 运行中...';
+
+        try {
+            const url = ruleId ? `/api/refiner/subscribe/run?rule_id=${ruleId}` : '/api/refiner/subscribe/run';
+            const resp = await fetch(url, { method: 'POST' });
+            const json = await resp.json();
+            if (json.status === 'success') {
+                showToast('success', json.message);
+                await showLogPanelAndPoll();
+            } else {
+                showToast('error', json.message || '启动失败');
+                setPlanText('planRunState', '空闲');
+            }
+        } catch(e) {
+            showToast('error', '请求失败');
+            setPlanText('planRunState', '空闲');
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-play"></i> 运行规则';
+        }
+    }
+
+    async function checkCacheStatus() {
+        try {
+            const resp = await fetch('/api/refiner/scan/status');
+            const json = await resp.json();
+            if (json.status !== 'success') return;
+            const cache = json.data?.cache;
+            const el = document.getElementById('cacheStatus');
+            const icon = document.getElementById('cacheIcon');
+            const text = document.getElementById('cacheText');
+            const summary = document.getElementById('planCacheSummary');
+            if (!cache) {
+                el.classList.add('hidden');
+                if (summary) summary.dataset.state = 'idle';
+                setPlanText('planCacheTime', '等待质量缓存');
+                return;
+            }
+            el.classList.add('hidden');
+            if (cache.is_fresh) {
+                if (summary) summary.dataset.state = 'fresh';
+                icon.className = 'fa-solid fa-database text-emerald-500';
+                text.textContent = `质量数据 ${cache.age_minutes} 分钟前已扫描（新鲜）· ${cache.created_at}`;
+                text.className = 'text-emerald-600 dark:text-emerald-400 font-medium';
+                setPlanText('planCacheTime', `质量数据 ${cache.age_minutes} 分钟前已扫描`);
+            } else {
+                if (summary) summary.dataset.state = 'stale';
+                icon.className = 'fa-solid fa-database text-amber-500';
+                text.textContent = `质量数据 ${cache.age_minutes} 分钟前已扫描（已超过 1h，建议重新盘点）· ${cache.created_at}`;
+                text.className = 'text-amber-600 dark:text-amber-400 font-medium';
+                setPlanText('planCacheTime', `质量数据 ${cache.age_minutes} 分钟前已扫描（偏旧）`);
+            }
+        } catch(e) {}
+    }
+
+    async function pollStatus() {
+        try {
+            const resp = await fetch('/api/refiner/subscribe/status');
+            const json = await resp.json();
+            if (json.status !== 'success') return;
+            const s = json.data;
+            const statusDiv = document.getElementById('runStatus');
+
+            if (s.running) {
+                setPlanText('planRunState', `${Math.round(s.progress || 0)}%`);
+                statusDiv.classList.remove('hidden');
+                if (!_reviewPollingFast) {
+                    _reviewPollingFast = true;
+                    scheduleReviewPoll(250);
+                }
+                document.getElementById('runStatusText').textContent = s.current || '运行规则匹配...';
+                document.getElementById('runProgressBar').style.width = s.progress + '%';
+                document.getElementById('runProgressText').textContent = `${s.processed}/${s.total}`;
+                if (Number(s.processed) !== _lastRunProcessed) {
+                    _lastRunProcessed = Number(s.processed);
+                    loadReviews();
+                }
+                scheduleReviewPoll(1000);
+            } else {
+                setPlanText('planRunState', '空闲');
+                _lastRunProcessed = -1;
+                if (_reviewPollingFast) {
+                    _reviewPollingFast = false;
+                    scheduleReviewPoll(250);
+                }
+                if (!statusDiv.classList.contains('hidden')) {
+                    statusDiv.classList.add('hidden');
+                    // 运行完成，刷新规则列表 + 停止日志轮询
+                    loadRules();
+                    if (window._logPollTimer) {
+                        clearInterval(window._logPollTimer);
+                        window._logPollTimer = null;
+                    }
+                    // 如果日志面板开着，刷新最后一条日志
+                    if (!document.getElementById('logPanel').classList.contains('hidden')) {
+                        await loadLogs();
+                    }
+                }
+            }
+        } catch(e) {
+            // ignore
+        }
+    }
+
+    // ─── 时区工具 ───
+
+    function _toShanghai(utcStr) {
+        if (!utcStr) return '';
+        try {
+            // SQLite 格式 "2026-05-25 03:10:09" → ISO 8601 "2026-05-25T03:10:09"
+            const iso = utcStr.replace(' ', 'T');
+            const d = new Date(iso);
+            if (isNaN(d.getTime())) return utcStr;
+            return d.toLocaleString('zh-CN', {
+                timeZone: 'Asia/Shanghai',
+                year: 'numeric', month: '2-digit', day: '2-digit',
+                hour: '2-digit', minute: '2-digit', second: '2-digit',
+                hour12: false,
+            });
+        } catch (e) {
+            return utcStr;
+        }
+    }
+
+    // ─── 活动日志 ───
+
+    let logVisible = false;
+
+    function startLogPolling() {
+        if (window._logPollTimer) clearInterval(window._logPollTimer);
+        window._logPollTimer = setInterval(async () => {
+            if (document.getElementById('logPanel').classList.contains('hidden')) {
+                clearInterval(window._logPollTimer);
+                window._logPollTimer = null;
+                return;
+            }
+            await loadLogs(false);
+        }, 2000);
+    }
+
+    async function showLogPanelAndPoll() {
+        const panel = document.getElementById('logPanel');
+        logVisible = true;
+        panel.classList.remove('hidden');
+        await loadLogs();
+        startLogPolling();
+    }
+
+    function _buildLogEntry(log) {
+        const time = _toShanghai(log.created_at || '');
+        const action = log.action || '';
+        const msg = log.message || '';
+        const itemName = log.item_name || '';
+        const ruleName = log.rule_name || '';
+
+        let icon = 'fa-solid fa-circle';
+        let color = 'text-gray-400';
+        if (action === 'download') { icon = 'fa-solid fa-download'; color = 'text-brand-500'; }
+        else if (action === 'transfer') { icon = 'fa-solid fa-cloud-arrow-up'; color = 'text-purple-500'; }
+        else if (action === 'no_match') { icon = 'fa-solid fa-magnifying-glass'; color = 'text-yellow-500'; }
+        else if (action === 'no_target') { icon = 'fa-solid fa-ban'; color = 'text-orange-500'; }
+        else if (action === 'error') { icon = 'fa-solid fa-circle-exclamation'; color = 'text-red-500'; }
+        else if (action === 'complete') { icon = 'fa-solid fa-check'; color = 'text-green-500'; }
+        else if (action === 'skip') { icon = 'fa-solid fa-forward-step'; color = 'text-gray-400'; }
+        else if (action === 'processing') { icon = 'fa-solid fa-arrows-rotate fa-spin'; color = 'text-cyan-500'; }
+
+        const div = document.createElement('div');
+        div.className = 'flex items-start gap-3 py-2.5 border-b border-gray-50 dark:border-white/5 last:border-0';
+        div.dataset.logId = log.id || '';
+        div.innerHTML = `
+            <div class="w-6 h-6 rounded-full bg-gray-100 dark:bg-apple-hoverDark flex items-center justify-center shrink-0 mt-0.5">
+                <i class="${icon} ${color} text-[11px]"></i>
+            </div>
+            <div class="flex-1 min-w-0">
+                <div class="flex items-center gap-2">
+                    <span class="text-xs font-bold text-gray-700 dark:text-gray-200">${escapeHtml(ruleName)}</span>
+                    ${itemName ? `<span class="text-xs text-gray-500">·</span><span class="text-xs text-gray-500">${escapeHtml(itemName)}</span>` : ''}
+                </div>
+                <div class="text-[11px] text-gray-400 mt-0.5">${escapeHtml(msg)}</div>
+            </div>
+            <span class="text-[10px] text-gray-400 shrink-0 font-mono">${time}</span>
+        `;
+        return div;
+    }
+
+    async function toggleLogPanel() {
+        const panel = document.getElementById('logPanel');
+        logVisible = !logVisible;
+        if (logVisible) {
+            panel.classList.remove('hidden');
+            await loadLogs(true);
+            startLogPolling();
+        } else {
+            panel.classList.add('hidden');
+            if (window._logPollTimer) {
+                clearInterval(window._logPollTimer);
+                window._logPollTimer = null;
+            }
+        }
+    }
+
+    async function loadLogs(showLoader = true) {
+        const container = document.getElementById('logContainer');
+        const hasEntries = container.querySelector('[data-log-id]') !== null;
+        const isPlaceholder = container.children.length <= 1
+            && container.querySelector('.text-center') !== null;
+
+        if (showLoader && !hasEntries) {
+            container.innerHTML = '<div class="text-center py-4 text-gray-400"><i class="fa-solid fa-circle-notch fa-spin"></i></div>';
+        }
+
+        try {
+            const resp = await fetch('/api/refiner/subscribe/logs?limit=100');
+            const json = await resp.json();
+            const logs = json.data || [];
+
+            if (logs.length === 0) {
+                container.innerHTML = '<div class="text-center py-8 text-gray-400 text-sm">暂无活动记录</div>';
+                return;
+            }
+
+            // 增量更新：已有 DOM 不动，只追加新条目，保持 DOM 与 API 顺序一致
+            if (!showLoader && hasEntries) {
+                const existingMap = new Map();
+                Array.from(container.children).forEach(el => {
+                    if (el.dataset.logId) existingMap.set(el.dataset.logId, el);
+                });
+
+                let refNode = container.firstChild;
+                let newCount = 0;
+                for (let i = 0; i < logs.length; i++) {
+                    const log = logs[i];
+                    const logId = String(log.id || '');
+                    const existingEl = existingMap.get(logId);
+                    if (existingEl) {
+                        const refreshedEl = _buildLogEntry(log);
+                        if (existingEl.innerHTML !== refreshedEl.innerHTML) {
+                            existingEl.replaceWith(refreshedEl);
+                            refNode = refreshedEl.nextSibling;
+                        } else {
+                            refNode = existingEl.nextSibling;
+                        }
+                        existingMap.delete(logId);
+                        continue;
+                    }
+                    const el = _buildLogEntry(log);
+                    container.insertBefore(el, refNode);
+                    newCount++;
+                }
+
+                // 移除 API 中已消失的条目（存量 map 中剩下的）
+                for (const el of existingMap.values()) {
+                    el.remove();
+                }
+
+                // 限制最大 100 条
+                const allEntries = Array.from(container.querySelectorAll('[data-log-id]'));
+                if (allEntries.length > 100) {
+                    allEntries.slice(100).forEach(el => el.remove());
+                }
+
+                if (newCount > 0) {
+                    container.scrollTop = 0;
+                }
+                return;
+            }
+
+            // 首次加载 / 手动刷新：全量构建（用 innerHTML 保证兼容性）
+            container.innerHTML = logs.map(log => {
+                const time = _toShanghai(log.created_at || '');
+                const action = log.action || '';
+                const msg = log.message || '';
+                const itemName = log.item_name || '';
+                const ruleName = log.rule_name || '';
+
+                let icon = 'fa-solid fa-circle';
+                let color = 'text-gray-400';
+                if (action === 'download') { icon = 'fa-solid fa-download'; color = 'text-brand-500'; }
+                else if (action === 'transfer') { icon = 'fa-solid fa-cloud-arrow-up'; color = 'text-purple-500'; }
+                else if (action === 'no_match') { icon = 'fa-solid fa-magnifying-glass'; color = 'text-yellow-500'; }
+                else if (action === 'no_target') { icon = 'fa-solid fa-ban'; color = 'text-orange-500'; }
+                else if (action === 'error') { icon = 'fa-solid fa-circle-exclamation'; color = 'text-red-500'; }
+                else if (action === 'complete') { icon = 'fa-solid fa-check'; color = 'text-green-500'; }
+                else if (action === 'skip') { icon = 'fa-solid fa-forward-step'; color = 'text-gray-400'; }
+                else if (action === 'processing') { icon = 'fa-solid fa-arrows-rotate fa-spin'; color = 'text-cyan-500'; }
+
+                return `
+                    <div class="flex items-start gap-3 py-2.5 border-b border-gray-50 dark:border-white/5 last:border-0" data-log-id="${escapeHtml(String(log.id || ''))}">
+                        <div class="w-6 h-6 rounded-full bg-gray-100 dark:bg-apple-hoverDark flex items-center justify-center shrink-0 mt-0.5">
+                            <i class="${icon} ${color} text-[11px]"></i>
+                        </div>
+                        <div class="flex-1 min-w-0">
+                            <div class="flex items-center gap-2">
+                                <span class="text-xs font-bold text-gray-700 dark:text-gray-200">${escapeHtml(ruleName)}</span>
+                                ${itemName ? `<span class="text-xs text-gray-500">·</span><span class="text-xs text-gray-500">${escapeHtml(itemName)}</span>` : ''}
+                            </div>
+                            <div class="text-[11px] text-gray-400 mt-0.5">${escapeHtml(msg)}</div>
+                        </div>
+                        <span class="text-[10px] text-gray-400 shrink-0 font-mono">${time}</span>
+                    </div>
+                `;
+            }).join('');
+        } catch(e) {
+            console.warn('[活动日志] 加载失败:', e);
+            if (container.querySelector('[data-log-id]') === null) {
+                container.innerHTML = '<div class="text-center py-8 text-red-400 text-sm">加载失败</div>';
+            }
+        }
+    }
+
+    // ─── 审核列表 ───
+
+    function setReviewSourceFilter(source) {
+        if (!['all', 'moviepilot', 'hdhive'].includes(source)) return;
+        _reviewSourceFilter = source;
+        applyReviewSourceFilter();
+    }
+
+    function updateReviewSourceFilterCounts(reviews) {
+        const list = Array.isArray(reviews) ? reviews : [];
+        const mpCount = list.filter(review => review.source === 'moviepilot').length;
+        const hdhiveCount = list.filter(review => review.source === 'hdhive').length;
+        setPlanText('reviewFilterAllCount', list.length);
+        setPlanText('reviewFilterMpCount', mpCount);
+        setPlanText('reviewFilterHdhiveCount', hdhiveCount);
+    }
+
+    function applyReviewSourceFilter() {
+        document.querySelectorAll('[data-review-filter]').forEach(button => {
+            const active = button.dataset.reviewFilter === _reviewSourceFilter;
+            button.classList.toggle('is-active', active);
+            button.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+
+        let visibleCount = 0;
+        document.querySelectorAll('#reviewContainer .review-card').forEach(card => {
+            const visible = _reviewSourceFilter === 'all' || card.dataset.reviewSource === _reviewSourceFilter;
+            card.classList.toggle('hidden', !visible);
+            if (visible) visibleCount += 1;
+        });
+
+        const empty = document.getElementById('reviewFilterEmpty');
+        if (!empty) return;
+        const showEmpty = _reviewTotalCount > 0 && visibleCount === 0;
+        const labels = {
+            moviepilot: '暂无 MoviePilot 待审核项',
+            hdhive: '暂无影巢待审核项',
+        };
+        empty.textContent = labels[_reviewSourceFilter] || '暂无待审核项';
+        empty.classList.toggle('hidden', !showEmpty);
+    }
+
+    function toggleReviewCollapse() {
+        _reviewCollapsed = !_reviewCollapsed;
+        const container = document.getElementById('reviewListBody');
+        const chevron = document.getElementById('reviewChevron');
+        const hint = document.getElementById('reviewCollapsedHint');
+        const button = document.getElementById('reviewCollapseBtn');
+        if (_reviewCollapsed) {
+            container.classList.add('hidden');
+            chevron.style.transform = 'rotate(-90deg)';
+            hint.classList.remove('hidden');
+            button?.setAttribute('aria-expanded', 'false');
+        } else {
+            container.classList.remove('hidden');
+            chevron.style.transform = 'rotate(0deg)';
+            hint.classList.add('hidden');
+            button?.setAttribute('aria-expanded', 'true');
+        }
+    }
+
+    function processingTransferRouteLabel(route, message = '') {
+        const value = String(route || '').trim().toLowerCase();
+        if (['official_hdhive', 'official'].includes(value)) return '官方影巢';
+        if (['cms_hdhive', 'cms', 'authx', 'cms-authx', 'cms_proxy'].includes(value)) return 'CMS 影巢';
+        if (value === 'symedia') return 'Symedia';
+        if (['cloud115', '115', 'openapi'].includes(value)) return '115';
+
+        // Historical processing rows predate the explicit route field.
+        const legacyMessage = String(message || '').toLowerCase();
+        if (legacyMessage.includes('官方影巢')) return '官方影巢';
+        if (legacyMessage.includes('symedia')) return 'Symedia';
+        if (legacyMessage.includes('cms')) return 'CMS 影巢';
+        if (legacyMessage.includes('影巢')) return '影巢';
+        if (legacyMessage.includes('115')) return '115';
+        return '';
+    }
+
+    function processingStageMeta(stage, transferRoute, message = '') {
+        const key = String(stage || '').trim().toLowerCase();
+        const routeLabel = processingTransferRouteLabel(transferRoute, message);
+        const submittingLabel = routeLabel === '官方影巢'
+            ? '提交官方影巢队列'
+            : (routeLabel ? `提交 ${routeLabel} 转存` : '提交转存');
+        const waitingLabel = routeLabel === '官方影巢'
+            ? '等待官方影巢队列'
+            : (routeLabel ? `等待 ${routeLabel} 通道` : '等待转存通道');
+        const stages = {
+            queued: {label: '等待后台执行', progress: 12},
+            checking_emby: {label: '校验媒体状态', progress: 24},
+            validating: {label: '校验媒体状态', progress: 24},
+            waiting_hdhive: {label: waitingLabel, progress: 38},
+            waiting_symedia: {label: waitingLabel, progress: 38},
+            submitting: {label: submittingLabel, progress: 55},
+            submitting_symedia: {label: submittingLabel, progress: 55},
+            verifying: {label: '核验 115 入库', progress: 78},
+            verifying_115: {label: '核验 115 入库', progress: 78},
+            waiting_115: {label: '等待 115 资源落地', progress: 86},
+            verify_after_timeout: {label: '持续核验 115 入库', progress: 90},
+        };
+        return stages[key] || {label: '后台处理中', progress: 36};
+    }
+
+    function processingElapsedLabel(startedAt) {
+        if (startedAt === undefined || startedAt === null || startedAt === '') return '';
+        let timestamp = Number(startedAt);
+        if (Number.isFinite(timestamp) && timestamp > 0) {
+            if (timestamp < 1e12) timestamp *= 1000;
+        } else {
+            const raw = String(startedAt).trim();
+            const normalised = raw.includes('T') ? raw : raw.replace(' ', 'T');
+            timestamp = new Date(normalised).getTime();
+        }
+        if (!Number.isFinite(timestamp) || timestamp <= 0) return '';
+        const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+        if (seconds < 60) return `已用 ${seconds} 秒`;
+        const minutes = Math.floor(seconds / 60);
+        if (minutes < 60) return `已用 ${minutes} 分 ${seconds % 60} 秒`;
+        const hours = Math.floor(minutes / 60);
+        return `已用 ${hours} 小时 ${minutes % 60} 分`;
+    }
+
+    function scheduleReviewPoll(delayMs) {
+        if (_reviewPollTimer) clearTimeout(_reviewPollTimer);
+        _reviewPollTimer = setTimeout(async () => {
+            await loadReviews();
+            scheduleReviewPoll(_reviewPollingFast ? 1000 : 5000);
+        }, Math.max(500, Number(delayMs) || 5000));
+    }
+
+    async function loadReviews() {
+        if (_reviewLoadInFlight) return;
+        _reviewLoadInFlight = true;
+        try {
+            const listResp = await fetch(
+                `/api/refiner/subscribe/reviews?status=pending&_=${Date.now()}`,
+                { cache: 'no-store' },
+            );
+            const listJson = await listResp.json();
+            const reviews = listJson.data || [];
+            const pendingCount = reviews.filter(review => review.status === 'pending').length;
+            const activeCount = reviews.length;
+            _reviewTotalCount = reviews.length;
+            updateReviewSourceFilterCounts(reviews);
+
+            const section = document.getElementById('reviewSection');
+            const container = document.getElementById('reviewContainer');
+            const badge = document.getElementById('reviewBadge');
+            const batchBtn = document.getElementById('batchApproveBtn');
+            const clearBtn = document.getElementById('clearReviewsBtn');
+
+            section.classList.remove('hidden'); // always shown
+            badge.textContent = activeCount;
+            setPlanText('planPendingCount', activeCount);
+            // Keep buttons visible; disable when empty to avoid layout jump / layered chrome.
+            const canClear = pendingCount > 0;
+            const canBatch = pendingCount > 1;
+            clearBtn.classList.remove('hidden');
+            batchBtn.classList.remove('hidden');
+            clearBtn.classList.toggle('opacity-50', !canClear);
+            clearBtn.classList.toggle('pointer-events-none', !canClear);
+            batchBtn.classList.toggle('opacity-50', !canBatch);
+            batchBtn.classList.toggle('pointer-events-none', !canBatch);
+            clearBtn.disabled = !canClear;
+            batchBtn.disabled = !canBatch;
+            clearBtn.classList.add('inline-flex');
+            batchBtn.classList.add('inline-flex');
+
+                if (activeCount === 0) {
+                    container.innerHTML = `
+                        <div class="review-empty-state">
+                            <span class="review-empty-icon"><i class="fa-solid fa-clipboard-check"></i></span>
+                            <div class="font-bold text-gray-500 dark:text-gray-400">暂无待审核项</div>
+                            <div class="text-xs mt-1 text-gray-400 dark:text-gray-500">运行订阅规则后，匹配到的洗版资源会出现在这里。</div>
+                        </div>
+                    `;
+                    applyReviewSourceFilter();
+                    return;
+                }
+
+             container.innerHTML = reviews.map(r => {
+                const cq = r.current_quality || {};
+                const sr = r.search_result || {};
+                const src = r.source || '';
+                const actionType = r.action_type || '';
+                const curRes = cq.resolution || '';
+                const curCodec = cq.video_codec || '';
+                const curScore = cq.quality_score || 0;
+                const curRange = cq.video_range || '';
+                const curSize = cq.size_bytes || 0;
+                const curPath = cq.path || '';
+                const curContainer = (cq.container || '').toLowerCase();
+                const curIsBluray = curContainer.includes('bluray') || curRes === '蓝光目录' || curCodec === '原盘目录';
+                const curTitleName = cq.name || r.item_name || '';
+                const curYear = cq.year || '';
+                const curEmbyName = `${curTitleName}${curYear ? ` (${curYear})` : ''}`;
+                const curRawName = curPath.split('/').pop() || r.item_name || '';
+                const curFileName = curIsBluray ? (curEmbyName || curRawName) : (curRawName || curEmbyName);
+                const curMetaNote = cq.metadata_note || '';
+                const curUnknownStrm = curMetaNote === 'STRM 远端源未解析';
+                const curStrmCatchup = curMetaNote === 'STRM 已请求神医解析';
+                const curSizeLabel = curSize ? fmtSize(curSize) : (curIsBluray ? '目录' : ((curUnknownStrm || curStrmCatchup) ? '待解析' : '未知'));
+                const isMp = src === 'moviepilot';
+                const isEd2k = !isMp && isEd2kResource(sr);
+                const embyItemUrl = safeEmbyItemUrl(r.item_id);
+                const currentTag = embyItemUrl ? 'a' : 'div';
+                const currentLinkAttrs = embyItemUrl
+                    ? ` href="${escapeHtml(embyItemUrl)}" target="_blank" rel="noopener noreferrer" title="在 Emby 中打开" aria-label="在 Emby 中打开 ${escapeHtml(r.item_name || '当前文件')}"`
+                    : '';
+                const hdhiveDetailUrl = isMp ? '' : safeHdhiveDetailUrl(sr.detail_url);
+                const targetTag = hdhiveDetailUrl ? 'a' : 'div';
+                const targetLinkAttrs = hdhiveDetailUrl
+                    ? ` href="${escapeHtml(hdhiveDetailUrl)}" target="_blank" rel="noopener noreferrer" title="在影巢中查看资源详情" aria-label="在影巢中查看 ${escapeHtml(sr.title || r.item_name || '资源')} 详情"`
+                    : '';
+                const scoreTone = curScore <= 30 ? 'is-critical' : curScore <= 50 ? 'is-low' : curScore <= 80 ? 'is-medium' : 'is-good';
+
+                // ── MP / HDHive 分别解析 ──
+                let newTitle = sr.title || r.item_name || '';
+                let newRes = '';
+                let newSizeLabel = '未知';
+                let newSubtitle = '';
+                let badgeList = [];
+
+                if (isMp) {
+                    // MP: resolution, size(number), site_name, video_encode
+                    newRes = sr.resolution || '';
+                    const mpSize = sr.size || 0;
+                    if (mpSize) {
+                        const gb = mpSize / 1073741824;
+                        newSizeLabel = gb >= 1 ? gb.toFixed(1) + ' GB' : (mpSize / 1048576).toFixed(0) + ' MB';
+                    }
+                    const mpSite = sr.site_name || '';
+                    if (mpSite) badgeList.push({cls: 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400', label: mpSite});
+                    const mpEncode = sr.video_encode || sr.video_codec || '';
+                    if (mpEncode) badgeList.push({rawHtml: badgeCodec(mpEncode)});
+                    const mpSeeders = sr.seeders;
+                    if (mpSeeders !== undefined && mpSeeders !== null && mpSeeders !== '') {
+                        badgeList.push({cls: 'bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400 font-bold', label: mpSeeders + ' 做种'});
+                    }
+                } else {
+                    // HDHive: video_resolution[], share_size(string), source[], remark, subtitle_language[], unlock_points
+                    const vr = sr.video_resolution || [];
+                    if (vr.length) newRes = vr[0].toLowerCase();
+                    newSizeLabel = sr.share_size || '未知';
+
+                    // remark → 副标题（影巢解锁简介）
+                    newSubtitle = sr.remark || '';
+
+                    // source[] → 来源标签
+                    const srcList = sr.source || [];
+                    if (srcList.length) {
+                        srcList.forEach(s => {
+                            badgeList.push({cls: 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400', label: s});
+                        });
+                    }
+                    // subtitle 标签
+                    const subLang = sr.subtitle_language || [];
+                    const subType = sr.subtitle_type || [];
+                    if (subLang.length) {
+                        let subLabel = subLang.join('+');
+                        if (subType.length) subLabel += ' · ' + subType.join('+');
+                        badgeList.push({cls: 'bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400', label: subLabel});
+                    }
+                    // unlock_points
+                    const pts = sr.unlock_points;
+                    if (pts !== undefined && pts !== null) {
+                        badgeList.push({cls: 'bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 font-bold', label: pts + ' 积分'});
+                    }
+                    // 上传者
+                    const uploader = sr.user?.nickname || '';
+                    if (uploader) {
+                        badgeList.push({cls: 'bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400', label: uploader});
+                    }
+                }
+
+                // 公共辅助：字节→可读大小
+                function fmtSize(bytes) {
+                    if (!bytes) return '未知';
+                    const gb = bytes / 1073741824;
+                    return gb >= 1 ? gb.toFixed(1) + ' GB' : (bytes / 1048576).toFixed(0) + ' MB';
+                }
+
+                // 公共辅助：渲染徽章列表（紧凑尺寸）
+                function renderBadges(list) {
+                    return list.map(b => {
+                        if (b.rawHtml) return b.rawHtml;
+                        return `<span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold ${b.cls}">${escapeHtml(b.label)}</span>`;
+                    }).join('');
+                }
+
+                const currentVersions = (Array.isArray(cq.versions) ? cq.versions : [])
+                    .filter(version => version && typeof version === 'object');
+                if (!currentVersions.length) {
+                    currentVersions.push({
+                        name: curTitleName,
+                        file_name: curFileName,
+                        path: curPath,
+                        container: curContainer,
+                        size_bytes: curSize,
+                        resolution: curRes,
+                        video_codec: curCodec,
+                        video_range: curRange,
+                        quality_score: curScore,
+                        is_primary: true,
+                    });
+                }
+                const hasExplicitPrimary = currentVersions.some(version => version.is_primary === true);
+                const currentVersionCount = currentVersions.length;
+                const renderCurrentVersion = (version, index) => {
+                    const versionPath = String(version.path || (index === 0 ? curPath : ''));
+                    const versionName = String(version.name || '');
+                    const versionRawName = String(
+                        version.file_name
+                        || versionPath.split('/').pop()
+                        || versionName
+                        || (index === 0 ? curFileName : '')
+                    );
+                    const versionContainer = String(
+                        version.container || (index === 0 ? curContainer : '')
+                    ).toLowerCase();
+                    const versionRes = String(
+                        version.resolution || (index === 0 ? curRes : '')
+                    );
+                    const versionCodec = String(
+                        version.video_codec || (index === 0 ? curCodec : '')
+                    );
+                    const versionRange = String(
+                        version.video_range || (index === 0 ? curRange : '')
+                    );
+                    const versionSize = Number(
+                        version.size_bytes || (index === 0 ? curSize : 0)
+                    ) || 0;
+                    const versionIsBluray = versionContainer.includes('bluray')
+                        || versionRes === '蓝光目录'
+                        || versionCodec === '原盘目录';
+                    const versionDisplayName = versionIsBluray
+                        ? ((versionName || versionRawName) + (curYear ? ` (${curYear})` : ''))
+                        : versionRawName;
+                    const versionSizeLabel = versionSize
+                        ? fmtSize(versionSize)
+                        : (versionIsBluray ? '目录' : '未知');
+                    const versionIsPrimary = version.is_primary === true
+                        || (!hasExplicitPrimary && index === 0);
+                    const versionIndexLabel = currentVersionCount > 1
+                        ? `<span class="review-version-index ${versionIsPrimary ? 'is-primary' : ''}">${versionIsPrimary ? '默认' : `版本 ${index + 1}`}</span>`
+                        : '';
+                    return `
+                        <div class="review-current-version">
+                            <div class="review-current-version-head">
+                                ${versionIndexLabel}
+                                <div class="review-compare-title" title="${escapeHtml(versionDisplayName)}">${escapeHtml(versionDisplayName)}</div>
+                            </div>
+                            <div class="review-badges-row">
+                                ${versionRes ? badgeRes(versionRes) : '<span class="text-[10px] text-gray-400">无分辨率</span>'}
+                                ${versionCodec ? badgeCodec(versionCodec) : ''}
+                                ${versionRange ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400">${escapeHtml(versionRange)}</span>` : ''}
+                                <span class="text-[10px] text-gray-400">${versionSizeLabel}</span>
+                            </div>
+                        </div>
+                    `;
+                };
+                const currentVersionsHtml = currentVersions.map(renderCurrentVersion).join('');
+
+                const isProcessing = r.status === 'processing';
+                const isBusy = isProcessing || _busyReviewIds.has(String(r.id));
+                const busyAttrs = isBusy ? 'disabled aria-busy="true"' : '';
+                const busyClass = isBusy ? 'opacity-50 cursor-not-allowed pointer-events-none' : '';
+                const rawProcessingMessage = String(r.message || '');
+                const processingMeta = processingStageMeta(
+                    r.processing_stage,
+                    r.processing_transfer_route,
+                    rawProcessingMessage,
+                );
+                const processingMessage = rawProcessingMessage || processingMeta.label;
+                const processingElapsed = processingElapsedLabel(r.processing_started_at);
+
+                return `
+                    <article class="review-card ${isMp ? 'is-mp' : 'is-hdhive'}" data-review-id="${r.id}" data-review-source="${escapeHtml(src)}">
+                        <div class="review-card-head">
+                            <div class="review-identity">
+                                <h3 class="review-item-title">${escapeHtml(r.item_name || '')}</h3>
+                                <span class="review-score ${scoreTone}">${curScore}<small>分</small></span>
+                                <span class="review-source-badge ${isMp ? 'is-mp' : 'is-hdhive'}">${isMp ? 'MP' : '影巢'}</span>
+                                ${isEd2k ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black tracking-wide bg-orange-500 text-white shadow-sm shadow-orange-500/30 ring-1 ring-orange-300/60"><i class="fa-solid fa-bolt text-[8px]"></i> ED2K</span>' : ''}
+                                ${isProcessing ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-cyan-50 dark:bg-cyan-900/20 text-cyan-600 dark:text-cyan-300"><i class="fa-solid fa-circle-notch fa-spin text-[8px]"></i> 后台处理中</span>' : ''}
+                            </div>
+                            <div class="review-card-actions">
+                                <button onclick="approveReview(${r.id}, ${isEd2k})" ${busyAttrs} class="review-action-btn is-approve ${busyClass}" aria-label="${isEd2k ? '离线到目录' : '批准'} ${escapeHtml(r.item_name || '')}">
+                                    <i class="fa-solid ${isBusy ? 'fa-circle-notch fa-spin' : (isEd2k ? 'fa-bolt' : 'fa-check')} text-[9px]"></i><span>${isBusy ? '处理中' : (isEd2k ? '离线到目录' : '批准')}</span>
+                                </button>
+                                <button onclick="rejectReview(${r.id})" ${busyAttrs} class="review-action-btn is-reject ${busyClass}" title="拒绝此次结果，下次跳过" aria-label="拒绝 ${escapeHtml(r.item_name || '')}">
+                                    <i class="fa-solid fa-xmark text-[9px]"></i><span>拒绝</span>
+                                </button>
+                                <button onclick="ignoreReview(${r.id})" ${busyAttrs} class="review-action-btn is-ignore ${busyClass}" title="忽略，以后不再扫描" aria-label="忽略 ${escapeHtml(r.item_name || '')}">
+                                    <i class="fa-solid fa-ban text-[9px]"></i><span>忽略</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        ${isProcessing ? `
+                            <div class="review-processing-state" role="status" aria-live="polite">
+                                <div class="review-processing-summary">
+                                    <i class="fa-solid fa-circle-notch fa-spin text-[9px]" aria-hidden="true"></i>
+                                    <span class="review-processing-label">${escapeHtml(processingMeta.label)}</span>
+                                    <span class="review-processing-message" title="${escapeHtml(processingMessage)}">${escapeHtml(processingMessage)}</span>
+                                    ${processingElapsed ? `<span class="review-processing-elapsed">${escapeHtml(processingElapsed)}</span>` : ''}
+                                </div>
+                                <div class="review-processing-track" aria-hidden="true">
+                                    <div class="review-processing-bar" style="width:${processingMeta.progress}%"></div>
+                                </div>
+                            </div>
+                        ` : ''}
+
+                        <div class="review-compare-grid">
+                            <${currentTag} class="review-compare-card review-current ${embyItemUrl ? 'review-current-link' : ''}"${currentLinkAttrs}>
+                                <div class="review-compare-label">
+                                    <i class="fa-solid fa-file-video mr-1"></i>当前文件
+                                    ${currentVersionCount > 1 ? `<span class="review-version-count">${currentVersionCount} 个版本</span>` : ''}
+                                    ${embyItemUrl ? '<i class="fa-solid fa-arrow-up-right-from-square review-detail-link-icon" aria-hidden="true"></i>' : ''}
+                                </div>
+                                ${curMetaNote ? `<div class="review-compare-note">${escapeHtml(curMetaNote)}</div>` : ''}
+                                <div class="review-current-versions">
+                                    ${currentVersionsHtml}
+                                </div>
+                            </${currentTag}>
+
+                            <div class="review-flow-indicator" aria-hidden="true">
+                                <i class="fa-solid fa-arrow-right"></i>
+                            </div>
+
+                            <${targetTag} class="review-compare-card review-target ${hdhiveDetailUrl ? 'review-target-link' : ''}"${targetLinkAttrs}>
+                                <div class="review-compare-label">
+                                    <i class="fa-solid fa-arrow-trend-up mr-1"></i>${isMp ? 'MP 搜索结果' : '影巢候选资源'}
+                                    ${hdhiveDetailUrl ? '<i class="fa-solid fa-arrow-up-right-from-square review-detail-link-icon" aria-hidden="true"></i>' : ''}
+                                </div>
+                                <div class="review-compare-title" title="${escapeHtml(newTitle)}">${escapeHtml(newTitle)}</div>
+                                <div class="review-compare-note">${newSubtitle ? escapeHtml(newSubtitle) : '&nbsp;'}</div>
+                                <div class="review-badges-row">
+                                    ${newRes ? badgeRes(newRes) : '<span class="text-[10px] text-gray-400">无分辨率</span>'}
+                                    ${badgeList.length ? renderBadges(badgeList) : ''}
+                                    <span class="text-[10px] text-gray-400">${newSizeLabel}</span>
+                                </div>
+                            </${targetTag}>
+                        </div>
+                    </article>
+                `;
+            }).join('');
+            applyReviewSourceFilter();
+        } catch(e) {
+            // 静默失败
+        } finally {
+            _reviewLoadInFlight = false;
+        }
+    }
+
+    async function approveReview(id, isEd2k = false) {
+        const key = String(id);
+        if (_busyReviewIds.has(key)) return;
+        _busyReviewIds.add(key);
+        loadReviews();
+        try {
+            const resp = await fetch(`/api/refiner/subscribe/reviews/${id}/approve`, { method: 'POST' });
+            const json = await resp.json();
+            if (json.status === 'success') {
+                const queued = json.data?.processing === true;
+                showToast('success', queued
+                    ? '已加入后台处理，可在本页查看进度'
+                    : (isEd2k ? '已批准并提交离线任务' : '已批准并推送下载'));
+                loadReviews();
+                if (queued) await showLogPanelAndPoll();
+                else loadLogs();
+            } else {
+                showToast('error', json.message || '执行失败');
+            }
+        } catch(e) {
+            showToast('error', '请求失败');
+        } finally {
+            _busyReviewIds.delete(key);
+            loadReviews();
+        }
+    }
+
+    async function rejectReview(id) {
+        const key = String(id);
+        if (_busyReviewIds.has(key)) return;
+        _busyReviewIds.add(key);
+        loadReviews();
+        try {
+            const resp = await fetch(`/api/refiner/subscribe/reviews/${id}/reject`, { method: 'POST' });
+            const json = await resp.json();
+            if (json.status === 'success') {
+                showToast('info', '已拒绝，下次跳过此结果');
+                loadReviews();
+            }
+        } catch(e) {
+            showToast('error', '请求失败');
+        } finally {
+            _busyReviewIds.delete(key);
+            loadReviews();
+        }
+    }
+
+    async function ignoreReview(id) {
+        const key = String(id);
+        if (_busyReviewIds.has(key)) return;
+        _busyReviewIds.add(key);
+        loadReviews();
+        try {
+            const resp = await fetch(`/api/refiner/subscribe/reviews/${id}/ignore`, { method: 'POST' });
+            const json = await resp.json();
+            if (json.status === 'success') {
+                showToast('info', '已忽略，后续不再扫描该媒体');
+                loadReviews();
+            } else {
+                showToast('error', json.message || '操作失败');
+            }
+        } catch(e) {
+            showToast('error', '请求失败');
+        } finally {
+            _busyReviewIds.delete(key);
+            loadReviews();
+        }
+    }
+
+    async function clearReviews() {
+        const confirmed = await showConfirm({
+            title: '清空审核记录',
+            message: '确定要删除所有审核记录吗？此操作不可恢复。',
+            confirmText: '清空',
+            type: 'danger'
+        });
+        if (!confirmed) return;
+        try {
+            const resp = await fetch('/api/refiner/subscribe/reviews', { method: 'DELETE' });
+            const json = await resp.json();
+            if (json.status === 'success') {
+                showToast('success', json.message || '已清空');
+                loadReviews();
+                loadLogs();
+            } else {
+                showToast('error', json.message || '清空失败');
+            }
+        } catch(e) {
+            showToast('error', '请求失败');
+        }
+    }
+
+    async function deleteItemHistory(itemId, itemName) {
+        const confirmed = await showConfirm({
+            title: '删除历史记录',
+            message: `确定要删除「${escapeHtml(itemName || itemId)}」的所有历史记录吗？\n\n删除后下次运行规则时会重新搜索此条目。`,
+            confirmText: '删除',
+            type: 'warning'
+        });
+        if (!confirmed) return;
+        try {
+            const resp = await fetch(`/api/refiner/subscribe/history/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+            const json = await resp.json();
+            if (json.status === 'success') {
+                showToast('success', json.message || '已删除');
+                loadLogs();
+            } else {
+                showToast('error', json.message || '删除失败');
+            }
+        } catch(e) {
+            showToast('error', '请求失败');
+        }
+    }
+
+    async function batchApprove() {
+        if (_busyBatchApprove) return;
+        const confirmed = await showConfirm({
+            type: 'info',
+            title: '批量批准',
+            message: '确定批准全部待审核项吗？将逐个推送下载/转存。',
+            confirmText: '全部批准'
+        });
+        if (!confirmed) return;
+        _busyBatchApprove = true;
+        try {
+            const resp = await fetch('/api/refiner/subscribe/reviews/batch-approve', { method: 'POST' });
+            const json = await resp.json();
+            if (json.status === 'success') {
+                showToast('success', `批准完成: ${json.data.success} 成功, ${json.data.failed} 失败`);
+                loadReviews();
+                loadLogs();
+            } else {
+                showToast('error', json.message || '批量批准失败');
+            }
+        } catch(e) {
+            showToast('error', '请求失败');
+        } finally {
+            _busyBatchApprove = false;
+        }
+    }
+</script>
+{% endblock %}

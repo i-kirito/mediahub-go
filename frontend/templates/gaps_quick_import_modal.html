@@ -1,0 +1,228 @@
+<!-- Admin counterpart of user-center 115 quick import; inside gapManager. -->
+<div id="gaps-quick-import-modal" x-show="quickImport.open" x-cloak x-transition.opacity
+     @keydown.escape.window="if (quickImport.open) closeQuickImport()"
+     class="fixed inset-0 flex items-center justify-center p-4" style="z-index:130;">
+    <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" @click="closeQuickImport()"></div>
+    <div role="dialog" aria-modal="true" aria-labelledby="gaps-quick-import-title"
+         class="relative bg-white dark:bg-[#1C1C1E] rounded-2xl shadow-2xl p-5 sm:p-6"
+         :style="'width:min(' + (quickImport.mode === 'ai' ? '38rem' : '32rem') + ',calc(100vw - 2rem));max-height:calc(100dvh - 2rem);overflow-y:auto;'">
+        <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+                <h3 id="gaps-quick-import-title" class="text-lg font-bold text-gray-900 dark:text-white">
+                    <i class="fa-solid mr-2" :class="quickImport.mode === 'ai' ? 'fa-wand-magic-sparkles text-indigo-600 dark:text-indigo-400' : 'fa-bolt text-blue-600'"></i>
+                    <span x-text="quickImport.mode === 'ai' ? 'AI 整理入库助手' : '快速入库'"></span>
+                </h3>
+                <p class="mt-2 text-sm font-bold text-gray-700 dark:text-gray-200 break-words" x-text="quickImport.snapshot?.seriesName || ''"></p>
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400"
+                   x-text="quickImport.mode === 'ai' ? '粘贴 115 分享 → AI 对照 TMDB 整理归档 → CMS 增量同步 → Emby 入库并消缺' : '115 分享链接转存 · 确认落地后标记等待入库'"></p>
+            </div>
+            <button type="button" @click="closeQuickImport()" :disabled="quickImport.submitting || aiImport.submitting" aria-label="关闭快速入库"
+                    class="shrink-0 rounded-lg p-2 text-gray-500 hover:bg-gray-100 dark:hover:bg-white/5 disabled:opacity-50" style="min-width:44px;min-height:44px;"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <!-- Mode Switcher: Standard vs AI Assistant -->
+        <div class="mt-4 grid grid-cols-2 gap-1.5 rounded-xl bg-gray-100 dark:bg-white/5 p-1" role="tablist" aria-label="入库模式">
+            <button id="gaps-quick-mode-standard" type="button" role="tab"
+                    @click="setQuickImportMode('standard')"
+                    :disabled="quickImport.busy || aiImport.busy"
+                    :aria-selected="quickImport.mode === 'standard'"
+                    class="rounded-lg py-2 px-3 text-xs font-bold transition-all disabled:opacity-50"
+                    :class="quickImport.mode === 'standard' ? 'bg-white dark:bg-[#2C2C2E] text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'">
+                <i class="fa-solid fa-bolt mr-1.5 text-blue-600"></i>标准转存
+            </button>
+            <button id="gaps-quick-mode-ai" type="button" role="tab"
+                    @click="setQuickImportMode('ai')"
+                    :disabled="quickImport.busy || aiImport.busy"
+                    :aria-selected="quickImport.mode === 'ai'"
+                    class="rounded-lg py-2 px-3 text-xs font-bold transition-all disabled:opacity-50 flex items-center justify-center gap-1.5"
+                    :class="quickImport.mode === 'ai' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400'"
+                    :style="quickImport.mode === 'ai' ? 'background:linear-gradient(135deg,#2563eb,#4f46e5);color:#ffffff;' : ''">
+                <i class="fa-solid fa-wand-magic-sparkles"></i>
+                <span>AI 助手整理入库</span>
+            </button>
+        </div>
+
+        <p x-show="movieBatch.active && movieBatch.source === 'quick'" class="mt-3 text-xs text-blue-600 dark:text-blue-400">系列补片：第 <span x-text="movieBatch.index + 1"></span> / <span x-text="movieBatch.queue.length"></span> 部，逐部填写分享并确认。</p>
+
+        <!-- ==================== STANDARD MODE ==================== -->
+        <form x-show="quickImport.mode === 'standard'" @submit.prevent="submitQuickImport()" class="mt-4 space-y-4">
+            <label class="block">
+                <span class="block text-xs font-bold text-gray-600 dark:text-gray-300 mb-2">分享内容 <span class="font-normal text-gray-400">（仅限 115 官方分享）</span></span>
+                <textarea id="gaps-quick-import-share" x-model="quickImport.shareUrl" required maxlength="2048" rows="3"
+                          :disabled="quickImport.busy || quickImport.status === 'uncertain'"
+                          placeholder="粘贴当前资源的 115 分享链接，可包含提取码"
+                          class="w-full rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 p-3 text-sm text-gray-900 dark:text-white resize-none focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60"></textarea>
+            </label>
+            <div x-show="quickImport.snapshot?.mediaType === 'tv'" class="space-y-3">
+                <div class="grid grid-cols-2 gap-2" role="group" aria-label="转存范围">
+                    <button type="button" @click="setQuickImportScope('season')" :disabled="quickImport.busy || quickImport.status === 'uncertain'"
+                            :aria-pressed="quickImport.scope === 'season'" class="rounded-xl border p-3 text-sm font-bold transition-colors disabled:opacity-60"
+                            :class="quickImport.scope === 'season' ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-200 dark:border-white/10 text-gray-600 dark:text-gray-300'">
+                        <i class="fa-solid fa-layer-group mr-1"></i>整季 / 多季
+                    </button>
+                    <button type="button" @click="setQuickImportScope('episode')" :disabled="quickImport.busy || quickImport.status === 'uncertain'"
+                            :aria-pressed="quickImport.scope === 'episode'" class="rounded-xl border p-3 text-sm font-bold transition-colors disabled:opacity-60"
+                            :class="quickImport.scope === 'episode' ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-200 dark:border-white/10 text-gray-600 dark:text-gray-300'">
+                        <i class="fa-solid fa-film mr-1"></i>单集转存
+                    </button>
+                </div>
+                <section aria-labelledby="gaps-tmdb-season-label" class="space-y-3">
+                    <div class="flex items-center justify-between gap-2">
+                        <h4 id="gaps-tmdb-season-label" class="text-xs font-bold text-gray-700 dark:text-gray-200">选择 TMDB 季（与分享内容一致）</h4>
+                        <button id="gaps-tmdb-season-refresh" type="button" @click="loadQuickImportSeasons()" :disabled="quickImport.seasonsLoading || quickImport.busy || quickImport.status === 'uncertain'"
+                                class="text-xs text-blue-600 dark:text-blue-400 rounded-lg px-2 py-2 disabled:opacity-50" style="min-height:44px;">刷新列表</button>
+                    </div>
+                    <p class="text-xs text-gray-500 dark:text-gray-400">当前剧集 TMDB：<span x-text="quickImport.snapshot?.tmdbId"></span>。<span x-text="quickImport.scope === 'episode' ? '单集转存只选择一季。' : '多季分享请逐一勾选对应季。'"></span></p>
+                    <p x-show="quickImport.seasonsLoading" role="status" class="text-xs text-blue-600 py-3"><i class="fa-solid fa-spinner fa-spin mr-1"></i>正在读取 TMDB 季列表…</p>
+                    <p x-show="quickImport.seasonsError" role="alert" class="rounded-xl bg-amber-50 dark:bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300" x-text="quickImport.seasonsError"></p>
+                    <div id="gaps-tmdb-season-list" x-show="quickImport.seasonsLoaded" role="group" aria-label="TMDB 季选择" class="grid grid-cols-2 gap-2" style="max-height:216px;overflow-y:auto;padding:2px;">
+                        <template x-for="season in quickImport.seasons" :key="season.season_number">
+                            <button type="button" :data-season="season.season_number" @click="toggleQuickImportSeason(season.season_number)"
+                                    :disabled="!season.selectable || quickImport.busy || quickImport.status === 'uncertain'"
+                                    :aria-pressed="quickImport.selectedSeasons.includes(season.season_number)"
+                                    class="min-w-0 rounded-xl border p-3 text-left transition-colors disabled:opacity-50"
+                                    :class="quickImport.selectedSeasons.includes(season.season_number) ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300' : 'border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-200'" style="min-height:76px;">
+                                <span class="flex items-center justify-between gap-1 text-xs font-bold"><span x-text="'S' + String(season.season_number).padStart(2,'0')"></span><i class="fa-solid" :class="quickImport.selectedSeasons.includes(season.season_number) ? 'fa-circle-check text-blue-600' : 'fa-circle text-gray-300'"></i></span>
+                                <span class="block truncate mt-1 text-xs font-bold" x-text="season.name"></span>
+                                <span class="block mt-1 text-xs opacity-70" x-text="season.selectable ? season.episode_count + ' 集' : '集数未定，暂不可选'"></span>
+                            </button>
+                        </template>
+                    </div>
+                    <p id="gaps-tmdb-season-summary" aria-live="polite" class="text-xs font-bold text-blue-600 dark:text-blue-400" x-text="quickImportSeasonSummary()"></p>
+                    <label x-show="quickImport.scope === 'episode'" class="block min-w-0"><span class="block text-xs font-bold text-gray-600 dark:text-gray-300 mb-2">目标集数 <span x-show="quickImportEpisodeMax()" class="font-normal" x-text="'（1–' + quickImportEpisodeMax() + '）'"></span></span>
+                        <input id="gaps-quick-import-episode" type="number" min="1" :max="quickImportEpisodeMax() || 1" step="1" x-model.number="quickImport.episode" :disabled="quickImport.busy || !quickImport.selectedSeasons.length || quickImport.status === 'uncertain'" placeholder="例如：3"
+                               class="w-full rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 p-3 text-sm text-gray-900 dark:text-white disabled:opacity-60">
+                    </label>
+                </section>
+            </div>
+            <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">使用已配置的 115 转存目录。分享文件的季号必须与手动选择的 TMDB 季一致；多出、缺少所选季或集数越界都会在转存前拦截。不会自动改季号、改文件名或扩大到未选季。</p>
+            <div x-show="quickImport.message" aria-live="polite" class="rounded-xl bg-blue-50 dark:bg-blue-500/10 p-3 text-xs text-blue-700 dark:text-blue-300">
+                <i x-show="quickImport.busy" class="fa-solid fa-spinner fa-spin mr-1"></i><span x-text="quickImport.message"></span>
+            </div>
+            <div x-show="quickImport.error" role="alert" class="rounded-xl bg-amber-50 dark:bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300 break-words" x-text="quickImport.error"></div>
+            <button id="gaps-quick-import-submit" type="submit" :disabled="!quickImportCanSubmit()"
+                    class="w-full rounded-xl bg-blue-600 hover:bg-blue-700 py-3.5 px-4 text-sm font-bold text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed" style="min-height:48px;">
+                <i class="fa-solid mr-2" :class="quickImport.busy ? 'fa-spinner fa-spin' : 'fa-cloud-arrow-down'"></i>
+                <span x-text="quickImport.busy ? '正在处理…' : (quickImport.status === 'uncertain' ? '结果待核验，请勿重复转存' : '确认转存并标记待入库')"></span>
+            </button>
+            <button type="button" @click="closeQuickImport()" :disabled="quickImport.submitting" class="w-full rounded-xl py-3 text-sm text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 disabled:opacity-50" x-text="quickImport.busy ? '关闭，后台继续' : '取消'"></button>
+        </form>
+
+        <!-- ==================== AI ASSISTANT MODE ==================== -->
+        <div id="gaps-ai-import-panel" x-show="quickImport.mode === 'ai'" class="mt-4 space-y-4">
+            <label class="block">
+                <span class="block text-xs font-bold text-gray-600 dark:text-gray-300 mb-2">115 分享链接 <span class="font-normal text-gray-400">（自动对照 TMDB <span x-text="quickImport.snapshot?.tmdbId || ''"></span> 匹配季集）</span></span>
+                <textarea id="gaps-ai-import-share" x-model="quickImport.shareUrl" maxlength="2048" rows="3"
+                          :disabled="aiImport.busy || aiImport.previewing"
+                          placeholder="粘贴 115 分享链接（可含提取码），支持跨季合集、非标准命名或单集分享"
+                          class="w-full rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 p-3 text-sm text-gray-900 dark:text-white resize-none focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"></textarea>
+            </label>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <label class="block">
+                    <span class="block text-xs font-bold text-gray-600 dark:text-gray-300 mb-1.5">补充提示 <span class="font-normal text-gray-400">（可选）</span></span>
+                    <input id="gaps-ai-import-hint" type="text" x-model="aiImport.hint" maxlength="500"
+                           :disabled="aiImport.busy || aiImport.previewing"
+                           placeholder="如：这是第 3 季，或按连续集号拆分"
+                           class="w-full rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 px-3 py-2.5 text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60">
+                </label>
+                <label class="flex items-center gap-2 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 px-3 py-2.5 cursor-pointer select-none">
+                    <input type="checkbox" x-model="aiImport.skipExisting" :disabled="aiImport.busy || aiImport.previewing"
+                           class="rounded text-indigo-600 focus:ring-indigo-500">
+                    <span class="text-xs font-medium text-gray-700 dark:text-gray-200">自动跳过 Emby 已有集数</span>
+                </label>
+            </div>
+
+            <!-- Action Buttons (Before Running) -->
+            <div x-show="!aiImport.busy && aiImport.status !== 'completed'" class="grid grid-cols-2 gap-2.5">
+                <button id="gaps-ai-preview-btn" type="button" @click="previewAiImport()"
+                        :disabled="!quickImport.shareUrl.trim() || aiImport.previewing || aiImport.busy"
+                        class="rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/20 py-3 px-3 text-xs font-bold text-indigo-700 dark:text-indigo-300 transition-colors disabled:opacity-50">
+                    <i class="fa-solid mr-1.5" :class="aiImport.previewing ? 'fa-spinner fa-spin' : 'fa-magnifying-glass-chart'"></i>
+                    <span x-text="aiImport.previewing ? 'AI 正在分析…' : 'AI 解析预览'"></span>
+                </button>
+                <button id="gaps-ai-execute-btn" type="button" @click="executeAiImport()"
+                        :disabled="!quickImport.shareUrl.trim() || aiImport.previewing || aiImport.busy || (aiImport.plan && (aiImport.plan.title_match === false || aiImport.plan.import_count === 0))"
+                        class="rounded-xl bg-blue-600 hover:bg-blue-700 py-3 px-3 text-xs font-bold text-white shadow-sm transition-all disabled:opacity-50"
+                        style="background:linear-gradient(135deg,#2563eb,#4f46e5);color:#ffffff;">
+                    <i class="fa-solid fa-wand-magic-sparkles mr-1.5"></i>
+                    <span x-text="aiImport.plan?.title_match === false ? '作品不匹配，已拦截' : (aiImport.plan ? '确认执行 AI 整理入库' : '一键 AI 转存整理入库')"></span>
+                </button>
+            </div>
+
+            <!-- AI Preview Plan Card -->
+            <div x-show="aiImport.plan && !aiImport.busy && aiImport.status !== 'completed'" class="rounded-xl border border-indigo-200/80 dark:border-indigo-500/25 bg-indigo-50/40 dark:bg-indigo-950/20 p-3.5 space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                        <i class="fa-solid fa-robot mr-1"></i>匹配预览
+                        <span class="font-normal opacity-80" x-text="'（待入库 ' + (aiImport.plan?.import_count || 0) + ' / 跳过 ' + (aiImport.plan?.skip_count || 0) + '）'"></span>
+                    </span>
+                    <span class="text-[11px] font-mono text-gray-500 dark:text-gray-400" x-text="aiImport.plan?.model || ''"></span>
+                </div>
+                <p class="text-xs text-gray-700 dark:text-gray-200" x-text="aiImport.plan?.summary || ''"></p>
+                <p class="text-[11px] text-gray-500 dark:text-gray-400 truncate" :title="aiImport.plan?.target_115_path || ''">
+                    <i class="fa-solid fa-folder-open mr-1"></i>目标 115 目录：<span class="font-mono" x-text="aiImport.plan?.target_115_path || ''"></span>
+                </p>
+                <template x-if="aiImport.plan?.warnings?.length">
+                    <div class="rounded-lg bg-amber-50 dark:bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-300 space-y-0.5">
+                        <template x-for="(w, wi) in aiImport.plan.warnings" :key="wi">
+                            <p x-text="'• ' + w"></p>
+                        </template>
+                    </div>
+                </template>
+                <div class="max-h-48 overflow-y-auto divide-y divide-gray-200/60 dark:divide-white/5 rounded-lg border border-gray-200/70 dark:border-white/10 bg-white/80 dark:bg-black/20">
+                    <template x-for="m in (aiImport.plan?.mappings || [])" :key="m.index">
+                        <div class="px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]">
+                            <div class="min-w-0 flex-1">
+                                <p class="truncate text-gray-500 dark:text-gray-400" :title="m.path" x-text="m.name || m.path"></p>
+                                <p class="truncate font-semibold mt-0.5"
+                                   :class="m.action === 'import' ? 'text-indigo-700 dark:text-indigo-300' : 'text-gray-400 dark:text-gray-500'"
+                                   x-text="m.action === 'import' ? ((m.target_folder ? m.target_folder + '/' : '') + m.target_name) : ('跳过：' + (m.reason || ''))"></p>
+                            </div>
+                            <button type="button" @click="toggleAiMappingAction(m.index)"
+                                    class="shrink-0 rounded-md px-2 py-1 text-[10px] font-bold border transition-colors"
+                                    :class="m.action === 'import' ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300' : 'border-gray-200 bg-gray-100 text-gray-500 dark:border-white/10 dark:bg-white/5 dark:text-gray-400'"
+                                    x-text="m.action === 'import' ? '入库' : '跳过'"></button>
+                        </div>
+                    </template>
+                </div>
+            </div>
+
+            <!-- Live 6-Stage Execution Progress -->
+            <div x-show="aiImport.stages && aiImport.stages.length" class="rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50/80 dark:bg-black/20 p-3.5 space-y-2">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs font-bold text-gray-800 dark:text-gray-100">自动化流水线进度</span>
+                    <span class="text-[11px] font-bold"
+                          :class="aiImport.status === 'completed' ? 'text-emerald-600 dark:text-emerald-400' : (aiImport.status === 'failed' ? 'text-rose-600 dark:text-rose-400' : 'text-indigo-600 dark:text-indigo-400')"
+                          x-text="aiImport.status === 'completed' ? '全部完成' : (aiImport.status === 'failed' ? '执行中断' : '执行中…')"></span>
+                </div>
+                <div class="space-y-1.5">
+                    <template x-for="st in aiImport.stages" :key="st.key">
+                        <div class="flex items-start gap-2 text-xs">
+                            <i class="fa-solid mt-0.5 w-4 text-center shrink-0"
+                               :class="st.status === 'done' ? 'fa-circle-check text-emerald-500' : (st.status === 'running' ? 'fa-spinner fa-spin text-indigo-500' : (st.status === 'failed' ? 'fa-circle-xmark text-rose-500' : 'fa-circle text-gray-300 dark:text-gray-600'))"></i>
+                            <div class="min-w-0 flex-1">
+                                <span class="font-semibold"
+                                      :class="st.status === 'pending' ? 'text-gray-400 dark:text-gray-500' : 'text-gray-800 dark:text-gray-100'"
+                                      x-text="st.label"></span>
+                                <p x-show="st.detail" class="text-[11px] text-gray-500 dark:text-gray-400 break-words" x-text="st.detail"></p>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+            </div>
+
+            <div x-show="aiImport.message" aria-live="polite" class="rounded-xl p-3 text-xs"
+                 :class="aiImport.status === 'completed' ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'">
+                <i x-show="aiImport.busy" class="fa-solid fa-spinner fa-spin mr-1"></i><span x-text="aiImport.message"></span>
+            </div>
+            <div x-show="aiImport.error" role="alert" class="rounded-xl bg-amber-50 dark:bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300 break-words" x-text="aiImport.error"></div>
+
+            <p class="text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">AI 助手将自动隔离转存 115 分享、按 TMDB 标准命名归档至 115 正式影视库目录、触发 CMS 增量同步、刷新并核验 Emby 入库，最后重算缺失记录以消除缺集标记。</p>
+
+            <button type="button" @click="closeQuickImport()" :disabled="aiImport.submitting"
+                    class="w-full rounded-xl py-3 text-sm text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 disabled:opacity-50"
+                    x-text="aiImport.busy ? '关闭，后台继续执行' : (aiImport.status === 'completed' ? '完成并关闭' : '取消')"></button>
+        </div>
+    </div>
+</div>

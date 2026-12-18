@@ -1,0 +1,1583 @@
+<!-- MediaHub 工单 AI 助手抽屉（一键补全主操作区 + 分步高级面板 + 删除人工审核） -->
+<style>
+    /* ======================================================================
+       MediaHub AI Assistant Scoped Design System (.mh-ai-drawer / .mh-ai-modal)
+       3-tier high-contrast Slate typography + Light/Dark surface hierarchy
+       ====================================================================== */
+    .mh-ai-drawer,
+    .mh-ai-modal {
+        --mh-canvas: #f8fafc;
+        --mh-surface: #ffffff;
+        --mh-surface-subtle: #f1f5f9;
+        --mh-surface-hover: #f8fafc;
+        --mh-header-bg: rgba(255, 255, 255, 0.94);
+        --mh-border: #e2e8f0;
+        --mh-border-strong: #cbd5e1;
+        --mh-text-1: #0f172a;
+        --mh-text-2: #334155;
+        --mh-text-3: #475569;
+        --mh-mono-text: #1e293b;
+        --mh-mono-bg: #f1f5f9;
+        --mh-mono-border: #cbd5e1;
+        --mh-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 18px rgba(15, 23, 42, 0.04);
+        --mh-drawer-shadow: -12px 0 40px rgba(15, 23, 42, 0.16);
+        --mh-modal-shadow: 0 24px 64px rgba(15, 23, 42, 0.24);
+        --mh-input-bg: #ffffff;
+        --mh-input-border: #cbd5e1;
+        --mh-input-focus: #6366f1;
+        --mh-seg-track: #e2e8f0;
+        --mh-row-import-bg: rgba(16, 185, 129, 0.08);
+        --mh-row-import-hover: rgba(16, 185, 129, 0.13);
+        --mh-row-import-text: #065f46;
+        --mh-row-skip-bg: rgba(241, 245, 249, 0.65);
+        --mh-row-skip-hover: rgba(226, 232, 240, 0.60);
+        --mh-row-error-bg: rgba(225, 29, 72, 0.08);
+        --mh-thead-bg: #f1f5f9;
+        --mh-tone-full: #047857;
+        --mh-tone-adding: #4338ca;
+        --mh-tone-gap: #b45309;
+        --mh-tone-neutral: #334155;
+        --mh-progress-track: #e2e8f0;
+        color: var(--mh-text-2);
+        background-color: var(--mh-canvas);
+        border-color: var(--mh-border);
+    }
+
+    .dark .mh-ai-drawer,
+    .dark .mh-ai-modal {
+        --mh-canvas: #0b1120;
+        --mh-surface: #111827;
+        --mh-surface-subtle: #162032;
+        --mh-surface-hover: #1e293b;
+        --mh-header-bg: rgba(15, 23, 42, 0.92);
+        --mh-border: rgba(148, 163, 184, 0.18);
+        --mh-border-strong: rgba(148, 163, 184, 0.30);
+        --mh-text-1: #f8fafc;
+        --mh-text-2: #e2e8f0;
+        --mh-text-3: #94a3b8;
+        --mh-mono-text: #cbd5e1;
+        --mh-mono-bg: rgba(148, 163, 184, 0.14);
+        --mh-mono-border: rgba(148, 163, 184, 0.24);
+        --mh-card-shadow: 0 2px 12px rgba(0, 0, 0, 0.32);
+        --mh-drawer-shadow: -14px 0 48px rgba(0, 0, 0, 0.60);
+        --mh-modal-shadow: 0 24px 68px rgba(0, 0, 0, 0.65);
+        --mh-input-bg: #0f172a;
+        --mh-input-border: rgba(148, 163, 184, 0.26);
+        --mh-input-focus: #818cf8;
+        --mh-seg-track: #162032;
+        --mh-row-import-bg: rgba(16, 185, 129, 0.11);
+        --mh-row-import-hover: rgba(16, 185, 129, 0.17);
+        --mh-row-import-text: #6ee7b7;
+        --mh-row-skip-bg: rgba(30, 41, 59, 0.42);
+        --mh-row-skip-hover: rgba(51, 65, 85, 0.46);
+        --mh-row-error-bg: rgba(225, 29, 72, 0.14);
+        --mh-thead-bg: #1e293b;
+        --mh-tone-full: #34d399;
+        --mh-tone-adding: #818cf8;
+        --mh-tone-gap: #fbbf24;
+        --mh-tone-neutral: #cbd5e1;
+        --mh-progress-track: rgba(148, 163, 184, 0.20);
+    }
+
+    .mh-ai-drawer {
+        box-shadow: var(--mh-drawer-shadow);
+        border-left: 1px solid var(--mh-border);
+    }
+    .mh-ai-modal {
+        box-shadow: var(--mh-modal-shadow);
+        border: 1px solid var(--mh-border);
+    }
+
+    /* Typography 3-tier hierarchy */
+    .mh-ai-drawer .mh-t1, .mh-ai-modal .mh-t1 { color: var(--mh-text-1); }
+    .mh-ai-drawer .mh-t2, .mh-ai-modal .mh-t2 { color: var(--mh-text-2); }
+    .mh-ai-drawer .mh-t3, .mh-ai-modal .mh-t3 { color: var(--mh-text-3); }
+
+    /* Mono pill / inline code */
+    .mh-ai-drawer .mh-mono-pill,
+    .mh-ai-modal .mh-mono-pill {
+        display: inline-flex;
+        align-items: center;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        color: var(--mh-mono-text);
+        background-color: var(--mh-mono-bg);
+        border: 1px solid var(--mh-mono-border);
+        border-radius: 9999px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.35;
+    }
+    .mh-ai-drawer .mh-mono-code,
+    .mh-ai-modal .mh-mono-code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        color: var(--mh-mono-text);
+        background-color: var(--mh-mono-bg);
+        border: 1px solid var(--mh-mono-border);
+        border-radius: 6px;
+        padding: 1px 6px;
+        font-size: 11px;
+    }
+
+    /* Glass Header */
+    .mh-ai-drawer .mh-header,
+    .mh-ai-modal .mh-header {
+        background-color: var(--mh-header-bg);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--mh-border);
+    }
+    .mh-ai-drawer .mh-brand-icon {
+        background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+        color: #ffffff;
+        box-shadow: 0 4px 12px rgba(79, 70, 229, 0.34);
+    }
+
+    /* Cards & Subcards */
+    .mh-ai-drawer .mh-card,
+    .mh-ai-modal .mh-card {
+        background-color: var(--mh-surface);
+        border: 1px solid var(--mh-border);
+        border-radius: 16px;
+        box-shadow: var(--mh-card-shadow);
+    }
+    .mh-ai-drawer .mh-card--danger,
+    .mh-ai-modal .mh-card--danger {
+        border-left: 4px solid #e11d48;
+    }
+    .dark .mh-ai-drawer .mh-card--danger,
+    .dark .mh-ai-modal .mh-card--danger {
+        border-left-color: #fb7185;
+    }
+    .mh-ai-drawer .mh-sans,
+    .mh-ai-modal .mh-sans {
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .mh-ai-drawer .mh-subcard,
+    .mh-ai-modal .mh-subcard {
+        background-color: var(--mh-surface-subtle);
+        border: 1px solid var(--mh-border);
+        border-radius: 12px;
+    }
+
+    /* Hero Card: One-Click Complete */
+    .mh-ai-drawer .mh-hero {
+        position: relative;
+        overflow: hidden;
+        border-radius: 16px;
+        border: 1px solid rgba(99, 102, 241, 0.30);
+        background: linear-gradient(145deg, rgba(238, 242, 255, 0.92) 0%, #ffffff 52%, rgba(236, 253, 245, 0.72) 100%);
+        box-shadow: 0 4px 20px rgba(79, 70, 229, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .mh-ai-drawer .mh-hero::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 3.5px;
+        background: linear-gradient(90deg, #4f46e5 0%, #7c3aed 55%, #10b981 100%);
+    }
+    .dark .mh-ai-drawer .mh-hero {
+        border-color: rgba(129, 140, 248, 0.28);
+        background: linear-gradient(145deg, rgba(49, 46, 129, 0.32) 0%, rgba(17, 24, 39, 0.96) 54%, rgba(6, 78, 59, 0.22) 100%);
+        box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38);
+    }
+
+    /* Snapshot Card */
+    .mh-ai-drawer .mh-snapshot {
+        position: relative;
+        overflow: hidden;
+        background-color: var(--mh-surface);
+        border: 1.5px solid rgba(99, 102, 241, 0.36);
+        border-radius: 16px;
+        box-shadow: 0 4px 18px rgba(79, 70, 229, 0.08);
+    }
+    .dark .mh-ai-drawer .mh-snapshot {
+        border-color: rgba(129, 140, 248, 0.34);
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.40);
+    }
+
+    /* Unified Form Controls */
+    .mh-ai-drawer .mh-input,
+    .mh-ai-modal .mh-input {
+        width: 100%;
+        height: 38px;
+        padding: 0 12px;
+        border-radius: 10px;
+        background-color: var(--mh-input-bg);
+        border: 1px solid var(--mh-input-border);
+        color: var(--mh-text-1);
+        font-size: 12.5px;
+        line-height: 1.4;
+        outline: none;
+        transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+    }
+    .mh-ai-drawer .mh-input::placeholder,
+    .mh-ai-modal .mh-input::placeholder {
+        color: var(--mh-text-3);
+        opacity: 0.78;
+    }
+    .mh-ai-drawer .mh-input:focus,
+    .mh-ai-modal .mh-input:focus {
+        border-color: var(--mh-input-focus);
+        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18);
+    }
+    .mh-ai-drawer .mh-input:disabled,
+    .mh-ai-modal .mh-input:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+    }
+
+    /* Buttons */
+    .mh-ai-drawer .mh-btn,
+    .mh-ai-modal .mh-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        border-radius: 10px;
+        font-weight: 700;
+        transition: transform 0.14s ease, box-shadow 0.16s ease, filter 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
+        cursor: pointer;
+    }
+    .mh-ai-drawer .mh-btn:active:not(:disabled),
+    .mh-ai-modal .mh-btn:active:not(:disabled) {
+        transform: scale(0.98);
+    }
+    .mh-ai-drawer .mh-btn:disabled,
+    .mh-ai-modal .mh-btn:disabled {
+        opacity: 0.52;
+        cursor: not-allowed;
+    }
+    .mh-ai-drawer .mh-btn-indigo,
+    .mh-ai-modal .mh-btn-indigo {
+        background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
+        color: #ffffff;
+        box-shadow: 0 4px 14px rgba(79, 70, 229, 0.30);
+    }
+    .mh-ai-drawer .mh-btn-indigo:hover:not(:disabled),
+    .mh-ai-modal .mh-btn-indigo:hover:not(:disabled) {
+        background: linear-gradient(135deg, #4338ca 0%, #4f46e5 100%);
+        box-shadow: 0 6px 18px rgba(79, 70, 229, 0.38);
+    }
+    .mh-ai-drawer .mh-btn-emerald,
+    .mh-ai-modal .mh-btn-emerald {
+        background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+        color: #ffffff;
+        box-shadow: 0 4px 14px rgba(5, 150, 105, 0.30);
+    }
+    .mh-ai-drawer .mh-btn-emerald:hover:not(:disabled),
+    .mh-ai-modal .mh-btn-emerald:hover:not(:disabled) {
+        background: linear-gradient(135deg, #047857 0%, #059669 100%);
+        box-shadow: 0 6px 18px rgba(5, 150, 105, 0.38);
+    }
+    .mh-ai-drawer .mh-btn-violet,
+    .mh-ai-modal .mh-btn-violet {
+        background: linear-gradient(135deg, #6d28d9 0%, #7c3aed 100%);
+        color: #ffffff;
+        box-shadow: 0 4px 12px rgba(124, 58, 237, 0.28);
+    }
+    .mh-ai-drawer .mh-btn-violet:hover:not(:disabled),
+    .mh-ai-modal .mh-btn-violet:hover:not(:disabled) {
+        background: linear-gradient(135deg, #5b21b6 0%, #6d28d9 100%);
+    }
+    .mh-ai-drawer .mh-btn-blue,
+    .mh-ai-modal .mh-btn-blue {
+        background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 100%);
+        color: #ffffff;
+        box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+    }
+    .mh-ai-drawer .mh-btn-blue:hover:not(:disabled),
+    .mh-ai-modal .mh-btn-blue:hover:not(:disabled) {
+        background: linear-gradient(135deg, #1e40af 0%, #1d4ed8 100%);
+    }
+    .mh-ai-drawer .mh-btn-rose,
+    .mh-ai-modal .mh-btn-rose {
+        background: linear-gradient(135deg, #be123c 0%, #e11d48 100%);
+        color: #ffffff;
+        box-shadow: 0 4px 12px rgba(225, 29, 72, 0.28);
+    }
+    .mh-ai-drawer .mh-btn-rose:hover:not(:disabled),
+    .mh-ai-modal .mh-btn-rose:hover:not(:disabled) {
+        background: linear-gradient(135deg, #9f1239 0%, #be123c 100%);
+    }
+    .mh-ai-drawer .mh-btn-amber {
+        background: linear-gradient(135deg, #d97706 0%, #f59e0b 100%);
+        color: #ffffff;
+        box-shadow: 0 3px 10px rgba(217, 119, 6, 0.25);
+    }
+    .mh-ai-drawer .mh-btn-amber:hover:not(:disabled) {
+        background: linear-gradient(135deg, #b45309 0%, #d97706 100%);
+    }
+    .mh-ai-drawer .mh-btn-ghost,
+    .mh-ai-modal .mh-btn-ghost {
+        background-color: var(--mh-surface);
+        border: 1px solid var(--mh-border-strong);
+        color: var(--mh-text-2);
+    }
+    .mh-ai-drawer .mh-btn-ghost:hover:not(:disabled),
+    .mh-ai-modal .mh-btn-ghost:hover:not(:disabled) {
+        background-color: var(--mh-surface-subtle);
+        color: var(--mh-text-1);
+    }
+    .mh-ai-drawer .mh-close-btn,
+    .mh-ai-modal .mh-close-btn {
+        width: 34px;
+        height: 34px;
+        border-radius: 9999px;
+        background-color: var(--mh-surface-subtle);
+        border: 1px solid var(--mh-border);
+        color: var(--mh-text-2);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: all 0.15s ease;
+    }
+    .mh-ai-drawer .mh-close-btn:hover,
+    .mh-ai-modal .mh-close-btn:hover {
+        background-color: rgba(225, 29, 72, 0.12);
+        border-color: rgba(225, 29, 72, 0.30);
+        color: #e11d48;
+    }
+    .dark .mh-ai-drawer .mh-close-btn:hover,
+    .dark .mh-ai-modal .mh-close-btn:hover {
+        color: #fda4af;
+    }
+
+    /* Badges */
+    .mh-ai-drawer .mh-badge,
+    .mh-ai-modal .mh-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11px;
+        font-weight: 700;
+        padding: 2px 9px;
+        border-radius: 9999px;
+        border: 1px solid transparent;
+        line-height: 1.4;
+    }
+    .mh-ai-drawer .mh-badge-indigo, .mh-ai-modal .mh-badge-indigo {
+        background-color: #eef2ff; color: #3730a3; border-color: #c7d2fe;
+    }
+    .dark .mh-ai-drawer .mh-badge-indigo, .dark .mh-ai-modal .mh-badge-indigo {
+        background-color: rgba(99, 102, 241, 0.20); color: #c7d2fe; border-color: rgba(129, 140, 248, 0.35);
+    }
+    .mh-ai-drawer .mh-badge-emerald, .mh-ai-modal .mh-badge-emerald {
+        background-color: #ecfdf5; color: #065f46; border-color: #a7f3d0;
+    }
+    .dark .mh-ai-drawer .mh-badge-emerald, .dark .mh-ai-modal .mh-badge-emerald {
+        background-color: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.35);
+    }
+    .mh-ai-drawer .mh-badge-blue, .mh-ai-modal .mh-badge-blue {
+        background-color: #eff6ff; color: #1d4ed8; border-color: #bfdbfe;
+    }
+    .dark .mh-ai-drawer .mh-badge-blue, .dark .mh-ai-modal .mh-badge-blue {
+        background-color: rgba(59, 130, 246, 0.18); color: #93c5fd; border-color: rgba(96, 165, 250, 0.35);
+    }
+    .mh-ai-drawer .mh-badge-amber, .mh-ai-modal .mh-badge-amber {
+        background-color: #fffbeb; color: #92400e; border-color: #fde68a;
+    }
+    .dark .mh-ai-drawer .mh-badge-amber, .dark .mh-ai-modal .mh-badge-amber {
+        background-color: rgba(245, 158, 11, 0.18); color: #fcd34d; border-color: rgba(251, 191, 36, 0.35);
+    }
+    .mh-ai-drawer .mh-badge-rose, .mh-ai-modal .mh-badge-rose {
+        background-color: #fff1f2; color: #be123c; border-color: #fecdd3;
+    }
+    .dark .mh-ai-drawer .mh-badge-rose, .dark .mh-ai-modal .mh-badge-rose {
+        background-color: rgba(244, 63, 94, 0.18); color: #fda4af; border-color: rgba(251, 113, 133, 0.35);
+    }
+    .mh-ai-drawer .mh-badge-slate, .mh-ai-modal .mh-badge-slate {
+        background-color: #f1f5f9; color: #334155; border-color: #cbd5e1;
+    }
+    .dark .mh-ai-drawer .mh-badge-slate, .dark .mh-ai-modal .mh-badge-slate {
+        background-color: rgba(148, 163, 184, 0.16); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.28);
+    }
+
+    /* Completeness KPI Cards & Progress Bars */
+    .mh-ai-drawer .mh-kpi {
+        background-color: var(--mh-surface-subtle);
+        border: 1px solid var(--mh-border);
+        border-radius: 12px;
+        padding: 12px 13px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 6px;
+    }
+    .mh-ai-drawer .mh-kpi-value {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 16px;
+        font-weight: 800;
+        line-height: 1.25;
+        letter-spacing: -0.02em;
+    }
+    .mh-ai-drawer .mh-kpi-tone--full { color: var(--mh-tone-full); }
+    .mh-ai-drawer .mh-kpi-tone--adding { color: var(--mh-tone-adding); }
+    .mh-ai-drawer .mh-kpi-tone--gap { color: var(--mh-tone-gap); }
+    .mh-ai-drawer .mh-kpi-tone--neutral { color: var(--mh-tone-neutral); }
+
+    .mh-ai-drawer .mh-progress-track {
+        width: 100%;
+        height: 6px;
+        border-radius: 9999px;
+        background-color: var(--mh-progress-track);
+        overflow: hidden;
+    }
+    .mh-ai-drawer .mh-progress-fill {
+        height: 100%;
+        border-radius: 9999px;
+        transition: width 0.35s ease;
+    }
+    .mh-ai-drawer .mh-progress-fill--full { background: linear-gradient(90deg, #059669, #10b981); }
+    .mh-ai-drawer .mh-progress-fill--adding { background: linear-gradient(90deg, #4f46e5, #6366f1); }
+    .mh-ai-drawer .mh-progress-fill--gap { background: linear-gradient(90deg, #d97706, #f59e0b); }
+    .mh-ai-drawer .mh-progress-fill--neutral { background: #64748b; }
+
+    /* Filter Chips */
+    .mh-ai-drawer .mh-chip,
+    .mh-ai-modal .mh-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 11px;
+        border-radius: 9999px;
+        font-size: 11.5px;
+        font-weight: 700;
+        border: 1px solid var(--mh-border-strong);
+        background-color: var(--mh-surface);
+        color: var(--mh-text-2);
+        transition: all 0.15s ease;
+        cursor: pointer;
+    }
+    .mh-ai-drawer .mh-chip:hover,
+    .mh-ai-modal .mh-chip:hover {
+        background-color: var(--mh-surface-subtle);
+        color: var(--mh-text-1);
+    }
+    .mh-ai-drawer .mh-chip.is-emerald { background: linear-gradient(135deg, #059669, #10b981); color: #ffffff; border-color: transparent; box-shadow: 0 2px 8px rgba(5, 150, 105, 0.28); }
+    .mh-ai-drawer .mh-chip.is-blue { background: linear-gradient(135deg, #1d4ed8, #2563eb); color: #ffffff; border-color: transparent; box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28); }
+    .mh-ai-drawer .mh-chip.is-slate { background: #334155; color: #ffffff; border-color: transparent; }
+    .dark .mh-ai-drawer .mh-chip.is-slate { background: #475569; color: #f8fafc; }
+    .mh-ai-drawer .mh-chip.is-indigo { background: linear-gradient(135deg, #4f46e5, #6366f1); color: #ffffff; border-color: transparent; box-shadow: 0 2px 8px rgba(79, 70, 229, 0.28); }
+    .mh-ai-modal .mh-chip.is-rose { background: linear-gradient(135deg, #be123c, #e11d48); color: #ffffff; border-color: transparent; box-shadow: 0 2px 8px rgba(225, 29, 72, 0.28); }
+    .mh-ai-modal .mh-chip.is-dark { background: #0f172a; color: #ffffff; border-color: transparent; }
+    .dark .mh-ai-modal .mh-chip.is-dark { background: #f8fafc; color: #0f172a; border-color: transparent; }
+
+    /* Tables */
+    .mh-ai-drawer .mh-table-wrap {
+        border: 1px solid var(--mh-border);
+        border-radius: 12px;
+        overflow: hidden;
+        background-color: var(--mh-surface);
+    }
+    .mh-ai-drawer .mh-table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+        font-size: 11.5px;
+    }
+    .mh-ai-drawer .mh-table thead {
+        background-color: var(--mh-thead-bg);
+        color: var(--mh-text-2);
+        border-bottom: 1px solid var(--mh-border-strong);
+        position: sticky;
+        top: 0;
+        z-index: 2;
+    }
+    .mh-ai-drawer .mh-table th {
+        padding: 9px 11px;
+        font-weight: 800;
+        font-size: 11px;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+    }
+    .mh-ai-drawer .mh-table td {
+        padding: 9px 11px;
+        vertical-align: top;
+        border-bottom: 1px solid var(--mh-border);
+    }
+    .mh-ai-drawer .mh-table tbody tr:last-child td {
+        border-bottom: none;
+    }
+    .mh-ai-drawer .mh-row-import {
+        background-color: var(--mh-row-import-bg);
+        transition: background-color 0.14s ease;
+    }
+    .mh-ai-drawer .mh-row-import:hover {
+        background-color: var(--mh-row-import-hover);
+    }
+    .mh-ai-drawer .mh-row-import-target {
+        color: var(--mh-row-import-text);
+        font-weight: 700;
+    }
+    .mh-ai-drawer .mh-row-skip {
+        background-color: var(--mh-row-skip-bg);
+        color: var(--mh-text-3);
+        transition: background-color 0.14s ease;
+    }
+    .mh-ai-drawer .mh-row-skip:hover {
+        background-color: var(--mh-row-skip-hover);
+    }
+    .mh-ai-drawer .mh-row-error {
+        background-color: var(--mh-row-error-bg);
+    }
+
+    /* Segmented Control (4 Secondary Tabs) */
+    .mh-ai-drawer .mh-segmented {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 14px;
+        background-color: var(--mh-seg-track);
+        border: 1px solid var(--mh-border);
+        overflow-x: auto;
+    }
+    .mh-ai-drawer .mh-seg-btn {
+        flex: 1 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--mh-text-2);
+        white-space: nowrap;
+        transition: all 0.16s ease;
+        cursor: pointer;
+    }
+    .mh-ai-drawer .mh-seg-btn:hover {
+        color: var(--mh-text-1);
+        background-color: rgba(255, 255, 255, 0.55);
+    }
+    .dark .mh-ai-drawer .mh-seg-btn:hover {
+        background-color: rgba(255, 255, 255, 0.06);
+    }
+    .mh-ai-drawer .mh-seg-btn.is-active-violet {
+        background: linear-gradient(135deg, #6d28d9 0%, #7c3aed 100%);
+        color: #ffffff;
+        box-shadow: 0 3px 10px rgba(109, 40, 217, 0.30);
+    }
+    .mh-ai-drawer .mh-seg-btn.is-active-emerald {
+        background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+        color: #ffffff;
+        box-shadow: 0 3px 10px rgba(5, 150, 105, 0.30);
+    }
+    .mh-ai-drawer .mh-seg-btn.is-active-blue {
+        background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 100%);
+        color: #ffffff;
+        box-shadow: 0 3px 10px rgba(37, 99, 235, 0.30);
+    }
+    .mh-ai-drawer .mh-seg-btn.is-active-rose {
+        background: linear-gradient(135deg, #be123c 0%, #e11d48 100%);
+        color: #ffffff;
+        box-shadow: 0 3px 10px rgba(225, 29, 72, 0.30);
+    }
+
+    /* Alerts (High-contrast with left accent bar) */
+    .mh-ai-drawer .mh-alert,
+    .mh-ai-modal .mh-alert {
+        border-radius: 12px;
+        padding: 11px 14px;
+        font-size: 12px;
+        font-weight: 700;
+        border: 1px solid transparent;
+        border-left-width: 4px;
+        line-height: 1.5;
+    }
+    .mh-ai-drawer .mh-alert-rose, .mh-ai-modal .mh-alert-rose {
+        background-color: #fff1f2; border-color: #fecdd3; border-left-color: #e11d48; color: #9f1239;
+    }
+    .dark .mh-ai-drawer .mh-alert-rose, .dark .mh-ai-modal .mh-alert-rose {
+        background-color: rgba(225, 29, 72, 0.14); border-color: rgba(244, 63, 94, 0.28); border-left-color: #fb7185; color: #fecdd3;
+    }
+    .mh-ai-drawer .mh-alert-amber, .mh-ai-modal .mh-alert-amber {
+        background-color: #fffbeb; border-color: #fde68a; border-left-color: #d97706; color: #92400e;
+    }
+    .dark .mh-ai-drawer .mh-alert-amber, .dark .mh-ai-modal .mh-alert-amber {
+        background-color: rgba(245, 158, 11, 0.14); border-color: rgba(251, 191, 36, 0.28); border-left-color: #fbbf24; color: #fde68a;
+    }
+    .mh-ai-drawer .mh-alert-blue, .mh-ai-modal .mh-alert-blue {
+        background-color: #eff6ff; border-color: #bfdbfe; border-left-color: #2563eb; color: #1e40af;
+    }
+    .dark .mh-ai-drawer .mh-alert-blue, .dark .mh-ai-modal .mh-alert-blue {
+        background-color: rgba(59, 130, 246, 0.14); border-color: rgba(96, 165, 250, 0.28); border-left-color: #60a5fa; color: #bfdbfe;
+    }
+    .mh-ai-drawer .mh-alert-emerald, .mh-ai-modal .mh-alert-emerald {
+        background-color: #ecfdf5; border-color: #a7f3d0; border-left-color: #059669; color: #065f46;
+    }
+    .dark .mh-ai-drawer .mh-alert-emerald, .dark .mh-ai-modal .mh-alert-emerald {
+        background-color: rgba(16, 185, 129, 0.14); border-color: rgba(52, 211, 153, 0.28); border-left-color: #34d399; color: #a7f3d0;
+    }
+    .mh-ai-drawer .mh-alert-violet, .mh-ai-modal .mh-alert-violet {
+        background-color: #f5f3ff; border-color: #ddd6fe; border-left-color: #7c3aed; color: #4c1d95;
+    }
+    .dark .mh-ai-drawer .mh-alert-violet, .dark .mh-ai-modal .mh-alert-violet {
+        background-color: rgba(124, 58, 237, 0.14); border-color: rgba(167, 139, 250, 0.28); border-left-color: #a78bfa; color: #ede9fe;
+    }
+
+    /* Interactive candidate cards */
+    .mh-ai-drawer .mh-cand-card,
+    .mh-ai-modal .mh-cand-card {
+        background-color: var(--mh-surface);
+        border: 1px solid var(--mh-border);
+        border-radius: 12px;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .mh-ai-drawer .mh-cand-card:hover,
+    .mh-ai-modal .mh-cand-card:hover {
+        border-color: rgba(99, 102, 241, 0.45);
+        box-shadow: 0 2px 10px rgba(79, 70, 229, 0.08);
+    }
+    .mh-ai-drawer .mh-cand-card--danger:hover,
+    .mh-ai-modal .mh-cand-card--danger:hover {
+        border-color: rgba(225, 29, 72, 0.45);
+        box-shadow: 0 2px 10px rgba(225, 29, 72, 0.08);
+    }
+
+    /* Ticket page entry triggers (scoped class names for requests_admin.html) */
+    .mh-ai-trigger-btn {
+        background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
+        color: #ffffff;
+        box-shadow: 0 2px 8px rgba(79, 70, 229, 0.28);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        transition: transform 0.14s ease, box-shadow 0.16s ease, background 0.16s ease;
+    }
+    .mh-ai-trigger-btn:hover {
+        background: linear-gradient(135deg, #4338ca 0%, #4f46e5 100%);
+        box-shadow: 0 4px 12px rgba(79, 70, 229, 0.38);
+    }
+    .mh-ai-review-entry-btn {
+        background-color: #fff1f2;
+        color: #be123c;
+        border: 1px solid #fecdd3;
+        box-shadow: 0 1px 3px rgba(225, 29, 72, 0.08);
+        transition: all 0.15s ease;
+    }
+    .mh-ai-review-entry-btn:hover {
+        background-color: #ffe4e6;
+        border-color: #fda4af;
+        color: #9f1239;
+    }
+    .dark .mh-ai-review-entry-btn {
+        background-color: rgba(225, 29, 72, 0.16);
+        color: #fda4af;
+        border-color: rgba(251, 113, 133, 0.32);
+    }
+    .dark .mh-ai-review-entry-btn:hover {
+        background-color: rgba(225, 29, 72, 0.24);
+        border-color: rgba(251, 113, 133, 0.48);
+        color: #fecdd3;
+    }
+</style>
+
+<div x-data="requestAiApp({canApproveRequests: {{ can_approve_requests | tojson }}, isAdmin: {{ is_admin | tojson }}})" x-init="init()" x-cloak>
+    <!-- AI 助手侧滑抽屉 -->
+    <div x-show="open" class="fixed inset-0 z-[130] flex justify-end" x-cloak>
+        <div x-show="open" x-transition.opacity @click="closeDrawer()" class="absolute inset-0 bg-black/60 backdrop-blur-sm"></div>
+        <div x-show="open"
+             x-transition:enter="transition ease-out duration-200 transform"
+             x-transition:enter-start="translate-x-full"
+             x-transition:enter-end="translate-x-0"
+             x-transition:leave="transition ease-in duration-200 transform"
+             x-transition:leave-start="translate-x-0"
+             x-transition:leave-end="translate-x-full"
+             class="mh-ai-drawer relative w-full max-w-3xl h-full flex flex-col overflow-hidden">
+
+            <!-- Header -->
+            <div class="mh-header px-5 py-4 flex items-start justify-between gap-3 shrink-0">
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2.5">
+                        <span class="mh-brand-icon w-9 h-9 rounded-xl flex items-center justify-center shrink-0">
+                            <i class="fa-solid fa-wand-magic-sparkles text-sm"></i>
+                        </span>
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <h3 class="mh-t1 text-[17px] font-black tracking-tight truncate" x-text="transferForm.title || ticketItem?.title || ticketItem?.item_name || 'AI 工单助手'"></h3>
+                                <span class="mh-badge"
+                                      :class="ticketType === 'feedback' ? 'mh-badge-rose' : 'mh-badge-indigo'"
+                                      x-text="ticketType === 'feedback' ? '异常反馈' : '求片工单'"></span>
+                            </div>
+                            <!-- Metadata Pill Badges -->
+                            <div class="flex items-center gap-1.5 flex-wrap mt-2">
+                                <span x-show="transferForm.tmdb_id" class="mh-mono-pill" x-text="'TMDB #' + (transferForm.tmdb_id || '')"></span>
+                                <span x-show="transferForm.media_type === 'tv' && transferForm.season" class="mh-badge mh-badge-blue font-mono" x-text="'S' + String(transferForm.season || 0).padStart(2, '0')"></span>
+                                <span x-show="tmdbLookupInfo?.year" class="mh-mono-pill" x-text="tmdbLookupInfo?.year || ''"></span>
+                                <span x-show="analysis?.model" class="mh-badge mh-badge-indigo font-mono" x-text="analysis?.model || ''"></span>
+                                <span x-show="ticketType === 'feedback' && ticketItem?.id" class="mh-badge mh-badge-rose font-mono" x-text="'反馈 #' + (ticketItem?.id || '') + (ticketItem?.issue_type ? ' · ' + ticketItem.issue_type : '')"></span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button type="button" @click="runAnalyze()" :disabled="analyzing" class="mh-btn mh-btn-ghost px-3 py-2 text-[12px]">
+                        <i class="fa-solid fa-rotate" :class="analyzing ? 'animate-spin' : ''"></i>
+                        <span>重新诊断</span>
+                    </button>
+                    <button type="button" @click="closeDrawer()" class="mh-close-btn" title="关闭抽屉" aria-label="关闭抽屉">
+                        <i class="fa-solid fa-xmark text-sm"></i>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Main Scrollable Body -->
+            <div class="flex-1 overflow-y-auto mac-scrollbar p-5 space-y-4">
+
+                <!-- ================================================================ -->
+                <!-- HERO PANEL: 一键补全入库（首屏顶部主操作区） -->
+                <!-- ================================================================ -->
+                <div class="mh-hero p-4 sm:p-5 space-y-3">
+                    <div class="flex items-start justify-between gap-3 flex-wrap">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <span class="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-black tracking-wide">一键闭环</span>
+                                <h4 class="mh-t1 text-[15px] font-black tracking-tight">一键补全入库并验收</h4>
+                            </div>
+                            <p class="mh-t3 text-[12px] mt-1.5 leading-relaxed">
+                                粘贴任意 115 / 影巢 / re0.me 链接，或<strong class="mh-t1 font-bold">留空自动寻源</strong>（工单投稿 → 关联影巢 → 自动检索 HDHive），一次生成冻结预览并确认补全到 Emby 验收闭环。
+                            </p>
+                        </div>
+                        <button type="button" @click="searchHdhive(); activeTab = 'transfer'" :disabled="hdhiveSearching" class="mh-btn mh-btn-ghost px-3 py-2 text-[12px] shrink-0">
+                            <i class="fa-solid text-emerald-600 dark:text-emerald-400" :class="hdhiveSearching ? 'fa-spinner fa-spin' : 'fa-magnifying-glass'"></i>
+                            <span>检索影巢候选</span>
+                        </button>
+                    </div>
+
+                    <!-- TMDB ID + Type + Synced Official Title -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="grid grid-cols-2 gap-2.5">
+                            <div>
+                                <label class="mh-t2 block text-[12px] font-bold mb-1.5">目标 TMDB ID</label>
+                                <input type="number" x-model.number="transferForm.tmdb_id" @input="scheduleTmdbLookup(false)" @change="scheduleTmdbLookup(true)" class="mh-input font-mono font-bold">
+                            </div>
+                            <div>
+                                <label class="mh-t2 block text-[12px] font-bold mb-1.5">媒体类型</label>
+                                <select x-model="transferForm.media_type" @change="scheduleTmdbLookup(true)" class="mh-input font-bold">
+                                    <option value="tv">剧集 (TV)</option>
+                                    <option value="movie">电影 (Movie)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="flex items-center justify-between gap-2 mb-1.5">
+                                <label class="mh-t2 text-[12px] font-bold">目标片名（改 ID 自动同步）</label>
+                                <span x-show="tmdbLookupLoading" class="text-[11px] font-bold text-indigo-600 dark:text-indigo-400"><i class="fa-solid fa-spinner fa-spin mr-1"></i>反查 TMDB…</span>
+                                <span x-show="!tmdbLookupLoading && tmdbLookupInfo?.title" class="mh-badge mh-badge-emerald" x-text="'TMDB 同步' + (tmdbLookupInfo?.year ? ' · ' + tmdbLookupInfo.year : '')"></span>
+                                <span x-show="!tmdbLookupLoading && tmdbLookupError" class="text-[11px] font-bold text-rose-600 dark:text-rose-400" x-text="tmdbLookupError"></span>
+                            </div>
+                            <input type="text" x-model="transferForm.title" placeholder="自动同步 TMDB 正式片名" class="mh-input font-bold">
+                        </div>
+                    </div>
+
+                    <!-- Source Link + Receive Code + Library -->
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <div class="md:col-span-2">
+                            <label class="mh-t2 block text-[12px] font-bold mb-1.5">资源链接（115 / 影巢 / re0.me，留空则自动寻源）</label>
+                            <input type="text" x-model="transferForm.share_url" @input="transferForm.hdhive_slug = ''" placeholder="粘贴 115 / re0.me / hdhive.com 链接，或留空由 AI 自动寻源" class="mh-input font-mono">
+                        </div>
+                        <div class="grid grid-cols-2 gap-2.5">
+                            <div>
+                                <label class="mh-t2 block text-[12px] font-bold mb-1.5">提取码</label>
+                                <input type="text" x-model="transferForm.receive_code" placeholder="自动" class="mh-input font-mono">
+                            </div>
+                            <div>
+                                <label class="mh-t2 block text-[12px] font-bold mb-1.5">Emby 媒体库</label>
+                                <select x-model="transferForm.library_name" class="mh-input font-bold text-[12px]">
+                                    <option value="">自动匹配</option>
+                                    <template x-for="lib in (analysis?.available_libraries || [])" :key="lib.name">
+                                        <option :value="lib.name" x-text="lib.name"></option>
+                                    </template>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Options + Primary One-Click Action -->
+                    <div class="flex flex-wrap items-center justify-between gap-3 pt-1.5">
+                        <div class="flex flex-wrap items-center gap-3.5 text-[12px] font-bold mh-t2">
+                            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                                <input type="checkbox" x-model="transferForm.skip_existing" class="rounded text-emerald-600">
+                                <span>跳过 Emby 已有集</span>
+                            </label>
+                            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                                <input type="checkbox" x-model="transferForm.auto_fix_emby_tmdb" class="rounded text-blue-600">
+                                <span>自动补写缺失/错绑 TMDB ID</span>
+                            </label>
+                            <label x-show="ticketType === 'request'" class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                                <input type="checkbox" x-model="transferForm.record_ticket_event" class="rounded text-indigo-600">
+                                <span>验收后写工单记录</span>
+                            </label>
+                        </div>
+                        <button type="button" @click="generateOneClickPreview()" :disabled="previewLoading" class="mh-btn mh-btn-indigo px-4 py-2.5 text-[12px]">
+                            <i class="fa-solid" :class="previewLoading ? 'fa-spinner fa-spin' : 'fa-bolt'"></i>
+                            <span>一键生成完整入库预览</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Preview Error -->
+                <div x-show="previewError" class="mh-alert mh-alert-rose" x-text="previewError"></div>
+
+                <!-- ================================================================ -->
+                <!-- EXECUTION PROGRESS & COMPLETENESS VERIFICATION CARD (Top priority when job exists!) -->
+                <!-- ================================================================ -->
+                <div x-show="job" class="mh-card p-4 sm:p-5 space-y-3">
+                    <div class="flex items-start justify-between gap-2.5 flex-wrap">
+                        <div class="min-w-0 space-y-1.5">
+                            <h4 class="mh-t1 text-[14px] font-black flex items-center gap-2 flex-wrap">
+                                <i class="fa-solid fa-list-check text-indigo-600 dark:text-indigo-400"></i>
+                                <span>一键补全执行进度与条目完整度验收</span>
+                            </h4>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span x-show="isActiveJobStatus(job?.status) && !isTerminalJobStatus(job?.status)" class="mh-badge mh-badge-indigo">
+                                    <i class="fa-solid fa-spinner fa-spin mr-1"></i>后台持续执行中 · 关闭抽屉不中断
+                                </span>
+                                <span x-show="!isActiveJobStatus(job?.status) && restoredFromHistory" class="mh-badge mh-badge-slate">
+                                    <i class="fa-solid fa-clock-rotate-left mr-1"></i>已自动恢复上次执行记录
+                                </span>
+                                <span x-show="job?.plan_id" class="mh-mono-pill" x-text="'快照 ' + (job?.plan_id || '')"></span>
+                                <span x-show="job?.updated_at" class="mh-mono-pill" x-text="'更新 ' + (job?.updated_at || '')"></span>
+                            </div>
+                        </div>
+                        <span class="mh-badge font-mono shrink-0"
+                              :class="job?.status === 'completed' ? 'mh-badge-emerald' : (job?.status === 'partial' ? 'mh-badge-amber' : (job?.status === 'failed' ? 'mh-badge-rose' : 'mh-badge-indigo'))"
+                              x-text="'任务 #' + (job?.job_id || '') + ' · ' + jobStatusLabel(job?.status)"></span>
+                    </div>
+
+                    <p x-show="job?.status !== 'failed' || !(job?.error || job?.message)"
+                       class="mh-t1 text-[12px] font-bold" x-text="job?.message || ''"></p>
+
+                    <div x-show="job?.status === 'failed' && !jobVerification() && (job?.error || job?.message)" class="mh-alert mh-alert-rose text-[12px]">
+                        <i class="fa-solid fa-circle-exclamation mr-1.5"></i>
+                        <span x-text="job?.error || job?.message || '任务执行失败'"></span>
+                    </div>
+
+                    <div class="space-y-1.5">
+                        <template x-for="st in (job?.stages || [])" :key="st.key">
+                            <div class="mh-subcard flex items-center justify-between gap-2.5 px-3 py-2 text-[12px]">
+                                <div class="flex items-center gap-2 shrink-0">
+                                    <i class="fa-solid"
+                                       :class="st.status === 'done' ? 'fa-circle-check text-emerald-600 dark:text-emerald-400' : (st.status === 'failed' ? 'fa-circle-xmark text-rose-600 dark:text-rose-400' : (st.status === 'running' ? 'fa-spinner fa-spin text-indigo-600 dark:text-indigo-400' : 'fa-circle text-gray-400 dark:text-gray-600'))"></i>
+                                    <span class="mh-t1 font-bold" x-text="st.label"></span>
+                                    <span x-show="formatStageDuration(st.elapsed_ms)" class="mh-mono-code text-[10px]" x-text="formatStageDuration(st.elapsed_ms)"></span>
+                                </div>
+                                <span class="mh-t3 truncate text-right font-medium" x-text="st.detail"></span>
+                            </div>
+                        </template>
+                    </div>
+
+                    <!-- Completeness Before -> After / TMDB Target -->
+                    <div x-show="jobVerification()" class="space-y-2.5 pt-3 border-t border-gray-200 dark:border-white/10">
+                        <div class="mh-alert flex items-center justify-between flex-wrap gap-2"
+                             :class="jobVerification()?.passed ? 'mh-alert-emerald' : 'mh-alert-rose'">
+                            <span x-text="jobVerification()?.passed ? '验收通过（条目已补全）：预期项全部落地且 Emby 元数据完整' : '验收存在缺口：请核对下方标红条目与原因'"></span>
+                            <span class="mh-mono-pill" x-text="'落地一致 ' + (jobVerification()?.matched_count || 0) + ' / 预期 ' + (jobVerification()?.expected_count || 0)"></span>
+                        </div>
+
+                        <div x-show="jobCompleteness()?.summary_text" class="mh-subcard p-3 text-[12px] flex items-center justify-between flex-wrap gap-2">
+                            <span class="mh-t2 font-bold"><i class="fa-solid fa-chart-simple text-indigo-600 dark:text-indigo-400 mr-1.5"></i>条目完整度对比：</span>
+                            <span class="mh-mono-pill" x-text="jobCompleteness()?.summary_text || ''"></span>
+                        </div>
+
+                        <div class="mh-table-wrap">
+                            <div class="max-h-60 overflow-y-auto mac-scrollbar">
+                                <table class="mh-table">
+                                    <thead>
+                                        <tr>
+                                            <th>预期项</th>
+                                            <th>预期 Emby 路径</th>
+                                            <th>Emby 实际状态</th>
+                                            <th>验收结果</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <template x-for="v in (jobVerification()?.items || [])" :key="v.index">
+                                            <tr :class="v.status === 'matched' ? 'mh-row-import' : 'mh-row-error'">
+                                                <td class="mh-t1 font-mono font-bold" x-text="(v.episode_code || '') + ' · ' + (v.target_name || '')"></td>
+                                                <td class="mh-t3 font-mono text-[11px] break-all" x-text="v.expected_emby_path"></td>
+                                                <td class="font-mono text-[11px] break-all" :class="v.status === 'matched' ? 'mh-t2' : 'text-rose-600 dark:text-rose-300 font-bold'" x-text="(v.actual_emby_path || '未找到') + (v.actual_tmdb_id ? ' (TMDB:' + v.actual_tmdb_id + ')' : '')"></td>
+                                                <td class="whitespace-nowrap">
+                                                    <span class="mh-badge"
+                                                          :class="v.status === 'matched' ? 'mh-badge-emerald' : (v.status === 'missing' ? 'mh-badge-rose' : 'mh-badge-amber')"
+                                                          x-text="v.status === 'matched' ? '已验证一致' : (v.status === 'missing' ? '缺失' : '不一致')"></span>
+                                                </td>
+                                            </tr>
+                                        </template>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Terminal actions: allow starting a fresh preview or clearing last result -->
+                    <div x-show="!isActiveJobStatus(job?.status)" class="flex items-center justify-between gap-2.5 pt-2 border-t border-gray-200 dark:border-white/10 flex-wrap">
+                        <span class="mh-t3 text-[12px] font-medium">如需再次补全或更换资源链接，可清空上次结果并发起新一轮预览。</span>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <button type="button" @click="clearLastJobResult()" class="mh-btn mh-btn-ghost px-3 py-1.5 text-[12px]">
+                                <i class="fa-solid fa-eraser"></i>
+                                <span>清空上次结果</span>
+                            </button>
+                            <button type="button" @click="resetAndRegeneratePreview()" :disabled="previewLoading" class="mh-btn mh-btn-indigo px-3.5 py-1.5 text-[12px]">
+                                <i class="fa-solid" :class="previewLoading ? 'fa-spinner fa-spin' : 'fa-bolt'"></i>
+                                <span>重新生成新预览</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ================================================================ -->
+                <!-- FROZEN ONE-CLICK PREVIEW SNAPSHOT (Shown right below Hero / Progress) -->
+                <!-- ================================================================ -->
+                <div x-show="previewPlan" class="mh-snapshot p-4 sm:p-5 space-y-3">
+                    <div class="flex items-start justify-between gap-2.5 flex-wrap">
+                        <div class="min-w-0">
+                            <h4 class="mh-t1 text-[14px] font-black flex items-center gap-2 flex-wrap">
+                                <i class="fa-solid" :class="snapshotLocked() ? (snapshotStatus() === 'stale' ? 'fa-triangle-exclamation text-amber-500' : 'fa-circle-check text-emerald-600 dark:text-emerald-400') : 'fa-lock text-indigo-600 dark:text-indigo-400'"></i>
+                                <span x-text="snapshotLocked() ? snapshotStatusLabel() : '冻结入库预览快照（执行期零次调用 AI）'"></span>
+                                <span x-show="snapshotStatus() === 'completed'" class="mh-badge mh-badge-emerald">已完成</span>
+                                <span x-show="snapshotStatus() === 'stale'" class="mh-badge mh-badge-amber">需重生</span>
+                                <span x-show="!snapshotLocked() && restoredFromHistory && !job" class="mh-badge mh-badge-slate">已恢复上次预览</span>
+                            </h4>
+                            <div class="flex flex-wrap items-center gap-1.5 mt-2">
+                                <span class="mh-mono-pill" x-text="'快照 ' + (previewPlan?.plan_id || '')"></span>
+                                <span class="mh-mono-pill" x-text="'Hash ' + String(previewPlan?.plan_hash || '').slice(0, 12)"></span>
+                                <span x-show="!snapshotLocked() && (previewPlan?.prefiltered_existing || previewPlan?.pre_filtered_count || 0) > 0" class="mh-badge mh-badge-slate font-mono" x-text="'预过滤 ' + (previewPlan?.prefiltered_existing || previewPlan?.pre_filtered_count || 0) + ' 个已有集'"></span>
+                                <span x-show="(previewPlan?.llm_batch_count || 0) > 0" class="mh-badge mh-badge-indigo font-mono" x-text="'AI 分 ' + (previewPlan?.llm_batch_count || 0) + ' 批解析 ' + (previewPlan?.llm_sent_count || 0) + ' 个文件'"></span>
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <span class="mh-badge mh-badge-indigo" x-text="previewPlan?.source_discovery_label || discoveryLabel(previewPlan?.source_discovery)"></span>
+                            <span x-show="!snapshotLocked()" class="mh-badge mh-badge-emerald font-mono" x-text="'拟入库 ' + previewSelectedImportCount() + ' / 共 ' + (previewPlan?.total_videos || 0)"></span>
+                            <span x-show="snapshotLocked()" :class="snapshotStatus() === 'stale' ? 'mh-badge mh-badge-amber font-mono' : 'mh-badge mh-badge-emerald font-mono'" x-text="snapshotCountText()"></span>
+                        </div>
+                    </div>
+
+                    <!-- Completed / stale snapshot summary (never shows stale "拟入库" data) -->
+                    <div x-show="snapshotLocked()" :class="snapshotStatus() === 'stale' ? 'mh-alert mh-alert-rose' : 'mh-alert mh-alert-emerald'" class="flex items-start gap-2">
+                        <i class="fa-solid mt-0.5" :class="snapshotStatus() === 'stale' ? 'fa-triangle-exclamation' : 'fa-circle-check'"></i>
+                        <div class="min-w-0">
+                            <div class="font-bold" x-text="snapshotCountText()"></div>
+                            <div x-show="snapshotState?.completeness_summary" class="text-[11px] mt-0.5" x-text="snapshotState?.completeness_summary || ''"></div>
+                            <div x-show="snapshotState?.verification_error" class="text-[11px] mt-0.5 text-amber-700 dark:text-amber-300" x-text="'实时核验未完成：' + (snapshotState?.verification_error || '')"></div>
+                            <div x-show="snapshotState?.verified_at" class="text-[11px] mt-0.5" x-text="'核验时间 ' + (snapshotState?.verified_at || '')"></div>
+                        </div>
+                    </div>
+
+                    <!-- Completeness Forecast Strip (3 KPI Cards + Progress Bars) -->
+                    <div x-show="!snapshotLocked() && previewPlan?.completeness_before" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <!-- KPI 1: Regular Episodes -->
+                        <div class="mh-kpi">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="mh-t3 text-[11px] font-bold">正片完整度预估</span>
+                                <span class="mh-mono-code text-[10px] font-bold" x-text="kpiRegularStats().pct + '%'"></span>
+                            </div>
+                            <div class="mh-kpi-value"
+                                 :class="'mh-kpi-tone--' + kpiRegularStats().tone"
+                                 x-text="kpiRegularStats().before + ' → ' + kpiRegularStats().after + ' / ' + (kpiRegularStats().total || '?') + ' 集'"></div>
+                            <div class="mh-progress-track">
+                                <div class="mh-progress-fill"
+                                     :class="'mh-progress-fill--' + kpiRegularStats().tone"
+                                     :style="'width: ' + kpiRegularStats().pct + '%'"></div>
+                            </div>
+                        </div>
+
+                        <!-- KPI 2: Season 0 Specials -->
+                        <div class="mh-kpi">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="mh-t3 text-[11px] font-bold">Season 0 特别篇</span>
+                                <span class="mh-mono-code text-[10px] font-bold" x-text="kpiSpecialStats().pct + '%'"></span>
+                            </div>
+                            <div class="mh-kpi-value"
+                                 :class="'mh-kpi-tone--' + kpiSpecialStats().tone"
+                                 x-text="kpiSpecialStats().before + ' → ' + kpiSpecialStats().after + ' / ' + kpiSpecialStats().total + ' 集'"></div>
+                            <div class="mh-progress-track">
+                                <div class="mh-progress-fill"
+                                     :class="'mh-progress-fill--' + kpiSpecialStats().tone"
+                                     :style="'width: ' + kpiSpecialStats().pct + '%'"></div>
+                            </div>
+                        </div>
+
+                        <!-- KPI 3: Verified Title & Engine -->
+                        <div class="mh-kpi">
+                            <div class="flex items-center justify-between gap-1.5">
+                                <span class="mh-t3 text-[11px] font-bold">校验片名与模型</span>
+                                <span x-show="previewPlan?.title_auto_synced" class="mh-badge mh-badge-emerald text-[10px]">已同步</span>
+                            </div>
+                            <div class="mh-t1 text-[14px] font-black truncate" x-text="previewPlan?.title || '-'"></div>
+                            <div class="flex items-center gap-1.5">
+                                <span class="mh-mono-code text-[10px] font-bold truncate" x-text="(previewPlan?.model || previewPlan?.engine || 'ai')"></span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Title Mismatch Alert -->
+                    <div x-show="previewPlan?.title_match === false" class="mh-alert mh-alert-rose">
+                        <i class="fa-solid fa-triangle-exclamation mr-1.5"></i>
+                        <span x-text="previewPlan?.mismatch_reason || '分享内容与目标作品不一致，已拦截执行'"></span>
+                    </div>
+
+                    <!-- Planned Auto Emby TMDB Fix Notice -->
+                    <div x-show="previewPlan?.planned_emby_tmdb_fix?.needed" class="mh-alert mh-alert-blue">
+                        <i class="fa-solid fa-wrench mr-1.5"></i>
+                        <span>附带自动修正步骤：</span><span x-text="previewPlan?.planned_emby_tmdb_fix?.reason || ''"></span>
+                    </div>
+
+                    <!-- Pending Delete Review Notice (NEVER auto-deletes) -->
+                    <div x-show="previewPlan?.delete_review_approval || (previewPlan?.delete_review_candidates || []).length" class="mh-alert mh-alert-amber flex items-center justify-between gap-2.5 flex-wrap">
+                        <span>
+                            <i class="fa-solid fa-shield-halved mr-1.5"></i>
+                            <span x-text="previewPlan?.delete_review_approval ? ('检测到重复/错刮削条目，已自动生成待主管理员审核单 #' + (previewPlan?.delete_review_approval?.approval_id || '') + '（绝不自动删除）') : ('检测到 ' + (previewPlan?.delete_review_candidates || []).length + ' 项疑似重复/错刮削条目，需主管理员人工审核')"></span>
+                        </span>
+                        <button type="button" @click="activeTab = 'delete'" class="mh-btn mh-btn-amber px-3 py-1.5 text-[11px] shrink-0">查看审核单</button>
+                    </div>
+
+                    <!-- Paths Summary -->
+                    <div class="mh-subcard grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 text-[12px]">
+                        <div class="break-all">
+                            <span class="mh-t3 font-bold">解析 115 链接：</span>
+                            <span class="mh-mono-code break-all" x-text="previewPlan?.resolved_share_url || '-'"></span>
+                        </div>
+                        <div class="break-all">
+                            <span class="mh-t3 font-bold">目标 Emby 媒体库：</span>
+                            <span class="mh-badge mh-badge-emerald" x-text="previewPlan?.library_name || '已存在条目目录'"></span>
+                        </div>
+                        <div class="break-all">
+                            <span class="mh-t3 font-bold">目标 115 正式路径：</span>
+                            <span class="mh-mono-code break-all" x-text="previewPlan?.target_115_path || '-'"></span>
+                        </div>
+                        <div class="break-all">
+                            <span class="mh-t3 font-bold">目标 Emby 落地目录：</span>
+                            <span class="mh-mono-code break-all" x-text="previewPlan?.local_emby_path || '-'"></span>
+                        </div>
+                    </div>
+
+                    <!-- Filter Chips for Large Shares -->
+                    <div x-show="!snapshotLocked()" class="flex flex-wrap items-center gap-2">
+                        <button type="button" @click="previewFilter = 'import'" :class="previewFilter === 'import' ? 'is-emerald' : ''" class="mh-chip">
+                            <span>仅待入库</span>
+                            <span class="font-mono" x-text="'(' + previewSelectedImportCount() + ')'"></span>
+                        </button>
+                        <button type="button" @click="previewFilter = 'special'" :class="previewFilter === 'special' ? 'is-blue' : ''" class="mh-chip">
+                            <span>Season 0 特别篇</span>
+                            <span class="font-mono" x-text="'(' + previewSpecialCount() + ')'"></span>
+                        </button>
+                        <button type="button" @click="previewFilter = 'skip'" :class="previewFilter === 'skip' ? 'is-slate' : ''" class="mh-chip">
+                            <span>已跳过</span>
+                            <span class="font-mono" x-text="'(' + ((previewPlan?.total_videos || 0) - previewSelectedImportCount()) + ')'"></span>
+                        </button>
+                        <button type="button" @click="previewFilter = 'all'" :class="previewFilter === 'all' ? 'is-indigo' : ''" class="mh-chip">
+                            <span>全部</span>
+                            <span class="font-mono" x-text="'(' + (previewPlan?.total_videos || 0) + ')'"></span>
+                        </button>
+                    </div>
+
+                    <!-- File-by-file Preview Table -->
+                    <div x-show="!snapshotLocked()" class="mh-table-wrap">
+                        <div class="max-h-64 overflow-y-auto mac-scrollbar">
+                            <table class="mh-table">
+                                <thead>
+                                    <tr>
+                                        <th class="w-12 text-center">入库</th>
+                                        <th>源文件 → 最终规范文件名</th>
+                                        <th>预计 Emby 路径 / 季集</th>
+                                        <th>说明</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <template x-for="m in filteredPreviewMappings()" :key="m.index">
+                                        <tr :class="(previewOverrides[m.index] || m.action) === 'import' ? 'mh-row-import' : 'mh-row-skip'">
+                                            <td class="text-center">
+                                                <input type="checkbox" :checked="(previewOverrides[m.index] || m.action) === 'import'" @change="togglePreviewMapping(m.index)" class="rounded text-emerald-600 cursor-pointer">
+                                            </td>
+                                            <td class="font-mono">
+                                                <div class="mh-t3 text-[11px] break-all" x-text="m.path"></div>
+                                                <div class="mh-row-import-target text-[12px] mt-1 break-all" x-show="(previewOverrides[m.index] || m.action) === 'import'">
+                                                    <i class="fa-solid fa-arrow-right mr-1"></i><span x-text="m.target_name"></span>
+                                                </div>
+                                            </td>
+                                            <td class="font-mono">
+                                                <span x-show="m.episode_code"
+                                                      :class="m.is_special ? 'mh-badge mh-badge-blue' : 'mh-badge mh-badge-indigo'"
+                                                      class="mb-1"
+                                                      x-text="(m.episode_code || '') + (m.is_special ? ' 特别篇' : '')"></span>
+                                                <div class="mh-t3 text-[11px] break-all" x-text="(previewOverrides[m.index] || m.action) === 'import' ? (m.expected_emby_path || '') : '已跳过'"></div>
+                                            </td>
+                                            <td class="mh-t2 text-[12px] font-medium" x-text="m.reason"></td>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                            <div x-show="filteredPreviewMappings().length === 0" class="mh-t3 p-5 text-center text-[12px] font-semibold">当前筛选条件下无条目（可切换「全部」查看）</div>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-3 pt-1 flex-wrap">
+                        <span class="mh-t3 text-[12px] leading-relaxed">
+                            <i class="fa-solid fa-shield-halved text-emerald-600 dark:text-emerald-400 mr-1"></i>
+                            <span x-show="snapshotStatus() === 'completed'">本次快照已完成入库并通过验收，主操作已锁定；重新核验只读取 Emby，不会触发 115 转存。</span>
+                            <span x-show="snapshotStatus() === 'verified'">Emby 存在性已确认，无需重复执行；如需新增集数，请重新生成新预览。</span>
+                            <span x-show="snapshotStatus() === 'stale'">快照与当前 Emby 不一致，已锁定执行；请重新核验或重新生成新预览。</span>
+                            <span x-show="!snapshotLocked()">确认后严格按冻结快照执行（零次再调 AI），自动完成 115 归档 → CMS 同步 → Emby 轮询 → TMDB 补绑 → 完整度验收</span>
+                        </span>
+                        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button type="button" @click="reverifySnapshot()" :disabled="restoringState" class="mh-btn mh-btn-ghost px-3 py-2 text-[12px]">
+                                <i class="fa-solid fa-arrows-rotate"></i>
+                                <span>重新核验 Emby</span>
+                            </button>
+                            <button type="button" @click="resetAndRegeneratePreview()" :disabled="previewLoading || (job && isActiveJobStatus(job.status))" class="mh-btn mh-btn-indigo px-3 py-2 text-[12px]">
+                                <i class="fa-solid" :class="previewLoading ? 'fa-spinner fa-spin' : 'fa-bolt'"></i>
+                                <span>重新生成新预览</span>
+                            </button>
+                            <button type="button" @click="executeLockedPlan()" :disabled="executing || snapshotLocked() || !canExecutePreview()" :class="snapshotLocked() ? 'mh-btn mh-btn-ghost px-5 py-2.5 text-[12px] shrink-0 opacity-70 cursor-not-allowed' : 'mh-btn mh-btn-emerald px-5 py-2.5 text-[12px] shrink-0'">
+                                <i class="fa-solid" :class="executing ? 'fa-spinner fa-spin' : (snapshotLocked() ? 'fa-lock' : 'fa-check-double')"></i>
+                                <span x-text="snapshotMainLabel()"></span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ================================================================ -->
+                <!-- ADVANCED STEP-BY-STEP TABS (Segmented Control 分段胶囊导航) -->
+                <!-- ================================================================ -->
+                <div class="pt-2 space-y-4">
+                    <div class="mh-segmented no-scrollbar">
+                        <button type="button" @click="activeTab = 'diagnosis'"
+                                :class="activeTab === 'diagnosis' ? 'is-active-violet' : ''"
+                                class="mh-seg-btn">
+                            <i class="fa-solid fa-stethoscope"></i>
+                            <span>AI 诊断</span>
+                        </button>
+                        <button type="button" @click="activeTab = 'transfer'"
+                                :class="activeTab === 'transfer' ? 'is-active-emerald' : ''"
+                                class="mh-seg-btn">
+                            <i class="fa-solid fa-cloud-arrow-up"></i>
+                            <span>影巢检索 / 高级转存</span>
+                        </button>
+                        <button type="button" @click="activeTab = 'fix'"
+                                :class="activeTab === 'fix' ? 'is-active-blue' : ''"
+                                class="mh-seg-btn">
+                            <i class="fa-solid fa-screwdriver-wrench"></i>
+                            <span>修正 TMDB / Emby</span>
+                        </button>
+                        <button type="button" @click="activeTab = 'delete'"
+                                :class="activeTab === 'delete' ? 'is-active-rose' : ''"
+                                class="mh-seg-btn">
+                            <i class="fa-solid fa-shield-halved"></i>
+                            <span>删除人工审核</span>
+                            <span x-show="(analysis?.pending_approvals || []).length > 0" x-text="(analysis?.pending_approvals || []).length" class="px-1.5 py-0.5 rounded-full text-[10px] bg-black/20 font-mono"></span>
+                        </button>
+                    </div>
+
+                    <!-- Loading / Error -->
+                    <div x-show="analyzing" class="mh-alert mh-alert-violet flex items-center gap-3">
+                        <i class="fa-solid fa-spinner fa-spin text-lg shrink-0"></i>
+                        <div>
+                            <p class="mh-t1 text-[13px] font-bold">正在联合 Emby、TMDB 与统一 AI 模型进行诊断...</p>
+                            <p class="mh-t3 text-[12px] font-medium mt-0.5">将自动检查现有入库条目、同片名错刮削与工单关联链接</p>
+                        </div>
+                    </div>
+                    <div x-show="analyzeError" class="mh-alert mh-alert-rose" x-text="analyzeError"></div>
+
+                    <!-- TAB 1: DIAGNOSIS -->
+                    <div x-show="activeTab === 'diagnosis' && analysis" class="space-y-4">
+                        <div class="mh-alert mh-alert-violet space-y-2.5">
+                            <div class="flex items-center justify-between gap-2 flex-wrap">
+                                <span class="text-[12px] font-black"><i class="fa-solid fa-sparkles mr-1.5"></i>AI 诊断结论</span>
+                                <span class="mh-mono-pill" x-text="(analysis?.diagnosis?.issue_category || 'other') + ' · 置信度: ' + (analysis?.diagnosis?.confidence || 'medium')"></span>
+                            </div>
+                            <p class="mh-t1 text-[14px] font-bold leading-relaxed" x-text="analysis?.diagnosis?.summary || ''"></p>
+                            <ul x-show="(analysis?.diagnosis?.notes || []).length" class="mh-t2 list-disc pl-4 space-y-1 text-[12px] font-medium">
+                                <template x-for="(note, idx) in (analysis?.diagnosis?.notes || [])" :key="idx">
+                                    <li x-text="note"></li>
+                                </template>
+                            </ul>
+                            <div class="flex flex-wrap gap-2 pt-1">
+                                <button type="button" @click="generateOneClickPreview()" :disabled="previewLoading" class="mh-btn mh-btn-emerald px-3 py-1.5 text-[12px]">
+                                    <i class="fa-solid fa-bolt"></i><span>一键生成补全预览</span>
+                                </button>
+                                <button type="button" @click="activeTab = 'fix'" class="mh-btn mh-btn-blue px-3 py-1.5 text-[12px]">
+                                    <i class="fa-solid fa-screwdriver-wrench"></i><span>前往 TMDB / Emby 修正</span>
+                                </button>
+                                <button type="button" @click="activeTab = 'delete'" class="mh-btn mh-btn-rose px-3 py-1.5 text-[12px]">
+                                    <i class="fa-solid fa-shield-halved"></i><span>查看删除人工审核</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Existing Links -->
+                        <div x-show="(analysis?.existing_links || []).length" class="mh-card p-4 space-y-2.5">
+                            <h4 class="mh-t1 text-[13px] font-black"><i class="fa-solid fa-link text-indigo-600 dark:text-indigo-400 mr-1.5"></i>工单已有链接（点击直接生成一键预览）</h4>
+                            <div class="space-y-2">
+                                <template x-for="(lnk, idx) in (analysis?.existing_links || [])" :key="idx">
+                                    <div class="mh-subcard flex items-center justify-between gap-2.5 p-2.5">
+                                        <div class="min-w-0 flex items-center gap-2 flex-wrap">
+                                            <span class="mh-badge mh-badge-indigo shrink-0" x-text="lnk.label || sourceKindLabel(lnk.kind)"></span>
+                                            <span class="mh-mono-code break-all" x-text="lnk.url"></span>
+                                        </div>
+                                        <button type="button" @click="useExistingLink(lnk)" class="mh-btn mh-btn-emerald shrink-0 px-3 py-1.5 text-[11px]">带入预览</button>
+                                    </div>
+                                </template>
+                            </div>
+                        </div>
+
+                        <!-- Verified season coverage fact -->
+                        <div x-show="analysis?.season_coverage" class="mh-alert"
+                             :class="analysis?.season_coverage?.status === 'confirmed_complete' ? 'mh-alert-emerald' : (analysis?.season_coverage?.status === 'unknown' ? 'mh-alert-amber' : 'mh-alert-rose')">
+                            <div class="flex items-center justify-between gap-2 flex-wrap">
+                                <span class="text-[12px] font-black"><i class="fa-solid fa-list-check mr-1.5"></i>目标季逐集完整度</span>
+                                <span class="mh-mono-pill"
+                                      x-text="(analysis?.season_coverage?.status === 'confirmed_complete' ? '已确认完整' : (analysis?.season_coverage?.status === 'confirmed_partial' ? '已确认缺集' : (analysis?.season_coverage?.status === 'confirmed_empty' ? '已确认空库' : '无法确认')))"></span>
+                            </div>
+                            <p class="mh-t1 text-[13px] font-bold mt-1"
+                               x-text="analysis?.season_coverage?.expected_count === null ? ('已查询到 ' + (analysis?.season_coverage?.present_count || 0) + ' 集，但 TMDB 预期未知') : ((analysis?.season_coverage?.present_count || 0) + ' / ' + (analysis?.season_coverage?.expected_count || 0) + ' 集')"></p>
+                            <p x-show="(analysis?.season_coverage?.missing_episodes || []).length"
+                               class="mh-t2 text-[11px] font-medium mt-1 break-all"
+                               x-text="'缺集：' + (analysis?.season_coverage?.missing_episodes || []).map(n => 'E' + n).join(' / ')"></p>
+                            <p x-show="analysis?.season_coverage?.diagnostic"
+                               class="mh-t3 text-[11px] font-medium mt-1"
+                               x-text="'诊断：' + (analysis?.season_coverage?.diagnostic || '')"></p>
+                        </div>
+
+                        <!-- Emby Matching Status -->
+                        <div class="mh-card p-4 space-y-2.5">
+                            <h4 class="mh-t1 text-[13px] font-black"><i class="fa-solid fa-server text-emerald-600 dark:text-emerald-400 mr-1.5"></i>Emby 当前匹配状态</h4>
+                            <div x-show="!(analysis?.emby_matches?.exact?.length) && !(analysis?.emby_matches?.by_name?.length)" class="mh-t3 text-[12px] font-medium">Emby 中暂未发现精确匹配或同名条目。</div>
+                            <template x-for="it in [...(analysis?.emby_matches?.exact || []), ...(analysis?.emby_matches?.by_name || [])]" :key="it.emby_item_id">
+                                <div class="mh-subcard p-3 flex flex-col gap-1.5">
+                                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                                        <span class="mh-t1 text-[12px] font-bold" x-text="(it.name || '') + (it.year ? ' (' + it.year + ')' : '')"></span>
+                                        <span class="mh-mono-pill" x-text="(it.type || 'Item') + ' · ID:' + (it.emby_item_id || '') + ' · TMDB:' + (it.tmdb_id || '无')"></span>
+                                    </div>
+                                    <div class="text-[11px] break-all">
+                                        <span class="mh-t3 font-bold">Emby 路径：</span>
+                                        <span class="mh-mono-code break-all" x-text="it.path || '无'"></span>
+                                    </div>
+                                    <div x-show="it.cloud115_path" class="text-[11px] break-all">
+                                        <span class="mh-t3 font-bold">115 对应路径：</span>
+                                        <span class="mh-mono-code break-all" x-text="it.cloud115_path || ''"></span>
+                                    </div>
+                                    <div x-show="it.season_coverage" class="text-[11px]">
+                                        <span class="mh-t3 font-bold">目标季分集：</span>
+                                        <span class="font-bold"
+                                              :class="it.season_coverage?.status === 'confirmed_complete' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'"
+                                              x-text="it.season_coverage?.expected_count === null ? ('已查询 ' + (it.season_coverage?.present_count || 0) + ' 集（预期未知）') : ((it.season_coverage?.present_count || 0) + ' / ' + (it.season_coverage?.expected_count || 0) + ' 集')"></span>
+                                    </div>
+                                </div>
+                            </template>
+                        </div>
+
+                        <!-- TMDB Candidates -->
+                        <div x-show="(analysis?.tmdb_candidates || []).length" class="mh-card p-4 space-y-2.5">
+                            <h4 class="mh-t1 text-[13px] font-black"><i class="fa-solid fa-film text-blue-600 dark:text-blue-400 mr-1.5"></i>TMDB 候选对比（点击选用修正）</h4>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <template x-for="cand in (analysis?.tmdb_candidates || [])" :key="(cand.media_type || '') + '_' + cand.tmdb_id">
+                                    <button type="button" @click="pickTmdbCandidate(cand)" class="mh-cand-card text-left p-3 space-y-1.5 cursor-pointer">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <span class="mh-t1 text-[12px] font-bold truncate" x-text="cand.title"></span>
+                                            <span class="mh-badge mh-badge-blue font-mono shrink-0" x-text="String(cand.media_type || '').toUpperCase() + ' #' + (cand.tmdb_id || '')"></span>
+                                        </div>
+                                        <div class="mh-t3 text-[11px] truncate font-medium" x-text="(cand.year || '未知年份') + (cand.original_title ? ' · ' + cand.original_title : '')"></div>
+                                    </button>
+                                </template>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- TAB 2: HDHIVE SEARCH & ADVANCED TRANSFER OPTIONS -->
+                    <div x-show="activeTab === 'transfer'" class="space-y-4">
+                        <div class="mh-card p-4 sm:p-5 space-y-3">
+                            <div class="flex items-center justify-between flex-wrap gap-2">
+                                <h4 class="mh-t1 text-[14px] font-black"><i class="fa-solid fa-magnifying-glass text-emerald-600 dark:text-emerald-400 mr-1.5"></i>影巢 115 资源检索与高级微调</h4>
+                                <button type="button" @click="searchHdhive()" :disabled="hdhiveSearching" class="mh-btn mh-btn-emerald px-3.5 py-2 text-[12px]">
+                                    <i class="fa-solid" :class="hdhiveSearching ? 'fa-spinner fa-spin' : 'fa-magnifying-glass'"></i>
+                                    <span>AI 检索影巢</span>
+                                </button>
+                            </div>
+
+                            <div>
+                                <label class="mh-t2 block text-[12px] font-bold mb-1.5">额外整理提示（可选，例如：第 2 季从 01 开始 / 特别篇保留 S00）</label>
+                                <input type="text" x-model="transferForm.hint" placeholder="留空按 TMDB 自动识别正片与 Season 0 特别篇" class="mh-input">
+                            </div>
+
+                            <div class="flex justify-end">
+                                <button type="button" @click="generatePreview()" :disabled="previewLoading" class="mh-btn mh-btn-violet px-4 py-2 text-[12px]">
+                                    <i class="fa-solid" :class="previewLoading ? 'fa-spinner fa-spin' : 'fa-eye'"></i>
+                                    <span>按当前参数重新生成预览</span>
+                                </button>
+                            </div>
+
+                            <!-- HDHive Candidate Results -->
+                            <div x-show="hdhiveError" class="mh-alert mh-alert-amber" x-text="hdhiveError"></div>
+                            <div x-show="hdhiveResults.length" class="space-y-2.5 pt-3 border-t border-gray-200 dark:border-white/10">
+                                <p class="mh-t2 text-[12px] font-bold">影巢 115 候选资源（按 AI 匹配度排序，点击直接生成预览）：</p>
+                                <div class="max-h-60 overflow-y-auto mac-scrollbar space-y-2 pr-1">
+                                    <template x-for="(res, idx) in hdhiveResults" :key="res.slug || idx">
+                                        <div class="mh-cand-card p-3 flex items-center justify-between gap-2.5">
+                                            <div class="min-w-0 flex-1">
+                                                <div class="mh-t1 text-[12px] font-bold truncate" x-text="res.title"></div>
+                                                <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                                    <span class="mh-badge" :class="res.is_free ? 'mh-badge-emerald' : 'mh-badge-amber'" x-text="res.is_free ? '免费/已解锁' : ((res.unlock_points || 0) + ' 积分')"></span>
+                                                    <span x-show="res.share_size" class="mh-mono-pill" x-text="res.share_size || ''"></span>
+                                                    <span class="mh-badge mh-badge-indigo font-mono" x-text="'AI评分 ' + (res.ai_score ?? '-')"></span>
+                                                </div>
+                                            </div>
+                                            <button type="button" @click="selectHdhiveCandidate(res)" class="mh-btn mh-btn-violet shrink-0 px-3.5 py-2 text-[12px]">选用并预览</button>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- TAB 3: FIX TMDB / EMBY -->
+                    <div x-show="activeTab === 'fix'" class="space-y-4">
+                        <div class="mh-card p-4 sm:p-5 space-y-3">
+                            <h4 class="mh-t1 text-[14px] font-black"><i class="fa-solid fa-screwdriver-wrench text-blue-600 dark:text-blue-400 mr-1.5"></i>修正工单 TMDB 与 Emby 条目元数据</h4>
+                            <div class="mh-subcard grid grid-cols-2 gap-3 p-3.5 text-[12px] font-mono">
+                                <div class="space-y-1">
+                                    <div class="mh-t3 font-bold mh-sans text-[11px]">修正前（当前工单）</div>
+                                    <div class="mh-t1 font-bold" x-text="'TMDB: ' + (ticketItem?.tmdb_id || '无')"></div>
+                                    <div class="mh-t2" x-text="'类型: ' + (ticketItem?.media_type || '未知') + ' · 季: ' + (ticketItem?.season ?? 0)"></div>
+                                </div>
+                                <div class="border-l border-gray-300 dark:border-white/10 pl-3 space-y-1">
+                                    <div class="text-blue-700 dark:text-blue-300 font-bold mh-sans text-[11px]">修正后（将应用）</div>
+                                    <div class="font-black text-blue-700 dark:text-blue-300" x-text="'TMDB: ' + (fixForm.new_tmdb_id || '未填')"></div>
+                                    <div class="mh-t2" x-text="'类型: ' + fixForm.new_media_type + ' · 季: ' + (fixForm.new_media_type === 'movie' ? 0 : fixForm.new_season)"></div>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div>
+                                    <label class="mh-t2 block text-[12px] font-bold mb-1.5">新 TMDB ID</label>
+                                    <input type="number" x-model.number="fixForm.new_tmdb_id" @input="scheduleFixTmdbLookup(false)" @change="scheduleFixTmdbLookup(true)" class="mh-input font-mono font-bold">
+                                </div>
+                                <div>
+                                    <label class="mh-t2 block text-[12px] font-bold mb-1.5">媒体类型</label>
+                                    <select x-model="fixForm.new_media_type" @change="scheduleFixTmdbLookup(true)" class="mh-input font-bold">
+                                        <option value="tv">剧集 (tv)</option>
+                                        <option value="movie">电影 (movie)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="mh-t2 block text-[12px] font-bold mb-1.5">季号 (TV)</label>
+                                    <input type="number" min="0" max="99" :disabled="fixForm.new_media_type === 'movie'" x-model.number="fixForm.new_season" class="mh-input font-mono font-bold">
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                    <div class="flex items-center justify-between mb-1.5">
+                                        <label class="mh-t2 text-[12px] font-bold">新标题（改 ID 自动同步）</label>
+                                        <span x-show="fixLookupLoading" class="text-[11px] text-blue-600 dark:text-blue-400 font-bold"><i class="fa-solid fa-spinner fa-spin mr-1"></i>同步中…</span>
+                                    </div>
+                                    <input type="text" x-model="fixForm.new_title" class="mh-input font-bold">
+                                </div>
+                                <div>
+                                    <label class="mh-t2 block text-[12px] font-bold mb-1.5">要修正的 Emby ItemId（可选）</label>
+                                    <input type="text" list="request-ai-emby-items" x-model="fixForm.emby_item_id" placeholder="留空仅改工单并按新 TMDB 刷新" class="mh-input font-mono">
+                                    <datalist id="request-ai-emby-items">
+                                        <template x-for="it in [...(analysis?.emby_matches?.exact || []), ...(analysis?.emby_matches?.by_name || [])]" :key="it.emby_item_id">
+                                            <option :value="it.emby_item_id" x-text="(it.name || '') + ' (TMDB:' + (it.tmdb_id || '无') + ')'"></option>
+                                        </template>
+                                    </datalist>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label class="mh-t2 block text-[12px] font-bold mb-1.5">修正原因（写入时间线）</label>
+                                <input type="text" x-model="fixForm.reason" placeholder="例如：原工单 TMDB ID 错配或 Emby 刮削错误" class="mh-input">
+                            </div>
+
+                            <div class="flex flex-wrap gap-4 text-[12px] font-bold mh-t2">
+                                <label x-show="ticketType === 'request'" class="inline-flex items-center gap-1.5 cursor-pointer select-none"><input type="checkbox" x-model="fixForm.update_ticket" class="rounded text-blue-600">更新求片工单记录</label>
+                                <label class="inline-flex items-center gap-1.5 cursor-pointer select-none"><input type="checkbox" x-model="fixForm.update_emby" class="rounded text-blue-600">修正 Emby ProviderIds.Tmdb</label>
+                                <label class="inline-flex items-center gap-1.5 cursor-pointer select-none"><input type="checkbox" x-model="fixForm.refresh_emby" class="rounded text-blue-600">触发 Emby 元数据刷新</label>
+                            </div>
+
+                            <div class="flex justify-end">
+                                <button type="button" @click="applyFix()" :disabled="fixSaving" class="mh-btn mh-btn-blue px-5 py-2.5 text-[12px]">
+                                    <i class="fa-solid" :class="fixSaving ? 'fa-spinner fa-spin' : 'fa-check'"></i>
+                                    <span>应用修正并刷新 Emby</span>
+                                </button>
+                            </div>
+
+                            <div x-show="fixResult" class="mh-alert mh-alert-emerald">
+                                已完成修正：工单更新=<span x-text="fixResult?.ticket?.updated ? '是' : '否'"></span>，Emby ProviderIds 更新=<span x-text="fixResult?.emby?.updated ? '是' : '否'"></span>，Emby 刷新=<span x-text="fixResult?.emby?.refreshed ? '已触发' : '未触发'"></span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- TAB 4: DELETE HUMAN REVIEW -->
+                    <div x-show="activeTab === 'delete'" class="space-y-4">
+                        <div class="mh-alert mh-alert-amber flex items-start gap-2.5">
+                            <i class="fa-solid fa-shield-halved mt-0.5 shrink-0"></i>
+                            <span>安全红线：删除 Emby 条目或 115 文件严禁 AI 直接执行。子管理员与主管理员均可勾选目标生成待审核变更单；最终批准执行删除仅限主管理员操作。</span>
+                        </div>
+
+                        <!-- Submit new delete approval -->
+                        <div class="mh-card p-4 sm:p-5 space-y-3">
+                            <h4 class="mh-t1 text-[14px] font-black"><i class="fa-solid fa-file-circle-plus text-rose-600 dark:text-rose-400 mr-1.5"></i>生成删除待审核变更单</h4>
+                            <div x-show="!deleteCandidatePool.length" class="mh-t3 text-[12px] font-medium">当前未检测到关联的 Emby 条目或 115 路径候选。</div>
+                            <div x-show="deleteCandidatePool.length" class="space-y-2.5">
+                                <template x-for="cand in deleteCandidatePool" :key="cand._uid">
+                                    <label class="mh-cand-card mh-cand-card--danger flex items-start gap-3 p-3 cursor-pointer">
+                                        <input type="checkbox" x-model="cand.checked" class="mt-1 rounded text-rose-600 shrink-0">
+                                        <div class="min-w-0 flex-1 space-y-1">
+                                            <div class="flex items-center gap-2 flex-wrap">
+                                                <span class="mh-badge" :class="cand.kind === 'emby' ? 'mh-badge-indigo' : 'mh-badge-amber'" x-text="cand.kind === 'emby' ? 'Emby 条目' : '115 文件/目录'"></span>
+                                                <span class="mh-t1 text-[12px] font-bold" x-text="cand.label"></span>
+                                            </div>
+                                            <div x-show="cand.emby_item_id" class="text-[11px] break-all">
+                                                <span class="mh-t3 font-bold">Emby ItemId：</span>
+                                                <span class="mh-mono-code break-all" x-text="(cand.emby_item_id || '') + (cand.emby_path ? ' · ' + cand.emby_path : '')"></span>
+                                            </div>
+                                            <div x-show="cand.cloud115_path" class="text-[11px] break-all">
+                                                <span class="mh-t3 font-bold">115 路径：</span>
+                                                <span class="mh-mono-code break-all" x-text="cand.cloud115_path || ''"></span>
+                                            </div>
+                                            <div class="mh-t3 text-[12px] font-medium" x-text="'理由：' + (cand.reason || '')"></div>
+                                        </div>
+                                    </label>
+                                </template>
+                                <div>
+                                    <label class="mh-t2 block text-[12px] font-bold mb-1.5">删除变更说明</label>
+                                    <input type="text" x-model="deleteDraft.reason" class="mh-input">
+                                </div>
+                                <div class="flex justify-end">
+                                    <button type="button" @click="submitDeleteApproval()" :disabled="deleteSubmitting" class="mh-btn mh-btn-rose px-4 py-2 text-[12px]">
+                                        <i class="fa-solid" :class="deleteSubmitting ? 'fa-spinner fa-spin' : 'fa-paper-plane'"></i>
+                                        <span>提交审核单（等待主管理员审批）</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Existing Approvals for this ticket -->
+                        <div class="space-y-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <h4 class="mh-t1 text-[14px] font-black">当前工单待审核单</h4>
+                                <button type="button" @click="openApprovalsModal()" class="text-[12px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline">查看全部待审核队列 →</button>
+                            </div>
+                            <div x-show="!(analysis?.pending_approvals || []).length" class="mh-t3 text-[12px] font-medium py-2">当前工单暂无待审核删除单。</div>
+                            <template x-for="ap in (analysis?.pending_approvals || [])" :key="ap.approval_id">
+                                <div class="mh-card p-4 space-y-3 mh-card--danger">
+                                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                                        <span class="mh-t1 text-[13px] font-black" x-text="'#' + (ap.approval_id || '') + ' · ' + (ap.title || '')"></span>
+                                        <span class="mh-badge mh-badge-amber" x-text="approvalStatusLabel(ap.status)"></span>
+                                    </div>
+                                    <p class="mh-t3 text-[12px] font-medium" x-text="'提交人: ' + (ap.requested_by_name || '-') + ' · 理由: ' + (ap.reason || '')"></p>
+                                    <div class="space-y-2">
+                                        <template x-for="t in (ap.targets || [])" :key="t.target_id">
+                                            <label class="mh-subcard flex items-start gap-2.5 p-2.5 text-[12px]" :class="isAdmin && ap.status === 'pending' ? 'cursor-pointer' : ''">
+                                                <input type="checkbox" :disabled="!isAdmin || ap.status !== 'pending'" x-model="approvalChecked[ap.approval_id][t.target_id]" class="mt-0.5 rounded text-rose-600 shrink-0">
+                                                <div class="min-w-0 flex-1 space-y-1">
+                                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                                        <span class="mh-badge" :class="t.kind === 'emby' ? 'mh-badge-indigo' : 'mh-badge-amber'" x-text="t.kind === 'emby' ? 'Emby' : '115'"></span>
+                                                        <span class="mh-t1 font-bold" x-text="t.label"></span>
+                                                    </div>
+                                                    <div class="mh-mono-code text-[11px] break-all inline-block" x-text="t.kind === 'emby' ? ('ItemId: ' + (t.emby_item_id || '') + ' · ' + (t.emby_path || '')) : ('115路径: ' + (t.cloud115_path || ''))"></div>
+                                                </div>
+                                            </label>
+                                        </template>
+                                    </div>
+                                    <template x-if="isAdmin && ap.status === 'pending'">
+                                        <div class="flex flex-wrap items-center gap-2 pt-1">
+                                            <input type="text" x-model="approvalNotes[ap.approval_id]" placeholder="审批备注（可选）" class="mh-input flex-1 min-w-0">
+                                            <button type="button" @click="rejectDelete(ap)" :disabled="approvalBusy[ap.approval_id]" class="mh-btn mh-btn-ghost px-3.5 py-2 text-[12px]">驳回</button>
+                                            <button type="button" @click="approveDelete(ap)" :disabled="approvalBusy[ap.approval_id]" class="mh-btn mh-btn-rose px-4 py-2 text-[12px]">批准执行勾选删除</button>
+                                        </div>
+                                    </template>
+                                    <template x-if="!isAdmin && ap.status === 'pending'">
+                                        <div class="mh-alert mh-alert-amber">
+                                            <i class="fa-solid fa-clock mr-1.5"></i>已提交审核，等待主管理员审批执行（子管理员不可直接批准删除）
+                                        </div>
+                                    </template>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 全局待人工审核弹窗 -->
+    <div x-show="approvalsModalOpen" class="fixed inset-0 z-[160] flex items-center justify-center p-4" x-cloak>
+        <div x-show="approvalsModalOpen" x-transition.opacity @click="approvalsModalOpen = false" class="absolute inset-0 bg-black/60 backdrop-blur-sm"></div>
+        <div x-show="approvalsModalOpen" class="mh-ai-modal relative w-full max-w-3xl max-h-[85vh] rounded-3xl flex flex-col overflow-hidden">
+            <div class="mh-header px-5 py-4 flex items-center justify-between gap-3 shrink-0">
+                <div class="flex items-center gap-3 min-w-0">
+                    <span class="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-500/20 text-rose-600 dark:text-rose-300 flex items-center justify-center shrink-0">
+                        <i class="fa-solid fa-shield-halved text-base"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <h3 class="mh-t1 text-[16px] font-black tracking-tight">删除类变更 · 待人工审核队列</h3>
+                        <p class="mh-t3 text-[12px] font-medium mt-0.5" x-text="isAdmin ? '主管理员可逐项勾选 Emby 条目 / 115 文件并批准执行或驳回' : '当前为子管理员视图，仅可查看审批状态，批准执行仅限主管理员'"></p>
+                    </div>
+                </div>
+                <button type="button" @click="approvalsModalOpen = false" class="mh-close-btn shrink-0" title="关闭弹窗" aria-label="关闭弹窗">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="px-5 py-3 border-b border-gray-200 dark:border-white/10 flex items-center gap-2 shrink-0" style="background-color: var(--mh-surface);">
+                <button type="button" @click="approvalsFilter = 'pending'; loadApprovals()" :class="approvalsFilter === 'pending' ? 'is-rose' : ''" class="mh-chip">
+                    <span>待审核</span>
+                    <span class="font-mono" x-text="'(' + pendingApprovalsCount + ')'"></span>
+                </button>
+                <button type="button" @click="approvalsFilter = 'all'; loadApprovals()" :class="approvalsFilter === 'all' ? 'is-dark' : ''" class="mh-chip">
+                    <span>全部记录</span>
+                </button>
+            </div>
+            <div class="flex-1 overflow-y-auto mac-scrollbar p-5 space-y-3">
+                <div x-show="approvalsLoading" class="mh-t3 text-center py-10 text-[13px] font-semibold"><i class="fa-solid fa-spinner fa-spin mr-1.5"></i>加载中...</div>
+                <div x-show="!approvalsLoading && !approvals.length" class="mh-t3 text-center py-12 text-[13px] font-bold">暂无删除类审核记录</div>
+                <template x-for="ap in approvals" :key="ap.approval_id">
+                    <div class="mh-card p-4 space-y-3" :class="ap.status === 'pending' ? 'mh-card--danger' : ''">
+                        <div class="flex items-center justify-between gap-2 flex-wrap">
+                            <div class="mh-t1 text-[14px] font-black" x-text="'#' + (ap.approval_id || '') + ' · ' + (ap.title || '') + ' (' + (ap.ticket_key || '') + ')'"></div>
+                            <span class="mh-badge"
+                                  :class="ap.status === 'pending' ? 'mh-badge-amber' : (ap.status === 'approved' ? 'mh-badge-emerald' : 'mh-badge-slate')"
+                                  x-text="approvalStatusLabel(ap.status)"></span>
+                        </div>
+                        <div class="mh-t3 text-[12px] font-medium" x-text="'提交人: ' + (ap.requested_by_name || '-') + ' (' + (ap.requested_by_role || '') + ') · 时间: ' + (ap.created_at || '') + ' · 理由: ' + (ap.reason || '')"></div>
+                        <div class="space-y-2">
+                            <template x-for="t in (ap.targets || [])" :key="t.target_id">
+                                <label class="mh-subcard flex items-start gap-2.5 p-2.5 text-[12px]" :class="isAdmin && ap.status === 'pending' ? 'cursor-pointer' : ''">
+                                    <input type="checkbox" :disabled="!isAdmin || ap.status !== 'pending'" x-model="approvalChecked[ap.approval_id][t.target_id]" class="mt-0.5 rounded text-rose-600 shrink-0">
+                                    <div class="min-w-0 flex-1 space-y-1">
+                                        <div class="flex items-center gap-1.5 flex-wrap">
+                                            <span class="mh-badge" :class="t.kind === 'emby' ? 'mh-badge-indigo' : 'mh-badge-amber'" x-text="t.kind === 'emby' ? 'Emby' : '115'"></span>
+                                            <span class="mh-t1 font-bold" x-text="t.label"></span>
+                                        </div>
+                                        <div class="mh-mono-code text-[11px] break-all inline-block" x-text="t.kind === 'emby' ? ('ItemId: ' + (t.emby_item_id || '') + ' · ' + (t.emby_path || '')) : ('115路径: ' + (t.cloud115_path || ''))"></div>
+                                    </div>
+                                </label>
+                            </template>
+                        </div>
+                        <div x-show="ap.status !== 'pending'" class="mh-subcard mh-t2 text-[12px] px-3 py-2 font-medium">
+                            <span x-text="'审批人: ' + (ap.reviewed_by_name || '-') + ' · 时间: ' + (ap.reviewed_at || '-')"></span>
+                            <span x-show="ap.review_note" x-text="ap.review_note ? (' · 备注: ' + ap.review_note) : ''"></span>
+                            <span x-show="ap.execution?.total" x-text="ap.execution?.total ? (' · 执行结果: 成功 ' + (ap.execution?.succeeded || 0) + '/' + (ap.execution?.total || 0)) : ''"></span>
+                        </div>
+                        <template x-if="isAdmin && ap.status === 'pending'">
+                            <div class="flex flex-wrap items-center gap-2 pt-1">
+                                <input type="text" x-model="approvalNotes[ap.approval_id]" placeholder="审批备注（可选）" class="mh-input flex-1 min-w-0">
+                                <button type="button" @click="rejectDelete(ap)" :disabled="approvalBusy[ap.approval_id]" class="mh-btn mh-btn-ghost px-3.5 py-2 text-[12px]">驳回</button>
+                                <button type="button" @click="approveDelete(ap)" :disabled="approvalBusy[ap.approval_id]" class="mh-btn mh-btn-rose px-4 py-2 text-[12px]">批准执行勾选删除</button>
+                            </div>
+                        </template>
+                        <template x-if="!isAdmin && ap.status === 'pending'">
+                            <div class="mh-alert mh-alert-amber">
+                                <i class="fa-solid fa-lock mr-1.5"></i>等待主管理员审批执行
+                            </div>
+                        </template>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </div>
+</div>

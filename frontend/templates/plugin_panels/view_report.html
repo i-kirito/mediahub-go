@@ -1,0 +1,228 @@
+<!-- 观影报告管理面板 -->
+<div id="view-report-panel-modal" class="fixed inset-0 z-[200] hidden items-center justify-center p-4 backdrop-blur-sm transition-opacity duration-300 opacity-0" onclick="if(event.target===this) closeViewReportPanel()">
+    <div class="bg-white dark:bg-[#1C1C1E] w-full max-w-4xl rounded-2xl shadow-2xl flex flex-col max-h-[90vh] transform transition-transform duration-300 scale-95 border border-gray-100 dark:border-white/10" id="view-report-panel-content">
+        <div class="px-6 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/20 rounded-t-2xl shrink-0">
+            <h3 class="text-[16px] font-black text-gray-800 dark:text-gray-100 flex items-center gap-2">
+                <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-purple-500 flex items-center justify-center">
+                    <i class="fa-solid fa-chart-line text-white text-[11px]"></i>
+                </div>
+                观影报告管理
+            </h3>
+            <button onclick="closeViewReportPanel()" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-200 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <!-- Tab 切换 -->
+        <div class="px-5 pt-4 border-b border-gray-100 dark:border-white/5">
+            <div class="flex gap-1">
+                <button onclick="viewReportSwitchTab('daily')" id="view-report-tab-daily" class="px-5 py-2.5 text-[13px] font-bold rounded-t-lg transition-colors bg-brand-500 text-white">日报</button>
+                <button onclick="viewReportSwitchTab('weekly')" id="view-report-tab-weekly" class="px-5 py-2.5 text-[13px] font-bold rounded-t-lg transition-colors text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">周报</button>
+                <button onclick="viewReportSwitchTab('monthly')" id="view-report-tab-monthly" class="px-5 py-2.5 text-[13px] font-bold rounded-t-lg transition-colors text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">月报</button>
+            </div>
+        </div>
+
+        <div class="p-5 overflow-y-auto mac-scrollbar flex-1">
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <!-- 左侧：配置 -->
+                <div class="space-y-4">
+                    <div class="bg-gray-50 dark:bg-black/20 rounded-xl p-4 border border-gray-100 dark:border-white/5">
+                        <div class="flex items-center justify-between mb-4">
+                            <h4 class="text-[14px] font-bold text-gray-800 dark:text-gray-200">基础设置</h4>
+                            <label class="relative inline-flex items-center cursor-pointer">
+                                <input type="checkbox" id="view-report-enabled" class="sr-only peer" onchange="viewReportSaveConfig()">
+                                <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-500 shadow-inner"></div>
+                            </label>
+                        </div>
+
+                        <div class="space-y-4">
+                            <!-- 统计范围 -->
+                            <div>
+                                <label class="text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-1.5 block">统计范围</label>
+                                <select id="view-report-period" onchange="viewReportSaveConfig()" class="w-full bg-gray-100 dark:bg-black/20 border border-transparent dark:border-white/5 rounded-xl px-4 py-2.5 text-[13px] font-bold text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-brand-500 cursor-pointer">
+                                </select>
+                            </div>
+
+                            <!-- 推送时间 -->
+                            <div>
+                                <label class="text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-1.5 block">推送时间</label>
+                                <div class="flex gap-2">
+                                    <select id="view-report-hour" onchange="viewReportSaveConfig()" class="flex-1 bg-gray-100 dark:bg-black/20 border border-transparent dark:border-white/5 rounded-xl px-4 py-2.5 text-[13px] font-bold text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-brand-500 cursor-pointer">
+                                    </select>
+                                    <span class="text-gray-400 self-center">:</span>
+                                    <select id="view-report-minute" onchange="viewReportSaveConfig()" class="flex-1 bg-gray-100 dark:bg-black/20 border border-transparent dark:border-white/5 rounded-xl px-4 py-2.5 text-[13px] font-bold text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-brand-500 cursor-pointer">
+                                    </select>
+                                </div>
+                            </div>
+
+                            <!-- 推送渠道 -->
+                            <div>
+                                <label class="text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-1.5 block">推送渠道</label>
+                                <div class="flex gap-2">
+                                    <label class="flex-1 flex items-center gap-2 p-3 rounded-xl border border-gray-200 dark:border-white/10 cursor-pointer hover:bg-gray-50 dark:hover:bg-white/5 transition-colors" id="view-report-ch-tg">
+                                        <input type="checkbox" id="view-report-channel-tg" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500" onchange="viewReportSaveConfig()">
+                                        <i class="fa-brands fa-telegram text-blue-500"></i>
+                                        <span class="text-[12px] font-medium">Telegram</span>
+                                    </label>
+                                    <label class="flex-1 flex items-center gap-2 p-3 rounded-xl border border-gray-200 dark:border-white/10 cursor-pointer hover:bg-gray-50 dark:hover:bg-white/5 transition-colors" id="view-report-ch-wecom">
+                                        <input type="checkbox" id="view-report-channel-wecom" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500" onchange="viewReportSaveConfig()">
+                                        <i class="fa-solid fa-comments text-green-500"></i>
+                                        <span class="text-[12px] font-medium">企业微信</span>
+                                    </label>
+                                </div>
+                            </div>
+
+                            <!-- 开关选项 -->
+                            <div class="grid grid-cols-2 gap-3">
+                                <label class="flex items-center justify-between p-3 bg-white dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-white/5">
+                                    <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">生成海报</span>
+                                    <input type="checkbox" id="view-report-poster" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500" onchange="viewReportSaveConfig()">
+                                </label>
+                                <label class="flex items-center justify-between p-3 bg-white dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-white/5">
+                                    <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">推送到频道</span>
+                                    <input type="checkbox" id="view-report-push-channels" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500" onchange="viewReportSaveConfig()">
+                                </label>
+                                <label class="flex items-center justify-between p-3 bg-white dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-white/5">
+                                    <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">推送到群聊</span>
+                                    <input type="checkbox" id="view-report-push-groups" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500" onchange="viewReportSaveConfig()">
+                                </label>
+                            </div>
+
+                            <!-- 海报主题选择 -->
+                            <div>
+                                <div class="mb-2 flex items-end justify-between gap-3">
+                                    <div>
+                                        <label class="text-[12px] font-bold text-gray-600 dark:text-gray-400 block">海报主题</label>
+                                        <p class="mt-0.5 text-[10px] text-gray-400 dark:text-gray-500">新主题突出封面与排名，减少文字数据干扰</p>
+                                    </div>
+                                    <span class="shrink-0 rounded-full bg-brand-50 px-2 py-1 text-[9px] font-bold text-brand-600 dark:bg-brand-500/10 dark:text-brand-300">4 款新增</span>
+                                </div>
+                                <input type="hidden" id="view-report-theme" value="cinema">
+                                <style>
+                                    #view-report-theme-grid [data-theme-check] { display: none !important; }
+                                    #view-report-theme-grid [aria-pressed="true"] [data-theme-check] { display: inline-block !important; }
+                                </style>
+                                <div id="view-report-theme-grid" class="grid max-h-56 grid-cols-2 gap-2 overflow-y-auto overscroll-contain pr-1 sm:grid-cols-3">
+                                    <button type="button" data-view-report-theme="aurora" onclick="viewReportSelectTheme('aurora')" class="view-report-theme-option relative overflow-hidden rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:-translate-y-0.5 hover:border-brand-300 dark:bg-black/20">
+                                        <span class="mb-2 block h-8 rounded-lg bg-gradient-to-br from-violet-600 via-indigo-800 to-teal-400"></span>
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">🌌 流光玻璃</span>
+                                        <span class="block text-[9px] text-gray-400">光影层叠</span>
+                                        <i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-[13px] text-white drop-shadow"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="editorial" onclick="viewReportSelectTheme('editorial')" class="view-report-theme-option relative overflow-hidden rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:-translate-y-0.5 hover:border-brand-300 dark:bg-black/20">
+                                        <span class="mb-2 block h-8 rounded-lg border border-stone-200 bg-gradient-to-br from-stone-50 via-amber-50 to-red-100"></span>
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">📰 典藏杂志</span>
+                                        <span class="block text-[9px] text-gray-400">留白排版</span>
+                                        <i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-[13px] text-red-500 drop-shadow"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="theater" onclick="viewReportSelectTheme('theater')" class="view-report-theme-option relative overflow-hidden rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:-translate-y-0.5 hover:border-brand-300 dark:bg-black/20">
+                                        <span class="mb-2 block h-8 rounded-lg bg-gradient-to-br from-black via-stone-900 to-amber-700"></span>
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">🎭 黑金剧院</span>
+                                        <span class="block text-[9px] text-gray-400">黑金榜单</span>
+                                        <i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-[13px] text-amber-300 drop-shadow"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="ticket" onclick="viewReportSelectTheme('ticket')" class="view-report-theme-option relative overflow-hidden rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:-translate-y-0.5 hover:border-brand-300 dark:bg-black/20">
+                                        <span class="mb-2 block h-8 rounded-lg bg-gradient-to-br from-amber-100 via-orange-100 to-rose-300"></span>
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">🎟️ 电影票根</span>
+                                        <span class="block text-[9px] text-gray-400">封面拼贴</span>
+                                        <i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-[13px] text-rose-500 drop-shadow"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="cinema" onclick="viewReportSelectTheme('cinema')" class="view-report-theme-option relative rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:border-brand-300 dark:bg-black/20">
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">🎞️ 电影胶片</span><span class="text-[9px] text-gray-400">经典横排</span><i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-brand-500"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="waterfall" onclick="viewReportSelectTheme('waterfall')" class="view-report-theme-option relative rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:border-brand-300 dark:bg-black/20">
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">🎪 瀑布流</span><span class="text-[9px] text-gray-400">交错封面</span><i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-brand-500"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="grid" onclick="viewReportSelectTheme('grid')" class="view-report-theme-option relative rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:border-brand-300 dark:bg-black/20">
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">📱 卡片网格</span><span class="text-[9px] text-gray-400">整齐方阵</span><i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-brand-500"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="list" onclick="viewReportSelectTheme('list')" class="view-report-theme-option relative rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:border-brand-300 dark:bg-black/20">
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">📝 简约榜单</span><span class="text-[9px] text-gray-400">信息清晰</span><i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-brand-500"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="poster" onclick="viewReportSelectTheme('poster')" class="view-report-theme-option relative rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:border-brand-300 dark:bg-black/20">
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">🎬 宣传海报</span><span class="text-[9px] text-gray-400">主视觉构图</span><i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-brand-500"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="neon" onclick="viewReportSelectTheme('neon')" class="view-report-theme-option relative rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:border-brand-300 dark:bg-black/20">
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">💜 霓虹都市</span><span class="text-[9px] text-gray-400">紫色光效</span><i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-brand-500"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="sunset" onclick="viewReportSelectTheme('sunset')" class="view-report-theme-option relative rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:border-brand-300 dark:bg-black/20">
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">🌅 日落橙</span><span class="text-[9px] text-gray-400">暖色氛围</span><i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-brand-500"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="ocean" onclick="viewReportSelectTheme('ocean')" class="view-report-theme-option relative rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:border-brand-300 dark:bg-black/20">
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">🌊 深海蓝</span><span class="text-[9px] text-gray-400">清冷蓝调</span><i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-brand-500"></i>
+                                    </button>
+                                    <button type="button" data-view-report-theme="forest" onclick="viewReportSelectTheme('forest')" class="view-report-theme-option relative rounded-xl border-2 border-transparent bg-gray-50 p-2.5 text-left transition-all hover:border-brand-300 dark:bg-black/20">
+                                        <span class="block text-[11px] font-bold text-gray-800 dark:text-gray-100">🌲 森林绿</span><span class="text-[9px] text-gray-400">自然绿调</span><i data-theme-check class="fa-solid fa-circle-check absolute right-2 top-2 hidden text-brand-500"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- 显示选项 -->
+                            <div class="grid grid-cols-2 gap-3">
+                                <label class="flex items-center justify-between p-3 bg-white dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-white/5">
+                                    <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">显示统计</span>
+                                    <input type="checkbox" id="view-report-show-stats" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500" onchange="viewReportSaveConfig()">
+                                </label>
+                                <label class="flex items-center justify-between p-3 bg-white dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-white/5">
+                                    <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">用户排行</span>
+                                    <input type="checkbox" id="view-report-show-users" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500" onchange="viewReportSaveConfig()">
+                                </label>
+                                <label class="flex items-center justify-between p-3 bg-white dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-white/5">
+                                    <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">剧集排行</span>
+                                    <input type="checkbox" id="view-report-show-tv" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500" onchange="viewReportSaveConfig()">
+                                </label>
+                                <label class="flex items-center justify-between p-3 bg-white dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-white/5">
+                                    <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">电影排行</span>
+                                    <input type="checkbox" id="view-report-show-movies" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500" onchange="viewReportSaveConfig()">
+                                </label>
+                            </div>
+
+                            <!-- 日均播放（仅周报/月报） -->
+                            <label id="view-report-avg-daily-row" class="flex items-center justify-between p-3 bg-white dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-white/5 hidden">
+                                <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">日均播放</span>
+                                <input type="checkbox" id="view-report-show-avg" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500" onchange="viewReportSaveConfig()">
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- 保存配置 -->
+                    <div class="flex gap-3">
+                        <button onclick="viewReportSaveConfigWithFeedback()" id="view-report-save-btn" class="flex-1 px-5 py-3 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-bold rounded-xl shadow-lg shadow-emerald-500/20 transition-all active:scale-95 flex items-center justify-center gap-2">
+                            <i class="fa-solid fa-check"></i>
+                            保存配置
+                        </button>
+                        <button onclick="viewReportSendNow()" id="view-report-send-btn" class="flex-1 px-5 py-3 bg-gradient-to-r from-brand-500 to-purple-500 hover:from-brand-600 hover:to-purple-600 text-white font-bold rounded-xl shadow-lg shadow-brand-500/20 transition-all active:scale-95 flex items-center justify-center gap-2">
+                            <i class="fa-solid fa-paper-plane"></i>
+                            立即发送
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 右侧：预览 -->
+                <div class="space-y-4">
+                    <div class="bg-gray-50 dark:bg-black/20 rounded-xl p-4 border border-gray-100 dark:border-white/5">
+                        <div class="flex items-center justify-between mb-4">
+                            <h4 class="text-[14px] font-bold text-gray-800 dark:text-gray-200">报告预览</h4>
+                            <button onclick="viewReportRefreshPreview()" class="text-[11px] font-bold text-brand-500 hover:text-brand-600 px-3 py-1.5 rounded-lg bg-brand-50 dark:bg-brand-500/10 hover:bg-brand-100 dark:hover:bg-brand-500/20 transition-colors">
+                                <i class="fa-solid fa-refresh mr-1"></i>刷新预览
+                            </button>
+                        </div>
+
+                        <!-- 文字预览 -->
+                        <div id="view-report-text-preview" class="bg-white dark:bg-gray-800/50 rounded-xl p-4 border border-gray-100 dark:border-white/5 min-h-[200px] max-h-[250px] overflow-y-auto mac-scrollbar text-[12px] whitespace-pre-wrap text-gray-700 dark:text-gray-300">
+                            <div class="text-center text-gray-400 py-8">点击刷新预览</div>
+                        </div>
+                    </div>
+
+                    <!-- 海报预览 -->
+                    <div class="bg-gray-50 dark:bg-black/20 rounded-xl p-4 border border-gray-100 dark:border-white/5">
+                        <div class="flex items-center justify-between mb-4">
+                            <h4 class="text-[14px] font-bold text-gray-800 dark:text-gray-200">海报预览</h4>
+                        </div>
+                        <div id="view-report-poster-preview" class="flex justify-center">
+                            <div class="text-center text-gray-400 py-8">点击刷新预览</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

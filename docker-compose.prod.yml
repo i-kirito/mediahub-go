@@ -1,4 +1,4 @@
-# MediaHub-Go v2.0.0 — Production 4-in-1 Single-Binary Deployment
+# MediaHub-Go v2.0.1 — Production 4-in-1 Single-Binary Deployment
 # Replaces legacy 3-container Python stack:
 #   - mediahub                (:10307 Admin + :10308 Portal)
 #   - mediahub-edge           (127.0.0.2:19298 PROXY Protocol v2 -> 127.0.0.1:10308)
@@ -12,7 +12,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.shadow
-    image: mediahub-go:v2.0.0
+    image: mediahub-go:v2.0.1
     container_name: mediahub-go
     restart: unless-stopped
     network_mode: host

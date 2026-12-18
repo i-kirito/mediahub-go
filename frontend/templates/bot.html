@@ -1,0 +1,3074 @@
+{% extends "layout.html" %}
+{% block title %}机器人助手 - MediaHub{% endblock %}
+
+{% block head %}
+<style>
+    /* === 🔥 Apple 级极简卡片质感 === */
+    .apple-card {
+        background-color: rgba(255, 255, 255, 0.95);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        border-radius: 24px;
+        padding: 24px;
+        box-shadow: 0 4px 24px -8px rgba(0,0,0,0.04);
+        border: 1px solid rgba(0,0,0,0.02);
+        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    html.dark .apple-card {
+        background-color: rgba(28, 28, 30, 0.85);
+        box-shadow: 0 4px 24px -8px rgba(0, 0, 0, 0.4);
+        border: 1px solid rgba(255,255,255,0.04);
+    }
+
+    @media (min-width: 768px) {
+        .apple-card:hover { transform: translateY(-2px); box-shadow: 0 12px 32px -8px rgba(0,0,0,0.08); }
+        html.dark .apple-card:hover { box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.6); }
+    }
+
+    .bot-section-divider {
+        width: 88%;
+        height: 1px;
+        margin: 20px auto;
+        background: #f3f4f6;
+    }
+
+    html.dark .bot-section-divider {
+        background: rgba(255, 255, 255, 0.1);
+    }
+
+    @media (min-width: 1024px) {
+        .bot-primary-card {
+            height: 630px;
+            min-height: 630px;
+            max-height: 630px;
+        }
+    }
+
+    .mac-scrollbar::-webkit-scrollbar { width: 5px; height: 5px; }
+    .mac-scrollbar::-webkit-scrollbar-track { background: transparent; }
+    .mac-scrollbar::-webkit-scrollbar-thumb { background-color: rgba(156, 163, 175, 0.4); border-radius: 10px; }
+    html.dark .mac-scrollbar::-webkit-scrollbar-thumb { background-color: rgba(255, 255, 255, 0.15); }
+
+    #playback-library-filter-panel,
+    #library-notify-filter-panel,
+    #library-block-notify-panel {
+        left: 50%;
+        top: 50%;
+        width: calc(100vw - 2rem);
+        max-width: 36rem;
+        max-height: 82vh;
+        max-height: 82dvh;
+        border-radius: 24px;
+        transform: translate(-50%, -50%) scale(0.95);
+    }
+
+    #playback-library-filter-modal:not(.opacity-0) #playback-library-filter-panel,
+    #library-notify-filter-modal:not(.opacity-0) #library-notify-filter-panel,
+    #library-block-notify-modal:not(.opacity-0) #library-block-notify-panel {
+        transform: translate(-50%, -50%) scale(1);
+    }
+
+    #playback-library-filter-list,
+    #library-notify-filter-list,
+    #library-block-notify-list {
+        flex: 1 1 auto;
+        min-height: 0;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .playback-library-filter-option,
+    .library-notify-filter-option,
+    .library-block-notify-option {
+        min-height: 52px;
+        touch-action: manipulation;
+    }
+
+    .playback-library-filter-footer-hint,
+    .library-notify-filter-footer-hint,
+    .library-block-notify-footer-hint {
+        display: none;
+    }
+
+    .bot-toggle {
+        position: relative;
+        display: inline-flex;
+        width: 3.5rem;
+        height: 2.75rem;
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        touch-action: manipulation;
+    }
+
+    .bot-toggle input {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        pointer-events: none;
+    }
+
+    .bot-toggle-track {
+        position: relative;
+        display: block;
+        width: 2.75rem;
+        height: 1.5rem;
+        flex: 0 0 auto;
+        border-radius: 9999px;
+        background: #e5e7eb;
+        box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.12);
+        transition: background-color 160ms ease, box-shadow 160ms ease;
+    }
+
+    .bot-toggle-track::after {
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 1.25rem;
+        height: 1.25rem;
+        border: 1px solid #d1d5db;
+        border-radius: 9999px;
+        background: #fff;
+        content: "";
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.16);
+        transition: transform 160ms ease, border-color 160ms ease;
+    }
+
+    .bot-toggle input:checked + .bot-toggle-track::after {
+        transform: translateX(1.25rem);
+        border-color: #fff;
+    }
+
+    .bot-toggle input:focus-visible + .bot-toggle-track {
+        outline: 3px solid rgba(99, 102, 241, 0.28);
+        outline-offset: 3px;
+    }
+
+    .bot-toggle-track-purple,
+    .bot-toggle-track-green,
+    .bot-toggle-track-indigo {
+        background: #e5e7eb;
+    }
+
+    .bot-toggle input:checked + .bot-toggle-track-purple { background: #a855f7; }
+    .bot-toggle input:checked + .bot-toggle-track-green { background: #22c55e; }
+    .bot-toggle input:checked + .bot-toggle-track-indigo { background: #6366f1; }
+
+    html.dark .bot-toggle-track,
+    html.dark .bot-toggle-track-purple,
+    html.dark .bot-toggle-track-green,
+    html.dark .bot-toggle-track-indigo {
+        background: #3a3a3c;
+    }
+
+    html.dark .bot-toggle-track::after {
+        border-color: #4b5563;
+    }
+
+    html.dark .bot-toggle input:checked + .bot-toggle-track-purple { background: #a855f7; }
+    html.dark .bot-toggle input:checked + .bot-toggle-track-green { background: #22c55e; }
+    html.dark .bot-toggle input:checked + .bot-toggle-track-indigo { background: #6366f1; }
+
+    .bot-filter-summary-card,
+    .bot-filter-modal-panel,
+    .bot-filter-modal-header,
+    .bot-filter-modal-status,
+    .bot-filter-modal-footer,
+    .bot-filter-option {
+        transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+    }
+
+    html.dark .bot-filter-summary-card {
+        background-color: rgba(255, 255, 255, 0.055);
+        border-color: rgba(255, 255, 255, 0.12);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+    }
+
+    html.dark .bot-filter-summary-card h4 {
+        color: #e5e7eb;
+    }
+
+    html.dark .bot-filter-summary-card p {
+        color: #a1a1aa;
+    }
+
+    html.dark .bot-filter-summary-card .bot-filter-trigger {
+        background-color: rgba(16, 185, 129, 0.14);
+        border-color: rgba(52, 211, 153, 0.4);
+        color: #6ee7b7;
+    }
+
+    html.dark .bot-filter-summary-card .bot-filter-trigger:hover {
+        background-color: rgba(16, 185, 129, 0.24);
+        border-color: rgba(110, 231, 183, 0.58);
+    }
+
+    html.dark .bot-filter-summary-card.bot-filter-summary-card-indigo .bot-filter-trigger {
+        background-color: rgba(99, 102, 241, 0.16);
+        border-color: rgba(129, 140, 248, 0.42);
+        color: #a5b4fc;
+    }
+
+    html.dark .bot-filter-summary-card.bot-filter-summary-card-indigo .bot-filter-trigger:hover {
+        background-color: rgba(99, 102, 241, 0.26);
+        border-color: rgba(165, 180, 252, 0.6);
+    }
+
+    html.dark .bot-filter-summary-card.bot-filter-summary-card-rose .bot-filter-trigger {
+        background-color: rgba(244, 63, 94, 0.16);
+        border-color: rgba(251, 113, 133, 0.42);
+        color: #fda4af;
+    }
+
+    html.dark .bot-filter-summary-card.bot-filter-summary-card-rose .bot-filter-trigger:hover {
+        background-color: rgba(244, 63, 94, 0.26);
+        border-color: rgba(253, 164, 175, 0.6);
+    }
+
+    html.dark .bot-filter-modal-panel {
+        background-color: #242426;
+        border-color: rgba(255, 255, 255, 0.14);
+        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.62);
+    }
+
+    html.dark .bot-filter-modal-header,
+    html.dark .bot-filter-modal-footer {
+        background-color: #2c2c2e;
+        border-color: rgba(255, 255, 255, 0.1);
+    }
+
+    html.dark .bot-filter-modal-status {
+        background-color: #242426;
+        border-color: rgba(255, 255, 255, 0.1);
+    }
+
+    html.dark .bot-filter-modal-panel .bot-filter-close {
+        background-color: rgba(255, 255, 255, 0.09);
+        color: #a1a1aa;
+    }
+
+    html.dark .bot-filter-modal-panel .bot-filter-close:hover {
+        background-color: rgba(255, 255, 255, 0.16);
+        color: #f4f4f5;
+    }
+
+    html.dark .bot-filter-modal-panel .bot-filter-refresh {
+        color: #93c5fd;
+    }
+
+    html.dark .bot-filter-modal-panel .bot-filter-refresh:hover {
+        background-color: rgba(96, 165, 250, 0.16);
+    }
+
+    html.dark .bot-filter-option {
+        background-color: rgba(255, 255, 255, 0.055);
+        border-color: rgba(255, 255, 255, 0.12);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
+    }
+
+    html.dark .bot-filter-option:hover {
+        background-color: rgba(16, 185, 129, 0.14);
+        border-color: rgba(52, 211, 153, 0.46);
+    }
+
+    html.dark .bot-filter-option.bot-filter-option-indigo:hover {
+        background-color: rgba(99, 102, 241, 0.16);
+        border-color: rgba(129, 140, 248, 0.52);
+    }
+
+    html.dark .bot-filter-option.bot-filter-option-rose:hover {
+        background-color: rgba(244, 63, 94, 0.16);
+        border-color: rgba(251, 113, 133, 0.52);
+    }
+
+    .bot-filter-option input[type="checkbox"] {
+        accent-color: #10b981;
+    }
+
+    .bot-filter-option-indigo input[type="checkbox"] {
+        accent-color: #6366f1;
+    }
+
+    .bot-filter-option-rose input[type="checkbox"] {
+        accent-color: #f43f5e;
+    }
+
+    @media (max-width: 639px) {
+        #playback-library-filter-panel,
+        #library-notify-filter-panel,
+        #library-block-notify-panel {
+            left: 0;
+            top: auto;
+            bottom: 0;
+            width: 100%;
+            max-width: none;
+            max-height: calc(100dvh - 0.5rem);
+            border-radius: 28px 28px 0 0;
+            padding-bottom: env(safe-area-inset-bottom);
+            transform: translateY(0) scale(0.95);
+        }
+
+        #playback-library-filter-modal:not(.opacity-0) #playback-library-filter-panel,
+        #library-notify-filter-modal:not(.opacity-0) #library-notify-filter-panel,
+        #library-block-notify-modal:not(.opacity-0) #library-block-notify-panel {
+            transform: translateY(0) scale(1);
+        }
+
+        #playback-library-filter-trigger,
+        #playback-library-filter-close,
+        #playback-library-filter-refresh,
+        #playback-library-filter-clear,
+        #playback-library-filter-done,
+        #library-notify-filter-trigger,
+        #library-notify-filter-close,
+        #library-notify-filter-refresh,
+        #library-notify-filter-clear,
+        #library-notify-filter-done,
+        #library-block-notify-trigger,
+        #library-block-notify-close,
+        #library-block-notify-refresh,
+        #library-block-notify-clear,
+        #library-block-notify-done {
+            min-height: 44px;
+            touch-action: manipulation;
+        }
+
+        #playback-library-filter-trigger,
+        #playback-library-filter-done,
+        #library-notify-filter-trigger,
+        #library-notify-filter-done,
+        #library-block-notify-trigger,
+        #library-block-notify-done {
+            width: 100%;
+        }
+
+        #playback-library-filter-close,
+        #library-notify-filter-close,
+        #library-block-notify-close {
+            min-width: 44px;
+        }
+
+        #playback-library-filter-footer-actions,
+        #library-notify-filter-footer-actions,
+        #library-block-notify-footer-actions {
+            width: 100%;
+        }
+
+        #playback-library-filter-footer,
+        #library-notify-filter-footer,
+        #library-block-notify-footer {
+            padding-bottom: 0.75rem;
+            padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+        }
+    }
+
+    @media (min-width: 640px) {
+        #playback-library-filter-footer,
+        #library-notify-filter-footer,
+        #library-block-notify-footer {
+            flex-direction: row;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        #playback-library-filter-footer-actions,
+        #library-notify-filter-footer-actions,
+        #library-block-notify-footer-actions {
+            display: contents;
+        }
+
+        .playback-library-filter-footer-hint,
+        .library-notify-filter-footer-hint,
+        .library-block-notify-footer-hint {
+            display: inline;
+        }
+
+        #playback-library-filter-trigger,
+        #playback-library-filter-done,
+        #library-notify-filter-trigger,
+        #library-notify-filter-done,
+        #library-block-notify-trigger,
+        #library-block-notify-done {
+            width: auto;
+        }
+
+        .bot-pair-fields {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .bot-required-group-row,
+        .bot-notify-target-row {
+            flex-direction: row;
+            flex-wrap: wrap;
+        }
+
+        .bot-required-group-row {
+            align-items: flex-end;
+        }
+
+        .bot-notify-target-row {
+            align-items: center;
+        }
+
+        .bot-required-group-id {
+            width: 9rem;
+        }
+
+        .bot-required-group-name {
+            width: 7rem;
+        }
+
+        .bot-required-group-link {
+            flex: 1 1 11.25rem;
+            width: auto;
+        }
+
+        .bot-required-group-remove,
+        .bot-notify-target-control {
+            width: auto;
+            height: auto;
+        }
+
+        .bot-notify-target-id {
+            flex: 1 1 12.5rem;
+            width: auto;
+        }
+
+        .bot-notify-target-name {
+            width: 8rem;
+        }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="w-full max-w-[1600px] mx-auto py-4 pb-32 px-4 sm:px-6 md:px-8 space-y-4 md:space-y-6">
+
+    <div class="apple-card flex flex-col md:flex-row md:items-center justify-between gap-6 w-full mb-2 p-5 md:p-6">
+        <div class="flex items-center gap-4 pl-1 shrink-0">
+            <div class="w-12 h-12 rounded-[14px] bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center text-[22px] shadow-lg shadow-blue-500/30 shrink-0">
+                <i class="fa-solid fa-robot"></i>
+            </div>
+            <div>
+                <h2 class="text-xl md:text-[22px] font-bold tracking-tight text-gray-900 dark:text-white">通知与机器人</h2>
+                <div class="text-[12px] text-gray-500 mt-1 font-medium flex items-center gap-1.5">
+                    <i class="fa-solid fa-satellite-dish opacity-70"></i> <span>配置双通道同步推送与指令交互</span>
+                </div>
+            </div>
+        </div>
+
+        <button onclick="saveConfig()" id="top-save-btn" class="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3 bg-brand-500 hover:bg-brand-600 text-white rounded-[14px] font-bold text-[13px] shadow-md shadow-brand-500/20 transition-all active:scale-95 shrink-0 border border-transparent">
+            <i class="fa-solid fa-floppy-disk"></i>
+            <span id="save-btn-text">保存配置</span>
+        </button>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 md:gap-5 items-stretch">
+
+        <div class="apple-card bot-primary-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-4 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-purple-50 dark:bg-purple-500/10 text-purple-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-toggle-on text-sm"></i></div>
+                推送场景总控
+            </h3>
+            <div class="flex-1 flex flex-col justify-start space-y-3">
+                <div class="flex items-start justify-between gap-3 sm:items-center">
+                    <div>
+                        <h4 class="text-[13px] font-bold text-gray-800 dark:text-gray-200 uppercase tracking-wide">启用底层引擎</h4>
+                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">总开关,必须开启才能生效</p>
+                    </div>
+                    <label class="bot-toggle" aria-label="启用底层引擎">
+                        <input type="checkbox" id="enable_bot" class="sr-only peer">
+                        <span class="bot-toggle-track bot-toggle-track-purple"></span>
+                    </label>
+                </div>
+                <div class="flex items-start justify-between gap-3 sm:items-center">
+                    <div>
+                        <h4 class="text-[13px] font-bold text-gray-800 dark:text-gray-200 uppercase tracking-wide">播放状态通知</h4>
+                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">有人开始或停止播放时发送</p>
+                    </div>
+                    <label class="bot-toggle" aria-label="播放状态通知">
+                        <input type="checkbox" id="enable_notify" class="sr-only peer">
+                        <span class="bot-toggle-track bot-toggle-track-green"></span>
+                    </label>
+                </div>
+                <div class="bot-filter-summary-card rounded-xl border border-gray-100 dark:border-white/5 bg-gray-50/80 dark:bg-black/10 px-3 py-3">
+                    <div class="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div class="min-w-0">
+                            <h4 class="text-[12px] font-bold text-gray-700 dark:text-gray-300">播放通知屏蔽库</h4>
+                            <p id="playback-library-filter-summary" class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">未屏蔽任何媒体库</p>
+                        </div>
+                        <button type="button" id="playback-library-filter-trigger" onclick="openPlaybackLibraryFilter()" class="bot-filter-trigger inline-flex h-10 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-100 bg-white px-3 text-[12px] font-bold text-emerald-600 transition-colors hover:bg-emerald-50 dark:border-emerald-500/20 dark:bg-white/5 dark:text-emerald-400 dark:hover:bg-emerald-500/10 sm:w-auto sm:px-3 sm:text-[11px]">
+                            <i class="fa-solid fa-folder-tree"></i>
+                            选择媒体库
+                        </button>
+                    </div>
+                </div>
+                <div>
+                    <div class="mb-3 flex items-start justify-between gap-3 sm:items-center">
+                        <div>
+                            <h4 class="text-[13px] font-bold text-gray-800 dark:text-gray-200 uppercase tracking-wide">新资源入库通知</h4>
+                            <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">需配合 Emby Webhook 使用</p>
+                        </div>
+                        <label class="bot-toggle" aria-label="新资源入库通知">
+                            <input type="checkbox" id="enable_library_notify" class="sr-only peer" onchange="toggleWebhookInfo(this)">
+                            <span class="bot-toggle-track bot-toggle-track-indigo"></span>
+                        </label>
+                    </div>
+                    <div id="webhook-info" class="hidden bg-gray-50 dark:bg-black/20 border border-gray-200/80 dark:border-white/5 rounded-xl p-3 mt-2 transition-all shadow-sm">
+                        <p class="text-[10px] font-bold text-gray-500 dark:text-gray-400 mb-1.5 uppercase tracking-wider pl-1">请在 Emby Webhook 填入:</p>
+                        <input type="text" id="webhook-url" readonly onclick="this.select()" class="w-full bg-white dark:bg-[#1C1C1E] border border-gray-100 dark:border-white/5 rounded-lg px-3 py-2 font-mono text-indigo-600 dark:text-indigo-400 text-[11px] focus:outline-none cursor-pointer shadow-sm">
+                    </div>
+                    <div id="library-notify-filter-section" class="bot-filter-summary-card bot-filter-summary-card-indigo mt-3 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-3 dark:border-indigo-500/20 dark:bg-indigo-500/10">
+                        <div class="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            <div class="min-w-0">
+                                <h4 class="text-[12px] font-bold text-gray-700 dark:text-gray-300">TG 入库海报马赛克</h4>
+                                <p id="library-notify-filter-summary" class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">未设置任何媒体库</p>
+                            </div>
+                            <button type="button" id="library-notify-filter-trigger" onclick="openLibraryNotifyFilter()" class="bot-filter-trigger inline-flex h-10 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-indigo-100 bg-white px-3 text-[12px] font-bold text-indigo-600 transition-colors hover:bg-indigo-50 dark:border-indigo-500/20 dark:bg-white/5 dark:text-indigo-400 dark:hover:bg-indigo-500/20 sm:w-auto sm:px-3 sm:text-[11px]">
+                                <i class="fa-solid fa-folder-tree"></i>
+                                选择媒体库
+                            </button>
+                        </div>
+                        <p class="mt-2 text-[10px] leading-relaxed text-indigo-700 opacity-70 dark:text-indigo-400">选中的媒体库仍会发送 Telegram 入库通知，但海报会显示为可点击揭示的马赛克。</p>
+                    </div>
+                    <div id="library-block-notify-section" class="bot-filter-summary-card bot-filter-summary-card-rose mt-3 rounded-xl border border-rose-100 bg-rose-50/50 px-3 py-3 dark:border-rose-500/20 dark:bg-rose-500/10">
+                        <div class="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            <div class="min-w-0">
+                                <h4 class="text-[12px] font-bold text-gray-700 dark:text-gray-300">屏蔽入库通知</h4>
+                                <p id="library-block-notify-summary" class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">未屏蔽任何媒体库</p>
+                            </div>
+                            <button type="button" id="library-block-notify-trigger" onclick="openLibraryBlockNotify()" class="bot-filter-trigger inline-flex h-10 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-rose-100 bg-white px-3 text-[12px] font-bold text-rose-600 transition-colors hover:bg-rose-50 dark:border-rose-500/20 dark:bg-white/5 dark:text-rose-400 dark:hover:bg-rose-500/20 sm:w-auto sm:px-3 sm:text-[11px]">
+                                <i class="fa-solid fa-ban"></i>
+                                选择媒体库
+                            </button>
+                        </div>
+                        <p class="mt-2 text-[10px] leading-relaxed text-rose-700 opacity-70 dark:text-rose-400">选中的媒体库将完全不发送 Telegram 入库通知。</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card bot-primary-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-4 flex items-center justify-between shrink-0">
+                <span class="flex items-center gap-2">
+                    <div class="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-500/10 text-blue-500 flex items-center justify-center shadow-sm"><i class="fa-brands fa-telegram text-sm"></i></div>
+                    Telegram 通道
+                </span>
+                <button onclick="testConnection()" id="test-btn" class="bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-500/20 px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all border border-blue-100 dark:border-blue-500/20 active:scale-95 shadow-sm">
+                    发送测试
+                </button>
+            </h3>
+            <div class="flex-1 flex flex-col justify-start space-y-5">
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">Bot Token</label>
+                    <div class="relative">
+                        <input type="password" id="tg_bot_token" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all placeholder-gray-400" placeholder="从 @BotFather 获取">
+                        <button type="button" onclick="toggleShow('tg_bot_token')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-blue-500 transition-colors flex items-center justify-center">
+                            <i id="icon-tg_bot_token" class="fa-solid fa-eye text-sm"></i>
+                        </button>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">Admin Chat ID</label>
+                    <input type="text" id="tg_chat_id" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all placeholder-gray-400 font-mono" placeholder="选填,限制操作人">
+                </div>
+            </div>
+
+            <div class="bot-section-divider shrink-0" aria-hidden="true"></div>
+            <section class="relative overflow-hidden">
+                <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-4 flex items-center shrink-0 relative z-10">
+                    <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-key text-sm"></i></div>
+                    基础设置
+                    <span class="ml-2 text-[9px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-100 dark:border-amber-500/20">用户机器人</span>
+                </h3>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 relative z-10">
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">用户机器人 Token</label>
+                        <div class="relative">
+                            <input type="password" id="tg_user_bot_token" class="w-full px-4 py-3 h-[46px] rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-amber-500/50 outline-none transition-all placeholder-gray-400" placeholder="从 @BotFather 创建第二个机器人">
+                            <button type="button" onclick="toggleShow('tg_user_bot_token')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-amber-500 transition-colors flex items-center justify-center">
+                                <i id="icon-tg_user_bot_token" class="fa-solid fa-eye text-sm"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">模板用户</label>
+                        <select id="user_bot_template_user" class="w-full px-4 py-3 h-[46px] rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-amber-500/50 outline-none transition-all cursor-pointer appearance-none bg-[url('data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2020%2020%22%20fill%3D%22%236b7280%22%3E%3Cpath%20fill-rule%3D%22evenodd%22%20d%3D%22M5.293%207.293a1%201%200%20011.414%200L10%2010.586l3.293-3.293a1%201%200%20111.414%201.414l-4%204a1%201%200%2001-1.414%200l-4-4a1%201%200%20010-1.414z%22%20clip-rule%3D%22evenodd%22%2F%3E%3C%2Fsvg%3E')] bg-[length:20px] bg-[right_12px_center] bg-no-repeat pr-10">
+                            <option value="">不套用模板(使用默认权限)</option>
+                        </select>
+                        <p class="text-[9px] text-gray-400 mt-1 pl-1">新注册用户将套用此用户的权限</p>
+                    </div>
+
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">用户中心网页链接</label>
+                        <input type="text" id="user_bot_portal_url" class="w-full px-4 py-3 h-[46px] rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-amber-500/50 outline-none transition-all placeholder-gray-400" placeholder="如 https://your-domain:10308">
+                    </div>
+                </div>
+
+                <p class="text-[11px] text-gray-400 mt-4 leading-relaxed relative z-10">需要在 @BotFather 创建一个独立的机器人用于面向用户。支持管理员通知、115 绑定失效提醒和必要的用户服务。</p>
+            </section>
+        </div>
+
+        <div class="apple-card private-store-only flex flex-col h-full lg:col-span-2 p-5 md:p-6 relative overflow-hidden">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-4 flex items-center shrink-0 relative z-10">
+                <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-500 text-white flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-user-plus text-sm"></i></div>
+                开放注册
+            </h3>
+            <div class="space-y-5 relative z-10">
+                <!-- 第一行：基本设置 3列 -->
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">注册有效期(天)</label>
+                        <input type="number" id="user_bot_reg_days" class="w-full px-4 py-3 h-[46px] rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-amber-500/50 outline-none transition-all" value="30">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">名额模式</label>
+                        <div class="flex items-center gap-4 h-[46px]">
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input type="radio" name="reg_quota_mode" value="batch" class="w-4 h-4 text-amber-500 focus:ring-amber-500">
+                                <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">批次模式</span>
+                            </label>
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input type="radio" name="reg_quota_mode" value="total" class="w-4 h-4 text-amber-500 focus:ring-amber-500">
+                                <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">总人数模式</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">名额上限(0=不限)</label>
+                        <input type="number" id="user_bot_reg_quota" class="w-full px-4 py-3 h-[46px] rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-amber-500/50 outline-none transition-all" value="0">
+                        <p id="quota-hint" class="text-[11px] text-gray-400 mt-1 pl-1"></p>
+                    </div>
+                </div>
+
+                <!-- 第二行：开关 + 通知 + 操作 -->
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div class="flex items-center h-full">
+                        <label class="flex items-center gap-3 cursor-pointer">
+                            <div class="relative">
+                                <input type="checkbox" id="user_bot_open_reg" class="sr-only peer" onchange="onOpenRegChange()">
+                                <div class="w-10 h-5 bg-gray-200 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-500 shadow-inner"></div>
+                            </div>
+                            <span class="text-[13px] font-bold text-gray-700 dark:text-gray-300">启用开放注册</span>
+                        </label>
+                    </div>
+                    <div class="p-3 bg-amber-50 dark:bg-amber-500/10 rounded-xl border border-amber-100 dark:border-amber-500/20">
+                        <div class="flex items-center gap-2 mb-2">
+                            <i class="fa-solid fa-bell text-amber-500 text-[12px]"></i>
+                            <span class="text-[12px] font-bold text-amber-700 dark:text-amber-400">注册通知</span>
+                        </div>
+                        <div class="space-y-2">
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input type="checkbox" id="user_bot_open_reg_notify_user" class="w-3.5 h-3.5 rounded text-green-500 focus:ring-green-500">
+                                <span class="text-[11px] text-gray-700 dark:text-gray-300">通知用户私聊</span>
+                            </label>
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input type="checkbox" id="user_bot_open_reg_notify_group" class="w-3.5 h-3.5 rounded text-blue-500 focus:ring-blue-500">
+                                <span class="text-[11px] text-gray-700 dark:text-gray-300">通知群聊</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-3">
+                        <button onclick="resetBatchCount()" class="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-600 dark:text-gray-300 rounded-lg text-[12px] font-medium transition-all border border-gray-200 dark:border-white/5">
+                            <i class="fa-solid fa-rotate-left mr-1.5"></i>重置批次
+                        </button>
+                        <button onclick="showRegLogs()" class="px-4 py-2.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 rounded-lg text-[12px] font-medium transition-all border border-blue-100 dark:border-blue-500/20">
+                            <i class="fa-solid fa-chart-line mr-1.5"></i>注册日志
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 名额状态 -->
+                <div id="quota-status" class="p-3 bg-gray-50 dark:bg-black/20 rounded-xl border border-gray-100 dark:border-white/5 hidden">
+                    <div class="flex items-center justify-between text-[12px]">
+                        <span class="text-gray-500 dark:text-gray-400">当前名额状态</span>
+                        <span id="quota-status-text" class="font-medium text-gray-700 dark:text-gray-300">-</span>
+                    </div>
+                </div>
+
+                <!-- 开放注册线路设置 -->
+                <div class="p-4 bg-blue-50 dark:bg-blue-500/10 rounded-xl border border-blue-100 dark:border-blue-500/20">
+                    <div class="flex items-center gap-2 mb-3">
+                        <i class="fa-solid fa-network-wired text-blue-500"></i>
+                        <span class="text-[13px] font-bold text-blue-700 dark:text-blue-400">开放注册线路设置(可选)</span>
+                    </div>
+                    <p class="text-[11px] text-blue-600 dark:text-blue-400 mb-3">设置通过开放注册创建的用户的线路权限,优先级高于模板用户的线路设置</p>
+                    <div class="flex flex-wrap items-center gap-4 mb-3">
+                        <label class="flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" id="user_bot_route_mode_allow" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500" onchange="updateRouteModeDesc()">
+                            <span class="text-[12px] font-medium text-gray-700 dark:text-gray-300">专属允许模式</span>
+                        </label>
+                        <span id="user-bot-route-mode-desc" class="text-[11px] text-gray-500 dark:text-gray-400">取消勾选:屏蔽指定线路。勾选:只允许访问指定线路。</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <span class="text-[11px] font-medium text-gray-600 dark:text-gray-400 shrink-0">选择线路:</span>
+                        <div id="user-bot-routes-list" class="flex flex-wrap gap-2 flex-1">
+                            <span class="text-[11px] text-gray-400">加载中...</span>
+                        </div>
+                    </div>
+                    <input type="hidden" id="user_bot_allow_routes" value="">
+                    <input type="hidden" id="user_bot_block_routes" value="">
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full col-span-1 p-5 md:p-6 relative overflow-hidden">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-4 flex items-center shrink-0 relative z-10">
+                <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-green-500 to-emerald-500 text-white flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-users text-sm"></i></div>
+                群聊设置
+                <span class="ml-2 text-[9px] font-bold text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-500/10 px-1.5 py-0.5 rounded border border-green-100 dark:border-green-500/20">用户机器人</span>
+            </h3>
+            <!-- 群聊设置 -->
+            <div class="mt-6 pt-6 border-t border-gray-100 dark:border-white/5">
+                <div class="flex items-center justify-between mb-4">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-users text-amber-500"></i>
+                        <span class="text-[13px] font-bold text-gray-700 dark:text-gray-300">群聊设置</span>
+                    </div>
+                    <label class="relative inline-flex items-center cursor-pointer">
+                        <input type="checkbox" id="user_bot_group_enabled" class="sr-only peer">
+                        <div class="w-10 h-5 bg-gray-200 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-500 shadow-inner"></div>
+                        <span class="ml-2 text-[11px] text-gray-500 dark:text-gray-400">启用</span>
+                    </label>
+                </div>
+
+                <div class="mb-4">
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2">
+                        允许的群 ID
+                        <span class="font-normal text-gray-400 ml-1">(一行一个,留空则所有群都允许)</span>
+                    </label>
+                    <textarea id="user_bot_allowed_groups" rows="3"
+                        class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 dark:bg-[#2C2C2E] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-amber-500/50 outline-none transition-all placeholder-gray-400"
+                        placeholder="-100123456789&#10;-100987654321"></textarea>
+                    <p class="text-[10px] text-gray-400 mt-1">💡 获取群 ID:将机器人加入群后,转发群消息给 @userinfobot</p>
+                </div>
+
+                <div class="mb-4">
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2">群内允许的指令</label>
+                    <div class="flex flex-wrap gap-3">
+                        <label class="flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="checkin" checked class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">签到</span>
+                        </label>
+                        <label class="flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="help" checked class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">帮助</span>
+                        </label>
+                        <label class="private-store-only flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="points" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">积分</span>
+                        </label>
+                        <label class="flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="rank" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">排行榜</span>
+                        </label>
+                        <label class="private-store-only flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="transfer" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">转赠</span>
+                        </label>
+                        <label class="private-store-only flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="rob" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">打劫</span>
+                        </label>
+                        <label class="private-store-only flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="upk" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">用户PK</span>
+                        </label>
+                        <label class="private-store-only flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="redpacket" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">红包</span>
+                        </label>
+                        <label class="private-store-only flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="grab" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">抢红包</span>
+                        </label>
+                        <label class="private-store-only flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="pk" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">PK</span>
+                        </label>
+                        <label class="private-store-only flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="lottery" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">彩票</span>
+                        </label>
+                        <label class="private-store-only flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="scratch" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">刮刮乐</span>
+                        </label>
+                        <label class="private-store-only flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="gift" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">赠送</span>
+                        </label>
+                        <label class="flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="history" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">播放记录</span>
+                        </label>
+                        <label class="flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" name="group_cmd" value="stats" class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                            <span class="text-[12px] text-gray-600 dark:text-gray-400">观看统计</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2">群欢迎消息</label>
+                    <textarea id="user_bot_welcome_msg" rows="2"
+                        class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 dark:bg-[#2C2C2E] text-[13px] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-amber-500/50 outline-none transition-all placeholder-gray-400"
+                        placeholder="欢迎加入！"></textarea>
+                </div>
+
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2">群聊消息自动删除延迟（秒）</label>
+                    <input type="number" id="user_bot_group_delete_delay" min="5" max="300"
+                        class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 dark:bg-[#2C2C2E] text-[13px] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-amber-500/50 outline-none transition-all"
+                        placeholder="30" value="30">
+                </div>
+
+                <!-- 同步 TG 用户名 -->
+                <div class="mt-4 p-4 bg-blue-50 dark:bg-blue-500/10 rounded-xl border border-blue-100 dark:border-blue-500/20">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-sync text-blue-500"></i>
+                            <span class="text-[13px] font-bold text-blue-700 dark:text-blue-400">同步 TG 用户名</span>
+                        </div>
+                        <div class="flex gap-2">
+                            <button onclick="showTgBindings()" class="px-4 py-2 bg-blue-100 hover:bg-blue-200 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 text-blue-600 dark:text-blue-400 text-[12px] font-bold rounded-lg transition-colors">
+                                <i class="fa-solid fa-users mr-1"></i> 查看
+                            </button>
+                            <button onclick="syncTgUsernames()" class="px-4 py-2 bg-blue-500 hover:bg-blue-600 text-white text-[12px] font-bold rounded-lg transition-colors">
+                                <i class="fa-solid fa-refresh mr-1"></i> 同步
+                            </button>
+                        </div>
+                    </div>
+                    <p class="text-[11px] text-blue-600 dark:text-blue-400 mt-2">将已绑定用户的 TG 用户名同步到数据库,用于群聊 @ 转赠功能</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full col-span-1 p-5 md:p-6 relative overflow-hidden">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-4 flex items-center shrink-0 relative z-10">
+                <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-purple-500 text-white flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-bell text-sm"></i></div>
+                通知设置
+            </h3>
+                <div class="mb-4">
+                    <p class="text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-3 uppercase tracking-wider pl-1">入库通知渠道</p>
+                    <div class="flex flex-wrap gap-2">
+                        <label class="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-[#2C2C2E] rounded-lg border border-gray-200 dark:border-white/10 cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-500/50 transition-colors">
+                            <input type="checkbox" id="notify_channel_tg_bot" class="w-3.5 h-3.5 accent-indigo-500 rounded">
+                            <i class="fa-brands fa-telegram text-blue-500 text-[11px]"></i>
+                            <span class="text-[11px] text-gray-700 dark:text-gray-300">TG 机器人</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-[#2C2C2E] rounded-lg border border-gray-200 dark:border-white/10 cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-500/50 transition-colors">
+                            <input type="checkbox" id="notify_channel_tg_channel" class="w-3.5 h-3.5 accent-indigo-500 rounded">
+                            <i class="fa-solid fa-bullhorn text-purple-500 text-[11px]"></i>
+                            <span class="text-[11px] text-gray-700 dark:text-gray-300">TG 频道</span>
+                        </label>
+                        <label class="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-[#2C2C2E] rounded-lg border border-gray-200 dark:border-white/10 cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-500/50 transition-colors">
+                            <input type="checkbox" id="notify_channel_tg_group" class="w-3.5 h-3.5 accent-indigo-500 rounded">
+                            <i class="fa-solid fa-users text-orange-500 text-[11px]"></i>
+                            <span class="text-[11px] text-gray-700 dark:text-gray-300">TG 群聊</span>
+                        </label>
+                    </div>
+                    <p class="text-[9px] text-gray-400 dark:text-gray-500 mt-1.5 pl-1">未选择时默认发送到所有渠道</p>
+                </div>
+
+            <!-- 频道入库通知 -->
+            <div class="mt-6 pt-6 border-t border-gray-100 dark:border-white/5">
+                <div class="flex items-center justify-between mb-4">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-bullhorn text-amber-500"></i>
+                        <span class="text-[13px] font-bold text-gray-700 dark:text-gray-300">频道入库通知</span>
+                        <span class="text-[9px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-100 dark:border-amber-500/20">管理机器人</span>
+                    </div>
+                    <button onclick="addNotifyChannel()" class="px-3 py-1.5 bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-lg text-[11px] font-bold transition-all border border-amber-100 dark:border-amber-500/20 hover:bg-amber-100 dark:hover:bg-amber-500/20">
+                        <i class="fa-solid fa-plus mr-1"></i>添加频道
+                    </button>
+                </div>
+
+                <div id="notify-channels-list" class="space-y-3">
+                    <!-- 动态渲染的频道卡片 -->
+                </div>
+
+                <p class="text-[10px] text-gray-400 mt-3">💡 通过管理机器人发送。需将管理机器人添加为频道管理员。公开频道可用 @用户名,私有频道需填数字 ID。</p>
+            </div>
+
+            <!-- 群聊通知 -->
+            <div class="mt-6 pt-6 border-t border-gray-100 dark:border-white/5">
+                <div class="flex items-center justify-between mb-4">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-users text-green-500"></i>
+                        <span class="text-[13px] font-bold text-gray-700 dark:text-gray-300">群聊通知</span>
+                        <span class="text-[9px] font-bold text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-500/10 px-1.5 py-0.5 rounded border border-green-100 dark:border-green-500/20">用户机器人</span>
+                    </div>
+                    <button onclick="addNotifyGroup()" class="px-3 py-1.5 bg-green-50 dark:bg-green-500/10 text-green-600 dark:text-green-400 rounded-lg text-[11px] font-bold transition-all border border-green-100 dark:border-green-500/20 hover:bg-green-100 dark:hover:bg-green-500/20">
+                        <i class="fa-solid fa-plus mr-1"></i>添加群聊
+                    </button>
+                </div>
+
+                <div id="notify-groups-list" class="space-y-3">
+                    <!-- 动态渲染的群聊卡片 -->
+                </div>
+
+                <p class="text-[10px] text-gray-400 mt-3">💡 将用户机器人拉入群并设为管理员，填入群 ID（负数）。支持推送：媒体入库通知、观影报告（日报/周报/月报）。在通知规则或观影报告设置中勾选「TG 群聊」渠道即可。</p>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full lg:col-span-2 p-5 md:p-6 relative overflow-hidden">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-4 flex items-center shrink-0 relative z-10">
+                <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-500 text-white flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-shield-halved text-sm"></i></div>
+                风控与黑名单
+            </h3>
+                <!-- 🔥 使用限制 - 关注频道/加入群聊 -->
+                <div class="mt-4 p-4 bg-emerald-50 dark:bg-emerald-500/10 rounded-xl border border-emerald-100 dark:border-emerald-500/20">
+                    <div class="flex items-center justify-between mb-3">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-lock text-emerald-500"></i>
+                            <span class="text-[13px] font-bold text-emerald-700 dark:text-emerald-400">使用限制</span>
+                            <span class="text-[11px] text-emerald-600 dark:text-emerald-400">要求用户关注频道/加入群聊</span>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer">
+                            <input type="checkbox" id="user_bot_restriction_enabled" class="sr-only peer">
+                            <div class="w-10 h-5 bg-gray-200 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500 shadow-inner"></div>
+                            <span class="ml-2 text-[11px] text-gray-500 dark:text-gray-400">启用</span>
+                        </label>
+                    </div>
+
+                    <div class="space-y-3">
+                        <!-- 🔥 缓存时间配置 -->
+                        <div class="p-3 bg-white/50 dark:bg-black/10 rounded-lg border border-emerald-100/50 dark:border-emerald-500/10">
+                            <div class="flex items-center justify-between mb-2">
+                                <label class="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                                    <i class="fa-solid fa-clock mr-1"></i> 检查结果缓存时间
+                                </label>
+                                <div class="flex items-center gap-2">
+                                    <input type="number" id="user_bot_restriction_cache_ttl" min="0" max="3600"
+                                        class="w-20 px-2 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-white dark:bg-[#1C1C1E] text-[12px] text-center text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-emerald-500/30 outline-none">
+                                    <span class="text-[11px] text-gray-500 dark:text-gray-400">秒</span>
+                                </div>
+                            </div>
+                            <div class="text-[10px] text-emerald-600/80 dark:text-emerald-400/80 leading-relaxed space-y-1">
+                                <p><strong>💡 说明:</strong></p>
+                                <p>• 用户通过检查后,结果会被缓存,缓存期内无需重复检查</p>
+                                <p>• <strong>设为 0</strong>:每次都检查(最严格,但响应慢)</p>
+                                <p>• <strong>建议 60-120 秒</strong>:平衡速度与安全性</p>
+                                <p>• <strong>设为 300+ 秒</strong>:响应快,但用户取关后仍可使用一段时间</p>
+                                <p class="text-amber-600 dark:text-amber-400">⚠️ 缓存期内,即使用户取关/退群,仍可使用机器人</p>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mb-1.5">
+                                <i class="fa-solid fa-bullhorn mr-1"></i> 必须关注的频道
+                                <span class="font-normal text-emerald-500/70">(一行一个,支持 @用户名 或频道 ID)</span>
+                            </label>
+                            <textarea id="user_bot_required_channels" rows="2"
+                                class="w-full px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-white dark:bg-[#1C1C1E] text-[12px] text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-emerald-500/30 outline-none transition-all placeholder-gray-400"
+                                placeholder="@MediaHub_News&#10;-1001234567890"></textarea>
+                            <p class="text-[10px] text-emerald-500/70 mt-1">💡 机器人需被添加为频道管理员</p>
+                        </div>
+
+                        <div class="mt-4">
+                            <div class="flex items-center justify-between mb-3">
+                                <label class="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                                    <i class="fa-solid fa-users mr-1"></i> 必须加入的群聊
+                                </label>
+                                <button onclick="addRequiredGroup()" class="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-lg text-[11px] font-bold transition-all border border-emerald-100 dark:border-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/20">
+                                    <i class="fa-solid fa-plus mr-1"></i>添加群聊
+                                </button>
+                            </div>
+
+                            <div id="required-groups-list" class="space-y-2">
+                                <!-- 动态渲染的群聊卡片 -->
+                            </div>
+
+                            <input type="hidden" id="user_bot_required_groups" value="">
+                            <p class="text-[10px] text-emerald-500/70 mt-2">💡 机器人需被添加为群管理员</p>
+                        </div>
+                    </div>
+
+                    <p class="text-[10px] text-emerald-600 dark:text-emerald-400 mt-3">⚠️ 启用后,用户使用机器人前需先关注指定频道/加入指定群聊</p>
+                </div>
+
+            <div class="mt-6 pt-6 border-t border-gray-100 dark:border-white/5">
+                <div class="flex items-center gap-2 mb-4">
+                    <i class="fa-solid fa-ban text-rose-500"></i>
+                    <span class="text-[13px] font-bold text-gray-700 dark:text-gray-300">TG 用户黑名单</span>
+                    <span class="text-[11px] text-gray-400 font-medium hidden sm:block">被拉黑用户无法使用开放注册</span>
+                </div>
+            </div>
+
+            <div class="flex-1 flex flex-col space-y-4">
+                <div class="flex flex-col sm:flex-row gap-3">
+                    <input type="text" id="blacklist-tg-id" placeholder="输入 TG 用户 ID" class="flex-1 px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-rose-500/50 outline-none transition-all placeholder-gray-400">
+                    <input type="text" id="blacklist-reason" placeholder="原因(可选)" class="flex-1 px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-rose-500/50 outline-none transition-all placeholder-gray-400">
+                    <button onclick="addToBlacklist()" class="px-5 py-3 bg-rose-500 hover:bg-rose-600 text-white rounded-xl text-[13px] font-bold shadow-md shadow-rose-500/20 transition-all active:scale-95 shrink-0">
+                        <i class="fa-solid fa-plus mr-1"></i> 拉黑
+                    </button>
+                </div>
+                <div class="flex-1 bg-gray-50 dark:bg-black/20 rounded-xl border border-gray-100 dark:border-white/5 overflow-hidden">
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left min-w-[500px]">
+                            <thead class="bg-gray-100 dark:bg-[#2C2C2E]">
+                                <tr>
+                                    <th class="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">TG 用户 ID</th>
+                                    <th class="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">原因</th>
+                                    <th class="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">拉黑时间</th>
+                                    <th class="px-4 py-3 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider text-right">操作</th>
+                                </tr>
+                            </thead>
+                            <tbody id="blacklist-tbody" class="divide-y divide-gray-100 dark:divide-white/5">
+                                <tr>
+                                    <td colspan="4" class="px-4 py-8 text-center text-gray-400 text-[13px]">
+                                        <i class="fa-solid fa-circle-notch fa-spin mr-2"></i>加载中...
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full lg:col-span-2 p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-5 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-[#2C2C2E] text-slate-500 flex items-center justify-center mr-3 shadow-sm border border-gray-200/50 dark:border-white/5"><i class="fa-solid fa-terminal text-sm"></i></div>
+                内置指令速查
+            </h3>
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <!-- 用户机器人 -->
+                <div>
+                    <div class="flex items-center gap-2 mb-3">
+                        <span class="text-[9px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-100 dark:border-amber-500/20">用户机器人</span>
+                        <span class="text-[10px] text-gray-400">私聊可用</span>
+                    </div>
+                    <div class="space-y-1">
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/start</span><span class="text-[11px] text-gray-500 dark:text-gray-400">开始使用</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/bind</span><span class="text-[11px] text-gray-500 dark:text-gray-400">绑定 Emby 账号</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/profile</span><span class="text-[11px] text-gray-500 dark:text-gray-400">个人中心</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/register</span><span class="text-[11px] text-gray-500 dark:text-gray-400">注册新账号</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/password</span><span class="text-[11px] text-gray-500 dark:text-gray-400">修改密码</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/checkin</span><span class="text-[11px] text-gray-500 dark:text-gray-400">每日签到</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/points</span><span class="text-[11px] text-gray-500 dark:text-gray-400">查看积分</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/shop</span><span class="text-[11px] text-gray-500 dark:text-gray-400">积分商城</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/transfer</span><span class="text-[11px] text-gray-500 dark:text-gray-400">转赠积分</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/gift</span><span class="text-[11px] text-gray-500 dark:text-gray-400">赠送积分</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/history</span><span class="text-[11px] text-gray-500 dark:text-gray-400">播放记录</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/stats</span><span class="text-[11px] text-gray-500 dark:text-gray-400">观看统计</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/request</span><span class="text-[11px] text-gray-500 dark:text-gray-400">求片</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/notify</span><span class="text-[11px] text-gray-500 dark:text-gray-400">到期提醒开关</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/server</span><span class="text-[11px] text-gray-500 dark:text-gray-400">服务器状态</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-brand-600 dark:text-brand-400 text-[11px] font-bold w-14 shrink-0">/library</span><span class="text-[11px] text-gray-500 dark:text-gray-400">媒体库统计</span></div>
+                    </div>
+                </div>
+                <!-- 管理机器人 -->
+                <div>
+                    <div class="flex items-center gap-2 mb-3">
+                        <span class="text-[9px] font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/10 px-1.5 py-0.5 rounded border border-blue-100 dark:border-blue-500/20">管理机器人</span>
+                        <span class="text-[10px] text-gray-400">私聊/频道可用</span>
+                    </div>
+                    <div class="space-y-1">
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/check</span><span class="text-[11px] text-gray-500 dark:text-gray-400">服务器连通性检查</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/search</span><span class="text-[11px] text-gray-500 dark:text-gray-400">搜索影视</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/stats</span><span class="text-[11px] text-gray-500 dark:text-gray-400">每日播放统计</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/weekly</span><span class="text-[11px] text-gray-500 dark:text-gray-400">每周播放统计</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/monthly</span><span class="text-[11px] text-gray-500 dark:text-gray-400">每月播放统计</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/yearly</span><span class="text-[11px] text-gray-500 dark:text-gray-400">年度播放统计</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/now</span><span class="text-[11px] text-gray-500 dark:text-gray-400">正在播放</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/latest</span><span class="text-[11px] text-gray-500 dark:text-gray-400">最近入库</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/recent</span><span class="text-[11px] text-gray-500 dark:text-gray-400">最近播放历史</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/calendar</span><span class="text-[11px] text-gray-500 dark:text-gray-400">今日更新</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/whois</span><span class="text-[11px] text-gray-500 dark:text-gray-400">查询用户信息</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold w-14 shrink-0">/emby_restart</span><span class="text-[11px] text-gray-500 dark:text-gray-400">重启 Emby</span></div>
+                    </div>
+                </div>
+                <!-- 群聊娱乐 -->
+                <div>
+                    <div class="flex items-center gap-2 mb-3">
+                        <span class="text-[9px] font-bold text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-500/10 px-1.5 py-0.5 rounded border border-green-100 dark:border-green-500/20">群聊娱乐</span>
+                        <span class="text-[10px] text-gray-400">群内可用</span>
+                    </div>
+                    <div class="space-y-1">
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-green-600 dark:text-green-400 text-[11px] font-bold w-14 shrink-0">/pk</span><span class="text-[11px] text-gray-500 dark:text-gray-400">掷骰子比大小</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-green-600 dark:text-green-400 text-[11px] font-bold w-14 shrink-0">/upk</span><span class="text-[11px] text-gray-500 dark:text-gray-400">用户 PK 邀请</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-green-600 dark:text-green-400 text-[11px] font-bold w-14 shrink-0">/rob</span><span class="text-[11px] text-gray-500 dark:text-gray-400">打劫积分</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-green-600 dark:text-green-400 text-[11px] font-bold w-14 shrink-0">/lottery</span><span class="text-[11px] text-gray-500 dark:text-gray-400">彩票</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-green-600 dark:text-green-400 text-[11px] font-bold w-14 shrink-0">/scratch</span><span class="text-[11px] text-gray-500 dark:text-gray-400">刮刮乐</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-green-600 dark:text-green-400 text-[11px] font-bold w-14 shrink-0">/transfer</span><span class="text-[11px] text-gray-500 dark:text-gray-400">转赠积分</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-green-600 dark:text-green-400 text-[11px] font-bold w-14 shrink-0">/gift</span><span class="text-[11px] text-gray-500 dark:text-gray-400">赠送积分</span></div>
+                        <div class="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-green-600 dark:text-green-400 text-[11px] font-bold w-14 shrink-0">/checkin</span><span class="text-[11px] text-gray-500 dark:text-gray-400">每日签到</span></div>
+                        <div class="private-store-only flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-50 dark:hover:bg-white/[0.03]"><span class="font-mono text-green-600 dark:text-green-400 text-[11px] font-bold w-14 shrink-0">/points</span><span class="text-[11px] text-gray-500 dark:text-gray-400">查看积分</span></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+<!-- 浮动保存按钮 -->
+<button onclick="saveConfig()" id="floating-save-btn" title="保存配置" class="fixed bottom-[88px] right-4 md:bottom-6 md:right-6 z-50 w-12 h-12 flex items-center justify-center bg-brand-500 hover:bg-brand-600 text-white rounded-full shadow-lg shadow-brand-500/30 transition-all duration-200 active:scale-90 opacity-0 translate-y-4 pointer-events-none">
+    <i class="fa-solid fa-floppy-disk text-[15px]"></i>
+</button>
+
+<div id="playback-library-filter-modal" class="fixed inset-0 z-[120] hidden opacity-0 transition-opacity duration-200" aria-hidden="true">
+    <div class="absolute inset-0 bg-black/45 backdrop-blur-sm" onclick="closePlaybackLibraryFilter()"></div>
+    <section class="bot-filter-modal-panel absolute flex flex-col overflow-hidden border border-gray-200/80 bg-white shadow-2xl transition-transform duration-200 dark:border-white/10 dark:bg-apple-cardDark" id="playback-library-filter-panel" role="dialog" aria-modal="true" aria-labelledby="playback-library-filter-title">
+        <div class="bot-filter-modal-header flex items-start justify-between gap-3 border-b border-gray-100 bg-gray-50/80 px-4 py-4 dark:border-white/5 dark:bg-black/10 sm:gap-4 sm:px-5">
+            <div>
+                <h3 id="playback-library-filter-title" class="text-[15px] font-bold text-gray-900 dark:text-white">
+                    <i class="fa-solid fa-bell-slash mr-1.5 text-emerald-500"></i>播放通知屏蔽库
+                </h3>
+                <p class="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">勾选后，此媒体库的播放开始与停止消息不会推送到 Telegram 或企业微信。</p>
+            </div>
+            <button type="button" id="playback-library-filter-close" onclick="closePlaybackLibraryFilter()" class="bot-filter-close flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-gray-400 transition-colors hover:text-gray-700 dark:bg-white/5 dark:hover:text-gray-200" aria-label="关闭">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <div class="bot-filter-modal-status flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-2 dark:border-white/5 sm:px-5 sm:py-3">
+            <p id="playback-library-filter-status" class="min-w-0 text-[11px] font-medium text-gray-500 dark:text-gray-400" role="status" aria-live="polite">正在读取媒体库...</p>
+            <button type="button" id="playback-library-filter-refresh" onclick="loadPlaybackNotifyLibraries(true)" class="bot-filter-refresh h-10 shrink-0 rounded-lg px-3 text-[12px] font-bold text-brand-500 transition-colors hover:bg-brand-50 dark:hover:bg-brand-500/10 sm:px-3 sm:text-[11px]">
+                <i class="fa-solid fa-rotate-right mr-1"></i>刷新
+            </button>
+        </div>
+        <div id="playback-library-filter-list" class="mac-scrollbar min-h-0 flex-1 overflow-y-auto p-3 sm:p-5"></div>
+        <div id="playback-library-filter-footer" class="bot-filter-modal-footer flex flex-col gap-2 border-t border-gray-100 bg-gray-50/50 px-4 py-3 dark:border-white/5 dark:bg-black/10 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-5">
+            <div id="playback-library-filter-footer-actions" class="flex items-center justify-between gap-3">
+                <button type="button" id="playback-library-filter-clear" onclick="clearPlaybackLibraryFilter()" class="h-10 rounded-lg px-3 text-[12px] font-bold text-gray-500 transition-colors hover:bg-white hover:text-rose-500 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-rose-400 sm:px-3 sm:text-[11px]">清空选择</button>
+                <span class="playback-library-filter-footer-hint text-[10px] text-gray-400">点击页面“保存配置”后生效</span>
+            </div>
+            <button type="button" id="playback-library-filter-done" onclick="closePlaybackLibraryFilter()" class="h-10 rounded-lg bg-brand-500 px-3 text-[12px] font-bold text-white shadow-sm shadow-brand-500/20 transition-colors hover:bg-brand-600 sm:w-auto sm:px-3 sm:text-[11px]">完成选择</button>
+        </div>
+    </section>
+</div>
+
+<div id="library-notify-filter-modal" class="fixed inset-0 z-[120] hidden opacity-0 transition-opacity duration-200" aria-hidden="true">
+    <div class="absolute inset-0 bg-black/45 backdrop-blur-sm" onclick="closeLibraryNotifyFilter()"></div>
+    <section class="bot-filter-modal-panel absolute flex flex-col overflow-hidden border border-gray-200/80 bg-white shadow-2xl transition-transform duration-200 dark:border-white/10 dark:bg-apple-cardDark" id="library-notify-filter-panel" role="dialog" aria-modal="true" aria-labelledby="library-notify-filter-title">
+        <div class="bot-filter-modal-header flex items-start justify-between gap-3 border-b border-gray-100 bg-gray-50/80 px-4 py-4 dark:border-white/5 dark:bg-black/10 sm:gap-4 sm:px-5">
+            <div>
+                <h3 id="library-notify-filter-title" class="text-[15px] font-bold text-gray-900 dark:text-white">
+                    <i class="fa-solid fa-image mr-1.5 text-indigo-500"></i>TG 入库海报马赛克
+                </h3>
+                <p class="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">勾选后，选中媒体库的 Telegram 入库海报会显示为可点击揭示的马赛克，通知仍会正常发送。</p>
+            </div>
+            <button type="button" id="library-notify-filter-close" onclick="closeLibraryNotifyFilter()" class="bot-filter-close flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-gray-400 transition-colors hover:text-gray-700 dark:bg-white/5 dark:hover:text-gray-200" aria-label="关闭">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <div class="bot-filter-modal-status flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-2 dark:border-white/5 sm:px-5 sm:py-3">
+            <p id="library-notify-filter-status" class="min-w-0 text-[11px] font-medium text-gray-500 dark:text-gray-400" role="status" aria-live="polite">正在读取媒体库...</p>
+            <button type="button" id="library-notify-filter-refresh" onclick="loadLibraryNotifyLibraries(true)" class="bot-filter-refresh h-10 shrink-0 rounded-lg px-3 text-[12px] font-bold text-brand-500 transition-colors hover:bg-brand-50 dark:hover:bg-brand-500/10 sm:px-3 sm:text-[11px]">
+                <i class="fa-solid fa-rotate-right mr-1"></i>刷新
+            </button>
+        </div>
+        <div id="library-notify-filter-list" class="mac-scrollbar min-h-0 flex-1 overflow-y-auto p-3 sm:p-5"></div>
+        <div id="library-notify-filter-footer" class="bot-filter-modal-footer flex flex-col gap-2 border-t border-gray-100 bg-gray-50/50 px-4 py-3 dark:border-white/5 dark:bg-black/10 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-5">
+            <div id="library-notify-filter-footer-actions" class="flex items-center justify-between gap-3">
+                <button type="button" id="library-notify-filter-clear" onclick="clearLibraryNotifyFilter()" class="h-10 rounded-lg px-3 text-[12px] font-bold text-gray-500 transition-colors hover:bg-white hover:text-rose-500 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-rose-400 sm:px-3 sm:text-[11px]">清空选择</button>
+                <span class="library-notify-filter-footer-hint text-[10px] text-gray-400">点击页面“保存配置”后生效</span>
+            </div>
+            <button type="button" id="library-notify-filter-done" onclick="closeLibraryNotifyFilter()" class="h-10 rounded-lg bg-brand-500 px-3 text-[12px] font-bold text-white shadow-sm shadow-brand-500/20 transition-colors hover:bg-brand-600 sm:w-auto sm:px-3 sm:text-[11px]">完成选择</button>
+        </div>
+    </section>
+</div>
+
+<div id="library-block-notify-modal" class="fixed inset-0 z-[120] hidden opacity-0 transition-opacity duration-200" aria-hidden="true">
+    <div class="absolute inset-0 bg-black/45 backdrop-blur-sm" onclick="closeLibraryBlockNotify()"></div>
+    <section class="bot-filter-modal-panel absolute flex flex-col overflow-hidden border border-gray-200/80 bg-white shadow-2xl transition-transform duration-200 dark:border-white/10 dark:bg-apple-cardDark" id="library-block-notify-panel" role="dialog" aria-modal="true" aria-labelledby="library-block-notify-title">
+        <div class="bot-filter-modal-header flex items-start justify-between gap-3 border-b border-gray-100 bg-gray-50/80 px-4 py-4 dark:border-white/5 dark:bg-black/10 sm:gap-4 sm:px-5">
+            <div>
+                <h3 id="library-block-notify-title" class="text-[15px] font-bold text-gray-900 dark:text-white">
+                    <i class="fa-solid fa-ban mr-1.5 text-rose-500"></i>屏蔽入库通知
+                </h3>
+                <p class="mt-1 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">勾选后，选中媒体库的 Telegram 入库通知将完全不会发送。</p>
+            </div>
+            <button type="button" id="library-block-notify-close" onclick="closeLibraryBlockNotify()" class="bot-filter-close flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-gray-400 transition-colors hover:text-gray-700 dark:bg-white/5 dark:hover:text-gray-200" aria-label="关闭">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <div class="bot-filter-modal-status flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-2 dark:border-white/5 sm:px-5 sm:py-3">
+            <p id="library-block-notify-status" class="min-w-0 text-[11px] font-medium text-gray-500 dark:text-gray-400" role="status" aria-live="polite">正在读取媒体库...</p>
+            <button type="button" id="library-block-notify-refresh" onclick="loadLibraryBlockLibraries(true)" class="bot-filter-refresh h-10 shrink-0 rounded-lg px-3 text-[12px] font-bold text-brand-500 transition-colors hover:bg-brand-50 dark:hover:bg-brand-500/10 sm:px-3 sm:text-[11px]">
+                <i class="fa-solid fa-rotate-right mr-1"></i>刷新
+            </button>
+        </div>
+        <div id="library-block-notify-list" class="mac-scrollbar min-h-0 flex-1 overflow-y-auto p-3 sm:p-5"></div>
+        <div id="library-block-notify-footer" class="bot-filter-modal-footer flex flex-col gap-2 border-t border-gray-100 bg-gray-50/50 px-4 py-3 dark:border-white/5 dark:bg-black/10 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-5">
+            <div id="library-block-notify-footer-actions" class="flex items-center justify-between gap-3">
+                <button type="button" id="library-block-notify-clear" onclick="clearLibraryBlockNotify()" class="h-10 rounded-lg px-3 text-[12px] font-bold text-gray-500 transition-colors hover:bg-white hover:text-rose-500 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-rose-400 sm:px-3 sm:text-[11px]">清空选择</button>
+                <span class="library-block-notify-footer-hint text-[10px] text-gray-400">点击页面保存配置后生效</span>
+            </div>
+            <button type="button" id="library-block-notify-done" onclick="closeLibraryBlockNotify()" class="h-10 rounded-lg bg-brand-500 px-3 text-[12px] font-bold text-white shadow-sm shadow-brand-500/20 transition-colors hover:bg-brand-600 sm:w-auto sm:px-3 sm:text-[11px]">完成选择</button>
+        </div>
+    </section>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+    // HTML转义，防止XSS
+    function escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    let globalToken = 'embypulse';
+    const playbackNotifyLibraryState = {
+        excludedIds: new Set(),
+        libraries: [],
+        loaded: false,
+        loading: false,
+        error: ''
+    };
+    const libraryNotifyLibraryState = {
+        mosaicIds: new Set(),
+        libraries: [],
+        loaded: false,
+        loading: false,
+        error: ''
+    };
+    const libraryBlockNotifyState = {
+        blockedIds: new Set(),
+        libraries: [],
+        loaded: false,
+        loading: false,
+        error: ""
+    };
+    let libraryBlockNotifyReturnFocus = null;
+    let libraryBlockNotifyCloseTimer = null;
+    let playbackLibraryFilterReturnFocus = null;
+    let playbackLibraryFilterCloseTimer = null;
+    let libraryNotifyFilterReturnFocus = null;
+    let libraryNotifyFilterCloseTimer = null;
+
+    function updatePlaybackLibraryFilterSummary() {
+        const summary = document.getElementById('playback-library-filter-summary');
+        if (!summary) return;
+        const count = playbackNotifyLibraryState.excludedIds.size;
+        summary.textContent = count > 0
+            ? `已屏蔽 ${count} 个媒体库的播放通知`
+            : '未屏蔽任何媒体库';
+    }
+
+    function renderPlaybackLibraryFilter() {
+        const container = document.getElementById('playback-library-filter-list');
+        const status = document.getElementById('playback-library-filter-status');
+        if (!container || !status) return;
+
+        container.replaceChildren();
+        if (playbackNotifyLibraryState.loading) {
+            status.textContent = '正在读取媒体库...';
+            const loading = document.createElement('div');
+            loading.className = 'flex min-h-[130px] flex-col items-center justify-center gap-3 text-[12px] font-medium text-gray-400';
+            loading.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-xl text-brand-400"></i><span>正在读取可选媒体库...</span>';
+            container.appendChild(loading);
+            return;
+        }
+
+        if (playbackNotifyLibraryState.error) {
+            status.textContent = playbackNotifyLibraryState.error;
+            const error = document.createElement('div');
+            error.className = 'flex min-h-[130px] flex-col items-center justify-center gap-3 text-center text-[12px] font-medium text-rose-500';
+            error.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-xl"></i><span>媒体库列表暂不可读取，现有选择不会被覆盖。</span>';
+            container.appendChild(error);
+            return;
+        }
+
+        const libraries = playbackNotifyLibraryState.libraries;
+        status.textContent = libraries.length
+            ? `已选 ${playbackNotifyLibraryState.excludedIds.size} / ${libraries.length} 个媒体库`
+            : '没有可选择的媒体库';
+        if (!libraries.length) {
+            const empty = document.createElement('div');
+            empty.className = 'flex min-h-[130px] flex-col items-center justify-center gap-3 text-center text-[12px] font-medium text-gray-400';
+            empty.innerHTML = '<i class="fa-solid fa-folder-open text-xl opacity-60"></i><span>当前 Emby 未返回可选择的媒体库</span>';
+            container.appendChild(empty);
+            return;
+        }
+
+        const list = document.createElement('div');
+        list.className = 'grid grid-cols-1 gap-2 sm:grid-cols-2';
+        libraries.forEach((library) => {
+            const id = String(library?.id || '').trim();
+            if (!id) return;
+            const label = document.createElement('label');
+            label.className = 'bot-filter-option playback-library-filter-option flex cursor-pointer items-center gap-3 rounded-xl border border-gray-100 bg-gray-50/80 p-3 transition-colors hover:border-emerald-200 hover:bg-emerald-50/50 dark:border-white/5 dark:bg-white/[0.03] dark:hover:border-emerald-500/30 dark:hover:bg-emerald-500/10';
+
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.value = id;
+            checkbox.checked = playbackNotifyLibraryState.excludedIds.has(id);
+            checkbox.className = 'h-4 w-4 shrink-0 rounded border-gray-300 text-emerald-500 focus:ring-emerald-500';
+            checkbox.addEventListener('change', () => {
+                if (checkbox.checked) {
+                    playbackNotifyLibraryState.excludedIds.add(id);
+                } else {
+                    playbackNotifyLibraryState.excludedIds.delete(id);
+                }
+                updatePlaybackLibraryFilterSummary();
+                renderPlaybackLibraryFilter();
+            });
+
+            const content = document.createElement('span');
+            content.className = 'min-w-0 flex-1';
+            const name = document.createElement('span');
+            name.className = 'block truncate text-[12px] font-bold text-gray-700 dark:text-gray-200';
+            name.textContent = String(library?.name || '未命名媒体库');
+            const type = document.createElement('span');
+            type.className = 'mt-0.5 block truncate text-[10px] text-gray-400 dark:text-gray-500';
+            type.textContent = String(library?.collection_type || '媒体库');
+            content.append(name, type);
+            label.append(checkbox, content);
+            list.appendChild(label);
+        });
+        container.appendChild(list);
+    }
+
+    async function loadPlaybackNotifyLibraries(forceRefresh = false) {
+        if (playbackNotifyLibraryState.loading) return;
+        if (playbackNotifyLibraryState.loaded && !forceRefresh) {
+            renderPlaybackLibraryFilter();
+            return;
+        }
+        playbackNotifyLibraryState.loading = true;
+        playbackNotifyLibraryState.error = '';
+        renderPlaybackLibraryFilter();
+        try {
+            const response = await fetch('/api/bot/playback-notify/libraries', {
+                cache: 'no-store',
+                headers: { 'Accept': 'application/json' }
+            });
+            const payload = await response.json();
+            if (!response.ok || payload.status !== 'success') {
+                throw new Error(payload.message || '媒体库读取失败');
+            }
+            const data = payload.data || {};
+            playbackNotifyLibraryState.libraries = Array.isArray(data.libraries) ? data.libraries : [];
+            playbackNotifyLibraryState.excludedIds = new Set(
+                Array.isArray(data.excluded_library_ids) ? data.excluded_library_ids.map(String) : []
+            );
+            playbackNotifyLibraryState.loaded = true;
+        } catch (error) {
+            playbackNotifyLibraryState.error = error?.message || '媒体库读取失败';
+        } finally {
+            playbackNotifyLibraryState.loading = false;
+            updatePlaybackLibraryFilterSummary();
+            renderPlaybackLibraryFilter();
+        }
+    }
+
+    function openPlaybackLibraryFilter() {
+        const modal = document.getElementById('playback-library-filter-modal');
+        const panel = document.getElementById('playback-library-filter-panel');
+        const closeButton = document.getElementById('playback-library-filter-close');
+        if (!modal || !panel || !closeButton) return;
+        if (playbackLibraryFilterCloseTimer) {
+            clearTimeout(playbackLibraryFilterCloseTimer);
+            playbackLibraryFilterCloseTimer = null;
+        }
+        playbackLibraryFilterReturnFocus = document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        document.body.dataset.playbackLibraryFilterOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        modal.classList.remove('hidden');
+        modal.setAttribute('aria-hidden', 'false');
+        requestAnimationFrame(() => {
+            modal.classList.remove('opacity-0');
+            panel.classList.remove('scale-95');
+            closeButton.focus({ preventScroll: true });
+        });
+        loadPlaybackNotifyLibraries();
+    }
+
+    function closePlaybackLibraryFilter() {
+        const modal = document.getElementById('playback-library-filter-modal');
+        const panel = document.getElementById('playback-library-filter-panel');
+        if (!modal || !panel) return;
+        modal.classList.add('opacity-0');
+        panel.classList.add('scale-95');
+        modal.setAttribute('aria-hidden', 'true');
+        playbackLibraryFilterCloseTimer = setTimeout(() => {
+            modal.classList.add('hidden');
+            document.body.style.overflow = document.body.dataset.playbackLibraryFilterOverflow || '';
+            delete document.body.dataset.playbackLibraryFilterOverflow;
+            if (playbackLibraryFilterReturnFocus?.isConnected) {
+                playbackLibraryFilterReturnFocus.focus({ preventScroll: true });
+            }
+            playbackLibraryFilterReturnFocus = null;
+            playbackLibraryFilterCloseTimer = null;
+        }, 200);
+    }
+
+    document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        const playbackModal = document.getElementById('playback-library-filter-modal');
+        if (playbackModal && !playbackModal.classList.contains('hidden')) {
+            event.preventDefault();
+            closePlaybackLibraryFilter();
+            return;
+        }
+        const libraryNotifyModal = document.getElementById('library-notify-filter-modal');
+        if (libraryNotifyModal && !libraryNotifyModal.classList.contains('hidden')) {
+            event.preventDefault();
+            closeLibraryNotifyFilter();
+        }
+    });
+
+    function clearPlaybackLibraryFilter() {
+        playbackNotifyLibraryState.excludedIds.clear();
+        updatePlaybackLibraryFilterSummary();
+        renderPlaybackLibraryFilter();
+    }
+
+    async function savePlaybackNotifyLibraries() {
+        // Avoid overwriting a persisted rule if the independent list request failed.
+        if (!playbackNotifyLibraryState.loaded) return;
+        const response = await fetch('/api/bot/playback-notify/libraries', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                excluded_library_ids: Array.from(playbackNotifyLibraryState.excludedIds)
+            })
+        });
+        const payload = await response.json();
+        if (!response.ok || payload.status !== 'success') {
+            throw new Error(payload.message || '播放通知屏蔽库保存失败');
+        }
+        const saved = payload.data?.excluded_library_ids;
+        if (Array.isArray(saved)) {
+            playbackNotifyLibraryState.excludedIds = new Set(saved.map(String));
+            updatePlaybackLibraryFilterSummary();
+        }
+    }
+
+    function updateLibraryNotifyFilterSummary() {
+        const summary = document.getElementById('library-notify-filter-summary');
+        if (!summary) return;
+        const count = libraryNotifyLibraryState.mosaicIds.size;
+        summary.textContent = count > 0
+            ? `已设置 ${count} 个媒体库的入库海报马赛克`
+            : '未设置任何媒体库';
+    }
+
+    function renderLibraryNotifyFilter() {
+        const container = document.getElementById('library-notify-filter-list');
+        const status = document.getElementById('library-notify-filter-status');
+        if (!container || !status) return;
+
+        container.replaceChildren();
+        if (libraryNotifyLibraryState.loading) {
+            status.textContent = '正在读取媒体库...';
+            const loading = document.createElement('div');
+            loading.className = 'flex min-h-[130px] flex-col items-center justify-center gap-3 text-[12px] font-medium text-gray-400';
+            loading.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-xl text-brand-400"></i><span>正在读取可选媒体库...</span>';
+            container.appendChild(loading);
+            return;
+        }
+
+        if (libraryNotifyLibraryState.error) {
+            status.textContent = libraryNotifyLibraryState.error;
+            const error = document.createElement('div');
+            error.className = 'flex min-h-[130px] flex-col items-center justify-center gap-3 text-center text-[12px] font-medium text-rose-500';
+            error.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-xl"></i><span>媒体库列表暂不可读取，现有选择不会被覆盖。</span>';
+            container.appendChild(error);
+            return;
+        }
+
+        const libraries = libraryNotifyLibraryState.libraries;
+        status.textContent = libraries.length
+            ? `已选 ${libraryNotifyLibraryState.mosaicIds.size} / ${libraries.length} 个媒体库`
+            : '没有可选择的媒体库';
+        if (!libraries.length) {
+            const empty = document.createElement('div');
+            empty.className = 'flex min-h-[130px] flex-col items-center justify-center gap-3 text-center text-[12px] font-medium text-gray-400';
+            empty.innerHTML = '<i class="fa-solid fa-folder-open text-xl opacity-60"></i><span>当前 Emby 未返回可选择的媒体库</span>';
+            container.appendChild(empty);
+            return;
+        }
+
+        const list = document.createElement('div');
+        list.className = 'grid grid-cols-1 gap-2 sm:grid-cols-2';
+        libraries.forEach((library) => {
+            const id = String(library?.id || '').trim();
+            if (!id) return;
+            const label = document.createElement('label');
+            label.className = 'bot-filter-option bot-filter-option-indigo library-notify-filter-option flex cursor-pointer items-center gap-3 rounded-xl border border-gray-100 bg-gray-50/80 p-3 transition-colors hover:border-indigo-200 hover:bg-indigo-50/50 dark:border-white/5 dark:bg-white/[0.03] dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/20';
+
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.value = id;
+            checkbox.checked = libraryNotifyLibraryState.mosaicIds.has(id);
+            checkbox.className = 'h-4 w-4 shrink-0 rounded border-gray-300 text-indigo-500 focus:ring-indigo-500';
+            checkbox.addEventListener('change', () => {
+                if (checkbox.checked) {
+                    libraryNotifyLibraryState.mosaicIds.add(id);
+                } else {
+                    libraryNotifyLibraryState.mosaicIds.delete(id);
+                }
+                updateLibraryNotifyFilterSummary();
+                renderLibraryNotifyFilter();
+            });
+
+            const content = document.createElement('span');
+            content.className = 'min-w-0 flex-1';
+            const name = document.createElement('span');
+            name.className = 'block truncate text-[12px] font-bold text-gray-700 dark:text-gray-200';
+            name.textContent = String(library?.name || '未命名媒体库');
+            const type = document.createElement('span');
+            type.className = 'mt-0.5 block truncate text-[10px] text-gray-400 dark:text-gray-500';
+            type.textContent = String(library?.collection_type || '媒体库');
+            content.append(name, type);
+            label.append(checkbox, content);
+            list.appendChild(label);
+        });
+        container.appendChild(list);
+    }
+
+    async function loadLibraryNotifyLibraries(forceRefresh = false) {
+        if (libraryNotifyLibraryState.loading) return;
+        if (libraryNotifyLibraryState.loaded && !forceRefresh) {
+            renderLibraryNotifyFilter();
+            return;
+        }
+        libraryNotifyLibraryState.loading = true;
+        libraryNotifyLibraryState.error = '';
+        renderLibraryNotifyFilter();
+        try {
+            const response = await fetch('/api/bot/library-notify/libraries', {
+                cache: 'no-store',
+                headers: { 'Accept': 'application/json' }
+            });
+            const payload = await response.json();
+            if (!response.ok || payload.status !== 'success') {
+                throw new Error(payload.message || '媒体库读取失败');
+            }
+            const data = payload.data || {};
+            libraryNotifyLibraryState.libraries = Array.isArray(data.libraries) ? data.libraries : [];
+            const mosaicIds = Array.isArray(data.mosaic_library_ids)
+                ? data.mosaic_library_ids
+                : data.excluded_library_ids;
+            libraryNotifyLibraryState.mosaicIds = new Set(
+                Array.isArray(mosaicIds) ? mosaicIds.map(String) : []
+            );
+            libraryNotifyLibraryState.loaded = true;
+        } catch (error) {
+            libraryNotifyLibraryState.error = error?.message || '媒体库读取失败';
+        } finally {
+            libraryNotifyLibraryState.loading = false;
+            updateLibraryNotifyFilterSummary();
+            renderLibraryNotifyFilter();
+        }
+    }
+
+    function openLibraryNotifyFilter() {
+        const modal = document.getElementById('library-notify-filter-modal');
+        const panel = document.getElementById('library-notify-filter-panel');
+        const closeButton = document.getElementById('library-notify-filter-close');
+        if (!modal || !panel || !closeButton) return;
+        if (libraryNotifyFilterCloseTimer) {
+            clearTimeout(libraryNotifyFilterCloseTimer);
+            libraryNotifyFilterCloseTimer = null;
+        }
+        libraryNotifyFilterReturnFocus = document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        document.body.dataset.libraryNotifyFilterOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        modal.classList.remove('hidden');
+        modal.setAttribute('aria-hidden', 'false');
+        requestAnimationFrame(() => {
+            modal.classList.remove('opacity-0');
+            panel.classList.remove('scale-95');
+            closeButton.focus({ preventScroll: true });
+        });
+        loadLibraryNotifyLibraries();
+    }
+
+    function closeLibraryNotifyFilter() {
+        const modal = document.getElementById('library-notify-filter-modal');
+        const panel = document.getElementById('library-notify-filter-panel');
+        if (!modal || !panel) return;
+        modal.classList.add('opacity-0');
+        panel.classList.add('scale-95');
+        modal.setAttribute('aria-hidden', 'true');
+        libraryNotifyFilterCloseTimer = setTimeout(() => {
+            modal.classList.add('hidden');
+            document.body.style.overflow = document.body.dataset.libraryNotifyFilterOverflow || '';
+            delete document.body.dataset.libraryNotifyFilterOverflow;
+            if (libraryNotifyFilterReturnFocus?.isConnected) {
+                libraryNotifyFilterReturnFocus.focus({ preventScroll: true });
+            }
+            libraryNotifyFilterReturnFocus = null;
+            libraryNotifyFilterCloseTimer = null;
+        }, 200);
+    }
+
+    function clearLibraryNotifyFilter() {
+        libraryNotifyLibraryState.mosaicIds.clear();
+        updateLibraryNotifyFilterSummary();
+        renderLibraryNotifyFilter();
+    }
+
+    async function saveLibraryNotifyLibraries() {
+        // Avoid overwriting a persisted rule if the independent list request failed.
+        if (!libraryNotifyLibraryState.loaded) return;
+        const response = await fetch('/api/bot/library-notify/libraries', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                mosaic_library_ids: Array.from(libraryNotifyLibraryState.mosaicIds)
+            })
+        });
+        const payload = await response.json();
+        if (!response.ok || payload.status !== 'success') {
+            throw new Error(payload.message || 'TG 入库海报马赛克保存失败');
+        }
+        const saved = Array.isArray(payload.data?.mosaic_library_ids)
+            ? payload.data.mosaic_library_ids
+            : payload.data?.excluded_library_ids;
+        if (Array.isArray(saved)) {
+            libraryNotifyLibraryState.mosaicIds = new Set(saved.map(String));
+            updateLibraryNotifyFilterSummary();
+        }
+    }
+
+    function updateLibraryBlockNotifySummary() {
+        const summary = document.getElementById("library-block-notify-summary");
+        if (!summary) return;
+        const count = libraryBlockNotifyState.blockedIds.size;
+        summary.textContent = count > 0
+            ? `已屏蔽 ${count} 个媒体库的入库通知`
+            : "未屏蔽任何媒体库";
+    }
+
+    function renderLibraryBlockNotify() {
+        const container = document.getElementById("library-block-notify-list");
+        const status = document.getElementById("library-block-notify-status");
+        if (!container || !status) return;
+        container.innerHTML = "";
+        if (libraryBlockNotifyState.loading) {
+            status.textContent = "正在读取媒体库...";
+            return;
+        }
+        if (libraryBlockNotifyState.error) {
+            status.textContent = libraryBlockNotifyState.error;
+            const error = document.createElement("div");
+            error.className = "rounded-lg border border-rose-100 bg-rose-50/80 p-4 text-center dark:border-rose-500/20 dark:bg-rose-500/10";
+            const icon = document.createElement("i");
+            icon.className = "fa-solid fa-circle-exclamation mb-2 text-[24px] text-rose-400";
+            const text = document.createElement("p");
+            text.className = "text-[11px] text-rose-600 dark:text-rose-400";
+            text.textContent = libraryBlockNotifyState.error;
+            error.append(icon, text);
+            container.appendChild(error);
+            return;
+        }
+        const libraries = libraryBlockNotifyState.libraries || [];
+        if (libraries.length === 0) {
+            status.textContent = "暂无可用媒体库";
+            const empty = document.createElement("div");
+            empty.className = "rounded-lg border border-gray-100 bg-gray-50/80 p-4 text-center dark:border-white/5 dark:bg-white/[0.03]";
+            const icon = document.createElement("i");
+            icon.className = "fa-solid fa-folder-open mb-2 text-[24px] text-gray-300 dark:text-gray-600";
+            const text = document.createElement("p");
+            text.className = "text-[11px] text-gray-400";
+            text.textContent = "暂无可用媒体库";
+            empty.append(icon, text);
+            container.appendChild(empty);
+            return;
+        }
+        status.textContent = `共 ${libraries.length} 个媒体库`;
+        const list = document.createElement("div");
+        list.className = "flex flex-col gap-2";
+        libraries.forEach((library) => {
+            const id = String(library?.id || "");
+            if (!id) return;
+            const label = document.createElement("label");
+            label.className = "bot-filter-option bot-filter-option-rose library-block-notify-option flex cursor-pointer items-center gap-3 rounded-xl border border-gray-100 bg-gray-50/80 p-3 transition-colors hover:border-rose-200 hover:bg-rose-50/50 dark:border-white/5 dark:bg-white/[0.03] dark:hover:border-rose-500/50 dark:hover:bg-rose-500/20";
+
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.value = id;
+            checkbox.checked = libraryBlockNotifyState.blockedIds.has(id);
+            checkbox.className = "h-4 w-4 shrink-0 rounded border-gray-300 text-rose-500 focus:ring-rose-500";
+            checkbox.addEventListener("change", () => {
+                if (checkbox.checked) {
+                    libraryBlockNotifyState.blockedIds.add(id);
+                } else {
+                    libraryBlockNotifyState.blockedIds.delete(id);
+                }
+                updateLibraryBlockNotifySummary();
+                renderLibraryBlockNotify();
+            });
+
+            const content = document.createElement("span");
+            content.className = "min-w-0 flex-1";
+            const name = document.createElement("span");
+            name.className = "block truncate text-[12px] font-bold text-gray-700 dark:text-gray-200";
+            name.textContent = String(library?.name || "未命名媒体库");
+            const type = document.createElement("span");
+            type.className = "mt-0.5 block truncate text-[10px] text-gray-400 dark:text-gray-500";
+            type.textContent = String(library?.collection_type || "媒体库");
+            content.append(name, type);
+            label.append(checkbox, content);
+            list.appendChild(label);
+        });
+        container.appendChild(list);
+    }
+
+    async function loadLibraryBlockLibraries(forceRefresh = false) {
+        if (libraryBlockNotifyState.loading) return;
+        if (libraryBlockNotifyState.loaded && !forceRefresh) {
+            renderLibraryBlockNotify();
+            return;
+        }
+        libraryBlockNotifyState.loading = true;
+        libraryBlockNotifyState.error = "";
+        renderLibraryBlockNotify();
+        try {
+            const response = await fetch("/api/bot/library-block-notify/libraries", {
+                cache: "no-store",
+                headers: { "Accept": "application/json" }
+            });
+            const payload = await response.json();
+            if (!response.ok || payload.status !== "success") {
+                throw new Error(payload.message || "媒体库读取失败");
+            }
+            const data = payload.data || {};
+            libraryBlockNotifyState.libraries = Array.isArray(data.libraries) ? data.libraries : [];
+            const blockedIds = Array.isArray(data.blocked_library_ids) ? data.blocked_library_ids : [];
+            libraryBlockNotifyState.blockedIds = new Set(blockedIds.map(String));
+            libraryBlockNotifyState.loaded = true;
+        } catch (error) {
+            libraryBlockNotifyState.error = error?.message || "媒体库读取失败";
+        } finally {
+            libraryBlockNotifyState.loading = false;
+            updateLibraryBlockNotifySummary();
+            renderLibraryBlockNotify();
+        }
+    }
+
+    function openLibraryBlockNotify() {
+        const modal = document.getElementById("library-block-notify-modal");
+        const panel = document.getElementById("library-block-notify-panel");
+        const closeButton = document.getElementById("library-block-notify-close");
+        if (!modal || !panel || !closeButton) return;
+        if (libraryBlockNotifyCloseTimer) {
+            clearTimeout(libraryBlockNotifyCloseTimer);
+            libraryBlockNotifyCloseTimer = null;
+        }
+        libraryBlockNotifyReturnFocus = document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        document.body.dataset.libraryBlockNotifyOverflow = document.body.style.overflow;
+        document.body.style.overflow = "hidden";
+        modal.classList.remove("hidden");
+        modal.setAttribute("aria-hidden", "false");
+        requestAnimationFrame(() => {
+            modal.classList.remove("opacity-0");
+            panel.classList.remove("scale-95");
+            closeButton.focus({ preventScroll: true });
+        });
+        loadLibraryBlockLibraries();
+    }
+
+    function closeLibraryBlockNotify() {
+        const modal = document.getElementById("library-block-notify-modal");
+        const panel = document.getElementById("library-block-notify-panel");
+        if (!modal || !panel) return;
+        modal.classList.add("opacity-0");
+        panel.classList.add("scale-95");
+        modal.setAttribute("aria-hidden", "true");
+        libraryBlockNotifyCloseTimer = setTimeout(() => {
+            modal.classList.add("hidden");
+            document.body.style.overflow = document.body.dataset.libraryBlockNotifyOverflow || "";
+            delete document.body.dataset.libraryBlockNotifyOverflow;
+            if (libraryBlockNotifyReturnFocus?.isConnected) {
+                libraryBlockNotifyReturnFocus.focus({ preventScroll: true });
+            }
+            libraryBlockNotifyReturnFocus = null;
+            libraryBlockNotifyCloseTimer = null;
+        }, 200);
+    }
+
+    function clearLibraryBlockNotify() {
+        libraryBlockNotifyState.blockedIds.clear();
+        updateLibraryBlockNotifySummary();
+        renderLibraryBlockNotify();
+    }
+
+    async function saveLibraryBlockNotifyLibraries() {
+        if (!libraryBlockNotifyState.loaded) return;
+        const response = await fetch("/api/bot/library-block-notify/libraries", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                blocked_library_ids: Array.from(libraryBlockNotifyState.blockedIds)
+            })
+        });
+        const payload = await response.json();
+        if (!response.ok || payload.status !== "success") {
+            throw new Error(payload.message || "屏蔽入库通知保存失败");
+        }
+        const saved = Array.isArray(payload.data?.blocked_library_ids) ? payload.data.blocked_library_ids : [];
+        if (Array.isArray(saved)) {
+            libraryBlockNotifyState.blockedIds = new Set(saved.map(String));
+            updateLibraryBlockNotifySummary();
+        }
+    }
+
+    async function init() {
+        try {
+            const res = await fetch('/api/bot/settings');
+            const json = await res.json();
+            if(json.status === 'success') {
+                const d = json.data;
+                
+                // 🔒 敏感字段处理（环境变量 + 配置文件）
+                function setSensitiveInput(id, value, envKey, isReadonly, placeholder = '••••••••（已设置）') {
+                    const el = document.getElementById(id);
+                    if (!el) return;
+                    
+                    // 🔒 如果是环境变量控制，禁用输入框
+                    if (isReadonly) {
+                        el.value = '';
+                        el.placeholder = `🔒 由环境变量 ${envKey} 设置`;
+                        el.disabled = true;
+                        el.classList.add('cursor-not-allowed', 'opacity-60');
+                        el.classList.remove('bg-gray-100', 'hover:bg-gray-200', 'dark:bg-[#2C2C2E]', 'dark:hover:bg-[#3A3A3C]');
+                        el.classList.add('bg-gray-200', 'dark:bg-[#3A3A3C]');
+                        const eyeBtn = el.parentElement.querySelector('button');
+                        if (eyeBtn) eyeBtn.style.display = 'none';
+                        // 清除可能残留的旧 tip
+                        const oldTip = el.closest('div')?.querySelector('.env-readonly-tip');
+                        if (oldTip) oldTip.remove();
+                    } else {
+                        // 配置文件来源，允许修改
+                        if (value && value.includes('****')) {
+                            // 脱敏值，显示占位符
+                            el.value = '';  
+                            el.placeholder = placeholder;
+                        } else {
+                            el.value = value || '';  
+                        }
+                        el.disabled = false;
+                        el.classList.remove('cursor-not-allowed', 'opacity-60', 'bg-gray-200', 'dark:bg-[#3A3A3C]');
+                        el.classList.add('bg-gray-100', 'hover:bg-gray-200', 'dark:bg-[#2C2C2E]', 'dark:hover:bg-[#3A3A3C]');
+                        // 清除可能残留的旧 tip
+                        const oldTip = el.closest('div')?.querySelector('.env-readonly-tip');
+                        if (oldTip) oldTip.remove();
+                    }
+                }
+                
+                // TG
+                setSensitiveInput('tg_bot_token', d.tg_bot_token, 'TG_BOT_TOKEN', d.tg_bot_token_readonly, '••••••••（由环境变量设置）');
+                document.getElementById('tg_chat_id').value = d.tg_chat_id || '';
+                
+
+                // Switches
+                document.getElementById('enable_bot').checked = d.enable_bot || false;
+                document.getElementById('enable_notify').checked = d.enable_notify || false;
+                const libNotify = document.getElementById('enable_library_notify');
+                libNotify.checked = d.enable_library_notify || false;
+                
+                // 入库通知渠道选择
+                try {
+                    const libChannels = d.library_notify_channels ? JSON.parse(d.library_notify_channels) : [];
+                    document.getElementById('notify_channel_tg_bot').checked = libChannels.includes('tg_bot');
+                    document.getElementById('notify_channel_tg_channel').checked = libChannels.includes('tg_channel');                    document.getElementById('notify_channel_tg_group').checked = libChannels.includes('tg_group');
+                } catch(e) {}
+
+                // ========== Card A: 基础设置 ==========
+                setSensitiveInput('tg_user_bot_token', d.tg_user_bot_token, 'TG_USER_BOT_TOKEN', d.tg_user_bot_token_readonly, '••••••••（由环境变量设置）');
+                document.getElementById('user_bot_portal_url').value = d.user_bot_portal_url || '';
+                const routeModeAllow = d.user_bot_route_mode === 'allow';
+                document.getElementById('user_bot_route_mode_allow').checked = routeModeAllow;
+                document.getElementById('user_bot_allow_routes').value = d.user_bot_allow_routes || '';
+                document.getElementById('user_bot_block_routes').value = d.user_bot_block_routes || '';
+                updateRouteModeDesc();
+                await loadUserBotRoutes();
+                try {
+                    const usersRes = await fetch('/api/users');
+                    const usersJson = await usersRes.json();
+                    const sel = document.getElementById('user_bot_template_user');
+                    if (usersJson.status === 'success' && usersJson.data) {
+                        usersJson.data.forEach(u => {
+                            const opt = document.createElement('option');
+                            opt.value = u.UserId;
+                            opt.textContent = u.UserName;
+                            sel.appendChild(opt);
+                        });
+                    }
+                    sel.value = d.user_bot_template_user || '';
+                } catch(e) {}
+
+                // ========== Card B: 开放注册 ==========
+                document.getElementById('user_bot_reg_days').value = d.user_bot_reg_days || 30;
+                document.getElementById('user_bot_open_reg').checked = d.user_bot_open_reg || false;
+                document.getElementById('user_bot_open_reg_notify_user').checked = d.user_bot_open_reg_notify_user || false;
+                document.getElementById('user_bot_open_reg_notify_group').checked = d.user_bot_open_reg_notify_group || false;
+                document.getElementById('user_bot_reg_quota').value = d.user_bot_reg_quota || 0;
+                const quotaMode = d.user_bot_reg_quota_mode || 'total';
+                document.querySelectorAll('input[name="reg_quota_mode"]').forEach(radio => {
+                    radio.checked = radio.value === quotaMode;
+                });
+                updateQuotaHint();
+                setTimeout(loadQuotaStatus, 100);
+
+                // ========== Card C: 群聊设置 ==========
+                document.getElementById('user_bot_group_enabled').checked = d.user_bot_group_enabled || false;
+                document.getElementById('user_bot_allowed_groups').value = d.user_bot_allowed_groups || '';
+                document.getElementById('user_bot_welcome_msg').value = d.user_bot_welcome_msg || '';
+                document.getElementById('user_bot_group_delete_delay').value = d.user_bot_group_delete_delay || 30;
+                const groupCommands = (d.user_bot_group_commands || 'checkin,help').split(',');
+                document.querySelectorAll('input[name="group_cmd"]').forEach(cb => {
+                    cb.checked = groupCommands.includes(cb.value);
+                });
+
+                // ========== Card D: 通知设置 ==========
+                loadNotifyChannels(d.notify_channels || '');
+                loadNotifyGroups(d.notify_groups || '');
+
+                // ========== Card E: 风控与黑名单 ==========
+                document.getElementById('user_bot_restriction_enabled').checked = d.user_bot_restriction_enabled || false;
+                document.getElementById('user_bot_required_channels').value = d.user_bot_required_channels || '';
+                document.getElementById('user_bot_restriction_cache_ttl').value = d.user_bot_restriction_cache_ttl || 120;
+                loadRequiredGroups(d.user_bot_required_groups || '');
+
+                globalToken = d.webhook_token || 'embypulse';
+
+                // Webhook URLs
+                toggleWebhookInfo(libNotify);
+                loadPlaybackNotifyLibraries();
+                loadLibraryNotifyLibraries();
+                loadLibraryBlockLibraries();
+            }
+        } catch(e) { console.error(e); }
+    }
+
+    function toggleWebhookInfo(el) {
+        const infoBox = document.getElementById('webhook-info');
+        const urlInput = document.getElementById('webhook-url');
+        if (el.checked) {
+            infoBox.classList.remove('hidden');
+            const host = window.location.protocol + "//" + window.location.host;
+            urlInput.value = `${host}/api/v1/webhook?token=${globalToken}`;
+        } else {
+            infoBox.classList.add('hidden');
+        }
+    }
+
+    // 同步 TG 用户名
+    async function syncTgUsernames() {
+        // 自定义确认弹窗
+        const confirmed = await showConfirmDialog('同步 TG 用户名', '确定要同步所有已绑定用户的 TG 用户名吗?这将调用 Telegram API 获取用户信息。');
+        if (!confirmed) return;
+
+        // 显示加载状态
+        const btn = (event || window.event).target.closest('button');
+        const originalText = btn.innerHTML;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i> 同步中...';
+        btn.disabled = true;
+
+        try {
+            const res = await fetch('/api/bot/sync_tg_usernames', { method: 'POST' });
+            const json = await res.json();
+
+            if (json.status === 'success') {
+                showNotifyDialog('同步成功', `更新了 ${json.data.updated} 个用户\n跳过了 ${json.data.skipped} 个用户(已有用户名或无法获取)`, 'success');
+            } else {
+                showNotifyDialog('同步失败', json.message || '未知错误', 'error');
+            }
+        } catch (e) {
+            showNotifyDialog('同步失败', e.message || '网络错误', 'error');
+        } finally {
+            btn.innerHTML = originalText;
+            btn.disabled = false;
+        }
+    }
+
+    // 查看 TG 绑定用户
+    async function showTgBindings() {
+        // 防止叠加弹窗
+        const existing = document.getElementById('tg-bindings-modal');
+        if (existing) { existing.remove(); }
+        try {
+            const res = await fetch('/api/bot/tg_bindings');
+            const json = await res.json();
+
+            if (json.status === 'success') {
+                const bindings = json.data || [];
+                let html = `
+                    <div class="max-h-[60vh] overflow-y-auto">
+                        <div class="mb-3 text-[12px] text-gray-500">共 ${bindings.length} 个已绑定用户</div>
+                        <table class="w-full text-[11px]">
+                            <thead class="bg-gray-50 dark:bg-black/20 sticky top-0">
+                                <tr>
+                                    <th class="px-2 py-2 text-left">Emby 用户</th>
+                                    <th class="px-2 py-2 text-left">TG 用户名</th>
+                                    <th class="px-2 py-2 text-left">TG 显示名</th>
+                                    <th class="px-2 py-2 text-left">绑定时间</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-gray-100 dark:divide-white/5">
+                `;
+
+                if (bindings.length === 0) {
+                    html += `<tr><td colspan="4" class="px-2 py-4 text-center text-gray-400">暂无绑定用户</td></tr>`;
+                } else {
+                    for (const b of bindings) {
+                        const tgUsername = b.tg_username ? `@${escapeHtml(b.tg_username)}` : '<span class="text-gray-300">未设置</span>';
+                        const tgName = escapeHtml(b.tg_display_name) || '<span class="text-gray-300">未设置</span>';
+                        html += `
+                            <tr class="hover:bg-gray-50 dark:hover:bg-white/5">
+                                <td class="px-2 py-2">${escapeHtml(b.emby_username) || escapeHtml(b.emby_user_id)}</td>
+                                <td class="px-2 py-2">${tgUsername}</td>
+                                <td class="px-2 py-2">${tgName}</td>
+                                <td class="px-2 py-2 text-gray-400">${escapeHtml(b.bound_at) || '-'}</td>
+                            </tr>
+                        `;
+                    }
+                }
+
+                html += `</tbody></table></div>`;
+
+                // 使用弹窗显示
+                const modal = document.createElement('div');
+                modal.id = 'tg-bindings-modal';
+                modal.className = 'fixed inset-0 bg-black/50 flex items-center justify-center z-50';
+                modal.innerHTML = `
+                    <div class="bg-white dark:bg-gray-800 rounded-xl shadow-xl max-w-2xl w-full mx-4 max-h-[80vh] overflow-hidden">
+                        <div class="flex items-center justify-between p-4 border-b border-gray-100 dark:border-white/5">
+                            <h3 class="text-[14px] font-bold text-gray-700 dark:text-gray-300">已绑定用户列表</h3>
+                            <button onclick="document.getElementById('tg-bindings-modal').remove()" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                                <i class="fa-solid fa-times"></i>
+                            </button>
+                        </div>
+                        <div class="p-4">${html}</div>
+                    </div>
+                `;
+                document.body.appendChild(modal);
+                modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+            } else {
+                showNotifyDialog('获取失败', json.message || '未知错误', 'error');
+            }
+        } catch (e) {
+            showNotifyDialog('获取失败', e.message || '网络错误', 'error');
+        }
+    }
+
+    // 手动开奖彩票
+    async function doLotteryDraw() {
+        const confirmed = await showConfirmDialog('手动开奖', '确定要立即开奖吗?开奖后今天的自动开奖将失效。');
+        if (!confirmed) return;
+
+        try {
+            const res = await fetch('/api/bot/lottery_draw', { method: 'POST' });
+            const json = await res.json();
+
+            if (json.status === 'success') {
+                showNotifyDialog('开奖成功', `中奖号码: ${json.data.winning_numbers}\n奖池: ${json.data.total_pool} 积分`, 'success');
+            } else {
+                showNotifyDialog('开奖失败', json.message || '未知错误', 'error');
+            }
+        } catch (e) {
+            showNotifyDialog('开奖失败', e.message, 'error');
+        }
+    }
+
+    // 自定义确认弹窗
+    function showConfirmDialog(title, message) {
+        return new Promise((resolve) => {
+            const overlay = document.createElement('div');
+            overlay.className = 'fixed inset-0 z-[200] flex items-center justify-center bg-black/40 backdrop-blur-sm opacity-0 transition-opacity duration-300';
+            overlay.innerHTML = `
+                <div class="bg-white dark:bg-[#1C1C1E] w-full max-w-sm mx-4 rounded-[20px] shadow-2xl transform scale-95 transition-transform overflow-hidden">
+                    <div class="p-5 border-b border-gray-100 dark:border-white/5">
+                        <h3 class="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                            <i class="fa-solid fa-question-circle text-blue-500"></i> ${escapeHtml(title)}
+                        </h3>
+                    </div>
+                    <div class="p-5">
+                        <p class="text-sm text-gray-600 dark:text-gray-300 whitespace-pre-line">${escapeHtml(message)}</p>
+                    </div>
+                    <div class="p-4 flex gap-3 border-t border-gray-100 dark:border-white/5 bg-gray-50 dark:bg-black/20">
+                        <button onclick="this.closest('.fixed')._resolve(false)" class="flex-1 py-2.5 bg-gray-200 dark:bg-white/10 text-gray-700 dark:text-gray-300 rounded-xl font-bold text-sm hover:bg-gray-300 dark:hover:bg-white/20 transition-colors">取消</button>
+                        <button onclick="this.closest('.fixed')._resolve(true)" class="flex-1 py-2.5 bg-blue-500 text-white rounded-xl font-bold text-sm hover:bg-blue-600 transition-colors">确定</button>
+                    </div>
+                </div>
+            `;
+            overlay._resolve = (value) => {
+                overlay.classList.add('opacity-0');
+                setTimeout(() => overlay.remove(), 300);
+                resolve(value);
+            };
+            document.body.appendChild(overlay);
+            requestAnimationFrame(() => overlay.classList.remove('opacity-0'));
+        });
+    }
+
+    // 自定义通知弹窗
+    function showNotifyDialog(title, message, type = 'info') {
+        const iconMap = {
+            success: 'fa-check-circle text-emerald-500',
+            error: 'fa-times-circle text-rose-500',
+            info: 'fa-info-circle text-blue-500'
+        };
+        const overlay = document.createElement('div');
+        overlay.className = 'fixed inset-0 z-[200] flex items-center justify-center bg-black/40 backdrop-blur-sm opacity-0 transition-opacity duration-300';
+        overlay.innerHTML = `
+            <div class="bg-white dark:bg-[#1C1C1E] w-full max-w-sm mx-4 rounded-[20px] shadow-2xl transform scale-95 transition-transform overflow-hidden">
+                <div class="p-5 border-b border-gray-100 dark:border-white/5">
+                    <h3 class="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                        <i class="fa-solid ${iconMap[type]}"></i> ${escapeHtml(title)}
+                    </h3>
+                </div>
+                <div class="p-5">
+                    <p class="text-sm text-gray-600 dark:text-gray-300 whitespace-pre-line">${escapeHtml(message)}</p>
+                </div>
+                <div class="p-4 flex justify-center border-t border-gray-100 dark:border-white/5 bg-gray-50 dark:bg-black/20">
+                    <button onclick="this.closest('.fixed').remove()" class="px-8 py-2.5 bg-blue-500 text-white rounded-xl font-bold text-sm hover:bg-blue-600 transition-colors">确定</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+        requestAnimationFrame(() => {
+            overlay.classList.remove('opacity-0');
+            overlay.querySelector('button').focus();
+        });
+    }
+
+    async function saveConfig() {
+        const btnBtn = document.getElementById('top-save-btn');
+        const textSpan = document.getElementById('save-btn-text');
+        const icon = btnBtn.querySelector('i');
+
+        icon.className = "fa-solid fa-spinner fa-spin";
+        textSpan.textContent = "保存中...";
+        btnBtn.disabled = true;
+
+        // 🔒 安全：构建 payload 时检查敏感字段是否禁用
+        function getSensitiveValue(id) {
+            const el = document.getElementById(id);
+            if (!el) return '';
+            // 如果输入框被禁用（环境变量控制），不发送值
+            if (el.disabled) return '****';  // 发送脱敏标记，告诉后端不要更新
+            return el.value;
+        }
+
+        const payload = {
+            // --- 推送场景总控 ---
+            tg_bot_token: getSensitiveValue('tg_bot_token'),
+            tg_chat_id: document.getElementById('tg_chat_id').value,
+            enable_bot: document.getElementById('enable_bot').checked,
+            enable_notify: document.getElementById('enable_notify').checked,
+            enable_library_notify: document.getElementById('enable_library_notify').checked,
+            library_notify_channels: JSON.stringify([
+                ...(document.getElementById('notify_channel_tg_bot').checked ? ['tg_bot'] : []),
+                ...(document.getElementById('notify_channel_tg_channel').checked ? ['tg_channel'] : []),
+                ...(document.getElementById('notify_channel_tg_group')?.checked ? ['tg_group'] : [])
+            ]),
+            // --- Card A: 基础设置 ---
+            tg_user_bot_token: getSensitiveValue('tg_user_bot_token'),
+            user_bot_template_user: document.getElementById('user_bot_template_user').value,
+            user_bot_portal_url: document.getElementById('user_bot_portal_url').value,
+            user_bot_route_mode: document.getElementById('user_bot_route_mode_allow').checked ? 'allow' : 'block',
+            user_bot_allow_routes: document.getElementById('user_bot_allow_routes').value,
+            user_bot_block_routes: document.getElementById('user_bot_block_routes').value,
+            // --- Card B: 开放注册 ---
+            user_bot_reg_days: parseInt(document.getElementById('user_bot_reg_days').value) || 30,
+            user_bot_open_reg: document.getElementById('user_bot_open_reg').checked,
+            user_bot_open_reg_notify_user: document.getElementById('user_bot_open_reg_notify_user').checked,
+            user_bot_open_reg_notify_group: document.getElementById('user_bot_open_reg_notify_group').checked,
+            user_bot_reg_quota_mode: document.querySelector('input[name="reg_quota_mode"]:checked')?.value || 'total',
+            user_bot_reg_quota: parseInt(document.getElementById('user_bot_reg_quota').value) || 0,
+            user_bot_max_reg: 0,
+            user_bot_reg_batch_used: 0,
+            // --- Card C: 群聊设置 ---
+            user_bot_group_enabled: document.getElementById('user_bot_group_enabled').checked,
+            user_bot_allowed_groups: document.getElementById('user_bot_allowed_groups').value,
+            user_bot_group_commands: Array.from(document.querySelectorAll('input[name="group_cmd"]:checked')).map(cb => cb.value).join(','),
+            user_bot_welcome_msg: document.getElementById('user_bot_welcome_msg').value,
+            user_bot_group_delete_delay: parseInt(document.getElementById('user_bot_group_delete_delay').value) || 30,
+            // --- Card D: 通知设置 ---
+            notify_channels: getNotifyChannelsJson(),
+            notify_groups: getNotifyGroupsJson(),
+            // --- Card E: 风控与黑名单 ---
+            user_bot_restriction_enabled: document.getElementById('user_bot_restriction_enabled').checked,
+            user_bot_required_channels: document.getElementById('user_bot_required_channels').value,
+            user_bot_required_groups: document.getElementById('user_bot_required_groups').value,
+            user_bot_restriction_cache_ttl: parseInt(document.getElementById('user_bot_restriction_cache_ttl').value) || 120,
+        };
+
+        let libraryFilterError = null;
+        const libraryFilterSave = savePlaybackNotifyLibraries().catch((error) => {
+            libraryFilterError = error;
+        });
+        let libraryNotifyFilterError = null;
+        const libraryNotifyFilterSave = saveLibraryNotifyLibraries().catch((error) => {
+            libraryNotifyFilterError = error;
+        });
+        let libraryBlockNotifyError = null;
+        const libraryBlockNotifySave = saveLibraryBlockNotifyLibraries().catch((error) => {
+            libraryBlockNotifyError = error;
+        });
+
+        try {
+            const res = await fetch('/api/bot/settings', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(payload)
+            });
+            const json = await res.json();
+            await libraryFilterSave;
+            await libraryNotifyFilterSave;
+            await libraryBlockNotifySave;
+            if (json.status === 'success') {
+                const filterErrors = [libraryFilterError, libraryNotifyFilterError, libraryBlockNotifyError].filter(Boolean);
+                if (filterErrors.length) {
+                    const detail = filterErrors.map((error) => error.message).filter(Boolean).join('；');
+                    showToast('warning', '部分保存成功', detail || '媒体库通知规则未保存');
+                    resetBtn();
+                    return;
+                }
+                icon.className = "fa-solid fa-check";
+                textSpan.textContent = "保存成功并重载";
+                btnBtn.classList.replace('bg-brand-500', 'bg-emerald-500');
+                btnBtn.classList.replace('hover:bg-brand-600', 'hover:bg-emerald-600');
+                // 浮动按钮反馈
+                const fb = document.getElementById('floating-save-btn');
+                if (fb) { fb.querySelector('i').className = 'fa-solid fa-check text-[15px]'; fb.classList.replace('bg-brand-500', 'bg-emerald-500'); fb.classList.replace('hover:bg-brand-600', 'hover:bg-emerald-600'); }
+
+                setTimeout(() => {
+                    icon.className = "fa-solid fa-floppy-disk";
+                    textSpan.textContent = "保存配置";
+                    btnBtn.classList.replace('bg-emerald-500', 'bg-brand-500');
+                    btnBtn.classList.replace('hover:bg-emerald-600', 'hover:bg-brand-600');
+                    btnBtn.disabled = false;
+                    if (fb) { fb.querySelector('i').className = 'fa-solid fa-floppy-disk text-[15px]'; fb.classList.replace('bg-emerald-500', 'bg-brand-500'); fb.classList.replace('hover:bg-emerald-600', 'hover:bg-brand-600'); }
+                }, 2000);
+                init();
+                // 刷新名额状态
+                setTimeout(loadQuotaStatus, 500);
+            } else {
+                showToast('error', '保存失败', '请检查配置');
+                resetBtn();
+            }
+        } catch(e) {
+            showToast('error', '网络错误', '请稍后重试');
+            resetBtn();
+        }
+
+        function resetBtn() {
+            icon.className = "fa-solid fa-floppy-disk";
+            textSpan.textContent = "保存配置";
+            btnBtn.disabled = false;
+            const fb = document.getElementById('floating-save-btn');
+            if (fb) { fb.querySelector('i').className = 'fa-solid fa-floppy-disk text-[15px]'; fb.classList.remove('bg-emerald-500', 'hover:bg-emerald-600'); fb.classList.add('bg-brand-500', 'hover:bg-brand-600'); }
+        }
+
+        // 返回 Promise 以便其他函数可以 await
+        return Promise.resolve();
+    }
+
+    async function testConnection() {
+        const btn = document.getElementById('test-btn');
+        const ogText = btn.innerHTML;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+        btn.disabled = true;
+        await saveConfig();
+        try {
+            const res = await fetch('/api/bot/test', { method: 'POST' });
+            const json = await res.json();
+            if (json.status === 'success') {
+                showToast('success', '测试成功', '消息已发送至 Telegram');
+            } else {
+                showToast('error', '发送失败', json.message);
+            }
+        } catch(e) { showToast('error', '网络错误', '请稍后重试'); }
+        finally { btn.innerHTML = ogText; btn.disabled = false; }
+    }
+
+    function toggleShow(id) {
+        const input = document.getElementById(id);
+        const icon = document.getElementById('icon-' + id);
+        if(input.type === 'password') {
+            input.type = 'text';
+            icon.classList.remove('fa-eye');
+            icon.classList.add('fa-eye-slash');
+        } else {
+            input.type = 'password';
+            icon.classList.remove('fa-eye-slash');
+            icon.classList.add('fa-eye');
+        }
+    }
+
+    // ========== 黑名单管理 ==========
+    async function loadBlacklist() {
+        try {
+            const res = await fetch('/api/bot/user_blacklist');
+            const json = await res.json();
+            const tbody = document.getElementById('blacklist-tbody');
+            if (json.status === 'success') {
+                const list = json.data || [];
+                if (list.length === 0) {
+                    tbody.innerHTML = `
+                        <tr>
+                            <td colspan="4" class="px-4 py-8 text-center text-gray-400 text-[13px]">
+                                <i class="fa-solid fa-check-circle mr-2 text-emerald-500"></i>暂无黑名单用户
+                            </td>
+                        </tr>
+                    `;
+                } else {
+                    tbody.innerHTML = list.map(item => `
+                        <tr class="hover:bg-gray-50 dark:hover:bg-white/5 transition-colors">
+                            <td class="px-4 py-3 text-[13px] font-mono text-gray-700 dark:text-gray-300">${escapeHtml(item.tg_user_id)}</td>
+                            <td class="px-4 py-3 text-[13px] text-gray-600 dark:text-gray-400">${escapeHtml(item.reason) || '-'}</td>
+                            <td class="px-4 py-3 text-[12px] text-gray-500 dark:text-gray-500">${escapeHtml(item.created_at) || '-'}</td>
+                            <td class="px-4 py-3 text-right">
+                                <button data-tg-id="${escapeHtml(item.tg_user_id)}" onclick="removeFromBlacklist(this.dataset.tgId)" class="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-lg text-[11px] font-bold transition-all active:scale-95">
+                                    <i class="fa-solid fa-check mr-1"></i>移除
+                                </button>
+                            </td>
+                        </tr>
+                    `).join('');
+                }
+            } else {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="4" class="px-4 py-8 text-center text-red-400 text-[13px]">
+                            <i class="fa-solid fa-exclamation-circle mr-2"></i>加载失败
+                        </td>
+                    </tr>
+                `;
+            }
+        } catch(e) {
+            console.error(e);
+            document.getElementById('blacklist-tbody').innerHTML = `
+                <tr>
+                    <td colspan="4" class="px-4 py-8 text-center text-red-400 text-[13px]">
+                        <i class="fa-solid fa-exclamation-circle mr-2"></i>网络错误
+                    </td>
+                </tr>
+            `;
+        }
+    }
+
+    async function addToBlacklist() {
+        const tgId = document.getElementById('blacklist-tg-id').value.trim();
+        const reason = document.getElementById('blacklist-reason').value.trim();
+        if (!tgId) {
+            showToast('warning', '提示', '请输入 TG 用户 ID');
+            return;
+        }
+        try {
+            const res = await fetch('/api/bot/user_blacklist/add', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({tg_id: tgId, reason: reason || '管理员手动拉黑'})
+            });
+            const json = await res.json();
+            if (json.status === 'success') {
+                document.getElementById('blacklist-tg-id').value = '';
+                document.getElementById('blacklist-reason').value = '';
+                loadBlacklist();
+            } else {
+                showToast('error', '添加失败', json.message || '请稍后重试');
+            }
+        } catch(e) {
+            showToast('error', '网络错误', '请稍后重试');
+        }
+    }
+
+    async function removeFromBlacklist(tgId) {
+        const confirmed = await showConfirm({
+            type: 'warning',
+            title: '确认移除',
+            message: `确定要将用户 ${tgId} 从黑名单移除吗?`,
+            confirmText: '确定'
+        });
+        if (!confirmed) return;
+        try {
+            const res = await fetch('/api/bot/user_blacklist/remove', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({tg_user_id: tgId})
+            });
+            const json = await res.json();
+            if (json.status === 'success') {
+                loadBlacklist();
+            } else {
+                showToast('error', '移除失败', json.message || '请稍后重试');
+            }
+        } catch(e) {
+            showToast('error', '网络错误', '请稍后重试');
+        }
+    }
+
+    // ========== 开放注册线路设置 ==========
+    let userBotAllRoutes = [];
+
+    function updateRouteModeDesc() {
+        const isAllowMode = document.getElementById('user_bot_route_mode_allow').checked;
+        const desc = document.getElementById('user-bot-route-mode-desc');
+        if (isAllowMode) {
+            desc.textContent = '专属允许模式:用户只能看到被勾选的线路,可跨越全局屏蔽设置';
+        } else {
+            desc.textContent = '屏蔽模式:用户看到所有未屏蔽的线路,可额外屏蔽指定线路';
+        }
+        renderUserBotRoutesList();
+    }
+
+    async function loadUserBotRoutes() {
+        try {
+            const res = await fetch('/api/routes');
+            const json = await res.json();
+            if (json.status === 'success' && json.data) {
+                userBotAllRoutes = json.data.filter(r => r.show_to_users !== false);
+            }
+        } catch(e) {
+            console.error('加载线路列表失败', e);
+        }
+        renderUserBotRoutesList();
+    }
+
+    function renderUserBotRoutesList() {
+        const container = document.getElementById('user-bot-routes-list');
+        const isAllowMode = document.getElementById('user_bot_route_mode_allow').checked;
+        const savedRoutes = isAllowMode
+            ? (document.getElementById('user_bot_allow_routes').value || '').split(',').filter(r => r)
+            : (document.getElementById('user_bot_block_routes').value || '').split(',').filter(r => r);
+
+        if (userBotAllRoutes.length === 0) {
+            container.innerHTML = '<span class="text-[11px] text-gray-400">暂无可用线路</span>';
+            return;
+        }
+
+        container.innerHTML = userBotAllRoutes.map(r => {
+            const checked = savedRoutes.includes(r.name) ? 'checked' : '';
+            const safeName = escapeHtml(r.name);
+            return `
+                <label class="flex items-center gap-1.5 px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 cursor-pointer hover:bg-gray-50 dark:hover:bg-white/5 text-[11px] transition-all">
+                    <input type="checkbox" value="${safeName}" class="user-bot-route-cb w-3 h-3 rounded text-amber-500 focus:ring-amber-500" ${checked} onchange="updateUserBotRoutes()">
+                    <span class="text-gray-600 dark:text-gray-300">${safeName}</span>
+                </label>
+            `;
+        }).join('');
+    }
+
+    function updateUserBotRoutes() {
+        const isAllowMode = document.getElementById('user_bot_route_mode_allow').checked;
+        const checked = document.querySelectorAll('#user-bot-routes-list .user-bot-route-cb:checked');
+        const routeNames = Array.from(checked).map(cb => cb.value);
+
+        if (isAllowMode) {
+            document.getElementById('user_bot_allow_routes').value = routeNames.join(',');
+            document.getElementById('user_bot_block_routes').value = '';
+        } else {
+            document.getElementById('user_bot_allow_routes').value = '';
+            document.getElementById('user_bot_block_routes').value = routeNames.join(',');
+        }
+    }
+
+    // ========== 名额模式提示 ==========
+    function updateQuotaHint() {
+        const mode = document.querySelector('input[name="reg_quota_mode"]:checked')?.value || 'total';
+        const hint = document.getElementById('quota-hint');
+        if (mode === 'batch') {
+            hint.innerHTML = '<i class="fa-solid fa-info-circle mr-1"></i>批次模式:设置本次开放注册的名额,用完后自动关闭注册。';
+        } else {
+            hint.innerHTML = '<i class="fa-solid fa-info-circle mr-1"></i>总人数模式:当 Emby 用户总数达到上限时自动关闭注册。';
+        }
+        // 加载状态
+        loadQuotaStatus();
+    }
+
+    // 加载名额状态
+    async function loadQuotaStatus() {
+        const quota = parseInt(document.getElementById('user_bot_reg_quota').value) || 0;
+        const statusDiv = document.getElementById('quota-status');
+        const statusText = document.getElementById('quota-status-text');
+
+        if (quota <= 0) {
+            statusDiv.classList.add('hidden');
+            return;
+        }
+
+        try {
+            const res = await fetch('/api/bot/reg_quota_status');
+            const json = await res.json();
+            if (json.status === 'success') {
+                const data = json.data;
+                statusDiv.classList.remove('hidden');
+
+                if (data.quota_mode === 'batch') {
+                    const remaining = quota - data.batch_used;
+                    statusText.innerHTML = `<span class="text-amber-500">批次模式</span>:已注册 <b>${data.batch_used}</b> 人,剩余 <b class="${remaining <= 0 ? 'text-red-500' : 'text-green-500'}">${remaining}</b> 名额`;
+                } else {
+                    const remaining = quota - data.total_users;
+                    statusText.innerHTML = `<span class="text-blue-500">总人数模式</span>:当前 <b>${data.total_users}</b> 人,剩余 <b class="${remaining <= 0 ? 'text-red-500' : 'text-green-500'}">${remaining}</b> 名额`;
+                }
+            }
+        } catch(e) {
+            console.error('加载名额状态失败', e);
+        }
+    }
+
+    // 名额模式切换监听
+    document.querySelectorAll('input[name="reg_quota_mode"]').forEach(radio => {
+        radio.addEventListener('change', updateQuotaHint);
+    });
+
+    // 名额上限变化监听
+    document.getElementById('user_bot_reg_quota').addEventListener('change', loadQuotaStatus);
+
+    // ========== 重置批次计数 ==========
+    async function resetBatchCount() {
+        const confirmed = await showConfirm({
+            type: 'warning',
+            title: '确认重置',
+            message: '确定要重置批次计数吗?这将把"已注册人数"归零,重新开始计数。',
+            confirmText: '确定'
+        });
+        if (!confirmed) return;
+        try {
+            const res = await fetch('/api/bot/reg_batch_reset', { method: 'POST' });
+            const json = await res.json();
+            if (json.status === 'success') {
+                showToast('success', '重置成功', '批次计数已归零');
+            } else {
+                showToast('error', '重置失败', json.message || '请稍后重试');
+            }
+        } catch(e) {
+            showToast('error', '网络错误', '请稍后重试');
+        }
+    }
+
+    // ========== 注册日志浮窗 ==========
+    async function showRegLogs() {
+        // 创建浮窗
+        let modal = document.getElementById('reg-logs-modal');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'reg-logs-modal';
+            modal.className = 'fixed inset-0 z-50 flex items-center justify-center p-4 hidden';
+            modal.innerHTML = `
+                <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="closeRegLogs()"></div>
+                <div class="relative bg-white dark:bg-[#1C1C1E] rounded-2xl shadow-2xl w-full max-w-2xl max-h-[80vh] overflow-hidden">
+                    <div class="flex items-center justify-between p-4 border-b border-gray-100 dark:border-white/10">
+                        <h3 class="text-lg font-bold text-gray-800 dark:text-white flex items-center gap-2">
+                            <i class="fa-solid fa-chart-line text-amber-500"></i>
+                            开放注册日志
+                        </h3>
+                        <div class="flex items-center gap-2">
+                            <select id="reg-logs-days" onchange="loadRegLogs()" class="px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-[#2C2C2E] text-sm text-gray-700 dark:text-gray-300 border-0 outline-none">
+                                <option value="7">最近 7 天</option>
+                                <option value="30">最近 30 天</option>
+                                <option value="90">最近 90 天</option>
+                                <option value="365">全部</option>
+                            </select>
+                            <button onclick="clearRegLogs()" class="px-3 py-1.5 bg-red-50 hover:bg-red-100 dark:bg-red-500/10 dark:hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-lg text-sm font-medium transition-all">
+                                <i class="fa-solid fa-trash mr-1"></i>清空
+                            </button>
+                            <button onclick="closeRegLogs()" class="w-8 h-8 flex items-center justify-center rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-500 dark:text-gray-400 transition-all">
+                                <i class="fa-solid fa-times"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="reg-logs-stats" class="p-4 bg-gray-50 dark:bg-black/20 border-b border-gray-100 dark:border-white/5">
+                        <div class="flex items-center gap-6">
+                            <div class="text-center">
+                                <div class="text-2xl font-bold text-amber-500" id="reg-stats-today">-</div>
+                                <div class="text-xs text-gray-500 dark:text-gray-400">今日注册</div>
+                            </div>
+                            <div class="text-center">
+                                <div class="text-2xl font-bold text-blue-500" id="reg-stats-week">-</div>
+                                <div class="text-xs text-gray-500 dark:text-gray-400">本周注册</div>
+                            </div>
+                            <div class="text-center">
+                                <div class="text-2xl font-bold text-green-500" id="reg-stats-total">-</div>
+                                <div class="text-xs text-gray-500 dark:text-gray-400">累计注册</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="reg-logs-content" class="p-4 overflow-y-auto" style="max-height: calc(80vh - 200px);">
+                        <div class="text-center py-8 text-gray-400">
+                            <i class="fa-solid fa-spinner fa-spin text-2xl"></i>
+                            <div class="mt-2">加载中...</div>
+                        </div>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(modal);
+        }
+        modal.classList.remove('hidden');
+        loadRegLogs();
+        loadRegStats();
+    }
+
+    function closeRegLogs() {
+        const modal = document.getElementById('reg-logs-modal');
+        if (modal) modal.classList.add('hidden');
+    }
+
+    async function loadRegLogs() {
+        const days = document.getElementById('reg-logs-days')?.value || 7;
+        const content = document.getElementById('reg-logs-content');
+        content.innerHTML = '<div class="text-center py-8 text-gray-400"><i class="fa-solid fa-spinner fa-spin text-2xl"></i><div class="mt-2">加载中...</div></div>';
+
+        try {
+            const res = await fetch(`/api/bot/reg_logs?days=${days}`);
+            const json = await res.json();
+            if (json.status === 'success' && json.data && json.data.length > 0) {
+                // 按日期分组
+                const grouped = {};
+                json.data.forEach(log => {
+                    const date = log.created_at?.split(' ')[0] || log.created_at?.split('T')[0] || '未知日期';
+                    if (!grouped[date]) grouped[date] = [];
+                    grouped[date].push(log);
+                });
+
+                let html = '';
+                Object.keys(grouped).sort((a, b) => b.localeCompare(a)).forEach(date => {
+                    const logs = grouped[date];
+                    html += `
+                        <div class="mb-4">
+                            <div class="flex items-center gap-2 mb-2">
+                                <span class="text-sm font-bold text-gray-700 dark:text-gray-300">${date}</span>
+                                <span class="text-xs text-gray-400">共 ${logs.length} 人</span>
+                            </div>
+                            <div class="space-y-2">
+                                ${logs.map(log => `
+                                    <div class="flex items-center justify-between p-3 bg-gray-50 dark:bg-[#2C2C2E] rounded-xl">
+                                        <div class="flex items-center gap-3">
+                                            <div class="w-8 h-8 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-white text-sm font-bold">
+                                                ${escapeHtml((log.emby_username || '?')[0].toUpperCase())}
+                                            </div>
+                                            <div>
+                                                <div class="text-sm font-medium text-gray-800 dark:text-white">${escapeHtml(log.emby_username) || '未知'}</div>
+                                                <div class="text-xs text-gray-400">TG: ${escapeHtml(log.tg_user_id) || '-'}</div>
+                                            </div>
+                                        </div>
+                                        <div class="text-xs text-gray-400">${log.created_at?.split(' ')[1]?.slice(0, 8) || log.created_at?.split('T')[1]?.slice(0, 8) || '-'}</div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                    `;
+                });
+                content.innerHTML = html;
+            } else {
+                content.innerHTML = `
+                    <div class="text-center py-12 text-gray-400">
+                        <i class="fa-solid fa-inbox text-4xl mb-3 opacity-50"></i>
+                        <div>暂无注册记录</div>
+                    </div>
+                `;
+            }
+        } catch(e) {
+            content.innerHTML = `<div class="text-center py-8 text-red-400"><i class="fa-solid fa-exclamation-circle mr-2"></i>加载失败</div>`;
+        }
+    }
+
+    async function loadRegStats() {
+        try {
+            const res = await fetch('/api/bot/reg_stats');
+            const json = await res.json();
+            if (json.status === 'success') {
+                document.getElementById('reg-stats-today').textContent = json.data.today || 0;
+                document.getElementById('reg-stats-week').textContent = json.data.week || 0;
+                document.getElementById('reg-stats-total').textContent = json.data.total || 0;
+            }
+        } catch(e) {
+            console.error('加载统计失败', e);
+        }
+    }
+
+    async function clearRegLogs() {
+        const confirmed = await showConfirm({
+            type: 'danger',
+            title: '确认清空',
+            message: '确定要清空所有注册日志吗?此操作不可恢复。',
+            confirmText: '确定清空'
+        });
+        if (!confirmed) return;
+        try {
+            const res = await fetch('/api/bot/reg_logs/clear', { method: 'POST' });
+            const json = await res.json();
+            if (json.status === 'success') {
+                showToast('success', '清空成功', '日志已清空');
+                loadRegLogs();
+                loadRegStats();
+            } else {
+                showToast('error', '清空失败', json.message || '请稍后重试');
+            }
+        } catch(e) {
+            showToast('error', '网络错误', '请稍后重试');
+        }
+    }
+
+    // ==================== 使用限制 - 群聊管理 ====================
+    let requiredGroups = [];
+
+    function loadRequiredGroups(jsonStr) {
+        try {
+            // 支持新旧格式
+            if (jsonStr && jsonStr.trim().startsWith('[')) {
+                requiredGroups = JSON.parse(jsonStr);
+            } else if (jsonStr && jsonStr.trim()) {
+                // 旧格式:一行一个 ID,转换为新格式
+                const ids = jsonStr.split('\n').filter(g => g.trim());
+                requiredGroups = ids.map(id => ({id: id.trim(), name: id.trim(), link: ''}));
+            } else {
+                requiredGroups = [];
+            }
+        } catch(e) {
+            requiredGroups = [];
+        }
+        renderRequiredGroups();
+    }
+
+    function getRequiredGroupsJson() {
+        return JSON.stringify(requiredGroups);
+    }
+
+    function renderRequiredGroups() {
+        const container = document.getElementById('required-groups-list');
+        if (!requiredGroups || requiredGroups.length === 0) {
+            container.innerHTML = `
+                <div class="text-center py-4 text-gray-400 text-[12px]">
+                    <i class="fa-solid fa-users text-xl mb-2 opacity-50"></i>
+                    <div>暂无群聊限制,点击上方按钮添加</div>
+                </div>
+            `;
+            document.getElementById('user_bot_required_groups').value = ''; return;
+        }
+
+        container.innerHTML = requiredGroups.map((grp, idx) => `
+            <div class="p-3 bg-emerald-50/50 dark:bg-emerald-500/5 rounded-lg border border-emerald-100 dark:border-emerald-500/20">
+                <div class="bot-required-group-row flex flex-col gap-2">
+                    <div class="bot-required-group-id flex w-full flex-col gap-0.5">
+                        <span class="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">群 ID</span>
+                        <input type="text" value="${escapeHtml(grp.id || '')}"
+                            onchange="updateRequiredGroup(${idx}, 'id', this.value)"
+                            placeholder="-1001234567890"
+                            class="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-[#1C1C1E] border border-emerald-200 dark:border-emerald-500/30 text-[12px] font-mono text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-emerald-500/30 outline-none sm:py-1.5 sm:text-[11px]">
+                    </div>
+                    <div class="bot-required-group-name flex w-full flex-col gap-0.5">
+                        <span class="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">群名称</span>
+                        <input type="text" value="${escapeHtml(grp.name || '')}"
+                            onchange="updateRequiredGroup(${idx}, 'name', this.value)"
+                            placeholder="用户群"
+                            class="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-[#1C1C1E] border border-emerald-200 dark:border-emerald-500/30 text-[12px] text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-emerald-500/30 outline-none sm:py-1.5 sm:text-[11px]">
+                    </div>
+                    <div class="bot-required-group-link flex w-full flex-col gap-0.5">
+                        <span class="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">邀请链接</span>
+                        <input type="text" value="${escapeHtml(grp.link || '')}"
+                            onchange="updateRequiredGroup(${idx}, 'link', this.value)"
+                            placeholder="https://t.me/+xxxxx"
+                            class="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-[#1C1C1E] border border-emerald-200 dark:border-emerald-500/30 text-[12px] text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-emerald-500/30 outline-none sm:py-1.5 sm:text-[11px]">
+                    </div>
+                    <button onclick="removeRequiredGroup(${idx})" class="bot-required-group-remove h-10 w-full rounded-lg bg-rose-50 px-3 py-2 text-[12px] font-medium text-rose-600 transition-all hover:bg-rose-100 dark:bg-rose-500/10 dark:text-rose-400 dark:hover:bg-rose-500/20">
+                        <i class="fa-solid fa-times mr-1"></i>删除群聊
+                    </button>
+                </div>
+            </div>
+        `).join('');
+
+        document.getElementById('user_bot_required_groups').value = JSON.stringify(requiredGroups);
+    }
+
+    function addRequiredGroup() {
+        requiredGroups.push({id: '', name: '', link: ''});
+        renderRequiredGroups();
+    }
+
+    function updateRequiredGroup(idx, field, value) {
+        requiredGroups[idx][field] = value;
+        document.getElementById('user_bot_required_groups').value = JSON.stringify(requiredGroups);
+    }
+
+    function removeRequiredGroup(idx) {
+        requiredGroups.splice(idx, 1);
+        renderRequiredGroups();
+    }
+
+    // ==================== 频道通知管理 ====================
+    let notifyChannels = [];
+
+    function loadNotifyChannels(jsonStr) {
+        try {
+            notifyChannels = jsonStr ? JSON.parse(jsonStr) : [];
+        } catch(e) {
+            notifyChannels = [];
+        }
+        renderNotifyChannels();
+    }
+
+    function getNotifyChannelsJson() {
+        return JSON.stringify(notifyChannels);
+    }
+
+    function renderNotifyChannels() {
+        const container = document.getElementById('notify-channels-list');
+        if (!notifyChannels || notifyChannels.length === 0) {
+            container.innerHTML = `
+                <div class="text-center py-6 text-gray-400 text-[12px]">
+                    <i class="fa-solid fa-bullhorn text-2xl mb-2 opacity-50"></i>
+                    <div>暂无频道配置,点击上方按钮添加</div>
+                </div>
+            `;
+            return;
+        }
+
+        container.innerHTML = notifyChannels.map((ch, idx) => `
+            <div class="p-4 bg-gray-50 dark:bg-black/20 rounded-xl border border-gray-100 dark:border-white/5">
+                <div class="bot-notify-target-row mb-3 flex flex-col gap-3">
+                    <input type="text" value="${escapeHtml(ch.chat_id || '')}"
+                        onchange="updateChannel(${idx}, 'chat_id', this.value)"
+                        placeholder="频道 ID 或 @用户名"
+                        class="bot-notify-target-id w-full px-3 py-2.5 rounded-lg bg-white dark:bg-[#1C1C1E] border border-gray-200 dark:border-white/5 text-[12px] font-mono">
+                    <input type="text" value="${escapeHtml(ch.name || '')}"
+                        onchange="updateChannel(${idx}, 'name', this.value)"
+                        placeholder="频道名称"
+                        class="bot-notify-target-name w-full px-3 py-2.5 rounded-lg bg-white dark:bg-[#1C1C1E] border border-gray-200 dark:border-white/5 text-[12px]">
+                    <label class="bot-notify-target-control flex h-10 items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" ${ch.enabled !== false ? 'checked' : ''}
+                            onchange="updateChannel(${idx}, 'enabled', this.checked)"
+                            class="w-4 h-4 rounded text-green-500 focus:ring-green-500">
+                        <span class="text-[11px] text-gray-600 dark:text-gray-400">启用</span>
+                    </label>
+                    <button onclick="testChannel(${idx})" class="bot-notify-target-control h-10 px-3 py-2 bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded-lg text-[12px] font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 transition-all">
+                        <i class="fa-solid fa-paper-plane mr-1"></i>测试
+                    </button>
+                    <button onclick="removeChannel(${idx})" class="bot-notify-target-control h-10 px-3 py-2 bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400 rounded-lg text-[12px] font-medium hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-all">
+                        <i class="fa-solid fa-trash mr-1"></i>删除
+                    </button>
+                </div>
+                <div class="flex flex-wrap items-center gap-3">
+                    <span class="text-[11px] text-gray-500 dark:text-gray-400">通知类型:</span>
+                    <label class="flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" ${(ch.notify_types || []).includes('movie') ? 'checked' : ''}
+                            onchange="toggleChannelType(${idx}, 'movie', this.checked)"
+                            class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                        <span class="text-[11px] text-gray-600 dark:text-gray-400">🎬 电影</span>
+                    </label>
+                    <label class="flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" ${(ch.notify_types || []).includes('series') ? 'checked' : ''}
+                            onchange="toggleChannelType(${idx}, 'series', this.checked)"
+                            class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                        <span class="text-[11px] text-gray-600 dark:text-gray-400">📺 剧集</span>
+                    </label>
+                    <label class="flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" ${(ch.notify_types || []).includes('episode') ? 'checked' : ''}
+                            onchange="toggleChannelType(${idx}, 'episode', this.checked)"
+                            class="w-4 h-4 rounded text-amber-500 focus:ring-amber-500">
+                        <span class="text-[11px] text-gray-600 dark:text-gray-400">🎞️ 单集</span>
+                    </label>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function addNotifyChannel() {
+        notifyChannels.push({
+            chat_id: '',
+            name: '',
+            enabled: true,
+            notify_types: ['movie', 'series', 'episode']
+        });
+        renderNotifyChannels();
+    }
+
+    function updateChannel(idx, key, value) {
+        if (notifyChannels[idx]) {
+            notifyChannels[idx][key] = value;
+        }
+    }
+
+    function toggleChannelType(idx, type, checked) {
+        if (!notifyChannels[idx]) return;
+        if (!notifyChannels[idx].notify_types) {
+            notifyChannels[idx].notify_types = [];
+        }
+        if (checked && !notifyChannels[idx].notify_types.includes(type)) {
+            notifyChannels[idx].notify_types.push(type);
+        } else if (!checked) {
+            notifyChannels[idx].notify_types = notifyChannels[idx].notify_types.filter(t => t !== type);
+        }
+    }
+
+    async function removeChannel(idx) {
+        const confirmed = await showConfirm({
+            type: 'warning',
+            title: '确认删除',
+            message: '确定删除此频道配置?',
+            confirmText: '确定'
+        });
+        if (confirmed) {
+            notifyChannels.splice(idx, 1);
+            renderNotifyChannels();
+        }
+    }
+
+    async function testChannel(idx) {
+        const ch = notifyChannels[idx];
+        if (!ch || !ch.chat_id) {
+            showToast('warning', '提示', '请先填写频道 ID');
+            return;
+        }
+
+        try {
+            const res = await fetch('/api/bot/test_channel', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ chat_id: ch.chat_id, name: ch.name })
+            });
+            const json = await res.json();
+            if (json.status === 'success') {
+                showToast('success', '测试成功', json.message);
+            } else {
+                showToast('error', '测试失败', json.message);
+            }
+        } catch(e) {
+            showToast('error', '网络错误', '请稍后重试');
+        }
+    }
+
+    // ==================== 群聊通知管理 ====================
+    let notifyGroups = [];
+
+    function loadNotifyGroups(jsonStr) {
+        try {
+            notifyGroups = jsonStr ? JSON.parse(jsonStr) : [];
+        } catch(e) {
+            notifyGroups = [];
+        }
+        renderNotifyGroups();
+    }
+
+    function getNotifyGroupsJson() {
+        return JSON.stringify(notifyGroups);
+    }
+
+    function renderNotifyGroups() {
+        const container = document.getElementById('notify-groups-list');
+        if (!notifyGroups || notifyGroups.length === 0) {
+            container.innerHTML = `
+                <div class="text-center py-6 text-gray-400 text-[12px]">
+                    <i class="fa-solid fa-users text-2xl mb-2 opacity-50"></i>
+                    <div>暂无群聊配置,点击上方按钮添加</div>
+                </div>
+            `;
+            return;
+        }
+
+        container.innerHTML = notifyGroups.map((g, idx) => `
+            <div class="p-4 bg-gray-50 dark:bg-black/20 rounded-xl border border-gray-100 dark:border-white/5">
+                <div class="bot-notify-target-row flex flex-col gap-3">
+                    <input type="text" value="${escapeHtml(g.chat_id || '')}"
+                        onchange="updateNotifyGroup(${idx}, 'chat_id', this.value)"
+                        placeholder="群 ID (如 -100123456)"
+                        class="bot-notify-target-id w-full px-3 py-2.5 rounded-lg bg-white dark:bg-[#1C1C1E] border border-gray-200 dark:border-white/5 text-[12px] font-mono">
+                    <input type="text" value="${escapeHtml(g.name || '')}"
+                        onchange="updateNotifyGroup(${idx}, 'name', this.value)"
+                        placeholder="群名称"
+                        class="bot-notify-target-name w-full px-3 py-2.5 rounded-lg bg-white dark:bg-[#1C1C1E] border border-gray-200 dark:border-white/5 text-[12px]">
+                    <label class="bot-notify-target-control flex h-10 items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" ${g.enabled !== false ? 'checked' : ''}
+                            onchange="updateNotifyGroup(${idx}, 'enabled', this.checked)"
+                            class="w-4 h-4 rounded text-green-500 focus:ring-green-500">
+                        <span class="text-[11px] text-gray-600 dark:text-gray-400">启用</span>
+                    </label>
+                    <button onclick="removeNotifyGroup(${idx})" class="bot-notify-target-control h-10 px-3 py-2 bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400 rounded-lg text-[12px] font-medium hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-all">
+                        <i class="fa-solid fa-trash mr-1"></i>删除
+                    </button>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function addNotifyGroup() {
+        notifyGroups.push({
+            chat_id: '',
+            name: '',
+            enabled: true
+        });
+        renderNotifyGroups();
+    }
+
+    function updateNotifyGroup(idx, key, value) {
+        if (notifyGroups[idx]) {
+            notifyGroups[idx][key] = value;
+        }
+    }
+
+    async function removeNotifyGroup(idx) {
+        const confirmed = await showConfirm({
+            type: 'warning',
+            title: '确认删除',
+            message: '确定删除此群聊配置?',
+            confirmText: '确定'
+        });
+        if (confirmed) {
+            notifyGroups.splice(idx, 1);
+            renderNotifyGroups();
+        }
+    }
+
+    Promise.all([init(), loadBlacklist()]);
+
+    // ========== 开放注册开关变化 ==========
+    async function onOpenRegChange() {
+        const isOpen = document.getElementById('user_bot_open_reg').checked;
+        const notifyUser = document.getElementById('user_bot_open_reg_notify_user').checked;
+        const notifyGroup = document.getElementById('user_bot_open_reg_notify_group').checked;
+
+        // 如果关闭了开放注册,或者没有开启任何通知,则不发送
+        if (!notifyUser && !notifyGroup) return;
+
+        // 先保存配置
+        await saveConfig();
+
+        // 发送通知
+        try {
+            const res = await fetch('/api/bot/open_reg_notify', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ is_open: isOpen })
+            });
+            const json = await res.json();
+            if (json.status === 'success') {
+                console.log('开放注册通知已发送');
+            }
+        } catch(e) {
+            console.error('发送开放注册通知失败', e);
+        }
+    }
+
+    // ========== 浮动保存按钮 ==========
+    const floatingBtn = document.getElementById('floating-save-btn');
+    const topBtn = document.getElementById('top-save-btn');
+    if (floatingBtn && topBtn) {
+        const observer = new IntersectionObserver((entries) => {
+            entries.forEach(entry => {
+                if (entry.isIntersecting) {
+                    floatingBtn.classList.remove('opacity-100', 'translate-y-0', 'pointer-events-auto');
+                    floatingBtn.classList.add('opacity-0', 'translate-y-4', 'pointer-events-none');
+                } else {
+                    floatingBtn.classList.remove('opacity-0', 'translate-y-4', 'pointer-events-none');
+                    floatingBtn.classList.add('opacity-100', 'translate-y-0', 'pointer-events-auto');
+                }
+            });
+        }, { threshold: 0 });
+        observer.observe(topBtn);
+    }
+</script>
+{% endblock %}

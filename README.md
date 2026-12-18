@@ -1,4 +1,4 @@
-# MediaHub-Go v2.0 (Stage 0 Skeleton)
+# MediaHub-Go v2.0.1
 
 Single-binary, low-memory (`<= 120 MiB` RSS target) Go rewrite foundation for MediaHub (35 routes + 14 plugins), built with a **Strangler Fig** reverse proxy so routes can be migrated incrementally with 5-second canary rollout and instant rollback.
 
@@ -18,6 +18,7 @@ internal/domain/         Domain modules (auth, analytics, library, ingestion, co
 internal/web/            chi router, /healthz, /readyz, /api/go/status, StranglerProxy fallback
 migrations/              Embedded SQL migrations for mediahub.db and telemetry.db
 web/                     Embedded static assets & HTML templates placeholder
+frontend/                Full page templates, static assets and CHANGELOG (baked into the release image)
 ```
 
 ## Quick Start (Local Development)
@@ -42,6 +43,27 @@ curl -s http://127.0.0.1:10317/healthz
 curl -s http://127.0.0.1:10317/readyz
 curl -s http://127.0.0.1:10317/api/go/status | jq .
 ```
+
+## Docker Image
+
+预构建镜像发布在 Docker Hub：`ikirito/mediahub:v2.0.1`（同时提供 `latest`），已内置后端二进制、页面模板、静态资源与 `CHANGELOG.md`。
+
+```bash
+docker pull ikirito/mediahub:v2.0.1
+
+docker run -d --name mediahub \
+  --network host \
+  -v /path/to/config:/app/config \
+  -v /path/to/data:/app/data \
+  -e EMBY_HOST=http://192.168.1.100:8096 \
+  -e EMBY_API_KEY=your-emby-api-key \
+  -e EP_EMBY_LINK_BASE=http://192.168.1.100:8096 \
+  ikirito/mediahub:v2.0.1
+```
+
+- 管理端口：`10307`；社区/用户门户：`10308`（容器内监听 `127.0.0.1:10308`，由内置 Edge `:19298` 转发）；Webhook 桥：`10309`。
+- 必须持久化 `/app/config` 与 `/app/data`，否则重启后配置、绑定与任务记录都会丢失。
+- 完整环境变量示例见 `docker-compose.prod.yml`，版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## Shadow Mode & Strangler Fig Canary Rollout
 

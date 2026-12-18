@@ -17,11 +17,25 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.0"
+	defaultAppVersion    = "v2.0.1"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.1 (2026-12-18)
+
+> 体验与稳定性更新：清理已下线模块残留，修复 FBZ 头像/用户/海报、洗版转存与 TG 监控链路，并显著提升仪表盘加载速度与卡片自适应表现。
+
+- **移除 · 下线模块与残留入口** 移除保号规则、用户到期提醒、元数据翻译、临时账号、刮削记录与任务中心及其权限项和导航入口。
+- **适配 · 用户管理改为 FBZ 数据源** 用户管理直接读取 FBZ 用户列表，自动忽略仅有元数据的孤儿账号。
+- **修复 · FBZ 头像无法显示** 默认头像改为本地静态资源，Emby/FBZ 账号现可上传并保存自定义头像。
+- **修复 · 海报封面缺失** 失效条目 ID 通过标题回退解析，缺失管理封面自动携带剧集名并支持回源重试。
+- **修复 · 洗版管理不可用** 重建影巢资源搜索→解锁→115 转存完整链路，支持真实转存与目标目录配置。
+- **修复 · TG 频道监控补缺** 恢复公开频道抓取、Telegraph 解析、真实分享链接过滤、代理支持与逐频道扫描状态。
+- **优化 · 仪表盘首屏加载** 聚合并行化与启动预热缓存，首屏接口冷启动耗时大幅下降。
+- **优化 · 「我的媒体库」卡片自适应** 媒体库网格拉伸铺满卡片高度，消除底部空白。
+- **优化 · 设置与导航** 新增 FBZ 媒体服务器适配选项；更新公告弹窗正确解析 Markdown 条目。
 
 ## v2.0.0 (2026-12-15)
 

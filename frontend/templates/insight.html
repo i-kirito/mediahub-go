@@ -1,0 +1,698 @@
+{% extends "layout.html" %}
+{% block title %}全景画质盘点 - MediaHub{% endblock %}
+
+{% block head %}
+<style>
+    .bento-card { transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); cursor: pointer; }
+    .bento-card:hover { transform: translateY(-4px); box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1); }
+    .bento-card:active { transform: scale(0.97); }
+    .bento-active { border-color: #6366f1 !important; box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.2) !important; background-color: rgba(99, 102, 241, 0.05) !important; }
+    .dark .bento-active { border-color: #818cf8 !important; background-color: rgba(99, 102, 241, 0.1) !important; }
+    .energy-bar { height: 4px; border-radius: 2px; transition: width 1s ease-out; }
+    
+    .modal-enter { animation: modalEnter 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    @keyframes modalEnter {
+        0% { opacity: 0; transform: scale(0.95) translateY(10px); }
+        100% { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    /* 分页下拉选择框 */
+    .custom-select { position: relative; z-index: 100; }
+    .custom-select.open { z-index: 9999; }
+    .custom-select-trigger { display: flex; align-items: center; justify-content: space-between; background: white; border: 1px solid #e5e7eb; border-radius: 8px; cursor: pointer; user-select: none; font-size: 12px; color: #374151; transition: all 0.2s; }
+    .dark .custom-select-trigger { background: #1f2937; border-color: #374151; color: #d1d5db; }
+    .custom-select-trigger:hover { border-color: #6366f1; }
+    .dark .custom-select-trigger:hover { border-color: #818cf8; }
+    .custom-select-trigger-icon { font-size: 10px; color: #9ca3af; transition: transform 0.2s; }
+    .custom-select.open .custom-select-trigger-icon { transform: rotate(180deg); }
+    .custom-select-menu { display: none; position: absolute; bottom: 100%; left: 0; min-width: 100%; background: white; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 -4px 12px rgba(0,0,0,0.1); margin-bottom: 4px; overflow: hidden; z-index: 9999; }
+    .dark .custom-select-menu { background: #1f2937; border-color: #374151; box-shadow: 0 -4px 12px rgba(0,0,0,0.3); }
+    .custom-select-menu.open { display: block; }
+    .custom-select-option { padding: 6px 12px; cursor: pointer; font-size: 12px; color: #374151; transition: background 0.15s; }
+    .dark .custom-select-option { color: #d1d5db; }
+    .custom-select-option:hover { background: #f3f4f6; }
+    .dark .custom-select-option:hover { background: #374151; }
+    .custom-select-option.active { background: #eef2ff; color: #6366f1; font-weight: 600; }
+    .dark .custom-select-option.active { background: #312e81; color: #a5b4fc; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="w-full p-4 md:p-8 pb-24 relative">
+
+    <div class="flex flex-col md:flex-row justify-between items-center mb-6 gap-4 bg-white dark:bg-gray-800 p-4 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
+        <div class="flex items-center gap-3">
+            <div class="w-12 h-12 bg-indigo-50 dark:bg-indigo-900/30 rounded-xl flex items-center justify-center border border-indigo-100 dark:border-indigo-800">
+                <i class="fa-solid fa-microchip text-indigo-500 text-xl"></i>
+            </div>
+            <div>
+                <div class="flex items-center gap-2">
+                    <h1 class="text-xl font-black text-gray-900 dark:text-white">全景画质盘点</h1>
+                    <span class="text-[10px] font-bold bg-indigo-100 dark:bg-indigo-900 text-indigo-600 dark:text-indigo-400 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800 shadow-sm" id="total-count-badge">总计: 0 部</span>
+                </div>
+                <p class="text-xs text-gray-500 mt-0.5" id="scan-time">点击卡片切换视图，探索媒体库质量</p>
+            </div>
+        </div>
+        <div class="flex items-center gap-3">
+            <button onclick="openIgnoreModal()" class="px-4 py-2 text-sm font-bold text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-xl transition shadow-sm flex items-center gap-2 border border-transparent hover:border-gray-300 dark:hover:border-gray-500">
+                <i class="fa-solid fa-trash-can-arrow-up"></i> <span class="hidden sm:inline">回收站</span>
+            </button>
+            <button onclick="loadQualityData(true)" id="refresh-btn" class="px-5 py-2 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-md transition active:scale-95 flex items-center gap-2">
+                <i class="fa-solid fa-rotate" id="refresh-icon"></i> 深度重扫
+            </button>
+        </div>
+    </div>
+
+    <div id="loading" class="text-center py-32 text-gray-400">
+        <i class="fa-solid fa-circle-notch fa-spin text-4xl mb-4 text-indigo-500"></i>
+        <p class="text-sm font-bold">正在极速加载并生成质量快照...</p>
+    </div>
+
+    <div id="dashboard" class="hidden animate-fade-in grid grid-cols-1 xl:grid-cols-2 gap-6 mb-6">
+        
+        <div class="bg-white dark:bg-gray-800 rounded-3xl p-5 md:p-6 shadow-sm border border-gray-100 dark:border-gray-700">
+            <h3 class="text-sm font-black text-gray-800 dark:text-gray-100 mb-4 flex items-center gap-2 uppercase tracking-wide">
+                <i class="fa-solid fa-expand text-blue-500"></i> 分辨率矩阵
+            </h3>
+            
+            <div class="grid grid-cols-2 gap-3 md:gap-4">
+                <div class="bento-card bento-active border border-gray-200 dark:border-gray-700 rounded-2xl p-4 relative overflow-hidden" onclick="switchView('4k', this)">
+                    <div class="absolute -right-4 -top-4 opacity-[0.03] dark:opacity-10 pointer-events-none"><i class="fa-solid fa-tv text-8xl"></i></div>
+                    <div class="text-gray-500 dark:text-gray-400 text-xs font-bold mb-1">Ultra HD</div>
+                    <div class="text-2xl font-black text-gray-900 dark:text-white flex items-end gap-1" id="stat-4k">0 <span class="text-xs text-gray-400 font-normal pb-1.5">部</span></div>
+                    <div class="w-full bg-gray-100 dark:bg-gray-700 mt-3 rounded-full overflow-hidden"><div class="energy-bar bg-blue-500 w-0" id="bar-4k"></div></div>
+                </div>
+                
+                <div class="bento-card border border-gray-200 dark:border-gray-700 rounded-2xl p-4 relative overflow-hidden" onclick="switchView('1080p', this)">
+                    <div class="text-gray-500 dark:text-gray-400 text-xs font-bold mb-1">1080P Full HD</div>
+                    <div class="text-2xl font-black text-gray-900 dark:text-white flex items-end gap-1" id="stat-1080p">0 <span class="text-xs text-gray-400 font-normal pb-1.5">部</span></div>
+                    <div class="w-full bg-gray-100 dark:bg-gray-700 mt-3 rounded-full overflow-hidden"><div class="energy-bar bg-cyan-500 w-0" id="bar-1080p"></div></div>
+                </div>
+                
+                <div class="bento-card border border-gray-200 dark:border-gray-700 rounded-2xl p-4 relative overflow-hidden" onclick="switchView('720p', this)">
+                    <div class="text-gray-500 dark:text-gray-400 text-xs font-bold mb-1">720P HD</div>
+                    <div class="text-2xl font-black text-gray-900 dark:text-white flex items-end gap-1" id="stat-720p">0 <span class="text-xs text-gray-400 font-normal pb-1.5">部</span></div>
+                    <div class="w-full bg-gray-100 dark:bg-gray-700 mt-3 rounded-full overflow-hidden"><div class="energy-bar bg-teal-500 w-0" id="bar-720p"></div></div>
+                </div>
+                
+                <div class="bento-card border border-rose-200 dark:border-rose-900/50 bg-rose-50/30 dark:bg-rose-900/10 rounded-2xl p-4 relative overflow-hidden" onclick="switchView('sd', this)">
+                    <div class="text-rose-500 dark:text-rose-400 text-xs font-bold mb-1 flex items-center gap-1"><i class="fa-solid fa-triangle-exclamation"></i> 远古画质(需洗版)</div>
+                    <div class="text-2xl font-black text-rose-600 dark:text-rose-400 flex items-end gap-1" id="stat-sd">0 <span class="text-xs text-rose-400/60 font-normal pb-1.5">部</span></div>
+                    <div class="w-full bg-rose-100 dark:bg-rose-900 mt-3 rounded-full overflow-hidden"><div class="energy-bar bg-rose-500 w-0" id="bar-sd"></div></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="bg-white dark:bg-gray-800 rounded-3xl p-5 md:p-6 shadow-sm border border-gray-100 dark:border-gray-700">
+            <h3 class="text-sm font-black text-gray-800 dark:text-gray-100 mb-4 flex items-center gap-2 uppercase tracking-wide">
+                <i class="fa-solid fa-eye text-purple-500"></i> 光影与动态范围
+            </h3>
+            
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4 h-[calc(100%-2rem)] pb-1.5">
+                <div class="bento-card border border-purple-200 dark:border-purple-800 bg-gradient-to-br from-purple-50/50 to-fuchsia-50/50 dark:from-purple-900/20 dark:to-fuchsia-900/20 rounded-2xl p-5 relative overflow-hidden flex flex-col justify-between" onclick="switchView('dolby_vision', this)">
+                    <div class="absolute -right-2 top-2 opacity-10 pointer-events-none"><i class="fa-solid fa-certificate text-6xl text-purple-500"></i></div>
+                    <div class="text-purple-600 dark:text-purple-400 text-sm font-black tracking-widest mb-1">DOLBY VISION</div>
+                    <div>
+                        <div class="text-3xl font-black text-gray-900 dark:text-white mt-2" id="stat-dv">0</div>
+                        <p class="text-[10px] text-gray-500 mt-1 font-mono">顶级HDR体验</p>
+                    </div>
+                </div>
+                
+                <div class="flex flex-col gap-3 md:gap-4">
+                    <div class="bento-card flex-1 border border-gray-200 dark:border-gray-700 rounded-2xl p-4 flex justify-between items-center" onclick="switchView('hdr10', this)">
+                        <div>
+                            <div class="text-gray-500 dark:text-gray-400 text-xs font-bold mb-0.5">普通 HDR / HDR10</div>
+                            <div class="text-xl font-black text-gray-900 dark:text-white" id="stat-hdr">0</div>
+                        </div>
+                        <div class="w-10 h-10 rounded-full bg-gray-100 dark:bg-gray-700 flex items-center justify-center text-gray-400"><i class="fa-solid fa-sun"></i></div>
+                    </div>
+                    
+                    <div class="bento-card flex-1 border border-gray-200 dark:border-gray-700 rounded-2xl p-4 flex justify-between items-center" onclick="switchView('sdr', this)">
+                        <div>
+                            <div class="text-gray-500 dark:text-gray-400 text-xs font-bold mb-0.5">SDR 标准范围</div>
+                            <div class="text-xl font-black text-gray-900 dark:text-white" id="stat-sdr">0</div>
+                        </div>
+                        <div class="w-10 h-10 rounded-full bg-gray-100 dark:bg-gray-700 flex items-center justify-center text-gray-400"><i class="fa-solid fa-tv"></i></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <div id="list-container" class="hidden animate-fade-in bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 shadow-sm overflow-hidden">
+        <div class="px-4 md:px-6 py-4 border-b border-gray-100 dark:border-gray-700/50 bg-gray-50/80 dark:bg-gray-800/80 flex justify-between items-center">
+            <div class="flex items-center gap-3">
+                <label id="batch-ignore-checkbox" class="hidden flex items-center gap-1.5 text-xs font-bold text-gray-600 cursor-pointer pl-1">
+                    <input type="checkbox" onchange="toggleAllListView(this)" class="w-4 h-4 text-rose-500 rounded border-gray-300 focus:ring-rose-500"> 全选
+                </label>
+                <h3 class="font-bold text-indigo-600 dark:text-indigo-400 text-sm flex items-center gap-2 border-l-2 border-indigo-500 pl-3 ml-1" id="list-title">
+                    当前视图: 4K Ultra HD
+                </h3>
+            </div>
+            
+            <div class="flex items-center gap-2">
+                <button id="batch-ignore-btn" onclick="batchIgnore()" class="hidden px-3 py-1.5 bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 hover:bg-rose-200 rounded-lg text-xs font-bold transition shadow-sm">
+                    批量忽略
+                </button>
+                <span class="text-xs font-mono font-bold text-gray-500 bg-white dark:bg-gray-900 px-3 py-1 rounded-md shadow-sm border border-gray-200 dark:border-gray-700" id="list-count">0 部</span>
+            </div>
+        </div>
+        <div id="movie-list" class="divide-y divide-gray-100 dark:divide-gray-700/50 max-h-[600px] overflow-y-auto custom-scrollbar p-2"></div>
+        <div class="border-t border-gray-100 dark:border-white/5 p-4 md:px-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-gray-50/50 dark:bg-gray-800/50 shrink-0">
+            <div class="flex items-center gap-2 flex-wrap">
+                <div class="text-[12px] text-gray-500 dark:text-gray-400 font-medium whitespace-nowrap">
+                    共 <span id="insight-total-count">0</span> 条，第 <span id="insight-current-page">1</span>/<span id="insight-total-pages">1</span> 页
+                </div>
+                <div class="hidden sm:flex items-center gap-1.5">
+                    <span class="text-[12px] text-gray-500 dark:text-gray-400">每页</span>
+                    <div class="custom-select" id="insight-page-size-dropdown" style="min-width: 60px;">
+                        <div class="custom-select-trigger" onclick="toggleInsightSelect('insight-page-size')" style="padding: 4px 8px; font-size: 12px;">
+                            <span id="insight-page-size-display">20</span>
+                            <i class="fa-solid fa-chevron-down custom-select-trigger-icon"></i>
+                        </div>
+                        <div class="custom-select-menu" id="insight-page-size-menu">
+                            <div class="custom-select-option active" data-value="20" onclick="selectInsightOption('insight-page-size', '20', '20'); insightChangePageSize('20')"><span>20</span></div>
+                            <div class="custom-select-option" data-value="40" onclick="selectInsightOption('insight-page-size', '40', '40'); insightChangePageSize('40')"><span>40</span></div>
+                            <div class="custom-select-option" data-value="60" onclick="selectInsightOption('insight-page-size', '60', '60'); insightChangePageSize('60')"><span>60</span></div>
+                            <div class="custom-select-option" data-value="80" onclick="selectInsightOption('insight-page-size', '80', '80'); insightChangePageSize('80')"><span>80</span></div>
+                            <div class="custom-select-option" data-value="100" onclick="selectInsightOption('insight-page-size', '100', '100'); insightChangePageSize('100')"><span>100</span></div>
+                        </div>
+                    </div>
+                    <input type="hidden" id="insight-page-size" value="20">
+                </div>
+            </div>
+            <div class="flex items-center gap-1 w-full sm:w-auto justify-between sm:justify-end">
+                <button onclick="insightGoToPage(1)" id="insight-btn-first" class="hidden sm:flex w-8 h-8 rounded-lg bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 items-center justify-center text-[12px] text-gray-500 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"><i class="fa-solid fa-angles-left"></i></button>
+                <button onclick="insightGoToPage(insightPage - 1)" id="insight-btn-prev" class="w-8 h-8 rounded-lg bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 flex items-center justify-center text-[12px] text-gray-500 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"><i class="fa-solid fa-angle-left"></i></button>
+                <div id="insight-page-numbers" class="hidden sm:flex items-center gap-1 overflow-x-auto"></div>
+                <button onclick="insightGoToPage(insightPage + 1)" id="insight-btn-next" class="w-8 h-8 rounded-lg bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 flex items-center justify-center text-[12px] text-gray-500 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"><i class="fa-solid fa-angle-right"></i></button>
+                <button onclick="insightGoToPage(insightTotalPages)" id="insight-btn-last" class="hidden sm:flex w-8 h-8 rounded-lg bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 items-center justify-center text-[12px] text-gray-500 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"><i class="fa-solid fa-angles-right"></i></button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="ignore-modal" class="fixed inset-0 z-[100] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4">
+    <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-2xl flex flex-col max-h-[85vh] modal-enter">
+        <div class="p-5 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-800/50 rounded-t-2xl shrink-0">
+            <h3 class="font-black text-gray-900 dark:text-white flex items-center gap-2">
+                <i class="fa-solid fa-trash-can-arrow-up text-indigo-500"></i> 回收站 (已忽略的影片)
+            </h3>
+            <button onclick="closeIgnoreModal()" class="text-gray-400 hover:text-red-500 transition w-8 h-8 rounded-full hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center"><i class="fa-solid fa-xmark text-lg"></i></button>
+        </div>
+        
+        <div class="p-3 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center shrink-0 bg-white dark:bg-gray-800">
+            <label class="flex items-center gap-2 text-sm font-bold text-gray-600 dark:text-gray-300 cursor-pointer pl-2">
+                <input type="checkbox" id="select-all-ignores" onchange="toggleAllIgnores(this)" class="w-4 h-4 text-indigo-600 rounded cursor-pointer focus:ring-indigo-500"> 全选
+            </label>
+            <button onclick="batchRestore()" id="btn-restore" disabled class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed active:scale-95">
+                批量恢复所选
+            </button>
+        </div>
+        
+        <div class="flex-1 overflow-y-auto custom-scrollbar p-2" id="ignore-list-content"></div>
+    </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+    let globalMoviesData = {};
+    let currentView = '4k';
+    let selectedIgnores = new Set();
+    let selectedListView = new Map(); // 改用 Map<id, name>，O(1) 查找
+
+    // 分页状态
+    let insightPage = 1;
+    let insightPageSize = 20;
+    let insightTotalPages = 1;
+    let insightTotalCount = 0;
+
+    // HTML转义，防止XSS（预创建复用节点，避免每次创建 DOM）
+    const _escDiv = document.createElement('div');
+    function escapeHtml(text) {
+        if (!text) return '';
+        _escDiv.textContent = text;
+        return _escDiv.innerHTML;
+    }
+
+    // localStorage 缓存（和仪表盘一样的策略）
+    const INSIGHT_CACHE_KEY = 'ep_insight_cache';
+    const INSIGHT_CACHE_TTL = 86400000; // 24小时（和服务端缓存对齐）
+    let _lastInsightJson = '';
+    
+    const viewNames = {
+        '4k': 'Ultra HD (4K)', '1080p': 'Full HD (1080P)', '720p': 'HD (720P)', 'sd': '标清/远古画质 (需洗版)',
+        'dolby_vision': 'Dolby Vision (杜比视界)', 'hdr10': 'HDR10', 'sdr': 'SDR 标准范围'
+    };
+
+    document.addEventListener('DOMContentLoaded', () => {
+        // 先尝试 localStorage 缓存秒出
+        try {
+            const cached = localStorage.getItem(INSIGHT_CACHE_KEY);
+            if (cached) {
+                const { data, ts } = JSON.parse(cached);
+                if (data && data.movies && Date.now() - ts < INSIGHT_CACHE_TTL) {
+                    _lastInsightJson = JSON.stringify(data);
+                    applyInsightData(data);
+                    // 缓存有效，后台静默刷新
+                    loadQualityData(false, true);
+                    return;
+                }
+            }
+        } catch(e) {}
+        loadQualityData(false);
+    });
+
+    function applyInsightData(d) {
+        globalMoviesData = d.movies;
+        document.getElementById('total-count-badge').innerText = `已排查: ${d.total_count} 部真实数据`;
+        if(d.scan_time_str) document.getElementById('scan-time').innerText = `系统已准备完毕，最后快照: ${d.scan_time_str}`;
+        updateStatCounts();
+        document.getElementById('loading').classList.add('hidden');
+        document.getElementById('dashboard').classList.remove('hidden');
+        document.getElementById('list-container').classList.remove('hidden');
+        renderListView(currentView);
+    }
+
+    async function loadQualityData(force, silent = false) {
+        const loading = document.getElementById('loading');
+        const dash = document.getElementById('dashboard');
+        const listC = document.getElementById('list-container');
+        const btn = document.getElementById('refresh-btn');
+        const icon = document.getElementById('refresh-icon');
+
+        if(force) {
+            loading.classList.remove('hidden'); dash.classList.add('hidden'); listC.classList.add('hidden');
+            btn.disabled = true; icon.classList.add('fa-spin');
+        }
+
+        try {
+            const res = await fetch(`/api/insight/quality${force ? '?force_refresh=true' : ''}`);
+            const json = await res.json();
+
+            if (json.status === 'success' && json.data && json.data.movies) {
+                // 静默刷新时数据未变化则跳过重新渲染
+                const newJson = JSON.stringify(json.data);
+                if (!silent || newJson !== _lastInsightJson) {
+                    _lastInsightJson = newJson;
+                    applyInsightData(json.data);
+                }
+                // 写入 localStorage 缓存
+                try { localStorage.setItem(INSIGHT_CACHE_KEY, JSON.stringify({ data: json.data, ts: Date.now() })); } catch(e) {}
+            } else if (!silent) {
+                loading.innerHTML = '<div class="py-10 text-center"><i class="fa-solid fa-circle-exclamation text-3xl text-red-400 mb-3 block"></i><p class="text-sm font-bold text-red-400">' + escapeHtml(json.message || '加载失败') + '</p><button onclick="loadQualityData(false)" class="mt-3 px-4 py-1.5 bg-red-100 text-red-600 rounded-lg text-xs font-bold hover:bg-red-200 transition">重新加载</button></div>';
+            }
+        } catch(e) {
+            if (!silent) {
+                loading.innerHTML = '<div class="py-10 text-center"><i class="fa-solid fa-circle-exclamation text-3xl text-red-400 mb-3 block"></i><p class="text-sm font-bold text-red-400">数据加载失败，请检查网络后重试</p><button onclick="loadQualityData(false)" class="mt-3 px-4 py-1.5 bg-red-100 text-red-600 rounded-lg text-xs font-bold hover:bg-red-200 transition">重新加载</button></div>';
+            }
+        } finally {
+            if(force) { btn.disabled = false; icon.classList.remove('fa-spin'); }
+        }
+    }
+
+    function updateStatCounts() {
+        const d = globalMoviesData;
+        document.getElementById('stat-4k').innerHTML = `${d['4k'].length} <span class="text-xs text-gray-400 font-normal pb-1.5">部</span>`;
+        document.getElementById('stat-1080p').innerHTML = `${d['1080p'].length} <span class="text-xs text-gray-400 font-normal pb-1.5">部</span>`;
+        document.getElementById('stat-720p').innerHTML = `${d['720p'].length} <span class="text-xs text-gray-400 font-normal pb-1.5">部</span>`;
+        document.getElementById('stat-sd').innerHTML = `${d['sd'].length} <span class="text-xs text-rose-400/60 font-normal pb-1.5">部</span>`;
+        
+        document.getElementById('stat-dv').innerText = d['dolby_vision'].length;
+        document.getElementById('stat-hdr').innerText = d['hdr10'].length;
+        document.getElementById('stat-sdr').innerText = d['sdr'].length;
+
+        const totalRes = Math.max(d['4k'].length + d['1080p'].length + d['720p'].length + d['sd'].length, 1);
+        setTimeout(() => {
+            document.getElementById('bar-4k').style.width = `${(d['4k'].length/totalRes)*100}%`;
+            document.getElementById('bar-1080p').style.width = `${(d['1080p'].length/totalRes)*100}%`;
+            document.getElementById('bar-720p').style.width = `${(d['720p'].length/totalRes)*100}%`;
+            document.getElementById('bar-sd').style.width = `${(d['sd'].length/totalRes)*100}%`;
+        }, 50);
+    }
+
+    function removeLocalItems(ids) {
+        const idSet = new Set(ids);
+        for (let key in globalMoviesData) {
+            globalMoviesData[key] = globalMoviesData[key].filter(m => !idSet.has(m.Id));
+        }
+        updateStatCounts();
+        renderListView(currentView);
+    }
+
+    function switchView(viewKey, cardElement) {
+        document.querySelectorAll('.bento-card').forEach(el => el.classList.remove('bento-active'));
+        cardElement.classList.add('bento-active');
+        if (currentView !== viewKey) {
+            selectedListView.clear(); // 只有真正切换分类时，才清空选中池
+            insightPage = 1; // 切换分类时重置页码
+        }
+        renderListView(viewKey);
+    }
+
+    function renderListView(viewKey) {
+        currentView = viewKey;
+        // 关键修复：不要在这里清空 selectedListView
+        
+        document.getElementById('list-title').innerHTML = viewNames[viewKey];
+        
+        const batchCheckbox = document.getElementById('batch-ignore-checkbox');
+        const batchBtn = document.getElementById('batch-ignore-btn');
+        if (viewKey === 'sd') {
+            batchCheckbox.classList.remove('hidden');
+            batchBtn.classList.remove('hidden');
+            // 如果所有本页可见的项都被选中了，就勾选全选框
+            batchCheckbox.querySelector('input').checked = false; 
+        } else {
+            batchCheckbox.classList.add('hidden');
+            batchBtn.classList.add('hidden');
+        }
+        updateBatchIgnoreBtn();
+
+        // 🔥 核心过滤：剔除没有分辨率数据的幽灵影片
+        let rawMovies = globalMoviesData[viewKey] || [];
+        if (['4k', '1080p', '720p', 'sd'].includes(viewKey)) {
+            rawMovies = rawMovies.filter(m => m.Resolution && m.Resolution !== '0x0' && m.Resolution !== 'x');
+        }
+        const movies = rawMovies;
+
+        // 分页计算
+        insightTotalCount = movies.length;
+        insightTotalPages = Math.max(1, Math.ceil(insightTotalCount / insightPageSize));
+        if (insightPage > insightTotalPages) insightPage = insightTotalPages;
+        const startIdx = (insightPage - 1) * insightPageSize;
+        const pageMovies = movies.slice(startIdx, startIdx + insightPageSize);
+
+        document.getElementById('list-count').innerText = `${movies.length} 部`;
+        const container = document.getElementById('movie-list');
+
+        if (movies.length === 0) {
+            container.innerHTML = '<div class="py-16 text-center text-gray-400 font-medium tracking-widest"><i class="fa-solid fa-ghost mb-3 text-3xl opacity-30 block"></i>当前分类已清理完毕</div>';
+            updateInsightPagination();
+            return;
+        }
+
+        let html = '';
+        pageMovies.forEach(m => {
+            const imgUrl = `/api/proxy/smart_image?item_id=${m.Id}&name=${encodeURIComponent(m.Name)}&type=Primary`;
+            const safeName = escapeHtml(m.Name);
+            const safePath = escapeHtml(m.Path);
+            const embyUrl = (window.EmbyLinks && typeof window.EmbyLinks.item === 'function' && window.EmbyLinks.base && m.Id)
+                ? window.EmbyLinks.item(m.Id, window.EmbyLinks.serverId)
+                : '';
+            const hdhiveBtnHtml = `<button type="button" data-title="${safeName}" onclick="openInsightHdhiveSearch(event, this.dataset.title)" title="在影巢中搜索《${safeName}》" aria-label="在影巢中搜索《${safeName}》" class="insight-hdhive-btn shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500 hover:text-white hover:border-indigo-500 dark:hover:bg-indigo-500 dark:hover:text-white transition-all shadow-sm active:scale-95">
+                    <i class="fa-solid fa-cloud text-[10px]" aria-hidden="true"></i>
+                    <span class="hidden sm:inline">影巢</span>
+                </button>`;
+            const embyBtnHtml = embyUrl
+                ? `<a href="${escapeHtml(embyUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="在 Emby 中打开《${safeName}》" aria-label="在 Emby 中打开《${safeName}》" class="insight-emby-link shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-white hover:border-emerald-500 dark:hover:bg-emerald-500 dark:hover:text-white transition-all shadow-sm active:scale-95">
+                    <i class="fa-solid fa-play text-[9px]" aria-hidden="true"></i>
+                    <span class="hidden sm:inline">Emby</span>
+                    <i class="fa-solid fa-arrow-up-right-from-square text-[9px] opacity-75" aria-hidden="true"></i>
+                </a>`
+                : '';
+
+            // O(1) 选中状态检查
+            const isChecked = selectedListView.has(m.Id);
+            const checkHtml = viewKey === 'sd'
+                ? `<input type="checkbox" value="${m.Id}" data-name="${safeName}" class="list-checkbox w-4 h-4 text-rose-500 rounded focus:ring-rose-500 cursor-pointer mr-3" onchange="toggleSelectList(this)" ${isChecked ? 'checked' : ''}>`
+                : ``;
+
+            html += `
+            <label class="flex items-center p-2.5 md:p-3 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition rounded-xl group cursor-pointer border border-transparent hover:border-gray-200 dark:hover:border-gray-600">
+                ${checkHtml}
+                <img src="${imgUrl}" class="w-10 h-14 rounded shadow-sm object-cover bg-gray-200 dark:bg-gray-800 mr-4 shrink-0" loading="lazy" onerror="this.style.display='none'">
+                <div class="flex-1 min-w-0 pr-3">
+                    <h4 class="text-sm font-bold text-gray-800 dark:text-gray-200 truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition">${safeName}</h4>
+                    <div class="flex items-center gap-3 text-[10px] md:text-xs text-gray-500 dark:text-gray-400 font-mono mt-1">
+                        <span class="bg-white dark:bg-gray-800 px-1.5 py-0.5 rounded text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 shadow-sm font-bold">${m.Resolution}</span>
+                        <span class="truncate opacity-60"><i class="fa-solid fa-folder-open mr-1"></i>${safePath}</span>
+                    </div>
+                </div>
+                <div class="shrink-0 flex items-center gap-1.5">
+                    ${hdhiveBtnHtml}
+                    ${embyBtnHtml}
+                </div>
+            </label>`;
+        });
+        container.innerHTML = html;
+        updateInsightPagination();
+    }
+
+    function openInsightHdhiveSearch(event, title) {
+        if (event) {
+            event.preventDefault();
+            event.stopPropagation();
+        }
+        const keyword = String(title || '').trim();
+        if (!keyword) return;
+        if (typeof openGlobalSearch === 'function') {
+            openGlobalSearch();
+        }
+        if (typeof switchSearchMode === 'function') {
+            switchSearchMode('hdhive');
+        }
+        const input = document.getElementById('ep-search-input');
+        if (input) {
+            input.value = keyword;
+            input.focus();
+            input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+    }
+
+    function toggleSelectList(checkbox) {
+        if(checkbox.checked) {
+            selectedListView.set(checkbox.value, checkbox.dataset.name);
+        } else {
+            selectedListView.delete(checkbox.value);
+        }
+        updateBatchIgnoreBtn();
+    }
+
+    function toggleAllListView(checkbox) {
+        document.querySelectorAll('.list-checkbox').forEach(box => {
+            box.checked = checkbox.checked;
+            if(checkbox.checked) {
+                selectedListView.set(box.value, box.dataset.name);
+            }
+        });
+        if(!checkbox.checked) selectedListView.clear();
+        updateBatchIgnoreBtn();
+    }
+
+    function updateBatchIgnoreBtn() {
+        const btn = document.getElementById('batch-ignore-btn');
+        if(selectedListView.size > 0) {
+            btn.innerText = `执行批量隔离 (${selectedListView.size})`;
+            btn.classList.add('bg-rose-500', 'text-white', 'shadow-md');
+            btn.classList.remove('bg-rose-100', 'text-rose-600');
+        } else {
+            btn.innerText = `批量忽略`;
+            btn.classList.remove('bg-rose-500', 'text-white', 'shadow-md');
+            btn.classList.add('bg-rose-100', 'text-rose-600');
+        }
+    }
+
+    async function batchIgnore() {
+        if(selectedListView.size === 0) return;
+        const btn = document.getElementById('batch-ignore-btn');
+        const count = selectedListView.size;
+        btn.innerText = '写入中...';
+        btn.disabled = true;
+
+        try {
+            const payload = Array.from(selectedListView, ([id, name]) => ({item_id: id, item_name: name}));
+
+            const res = await fetch('/api/insight/ignore_batch', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ items: payload })
+            });
+            const json = await res.json();
+            if(json.status !== 'success') throw new Error(json.message || '操作失败');
+
+            // 批量移除 + 单次渲染
+            const ids = Array.from(selectedListView.keys());
+            selectedListView.clear();
+            removeLocalItems(ids);
+
+            document.getElementById('batch-ignore-checkbox').querySelector('input').checked = false;
+            updateBatchIgnoreBtn();
+            showToast('success', '忽略成功', `已将 ${count} 部影片移入回收站`);
+            // 清除缓存，下次打开会重新加载
+            localStorage.removeItem(INSIGHT_CACHE_KEY);
+        } catch(e) {
+            showToast('error', '操作失败', e.message || '请稍后重试');
+        } finally {
+            btn.disabled = false;
+            updateBatchIgnoreBtn();
+        }
+    }
+
+    function openIgnoreModal() {
+        const modal = document.getElementById('ignore-modal');
+        modal.classList.remove('hidden'); modal.classList.add('flex');
+        loadIgnoreList();
+    }
+
+    function closeIgnoreModal() {
+        const modal = document.getElementById('ignore-modal');
+        modal.classList.add('hidden'); modal.classList.remove('flex');
+        selectedIgnores.clear();
+    }
+
+    async function loadIgnoreList() {
+        const c = document.getElementById('ignore-list-content');
+        c.innerHTML = '<div class="py-10 text-center"><i class="fa-solid fa-spinner fa-spin text-indigo-500 text-2xl"></i></div>';
+        try {
+            const res = await fetch('/api/insight/ignores');
+            const json = await res.json();
+            if(json.data && json.data.length > 0) {
+                let html = '';
+                json.data.forEach(item => {
+                    const isChecked = selectedIgnores.has(item.item_id) ? 'checked' : '';
+                    const dStr = new Date(item.ignored_at).toLocaleDateString();
+                    const safeName = escapeHtml(item.item_name);
+                    const safeId = escapeHtml(item.item_id);
+                    html += `
+                    <label class="flex items-center p-3 hover:bg-gray-50 dark:hover:bg-gray-800/80 rounded-xl transition cursor-pointer border border-transparent hover:border-gray-200 dark:hover:border-gray-700">
+                        <input type="checkbox" value="${safeId}" class="ignore-checkbox w-4 h-4 text-indigo-600 rounded mr-3 focus:ring-indigo-500" onchange="toggleSelectIgnore('${safeId}', this.checked)" ${isChecked}>
+                        <div class="flex-1 min-w-0">
+                            <div class="text-sm font-bold text-gray-800 dark:text-gray-200 truncate">${safeName}</div>
+                            <div class="text-[10px] font-mono text-gray-400 mt-0.5">归档时间: ${dStr}</div>
+                        </div>
+                    </label>`;
+                });
+                c.innerHTML = html;
+            } else {
+                c.innerHTML = '<div class="text-center py-20 text-gray-400 text-sm tracking-widest"><i class="fa-solid fa-box-open text-4xl opacity-20 mb-3 block"></i>回收站是空的</div>';
+            }
+            updateRestoreBtn();
+        } catch(e) {
+            c.innerHTML = '<div class="text-center py-10 text-red-400 text-sm"><i class="fa-solid fa-circle-exclamation mb-2 block"></i>加载失败</div>';
+        }
+    }
+
+    function toggleSelectIgnore(id, checked) {
+        if(checked) selectedIgnores.add(id); else selectedIgnores.delete(id);
+        updateRestoreBtn();
+    }
+
+    function toggleAllIgnores(checkbox) {
+        document.querySelectorAll('.ignore-checkbox').forEach(box => {
+            box.checked = checkbox.checked;
+            if(checkbox.checked) selectedIgnores.add(box.value); else selectedIgnores.delete(box.value);
+        });
+        updateRestoreBtn();
+    }
+
+    function updateRestoreBtn() {
+        const btn = document.getElementById('btn-restore');
+        if(selectedIgnores.size > 0) {
+            btn.disabled = false; btn.innerText = `闪电恢复 (${selectedIgnores.size})`;
+        } else {
+            btn.disabled = true; btn.innerText = `批量恢复所选`;
+        }
+    }
+
+    async function batchRestore() {
+        if(selectedIgnores.size === 0) return;
+        const btn = document.getElementById('btn-restore');
+        const count = selectedIgnores.size;
+        btn.disabled = true; btn.innerText = '正在恢复...';
+        try {
+            const res = await fetch('/api/insight/unignore_batch', {
+                method: 'POST', headers:{'Content-Type':'application/json'},
+                body: JSON.stringify({item_ids: Array.from(selectedIgnores)})
+            });
+            const json = await res.json();
+            if(json.status !== 'success') throw new Error(json.message || '操作失败');
+
+            selectedIgnores.clear();
+            document.getElementById('select-all-ignores').checked = false;
+
+            // 清除缓存，强制重新加载
+            localStorage.removeItem(INSIGHT_CACHE_KEY);
+            await loadQualityData(true);
+            closeIgnoreModal();
+            showToast('success', '恢复成功', `已恢复 ${count} 部影片`);
+        } catch(e) {
+            showToast('error', '恢复失败', e.message || '请稍后重试');
+            btn.disabled = false; btn.innerText = '批量恢复所选';
+        }
+    }
+
+    // ==================== 分页功能 ====================
+    function insightGoToPage(page) {
+        if (page < 1 || page > insightTotalPages) return;
+        insightPage = page;
+        renderListView(currentView);
+        // 滚动到列表顶部
+        document.getElementById('movie-list').scrollTop = 0;
+    }
+
+    function insightChangePageSize(size) {
+        insightPageSize = parseInt(size);
+        insightPage = 1;
+        renderListView(currentView);
+    }
+
+    function updateInsightPagination() {
+        document.getElementById('insight-total-count').textContent = insightTotalCount;
+        document.getElementById('insight-current-page').textContent = insightPage;
+        document.getElementById('insight-total-pages').textContent = insightTotalPages;
+        document.getElementById('insight-btn-first').disabled = insightPage <= 1;
+        document.getElementById('insight-btn-prev').disabled = insightPage <= 1;
+        document.getElementById('insight-btn-next').disabled = insightPage >= insightTotalPages;
+        document.getElementById('insight-btn-last').disabled = insightPage >= insightTotalPages;
+        renderInsightPageNumbers();
+    }
+
+    function renderInsightPageNumbers() {
+        const container = document.getElementById('insight-page-numbers');
+        if (!container) return;
+        let html = '';
+        const maxVisible = 5;
+        let start = Math.max(1, insightPage - Math.floor(maxVisible / 2));
+        let end = Math.min(insightTotalPages, start + maxVisible - 1);
+        if (end - start + 1 < maxVisible) {
+            start = Math.max(1, end - maxVisible + 1);
+        }
+        for (let i = start; i <= end; i++) {
+            const isActive = i === insightPage;
+            html += `<button onclick="insightGoToPage(${i})" class="w-8 h-8 rounded-lg ${isActive ? 'bg-brand-500 text-white' : 'bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 text-gray-500 hover:bg-gray-100 dark:hover:bg-[#3A3A3C]'} flex items-center justify-center text-[12px] font-bold transition-colors">${i}</button>`;
+        }
+        container.innerHTML = html;
+    }
+
+    // 分页下拉选择框
+    function toggleInsightSelect(id) {
+        const menu = document.getElementById(id + '-menu');
+        const allMenus = document.querySelectorAll('.custom-select-menu');
+        allMenus.forEach(m => { if (m !== menu) m.classList.remove('open'); });
+        menu.classList.toggle('open');
+        menu.parentElement.classList.toggle('open');
+    }
+
+    function selectInsightOption(hiddenId, value, display) {
+        document.getElementById(hiddenId).value = value;
+        document.getElementById(hiddenId + '-display').textContent = display;
+        const menu = document.getElementById(hiddenId + '-menu');
+        menu.querySelectorAll('.custom-select-option').forEach(opt => {
+            opt.classList.toggle('active', opt.dataset.value === value);
+        });
+        menu.classList.remove('open');
+        menu.parentElement.classList.remove('open');
+    }
+
+    // 点击外部关闭下拉菜单
+    document.addEventListener('click', function(e) {
+        if (!e.target.closest('.custom-select')) {
+            document.querySelectorAll('.custom-select-menu').forEach(m => m.classList.remove('open'));
+            document.querySelectorAll('.custom-select').forEach(s => s.classList.remove('open'));
+        }
+    });
+</script>
+{% endblock %}

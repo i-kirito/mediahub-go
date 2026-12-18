@@ -1,0 +1,2137 @@
+/* ep-request-admin-hdhive-timeout-v590 */
+// ep-request-page-size-9-v260
+// ========== 工单大厅通知设置相关函数 ==========
+function formatDownloadSpeed(bytes) {
+    let value = Number(bytes) || 0;
+    if (!value) return '';
+    const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+    let index = 0;
+    while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; }
+    return value.toFixed(index > 1 ? 1 : 0) + ' ' + units[index];
+}
+
+async function openRequestNotifyModal() {
+    const modal = document.getElementById('request-notify-modal');
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+
+    // 加载通知规则配置
+    try {
+        const res = await fetch('/api/notify/rules');
+        const data = await res.json();
+        if (data.status === 'success') {
+            const rules = data.data || {};
+
+            // 设置新求片通知 (enabled 可能是整数 1 或布尔 true)
+            const requestNew = rules.request_new || {};
+            document.getElementById('notify-request-new-enabled').checked = requestNew.enabled == 1 || requestNew.enabled === true;
+            document.querySelectorAll('.notify-channel[data-type="request_new"]').forEach(cb => {
+                const channel = cb.dataset.channel;
+                cb.checked = (requestNew.channels || []).includes(channel);
+            });
+
+            // 设置新追新通知
+            const requestUpdate = rules.request_update || {};
+            document.getElementById('notify-request-update-enabled').checked = requestUpdate.enabled == 1 || requestUpdate.enabled === true;
+            document.querySelectorAll('.notify-channel[data-type="request_update"]').forEach(cb => {
+                const channel = cb.dataset.channel;
+                cb.checked = (requestUpdate.channels || []).includes(channel);
+            });
+
+            // 设置状态变更通知
+            const requestStatus = rules.request_status || {};
+            document.getElementById('notify-request-status-enabled').checked = requestStatus.enabled == 1 || requestStatus.enabled === true;
+            document.querySelectorAll('.notify-channel[data-type="request_status"]').forEach(cb => {
+                const channel = cb.dataset.channel;
+                cb.checked = (requestStatus.channels || []).includes(channel);
+            });
+
+            // 设置用户报错通知
+            const feedbackNew = rules.feedback_new || {};
+            document.getElementById('notify-feedback-new-enabled').checked = feedbackNew.enabled == 1 || feedbackNew.enabled === true;
+            document.querySelectorAll('.notify-channel[data-type="feedback_new"]').forEach(cb => {
+                const channel = cb.dataset.channel;
+                cb.checked = (feedbackNew.channels || []).includes(channel);
+            });
+        }
+    } catch (e) {
+        console.error('加载通知配置失败:', e);
+    }
+}
+
+function closeRequestNotifyModal() {
+    const modal = document.getElementById('request-notify-modal');
+    modal.classList.remove('flex');
+    modal.classList.add('hidden');
+}
+
+async function saveRequestNotifyModal() {
+    const btn = event.target;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner animate-spin"></i> 保存中...';
+
+    try {
+        // 收集通知规则
+        const rules = {};
+
+        // 新求片通知
+        rules.request_new = {
+            enabled: document.getElementById('notify-request-new-enabled').checked,
+            channels: Array.from(document.querySelectorAll('.notify-channel[data-type="request_new"]:checked')).map(cb => cb.dataset.channel)
+        };
+
+        // 新追新通知
+        rules.request_update = {
+            enabled: document.getElementById('notify-request-update-enabled').checked,
+            channels: Array.from(document.querySelectorAll('.notify-channel[data-type="request_update"]:checked')).map(cb => cb.dataset.channel)
+        };
+
+        // 状态变更通知
+        rules.request_status = {
+            enabled: document.getElementById('notify-request-status-enabled').checked,
+            channels: Array.from(document.querySelectorAll('.notify-channel[data-type="request_status"]:checked')).map(cb => cb.dataset.channel)
+        };
+
+        // 用户报错通知
+        rules.feedback_new = {
+            enabled: document.getElementById('notify-feedback-new-enabled').checked,
+            channels: Array.from(document.querySelectorAll('.notify-channel[data-type="feedback_new"]:checked')).map(cb => cb.dataset.channel)
+        };
+
+        const res = await fetch('/api/notify/rules', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rules: rules })
+        });
+
+        const data = await res.json();
+        if (data.status === 'success') {
+            closeRequestNotifyModal();
+            showNotifyToast('保存成功', 'success');
+        } else {
+            showNotifyToast('保存失败', 'error');
+        }
+    } catch (e) {
+        showNotifyToast('网络请求失败', 'error');
+    }
+
+    btn.disabled = false;
+    btn.innerHTML = '<i class="fa-solid fa-save"></i> 保存设置';
+}
+
+// 🔥 独立 toast 提示函数 - 重命名避免与 Alpine 方法冲突
+function showNotifyToast(message, type = 'success') {
+    // 移除已有的 toast
+    const existingToast = document.getElementById('custom-toast');
+    if (existingToast) existingToast.remove();
+
+    const toast = document.createElement('div');
+    toast.id = 'custom-toast';
+    const bgColor = type === 'success' ? 'bg-emerald-500' : 'bg-red-500';
+    const icon = type === 'success' ? 'fa-check' : 'fa-xmark';
+    toast.className = `fixed top-4 left-1/2 -translate-x-1/2 z-[200] ${bgColor} text-white px-4 py-2 rounded-xl text-[13px] font-bold shadow-lg flex items-center gap-2`;
+    toast.innerHTML = `<i class="fa-solid ${icon}"></i><span></span>`;
+    toast.querySelector('span').textContent = String(message || '');
+    document.body.appendChild(toast);
+
+    setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity 0.3s';
+        setTimeout(() => toast.remove(), 300);
+    }, 2500);
+}
+
+// ========== 自动接单设置 ==========
+let requestAutoSnapshot = null;
+let requestAutoJobsTimer = null;
+let requestAutoJobsLoading = false;
+let requestAutoJobsSignature = '';
+const requestAutoJobOpenState = new Map();
+
+function requestAutoElement(id) {
+    return document.getElementById(id);
+}
+
+function requestAutoList(value) {
+    return String(value || '')
+        .split(/[,，\n]/)
+        .map(item => item.trim())
+        .filter(Boolean)
+        .slice(0, 40);
+}
+
+function updateRequestAutoIndicator(payload) {
+    const settings = payload?.data || {};
+    const indicator = requestAutoElement('request-auto-indicator');
+    const label = requestAutoElement('request-auto-label');
+    if (!indicator || !label) return;
+    indicator.className = `w-2 h-2 rounded-full ${settings.enabled ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.15)]' : 'bg-gray-300 dark:bg-gray-600'}`;
+    label.textContent = settings.enabled ? '自动接单已开启' : '自动接单';
+}
+
+function renderRequestAutoCapabilities(payload) {
+    const target = requestAutoElement('request-auto-capabilities');
+    if (!target) return;
+    const capabilities = payload?.capabilities || {};
+    const stats = payload?.stats || {};
+    const items = [
+        ['fa-robot', 'MoviePilot', capabilities.moviepilot ? '已就绪' : '未配置', capabilities.moviepilot],
+        ['fa-cloud', '影巢', capabilities.hdhive ? '已就绪' : '未授权', capabilities.hdhive],
+        ['fa-list-check', '活动任务', String(Number(stats.active || 0)), true],
+        ['fa-user-gear', '待人工', String(Number(stats.manual_required || 0)), Number(stats.manual_required || 0) === 0],
+    ];
+    target.replaceChildren(...items.map(([icon, title, value, healthy]) => {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] px-3 py-2.5 min-w-0';
+        const heading = document.createElement('div');
+        heading.className = 'flex items-center gap-1.5 text-[10px] font-bold text-gray-500 dark:text-gray-400';
+        const iconNode = document.createElement('i');
+        iconNode.className = `fa-solid ${icon}`;
+        const titleNode = document.createElement('span');
+        titleNode.textContent = title;
+        heading.append(iconNode, titleNode);
+        const valueNode = document.createElement('p');
+        valueNode.className = `mt-1 text-[12px] font-black truncate ${healthy ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`;
+        valueNode.textContent = value;
+        card.append(heading, valueNode);
+        return card;
+    }));
+}
+
+function requestAutoStatusMeta(status) {
+    return ({
+        queued: ['排队中', 'text-sky-600 bg-sky-50 dark:bg-sky-500/10'],
+        processing: ['处理中', 'text-indigo-600 bg-indigo-50 dark:bg-indigo-500/10'],
+        mp_subscribed: ['等待 MP 入库', 'text-emerald-600 bg-emerald-50 dark:bg-emerald-500/10'],
+        hdhive_queued: ['影巢处理中', 'text-violet-600 bg-violet-50 dark:bg-violet-500/10'],
+        waiting_library: ['等待入库', 'text-emerald-600 bg-emerald-50 dark:bg-emerald-500/10'],
+        manual_required: ['已转人工', 'text-amber-600 bg-amber-50 dark:bg-amber-500/10'],
+        completed: ['已完成', 'text-gray-600 bg-gray-100 dark:bg-white/10'],
+        cancelled: ['已取消', 'text-gray-500 bg-gray-100 dark:bg-white/10'],
+        failed: ['失败', 'text-red-600 bg-red-50 dark:bg-red-500/10'],
+    })[status] || [status || '未知', 'text-gray-500 bg-gray-100 dark:bg-white/10'];
+}
+
+function requestAutoAnalysisRow(item, filtered = false) {
+    const row = document.createElement('div');
+    row.className = 'rounded-lg border border-gray-100 dark:border-white/5 bg-white dark:bg-[#1C1C1E] px-3 py-2';
+    const heading = document.createElement('div');
+    heading.className = 'flex items-start justify-between gap-2';
+    const title = document.createElement('span');
+    title.className = 'text-[11px] font-bold text-gray-800 dark:text-gray-200 break-all';
+    title.textContent = item?.title || '未知资源';
+    const score = document.createElement('span');
+    score.className = filtered ? 'text-[10px] font-bold text-rose-500 shrink-0' : 'text-[10px] font-black text-indigo-500 shrink-0';
+    score.textContent = filtered ? '已过滤' : `${Number(item?.score || 0)} 分`;
+    heading.append(title, score);
+    const reason = document.createElement('p');
+    reason.className = 'mt-1 text-[10px] leading-4 text-gray-500 dark:text-gray-400';
+    const parts = [...(item?.features || []), ...(item?.reasons || [])];
+    if (item?.points !== null && item?.points !== undefined && item?.points !== '') parts.push(`${item.points} 积分`);
+    if (item?.size) parts.push(item.size);
+    reason.textContent = parts.join(' · ') || (filtered ? '未通过安全筛选' : '基础评分');
+    row.append(heading, reason);
+    return row;
+}
+
+function renderRequestAutoJobs(jobs) {
+    const target = requestAutoElement('request-auto-jobs');
+    if (!target) return;
+    const previousScrollTop = target.scrollTop;
+    target.querySelectorAll('details[data-job-id]').forEach(node => {
+        requestAutoJobOpenState.set(String(node.dataset.jobId), node.open);
+    });
+    target.replaceChildren();
+    if (!Array.isArray(jobs) || !jobs.length) {
+        requestAutoJobOpenState.clear();
+        const empty = document.createElement('div');
+        empty.className = 'px-4 py-8 text-center text-[12px] text-gray-400';
+        empty.textContent = '暂无自动接单任务';
+        target.append(empty);
+        return;
+    }
+    const visibleJobIds = new Set(jobs.map(job => String(job.id)));
+    for (const jobId of requestAutoJobOpenState.keys()) {
+        if (!visibleJobIds.has(jobId)) requestAutoJobOpenState.delete(jobId);
+    }
+    jobs.forEach(job => {
+        const diagnostics = job?.details?.hdhive_diagnostics || {};
+        const candidates = Array.isArray(diagnostics.candidates) ? diagnostics.candidates : [];
+        const filtered = Array.isArray(diagnostics.filtered) ? diagnostics.filtered : [];
+        const wrapper = document.createElement('details');
+        wrapper.className = 'group px-4 py-3';
+        const jobId = String(job.id);
+        wrapper.dataset.jobId = jobId;
+        wrapper.open = requestAutoJobOpenState.has(jobId)
+            ? requestAutoJobOpenState.get(jobId)
+            : ['queued', 'processing', 'hdhive_queued'].includes(job.status);
+        wrapper.addEventListener('toggle', () => {
+            requestAutoJobOpenState.set(jobId, wrapper.open);
+        });
+        const summary = document.createElement('summary');
+        summary.className = 'list-none cursor-pointer flex items-start gap-3';
+        const icon = document.createElement('div');
+        icon.className = 'w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 text-indigo-500 flex items-center justify-center shrink-0';
+        icon.innerHTML = '<i class="fa-solid fa-gears"></i>';
+        const content = document.createElement('div');
+        content.className = 'min-w-0 flex-1';
+        const top = document.createElement('div');
+        top.className = 'flex items-start justify-between gap-2';
+        const title = document.createElement('p');
+        title.className = 'text-[12px] font-black text-gray-900 dark:text-white truncate';
+        title.textContent = `${job.title || `TMDB ${job.tmdb_id}`}${job.media_type === 'tv' && Number(job.season) ? ` S${job.season}` : ''}`;
+        const meta = requestAutoStatusMeta(job.status);
+        const badge = document.createElement('span');
+        badge.className = `px-2 py-1 rounded-lg text-[9px] font-black shrink-0 ${meta[1]}`;
+        badge.textContent = meta[0];
+        top.append(title, badge);
+        const stage = document.createElement('p');
+        stage.className = 'mt-1 text-[10px] text-gray-500 dark:text-gray-400 truncate';
+        stage.textContent = job.details?.current_stage || job.error_message || `${job.provider || '系统'} · 尝试 ${Number(job.attempts || 0)} 次`;
+        content.append(top, stage);
+        const chevron = document.createElement('i');
+        chevron.className = 'fa-solid fa-chevron-down text-[10px] text-gray-400 mt-2 transition-transform group-open:rotate-180';
+        summary.append(icon, content, chevron);
+        wrapper.append(summary);
+
+        const detail = document.createElement('div');
+        detail.className = 'mt-3 ml-12 space-y-2';
+        if (job.selected_title) {
+            const selected = document.createElement('p');
+            selected.className = 'rounded-lg bg-emerald-50 dark:bg-emerald-500/10 px-3 py-2 text-[10px] text-emerald-700 dark:text-emerald-300';
+            selected.textContent = `已选：${job.selected_title}${job.selected_score !== null ? ` · ${job.selected_score} 分` : ''}`;
+            detail.append(selected);
+        }
+        if (job.details?.confirmation === 'timeout_unconfirmed') {
+            const warning = document.createElement('p');
+            warning.className = 'rounded-lg bg-amber-50 dark:bg-amber-500/10 px-3 py-2 text-[10px] text-amber-700 dark:text-amber-300';
+            warning.textContent = 'MP 响应超时：请求可能已被接收，系统已停止重试和影巢回退，避免重复订阅。';
+            detail.append(warning);
+        }
+        if (candidates.length) {
+            const label = document.createElement('p');
+            label.className = 'text-[10px] font-black text-gray-600 dark:text-gray-300';
+            label.textContent = `候选资源 ${diagnostics.candidate_count || candidates.length} 个（最低 ${diagnostics.minimum_score || 0} 分）`;
+            detail.append(label, ...candidates.map(item => requestAutoAnalysisRow(item, false)));
+        }
+        if (filtered.length) {
+            const label = document.createElement('p');
+            label.className = 'pt-1 text-[10px] font-black text-rose-500';
+            label.textContent = `过滤资源 ${diagnostics.filtered_count || filtered.length} 个`;
+            detail.append(label, ...filtered.map(item => requestAutoAnalysisRow(item, true)));
+        }
+        if (!candidates.length && !filtered.length && job.error_message) {
+            const error = document.createElement('p');
+            error.className = 'rounded-lg bg-rose-50 dark:bg-rose-500/10 px-3 py-2 text-[10px] text-rose-600 dark:text-rose-300 break-words';
+            error.textContent = job.error_message;
+            detail.append(error);
+        }
+        wrapper.append(detail);
+        target.append(wrapper);
+    });
+    target.scrollTop = previousScrollTop;
+}
+
+async function loadRequestAutoJobs(showError = false) {
+    if (requestAutoJobsLoading) return;
+    requestAutoJobsLoading = true;
+    const icon = requestAutoElement('request-auto-jobs-refresh-icon');
+    if (icon) icon.classList.add('animate-spin');
+    try {
+        const payload = await window.apiJson('/api/manage/requests/auto/jobs?limit=50', { timeout: 10000, retries: 1, silent: true });
+        const jobs = payload.data || [];
+        const signature = JSON.stringify(jobs);
+        if (signature !== requestAutoJobsSignature) {
+            renderRequestAutoJobs(jobs);
+            requestAutoJobsSignature = signature;
+        }
+        if (requestAutoSnapshot && payload.stats) {
+            requestAutoSnapshot.stats = payload.stats;
+            renderRequestAutoCapabilities(requestAutoSnapshot);
+        }
+    } catch (error) {
+        if (showError) showNotifyToast(error.message || '自动接单队列加载失败', 'error');
+        const target = requestAutoElement('request-auto-jobs');
+        if (target) target.textContent = '队列加载失败，请点击右上角重试';
+        requestAutoJobsSignature = '';
+    } finally {
+        if (icon) icon.classList.remove('animate-spin');
+        requestAutoJobsLoading = false;
+    }
+}
+
+function populateRequestAutoSettings(payload) {
+    const data = payload?.data || {};
+    requestAutoElement('request-auto-enabled').checked = Boolean(data.enabled);
+    requestAutoElement('request-auto-provider-mode').value = data.provider_mode || 'mp_first';
+    requestAutoElement('request-auto-quality-profile').value = data.quality_profile || 'compatibility';
+    requestAutoElement('request-auto-movies').checked = data.auto_movies !== false;
+    requestAutoElement('request-auto-tv').checked = data.auto_tv !== false;
+    requestAutoElement('request-auto-updates').checked = Boolean(data.auto_updates);
+    requestAutoElement('request-auto-video-tags').value = (data.blocked_video_tags || []).join(', ');
+    requestAutoElement('request-auto-audio-tags').value = (data.blocked_audio_tags || []).join(', ');
+    requestAutoElement('request-auto-keywords').value = (data.blocked_keywords || []).join(', ');
+    requestAutoElement('request-auto-min-score').value = Number(data.minimum_score ?? 60);
+    requestAutoElement('request-auto-movie-size').value = Number(data.max_movie_size_gb ?? 80);
+    requestAutoElement('request-auto-tv-size').value = Number(data.max_tv_size_gb ?? 250);
+    requestAutoElement('request-auto-retries').value = Number(data.max_retries ?? 2);
+    requestAutoElement('request-auto-allow-unknown-season').checked = Boolean(data.allow_unknown_season);
+    renderRequestAutoCapabilities(payload);
+}
+
+async function loadRequestAutoSummary(populate = false) {
+    try {
+        const response = await fetch('/api/manage/requests/auto/settings', { cache: 'no-store' });
+        const payload = await response.json();
+        if (!response.ok || payload.status !== 'success') throw new Error(payload.message || '加载失败');
+        requestAutoSnapshot = payload;
+        updateRequestAutoIndicator(payload);
+        if (populate) populateRequestAutoSettings(payload);
+        return payload;
+    } catch (error) {
+        console.error('加载自动接单设置失败:', error);
+        if (populate) showNotifyToast(error.message || '自动接单设置加载失败', 'error');
+        return null;
+    }
+}
+
+async function openRequestAutoModal() {
+    const modal = requestAutoElement('request-auto-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    await Promise.all([loadRequestAutoSummary(true), loadRequestAutoJobs(false)]);
+    window.clearInterval(requestAutoJobsTimer);
+    requestAutoJobsTimer = window.setInterval(() => {
+        if (!modal.classList.contains('hidden') && document.visibilityState === 'visible') {
+            loadRequestAutoJobs(false);
+        }
+    }, 5000);
+}
+
+function closeRequestAutoModal() {
+    const modal = requestAutoElement('request-auto-modal');
+    if (!modal) return;
+    modal.classList.remove('flex');
+    modal.classList.add('hidden');
+    window.clearInterval(requestAutoJobsTimer);
+    requestAutoJobsTimer = null;
+}
+
+function collectRequestAutoSettings() {
+    return {
+        enabled: requestAutoElement('request-auto-enabled').checked,
+        provider_mode: requestAutoElement('request-auto-provider-mode').value,
+        auto_movies: requestAutoElement('request-auto-movies').checked,
+        auto_tv: requestAutoElement('request-auto-tv').checked,
+        auto_updates: requestAutoElement('request-auto-updates').checked,
+        quality_profile: requestAutoElement('request-auto-quality-profile').value,
+        minimum_score: Number(requestAutoElement('request-auto-min-score').value || 60),
+        blocked_video_tags: requestAutoList(requestAutoElement('request-auto-video-tags').value),
+        blocked_audio_tags: requestAutoList(requestAutoElement('request-auto-audio-tags').value),
+        blocked_keywords: requestAutoList(requestAutoElement('request-auto-keywords').value),
+        max_movie_size_gb: Number(requestAutoElement('request-auto-movie-size').value || 0),
+        max_tv_size_gb: Number(requestAutoElement('request-auto-tv-size').value || 0),
+        allow_unknown_season: requestAutoElement('request-auto-allow-unknown-season').checked,
+        max_retries: Number(requestAutoElement('request-auto-retries').value || 0),
+    };
+}
+
+async function saveRequestAutoSettings(button) {
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<i class="fa-solid fa-spinner animate-spin mr-1.5"></i>保存中...';
+    try {
+        const response = await fetch('/api/manage/requests/auto/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(collectRequestAutoSettings()),
+        });
+        const payload = await response.json();
+        if (!response.ok || payload.status !== 'success') throw new Error(payload.message || '保存失败');
+        requestAutoSnapshot = payload;
+        updateRequestAutoIndicator(payload);
+        populateRequestAutoSettings(payload);
+        showNotifyToast(payload.message || '自动接单设置已保存');
+        window.dispatchEvent(new CustomEvent('request-auto-reload'));
+    } catch (error) {
+        showNotifyToast(error.message || '自动接单设置保存失败', 'error');
+    } finally {
+        button.disabled = false;
+        button.innerHTML = original;
+    }
+}
+
+async function enqueuePendingAutoRequests(button) {
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = '<i class="fa-solid fa-spinner animate-spin mr-1.5"></i>加入中...';
+    try {
+        const response = await fetch('/api/manage/requests/auto/enqueue-pending', { method: 'POST' });
+        const payload = await response.json();
+        if (!response.ok || payload.status !== 'success') throw new Error(payload.message || '操作失败');
+        showNotifyToast(payload.message || '待处理工单已加入队列');
+        await loadRequestAutoSummary(true);
+        window.dispatchEvent(new CustomEvent('request-auto-reload'));
+    } catch (error) {
+        showNotifyToast(error.message || '加入自动接单队列失败', 'error');
+    } finally {
+        button.disabled = false;
+        button.innerHTML = original;
+    }
+}
+
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') closeRequestAutoModal();
+});
+
+// ========== 以下为 Alpine.js 组件代码 ==========
+    // 封面统一交给同源代理；保留上游批量接口返回的本地 API 地址。
+    function getPosterUrl(item) {
+        const posterPath = String(item?.poster_path || '').trim();
+        if (posterPath.startsWith('/api/')) return posterPath;
+
+        const mediaType = item?.media_type === 'movie' || item?.media_type === 'tv'
+            ? item.media_type
+            : '';
+        const tmdbId = Number(item?.tmdb_id);
+        if (!mediaType || !Number.isSafeInteger(tmdbId) || tmdbId <= 0) {
+            return '/static/img/logo-app.png';
+        }
+
+        const isTmdbUrl = /^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(posterPath);
+        const isTmdbPath = posterPath === '' || (
+            posterPath.startsWith('/') && !posterPath.startsWith('//')
+        );
+        if (isTmdbUrl) return posterPath;
+        if (!isTmdbPath) return '/static/img/logo-app.png';
+
+        return `/api/manage/requests/poster/${mediaType}/${tmdbId}`;
+    }
+
+    document.addEventListener('alpine:init', () => {
+        Alpine.data('adminApp', (options = {}) => ({
+            canApproveRequests: Boolean(options.canApproveRequests),
+            isAdmin: Boolean(options.isAdmin),
+            viewMode: 'request',
+            requests: [],
+            feedbacks: [],
+            isLoading: true,
+            isRefreshing: false,
+            loadError: '',
+            backgroundError: '',
+            lastSuccessfulRefreshAt: '',
+            filterStatus: 'all',
+            feedFilter: 'all',
+            searchQuery: '',
+            feedSearchQuery: '',
+            isOperating: false,
+            toast: { show: false, message: '', type: 'success' },
+            selectedKeys: [],
+            selectedFeedbacks: [],
+
+            // 🔥 分页相关变量
+            pageSize: 9,
+            currentPage: 1,
+            requestTotal: 0,
+            requestCounts: { all: 0, new: 0, update: 0, overdue: 0, '0': 0, '1': 0, '2': 0, '3': 0, '4': 0, '7': 0 },
+            requestLoadSeq: 0,
+            requestInFlight: false,
+            requestAbort: null,
+            _destroyed: false,
+            _visibilityHandler: null,
+            _showToastHandler: null,
+            _autoReloadHandler: null,
+            libraryItemIds: {},
+            searchTimer: null,
+            quickApprovalBusy: {},
+            embyRefreshBusy: {},
+
+            // 🔥 排序选项
+            sortBy: 'status_asc',
+            sortOptions: [
+                { value: 'time_desc', label: '最新优先' },
+                { value: 'time_asc', label: '最早优先' },
+                { value: 'status_asc', label: '未处理优先' },
+                { value: 'hot_desc', label: '热度最高' },
+            ],
+
+            rejectModal: { open: false, items: [], reasonType: '未找到可用资源', customReason: '' },
+            predefinedReasons: ['影片未上映', '剧集未开播', '未找到可用资源', '质量太差等待洗版', '其他原因...'],
+
+            // 影巢相关状态
+            hdhiveModal: { open: false, isLoading: false, isSubmitting: false, targetTitle: '', targetTmdbId: null, targetSeason: 0, targetMediaType: 'tv', results: [], selectedItems: [], pendingSlug: null },
+            folderModal: { open: false, folders: [], pendingSlug: null },
+            hdhiveLinkAttempts: {},
+            hdhiveLinkJobs: {},
+            hdhiveResourceStates: {},
+            hdhivePollTimer: null,
+            hdhivePollSeq: 0,
+            timelineModal: { open: false, loading: false, item: null, events: [] },
+
+            // 🔔 Confirm 确认框状态
+            confirmData: { open: false, type: 'warning', title: '', message: '', onConfirm: null, confirmText: '确定', cancelText: '取消' },
+
+            init() {
+                const urlParams = new URLSearchParams(window.location.search);
+                if (urlParams.get('tab') === 'feedback') {
+                    this.viewMode = 'feedback';
+                }
+                if (urlParams.get('search')) {
+                    this.searchQuery = urlParams.get('search').slice(0, 80);
+                }
+                if (urlParams.get('filter') === 'overdue') {
+                    this.filterStatus = 'overdue';
+                }
+                // 首屏只请求当前标签的数据，避免求片与报错接口同时争用资源。
+                if (this.viewMode === 'request') this.loadData();
+                else this.loadFeedback();
+                window.AppRuntime.every('requests-admin.current-view', async () => {
+                    if(this.viewMode === 'request') return await this.loadData({ background: true });
+                    return await this.loadFeedback();
+                }, 30000, { silent:true, maxBackoff:4 });
+
+                // 页面从后台恢复时立即刷新当前标签，后台标签不再空转轮询。
+                this._visibilityHandler = () => {
+                    if (document.visibilityState !== 'visible') return;
+                    if (this.viewMode === 'request') this.loadData({ background: true });
+                    else this.loadFeedback();
+                };
+                document.addEventListener('visibilitychange', this._visibilityHandler);
+
+                // 监听全局 toast 事件
+                this._showToastHandler = (e) => {
+                    const { message, type } = e.detail;
+                    this.showToast(message, type);
+                };
+                window.addEventListener('show-toast', this._showToastHandler);
+                this._autoReloadHandler = () => this.loadData({ background: true });
+                window.addEventListener('request-auto-reload', this._autoReloadHandler);
+                loadRequestAutoSummary(false);
+
+                // 搜索输入防抖，避免每次按键都请求数据库。
+                this.$watch('searchQuery', () => {
+                    this.currentPage = 1;
+                    clearTimeout(this.searchTimer);
+                    this.searchTimer = setTimeout(() => this.loadData(), 300);
+                });
+
+                // 🔥 设置用户前台链接
+                this.setupUserPortalLink();
+            },
+
+            destroy() {
+                this._destroyed = true;
+                if (this.requestAbort) this.requestAbort.abort();
+                clearTimeout(this.searchTimer);
+                window.AppRuntime?.stopPoll('requests-admin.current-view');
+                if (this._visibilityHandler) document.removeEventListener('visibilitychange', this._visibilityHandler);
+                if (this._showToastHandler) window.removeEventListener('show-toast', this._showToastHandler);
+                if (this._autoReloadHandler) window.removeEventListener('request-auto-reload', this._autoReloadHandler);
+                document.body.classList.remove('selection-mode');
+            },
+
+            // 🔥 设置用户前台链接
+            async setupUserPortalLink() {
+                const link = document.getElementById('user-portal-link');
+                if (!link) return;
+
+                try {
+                    const res = await ApiCache.fetch('/api/settings');
+                    const result = await res.json();
+                    const data = result.data || result;  // 兼容两种返回格式
+
+                    // 优先级1: 用户社区公网域名
+                    if (data.user_portal_url) {
+                        link.href = data.user_portal_url;
+                        return;
+                    }
+
+                    // 优先级2: 判断当前访问地址
+                    const hostname = window.location.hostname;
+                    const isPrivateIP = /^(localhost|127\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|::1|\[::1\])/i.test(hostname);
+
+                    if (isPrivateIP) {
+                        // 内网IP: 跳转到 10308 端口
+                        link.href = `${window.location.protocol}//${hostname}:10308`;
+                    } else {
+                        // 公网地址: 跳转到当前地址的 /request
+                        link.href = `${window.location.protocol}//${hostname}:${window.location.port || (window.location.protocol === 'https:' ? '443' : '80')}/request`;
+                    }
+                } catch (e) {
+                    // 失败时使用默认逻辑
+                    const hostname = window.location.hostname;
+                    const isPrivateIP = /^(localhost|127\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|::1|\[::1\])/i.test(hostname);
+                    if (isPrivateIP) {
+                        link.href = `${window.location.protocol}//${hostname}:10308`;
+                    } else {
+                        link.href = `${window.location.protocol}//${hostname}:${window.location.port || (window.location.protocol === 'https:' ? '443' : '80')}/request`;
+                    }
+                }
+            },
+
+            switchView(mode) {
+                this.viewMode = mode;
+                this.currentPage = 1; // 🔥 切换视图时重置分页
+                window.history.replaceState({}, '', '/requests_admin');
+                if(mode === 'request') this.loadData();
+                else this.loadFeedback();
+            },
+
+            get filteredRequests() {
+                return this.requests;
+            },
+
+            // 🔥 分页计算属性
+            get totalPages() {
+                return Math.ceil(this.requestTotal / this.pageSize) || 1;
+            },
+
+            get paginatedRequests() {
+                return this.requests;
+            },
+
+            // 🔥 分页方法
+            prevPage() {
+                if (this.currentPage > 1) this.goToPage(this.currentPage - 1);
+            },
+
+            nextPage() {
+                if (this.currentPage < this.totalPages) this.goToPage(this.currentPage + 1);
+            },
+
+            goToPage(p) {
+                const nextPage = Math.max(1, Math.min(this.totalPages, Number(p) || 1));
+                if (nextPage === this.currentPage) return;
+                this.currentPage = nextPage;
+                this.selectedKeys = [];
+                this.loadData();
+            },
+
+            changePageSize(size) {
+                if (this.pageSize === size) return;
+                this.pageSize = size;
+                this.currentPage = 1;
+                this.selectedKeys = [];
+                this.loadData();
+            },
+
+            setRequestFilter(filter) {
+                if (this.filterStatus === filter) return;
+                this.filterStatus = filter;
+                this.currentPage = 1;
+                this.selectedKeys = [];
+                this.loadData();
+            },
+
+            // 🔥 获取页码数组（最多显示5个）
+            getPageNumbers() {
+                const maxVisible = 5;
+                let start = Math.max(1, this.currentPage - Math.floor(maxVisible / 2));
+                let end = Math.min(this.totalPages, start + maxVisible - 1);
+
+                // 调整起始位置
+                if (end - start < maxVisible - 1) {
+                    start = Math.max(1, end - maxVisible + 1);
+                }
+
+                const pages = [];
+                for (let i = start; i <= end; i++) {
+                    pages.push(i);
+                }
+                return pages;
+            },
+
+            get filteredFeedbacks() {
+                let result = this.feedbacks;
+                if (this.feedFilter !== 'all') {
+                    result = result.filter(f => f.status === this.feedFilter);
+                }
+                if (this.feedSearchQuery && this.feedSearchQuery.trim()) {
+                    const query = this.feedSearchQuery.toLowerCase().trim();
+                    result = result.filter(f => {
+                        const itemMatch = f.item_name && f.item_name.toLowerCase().includes(query);
+                        const userMatch = f.username && f.username.toLowerCase().includes(query);
+                        const issueMatch = f.issue_type && f.issue_type.toLowerCase().includes(query);
+                        const descMatch = f.description && f.description.toLowerCase().includes(query);
+                        return itemMatch || userMatch || issueMatch || descMatch;
+                    });
+                }
+                return result;
+            },
+
+            showToast(msg, type = 'success') {
+                this.toast = { show: true, message: msg, type };
+                setTimeout(() => this.toast.show = false, 3000);
+            },
+
+            // 🔔 Confirm 确认框方法
+            showConfirm(options) {
+                return new Promise((resolve) => {
+                    this.confirmData = {
+                        open: true,
+                        type: options.type || 'warning',
+                        title: options.title || '确认操作',
+                        message: options.message || '',
+                        confirmText: options.confirmText || '确定',
+                        cancelText: options.cancelText || '取消',
+                        onConfirm: () => {
+                            this.confirmData.open = false;
+                            resolve(true);
+                        },
+                        onCancel: () => {
+                            this.confirmData.open = false;
+                            resolve(false);
+                        }
+                    };
+                });
+            },
+
+            formatLocalTime(dateString) {
+                if (!dateString) return '';
+                const date = new Date(dateString.replace(' ', 'T') + 'Z');
+                const month = (date.getMonth() + 1).toString().padStart(2, '0');
+                const day = date.getDate().toString().padStart(2, '0');
+                const hours = date.getHours().toString().padStart(2, '0');
+                const minutes = date.getMinutes().toString().padStart(2, '0');
+                return `${month}-${day} ${hours}:${minutes}`;
+            },
+
+            requestLibraryKey(item) {
+                return `${item?.media_type || ''}:${Number(item?.tmdb_id || 0)}`;
+            },
+
+            tmdbRequestUrl(item) {
+                const tmdbId = Number(item?.tmdb_id);
+                if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) return '#';
+                return `https://www.themoviedb.org/${item?.media_type === 'movie' ? 'movie' : 'tv'}/${tmdbId}`;
+            },
+
+            requestEmbyLink(item) {
+                const embyId = String(this.libraryItemIds[this.requestLibraryKey(item)] || '').trim();
+                if (
+                    /^[A-Za-z0-9_-]{1,128}$/.test(embyId)
+                    && window.EmbyLinks
+                    && typeof window.EmbyLinks.item === 'function'
+                    && window.EmbyLinks.base
+                ) return window.EmbyLinks.item(embyId, window.EmbyLinks.serverId);
+                const title = String(item?.title || '').trim();
+                if (!title || !window.EmbyLinks || !window.EmbyLinks.base) return '';
+                const query = new URLSearchParams({ query: title }).toString();
+                return window.EmbyLinks.base + '/web/index.html#!/search?' + query;
+            },
+
+            requestTmdbLink(item) {
+                const tmdbId = String(item?.tmdb_id || '').trim();
+                if (!/^\d{1,12}$/.test(tmdbId)) return '';
+                const kind = String(item?.media_type || '').toLowerCase() === 'tv' ? 'tv' : 'movie';
+                return 'https://www.themoviedb.org/' + kind + '/' + tmdbId;
+            },
+
+            requestPosterUsesLibrary(item) {
+                return Boolean(this.requestEmbyLink(item));
+            },
+
+            requestPosterLink(item) {
+                return this.requestEmbyLink(item) || this.tmdbRequestUrl(item);
+            },
+
+            async loadLibraryLinks(loadSeq) {
+                this.libraryItemIds = {};
+                const linkable = this.requests.filter(item =>
+                    (item?.media_type === 'movie' || item?.media_type === 'tv') &&
+                    Number.isSafeInteger(Number(item?.tmdb_id)) && Number(item.tmdb_id) > 0,
+                );
+                if (!linkable.length) return;
+                const items = linkable.map(item => ({
+                    tmdb_id: Number(item.tmdb_id),
+                    media_type: item.media_type,
+                    title: String(item.title || '').slice(0, 200),
+                }));
+                try {
+                    const res = await ApiCache.fetch('/api/manage/requests/library-links?items=' + encodeURIComponent(JSON.stringify(items)));
+                    const data = await res.json();
+                    if (loadSeq === this.requestLoadSeq && data.status === 'success' && data.data && typeof data.data === 'object') {
+                        this.libraryItemIds = data.data;
+                    }
+                } catch (e) {
+                    // TMDB remains the safe fallback when Emby is temporarily unavailable.
+                    console.warn('加载已入库链接失败:', e);
+                }
+            },
+
+            async loadAutoStatus(loadSeq) {
+                clearTimeout(this.autoStatusPollTimer);
+                const automatic = this.requests.filter(item =>
+                    Number(item?.status) === 1 &&
+                    Number(item?.tmdb_id) > 0 &&
+                    ['movie', 'tv'].includes(String(item?.media_type || '').toLowerCase()),
+                );
+                if (!automatic.length) return;
+                const pollSeq = (Number(this.autoStatusPollSeq) || 0) + 1;
+                this.autoStatusPollSeq = pollSeq;
+                automatic.forEach(item => {
+                    item.auto_status = {
+                        mp: { status: 'loading', label: 'MP 状态同步中', detail: '' },
+                        hdhive: { status: 'loading', label: '影巢检查中', detail: '' },
+                    };
+                });
+                try {
+                    const response = await fetch('/api/manage/requests/auto-status', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                        },
+                        cache: 'no-store',
+                        body: JSON.stringify({
+                            items: automatic.map(item => ({
+                                tmdb_id: Number(item.tmdb_id),
+                                season: Number(item.season || 0),
+                                media_type: String(item.media_type || ''),
+                                title: String(item.title || '').slice(0, 200),
+                                episodes: item.episodes ?? [],
+                            })),
+                        }),
+                    });
+                    const body = await response.json();
+                    if (!response.ok || body.status !== 'success') {
+                        throw new Error(body.message || body.detail || '自动下载状态同步失败');
+                    }
+                    if (pollSeq !== this.autoStatusPollSeq || loadSeq !== this.requestLoadSeq) return;
+                    const byKey = body.data || {};
+                    this.requests = this.requests.map(item => {
+                        const key = `${item.media_type}:${Number(item.tmdb_id || 0)}:${Number(item.season || 0)}`;
+                        return byKey[key] ? { ...item, auto_status: byKey[key] } : item;
+                    });
+                } catch (error) {
+                    if (pollSeq !== this.autoStatusPollSeq || loadSeq !== this.requestLoadSeq) return;
+                    automatic.forEach(item => {
+                        item.auto_status = {
+                            mp: { status: 'error', label: 'MP 状态读取失败', detail: '稍后自动重试' },
+                            hdhive: { status: 'error', label: '影巢检查失败', detail: '稍后自动重试' },
+                        };
+                    });
+                    this.requests = [...this.requests];
+                } finally {
+                    if (pollSeq === this.autoStatusPollSeq && loadSeq === this.requestLoadSeq) {
+                        this.autoStatusPollTimer = setTimeout(
+                            () => this.loadAutoStatus(loadSeq),
+                            30000,
+                        );
+                    }
+                }
+            },
+
+            autoStatusText(item, provider) {
+                const state = item?.auto_status?.[provider] || {};
+                return String(state.detail || '').trim()
+                    ? `${state.label || '状态未知'} · ${state.detail}`
+                    : (state.label || '状态待同步');
+            },
+
+            autoStatusTone(state) {
+                const status = String(state?.status || '').toLowerCase();
+                if (['error', 'invalid'].includes(status)) return 'text-rose-600 dark:text-rose-400';
+                if (['completed', 'available'].includes(status)) return 'text-emerald-600 dark:text-emerald-400';
+                if (['running', 'loading'].includes(status)) return 'text-sky-600 dark:text-sky-400';
+                if (['season_mismatch', 'unverified'].includes(status)) return 'text-amber-600 dark:text-amber-400';
+                return 'text-gray-500 dark:text-gray-400';
+            },
+
+            async refreshEmbyItem(item) {
+                if (!this.canApproveRequests) {
+                    this.showToast('没有工单审核与处理权限', 'error');
+                    return;
+                }
+                const tmdbId = Number(item?.tmdb_id);
+                const season = Number(item?.season || 0);
+                if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) return;
+                const key = `${tmdbId}_${season}`;
+                if (this.embyRefreshBusy[key]) return;
+                this.embyRefreshBusy[key] = true;
+                try {
+                    const response = await fetch(
+                        `/api/manage/requests/${encodeURIComponent(tmdbId)}/${encodeURIComponent(season)}/refresh-emby`,
+                        {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'Accept': 'application/json',
+                            },
+                            cache: 'no-store',
+                            body: JSON.stringify({
+                                media_type: String(item?.media_type || '').toLowerCase(),
+                            }),
+                        },
+                    );
+                    const body = await response.json();
+                    if (!response.ok || body.status !== 'success') {
+                        throw new Error(body.message || 'Emby 刷新失败');
+                    }
+                    const data = body.data || {};
+                    let message = body.message || '已刷新 Emby 条目';
+                    if (!data.complete && data.found && Number(data.expected_count) > 0) {
+                        const missing = Array.isArray(data.missing_episodes) && data.missing_episodes.length
+                            ? `，缺 E${data.missing_episodes.slice(0, 8).join('/E')}${data.missing_count > 8 ? '…' : ''}`
+                            : '';
+                        message = `已刷新，当前 ${Number(data.present_count || 0)}/${Number(data.expected_count || 0)} 集${missing}`;
+                    }
+                    this.showToast(message, data.complete ? 'success' : 'error');
+                    await this.loadData();
+                } catch (error) {
+                    this.showToast(error?.message || 'Emby 刷新失败', 'error');
+                } finally {
+                    this.embyRefreshBusy[key] = false;
+                }
+            },
+
+            _captureRequestAnchor() {
+                const rows = Array.from(document.querySelectorAll('.pulse-list-row[data-request-key]'));
+                if (!rows.length) return null;
+                const visibleIndex = Math.max(0, rows.findIndex(row => row.getBoundingClientRect().bottom > 8));
+                const anchor = rows[visibleIndex] || rows[0];
+                return {
+                    key: anchor?.dataset?.requestKey || '',
+                    index: visibleIndex,
+                    top: anchor ? anchor.getBoundingClientRect().top : 0,
+                };
+            },
+
+            _restoreRequestAnchor(anchor) {
+                if (!anchor || !this.$nextTick) return;
+                this.$nextTick(() => {
+                    const rows = Array.from(document.querySelectorAll('.pulse-list-row[data-request-key]'));
+                    if (!rows.length) return;
+                    let target = rows.find(row => row.dataset.requestKey === anchor.key);
+                    if (!target) target = rows[Math.min(anchor.index, rows.length - 1)];
+                    if (!target) return;
+                    const delta = target.getBoundingClientRect().top - anchor.top;
+                    if (Math.abs(delta) > 1) window.scrollBy(0, delta);
+                });
+            },
+
+            _mergeRequestRows(nextRows) {
+                const previous = new Map(this.requests.map(row => [this.requestRowKey(row), row]));
+                this.requests = (Array.isArray(nextRows) ? nextRows : []).map(row => {
+                    const key = this.requestRowKey(row);
+                    const existing = previous.get(key);
+                    if (!existing || !row || typeof row !== 'object') return row;
+                    Object.assign(existing, row);
+                    return existing;
+                });
+            },
+
+            async loadData(options = {}) {
+                const background = options.background === true;
+                if (this._destroyed) return false;
+                if (this.requestInFlight && background) return false;
+                if (this.requestInFlight && this.requestAbort) this.requestAbort.abort();
+
+                const loadSeq = ++this.requestLoadSeq;
+                const controller = new AbortController();
+                this.requestAbort = controller;
+                this.requestInFlight = true;
+                const hadData = this.requests.length > 0;
+                const anchor = background ? this._captureRequestAnchor() : null;
+                if (!background) {
+                    this.isRefreshing = true;
+                    this.loadError = '';
+                }
+                if (!background && !hadData) this.isLoading = true;
+                this.backgroundError = '';
+                let applied = false;
+                let needsPageReload = false;
+                try {
+                    const params = new URLSearchParams({
+                        page: String(this.currentPage),
+                        page_size: String(this.pageSize),
+                        status_filter: String(this.filterStatus),
+                        search: this.searchQuery.trim(),
+                        sort: this.sortBy,
+                    });
+                    const data = await window.apiJson('/api/manage/requests?' + params.toString(), {
+                        timeout: 12000,
+                        retries: background ? 0 : 1,
+                        silent: true,
+                        signal: controller.signal,
+                    });
+                    if (loadSeq !== this.requestLoadSeq || this._destroyed) return false;
+                    if (data.status === 'success') {
+                        this.requestTotal = Number(data.total || 0);
+                        this.requestCounts = {
+                            all: 0, new: 0, update: 0, overdue: 0,
+                            '0': 0, '1': 0, '2': 0, '3': 0, '4': 0, '7': 0,
+                            ...(data.counts || {}),
+                        };
+                        const maxPage = Math.ceil(this.requestTotal / this.pageSize) || 1;
+                        if (this.currentPage > maxPage) {
+                            this.currentPage = maxPage;
+                            needsPageReload = true;
+                        } else {
+                            this._mergeRequestRows(data.data);
+                            if (!background) this.libraryItemIds = {};
+                            const currentKeys = this.requests.map(r => this.requestRowKey(r));
+                            this.selectedKeys = this.selectedKeys.filter(k => currentKeys.includes(k));
+                            this.lastSuccessfulRefreshAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+                            applied = true;
+                            this.loadPosters(loadSeq);
+                            this.loadLibraryLinks(loadSeq);
+                            this.loadHDHiveLinks(loadSeq);
+                            this.loadAutoStatus(loadSeq);
+                        }
+                    } else {
+                        throw new Error(data.message || '工单数据加载失败');
+                    }
+                } catch (e) {
+                    if (loadSeq === this.requestLoadSeq && !this._destroyed && e?.name !== 'AbortError') {
+                        console.error(e);
+                        const message = e.message || '工单数据加载失败';
+                        if (hadData) this.backgroundError = message;
+                        else this.loadError = message;
+                    }
+                }
+                finally {
+                    if (loadSeq === this.requestLoadSeq) {
+                        this.requestInFlight = false;
+                        this.requestAbort = null;
+                        this.isLoading = false;
+                        this.isRefreshing = false;
+                    }
+                }
+                if (applied && background) this._restoreRequestAnchor(anchor);
+                if (needsPageReload && !this._destroyed) return this.loadData({ background: true });
+                return applied;
+            },
+
+            async loadPosters(loadSeq) {
+                const needPoster = this.requests.filter(r => !r.poster_path && r.tmdb_id);
+                if (!needPoster.length) return;
+                const ids = [...new Set(needPoster.map(r => r.tmdb_id))];
+                try {
+                    const res = await ApiCache.fetch('/api/manage/requests/posters?tmdb_ids=' + ids.join(','));
+                    const data = await res.json();
+                    if (loadSeq === this.requestLoadSeq && data.status === 'success' && data.data) {
+                        this.requests.forEach(r => {
+                            if (!r.poster_path && data.data[r.tmdb_id]) {
+                                r.poster_path = data.data[r.tmdb_id];
+                            }
+                        });
+                    }
+                } catch (e) { console.error('封面加载失败', e); }
+            },
+
+            async loadFeedback() {
+                try {
+                    const res = await fetch('/api/manage/feedback');
+                    const data = await res.json();
+                    if (data.status === 'success') {
+                        this.feedbacks = data.data;
+                        const currentFeeds = this.feedbacks.map(f => f.id);
+                        this.selectedFeedbacks = this.selectedFeedbacks.filter(id => currentFeeds.includes(id));
+                    }
+                } catch (e) { console.error('加载报错数据失败:', e); }
+            },
+
+            async feedAction(id, action) {
+                this.isOperating = true;
+                try {
+                    const res = await fetch('/api/manage/feedback/action', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ id: id, action: action })
+                    });
+                    const data = await res.json();
+                    this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
+                    this.loadFeedback();
+                } catch(e) { this.showToast('操作失败', 'error'); }
+                finally { this.isOperating = false; }
+            },
+
+            async batchFeedAction(action) {
+                if (action === 'delete') {
+                    const confirmed = await this.showConfirm({ type: 'danger', title: '批量删除', message: '确认批量删除选中的报错记录吗？', confirmText: '确定删除' });
+                    if (!confirmed) return;
+                }
+                this.isOperating = true;
+                try {
+                    const res = await fetch('/api/manage/feedback/batch', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ items: this.selectedFeedbacks, action: action })
+                    });
+                    const data = await res.json();
+                    this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
+                    if(data.status === 'success') this.selectedFeedbacks = [];
+                    this.loadFeedback();
+                } catch(e) { this.showToast('批量操作失败', 'error'); }
+                finally { this.isOperating = false; }
+            },
+
+            toggleSelectAll() {
+                // 🔥 只全选当前页的数据
+                const currentPageKeys = this.paginatedRequests.map(i => this.requestRowKey(i));
+                const allCurrentSelected = currentPageKeys.every(k => this.selectedKeys.includes(k)) && currentPageKeys.length > 0;
+                if (allCurrentSelected) {
+                    // 取消当前页的选择
+                    this.selectedKeys = this.selectedKeys.filter(k => !currentPageKeys.includes(k));
+                } else {
+                    // 添加当前页的选择（保留其他页已选的）
+                    const newKeys = currentPageKeys.filter(k => !this.selectedKeys.includes(k));
+                    this.selectedKeys = [...this.selectedKeys, ...newKeys];
+                }
+            },
+
+            toggleSelectAllFeeds() {
+                if (this.selectedFeedbacks.length === this.filteredFeedbacks.length) { this.selectedFeedbacks = []; }
+                else { this.selectedFeedbacks = this.filteredFeedbacks.map(f => f.id); }
+            },
+
+            _getKeysAsObjects() {
+                return this.selectedKeys.map(k => {
+                    const quick = String(k).match(/^quick:\d+:(\d+):(\d+)$/);
+                    const parts = quick || String(k).match(/^(\d+)_(\d+)$/);
+                    return { tmdb_id: parseInt(parts?.[1] || 0), season: parseInt(parts?.[2] || 0) };
+                });
+            },
+
+            async batchAction(action) {
+                if (!this.canApproveRequests) {
+                    this.showToast('没有工单审核与处理权限', 'error');
+                    return;
+                }
+                if (action === 'delete') {
+                    const confirmed = await this.showConfirm({ type: 'danger', title: '物理删除确认', message: '确认物理删除选中的求片项目吗？\n不可恢复！', confirmText: '确定删除' });
+                    if (!confirmed) return;
+                }
+
+                // 乐观更新：批量修改本地status
+                const statusMap = { approve: 1, manual: 4, reject: 3, finish: 2, hdhive_done: 7 };
+                const newStatus = statusMap[action];
+                if (newStatus !== undefined) {
+                    this.selectedKeys.forEach(k => {
+                        const item = this.requests.find(r => this.requestRowKey(r) === k);
+                        if (item) item.status = newStatus;
+                    });
+                }
+
+                this.isOperating = true;
+                try {
+                    const res = await fetch('/api/manage/requests/batch', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ items: this._getKeysAsObjects(), action: action })
+                    });
+                    const data = await res.json();
+                    this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
+                    if(data.status === 'success') this.selectedKeys = [];
+                    this.loadData();
+                } catch (e) {
+                    this.showToast('批量操作失败', 'error');
+                    this.loadData();
+                } finally { this.isOperating = false; }
+            },
+
+            async doAction(id, season, action) {
+                if (!this.canApproveRequests) {
+                    this.showToast('没有工单审核与处理权限', 'error');
+                    return;
+                }
+                // 乐观更新：先本地修改status，避免筛选条件下记录闪烁消失
+                const statusMap = { approve: 1, manual: 4, reject: 3, finish: 2, hdhive_done: 7 };
+                const newStatus = statusMap[action];
+                if (newStatus !== undefined) {
+                    const item = this.requests.find(r => r.tmdb_id === id && r.season === season && !r.quick_submission_id);
+                    if (item) item.status = newStatus;
+                }
+                this.isOperating = true;
+                try {
+                    const res = await fetch('/api/manage/requests/batch', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ items: [{tmdb_id: id, season: season}], action: action })
+                    });
+                    const data = await res.json();
+                    this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
+                    if (data.status !== 'success' && newStatus !== undefined) {
+                        // API失败，回滚乐观更新
+                        const item = this.requests.find(r => r.tmdb_id === id && r.season === season && !r.quick_submission_id);
+                        if (item) item.status = statusMap[action] === undefined ? item.status : Object.entries(statusMap).find(([k,v]) => v === item.status)?.[0] ? item.status : 0;
+                        this.loadData();
+                    } else {
+                        this.loadData();
+                    }
+                } catch (e) {
+                    this.showToast('网络请求失败', 'error');
+                    this.loadData();
+                } finally { this.isOperating = false; }
+            },
+
+            quickApprovalDisabled(item) {
+                return Boolean(this.quickApprovalBusy[this.requestRowKey(item)]) ||
+                    ['queued','processing','uncertain','conflict','waiting_library'].includes(item.quick_approval?.status) ||
+                    ['queued','processing','hdhive_queued','mp_subscribed','waiting_library'].includes(item.auto_job?.status);
+            },
+
+            requestRowKey(item) {
+                if (item?.quick_submission_id) {
+                    return 'quick:' + item.quick_submission_id + ':' + item.tmdb_id + ':' + item.season;
+                }
+                return item?.tmdb_id + '_' + item?.season;
+            },
+
+            quickApprovalLabel(item) {
+                if (this.quickApprovalBusy[this.requestRowKey(item)]) return '正在提交…';
+                const stateLabel = {queued:'已加入审核队列',processing:'正在核对并转存',uncertain:'转存结果待核验',conflict:'工单状态待核验',waiting_library:'已转存待入库',completed:'已入库'}[item.quick_approval?.status];
+                if (stateLabel) return stateLabel;
+                if (item.quick_approval?.status === 'failed') return '审核失败，重新提交';
+                return item.quick_scope === 'episode' ? '审核单集并转存' : '通过审核并转存';
+            },
+
+            quickApprovalMessage(approval) {
+                if (approval?.status === 'waiting_library') return '115 已转存，等待入库';
+                if (approval?.status === 'failed') return '上次审核未转存：' + (approval?.message || '请核对分享文件');
+                return approval?.message || '人工审核转存';
+            },
+
+            quickSubmissionState(submission) {
+                const status = Number(submission?.status);
+                if (submission?.quick_approval?.status === 'failed') return '上次审核未转存';
+                if (status === 7 || submission?.quick_approval?.status === 'waiting_library') return '已转存，等待入库';
+                if (status === 2 || submission?.quick_approval?.status === 'completed') return '已入库';
+                if (['queued','processing','uncertain','conflict'].includes(submission?.quick_approval?.status)) return '转存处理中';
+                return '待审批';
+            },
+
+            async monitorQuickApproval(item, initial) {
+                const terminal = new Set(['waiting_library', 'completed', 'failed', 'uncertain', 'conflict']);
+                let approval = initial || item.quick_approval;
+                const deadline = Date.now() + 120000;
+                let consecutiveErrors = 0;
+                while (Date.now() < deadline) {
+                    if (approval && terminal.has(approval.status)) break;
+                    await new Promise(resolve => setTimeout(resolve, 1500));
+                    try {
+                        const params = new URLSearchParams({event_id: String(item.quick_submission_id)});
+                        const state = await window.apiJson(
+                            '/api/manage/requests/' + encodeURIComponent(item.tmdb_id) + '/' + encodeURIComponent(item.season || 0) + '/quick-approval-status?' + params.toString(),
+                            {timeout:10000, retries:1, silent:true}
+                        );
+                        if (state.status !== 'success' || !state.quick_approval) throw new Error(state.message || '审核状态读取失败');
+                        approval = state.quick_approval;
+                        item.quick_approval = approval;
+                        consecutiveErrors = 0;
+                    } catch (error) {
+                        consecutiveErrors += 1;
+                        if (consecutiveErrors >= 3) {
+                            this.showToast('状态查询暂时失败，后台仍会继续处理；稍后刷新即可', 'error');
+                            break;
+                        }
+                    }
+                }
+                await this.loadData();
+                if (!approval) return;
+                if (approval.status === 'waiting_library' || approval.status === 'completed') {
+                    this.showToast(approval.message || '审核完成，已进入待入库流程', 'success');
+                } else if (approval.status === 'failed') {
+                    this.showToast('审核未转存：' + (approval.message || '请核对分享文件'), 'error');
+                } else if (approval.status === 'uncertain' || approval.status === 'conflict') {
+                    this.showToast(approval.message || '审核结果需人工核验，请勿重复提交', 'error');
+                } else {
+                    this.showToast('后台仍在处理，可保持页面打开或稍后刷新查看结果', 'success');
+                }
+            },
+
+            async approveQuickImport(item) {
+                if (!this.canApproveRequests) {
+                    this.showToast('没有工单审核与处理权限', 'error');
+                    return;
+                }
+                if (this.quickApprovalDisabled(item)) return;
+                const key = this.requestRowKey(item);
+                const episodeReview = item.quick_scope === 'episode';
+                const confirmed = await this.showConfirm({type:'warning', title: episodeReview ? '审核单集并转存' : '通过审核并转存',
+                    message:'将使用《' + (item.title || '当前工单') + '》中保存的用户 115 分享。' + (episodeReview ? '这里只核对并转存所选单集文件。' : '转存前核对文件季集范围。') + '确认落地后更新为待入库。',
+                    confirmText: episodeReview ? '确认审核单集' : '确认审核并转存'});
+                if (!confirmed) return;
+                this.quickApprovalBusy[key] = true;
+                try {
+                    const result = await window.apiJson('/api/manage/requests/' + encodeURIComponent(item.tmdb_id) + '/' + encodeURIComponent(item.season || 0) + '/quick-import-approve', {
+                        method:'POST', headers:{'Content-Type':'application/json'},
+                        body:JSON.stringify({event_id:item.quick_submission_id}), timeout:15000, retries:0
+                    });
+                    if (result.status !== 'success') throw new Error(result.detail || result.message || '审核提交失败');
+                    item.quick_approval = {status:result.approval_status || 'queued', message:result.message || '审核已提交，正在核对分享文件'};
+                    this.showToast('审核已提交，正在核对分享文件', 'success');
+                    this.quickApprovalBusy[key] = false;
+                    await this.monitorQuickApproval(item, item.quick_approval);
+                } catch (error) { this.showToast(error.message || '提交失败，请刷新工单核对状态', 'error'); }
+                finally { this.quickApprovalBusy[key] = false; }
+            },
+
+            formatWait(seconds) {
+                const value = Math.max(0, Number(seconds) || 0);
+                if (value < 60) return '刚刚';
+                if (value < 3600) return `${Math.floor(value / 60)}分钟`;
+                if (value < 86400) return `${Math.floor(value / 3600)}小时`;
+                const days = Math.floor(value / 86400);
+                const hours = Math.floor((value % 86400) / 3600);
+                return hours ? `${days}天${hours}小时` : `${days}天`;
+            },
+
+            autoJobLabel(job) {
+                const labels = {
+                    queued: '自动接单排队中',
+                    processing: '自动匹配资源中',
+                    hdhive_queued: '影巢解锁转存中',
+                    waiting_library: '等待媒体入库',
+                    mp_subscribed: 'MoviePilot 已订阅',
+                    manual_required: '需要人工处理',
+                    completed: '自动接单已完成',
+                    cancelled: '自动接单已停止',
+                    failed: '自动接单失败',
+                };
+                return labels[job?.status] || '自动接单处理中';
+            },
+
+            autoJobIsActive(job) {
+                return ['queued', 'processing', 'mp_subscribed', 'hdhive_queued', 'waiting_library', 'manual_required'].includes(job?.status);
+            },
+
+            autoJobDescription(job) {
+                if (!job) return '';
+                const provider = job.provider === 'moviepilot' ? 'MoviePilot' : job.provider === 'hdhive' ? '影巢' : '自动调度';
+                if (job.selected_title) {
+                    const score = job.selected_score !== null && job.selected_score !== undefined ? ` · ${job.selected_score}分` : '';
+                    return `${provider} · ${job.selected_title}${score}`;
+                }
+                if (job.status === 'manual_required') return `自动调度 · 已转人工`;
+                if (job.status === 'cancelled') return `自动调度 · 管理员已接管`;
+                if (job.status === 'completed') return `${provider} · 已完成入库`;
+                return `${provider} · ${this.autoJobLabel(job)}`;
+            },
+
+            async retryAutoRequest(item) {
+                if (!this.isAdmin) {
+                    this.showToast('该操作仅限管理员', 'error');
+                    return;
+                }
+                this.isOperating = true;
+                try {
+                    const response = await fetch(`/api/manage/requests/${encodeURIComponent(item.tmdb_id)}/${encodeURIComponent(item.season || 0)}/auto-retry`, { method: 'POST' });
+                    const data = await response.json();
+                    if (!response.ok || data.status !== 'success') throw new Error(data.message || '重试失败');
+                    this.showToast(data.message || '已重新加入自动接单队列', 'success');
+                    await this.loadData();
+                    loadRequestAutoSummary(false);
+                } catch (error) {
+                    this.showToast(error.message || '自动接单重试失败', 'error');
+                } finally {
+                    this.isOperating = false;
+                }
+            },
+
+            async openTimeline(item) {
+                this.timelineModal = { open: true, loading: true, item: item, events: [] };
+                try {
+                    const res = await fetch(`/api/manage/requests/${encodeURIComponent(item.tmdb_id)}/${encodeURIComponent(item.season || 0)}/events`);
+                    const data = await res.json();
+                    if (!res.ok || data.status !== 'success') throw new Error(data.message || '加载失败');
+                    this.timelineModal.events = data.data || [];
+                } catch (error) {
+                    this.showToast(error.message || '工单时间线加载失败', 'error');
+                } finally {
+                    this.timelineModal.loading = false;
+                }
+            },
+
+            closeTimeline() {
+                this.timelineModal.open = false;
+            },
+
+            timelineEventIcon(type) {
+                const icons = {
+                    submitted: 'fa-paper-plane', update_submitted: 'fa-rotate', approve: 'fa-robot',
+                    request_joined: 'fa-users', auto_queued: 'fa-list-check',
+                    auto_mp_subscribed: 'fa-robot', auto_resource_selected: 'fa-wand-magic-sparkles',
+                    auto_manual_required: 'fa-user-gear',
+                    manual: 'fa-hand', reject: 'fa-circle-xmark', finish: 'fa-circle-check',
+                    hdhive_done: 'fa-cloud-arrow-down', download_started: 'fa-download',
+                    auto_finish: 'fa-wand-magic-sparkles', delete: 'fa-trash-can',
+                    sla_overdue: 'fa-clock'
+                };
+                return icons[type] || 'fa-circle-info';
+            },
+
+            timelineEventTone(type) {
+                if (type === 'reject' || type === 'delete') return 'bg-red-50 text-red-500 border-red-100 dark:bg-red-500/10 dark:border-red-500/20';
+                if (type === 'manual' || type === 'auto_manual_required') return 'bg-purple-50 text-purple-500 border-purple-100 dark:bg-purple-500/10 dark:border-purple-500/20';
+                if (type === 'finish' || type === 'auto_finish') return 'bg-emerald-50 text-emerald-500 border-emerald-100 dark:bg-emerald-500/10 dark:border-emerald-500/20';
+                if (type === 'approve' || type === 'download_started' || type === 'auto_mp_subscribed') return 'bg-amber-50 text-amber-500 border-amber-100 dark:bg-amber-500/10 dark:border-amber-500/20';
+                if (type === 'auto_queued' || type === 'auto_resource_selected') return 'bg-indigo-50 text-indigo-500 border-indigo-100 dark:bg-indigo-500/10 dark:border-indigo-500/20';
+                return 'bg-brand-50 text-brand-500 border-brand-100 dark:bg-brand-500/10 dark:border-brand-500/20';
+            },
+
+            timelineSourceLabel(source) {
+                const labels = {
+                    user_web: '用户社区', user_tg_bot: '用户机器人', web_admin: '网页后台',
+                    admin_tg_bot: '管理机器人', emby_webhook: 'Emby Webhook',
+                    library_periodic_sync: '媒体库同步', auto_dispatcher: '自动接单', legacy: '历史数据'
+                };
+                return labels[source] || '系统';
+            },
+
+            // 🔔 确认删除相关方法
+            async confirmDelete(tmdb_id, season) {
+                if (!this.canApproveRequests) {
+                    this.showToast('没有工单审核与处理权限', 'error');
+                    return;
+                }
+                const confirmed = await this.showConfirm({ type: 'danger', title: '物理删除确认', message: '物理删除将无法恢复，确定吗？', confirmText: '确定删除' });
+                if (confirmed) this.doAction(tmdb_id, season, 'delete');
+            },
+            async confirmFeedDelete(id) {
+                const confirmed = await this.showConfirm({ type: 'warning', title: '删除工单', message: '确定删除此工单记录吗？', confirmText: '确定删除' });
+                if (confirmed) this.feedAction(id, 'delete');
+            },
+            async confirmBatchDelete() {
+                const confirmed = await this.showConfirm({ type: 'danger', title: '批量删除确认', message: '确认批量删除选中的求片项目吗？', confirmText: '确定删除' });
+                if (confirmed) this.batchAction('delete');
+            },
+
+            openRejectModal(items) {
+                if (!this.canApproveRequests) {
+                    this.showToast('没有工单审核与处理权限', 'error');
+                    return;
+                }
+                this.rejectModal.items = items;
+                this.rejectModal.reasonType = '未找到可用资源';
+                this.rejectModal.customReason = '';
+                this.rejectModal.open = true;
+            },
+
+            openBatchRejectModal() {
+                this.openRejectModal(this._getKeysAsObjects());
+            },
+
+            async submitReject() {
+                if (!this.canApproveRequests) {
+                    this.showToast('没有工单审核与处理权限', 'error');
+                    return;
+                }
+                let finalReason = this.rejectModal.reasonType === '其他原因...' ? this.rejectModal.customReason.trim() : this.rejectModal.reasonType;
+                if (!finalReason) return this.showToast('请输入具体拒绝原因', 'error');
+
+                this.isOperating = true;
+                try {
+                    const res = await fetch('/api/manage/requests/batch', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ items: this.rejectModal.items, action: 'reject', reject_reason: finalReason })
+                    });
+                    const data = await res.json();
+                    this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
+                    this.rejectModal.open = false;
+                    this.selectedKeys = [];
+                    ApiCache.invalidate('/api/manage/requests');
+                    this.loadData();
+                } finally { this.isOperating = false; }
+            },
+
+            normalizeHDHiveMediaType(item) {
+                return String(item?.media_type || item?._raw?.media_type || 'tv').toLowerCase() === 'movie'
+                    ? 'movie'
+                    : 'tv';
+            },
+
+            safeHDHiveMediaUrl(candidate, mediaSlug = '', mediaType = 'tv') {
+                const rawCandidate = String(candidate || '').trim();
+                const rawSlug = String(mediaSlug || '').trim();
+                let target = rawCandidate;
+                if (!target && rawSlug) {
+                    const cleanSlug = rawSlug.replace(/^\/+|\/+$/g, '');
+                    target = cleanSlug.includes('/')
+                        ? `https://re0.me/${cleanSlug}`
+                        : `https://re0.me/${mediaType}/${cleanSlug}`;
+                }
+                if (!target) return '';
+                if (!/^https?:\/\//i.test(target)) {
+                    target = `https://re0.me/${target.replace(/^\/+/, '')}`;
+                }
+                try {
+                    const parsed = new URL(target);
+                    const pathMatch = parsed.pathname.match(/^\/(tv|movie)\/([A-Za-z0-9._~-]{3,256})\/?$/);
+                    if (
+                        parsed.protocol !== 'https:' ||
+                        !['re0.me', 'www.re0.me', 'hdhive.com', 'www.hdhive.com'].includes(parsed.hostname.toLowerCase()) ||
+                        parsed.username ||
+                        parsed.password ||
+                        (parsed.port && parsed.port !== '443') ||
+                        !pathMatch ||
+                        pathMatch[1] !== mediaType
+                    ) {
+                        return '';
+                    }
+                    return `https://re0.me/${pathMatch[1]}/${pathMatch[2]}`;
+                } catch (_) {
+                    return '';
+                }
+            },
+
+            unwrapHDHiveResults(data) {
+                if (Array.isArray(data?.data)) return data.data;
+                if (Array.isArray(data?.data?.results)) return data.data.results;
+                return [];
+            },
+
+            async openHDHivePage(item) {
+                const mediaType = this.normalizeHDHiveMediaType(item);
+                const direct = { ...(item?._raw || {}), ...(item || {}) };
+                let mediaUrl = this.safeHDHiveMediaUrl(
+                    direct.hdhive_media_url || direct.media_url,
+                    direct.hdhive_media_slug || direct.media_slug,
+                    mediaType
+                );
+                let popup = null;
+
+                try {
+                    if (!mediaUrl) {
+                        popup = window.open('about:blank', '_blank');
+                        if (popup) popup.opener = null;
+                        await this.resolveAndPersistHDHiveLink(item, mediaType);
+                        mediaUrl = this.safeHDHiveMediaUrl(
+                            item.hdhive_media_url,
+                            item.hdhive_media_slug,
+                            mediaType
+                        );
+                    }
+
+                    if (!mediaUrl) throw new Error('未找到影巢详情页');
+                    if (popup) popup.location.replace(mediaUrl);
+                    else window.open(mediaUrl, '_blank', 'noopener,noreferrer');
+                } catch (error) {
+                    if (popup) popup.close();
+                    this.showToast(error?.message || '影巢详情页打开失败', 'error');
+                }
+            },
+
+            async resolveAndPersistHDHiveLink(item, mediaType = 'tv', options = {}) {
+                if (!item || Number(item.tmdb_id || 0) <= 0) return '';
+                const key = `${item.tmdb_id}_${item.season || 0}`;
+                if (this.hdhiveLinkJobs[key]) return this.hdhiveLinkJobs[key];
+
+                const task = (async () => {
+                    const params = new URLSearchParams({
+                        keyword: String(item.title || ''),
+                        tmdb_id: String(item.tmdb_id || 0),
+                        media_type: mediaType
+                    });
+                    const response = await fetch(`/api/refiner/search/hdhive?${params.toString()}`, {
+                        headers: { 'Accept': 'application/json' }
+                    });
+                    const data = await response.json();
+                    if (!response.ok || data.status !== 'success') {
+                        throw new Error(data.message || '影巢搜索失败');
+                    }
+                    const matched = this.unwrapHDHiveResults(data).find(resource =>
+                        resource?.media_url || resource?.media_slug
+                    );
+                    if (!matched) return '';
+
+                    item.hdhive_media_url = matched.media_url || '';
+                    item.hdhive_media_slug = matched.media_slug || '';
+                    await this.persistHDHiveLink(item, mediaType);
+                    return item.hdhive_media_url || item.hdhive_media_slug || '';
+                })();
+
+                this.hdhiveLinkJobs[key] = task;
+                try {
+                    return await task;
+                } catch (error) {
+                    if (!options.silent) throw error;
+                    return '';
+                } finally {
+                    delete this.hdhiveLinkJobs[key];
+                }
+            },
+
+            async persistHDHiveLink(item, mediaType = 'tv') {
+                const response = await fetch('/api/manage/requests/hdhive-links', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        tmdb_id: Number(item.tmdb_id || 0),
+                        season: Number(item.season || 0),
+                        media_type: mediaType,
+                        media_url: item.hdhive_media_url || '',
+                        media_slug: item.hdhive_media_slug || ''
+                    })
+                });
+                const data = await response.json();
+                if (!response.ok || data.status !== 'success') {
+                    throw new Error(data.message || data.detail || '影巢链接保存失败');
+                }
+                const saved = data.data || {};
+                item.hdhive_media_url = saved.media_url || item.hdhive_media_url || '';
+                item.hdhive_media_slug = saved.media_slug || item.hdhive_media_slug || '';
+            },
+
+            async loadHDHiveLinks(loadSeq) {
+                try {
+                    const response = await fetch('/api/manage/requests/hdhive-links', {
+                        headers: { 'Accept': 'application/json' },
+                        cache: 'no-store'
+                    });
+                    const data = await response.json();
+                    if (
+                        !response.ok ||
+                        data.status !== 'success' ||
+                        loadSeq !== this.requestLoadSeq
+                    ) {
+                        return;
+                    }
+
+                    const links = Array.isArray(data.data) ? data.data : [];
+                    const byKey = new Map(
+                        links.map(link => [
+                            `${link.tmdb_id}_${Number(link.season || 0)}`,
+                            link
+                        ])
+                    );
+                    this.requests = this.requests.map(item => {
+                        const saved = byKey.get(
+                            `${item.tmdb_id}_${Number(item.season || 0)}`
+                        );
+                        return saved ? {
+                            ...item,
+                            hdhive_media_url: saved.media_url || '',
+                            hdhive_media_slug: saved.media_slug || ''
+                        } : item;
+                    });
+
+                    const pending = this.requests.filter(item => {
+                        const key = `${item.tmdb_id}_${item.season || 0}`;
+                        return Number(item.tmdb_id || 0) > 0 &&
+                            !item.hdhive_media_url &&
+                            !item.hdhive_media_slug &&
+                            !this.hdhiveLinkAttempts[key];
+                    }).slice(0, 4);
+                    pending.forEach(item => {
+                        this.hdhiveLinkAttempts[`${item.tmdb_id}_${item.season || 0}`] = true;
+                    });
+                    Promise.allSettled(pending.map(item =>
+                        this.resolveAndPersistHDHiveLink(
+                            item,
+                            this.normalizeHDHiveMediaType(item),
+                            { silent: true }
+                        )
+                    )).then(() => {
+                        if (loadSeq === this.requestLoadSeq) this.requests = [...this.requests];
+                    });
+                } catch (error) {
+                    console.warn('[HDHive] persistent links unavailable', error);
+                }
+            },
+
+            // 影巢搜索相关方法
+            async openHDHiveSearch(item) {
+                if (!this.isAdmin) {
+                    this.showToast('该操作仅限管理员', 'error');
+                    return;
+                }
+
+                clearTimeout(this.hdhivePollTimer);
+                try {
+                    await fetch(`/api/manage/requests/${encodeURIComponent(item.tmdb_id)}/${encodeURIComponent(item.season || 0)}/auto-cancel`, { method: 'POST' });
+                } catch (error) {
+                    console.warn('停止自动接单失败，将继续打开人工选源:', error);
+                }
+                const mediaType = this.normalizeHDHiveMediaType(item);
+                const isMovie = mediaType === 'movie';
+                this.hdhiveModal = {
+                    open: true,
+                    isLoading: true,
+                    isSubmitting: false,
+                    targetTitle: item.title,
+                    targetTmdbId: item.tmdb_id,
+                    targetSeason: isMovie ? 0 : (item.season || 0),
+                    targetMediaType: mediaType,
+                    results: [],
+                    selectedItems: [],
+                    pendingSlug: null
+                };
+                const modal = this.hdhiveModal;
+
+                try {
+                    const params = new URLSearchParams({
+                        keyword: String(item.title || ''),
+                        tmdb_id: String(item.tmdb_id || 0),
+                        media_type: mediaType
+                    });
+                    const res = await fetch(`/api/refiner/search/hdhive?${params.toString()}`, {
+                        headers: { 'Accept': 'application/json' }
+                    });
+                    const data = await res.json();
+                    if (this.hdhiveModal !== modal || !modal.open) return;
+
+                    if (!res.ok || data.status !== 'success') {
+                        this.showToast(data.message || '搜索失败', 'error');
+                        this.hdhiveModal.open = false;
+                        return;
+                    }
+
+                    const resources = this.unwrapHDHiveResults(data);
+                    if (resources.length === 0) {
+                        this.showToast('未找到115网盘资源', 'error');
+                        this.hdhiveModal.open = false;
+                        return;
+                    }
+
+                    // 转换为前端展示格式
+                    this.hdhiveModal.results = resources.map((r, index) => ({
+                        index: index,
+                        ui_title: r.title || '未知资源',
+                        ui_size: r.share_size || '未知大小',
+                        ui_site: '影巢115',
+                        ui_seeders: r.unlock_points || 0,
+                        match_score: r.is_unlocked ? 100 : (r.unlock_points === 0 || r.unlock_points === null ? 90 : 80),
+                        hdhive_info: {
+                            resolution: r.video_resolution || [],
+                            source: r.source || [],
+                            subtitle_lang: r.subtitle_language || [],
+                            subtitle_type: r.subtitle_type || [],
+                            remark: r.remark || '',
+                            is_official: r.is_official,
+                            validate_status: r.validate_status,
+                            unlocked_count: r.unlocked_users_count || 0,
+                            // 新增：分享人信息
+                            uploader: r.user ? (r.user.username || r.user.name || r.user.nickname || '') : '',
+                            // 新增：解锁状态
+                            is_unlocked: r.is_unlocked,
+                            unlock_points: r.unlock_points
+                        },
+                        ui_labels: [
+                            r.is_official ? '官方' : '',
+                            r.validate_status === 'valid' ? '有效' : '',
+                            r.is_unlocked ? '✅已解锁' : (r.unlock_points === 0 || r.unlock_points === null ? '🆓免费' : `🔴${r.unlock_points}积分`),
+                            ...(r.video_resolution || []),
+                            ...(r.source || [])
+                        ].filter(Boolean),
+                        slug: r.slug,
+                        is_pack: false,
+                        extracted_tags: ['115'],
+                        is_hdhive: true,
+                        media_url: r.media_url || '',
+                        media_slug: r.media_slug || '',
+                        _raw: r
+                    }));
+
+                    const mediaPage = resources.find(r => r.media_url || r.media_slug);
+                    if (mediaPage) {
+                        item.hdhive_media_url = mediaPage.media_url || '';
+                        item.hdhive_media_slug = mediaPage.media_slug || '';
+                        await this.persistHDHiveLink(item, mediaType).catch(error => {
+                            console.warn('[HDHive] link persistence failed', error);
+                        });
+                    }
+
+                    // 默认选中第一个
+                    if (this.hdhiveModal !== modal || !modal.open) return;
+                    if (this.hdhiveModal.results.length > 0) {
+                        this.hdhiveModal.selectedItems = [0];
+                    }
+                    this.refreshHDHiveResourceStates();
+
+                } catch (e) {
+                    if (this.hdhiveModal !== modal || !modal.open) return;
+                    this.showToast('搜索请求失败', 'error');
+                    this.hdhiveModal.open = false;
+                }
+                modal.isLoading = false;
+            },
+
+            closeHDHiveModal() {
+                this.hdhiveModal.open = false;
+                this.folderModal.open = false;
+                clearTimeout(this.hdhivePollTimer);
+            },
+
+            toggleHDHiveSelection(index) {
+                if (!this.hdhiveModal.isSubmitting) this.hdhiveModal.selectedItems = [index];
+            },
+
+            hdhiveResourceKey(resource, modal = this.hdhiveModal) {
+                return `${modal.targetTmdbId}_${modal.targetSeason || 0}_${resource?.slug || ''}`;
+            },
+
+            hdhiveResourceState(resource) {
+                return this.hdhiveResourceStates[this.hdhiveResourceKey(resource)] || null;
+            },
+
+            hdhiveResourceLocked(resource) {
+                const state = this.hdhiveResourceState(resource)?.status;
+                return Boolean(state && !['error', 'folder'].includes(state));
+            },
+
+            hdhiveSubmitDisabled() {
+                const resource = this.hdhiveModal.results[this.hdhiveModal.selectedItems[0]];
+                return !resource || this.hdhiveModal.isSubmitting || this.hdhiveResourceLocked(resource);
+            },
+
+            hdhiveSubmitLabel() {
+                const resource = this.hdhiveModal.results[this.hdhiveModal.selectedItems[0]];
+                if (!resource) return '请选择资源';
+                const state = this.hdhiveResourceState(resource)?.status;
+                return {submitting:'正在提交',queued:'已加入队列',waiting:'等待处理',running:'正在解锁并转存',
+                    success:'已转存',uncertain:'结果待核验',error:'重新提交',folder:'选择转存文件夹'}[state] || '一键解锁并转存';
+            },
+
+            hdhiveStateTone(state) {
+                if (state?.status === 'success') return 'text-emerald-700 dark:text-emerald-400';
+                if (state?.status === 'error') return 'text-rose-600 dark:text-rose-400';
+                if (['uncertain','folder'].includes(state?.status)) return 'text-amber-700 dark:text-amber-400';
+                return 'text-blue-600 dark:text-blue-400';
+            },
+
+            hdhiveStateIcon(state) {
+                if (['submitting','running'].includes(state?.status)) return 'fa-spinner fa-spin';
+                if (state?.status === 'success') return 'fa-circle-check';
+                if (state?.status === 'error') return 'fa-circle-exclamation';
+                if (['uncertain','folder'].includes(state?.status)) return 'fa-circle-info';
+                return 'fa-clock';
+            },
+
+            async refreshHDHiveResourceStates() {
+                clearTimeout(this.hdhivePollTimer);
+                const pollSeq = ++this.hdhivePollSeq;
+                const modal = this.hdhiveModal;
+                if (!modal.open) return;
+                const pending = modal.results.map(resource => this.hdhiveResourceKey(resource, modal))
+                    .filter(key => this.hdhiveResourceStates[key]?.jobId &&
+                        ['queued','waiting','running'].includes(this.hdhiveResourceStates[key].status));
+                await Promise.all(pending.map(async key => {
+                    const state = this.hdhiveResourceStates[key];
+                    try {
+                        const response = await fetch(`/api/plugins/hdhive/unlock/jobs/${encodeURIComponent(state.jobId)}`, {
+                            headers:{'Accept':'application/json'}, cache:'no-store', signal:AbortSignal.timeout(10000)
+                        });
+                        const body = await response.json();
+                        if (!response.ok || body.status !== 'success' || !body.data) throw new Error('状态暂时无法更新');
+                        const job = body.data;
+                        const status = String(job.status || '').toLowerCase();
+                        const messages = {queued:'已加入影巢解锁队列',waiting:'排队等待处理',running:'正在解锁并转存',
+                            success:'转存完成，等待媒体入库',failed:job.error_message || '解锁转存失败，请检查后重试'};
+                        if (!messages[status]) throw new Error('任务状态待核验');
+                        if (this.hdhiveResourceStates[key] !== state) return;
+                        this.hdhiveResourceStates[key] = {...state, status:status === 'failed' ? 'error' : status, message:messages[status]};
+                        if (status === 'success') this.loadData();
+                    } catch (error) {
+                        if (this.hdhiveResourceStates[key] === state) {
+                            this.hdhiveResourceStates[key] = {...state, message:'已提交，状态暂时无法更新；请勿重复提交'};
+                        }
+                    }
+                }));
+                if (this.hdhiveModal !== modal || !modal.open || this.hdhivePollSeq !== pollSeq) return;
+                if (pending.some(key => ['queued','waiting','running'].includes(this.hdhiveResourceStates[key]?.status))) {
+                    this.hdhivePollTimer = setTimeout(() => this.refreshHDHiveResourceStates(), 5000);
+                }
+            },
+
+            async unlockAndTransferHDHive() {
+                if (this.hdhiveSubmitDisabled()) return;
+                const resource = this.hdhiveModal.results[this.hdhiveModal.selectedItems[0]];
+                await this.submitHDHiveResource(resource, this.hdhiveModal);
+            },
+
+            async submitHDHiveResource(resource, modal, folderCid = null) {
+                if (!this.isAdmin || !resource || modal.isSubmitting) return;
+                const key = this.hdhiveResourceKey(resource, modal);
+                const previous = this.hdhiveResourceStates[key];
+                if (previous && !['error','folder'].includes(previous.status)) return;
+                if (!resource.slug) {
+                    this.hdhiveResourceStates[key] = {status:'error', message:'资源信息不完整，请重新搜索'};
+                    return;
+                }
+                modal.isSubmitting = true;
+                this.hdhiveResourceStates[key] = {status:'submitting', message:'正在提交解锁转存请求…'};
+                try {
+                    const payload = {slug:resource.slug, result:resource,
+                        series_name:modal.targetTitle || '', title:resource.ui_title || resource.title || modal.targetTitle || '',
+                        tmdb_id:modal.targetTmdbId, season:modal.targetSeason, mark_request_pending:true};
+                    if (folderCid !== null) Object.assign(payload, {folder_id:String(folderCid), folder_cid:folderCid});
+                    const response = await fetch('/api/gaps/download_hdhive', {
+                        method:'POST', headers:{'Content-Type':'application/json'},
+                        body:JSON.stringify(payload), signal:AbortSignal.timeout(120000)
+                    });
+                    const body = await response.json();
+                    const data = body.data && typeof body.data === 'object' ? body.data : {};
+                    if (body.status === 'need_folder') {
+                        this.hdhiveResourceStates[key] = {status:'folder', message:'请选择转存文件夹'};
+                        if (this.hdhiveModal === modal && modal.open) this.showFolderSelect(body.folders || data.folders, resource.slug, resource, modal);
+                        return;
+                    }
+                    const status = String(data._official_hdhive_job_status || data.official_job_status || data.status || body.status || '').toLowerCase();
+                    const rawJobId = data._official_hdhive_job_id || data.official_job_id || data.job_id || data.data?.job_id || body.job_id;
+                    const jobId = Number.isSafeInteger(Number(rawJobId)) && Number(rawJobId) > 0 ? Number(rawJobId) : null;
+                    if (!response.ok || body.status === 'error' || ['error','failed'].includes(status)) {
+                        this.hdhiveResourceStates[key] = {status:'error', message:body.message || data.message || '解锁转存失败，请检查后重试'};
+                    } else if (['queued','waiting','running','processing'].includes(status) || (jobId && !['transferred','already_owned'].includes(status))) {
+                        const state = status === 'processing' ? 'running' : (['queued','waiting','running'].includes(status) ? status : 'queued');
+                        const message = {queued:'已加入影巢解锁队列',waiting:'排队等待处理',running:'正在解锁并转存'}[state];
+                        this.hdhiveResourceStates[key] = {status:state, message:jobId ? message : message + '；请稍后查看工单状态', jobId};
+                        if (this.hdhiveModal === modal && modal.open) this.refreshHDHiveResourceStates();
+                    } else if (['transferred','already_owned','success','ok'].includes(status)) {
+                        this.hdhiveResourceStates[key] = {status:'success', message:'转存完成，等待媒体入库'};
+                        this.loadData();
+                    } else {
+                        this.hdhiveResourceStates[key] = {status:'uncertain', message:'请求已提交，结果待核验；请勿重复提交'};
+                    }
+                } catch (error) {
+                    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError' || /aborted|timeout/i.test(String(error?.message || ''));
+                    this.hdhiveResourceStates[key] = timedOut
+                        ? {status:'running', message:'后端仍在核验 115 文件清单；请保持页面打开，勿重复提交'}
+                        : {status:'uncertain', message:'提交结果暂时无法确认，请检查工单状态，勿重复提交'};
+                } finally {
+                    modal.isSubmitting = false;
+                }
+            },
+
+            showFolderSelect(folders, slug, resource = {}, modal = this.hdhiveModal) {
+                this.folderModal = {open:true, folders:folders || [], pendingSlug:slug, resource, owner:modal};
+            },
+
+            async selectFolderAndTransfer(folderCid) {
+                const folder = this.folderModal;
+                if (!folder.pendingSlug || !folder.owner || folder.owner !== this.hdhiveModal) return;
+                folder.open = false;
+                await this.submitHDHiveResource(folder.resource, folder.owner, folderCid);
+                folder.pendingSlug = null;
+            },
+
+            // 🔥 追新：搜索单集功能
+            episodeModal: { open: false, isLoading: false, targetItem: null, results: [], selectedItems: [] },
+
+            async openEpisodeSearch(item) {
+                if (!this.isAdmin) {
+                    this.showToast('该操作仅限管理员', 'error');
+                    return;
+                }
+                // 解析集数
+                const episodes = item.episodes ? item.episodes.split(',').map(e => parseInt(e)).filter(e => !isNaN(e)) : [];
+                if (episodes.length === 0) {
+                    this.showToast('无效的集数信息', 'error');
+                    return;
+                }
+
+                this.episodeModal = {
+                    open: true,
+                    isLoading: true,
+                    targetItem: item,
+                    results: [],
+                    selectedItems: []
+                };
+
+                try {
+                    const res = await fetch('/api/manage/requests/search_episodes', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            tmdb_id: item.tmdb_id,
+                            season: item.season,
+                            episodes: episodes
+                        })
+                    });
+                    const data = await res.json();
+
+                    if (data.status === 'success' && data.results && data.results.length > 0) {
+                        this.episodeModal.results = data.results.map((r, index) => ({
+                            index: index,
+                            title: r.ui_title || r.title || r.name || '未知资源',
+                            size: r.ui_size ? (typeof r.ui_size === 'number' ? (r.ui_size / 1024 / 1024 / 1024).toFixed(2) + ' GB' : r.ui_size) : '未知大小',
+                            seeders: r.ui_seeders || r.seeders || 0,
+                            episodes: r.ui_extracted_episodes || r.ui_matched_episodes || [],
+                            site: r.ui_site || r.site || 'MP',
+                            resolution: r.ui_resolution || '',
+                            labels: r.ui_labels || [],
+                            desc: r.ui_desc || '',
+                            resource: r.ui_resource || '',
+                            chinese_audio: r.ui_chinese_audio || false,
+                            enclosure: r.enclosure || (r.org_payload ? r.org_payload.enclosure : ''),
+                            description: r.ui_desc || r.description || '',
+                            match_score: r.match_score || 0,
+                            is_pack: r.is_pack || false,
+                            org_payload: r.org_payload || r
+                        }));
+
+                        if (this.episodeModal.results.length > 0) {
+                            this.episodeModal.selectedItems = [0];
+                        }
+                    } else {
+                        this.showToast(data.message || '未找到单集资源', 'error');
+                        this.episodeModal.open = false;
+                    }
+                } catch (e) {
+                    this.showToast('搜索失败: ' + e.message, 'error');
+                    this.episodeModal.open = false;
+                }
+
+                this.episodeModal.isLoading = false;
+            },
+
+            closeEpisodeModal() {
+                this.episodeModal.open = false;
+            },
+
+            toggleEpisodeSelection(index) {
+                const idx = this.episodeModal.selectedItems.indexOf(index);
+                if (idx > -1) {
+                    this.episodeModal.selectedItems.splice(idx, 1);
+                } else {
+                    this.episodeModal.selectedItems.push(index);
+                }
+            },
+
+            async downloadSelectedEpisodes() {
+                if (!this.isAdmin) {
+                    this.showToast('该操作仅限管理员', 'error');
+                    return;
+                }
+                if (this.episodeModal.selectedItems.length === 0) return;
+
+                const selectedItem = this.episodeModal.results[this.episodeModal.selectedItems[0]];
+                const item = this.episodeModal.targetItem;
+
+                this.episodeModal.isLoading = true;
+
+                try {
+                    const res = await fetch('/api/manage/requests/download_episodes', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            series_id: item.series_id || '',
+                            series_name: item.title ? item.title.split(' 第')[0] : '',
+                            tmdb_id: item.tmdb_id,
+                            season: item.season,
+                            episodes: item.episodes ? item.episodes.split(',').map(e => parseInt(e)) : [],
+                            torrent_info: selectedItem.org_payload || selectedItem
+                        })
+                    });
+                    const data = await res.json();
+
+                    if (data.status === 'success') {
+                        this.showToast('✅ 已推送下载，等待入库...', 'success');
+                        this.closeEpisodeModal();
+                        ApiCache.invalidate('/api/manage/requests');
+                        this.loadData();
+                    } else {
+                        this.showToast(data.message || '下载失败', 'error');
+                    }
+                } catch (e) {
+                    this.showToast('下载失败: ' + e.message, 'error');
+                }
+
+                this.episodeModal.isLoading = false;
+            }
+        }));
+    });

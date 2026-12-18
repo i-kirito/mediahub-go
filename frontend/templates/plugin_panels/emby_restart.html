@@ -1,0 +1,155 @@
+<!-- Emby 自动重启面板 -->
+<div id="embyrestart-panel-modal" class="fixed inset-0 z-[200] hidden items-center justify-center p-4 backdrop-blur-sm transition-opacity duration-300 opacity-0" onclick="if(event.target===this) closeEmbyRestartPanel()">
+    <div class="bg-white dark:bg-[#1C1C1E] w-full max-w-2xl rounded-2xl shadow-2xl flex flex-col max-h-[85vh] transform transition-transform duration-300 scale-95 border border-gray-100 dark:border-white/10" id="embyrestart-panel-content">
+        <div class="px-6 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/20 rounded-t-2xl shrink-0">
+            <h3 class="text-[16px] font-black text-gray-800 dark:text-gray-100 flex items-center gap-2">
+                <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-orange-500 to-red-500 flex items-center justify-center">
+                    <i class="fa-solid fa-rotate text-white text-[11px]"></i>
+                </div>
+                Emby 自动重启
+
+            </h3>
+            <button onclick="closeEmbyRestartPanel()" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-200 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-5 overflow-y-auto mac-scrollbar flex-1 space-y-5">
+            <!-- 手动重启 -->
+            <div class="relative overflow-hidden rounded-xl bg-gradient-to-br from-orange-500 via-red-500 to-pink-500 p-5 text-white shadow-lg">
+                <div class="absolute -right-6 -top-6 h-24 w-24 rounded-full bg-white/10 blur-2xl"></div>
+                <div class="relative z-10">
+                    <div class="flex items-center gap-3 mb-3">
+                        <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-white/20 backdrop-blur-sm">
+                            <i class="fa-solid fa-power-off text-lg"></i>
+                        </div>
+                        <div>
+                            <h4 class="text-[15px] font-bold">手动重启</h4>
+                            <p class="text-[11px] text-white/80">上次重启: <span id="embyrestart-last-time">--</span></p>
+                        </div>
+                    </div>
+                    <button onclick="doEmbyRestart()" id="embyrestart-btn" class="w-full py-3 rounded-xl bg-white text-red-500 font-bold text-[13px] shadow-lg transition-all hover:shadow-xl active:scale-[0.98] flex items-center justify-center gap-2">
+                        <i class="fa-solid fa-rotate"></i>
+                        立即重启全部服务器
+                    </button>
+                </div>
+            </div>
+
+            <!-- 服务器列表 -->
+            <div class="bg-gray-50 dark:bg-black/20 rounded-xl p-4 border border-gray-100 dark:border-white/5">
+                <div class="flex items-center justify-between mb-3">
+                    <h4 class="text-[13px] font-bold text-gray-700 dark:text-gray-300 flex items-center gap-2">
+                        <i class="fa-solid fa-server text-green-500"></i>
+                        Emby 服务器
+                    </h4>
+                    <button onclick="addEmbyRestartServer()" class="text-[11px] font-bold text-green-500 hover:text-green-600 px-2 py-1 rounded bg-green-50 dark:bg-green-900/20 hover:bg-green-100 dark:hover:bg-green-900/30 transition-colors">
+                        <i class="fa-solid fa-plus mr-1"></i>添加
+                    </button>
+                </div>
+                <div id="embyrestart-servers-list" class="space-y-2">
+                    <div class="text-center py-4 text-gray-400 text-[11px]">暂无服务器，点击添加</div>
+                </div>
+            </div>
+
+            <!-- 定时设置 -->
+            <div class="bg-gray-50 dark:bg-black/20 rounded-xl p-4 border border-gray-100 dark:border-white/5">
+                <div class="flex items-center justify-between mb-4">
+                    <h4 class="text-[13px] font-bold text-gray-700 dark:text-gray-300 flex items-center gap-2">
+                        <i class="fa-solid fa-clock text-purple-500"></i>
+                        定时重启
+                    </h4>
+                    <label class="relative inline-flex items-center cursor-pointer">
+                        <input type="checkbox" id="embyrestart-schedule-enabled" class="sr-only peer" onchange="toggleEmbyRestartSchedule()">
+                        <div class="w-10 h-5 bg-gray-200 peer-focus:ring-2 peer-focus:ring-purple-500/50 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-500"></div>
+                    </label>
+                </div>
+                <div id="embyrestart-schedule-settings" class="hidden space-y-3">
+                    <div>
+                        <label class="text-[11px] text-gray-500 mb-2 block">重启模式</label>
+                        <div class="grid grid-cols-4 gap-2">
+                            <button type="button" onclick="selectEmbyRestartMode('daily')" data-mode="daily" class="embyrestart-mode-btn py-2 rounded-lg text-[11px] font-bold transition-all bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">每天</button>
+                            <button type="button" onclick="selectEmbyRestartMode('weekly')" data-mode="weekly" class="embyrestart-mode-btn py-2 rounded-lg text-[11px] font-bold transition-all bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">每周</button>
+                            <button type="button" onclick="selectEmbyRestartMode('interval')" data-mode="interval" class="embyrestart-mode-btn py-2 rounded-lg text-[11px] font-bold transition-all bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">间隔</button>
+                            <button type="button" onclick="selectEmbyRestartMode('cron')" data-mode="cron" class="embyrestart-mode-btn py-2 rounded-lg text-[11px] font-bold transition-all bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">Cron</button>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div id="embyrestart-time-row">
+                            <label class="text-[11px] text-gray-500 mb-1 block">重启时间</label>
+                            <input type="time" id="embyrestart-time" value="04:00" class="w-full text-[12px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300">
+                        </div>
+                        <div id="embyrestart-cron-row" class="hidden col-span-2">
+                            <label class="text-[11px] text-gray-500 mb-1 block">Cron 表达式 <a href="https://crontab.guru/" target="_blank" class="text-blue-500 hover:underline"><i class="fa-solid fa-circle-question"></i></a></label>
+                            <input type="text" id="embyrestart-cron" value="0 4 * * *" placeholder="0 4 * * *" class="w-full text-[12px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 font-mono" oninput="explainCron()">
+                            <p id="embyrestart-cron-explain" class="text-[10px] text-green-600 dark:text-green-400 mt-1"></p>
+                            <p class="text-[10px] text-gray-400 mt-1">示例: 0 4 * * * (每天凌晨4点), 0 4 * * 1 (每周一凌晨4点)</p>
+                        </div>
+                        <div id="embyrestart-interval-row" class="hidden">
+                            <label class="text-[11px] text-gray-500 mb-1 block">间隔天数</label>
+                            <input type="number" id="embyrestart-interval" value="3" min="1" max="30" class="w-full text-[12px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300">
+                        </div>
+                        <div id="embyrestart-weekdays-row" class="hidden">
+                            <label class="text-[11px] text-gray-500 mb-1 block">重启日期</label>
+                            <div class="flex flex-wrap gap-1">
+                                <button type="button" onclick="toggleEmbyRestartWeekday(this, '1')" data-day="1" class="embyrestart-weekday-btn w-8 h-8 rounded-lg text-[10px] font-bold bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">一</button>
+                                <button type="button" onclick="toggleEmbyRestartWeekday(this, '2')" data-day="2" class="embyrestart-weekday-btn w-8 h-8 rounded-lg text-[10px] font-bold bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">二</button>
+                                <button type="button" onclick="toggleEmbyRestartWeekday(this, '3')" data-day="3" class="embyrestart-weekday-btn w-8 h-8 rounded-lg text-[10px] font-bold bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">三</button>
+                                <button type="button" onclick="toggleEmbyRestartWeekday(this, '4')" data-day="4" class="embyrestart-weekday-btn w-8 h-8 rounded-lg text-[10px] font-bold bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">四</button>
+                                <button type="button" onclick="toggleEmbyRestartWeekday(this, '5')" data-day="5" class="embyrestart-weekday-btn w-8 h-8 rounded-lg text-[10px] font-bold bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">五</button>
+                                <button type="button" onclick="toggleEmbyRestartWeekday(this, '6')" data-day="6" class="embyrestart-weekday-btn w-8 h-8 rounded-lg text-[10px] font-bold bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">六</button>
+                                <button type="button" onclick="toggleEmbyRestartWeekday(this, '0')" data-day="0" class="embyrestart-weekday-btn w-8 h-8 rounded-lg text-[10px] font-bold bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400">日</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 重启历史 -->
+            <div class="bg-gray-50 dark:bg-black/20 rounded-xl border border-gray-100 dark:border-white/5 overflow-hidden">
+                <div class="px-4 py-3 border-b border-gray-100 dark:border-white/5 flex items-center justify-between bg-gray-100/50 dark:bg-black/10">
+                    <h4 class="text-[12px] font-bold text-gray-700 dark:text-gray-300">
+                        <i class="fa-solid fa-history mr-2 text-gray-500"></i>
+                        重启历史
+                    </h4>
+                    <span id="embyrestart-history-count" class="text-[11px] text-gray-500">0 条记录</span>
+                </div>
+                <div id="embyrestart-history" class="max-h-32 overflow-y-auto mac-scrollbar p-2 space-y-1">
+                    <div class="text-center py-4 text-gray-400 text-[11px]">暂无记录</div>
+                </div>
+            </div>
+
+            <!-- 保存按钮 -->
+            <button onclick="saveEmbyRestartConfig()" class="w-full py-3 bg-gray-900 hover:bg-black dark:bg-gray-200 dark:hover:bg-white text-white dark:text-black rounded-xl text-[13px] font-bold shadow-lg transition-all active:scale-[0.98]">
+                保存配置
+            </button>
+        </div>
+    </div>
+</div>
+
+<!-- 添加 Emby 服务器弹窗 -->
+<div id="embyrestart-add-modal" class="fixed inset-0 z-[250] hidden items-center justify-center p-4 backdrop-blur-sm bg-black/40">
+    <div class="bg-white dark:bg-[#1C1C1E] w-full max-w-md rounded-2xl shadow-2xl">
+        <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5">
+            <h4 class="text-[15px] font-bold text-gray-800 dark:text-gray-200" id="embyrestart-add-title">添加 Emby 服务器</h4>
+        </div>
+        <div class="p-5 space-y-4">
+            <div>
+                <label class="text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-2 block">服务器名称</label>
+                <input type="text" id="embyrestart-add-name" placeholder="如：主服务器" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[13px] text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-orange-500/50">
+            </div>
+            <div>
+                <label class="text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-2 block">Emby 地址</label>
+                <input type="text" id="embyrestart-add-host" placeholder="http://192.168.1.100:8096" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[13px] text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-orange-500/50">
+            </div>
+            <div>
+                <label class="text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-2 block">API Key</label>
+                <input type="text" id="embyrestart-add-key" placeholder="Emby API Key" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[13px] text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-orange-500/50">
+            </div>
+            <div class="flex items-center gap-2 text-[11px] text-gray-500">
+                <input type="checkbox" id="embyrestart-add-use-default" class="w-4 h-4 rounded border-gray-300 text-orange-500 focus:ring-orange-500">
+                <span>使用系统设置的 Emby 地址和 API Key</span>
+            </div>
+        </div>
+        <div class="px-5 py-4 border-t border-gray-100 dark:border-white/5 flex gap-3">
+            <button onclick="closeEmbyRestartAddModal()" class="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl text-[13px] font-bold transition-colors">取消</button>
+            <button onclick="confirmEmbyRestartAdd()" class="flex-1 py-2.5 bg-gradient-to-r from-orange-500 to-red-500 hover:from-orange-600 hover:to-red-600 text-white rounded-xl text-[13px] font-bold transition-colors">确定</button>
+        </div>
+    </div>
+</div>

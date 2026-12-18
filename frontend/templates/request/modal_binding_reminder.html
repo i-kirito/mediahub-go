@@ -1,0 +1,18 @@
+<div x-show="bindingReminder.show && !welcomeModal.show" x-cloak
+     class="fixed inset-0 flex items-center justify-center p-5 bg-black/50 backdrop-blur-sm"
+     style="z-index:10060" role="dialog" aria-modal="true"
+     aria-labelledby="ep115-login-title" aria-describedby="ep115-login-description"
+     @keydown.tab.prevent="$refs.bindingReminderConfirm.focus()">
+    <div class="w-full max-w-sm rounded-3xl bg-white dark:bg-[#1C1C1E] shadow-2xl p-6 border border-slate-200 dark:border-white/10">
+        <div class="flex items-center gap-3">
+            <div class="w-12 h-12 shrink-0 rounded-2xl bg-purple-50 dark:bg-purple-500/10 text-purple-600 dark:text-purple-400 flex items-center justify-center">
+                <i class="fa-solid fa-link text-xl" aria-hidden="true"></i>
+            </div>
+            <h2 id="ep115-login-title" class="text-xl font-bold text-slate-900 dark:text-white">请先绑定 115</h2>
+        </div>
+        <p id="ep115-login-description" class="text-sm text-slate-600 dark:text-zinc-300 mt-3 leading-relaxed">当前账号处于“115 待绑定”状态。完成绑定后才能播放，点击确认即可前往绑定。</p>
+        <p x-show="bindingReminder.error" x-text="bindingReminder.error" class="text-sm text-red-500 mt-3" role="status"></p>
+        <button type="button" x-ref="bindingReminderConfirm" @click="confirm115LoginReminder()"
+                class="w-full mt-6 py-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold focus:outline-none focus:ring-4 focus:ring-purple-200">确认，去绑定</button>
+    </div>
+</div>

@@ -1,0 +1,209 @@
+/* EmbyPulse 后台共享交互规范。仅作用于 AppRuntime 标记的组件。 */
+html.app-modal-open { overflow: hidden; }
+html.app-confirm-open { overflow: hidden; }
+
+:root {
+    --app-motion-fast: 140ms;
+    --app-motion-normal: 220ms;
+    --app-motion-emphasized: 300ms;
+    --app-motion-ease: cubic-bezier(.2,.8,.2,1);
+}
+
+.app-interactive { transition-property: color,background-color,border-color,box-shadow,opacity,filter; transition-duration:var(--app-motion-fast); transition-timing-function:var(--app-motion-ease); }
+.app-interactive:not(:disabled):active { filter:brightness(.96); }
+.app-interactive:focus-visible { outline:3px solid rgba(99,102,241,.22); outline-offset:2px; }
+.app-interactive[aria-disabled="true"],.app-interactive:disabled { cursor:not-allowed; }
+[data-app-busy] { position:relative; overflow:hidden; }
+[data-app-busy]::after { content:""; position:absolute; inset:0; z-index:8; border-radius:inherit; pointer-events:none; background:linear-gradient(90deg,transparent,rgba(255,255,255,.2),transparent); transform:translateX(-100%); animation:app-region-busy 1.15s ease-in-out infinite; }
+.dark [data-app-busy]::after { background:linear-gradient(90deg,transparent,rgba(255,255,255,.055),transparent); }
+.app-region-updated { animation:app-region-updated var(--app-motion-normal) ease both; }
+.app-modal-enter .app-confirm-backdrop,.app-modal-enter > [class*="backdrop"] { animation:app-confirm-fade var(--app-motion-fast) ease both; }
+.app-modal-enter [data-app-modal-surface] { animation:app-confirm-rise var(--app-motion-emphasized) var(--app-motion-ease) both; }
+.app-toast-repeated { animation:app-toast-repeat var(--app-motion-normal) ease; }
+@keyframes app-region-busy { to { transform:translateX(100%); } }
+@keyframes app-region-updated { from { opacity:.78; } to { opacity:1; } }
+@keyframes app-toast-repeat { 50% { transform:translateX(-50%) scale(1.025); } }
+
+.app-skeleton-grid { display:grid; grid-template-columns:repeat(var(--app-skeleton-columns,2),minmax(0,1fr)); gap:12px; min-width:0; }
+.app-skeleton-card { min-width:0; min-height:112px; padding:16px; display:flex; align-items:flex-start; gap:12px; overflow:hidden; border:1px solid rgba(226,232,240,.72); border-radius:20px; background:rgba(255,255,255,.78); animation:app-skeleton-fade 1.35s ease-in-out var(--app-skeleton-delay,0ms) infinite alternate; }
+.dark .app-skeleton-card { border-color:rgba(255,255,255,.065); background:rgba(39,39,42,.75); }
+.app-skeleton-avatar { width:46px; height:46px; flex:0 0 46px; border-radius:15px; background:rgba(148,163,184,.16); }
+.app-skeleton-lines { flex:1; min-width:0; display:grid; gap:9px; padding-top:3px; }
+.app-skeleton-lines i { display:block; height:10px; border-radius:999px; background:rgba(148,163,184,.14); }
+.app-skeleton-lines i:nth-child(2) { width:78%; }.app-skeleton-lines i:nth-child(3) { width:54%; }
+@keyframes app-skeleton-fade { from { opacity:.55; } to { opacity:1; } }
+
+.app-confirm-root { position: fixed; inset: 0; z-index: 520; display: grid; place-items: center; padding: max(18px, env(safe-area-inset-top)) 18px max(18px, env(safe-area-inset-bottom)); }
+.app-confirm-backdrop { position: absolute; inset: 0; background: rgba(15,23,42,.52); backdrop-filter: blur(8px); animation: app-confirm-fade .18s ease both; }
+.app-confirm-dialog { position: relative; width: min(430px, calc(100vw - 28px)); max-height: min(720px, calc(100dvh - 36px)); display: flex; flex-direction: column; overflow: hidden; border: 1px solid rgba(255,255,255,.72); border-radius: 25px; background: rgba(255,255,255,.98); box-shadow: 0 30px 90px rgba(15,23,42,.28); animation: app-confirm-rise .28s cubic-bezier(.2,.8,.2,1) both; }
+.dark .app-confirm-dialog { border-color: rgba(255,255,255,.1); background: rgba(28,28,30,.98); }
+.app-confirm-body { padding: 25px 24px 21px; overflow-y: auto; text-align: center; }
+.app-confirm-icon { width: 58px; height: 58px; margin: 0 auto 15px; display: grid; place-items: center; border-radius: 19px; background: rgba(245,158,11,.12); color: #d97706; font-size: 24px; }
+.tone-danger .app-confirm-icon { background: rgba(239,68,68,.11); color: #ef4444; }
+.tone-info .app-confirm-icon { background: rgba(99,102,241,.11); color: #6366f1; }
+.app-confirm-dialog h3 { color: #0f172a; font-size: 17px; font-weight: 900; }
+.dark .app-confirm-dialog h3 { color: #f8fafc; }
+.app-confirm-message { margin-top: 8px; color: #64748b; font-size: 12px; line-height: 1.75; white-space: pre-line; overflow-wrap: anywhere; }
+.dark .app-confirm-message { color: #a1a1aa; }
+.app-confirm-stats { margin-top: 17px; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; }
+.app-confirm-stat { padding: 11px 5px; border-radius: 13px; background: #f8fafc; }
+.dark .app-confirm-stat { background: rgba(255,255,255,.05); }
+.app-confirm-stat strong,.app-confirm-stat small { display: block; }
+.app-confirm-stat strong { color: #334155; font-size: 15px; font-weight: 900; }
+.dark .app-confirm-stat strong { color: #e2e8f0; }
+.app-confirm-stat small { margin-top: 2px; color: #94a3b8; font-size: 9px; }
+.app-confirm-field { margin-top: 17px; display: block; text-align: left; }
+.app-confirm-field > span { display: block; margin: 0 0 6px 3px; color: #64748b; font-size: 10px; font-weight: 800; }
+.app-confirm-input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 13px; outline: none; color: #1e293b; background: #f8fafc; font-size: 13px; }
+textarea.app-confirm-input { min-height: 96px; resize: vertical; }
+.app-confirm-input:focus { border-color: #818cf8; box-shadow: 0 0 0 3px rgba(99,102,241,.1); }
+.dark .app-confirm-input { border-color: rgba(255,255,255,.09); color: #f8fafc; background: rgba(255,255,255,.05); }
+.app-confirm-actions { padding: 13px 16px max(13px, env(safe-area-inset-bottom)); display: flex; gap: 8px; border-top: 1px solid #e2e8f0; background: rgba(248,250,252,.88); }
+.dark .app-confirm-actions { border-color: rgba(255,255,255,.07); background: rgba(255,255,255,.025); }
+.app-confirm-actions button { min-height: 42px; flex: 1; border-radius: 13px; font-size: 12px; font-weight: 850; transition: .16s ease; }
+.app-confirm-cancel { color: #64748b; background: #e2e8f0; }
+.dark .app-confirm-cancel { color: #d4d4d8; background: rgba(255,255,255,.08); }
+.app-confirm-accept { color: white; background: linear-gradient(135deg,#6366f1,#8b5cf6); box-shadow: 0 8px 20px rgba(99,102,241,.2); }
+.tone-danger .app-confirm-accept { background: linear-gradient(135deg,#ef4444,#dc2626); box-shadow: 0 8px 20px rgba(239,68,68,.2); }
+.app-confirm-actions button:active { transform: scale(.98); }
+@keyframes app-confirm-fade { from { opacity: 0; } }
+@keyframes app-confirm-rise { from { opacity: 0; transform: translateY(12px) scale(.97); } }
+
+[data-action-tone="danger"] {
+    --app-action-color: #ef4444;
+    border-color: rgba(239, 68, 68, .22) !important;
+    color: #dc2626 !important;
+}
+[data-action-tone="danger"]:hover {
+    background: rgba(239, 68, 68, .1) !important;
+    border-color: rgba(239, 68, 68, .38) !important;
+}
+[data-action-tone="warning"] {
+    --app-action-color: #f59e0b;
+    border-color: rgba(245, 158, 11, .24) !important;
+    color: #d97706 !important;
+}
+[data-action-tone="warning"]:hover { background: rgba(245, 158, 11, .1) !important; }
+.dark [data-action-tone="danger"] { color: #f87171 !important; }
+.dark [data-action-tone="warning"] { color: #fbbf24 !important; }
+[data-action-tone]:focus-visible {
+    outline: 3px solid color-mix(in srgb, var(--app-action-color, #6366f1) 24%, transparent);
+    outline-offset: 2px;
+}
+
+.app-state {
+    min-height: 220px;
+    padding: 42px 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    border: 1px dashed rgba(148, 163, 184, .3);
+    border-radius: 22px;
+    background: linear-gradient(145deg, rgba(248,250,252,.72), rgba(255,255,255,.42));
+}
+.dark .app-state { background: linear-gradient(145deg, rgba(30,41,59,.46), rgba(15,23,42,.2)); border-color: rgba(148,163,184,.16); }
+.app-state-icon { width: 52px; height: 52px; display: grid; place-items: center; border-radius: 17px; background: rgba(99,102,241,.09); font-size: 20px; }
+.app-state-title { margin-top: 14px; color: #334155; font-size: 13px; font-weight: 850; }
+.dark .app-state-title { color: #e2e8f0; }
+.app-state-reason { max-width: 440px; margin-top: 7px; color: #94a3b8; font-size: 11px; line-height: 1.65; }
+.app-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+.app-state-action { min-height: 36px; padding: 0 14px; display: inline-flex; align-items: center; justify-content: center; border-radius: 11px; background: #6366f1; color: white; font-size: 11px; font-weight: 800; }
+.app-state-action-secondary { background: #eef2ff; color: #4f46e5; }
+.dark .app-state-action-secondary { background: rgba(99,102,241,.15); color: #a5b4fc; }
+
+.app-table-toolbar { min-height: 38px; margin: 0 0 8px; padding: 0 5px 0 12px; display: flex; align-items: center; justify-content: flex-end; gap: 10px; border: 1px solid rgba(226,232,240,.8); border-radius: 12px; background: rgba(255,255,255,.72); color: #94a3b8; font-size: 10px; backdrop-filter: blur(14px); }
+.dark .app-table-toolbar { border-color: rgba(255,255,255,.07); background: rgba(44,44,46,.65); }
+.app-table-toolbar > span { margin-right: auto; }
+.app-table-toolbar button { min-height: 30px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; border-radius: 9px; color: #475569; font-size: 10px; font-weight: 800; transition: .18s ease; }
+.app-table-toolbar button:hover { background: #eef2ff; color: #4f46e5; }
+.dark .app-table-toolbar button { color: #cbd5e1; }
+.app-table-toolbar button small { color: #8b5cf6; font-weight: 900; }
+table[data-app-table] thead th { position: sticky; top: 0; z-index: 4; background: rgba(248,250,252,.96); backdrop-filter: blur(12px); }
+.dark table[data-app-table] thead th { background: rgba(28,28,30,.96); }
+table[data-app-table][data-app-density="compact"] th, table[data-app-table][data-app-density="compact"] td { padding-top: .42rem !important; padding-bottom: .42rem !important; }
+table[data-app-table][data-app-density="relaxed"] th, table[data-app-table][data-app-density="relaxed"] td { padding-top: 1rem !important; padding-bottom: 1rem !important; }
+table[data-app-table] [data-app-column-hidden] { display: none !important; }
+[data-app-table-scroll] { max-height: min(68dvh, 760px); overflow: auto !important; overscroll-behavior: contain; }
+[data-app-table-page] { height: auto; max-height: none; overflow: auto; overscroll-behavior: auto; }
+.app-table-modal { position: fixed; inset: 0; z-index: 360; display: grid; place-items: center; padding: 18px; }
+.app-table-modal.hidden { display: none; }
+.app-table-backdrop { position: absolute; inset: 0; background: rgba(15,23,42,.5); backdrop-filter: blur(7px); }
+.app-table-dialog { position: relative; width: min(440px, calc(100vw - 28px)); max-height: min(680px, calc(100dvh - 36px)); display: flex; flex-direction: column; overflow: hidden; border: 1px solid rgba(255,255,255,.72); border-radius: 24px; background: rgba(255,255,255,.97); box-shadow: 0 28px 80px rgba(15,23,42,.24); }
+.dark .app-table-dialog { border-color: rgba(255,255,255,.1); background: rgba(28,28,30,.98); }
+.app-table-dialog > header { padding: 18px 20px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid rgba(226,232,240,.72); }
+.dark .app-table-dialog > header { border-color: rgba(255,255,255,.07); }
+.app-table-dialog > header > span { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 14px; background: linear-gradient(135deg,#6366f1,#8b5cf6); color: white; box-shadow: 0 8px 20px rgba(99,102,241,.24); }
+.app-table-dialog h3 { color: #0f172a; font-size: 15px; font-weight: 900; }
+.dark .app-table-dialog h3 { color: white; }
+.app-table-dialog header p { margin-top: 2px; color: #94a3b8; font-size: 10px; }
+.app-table-dialog header button { margin-left: auto; width: 34px; height: 34px; border-radius: 11px; color: #94a3b8; }
+.app-table-dialog header button:hover { background: #f1f5f9; color: #334155; }
+.app-table-dialog-body { padding: 18px 20px; overflow-y: auto; }
+.app-table-dialog-body section + section { margin-top: 20px; }
+.app-table-dialog-body h4 { margin-bottom: 9px; color: #64748b; font-size: 10px; font-weight: 900; letter-spacing: .06em; }
+.app-table-density { display: grid; grid-template-columns: repeat(3,1fr); gap: 7px; }
+.app-table-density button { min-height: 38px; border: 1px solid #e2e8f0; border-radius: 11px; color: #64748b; font-size: 11px; font-weight: 800; }
+.app-table-density button.active { border-color: #818cf8; background: #eef2ff; color: #4f46e5; box-shadow: inset 0 0 0 1px rgba(99,102,241,.2); }
+.dark .app-table-density button { border-color: rgba(255,255,255,.08); }
+.dark .app-table-density button.active { background: rgba(99,102,241,.16); color: #a5b4fc; }
+.app-table-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
+.app-table-columns label { min-height: 40px; padding: 0 11px; display: flex; align-items: center; gap: 9px; border-radius: 11px; background: #f8fafc; color: #475569; font-size: 11px; font-weight: 700; }
+.dark .app-table-columns label { background: rgba(255,255,255,.045); color: #cbd5e1; }
+.app-table-columns input { width: 15px; height: 15px; accent-color: #6366f1; }
+.app-table-dialog > footer { padding: 13px 20px; display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid #e2e8f0; background: rgba(248,250,252,.88); }
+.dark .app-table-dialog > footer { border-color: rgba(255,255,255,.07); background: rgba(255,255,255,.025); }
+.app-table-dialog > footer button { min-height: 38px; padding: 0 15px; border-radius: 11px; font-size: 11px; font-weight: 850; }
+.app-table-dialog > footer .secondary { color: #64748b; background: #e2e8f0; }
+.app-table-dialog > footer .primary { color: white; background: #6366f1; }
+
+@media (max-width: 767px) {
+    .app-skeleton-grid { --app-skeleton-columns:1 !important; }
+    .app-confirm-root { align-items: center; padding: max(12px, env(safe-area-inset-top)) 12px max(92px, calc(78px + env(safe-area-inset-bottom))); }
+    .app-confirm-dialog { width: 100%; max-height: calc(100dvh - max(24px, env(safe-area-inset-top)) - max(104px, calc(90px + env(safe-area-inset-bottom)))); border-radius: 22px; }
+    .app-confirm-body { padding: 21px 18px 18px; }
+    .app-confirm-icon { width: 52px; height: 52px; border-radius: 17px; font-size: 21px; }
+    .app-table-toolbar > span, .app-table-toolbar button b { display: none; }
+    .app-table-toolbar { min-height: 34px; }
+    .app-table-toolbar button { min-height: 28px; margin-left: auto; }
+    .app-table-columns { grid-template-columns: 1fr; }
+    [data-app-table-scroll] { max-height: 62dvh; }
+    [data-app-modal] {
+        padding-top: max(12px, env(safe-area-inset-top)) !important;
+        padding-bottom: max(88px, calc(76px + env(safe-area-inset-bottom))) !important;
+        overscroll-behavior: contain;
+    }
+    [data-app-modal-surface] {
+        max-width: calc(100vw - 24px) !important;
+        max-height: calc(100dvh - max(24px, env(safe-area-inset-top)) - max(100px, calc(88px + env(safe-area-inset-bottom)))) !important;
+        border-radius: 22px !important;
+    }
+    [data-app-modal-surface] > footer,
+    [data-app-modal-surface] [data-modal-actions] {
+        position: sticky;
+        bottom: 0;
+        z-index: 5;
+        padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
+        background: inherit;
+    }
+    .app-state { min-height: 190px; padding: 34px 16px; border-radius: 18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .app-confirm-backdrop,
+    .app-confirm-dialog,
+    .app-table-dialog,
+    [data-app-modal-surface],
+    [data-action-tone],
+    .app-state-action,
+    .app-table-toolbar button,
+    .app-skeleton-card,
+    [data-app-busy]::after,
+    .app-region-updated,
+    .app-toast-repeated {
+        animation: none !important;
+        scroll-behavior: auto !important;
+        transition-duration: .01ms !important;
+    }
+}

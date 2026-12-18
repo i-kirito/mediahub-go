@@ -1,0 +1,503 @@
+/**
+ * dashboard/details.js
+ * 五张核心卡片的按需详情层。仅在用户打开时请求，不增加仪表盘首屏负载。
+ */
+(function () {
+    'use strict';
+
+    const CONFIG = {
+        storage: {
+            title: '媒体库储量', subtitle: '馆藏结构、媒体库与最近入库', kicker: 'Library overview',
+            icon: 'fa-layer-group', accent: '#3b82f6', rgb: '59, 130, 246', periods: [],
+            links: [['/content', 'fa-ranking-star', '内容排行']]
+        },
+        weather: {
+            title: '天气详情', subtitle: '当前天气、体感与未来预报', kicker: 'Local weather',
+            icon: 'fa-cloud-sun', accent: '#0ea5e9', rgb: '14, 165, 233', periods: [],
+            links: [['/settings', 'fa-location-dot', '天气设置']]
+        },
+        calendar: {
+            title: '追剧日历', subtitle: '一周更新、入库状态与缺失剧集', kicker: 'Series calendar',
+            icon: 'fa-calendar-days', accent: '#f43f5e', rgb: '244, 63, 94',
+            periods: [['-1', '上周'], ['0', '本周'], ['1', '下周']], defaultPeriod: '0',
+            links: [['/calendar', 'fa-calendar-week', '完整追剧日历'], ['/gaps', 'fa-puzzle-piece', '缺集管理']]
+        },
+        operations: {
+            title: '核心运营指标', subtitle: '播放、活跃观众与观看趋势', kicker: 'Operation insights',
+            icon: 'fa-chart-line', accent: '#8b5cf6', rgb: '139, 92, 246',
+            periods: [['week', '近 7 天'], ['month', '近 30 天'], ['all', '全部']], defaultPeriod: 'week',
+            links: [['/user_operations', 'fa-user-group', '用户运营'], ['/details', 'fa-magnifying-glass-chart', '数据洞察'], ['/content', 'fa-ranking-star', '内容排行']]
+        },
+        system: {
+            title: '服务器状态', subtitle: '资源占用与本次查看期间的变化', kicker: 'Live monitor',
+            icon: 'fa-microchip', accent: '#6366f1', rgb: '99, 102, 241', periods: [],
+            links: [['/operations', 'fa-wave-square', '运行事件'], ['/settings', 'fa-stethoscope', '系统诊断']]
+        },
+        added: {
+            title: '本周入库汇总', subtitle: '每日增量与最近进入媒体库的内容', kicker: 'Weekly arrivals',
+            icon: 'fa-box-open', accent: '#f97316', rgb: '249, 115, 22', periods: [],
+            links: [['/gaps', 'fa-puzzle-piece', '缺集管理'], ['/content', 'fa-photo-film', '内容排行']]
+        },
+        nowplaying: {
+            title: '正在热播', subtitle: '实时播放会话、设备和传输状态', kicker: 'Live sessions',
+            icon: 'fa-satellite-dish', accent: '#ef4444', rgb: '239, 68, 68', periods: [],
+            links: [['/history', 'fa-clock-rotate-left', '播放历史'], ['/risk', 'fa-shield-halved', '风险管控']]
+        }
+    };
+
+    const state = {
+        kind: null, period: null, source: null, requestId: 0, timer: null,
+        samples: [], previousFocus: null, bodyOverflow: ''
+    };
+    let chartUid = 0;
+    const dismissedCalendarNotices = new Set();
+
+    function calendarNoticeDismissed(key) {
+        if (dismissedCalendarNotices.has(key)) return true;
+        try {
+            const saved = JSON.parse(sessionStorage.getItem('ep.calendar.notices.v1') || '[]');
+            return Array.isArray(saved) && saved.includes(key);
+        } catch (_) { return false; }
+    }
+
+    function dismissCalendarDetailNotice(button) {
+        const notice = button.closest('[data-calendar-notice]');
+        if (!notice) return;
+        const key = notice.dataset.calendarNotice;
+        dismissedCalendarNotices.add(key);
+        if (dismissedCalendarNotices.size > 32) dismissedCalendarNotices.delete(dismissedCalendarNotices.values().next().value);
+        try {
+            const saved = JSON.parse(sessionStorage.getItem('ep.calendar.notices.v1') || '[]');
+            const keys = Array.isArray(saved) ? saved.filter(value => typeof value === 'string') : [];
+            sessionStorage.setItem('ep.calendar.notices.v1', JSON.stringify([...new Set([...keys, key])].slice(-32)));
+        } catch (_) { /* Hiding a notice must still work without storage. */ }
+        notice.remove();
+    }
+
+    const $ = id => document.getElementById(id);
+    const safe = value => escapeHtml(String(value == null ? '' : value));
+    const finite = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+    const number = value => new Intl.NumberFormat('zh-CN').format(Math.round(finite(value)));
+    const hours = seconds => `${(finite(seconds) / 3600).toFixed(finite(seconds) >= 36000 ? 0 : 1)} h`;
+    const percent = value => `${Math.max(0, Math.min(100, Math.round(finite(value))))}%`;
+    const dateText = value => {
+        if (!value) return '时间未知';
+        const d = new Date(value);
+        return Number.isNaN(d.getTime()) ? String(value).slice(0, 16).replace('T', ' ') : d.toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'});
+    };
+
+    function kpi(icon, label, value, note) {
+        return `<article class="detail-kpi"><i class="fa-solid ${icon}"></i><span class="detail-kpi-label">${safe(label)}</span><strong class="detail-kpi-value">${safe(value)}</strong>${note ? `<small class="detail-kpi-note">${safe(note)}</small>` : ''}</article>`;
+    }
+
+    function empty(icon, title, note) {
+        return `<div class="detail-empty"><i class="fa-solid ${icon}"></i><strong>${safe(title)}</strong><span>${safe(note)}</span></div>`;
+    }
+
+    function lineChart(points, formatter) {
+        const entries = (points || []).filter(item => Number.isFinite(Number(item.value)));
+        if (!entries.length) return empty('fa-chart-line', '暂无趋势数据', '产生更多记录后将在这里形成趋势');
+        if (entries.length === 1) entries.push({...entries[0], label: ''});
+        const width = 720, height = 180, px = 25, py = 22;
+        const values = entries.map(item => finite(item.value));
+        const max = Math.max(...values, 1), min = Math.min(...values, 0);
+        const range = Math.max(max - min, 1);
+        const coords = entries.map((item, index) => ({
+            x: px + index * ((width - px * 2) / Math.max(entries.length - 1, 1)),
+            y: py + (max - finite(item.value)) / range * (height - py * 2), item
+        }));
+        const path = coords.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+        const area = `${path} L${coords[coords.length - 1].x},${height - py} L${coords[0].x},${height - py} Z`;
+        const gradient = `detailAreaGradient-${++chartUid}`;
+        const labels = coords.filter((_, i) => i === 0 || i === coords.length - 1 || (coords.length > 6 && i === Math.floor(coords.length / 2)))
+            .map(p => `<text class="detail-chart-label" x="${p.x}" y="176" text-anchor="${p.x < width / 3 ? 'start' : p.x > width * 2 / 3 ? 'end' : 'middle'}">${safe(String(p.item.label || '').slice(5))}</text>`).join('');
+        const dots = coords.map(p => `<circle class="detail-chart-dot" cx="${p.x}" cy="${p.y}" r="3"><title>${safe(p.item.label)} · ${safe(formatter ? formatter(p.item.value) : number(p.item.value))}</title></circle>`).join('');
+        return `<svg class="detail-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="趋势图">
+            <defs><linearGradient id="${gradient}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--detail-accent)" stop-opacity=".28"/><stop offset="1" stop-color="var(--detail-accent)" stop-opacity=".015"/></linearGradient></defs>
+            <line class="detail-chart-grid" x1="${px}" y1="45" x2="${width-px}" y2="45"/><line class="detail-chart-grid" x1="${px}" y1="95" x2="${width-px}" y2="95"/><line class="detail-chart-grid" x1="${px}" y1="145" x2="${width-px}" y2="145"/>
+            <path d="${area}" fill="url(#${gradient})"/><path class="detail-chart-line" d="${path}"/>${dots}${labels}</svg>`;
+    }
+
+    function barChart(values, labels) {
+        const data = Array.isArray(values) ? values.map(finite) : [];
+        const max = Math.max(...data, 1);
+        return `<div class="detail-bars">${data.map((value, index) => `<div class="detail-bar-col"><span class="detail-bar-value">${number(value)}</span><span class="detail-bar-track"><i class="detail-bar-fill" style="height:${Math.max(2, value / max * 100)}%"></i></span><span class="detail-bar-label">${safe(labels[index] || '')}</span></div>`).join('')}</div>`;
+    }
+
+    function listRow(icon, title, sub, value) {
+        return `<div class="detail-list-row"><span class="detail-list-icon"><i class="fa-solid ${icon}"></i></span><span class="detail-list-main"><strong class="detail-list-title">${safe(title)}</strong><small class="detail-list-sub">${safe(sub)}</small></span>${value ? `<b class="detail-list-value">${safe(value)}</b>` : ''}</div>`;
+    }
+
+    function activeUserRow(item, index) {
+        const userId = String(item.UserId || '');
+        const name = item.UserName || '未知用户';
+        const initial = String(name).trim().slice(0, 1).toUpperCase() || '?';
+        const avatar = userId
+            ? `<img src="/api/proxy/user_image/${encodeURIComponent(userId)}" alt="" loading="lazy" onerror="this.remove()">`
+            : '';
+        return `<div class="detail-list-row detail-user-row"><span class="detail-user-rank">${index + 1}</span><span class="detail-user-avatar"><b>${safe(initial)}</b>${avatar}</span><span class="detail-list-main"><strong class="detail-list-title">${safe(name)}</strong><small class="detail-list-sub">${number(item.Plays)} 次播放</small></span><b class="detail-list-value">${safe(hours(item.TotalTime))}</b></div>`;
+    }
+
+    function posterStrip(items) {
+        if (!Array.isArray(items) || !items.length) return empty('fa-photo-film', '暂无最近入库', '有新内容进入媒体库后会显示在这里');
+        return `<div class="detail-poster-strip">${items.slice(0, 12).map(item => {
+            const id = item.SeriesId || item.Id || '';
+            const name = item.Name || '未知内容';
+            const src = `/api/proxy/smart_image?item_id=${encodeURIComponent(id)}&type=Primary&name=${encodeURIComponent(name)}`;
+            return `<div class="detail-poster"><img src="${src}" alt="" loading="lazy" onerror="this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='12px'"><span>${safe(name)}</span></div>`;
+        }).join('')}</div>`;
+    }
+
+    function libraryGrid(libraries) {
+        if (!Array.isArray(libraries) || !libraries.length) return empty('fa-folder-open', '暂无媒体库', '请检查 Emby 连接和媒体库权限');
+        return `<div class="detail-library-grid">${libraries.map(item => {
+            const id = String(item.Id || '');
+            const name = item.Name || '未命名媒体库';
+            const tag = item.ImageTag || '';
+            const version = tag ? `?v=${encodeURIComponent(tag)}` : '';
+            const src = `/api/proxy/image/${encodeURIComponent(id)}/primary${version}`;
+            const count = item.Count == null ? '读取失败' : `${number(item.Count)} ${item.CountUnit || '项'}`;
+            return `<article class="detail-library-card"><button type="button" class="detail-library-main" data-detail-library-id="${safe(id)}" aria-label="进入 ${safe(name)}"><img src="${src}" alt="" loading="lazy" onerror="this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='18px'"><span class="detail-library-shade"></span><span class="detail-library-copy"><strong>${safe(name)}</strong><small>${safe(count)}</small></span></button><div class="detail-library-actions"><button type="button" data-detail-library-id="${safe(id)}" title="进入 Emby 媒体库"><i class="fa-solid fa-arrow-up-right-from-square"></i></button></div></article>`;
+        }).join('')}</div>`;
+    }
+
+    async function get(url, force) {
+        return fetchJSON(url, { noCache: Boolean(force), cacheTTL: 45000 });
+    }
+
+    async function loadStorage(force) {
+        const [dashboardRes, librariesRes, latestRes] = await Promise.all([
+            get('/api/stats/dashboard', force), get('/api/stats/library_details', force), get('/api/stats/latest?limit=12', force)
+        ]);
+        const data = dashboardRes.data || {}, lib = data.library || {};
+        const libraries = Array.isArray(librariesRes.data) ? librariesRes.data : [];
+        const latest = Array.isArray(latestRes.data) ? latestRes.data : [];
+        const valid = ['movie','series','episode'].every(key => typeof lib[key] === 'number' && Number.isInteger(lib[key]) && lib[key] >= 0);
+        const total = valid ? finite(lib.movie) + finite(lib.series) + finite(lib.episode) : null;
+        const status = data.library_status?.state || 'ready';
+        const notice = status === 'stale' ? '<div class="detail-notice is-warning">暂用上次统计，后台正在重试。</div>' : (status === 'unavailable' ? '<div class="detail-notice is-warning">统计暂不可用，请稍后刷新。</div>' : '');
+        const value = input => valid ? number(input) : '—';
+        return `${notice}<div class="detail-kpi-grid four">${kpi('fa-film','电影',value(lib.movie),'完整电影条目')}${kpi('fa-tv','剧集',value(lib.series),'系列作品')}${kpi('fa-layer-group','总集数',value(lib.episode),'剧集单集')}${kpi('fa-photo-film','馆藏合计',value(total),'全部媒体条目')}</div>
+            <section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">媒体库分布</h3><span class="detail-section-note">封面与顶层资源数量 · 5 分钟缓存</span></div>${libraryGrid(libraries)}</section>
+            <section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">最近入库</h3><span class="detail-section-note">最近 ${latest.length} 项</span></div>${posterStrip(latest)}</section>`;
+    }
+
+    function weatherValue(current, ...keys) {
+        for (const key of keys) {
+            const value = current ? current[key] : undefined;
+            if (value !== undefined && value !== null && value !== '' && value !== '--') return value;
+        }
+        return '—';
+    }
+
+    async function loadWeather(force) {
+        const city = localStorage.getItem('ep_weather_city') || '北京';
+        let response = await get(`/api/system/weather?city=${encodeURIComponent(city)}`, force);
+        let payload = response && response.success ? response.data : null;
+        if (!payload) {
+            try {
+                const cached = JSON.parse(localStorage.getItem('ep_weather_cache_v3') || '{}');
+                if (cached.data && (!cached.city || cached.city === city)) payload = {current_condition:[cached.data], forecast:cached.forecast || []};
+            } catch (_) {}
+        }
+        if (!payload) return empty('fa-cloud-sun', '天气数据正在准备', '稍后刷新，或前往系统设置检查天气数据源');
+        const current = (payload.current_condition || [])[0] || {};
+        const forecast = Array.isArray(payload.forecast) ? payload.forecast : [];
+        const rawDesc = current.lang_zh?.[0]?.value || current.weatherDesc?.[0]?.value || '未知天气';
+        const desc = typeof translateWeatherDesc === 'function' ? translateWeatherDesc(rawDesc) : rawDesc;
+        const icon = typeof getWeatherIcon === 'function' ? getWeatherIcon(desc) : '🌤️';
+        const temp = weatherValue(current, 'temp_C');
+        const feels = weatherValue(current, 'FeelsLikeC', 'feelsLike');
+        const humidity = weatherValue(current, 'humidity');
+        const wind = weatherValue(current, 'windspeedKmph', 'windSpeed');
+        const windDir = weatherValue(current, 'winddir16Point', 'windDir');
+        const visibility = weatherValue(current, 'visibility');
+        const pressure = weatherValue(current, 'pressure');
+        const forecastHtml = forecast.length ? `<div class="detail-weather-forecast">${forecast.slice(0, 7).map((day, index) => {
+            const dayDesc = typeof translateWeatherDesc === 'function' ? translateWeatherDesc(day.desc || '') : (day.desc || '未知');
+            const dayIcon = typeof getWeatherIcon === 'function' ? getWeatherIcon(dayDesc) : '🌤️';
+            const date = day.date ? new Date(`${day.date}T00:00:00`) : null;
+            const label = index === 0 ? '今天' : date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString('zh-CN',{weekday:'short'}) : `第${index+1}天`;
+            return `<article class="detail-weather-day"><span>${safe(label)}</span><b>${safe(dayIcon)}</b><strong>${safe(day.max)}° <em>${safe(day.min)}°</em></strong><small>${safe(dayDesc)}</small></article>`;
+        }).join('')}</div>` : empty('fa-calendar-days','暂无天气预报','当前数据源只返回了实时天气');
+        return `<section class="detail-weather-hero"><div class="detail-weather-main"><span class="detail-weather-icon">${safe(icon)}</span><div><small>${safe(city)} · ${safe(desc)}</small><strong>${safe(temp)}°</strong><span>体感 ${safe(feels)}°</span></div></div><div class="detail-weather-summary">${kpi('fa-droplet','湿度',humidity === '—' ? '—' : `${humidity}%`,'空气湿润程度')}${kpi('fa-wind','风况',wind === '—' ? '—' : `${wind} km/h`,windDir === '—' ? '实时风速' : windDir)}${kpi('fa-eye','能见度',visibility === '—' ? '—' : `${visibility} km`,'当前观测')}${kpi('fa-gauge-high','气压',pressure === '—' ? '—' : `${pressure} hPa`,'海平面气压')}</div></section>
+            <section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">未来天气</h3><span class="detail-section-note">数据源提供的最新预报</span></div>${forecastHtml}</section>`;
+    }
+
+    async function loadOperations(period, force) {
+        const [posterRes, usersRes] = await Promise.all([
+            get(`/api/stats/poster_data?period=${encodeURIComponent(period)}`, force),
+            get(`/api/stats/top_users_list?period=${encodeURIComponent(period)}`, force)
+        ]);
+        const data = posterRes.data || {}, users = Array.isArray(usersRes.data) ? usersRes.data : [];
+        const daily = (data.daily_stats || []).sort((a,b) => String(a.date).localeCompare(String(b.date))).map(item => ({label:item.date, value:finite(item.duration)/3600}));
+        const top = Array.isArray(data.top_list) ? data.top_list : [];
+        return `<div class="detail-kpi-grid four">${kpi('fa-play','播放次数',number(data.plays),'当前所选周期')}${kpi('fa-clock','观看时长',`${number(data.hours)} h`,'累计有效播放')}${kpi('fa-users','上榜用户',number(users.length), '观看时长前列')}${kpi('fa-fire','连续活跃',`${number(data.streak_days)} 天`,'全站活跃节奏')}</div>
+            <div class="detail-section-grid"><section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">每日观看趋势</h3><span class="detail-section-note">单位：小时</span></div>${lineChart(daily, value => `${finite(value).toFixed(1)} h`)}</section>
+            <section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">活跃用户</h3><span class="detail-section-note">按观看时长</span></div><div class="detail-list">${users.length ? users.map(activeUserRow).join('') : empty('fa-users','暂无活跃用户','当前周期没有播放记录')}</div></section></div>
+            <section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">热门内容</h3><span class="detail-section-note">当前周期 Top ${top.length}</span></div><div class="detail-list">${top.length ? top.slice(0, 6).map((item, index) => listRow('fa-clapperboard', `${index + 1}. ${item.ItemName || '未知内容'}`, `${number(item.Count)} 次播放`, hours(item.Duration))).join('') : empty('fa-clapperboard','暂无排行数据','当前周期还没有足够记录')}</div></section>`;
+    }
+
+    function calendarStatus(status) {
+        return {
+            ready: ['已入库', 'is-ready'], missing: ['缺失', 'is-missing'],
+            today: ['今日更新', 'is-today'], upcoming: ['待播', 'is-upcoming']
+        }[status] || ['待确认', 'is-upcoming'];
+    }
+
+    function calendarEpisode(item) {
+        const episode = typeof item.episode === 'string'
+            ? item.episode.split('-').map(value => `E${String(value).padStart(2, '0')}`).join('–')
+            : `E${String(item.episode || 0).padStart(2, '0')}`;
+        return `S${String(item.season || 0).padStart(2, '0')}${episode}`;
+    }
+
+    async function loadCalendar(period, force) {
+        const offset = Number.parseInt(period || '0', 10) || 0;
+        const response = await fetchJSON(`/api/calendar/weekly?offset=${offset}&refresh=${force ? 'true' : 'false'}`, {noCache: true});
+        if (response.error || response.status === 'error') return {html: empty('fa-calendar-xmark', '追剧日历暂不可用', response.error || response.message || '请求失败'), updating: false};
+        const days = Array.isArray(response.days) ? response.days : [];
+        const items = days.flatMap(day => Array.isArray(day.items) ? day.items : []);
+        const counts = items.reduce((result, item) => {
+            const key = ['ready', 'missing', 'today', 'upcoming'].includes(item.status) ? item.status : 'upcoming';
+            result[key] += 1;
+            return result;
+        }, {ready: 0, missing: 0, today: 0, upcoming: 0});
+        const dayCards = days.map(day => {
+            const date = day.date ? new Date(`${day.date}T00:00:00`) : null;
+            const dateLabel = date && !Number.isNaN(date.getTime()) ? `${date.getMonth() + 1}/${date.getDate()}` : day.date || '—';
+            const episodes = Array.isArray(day.items) ? day.items : [];
+            const content = episodes.length ? episodes.map(item => {
+                const status = calendarStatus(item.status);
+                const poster = item.poster_path ? `https://image.tmdb.org/t/p/w185${item.poster_path}` : '/static/img/logo-app-2.png';
+                const note = item.ep_name || item.overview || item.series_overview || '暂无单集简介';
+                return `<article class="detail-calendar-item"><img src="${safe(poster)}" alt="" loading="lazy" onerror="this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='8px'"><div class="detail-calendar-copy"><div><strong>${safe(item.series_name || '未知剧集')}</strong><span class="detail-calendar-status ${status[1]}">${status[0]}</span></div><b>${safe(calendarEpisode(item))}</b><p>${safe(note)}</p></div></article>`;
+            }).join('') : `<div class="detail-calendar-rest"><i class="fa-solid fa-mug-hot"></i><span>${response.updating ? '排期正在后台查询' : response.warning ? '排期未能完整查询' : '暂无已公布排期'}</span></div>`;
+            return `<section class="detail-calendar-day${day.is_today ? ' is-today' : ''}"><header><div><span>${safe(day.weekday_cn || '')}</span><strong>${safe(dateLabel)}</strong></div><small>${episodes.length ? `${episodes.length} 部更新` : '休息日'}</small></header><div class="detail-calendar-items">${content}</div></section>`;
+        }).join('');
+        const progress = response.refresh_total ? ` · ${response.refresh_completed || 0}/${response.refresh_total}` : '';
+        const notice = response.progress_message || (response.updating ? `${response.refresh_phase || '后台正在查询'}${progress}。暂时保留可用旧排期，可以离开页面。` : response.warning || (!items.length ? response.empty_reason : ''));
+        const noticeKey = `${response.notice_id || response.date_range || period}:${response.updating ? 'progress' : response.warning || response.empty_reason || 'info'}`;
+        return {updating: Boolean(response.updating), html: `<div class="detail-calendar-hero"><div><span>追剧周视图</span><strong>${safe(response.date_range || '本周')}</strong><small>自动核对 TMDB 播出计划与 Emby 实际入库状态</small></div><i class="fa-solid fa-calendar-check"></i></div>
+            <div class="detail-kpi-grid four detail-calendar-kpis">${kpi('fa-layer-group','本周更新',number(items.length),'合并同剧连续集')}${kpi('fa-circle-check','已入库',number(counts.ready),'已有本地文件')}${kpi('fa-triangle-exclamation','待补齐',number(counts.missing),'已播但尚未入库')}${kpi('fa-clock','待播出',number(counts.today + counts.upcoming),'今日及未来剧集')}</div>
+            ${notice && !calendarNoticeDismissed(noticeKey) ? `<div class="detail-calendar-rest" role="status" data-calendar-notice="${safe(noticeKey)}" style="display:flex;align-items:flex-start;gap:12px;text-align:left"><span style="flex:1">${safe(notice)}</span><button type="button" data-calendar-dismiss aria-label="关闭排期提示" title="仅关闭提示，不停止任务" class="w-7 h-7 shrink-0 rounded-lg hover:bg-gray-200/50 dark:hover:bg-white/10"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>` : ''}
+            <div class="detail-calendar-week">${dayCards || empty('fa-calendar-days','暂无已公布排期',response.empty_reason || '当前媒体库没有匹配到剧集')}</div>`};
+    }
+
+    function pushSystemSample(data) {
+        state.samples.push({label: new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit'}), cpu:finite(data.cpu), memory:finite(data.memory), disk:finite(data.disk)});
+        if (state.samples.length > 24) state.samples.shift();
+    }
+
+    async function loadSystem(force) {
+        const response = await get('/api/system/monitor', true);
+        const data = response.data || {};
+        pushSystemSample(data);
+        const samples = state.samples.map(item => ({label:item.label, value:item.cpu}));
+        const gauge = (label, value, icon) => `<div class="detail-gauge"><div class="detail-gauge-ring" style="--value:${Math.min(100, Math.max(0, finite(value)))}"><strong class="detail-gauge-value">${percent(value)}</strong></div><span class="detail-gauge-label"><i class="fa-solid ${icon} mr-1"></i>${safe(label)}</span></div>`;
+        return `<div class="detail-gauges">${gauge('CPU 使用率',data.cpu,'fa-microchip')}${gauge('内存占用',data.memory,'fa-memory')}${gauge('系统盘空间',data.disk,'fa-hard-drive')}</div>
+            <div class="detail-section-grid equal"><section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">CPU 实时变化</h3><span class="detail-section-note">详情开启期间 · 5秒采样</span></div>${lineChart(samples, percent)}</section>
+            <section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">状态判断</h3><span class="detail-section-note">最近采样</span></div><div class="detail-list">${[['CPU',data.cpu,'fa-microchip'],['内存',data.memory,'fa-memory'],['系统盘',data.disk,'fa-hard-drive']].map(item => listRow(item[2],`${item[0]} ${finite(item[1]) >= 85 ? '需要关注' : '运行平稳'}`,finite(item[1]) >= 85 ? '已超过 85% 建议检查资源占用' : '当前未触发高负载阈值',percent(item[1]))).join('')}</div></section></div>`;
+    }
+
+    async function loadAdded(force) {
+        const [statsRes, latestRes] = await Promise.all([get('/api/stats/recent_added', force), get('/api/stats/latest?limit=12', force)]);
+        const data = statsRes.data || {}, latest = Array.isArray(latestRes.data) ? latestRes.data : [];
+        const integer = value => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+        const valid = integer(data.total_this_week) && Array.isArray(data.trend) && data.trend.length === 7 && data.trend.every(integer) && data.trend.reduce((sum,value) => sum + Number(value), 0) === Number(data.total_this_week);
+        const trend = valid ? data.trend.map(Number) : [];
+        const status = data.state || 'ready';
+        const notice = status === 'stale' ? '<div class="detail-notice is-warning">暂用上次统计，后台正在重试。</div>' : (status === 'unavailable' ? '<div class="detail-notice is-warning">统计暂不可用，请稍后刷新。</div>' : '');
+        const busiest = Math.max(...trend, 0), busiestIndex = trend.indexOf(busiest);
+        const labels = ['周一','周二','周三','周四','周五','周六','周日'];
+        return `${notice}<div class="detail-kpi-grid">${kpi('fa-box-open','本周入库',valid ? number(data.total_this_week) : '—','电影、剧集与单集')}${kpi('fa-calendar-day','单日最高',valid ? number(busiest) : '—',valid ? (busiest ? labels[busiestIndex] : '本周暂无新增') : '等待统计恢复')}${kpi('fa-photo-film','最近内容',number(latest.length),'可查看的最近条目')}</div>
+            <div class="detail-section-grid"><section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">每日入库趋势</h3><span class="detail-section-note">本周一至周日</span></div>${valid ? barChart(trend, ['一','二','三','四','五','六','日']) : empty('fa-chart-column','统计暂不可用','恢复后显示本周趋势')}</section>
+            <section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">入库节奏</h3><span class="detail-section-note">自动分析</span></div><div class="detail-list">${listRow('fa-bolt', busiest ? `${labels[busiestIndex]}最活跃` : '等待新内容', busiest ? `当天新增 ${busiest} 项内容` : '本周尚未检测到入库', busiest ? `${busiest} 项` : '—')}${listRow('fa-chart-simple','周进度',`当前已记录 ${trend.filter(v=>v>0).length} 个入库日`,'本周')}</div></section></div>
+            <section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">最近入库内容</h3><span class="detail-section-note">最近进入媒体库的内容</span></div>${posterStrip(latest)}</section>`;
+    }
+
+    function sessionTitle(session) {
+        const item = session.NowPlayingItem || {};
+        return item.SeriesName ? `${item.SeriesName} · ${item.Name || ''}` : (item.Name || '未知内容');
+    }
+
+    async function loadNowPlaying(force) {
+        const response = await get('/api/stats/live', true);
+        const sessions = Array.isArray(response.data) ? response.data : [];
+        if (!sessions.length) return empty('fa-satellite-dish', '当前暂无播放', '有用户开始播放后，会在这里实时显示会话详情');
+        const direct = sessions.filter(s => !s.TranscodingInfo).length;
+        const transcode = sessions.length - direct;
+        const cards = sessions.map(session => {
+            const item = session.NowPlayingItem || {}, play = session.PlayState || {};
+            const total = finite(item.RunTimeTicks), current = finite(play.PositionTicks);
+            const progress = total > 0 ? Math.min(100, current / total * 100) : 0;
+            const imageId = item.PrimaryImageItemId || item.SeriesId || item.ParentId || item.Id || '';
+            const title = sessionTitle(session);
+            const src = `/api/proxy/smart_image?item_id=${encodeURIComponent(imageId)}&type=Primary&name=${encodeURIComponent(title)}`;
+            const method = session.TranscodingInfo ? '转码' : (play.PlayMethod === 'DirectStream' ? '直通' : '直连');
+            return `<article class="detail-session"><img class="detail-session-poster" src="${src}" alt="" loading="lazy" onerror="this.src='/static/img/logo-app-2.png';this.style.objectFit='contain';this.style.padding='8px'"><div class="min-w-0"><h3 class="detail-session-title">${safe(title)}</h3><div class="detail-session-meta"><span><i class="fa-solid fa-user mr-1"></i>${safe(session.UserName || '未知用户')}</span><span><i class="fa-solid fa-display mr-1"></i>${safe(session.DeviceName || session.Client || '未知设备')}</span><span><i class="fa-solid fa-clock mr-1"></i>${safe(formatTicks(current))} / ${safe(formatTicks(total))}</span></div><div class="detail-session-progress"><i style="width:${progress}%"></i></div></div><span class="detail-session-state">${safe(method)}</span></article>`;
+        }).join('');
+        return `<div class="detail-kpi-grid">${kpi('fa-circle-play','活跃会话',number(sessions.length),'当前正在播放')}${kpi('fa-link','直接播放',number(direct),'直连或直通')}${kpi('fa-gears','转码会话',number(transcode),transcode ? '正在消耗服务器资源' : '当前没有转码')}</div><div class="detail-list" style="margin-top:14px">${cards}</div>`;
+    }
+
+    async function render(force, poll = false) {
+        if (!state.kind) return;
+        clearTimeout(state.calendarTimer);
+        if (!poll) state.calendarPolls = 0;
+        const requestId = ++state.requestId;
+        const body = $('dashboard-detail-body');
+        const refresh = $('dashboard-detail-refresh');
+        if (!body) return;
+        if (!poll) body.innerHTML = '<div class="detail-loading"><i></i><i></i><i></i><i></i><i></i><i></i></div>';
+        refresh?.querySelector('i')?.classList.add('fa-spin');
+        try {
+            let html;
+            let calendarUpdating = false;
+            if (state.kind === 'storage') html = await loadStorage(force);
+            else if (state.kind === 'operations') html = await loadOperations(state.period, force);
+            else if (state.kind === 'calendar') {
+                const calendar = await loadCalendar(state.period, force);
+                html = calendar.html;
+                calendarUpdating = calendar.updating;
+            }
+            else if (state.kind === 'system') html = await loadSystem(force);
+            else if (state.kind === 'added') html = await loadAdded(force);
+            else if (state.kind === 'weather') html = await loadWeather(force);
+            else html = await loadNowPlaying(force);
+            if (requestId !== state.requestId || !state.kind) return;
+            body.innerHTML = html;
+            if (calendarUpdating && !document.hidden && ++state.calendarPolls <= 200) {
+                state.calendarTimer = setTimeout(() => {
+                    if (state.kind === 'calendar' && requestId === state.requestId) render(false, true);
+                }, 3000);
+            }
+            $('dashboard-detail-updated').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`;
+        } catch (error) {
+            if (requestId !== state.requestId) return;
+            body.innerHTML = empty('fa-triangle-exclamation', '详情加载失败', error.message || '请检查服务连接后重新刷新');
+        } finally {
+            refresh?.querySelector('i')?.classList.remove('fa-spin');
+        }
+    }
+
+    function renderPeriods(config) {
+        const container = $('dashboard-detail-periods');
+        container.innerHTML = (config.periods || []).map(([value, label]) => `<button type="button" class="dashboard-detail-period${state.period === value ? ' is-active' : ''}" data-detail-period="${safe(value)}">${safe(label)}</button>`).join('');
+    }
+
+    function renderFooter(config) {
+        $('dashboard-detail-footer').innerHTML = (config.links || []).map(([href, icon, label]) => `<a href="${href}" class="dashboard-detail-link"><i class="fa-solid ${icon}"></i>${safe(label)}<i class="fa-solid fa-arrow-right text-[8px] opacity-50"></i></a>`).join('');
+    }
+
+    function setTheme(config) {
+        const modal = $('dashboard-detail-modal');
+        modal.style.setProperty('--detail-accent', config.accent);
+        modal.style.setProperty('--detail-accent-rgb', config.rgb);
+        $('dashboard-detail-icon').innerHTML = `<i class="fa-solid ${config.icon}"></i>`;
+        $('dashboard-detail-title').textContent = config.title;
+        $('dashboard-detail-subtitle').textContent = config.subtitle;
+        $('dashboard-detail-kicker').textContent = config.kicker;
+    }
+
+    function open(kind, card) {
+        const config = CONFIG[kind];
+        if (!config) return;
+        const modal = $('dashboard-detail-modal'), panel = $('dashboard-detail-panel');
+        state.kind = kind;
+        state.period = config.defaultPeriod || '';
+        state.source = card;
+        if (kind === 'system') state.samples = [];
+        state.previousFocus = document.activeElement;
+        state.bodyOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        setTheme(config); renderPeriods(config); renderFooter(config);
+        const rect = card.getBoundingClientRect();
+        const x = (rect.left + rect.width / 2 - window.innerWidth / 2) * .18;
+        const y = (rect.top + rect.height / 2 - window.innerHeight / 2) * .18;
+        panel.style.setProperty('--detail-shift-x', `${x}px`);
+        panel.style.setProperty('--detail-shift-y', `${y}px`);
+        modal.classList.remove('is-closing');
+        modal.classList.add('is-open');
+        modal.setAttribute('aria-hidden', 'false');
+        requestAnimationFrame(() => requestAnimationFrame(() => modal.classList.add('is-visible')));
+        setTimeout(() => $('dashboard-detail-refresh')?.focus({preventScroll:true}), 260);
+        render(false);
+        startPolling();
+    }
+
+    function close() {
+        const modal = $('dashboard-detail-modal');
+        if (!modal || !state.kind) return;
+        clearInterval(state.timer); state.timer = null;
+        clearTimeout(state.calendarTimer);
+        state.requestId += 1;
+        modal.classList.add('is-closing');
+        modal.classList.remove('is-visible');
+        setTimeout(() => {
+            modal.classList.remove('is-open', 'is-closing');
+            modal.setAttribute('aria-hidden', 'true');
+            $('dashboard-detail-body').innerHTML = '';
+            document.body.style.overflow = state.bodyOverflow;
+            state.previousFocus?.focus?.({preventScroll:true});
+            state.kind = null; state.source = null;
+        }, 230);
+    }
+
+    function startPolling() {
+        clearInterval(state.timer);
+        if (state.kind === 'system') state.timer = setInterval(() => render(true), 5000);
+        else if (state.kind === 'nowplaying') state.timer = setInterval(() => render(true), 10000);
+    }
+
+    function init() {
+        document.querySelectorAll('[data-dashboard-detail]').forEach(card => {
+            card.tabIndex = 0;
+            card.setAttribute('role', 'button');
+            card.setAttribute('aria-label', `查看${CONFIG[card.dataset.dashboardDetail]?.title || ''}详情`);
+            card.addEventListener('click', event => {
+                const target = event.target;
+                if (target && typeof target.closest === 'function' && target.closest('button,a,input,select,textarea,.widget-drag-handle,[onclick]')) return;
+                open(card.dataset.dashboardDetail, card);
+            });
+            card.addEventListener('keydown', event => {
+                if (event.target !== card) return;
+                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(card.dataset.dashboardDetail, card); }
+            });
+        });
+        document.querySelectorAll('[data-detail-close]').forEach(element => element.addEventListener('click', close));
+        $('dashboard-detail-refresh')?.addEventListener('click', () => render(true));
+        $('dashboard-detail-periods')?.addEventListener('click', event => {
+            const target = event.target;
+            const button = target && typeof target.closest === 'function' ? target.closest('[data-detail-period]') : null;
+            if (!button || state.period === button.dataset.detailPeriod) return;
+            state.period = button.dataset.detailPeriod;
+            renderPeriods(CONFIG[state.kind]);
+            // 日历切周只读取对应周缓存；只有标题栏刷新按钮才强制重扫
+            // TMDB 与 Emby。否则连续切周会并发启动多轮全库扫描并触发反代超时。
+            render(state.kind !== 'calendar');
+        });
+        $('dashboard-detail-body')?.addEventListener('click', event => {
+            const target = event.target;
+            const dismiss = target && typeof target.closest === 'function' ? target.closest('[data-calendar-dismiss]') : null;
+            if (dismiss) { dismissCalendarDetailNotice(dismiss); return; }
+            const card = target && typeof target.closest === 'function' ? target.closest('[data-detail-library-id]') : null;
+            if (card && card.dataset.detailLibraryId && typeof jumpToLibrary === 'function') jumpToLibrary(card.dataset.detailLibraryId);
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && state.kind) close();
+            if (event.key === 'Tab' && state.kind) {
+                const panel = $('dashboard-detail-panel');
+                const focusable = panel ? Array.from(panel.querySelectorAll('button:not([disabled]),a[href]')) : [];
+                if (!focusable.length) return;
+                const first = focusable[0], last = focusable[focusable.length - 1];
+                if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+                else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+            }
+        });
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, {once:true});
+    else init();
+    window.openDashboardDetail = open;
+    window.closeDashboardDetail = close;
+})();

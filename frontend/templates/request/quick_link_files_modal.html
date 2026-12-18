@@ -1,0 +1,196 @@
+<dialog x-data="quickLinkFiles" @open-quick-link-files.window="show($event.detail)"
+        @click.self="$el.close()" @close="reset()" class="quick-files-dialog"
+        aria-labelledby="quick-files-heading">
+    <div class="quick-files-panel bg-white dark:bg-[#1C1C1E] text-gray-900 dark:text-gray-100">
+        <header class="flex items-center justify-between gap-4 px-5 py-4 border-b border-gray-100 dark:border-white/5">
+            <div class="flex items-center gap-3 min-w-0">
+                <span class="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 text-indigo-500 flex items-center justify-center shrink-0"><i class="fa-solid fa-folder-open"></i></span>
+                <div class="min-w-0">
+                    <h3 id="quick-files-heading" class="text-[17px] font-black">链接文件</h3>
+                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1 truncate" x-text="target?.title || ''"></p>
+                </div>
+            </div>
+            <button type="button" @click="$el.closest('dialog').close()" autofocus aria-label="关闭链接文件"
+                    class="quick-files-close bg-gray-100 dark:bg-[#2C2C2E] text-gray-500 hover:text-rose-500"><i class="fa-solid fa-xmark"></i></button>
+        </header>
+
+        <div class="quick-files-content">
+            <section x-show="data?.share_url" class="rounded-xl p-4 mb-4 bg-gray-50 dark:bg-black/10 border border-gray-100 dark:border-white/5">
+                <div class="flex items-center justify-between gap-3 mb-2">
+                    <span class="text-xs font-bold text-indigo-500" x-text="data?.source === 'hdhive' ? '自动接单 · 影巢 115 分享' : '用户提供的 115 分享'"></span>
+                    <button type="button" @click="copyShare()" class="text-xs font-bold text-gray-500 hover:text-indigo-500"><i class="fa-regular fa-copy mr-1"></i><span x-text="copyNotice || '复制分享'"></span></button>
+                </div>
+                <a :href="data?.share_url || null" target="_blank" rel="noopener noreferrer" class="block text-sm break-all text-gray-700 dark:text-gray-200 hover:underline" x-text="data?.share_url || ''"></a>
+                <div class="flex flex-wrap gap-x-5 gap-y-1 mt-2 text-xs text-gray-500 dark:text-gray-400">
+                    <span>提取码：<span class="font-mono font-bold" x-text="data?.receive_code || '无需提取码'"></span></span>
+                    <span>提交时间：<span x-text="submissionTime()"></span></span>
+                </div>
+            </section>
+
+            <nav aria-label="分享文件夹路径" class="flex flex-wrap items-center gap-1.5 mb-3 text-xs">
+                <template x-for="(crumb, index) in breadcrumbs" :key="crumb.id">
+                    <span class="inline-flex items-center gap-1.5 min-w-0">
+                        <i x-show="index > 0" class="fa-solid fa-chevron-right text-[9px] text-gray-400"></i>
+                        <button type="button" @click="goTo(index)" :disabled="loading || index === breadcrumbs.length - 1"
+                                class="max-w-full text-left break-all text-indigo-500 disabled:text-gray-500" :aria-current="index === breadcrumbs.length - 1 ? 'page' : null" x-text="crumb.name"></button>
+                    </span>
+                </template>
+            </nav>
+
+            <div x-show="loading" class="py-14 text-center text-sm text-gray-400" role="status">
+                <i class="fa-solid fa-spinner fa-spin mr-2"></i>正在读取链接文件…
+            </div>
+            <div x-show="!loading && error" class="p-6 rounded-xl bg-rose-50 dark:bg-rose-500/10 text-center" role="alert">
+                <p class="text-sm text-rose-500" x-text="error"></p>
+                <button type="button" @click="load()" class="mt-4 px-4 py-2 rounded-lg bg-white dark:bg-[#2C2C2E] text-sm font-bold text-gray-600 dark:text-gray-300">重新读取</button>
+            </div>
+            <div x-show="!loading && !error && !items.length" class="py-14 text-center text-sm text-gray-400">
+                <i class="fa-regular fa-folder-open text-3xl mb-3 block"></i>这个文件夹是空的
+            </div>
+            <div x-show="!loading && !error && items.length" class="space-y-2" :aria-busy="loading">
+                <template x-for="(file, index) in items" :key="file.id + '_' + index">
+                    <button type="button" @click="enterDirectory(file)" :disabled="!file.is_dir" class="quick-file-row border border-gray-100 dark:border-white/5 bg-gray-50 dark:bg-black/10" :aria-label="(file.is_dir ? '打开文件夹 ' : '文件 ') + file.name">
+                        <span class="quick-file-icon" :class="file.is_dir ? 'text-amber-500 bg-amber-50 dark:bg-amber-500/10' : 'text-indigo-500 bg-indigo-50 dark:bg-indigo-500/10'"><i :class="fileIcon(file)"></i></span>
+                        <span class="flex-1 min-w-0 text-left">
+                            <span class="block text-[13px] font-bold break-all leading-relaxed" x-text="file.name"></span>
+                            <span class="block text-[11px] text-gray-400 mt-1" x-text="file.is_dir ? '文件夹' : formatSize(file.size)"></span>
+                        </span>
+                        <i x-show="file.is_dir" class="fa-solid fa-chevron-right text-xs text-gray-400"></i>
+                    </button>
+                </template>
+            </div>
+        </div>
+
+        <footer class="flex items-center justify-between gap-3 px-5 py-4 border-t border-gray-100 dark:border-white/5">
+            <p class="text-xs text-gray-400" x-text="loading ? '正在读取…' : error ? '文件列表暂不可用' : '当前目录共 ' + total + ' 项'"></p>
+            <div class="flex items-center gap-2">
+                <button type="button" @click="goTo(breadcrumbs.length - 2)" x-show="breadcrumbs.length > 1" :disabled="loading" class="quick-files-page text-gray-500 dark:text-gray-300">上一级</button>
+                <button type="button" @click="page(-1)" x-show="total > 100" :disabled="loading || offset === 0" class="quick-files-page text-gray-500 dark:text-gray-300">上一页</button>
+                <button type="button" @click="page(1)" x-show="total > 100" :disabled="loading || offset + 100 >= total" class="quick-files-page text-gray-500 dark:text-gray-300">下一页</button>
+            </div>
+        </footer>
+    </div>
+</dialog>
+<style>
+    /* Keep the parent space-y utilities from overriding modal centering. */
+    .quick-files-dialog { position: fixed; inset: 0; margin: auto !important; height: fit-content; width: min(760px, calc(100vw - 32px)); max-width: none; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); padding: 0; border: 0; border-radius: 24px; background: transparent; overflow: hidden; box-shadow: 0 24px 80px #0005; }
+    .quick-files-dialog::backdrop { background: #0009; backdrop-filter: blur(5px); }
+    .quick-files-panel { display: flex; flex-direction: column; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); }
+    .quick-files-content { padding: 20px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+    .quick-files-panel > header, .quick-files-panel > footer { flex-shrink: 0; }
+    .quick-files-close { display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; border: 0; border-radius: 50%; flex-shrink: 0; cursor: pointer; }
+    .quick-file-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px; border-radius: 14px; color: inherit; }
+    .quick-file-row:enabled { cursor: pointer; }
+    .quick-file-row:enabled:hover { border-color: #818cf8; }
+    .quick-file-row:disabled { opacity: 1; cursor: default; }
+    .quick-file-icon { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 10px; }
+    .quick-files-page { padding: 7px 10px; border: 1px solid #8883; border-radius: 9px; font-size: 11px; cursor: pointer; }
+    .quick-files-page:disabled { opacity: .35; cursor: default; }
+    .quick-files-dialog button:focus-visible, .quick-files-dialog a:focus-visible { outline: 2px solid #818cf8; outline-offset: 3px; }
+    body:has(.quick-files-dialog[open]) { overflow: hidden; }
+    @media (max-width: 600px) { .quick-files-dialog { width: calc(100vw - 16px); border-radius: 20px; } .quick-files-content { padding: 16px; } }
+</style>
+<script>
+document.addEventListener('alpine:init', () => {
+    Alpine.data('quickLinkFiles', () => ({
+        target: null, data: null, items: [], total: 0, offset: 0,
+        breadcrumbs: [{ id: '0', name: '全部文件' }], loading: false, error: '', copyNotice: '',
+        sequence: 0, controller: null,
+        show(item) {
+            this.target = { tmdb_id: item.tmdb_id, season: item.season || 0, event_id: item.event_id || 0, title: item.title || '', source: item.source || 'quick_import' };
+            this.data = null;
+            this.breadcrumbs = [{ id: '0', name: '全部文件' }];
+            this.offset = 0;
+            this.total = 0;
+            this.copyNotice = '';
+            if (!this.$el.open) this.$el.showModal();
+            this.load();
+        },
+        async load() {
+            if (!this.target) return;
+            const sequence = ++this.sequence;
+            this.controller?.abort();
+            const controller = new AbortController();
+            this.controller = controller;
+            this.loading = true;
+            this.error = '';
+            this.items = [];
+            const timeout = setTimeout(() => controller.abort(), 30000);
+            try {
+                const cid = this.breadcrumbs[this.breadcrumbs.length - 1].id;
+                const query = new URLSearchParams({ cid, offset: String(this.offset), source: this.target.source || 'quick_import', event_id: String(this.target.event_id || 0) });
+                const response = await fetch(`/api/manage/requests/${encodeURIComponent(this.target.tmdb_id)}/${encodeURIComponent(this.target.season)}/quick-import-files?${query}`, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal });
+                if (response.redirected || response.status === 401) throw new Error('登录已失效，请重新登录后读取文件');
+                if (response.status === 403) throw new Error('当前账号没有工单大厅权限，请联系管理员');
+                if (!(response.headers.get('content-type') || '').toLowerCase().includes('application/json')) throw new Error('文件接口返回异常，请稍后重试');
+                let result;
+                try { result = await response.json(); }
+                catch (_) { throw new Error('文件接口返回异常，请稍后重试'); }
+                if (sequence !== this.sequence) return;
+                if (!response.ok || result.status !== 'success') throw new Error(typeof result.detail === 'string' ? result.detail : result.message || '文件列表加载失败，请稍后重试');
+                this.data = result.data;
+                this.items = result.data.items || [];
+                this.total = Number(result.data.total || 0);
+            } catch (error) {
+                if (sequence === this.sequence) this.error = error.name === 'AbortError' ? '读取超时，请稍后重新读取' : error.message || '文件列表加载失败';
+            } finally {
+                clearTimeout(timeout);
+                if (sequence === this.sequence) { this.loading = false; this.controller = null; }
+            }
+        },
+        enterDirectory(file) {
+            if (this.loading || !file.is_dir) return;
+            this.breadcrumbs.push({ id: file.id, name: file.name });
+            this.offset = 0;
+            this.load();
+        },
+        goTo(index) {
+            if (this.loading || index < 0 || index >= this.breadcrumbs.length) return;
+            this.breadcrumbs = this.breadcrumbs.slice(0, index + 1);
+            this.offset = 0;
+            this.load();
+        },
+        page(direction) {
+            if (this.loading) return;
+            const next = this.offset + direction * 100;
+            if (next < 0 || next >= this.total) return;
+            this.offset = next;
+            this.load();
+        },
+        formatSize(size) {
+            let value = Number(size) || 0;
+            const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+            let index = 0;
+            while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; }
+            return value.toFixed(index ? 2 : 0) + ' ' + units[index];
+        },
+        fileIcon(file) {
+            if (file.is_dir) return 'fa-solid fa-folder';
+            return /\.(mkv|mp4|avi|ts|m2ts|mov|wmv|mpg|mpeg)$/i.test(file.name) ? 'fa-solid fa-file-video' : 'fa-regular fa-file';
+        },
+        submissionTime() {
+            const raw = this.data?.submitted_at;
+            if (!raw) return '';
+            const date = new Date(raw.replace(' ', 'T') + 'Z');
+            return Number.isNaN(date.getTime()) ? raw : date.toLocaleString('zh-CN', { hour12: false });
+        },
+        async copyShare() {
+            if (!this.data?.share_url) return;
+            try {
+                await navigator.clipboard.writeText(this.data.share_url + (this.data.receive_code ? ' 提取码：' + this.data.receive_code : ''));
+                this.copyNotice = '已复制';
+            } catch (_) { this.copyNotice = '请选中链接复制'; }
+        },
+        reset() {
+            ++this.sequence;
+            this.controller?.abort();
+            this.controller = null;
+            this.loading = false;
+            this.target = null;
+            this.data = null;
+            this.items = [];
+        },
+        destroy() { this.reset(); },
+    }));
+});
+</script>

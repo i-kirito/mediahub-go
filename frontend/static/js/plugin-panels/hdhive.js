@@ -1,0 +1,620 @@
+(function () {
+    'use strict';
+
+    const state = {
+        dashboard: null,
+        activeTab: 'overview',
+        pollTimer: null,
+        refreshPolls: 0
+    };
+    let noticeTimer = null;
+
+    const esc = value => String(value ?? '').replace(/[&<>'"]/g, char => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
+    })[char]);
+
+    const accountCheckinOptions = [
+        { value: 'off', label: '关闭自动签到', icon: 'fa-ban' },
+        { value: 'normal', label: '普通签到', icon: 'fa-calendar-check' },
+        { value: 'gambler', label: '赌狗模式', icon: 'fa-dice' }
+    ];
+
+    function customSelectMarkup(id, value, options, extraData = '') {
+        const selected = options.find(option => String(option.value) === String(value)) || options[0];
+        return `<div class="hdhive-select" data-hdhive-select data-select-id="${esc(id)}" ${extraData}>
+            <input id="${esc(id)}" type="hidden" value="${esc(selected.value)}">
+            <button type="button" class="hdhive-select-trigger" data-hdhive-select-trigger aria-haspopup="listbox" aria-expanded="false">
+                <span data-hdhive-select-label>${esc(selected.label)}</span><i class="fa-solid fa-chevron-down hdhive-select-trigger-icon"></i>
+            </button>
+            <div class="hdhive-select-menu" role="listbox">${options.map(option => `
+                <button type="button" class="hdhive-select-option ${String(option.value) === String(selected.value) ? 'active' : ''}" data-hdhive-select-option data-value="${esc(option.value)}" data-label="${esc(option.label)}" aria-selected="${String(option.value) === String(selected.value)}">
+                    <i class="fa-solid ${esc(option.icon)}"></i><span>${esc(option.label)}</span>
+                </button>`).join('')}
+            </div>
+        </div>`;
+    }
+
+    function closeCustomSelect(wrapper) {
+        if (!wrapper) return;
+        wrapper.classList.remove('open', 'open-up');
+        wrapper.querySelector('[data-hdhive-select-trigger]')?.setAttribute('aria-expanded', 'false');
+    }
+
+    function closeAllCustomSelects(except = null) {
+        document.querySelectorAll('#hdhive-panel-modal .hdhive-select.open').forEach(wrapper => {
+            if (wrapper !== except) closeCustomSelect(wrapper);
+        });
+    }
+
+    function setCustomSelectValue(id, value) {
+        const input = document.getElementById(id);
+        const wrapper = input?.closest('.hdhive-select');
+        if (!input || !wrapper) return;
+        const targetValue = String(value);
+        const options = [...wrapper.querySelectorAll('[data-hdhive-select-option]')];
+        const selected = options.find(option => option.dataset.value === targetValue) || options[0];
+        if (!selected) return;
+        input.value = selected.dataset.value;
+        const label = wrapper.querySelector('[data-hdhive-select-label]');
+        if (label) label.textContent = selected.dataset.label || selected.textContent.trim();
+        options.forEach(option => {
+            const active = option === selected;
+            option.classList.toggle('active', active);
+            option.setAttribute('aria-selected', String(active));
+        });
+    }
+
+    function toggleCustomSelect(wrapper) {
+        const willOpen = !wrapper.classList.contains('open');
+        closeAllCustomSelects(wrapper);
+        if (!willOpen) {
+            closeCustomSelect(wrapper);
+            return;
+        }
+        wrapper.classList.add('open');
+        wrapper.querySelector('[data-hdhive-select-trigger]')?.setAttribute('aria-expanded', 'true');
+        const triggerRect = wrapper.querySelector('[data-hdhive-select-trigger]')?.getBoundingClientRect();
+        const menu = wrapper.querySelector('.hdhive-select-menu');
+        if (triggerRect && menu) {
+            const viewport = window.visualViewport;
+            const viewportTop = viewport?.offsetTop || 0;
+            const viewportBottom = viewportTop + (viewport?.height || window.innerHeight);
+            const availableBelow = viewportBottom - triggerRect.bottom;
+            const availableAbove = triggerRect.top - viewportTop;
+            const needed = Math.min(menu.scrollHeight || 180, 220) + 16;
+            wrapper.classList.toggle('open-up', availableBelow < needed && availableAbove > needed);
+        }
+    }
+
+    let viewportSyncFrame = null;
+
+    function syncHDHiveVisibleViewport() {
+        if (viewportSyncFrame) cancelAnimationFrame(viewportSyncFrame);
+        viewportSyncFrame = requestAnimationFrame(() => {
+            viewportSyncFrame = null;
+            const modal = document.getElementById('hdhive-panel-modal');
+            if (!modal) return;
+            const viewport = window.visualViewport;
+            const height = Math.max(1, Math.floor(viewport?.height || document.documentElement.clientHeight || window.innerHeight));
+            const top = Math.max(0, Math.floor(viewport?.offsetTop || 0));
+            modal.style.setProperty('--hdhive-visible-height', `${height}px`);
+            modal.style.setProperty('--hdhive-visible-top', `${top}px`);
+        });
+    }
+
+    window.addEventListener('resize', syncHDHiveVisibleViewport, { passive: true });
+    window.addEventListener('orientationchange', syncHDHiveVisibleViewport, { passive: true });
+    window.visualViewport?.addEventListener('resize', syncHDHiveVisibleViewport, { passive: true });
+    window.visualViewport?.addEventListener('scroll', syncHDHiveVisibleViewport, { passive: true });
+
+    document.addEventListener('click', event => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        const option = target.closest('#hdhive-panel-modal [data-hdhive-select-option]');
+        if (option) {
+            event.preventDefault();
+            const wrapper = option.closest('.hdhive-select');
+            const input = wrapper?.querySelector('input[type="hidden"]');
+            if (!wrapper || !input) return;
+            setCustomSelectValue(input.id, option.dataset.value);
+            closeCustomSelect(wrapper);
+            const accountId = Number(wrapper.dataset.accountId || 0);
+            if (accountId) hdhiveSaveAccountOptions(accountId, input.value);
+            return;
+        }
+        const trigger = target.closest('#hdhive-panel-modal [data-hdhive-select-trigger]');
+        if (trigger) {
+            event.preventDefault();
+            toggleCustomSelect(trigger.closest('.hdhive-select'));
+            return;
+        }
+        if (!target.closest('#hdhive-panel-modal .hdhive-select')) closeAllCustomSelects();
+    });
+
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') closeAllCustomSelects();
+    });
+
+    function hdhiveHideNotice() {
+        clearTimeout(noticeTimer);
+        noticeTimer = null;
+        document.getElementById('hdhive-panel-notice')?.classList.add('hidden');
+    }
+
+    function showPanelNotice(type, title, message) {
+        const notice = document.getElementById('hdhive-panel-notice');
+        if (!notice) return false;
+        const normalizedType = ['success', 'error', 'warning'].includes(type) ? type : 'warning';
+        notice.dataset.type = normalizedType;
+        const icons = { success: 'fa-circle-check', error: 'fa-circle-xmark', warning: 'fa-triangle-exclamation' };
+        const icon = notice.querySelector('[data-notice-icon]');
+        if (icon) icon.className = `fa-solid ${icons[normalizedType]}`;
+        notice.querySelector('[data-notice-title]').textContent = title || '操作提示';
+        notice.querySelector('[data-notice-message]').textContent = message || '';
+        notice.classList.remove('hidden');
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(hdhiveHideNotice, normalizedType === 'error' ? 8000 : 6000);
+        return true;
+    }
+
+    function toast(type, title, message) {
+        const modal = document.getElementById('hdhive-panel-modal');
+        const panelVisible = modal && !modal.classList.contains('hidden');
+        if (panelVisible && showPanelNotice(type, title, message)) return;
+        if (typeof window.showToast === 'function') window.showToast(type, title, message);
+    }
+
+    async function request(url, options = {}) {
+        const response = await fetch(url, options);
+        let body;
+        try { body = await response.json(); } catch (_) { body = {}; }
+        if (!response.ok) throw new Error(errorMessage(body) || `HTTP ${response.status}`);
+        return body;
+    }
+
+    function errorMessage(value) {
+        if (typeof value === 'string') return value.trim();
+        if (Array.isArray(value)) {
+            return value.map(errorMessage).filter(Boolean).join('；');
+        }
+        if (value && typeof value === 'object') {
+            for (const key of ['message', 'msg', 'detail', 'error']) {
+                const text = errorMessage(value[key]);
+                if (text) return text;
+            }
+        }
+        return '';
+    }
+
+    function accountName(account) {
+        return account.nickname || account.account_hint || `影巢账号 ${account.id}`;
+    }
+
+    function profileMeta(account) {
+        const profileData = account?.snapshots?.profile?.data || {};
+        return profileData.user_meta && typeof profileData.user_meta === 'object'
+            ? profileData.user_meta
+            : profileData;
+    }
+
+    function apiQuotaRemaining(account) {
+        const profileData = account?.snapshots?.profile?.data || {};
+        const quota = account?.snapshots?.quota?.data || {};
+        const vip = account?.snapshots?.vip?.data || {};
+        if (profileData.weekly_free_quota_unlimited || vip.unlimited) return '无限';
+        const remaining = profileData.weekly_free_quota_remaining
+            ?? vip.remaining
+            ?? quota.remaining
+            ?? quota.endpoint_remaining
+            ?? quota.daily_remaining;
+        return remaining ?? '-';
+    }
+
+    function formatAge(timestamp) {
+        if (!timestamp) return '尚未更新';
+        const seconds = Math.max(0, Math.floor(Date.now() / 1000 - Number(timestamp)));
+        if (seconds < 60) return '刚刚更新';
+        if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
+        if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`;
+        return `${Math.floor(seconds / 86400)} 天前`;
+    }
+
+    function formatExpiry(timestamp) {
+        if (!timestamp) return '授权有效期未知';
+        const seconds = Number(timestamp) - Date.now() / 1000;
+        if (seconds <= 0) return '授权已到期';
+        if (seconds < 86400) return `授权剩余 ${Math.max(1, Math.ceil(seconds / 3600))} 小时`;
+        return `授权剩余 ${Math.ceil(seconds / 86400)} 天`;
+    }
+
+    function formatNextCheckin(timestamp, enabled, authorized) {
+        if (!enabled) return '已关闭自动签到';
+        if (!authorized) return '等待重新授权';
+        if (!timestamp) return '等待生成签到计划';
+        const target = new Date(Number(timestamp) * 1000);
+        if (Number.isNaN(target.getTime())) return '等待生成签到计划';
+        const now = new Date();
+        const timeText = target.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+        const dayKey = value => `${value.getFullYear()}-${value.getMonth()}-${value.getDate()}`;
+        const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        if (target.getTime() <= now.getTime()) return `今日 ${timeText} · 等待执行`;
+        if (dayKey(target) === dayKey(now)) return `今天 ${timeText}`;
+        if (dayKey(target) === dayKey(tomorrow)) return `明天 ${timeText}`;
+        return target.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+
+    function statusBadge(status) {
+        const map = {
+            scheduled: ['等待签到', 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400'],
+            running: ['执行中', 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400'],
+            success: ['成功', 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'],
+            already: ['已签到', 'bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400'],
+            failed: ['失败', 'bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-400'],
+            queued: ['排队中', 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400'],
+            waiting: ['限速等待', 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400'],
+            blocked: ['已阻止', 'bg-purple-50 text-purple-600 dark:bg-purple-500/10 dark:text-purple-400']
+        };
+        const item = map[status] || [status || '未知', 'bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400'];
+        return `<span class="px-2 py-1 rounded-lg text-[9px] font-black ${item[1]}">${esc(item[0])}</span>`;
+    }
+
+    function renderSummary(data) {
+        const accounts = data.accounts || [];
+        const primary = accounts.find(item => item.is_primary) || accounts[0];
+        const pending = (data.unlock_jobs || []).filter(item => ['queued', 'waiting', 'running'].includes(item.status)).length;
+        const successToday = (data.checkins || []).filter(item => {
+            const today = new Date().toLocaleDateString('sv-SE');
+            return item.checkin_date === today && ['success', 'already'].includes(item.status);
+        }).length;
+        const cards = [
+            ['fa-users', 'text-blue-500', '账号', accounts.length],
+            ['fa-star', 'text-amber-500', '主账号', primary ? 1 : 0],
+            ['fa-calendar-check', 'text-emerald-500', '今日签到', successToday],
+            ['fa-list-check', 'text-purple-500', '等待任务', pending]
+        ];
+        document.getElementById('hdhive-summary-cards').innerHTML = cards.map(card => `
+            <div class="bg-white dark:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 p-4">
+                <div class="flex items-center justify-between"><span class="text-[10px] font-bold text-gray-400">${card[2]}</span><i class="fa-solid ${card[0]} ${card[1]}"></i></div>
+                <div class="mt-2 text-2xl font-black text-gray-800 dark:text-gray-100">${card[3]}</div>
+            </div>`).join('');
+
+        const primaryEl = document.getElementById('hdhive-primary-summary');
+        const usageEl = document.getElementById('hdhive-usage-summary');
+        const cacheTimeEl = document.getElementById('hdhive-cache-time');
+        if (!primary) {
+            primaryEl.innerHTML = '<div class="py-5 text-center"><i class="fa-solid fa-link-slash text-2xl opacity-30 block mb-2"></i>请在“账号”中绑定影巢账号</div>';
+            usageEl.textContent = '等待账号数据';
+            cacheTimeEl.textContent = '';
+            return;
+        }
+        const profile = primary.snapshots?.profile || { data: {} };
+        const meta = profileMeta(primary);
+        primaryEl.innerHTML = `
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center"><i class="fa-solid fa-user"></i></div>
+                <div class="min-w-0"><div class="text-[13px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(accountName(primary))}</div><div class="text-[10px] text-gray-400">${primary.authorized ? 'OAuth 已授权' : '需要重新授权'}</div></div>
+            </div>
+            <div class="grid grid-cols-3 gap-2 mt-4 text-center">
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2"><div class="text-[9px] text-gray-400">积分</div><div class="text-[13px] font-black text-amber-500">${esc(meta.points ?? '-')}</div></div>
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2"><div class="text-[9px] text-gray-400">累计签到</div><div class="text-[13px] font-black text-emerald-500">${esc(meta.signin_days_total ?? '-')}</div></div>
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2"><div class="text-[9px] text-gray-400">API 配额</div><div class="text-[13px] font-black text-blue-500">${esc(apiQuotaRemaining(primary))}</div></div>
+            </div>
+            <div class="mt-3 flex items-center gap-2 rounded-xl border border-emerald-100/80 dark:border-emerald-500/15 bg-emerald-50/50 dark:bg-emerald-500/5 px-3 py-2.5">
+                <i class="fa-regular fa-clock text-emerald-500 text-[11px]"></i><span class="text-[9px] text-gray-400">下次自动签到</span><strong class="ml-auto text-[10px] text-emerald-600 dark:text-emerald-400">${esc(formatNextCheckin(primary.next_checkin_at, primary.checkin_enabled, primary.authorized))}</strong>
+            </div>`;
+        cacheTimeEl.textContent = formatAge(profile.fetched_at);
+
+        const usage = primary.snapshots?.usage?.data || {};
+        usageEl.innerHTML = `<div class="grid grid-cols-3 gap-2 text-center">
+            <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">总调用</div><div class="text-lg font-black text-blue-500">${esc(usage.total_calls ?? 0)}</div></div>
+            <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">成功</div><div class="text-lg font-black text-emerald-500">${esc(usage.success_calls ?? 0)}</div></div>
+            <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">失败</div><div class="text-lg font-black text-red-500">${esc(usage.failed_calls ?? 0)}</div></div>
+        </div>`;
+    }
+
+    function renderAccounts(accounts) {
+        const list = document.getElementById('hdhive-account-list');
+        if (!accounts.length) {
+            list.innerHTML = '<div class="lg:col-span-2 py-14 text-center text-gray-400 bg-white dark:bg-[#2C2C2E] rounded-2xl border border-dashed border-gray-200 dark:border-white/10"><i class="fa-solid fa-user-plus text-3xl opacity-30 block mb-3"></i><p class="text-[12px] font-bold">还没有绑定影巢账号</p></div>';
+            return;
+        }
+        list.innerHTML = accounts.map(account => {
+            const profile = account.snapshots?.profile;
+            const meta = profileMeta(account);
+            const checkinMode = !account.checkin_enabled ? 'off' : account.checkin_mode === 'gambler' ? 'gambler' : 'normal';
+            return `<article class="bg-white dark:bg-[#2C2C2E] rounded-2xl border ${account.is_primary ? 'border-amber-300 dark:border-amber-500/30' : 'border-gray-100 dark:border-white/5'} p-4">
+                <div class="flex items-start gap-3">
+                    <div class="w-10 h-10 rounded-xl ${account.authorized ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500' : 'bg-red-50 dark:bg-red-500/10 text-red-500'} flex items-center justify-center shrink-0"><i class="fa-solid ${account.authorized ? 'fa-user-check' : 'fa-user-lock'}"></i></div>
+                    <div class="min-w-0 flex-1"><div class="flex items-center gap-2"><h5 class="text-[13px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(accountName(account))}</h5>${account.is_primary ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[8px] font-black">主账号</span>' : ''}</div><p class="text-[10px] text-gray-400 mt-1">积分 ${esc(meta.points ?? '-')} · ${account.authorized ? formatExpiry(account.refresh_expires_at) : '授权失效'} · ${formatAge(profile?.fetched_at)}</p></div>
+                </div>
+                <div class="grid grid-cols-2 gap-2 mt-4">
+                    <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2.5"><span class="text-[9px] text-gray-400 block mb-1">自动签到</span>${customSelectMarkup(`hdhive-account-checkin-${account.id}`, checkinMode, accountCheckinOptions, `data-account-id="${Number(account.id)}"`)}</div>
+                    <button data-hdhive-checkin-button="${account.id}" onclick="hdhiveCheckinAccount(${account.id}, '${account.checkin_mode === 'gambler' ? 'gambler' : 'normal'}')" class="rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold min-h-11 disabled:opacity-50 disabled:cursor-wait"><i class="fa-solid fa-calendar-check mr-1"></i><span>立即签到</span></button>
+                    <div class="col-span-2 flex items-center gap-2 rounded-xl border border-emerald-100/80 dark:border-emerald-500/15 bg-emerald-50/50 dark:bg-emerald-500/5 px-3 py-2.5">
+                        <i class="fa-regular fa-clock text-emerald-500 text-[11px]"></i><span class="text-[9px] text-gray-400">下次自动签到</span><strong class="ml-auto text-[10px] text-emerald-600 dark:text-emerald-400">${esc(formatNextCheckin(account.next_checkin_at, account.checkin_enabled, account.authorized))}</strong>
+                    </div>
+                </div>
+                <div class="flex flex-wrap gap-2 mt-3 pt-3 border-t border-gray-100 dark:border-white/5">
+                    ${account.is_primary ? '' : `<button onclick="hdhiveSetPrimary(${account.id})" class="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 text-amber-600 text-[10px] font-bold"><i class="fa-solid fa-star mr-1"></i>设为主账号</button>`}
+                    <button onclick="hdhiveAuthorize(${account.id})" class="px-3 py-2 rounded-lg bg-blue-50 dark:bg-blue-500/10 text-blue-600 text-[10px] font-bold"><i class="fa-solid fa-rotate mr-1"></i>重新授权/换号</button>
+                    <button onclick="hdhiveDeleteAccount(${account.id})" class="ml-auto px-3 py-2 rounded-lg bg-red-50 dark:bg-red-500/10 text-red-500 text-[10px] font-bold"><i class="fa-solid fa-trash mr-1"></i>移除</button>
+                </div>
+            </article>`;
+        }).join('');
+    }
+
+    function fillSettings(settings) {
+        document.getElementById('hdhive-unlock-limit-enabled').checked = !!settings.unlock_limit_enabled;
+        document.getElementById('hdhive-unlock-points-limit').value = settings.unlock_points_limit ?? 10;
+        document.getElementById('hdhive-hide-over-limit').checked = !!settings.hide_over_limit;
+        document.getElementById('hdhive-allow-unknown-points').checked = !!settings.allow_unknown_points;
+        document.getElementById('hdhive-rate-count').value = settings.unlock_rate_count ?? 3;
+        setCustomSelectValue('hdhive-rate-window', String(settings.unlock_rate_window_seconds ?? 60));
+        document.getElementById('hdhive-expiry-enabled').checked = !!settings.expiry_reminder_enabled;
+        setCustomSelectValue('hdhive-expiry-interval', String(settings.expiry_reminder_interval_hours ?? 6));
+    }
+
+    function renderCheckins(items) {
+        document.getElementById('hdhive-checkin-count').textContent = `最近 ${items.length} 条`;
+        const list = document.getElementById('hdhive-checkin-list');
+        if (!items.length) {
+            list.innerHTML = '<div class="py-12 text-center text-gray-400 text-[12px]">暂无签到记录</div>';
+            return;
+        }
+        list.innerHTML = items.map(item => `<div class="bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0"><i class="fa-solid ${item.mode === 'gambler' ? 'fa-dice' : 'fa-calendar-check'}"></i></div>
+            <div class="min-w-0 flex-1"><div class="text-[12px] font-bold text-gray-800 dark:text-gray-200 truncate">${esc(item.nickname || item.account_hint || `账号 ${item.account_id}`)}</div><div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc(item.checkin_date)} · ${item.trigger_type === 'manual' ? '手动' : '自动'} · ${esc(item.message || '等待执行')}</div></div>
+            <div class="text-right shrink-0">${statusBadge(item.status)}<div class="mt-1 text-[10px] font-bold ${item.points_delta >= 0 ? 'text-emerald-500' : 'text-red-500'}">${item.points_delta ? `${item.points_delta > 0 ? '+' : ''}${item.points_delta} 分` : ''}</div></div>
+        </div>`).join('');
+    }
+
+    function renderJobs(items) {
+        document.getElementById('hdhive-job-count').textContent = `最近 ${items.length} 条`;
+        const list = document.getElementById('hdhive-job-list');
+        if (!items.length) {
+            list.innerHTML = '<div class="py-12 text-center text-gray-400 text-[12px]">暂无解锁任务</div>';
+            return;
+        }
+        list.innerHTML = items.map(item => {
+            const result = item.result_data && typeof item.result_data === 'object' ? item.result_data : {};
+            const title = item.title || result.title || result.resource_title || item.slug;
+            const points = item.points_cost ?? result.points_cost ?? result.unlock_points;
+            return `<div class="bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-500/10 text-purple-500 flex items-center justify-center shrink-0"><i class="fa-solid fa-key"></i></div>
+            <div class="min-w-0 flex-1"><div class="text-[12px] font-bold text-gray-800 dark:text-gray-200 truncate">${esc(title)}</div><div class="text-[10px] text-gray-400 mt-0.5 truncate">#${item.id} · ${esc(item.origin)}${item.error_message ? ` · ${esc(item.error_message)}` : ''}</div></div>
+            <div class="text-right shrink-0">${statusBadge(item.status)}<div class="mt-1 text-[9px] text-gray-400">${points == null ? '积分未知' : `${esc(points)} 积分`}</div></div>
+        </div>`;
+        }).join('');
+    }
+
+    function renderDashboard(body) {
+        state.dashboard = body.data || {};
+        document.getElementById('hdhive-panel-loading').classList.add('hidden');
+        document.getElementById('hdhive-panel-error').classList.add('hidden');
+        renderSummary(state.dashboard);
+        renderAccounts(state.dashboard.accounts || []);
+        fillSettings(state.dashboard.settings || {});
+        renderCheckins(state.dashboard.checkins || []);
+        renderJobs(state.dashboard.unlock_jobs || []);
+        hdhiveSwitchTab(state.activeTab);
+
+        const hasPendingJobs = (state.dashboard.unlock_jobs || []).some(item => ['queued', 'waiting', 'running'].includes(item.status));
+        const needsRefreshPoll = (state.dashboard.refreshing || []).length > 0
+            || (state.dashboard.accounts || []).some(account => account.authorized && account.stale);
+        if (hasPendingJobs) {
+            clearTimeout(state.pollTimer);
+            state.pollTimer = setTimeout(() => hdhiveLoadDashboard(false, true), 5000);
+        } else if (needsRefreshPoll && state.refreshPolls < 4) {
+            state.refreshPolls += 1;
+            clearTimeout(state.pollTimer);
+            state.pollTimer = setTimeout(() => hdhiveLoadDashboard(false, true), 1500);
+        }
+    }
+
+    async function hdhiveLoadDashboard(showLoading = false, quiet = false) {
+        if (showLoading || !state.dashboard) {
+            document.getElementById('hdhive-panel-loading').classList.remove('hidden');
+            document.querySelectorAll('[data-hdhive-section]').forEach(section => section.classList.add('hidden'));
+        }
+        try {
+            const body = await request(`/api/plugins/hdhive/dashboard?refresh=${quiet ? '0' : '1'}`, { cache: 'no-store' });
+            if (body.status !== 'success') throw new Error(errorMessage(body) || '加载失败');
+            renderDashboard(body);
+        } catch (error) {
+            if (!quiet) {
+                document.getElementById('hdhive-panel-loading').classList.add('hidden');
+                const errorEl = document.getElementById('hdhive-panel-error');
+                errorEl.classList.remove('hidden');
+                errorEl.querySelector('[data-message]').textContent = error.message;
+            }
+        }
+    }
+
+    function openHDHivePanel() {
+        const modal = document.getElementById('hdhive-panel-modal');
+        const content = document.getElementById('hdhive-panel-content');
+        if (!modal || !content) return;
+        state.activeTab = window.AppRuntime?.uiState?.tab(
+            'hdhive-panel',
+            ['overview', 'accounts', 'settings', 'checkins', 'jobs'],
+            state.activeTab
+        ) || state.activeTab;
+        syncHDHiveVisibleViewport();
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+        document.body.classList.add('overflow-hidden', 'hdhive-panel-open');
+        requestAnimationFrame(() => {
+            modal.classList.remove('opacity-0');
+            content.classList.remove('scale-95');
+        });
+        state.refreshPolls = 0;
+        if (state.dashboard) renderDashboard({ data: state.dashboard });
+        hdhiveLoadDashboard(!state.dashboard);
+    }
+
+    function closeHDHivePanel() {
+        const modal = document.getElementById('hdhive-panel-modal');
+        const content = document.getElementById('hdhive-panel-content');
+        if (!modal || !content) return;
+        clearTimeout(state.pollTimer);
+        closeAllCustomSelects();
+        modal.classList.add('opacity-0');
+        content.classList.add('scale-95');
+        setTimeout(() => {
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+            document.body.classList.remove('overflow-hidden', 'hdhive-panel-open');
+        }, 200);
+    }
+
+    function hdhiveSwitchTab(tab) {
+        state.activeTab = tab;
+        window.AppRuntime?.uiState?.saveTab('hdhive-panel', tab);
+        closeAllCustomSelects();
+        document.querySelectorAll('[data-hdhive-section]').forEach(section => {
+            section.classList.toggle('hidden', section.dataset.hdhiveSection !== tab);
+        });
+        document.querySelectorAll('[data-hdhive-tab]').forEach(button => {
+            const active = button.dataset.hdhiveTab === tab;
+            button.classList.toggle('bg-emerald-50', active);
+            button.classList.toggle('dark:bg-emerald-500/10', active);
+            button.classList.toggle('text-emerald-600', active);
+            button.classList.toggle('dark:text-emerald-400', active);
+            button.classList.toggle('text-gray-500', !active);
+            if (active && !document.getElementById('hdhive-panel-modal')?.classList.contains('hidden')) {
+                button.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+            }
+        });
+    }
+
+    async function hdhiveAuthorize(accountId = null) {
+        const popup = window.open('about:blank', '_blank', 'width=620,height=760');
+        try {
+            const suffix = accountId ? `?account_id=${encodeURIComponent(accountId)}` : '';
+            const body = await request(`/api/plugins/hdhive/oauth/authorize${suffix}`);
+            if (body.status !== 'success' || !body.data?.authorize_url) throw new Error(body.message || '授权初始化失败');
+            if (popup) popup.location.href = body.data.authorize_url;
+            else window.location.href = body.data.authorize_url;
+            const timer = setInterval(() => {
+                if (!popup || popup.closed) {
+                    clearInterval(timer);
+                    state.refreshPolls = 0;
+                    setTimeout(() => hdhiveLoadDashboard(false), 500);
+                }
+            }, 800);
+        } catch (error) {
+            if (popup) popup.close();
+            toast('error', '授权失败', error.message);
+        }
+    }
+
+    async function hdhiveSetPrimary(accountId) {
+        try {
+            const body = await request(`/api/plugins/hdhive/accounts/${accountId}/primary`, { method: 'POST' });
+            if (body.status !== 'success') throw new Error(body.message || '设置失败');
+            toast('success', '主账号已更新', '后续搜索和转存将使用该账号');
+            await hdhiveLoadDashboard(false);
+        } catch (error) { toast('error', '设置失败', error.message); }
+    }
+
+    async function hdhiveSaveAccountOptions(accountId, mode) {
+        try {
+            const body = await request(`/api/plugins/hdhive/accounts/${accountId}/options`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ checkin_enabled: mode !== 'off', checkin_mode: mode === 'gambler' ? 'gambler' : 'normal' })
+            });
+            if (body.status !== 'success') throw new Error(body.message || '保存失败');
+            toast('success', '签到设置已保存', mode === 'off' ? '该账号已关闭自动签到' : '每天 00:00～00:30 随机签到');
+            await hdhiveLoadDashboard(false, true);
+        } catch (error) { toast('error', '保存失败', error.message); }
+    }
+
+    async function hdhiveCheckinAccount(accountId, mode) {
+        const button = document.querySelector(`[data-hdhive-checkin-button="${Number(accountId)}"]`);
+        const label = button?.querySelector('span');
+        if (button) button.disabled = true;
+        if (label) label.textContent = '签到中…';
+        try {
+            const body = await request('/api/plugins/hdhive/checkin', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ account_id: accountId, is_gambler: mode === 'gambler' })
+            });
+            if (body.status !== 'success') throw new Error(body.message || '签到失败');
+            const points = Number(body.data?.points_earned || 0);
+            const pointsText = points > 0 ? `+${points}` : String(points);
+            toast('success', '签到完成', `${body.message || '签到请求已完成'} · 积分变化 ${pointsText}`);
+            await hdhiveLoadDashboard(false);
+        } catch (error) { toast('error', '签到失败', error.message); }
+        finally {
+            if (button?.isConnected) button.disabled = false;
+            if (label?.isConnected) label.textContent = '立即签到';
+        }
+    }
+
+    async function hdhiveDeleteAccount(accountId) {
+        const confirmed = await window.showConfirm({ type: 'warning', title: '移除影巢账号', message: '将删除该账号的本地授权 Token，确定继续吗？', confirmText: '移除' });
+        if (!confirmed) return;
+        try {
+            const body = await request(`/api/plugins/hdhive/accounts/${accountId}`, { method: 'DELETE' });
+            if (body.status !== 'success') throw new Error(body.message || '移除失败');
+            toast('success', '账号已移除', body.message);
+            await hdhiveLoadDashboard(false);
+        } catch (error) { toast('error', '移除失败', error.message); }
+    }
+
+    function hdhiveUseOfficialRate() {
+        document.getElementById('hdhive-rate-count').value = '1';
+        setCustomSelectValue('hdhive-rate-window', '180');
+    }
+
+    async function hdhiveSaveSettings() {
+        const button = document.getElementById('hdhive-save-settings-btn');
+        button.disabled = true;
+        try {
+            const payload = {
+                unlock_limit_enabled: document.getElementById('hdhive-unlock-limit-enabled').checked,
+                unlock_points_limit: Number(document.getElementById('hdhive-unlock-points-limit').value || 0),
+                hide_over_limit: document.getElementById('hdhive-hide-over-limit').checked,
+                allow_unknown_points: document.getElementById('hdhive-allow-unknown-points').checked,
+                unlock_rate_count: Number(document.getElementById('hdhive-rate-count').value || 3),
+                unlock_rate_window_seconds: Number(document.getElementById('hdhive-rate-window').value || 60),
+                expiry_reminder_enabled: document.getElementById('hdhive-expiry-enabled').checked,
+                expiry_reminder_interval_hours: Number(document.getElementById('hdhive-expiry-interval').value || 6)
+            };
+            const body = await request('/api/plugins/hdhive/settings', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+            });
+            if (body.status !== 'success') throw new Error(body.message || '保存失败');
+            toast('success', '设置已保存', '新的积分保护和限速规则已生效');
+            await hdhiveLoadDashboard(false, true);
+        } catch (error) { toast('error', '保存失败', error.message); }
+        finally { button.disabled = false; }
+    }
+
+    async function hdhiveRefreshAll() {
+        const button = document.getElementById('hdhive-refresh-btn');
+        button.disabled = true;
+        button.querySelector('i')?.classList.add('fa-spin');
+        try {
+            const body = await request('/api/plugins/hdhive/dashboard/refresh', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+            });
+            toast('success', '刷新已开始', body.message || '正在后台刷新账号数据');
+            state.refreshPolls = 0;
+            setTimeout(() => hdhiveLoadDashboard(false, true), 1000);
+        } catch (error) { toast('error', '刷新失败', error.message); }
+        finally {
+            button.disabled = false;
+            button.querySelector('i')?.classList.remove('fa-spin');
+        }
+    }
+
+    Object.assign(window, {
+        openHDHivePanel, closeHDHivePanel, hdhiveSwitchTab, hdhiveAuthorize,
+        hdhiveSetPrimary, hdhiveSaveAccountOptions, hdhiveCheckinAccount,
+        hdhiveDeleteAccount, hdhiveUseOfficialRate, hdhiveSaveSettings,
+        hdhiveRefreshAll, hdhiveLoadDashboard, hdhiveHideNotice
+    });
+})();
+
+window.PluginPanelLoader.register('hdhive', { open: window.openHDHivePanel });

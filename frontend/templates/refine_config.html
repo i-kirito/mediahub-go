@@ -1,0 +1,395 @@
+{% extends "layout.html" %}
+{% block title %}洗版设置 - MediaHub{% endblock %}
+{% block head %}
+
+<style id="ep-refine-ui-css">
+  .refine-page {
+    width: 100%;
+    max-width: 1800px;
+    margin: 0 auto;
+    padding: 1rem 1rem 6rem;
+  }
+  @media (min-width: 640px) {
+    .refine-page { padding-left: 1.5rem; padding-right: 1.5rem; }
+  }
+  @media (min-width: 768px) {
+    .refine-page { padding-left: 2rem; padding-right: 2rem; }
+  }
+  .refine-page .plans-page,
+  .refine-page .quality-shell {
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+  }
+
+  /* Force MediaHub solid white cards over Media Refiner translucent styles */
+  .refine-page .apple-card,
+  .refine-page .plan-rule-card,
+  .refine-page .review-card,
+  .refine-page .quality-panel,
+  .refine-page .plans-rules-section,
+  .refine-page .plans-review-section {
+    background: rgba(255,255,255,0.98) !important;
+    backdrop-filter: blur(18px) !important;
+    -webkit-backdrop-filter: blur(18px) !important;
+    border: 1px solid rgba(15, 23, 42, 0.06) !important;
+    box-shadow: 0 8px 28px -12px rgba(15, 23, 42, 0.12) !important;
+  }
+  html.dark .refine-page .apple-card,
+  html.dark .refine-page .plan-rule-card,
+  html.dark .refine-page .review-card,
+  html.dark .refine-page .quality-panel,
+  html.dark .refine-page .plans-rules-section,
+  html.dark .refine-page .plans-review-section {
+    background: rgba(28,28,30,0.94) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+    box-shadow: 0 10px 30px -14px rgba(0,0,0,0.55) !important;
+  }
+
+  .refine-page .apple-card {
+    border-radius: 24px !important;
+  }
+
+  .refine-stat-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0,1fr));
+    gap: 12px;
+  }
+  @media (min-width: 768px) {
+    .refine-stat-grid { grid-template-columns: repeat(4, minmax(0,1fr)); }
+  }
+  .refine-stat {
+    border-radius: 18px !important;
+    border: 1px solid rgba(226,232,240,0.95) !important;
+    background: #fff !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.04) !important;
+    padding: 14px 16px !important;
+  }
+  html.dark .refine-stat {
+    border-color: rgba(255,255,255,0.08) !important;
+    background: rgba(255,255,255,0.04) !important;
+    box-shadow: none !important;
+  }
+  .refine-stat-label {
+    font-size: 10px;
+    font-weight: 900;
+    color: #9ca3af;
+    margin-bottom: 6px;
+    letter-spacing: .02em;
+  }
+  .refine-stat-value {
+    font-size: 22px;
+    font-weight: 900;
+    color: #111827;
+    line-height: 1.1;
+  }
+  html.dark .refine-stat-value { color: #fff; }
+
+  .refine-action {
+    height: 40px;
+    padding: 0 14px;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid transparent;
+    transition: all .15s ease;
+    white-space: nowrap;
+  }
+  .refine-action:active { transform: scale(.96); }
+  .refine-action-primary {
+    background: #4f46e5 !important;
+    color: #fff !important;
+    box-shadow: 0 8px 18px rgba(79,70,229,.25);
+  }
+  .refine-action-primary:hover { background: #4338ca !important; }
+  .refine-action-secondary {
+    background: #fff !important;
+    color: #4b5563 !important;
+    border-color: rgba(226,232,240,.95) !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,.04);
+  }
+  .refine-action-secondary:hover { background: #f8fafc !important; }
+  html.dark .refine-action-secondary {
+    background: rgba(255,255,255,0.04) !important;
+    color: #e5e7eb !important;
+    border-color: rgba(255,255,255,0.08) !important;
+    box-shadow: none !important;
+  }
+  .refine-action-soft {
+    background: rgba(16,185,129,.12) !important;
+    color: #047857 !important;
+    border-color: rgba(16,185,129,.22) !important;
+  }
+  html.dark .refine-action-soft {
+    background: rgba(16,185,129,.14) !important;
+    color: #6ee7b7 !important;
+  }
+
+  /* section shells */
+  .refine-section {
+    border-radius: 24px !important;
+    background: rgba(255,255,255,0.98) !important;
+    border: 1px solid rgba(15, 23, 42, 0.06) !important;
+    box-shadow: 0 8px 28px -12px rgba(15, 23, 42, 0.12) !important;
+    padding: 16px !important;
+  }
+  html.dark .refine-section {
+    background: rgba(28,28,30,0.94) !important;
+    border-color: rgba(255,255,255,0.08) !important;
+  }
+
+  /* hide leftover internal page heroes if any remain */
+  .plans-overview,
+  .quality-hero { display: none !important; }
+
+  /* rule cards should look like EP nested white cards */
+  .refine-page .plan-rule-card {
+    border-radius: 18px !important;
+    border: 1px solid rgba(226,232,240,0.95) !important;
+    background: #fff !important;
+    box-shadow: 0 1px 3px rgba(15,23,42,0.05) !important;
+  }
+  html.dark .refine-page .plan-rule-card {
+    border-color: rgba(255,255,255,0.08) !important;
+    background: rgba(255,255,255,0.03) !important;
+  }
+
+  /* pending/review empty area */
+  .refine-page .plans-review-empty,
+  .refine-page #reviewEmpty,
+  .refine-page .review-empty {
+    background: #fff !important;
+    border: 1px dashed rgba(203,213,225,0.95) !important;
+    border-radius: 20px !important;
+  }
+  html.dark .refine-page .plans-review-empty,
+  html.dark .refine-page #reviewEmpty,
+  html.dark .refine-page .review-empty {
+    background: rgba(255,255,255,0.03) !important;
+    border-color: rgba(255,255,255,0.1) !important;
+  }
+</style>
+
+{% endblock %}
+{% block content %}
+{% set page_title = '洗版设置' %}
+{% set refine_tab = 'config' %}
+<div class="refine-page">
+  <div class="apple-card flex flex-col xl:flex-row items-start xl:items-center justify-between gap-5 w-full mb-4 p-5 md:p-6">
+    <div class="flex items-center gap-4 pl-1 shrink-0 w-full xl:w-auto min-w-0">
+      <div class="w-12 h-12 rounded-[14px] bg-gradient-to-br from-emerald-500 to-cyan-500 text-white flex items-center justify-center text-xl shadow-lg shadow-emerald-500/25 shrink-0">
+        <i class="fa-solid fa-gear"></i>
+      </div>
+      <div class="min-w-0">
+        <h2 class="text-xl md:text-[22px] font-bold tracking-tight text-gray-900 dark:text-white truncate">洗版设置</h2>
+        <div class="text-[12px] text-gray-500 mt-1 font-medium flex flex-wrap items-center gap-1.5">
+          <i class="fa-solid fa-sliders opacity-70"></i>
+          <span>此处仅保留洗版专属配置</span>
+        </div>
+      </div>
+    </div>
+    <div class="flex flex-col lg:flex-row items-stretch lg:items-center justify-end gap-3 w-full xl:flex-1">
+      <div class="flex flex-wrap items-center gap-2 justify-start lg:justify-end">
+        {% include 'refine_tabs.html' %}
+      </div>
+      <div class="flex flex-wrap items-center gap-2 justify-start lg:justify-end">
+        <a href="/settings" class="refine-action refine-action-secondary"><i class="fa-solid fa-sliders"></i><span>系统设置</span></a>
+        <button type="button" onclick="document.getElementById('configForm')?.requestSubmit()" class="refine-action refine-action-primary"><i class="fa-solid fa-check"></i><span>保存配置</span></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="max-w-4xl mx-auto w-full relative space-y-4">
+    <form id="configForm" class="space-y-4" onsubmit="return saveConfig(event)">
+      <div class="apple-card p-5 md:p-6">
+        <div class="flex items-start justify-between gap-3 mb-5">
+          <div>
+            <h3 class="font-bold text-sm flex items-center gap-2 text-gray-800 dark:text-gray-200">
+              <i class="fa-solid fa-arrow-right-arrow-left text-cyan-500"></i> 媒体转存统一配置
+            </h3>
+            <p class="text-[11px] text-gray-400 mt-1.5">洗版不再保存独立的 Cookie、目录或 CloudDrive2 Token。</p>
+          </div>
+          <span class="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-[10px] font-black text-emerald-600 dark:text-emerald-400 shrink-0">已集中管理</span>
+        </div>
+        <div class="rounded-2xl border border-amber-100 dark:border-amber-500/20 bg-amber-50/70 dark:bg-amber-500/5 p-4 mb-3 flex flex-col sm:flex-row sm:items-center gap-3">
+          <div class="w-11 h-11 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <i class="fa-solid fa-hive"></i>
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="text-[12px] font-black text-gray-800 dark:text-gray-100">影巢资源中心</div>
+            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-1 leading-relaxed">洗版搜索、资源解锁与转存统一使用系统影巢资源中心的官方主账号及官方解锁队列，本页不提供独立账号配置。</p>
+          </div>
+          <a href="/plugins" class="min-h-10 px-3 rounded-xl bg-white/90 dark:bg-white/5 border border-amber-100 dark:border-amber-500/20 text-[11px] font-bold text-amber-700 dark:text-amber-300 inline-flex items-center justify-center gap-1.5 shrink-0">
+            <i class="fa-solid fa-arrow-up-right-from-square"></i> 管理影巢账号
+          </a>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="rounded-2xl border border-cyan-100 dark:border-cyan-500/20 bg-cyan-50/70 dark:bg-cyan-500/5 p-4">
+            <div class="flex items-center gap-2 text-[12px] font-black text-gray-800 dark:text-gray-100">
+              <i class="fa-solid fa-cloud-arrow-up text-cyan-500"></i>
+              <span>115 网盘转存插件</span>
+            </div>
+            <p id="refinePageCloud115Status" class="text-[11px] font-bold text-cyan-700 dark:text-cyan-300 mt-2">正在读取...</p>
+            <p id="refinePageCloud115Folder" class="text-[10px] text-gray-500 dark:text-gray-400 mt-1 break-all">默认目录：读取中</p>
+            <a href="/plugins" class="mt-3 min-h-10 px-3 rounded-xl bg-white/90 dark:bg-white/5 border border-cyan-100 dark:border-cyan-500/20 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 inline-flex items-center justify-center gap-1.5">
+              <i class="fa-solid fa-puzzle-piece"></i> 前往插件中心配置
+            </a>
+          </div>
+          <div class="rounded-2xl border border-emerald-100 dark:border-emerald-500/20 bg-emerald-50/70 dark:bg-emerald-500/5 p-4">
+            <div class="flex items-center gap-2 text-[12px] font-black text-gray-800 dark:text-gray-100">
+              <i class="fa-solid fa-folder-tree text-emerald-500"></i>
+              <span>CloudDrive2</span>
+            </div>
+            <p id="refinePageCloudDriveStatus" class="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mt-2">正在读取...</p>
+            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-1">地址与 API Token 由系统设置统一保存。</p>
+            <a href="/settings#media-transfer" class="mt-3 min-h-10 px-3 rounded-xl bg-white/90 dark:bg-white/5 border border-emerald-100 dark:border-emerald-500/20 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center justify-center gap-1.5">
+              <i class="fa-solid fa-sliders"></i> 打开媒体转存设置
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <!-- 扫描专属 -->
+      <div class="apple-card p-5 md:p-6">
+        <h3 class="font-bold text-sm mb-5 flex items-center gap-2 text-gray-800 dark:text-gray-200">
+          <i class="fa-solid fa-sliders text-gray-500"></i> 扫描专属设置
+        </h3>
+        <div class="space-y-4">
+          <div>
+            <label class="block text-xs font-bold text-gray-500 mb-1.5">定时扫描间隔（小时，0=关闭）</label>
+            <input name="scan_schedule" class="w-full px-4 py-3 rounded-xl bg-gray-100 dark:bg-apple-hoverDark border border-gray-200 dark:border-white/5 text-sm outline-none focus:ring-2 focus:ring-brand-500" value="{{ config.scan_schedule or '0' }}">
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-gray-500 mb-2">排除的媒体库（质量扫描跳过）</label>
+            <div class="bg-gray-50 dark:bg-apple-hoverDark rounded-xl border border-gray-200 dark:border-white/5 p-3 max-h-64 overflow-y-auto space-y-1.5" id="libraryCheckboxes">
+              {% if libraries %}
+                {% for lib in libraries %}
+                <label class="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/50 dark:hover:bg-white/5 cursor-pointer transition-colors">
+                  <input type="checkbox" name="exclude_library" value="{{ lib.id }}" class="w-4 h-4 rounded border-gray-300 text-brand-500" {% if lib.excluded %}checked{% endif %}>
+                  <span class="text-sm text-gray-700 dark:text-gray-300 font-medium">{{ lib.name }}</span>
+                  <span class="text-[10px] text-gray-400 font-mono ml-auto">{{ lib.id }}</span>
+                </label>
+                {% endfor %}
+              {% else %}
+                <div class="text-sm text-gray-400 py-2 text-center">无法加载媒体库列表，请先在系统设置配置 Emby</div>
+              {% endif %}
+            </div>
+            <input type="hidden" name="exclude_library_ids" id="excludeLibraryIds" value="{{ config.exclude_library_ids or '' }}">
+          </div>
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2">
+        <a href="/settings" class="px-5 py-3 text-sm font-bold rounded-xl bg-gray-100 dark:bg-apple-hoverDark text-gray-600 dark:text-gray-300">系统设置</a>
+        <button type="submit" class="px-6 py-3 text-sm font-bold text-white bg-brand-500 hover:bg-brand-600 rounded-xl shadow-md shadow-brand-500/20"><i class="fa-solid fa-check mr-1"></i>保存洗版配置</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% include 'refine_common.html' %}
+<script src="/refiner-static/dashboard.js"></script>
+<script>
+(function(){
+  const _orig = window.showToast;
+  window.showToast = function(type, title, message){
+    if (typeof _orig === 'function') {
+      if (message === undefined) return _orig(type, title || '', '');
+      return _orig(type, title || '', message || '');
+    }
+  };
+})();
+
+function setText(id, val) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = val || '-';
+}
+
+async function loadConfig() {
+  try {
+    const resp = await fetch('/api/refiner/config');
+    const json = await resp.json();
+    if (json.status !== 'success') return;
+    const c = json.data || {};
+    const form = document.getElementById('configForm');
+    Array.from(form.elements).forEach(el => {
+      if (!el.name) return;
+      if (c[el.name] !== undefined && el.tagName === 'INPUT') el.value = c[el.name];
+      if (c[el.name] !== undefined && el.tagName === 'SELECT') el.value = c[el.name];
+    });
+    const excludedIds = String(c.exclude_library_ids || '').split(',').map(s => s.trim()).filter(Boolean);
+    document.querySelectorAll('[name="exclude_library"]').forEach(cb => {
+      cb.checked = excludedIds.includes(cb.value);
+    });
+  } catch (e) {}
+}
+
+async function loadTransferStatus() {
+  try {
+    const resp = await fetch('/api/system/transfer-settings?_t=' + Date.now(), { cache: 'no-store' });
+    const json = await resp.json();
+    if (json.status !== 'success') return;
+    const cloud115 = json.data?.cloud115 || {};
+    const clouddrive = json.data?.clouddrive || {};
+    const cloudStatus = document.getElementById('refinePageCloud115Status');
+    const cloudFolder = document.getElementById('refinePageCloud115Folder');
+    const driveStatus = document.getElementById('refinePageCloudDriveStatus');
+    if (cloudStatus) {
+      cloudStatus.textContent = cloud115.plugin_configured
+        ? `官方插件已接管 · ${Number(cloud115.folder_count || 0)} 个目录`
+        : (cloud115.configured ? '沿用旧配置回退' : '尚未配置');
+    }
+    if (cloudFolder) {
+      cloudFolder.textContent = `默认目录：${String(cloud115.folder_name || '根目录')} (${String(cloud115.folder_id || '0')})`;
+    }
+    if (driveStatus) {
+      driveStatus.textContent = clouddrive.url && clouddrive.token_configured
+        ? '地址与 Token 均已设置'
+        : '配置尚未完整';
+    }
+  } catch (e) {}
+}
+
+async function saveConfig(e) {
+  e.preventDefault();
+  const form = document.getElementById('configForm');
+  const data = {};
+  new FormData(form).forEach((v, k) => { data[k] = v; });
+  const excludedLibs = [];
+  document.querySelectorAll('[name="exclude_library"]:checked').forEach(cb => excludedLibs.push(cb.value));
+  data.exclude_library_ids = excludedLibs.join(',');
+  delete data.exclude_library;
+  [
+    'emby_host','emby_api_key','moviepilot_url','moviepilot_token','proxy',
+    'tg_bot_token','tg_chat_id','tg_notify_events','cloud115_cookie',
+    'cloud115_folder_id','clouddrive_url','clouddrive_token'
+  ].forEach(k => delete data[k]);
+  try {
+    const resp = await fetch('/api/refiner/config', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(data),
+    });
+    const json = await resp.json();
+    if (json.status === 'success') {
+      showToast('success', json.message || '配置已保存');
+      loadConfig();
+    } else {
+      showToast('error', '保存失败: ' + (json.message || ''));
+    }
+  } catch (err) {
+    showToast('error', '请求失败');
+  }
+  return false;
+}
+
+Promise.all([loadConfig(), loadTransferStatus()]);
+</script>
+{% endblock %}

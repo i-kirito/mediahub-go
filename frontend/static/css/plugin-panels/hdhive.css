@@ -1,0 +1,268 @@
+/* 影巢资源中心：桌面弹窗尺寸、移动安全区与自定义下拉菜单 */
+#hdhive-panel-modal {
+    overscroll-behavior: contain;
+}
+
+body.hdhive-panel-open .mobile-dock {
+    visibility: hidden;
+    pointer-events: none;
+}
+
+#hdhive-panel-content {
+    height: min(760px, 82dvh);
+    max-height: 82dvh;
+}
+
+#hdhive-panel-scroll {
+    overscroll-behavior: contain;
+    scroll-padding-bottom: 88px;
+}
+
+.hdhive-panel-notice-card {
+    transition: background-color .18s ease, border-color .18s ease, color .18s ease;
+}
+
+#hdhive-panel-notice[data-type="success"] .hdhive-panel-notice-card {
+    border-color: rgba(16, 185, 129, .24);
+    background: rgba(236, 253, 245, .96);
+    color: #047857;
+}
+
+#hdhive-panel-notice[data-type="error"] .hdhive-panel-notice-card {
+    border-color: rgba(239, 68, 68, .24);
+    background: rgba(254, 242, 242, .96);
+    color: #b91c1c;
+}
+
+#hdhive-panel-notice[data-type="warning"] .hdhive-panel-notice-card {
+    border-color: rgba(245, 158, 11, .28);
+    background: rgba(255, 251, 235, .97);
+    color: #b45309;
+}
+
+.hdhive-panel-notice-icon {
+    background: currentColor;
+}
+
+.hdhive-panel-notice-icon i {
+    color: #fff;
+}
+
+.dark #hdhive-panel-notice[data-type="success"] .hdhive-panel-notice-card {
+    border-color: rgba(52, 211, 153, .25);
+    background: rgba(6, 78, 59, .92);
+    color: #6ee7b7;
+}
+
+.dark #hdhive-panel-notice[data-type="error"] .hdhive-panel-notice-card {
+    border-color: rgba(248, 113, 113, .28);
+    background: rgba(127, 29, 29, .9);
+    color: #fca5a5;
+}
+
+.dark #hdhive-panel-notice[data-type="warning"] .hdhive-panel-notice-card {
+    border-color: rgba(251, 191, 36, .28);
+    background: rgba(120, 53, 15, .9);
+    color: #fcd34d;
+}
+
+.hdhive-select {
+    position: relative;
+    min-width: 0;
+}
+
+.hdhive-select.open {
+    z-index: 80;
+}
+
+.hdhive-select-trigger {
+    width: 100%;
+    min-height: 42px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    background: #f9fafb;
+    color: #374151;
+    font-size: 12px;
+    font-weight: 700;
+    text-align: left;
+    transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
+}
+
+.hdhive-select-trigger:hover,
+.hdhive-select-trigger:focus-visible,
+.hdhive-select.open .hdhive-select-trigger {
+    border-color: #10b981;
+    background: #fff;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, .11);
+    outline: none;
+}
+
+.hdhive-select-trigger-icon {
+    color: #9ca3af;
+    font-size: 10px;
+    transition: transform .18s ease;
+}
+
+.hdhive-select.open .hdhive-select-trigger-icon {
+    transform: rotate(180deg);
+}
+
+.hdhive-select-menu {
+    position: absolute;
+    top: calc(100% + 7px);
+    left: 0;
+    right: 0;
+    z-index: 90;
+    padding: 6px;
+    border: 1px solid #e5e7eb;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, .98);
+    box-shadow: 0 18px 45px -14px rgba(15, 23, 42, .28);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(-5px) scale(.98);
+    transform-origin: top center;
+    transition: opacity .16s ease, transform .16s ease, visibility .16s ease;
+}
+
+.hdhive-select.open .hdhive-select-menu {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translateY(0) scale(1);
+}
+
+.hdhive-select.open-up .hdhive-select-menu {
+    top: auto;
+    bottom: calc(100% + 7px);
+    transform-origin: bottom center;
+}
+
+.hdhive-select-option {
+    width: 100%;
+    min-height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    color: #4b5563;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: left;
+    transition: color .15s ease, background .15s ease;
+}
+
+.hdhive-select-option i {
+    width: 16px;
+    color: #9ca3af;
+    text-align: center;
+}
+
+.hdhive-select-option:hover,
+.hdhive-select-option:focus-visible {
+    color: #059669;
+    background: #ecfdf5;
+    outline: none;
+}
+
+.hdhive-select-option.active {
+    color: #047857;
+    background: linear-gradient(135deg, #d1fae5, #ecfdf5);
+}
+
+.hdhive-select-option.active i {
+    color: #10b981;
+}
+
+.dark .hdhive-select-trigger {
+    border-color: rgba(255, 255, 255, .1);
+    background: rgba(0, 0, 0, .2);
+    color: #e5e7eb;
+}
+
+.dark .hdhive-select-trigger:hover,
+.dark .hdhive-select-trigger:focus-visible,
+.dark .hdhive-select.open .hdhive-select-trigger {
+    border-color: rgba(52, 211, 153, .65);
+    background: rgba(16, 185, 129, .08);
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, .12);
+}
+
+.dark .hdhive-select-menu {
+    border-color: rgba(255, 255, 255, .1);
+    background: rgba(35, 35, 38, .98);
+    box-shadow: 0 18px 45px -14px rgba(0, 0, 0, .75);
+}
+
+.dark .hdhive-select-option {
+    color: #d1d5db;
+}
+
+.dark .hdhive-select-option:hover,
+.dark .hdhive-select-option:focus-visible,
+.dark .hdhive-select-option.active {
+    color: #6ee7b7;
+    background: rgba(16, 185, 129, .14);
+}
+
+@media (max-width: 639px) {
+    #hdhive-panel-modal {
+        inset: auto 0 auto 0;
+        top: var(--hdhive-visible-top, 0px);
+        height: var(--hdhive-visible-height, 100dvh);
+        box-sizing: border-box;
+        align-items: center;
+        /* 某些反代内置页不会正确上报 safe-area，固定预留顶部工具栏空间。 */
+        padding: calc(52px + env(safe-area-inset-top)) 8px max(20px, env(safe-area-inset-bottom));
+    }
+
+    #hdhive-panel-content {
+        height: 100%;
+        max-height: 100%;
+        min-height: 0;
+        border-radius: 22px 22px 16px 16px;
+    }
+
+    #hdhive-panel-scroll {
+        padding-bottom: max(32px, calc(20px + env(safe-area-inset-bottom)));
+    }
+
+    .hdhive-settings-actions {
+        position: sticky;
+        bottom: 0;
+        z-index: 35;
+        margin: 0 -16px;
+        padding: 14px 16px max(14px, env(safe-area-inset-bottom));
+        background: linear-gradient(to top, rgba(249, 250, 251, 1) 72%, rgba(249, 250, 251, 0));
+    }
+
+    .dark .hdhive-settings-actions {
+        background: linear-gradient(to top, rgba(24, 24, 27, 1) 72%, rgba(24, 24, 27, 0));
+    }
+
+    .hdhive-select-trigger,
+    .hdhive-select-option {
+        min-height: 44px;
+    }
+}
+
+@media (max-height: 620px) and (min-width: 640px) {
+    #hdhive-panel-content {
+        height: 88dvh;
+        max-height: 88dvh;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .hdhive-select-menu,
+    .hdhive-select-trigger-icon {
+        transition: none;
+    }
+}

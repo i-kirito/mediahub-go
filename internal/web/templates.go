@@ -166,7 +166,7 @@ func NewTemplateEngine(opts TemplateEngineOptions) *TemplateEngine {
 
 	baseVersion := strings.TrimSpace(opts.AppVersion)
 	if baseVersion == "" {
-		baseVersion = "2.0.0"
+		baseVersion = "2.0.1"
 	}
 
 	loader := newLayeredTemplateLoader(opts.TemplateDirs, fallbackFS)

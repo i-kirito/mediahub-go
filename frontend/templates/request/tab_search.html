@@ -1,0 +1,283 @@
+<style>
+body { overflow-x: hidden; }
+.ep-code-result .ep-code-result-header { align-items: flex-start; gap: 12px; }
+.ep-code-result .ep-code-result-heading { flex-wrap: wrap; gap: 8px; min-width: 0; }
+.ep-code-result .ep-code-clear { flex-shrink: 0; }
+.ep-code-result .ep-badge {
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+    min-height: 26px; padding: 3px 9px; border: 1px solid #cbd5e1; border-radius: 8px;
+    background: #f1f5f9; color: #334155; font-size: 12px; font-weight: 600; line-height: 18px;
+    white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.ep-code-result .ep-badge[data-tone="available"] { background: #dcfce7; color: #166534; border-color: #86efac; }
+.ep-code-result .ep-badge[data-tone="info"] { background: #dbeafe; color: #1e40af; border-color: #93c5fd; }
+.ep-code-result .ep-badge[data-tone="quality"] { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+.ep-code-result .ep-code-meta, .ep-code-result .ep-code-resource-meta { color: #475569; }
+.ep-code-result .ep-code-rating { color: #92400e; }
+.dark .ep-code-result .ep-badge { background: #273449; color: #e2e8f0; border-color: #475569; }
+.dark .ep-code-result .ep-badge[data-tone="available"] { background: #153d2b; color: #86efac; border-color: #267349; }
+.dark .ep-code-result .ep-badge[data-tone="info"] { background: #1e365b; color: #bfdbfe; border-color: #3b6195; }
+.dark .ep-code-result .ep-badge[data-tone="quality"] { background: #493319; color: #fde68a; border-color: #84622d; }
+.dark .ep-code-result .ep-code-meta, .dark .ep-code-result .ep-code-resource-meta { color: #cbd5e1; }
+.dark .ep-code-result .ep-code-rating { color: #fde68a; }
+</style>
+<div class="w-full pb-6 px-4">
+    <div class="text-center py-6 space-y-3 mb-8">
+        <h2 class="text-3xl md:text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white">星愿补给站</h2>
+        <p class="text-slate-500 dark:text-zinc-400 text-sm">搜索全网影视库，点击一键向服主许愿</p>
+    </div>
+    <div class="max-w-2xl mx-auto relative group mb-12">
+        <div class="absolute -inset-0.5 bg-gradient-to-r from-brand-400 to-blue-500 rounded-full blur opacity-20 group-hover:opacity-40 dark:opacity-30 transition duration-500"></div>
+        <form @submit.prevent="searchMedia()" class="relative flex items-center bg-white/80 dark:bg-black/60 backdrop-blur-xl border border-slate-200 dark:border-white/10 rounded-full p-2 shadow-sm focus-within:ring-2 focus-within:ring-brand-500/50 transition-all">
+            <input type="text" x-model="searchQuery" placeholder="输入电影、剧集名或番号，如 ABC-123..." class="w-full bg-transparent border-none focus:ring-0 text-slate-900 dark:text-white placeholder-slate-400 px-6 py-3 outline-none text-lg">
+            <button type="submit" class="bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-900 p-3 rounded-full transition-transform active:scale-90 shadow-md">
+                <svg x-show="!isSearching" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                <svg x-show="isSearching" class="animate-spin h-5 w-5" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+            </button>
+        </form>
+    </div>
+
+    <!-- EP code-search block v9 -->
+<div x-show="codeResult || isCodeSearching" x-cloak class="ep-code-result mb-10 max-w-4xl mx-auto">
+  <div class="ep-code-result-header flex items-center justify-between mb-4">
+    <h3 class="ep-code-result-heading text-xl font-bold flex items-center gap-2 text-slate-800 dark:text-white">
+      <i class="fa-solid fa-hashtag text-brand-500"></i>
+      <span x-text="codeResult?.data?.code || searchQuery"></span>
+      <!-- Emby 维度：MOMO 的 movie.in_emby（实测与 Emby library.db 158/158 完全一致） -->
+      <span x-show="codeResult?.data?.movie?.in_emby"
+            class="ep-badge" data-tone="available"
+            title="Emby 媒体库里已有，可直接播放">Emby 可看</span>
+      <!-- 115 维度：CMS cms-online.db。⚠️ 115 有 ≠ Emby 能看，两者差 51 倍 -->
+      <span x-show="codeResult?.data?.library?.in_library"
+            class="ep-badge" data-tone="info"
+            :title="codeResult?.data?.movie?.in_emby
+                      ? '115 云盘里有这个编号，右侧是它在云盘里的画质'
+                      : '115 云盘里有，但 Emby 还没入库（没生成播放文件）—— 右侧是云盘里的画质'">115 有</span>
+      <template x-for="b in libraryBadges()" :key="b.text">
+        <span class="ep-badge"
+              :data-tone="b.cls === 'bg-amber-500' ? 'quality' : b.cls === 'bg-emerald-500' ? 'available' : 'neutral'"
+              :title="b.title || ''" x-text="b.text.endsWith(' GB') ? '体积 ' + b.text : b.text"></span>
+      </template>
+    </h3>
+    <button @click="clearSearchResults()"
+            class="ep-code-clear text-sm font-bold text-slate-400 hover:text-brand-500 transition-colors bg-white/50 dark:bg-white/5 px-3 py-1 rounded-full border border-slate-200 dark:border-white/5">
+      清除结果
+    </button>
+  </div>
+
+  <div x-show="isCodeSearching" class="text-center py-10 text-slate-400 text-sm">
+    <svg class="animate-spin h-6 w-6 mx-auto mb-3" viewBox="0 0 24 24" fill="none">
+      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+    </svg>
+    正在检索编号，首次查询可能稍慢…
+  </div>
+
+  <div x-show="codeResult?.data?.movie" class="ep-code-card bg-white/70 dark:bg-white/5 rounded-2xl p-4 ring-1 ring-slate-200 dark:ring-white/10">
+    <div x-data="{ previewSrc: '' }" class="ep-code-cover">
+      <button type="button" class="ep-cover-trigger" title="点击放大封面"
+              aria-label="放大封面" aria-haspopup="dialog" aria-controls="ep-code-cover-preview"
+              @click="previewSrc = $refs.coverThumbnail.currentSrc || $refs.coverThumbnail.src; $refs.coverPreview.showModal()">
+        <img x-ref="coverThumbnail" :src="coverSrc()" alt="影片封面"
+             @error="coverFallback($event)"
+             class="w-full rounded-xl object-cover bg-slate-200 dark:bg-[#111]"
+             style="display: block; object-fit: cover; object-position: center;"
+             :class="codeResult?.data?.movie?.cover_url ? '' : 'p-4 opacity-30'">
+      </button>
+      <button type="button" class="ep-cover-preview-action" title="预告片" aria-label="预告片"
+              @click="showToast('预告片暂未接入', 'info')">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" stroke-width="1.8"></circle>
+          <path d="m10 8 6 4-6 4Z" fill="currentColor" stroke="none"></path>
+        </svg>
+        <span>预告片</span>
+      </button>
+      <dialog id="ep-code-cover-preview" x-ref="coverPreview" class="ep-cover-preview"
+              aria-label="封面大图预览" @click.self="$el.close()" @close="previewSrc = ''">
+        <button type="button" class="ep-cover-preview-close" aria-label="关闭图片预览" autofocus
+                @click="$refs.coverPreview.close()">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+            <path d="m6 6 12 12M6 18 18 6" stroke-width="2" stroke-linecap="round"></path>
+          </svg>
+        </button>
+        <template x-if="previewSrc">
+          <img :src="previewSrc" alt="完整封面" class="ep-cover-preview-image">
+        </template>
+        <p class="ep-cover-preview-hint">点击空白处或按 Esc 关闭</p>
+      </dialog>
+      <style>
+        .ep-code-card { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 1fr); align-items: stretch; gap: 18px; }
+        .ep-code-cover { display: flex; flex-direction: column; min-width: 0; }
+        /* Keep the original cover size and let the information panel fill the card. */
+        .ep-cover-trigger { position: relative; display: block; flex: 0 0 16rem; width: 100%; height: 16rem; padding: 0; border: 0; border-radius: .75rem; overflow: hidden; background: transparent; cursor: zoom-in; }
+        .ep-cover-trigger > img { position: absolute; inset: 0; width: 100%; height: 100%; }
+        .ep-cover-trigger:focus-visible { outline: 3px solid #60a5fa; outline-offset: 4px; }
+        .ep-cover-preview-action { display: flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 42px; margin-top: 12px; padding: 9px 12px; border: 1px solid #bfdbfe; border-radius: 12px; background: linear-gradient(135deg, #eff6ff, #f0fdfa); color: #2563eb; font-size: 13px; font-weight: 600; letter-spacing: .025em; box-shadow: 0 2px 6px rgba(59, 130, 246, .07); cursor: pointer; transition: background .18s, border-color .18s, box-shadow .18s; }
+        .ep-cover-preview-action:hover { background: #dbeafe; border-color: #93c5fd; box-shadow: 0 3px 10px rgba(59, 130, 246, .13); }
+        .ep-cover-preview-action:active { background: #bfdbfe; }
+        .ep-cover-preview-action:focus-visible { outline: 3px solid #60a5fa; outline-offset: 3px; }
+        .dark .ep-cover-preview-action { background: rgba(59, 130, 246, .12); border-color: rgba(96, 165, 250, .3); color: #93c5fd; box-shadow: none; }
+        .dark .ep-cover-preview-action:hover { background: rgba(59, 130, 246, .22); border-color: rgba(96, 165, 250, .55); }
+        @media (prefers-reduced-motion: reduce) { .ep-cover-preview-action { transition: none; } }
+        .ep-cover-preview { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 64px 20px 48px; border: 0; background: transparent; color: white; overflow: hidden; }
+        .ep-cover-preview[open] { display: flex; align-items: center; justify-content: center; }
+        .ep-cover-preview::backdrop { background: rgba(0, 0, 0, .86); backdrop-filter: blur(6px); }
+        .ep-cover-preview-image { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 12px 50px rgba(0, 0, 0, .4); }
+        .ep-cover-preview-close { position: absolute; top: max(16px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right)); display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 1px solid rgba(255, 255, 255, .25); border-radius: 50%; background: rgba(255, 255, 255, .12); color: white; cursor: pointer; }
+        .ep-cover-preview-close:hover { background: rgba(255, 255, 255, .24); }
+        .ep-cover-preview-close:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+        .ep-cover-preview-hint { position: absolute; bottom: max(16px, env(safe-area-inset-bottom)); left: 0; right: 0; margin: 0; color: rgba(255, 255, 255, .65); font-size: 12px; text-align: center; pointer-events: none; }
+        body:has(.ep-cover-preview[open]) { overflow: hidden; }
+        .ep-code-details > .ep-code-unlock { display: flex; flex: 1 0 auto; flex-direction: column; justify-content: space-between; gap: 14px; border: 1px solid rgba(245, 158, 11, .28); background: linear-gradient(135deg, rgba(255, 251, 235, .96), rgba(255, 247, 237, .9)); box-shadow: 0 8px 24px rgba(245, 158, 11, .08); }
+        .ep-unlock-summary { display: flex; flex-direction: column; gap: 7px; }
+        .ep-unlock-title { display: flex; align-items: center; gap: 8px; color: #92400e; font-size: 14px; font-weight: 700; line-height: 20px; }
+        .ep-unlock-title i { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 8px; background: #fef3c7; color: #d97706; }
+        .ep-unlock-count { display: inline-flex; align-items: center; min-height: 22px; margin-left: auto; padding: 2px 8px; border-radius: 999px; background: #fff; color: #b45309; font-size: 11px; font-weight: 700; white-space: nowrap; }
+        .ep-unlock-note { padding-left: 32px; color: #a16207; font-size: 11px; line-height: 17px; }
+        .ep-unlock-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+        .ep-unlock-button { flex: 0 0 auto; min-height: 38px; padding: 8px 15px; border-radius: 10px; font-size: 13px; line-height: 20px; white-space: nowrap; box-shadow: 0 4px 12px rgba(37, 99, 235, .2); }
+        .ep-unlock-balance { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 9px; border: 1px solid rgba(180, 83, 9, .18); border-radius: 9px; background: rgba(255, 255, 255, .68); color: #92400e; font-size: 11px; white-space: nowrap; }
+        .ep-unlock-balance b { color: #78350f; font-size: 13px; }
+        .ep-unlock-balance button { color: #b45309; }
+        .dark .ep-code-details > .ep-code-unlock { border-color: rgba(245, 158, 11, .3); background: linear-gradient(135deg, rgba(120, 53, 15, .22), rgba(67, 35, 16, .2)); box-shadow: none; }
+        .dark .ep-unlock-title { color: #fde68a; }
+        .dark .ep-unlock-title i { background: rgba(245, 158, 11, .18); color: #fbbf24; }
+        .dark .ep-unlock-count, .dark .ep-unlock-balance { border-color: rgba(253, 230, 138, .18); background: rgba(0, 0, 0, .18); color: #fde68a; }
+        .dark .ep-unlock-note { color: #fcd34d; }
+        @media (max-width: 600px) {
+          .ep-code-card { grid-template-columns: 160px minmax(0, 1fr); gap: 10px 12px; padding: 12px; }
+          .ep-code-card .ep-code-cover { grid-column: 1; grid-row: 1 / span 4; }
+          .ep-code-card .ep-code-details { display: contents; }
+          .ep-code-card .ep-code-details > :not(style) { grid-column: 2; margin-top: 0; }
+          .ep-code-card .ep-code-details > h4 { font-size: 15px; line-height: 1.5; }
+          .ep-code-card .ep-code-details > .ep-code-unlock,
+          .ep-code-card .ep-code-details > .ep-code-resource-list { grid-column: 1 / -1; }
+          .ep-cover-preview-action { gap: 5px; padding-left: 6px; padding-right: 6px; font-size: 12px; }
+        }
+      </style>
+    </div>
+    <div class="ep-code-details flex-1 min-w-0">
+      <h4 class="font-bold text-lg text-slate-900 dark:text-white line-clamp-2"
+          x-text="codeResult?.data?.movie?.title"></h4>
+      <div class="ep-code-meta text-sm text-slate-500 dark:text-zinc-400 mt-1 flex flex-wrap gap-x-3 gap-y-1">
+        <span class="font-mono font-bold" x-text="codeResult?.data?.movie?.number"></span>
+        <span x-show="codeResult?.data?.movie?.score" class="ep-code-rating font-bold">
+          ★ <span x-text="codeResult?.data?.movie?.score"></span>
+        </span>
+        <span x-show="codeResult?.data?.movie?.release_date" x-text="codeResult?.data?.movie?.release_date"></span>
+        <span x-show="codeResult?.data?.movie?.duration"
+              x-text="codeResult?.data?.movie?.duration + ' 分钟'"></span>
+        <span x-show="codeResult?.data?.movie?.maker_name" x-text="codeResult?.data?.movie?.maker_name"></span>
+      </div>
+      <div class="mt-2 text-xs text-slate-500 dark:text-zinc-400 flex flex-wrap gap-x-2 gap-y-1">
+        <template x-for="a in (codeResult?.data?.movie?.actors || [])" :key="a.id">
+          <span class="ep-badge" data-tone="neutral" x-text="a.name"></span>
+        </template>
+      </div>
+      <div class="mt-2 text-[11px] text-slate-400 flex flex-wrap gap-1.5">
+        <template x-for="t in (codeResult?.data?.movie?.tags || [])" :key="t">
+          <span class="ep-badge" data-tone="info" x-text="t"></span>
+        </template>
+      </div>
+
+      <!-- 付费墙：未解锁 -->
+      <div x-show="!codeResult?.data?.unlocked"
+           class="ep-code-unlock mt-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 ring-1 ring-amber-200 dark:ring-amber-500/20 px-4 py-3">
+        <div class="ep-unlock-summary">
+          <div class="ep-unlock-title">
+            <i class="fa-solid fa-lock"></i>
+            <span>解锁磁力链</span>
+            <span class="ep-unlock-count"><b x-text="codeResult?.data?.magnet_count || 0"></b>&nbsp;条资源</span>
+          </div>
+          <p class="ep-unlock-note">同一资源只需解锁一次，之后查看不再扣分。</p>
+        </div>
+
+        <div x-show="!codeResult?.data?.logged_in" class="mt-2 text-xs text-amber-700 dark:text-amber-300">
+          请先登录后再解锁。
+        </div>
+
+        <div x-show="codeResult?.data?.logged_in" class="ep-unlock-actions">
+          <button @click="unlockMagnets()" :disabled="unlockBusy"
+                  class="ep-unlock-button bg-brand-500 text-white font-bold active:scale-95 transition-transform disabled:opacity-50">
+            <span x-show="!unlockBusy">解锁磁力链 · <span x-text="codeResult?.data?.unlock_cost || 0"></span> 积分</span>
+            <span x-show="unlockBusy">解锁中…</span>
+          </button>
+          <span class="ep-unlock-balance text-xs text-amber-700 dark:text-amber-300">
+            当前积分 <b x-text="codeResult?.data?.balance || 0"></b>
+            <button @click="loadUnlockState()" class="ml-1 underline hover:text-brand-500">刷新</button>
+          </span>
+        </div>
+      </div>
+
+      <!-- 已解锁：最多展示三张资源卡片，其余在列表内滚动 -->
+      <style>
+        .ep-code-details { display: flex; flex-direction: column; }
+        .ep-code-details > :not(.ep-code-resource-list) { flex-shrink: 0; }
+        .ep-code-resource-list { display: flex; flex-direction: column; flex: 1 1 0; height: 0; min-height: 10.375rem; gap: .5rem; overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; }
+        .ep-code-resource-card { flex: 0 0 calc((100% - 1rem) / 3); min-height: 3.125rem; }
+        .ep-code-resource-list:focus-visible { outline: 2px solid #60a5fa; outline-offset: 3px; border-radius: .5rem; }
+      </style>
+      <div x-show="codeResult?.data?.unlocked" class="ep-code-resource-list mt-3 pr-1"
+           role="region" aria-label="资源列表，可向下滚动查看更多" tabindex="0">
+        <template x-for="(m, i) in (codeResult?.data?.magnets || [])" :key="m.hash || i">
+          <div class="ep-code-resource-card flex items-center gap-2 text-xs bg-slate-50 dark:bg-white/5 rounded-lg px-3 py-2">
+            <div class="flex-1 min-w-0">
+              <div class="truncate font-medium text-slate-700 dark:text-zinc-200" x-text="m.name"></div>
+              <div class="ep-code-resource-meta mt-0.5 flex flex-wrap gap-x-2 gap-y-1">
+                <span x-show="m.size_text" x-text="m.size_text"></span>
+                <span x-show="m.file_count" x-text="m.file_count + ' 个文件'"></span>
+                <span x-show="m.date" x-text="m.date"></span>
+                <span x-show="m.source" class="text-brand-500" x-text="m.source"></span>
+                <span x-show="m.cnsub" class="ep-badge" data-tone="available">中字</span>
+                <span x-show="m.hd" class="ep-badge" data-tone="info">高清</span>
+              </div>
+            </div>
+            <a x-show="m.thread_url" :href="m.thread_url" target="_blank"
+               class="shrink-0 px-2 py-1.5 rounded-full text-slate-500 hover:text-brand-500 font-bold">原帖</a>
+            <button @click="copyMagnet(m)"
+                    class="shrink-0 px-3 py-1.5 rounded-full bg-slate-200 dark:bg-white/10 text-slate-700 dark:text-zinc-200 font-bold active:scale-95 transition-transform whitespace-nowrap">
+              复制
+            </button>
+            <button @click="pushMagnet(m)" :disabled="isPushBusy(m)"
+                    class="shrink-0 px-3 py-1.5 rounded-full bg-brand-500 text-white font-bold active:scale-95 transition-transform whitespace-nowrap disabled:opacity-50">
+              <span x-show="!isPushBusy(m)">一键入库</span>
+              <span x-show="isPushBusy(m)">推送中…</span>
+            </button>
+          </div>
+        </template>
+        <div x-show="!(codeResult?.data?.magnets || []).length"
+             class="text-xs text-slate-400 py-3 text-center">暂无磁力链</div>
+      </div>
+    </div>
+  </div>
+
+  <div x-show="codeResult && !codeResult?.data?.movie"
+       class="text-center py-10 text-slate-400 text-sm">未找到该编号的影片信息</div>
+</div>
+<!-- /EP code-search block -->
+    <div x-show="searchResults.length > 0" class="mb-10">
+        <div class="flex items-center justify-between mb-6">
+            <h3 class="text-xl font-bold flex items-center gap-2 text-slate-800 dark:text-white"><i class="fa-solid fa-magnifying-glass text-brand-500"></i> 搜索结果</h3>
+            <button @click="clearSearchResults()" class="text-sm font-bold text-slate-400 hover:text-brand-500 transition-colors bg-white/50 dark:bg-white/5 px-3 py-1 rounded-full border border-slate-200 dark:border-white/5">清除结果</button>
+        </div>
+        <div style="width: 100vw; position: relative; left: 50%; transform: translateX(-50%); padding: 0 1rem;">
+        <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4 md:gap-6 max-w-7xl mx-auto">
+            <template x-for="item in searchResults" :key="item.tmdb_id">
+                <div @click="openModal(item)" class="poster-card relative rounded-2xl overflow-hidden cursor-pointer bg-slate-200 dark:bg-[#111] aspect-[2/3] ring-1 ring-black/5 dark:ring-white/5 group shadow-md flex flex-col">
+                    <img :src="item.poster_path || '/static/img/logo-app-2.png'" class="w-full h-full object-cover" :class="item.poster_path ? '' : 'p-6 opacity-30 object-contain'">
+                    <div class="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col justify-end p-4 pointer-events-none">
+                        <div class="text-xs font-bold px-2 py-1 bg-brand-500 rounded text-white self-start mb-2" x-text="item.media_type === 'movie' ? '电影' : '剧集'"></div>
+                        <h4 class="font-bold text-white line-clamp-2" x-text="item.title"></h4>
+                        <div class="flex items-center justify-between mt-1 text-sm text-zinc-300">
+                            <span x-text="item.year"></span><span class="flex items-center gap-1 text-yellow-400 font-bold">★ <span x-text="item.vote_average"></span></span>
+                        </div>
+                    </div>
+                    <div x-show="item.local_status === 1" class="absolute top-2 left-2 px-2 py-1 bg-green-500 text-white text-[10px] font-bold rounded shadow-md z-10">✅ 已在库</div>
+                </div>
+            </template>
+        </div>
+        </div>
+    </div>
+
+    <!-- 三行趋势由 request_app.js 的 ensureHomeTrending 渲染，避免重复展示。 -->
+</div>

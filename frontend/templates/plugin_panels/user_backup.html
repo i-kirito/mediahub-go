@@ -1,0 +1,242 @@
+<!-- 用户信息备份面板 -->
+<div id="user-backup-panel-modal" class="fixed inset-0 z-[200] hidden items-center justify-center p-4 backdrop-blur-sm transition-opacity duration-300 opacity-0" onclick="if(event.target===this) closeUserBackupPanel()">
+    <div class="bg-white dark:bg-[#1C1C1E] w-full max-w-4xl rounded-2xl shadow-2xl flex flex-col max-h-[90vh] transform transition-transform duration-300 scale-95 border border-gray-100 dark:border-white/10" id="user-backup-panel-content">
+        <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/20 rounded-t-2xl shrink-0">
+            <h3 class="text-[16px] font-black text-gray-800 dark:text-gray-100 flex items-center gap-2">
+                <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-cyan-500 flex items-center justify-center">
+                    <i class="fa-solid fa-database text-white text-[11px]"></i>
+                </div>
+                用户信息备份
+
+            </h3>
+            <button onclick="closeUserBackupPanel()" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-200 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="p-5 overflow-y-auto mac-scrollbar flex-1 space-y-5">
+            <!-- 定时备份设置 -->
+            <div class="bg-gradient-to-br from-indigo-50 to-blue-50 dark:from-indigo-500/10 dark:to-blue-500/10 rounded-xl p-5 border border-indigo-100 dark:border-indigo-500/20">
+                <h4 class="text-[14px] font-bold text-gray-800 dark:text-gray-200 flex items-center gap-2 mb-3">
+                    <i class="fa-solid fa-clock text-indigo-500"></i>
+                    定时备份
+                </h4>
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div>
+                        <label class="text-[11px] text-gray-500 mb-1 block">备份间隔</label>
+                        <select id="user-backup-interval" class="w-full bg-white dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-lg px-3 py-2 text-[12px] focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                            <option value="disabled">禁用</option>
+                            <option value="daily">每日</option>
+                            <option value="weekly">每周</option>
+                            <option value="monthly">每月</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-[11px] text-gray-500 mb-1 block">备份时间</label>
+                        <input type="time" id="user-backup-time" value="03:00" class="w-full bg-white dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-lg px-3 py-2 text-[12px] focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    </div>
+                    <div>
+                        <label class="text-[11px] text-gray-500 mb-1 block">保留数量</label>
+                        <input type="number" id="user-backup-keep" value="5" min="1" max="20" class="w-full bg-white dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-lg px-3 py-2 text-[12px] focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    </div>
+                    <div class="flex items-end">
+                        <button onclick="userBackupSaveSchedule()" id="user-backup-schedule-btn" class="w-full px-3 py-2 bg-indigo-500 hover:bg-indigo-600 text-white font-bold rounded-lg text-[12px] transition-colors">
+                            <i class="fa-solid fa-check mr-1"></i>保存设置
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 备份操作区 -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <!-- 创建备份 -->
+                <div class="bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-blue-500/10 dark:to-cyan-500/10 rounded-xl p-5 border border-blue-100 dark:border-blue-500/20">
+                    <h4 class="text-[14px] font-bold text-gray-800 dark:text-gray-200 flex items-center gap-2 mb-3">
+                        <i class="fa-solid fa-cloud-arrow-up text-blue-500"></i>
+                        创建备份
+                    </h4>
+                    <button onclick="userBackupCreate()" id="user-backup-create-btn" class="w-full px-4 py-3 bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600 text-white font-bold rounded-xl shadow-lg shadow-blue-500/20 transition-all active:scale-95 flex items-center justify-center gap-2">
+                        <i class="fa-solid fa-file-export"></i>
+                        立即备份
+                    </button>
+                    <p class="text-[11px] text-gray-500 mt-2 text-center">导出所有用户信息到 Excel 文件</p>
+                </div>
+
+                <!-- WebDAV 配置 -->
+                <div class="bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-500/10 dark:to-pink-500/10 rounded-xl p-5 border border-purple-100 dark:border-purple-500/20">
+                    <h4 class="text-[14px] font-bold text-gray-800 dark:text-gray-200 flex items-center gap-2 mb-3">
+                        <i class="fa-solid fa-cloud text-purple-500"></i>
+                        WebDAV 同步
+                    </h4>
+                    <div class="space-y-2">
+                        <div class="flex items-center gap-2">
+                            <input type="checkbox" id="user-backup-webdav-enabled" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                            <label class="text-[12px] text-gray-600 dark:text-gray-400">启用 WebDAV 上传</label>
+                        </div>
+                        <input type="text" id="user-backup-webdav-url" placeholder="WebDAV 地址 (如: https://webdav.example.com)" class="w-full bg-white dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-lg px-3 py-2 text-[12px] focus:outline-none focus:ring-2 focus:ring-purple-500">
+                        <div class="grid grid-cols-2 gap-2">
+                            <input type="text" id="user-backup-webdav-user" placeholder="用户名" class="bg-white dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-lg px-3 py-2 text-[12px] focus:outline-none focus:ring-2 focus:ring-purple-500">
+                            <input type="password" id="user-backup-webdav-password" placeholder="密码" class="bg-white dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-lg px-3 py-2 text-[12px] focus:outline-none focus:ring-2 focus:ring-purple-500">
+                        </div>
+                        <div class="flex gap-2">
+                            <input type="text" id="user-backup-webdav-path" placeholder="存储路径" value="/backups/embypulse/" class="flex-1 bg-white dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-lg px-3 py-2 text-[12px] focus:outline-none focus:ring-2 focus:ring-purple-500">
+                            <button onclick="userBackupTestWebDAV()" class="px-3 py-2 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 font-bold rounded-lg text-[12px] transition-colors">
+                                <i class="fa-solid fa-plug mr-1"></i>测试
+                            </button>
+                        </div>
+                        <button onclick="userBackupSaveWebDAV()" id="user-backup-webdav-save-btn" class="w-full px-3 py-2 bg-purple-500 hover:bg-purple-600 text-white font-bold rounded-lg text-[12px] transition-colors">
+                            <i class="fa-solid fa-save mr-1"></i>保存配置
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 备份列表 -->
+            <div class="bg-gray-50 dark:bg-black/20 rounded-xl border border-gray-100 dark:border-white/5 overflow-hidden">
+                <div class="px-4 py-3 border-b border-gray-100 dark:border-white/5 flex items-center justify-between bg-gray-100/50 dark:bg-black/10">
+                    <h4 class="text-[13px] font-bold text-gray-700 dark:text-gray-300">
+                        <i class="fa-solid fa-history mr-2 text-blue-500"></i>
+                        备份历史
+                    </h4>
+                    <span class="text-[11px] text-gray-500" id="user-backup-list-count">共 0 个备份</span>
+                </div>
+                <div id="user-backup-list" class="p-3 space-y-2 max-h-[200px] overflow-y-auto mac-scrollbar">
+                    <div class="text-center py-8 text-gray-400 text-[12px]"><i class="fa-solid fa-spinner fa-spin mr-2"></i>加载中...</div>
+                </div>
+            </div>
+
+            <!-- 恢复操作区 -->
+            <div class="bg-gradient-to-br from-amber-50 to-orange-50 dark:from-amber-500/10 dark:to-orange-500/10 rounded-xl p-5 border border-amber-100 dark:border-amber-500/20">
+                <h4 class="text-[14px] font-bold text-gray-800 dark:text-gray-200 flex items-center gap-2 mb-3">
+                    <i class="fa-solid fa-file-import text-amber-500"></i>
+                    恢复备份
+                </h4>
+
+                <!-- Tab 切换 -->
+                <div class="flex gap-2 mb-3">
+                    <button onclick="userBackupSwitchRestoreTab('local')" id="user-backup-tab-local" class="px-4 py-2 text-[12px] font-bold rounded-lg transition-colors bg-amber-500 text-white">本地上传</button>
+                    <button onclick="userBackupSwitchRestoreTab('webdav')" id="user-backup-tab-webdav" class="px-4 py-2 text-[12px] font-bold rounded-lg transition-colors text-gray-500 hover:bg-amber-100 dark:hover:bg-amber-500/10">WebDAV</button>
+                </div>
+
+                <!-- 本地上传区域 -->
+                <div id="user-backup-local-zone">
+                    <div id="user-backup-upload-zone" class="border-2 border-dashed border-amber-200 dark:border-amber-500/30 rounded-xl p-6 text-center cursor-pointer hover:border-amber-400 dark:hover:border-amber-400 transition-colors">
+                        <input type="file" id="user-backup-file-input" accept=".xlsx" class="hidden">
+                        <i class="fa-solid fa-cloud-arrow-up text-3xl text-amber-300 dark:text-amber-500/50 mb-2"></i>
+                        <p class="text-[12px] text-gray-500 dark:text-gray-400">拖拽 Excel 文件到这里，或<span class="text-amber-500 font-bold">点击选择</span></p>
+                    </div>
+                </div>
+
+                <!-- WebDAV 恢复区域 -->
+                <div id="user-backup-webdav-zone" class="hidden">
+                    <div class="bg-white dark:bg-black/20 rounded-xl border border-gray-200 dark:border-white/10 p-4 mb-3">
+                        <div class="flex items-center justify-between mb-3">
+                            <h5 class="text-[13px] font-bold text-gray-800 dark:text-gray-200">WebDAV 备份列表</h5>
+                            <button onclick="userBackupRefreshWebDAVList()" class="text-[11px] text-gray-400 hover:text-purple-500 transition-colors"><i class="fa-solid fa-rotate mr-1"></i>刷新</button>
+                        </div>
+                        <div id="user-backup-webdav-list" class="space-y-2 max-h-[200px] overflow-y-auto mac-scrollbar">
+                            <div class="text-center py-4 text-gray-400 text-[12px]"><i class="fa-solid fa-spinner fa-spin mr-2"></i>加载中...</div>
+                        </div>
+                    </div>
+                    <div class="text-[11px] text-gray-500 text-center">点击备份文件即可下载并恢复</div>
+                </div>
+
+                <!-- 恢复预览区域（上传后显示） -->
+                <div id="user-backup-preview-area" class="hidden space-y-3">
+                    <!-- 恢复统计 -->
+                    <div class="grid grid-cols-3 gap-3 mb-3">
+                        <div class="bg-white dark:bg-black/20 rounded-xl p-3 border border-gray-200 dark:border-white/10">
+                            <div class="text-[10px] text-gray-400 mb-1">备份用户数</div>
+                            <div class="text-xl font-black text-amber-600" id="user-backup-total-count">0</div>
+                        </div>
+                        <div class="bg-white dark:bg-black/20 rounded-xl p-3 border border-gray-200 dark:border-white/10">
+                            <div class="text-[10px] text-gray-400 mb-1">有差异</div>
+                            <div class="text-xl font-black text-orange-600" id="user-backup-diff-count">0</div>
+                        </div>
+                        <div class="bg-white dark:bg-black/20 rounded-xl p-3 border border-gray-200 dark:border-white/10">
+                            <div class="text-[10px] text-gray-400 mb-1">已选择</div>
+                            <div class="text-xl font-black text-blue-600" id="user-backup-selected-count">0</div>
+                        </div>
+                    </div>
+
+                    <!-- 恢复选项 -->
+                    <div class="bg-white dark:bg-black/20 rounded-xl border border-gray-200 dark:border-white/10 p-4">
+                        <h5 class="text-[13px] font-bold text-gray-800 dark:text-gray-200 mb-3">恢复选项</h5>
+
+                        <!-- 恢复模式 -->
+                        <div class="flex items-center gap-4 mb-3">
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input type="radio" name="user-backup-mode" value="increment" checked class="w-4 h-4 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[12px] text-gray-600 dark:text-gray-400">增量恢复（保留本地新增）</span>
+                            </label>
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input type="radio" name="user-backup-mode" value="overwrite" class="w-4 h-4 text-red-500 focus:ring-red-500">
+                                <span class="text-[12px] text-red-600 dark:text-red-400">覆盖恢复（完全替换）</span>
+                            </label>
+                        </div>
+
+                        <!-- 字段选择（精简版） -->
+                        <div class="mb-3">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-[12px] font-bold text-gray-700 dark:text-gray-300">恢复字段</span>
+                                <div class="flex gap-2">
+                                    <button onclick="userBackupSelectAllFields()" class="text-[10px] font-bold text-brand-500 px-2 py-1 rounded bg-brand-50 dark:bg-brand-500/10 hover:bg-brand-100 transition-colors">全选</button>
+                                    <button onclick="userBackupSelectNoneFields()" class="text-[10px] font-bold text-gray-500 px-2 py-1 rounded bg-gray-50 hover:bg-gray-100 transition-colors">清空</button>
+                                </div>
+                            </div>
+                            <div id="user-backup-fields-select" class="flex flex-wrap gap-2">
+                                <!-- 动态生成 -->
+                            </div>
+                        </div>
+
+                        <!-- 用户搜索和选择 -->
+                        <div class="border-t border-gray-100 dark:border-white/5 pt-3 mt-3">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-[12px] font-bold text-gray-700 dark:text-gray-300">选择用户</span>
+                                <div class="flex items-center gap-2">
+                                    <input type="text" id="user-backup-search" placeholder="搜索用户名..." class="bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-white/5 rounded-lg px-3 py-1.5 text-[11px] w-[150px] focus:outline-none focus:ring-2 focus:ring-brand-500" oninput="userBackupFilterUsers()">
+                                    <button onclick="userBackupSelectAllUsers()" class="text-[10px] font-bold text-brand-500 px-2 py-1 rounded bg-brand-50 dark:bg-brand-500/10 hover:bg-brand-100 transition-colors">全选</button>
+                                    <button onclick="userBackupSelectNoneUsers()" class="text-[10px] font-bold text-gray-500 px-2 py-1 rounded bg-gray-50 hover:bg-gray-100 transition-colors">清空</button>
+                                    <button onclick="userBackupSelectDiffUsers()" class="text-[10px] font-bold text-orange-500 px-2 py-1 rounded bg-orange-50 hover:bg-orange-100 transition-colors">仅差异</button>
+                                </div>
+                            </div>
+                            <div id="user-backup-users-select" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 max-h-[180px] overflow-y-auto mac-scrollbar bg-gray-50 dark:bg-gray-800/30 rounded-lg p-2">
+                                <!-- 动态生成 -->
+                            </div>
+                            <div class="flex items-center justify-between mt-2 text-[11px] text-gray-500">
+                                <span id="user-backup-users-info">显示 0 / 0 个用户</span>
+                                <button onclick="userBackupToggleShowDiff()" id="user-backup-toggle-diff-btn" class="text-brand-500 hover:text-brand-600 font-bold">
+                                    <i class="fa-solid fa-filter mr-1"></i>只显示有差异
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 恢复按钮 -->
+                    <div class="flex gap-3">
+                        <button onclick="userBackupCancelUpload()" class="flex-1 px-4 py-2.5 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 font-bold rounded-xl text-[13px] transition-colors hover:bg-gray-200 dark:hover:bg-gray-700">
+                            取消
+                        </button>
+                        <button onclick="userBackupExecuteRestore()" id="user-backup-restore-btn" class="flex-1 px-4 py-2.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-bold rounded-xl text-[13px] shadow-lg shadow-amber-500/20 transition-all active:scale-95">
+                            <i class="fa-solid fa-check mr-1"></i>执行恢复 (<span id="user-backup-restore-count">0</span> 个用户)
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 用户差异详情弹窗 -->
+<div id="user-backup-diff-modal" class="fixed inset-0 z-[250] hidden items-center justify-center p-4 backdrop-blur-sm transition-opacity duration-300 opacity-0" onclick="if(event.target===this) closeUserBackupDiffModal()">
+    <div class="bg-white dark:bg-[#1C1C1E] w-full max-w-lg rounded-2xl shadow-2xl flex flex-col max-h-[70vh] transform transition-transform duration-300 scale-95 border border-gray-100 dark:border-white/10" id="user-backup-diff-content">
+        <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/20 rounded-t-2xl shrink-0">
+            <h3 class="text-[15px] font-black text-gray-800 dark:text-gray-100 flex items-center gap-2" id="user-backup-diff-title">
+                <i class="fa-solid fa-user text-amber-500"></i>
+                用户差异详情
+            </h3>
+            <button onclick="closeUserBackupDiffModal()" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-200 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-4 overflow-y-auto mac-scrollbar flex-1" id="user-backup-diff-body">
+            <!-- 动态生成差异内容 -->
+        </div>
+    </div>
+</div>

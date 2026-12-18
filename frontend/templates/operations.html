@@ -1,0 +1,804 @@
+{% extends "layout.html" %}
+{% set active_page = 'operations' %}
+
+{% block title %}运行事件中心 - MediaHub{% endblock %}
+
+{% block head %}
+<style>
+    [x-cloak] { display: none !important; }
+    .ops-card { background: rgba(255,255,255,.88); border: 1px solid rgba(229,231,235,.85); box-shadow: 0 8px 30px rgba(15,23,42,.045); }
+    .dark .ops-card { background: rgba(28,28,30,.9); border-color: rgba(255,255,255,.06); box-shadow: 0 10px 36px rgba(0,0,0,.2); }
+    .ops-header-card {
+        position: relative;
+        overflow: hidden;
+        background: rgba(255,255,255,.92);
+        border: 1px solid rgba(226,232,240,.9);
+        box-shadow: 0 12px 34px -26px rgba(15,23,42,.42);
+    }
+    .ops-header-card::after {
+        content: '';
+        position: absolute;
+        width: 190px;
+        height: 190px;
+        right: 10%;
+        top: -120px;
+        border-radius: 999px;
+        background: radial-gradient(circle, rgba(6,182,212,.13), transparent 68%);
+        pointer-events: none;
+    }
+    .dark .ops-header-card { background: rgba(28,28,30,.92); border-color: rgba(255,255,255,.07); }
+    .ops-header-icon {
+        display: grid;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+        flex: 0 0 44px;
+        border-radius: 14px;
+        color: white;
+        background: linear-gradient(145deg, #06b6d4, #2563eb);
+        box-shadow: 0 10px 22px -11px rgba(6,182,212,.9), inset 0 1px rgba(255,255,255,.4);
+    }
+    .ops-sheet-panel { max-height: 92vh; max-height: min(92dvh, 900px); }
+    .ops-sheet-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+    .ops-safe-bottom { padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
+    .ops-toast-safe { top: max(5rem, calc(env(safe-area-inset-top) + 4rem)); max-width: calc(100vw - 1.5rem); }
+    @media (max-width: 639px) {
+        .ops-header-card { border-radius: 20px !important; padding: 14px !important; }
+        .ops-header-icon { width: 40px; height: 40px; flex-basis: 40px; border-radius: 13px; }
+        .ops-sheet-panel { height: 92vh; height: min(92dvh, 900px); }
+        .ops-mobile-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; }
+        .ops-mobile-tab { min-width: 0; padding: .55rem .25rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem; line-height: 1.1; }
+        .ops-mobile-tab i { margin-right: 0; font-size: .85rem; }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<!-- 不依赖 Alpine 的首屏骨架：本地脚本初始化前也能立即给出视觉反馈。 -->
+<div id="operations-bootstrap-shell" class="w-full max-w-[1500px] mx-auto px-3 sm:px-6 md:px-8 py-3 sm:py-5 pb-28 space-y-4 sm:space-y-5" aria-live="polite">
+    <div class="ops-header-card rounded-[24px] p-4 sm:p-5 flex items-center gap-3">
+        <div class="ops-header-icon">
+            <i class="fa-solid fa-tower-broadcast text-lg"></i>
+        </div>
+        <div>
+            <h1 class="text-[20px] sm:text-[22px] md:text-[26px] font-black text-gray-900 dark:text-white tracking-tight">运行事件中心</h1>
+            <p class="text-[12px] text-gray-500 dark:text-gray-400 mt-0.5">正在加载本地组件与事件数据...</p>
+        </div>
+    </div>
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4 animate-pulse">
+        <div class="ops-card rounded-[20px] h-28"></div>
+        <div class="ops-card rounded-[20px] h-28"></div>
+        <div class="ops-card rounded-[20px] h-28 hidden lg:block"></div>
+        <div class="ops-card rounded-[20px] h-28 hidden lg:block"></div>
+    </div>
+    <div class="ops-card rounded-[22px] h-40 animate-pulse"></div>
+</div>
+<div x-data="operationsApp()" x-init="init()" class="w-full max-w-[1500px] mx-auto px-3 sm:px-6 md:px-8 py-3 sm:py-5 pb-28 space-y-4 sm:space-y-5" x-cloak>
+    <div class="ops-header-card rounded-[24px] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="relative z-10">
+            <div class="flex items-center gap-3">
+                <div class="ops-header-icon">
+                    <i class="fa-solid fa-tower-broadcast text-lg"></i>
+                </div>
+                <div>
+                    <h1 class="text-[20px] sm:text-[22px] md:text-[26px] font-black text-gray-900 dark:text-white tracking-tight">运行事件中心</h1>
+                    <p class="text-[12px] text-gray-500 dark:text-gray-400 mt-0.5">把关键异步链路变成可追踪、可诊断、可恢复的事件记录</p>
+                </div>
+            </div>
+        </div>
+        <div class="ops-mobile-tabs relative z-10 inline-flex p-1 rounded-2xl bg-gray-100 dark:bg-[#2C2C2E] border border-gray-200/70 dark:border-white/5 self-start lg:self-auto max-w-full">
+            <button @click="switchTab('traces')" :class="activeTab === 'traces' ? 'bg-white dark:bg-[#3A3A3C] text-cyan-600 dark:text-cyan-400 shadow-sm' : 'text-gray-500 dark:text-gray-400'" class="ops-mobile-tab px-4 py-2 rounded-xl text-[12px] font-black whitespace-nowrap transition"><i class="fa-solid fa-route mr-1.5"></i><span>任务追踪</span></button>
+            <button @click="switchTab('webhooks')" :class="activeTab === 'webhooks' ? 'bg-white dark:bg-[#3A3A3C] text-cyan-600 dark:text-cyan-400 shadow-sm' : 'text-gray-500 dark:text-gray-400'" class="ops-mobile-tab px-4 py-2 rounded-xl text-[12px] font-black whitespace-nowrap transition"><i class="fa-solid fa-code-branch mr-1.5"></i><span>Webhook</span></button>
+            <button @click="switchTab('login')" :class="activeTab === 'login' ? 'bg-white dark:bg-[#3A3A3C] text-cyan-600 dark:text-cyan-400 shadow-sm' : 'text-gray-500 dark:text-gray-400'" class="ops-mobile-tab px-4 py-2 rounded-xl text-[12px] font-black whitespace-nowrap transition"><i class="fa-solid fa-shield-halved mr-1.5"></i><span>登录封禁</span></button>
+            <button @click="switchTab('notifications')" :class="activeTab === 'notifications' ? 'bg-white dark:bg-[#3A3A3C] text-cyan-600 dark:text-cyan-400 shadow-sm' : 'text-gray-500 dark:text-gray-400'" class="ops-mobile-tab px-4 py-2 rounded-xl text-[12px] font-black whitespace-nowrap transition"><i class="fa-solid fa-paper-plane mr-1.5"></i><span>通知送达</span></button>
+            <button @click="switchTab('frontend')" :class="activeTab === 'frontend' ? 'bg-white dark:bg-[#3A3A3C] text-cyan-600 dark:text-cyan-400 shadow-sm' : 'text-gray-500 dark:text-gray-400'" class="ops-mobile-tab px-4 py-2 rounded-xl text-[12px] font-black whitespace-nowrap transition"><i class="fa-solid fa-window-restore mr-1.5"></i><span>前端诊断</span></button>
+        </div>
+    </div>
+
+    <section x-show="activeTab === 'traces'" class="space-y-5">
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+            <template x-for="stat in traceStatCards" :key="stat.key">
+                <div class="ops-card rounded-[20px] p-3.5 sm:p-4 md:p-5">
+                    <div class="flex items-center justify-between"><div class="w-9 h-9 rounded-xl flex items-center justify-center" :class="stat.tone"><i class="fa-solid" :class="stat.icon"></i></div><span class="text-[9px] font-black text-gray-400">最近任务</span></div>
+                    <div class="mt-3 text-2xl font-black text-gray-900 dark:text-white" x-text="traceStats[stat.key] || 0"></div>
+                    <div class="text-[11px] font-bold text-gray-500 dark:text-gray-400 mt-1" x-text="stat.label"></div>
+                </div>
+            </template>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-[minmax(0,1.45fr)_minmax(320px,.55fr)] gap-4 items-start">
+            <div class="space-y-4">
+                <div class="ops-card rounded-[22px] p-4 md:p-5">
+                    <div class="flex flex-col lg:flex-row lg:items-center gap-3 justify-between">
+                        <div><h2 class="text-[15px] font-black text-gray-900 dark:text-white"><i class="fa-solid fa-route text-cyan-500 mr-2"></i>跨模块任务链路</h2><p class="text-[10px] text-gray-400 mt-1">求片 → 自动接单 → 资源渠道 → 下载/转存 → 媒体入库</p></div>
+                        <div class="flex flex-col sm:flex-row gap-2 w-full lg:w-auto">
+                            <input x-model="traceFilters.search" @keydown.enter="loadTraces()" placeholder="搜索片名、TMDB 或用户" class="min-w-0 sm:w-52 px-3.5 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] outline-none">
+                            <select x-model="traceFilters.status" @change="loadTraces()" class="px-3.5 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] font-bold outline-none"><option value="">全部状态</option><option value="active">处理中</option><option value="attention">需要关注</option><option value="completed">已完成</option></select>
+                            <button @click="loadTraceWorkspace()" :disabled="traceLoading" class="h-10 px-4 rounded-xl bg-cyan-600 text-white text-[11px] font-black disabled:opacity-50"><i class="fa-solid fa-rotate mr-1.5" :class="traceLoading ? 'fa-spin' : ''"></i>刷新</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div x-show="traceLoading" class="ops-card rounded-[22px] p-4 space-y-3"><template x-for="i in 4" :key="i"><div class="h-36 rounded-2xl bg-gray-50 dark:bg-[#2C2C2E] animate-pulse"></div></template></div>
+                <div x-show="!traceLoading && traces.length === 0" class="ops-card rounded-[22px] py-20 text-center text-gray-400"><i class="fa-solid fa-route text-5xl opacity-20 mb-3 block"></i><p class="text-[12px] font-bold">暂无匹配的自动处理任务</p></div>
+                <div x-show="!traceLoading && traces.length" class="space-y-3">
+                    <template x-for="task in traces" :key="task.id">
+                        <article class="ops-card rounded-[22px] p-4 md:p-5 overflow-hidden">
+                            <div class="flex items-start gap-3">
+                                <div class="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0" :class="traceTone(task.tone)"><i class="fa-solid" :class="task.tone === 'success' ? 'fa-check' : task.tone === 'error' ? 'fa-triangle-exclamation' : 'fa-clapperboard'"></i></div>
+                                <div class="min-w-0 flex-1">
+                                    <div class="flex flex-wrap items-center gap-2"><h3 class="text-[14px] font-black text-gray-900 dark:text-white truncate max-w-full" x-text="task.title + (task.season ? ' · S' + task.season : '')"></h3><span class="px-2 py-0.5 rounded-md text-[9px] font-black" :class="traceTone(task.tone)" x-text="task.status_label"></span></div>
+                                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1" x-text="task.current_stage"></p>
+                                </div>
+                                <span class="text-[9px] text-gray-400 font-mono shrink-0" x-text="relativeAge(task.age_seconds)"></span>
+                            </div>
+                            <div class="mt-4 grid grid-cols-5 gap-1.5" aria-label="任务进度">
+                                <template x-for="(label,index) in ['求片','调度','资源/订阅','下载/入库','完成']" :key="label"><div class="min-w-0"><div class="h-1.5 rounded-full" :class="task.progress_step >= index + 1 ? (task.tone === 'error' && task.progress_step === index + 1 ? 'bg-red-500' : 'bg-cyan-500') : 'bg-gray-200 dark:bg-white/10'"></div><div class="mt-1.5 text-[8px] sm:text-[9px] text-gray-400 truncate" x-text="label"></div></div></template>
+                            </div>
+                            <div class="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-[10px] text-gray-500 dark:text-gray-400">
+                                <span><i class="fa-solid fa-link w-4 text-center"></i><span x-text="task.provider ? providerLabel(task.provider) : '待选渠道'"></span></span>
+                                <span><i class="fa-solid fa-users w-4 text-center"></i><span x-text="task.requester_count + ' 位求片者'"></span></span>
+                                <span><i class="fa-solid fa-clock-rotate-left w-4 text-center"></i><span x-text="task.event_count + ' 个事件'"></span></span>
+                                <span x-show="task.download_count"><i class="fa-solid fa-cloud-arrow-down w-4 text-center"></i><span x-text="task.download_count + ' 个下载任务 · ' + Math.round(task.download_progress) + '%'"></span></span>
+                                <span x-show="task.selected_score !== null"><i class="fa-solid fa-star w-4 text-center"></i><span x-text="'选源评分 ' + task.selected_score"></span></span>
+                            </div>
+                            <div x-show="task.bottleneck" class="mt-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-100 dark:border-amber-500/20 px-3 py-2.5 text-[10px] leading-relaxed text-amber-700 dark:text-amber-400"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i><b>诊断：</b><span x-text="task.bottleneck"></span></div>
+                            <div class="mt-3 flex flex-wrap justify-end gap-2"><a :href="task.request_url" class="px-3 py-2 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-300 text-[10px] font-black"><i class="fa-solid fa-ticket mr-1"></i>工单详情</a><a x-show="task.download_count" :href="task.download_url" class="px-3 py-2 rounded-xl bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[10px] font-black"><i class="fa-solid fa-cloud-arrow-down mr-1"></i>下载任务</a></div>
+                        </article>
+                    </template>
+                </div>
+            </div>
+
+            <aside class="ops-card rounded-[22px] overflow-hidden xl:sticky xl:top-20">
+                <div class="p-4 md:p-5 border-b border-gray-100 dark:border-white/5 flex items-start justify-between gap-3"><div><h2 class="text-[15px] font-black text-gray-900 dark:text-white"><i class="fa-solid fa-wand-magic-sparkles text-purple-500 mr-2"></i>异常诊断助手</h2><p class="text-[10px] text-gray-400 mt-1">跨模块只读检查，不会自动修改配置</p></div><button @click="loadDiagnosis()" :disabled="diagnosisLoading" class="w-9 h-9 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] text-gray-500 shrink-0"><i class="fa-solid fa-rotate" :class="diagnosisLoading ? 'fa-spin' : ''"></i></button></div>
+                <div x-show="diagnosisLoading" class="p-4 space-y-3"><template x-for="i in 3" :key="i"><div class="h-28 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] animate-pulse"></div></template></div>
+                <div x-show="!diagnosisLoading" class="p-3 space-y-2.5">
+                    <template x-for="issue in diagnosisIssues" :key="issue.key"><div class="rounded-2xl p-3.5 border" :class="diagnosisTone(issue.severity)"><div class="flex gap-2.5"><i class="fa-solid mt-0.5" :class="issue.severity === 'healthy' ? 'fa-circle-check' : issue.severity === 'high' ? 'fa-circle-exclamation' : 'fa-triangle-exclamation'"></i><div class="min-w-0 flex-1"><h3 class="text-[11px] font-black" x-text="issue.title"></h3><p class="text-[10px] mt-1 opacity-80 leading-relaxed" x-text="issue.explanation"></p><div class="mt-2 px-2.5 py-2 rounded-lg bg-white/50 dark:bg-black/10 text-[9px] leading-relaxed"><b>建议：</b><span x-text="issue.suggestion"></span></div><a x-show="issue.action_url" :href="issue.action_url" class="inline-flex mt-2 text-[10px] font-black underline underline-offset-2" x-text="issue.action_label"></a></div></div></div></template>
+                </div>
+            </aside>
+        </div>
+    </section>
+
+    <section x-show="activeTab === 'webhooks'" class="space-y-5">
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+            <template x-for="stat in webhookStats" :key="stat.key">
+                <div class="ops-card rounded-[20px] p-3.5 sm:p-4 md:p-5">
+                    <div class="flex items-center justify-between">
+                        <div class="w-9 h-9 rounded-xl flex items-center justify-center" :class="stat.tone"><i class="fa-solid" :class="stat.icon"></i></div>
+                        <span class="hidden sm:inline text-[10px] font-bold text-gray-400">最近 24 小时</span>
+                    </div>
+                    <div class="mt-3 text-2xl font-black text-gray-900 dark:text-white" x-text="stats[stat.key] || 0"></div>
+                    <div class="text-[11px] font-bold text-gray-500 dark:text-gray-400 mt-1" x-text="stat.label"></div>
+                </div>
+            </template>
+        </div>
+
+        <div class="ops-card rounded-[22px] p-4 md:p-5">
+            <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <div class="flex flex-col sm:flex-row gap-2 flex-1">
+                    <div class="relative flex-1 min-w-0 w-full">
+                        <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs"></i>
+                        <input x-model="filters.search" @keydown.enter="applyFilters()" type="text" placeholder="搜索事件、IP、消息或内容..." class="w-full pl-9 pr-3 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[12px] text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-cyan-500/20">
+                    </div>
+                    <select x-model="filters.event_name" @change="applyFilters()" class="w-full sm:w-auto px-3 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[12px] font-bold text-gray-700 dark:text-gray-200 outline-none">
+                        <option value="">全部事件类型</option>
+                        <option value="item.added">item.added</option>
+                        <option value="library.new">library.new</option>
+                        <option value="library.updated">library.updated</option>
+                        <option value="playback.start">playback.start</option>
+                        <option value="playback.stop">playback.stop</option>
+                        <option value="authentication.success">authentication.success</option>
+                    </select>
+                    <select x-model="filters.status" @change="applyFilters()" class="w-full sm:w-auto px-3 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[12px] font-bold text-gray-700 dark:text-gray-200 outline-none">
+                        <option value="">全部状态</option>
+                        <option value="queued">已分发</option>
+                        <option value="duplicate">重复事件</option>
+                        <option value="blocked">已拦截</option>
+                        <option value="error">处理异常</option>
+                    </select>
+                </div>
+                <div class="flex gap-2 w-full xl:w-auto">
+                    <button @click="applyFilters()" class="flex-1 xl:flex-none px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-[12px] font-black transition active:scale-95"><i class="fa-solid fa-filter mr-1.5"></i>筛选</button>
+                    <button @click="loadWebhooks()" :disabled="loading" class="w-11 h-10 flex items-center justify-center rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-600 dark:text-gray-300 text-[12px] font-black transition disabled:opacity-50" aria-label="刷新 Webhook 事件"><i class="fa-solid fa-rotate" :class="loading ? 'fa-spin' : ''"></i></button>
+                </div>
+            </div>
+            <div class="mt-3 flex items-start gap-2 text-[10px] leading-relaxed text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 border border-amber-100 dark:border-amber-500/20 rounded-xl px-3 py-2">
+                <i class="fa-solid fa-shield mt-0.5"></i>
+                <span>事件内容会自动遮蔽 Token、密码、Cookie 等敏感字段；只保留最近 5000 条记录。</span>
+            </div>
+        </div>
+
+        <div class="ops-card rounded-[22px] overflow-hidden">
+            <div class="px-4 md:px-5 py-4 border-b border-gray-100 dark:border-white/5 flex items-center justify-between">
+                <div><h2 class="text-[15px] font-black text-gray-900 dark:text-white">Webhook 事件</h2><p class="text-[10px] text-gray-400 mt-0.5">共 <span x-text="total"></span> 条匹配记录</p></div>
+                <div class="flex items-center gap-2"><span x-show="loading && events.length" class="text-[10px] font-bold text-cyan-500" role="status"><i class="fa-solid fa-circle-notch fa-spin mr-1"></i>局部更新中</span><span class="text-[10px] font-mono text-gray-400" x-text="lastLoadedAt ? '更新于 ' + lastLoadedAt : ''"></span></div>
+            </div>
+
+            <div x-show="loading && events.length === 0" class="p-5 space-y-3" role="status" aria-label="正在加载 Webhook 事件">
+                <template x-for="i in 6" :key="i"><div class="h-20 rounded-2xl bg-gray-50 dark:bg-[#2C2C2E]/60 animate-pulse"></div></template>
+            </div>
+            <div x-show="!loading && events.length === 0" class="text-center py-20 text-gray-400">
+                <i class="fa-solid fa-inbox text-5xl opacity-20 mb-4 block"></i><p class="text-[13px] font-bold">暂无匹配的 Webhook 事件</p>
+            </div>
+            <div x-show="events.length > 0" :aria-busy="loading ? 'true' : 'false'" class="divide-y divide-gray-100 dark:divide-white/5">
+                <template x-for="event in events" :key="event.id">
+                    <button @click="openWebhookDetail(event.id)" class="w-full text-left px-4 md:px-5 py-4 hover:bg-gray-50/80 dark:hover:bg-white/[0.025] transition group">
+                        <div class="flex items-start gap-3 md:gap-4">
+                            <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 border" :class="statusTone(event.status)"><i class="fa-solid" :class="statusIcon(event.status)"></i></div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="text-[13px] font-black text-gray-900 dark:text-white font-mono" x-text="event.event_name || 'unknown'"></span>
+                                    <span class="text-[9px] px-2 py-0.5 rounded-md font-black" :class="statusBadge(event.status)" x-text="statusLabel(event.status)"></span>
+                                    <span x-show="event.is_replay" class="text-[9px] px-2 py-0.5 rounded-md font-black bg-purple-50 dark:bg-purple-500/10 text-purple-600 dark:text-purple-400">重放事件</span>
+                                </div>
+                                <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1 truncate" x-text="event.message || '已接收事件'"></p>
+                                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-gray-400 mt-2 font-mono">
+                                    <span><i class="fa-regular fa-clock mr-1"></i><span x-text="formatTime(event.received_at)"></span></span>
+                                    <span><i class="fa-solid fa-network-wired mr-1"></i><span x-text="event.source_ip || '未知来源'"></span></span>
+                                    <span><i class="fa-solid fa-weight-hanging mr-1"></i><span x-text="formatBytes(event.payload_size)"></span></span>
+                                    <span x-show="event.replay_count"><i class="fa-solid fa-rotate mr-1"></i><span x-text="event.replay_count + ' 次重放'"></span></span>
+                                </div>
+                            </div>
+                            <i class="fa-solid fa-chevron-right text-gray-300 group-hover:text-cyan-500 mt-3 transition"></i>
+                        </div>
+                    </button>
+                </template>
+            </div>
+
+            <div x-show="totalPages > 1" class="px-4 md:px-5 py-4 border-t border-gray-100 dark:border-white/5 flex items-center justify-between">
+                <button @click="changePage(page - 1)" :disabled="page <= 1 || loading" class="px-3 py-2 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] text-[11px] font-bold text-gray-600 dark:text-gray-300 disabled:opacity-40"><i class="fa-solid fa-chevron-left mr-1"></i>上一页</button>
+                <span class="text-[11px] font-bold text-gray-500"><span x-text="page"></span> / <span x-text="totalPages"></span></span>
+                <button @click="changePage(page + 1)" :disabled="page >= totalPages || loading" class="px-3 py-2 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] text-[11px] font-bold text-gray-600 dark:text-gray-300 disabled:opacity-40">下一页<i class="fa-solid fa-chevron-right ml-1"></i></button>
+            </div>
+        </div>
+    </section>
+
+    <section x-show="activeTab === 'frontend'" class="space-y-5">
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+            <template x-for="stat in frontendStatCards" :key="stat.key">
+                <div class="ops-card rounded-[20px] p-3.5 sm:p-4 md:p-5">
+                    <div class="w-9 h-9 rounded-xl flex items-center justify-center" :class="stat.tone"><i class="fa-solid" :class="stat.icon"></i></div>
+                    <div class="mt-3 text-2xl font-black text-gray-900 dark:text-white" x-text="frontendStats[stat.key] || 0"></div>
+                    <div class="text-[11px] font-bold text-gray-500 dark:text-gray-400 mt-1" x-text="stat.label"></div>
+                </div>
+            </template>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-[minmax(0,1.35fr)_minmax(320px,.65fr)] gap-4">
+            <div class="ops-card rounded-[22px] overflow-hidden">
+                <div class="p-4 md:p-5 border-b border-gray-100 dark:border-white/5 space-y-3">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div><h2 class="text-[15px] font-black text-gray-900 dark:text-white">全站浏览器异常与慢接口</h2><p class="text-[10px] text-gray-400 mt-1">汇总所有页面和用户浏览器；同类问题自动合并，顶部数字表示最近 24 小时的异常类型数</p></div>
+                        <button @click="loadFrontendEvents()" :disabled="frontendLoading" class="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-cyan-600 text-white text-[11px] font-black disabled:opacity-50"><i class="fa-solid fa-rotate mr-1.5" :class="frontendLoading ? 'fa-spin' : ''"></i>刷新</button>
+                    </div>
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <input x-model="frontendFilters.search" @keydown.enter="loadFrontendEvents()" placeholder="搜索错误、页面或用户..." class="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] outline-none">
+                        <select x-model="frontendFilters.event_type" @change="loadFrontendEvents()" class="w-full sm:w-auto px-3 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] font-bold outline-none">
+                            <option value="">全部类型</option><option value="js_error">JS 错误</option><option value="promise_rejection">异步错误</option><option value="api_error">接口失败</option><option value="slow_api">慢接口</option>
+                        </select>
+                    </div>
+                </div>
+                <div x-show="frontendLoading" class="p-5 space-y-3"><template x-for="i in 5" :key="i"><div class="h-24 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] animate-pulse"></div></template></div>
+                <div x-show="!frontendLoading && frontendEvents.length === 0" class="text-center py-16 text-gray-400"><i class="fa-solid fa-circle-check text-5xl text-emerald-400/40 mb-3 block"></i><p class="text-[12px] font-bold">暂无前端异常记录</p></div>
+                <div x-show="!frontendLoading && frontendEvents.length > 0" class="divide-y divide-gray-100 dark:divide-white/5 max-h-[680px] overflow-y-auto mac-scrollbar">
+                    <template x-for="item in frontendEvents" :key="item.id">
+                        <details class="group px-4 md:px-5 py-4">
+                            <summary class="list-none cursor-pointer flex items-start gap-3">
+                                <div class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" :class="frontendTone(item.event_type)"><i class="fa-solid" :class="frontendIcon(item.event_type)"></i></div>
+                                <div class="flex-1 min-w-0"><div class="flex flex-wrap items-center gap-2"><span class="text-[10px] px-2 py-0.5 rounded-md font-black bg-gray-100 dark:bg-[#2C2C2E]" x-text="frontendLabel(item.event_type)"></span><span x-show="item.occurrences > 1" class="text-[9px] font-black text-amber-500" x-text="'重复 ' + item.occurrences + ' 次'"></span></div><p class="text-[12px] font-bold text-gray-800 dark:text-gray-100 mt-1.5 truncate" x-text="item.message"></p><div class="text-[10px] text-gray-400 mt-2 flex flex-wrap gap-x-3 gap-y-1"><span x-text="item.page_url || '-'"></span><span x-text="formatTime(item.last_seen)"></span><span x-show="item.username" x-text="item.username"></span></div></div>
+                                <i class="fa-solid fa-chevron-down text-gray-300 mt-2 group-open:rotate-180 transition"></i>
+                            </summary>
+                            <div class="mt-3 ml-12 space-y-2"><pre x-show="item.stack" class="max-h-52 overflow-auto rounded-xl bg-[#0B1020] text-cyan-100 p-3 text-[10px] whitespace-pre-wrap break-all" x-text="item.stack"></pre><pre class="max-h-40 overflow-auto rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3 text-[10px] whitespace-pre-wrap break-all" x-text="JSON.stringify(item.context || {}, null, 2)"></pre></div>
+                        </details>
+                    </template>
+                </div>
+            </div>
+
+            <div class="ops-card rounded-[22px] p-4 md:p-5 h-fit">
+                <div class="flex items-start justify-between gap-3"><div><h2 class="text-[15px] font-black text-gray-900 dark:text-white"><i class="fa-solid fa-stethoscope text-cyan-500 mr-2"></i>一键诊断包</h2><p class="text-[10px] text-gray-400 mt-1">不包含 Token、Cookie、密码和消息正文</p></div><button @click="loadDiagnostics()" :disabled="diagnosticsLoading" class="w-10 h-10 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] text-gray-500" aria-label="刷新诊断"><i class="fa-solid fa-rotate" :class="diagnosticsLoading ? 'fa-spin' : ''"></i></button></div>
+                <div x-show="diagnosticsLoading" class="h-44 mt-4 rounded-2xl bg-gray-50 dark:bg-[#2C2C2E] animate-pulse"></div>
+                <div x-show="!diagnosticsLoading && diagnostics" class="mt-4 space-y-3">
+                    <div class="grid grid-cols-2 gap-2 text-[10px]"><div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">版本</div><div class="font-black mt-1" x-text="diagnostics?.application?.version || '-'"></div></div><div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">数据库</div><div class="font-black mt-1" :class="diagnostics?.database?.quick_check === 'ok' ? 'text-emerald-500' : 'text-red-500'" x-text="diagnostics?.database?.quick_check || '-'"></div></div><div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">播放数据</div><div class="font-black mt-1" x-text="diagnostics?.application?.playback_data_mode || '-'"></div></div><div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">磁盘可用</div><div class="font-black mt-1" x-text="formatBytes(diagnostics?.storage?.free_bytes)"></div></div></div>
+                    <button @click="downloadDiagnostics()" class="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-500 text-white text-[12px] font-black shadow-lg shadow-cyan-500/20"><i class="fa-solid fa-download mr-1.5"></i>下载脱敏诊断 JSON</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section x-show="activeTab === 'login'" class="space-y-5">
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+            <template x-for="stat in loginStatCards" :key="stat.key">
+                <div class="ops-card rounded-[20px] p-3.5 sm:p-4 md:p-5">
+                    <div class="w-9 h-9 rounded-xl flex items-center justify-center" :class="stat.tone"><i class="fa-solid" :class="stat.icon"></i></div>
+                    <div class="mt-3 text-2xl font-black text-gray-900 dark:text-white" x-text="loginStats[stat.key] || 0"></div>
+                    <div class="text-[11px] font-bold text-gray-500 dark:text-gray-400 mt-1" x-text="stat.label"></div>
+                </div>
+            </template>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <div class="ops-card rounded-[22px] p-4 sm:p-5">
+                <div class="flex items-center justify-between gap-3 mb-4">
+                    <div><h2 class="text-[15px] font-black text-gray-900 dark:text-white"><i class="fa-solid fa-sliders text-cyan-500 mr-2"></i>当前封禁策略</h2><p class="text-[10px] text-gray-400 mt-1">10307 与 10308 共用同一套计数器</p></div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+                    <div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">IP + 用户名</div><div class="font-black text-gray-800 dark:text-white mt-1"><span x-text="loginPolicy.ip_user_max_failures || 5"></span> 次失败</div></div>
+                    <div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">单 IP 总量</div><div class="font-black text-gray-800 dark:text-white mt-1"><span x-text="loginPolicy.ip_max_failures || 20"></span> 次失败</div></div>
+                    <div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">封禁时间</div><div class="font-black text-gray-800 dark:text-white mt-1" x-text="formatDuration(loginPolicy.lock_duration || 900)"></div></div>
+                    <div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">计数重置</div><div class="font-black text-gray-800 dark:text-white mt-1" x-text="formatDuration(loginPolicy.reset_window || 3600)"></div></div>
+                </div>
+                <p class="mt-3 text-[10px] text-gray-500 dark:text-gray-400 leading-relaxed">普通用户输错密码只会锁定“当前 IP + 当前用户名”；同一 IP 累计达到总量阈值时，才会触发 IP 级防爆破封禁。</p>
+            </div>
+
+            <div class="ops-card rounded-[22px] p-4 sm:p-5">
+                <div class="flex items-center justify-between gap-3 mb-4">
+                    <div><h2 class="text-[15px] font-black text-gray-900 dark:text-white"><i class="fa-solid fa-route text-cyan-500 mr-2"></i>可信代理诊断</h2><p class="text-[10px] text-gray-400 mt-1">本页请求经过 Lucky 后的实时解析结果</p></div>
+                    <button @click="loadProxyDiagnostics()" :disabled="proxyLoading" class="w-10 h-10 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] text-gray-500 shrink-0" aria-label="刷新代理诊断"><i class="fa-solid fa-rotate" :class="proxyLoading ? 'fa-spin' : ''"></i></button>
+                </div>
+                <div x-show="proxyLoading" class="h-28 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] animate-pulse"></div>
+                <div x-show="!proxyLoading && proxyDiag" class="space-y-3">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+                        <div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">TCP 直连来源</div><div class="font-black font-mono text-gray-800 dark:text-white mt-1 truncate" x-text="proxyDiag?.direct_ip || '-'"></div><div class="mt-1 text-[9px] font-bold" :class="proxyDiag?.direct_is_trusted ? 'text-emerald-500' : 'text-red-500'" x-text="proxyDiag?.direct_is_trusted ? '可信代理' : '非可信来源'"></div></div>
+                        <div class="rounded-xl bg-cyan-50 dark:bg-cyan-500/10 p-3"><div class="text-cyan-600 dark:text-cyan-400">最终真实 IP</div><div class="font-black font-mono text-gray-800 dark:text-white mt-1 truncate" x-text="proxyDiag?.resolved_ip || '-'"></div><div class="mt-1 text-[9px] font-bold text-cyan-600 dark:text-cyan-400" x-text="proxyDiag?.is_resolved_from_header ? '来自代理头' : '来自 TCP 连接'"></div></div>
+                    </div>
+                    <div class="text-[10px] text-gray-500 dark:text-gray-400 space-y-1.5">
+                        <p class="break-all"><b>X-Forwarded-For：</b><span x-text="proxyDiag?.forwarded_for || '未提供'"></span></p>
+                        <p class="break-all"><b>X-Real-IP：</b><span x-text="proxyDiag?.real_ip || '未提供'"></span></p>
+                        <p class="break-all"><b>可信规则：</b><span x-text="(proxyDiag?.trusted_proxies || []).join(', ')"></span></p>
+                    </div>
+                    <template x-for="warning in (proxyDiag?.warnings || [])" :key="warning"><div class="text-[10px] text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 rounded-lg px-3 py-2"><i class="fa-solid fa-triangle-exclamation mr-1"></i><span x-text="warning"></span></div></template>
+                    <div x-show="(proxyDiag?.warnings || []).length === 0" class="text-[10px] text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 rounded-lg px-3 py-2"><i class="fa-solid fa-circle-check mr-1"></i>代理链解析正常</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="ops-card rounded-[22px] overflow-hidden">
+            <div class="p-4 md:p-5 border-b border-gray-100 dark:border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div><h2 class="text-[15px] font-black text-gray-900 dark:text-white">登录失败计数器</h2><p class="text-[10px] text-gray-400 mt-1">封禁与尚未达到阈值的失败计数都会显示</p></div>
+                <div class="flex gap-2 w-full sm:w-auto">
+                    <input x-model="loginSearch" @keydown.enter="loadLoginLocks()" placeholder="搜索 IP 或用户名" class="flex-1 sm:w-48 min-w-0 px-3 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] outline-none">
+                    <button @click="loadLoginLocks()" class="w-11 h-10 flex items-center justify-center rounded-xl bg-cyan-600 text-white text-[11px] font-black" aria-label="搜索登录失败计数"><i class="fa-solid fa-magnifying-glass"></i></button>
+                </div>
+            </div>
+            <div x-show="loginLoading" class="p-5 space-y-3"><template x-for="i in 4" :key="i"><div class="h-20 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] animate-pulse"></div></template></div>
+            <div x-show="!loginLoading && loginLocks.length === 0" class="text-center py-16 text-gray-400"><i class="fa-solid fa-shield-heart text-5xl opacity-20 mb-3 block"></i><p class="text-[12px] font-bold">当前没有登录失败计数</p></div>
+            <div x-show="!loginLoading && loginLocks.length > 0" class="divide-y divide-gray-100 dark:divide-white/5">
+                <template x-for="lock in loginLocks" :key="lock.lock_key">
+                    <div class="px-4 md:px-5 py-4 flex flex-col lg:flex-row lg:items-center gap-3">
+                        <div class="flex items-start gap-3 flex-1 min-w-0">
+                            <div class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" :class="lock.is_locked ? 'bg-red-50 dark:bg-red-500/10 text-red-500' : 'bg-amber-50 dark:bg-amber-500/10 text-amber-500'"><i class="fa-solid" :class="lock.is_locked ? 'fa-lock' : 'fa-key'"></i></div>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex flex-wrap items-center gap-2"><span class="font-black font-mono text-[12px] text-gray-900 dark:text-white break-all" x-text="lock.ip"></span><span x-show="lock.username" class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400" x-text="lock.username"></span><span class="text-[9px] font-black px-2 py-0.5 rounded-md" :class="lock.is_locked ? 'bg-red-50 dark:bg-red-500/10 text-red-500' : 'bg-amber-50 dark:bg-amber-500/10 text-amber-500'" x-text="lock.is_locked ? '已封禁' : '计数中'"></span></div>
+                                <div class="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[10px] text-gray-400"><span>失败 <b class="text-gray-600 dark:text-gray-300" x-text="lock.failure_count + ' / ' + lock.max_failures"></b></span><span x-show="lock.is_locked">剩余 <b class="text-red-500" x-text="formatDuration(lock.remaining_seconds)"></b></span><span>更新于 <span x-text="formatTime(lock.updated_at)"></span></span></div>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-2 lg:flex gap-2 shrink-0">
+                            <button @click="unlockSingle(lock)" class="min-h-10 px-3 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-300 text-[10px] font-black">解除此项</button>
+                            <button x-show="lock.lock_type === 'ip_user'" @click="unlockIP(lock.ip)" class="min-h-10 px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-500/10 text-red-600 dark:text-red-400 text-[10px] font-black">解除该 IP 全部</button>
+                        </div>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </section>
+
+    <section x-show="activeTab === 'notifications'" class="space-y-5">
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+            <template x-for="stat in notificationStatCards" :key="stat.key">
+                <div class="ops-card rounded-[20px] p-3.5 sm:p-4 md:p-5">
+                    <div class="w-9 h-9 rounded-xl flex items-center justify-center" :class="stat.tone"><i class="fa-solid" :class="stat.icon"></i></div>
+                    <div class="mt-3 text-2xl font-black text-gray-900 dark:text-white" x-text="notificationStats[stat.key] || 0"></div>
+                    <div class="text-[11px] font-bold text-gray-500 dark:text-gray-400 mt-1" x-text="stat.label"></div>
+                </div>
+            </template>
+        </div>
+
+        <div class="ops-card rounded-[22px] p-4 md:p-5">
+            <div class="flex flex-col lg:flex-row lg:items-center gap-3 justify-between">
+                <div class="flex flex-col sm:flex-row gap-2 flex-1">
+                    <input x-model="notificationFilters.search" @keydown.enter="loadNotifications()" placeholder="搜索目标、内容摘要或错误..." class="flex-1 min-w-0 w-full px-3.5 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] outline-none">
+                    <select x-model="notificationFilters.channel" @change="loadNotifications()" class="w-full sm:w-auto px-3 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] font-bold outline-none">
+                        <option value="">全部通道</option><option value="tg_admin_bot">TG 管理机器人</option><option value="tg_user_bot">TG 用户机器人</option><option value="wecom">企业微信</option>
+                    </select>
+                    <select x-model="notificationFilters.status" @change="loadNotifications()" class="w-full sm:w-auto px-3 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] font-bold outline-none">
+                        <option value="">全部状态</option><option value="success">发送成功</option><option value="failed">发送失败</option>
+                    </select>
+                </div>
+                <button @click="loadNotifications()" :disabled="notificationLoading" class="w-full lg:w-auto px-4 py-2.5 rounded-xl bg-cyan-600 text-white text-[11px] font-black disabled:opacity-50"><i class="fa-solid fa-rotate mr-1.5" :class="notificationLoading ? 'fa-spin' : ''"></i>刷新</button>
+            </div>
+            <div class="mt-3 text-[10px] text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/10 border border-blue-100 dark:border-blue-500/20 rounded-xl px-3 py-2 leading-relaxed"><i class="fa-solid fa-lock mr-1"></i>目标账号只显示脱敏值；失败通知的重试正文使用 AES-GCM 加密，密钥不可用时该记录自动禁止重试。</div>
+        </div>
+
+        <div class="ops-card rounded-[22px] overflow-hidden">
+            <div class="px-4 md:px-5 py-4 border-b border-gray-100 dark:border-white/5 flex items-center justify-between"><div><h2 class="text-[15px] font-black text-gray-900 dark:text-white">送达记录</h2><p class="text-[10px] text-gray-400 mt-1">共 <span x-text="notificationTotal"></span> 条匹配记录</p></div></div>
+            <div x-show="notificationLoading" class="p-5 space-y-3"><template x-for="i in 5" :key="i"><div class="h-20 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] animate-pulse"></div></template></div>
+            <div x-show="!notificationLoading && notifications.length === 0" class="text-center py-16 text-gray-400"><i class="fa-regular fa-paper-plane text-5xl opacity-20 mb-3 block"></i><p class="text-[12px] font-bold">暂无通知送达记录</p></div>
+            <div x-show="!notificationLoading && notifications.length > 0" class="divide-y divide-gray-100 dark:divide-white/5">
+                <template x-for="item in notifications" :key="item.id">
+                    <div class="px-4 md:px-5 py-4 flex flex-col sm:flex-row sm:items-start gap-3">
+                        <div class="flex items-start gap-3 flex-1 min-w-0">
+                            <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0" :class="item.status === 'success' ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500' : 'bg-red-50 dark:bg-red-500/10 text-red-500'"><i class="fa-solid" :class="item.status === 'success' ? 'fa-check' : 'fa-triangle-exclamation'"></i></div>
+                            <button @click="openNotificationDetail(item.id)" class="flex-1 min-w-0 text-left">
+                                <div class="flex flex-wrap items-center gap-2"><span class="text-[11px] font-black px-2 py-0.5 rounded-md bg-gray-100 dark:bg-[#2C2C2E] text-gray-700 dark:text-gray-300" x-text="notificationChannelLabel(item.channel)"></span><span class="text-[9px] font-black px-2 py-0.5 rounded-md" :class="item.status === 'success' ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400'" x-text="item.status === 'success' ? '成功' : '失败'"></span><span x-show="item.parent_delivery_id" class="text-[9px] text-purple-500 font-bold">手动重试</span></div>
+                                <p class="text-[12px] text-gray-700 dark:text-gray-200 mt-1.5 truncate" x-text="item.content_preview || '无内容摘要'"></p>
+                                <p x-show="item.error" class="text-[10px] text-red-500 mt-1 truncate" x-text="item.error"></p>
+                                <div class="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-gray-400 mt-2 font-mono"><span><i class="fa-solid fa-user mr-1"></i><span x-text="item.target_masked"></span></span><span><i class="fa-regular fa-clock mr-1"></i><span x-text="formatTime(item.created_at)"></span></span><span x-show="item.response_code">响应 <span x-text="item.response_code"></span></span><span x-show="item.retry_count">已重试 <span x-text="item.retry_count"></span> 次</span></div>
+                            </button>
+                        </div>
+                        <button x-show="item.status === 'failed' && item.retryable" @click="retryNotification(item)" class="w-full sm:w-auto min-h-10 px-3 py-2 rounded-xl bg-cyan-50 hover:bg-cyan-100 dark:bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 text-[10px] font-black shrink-0"><i class="fa-solid fa-rotate mr-1"></i>重试</button>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </section>
+
+    <div x-show="detail.open" class="fixed inset-0 z-[130] flex items-end lg:items-center justify-center p-0 lg:p-5" x-cloak>
+        <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="closeDetail()"></div>
+        <div class="ops-sheet-panel relative w-full lg:max-w-4xl bg-white dark:bg-[#1C1C1E] rounded-t-[28px] lg:rounded-[26px] shadow-2xl border border-transparent dark:border-white/5 flex flex-col overflow-hidden">
+            <div class="lg:hidden w-10 h-1 rounded-full bg-gray-300 dark:bg-gray-600 mx-auto mt-2.5 shrink-0"></div>
+            <div class="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-gray-100 dark:border-white/5 flex items-center justify-between gap-4 shrink-0">
+                <div class="min-w-0"><h3 class="text-[16px] font-black text-gray-900 dark:text-white">Webhook 事件详情 <span class="text-gray-400 font-mono" x-text="detail.data ? '#' + detail.data.id : ''"></span></h3><p class="text-[11px] text-gray-400 font-mono mt-1 truncate" x-text="detail.data?.event_uid || ''"></p></div>
+                <button @click="closeDetail()" class="w-10 h-10 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-500 hover:text-red-500 shrink-0" aria-label="关闭 Webhook 详情"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div x-show="detail.loading" class="p-10 text-center text-gray-400"><i class="fa-solid fa-spinner fa-spin text-2xl"></i></div>
+            <div x-show="!detail.loading && detail.data" class="ops-sheet-scroll min-h-0 flex-1 overflow-y-auto mac-scrollbar p-4 sm:p-5 space-y-4">
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-[11px]">
+                    <div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400 mb-1">事件</div><div class="font-black text-gray-800 dark:text-white font-mono truncate" x-text="detail.data?.event_name"></div></div>
+                    <div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400 mb-1">状态</div><div class="font-black" x-text="statusLabel(detail.data?.status)"></div></div>
+                    <div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400 mb-1">来源 IP</div><div class="font-black text-gray-800 dark:text-white font-mono truncate" x-text="detail.data?.source_ip || '未知'"></div></div>
+                    <div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400 mb-1">重放次数</div><div class="font-black text-gray-800 dark:text-white" x-text="(detail.data?.replay_count || 0) + ' / 3'"></div></div>
+                </div>
+                <div>
+                    <div x-show="detail.data?.dispatches?.length" class="mb-4 rounded-2xl bg-gray-50 dark:bg-white/5 p-3 space-y-2">
+                        <h4 class="text-xs font-bold">逐处理器执行记录</h4>
+                        <p class="text-[11px] text-gray-500">等待中的任务自动执行；中断或失败须核实外部结果后重试，已完成项不重复执行。</p>
+                        <template x-for="job in detail.data?.dispatches || []" :key="job.event_key + job.handler_key">
+                            <div class="rounded-xl bg-white dark:bg-black/10 p-3 text-xs">
+                                <div class="flex flex-wrap gap-2 items-center justify-between">
+                                    <span class="break-all font-mono" x-text="job.handler_key"></span>
+                                    <span x-text="({pending:'等待执行',running:'执行中',done:'已完成',failed:'执行失败',uncertain:'结果未知'})[job.status] || job.status"></span>
+                                </div>
+                                <p class="mt-1 text-amber-600 break-words" x-text="job.error || ''"></p>
+                                <button x-show="detail.data?.replay_allowed && ['failed','uncertain'].includes(job.status)" :disabled="replaying" @click="retryHandler(job)" class="mt-2 rounded-lg bg-cyan-50 dark:bg-cyan-500/10 text-cyan-600 px-3 py-2 font-bold">核实后重试此项</button>
+                            </div>
+                        </template>
+                    </div>
+                    <div class="flex items-center justify-between mb-2"><h4 class="text-[12px] font-black text-gray-700 dark:text-gray-200">已脱敏事件内容</h4><button @click="copyPayload()" class="text-[10px] font-bold text-cyan-600 dark:text-cyan-400"><i class="fa-regular fa-copy mr-1"></i>复制 JSON</button></div>
+                    <pre class="max-h-[42dvh] sm:max-h-[48vh] overflow-auto mac-scrollbar rounded-2xl bg-[#0B1020] text-cyan-100 p-3 sm:p-4 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-all" x-text="prettyPayload"></pre>
+                </div>
+            </div>
+            <div x-show="!detail.loading && detail.data" class="ops-safe-bottom px-4 sm:px-5 pt-3 sm:py-4 border-t border-gray-100 dark:border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gray-50/70 dark:bg-black/10 shrink-0">
+                <p class="text-[10px] text-gray-400 max-w-lg">重放只会进入内部媒体事件总线，不会重新执行违规客户端踢出、播放记录写入等前置副作用。</p>
+                <button @click="replayWebhook()" :disabled="!detail.data?.replay_allowed || replaying || (detail.data?.replay_count || 0) >= 3" class="w-full sm:w-auto px-4 py-3 sm:py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-[12px] font-black disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"><i class="fa-solid mr-1.5" :class="replaying ? 'fa-spinner fa-spin' : 'fa-rotate'"></i>安全重放</button>
+            </div>
+        </div>
+    </div>
+
+    <div x-show="notificationDetail.open" class="fixed inset-0 z-[135] flex items-end md:items-center justify-center p-0 md:p-4" x-cloak>
+        <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="notificationDetail.open = false"></div>
+        <div class="ops-sheet-panel relative w-full md:max-w-xl bg-white dark:bg-[#1C1C1E] rounded-t-[28px] md:rounded-[24px] shadow-2xl border border-transparent dark:border-white/5 overflow-hidden flex flex-col">
+            <div class="md:hidden w-10 h-1 rounded-full bg-gray-300 dark:bg-gray-600 mx-auto mt-2.5 shrink-0"></div>
+            <div class="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-gray-100 dark:border-white/5 flex items-center justify-between gap-3 shrink-0"><h3 class="text-[16px] font-black text-gray-900 dark:text-white">通知失败详情 <span class="text-gray-400 font-mono" x-text="notificationDetail.data ? '#' + notificationDetail.data.id : ''"></span></h3><button @click="notificationDetail.open = false" class="w-10 h-10 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-500 shrink-0" aria-label="关闭通知详情"><i class="fa-solid fa-xmark"></i></button></div>
+            <div x-show="notificationDetail.loading" class="p-10 text-center text-gray-400"><i class="fa-solid fa-spinner fa-spin text-2xl"></i></div>
+            <div x-show="!notificationDetail.loading && notificationDetail.data" class="ops-sheet-scroll ops-safe-bottom min-h-0 flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 text-[11px]">
+                <div class="grid grid-cols-2 gap-3"><div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">通道</div><div class="font-black mt-1" x-text="notificationChannelLabel(notificationDetail.data?.channel)"></div></div><div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400">脱敏目标</div><div class="font-black font-mono mt-1" x-text="notificationDetail.data?.target_masked"></div></div></div>
+                <div class="rounded-xl bg-gray-50 dark:bg-[#2C2C2E] p-3"><div class="text-gray-400 mb-1">内容摘要</div><div class="text-gray-700 dark:text-gray-200 leading-relaxed" x-text="notificationDetail.data?.content_preview || '无'"></div></div>
+                <div x-show="notificationDetail.data?.error" class="rounded-xl bg-red-50 dark:bg-red-500/10 p-3 text-red-600 dark:text-red-400"><div class="font-black mb-1">失败原因</div><div class="leading-relaxed break-all" x-text="notificationDetail.data?.error"></div></div>
+                <div class="flex flex-col sm:flex-row sm:justify-between gap-1.5 text-gray-400"><span>响应码：<b x-text="notificationDetail.data?.response_code || '-'"></b></span><span>重试次数：<b x-text="(notificationDetail.data?.retry_count || 0) + ' / 3'"></b></span></div>
+                <button x-show="notificationDetail.data?.status === 'failed' && notificationDetail.data?.retryable" @click="retryNotification(notificationDetail.data)" class="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-[12px] font-black"><i class="fa-solid fa-rotate mr-1.5"></i>安全重试</button>
+            </div>
+        </div>
+    </div>
+
+    <div x-show="toast.show" x-transition class="ops-toast-safe fixed left-1/2 -translate-x-1/2 z-[160] px-4 sm:px-5 py-3 rounded-2xl sm:rounded-full text-[12px] text-center font-black shadow-xl border" :class="toast.type === 'success' ? 'bg-emerald-500 text-white border-emerald-400' : 'bg-red-500 text-white border-red-400'" x-text="toast.message"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// 页面解析阶段即开始请求首屏任务数据，与本地 Alpine 初始化并行进行。
+window.__operationsInitialTraces = fetch('/api/operations/task-traces?limit=100')
+    .then(async response => ({ ok: response.ok, body: await response.json() }))
+    .catch(() => ({ ok: false, body: { status: 'error', message: '首屏任务数据请求失败' } }));
+</script>
+<script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
+<script>
+document.addEventListener('alpine:init', () => {
+    Alpine.data('operationsApp', () => ({
+        activeTab: 'traces', loading: false, replaying: false,
+        traceLoading: false, traces: [], traceStats: {}, traceFilters: { status:'', search:'' },
+        diagnosisLoading: false, diagnosisIssues: [], diagnosisSummary: {},
+        events: [], total: 0, page: 1, pageSize: 30, stats: {}, lastLoadedAt: '',
+        filters: { event_name: '', status: '', search: '' },
+        detail: { open: false, loading: false, data: null },
+        toast: { show: false, message: '', type: 'success' },
+        loginLoading: false, proxyLoading: false, loginLocks: [], loginStats: {}, loginPolicy: {}, loginSearch: '', proxyDiag: null,
+        notificationLoading: false, notifications: [], notificationStats: {}, notificationTotal: 0,
+        notificationFilters: { channel:'', status:'', search:'' },
+        notificationDetail: { open:false, loading:false, data:null },
+        frontendLoading: false, frontendEvents: [], frontendStats: {}, frontendTotal: 0,
+        frontendFilters: { event_type:'', search:'' }, diagnosticsLoading: false, diagnostics: null,
+        traceStatCards: [
+            { key:'total', label:'最近任务', icon:'fa-layer-group', tone:'bg-cyan-50 text-cyan-500 dark:bg-cyan-500/10' },
+            { key:'active', label:'正在处理', icon:'fa-spinner', tone:'bg-blue-50 text-blue-500 dark:bg-blue-500/10' },
+            { key:'attention', label:'需要关注', icon:'fa-triangle-exclamation', tone:'bg-amber-50 text-amber-500 dark:bg-amber-500/10' },
+            { key:'completed', label:'已完成', icon:'fa-circle-check', tone:'bg-emerald-50 text-emerald-500 dark:bg-emerald-500/10' }
+        ],
+        webhookStats: [
+            { key: 'total', label: '接收总数', icon: 'fa-inbox', tone: 'bg-cyan-50 text-cyan-500 dark:bg-cyan-500/10' },
+            { key: 'queued', label: '已分发', icon: 'fa-code-branch', tone: 'bg-emerald-50 text-emerald-500 dark:bg-emerald-500/10' },
+            { key: 'duplicate', label: '重复事件', icon: 'fa-clone', tone: 'bg-amber-50 text-amber-500 dark:bg-amber-500/10' },
+            { key: 'error', label: '处理异常', icon: 'fa-triangle-exclamation', tone: 'bg-red-50 text-red-500 dark:bg-red-500/10' }
+        ],
+        loginStatCards: [
+            { key:'tracked', label:'当前计数器', icon:'fa-key', tone:'bg-amber-50 text-amber-500 dark:bg-amber-500/10' },
+            { key:'locked', label:'有效封禁', icon:'fa-lock', tone:'bg-red-50 text-red-500 dark:bg-red-500/10' },
+            { key:'ip_user_locked', label:'账号组合锁', icon:'fa-user-lock', tone:'bg-blue-50 text-blue-500 dark:bg-blue-500/10' },
+            { key:'ip_locked', label:'IP 总量锁', icon:'fa-network-wired', tone:'bg-purple-50 text-purple-500 dark:bg-purple-500/10' }
+        ],
+        notificationStatCards: [
+            { key:'total', label:'发送总数', icon:'fa-paper-plane', tone:'bg-cyan-50 text-cyan-500 dark:bg-cyan-500/10' },
+            { key:'success', label:'发送成功', icon:'fa-circle-check', tone:'bg-emerald-50 text-emerald-500 dark:bg-emerald-500/10' },
+            { key:'failed', label:'发送失败', icon:'fa-triangle-exclamation', tone:'bg-red-50 text-red-500 dark:bg-red-500/10' },
+            { key:'retryable', label:'可安全重试', icon:'fa-rotate', tone:'bg-purple-50 text-purple-500 dark:bg-purple-500/10' }
+        ],
+        frontendStatCards: [
+            { key:'unique_events', label:'异常类型', icon:'fa-bug', tone:'bg-red-50 text-red-500 dark:bg-red-500/10' },
+            { key:'occurrences', label:'触发次数', icon:'fa-wave-square', tone:'bg-amber-50 text-amber-500 dark:bg-amber-500/10' },
+            { key:'js_errors', label:'脚本错误', icon:'fa-code', tone:'bg-purple-50 text-purple-500 dark:bg-purple-500/10' },
+            { key:'api_issues', label:'接口问题', icon:'fa-plug-circle-xmark', tone:'bg-blue-50 text-blue-500 dark:bg-blue-500/10' }
+        ],
+        get totalPages() { return Math.max(1, Math.ceil(this.total / this.pageSize)); },
+        get prettyPayload() { return JSON.stringify(this.detail.data?.payload || {}, null, 2); },
+
+        init() {
+            document.getElementById('operations-bootstrap-shell')?.remove();
+            const saved = window.AppRuntime?.listState?.load('operations-lists', {}) || {};
+            this.traceFilters = { ...this.traceFilters, ...(saved.traceFilters || {}) };
+            this.filters = { ...this.filters, ...(saved.webhookFilters || {}) };
+            this.notificationFilters = { ...this.notificationFilters, ...(saved.notificationFilters || {}) };
+            this.frontendFilters = { ...this.frontendFilters, ...(saved.frontendFilters || {}) };
+            this.loginSearch = saved.loginSearch || '';
+            ['traceFilters','filters','notificationFilters','frontendFilters','loginSearch'].forEach(key => this.$watch(key, () => this.saveListPreferences()));
+            const params = new URLSearchParams(location.search);
+            const allowedTabs = ['traces','webhooks','login','notifications','frontend'];
+            const requestedTab = params.get('tab');
+            const rememberedTab = window.AppRuntime?.uiState?.tab('operations', allowedTabs, 'traces') || 'traces';
+            this.activeTab = allowedTabs.includes(requestedTab) ? requestedTab : rememberedTab;
+            if (params.get('status')) {
+                if (this.activeTab === 'traces') this.traceFilters.status = params.get('status');
+                if (this.activeTab === 'notifications') this.notificationFilters.status = params.get('status');
+            }
+            if (this.activeTab === 'traces') this.loadTraceWorkspace(true);
+            else this.switchTab(this.activeTab);
+        },
+        saveListPreferences() {
+            window.AppRuntime?.listState?.save('operations-lists', {
+                traceFilters: this.traceFilters,
+                webhookFilters: this.filters,
+                notificationFilters: this.notificationFilters,
+                frontendFilters: this.frontendFilters,
+                loginSearch: this.loginSearch
+            });
+        },
+        switchTab(tab) {
+            this.activeTab = tab;
+            window.AppRuntime?.uiState?.saveTab('operations', tab);
+            history.replaceState(null, '', tab === 'traces' ? '/operations' : `/operations?tab=${tab}`);
+            if (tab === 'traces') this.loadTraceWorkspace();
+            if (tab === 'webhooks') this.loadWebhooks();
+            if (tab === 'login') { this.loadLoginLocks(); this.loadProxyDiagnostics(); }
+            if (tab === 'notifications') this.loadNotifications();
+            if (tab === 'frontend') { this.loadFrontendEvents(); this.loadDiagnostics(); }
+        },
+        async loadTraceWorkspace(useInitialRequest = false) {
+            await Promise.all([this.loadTraces(useInitialRequest), this.loadDiagnosis()]);
+        },
+        async loadTraces(useInitialRequest = false) {
+            this.traceLoading = true;
+            try {
+                let responseOk, body;
+                if (useInitialRequest && window.__operationsInitialTraces && !this.traceFilters.status && !this.traceFilters.search) {
+                    const initial = await window.__operationsInitialTraces; window.__operationsInitialTraces = null;
+                    responseOk = initial.ok; body = initial.body;
+                } else {
+                    const params = new URLSearchParams({ limit:'100' });
+                    if (this.traceFilters.status) params.set('status', this.traceFilters.status);
+                    if (this.traceFilters.search.trim()) params.set('search', this.traceFilters.search.trim());
+                    const response = await fetch('/api/operations/task-traces?' + params.toString());
+                    responseOk = response.ok; body = await response.json();
+                }
+                if (!responseOk || body.status !== 'success') throw new Error(body.detail || body.message || '任务链路加载失败');
+                this.traces = body.data?.items || []; this.traceStats = body.data?.stats || {};
+            } catch (error) { this.showToast(error.message || '任务链路加载失败', 'error'); }
+            finally { this.traceLoading = false; }
+        },
+        async loadDiagnosis() {
+            this.diagnosisLoading = true;
+            try {
+                const body = await window.apiJson('/api/operations/anomaly-diagnosis', { retries:0 });
+                this.diagnosisIssues = body.data?.issues || []; this.diagnosisSummary = body.data?.summary || {};
+            } catch (error) { this.showToast(error.message || '异常诊断失败', 'error'); }
+            finally { this.diagnosisLoading = false; }
+        },
+        async loadWebhooks(useInitialRequest = false) {
+            this.loading = true;
+            try {
+                let responseOk;
+                let body;
+                if (useInitialRequest && window.__operationsInitialWebhooks) {
+                    const initial = await window.__operationsInitialWebhooks;
+                    window.__operationsInitialWebhooks = null;
+                    responseOk = initial.ok;
+                    body = initial.body;
+                } else {
+                    const params = new URLSearchParams({ page: this.page, page_size: this.pageSize });
+                    if (this.filters.event_name) params.set('event_name', this.filters.event_name);
+                    if (this.filters.status) params.set('status', this.filters.status);
+                    if (this.filters.search.trim()) params.set('search', this.filters.search.trim());
+                    const response = await fetch('/api/operations/webhooks?' + params.toString());
+                    responseOk = response.ok;
+                    body = await response.json();
+                }
+                if (!responseOk || body.status !== 'success') throw new Error(body.detail || body.message || '加载失败');
+                const data = body.data || {};
+                this.events = data.items || []; this.total = data.total || 0; this.stats = data.stats || {};
+                this.lastLoadedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+            } catch (error) { this.showToast(error.message || 'Webhook 事件加载失败', 'error'); }
+            finally { this.loading = false; }
+        },
+        applyFilters() { this.page = 1; this.loadWebhooks(); },
+        changePage(next) { if (next < 1 || next > this.totalPages) return; this.page = next; this.loadWebhooks(); },
+        async openWebhookDetail(id) {
+            this.detail = { open: true, loading: true, data: null };
+            try {
+                const res = await fetch(`/api/operations/webhooks/${id}`); const body = await res.json();
+                if (!res.ok || body.status !== 'success') throw new Error(body.detail || '加载详情失败');
+                this.detail.data = body.data;
+            } catch (error) { this.showToast(error.message || '详情加载失败', 'error'); this.detail.open = false; }
+            finally { this.detail.loading = false; }
+        },
+        closeDetail() { this.detail.open = false; },
+        async retryHandler(job) {
+            if (!await window.showConfirm({type:'warning', title:'重试此处理器', message:'请先检查外部通知或操作是否已成功；结果未知时重试仍可能重复外部操作。仅此处理器会重新排队。', confirmText:'已核实，重试'})) return;
+            this.replaying = true;
+            const eventId = this.detail.data.id;
+            try {
+                const res = await fetch(`/api/operations/webhooks/${eventId}/handler-retry`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({event_key:job.event_key, handler_key:job.handler_key, confirmed:true})});
+                const body = await res.json();
+                if (!res.ok || body.status !== 'success') throw new Error(body.detail || '重试失败');
+                this.showToast(body.message); await this.openWebhookDetail(eventId);
+            } catch (error) { this.showToast(error.message || '重试失败', 'error'); }
+            finally { this.replaying = false; }
+        },
+        async replayWebhook() {
+            const event = this.detail.data; if (!event || !event.replay_allowed) return;
+            if (!await window.showConfirm({type:'warning', title:`重放事件 #${event.id}`, message:'该操作会再次触发媒体入库相关业务，请确认事件具备幂等保护。', confirmText:'安全重放'})) return;
+            this.replaying = true;
+            try {
+                const res = await fetch(`/api/operations/webhooks/${event.id}/replay`, { method: 'POST' }); const body = await res.json();
+                if (!res.ok || body.status !== 'success') throw new Error(body.detail || body.message || '重放失败');
+                this.showToast(body.message || '事件已重放'); this.closeDetail(); await this.loadWebhooks();
+            } catch (error) { this.showToast(error.message || '事件重放失败', 'error'); }
+            finally { this.replaying = false; }
+        },
+        async copyPayload() {
+            try { await navigator.clipboard.writeText(this.prettyPayload); this.showToast('事件 JSON 已复制'); }
+            catch { this.showToast('复制失败', 'error'); }
+        },
+        async loadLoginLocks() {
+            this.loginLoading = true;
+            try {
+                const params = new URLSearchParams({ page:'1', page_size:'100' });
+                if (this.loginSearch.trim()) params.set('search', this.loginSearch.trim());
+                const res = await fetch('/api/operations/login-locks?' + params.toString()); const body = await res.json();
+                if (!res.ok || body.status !== 'success') throw new Error(body.detail || '加载失败');
+                this.loginLocks = body.data?.items || []; this.loginStats = body.data?.stats || {}; this.loginPolicy = body.data?.policy || {};
+            } catch (error) { this.showToast(error.message || '登录封禁加载失败', 'error'); }
+            finally { this.loginLoading = false; }
+        },
+        async loadProxyDiagnostics() {
+            this.proxyLoading = true;
+            try {
+                const res = await fetch('/api/operations/proxy-diagnostics'); const body = await res.json();
+                if (!res.ok || body.status !== 'success') throw new Error(body.detail || '诊断失败'); this.proxyDiag = body.data;
+            } catch (error) { this.showToast(error.message || '代理诊断失败', 'error'); }
+            finally { this.proxyLoading = false; }
+        },
+        async unlockSingle(lock) {
+            if (!await window.showConfirm({type:'warning', title:'解除登录限制', message:`目标：${lock.username ? lock.ip + ' + ' + lock.username : lock.ip}`, confirmText:'确认解除'})) return;
+            await this.unlockRequest('/api/operations/login-locks/unlock', { lock_key: lock.lock_key });
+        },
+        async unlockIP(ip) {
+            if (!await window.showConfirm({type:'warning', title:'解除 IP 登录计数器', message:`将清除 ${ip} 下的全部登录失败计数。`, confirmText:'确认解除'})) return;
+            await this.unlockRequest('/api/operations/login-locks/unlock-ip', { ip });
+        },
+        async unlockRequest(url, payload) {
+            try {
+                const res = await fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) }); const body = await res.json();
+                if (!res.ok || body.status !== 'success') throw new Error(body.detail || body.message || '解除失败');
+                this.showToast(body.message || '已解除'); await this.loadLoginLocks();
+            } catch (error) { this.showToast(error.message || '解除失败', 'error'); }
+        },
+        async loadNotifications() {
+            this.notificationLoading = true;
+            try {
+                const params = new URLSearchParams({ page:'1', page_size:'100' });
+                if (this.notificationFilters.channel) params.set('channel', this.notificationFilters.channel);
+                if (this.notificationFilters.status) params.set('status', this.notificationFilters.status);
+                if (this.notificationFilters.search.trim()) params.set('search', this.notificationFilters.search.trim());
+                const res = await fetch('/api/operations/notifications?' + params.toString()); const body = await res.json();
+                if (!res.ok || body.status !== 'success') throw new Error(body.detail || '加载失败');
+                this.notifications = body.data?.items || []; this.notificationStats = body.data?.stats || {}; this.notificationTotal = body.data?.total || 0;
+            } catch (error) { this.showToast(error.message || '通知记录加载失败', 'error'); }
+            finally { this.notificationLoading = false; }
+        },
+        async openNotificationDetail(id) {
+            this.notificationDetail = { open:true, loading:true, data:null };
+            try {
+                const res = await fetch(`/api/operations/notifications/${id}`); const body = await res.json();
+                if (!res.ok || body.status !== 'success') throw new Error(body.detail || '详情加载失败'); this.notificationDetail.data = body.data;
+            } catch (error) { this.showToast(error.message || '详情加载失败', 'error'); this.notificationDetail.open = false; }
+            finally { this.notificationDetail.loading = false; }
+        },
+        async retryNotification(item) {
+            if (!item || !item.retryable) return;
+            if (!await window.showConfirm({type:'info', title:`重试通知 #${item.id}`, message:'系统将使用原通知渠道重新发送，并记录本次送达结果。', confirmText:'立即重试'})) return;
+            try {
+                const res = await fetch(`/api/operations/notifications/${item.id}/retry`, { method:'POST' }); const body = await res.json();
+                if (!res.ok || body.status !== 'success') throw new Error(body.detail || body.message || '重试失败');
+                this.showToast(body.message || '重试成功'); this.notificationDetail.open = false; await this.loadNotifications();
+            } catch (error) { this.showToast(error.message || '通知重试失败', 'error'); }
+        },
+        async loadFrontendEvents() {
+            this.frontendLoading = true;
+            try {
+                const params = new URLSearchParams({ page:'1', page_size:'100' });
+                if (this.frontendFilters.event_type) params.set('event_type', this.frontendFilters.event_type);
+                if (this.frontendFilters.search.trim()) params.set('search', this.frontendFilters.search.trim());
+                const body = await window.apiJson('/api/operations/frontend-events?' + params.toString(), { retries:0 });
+                this.frontendEvents = body.data?.items || []; this.frontendStats = body.data?.stats || {}; this.frontendTotal = body.data?.total || 0;
+            } catch (error) { this.showToast(error.message || '前端事件加载失败', 'error'); }
+            finally { this.frontendLoading = false; }
+        },
+        async loadDiagnostics() {
+            this.diagnosticsLoading = true;
+            try { const body = await window.apiJson('/api/operations/diagnostics', { retries:0 }); this.diagnostics = body.data || null; }
+            catch (error) { this.showToast(error.message || '诊断信息加载失败', 'error'); }
+            finally { this.diagnosticsLoading = false; }
+        },
+        downloadDiagnostics() {
+            if (!this.diagnostics) return;
+            const blob = new Blob([JSON.stringify(this.diagnostics, null, 2)], { type:'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `mediahub-diagnostics-${new Date().toISOString().slice(0,10)}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+        },
+        frontendLabel(type) { return ({ js_error:'JS 错误', promise_rejection:'异步错误', api_error:'接口失败', slow_api:'慢接口' })[type] || type || '前端事件'; },
+        frontendIcon(type) { return ({ js_error:'fa-bug', promise_rejection:'fa-code', api_error:'fa-plug-circle-xmark', slow_api:'fa-stopwatch' })[type] || 'fa-triangle-exclamation'; },
+        frontendTone(type) { if (type === 'slow_api') return 'bg-amber-50 text-amber-500 dark:bg-amber-500/10'; if (type === 'api_error') return 'bg-blue-50 text-blue-500 dark:bg-blue-500/10'; return 'bg-red-50 text-red-500 dark:bg-red-500/10'; },
+        providerLabel(provider) { return ({ moviepilot:'MoviePilot', hdhive:'影巢' })[provider] || provider || '待选渠道'; },
+        traceTone(tone) { return ({ success:'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400', error:'bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-400', warning:'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400', running:'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400', waiting:'bg-purple-50 text-purple-600 dark:bg-purple-500/10 dark:text-purple-400', queue:'bg-cyan-50 text-cyan-600 dark:bg-cyan-500/10 dark:text-cyan-400' })[tone] || 'bg-gray-100 text-gray-500 dark:bg-white/5'; },
+        diagnosisTone(severity) { return severity === 'high' ? 'bg-red-50/80 border-red-100 text-red-700 dark:bg-red-500/10 dark:border-red-500/20 dark:text-red-400' : severity === 'medium' ? 'bg-amber-50/80 border-amber-100 text-amber-700 dark:bg-amber-500/10 dark:border-amber-500/20 dark:text-amber-400' : 'bg-emerald-50/80 border-emerald-100 text-emerald-700 dark:bg-emerald-500/10 dark:border-emerald-500/20 dark:text-emerald-400'; },
+        relativeAge(seconds) { const n = Number(seconds || 0); if (n < 60) return '刚刚'; if (n < 3600) return Math.floor(n/60) + '分钟前'; if (n < 86400) return Math.floor(n/3600) + '小时前'; return Math.floor(n/86400) + '天前'; },
+        notificationChannelLabel(channel) { return ({ tg_admin_bot:'TG 管理机器人', tg_user_bot:'TG 用户机器人', wecom:'企业微信' })[channel] || channel || '未知通道'; },
+        statusLabel(status) { return ({ received:'已接收', queued:'已分发', replayed:'重放中', duplicate:'重复事件', blocked:'已拦截', error:'处理异常' })[status] || status || '未知'; },
+        statusIcon(status) { return ({ queued:'fa-check', replayed:'fa-rotate', duplicate:'fa-clone', blocked:'fa-shield', error:'fa-triangle-exclamation' })[status] || 'fa-inbox'; },
+        statusTone(status) {
+            if (status === 'error') return 'bg-red-50 text-red-500 border-red-100 dark:bg-red-500/10 dark:border-red-500/20';
+            if (status === 'duplicate') return 'bg-amber-50 text-amber-500 border-amber-100 dark:bg-amber-500/10 dark:border-amber-500/20';
+            if (status === 'blocked') return 'bg-purple-50 text-purple-500 border-purple-100 dark:bg-purple-500/10 dark:border-purple-500/20';
+            return 'bg-emerald-50 text-emerald-500 border-emerald-100 dark:bg-emerald-500/10 dark:border-emerald-500/20';
+        },
+        statusBadge(status) {
+            if (status === 'error') return 'bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-400';
+            if (status === 'duplicate') return 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400';
+            if (status === 'blocked') return 'bg-purple-50 text-purple-600 dark:bg-purple-500/10 dark:text-purple-400';
+            return 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400';
+        },
+        formatTime(value) { if (!value) return '-'; const raw = String(value).replace(' ', 'T'); const d = new Date(raw); return Number.isNaN(d.getTime()) ? value : d.toLocaleString('zh-CN', { hour12:false }); },
+        formatBytes(size) { const n = Number(size || 0); if (n < 1024) return n + ' B'; if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'; return (n / 1048576).toFixed(1) + ' MB'; },
+        formatDuration(seconds) { const n = Math.max(0, Number(seconds || 0)); if (n >= 3600) return Math.floor(n / 3600) + '小时' + (Math.floor((n % 3600) / 60) ? Math.floor((n % 3600) / 60) + '分' : ''); if (n >= 60) return Math.floor(n / 60) + '分' + (Math.floor(n % 60) ? Math.floor(n % 60) + '秒' : ''); return Math.floor(n) + '秒'; },
+        showToast(message, type = 'success') { this.toast = { show:true, message, type }; setTimeout(() => { this.toast.show = false; }, 2500); }
+    }));
+});
+</script>
+{% endblock %}

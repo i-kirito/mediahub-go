@@ -1,0 +1,27 @@
+{# Compact refine section tabs #}
+{% set tab = refine_tab|default('plans') %}
+{% macro rtab(href, key, icon, label, hide_sm=false) -%}
+<a href="{{ href }}" {% if tab == key %}aria-current="page" {% endif %}class="h-9 px-2.5 sm:px-3 inline-flex items-center gap-1.5 rounded-[10px] text-[12px] font-bold transition-all active:scale-95 border
+  {%- if tab == key %} bg-indigo-600 text-white border-transparent shadow-md shadow-indigo-500/20
+  {%- else %} text-gray-600 dark:text-gray-300 bg-white dark:bg-white/5 border-gray-200/80 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-white/10 shadow-sm
+  {%- endif %}">
+  <i class="fa-solid {{ icon }} text-[11px]" aria-hidden="true"></i><span class="{% if hide_sm %}hidden sm:inline{% endif %}">{{ label }}</span>
+</a>
+{%- endmacro %}
+<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="洗版功能">
+  {{ rtab('/refine', 'plans', 'fa-bell', '订阅') }}
+  <button type="button" aria-label="历史" onclick="openRefineHistoryModal()"
+          class="h-9 px-2.5 sm:px-3 inline-flex items-center gap-1.5 rounded-[10px] text-[12px] font-bold transition-all active:scale-95 border
+          {%- if tab == 'history' %} bg-indigo-600 text-white border-transparent shadow-md shadow-indigo-500/20
+          {%- else %} text-gray-600 dark:text-gray-300 bg-white dark:bg-white/5 border-gray-200/80 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-white/10 shadow-sm
+          {%- endif %}">
+    <i class="fa-solid fa-clock-rotate-left text-[11px]" aria-hidden="true"></i><span class="hidden sm:inline">历史</span>
+  </button>
+  <button type="button" aria-label="设置" onclick="openRefineConfigModal()"
+          class="h-9 px-2.5 sm:px-3 inline-flex items-center gap-1.5 rounded-[10px] text-[12px] font-bold transition-all active:scale-95 border
+          {%- if tab == 'config' %} bg-indigo-600 text-white border-transparent shadow-md shadow-indigo-500/20
+          {%- else %} text-gray-600 dark:text-gray-300 bg-white dark:bg-white/5 border-gray-200/80 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-white/10 shadow-sm
+          {%- endif %}">
+    <i class="fa-solid fa-gear text-[11px]" aria-hidden="true"></i><span class="hidden sm:inline">设置</span>
+  </button>
+</div>

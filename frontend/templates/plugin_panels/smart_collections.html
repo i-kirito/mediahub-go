@@ -1,0 +1,123 @@
+<!-- 智能合集管理面板 -->
+<div id="smart-collections-panel-modal" class="fixed inset-0 z-[200] hidden items-center justify-center p-4 backdrop-blur-sm transition-opacity duration-300 opacity-0" onclick="if(event.target===this) closeSmartCollectionsPanel()">
+    <div class="bg-white dark:bg-[#1C1C1E] w-full max-w-4xl rounded-2xl shadow-2xl flex flex-col max-h-[90vh] transform transition-transform duration-300 scale-95 border border-gray-100 dark:border-white/10" id="smart-collections-panel-content">
+        <div class="px-6 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/20 rounded-t-2xl shrink-0">
+            <h3 class="text-[16px] font-black text-gray-800 dark:text-gray-100 flex items-center gap-2">
+                <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center">
+                    <i class="fa-solid fa-layer-group text-white text-[11px]"></i>
+                </div>
+                智能合集管理
+
+            </h3>
+            <div class="flex items-center gap-2">
+                <button onclick="closeSmartCollectionsPanel()" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-200 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+        </div>
+
+        <div class="p-5 overflow-y-auto mac-scrollbar flex-1 space-y-5">
+            <!-- 快捷操作区 -->
+            <div class="bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-500/10 dark:to-pink-500/10 rounded-xl p-4 border border-purple-100 dark:border-purple-500/20">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h4 class="text-[14px] font-bold text-gray-800 dark:text-gray-200">自动同步</h4>
+                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1" id="smart-collections-sync-info">上次同步: -</p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button onclick="smartCollectionsSyncAll()" id="smart-collections-sync-btn" class="text-[12px] font-bold text-white px-4 py-2 rounded-lg bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 transition-all active:scale-95 flex items-center gap-1.5 shadow-lg shadow-purple-500/20">
+                            <i class="fa-solid fa-sync"></i>
+                            立即同步全部
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 合集列表 -->
+            <div class="bg-gray-50 dark:bg-black/20 rounded-xl border border-gray-100 dark:border-white/5 overflow-hidden">
+                <div class="px-4 py-3 border-b border-gray-100 dark:border-white/5 flex items-center justify-between bg-gray-100/50 dark:bg-black/10">
+                    <h4 class="text-[13px] font-bold text-gray-700 dark:text-gray-300">
+                        <i class="fa-solid fa-list mr-2 text-purple-500"></i>
+                        合集列表
+                    </h4>
+                    <div class="flex items-center gap-2">
+                        <span class="text-[11px] text-gray-500" id="smart-collections-count">共 0 个</span>
+                        <button onclick="smartCollectionsCreateNew()" class="text-[11px] font-bold text-white px-3 py-1.5 rounded-lg bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 transition-all active:scale-95">
+                            <i class="fa-solid fa-plus mr-1"></i>新建合集
+                        </button>
+                    </div>
+                </div>
+                <div id="smart-collections-list" class="max-h-[400px] overflow-y-auto mac-scrollbar">
+                    <div class="text-center py-8 text-gray-400 text-[12px]"><i class="fa-solid fa-spinner fa-spin mr-2"></i>加载中...</div>
+                </div>
+            </div>
+
+            <!-- 同步日志 -->
+            <div class="bg-gray-50 dark:bg-black/20 rounded-xl border border-gray-100 dark:border-white/5 overflow-hidden">
+                <div class="px-4 py-3 border-b border-gray-100 dark:border-white/5 flex items-center justify-between bg-gray-100/50 dark:bg-black/10">
+                    <h4 class="text-[13px] font-bold text-gray-700 dark:text-gray-300">
+                        <i class="fa-solid fa-file-lines mr-2 text-gray-500"></i>
+                        同步日志
+                    </h4>
+                    <span class="text-[11px] text-gray-500" id="smart-collections-log-count">最近 10 条</span>
+                </div>
+                <div id="smart-collections-logs" class="max-h-[200px] overflow-y-auto mac-scrollbar">
+                    <div class="text-center py-6 text-gray-400 text-[12px]">暂无日志</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 智能合集编辑弹窗 -->
+<div id="smart-collection-edit-modal" class="fixed inset-0 z-[210] hidden items-center justify-center p-4 backdrop-blur-sm transition-opacity duration-300 opacity-0" onclick="if(event.target===this) closeSmartCollectionEdit()">
+    <div class="bg-white dark:bg-[#1C1C1E] w-full max-w-lg rounded-2xl shadow-2xl flex flex-col max-h-[85vh] transform transition-transform duration-300 scale-95 border border-gray-100 dark:border-white/10" id="smart-collection-edit-content">
+        <div class="px-6 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/20 rounded-t-2xl shrink-0">
+            <h3 class="text-[16px] font-black text-gray-800 dark:text-gray-100" id="smart-collection-edit-title">新建合集</h3>
+            <button onclick="closeSmartCollectionEdit()" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-200 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-6 space-y-4 overflow-y-auto mac-scrollbar flex-1" id="smart-collection-edit-body">
+            <input type="hidden" id="smart-collection-id">
+            <div>
+                <label class="block text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-1.5">合集名称 *</label>
+                <input type="text" id="smart-collection-name" placeholder="如：热播电影" class="w-full text-[13px] px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500">
+            </div>
+            <div>
+                <label class="block text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-1.5">数据源类型</label>
+                <select id="smart-collection-source-type" onchange="smartCollectionSourceChange()" class="w-full text-[13px] px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500">
+                    <option value="tmdb_movie_trending">📈 TMDB - 电影热播榜</option>
+                    <option value="tmdb_movie_top_rated">⭐ TMDB - 电影高分榜</option>
+                    <option value="tmdb_tv_trending">📈 TMDB - 剧集热播榜</option>
+                    <option value="tmdb_tv_top_rated">⭐ TMDB - 剧集高分榜</option>
+                    <option value="tmdb_anime_trending">📈 TMDB - 动漫热播榜</option>
+                    <option value="tmdb_anime_top_rated">⭐ TMDB - 动漫高分榜</option>
+                    <option value="emby_continuing">📺 Emby - 正在热播</option>
+                    <option value="emby_recent_added">🆕 Emby - 最近添加</option>
+                    <option value="custom">📝 自定义列表</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-1.5">最低评分</label>
+                <input type="number" id="smart-collection-min-rating" step="0.1" min="0" max="10" value="7.0" class="w-full text-[13px] px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500">
+                <p class="text-[10px] text-gray-400 mt-1">设为 0 则包含未开分的影片</p>
+            </div>
+            <div>
+                <label class="block text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-1.5">更新模式</label>
+                <select id="smart-collection-update-mode" class="w-full text-[13px] px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500">
+                    <option value="incremental">增量更新（只添加新项目）</option>
+                    <option value="replace">全量替换（先清空再添加）</option>
+                </select>
+            </div>
+            <div id="smart-collection-custom-items" class="hidden">
+                <label class="block text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-1.5">自定义项目 ID（逗号分隔）</label>
+                <textarea id="smart-collection-item-ids" rows="3" placeholder="输入 Emby Item ID，多个用逗号分隔" class="w-full text-[13px] px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500"></textarea>
+            </div>
+            <div class="flex items-center gap-2">
+                <input type="checkbox" id="smart-collection-enabled" checked class="w-4 h-4 rounded border-gray-300 text-purple-500 focus:ring-purple-500">
+                <label for="smart-collection-enabled" class="text-[12px] text-gray-600 dark:text-gray-400">启用自动同步</label>
+            </div>
+        </div>
+        <div class="px-6 py-4 border-t border-gray-100 dark:border-white/5 bg-gray-50 dark:bg-black/20 rounded-b-2xl shrink-0 flex justify-end gap-3">
+            <button onclick="closeSmartCollectionEdit()" class="px-5 py-2 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-xl text-[13px] font-bold transition-colors">取消</button>
+            <button onclick="smartCollectionSave()" class="px-6 py-2 bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white rounded-xl text-[13px] font-bold shadow-lg shadow-purple-500/20 transition-all active:scale-95">保存</button>
+        </div>
+    </div>
+</div>

@@ -1,0 +1,94 @@
+/* Extracted from templates/points.html for browser caching. */
+.apple-card { background-color: rgba(255, 255, 255, 0.75); backdrop-filter: blur(24px) saturate(150%); border-radius: 24px; padding: 24px; box-shadow: 0 4px 24px -8px rgba(0,0,0,0.05); border: 1px solid rgba(255,255,255,0.6); transition: all 0.3s; }
+    html.dark .apple-card { background-color: rgba(28, 28, 30, 0.65); box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.5); border: 1px solid rgba(255,255,255,0.05); }
+    .ep-switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+    .ep-switch input { display: none; }
+    .ep-switch .track { width: 44px; height: 24px; background-color: #E5E5EA; border-radius: 9999px; transition: .3s; }
+    html.dark .ep-switch .track { background-color: #38383A; }
+    .ep-switch .thumb { position: absolute; left: 2px; width: 20px; height: 20px; background-color: white; border-radius: 50%; transition: .3s; box-shadow: 0 2px 4px rgba(0,0,0,0.2); }
+    .ep-switch input:checked + .track { background-color: #34C759; }
+    .ep-switch input:checked + .track + .thumb { transform: translateX(20px); }
+    .ep-checkbox-custom { appearance: none; width: 20px; height: 20px; border: 2px solid #D1D5DB; border-radius: 6px; outline: none; cursor: pointer; position: relative; }
+    html.dark .ep-checkbox-custom { border-color: #4B5563; }
+    .ep-checkbox-custom:checked { background-color: #007AFF; border-color: #007AFF; }
+    .ep-checkbox-custom:checked::after { content: ''; position: absolute; left: 6px; top: 2px; width: 5px; height: 10px; border: solid white; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+    
+    /* 自定义下拉菜单 */
+    .custom-select { position: relative; z-index: 100; }
+    .custom-select.open { z-index: 9999; }
+    .custom-select-trigger {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 10px 14px;
+        background: white;
+        border: 1px solid #e5e7eb;
+        border-radius: 12px;
+        cursor: pointer;
+        transition: all 0.2s ease;
+        font-size: 13px;
+        font-weight: 500;
+        color: #374151;
+        width: 100%;
+    }
+    .dark .custom-select-trigger {
+        background: #2C2C2E;
+        border-color: rgba(255,255,255,0.1);
+        color: #d1d5db;
+    }
+    .custom-select-trigger:hover {
+        border-color: #6366f1;
+        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
+    }
+    .dark .custom-select-trigger:hover {
+        border-color: #818cf8;
+        box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.15);
+    }
+    .custom-select-trigger-icon { font-size: 10px; color: #9ca3af; transition: transform 0.2s; }
+    .custom-select.open .custom-select-trigger-icon { transform: rotate(180deg); }
+    
+    .custom-select-menu {
+        position: absolute;
+        top: auto;
+        bottom: 100%;
+        left: 0;
+        right: 0;
+        margin-bottom: 6px;
+        max-height: 200px;
+        overflow-y: auto;
+        background: white;
+        border: 1px solid #e5e7eb;
+        border-radius: 12px;
+        box-shadow: 0 12px 32px -8px rgba(0,0,0,0.15);
+        z-index: 9999;
+        padding: 6px;
+        display: none;
+        animation: dropdownFadeIn 0.15s ease-out;
+    }
+    .dark .custom-select-menu {
+        background: #1f2937;
+        border-color: #374151;
+        box-shadow: 0 12px 32px -8px rgba(0,0,0,0.5);
+    }
+    .custom-select-menu.open { display: block; }
+    
+    .custom-select-option {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 500;
+        color: #374151;
+        transition: all 0.15s;
+    }
+    .dark .custom-select-option { color: #d1d5db; }
+    .custom-select-option:hover { background: #f3f4f6; }
+    .dark .custom-select-option:hover { background: #374151; }
+    .custom-select-option.active {
+        background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+        color: white;
+    }

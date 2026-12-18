@@ -1,0 +1,1522 @@
+{% extends "layout.html" %}
+{% block title %}内容风云榜 - MediaHub{% endblock %}
+{% block head %}
+<style>
+    /* 领奖台卡片微动效 */
+    .podium-card { transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275); }
+    .podium-card:hover { transform: translateY(-8px); z-index: 30; }
+    
+    .rank-1-border { border: 2px solid rgba(245, 158, 11, 0.8); box-shadow: 0 15px 35px -10px rgba(245, 158, 11, 0.4); }
+    .rank-2-border { border: 2px solid rgba(203, 213, 225, 0.8); box-shadow: 0 15px 35px -10px rgba(203, 213, 225, 0.3); }
+    .rank-3-border { border: 2px solid rgba(180, 83, 9, 0.8); box-shadow: 0 15px 35px -10px rgba(180, 83, 9, 0.3); }
+
+    .crown-icon { 
+        position: absolute; top: -20px; left: 50%; transform: translateX(-50%); 
+        font-size: 1.8rem; color: #f59e0b; filter: drop-shadow(0 3px 5px rgba(0,0,0,0.3)); 
+        z-index: 20; 
+    }
+    
+    /* 🔥 时间维度按钮组 */
+    .period-btn-group {
+        display: flex;
+        background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 3px;
+        gap: 2px;
+    }
+    .dark .period-btn-group {
+        background: linear-gradient(135deg, #1f2937 0%, #111827 100%);
+        border-color: #374151;
+    }
+    .period-btn {
+        padding: 6px 14px;
+        border-radius: 9px;
+        font-size: 13px;
+        font-weight: 600;
+        color: #64748b;
+        transition: all 0.2s;
+        white-space: nowrap;
+    }
+    @media (max-width: 640px) {
+        .period-btn { flex: 1; text-align: center; padding: 8px 4px; font-size: 12px; }
+    }
+    .dark .period-btn { color: #94a3b8; }
+    .period-btn:hover {
+        background: rgba(99, 102, 241, 0.1);
+        color: #6366f1;
+    }
+    .dark .period-btn:hover { color: #818cf8; }
+    .period-btn.active {
+        background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+        color: white;
+        box-shadow: 0 2px 8px rgba(99, 102, 241, 0.3);
+    }
+    
+    /* 🔥 用户选择下拉框 */
+    .user-dropdown { position: relative; }
+    .user-trigger {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        cursor: pointer;
+        transition: all 0.2s ease;
+        min-width: 90px;
+    }
+    .dark .user-trigger {
+        background: linear-gradient(135deg, #374151 0%, #1f2937 100%);
+        border-color: #4b5563;
+    }
+    .user-trigger:hover {
+        border-color: #6366f1;
+        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
+    }
+    .dark .user-trigger:hover { border-color: #818cf8; box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.15); }
+    .user-trigger-icon { font-size: 11px; color: #64748b; transition: transform 0.2s; }
+    .dark .user-trigger-icon { color: #94a3b8; }
+    .user-dropdown.open .user-trigger-icon { transform: rotate(180deg); }
+    
+    .user-menu {
+        position: absolute;
+        top: calc(100% + 6px);
+        right: 0;
+        min-width: 160px;
+        max-height: 280px;
+        overflow-y: auto;
+        background: white;
+        border: 1px solid #e5e7eb;
+        border-radius: 12px;
+        box-shadow: 0 12px 32px -8px rgba(0,0,0,0.15);
+        z-index: 100;
+        padding: 6px;
+        display: none;
+        animation: dropdownFadeIn 0.15s ease-out;
+    }
+    .dark .user-menu {
+        background: #1f2937;
+        border-color: #374151;
+        box-shadow: 0 12px 32px -8px rgba(0,0,0,0.5);
+    }
+    .user-dropdown.open .user-menu { display: block; }
+    
+    .user-menu-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 600;
+        color: #374151;
+        transition: all 0.15s;
+    }
+    .dark .user-menu-item { color: #d1d5db; }
+    .user-menu-item:hover { background: #f3f4f6; }
+    .dark .user-menu-item:hover { background: #374151; }
+    .user-menu-item.active {
+        background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+        color: white;
+    }
+    .user-menu-item-icon { font-size: 13px; width: 16px; text-align: center; }
+    
+    /* 🔥 排除类型下拉框 */
+    .exclude-dropdown { position: relative; }
+    .exclude-trigger {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        cursor: pointer;
+        transition: all 0.2s ease;
+    }
+    .exclude-trigger:hover {
+        background: rgba(99, 102, 241, 0.08);
+        border-color: rgba(99, 102, 241, 0.2);
+    }
+    .dark .exclude-trigger:hover {
+        background: rgba(99, 102, 241, 0.15);
+        border-color: rgba(99, 102, 241, 0.3);
+    }
+    .exclude-trigger.has-filters {
+        background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+        border-color: #f59e0b;
+    }
+    .dark .exclude-trigger.has-filters {
+        background: linear-gradient(135deg, rgba(245, 158, 11, 0.2) 0%, rgba(245, 158, 11, 0.1) 100%);
+        border-color: #f59e0b;
+    }
+    
+    .exclude-menu {
+        position: absolute;
+        top: calc(100% + 6px);
+        right: 0;
+        min-width: 180px;
+        background: white;
+        border: 1px solid #e5e7eb;
+        border-radius: 12px;
+        box-shadow: 0 12px 32px -8px rgba(0,0,0,0.15);
+        z-index: 100;
+        padding: 6px;
+        display: none;
+        animation: dropdownFadeIn 0.15s ease-out;
+    }
+    .dark .exclude-menu {
+        background: #1f2937;
+        border-color: #374151;
+        box-shadow: 0 12px 32px -8px rgba(0,0,0,0.5);
+    }
+    .exclude-dropdown.open .exclude-menu { display: block; }
+    
+    .exclude-menu-header {
+        font-size: 10px;
+        font-weight: 700;
+        color: #9ca3af;
+        padding: 6px 10px 4px;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+    .exclude-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 500;
+        color: #374151;
+        transition: all 0.15s;
+    }
+    .dark .exclude-item { color: #d1d5db; }
+    .exclude-item:hover { background: #f3f4f6; }
+    .dark .exclude-item:hover { background: #374151; }
+    .exclude-item.active {
+        background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+        color: #92400e;
+        font-weight: 600;
+    }
+    .dark .exclude-item.active {
+        background: linear-gradient(135deg, rgba(245, 158, 11, 0.25) 0%, rgba(245, 158, 11, 0.15) 100%);
+        color: #fbbf24;
+    }
+    .exclude-item-icon { font-size: 13px; width: 16px; text-align: center; }
+    .exclude-item-check { margin-left: auto; font-size: 11px; color: #f59e0b; }
+    .dark .exclude-item-check { color: #fbbf24; }
+    
+    /* 排除计数徽章 */
+    .exclude-badge {
+        display: none;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+        color: white;
+        font-size: 10px;
+        font-weight: 700;
+        border-radius: 9px;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 2px 6px rgba(245, 158, 11, 0.3);
+    }
+    .exclude-badge.show { display: flex; }
+    
+    @keyframes dropdownFadeIn {
+        from { opacity: 0; transform: translateY(-4px); }
+        to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* 🔥 筛选下拉菜单 */
+    #filter-dropdown.open #filter-menu {
+        display: block;
+        animation: dropdownFadeIn 0.15s ease-out;
+    }
+    #filter-dropdown.open #filter-chevron {
+        transform: rotate(180deg);
+    }
+    .user-menu-static .user-menu-item {
+        padding: 6px 8px;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 500;
+        color: #374151;
+        transition: all 0.15s;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .dark .user-menu-static .user-menu-item { color: #d1d5db; }
+    .user-menu-static .user-menu-item:hover { background: #f3f4f6; }
+    .dark .user-menu-static .user-menu-item:hover { background: #374151; }
+    .user-menu-static .user-menu-item.active {
+        background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+        color: white;
+    }
+
+    /* 内容排行：与后台统一的卡片式页头和筛选控制台 */
+    .ranking-header-card,
+    .ranking-filter-card {
+        position: relative;
+        overflow: visible;
+        border: 1px solid rgba(226, 232, 240, 0.9);
+        background: rgba(255, 255, 255, 0.92);
+        box-shadow: 0 10px 30px -24px rgba(15, 23, 42, 0.38);
+    }
+    .dark .ranking-header-card,
+    .dark .ranking-filter-card {
+        border-color: rgba(71, 85, 105, 0.62);
+        background: rgba(17, 24, 39, 0.9);
+        box-shadow: 0 16px 38px -26px rgba(0, 0, 0, 0.85);
+    }
+    .ranking-header-card { overflow: hidden; }
+    .ranking-header-card::after {
+        content: '';
+        position: absolute;
+        right: 14%;
+        top: -65px;
+        width: 180px;
+        height: 180px;
+        border-radius: 999px;
+        background: radial-gradient(circle, rgba(245, 158, 11, 0.11), transparent 68%);
+        pointer-events: none;
+    }
+    .ranking-header-icon {
+        display: grid;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+        flex: 0 0 44px;
+        border-radius: 14px;
+        color: white;
+        background: linear-gradient(145deg, #fbbf24 0%, #f97316 100%);
+        box-shadow: 0 10px 22px -10px rgba(249, 115, 22, 0.85), inset 0 1px rgba(255,255,255,.4);
+    }
+    .ranking-action {
+        min-height: 38px;
+        border-radius: 12px;
+        border: 1px solid #e2e8f0;
+        background: #fff;
+        color: #475569;
+        font-size: 12px;
+        font-weight: 800;
+        transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+    }
+    .ranking-action:hover { transform: translateY(-1px); border-color: #c7d2fe; box-shadow: 0 8px 18px -12px rgba(79,70,229,.55); }
+    .dark .ranking-action { border-color: #374151; background: #1f2937; color: #cbd5e1; }
+    .ranking-action-primary {
+        border-color: transparent;
+        color: white;
+        background: linear-gradient(135deg, #6366f1, #8b5cf6);
+        box-shadow: 0 8px 18px -10px rgba(99,102,241,.9);
+    }
+    .ranking-filter-card { z-index: 30; }
+    .ranking-filter-label {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        color: #64748b;
+        font-size: 11px;
+        line-height: 1;
+        font-weight: 800;
+        white-space: nowrap;
+    }
+    .dark .ranking-filter-label { color: #94a3b8; }
+    .ranking-segment {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 4px;
+        border: 1px solid #e8edf4;
+        border-radius: 12px;
+        background: #f8fafc;
+    }
+    .dark .ranking-segment { border-color: #374151; background: #111827; }
+    .cat-btn, .sort-btn {
+        min-height: 32px;
+        padding: 0 13px;
+        border-radius: 9px;
+        color: #64748b;
+        font-size: 12px;
+        font-weight: 800;
+        transition: all .18s ease;
+        white-space: nowrap;
+    }
+    .dark .cat-btn, .dark .sort-btn { color: #94a3b8; }
+    .cat-btn:hover, .sort-btn:hover { color: #4f46e5; }
+    .cat-btn.active, .sort-btn.active {
+        color: #4f46e5;
+        background: white;
+        box-shadow: 0 4px 12px -7px rgba(15,23,42,.45);
+    }
+    .dark .cat-btn.active, .dark .sort-btn.active { color: #a5b4fc; background: #374151; }
+    .ranking-filter-trigger {
+        min-height: 40px;
+        padding: 0 13px;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        background: white;
+        color: #475569;
+        font-size: 12px;
+        font-weight: 800;
+        transition: all .18s ease;
+    }
+    .ranking-filter-trigger:hover, #filter-dropdown.open .ranking-filter-trigger { border-color: #a5b4fc; color: #4f46e5; box-shadow: 0 0 0 3px rgba(99,102,241,.08); }
+    .dark .ranking-filter-trigger { border-color: #374151; background: #1f2937; color: #cbd5e1; }
+    .ranking-summary-strip {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 38px;
+        border-top: 1px solid #eef2f7;
+        color: #64748b;
+        font-size: 11px;
+        font-weight: 650;
+    }
+    .dark .ranking-summary-strip { border-color: #293244; color: #94a3b8; }
+    .ranking-summary-dot { width: 6px; height: 6px; border-radius: 999px; background: #6366f1; box-shadow: 0 0 0 4px rgba(99,102,241,.1); }
+
+    @media (max-width: 767px) {
+        .ranking-header-card { padding: 15px !important; border-radius: 20px !important; }
+        .ranking-header-icon { width: 40px; height: 40px; flex-basis: 40px; border-radius: 13px; }
+        .ranking-header-actions { width: 100%; display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .ranking-action { min-width: 0; justify-content: center; padding: 0 8px !important; }
+        .ranking-action span { display: inline !important; }
+        .ranking-filter-card { border-radius: 20px !important; }
+        .ranking-period-block { width: 100%; }
+        .period-btn-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+        .period-btn { width: 100%; padding: 8px 4px; }
+        .ranking-secondary-controls { display: grid !important; grid-template-columns: 1fr; width: 100%; }
+        .ranking-control-unit { width: 100%; justify-content: space-between; }
+        .ranking-segment { flex: 1; }
+        .ranking-segment .cat-btn, .ranking-segment .sort-btn { flex: 1; text-align: center; padding: 0 8px; }
+        #filter-dropdown { width: 100%; }
+        .ranking-filter-trigger { width: 100%; justify-content: center; }
+        #filter-menu {
+            position: fixed !important;
+            left: 16px !important;
+            right: 16px !important;
+            top: auto !important;
+            bottom: calc(92px + env(safe-area-inset-bottom, 0px)) !important;
+            width: auto !important;
+            max-height: min(58vh, 430px);
+            overflow-y: auto;
+            border-radius: 20px !important;
+            box-shadow: 0 24px 60px -16px rgba(15,23,42,.48) !important;
+        }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="max-w-6xl mx-auto w-full px-4 md:px-8 py-6 pb-24">
+    
+    <!-- 卡片式标题栏 -->
+    <section class="ranking-header-card rounded-3xl px-5 py-4 md:px-6 md:py-5 mb-4">
+        <div class="relative z-10 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div class="flex items-center min-w-0 gap-3.5">
+                <div class="ranking-header-icon"><i class="fa-solid fa-trophy text-lg"></i></div>
+                <div class="min-w-0">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h1 class="text-lg md:text-xl font-black text-gray-900 dark:text-white tracking-tight">内容排行</h1>
+                        <span id="ranking-period-badge" class="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-300 text-[10px] font-black border border-amber-100 dark:border-amber-500/20">全部时间</span>
+                    </div>
+                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1 font-medium truncate">全服播放热度、观看时长与周期趋势排行</p>
+                </div>
+            </div>
+            <div class="ranking-header-actions flex items-center gap-2">
+                <button onclick="saveRankingFilter()" class="ranking-action shrink-0 px-3 flex items-center gap-1.5"><i class="fa-solid fa-bookmark text-indigo-500"></i><span>保存筛选</span></button>
+                <button onclick="exportRankingCsv()" class="ranking-action shrink-0 px-3 flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400"><i class="fa-solid fa-file-csv"></i><span>导出排行</span></button>
+                <button onclick="exportPoster(event)" class="ranking-action ranking-action-primary shrink-0 px-3.5 flex items-center gap-1.5">
+                    <i class="fa-solid fa-image"></i><span>导出海报</span>
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <!-- 筛选控制台 -->
+    <section class="ranking-filter-card rounded-3xl px-4 md:px-5 pt-4 mb-8">
+        <div class="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4 pb-4">
+            <div class="ranking-period-block flex items-center gap-3 min-w-0">
+                <div class="ranking-filter-label hidden sm:flex"><i class="fa-regular fa-calendar text-indigo-500"></i>时间范围</div>
+                <div class="period-btn-group flex-1 justify-center">
+                    <button onclick="setPeriod('today')" class="period-btn" data-period="today">今日</button>
+                    <button onclick="setPeriod('week')" class="period-btn" data-period="week">本周</button>
+                    <button onclick="setPeriod('month')" class="period-btn" data-period="month">本月</button>
+                    <button onclick="setPeriod('quarter')" class="period-btn" data-period="quarter">季度</button>
+                    <button onclick="setPeriod('year')" class="period-btn" data-period="year">年度</button>
+                    <button onclick="setPeriod('all')" class="period-btn active" data-period="all">全部</button>
+                </div>
+            </div>
+
+            <div class="ranking-secondary-controls flex flex-wrap items-center gap-2.5">
+                <div class="ranking-control-unit flex items-center gap-2">
+                    <div class="ranking-filter-label"><i class="fa-solid fa-clapperboard text-violet-500"></i>内容</div>
+                    <div class="ranking-segment">
+                        <button onclick="setCategory('all')" class="cat-btn active" data-cat="all">全局</button>
+                        <button onclick="setCategory('Movie')" class="cat-btn" data-cat="Movie">电影</button>
+                        <button onclick="setCategory('Episode')" class="cat-btn" data-cat="Episode">剧集</button>
+                    </div>
+                </div>
+
+                <div class="ranking-control-unit flex items-center gap-2">
+                    <div class="ranking-filter-label"><i class="fa-solid fa-arrow-down-wide-short text-sky-500"></i>排序</div>
+                    <div class="ranking-segment">
+                        <button onclick="setSort('count')" class="sort-btn active" data-sort="count"><i class="fa-solid fa-fire mr-1"></i>播放量</button>
+                        <button onclick="setSort('time')" class="sort-btn" data-sort="time"><i class="fa-regular fa-clock mr-1"></i>总时长</button>
+                    </div>
+                </div>
+
+            <!-- 高级筛选：用户 + 排除 合并 -->
+            <div class="relative" id="filter-dropdown">
+                <button onclick="toggleFilterDropdown()" class="ranking-filter-trigger flex items-center gap-1.5" id="filter-trigger">
+                    <i class="fa-solid fa-sliders text-indigo-500"></i>
+                    <span>高级筛选</span>
+                    <span class="filter-badge hidden min-w-[16px] h-4 px-1 bg-amber-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center" id="filter-badge"></span>
+                    <i class="fa-solid fa-chevron-down text-[10px] text-gray-400 transition-transform" id="filter-chevron"></i>
+                </button>
+                <div class="absolute right-0 top-full mt-2 w-64 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl shadow-xl z-50 p-3 hidden" id="filter-menu">
+                    <!-- 用户筛选 -->
+                    <div class="mb-3">
+                        <div class="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 px-1">查看用户</div>
+                        <div class="user-dropdown-static" id="user-dropdown">
+                            <div class="user-menu-static space-y-0.5" id="user-menu">
+                                <div class="user-menu-item active" data-value="all" onclick="selectUser('all', '🌏 全服')">
+                                    <i class="fa-solid fa-globe user-menu-item-icon text-indigo-500"></i>
+                                    <span>全服</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="h-px bg-gray-100 dark:bg-gray-700 my-2"></div>
+                    <!-- 排除类型 -->
+                    <div>
+                        <div class="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 px-1">排除类型</div>
+                        <div class="space-y-0.5" id="exclude-list">
+                            <div class="exclude-item" data-type="Audio" onclick="toggleExcludeType('Audio')">
+                                <i class="fa-solid fa-music exclude-item-icon text-gray-400"></i>
+                                <span class="text-xs">🎵 音乐</span>
+                                <i class="fa-solid fa-check exclude-item-check hidden" id="check-Audio"></i>
+                            </div>
+                            <div class="exclude-item" data-type="MusicVideo" onclick="toggleExcludeType('MusicVideo')">
+                                <i class="fa-solid fa-video exclude-item-icon text-gray-400"></i>
+                                <span class="text-xs">🎬 MV</span>
+                                <i class="fa-solid fa-check exclude-item-check hidden" id="check-MusicVideo"></i>
+                            </div>
+                            <div class="exclude-item" data-type="Book" onclick="toggleExcludeType('Book')">
+                                <i class="fa-solid fa-book exclude-item-icon text-gray-400"></i>
+                                <span class="text-xs">📚 书籍</span>
+                                <i class="fa-solid fa-check exclude-item-check hidden" id="check-Book"></i>
+                            </div>
+                            <div class="exclude-item" data-type="Photo" onclick="toggleExcludeType('Photo')">
+                                <i class="fa-solid fa-image exclude-item-icon text-gray-400"></i>
+                                <span class="text-xs">📷 照片</span>
+                                <i class="fa-solid fa-check exclude-item-check hidden" id="check-Photo"></i>
+                            </div>
+                            <div class="exclude-item" data-type="Trailer" onclick="toggleExcludeType('Trailer')">
+                                <i class="fa-solid fa-film exclude-item-icon text-gray-400"></i>
+                                <span class="text-xs">🎞️ 预告片</span>
+                                <i class="fa-solid fa-check exclude-item-check hidden" id="check-Trailer"></i>
+                            </div>
+                            <div class="exclude-item" data-type="LiveTvChannel" onclick="toggleExcludeType('LiveTvChannel')">
+                                <i class="fa-solid fa-tv exclude-item-icon text-gray-400"></i>
+                                <span class="text-xs">📺 直播频道</span>
+                                <i class="fa-solid fa-check exclude-item-check hidden" id="check-LiveTvChannel"></i>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                </div>
+            </div>
+        </div>
+        <div class="ranking-summary-strip px-1">
+            <span class="ranking-summary-dot shrink-0"></span>
+            <span id="ranking-filter-summary" class="truncate">全部时间 · 全局内容 · 按播放量排序</span>
+            <span class="ml-auto shrink-0 text-[10px] text-gray-400 hidden sm:inline">筛选结果自动刷新</span>
+        </div>
+    </section>
+
+    <div id="loading" class="text-center py-32 text-gray-400">
+        <i class="fa-solid fa-circle-notch fa-spin text-4xl mb-3"></i>
+        <p class="text-sm font-bold tracking-widest animate-pulse">正在生成影视战报...</p>
+    </div>
+
+    <div id="content-area" class="hidden animate-fade-in space-y-12">
+        <div id="comparison-summary" class="max-w-5xl mx-auto rounded-2xl border border-indigo-100 dark:border-indigo-500/20 bg-indigo-50/70 dark:bg-indigo-500/10 px-4 py-3 text-xs text-indigo-700 dark:text-indigo-300"></div>
+        
+        <div class="flex flex-row items-end justify-center gap-3 md:gap-8 px-2" id="podium-section"></div>
+
+        <div class="max-w-5xl mx-auto w-full">
+            <div class="flex justify-between items-center mb-4 px-2">
+                <h3 class="font-bold text-gray-700 dark:text-gray-300 text-sm tracking-wider flex items-center gap-2">
+                    <i class="fa-solid fa-layer-group text-gray-400"></i> 极客入围名单
+                </h3>
+                <span class="text-[10px] md:text-xs font-mono font-bold text-gray-500 bg-gray-200/50 dark:bg-gray-800 px-2.5 py-1 rounded-md">Top 4 - 50</span>
+            </div>
+            
+            <div id="list-section" class="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4"></div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    // HTML转义，防止XSS
+    function escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    async function handleContentPosterError(img) {
+        if (!img || img.dataset.contentPosterFallback === '1') return;
+        img.dataset.contentPosterFallback = '1';
+        const fallback = '/static/img/logo-app.png';
+        const showFallback = () => {
+            img.onerror = null;
+            img.src = fallback;
+            img.classList.remove('object-cover', 'group-hover:scale-110');
+            img.classList.add('object-contain', 'p-4', 'opacity-70');
+        };
+        img.onerror = showFallback;
+        showFallback();
+
+        const card = img.closest('[data-item-id]');
+        const title = (card?.dataset.itemName || '').trim();
+        if (!title) return;
+        try {
+            const res = await fetch(`/api/requests/search?query=${encodeURIComponent(title)}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            const match = Array.isArray(data?.data)
+                ? (data.data.find(item => item?.poster_path) || data.data[0])
+                : null;
+            if (!match?.poster_path) return;
+            img.src = match.poster_path;
+            img.classList.remove('object-contain', 'p-4', 'opacity-70');
+            img.classList.add('object-cover');
+        } catch (_) {}
+    }
+
+    let state = { user: 'all', category: 'all', sortBy: 'count', period: 'all', excludeTypes: [] };
+    let currentData = [];
+    let currentUserLabel = '全服';
+    const RANKING_FILTER_KEY = 'embypulse.content-ranking-filter.v1';
+
+    async function init() {
+        await loadUsers();
+        restoreRankingFilter();
+        updateRankingContext();
+        loadContent();
+
+        // 点击外部关闭筛选下拉
+        document.addEventListener('click', (e) => {
+            const filterDropdown = document.getElementById('filter-dropdown');
+            if (filterDropdown && !filterDropdown.contains(e.target)) {
+                filterDropdown.classList.remove('open');
+            }
+        });
+    }
+
+    function saveRankingFilter() {
+        localStorage.setItem(RANKING_FILTER_KEY, JSON.stringify(state));
+        if (window.showToast) showToast('success', '已保存', '下次打开将自动恢复当前排行筛选');
+    }
+
+    function restoreRankingFilter() {
+        try {
+            const saved = JSON.parse(localStorage.getItem(RANKING_FILTER_KEY) || 'null');
+            if (!saved) return;
+            state = {...state, ...saved, excludeTypes: Array.isArray(saved.excludeTypes) ? saved.excludeTypes : []};
+            document.querySelectorAll('.period-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.period === state.period));
+            setCategoryUi(state.category); setSortUi(state.sortBy); updateExcludeUI();
+            document.querySelectorAll('.user-menu-item').forEach(item => item.classList.toggle('active', item.dataset.value === state.user));
+            const selectedUserItem = Array.from(document.querySelectorAll('.user-menu-item')).find(item => item.dataset.value === String(state.user));
+            const selectedUser = selectedUserItem?.querySelector('span');
+            currentUserLabel = selectedUser ? selectedUser.textContent.trim() : '全服';
+            updateRankingContext();
+        } catch (_) {}
+    }
+
+    function setCategoryUi(cat) {
+        document.querySelectorAll('.cat-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.cat === cat));
+    }
+
+    function setSortUi(sortType) {
+        document.querySelectorAll('.sort-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.sort === sortType));
+    }
+
+    function updateRankingContext() {
+        const periodLabels = { today: '今日', week: '本周', month: '本月', quarter: '本季度', year: '本年度', all: '全部时间' };
+        const categoryLabels = { all: '全局内容', Movie: '电影', Episode: '剧集' };
+        const sortLabels = { count: '按播放量排序', time: '按观看时长排序' };
+        const periodLabel = periodLabels[state.period] || '全部时间';
+        const badge = document.getElementById('ranking-period-badge');
+        const summary = document.getElementById('ranking-filter-summary');
+        if (badge) badge.textContent = periodLabel;
+        if (summary) {
+            const userPart = state.user === 'all' ? '全服用户' : currentUserLabel;
+            const excludePart = state.excludeTypes.length ? ` · 已排除 ${state.excludeTypes.length} 类内容` : '';
+            summary.textContent = `${periodLabel} · ${userPart} · ${categoryLabels[state.category] || '全局内容'} · ${sortLabels[state.sortBy] || '按播放量排序'}${excludePart}`;
+        }
+    }
+
+    // 🔥 时间维度切换
+    function setPeriod(period) {
+        state.period = period;
+        document.querySelectorAll('.period-btn').forEach(btn => {
+            if(btn.dataset.period === period) {
+                btn.classList.add('active');
+            } else {
+                btn.classList.remove('active');
+            }
+        });
+        updateRankingContext();
+        loadContent();
+    }
+
+    // 🔥 统一筛选下拉
+    function toggleFilterDropdown() {
+        const dropdown = document.getElementById('filter-dropdown');
+        dropdown.classList.toggle('open');
+    }
+
+    function selectUser(value, label) {
+        state.user = value;
+        currentUserLabel = String(label || '全服').replace(/^[^\p{L}\p{N}]+/u, '').trim() || '全服';
+        // 更新显示（如果有独立的显示元素）
+        const userDisplay = document.getElementById('user-display');
+        if (userDisplay) userDisplay.textContent = label;
+
+        // 更新选中状态
+        document.querySelectorAll('.user-menu-item').forEach(item => {
+            if (item.dataset.value === value) {
+                item.classList.add('active');
+            } else {
+                item.classList.remove('active');
+            }
+        });
+
+        updateRankingContext();
+        document.getElementById('filter-dropdown')?.classList.remove('open');
+        loadContent();
+    }
+
+    function toggleExcludeType(type) {
+        const idx = state.excludeTypes.indexOf(type);
+        if (idx === -1) {
+            state.excludeTypes.push(type);
+        } else {
+            state.excludeTypes.splice(idx, 1);
+        }
+        updateExcludeUI();
+        loadContent();
+    }
+
+    function updateExcludeUI() {
+        const badge = document.getElementById('filter-badge');
+
+        // 更新选中状态
+        document.querySelectorAll('.exclude-item').forEach(item => {
+            const type = item.dataset.type;
+            const checkIcon = document.getElementById(`check-${type}`);
+            if (state.excludeTypes.includes(type)) {
+                item.classList.add('active');
+                if (checkIcon) checkIcon.classList.remove('hidden');
+            } else {
+                item.classList.remove('active');
+                if (checkIcon) checkIcon.classList.add('hidden');
+            }
+        });
+
+        // 更新筛选按钮上的计数徽章
+        if (state.excludeTypes.length > 0) {
+            badge.textContent = state.excludeTypes.length;
+            badge.classList.remove('hidden');
+            badge.classList.add('flex');
+        } else {
+            badge.classList.add('hidden');
+            badge.classList.remove('flex');
+        }
+        updateRankingContext();
+    }
+
+    function setCategory(cat) {
+        state.category = cat;
+        setCategoryUi(cat);
+        updateRankingContext();
+        loadContent();
+    }
+
+    function setSort(sortType) {
+        state.sortBy = sortType;
+        setSortUi(sortType);
+        updateRankingContext();
+        loadContent();
+    }
+
+    async function loadUsers() {
+        try {
+            const res = await fetch('/api/users');
+            const json = await res.json();
+            const menu = document.getElementById('user-menu');
+            if(json.status === 'success') {
+                json.data.forEach(user => {
+                    const item = document.createElement('div');
+                    item.className = 'user-menu-item';
+                    item.dataset.value = user.UserId;
+                    item.innerHTML = `
+                        <i class="fa-solid fa-user user-menu-item-icon text-gray-400"></i>
+                        <span>${escapeHtml(user.UserName)}</span>
+                    `;
+                    item.onclick = () => selectUser(user.UserId, `👤 ${escapeHtml(user.UserName)}`);
+                    menu.appendChild(item);
+                });
+            }
+        } catch (e) { console.error("用户加载失败", e); }
+    }
+
+    async function loadContent() {
+        const loading = document.getElementById('loading');
+        const content = document.getElementById('content-area');
+        loading.classList.remove('hidden'); 
+        content.classList.add('hidden');
+
+        try {
+            // 构建请求 URL，包含排除类型参数
+            let url = `/api/stats/top_movies?user_id=${state.user}&category=${state.category}&period=${state.period}&sort_by=${state.sortBy}`;
+            if (state.excludeTypes.length > 0) {
+                url += `&exclude_types=${state.excludeTypes.join(',')}`;
+            }
+            
+            const previousPeriod = state.period === 'all' ? null : `previous_${state.period}`;
+            let previousUrl = previousPeriod ? url.replace(`period=${state.period}`, `period=${previousPeriod}`) : null;
+            const [res, previousRes] = await Promise.all([fetch(url), previousUrl ? fetch(previousUrl) : Promise.resolve(null)]);
+            const json = await res.json();
+            const previousJson = previousRes ? await previousRes.json() : {data: []};
+            
+            if(json.status === 'success' && json.data && json.data.length > 0) {
+                const previousMap = new Map((previousJson.data || []).map(item => [item.ItemName, item]));
+                const metric = state.sortBy === 'time' ? 'TotalTime' : 'PlayCount';
+                const list = json.data.map(item => {
+                    const previous = Number(previousMap.get(item.ItemName)?.[metric] || 0);
+                    const current = Number(item[metric] || 0);
+                    return {...item, PreviousValue: previous, TrendPercent: previous > 0 ? Math.round((current - previous) * 100 / previous) : (current > 0 ? null : 0)};
+                });
+                currentData = list;  // 🔥 缓存数据
+                renderComparisonSummary(list, previousJson.data || []);
+
+                const top3 = [];
+                if(list[0]) top3.push({...list[0], rank: 1});
+                if(list[1]) top3.push({...list[1], rank: 2});
+                if(list[2]) top3.push({...list[2], rank: 3});
+                const others = list.slice(3);
+
+                renderPodium(top3);
+                renderList(others);
+                
+                loading.classList.add('hidden'); 
+                content.classList.remove('hidden');
+            } else {
+                loading.innerHTML = `<div class="py-10"><i class="fa-solid fa-ghost text-5xl text-gray-300 dark:text-gray-700 mb-4"></i><p class="text-sm font-bold text-gray-400">该维度下暂无播放记录</p></div>`;
+            }
+        } catch (e) { 
+            console.error(e); 
+            loading.innerText = "数据加载异常"; 
+        }
+    }
+
+    function trendBadge(item, dark = false) {
+        if (state.period === 'all') return '';
+        if (item.TrendPercent === null) return `<span class="text-[9px] px-1.5 py-0.5 rounded bg-blue-500/20 ${dark ? 'text-blue-100' : 'text-blue-600'}">新上榜</span>`;
+        const up = item.TrendPercent >= 0;
+        return `<span class="text-[9px] px-1.5 py-0.5 rounded ${up ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'}"><i class="fa-solid fa-arrow-${up ? 'up' : 'down'}"></i> ${Math.abs(item.TrendPercent)}%</span>`;
+    }
+
+    function renderComparisonSummary(list, previousList) {
+        const el = document.getElementById('comparison-summary');
+        if (state.period === 'all') {
+            el.innerHTML = '<i class="fa-solid fa-chart-line mr-1.5"></i>全部时间没有可比的上一周期；切换到今日、本周、本月、季度或年度即可查看环比。';
+            return;
+        }
+        const metric = state.sortBy === 'time' ? 'TotalTime' : 'PlayCount';
+        const current = list.reduce((sum, item) => sum + Number(item[metric] || 0), 0);
+        const previous = previousList.reduce((sum, item) => sum + Number(item[metric] || 0), 0);
+        const change = previous ? Math.round((current - previous) * 100 / previous) : null;
+        el.innerHTML = `<i class="fa-solid fa-scale-balanced mr-1.5"></i><b>时间段对比：</b>当前 Top 50 ${state.sortBy === 'time' ? '播放时长' : '播放量'} ${change === null ? '暂无上一周期基线' : `${change >= 0 ? '增长' : '下降'} <b>${Math.abs(change)}%</b>`}，${list.filter(x => x.TrendPercent === null).length} 个内容为新上榜。`;
+    }
+
+    function renderPodium(items) {
+        const container = document.getElementById('podium-section');
+        let html = '';
+        
+        items.forEach(item => {
+            const imgUrl = `/api/proxy/smart_image?item_id=${item.ItemId}&name=${encodeURIComponent(item.ItemName)}&type=Primary`;
+            
+            const isFirst = item.rank === 1;
+            let widthClass = isFirst ? 'w-[38%] md:w-60' : 'w-[28%] md:w-44';
+            let heightClass = isFirst ? 'aspect-[2/3] md:h-80' : 'aspect-[2/3] md:h-64 opacity-95 hover:opacity-100'; 
+            let borderClass = `rank-${item.rank}-border`;
+            
+            let crownHtml = isFirst ? '<i class="fa-solid fa-crown crown-icon"></i>' : '';
+            let rankColors = {
+                1: 'bg-gradient-to-r from-amber-400 to-amber-600 text-white shadow-md shadow-amber-500/40',
+                2: 'bg-gradient-to-r from-slate-300 to-slate-400 text-slate-800 shadow-md',
+                3: 'bg-gradient-to-r from-orange-500 to-orange-700 text-white shadow-md'
+            };
+            
+            let orderClass = '';
+            if (item.rank === 1) orderClass = 'order-2 z-20 -mx-1 md:-mx-3 mb-1 md:mb-3'; 
+            if (item.rank === 2) orderClass = 'order-1 z-10';       
+            if (item.rank === 3) orderClass = 'order-3 z-10';       
+
+            // 动态高亮排名的维度
+            let countClass = state.sortBy === 'count' ? 'text-white font-bold' : 'text-gray-400';
+            let timeClass = state.sortBy === 'time' ? 'text-white font-bold' : 'text-gray-400';
+
+            html += `
+            <div class="podium-card relative flex flex-col items-center group shrink-0 ${orderClass} ${widthClass} cursor-pointer" data-item-id="${escapeHtml(item.ItemId)}" data-item-name="${escapeHtml(item.ItemName)}">
+                ${crownHtml}
+                <div class="relative w-full rounded-2xl overflow-hidden ${borderClass} ${heightClass} bg-gray-200 dark:bg-gray-800 shadow-xl">
+                    <img src="${imgUrl}" class="w-full h-full object-cover group-hover:scale-110 transition duration-700 ease-out" loading="lazy" onerror="handleContentPosterError(this)">
+
+                    <div class="absolute inset-0 bg-gradient-to-t from-black/95 via-black/30 to-transparent opacity-90 group-hover:opacity-100 transition-opacity"></div>
+
+                    <div class="absolute bottom-0 left-0 right-0 p-3 md:p-5 text-center">
+                        <div class="inline-block ${rankColors[item.rank]} text-[10px] md:text-xs font-black px-2 md:px-3 py-0.5 rounded-md mb-1.5 md:mb-2 tracking-wide">
+                            TOP ${item.rank}
+                        </div>
+                        <h3 class="text-white font-bold text-xs md:text-base line-clamp-2 leading-tight drop-shadow-md mb-1">${escapeHtml(item.ItemName)}</h3>
+                        <div class="mb-1">${trendBadge(item, true)}</div>
+
+                        <div class="flex items-center justify-center gap-1.5 text-[9px] md:text-[11px] font-mono opacity-90 mt-1.5">
+                            <span class="flex items-center ${countClass}"><i class="fa-solid fa-play mr-1 text-[8px]"></i>${item.PlayCount}</span>
+                            <span class="text-white/20">|</span>
+                            <span class="flex items-center ${timeClass}"><i class="fa-regular fa-clock mr-1 text-[9px]"></i>${Math.round(item.TotalTime/60)}m</span>
+                        </div>
+                    </div>
+                </div>
+            </div>`;
+        });
+        container.innerHTML = html;
+        container.querySelectorAll('[data-item-id]').forEach(el => {
+            el.addEventListener('click', () => showItemDetail(el.dataset.itemId, el.dataset.itemName));
+        });
+    }
+
+    function renderList(items) {
+        const container = document.getElementById('list-section');
+        if(items.length === 0) { 
+            container.innerHTML = '<div class="p-8 text-center text-gray-400 text-sm md:col-span-2">无更多数据</div>'; 
+            return; 
+        }
+
+        let html = '';
+        items.forEach((item, index) => {
+            const rank = index + 4;
+            const imgUrl = `/api/proxy/smart_image?item_id=${item.ItemId}&name=${encodeURIComponent(item.ItemName)}&type=Primary`;
+
+            // 动态高亮
+            let countIconColor = state.sortBy === 'count' ? 'text-indigo-500' : 'text-gray-400';
+            let countTextColor = state.sortBy === 'count' ? 'text-indigo-600 dark:text-indigo-400 font-bold' : 'text-gray-500 dark:text-gray-400';
+            let timeIconColor = state.sortBy === 'time' ? 'text-indigo-500' : 'text-gray-400';
+            let timeTextColor = state.sortBy === 'time' ? 'text-indigo-600 dark:text-indigo-400 font-bold' : 'text-gray-500 dark:text-gray-400';
+
+            // 去除热度渐变底，纯净卡片
+            html += `
+            <div class="relative bg-white dark:bg-gray-800 rounded-2xl p-2.5 md:p-3 flex items-center gap-3 md:gap-4 border border-gray-100 dark:border-gray-700 shadow-sm hover:shadow-md hover:-translate-y-0.5 hover:border-indigo-200 dark:hover:border-indigo-800 transition-all duration-300 overflow-hidden group cursor-pointer" data-item-id="${escapeHtml(item.ItemId)}" data-item-name="${escapeHtml(item.ItemName)}">
+
+                <div class="w-7 md:w-10 text-center font-black text-xl md:text-2xl italic text-gray-300 dark:text-gray-600 group-hover:text-indigo-400 transition-colors">
+                    ${rank}
+                </div>
+
+                <div class="w-11 h-16 md:w-14 md:h-20 rounded-xl overflow-hidden shadow-sm shrink-0 border border-gray-100 dark:border-gray-700 bg-gray-200 dark:bg-gray-800">
+                    <img src="${imgUrl}" class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" loading="lazy" onerror="handleContentPosterError(this)">
+                </div>
+
+                <div class="flex-1 min-w-0 pr-2">
+                    <h4 class="text-sm md:text-base font-bold text-gray-800 dark:text-gray-100 truncate mb-1.5 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">${escapeHtml(item.ItemName)}</h4>
+                    <div class="mb-1.5">${trendBadge(item)}</div>
+                    
+                    <div class="flex items-center gap-2 md:gap-3 text-[10px] md:text-xs">
+                        <span class="bg-gray-50 dark:bg-gray-900/50 px-2 py-1 rounded-md flex items-center gap-1.5 border border-gray-100 dark:border-gray-700/50 ${countTextColor}">
+                            <i class="fa-solid fa-fire ${countIconColor} text-[10px]"></i> ${item.PlayCount} 次
+                        </span>
+                        <span class="bg-gray-50 dark:bg-gray-900/50 px-2 py-1 rounded-md flex items-center gap-1.5 border border-gray-100 dark:border-gray-700/50 ${timeTextColor}">
+                            <i class="fa-regular fa-clock ${timeIconColor} text-[10px]"></i> ${Math.round(item.TotalTime/60)} 分钟
+                        </span>
+                    </div>
+                </div>
+            </div>`;
+        });
+        container.innerHTML = html;
+        container.querySelectorAll('[data-item-id]').forEach(el => {
+            el.addEventListener('click', () => showItemDetail(el.dataset.itemId, el.dataset.itemName));
+        });
+    }
+
+    // ==================== 🔥 详情弹窗 ====================
+    let detailModal = null;
+    
+    async function showItemDetail(itemId, itemName) {
+        // 创建弹窗
+        if (!detailModal) {
+            detailModal = document.createElement('div');
+            detailModal.id = 'item-detail-modal';
+            detailModal.className = 'fixed inset-0 z-[200] hidden items-center justify-center p-4 backdrop-blur-sm bg-black/50';
+            detailModal.onclick = (e) => { if (e.target === detailModal) closeItemDetail(); };
+            document.body.appendChild(detailModal);
+        }
+        
+        detailModal.classList.remove('hidden');
+        detailModal.classList.add('flex');
+        detailModal.innerHTML = `
+            <div class="bg-white dark:bg-gray-900 w-full max-w-lg rounded-2xl shadow-2xl max-h-[80vh] overflow-hidden flex flex-col">
+                <div class="p-4 border-b border-gray-100 dark:border-gray-800 flex justify-between items-center">
+                    <h3 class="font-bold text-gray-800 dark:text-white flex items-center gap-2">
+                        <i class="fa-solid fa-circle-info text-indigo-500"></i> 媒体详情
+                    </h3>
+                    <button onclick="closeItemDetail()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center hover:bg-gray-200 dark:hover:bg-gray-700 transition">
+                        <i class="fa-solid fa-xmark text-gray-500"></i>
+                    </button>
+                </div>
+                <div class="p-4 overflow-y-auto flex-1" id="detail-content">
+                    <div class="flex justify-center items-center py-10"><i class="fa-solid fa-spinner fa-spin text-2xl text-gray-300"></i></div>
+                </div>
+            </div>
+        `;
+        
+        try {
+            // 🔥 传递剧名参数，用于查询整部剧的播放记录
+            const url = `/api/stats/item_detail?item_id=${itemId}` + (itemName ? `&item_name=${encodeURIComponent(itemName)}` : '');
+            const res = await fetch(url);
+            const json = await res.json();
+            
+            if (json.status === 'success') {
+                renderDetailContent(json.data);
+            } else {
+                document.getElementById('detail-content').innerHTML = `
+                    <div class="text-center py-10 text-gray-400">
+                        <i class="fa-solid fa-exclamation-circle text-3xl mb-2"></i>
+                        <p>${escapeHtml(json.message) || '加载失败'}</p>
+                    </div>
+                `;
+            }
+        } catch (e) {
+            document.getElementById('detail-content').innerHTML = `
+                <div class="text-center py-10 text-gray-400">
+                    <i class="fa-solid fa-exclamation-circle text-3xl mb-2"></i>
+                    <p>网络错误</p>
+                </div>
+            `;
+        }
+    }
+    
+    function renderDetailContent(data) {
+        const item = data.ItemInfo;
+        const stats = data.Stats;
+        const topUsers = data.TopUsers || [];
+        const recentPlays = data.RecentPlays || [];
+        
+        let html = `
+            <!-- 媒体信息 -->
+            <div class="flex gap-4 mb-4">
+                <div class="w-24 h-36 rounded-xl overflow-hidden bg-gray-100 dark:bg-gray-800 shrink-0 shadow-md">
+                    <img src="/api/proxy/smart_image?item_id=${encodeURIComponent(item.Id)}&name=${encodeURIComponent(item.Name || '')}&type=Primary" class="w-full h-full object-cover" onerror="this.src='/static/img/logo-app.png'">
+                </div>
+                <div class="flex-1 min-w-0">
+                    <h4 class="font-bold text-lg text-gray-800 dark:text-white mb-2">${escapeHtml(item.Name) || '未知'}</h4>
+                    ${item.ProductionYear ? `<p class="text-xs text-gray-500 mb-1"><i class="fa-solid fa-calendar mr-1"></i>${item.ProductionYear}年</p>` : ''}
+                    ${item.CommunityRating ? `<p class="text-xs text-gray-500 mb-1"><i class="fa-solid fa-star text-amber-500 mr-1"></i>${item.CommunityRating.toFixed(1)}</p>` : ''}
+                    ${item.Genres ? `<p class="text-xs text-gray-500"><i class="fa-solid fa-tags mr-1"></i>${escapeHtml(item.Genres.slice(0, 3).join(' / '))}</p>` : ''}
+                </div>
+            </div>
+            
+            <!-- 播放统计 -->
+            <div class="grid grid-cols-2 gap-3 mb-4">
+                <div class="bg-indigo-50 dark:bg-indigo-500/10 rounded-xl p-3 text-center">
+                    <p class="text-2xl font-black text-indigo-600 dark:text-indigo-400">${stats.TotalPlays}</p>
+                    <p class="text-xs text-gray-500 mt-1">总播放次数</p>
+                </div>
+                <div class="bg-purple-50 dark:bg-purple-500/10 rounded-xl p-3 text-center">
+                    <p class="text-2xl font-black text-purple-600 dark:text-purple-400">${stats.TotalTimeHours}h</p>
+                    <p class="text-xs text-gray-500 mt-1">总观看时长</p>
+                </div>
+            </div>
+            
+            <!-- 谁在看 -->
+            ${topUsers.length > 0 ? `
+            <div class="mb-4">
+                <h5 class="text-sm font-bold text-gray-700 dark:text-gray-300 mb-2"><i class="fa-solid fa-users text-indigo-500 mr-1"></i>谁在看</h5>
+                <div class="space-y-2">
+                    ${topUsers.slice(0, 5).map((u, i) => `
+                        <div class="flex items-center gap-3 p-2 rounded-lg bg-gray-50 dark:bg-gray-800">
+                            <span class="w-5 h-5 rounded-full ${i === 0 ? 'bg-amber-500' : i === 1 ? 'bg-gray-400' : i === 2 ? 'bg-orange-500' : 'bg-gray-300 dark:bg-gray-600'} text-white text-xs flex items-center justify-center font-bold">${i + 1}</span>
+                            <span class="flex-1 text-sm text-gray-700 dark:text-gray-300 truncate">${escapeHtml(u.UserName)}</span>
+                            <span class="text-xs text-gray-500">${u.PlayCount}次</span>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+            ` : ''}
+            
+            <!-- 最近播放 -->
+            ${recentPlays.length > 0 ? `
+            <div>
+                <h5 class="text-sm font-bold text-gray-700 dark:text-gray-300 mb-2"><i class="fa-solid fa-history text-indigo-500 mr-1"></i>最近播放</h5>
+                <div class="space-y-1.5 max-h-40 overflow-y-auto">
+                    ${recentPlays.slice(0, 10).map(p => `
+                        <div class="flex items-center justify-between text-xs p-2 rounded-lg bg-gray-50 dark:bg-gray-800">
+                            <span class="text-gray-700 dark:text-gray-300">${escapeHtml(p.UserName)}</span>
+                            <span class="text-gray-400">${p.DateCreated ? p.DateCreated.slice(5, 16).replace('T', ' ') : '-'}</span>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+            ` : ''}
+        `;
+        
+        document.getElementById('detail-content').innerHTML = html;
+    }
+    
+    function closeItemDetail() {
+        if (detailModal) {
+            detailModal.classList.add('hidden');
+            detailModal.classList.remove('flex');
+        }
+    }
+
+    // ==================== 🔥 导出海报 ====================
+    function exportRankingCsv() {
+        if (!currentData.length) return;
+        const rows = [['排名','内容','播放次数','播放时长(分钟)','上一周期','环比(%)']];
+        currentData.forEach((item, index) => rows.push([index + 1, item.ItemName, item.PlayCount, Math.round(item.TotalTime / 60), item.PreviousValue, item.TrendPercent ?? '新上榜']));
+        const csv = '\ufeff' + rows.map(row => row.map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8'}));
+        link.download = `内容排行-${state.period}-${new Date().toISOString().slice(0,10)}.csv`;
+        link.click(); URL.revokeObjectURL(link.href);
+    }
+
+    async function exportPoster(event) {
+        if (!currentData || currentData.length === 0) {
+            showToast('warning', '暂无数据', '当前筛选范围没有可导出的排行结果');
+            return;
+        }
+
+        const btn = event?.currentTarget || (event?.target && typeof event.target.closest === 'function' ? event.target.closest('button') : null);
+        if (!btn) return;
+        const originalHtml = btn.innerHTML;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 生成中...';
+        btn.disabled = true;
+
+        try {
+            const W = 1080;
+            const PAD = 64;
+            const SCALE = 2;
+            const topCount = Math.min(currentData.length, 10);
+            const others = currentData.slice(3, topCount);
+            const listTitleY = 835;
+            const listStartY = 872;
+            const rowH = 82;
+            const rowGap = 10;
+            const H = others.length
+                ? listStartY + others.length * (rowH + rowGap) + 72
+                : 980;
+
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = W * SCALE;
+            canvas.height = H * SCALE;
+            ctx.scale(SCALE, SCALE);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+
+            const SANS = '"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif';
+            const periodLabels = { today: '今日', week: '本周', month: '本月', quarter: '本季度', year: '本年度', all: '全部时间' };
+            const categoryLabels = { all: '全站内容', Movie: '电影', Episode: '剧集' };
+            const sortLabels = { count: '播放热度', time: '观看时长' };
+            const periodLabel = periodLabels[state.period] || '全部时间';
+            const categoryLabel = categoryLabels[state.category] || '全站内容';
+            const sortLabel = sortLabels[state.sortBy] || '播放热度';
+            const dateLabel = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+
+            const roundRect = (x, y, w, h, r) => {
+                const radius = Math.min(r, w / 2, h / 2);
+                ctx.beginPath();
+                ctx.moveTo(x + radius, y);
+                ctx.arcTo(x + w, y, x + w, y + h, radius);
+                ctx.arcTo(x + w, y + h, x, y + h, radius);
+                ctx.arcTo(x, y + h, x, y, radius);
+                ctx.arcTo(x, y, x + w, y, radius);
+                ctx.closePath();
+            };
+
+            const fillRoundRect = (x, y, w, h, r, fillStyle) => {
+                roundRect(x, y, w, h, r);
+                ctx.fillStyle = fillStyle;
+                ctx.fill();
+            };
+
+            const fitText = (text, maxWidth) => {
+                const value = String(text || '');
+                if (ctx.measureText(value).width <= maxWidth) return value;
+                let result = value;
+                while (result.length > 1 && ctx.measureText(result + '…').width > maxWidth) {
+                    result = result.slice(0, -1);
+                }
+                return result + '…';
+            };
+
+            const drawCover = (img, x, y, w, h, radius) => {
+                ctx.save();
+                roundRect(x, y, w, h, radius);
+                ctx.clip();
+                if (img && img.width && img.height) {
+                    const targetRatio = w / h;
+                    const sourceRatio = img.width / img.height;
+                    let sx = 0;
+                    let sy = 0;
+                    let sw = img.width;
+                    let sh = img.height;
+                    if (sourceRatio > targetRatio) {
+                        sw = img.height * targetRatio;
+                        sx = (img.width - sw) / 2;
+                    } else {
+                        sh = img.width / targetRatio;
+                        sy = Math.max(0, (img.height - sh) * 0.22);
+                    }
+                    ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+                } else {
+                    const fallback = ctx.createLinearGradient(x, y, x + w, y + h);
+                    fallback.addColorStop(0, '#27304a');
+                    fallback.addColorStop(1, '#141827');
+                    ctx.fillStyle = fallback;
+                    ctx.fillRect(x, y, w, h);
+                    ctx.fillStyle = 'rgba(255,255,255,.42)';
+                    ctx.font = `900 ${Math.round(Math.min(w, h) * 0.28)}px ${SANS}`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(String(itemInitialText), x + w / 2, y + h / 2);
+                }
+                ctx.restore();
+            };
+
+            const itemInitialText = currentData[0]?.ItemName?.trim()?.slice(0, 1) || 'M';
+
+            const loadImage = url => {
+                return new Promise((resolve) => {
+                    const img = new Image();
+                    img.crossOrigin = 'anonymous';
+                    img.onload = () => resolve(img);
+                    img.onerror = () => resolve(null);
+                    img.src = url;
+                });
+            };
+
+            const posterImages = new Map();
+            await Promise.all(currentData.slice(0, topCount).map(async item => {
+                const posterId = item.PosterId || item.ItemId;
+                const url = `/api/proxy/smart_image?item_id=${encodeURIComponent(posterId)}&name=${encodeURIComponent(item.ItemName)}&type=Primary`;
+                posterImages.set(item, await loadImage(url));
+            }));
+
+            const background = ctx.createLinearGradient(0, 0, 0, H);
+            background.addColorStop(0, '#080d18');
+            background.addColorStop(0.46, '#0d1324');
+            background.addColorStop(1, '#090d18');
+            ctx.fillStyle = background;
+            ctx.fillRect(0, 0, W, H);
+
+            const amberGlow = ctx.createRadialGradient(840, 70, 0, 840, 70, 480);
+            amberGlow.addColorStop(0, 'rgba(245,158,11,.24)');
+            amberGlow.addColorStop(0.5, 'rgba(245,158,11,.07)');
+            amberGlow.addColorStop(1, 'rgba(245,158,11,0)');
+            ctx.fillStyle = amberGlow;
+            ctx.fillRect(360, 0, 720, 560);
+
+            const indigoGlow = ctx.createRadialGradient(100, H * 0.6, 0, 100, H * 0.6, 620);
+            indigoGlow.addColorStop(0, 'rgba(99,102,241,.20)');
+            indigoGlow.addColorStop(0.55, 'rgba(99,102,241,.05)');
+            indigoGlow.addColorStop(1, 'rgba(99,102,241,0)');
+            ctx.fillStyle = indigoGlow;
+            ctx.fillRect(0, 250, 700, H - 250);
+
+            ctx.strokeStyle = 'rgba(255,255,255,.018)';
+            ctx.lineWidth = 1;
+            for (let x = 0; x <= W; x += 54) {
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, H);
+                ctx.stroke();
+            }
+            for (let y = 0; y <= H; y += 54) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(W, y);
+                ctx.stroke();
+            }
+
+            fillRoundRect(PAD, 52, 72, 72, 22, 'rgba(255,255,255,.07)');
+            roundRect(PAD + 0.5, 52.5, 71, 71, 22);
+            ctx.strokeStyle = 'rgba(251,191,36,.42)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.save();
+            ctx.translate(PAD + 36, 89);
+            ctx.fillStyle = '#fbbf24';
+            ctx.beginPath();
+            ctx.moveTo(-19, 12);
+            ctx.lineTo(-23, -13);
+            ctx.lineTo(-7, -1);
+            ctx.lineTo(0, -17);
+            ctx.lineTo(7, -1);
+            ctx.lineTo(23, -13);
+            ctx.lineTo(19, 12);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = 'rgba(251,191,36,.22)';
+            fillRoundRect(-21, 15, 42, 5, 2.5, 'rgba(251,191,36,.78)');
+            ctx.restore();
+
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'alphabetic';
+            ctx.fillStyle = '#fbbf24';
+            ctx.font = `900 15px ${SANS}`;
+            ctx.fillText('MEDIAHUB  ·  CONTENT RANKING', PAD + 98, 72);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = `900 54px ${SANS}`;
+            ctx.fillText('影视风云榜', PAD + 98, 118);
+            ctx.fillStyle = 'rgba(226,232,240,.58)';
+            ctx.font = `600 18px ${SANS}`;
+            ctx.fillText(`${periodLabel} · ${categoryLabel} · 按${sortLabel}排序`, PAD + 100, 150);
+
+            fillRoundRect(W - PAD - 230, 59, 230, 42, 21, 'rgba(255,255,255,.065)');
+            roundRect(W - PAD - 229.5, 59.5, 229, 41, 20.5);
+            ctx.strokeStyle = 'rgba(255,255,255,.10)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = '#fbbf24';
+            ctx.beginPath();
+            ctx.arc(W - PAD - 206, 80, 4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(255,255,255,.82)';
+            ctx.font = `800 15px ${SANS}`;
+            ctx.fillText(`TOP ${topCount}  ·  实时榜单`, W - PAD - 192, 86);
+            ctx.textAlign = 'right';
+            ctx.fillStyle = 'rgba(148,163,184,.60)';
+            ctx.font = `600 14px ${SANS}`;
+            ctx.fillText(dateLabel, W - PAD, 133);
+
+            const lineGradient = ctx.createLinearGradient(PAD, 0, W - PAD, 0);
+            lineGradient.addColorStop(0, 'rgba(255,255,255,0)');
+            lineGradient.addColorStop(0.18, 'rgba(255,255,255,.14)');
+            lineGradient.addColorStop(0.82, 'rgba(255,255,255,.10)');
+            lineGradient.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = lineGradient;
+            ctx.fillRect(PAD, 188, W - PAD * 2, 1);
+
+            const podium = [
+                { item: currentData[1], rank: 2, x: 64, y: 266, w: 280, h: 454, accent: '#cbd5e1', accentSoft: 'rgba(203,213,225,.28)' },
+                { item: currentData[0], rank: 1, x: 376, y: 222, w: 328, h: 516, accent: '#fbbf24', accentSoft: 'rgba(251,191,36,.38)' },
+                { item: currentData[2], rank: 3, x: 736, y: 266, w: 280, h: 454, accent: '#fb923c', accentSoft: 'rgba(251,146,60,.30)' }
+            ];
+
+            for (const card of podium) {
+                if (!card.item) continue;
+                const { item, rank, x, y, w, h, accent, accentSoft } = card;
+                if (rank === 1) {
+                    const rankGlow = ctx.createRadialGradient(x + w / 2, y + 120, 10, x + w / 2, y + 180, 330);
+                    rankGlow.addColorStop(0, 'rgba(251,191,36,.22)');
+                    rankGlow.addColorStop(1, 'rgba(251,191,36,0)');
+                    ctx.fillStyle = rankGlow;
+                    ctx.fillRect(x - 130, y - 120, w + 260, h + 240);
+                }
+
+                ctx.save();
+                ctx.shadowColor = rank === 1 ? 'rgba(251,191,36,.28)' : 'rgba(0,0,0,.40)';
+                ctx.shadowBlur = rank === 1 ? 36 : 24;
+                ctx.shadowOffsetY = 16;
+                fillRoundRect(x, y, w, h, 26, 'rgba(20,26,43,.96)');
+                ctx.restore();
+
+                const img = posterImages.get(item);
+                ctx.save();
+                roundRect(x + 10, y + 10, w - 20, h - 20, 20);
+                ctx.clip();
+                if (img) {
+                    const iw = w - 20;
+                    const ih = h - 20;
+                    const sourceRatio = img.width / img.height;
+                    const targetRatio = iw / ih;
+                    let sx = 0;
+                    let sy = 0;
+                    let sw = img.width;
+                    let sh = img.height;
+                    if (sourceRatio > targetRatio) {
+                        sw = img.height * targetRatio;
+                        sx = (img.width - sw) / 2;
+                    } else {
+                        sh = img.width / targetRatio;
+                        sy = Math.max(0, (img.height - sh) * 0.14);
+                    }
+                    ctx.drawImage(img, sx, sy, sw, sh, x + 10, y + 10, iw, ih);
+                } else {
+                    const fallback = ctx.createLinearGradient(x, y, x + w, y + h);
+                    fallback.addColorStop(0, '#27304a');
+                    fallback.addColorStop(1, '#121725');
+                    ctx.fillStyle = fallback;
+                    ctx.fillRect(x + 10, y + 10, w - 20, h - 20);
+                    ctx.fillStyle = 'rgba(255,255,255,.42)';
+                    ctx.font = `900 92px ${SANS}`;
+                    ctx.textAlign = 'center';
+                    ctx.fillText((item.ItemName || 'M').slice(0, 1), x + w / 2, y + h / 2);
+                }
+
+                const shade = ctx.createLinearGradient(0, y + h * 0.44, 0, y + h);
+                shade.addColorStop(0, 'rgba(5,9,17,0)');
+                shade.addColorStop(0.5, 'rgba(5,9,17,.66)');
+                shade.addColorStop(1, 'rgba(5,9,17,.97)');
+                ctx.fillStyle = shade;
+                ctx.fillRect(x + 10, y + h * 0.39, w - 20, h * 0.61);
+                ctx.restore();
+
+                roundRect(x + 0.5, y + 0.5, w - 1, h - 1, 26);
+                ctx.strokeStyle = rank === 1 ? 'rgba(251,191,36,.82)' : 'rgba(255,255,255,.12)';
+                ctx.lineWidth = rank === 1 ? 2.4 : 1.2;
+                ctx.stroke();
+
+                ctx.save();
+                ctx.shadowColor = accentSoft;
+                ctx.shadowBlur = 16;
+                fillRoundRect(x + 20, y + 20, 48, 38, 19, accent);
+                ctx.restore();
+                ctx.fillStyle = rank === 2 ? '#1e293b' : '#ffffff';
+                ctx.font = `900 17px ${SANS}`;
+                ctx.textAlign = 'center';
+                ctx.fillText(`#${rank}`, x + 44, y + 45);
+
+                if (rank === 1) {
+                    ctx.save();
+                    ctx.translate(x + w / 2, y - 9);
+                    ctx.fillStyle = '#fbbf24';
+                    ctx.beginPath();
+                    ctx.moveTo(-28, 17);
+                    ctx.lineTo(-34, -13);
+                    ctx.lineTo(-12, 1);
+                    ctx.lineTo(0, -23);
+                    ctx.lineTo(12, 1);
+                    ctx.lineTo(34, -13);
+                    ctx.lineTo(28, 17);
+                    ctx.closePath();
+                    ctx.shadowColor = 'rgba(251,191,36,.55)';
+                    ctx.shadowBlur = 18;
+                    ctx.fill();
+                    ctx.restore();
+                }
+
+                ctx.textAlign = 'center';
+                ctx.fillStyle = '#ffffff';
+                ctx.font = `900 ${rank === 1 ? 24 : 21}px ${SANS}`;
+                const title = fitText(item.ItemName || '-', w - 48);
+                ctx.fillText(title, x + w / 2, y + h - 64);
+
+                const count = Number(item.PlayCount) || 0;
+                const minutes = Math.round((Number(item.TotalTime) || 0) / 60);
+                ctx.fillStyle = 'rgba(226,232,240,.66)';
+                ctx.font = `700 15px ${SANS}`;
+                ctx.fillText(`${count} 次播放  ·  ${minutes.toLocaleString('zh-CN')} 分钟`, x + w / 2, y + h - 32);
+            }
+
+            if (others.length > 0) {
+                ctx.textAlign = 'left';
+                ctx.fillStyle = '#ffffff';
+                ctx.font = `900 24px ${SANS}`;
+                ctx.fillText('TOP 4—10', PAD, listTitleY);
+                ctx.fillStyle = 'rgba(148,163,184,.55)';
+                ctx.font = `700 15px ${SANS}`;
+                ctx.fillText('热门入围', PAD + 118, listTitleY - 1);
+                const titleLine = ctx.createLinearGradient(PAD + 220, 0, W - PAD, 0);
+                titleLine.addColorStop(0, 'rgba(255,255,255,.10)');
+                titleLine.addColorStop(1, 'rgba(255,255,255,0)');
+                ctx.fillStyle = titleLine;
+                ctx.fillRect(PAD + 220, listTitleY - 8, W - PAD * 2 - 220, 1);
+
+                others.forEach((item, index) => {
+                    const y = listStartY + index * (rowH + rowGap);
+                    const rowGradient = ctx.createLinearGradient(PAD, y, W - PAD, y);
+                    rowGradient.addColorStop(0, index % 2 === 0 ? 'rgba(255,255,255,.065)' : 'rgba(255,255,255,.045)');
+                    rowGradient.addColorStop(1, 'rgba(255,255,255,.025)');
+                    fillRoundRect(PAD, y, W - PAD * 2, rowH, 19, rowGradient);
+                    roundRect(PAD + 0.5, y + 0.5, W - PAD * 2 - 1, rowH - 1, 19);
+                    ctx.strokeStyle = 'rgba(255,255,255,.065)';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+
+                    ctx.fillStyle = index === 0 ? '#818cf8' : 'rgba(129,140,248,.58)';
+                    ctx.font = `900 28px ${SANS}`;
+                    ctx.textAlign = 'left';
+                    ctx.fillText(String(index + 4).padStart(2, '0'), PAD + 20, y + 52);
+
+                    drawCover(posterImages.get(item), PAD + 82, y + 12, 42, 58, 9);
+
+                    ctx.fillStyle = '#f8fafc';
+                    ctx.font = `800 19px ${SANS}`;
+                    ctx.textAlign = 'left';
+                    ctx.fillText(fitText(item.ItemName || '-', 470), PAD + 144, y + 37);
+                    ctx.fillStyle = 'rgba(148,163,184,.62)';
+                    ctx.font = `600 13px ${SANS}`;
+                    ctx.fillText(`第 ${index + 4} 名  ·  ${categoryLabel}`, PAD + 144, y + 59);
+
+                    const count = Number(item.PlayCount) || 0;
+                    const minutes = Math.round((Number(item.TotalTime) || 0) / 60);
+                    const metricText = `${count.toLocaleString('zh-CN')} 次  ·  ${minutes.toLocaleString('zh-CN')} 分钟`;
+                    ctx.font = `700 15px ${SANS}`;
+                    const metricWidth = ctx.measureText(metricText).width + 30;
+                    fillRoundRect(W - PAD - metricWidth - 18, y + 21, metricWidth, 40, 20, 'rgba(99,102,241,.13)');
+                    ctx.fillStyle = 'rgba(199,210,254,.88)';
+                    ctx.textAlign = 'right';
+                    ctx.fillText(metricText, W - PAD - 33, y + 47);
+                });
+            }
+
+            const footerY = H - 38;
+            ctx.fillStyle = 'rgba(255,255,255,.055)';
+            ctx.fillRect(PAD, footerY - 28, W - PAD * 2, 1);
+            ctx.fillStyle = 'rgba(226,232,240,.34)';
+            ctx.font = `800 13px ${SANS}`;
+            ctx.textAlign = 'left';
+            ctx.fillText('MEDIAHUB', PAD, footerY);
+            ctx.textAlign = 'right';
+            ctx.fillStyle = 'rgba(148,163,184,.36)';
+            ctx.font = `600 12px ${SANS}`;
+            ctx.fillText('GENERATED FROM MEDIAHUB PLAYBACK DATA', W - PAD, footerY);
+
+            const link = document.createElement('a');
+            link.download = `MediaHub_内容排行_${periodLabel}_${new Date().toISOString().slice(0, 10)}.png`;
+            link.href = canvas.toDataURL('image/png');
+            link.style.display = 'none';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+        } catch (e) {
+            console.error('导出失败:', e);
+            showToast('error', '导出失败', e.message || '请稍后重试');
+        } finally {
+            btn.innerHTML = originalHtml;
+            btn.disabled = false;
+        }
+    }
+
+    init();
+</script>
+{% endblock %}

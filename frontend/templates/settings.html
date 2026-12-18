@@ -1,0 +1,1326 @@
+{% extends "layout.html" %}
+{% block title %}系统设置 - MediaHub{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="/static/css/settings.css?v={{ asset_version }}">
+{% endblock %}
+
+{% block content %}
+<div class="w-full max-w-[1600px] mx-auto py-4 pb-32 px-4 sm:px-6 md:px-8 space-y-5 md:space-y-6">
+    
+    <div class="apple-card flex flex-col md:flex-row md:items-center justify-between gap-4 w-full mb-2 p-5 md:p-6 shrink-0">
+        <div class="flex items-center gap-4 pl-1 shrink-0">
+            <div class="w-12 h-12 rounded-[14px] bg-gradient-to-br from-gray-600 to-slate-800 text-white flex items-center justify-center text-[22px] shadow-lg shadow-slate-500/30 shrink-0">
+                <i class="fa-solid fa-sliders"></i>
+            </div>
+            <div>
+                <h2 class="text-xl md:text-[22px] font-bold tracking-tight text-gray-900 dark:text-white">系统设置</h2>
+                <div class="text-[12px] text-gray-500 mt-1 font-medium flex items-center gap-1.5">
+                    <i class="fa-solid fa-gear opacity-70"></i> <span>全局参数、API 密钥与自动化规则配置</span>
+                </div>
+            </div>
+        </div>
+        
+        <div class="flex flex-wrap items-center gap-3 shrink-0">
+            <button onclick="saveSettings()" id="top-save-btn" class="flex items-center justify-center gap-2 px-6 py-3 bg-brand-500 hover:bg-brand-600 text-white rounded-[14px] font-bold text-[13px] shadow-md shadow-brand-500/20 transition-all active:scale-95 border border-transparent">
+                <i class="fa-solid fa-floppy-disk"></i>
+                <span id="save-btn-text">保存配置</span>
+            </button>
+            
+            <!-- 🔒 审计日志入口 -->
+            <button onclick="openAuditModal()" class="flex items-center justify-center gap-2 px-5 py-3 bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-700 dark:text-gray-300 rounded-[14px] font-bold text-[13px] transition-all active:scale-95 border border-gray-200 dark:border-gray-600">
+                <i class="fa-solid fa-shield-alt"></i>
+                <span>审计日志</span>
+            </button>
+            
+            <button onclick="openPwaModal()" class="flex items-center justify-center gap-2 px-6 py-3 bg-gradient-to-r from-pink-500 to-violet-500 hover:from-pink-600 hover:to-violet-600 text-white rounded-[14px] font-bold text-[13px] shadow-md shadow-pink-500/20 transition-all active:scale-95 border border-transparent">
+                <i class="fa-solid fa-palette"></i>
+                <span>社区PWA图标</span>
+            </button>
+        </div>
+    </div>
+
+    <div class="settings-card-grid grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5 md:gap-6 items-stretch grid-flow-row-dense">
+        
+        <div class="apple-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-server text-sm"></i></div> 
+                媒体服务器核心
+            </h3>
+            <div class="flex-1 flex flex-col justify-between space-y-5">
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        服务器类型
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">选择 Emby / Jellyfin / FBZ。FBZ 为聚合网关，会自动启用 FBZ 专属适配（/movie/:id 链接样式、海报按标题兜底、UUID 条目 ID 兼容）</span>
+                        </span>
+                    </label>
+                    <div class="grid grid-cols-3 gap-2">
+                        <label class="relative flex items-center justify-center p-3 rounded-xl cursor-pointer transition-all bg-gray-50 hover:bg-gray-100 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] border border-transparent has-[:checked]:border-indigo-500 has-[:checked]:bg-indigo-50/50 dark:has-[:checked]:bg-indigo-900/20 shadow-sm">
+                            <input type="radio" name="server_type" value="emby" class="peer sr-only" checked>
+                            <div class="text-center flex items-center justify-center gap-2">
+                                <i class="fa-solid fa-play block text-lg text-gray-400 peer-checked:text-indigo-500 transition-colors"></i>
+                                <span class="text-[12px] font-bold text-gray-600 dark:text-gray-400 peer-checked:text-indigo-600 dark:peer-checked:text-indigo-400 block">Emby</span>
+                            </div>
+                            <i class="fa-solid fa-circle-check absolute top-2 right-2 text-indigo-500 opacity-0 peer-checked:opacity-100 transition-opacity text-[11px]"></i>
+                        </label>
+                        <label class="relative flex items-center justify-center p-3 rounded-xl cursor-pointer transition-all bg-gray-50 hover:bg-gray-100 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] border border-transparent has-[:checked]:border-purple-500 has-[:checked]:bg-purple-50/50 dark:has-[:checked]:bg-purple-900/20 shadow-sm">
+                            <input type="radio" name="server_type" value="jellyfin" class="peer sr-only">
+                            <div class="text-center flex items-center justify-center gap-2">
+                                <i class="fa-solid fa-j block text-lg text-gray-400 peer-checked:text-purple-500 transition-colors"></i>
+                                <span class="text-[12px] font-bold text-gray-600 dark:text-gray-400 peer-checked:text-purple-600 dark:peer-checked:text-purple-400 block">Jellyfin</span>
+                            </div>
+                            <i class="fa-solid fa-circle-check absolute top-2 right-2 text-purple-500 opacity-0 peer-checked:opacity-100 transition-opacity text-[11px]"></i>
+                        </label>
+                        <label class="relative flex items-center justify-center p-3 rounded-xl cursor-pointer transition-all bg-gray-50 hover:bg-gray-100 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] border border-transparent has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:has-[:checked]:bg-emerald-900/20 shadow-sm" title="FBZ 聚合网关：自动启用 FBZ 专属适配">
+                            <input type="radio" name="server_type" value="fbz" class="peer sr-only">
+                            <div class="text-center flex items-center justify-center gap-2">
+                                <i class="fa-solid fa-layer-group block text-lg text-gray-400 peer-checked:text-emerald-500 transition-colors"></i>
+                                <span class="text-[12px] font-bold text-gray-600 dark:text-gray-400 peer-checked:text-emerald-600 dark:peer-checked:text-emerald-400 block">FBZ</span>
+                            </div>
+                            <i class="fa-solid fa-circle-check absolute top-2 right-2 text-emerald-500 opacity-0 peer-checked:opacity-100 transition-opacity text-[11px]"></i>
+                        </label>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        内网通信地址 (Host)
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">媒体服务器的内网地址，用于 API 调用和数据获取。Docker 环境通常填写宿主机 IP</span>
+                        </span>
+                    </label>
+                    <input type="text" id="emby_host" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all placeholder-gray-400" placeholder="http://172.17.0.1:8096">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        系统 API Key
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">在媒体服务器后台设置的 API Key，用于调用管理接口获取用户、媒体库等信息</span>
+                        </span>
+                    </label>
+                    <div class="relative">
+                        <input type="password" id="emby_api_key" class="w-full px-4 pr-10 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all">
+                        <button type="button" onclick="toggleShow('emby_api_key')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-indigo-500 transition-colors flex items-center justify-center">
+                            <i id="icon-emby_api_key" class="fa-solid fa-eye text-sm"></i>
+                        </button>
+                    </div>
+                </div>
+                <div class="pt-2 border-t border-gray-100 dark:border-white/5">
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        数据获取引擎
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">若挂载了 PlaybackReporting.db 选本地直读（性能最好）；否则选 API 穿透（兼容性更好）</span>
+                        </span>
+                    </label>
+                    <div class="grid grid-cols-2 gap-3">
+                        <label class="relative flex items-center justify-center p-3 rounded-xl cursor-pointer transition-all bg-gray-50 hover:bg-gray-100 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] border border-transparent has-[:checked]:border-indigo-500 has-[:checked]:bg-indigo-50/50 dark:has-[:checked]:bg-indigo-900/20 shadow-sm">
+                            <input type="radio" name="playback_data_mode" value="sqlite" class="peer sr-only">
+                            <div class="text-center">
+                                <i class="fa-solid fa-hard-drive block text-lg mb-1.5 text-gray-400 peer-checked:text-indigo-500 transition-colors"></i>
+                                <span class="text-[11px] font-bold text-gray-600 dark:text-gray-400 peer-checked:text-indigo-600 dark:peer-checked:text-indigo-400 block">直读挂载库</span>
+                            </div>
+                            <i class="fa-solid fa-circle-check absolute top-2 right-2 text-indigo-500 opacity-0 peer-checked:opacity-100 transition-opacity text-[11px]"></i>
+                        </label>
+                        <label class="relative flex items-center justify-center p-3 rounded-xl cursor-pointer transition-all bg-gray-50 hover:bg-gray-100 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] border border-transparent has-[:checked]:border-emerald-500 has-[:checked]:bg-emerald-50/50 dark:has-[:checked]:bg-emerald-900/20 shadow-sm">
+                            <input type="radio" name="playback_data_mode" value="api" class="peer sr-only">
+                            <div class="text-center">
+                                <i class="fa-solid fa-cloud-arrow-down block text-lg mb-1.5 text-gray-400 peer-checked:text-emerald-500 transition-colors"></i>
+                                <span class="text-[11px] font-bold text-gray-600 dark:text-gray-400 peer-checked:text-emerald-600 dark:peer-checked:text-emerald-400 block">API 穿透</span>
+                            </div>
+                            <i class="fa-solid fa-circle-check absolute top-2 right-2 text-emerald-500 opacity-0 peer-checked:opacity-100 transition-opacity text-[11px]"></i>
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full lg:col-span-2 p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-globe text-sm"></i></div> 
+                对外服务门户
+            </h3>
+            
+            <div class="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+                <div class="bg-gray-50 dark:bg-[#1C1C1E] p-4 rounded-2xl border border-gray-200/80 dark:border-white/10 shadow-sm flex flex-col">
+                    <div class="shrink-0">
+                        <label class="block text-[13px] font-bold text-gray-800 dark:text-gray-200 mb-1 flex items-center gap-1.5">
+                            <i class="fa-solid fa-network-wired text-brand-500 mr-1.5"></i> 公网访问入口
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                <span class="setting-tooltip">系统内链跳转使用列表第1项，备用线路在测速面板展示。支持添加多个节点供用户选择。</span>
+                            </span>
+                        </label>
+                        <p class="text-[11px] text-gray-500 mb-3 leading-relaxed">系统内链跳转使用<strong class="text-brand-500 font-bold mx-1">列表第1项</strong>，备用线路在测速面板展示。</p>
+                    </div>
+                    <input type="hidden" id="emby_public_url" name="emby_public_url">
+                    <div id="routes-container" class="space-y-2 flex-1 overflow-y-auto mac-scrollbar min-h-[80px] pr-1"></div>
+                    
+                    <div class="flex gap-2 mt-3 shrink-0">
+                        <button type="button" onclick="pingAllAdmin()" class="flex-1 flex items-center justify-center gap-2 py-2 rounded-xl border border-gray-200 dark:border-white/10 text-gray-500 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-500/10 transition-colors text-[12px] font-bold active:scale-[0.98]">
+                            <i class="fa-solid fa-satellite-dish"></i> 测速
+                        </button>
+                        <button type="button" onclick="addRouteRow()" class="flex-1 flex items-center justify-center gap-2 py-2 rounded-xl border border-dashed border-emerald-300 dark:border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-500/5 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition-colors text-[12px] font-bold active:scale-[0.98]">
+                            <i class="fa-solid fa-plus"></i> 添加节点
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="flex flex-col space-y-4">
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                            客户端引导链接
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                <span class="setting-tooltip">用户端下载页面显示的客户端下载链接，可指向 Emby 官方或自定义下载页</span>
+                            </span>
+                        </label>
+                        <input type="text" id="client_download_url" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-emerald-500/50 outline-none transition-all placeholder-gray-400" placeholder="https://emby.media/download.html">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                            MediaHub 公网地址
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                <span class="setting-tooltip">求片推送到 TG 机器人后，审批完成跳转回此地址。填写当前系统的公网访问地址即可</span>
+                            </span>
+                        </label>
+                        <input type="text" id="pulse_url" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-emerald-500/50 outline-none transition-all placeholder-gray-400" placeholder="https://pulse.example.com">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                            用户社区公网地址
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                <span class="setting-tooltip">邀请注册链接使用此地址。如用户社区部署在独立域名，填写该域名；留空则使用后台地址</span>
+                            </span>
+                        </label>
+                        <input type="text" id="user_portal_url" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-emerald-500/50 outline-none transition-all placeholder-gray-400" placeholder="https://user.example.com">
+                    </div>
+                    
+                    <!-- 🔥 注册链接重定向开关 -->
+                    <div class="flex items-center justify-between px-4 py-3 rounded-xl bg-gradient-to-r from-indigo-50 to-purple-50 dark:from-indigo-900/20 dark:to-purple-900/20 border border-indigo-100 dark:border-indigo-500/20">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-share-from-square text-indigo-500"></i>
+                            <div>
+                                <span class="text-[13px] font-bold text-gray-800 dark:text-gray-200">注册链接跳转用户社区</span>
+                                <span class="text-[11px] text-gray-500 dark:text-gray-400 block mt-0.5">启用后，邀请链接将跳转到用户社区注册页面</span>
+                            </div>
+                        </div>
+                        <label class="ep-switch">
+                            <input type="checkbox" id="register_redirect_to_community">
+                            <span class="track"></span>
+                            <span class="thumb"></span>
+                        </label>
+                    </div>
+                    <div class="flex flex-col">
+                        <div class="flex items-center justify-between mb-2 pl-1">
+                            <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
+                                入职欢迎语
+                                <span class="setting-tip">
+                                    <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                    <span class="setting-tooltip">新用户注册成功后显示的欢迎信息，支持换行和 HTML 标签（如加粗、链接）</span>
+                                </span>
+                            </label>
+                            <div class="flex gap-2">
+                                <button type="button" onclick="openWelcomeModal()" class="px-3 py-1 text-[11px] font-bold text-emerald-600 hover:text-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 rounded-lg transition-colors">
+                                    <i class="fa-solid fa-pen mr-1"></i> 编辑
+                                </button>
+                            </div>
+                        </div>
+                        <div id="welcome-preview" class="min-h-[80px] max-h-[200px] px-4 py-3 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] text-[13px] text-gray-800 dark:text-gray-100 border border-transparent dark:border-white/5 overflow-y-auto mac-scrollbar">
+                            <span class="text-gray-400 italic">点击"编辑"设置欢迎语...</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-purple-50 dark:bg-purple-500/10 text-purple-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-bolt text-sm"></i></div> 
+                MoviePilot 自动化联控
+            </h3>
+            <div class="flex-1 flex flex-col justify-between space-y-5">
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        MP 通信地址 
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">MoviePilot 服务的内网地址，用于通知联动、自动签到等自动化操作</span>
+                        </span>
+                    </label>
+                    <input type="text" id="moviepilot_url" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-purple-500/50 outline-none transition-all placeholder-gray-400" placeholder="http://192.168.1.100:3000">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        API Token 
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">在 MoviePilot 设置页面获取的 API Token，用于调用 MP 接口</span>
+                        </span>
+                    </label>
+                    <div class="relative">
+                        <input type="password" id="moviepilot_token" class="w-full px-4 pr-10 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-purple-500/50 outline-none transition-all">
+                        <button type="button" onclick="toggleShow('moviepilot_token')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-purple-500 transition-colors flex items-center justify-center">
+                            <i id="icon-moviepilot_token" class="fa-solid fa-eye text-sm"></i>
+                        </button>
+                    </div>
+                </div>
+                <div>
+                    <button type="button" onclick="testMPConnection(this)" class="w-full flex items-center justify-center gap-2 px-5 py-3 bg-purple-50 text-purple-600 hover:bg-purple-100 dark:bg-purple-900/20 dark:text-purple-400 dark:hover:bg-purple-900/40 rounded-xl text-[13px] font-bold shadow-sm transition-all active:scale-95 border border-purple-100 dark:border-purple-800/30">
+                        <i class="fa-solid fa-plug"></i> 探测连通性
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full lg:col-span-2 xl:col-span-1 p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-500/10 text-blue-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-globe text-sm"></i></div> 
+                TMDB & 代理
+            </h3>
+            <div class="flex-1 flex flex-col justify-between space-y-3">
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        TMDB API Key (v3)
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">用于获取电影/剧集的海报、元数据信息。在 themoviedb.org 注册后获取 API Key</span>
+                        </span>
+                    </label>
+                    <div class="relative">
+                        <input type="password" id="tmdb_api_key" class="w-full px-4 py-2.5 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all">
+                        <button type="button" onclick="toggleShow('tmdb_api_key')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-blue-500 transition-colors flex items-center justify-center">
+                            <i id="icon-tmdb_api_key" class="fa-solid fa-eye text-sm"></i>
+                        </button>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        全局科学代理 (可选)
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">用于访问 TMDB 等海外服务的代理地址，国内网络建议配置以提高访问成功率</span>
+                        </span>
+                    </label>
+                    <input type="text" id="proxy_url" class="w-full px-4 py-2.5 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all placeholder-gray-400" placeholder="http://127.0.0.1:7890">
+                </div>
+                <div class="grid grid-cols-2 gap-3 pt-1">
+                    <button type="button" onclick="testTmdbConnection(this)" class="flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-900/20 dark:text-blue-400 dark:hover:bg-blue-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-blue-100 dark:border-blue-800/30">
+                        <i class="fa-solid fa-clapperboard"></i> TMDB测试
+                    </button>
+                    <button type="button" onclick="testProxyConnection(this)" class="flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:bg-slate-900/20 dark:text-slate-400 dark:hover:bg-slate-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-slate-200 dark:border-slate-700/30">
+                        <i class="fa-solid fa-network-wired"></i> 代理测试
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div id="media-transfer" data-api="/api/system/transfer-settings" class="apple-card flex flex-col h-full p-5 md:p-6 scroll-mt-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-5 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-cyan-50 dark:bg-cyan-500/10 text-cyan-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-arrow-right-arrow-left text-sm"></i></div>
+                媒体转存
+            </h3>
+            <div class="flex-1 flex flex-col space-y-4">
+                <div class="rounded-2xl border border-cyan-100 dark:border-cyan-500/20 bg-cyan-50/70 dark:bg-cyan-500/5 p-4">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="min-w-0">
+                            <div class="text-[12px] font-black text-gray-800 dark:text-gray-100 flex items-center gap-2">
+                                <i class="fa-solid fa-cloud-arrow-up text-cyan-500"></i>
+                                115 网盘转存
+                            </div>
+                            <p id="settings-cloud115-status" class="text-[11px] font-bold text-cyan-700 dark:text-cyan-300 mt-1.5">正在读取官方插件配置...</p>
+                            <p id="settings-cloud115-folder" class="text-[10px] text-gray-500 dark:text-gray-400 mt-1 break-all">默认目录：读取中</p>
+                        </div>
+                        <a href="/plugins" class="min-h-10 px-3.5 rounded-xl bg-white/90 dark:bg-white/5 border border-cyan-100 dark:border-cyan-500/20 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 inline-flex items-center justify-center gap-1.5 shrink-0">
+                            <i class="fa-solid fa-puzzle-piece"></i> 插件中心配置
+                        </a>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">CloudDrive2 地址</label>
+                    <input type="text" id="clouddrive_url" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-cyan-500/50 outline-none transition-all placeholder-gray-400" placeholder="http://clouddrive:19798">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">CloudDrive2 API Token</label>
+                    <div class="relative">
+                        <input type="password" id="clouddrive_token" class="w-full px-4 pr-10 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-cyan-500/50 outline-none transition-all placeholder-gray-400" placeholder="留空保留当前 Token">
+                        <button type="button" onclick="toggleShow('clouddrive_token')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-cyan-500 transition-colors flex items-center justify-center">
+                            <i id="icon-clouddrive_token" class="fa-solid fa-eye text-sm"></i>
+                        </button>
+                    </div>
+                    <p id="settings-clouddrive-token-status" class="text-[10px] text-gray-400 mt-1.5">当前：读取中</p>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button type="button" onclick="testCloudDriveConnectionV41(this)" class="min-h-11 flex items-center justify-center gap-2 px-4 py-3 bg-cyan-50 text-cyan-700 hover:bg-cyan-100 dark:bg-cyan-500/10 dark:text-cyan-300 dark:hover:bg-cyan-500/20 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-cyan-100 dark:border-cyan-500/20">
+                        <i class="fa-solid fa-plug"></i> 测试连接
+                    </button>
+                    <button type="button" onclick="saveTransferSettingsV41(this)" class="min-h-11 flex items-center justify-center gap-2 px-4 py-3 bg-cyan-500 hover:bg-cyan-600 text-white rounded-xl text-[12px] font-bold transition-all active:scale-95 shadow-sm">
+                        <i class="fa-solid fa-floppy-disk"></i> 保存媒体转存
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 🔥 新增：数据库管理中心 -->
+        <div class="apple-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-server text-sm"></i></div> 
+                数据库管理中心
+            </h3>
+            <div class="flex-1 flex flex-col justify-between space-y-4">
+                <div class="bg-gray-50 dark:bg-[#2C2C2E] rounded-xl p-4 space-y-3">
+                    <div class="flex items-center justify-between text-[12px]">
+                        <span class="text-gray-500 dark:text-gray-400">系统数据库</span>
+                        <span id="db-status-system" class="font-mono text-gray-800 dark:text-gray-200 truncate max-w-[180px]">检测中...</span>
+                    </div>
+                    <div class="flex items-center justify-between text-[12px]">
+                        <span class="text-gray-500 dark:text-gray-400">播放数据库</span>
+                        <span id="db-status-playback" class="font-mono text-gray-800 dark:text-gray-200 truncate max-w-[180px]">检测中...</span>
+                    </div>
+                    <div class="flex items-center justify-between text-[12px]">
+                        <span class="text-gray-500 dark:text-gray-400">系统表状态</span>
+                        <span id="db-status-tables" class="font-mono">检测中...</span>
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <button onclick="runDbBackup(this)" class="flex items-center justify-center gap-2 px-4 py-2.5 bg-amber-50 text-amber-600 hover:bg-amber-100 dark:bg-amber-900/20 dark:text-amber-400 dark:hover:bg-amber-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-amber-100 dark:border-amber-800/30">
+                        <i class="fa-solid fa-cloud-arrow-up"></i> 数据备份
+                    </button>
+                    <button onclick="openBackupManager()" class="flex items-center justify-center gap-2 px-4 py-2.5 bg-cyan-50 text-cyan-600 hover:bg-cyan-100 dark:bg-cyan-900/20 dark:text-cyan-400 dark:hover:bg-cyan-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-cyan-100 dark:border-cyan-800/30">
+                        <i class="fa-solid fa-clock-rotate-left"></i> 备份管理
+                    </button>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <button onclick="runDbCheck(this)" class="flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-900/20 dark:text-blue-400 dark:hover:bg-blue-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-blue-100 dark:border-blue-800/30">
+                        <i class="fa-solid fa-magnifying-glass"></i> 深度检测
+                    </button>
+                    <button onclick="runDbRepair(this)" class="flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-50 text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:text-emerald-400 dark:hover:bg-emerald-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-emerald-100 dark:border-emerald-800/30">
+                        <i class="fa-solid fa-wrench"></i> 一键修复
+                    </button>
+                </div>
+                <div class="grid grid-cols-1 gap-3">
+                    <button onclick="openMigrationModal()" class="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-purple-50 text-purple-600 hover:bg-purple-100 dark:bg-purple-900/20 dark:text-purple-400 dark:hover:bg-purple-900/40 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-purple-100 dark:border-purple-800/30">
+                        <i class="fa-solid fa-arrow-right-arrow-left"></i> 数据迁移 (从旧数据库)
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-orange-50 dark:bg-orange-500/10 text-orange-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-tower-broadcast text-sm"></i></div> 
+                系统神经感知 (Webhook)
+            </h3>
+            <div class="flex-1 flex flex-col justify-between space-y-5">
+                <div class="bg-orange-50/80 dark:bg-orange-500/10 p-3.5 rounded-xl border border-orange-100 dark:border-orange-500/20 shadow-sm">
+                    <p class="text-[11px] text-orange-800 dark:text-orange-300 leading-relaxed font-medium">此接口用于接收播放和入库通知。<strong>必须配置到媒体服务器中！</strong></p>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        接口验证 Token
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">用于验证 Webhook 请求来源，防止恶意请求。<br><br>🔒 推荐使用 Header 方式传递 Token（更安全）：<br><code class='text-emerald-600'>X-Webhook-Token: your_token</code><br><br>向后兼容 URL 参数方式：<br><code class='text-gray-500'>?token=your_token</code></span>
+                        </span>
+                    </label>
+                    <input type="text" id="webhook_token" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-orange-500/50 outline-none transition-all">
+                </div>
+                <div class="mt-auto">
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        推送目标地址
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">将此地址配置到媒体服务器 Webhook 设置中，用于接收播放和入库事件。<br><br>⚠️ URL 参数方式会暴露 Token，推荐使用 Header 方式。</span>
+                        </span>
+                    </label>
+                    <p class="text-[11px] font-mono text-orange-600 dark:text-orange-400 break-all select-all leading-relaxed bg-gray-100 dark:bg-[#2C2C2E] p-3 rounded-xl border border-transparent dark:border-white/5 shadow-inner" id="webhook-url-preview">...</p>
+                    <p class="text-[10px] text-amber-500 dark:text-amber-400 mt-2 flex items-center gap-1">
+                        <i class="fa-solid fa-shield-halved text-[10px]"></i>
+                        推荐使用 Header 方式传递 Token，更安全
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-5 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-500/10 text-rose-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-shield-halved text-sm"></i></div> 
+                附加安全事件订阅
+            </h3>
+            <div class="flex-1 flex flex-col justify-center space-y-4">
+                <label class="flex items-center justify-between p-3.5 border border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-[#2C2C2E] rounded-xl cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-all shadow-sm group">
+                    <div>
+                        <div class="text-[13px] font-bold text-gray-800 dark:text-gray-100 flex items-center gap-1.5">
+                            <i class="fa-solid fa-right-to-bracket text-gray-400 group-hover:text-rose-500 transition-colors"></i> 用户登录追踪
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                <span class="setting-tooltip">开启后，用户登录时通过机器人推送登录状态、IP 归属地等信息</span>
+                            </span>
+                        </div>
+                        <div class="text-[10px] text-gray-500 mt-1">播报账号登录状态及 IP 归属地</div>
+                    </div>
+                    <div class="relative shrink-0 ml-3">
+                        <input type="checkbox" id="notify_user_login" class="sr-only peer">
+                        <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-rose-500"></div>
+                    </div>
+                </label>
+
+                <label class="flex items-center justify-between p-3.5 border border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-[#2C2C2E] rounded-xl cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-all shadow-sm group">
+                    <div>
+                        <div class="text-[13px] font-bold text-gray-800 dark:text-gray-100 flex items-center gap-1.5">
+                            <i class="fa-solid fa-trash-can text-gray-400 group-hover:text-rose-500 transition-colors"></i> 资源物理删除
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                <span class="setting-tooltip">开启后，当媒体库中文件被删除时，通过机器人推送告警通知</span>
+                            </span>
+                        </div>
+                        <div class="text-[10px] text-gray-500 mt-1">当库内文件被删除时立即告警</div>
+                    </div>
+                    <div class="relative shrink-0 ml-3">
+                        <input type="checkbox" id="notify_item_deleted" class="sr-only peer">
+                        <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-rose-500"></div>
+                    </div>
+                </label>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-sky-100 dark:bg-sky-500/10 text-sky-500 flex items-center justify-center mr-3 shadow-sm border border-gray-200/50 dark:border-white/5"><i class="fa-solid fa-cloud-sun text-sm"></i></div>
+                天气服务
+            </h3>
+            <div class="flex-1 flex flex-col justify-start space-y-4">
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        天气数据源
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">wttr.in 免费无需 Key；和风天气和高德天气需注册获取 API Key，数据更准确</span>
+                        </span>
+                    </label>
+                    <div class="custom-select" id="weather-source-dropdown">
+                        <div class="custom-select-trigger" onclick="toggleCustomSelect('weather-source')">
+                            <span id="weather-source-display">wttr.in（免费，无需Key）</span>
+                            <i class="fa-solid fa-chevron-down custom-select-trigger-icon"></i>
+                        </div>
+                        <div class="custom-select-menu" id="weather-source-menu">
+                            <div class="custom-select-option active" data-value="wttr" onclick="selectCustomOption('weather_source', 'wttr', 'wttr.in（免费，无需Key）'); toggleQweatherHost()"><span>wttr.in（免费，无需Key）</span></div>
+                            <div class="custom-select-option" data-value="qweather" onclick="selectCustomOption('weather_source', 'qweather', '和风天气（免费注册获取Key）'); toggleQweatherHost()"><span>和风天气（免费注册获取Key）</span></div>
+                            <div class="custom-select-option" data-value="amap" onclick="selectCustomOption('weather_source', 'amap', '高德天气（免费注册获取Key）'); toggleQweatherHost()"><span>高德天气（免费注册获取Key）</span></div>
+                        </div>
+                    </div>
+                    <input type="hidden" id="weather_source" value="wttr">
+                </div>
+                <div id="qweather-key-row" style="display:none">
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        和风天气 API Key
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">在和风天气控制台 → 项目管理 → 凭据中创建 API Key</span>
+                        </span>
+                    </label>
+                    <div class="relative">
+                        <input type="password" id="weather_qweather_key" placeholder="在控制台 → 项目管理 → 凭据中创建 API Key" class="w-full px-4 pr-10 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-sky-500/50 transition-all shadow-sm placeholder-gray-400">
+                        <button type="button" onclick="toggleShow('weather_qweather_key')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-sky-500 transition-colors flex items-center justify-center">
+                            <i id="icon-weather_qweather_key" class="fa-solid fa-eye text-sm"></i>
+                        </button>
+                    </div>
+                </div>
+                <div id="qweather-host-row" style="display:none">
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        和风 API Host
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">在控制台 → 项目管理中查看，格式如 xxxxxx.re.qweatherapi.com（不含 https://）</span>
+                        </span>
+                    </label>
+                    <input type="text" id="weather_qweather_host" placeholder="例如：xxxxxx.re.qweatherapi.com（不含 https://）" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-sky-500/50 transition-all shadow-sm placeholder-gray-400">
+                </div>
+                <div id="amap-key-row" style="display:none">
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1 flex items-center gap-1.5">
+                        高德天气 API Key
+                        <span class="setting-tip">
+                            <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                            <span class="setting-tooltip">在高德开放平台创建 Web 服务类型的 Key，用于获取天气数据</span>
+                        </span>
+                    </label>
+                    <div class="relative">
+                        <input type="password" id="weather_amap_key" placeholder="在高德开放平台创建 Web 服务类型的 Key" class="w-full px-4 pr-10 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-sky-500/50 transition-all shadow-sm placeholder-gray-400">
+                        <button type="button" onclick="toggleShow('weather_amap_key')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-sky-500 transition-colors flex items-center justify-center">
+                            <i id="icon-weather_amap_key" class="fa-solid fa-eye text-sm"></i>
+                        </button>
+                    </div>
+                </div>
+                <p class="text-[10px] text-gray-400 leading-relaxed">和风天气：<a href="https://console.qweather.com" target="_blank" class="text-sky-500 hover:underline">console.qweather.com</a> 注册后在项目管理中获取 API Host 和凭据 | 高德天气：<a href="https://lbs.amap.com" target="_blank" class="text-sky-500 hover:underline">lbs.amap.com</a> 注册Web服务Key</p>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-500/10 text-teal-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-user-shield text-sm"></i></div> 
+                本地账号管理
+            </h3>
+            <div class="flex-1 flex flex-col justify-between space-y-4">
+                <!-- 开关 -->
+                <label class="flex items-center justify-between p-3.5 border border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-[#2C2C2E] rounded-xl cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-all shadow-sm group">
+                    <div>
+                        <div class="text-[13px] font-bold text-gray-800 dark:text-gray-100 flex items-center gap-1.5">
+                            <i class="fa-solid fa-key text-gray-400 group-hover:text-teal-500 transition-colors"></i> 
+                            启用本地认证
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                <span class="setting-tooltip">开启后可创建独立管理员账号，不依赖 Emby/Jellyfin 登录，支持子账号权限控制</span>
+                            </span>
+                        </div>
+                        <div class="text-[10px] text-gray-500 mt-1">开启后可创建独立管理员账号</div>
+                    </div>
+                    <div class="relative shrink-0 ml-3">
+                        <input type="checkbox" id="enable_local_auth" class="sr-only peer" onchange="toggleLocalAuth()">
+                        <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-teal-500"></div>
+                    </div>
+                </label>
+                
+                <!-- 禁用 Emby 认证开关 -->
+                <label id="disable-emby-auth-row" class="hidden flex items-center justify-between p-3.5 border border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-[#2C2C2E] rounded-xl cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-all shadow-sm group">
+                    <div>
+                        <div class="text-[13px] font-bold text-gray-800 dark:text-gray-100 flex items-center gap-1.5">
+                            <i class="fa-solid fa-ban text-gray-400 group-hover:text-red-500 transition-colors"></i> 
+                            禁用 Emby 登录
+                            <span class="setting-tip">
+                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                <span class="setting-tooltip">开启后只能使用本地账号登录，Emby 管理员账号将无法登录后台</span>
+                            </span>
+                        </div>
+                        <div class="text-[10px] text-gray-500 mt-1">仅允许本地账号登录后台</div>
+                    </div>
+                    <div class="relative shrink-0 ml-3">
+                        <input type="checkbox" id="disable_emby_auth" class="sr-only peer" onchange="toggleDisableEmbyAuth()">
+                        <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-red-500"></div>
+                    </div>
+                </label>
+                
+                <!-- 账号列表 -->
+                <div id="local-users-container" class="space-y-2 max-h-[200px] overflow-y-auto mac-scrollbar">
+                    <div class="text-center py-4 text-gray-400 text-[12px]">
+                        <i class="fa-solid fa-spinner fa-spin mr-1"></i> 加载中...
+                    </div>
+                </div>
+                
+                <!-- 添加账号按钮 -->
+                <button type="button" onclick="openAddUserModal()" id="add-local-user-btn" class="hidden w-full flex items-center justify-center gap-2 px-4 py-3 bg-teal-50 text-teal-600 hover:bg-teal-100 dark:bg-teal-900/20 dark:text-teal-400 dark:hover:bg-teal-900/40 rounded-xl text-[13px] font-bold transition-all active:scale-95 border border-teal-100 dark:border-teal-800/30">
+                    <i class="fa-solid fa-plus"></i> 添加账号
+                </button>
+                
+                <!-- 两步验证管理（仅本地账号可见） -->
+                <div id="totp-section" class="hidden pt-3 border-t border-gray-100 dark:border-white/5 mt-3">
+                    <div class="flex items-center justify-between p-3.5 border border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-[#2C2C2E] rounded-xl">
+                        <div>
+                            <div class="text-[13px] font-bold text-gray-800 dark:text-gray-100 flex items-center gap-1.5">
+                                <i class="fa-solid fa-shield-halved text-gray-400"></i>
+                                两步验证
+                                <span class="setting-tip">
+                                    <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                                    <span class="setting-tooltip">使用验证器应用（如 Google Authenticator）增强账号安全性，登录时需输入验证码</span>
+                                </span>
+                            </div>
+                            <div class="text-[10px] text-gray-500 mt-1" id="totp-status-text">未启用</div>
+                        </div>
+                        <button type="button" onclick="openTOTPModal()" id="totp-toggle-btn" class="px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-white/10 dark:text-gray-400 dark:hover:bg-white/20">
+                            设置
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-[#2C2C2E] text-slate-500 flex items-center justify-center mr-3 shadow-sm border border-gray-200/50 dark:border-white/5"><i class="fa-solid fa-user-ninja text-sm"></i></div> 
+                排行黑名单
+            </h3>
+            <div class="flex-1 flex flex-col justify-start space-y-4">
+                <p class="text-[11px] text-gray-500 leading-relaxed flex items-center gap-1.5">
+                    隐藏指定用户，不显示在大盘与排行榜中
+                    <span class="setting-tip">
+                        <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
+                        <span class="setting-tooltip">被加入黑名单的用户将不会出现在播放排行榜、用户统计等公开页面中</span>
+                    </span>
+                </p>
+                <div class="flex gap-2">
+                    <div class="custom-select flex-1" id="user-selector-dropdown">
+                        <div class="custom-select-trigger" onclick="toggleCustomSelect('user-selector')" style="font-size: 12px;">
+                            <span id="user-selector-display">选择用户...</span>
+                            <i class="fa-solid fa-chevron-down custom-select-trigger-icon"></i>
+                        </div>
+                        <div class="custom-select-menu" id="user-selector-menu">
+                            <div class="custom-select-option active" data-value="" onclick="selectCustomOption('user-selector', '', '选择用户...')"><span>选择用户...</span></div>
+                        </div>
+                    </div>
+                    <input type="hidden" id="user-selector" value="">
+                    <button onclick="addHiddenUser()" class="px-4 py-2.5 bg-gray-800 hover:bg-black dark:bg-gray-200 dark:hover:bg-white text-white dark:text-black rounded-xl text-[12px] font-bold shadow-sm transition-all active:scale-95 shrink-0">拦截</button>
+                </div>
+                <div id="hidden-users-container" class="flex flex-wrap gap-2 empty:hidden"></div>
+            </div>
+        </div>
+
+        <!-- 🤖 AI 助手 / LLM 统一配置（工单助手 & 缺集补全共用） -->
+        <div id="ai-llm-settings-card" class="apple-card flex flex-col h-full p-5 md:p-6">
+            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
+                <div class="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-wand-magic-sparkles text-sm"></i></div>
+                AI 助手 / LLM 配置
+                <span id="ai-llm-status-badge" class="ml-auto text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400">加载中</span>
+            </h3>
+            <div class="flex-1 flex flex-col justify-between space-y-5">
+                <p class="text-[12px] leading-relaxed text-gray-500 dark:text-gray-400">
+                    工单 AI 助手与缺集补全「AI 整理入库助手」共用此主通道配置，保存后实时写入
+                    <code class="px-1.5 py-0.5 rounded-md bg-gray-100 dark:bg-white/10 text-[11px] font-mono text-gray-600 dark:text-gray-300">gaps-ai-llm.json</code>
+                    并立即生效（主通道不可达时自动回退至内置规则引擎）。
+                </p>
+                <div class="space-y-4">
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">通道名称</label>
+                        <input type="text" id="ai_llm_name" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all placeholder-gray-400" placeholder="如：openai / 自定义通道名">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">API Base URL</label>
+                        <input type="text" id="ai_llm_base_url" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all placeholder-gray-400" placeholder="https://api.openai.com/v1">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">Model 模型标识</label>
+                        <input type="text" id="ai_llm_model" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all placeholder-gray-400" placeholder="如：gpt-4o-mini">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">API Key（留空保存保留原密钥）</label>
+                        <div class="relative">
+                            <input type="password" id="ai_llm_api_key" autocomplete="new-password" class="w-full px-4 pr-10 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all placeholder-gray-400" placeholder="留空保存将保留原密钥">
+                            <button type="button" onclick="toggleShow('ai_llm_api_key')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-indigo-500 transition-colors flex items-center justify-center">
+                                <i id="icon-ai_llm_api_key" class="fa-solid fa-eye text-sm"></i>
+                            </button>
+                        </div>
+                        <p id="ai-llm-key-hint" class="text-[11px] text-gray-400 dark:text-gray-500 mt-1.5 pl-1"></p>
+                    </div>
+                </div>
+                <div class="space-y-2.5 pt-1">
+                    <div id="ai-llm-candidates-info" class="text-[11px] font-mono text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5 rounded-xl px-3 py-2 break-all"></div>
+                    <div id="ai-llm-test-result" class="hidden text-[12px] font-medium px-3 py-2 rounded-xl border border-gray-100 dark:border-white/5"></div>
+                    <div class="flex gap-2.5">
+                        <button type="button" id="ai-llm-test-btn" onclick="testAiLlmSettings()" class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-[12px] font-bold bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-700 dark:text-gray-200 transition-all active:scale-95">
+                            <i class="fa-solid fa-plug-circle-check"></i>测试连接
+                        </button>
+                        <button type="button" id="ai-llm-save-btn" onclick="saveAiLlmSettings()" class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-[12px] font-bold bg-brand-500 hover:bg-brand-600 text-white shadow-md shadow-brand-500/20 transition-all active:scale-95">
+                            <i class="fa-solid fa-floppy-disk"></i>保存 AI 配置
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        </div>
+
+    </div>
+</div>
+
+<div id="check-modal" class="fixed inset-0 z-[100] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4">
+    <div class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-lg overflow-hidden border border-transparent dark:border-white/5 transform transition-all scale-95 opacity-0 duration-300" id="modal-container">
+        <div class="p-6 md:p-8">
+            <div class="flex items-center justify-between mb-8">
+                <div class="flex items-center gap-3.5">
+                    <div class="w-12 h-12 bg-indigo-50 dark:bg-indigo-900/30 rounded-2xl flex items-center justify-center text-indigo-500 border border-indigo-100 dark:border-indigo-800/50 shadow-sm">
+                        <i class="fa-solid fa-stethoscope text-xl"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-[17px] font-black text-gray-900 dark:text-white tracking-tight">全库体检与自愈报告</h3>
+                        <p class="text-[10px] text-gray-400 uppercase font-bold tracking-widest mt-0.5">Health Check & Auto Fix</p>
+                    </div>
+                </div>
+                <button onclick="closeCheckModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors shadow-sm">
+                    <i class="fa-solid fa-xmark text-sm"></i>
+                </button>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3" id="check-items-list"></div>
+
+            <div id="fix-section" class="hidden mt-8 pt-6 border-t border-gray-100 dark:border-white/5 animate-fade-in">
+                <div class="bg-orange-50 dark:bg-orange-900/10 p-4 rounded-2xl mb-5 flex items-start gap-3 border border-orange-200/60 dark:border-orange-900/30 shadow-sm">
+                    <i class="fa-solid fa-screwdriver-wrench text-orange-500 mt-1"></i>
+                    <p class="text-[12px] text-orange-700 dark:text-orange-400 font-bold leading-relaxed">检测到部分关键数据表或字段缺失。<br>系统已自动为您原地重建并修复完毕，历史数据未受影响。</p>
+                </div>
+                <button onclick="closeCheckModal()" class="w-full py-3.5 bg-gray-900 hover:bg-black dark:bg-gray-200 dark:hover:bg-white text-white dark:text-black rounded-[14px] font-bold text-[13px] shadow-md transition active:scale-[0.98]">
+                    我知道了
+                </button>
+            </div>
+
+            <div id="healthy-section" class="hidden mt-8 pt-4 pb-2 text-center animate-fade-in">
+                <div class="w-16 h-16 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-500 rounded-full flex items-center justify-center mx-auto mb-4 border border-emerald-100 dark:border-emerald-800 shadow-sm">
+                    <i class="fa-solid fa-check text-3xl"></i>
+                </div>
+                <p class="text-[14px] font-black text-emerald-600 dark:text-emerald-400 tracking-wide">8 大核心数据表结构完整，极度健康！</p>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="settings-toast" class="fixed top-10 left-1/2 -translate-x-1/2 z-[300] px-6 py-3 rounded-full shadow-xl border backdrop-blur-2xl flex items-center gap-2 font-bold transition-all duration-400 transform -translate-y-20 opacity-0 pointer-events-none text-[13px]">
+    <span id="settings-toast-msg"></span>
+</div>
+
+<!-- 🔥 数据库扫描进度模态框 -->
+<div id="db-scan-modal" class="fixed inset-0 z-[100] hidden flex items-center justify-center bg-black/60 backdrop-blur-sm px-4" onclick="if(event.target === this) closeDbModal('db-scan-modal')">
+    <div class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-md overflow-hidden border border-transparent dark:border-white/5 transform transition-all" onclick="event.stopPropagation()">
+        <div class="p-6 md:p-8">
+            <div class="flex items-center justify-between mb-6">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 bg-blue-50 dark:bg-blue-900/30 rounded-xl flex items-center justify-center text-blue-500">
+                        <i class="fa-solid fa-magnifying-glass animate-pulse"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-[15px] font-bold text-gray-900 dark:text-white">深度扫描</h3>
+                        <p class="text-[11px] text-gray-400">正在检测数据库结构...</p>
+                    </div>
+                </div>
+                <button onclick="closeDbModal('db-scan-modal')" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors shadow-sm">
+                    <i class="fa-solid fa-xmark text-sm"></i>
+                </button>
+            </div>
+            <div id="db-scan-container">
+                <!-- 动态填充 -->
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 🔥 数据库检测模态框 -->
+<div id="db-check-modal" class="fixed inset-0 z-[100] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4">
+    <div class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-lg overflow-hidden border border-transparent dark:border-white/5 transform transition-all">
+        <div class="p-6 md:p-8">
+            <div class="flex items-center justify-between mb-6">
+                <div class="flex items-center gap-3.5">
+                    <div class="w-12 h-12 bg-blue-50 dark:bg-blue-900/30 rounded-2xl flex items-center justify-center text-blue-500 border border-blue-100 dark:border-blue-800/50 shadow-sm">
+                        <i class="fa-solid fa-magnifying-glass text-xl"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-[17px] font-black text-gray-900 dark:text-white tracking-tight">数据库深度检测</h3>
+                        <p class="text-[10px] text-gray-400 uppercase font-bold tracking-widest mt-0.5">Database Health Check</p>
+                    </div>
+                </div>
+                <button onclick="closeDbModal('db-check-modal')" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors shadow-sm">
+                    <i class="fa-solid fa-xmark text-sm"></i>
+                </button>
+            </div>
+            <div id="db-check-container">
+                <div class="flex items-center justify-center py-8">
+                    <i class="fa-solid fa-spinner animate-spin text-2xl text-gray-400"></i>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 🔥 数据库迁移模态框 -->
+<div id="db-migration-modal" class="fixed inset-0 z-[100] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4">
+    <div class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-lg overflow-hidden border border-transparent dark:border-white/5 transform transition-all">
+        <div class="p-6 md:p-8">
+            <div class="flex items-center justify-between mb-6">
+                <div class="flex items-center gap-3.5">
+                    <div class="w-12 h-12 bg-purple-50 dark:bg-purple-900/30 rounded-2xl flex items-center justify-center text-purple-500 border border-purple-100 dark:border-purple-800/50 shadow-sm">
+                        <i class="fa-solid fa-arrow-right-arrow-left text-xl"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-[17px] font-black text-gray-900 dark:text-white tracking-tight">数据迁移</h3>
+                        <p class="text-[10px] text-gray-400 uppercase font-bold tracking-widest mt-0.5">Data Migration</p>
+                    </div>
+                </div>
+                <button onclick="closeDbModal('db-migration-modal')" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors shadow-sm">
+                    <i class="fa-solid fa-xmark text-sm"></i>
+                </button>
+            </div>
+            
+            <div id="migration-tables" class="mb-6">
+                <div class="flex items-center justify-center py-8">
+                    <i class="fa-solid fa-spinner animate-spin text-2xl text-gray-400"></i>
+                </div>
+            </div>
+            
+            <div class="flex gap-3">
+                <button onclick="runMigration('incremental', this)" class="flex-1 py-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[13px] font-bold transition active:scale-[0.98]">
+                    <i class="fa-solid fa-plus mr-1"></i> 增量迁移
+                </button>
+                <button onclick="confirmOverwriteMigration(this)" class="flex-1 py-3 bg-gray-800 hover:bg-gray-900 text-white rounded-xl text-[13px] font-bold transition active:scale-[0.98]">
+                    <i class="fa-solid fa-arrows-rotate mr-1"></i> 强制覆盖
+                </button>
+            </div>
+            
+            <p class="text-[11px] text-gray-400 mt-4 text-center">
+                <i class="fa-solid fa-info-circle mr-1"></i>
+                增量迁移：跳过已存在的记录 | 强制覆盖：清空目标表后重新导入
+            </p>
+        </div>
+    </div>
+</div>
+
+<!-- 🔥 备份管理模态框 -->
+<div id="db-backup-modal" class="fixed inset-0 z-[100] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4">
+    <div class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-2xl overflow-hidden border border-transparent dark:border-white/5 transform transition-all">
+        <div class="p-6 md:p-8">
+            <div class="flex items-center justify-between mb-6">
+                <div class="flex items-center gap-3.5">
+                    <div class="w-12 h-12 bg-cyan-50 dark:bg-cyan-900/30 rounded-2xl flex items-center justify-center text-cyan-500 border border-cyan-100 dark:border-cyan-800/50 shadow-sm">
+                        <i class="fa-solid fa-clock-rotate-left text-xl"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-[17px] font-black text-gray-900 dark:text-white tracking-tight">备份管理</h3>
+                        <p class="text-[10px] text-gray-400 uppercase font-bold tracking-widest mt-0.5">Backup Manager</p>
+                    </div>
+                </div>
+                <button onclick="closeDbModal('db-backup-modal')" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors shadow-sm">
+                    <i class="fa-solid fa-xmark text-sm"></i>
+                </button>
+            </div>
+            
+            <div id="backup-list-container">
+                <div class="flex items-center justify-center py-8">
+                    <i class="fa-solid fa-spinner animate-spin text-2xl text-gray-400"></i>
+                </div>
+            </div>
+            
+            <div class="mt-6 pt-4 border-t border-gray-100 dark:border-white/5 flex justify-between items-center">
+                <p class="text-[11px] text-gray-400">
+                    <i class="fa-solid fa-folder mr-1"></i>
+                    备份目录: <span id="backup-dir-path" class="font-mono text-gray-500">/workspace/data/backups</span>
+                </p>
+                <button onclick="loadBackupList()" class="px-4 py-2 bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-400 rounded-lg text-[12px] font-bold hover:bg-gray-200 dark:hover:bg-[#3A3A3C] transition">
+                    <i class="fa-solid fa-arrows-rotate mr-1"></i> 刷新
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 🔥 欢迎语编辑模态框 -->
+<div id="welcome-modal" class="fixed inset-0 z-[100] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4">
+    <div class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-2xl overflow-hidden border border-transparent dark:border-white/5 transform transition-all">
+        <div class="p-6 md:p-8">
+            <div class="flex items-center justify-between mb-6">
+                <div class="flex items-center gap-3.5">
+                    <div class="w-12 h-12 bg-emerald-50 dark:bg-emerald-900/30 rounded-2xl flex items-center justify-center text-emerald-500 border border-emerald-100 dark:border-emerald-800/50 shadow-sm">
+                        <i class="fa-solid fa-message text-xl"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-[17px] font-black text-gray-900 dark:text-white tracking-tight">编辑入职欢迎语</h3>
+                        <p class="text-[10px] text-gray-400 uppercase font-bold tracking-widest mt-0.5">Visual Editor</p>
+                    </div>
+                </div>
+                <button onclick="closeWelcomeModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors shadow-sm">
+                    <i class="fa-solid fa-xmark text-sm"></i>
+                </button>
+            </div>
+            
+            <!-- Quill 编辑器容器 -->
+            <div id="welcome-editor" class="h-[280px] rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#2C2C2E] overflow-hidden welcome-quill-editor"></div>
+            
+            <div class="flex gap-3 mt-4">
+                <button onclick="saveWelcomeMessage()" class="flex-1 py-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[13px] font-bold transition active:scale-[0.98]">
+                    <i class="fa-solid fa-check mr-1"></i> 保存
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 隐藏的 textarea 用于保存数据 -->
+<textarea id="welcome_message" class="hidden"></textarea>
+
+<!-- 🔥 本地账号管理模态框 -->
+<div id="local-user-modal" class="fixed inset-0 z-[100] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4 overflow-y-auto">
+    <div class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-lg my-8 overflow-hidden border border-transparent dark:border-white/5 transform transition-all">
+        <div class="p-6 md:p-8">
+            <div class="flex items-center justify-between mb-6">
+                <div class="flex items-center gap-3.5">
+                    <div class="w-12 h-12 bg-teal-50 dark:bg-teal-900/30 rounded-2xl flex items-center justify-center text-teal-500 border border-teal-100 dark:border-teal-800/50 shadow-sm">
+                        <i class="fa-solid fa-user-plus text-xl"></i>
+                    </div>
+                    <div>
+                        <h3 id="local-user-modal-title" class="text-[17px] font-black text-gray-900 dark:text-white tracking-tight">添加本地账号</h3>
+                        <p class="text-[10px] text-gray-400 uppercase font-bold tracking-widest mt-0.5">Local Account</p>
+                    </div>
+                </div>
+                <button onclick="closeLocalUserModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors shadow-sm">
+                    <i class="fa-solid fa-xmark text-sm"></i>
+                </button>
+            </div>
+            
+            <div class="space-y-4 max-h-[60vh] overflow-y-auto mac-scrollbar pr-2">
+                <input type="hidden" id="local-user-id">
+                
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">用户名</label>
+                    <input type="text" id="local-user-username" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[13px] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-teal-500/50 outline-none transition-all" placeholder="至少 3 个字符">
+                </div>
+                
+                <div id="local-user-password-group">
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">密码</label>
+                    <input type="password" id="local-user-password" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[13px] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-teal-500/50 outline-none transition-all" placeholder="至少 8 个字符">
+                </div>
+                
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">角色</label>
+                    <div class="custom-select" id="local-user-role-dropdown">
+                        <div class="custom-select-trigger" onclick="toggleCustomSelect('local-user-role')">
+                            <span id="local-user-role-display">管理员 (全部权限)</span>
+                            <i class="fa-solid fa-chevron-down custom-select-trigger-icon"></i>
+                        </div>
+                        <div class="custom-select-menu" id="local-user-role-menu">
+                            <div class="custom-select-option active" data-value="admin" onclick="selectCustomOption('local-user-role', 'admin', '管理员 (全部权限)'); onRoleChange()"><span>管理员 (全部权限)</span></div>
+                            <div class="custom-select-option" data-value="sub_admin" onclick="selectCustomOption('local-user-role', 'sub_admin', '子账号 (自定义权限)'); onRoleChange()"><span>子账号 (自定义权限)</span></div>
+                        </div>
+                    </div>
+                    <input type="hidden" id="local-user-role" value="admin">
+                </div>
+                
+                <!-- 🔥 权限设置区域 - 仅子账号显示 -->
+                <div id="permissions-section" class="hidden">
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">
+                        <i class="fa-solid fa-lock mr-1"></i> 页面访问权限
+                    </label>
+                    <div class="p-3 bg-gray-50 dark:bg-[#2C2C2E] rounded-xl border border-gray-200 dark:border-white/10">
+                        <div class="flex items-center justify-between mb-3 pb-2 border-b border-gray-200 dark:border-white/10">
+                            <button type="button" onclick="selectAllPermissions()" class="text-[11px] font-bold text-brand-500 hover:text-brand-600 transition">全选</button>
+                            <button type="button" onclick="clearAllPermissions()" class="text-[11px] font-bold text-gray-400 hover:text-gray-600 transition">取消全选</button>
+                        </div>
+                        <div class="grid grid-cols-3 gap-2" id="permissions-grid">
+                            <!-- 数据与分析 -->
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="dashboard" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">仪表盘</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="content" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">内容排行</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="details" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">数据洞察</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="insight" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">质量盘点</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="gaps" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">缺失管理</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="refine" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">洗版管理</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="dedupe" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">去重管理</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="history" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">播放历史</span>
+                            </label>
+                            <!-- 互动与维护 -->
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="requests_admin" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">工单大厅</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="requests_approve" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">工单审核与处理</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="users" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">用户管理</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="points" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">积分引擎</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="risk" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">风险管控</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="clients" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">客户端管控</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="calendar" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">追剧日历</span>
+                            </label>
+                            <!-- 系统与构建 -->
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="bot" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">机器人助手</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="settings" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">系统设置</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="about" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">关于与支持</span>
+                            </label>
+                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
+                                <input type="checkbox" name="perm" value="plugins" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">插件中心</span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+                
+                <div id="local-action-permissions" class="rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] p-3">
+                    <p class="text-xs font-bold text-gray-700 dark:text-gray-200">精细操作权限</p>
+                    <p class="mt-1 mb-3 text-[11px] text-gray-500">原页面授权保留查看与编辑能力。仅查看请选择下方“查看”；删除须单独授权。系统配置、下载器凭据及账号策略修改仍仅限主管理员。</p>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {% for page, label in [('users', '用户管理（仅查看）'), ('history', '播放历史（仅查看）')] %}
+                        <label class="flex items-center gap-2 rounded-lg bg-white dark:bg-[#3A3A3C] p-2 text-xs text-gray-700 dark:text-gray-200"><input type="checkbox" name="perm" value="{{ page }}:view" class="rounded text-brand-500">{{ label }}</label>
+                        {% endfor %}
+                        {% for page, label in [('gaps', '缺集管理'), ('insight', '质量盘点'), ('dedupe', '去重管理'), ('calendar', '追剧日历')] %}
+                        <div class="rounded-lg bg-white dark:bg-[#3A3A3C] p-2">
+                            <span class="text-xs font-bold text-gray-700 dark:text-gray-200">{{ label }}</span>
+                            <div class="mt-2 flex flex-wrap gap-3">
+                                {% for action, text in [('view', '查看'), ('edit', '编辑'), ('delete', '删除')] %}
+                                <label class="flex items-center gap-1 text-xs text-gray-600 dark:text-gray-300"><input type="checkbox" name="perm" value="{{ page }}:{{ action }}" class="rounded text-brand-500">{{ text }}</label>
+                                {% endfor %}
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">备注</label>
+                    <input type="text" id="local-user-remark" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[13px] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-teal-500/50 outline-none transition-all" placeholder="可选备注">
+                </div>
+                
+                <label class="flex items-center justify-between p-3 border border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-[#2C2C2E] rounded-xl cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-all shadow-sm group">
+                    <div class="text-[13px] font-bold text-gray-800 dark:text-gray-100">启用账号</div>
+                    <div class="relative shrink-0 ml-3">
+                        <input type="checkbox" id="local-user-enabled" checked class="sr-only peer">
+                        <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-teal-500"></div>
+                    </div>
+                </label>
+            </div>
+            
+            <div class="flex gap-3 mt-6 pt-4 border-t border-gray-100 dark:border-white/10">
+                <button onclick="closeLocalUserModal()" class="flex-1 py-3 bg-gray-100 dark:bg-[#2C2C2E] text-gray-700 dark:text-gray-300 rounded-xl text-[13px] font-bold hover:bg-gray-200 dark:hover:bg-[#3A3A3C] transition active:scale-[0.98] border border-gray-200 dark:border-white/10">
+                    取消
+                </button>
+                <button onclick="saveLocalUser()" class="flex-1 py-3 bg-teal-500 hover:bg-teal-600 text-white rounded-xl text-[13px] font-bold transition active:scale-[0.98]">
+                    <i class="fa-solid fa-check mr-1"></i> <span id="local-user-submit-btn">创建账号</span>
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 🔥 两步验证模态框 -->
+<div id="totp-modal" class="fixed inset-0 z-[100] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4 overflow-y-auto">
+    <div class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-md my-8 overflow-hidden border border-transparent dark:border-white/5 transform transition-all">
+        <div class="p-6 md:p-8">
+            <div class="flex items-center justify-between mb-6">
+                <div class="flex items-center gap-3.5">
+                    <div class="w-12 h-12 bg-indigo-50 dark:bg-indigo-900/30 rounded-2xl flex items-center justify-center text-indigo-500 border border-indigo-100 dark:border-indigo-800/50 shadow-sm">
+                        <i class="fa-solid fa-shield-halved text-xl"></i>
+                    </div>
+                    <div>
+                        <h3 id="totp-modal-title" class="text-[17px] font-black text-gray-900 dark:text-white tracking-tight">两步验证</h3>
+                        <p class="text-[10px] text-gray-400 uppercase font-bold tracking-widest mt-0.5">Two-Factor Auth</p>
+                    </div>
+                </div>
+                <button onclick="closeTOTPModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors shadow-sm">
+                    <i class="fa-solid fa-xmark text-sm"></i>
+                </button>
+            </div>
+            
+            <!-- 绑定验证器步骤 -->
+            <div id="totp-setup-step" class="hidden">
+                <div class="text-center mb-4">
+                    <p class="text-[13px] text-gray-600 dark:text-gray-400 mb-4">使用验证器应用扫描下方二维码绑定账号</p>
+                    <div class="p-4 bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-200 dark:border-white/10 inline-block">
+            <img id="totp-qr-img" src="" alt="TOTP QR Code" loading="lazy" decoding="async" class="w-[180px] h-[180px] mx-auto">
+                    </div>
+                </div>
+                
+                <div class="mb-4">
+                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mb-2">无法扫码？手动输入密钥：</p>
+                    <div class="flex items-center gap-2 p-3 bg-gray-50 dark:bg-[#2C2C2E] rounded-xl border border-gray-200 dark:border-white/10">
+                        <code id="totp-secret-key" class="text-[13px] font-mono text-indigo-600 dark:text-indigo-400 flex-1 select-all"></code>
+                        <button onclick="copyTOTPSecret()" class="px-3 py-1.5 bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-900/20 dark:text-indigo-400 rounded-lg text-[11px] font-bold transition">
+                            <i class="fa-solid fa-copy"></i>
+                        </button>
+                    </div>
+                </div>
+                
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider">验证绑定</label>
+                    <input type="text" id="totp-bind-code" maxlength="6" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[14px] font-mono text-center text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all" placeholder="输入 6 位验证码">
+                </div>
+                
+                <div class="flex gap-3 mt-6 pt-4 border-t border-gray-100 dark:border-white/10">
+                    <button onclick="closeTOTPModal()" class="flex-1 py-3 bg-gray-100 dark:bg-[#2C2C2E] text-gray-700 dark:text-gray-300 rounded-xl text-[13px] font-bold hover:bg-gray-200 dark:hover:bg-[#3A3A3C] transition active:scale-[0.98] border border-gray-200 dark:border-white/10">
+                        取消
+                    </button>
+                    <button onclick="bindTOTP()" class="flex-1 py-3 bg-indigo-500 hover:bg-indigo-600 text-white rounded-xl text-[13px] font-bold transition active:scale-[0.98]">
+                        <i class="fa-solid fa-link mr-1"></i> 确认绑定
+                    </button>
+                </div>
+            </div>
+            
+            <!-- 禁用验证器步骤 -->
+            <div id="totp-disable-step" class="hidden">
+                <p class="text-[13px] text-gray-600 dark:text-gray-400 mb-4 text-center">禁用两步验证需要验证身份，请输入验证器中的验证码</p>
+                
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider">验证码</label>
+                    <input type="text" id="totp-disable-code" maxlength="6" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[14px] font-mono text-center text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-red-500/50 outline-none transition-all" placeholder="输入 6 位验证码">
+                </div>
+                
+                <div class="flex gap-3 mt-6 pt-4 border-t border-gray-100 dark:border-white/10">
+                    <button onclick="closeTOTPModal()" class="flex-1 py-3 bg-gray-100 dark:bg-[#2C2C2E] text-gray-700 dark:text-gray-300 rounded-xl text-[13px] font-bold hover:bg-gray-200 dark:hover:bg-[#3A3A3C] transition active:scale-[0.98] border border-gray-200 dark:border-white/10">
+                        取消
+                    </button>
+                    <button onclick="disableTOTP()" class="flex-1 py-3 bg-red-500 hover:bg-red-600 text-white rounded-xl text-[13px] font-bold transition active:scale-[0.98]">
+                        <i class="fa-solid fa-ban mr-1"></i> 禁用验证
+                    </button>
+                </div>
+            </div>
+            
+            <!-- 加载状态 -->
+            <div id="totp-loading" class="hidden text-center py-8">
+                <i class="fa-solid fa-spinner animate-spin text-2xl text-gray-400 mb-3"></i>
+                <p class="text-[13px] text-gray-500">加载中...</p>
+            </div>
+            
+            <!-- 不支持提示 -->
+            <div id="totp-unavailable" class="hidden text-center py-8">
+                <i class="fa-solid fa-exclamation-triangle text-2xl text-amber-500 mb-3"></i>
+                <p class="text-[13px] text-gray-600 dark:text-gray-400">系统未安装 TOTP 支持</p>
+                <p class="text-[11px] text-gray-400 mt-1">请联系管理员安装 pyotp 和 qrcode 库</p>
+            </div>
+        </div>
+    </div>
+</div>
+
+</div>
+
+<!-- 浮动保存按钮 -->
+<button onclick="saveSettings()" id="floating-save-btn" title="保存配置" class="fixed bottom-[88px] right-4 md:bottom-6 md:right-6 z-50 w-12 h-12 flex items-center justify-center bg-brand-500 hover:bg-brand-600 text-white rounded-full shadow-lg shadow-brand-500/30 transition-all duration-200 active:scale-90 opacity-0 translate-y-4 pointer-events-none">
+    <i class="fa-solid fa-floppy-disk text-[15px]"></i>
+</button>
+
+<script src="/static/js/settings.js?v={{ asset_version }}"></script>
+
+<!-- Quill 暗色模式样式 -->
+<link rel="stylesheet" href="/static/css/settings-extra.css?v={{ asset_version }}">
+
+<!-- 🔒 审计日志浮窗 -->
+<div id="audit-modal" class="fixed inset-0 z-[200] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4">
+    <div class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-4xl overflow-hidden border border-transparent dark:border-white/5 transform transition-all max-h-[90vh] flex flex-col">
+        <div class="p-5 md:p-6 shrink-0 border-b border-gray-100 dark:border-white/5">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 bg-gradient-to-br from-orange-500 to-red-500 rounded-xl flex items-center justify-center text-white shadow-sm">
+                        <i class="fa-solid fa-shield-alt text-lg"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base font-bold text-gray-900 dark:text-white">审计日志</h3>
+                        <p class="text-xs text-gray-500 dark:text-gray-400">查看系统操作记录</p>
+                    </div>
+                </div>
+                <button onclick="closeAuditModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-white/10 text-gray-500 hover:text-rose-500 flex items-center justify-center transition">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            
+            <!-- 筛选条件 -->
+            <div class="grid grid-cols-3 gap-3 mt-4">
+                <select id="audit-days" onchange="loadAuditLogs()" class="px-3 py-2 rounded-lg bg-gray-100 dark:bg-white/5 text-sm border-0">
+                    <option value="1">今天</option>
+                    <option value="7" selected>最近 7 天</option>
+                    <option value="30">最近 30 天</option>
+                </select>
+                <select id="audit-action" onchange="loadAuditLogs()" class="px-3 py-2 rounded-lg bg-gray-100 dark:bg-white/5 text-sm border-0">
+                    <option value="">全部操作</option>
+                </select>
+                <input type="text" id="audit-user" placeholder="用户名" onkeyup="if(event.key==='Enter')loadAuditLogs()" class="px-3 py-2 rounded-lg bg-gray-100 dark:bg-white/5 text-sm border-0">
+            </div>
+        </div>
+        
+        <!-- 日志列表 -->
+        <div class="flex-1 overflow-y-auto p-4" id="audit-logs-container">
+            <div class="text-center text-gray-400 py-8"><i class="fa-solid fa-spinner fa-spin mr-2"></i>加载中...</div>
+        </div>
+    </div>
+</div>
+
+<!-- 🔥 PWA 图标设置弹窗 -->
+<div id="pwa-modal" class="fixed inset-0 z-[200] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4">
+    <div class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-lg overflow-hidden border border-transparent dark:border-white/5 transform transition-all max-h-[90vh] flex flex-col">
+        <div class="p-6 md:p-8 shrink-0">
+            <div class="flex items-center justify-between mb-6">
+                <div class="flex items-center gap-3.5">
+                    <div class="w-12 h-12 bg-gradient-to-br from-pink-500 to-violet-500 rounded-2xl flex items-center justify-center text-white shadow-sm">
+                        <i class="fa-solid fa-icons text-xl"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-lg font-bold text-gray-900 dark:text-white">社区 PWA 图标设置</h3>
+                        <p class="text-xs text-gray-500 dark:text-gray-400">上传和管理用户社区 PWA 图标</p>
+                    </div>
+                </div>
+                <button onclick="closePwaModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-white/10 text-gray-500 hover:text-rose-500 flex items-center justify-center transition">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            
+            <!-- 上传图标 -->
+            <div class="mb-4">
+                <label class="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-2">上传新图标（可多选）</label>
+                <div class="flex gap-2">
+                    <input type="file" id="pwa-icon-file" accept="image/*" multiple class="flex-1 text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-pink-50 file:text-pink-700 hover:file:bg-pink-100 dark:file:bg-pink-900/30 dark:file:text-pink-400">
+                    <button onclick="uploadPwaIcons()" id="pwa-upload-btn" class="px-4 py-2 bg-pink-500 hover:bg-pink-600 text-white rounded-lg text-sm font-bold transition">
+                        上传
+                    </button>
+                </div>
+                <p class="text-xs text-gray-400 mt-2">支持 PNG 格式，建议尺寸 512x512 像素，可一次选择多个文件</p>
+            </div>
+            
+            <!-- 应用名称 -->
+            <div class="mb-4">
+                <label class="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-2">应用名称</label>
+                <div class="flex gap-2">
+                    <input type="text" id="pwa-app-name-input" placeholder="用户中心 - MediaHub" class="flex-1 px-4 py-2.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-800 dark:text-white text-sm focus:ring-2 focus:ring-pink-500 focus:border-transparent">
+                    <button onclick="saveAppName()" id="pwa-name-btn" class="px-4 py-2 bg-violet-500 hover:bg-violet-600 text-white rounded-lg text-sm font-bold transition">
+                        保存
+                    </button>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 图标列表 -->
+        <div class="flex-1 overflow-y-auto px-6 md:px-8 pb-4">
+            <label class="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-3">可用图标（点击设为默认）</label>
+            <div class="grid grid-cols-3 gap-3" id="pwa-icons-grid">
+                <!-- 图标选项会通过 JS 动态加载 -->
+            </div>
+        </div>
+        
+        <div class="px-6 md:px-8 pb-6 md:pb-8 shrink-0">
+            <button onclick="closePwaModal()" class="w-full py-3 bg-gray-100 dark:bg-white/10 hover:bg-gray-200 dark:hover:bg-white/20 text-gray-700 dark:text-gray-300 rounded-xl text-[13px] font-bold transition active:scale-[0.98]">
+                关闭
+            </button>
+        </div>
+    </div>
+</div>
+
+<script src="/static/js/settings-transfer-v41.js?v={{ asset_version }}"></script>
+<script src="/static/js/settings-extra.js?v={{ asset_version }}"></script>
+<script src="/static/js/settings-ai-llm.js?v=ai-llm-v3-20261218"></script>
+{% endblock %}

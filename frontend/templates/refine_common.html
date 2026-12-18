@@ -1,0 +1,929 @@
+{# Shared helpers/modals for native refine pages (from Media Refiner base.html) #}
+<div id="universal-modal" class="fixed inset-0 z-[110] hidden opacity-0 transition-opacity duration-200">
+  <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="closeUniversalModal()"></div>
+  <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-2xl bg-white dark:bg-apple-cardDark rounded-[24px] shadow-2xl border border-gray-200 dark:border-white/5 overflow-hidden flex flex-col transform scale-95 transition-transform duration-200 max-h-[90vh]" id="um-container">
+    <div id="um-header" class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/10 shrink-0">
+      <h3 id="um-title" class="font-bold text-[16px] flex items-center gap-2"></h3>
+      <button onclick="closeUniversalModal()" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors w-8 h-8 rounded-full flex justify-center items-center bg-gray-100 dark:bg-white/5"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div id="um-body" class="p-5 overflow-y-auto mac-scrollbar flex-1"></div>
+    <div id="um-footer" class="px-5 py-4 border-t border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-black/10 shrink-0 flex justify-end gap-2 hidden"></div>
+  </div>
+</div>
+
+<script>
+// Media-refiner helpers required by refine pages after direct merge into MediaHub layout.
+function openUniversalModal(title, bodyHtml, footerHtml) {
+  const titleEl = document.getElementById('um-title');
+  const bodyEl = document.getElementById('um-body');
+  const footer = document.getElementById('um-footer');
+  const modal = document.getElementById('universal-modal');
+  const container = document.getElementById('um-container');
+  if (!modal || !titleEl || !bodyEl || !footer || !container) return;
+  titleEl.innerHTML = title || '';
+  bodyEl.innerHTML = bodyHtml || '';
+  if (footerHtml) {
+    footer.innerHTML = footerHtml;
+    footer.classList.remove('hidden');
+  } else {
+    footer.classList.add('hidden');
+    footer.innerHTML = '';
+  }
+  modal.classList.remove('hidden');
+  void modal.offsetWidth;
+  modal.classList.remove('opacity-0');
+  container.classList.remove('scale-95');
+}
+function closeUniversalModal() {
+  const modal = document.getElementById('universal-modal');
+  const container = document.getElementById('um-container');
+  if (!modal || !container) return;
+  modal.classList.add('opacity-0');
+  container.classList.add('scale-95');
+  setTimeout(() => modal.classList.add('hidden'), 200);
+}
+document.getElementById('universal-modal')?.addEventListener('click', function(e) {
+  if (e.target === this) closeUniversalModal();
+});
+
+function formatBytes(bytes) {
+  if (!bytes || bytes === 0) return '未知';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let size = bytes;
+  while (size >= 1024 && i < units.length - 1) { size /= 1024; i++; }
+  return size.toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
+}
+
+function escapeHtml(text) {
+  if (text === null || text === undefined) return '';
+  const div = document.createElement('div');
+  div.textContent = String(text);
+  return div.innerHTML;
+}
+
+function getQualityColor(score) {
+  if (score <= 30) return 'text-red-500';
+  if (score <= 50) return 'text-yellow-500';
+  if (score <= 80) return 'text-blue-500';
+  return 'text-green-500';
+}
+
+function badgeRes(resolution) {
+  if (resolution === '蓝光目录') {
+    return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">蓝光目录</span>';
+  }
+  const value = String(resolution || '').trim().toLowerCase();
+  const dimensions = value.match(/^(\d+)\s*x\s*(\d+)$/);
+  const width = dimensions ? Number(dimensions[1]) : 0;
+  const height = dimensions ? Number(dimensions[2]) : 0;
+  if (/(?:2160|4k|uhd)/.test(value) || width >= 3800 || height >= 2000) return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">4K</span>';
+  if (/1080/.test(value) || height >= 1000) return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">1080p</span>';
+  if (/720/.test(value) || height >= 700) return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-300">720p</span>';
+  if (!resolution || resolution === '0x0') return '';
+  return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-gray-200 text-gray-600 dark:bg-gray-700 dark:text-gray-300">' + escapeHtml(resolution) + '</span>';
+}
+
+function badgeCodec(codec) {
+  const c = (codec || '').toLowerCase();
+  if (c.includes('hevc') || c.includes('h265') || c.includes('x265')) return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300">HEVC</span>';
+  if (c.includes('h264') || c.includes('x264')) return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300">H.264</span>';
+  if (!codec) return '';
+  return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-gray-200 text-gray-600 dark:bg-gray-700 dark:text-gray-300">' + escapeHtml(codec) + '</span>';
+}
+
+function badgeHdr(range) {
+  const r = (range || '').toLowerCase();
+  if (r.includes('dolby')) return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">DV</span>';
+  if (r.includes('hdr')) return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-300">HDR</span>';
+  return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-gray-200 text-gray-600 dark:bg-gray-700 dark:text-gray-300">SDR</span>';
+}
+</script>
+
+<!-- 洗版设置弹窗（对齐缺集配置卡片） -->
+<div id="refineConfigModal" class="fixed inset-0 z-[120] hidden opacity-0 transition-opacity duration-200">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeRefineConfigModal()"></div>
+  <div id="refineConfigShell" class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-3xl bg-white dark:bg-[#1C1C1E] rounded-[24px] shadow-2xl border border-transparent dark:border-white/5 overflow-hidden flex flex-col max-h-[85vh] transform scale-95 transition-transform duration-200">
+    <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/10 shrink-0">
+      <div class="min-w-0">
+        <h3 class="font-black text-[17px] text-gray-900 dark:text-white flex items-center gap-2">
+          <i class="fa-solid fa-gear text-indigo-500"></i>
+          <span>洗版设置</span>
+        </h3>
+        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">仅保留洗版专属配置，其余能力统一复用系统设置</p>
+      </div>
+      <button type="button" onclick="closeRefineConfigModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-400 hover:text-rose-500 transition shadow-sm flex items-center justify-center" title="关闭">
+        <i class="fa-solid fa-xmark text-sm"></i>
+      </button>
+    </div>
+
+    <form id="refineConfigForm" class="flex-1 min-h-0 overflow-y-auto mac-scrollbar p-4 sm:p-5 space-y-4 bg-gray-50/30 dark:bg-black/10" onsubmit="return saveRefineConfig(event)">
+      <div class="p-4 rounded-2xl bg-white dark:bg-[#1C1C1E] border border-gray-100 dark:border-white/5 shadow-sm space-y-4">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h4 class="font-bold text-sm flex items-center gap-2 text-gray-800 dark:text-gray-200"><i class="fa-solid fa-arrow-right-arrow-left text-cyan-500"></i> 媒体转存统一配置</h4>
+            <p class="text-[11px] text-gray-400 mt-1.5 leading-relaxed">洗版只读取统一配置，不再单独保存 Cookie、目录或 Token。</p>
+          </div>
+          <span class="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-[10px] font-black text-emerald-600 dark:text-emerald-400 shrink-0">已集中管理</span>
+        </div>
+        <div class="rounded-xl border border-amber-100 dark:border-amber-500/20 bg-amber-50/70 dark:bg-amber-500/10 p-3.5 flex flex-col sm:flex-row sm:items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <i class="fa-solid fa-hive"></i>
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="text-[12px] font-black text-gray-800 dark:text-gray-100">影巢资源中心</div>
+            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-1 leading-relaxed">洗版搜索、资源解锁与转存统一使用系统影巢资源中心的官方主账号及官方解锁队列，本页不提供独立账号配置。</p>
+          </div>
+          <a href="/plugins" class="min-h-10 px-3 rounded-xl bg-white/90 dark:bg-white/5 border border-amber-100 dark:border-amber-500/20 text-[11px] font-bold text-amber-700 dark:text-amber-300 inline-flex items-center justify-center gap-1.5 shrink-0">
+            <i class="fa-solid fa-arrow-up-right-from-square"></i> 管理影巢账号
+          </a>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="rounded-xl border border-cyan-100 dark:border-cyan-500/20 bg-cyan-50 dark:bg-cyan-500/10 p-3.5">
+            <div class="flex items-center gap-2 text-[12px] font-black text-gray-800 dark:text-gray-100">
+              <i class="fa-solid fa-cloud-arrow-up text-cyan-500"></i>
+              <span>115 网盘转存插件</span>
+            </div>
+            <p id="refineModalCloud115Status" class="text-[11px] font-bold text-cyan-700 dark:text-cyan-300 mt-2">正在读取...</p>
+            <p id="refineModalCloud115Folder" class="text-[10px] text-gray-500 dark:text-gray-400 mt-1 break-all">默认目录：读取中</p>
+            <a href="/plugins" class="mt-3 min-h-10 px-3 rounded-xl bg-white/90 dark:bg-white/5 border border-cyan-100 dark:border-cyan-500/20 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 inline-flex items-center justify-center gap-1.5">
+              <i class="fa-solid fa-puzzle-piece"></i> 前往插件中心配置
+            </a>
+          </div>
+          <div class="rounded-xl border border-emerald-100 dark:border-emerald-500/20 bg-emerald-50/70 dark:bg-emerald-500/10 p-3.5">
+            <div class="flex items-center gap-2 text-[12px] font-black text-gray-800 dark:text-gray-100">
+              <i class="fa-solid fa-folder-tree text-emerald-500"></i>
+              <span>CloudDrive2</span>
+            </div>
+            <p id="refineModalCloudDriveStatus" class="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mt-2">正在读取...</p>
+            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-1">地址与 API Token 由系统设置统一保存。</p>
+            <a href="/settings#media-transfer" class="mt-3 min-h-10 px-3 rounded-xl bg-white/90 dark:bg-white/5 border border-emerald-100 dark:border-emerald-500/20 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center justify-center gap-1.5">
+              <i class="fa-solid fa-sliders"></i> 打开媒体转存设置
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <div class="p-4 rounded-2xl bg-white dark:bg-[#1C1C1E] border border-gray-100 dark:border-white/5 shadow-sm space-y-4">
+        <h4 class="font-bold text-sm flex items-center gap-2 text-gray-800 dark:text-gray-200"><i class="fa-solid fa-sliders text-gray-500"></i> 扫描专属设置</h4>
+        <div>
+          <label class="block text-xs font-bold text-gray-500 mb-1.5">定时扫描间隔（小时，0=关闭）</label>
+          <input name="scan_schedule" class="w-full px-4 py-3 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] border border-transparent dark:border-white/5 text-sm outline-none focus:ring-2 focus:ring-indigo-500/50" value="0">
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-gray-500 mb-2">排除的媒体库（质量扫描跳过）</label>
+          <div id="refineLibraryCheckboxes" class="bg-gray-50 dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 max-h-48 overflow-y-auto space-y-1.5">
+            <div class="text-sm text-gray-400 py-2 text-center">加载中...</div>
+          </div>
+        </div>
+      </div>
+    </form>
+
+    <div class="px-5 py-4 border-t border-gray-100 dark:border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0 bg-white dark:bg-[#1C1C1E]">
+      <a href="/settings" class="text-[12px] font-bold text-gray-500 hover:text-indigo-500 transition">系统设置</a>
+      <div class="flex items-center gap-2 justify-end">
+        <button type="button" onclick="closeRefineConfigModal()" class="px-5 py-2.5 rounded-xl text-[13px] font-bold text-gray-600 bg-gray-100 border border-transparent hover:bg-gray-200 dark:bg-[#2C2C2E] dark:text-gray-300 dark:hover:bg-[#3A3A3C] transition-colors shadow-sm">取消</button>
+        <button type="button" onclick="document.getElementById('refineConfigForm')?.requestSubmit()" class="px-6 py-2.5 rounded-xl text-[13px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition shadow-md active:scale-95"><i class="fa-solid fa-check mr-1"></i>保存配置</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  let refineConfigLoading = false;
+
+  function configToast(type, message) {
+    if (typeof showToast === 'function') {
+      try { return showToast(type, message || '', ''); } catch (e) {}
+      try { return showToast(type, message || ''); } catch (e) {}
+    }
+    console.log(type, message);
+  }
+
+  window.openRefineConfigModal = async function() {
+    const modal = document.getElementById('refineConfigModal');
+    const shell = document.getElementById('refineConfigShell');
+    if (!modal || !shell) return;
+    modal.classList.remove('hidden');
+    void modal.offsetWidth;
+    modal.classList.remove('opacity-0');
+    shell.classList.remove('scale-95');
+    await Promise.all([loadRefineConfigModal(), loadRefineTransferStatus()]);
+  };
+
+  window.closeRefineConfigModal = function() {
+    const modal = document.getElementById('refineConfigModal');
+    const shell = document.getElementById('refineConfigShell');
+    if (!modal || !shell) return;
+    modal.classList.add('opacity-0');
+    shell.classList.add('scale-95');
+    setTimeout(() => modal.classList.add('hidden'), 200);
+  };
+
+  async function loadRefineConfigModal() {
+    if (refineConfigLoading) return;
+    refineConfigLoading = true;
+    try {
+      const resp = await fetch('/api/refiner/config?_t=' + Date.now(), { cache: 'no-store' });
+      const json = await resp.json();
+      if (json.status !== 'success') {
+        configToast('error', json.message || '读取配置失败');
+        return;
+      }
+      const c = json.data || {};
+      const form = document.getElementById('refineConfigForm');
+      if (!form) return;
+      Array.from(form.elements).forEach(el => {
+        if (!el.name) return;
+        if (c[el.name] !== undefined && c[el.name] !== null) el.value = c[el.name];
+      });
+      const box = document.getElementById('refineLibraryCheckboxes');
+      const libs = Array.isArray(c.libraries) ? c.libraries : [];
+      const excluded = String(c.exclude_library_ids || '').split(',').map(s => s.trim()).filter(Boolean);
+      if (!box) return;
+      if (!libs.length) {
+        box.innerHTML = '<div class="text-sm text-gray-400 py-2 text-center">无法加载媒体库列表，请先在系统设置配置 Emby</div>';
+      } else {
+        box.innerHTML = libs.map(lib => {
+          const id = String(lib.id || '');
+          const name = String(lib.name || id);
+          const checked = (lib.excluded === true) || excluded.includes(id) ? 'checked' : '';
+          return `<label class="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/60 dark:hover:bg-white/5 cursor-pointer transition-colors">
+            <input type="checkbox" name="exclude_library" value="${id.replace(/"/g,'&quot;')}" class="w-4 h-4 rounded border-gray-300 text-indigo-600" ${checked}>
+            <span class="text-sm text-gray-700 dark:text-gray-300 font-medium">${name.replace(/</g,'&lt;')}</span>
+            <span class="text-[10px] text-gray-400 font-mono ml-auto">${id.replace(/</g,'&lt;')}</span>
+          </label>`;
+        }).join('');
+      }
+    } catch (e) {
+      configToast('error', '读取配置失败');
+    } finally {
+      refineConfigLoading = false;
+    }
+  }
+
+  async function loadRefineTransferStatus() {
+    try {
+      const resp = await fetch('/api/system/transfer-settings?_t=' + Date.now(), { cache: 'no-store' });
+      const json = await resp.json();
+      if (json.status !== 'success') return;
+      const cloud115 = json.data?.cloud115 || {};
+      const clouddrive = json.data?.clouddrive || {};
+      const cloudStatus = document.getElementById('refineModalCloud115Status');
+      const cloudFolder = document.getElementById('refineModalCloud115Folder');
+      const driveStatus = document.getElementById('refineModalCloudDriveStatus');
+      if (cloudStatus) {
+        cloudStatus.textContent = cloud115.plugin_configured
+          ? `官方插件已接管 · ${Number(cloud115.folder_count || 0)} 个目录`
+          : (cloud115.configured ? '沿用旧配置回退' : '尚未配置');
+      }
+      if (cloudFolder) {
+        const folderName = String(cloud115.folder_name || '根目录');
+        const folderId = String(cloud115.folder_id || '0');
+        cloudFolder.textContent = `默认目录：${folderName} (${folderId})`;
+      }
+      if (driveStatus) {
+        driveStatus.textContent = clouddrive.url && clouddrive.token_configured
+          ? '地址与 Token 均已设置'
+          : '配置尚未完整';
+      }
+    } catch (e) {}
+  }
+
+  window.saveRefineConfig = async function(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    const form = document.getElementById('refineConfigForm');
+    if (!form) return false;
+    const data = {};
+    new FormData(form).forEach((v, k) => { data[k] = v; });
+    const excludedLibs = [];
+    form.querySelectorAll('[name="exclude_library"]:checked').forEach(cb => excludedLibs.push(cb.value));
+    data.exclude_library_ids = excludedLibs.join(',');
+    delete data.exclude_library;
+    [
+      'emby_host','emby_api_key','moviepilot_url','moviepilot_token','proxy',
+      'tg_bot_token','tg_chat_id','tg_notify_events','cloud115_cookie',
+      'cloud115_folder_id','clouddrive_url','clouddrive_token'
+    ].forEach(k => delete data[k]);
+    try {
+      const resp = await fetch('/api/refiner/config', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(data),
+      });
+      const json = await resp.json();
+      if (json.status === 'success') {
+        configToast('success', json.message || '配置已保存');
+        await loadRefineConfigModal();
+      } else {
+        configToast('error', '保存失败: ' + (json.message || ''));
+      }
+    } catch (err) {
+      configToast('error', '请求失败');
+    }
+    return false;
+  };
+
+  // deep-link support: /refine?settings=1 /refine?history=1 or hash
+  document.addEventListener('DOMContentLoaded', () => {
+    try {
+      const qs = new URLSearchParams(location.search || '');
+      if (qs.get('settings') === '1' || location.hash === '#settings') {
+        openRefineConfigModal();
+      } else if (qs.get('history') === '1' || location.hash === '#history') {
+        openRefineHistoryModal();
+      }
+    } catch (e) {}
+  });
+})();
+</script>
+
+<!-- 洗版历史弹窗（对齐设置卡片） -->
+<div id="refineHistoryModal" class="fixed inset-0 z-[120] hidden opacity-0 transition-opacity duration-200">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeRefineHistoryModal()"></div>
+  <div id="refineHistoryShell" style="max-height: 88vh" class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-5xl bg-white dark:bg-[#1C1C1E] rounded-[24px] shadow-2xl border border-transparent dark:border-white/5 overflow-hidden flex flex-col max-h-[88vh] transform scale-95 transition-transform duration-200">
+    <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/10 shrink-0 gap-3">
+      <div class="min-w-0">
+        <h3 class="font-black text-[17px] text-gray-900 dark:text-white flex items-center gap-2">
+          <i class="fa-solid fa-clock-rotate-left text-emerald-500"></i>
+          <span>洗版历史</span>
+        </h3>
+        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">可恢复条目并重新搜索 · 失败记录支持清理</p>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <div id="bulkHistoryActions" class="hidden">
+          <button id="bulkDeleteHistoryBtn" type="button" onclick="showBulkDeleteConfirm()" class="h-9 px-3 rounded-xl text-[11px] font-bold text-red-500 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900/30 hover:bg-red-100 transition inline-flex items-center gap-1.5">
+            <i class="fa-solid fa-trash-can"></i><span>全部删除</span>
+            <span id="bulkDeleteHistoryCount" class="px-1.5 py-0.5 rounded-full bg-black/5 dark:bg-white/10 text-[10px]">0</span>
+          </button>
+        </div>
+        <button type="button" onclick="closeRefineHistoryModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-400 hover:text-rose-500 transition shadow-sm flex items-center justify-center" title="关闭">
+          <i class="fa-solid fa-xmark text-sm"></i>
+        </button>
+      </div>
+    </div>
+
+    <div class="px-4 sm:px-5 pt-4 shrink-0">
+      <div class="flex flex-wrap gap-1 p-1 bg-gray-100 dark:bg-gray-800/80 rounded-2xl w-fit max-w-full">
+        <button type="button" id="histTabAll" onclick="switchHistoryTab('all')" class="hist-tab-btn px-3 sm:px-4 py-2 text-[12px] sm:text-[13px] font-bold rounded-xl transition-all">全部 <span id="cntAll" class="ml-1 text-[11px] opacity-60">0</span></button>
+        <button type="button" id="histTabDownloading" onclick="switchHistoryTab('downloading')" class="hist-tab-btn px-3 sm:px-4 py-2 text-[12px] sm:text-[13px] font-bold rounded-xl transition-all">下载中 <span id="cntDownloading" class="ml-1 text-[11px] opacity-60">0</span></button>
+        <button type="button" id="histTabSuccess" onclick="switchHistoryTab('success')" class="hist-tab-btn px-3 sm:px-4 py-2 text-[12px] sm:text-[13px] font-bold rounded-xl transition-all">成功 <span id="cntSuccess" class="ml-1 text-[11px] opacity-60">0</span></button>
+        <button type="button" id="histTabFail" onclick="switchHistoryTab('fail')" class="hist-tab-btn px-3 sm:px-4 py-2 text-[12px] sm:text-[13px] font-bold rounded-xl transition-all">失败 <span id="cntFail" class="ml-1 text-[11px] opacity-60">0</span></button>
+        <button type="button" id="histTabReject" onclick="switchHistoryTab('reject')" class="hist-tab-btn px-3 sm:px-4 py-2 text-[12px] sm:text-[13px] font-bold rounded-xl transition-all">拒绝 <span id="cntReject" class="ml-1 text-[11px] opacity-60">0</span></button>
+        <button type="button" id="histTabIgnore" onclick="switchHistoryTab('ignore')" class="hist-tab-btn px-3 sm:px-4 py-2 text-[12px] sm:text-[13px] font-bold rounded-xl transition-all">忽略 <span id="cntIgnore" class="ml-1 text-[11px] opacity-60">0</span></button>
+      </div>
+    </div>
+
+    <div class="flex-1 min-h-0 overflow-y-auto mac-scrollbar p-4 sm:p-5 space-y-2.5 bg-gray-50/30 dark:bg-black/10">
+      <div id="historyLoading" class="text-center py-16 text-gray-400">
+        <i class="fa-solid fa-circle-notch fa-spin text-2xl mb-3 text-indigo-500"></i>
+        <p class="text-sm font-bold">正在加载历史记录...</p>
+      </div>
+      <div id="historyContainer" class="space-y-2.5"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 历史确认对话框 -->
+<div id="historyConfirmModal" class="hidden fixed inset-0 z-[130] flex items-center justify-center">
+  <div class="absolute inset-0 bg-black/40 backdrop-blur-sm" onclick="closeHistoryConfirmModal()"></div>
+  <div class="relative bg-white dark:bg-gray-800 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700 p-6 max-w-sm w-full mx-4">
+    <div class="text-center">
+      <div class="w-14 h-14 mx-auto mb-4 rounded-2xl bg-amber-50 dark:bg-amber-900/20 flex items-center justify-center text-2xl text-amber-500 border border-amber-200 dark:border-amber-800">
+        <i id="historyConfirmIcon" class="fa-solid fa-rotate-left"></i>
+      </div>
+      <h3 id="historyConfirmTitle" class="text-lg font-bold text-gray-900 dark:text-white mb-2">确认恢复搜索</h3>
+      <p id="historyConfirmDescription" class="text-sm text-gray-500 mb-1">将删除以下条目的所有历史记录：</p>
+      <p id="historyConfirmItemName" class="text-sm font-bold text-gray-700 dark:text-gray-300 mb-4 py-2 px-3 bg-gray-50 dark:bg-gray-700/50 rounded-xl"></p>
+      <p id="historyConfirmHint" class="text-xs text-gray-400 mb-6">删除后，下次规则运行将重新搜索此条目</p>
+      <div class="flex gap-3">
+        <button type="button" onclick="closeHistoryConfirmModal()" class="flex-1 px-4 py-2.5 text-sm font-bold text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-xl transition-all">取消</button>
+        <button type="button" id="historyConfirmDeleteBtn" onclick="confirmHistoryDelete()" class="flex-1 px-4 py-2.5 text-sm font-bold text-white bg-red-500 hover:bg-red-600 rounded-xl transition-all active:scale-95">确认删除</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  let _pendingDeleteId = null;
+  let _pendingDeleteName = '';
+  let _pendingDeleteMode = 'restore';
+  let _pendingBulkDeleteItems = [];
+  let _allItems = [];
+  let _currentTab = 'all';
+  const _busyDownloadItems = new Set();
+  let _historyLoading = false;
+
+  function toast(type, title, message) {
+    if (typeof showToast === 'function') {
+      try { return showToast(type, title || '', message || ''); } catch (e) {}
+      try { return showToast(type, title || ''); } catch (e) {}
+    }
+    console.log('[toast]', type, title, message || '');
+  }
+
+  function escapeHistoryHtml(text) {
+    if (!text) return '';
+    const d = document.createElement('div');
+    d.textContent = text;
+    return d.innerHTML;
+  }
+
+  function formatDate(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return ts;
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function safeJson(str) {
+    try { return JSON.parse(str); } catch { return {}; }
+  }
+
+  function isActiveDownloadStatus(status) {
+    return ['downloading', 'queued', 'stalled', 'checking', 'paused', 'unknown'].includes(String(status || '').toLowerCase());
+  }
+
+  function formatSpeed(bytes) {
+    const value = Number(bytes || 0);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+    let size = value;
+    let idx = 0;
+    while (size >= 1024 && idx < units.length - 1) {
+      size /= 1024;
+      idx += 1;
+    }
+    return `${size >= 10 || idx === 0 ? size.toFixed(0) : size.toFixed(1)} ${units[idx]}`;
+  }
+
+  function projectDownloadDetail(brief, log) {
+    const text = String(brief || '');
+    const targetMatch = text.match(/·\s*([^·]*?(?:S\d{1,2}|全集重下)[^·]*?)\s*·\s*资源[:：]/i);
+    const resourceMatch = text.match(/资源[:：]\s*(.*?)(?:\s*·\s*(?:MoviePilot|状态|下载器)|$)/i);
+    const target = (targetMatch?.[1] || '').trim();
+    const resource = (resourceMatch?.[1] || log.download_name || '').trim();
+    if (target && resource) return `${target} · ${resource}`;
+    if (target) return target;
+    if (resource) return resource;
+    return text.replace(/\s*·\s*MoviePilot.*$/, '').trim();
+  }
+
+  function downloadProgressPanel(item) {
+    const progress = Math.max(0, Math.min(1, Number(item.downloadProgress || 0)));
+    const pct = Math.round(progress * 100);
+    const speed = formatSpeed(item.downloadSpeed);
+    const status = String(item.downloadStatus || '').toLowerCase();
+    const fillColor = status === 'paused'
+      ? 'from-amber-400 to-orange-400'
+      : status === 'stalled' || status === 'queued'
+        ? 'from-sky-400 to-cyan-400'
+        : 'from-indigo-500 to-blue-500';
+    return `
+      <div class="mt-3 rounded-2xl bg-slate-50 dark:bg-white/5 border border-slate-100 dark:border-white/10 p-3">
+        <div class="flex items-center justify-between gap-3 mb-2">
+          <div class="min-w-0 text-[11px] font-black text-slate-500 dark:text-slate-400 truncate">${escapeHistoryHtml(item.downloadName || item.downloadDownloader || '下载任务')}</div>
+          <div class="text-[15px] font-black text-blue-600 dark:text-blue-300 tabular-nums">${pct}%</div>
+        </div>
+        <div class="h-3.5 rounded-full bg-slate-200 dark:bg-black/30 overflow-hidden shadow-inner">
+          <div class="h-full rounded-full bg-gradient-to-r ${fillColor} shadow-sm transition-all" style="width:${Math.max(2, pct)}%"></div>
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-bold text-slate-400 dark:text-slate-500">
+          ${item.downloadDownloader ? `<span><i class="fa-solid fa-hard-drive mr-1"></i>${escapeHistoryHtml(item.downloadDownloader)}</span>` : ''}
+          ${speed ? `<span><i class="fa-solid fa-gauge-high mr-1"></i>${escapeHistoryHtml(speed)}</span>` : ''}
+          ${item.downloadHash ? `<span class="font-mono truncate max-w-[180px]">${escapeHistoryHtml(item.downloadHash.slice(0, 12))}</span>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function downloadActionButton(item, action, icon, label, colorClass, disabled = false, title = '') {
+    const busy = _busyDownloadItems.has(item.itemId);
+    const locked = disabled || busy;
+    return `
+      <button type="button" onclick="controlHistoryDownloadTask(decodeURIComponent('${encodeURIComponent(item.itemId || '')}'), '${action}')" ${locked ? 'disabled' : ''} ${title ? `title="${escapeHistoryHtml(title)}"` : ''} class="px-3 py-2 rounded-xl text-[11px] font-black transition-all active:scale-95 flex items-center gap-1.5 ${locked ? 'bg-slate-100 dark:bg-white/5 text-slate-300 dark:text-slate-600 cursor-not-allowed' : colorClass}">
+        <i class="fa-solid ${busy ? 'fa-circle-notch fa-spin' : icon}"></i>${label}
+      </button>
+    `;
+  }
+
+  function downloadActions(item) {
+    const status = String(item.downloadStatus || '').toLowerCase();
+    const canPause = !['paused', 'completed', 'error'].includes(status);
+    const resumeState = {
+      paused: { label: '继续', icon: 'fa-play', disabled: false, title: '' },
+      stalled: { label: '等待中', icon: 'fa-hourglass-half', disabled: true, title: '任务已在下载器中运行，当前等待资源或连接' },
+      queued: { label: '排队中', icon: 'fa-list-ol', disabled: true, title: '任务已在下载器队列中' },
+      checking: { label: '校验中', icon: 'fa-rotate', disabled: true, title: '任务正在校验' },
+      downloading: { label: '运行中', icon: 'fa-play', disabled: true, title: '任务正在下载' },
+    }[status] || { label: '继续', icon: 'fa-play', disabled: true, title: '当前状态不能继续' };
+    return `
+      <div class="flex flex-wrap sm:flex-nowrap gap-2 justify-start sm:justify-end">
+        ${downloadActionButton(item, 'pause', 'fa-pause', '暂停', 'bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20', !canPause)}
+        ${downloadActionButton(item, 'resume', resumeState.icon, resumeState.label, 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/20', resumeState.disabled, resumeState.title)}
+        ${downloadActionButton(item, 'delete', 'fa-trash-can', '删除', 'bg-red-50 dark:bg-red-500/10 text-red-500 dark:text-red-300 hover:bg-red-500 dark:hover:bg-red-600 hover:text-white')}
+      </div>
+    `;
+  }
+
+  function getItemCategory(item) {
+    if (item.downloadActive || item.status === 'downloading' || item.status === 'processing') return 'downloading';
+    const s = item.status;
+    if (s === 'approved' || s === 'auto_approved' || s === 'download' || s === 'transfer' || s === 'unlock') return 'success';
+    if (s === 'failed' || s === 'error') return 'fail';
+    if (s === 'rejected') return 'reject';
+    if (s === 'ignored') return 'ignore';
+    return 'other';
+  }
+
+  function filteredHistoryItems() {
+    return _currentTab === 'all' ? _allItems : _allItems.filter(i => getItemCategory(i) === _currentTab);
+  }
+
+  function batchCleanupItems() {
+    if (_currentTab !== 'fail') return [];
+    return filteredHistoryItems().filter(i => (
+      i.itemId && i.sourceKind === 'gapLog' && getItemCategory(i) === 'fail' && !i.downloadActive
+    ));
+  }
+
+  function updateBulkCleanupButton() {
+    const actions = document.getElementById('bulkHistoryActions');
+    const count = document.getElementById('bulkDeleteHistoryCount');
+    const items = batchCleanupItems();
+    if (!actions || !count) return;
+    count.textContent = items.length;
+    actions.classList.toggle('hidden', items.length === 0);
+  }
+
+  window.switchHistoryTab = function(tab) {
+    _currentTab = tab;
+    document.querySelectorAll('.hist-tab-btn').forEach(b => {
+      b.classList.remove('bg-white', 'dark:bg-gray-700', 'shadow-sm', 'text-gray-900', 'dark:text-white');
+      b.classList.add('text-gray-500', 'dark:text-gray-400', 'hover:text-gray-700', 'dark:hover:text-gray-300');
+    });
+    const map = {
+      all: 'histTabAll',
+      downloading: 'histTabDownloading',
+      success: 'histTabSuccess',
+      fail: 'histTabFail',
+      reject: 'histTabReject',
+      ignore: 'histTabIgnore',
+    };
+    const btn = document.getElementById(map[tab] || 'histTabAll');
+    if (btn) {
+      btn.classList.remove('text-gray-500', 'dark:text-gray-400', 'hover:text-gray-700', 'dark:hover:text-gray-300');
+      btn.classList.add('bg-white', 'dark:bg-gray-700', 'shadow-sm', 'text-gray-900', 'dark:text-white');
+    }
+    renderHistoryItems();
+  };
+
+  function renderHistoryItems() {
+    const container = document.getElementById('historyContainer');
+    if (!container) return;
+    const filtered = filteredHistoryItems();
+    updateBulkCleanupButton();
+    if (!filtered.length) {
+      container.innerHTML = `
+        <div class="rounded-2xl bg-white dark:bg-[#1C1C1E] border border-gray-100 dark:border-white/5 p-12 text-center shadow-sm">
+          <i class="fa-solid fa-inbox text-5xl mb-4 opacity-20 text-gray-400"></i>
+          <p class="text-gray-400 font-medium">暂无记录</p>
+        </div>`;
+      return;
+    }
+    container.innerHTML = filtered.map(item => {
+      const category = getItemCategory(item);
+      const isDownloading = category === 'downloading';
+      const isSuccess = ['approved','auto_approved','download','transfer','unlock'].includes(item.status);
+      const iconColor = isDownloading ? 'text-blue-500 bg-blue-50 dark:bg-blue-900/20'
+        : isSuccess ? 'text-green-500 bg-green-50 dark:bg-green-900/20'
+        : category === 'fail' ? 'text-red-500 bg-red-50 dark:bg-red-900/20'
+        : category === 'reject' ? 'text-rose-500 bg-rose-50 dark:bg-rose-900/20'
+        : 'text-gray-400 bg-gray-100 dark:bg-gray-800';
+      const badgeColor = isDownloading ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
+        : isSuccess ? 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300'
+        : category === 'fail' ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
+        : category === 'reject' ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'
+        : 'bg-gray-200 text-gray-600 dark:bg-gray-700 dark:text-gray-400';
+      const icon = isDownloading ? 'fa-circle-down' : isSuccess ? 'fa-check-circle' : category === 'fail' ? 'fa-circle-xmark' : category === 'reject' ? 'fa-circle-minus' : 'fa-ban';
+      const isGapFailure = item.sourceKind === 'gapLog' && category === 'fail';
+      const canRestore = !!item.itemId && item.status !== 'processing' && (item.sourceKind !== 'gapLog' || isGapFailure);
+      const actionLabel = isGapFailure ? '删除历史' : '恢复搜索';
+      const actionIcon = isGapFailure ? 'fa-trash-can' : 'fa-rotate-left';
+      const actionMode = isGapFailure ? 'cleanup' : 'restore';
+      const downloadPanel = isDownloading && item.status !== 'processing' ? downloadProgressPanel(item) : '';
+      const downloadControls = isDownloading && item.status !== 'processing' && item.itemId ? downloadActions(item) : '';
+      return `
+        <div class="rounded-2xl bg-white dark:bg-[#1C1C1E] border border-gray-100 dark:border-white/5 p-3 sm:p-4 shadow-sm">
+          <div class="flex flex-col sm:flex-row sm:items-start gap-3">
+            <div class="w-10 h-10 rounded-xl ${iconColor} flex items-center justify-center text-base shrink-0">
+              <i class="fa-solid ${icon}"></i>
+            </div>
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="font-bold text-[14px] text-gray-900 dark:text-white">${escapeHistoryHtml(item.name)}</span>
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${badgeColor}">${escapeHistoryHtml(item.statusLabel)}</span>
+                ${item.itemId ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${item.actionType === 'MP 下载' || item.actionType === '缺集下载' ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300' : item.actionType === '影巢解锁' ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300' : item.actionType === 'plan' ? 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400' : 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300'}">${escapeHistoryHtml(item.actionType)}</span>` : ''}
+                ${item.sourceKind === 'gapLog' ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">缺集管理</span>` : ''}
+              </div>
+              <div class="flex items-center gap-2 mt-1 text-[11px] text-gray-500 min-w-0">
+                ${item.detail ? `<span title="${escapeHistoryHtml(item.detailTitle || item.detail)}" class="truncate">${escapeHistoryHtml(item.detail)}</span>` : ''}
+              </div>
+              ${downloadPanel}
+              <div class="text-[10px] text-gray-400 mt-1 font-mono">${item.time}</div>
+            </div>
+            ${downloadControls ? `<div class="sm:pt-0 sm:ml-auto shrink-0">${downloadControls}</div>` : canRestore ? `
+              <button type="button" onclick="showHistoryConfirm(decodeURIComponent('${encodeURIComponent(item.itemId)}'), decodeURIComponent('${encodeURIComponent(item.name)}'), '${actionMode}')" class="px-3 py-2 text-[11px] font-bold text-red-500 hover:text-white bg-red-50 dark:bg-red-900/20 hover:bg-red-500 dark:hover:bg-red-600 rounded-xl transition-all flex items-center gap-1.5 shrink-0 active:scale-95">
+                <i class="fa-solid ${actionIcon}"></i> ${actionLabel}
+              </button>` : ''}
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function countByCategory(items, cat) {
+    return items.filter(i => getItemCategory(i) === cat).length;
+  }
+
+  async function loadHistory({ activeTab = 'all' } = {}) {
+    const container = document.getElementById('historyContainer');
+    const loading = document.getElementById('historyLoading');
+    if (!container || !loading) return;
+    if (_historyLoading) return;
+    _historyLoading = true;
+    loading.classList.remove('hidden');
+    container.innerHTML = '';
+    try {
+      const [plansResp, historyResp] = await Promise.all([
+        fetch('/api/refiner/download/plans'),
+        fetch('/api/refiner/subscribe/history'),
+      ]);
+      const plansJson = await plansResp.json();
+      const historyJson = await historyResp.json();
+      _allItems = [];
+
+      if (plansJson.status === 'success') {
+        const plans = (plansJson.data || []).filter(p => p.status === 'done' || p.status === 'failed');
+        plans.forEach(p => {
+          const cq = safeJson(p.current_quality_json || '{}');
+          const progress = p.progress || '';
+          const actionType = progress.includes('115') || progress.includes('影巢') || progress.includes('转存')
+            ? '影巢转存'
+            : progress.includes('MoviePilot') || progress.includes('下载')
+              ? 'MP 下载'
+              : '手动洗版';
+          _allItems.push({
+            name: cq.name || p.emby_item_id || '未知',
+            status: p.status === 'done' ? 'approved' : 'failed',
+            statusLabel: p.status === 'done' ? '已完成' : '失败',
+            actionType,
+            detail: progress || (p.target_quality ? `目标: ${p.target_quality}` : ''),
+            time: formatDate(p.updated_at) || formatDate(p.created_at) || '',
+            itemId: p.emby_item_id || '',
+            ruleName: '手动洗版',
+            sourceKind: 'plan',
+          });
+        });
+      }
+
+      const reviews = historyJson?.data?.reviews || [];
+      reviews.forEach(r => {
+        const mapStatus = {
+          approved: { label: '已批准' },
+          processing: { label: '转存处理中' },
+          rejected: { label: '已拒绝' },
+          ignored: { label: '已忽略' },
+          failed: { label: '失败' },
+        };
+        const info = mapStatus[r.status] || { label: r.status };
+        _allItems.push({
+          name: r.item_name || '未知',
+          status: r.status,
+          statusLabel: info.label,
+          actionType: r.source === 'moviepilot' ? 'MP 下载' : '影巢转存',
+          detail: r.message || '',
+          time: formatDate(r.updated_at) || formatDate(r.created_at) || '',
+          itemId: r.item_id,
+          ruleName: r.rule_name || '',
+          sourceKind: 'review',
+        });
+      });
+
+      const logs = historyJson?.data?.logs || [];
+      logs.forEach(log => {
+        const isGapLog = log.rule_name === '缺集管理';
+        const actionLabel = {
+          auto_approved: '自动通过',
+          download: '下载已提交',
+          unlock: '已解锁',
+          transfer: '转存完成',
+          error: '失败',
+        };
+        const label = actionLabel[log.action] || log.action;
+        const brief = (log.message || '').split('\n')[0].substring(0, 120);
+        const compactDetail = projectDownloadDetail(brief, log);
+        const downloadStatus = String(log.download_status || '').toLowerCase();
+        const downloadActive = isActiveDownloadStatus(downloadStatus);
+        const downloadFailed = downloadStatus === 'error';
+        const actionType = log.action === 'download'
+          ? (isGapLog ? '缺集下载' : 'MP 下载')
+          : log.action === 'unlock'
+            ? '影巢解锁'
+            : log.action === 'auto_approved'
+              ? '自动洗版'
+              : log.action === 'error'
+                ? '失败'
+                : '影巢转存';
+        _allItems.push({
+          name: log.item_name || '未知',
+          status: downloadActive ? 'downloading' : (downloadFailed ? 'error' : log.action),
+          statusLabel: downloadActive || downloadFailed ? (log.download_label || '正在下载') : label,
+          actionType,
+          detail: compactDetail || brief,
+          detailTitle: brief,
+          time: formatDate(log.created_at) || '',
+          itemId: log.item_id,
+          ruleName: log.rule_name || '',
+          sourceKind: isGapLog ? 'gapLog' : 'log',
+          downloadActive,
+          downloadStatus,
+          downloadProgress: Number(log.download_progress || 0),
+          downloadSpeed: Number(log.download_speed || 0),
+          downloadName: log.download_name || '',
+          downloadId: log.download_id || '',
+          downloadHash: log.download_hash || '',
+          downloadState: log.download_state || '',
+          downloadDownloader: log.download_downloader || '',
+          downloadDownloaderType: log.download_downloader_type || '',
+        });
+      });
+
+      const logKeys = new Set(
+        _allItems.filter(i => i.sourceKind === 'log' && i.itemId).map(i => `${i.itemId}|${i.actionType}`)
+      );
+      _allItems = _allItems.filter(i => {
+        const isCompletedPlaceholder = i.sourceKind === 'plan' || (i.sourceKind === 'review' && i.status === 'approved');
+        if (!isCompletedPlaceholder || !i.itemId) return true;
+        return !logKeys.has(`${i.itemId}|${i.actionType}`);
+      });
+      _allItems.sort((a, b) => (b.time || '').localeCompare(a.time || ''));
+
+      const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = n; };
+      setCnt('cntAll', _allItems.length);
+      setCnt('cntDownloading', countByCategory(_allItems, 'downloading'));
+      setCnt('cntSuccess', countByCategory(_allItems, 'success'));
+      setCnt('cntFail', countByCategory(_allItems, 'fail'));
+      setCnt('cntReject', countByCategory(_allItems, 'reject'));
+      setCnt('cntIgnore', countByCategory(_allItems, 'ignore'));
+
+      loading.classList.add('hidden');
+      switchHistoryTab(activeTab);
+    } catch (e) {
+      loading.classList.add('hidden');
+      container.innerHTML = `<div class="rounded-2xl bg-white dark:bg-[#1C1C1E] border border-red-100 p-12 text-center text-red-400">加载失败: ${escapeHistoryHtml(e.message || e)}</div>`;
+    } finally {
+      _historyLoading = false;
+    }
+  }
+
+  window.openRefineHistoryModal = async function() {
+    const modal = document.getElementById('refineHistoryModal');
+    const shell = document.getElementById('refineHistoryShell');
+    if (!modal || !shell) return;
+    modal.classList.remove('hidden');
+    void modal.offsetWidth;
+    modal.classList.remove('opacity-0');
+    shell.classList.remove('scale-95');
+    await loadHistory({ activeTab: _currentTab || 'all' });
+  };
+
+  window.closeRefineHistoryModal = function() {
+    const modal = document.getElementById('refineHistoryModal');
+    const shell = document.getElementById('refineHistoryShell');
+    if (!modal || !shell) return;
+    modal.classList.add('opacity-0');
+    shell.classList.add('scale-95');
+    setTimeout(() => modal.classList.add('hidden'), 200);
+  };
+
+  window.controlHistoryDownloadTask = async function(itemId, action) {
+    if (!itemId || _busyDownloadItems.has(itemId)) return;
+    const activeTab = _currentTab;
+    const actionText = { pause: '暂停', resume: '继续', delete: '删除' }[action] || '操作';
+    _busyDownloadItems.add(itemId);
+    renderHistoryItems();
+    try {
+      const resp = await fetch(`/api/refiner/subscribe/history/${encodeURIComponent(itemId)}/download`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ action, delete_files: action === 'delete' }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (resp.ok && json.status === 'success') {
+        toast('success', `任务已${actionText}`, json.message || '');
+        await loadHistory({ activeTab });
+      } else {
+        toast('error', `${actionText}失败`, json.message || json.detail || resp.statusText);
+      }
+    } catch (e) {
+      toast('error', `${actionText}失败`, e.message);
+    } finally {
+      _busyDownloadItems.delete(itemId);
+      renderHistoryItems();
+    }
+  };
+
+  window.showHistoryConfirm = function(itemId, itemName, mode = 'restore') {
+    _pendingDeleteId = itemId;
+    _pendingDeleteName = itemName;
+    _pendingDeleteMode = mode;
+    _pendingBulkDeleteItems = [];
+    const cleanup = mode === 'cleanup';
+    document.getElementById('historyConfirmIcon').className = `fa-solid ${cleanup ? 'fa-trash-can' : 'fa-rotate-left'}`;
+    document.getElementById('historyConfirmTitle').textContent = cleanup ? '确认删除失败历史' : '确认恢复搜索';
+    document.getElementById('historyConfirmDescription').textContent = cleanup
+      ? '将删除以下失败历史，并尝试联动删除下载器种子：'
+      : '将删除以下条目的所有历史记录：';
+    document.getElementById('historyConfirmItemName').textContent = itemName;
+    document.getElementById('historyConfirmHint').textContent = cleanup
+      ? '如果种子已不存在，只删除历史记录，不影响其他任务'
+      : '删除后，下次规则运行将重新搜索此条目';
+    document.getElementById('historyConfirmDeleteBtn').innerHTML = cleanup ? '删除历史' : '确认删除';
+    document.getElementById('historyConfirmModal').classList.remove('hidden');
+  };
+
+  window.showBulkDeleteConfirm = function() {
+    const items = batchCleanupItems();
+    if (!items.length) return;
+    _pendingDeleteId = null;
+    _pendingDeleteName = `${items.length} 条失败历史`;
+    _pendingDeleteMode = 'bulk-cleanup';
+    _pendingBulkDeleteItems = items;
+    document.getElementById('historyConfirmIcon').className = 'fa-solid fa-trash-can';
+    document.getElementById('historyConfirmTitle').textContent = '确认全部删除';
+    document.getElementById('historyConfirmDescription').textContent = '将删除失败页中所有可删除历史，并尝试联动删除下载器种子：';
+    document.getElementById('historyConfirmItemName').textContent = _pendingDeleteName;
+    document.getElementById('historyConfirmHint').textContent = '会逐条执行安全删除；如果种子已不存在，只删除历史记录';
+    document.getElementById('historyConfirmDeleteBtn').innerHTML = '全部删除';
+    document.getElementById('historyConfirmModal').classList.remove('hidden');
+  };
+
+  window.closeHistoryConfirmModal = function() {
+    _pendingDeleteId = null;
+    _pendingDeleteName = '';
+    _pendingDeleteMode = 'restore';
+    _pendingBulkDeleteItems = [];
+    document.getElementById('historyConfirmModal').classList.add('hidden');
+  };
+
+  window.confirmHistoryDelete = async function() {
+    if (!_pendingDeleteId && !_pendingBulkDeleteItems.length) return;
+    const btn = document.getElementById('historyConfirmDeleteBtn');
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> 删除中...';
+    try {
+      if (_pendingDeleteMode === 'bulk-cleanup') {
+        const activeTab = _currentTab;
+        const items = [..._pendingBulkDeleteItems];
+        let successCount = 0;
+        const errors = [];
+        for (const item of items) {
+          try {
+            const resp = await fetch(`/api/refiner/subscribe/history/${encodeURIComponent(item.itemId)}`, { method: 'DELETE' });
+            const json = await resp.json().catch(() => ({}));
+            if (resp.ok && json.status === 'success') successCount += 1;
+            else errors.push(`${item.name || item.itemId}: ${json.message || resp.statusText}`);
+          } catch (e) {
+            errors.push(`${item.name || item.itemId}: ${e.message}`);
+          }
+        }
+        closeHistoryConfirmModal();
+        if (errors.length) toast('warning', `已删除 ${successCount} 条，失败 ${errors.length} 条`, errors.slice(0, 2).join('；'));
+        else toast('success', `已删除 ${successCount} 条失败历史`, '');
+        await loadHistory({ activeTab });
+        return;
+      }
+      const resp = await fetch(`/api/refiner/subscribe/history/${encodeURIComponent(_pendingDeleteId)}`, { method: 'DELETE' });
+      const json = await resp.json();
+      if (resp.ok && json.status === 'success') {
+        const activeTab = _currentTab;
+        toast('success', _pendingDeleteMode === 'cleanup' ? '历史已删除' : '已恢复搜索', json.message || '');
+        closeHistoryConfirmModal();
+        await loadHistory({ activeTab });
+      } else {
+        toast('error', '删除失败', json.message || resp.statusText);
+      }
+    } catch (e) {
+      toast('error', '请求失败', e.message);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = _pendingDeleteMode === 'bulk-cleanup'
+        ? '全部删除'
+        : _pendingDeleteMode === 'cleanup' ? '删除历史' : '确认删除';
+    }
+  };
+})();
+</script>
