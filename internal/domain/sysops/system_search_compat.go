@@ -17,11 +17,20 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.1"
+	defaultAppVersion    = "v2.0.2"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.2 (2026-12-18)
+
+> 细节修复版本：修复历史 Emby 用户榜单名称与影巢资源中心 CMS 账号展示，自动接单复用 CMS 授权状态，并优化插件弹窗高度。
+
+- **优化 · 影巢资源中心弹窗自适应高度** 弹窗由固定高度改为按内容自适应（上限 82vh），概览页消除底部大片空白。
+- **修复 · 自动接单「影巢未授权」提示** 自动接单能力检测复用 CMS 的 RE0 授权状态，设置浮窗直接显示影巢「已就绪」。
+- **修复 · 影巢资源中心卡片账号信息** 通过 CMS /api/hdhive/info 拉取 RE0 账号快照，展示昵称、积分、等级、每周额度、累计签到与 VIP 状态。
+- **修复 · 榜单「未知用户」** Emby users.db 使用 immutable 只读模式，正确还原历史用户 ID 对应的用户名。
 
 ## v2.0.1 (2026-12-18)
 
