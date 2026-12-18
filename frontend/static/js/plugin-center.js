@@ -131,7 +131,7 @@
                 assertPluginId(pluginId);
                 const plugin = (_cachedPlugins || []).find(item => item.id === pluginId);
                 if (!plugin || !plugin.panel) throw new Error('插件面板不存在');
-                if (!plugin.enabled) throw new Error('请先启用插件');
+                if (!plugin.enabled && pluginId !== 'aiying') throw new Error('请先启用插件');
                 await ensureLoaded(plugin);
                 const lifecycle = registrations.get(pluginId);
                 await lifecycle.open();
@@ -180,7 +180,7 @@
                 const iconGrad = p.icon_color || 'from-violet-500 to-purple-600';
                 const panelHover = PANEL_BUTTON_HOVER[p.panel?.button_color] || 'hover:text-brand-500';
                 const panelIcon = /^fa-[a-z0-9-]+$/.test(p.panel?.button_icon || '') ? p.panel.button_icon : 'fa-window-maximize';
-                const panelButton = p.enabled && p.panel ? `
+                const panelButton = (p.enabled || p.id === 'aiying') && p.panel ? `
                     <button type="button" data-plugin-panel="${escapeHtml(p.id)}" class="text-[12px] font-bold text-gray-500 ${panelHover} transition-colors px-3 py-1.5 rounded-lg hover:bg-gray-50 dark:hover:bg-white/5">
                         <i class="fa-solid ${panelIcon} mr-1.5"></i>${escapeHtml(p.panel.button_text)}
                     </button>` : '';

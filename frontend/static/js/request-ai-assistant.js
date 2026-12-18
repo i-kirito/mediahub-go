@@ -699,7 +699,7 @@
                     if (!res.ok || body.status !== 'success') {
                         throw new Error(body.detail || body.message || '影巢检索失败');
                     }
-                    this.hdhiveResults = body.data?.items || [];
+                    this.hdhiveResults = body.data?.items || body.results || [];
                     if (!this.hdhiveResults.length) {
                         this.hdhiveError = '未在影巢找到该作品的 115 资源';
                     }
@@ -710,7 +710,26 @@
                 }
             },
 
-            selectHdhiveCandidate(item) {
+            async selectHdhiveCandidate(item) {
+                if (item.provider === 'aiying') {
+                    if (this.hdhiveSearching) return;
+                    this.hdhiveSearching = true;
+                    this.hdhiveError = '';
+                    try {
+                        const res = await fetch('/api/manage/requests/ai/one-click/execute', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ slug: item.slug })
+                        });
+                        const body = await res.json();
+                        this.hdhiveError = body.message || body.detail || '请核对 115 提交结果';
+                    } catch (_) {
+                        this.hdhiveError = '提交结果待核验，请先检查 115，避免重复提交';
+                    } finally {
+                        this.hdhiveSearching = false;
+                    }
+                    return;
+                }
                 this.transferForm.share_url = item.resource_url || '';
                 this.transferForm.hdhive_slug = item.slug || '';
                 this.transferForm.receive_code = '';

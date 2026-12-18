@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -48,10 +49,6 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 	if !def.Enabled {
 		return nil, ErrPluginDisabled
 	}
-	creator, ok := s.cloud115.(Cloud115OfflineTaskCreator)
-	if !ok {
-		return nil, fmt.Errorf("%w: cloud115 offline task is not supported by the injected client", ErrDependencyNotConfigured)
-	}
 	offlineURL := strings.TrimSpace(req.URL)
 	if offlineURL == "" {
 		return nil, fmt.Errorf("%w: url is required", ErrInvalidArgument)
@@ -68,7 +65,7 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 	}
 	nowStr := formatSQLiteTime(s.nowFn())
 	if dryRun {
-		s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("dry_run offline preview url=%s cid=%s", truncateString(offlineURL, 64), targetCID))
+		s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("dry_run offline preview cid=%s", targetCID))
 		return map[string]any{
 			"status":      "success",
 			"dry_run":     true,
@@ -80,6 +77,10 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 	if s.cloud115 == nil || !s.cloud115.Configured() {
 		return nil, ErrDependencyNotConfigured
 	}
+	creator, ok := s.cloud115.(Cloud115OfflineTaskCreator)
+	if !ok {
+		return nil, fmt.Errorf("%w: cloud115 offline task is not supported by the injected client", ErrDependencyNotConfigured)
+	}
 	if err := s.throttle.Acquire(ctx); err != nil {
 		return nil, err
 	}
@@ -90,8 +91,14 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 		}
 		return nil, err
 	}
+	if res["dry_run"] == true {
+		return map[string]any{"status": "success", "dry_run": true, "submitted": false, "target_cid": targetCID, "executed_at": nowStr}, nil
+	}
+	if res["ok"] != true {
+		return nil, errors.New("115 未确认离线任务")
+	}
 	s.throttle.RecordSuccess()
-	s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("offline task submitted cid=%s url=%s", targetCID, truncateString(offlineURL, 64)))
+	s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("offline task submitted cid=%s", targetCID))
 	return map[string]any{
 		"status":      "success",
 		"dry_run":     false,

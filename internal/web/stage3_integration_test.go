@@ -470,7 +470,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	}
 
 	// ---- 2. Auth, RBAC, and CSRF enforcement on Main (:10307) ----
-	for _, path := range []string{"/api/plugins", "/api/audit/logs", "/api/risk/status", "/api/db/health", "/api/users/list", "/api/manage/requests/list"} {
+	for _, path := range []string{"/api/plugins", "/api/plugins/aiying/status", "/api/plugins/aiying/config", "/api/audit/logs", "/api/risk/status", "/api/db/health", "/api/users/list", "/api/manage/requests/list"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.RemoteAddr = "127.0.0.1:41234"
 		rr := httptest.NewRecorder()
@@ -505,7 +505,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	userCookie := &http.Cookie{Name: auth.DefaultSessionCookieName, Value: userSess.ID}
 
 	// Non-admin must get 403 on all Stage 3 admin endpoints
-	for _, path := range []string{"/api/plugins", "/api/audit/logs", "/api/db/health", "/api/users/list", "/api/manage/requests/list"} {
+	for _, path := range []string{"/api/plugins", "/api/plugins/aiying/status", "/api/plugins/aiying/config", "/api/audit/logs", "/api/db/health", "/api/users/list", "/api/manage/requests/list"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.RemoteAddr = "127.0.0.1:41234"
 		req.AddCookie(userCookie)
@@ -513,6 +513,28 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		mainHandler.ServeHTTP(rr, req)
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("non-admin GET %s expected 403, got %d (%s)", path, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Every Aiying session/search operation must be mounted inside admin RBAC.
+	for _, action := range []string{"config", "send_code", "verify_code", "import_telethon", "logout", "search"} {
+		path := "/api/plugins/aiying/" + action
+		for _, test := range []struct {
+			cookie *http.Cookie
+			code   int
+		}{
+			{nil, http.StatusUnauthorized}, {userCookie, http.StatusForbidden},
+		} {
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:10317"+path, strings.NewReader("{}"))
+			req.Header.Set("Origin", "http://127.0.0.1:10317")
+			if test.cookie != nil {
+				req.AddCookie(test.cookie)
+			}
+			rr := httptest.NewRecorder()
+			mainHandler.ServeHTTP(rr, req)
+			if rr.Code != test.code {
+				t.Fatalf("POST %s returned %d want %d", path, rr.Code, test.code)
+			}
 		}
 	}
 

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var (
@@ -18,11 +19,19 @@ var (
 
 // GetGapSummary aggregates current gap counts, top series, and last scan metadata.
 func (s *Service) GetGapSummary(ctx context.Context) (GapSummary, error) {
-	items, _, err := s.store.ListGapRecords(ctx, GapListFilter{Limit: maxPageLimit * 10, Offset: 0})
-	if err != nil {
-		return GapSummary{}, err
+	var items []GapRecord
+	var meta GapScanMeta
+	var err error
+	if s.nativeGaps(ctx) {
+		var stamp time.Time
+		items, _, stamp, err = s.fbzGaps(ctx, false)
+		meta = nativeGapMeta(items, stamp)
+	} else {
+		items, _, err = s.store.ListGapRecords(ctx, GapListFilter{Limit: maxPageLimit * 10, Offset: 0})
+		if err == nil {
+			meta, err = s.store.GetGapScanMeta(ctx)
+		}
 	}
-	meta, err := s.store.GetGapScanMeta(ctx)
 	if err != nil {
 		return GapSummary{}, err
 	}
@@ -102,7 +111,15 @@ func (s *Service) ListGaps(ctx context.Context, filter GapListFilter) (GapListRe
 	filter.Limit = limit
 	filter.Offset = offset
 
-	items, total, err := s.store.ListGapRecords(ctx, filter)
+	var items []GapRecord
+	var total int
+	var err error
+	if s.nativeGaps(ctx) {
+		items, _, _, err = s.fbzGaps(ctx, false)
+		items, total = filterNativeGaps(items, filter)
+	} else {
+		items, total, err = s.store.ListGapRecords(ctx, filter)
+	}
 	if err != nil {
 		return GapListResponse{}, err
 	}
@@ -117,11 +134,27 @@ func (s *Service) ListGaps(ctx context.Context, filter GapListFilter) (GapListRe
 
 // GetGapScanMeta returns the latest gap scan progress and summary metadata.
 func (s *Service) GetGapScanMeta(ctx context.Context) (GapScanMeta, error) {
+	if s.nativeGaps(ctx) {
+		rows, _, stamp, err := s.fbzGaps(ctx, false)
+		if err != nil {
+			return GapScanMeta{}, err
+		}
+		return nativeGapMeta(rows, stamp), nil
+	}
 	return s.store.GetGapScanMeta(ctx)
 }
 
 // ScanGaps compares Emby TV series episodes against TMDB metadata and persists missing episodes.
 func (s *Service) ScanGaps(ctx context.Context, req GapScanRequest) (GapScanResult, error) {
+	if s.nativeGaps(ctx) {
+		rows, _, stamp, err := s.fbzGaps(ctx, true)
+		if err != nil {
+			return GapScanResult{}, err
+		}
+		meta := nativeGapMeta(rows, stamp)
+		return GapScanResult{Status: "success", ScanID: meta.ScanID, TotalSeries: meta.TotalSeries,
+			ScannedSeries: meta.ScannedSeries, GapSeries: meta.GapSeries, TotalMissing: meta.TotalMissing, Meta: meta}, nil
+	}
 	if s.emby == nil || !s.emby.Configured() {
 		return GapScanResult{}, fmt.Errorf("%w: emby client is required for gap scan", ErrDependencyNotConfigured)
 	}

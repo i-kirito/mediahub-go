@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"mediahub-go/internal/gateway/aiying"
 	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/throttle"
 )
@@ -170,6 +171,7 @@ type Service struct {
 	registryOrder []string
 	registryMap   map[string]PluginDefinition
 
+	aiying   aiyingRuntime
 	configMu sync.Mutex
 	compat   *compatStore
 
@@ -186,6 +188,8 @@ func NewService(opts ...Option) *Service {
 		nowFn:       func() time.Time { return time.Now().UTC() },
 		registryMap: make(map[string]PluginDefinition),
 	}
+	s.aiying.lifetime, s.aiying.stop = context.WithCancel(context.Background())
+	s.aiying.engine = aiying.NewEngine(aiying.OpenGogram)
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -193,6 +197,9 @@ func NewService(opts ...Option) *Service {
 	}
 	s.cipher = newSecretCipher(s.secretKey)
 	s.store = NewStore(s.dbReader, s.dbWriter, s.nowFn)
+	if s.dbWriter != nil {
+		s.aiying.engine.SetQuotaRecorder(s.recordAiyingQuota)
+	}
 	s.compat = newCompatStore(s.dbReader, s.dbWriter, s.nowFn)
 	if s.throttle == nil {
 		s.throttle = throttle.NewBatchThrottle(throttle.Config{
@@ -288,6 +295,10 @@ func (s *Service) EnablePlugin(ctx context.Context, id string) (PluginDefinition
 		s.store.appendLog(ctx, def.ID, "warn", "blocked attempt to enable retired plugin")
 		return PluginDefinition{}, fmt.Errorf("%w: %s", ErrPluginRetired, def.ID)
 	}
+	if def.ID == aiyingID {
+		s.aiying.mu.Lock()
+		defer s.aiying.mu.Unlock()
+	}
 	st, err := s.store.setPluginEnabled(ctx, def.ID, true)
 	if err != nil {
 		return PluginDefinition{}, err
@@ -307,6 +318,13 @@ func (s *Service) DisablePlugin(ctx context.Context, id string) (PluginDefinitio
 	if def.Retired {
 		def.Enabled = false
 		return def, nil
+	}
+	if def.ID == aiyingID {
+		s.aiying.engine.Cancel()
+		s.aiying.mu.Lock()
+		defer s.aiying.mu.Unlock()
+		s.aiying.pending = nil
+		s.clearAiyingCache()
 	}
 	st, err := s.store.setPluginEnabled(ctx, def.ID, false)
 	if err != nil {
@@ -344,11 +362,15 @@ func (s *Service) GetPluginConfig(ctx context.Context, id string) (PluginConfigV
 	if err != nil {
 		return PluginConfigView{}, err
 	}
+	config := sanitizeConfigMap(row.Config, s.cipher)
+	if def.ID == aiyingID {
+		config = s.aiyingConfigView(row.Config, def.Enabled)
+	}
 	return PluginConfigView{
 		PluginID:  def.ID,
 		Enabled:   def.Enabled,
 		Retired:   def.Retired,
-		Config:    sanitizeConfigMap(row.Config, s.cipher),
+		Config:    config,
 		UpdatedBy: row.UpdatedBy,
 		UpdatedAt: row.UpdatedAt,
 	}, nil
@@ -357,6 +379,11 @@ func (s *Service) GetPluginConfig(ctx context.Context, id string) (PluginConfigV
 // SavePluginConfig updates a plugin's configuration, preserving omitted/placeholder secrets
 // and encrypting new secrets with AES-256-GCM (fail-closed if no encryption key is configured).
 func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[string]any, actor string) (PluginConfigView, error) {
+	if strings.EqualFold(strings.TrimSpace(id), aiyingID) {
+		s.aiying.mu.Lock()
+		defer s.aiying.mu.Unlock()
+		return s.saveAiyingConfigLocked(ctx, incoming, actor)
+	}
 	def, err := s.GetPlugin(ctx, id)
 	if err != nil {
 		return PluginConfigView{}, err
@@ -396,11 +423,12 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 		}
 	}
 	s.store.appendLog(ctx, def.ID, "info", "configuration updated")
+	config := sanitizeConfigMap(saved.Config, s.cipher)
 	return PluginConfigView{
 		PluginID:  def.ID,
 		Enabled:   def.Enabled,
 		Retired:   def.Retired,
-		Config:    sanitizeConfigMap(saved.Config, s.cipher),
+		Config:    config,
 		UpdatedBy: saved.UpdatedBy,
 		UpdatedAt: saved.UpdatedAt,
 	}, nil

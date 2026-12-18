@@ -97,6 +97,11 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 	defer s.schemaMu.Unlock()
 
 	ddls := []string{
+		`CREATE TABLE IF NOT EXISTS plugin_aiying_quota (
+			id INTEGER PRIMARY KEY CHECK (id=1),
+			snapshot TEXT NOT NULL,
+			last_query_at TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS plugin_state (
 			plugin_id TEXT PRIMARY KEY,
 			enabled INTEGER NOT NULL DEFAULT 0,
@@ -479,6 +484,10 @@ func (s *Store) getRawConfig(ctx context.Context, pluginID string) (pluginConfig
 }
 
 func (s *Store) saveRawConfig(ctx context.Context, pluginID string, cfg map[string]any, updatedBy string) (pluginConfigRow, error) {
+	return s.saveRawConfigWithState(ctx, pluginID, cfg, updatedBy, nil)
+}
+
+func (s *Store) saveRawConfigWithState(ctx context.Context, pluginID string, cfg map[string]any, updatedBy string, enabled *bool) (pluginConfigRow, error) {
 	if err := s.ensureReady(ctx); err != nil {
 		return pluginConfigRow{}, err
 	}
@@ -492,6 +501,14 @@ func (s *Store) saveRawConfig(ctx context.Context, pluginID string, cfg map[stri
 	if s.writer == nil {
 		s.memMu.Lock()
 		defer s.memMu.Unlock()
+		if enabled != nil {
+			state := s.memStates[pluginID]
+			if state.Retired {
+				return pluginConfigRow{}, ErrPluginRetired
+			}
+			state.Enabled, state.UpdatedAt = *enabled, nowStr
+			s.memStates[pluginID] = state
+		}
 		s.memConfigs[pluginID] = row
 		return row, nil
 	}
@@ -499,21 +516,56 @@ func (s *Store) saveRawConfig(ctx context.Context, pluginID string, cfg map[stri
 	if err != nil {
 		return pluginConfigRow{}, fmt.Errorf("plugins marshal config: %w", err)
 	}
-	if _, err := s.writer.ExecContext(ctx, `
+	if enabled != nil {
+		return s.saveConfigAndState(ctx, pluginID, string(payload), row, *enabled)
+	}
+	if err := upsertPluginConfig(ctx, s.writer, pluginID, string(payload), row); err != nil {
+		return pluginConfigRow{}, err
+	}
+	// Mirror encrypted configuration for legacy readers.
+	_, _ = s.writer.ExecContext(ctx, "UPDATE plugin_state SET config=?,updated_at=? WHERE plugin_id=?", string(payload), nowStr, pluginID)
+	return row, nil
+}
+
+func upsertPluginConfig(ctx context.Context, writer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, pluginID, payload string, row pluginConfigRow) error {
+	if _, err := writer.ExecContext(ctx, `
 		INSERT INTO plugin_configs (plugin_id, config_json, updated_by, updated_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(plugin_id) DO UPDATE SET
 			config_json = excluded.config_json,
 			updated_by = excluded.updated_by,
 			updated_at = excluded.updated_at
-	`, pluginID, string(payload), updatedBy, nowStr); err != nil {
-		return pluginConfigRow{}, fmt.Errorf("plugins save plugin_configs: %w", err)
+	`, pluginID, payload, row.UpdatedBy, row.UpdatedAt); err != nil {
+		return fmt.Errorf("plugins save plugin_configs: %w", err)
 	}
-	// Mirror encrypted/sanitized config JSON to plugin_state.config to stay aligned
-	// with legacy readers and preserve all custom keys.
-	_, _ = s.writer.ExecContext(ctx, `
-		UPDATE plugin_state SET config = ?, updated_at = ? WHERE plugin_id = ?
-	`, string(payload), nowStr, pluginID)
+	return nil
+}
+
+func (s *Store) saveConfigAndState(ctx context.Context, pluginID, payload string, row pluginConfigRow, enabled bool) (pluginConfigRow, error) {
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return pluginConfigRow{}, err
+	}
+	defer tx.Rollback()
+	if err = upsertPluginConfig(ctx, tx, pluginID, payload, row); err != nil {
+		return pluginConfigRow{}, err
+	}
+	result, err := tx.ExecContext(ctx, "UPDATE plugin_state SET config=?,enabled=?,updated_at=? WHERE plugin_id=? AND retired=0", payload, enabled, row.UpdatedAt, pluginID)
+	if err != nil {
+		return pluginConfigRow{}, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return pluginConfigRow{}, err
+	}
+	if changed != 1 {
+		return pluginConfigRow{}, ErrNotFound
+	}
+	if err = tx.Commit(); err != nil {
+		return pluginConfigRow{}, err
+	}
 	return row, nil
 }
 

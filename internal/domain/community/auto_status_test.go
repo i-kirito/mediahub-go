@@ -9,6 +9,7 @@ import (
 
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/domain/community"
+	"mediahub-go/internal/domain/resources"
 )
 
 type stubAutoStatusProvider struct {
@@ -101,5 +102,57 @@ func TestAdminAutoStatusReturnsLegacyShape(t *testing.T) {
 	m = assertSuccessStatus(t, "auto-status empty", rec)
 	if d, _ := m["data"].(map[string]any); d == nil || len(d) != 0 {
 		t.Fatalf("expected empty data map, got %v", m["data"])
+	}
+}
+
+func TestRequestSourcesUseSameRouterForProbeSearchAndTransfer(t *testing.T) {
+	svc := community.NewService()
+	hdCalls, aiyingCalls, transferCalls := 0, 0, 0
+	router := &resources.MultiSourceRouter{
+		HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+			hdCalls++
+			return []map[string]any{{"title": "Severance S01E01", "validate_status": "valid"}}, nil
+		},
+		Aiying: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+			aiyingCalls++
+			if q.TMDBID != 66 || q.Season != 2 || q.Title != "Severance" {
+				t.Errorf("scope lost: %#v", q)
+			}
+			return []map[string]any{{"slug": "aiying:cached-resource", "title": "Severance S02E03"}}, nil
+		},
+		AcceptHDHive: community.HDHiveResourceMatches,
+	}
+	svc.AttachResourceRouter(router, func(_ context.Context, slug string) (map[string]any, error) {
+		transferCalls++
+		if slug != "aiying:cached-resource" {
+			t.Errorf("wrong slug %s", slug)
+		}
+		return map[string]any{"status": "success", "provider": "aiying"}, nil
+	})
+	r := chi.NewRouter()
+	svc.MountAdminRoutes(r)
+	admin := &auth.Principal{UserID: "admin", Role: "admin"}
+	query := map[string]any{"media_type": "tv", "tmdb_id": 66, "season": 2, "title": "Severance", "episodes": []int{3}}
+	rec := doJSONReq(t, r, http.MethodPost, "/api/manage/requests/auto-status", map[string]any{"items": []any{query}}, admin)
+	m := assertSuccessStatus(t, "auto-status", rec)
+	data := m["data"].(map[string]any)["tv:66:2"].(map[string]any)
+	if data["matched_provider"] != "aiying" || data["hdhive"].(map[string]any)["status"] != "available" ||
+		len(data["aiying"].([]any)) != 1 {
+		t.Fatalf("probe lost candidate or legacy shape: %#v", data)
+	}
+	rec = doJSONReq(t, r, http.MethodPost, "/api/manage/requests/resources/search", query, admin)
+	m = assertSuccessStatus(t, "resource search", rec)
+	if m["matched_provider"] != "aiying" || m["fallback_used"] != true || m["fallback_reason"] != "no_match" {
+		t.Fatalf("wrong route result: %#v", m)
+	}
+	rec = doJSONReq(t, r, http.MethodPost, "/api/manage/requests/ai/one-click/execute", map[string]any{"slug": "aiying:cached-resource", "dry_run": true}, admin)
+	m = assertSuccessStatus(t, "dry transfer", rec)
+	if m["dry_run"] != true || transferCalls != 0 {
+		t.Fatal("dry-run transfer escaped")
+	}
+	rec = doJSONReq(t, r, http.MethodPost, "/api/manage/requests/ai/one-click/execute", map[string]any{"slug": "aiying:cached-resource"}, admin)
+	assertSuccessStatus(t, "Aiying one click", rec)
+	if hdCalls != 2 || aiyingCalls != 2 || transferCalls != 1 {
+		t.Fatalf("receipts: HD=%d Aiying=%d transfer=%d", hdCalls, aiyingCalls, transferCalls)
 	}
 }

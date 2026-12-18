@@ -883,6 +883,9 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 		}
 		return nil, err
 	}
+	if res == nil || !res.Success {
+		return nil, errors.New("115 未确认转存")
+	}
 	s.throttle.RecordSuccess()
 	strmRebuilt := false
 	if boolPtrVal(req.RebuildSTRM, true) && s.cms != nil && s.cms.Configured() {

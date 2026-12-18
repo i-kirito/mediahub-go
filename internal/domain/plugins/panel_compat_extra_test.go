@@ -34,6 +34,7 @@ func TestAuthenticPluginConfigSchemasAndHideConfig(t *testing.T) {
 	}
 	hideExpected := map[string]bool{
 		"emby_restart": true,
+		"aiying":       true,
 		"hdhive":       true,
 		"user_backup":  true,
 	}

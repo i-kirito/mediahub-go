@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/domain/resources"
 )
 
 // adminPosterClient fetches TMDB posters server-side so the browser never has
@@ -21,6 +23,7 @@ import (
 var adminPosterClient = &http.Client{Timeout: 10 * time.Second}
 
 func (s *Service) mountRequestsAdminCompatRoutes(r chi.Router) {
+	r.Post("/api/manage/requests/resources/search", s.handleAdminResourceSearch)
 	// 1. Admin Requests list + badge + batch + posters + episodes
 	r.Get("/api/manage/requests", s.handleAdminRequestsCompatList)
 	r.Post("/api/manage/requests/batch", s.handleAdminRequestsBatch)
@@ -1086,9 +1089,23 @@ func (s *Service) handleAdminAIHDHiveSearch(w http.ResponseWriter, r *http.Reque
 		Season    int    `json:"season"`
 		MediaType string `json:"media_type"`
 		Title     string `json:"title"`
+		Keyword   string `json:"keyword"`
+		Episodes  []int  `json:"episodes"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if s.resourceRouter != nil {
+		out := s.resourceRouter.Search(r.Context(), resources.Query{
+			TMDBID: int(body.TMDBID), Title: firstNonEmptyStr(body.Title, body.Keyword), MediaType: body.MediaType,
+			Season: body.Season, Episodes: body.Episodes, Limit: 20,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": map[string]any{"items": out.Items},
+			"results": out.Items, "total": len(out.Items), "matched_provider": out.MatchedProvider,
+			"fallback_used": out.FallbackUsed, "fallback_reason": out.FallbackReason,
+			"attempted_providers": out.AttemptedProviders, "hdhive": out.HDHiveRows,
+		})
 		return
 	}
 	var seasonPtr *int
@@ -1146,14 +1163,21 @@ func (s *Service) handleAdminAIOneClickExecute(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var body struct {
-		TMDBID    int64  `json:"tmdb_id"`
-		Season    int    `json:"season"`
-		MediaType string `json:"media_type"`
-		Title     string `json:"title"`
-		DryRun    bool   `json:"dry_run"`
+		TMDBID     int64  `json:"tmdb_id"`
+		Season     int    `json:"season"`
+		MediaType  string `json:"media_type"`
+		Title      string `json:"title"`
+		DryRun     bool   `json:"dry_run"`
+		Slug       string `json:"slug"`
+		HDHiveSlug string `json:"hdhive_slug"`
 	}
 	if err := decodeRequiredJSON(r, &body); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	slug := firstNonEmptyStr(body.Slug, body.HDHiveSlug)
+	if strings.HasPrefix(slug, "aiying:") {
+		s.sendAiyingRequestResource(w, r, slug, body.DryRun)
 		return
 	}
 	if body.TMDBID <= 0 {
@@ -1339,20 +1363,29 @@ func (s *Service) handleAdminAutoStatus(w http.ResponseWriter, r *http.Request) 
 		if mpErr {
 			mp = moviePilotStatusError()
 		}
-		hdhive := hdhiveStatusError()
-		if s.autoStatus != nil {
+		state := AutoStatusState{MP: mp, HDHive: hdhiveStatusError(), CheckedAt: checkedAt}
+		if s.resourceRouter != nil {
+			out := s.resourceRouter.Search(r.Context(), resources.Query{
+				Title: item.Title, TMDBID: int(item.TMDBID), MediaType: item.MediaType, Season: item.Season, Episodes: item.Episodes, Limit: 20,
+			})
+			state.Resources = &out
+			state.MatchedProvider = out.MatchedProvider
+			if _, attempted := out.Reasons[resources.HDHive]; !attempted || out.HDHiveRows != nil || out.Reasons[resources.HDHive] == resources.NoMatch {
+				state.HDHive = hdhiveStatus(out.HDHiveRows, item.Season, item.Episodes)
+			}
+			if out.MatchedProvider == resources.Aiying {
+				state.Aiying = out.Items
+				state.HDHive = map[string]any{"status": "available", "label": "爱影有 " + strconv.Itoa(len(out.Items)) + " 条资源",
+					"detail": "支持 115 转存或离线", "count": len(out.Items), "valid_count": len(out.Items), "matched_count": len(out.Items),
+					"matched_provider": resources.Aiying}
+			}
+		} else if s.autoStatus != nil {
 			results, err := s.autoStatus.HDHiveResults(r.Context(), item)
-			if err != nil {
-				hdhive = hdhiveStatusError()
-			} else {
-				hdhive = hdhiveStatus(results, item.Season, item.Episodes)
+			if err == nil {
+				state.HDHive = hdhiveStatus(results, item.Season, item.Episodes)
 			}
 		}
-		data[item.Key] = AutoStatusState{
-			MP:        mp,
-			HDHive:    hdhive,
-			CheckedAt: checkedAt,
-		}
+		data[item.Key] = state
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",

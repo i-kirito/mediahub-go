@@ -9,6 +9,13 @@ import (
 // Cloud115CallbackTarget uses the plugin's default CID or its sole named
 // folder. A list without a default needs an explicit choice in the web UI.
 func (s *Service) Cloud115CallbackTarget(ctx context.Context, offline bool) (cid, name string, err error) {
+	if offline && !s.configBool(ctx, "cloud115", "auto_offline", false) {
+		return "", "", fmt.Errorf("%w: 115 自动离线下载未开启", ErrInvalidArgument)
+	}
+	return s.cloud115Target(ctx, offline)
+}
+
+func (s *Service) cloud115Target(ctx context.Context, offline bool) (cid, name string, err error) {
 	def, err := s.GetPlugin(ctx, "cloud115")
 	if err != nil {
 		return "", "", err
@@ -27,9 +34,6 @@ func (s *Service) Cloud115CallbackTarget(ctx context.Context, offline bool) (cid
 	folders := get("folders")
 	cid = get("target_cid")
 	if offline {
-		if !s.configBool(ctx, "cloud115", "auto_offline", false) {
-			return "", "", fmt.Errorf("%w: 115 自动离线下载未开启", ErrInvalidArgument)
-		}
 		if offlineFolders := get("offline_folders"); offlineFolders != "" {
 			folders = offlineFolders
 			cid = ""

@@ -1313,7 +1313,7 @@
                             <!-- HDHive Candidate Results -->
                             <div x-show="hdhiveError" class="mh-alert mh-alert-amber" x-text="hdhiveError"></div>
                             <div x-show="hdhiveResults.length" class="space-y-2.5 pt-3 border-t border-gray-200 dark:border-white/10">
-                                <p class="mh-t2 text-[12px] font-bold">影巢 115 候选资源（按 AI 匹配度排序，点击直接生成预览）：</p>
+                                <p class="mh-t2 text-[12px] font-bold">候选资源</p>
                                 <div class="max-h-60 overflow-y-auto mac-scrollbar space-y-2 pr-1">
                                     <template x-for="(res, idx) in hdhiveResults" :key="res.slug || idx">
                                         <div class="mh-cand-card p-3 flex items-center justify-between gap-2.5">
@@ -1321,11 +1321,13 @@
                                                 <div class="mh-t1 text-[12px] font-bold truncate" x-text="res.title"></div>
                                                 <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
                                                     <span class="mh-badge" :class="res.is_free ? 'mh-badge-emerald' : 'mh-badge-amber'" x-text="res.is_free ? '免费/已解锁' : ((res.unlock_points || 0) + ' 积分')"></span>
+                                                    <span class="mh-badge" x-text="res.provider === 'aiying' ? (res.resource_kind === 'ed2k' ? '爱影 ED2K' : '爱影 115') : '影巢'"></span>
+                                                    <span x-show="res.fallback_used" class="mh-badge">自动兜底</span>
                                                     <span x-show="res.share_size" class="mh-mono-pill" x-text="res.share_size || ''"></span>
-                                                    <span class="mh-badge mh-badge-indigo font-mono" x-text="'AI评分 ' + (res.ai_score ?? '-')"></span>
+                                                    <span x-show="res.ai_score != null" class="mh-badge mh-badge-indigo font-mono" x-text="'AI评分 ' + res.ai_score"></span>
                                                 </div>
                                             </div>
-                                            <button type="button" @click="selectHdhiveCandidate(res)" class="mh-btn mh-btn-violet shrink-0 px-3.5 py-2 text-[12px]">选用并预览</button>
+                                            <button type="button" @click="selectHdhiveCandidate(res)" :disabled="hdhiveSearching" class="mh-btn mh-btn-violet shrink-0 px-3.5 py-2 text-[12px]" x-text="res.provider === 'aiying' ? (res.resource_kind === 'ed2k' ? '提交 115 离线' : '转存到 115') : '选用并预览'"></button>
                                         </div>
                                     </template>
                                 </div>

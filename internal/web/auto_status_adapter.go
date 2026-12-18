@@ -49,7 +49,7 @@ func NewAutoStatusAdapter(mp any, hd any) *AutoStatusAdapter {
 // ready when the client is configured; HDHive is ready when the plugin service
 // reports a usable credential (CMS RE0 account when using the CMS gateway).
 func (a *AutoStatusAdapter) AutoCapabilities(ctx context.Context) map[string]bool {
-	out := map[string]bool{"moviepilot": false, "hdhive": false}
+	out := map[string]bool{"moviepilot": false, "hdhive": false, "aiying": false}
 	if a == nil {
 		return out
 	}
@@ -59,6 +59,9 @@ func (a *AutoStatusAdapter) AutoCapabilities(ctx context.Context) map[string]boo
 		} else {
 			out["moviepilot"] = true
 		}
+	}
+	if p, ok := a.hdhive.(interface{ AiyingReady(context.Context) bool }); ok {
+		out["aiying"] = p.AiyingReady(ctx)
 	}
 	if a.hdhive != nil {
 		if c, ok := a.hdhive.(interface {

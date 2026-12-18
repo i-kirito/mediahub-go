@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/auth"
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/gateway/telegram"
 	"mediahub-go/internal/platform/config"
@@ -257,6 +258,8 @@ func WithNotifyReloader(fn func(ctx context.Context, settings map[string]any, bl
 // Service implements the MediaHub community portal, requests, announcements,
 // user inbox/feedback, MOMO code search/unlock/push, and points/checkin domain.
 type Service struct {
+	resourceRouter    *resources.MultiSourceRouter
+	transferAiying    func(context.Context, string) (map[string]any, error)
 	dbReader          *sql.DB
 	dbWriter          *sql.DB
 	store             *Store

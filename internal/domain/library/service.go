@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/platform/logx"
 )
 
@@ -170,6 +171,11 @@ type Service struct {
 	cms               CMSClient
 	cloud115          Cloud115Client
 	gapResources      []GapResourceSearcher
+	resourceRouter    *resources.MultiSourceRouter
+	aiyingTransfers   AiyingTransfers
+	aiyingTransferMu  sync.Mutex
+	fbz               FBZMissingClient
+	fbzCache          fbzGapCache
 	gapOffline        GapOfflineSubmitter
 	refinerSearcher   RefinerSearcher
 	refinerTransferer RefinerTransferer

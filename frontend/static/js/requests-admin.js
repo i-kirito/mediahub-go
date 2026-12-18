@@ -177,6 +177,7 @@ function renderRequestAutoCapabilities(payload) {
     const items = [
         ['fa-robot', 'MoviePilot', capabilities.moviepilot ? '已就绪' : '未配置', capabilities.moviepilot],
         ['fa-cloud', '影巢', capabilities.hdhive ? '已就绪' : '未授权', capabilities.hdhive],
+        ['fa-magnifying-glass', '爱影', capabilities.aiying ? '已就绪' : '未授权', capabilities.aiying],
         ['fa-list-check', '活动任务', String(Number(stats.active || 0)), true],
         ['fa-user-gear', '待人工', String(Number(stats.manual_required || 0)), Number(stats.manual_required || 0) === 0],
     ];
@@ -1764,13 +1765,14 @@ document.addEventListener('keydown', event => {
                 const modal = this.hdhiveModal;
 
                 try {
-                    const params = new URLSearchParams({
-                        keyword: String(item.title || ''),
-                        tmdb_id: String(item.tmdb_id || 0),
-                        media_type: mediaType
-                    });
-                    const res = await fetch(`/api/refiner/search/hdhive?${params.toString()}`, {
-                        headers: { 'Accept': 'application/json' }
+                    const res = await fetch('/api/manage/requests/resources/search', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                        body: JSON.stringify({
+                            title: item.title || '', tmdb_id: Number(item.tmdb_id || 0), media_type: mediaType,
+                            season: modal.targetSeason, episodes: Array.isArray(item.episodes) ? item.episodes.map(Number).filter(Number.isInteger) : [],
+                            limit: 20
+                        })
                     });
                     const data = await res.json();
                     if (this.hdhiveModal !== modal || !modal.open) return;
@@ -1793,7 +1795,8 @@ document.addEventListener('keydown', event => {
                         index: index,
                         ui_title: r.title || '未知资源',
                         ui_size: r.share_size || '未知大小',
-                        ui_site: '影巢115',
+                        ui_site: r.provider === 'aiying' ? (r.resource_kind === 'ed2k' ? '爱影 ED2K' : '爱影 115') : '影巢115',
+                        provider: r.provider,
                         ui_seeders: r.unlock_points || 0,
                         match_score: r.is_unlocked ? 100 : (r.unlock_points === 0 || r.unlock_points === null ? 90 : 80),
                         hdhive_info: {
@@ -1812,6 +1815,7 @@ document.addEventListener('keydown', event => {
                             unlock_points: r.unlock_points
                         },
                         ui_labels: [
+                            r.fallback_used ? '自动兜底' : '',
                             r.is_official ? '官方' : '',
                             r.validate_status === 'valid' ? '有效' : '',
                             r.is_unlocked ? '✅已解锁' : (r.unlock_points === 0 || r.unlock_points === null ? '🆓免费' : `🔴${r.unlock_points}积分`),
@@ -1956,7 +1960,7 @@ document.addEventListener('keydown', event => {
                 modal.isSubmitting = true;
                 this.hdhiveResourceStates[key] = {status:'submitting', message:'正在提交解锁转存请求…'};
                 try {
-                    const payload = {slug:resource.slug, result:resource,
+                    const payload = {slug:resource.slug, source:resource.provider, result:resource,
                         series_name:modal.targetTitle || '', title:resource.ui_title || resource.title || modal.targetTitle || '',
                         tmdb_id:modal.targetTmdbId, season:modal.targetSeason, mark_request_pending:true};
                     if (folderCid !== null) Object.assign(payload, {folder_id:String(folderCid), folder_cid:folderCid});
@@ -1966,6 +1970,14 @@ document.addEventListener('keydown', event => {
                     });
                     const body = await response.json();
                     const data = body.data && typeof body.data === 'object' ? body.data : {};
+                    if (resource.provider === 'aiying') {
+                        this.hdhiveResourceStates[key] = {
+                            status: response.ok && body.status === 'success' ? (body.dry_run ? 'preview' : 'success') : 'uncertain',
+                            message: body.message || '请核对 115 提交结果'
+                        };
+                        if (response.ok && !body.dry_run) this.loadData();
+                        return;
+                    }
                     if (body.status === 'need_folder') {
                         this.hdhiveResourceStates[key] = {status:'folder', message:'请选择转存文件夹'};
                         if (this.hdhiveModal === modal && modal.open) this.showFolderSelect(body.folders || data.folders, resource.slug, resource, modal);

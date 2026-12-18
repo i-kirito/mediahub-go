@@ -1,0 +1,168 @@
+package plugins
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+
+	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/aiying"
+)
+
+func TestAiyingSecretsEncryptedMaskedPreservedAndCleared(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	s := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithSecretKey([]byte("offline-encryption-fixture")))
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s.AiyingReady(ctx) {
+		t.Fatal("Aiying should be disabled by default")
+	}
+	raw := append([]byte{2}, net.ParseIP("192.0.2.1").To4()...)
+	raw = append(raw, 1, 187)
+	raw = append(raw, []byte(strings.Repeat("k", 256))...)
+	telethon := "1" + base64.RawURLEncoding.EncodeToString(raw)
+	session, err := aiying.ImportString(telethon, 42)
+	if err != nil {
+		t.Fatal("test session could not be encoded")
+	}
+	hash := "prefix-fixture-hash-suffix"
+	router := s.Routes()
+	assertSafe := func(body string) {
+		t.Helper()
+		for _, value := range []string{telethon, session, hash, "prefix-", "-suffix", strings.Repeat("k", 32)} {
+			if strings.Contains(body, value) {
+				t.Fatal("session data leaked")
+			}
+		}
+	}
+	configure := doJSONReq(t, router, http.MethodPost, "/api/plugins/aiying/config", map[string]any{
+		"enabled": true, "api_id": 42, "api_hash": hash, "session_string": telethon,
+		"allow_whole_season_for_partial": false,
+	})
+	if configure.Code != 200 {
+		t.Fatalf("configuration returned %d %s", configure.Code, configure.Body.String())
+	}
+	assertSafe(configure.Body.String())
+	read := func() map[string]any {
+		t.Helper()
+		get := doJSONReq(t, router, http.MethodGet, "/api/plugins/aiying/config", nil)
+		assertSafe(get.Body.String())
+		var out struct{ Config map[string]any }
+		if get.Code != 200 || json.Unmarshal(get.Body.Bytes(), &out) != nil {
+			t.Fatal("could not read settings")
+		}
+		return out.Config
+	}
+	get := read()
+	if get["has_session"] != true || get["api_hash"] != "****" || get["session_string"] != "****" ||
+		get["enabled"] != true || get["allow_whole_season_for_partial"] != false {
+		t.Fatalf("unexpected settings: %+v", get)
+	}
+	first, err := s.store.getRawConfig(ctx, "aiying")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, plain := range map[string]string{"api_hash": hash, "session_string": session} {
+		encrypted, _ := first.Config[key].(string)
+		assertSafe(encrypted)
+		if !strings.HasPrefix(encrypted, encPrefix) {
+			t.Fatalf("%s not encrypted", key)
+		}
+		if decoded, ok := s.cipher.decrypt(encrypted); !ok || decoded != plain {
+			t.Fatalf("%s not recoverable", key)
+		}
+	}
+	update := doJSONReq(t, router, http.MethodPost, "/api/plugins/aiying/config", map[string]any{"api_hash": "", "session_string": "", "max_pages": 4})
+	if update.Code != 200 {
+		t.Fatal(update.Body.String())
+	}
+	second, err := s.store.getRawConfig(ctx, "aiying")
+	if err != nil || first.Config["api_hash"] != second.Config["api_hash"] || first.Config["session_string"] != second.Config["session_string"] {
+		t.Fatal("blank fields changed stored secrets")
+	}
+	invalid := doJSONReq(t, router, http.MethodPost, "/api/plugins/aiying/import_telethon", map[string]any{"session_string": "private-invalid"})
+	if invalid.Code != 400 || strings.Contains(invalid.Body.String(), "private-invalid") {
+		t.Fatal("invalid secret echoed")
+	}
+	logout := doJSONReq(t, router, http.MethodPost, "/api/plugins/aiying/logout", map[string]any{})
+	if logout.Code != 200 {
+		t.Fatal(logout.Body.String())
+	}
+	if cfg := read(); cfg["has_session"] != false || cfg["has_api_hash"] != true {
+		t.Fatal("logout did not clear only the saved session")
+	}
+	status := doJSONReq(t, router, http.MethodGet, "/api/plugins/aiying/status", nil)
+	assertSafe(status.Body.String())
+	if !strings.Contains(status.Body.String(), "signed_out") {
+		t.Fatal(status.Body.String())
+	}
+}
+
+type quotaFixtureConversation struct{}
+
+func (quotaFixtureConversation) Send(context.Context, string) (int32, error) { return 1, nil }
+func (quotaFixtureConversation) Next(context.Context, int32, *aiying.Message) (aiying.Message, error) {
+	return aiying.Message{ID: 2, Text: "Fixture https://115.com/s/fixture"}, nil
+}
+func (quotaFixtureConversation) Click(context.Context, aiying.Message, aiying.Button) error {
+	return nil
+}
+func (quotaFixtureConversation) Close() {}
+
+func TestAiyingDailyQuotaSurvivesReconstruction(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	opens := 0
+	newService := func() *Service {
+		return NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithSecretKey([]byte("fixture-only")),
+			WithAiyingConversation(func(context.Context, aiying.Config) (aiying.Conversation, error) {
+				opens++
+				return quotaFixtureConversation{}, nil
+			}))
+	}
+	s := newService()
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	raw := append([]byte{2}, net.ParseIP("192.0.2.1").To4()...)
+	raw = append(raw, 1, 187)
+	raw = append(raw, []byte(strings.Repeat("k", 256))...)
+	if _, err := s.SavePluginConfig(ctx, "aiying", map[string]any{"enabled": true, "api_id": 42, "api_hash": "fixture",
+		"session_string": "1" + base64.RawURLEncoding.EncodeToString(raw), "daily_quota_limit": 1}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	q := resources.Query{Title: "Fixture", MediaType: "movie"}
+	if rows, err := s.SearchAiying(ctx, q); err != nil || len(rows) != 1 {
+		t.Fatalf("initial search %v %v", rows, err)
+	}
+	s.CloseAiying()
+	reopened := newService()
+	if _, err := reopened.SearchAiying(ctx, q); !errors.Is(err, resources.QuotaExhausted) || opens != 1 {
+		t.Fatalf("restart let the search escape quota: %v (%d opens)", err, opens)
+	}
+}
+
+func TestHDHiveResourceFiltersOnPointsAndAuthorization(t *testing.T) {
+	ctx := context.Background()
+	account := &hdhiveTestAccountProvider{info: map[string]any{"authorized": true, "points": 2}}
+	svc := NewService(WithHDHiveClient(account))
+	q := resources.Query{Title: "Dune", TMDBID: 42, MediaType: "movie"}
+	if _, err := svc.SearchHDHiveResources(ctx, q); !errors.Is(err, resources.PointsExceeded) {
+		t.Fatalf("low balance got %v", err)
+	}
+	account.info["points"] = 5
+	if rows, err := svc.SearchHDHiveResources(ctx, q); err != nil || len(rows) != 1 || rows[0]["unlock_points"] != 5 {
+		t.Fatalf("valid budget got %v / %v", rows, err)
+	}
+	account.info["authorized"] = false
+	if _, err := svc.SearchHDHiveResources(ctx, q); !errors.Is(err, resources.Unauthorized) {
+		t.Fatalf("unauthorized got %v", err)
+	}
+}

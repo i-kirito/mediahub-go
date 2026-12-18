@@ -23,6 +23,7 @@ import (
 	"mediahub-go/internal/domain/notify"
 	"mediahub-go/internal/domain/ops"
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/sysops"
 	"mediahub-go/internal/edge"
 	"mediahub-go/internal/gateway/cloud115"
@@ -480,6 +481,7 @@ func run() error {
 	librarySvc := library.NewService(
 		library.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		library.WithEmbyClient(web.NewEmbyLibraryAdapter(embyClient)),
+		library.WithFBZMissingClient(embyClient),
 		library.WithTMDBClient(web.NewTMDBLibraryAdapter(tmdbClient)),
 		library.WithCMSClient(web.NewCMSLibraryAdapter(cmsClient, stage2DryRun)),
 		library.WithCloud115Client(web.NewCloud115LibraryAdapter(cloud115Client, stage2DryRun)),
@@ -721,6 +723,7 @@ func run() error {
 		plugins.WithHDHiveClient(refinerHDHive),
 		plugins.WithUserDirectory(web.NewEmbyUserDirAdapter(embyClient, stage3DryRun)),
 		plugins.WithTelegramClient(web.NewTGChannelAdapter(cfg.ProxyURL)),
+		plugins.WithAiyingProxy(cfg.ProxyURL),
 		plugins.WithReportProvider(web.NewPlaybackReportAdapter(playbackReader)),
 		plugins.WithLogger(logger),
 	)
@@ -747,6 +750,12 @@ func run() error {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}
 	pluginsSvc.StartHDHiveAutoCheckin(ctx)
+	resourceRouter := &resources.MultiSourceRouter{
+		Order: librarySvc.ResourceSourceOrder, Aiying: pluginsSvc.SearchAiying, HDHive: pluginsSvc.SearchHDHiveResources,
+		AcceptHDHive: community.HDHiveResourceMatches,
+	}
+	librarySvc.AttachResourceRouter(resourceRouter, pluginsSvc)
+	communitySvc.AttachResourceRouter(resourceRouter, librarySvc.TransferAiyingResource)
 
 	// 洗版转存目标目录复用 cloud115 插件的 target_cid（插件服务建好后才能读到）。
 	refinerAdapter.SetTargetCIDProvider(func() string {
@@ -855,6 +864,7 @@ func run() error {
 	cleanupBackground := func() {
 		cancelRun()
 		pluginsSvc.StopHDHiveAutoCheckin()
+		pluginsSvc.CloseAiying()
 		communitySvc.StopBotRuntime()
 		communitySvc.StopQuickImportWorker()
 		routesReloader.Wait()

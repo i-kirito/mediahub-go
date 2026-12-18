@@ -14,6 +14,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/emby"
 )
 
 var safeGapIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
@@ -154,6 +157,10 @@ func (s *Service) handleGapScanStart(w http.ResponseWriter, r *http.Request) {
 	_ = decodeOptionalJSON(r, &req)
 	res, err := s.ScanGaps(r.Context(), req)
 	if err != nil {
+		if s.nativeGaps(r.Context()) {
+			s.writeFBZError(w, err)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "success",
 			"message": "扫描已完成（受限/离线降级）",
@@ -178,6 +185,10 @@ func (s *Service) handleGapScanStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleGapScanProgress(w http.ResponseWriter, r *http.Request) {
+	if s.nativeGaps(r.Context()) {
+		s.fbzProgress(w, r)
+		return
+	}
 	meta, _ := s.GetGapScanMeta(r.Context())
 	results := s.loadLegacyGapCacheResults(r.Context())
 	if results == nil {
@@ -338,7 +349,11 @@ func firstNonEmptyString(values ...string) string {
 }
 
 func (s *Service) handleGapScanVerify(w http.ResponseWriter, r *http.Request) {
-	summary, _ := s.GetGapSummary(r.Context())
+	summary, err := s.GetGapSummary(r.Context())
+	if err != nil && s.nativeGaps(r.Context()) {
+		s.writeFBZError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"message": "缺集核验完成",
@@ -352,7 +367,17 @@ func (s *Service) handleGapScanSeries(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "剧集 ID 无效"})
 		return
 	}
-	list, _ := s.ListGaps(r.Context(), GapListFilter{SeriesID: seriesID, Limit: 200})
+	if s.nativeGaps(r.Context()) {
+		if _, _, _, err := s.fbzGaps(r.Context(), true); err != nil {
+			s.writeFBZError(w, err)
+			return
+		}
+	}
+	list, err := s.ListGaps(r.Context(), GapListFilter{SeriesID: seriesID, Limit: 200})
+	if err != nil && s.nativeGaps(r.Context()) {
+		s.writeFBZError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":    "success",
 		"series_id": seriesID,
@@ -370,7 +395,17 @@ func (s *Service) handleGapRefreshSeries(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	sid := strings.TrimSpace(body.SeriesID)
-	list, _ := s.ListGaps(r.Context(), GapListFilter{SeriesID: sid, Limit: 200})
+	if s.nativeGaps(r.Context()) {
+		if _, _, _, err := s.fbzGaps(r.Context(), true); err != nil {
+			s.writeFBZError(w, err)
+			return
+		}
+	}
+	list, err := s.ListGaps(r.Context(), GapListFilter{SeriesID: sid, Limit: 200})
+	if err != nil && s.nativeGaps(r.Context()) {
+		s.writeFBZError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":    "success",
 		"series_id": sid,
@@ -383,9 +418,11 @@ func (s *Service) handleGapRefreshSeries(w http.ResponseWriter, r *http.Request)
 
 func (s *Service) handleGapGetConfig(w http.ResponseWriter, r *http.Request) {
 	cfg := map[string]any{
-		"excluded_libraries":   []string{},
-		"cache_interval_hours": 12,
-		"auto_scan_enabled":    false,
+		"gap_data_source":       selfScan,
+		"resource_source_order": resources.DefaultOrder,
+		"excluded_libraries":    []string{},
+		"cache_interval_hours":  12,
+		"auto_scan_enabled":     false,
 	}
 	if s.dbReader != nil {
 		_ = s.ensureGapsCompatSchema(r.Context())
@@ -416,16 +453,20 @@ func (s *Service) handleGapSaveConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
 		return
 	}
-	if s.dbWriter != nil {
-		_ = s.ensureGapsCompatSchema(r.Context())
-		for k, v := range body {
-			k = strings.TrimSpace(k)
-			if k == "" {
-				continue
-			}
-			raw, _ := json.Marshal(v)
-			_, _ = s.dbWriter.ExecContext(r.Context(), `INSERT OR REPLACE INTO gap_config (key, value) VALUES (?, ?)`, k, string(raw))
+	if source, ok := body["gap_data_source"]; ok && source != selfScan && source != fbzNative {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_gap_source", "缺集数据来源无效")
+		return
+	}
+	if raw, ok := body["resource_source_order"]; ok {
+		order, _ := raw.(string)
+		if !resources.ValidOrder(order) {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_resource_order", "多源搜索优先级无效")
+			return
 		}
+	}
+	if err := s.saveGapSettings(r.Context(), body); err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "gap_config_write", "无法保存缺集配置")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
@@ -807,15 +848,23 @@ func (s *Service) handleGapSearchMP(w http.ResponseWriter, r *http.Request) {
 // Body: {"query"|"keyword"|"series_name": "...", "limit": 20}
 func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Query      string `json:"query"`
-		Keyword    string `json:"keyword"`
-		Title      string `json:"title"`
-		SeriesName string `json:"series_name"`
-		Limit      int    `json:"limit"`
+		Query           string     `json:"query"`
+		Keyword         string     `json:"keyword"`
+		Title           string     `json:"title"`
+		SeriesName      string     `json:"series_name"`
+		Limit           int        `json:"limit"`
+		TMDBID          emby.FBZID `json:"tmdb_id"`
+		SeriesID        emby.FBZID `json:"series_id"`
+		Season          int        `json:"season"`
+		Episodes        []int      `json:"episodes"`
+		Type            string     `json:"type"`
+		MediaType       string     `json:"media_type"`
+		Source          string     `json:"source"`
+		MaxUnlockPoints *int       `json:"max_unlock_points"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body)
 	q := strings.TrimSpace(firstNonEmptyString(body.Query, body.Keyword, body.Title, body.SeriesName))
-	if q == "" {
+	if q == "" && body.TMDBID == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": []any{}, "results": []any{}})
 		return
 	}
@@ -827,8 +876,12 @@ func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) 
 		items []any
 		err   string
 	}
-	ch := make(chan providerOut, len(s.gapResources))
-	for _, rs := range s.gapResources {
+	aux := s.gapResources
+	if body.Source == "aiying" || body.Source == "hdhive" {
+		aux = nil
+	}
+	ch := make(chan providerOut, len(aux))
+	for _, rs := range aux {
 		go func(rs GapResourceSearcher) {
 			ctx, cancel := context.WithTimeout(r.Context(), 240*time.Second)
 			defer cancel()
@@ -885,7 +938,18 @@ func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) 
 	}
 	data := make([]any, 0)
 	providers := make([]map[string]any, 0)
-	for i := 0; i < len(s.gapResources); i++ {
+	var routed resources.Result
+	if s.resourceRouter != nil && body.Source != "hhkan" {
+		tmdbID, _ := strconv.Atoi(string(body.TMDBID))
+		routed = s.resourceRouter.Search(r.Context(), resources.Query{
+			Title: q, TMDBID: tmdbID, SeriesID: string(body.SeriesID), Season: body.Season, Episodes: body.Episodes,
+			MediaType: firstNonEmptyString(body.MediaType, body.Type), Limit: body.Limit, MaxUnlockPoints: body.MaxUnlockPoints,
+		})
+		for _, item := range routed.Items {
+			data = append(data, item)
+		}
+	}
+	for i := 0; i < len(aux); i++ {
 		p := <-ch
 		data = append(data, p.items...)
 		entry := map[string]any{"source": p.name, "count": len(p.items)}
@@ -895,11 +959,14 @@ func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) 
 		providers = append(providers, entry)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":    "success",
-		"data":      data,
-		"results":   data,
-		"providers": providers,
-		"query":     q,
+		"status":           "success",
+		"data":             data,
+		"results":          data,
+		"providers":        providers,
+		"query":            q,
+		"matched_provider": routed.MatchedProvider, "fallback_used": routed.FallbackUsed,
+		"fallback_reason": routed.FallbackReason, "attempted_providers": routed.AttemptedProviders,
+		"provider_reasons": routed.Reasons,
 	})
 }
 
@@ -1021,6 +1088,10 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 	// hhkan 资源：slug = "hhkan:<idx>:<j>"
 	source := strings.TrimSpace(body.Source)
 	slug := strings.TrimSpace(body.Slug)
+	if strings.EqualFold(source, "aiying") || strings.HasPrefix(slug, "aiying:") {
+		s.handleAiyingGapDownload(w, r, slug)
+		return
+	}
 	if source == "" && strings.HasPrefix(slug, "hhkan:") {
 		source = "hhkan"
 	}
