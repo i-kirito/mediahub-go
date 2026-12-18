@@ -20,6 +20,8 @@ const (
 	fbzCacheTTL  = time.Minute
 	fbzPageLimit = 100
 	fbzMaxItems  = 20000
+
+	fbzTMDBCacheCapacity = 2048
 )
 
 type FBZMissingClient interface {
@@ -400,14 +402,15 @@ func (s *Service) fbzSeriesTMDBID(ctx context.Context, seriesID string) int {
 	if s.fbzTMDB == nil {
 		s.fbzTMDB = make(map[string]fbzSeriesTMDBEntry)
 	}
-	if len(s.fbzTMDB) >= 2048 {
-		oldest := seriesID
+	if _, exists := s.fbzTMDB[seriesID]; !exists && len(s.fbzTMDB) >= fbzTMDBCacheCapacity {
+		var oldestKey string
+		var oldestExpiry time.Time
 		for key, item := range s.fbzTMDB {
-			if oldest == seriesID || item.expires.Before(s.fbzTMDB[oldest].expires) {
-				oldest = key
+			if oldestKey == "" || item.expires.Before(oldestExpiry) {
+				oldestKey, oldestExpiry = key, item.expires
 			}
 		}
-		delete(s.fbzTMDB, oldest)
+		delete(s.fbzTMDB, oldestKey)
 	}
 	s.fbzTMDB[seriesID] = fbzSeriesTMDBEntry{id, s.nowFn().Add(6 * time.Hour)}
 	return id

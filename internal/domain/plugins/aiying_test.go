@@ -232,3 +232,63 @@ func TestAiyingProxyURLEncryptedMaskedClearedAndFailClosed(t *testing.T) {
 		t.Fatal("IsCloud115DryRun should be false when cloud115 dry_run=false")
 	}
 }
+
+type paginationBlockedConversation struct {
+	quotaFixtureConversation
+	text     string
+	clickErr error
+}
+
+func (p paginationBlockedConversation) Next(_ context.Context, _ int32, previous *aiying.Message) (aiying.Message, error) {
+	if previous != nil {
+		return aiying.Message{ID: 3, Text: p.text}, nil
+	}
+	return aiying.Message{ID: 2, Text: "第 1 页\nFixture https://115.com/s/fixture",
+		Buttons: []aiying.Button{{Text: "下一页", Data: "page:0123456789abcdef:2"}}}, nil
+}
+
+func (p paginationBlockedConversation) Click(context.Context, aiying.Message, aiying.Button) error {
+	return p.clickErr
+}
+
+func TestAiyingPaginationPublishesBackoffAndRecordsSessionRejection(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		reason   resources.Code
+		text     string
+		clickErr error
+	}{
+		{reason: resources.Unauthorized, clickErr: resources.Unauthorized},
+		{reason: resources.QuotaExhausted, text: "本月搜索次数已用尽，请下月再试"},
+		{reason: resources.RateLimited, text: "搜索太频繁，请 12 秒后再试"},
+	} {
+		t.Run(string(tt.reason), func(t *testing.T) {
+			opens := 0
+			s := NewService(WithSecretKey([]byte("fixture-only")), WithAiyingConversation(func(context.Context, aiying.Config) (aiying.Conversation, error) {
+				opens++
+				return paginationBlockedConversation{text: tt.text, clickErr: tt.clickErr}, nil
+			}))
+			t.Cleanup(s.CloseAiying)
+			raw := append([]byte{2}, net.ParseIP("192.0.2.1").To4()...)
+			raw = append(raw, 1, 187)
+			raw = append(raw, []byte(strings.Repeat("k", 256))...)
+			if _, err := s.SavePluginConfig(ctx, "aiying", map[string]any{"enabled": true, "api_id": 42, "api_hash": "fixture",
+				"session_string": "1" + base64.RawURLEncoding.EncodeToString(raw)}, "fixture"); err != nil {
+				t.Fatal(err)
+			}
+			query := resources.Query{Title: "Fixture", MediaType: "movie"}
+			router := resources.MultiSourceRouter{Order: func(context.Context) string { return "aiying_only" }, Aiying: s.SearchAiying}
+			result := router.Search(ctx, query)
+			if tt.reason == resources.Unauthorized {
+				if result.Reasons[resources.Aiying] != resources.Unauthorized || s.aiying.knownAuthorization.Load() != -1 || s.AiyingReady(ctx) {
+					t.Fatalf("result=%+v authorization=%d", result, s.aiying.knownAuthorization.Load())
+				}
+			} else if len(result.Items) != 1 || result.Items[0]["provider_backoff"] != tt.reason || s.aiying.knownAuthorization.Load() != 1 {
+				t.Fatalf("result=%+v authorization=%d", result, s.aiying.knownAuthorization.Load())
+			}
+			if rows, err := s.SearchAiying(ctx, query); len(rows) != 0 || !errors.Is(err, tt.reason) || opens != 1 {
+				t.Fatalf("second search reopened connection: rows=%+v err=%v opens=%d", rows, err, opens)
+			}
+		})
+	}
+}

@@ -39,6 +39,11 @@ func (c gapAutoFillConfig) validate() error {
 	return nil
 }
 
+type gapAutoFillLibraryCheckFailure struct {
+	SeriesID string `json:"series_id"`
+	Reason   string `json:"reason"`
+}
+
 type gapAutoFillRun struct {
 	halt        bool
 	Started     time.Time `json:"started_at"`
@@ -55,6 +60,8 @@ type gapAutoFillRun struct {
 	Limit       string    `json:"limit_reason,omitempty"`
 	Error       string    `json:"error,omitempty"`
 	NoticeError bool      `json:"notice_error,omitempty"`
+
+	LibraryCheckFailures []gapAutoFillLibraryCheckFailure `json:"library_check_failures,omitempty"`
 }
 
 type gapAutoFillWorker struct {
@@ -170,8 +177,22 @@ func (s *Service) gapAutoFillDryRun(ctx context.Context, requested bool) bool {
 	if requested || s.dryRun || (s.aiyingTransfers != nil && s.aiyingTransfers.IsCloud115DryRun(ctx)) {
 		return true
 	}
-	return s.resourceRouter != nil && s.resourceRouter.Order != nil && s.resourceRouter.Order(ctx) == "hdhive_only" &&
-		s.autoFill.hdhiveDryRun != nil && s.autoFill.hdhiveDryRun(ctx)
+	router := s.resourceRouter
+	if router == nil || s.autoFill.hdhiveDryRun == nil || !s.autoFill.hdhiveDryRun(ctx) {
+		return false
+	}
+	order := resources.DefaultOrder
+	if router.Order != nil {
+		order = router.Order(ctx)
+	}
+	switch order {
+	case "hdhive_only":
+		return true
+	case "aiying_only":
+		return false
+	default:
+		return router.Aiying == nil || s.aiyingTransfers == nil || !s.aiyingTransfers.AiyingReady(ctx)
+	}
 }
 
 func (s *Service) executeGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, dry bool) gapAutoFillRun {
@@ -330,7 +351,21 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 				})
 			cancel()
 			if err != nil {
-				return err
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				reason := "inventory_check_failed"
+				switch {
+				case errors.Is(err, context.DeadlineExceeded):
+					reason = "inventory_check_timeout"
+				case errors.Is(err, ErrDependencyNotConfigured):
+					reason = "media_server_unconfigured"
+				}
+				run.LibraryCheckFailures = append(run.LibraryCheckFailures, gapAutoFillLibraryCheckFailure{SeriesID: id, Reason: reason})
+				if s.logger != nil {
+					s.logger.Warn("gap autofill skipped series", "series_id", id, "reason", reason)
+				}
+				continue
 			}
 		}
 		for _, season := range seasons {
@@ -442,9 +477,16 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 
 	router := *s.resourceRouter
 	coverage := map[string][]int{}
+	var aiyingBackoff resources.Code
 	if search := router.Aiying; search != nil {
 		router.Aiying = func(ctx context.Context, query resources.Query) ([]map[string]any, error) {
 			result, err := search(ctx, query)
+			for _, item := range result {
+				if reason, ok := item["provider_backoff"].(resources.Code); ok && (reason == resources.QuotaExhausted || reason == resources.RateLimited) {
+					aiyingBackoff = reason
+					break
+				}
+			}
 			filtered := make([]map[string]any, 0, len(result))
 			for _, item := range result {
 				slug, _ := item["slug"].(string)
@@ -464,6 +506,10 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 				}
 				coverage[resources.Aiying+":"+slug] = covers
 				filtered = append(filtered, item)
+			}
+			// Filtering an unusable first page must preserve the provider's stop reason.
+			if len(filtered) == 0 && aiyingBackoff != "" {
+				return nil, aiyingBackoff
 			}
 			return filtered, err
 		}
@@ -506,8 +552,8 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	}
 	if len(result.Items) > 0 {
 		item := result.Items[0]
-		if reason, ok := item["provider_backoff"].(resources.Code); ok && (reason == resources.QuotaExhausted || reason == resources.RateLimited) {
-			run.Limit, run.halt = resources.Aiying+":"+string(reason), true
+		if result.MatchedProvider == resources.Aiying && aiyingBackoff != "" {
+			run.Limit, run.halt = resources.Aiying+":"+string(aiyingBackoff), true
 		}
 		slug, _ := item["slug"].(string)
 		return s.submitGapAutoFill(ctx, cfg, run, q, result.MatchedProvider, item, coverage[result.MatchedProvider+":"+slug], ready, states, markKeys)
@@ -516,11 +562,19 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 		return nil
 	}
 
-	// Transient failures retry at the normal schedule rather than claiming no match.
+	// A cooldown requires an actual search outcome. Skips alone do not establish it.
+	searched := false
 	for _, reason := range result.Reasons {
-		if reason != resources.NoMatch && reason != resources.Disabled && reason != resources.Unauthorized && reason != resources.PointsExceeded {
+		switch reason {
+		case resources.NoMatch, resources.PointsExceeded:
+			searched = true
+		case resources.Disabled, resources.Unauthorized:
+		default:
 			return fmt.Errorf("资源搜索暂不可用：%s", reason)
 		}
+	}
+	if !searched {
+		return nil
 	}
 	hours := cfg.EndedBackoffHours
 	if !latest.IsZero() && !latest.Before(now.AddDate(0, 0, -14)) {

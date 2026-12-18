@@ -216,8 +216,11 @@ func (e *Engine) Search(ctx context.Context, cfg Config, q resources.Query) ([]C
 	if saveErr := e.persistQuota(accountingCtx); saveErr != nil && err == nil && len(rows) == 0 {
 		err = resources.Failed
 	}
-	if len(rows) > 0 {
-		return rows, nil
+	if len(rows) > 0 && err != nil {
+		switch resources.Reason(err) {
+		case resources.Timeout, resources.NoMatch, resources.Failed:
+			err = nil
+		}
 	}
 	return rows, err
 }

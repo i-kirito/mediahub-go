@@ -13,6 +13,7 @@ import (
 )
 
 type AiyingTransfers interface {
+	AiyingReady(context.Context) bool
 	AiyingCandidate(string) (resources.TransferCandidate, bool)
 	TransferAiying(context.Context, resources.TransferCandidate) (map[string]any, error)
 	IsCloud115DryRun(context.Context) bool

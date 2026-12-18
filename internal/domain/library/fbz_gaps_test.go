@@ -266,3 +266,33 @@ func TestFBZSeriesTMDBLookupAndPosterURL(t *testing.T) {
 		t.Fatal(grouped)
 	}
 }
+
+func TestFBZTMDBCacheRefreshAtCapacityKeepsOtherEntries(t *testing.T) {
+	now := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	fbz := &workerFBZ{}
+	s := NewService(WithFBZMissingClient(fbz), WithClock(func() time.Time { return now }))
+	s.fbzTMDB = make(map[string]fbzSeriesTMDBEntry, fbzTMDBCacheCapacity)
+	const target = "series-0"
+	for i := range fbzTMDBCacheCapacity {
+		s.fbzTMDB[fmt.Sprintf("series-%d", i)] = fbzSeriesTMDBEntry{id: 42, expires: now.Add(time.Hour)}
+	}
+	s.fbzTMDB[target] = fbzSeriesTMDBEntry{id: 1, expires: now.Add(-time.Minute)}
+	const oldest = "series-1"
+	s.fbzTMDB[oldest] = fbzSeriesTMDBEntry{id: 2, expires: now.Add(-2 * time.Minute)}
+
+	if got := s.fbzSeriesTMDBID(context.Background(), target); got != 207347 || fbz.requests != 1 {
+		t.Fatalf("refreshed id=%d requests=%d", got, fbz.requests)
+	}
+	if len(s.fbzTMDB) != fbzTMDBCacheCapacity || s.fbzTMDB[oldest].id != 2 {
+		t.Fatalf("refresh evicted another key, cache size=%d", len(s.fbzTMDB))
+	}
+	if got := s.fbzSeriesTMDBID(context.Background(), "series-2"); got != 42 || fbz.requests != 1 {
+		t.Fatalf("unexpired entry was lost, id=%d requests=%d", got, fbz.requests)
+	}
+	if got := s.fbzSeriesTMDBID(context.Background(), "new-series"); got != 207347 || len(s.fbzTMDB) != fbzTMDBCacheCapacity {
+		t.Fatalf("new key insertion: id=%d cache size=%d", got, len(s.fbzTMDB))
+	}
+	if _, exists := s.fbzTMDB[oldest]; exists {
+		t.Fatal("new key did not evict the oldest entry")
+	}
+}

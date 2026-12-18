@@ -3,6 +3,7 @@ package aiying
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -57,5 +58,30 @@ func TestParseSeasonOnePackAndSingleLetterSizes(t *testing.T) {
 	}
 	if rows := Parse(Message{Text: "遮天 1.07G https://115.com/s/fixture"}, resources.Query{Title: "遮天"}, false); len(rows) != 1 {
 		t.Fatal(rows)
+	}
+}
+
+func TestSearchKeepsPaginationBlockingErrorsWithFirstPage(t *testing.T) {
+	first := Message{ID: 11, Text: "第 1 页\nFixture https://115.com/s/first",
+		Buttons: []Button{{Text: "下一页", Data: "page:0123456789abcdef:2"}}}
+	for _, tt := range []struct {
+		name  string
+		click error
+		reply string
+		want  resources.Code
+	}{
+		{name: "rejected session", click: fmt.Errorf("click: %w", resources.Unauthorized), want: resources.Unauthorized},
+		{name: "quota notice", reply: "本月搜索次数已用尽，请下月再试", want: resources.QuotaExhausted},
+		{name: "rate notice", reply: "搜索太频繁，请 12 秒后再试", want: resources.RateLimited},
+		{name: "telegram flood wait", click: FloodWait(time.Minute), want: resources.RateLimited},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := &fakeConversation{messages: []Message{first, {ID: 12, Text: tt.reply}}, clickErr: tt.click}
+			engine := NewEngine(func(context.Context, Config) (Conversation, error) { return conn, nil })
+			rows, err := engine.Search(context.Background(), testConfig(), resources.Query{Title: "Fixture"})
+			if !errors.Is(err, tt.want) || len(rows) != 1 || rows[0].URL != "https://115.com/s/first" {
+				t.Fatalf("rows=%+v, err=%v, want %s with first page", rows, err, tt.want)
+			}
+		})
 	}
 }

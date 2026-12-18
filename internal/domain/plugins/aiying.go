@@ -304,16 +304,20 @@ func (s *Service) SearchAiying(ctx context.Context, q resources.Query) ([]map[st
 		}
 	}
 	rows, err := s.aiying.engine.Search(ctx, cfg, q)
-	if errors.Is(err, resources.Unauthorized) && cfg.Session != "" && cfg.AppID > 0 && cfg.AppHash != "" {
+	if errors.Is(err, resources.Unauthorized) {
 		s.aiying.knownAuthorization.Store(-1)
 		return nil, err
 	}
 	if err != nil && len(rows) == 0 {
 		return nil, err
 	}
-	s.aiying.knownAuthorization.Store(1)
+	var backoff resources.Code
+	if reason := resources.Reason(err); reason == resources.QuotaExhausted || reason == resources.RateLimited {
+		backoff = reason
+	}
+	// A concurrent result from an earlier search cannot clear a known rejection.
+	s.aiying.knownAuthorization.CompareAndSwap(0, 1)
 	out := make([]map[string]any, 0, len(rows))
-	quota, _ := s.aiying.engine.Status()
 	offlineDry := q.Automatic && s.configBool(ctx, "cloud115", "offline_dry_run", true)
 	for _, c := range rows {
 		if offlineDry && c.Kind == "ed2k" {
@@ -328,11 +332,11 @@ func (s *Service) SearchAiying(ctx context.Context, q resources.Query) ([]map[st
 			"source": []string{"115"}, "video_resolution": []string{c.Quality}, "share_size": c.Size, "remark": c.Scope,
 			"season": c.Season, "episode_numbers": c.Episodes, "type": "115", "pan_type": "115",
 			"unlock_points": 0, "is_unlocked": true, "validate_status": "valid",
-			"provider_backoff": quota.BackoffReason,
+			"provider_backoff": backoff,
 		})
 	}
-	if len(out) == 0 && quota.BackoffReason != "" {
-		return nil, quota.BackoffReason
+	if len(out) == 0 && backoff != "" {
+		return nil, backoff
 	}
 	return out, nil
 }

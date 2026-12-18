@@ -16,11 +16,14 @@ import (
 )
 
 type gapWorkerAiying struct {
-	candidate resources.TransferCandidate
-	calls     int
-	dry       bool
-	err       error
+	candidate   resources.TransferCandidate
+	calls       int
+	dry         bool
+	unavailable bool
+	err         error
 }
+
+func (d *gapWorkerAiying) AiyingReady(context.Context) bool { return !d.unavailable }
 
 func (d *gapWorkerAiying) AiyingCandidate(slug string) (resources.TransferCandidate, bool) {
 	return d.candidate, slug == "aiying:fixture"
@@ -336,4 +339,181 @@ func TestGapAutoFillHistoryKeepsLatestHundred(t *testing.T) {
 	if err != nil || len(history) != 100 || history[0].Series != 102 || history[99].Series != 3 {
 		t.Fatal(len(history), err)
 	}
+}
+
+func TestGapAutoFillPreservesPartialAiyingBackoffAfterFiltering(t *testing.T) {
+	ctx := context.Background()
+	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.RateLimited} {
+		for _, usable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/usable=%t", reason, usable), func(t *testing.T) {
+				first, later := gapFixtureRecord("first", 1, ""), gapFixtureRecord("later", 1, "")
+				s, _, _ := gapWorkerFixture(t, first, later)
+				drive := &gapWorkerAiying{candidate: resources.TransferCandidate{
+					Kind: "115", Season: 1, Episodes: []int{1}, URL: "https://115.com/s/fixture",
+				}}
+				var primary, fallback int
+				s.AttachResourceRouter(&resources.MultiSourceRouter{
+					Order: func(context.Context) string { return "aiying_then_hdhive" },
+					Aiying: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+						primary++
+						drive.candidate.Query = q
+						items := []map[string]any{{"slug": "aiying:expired", "provider_backoff": reason}}
+						if usable {
+							items = append(items, map[string]any{"slug": "aiying:fixture"})
+						}
+						return items, nil
+					},
+					HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+						fallback++
+						return nil, resources.NoMatch
+					},
+				}, drive)
+				s.AttachGapAutoFill(func(context.Context, map[string]any) (map[string]any, error) {
+					t.Fatal("HDHive returned no transfer candidate")
+					return nil, nil
+				}, func(resources.Query, map[string]any) ([]int, bool) { return nil, false }, nil, nil, nil)
+				run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+				if run.Limit != "aiying:"+string(reason) || !run.halt || run.NoResource != 0 ||
+					run.Error != "" || primary != 1 {
+					t.Fatalf("run=%+v primary calls=%d", run, primary)
+				}
+				if usable {
+					if fallback != 0 || drive.calls != 1 {
+						t.Fatalf("fallback=%d transfers=%d", fallback, drive.calls)
+					}
+					requireGapState(t, s, first, gapWaiting)
+				} else {
+					if fallback != 1 || drive.calls != 0 {
+						t.Fatalf("fallback=%d transfers=%d", fallback, drive.calls)
+					}
+					requireGapState(t, s, first, "")
+				}
+				requireGapState(t, s, later, "")
+			})
+		}
+	}
+}
+
+func TestGapAutoFillMixedHDHiveDryRunRequiresLiveAiying(t *testing.T) {
+	ctx := context.Background()
+	row := gapFixtureRecord("show", 1, "")
+	for _, order := range []string{resources.DefaultOrder, "aiying_then_hdhive"} {
+		t.Run(order, func(t *testing.T) {
+			s, emby, _ := gapWorkerFixture(t, row)
+			probe := &flakyGapEmby{fakeEmby: emby}
+			s.emby = probe
+			drive := &gapWorkerAiying{unavailable: true}
+			searches := 0
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				Order: func(context.Context) string { return order },
+				Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+					searches++
+					return nil, resources.NoMatch
+				},
+				HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+					t.Fatal("HDHive dry-run source issued a search")
+					return nil, nil
+				},
+			}, drive)
+			s.AttachGapAutoFill(func(context.Context, map[string]any) (map[string]any, error) {
+				t.Fatal("HDHive dry-run source tried to transfer")
+				return nil, nil
+			}, func(resources.Query, map[string]any) ([]int, bool) { return nil, false }, func(context.Context) bool { return true }, nil, nil)
+			cfg := defaultGapAutoFillConfig()
+			run := s.executeGapAutoFill(ctx, cfg, false)
+			history, err := s.gapAutoFillHistory(ctx)
+			if !run.DryRun || run.Eligible != 1 || run.Error != "" || err != nil || len(history) != 0 ||
+				searches != 0 || len(probe.checked) != 0 || drive.calls != 0 {
+				t.Fatalf("run=%+v history=%+v err=%v searches=%d inventory=%v", run, history, err, searches, probe.checked)
+			}
+			requireGapState(t, s, row, "")
+			drive.unavailable = false
+			run = s.executeGapAutoFill(ctx, cfg, false)
+			if run.DryRun || run.NoResource != 1 || searches != 1 || len(probe.checked) != 1 {
+				t.Fatalf("live alternate was skipped: run=%+v searches=%d inventory=%v", run, searches, probe.checked)
+			}
+			requireGapState(t, s, row, gapNoResource)
+		})
+	}
+}
+
+func TestGapAutoFillBackoffRequiresAnActualSearchResult(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		hdhive, aiying resources.Code
+		backoff        bool
+	}{
+		{hdhive: resources.Disabled, aiying: resources.Disabled},
+		{hdhive: resources.Unauthorized, aiying: resources.Disabled},
+		{hdhive: resources.Unauthorized, aiying: resources.Unauthorized},
+		{hdhive: resources.Unauthorized, aiying: resources.NoMatch, backoff: true},
+		{hdhive: resources.PointsExceeded, aiying: resources.Disabled, backoff: true},
+	} {
+		t.Run(string(tt.hdhive)+"/"+string(tt.aiying), func(t *testing.T) {
+			row := gapFixtureRecord("show", 1, "2020-01-01")
+			s, _, now := gapWorkerFixture(t, row)
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				HDHive: func(context.Context, resources.Query) ([]map[string]any, error) { return nil, tt.hdhive },
+				Aiying: func(context.Context, resources.Query) ([]map[string]any, error) { return nil, tt.aiying },
+			}, nil)
+			s.AttachGapAutoFill(func(context.Context, map[string]any) (map[string]any, error) {
+				t.Fatal("no candidate was offered for transfer")
+				return nil, nil
+			}, func(resources.Query, map[string]any) ([]int, bool) { return nil, false }, nil, nil, nil)
+			run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+			if run.Error != "" || run.Eligible != 1 {
+				t.Fatal(run)
+			}
+			if tt.backoff {
+				state := requireGapState(t, s, row, gapNoResource)
+				if run.NoResource != 1 || state.until != now.Add(72*time.Hour).Unix() {
+					t.Fatal(run, state)
+				}
+			} else {
+				if run.NoResource != 0 {
+					t.Fatal(run)
+				}
+				requireGapState(t, s, row, "")
+			}
+		})
+	}
+}
+
+type flakyGapEmby struct {
+	*fakeEmby
+	checked      []string
+	failedSeries string
+}
+
+func (e *flakyGapEmby) ListItems(ctx context.Context, q EmbyItemQuery) ([]EmbyMediaItem, error) {
+	e.checked = append(e.checked, q.SeriesID)
+	if q.SeriesID == e.failedSeries {
+		return nil, context.DeadlineExceeded
+	}
+	return e.fakeEmby.ListItems(ctx, q)
+}
+
+func TestGapAutoFillInventoryFailureSkipsOnlyAffectedSeries(t *testing.T) {
+	ctx := context.Background()
+	first, later := gapFixtureRecord("first", 1, ""), gapFixtureRecord("later", 1, "")
+	s, emby, _ := gapWorkerFixture(t, first, later)
+	probe := &flakyGapEmby{fakeEmby: emby, failedSeries: first.SeriesID}
+	s.emby = probe
+	var searched []string
+	s.AttachResourceRouter(&resources.MultiSourceRouter{Aiying: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+		searched = append(searched, q.SeriesID)
+		return nil, resources.NoMatch
+	}}, nil)
+	run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+	if run.Error != "" || run.NoResource != 1 || strings.Join(probe.checked, ",") != "first,later" ||
+		strings.Join(searched, ",") != "later" {
+		t.Fatalf("run=%+v checks=%v searches=%v", run, probe.checked, searched)
+	}
+	history, err := s.gapAutoFillHistory(ctx)
+	expected := gapAutoFillLibraryCheckFailure{SeriesID: first.SeriesID, Reason: "inventory_check_timeout"}
+	if err != nil || len(history) != 1 || len(history[0].LibraryCheckFailures) != 1 || history[0].LibraryCheckFailures[0] != expected {
+		t.Fatalf("history=%+v err=%v", history, err)
+	}
+	requireGapState(t, s, first, "")
+	requireGapState(t, s, later, gapNoResource)
 }
