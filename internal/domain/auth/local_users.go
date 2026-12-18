@@ -39,7 +39,6 @@ var defaultPermissionCatalog = []map[string]string{
 	{"key": "refine", "label": "洗版升级", "path": "/refine"},
 	{"key": "downloads", "label": "下载中心", "path": "/downloads"},
 	{"key": "calendar", "label": "追剧日历", "path": "/calendar"},
-	{"key": "tasks", "label": "定时任务", "path": "/tasks"},
 	{"key": "plugins", "label": "插件中心", "path": "/plugins"},
 	{"key": "messages", "label": "用户消息", "path": "/messages"},
 	{"key": "insight", "label": "质量洞察", "path": "/insight"},
