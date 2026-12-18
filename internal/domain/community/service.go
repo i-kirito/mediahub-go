@@ -13,6 +13,7 @@ import (
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/gateway/telegram"
+	"mediahub-go/internal/platform/config"
 	"mediahub-go/internal/platform/logx"
 )
 
@@ -226,6 +227,11 @@ func WithConfigFile(path string) Option {
 	}
 }
 
+// WithWeComDefaults supplies startup app and callback configuration for bot settings.
+func WithWeComDefaults(cfg *config.Config) Option {
+	return func(s *Service) { s.wecomDefaults = cfg }
+}
+
 // WithEmbyLibraries injects a provider returning live Emby libraries for the bot library filter pickers.
 func WithEmbyLibraries(fn func(ctx context.Context) ([]map[string]any, error)) Option {
 	return func(s *Service) {
@@ -279,6 +285,8 @@ type Service struct {
 	quickVerifyDelay      time.Duration
 
 	configFile     string
+	wecomDefaults  *config.Config
+	botSettingsMu  sync.Mutex
 	embyLibraries  func(ctx context.Context) ([]map[string]any, error)
 	tgSender       func(ctx context.Context, botToken, chatID, text string) error
 	notifyReloader func(ctx context.Context, settings map[string]any, blockedIDs, mosaicIDs, playbackExcludedIDs []string)

@@ -622,6 +622,7 @@ func run() error {
 		community.WithEmbyUserLister(embyCommunityUserLister),
 		community.WithEmbyUserAdmin(embyClient),
 		community.WithConfigFile(cfg.ConfigFile),
+		community.WithWeComDefaults(cfg),
 		community.WithEmbyLibraries(func(ctx context.Context) ([]map[string]any, error) {
 			if embyClient == nil || !embyClient.Configured() {
 				return nil, nil
@@ -739,6 +740,7 @@ func run() error {
 			Timeout: time.Duration(timeoutSeconds) * time.Second,
 		}
 	}))
+	pluginsSvc.SetHDHiveDirectClient(web.NewDirectHDHiveAdapter(pluginsSvc.HDHiveDirectSettings, refinerHDHive))
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}

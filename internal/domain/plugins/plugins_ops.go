@@ -53,6 +53,7 @@ func (s *Service) GetHDHiveStatus(ctx context.Context) (map[string]any, error) {
 		"enabled":         def.Enabled,
 		"dry_run":         s.resolveDryRun(nil) || s.configBool(ctx, "hdhive", "dry_run", true),
 		"configured":      client != nil && client.Configured(),
+		"authorized":      def.Enabled && hdhiveClientAuthorized(ctx, client),
 		"account_source":  s.HDHiveSource(ctx),
 		"config":          cfgView.Config, // already strictly sanitized (has_* + mask)
 		"recent_checkins": checkins,
@@ -72,17 +73,26 @@ func (s *Service) HDHiveAuthorized(ctx context.Context) bool {
 	if err != nil || !def.Enabled {
 		return false
 	}
-	client := s.activeHDHiveClient(ctx)
+	return hdhiveClientAuthorized(ctx, s.activeHDHiveClient(ctx))
+}
+
+func hdhiveClientAuthorized(ctx context.Context, client HDHiveClient) bool {
 	if client == nil || !client.Configured() {
 		return false
 	}
-	if provider, ok := client.(HDHiveAccountProvider); ok && provider != nil {
-		if info, err := provider.AccountInfo(ctx); err == nil && len(info) > 0 {
-			return true
-		}
-		return false
+	if provider, ok := client.(HDHiveAccountProvider); ok {
+		info, err := provider.AccountInfo(ctx)
+		return err == nil && hdhiveAccountAuthorized(info)
 	}
 	return true
+}
+
+func hdhiveAccountAuthorized(info map[string]any) bool {
+	if authorized, ok := info["authorized"].(bool); ok {
+		return authorized
+	}
+	// CMS historically confirms authorization by returning an account snapshot.
+	return len(info) > 0
 }
 
 // SearchHDHive searches HDHive resources through the decoupled HDHiveClient.
@@ -227,16 +237,22 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 
 // UnlockHDHive unlocks an HDHive resource under DryRun protection and persists the record.
 func (s *Service) UnlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HDHiveUnlockRecord, error) {
+	rec, _, err := s.unlockHDHive(ctx, req)
+	return rec, err
+}
+
+// unlockHDHive exposes the unredacted link only to the immediate server-side transfer.
+func (s *Service) unlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HDHiveUnlockRecord, string, error) {
 	def, err := s.GetPlugin(ctx, "hdhive")
 	if err != nil {
-		return HDHiveUnlockRecord{}, err
+		return HDHiveUnlockRecord{}, "", err
 	}
 	if !def.Enabled {
-		return HDHiveUnlockRecord{}, ErrPluginDisabled
+		return HDHiveUnlockRecord{}, "", ErrPluginDisabled
 	}
-	slug := strings.TrimSpace(req.Slug)
-	if slug == "" {
-		return HDHiveUnlockRecord{}, fmt.Errorf("%w: slug is required", ErrInvalidArgument)
+	req.Slug = strings.TrimSpace(req.Slug)
+	if req.Slug == "" {
+		return HDHiveUnlockRecord{}, "", fmt.Errorf("%w: slug is required", ErrInvalidArgument)
 	}
 	dryRun := s.dryRun
 	if req.DryRun != nil {
@@ -246,25 +262,29 @@ func (s *Service) UnlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HD
 	}
 	if dryRun {
 		rec := HDHiveUnlockRecord{
-			Slug:       slug,
+			Slug:       req.Slug,
 			Title:      strings.TrimSpace(req.Title),
 			ResourceID: strings.TrimSpace(req.ResourceID),
 			Status:     "dry_run_preview",
 			DryRun:     true,
 			Detail:     map[string]any{"message": "dry_run active: points not spent"},
 		}
-		return s.store.addHDHiveUnlock(ctx, rec)
+		saved, err := s.store.addHDHiveUnlock(ctx, rec)
+		return saved, "", err
 	}
 	client := s.activeHDHiveClient(ctx)
 	if client == nil || !client.Configured() {
-		return HDHiveUnlockRecord{}, ErrDependencyNotConfigured
+		return HDHiveUnlockRecord{}, "", ErrDependencyNotConfigured
 	}
 	out, err := client.Unlock(ctx, req)
 	if err != nil {
-		return HDHiveUnlockRecord{}, err
+		return HDHiveUnlockRecord{}, "", err
+	}
+	if out == nil || !out.Success {
+		return HDHiveUnlockRecord{}, "", errors.New("upstream HDHive did not confirm unlock")
 	}
 	rec := HDHiveUnlockRecord{
-		Slug:       slug,
+		Slug:       req.Slug,
 		Title:      strings.TrimSpace(req.Title),
 		ResourceID: strings.TrimSpace(req.ResourceID),
 		ShareURL:   logx.RedactInlineSecrets(out.ShareURL),
@@ -273,7 +293,8 @@ func (s *Service) UnlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HD
 		DryRun:     false,
 		Detail:     map[string]any{"message": logx.RedactInlineSecrets(out.Message)},
 	}
-	return s.store.addHDHiveUnlock(ctx, rec)
+	saved, err := s.store.addHDHiveUnlock(ctx, rec)
+	return saved, out.ShareURL, err
 }
 
 // ListHDHiveUnlockHistory returns persisted HDHive unlock records with inline secrets scrubbed.

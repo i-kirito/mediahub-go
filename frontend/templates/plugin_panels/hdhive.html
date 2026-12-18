@@ -81,7 +81,7 @@
                     <div class="hdhive-setting-card lg:col-span-2">
                         <div class="hdhive-setting-head">
                             <div class="hdhive-setting-icon is-emerald"><i class="fa-solid fa-shuffle"></i></div>
-                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">账号复用来源</h5><p class="hdhive-setting-sub">选择影巢（RE0）账号由哪个服务托管并复用，切换后立即生效。</p></div>
+                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">账号复用来源</h5><p class="hdhive-setting-sub">选择本地直连或复用已授权的影巢（RE0）账号。</p></div>
                             <span id="hdhive-settings-source-badge" class="hdhive-setting-badge">CMS</span>
                         </div>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -89,6 +89,7 @@
                                 <select id="hdhive-account-source" onchange="hdhiveToggleSymediaFields()" class="hdhive-input">
                                     <option value="cms">CMS（默认）</option>
                                     <option value="symedia">Symedia</option>
+                                    <option value="direct">本地 / 原生直连</option>
                                 </select>
                             </label>
                             <label id="hdhive-symedia-url-wrap" class="hdhive-field hidden"><span class="hdhive-field-label">Symedia 地址</span>
@@ -97,7 +98,17 @@
                             <label id="hdhive-symedia-key-wrap" class="hdhive-field hidden"><span class="hdhive-field-label">Symedia API Token</span>
                                 <input id="hdhive-symedia-api-key" type="password" autocomplete="new-password" placeholder="Symedia → 系统 → 设置 → 常规设置 → API Token" class="hdhive-input">
                             </label>
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">影巢地址</span>
+                                <input id="hdhive-direct-base-url" type="url" placeholder="https://re0.me" class="hdhive-input">
+                            </label>
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">Open API 应用 Secret</span>
+                                <input id="hdhive-direct-api-key" type="password" autocomplete="new-password" class="hdhive-input">
+                            </label>
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">用户 Access Token</span>
+                                <input id="hdhive-direct-access-token" type="password" autocomplete="new-password" class="hdhive-input">
+                            </label>
                         </div>
+                        <p class="hdhive-setting-note hidden" data-hdhive-direct-field><i class="fa-solid fa-circle-info mr-1"></i>填写应用 Secret 和已授权的用户 Access Token。用户授权需涵盖搜索、签到及解锁。已保存的凭据留空即可保留。</p>
                         <p class="hdhive-setting-note"><i class="fa-solid fa-circle-info mr-1"></i>选择 Symedia 后，账号信息、搜索与授权状态将复用 Symedia Open API；Symedia 暂不支持的签到与按 slug 解锁会给出提示。</p>
                     </div>
 

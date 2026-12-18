@@ -27,6 +27,7 @@ import (
 	"mediahub-go/internal/gateway/moviepilot"
 	"mediahub-go/internal/gateway/quark"
 	"mediahub-go/internal/gateway/tmdb"
+	"mediahub-go/internal/gateway/wecom"
 	"mediahub-go/internal/platform/config"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/internal/platform/httpserver"
@@ -95,6 +96,10 @@ func NewMainHandler(deps Dependencies) http.Handler {
 	}
 
 	r := chi.NewRouter()
+	// Public protocol endpoint with its own WeCom signature and recipient checks.
+	callback := newWeComCallback(deps)
+	r.Get(wecom.CallbackPath, callback.ServeHTTP)
+	r.Post(wecom.CallbackPath, callback.ServeHTTP)
 
 	r.Get("/healthz", func(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{

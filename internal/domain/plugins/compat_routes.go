@@ -325,20 +325,30 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 	checkins, _ := s.ListHDHiveCheckinHistory(ctx, 20)
 	unlocks, _ := s.ListHDHiveUnlockHistory(ctx, 20)
 
-	// The RE0 credential can be reused from CMS (default) or Symedia. Fetch the
-	// selected provider's account snapshot so the panel card shows the real
-	// account instead of stale local rows that carry no OAuth token.
+	// The selected provider owns the active RE0 credential and account snapshot.
 	accountSource := s.HDHiveSource(ctx)
 	providerLabel := "CMS"
-	if accountSource == "symedia" {
+	switch accountSource {
+	case "symedia":
 		providerLabel = "Symedia"
+	case "direct":
+		providerLabel = "本地直连"
 	}
 	client := s.activeHDHiveClient(ctx)
+	configured := client != nil && client.Configured()
+	authorized := def.Enabled && configured
 	var cmsAccount map[string]any
 	cmsAccountErr := ""
-	if provider, ok := client.(HDHiveAccountProvider); ok && provider != nil {
-		if info, err := provider.AccountInfo(ctx); err == nil && len(info) > 0 {
+	if provider, ok := client.(HDHiveAccountProvider); ok {
+		readAccount := provider.AccountInfo
+		if refresher, ok := client.(HDHiveAccountRefresher); ok && refreshed {
+			readAccount = refresher.RefreshAccountInfo
+		}
+		info, err := readAccount(ctx)
+		authorized = authorized && err == nil && hdhiveAccountAuthorized(info)
+		if err == nil && len(info) > 0 {
 			cmsAccount = info
+			cmsAccount["authorized"] = authorized
 			if _, ok := cmsAccount["source"]; !ok {
 				cmsAccount["source"] = accountSource
 			}
@@ -374,7 +384,8 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 		"plugin_id":         def.ID,
 		"enabled":           def.Enabled,
 		"dry_run":           s.resolveDryRun(nil) || s.configBool(ctx, "hdhive", "dry_run", true),
-		"configured":        client != nil && client.Configured(),
+		"configured":        configured,
+		"authorized":        authorized,
 		"account_source":    accountSource,
 		"account_provider":  providerLabel,
 		"oauth_configured":  true,
@@ -394,6 +405,7 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 	return map[string]any{
 		"status":            "success",
 		"success":           true,
+		"authorized":        authorized,
 		"data":              payload,
 		"accounts":          accounts,
 		"primary_account":   primary,
@@ -848,7 +860,7 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	folderID := firstNonEmpty(req.FolderID, req.TargetCID, s.configString(r.Context(), "hdhive", "default_folder_id", "0"))
 
-	unlockRec, err := s.UnlockHDHive(r.Context(), HDHiveUnlockRequest{
+	unlockRec, shareURL, err := s.unlockHDHive(r.Context(), HDHiveUnlockRequest{
 		Slug:       slug,
 		ResourceID: req.ResourceID,
 		Title:      req.Title,
@@ -859,14 +871,14 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dryRun := s.resolveDryRun(req.DryRun)
+	dryRun := unlockRec.DryRun
 	var transferRes map[string]any
 	msg := "dry_run 模式：已预览解锁与转存"
 	if !dryRun {
 		msg = "已解锁资源"
-		if unlockRec.ShareURL != "" && s.cloud115 != nil && s.cloud115.Configured() {
+		if shareURL != "" && s.cloud115 != nil && s.cloud115.Configured() {
 			tr, trErr := s.TransferCloud115Link(r.Context(), Cloud115TransferRequest{
-				ShareURL:  unlockRec.ShareURL,
+				ShareURL:  shareURL,
 				TargetCID: folderID,
 				DryRun:    req.DryRun,
 			})

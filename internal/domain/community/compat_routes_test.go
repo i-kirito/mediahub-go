@@ -379,6 +379,25 @@ func TestMainCombinedRouterAndAllCompatEndpoints(t *testing.T) {
 			t.Fatalf("masked placeholder wiped stored secret!")
 		}
 
+		// Callback secrets must be masked on write and read, including after a blank save.
+		callbackToken := "synthetic-wecom-callback-token"
+		callbackKey := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{0x23}, 32))
+		for _, payload := range []map[string]any{
+			{"wecom_callback_enabled": true, "wecom_callback_token": callbackToken, "wecom_callback_aes_key": callbackKey, "wecom_admin_users": "alice,bob"},
+			{"wecom_callback_enabled": true, "wecom_callback_token": "", "wecom_callback_aes_key": ""},
+		} {
+			rec := doJSONReq(t, mainRouter, http.MethodPost, "/api/bot/settings", payload, adm)
+			data := assertSuccessStatus(t, "save callback settings", rec)["data"].(map[string]any)
+			if data["wecom_callback_token"] != "****" || data["wecom_callback_aes_key"] != "****" ||
+				strings.Contains(rec.Body.String(), callbackKey) || strings.Contains(rec.Body.String(), callbackToken) {
+				t.Fatal("callback settings response leaked or cleared credentials")
+			}
+		}
+		callback, err := svc.WeComCallbackConfig(context.Background())
+		if err != nil || !callback.Enabled || callback.Token != callbackToken || callback.AESKey != callbackKey || callback.AdminUsers != "alice,bob" {
+			t.Fatal("runtime callback settings were not preserved")
+		}
+
 		// Bindings (must never leak init_password), sync, tests, blacklist
 		_, _ = mgr.MediaHub.Writer.Exec(`INSERT INTO tg_user_bindings (tg_user_id, emby_user_id, emby_username, tg_username, init_password) VALUES ('tg-1', 'user-1', 'alice', 'alice_tg', 'TOP_SECRET_INIT_PW')`)
 		bindRec := doJSONReq(t, mainRouter, http.MethodGet, "/api/bot/tg_bindings", nil, adm)

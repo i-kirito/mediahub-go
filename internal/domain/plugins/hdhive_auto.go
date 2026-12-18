@@ -125,7 +125,10 @@ func (s *Service) AutoCheckinHDHive(ctx context.Context) ([]HDHiveCheckinRecord,
 	if mode == "" {
 		mode = "normal"
 	}
-	accounts, _ := s.listHDHiveAccounts(ctx)
+	var accounts []compatHDHiveAccount
+	if s.HDHiveSource(ctx) != "direct" {
+		accounts, _ = s.listHDHiveAccounts(ctx)
+	}
 	type target struct {
 		accountID string
 		mode      string

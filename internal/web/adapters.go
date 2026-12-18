@@ -2979,7 +2979,7 @@ func (a *Cloud115PluginAdapter) ListFolders(ctx context.Context, parentCID strin
 	return out, nil
 }
 
-func (a *Cloud115PluginAdapter) TransferShare(ctx context.Context, shareURL, _, targetCID string) (*plugins.Cloud115TransferResult, error) {
+func (a *Cloud115PluginAdapter) TransferShare(ctx context.Context, shareURL, passcode, targetCID string) (*plugins.Cloud115TransferResult, error) {
 	if !a.Configured() {
 		return nil, cloud115.ErrNotConfigured
 	}
@@ -2993,8 +2993,9 @@ func (a *Cloud115PluginAdapter) TransferShare(ctx context.Context, shareURL, _, 
 	// Live transfer: POST /share/receive through the cloud115 gateway (share code +
 	// receive code parsed from the share URL, saved into targetCID).
 	received, err := a.client.TransferShare(ctx, cloud115.TransferShareRequest{
-		ShareURL:  shareURL,
-		TargetCID: targetCID,
+		ShareURL:    shareURL,
+		ReceiveCode: passcode,
+		TargetCID:   targetCID,
 	})
 	if err != nil {
 		return nil, err

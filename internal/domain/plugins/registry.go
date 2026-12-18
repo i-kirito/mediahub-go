@@ -51,7 +51,7 @@ func builtinRegistry() []PluginDefinition {
 			Enabled:     true,
 			Retired:     false,
 			HasPanel:    true,
-			SecretKeys:  []string{"cookie", "access_token", "refresh_token", "client_secret", "symedia_api_key"},
+			SecretKeys:  []string{"cookie", "access_token", "refresh_token", "client_secret", "symedia_api_key", "direct_api_key", "direct_access_token"},
 			Routes: []string{
 				"GET /api/plugins/hdhive/status",
 				"POST /api/plugins/hdhive/search",
@@ -256,6 +256,9 @@ func defaultPluginConfig(pluginID string) map[string]any {
 			"refresh_token":                  "",
 			"client_secret":                  "",
 			"account_source":                 "cms",
+			"direct_base_url":                "https://re0.me",
+			"direct_api_key":                 "",
+			"direct_access_token":            "",
 			"symedia_base_url":               "http://127.0.0.1:8095",
 			"symedia_api_key":                "",
 			"symedia_timeout_seconds":        10,
