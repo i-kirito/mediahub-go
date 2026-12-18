@@ -287,6 +287,12 @@ func (s *Service) fetchGitHubChangelogEntry(ctx context.Context, repo, version s
 	return nil
 }
 
+func (s *Service) logVersionCheckWarn(msg string, args ...any) {
+	if s != nil && s.logger != nil {
+		s.logger.Warn(msg, args...)
+	}
+}
+
 func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, version string) map[string]any {
 	if version == "" {
 		return nil
@@ -296,6 +302,7 @@ func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, versi
 	defer cancel()
 	token, err := s.dockerHubToken(ctx, client, image)
 	if err != nil {
+		s.logVersionCheckWarn("cloud version check: dockerhub token failed", "error", err.Error())
 		return nil
 	}
 	manifestReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/manifests/"+version, nil)
@@ -311,10 +318,12 @@ func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, versi
 	}, ", "))
 	manifestResp, err := client.Do(manifestReq)
 	if err != nil {
+		s.logVersionCheckWarn("cloud version check: manifest request failed", "error", err.Error())
 		return nil
 	}
 	defer manifestResp.Body.Close()
 	if manifestResp.StatusCode != http.StatusOK {
+		s.logVersionCheckWarn("cloud version check: manifest status", "status", manifestResp.StatusCode)
 		return nil
 	}
 	var manifest struct {
@@ -331,6 +340,7 @@ func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, versi
 		} `json:"config"`
 	}
 	if err := json.NewDecoder(io.LimitReader(manifestResp.Body, 4<<20)).Decode(&manifest); err != nil {
+		s.logVersionCheckWarn("cloud version check: manifest decode failed", "error", err.Error())
 		return nil
 	}
 	configDigest := strings.TrimSpace(manifest.Config.Digest)
@@ -380,20 +390,33 @@ func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, versi
 	blobReq.Header.Set("Authorization", "Bearer "+token)
 	blobResp, err := client.Do(blobReq)
 	if err != nil {
+		s.logVersionCheckWarn("cloud version check: blob request failed", "error", err.Error())
 		return nil
 	}
 	defer blobResp.Body.Close()
 	if blobResp.StatusCode != http.StatusOK {
+		s.logVersionCheckWarn("cloud version check: blob status", "status", blobResp.StatusCode, "digest", configDigest)
 		return nil
 	}
-	var config struct {
-		Config map[string]string `json:"config"`
-	}
-	if err := json.NewDecoder(io.LimitReader(blobResp.Body, 4<<20)).Decode(&config); err != nil {
+	var imageConfig map[string]any
+	if err := json.NewDecoder(io.LimitReader(blobResp.Body, 4<<20)).Decode(&imageConfig); err != nil {
+		s.logVersionCheckWarn("cloud version check: config decode failed", "error", err.Error())
 		return nil
 	}
-	labels := config.Config
-	if labels == nil {
+	cfgObj, _ := imageConfig["config"].(map[string]any)
+	if cfgObj == nil {
+		s.logVersionCheckWarn("cloud version check: config object missing", "image", image, "version", version)
+		return nil
+	}
+	labelsRaw, _ := cfgObj["Labels"].(map[string]any)
+	labels := make(map[string]string, len(labelsRaw))
+	for key, value := range labelsRaw {
+		if str, ok := value.(string); ok {
+			labels[key] = str
+		}
+	}
+	if len(labels) == 0 {
+		s.logVersionCheckWarn("cloud version check: image has no labels", "image", image, "version", version)
 		return nil
 	}
 	rawChangelog := ""
@@ -412,6 +435,7 @@ func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, versi
 		rawChangelog = strings.TrimSpace(labels["io.mediahub.changelog"])
 	}
 	if rawChangelog == "" {
+		s.logVersionCheckWarn("cloud version check: no changelog label", "image", image, "version", version)
 		return nil
 	}
 	entries := parseChangelogMarkdown(rawChangelog)
