@@ -338,6 +338,14 @@ func (s *Service) GrantPoints(ctx context.Context, userID, username string, delt
 	if strings.TrimSpace(userID) == "" {
 		return nil, fmt.Errorf("%w: user_id is required", ErrInvalidArgument)
 	}
+	if s.legacyPointsMode(ctx) {
+		resolved := s.resolveLegacyPointsUserID(ctx, userID, username)
+		reason := firstNonEmptyStr(note, action, "管理员操作")
+		if _, err := s.legacyBatchUpdatePoints(ctx, resolved, delta, reason); err != nil {
+			return nil, err
+		}
+		return s.legacyGetPointsBalance(ctx, userID, username)
+	}
 	return s.store.GrantPoints(ctx, strings.TrimSpace(userID), strings.TrimSpace(username), delta, action, note)
 }
 
@@ -760,6 +768,9 @@ func (s *Service) GetPointsBalance(ctx context.Context, userID, username string)
 	if strings.TrimSpace(userID) == "" {
 		return nil, ErrUnauthorized
 	}
+	if s.legacyPointsMode(ctx) {
+		return s.legacyGetPointsBalance(ctx, strings.TrimSpace(userID), strings.TrimSpace(username))
+	}
 	return s.store.GetPointsBalance(ctx, strings.TrimSpace(userID), strings.TrimSpace(username))
 }
 
@@ -769,6 +780,9 @@ func (s *Service) CheckinPoints(ctx context.Context, userID, username string) (*
 	}
 	if strings.TrimSpace(userID) == "" {
 		return nil, ErrUnauthorized
+	}
+	if s.legacyPointsMode(ctx) {
+		return s.legacyCheckinPoints(ctx, strings.TrimSpace(userID), strings.TrimSpace(username))
 	}
 	return s.store.CheckinPoints(ctx, strings.TrimSpace(userID), strings.TrimSpace(username), s.checkinReward)
 }
@@ -861,7 +875,7 @@ func (s *Service) GetMomoUnlockState(ctx context.Context, rawCode, userID, usern
 	if err != nil {
 		return nil, err
 	}
-	pb, err := s.store.GetPointsBalance(ctx, strings.TrimSpace(userID), strings.TrimSpace(username))
+	pb, err := s.GetPointsBalance(ctx, strings.TrimSpace(userID), strings.TrimSpace(username))
 	if err != nil {
 		return nil, err
 	}

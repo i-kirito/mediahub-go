@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"math/big"
@@ -77,7 +78,7 @@ func (s *Service) botHelpText(cfg map[string]any, tgUserID string, from *telegra
 	b.WriteString("<b>观看与查询</b>\n")
 	b.WriteString("/history - 播放记录 · /stats - 观看统计\n")
 	b.WriteString("/request 剧名 - 求片 · /myrequests - 我的求片\n")
-	b.WriteString("/notify - 到期提醒开关 · /server - 服务器状态\n")
+	b.WriteString("/server - 服务器状态\n")
 	b.WriteString("/library - 媒体库统计 · /bind115 - 115 绑定状态\n")
 	if s.botIsAdmin(tgUserID, cfg) {
 		b.WriteString("\n<b>管理员</b>\n")
@@ -315,52 +316,20 @@ func (s *Service) cmdBotCheckin(ctx context.Context, api BotTelegramAPI, cfg map
 		s.botReply(ctx, api, msg, "❌ 签到功能未开启。", nil)
 		return
 	}
-	if s.botHasCheckedInToday(ctx, b.EmbyUserID) {
-		balance := s.botUserPoints(ctx, b.EmbyUserID)
-		streak, _ := s.botCheckinStreak(ctx, b.EmbyUserID)
-		s.botReply(ctx, api, msg, fmt.Sprintf("😊 今天已经签到过了，明天再来吧！\n\n🔥 连续签到：<b>%d</b> 天\n💰 当前余额：<b>%d</b> 积分", streak, balance), nil)
+	res, bonus, err := s.legacyCheckinPerform(ctx, b.EmbyUserID, b.EmbyUsername, pcfg)
+	if errors.Is(err, ErrAlreadyCheckedIn) && res != nil {
+		s.botReply(ctx, api, msg, fmt.Sprintf("😊 今天已经签到过了，明天再来吧！\n\n🔥 连续签到：<b>%d</b> 天\n💰 当前余额：<b>%d</b> 积分", res.StreakCount, res.Balance), nil)
 		return
 	}
-	minR := cfgInt(pcfg, "checkin_min", 20)
-	maxR := cfgInt(pcfg, "checkin_max", 30)
-	if minR < 0 {
-		minR = 0
-	}
-	if maxR < minR {
-		maxR = minR
-	}
-	reward := botRandInt(minR, maxR)
-	nowLocal := s.nowFn().In(time.Local)
-	today := nowLocal.Format("2006-01-02")
-	yesterday := nowLocal.AddDate(0, 0, -1).Format("2006-01-02")
-	prevStreak, lastDate := s.botCheckinStreak(ctx, b.EmbyUserID)
-	newStreak := 1
-	if lastDate == yesterday {
-		newStreak = prevStreak + 1
-	}
-	bonus := 0
-	if cfgEnabled(pcfg, "enable_streak_bonus", false) {
-		if newStreak > 0 && newStreak%30 == 0 {
-			bonus = cfgInt(pcfg, "streak_30_days", 0)
-		} else if newStreak > 0 && newStreak%7 == 0 {
-			bonus = cfgInt(pcfg, "streak_7_days", 0)
-		}
-	}
-	action := "每日签到"
-	if bonus > 0 {
-		action = fmt.Sprintf("每日签到 (连续%d天奖励+%d)", newStreak, bonus)
-	}
-	balance, err := s.botAddPoints(ctx, b.EmbyUserID, b.EmbyUsername, reward+bonus, action)
-	if err != nil {
+	if err != nil || res == nil {
 		s.botReply(ctx, api, msg, "❌ 签到失败，请稍后重试。", nil)
 		return
 	}
-	s.botSaveCheckinStreak(ctx, b.EmbyUserID, newStreak, today)
-	text := fmt.Sprintf("🎉 <b>签到成功！</b>\n\n🎲 获得 <b>%d</b> 积分", reward)
+	text := fmt.Sprintf("🎉 <b>签到成功！</b>\n\n🎲 获得 <b>%d</b> 积分", res.Reward-bonus)
 	if bonus > 0 {
-		text += fmt.Sprintf("\n🔥 连续签到 <b>%d</b> 天，额外奖励 <b>%d</b> 积分", newStreak, bonus)
+		text += fmt.Sprintf("\n🔥 连续签到 <b>%d</b> 天，额外奖励 <b>%d</b> 积分", res.StreakCount, bonus)
 	}
-	text += fmt.Sprintf("\n🔥 连续签到：<b>%d</b> 天\n💰 当前余额：<b>%d</b> 积分", newStreak, balance)
+	text += fmt.Sprintf("\n🔥 连续签到：<b>%d</b> 天\n💰 当前余额：<b>%d</b> 积分", res.StreakCount, res.Balance)
 	if c.IsGroup {
 		text = fmt.Sprintf("🎉 <b>%s</b> 签到成功！\n\n", html.EscapeString(b.EmbyUsername)) + text
 	}
@@ -368,7 +337,6 @@ func (s *Service) cmdBotCheckin(ctx context.Context, api BotTelegramAPI, cfg map
 		botButton("🏪 去商城逛逛", "ub_menu"),
 	}))
 }
-
 func (s *Service) cmdBotPoints(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
 	b, ok := s.botRequireBinding(ctx, api, msg, c)
 	if !ok {
@@ -643,24 +611,41 @@ func (s *Service) cmdBotRob(ctx context.Context, api BotTelegramAPI, cfg map[str
 		s.botReply(ctx, api, msg, "💡 使用方法：<code>/rob @用户</code>\n示例：<code>/rob @张三</code>", nil)
 		return
 	}
-	target, targetName, _, _, errMsg := s.parseBotTargetAndAmount(ctx, msg, c.Args)
-	if errMsg != "" || target == nil {
-		// /rob has no amount argument, parse target manually.
-		fields := strings.Fields(c.Args)
-		if len(fields) == 0 {
-			s.botReply(ctx, api, msg, "❌ 请指定要打劫的用户。", nil)
-			return
+	var target *TGBinding
+	var targetName string
+	if msg.ReplyToMessage != nil && msg.ReplyToMessage.From != nil && !msg.ReplyToMessage.From.IsBot {
+		rtg := strconv.FormatInt(msg.ReplyToMessage.From.ID, 10)
+		if rb, _ := s.botBinding(ctx, rtg); rb != nil && strings.TrimSpace(rb.EmbyUserID) != "" {
+			target = rb
+			targetName = firstNonEmptyStr(rb.EmbyUsername, rb.TGDisplayName)
 		}
-		uname := strings.TrimPrefix(fields[0], "@")
-		if tb, _ := s.botFindBindingByUsername(ctx, uname); tb != nil && strings.TrimSpace(tb.EmbyUserID) != "" {
-			target = tb
-			targetName = firstNonEmptyStr(tb.EmbyUsername, tb.TGDisplayName, uname)
-		} else if uid, name := s.botFindMediaUserByName(ctx, uname); uid != "" {
-			target = &TGBinding{EmbyUserID: uid, EmbyUsername: name}
-			targetName = firstNonEmptyStr(name, uname)
-		} else {
-			s.botReply(ctx, api, msg, fmt.Sprintf("❌ 未找到用户：%s", html.EscapeString(uname)), nil)
-			return
+	}
+	if target == nil {
+		var parsedTarget *TGBinding
+		var parsedName, errMsg string
+		parsedTarget, parsedName, _, _, errMsg = s.parseBotTargetAndAmount(ctx, msg, c.Args)
+		if parsedTarget != nil {
+			target = parsedTarget
+			targetName = parsedName
+		}
+		if errMsg != "" || target == nil {
+			// /rob has no amount argument, parse target manually.
+			fields := strings.Fields(c.Args)
+			if len(fields) == 0 {
+				s.botReply(ctx, api, msg, "❌ 请指定要打劫的用户。", nil)
+				return
+			}
+			uname := strings.TrimPrefix(fields[0], "@")
+			if tb, _ := s.botFindBindingByUsername(ctx, uname); tb != nil && strings.TrimSpace(tb.EmbyUserID) != "" {
+				target = tb
+				targetName = firstNonEmptyStr(tb.EmbyUsername, tb.TGDisplayName, uname)
+			} else if uid, name := s.botFindMediaUserByName(ctx, uname); uid != "" {
+				target = &TGBinding{EmbyUserID: uid, EmbyUsername: name}
+				targetName = firstNonEmptyStr(name, uname)
+			} else {
+				s.botReply(ctx, api, msg, fmt.Sprintf("❌ 未找到用户：%s", html.EscapeString(uname)), nil)
+				return
+			}
 		}
 	}
 	if strings.EqualFold(target.EmbyUserID, b.EmbyUserID) {
@@ -868,7 +853,7 @@ func (s *Service) cmdBotUPK(ctx context.Context, api BotTelegramAPI, cfg map[str
 	nowStr := formatSQLiteClock(s.nowFn())
 	s.store.writeMu.Lock()
 	res, err := s.store.writer.ExecContext(ctx, `
-		INSERT INTO pk_invitations (challenger_id, challenger_name, target_id, target_name, bet_amount, status, created_at)
+		INSERT INTO pk_invitations (challenger_id, challenger_name, target_id, target_name, points, status, created_at)
 		VALUES (?, ?, ?, ?, ?, 'pending', ?)`, b.EmbyUserID, b.EmbyUsername, target.EmbyUserID, targetName, amount, nowStr)
 	s.store.writeMu.Unlock()
 	if err != nil {
@@ -922,7 +907,7 @@ func (s *Service) resolveBotPkInvitation(ctx context.Context, api BotTelegramAPI
 	var challengerID, challengerName, targetID, targetName, status string
 	var bet int
 	err = s.store.reader.QueryRowContext(ctx, `
-		SELECT COALESCE(challenger_id,''), COALESCE(challenger_name,''), COALESCE(target_id,''), COALESCE(target_name,''), COALESCE(status,''), COALESCE(bet_amount,0)
+		SELECT COALESCE(challenger_id,''), COALESCE(challenger_name,''), COALESCE(target_id,''), COALESCE(target_name,''), COALESCE(status,''), COALESCE(points,0)
 		FROM pk_invitations WHERE id = ?`, id).Scan(&challengerID, &challengerName, &targetID, &targetName, &status, &bet)
 	if err != nil {
 		s.botReply(ctx, api, msg, "❌ PK 邀请不存在。", nil)
@@ -1700,7 +1685,7 @@ func (s *Service) cmdBotGrabRedPacket(ctx context.Context, api BotTelegramAPI, c
 		}
 	}
 	if err == nil {
-		_, _ = s.store.writer.ExecContext(ctx, `INSERT INTO point_red_packet_logs (packet_id, user_id, username, amount, created_at) VALUES (?, ?, ?, ?, ?)`, id, b.EmbyUserID, b.EmbyUsername, amount, nowStr)
+		_, _ = s.store.writer.ExecContext(ctx, `INSERT INTO point_red_packet_logs (packet_id, user_id, user_name, amount, created_at) VALUES (?, ?, ?, ?, ?)`, id, b.EmbyUserID, b.EmbyUsername, amount, nowStr)
 	}
 	s.store.writeMu.Unlock()
 	if err != nil {
@@ -2015,25 +2000,6 @@ func (s *Service) cmdBotMyRequests(ctx context.Context, api BotTelegramAPI, cfg 
 		sb.WriteString(fmt.Sprintf("%s <b>%s</b> - %s\n", label, html.EscapeString(it.Title), botRequestStatusLabel(it.Status)))
 	}
 	s.botReply(ctx, api, msg, sb.String(), nil)
-}
-
-func (s *Service) cmdBotNotify(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
-	b, ok := s.botRequireBinding(ctx, api, msg, c)
-	if !ok {
-		return
-	}
-	if !s.botVerifyBindingAlive(ctx, api, msg, b) {
-		return
-	}
-	if err := s.botSetNotify(ctx, c.TGUserID, !b.NotifyEnabled); err != nil {
-		s.botReply(ctx, api, msg, "❌ 设置失败，请稍后重试。", nil)
-		return
-	}
-	if b.NotifyEnabled {
-		s.botReply(ctx, api, msg, "🔕 <b>到期提醒已关闭</b>\n\n你将不再收到到期提醒通知。", botInlineKeyboard([]map[string]any{botButton("🔔 开启提醒", "ub_notify_toggle")}))
-		return
-	}
-	s.botReply(ctx, api, msg, "🔔 <b>到期提醒已开启</b>\n\n系统将在账号到期前自动提醒你续期。", botInlineKeyboard([]map[string]any{botButton("🔕 关闭提醒", "ub_notify_toggle")}))
 }
 
 func (s *Service) cmdBotServer(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {

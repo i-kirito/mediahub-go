@@ -386,7 +386,6 @@ func (s *Service) registerBotCommands(ctx context.Context, api BotTelegramAPI) {
 		{Command: "stats", Description: "观看统计"},
 		{Command: "request", Description: "求片"},
 		{Command: "myrequests", Description: "我的求片"},
-		{Command: "notify", Description: "到期提醒开关"},
 		{Command: "server", Description: "服务器状态"},
 		{Command: "library", Description: "媒体库统计"},
 		{Command: "register", Description: "注册新账号"},
@@ -709,7 +708,6 @@ var botCommandAliases = map[string]string{
 	"注册":    "register",
 	"注册码":   "code",
 	"续期":    "renew",
-	"提醒":    "notify",
 	"今日更新":  "calendar",
 	"验证":    "check",
 	"接受":    "accept",
@@ -936,8 +934,6 @@ func (s *Service) dispatchBotCommand(ctx context.Context, api BotTelegramAPI, cf
 		s.cmdBotRequest(ctx, api, cfg, msg, c)
 	case "myrequests":
 		s.cmdBotMyRequests(ctx, api, cfg, msg, c)
-	case "notify":
-		s.cmdBotNotify(ctx, api, cfg, msg, c)
 	case "server":
 		s.cmdBotServer(ctx, api, cfg, msg, c)
 	case "library":
@@ -1094,15 +1090,6 @@ func (s *Service) handleBotCallback(ctx context.Context, api BotTelegramAPI, cfg
 		s.handleBotCallbackSimple(ctx, api, cfg, cq, chatID, tgID, "points")
 	case data == "ub_menu":
 		_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), nil)
-	case data == "ub_notify_toggle":
-		if b, err := s.botBinding(ctx, tgID); err == nil && b != nil {
-			_ = s.botSetNotify(ctx, tgID, !b.NotifyEnabled)
-			state := "开启"
-			if b.NotifyEnabled {
-				state = "关闭"
-			}
-			_, _ = s.botSend(ctx, api, chatID, "🔔 到期提醒已"+state+"。", nil)
-		}
 	case strings.HasPrefix(data, "ub_cancel_state"):
 		s.clearBotState(tgID)
 		_, _ = s.botSend(ctx, api, chatID, "已取消。", nil)

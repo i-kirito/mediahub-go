@@ -517,3 +517,54 @@ func TestBotRuntimeAdminCommands(t *testing.T) {
 	}
 	_ = ctx
 }
+
+func TestLegacyPointsBridgeAlignsPortalAndBot(t *testing.T) {
+	svc, _, _, _, mgr := newBotTestEnv(t, nil)
+	ctx := context.Background()
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO users_meta (user_id, points, expire_date) VALUES ('legacy-1', 471, '2027-01-01')`); err != nil {
+		t.Fatalf("seed users_meta: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO point_logs (user_id, username, action, amount, balance, created_at) VALUES ('legacy-1','ikirito','旧记录',20,471,'2026-01-01 00:00:00')`); err != nil {
+		t.Fatalf("seed point_logs: %v", err)
+	}
+	// Portal principal uses the new local/FBZ UUID; the bridge resolves the
+	// legacy points account by username so both surfaces show 471.
+	pb, err := svc.GetPointsBalance(ctx, "portal-uuid", "ikirito")
+	if err != nil {
+		t.Fatalf("GetPointsBalance: %v", err)
+	}
+	if pb.Balance != 471 {
+		t.Fatalf("expected legacy balance 471, got %d", pb.Balance)
+	}
+	if got := svc.botUserPoints(ctx, "legacy-1"); got != pb.Balance {
+		t.Fatalf("bot/portal mismatch: bot=%d portal=%d", got, pb.Balance)
+	}
+
+	// Portal check-in writes the same legacy tables the bot reads.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO users_meta (user_id, points, expire_date) VALUES ('legacy-2', 100, '2027-01-01')`); err != nil {
+		t.Fatalf("seed users_meta 2: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO point_logs (user_id, username, action, amount, balance, created_at) VALUES ('legacy-2','alice','旧记录',10,100,'2026-01-01 00:00:00')`); err != nil {
+		t.Fatalf("seed point_logs 2: %v", err)
+	}
+	res, err := svc.CheckinPoints(ctx, "portal-alice", "alice")
+	if err != nil {
+		t.Fatalf("CheckinPoints: %v", err)
+	}
+	if res.Balance <= 100 {
+		t.Fatalf("expected checkin balance > 100, got %d", res.Balance)
+	}
+	if got := svc.botUserPoints(ctx, "legacy-2"); got != res.Balance {
+		t.Fatalf("bot/portal mismatch after checkin: bot=%d portal=%d", got, res.Balance)
+	}
+	pb2, err := svc.GrantPoints(ctx, "portal-alice", "alice", 50, "test", "test")
+	if err != nil {
+		t.Fatalf("GrantPoints: %v", err)
+	}
+	if pb2.Balance != res.Balance+50 {
+		t.Fatalf("expected balance %d after grant, got %d", res.Balance+50, pb2.Balance)
+	}
+	if got := svc.botUserPoints(ctx, "legacy-2"); got != pb2.Balance {
+		t.Fatalf("bot/portal mismatch after grant: bot=%d portal=%d", got, pb2.Balance)
+	}
+}
