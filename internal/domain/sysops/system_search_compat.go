@@ -17,11 +17,18 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.4"
+	defaultAppVersion    = "v2.0.5"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.5 (2026-12-18)
+
+> 2.0.5 版本：优化影巢解锁设置界面，并清理历史签到记录与解锁队列。
+
+- **优化 · 影巢解锁设置界面** 改为卡片式布局，新增状态标签与统一控件。
+- **维护 · 清理影巢历史数据** 清理旧签到记录与历史解锁队列。
 
 ## v2.0.4 (2026-12-18)
 
@@ -31,7 +38,6 @@ const (
 - **修复 · 影巢自动签到** 补回自动签到接口与调度器，CMS 复用账号支持签到。
 - **修复 · 插件 dry-run 配置** 影巢签到与解锁遵循插件自身 dry_run 设置。
 - **修复 · Symedia 授权状态兼容** 兼容 configured: true + reauth_required: false，避免误报未授权。
-- **优化 · 影巢解锁设置界面** 改为卡片式布局，新增状态标签与统一控件。
 
 ## v2.0.3 (2026-12-18)
 
