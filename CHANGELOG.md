@@ -9,6 +9,7 @@
 - **修复 · 插件 dry-run 配置** 影巢签到与解锁现在遵循插件自身的 dry_run 设置，不再被全局强制 dry-run 跳过。
 - **优化 · DockerHub 更新日志标签** 发布镜像内置 `io.mediahub.changelog_b64` 标签，云端检查可直接读取对应版本更新日志。
 - **修复 · Symedia 授权状态兼容** 兼容 Symedia Open API 的 `configured: true` + `reauth_required: false` 字段，未返回 `authorized` 时也能正确识别为已授权，避免面板误报未授权影响搜片。
+- **优化 · 影巢解锁设置界面** 账号复用、自动签到、积分保护、解锁速率与到期提醒改为卡片式布局，新增状态标签、统一输入控件与更清晰的保存操作区。
 
 ## v2.0.3 (2026-12-18)
 

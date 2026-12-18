@@ -473,6 +473,30 @@
         if (autoCheckin) autoCheckin.checked = !!settings.auto_checkin;
         const autoCheckinMode = document.getElementById('hdhive-auto-checkin-mode');
         if (autoCheckinMode) autoCheckinMode.value = settings.checkin_mode === 'gambler' ? 'gambler' : 'normal';
+        updateSettingsChips(settings);
+    }
+
+    function formatRateWindow(seconds) {
+        const value = Number(seconds || 60);
+        if (value >= 300) return '5 分钟';
+        if (value >= 180) return '3 分钟';
+        return '分钟';
+    }
+
+    function updateSettingsChips(settings = {}) {
+        const source = document.getElementById('hdhive-account-source')?.value || settings.account_source || 'cms';
+        const auto = document.getElementById('hdhive-auto-checkin')?.checked ?? !!settings.auto_checkin;
+        const rateCount = Number(document.getElementById('hdhive-rate-count')?.value || settings.unlock_rate_count || 3);
+        const rateWindow = Number(document.getElementById('hdhive-rate-window')?.value || settings.unlock_rate_window_seconds || 60);
+        const sourceLabel = source === 'symedia' ? 'Symedia' : 'CMS';
+        const sourceChip = document.getElementById('hdhive-settings-source-chip');
+        if (sourceChip) sourceChip.innerHTML = `<i class="fa-solid fa-shuffle"></i>${sourceLabel} 复用`;
+        const sourceBadge = document.getElementById('hdhive-settings-source-badge');
+        if (sourceBadge) sourceBadge.textContent = sourceLabel;
+        const autoChip = document.getElementById('hdhive-settings-auto-chip');
+        if (autoChip) autoChip.innerHTML = `<i class="fa-regular fa-calendar-check"></i>${auto ? '自动签到已开启' : '自动签到未开启'}`;
+        const rateChip = document.getElementById('hdhive-settings-rate-chip');
+        if (rateChip) rateChip.innerHTML = `<i class="fa-solid fa-gauge-high"></i>${rateCount} 次/${formatRateWindow(rateWindow)}`;
     }
 
     function renderCheckins(items) {
@@ -686,6 +710,7 @@
     function hdhiveUseOfficialRate() {
         document.getElementById('hdhive-rate-count').value = '1';
         setCustomSelectValue('hdhive-rate-window', '180');
+        updateSettingsChips();
     }
 
     async function hdhiveRunAutoCheckin() {
@@ -713,6 +738,9 @@
         const isSymedia = document.getElementById('hdhive-account-source')?.value === 'symedia';
         document.getElementById('hdhive-symedia-url-wrap')?.classList.toggle('hidden', !isSymedia);
         document.getElementById('hdhive-symedia-key-wrap')?.classList.toggle('hidden', !isSymedia);
+        const sourceField = document.getElementById('hdhive-account-source')?.closest('.hdhive-field');
+        if (sourceField) sourceField.style.gridColumn = isSymedia ? '' : '1 / -1';
+        updateSettingsChips();
     }
 
     async function hdhiveSaveSettings() {
@@ -761,6 +789,13 @@
             button.querySelector('i')?.classList.remove('fa-spin');
         }
     }
+
+    document.addEventListener('input', event => {
+        if (event.target?.closest?.('[data-hdhive-section="settings"]')) updateSettingsChips();
+    });
+    document.addEventListener('change', event => {
+        if (event.target?.closest?.('[data-hdhive-section="settings"]')) updateSettingsChips();
+    });
 
     Object.assign(window, {
         openHDHivePanel, closeHDHivePanel, hdhiveSwitchTab, hdhiveAuthorize,

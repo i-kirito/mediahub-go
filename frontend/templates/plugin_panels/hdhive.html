@@ -62,53 +62,93 @@
             </section>
 
             <section data-hdhive-section="settings" class="hidden space-y-4">
+                <div class="hdhive-settings-hero">
+                    <div class="flex items-start gap-3">
+                        <div class="hdhive-settings-hero-icon"><i class="fa-solid fa-sliders"></i></div>
+                        <div class="min-w-0 flex-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h4 class="text-[15px] font-black text-gray-800 dark:text-gray-100">解锁设置</h4>
+                                <span id="hdhive-settings-source-chip" class="hdhive-settings-chip"><i class="fa-solid fa-shuffle"></i>CMS 复用</span>
+                                <span id="hdhive-settings-auto-chip" class="hdhive-settings-chip"><i class="fa-regular fa-calendar-check"></i>自动签到未开启</span>
+                                <span id="hdhive-settings-rate-chip" class="hdhive-settings-chip"><i class="fa-solid fa-gauge-high"></i>3 次/分钟</span>
+                            </div>
+                            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-1.5 leading-relaxed">账号复用、自动签到、积分保护与解锁速率集中管理，保存后立即生效。</p>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div class="bg-white dark:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 p-4 space-y-4 lg:col-span-2">
-                        <div><h4 class="text-[13px] font-black text-gray-800 dark:text-gray-200"><i class="fa-solid fa-shuffle text-emerald-500 mr-2"></i>账号复用来源</h4><p class="text-[10px] text-gray-400 mt-1">选择影巢（RE0）账号由哪个服务托管并复用，切换后立即生效。</p></div>
+                    <div class="hdhive-setting-card lg:col-span-2">
+                        <div class="hdhive-setting-head">
+                            <div class="hdhive-setting-icon is-emerald"><i class="fa-solid fa-shuffle"></i></div>
+                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">账号复用来源</h5><p class="hdhive-setting-sub">选择影巢（RE0）账号由哪个服务托管并复用，切换后立即生效。</p></div>
+                            <span id="hdhive-settings-source-badge" class="hdhive-setting-badge">CMS</span>
+                        </div>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            <label class="block"><span class="text-[11px] font-bold text-gray-500">复用来源</span>
-                                <select id="hdhive-account-source" onchange="hdhiveToggleSymediaFields()" class="mt-1.5 w-full bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-[12px] outline-none focus:ring-2 focus:ring-emerald-500">
+                            <label class="hdhive-field"><span class="hdhive-field-label">复用来源</span>
+                                <select id="hdhive-account-source" onchange="hdhiveToggleSymediaFields()" class="hdhive-input">
                                     <option value="cms">CMS（默认）</option>
                                     <option value="symedia">Symedia</option>
                                 </select>
                             </label>
-                            <label id="hdhive-symedia-url-wrap" class="block hidden"><span class="text-[11px] font-bold text-gray-500">Symedia 地址</span>
-                                <input id="hdhive-symedia-base-url" type="text" placeholder="http://127.0.0.1:8095" class="mt-1.5 w-full bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-[12px] outline-none focus:ring-2 focus:ring-emerald-500">
+                            <label id="hdhive-symedia-url-wrap" class="hdhive-field hidden"><span class="hdhive-field-label">Symedia 地址</span>
+                                <input id="hdhive-symedia-base-url" type="text" placeholder="http://127.0.0.1:8095" class="hdhive-input">
                             </label>
-                            <label id="hdhive-symedia-key-wrap" class="block hidden"><span class="text-[11px] font-bold text-gray-500">Symedia API Token</span>
-                                <input id="hdhive-symedia-api-key" type="password" autocomplete="new-password" placeholder="Symedia → 系统 → 设置 → 常规设置 → API Token" class="mt-1.5 w-full bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-[12px] outline-none focus:ring-2 focus:ring-emerald-500">
+                            <label id="hdhive-symedia-key-wrap" class="hdhive-field hidden"><span class="hdhive-field-label">Symedia API Token</span>
+                                <input id="hdhive-symedia-api-key" type="password" autocomplete="new-password" placeholder="Symedia → 系统 → 设置 → 常规设置 → API Token" class="hdhive-input">
                             </label>
                         </div>
-                        <p class="text-[10px] text-gray-400"><i class="fa-solid fa-circle-info mr-1"></i>选择 Symedia 后，影巢账号信息、搜索与授权状态将复用 Symedia Open API；Symedia 暂不支持的签到与按 slug 解锁会给出提示。</p>
+                        <p class="hdhive-setting-note"><i class="fa-solid fa-circle-info mr-1"></i>选择 Symedia 后，账号信息、搜索与授权状态将复用 Symedia Open API；Symedia 暂不支持的签到与按 slug 解锁会给出提示。</p>
                     </div>
 
-                    <div class="bg-white dark:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 p-4 space-y-4 lg:col-span-2">
-                        <div><h4 class="text-[13px] font-black text-gray-800 dark:text-gray-200"><i class="fa-solid fa-calendar-check text-emerald-500 mr-2"></i>自动签到</h4><p class="text-[10px] text-gray-400 mt-1">每天北京时间 00:00～00:30 自动执行；也可立即触发。</p></div>
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            <label class="flex items-center justify-between gap-3 rounded-xl bg-gray-50 dark:bg-black/20 px-3 py-2.5"><span class="text-[12px] font-bold text-gray-600 dark:text-gray-300">启用自动签到</span><input id="hdhive-auto-checkin" type="checkbox" class="ep-checkbox"></label>
-                            <label class="block"><span class="text-[11px] font-bold text-gray-500">签到模式</span>
-                                <select id="hdhive-auto-checkin-mode" class="mt-1.5 w-full bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-[12px] outline-none focus:ring-2 focus:ring-emerald-500">
+                    <div class="hdhive-setting-card">
+                        <div class="hdhive-setting-head">
+                            <div class="hdhive-setting-icon is-teal"><i class="fa-regular fa-calendar-check"></i></div>
+                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">自动签到</h5><p class="hdhive-setting-sub">每天北京时间 00:00～00:30 自动执行，也可立即触发。</p></div>
+                        </div>
+                        <label class="hdhive-toggle-row">
+                            <span><strong>启用自动签到</strong><small>错过窗口当天也会在启动后补执行</small></span>
+                            <input id="hdhive-auto-checkin" type="checkbox" class="ep-checkbox">
+                        </label>
+                        <div class="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3 items-end mt-3">
+                            <label class="hdhive-field"><span class="hdhive-field-label">签到模式</span>
+                                <select id="hdhive-auto-checkin-mode" class="hdhive-input">
                                     <option value="normal">普通签到</option>
                                     <option value="gambler">赌狗模式</option>
                                 </select>
                             </label>
-                            <div class="flex items-end"><button id="hdhive-auto-checkin-run" type="button" onclick="hdhiveRunAutoCheckin()" class="w-full px-3 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[12px] font-bold disabled:opacity-50 disabled:cursor-wait"><i class="fa-solid fa-bolt mr-1"></i>立即自动签到</button></div>
+                            <button id="hdhive-auto-checkin-run" type="button" onclick="hdhiveRunAutoCheckin()" class="hdhive-secondary-btn"><i class="fa-solid fa-bolt"></i>立即自动签到</button>
                         </div>
                     </div>
 
-                    <div class="bg-white dark:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 p-4 space-y-4">
-                        <div><h4 class="text-[13px] font-black text-gray-800 dark:text-gray-200"><i class="fa-solid fa-coins text-amber-500 mr-2"></i>积分保护</h4><p class="text-[10px] text-gray-400 mt-1">限制适用于网页、缺集、日历和机器人全部入口。</p></div>
-                        <label class="flex items-center justify-between gap-3"><span class="text-[12px] font-bold text-gray-600 dark:text-gray-300">启用自动解锁上限</span><input id="hdhive-unlock-limit-enabled" type="checkbox" class="ep-checkbox"></label>
-                        <label class="block"><span class="text-[11px] font-bold text-gray-500">积分上限</span><input id="hdhive-unlock-points-limit" type="number" min="0" max="100000" class="mt-1.5 w-full bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-[12px] outline-none focus:ring-2 focus:ring-emerald-500"></label>
-                        <label class="flex items-center justify-between gap-3"><span class="text-[12px] text-gray-600 dark:text-gray-300">隐藏超过上限的资源</span><input id="hdhive-hide-over-limit" type="checkbox" class="ep-checkbox"></label>
-                        <label class="flex items-center justify-between gap-3"><span class="text-[12px] text-gray-600 dark:text-gray-300">允许解锁积分未知的资源</span><input id="hdhive-allow-unknown-points" type="checkbox" class="ep-checkbox"></label>
+                    <div class="hdhive-setting-card">
+                        <div class="hdhive-setting-head">
+                            <div class="hdhive-setting-icon is-amber"><i class="fa-solid fa-coins"></i></div>
+                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">积分保护</h5><p class="hdhive-setting-sub">限制适用于网页、缺集、日历和机器人全部入口。</p></div>
+                        </div>
+                        <label class="hdhive-toggle-row">
+                            <span><strong>启用自动解锁上限</strong><small>超过上限的资源不会自动解锁</small></span>
+                            <input id="hdhive-unlock-limit-enabled" type="checkbox" class="ep-checkbox">
+                        </label>
+                        <label class="hdhive-field mt-3"><span class="hdhive-field-label">积分上限</span><input id="hdhive-unlock-points-limit" type="number" min="0" max="100000" class="hdhive-input"></label>
+                        <label class="hdhive-toggle-row mt-3">
+                            <span><strong>隐藏超过上限的资源</strong><small>搜索结果中直接过滤，不显示积分</small></span>
+                            <input id="hdhive-hide-over-limit" type="checkbox" class="ep-checkbox">
+                        </label>
+                        <label class="hdhive-toggle-row mt-2">
+                            <span><strong>允许解锁积分未知的资源</strong><small>积分未返回时按允许处理</small></span>
+                            <input id="hdhive-allow-unknown-points" type="checkbox" class="ep-checkbox">
+                        </label>
                     </div>
 
-                    <div class="bg-white dark:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 p-4 space-y-4">
-                        <div><h4 class="text-[13px] font-black text-gray-800 dark:text-gray-200"><i class="fa-solid fa-gauge-high text-blue-500 mr-2"></i>解锁速率</h4><p class="text-[10px] text-gray-400 mt-1">触发限制后任务自动等待，不占用页面请求线程。</p></div>
+                    <div class="hdhive-setting-card">
+                        <div class="hdhive-setting-head">
+                            <div class="hdhive-setting-icon is-blue"><i class="fa-solid fa-gauge-high"></i></div>
+                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">解锁速率</h5><p class="hdhive-setting-sub">触发限制后任务自动等待，不占用页面请求线程。</p></div>
+                        </div>
                         <div class="grid grid-cols-2 gap-3">
-                            <label><span class="text-[11px] font-bold text-gray-500">次数</span><input id="hdhive-rate-count" type="number" min="1" max="20" class="mt-1.5 w-full bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-[12px]"></label>
-                            <div><span class="text-[11px] font-bold text-gray-500">时间窗口</span>
+                            <label class="hdhive-field"><span class="hdhive-field-label">次数</span><input id="hdhive-rate-count" type="number" min="1" max="20" class="hdhive-input"></label>
+                            <div class="hdhive-field"><span class="hdhive-field-label">时间窗口</span>
                                 <div class="hdhive-select mt-1.5" data-hdhive-select data-select-id="hdhive-rate-window">
                                     <input id="hdhive-rate-window" type="hidden" value="60">
                                     <button type="button" class="hdhive-select-trigger" data-hdhive-select-trigger aria-haspopup="listbox" aria-expanded="false"><span data-hdhive-select-label>每分钟</span><i class="fa-solid fa-chevron-down hdhive-select-trigger-icon"></i></button>
@@ -120,15 +160,21 @@
                                 </div>
                             </div>
                         </div>
-                        <button onclick="hdhiveUseOfficialRate()" class="w-full py-2.5 rounded-xl bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[11px] font-bold"><i class="fa-solid fa-shield mr-1.5"></i>采用官方推荐：3 分钟 1 次</button>
-                        <p class="text-[10px] text-amber-500"><i class="fa-solid fa-triangle-exclamation mr-1"></i>当前默认 3 次/分钟比官方建议更激进，遇到 429 后会按服务端要求自动等待。</p>
+                        <button onclick="hdhiveUseOfficialRate()" class="hdhive-secondary-btn mt-3 w-full"><i class="fa-solid fa-shield"></i>采用官方推荐：3 分钟 1 次</button>
+                        <p class="hdhive-setting-note is-warning"><i class="fa-solid fa-triangle-exclamation mr-1"></i>当前默认 3 次/分钟比官方建议更激进，遇到 429 后会按服务端要求自动等待。</p>
                     </div>
 
-                    <div class="bg-white dark:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 p-4 space-y-4 lg:col-span-2">
-                        <div><h4 class="text-[13px] font-black text-gray-800 dark:text-gray-200"><i class="fa-solid fa-bell text-purple-500 mr-2"></i>授权到期提醒</h4><p class="text-[10px] text-gray-400 mt-1">Refresh Token 剩余 3 天内向管理机器人和通知中心发送提醒。</p></div>
+                    <div class="hdhive-setting-card">
+                        <div class="hdhive-setting-head">
+                            <div class="hdhive-setting-icon is-purple"><i class="fa-solid fa-bell"></i></div>
+                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">授权到期提醒</h5><p class="hdhive-setting-sub">Refresh Token 剩余 3 天内向管理机器人和通知中心发送提醒。</p></div>
+                        </div>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <label class="flex items-center justify-between gap-3"><span class="text-[12px] font-bold text-gray-600 dark:text-gray-300">启用到期提醒</span><input id="hdhive-expiry-enabled" type="checkbox" class="ep-checkbox"></label>
-                            <div><span class="text-[11px] font-bold text-gray-500">提醒间隔</span>
+                            <label class="hdhive-toggle-row">
+                                <span><strong>启用到期提醒</strong><small>通过机器人或通知中心推送</small></span>
+                                <input id="hdhive-expiry-enabled" type="checkbox" class="ep-checkbox">
+                            </label>
+                            <div class="hdhive-field"><span class="hdhive-field-label">提醒间隔</span>
                                 <div class="hdhive-select mt-1.5" data-hdhive-select data-select-id="hdhive-expiry-interval">
                                     <input id="hdhive-expiry-interval" type="hidden" value="6">
                                     <button type="button" class="hdhive-select-trigger" data-hdhive-select-trigger aria-haspopup="listbox" aria-expanded="false"><span data-hdhive-select-label>6 小时（默认）</span><i class="fa-solid fa-chevron-down hdhive-select-trigger-icon"></i></button>
@@ -143,7 +189,11 @@
                         </div>
                     </div>
                 </div>
-                <div class="hdhive-settings-actions flex justify-end"><button onclick="hdhiveSaveSettings()" id="hdhive-save-settings-btn" class="w-full sm:w-auto min-h-11 px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-[12px] font-black shadow-md shadow-emerald-500/20"><i class="fa-solid fa-check mr-1.5"></i>保存设置</button></div>
+
+                <div class="hdhive-settings-actions">
+                    <p class="text-[10px] text-gray-400"><i class="fa-solid fa-circle-info mr-1"></i>修改后点击保存生效，不会影响正在执行的解锁任务。</p>
+                    <button onclick="hdhiveSaveSettings()" id="hdhive-save-settings-btn" class="hdhive-primary-btn"><i class="fa-solid fa-check"></i>保存设置</button>
+                </div>
             </section>
 
             <section data-hdhive-section="checkins" class="hidden space-y-3">
