@@ -325,6 +325,19 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 	checkins, _ := s.ListHDHiveCheckinHistory(ctx, 20)
 	unlocks, _ := s.ListHDHiveUnlockHistory(ctx, 20)
 
+	// The HDHive credential lives in CMS (RE0 account); fetch its account
+	// snapshot so the panel card shows the real account instead of stale local
+	// rows that carry no OAuth token.
+	var cmsAccount map[string]any
+	cmsAccountErr := ""
+	if provider, ok := s.hdhive.(HDHiveAccountProvider); ok && provider != nil {
+		if info, err := provider.AccountInfo(ctx); err == nil && len(info) > 0 {
+			cmsAccount = info
+		} else if err != nil {
+			cmsAccountErr = err.Error()
+		}
+	}
+
 	s.compat.mu.Lock()
 	if refreshed || s.compat.memLastDashboardSync == "" {
 		s.compat.memLastDashboardSync = formatSQLiteTime(s.nowFn())
@@ -346,34 +359,38 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 	}
 
 	payload := map[string]any{
-		"plugin_id":        def.ID,
-		"enabled":          def.Enabled,
-		"dry_run":          s.resolveDryRun(nil) || s.configBool(ctx, "hdhive", "dry_run", true),
-		"configured":       s.hdhive != nil && s.hdhive.Configured(),
-		"oauth_configured": true,
-		"accounts":         accounts,
-		"primary_account":  primary,
-		"checkins":         checkins,
-		"recent_checkins":  checkins,
-		"unlock_jobs":      unlocks,
-		"recent_unlocks":   unlocks,
-		"refreshing":       []any{},
-		"settings":         cfgView.Config, // already sanitized: no plaintext tokens/cookies/secrets
-		"config":           cfgView.Config,
-		"refreshed_at":     refreshedAt,
+		"plugin_id":         def.ID,
+		"enabled":           def.Enabled,
+		"dry_run":           s.resolveDryRun(nil) || s.configBool(ctx, "hdhive", "dry_run", true),
+		"configured":        s.hdhive != nil && s.hdhive.Configured(),
+		"oauth_configured":  true,
+		"accounts":          accounts,
+		"primary_account":   primary,
+		"cms_account":       cmsAccount,
+		"cms_account_error": cmsAccountErr,
+		"checkins":          checkins,
+		"recent_checkins":   checkins,
+		"unlock_jobs":       unlocks,
+		"recent_unlocks":    unlocks,
+		"refreshing":        []any{},
+		"settings":          cfgView.Config, // already sanitized: no plaintext tokens/cookies/secrets
+		"config":            cfgView.Config,
+		"refreshed_at":      refreshedAt,
 	}
 	return map[string]any{
-		"status":          "success",
-		"success":         true,
-		"data":            payload,
-		"accounts":        accounts,
-		"primary_account": primary,
-		"checkins":        checkins,
-		"unlock_jobs":     unlocks,
-		"settings":        cfgView.Config,
-		"config":          cfgView.Config,
-		"dry_run":         payload["dry_run"],
-		"refreshed_at":    refreshedAt,
+		"status":            "success",
+		"success":           true,
+		"data":              payload,
+		"accounts":          accounts,
+		"primary_account":   primary,
+		"cms_account":       cmsAccount,
+		"cms_account_error": cmsAccountErr,
+		"checkins":          checkins,
+		"unlock_jobs":       unlocks,
+		"settings":          cfgView.Config,
+		"config":            cfgView.Config,
+		"dry_run":           payload["dry_run"],
+		"refreshed_at":      refreshedAt,
 	}, nil
 }
 

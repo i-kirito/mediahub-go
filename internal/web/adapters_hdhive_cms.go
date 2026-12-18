@@ -136,6 +136,15 @@ func (a *CMSHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockR
 	return out, nil
 }
 
+// AccountInfo returns the CMS-owned RE0 account snapshot. It implements the
+// optional plugins.HDHiveAccountProvider extension used by the plugin dashboard.
+func (a *CMSHDHiveAdapter) AccountInfo(ctx context.Context) (map[string]any, error) {
+	if !a.Configured() {
+		return nil, cms.ErrNotConfigured
+	}
+	return a.cms.HDHiveInfo(ctx)
+}
+
 // Checkin is intentionally unsupported: the CMS gateway exposes no checkin op.
 func (a *CMSHDHiveAdapter) Checkin(ctx context.Context, accountID, mode string) (*plugins.HDHiveCheckinOutcome, error) {
 	return nil, fmt.Errorf("hdhive checkin is not supported through the CMS gateway")

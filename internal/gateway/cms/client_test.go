@@ -336,3 +336,45 @@ func TestCMSClientLoginBearerCacheAnd401Relogin(t *testing.T) {
 		t.Fatal("CMS client must use POST /api/auth/login -> Bearer, never BasicAuth")
 	}
 }
+
+func TestCMSHDHiveInfoReturnsAccountData(t *testing.T) {
+	const token = "cms-secret-token"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/hdhive/info", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("method = %s, want GET", r.Method)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":    200,
+			"message": "success",
+			"data": map[string]any{
+				"nickname":                    "ikirito",
+				"username":                    "user@example.com",
+				"points":                      9050,
+				"level":                       "forever_vip",
+				"weekly_free_quota":           400,
+				"weekly_free_quota_remaining": 1393,
+				"signin_days_total":           204,
+				"checked_in_today":            false,
+				"is_forever_vip":              true,
+			},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c, err := NewClientWithOptions(Options{BaseURL: srv.URL, Token: token})
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	info, err := c.HDHiveInfo(context.Background())
+	if err != nil {
+		t.Fatalf("HDHiveInfo: %v", err)
+	}
+	if info["nickname"] != "ikirito" || info["points"].(float64) != 9050 || info["is_forever_vip"] != true {
+		t.Fatalf("unexpected hdhive info: %#v", info)
+	}
+}

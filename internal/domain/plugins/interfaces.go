@@ -165,6 +165,14 @@ type HDHiveClient interface {
 	Unlock(ctx context.Context, req HDHiveUnlockRequest) (*HDHiveUnlockOutcome, error)
 }
 
+// HDHiveAccountProvider is an optional extension implemented by HDHive clients
+// backed by a credential gateway (CMS /api/hdhive/info). It exposes the
+// gateway-owned RE0 account snapshot so the plugin panel shows the real account
+// instead of stale local rows without tokens.
+type HDHiveAccountProvider interface {
+	AccountInfo(ctx context.Context) (map[string]any, error)
+}
+
 // NotifyMessage describes an outbound notification emitted by view_report.
 type NotifyMessage struct {
 	PluginID string         `json:"plugin_id"`

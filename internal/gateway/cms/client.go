@@ -50,6 +50,7 @@ type Client interface {
 	TriggerSync(ctx context.Context, syncPath string) (*SyncResult, error)
 	QueryStatus(ctx context.Context) (*SyncStatus, error)
 	HDHiveProxy(ctx context.Context, operation string, payload map[string]any) (map[string]any, error)
+	HDHiveInfo(ctx context.Context) (map[string]any, error)
 }
 
 // Options configures a CMS HTTPClient.
@@ -485,6 +486,42 @@ func (c *HTTPClient) HDHiveProxy(ctx context.Context, operation string, payload 
 			return nil, fmt.Errorf("cms: hdhive %s: %s (%s)", op, msg, code)
 		}
 		return nil, fmt.Errorf("cms: hdhive %s: %s", op, msg)
+	}
+	return out, nil
+}
+
+// HDHiveInfo returns the CMS-owned RE0 account snapshot
+// (GET /api/hdhive/info → {code:200, data:{nickname,username,points,level,...}}).
+// The gateway response wraps the account in a `data` object; we return that
+// object flattened so callers can map its fields directly.
+func (c *HTTPClient) HDHiveInfo(ctx context.Context) (map[string]any, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	raw, _, err := c.doRaw(ctx, http.MethodGet, "/api/hdhive/info", nil, true)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cms: decode hdhive info response: %w", err))
+	}
+	if code, ok := out["code"].(float64); ok && int(code) != 200 {
+		msg, _ := out["message"].(string)
+		if strings.TrimSpace(msg) == "" {
+			msg = "hdhive account info request failed"
+		}
+		return nil, fmt.Errorf("cms: hdhive info: %s (%d)", msg, int(code))
+	}
+	if success, ok := out["success"].(bool); ok && !success {
+		msg, _ := out["message"].(string)
+		if strings.TrimSpace(msg) == "" {
+			msg = "hdhive account info request failed"
+		}
+		return nil, fmt.Errorf("cms: hdhive info: %s", msg)
+	}
+	if data, ok := out["data"].(map[string]any); ok && len(data) > 0 {
+		return data, nil
 	}
 	return out, nil
 }
