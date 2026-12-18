@@ -234,6 +234,14 @@ func TestWeComCallbackRouteAndAsyncTransfer(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Body.String() != plain {
 		t.Fatalf("challenge without session/CSRF: %d %q", rec.Code, rec.Body.String())
 	}
+	if !IsPortalAllowed(http.MethodGet, wecom.CallbackPath) || !IsPortalAllowed(http.MethodPost, wecom.CallbackPath) {
+		t.Fatal("portal allowlist must permit the public WeCom callback")
+	}
+	portalRec := httptest.NewRecorder()
+	NewPortalHandler(deps).ServeHTTP(portalRec, echo)
+	if portalRec.Code != http.StatusOK || portalRec.Body.String() != plain {
+		t.Fatalf("portal callback challenge: %d %q", portalRec.Code, portalRec.Body.String())
+	}
 
 	handler := newWeComCallback(deps)
 	drive := &wecomTestDrive{entered: make(chan plugins.Cloud115TransferRequest, 8), release: make(chan struct{})}

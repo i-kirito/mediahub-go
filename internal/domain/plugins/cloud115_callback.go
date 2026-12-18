@@ -27,7 +27,7 @@ func (s *Service) Cloud115CallbackTarget(ctx context.Context, offline bool) (cid
 	folders := get("folders")
 	cid = get("target_cid")
 	if offline {
-		if enabled, _ := row.Config["auto_offline"].(bool); !enabled {
+		if !s.configBool(ctx, "cloud115", "auto_offline", false) {
 			return "", "", fmt.Errorf("%w: 115 自动离线下载未开启", ErrInvalidArgument)
 		}
 		if offlineFolders := get("offline_folders"); offlineFolders != "" {

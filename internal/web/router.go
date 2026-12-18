@@ -223,6 +223,11 @@ func NewMainHandler(deps Dependencies) http.Handler {
 // and /static/*, delegating remaining allowlisted user-portal endpoints to legacy user_portal_app via StranglerProxy.
 func NewPortalHandler(deps Dependencies) http.Handler {
 	r := chi.NewRouter()
+	// Public WeCom protocol callback must also be reachable through the public
+	// edge/portal listener; it carries its own signature and recipient checks.
+	callback := newWeComCallback(deps)
+	r.Get(wecom.CallbackPath, callback.ServeHTTP)
+	r.Post(wecom.CallbackPath, callback.ServeHTTP)
 	mountPortalRoutes(r, deps)
 
 	var core http.Handler = r

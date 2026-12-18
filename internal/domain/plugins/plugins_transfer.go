@@ -853,7 +853,12 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 	if targetCID == "" {
 		targetCID = s.configString(ctx, "cloud115", "target_cid", "0")
 	}
-	dryRun := s.resolveDryRun(req.DryRun)
+	dryRun := s.dryRun
+	if req.DryRun != nil {
+		dryRun = s.dryRun || *req.DryRun
+	} else {
+		dryRun = s.dryRun || s.configBool(ctx, "cloud115", "dry_run", true)
+	}
 	nowStr := formatSQLiteTime(s.nowFn())
 	if dryRun {
 		s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("dry_run transfer preview to cid=%s", targetCID))
