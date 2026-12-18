@@ -170,7 +170,12 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 	if mode == "" {
 		mode = s.configString(ctx, "hdhive", "checkin_mode", "normal")
 	}
-	dryRun := s.resolveDryRun(req.DryRun)
+	dryRun := s.dryRun
+	if req.DryRun != nil {
+		dryRun = s.dryRun || *req.DryRun
+	} else {
+		dryRun = s.dryRun || s.configBool(ctx, "hdhive", "dry_run", true)
+	}
 	if dryRun {
 		rec := HDHiveCheckinRecord{
 			AccountID:   accountID,
@@ -233,7 +238,12 @@ func (s *Service) UnlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HD
 	if slug == "" {
 		return HDHiveUnlockRecord{}, fmt.Errorf("%w: slug is required", ErrInvalidArgument)
 	}
-	dryRun := s.resolveDryRun(req.DryRun)
+	dryRun := s.dryRun
+	if req.DryRun != nil {
+		dryRun = s.dryRun || *req.DryRun
+	} else {
+		dryRun = s.dryRun || s.configBool(ctx, "hdhive", "dry_run", true)
+	}
 	if dryRun {
 		rec := HDHiveUnlockRecord{
 			Slug:       slug,
