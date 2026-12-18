@@ -17,11 +17,21 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.5"
+	defaultAppVersion    = "v2.0.6"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.6 (2026-12-18)
+
+> 2.0.6 版本：新增影巢原生直连、企业微信双向回调与 115 自动转存。
+
+- **新增 · 影巢原生直连接入** 支持配置影巢 Open API 凭据，打通账号展示、搜索、解锁与自动签到。
+- **新增 · 企业微信双向回调** 新增 /api/v1/wecom/callback，支持签名校验、AES 解密、管理员白名单与消息去重。
+- **新增 · 微信 115 自动转存** 企微发送 115/磁力/ed2k 链接后自动转存并回推结果。
+- **修复 · 公网门户回调路由** 回调同时挂载到主服务和用户门户。
+- **修复 · Cloud115 dry-run 兼容** 转存遵循插件自身 dry-run 配置。
 
 ## v2.0.5 (2026-12-18)
 
