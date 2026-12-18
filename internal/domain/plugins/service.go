@@ -161,6 +161,7 @@ type Service struct {
 	gapMatcher    GapMatcher
 	hdhive        HDHiveClient
 	hdhiveSymedia HDHiveClient
+	hdhiveDirect  HDHiveClient
 	notifier      Notifier
 	users         UserDirectory
 	collections   CollectionSyncer
@@ -465,13 +466,35 @@ func (s *Service) configSecret(ctx context.Context, pluginID, key string) string
 }
 
 // HDHiveSource reports the configured HDHive credential/account reuse source:
-// "cms" (default) or "symedia".
+// "cms" (default), "symedia", or "direct".
 func (s *Service) HDHiveSource(ctx context.Context) string {
-	source := strings.ToLower(strings.TrimSpace(s.configString(ctx, "hdhive", "account_source", "cms")))
-	if source != "symedia" {
+	switch strings.ToLower(s.configString(ctx, "hdhive", "account_source", "cms")) {
+	case "symedia":
+		return "symedia"
+	case "direct", "re0":
+		return "direct"
+	default:
 		return "cms"
 	}
-	return "symedia"
+}
+
+// HDHiveDirectSettings resolves the native Open API URL and decrypted credentials.
+func (s *Service) HDHiveDirectSettings(ctx context.Context) (baseURL, apiKey, accessToken string) {
+	row, err := s.store.getRawConfig(ctx, "hdhive")
+	if err != nil {
+		return "", "", ""
+	}
+	baseURL, _ = row.Config["direct_base_url"].(string)
+	key, _ := row.Config["direct_api_key"].(string)
+	token, _ := row.Config["direct_access_token"].(string)
+	apiKey, _ = s.cipher.decrypt(key)
+	accessToken, _ = s.cipher.decrypt(token)
+	return strings.TrimSpace(baseURL), strings.TrimSpace(apiKey), strings.TrimSpace(accessToken)
+}
+
+// SetHDHiveDirectClient wires the local Open API adapter during startup.
+func (s *Service) SetHDHiveDirectClient(c HDHiveClient) {
+	s.hdhiveDirect = c
 }
 
 // HDHiveSymediaSettings returns the current Symedia Open API connection settings.
@@ -498,8 +521,12 @@ func (s *Service) activeHDHiveClient(ctx context.Context) HDHiveClient {
 	if s == nil {
 		return nil
 	}
-	if s.HDHiveSource(ctx) == "symedia" && s.hdhiveSymedia != nil && s.hdhiveSymedia.Configured() {
+	switch s.HDHiveSource(ctx) {
+	case "symedia":
 		return s.hdhiveSymedia
+	case "direct":
+		return s.hdhiveDirect
+	default:
+		return s.hdhive
 	}
-	return s.hdhive
 }

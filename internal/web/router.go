@@ -27,6 +27,7 @@ import (
 	"mediahub-go/internal/gateway/moviepilot"
 	"mediahub-go/internal/gateway/quark"
 	"mediahub-go/internal/gateway/tmdb"
+	"mediahub-go/internal/gateway/wecom"
 	"mediahub-go/internal/platform/config"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/internal/platform/httpserver"
@@ -95,6 +96,10 @@ func NewMainHandler(deps Dependencies) http.Handler {
 	}
 
 	r := chi.NewRouter()
+	// Public protocol endpoint with its own WeCom signature and recipient checks.
+	callback := newWeComCallback(deps)
+	r.Get(wecom.CallbackPath, callback.ServeHTTP)
+	r.Post(wecom.CallbackPath, callback.ServeHTTP)
 
 	r.Get("/healthz", func(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -218,6 +223,11 @@ func NewMainHandler(deps Dependencies) http.Handler {
 // and /static/*, delegating remaining allowlisted user-portal endpoints to legacy user_portal_app via StranglerProxy.
 func NewPortalHandler(deps Dependencies) http.Handler {
 	r := chi.NewRouter()
+	// Public WeCom protocol callback must also be reachable through the public
+	// edge/portal listener; it carries its own signature and recipient checks.
+	callback := newWeComCallback(deps)
+	r.Get(wecom.CallbackPath, callback.ServeHTTP)
+	r.Post(wecom.CallbackPath, callback.ServeHTTP)
 	mountPortalRoutes(r, deps)
 
 	var core http.Handler = r

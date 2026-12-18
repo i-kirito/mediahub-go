@@ -1,0 +1,142 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"mediahub-go/internal/domain/plugins"
+)
+
+func TestDirectHDHiveMissingDependencies(t *testing.T) {
+	ctx := context.Background()
+	adapter := NewDirectHDHiveAdapter(nil, nil)
+	var resolver plugins.HDHiveQueryResolver = adapter
+	if _, err := resolver.ResolveQuery(ctx, "测试"); !errors.Is(err, plugins.ErrDependencyNotConfigured) {
+		t.Fatalf("missing resolver: %v", err)
+	}
+	if adapter.Configured() {
+		t.Fatal("adapter without settings reported configured")
+	}
+	if _, err := adapter.AccountInfo(ctx); !errors.Is(err, plugins.ErrDependencyNotConfigured) {
+		t.Fatalf("missing settings: %v", err)
+	}
+}
+
+func TestDirectHDHiveOpenAPI(t *testing.T) {
+	var profileCalls, quotaCalls, searchCalls, checkinCalls, unlockCalls atomic.Int32
+	mux := http.NewServeMux()
+	wrap := func(path, method string, response func(*http.Request) any) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != method || r.Header.Get("X-API-Key") != "fake-app-key" || r.Header.Get("Authorization") != "Bearer fake-user-token" {
+				t.Error("missing Open API request method or credentials")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": response(r)})
+		})
+	}
+	wrap("/api/open/me", http.MethodGet, func(*http.Request) any {
+		profileCalls.Add(1)
+		return map[string]any{
+			"id": 1, "nickname": "测试账号", "level": "L1", "is_vip": true, "is_forever_vip": false,
+			"user_meta": map[string]any{"points": 0, "signin_days_total": 2, "secret": "drop-private-fields"},
+		}
+	})
+	wrap("/api/open/vip/weekly-free-quota", http.MethodGet, func(*http.Request) any {
+		quotaCalls.Add(1)
+		return map[string]any{"limit": 3, "remaining": 0, "unlimited": false}
+	})
+	wrap("/api/open/resources/tv/123", http.MethodGet, func(*http.Request) any {
+		searchCalls.Add(1)
+		return []any{map[string]any{"slug": "share-slug", "title": "示例剧", "unlock_points": 10}}
+	})
+	wrap("/api/open/checkin", http.MethodPost, func(r *http.Request) any {
+		checkinCalls.Add(1)
+		var body map[string]bool
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !body["is_gambler"] {
+			t.Error("expected gambler mode")
+		}
+		return map[string]any{"checked_in": true, "points_earned": -5}
+	})
+	wrap("/api/open/resources/unlock", http.MethodPost, func(r *http.Request) any {
+		unlockCalls.Add(1)
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["slug"] != "share-slug" {
+			t.Error("expected resource slug")
+		}
+		return map[string]any{"url": "https://115.com/s/example", "access_code": "abcd", "points_cost": 10}
+	})
+
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+	a := NewDirectHDHiveAdapter(func(context.Context) (string, string, string) {
+		return server.URL, "fake-app-key", "fake-user-token"
+	}, nil)
+	a.httpClient.Transport = server.Client().Transport
+	ctx := context.Background()
+	info, err := a.AccountInfo(ctx)
+	if err != nil || info["authorized"] != true || info["nickname"] != "测试账号" || info["level"] != "L1" ||
+		info["points"] != float64(0) || info["signin_days_total"] != float64(2) ||
+		info["weekly_free_quota_remaining"] != float64(0) || info["weekly_free_quota"] != float64(3) ||
+		info["is_vip"] != true || info["is_forever_vip"] != false || info["secret"] != nil {
+		t.Fatalf("account snapshot: %+v, %v", info, err)
+	}
+	info["nickname"] = "changed"
+	if again, err := a.AccountInfo(ctx); err != nil || again["nickname"] != "测试账号" || profileCalls.Load() != 1 || quotaCalls.Load() != 1 {
+		t.Fatalf("cached account snapshot: %+v, %v (%d profile, %d quota)", again, err, profileCalls.Load(), quotaCalls.Load())
+	}
+	if _, err := a.RefreshAccountInfo(ctx); err != nil || profileCalls.Load() != 2 {
+		t.Fatalf("forced refresh: %d, %v", profileCalls.Load(), err)
+	}
+
+	items, err := a.Search(ctx, plugins.HDHiveSearchRequest{TMDBID: "123", MediaType: "tv"})
+	if err != nil || len(items) != 1 || items[0].Slug != "share-slug" || items[0].PointsCost != 10 || searchCalls.Load() != 1 {
+		t.Fatalf("search: %+v, %v", items, err)
+	}
+	checkin, err := a.Checkin(ctx, "primary", "gambler")
+	if err != nil || checkin.PointsEarned != -5 || checkinCalls.Load() != 1 {
+		t.Fatalf("checkin: %+v, %v", checkin, err)
+	}
+	if _, err := a.AccountInfo(ctx); err != nil || profileCalls.Load() != 3 {
+		t.Fatalf("post-checkin refresh: %d, %v", profileCalls.Load(), err)
+	}
+	unlock, err := a.Unlock(ctx, plugins.HDHiveUnlockRequest{Slug: items[0].Slug})
+	if err != nil || unlock.ShareURL != "https://115.com/s/example?password=abcd" || unlock.PointsCost != 10 || unlockCalls.Load() != 1 {
+		t.Fatalf("unlock: %+v, %v", unlock, err)
+	}
+	if _, err := a.AccountInfo(ctx); err != nil || profileCalls.Load() != 4 {
+		t.Fatalf("post-unlock refresh: %d, %v", profileCalls.Load(), err)
+	}
+}
+
+func TestHDHiveAccountAuthorizationShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  map[string]any
+		want bool
+	}{
+		{"v2.0.4 health", map[string]any{"configured": true, "reauth_required": false}, true},
+		{"reauth overrides stale authorized", map[string]any{"hdhive": map[string]any{"authorized": true, "nickname": "stale"}, "configured": true, "reauth_required": true}, false},
+		{"unconfigured overrides stale identity", map[string]any{"hdhive": map[string]any{"id": 1}, "configured": false, "reauth_required": false}, false},
+		{"explicit legacy flag", map[string]any{"hdhive_authorized": true}, true},
+		{"legacy identity", map[string]any{"hdhive": map[string]any{"userid": "user"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := symediaExtractHDHiveInfo(tc.raw)
+			if got := symediaInferAuthorized(info, tc.raw); got != tc.want {
+				t.Fatalf("authorization = %v, want %v", got, tc.want)
+			}
+			if info["points"] != nil {
+				t.Fatalf("missing points must stay absent: %v", info)
+			}
+		})
+	}
+	if account, err := directHDHiveAccount(map[string]any{"id": 1, "is_blocked": true}); err != nil || account["authorized"] != false || account["points"] != nil {
+		t.Fatalf("native blocked account: %+v, %v", account, err)
+	}
+}

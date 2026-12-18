@@ -20,6 +20,8 @@ var botSecretFields = []string{
 	"wecom_corpsecret",
 	"wecom_token",
 	"wecom_aeskey",
+	"wecom_callback_token",
+	"wecom_callback_aes_key",
 	"webhook_secret",
 	"webhook_token",
 	"bot_token",
@@ -820,10 +822,16 @@ func (s *Service) handleBotRegBatchReset(w http.ResponseWriter, r *http.Request)
 	if !s.requireAdminIfPresent(w, r) {
 		return
 	}
-	cfg, _ := s.loadRawBotSettings(r.Context())
+	s.botSettingsMu.Lock()
+	defer s.botSettingsMu.Unlock()
+	cfg, err := s.loadRawBotSettings(r.Context())
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
 	cfg["reg_batch_reset_at"] = formatSQLiteTime(s.nowFn())
 	cfg["user_bot_reg_batch_used"] = 0
-	if err := s.setKVJSON(r.Context(), "bot_settings", cfg); err != nil {
+	if err := s.setKVJSON(r.Context(), "bot_settings", s.botSettingsKVPayload(cfg)); err != nil {
 		writeDomainError(w, err)
 		return
 	}
@@ -888,6 +896,10 @@ func (s *Service) loadRawBotSettings(ctx context.Context) (map[string]any, error
 		"wecom_proxy_url":                "https://qyapi.weixin.qq.com",
 		"wecom_token":                    "",
 		"wecom_aeskey":                   "",
+		"wecom_callback_enabled":         false,
+		"wecom_callback_token":           "",
+		"wecom_callback_aes_key":         "",
+		"wecom_admin_users":              "",
 		"webhook_token":                  "",
 		"enable_bot":                     false,
 		"enable_notify":                  false,
@@ -967,13 +979,31 @@ func (s *Service) loadRawBotSettings(ctx context.Context) (map[string]any, error
 		}
 	}
 
+	if cfg := s.wecomDefaults; cfg != nil {
+		defaults["wecom_callback_enabled"] = cfg.WeComCallbackEnabled
+		defaults["wecom_callback_token"] = cfg.WeComCallbackToken
+		defaults["wecom_callback_aes_key"] = cfg.WeComCallbackAESKey
+		defaults["wecom_admin_users"] = cfg.WeComAdminUsers
+		for key, value := range map[string]string{
+			"wecom_corpid":     cfg.WeComCorpID,
+			"wecom_corpsecret": cfg.WeComSecret,
+			"wecom_agentid":    cfg.WeComAgentID,
+			"wecom_proxy_url":  cfg.WeComProxyURL,
+		} {
+			if value != "" {
+				defaults[key] = value
+			}
+		}
+	}
 	secretSet := make(map[string]bool, len(botSecretFields))
 	for _, f := range botSecretFields {
 		secretSet[f] = true
 	}
 
 	var stored map[string]any
-	if ok, err := s.getKVJSON(ctx, "bot_settings", &stored); err == nil && ok {
+	if ok, err := s.getKVJSON(ctx, "bot_settings", &stored); err != nil {
+		return nil, err
+	} else if ok {
 		for k, v := range stored {
 			if k == "tg_user_bot_token" || k == "user_bot_token" {
 				continue
@@ -1001,10 +1031,22 @@ func (s *Service) botSettingsKVPayload(cur map[string]any) map[string]any {
 	secretSet["webhook_token"] = true
 	out := make(map[string]any, len(cur))
 	for k, v := range cur {
+		if cfg := s.wecomDefaults; cfg != nil &&
+			((k == "wecom_callback_enabled" && anyToBool(v, false) == cfg.WeComCallbackEnabled) ||
+				(k == "wecom_admin_users" && anyToString(v) == cfg.WeComAdminUsers)) {
+			continue
+		}
 		if secretSet[k] {
 			sv := strings.TrimSpace(anyToString(v))
 			if sv == "" {
 				continue
+			}
+			if cfg := s.wecomDefaults; cfg != nil {
+				if (k == "wecom_callback_token" && sv == cfg.WeComCallbackToken) ||
+					(k == "wecom_callback_aes_key" && sv == cfg.WeComCallbackAESKey) ||
+					(k == "wecom_corpsecret" && sv == cfg.WeComSecret) {
+					continue
+				}
 			}
 			if fileMap != nil {
 				if fv, ok := fileMap[k]; ok && strings.TrimSpace(anyToString(fv)) == sv {
@@ -1056,6 +1098,8 @@ func (s *Service) handleBotSettingsSave(w http.ResponseWriter, r *http.Request) 
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	s.botSettingsMu.Lock()
+	defer s.botSettingsMu.Unlock()
 	cur, err := s.loadRawBotSettings(r.Context())
 	if err != nil {
 		writeDomainError(w, err)
@@ -1083,6 +1127,12 @@ func (s *Service) handleBotSettingsSave(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		cur[k] = v
+	}
+	if cfg := wecomCallbackSettings(cur); cfg.Enabled {
+		if invalid := cfg.invalidFields(); len(invalid) > 0 {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_wecom_callback", "请补齐或修正企微回调配置："+strings.Join(invalid, "、"))
+			return
+		}
 	}
 	// The legacy UI always submits user_bot_reg_batch_used=0 on save; preserve
 	// the real counter unless the dedicated reset endpoint is used.

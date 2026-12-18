@@ -419,6 +419,8 @@ func (s *Service) updateBotSettingKV(ctx context.Context, key string, val any) e
 	if s == nil || s.store == nil {
 		return nil
 	}
+	s.botSettingsMu.Lock()
+	defer s.botSettingsMu.Unlock()
 	existing := map[string]any{}
 	if ok, err := s.getKVJSON(ctx, "bot_settings", &existing); err != nil {
 		return err

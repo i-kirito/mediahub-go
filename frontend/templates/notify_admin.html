@@ -131,6 +131,50 @@
                 </div>
             </div>
         </div>
+        <div class="apple-card">
+            <div class="px-6 py-4 border-b border-gray-100 dark:border-gray-700/50">
+                <h3 class="font-bold text-gray-800 dark:text-gray-200 flex items-center gap-2">
+                    <i class="fa-solid fa-weixin text-green-500"></i>
+                    企业微信应用回调
+                </h3>
+            </div>
+            <div class="p-6 space-y-4">
+                <div class="flex items-center gap-4">
+                    <label for="wecom-callback-enabled" class="text-sm font-bold text-gray-600 dark:text-gray-300 w-[120px] shrink-0">启用回调</label>
+                    <input type="checkbox" id="wecom-callback-enabled" class="w-5 h-5 rounded text-green-500">
+                </div>
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+                    <label for="wecom-callback-url" class="text-sm font-bold text-gray-600 dark:text-gray-300 sm:w-[120px] shrink-0">回调 URL</label>
+                    <input type="url" id="wecom-callback-url" readonly class="min-w-0 flex-1 px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-sm">
+                </div>
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+                    <label for="wecom-corpid" class="text-sm font-bold text-gray-600 dark:text-gray-300 sm:w-[120px] shrink-0">CorpID</label>
+                    <input type="text" id="wecom-corpid" class="min-w-0 flex-1 px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-sm">
+                </div>
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+                    <label for="wecom-agentid" class="text-sm font-bold text-gray-600 dark:text-gray-300 sm:w-[120px] shrink-0">AgentID</label>
+                    <input type="text" id="wecom-agentid" class="min-w-0 flex-1 px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-sm">
+                </div>
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+                    <label for="wecom-corpsecret" class="text-sm font-bold text-gray-600 dark:text-gray-300 sm:w-[120px] shrink-0">应用 Secret</label>
+                    <input type="password" id="wecom-corpsecret" autocomplete="new-password" class="min-w-0 flex-1 px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-sm">
+                </div>
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+                    <label for="wecom-callback-token" class="text-sm font-bold text-gray-600 dark:text-gray-300 sm:w-[120px] shrink-0">Token</label>
+                    <input type="password" id="wecom-callback-token" autocomplete="new-password" class="min-w-0 flex-1 px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-sm">
+                </div>
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+                    <label for="wecom-callback-aes-key" class="text-sm font-bold text-gray-600 dark:text-gray-300 sm:w-[120px] shrink-0">EncodingAESKey</label>
+                    <input type="password" id="wecom-callback-aes-key" autocomplete="new-password" maxlength="43" class="min-w-0 flex-1 px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-sm">
+                </div>
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+                    <label for="wecom-admin-users" class="text-sm font-bold text-gray-600 dark:text-gray-300 sm:w-[120px] shrink-0">管理员 UserID</label>
+                    <input type="text" id="wecom-admin-users" placeholder="用英文逗号分隔" class="min-w-0 flex-1 px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-sm">
+                </div>
+                <p class="text-xs text-gray-500 dark:text-gray-400">在企业微信自建应用的「接收消息」中填入回调地址和相同的密钥。启用回调需填写管理员 UserID 白名单。</p>
+                <button id="wecom-callback-save" type="button" disabled onclick="saveWeComCallbackSettings()" class="px-4 py-2 bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400 rounded-lg text-xs font-bold hover:bg-green-100 dark:hover:bg-green-900/40 disabled:opacity-50">保存回调设置</button>
+            </div>
+        </div>
     </div>
 
     <!-- Tab 3: 发送历史 -->
@@ -395,7 +439,68 @@ async function saveAllRules() {
     }
 }
 
+const wecomCallbackFields = {
+    wecom_corpid: 'wecom-corpid',
+    wecom_agentid: 'wecom-agentid',
+    wecom_corpsecret: 'wecom-corpsecret',
+    wecom_callback_token: 'wecom-callback-token',
+    wecom_callback_aes_key: 'wecom-callback-aes-key',
+    wecom_admin_users: 'wecom-admin-users'
+};
+
+function fillWeComCallbackSettings(settings) {
+    document.getElementById('wecom-callback-enabled').checked = !!settings.wecom_callback_enabled;
+    for (const [key, id] of Object.entries(wecomCallbackFields)) {
+        const input = document.getElementById(id);
+        if (input.type === 'password') {
+            input.value = '';
+            input.placeholder = settings['has_' + key] ? '已设置，留空保留' : '';
+        } else {
+            input.value = settings[key] || '';
+        }
+    }
+}
+
+async function loadWeComCallbackSettings() {
+    const saveButton = document.getElementById('wecom-callback-save');
+    document.getElementById('wecom-callback-url').value = new URL('/api/v1/wecom/callback', location.origin).href;
+    try {
+        const response = await fetch('/api/bot/settings', {cache: 'no-store'});
+        const body = await response.json();
+        if (!response.ok || body.status !== 'success') throw new Error('无法加载企业微信回调设置');
+        fillWeComCallbackSettings(body.data);
+        saveButton.disabled = false;
+    } catch (error) {
+        showToast('error', '加载失败', error.message);
+    }
+}
+
+async function saveWeComCallbackSettings() {
+    const saveButton = document.getElementById('wecom-callback-save');
+    saveButton.disabled = true;
+    try {
+        const settings = {wecom_callback_enabled: document.getElementById('wecom-callback-enabled').checked};
+        for (const [key, id] of Object.entries(wecomCallbackFields)) {
+            settings[key] = document.getElementById(id).value.trim();
+        }
+        const response = await fetch('/api/bot/settings', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(settings)
+        });
+        const body = await response.json();
+        if (!response.ok || body.status !== 'success') throw new Error(body.message || '无法保存企业微信回调设置');
+        fillWeComCallbackSettings(body.data);
+        showToast('success', '保存成功', '企业微信回调设置已更新');
+    } catch (error) {
+        showToast('error', '保存失败', error.message);
+    } finally {
+        saveButton.disabled = false;
+    }
+}
+
 switchTab(window.AppRuntime?.uiState?.tab('notify-admin', ['rules', 'channels', 'history'], 'rules') || 'rules');
 init();
+loadWeComCallbackSettings();
 </script>
 {% endblock %}

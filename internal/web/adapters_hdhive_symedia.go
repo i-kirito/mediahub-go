@@ -307,16 +307,16 @@ func (a *SymediaHDHiveAdapter) AccountInfo(ctx context.Context) (map[string]any,
 		}
 		return nil, errors.New(summary)
 	}
-	if _, ok := info["source"]; !ok {
-		info["source"] = "symedia"
+	snapshot := map[string]any{
+		"source": "symedia", "provider_label": "Symedia", "authorized": symediaInferAuthorized(info, data),
 	}
-	if _, ok := info["provider_label"]; !ok {
-		info["provider_label"] = "Symedia"
+	for _, key := range []string{"id", "userid", "user_id", "username", "nickname", "display_name",
+		"points", "signin_days_total", "share_num", "level", "is_vip", "is_forever_vip", "is_blocked",
+		"vip_expiration_date", "checked_in_today", "refresh_expires_at", "weekly_free_quota",
+		"weekly_free_quota_remaining", "weekly_free_quota_unlimited", "configured", "reauth_required"} {
+		copyHDHiveScalar(snapshot, key, info, key)
 	}
-	if _, ok := info["authorized"]; !ok {
-		info["authorized"] = symediaInferAuthorized(info, data)
-	}
-	return info, nil
+	return snapshot, nil
 }
 
 func symediaExtractHDHiveInfo(data map[string]any) map[string]any {
@@ -359,7 +359,16 @@ func symediaExtractHDHiveInfo(data map[string]any) map[string]any {
 	normalize("nickname", "username")
 	normalize("refresh_expires_at", "expires_at")
 	normalize("points", "points_available")
+	normalize("signin_days_total", "checkin_days_total")
 	normalize("checked_in_today", "checkin_today")
+	normalize("reauth_required", "hdhive_reauth_required")
+	if meta, ok := out["user_meta"].(map[string]any); ok {
+		for _, key := range []string{"points", "signin_days_total", "share_num", "checked_in_today"} {
+			if out[key] == nil {
+				copyHDHiveScalar(out, key, meta, key)
+			}
+		}
+	}
 	// Some Symedia builds report authorization as configured + reauth_required
 	// instead of an explicit `authorized` boolean.
 	for _, key := range []string{"configured", "reauth_required", "hdhive_configured"} {
@@ -399,29 +408,16 @@ func symediaInferAuthorized(info, data map[string]any) bool {
 		if m == nil {
 			continue
 		}
-		if v, ok := m["hdhive_authorized"].(bool); ok {
-			return v
+		reauth, hasReauth := symediaBoolField(m, "reauth_required", "hdhive_reauth_required")
+		configured, hasConfigured := symediaBoolField(m, "hdhive_configured", "configured")
+		if reauth || (hasConfigured && !configured) {
+			return false
 		}
-		if v, ok := m["authorized"].(bool); ok {
-			return v
+		if hasConfigured && hasReauth {
+			return configured && !reauth
 		}
-		if v, ok := m["has_hdhive"].(bool); ok {
-			return v
-		}
-		// Symedia may expose configured=true + reauth_required=false while
-		// omitting an explicit authorized field.
-		if reauth, ok := symediaBoolField(m, "reauth_required"); ok {
-			if reauth {
-				return false
-			}
-			if configured, ok := symediaBoolField(m, "hdhive_configured", "configured"); ok && configured {
-				return true
-			}
-		}
-		if configured, ok := symediaBoolField(m, "configured", "hdhive_configured"); ok && configured {
-			if reauth, ok := symediaBoolField(m, "reauth_required"); ok {
-				return !reauth
-			}
+		if authorized, ok := symediaBoolField(m, "hdhive_authorized", "authorized", "has_hdhive"); ok {
+			return authorized
 		}
 	}
 	if len(info) > 0 {

@@ -170,6 +170,11 @@ type Config struct {
 	LocalAdminPassword string
 	ExcludedLibraries  []string
 
+	WeComCallbackEnabled bool
+	WeComCallbackToken   string
+	WeComCallbackAESKey  string
+	WeComAdminUsers      string
+
 	// Raw preserves every key loaded from legacy config.json (read-only compatibility).
 	Raw map[string]any
 
@@ -319,6 +324,10 @@ func (c *Config) loadLegacyJSON(path string) error {
 	c.WeComAgentID = firstString(raw, "wecom_agentid", "wecom_agent_id")
 	c.WeComToUser = firstString(raw, "wecom_touser", "wecom_to_user")
 	c.WeComWebhook = firstString(raw, "wecom_webhook")
+	c.WeComCallbackEnabled, _ = firstBool(raw, "wecom_callback_enabled")
+	c.WeComCallbackToken = firstString(raw, "wecom_callback_token")
+	c.WeComCallbackAESKey = firstString(raw, "wecom_callback_aes_key")
+	c.WeComAdminUsers = firstString(raw, "wecom_admin_users")
 	c.WebhookToken = firstString(raw, "webhook_token")
 	c.ProxyURL = firstString(raw, "proxy_url")
 	c.WeComProxyURL = firstString(raw, "wecom_proxy_url")
@@ -704,6 +713,22 @@ func (c *Config) applyEnvOverrides(lookup func(string) (string, bool)) error {
 	if v, ok := lookupNonEmpty(lookup, "WECOM_AGENTID"); ok {
 		c.WeComAgentID = v
 	}
+	if v, ok := lookupNonEmpty(lookup, "WECOM_CALLBACK_ENABLED"); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid WECOM_CALLBACK_ENABLED")
+		}
+		c.WeComCallbackEnabled = b
+	}
+	if v, ok := lookup("WECOM_CALLBACK_TOKEN"); ok {
+		c.WeComCallbackToken = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("WECOM_CALLBACK_AES_KEY"); ok {
+		c.WeComCallbackAESKey = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("WECOM_ADMIN_USERS"); ok {
+		c.WeComAdminUsers = strings.TrimSpace(v)
+	}
 	if v, ok := lookupNonEmpty(lookup, "WECOM_WEBHOOK"); ok {
 		c.WeComWebhook = v
 	}
@@ -873,6 +898,9 @@ func (c *Config) RedactedSummary() map[string]any {
 			"webhook_token":        c.WebhookToken != "",
 			"jwt_secret":           c.JWTSecret != "",
 			"local_admin_password": c.LocalAdminPassword != "",
+
+			"wecom_callback_token":   c.WeComCallbackToken != "",
+			"wecom_callback_aes_key": c.WeComCallbackAESKey != "",
 		},
 		"legacy_config_key_count":           len(c.Raw),
 		"legacy_config_sensitive_key_count": sensitiveKeyCount,

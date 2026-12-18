@@ -10,6 +10,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+
+	"mediahub-go/internal/gateway/wecom"
 	"sync"
 	"time"
 
@@ -99,8 +101,11 @@ func BuiltinPrefixes() []string {
 }
 
 // IsBuiltinPath reports whether reqPath belongs to Go's always-on builtin prefixes
-// (/healthz, /readyz, /api/go) which must never fall back to the legacy upstream.
+// and whether it is the exact WeCom callback path. These never go to the legacy upstream.
 func IsBuiltinPath(reqPath string) bool {
+	if reqPath == wecom.CallbackPath {
+		return true
+	}
 	if reqPath == "" {
 		reqPath = "/"
 	}

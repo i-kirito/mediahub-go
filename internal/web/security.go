@@ -47,6 +47,7 @@ var PortalAllowlistPrefixes = []string{
 	"/api/pwa/",
 	"/api/announcements",
 	"/api/ping",
+	"/api/v1/wecom/callback",
 }
 
 var portalLibraryImageRe = regexp.MustCompile(`^/api/library/image/[A-Za-z0-9_-]{1,128}$`)

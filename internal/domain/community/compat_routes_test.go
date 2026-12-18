@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -351,6 +352,7 @@ func TestMainCombinedRouterAndAllCompatEndpoints(t *testing.T) {
 			"tg_bot_token":     rawToken,
 			"tg_chat_id":       "-100123456",
 			"wecom_corpid":     "ww123",
+			"wecom_agentid":    "1",
 			"wecom_corpsecret": rawWeComSecret,
 			"enable_bot":       true,
 		}, adm)
@@ -377,6 +379,25 @@ func TestMainCombinedRouterAndAllCompatEndpoints(t *testing.T) {
 		getRec2 := assertSuccessStatus(t, "bot/settings get after masked save", doJSONReq(t, mainRouter, http.MethodGet, "/api/bot/settings", nil, adm))
 		if getRec2["data"].(map[string]any)["has_tg_bot_token"] != true {
 			t.Fatalf("masked placeholder wiped stored secret!")
+		}
+
+		// Callback secrets must be masked on write and read, including after a blank save.
+		callbackToken := "synthetic-wecom-callback-token"
+		callbackKey := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{0x23}, 32))
+		for _, payload := range []map[string]any{
+			{"wecom_callback_enabled": true, "wecom_callback_token": callbackToken, "wecom_callback_aes_key": callbackKey, "wecom_admin_users": "alice,bob"},
+			{"wecom_callback_enabled": true, "wecom_callback_token": "", "wecom_callback_aes_key": ""},
+		} {
+			rec := doJSONReq(t, mainRouter, http.MethodPost, "/api/bot/settings", payload, adm)
+			data := assertSuccessStatus(t, "save callback settings", rec)["data"].(map[string]any)
+			if data["wecom_callback_token"] != "****" || data["wecom_callback_aes_key"] != "****" ||
+				strings.Contains(rec.Body.String(), callbackKey) || strings.Contains(rec.Body.String(), callbackToken) {
+				t.Fatal("callback settings response leaked or cleared credentials")
+			}
+		}
+		callback, err := svc.WeComCallbackConfig(context.Background())
+		if err != nil || !callback.Enabled || callback.Token != callbackToken || callback.AESKey != callbackKey || callback.AdminUsers != "alice,bob" {
+			t.Fatal("runtime callback settings were not preserved")
 		}
 
 		// Bindings (must never leak init_password), sync, tests, blacklist
@@ -542,6 +563,60 @@ func TestMainCombinedRouterAndAllCompatEndpoints(t *testing.T) {
 		// Ping
 		assertSuccessStatus(t, "POST /api/ping", doJSONReq(t, mainRouter, http.MethodPost, "/api/ping", nil, nil))
 	})
+}
+
+func TestEnabledWeComCallbackSettingsValidation(t *testing.T) {
+	svc := community.NewService()
+	router := chi.NewRouter()
+	svc.MountAdminRoutes(router)
+	admin := &auth.Principal{UserID: "admin", Role: "admin"}
+	key := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{0x41}, 32))
+	const token, secret = "fixture-callback-token", "fixture-app-secret"
+	complete := map[string]any{
+		"wecom_callback_enabled": true,
+		"wecom_corpid":           "fixture-corp", "wecom_agentid": "42", "wecom_corpsecret": secret,
+		"wecom_callback_token": token, "wecom_callback_aes_key": key, "wecom_admin_users": "user.one, user-two",
+	}
+	save := func(payload map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return doJSONReq(t, router, http.MethodPost, "/api/bot/settings", payload, admin)
+	}
+	reject := func(payload map[string]any, field string) {
+		t.Helper()
+		rec := save(payload)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), field) {
+			t.Fatalf("expected HTTP 400 naming %s, got %d %s", field, rec.Code, rec.Body.String())
+		}
+	}
+	for _, field := range []string{"wecom_agentid", "wecom_corpsecret", "wecom_corpid", "wecom_callback_token", "wecom_callback_aes_key", "wecom_admin_users"} {
+		payload := maps.Clone(complete)
+		delete(payload, field)
+		reject(payload, field)
+	}
+	if cfg, err := svc.WeComCallbackConfig(context.Background()); err != nil || cfg.Enabled {
+		t.Fatalf("an incomplete configuration was persisted: %v", err)
+	}
+	rec := save(complete)
+	assertSuccessStatus(t, "save complete WeCom callback settings", rec)
+	for _, value := range []string{token, key, secret} {
+		if strings.Contains(rec.Body.String(), value) {
+			t.Fatal("settings response leaked a credential")
+		}
+	}
+	for _, field := range []string{"wecom_agentid", "wecom_corpid", "wecom_admin_users"} {
+		reject(map[string]any{field: ""}, field)
+	}
+	reject(map[string]any{"wecom_agentid": "not-a-number"}, "wecom_agentid")
+	reject(map[string]any{"wecom_callback_aes_key": strings.Repeat("!", 43)}, "wecom_callback_aes_key")
+	reject(map[string]any{"wecom_admin_users": "user.one,@all"}, "wecom_admin_users")
+	assertSuccessStatus(t, "preserve blank secrets in a partial update", save(map[string]any{
+		"wecom_corpsecret": "", "wecom_callback_token": "", "wecom_callback_aes_key": "",
+	}))
+	cfg, err := svc.WeComCallbackConfig(context.Background())
+	if err != nil || !cfg.Enabled || cfg.App.CorpID != "fixture-corp" || cfg.App.AgentID != "42" ||
+		cfg.App.Secret != secret || cfg.Token != token || cfg.AESKey != key || cfg.AdminUsers != "user.one, user-two" {
+		t.Fatalf("effective configuration changed after rejected or placeholder updates: %v", err)
+	}
 }
 
 func TestPrivateModeBlocksPortalUserPointsEndpoints(t *testing.T) {
