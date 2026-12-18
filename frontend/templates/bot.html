@@ -582,19 +582,8 @@
                 <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-4 flex items-center shrink-0 relative z-10">
                     <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-key text-sm"></i></div>
                     基础设置
-                    <span class="ml-2 text-[9px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-100 dark:border-amber-500/20">用户机器人</span>
                 </h3>
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4 relative z-10">
-                    <div>
-                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">用户机器人 Token</label>
-                        <div class="relative">
-                            <input type="password" id="tg_user_bot_token" class="w-full px-4 py-3 h-[46px] rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-amber-500/50 outline-none transition-all placeholder-gray-400" placeholder="从 @BotFather 创建第二个机器人">
-                            <button type="button" onclick="toggleShow('tg_user_bot_token')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-amber-500 transition-colors flex items-center justify-center">
-                                <i id="icon-tg_user_bot_token" class="fa-solid fa-eye text-sm"></i>
-                            </button>
-                        </div>
-                    </div>
-
                     <div>
                         <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">模板用户</label>
                         <select id="user_bot_template_user" class="w-full px-4 py-3 h-[46px] rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-amber-500/50 outline-none transition-all cursor-pointer appearance-none bg-[url('data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2020%2020%22%20fill%3D%22%236b7280%22%3E%3Cpath%20fill-rule%3D%22evenodd%22%20d%3D%22M5.293%207.293a1%201%200%20011.414%200L10%2010.586l3.293-3.293a1%201%200%20111.414%201.414l-4%204a1%201%200%2001-1.414%200l-4-4a1%201%200%20010-1.414z%22%20clip-rule%3D%22evenodd%22%2F%3E%3C%2Fsvg%3E')] bg-[length:20px] bg-[right_12px_center] bg-no-repeat pr-10">
@@ -720,7 +709,6 @@
             <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-4 flex items-center shrink-0 relative z-10">
                 <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-green-500 to-emerald-500 text-white flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-users text-sm"></i></div>
                 群聊设置
-                <span class="ml-2 text-[9px] font-bold text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-500/10 px-1.5 py-0.5 rounded border border-green-100 dark:border-green-500/20">用户机器人</span>
             </h3>
             <!-- 群聊设置 -->
             <div class="mt-6 pt-6 border-t border-gray-100 dark:border-white/5">
@@ -901,7 +889,6 @@
                     <div class="flex items-center gap-2">
                         <i class="fa-solid fa-users text-green-500"></i>
                         <span class="text-[13px] font-bold text-gray-700 dark:text-gray-300">群聊通知</span>
-                        <span class="text-[9px] font-bold text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-500/10 px-1.5 py-0.5 rounded border border-green-100 dark:border-green-500/20">用户机器人</span>
                     </div>
                     <button onclick="addNotifyGroup()" class="px-3 py-1.5 bg-green-50 dark:bg-green-500/10 text-green-600 dark:text-green-400 rounded-lg text-[11px] font-bold transition-all border border-green-100 dark:border-green-500/20 hover:bg-green-100 dark:hover:bg-green-500/20">
                         <i class="fa-solid fa-plus mr-1"></i>添加群聊
@@ -912,7 +899,7 @@
                     <!-- 动态渲染的群聊卡片 -->
                 </div>
 
-                <p class="text-[10px] text-gray-400 mt-3">💡 将用户机器人拉入群并设为管理员，填入群 ID（负数）。支持推送：媒体入库通知、观影报告（日报/周报/月报）。在通知规则或观影报告设置中勾选「TG 群聊」渠道即可。</p>
+                <p class="text-[10px] text-gray-400 mt-3">💡 将机器人拉入群并设为管理员，填入群 ID（负数）。支持推送：媒体入库通知、观影报告（日报/周报/月报）。在通知规则或观影报告设置中勾选「TG 群聊」渠道即可。</p>
             </div>
         </div>
 
@@ -1038,10 +1025,10 @@
                 内置指令速查
             </h3>
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                <!-- 用户机器人 -->
+                <!-- 统一机器人（私聊） -->
                 <div>
                     <div class="flex items-center gap-2 mb-3">
-                        <span class="text-[9px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-100 dark:border-amber-500/20">用户机器人</span>
+                        <span class="text-[9px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-100 dark:border-amber-500/20">机器人</span>
                         <span class="text-[10px] text-gray-400">私聊可用</span>
                     </div>
                     <div class="space-y-1">
@@ -1886,7 +1873,6 @@
                 } catch(e) {}
 
                 // ========== Card A: 基础设置 ==========
-                setSensitiveInput('tg_user_bot_token', d.tg_user_bot_token, 'TG_USER_BOT_TOKEN', d.tg_user_bot_token_readonly, '••••••••（由环境变量设置）');
                 document.getElementById('user_bot_portal_url').value = d.user_bot_portal_url || '';
                 const routeModeAllow = d.user_bot_route_mode === 'allow';
                 document.getElementById('user_bot_route_mode_allow').checked = routeModeAllow;
@@ -2176,7 +2162,6 @@
                 ...(document.getElementById('notify_channel_tg_group')?.checked ? ['tg_group'] : [])
             ]),
             // --- Card A: 基础设置 ---
-            tg_user_bot_token: getSensitiveValue('tg_user_bot_token'),
             user_bot_template_user: document.getElementById('user_bot_template_user').value,
             user_bot_portal_url: document.getElementById('user_bot_portal_url').value,
             user_bot_route_mode: document.getElementById('user_bot_route_mode_allow').checked ? 'allow' : 'block',

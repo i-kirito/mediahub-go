@@ -1633,7 +1633,7 @@ async function loadMsgBotConfig() {
             document.getElementById('msg-bot-notify-enabled').checked = msgBotConfig.enabled;
             document.getElementById('msg-bot-reply-enabled').checked = msgBotConfig.reply_via_bot;
             
-            // 如果用户机器人未配置，禁用回复选项
+            // 如果统一机器人未配置，禁用回复选项
             if (!msgBotConfig.user_bot_configured) {
                 document.getElementById('msg-bot-reply-enabled').disabled = true;
                 document.getElementById('msg-bot-reply-enabled').closest('label').classList.add('opacity-50');

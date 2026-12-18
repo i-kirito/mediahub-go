@@ -683,8 +683,12 @@ func TestBotSettingsConfigHydrationMaskingEmbyLibrariesAndTelegramTest(t *testin
 	if d["tg_bot_token"] != "****" || d["has_tg_bot_token"] != true {
 		t.Fatalf("expected tg_bot_token masked, got %v / %v", d["tg_bot_token"], d["has_tg_bot_token"])
 	}
-	if d["tg_user_bot_token"] != "****" || d["has_tg_user_bot_token"] != true {
-		t.Fatalf("expected tg_user_bot_token masked, got %v / %v", d["tg_user_bot_token"], d["has_tg_user_bot_token"])
+	// Unified single bot: retired per-role token keys must not be exposed or resurrected.
+	if _, exists := d["tg_user_bot_token"]; exists {
+		t.Fatalf("retired tg_user_bot_token should not be exposed: %v", d["tg_user_bot_token"])
+	}
+	if _, exists := d["user_bot_token"]; exists {
+		t.Fatalf("retired user_bot_token should not be exposed: %v", d["user_bot_token"])
 	}
 	if d["webhook_token"] != rawWebhookTok {
 		t.Fatalf("expected webhook_token unmasked %q, got %v", rawWebhookTok, d["webhook_token"])
@@ -745,8 +749,11 @@ func TestBotSettingsConfigHydrationMaskingEmbyLibrariesAndTelegramTest(t *testin
 	if dAfter["enable_notify"] != false || dAfter["user_bot_portal_url"] != "https://portal.example.com" {
 		t.Fatalf("UI overrides did not persist: %+v", dAfter)
 	}
-	if dAfter["has_tg_bot_token"] != true || dAfter["has_tg_user_bot_token"] != true {
-		t.Fatalf("secrets were wiped on masked/blank save: %+v", dAfter)
+	if dAfter["has_tg_bot_token"] != true {
+		t.Fatalf("unified bot token was wiped on masked/blank save: %+v", dAfter)
+	}
+	if _, exists := dAfter["tg_user_bot_token"]; exists {
+		t.Fatalf("retired tg_user_bot_token resurrected on save: %+v", dAfter)
 	}
 
 	reloadMu.Lock()
@@ -754,9 +761,13 @@ func TestBotSettingsConfigHydrationMaskingEmbyLibrariesAndTelegramTest(t *testin
 		reloadMu.Unlock()
 		t.Fatalf("expected 1 reload callback after settings save, got %d", len(reloads))
 	}
-	if reloads[0].settings["tg_user_bot_token"] != rawUserBotToken || reloads[0].settings["tg_bot_token"] != rawTGBotToken {
+	if reloads[0].settings["tg_bot_token"] != rawTGBotToken {
 		reloadMu.Unlock()
-		t.Fatalf("reloader did not receive preserved raw secrets: %+v", reloads[0].settings)
+		t.Fatalf("reloader did not receive preserved unified bot token: %+v", reloads[0].settings)
+	}
+	if _, exists := reloads[0].settings["tg_user_bot_token"]; exists {
+		reloadMu.Unlock()
+		t.Fatalf("reloader received retired tg_user_bot_token: %+v", reloads[0].settings)
 	}
 	if len(reloads[0].blockedIDs) != 2 || len(reloads[0].mosaicIDs) != 1 || len(reloads[0].excludedIDs) != 1 {
 		reloadMu.Unlock()

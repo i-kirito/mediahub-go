@@ -1472,8 +1472,8 @@ document.addEventListener('keydown', event => {
 
             timelineSourceLabel(source) {
                 const labels = {
-                    user_web: '用户社区', user_tg_bot: '用户机器人', web_admin: '网页后台',
-                    admin_tg_bot: '管理机器人', emby_webhook: 'Emby Webhook',
+                    user_web: '用户社区', user_tg_bot: 'TG 机器人', web_admin: '网页后台',
+                    admin_tg_bot: 'TG 机器人', emby_webhook: 'Emby Webhook',
                     library_periodic_sync: '媒体库同步', auto_dispatcher: '自动接单', legacy: '历史数据'
                 };
                 return labels[source] || '系统';

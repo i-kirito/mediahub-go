@@ -333,7 +333,7 @@ func (s *Service) handleAdminMessagesBotConfigGet(w http.ResponseWriter, r *http
 	}
 	// Reflect whether user bot token is configured (boolean only, never expose secret).
 	if botCfg, err := s.loadRawBotSettings(r.Context()); err == nil {
-		if strings.TrimSpace(anyToString(botCfg["user_bot_token"])) != "" || strings.TrimSpace(anyToString(botCfg["tg_bot_token"])) != "" {
+		if strings.TrimSpace(anyToString(botCfg["tg_bot_token"])) != "" {
 			cfg["user_bot_configured"] = true
 		}
 	}

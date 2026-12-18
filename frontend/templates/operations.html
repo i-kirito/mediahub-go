@@ -398,7 +398,7 @@
                 <div class="flex flex-col sm:flex-row gap-2 flex-1">
                     <input x-model="notificationFilters.search" @keydown.enter="loadNotifications()" placeholder="搜索目标、内容摘要或错误..." class="flex-1 min-w-0 w-full px-3.5 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] outline-none">
                     <select x-model="notificationFilters.channel" @change="loadNotifications()" class="w-full sm:w-auto px-3 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] font-bold outline-none">
-                        <option value="">全部通道</option><option value="tg_admin_bot">TG 管理机器人</option><option value="tg_user_bot">TG 用户机器人</option><option value="wecom">企业微信</option>
+                        <option value="">全部通道</option><option value="tg_admin_bot">TG 机器人</option><option value="tg_user_bot">TG 机器人（历史）</option><option value="wecom">企业微信</option>
                     </select>
                     <select x-model="notificationFilters.status" @change="loadNotifications()" class="w-full sm:w-auto px-3 py-2.5 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 text-[11px] font-bold outline-none">
                         <option value="">全部状态</option><option value="success">发送成功</option><option value="failed">发送失败</option>
@@ -779,7 +779,7 @@ document.addEventListener('alpine:init', () => {
         traceTone(tone) { return ({ success:'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400', error:'bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-400', warning:'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400', running:'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400', waiting:'bg-purple-50 text-purple-600 dark:bg-purple-500/10 dark:text-purple-400', queue:'bg-cyan-50 text-cyan-600 dark:bg-cyan-500/10 dark:text-cyan-400' })[tone] || 'bg-gray-100 text-gray-500 dark:bg-white/5'; },
         diagnosisTone(severity) { return severity === 'high' ? 'bg-red-50/80 border-red-100 text-red-700 dark:bg-red-500/10 dark:border-red-500/20 dark:text-red-400' : severity === 'medium' ? 'bg-amber-50/80 border-amber-100 text-amber-700 dark:bg-amber-500/10 dark:border-amber-500/20 dark:text-amber-400' : 'bg-emerald-50/80 border-emerald-100 text-emerald-700 dark:bg-emerald-500/10 dark:border-emerald-500/20 dark:text-emerald-400'; },
         relativeAge(seconds) { const n = Number(seconds || 0); if (n < 60) return '刚刚'; if (n < 3600) return Math.floor(n/60) + '分钟前'; if (n < 86400) return Math.floor(n/3600) + '小时前'; return Math.floor(n/86400) + '天前'; },
-        notificationChannelLabel(channel) { return ({ tg_admin_bot:'TG 管理机器人', tg_user_bot:'TG 用户机器人', wecom:'企业微信' })[channel] || channel || '未知通道'; },
+        notificationChannelLabel(channel) { return ({ tg_admin_bot:'TG 机器人', tg_user_bot:'TG 机器人', wecom:'企业微信' })[channel] || channel || '未知通道'; },
         statusLabel(status) { return ({ received:'已接收', queued:'已分发', replayed:'重放中', duplicate:'重复事件', blocked:'已拦截', error:'处理异常' })[status] || status || '未知'; },
         statusIcon(status) { return ({ queued:'fa-check', replayed:'fa-rotate', duplicate:'fa-clone', blocked:'fa-shield', error:'fa-triangle-exclamation' })[status] || 'fa-inbox'; },
         statusTone(status) {

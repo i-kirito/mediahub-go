@@ -16,8 +16,6 @@ import (
 
 var botSecretFields = []string{
 	"tg_bot_token",
-	"tg_user_bot_token",
-	"user_bot_token",
 	"wecom_corpsecret",
 	"wecom_token",
 	"wecom_aeskey",
@@ -796,8 +794,6 @@ func (s *Service) loadRawBotSettings(ctx context.Context) (map[string]any, error
 	defaults := map[string]any{
 		"tg_bot_token":                   "",
 		"tg_chat_id":                     "",
-		"tg_user_bot_token":              "",
-		"user_bot_token":                 "",
 		"wecom_corpid":                   "",
 		"wecom_corpsecret":               "",
 		"wecom_agentid":                  "",
@@ -844,8 +840,22 @@ func (s *Service) loadRawBotSettings(ctx context.Context) (map[string]any, error
 				defaults[k] = v
 			}
 		}
+		// Legacy single-bot migration: an old deployment may only have a user
+		// bot token; promote it to the unified tg_bot_token, then ignore the
+		// retired per-role token keys entirely.
+		if strings.TrimSpace(anyToString(defaults["tg_bot_token"])) == "" {
+			for _, legacyKey := range []string{"tg_user_bot_token", "user_bot_token"} {
+				if v, ok := fileMap[legacyKey]; ok && strings.TrimSpace(anyToString(v)) != "" {
+					defaults["tg_bot_token"] = v
+					break
+				}
+			}
+		}
 		// Copy any additional user_bot_* keys stored in config.json.
 		for k, v := range fileMap {
+			if k == "tg_user_bot_token" || k == "user_bot_token" {
+				continue
+			}
 			if strings.HasPrefix(k, "user_bot_") && v != nil {
 				if _, exists := defaults[k]; !exists {
 					defaults[k] = v
@@ -878,6 +888,9 @@ func (s *Service) loadRawBotSettings(ctx context.Context) (map[string]any, error
 	var stored map[string]any
 	if ok, err := s.getKVJSON(ctx, "bot_settings", &stored); err == nil && ok {
 		for k, v := range stored {
+			if k == "tg_user_bot_token" || k == "user_bot_token" {
+				continue
+			}
 			if secretSet[k] || k == "webhook_token" {
 				if strings.TrimSpace(anyToString(v)) == "" && strings.TrimSpace(anyToString(defaults[k])) != "" {
 					continue
@@ -939,6 +952,9 @@ func (s *Service) handleBotSettingsSave(w http.ResponseWriter, r *http.Request) 
 	}
 	for k, v := range payload {
 		if strings.HasPrefix(k, "has_") || strings.HasSuffix(k, "_readonly") {
+			continue
+		}
+		if k == "tg_user_bot_token" || k == "user_bot_token" {
 			continue
 		}
 		if secretSet[k] {
