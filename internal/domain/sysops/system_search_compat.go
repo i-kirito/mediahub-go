@@ -17,11 +17,23 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.2"
+	defaultAppVersion    = "v2.0.3"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.3 (2026-12-18)
+
+> 2.0.3 版本：补齐统一 Telegram 机器人运行时，打通用户中心与 FBZ / 历史积分账本，影巢资源中心支持 CMS / Symedia 复用，并优化用户中心海报布局。
+
+- **新增 · 统一 Telegram 机器人运行时** 补齐 Go 版机器人命令处理、绑定/注册/签到/积分/求片/彩票等运行时能力。
+- **修复 · 机器人配置与安全** 脱敏 webhook_token，修复注册名额、TG 用户名同步、开放注册通知与媒体库类型显示。
+- **修复 · 历史积分数据恢复** 恢复旧库 users_meta 积分与有效期数据。
+- **修复 · 用户中心与机器人积分同步** 门户积分余额/签到/管理员调整统一使用旧版积分账本，与机器人余额一致；移除已下线功能的 /notify 指令。
+- **新增 · 影巢资源中心可选复用来源** 影巢（RE0）账号支持 CMS / Symedia 两种复用来源，Symedia 模式通过 Open API 读取授权状态。
+- **优化 · 用户中心海报布局** 海报缩小为每行 7 个（响应式 3/4/5/7 列）。
+- **修复 · 用户中心账号与 FBZ 对齐** 登录/注册/改密直接对接 FBZ，界面文案动态显示媒体服务器名称。
 
 ## v2.0.2 (2026-12-18)
 
@@ -32,14 +44,6 @@ const (
 - **修复 · 影巢资源中心卡片账号信息** 通过 CMS /api/hdhive/info 拉取 RE0 账号快照，展示昵称、积分、等级、每周额度、累计签到与 VIP 状态。
 - **修复 · 榜单「未知用户」** Emby users.db 使用 immutable 只读模式，正确还原历史用户 ID 对应的用户名。
 - **修复 · 媒体服务器客户端准入拦截** Emby/FBZ 请求显式携带 MediaHub-Go User-Agent，识别 403 CLIENT_BLOCKED 并给出明确提示。
-
-- **新增 · 统一 Telegram 机器人运行时** 补齐 Go 版机器人命令处理、绑定/注册/签到/积分/求片/彩票等运行时能力。
-- **修复 · 机器人配置与安全** 脱敏 webhook_token，修复注册名额、TG 用户名同步、开放注册通知与媒体库类型显示。
-- **修复 · 历史积分数据恢复** 恢复旧库 users_meta 积分与有效期数据。
-- **修复 · 用户中心与机器人积分同步** 门户积分余额/签到/管理员调整统一使用旧版积分账本，与机器人余额一致；移除已下线功能的 /notify 指令。
-- **新增 · 影巢资源中心可选复用来源** 影巢（RE0）账号支持 CMS / Symedia 两种复用来源，Symedia 模式通过 Open API 读取授权状态。
-- **优化 · 用户中心海报布局** 海报缩小为每行 7 个（响应式 3/4/5/7 列）。
-- **修复 · 用户中心账号与 FBZ 对齐** 登录/注册/改密直接对接 FBZ（小A猪崽），界面文案动态显示媒体服务器名称。
 
 ## v2.0.1 (2026-12-18)
 

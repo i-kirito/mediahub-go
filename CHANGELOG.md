@@ -1,5 +1,17 @@
 # MediaHub 更新日志
 
+## v2.0.3 (2026-12-18)
+
+> 2.0.3 版本：补齐统一 Telegram 机器人运行时，打通用户中心与 FBZ / 历史积分账本，影巢资源中心支持 CMS / Symedia 复用，并优化用户中心海报布局。
+
+- **新增 · 统一 Telegram 机器人运行时** 补齐 Go 版机器人：getUpdates 长轮询与 `/api/bot/webhook` 入口，支持 `/start /help /bind /unbind /profile /checkin /points /rank /shop /transfer /gift /rob /pk /upk /lottery /scratch /hb /grab /history /stats /request /myrequests /server /library /bind115 /register /code /renew /password` 以及管理员 `/check /search /now /latest /recent /calendar /weekly /monthly /yearly /whois /emby_restart`；支持群聊指令白名单、黑名单、入群限制、开放注册名额、每日签到积分与彩票定时开奖。
+- **修复 · 机器人配置与安全** `/api/bot/settings` 脱敏 `webhook_token`，不再把未修改密钥重复写入 SQLite；修复注册名额状态字段、保存时清零批次计数、TG 用户名同步、开放注册通知、企业微信测试与媒体库类型显示。
+- **修复 · 历史积分数据恢复** 从旧库恢复 `users_meta` 积分/有效期/线路配置 34 条，机器人签到、排行榜、转赠与个人中心显示真实历史积分。
+- **修复 · 用户中心与机器人积分同步** 用户中心（门户）积分余额、签到与管理员积分调整统一读写旧版积分账本（`users_meta` + `point_logs`），按用户名映射历史 Emby 账号，与机器人签到、排行榜、转赠余额保持一致；同时移除已下线「用户到期提醒」的 `/notify` 机器人指令。
+- **新增 · 影巢资源中心可选复用来源** 影巢（RE0）账号支持在 CMS 与 Symedia 之间切换复用：面板新增「账号复用来源」设置，Symedia 模式通过 Open API（`X-API-Key`）读取授权状态并复用 Symedia 的影巢账号；账号卡片、帮助文案与自动接单能力检测随来源动态显示。
+- **优化 · 用户中心海报布局** 用户中心海报卡片缩小并改为每行 7 个（响应式 3/4/5/7 列），最新收录资源、镇站之宝、电影/剧集热播榜与搜索结果排列更紧凑。
+- **修复 · 用户中心账号与 FBZ 对齐** 用户中心登录/注册/改密直接对接 FBZ（小A猪崽）：注册创建媒体服务器账号，改密同步到 FBZ，登录允许无密码账号；界面文案由 Emby 改为动态读取的媒体服务器名称（当前为 小A猪崽）。
+
 ## v2.0.2 (2026-12-18)
 
 > 细节修复版本：修复历史 Emby 用户榜单名称与影巢资源中心 CMS 账号展示，自动接单复用 CMS 授权状态，并优化插件弹窗高度。
@@ -11,13 +23,6 @@
 - **修复 · 媒体服务器客户端准入拦截** Emby/FBZ 请求显式携带 `MediaHub-Go/<版本>` User-Agent，并识别 FBZ 的 `403 CLIENT_BLOCKED` 响应，登录失败时返回明确的客户端准入提示，不再误报为用户名或密码错误。
 - **优化 · 仪表盘卡片刷新速度** 取消天气、本周入库、今日待处理等非核心卡片的人为 2 秒延迟，改为并行立即加载；天气刷新直接复用刷新接口响应，页面刷新后这些卡片约 0.1 秒内完成填充。
 - **优化 · 机器人统一为单 Token** 移除「公开机器人 / 用户机器人」双 Token 配置，统一使用一个 Telegram Bot（`tg_bot_token`），通知、测试与群聊/频道配置共用同一机器人；旧配置中的 `tg_user_bot_token` 会自动忽略/迁移，页面不再展示第二个 Token 输入框。
-- **新增 · 统一 Telegram 机器人运行时** 补齐 Go 版机器人：getUpdates 长轮询与 `/api/bot/webhook` 入口，支持 `/start /help /bind /unbind /profile /checkin /points /rank /shop /transfer /gift /rob /pk /upk /lottery /scratch /hb /grab /history /stats /request /myrequests /server /library /bind115 /register /code /renew /password` 以及管理员 `/check /search /now /latest /recent /calendar /weekly /monthly /yearly /whois /emby_restart`；支持群聊指令白名单、黑名单、入群限制、开放注册名额、每日签到积分与彩票定时开奖。
-- **修复 · 机器人配置与安全** `/api/bot/settings` 脱敏 `webhook_token`，不再把未修改密钥重复写入 SQLite；修复注册名额状态字段、保存时清零批次计数、TG 用户名同步、开放注册通知、企业微信测试与媒体库类型显示。
-- **修复 · 历史积分数据恢复** 从旧库恢复 `users_meta` 积分/有效期/线路配置 34 条，机器人签到、排行榜、转赠与个人中心显示真实历史积分。
-- **修复 · 用户中心与机器人积分同步** 用户中心（门户）积分余额、签到与管理员积分调整统一读写旧版积分账本（`users_meta` + `point_logs`），按用户名映射历史 Emby 账号，与机器人签到、排行榜、转赠余额保持一致；同时移除已下线「用户到期提醒」的 `/notify` 机器人指令。
-- **新增 · 影巢资源中心可选复用来源** 影巢（RE0）账号支持在 CMS 与 Symedia 之间切换复用：面板新增「账号复用来源」设置，Symedia 模式通过 Open API（`X-API-Key`）读取授权状态并复用 Symedia 的影巢账号；账号卡片、帮助文案与自动接单能力检测随来源动态显示。
-- **优化 · 用户中心海报布局** 用户中心海报卡片缩小并改为每行 7 个（响应式 3/4/5/7 列），最新收录资源、镇站之宝、电影/剧集热播榜与搜索结果排列更紧凑。
-- **修复 · 用户中心账号与 FBZ 对齐** 用户中心登录/注册/改密直接对接 FBZ（小A猪崽）：注册创建媒体服务器账号，改密同步到 FBZ，登录允许无密码账号；界面文案由 Emby 改为动态读取的媒体服务器名称（当前为 小A猪崽）。
 
 ## v2.0.1 (2026-12-18)
 

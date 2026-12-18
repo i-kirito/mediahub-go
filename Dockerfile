@@ -9,7 +9,7 @@ RUN go mod download
 
 COPY . .
 
-ARG VERSION=2.0.2
+ARG VERSION=2.0.3
 ARG COMMIT=local
 ARG BUILD_TIME=unknown
 ARG TARGETOS=linux
