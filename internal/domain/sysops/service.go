@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -161,6 +162,14 @@ type Service struct {
 	changelogPath     string
 	configDir         string
 
+	updateCheckProxy       string
+	updateCheckRepo        string
+	updateCheckImage       string
+	updateCheckGitHubToken string
+	updateCheckMu          sync.Mutex
+	updateCheckResult      map[string]any
+	updateCheckAt          time.Time
+
 	store       *Store
 	compatState *compatState
 }
@@ -250,6 +259,7 @@ func (s *Service) mountCompatRoutes(r chi.Router) {
 	r.Get("/api/global-search", s.handleGlobalSearch)
 	r.Get("/api/library/search", s.handleLibrarySearch)
 	r.Get("/api/release-notes", s.handleReleaseNotes)
+	r.Get("/api/system/version_check", s.handleSystemVersionCheck)
 	r.Get("/api/system/logs", s.handleSystemLogs)
 	r.Get("/api/system/network_check", s.handleSystemNetworkCheck)
 	r.Get("/api/system/network_summary", s.handleSystemNetworkSummary)

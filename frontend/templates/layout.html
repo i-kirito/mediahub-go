@@ -614,11 +614,17 @@
                     <button type="button" data-modal-close data-update-close class="ml-auto w-10 h-10 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 dark:hover:text-white dark:hover:bg-white/5 transition shrink-0 flex items-center justify-center" aria-label="关闭更新日志"><i class="fa-solid fa-xmark"></i></button>
                 </div>
             </div>
-            <div class="ep-update-version px-5 pt-4 shrink-0">
-                <label class="flex items-center justify-between gap-3 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] px-3 py-2.5">
-                    <span class="text-[11px] font-black text-gray-500 dark:text-gray-400">查看版本</span>
-                    <select data-update-release-select class="min-w-0 max-w-[65%] bg-transparent text-right text-[11px] font-black text-gray-800 dark:text-gray-100 outline-none cursor-pointer"></select>
-                </label>
+            <div class="ep-update-version px-5 pt-4 shrink-0 space-y-2">
+                <div class="flex items-center gap-2">
+                    <label class="flex flex-1 items-center justify-between gap-3 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] px-3 py-2.5 min-w-0">
+                        <span class="text-[11px] font-black text-gray-500 dark:text-gray-400 shrink-0">查看版本</span>
+                        <select data-update-release-select class="min-w-0 bg-transparent text-right text-[11px] font-black text-gray-800 dark:text-gray-100 outline-none cursor-pointer"></select>
+                    </label>
+                    <button type="button" data-update-cloud-check class="shrink-0 px-3 py-2.5 rounded-xl bg-brand-500/10 text-brand-600 dark:text-brand-400 text-[11px] font-black hover:bg-brand-500/20 transition-colors disabled:opacity-50 disabled:cursor-wait" title="检查 GitHub 云端最新版本与更新日志">
+                        <i class="fa-solid fa-cloud-arrow-down mr-1"></i>云端检查
+                    </button>
+                </div>
+                <div data-update-cloud-status class="hidden rounded-xl border px-3 py-2.5 text-[11px] font-bold leading-relaxed"></div>
             </div>
             <div class="ep-update-scroll p-5 pt-3 mac-scrollbar flex-1 min-h-0">
                 <div data-update-loading class="py-12 text-center text-gray-400"><i class="fa-solid fa-spinner fa-spin text-2xl text-brand-500 mb-3 block"></i><p class="text-[11px] font-bold">正在加载更新日志…</p></div>

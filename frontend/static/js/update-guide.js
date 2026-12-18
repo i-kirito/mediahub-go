@@ -16,6 +16,8 @@
     const dateLabel = modal.querySelector('[data-update-date]');
     let releases = [];
     let loadingPromise = null;
+    const cloudStatus = modal.querySelector('[data-update-cloud-status]');
+    const cloudCheckBtn = modal.querySelector('[data-update-cloud-check]');
 
     const tones = {
         '新增': { icon: 'fa-circle-plus', panel: 'bg-blue-50/70 dark:bg-blue-500/10', color: 'text-blue-500' },
@@ -183,6 +185,69 @@
         return loadingPromise;
     }
 
+    function setCloudStatus(kind, html) {
+        if (!cloudStatus) return;
+        cloudStatus.classList.remove('hidden');
+        cloudStatus.className = 'rounded-xl border px-3 py-2.5 text-[11px] font-bold leading-relaxed ' + (kind === 'error'
+            ? 'border-red-200 dark:border-red-500/20 bg-red-50/70 dark:bg-red-500/10 text-red-600 dark:text-red-400'
+            : kind === 'update'
+                ? 'border-emerald-200 dark:border-emerald-500/20 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                : 'border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-white/5 text-gray-500 dark:text-gray-400');
+        cloudStatus.innerHTML = html;
+    }
+
+    function escapeCloudText(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[ch]));
+    }
+
+    async function checkCloudVersion(force = false) {
+        if (!cloudCheckBtn || cloudCheckBtn.disabled) return;
+        cloudCheckBtn.disabled = true;
+        const original = cloudCheckBtn.innerHTML;
+        cloudCheckBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>检查中';
+        setCloudStatus('loading', '<i class="fa-solid fa-spinner fa-spin mr-1"></i>正在检查云端版本…');
+        try {
+            const body = await window.apiJson(`/api/system/version_check${force ? '?refresh=1' : ''}`, {
+                timeout: 15000,
+                retries: 0,
+                cache: 'no-store'
+            });
+            if (!body || body.status !== 'success') {
+                setCloudStatus('error', `<i class="fa-solid fa-triangle-exclamation mr-1"></i>${escapeCloudText(body && body.message ? body.message : '云端版本检查失败')}`);
+                return;
+            }
+            const current = escapeCloudText(body.current_version || version);
+            const latest = escapeCloudText(body.latest_version || '—');
+            const releaseUrl = escapeCloudText(body.release_url || '');
+            const link = releaseUrl ? ` <a href="${releaseUrl}" target="_blank" rel="noopener noreferrer" class="underline font-black">查看发布页</a>` : '';
+            if (body.update_available) {
+                const release = body.release || {};
+                const remoteVersion = release.version || body.latest_version;
+                if (remoteVersion && !releases.some(item => item.version === remoteVersion)) {
+                    releases.unshift({
+                        version: remoteVersion,
+                        date: release.date || '',
+                        summary: release.summary || '',
+                        items: Array.isArray(release.items) ? release.items : [],
+                        source: 'cloud'
+                    });
+                    fillReleaseSelect(remoteVersion);
+                }
+                setCloudStatus('update', `<i class="fa-solid fa-circle-arrow-up mr-1"></i>发现新版本 <b>${escapeCloudText(remoteVersion)}</b>（当前 ${current}）${link}`);
+            } else {
+                setCloudStatus('ok', `<i class="fa-solid fa-circle-check mr-1"></i>已是最新版本 ${latest}${link}`);
+            }
+        } catch (error) {
+            console.error('[云端版本] 检查失败', error);
+            setCloudStatus('error', `<i class="fa-solid fa-triangle-exclamation mr-1"></i>${escapeCloudText(error && error.message ? error.message : '云端版本检查失败')}`);
+        } finally {
+            cloudCheckBtn.disabled = false;
+            cloudCheckBtn.innerHTML = original;
+        }
+    }
+
     function open() {
         modal.classList.remove('hidden');
         modal.classList.add('flex');
@@ -195,6 +260,7 @@
     modal.querySelector('[data-update-ack]')?.addEventListener('click', () => close(true));
     modal.querySelector('[data-update-later]')?.addEventListener('click', () => close(false));
     modal.querySelector('[data-update-close]')?.addEventListener('click', () => close(false));
+    cloudCheckBtn?.addEventListener('click', () => checkCloudVersion(true).catch(() => {}));
     modal.addEventListener('click', event => {
         if (event.target === modal) close(false);
     });

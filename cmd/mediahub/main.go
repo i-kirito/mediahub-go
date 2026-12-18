@@ -766,6 +766,9 @@ func run() error {
 		sysops.WithBackupDir(cfg.BackupDir),
 		sysops.WithChangelogPath(cfg.ChangelogPath),
 		sysops.WithConfigDir(cfg.ConfigDir),
+		sysops.WithUpdateCheckProxy(cfg.ProxyURL),
+		sysops.WithUpdateCheckImage(firstNonEmptyEnv(os.Getenv("EP_UPDATE_DOCKER_IMAGE"), "ikirito/mediahub")),
+		sysops.WithUpdateCheckGitHubToken(firstNonEmptyEnv(os.Getenv("EP_UPDATE_GITHUB_TOKEN"), os.Getenv("GITHUB_TOKEN"))),
 		sysops.WithDryRun(stage3DryRun),
 		sysops.WithLogger(logger),
 	)
@@ -968,6 +971,15 @@ func run() error {
 
 	logger.Info("mediahub-go stopped cleanly")
 	return runErr
+}
+
+func firstNonEmptyEnv(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func mergeUniqueStrings(lists ...[]string) []string {
