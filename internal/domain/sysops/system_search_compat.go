@@ -17,11 +17,17 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.6"
+	defaultAppVersion    = "v2.0.7"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.7 (2026-12-18)
+
+> 2.0.7 版本：修复用户中心画像统计为空的问题。
+
+- **修复 · 用户中心画像统计为空** 门户 FBZ UUID 映射到历史 Emby 播放 ID，恢复观影时长、趋势、设备、生物钟与徽章统计。
 
 ## v2.0.6 (2026-12-18)
 
