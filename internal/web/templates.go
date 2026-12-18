@@ -111,6 +111,10 @@ type TemplateEngineOptions struct {
 	EmbyLinkStyle string
 	// EmbyHost is the fallback Emby URL when EP_EMBY_LINK_BASE is empty.
 	EmbyHost string
+	// MediaServerName is the display name reported by the media server (FBZ /
+	// Emby /System/Info). It is exposed to templates as media_server_name so
+	// portal copy never hardcodes a server nickname.
+	MediaServerName string
 	// AppVersion is the fallback version when CHANGELOG.md is absent or unversioned.
 	AppVersion string
 	// AssetVersion is appended to static asset URLs for cache busting (defaults to resolved AppVersion).
@@ -128,6 +132,7 @@ type TemplateEngine struct {
 	hotReload        bool
 	embyLinkBase     string
 	embyLinkStyle    EmbyLinkStyle
+	mediaServerName  string
 	baseAppVersion   string
 	assetVersion     string
 	changelogPaths   []string
@@ -180,6 +185,7 @@ func NewTemplateEngine(opts TemplateEngineOptions) *TemplateEngine {
 		hotReload:        opts.HotReload,
 		embyLinkBase:     embyBase,
 		embyLinkStyle:    NormalizeEmbyLinkStyle(opts.EmbyLinkStyle),
+		mediaServerName:  strings.TrimSpace(opts.MediaServerName),
 		baseAppVersion:   baseVersion,
 		assetVersion:     strings.TrimSpace(opts.AssetVersion),
 		changelogPaths:   append([]string(nil), opts.ChangelogPaths...),
@@ -198,6 +204,11 @@ func NewTemplateEngine(opts TemplateEngineOptions) *TemplateEngine {
 	set.Globals["emby_link_style"] = func() string {
 		return string(eng.EmbyLinkStyleValue())
 	}
+	// media_server_name is the live display name of the configured media server
+	// (e.g. FBZ 小A猪崽); templates use it instead of hardcoding a nickname.
+	set.Globals["media_server_name"] = func() string {
+		return eng.MediaServerName()
+	}
 	set.Globals["nav_permission_class"] = navPermissionClassHelper
 
 	return eng
@@ -206,6 +217,14 @@ func NewTemplateEngine(opts TemplateEngineOptions) *TemplateEngine {
 // EmbyLinkBase returns the normalized Emby base URL (without /web or /web/index.html).
 func (e *TemplateEngine) EmbyLinkBase() string {
 	return e.embyLinkBase
+}
+
+// MediaServerName returns the media server display name, with a neutral fallback.
+func (e *TemplateEngine) MediaServerName() string {
+	if e == nil || strings.TrimSpace(e.mediaServerName) == "" {
+		return "媒体服务器"
+	}
+	return strings.TrimSpace(e.mediaServerName)
 }
 
 // EmbyLinkStyleValue returns the resolved media-server link style.

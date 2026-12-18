@@ -214,6 +214,7 @@ func run() error {
 	}
 	mediaLinkBase = web.NormalizeEmbyLinkBase(mediaLinkBase)
 	mediaLinkStyle := web.EmbyLinkStyleEmby
+	mediaServerName := ""
 	detected := false
 	if embyClient.Configured() {
 		infoStyleCtx, infoStyleCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -221,6 +222,7 @@ func run() error {
 		infoStyleCancel()
 		if infoErr == nil && info != nil {
 			mediaLinkStyle = web.ResolveEmbyLinkStyle(cfg.EmbyLinkStyle, info.ServerName, info.ProductName)
+			mediaServerName = strings.TrimSpace(info.ServerName)
 			detected = true
 		}
 	}
@@ -457,12 +459,13 @@ func run() error {
 		cfg.AppVersion = version
 	}
 	templateEngine := web.NewTemplateEngine(web.TemplateEngineOptions{
-		TemplateDirs:   templateDirs,
-		EmbyLinkBase:   cfg.EmbyPublicURL,
-		EmbyHost:       cfg.EmbyHost,
-		EmbyLinkStyle:  string(mediaLinkStyle),
-		AppVersion:     cfg.AppVersion,
-		ChangelogPaths: changelogPaths,
+		TemplateDirs:    templateDirs,
+		EmbyLinkBase:    cfg.EmbyPublicURL,
+		EmbyHost:        cfg.EmbyHost,
+		EmbyLinkStyle:   string(mediaLinkStyle),
+		MediaServerName: mediaServerName,
+		AppVersion:      cfg.AppVersion,
+		ChangelogPaths:  changelogPaths,
 	})
 
 	// 5b. Initialize Stage 2 domain services: library, ingestion, and ops (strictly enforcing stage2DryRun).
