@@ -34,6 +34,8 @@ var (
 	ErrChatIDRequired = errors.New("telegram: chat_id is required")
 	// ErrInvalidProxyURL indicates a malformed or unsupported proxy URL.
 	ErrInvalidProxyURL = errors.New("telegram: invalid proxy URL")
+	// ErrUpdateConflict indicates another getUpdates poller is active (HTTP 409).
+	ErrUpdateConflict = errors.New("telegram: getUpdates conflict (409)")
 
 	reBotTokenSegment = regexp.MustCompile(`(?i)\bbot[0-9]{4,}:[A-Za-z0-9_-]{8,}`)
 )
@@ -88,6 +90,146 @@ type MessageResult struct {
 	MessageID int64  `json:"message_id"`
 	ChatID    string `json:"chat_id,omitempty"`
 }
+
+// IncomingChat captures minimal chat metadata from Telegram Bot API updates.
+type IncomingChat struct {
+	ID       int64  `json:"id"`
+	Type     string `json:"type"`
+	Title    string `json:"title,omitempty"`
+	Username string `json:"username,omitempty"`
+}
+
+// IncomingUser captures the sender of a Telegram message or callback.
+type IncomingUser struct {
+	ID           int64  `json:"id"`
+	IsBot        bool   `json:"is_bot"`
+	FirstName    string `json:"first_name"`
+	LastName     string `json:"last_name,omitempty"`
+	Username     string `json:"username,omitempty"`
+	LanguageCode string `json:"language_code,omitempty"`
+}
+
+// DisplayName returns the best human-readable name for a Telegram user.
+func (u *IncomingUser) DisplayName() string {
+	if u == nil {
+		return ""
+	}
+	name := strings.TrimSpace(strings.TrimSpace(u.FirstName) + " " + strings.TrimSpace(u.LastName))
+	if name != "" {
+		return name
+	}
+	if strings.TrimSpace(u.Username) != "" {
+		return "@" + strings.TrimSpace(u.Username)
+	}
+	return strconv.FormatInt(u.ID, 10)
+}
+
+// MessageEntity is a Telegram message entity (mentions, text_mention, commands...).
+type MessageEntity struct {
+	Type   string        `json:"type"`
+	Offset int           `json:"offset"`
+	Length int           `json:"length"`
+	User   *IncomingUser `json:"user,omitempty"`
+}
+
+// ForwardOrigin captures Telegram Bot API 7.0+ message origin metadata.
+type ForwardOrigin struct {
+	Type      string        `json:"type"`
+	Chat      *IncomingChat `json:"chat,omitempty"`
+	MessageID int64         `json:"message_id,omitempty"`
+}
+
+// IncomingMessage captures message fields needed by the channel unpinner and
+// the interactive user bot (commands, replies, mentions and group membership).
+type IncomingMessage struct {
+	MessageID            int64            `json:"message_id"`
+	Chat                 IncomingChat     `json:"chat"`
+	From                 *IncomingUser    `json:"from,omitempty"`
+	Date                 int64            `json:"date,omitempty"`
+	Text                 string           `json:"text,omitempty"`
+	Caption              string           `json:"caption,omitempty"`
+	Entities             []MessageEntity  `json:"entities,omitempty"`
+	CaptionEntities      []MessageEntity  `json:"caption_entities,omitempty"`
+	ReplyToMessage       *IncomingMessage `json:"reply_to_message,omitempty"`
+	NewChatMembers       []IncomingUser   `json:"new_chat_members,omitempty"`
+	MessageThreadID      int64            `json:"message_thread_id,omitempty"`
+	IsAutomaticForward   bool             `json:"is_automatic_forward"`
+	SenderChat           *IncomingChat    `json:"sender_chat,omitempty"`
+	ForwardFromChat      *IncomingChat    `json:"forward_from_chat,omitempty"`
+	ForwardFromMessageID int64            `json:"forward_from_message_id,omitempty"`
+	ForwardOrigin        *ForwardOrigin   `json:"forward_origin,omitempty"`
+}
+
+// CallbackQuery captures a Telegram inline-keyboard button press.
+type CallbackQuery struct {
+	ID      string           `json:"id"`
+	From    *IncomingUser    `json:"from,omitempty"`
+	Message *IncomingMessage `json:"message,omitempty"`
+	Data    string           `json:"data,omitempty"`
+}
+
+// BotCommand describes one entry of the Telegram bot command menu.
+type BotCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
+// BotUser is the response of getMe.
+type BotUser struct {
+	ID        int64  `json:"id"`
+	IsBot     bool   `json:"is_bot"`
+	FirstName string `json:"first_name"`
+	Username  string `json:"username,omitempty"`
+}
+
+// ChatInfo is the subset of getChat used by the user bot.
+type ChatInfo struct {
+	ID       int64  `json:"id"`
+	Type     string `json:"type"`
+	Title    string `json:"title,omitempty"`
+	Username string `json:"username,omitempty"`
+}
+
+// ChatMember is the subset of getChatMember used for membership restriction checks.
+type ChatMember struct {
+	Status string `json:"status"`
+}
+
+// OriginChannelMessage returns the originating channel chat ID and message ID
+// for an automatic channel forward, if present.
+func (m *IncomingMessage) OriginChannelMessage() (channelID string, channelMsgID int64, ok bool) {
+	if m == nil || !m.IsAutomaticForward {
+		return "", 0, false
+	}
+	if m.ForwardOrigin != nil && m.ForwardOrigin.Type == "channel" &&
+		m.ForwardOrigin.Chat != nil && m.ForwardOrigin.Chat.ID != 0 &&
+		m.ForwardOrigin.MessageID > 0 {
+		return strconv.FormatInt(m.ForwardOrigin.Chat.ID, 10), m.ForwardOrigin.MessageID, true
+	}
+	if m.ForwardFromChat != nil && m.ForwardFromChat.ID != 0 && m.ForwardFromMessageID > 0 {
+		return strconv.FormatInt(m.ForwardFromChat.ID, 10), m.ForwardFromMessageID, true
+	}
+	if m.SenderChat != nil && m.SenderChat.ID != 0 && m.ForwardFromMessageID > 0 {
+		return strconv.FormatInt(m.SenderChat.ID, 10), m.ForwardFromMessageID, true
+	}
+	return "", 0, false
+}
+
+// Update captures a Telegram Bot API update item returned by getUpdates.
+type Update struct {
+	UpdateID      int64            `json:"update_id"`
+	Message       *IncomingMessage `json:"message,omitempty"`
+	CallbackQuery *CallbackQuery   `json:"callback_query,omitempty"`
+}
+
+// LinkedGroupUnpinClient is an optional extension implemented by *HTTPClient
+// for polling channel auto-forward updates and unpinning specific group messages.
+type LinkedGroupUnpinClient interface {
+	GetUpdates(ctx context.Context, offset int64, timeoutSec int, allowedUpdates []string) ([]Update, error)
+	UnpinChatMessage(ctx context.Context, chatID string, messageID int64) error
+}
+
+var _ LinkedGroupUnpinClient = (*HTTPClient)(nil)
 
 // HTTPClient is a concurrency-safe Telegram Bot API HTTP client with proxy support and strict token redaction.
 type HTTPClient struct {
@@ -334,6 +476,172 @@ func (c *HTTPClient) DeleteMessage(ctx context.Context, chatID string, messageID
 	return err
 }
 
+// UnpinChatMessage calls Telegram Bot API unpinChatMessage for a specific message.
+func (c *HTTPClient) UnpinChatMessage(ctx context.Context, chatID string, messageID int64) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	targetChat := strings.TrimSpace(chatID)
+	if targetChat == "" {
+		return ErrChatIDRequired
+	}
+	if messageID <= 0 {
+		return errors.New("telegram: positive message_id is required")
+	}
+
+	_, err := c.postJSON(ctx, "unpinChatMessage", map[string]any{
+		"chat_id":    targetChat,
+		"message_id": messageID,
+	})
+	return err
+}
+
+// GetUpdates calls Telegram Bot API getUpdates for long polling updates.
+func (c *HTTPClient) GetUpdates(ctx context.Context, offset int64, timeoutSec int, allowedUpdates []string) ([]Update, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+
+	payload := map[string]any{}
+	if offset > 0 {
+		payload["offset"] = offset
+	}
+	if timeoutSec >= 0 {
+		payload["timeout"] = timeoutSec
+	}
+	if len(allowedUpdates) > 0 {
+		payload["allowed_updates"] = allowedUpdates
+	}
+
+	client := c.httpClient
+	if timeoutSec > 0 && client != nil && client.Timeout > 0 {
+		required := time.Duration(timeoutSec+15) * time.Second
+		if client.Timeout < required {
+			clientCopy := *client
+			clientCopy.Timeout = required
+			client = &clientCopy
+		}
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("telegram getUpdates marshal: %w", err))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint("getUpdates"), bytes.NewReader(raw))
+	if err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("telegram getUpdates request: %w", err))
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+
+	env, err := c.doAPIRequestWithClient(client, "getUpdates", req)
+	if err != nil {
+		return nil, err
+	}
+
+	var updates []Update
+	if len(env.Result) > 0 {
+		if err := json.Unmarshal(env.Result, &updates); err != nil {
+			return nil, c.sanitizeError(fmt.Errorf("telegram getUpdates decode result: %w", err))
+		}
+	}
+	return updates, nil
+}
+
+// AnswerCallbackQuery acknowledges an inline-keyboard callback query.
+func (c *HTTPClient) AnswerCallbackQuery(ctx context.Context, callbackID, text string, showAlert bool) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	callbackID = strings.TrimSpace(callbackID)
+	if callbackID == "" {
+		return errors.New("telegram: callback_query_id is required")
+	}
+	payload := map[string]any{"callback_query_id": callbackID}
+	if strings.TrimSpace(text) != "" {
+		payload["text"] = text
+	}
+	if showAlert {
+		payload["show_alert"] = true
+	}
+	_, err := c.postJSON(ctx, "answerCallbackQuery", payload)
+	return err
+}
+
+// GetMe returns the bot identity for the configured token.
+func (c *HTTPClient) GetMe(ctx context.Context) (*BotUser, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	env, err := c.postJSON(ctx, "getMe", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var out BotUser
+	if len(env.Result) > 0 {
+		if err := json.Unmarshal(env.Result, &out); err != nil {
+			return nil, c.sanitizeError(fmt.Errorf("telegram getMe decode: %w", err))
+		}
+	}
+	return &out, nil
+}
+
+// SetMyCommands registers the bot command menu shown by Telegram clients.
+func (c *HTTPClient) SetMyCommands(ctx context.Context, commands []BotCommand) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	if len(commands) > 100 {
+		commands = commands[:100]
+	}
+	_, err := c.postJSON(ctx, "setMyCommands", map[string]any{"commands": commands})
+	return err
+}
+
+// GetChat fetches basic chat metadata (used by the TG username sync tool).
+func (c *HTTPClient) GetChat(ctx context.Context, chatID string) (*ChatInfo, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return nil, ErrChatIDRequired
+	}
+	env, err := c.postJSON(ctx, "getChat", map[string]any{"chat_id": chatID})
+	if err != nil {
+		return nil, err
+	}
+	var out ChatInfo
+	if len(env.Result) > 0 {
+		if err := json.Unmarshal(env.Result, &out); err != nil {
+			return nil, c.sanitizeError(fmt.Errorf("telegram getChat decode: %w", err))
+		}
+	}
+	return &out, nil
+}
+
+// GetChatMember returns the member status of userID in chatID (creator/administrator/member/restricted/left/kicked).
+func (c *HTTPClient) GetChatMember(ctx context.Context, chatID, userID string) (string, error) {
+	if !c.Configured() {
+		return "", ErrNotConfigured
+	}
+	chatID = strings.TrimSpace(chatID)
+	userID = strings.TrimSpace(userID)
+	if chatID == "" || userID == "" {
+		return "", errors.New("telegram: chat_id and user_id are required")
+	}
+	env, err := c.postJSON(ctx, "getChatMember", map[string]any{"chat_id": chatID, "user_id": userID})
+	if err != nil {
+		return "", err
+	}
+	var out ChatMember
+	if len(env.Result) > 0 {
+		if err := json.Unmarshal(env.Result, &out); err != nil {
+			return "", c.sanitizeError(fmt.Errorf("telegram getChatMember decode: %w", err))
+		}
+	}
+	return strings.TrimSpace(out.Status), nil
+}
+
 func (c *HTTPClient) endpoint(method string) string {
 	return fmt.Sprintf("%s/bot%s/%s", c.baseURL, c.botToken, method)
 }
@@ -401,7 +709,14 @@ func (c *HTTPClient) postPhotoMultipart(ctx context.Context, chatID string, reqD
 }
 
 func (c *HTTPClient) doAPIRequest(method string, req *http.Request) (*apiEnvelope, error) {
-	resp, err := c.httpClient.Do(req)
+	return c.doAPIRequestWithClient(c.httpClient, method, req)
+}
+
+func (c *HTTPClient) doAPIRequestWithClient(httpClient *http.Client, method string, req *http.Request) (*apiEnvelope, error) {
+	if httpClient == nil {
+		httpClient = c.httpClient
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("telegram %s http error: %w", method, err))
 	}
@@ -417,14 +732,22 @@ func (c *HTTPClient) doAPIRequest(method string, req *http.Request) (*apiEnvelop
 		_ = json.Unmarshal(body, &env)
 	}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !env.OK {
-		desc := strings.TrimSpace(env.Description)
-		if desc == "" {
-			desc = strings.TrimSpace(string(body))
-			if len(desc) > 256 {
-				desc = desc[:256]
-			}
+	desc := strings.TrimSpace(env.Description)
+	if desc == "" {
+		desc = strings.TrimSpace(string(body))
+		if len(desc) > 256 {
+			desc = desc[:256]
 		}
+	}
+
+	if resp.StatusCode == http.StatusConflict || env.ErrorCode == 409 {
+		if desc == "" {
+			return nil, ErrUpdateConflict
+		}
+		return nil, fmt.Errorf("%w: %s", ErrUpdateConflict, redactString(desc, c.botToken, c.proxyURL))
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !env.OK {
 		return nil, c.sanitizeError(fmt.Errorf("telegram %s failed: http=%d error_code=%d description=%s",
 			method, resp.StatusCode, env.ErrorCode, desc))
 	}

@@ -384,6 +384,7 @@ func run() error {
 		MediaHub:    dbMgr.MediaHub,
 		Logger:      logger,
 	})
+	notifySvc.StartLinkedGroupUnpinner(ctx)
 
 	var embyAuth auth.EmbyAuthenticator
 	if embyClient.Configured() {
@@ -657,6 +658,33 @@ func run() error {
 		community.WithPrivateMode(cfg.PrivateMode),
 		community.WithDryRun(stage3DryRun),
 		community.WithLogger(logger),
+		community.WithBotMediaServer(embyClient),
+		community.WithBotAnalyticsProvider(web.NewBotAnalyticsAdapter(analyticsSvc)),
+		community.WithBotCalendarProvider(web.NewBotCalendarAdapter(opsSvc)),
+		community.WithBotProxyURL(cfg.ProxyURL),
+		community.WithBotWeComTester(func(tCtx context.Context, raw map[string]any) error {
+			get := func(key string) string {
+				if v, ok := parseRuntimeString(raw[key]); ok {
+					return strings.TrimSpace(v)
+				}
+				return ""
+			}
+			baseURL := get("wecom_proxy_url")
+			client, err := wecom.NewClientWithConfig(wecom.Config{
+				CorpID:   get("wecom_corpid"),
+				Secret:   get("wecom_corpsecret"),
+				AgentID:  get("wecom_agentid"),
+				ToUser:   get("wecom_touser"),
+				BaseURL:  baseURL,
+				ProxyURL: cfg.ProxyURL,
+			})
+			if err != nil {
+				return err
+			}
+			sendCtx, cancel := context.WithTimeout(tCtx, 15*time.Second)
+			defer cancel()
+			return client.SendText(sendCtx, "✅ MediaHub-Go 企业微信连通性测试成功")
+		}),
 		community.WithQuickImportDrive(web.NewQuickImportDriveAdapter(cloud115Client)),
 		community.WithTMDBSeasonCounter(web.NewTMDBSeasonCounterAdapter(tmdbClient)),
 	)
@@ -666,6 +694,8 @@ func run() error {
 	// Launch the quick-import background executor (manual approval queue +
 	// user_quick_import auto jobs). It no-ops when no 115 drive is wired.
 	communitySvc.StartQuickImportWorker()
+	// Launch the unified Telegram bot runtime (getUpdates poller + lottery scheduler).
+	communitySvc.StartBotRuntime(ctx)
 
 	pluginsSecretKey := authSvc.DeriveKey("plugins-config")
 	pluginsSvc := plugins.NewService(
@@ -796,6 +826,7 @@ func run() error {
 
 	cleanupBackground := func() {
 		cancelRun()
+		communitySvc.StopBotRuntime()
 		communitySvc.StopQuickImportWorker()
 		routesReloader.Wait()
 		playbackSyncer.Wait()

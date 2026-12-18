@@ -105,6 +105,11 @@ type Client interface {
 	GetPlaybackInfo(ctx context.Context, itemID, userID string) (*PlaybackInfoResponse, error)
 	RestartServer(ctx context.Context) error
 	UpdateUserPolicy(ctx context.Context, userID string, policy UserPolicy) error
+	CreateUser(ctx context.Context, name string) (*User, error)
+	CreateUserWithPassword(ctx context.Context, name, password string) (*User, error)
+	SetUserPassword(ctx context.Context, userID, password string) error
+	SetUserPasswordWithToken(ctx context.Context, userID, currentPw, newPw, accessToken string) error
+	DeleteUser(ctx context.Context, userID string) error
 	GetScheduledTasks(ctx context.Context) ([]map[string]any, error)
 	GetScheduledTask(ctx context.Context, taskID string) (map[string]any, error)
 	StartScheduledTask(ctx context.Context, taskID string) error
@@ -852,6 +857,164 @@ func (c *HTTPClient) UpdateUserPolicy(ctx context.Context, userID string, policy
 	}
 	path := "/Users/" + url.PathEscape(id) + "/Policy"
 	_, err := c.doRaw(ctx, http.MethodPost, path, nil, policy, true)
+	return err
+}
+
+// CreateUser creates a media-server user via POST /Users/New (used by the Telegram bot registration flow).
+func (c *HTTPClient) CreateUser(ctx context.Context, name string) (*User, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	username := strings.TrimSpace(name)
+	if username == "" {
+		return nil, fmt.Errorf("%w: username is required", ErrInvalidArgument)
+	}
+	var out User
+	if err := c.doJSON(ctx, http.MethodPost, "/Users/New", nil, map[string]any{"Name": username}, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetUserPassword sets (or resets) a user's password via POST /Users/{userID}/Password.
+// The password value is never logged or embedded in errors.
+func (c *HTTPClient) SetUserPassword(ctx context.Context, userID, password string) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	id := strings.TrimSpace(userID)
+	if id == "" {
+		return fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	if strings.TrimSpace(password) == "" {
+		return fmt.Errorf("%w: password is required", ErrInvalidArgument)
+	}
+	path := "/Users/" + url.PathEscape(id) + "/Password"
+	_, err := c.doRaw(ctx, http.MethodPost, path, nil, map[string]any{"CurrentPw": "", "NewPw": password}, true)
+	return err
+}
+
+// CreateUserWithPassword creates a user with an initial password. It first
+// tries FBZ's admin API (POST /api/admin/users) because FBZ blocks the Emby
+// /Users/{id}/Password endpoint for API-token callers; on plain Emby servers
+// (404/405) it falls back to /Users/New followed by /Users/{id}/Password.
+func (c *HTTPClient) CreateUserWithPassword(ctx context.Context, name, password string) (*User, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	username := strings.TrimSpace(name)
+	if username == "" {
+		return nil, fmt.Errorf("%w: username is required", ErrInvalidArgument)
+	}
+	if strings.TrimSpace(password) == "" {
+		return nil, fmt.Errorf("%w: password is required", ErrInvalidArgument)
+	}
+	payload := map[string]any{
+		"username":                 username,
+		"password":                 password,
+		"role":                     "user",
+		"canViewPhysicalLibraries": true,
+		"enableAllRuleLibraries":   true,
+		"allowDownload":            true,
+		"allowTranscode":           true,
+		"allowNewDeviceLogin":      true,
+	}
+	var fbz struct {
+		ID       string `json:"id"`
+		Username string `json:"username"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/admin/users", nil, payload, true, &fbz)
+	if err == nil && strings.TrimSpace(fbz.ID) != "" {
+		return &User{ID: strings.TrimSpace(fbz.ID), Name: firstNonEmptyString(fbz.Username, username)}, nil
+	}
+	var apiErr *APIError
+	if err != nil && !(errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusMethodNotAllowed)) {
+		return nil, err
+	}
+	// Plain Emby fallback.
+	u, createErr := c.CreateUser(ctx, username)
+	if createErr != nil {
+		return nil, createErr
+	}
+	if pwErr := c.SetUserPassword(ctx, u.ID, password); pwErr != nil {
+		_ = c.DeleteUser(ctx, u.ID)
+		return nil, pwErr
+	}
+	return u, nil
+}
+
+// SetUserPasswordWithToken changes a password using an interactive session
+// access token (required by FBZ's high-risk-operation guard). When accessToken
+// is empty it falls back to the API-key path.
+func (c *HTTPClient) SetUserPasswordWithToken(ctx context.Context, userID, currentPw, newPw, accessToken string) error {
+	token := strings.TrimSpace(accessToken)
+	if token == "" {
+		return c.SetUserPassword(ctx, userID, newPw)
+	}
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	id := strings.TrimSpace(userID)
+	if id == "" {
+		return fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	if strings.TrimSpace(newPw) == "" {
+		return fmt.Errorf("%w: password is required", ErrInvalidArgument)
+	}
+	body, err := json.Marshal(map[string]any{"CurrentPw": currentPw, "NewPw": newPw})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/Users/"+url.PathEscape(id)+"/Password", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.userAgentValue())
+	req.Header.Set("X-Emby-Authorization", c.authHeaderValue())
+	req.Header.Set("X-Emby-Token", token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, defaultMaxErrorBodyBytes))
+		return &APIError{StatusCode: resp.StatusCode, Method: http.MethodPost, Path: "/Users/{id}/Password", Message: string(errBody)}
+	}
+	return nil
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// DeleteUser removes a media-server user via DELETE /Users/{userID}, falling
+// back to FBZ's admin API when the Emby route is unavailable.
+func (c *HTTPClient) DeleteUser(ctx context.Context, userID string) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	id := strings.TrimSpace(userID)
+	if id == "" {
+		return fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	path := "/Users/" + url.PathEscape(id)
+	if _, err := c.doRaw(ctx, http.MethodDelete, path, nil, nil, true); err == nil {
+		return nil
+	} else {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || (apiErr.StatusCode != http.StatusNotFound && apiErr.StatusCode != http.StatusMethodNotAllowed) {
+			return err
+		}
+	}
+	_, err := c.doRaw(ctx, http.MethodDelete, "/api/admin/users/"+url.PathEscape(id), nil, nil, true)
 	return err
 }
 

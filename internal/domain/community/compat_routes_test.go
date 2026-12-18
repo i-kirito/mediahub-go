@@ -667,11 +667,11 @@ func TestBotSettingsConfigHydrationMaskingEmbyLibrariesAndTelegramTest(t *testin
 	svc.MountAdminRoutes(router)
 	adm := &auth.Principal{UserID: "admin-1", Username: "root", Role: "admin"}
 
-	// 1. GET /api/bot/settings hydrates config.json, masks tg_bot_token & tg_user_bot_token, keeps webhook_token visible, never leaks unrelated secrets.
+	// 1. GET /api/bot/settings hydrates config.json, masks tg_bot_token & webhook_token, never leaks unrelated secrets.
 	getRec := doJSONReq(t, router, http.MethodGet, "/api/bot/settings", nil, adm)
 	getM := assertSuccessStatus(t, "bot/settings hydrated", getRec)
 	rawBody := getRec.Body.String()
-	for _, secret := range []string{rawTGBotToken, rawUserBotToken, rawEmbyKey} {
+	for _, secret := range []string{rawTGBotToken, rawUserBotToken, rawEmbyKey, rawWebhookTok} {
 		if strings.Contains(rawBody, secret) {
 			t.Fatalf("SECURITY VIOLATION: /api/bot/settings leaked secret %q", secret)
 		}
@@ -690,8 +690,8 @@ func TestBotSettingsConfigHydrationMaskingEmbyLibrariesAndTelegramTest(t *testin
 	if _, exists := d["user_bot_token"]; exists {
 		t.Fatalf("retired user_bot_token should not be exposed: %v", d["user_bot_token"])
 	}
-	if d["webhook_token"] != rawWebhookTok {
-		t.Fatalf("expected webhook_token unmasked %q, got %v", rawWebhookTok, d["webhook_token"])
+	if d["webhook_token"] != "****" || d["has_webhook_token"] != true {
+		t.Fatalf("expected webhook_token masked, got %v / %v", d["webhook_token"], d["has_webhook_token"])
 	}
 	if d["notify_channels"] != rawNotifyChannels || d["notify_groups"] != rawNotifyGroups {
 		t.Fatalf("expected notify_channels/notify_groups preserved as JSON strings, got ch=%v grp=%v", d["notify_channels"], d["notify_groups"])

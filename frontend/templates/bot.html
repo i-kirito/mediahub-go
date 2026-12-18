@@ -2174,8 +2174,6 @@
             user_bot_open_reg_notify_group: document.getElementById('user_bot_open_reg_notify_group').checked,
             user_bot_reg_quota_mode: document.querySelector('input[name="reg_quota_mode"]:checked')?.value || 'total',
             user_bot_reg_quota: parseInt(document.getElementById('user_bot_reg_quota').value) || 0,
-            user_bot_max_reg: 0,
-            user_bot_reg_batch_used: 0,
             // --- Card C: 群聊设置 ---
             user_bot_group_enabled: document.getElementById('user_bot_group_enabled').checked,
             user_bot_allowed_groups: document.getElementById('user_bot_allowed_groups').value,
@@ -2272,10 +2270,11 @@
         try {
             const res = await fetch('/api/bot/test', { method: 'POST' });
             const json = await res.json();
-            if (json.status === 'success') {
-                showToast('success', '测试成功', '消息已发送至 Telegram');
+            if (json.status === 'success' && json.configured !== false) {
+                const sent = Number(json.sent || 0);
+                showToast('success', '测试成功', sent > 0 ? `消息已发送至 Telegram（${sent} 个会话）` : (json.message || '消息已发送至 Telegram'));
             } else {
-                showToast('error', '发送失败', json.message);
+                showToast('error', '发送失败', json.message || '请检查 Bot Token 与 Chat ID');
             }
         } catch(e) { showToast('error', '网络错误', '请稍后重试'); }
         finally { btn.innerHTML = ogText; btn.disabled = false; }

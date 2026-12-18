@@ -1,0 +1,519 @@
+package community
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"mediahub-go/internal/gateway/emby"
+	"mediahub-go/internal/gateway/telegram"
+	"mediahub-go/internal/platform/db"
+)
+
+type fakeBotTG struct {
+	mu        sync.Mutex
+	updates   []telegram.Update
+	sent      []telegram.SendMessageRequest
+	deleted   []int64
+	callbacks []string
+	chat      map[string]*telegram.ChatInfo
+}
+
+func (f *fakeBotTG) GetUpdates(context.Context, int64, int, []string) ([]telegram.Update, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.updates
+	f.updates = nil
+	return out, nil
+}
+
+func (f *fakeBotTG) SendMessage(_ context.Context, req telegram.SendMessageRequest) (*telegram.MessageResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, req)
+	return &telegram.MessageResult{MessageID: int64(len(f.sent)), ChatID: req.ChatID}, nil
+}
+
+func (f *fakeBotTG) DeleteMessage(_ context.Context, _ string, messageID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, messageID)
+	return nil
+}
+
+func (f *fakeBotTG) AnswerCallbackQuery(_ context.Context, callbackID, _ string, _ bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.callbacks = append(f.callbacks, callbackID)
+	return nil
+}
+
+func (f *fakeBotTG) GetChat(_ context.Context, chatID string) (*telegram.ChatInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.chat != nil {
+		if c, ok := f.chat[chatID]; ok {
+			return c, nil
+		}
+	}
+	return &telegram.ChatInfo{ID: mustParseInt64(chatID), Type: "private", Username: "user_" + chatID, Title: "User " + chatID}, nil
+}
+
+func (f *fakeBotTG) GetChatMember(context.Context, string, string) (string, error) {
+	return "member", nil
+}
+
+func (f *fakeBotTG) SetMyCommands(context.Context, []telegram.BotCommand) error { return nil }
+
+func (f *fakeBotTG) lastText() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sent) == 0 {
+		return ""
+	}
+	return f.sent[len(f.sent)-1].Text
+}
+
+func (f *fakeBotTG) allText() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var b strings.Builder
+	for _, m := range f.sent {
+		b.WriteString(m.Text)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+type fakeBotEmby struct {
+	mu        sync.Mutex
+	users     []emby.User
+	nextID    int
+	createErr error
+	policies  map[string]emby.UserPolicy
+	passwords map[string]string
+	restarted bool
+}
+
+func (f *fakeBotEmby) Configured() bool           { return true }
+func (f *fakeBotEmby) Ping(context.Context) error { return nil }
+func (f *fakeBotEmby) GetSystemInfo(context.Context) (*emby.SystemInfo, error) {
+	return &emby.SystemInfo{ServerName: "FakeFBZ", Version: "4.8.10"}, nil
+}
+func (f *fakeBotEmby) AuthenticateByName(_ context.Context, username, password string) (*emby.AuthResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, u := range f.users {
+		if strings.EqualFold(u.Name, username) {
+			if pw, ok := f.passwords[u.ID]; ok && pw != "" && pw != password {
+				return nil, errors.New("bad password")
+			}
+			return &emby.AuthResult{User: u, AccessToken: "token"}, nil
+		}
+	}
+	return nil, errors.New("not found")
+}
+func (f *fakeBotEmby) GetUsers(context.Context) ([]emby.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]emby.User(nil), f.users...), nil
+}
+func (f *fakeBotEmby) GetUserByID(_ context.Context, userID string) (*emby.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, u := range f.users {
+		if u.ID == userID {
+			cp := u
+			return &cp, nil
+		}
+	}
+	return nil, errors.New("not found")
+}
+func (f *fakeBotEmby) CreateUser(_ context.Context, name string) (*emby.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	f.nextID++
+	u := emby.User{ID: "uuid-" + name, Name: name}
+	f.users = append(f.users, u)
+	if f.passwords == nil {
+		f.passwords = map[string]string{}
+	}
+	return &u, nil
+}
+func (f *fakeBotEmby) CreateUserWithPassword(_ context.Context, name, password string) (*emby.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	f.nextID++
+	u := emby.User{ID: "uuid-" + name, Name: name}
+	f.users = append(f.users, u)
+	if f.passwords == nil {
+		f.passwords = map[string]string{}
+	}
+	f.passwords[u.ID] = password
+	return &u, nil
+}
+func (f *fakeBotEmby) SetUserPasswordWithToken(_ context.Context, userID, currentPw, newPw, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.passwords == nil {
+		f.passwords = map[string]string{}
+	}
+	if currentPw != "" && f.passwords[userID] != "" && f.passwords[userID] != currentPw {
+		return errors.New("bad current password")
+	}
+	f.passwords[userID] = newPw
+	return nil
+}
+func (f *fakeBotEmby) SetUserPassword(_ context.Context, userID, password string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.passwords == nil {
+		f.passwords = map[string]string{}
+	}
+	f.passwords[userID] = password
+	return nil
+}
+func (f *fakeBotEmby) DeleteUser(_ context.Context, userID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	kept := f.users[:0]
+	for _, u := range f.users {
+		if u.ID != userID {
+			kept = append(kept, u)
+		}
+	}
+	f.users = kept
+	return nil
+}
+func (f *fakeBotEmby) UpdateUserPolicy(_ context.Context, userID string, policy emby.UserPolicy) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.policies == nil {
+		f.policies = map[string]emby.UserPolicy{}
+	}
+	f.policies[userID] = policy
+	return nil
+}
+func (f *fakeBotEmby) GetActiveSessions(context.Context) ([]emby.SessionInfo, error) {
+	return []emby.SessionInfo{{
+		UserName:       "ikirito",
+		Client:         "Emby Web",
+		DeviceName:     "Chrome",
+		NowPlayingItem: &emby.MediaItem{Name: "测试影片", Type: "Movie", RunTimeTicks: 3600},
+		PlayState:      &emby.PlayState{PositionTicks: 1800},
+	}}, nil
+}
+func (f *fakeBotEmby) QueryItems(context.Context, emby.ItemQueryOptions) ([]emby.MediaItem, error) {
+	return []emby.MediaItem{{ID: "i1", Name: "测试影片", Type: "Movie", ProductionYear: 2026}}, nil
+}
+func (f *fakeBotEmby) GetItemCounts(context.Context) (*emby.ItemCounts, error) {
+	return &emby.ItemCounts{MovieCount: 12, SeriesCount: 3, EpisodeCount: 45}, nil
+}
+func (f *fakeBotEmby) RestartServer(context.Context) error {
+	f.restarted = true
+	return nil
+}
+
+type fakeBotAnalytics struct {
+	history []BotHistoryItem
+}
+
+func (f *fakeBotAnalytics) BotOverview(context.Context) (BotOverviewData, error) {
+	return BotOverviewData{
+		TotalPlays: 100, ActiveUsers: 8, TotalDuration: 7200,
+		LibraryMovies: 12, LibrarySeries: 3, LibraryEps: 45,
+		Sessions: []BotSession{{UserName: "ikirito", ItemName: "测试影片", Client: "Emby Web"}},
+	}, nil
+}
+func (f *fakeBotAnalytics) BotHistory(context.Context, string, string, int, int) ([]BotHistoryItem, int, error) {
+	return f.history, len(f.history), nil
+}
+func (f *fakeBotAnalytics) BotTopItems(context.Context, int, int) ([]BotTopItem, error) {
+	return []BotTopItem{{Name: "测试影片", Plays: 5, Duration: 3600}}, nil
+}
+func (f *fakeBotAnalytics) BotTopUsers(context.Context, int, int) ([]BotTopUser, error) {
+	return []BotTopUser{{Name: "ikirito", Plays: 5, Duration: 3600}}, nil
+}
+func (f *fakeBotAnalytics) BotTrend(context.Context, int) ([]BotTrendPoint, error) {
+	return []BotTrendPoint{{Date: "2026-12-18", Plays: 5, Duration: 3600}}, nil
+}
+
+type fakeBotCalendar struct{}
+
+func (f *fakeBotCalendar) BotTodayCalendar(context.Context) ([]BotCalendarEntry, error) {
+	return []BotCalendarEntry{{SeriesName: "测试剧", Season: 1, Episode: 2, AirDate: time.Now().Format("2006-01-02")}}, nil
+}
+
+func openBotTestDB(t *testing.T) *db.Manager {
+	t.Helper()
+	dir := t.TempDir()
+	mgr, err := db.Open(context.Background(), db.Options{
+		MediaHubDBPath:     filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath:    filepath.Join(dir, "telemetry.db"),
+		MediaHubMigrations: os.DirFS(filepath.Join("..", "..", "..", "migrations", "mediahub")),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	return mgr
+}
+
+func newBotTestEnv(t *testing.T, overrides map[string]any) (*Service, *fakeBotTG, *fakeBotEmby, *fakeBotAnalytics, *db.Manager) {
+	t.Helper()
+	mgr := openBotTestDB(t)
+	cfg := map[string]any{
+		"enable_bot":                    true,
+		"tg_bot_token":                  "123456:TEST-TOKEN",
+		"tg_chat_id":                    "999999",
+		"user_bot_portal_url":           "https://portal.example.com",
+		"user_bot_open_reg":             true,
+		"user_bot_reg_days":             30,
+		"user_bot_reg_quota_mode":       "total",
+		"user_bot_reg_quota":            10,
+		"user_bot_group_enabled":        false,
+		"user_bot_open_reg_notify_user": false,
+		"admin_tg_ids":                  []any{float64(999999)},
+	}
+	for k, v := range overrides {
+		cfg[k] = v
+	}
+	raw, _ := json.Marshal(cfg)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	tg := &fakeBotTG{}
+	embySrv := &fakeBotEmby{
+		users:     []emby.User{{ID: "legacy-ikirito", Name: "ikirito"}},
+		passwords: map[string]string{"legacy-ikirito": "secret"},
+	}
+	analytics := &fakeBotAnalytics{}
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithConfigFile(cfgPath),
+		WithBotMediaServer(embySrv),
+		WithBotAnalyticsProvider(analytics),
+		WithBotCalendarProvider(&fakeBotCalendar{}),
+		WithBotTelegramFactory(func(string) (BotTelegramAPI, error) { return tg, nil }),
+		WithDryRun(false),
+	)
+	if err := svc.EnsureSchema(context.Background()); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	return svc, tg, embySrv, analytics, mgr
+}
+
+func botTestUpdate(updateID, userID int64, chatID int64, chatType, username, text string) telegram.Update {
+	return telegram.Update{
+		UpdateID: updateID,
+		Message: &telegram.IncomingMessage{
+			MessageID: updateID,
+			Chat:      telegram.IncomingChat{ID: chatID, Type: chatType},
+			From:      &telegram.IncomingUser{ID: userID, FirstName: username, Username: username},
+			Text:      text,
+		},
+	}
+}
+
+func (s *Service) testBotDispatch(t *testing.T, tg *fakeBotTG, update telegram.Update) {
+	t.Helper()
+	cfg, err := s.loadRawBotSettings(context.Background())
+	if err != nil {
+		t.Fatalf("loadRawBotSettings: %v", err)
+	}
+	s.processBotUpdate(context.Background(), tg, cfg, update)
+}
+
+func TestBotRuntimeStartHelpAndBindCheckinPoints(t *testing.T) {
+	svc, tg, _, _, mgr := newBotTestEnv(t, nil)
+	ctx := context.Background()
+	// Seed a legacy points balance for the bound account.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO users_meta (user_id, points, expire_date) VALUES ('legacy-ikirito', 100, '2027-01-01')`); err != nil {
+		t.Fatalf("seed users_meta: %v", err)
+	}
+
+	svc.testBotDispatch(t, tg, botTestUpdate(1, 10001, 10001, "private", "alice", "/start"))
+	if !strings.Contains(tg.lastText(), "MediaHub 机器人") {
+		t.Fatalf("/start reply missing help text: %q", tg.lastText())
+	}
+
+	// /bind authenticates against the fake media server and stores the legacy canonical ID.
+	svc.testBotDispatch(t, tg, botTestUpdate(2, 10001, 10001, "private", "alice", "/bind ikirito secret"))
+	if !strings.Contains(tg.lastText(), "绑定成功") {
+		t.Fatalf("/bind failed: %q", tg.lastText())
+	}
+	b, err := svc.botBinding(ctx, "10001")
+	if err != nil || b == nil || b.EmbyUserID != "legacy-ikirito" || b.EmbyUsername != "ikirito" {
+		t.Fatalf("unexpected binding: %+v err=%v", b, err)
+	}
+
+	// /points shows the seeded legacy balance.
+	svc.testBotDispatch(t, tg, botTestUpdate(3, 10001, 10001, "private", "alice", "/points"))
+	if !strings.Contains(tg.lastText(), "100") {
+		t.Fatalf("/points reply missing balance: %q", tg.lastText())
+	}
+
+	// /checkin awards points and records a point_logs row.
+	svc.testBotDispatch(t, tg, botTestUpdate(4, 10001, 10001, "private", "alice", "/checkin"))
+	if !strings.Contains(tg.lastText(), "签到成功") {
+		t.Fatalf("/checkin failed: %q", tg.lastText())
+	}
+	pts := svc.botUserPoints(ctx, "legacy-ikirito")
+	if pts < 110 || pts > 130 {
+		t.Fatalf("expected points 110..130 after checkin, got %d", pts)
+	}
+	var logs int
+	_ = mgr.MediaHub.Writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM point_logs WHERE user_id = 'legacy-ikirito' AND action LIKE '每日签到%'`).Scan(&logs)
+	if logs != 1 {
+		t.Fatalf("expected 1 checkin log, got %d", logs)
+	}
+	// Second checkin is rejected.
+	svc.testBotDispatch(t, tg, botTestUpdate(5, 10001, 10001, "private", "alice", "/checkin"))
+	if !strings.Contains(tg.lastText(), "今天已经签到") {
+		t.Fatalf("expected already-checked-in reply, got %q", tg.lastText())
+	}
+}
+
+func TestBotRuntimeOpenRegisterFlowAndQuota(t *testing.T) {
+	svc, tg, embySrv, _, mgr := newBotTestEnv(t, map[string]any{
+		"user_bot_open_reg":  true,
+		"user_bot_reg_quota": 10,
+	})
+	ctx := context.Background()
+
+	svc.testBotDispatch(t, tg, botTestUpdate(1, 20001, 20001, "private", "bob", "/register"))
+	if !strings.Contains(tg.lastText(), "注册新账号") {
+		t.Fatalf("expected username prompt, got %q", tg.lastText())
+	}
+	svc.testBotDispatch(t, tg, botTestUpdate(2, 20001, 20001, "private", "bob", "bobuser"))
+	if !strings.Contains(tg.lastText(), "注册成功") {
+		t.Fatalf("expected registration success, got %q", tg.lastText())
+	}
+	if len(embySrv.users) != 2 {
+		t.Fatalf("expected 2 emby users after register, got %d", len(embySrv.users))
+	}
+	b, _ := svc.botBinding(ctx, "20001")
+	if b == nil || b.EmbyUsername != "bobuser" {
+		t.Fatalf("expected binding for bobuser, got %+v", b)
+	}
+	var regLogs int
+	_ = mgr.MediaHub.Writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM tg_reg_logs WHERE emby_username = 'bobuser'`).Scan(&regLogs)
+	if regLogs != 1 {
+		t.Fatalf("expected 1 reg log, got %d", regLogs)
+	}
+	// The registration quota counter should be preserved across settings saves.
+	cfg, _ := svc.loadRawBotSettings(ctx)
+	cfg["user_bot_reg_batch_used"] = 0
+	if err := svc.setKVJSON(ctx, "bot_settings", cfg); err != nil {
+		t.Fatalf("setKVJSON: %v", err)
+	}
+	allowed, reason := svc.botOpenRegAllowed(ctx, cfg)
+	if !allowed {
+		t.Fatalf("expected open reg still allowed: %s", reason)
+	}
+}
+
+func TestBotRuntimeTransferAndLottery(t *testing.T) {
+	svc, tg, embySrv, _, mgr := newBotTestEnv(t, map[string]any{})
+	ctx := context.Background()
+	embySrv.users = append(embySrv.users, emby.User{ID: "fbz-a", Name: "alice"}, emby.User{ID: "fbz-b", Name: "bob"})
+	// Bind two users with balances.
+	_, _ = mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO users_meta (user_id, points, expire_date) VALUES ('u-a', 500, '2027-01-01'), ('u-b', 50, '2027-01-01')`)
+	_, _ = mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO point_config (key, value, updated_at) VALUES ('transfer_fee_rate','10',''), ('transfer_min','10',''), ('transfer_max','1000','')`)
+	_ = svc.botUpsertBinding(ctx, TGBinding{TGUserID: "30001", EmbyUserID: "u-a", EmbyUsername: "alice", TGUsername: "alice"})
+	_ = svc.botUpsertBinding(ctx, TGBinding{TGUserID: "30002", EmbyUserID: "u-b", EmbyUsername: "bob", TGUsername: "bob"})
+
+	svc.testBotDispatch(t, tg, botTestUpdate(1, 30001, 30001, "private", "alice", "/transfer @bob 100"))
+	if !strings.Contains(tg.lastText(), "转赠成功") {
+		t.Fatalf("expected transfer success, got %q", tg.lastText())
+	}
+	if got := svc.botUserPoints(ctx, "u-a"); got != 390 { // 500 - 100 - 10% fee
+		t.Fatalf("expected sender balance 390, got %d", got)
+	}
+	if got := svc.botUserPoints(ctx, "u-b"); got != 150 {
+		t.Fatalf("expected receiver balance 150, got %d", got)
+	}
+
+	// Lottery is disabled by default in production; enable it via point_config.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO point_config (key, value, updated_at) VALUES ('enable_lottery','1',''), ('lottery_cost','100',''), ('lottery_max_per_day','10',''), ('lottery_draw_hour','20','')`); err != nil {
+		t.Fatalf("seed point_config: %v", err)
+	}
+	// Force draw date to today regardless of wall clock by buying then drawing today.
+	svc.testBotDispatch(t, tg, botTestUpdate(2, 30001, 30001, "private", "alice", "/lottery 1234"))
+	if !strings.Contains(tg.lastText(), "购买成功") {
+		t.Fatalf("expected lottery purchase success, got %q", tg.lastText())
+	}
+	drawDate := time.Now().In(time.Local).Format("2006-01-02")
+	winning, winners, remaining, err := svc.botDrawLottery(ctx, svc.botPointConfigs(ctx), drawDate)
+	if err != nil || winning == "" {
+		t.Fatalf("draw failed: winning=%q winners=%d remaining=%d err=%v", winning, winners, remaining, err)
+	}
+	svc.testBotDispatch(t, tg, botTestUpdate(3, 30001, 30001, "private", "alice", "/lottery result"))
+	if !strings.Contains(tg.lastText(), "开奖结果") {
+		t.Fatalf("expected lottery result, got %q", tg.lastText())
+	}
+}
+
+func TestBotRuntimeWebhookAuthAndDispatch(t *testing.T) {
+	svc, tg, _, _, _ := newBotTestEnv(t, map[string]any{"webhook_token": "hook-secret"})
+	body, _ := json.Marshal(botTestUpdate(1, 40001, 40001, "private", "carol", "/help"))
+	// Missing token -> 401.
+	req := httptest.NewRequest(http.MethodPost, "/api/bot/webhook", strings.NewReader(string(body)))
+	rec := httptest.NewRecorder()
+	svc.HandleBotWebhook(rec, req)
+	if rec.Code != 401 {
+		t.Fatalf("expected 401 without webhook token, got %d", rec.Code)
+	}
+	// With token -> 200 and command processed.
+	req2 := httptest.NewRequest(http.MethodPost, "/api/bot/webhook", strings.NewReader(string(body)))
+	req2.Header.Set("X-Telegram-Bot-Api-Secret-Token", "hook-secret")
+	rec2 := httptest.NewRecorder()
+	svc.HandleBotWebhook(rec2, req2)
+	if rec2.Code != 200 {
+		t.Fatalf("expected 200 with webhook token, got %d body=%s", rec2.Code, rec2.Body.String())
+	}
+	if !strings.Contains(tg.lastText(), "MediaHub 机器人") {
+		t.Fatalf("webhook did not dispatch /help: %q", tg.lastText())
+	}
+}
+
+func TestBotRuntimeAdminCommands(t *testing.T) {
+	svc, tg, embySrv, _, _ := newBotTestEnv(t, nil)
+	ctx := context.Background()
+	svc.testBotDispatch(t, tg, botTestUpdate(1, 999999, 999999, "private", "admin", "/check"))
+	if !strings.Contains(tg.lastText(), "连通性检查") {
+		t.Fatalf("expected /check status, got %q", tg.lastText())
+	}
+	svc.testBotDispatch(t, tg, botTestUpdate(2, 999999, 999999, "private", "admin", "/now"))
+	if !strings.Contains(tg.lastText(), "测试影片") {
+		t.Fatalf("expected /now session, got %q", tg.lastText())
+	}
+	svc.testBotDispatch(t, tg, botTestUpdate(3, 999999, 999999, "private", "admin", "/emby_restart"))
+	if !strings.Contains(tg.lastText(), "确认") {
+		t.Fatalf("expected restart confirmation, got %q", tg.lastText())
+	}
+	svc.testBotDispatch(t, tg, botTestUpdate(4, 999999, 999999, "private", "admin", "/emby_restart confirm"))
+	if !embySrv.restarted {
+		t.Fatalf("expected RestartServer called")
+	}
+	svc.testBotDispatch(t, tg, botTestUpdate(5, 999999, 999999, "private", "admin", "/whois ikirito"))
+	if !strings.Contains(tg.lastText(), "用户信息") {
+		t.Fatalf("expected /whois info, got %q", tg.lastText())
+	}
+	_ = ctx
+}

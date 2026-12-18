@@ -263,6 +263,22 @@ type Service struct {
 
 	momoUnlockCost int
 	checkinReward  int
+
+	// Interactive Telegram bot runtime (unified single bot token).
+	botEmby          BotMediaServer
+	botAnalytics     BotAnalyticsProvider
+	botCalendar      BotCalendarProvider
+	botProxyURL      string
+	botTGNew         func(token string) (BotTelegramAPI, error)
+	botWeComTest     func(ctx context.Context, cfg map[string]any) error
+	botMu            sync.Mutex
+	botCancel        context.CancelFunc
+	botWG            sync.WaitGroup
+	botReloadCh      chan struct{}
+	botStateMu       sync.Mutex
+	botStates        map[string]map[string]any
+	botRestrictMu    sync.Mutex
+	botRestrictCache map[string]time.Time
 }
 
 // NewService constructs a community domain Service.

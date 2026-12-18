@@ -200,6 +200,7 @@ type Service struct {
 	cfgMu           sync.RWMutex
 	cfg             Config
 	tg              telegram.Client
+	unpinner        *channelForwardUnpinner
 	wecom           wecom.Client
 	mediaLookup     MediaLookup
 	telemetry       *db.SQLiteDB
@@ -347,8 +348,32 @@ func NewEngine(cfg Config, deps Dependencies) *Service {
 		bgCtx:            bgCtx,
 		bgCancel:         bgCancel,
 	}
+	if !cfg.DryRun && deps.Telegram != nil && deps.Telegram.Configured() {
+		if unpinClient, ok := deps.Telegram.(telegram.LinkedGroupUnpinClient); ok {
+			svc.unpinner = newChannelForwardUnpinner(unpinClient, svc.logger, svc.nowFn)
+		}
+	}
 	svc.initDeleteQueue()
 	return svc
+}
+
+// StartLinkedGroupUnpinner starts the background poller that unpins auto-forwarded
+// MediaHub channel posts in linked discussion groups.
+func (s *Service) StartLinkedGroupUnpinner(ctx context.Context) {
+	if s == nil || s.unpinner == nil {
+		return
+	}
+	s.unpinner.Start(ctx)
+}
+
+func (s *Service) trackChannelMessageForUnpin(chatID string, messageID int64) {
+	if s == nil || s.unpinner == nil {
+		return
+	}
+	if strings.TrimSpace(chatID) == "" || messageID <= 0 {
+		return
+	}
+	s.unpinner.Track(chatID, messageID)
 }
 
 func normalizeIDSet(ids []string) map[string]struct{} {
@@ -911,6 +936,11 @@ func (s *Service) Close(ctx context.Context) error {
 
 	s.bgCancel()
 
+	var unpinnerErr error
+	if s.unpinner != nil {
+		unpinnerErr = s.unpinner.Close(ctx)
+	}
+
 	done := make(chan struct{})
 	go func() {
 		s.bgWG.Wait()
@@ -919,7 +949,7 @@ func (s *Service) Close(ctx context.Context) error {
 
 	select {
 	case <-done:
-		return nil
+		return unpinnerErr
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -1276,6 +1306,16 @@ func (s *Service) dispatchLibraryMessage(
 			if err != nil {
 				errs = append(errs, "telegram("+fallbackStr(chatID, "default")+"): "+err.Error())
 			} else {
+				if tgRes != nil && tgRes.MessageID > 0 {
+					sentChat := tgRes.ChatID
+					if sentChat == "" {
+						sentChat = chatID
+					}
+					if sentChat == "" {
+						sentChat = s.effectiveTGChatID()
+					}
+					s.trackChannelMessageForUnpin(sentChat, tgRes.MessageID)
+				}
 				defaultChat := s.effectiveTGChatID()
 				label := "telegram"
 				if chatID != "" && chatID != defaultChat {
@@ -1393,6 +1433,16 @@ func (s *Service) dispatchMessageWithMode(ctx context.Context, source, eventType
 				errs = append(errs, "telegram: "+err.Error())
 			} else {
 				tgSent = true
+				if tgRes != nil && tgRes.MessageID > 0 {
+					sentChat := tgRes.ChatID
+					if sentChat == "" {
+						sentChat = targetChatID
+					}
+					if sentChat == "" {
+						sentChat = s.effectiveTGChatID()
+					}
+					s.trackChannelMessageForUnpin(sentChat, tgRes.MessageID)
+				}
 				if autoDeleteLibrary && s.deleteAfter > 0 && tgRes != nil && tgRes.MessageID > 0 {
 					chatID := tgRes.ChatID
 					if chatID == "" {

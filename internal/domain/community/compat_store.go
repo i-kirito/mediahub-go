@@ -493,6 +493,77 @@ func (s *Service) ensureCompatSchema(ctx context.Context) error {
 			data BLOB NOT NULL,
 			updated_at TEXT NOT NULL DEFAULT ''
 		)`,
+		`CREATE TABLE IF NOT EXISTS tg_bot_users (
+			tg_user_id TEXT PRIMARY KEY,
+			tg_name TEXT NOT NULL DEFAULT '',
+			first_seen TEXT NOT NULL DEFAULT '',
+			last_seen TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS tg_channel_bindings (
+			channel_id TEXT PRIMARY KEY,
+			tg_user_id TEXT NOT NULL DEFAULT '',
+			channel_title TEXT NOT NULL DEFAULT '',
+			bound_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS tg_rebind_requests (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			tg_user_id TEXT NOT NULL DEFAULT '',
+			tg_username TEXT NOT NULL DEFAULT '',
+			tg_display_name TEXT NOT NULL DEFAULT '',
+			old_emby_user_id TEXT NOT NULL DEFAULT '',
+			old_emby_username TEXT NOT NULL DEFAULT '',
+			new_emby_user_id TEXT NOT NULL DEFAULT '',
+			new_emby_username TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			reject_reason TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS point_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id TEXT NOT NULL DEFAULT '',
+			username TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL DEFAULT '',
+			amount INTEGER NOT NULL DEFAULT 0,
+			balance INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE TABLE IF NOT EXISTS point_checkin_streak (
+			user_id TEXT PRIMARY KEY,
+			streak_count INTEGER NOT NULL DEFAULT 0,
+			last_checkin TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS point_rob_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			from_user_id TEXT NOT NULL DEFAULT '',
+			from_user_name TEXT NOT NULL DEFAULT '',
+			to_user_id TEXT NOT NULL DEFAULT '',
+			to_user_name TEXT NOT NULL DEFAULT '',
+			amount INTEGER NOT NULL DEFAULT 0,
+			success INTEGER NOT NULL DEFAULT 0,
+			counter_amount INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE TABLE IF NOT EXISTS point_red_packets (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			total_amount INTEGER NOT NULL DEFAULT 0,
+			remain_amount INTEGER NOT NULL DEFAULT 0,
+			total_count INTEGER NOT NULL DEFAULT 0,
+			remain_count INTEGER NOT NULL DEFAULT 0,
+			creator_id TEXT NOT NULL DEFAULT '',
+			creator_name TEXT NOT NULL DEFAULT '',
+			chat_id TEXT NOT NULL DEFAULT '',
+			expires_at TEXT NOT NULL DEFAULT '',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE TABLE IF NOT EXISTS point_red_packet_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			packet_id INTEGER NOT NULL DEFAULT 0,
+			user_id TEXT NOT NULL DEFAULT '',
+			username TEXT NOT NULL DEFAULT '',
+			amount INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
 		`CREATE TABLE IF NOT EXISTS community_user_credentials (
 			user_id TEXT PRIMARY KEY,
 			username TEXT NOT NULL DEFAULT '',

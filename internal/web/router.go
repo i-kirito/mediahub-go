@@ -105,6 +105,11 @@ func NewMainHandler(deps Dependencies) http.Handler {
 		})
 	})
 
+	if deps.Community != nil {
+		// Telegram Bot API webhook (authenticated with the configured webhook_token).
+		r.Post("/api/bot/webhook", deps.Community.HandleBotWebhook)
+	}
+
 	r.Get("/readyz", func(w http.ResponseWriter, req *http.Request) {
 		if deps.DB != nil {
 			if err := deps.DB.Ping(req.Context()); err != nil {

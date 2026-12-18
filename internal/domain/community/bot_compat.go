@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -20,6 +21,7 @@ var botSecretFields = []string{
 	"wecom_token",
 	"wecom_aeskey",
 	"webhook_secret",
+	"webhook_token",
 	"bot_token",
 }
 
@@ -65,9 +67,9 @@ func (s *Service) mountBotAdminCompatRoutes(r chi.Router) {
 
 func (s *Service) defaultLibrariesList() []map[string]any {
 	return []map[string]any{
-		{"id": "movies", "name": "电影", "type": "movies"},
-		{"id": "tvshows", "name": "剧集", "type": "tvshows"},
-		{"id": "anime", "name": "动漫", "type": "tvshows"},
+		{"id": "movies", "name": "电影", "type": "movies", "collection_type": "movies"},
+		{"id": "tvshows", "name": "剧集", "type": "tvshows", "collection_type": "tvshows"},
+		{"id": "anime", "name": "动漫", "type": "tvshows", "collection_type": "tvshows"},
 	}
 }
 
@@ -118,12 +120,31 @@ func extractStringSliceAny(v any) []string {
 }
 
 func (s *Service) resolveEmbyLibraries(ctx context.Context) []map[string]any {
+	var libs []map[string]any
 	if s != nil && s.embyLibraries != nil {
-		if libs, err := s.embyLibraries(ctx); err == nil && len(libs) > 0 {
-			return libs
+		if got, err := s.embyLibraries(ctx); err == nil && len(got) > 0 {
+			libs = got
 		}
 	}
-	return s.defaultLibrariesList()
+	if len(libs) == 0 {
+		libs = s.defaultLibrariesList()
+	}
+	out := make([]map[string]any, 0, len(libs))
+	for _, lib := range libs {
+		cp := make(map[string]any, len(lib)+1)
+		for k, v := range lib {
+			cp[k] = v
+		}
+		ct := firstNonEmptyStr(anyToString(cp["collection_type"]), anyToString(cp["type"]))
+		if ct != "" {
+			cp["collection_type"] = ct
+			if _, ok := cp["type"]; !ok {
+				cp["type"] = ct
+			}
+		}
+		out = append(out, cp)
+	}
+	return out
 }
 
 func (s *Service) loadEffectiveBlockedLibraryIDs(ctx context.Context) []string {
@@ -438,44 +459,41 @@ func (s *Service) handleBotLotteryDraw(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdminIfPresent(w, r) {
 		return
 	}
-	todayPool, _, _, targetDate, err := s.loadLotteryPoolState(r.Context())
+	targetDate := s.nowFn().In(time.Local).Format("2006-01-02")
+	pcfg := s.botPointConfigs(r.Context())
+	if !cfgEnabled(pcfg, "enable_lottery", false) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "error",
+			"message": "彩票功能未开启",
+		})
+		return
+	}
+	winning, winnerCount, remaining, err := s.botDrawLottery(r.Context(), pcfg, targetDate)
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
-	nums := generateLotteryNumbers()
-	nowStr := formatSQLiteTime(s.nowFn())
-	if !s.store.hasSQL() {
-		cs := s.compatState()
-		cs.mu.Lock()
-		cs.lotteryResults[targetDate] = &LotteryDrawResult{
-			DrawDate:       targetDate,
-			WinningNumbers: nums,
-			TotalPool:      todayPool,
-			CreatedAt:      nowStr,
-		}
-		cs.mu.Unlock()
-	} else {
-		s.store.writeMu.Lock()
-		_, err = s.store.writer.ExecContext(r.Context(), `
-			INSERT INTO lottery_results (draw_date, winning_numbers, total_pool, created_at)
-			VALUES (?, ?, ?, ?)
-			ON CONFLICT(draw_date) DO UPDATE SET winning_numbers = excluded.winning_numbers, total_pool = excluded.total_pool, created_at = excluded.created_at`,
-			targetDate, nums, todayPool, nowStr)
-		s.store.writeMu.Unlock()
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
+	if strings.TrimSpace(winning) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "success",
+			"message": "今日没有彩票，跳过开奖",
+			"data": map[string]any{
+				"draw_date":       targetDate,
+				"winning_numbers": "",
+				"total_pool":      0,
+				"winner_count":    0,
+			},
+		})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
-		"message": "开奖完成",
+		"message": fmt.Sprintf("开奖完成：%s，中奖 %d 人，剩余奖池 %d", winning, winnerCount, remaining),
 		"data": map[string]any{
 			"draw_date":       targetDate,
-			"winning_numbers": nums,
-			"total_pool":      todayPool,
-			"winner_count":    0,
+			"winning_numbers": winning,
+			"total_pool":      remaining,
+			"winner_count":    winnerCount,
 		},
 	})
 }
@@ -647,10 +665,21 @@ func (s *Service) handleBotRegQuotaStatus(w http.ResponseWriter, r *http.Request
 	}
 	cfg, _ := s.loadRawBotSettings(r.Context())
 	openReg := anyToBool(cfg["user_bot_open_reg"], false)
+	mode := strings.ToLower(strings.TrimSpace(anyToString(cfg["user_bot_reg_quota_mode"])))
+	if mode == "" {
+		mode = "total"
+	}
+	quota := anyToInt(cfg["user_bot_reg_quota"], 0)
 	dailyLimit := anyToInt(cfg["user_bot_reg_daily_limit"], 0)
 	totalLimit := anyToInt(cfg["user_bot_reg_total_limit"], 0)
-	todayPrefix := s.nowFn().UTC().Format("2006-01-02")
-
+	if quota <= 0 {
+		if mode == "batch" && dailyLimit > 0 {
+			quota = dailyLimit
+		} else if totalLimit > 0 {
+			quota = totalLimit
+		}
+	}
+	todayPrefix := s.nowFn().In(time.Local).Format("2006-01-02")
 	usedToday, totalUsed := 0, 0
 	if err := s.ensureCompatSchema(r.Context()); err == nil {
 		if !s.store.hasSQL() {
@@ -665,23 +694,55 @@ func (s *Service) handleBotRegQuotaStatus(w http.ResponseWriter, r *http.Request
 			cs.mu.RUnlock()
 		} else {
 			_ = s.store.reader.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM tg_reg_logs`).Scan(&totalUsed)
-			_ = s.store.reader.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM tg_reg_logs WHERE created_at LIKE ?`, todayPrefix+"%").Scan(&usedToday)
+			_ = s.store.reader.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM tg_reg_logs WHERE date(created_at,'localtime') = ?`, todayPrefix).Scan(&usedToday)
 		}
 	}
+	totalUsers := 0
+	if s.botEmby != nil && s.botEmby.Configured() {
+		if users, err := s.botEmby.GetUsers(r.Context()); err == nil {
+			totalUsers = len(users)
+		}
+	}
+	if totalUsers == 0 {
+		if all, err := s.botAllBindings(r.Context()); err == nil {
+			totalUsers = len(all)
+		}
+	}
+	batchUsed := anyToInt(cfg["user_bot_reg_batch_used"], 0)
+	if batchUsed == 0 && usedToday > 0 {
+		batchUsed = usedToday
+	}
 	remaining := 0
-	if dailyLimit > 0 {
-		remaining = dailyLimit - usedToday
+	if quota > 0 {
+		used := totalUsers
+		if mode == "batch" {
+			used = batchUsed
+		}
+		remaining = quota - used
 		if remaining < 0 {
 			remaining = 0
+		}
+	}
+	if dailyLimit > 0 {
+		rem := dailyLimit - usedToday
+		if rem < 0 {
+			rem = 0
+		}
+		if dailyLimit == quota {
+			remaining = rem
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"data": map[string]any{
 			"open_reg":    openReg,
+			"quota_mode":  mode,
+			"quota":       quota,
+			"batch_used":  batchUsed,
+			"total_users": totalUsers,
+			"remaining":   remaining,
 			"daily_limit": dailyLimit,
 			"used_today":  usedToday,
-			"remaining":   remaining,
 			"total_limit": totalLimit,
 			"total_used":  totalUsed,
 		},
@@ -780,11 +841,37 @@ func (s *Service) handleBotOpenRegNotify(w http.ResponseWriter, r *http.Request)
 		IsOpen bool `json:"is_open"`
 	}
 	_ = decodeOptionalJSON(r, &body)
+	if s.dryRun {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "success",
+			"is_open": body.IsOpen,
+			"dry_run": true,
+			"message": ternaryStr(body.IsOpen, "dry-run: 已触发开放注册通知", "dry-run: 已触发关闭注册通知"),
+		})
+		return
+	}
+	cfg, _ := s.loadRawBotSettings(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	sent, targets, err := s.sendBotOpenRegNotify(ctx, cfg, body.IsOpen)
+	if err != nil && sent == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "error",
+			"is_open": body.IsOpen,
+			"dry_run": false,
+			"sent":    sent,
+			"targets": targets,
+			"message": "通知发送失败: " + err.Error(),
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"is_open": body.IsOpen,
-		"dry_run": s.dryRun,
-		"message": ternaryStr(body.IsOpen, "已触发开放注册通知", "已触发关闭注册通知"),
+		"dry_run": false,
+		"sent":    sent,
+		"targets": targets,
+		"message": fmt.Sprintf("%s（已发送 %d/%d）", ternaryStr(body.IsOpen, "已触发开放注册通知", "已触发关闭注册通知"), sent, targets),
 	})
 }
 
@@ -902,6 +989,34 @@ func (s *Service) loadRawBotSettings(ctx context.Context) (map[string]any, error
 	return defaults, nil
 }
 
+// botSettingsKVPayload returns the minimal override payload persisted to
+// community_kv_config. Unchanged secrets stay only in config.json instead of
+// being duplicated in plaintext inside SQLite.
+func (s *Service) botSettingsKVPayload(cur map[string]any) map[string]any {
+	fileMap := s.loadConfigFileMap()
+	secretSet := make(map[string]bool, len(botSecretFields)+1)
+	for _, f := range botSecretFields {
+		secretSet[f] = true
+	}
+	secretSet["webhook_token"] = true
+	out := make(map[string]any, len(cur))
+	for k, v := range cur {
+		if secretSet[k] {
+			sv := strings.TrimSpace(anyToString(v))
+			if sv == "" {
+				continue
+			}
+			if fileMap != nil {
+				if fv, ok := fileMap[k]; ok && strings.TrimSpace(anyToString(fv)) == sv {
+					continue
+				}
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
 func maskBotSettingsForResponse(raw map[string]any) map[string]any {
 	out := make(map[string]any, len(raw)+len(botSecretFields))
 	for k, v := range raw {
@@ -946,6 +1061,7 @@ func (s *Service) handleBotSettingsSave(w http.ResponseWriter, r *http.Request) 
 		writeDomainError(w, err)
 		return
 	}
+	prevBatchUsed := anyToInt(cur["user_bot_reg_batch_used"], 0)
 	secretSet := make(map[string]bool, len(botSecretFields))
 	for _, f := range botSecretFields {
 		secretSet[f] = true
@@ -968,11 +1084,17 @@ func (s *Service) handleBotSettingsSave(w http.ResponseWriter, r *http.Request) 
 		}
 		cur[k] = v
 	}
-	if err := s.setKVJSON(r.Context(), "bot_settings", cur); err != nil {
+	// The legacy UI always submits user_bot_reg_batch_used=0 on save; preserve
+	// the real counter unless the dedicated reset endpoint is used.
+	if anyToInt(cur["user_bot_reg_batch_used"], 0) == 0 && prevBatchUsed > 0 {
+		cur["user_bot_reg_batch_used"] = prevBatchUsed
+	}
+	if err := s.setKVJSON(r.Context(), "bot_settings", s.botSettingsKVPayload(cur)); err != nil {
 		writeDomainError(w, err)
 		return
 	}
 	s.triggerNotifyReloader(r.Context())
+	s.signalBotReload()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"message": "机器人配置已保存",
@@ -1032,11 +1154,40 @@ func (s *Service) handleBotSyncTGUsernames(w http.ResponseWriter, r *http.Reques
 	if !s.requireAdminIfPresent(w, r) {
 		return
 	}
+	if s.dryRun {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "success",
+			"synced":  0,
+			"dry_run": true,
+			"data":    map[string]any{"updated": 0, "skipped": 0, "failed": 0},
+			"message": "dry-run: 未实际同步 Telegram 用户名",
+		})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	updated, skipped, failed, err := s.syncBotTGUsernames(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "error",
+			"synced":  0,
+			"dry_run": false,
+			"data":    map[string]any{"updated": 0, "skipped": 0, "failed": 0},
+			"message": "同步失败: " + err.Error(),
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
-		"synced":  0,
-		"dry_run": s.dryRun,
-		"message": "Telegram 用户名同步完成",
+		"synced":  updated,
+		"dry_run": false,
+		"data": map[string]any{
+			"updated": updated,
+			"skipped": skipped,
+			"failed":  failed,
+			"total":   updated + skipped + failed,
+		},
+		"message": fmt.Sprintf("Telegram 用户名同步完成：更新 %d，跳过 %d，失败 %d", updated, skipped, failed),
 	})
 }
 
@@ -1177,11 +1328,40 @@ func (s *Service) handleBotTestWeCom(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, _ := s.loadRawBotSettings(r.Context())
 	configured := strings.TrimSpace(anyToString(cfg["wecom_corpid"])) != "" && strings.TrimSpace(anyToString(cfg["wecom_corpsecret"])) != ""
+	if !configured {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":     "error",
+			"configured": false,
+			"dry_run":    s.dryRun,
+			"message":    "企业微信 CorpID 或 CorpSecret 尚未配置",
+		})
+		return
+	}
+	if s.dryRun || s.botWeComTest == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":     "success",
+			"configured": true,
+			"dry_run":    s.dryRun,
+			"message":    ternaryStr(s.dryRun, "dry-run: 企业微信测试通知已触发", "企业微信测试发送器未接入，已跳过实际发送"),
+		})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if err := s.botWeComTest(ctx, cfg); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":     "error",
+			"configured": true,
+			"dry_run":    false,
+			"message":    "企业微信测试消息发送失败: " + err.Error(),
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":     "success",
-		"configured": configured,
-		"dry_run":    s.dryRun,
-		"message":    ternaryStr(configured, "企业微信测试通知已触发", "企业微信 CorpID 或 CorpSecret 尚未配置"),
+		"configured": true,
+		"dry_run":    false,
+		"message":    "企业微信测试消息已发送",
 	})
 }
 
