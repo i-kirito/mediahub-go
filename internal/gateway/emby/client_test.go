@@ -495,3 +495,23 @@ func (w *syncWriter) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	return w.buf.Write(p)
 }
+
+func TestAuthenticateByNameClientBlockedAndUserAgent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ua := r.Header.Get("User-Agent"); !strings.HasPrefix(ua, "MediaHub-Go/") {
+			t.Errorf("User-Agent = %q, want MediaHub-Go/<version>", ua)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"CLIENT_BLOCKED","message":"client blocked"}}`))
+	}))
+	defer srv.Close()
+	client, err := NewClientWithOptions(Options{BaseURL: srv.URL, APIKey: "k"})
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	_, err = client.AuthenticateByName(context.Background(), "alice", "pw")
+	if !errors.Is(err, ErrClientBlocked) {
+		t.Fatalf("expected ErrClientBlocked, got %v", err)
+	}
+}

@@ -136,6 +136,14 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusForbidden
 			code = "emby_auth_disabled"
 			msg = "Emby 管理员登录已禁用，请使用本地账号登录"
+		case errors.Is(err, ErrEmbyClientBlocked):
+			status = http.StatusForbidden
+			code = "emby_client_blocked"
+			msg = "媒体服务器拒绝了 MediaHub 客户端请求（CLIENT_BLOCKED），请检查 FBZ/Emby 客户端准入规则"
+		case errors.Is(err, ErrEmbyUnavailable):
+			status = http.StatusServiceUnavailable
+			code = "emby_unavailable"
+			msg = "媒体服务器未配置或暂时不可用"
 		case errors.Is(err, ErrUserDisabled):
 			status = http.StatusForbidden
 			code = "user_disabled"

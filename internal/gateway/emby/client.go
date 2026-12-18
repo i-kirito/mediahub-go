@@ -37,6 +37,9 @@ var (
 	ErrInvalidArgument = errors.New("emby: invalid argument")
 	// ErrPlaybackInfoCached wraps a cached PlaybackInfo failure so callers know Emby was not re-queried.
 	ErrPlaybackInfoCached = errors.New("emby: playback info failure cached")
+	// ErrClientBlocked indicates the media server rejected the request through its
+	// client-admission rules (e.g. FBZ 403 CLIENT_BLOCKED).
+	ErrClientBlocked = errors.New("emby: client blocked by media server")
 )
 
 type itemTypeContextKey struct{}
@@ -539,6 +542,9 @@ func (c *HTTPClient) AuthenticateByName(ctx context.Context, username, password 
 		// Never expose password or token in error messages.
 		var apiErr *APIError
 		if errors.As(err, &apiErr) {
+			if apiErr.StatusCode == http.StatusForbidden && strings.Contains(strings.ToUpper(apiErr.Message), "CLIENT_BLOCKED") {
+				return nil, fmt.Errorf("%w: status=%d", ErrClientBlocked, apiErr.StatusCode)
+			}
 			return nil, &APIError{
 				StatusCode: apiErr.StatusCode,
 				Method:     apiErr.Method,
@@ -999,6 +1005,21 @@ func (c *HTTPClient) evictOldestItemTypeLocked() {
 	}
 }
 
+// userAgentValue returns an explicit, stable User-Agent. Go's default
+// "Go-http-client/1.1" is blocked by media-server client admission rules (FBZ
+// 403 CLIENT_BLOCKED); identifying MediaHub-Go lets those rules whitelist us.
+func (c *HTTPClient) userAgentValue() string {
+	name := strings.TrimSpace(c.clientName)
+	if name == "" {
+		name = defaultClientName
+	}
+	ver := strings.TrimSpace(c.clientVersion)
+	if ver == "" {
+		ver = defaultClientVersion
+	}
+	return name + "/" + ver
+}
+
 func (c *HTTPClient) authHeaderValue() string {
 	return fmt.Sprintf(
 		`MediaBrowser Client="%s", Device="%s", DeviceId="%s", Version="%s"`,
@@ -1029,6 +1050,7 @@ func (c *HTTPClient) newRequest(ctx context.Context, method, path string, query 
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.userAgentValue())
 	req.Header.Set("X-Emby-Authorization", c.authHeaderValue())
 	if withAPIKey && c.apiKey != "" {
 		req.Header.Set("X-Emby-Token", c.apiKey)

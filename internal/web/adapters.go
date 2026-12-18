@@ -302,6 +302,7 @@ func (a *FBZLiveAdapter) fetch(ctx context.Context) ([]fbzNowPlaying, error) {
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", mediaHubUserAgent)
 	req.Header.Set("X-Emby-Token", a.token)
 	resp, err := a.client.Do(req)
 	if err != nil {

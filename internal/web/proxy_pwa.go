@@ -40,6 +40,9 @@ const (
 	// pointed at an external image host whose link later turned into a
 	// placeholder SVG, so keep this served from our own static assets.
 	defaultUserAvatarURL = "/static/img/avatar-default.svg"
+	// mediaHubUserAgent identifies MediaHub-Go to media servers / image hosts;
+	// Go's default Go-http-client UA is blocked by FBZ client admission rules.
+	mediaHubUserAgent = "MediaHub-Go/2.0.2"
 )
 
 var (
@@ -269,6 +272,7 @@ func (h *proxyPWAHandler) proxyEmbyImage(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return false
 	}
+	req.Header.Set("User-Agent", mediaHubUserAgent)
 	if apiKey != "" {
 		req.Header.Set("X-Emby-Token", apiKey)
 	}
@@ -545,6 +549,7 @@ func (h *proxyPWAHandler) proxyRemoteImage(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return false
 	}
+	req.Header.Set("User-Agent", mediaHubUserAgent)
 	resp, err := h.httpClient.Do(req)
 	if err != nil {
 		return false

@@ -50,6 +50,7 @@ var (
 	ErrInvalidTOTP        = errors.New("auth: invalid totp code")
 	ErrTOTPNotConfigured  = errors.New("auth: totp not configured")
 	ErrEmbyUnavailable    = errors.New("auth: emby authenticator not configured")
+	ErrEmbyClientBlocked  = errors.New("auth: media server blocked this client")
 )
 
 // Claims represents standard MediaHub-Go JWT session claims.
@@ -1043,7 +1044,16 @@ func (s *Service) authenticateEmby(ctx context.Context, username, password strin
 		return nil, ErrEmbyUnavailable
 	}
 	res, err := s.emby.AuthenticateByName(ctx, username, password)
-	if err != nil || res == nil || res.User.ID == "" {
+	if err != nil {
+		if errors.Is(err, emby.ErrClientBlocked) {
+			return nil, ErrEmbyClientBlocked
+		}
+		if errors.Is(err, emby.ErrNotConfigured) {
+			return nil, ErrEmbyUnavailable
+		}
+		return nil, ErrInvalidCredentials
+	}
+	if res == nil || res.User.ID == "" {
 		return nil, ErrInvalidCredentials
 	}
 	if res.User.Policy.IsDisabled {
