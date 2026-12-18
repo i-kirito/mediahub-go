@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/auth"
+	"mediahub-go/internal/gateway/telegram"
 	"mediahub-go/internal/platform/logx"
 )
 
@@ -271,6 +272,7 @@ type Service struct {
 	botProxyURL      string
 	botTGNew         func(token string) (BotTelegramAPI, error)
 	botWeComTest     func(ctx context.Context, cfg map[string]any) error
+	botUpdateSink    func(ctx context.Context, upd telegram.Update)
 	botMu            sync.Mutex
 	botCancel        context.CancelFunc
 	botWG            sync.WaitGroup

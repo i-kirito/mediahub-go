@@ -358,12 +358,22 @@ func NewEngine(cfg Config, deps Dependencies) *Service {
 }
 
 // StartLinkedGroupUnpinner starts the background poller that unpins auto-forwarded
-// MediaHub channel posts in linked discussion groups.
+// MediaHub channel posts in linked discussion groups. When the unified bot
+// runtime is the sole getUpdates poller, use HandleTelegramUpdate instead.
 func (s *Service) StartLinkedGroupUnpinner(ctx context.Context) {
 	if s == nil || s.unpinner == nil {
 		return
 	}
 	s.unpinner.Start(ctx)
+}
+
+// HandleTelegramUpdate feeds an update received by the unified bot runtime to
+// the linked-group forward unpinner without starting a second getUpdates poller.
+func (s *Service) HandleTelegramUpdate(ctx context.Context, upd telegram.Update) {
+	if s == nil || s.unpinner == nil {
+		return
+	}
+	s.unpinner.HandleUpdate(ctx, upd)
 }
 
 func (s *Service) trackChannelMessageForUnpin(chatID string, messageID int64) {

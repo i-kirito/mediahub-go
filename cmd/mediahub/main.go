@@ -384,7 +384,8 @@ func run() error {
 		MediaHub:    dbMgr.MediaHub,
 		Logger:      logger,
 	})
-	notifySvc.StartLinkedGroupUnpinner(ctx)
+	// The unified Telegram bot runtime owns the single getUpdates poller and
+	// feeds channel-forward updates to notifySvc.HandleTelegramUpdate (wired below).
 
 	var embyAuth auth.EmbyAuthenticator
 	if embyClient.Configured() {
@@ -662,6 +663,9 @@ func run() error {
 		community.WithBotAnalyticsProvider(web.NewBotAnalyticsAdapter(analyticsSvc)),
 		community.WithBotCalendarProvider(web.NewBotCalendarAdapter(opsSvc)),
 		community.WithBotProxyURL(cfg.ProxyURL),
+		community.WithBotUpdateSink(func(ctx context.Context, upd telegram.Update) {
+			notifySvc.HandleTelegramUpdate(ctx, upd)
+		}),
 		community.WithBotWeComTester(func(tCtx context.Context, raw map[string]any) error {
 			get := func(key string) string {
 				if v, ok := parseRuntimeString(raw[key]); ok {

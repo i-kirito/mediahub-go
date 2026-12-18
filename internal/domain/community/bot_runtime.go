@@ -170,6 +170,12 @@ func WithBotWeComTester(fn func(ctx context.Context, cfg map[string]any) error) 
 	return func(s *Service) { s.botWeComTest = fn }
 }
 
+// WithBotUpdateSink registers a callback that receives every Telegram update
+// consumed by the runtime (used to feed the linked-group forward unpinner).
+func WithBotUpdateSink(fn func(ctx context.Context, upd telegram.Update)) Option {
+	return func(s *Service) { s.botUpdateSink = fn }
+}
+
 // StartBotRuntime launches the Telegram getUpdates poller and the lottery
 // scheduler. It is safe to call multiple times.
 func (s *Service) StartBotRuntime(ctx context.Context) {
@@ -436,6 +442,12 @@ func (s *Service) runBotScheduledTasks(ctx context.Context) {
 // ---------------- Update Dispatch ----------------
 
 func (s *Service) processBotUpdate(ctx context.Context, api BotTelegramAPI, cfg map[string]any, update telegram.Update) {
+	if s.botUpdateSink != nil {
+		func() {
+			defer func() { _ = recover() }()
+			s.botUpdateSink(ctx, update)
+		}()
+	}
 	defer func() {
 		if r := recover(); r != nil && s.logger != nil {
 			s.logger.ErrorRateLimited(ctx, "bot:panic", "Telegram bot handler panic", "panic", fmt.Sprint(r))

@@ -234,6 +234,13 @@ func (u *channelForwardUnpinner) bootstrap(ctx context.Context) (int64, bool) {
 }
 
 func (u *channelForwardUnpinner) handleUpdate(ctx context.Context, upd telegram.Update) {
+	u.HandleUpdate(ctx, upd)
+}
+
+// HandleUpdate processes a single Telegram update. It is used both by the
+// internal poller and by external update consumers (the unified bot runtime),
+// so only one getUpdates poller ever runs for the bot token.
+func (u *channelForwardUnpinner) HandleUpdate(ctx context.Context, upd telegram.Update) {
 	if u == nil || u.client == nil || upd.Message == nil {
 		return
 	}
@@ -248,10 +255,15 @@ func (u *channelForwardUnpinner) handleUpdate(ctx context.Context, upd telegram.
 	if !u.matchAndConsume(originChatID, originMsgID) {
 		return
 	}
-
 	groupChatID := strconv.FormatInt(msg.Chat.ID, 10)
 	groupMsgID := msg.MessageID
+	u.mu.Lock()
+	if u.closed {
+		u.mu.Unlock()
+		return
+	}
 	u.wg.Add(1)
+	u.mu.Unlock()
 	go func() {
 		defer u.wg.Done()
 		u.unpinLinkedGroupMessage(ctx, groupChatID, groupMsgID)
