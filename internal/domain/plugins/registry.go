@@ -56,6 +56,7 @@ func builtinRegistry() []PluginDefinition {
 				"GET /api/plugins/hdhive/status",
 				"POST /api/plugins/hdhive/search",
 				"POST /api/plugins/hdhive/checkin",
+				"POST /api/plugins/hdhive/auto-checkin",
 				"GET /api/plugins/hdhive/unlock-history",
 			},
 		},
