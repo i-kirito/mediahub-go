@@ -863,7 +863,7 @@ func (s *Service) LocalAuthStats(ctx context.Context) (localUsersCount int, hasL
 // preferring Emby credentials and falling back to local accounts when configured.
 func (s *Service) LoginPortal(ctx context.Context, username, password string) (*LoginResult, error) {
 	u := strings.TrimSpace(username)
-	if u == "" || password == "" {
+	if u == "" {
 		return nil, ErrInvalidCredentials
 	}
 	var (

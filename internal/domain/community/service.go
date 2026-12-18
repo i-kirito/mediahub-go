@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/auth"
+	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/gateway/telegram"
 	"mediahub-go/internal/platform/logx"
 )
@@ -80,6 +81,25 @@ func WithEmbyChecker(e EmbyLibraryChecker) Option {
 func WithEmbyUserLister(l EmbyUserLister) Option {
 	return func(s *Service) {
 		s.embyUsers = l
+	}
+}
+
+// EmbyUserAdmin is the small media-server user administration surface used by
+// the user portal so portal accounts/passwords stay aligned with FBZ (小A猪崽)
+// instead of living in a separate local-only credential store.
+type EmbyUserAdmin interface {
+	Configured() bool
+	CreateUserWithPassword(ctx context.Context, name, password string) (*emby.User, error)
+	SetUserPasswordWithToken(ctx context.Context, userID, currentPw, newPw, accessToken string) error
+	AuthenticateByName(ctx context.Context, username, password string) (*emby.AuthResult, error)
+	GetUsers(ctx context.Context) ([]emby.User, error)
+	DeleteUser(ctx context.Context, userID string) error
+}
+
+// WithEmbyUserAdmin injects the media-server user administration client.
+func WithEmbyUserAdmin(c EmbyUserAdmin) Option {
+	return func(s *Service) {
+		s.embyAdmin = c
 	}
 }
 
@@ -246,6 +266,7 @@ type Service struct {
 	portalExplore PortalExploreProvider
 	emby          EmbyLibraryChecker
 	embyUsers     EmbyUserLister
+	embyAdmin     EmbyUserAdmin
 	momo          MomoCodeSearcher
 	cd2           CD2Pusher
 	autoStatus    AutoStatusProvider

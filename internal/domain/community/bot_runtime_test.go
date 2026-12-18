@@ -458,7 +458,10 @@ func TestBotRuntimeTransferAndLottery(t *testing.T) {
 	if !strings.Contains(tg.lastText(), "购买成功") {
 		t.Fatalf("expected lottery purchase success, got %q", tg.lastText())
 	}
-	drawDate := time.Now().In(time.Local).Format("2006-01-02")
+	var drawDate string
+	if err := mgr.MediaHub.Writer.QueryRowContext(ctx, `SELECT draw_date FROM lottery_tickets WHERE user_id = 'u-a' ORDER BY id DESC LIMIT 1`).Scan(&drawDate); err != nil || drawDate == "" {
+		t.Fatalf("expected lottery ticket draw_date, err=%v", err)
+	}
 	winning, winners, remaining, err := svc.botDrawLottery(ctx, svc.botPointConfigs(ctx), drawDate)
 	if err != nil || winning == "" {
 		t.Fatalf("draw failed: winning=%q winners=%d remaining=%d err=%v", winning, winners, remaining, err)

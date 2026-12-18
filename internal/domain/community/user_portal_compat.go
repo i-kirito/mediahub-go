@@ -1354,6 +1354,31 @@ func (s *Service) handlePortalUserPasswordChange(w http.ResponseWriter, r *http.
 		writeDomainError(w, err)
 		return
 	}
+	// Media-server accounts change the password on FBZ (小A猪崽) itself, using
+	// the verified old password to obtain an interactive session token.
+	if p != nil && p.AuthSource == "emby" && s.embyAdmin != nil && s.embyAdmin.Configured() {
+		oldPassword := strings.TrimSpace(body.OldPassword)
+		if oldPassword == "" {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_password", "原密码不正确")
+			return
+		}
+		authRes, authErr := s.embyAdmin.AuthenticateByName(r.Context(), p.Username, oldPassword)
+		if authErr != nil || authRes == nil || strings.TrimSpace(authRes.AccessToken) == "" {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_password", "原密码不正确")
+			return
+		}
+		if err := s.embyAdmin.SetUserPasswordWithToken(r.Context(), p.UserID, oldPassword, strings.TrimSpace(body.NewPassword), authRes.AccessToken); err != nil {
+			writeErrorJSON(w, http.StatusBadGateway, "password_sync_failed", "同步媒体服务器密码失败，请稍后重试")
+			return
+		}
+		newHash := hashPasswordSalted(body.NewPassword)
+		_ = s.saveUserPasswordHashCompat(r.Context(), p.UserID, p.Username, newHash)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "success",
+			"message": "密码修改成功，已同步到媒体服务器",
+		})
+		return
+	}
 	// If user already has a stored password hash, verify old_password.
 	if storedHash := s.getUserPasswordHashCompat(r.Context(), p.UserID); storedHash != "" {
 		if body.OldPassword == "" || !verifyPasswordSalted(body.OldPassword, storedHash) {
@@ -1459,9 +1484,53 @@ func (s *Service) handlePortalRegister(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_code", "邀请码不能为空")
 		return
 	}
+	// Portal accounts are created directly on the media server (FBZ / 小A猪崽)
+	// so user-center login and media-server login share one account/password.
 	userID := "reg-" + strings.ToLower(username)
+	createdFBZ := false
+	if s.embyAdmin != nil && s.embyAdmin.Configured() {
+		// Validate the invite code before creating the media-server account so
+		// invalid codes never leave a half-created user behind.
+		if s.store.hasSQL() {
+			var days, used, maxUses int
+			err := s.store.reader.QueryRowContext(r.Context(), `
+				SELECT COALESCE(days,30), COALESCE(used_count,0), COALESCE(max_uses,1)
+				FROM invitations WHERE code = ? AND status = 0 AND (type = 'register' OR type IS NULL)`, code).Scan(&days, &used, &maxUses)
+			if err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			if used >= maxUses {
+				writeErrorJSON(w, http.StatusBadRequest, "invalid_code", "该注册码已达使用上限")
+				return
+			}
+		}
+		users, err := s.embyAdmin.GetUsers(r.Context())
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		for _, u := range users {
+			if strings.EqualFold(strings.TrimSpace(u.Name), username) {
+				writeErrorJSON(w, http.StatusConflict, "username_taken", "用户名已被占用，请换一个")
+				return
+			}
+		}
+		created, err := s.embyAdmin.CreateUserWithPassword(r.Context(), username, body.Password)
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		createdFBZ = true
+		if id := strings.TrimSpace(created.ID); id != "" {
+			userID = id
+		}
+	}
 	days, expireDate, err := s.redeemCodeAtomicCompat(r.Context(), code, userID, username)
 	if err != nil {
+		if createdFBZ && userID != "" {
+			_ = s.embyAdmin.DeleteUser(r.Context(), userID)
+		}
 		writeDomainError(w, err)
 		return
 	}

@@ -617,6 +617,7 @@ func run() error {
 		community.WithPortalExploreProvider(web.NewPortalExploreAdapter(analyticsSvc, embyClient)),
 		community.WithEmbyChecker(embyCommunityChecker),
 		community.WithEmbyUserLister(embyCommunityUserLister),
+		community.WithEmbyUserAdmin(embyClient),
 		community.WithConfigFile(cfg.ConfigFile),
 		community.WithEmbyLibraries(func(ctx context.Context) ([]map[string]any, error) {
 			if embyClient == nil || !embyClient.Configured() {

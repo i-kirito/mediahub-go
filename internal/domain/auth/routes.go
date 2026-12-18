@@ -213,7 +213,7 @@ func (s *Service) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 			msg = "您的账号已被禁用，如需启用请联系管理员"
 		case errors.Is(err, ErrEmbyUnavailable):
 			status = http.StatusServiceUnavailable
-			msg = "未配置 Emby 服务器"
+			msg = "未配置媒体服务器（小A猪崽）"
 		}
 		writeAuthJSON(w, status, map[string]any{
 			"status":  "error",
