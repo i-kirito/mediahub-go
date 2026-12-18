@@ -415,6 +415,37 @@ func (s *Service) RequireAuth() func(http.Handler) http.Handler {
 	}
 }
 
+// RequirePermission blocks callers that are neither administrators nor holders of the given
+// permission key (or the "all" wildcard). It composes on top of RequireAuth exactly like
+// RequireAdmin, so unauthenticated callers still get 401 and only authenticated, unauthorized
+// callers get 403. Used for resource-search surfaces that sub-admins with a scoped permission
+// (e.g. "gaps") should be able to use.
+func (s *Service) RequirePermission(key string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return s.RequireAuth()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, _ := PrincipalFromContext(r.Context())
+			if p == nil || (!p.IsAdmin() && !HasPermission(p.Permissions, key)) {
+				writeAuthJSON(w, http.StatusForbidden, map[string]any{
+					"error":   "forbidden",
+					"message": "permission required: " + key,
+				})
+				return
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
+}
+
+// HasPermission reports whether perms grant key (or "all").
+func HasPermission(perms []string, key string) bool {
+	for _, x := range perms {
+		if x == "all" || strings.EqualFold(strings.TrimSpace(x), key) {
+			return true
+		}
+	}
+	return false
+}
+
 // RequireAdmin blocks non-administrator requests with 403 Forbidden.
 func (s *Service) RequireAdmin() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {

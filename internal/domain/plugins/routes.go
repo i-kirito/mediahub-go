@@ -16,6 +16,19 @@ const maxBodyBytes = 1 << 20 // 1 MiB for JSON bodies
 
 // MountRoutes registers the 14-plugin registry, lifecycle management, and plugin-specific HTTP routes.
 // Caller (internal/web/router.go) applies CSRF + Auth + RequireAdmin middleware around this group.
+// MountHHKanRoutes registers the hhkan resource-search surface. It is mounted separately from
+// MountRoutes so it can sit behind RequirePermission("gaps") instead of RequireAdmin: the
+// feature is a resource search tool, not plugin administration, and the gaps page already
+// exposes it to every holder of the "gaps" permission.
+func (s *Service) MountHHKanRoutes(r chi.Router) {
+	r.Get("/api/plugins/hhkan/status", s.handleHHKanStatus)
+	r.Get("/api/plugins/hhkan/search", s.handleHHKanSearch)
+	r.Get("/api/plugins/hhkan/search_bt", s.handleHHKanSearchBT)
+	r.Get("/api/plugins/hhkan/bt", s.handleHHKanBT)
+	r.Get("/api/plugins/hhkan/magnet", s.handleHHKanMagnet)
+	r.Post("/api/plugins/hhkan/offline", s.handleHHKanOffline)
+}
+
 func (s *Service) MountRoutes(r chi.Router) {
 	// Generic Plugin Center
 	r.Get("/api/plugins", s.handleListPlugins)
@@ -51,14 +64,6 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Post("/api/plugins/quark115/jobs/{id}/retry", s.handleQuarkRetryJob)
 	r.Post("/api/plugins/quark115/submit", s.handleQuarkSubmit)
 	r.Post("/api/plugins/quark115/parse", s.handleQuarkParse)
-
-	// hhkan (好好看资源搜索：磁力搜索 + 一键 115 离线)
-	r.Get("/api/plugins/hhkan/status", s.handleHHKanStatus)
-	r.Get("/api/plugins/hhkan/search", s.handleHHKanSearch)
-	r.Get("/api/plugins/hhkan/search_bt", s.handleHHKanSearchBT)
-	r.Get("/api/plugins/hhkan/bt", s.handleHHKanBT)
-	r.Get("/api/plugins/hhkan/magnet", s.handleHHKanMagnet)
-	r.Post("/api/plugins/hhkan/offline", s.handleHHKanOffline)
 
 	// hdhive
 	r.Get("/api/plugins/hdhive/status", s.handleHDHiveStatus)

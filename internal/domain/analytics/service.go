@@ -1066,12 +1066,14 @@ type initBuildQuality struct {
 
 func (s *Service) buildDashboardInit(ctx context.Context, force bool) (DashboardInitPayload, initBuildQuality) {
 	payload, quality := s.buildDashboardInitOnce(ctx, force)
-	if quality.good {
+	if quality.good || !payloadIsAllZero(payload) {
+		// A partially degraded payload is still useful; an immediate retry would
+		// double the first-screen latency (FBZ round-trips are slow).
 		return payload, quality
 	}
-	// One immediate retry bypasses caches for transient Emby/playback failures.
+	// Only an all-zero payload is worth one immediate retry.
 	retryPayload, retryQuality := s.buildDashboardInitOnce(ctx, true)
-	if retryQuality.good || payloadIsAllZero(payload) && !payloadIsAllZero(retryPayload) {
+	if retryQuality.good || !payloadIsAllZero(retryPayload) {
 		return retryPayload, retryQuality
 	}
 	return payload, quality
@@ -1079,19 +1081,45 @@ func (s *Service) buildDashboardInit(ctx context.Context, force bool) (Dashboard
 
 func (s *Service) buildDashboardInitOnce(ctx context.Context, force bool) (DashboardInitPayload, initBuildQuality) {
 	quality := initBuildQuality{}
-	overview, overviewErr := s.GetOverview(ctx, force)
+
+	// The four aggregations each hit the media server; run them concurrently so the
+	// first-screen payload is bounded by the slowest call instead of their sum
+	// (FBZ round-trips pushed this endpoint past 45s when serialised).
+	var (
+		overview    OverviewResponse
+		overviewErr error
+		topUsers    TopUsersResponse
+		topErr      error
+		trend       TrendResponse
+		trendErr    error
+		users       []EmbyUserBrief
+		userErr     error
+	)
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() { defer wg.Done(); overview, overviewErr = s.GetOverview(ctx, force) }()
+	go func() { defer wg.Done(); topUsers, topErr = s.GetTopUsers(ctx, 365, defaultRankingLimit, force) }()
+	go func() { defer wg.Done(); trend, trendErr = s.GetTrend(ctx, 30, force) }()
+	go func() {
+		defer wg.Done()
+		if up, ok := s.emby.(EmbyUsersProvider); ok && up != nil {
+			users, userErr = up.GetUsers(ctx)
+		}
+	}()
+	wg.Wait()
+
 	if overviewErr != nil {
 		quality.errors = append(quality.errors, "overview: "+overviewErr.Error())
 	}
 	quality.warnings = append(quality.warnings, overview.System.Warnings...)
-
-	topUsers, topErr := s.GetTopUsers(ctx, 365, defaultRankingLimit, force)
 	if topErr != nil {
 		quality.errors = append(quality.errors, "top_users: "+topErr.Error())
 	}
-	trend, trendErr := s.GetTrend(ctx, 30, force)
 	if trendErr != nil {
 		quality.errors = append(quality.errors, "trend: "+trendErr.Error())
+	}
+	if userErr != nil {
+		quality.errors = append(quality.errors, "emby_users: "+userErr.Error())
 	}
 
 	libs := make([]LegacyLibraryBrief, 0, len(overview.Library.Libraries))
@@ -1108,14 +1136,8 @@ func (s *Service) buildDashboardInitOnce(ctx context.Context, force bool) (Dashb
 		})
 	}
 
-	users := []EmbyUserBrief{}
-	if up, ok := s.emby.(EmbyUsersProvider); ok && up != nil {
-		fetched, err := up.GetUsers(ctx)
-		if err != nil {
-			quality.errors = append(quality.errors, "emby_users: "+err.Error())
-		} else if fetched != nil {
-			users = fetched
-		}
+	if users == nil {
+		users = []EmbyUserBrief{}
 	}
 
 	topList := topUsers.Data
@@ -1142,6 +1164,31 @@ func payloadIsAllZero(p DashboardInitPayload) bool {
 	return p.Dashboard.TotalPlays == 0 && p.Dashboard.ActiveUsers == 0 && p.Dashboard.TotalDuration == 0 &&
 		p.Dashboard.Library.Movie == 0 && p.Dashboard.Library.Series == 0 && p.Dashboard.Library.Episode == 0 &&
 		len(p.Users) == 0 && len(p.Libraries) == 0
+}
+
+// WarmDashboard builds and caches the first-screen payload in the background so
+// the first dashboard visit after a restart does not wait for every upstream call.
+func (s *Service) WarmDashboard(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	payload, quality := s.buildDashboardInit(ctx, true)
+	if payloadIsAllZero(payload) {
+		return
+	}
+	s.initMu.Lock()
+	s.initPayload = &payload
+	s.initCachedAt = s.now().UTC()
+	if quality.good {
+		s.initExpiresAt = s.now().UTC().Add(initHardTTL)
+		s.initGood = true
+		s.initGoodPayload = &payload
+		s.initGoodAt = s.now().UTC()
+	} else {
+		s.initExpiresAt = s.now().UTC().Add(initSoftTTL)
+		s.initGood = false
+	}
+	s.initMu.Unlock()
 }
 
 func (s *Service) handlePreloadStatus(w http.ResponseWriter, r *http.Request) {
