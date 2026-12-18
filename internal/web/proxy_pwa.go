@@ -42,7 +42,7 @@ const (
 	defaultUserAvatarURL = "/static/img/avatar-default.svg"
 	// mediaHubUserAgent identifies MediaHub-Go to media servers / image hosts;
 	// Go's default Go-http-client UA is blocked by FBZ client admission rules.
-	mediaHubUserAgent = "MediaHub-Go/2.0.7"
+	mediaHubUserAgent = "MediaHub-Go/2.0.8"
 )
 
 var (

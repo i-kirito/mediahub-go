@@ -17,11 +17,17 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.7"
+	defaultAppVersion    = "v2.0.8"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.8 (2026-12-18)
+
+> 2.0.8 版本：修复剧集卡片封面缺失。
+
+- **修复 · 剧集封面缺失** 年度海报与播放记录中的剧集改用所属剧集封面，兜底搜索会去掉 SxxExx 后缀。
 
 ## v2.0.7 (2026-12-18)
 

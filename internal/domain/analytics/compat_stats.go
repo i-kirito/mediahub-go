@@ -160,10 +160,12 @@ type LibraryDetailItem struct {
 
 // PosterTopItem matches data.top_list[] in GET /api/stats/poster_data.
 type PosterTopItem struct {
-	ItemName string `json:"ItemName"`
-	ItemID   string `json:"ItemId"`
-	Count    int    `json:"Count"`
-	Duration int64  `json:"Duration"`
+	ItemName    string `json:"ItemName"`
+	ItemID      string `json:"ItemId"`
+	PosterID    string `json:"PosterId,omitempty"`
+	SmartPoster string `json:"smart_poster,omitempty"`
+	Count       int    `json:"Count"`
+	Duration    int64  `json:"Duration"`
 }
 
 // PosterDailyStat matches data.daily_stats[] in GET /api/stats/poster_data.
@@ -1124,6 +1126,48 @@ func (s *Service) handlePosterData(w http.ResponseWriter, r *http.Request) {
 	})
 	if len(topList) > 10 {
 		topList = topList[:10]
+	}
+	// Playback rows may still carry pre-FBZ numeric item IDs. Resolve those to
+	// current server IDs first, then map episodes to their series poster.
+	posterIDs := make([]string, len(topList))
+	legacyRows := make([]LegacyItemRow, 0, len(topList))
+	for i := range topList {
+		posterIDs[i] = strings.TrimSpace(topList[i].ItemID)
+		if posterIDs[i] != "" && !isCurrentServerItemID(posterIDs[i]) {
+			legacyRows = append(legacyRows, LegacyItemRow{
+				ItemID:   posterIDs[i],
+				ItemName: topList[i].ItemName,
+				ItemType: "Episode",
+			})
+		}
+	}
+	if resolver, ok := s.emby.(LegacyItemResolver); ok && len(legacyRows) > 0 {
+		if resolved, resolveErr := resolver.ResolveLegacyItems(ctx, legacyRows); resolveErr == nil {
+			for i := range topList {
+				if res, found := resolved[posterIDs[i]]; found && res.Mapped {
+					if res.SeriesID != "" {
+						posterIDs[i] = res.SeriesID
+					} else if res.ItemID != "" {
+						posterIDs[i] = res.ItemID
+					}
+				}
+			}
+		}
+	}
+	if resolver, ok := s.emby.(RecentPosterResolver); ok && len(posterIDs) > 0 {
+		posters, resolveErr := resolver.ResolveRecentPosters(ctx, posterIDs)
+		if resolveErr == nil {
+			for i := range topList {
+				posterID := posterIDs[i]
+				if info, found := posters[posterID]; found && strings.TrimSpace(info.PosterItemID) != "" {
+					posterID = info.PosterItemID
+				}
+				if posterID != "" {
+					topList[i].PosterID = posterID
+					topList[i].SmartPoster = "/api/proxy/smart_image?item_id=" + url.QueryEscape(posterID) + "&type=Primary"
+				}
+			}
+		}
 	}
 
 	// Build daily_stats, binge_day, and streak_days
