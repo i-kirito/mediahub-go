@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -20,6 +21,13 @@ const callbackPaddingSize = 32
 
 var ErrInvalidCallback = errors.New("wecom: invalid callback")
 
+var callbackUserID = regexp.MustCompile(`^[a-zA-Z0-9_.@-]{1,128}$`)
+
+// ValidCallbackUserID checks that the ID can target one callback user.
+func ValidCallbackUserID(user string) bool {
+	return callbackUserID.MatchString(user) && !strings.EqualFold(user, "@all")
+}
+
 // CallbackCodec authenticates and decrypts the WeCom callback wire format.
 type CallbackCodec struct {
 	token  string
@@ -28,14 +36,31 @@ type CallbackCodec struct {
 }
 
 func NewCallbackCodec(token, encodingAESKey, corpID string) (*CallbackCodec, error) {
-	if len(encodingAESKey) != 43 || token == "" || corpID == "" {
+	if token == "" || corpID == "" {
+		return nil, ErrInvalidCallback
+	}
+	key, err := decodeCallbackAESKey(encodingAESKey)
+	if err != nil {
+		return nil, err
+	}
+	return &CallbackCodec{token: token, key: key, corpID: corpID}, nil
+}
+
+// ValidCallbackAESKey reports whether the EncodingAESKey is usable by the codec.
+func ValidCallbackAESKey(encodingAESKey string) bool {
+	_, err := decodeCallbackAESKey(encodingAESKey)
+	return err == nil
+}
+
+func decodeCallbackAESKey(encodingAESKey string) ([]byte, error) {
+	if len(encodingAESKey) != 43 {
 		return nil, ErrInvalidCallback
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(encodingAESKey + "=")
 	if err != nil || len(key) != 32 {
 		return nil, ErrInvalidCallback
 	}
-	return &CallbackCodec{token: token, key: key, corpID: corpID}, nil
+	return key, nil
 }
 
 func (c *CallbackCodec) Open(signature, timestamp, nonce, encrypted string) ([]byte, error) {

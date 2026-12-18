@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -82,6 +83,92 @@ func TestWeComReplayClaim(t *testing.T) {
 	}
 	if claimed, _ := h.claim("corp/msg-id", now.Add(wecomReplayTTL), false); !claimed {
 		t.Fatal("replay entry did not expire")
+	}
+}
+
+func TestWeComLinkReplayExpiresAfterSuccess(t *testing.T) {
+	h := newWeComCallback(Dependencies{})
+	now := time.Now()
+	const key = "share:example"
+	if claimed, busy := h.claim(key, now, false); !claimed || busy {
+		t.Fatal("initial link claim failed")
+	}
+	if claimed, busy := h.claim(key, now.Add(wecomReplayTTL), false); claimed || busy {
+		t.Fatal("in-flight link was reclaimed")
+	}
+	completedAt := now.Add(wecomReplayTTL + time.Minute)
+	h.finishLink(key, completedAt, true)
+	if claimed, busy := h.claim(key, completedAt.Add(wecomReplayTTL-time.Millisecond), false); claimed || busy {
+		t.Fatal("completed link was reclaimed within the full replay window")
+	}
+	if claimed, busy := h.claim(key, completedAt.Add(wecomReplayTTL), false); !claimed || busy {
+		t.Fatal("completed link did not expire")
+	}
+}
+
+type wecomRetryDrive struct {
+	wecomTestDrive
+	share   func(plugins.Cloud115TransferRequest) (map[string]any, error)
+	offline func() (map[string]any, error)
+}
+
+func (d *wecomRetryDrive) TransferCloud115Link(_ context.Context, req plugins.Cloud115TransferRequest) (map[string]any, error) {
+	return d.share(req)
+}
+
+func (d *wecomRetryDrive) TransferCloud115Offline(context.Context, plugins.Cloud115OfflineRequest) (map[string]any, error) {
+	return d.offline()
+}
+
+func TestWeComLinkCanRetryAfterFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		first       string
+		retry       string
+		firstResult string
+		retryResult string
+	}{
+		{"same link after transfer error", "https://115.com/s/example#Ab12", "https://115.com/s/example#Ab12", "115 请求未获确认", "转存成功"},
+		{"missing passcode corrected", "https://115.com/s/example", "https://115cdn.com/s/example 提取码：Ab12", "115 请求未获确认", "转存成功"},
+		{"same link after offline rejection", "magnet:?xt=urn:btih:hash", "magnet:?xt=urn:btih:hash", "115 未确认结果", "已提交离线下载"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWeComCallback(Dependencies{})
+			calls := 0
+			h.drive = &wecomRetryDrive{
+				share: func(req plugins.Cloud115TransferRequest) (map[string]any, error) {
+					calls++
+					if calls == 1 {
+						return nil, errors.New("simulated transfer error")
+					}
+					if req.Passcode != "Ab12" {
+						t.Fatalf("retry did not forward the corrected code: %q", req.Passcode)
+					}
+					return map[string]any{"transferred": true, "result": &plugins.Cloud115TransferResult{Success: true}}, nil
+				},
+				offline: func() (map[string]any, error) {
+					calls++
+					return map[string]any{"submitted": true, "result": map[string]any{"ok": calls == 2}}, nil
+				},
+			}
+			transfer := func(content string) string {
+				t.Helper()
+				links := extractWeCom115Links(content)
+				if len(links) != 1 {
+					t.Fatalf("expected one parsed link, got %d", len(links))
+				}
+				return h.transfer(context.Background(), "fixture-corp", links[0])
+			}
+			if got := transfer(tc.first); !strings.HasPrefix(got, tc.firstResult) {
+				t.Fatalf("first result = %q", got)
+			}
+			if got := transfer(tc.retry); !strings.HasPrefix(got, tc.retryResult) {
+				t.Fatalf("retry result = %q", got)
+			}
+			if got := transfer(tc.retry); !strings.HasPrefix(got, "跳过重复链接") || calls != 2 {
+				t.Fatalf("duplicate result = %q, provider calls = %d", got, calls)
+			}
+		})
 	}
 }
 

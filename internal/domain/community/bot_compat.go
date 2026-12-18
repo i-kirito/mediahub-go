@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-
-	"mediahub-go/internal/gateway/wecom"
 )
 
 var botSecretFields = []string{
@@ -1130,9 +1128,9 @@ func (s *Service) handleBotSettingsSave(w http.ResponseWriter, r *http.Request) 
 		}
 		cur[k] = v
 	}
-	if _, enabled := payload["wecom_callback_enabled"]; enabled && anyToBool(cur["wecom_callback_enabled"], false) {
-		if _, err := wecom.NewCallbackCodec(anyToString(cur["wecom_callback_token"]), anyToString(cur["wecom_callback_aes_key"]), anyToString(cur["wecom_corpid"])); err != nil {
-			writeErrorJSON(w, http.StatusBadRequest, "invalid_wecom_callback", "启用企微回调需要配置 CorpID、Token 和有效的 43 位 EncodingAESKey")
+	if cfg := wecomCallbackSettings(cur); cfg.Enabled {
+		if invalid := cfg.invalidFields(); len(invalid) > 0 {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_wecom_callback", "请补齐或修正企微回调配置："+strings.Join(invalid, "、"))
 			return
 		}
 	}

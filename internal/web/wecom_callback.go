@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,8 +26,6 @@ const (
 	wecomMaxReplayKeys = 8192
 )
 
-var wecomUserID = regexp.MustCompile(`^[a-zA-Z0-9_.@-]{1,128}$`)
-
 type wecomCloud115 interface {
 	Cloud115CallbackTarget(context.Context, bool) (string, string, error)
 	TransferCloud115Link(context.Context, plugins.Cloud115TransferRequest) (map[string]any, error)
@@ -42,7 +39,8 @@ type wecomCallback struct {
 	dryRun bool
 	slots  chan struct{}
 
-	mu        sync.Mutex
+	mu sync.Mutex
+	// An entry without an expiry is a link transfer that is still in flight.
 	replays   map[[sha256.Size]byte]time.Time
 	appConfig community.WeComAppSettings
 	app       *wecom.HTTPClient
@@ -120,7 +118,7 @@ func (h *wecomCallback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if msg.ID == "" || len(msg.ID) > 64 || !wecomUserID.MatchString(msg.FromUser) || strings.EqualFold(msg.FromUser, "@all") {
+		if msg.ID == "" || len(msg.ID) > 64 || !wecom.ValidCallbackUserID(msg.FromUser) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -144,13 +142,13 @@ func (h *wecomCallback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// claim atomically checks replay protection and optionally reserves a worker.
-func (h *wecomCallback) claim(value string, now time.Time, worker bool) (claimed bool, busy bool) {
+// claim reserves an expiring message and its worker, or an in-flight link.
+func (h *wecomCallback) claim(value string, now time.Time, message bool) (claimed bool, busy bool) {
 	key := sha256.Sum256([]byte(value))
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for k, expires := range h.replays {
-		if !now.Before(expires) {
+		if !expires.IsZero() && !now.Before(expires) {
 			delete(h.replays, k)
 		}
 	}
@@ -160,15 +158,28 @@ func (h *wecomCallback) claim(value string, now time.Time, worker bool) (claimed
 	if len(h.replays) >= wecomMaxReplayKeys {
 		return false, true
 	}
-	if worker {
+	var expires time.Time
+	if message {
 		select {
 		case h.slots <- struct{}{}:
 		default:
 			return false, true
 		}
+		expires = now.Add(wecomReplayTTL)
 	}
-	h.replays[key] = now.Add(wecomReplayTTL)
+	h.replays[key] = expires
 	return true, false
+}
+
+func (h *wecomCallback) finishLink(value string, now time.Time, succeeded bool) {
+	key := sha256.Sum256([]byte(value))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if succeeded {
+		h.replays[key] = now.Add(wecomReplayTTL)
+	} else {
+		delete(h.replays, key)
+	}
 }
 
 func wecomAdmin(allowlist, user string) (allowed bool, configured bool) {
@@ -273,6 +284,9 @@ func (h *wecomCallback) transfer(ctx context.Context, corpID string, link wecom1
 	if !claimed {
 		return "跳过重复链接 · " + target
 	}
+	succeeded := false
+	defer func() { h.finishLink(key, time.Now(), succeeded) }()
+
 	linkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var out map[string]any
@@ -293,10 +307,11 @@ func (h *wecomCallback) transfer(ctx context.Context, corpID string, link wecom1
 	if link.offline {
 		result, _ := out["result"].(map[string]any)
 		if out["submitted"] == true && result["ok"] == true && result["dry_run"] != true {
+			succeeded = true
 			return "已提交离线下载 · " + target
 		}
-	}
-	if result, ok := out["result"].(*plugins.Cloud115TransferResult); out["transferred"] == true && ok && result != nil && result.Success {
+	} else if result, ok := out["result"].(*plugins.Cloud115TransferResult); out["transferred"] == true && ok && result != nil && result.Success {
+		succeeded = true
 		return "转存成功 · " + target
 	}
 	return "115 未确认结果，请核查目标目录 · " + target

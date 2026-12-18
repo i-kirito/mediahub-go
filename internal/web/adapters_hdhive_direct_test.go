@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -10,6 +11,21 @@ import (
 
 	"mediahub-go/internal/domain/plugins"
 )
+
+func TestDirectHDHiveMissingDependencies(t *testing.T) {
+	ctx := context.Background()
+	adapter := NewDirectHDHiveAdapter(nil, nil)
+	var resolver plugins.HDHiveQueryResolver = adapter
+	if _, err := resolver.ResolveQuery(ctx, "测试"); !errors.Is(err, plugins.ErrDependencyNotConfigured) {
+		t.Fatalf("missing resolver: %v", err)
+	}
+	if adapter.Configured() {
+		t.Fatal("adapter without settings reported configured")
+	}
+	if _, err := adapter.AccountInfo(ctx); !errors.Is(err, plugins.ErrDependencyNotConfigured) {
+		t.Fatalf("missing settings: %v", err)
+	}
+}
 
 func TestDirectHDHiveOpenAPI(t *testing.T) {
 	var profileCalls, quotaCalls, searchCalls, checkinCalls, unlockCalls atomic.Int32

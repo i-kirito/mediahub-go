@@ -171,7 +171,7 @@
                     <label for="wecom-admin-users" class="text-sm font-bold text-gray-600 dark:text-gray-300 sm:w-[120px] shrink-0">管理员 UserID</label>
                     <input type="text" id="wecom-admin-users" placeholder="用英文逗号分隔" class="min-w-0 flex-1 px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-sm">
                 </div>
-                <p class="text-xs text-gray-500 dark:text-gray-400">在企业微信自建应用的「接收消息」中填入回调地址和相同的密钥。白名单留空时禁止触发转存。</p>
+                <p class="text-xs text-gray-500 dark:text-gray-400">在企业微信自建应用的「接收消息」中填入回调地址和相同的密钥。启用回调需填写管理员 UserID 白名单。</p>
                 <button id="wecom-callback-save" type="button" disabled onclick="saveWeComCallbackSettings()" class="px-4 py-2 bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400 rounded-lg text-xs font-bold hover:bg-green-100 dark:hover:bg-green-900/40 disabled:opacity-50">保存回调设置</button>
             </div>
         </div>

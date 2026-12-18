@@ -29,7 +29,7 @@ type directHDHiveConfig struct {
 // DirectHDHiveAdapter owns no credentials. It resolves the plugin's encrypted
 // settings when called and keeps a short-lived read-only account snapshot.
 type DirectHDHiveAdapter struct {
-	plugins.HDHiveQueryResolver
+	resolver   plugins.HDHiveQueryResolver
 	settings   func(context.Context) (string, string, string)
 	httpClient *http.Client
 
@@ -42,8 +42,8 @@ type DirectHDHiveAdapter struct {
 
 func NewDirectHDHiveAdapter(settings func(context.Context) (string, string, string), resolver plugins.HDHiveQueryResolver) *DirectHDHiveAdapter {
 	return &DirectHDHiveAdapter{
-		HDHiveQueryResolver: resolver,
-		settings:            settings,
+		resolver: resolver,
+		settings: settings,
 		httpClient: &http.Client{
 			Timeout:       10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -51,7 +51,17 @@ func NewDirectHDHiveAdapter(settings func(context.Context) (string, string, stri
 	}
 }
 
+func (a *DirectHDHiveAdapter) ResolveQuery(ctx context.Context, query string) ([]plugins.HDHiveSearchCandidate, error) {
+	if a == nil || a.resolver == nil {
+		return nil, fmt.Errorf("%w: 影巢关键词搜索需要 TMDB 查询解析器", plugins.ErrDependencyNotConfigured)
+	}
+	return a.resolver.ResolveQuery(ctx, query)
+}
+
 func (a *DirectHDHiveAdapter) load(ctx context.Context) directHDHiveConfig {
+	if a == nil || a.settings == nil {
+		return directHDHiveConfig{}
+	}
 	baseURL, key, token := a.settings(ctx)
 	baseURL = strings.TrimRight(baseURL, "/")
 	if baseURL == "" {
