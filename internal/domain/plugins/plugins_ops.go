@@ -58,6 +58,30 @@ func (s *Service) GetHDHiveStatus(ctx context.Context) (map[string]any, error) {
 	}, nil
 }
 
+// HDHiveAuthorized reports whether HDHive is enabled and has a usable
+// credential. When the client is backed by the CMS credential gateway it checks
+// the gateway-owned RE0 account snapshot, so CMS authorization is reused rather
+// than asking admins to bind a separate local HDHive account.
+func (s *Service) HDHiveAuthorized(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	def, err := s.GetPlugin(ctx, "hdhive")
+	if err != nil || !def.Enabled {
+		return false
+	}
+	if s.hdhive == nil || !s.hdhive.Configured() {
+		return false
+	}
+	if provider, ok := s.hdhive.(HDHiveAccountProvider); ok && provider != nil {
+		if info, err := provider.AccountInfo(ctx); err == nil && len(info) > 0 {
+			return true
+		}
+		return false
+	}
+	return true
+}
+
 // SearchHDHive searches HDHive resources through the decoupled HDHiveClient.
 func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (map[string]any, error) {
 	def, err := s.GetPlugin(ctx, "hdhive")

@@ -45,6 +45,35 @@ func NewAutoStatusAdapter(mp any, hd any) *AutoStatusAdapter {
 	return a
 }
 
+// AutoCapabilities implements community.AutoCapabilityProvider. MoviePilot is
+// ready when the client is configured; HDHive is ready when the plugin service
+// reports a usable credential (CMS RE0 account when using the CMS gateway).
+func (a *AutoStatusAdapter) AutoCapabilities(ctx context.Context) map[string]bool {
+	out := map[string]bool{"moviepilot": false, "hdhive": false}
+	if a == nil {
+		return out
+	}
+	if a.moviePilot != nil {
+		if c, ok := a.moviePilot.(interface{ Configured() bool }); ok {
+			out["moviepilot"] = c.Configured()
+		} else {
+			out["moviepilot"] = true
+		}
+	}
+	if a.hdhive != nil {
+		if c, ok := a.hdhive.(interface {
+			HDHiveAuthorized(context.Context) bool
+		}); ok {
+			out["hdhive"] = c.HDHiveAuthorized(ctx)
+		} else if c, ok := a.hdhive.(interface{ Configured() bool }); ok {
+			out["hdhive"] = c.Configured()
+		} else {
+			out["hdhive"] = true
+		}
+	}
+	return out
+}
+
 // MoviePilotStatuses returns MoviePilot subscription state keyed by
 // "media_type:tmdb_id:season", mirroring legacy _subscription_key().
 func (a *AutoStatusAdapter) MoviePilotStatuses(ctx context.Context) (map[string]map[string]any, error) {

@@ -1238,6 +1238,19 @@ func (s *Service) handleAdminAutoJobsList(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// autoCapabilities reports readiness of the auto-order backends. HDHive
+// credentials are owned by CMS, so the provider checks the CMS RE0 account
+// snapshot rather than local OAuth rows.
+func (s *Service) autoCapabilities(ctx context.Context) map[string]bool {
+	out := map[string]bool{"moviepilot": false, "hdhive": false}
+	if p, ok := s.autoStatus.(AutoCapabilityProvider); ok && p != nil {
+		for k, v := range p.AutoCapabilities(ctx) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func (s *Service) handleAdminAutoSettingsGet(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdminIfPresent(w, r) {
 		return
@@ -1248,8 +1261,9 @@ func (s *Service) handleAdminAutoSettingsGet(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"data":   settings,
+		"status":       "success",
+		"data":         settings,
+		"capabilities": s.autoCapabilities(r.Context()),
 	})
 }
 
@@ -1268,9 +1282,10 @@ func (s *Service) handleAdminAutoSettingsSave(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "success",
-		"message": "自动求片配置已保存",
-		"data":    saved,
+		"status":       "success",
+		"message":      "自动求片配置已保存",
+		"data":         saved,
+		"capabilities": s.autoCapabilities(r.Context()),
 	})
 }
 

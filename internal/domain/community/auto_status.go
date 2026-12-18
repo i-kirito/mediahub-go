@@ -37,6 +37,13 @@ type AutoStatusProvider interface {
 	HDHiveResults(ctx context.Context, item AutoStatusItem) ([]map[string]any, error)
 }
 
+// AutoCapabilityProvider is an optional extension to AutoStatusProvider that
+// reports whether each auto-order backend is ready. The admin auto-order modal
+// renders these flags ("已就绪" / "未授权") instead of guessing from config.
+type AutoCapabilityProvider interface {
+	AutoCapabilities(ctx context.Context) map[string]bool
+}
+
 // normalizeAutoStatusItems mirrors legacy _normalise_items(): dedupe by
 // "media_type:tmdb_id:season", cap at 12 items, and drop invalid entries.
 func normalizeAutoStatusItems(raw []AutoStatusItem) []AutoStatusItem {
