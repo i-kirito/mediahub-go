@@ -1,6 +1,6 @@
     let currentPluginId = null;
     let _cachedPlugins = null;
-    const PLUGIN_ASSET_VERSION = String(window.EMBYPULSE_PLUGIN_CONFIG?.version || 'dev') + '-20261211-panel7';
+    const PLUGIN_ASSET_VERSION = String(window.EMBYPULSE_PLUGIN_CONFIG?.version || 'dev') + '-20261218-cmsauth2';
     // Explicit allowlist keeps server metadata from becoming arbitrary CSS classes and
     // also makes every dynamic hover class visible to Tailwind's build-time scanner.
     const PANEL_BUTTON_HOVER = Object.freeze({

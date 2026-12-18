@@ -9,8 +9,8 @@ body.hdhive-panel-open .mobile-dock {
 }
 
 #hdhive-panel-content {
-    height: min(760px, 82dvh);
-    max-height: 82dvh;
+    height: auto;
+    max-height: min(760px, 82dvh);
 }
 
 #hdhive-panel-scroll {
@@ -255,7 +255,7 @@ body.hdhive-panel-open .mobile-dock {
 
 @media (max-height: 620px) and (min-width: 640px) {
     #hdhive-panel-content {
-        height: 88dvh;
+        height: auto;
         max-height: 88dvh;
     }
 }

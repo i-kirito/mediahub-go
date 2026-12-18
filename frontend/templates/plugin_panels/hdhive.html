@@ -43,9 +43,9 @@
                         <div class="flex items-center justify-between mb-3"><h4 class="text-[13px] font-black text-gray-800 dark:text-gray-200"><i class="fa-solid fa-star text-amber-500 mr-2"></i>主账号</h4><span id="hdhive-cache-time" class="text-[9px] text-gray-400"></span></div>
                         <div id="hdhive-primary-summary" class="text-[12px] text-gray-400">尚未绑定账号</div>
                     </div>
-                    <div class="bg-white dark:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 p-4">
+                    <div class="bg-white dark:bg-[#2C2C2E] rounded-2xl border border-gray-100 dark:border-white/5 p-4 flex flex-col">
                         <h4 class="text-[13px] font-black text-gray-800 dark:text-gray-200 mb-3"><i class="fa-solid fa-wave-square text-emerald-500 mr-2"></i>今日用量</h4>
-                        <div id="hdhive-usage-summary" class="text-[12px] text-gray-400">等待账号数据</div>
+                        <div id="hdhive-usage-summary" class="text-[12px] text-gray-400 flex-1 flex flex-col justify-center">等待账号数据</div>
                     </div>
                 </div>
                 <div class="rounded-2xl border border-blue-100 dark:border-blue-500/20 bg-blue-50/70 dark:bg-blue-500/10 p-4 text-[11px] leading-relaxed text-blue-700 dark:text-blue-300">
@@ -55,8 +55,8 @@
 
             <section data-hdhive-section="accounts" class="hidden space-y-4">
                 <div class="flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
-                    <div><h4 class="text-[14px] font-black text-gray-800 dark:text-gray-200">影巢账号</h4><p class="text-[10px] text-gray-400 mt-1">主账号用于搜索、解锁和转存，其他账号可以独立签到。</p></div>
-                    <button onclick="hdhiveAuthorize()" class="w-full sm:w-auto min-h-11 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-[12px] font-bold shadow-md shadow-emerald-500/20"><i class="fa-solid fa-user-plus mr-1.5"></i>添加账号</button>
+                    <div><h4 class="text-[14px] font-black text-gray-800 dark:text-gray-200">影巢账号</h4><p id="hdhive-account-subtitle" class="text-[10px] text-gray-400 mt-1">主账号用于搜索、解锁和转存，其他账号可以独立签到。</p></div>
+                    <button id="hdhive-add-account-btn" onclick="hdhiveAuthorize()" class="w-full sm:w-auto min-h-11 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-[12px] font-bold shadow-md shadow-emerald-500/20"><i class="fa-solid fa-user-plus mr-1.5"></i>添加账号</button>
                 </div>
                 <div id="hdhive-account-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3"></div>
             </section>

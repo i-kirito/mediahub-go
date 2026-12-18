@@ -258,18 +258,31 @@
         return `<span class="px-2 py-1 rounded-lg text-[9px] font-black ${item[1]}">${esc(item[0])}</span>`;
     }
 
+    function cmsQuotaText(cms) {
+        if (!cms) return '-';
+        if (cms.weekly_free_quota_unlimited) return '无限';
+        const remaining = cms.weekly_free_quota_remaining ?? '-';
+        const total = cms.weekly_free_quota ?? '-';
+        return `${remaining} / ${total}`;
+    }
+
+    function cmsAccountName(cms) {
+        return cms?.nickname || cms?.username || 'RE0 账号';
+    }
+
     function renderSummary(data) {
         const accounts = data.accounts || [];
         const primary = accounts.find(item => item.is_primary) || accounts[0];
+        const cms = data.cms_account || null;
         const pending = (data.unlock_jobs || []).filter(item => ['queued', 'waiting', 'running'].includes(item.status)).length;
         const successToday = (data.checkins || []).filter(item => {
             const today = new Date().toLocaleDateString('sv-SE');
             return item.checkin_date === today && ['success', 'already'].includes(item.status);
         }).length;
         const cards = [
-            ['fa-users', 'text-blue-500', '账号', accounts.length],
-            ['fa-star', 'text-amber-500', '主账号', primary ? 1 : 0],
-            ['fa-calendar-check', 'text-emerald-500', '今日签到', successToday],
+            ['fa-users', 'text-blue-500', '账号', cms ? 1 : accounts.length],
+            ['fa-star', 'text-amber-500', '主账号', (cms || primary) ? 1 : 0],
+            ['fa-calendar-check', 'text-emerald-500', '今日签到', cms ? (cms.checked_in_today ? 1 : 0) : successToday],
             ['fa-list-check', 'text-purple-500', '等待任务', pending]
         ];
         document.getElementById('hdhive-summary-cards').innerHTML = cards.map(card => `
@@ -281,6 +294,36 @@
         const primaryEl = document.getElementById('hdhive-primary-summary');
         const usageEl = document.getElementById('hdhive-usage-summary');
         const cacheTimeEl = document.getElementById('hdhive-cache-time');
+
+        if (cms) {
+            const vipBadge = cms.is_forever_vip ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[8px] font-black shrink-0">永久 VIP</span>' : '';
+            const blockedBadge = cms.is_blocked ? '<span class="px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-500/20 text-red-600 text-[8px] font-black shrink-0">已封禁</span>' : '';
+            const username = cms.username ? `@${esc(cms.username)}` : 'CMS 托管账号';
+            primaryEl.innerHTML = `
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center font-black">${esc(String(cmsAccountName(cms)).slice(0, 1).toUpperCase())}</div>
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2 min-w-0"><div class="text-[13px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(cmsAccountName(cms))}</div>${vipBadge}${blockedBadge}</div>
+                        <div class="text-[10px] text-gray-400 truncate">${username} · CMS 托管</div>
+                    </div>
+                </div>
+                <div class="grid grid-cols-3 gap-2 mt-4 text-center">
+                    <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2"><div class="text-[9px] text-gray-400">积分</div><div class="text-[13px] font-black text-amber-500">${esc(cms.points ?? '-')}</div></div>
+                    <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2"><div class="text-[9px] text-gray-400">累计签到</div><div class="text-[13px] font-black text-emerald-500">${esc(cms.signin_days_total ?? '-')}</div></div>
+                    <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2"><div class="text-[9px] text-gray-400">每周额度</div><div class="text-[13px] font-black text-blue-500">${esc(cmsQuotaText(cms))}</div></div>
+                </div>
+                <div class="mt-3 flex items-center gap-2 rounded-xl border border-emerald-100/80 dark:border-emerald-500/15 bg-emerald-50/50 dark:bg-emerald-500/5 px-3 py-2.5">
+                    <i class="fa-regular fa-calendar-check text-emerald-500 text-[11px]"></i><span class="text-[9px] text-gray-400">今日签到</span><strong class="ml-auto text-[10px] ${cms.checked_in_today ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-500 dark:text-gray-400'}">${cms.checked_in_today ? '已签到' : '尚未签到'}</strong>
+                </div>`;
+            cacheTimeEl.textContent = 'CMS 实时';
+            usageEl.innerHTML = `<div class="grid grid-cols-3 gap-2 text-center">
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">账号等级</div><div class="text-[13px] font-black text-purple-500 truncate">${esc(cms.level ?? '-')}</div></div>
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">分享次数</div><div class="text-[13px] font-black text-blue-500">${esc(cms.share_num ?? 0)}</div></div>
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">会员权益</div><div class="text-[13px] font-black text-amber-500">${cms.is_forever_vip ? '永久 VIP' : '普通用户'}</div></div>
+            </div>`;
+            return;
+        }
+
         if (!primary) {
             primaryEl.innerHTML = '<div class="py-5 text-center"><i class="fa-solid fa-link-slash text-2xl opacity-30 block mb-2"></i>请在“账号”中绑定影巢账号</div>';
             usageEl.textContent = '等待账号数据';
@@ -312,35 +355,90 @@
         </div>`;
     }
 
-    function renderAccounts(accounts) {
+    function renderCmsAccountCard(cms) {
+        const username = cms.username ? `@${esc(cms.username)}` : '';
+        const badges = [
+            cms.is_forever_vip ? '<span class="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[9px] font-black">永久 VIP</span>' : '<span class="px-2 py-0.5 rounded-lg bg-gray-100 dark:bg-white/5 text-gray-500 text-[9px] font-black">普通用户</span>',
+            cms.is_blocked ? '<span class="px-2 py-0.5 rounded-lg bg-red-100 dark:bg-red-500/20 text-red-600 text-[9px] font-black">已封禁</span>' : '<span class="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-500/20 text-emerald-600 text-[9px] font-black">状态正常</span>'
+        ].join('');
+        const detailRows = [
+            ['分享次数', `${esc(cms.share_num ?? 0)} 次`],
+            ['今日签到', cms.checked_in_today ? '已签到' : '未签到'],
+            ['账号状态', cms.is_blocked ? '已封禁' : '正常'],
+            ['会员权益', cms.is_forever_vip ? '永久 VIP' : '普通用户']
+        ].map(row => `<div class="flex items-center justify-between gap-3 rounded-xl bg-gray-50 dark:bg-black/20 px-3 py-2.5"><span class="text-[10px] font-bold text-gray-400">${row[0]}</span><span class="text-[11px] font-black text-gray-700 dark:text-gray-200">${row[1]}</span></div>`).join('');
+        return `<article class="lg:col-span-2 bg-white dark:bg-[#2C2C2E] rounded-2xl border border-emerald-200/70 dark:border-emerald-500/25 p-4 sm:p-5">
+            <div class="flex flex-wrap items-start gap-3">
+                <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-500 text-white flex items-center justify-center text-[18px] font-black shrink-0 shadow-md shadow-emerald-500/20">${esc(String(cmsAccountName(cms)).slice(0, 1).toUpperCase())}</div>
+                <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-2"><h5 class="text-[14px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(cmsAccountName(cms))}</h5><span class="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[9px] font-black">CMS / RE0 账号</span>${badges}</div>
+                    <p class="text-[10px] text-gray-400 mt-1 truncate">${username || '已通过 CMS 授权'} · 账号凭据由 CMS 统一托管</p>
+                </div>
+                <button onclick="hdhiveRefreshAll()" class="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold"><i class="fa-solid fa-rotate mr-1"></i>刷新账号信息</button>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 text-center">
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">可用积分</div><div class="text-[15px] font-black text-amber-500">${esc(cms.points ?? '-')}</div></div>
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">账号等级</div><div class="text-[13px] font-black text-purple-500 truncate">${esc(cms.level ?? '-')}</div></div>
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">每周免费额度</div><div class="text-[13px] font-black text-blue-500">${esc(cmsQuotaText(cms))}</div></div>
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">累计签到</div><div class="text-[15px] font-black text-emerald-500">${esc(cms.signin_days_total ?? '-')} <span class="text-[9px] font-bold text-gray-400">天</span></div></div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">${detailRows}</div>
+            <p class="mt-3 text-[10px] text-gray-400 leading-relaxed"><i class="fa-solid fa-circle-info mr-1"></i>影巢（RE0）账号的授权与刷新由 CMS 统一管理；如需重新授权或更换账号，请前往 CMS → 转存配置 → RE0账号。</p>
+        </article>`;
+    }
+
+    function renderAccounts(accounts, data = {}) {
         const list = document.getElementById('hdhive-account-list');
-        if (!accounts.length) {
-            list.innerHTML = '<div class="lg:col-span-2 py-14 text-center text-gray-400 bg-white dark:bg-[#2C2C2E] rounded-2xl border border-dashed border-gray-200 dark:border-white/10"><i class="fa-solid fa-user-plus text-3xl opacity-30 block mb-3"></i><p class="text-[12px] font-bold">还没有绑定影巢账号</p></div>';
+        const cms = data.cms_account || null;
+        const cmsError = data.cms_account_error || '';
+        const addBtn = document.getElementById('hdhive-add-account-btn');
+        const subtitle = document.getElementById('hdhive-account-subtitle');
+        if (addBtn) addBtn.style.display = cms ? 'none' : '';
+        if (subtitle) subtitle.textContent = cms
+            ? '影巢（RE0）账号由 CMS 统一授权与托管，此处直接复用，无需重复绑定。'
+            : '主账号用于搜索、解锁和转存，其他账号可以独立签到。';
+        let html = '';
+        if (cms) {
+            html += renderCmsAccountCard(cms);
+            const legacyAuthorized = accounts.filter(account => account.authorized);
+            if (legacyAuthorized.length) {
+                html += legacyAuthorized.map(account => renderLocalAccountCard(account)).join('');
+            }
+            list.innerHTML = html;
             return;
         }
-        list.innerHTML = accounts.map(account => {
-            const profile = account.snapshots?.profile;
-            const meta = profileMeta(account);
-            const checkinMode = !account.checkin_enabled ? 'off' : account.checkin_mode === 'gambler' ? 'gambler' : 'normal';
-            return `<article class="bg-white dark:bg-[#2C2C2E] rounded-2xl border ${account.is_primary ? 'border-amber-300 dark:border-amber-500/30' : 'border-gray-100 dark:border-white/5'} p-4">
-                <div class="flex items-start gap-3">
-                    <div class="w-10 h-10 rounded-xl ${account.authorized ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500' : 'bg-red-50 dark:bg-red-500/10 text-red-500'} flex items-center justify-center shrink-0"><i class="fa-solid ${account.authorized ? 'fa-user-check' : 'fa-user-lock'}"></i></div>
-                    <div class="min-w-0 flex-1"><div class="flex items-center gap-2"><h5 class="text-[13px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(accountName(account))}</h5>${account.is_primary ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[8px] font-black">主账号</span>' : ''}</div><p class="text-[10px] text-gray-400 mt-1">积分 ${esc(meta.points ?? '-')} · ${account.authorized ? formatExpiry(account.refresh_expires_at) : '授权失效'} · ${formatAge(profile?.fetched_at)}</p></div>
+        if (cmsError) {
+            html += `<div class="lg:col-span-2 rounded-2xl border border-red-100 dark:border-red-500/20 bg-red-50/70 dark:bg-red-500/10 p-4 text-[11px] font-bold text-red-600 dark:text-red-400"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i>未能从 CMS 获取 RE0 账号信息：${esc(cmsError)}</div>`;
+        }
+        if (!accounts.length) {
+            list.innerHTML = html + '<div class="lg:col-span-2 py-14 text-center text-gray-400 bg-white dark:bg-[#2C2C2E] rounded-2xl border border-dashed border-gray-200 dark:border-white/10"><i class="fa-solid fa-user-plus text-3xl opacity-30 block mb-3"></i><p class="text-[12px] font-bold">还没有绑定影巢账号</p></div>';
+            return;
+        }
+        list.innerHTML = html + accounts.map(account => renderLocalAccountCard(account)).join('');
+    }
+
+    function renderLocalAccountCard(account) {
+        const profile = account.snapshots?.profile;
+        const meta = profileMeta(account);
+        const checkinMode = !account.checkin_enabled ? 'off' : account.checkin_mode === 'gambler' ? 'gambler' : 'normal';
+        return `<article class="bg-white dark:bg-[#2C2C2E] rounded-2xl border ${account.is_primary ? 'border-amber-300 dark:border-amber-500/30' : 'border-gray-100 dark:border-white/5'} p-4">
+            <div class="flex items-start gap-3">
+                <div class="w-10 h-10 rounded-xl ${account.authorized ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500' : 'bg-red-50 dark:bg-red-500/10 text-red-500'} flex items-center justify-center shrink-0"><i class="fa-solid ${account.authorized ? 'fa-user-check' : 'fa-user-lock'}"></i></div>
+                <div class="min-w-0 flex-1"><div class="flex items-center gap-2"><h5 class="text-[13px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(accountName(account))}</h5>${account.is_primary ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[8px] font-black">主账号</span>' : ''}</div><p class="text-[10px] text-gray-400 mt-1">积分 ${esc(meta.points ?? '-')} · ${account.authorized ? formatExpiry(account.refresh_expires_at) : '授权失效'} · ${formatAge(profile?.fetched_at)}</p></div>
+            </div>
+            <div class="grid grid-cols-2 gap-2 mt-4">
+                <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2.5"><span class="text-[9px] text-gray-400 block mb-1">自动签到</span>${customSelectMarkup(`hdhive-account-checkin-${account.id}`, checkinMode, accountCheckinOptions, `data-account-id="${Number(account.id)}"`)}</div>
+                <button data-hdhive-checkin-button="${account.id}" onclick="hdhiveCheckinAccount(${account.id}, '${account.checkin_mode === 'gambler' ? 'gambler' : 'normal'}')" class="rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold min-h-11 disabled:opacity-50 disabled:cursor-wait"><i class="fa-solid fa-calendar-check mr-1"></i><span>立即签到</span></button>
+                <div class="col-span-2 flex items-center gap-2 rounded-xl border border-emerald-100/80 dark:border-emerald-500/15 bg-emerald-50/50 dark:bg-emerald-500/5 px-3 py-2.5">
+                    <i class="fa-regular fa-clock text-emerald-500 text-[11px]"></i><span class="text-[9px] text-gray-400">下次自动签到</span><strong class="ml-auto text-[10px] text-emerald-600 dark:text-emerald-400">${esc(formatNextCheckin(account.next_checkin_at, account.checkin_enabled, account.authorized))}</strong>
                 </div>
-                <div class="grid grid-cols-2 gap-2 mt-4">
-                    <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-2.5"><span class="text-[9px] text-gray-400 block mb-1">自动签到</span>${customSelectMarkup(`hdhive-account-checkin-${account.id}`, checkinMode, accountCheckinOptions, `data-account-id="${Number(account.id)}"`)}</div>
-                    <button data-hdhive-checkin-button="${account.id}" onclick="hdhiveCheckinAccount(${account.id}, '${account.checkin_mode === 'gambler' ? 'gambler' : 'normal'}')" class="rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold min-h-11 disabled:opacity-50 disabled:cursor-wait"><i class="fa-solid fa-calendar-check mr-1"></i><span>立即签到</span></button>
-                    <div class="col-span-2 flex items-center gap-2 rounded-xl border border-emerald-100/80 dark:border-emerald-500/15 bg-emerald-50/50 dark:bg-emerald-500/5 px-3 py-2.5">
-                        <i class="fa-regular fa-clock text-emerald-500 text-[11px]"></i><span class="text-[9px] text-gray-400">下次自动签到</span><strong class="ml-auto text-[10px] text-emerald-600 dark:text-emerald-400">${esc(formatNextCheckin(account.next_checkin_at, account.checkin_enabled, account.authorized))}</strong>
-                    </div>
-                </div>
-                <div class="flex flex-wrap gap-2 mt-3 pt-3 border-t border-gray-100 dark:border-white/5">
-                    ${account.is_primary ? '' : `<button onclick="hdhiveSetPrimary(${account.id})" class="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 text-amber-600 text-[10px] font-bold"><i class="fa-solid fa-star mr-1"></i>设为主账号</button>`}
-                    <button onclick="hdhiveAuthorize(${account.id})" class="px-3 py-2 rounded-lg bg-blue-50 dark:bg-blue-500/10 text-blue-600 text-[10px] font-bold"><i class="fa-solid fa-rotate mr-1"></i>重新授权/换号</button>
-                    <button onclick="hdhiveDeleteAccount(${account.id})" class="ml-auto px-3 py-2 rounded-lg bg-red-50 dark:bg-red-500/10 text-red-500 text-[10px] font-bold"><i class="fa-solid fa-trash mr-1"></i>移除</button>
-                </div>
-            </article>`;
-        }).join('');
+            </div>
+            <div class="flex flex-wrap gap-2 mt-3 pt-3 border-t border-gray-100 dark:border-white/5">
+                ${account.is_primary ? '' : `<button onclick="hdhiveSetPrimary(${account.id})" class="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 text-amber-600 text-[10px] font-bold"><i class="fa-solid fa-star mr-1"></i>设为主账号</button>`}
+                <button onclick="hdhiveAuthorize(${account.id})" class="px-3 py-2 rounded-lg bg-blue-50 dark:bg-blue-500/10 text-blue-600 text-[10px] font-bold"><i class="fa-solid fa-rotate mr-1"></i>重新授权/换号</button>
+                <button onclick="hdhiveDeleteAccount(${account.id})" class="ml-auto px-3 py-2 rounded-lg bg-red-50 dark:bg-red-500/10 text-red-500 text-[10px] font-bold"><i class="fa-solid fa-trash mr-1"></i>移除</button>
+            </div>
+        </article>`;
     }
 
     function fillSettings(settings) {
@@ -392,7 +490,7 @@
         document.getElementById('hdhive-panel-loading').classList.add('hidden');
         document.getElementById('hdhive-panel-error').classList.add('hidden');
         renderSummary(state.dashboard);
-        renderAccounts(state.dashboard.accounts || []);
+        renderAccounts(state.dashboard.accounts || [], state.dashboard);
         fillSettings(state.dashboard.settings || {});
         renderCheckins(state.dashboard.checkins || []);
         renderJobs(state.dashboard.unlock_jobs || []);
