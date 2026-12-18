@@ -170,6 +170,18 @@ type HDHiveAccountProvider interface {
 	AccountInfo(ctx context.Context) (map[string]any, error)
 }
 
+// HDHiveAuthorizationProvider checks availability without fetching account details.
+type HDHiveAuthorizationProvider interface {
+	Authorized(ctx context.Context) bool
+}
+
+// HDHiveCheckinHistoryProvider supplies history from an account's upstream owner.
+// A nil history from AccountInfoWithCheckinHistory leaves the local fallback in use.
+type HDHiveCheckinHistoryProvider interface {
+	CheckinHistory(ctx context.Context) ([]HDHiveCheckinRecord, error)
+	AccountInfoWithCheckinHistory(ctx context.Context) (map[string]any, []HDHiveCheckinRecord, error)
+}
+
 // HDHiveAccountRefresher supports a forced refresh of a cached provider snapshot.
 type HDHiveAccountRefresher interface {
 	RefreshAccountInfo(ctx context.Context) (map[string]any, error)

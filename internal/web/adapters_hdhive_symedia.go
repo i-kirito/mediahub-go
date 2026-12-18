@@ -10,24 +10,33 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mediahub-go/internal/domain/plugins"
 )
 
-// SymediaHDHiveConfig describes one Symedia Open API connection.
+// SymediaHDHiveConfig describes one Symedia connection and optional internal login.
 type SymediaHDHiveConfig struct {
-	BaseURL string
-	APIKey  string
-	Timeout time.Duration
+	BaseURL  string
+	APIKey   string
+	Username string
+	Password string
+	Timeout  time.Duration
+
+	loginGeneration uint64
 }
 
-// SymediaHDHiveAdapter reuses the HDHive (RE0) account owned by Symedia through
-// its Open API (/api/v1/open, X-API-Key auth). It implements the optional
-// plugins.HDHiveAccountProvider extension so the 影巢资源中心 panel can display
-// the Symedia-side account instead of the CMS-hosted one.
+// SymediaHDHiveAdapter reuses the HDHive (RE0) account owned by Symedia.
+// Search and authorization use the Open API, and an optional internal login
+// enables account details and checkins.
 type SymediaHDHiveAdapter struct {
-	configFn func(ctx context.Context) SymediaHDHiveConfig
+	configFn        func(ctx context.Context) SymediaHDHiveConfig
+	loginMu         sync.Mutex // Serialize login exchanges without blocking config changes.
+	authMu          sync.Mutex
+	loginKey        symediaLoginKey
+	loginGeneration uint64
+	jwt             *symediaJWT
 }
 
 // NewSymediaHDHiveAdapter wires a config resolver. The resolver is called on
@@ -37,26 +46,49 @@ func NewSymediaHDHiveAdapter(configFn func(ctx context.Context) SymediaHDHiveCon
 }
 
 var (
-	_ plugins.HDHiveClient          = (*SymediaHDHiveAdapter)(nil)
-	_ plugins.HDHiveAccountProvider = (*SymediaHDHiveAdapter)(nil)
+	_ plugins.HDHiveClient                 = (*SymediaHDHiveAdapter)(nil)
+	_ plugins.HDHiveAccountProvider        = (*SymediaHDHiveAdapter)(nil)
+	_ plugins.HDHiveAuthorizationProvider  = (*SymediaHDHiveAdapter)(nil)
+	_ plugins.HDHiveCheckinHistoryProvider = (*SymediaHDHiveAdapter)(nil)
 )
 
 func (a *SymediaHDHiveAdapter) load(ctx context.Context) SymediaHDHiveConfig {
 	if a == nil || a.configFn == nil {
 		return SymediaHDHiveConfig{}
 	}
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
 	cfg := a.configFn(ctx)
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	cfg.Username = strings.TrimSpace(cfg.Username)
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 10 * time.Second
 	}
+	if key := cfg.loginKey(); key != a.loginKey {
+		a.loginKey, a.jwt = key, nil
+		a.loginGeneration++
+	}
+	cfg.loginGeneration = a.loginGeneration
 	return cfg
+}
+
+// InvalidateSymediaLogin drops the old JWT after the stored login settings change.
+func (a *SymediaHDHiveAdapter) InvalidateSymediaLogin() {
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	a.loginKey, a.jwt = symediaLoginKey{}, nil
+	a.loginGeneration++
 }
 
 func (a *SymediaHDHiveAdapter) Configured() bool {
 	cfg := a.load(context.Background())
 	return cfg.BaseURL != "" && cfg.APIKey != ""
+}
+
+func (a *SymediaHDHiveAdapter) Authorized(ctx context.Context) bool {
+	info, err := a.openAccountInfo(ctx, a.load(ctx))
+	return err == nil && info["authorized"] == true
 }
 
 func (a *SymediaHDHiveAdapter) httpClient(cfg SymediaHDHiveConfig) *http.Client {
@@ -289,11 +321,10 @@ func symediaFirstBool(m map[string]any, keys ...string) bool {
 	return false
 }
 
-// AccountInfo reads Symedia's system health snapshot and extracts the HDHive
+// openAccountInfo reads Symedia's system health snapshot and extracts the HDHive
 // (RE0) authorization block. Different Symedia builds nest it under different
 // keys, so the extractor accepts any hdhive/re0/影巢-related object or fields.
-func (a *SymediaHDHiveAdapter) AccountInfo(ctx context.Context) (map[string]any, error) {
-	cfg := a.load(ctx)
+func (a *SymediaHDHiveAdapter) openAccountInfo(ctx context.Context, cfg SymediaHDHiveConfig) (map[string]any, error) {
 	out, err := a.doJSON(ctx, cfg, http.MethodGet, "/api/v1/open/system/health", nil)
 	if err != nil {
 		return nil, err
@@ -429,10 +460,6 @@ func symediaInferAuthorized(info, data map[string]any) bool {
 		}
 	}
 	return false
-}
-
-func (a *SymediaHDHiveAdapter) Checkin(ctx context.Context, accountID, mode string) (*plugins.HDHiveCheckinOutcome, error) {
-	return nil, errors.New("Symedia Open API 暂不支持影巢签到，请在 Symedia 内完成签到")
 }
 
 func (a *SymediaHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {

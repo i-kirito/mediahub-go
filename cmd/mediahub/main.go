@@ -733,11 +733,13 @@ func run() error {
 	// settings from the hdhive plugin config on every request, so switching the
 	// reuse source between CMS and Symedia takes effect without a restart.
 	pluginsSvc.SetHDHiveSymediaClient(web.NewSymediaHDHiveAdapter(func(ctx context.Context) web.SymediaHDHiveConfig {
-		baseURL, apiKey, timeoutSeconds := pluginsSvc.HDHiveSymediaSettings(ctx)
+		baseURL, apiKey, username, password, timeoutSeconds := pluginsSvc.HDHiveSymediaSettings(ctx)
 		return web.SymediaHDHiveConfig{
-			BaseURL: baseURL,
-			APIKey:  apiKey,
-			Timeout: time.Duration(timeoutSeconds) * time.Second,
+			BaseURL:  baseURL,
+			APIKey:   apiKey,
+			Username: username,
+			Password: password,
+			Timeout:  time.Duration(timeoutSeconds) * time.Second,
 		}
 	}))
 	pluginsSvc.SetHDHiveDirectClient(web.NewDirectHDHiveAdapter(pluginsSvc.HDHiveDirectSettings, refinerHDHive))

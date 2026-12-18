@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,6 +13,93 @@ import (
 type hdhiveTestAccountProvider struct {
 	fakeHDHive
 	info map[string]any
+}
+
+func TestHDHiveSymediaPasswordEncryptedAndPreserved(t *testing.T) {
+	const username, password = "fixture-symedia-user", "fixture-login-password+&"
+	const settingsPath = "/api/plugins/hdhive/settings"
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	withoutKey := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	rejected := doJSONReq(t, withoutKey.Routes(), http.MethodPost, settingsPath, map[string]any{"symedia_password": password})
+	if rejected.Code != http.StatusServiceUnavailable || strings.Contains(rejected.Body.String(), password) {
+		t.Fatalf("password save without encryption key returned %d", rejected.Code)
+	}
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithSecretKey([]byte("fixture-settings-encryption-key")))
+	router := svc.Routes()
+	readStored := func() string {
+		t.Helper()
+		var raw string
+		if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT config_json FROM plugin_configs WHERE plugin_id = 'hdhive'`).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var config map[string]any
+		if err := json.Unmarshal([]byte(raw), &config); err != nil {
+			t.Fatal(err)
+		}
+		ciphertext, _ := config["symedia_password"].(string)
+		if strings.Contains(raw, password) || !strings.HasPrefix(ciphertext, encPrefix) || config["symedia_username"] != username {
+			t.Fatal("database did not persist the expected username and encrypted password")
+		}
+		return ciphertext
+	}
+	saved := doJSONReq(t, router, http.MethodPost, settingsPath, map[string]any{
+		"symedia_username": username, "symedia_password": password,
+	})
+	if saved.Code != http.StatusOK || strings.Contains(saved.Body.String(), password) || strings.Contains(saved.Body.String(), encPrefix) {
+		t.Fatalf("password save response returned %d or exposed a secret", saved.Code)
+	}
+	ciphertext := readStored()
+	for _, path := range []string{settingsPath, "/api/plugins/hdhive/config"} {
+		get := doJSONReq(t, router, http.MethodGet, path, nil)
+		var body struct{ Config map[string]any }
+		if err := json.Unmarshal(get.Body.Bytes(), &body); err != nil || get.Code != http.StatusOK ||
+			body.Config["has_symedia_password"] != true || body.Config["symedia_password"] != maskSecret(password) ||
+			strings.Contains(get.Body.String(), password) || strings.Contains(get.Body.String(), ciphertext) {
+			t.Fatalf("password GET response was improperly sanitized at %s", path)
+		}
+	}
+	for _, value := range []string{"", "********", maskSecret(password)} {
+		result := doJSONReq(t, router, http.MethodPost, settingsPath, map[string]any{"symedia_password": value})
+		if result.Code != http.StatusOK || readStored() != ciphertext {
+			t.Fatal("empty or masked submission changed the stored password ciphertext")
+		}
+	}
+	_, _, user, plain, _ := svc.HDHiveSymediaSettings(ctx)
+	if user != username || plain != password {
+		t.Fatal("Symedia resolver did not return the stored login")
+	}
+}
+
+func TestHDHiveSymediaAutoCheckinUsesManagedAccount(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithHDHiveSymediaClient(&fakeHDHive{}),
+		WithSecretKey([]byte("fixture-settings-encryption-key")))
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO hdhive_accounts (id, remote_user_id, access_token, is_primary, checkin_enabled, checkin_mode)
+		VALUES (101, 'legacy-account', 'fixture-local-token', 1, 1, 'normal')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ username, target string }{
+		{"fixture-symedia-user", "primary"},
+		{"", "101"},
+	} {
+		if _, err := svc.SavePluginConfig(ctx, "hdhive", map[string]any{
+			"account_source": "symedia", "symedia_username": tc.username,
+			"symedia_password": "fixture-symedia-password", "dry_run": true,
+		}, "fixture"); err != nil {
+			t.Fatal(err)
+		}
+		records, err := svc.AutoCheckinHDHive(ctx)
+		if err != nil || len(records) != 1 || records[0].AccountID != tc.target {
+			t.Fatalf("auto checkin should target %q, got %v, %v", tc.target, records, err)
+		}
+	}
 }
 
 func (c *hdhiveTestAccountProvider) AccountInfo(context.Context) (map[string]any, error) {

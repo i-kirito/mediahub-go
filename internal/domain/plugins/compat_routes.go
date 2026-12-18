@@ -322,7 +322,6 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 	if err != nil {
 		return nil, err
 	}
-	checkins, _ := s.ListHDHiveCheckinHistory(ctx, 20)
 	unlocks, _ := s.ListHDHiveUnlockHistory(ctx, 20)
 
 	// The selected provider owns the active RE0 credential and account snapshot.
@@ -338,13 +337,20 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 	configured := client != nil && client.Configured()
 	authorized := def.Enabled && configured
 	var cmsAccount map[string]any
+	var checkins []HDHiveCheckinRecord
 	cmsAccountErr := ""
 	if provider, ok := client.(HDHiveAccountProvider); ok {
 		readAccount := provider.AccountInfo
 		if refresher, ok := client.(HDHiveAccountRefresher); ok && refreshed {
 			readAccount = refresher.RefreshAccountInfo
 		}
-		info, err := readAccount(ctx)
+		var info map[string]any
+		var err error
+		if upstream, ok := client.(HDHiveCheckinHistoryProvider); ok {
+			info, checkins, err = upstream.AccountInfoWithCheckinHistory(ctx)
+		} else {
+			info, err = readAccount(ctx)
+		}
 		authorized = authorized && err == nil && hdhiveAccountAuthorized(info)
 		if err == nil && len(info) > 0 {
 			cmsAccount = info
@@ -358,6 +364,11 @@ func (s *Service) buildHDHiveDashboard(ctx context.Context, refreshed bool) (map
 		} else if err != nil {
 			cmsAccountErr = err.Error()
 		}
+	}
+	if checkins == nil {
+		checkins, _ = s.listLocalHDHiveCheckinHistory(ctx, 20)
+	} else {
+		checkins = checkins[:min(len(checkins), 20)]
 	}
 
 	s.compat.mu.Lock()

@@ -22,6 +22,7 @@ const callbackPaddingSize = 32
 var ErrInvalidCallback = errors.New("wecom: invalid callback")
 
 var callbackUserID = regexp.MustCompile(`^[a-zA-Z0-9_.@-]{1,128}$`)
+var callbackAESKey = regexp.MustCompile(`^[A-Za-z0-9+/]{43}$`)
 
 // ValidCallbackUserID checks that the ID can target one callback user.
 func ValidCallbackUserID(user string) bool {
@@ -53,10 +54,11 @@ func ValidCallbackAESKey(encodingAESKey string) bool {
 }
 
 func decodeCallbackAESKey(encodingAESKey string) ([]byte, error) {
-	if len(encodingAESKey) != 43 {
+	if len(encodingAESKey) != 43 || !callbackAESKey.MatchString(encodingAESKey) {
 		return nil, ErrInvalidCallback
 	}
-	key, err := base64.StdEncoding.Strict().DecodeString(encodingAESKey + "=")
+	// WeCom's generated keys can contain nonzero unused bits in the last character.
+	key, err := base64.StdEncoding.DecodeString(encodingAESKey + "=")
 	if err != nil || len(key) != 32 {
 		return nil, ErrInvalidCallback
 	}

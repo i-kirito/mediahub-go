@@ -80,6 +80,9 @@ func hdhiveClientAuthorized(ctx context.Context, client HDHiveClient) bool {
 	if client == nil || !client.Configured() {
 		return false
 	}
+	if provider, ok := client.(HDHiveAuthorizationProvider); ok {
+		return provider.Authorized(ctx)
+	}
 	if provider, ok := client.(HDHiveAccountProvider); ok {
 		info, err := provider.AccountInfo(ctx)
 		return err == nil && hdhiveAccountAuthorized(info)
@@ -315,8 +318,20 @@ func (s *Service) ListHDHiveUnlockHistory(ctx context.Context, limit int) ([]HDH
 	return items, nil
 }
 
-// ListHDHiveCheckinHistory returns persisted HDHive checkin history.
+// ListHDHiveCheckinHistory prefers the active provider's history when available.
 func (s *Service) ListHDHiveCheckinHistory(ctx context.Context, limit int) ([]HDHiveCheckinRecord, error) {
+	if provider, ok := s.activeHDHiveClient(ctx).(HDHiveCheckinHistoryProvider); ok {
+		if items, err := provider.CheckinHistory(ctx); err == nil && items != nil {
+			if limit <= 0 || limit > 200 {
+				limit = 50
+			}
+			return items[:min(len(items), limit)], nil
+		}
+	}
+	return s.listLocalHDHiveCheckinHistory(ctx, limit)
+}
+
+func (s *Service) listLocalHDHiveCheckinHistory(ctx context.Context, limit int) ([]HDHiveCheckinRecord, error) {
 	items, err := s.store.listHDHiveCheckins(ctx, limit)
 	if err != nil {
 		return nil, err

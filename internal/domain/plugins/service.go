@@ -383,6 +383,18 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 	if err != nil {
 		return PluginConfigView{}, err
 	}
+	if def.ID == "hdhive" {
+		if client, ok := s.hdhiveSymedia.(interface{ InvalidateSymediaLogin() }); ok {
+			for _, key := range []string{"symedia_base_url", "symedia_username", "symedia_password"} {
+				before, _ := existingRow.Config[key].(string)
+				after, _ := saved.Config[key].(string)
+				if before != after {
+					client.InvalidateSymediaLogin()
+					break
+				}
+			}
+		}
+	}
 	s.store.appendLog(ctx, def.ID, "info", "configuration updated")
 	return PluginConfigView{
 		PluginID:  def.ID,
@@ -449,22 +461,6 @@ func (s *Service) configString(ctx context.Context, pluginID, key, fallback stri
 	return fallback
 }
 
-// configSecret returns the decrypted plaintext of a sensitive config field.
-func (s *Service) configSecret(ctx context.Context, pluginID, key string) string {
-	row, err := s.store.getRawConfig(ctx, pluginID)
-	if err != nil {
-		return ""
-	}
-	raw, _ := row.Config[key].(string)
-	if strings.TrimSpace(raw) == "" {
-		return ""
-	}
-	if plain, ok := s.cipher.decrypt(raw); ok {
-		return strings.TrimSpace(plain)
-	}
-	return ""
-}
-
 // HDHiveSource reports the configured HDHive credential/account reuse source:
 // "cms" (default), "symedia", or "direct".
 func (s *Service) HDHiveSource(ctx context.Context) string {
@@ -497,15 +493,32 @@ func (s *Service) SetHDHiveDirectClient(c HDHiveClient) {
 	s.hdhiveDirect = c
 }
 
-// HDHiveSymediaSettings returns the current Symedia Open API connection settings.
-func (s *Service) HDHiveSymediaSettings(ctx context.Context) (baseURL, apiKey string, timeoutSeconds int) {
-	baseURL = strings.TrimRight(strings.TrimSpace(s.configString(ctx, "hdhive", "symedia_base_url", "http://127.0.0.1:8095")), "/")
-	apiKey = s.configSecret(ctx, "hdhive", "symedia_api_key")
-	timeoutSeconds = s.configInt(ctx, "hdhive", "symedia_timeout_seconds", 10)
+// HDHiveSymediaSettings resolves the connection and optional login from one config snapshot.
+func (s *Service) HDHiveSymediaSettings(ctx context.Context) (baseURL, apiKey, username, password string, timeoutSeconds int) {
+	row, _ := s.store.getRawConfig(ctx, "hdhive")
+	baseURL, _ = row.Config["symedia_base_url"].(string)
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1:8095"
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
+	key, _ := row.Config["symedia_api_key"].(string)
+	apiKey, _ = s.cipher.decrypt(key)
+	username, _ = row.Config["symedia_username"].(string)
+	secret, _ := row.Config["symedia_password"].(string)
+	password, _ = s.cipher.decrypt(secret)
+	switch v := row.Config["symedia_timeout_seconds"].(type) {
+	case int:
+		timeoutSeconds = v
+	case int64:
+		timeoutSeconds = int(v)
+	case float64:
+		timeoutSeconds = int(v)
+	}
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = 10
 	}
-	return baseURL, apiKey, timeoutSeconds
+	return baseURL, strings.TrimSpace(apiKey), strings.TrimSpace(username), password, timeoutSeconds
 }
 
 // SetHDHiveSymediaClient wires the Symedia-owned HDHive client after construction.

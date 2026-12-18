@@ -126,7 +126,13 @@ func (s *Service) AutoCheckinHDHive(ctx context.Context) ([]HDHiveCheckinRecord,
 		mode = "normal"
 	}
 	var accounts []compatHDHiveAccount
-	if s.HDHiveSource(ctx) != "direct" {
+	source := s.HDHiveSource(ctx)
+	managedCheckins := false
+	if source == "symedia" {
+		_, _, username, password, _ := s.HDHiveSymediaSettings(ctx)
+		managedCheckins = username != "" && password != ""
+	}
+	if source != "direct" && !managedCheckins {
 		accounts, _ = s.listHDHiveAccounts(ctx)
 	}
 	type target struct {
