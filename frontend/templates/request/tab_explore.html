@@ -164,10 +164,9 @@
                 <i class="fa-solid fa-rotate-right"></i> 刷新
             </button>
         </div>
-        <div x-data="dragScroll" @mousedown="start" @mouseleave="end" @mouseup="end" @mousemove="move" 
-             class="flex overflow-x-auto hide-scrollbar gap-4 pb-6 pt-2 -mx-4 px-4 cursor-grab active:cursor-grabbing select-none">
+        <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 gap-2.5 sm:gap-3 pb-4 pt-2">
             <template x-for="item in serverLatest" :key="item.Id">
-                <div class="poster-card flex-none w-32 md:w-48 relative rounded-2xl overflow-hidden bg-slate-200 dark:bg-[#111] aspect-[2/3] ring-1 ring-black/5 dark:ring-white/5 group shadow-md" 
+                <div class="poster-card relative rounded-xl overflow-hidden bg-slate-200 dark:bg-[#111] aspect-[2/3] ring-1 ring-black/5 dark:ring-white/5 group shadow-md" 
                      @click="if(!isDragging) openShowcaseModal(item.Id, item)">
                     <img :src="getSafePosterUrl(item)" 
                          @error="window.fallbackPoster($el, item.Name)" 
@@ -199,10 +198,9 @@
         <h3 class="text-lg sm:text-xl font-bold mb-4 flex items-center gap-2 text-slate-800 dark:text-white px-1">
             <i class="fa-solid fa-crown text-yellow-500"></i> 镇站之宝 (神作典藏)
         </h3>
-        <div x-data="dragScroll" @mousedown="start" @mouseleave="end" @mouseup="end" @mousemove="move" 
-             class="flex overflow-x-auto hide-scrollbar gap-4 pb-6 pt-2 -mx-4 px-4 cursor-grab active:cursor-grabbing select-none">
+        <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 gap-2.5 sm:gap-3 pb-4 pt-2">
             <template x-for="(item, index) in serverTopRated" :key="item.Id">
-                <div class="poster-card flex-none w-32 md:w-48 relative rounded-2xl overflow-hidden bg-slate-200 dark:bg-[#111] aspect-[2/3] ring-1 ring-black/5 dark:ring-white/5 group shadow-md" 
+                <div class="poster-card relative rounded-xl overflow-hidden bg-slate-200 dark:bg-[#111] aspect-[2/3] ring-1 ring-black/5 dark:ring-white/5 group shadow-md" 
                      @click="if(!isDragging) openShowcaseModal(item.Id, item)">
                     <img :src="`/api/proxy/smart_image?item_id=${item.Id}&type=Primary`" 
                          @error="window.fallbackPoster($el, item.Name)" 
@@ -223,10 +221,9 @@
         <h3 class="text-lg sm:text-xl font-bold mb-4 flex items-center gap-2 text-slate-800 dark:text-white px-1">
             <i class="fa-solid fa-fire text-rose-500"></i> 电影热播榜 Top 10
         </h3>
-        <div x-data="dragScroll" @mousedown="start" @mouseleave="end" @mouseup="end" @mousemove="move" 
-             class="flex overflow-x-auto hide-scrollbar gap-4 pb-6 pt-2 -mx-4 px-4 cursor-grab active:cursor-grabbing select-none">
+        <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 gap-2.5 sm:gap-3 pb-4 pt-2">
             <template x-for="(item, index) in serverTopMovies" :key="item.ItemId + '-' + index">
-                <div class="poster-card flex-none w-32 md:w-48 relative rounded-2xl overflow-hidden bg-slate-200 dark:bg-[#111] aspect-[2/3] ring-1 ring-black/5 dark:ring-white/5 group shadow-md" 
+                <div class="poster-card relative rounded-xl overflow-hidden bg-slate-200 dark:bg-[#111] aspect-[2/3] ring-1 ring-black/5 dark:ring-white/5 group shadow-md" 
                      @click="if(!isDragging) openShowcaseModal(item.ItemId, item)">
                     <img :src="getSafeSmartImageUrl(item, 'Primary')" 
                          @error="window.fallbackPoster($el, item.ItemName)" 
@@ -248,10 +245,9 @@
         <h3 class="text-lg sm:text-xl font-bold mb-4 flex items-center gap-2 text-slate-800 dark:text-white px-1">
             <i class="fa-solid fa-fire text-orange-500"></i> 剧集热播榜 Top 10
         </h3>
-        <div x-data="dragScroll" @mousedown="start" @mouseleave="end" @mouseup="end" @mousemove="move" 
-             class="flex overflow-x-auto hide-scrollbar gap-4 pb-6 pt-2 -mx-4 px-4 cursor-grab active:cursor-grabbing select-none">
+        <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 gap-2.5 sm:gap-3 pb-4 pt-2">
             <template x-for="(item, index) in serverTopSeries" :key="item.ItemId + '-' + index">
-                <div class="poster-card flex-none w-32 md:w-48 relative rounded-2xl overflow-hidden bg-slate-200 dark:bg-[#111] aspect-[2/3] ring-1 ring-black/5 dark:ring-white/5 group shadow-md" 
+                <div class="poster-card relative rounded-xl overflow-hidden bg-slate-200 dark:bg-[#111] aspect-[2/3] ring-1 ring-black/5 dark:ring-white/5 group shadow-md" 
                      @click="if(!isDragging) openShowcaseModal(item.ItemId, item)">
                     <img :src="getSafeSmartImageUrl(item, 'Primary')" 
                          @error="window.fallbackPoster($el, item.ItemName)" 
