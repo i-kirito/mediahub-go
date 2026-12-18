@@ -80,7 +80,7 @@ func (s *Service) updateCheckImageName() string {
 }
 
 func (s *Service) dockerHubToken(ctx context.Context, client *http.Client, image string) (string, error) {
-	tokenReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubAuthTokenURL+"?service=registry.docker.io&scope=repository:"+url.PathEscape(image)+":pull", nil)
+	tokenReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubAuthTokenURL+"?service=registry.docker.io&scope=repository:"+image+":pull", nil)
 	if err != nil {
 		return "", err
 	}
@@ -298,7 +298,7 @@ func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, versi
 	if err != nil {
 		return nil
 	}
-	manifestReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/manifests/"+url.PathEscape(version), nil)
+	manifestReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/manifests/"+version, nil)
 	if err != nil {
 		return nil
 	}
@@ -346,7 +346,7 @@ func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, versi
 		}
 		if configDigest != "" {
 			// The digest above points to a platform manifest; fetch it to find the config.
-			platReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/manifests/"+url.PathEscape(configDigest), nil)
+			platReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/manifests/"+configDigest, nil)
 			if err != nil {
 				return nil
 			}
@@ -373,7 +373,7 @@ func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, versi
 	if configDigest == "" {
 		return nil
 	}
-	blobReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/blobs/"+url.PathEscape(configDigest), nil)
+	blobReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dockerHubRegistryBase+"/v2/"+image+"/blobs/"+configDigest, nil)
 	if err != nil {
 		return nil
 	}
