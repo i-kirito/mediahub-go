@@ -366,6 +366,7 @@ func (s *Service) handleUserDetails(w http.ResponseWriter, r *http.Request) {
 	for h := 0; h < 24; h++ {
 		hourly[fmt.Sprintf("%02d", h)] = 0
 	}
+	userDir := s.embyUserDirectory(ctx)
 
 	deviceCounts := make(map[string]int)
 	clientCounts := make(map[string]int)
@@ -439,10 +440,7 @@ func (s *Service) handleUserDetails(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if len(logs) < maxLogs {
-			uName := strings.TrimSpace(row.UserName)
-			if uName == "" || strings.EqualFold(uName, strings.TrimSpace(row.UserID)) {
-				uName = "未知用户"
-			}
+			uName := displayUserName(row.UserID, row.UserName, userDir, "未知用户")
 			logs = append(logs, UserDetailsLogItem{
 				DateCreated:  row.DateCreated,
 				ItemName:     row.ItemName,

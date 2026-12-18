@@ -292,6 +292,11 @@ func displayUserName(userID, current string, directory map[string]string, fallba
 		if name := strings.TrimSpace(directory[id]); name != "" {
 			return name
 		}
+		// Directories may key IDs in either case (legacy Emby IDs are lowercase,
+		// FBZ UUIDs may arrive mixed-case); fall back to a case-insensitive match.
+		if name := strings.TrimSpace(directory[strings.ToLower(id)]); name != "" {
+			return name
+		}
 	}
 	if fallback != "" {
 		return fallback
@@ -795,37 +800,23 @@ func (s *Service) GetTopUsers(ctx context.Context, days int, limit int, forceRef
 				users = res
 			}
 		}
-		// PlaybackActivity often stores only the Emby user ID. Resolve the
-		// display name from the Emby user directory so leaderboards do not
-		// show opaque IDs.
-		if up, ok := s.emby.(EmbyUsersProvider); ok && up != nil {
-			if fetched, err := up.GetUsers(loadCtx); err == nil && len(fetched) > 0 {
-				names := make(map[string]string, len(fetched))
-				for _, u := range fetched {
-					id := strings.TrimSpace(u.ID)
-					name := strings.TrimSpace(u.Name)
-					if id != "" && name != "" {
-						names[id] = name
-					}
-				}
-				for i := range users {
-					if name := names[strings.TrimSpace(users[i].UserID)]; name != "" {
-						users[i].UserName = name
-					}
-				}
-			}
-		}
+		// PlaybackActivity often stores only the Emby user ID (legacy 32-hex
+		// Emby IDs or FBZ UUIDs). Resolve the display name from the cached user
+		// directory (current server + legacy Emby users.db bridge) so
+		// leaderboards never show opaque IDs or 「未知用户」 when a name exists.
+		directory := s.embyUserDirectory(loadCtx)
 		legacyUsers := make([]LegacyTopUser, 0, len(users))
-		for _, u := range users {
-			name := strings.TrimSpace(u.UserName)
-			if name == "" || strings.EqualFold(name, strings.TrimSpace(u.UserID)) {
+		for i := range users {
+			users[i].UserName = displayUserName(users[i].UserID, users[i].UserName, directory, "")
+			name := strings.TrimSpace(users[i].UserName)
+			if name == "" || strings.EqualFold(name, strings.TrimSpace(users[i].UserID)) {
 				name = "未知用户"
 			}
 			legacyUsers = append(legacyUsers, LegacyTopUser{
-				UserID:    u.UserID,
+				UserID:    users[i].UserID,
 				UserName:  name,
-				Plays:     u.PlayCount,
-				TotalTime: u.DurationSeconds,
+				Plays:     users[i].PlayCount,
+				TotalTime: users[i].DurationSeconds,
 			})
 		}
 		return TopUsersResponse{

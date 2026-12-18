@@ -112,7 +112,10 @@ func loadLegacyEmbyUserNames(dbPath string) map[string]string {
 	if _, err := os.Stat(dbPath); err != nil {
 		return out
 	}
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(2000)")
+	// immutable=1 skips journal/lock lookups: the legacy Emby data directory is
+	// mounted read-only with restrictive (000) directory permissions, and a
+	// normal mode=ro open fails with SQLITE_CANTOPEN there even as root.
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&immutable=1&_pragma=busy_timeout(2000)")
 	if err != nil {
 		return out
 	}
