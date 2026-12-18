@@ -17,11 +17,20 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.3"
+	defaultAppVersion    = "v2.0.4"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.4 (2026-12-18)
+
+> 2.0.4 版本：新增云端版本检查，恢复影巢自动签到接口与调度器，兼容 Symedia 授权字段。
+
+- **新增 · 云端版本检查** 更新日志弹窗可检查 Docker Hub 最新版本并展示对应更新日志。
+- **修复 · 影巢自动签到** 补回自动签到接口与调度器，CMS 复用账号支持签到。
+- **修复 · 插件 dry-run 配置** 影巢签到与解锁遵循插件自身 dry_run 设置。
+- **修复 · Symedia 授权状态兼容** 兼容 configured: true + reauth_required: false，避免误报未授权。
 
 ## v2.0.3 (2026-12-18)
 
@@ -34,8 +43,6 @@ const (
 - **新增 · 影巢资源中心可选复用来源** 影巢（RE0）账号支持 CMS / Symedia 两种复用来源，Symedia 模式通过 Open API 读取授权状态。
 - **优化 · 用户中心海报布局** 海报缩小为每行 7 个（响应式 3/4/5/7 列）。
 - **修复 · 用户中心账号与 FBZ 对齐** 登录/注册/改密直接对接 FBZ，界面文案动态显示媒体服务器名称。
-- **新增 · 云端版本检查** 更新日志弹窗可检查 GitHub 最新版本并展示对应更新日志。
-- **修复 · 影巢自动签到** 补回自动签到接口与调度器，CMS 复用账号支持签到。
 
 ## v2.0.2 (2026-12-18)
 

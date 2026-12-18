@@ -23,7 +23,9 @@ func TestSymediaHDHiveAdapterAccountInfoAndSearch(t *testing.T) {
 			"ok":      true,
 			"summary": "ok",
 			"data": map[string]any{
-				"version": "1.0.0",
+				"version":         "1.0.0",
+				"configured":      true,
+				"reauth_required": false,
 				"hdhive": map[string]any{
 					"userid":             "54606",
 					"display_name":       "g2412712507@gmail.com",
@@ -76,6 +78,9 @@ func TestSymediaHDHiveAdapterAccountInfoAndSearch(t *testing.T) {
 	}
 	if info["userid"] != "54606" || info["source"] != "symedia" || info["provider_label"] != "Symedia" {
 		t.Fatalf("unexpected account info: %+v", info)
+	}
+	if info["authorized"] != true {
+		t.Fatalf("expected configured=true + reauth_required=false to be authorized, got %+v", info)
 	}
 	if info["points"] != float64(9050) && info["points"] != 9050 {
 		t.Fatalf("expected points 9050, got %v", info["points"])

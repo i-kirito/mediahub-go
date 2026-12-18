@@ -350,7 +350,11 @@ func NewEngine(cfg Config, deps Dependencies) *Service {
 	}
 	if !cfg.DryRun && deps.Telegram != nil && deps.Telegram.Configured() {
 		if unpinClient, ok := deps.Telegram.(telegram.LinkedGroupUnpinClient); ok {
-			svc.unpinner = newChannelForwardUnpinner(unpinClient, svc.logger, svc.nowFn)
+			svc.unpinner = newChannelForwardUnpinner(unpinClient, svc.logger, svc.nowFn, deps.MediaHub)
+			svc.unpinner.fallbackMatcher = func(originChatID string, msg *telegram.IncomingMessage) bool {
+				return svc.isConfiguredNotifyChannel(originChatID) && isMediaHubLibraryNotification(msg)
+			}
+			svc.unpinner.initPersistence()
 		}
 	}
 	svc.initDeleteQueue()
@@ -482,6 +486,74 @@ func (s *Service) effectiveTGChatID() string {
 		return strings.TrimSpace(s.tg.DefaultChatID())
 	}
 	return ""
+}
+
+// isConfiguredNotifyChannel reports whether chatID is one of MediaHub's own
+// Telegram destinations. It is used only as a restart-safe fallback signal.
+func (s *Service) isConfiguredNotifyChannel(chatID string) bool {
+	if s == nil {
+		return false
+	}
+	target := strings.TrimSpace(chatID)
+	if target == "" {
+		return false
+	}
+
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+
+	candidates := []string{s.tgChatID, s.cfg.TGChatID}
+	if s.tg != nil {
+		candidates = append(candidates, s.tg.DefaultChatID())
+	}
+	for _, candidate := range candidates {
+		for _, id := range splitCSVChatIDs(candidate) {
+			if strings.TrimSpace(id) == target {
+				return true
+			}
+		}
+	}
+	for _, entry := range s.cfg.LibraryNotifyChannels {
+		if strings.TrimSpace(entry) == target {
+			return true
+		}
+	}
+	for _, entry := range s.cfg.NotifyChannels {
+		if !entry.Enabled {
+			continue
+		}
+		platform := strings.TrimSpace(entry.Platform)
+		if platform != "" && !strings.EqualFold(platform, "telegram") {
+			continue
+		}
+		if strings.TrimSpace(entry.ChatID) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// isMediaHubLibraryNotification recognizes only MediaHub-generated library
+// cards. Manual owner/admin channel announcements must remain pinned.
+func isMediaHubLibraryNotification(msg *telegram.IncomingMessage) bool {
+	if msg == nil {
+		return false
+	}
+	text := strings.TrimSpace(msg.Caption)
+	if text == "" {
+		text = strings.TrimSpace(msg.Text)
+	}
+	for _, prefix := range []string{
+		"✅ 入库完成",
+		"✅ 新片入库",
+		"🎬 新片入库",
+		"📺 剧集更新",
+	} {
+		if strings.HasPrefix(text, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) configuredTGChatID() string {

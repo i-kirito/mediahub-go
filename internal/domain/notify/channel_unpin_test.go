@@ -2,12 +2,14 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"mediahub-go/internal/gateway/telegram"
+	"mediahub-go/internal/platform/db"
 )
 
 type fakeUpdateResponse struct {
@@ -37,9 +39,12 @@ type fakeLinkedGroupTelegram struct {
 	getCalls     []linkedGroupGetCall
 	getCallsCh   chan linkedGroupGetCall
 
-	unpins   []linkedGroupUnpinCall
-	unpinCh  chan linkedGroupUnpinCall
-	unpinErr error
+	unpins    []linkedGroupUnpinCall
+	unpinCh   chan linkedGroupUnpinCall
+	unpinErr  error
+	unpinErrs []error
+
+	defaultChatID string
 
 	activeGetCalls atomic.Int32
 }
@@ -52,8 +57,13 @@ func newFakeLinkedGroupTelegram(script ...fakeUpdateResponse) *fakeLinkedGroupTe
 	}
 }
 
-func (f *fakeLinkedGroupTelegram) Configured() bool      { return true }
-func (f *fakeLinkedGroupTelegram) DefaultChatID() string { return "-1002083717355" }
+func (f *fakeLinkedGroupTelegram) Configured() bool { return true }
+func (f *fakeLinkedGroupTelegram) DefaultChatID() string {
+	if f.defaultChatID != "" {
+		return f.defaultChatID
+	}
+	return "-1002083717355"
+}
 
 func (f *fakeLinkedGroupTelegram) SendMessage(_ context.Context, req telegram.SendMessageRequest) (*telegram.MessageResult, error) {
 	f.mu.Lock()
@@ -124,6 +134,10 @@ func (f *fakeLinkedGroupTelegram) UnpinChatMessage(_ context.Context, chatID str
 	f.mu.Lock()
 	f.unpins = append(f.unpins, call)
 	err := f.unpinErr
+	if len(f.unpinErrs) > 0 {
+		err = f.unpinErrs[0]
+		f.unpinErrs = f.unpinErrs[1:]
+	}
 	f.mu.Unlock()
 	select {
 	case f.unpinCh <- call:
@@ -190,7 +204,7 @@ func TestChannelForwardUnpinnerUnpinsTrackedAutoForward(t *testing.T) {
 	)
 	unpinner := newChannelForwardUnpinner(fake, nil, nil)
 	unpinner.pollTimeoutSec = 0
-	unpinner.retryDelay = 15 * time.Millisecond
+	unpinner.retryDelays = []time.Duration{15 * time.Millisecond, 15 * time.Millisecond}
 	unpinner.errorBackoff = 15 * time.Millisecond
 	unpinner.conflictBackoff = 15 * time.Millisecond
 	unpinner.Track("-1002083717355", 1001)
@@ -199,16 +213,17 @@ func TestChannelForwardUnpinnerUnpinsTrackedAutoForward(t *testing.T) {
 	defer cancel()
 	unpinner.Start(ctx)
 
-	waitForUnpinCall(t, fake, "-1002719071228", 5501)
-	waitForUnpinCall(t, fake, "-1002719071228", 5501)
+	for i := 0; i < 3; i++ {
+		waitForUnpinCall(t, fake, "-1002719071228", 5501)
+	}
 
 	closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer closeCancel()
 	if err := unpinner.Close(closeCtx); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if got := fake.unpinCount(); got != 2 {
-		t.Fatalf("expected 2 unpin calls (initial + delayed retry), got %d", got)
+	if got := fake.unpinCount(); got != 3 {
+		t.Fatalf("expected 3 unpin passes (initial + retry_1 + retry_2), got %d", got)
 	}
 	if got := fake.activeGetCalls.Load(); got != 0 {
 		t.Fatalf("expected 0 active getUpdates calls after Close, got %d", got)
@@ -253,7 +268,7 @@ func TestChannelForwardUnpinnerIgnoresUntrackedAndNonForwardMessages(t *testing.
 			)
 			unpinner := newChannelForwardUnpinner(fake, nil, nil)
 			unpinner.pollTimeoutSec = 0
-			unpinner.retryDelay = 15 * time.Millisecond
+			unpinner.retryDelays = []time.Duration{15 * time.Millisecond, 15 * time.Millisecond}
 			unpinner.errorBackoff = 15 * time.Millisecond
 			unpinner.conflictBackoff = 15 * time.Millisecond
 			if tc.track {
@@ -292,7 +307,7 @@ func TestChannelForwardUnpinnerBootstrapSkipsBacklog(t *testing.T) {
 	)
 	unpinner := newChannelForwardUnpinner(fake, nil, nil)
 	unpinner.pollTimeoutSec = 0
-	unpinner.retryDelay = 15 * time.Millisecond
+	unpinner.retryDelays = []time.Duration{15 * time.Millisecond, 15 * time.Millisecond}
 	unpinner.errorBackoff = 15 * time.Millisecond
 	unpinner.conflictBackoff = 15 * time.Millisecond
 	unpinner.Track("-1002083717355", 1001)
@@ -344,7 +359,7 @@ func TestServiceLinkedGroupUnpinnerEngineIntegration(t *testing.T) {
 		t.Fatalf("expected channel forward unpinner to be initialized")
 	}
 	svc.unpinner.pollTimeoutSec = 0
-	svc.unpinner.retryDelay = 15 * time.Millisecond
+	svc.unpinner.retryDelays = []time.Duration{15 * time.Millisecond, 15 * time.Millisecond}
 	svc.unpinner.errorBackoff = 15 * time.Millisecond
 	svc.unpinner.conflictBackoff = 15 * time.Millisecond
 
@@ -373,7 +388,7 @@ func TestServiceLinkedGroupUnpinnerEngineIntegration(t *testing.T) {
 	svc.StartLinkedGroupUnpinner(ctx)
 
 	waitForUnpinCall(t, fake, "-1002719071228", 5501)
-	waitForUnpinCall(t, fake, "-1002719071228", 5501)
+	time.Sleep(50 * time.Millisecond)
 
 	closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer closeCancel()
@@ -386,4 +401,208 @@ func TestServiceLinkedGroupUnpinnerEngineIntegration(t *testing.T) {
 	if got := fake.getCallCount(); got != 3 {
 		t.Fatalf("expected 3 getUpdates calls (idempotent Start), got %d", got)
 	}
+}
+
+func TestChannelForwardUnpinnerBuffersOutOfOrderUpdateUntilTrack(t *testing.T) {
+	fake := newFakeLinkedGroupTelegram()
+	unpinner := newChannelForwardUnpinner(fake, nil, nil)
+	defer unpinner.Close(context.Background())
+
+	unpinner.HandleUpdate(context.Background(), forwardedGroupUpdate(1, 5501, 1001))
+	select {
+	case call := <-fake.unpinCh:
+		t.Fatalf("unpin must wait for Track, got %+v", call)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	unpinner.Track("-1002083717355", 1001)
+	waitForUnpinCall(t, fake, "-1002719071228", 5501)
+}
+
+func TestChannelForwardUnpinnerBufferRechecksTrackedAfterFallbackGap(t *testing.T) {
+	fake := newFakeLinkedGroupTelegram()
+	unpinner := newChannelForwardUnpinner(fake, nil, nil)
+	defer unpinner.Close(context.Background())
+
+	unpinner.fallbackMatcher = func(originChatID string, _ *telegram.IncomingMessage) bool {
+		unpinner.Track(originChatID, 1001)
+		return false
+	}
+	unpinner.HandleUpdate(context.Background(), forwardedGroupUpdate(1, 5501, 1001))
+	waitForUnpinCall(t, fake, "-1002719071228", 5501)
+
+	unpinner.mu.Lock()
+	pending := len(unpinner.pendingForwards)
+	tracked := len(unpinner.tracked)
+	unpinner.mu.Unlock()
+	if pending != 0 || tracked != 0 {
+		t.Fatalf("expected no stale pending/tracked entries, pending=%d tracked=%d", pending, tracked)
+	}
+}
+
+func TestChannelForwardUnpinnerRestoresTrackedFromSQLiteAfterRestart(t *testing.T) {
+	mh := openTestMediaHubDB(t)
+	fake1 := newFakeLinkedGroupTelegram()
+	u1 := newChannelForwardUnpinner(fake1, nil, nil, mh)
+	u1.initPersistence()
+	u1.Track("-1002083717355", 1001)
+	if got := countUnpinTrackedRows(t, mh); got != 1 {
+		t.Fatalf("expected 1 persisted tracked row, got %d", got)
+	}
+	if err := u1.Close(context.Background()); err != nil {
+		t.Fatalf("close first unpinner: %v", err)
+	}
+
+	fake2 := newFakeLinkedGroupTelegram()
+	u2 := newChannelForwardUnpinner(fake2, nil, nil, mh)
+	u2.initPersistence()
+	defer u2.Close(context.Background())
+
+	u2.mu.Lock()
+	tracked := len(u2.tracked)
+	u2.mu.Unlock()
+	if tracked != 1 {
+		t.Fatalf("expected 1 restored tracked entry, got %d", tracked)
+	}
+
+	u2.HandleUpdate(context.Background(), forwardedGroupUpdate(2, 5501, 1001))
+	waitForUnpinCall(t, fake2, "-1002719071228", 5501)
+	if got := countUnpinTrackedRows(t, mh); got != 0 {
+		t.Fatalf("expected persisted row removed after match, got %d", got)
+	}
+}
+
+func TestChannelForwardUnpinnerFallbackMatcherOnlyAcceptsMediaHubCards(t *testing.T) {
+	tests := []struct {
+		name          string
+		configChatID  string
+		defaultChatID string
+		text          string
+		wantUnpin     bool
+	}{
+		{
+			name:         "configured channel library card",
+			configChatID: "-1002083717355",
+			text:         "✅ 入库完成 · 超巡！超条前辈 (2026)",
+			wantUnpin:    true,
+		},
+		{
+			name:         "configured channel manual announcement",
+			configChatID: "-1002083717355",
+			text:         "📔更新12月18日最新...",
+			wantUnpin:    false,
+		},
+		{
+			name:          "unconfigured channel library card",
+			defaultChatID: "-1009999999999",
+			text:          "✅ 入库完成 · 超巡！超条前辈 (2026)",
+			wantUnpin:     false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeLinkedGroupTelegram()
+			fake.defaultChatID = tc.defaultChatID
+			svc := NewEngine(Config{
+				TGChatID:                 tc.configChatID,
+				EpisodeDebounceWindow:    -1,
+				LibraryNotifyDeleteAfter: -1,
+			}, Dependencies{Telegram: fake})
+			if svc.unpinner == nil {
+				t.Fatalf("expected unpinner")
+			}
+			svc.unpinner.retryDelays = []time.Duration{15 * time.Millisecond, 15 * time.Millisecond}
+
+			upd := forwardedGroupUpdate(3, 5501, 1001)
+			upd.Message.Caption = tc.text
+			svc.HandleTelegramUpdate(context.Background(), upd)
+
+			if tc.wantUnpin {
+				waitForUnpinCall(t, fake, "-1002719071228", 5501)
+			} else {
+				select {
+				case call := <-fake.unpinCh:
+					t.Fatalf("unexpected unpin call: %+v", call)
+				case <-time.After(100 * time.Millisecond):
+				}
+				if got := fake.unpinCount(); got != 0 {
+					t.Fatalf("expected no unpin calls, got %d", got)
+				}
+			}
+			if err := svc.Close(context.Background()); err != nil {
+				t.Fatalf("close service: %v", err)
+			}
+		})
+	}
+}
+
+func TestChannelForwardUnpinnerRetriesTransientUnpinFailures(t *testing.T) {
+	tests := []struct {
+		name      string
+		errs      []error
+		wantCalls int
+	}{
+		{
+			name:      "initial success still runs retry passes",
+			errs:      nil,
+			wantCalls: 3,
+		},
+		{
+			name:      "transient initial failure recovers on retry_1 and still runs retry_2",
+			errs:      []error{errors.New("Bad Gateway"), nil, nil},
+			wantCalls: 3,
+		},
+		{
+			name:      "succeeds on retry_2",
+			errs:      []error{errors.New("Bad Gateway"), errors.New("Bad Gateway"), nil},
+			wantCalls: 3,
+		},
+		{
+			name:      "permanent not enough rights stops after initial",
+			errs:      []error{errors.New("Bad Request: not enough rights to manage chat")},
+			wantCalls: 1,
+		},
+		{
+			name:      "permanent chat not found stops after retry_1",
+			errs:      []error{errors.New("Bad Gateway"), errors.New("Bad Request: chat not found")},
+			wantCalls: 2,
+		},
+		{
+			name:      "permanent message_id_invalid stops after initial",
+			errs:      []error{errors.New("Bad Request: MESSAGE_ID_INVALID")},
+			wantCalls: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeLinkedGroupTelegram()
+			fake.unpinErrs = append([]error(nil), tc.errs...)
+			unpinner := newChannelForwardUnpinner(fake, nil, nil)
+			unpinner.retryDelays = []time.Duration{15 * time.Millisecond, 15 * time.Millisecond}
+			unpinner.Track("-1002083717355", 1001)
+			unpinner.HandleUpdate(context.Background(), forwardedGroupUpdate(4, 5501, 1001))
+
+			for i := 0; i < tc.wantCalls; i++ {
+				waitForUnpinCall(t, fake, "-1002719071228", 5501)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if got := fake.unpinCount(); got != tc.wantCalls {
+				t.Fatalf("expected %d unpin calls, got %d", tc.wantCalls, got)
+			}
+			if err := unpinner.Close(context.Background()); err != nil {
+				t.Fatalf("close unpinner: %v", err)
+			}
+		})
+	}
+}
+
+func countUnpinTrackedRows(t *testing.T, mh *db.SQLiteDB) int {
+	t.Helper()
+	var n int
+	if err := mh.Writer.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM tg_unpin_tracked`).Scan(&n); err != nil {
+		t.Fatalf("count tg_unpin_tracked: %v", err)
+	}
+	return n
 }
