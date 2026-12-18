@@ -577,9 +577,9 @@ async function init() {
     // 页面隐藏或离线时由共享运行时自动暂停，避免后台标签持续占用接口。
     window.AppRuntime?.every('dashboard.system-monitor', fetchSystemMonitor, 30000, { silent: true, maxBackoff: 4 });
 
-    // ===== 🔥 P2：非核心数据延迟2秒加载（不阻塞首屏） =====
-    setTimeout(() => {
-        if (signal.aborted) return;
+    // ===== 🔥 P2：非核心数据立即并行加载（不再人为延迟2秒） =====
+    // 这些接口本身均为毫秒级，此前延迟 2 秒会让天气/待处理/本周入库在刷新页面后明显慢半拍。
+    if (!signal.aborted) {
         fetchWeather().catch(() => {});
         fetchTodayCalendar().catch(() => {});
         fetchConnectivity().catch(() => {});
@@ -590,7 +590,7 @@ async function init() {
         // 🔥 正在热播：首次加载 + 10秒轮询
         fetchNowPlaying().catch(() => {});
         window.AppRuntime?.every('dashboard.now-playing', fetchNowPlaying, 10000, { silent: true, maxBackoff: 4 });
-    }, 2000);
+    }
 
     // ===== 🔥 P3：延迟加载海报列表（懒加载） =====
     setTimeout(() => {

@@ -168,6 +168,18 @@ function loadWeatherGreeting() {
     });
 }
 
+// 统一应用天气接口响应并写入本地缓存，避免刷新时重复请求。
+function applyWeatherPayload(json, city) {
+    if (!json || json.loading || !json.success || !json.data) return false;
+    const current = (json.data.current_condition || [])[0];
+    if (!current) return false;
+    const forecast = json.data.forecast || [];
+    applyWeatherData(current);
+    applyForecast(forecast);
+    localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify({ data: current, forecast, city, ts: Date.now() }));
+    return true;
+}
+
 // 刷新按钮(带动画)
 function refreshWeatherBtn(btn) {
     const icon = btn.querySelector('i');
@@ -175,10 +187,12 @@ function refreshWeatherBtn(btn) {
 
     icon.classList.add('animate-spin');
 
-    // 强制刷新后端缓存
+    // 强制刷新后端缓存，并直接使用刷新响应渲染，省去二次 GET。
     const city = localStorage.getItem('ep_weather_city') || '北京';
     fetchJSON('/api/system/weather/refresh?city=' + encodeURIComponent(city), { method: 'POST' })
-        .then(() => fetchWeather(true))
+        .then(json => {
+            if (!applyWeatherPayload(json, city)) return fetchWeather(true);
+        })
         .catch(() => fetchWeather(true))
         .finally(() => {
             setTimeout(() => {
@@ -234,26 +248,14 @@ function fetchWeather(forceRefresh = false) {
                 return;
             }
             _weatherRetryCount = 0;
-            if (!json.success || !json.data) throw new Error('no data');
-            const current = json.data.current_condition[0];
-            const forecast = json.data.forecast || [];
-            applyWeatherData(current);
-            applyForecast(forecast);
-            localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify({ data: current, forecast, city, ts: Date.now() }));
+            if (!applyWeatherPayload(json, city)) throw new Error('no data');
         })
         .catch(() => { document.getElementById('weather-desc').textContent = '数据拉取失败'; });
 }
 
 function _weatherBackgroundRefresh(city) {
     fetchJSON(`/api/system/weather?city=${encodeURIComponent(city)}`, { noCache: true })
-        .then(json => {
-            if (json.loading || !json.success || !json.data) return;
-            const current = json.data.current_condition[0];
-            const forecast = json.data.forecast || [];
-            applyWeatherData(current);
-            applyForecast(forecast);
-            localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify({ data: current, forecast, city, ts: Date.now() }));
-        })
+        .then(json => { applyWeatherPayload(json, city); })
         .catch(() => {});
 }
 
