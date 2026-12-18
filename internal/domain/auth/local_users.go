@@ -460,13 +460,9 @@ func (s *Service) handleDeleteLocalUser(w http.ResponseWriter, r *http.Request) 
 
 func (s *Service) handleUpdateAvatar(w http.ResponseWriter, r *http.Request) {
 	p, _ := PrincipalFromContext(r.Context())
-	if p.AuthSource != "local" {
-		writeAuthJSON(w, http.StatusBadRequest, map[string]any{
-			"status":  "error",
-			"message": "Emby 账号暂不支持设置头像，请在 Emby 服务端修改",
-		})
-		return
-	}
+	// Media-server accounts (Emby / FBZ) can also upload an avatar here: FBZ
+	// exposes no user images and Emby avatar writes may be read-only, so the
+	// upload is stored locally in kv_state and served by /api/proxy/user_image.
 	var body struct {
 		Avatar string `json:"avatar"`
 	}
@@ -501,25 +497,39 @@ func (s *Service) handleUpdateAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.writer != nil {
-		if localID, ok := parseLocalUserID(p.UserID); ok {
-			_, err := s.writer.ExecContext(
-				r.Context(),
-				`UPDATE local_users SET avatar = ?, updated_at = ? WHERE id = ?`,
-				avatar, s.now().UTC().Format("2006-01-02 15:04:05"), localID,
-			)
-			if err != nil {
-				writeAuthJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "message": "头像更新失败，请稍后重试"})
-				return
+		if p.AuthSource == "local" {
+			if localID, ok := parseLocalUserID(p.UserID); ok {
+				_, err := s.writer.ExecContext(
+					r.Context(),
+					`UPDATE local_users SET avatar = ?, updated_at = ? WHERE id = ?`,
+					avatar, s.now().UTC().Format("2006-01-02 15:04:05"), localID,
+				)
+				if err != nil {
+					writeAuthJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "message": "头像更新失败，请稍后重试"})
+					return
+				}
+			} else {
+				// Env-configured local-admin stores avatar in kv_state.
+				raw, _ := json.Marshal(avatar)
+				_, _ = s.writer.ExecContext(
+					r.Context(),
+					`INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)
+					 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+					"avatar:"+p.UserID, string(raw), s.now().UTC().Format(time.RFC3339),
+				)
 			}
 		} else {
-			// Env-configured local-admin stores avatar in kv_state.
+			// Emby / FBZ accounts: store the uploaded avatar locally.
 			raw, _ := json.Marshal(avatar)
-			_, _ = s.writer.ExecContext(
+			if _, err := s.writer.ExecContext(
 				r.Context(),
 				`INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)
 				 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
 				"avatar:"+p.UserID, string(raw), s.now().UTC().Format(time.RFC3339),
-			)
+			); err != nil {
+				writeAuthJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "message": "头像更新失败，请稍后重试"})
+				return
+			}
 		}
 	}
 	writeAuthJSON(w, http.StatusOK, map[string]any{
@@ -557,7 +567,7 @@ func (s *Service) handleGetAvatar(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	http.Redirect(w, r, "/static/img/logo-app.png", http.StatusFound)
+	http.Redirect(w, r, "/static/img/avatar-default.svg", http.StatusFound)
 }
 
 func (s *Service) handleGetPermissions(w http.ResponseWriter, r *http.Request) {

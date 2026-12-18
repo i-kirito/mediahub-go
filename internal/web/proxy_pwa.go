@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -34,9 +35,11 @@ const (
 	pwaConfigKVKey         = "pwa_config"
 	defaultPWAAppName      = "用户中心 - MediaHub"
 	defaultPWAAppShortName = "用户中心"
-	// defaultUserAvatarURL matches the legacy Python /api/proxy/user_image fallback
-	// (302 redirect) when Emby has no avatar or the image lookup fails.
-	defaultUserAvatarURL = "https://img.hotimg.com/a444d32a033994d5b.png"
+	// defaultUserAvatarURL is the local fallback when a user has no uploaded
+	// avatar and the media server has no user image. The legacy Python build
+	// pointed at an external image host whose link later turned into a
+	// placeholder SVG, so keep this served from our own static assets.
+	defaultUserAvatarURL = "/static/img/avatar-default.svg"
 )
 
 var (
@@ -582,6 +585,12 @@ func (h *proxyPWAHandler) serveUserImage(w http.ResponseWriter, r *http.Request,
 		http.Redirect(w, r, defaultUserAvatarURL, http.StatusFound)
 		return
 	}
+	// Locally uploaded avatars take precedence. FBZ exposes no user images at
+	// all (PrimaryImageTag is null and /Users/{id}/Images/Primary returns 404),
+	// so MediaHub stores user uploads itself in kv_state.
+	if h.serveStoredUserAvatar(w, r, userID) {
+		return
+	}
 	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 	if tag != "" && !safeEmbyIDRe.MatchString(tag) {
 		tag = ""
@@ -597,6 +606,46 @@ func (h *proxyPWAHandler) serveUserImage(w http.ResponseWriter, r *http.Request,
 	if !h.proxyEmbyImage(w, r, cacheKey, rel) {
 		http.Redirect(w, r, defaultUserAvatarURL, http.StatusFound)
 	}
+}
+
+// serveStoredUserAvatar writes a locally stored (uploaded) avatar for userID.
+// It returns false when no stored avatar exists or it cannot be decoded, so the
+// caller falls back to the media server image and then the default avatar.
+func (h *proxyPWAHandler) serveStoredUserAvatar(w http.ResponseWriter, r *http.Request, userID string) bool {
+	if h.deps.DB == nil || h.deps.DB.MediaHub == nil || h.deps.DB.MediaHub.Reader == nil {
+		return false
+	}
+	var raw string
+	if err := h.deps.DB.MediaHub.Reader.QueryRowContext(
+		r.Context(),
+		`SELECT value_json FROM kv_state WHERE key = ?`,
+		"avatar:"+userID,
+	).Scan(&raw); err != nil || strings.TrimSpace(raw) == "" {
+		return false
+	}
+	var avatar string
+	if json.Unmarshal([]byte(raw), &avatar) != nil {
+		avatar = strings.TrimSpace(raw)
+	}
+	if !strings.HasPrefix(avatar, "data:image/") {
+		return false
+	}
+	comma := strings.IndexByte(avatar, ',')
+	if comma <= 0 {
+		return false
+	}
+	meta := avatar[len("data:"):comma]
+	mimeType := strings.SplitN(meta, ";", 2)[0]
+	decoded, err := base64.StdEncoding.DecodeString(avatar[comma+1:])
+	if err != nil || len(decoded) == 0 {
+		return false
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Cache-Control", "private, max-age=60")
+	w.Header().Set("X-Avatar-Source", "upload")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(decoded)
+	return true
 }
 
 func (h *proxyPWAHandler) handleClearProxyCache(w http.ResponseWriter, r *http.Request) {
