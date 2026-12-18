@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	tg "github.com/amarnathcjd/gogram/telegram"
 	"mediahub-go/internal/domain/resources"
 )
 
@@ -35,7 +36,7 @@ func TestTelethonSessionImport(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	fromDB, err := ImportSQLite(context.Background(), path, 123)
+	fromDB, err := ImportSQLite(context.Background(), dir, path, 123)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,11 +66,27 @@ func TestTelethonSessionImport(t *testing.T) {
 	if err = f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"fake.session", dir + "/../" + filepath.Base(dir) + "/fake.session", alias, oversized, dir} {
-		result, err := ImportSQLite(context.Background(), bad, 123)
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "outside.session")
+	if data, err := os.ReadFile(path); err != nil || os.WriteFile(outsideFile, data, 0600) != nil {
+		t.Fatal("could not prepare outside session")
+	}
+	escapeLink := filepath.Join(dir, "escape.session")
+	if err = os.Symlink(outsideFile, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+	badMagic := filepath.Join(dir, "badmagic.session")
+	if err = os.WriteFile(badMagic, []byte("not-a-sqlite-database-header"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"fake.session", dir + "/../" + filepath.Base(dir) + "/fake.session", alias, escapeLink, outsideFile, badMagic, oversized, dir} {
+		result, err := ImportSQLite(context.Background(), dir, bad, 123)
 		if err == nil || result != "" || strings.Contains(err.Error(), bad) {
-			t.Fatal("invalid path was accepted or echoed")
+			t.Fatalf("invalid path %q was accepted or echoed: %v", bad, err)
 		}
+	}
+	if result, err := ImportSQLite(context.Background(), "", path, 123); err == nil || result != "" {
+		t.Fatal("empty allowedRoot was accepted")
 	}
 	for _, bad := range []string{"1BvX", "1AA", "invalid-secret"} {
 		if out, err := ImportString(bad, 123); out != "" || !errors.Is(err, ErrSession) || strings.Contains(err.Error(), bad) {
@@ -267,4 +284,123 @@ func TestSearchTimeoutClosesConversation(t *testing.T) {
 	if _, err := e.Search(context.Background(), cfg, resources.Query{Title: "Severance"}); !errors.Is(err, context.DeadlineExceeded) || !closed {
 		t.Fatalf("timeout=%v closed=%v", err, closed)
 	}
+}
+
+func TestFindReplyAscendingAndIgnoresURLButtons(t *testing.T) {
+	const botID int64 = 999
+	mkMsg := func(id int32, text string, markup tg.ReplyMarkup) *tg.MessageObj {
+		return &tg.MessageObj{
+			ID:          id,
+			Message:     text,
+			PeerID:      &tg.PeerUser{UserID: botID},
+			FromID:      &tg.PeerUser{UserID: botID},
+			ReplyMarkup: markup,
+		}
+	}
+	urlOnlyMarkup := &tg.ReplyInlineMarkup{
+		Rows: []*tg.KeyboardButtonRow{{Buttons: []tg.KeyboardButton{&tg.KeyboardButtonURL{Text: "加入频道", URL: "https://t.me/example"}}}},
+	}
+	pageMarkup := &tg.ReplyInlineMarkup{
+		Rows: []*tg.KeyboardButtonRow{{Buttons: []tg.KeyboardButton{&tg.KeyboardButtonCallback{Text: "下一页", Data: []byte("page:0123456789abcdef:2")}}}},
+	}
+
+	// 1. Placeholder with URL button only must NOT be treated as terminal.
+	if _, ok := findReply([]tg.Message{mkMsg(101, "正在搜索，请稍候...", urlOnlyMarkup)}, botID, 100, nil); ok {
+		t.Fatal("placeholder with URL button prematurely matched")
+	}
+
+	// 2. Descending history from Telegram: ascending scan must pick msg 101 before msg 102.
+	rows := []tg.Message{
+		mkMsg(102, "推广 Severance https://115.com/s/promo", urlOnlyMarkup),
+		mkMsg(101, "第 1 页\nSeverance https://115.com/s/real", pageMarkup),
+	}
+	got, ok := findReply(rows, botID, 100, nil)
+	if !ok || got.ID != 101 || !strings.Contains(got.Text, "real") {
+		t.Fatalf("expected msg 101, got %+v ok=%v", got, ok)
+	}
+
+	// 3. Pagination: edited in-place msg 101 must match ahead of newer msg 102.
+	prev := &Message{ID: 101, Text: "第 1 页\nSeverance https://115.com/s/real"}
+	editedRows := []tg.Message{
+		mkMsg(102, "广告 Severance https://115.com/s/ad", urlOnlyMarkup),
+		mkMsg(101, "第 2 页\nSeverance https://115.com/s/page2", pageMarkup),
+	}
+	got2, ok := findReply(editedRows, botID, 100, prev)
+	if !ok || got2.ID != 101 || !strings.Contains(got2.Text, "page2") {
+		t.Fatalf("expected in-place edited msg 101, got %+v ok=%v", got2, ok)
+	}
+
+	// 4. Message with only pagination callback button matching pageData is terminal.
+	got3, ok := findReply([]tg.Message{mkMsg(101, "结果如下", pageMarkup)}, botID, 100, nil)
+	if !ok || got3.ID != 101 {
+		t.Fatalf("pagination callback button did not match: %+v ok=%v", got3, ok)
+	}
+}
+
+func TestConnectTimeoutBounds(t *testing.T) {
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelShort()
+	if _, err := connectTimeout(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("sub-200ms remaining got err=%v", err)
+	}
+	longCtx, cancelLong := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelLong()
+	if d, err := connectTimeout(longCtx); err != nil || d != 15*time.Second {
+		t.Fatalf("30s deadline got d=%v err=%v", d, err)
+	}
+	midCtx, cancelMid := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelMid()
+	if d, err := connectTimeout(midCtx); err != nil || d <= 4*time.Second || d > 5*time.Second {
+		t.Fatalf("5s deadline got d=%v err=%v", d, err)
+	}
+}
+
+func TestGogramConnectionsReuseResetAndUnauthorized(t *testing.T) {
+	var connects atomic.Int32
+	var pools GogramConnections
+	pools.connect = func(ctx context.Context, cfg Config) (*gogramConversation, error) {
+		connects.Add(1)
+		if cfg.Session == "bad" {
+			return nil, resources.Unauthorized
+		}
+		raw, err := tg.NewClient(tg.ClientConfig{AppID: cfg.AppID, AppHash: cfg.AppHash, MemorySession: true, NoPreconnect: true, DisableCache: true, NoUpdates: true, LogLevel: tg.LogDisable})
+		if err != nil {
+			return nil, err
+		}
+		tctx, tcancel := context.WithCancel(context.Background())
+		fctx, ffail := context.WithCancelCause(tctx)
+		done := make(chan struct{})
+		close(done)
+		return &gogramConversation{
+			client: &telegramClient{
+				Client:      raw,
+				tunnel:      &tunnelState{stop: tcancel, failure: fctx, fail: ffail},
+				connectDone: done,
+			},
+		}, nil
+	}
+	cfg := Config{AppID: 123, AppHash: "h", Session: "good", Bot: "ayclub_bot"}
+	c1, err := pools.Open(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Closing an inactive/non-TCP fake client triggers release & disconnect cleanly without panic.
+	c1.Close()
+	c1.Close()
+
+	// Unauthorized error is cached per config until Reset or config change.
+	badCfg := cfg
+	badCfg.Session = "bad"
+	if _, err := pools.Open(context.Background(), badCfg); !errors.Is(err, resources.Unauthorized) {
+		t.Fatalf("want Unauthorized, got %v", err)
+	}
+	before := connects.Load()
+	if _, err := pools.Open(context.Background(), badCfg); !errors.Is(err, resources.Unauthorized) || connects.Load() != before {
+		t.Fatalf("rejected session reconnected: connects=%d before=%d err=%v", connects.Load(), before, err)
+	}
+	pools.Reset()
+	if _, err := pools.Open(context.Background(), badCfg); !errors.Is(err, resources.Unauthorized) || connects.Load() != before+1 {
+		t.Fatalf("Reset did not clear rejected state: connects=%d before=%d err=%v", connects.Load(), before, err)
+	}
+	pools.Reset()
 }

@@ -189,7 +189,7 @@ func NewService(opts ...Option) *Service {
 		registryMap: make(map[string]PluginDefinition),
 	}
 	s.aiying.lifetime, s.aiying.stop = context.WithCancel(context.Background())
-	s.aiying.engine = aiying.NewEngine(aiying.OpenGogram)
+	s.aiying.engine = aiying.NewEngine(s.aiying.connections.Open)
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -332,6 +332,9 @@ func (s *Service) DisablePlugin(ctx context.Context, id string) (PluginDefinitio
 	}
 	def.Enabled = st.Enabled
 	def.UpdatedAt = st.UpdatedAt
+	if def.ID == aiyingID {
+		s.aiying.connections.Reset()
+	}
 	s.store.appendLog(ctx, def.ID, "info", "plugin disabled")
 	return def, nil
 }

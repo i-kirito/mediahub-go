@@ -1073,13 +1073,17 @@ func (s *Service) handleGapDownload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Source    string `json:"source"`
-		Slug      string `json:"slug"`
-		J         *int   `json:"j"`
-		Idx       *int   `json:"idx"`
-		Magnet    string `json:"magnet"`
-		TargetCID string `json:"target_cid"`
-		FolderCID string `json:"folder_cid"`
+		Source             string `json:"source"`
+		Slug               string `json:"slug"`
+		J                  *int   `json:"j"`
+		Idx                *int   `json:"idx"`
+		Magnet             string `json:"magnet"`
+		TargetCID          string `json:"target_cid"`
+		FolderCID          string `json:"folder_cid"`
+		DryRun             bool   `json:"dry_run"`
+		TMDBID             int64  `json:"tmdb_id"`
+		Season             int    `json:"season"`
+		MarkRequestPending bool   `json:"mark_request_pending"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
@@ -1089,7 +1093,7 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 	source := strings.TrimSpace(body.Source)
 	slug := strings.TrimSpace(body.Slug)
 	if strings.EqualFold(source, "aiying") || strings.HasPrefix(slug, "aiying:") {
-		s.handleAiyingGapDownload(w, r, slug)
+		s.handleAiyingGapDownload(w, r, slug, body.DryRun, body.TMDBID, body.Season, body.MarkRequestPending)
 		return
 	}
 	if source == "" && strings.HasPrefix(slug, "hhkan:") {

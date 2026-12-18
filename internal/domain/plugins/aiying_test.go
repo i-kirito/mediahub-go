@@ -166,3 +166,69 @@ func TestHDHiveResourceFiltersOnPointsAndAuthorization(t *testing.T) {
 		t.Fatalf("unauthorized got %v", err)
 	}
 }
+
+func TestAiyingProxyURLEncryptedMaskedClearedAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	// Without secret key, saving non-empty proxy_url must fail closed.
+	noKey := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := noKey.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := noKey.SavePluginConfig(ctx, "aiying", map[string]any{"proxy_url": "socks5://user:pass@127.0.0.1:1080"}, "admin"); !errors.Is(err, ErrEncryptionKeyRequired) {
+		t.Fatalf("expected ErrEncryptionKeyRequired without key, got %v", err)
+	}
+
+	s := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithSecretKey([]byte("proxy-key-fixture")))
+	const secretProxy = "socks5://proxyuser:proxypass@127.0.0.1:1080"
+	view, err := s.SavePluginConfig(ctx, "aiying", map[string]any{"proxy_url": secretProxy}, "admin")
+	if err != nil {
+		t.Fatalf("save proxy_url: %v", err)
+	}
+	if view.Config["proxy_url"] != "****" {
+		t.Fatalf("credentialed proxy not masked in view: %v", view.Config["proxy_url"])
+	}
+	raw, err := s.store.getRawConfig(ctx, "aiying")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedProxy, _ := raw.Config["proxy_url"].(string)
+	if !strings.HasPrefix(storedProxy, encPrefix) || strings.Contains(storedProxy, "proxypass") {
+		t.Fatalf("proxy_url not encrypted at rest: %q", storedProxy)
+	}
+	cfg, err := s.aiyingConfig(ctx)
+	if err != nil || cfg.Proxy != secretProxy {
+		t.Fatalf("decrypted proxy=%q err=%v", cfg.Proxy, err)
+	}
+	// Sending "****" placeholder must preserve existing encrypted proxy.
+	if _, err := s.SavePluginConfig(ctx, "aiying", map[string]any{"proxy_url": "****", "max_pages": 5}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = s.aiyingConfig(ctx)
+	if err != nil || cfg.Proxy != secretProxy {
+		t.Fatalf("placeholder overwrote proxy: %q %v", cfg.Proxy, err)
+	}
+	// clear_secrets: true must also clear proxy_url.
+	cleared, err := s.SavePluginConfig(ctx, "aiying", map[string]any{"clear_secrets": true}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Config["proxy_url"] != "" {
+		t.Fatalf("clear_secrets did not clear proxy_url view: %v", cleared.Config["proxy_url"])
+	}
+	rawAfter, _ := s.store.getRawConfig(ctx, "aiying")
+	if got, _ := rawAfter.Config["proxy_url"].(string); got != "" {
+		t.Fatalf("clear_secrets did not clear stored proxy_url: %q", got)
+	}
+
+	// Verify IsCloud115DryRun reflects cloud115 dry_run setting.
+	if !s.IsCloud115DryRun(ctx) {
+		t.Fatal("cloud115 should default to dry_run=true")
+	}
+	if _, err := s.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if s.IsCloud115DryRun(ctx) {
+		t.Fatal("IsCloud115DryRun should be false when cloud115 dry_run=false")
+	}
+}

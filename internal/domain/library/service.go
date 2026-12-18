@@ -171,9 +171,10 @@ type Service struct {
 	cms               CMSClient
 	cloud115          Cloud115Client
 	gapResources      []GapResourceSearcher
-	resourceRouter    *resources.MultiSourceRouter
-	aiyingTransfers   AiyingTransfers
-	aiyingTransferMu  sync.Mutex
+	resourceRouter     *resources.MultiSourceRouter
+	aiyingTransfers    AiyingTransfers
+	markRequestPending func(context.Context, int64, int) error
+	aiyingTransferMu   sync.Mutex
 	fbz               FBZMissingClient
 	fbzCache          fbzGapCache
 	gapOffline        GapOfflineSubmitter

@@ -19,6 +19,7 @@ const (
 	selfScan     = "self_scan"
 	fbzCacheTTL  = time.Minute
 	fbzPageLimit = 100
+	fbzMaxItems  = 20000
 )
 
 type FBZMissingClient interface {
@@ -76,6 +77,7 @@ func (s *Service) fbzGaps(ctx context.Context, refresh bool) ([]GapRecord, emby.
 		cache.rows, cache.summary, cache.fetched = rows, summary, s.nowFn().UTC()
 	}
 	rows := slices.Clone(cache.rows)
+	rows = s.filterFBZIgnored(ctx, rows)
 	marks, err := s.ListTransferMarks(ctx)
 	if err != nil {
 		return nil, cache.summary, cache.fetched, errors.New("无法读取本地转存标记")
@@ -113,6 +115,58 @@ func (s *Service) fbzGaps(ctx context.Context, refresh bool) ([]GapRecord, emby.
 	return rows, cache.summary, cache.fetched, nil
 }
 
+func (s *Service) filterFBZIgnored(ctx context.Context, rows []GapRecord) []GapRecord {
+	if s.dbReader == nil || len(rows) == 0 {
+		return rows
+	}
+	type epKey struct {
+		series          string
+		season, episode int
+	}
+	ignoredSeries := map[string]bool{}
+	ignoredEpisodes := map[epKey]bool{}
+	if qRows, err := s.dbReader.QueryContext(ctx, `SELECT COALESCE(series_id, ''), COALESCE(season_number, 0), COALESCE(episode_number, 0) FROM gap_records WHERE status IN (1, 2)`); err == nil {
+		for qRows.Next() {
+			var sid string
+			var season, episode int
+			if qRows.Scan(&sid, &season, &episode) == nil {
+				sid = strings.TrimSpace(sid)
+				if sid == "" {
+					continue
+				}
+				if season < 0 || episode < 0 {
+					ignoredSeries[sid] = true
+				} else {
+					ignoredEpisodes[epKey{sid, season, episode}] = true
+				}
+			}
+		}
+		_ = qRows.Close()
+	}
+	if qRows, err := s.dbReader.QueryContext(ctx, `SELECT COALESCE(series_id, '') FROM gap_perfect_series`); err == nil {
+		for qRows.Next() {
+			var sid string
+			if qRows.Scan(&sid) == nil {
+				if sid = strings.TrimSpace(sid); sid != "" {
+					ignoredSeries[sid] = true
+				}
+			}
+		}
+		_ = qRows.Close()
+	}
+	if len(ignoredSeries) == 0 && len(ignoredEpisodes) == 0 {
+		return rows
+	}
+	filtered := make([]GapRecord, 0, len(rows))
+	for _, item := range rows {
+		if ignoredSeries[item.SeriesID] || ignoredEpisodes[epKey{item.SeriesID, item.SeasonNumber, item.EpisodeNumber}] {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
 func fetchFBZGaps(ctx context.Context, client FBZMissingClient) ([]GapRecord, emby.FBZMissingSummary, error) {
 	summary, err := client.FBZMissingSummary(ctx)
 	if err != nil {
@@ -143,6 +197,9 @@ func fetchFBZGaps(ctx context.Context, client FBZMissingClient) ([]GapRecord, em
 			key := episodeKey{id, item.Season, item.Episode}
 			if seen[key] {
 				continue
+			}
+			if len(rows) >= fbzMaxItems {
+				return nil, summary, errors.New("FBZ 原生缺集数量超过安全上限")
 			}
 			seen[key] = true
 			rows = append(rows, GapRecord{

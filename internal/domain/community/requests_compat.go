@@ -1163,13 +1163,14 @@ func (s *Service) handleAdminAIOneClickExecute(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var body struct {
-		TMDBID     int64  `json:"tmdb_id"`
-		Season     int    `json:"season"`
-		MediaType  string `json:"media_type"`
-		Title      string `json:"title"`
-		DryRun     bool   `json:"dry_run"`
-		Slug       string `json:"slug"`
-		HDHiveSlug string `json:"hdhive_slug"`
+		TMDBID             int64  `json:"tmdb_id"`
+		Season             int    `json:"season"`
+		MediaType          string `json:"media_type"`
+		Title              string `json:"title"`
+		DryRun             bool   `json:"dry_run"`
+		Slug               string `json:"slug"`
+		HDHiveSlug         string `json:"hdhive_slug"`
+		MarkRequestPending bool   `json:"mark_request_pending"`
 	}
 	if err := decodeRequiredJSON(r, &body); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
@@ -1177,7 +1178,7 @@ func (s *Service) handleAdminAIOneClickExecute(w http.ResponseWriter, r *http.Re
 	}
 	slug := firstNonEmptyStr(body.Slug, body.HDHiveSlug)
 	if strings.HasPrefix(slug, "aiying:") {
-		s.sendAiyingRequestResource(w, r, slug, body.DryRun)
+		s.sendAiyingRequestResource(w, r, slug, body.DryRun, body.TMDBID, body.Season, body.MarkRequestPending)
 		return
 	}
 	if body.TMDBID <= 0 {
@@ -1364,20 +1365,21 @@ func (s *Service) handleAdminAutoStatus(w http.ResponseWriter, r *http.Request) 
 			mp = moviePilotStatusError()
 		}
 		state := AutoStatusState{MP: mp, HDHive: hdhiveStatusError(), CheckedAt: checkedAt}
-		if s.resourceRouter != nil {
-			out := s.resourceRouter.Search(r.Context(), resources.Query{
+		// Background 30s polling must never trigger live Telegram bot searches via Aiying;
+		// only explicit admin resource search endpoints route through Aiying.
+		if s.resourceRouter != nil && s.resourceRouter.HDHive != nil {
+			hdOnly := resources.MultiSourceRouter{
+				Order:        func(context.Context) string { return "hdhive_only" },
+				HDHive:       s.resourceRouter.HDHive,
+				AcceptHDHive: s.resourceRouter.AcceptHDHive,
+			}
+			out := hdOnly.Search(r.Context(), resources.Query{
 				Title: item.Title, TMDBID: int(item.TMDBID), MediaType: item.MediaType, Season: item.Season, Episodes: item.Episodes, Limit: 20,
 			})
 			state.Resources = &out
 			state.MatchedProvider = out.MatchedProvider
 			if _, attempted := out.Reasons[resources.HDHive]; !attempted || out.HDHiveRows != nil || out.Reasons[resources.HDHive] == resources.NoMatch {
 				state.HDHive = hdhiveStatus(out.HDHiveRows, item.Season, item.Episodes)
-			}
-			if out.MatchedProvider == resources.Aiying {
-				state.Aiying = out.Items
-				state.HDHive = map[string]any{"status": "available", "label": "爱影有 " + strconv.Itoa(len(out.Items)) + " 条资源",
-					"detail": "支持 115 转存或离线", "count": len(out.Items), "valid_count": len(out.Items), "matched_count": len(out.Items),
-					"matched_provider": resources.Aiying}
 			}
 		} else if s.autoStatus != nil {
 			results, err := s.autoStatus.HDHiveResults(r.Context(), item)

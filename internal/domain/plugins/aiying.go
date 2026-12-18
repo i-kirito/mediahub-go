@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -34,6 +35,8 @@ type aiyingRuntime struct {
 	quotaLoaded        bool
 	mu                 sync.RWMutex
 	proxy              string
+	importRoot         string
+	connections        aiying.GogramConnections
 	engine             *aiying.Engine
 	knownAuthorization atomic.Int32
 	pending            *aiyingLogin
@@ -54,6 +57,16 @@ type aiyingCacheEntry struct {
 
 func WithAiyingProxy(proxy string) Option {
 	return func(s *Service) { s.aiying.proxy = strings.TrimSpace(proxy) }
+}
+
+func WithAiyingDataDir(dataDir string) Option {
+	return func(s *Service) {
+		if strings.TrimSpace(dataDir) != "" {
+			if absolute, err := filepath.Abs(dataDir); err == nil {
+				s.aiying.importRoot = filepath.Join(absolute, "plugin-data", "aiying", "imports")
+			}
+		}
+	}
 }
 
 func WithAiyingConversation(open aiying.OpenConversation) Option {
@@ -77,7 +90,7 @@ func (s *Service) aiyingConfig(ctx context.Context) (aiying.Config, error) {
 	}
 	stringValue := func(key string) string {
 		value, _ := row.Config[key].(string)
-		if isSensitiveField(key) {
+		if isSensitiveField(key) || key == "proxy_url" {
 			value, _ = s.cipher.decrypt(value)
 		}
 		return strings.TrimSpace(value)
@@ -137,10 +150,12 @@ func (s *Service) aiyingConfigView(stored map[string]any, enabled bool) map[stri
 	cfg["has_session"], _ = cfg["has_session_string"].(bool)
 	cfg["enabled"] = enabled
 	// A proxy URL can carry proxy credentials.
-	proxy, _ := cfg["proxy_url"].(string)
-	if strings.Contains(proxy, "@") {
-		cfg["proxy_url"] = "****"
+	rawProxy, _ := stored["proxy_url"].(string)
+	proxy, ok := s.cipher.decrypt(rawProxy)
+	if !ok || strings.Contains(proxy, "@") {
+		proxy = "****"
 	}
+	cfg["proxy_url"] = proxy
 	return cfg
 }
 
@@ -213,6 +228,14 @@ func (s *Service) saveAiyingConfigLocked(ctx context.Context, incoming map[strin
 		}
 		values["session_string"] = v
 	}
+	proxy, replaceProxy := values["proxy_url"].(string)
+	delete(values, "proxy_url")
+	clearSecrets, _ := values["clear_secrets"].(bool)
+	if clearSecrets {
+		values["clear_api_hash"] = true
+		values["clear_session_string"] = true
+		proxy, replaceProxy = "", true
+	}
 	existing, err := s.store.getRawConfig(ctx, aiyingID)
 	if err != nil {
 		return PluginConfigView{}, err
@@ -221,11 +244,23 @@ func (s *Service) saveAiyingConfigLocked(ctx context.Context, incoming map[strin
 	if err != nil {
 		return PluginConfigView{}, err
 	}
+	// Migrate an existing plaintext proxy on the next settings write.
+	if raw, _ := existing.Config["proxy_url"].(string); !replaceProxy && raw != "" && !strings.HasPrefix(raw, encPrefix) {
+		proxy, replaceProxy = raw, true
+	}
+	if replaceProxy {
+		sealed, err := s.cipher.encrypt(proxy)
+		if err != nil {
+			return PluginConfigView{}, err
+		}
+		merged["proxy_url"] = sealed
+	}
 	saved, err := s.store.saveRawConfigWithState(ctx, aiyingID, merged, strings.TrimSpace(actor), enabled)
 	if err != nil {
 		return PluginConfigView{}, err
 	}
 	s.aiying.pending = nil
+	s.aiying.connections.Reset()
 	s.aiying.knownAuthorization.Store(0)
 	s.clearAiyingCache()
 	if enabled != nil {
@@ -245,6 +280,7 @@ func (s *Service) clearAiyingCache() {
 func (s *Service) CloseAiying() {
 	s.aiying.stop()
 	s.aiying.engine.Close()
+	s.aiying.connections.Reset()
 }
 
 func (s *Service) AiyingReady(ctx context.Context) bool {
@@ -270,6 +306,7 @@ func (s *Service) SearchAiying(ctx context.Context, q resources.Query) ([]map[st
 	rows, err := s.aiying.engine.Search(ctx, cfg, q)
 	if errors.Is(err, resources.Unauthorized) && cfg.Session != "" && cfg.AppID > 0 && cfg.AppHash != "" {
 		s.aiying.knownAuthorization.Store(-1)
+		return nil, err
 	}
 	if err != nil && len(rows) == 0 {
 		return nil, err
@@ -330,6 +367,10 @@ func (s *Service) AiyingCandidate(slug string) (resources.TransferCandidate, boo
 		return resources.TransferCandidate{}, false
 	}
 	return entry.hit, true
+}
+
+func (s *Service) IsCloud115DryRun(ctx context.Context) bool {
+	return s.dryRun || s.configBool(ctx, "cloud115", "dry_run", true)
 }
 
 func (s *Service) TransferAiying(ctx context.Context, c resources.TransferCandidate) (map[string]any, error) {
@@ -429,7 +470,7 @@ func (s *Service) handleAiyingLogin(action string) http.HandlerFunc {
 			if (body.Path == "") == (body.Session == "") {
 				err = aiying.ErrSession
 			} else if body.Path != "" {
-				session, err = aiying.ImportSQLite(ctx, body.Path, cfg.AppID)
+				session, err = aiying.ImportSQLite(ctx, s.aiying.importRoot, body.Path, cfg.AppID)
 			} else {
 				session, err = aiying.ImportString(body.Session, cfg.AppID)
 			}

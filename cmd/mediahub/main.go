@@ -724,6 +724,7 @@ func run() error {
 		plugins.WithUserDirectory(web.NewEmbyUserDirAdapter(embyClient, stage3DryRun)),
 		plugins.WithTelegramClient(web.NewTGChannelAdapter(cfg.ProxyURL)),
 		plugins.WithAiyingProxy(cfg.ProxyURL),
+		plugins.WithAiyingDataDir(cfg.DataDir),
 		plugins.WithReportProvider(web.NewPlaybackReportAdapter(playbackReader)),
 		plugins.WithLogger(logger),
 	)
@@ -755,6 +756,7 @@ func run() error {
 		AcceptHDHive: community.HDHiveResourceMatches,
 	}
 	librarySvc.AttachResourceRouter(resourceRouter, pluginsSvc)
+	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
 	communitySvc.AttachResourceRouter(resourceRouter, librarySvc.TransferAiyingResource)
 
 	// 洗版转存目标目录复用 cloud115 插件的 target_cid（插件服务建好后才能读到）。
@@ -967,6 +969,9 @@ func run() error {
 	}
 
 	cancelRun()
+	pluginsSvc.StopHDHiveAutoCheckin()
+	pluginsSvc.CloseAiying()
+	communitySvc.StopBotRuntime()
 	communitySvc.StopQuickImportWorker()
 	routesReloader.Wait()
 	playbackSyncer.Wait()

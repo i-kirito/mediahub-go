@@ -96,11 +96,49 @@ func TestGapsRouteAiyingTransfersAndDeduplication(t *testing.T) {
 	dry := NewService(WithDryRun(true))
 	dry.AttachResourceRouter(router, p)
 	share, offline := out.Data[0].Slug, out.Data[1].Slug
-	if result, err := dry.TransferAiyingResource(ctx, share); err != nil || result["dry_run"] != true {
+	if result, err := dry.TransferAiyingResource(ctx, share, false); err != nil || result["dry_run"] != true {
 		t.Fatalf("dry run: %#v %v", result, err)
 	}
 	if marks, _ := dry.ListTransferMarks(ctx); len(marks) != 0 || drive.shares != 0 {
 		t.Fatal("dry run caused writes")
+	}
+
+	// P1-6: request-level dry_run=true on POST /api/gaps/download_hdhive must perform zero DB writes.
+	var markMu sync.Mutex
+	var markedTMDB int64
+	var markedSeason int
+	svc.AttachRequestPendingMarker(func(_ context.Context, tmdbID int64, season int) error {
+		markMu.Lock()
+		markedTMDB, markedSeason = tmdbID, season
+		markMu.Unlock()
+		return nil
+	})
+	dryReqRec := httptest.NewRecorder()
+	httpRouter.ServeHTTP(dryReqRec, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"slug":"`+share+`","dry_run":true,"tmdb_id":42,"season":2,"mark_request_pending":true}`)))
+	if dryReqRec.Code != 200 || !strings.Contains(dryReqRec.Body.String(), `"dry_run":true`) {
+		t.Fatalf("request dry_run failed: %d %s", dryReqRec.Code, dryReqRec.Body.String())
+	}
+	if marks, _ := svc.ListTransferMarks(ctx); len(marks) != 0 || drive.shares != 0 || markedTMDB != 0 {
+		t.Fatalf("request dry_run caused writes: marks=%d shares=%d markedTMDB=%d", len(marks), drive.shares, markedTMDB)
+	}
+
+	// P1-6: plugin-level cloud115 dry_run=true must short-circuit BEFORE any gap_transfer_marks write.
+	if _, err := p.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": true, "target_cid": "987"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	pluginDryRec := httptest.NewRecorder()
+	httpRouter.ServeHTTP(pluginDryRec, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"slug":"`+share+`","tmdb_id":42,"season":2,"mark_request_pending":true}`)))
+	if pluginDryRec.Code != 200 || !strings.Contains(pluginDryRec.Body.String(), `"dry_run":true`) {
+		t.Fatalf("plugin dry_run failed: %d %s", pluginDryRec.Code, pluginDryRec.Body.String())
+	}
+	if marks, _ := svc.ListTransferMarks(ctx); len(marks) != 0 || drive.shares != 0 || markedTMDB != 0 {
+		t.Fatalf("plugin dry_run caused writes: marks=%d shares=%d markedTMDB=%d", len(marks), drive.shares, markedTMDB)
+	}
+	// Restore cloud115 dry_run=false for live transfer & deduplication verification.
+	if _, err := p.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "987"}, "test"); err != nil {
+		t.Fatal(err)
 	}
 
 	var wg sync.WaitGroup
@@ -109,13 +147,16 @@ func TestGapsRouteAiyingTransfersAndDeduplication(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			r := httptest.NewRecorder()
-			httpRouter.ServeHTTP(r, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(`{"slug":"`+share+`"}`)))
+			httpRouter.ServeHTTP(r, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(`{"slug":"`+share+`","tmdb_id":42,"season":2,"mark_request_pending":true}`)))
 			if r.Code != 200 {
 				t.Error(r.Body.String())
 			}
 		}()
 	}
 	wg.Wait()
+	if markedTMDB != 42 || markedSeason != 2 {
+		t.Fatalf("mark_request_pending hook not called on live success: tmdb=%d season=%d", markedTMDB, markedSeason)
+	}
 	r := httptest.NewRecorder()
 	httpRouter.ServeHTTP(r, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(`{"source":"aiying","slug":"`+offline+`"}`)))
 	if r.Code != 200 || drive.shares != 1 || drive.offline != 1 {

@@ -6,14 +6,18 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/proxy"
+	"mediahub-go/internal/domain/resources"
 )
 
 type dialTelegram func(context.Context, string) (net.Conn, error)
@@ -21,8 +25,27 @@ type dialTelegram func(context.Context, string) (net.Conn, error)
 // Gogram's synchronous proxy handshake can outlive its RPC timeout. Give it
 // an authenticated local tunnel whose upstream dial and streams share the
 // operation context. The Telegram DC address stays intact in Gogram sessions.
-func startTunnel(parent context.Context, upstream *url.URL) (*url.URL, context.CancelFunc, error) {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+type tunnelState struct {
+	url              *url.URL
+	stop             context.CancelFunc
+	failure          context.Context
+	fail             context.CancelCauseFunc
+	authInvalid      atomic.Bool
+	preventReconnect atomic.Pointer[func()]
+}
+
+func (t *tunnelState) report(err error) {
+	if errors.Is(err, resources.Unauthorized) {
+		t.authInvalid.Store(true)
+	}
+	if prevent := t.preventReconnect.Load(); prevent != nil {
+		(*prevent)()
+	}
+	t.fail(err)
+}
+
+func startTunnel(parent context.Context, upstream *url.URL) (*tunnelState, error) {
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	var dial dialTelegram
 	switch {
 	case upstream == nil:
@@ -36,11 +59,11 @@ func startTunnel(parent context.Context, upstream *url.URL) (*url.URL, context.C
 	default:
 		socks, err := proxy.FromURL(upstream, dialer)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		contextDialer, ok := socks.(proxy.ContextDialer)
 		if !ok {
-			return nil, nil, ErrProxy
+			return nil, ErrProxy
 		}
 		dial = func(ctx context.Context, target string) (net.Conn, error) {
 			return contextDialer.DialContext(ctx, "tcp", target)
@@ -49,14 +72,18 @@ func startTunnel(parent context.Context, upstream *url.URL) (*url.URL, context.C
 
 	var token [24]byte
 	if _, err := rand.Read(token[:]); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	password := base64.RawURLEncoding.EncodeToString(token[:])
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
+	failure, fail := context.WithCancelCause(ctx)
+	state := &tunnelState{stop: cancel, failure: failure, fail: fail,
+		url: &url.URL{Scheme: "http", Host: listener.Addr().String(), User: url.UserPassword("mediahub", password)}}
+	var accepted atomic.Int32
 	expected := "Basic " + base64.StdEncoding.EncodeToString([]byte("mediahub:"+password))
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second,
@@ -74,7 +101,13 @@ func startTunnel(parent context.Context, upstream *url.URL) (*url.URL, context.C
 				http.Error(w, "Invalid DC address", http.StatusForbidden)
 				return
 			}
-			peer, err := dial(r.Context(), r.Host)
+			if accepted.Add(1) > 2 || state.authInvalid.Load() {
+				http.Error(w, "Tunnel connection limit reached", http.StatusForbidden)
+				return
+			}
+			dialCtx, cancelDial := context.WithTimeout(r.Context(), 15*time.Second)
+			peer, err := dial(dialCtx, r.Host)
+			cancelDial()
 			if err != nil {
 				http.Error(w, "Tunnel connection failed", http.StatusBadGateway)
 				return
@@ -96,14 +129,63 @@ func startTunnel(parent context.Context, upstream *url.URL) (*url.URL, context.C
 				_ = peer.Close()
 				close(done)
 			}()
-			_, _ = io.Copy(local, peer)
+			err = copyAbridged(local, peer)
+			if ctx.Err() == nil {
+				if !errors.Is(err, resources.Unauthorized) {
+					err = resources.Failed
+				}
+				state.report(err)
+			}
 			_ = local.Close()
+			_ = peer.Close()
 			<-done
 		}),
 	}
 	context.AfterFunc(ctx, func() { _ = server.Close(); _ = listener.Close() })
 	go func() { _ = server.Serve(listener) }()
-	return &url.URL{Scheme: "http", Host: listener.Addr().String(), User: url.UserPassword("mediahub", password)}, cancel, nil
+	return state, nil
+}
+
+// Inspect each Abridged frame before forwarding its header. Reads may split
+// the length byte and the four-byte transport error across TCP packets.
+func copyAbridged(dst io.Writer, src io.Reader) error {
+	var header [4]byte
+	var code [4]byte
+	for {
+		if _, err := io.ReadFull(src, header[:1]); err != nil {
+			return err
+		}
+		n := 1
+		words := uint32(header[0])
+		if words == 0x7f {
+			if _, err := io.ReadFull(src, header[1:]); err != nil {
+				return err
+			}
+			n = 4
+			words = binary.LittleEndian.Uint32(header[:]) >> 8
+		}
+		if words == 1 {
+			if _, err := io.ReadFull(src, code[:]); err != nil {
+				return err
+			}
+			if int32(binary.LittleEndian.Uint32(code[:])) == -404 {
+				return resources.Unauthorized
+			}
+			if _, err := dst.Write(header[:n]); err != nil {
+				return err
+			}
+			if _, err := dst.Write(code[:]); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := dst.Write(header[:n]); err != nil {
+			return err
+		}
+		if _, err := io.CopyN(dst, src, int64(words)*4); err != nil {
+			return err
+		}
+	}
 }
 
 type bufferedConn struct {
@@ -126,7 +208,7 @@ func dialHTTP(ctx context.Context, dialer *net.Dialer, upstream *url.URL, target
 	}()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	if d, ok := ctx.Deadline(); ok {
 		deadline = minTime(deadline, d)
 	}

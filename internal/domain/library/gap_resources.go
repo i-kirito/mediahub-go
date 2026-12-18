@@ -15,10 +15,15 @@ import (
 type AiyingTransfers interface {
 	AiyingCandidate(string) (resources.TransferCandidate, bool)
 	TransferAiying(context.Context, resources.TransferCandidate) (map[string]any, error)
+	IsCloud115DryRun(context.Context) bool
 }
 
 func (s *Service) AttachResourceRouter(router *resources.MultiSourceRouter, transfer AiyingTransfers) {
 	s.resourceRouter, s.aiyingTransfers = router, transfer
+}
+
+func (s *Service) AttachRequestPendingMarker(fn func(context.Context, int64, int) error) {
+	s.markRequestPending = fn
 }
 
 func (s *Service) ResourceSourceOrder(ctx context.Context) string {
@@ -29,7 +34,7 @@ func (s *Service) ResourceSourceOrder(ctx context.Context) string {
 	return order
 }
 
-func (s *Service) TransferAiyingResource(ctx context.Context, slug string) (map[string]any, error) {
+func (s *Service) TransferAiyingResource(ctx context.Context, slug string, dryRun bool) (map[string]any, error) {
 	if s.aiyingTransfers == nil {
 		return nil, errors.New("爱影转存未配置")
 	}
@@ -37,7 +42,7 @@ func (s *Service) TransferAiyingResource(ctx context.Context, slug string) (map[
 	if !ok || !strings.HasPrefix(slug, "aiying:") {
 		return nil, errors.New("爱影候选已过期，请重新搜索")
 	}
-	if s.dryRun {
+	if dryRun || s.dryRun || s.aiyingTransfers.IsCloud115DryRun(ctx) {
 		return map[string]any{"status": "success", "dry_run": true, "message": "模拟执行，未提交 115", "provider": "aiying"}, nil
 	}
 	s.aiyingTransferMu.Lock()
@@ -116,11 +121,16 @@ func (s *Service) TransferAiyingResource(ctx context.Context, slug string) (map[
 		"resource_kind": candidate.Kind, "message": message}, nil
 }
 
-func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request, slug string) {
-	data, err := s.TransferAiyingResource(r.Context(), slug)
+func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request, slug string, dryRun bool, tmdbID int64, season int, markRequestPending bool) {
+	data, err := s.TransferAiyingResource(r.Context(), slug, dryRun)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"status": "error", "message": err.Error()})
 		return
+	}
+	if markRequestPending && tmdbID > 0 && data["dry_run"] != true && s.markRequestPending != nil {
+		if mErr := s.markRequestPending(r.Context(), tmdbID, season); mErr == nil {
+			data["request_marked_waiting"] = true
+		}
 	}
 	writeJSON(w, http.StatusOK, data)
 }

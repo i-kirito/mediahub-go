@@ -132,3 +132,84 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 		t.Fatal(rec.Body.String())
 	}
 }
+
+type hugeFBZClient struct {
+	pages int
+	per   int
+}
+
+func (c hugeFBZClient) FBZMissingSummary(context.Context) (emby.FBZMissingSummary, error) {
+	return emby.FBZMissingSummary{}, nil
+}
+
+func (c hugeFBZClient) FBZMissingPage(_ context.Context, cursor string) (emby.FBZMissingPage, error) {
+	pageIdx := 0
+	if cursor != "" {
+		_, _ = fmt.Sscanf(cursor, "p%d", &pageIdx)
+	}
+	items := make([]emby.FBZMissingEpisode, 0, c.per)
+	for i := 0; i < c.per; i++ {
+		items = append(items, emby.FBZMissingEpisode{
+			SeriesID: "S1", SeriesTitle: "Huge", Season: pageIdx + 1, Episode: i + 1, Status: "missing",
+		})
+	}
+	next := ""
+	if pageIdx+1 < c.pages {
+		next = fmt.Sprintf("p%d", pageIdx+1)
+	}
+	return emby.FBZMissingPage{Items: items, NextCursor: next}, nil
+}
+
+func TestFBZGapsOverlayLocalIgnoresAndMaxItemsCap(t *testing.T) {
+	mgr := openTestDB(t)
+	ctx := context.Background()
+	const base = "/api/admin/missing-episodes"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case base + "/summary":
+			fmt.Fprint(w, `{"totalMissing":4,"affectedSeriesCount":3,"libraries":[{"id":"L1","name":"TV"}]}`)
+		case base:
+			fmt.Fprint(w, `{"items":[
+				{"seriesId":"S1","seriesTitle":"Show1","seasonNumber":1,"episodeNumber":1,"status":"missing","libraryId":"L1"},
+				{"seriesId":"S1","seriesTitle":"Show1","seasonNumber":1,"episodeNumber":2,"status":"missing","libraryId":"L1"},
+				{"seriesId":"S2","seriesTitle":"IgnoredSeries","seasonNumber":1,"episodeNumber":1,"status":"missing","libraryId":"L1"},
+				{"seriesId":"S3","seriesTitle":"PerfectSeries","seasonNumber":1,"episodeNumber":1,"status":"missing","libraryId":"L1"}
+			]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithFBZMissingClient(emby.NewClient(server.URL+"/emby", "k", 0)))
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ensureGapsCompatSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Ignore single episode S1 S01E01, whole series S2, and perfect series S3.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO gap_records (series_id, series_name, season_number, episode_number, status, created_at) VALUES
+		 ('S1', 'Show1', 1, 1, 1, ''),
+		 ('S2', 'IgnoredSeries', -1, -1, 1, '')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO gap_perfect_series (series_id, tmdb_id, series_name) VALUES ('S3', '300', 'PerfectSeries')`); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, _, _, err := svc.fbzGaps(ctx, true)
+	if err != nil {
+		t.Fatalf("fbzGaps: %v", err)
+	}
+	if len(rows) != 1 || rows[0].SeriesID != "S1" || rows[0].EpisodeNumber != 2 {
+		t.Fatalf("expected only S1 E2 remaining after ignore overlay, got %+v", rows)
+	}
+
+	// Verify 20000 total items cap in fetchFBZGaps.
+	if _, _, err := fetchFBZGaps(ctx, hugeFBZClient{pages: 41, per: 500}); err == nil || !strings.Contains(err.Error(), "安全上限") {
+		t.Fatalf("expected safety limit error above 20000 items, got %v", err)
+	}
+}

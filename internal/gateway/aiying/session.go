@@ -8,12 +8,14 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	_ "modernc.org/sqlite"
 )
@@ -22,29 +24,74 @@ const maxSessionFile = 4 << 20
 
 var ErrSession = errors.New("无效的 Telegram 会话")
 
-func ImportSQLite(ctx context.Context, path string, appID int32) (string, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Ext(path) != ".session" {
-		return "", errors.New("请选择规范的绝对 .session 文件路径")
+func ImportSQLite(ctx context.Context, allowedRoot, path string, appID int32) (string, error) {
+	if !filepath.IsAbs(allowedRoot) || !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Ext(path) != ".session" {
+		return "", ErrSession
+	}
+	rootClean := filepath.Clean(allowedRoot)
+	rootPath, err := filepath.EvalSymlinks(rootClean)
+	if err != nil || rootPath == string(filepath.Separator) {
+		return "", ErrSession
 	}
 	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || !strings.HasPrefix(resolved, rootPath+string(filepath.Separator)) {
+		return "", ErrSession
+	}
+	relative, err := filepath.Rel(rootPath, resolved)
 	if err != nil {
 		return "", ErrSession
 	}
-	// macOS exposes system directories such as /tmp via standard aliases.
-	if resolved != path && resolved != "/private"+path {
+	// Reject symlinks inside allowedRoot (even when targeting another file within allowedRoot),
+	// while still permitting platform symlinks on allowedRoot itself (e.g. /var -> /private/var).
+	rawRel, relErr := filepath.Rel(rootClean, path)
+	if relErr != nil || rawRel != relative {
 		return "", ErrSession
 	}
-	info, err := os.Stat(resolved)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSessionFile {
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
 		return "", ErrSession
 	}
-	dsn := (&url.URL{Scheme: "file", Path: resolved, RawQuery: "mode=ro&immutable=1&_pragma=query_only(1)&_pragma=trusted_schema(0)"}).String()
+	defer root.Close()
+	// Root + O_NOFOLLOW confines traversal even if a path element is swapped after EvalSymlinks.
+	file, err := root.OpenFile(relative, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", ErrSession
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	magic := []byte("SQLite format 3\x00")
+	if err != nil || !info.Mode().IsRegular() || info.Size() < int64(len(magic)) || info.Size() > maxSessionFile {
+		return "", ErrSession
+	}
+	header := make([]byte, len(magic))
+	if _, err = io.ReadFull(file, header); err != nil || !bytes.Equal(header, magic) {
+		return "", ErrSession
+	}
+
+	// SQLite opens by pathname. Read a private snapshot from the checked fd
+	// so it cannot reopen a replacement at the supplied path.
+	snapshotDir, err := os.MkdirTemp(rootPath, ".session-read-")
+	if err != nil {
+		return "", ErrSession
+	}
+	defer os.RemoveAll(snapshotDir)
+	snapshot := filepath.Join(snapshotDir, "session.sqlite")
+	out, err := os.OpenFile(snapshot, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", ErrSession
+	}
+	n, copyErr := io.Copy(out, io.LimitReader(io.MultiReader(bytes.NewReader(header), file), maxSessionFile+1))
+	closeErr := out.Close()
+	if copyErr != nil || closeErr != nil || n != info.Size() || n > maxSessionFile {
+		return "", ErrSession
+	}
+
+	dsn := (&url.URL{Scheme: "file", Path: snapshot, RawQuery: "mode=ro&immutable=1&_pragma=query_only(1)&_pragma=trusted_schema(0)"}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return "", ErrSession
 	}
 	defer db.Close()
-
 	var dc, port int
 	var host string
 	var key []byte
