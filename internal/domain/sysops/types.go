@@ -17,7 +17,6 @@ const (
 	defaultPageLimit       = 50
 	maxPageLimit           = 200
 	defaultInsightCacheTTL = 2 * time.Minute
-	defaultScrapeTTLDays   = 30
 	maxBodyBytes           = 1 << 20 // 1 MiB
 )
 
@@ -238,20 +237,20 @@ type InsightItemSummary struct {
 
 // InsightSummaryResponse is returned by GET /api/insight/summary.
 type InsightSummaryResponse struct {
-	Status               string          `json:"status"`
-	Source               string          `json:"source"`
-	Cached               bool            `json:"cached"`
-	TotalItems           int             `json:"total_items"`
-	TotalSizeBytes       int64           `json:"total_size_bytes"`
-	AverageScore         float64         `json:"average_score"`
-	HDRCount             int             `json:"hdr_count"`
-	DoViCount            int             `json:"dovi_count"`
-	LowQualityCount      int             `json:"low_quality_count"`
-	UpgradeCandidateCount int            `json:"upgrade_candidate_count"`
-	BitrateBuckets       []InsightBucket `json:"bitrate_buckets"`
-	TopCodecs            []InsightBucket `json:"top_codecs"`
-	Resolutions          []InsightBucket `json:"resolutions"`
-	GeneratedAtUTC       string          `json:"generated_at_utc"`
+	Status                string          `json:"status"`
+	Source                string          `json:"source"`
+	Cached                bool            `json:"cached"`
+	TotalItems            int             `json:"total_items"`
+	TotalSizeBytes        int64           `json:"total_size_bytes"`
+	AverageScore          float64         `json:"average_score"`
+	HDRCount              int             `json:"hdr_count"`
+	DoViCount             int             `json:"dovi_count"`
+	LowQualityCount       int             `json:"low_quality_count"`
+	UpgradeCandidateCount int             `json:"upgrade_candidate_count"`
+	BitrateBuckets        []InsightBucket `json:"bitrate_buckets"`
+	TopCodecs             []InsightBucket `json:"top_codecs"`
+	Resolutions           []InsightBucket `json:"resolutions"`
+	GeneratedAtUTC        string          `json:"generated_at_utc"`
 }
 
 // InsightDistributionResponse is returned by /api/insight/codecs and /api/insight/resolutions.
@@ -288,60 +287,6 @@ type InsightLowQualityResponse struct {
 	Limit          int                  `json:"limit"`
 	Offset         int                  `json:"offset"`
 	GeneratedAtUTC string               `json:"generated_at_utc"`
-}
-
-// ---------------- Scrape History Types ----------------
-
-// ScrapeEventInput is the payload for POST /api/scrape-history/record.
-type ScrapeEventInput struct {
-	ItemKey    string         `json:"item_key"`
-	EventType  string         `json:"event_type"`
-	Detail     map[string]any `json:"detail,omitempty"`
-	DetailJSON string         `json:"detail_json,omitempty"`
-	OccurredAt float64        `json:"occurred_at,omitempty"`
-	CreatedAt  time.Time      `json:"-"`
-}
-
-// ScrapeEvent represents a persisted row in telemetry.db emby_scrape_events.
-type ScrapeEvent struct {
-	ID         int64          `json:"id"`
-	ItemKey    string         `json:"item_key"`
-	EventType  string         `json:"event_type"`
-	DetailJSON string         `json:"detail_json"`
-	Detail     map[string]any `json:"detail,omitempty"`
-	OccurredAt float64        `json:"occurred_at"`
-	CreatedAt  string         `json:"created_at"`
-}
-
-// ScrapeHistoryFilter filters GET /api/scrape-history/events.
-type ScrapeHistoryFilter struct {
-	ItemKey   string
-	EventType string
-	Since     string
-	Query     string
-	Limit     int
-	Offset    int
-}
-
-// ScrapeHistoryListResponse is returned by GET /api/scrape-history/events.
-type ScrapeHistoryListResponse struct {
-	Status string        `json:"status"`
-	Items  []ScrapeEvent `json:"items"`
-	Total  int           `json:"total"`
-	Limit  int           `json:"limit"`
-	Offset int           `json:"offset"`
-}
-
-// ScrapeSummaryResponse is returned by GET /api/scrape-history/summary.
-type ScrapeSummaryResponse struct {
-	Status        string             `json:"status"`
-	TotalEvents   int                `json:"total_events"`
-	UniqueItems   int                `json:"unique_items"`
-	Last24hEvents int                `json:"last_24h_events"`
-	RetentionDays int                `json:"retention_days"`
-	ByEventType   []AuditCountBucket `json:"by_event_type"`
-	OldestAt      string             `json:"oldest_at,omitempty"`
-	NewestAt      string             `json:"newest_at,omitempty"`
 }
 
 // ---------------- SQLite DB Tools Types ----------------
@@ -431,31 +376,31 @@ type DBRestoreResponse struct {
 
 // ManagedUser represents a merged Emby user + mediahub users_meta record.
 type ManagedUser struct {
-	UserID                string   `json:"user_id"`
-	Username              string   `json:"username"`
-	IsAdmin               bool     `json:"is_admin"`
-	IsDisabled            bool     `json:"is_disabled"`
-	IsHidden              bool     `json:"is_hidden"`
-	EnableDownloading     bool     `json:"enable_content_downloading"`
-	EnableAllFolders      bool     `json:"enable_all_folders"`
-	EnabledFolders        []string `json:"enabled_folders,omitempty"`
-	SimultaneousLimit     int      `json:"simultaneous_stream_limit"`
-	LastLoginDate         string   `json:"last_login_date,omitempty"`
-	LastActivityDate      string   `json:"last_activity_date,omitempty"`
-	ExpireDate            string   `json:"expire_date,omitempty"`
-	IsExpired             bool     `json:"is_expired"`
-	Note                  string   `json:"note,omitempty"`
-	Remark                string   `json:"remark,omitempty"`
-	MaxConcurrent         int      `json:"max_concurrent"`
-	RiskLevel             string   `json:"risk_level"`
-	IsVIP                 bool     `json:"is_vip"`
-	Points                int      `json:"points"`
-	BlockRoutes           string   `json:"block_routes,omitempty"`
-	AllowRoutes           string   `json:"allow_routes,omitempty"`
-	AdminDisabled         bool     `json:"admin_disabled"`
-	Tags                  string   `json:"tags,omitempty"`
-	HiddenLibraries       string   `json:"hidden_libraries,omitempty"`
-	UpdatedAt             string   `json:"updated_at,omitempty"`
+	UserID            string   `json:"user_id"`
+	Username          string   `json:"username"`
+	IsAdmin           bool     `json:"is_admin"`
+	IsDisabled        bool     `json:"is_disabled"`
+	IsHidden          bool     `json:"is_hidden"`
+	EnableDownloading bool     `json:"enable_content_downloading"`
+	EnableAllFolders  bool     `json:"enable_all_folders"`
+	EnabledFolders    []string `json:"enabled_folders,omitempty"`
+	SimultaneousLimit int      `json:"simultaneous_stream_limit"`
+	LastLoginDate     string   `json:"last_login_date,omitempty"`
+	LastActivityDate  string   `json:"last_activity_date,omitempty"`
+	ExpireDate        string   `json:"expire_date,omitempty"`
+	IsExpired         bool     `json:"is_expired"`
+	Note              string   `json:"note,omitempty"`
+	Remark            string   `json:"remark,omitempty"`
+	MaxConcurrent     int      `json:"max_concurrent"`
+	RiskLevel         string   `json:"risk_level"`
+	IsVIP             bool     `json:"is_vip"`
+	Points            int      `json:"points"`
+	BlockRoutes       string   `json:"block_routes,omitempty"`
+	AllowRoutes       string   `json:"allow_routes,omitempty"`
+	AdminDisabled     bool     `json:"admin_disabled"`
+	Tags              string   `json:"tags,omitempty"`
+	HiddenLibraries   string   `json:"hidden_libraries,omitempty"`
+	UpdatedAt         string   `json:"updated_at,omitempty"`
 }
 
 // UserListFilter filters GET /api/users/list.
@@ -464,6 +409,10 @@ type UserListFilter struct {
 	Status string // all | active | disabled | expired | vip
 	Limit  int
 	Offset int
+	// All returns the complete list ignoring Limit/Offset. The users page
+	// (GET /api/manage/users, GET /api/users) renders client-side pagination,
+	// so a server-side cap would silently hide users on large instances.
+	All bool
 }
 
 // UserExpiryUpdateRequest configures POST /api/users/{id}/expiry.
@@ -476,21 +425,21 @@ type UserExpiryUpdateRequest struct {
 
 // UserPolicyUpdateRequest configures POST /api/users/{id}/policy.
 type UserPolicyUpdateRequest struct {
-	IsDisabled            *bool    `json:"is_disabled,omitempty"`
-	IsHidden              *bool    `json:"is_hidden,omitempty"`
-	EnableDownloading     *bool    `json:"enable_content_downloading,omitempty"`
-	EnableAllFolders      *bool    `json:"enable_all_folders,omitempty"`
-	EnabledFolders        []string `json:"enabled_folders,omitempty"`
-	SimultaneousLimit     *int     `json:"simultaneous_stream_limit,omitempty"`
-	MaxConcurrent         *int     `json:"max_concurrent,omitempty"`
-	IsVIP                 *bool    `json:"is_vip,omitempty"`
-	RiskLevel             *string  `json:"risk_level,omitempty"`
-	BlockRoutes           *string  `json:"block_routes,omitempty"`
-	AllowRoutes           *string  `json:"allow_routes,omitempty"`
-	Remark                *string  `json:"remark,omitempty"`
-	Tags                  *string  `json:"tags,omitempty"`
-	HiddenLibraries       *string  `json:"hidden_libraries,omitempty"`
-	DryRun                *bool    `json:"dry_run,omitempty"`
+	IsDisabled        *bool    `json:"is_disabled,omitempty"`
+	IsHidden          *bool    `json:"is_hidden,omitempty"`
+	EnableDownloading *bool    `json:"enable_content_downloading,omitempty"`
+	EnableAllFolders  *bool    `json:"enable_all_folders,omitempty"`
+	EnabledFolders    []string `json:"enabled_folders,omitempty"`
+	SimultaneousLimit *int     `json:"simultaneous_stream_limit,omitempty"`
+	MaxConcurrent     *int     `json:"max_concurrent,omitempty"`
+	IsVIP             *bool    `json:"is_vip,omitempty"`
+	RiskLevel         *string  `json:"risk_level,omitempty"`
+	BlockRoutes       *string  `json:"block_routes,omitempty"`
+	AllowRoutes       *string  `json:"allow_routes,omitempty"`
+	Remark            *string  `json:"remark,omitempty"`
+	Tags              *string  `json:"tags,omitempty"`
+	HiddenLibraries   *string  `json:"hidden_libraries,omitempty"`
+	DryRun            *bool    `json:"dry_run,omitempty"`
 }
 
 // Invite represents a persisted registration/trial invitation code.

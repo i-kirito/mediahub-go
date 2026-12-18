@@ -19,24 +19,19 @@ type pluginCenterMeta struct {
 // pluginPanelStyles lists plugins that ship a CSS asset under
 // /static/css/plugin-panels/ in addition to their HTML template and JS.
 var pluginPanelStyles = map[string]bool{
-	"hdhive":             true,
-	"metadata_translate": true,
+	"hdhive": true,
 }
 
 // pluginCenterCatalog carries display metadata aligned with the legacy Python
 // plugin classes. Plugins without a bundled panel template/script keep Panel nil.
 // Plugins whose config lives inside their dedicated management panel set hideConfig: true.
 var pluginCenterCatalog = map[string]pluginCenterMeta{
-	"auto_expire":        {icon: "fa-clock", iconColor: "from-amber-500 to-orange-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "到期管理"},
 	"cloud115":           {icon: "fa-cloud-arrow-down", iconColor: "from-blue-500 to-cyan-500", author: "EmbyPulse", permissions: []string{"后台接口", "115 转存"}},
 	"emby_restart":       {icon: "fa-rotate", iconColor: "from-orange-500 to-red-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "重启面板", hideConfig: true},
 	"hdhive":             {icon: "fa-clapperboard", iconColor: "from-emerald-500 to-teal-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板", hideConfig: true},
-	"keep_alive":         {icon: "fa-heart-pulse", iconColor: "from-rose-500 to-pink-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "保号面板"},
-	"metadata_translate": {icon: "fa-language", iconColor: "from-violet-500 to-purple-600", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "翻译面板"},
 	"notify_template":    {icon: "fa-palette", iconColor: "from-rose-500 to-orange-500", author: "EmbyPulse", permissions: []string{"后台接口"}},
 	"quark115":           {icon: "fa-right-left", iconColor: "from-blue-500 to-cyan-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
 	"smart_collections":  {icon: "fa-layer-group", iconColor: "from-purple-500 to-pink-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "智能合集"},
-	"temp_account":       {icon: "fa-user-clock", iconColor: "from-violet-500 to-purple-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "临时账号"},
 	"tg_channel_monitor": {icon: "fa-tower-broadcast", iconColor: "from-teal-500 to-sky-600", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
 	"user_backup":        {icon: "fa-database", iconColor: "from-blue-500 to-cyan-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "用户备份", hideConfig: true},
 	"view_report":        {icon: "fa-chart-line", iconColor: "from-blue-500 to-purple-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "观影报告"},
@@ -181,42 +176,6 @@ func notifyTransferVariableGroups() []map[string]any {
 func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[string]any {
 	var raw []map[string]any
 	switch def.ID {
-	case "auto_expire":
-		raw = []map[string]any{
-			{
-				"key":         "remind_days",
-				"label":       "提前提醒天数",
-				"type":        "number",
-				"placeholder": "3",
-				"hint":        "到期前多少天开始提醒用户，默认3天",
-			},
-			{
-				"key":   "notify_admin",
-				"label": "同时通知管理员",
-				"type":  "toggle",
-				"hint":  "提醒用户的同时向管理员机器人发送汇总",
-			},
-			{
-				"key":         "check_interval",
-				"label":       "巡检间隔（小时）",
-				"type":        "number",
-				"placeholder": "6",
-				"hint":        "每隔多少小时检查一次，默认6小时",
-			},
-			{
-				"key":   "auto_clean_deleted",
-				"label": "自动清理已删除用户",
-				"type":  "toggle",
-				"hint":  "巡检时自动清理 Emby 中已删除用户的过期记录",
-			},
-			{
-				"key":   "notify_enabled",
-				"label": "启用通知",
-				"type":  "toggle",
-				"hint":  "开启后，插件运行状态会发送到全局通知",
-			},
-		}
-
 	case "cloud115":
 		raw = []map[string]any{
 			{
@@ -256,104 +215,6 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 
 	case "emby_restart", "hdhive", "user_backup":
 		return []map[string]any{}
-
-	case "keep_alive":
-		raw = []map[string]any{
-			{
-				"key":   "check_range",
-				"label": "检测范围",
-				"type":  "select",
-				"options": []map[string]any{
-					opt("last_month", "📅 上个月（完整周期）"),
-					opt("this_month", "📆 本月截至目前"),
-				},
-				"hint": "选择检测的时间范围：上个月检测完整周期，本月检测截至当前时间",
-			},
-			{
-				"key":         "min_hours",
-				"label":       "每月最低播放时长（小时）",
-				"type":        "number",
-				"placeholder": "2",
-				"hint":        "每月至少播放多少小时，默认2小时",
-			},
-			{
-				"key":         "min_days",
-				"label":       "每月最低活跃天数",
-				"type":        "number",
-				"placeholder": "0",
-				"hint":        "每月至少有多少天有播放记录，0表示不限制",
-			},
-			{
-				"key":   "action",
-				"label": "不达标处理方式",
-				"type":  "select",
-				"options": []map[string]any{
-					opt("warn", "⚠️ 仅通知管理员"),
-					opt("notify_user", "📢 通知用户+管理员"),
-					opt("disable", "🚫 自动禁用账号"),
-				},
-			},
-			{
-				"key":         "whitelist",
-				"label":       "免检白名单",
-				"type":        "textarea",
-				"placeholder": "每行一个用户名，白名单内的用户不受保号规则约束",
-				"hint":        "填写 Emby 用户名，每行一个",
-			},
-			{
-				"key":     "auto_whitelist_permanent",
-				"label":   "自动白名单永久用户",
-				"type":    "toggle",
-				"hint":    "开启后，过期时间为2099年、3000年或包含'永久'的用户自动跳过检测",
-				"default": "1",
-			},
-			{
-				"key":   "schedule_mode",
-				"label": "调度模式",
-				"type":  "select",
-				"options": []map[string]any{
-					opt("monthly", "📅 每月固定日期"),
-					opt("cron", "⏰ Cron表达式（高级）"),
-				},
-				"hint": "选择检查任务的调度方式",
-			},
-			{
-				"key":         "check_day",
-				"label":       "每月检查日",
-				"type":        "number",
-				"placeholder": "1",
-				"hint":        "每月几号执行检查（1-31），默认1号。如果该月没有这一天，则取当月最后一天",
-			},
-			{
-				"key":         "check_hour",
-				"label":       "检查时间（小时）",
-				"type":        "number",
-				"placeholder": "9",
-				"hint":        "几点执行检查（0-23），默认9点",
-			},
-			{
-				"key":         "cron_expression",
-				"label":       "Cron表达式",
-				"type":        "text",
-				"placeholder": "0 9 1 * *",
-				"hint":        "Linux Cron格式：分 时 日 月 周。例如：0 9 1 * * 表示每月1号9点；0 9 * * 1 表示每周一9点",
-			},
-			{
-				"key":   "notify_enabled",
-				"label": "启用通知",
-				"type":  "toggle",
-				"hint":  "开启后，插件运行状态会发送到全局通知",
-			},
-		}
-
-	case "metadata_translate":
-		raw = []map[string]any{
-			{
-				"key":   "api_key",
-				"label": "AxonHub API Key",
-				"type":  "password",
-			},
-		}
 
 	case "notify_template":
 		raw = []map[string]any{
@@ -473,23 +334,6 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 				"type":    "toggle",
 				"hint":    "自动同步已启用的合集",
 				"default": true,
-			},
-		}
-
-	case "temp_account":
-		raw = []map[string]any{
-			{
-				"key":         "password_length",
-				"label":       "密码长度",
-				"type":        "number",
-				"placeholder": "12",
-				"hint":        "随机密码长度，默认12位",
-			},
-			{
-				"key":   "notify_enabled",
-				"label": "启用通知",
-				"type":  "toggle",
-				"hint":  "开启后，插件运行状态会发送到全局通知",
 			},
 		}
 

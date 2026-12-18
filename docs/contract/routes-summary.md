@@ -30,8 +30,6 @@
 | 迁移阶段 | 路由数 | 核心边界说明 |
 |---|---:|---|
 | **Stage 1** | 171 | Go 三合一入口、鉴权会话、用户/邀请码、115 绑定门禁、Webhook、基础视图渲染、图片代理、PWA、系统基础配置与健康探针 |
-| **Stage 2** | 391 | 求片社区、缺集补缺与洗版（Refiner）、下载中心、去重、统计与观看历史、追剧日历、通知/Bot、核心资源插件（hdhive/cloud115/quark115/tg_channel_monitor/emby_restart/notify_template/auto_expire） |
-| **Stage 3** | 111 | AI 求片助手、刮削历史观测、审计日志、质量盘点、批量运维、并发风控、DB 运维工具、MOMO 番号搜索及剩余可选插件 |
 | **Stage 3 (Optional/Private-Blocked)** | 39 | 积分商城/抽奖与原厂 Pro 接口（私人模式可屏蔽，低优先级或可选剔除） |
 
 ## 2. 35 个原厂路由模块功能映射表（`app/routers/*.pyc`）
@@ -78,20 +76,15 @@
 
 ## 3. 14 个插件功能映射表
 
-> 说明：`/workspace/app/plugins/` 下共 **13 个**独立插件目录，另含 1 个位于 `overlay/re0_to_fcloudpan_plugin.py` 的下线转发插件（共 **14 个**）。`mediahub.db` 的 `plugin_state` 表共记录 14 条插件状态（其中 `keep_alive` 与 `temp_account` 未入 `plugin_state` 表，另有已下线历史记录 `calendar_missing_subscribe` 与 `fcloudpan`）。
 
 | # | Plugin ID | 名称 | 版本 | 线上启用 | 运行时路由数 | 迁移归属 | 位置与核心功能 |
 |---:|---|---|---|---|---:|---|---|
-| 1 | `auto_expire` | 用户到期提醒 | `1.3.0` | 启用 | 5 | Stage 2 | `app/plugins/auto_expire` — 到期前自动提醒用户续费并通知管理员 |
 | 2 | `cloud115` | 115 网盘转存 | `1.0.0` | 启用 | 3 | Stage 2 | `app/plugins/cloud115` — 管理员发送 115 链接到主机器人，自动转存到指定文件夹 |
 | 3 | `emby_restart` | Emby 自动重启 | `1.2.0` | 启用 | 7 | Stage 2 | `app/plugins/emby_restart` — 定时重启 Emby 服务器，避免内存溢出，支持多台服务器 |
 | 4 | `hdhive` | 影巢资源中心 | `3.0.0` | 启用 | 23 | Stage 2 | `app/plugins/hdhive` — 搜索影巢资源、解锁下载链接、账户管理、每日自动签到（OpenAPI OAuth + CMS 中继） |
-| 5 | `keep_alive` | 保号规则 | `2.0.0` | 停用 | 0 | Stage 3 | `app/plugins/keep_alive` — 设定每月最低播放要求，不达标自动警告或禁用（plugin_state 未启用） |
-| 6 | `metadata_translate` | 元数据中文翻译 | `1.1.0` | 停用 | 0 | Stage 3 | `app/plugins/metadata_translate` — 优先复用 TMDB 中文资料，使用 LLM 翻译外文简介，保留原文和处理记录（独立 translations.sqlite3） |
 | 7 | `notify_template` | 自定义通知模板 | `1.1.0` | 启用 | 2 | Stage 2 | `app/plugins/notify_template` — 自定义机器人入库通知和播放通知的文字排版风格 |
 | 8 | `quark115` | 夸克转 115 | `1.0.1` | 启用 | 11 | Stage 2 | `app/plugins/quark115` — 夸克分享解析、分段下载、写入 115、CMS/STRM 入库并刷新 Emby（独立 jobs.db） |
 | 9 | `smart_collections` | 智能合集 | `2.0.0` | 启用 | 10 | Stage 3 | `app/plugins/smart_collections` — 自定义合集管理，支持热播榜单、高分经典等多种类型自动维护 |
-| 10 | `temp_account` | 临时账号管理 | `1.0.0` | 停用 | 0 | Stage 3 | `app/plugins/temp_account` — 创建临时观影账号，密码定时自动更新并推送通知 |
 | 11 | `tg_channel_monitor` | TG 频道监控补缺 | `1.0.0` | 启用 | 7 | Stage 2 | `app/plugins/tg_channel_monitor` — 监控公开 Telegram 频道，命中缺失管理、未完成求片或库内无资源时自动补齐（独立 state.db） |
 | 12 | `user_backup` | 用户信息备份 | `1.1.0` | 启用 | 11 | Stage 3 | `app/plugins/user_backup` — 导出用户信息到 Excel，支持本地/WebDAV 备份、增量/覆盖恢复与定时备份（带路径遍历防护补丁） |
 | 13 | `view_report` | 观影报告 | `1.0.0` | 启用 | 10 | Stage 3 | `app/plugins/view_report` — 自动生成日报/周报/月报/年报，支持自定义推送时间与报告内容（带管理/登录鉴权补丁） |
@@ -114,7 +107,6 @@
 | `overlay.refiner_engine` | 73 | Stage 2 | 原生洗版与高级缺集子系统（`/refine*`、`/refiner-ui/*`、`/gaps/advanced`、`/refiner-static`、`/api/refiner/*`、接管的 `/api/gaps/*`） |
 | `overlay.remediation_security` | 2 | Stage 1 | `GET /health`、`GET /ready` 探针（仅 10307 可达，10308 返回 404） |
 | `overlay.request_patches` | 8 | Stage 2 | 求片快速入库/审批、HDHive 链接关联、Emby 库链接与管理端海报代理 |
-| `overlay.scrape_history` | 12 | Stage 3 | Emby 刮削历史观测页 `/scrape-history` 与全套 `/api/scrape-history/*` 接口 |
 | `overlay.transfer_settings_patch` | 3 | Stage 2 | 统一转存配置与连通性测试（`/api/system/transfer-settings*`） |
 | `overlay.ui_integration` | 2 | Stage 1 | 动态注入脚本 `/api/manage/115-binding/ui.js`、`/api/user/115-binding/ui.js` |
 
@@ -169,8 +161,6 @@
 | `GET` | `/refiner-ui/plans` | `page` | `overlay.refiner_engine` | 否 | Stage 2 | Refiner plans UI alias |
 | `GET` | `/request` | `page` | `overlay.portal_routes_patch` | 是 | Stage 1 | User portal request page (on 10308) or redirect to portal base (on 10307) |
 | `GET` | `/request_login` | `page` | `overlay.portal_routes_patch` | 是 | Stage 1 | User portal login page (on 10308) or redirect to portal base (on 10307) |
-| `GET` | `/scrape-history` | `page` | `overlay.scrape_history` | 否 | Stage 3 | Emby scrape history admin HTML page |
-| `GET` | `/scrape-history-assets/{name}` | `asset` | `overlay.scrape_history` | 否 | Stage 3 | Scrape history static JS/CSS asset |
 | `MOUNT` | `/static` | `mount` | `app.main` | 是 | Stage 3 | StaticFiles mount (/workspace/static) |
 | `GET` | `/sw.js` | `asset` | `overlay.pwa_cache_reset_patch` | 是 | Stage 3 | Legacy PWA service worker reset script |
 

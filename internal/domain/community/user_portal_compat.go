@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -162,25 +163,21 @@ func (s *Service) handlePortalMyRequests(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Service) handlePortalHubData(w http.ResponseWriter, r *http.Request) {
-	reqs, _, _ := s.ListRequests(r.Context(), RequestFilter{Limit: 12})
-	topRated := make([]map[string]any, 0, len(reqs))
-	for _, it := range reqs {
-		topRated = append(topRated, map[string]any{
-			"id":          fmt.Sprintf("%d", it.TMDBID),
-			"tmdb_id":     it.TMDBID,
-			"name":        it.Title,
-			"title":       it.Title,
-			"media_type":  it.MediaType,
-			"year":        it.Year,
-			"poster_path": it.PosterPath,
-			"overview":    it.Overview,
-		})
+	topRated := make([]PortalRatedItem, 0)
+	genres := make([]PortalGenreStat, 0)
+	if s.portalExplore != nil {
+		if items, err := s.portalExplore.TopRated(r.Context()); err == nil && items != nil {
+			topRated = items
+		}
+		if stats, err := s.portalExplore.Genres(r.Context()); err == nil && stats != nil {
+			genres = stats
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"data": map[string]any{
 			"top_rated": topRated,
-			"genres":    []string{"剧情", "科幻", "动作", "喜剧", "动画", "悬疑"},
+			"genres":    genres,
 		},
 	})
 }
@@ -245,19 +242,14 @@ func (s *Service) handlePortalSafeLatest(w http.ResponseWriter, r *http.Request)
 	if limit <= 0 || limit > 100 {
 		limit = 15
 	}
-	reqs, _, _ := s.ListRequests(r.Context(), RequestFilter{Limit: limit})
-	data := make([]map[string]any, 0, len(reqs))
-	for _, it := range reqs {
-		data = append(data, map[string]any{
-			"Id":          fmt.Sprintf("%d", it.TMDBID),
-			"id":          fmt.Sprintf("%d", it.TMDBID),
-			"tmdb_id":     it.TMDBID,
-			"Name":        it.Title,
-			"title":       it.Title,
-			"media_type":  it.MediaType,
-			"year":        it.Year,
-			"poster_path": it.PosterPath,
-		})
+	data := make([]PortalLatestMediaItem, 0, limit)
+	if s.portalExplore != nil {
+		if items, err := s.portalExplore.LatestMedia(r.Context(), limit); err == nil && items != nil {
+			data = items
+			if len(data) > limit {
+				data = data[:limit]
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
@@ -267,26 +259,11 @@ func (s *Service) handlePortalSafeLatest(w http.ResponseWriter, r *http.Request)
 
 func (s *Service) handlePortalSafeTop(w http.ResponseWriter, r *http.Request) {
 	category := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))
-	mt := ""
-	if category == "movie" {
-		mt = "movie"
-	} else if category == "episode" || category == "tv" || category == "series" {
-		mt = "tv"
-	}
-	reqs, _, _ := s.ListRequests(r.Context(), RequestFilter{MediaType: mt, Limit: 15})
-	data := make([]map[string]any, 0, len(reqs))
-	for _, it := range reqs {
-		data = append(data, map[string]any{
-			"ItemId":      fmt.Sprintf("%d", it.TMDBID),
-			"id":          fmt.Sprintf("%d", it.TMDBID),
-			"tmdb_id":     it.TMDBID,
-			"ItemName":    it.Title,
-			"Name":        it.Title,
-			"title":       it.Title,
-			"media_type":  it.MediaType,
-			"vote_count":  it.VoteCount,
-			"poster_path": it.PosterPath,
-		})
+	data := make([]PortalPlayedItem, 0)
+	if s.portalExplore != nil {
+		if items, err := s.portalExplore.TopPlayed(r.Context(), category, 10); err == nil && items != nil {
+			data = items
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
@@ -295,24 +272,96 @@ func (s *Service) handlePortalSafeTop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handlePortalTrending(w http.ResponseWriter, r *http.Request) {
-	items := make([]TMDBSearchItem, 0)
-	if s.tmdb != nil {
-		if res, _, err := s.tmdb.SearchMulti(r.Context(), "trending", 1); err == nil && len(res) > 0 {
-			items = res
+	items := make([]TMDBSearchItem, 0, 40)
+	seen := make(map[string]struct{}, 40)
+	appendUnique := func(list []TMDBSearchItem) {
+		for _, it := range list {
+			mt := strings.ToLower(strings.TrimSpace(it.MediaType))
+			if mt != "movie" && mt != "tv" {
+				continue
+			}
+			it.MediaType = mt
+			poster := strings.TrimSpace(it.PosterPath)
+			if poster == "" {
+				continue
+			}
+			if strings.HasPrefix(poster, "/") && !strings.HasPrefix(poster, "/api/") {
+				poster = "https://image.tmdb.org/t/p/w500" + poster
+			}
+			it.PosterPath = poster
+			if strings.EqualFold(strings.TrimSpace(it.Title), "trending") {
+				continue
+			}
+			key := ""
+			if it.TMDBID > 0 {
+				key = fmt.Sprintf("%s:%d", mt, it.TMDBID)
+			} else if poster != "" {
+				key = mt + ":poster:" + poster
+			} else {
+				key = mt + ":title:" + strings.ToLower(strings.TrimSpace(it.Title))
+			}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			items = append(items, it)
+		}
+	}
+	if ts, ok := s.tmdb.(TMDBTrendingSearcher); ok {
+		for _, page := range []int{1, 2} {
+			res, err := ts.Trending(r.Context(), "all", "week", page)
+			if err != nil || len(res) == 0 {
+				break
+			}
+			appendUnique(res)
+			if len(items) >= 40 {
+				break
+			}
+		}
+	}
+	if len(items) == 0 && s.portalExplore != nil {
+		if latest, err := s.portalExplore.LatestMedia(r.Context(), 18); err == nil {
+			for _, it := range latest {
+				mt := "movie"
+				if strings.EqualFold(it.Type, "Series") {
+					mt = "tv"
+				}
+				itemID := strings.TrimSpace(it.ID)
+				if itemID == "" {
+					continue
+				}
+				var tmdbID int64
+				if v, pErr := strconv.ParseInt(strings.TrimSpace(it.TmdbID), 10, 64); pErr == nil {
+					tmdbID = v
+				}
+				year := ""
+				if it.Year > 0 {
+					year = strconv.Itoa(it.Year)
+				}
+				appendUnique([]TMDBSearchItem{{
+					TMDBID:     tmdbID,
+					MediaType:  mt,
+					Title:      it.Name,
+					Year:       year,
+					PosterPath: "/api/proxy/smart_image?item_id=" + url.QueryEscape(itemID) + "&type=Primary",
+					Overview:   it.Overview,
+				}})
+			}
 		}
 	}
 	if len(items) == 0 {
-		reqs, _, _ := s.ListRequests(r.Context(), RequestFilter{Limit: 18})
-		for _, it := range reqs {
-			items = append(items, TMDBSearchItem{
-				TMDBID:     it.TMDBID,
-				MediaType:  it.MediaType,
-				Title:      it.Title,
-				Year:       it.Year,
-				PosterPath: it.PosterPath,
-				Overview:   it.Overview,
-				Requested:  true,
-			})
+		if reqs, _, err := s.ListRequests(r.Context(), RequestFilter{Limit: 40}); err == nil {
+			for _, it := range reqs {
+				appendUnique([]TMDBSearchItem{{
+					TMDBID:     it.TMDBID,
+					MediaType:  it.MediaType,
+					Title:      it.Title,
+					Year:       it.Year,
+					PosterPath: it.PosterPath,
+					Overview:   it.Overview,
+					Requested:  true,
+				}})
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -402,40 +451,254 @@ func (s *Service) handlePortalQuickTransfer(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var body struct {
-		TMDBID    int64  `json:"tmdb_id"`
-		MediaType string `json:"media_type"`
-		Title     string `json:"title"`
-		Season    int    `json:"season"`
-		ShareURL  string `json:"share_url"`
-		DryRun    bool   `json:"dry_run"`
+		TMDBID     int64  `json:"tmdb_id"`
+		MediaType  string `json:"media_type"`
+		Title      string `json:"title"`
+		Year       string `json:"year"`
+		PosterPath string `json:"poster_path"`
+		Overview   string `json:"overview"`
+		Season     int    `json:"season"`
+		Seasons    []int  `json:"seasons"`
+		ShareURL   string `json:"share_url"`
+		QuickScope string `json:"quick_scope"`
+		Episodes   []int  `json:"episodes"`
+		DryRun     bool   `json:"dry_run"`
 	}
 	if err := decodeRequiredJSON(r, &body); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	if body.TMDBID <= 0 && strings.TrimSpace(body.ShareURL) == "" {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "tmdb_id or share_url is required")
+	mediaType := strings.ToLower(strings.TrimSpace(body.MediaType))
+	if mediaType == "" {
+		mediaType = "movie"
+	}
+	if mediaType != "movie" && mediaType != "tv" {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "请选择有效的电影或剧集")
 		return
 	}
-	effectiveDryRun := s.dryRun || body.DryRun
-	var reqItem *MediaRequest
-	if body.TMDBID > 0 {
-		if item, _, err := s.SubmitRequest(r.Context(), SubmitRequestInput{
-			TMDBID:      body.TMDBID,
-			MediaType:   firstNonEmptyStr(body.MediaType, "movie"),
-			Title:       firstNonEmptyStr(body.Title, fmt.Sprintf("TMDB-%d", body.TMDBID)),
-			Season:      body.Season,
-			RequestType: "quick_transfer",
-		}, p.UserID, p.Username); err == nil {
-			reqItem = item
+	if body.TMDBID <= 0 {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "请选择有效的电影或剧集")
+		return
+	}
+	// Strict 115 share validation (legacy parse_share); errors are user-facing.
+	share, err := ParseQuickShare(body.ShareURL, "")
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_share", strings.TrimPrefix(err.Error(), ErrInvalidArgument.Error()+": "))
+		return
+	}
+	// Season/scope/episode validation (legacy quick_transfer).
+	seasons := []int{0}
+	if mediaType == "tv" {
+		raw := body.Seasons
+		if len(raw) == 0 && body.Season > 0 {
+			raw = []int{body.Season}
+		}
+		set := map[int]struct{}{}
+		for _, sv := range raw {
+			if sv > 0 {
+				set[sv] = struct{}{}
+			}
+		}
+		seasons = seasons[:0]
+		for sv := range set {
+			seasons = append(seasons, sv)
+		}
+		sortInts(seasons)
+		if len(seasons) == 0 {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "请选择有效季数")
+			return
+		}
+		for _, sv := range seasons {
+			if sv <= 0 || sv > 100 {
+				writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "请选择有效季数")
+				return
+			}
 		}
 	}
+	scope := strings.TrimSpace(body.QuickScope)
+	if scope == "" {
+		scope = "movie"
+		if mediaType == "tv" {
+			scope = "season"
+		}
+	}
+	if mediaType == "movie" {
+		if scope != "movie" {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "转存范围与影片类型不匹配")
+			return
+		}
+		seasons = []int{0}
+	} else if scope != "season" && scope != "episode" {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "转存范围与影片类型不匹配")
+		return
+	}
+	episodes := body.Episodes
+	if scope == "episode" {
+		if len(episodes) != 1 || episodes[0] <= 0 || episodes[0] > 1000 {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "请填写有效的单集集数")
+			return
+		}
+	} else if len(episodes) > 0 {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "电影或整季转存不能包含单集参数")
+		return
+	}
+
+	effectiveDryRun := s.dryRun || body.DryRun
+	if effectiveDryRun {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":       "success",
+			"dry_run":      true,
+			"quick_import": false,
+			"seasons":      seasons,
+			"message":      "dry-run: 已预览快捷转存请求（未写入工单与事件）",
+		})
+		return
+	}
+
+	// Create/reuse the ticket rows, then record the durable submission events
+	// (legacy quick_transfer: submit_media_request + record_request_event per
+	// season; quick rows stay request_type='new' out of the 追新 queue).
+	source := QuickImportSourcePrefix + ":" + randomHexToken(16)
+	message := fmt.Sprintf("用户提供 115 分享（%s）：%s", scopeLabel(scope, seasons, episodes), share.ShareURL)
+	if share.ReceiveCode != "" {
+		message += " 提取码：" + share.ReceiveCode
+	}
+	submission := map[string]any{
+		"share_url":    share.ShareURL,
+		"share_code":   share.ShareCode,
+		"receive_code": share.ReceiveCode,
+		"scope":        scope,
+		"episodes":     episodes,
+		"seasons":      seasons,
+	}
+	var firstItem *MediaRequest
+	reservedSeasons := make([]int, 0, len(seasons))
+	for _, sv := range seasons {
+		input := SubmitRequestInput{
+			TMDBID:      body.TMDBID,
+			MediaType:   mediaType,
+			Title:       strings.TrimSpace(body.Title),
+			Year:        strings.TrimSpace(body.Year),
+			PosterPath:  strings.TrimSpace(body.PosterPath),
+			Overview:    strings.TrimSpace(body.Overview),
+			Season:      sv,
+			RequestType: "new",
+		}
+		item, _, err := s.SubmitRequest(r.Context(), input, p.UserID, p.Username)
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		if item == nil {
+			continue
+		}
+		if firstItem == nil {
+			cp := *item
+			firstItem = &cp
+		}
+		// Reopen completed tickets (legacy status==2 → 0) and keep quick rows
+		// out of the update queue.
+		if err := s.ensureCompatSchema(r.Context()); err == nil && s.store.hasSQL() {
+			s.store.writeMu.Lock()
+			_, _ = s.store.writer.ExecContext(r.Context(), `
+				UPDATE media_requests SET status = 0, request_type = 'new', episodes = '',
+				    reject_reason = NULL, assignee_id = '', assignee_name = '', accepted_at = NULL,
+				    sla_due_at = NULL, sla_reminded_at = NULL, updated_at = ?
+				WHERE tmdb_id = ? AND season = ? AND status = 2`,
+				formatSQLiteTime(s.nowFn()), body.TMDBID, sv)
+			s.store.writeMu.Unlock()
+		}
+		fromStatus := item.Status
+		if fromStatus == RequestStatusCompleted {
+			fromStatus = 2
+		}
+		s.RecordRequestEvent(r.Context(), RequestEvent{
+			TMDBID:     body.TMDBID,
+			Season:     sv,
+			EventType:  "quick_import_requested",
+			FromStatus: &fromStatus,
+			ToStatus:   ptrInt(RequestStatusPending),
+			Source:     source,
+			ActorID:    p.UserID,
+			ActorName:  p.Username,
+			Message:    message,
+			Details:    submission,
+		})
+		reservedSeasons = append(reservedSeasons, sv)
+	}
+	if len(reservedSeasons) == 0 {
+		writeErrorJSON(w, http.StatusBadRequest, "no_request_row", "所选季暂无可用工单，请刷新后重试")
+		return
+	}
+
+	// Queue the owner season into the auto dispatcher when enabled (legacy
+	// enqueue_request_auto for multi-season shares queues only season[0]).
+	queued := false
+	if scope != "episode" {
+		if settings, serr := s.getAutoSettingsCompat(r.Context()); serr == nil && boolFromAny(settings["enabled"]) {
+			owner := reservedSeasons[0]
+			created, jerr := s.createAutoJobCompat(r.Context(), AutoRequestJob{
+				DedupeKey:   fmt.Sprintf("quick:%d:%d:%s", body.TMDBID, owner, source),
+				TMDBID:      body.TMDBID,
+				Season:      owner,
+				MediaType:   mediaType,
+				Title:       firstItem.Title,
+				Year:        firstItem.Year,
+				RequestType: "new",
+				Provider:    "auto",
+				Status:      "queued",
+				Details:     map[string]any{"source": source, "scope": scope, "seasons": reservedSeasons, "episodes": episodes},
+			})
+			if jerr == nil && created != nil {
+				queued = true
+				s.RecordRequestEvent(r.Context(), RequestEvent{
+					TMDBID:    body.TMDBID,
+					Season:    owner,
+					EventType: "auto_queued",
+					Source:    "auto_dispatcher",
+					ActorName: "自动接单",
+					Message:   "115 快速入库进入自动接单队列",
+					Details:   map[string]any{"job_id": created.ID, "source": source},
+				})
+			}
+		}
+	}
+
+	resultMessage := "115 分享已记录到工单，等待管理员处理。"
+	if queued {
+		resultMessage = "115 分享已提交审核；不符合画质或完整性要求会转人工。"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "success",
-		"dry_run": effectiveDryRun,
-		"item":    reqItem,
-		"message": ternaryStr(effectiveDryRun, "dry-run: 已预览快捷转存请求", "已提交快捷转存请求"),
+		"status":       "success",
+		"dry_run":      false,
+		"quick_import": queued,
+		"seasons":      reservedSeasons,
+		"item":         firstItem,
+		"data": map[string]any{
+			"tmdb_id":     body.TMDBID,
+			"seasons":     reservedSeasons,
+			"quick_scope": scope,
+			"share_url":   share.ShareURL,
+		},
+		"message": resultMessage,
 	})
+}
+
+func scopeLabel(scope string, seasons []int, episodes []int) string {
+	if scope == "movie" {
+		return "电影"
+	}
+	parts := make([]string, 0, len(seasons))
+	for _, sv := range seasons {
+		parts = append(parts, fmt.Sprintf("S%02d", sv))
+	}
+	label := strings.Join(parts, ", ")
+	if scope == "episode" && len(episodes) == 1 {
+		label += fmt.Sprintf(" E%02d 单集", episodes[0])
+	} else {
+		label += " 完整单季"
+	}
+	return label
 }
 
 // ---------------- User Series & Update Requests ----------------

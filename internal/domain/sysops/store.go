@@ -36,8 +36,6 @@ type Store struct {
 	memMu            sync.RWMutex
 	memAuditLogs     []AuditRecord
 	memAuditNextID   int64
-	memScrapeEvents  []ScrapeEvent
-	memScrapeNextID  int64
 	memRiskRules     *RiskRules
 	memRiskEvents    []RiskEvent
 	memRiskNextID    int64
@@ -128,16 +126,6 @@ func (s *Store) ensureTelemetrySchema(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs (action, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id ON audit_logs (user_id, created_at)`,
-		`CREATE TABLE IF NOT EXISTS emby_scrape_events (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			item_key TEXT NOT NULL,
-			event_type TEXT NOT NULL DEFAULT '',
-			detail_json TEXT NOT NULL DEFAULT '{}',
-			occurred_at REAL NOT NULL DEFAULT 0,
-			created_at TEXT NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_emby_scrape_events_created_at ON emby_scrape_events (created_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_emby_scrape_events_item_key ON emby_scrape_events (item_key, id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.telWriter.ExecContext(ctx, stmt); err != nil {

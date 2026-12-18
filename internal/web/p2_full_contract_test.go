@@ -176,9 +176,7 @@ func TestFull500FrontendContractWiringAndPortalIsolation(t *testing.T) {
 		// P1:plugins
 		"/api/plugins/hdhive/dashboard",
 		"/api/plugins/fcloudpan/account",
-		"/api/plugins/keep_alive/stats",
 		"/api/plugins/re0-forwarder/rss/runs",
-		"/api/plugins/temp_account/accounts",
 		"/api/plugins/user_backup/webdav_list",
 		"/api/plugins/view_report/report_config/weekly",
 		// P1:notify

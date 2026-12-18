@@ -18,7 +18,7 @@ import (
 
 func TestLegacyPageAliasRoutes(t *testing.T) {
 	tplDir := t.TempDir()
-	for _, name := range []string{"settings.html", "users.html", "scrape_history.html"} {
+	for _, name := range []string{"settings.html", "users.html"} {
 		if err := os.WriteFile(filepath.Join(tplDir, name), []byte("{{ active_page }}|{{ page_title }}"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -28,9 +28,8 @@ func TestLegacyPageAliasRoutes(t *testing.T) {
 	eng.MountStage23Pages(r)
 
 	cases := map[string]string{
-		"/system":         "settings|系统设置",
-		"/users_manage":   "users|用户管理",
-		"/scrape-history": "scrape_history|刮削历史",
+		"/system":       "settings|系统设置",
+		"/users_manage": "users|用户管理",
 	}
 	for path, want := range cases {
 		rec := httptest.NewRecorder()
@@ -47,20 +46,13 @@ func TestLegacyPageAliasRoutes(t *testing.T) {
 func TestLegacyStaticAssetSubdirectoryRoutes(t *testing.T) {
 	dir := t.TempDir()
 	refinerDir := filepath.Join(dir, "refiner-static")
-	scrapeDir := filepath.Join(dir, "scrape-history-assets")
 	if err := os.MkdirAll(refinerDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(scrapeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(refinerDir, "dashboard.js"), []byte("console.log('refiner-ok');"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(refinerDir, "plans.css"), []byte(".plans{color:red}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(scrapeDir, "scrape-history.js"), []byte("console.log('scrape-ok');"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("TOP_SECRET"), 0o644); err != nil {
@@ -81,10 +73,7 @@ func TestLegacyStaticAssetSubdirectoryRoutes(t *testing.T) {
 	if rec := get("/refiner-static/plans.css"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), ".plans") {
 		t.Fatalf("refiner-static plans.css failed: code=%d body=%q", rec.Code, rec.Body.String())
 	}
-	if rec := get("/scrape-history-assets/scrape-history.js"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "scrape-ok") {
-		t.Fatalf("scrape-history-assets js failed: code=%d body=%q", rec.Code, rec.Body.String())
-	}
-	for _, p := range []string{"/refiner-static/../secret.txt", "/refiner-static/%2e%2e%2fsecret.txt", "/scrape-history-assets/%2e%2e/secret.txt"} {
+	for _, p := range []string{"/refiner-static/../secret.txt", "/refiner-static/%2e%2e%2fsecret.txt"} {
 		rec := get(p)
 		if rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "TOP_SECRET") {
 			t.Fatalf("path traversal not blocked for %s: code=%d body=%q", p, rec.Code, rec.Body.String())
@@ -152,5 +141,28 @@ func TestProxyUserImageFallbackAndSmartImageSearchFallback(t *testing.T) {
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/proxy/smart_image?item_id=missing-id-2&type=Primary", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("smart_image missing without name = %d, want 404", rec.Code)
+	}
+}
+
+// TestYingjiWorkshopReportRouteRemoved guards the removal of the 「映迹工坊」
+// (Yingji Workshop) poster studio page: the /report route must no longer be
+// registered and no page route may point at report.html.
+func TestYingjiWorkshopReportRouteRemoved(t *testing.T) {
+	for _, list := range [][]Stage1PageRoute{Stage1PageRoutes, Stage23PageRoutes, PortalPageRoutes} {
+		for _, rt := range list {
+			if rt.Path == "/report" || rt.Template == "report.html" || rt.ActivePage == "report" {
+				t.Fatalf("映迹工坊 /report page route is still registered: %+v", rt)
+			}
+		}
+	}
+
+	eng := NewTemplateEngine(TemplateEngineOptions{TemplateDirs: []string{t.TempDir()}, FallbackTemplate: "-"})
+	r := chi.NewRouter()
+	eng.MountStage23Pages(r)
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/report", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /report = %d, want 404 after 映迹工坊 removal", rec.Code)
 	}
 }

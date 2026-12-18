@@ -154,12 +154,27 @@ type proxyPWAHandler struct {
 
 	pwaMu  sync.RWMutex
 	pwaCfg pwaConfigState
+
+	// smart_image title resolution cache: stale Emby item IDs from history are
+	// mapped to current library items by title, which is expensive to query
+	// repeatedly (FBZ aggregation searches are slow).
+	smartMu   sync.Mutex
+	smartIDs  map[string]smartTitleTarget
+	smartGate chan struct{}
+}
+
+// smartTitleTarget caches which Emby item a historical title resolves to.
+type smartTitleTarget struct {
+	id        string
+	expiresAt time.Time
 }
 
 func newProxyPWAHandler(deps Dependencies) *proxyPWAHandler {
 	h := &proxyPWAHandler{
-		deps:  deps,
-		cache: newImageProxyCache(),
+		deps:      deps,
+		cache:     newImageProxyCache(),
+		smartIDs:  make(map[string]smartTitleTarget),
+		smartGate: make(chan struct{}, 6),
 		httpClient: &http.Client{
 			Timeout: 5 * time.Second,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -321,10 +336,18 @@ func (h *proxyPWAHandler) handleGapPoster(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rel := fmt.Sprintf("/Items/%s/Images/Primary?maxWidth=300&quality=78", url.PathEscape(itemID))
-	if !h.proxyEmbyImage(w, r, "gap-poster:"+itemID, rel) {
-		// Keep the gaps page image-free instead of emitting a browser 404.
-		http.Redirect(w, r, "/static/img/logo-app.png", http.StatusFound)
+	if h.proxyEmbyImage(w, r, "gap-poster:"+itemID, rel) {
+		return
 	}
+	// Cached gap rows can carry series IDs that FBZ no longer knows; resolve the
+	// poster by the series title before giving up.
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	render := imageRenderParams{query: "?maxWidth=300&quality=78", cache: ":w300q78"}
+	if name != "" && h.trySmartImageFallback(w, r, itemID, "Primary", name, render) {
+		return
+	}
+	// Keep the gaps page image-free instead of emitting a browser 404.
+	http.Redirect(w, r, "/static/img/logo-app.png", http.StatusFound)
 }
 
 func (h *proxyPWAHandler) handleLibraryImage(w http.ResponseWriter, r *http.Request) {
@@ -364,44 +387,35 @@ func (h *proxyPWAHandler) handleProxySmartImage(w http.ResponseWriter, r *http.R
 	http.NotFound(w, r)
 }
 
+// smartTitleCacheTTL keeps title->item resolutions far longer than poster bytes
+// so sibling episodes of the same series never re-run an Emby search.
+const smartTitleCacheTTL = 6 * time.Hour
+
 // trySmartImageFallback mirrors legacy proxy_smart_image's title fallback for stale
 // or missing Emby item IDs (e.g. heavily watched historical rows).
+//
+// FBZ aggregation answers Series/Movie searches in ~150ms but Episode searches in
+// 1.2-2.6s, so the fast series/movie pass runs first and the episode pass is only
+// used as a last resort. Resolutions are cached per cleaned title, and concurrent
+// Emby queries are bounded so a ranking page with dozens of posters cannot
+// saturate the aggregator (which used to make every poster time out to a logo).
 func (h *proxyPWAHandler) trySmartImageFallback(w http.ResponseWriter, r *http.Request, itemID, imgType, name string, render imageRenderParams) bool {
-	cleanName := strings.TrimSpace(strings.Split(name, " - ")[0])
+	cleanName := smartTitleKey(name)
 	if cleanName == "" {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+
+	if id, ok := h.cachedSmartTarget(cleanName); ok && h.serveSmartTarget(w, r, itemID, id, imgType, render) {
+		return true
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 
-	if h.deps.Emby != nil && h.deps.Emby.Configured() {
-		items, err := h.deps.Emby.QueryItems(ctx, emby.ItemQueryOptions{
-			SearchTerm:   cleanName,
-			IncludeTypes: []string{"Movie", "Series", "Episode"},
-			Recursive:    true,
-			Limit:        5,
-			Fields:       "SeriesId,ParentId,Type,Name",
-		})
-		if err == nil {
-			for _, it := range items {
-				targetID := strings.TrimSpace(it.ID)
-				targetType := imgType
-				if strings.TrimSpace(it.Type) != "Movie" {
-					if strings.TrimSpace(it.SeriesID) != "" {
-						targetID = strings.TrimSpace(it.SeriesID)
-					} else if strings.TrimSpace(it.ParentID) != "" && it.Type != "Series" {
-						targetID = strings.TrimSpace(it.ParentID)
-					}
-					targetType = "Primary"
-				}
-				if targetID == "" || !safeEmbyIDRe.MatchString(targetID) {
-					continue
-				}
-				rel := fmt.Sprintf("/Items/%s/Images/%s%s", url.PathEscape(targetID), targetType, render.query)
-				if h.proxyEmbyImage(w, r, "smart:"+itemID+":"+imgType+render.cache, rel) {
-					return true
-				}
-			}
+	if id, ok := h.resolveSmartTarget(ctx, cleanName); ok {
+		h.storeSmartTarget(cleanName, id)
+		if h.serveSmartTarget(w, r, itemID, id, imgType, render) {
+			return true
 		}
 	}
 
@@ -427,6 +441,91 @@ func (h *proxyPWAHandler) trySmartImageFallback(w http.ResponseWriter, r *http.R
 		}
 	}
 	return false
+}
+
+// smartTitleKey normalises a ranking title ("黑袍纠察队 - s05e07 - 第 7 集") into the
+// series/movie name used for Emby and TMDB lookups.
+func smartTitleKey(name string) string {
+	clean := strings.TrimSpace(strings.Split(name, " - ")[0])
+	clean = strings.TrimSpace(strings.TrimSuffix(clean, "-"))
+	if len([]rune(clean)) < 1 {
+		return ""
+	}
+	return clean
+}
+
+func (h *proxyPWAHandler) cachedSmartTarget(cleanName string) (string, bool) {
+	h.smartMu.Lock()
+	defer h.smartMu.Unlock()
+	ent, ok := h.smartIDs[cleanName]
+	if !ok || time.Now().After(ent.expiresAt) {
+		delete(h.smartIDs, cleanName)
+		return "", false
+	}
+	return ent.id, true
+}
+
+func (h *proxyPWAHandler) storeSmartTarget(cleanName, id string) {
+	h.smartMu.Lock()
+	defer h.smartMu.Unlock()
+	if len(h.smartIDs) >= 2048 {
+		h.smartIDs = make(map[string]smartTitleTarget)
+	}
+	h.smartIDs[cleanName] = smartTitleTarget{id: id, expiresAt: time.Now().Add(smartTitleCacheTTL)}
+}
+
+// resolveSmartTarget asks Emby for the item matching cleanName. Series and movies
+// are searched first (fast on FBZ); episodes are only searched when that misses.
+func (h *proxyPWAHandler) resolveSmartTarget(ctx context.Context, cleanName string) (string, bool) {
+	if h.deps.Emby == nil || !h.deps.Emby.Configured() {
+		return "", false
+	}
+	select {
+	case h.smartGate <- struct{}{}:
+		defer func() { <-h.smartGate }()
+	case <-ctx.Done():
+		return "", false
+	}
+
+	items, err := h.deps.Emby.QueryItems(ctx, emby.ItemQueryOptions{
+		SearchTerm:   cleanName,
+		IncludeTypes: []string{"Series", "Movie"},
+		Recursive:    true,
+		Limit:        3,
+	})
+	if err == nil {
+		for _, it := range items {
+			if id := strings.TrimSpace(it.ID); id != "" && safeEmbyIDRe.MatchString(id) {
+				return id, true
+			}
+		}
+	}
+
+	items, err = h.deps.Emby.QueryItems(ctx, emby.ItemQueryOptions{
+		SearchTerm:   cleanName,
+		IncludeTypes: []string{"Episode"},
+		Recursive:    true,
+		Limit:        5,
+		Fields:       "SeriesId,ParentId,Type,Name",
+	})
+	if err != nil {
+		return "", false
+	}
+	for _, it := range items {
+		targetID := strings.TrimSpace(it.SeriesID)
+		if targetID == "" {
+			targetID = strings.TrimSpace(it.ParentID)
+		}
+		if targetID != "" && safeEmbyIDRe.MatchString(targetID) {
+			return targetID, true
+		}
+	}
+	return "", false
+}
+
+func (h *proxyPWAHandler) serveSmartTarget(w http.ResponseWriter, r *http.Request, itemID, targetID, imgType string, render imageRenderParams) bool {
+	rel := fmt.Sprintf("/Items/%s/Images/%s%s", url.PathEscape(targetID), imgType, render.query)
+	return h.proxyEmbyImage(w, r, "smart:"+itemID+":"+imgType+render.cache, rel)
 }
 
 // proxyRemoteImage downloads and caches an allowlisted remote image URL.

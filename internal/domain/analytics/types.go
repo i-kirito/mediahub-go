@@ -46,6 +46,55 @@ type EmbyUsersProvider interface {
 	GetUsers(ctx context.Context) ([]EmbyUserBrief, error)
 }
 
+// ItemPosterInfo describes the best poster source for a recent playback item.
+type ItemPosterInfo struct {
+	PosterItemID string
+	ImageTag     string
+}
+
+// RecentPosterResolver is an optional EmbyProvider capability that maps recent
+// playback item IDs to the poster item and image tag to display in cards.
+// Episodes resolve to their series poster so 16:9 stills are not cropped into
+// 2:3 portrait cards.
+type RecentPosterResolver interface {
+	ResolveRecentPosters(ctx context.Context, itemIDs []string) (map[string]ItemPosterInfo, error)
+}
+
+// LegacyItemRow is one playback row whose item identifier predates the current
+// media server (e.g. old-Emby numeric IDs stored while MediaHub still sourced
+// playback from Emby before the FBZ switch).
+type LegacyItemRow struct {
+	ItemID   string
+	ItemName string
+	ItemType string
+}
+
+// LegacyItemResolution is the resolved current-server identity for one legacy
+// playback row. Mapped=false means no current item could be found; callers must
+// then degrade safely (no dead jump link, placeholder poster).
+type LegacyItemResolution struct {
+	LegacyID   string // the legacy identifier that was resolved (map key)
+	ItemID     string // current server item ID (series ID for legacy episodes); "" when unmapped
+	ItemType   string // current item type (Series for legacy episodes mapped to their series)
+	SeriesID   string // series ID when the legacy row was an episode
+	SeriesName string // resolved series title (best effort)
+	Mapped     bool
+}
+
+// LegacyItemResolver is an optional EmbyProvider capability that maps legacy
+// playback identifiers to current server items by title search (FBZ items are
+// UUID-keyed, so old numeric IDs can never resolve by ID alone).
+type LegacyItemResolver interface {
+	ResolveLegacyItems(ctx context.Context, rows []LegacyItemRow) (map[string]LegacyItemResolution, error)
+}
+
+// ItemLinkBuilder is an optional capability (injected via WithItemLinkBuilder)
+// that turns a current-server item ID into the absolute web URL the dashboard
+// cards should open. Implemented by web.ItemURLBuilder.
+type ItemLinkBuilder interface {
+	BuildItemURL(itemID, itemType string) string
+}
+
 // RawLayoutStore is an optional interface implemented by LayoutStore adapters
 // to persist free-form legacy frontend layout JSON (per user+device).
 type RawLayoutStore interface {
@@ -120,6 +169,10 @@ type LegacyLiveSession struct {
 	ItemID         string               `json:"ItemId"`
 	NowPlayingItem LegacyNowPlayingItem `json:"NowPlayingItem"`
 	PlayState      LegacyPlayState      `json:"PlayState"`
+	// ItemUrl is the ready-made jump URL for the current media server (FBZ
+	// history-mode route or Emby hash route); empty when no link builder is
+	// wired or the item ID is not a current-server ID.
+	ItemUrl string `json:"ItemUrl,omitempty"`
 }
 
 // LegacyLibraryCounts matches the nested dashboard.library object expected by dashboard/init.js & widgets.js.
@@ -269,12 +322,52 @@ type TopItemStat struct {
 }
 
 // TopMoviesResponse is returned by /api/stats/top_movies.
+//
+// Data carries the legacy content-ranking (templates/content.html) contract: a
+// top-level "data" array whose items use PascalCase Emby-style field names
+// (ItemId/ItemName/PlayCount/TotalTime). Items keeps the original snake_case
+// shape for older callers.
 type TopMoviesResponse struct {
-	Status      string        `json:"status"`
-	Days        int           `json:"days"`
-	Items       []TopItemStat `json:"items"`
-	Cached      bool          `json:"cached"`
-	GeneratedAt string        `json:"generated_at"`
+	Status      string               `json:"status"`
+	Data        []LegacyTopMovieItem `json:"data"`
+	Days        int                  `json:"days"`
+	Period      string               `json:"period,omitempty"`
+	Items       []TopItemStat        `json:"items"`
+	Cached      bool                 `json:"cached"`
+	GeneratedAt string               `json:"generated_at"`
+}
+
+// LegacyTopMovieItem matches one row of the legacy content-ranking payload.
+type LegacyTopMovieItem struct {
+	ItemID         string  `json:"ItemId"`
+	PosterID       string  `json:"PosterId,omitempty"`
+	ItemName       string  `json:"ItemName"`
+	ItemType       string  `json:"ItemType"`
+	PlayCount      int     `json:"PlayCount"`
+	TotalTime      int64   `json:"TotalTime"`
+	TotalTimeHours float64 `json:"TotalTimeHours,omitempty"`
+	UniqueUsers    int     `json:"UniqueUsers"`
+	LastPlayedAt   string  `json:"LastPlayedAt,omitempty"`
+}
+
+// TopItemsFilter describes the filtered ranking query behind
+// GET /api/stats/top_movies (content ranking page). Zero Start/End mean
+// unbounded; the window is half-open [Start, End).
+type TopItemsFilter struct {
+	Start        time.Time
+	End          time.Time
+	UserID       string
+	ItemTypes    []string
+	ExcludeTypes []string
+	SortByTime   bool
+	Limit        int
+	Days         int // legacy rolling-window fallback when no provider supports filters
+}
+
+// FilteredTopItemsProvider is the optional playback capability required by the
+// content-ranking filters. Services without it degrade to the days-based path.
+type FilteredTopItemsProvider interface {
+	GetTopItemsFiltered(ctx context.Context, f TopItemsFilter) ([]TopItemStat, error)
 }
 
 // TopUserStat represents a ranked Emby user by playback activity.
@@ -316,18 +409,18 @@ type ClientsResponse struct {
 
 // PlaybackHistoryItem represents one historical playback entry.
 type PlaybackHistoryItem struct {
-	ID              int64  `json:"id"`
-	DateCreated     string `json:"date_created"`
-	UserID          string `json:"user_id"`
-	UserName        string `json:"user_name"`
-	ItemID          string `json:"item_id"`
-	ItemName        string `json:"item_name"`
-	ItemType        string `json:"item_type"`
-	Client          string `json:"client"`
-	DeviceName      string `json:"device_name"`
-	PlaybackMethod  string `json:"playback_method,omitempty"`
-	PlayDuration    int64  `json:"play_duration"`
-	RemoteEndPoint  string `json:"remote_endpoint,omitempty"`
+	ID             int64  `json:"id"`
+	DateCreated    string `json:"date_created"`
+	UserID         string `json:"user_id"`
+	UserName       string `json:"user_name"`
+	ItemID         string `json:"item_id"`
+	ItemName       string `json:"item_name"`
+	ItemType       string `json:"item_type"`
+	Client         string `json:"client"`
+	DeviceName     string `json:"device_name"`
+	PlaybackMethod string `json:"playback_method,omitempty"`
+	PlayDuration   int64  `json:"play_duration"`
+	RemoteEndPoint string `json:"remote_endpoint,omitempty"`
 }
 
 // HistoryResponse is returned by /api/history/recent.

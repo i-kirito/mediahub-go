@@ -169,6 +169,36 @@ func TestTMDBClientEndpointsAndPosterURL(t *testing.T) {
 	}
 }
 
+func TestTMDBTrendingEndpoint(t *testing.T) {
+	var gotPath, gotPage, gotLang string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotPage = r.URL.Query().Get("page")
+		gotLang = r.URL.Query().Get("language")
+		_ = json.NewEncoder(w).Encode(SearchResponse{
+			Page:    2,
+			Results: []SearchItem{{ID: 7, MediaType: "movie", Title: "热门", PosterPath: "/hot.jpg"}},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClientWithOptions(Options{
+		APIKey:     "tmdb-trending-key",
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+	resp, err := client.Trending(context.Background(), "all", "week", 2)
+	if err != nil || resp == nil || len(resp.Results) != 1 {
+		t.Fatalf("Trending failed: %+v err=%v", resp, err)
+	}
+	if gotPath != "/trending/all/week" || gotPage != "2" || gotLang != "zh-CN" {
+		t.Fatalf("unexpected trending request path=%q page=%q lang=%q", gotPath, gotPage, gotLang)
+	}
+}
+
 func TestTMDBTTLCacheAndRateLimitingAndConcurrency(t *testing.T) {
 	const apiKey = "tmdb-cache-rate-key"
 

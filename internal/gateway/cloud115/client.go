@@ -61,6 +61,8 @@ type Client interface {
 	SafeDelete(ctx context.Context, req DeleteRequest) (*DeleteResult, error)
 	TransferShare(ctx context.Context, req TransferShareRequest) (*TransferShareResult, error)
 	CreateOfflineTask(ctx context.Context, req OfflineTaskRequest) (*OfflineTaskResult, error)
+	GetShareSnap(ctx context.Context, req ShareSnapRequest) (*ShareSnapResult, error)
+	CreateFolder(ctx context.Context, name, parentCID string) (string, error)
 }
 
 // Options configures a 115 HTTPClient with anti-risk BatchThrottle and optional DryRun mode.
@@ -796,23 +798,29 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 	if err != nil {
 		return nil, err
 	}
+	// 115 returns `data` as a bare UID number on success and as an object on some
+	// legacy/region variants; decode leniently so neither shape breaks offline add.
 	var space struct {
 		State any             `json:"state"`
 		Sign  string          `json:"sign"`
 		Time  json.RawMessage `json:"time"`
-		Data  struct {
-			Sign string          `json:"sign"`
-			Time json.RawMessage `json:"time"`
-		} `json:"data"`
+		Data  json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(spaceBody, &space); err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode offline space response: %w", err))
 	}
+	var dataObj struct {
+		Sign string          `json:"sign"`
+		Time json.RawMessage `json:"time"`
+	}
+	if len(space.Data) > 0 && space.Data[0] == '{' {
+		_ = json.Unmarshal(space.Data, &dataObj)
+	}
 	if err := c.checkAPIState(http.MethodGet, offlineSpacePath, http.StatusOK, nil, space.State, 0, "", true); err != nil {
 		return nil, err
 	}
-	sign := firstNonEmpty(space.Sign, space.Data.Sign)
-	timestamp := firstNonEmpty(rawJSONString(space.Time), rawJSONString(space.Data.Time))
+	sign := firstNonEmpty(space.Sign, dataObj.Sign)
+	timestamp := firstNonEmpty(rawJSONString(space.Time), rawJSONString(dataObj.Time))
 	if sign == "" || timestamp == "" {
 		return nil, c.sanitizeError(errors.New("cloud115: offline space response missing sign/time"))
 	}
@@ -827,17 +835,22 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 		return nil, err
 	}
 	var added struct {
-		State   any    `json:"state"`
-		ErrNo   int    `json:"errNo"`
-		Errno   int    `json:"errno"`
-		Error   string `json:"error"`
-		Message string `json:"message"`
+		State    any    `json:"state"`
+		ErrNo    int    `json:"errNo"`
+		Errno    int    `json:"errno"`
+		ErrCode  int    `json:"errcode"`
+		Error    string `json:"error"`
+		ErrorMsg string `json:"error_msg"`
+		Message  string `json:"message"`
 	}
 	if err := json.Unmarshal(addBody, &added); err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode offline add response: %w", err))
 	}
-	msg := firstNonEmpty(added.Error, added.Message)
-	if err := c.checkAPIState(http.MethodPost, offlineAddPath, http.StatusOK, nil, added.State, firstNonZero(added.ErrNo, added.Errno), msg, true); err != nil {
+	msg := firstNonEmpty(added.ErrorMsg, added.Error, added.Message)
+	if added.ErrCode != 0 && msg != "" {
+		msg = fmt.Sprintf("[%d] %s", added.ErrCode, msg)
+	}
+	if err := c.checkAPIState(http.MethodPost, offlineAddPath, http.StatusOK, nil, added.State, firstNonZero(added.ErrNo, added.Errno, added.ErrCode), msg, true); err != nil {
 		return nil, err
 	}
 	c.throttle.RecordSuccess()
@@ -1068,4 +1081,192 @@ func redactCookieSecrets(s, cookie, proxyURL string) string {
 	}
 	out = reCookiePairs.ReplaceAllString(out, "${1}="+logx.RedactedValue)
 	return logx.RedactInlineSecrets(out)
+}
+
+// ErrDryRun indicates a read/mutate that dry-run mode cannot simulate without
+// faking success (share snapshots and folder creation are verification-critical).
+var ErrDryRun = errors.New("cloud115: dry-run mode does not perform outbound 115 calls")
+
+// GetShareSnap reads one page of a 115 share file listing (legacy
+// Cloud115Client.get_share_snap: GET /share/snap with share-specific headers).
+// It is used by the quick-import worker to verify user-supplied shares before
+// transferring, so dry-run mode fails honestly instead of inventing files.
+func (c *HTTPClient) GetShareSnap(ctx context.Context, req ShareSnapRequest) (*ShareSnapResult, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	if c.dryRun {
+		return nil, ErrDryRun
+	}
+	shareCode := strings.TrimSpace(req.ShareCode)
+	if shareCode == "" {
+		return nil, fmt.Errorf("%w: share_code is required", ErrInvalidArgument)
+	}
+	offset := req.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	cid := strings.TrimSpace(req.CID)
+	if cid == "" {
+		cid = "0"
+	}
+
+	q := url.Values{}
+	q.Set("share_code", shareCode)
+	if rc := strings.TrimSpace(req.ReceiveCode); rc != "" {
+		q.Set("receive_code", rc)
+	}
+	q.Set("cid", cid)
+	q.Set("offset", strconv.Itoa(offset))
+	q.Set("limit", strconv.Itoa(limit))
+	q.Set("asc", "1")
+	q.Set("o", "file_name")
+	q.Set("format", "json")
+
+	referer := "https://115cdn.com/s/" + shareCode
+	if rc := strings.TrimSpace(req.ReceiveCode); rc != "" {
+		referer += "?password=" + rc
+	}
+	extraHeaders := map[string]string{
+		"User-Agent":       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+		"Accept":           "application/json, text/plain, */*",
+		"Origin":           "https://115cdn.com",
+		"X-Requested-With": "XMLHttpRequest",
+	}
+	body, err := c.doRequest(ctx, http.MethodGet, "/share/snap", c.baseURL+"/share/snap", q, nil, referer, extraHeaders, false)
+	if err != nil {
+		return nil, err
+	}
+	return decodeShareSnap(body, offset)
+}
+
+func decodeShareSnap(body []byte, offset int) (*ShareSnapResult, error) {
+	var raw struct {
+		State   any    `json:"state"`
+		Error   string `json:"error"`
+		ErrMsg  string `json:"error_msg"`
+		Message string `json:"message"`
+		Data    struct {
+			List  []map[string]any `json:"list"`
+			Count any              `json:"count"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("cloud115: decode /share/snap response: %w", err)
+	}
+	stateOK := raw.State == true || raw.State == float64(1) ||
+		strings.EqualFold(strings.TrimSpace(fmt.Sprint(raw.State)), "1") ||
+		strings.EqualFold(strings.TrimSpace(fmt.Sprint(raw.State)), "success")
+	if !stateOK {
+		msg := firstNonEmpty(raw.Error, raw.ErrMsg, raw.Message)
+		if msg == "" {
+			msg = "分享快照读取失败"
+		}
+		return nil, &APIError{StatusCode: http.StatusOK, Method: "GET", Path: "/share/snap", Message: msg}
+	}
+	out := &ShareSnapResult{Offset: offset, Items: make([]ShareSnapItem, 0, len(raw.Data.List))}
+	for _, item := range raw.Data.List {
+		name := strings.TrimSpace(firstNonEmpty(rawStringValue(item["n"]), rawStringValue(item["name"])))
+		if name == "" {
+			continue
+		}
+		fc := strings.TrimSpace(rawStringValue(item["fc"]))
+		fileID := rawStringValue(item["fid"])
+		childCID := rawStringValue(item["cid"])
+		isDir := fc == "0" || (childCID != "" && childCID != "0" && fileID == "")
+		size := int64(0)
+		if v, ok := item["s"].(float64); ok {
+			size = int64(v)
+		} else if v, ok := item["size"].(float64); ok {
+			size = int64(v)
+		}
+		out.Items = append(out.Items, ShareSnapItem{
+			Name:   name,
+			FileID: fileID,
+			CID:    childCID,
+			IsDir:  isDir,
+			Size:   size,
+		})
+	}
+	switch v := raw.Data.Count.(type) {
+	case float64:
+		out.Count = int(v)
+	case string:
+		out.Count, _ = strconv.Atoi(v)
+	}
+	return out, nil
+}
+
+func rawStringValue(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case float64:
+		return strconv.FormatInt(int64(t), 10)
+	case bool:
+		if t {
+			return "1"
+		}
+		return "0"
+	}
+	return ""
+}
+
+// CreateFolder creates a 115 folder (legacy Cloud115Client.create_folder:
+// POST /files/add with pid + cname) and returns the new folder's cid.
+func (c *HTTPClient) CreateFolder(ctx context.Context, name, parentCID string) (string, error) {
+	if !c.Configured() {
+		return "", ErrNotConfigured
+	}
+	if c.dryRun {
+		return "", ErrDryRun
+	}
+	folderName := strings.TrimSpace(name)
+	if folderName == "" {
+		return "", fmt.Errorf("%w: folder name is required", ErrInvalidArgument)
+	}
+	pid := strings.TrimSpace(parentCID)
+	if pid == "" {
+		pid = "0"
+	}
+	form := url.Values{}
+	form.Set("pid", pid)
+	form.Set("cname", folderName)
+	body, err := c.doHTTP(ctx, http.MethodPost, "/files/add", nil, form, true)
+	if err != nil {
+		return "", err
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return "", c.sanitizeError(fmt.Errorf("cloud115: decode /files/add response: %w", err))
+	}
+	if state, ok := raw["state"]; ok {
+		stateOK := state == true || state == float64(1) || strings.EqualFold(strings.TrimSpace(fmt.Sprint(state)), "1")
+		if !stateOK {
+			msg := firstNonEmpty(rawStringValue(raw["error"]), rawStringValue(raw["message"]))
+			if msg == "" {
+				msg = "115 目录创建失败"
+			}
+			return "", &APIError{StatusCode: http.StatusOK, Method: "POST", Path: "/files/add", Message: msg}
+		}
+	}
+	candidates := []map[string]any{raw}
+	if data, ok := raw["data"].(map[string]any); ok {
+		candidates = append(candidates, data)
+	}
+	for _, cand := range candidates {
+		for _, key := range []string{"cid", "file_id", "id"} {
+			if v := strings.TrimSpace(rawStringValue(cand[key])); v != "" && v != "0" {
+				return v, nil
+			}
+		}
+	}
+	return "", &APIError{StatusCode: http.StatusOK, Method: "POST", Path: "/files/add", Message: "115 目录创建响应缺少目录标识"}
 }

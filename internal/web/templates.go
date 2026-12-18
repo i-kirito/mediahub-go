@@ -64,15 +64,12 @@ var Stage23PageRoutes = []Stage1PageRoute{
 	{Path: "/refiner", Template: "refine_items.html", ActivePage: "refine", Title: "洗版升级"},
 	{Path: "/downloads", Template: "downloads.html", ActivePage: "downloads", Title: "下载中心"},
 	{Path: "/calendar", Template: "calendar.html", ActivePage: "calendar", Title: "追剧日历"},
-	{Path: "/tasks", Template: "tasks.html", ActivePage: "tasks", Title: "定时任务"},
 	{Path: "/plugins", Template: "plugins.html", ActivePage: "plugins", Title: "插件中心"},
 	{Path: "/requests_admin", Template: "requests_admin.html", ActivePage: "requests_admin", Title: "求片管理"},
 	{Path: "/messages", Template: "messages.html", ActivePage: "messages", Title: "用户消息"},
 	{Path: "/points", Template: "points.html", ActivePage: "points", Title: "积分中心"},
 	{Path: "/audit", Template: "audit.html", ActivePage: "audit", Title: "审计日志"},
 	{Path: "/risk", Template: "risk.html", ActivePage: "risk", Title: "并发风控"},
-	{Path: "/scrape_history", Template: "scrape_history.html", ActivePage: "scrape_history", Title: "刮削历史"},
-	{Path: "/scrape-history", Template: "scrape_history.html", ActivePage: "scrape_history", Title: "刮削历史"},
 	{Path: "/users", Template: "users.html", ActivePage: "users", Title: "用户管理"},
 	{Path: "/users_manage", Template: "users.html", ActivePage: "users", Title: "用户管理"},
 	{Path: "/system", Template: "settings.html", ActivePage: "settings", Title: "系统设置"},
@@ -80,7 +77,6 @@ var Stage23PageRoutes = []Stage1PageRoute{
 	{Path: "/notify", Template: "notify_admin.html", ActivePage: "notify", Title: "通知中心"},
 	{Path: "/content", Template: "content.html", ActivePage: "content", Title: "内容库"},
 	{Path: "/clients", Template: "clients.html", ActivePage: "clients", Title: "客户端"},
-	{Path: "/report", Template: "report.html", ActivePage: "report", Title: "观影报告"},
 	{Path: "/bot", Template: "bot.html", ActivePage: "bot", Title: "机器人"},
 }
 
@@ -106,6 +102,10 @@ type TemplateEngineOptions struct {
 	HotReload bool
 	// EmbyLinkBase overrides EP_EMBY_LINK_BASE; falls back to env EP_EMBY_LINK_BASE then EmbyHost.
 	EmbyLinkBase string
+	// EmbyLinkStyle selects the media-server web UI that generated item/library
+	// links target ("emby" hash router, "fbz" history-mode SPA, "auto" detect).
+	// Exposed to templates as the emby_link_style global.
+	EmbyLinkStyle string
 	// EmbyHost is the fallback Emby URL when EP_EMBY_LINK_BASE is empty.
 	EmbyHost string
 	// AppVersion is the fallback version when CHANGELOG.md is absent or unversioned.
@@ -124,6 +124,7 @@ type TemplateEngine struct {
 	fallbackTemplate string
 	hotReload        bool
 	embyLinkBase     string
+	embyLinkStyle    EmbyLinkStyle
 	baseAppVersion   string
 	assetVersion     string
 	changelogPaths   []string
@@ -175,6 +176,7 @@ func NewTemplateEngine(opts TemplateEngineOptions) *TemplateEngine {
 		fallbackTemplate: fallbackTpl,
 		hotReload:        opts.HotReload,
 		embyLinkBase:     embyBase,
+		embyLinkStyle:    NormalizeEmbyLinkStyle(opts.EmbyLinkStyle),
 		baseAppVersion:   baseVersion,
 		assetVersion:     strings.TrimSpace(opts.AssetVersion),
 		changelogPaths:   append([]string(nil), opts.ChangelogPaths...),
@@ -188,6 +190,11 @@ func NewTemplateEngine(opts TemplateEngineOptions) *TemplateEngine {
 	set.Globals["ep_emby_link_base"] = func() string {
 		return eng.EmbyLinkBase()
 	}
+	// emby_link_style tells frontend link builders which media-server web UI the
+	// generated URLs target ("emby" hash router vs "fbz" history-mode SPA).
+	set.Globals["emby_link_style"] = func() string {
+		return string(eng.EmbyLinkStyleValue())
+	}
 	set.Globals["nav_permission_class"] = navPermissionClassHelper
 
 	return eng
@@ -196,6 +203,14 @@ func NewTemplateEngine(opts TemplateEngineOptions) *TemplateEngine {
 // EmbyLinkBase returns the normalized Emby base URL (without /web or /web/index.html).
 func (e *TemplateEngine) EmbyLinkBase() string {
 	return e.embyLinkBase
+}
+
+// EmbyLinkStyleValue returns the resolved media-server link style.
+func (e *TemplateEngine) EmbyLinkStyleValue() EmbyLinkStyle {
+	if e == nil || e.embyLinkStyle == "" || e.embyLinkStyle == EmbyLinkStyleAuto {
+		return EmbyLinkStyleEmby
+	}
+	return e.embyLinkStyle
 }
 
 // AppVersion returns the active version, synchronized with the top entry of CHANGELOG.md when present.

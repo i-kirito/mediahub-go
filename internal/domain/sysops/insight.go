@@ -78,10 +78,15 @@ func (s *Service) buildInsightSnapshot(ctx context.Context, mediaType, libraryNa
 	}
 
 	if len(items) == 0 && s.emby != nil && s.emby.Configured() {
-		source = "emby"
 		embyItems, eErr := s.emby.ListMediaItems(ctx, 2000)
 		if eErr != nil {
-			return insightSnapshot{}, fmt.Errorf("fetch emby media items: %w", eErr)
+			// Emby unreachable: degrade to the (possibly empty) refiner_items
+			// snapshot instead of failing the whole insight page with a 500.
+			// The frontend renders zeros/empty states; a forced refresh
+			// re-attempts the Emby build once the upstream recovers.
+			embyItems = nil
+		} else {
+			source = "emby"
 		}
 		mtFilter := strings.ToLower(strings.TrimSpace(mediaType))
 		lnFilter := strings.ToLower(strings.TrimSpace(libraryName))

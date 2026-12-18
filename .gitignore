@@ -10,3 +10,6 @@ data/
 .env
 .env.*
 .DS_Store
+
+# Local helper scripts may embed live API tokens; never publish them.
+tools/

@@ -115,10 +115,10 @@ type STRMRebuildRequest struct {
 
 // STRMRebuildResult reports the outcome of a CMS STRM rebuild invocation.
 type STRMRebuildResult struct {
-	Success   bool   `json:"success"`
-	TaskID    string `json:"task_id,omitempty"`
-	Rebuilt   int    `json:"rebuilt,omitempty"`
-	Message   string `json:"message,omitempty"`
+	Success bool   `json:"success"`
+	TaskID  string `json:"task_id,omitempty"`
+	Rebuilt int    `json:"rebuilt,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 // CMSClient decouples 115 .strm rebuilding from the CMS HTTP gateway.

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/throttle"
@@ -161,11 +162,45 @@ func (s *Service) GetTGMonitorStatus(ctx context.Context) (map[string]any, error
 			"messages":         len(matches),
 			"by_status":        byStatus,
 		},
-		"last_scan": map[string]any{
-			"dry_run":  dryRun,
-			"channels": []any{},
-		},
+		"last_scan": buildTGLastScan(channels, dryRun),
 	}, nil
+}
+
+// buildTGLastScan turns the persisted per-channel cursors into the "最近一次巡检"
+// payload the panel renders (per-channel scanned/matched + newest scan time).
+func buildTGLastScan(channels []TGChannelState, dryRun bool) map[string]any {
+	rows := make([]any, 0, len(channels))
+	var newest int64
+	for _, ch := range channels {
+		if strings.TrimSpace(ch.LastScanAt) == "" && ch.ScannedTotal == 0 {
+			continue
+		}
+		ts := int64(0)
+		if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(ch.LastScanAt)); err == nil {
+			ts = parsed.Unix()
+			if ts > newest {
+				newest = ts
+			}
+		}
+		rows = append(rows, map[string]any{
+			"channel": ch.Name,
+			"cursor":  ch.LastMessageID,
+			"scanned": ch.ScannedTotal,
+			"parsed":  ch.ScannedTotal,
+			"matched": ch.MatchedTotal,
+			"ok":      strings.TrimSpace(ch.LastStatus) != "error",
+			"error":   ch.LastError,
+			"at":      ts,
+		})
+	}
+	out := map[string]any{
+		"dry_run":  dryRun,
+		"channels": rows,
+	}
+	if newest > 0 {
+		out["finished_at"] = newest
+	}
+	return out
 }
 
 // ListTGChannels returns monitored Telegram channels merged from config and persisted channel state.

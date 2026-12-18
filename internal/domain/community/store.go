@@ -798,10 +798,7 @@ func (s *Store) ListRequests(ctx context.Context, f RequestFilter) ([]MediaReque
 			all = append(all, cp)
 		}
 		sort.Slice(all, func(i, j int) bool {
-			if all[i].CreatedAt != all[j].CreatedAt {
-				return all[i].CreatedAt > all[j].CreatedAt
-			}
-			return all[i].ID > all[j].ID
+			return lessRequestsBySort(all[i], all[j], f.Sort)
 		})
 		return slicePage(all, limit, offset), len(all), nil
 	}
@@ -822,8 +819,15 @@ func (s *Store) ListRequests(ctx context.Context, f RequestFilter) ([]MediaReque
 		if sla <= 0 {
 			sla = 24
 		}
-		clauses = append(clauses, "COALESCE(status,0) IN (0,1,4,7) AND COALESCE(NULLIF(sla_due_at,''), datetime(created_at, ?)) < datetime('now')")
-		args = append(args, fmt.Sprintf("+%d hours", sla))
+		nowRef := f.Now
+		if nowRef.IsZero() {
+			nowRef = time.Now().UTC()
+		}
+		// Normalize both sides through datetime() so mixed stored layouts
+		// (ISO-with-T or "YYYY-MM-DD HH:MM:SS") compare chronologically; the
+		// bound reference uses the canonical datetime() layout.
+		clauses = append(clauses, "COALESCE(status,0) IN (0,1,4,7) AND datetime(CASE WHEN COALESCE(sla_due_at,'') <> '' THEN sla_due_at ELSE datetime(created_at, ?) END) < ?")
+		args = append(args, fmt.Sprintf("+%d hours", sla), formatSQLiteClock(nowRef))
 	}
 	if mediaType != "" && mediaType != "all" {
 		clauses = append(clauses, "LOWER(COALESCE(media_type, '')) = ?")
@@ -857,7 +861,7 @@ func (s *Store) ListRequests(ctx context.Context, f RequestFilter) ([]MediaReque
 		       COALESCE(created_at,''), COALESCE(updated_at,''),
 		       COALESCE(accepted_at,''), COALESCE(sla_due_at,''), COALESCE(sla_reminded_at,'')
 		FROM media_requests `+where+`
-		ORDER BY COALESCE(created_at,'') DESC, rowid DESC
+		ORDER BY `+requestsOrderBy(f.Sort)+`
 		LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
 		return nil, 0, err
@@ -893,6 +897,67 @@ func (s *Store) ListRequests(ctx context.Context, f RequestFilter) ([]MediaReque
 		}
 	}
 	return out, total, nil
+}
+
+// requestsOrderBy maps the requests_admin.html sort dropdown values onto SQL
+// ORDER BY clauses. Unknown/empty values keep the historical newest-first
+// ordering. "status_asc" (the page default, 未处理优先) puts pending requests
+// first, then in-flight statuses (approved/manual/waiting_library), then
+// completed/rejected; "hot_desc" orders by vote count.
+func requestsOrderBy(sort string) string {
+	switch strings.ToLower(strings.TrimSpace(sort)) {
+	case "time_asc":
+		return `COALESCE(created_at,'') ASC, rowid ASC`
+	case "status_asc":
+		return `CASE WHEN COALESCE(status,0) = 0 THEN 0 WHEN COALESCE(status,0) IN (1,4,7) THEN 1 ELSE 2 END ASC, COALESCE(created_at,'') DESC, rowid DESC`
+	case "hot_desc":
+		return `COALESCE(vote_count,0) DESC, COALESCE(created_at,'') DESC, rowid DESC`
+	default: // "time_desc" and anything unrecognized
+		return `COALESCE(created_at,'') DESC, rowid DESC`
+	}
+}
+
+// lessRequestsBySort mirrors requestsOrderBy for the in-memory store path.
+func lessRequestsBySort(a, b MediaRequest, sort string) bool {
+	switch strings.ToLower(strings.TrimSpace(sort)) {
+	case "time_asc":
+		if a.CreatedAt != b.CreatedAt {
+			return a.CreatedAt < b.CreatedAt
+		}
+		return a.ID < b.ID
+	case "status_asc":
+		rank := func(status int) int {
+			switch status {
+			case 0:
+				return 0
+			case 1, 4, 7:
+				return 1
+			default:
+				return 2
+			}
+		}
+		ra, rb := rank(a.Status), rank(b.Status)
+		if ra != rb {
+			return ra < rb
+		}
+		if a.CreatedAt != b.CreatedAt {
+			return a.CreatedAt > b.CreatedAt
+		}
+		return a.ID > b.ID
+	case "hot_desc":
+		if a.VoteCount != b.VoteCount {
+			return a.VoteCount > b.VoteCount
+		}
+		if a.CreatedAt != b.CreatedAt {
+			return a.CreatedAt > b.CreatedAt
+		}
+		return a.ID > b.ID
+	default: // "time_desc"
+		if a.CreatedAt != b.CreatedAt {
+			return a.CreatedAt > b.CreatedAt
+		}
+		return a.ID > b.ID
+	}
 }
 
 func (s *Store) loadUserVoteKeys(ctx context.Context, userID string) (map[string]struct{}, error) {

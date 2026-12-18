@@ -47,18 +47,14 @@ func TestAuthenticPluginConfigSchemasAndHideConfig(t *testing.T) {
 		}
 	}
 
-	// Verify exact authentic legacy schema field keys for all 13 plugins.
+	// Verify exact authentic legacy schema field keys for all 11 plugins.
 	expectedKeys := map[string][]string{
-		"auto_expire":        {"remind_days", "notify_admin", "check_interval", "auto_clean_deleted", "notify_enabled"},
 		"cloud115":           {"cookie", "folders", "offline_folders", "auto_offline", "notify_enabled"},
 		"emby_restart":       {},
 		"hdhive":             {},
-		"keep_alive":         {"check_range", "min_hours", "min_days", "action", "whitelist", "auto_whitelist_permanent", "schedule_mode", "check_day", "check_hour", "cron_expression", "notify_enabled"},
-		"metadata_translate": {"api_key"},
 		"notify_template":    {"style", "playback_start", "playback_stop", "library_new_episode", "library_new_item", "transfer_complete", "notify_enabled"},
 		"quark115":           {"quark_cookie", "cloud_root", "staging_dir", "segment_mb", "parallel", "upload_timeout_min", "cleanup_quark"},
 		"smart_collections":  {"sync_interval", "auto_sync"},
-		"temp_account":       {"password_length", "notify_enabled"},
 		"tg_channel_monitor": {"channels", "interval_minutes", "proxy", "enable_115", "enable_quark", "prefer_115", "auto_new_enabled", "enable_wash", "auto_ingest", "initial_limit"},
 		"user_backup":        {},
 		"view_report":        {"top_users_limit", "top_content_limit", "exclude_types", "exclude_libraries"},
@@ -221,101 +217,6 @@ func TestPluginConfig_PreservesPluginStateKeysAndAll15Secrets(t *testing.T) {
 	}
 }
 
-func TestMetadataTranslate_FullLifecycle_SQLiteAndMemory(t *testing.T) {
-	for _, useSQLite := range []bool{true, false} {
-		name := "memory"
-		if useSQLite {
-			name = "sqlite"
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			opts := []Option{
-				WithSecretKey([]byte("mt-test-key-32-bytes-long-enough")),
-				WithDryRun(true),
-			}
-			if useSQLite {
-				mgr := openTestDB(t)
-				opts = append(opts, WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
-			}
-			svc := NewService(opts...)
-			if err := svc.EnsureSchema(ctx); err != nil {
-				t.Fatalf("EnsureSchema: %v", err)
-			}
-			r := svc.Routes()
-
-			// 1. GET settings
-			rec := doJSONReq(t, r, http.MethodGet, "/api/plugins/metadata_translate/settings", nil)
-			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"key_configured":false`) {
-				t.Fatalf("GET settings unexpected: %d %s", rec.Code, rec.Body.String())
-			}
-
-			// 2. POST settings with api_key -> saved encrypted, never echoed
-			rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/metadata_translate/settings", map[string]any{
-				"base_url":                 "https://axon.example.com/v1",
-				"model":                    "MiniMax-M2",
-				"api_key":                  "axon-secret-key-9876",
-				"glossary":                 "Dune=沙丘",
-				"auto_run":                 true,
-				"translate_episode_titles": true,
-				"libraries":                []string{"lib1"},
-			})
-			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "axon-secret-key-9876") || !strings.Contains(rec.Body.String(), `"key_configured":true`) {
-				t.Fatalf("POST settings unexpected: %d %s", rec.Code, rec.Body.String())
-			}
-
-			// 3. POST settings with blank api_key preserves saved secret
-			rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/metadata_translate/settings", map[string]any{
-				"base_url": "https://axon.example.com/v1",
-				"model":    "MiniMax-M2",
-				"api_key":  "",
-			})
-			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"key_configured":true`) {
-				t.Fatalf("POST settings blank key lost secret: %d %s", rec.Code, rec.Body.String())
-			}
-
-			// 4. POST test
-			rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/metadata_translate/test", map[string]any{})
-			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"models"`) {
-				t.Fatalf("POST test unexpected: %d %s", rec.Code, rec.Body.String())
-			}
-
-			// 5. POST preview/{id}
-			rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/metadata_translate/preview/12345", map[string]any{})
-			if rec.Code != http.StatusOK {
-				t.Fatalf("POST preview failed: %d %s", rec.Code, rec.Body.String())
-			}
-			var prev metadataTranslateRecord
-			if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil || prev.ID <= 0 || prev.Status != "preview" || prev.ItemID != "12345" {
-				t.Fatalf("unexpected preview record: err=%v rec=%+v", err, prev)
-			}
-
-			// 6. POST apply/{id}
-			rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/metadata_translate/apply/1", map[string]any{})
-			if rec.Code != http.StatusOK {
-				t.Fatalf("POST apply failed: %d %s", rec.Code, rec.Body.String())
-			}
-			var applied metadataTranslateRecord
-			if err := json.Unmarshal(rec.Body.Bytes(), &applied); err != nil || applied.Status != "applied" || applied.Message == "" {
-				t.Fatalf("unexpected applied record: err=%v rec=%+v", err, applied)
-			}
-
-			// 7. GET history + GET history/{id} + DELETE history/{id}
-			rec = doJSONReq(t, r, http.MethodGet, "/api/plugins/metadata_translate/history?limit=25&status=applied&query=12345", nil)
-			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"total":1`) {
-				t.Fatalf("GET history unexpected: %d %s", rec.Code, rec.Body.String())
-			}
-			rec = doJSONReq(t, r, http.MethodGet, "/api/plugins/metadata_translate/history/1", nil)
-			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"readback_available":true`) {
-				t.Fatalf("GET history/1 unexpected: %d %s", rec.Code, rec.Body.String())
-			}
-			rec = doJSONReq(t, r, http.MethodDelete, "/api/plugins/metadata_translate/history/1", nil)
-			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":1`) {
-				t.Fatalf("DELETE history/1 unexpected: %d %s", rec.Code, rec.Body.String())
-			}
-		})
-	}
-}
-
 func TestPanelResponseShapes_All11Panels(t *testing.T) {
 	mgr := openTestDB(t)
 	ctx := context.Background()
@@ -358,30 +259,8 @@ func TestPanelResponseShapes_All11Panels(t *testing.T) {
 
 	r := svc.Routes()
 
-	// 1. auto_expire: days query param, data array with name/expire/is_deleted, clean_deleted data.cleaned, check_now data.count
-	rec := doJSONReq(t, r, http.MethodGet, "/api/plugins/auto_expire/expiring_users?days=3", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("auto_expire/expiring_users: %d %s", rec.Code, rec.Body.String())
-	}
-	var aeExp struct {
-		Status string           `json:"status"`
-		Data   []map[string]any `json:"data"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &aeExp)
-	if aeExp.Status != "success" || len(aeExp.Data) != 1 || aeExp.Data[0]["name"] != "Alice" || aeExp.Data[0]["expire"] == "" {
-		t.Fatalf("unexpected auto_expire expiring_users: %s", rec.Body.String())
-	}
-	rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/auto_expire/clean_deleted", nil)
-	if !strings.Contains(rec.Body.String(), `"data":{"cleaned":0`) {
-		t.Fatalf("auto_expire/clean_deleted missing data.cleaned: %s", rec.Body.String())
-	}
-	rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/auto_expire/check_now", nil)
-	if !strings.Contains(rec.Body.String(), `"data":{`) || !strings.Contains(rec.Body.String(), `"count":1`) {
-		t.Fatalf("auto_expire/check_now missing data.count: %s", rec.Body.String())
-	}
-
 	// 2. emby_restart: success:true + data.last_restart + history data[].time + cron_explain?expr=
-	rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/restart_single", map[string]any{"index": "0"})
+	rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/restart_single", map[string]any{"index": "0"})
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"success":true`) {
 		t.Fatalf("emby_restart/restart_single failed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -406,20 +285,6 @@ func TestPanelResponseShapes_All11Panels(t *testing.T) {
 	rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/hdhive/checkin", map[string]any{"account_id": 1, "is_gambler": true})
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mode":"gambler"`) || !strings.Contains(rec.Body.String(), `"data":{`) {
 		t.Fatalf("hdhive/checkin numeric account_id failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// 4. keep_alive: stats total_disabled/month_violations, violations pagination/month_list, check_now data
-	rec = doJSONReq(t, r, http.MethodGet, "/api/plugins/keep_alive/stats", nil)
-	if !strings.Contains(rec.Body.String(), `"total_disabled"`) || !strings.Contains(rec.Body.String(), `"month_violations"`) {
-		t.Fatalf("keep_alive/stats missing keys: %s", rec.Body.String())
-	}
-	rec = doJSONReq(t, r, http.MethodGet, "/api/plugins/keep_alive/violations", nil)
-	if !strings.Contains(rec.Body.String(), `"month_list"`) || !strings.Contains(rec.Body.String(), `"total_pages"`) {
-		t.Fatalf("keep_alive/violations missing month_list/pagination: %s", rec.Body.String())
-	}
-	rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/keep_alive/check_now", map[string]any{"check_range": "this_month"})
-	if !strings.Contains(rec.Body.String(), `"range_label":"本月"`) || !strings.Contains(rec.Body.String(), `"violations":[]`) {
-		t.Fatalf("keep_alive/check_now missing data fields: %s", rec.Body.String())
 	}
 
 	// 5. notify_template: template_text + single-brace preview

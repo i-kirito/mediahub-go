@@ -48,6 +48,18 @@ func formatSQLiteTime(t time.Time) string {
 	return t.UTC().Format(SQLiteTimeLayout)
 }
 
+// formatSQLiteClock renders t in the canonical SQLite datetime() output format
+// ("2006-01-02 15:04:05", UTC). Use this whenever a bound parameter is compared
+// against datetime(...) output or a "YYYY-MM-DD HH:MM:SS" column value: SQLite
+// compares TEXT bytewise, and the ISO "T"/"Z" layout sorts after the space
+// separator, which would make same-day time comparisons wrong.
+func formatSQLiteClock(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02 15:04:05")
+}
+
 func RequestStatusLabel(status int) string {
 	switch status {
 	case RequestStatusPending:
@@ -111,8 +123,52 @@ type TMDBSearchItem struct {
 	Overview      string  `json:"overview,omitempty"`
 	VoteAverage   float64 `json:"vote_average,omitempty"`
 	InLibrary     bool    `json:"in_library"`
+	LocalStatus   int     `json:"local_status,omitempty"`
 	Requested     bool    `json:"requested"`
 	RequestStatus *int    `json:"request_status,omitempty"`
+}
+
+// PortalLatestMediaItem matches the card shape consumed by the portal explore tab.
+type PortalLatestMediaItem struct {
+	ID           string  `json:"Id"`
+	Name         string  `json:"Name"`
+	SeriesName   string  `json:"SeriesName,omitempty"`
+	Year         int     `json:"Year,omitempty"`
+	Type         string  `json:"Type"`
+	Poster       string  `json:"Poster"`
+	Overview     string  `json:"Overview,omitempty"`
+	TmdbID       string  `json:"TmdbId,omitempty"`
+	ImageTag     string  `json:"ImageTag,omitempty"`
+	SeasonIndex  *int    `json:"SeasonIndex,omitempty"`
+	EpisodeCount int     `json:"EpisodeCount,omitempty"`
+	EpisodeMin   *int    `json:"EpisodeMin,omitempty"`
+	EpisodeMax   *int    `json:"EpisodeMax,omitempty"`
+	Rating       float64 `json:"Rating,omitempty"`
+}
+
+// PortalRatedItem is one entry in the portal "镇站之宝" (top rated) shelf.
+type PortalRatedItem struct {
+	ID              string  `json:"Id"`
+	Name            string  `json:"Name"`
+	Type            string  `json:"Type"`
+	CommunityRating float64 `json:"CommunityRating"`
+}
+
+// PortalGenreStat is one genre slice in the portal library genre breakdown.
+type PortalGenreStat struct {
+	Name  string  `json:"name"`
+	Count int     `json:"count"`
+	Pct   float64 `json:"pct"`
+}
+
+// PortalPlayedItem is one entry in the portal movie/series top-played ranking.
+type PortalPlayedItem struct {
+	ItemID      string `json:"ItemId"`
+	ItemName    string `json:"ItemName"`
+	ItemType    string `json:"ItemType,omitempty"`
+	PosterID    string `json:"PosterId,omitempty"`
+	SmartPoster string `json:"smart_poster,omitempty"`
+	PlayCount   int    `json:"PlayCount"`
 }
 
 type LibraryLink struct {
@@ -161,6 +217,19 @@ type MediaRequest struct {
 	Overdue         bool                `json:"overdue"`
 	WaitSeconds     int64               `json:"wait_seconds"`
 	SLAHours        int                 `json:"sla_hours"`
+
+	// Quick-import annotations (legacy _expand_quick_import_rows / annotate):
+	// is_quick_import marks tickets carrying a durable user 115 share
+	// submission; quick_submission_id feeds the approve button; quick_approval
+	// drives the button/pill states; auto_job is the latest auto-dispatch job.
+	IsQuickImport     bool               `json:"is_quick_import"`
+	QuickSubmissionID int64              `json:"quick_submission_id,omitempty"`
+	QuickSource       string             `json:"quick_source,omitempty"`
+	QuickScope        string             `json:"quick_scope,omitempty"`
+	QuickEpisodes     []int              `json:"quick_episodes,omitempty"`
+	QuickSeasons      []int              `json:"quick_seasons,omitempty"`
+	QuickApproval     *QuickApprovalView `json:"quick_approval,omitempty"`
+	AutoJob           *AutoRequestJob    `json:"auto_job,omitempty"`
 }
 
 type SubmitRequestInput struct {
@@ -184,9 +253,16 @@ type RequestFilter struct {
 	RequestType string // "new" (non-update) | "update" | ""
 	Overdue     bool
 	SLAHours    int
-	ViewerID    string
-	Limit       int
-	Offset      int
+	// Sort selects the list ordering, matching the requests_admin.html sort
+	// dropdown: "time_desc" (default, newest first), "time_asc", "status_asc"
+	// (unprocessed first) or "hot_desc" (most voted first). Empty = time_desc.
+	Sort string
+	// Now pins the reference instant used for SLA overdue comparisons in SQL.
+	// A zero value falls back to time.Now().UTC() at query time.
+	Now      time.Time
+	ViewerID string
+	Limit    int
+	Offset   int
 }
 
 type VoteResult struct {

@@ -383,7 +383,12 @@ func (r *PlaybackReader) dateFilter(days int) (whereClause string, args []any) {
 	if days <= 0 {
 		return "", nil
 	}
-	cutoff := r.nowFn().UTC().AddDate(0, 0, -days).Format("2006-01-02 15:04:05")
+	// PlaybackActivity.DateCreated stores naive server-local wall-clock
+	// strings (the legacy Emby webhook writes its own local "Date" field), so
+	// window boundaries must render in the clock's own location too — forcing
+	// UTC here would shift every window by the server offset (round-3 review:
+	// production runs Asia/Shanghai, the source data is +8 wall clock).
+	cutoff := r.nowFn().AddDate(0, 0, -days).Format("2006-01-02 15:04:05")
 	return ` WHERE datetime(pa.DateCreated) >= datetime(?) `, []any{cutoff}
 }
 
@@ -433,20 +438,19 @@ func (r *PlaybackReader) GetTopUsers(ctx context.Context, days, limit int) ([]To
 	query := fmt.Sprintf(`
 		SELECT
 			COALESCE(pa.UserId, '') AS user_id,
-			%s AS user_name,
+			MAX(%s) AS user_name,
 			COUNT(*) AS play_count,
 			COALESCE(SUM(COALESCE(pa.PlayDuration, 0)), 0) AS total_duration,
 			COALESCE(MAX(pa.DateCreated), '') AS last_played_at
 		FROM PlaybackActivity pa
 		%s
 		%s
-		GROUP BY COALESCE(pa.UserId, ''), %s
+		GROUP BY COALESCE(pa.UserId, '')
 		ORDER BY total_duration DESC, play_count DESC, user_name ASC
 		LIMIT ?`,
 		h.schema.userNameExpr(),
 		h.schema.userJoinSQL(),
 		where,
-		h.schema.userNameExpr(),
 	)
 
 	rows, err := h.db.QueryContext(ctx, query, args...)
@@ -504,6 +508,104 @@ func (r *PlaybackReader) GetTopItems(ctx context.Context, days, limit int) ([]To
 		var s TopItemStat
 		if err := rows.Scan(&s.ItemID, &s.ItemName, &s.ItemType, &s.PlayCount, &s.TotalDurationSeconds, &s.UniqueUsers, &s.LastPlayedAt); err != nil {
 			return nil, fmt.Errorf("playback: scan top item: %w", err)
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// TopItemsQuery describes a filtered top-items aggregation used by the content
+// ranking page (GET /api/stats/top_movies). Zero Start/End mean unbounded; the
+// window is half-open [Start, End) and compared against pa.DateCreated the same
+// way dateFilter does (SQLite datetime() on both sides).
+type TopItemsQuery struct {
+	Start        time.Time
+	End          time.Time
+	UserID       string   // exact match when non-empty
+	ItemTypes    []string // case-insensitive allowlist when non-empty
+	ExcludeTypes []string // case-insensitive denylist
+	SortByTime   bool     // order by total duration instead of play count
+	Limit        int
+}
+
+// GetTopItemsFiltered returns the most played media items under the given
+// filters. It powers the legacy content-ranking contract where the frontend
+// filters by period window, single user, media category and excluded item
+// types — none of which the days-based GetTopItems can express.
+func (r *PlaybackReader) GetTopItemsFiltered(ctx context.Context, q TopItemsQuery) ([]TopItemStat, error) {
+	if q.Limit <= 0 {
+		q.Limit = 50
+	}
+	h, err := r.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer h.release()
+
+	var clauses []string
+	var args []any
+	if !q.Start.IsZero() {
+		// See the cutoff comment above: boundaries render in their own
+		// location to stay in the same naive frame as DateCreated.
+		clauses = append(clauses, "datetime(pa.DateCreated) >= datetime(?)")
+		args = append(args, q.Start.Format("2006-01-02 15:04:05"))
+	}
+	if !q.End.IsZero() {
+		clauses = append(clauses, "datetime(pa.DateCreated) < datetime(?)")
+		args = append(args, q.End.Format("2006-01-02 15:04:05"))
+	}
+	if uid := strings.TrimSpace(q.UserID); uid != "" {
+		clauses = append(clauses, "COALESCE(pa.UserId, '') = ?")
+		args = append(args, uid)
+	}
+	if len(q.ItemTypes) > 0 {
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(q.ItemTypes)), ",")
+		clauses = append(clauses, "LOWER(COALESCE(pa.ItemType, '')) IN ("+ph+")")
+		for _, t := range q.ItemTypes {
+			args = append(args, strings.ToLower(strings.TrimSpace(t)))
+		}
+	}
+	if len(q.ExcludeTypes) > 0 {
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(q.ExcludeTypes)), ",")
+		clauses = append(clauses, "LOWER(COALESCE(pa.ItemType, '')) NOT IN ("+ph+")")
+		for _, t := range q.ExcludeTypes {
+			args = append(args, strings.ToLower(strings.TrimSpace(t)))
+		}
+	}
+	where := ""
+	if len(clauses) > 0 {
+		where = " WHERE " + strings.Join(clauses, " AND ")
+	}
+	order := "play_count DESC, total_duration DESC, item_name ASC"
+	if q.SortByTime {
+		order = "total_duration DESC, play_count DESC, item_name ASC"
+	}
+	args = append(args, q.Limit)
+	query := `
+		SELECT
+			COALESCE(pa.ItemId, '') AS item_id,
+			COALESCE(NULLIF(pa.ItemName, ''), COALESCE(pa.ItemId, 'Unknown')) AS item_name,
+			COALESCE(pa.ItemType, '') AS item_type,
+			COUNT(*) AS play_count,
+			COALESCE(SUM(COALESCE(pa.PlayDuration, 0)), 0) AS total_duration,
+			COUNT(DISTINCT NULLIF(pa.UserId, '')) AS unique_users,
+			COALESCE(MAX(pa.DateCreated), '') AS last_played_at
+		FROM PlaybackActivity pa` + where + `
+		GROUP BY COALESCE(pa.ItemId, ''), COALESCE(NULLIF(pa.ItemName, ''), COALESCE(pa.ItemId, 'Unknown')), COALESCE(pa.ItemType, '')
+		ORDER BY ` + order + `
+		LIMIT ?`
+
+	rows, err := h.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("playback: query filtered top items: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]TopItemStat, 0)
+	for rows.Next() {
+		var s TopItemStat
+		if err := rows.Scan(&s.ItemID, &s.ItemName, &s.ItemType, &s.PlayCount, &s.TotalDurationSeconds, &s.UniqueUsers, &s.LastPlayedAt); err != nil {
+			return nil, fmt.Errorf("playback: scan filtered top item: %w", err)
 		}
 		out = append(out, s)
 	}

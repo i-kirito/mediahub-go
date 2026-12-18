@@ -74,14 +74,6 @@ func (s *Service) ScanDedupe(ctx context.Context, req DedupeScanRequest) (Dedupe
 		includeTypes = []string{mt}
 	}
 
-	items, err := s.emby.ListItems(ctx, EmbyItemQuery{
-		IncludeTypes: includeTypes,
-		Recursive:    true,
-	})
-	if err != nil {
-		return DedupeScanResult{}, fmt.Errorf("list emby items for dedupe: %w", err)
-	}
-
 	libFilter := make(map[string]struct{}, len(req.LibraryIDs))
 	for _, id := range req.LibraryIDs {
 		if trimmed := strings.TrimSpace(id); trimmed != "" {
@@ -98,43 +90,56 @@ func (s *Service) ScanDedupe(ctx context.Context, req DedupeScanRequest) (Dedupe
 	grouped := make(map[string][]DedupeItem)
 	totalScanned := 0
 
-	for _, it := range items {
-		if len(libFilter) > 0 {
-			if _, ok := libFilter[it.LibraryID]; !ok {
-				continue
-			}
-		}
-		if strings.EqualFold(it.Type, "Series") {
-			continue
-		}
-
-		groupKey := buildDedupeGroupKey(it)
-		if groupKey == "" {
-			continue
-		}
-
-		sources := it.MediaSources
-		if len(sources) <= 1 {
-			var srcPtr *EmbyMediaSource
-			if len(sources) == 1 {
-				srcPtr = &sources[0]
-			}
-			di := buildDedupeItem(scanID, groupKey, it, srcPtr)
-			grouped[groupKey] = append(grouped[groupKey], di)
-			totalScanned++
-		} else {
-			for idx := range sources {
-				src := sources[idx]
-				di := buildDedupeItem(scanID, groupKey, it, &src)
-				if src.ID != "" {
-					di.ItemID = it.ID + "#" + src.ID
-				} else {
-					di.ItemID = fmt.Sprintf("%s#src%d", it.ID, idx)
+	// Full-library scan: iterate virtual folders and page each library with
+	// Limit/StartIndex, converting every page into compact DedupeItems
+	// immediately so raw Emby payloads (heavy MediaStreams/MediaSources) are
+	// never accumulated for the whole library (see emby_paging.go).
+	scanErr := s.scanEmbyLibraries(ctx, nil, req.LibraryIDs, includeTypes, func(_ EmbyLibrary, q EmbyItemQuery) error {
+		return s.forEachEmbyItemPage(ctx, q, func(page []EmbyMediaItem) error {
+			for i := range page {
+				it := page[i]
+				if len(libFilter) > 0 {
+					if _, ok := libFilter[it.LibraryID]; !ok {
+						continue
+					}
 				}
-				grouped[groupKey] = append(grouped[groupKey], di)
-				totalScanned++
+				if strings.EqualFold(it.Type, "Series") {
+					continue
+				}
+
+				groupKey := buildDedupeGroupKey(it)
+				if groupKey == "" {
+					continue
+				}
+
+				sources := it.MediaSources
+				if len(sources) <= 1 {
+					var srcPtr *EmbyMediaSource
+					if len(sources) == 1 {
+						srcPtr = &sources[0]
+					}
+					di := buildDedupeItem(scanID, groupKey, it, srcPtr)
+					grouped[groupKey] = append(grouped[groupKey], di)
+					totalScanned++
+				} else {
+					for idx := range sources {
+						src := sources[idx]
+						di := buildDedupeItem(scanID, groupKey, it, &src)
+						if src.ID != "" {
+							di.ItemID = it.ID + "#" + src.ID
+						} else {
+							di.ItemID = fmt.Sprintf("%s#src%d", it.ID, idx)
+						}
+						grouped[groupKey] = append(grouped[groupKey], di)
+						totalScanned++
+					}
+				}
 			}
-		}
+			return nil
+		})
+	})
+	if scanErr != nil {
+		return DedupeScanResult{}, fmt.Errorf("list emby items for dedupe: %w", scanErr)
 	}
 
 	var allPersisted []DedupeItem

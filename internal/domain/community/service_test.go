@@ -484,9 +484,9 @@ func TestConcurrentMomoUnlockAntiDoubleSpendAndDryRunPush(t *testing.T) {
 
 	// Verify DryRun push returns dry_run=true and makes 0 CD2 calls.
 	dryPushRec := doJSONReq(t, portalDry, http.MethodPost, "/api/requests/code-search/push", map[string]any{
-		"code":       "SSIS-001",
-		"save_path":  "/115/momo",
-		"dry_run":    false, // service-wide DryRun=true overrides
+		"code":      "SSIS-001",
+		"save_path": "/115/momo",
+		"dry_run":   false, // service-wide DryRun=true overrides
 	}, userSame)
 	if dryPushRec.Code != http.StatusOK || !strings.Contains(dryPushRec.Body.String(), `"dry_run":true`) || cd2.calls.Load() != 0 {
 		t.Fatalf("DryRun push violated zero-outbound rule: code=%d calls=%d body=%s", dryPushRec.Code, cd2.calls.Load(), dryPushRec.Body.String())

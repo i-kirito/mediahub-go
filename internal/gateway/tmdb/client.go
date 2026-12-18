@@ -141,13 +141,13 @@ type cacheEntry struct {
 }
 
 type rateLimiter struct {
-	mu           sync.Mutex
-	rps          float64
-	burst        float64
-	tokens       float64
-	lastRefill   time.Time
-	nowFn        func() time.Time
-	sleepFn      func(ctx context.Context, d time.Duration) error
+	mu         sync.Mutex
+	rps        float64
+	burst      float64
+	tokens     float64
+	lastRefill time.Time
+	nowFn      func() time.Time
+	sleepFn    func(ctx context.Context, d time.Duration) error
 }
 
 func newRateLimiter(rps float64, burst int, nowFn func() time.Time, sleepFn func(context.Context, time.Duration) error) *rateLimiter {
@@ -367,6 +367,35 @@ func (c *HTTPClient) SearchMovie(ctx context.Context, query string, page int, op
 // SearchTV searches TV series via /search/tv.
 func (c *HTTPClient) SearchTV(ctx context.Context, query string, page int, opts ...SearchOption) (*SearchResponse, error) {
 	return c.search(ctx, "/search/tv", query, page, false, opts...)
+}
+
+// Trending fetches trending items from /trending/{media_type}/{time_window}.
+// mediaType defaults to "all" and timeWindow defaults to "week".
+func (c *HTTPClient) Trending(ctx context.Context, mediaType, timeWindow string, page int) (*SearchResponse, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	if mt != "movie" && mt != "tv" {
+		mt = "all"
+	}
+	tw := strings.ToLower(strings.TrimSpace(timeWindow))
+	if tw != "day" {
+		tw = "week"
+	}
+	if page <= 0 {
+		page = 1
+	}
+	params := url.Values{}
+	params.Set("page", strconv.Itoa(page))
+	if c.language != "" {
+		params.Set("language", c.language)
+	}
+	var out SearchResponse
+	if err := c.getJSON(ctx, fmt.Sprintf("/trending/%s/%s", mt, tw), params, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (c *HTTPClient) search(ctx context.Context, endpoint, query string, page int, isMovie bool, opts ...SearchOption) (*SearchResponse, error) {

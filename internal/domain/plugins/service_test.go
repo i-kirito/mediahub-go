@@ -226,7 +226,7 @@ func doJSONReq(t *testing.T, h http.Handler, method, path string, body any) *htt
 
 // ---------------- Tests ----------------
 
-func TestRegistry14Plugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
+func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	mgr := openTestDB(t)
 	ctx := context.Background()
 	fixedNow := time.Date(2026, 12, 15, 5, 30, 0, 123456789, time.UTC)
@@ -263,8 +263,8 @@ func TestRegistry14Plugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if listResp.Total != 14 || len(listResp.Plugins) != 14 {
-		t.Fatalf("expected 14 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
+	if listResp.Total != 11 || len(listResp.Plugins) != 11 {
+		t.Fatalf("expected 11 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
 	}
 
 	enabledCount := 0
@@ -281,8 +281,8 @@ func TestRegistry14Plugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 			t.Fatalf("plugin %s updated_at %q does not match fixed-width SQLiteTimeLayout", p.ID, p.UpdatedAt)
 		}
 	}
-	if enabledCount != 10 {
-		t.Fatalf("expected 10 enabled plugins, got %d", enabledCount)
+	if enabledCount != 9 {
+		t.Fatalf("expected 9 enabled plugins, got %d", enabledCount)
 	}
 	if retiredPlugin == nil || !retiredPlugin.Retired || retiredPlugin.Enabled {
 		t.Fatalf("expected re0_to_fcloudpan retired=true enabled=false, got %#v", retiredPlugin)
@@ -300,13 +300,13 @@ func TestRegistry14Plugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	}
 
 	// Non-retired plugin enable persists across service restarts.
-	if r := doJSONReq(t, router, http.MethodPost, "/api/plugins/keep_alive/enable", nil); r.Code != http.StatusOK {
-		t.Fatalf("enable keep_alive failed: %d %s", r.Code, r.Body.String())
+	if r := doJSONReq(t, router, http.MethodPost, "/api/plugins/notify_template/enable", nil); r.Code != http.StatusOK {
+		t.Fatalf("enable notify_template failed: %d %s", r.Code, r.Body.String())
 	}
 	svc2 := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
-	ka, err := svc2.GetPlugin(ctx, "keep_alive")
+	ka, err := svc2.GetPlugin(ctx, "notify_template")
 	if err != nil || !ka.Enabled {
-		t.Fatalf("expected keep_alive enabled across restart, got %#v err=%v", ka, err)
+		t.Fatalf("expected notify_template enabled across restart, got %#v err=%v", ka, err)
 	}
 }
 
@@ -589,10 +589,10 @@ func TestEmbyRestart_Quark115_TGMonitor_DryRunZeroExternalCalls_AndLiveFlow(t *t
 
 	// quark115 submit under DryRun (even with dry_run: false) MUST create dry_run_preview job with zero transfers/CMS calls!
 	qkDry := doJSONReq(t, dryRouter, http.MethodPost, "/api/plugins/quark115/submit", map[string]any{
-		"share_url": "https://pan.quark.cn/s/abc123",
-		"passcode":  "8888",
+		"share_url":  "https://pan.quark.cn/s/abc123",
+		"passcode":   "8888",
 		"target_cid": "555",
-		"dry_run":   false,
+		"dry_run":    false,
 	})
 	if qkDry.Code != http.StatusOK || qk.transferCalls.Load() != 0 || cms.rebuildCalls.Load() != 0 {
 		t.Fatalf("expected quark115 dry_run zero writes, got %d qk=%d cms=%d body=%s", qkDry.Code, qk.transferCalls.Load(), cms.rebuildCalls.Load(), qkDry.Body.String())
@@ -667,26 +667,18 @@ func TestEmbyRestart_Quark115_TGMonitor_DryRunZeroExternalCalls_AndLiveFlow(t *t
 	}
 }
 
-func TestOtherPlugins_HDHive_AutoExpire_NotifyTemplate_SmartCollections_ViewReport(t *testing.T) {
+func TestOtherPlugins_HDHive_NotifyTemplate_SmartCollections_ViewReport(t *testing.T) {
 	mgr := openTestDB(t)
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 
 	hd := &fakeHDHive{}
 	notifier := &fakeNotifier{}
 	syncer := &fakeCollectionSyncer{}
-	userDir := &fakeUserDir{
-		users: []ManagedUser{
-			{UserID: "u1", Username: "soon_user", Enabled: true, ExpiresAt: now.Add(48 * time.Hour)},
-			{UserID: "u2", Username: "far_user", Enabled: true, ExpiresAt: now.Add(30 * 24 * time.Hour)},
-		},
-	}
-
 	svc := NewService(
 		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
 		WithClock(func() time.Time { return now }),
 		WithHDHiveClient(hd),
 		WithNotifier(notifier),
-		WithUserDirectory(userDir),
 		WithCollectionSyncer(syncer),
 	)
 	router := svc.Routes()
@@ -709,23 +701,13 @@ func TestOtherPlugins_HDHive_AutoExpire_NotifyTemplate_SmartCollections_ViewRepo
 		t.Fatalf("unlock-history leaked secret token: %s", histRec.Body.String())
 	}
 
-	// auto_expire: DryRun sends 0 notifications, live sends 1.
-	aeDry := doJSONReq(t, router, http.MethodPost, "/api/plugins/auto_expire/run", map[string]any{"remind_days": 7})
-	if aeDry.Code != http.StatusOK || notifier.count() != 0 {
-		t.Fatalf("expected auto_expire DryRun 0 notifications, got %d count=%d", aeDry.Code, notifier.count())
-	}
-	aeLive := doJSONReq(t, router, http.MethodPost, "/api/plugins/auto_expire/run", map[string]any{"remind_days": 7, "dry_run": false})
-	if aeLive.Code != http.StatusOK || notifier.count() != 1 {
-		t.Fatalf("expected auto_expire live 1 notification, got %d count=%d", aeLive.Code, notifier.count())
-	}
-
-	// view_report: DryRun sends 0 additional notifications, live sends 1 (total 2).
+	// view_report: DryRun sends 0 notifications, live sends 1.
 	vrDry := doJSONReq(t, router, http.MethodPost, "/api/plugins/view_report/send/weekly", map[string]any{})
-	if vrDry.Code != http.StatusOK || notifier.count() != 1 {
+	if vrDry.Code != http.StatusOK || notifier.count() != 0 {
 		t.Fatalf("expected view_report DryRun 0 notifications, got %d count=%d", vrDry.Code, notifier.count())
 	}
 	vrLive := doJSONReq(t, router, http.MethodPost, "/api/plugins/view_report/send/weekly", map[string]any{"dry_run": false})
-	if vrLive.Code != http.StatusOK || notifier.count() != 2 {
+	if vrLive.Code != http.StatusOK || notifier.count() != 1 {
 		t.Fatalf("expected view_report live notification, got %d count=%d", vrLive.Code, notifier.count())
 	}
 
@@ -767,11 +749,11 @@ func TestOtherPlugins_HDHive_AutoExpire_NotifyTemplate_SmartCollections_ViewRepo
 	}
 
 	// Verify plugin logs query and clear.
-	logsRec := doJSONReq(t, router, http.MethodGet, "/api/plugins/auto_expire/logs", nil)
-	if logsRec.Code != http.StatusOK || !strings.Contains(logsRec.Body.String(), "run finished") {
+	logsRec := doJSONReq(t, router, http.MethodGet, "/api/plugins/smart_collections/logs", nil)
+	if logsRec.Code != http.StatusOK || !strings.Contains(logsRec.Body.String(), "saved rule") {
 		t.Fatalf("expected plugin logs, got %d %s", logsRec.Code, logsRec.Body.String())
 	}
-	clrRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/auto_expire/logs/clear", nil)
+	clrRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/smart_collections/logs/clear", nil)
 	if clrRec.Code != http.StatusOK {
 		t.Fatalf("clear logs failed: %d %s", clrRec.Code, clrRec.Body.String())
 	}

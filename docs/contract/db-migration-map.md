@@ -15,12 +15,10 @@
 | `aux` | `request-ai-assistant.sqlite3` | `/workspace/data/request-ai-assistant.sqlite3` | 1.02 MB | 4 | 75 | 按表拆分：配置/规则/实体进 `mediahub.db`，流水/日志/缓存进 `telemetry.db` |
 | `aux` | `download-cleanup.sqlite3` | `/workspace/data/download-cleanup.sqlite3` | 1.49 MB | 3 | 3,817 | 迁入 `telemetry.db`（高写/日志/作业/健康态，启用 TTL 轮转） |
 | `aux` | `ep_library_notification_deletes.sqlite3` | `/workspace/data/ep_library_notification_deletes.sqlite3` | 76.0 KB | 1 | 7 | 迁入 `telemetry.db`（高写/日志/作业/健康态，启用 TTL 轮转） |
-| `aux` | `emby-scrape-history.sqlite3` | `/workspace/data/emby-scrape-history.sqlite3` | 794.43 MB | 7 | 1,676,593 | 迁入 `telemetry.db`（795MB 最大膨胀源，必须加 TTL/压缩） |
 | `aux` | `app/data/quark115/jobs.db` | `/workspace/app/data/quark115/jobs.db` | 76.0 KB | 2 | 116 | 迁入 `telemetry.db`（高写/日志/作业/健康态，启用 TTL 轮转） |
 | `aux` | `app/data/tg_channel_monitor/state.db` | `/workspace/app/data/tg_channel_monitor/state.db` | 260.0 KB | 4 | 185 | 按表拆分：配置/规则/实体进 `mediahub.db`，流水/日志/缓存进 `telemetry.db` |
 | `aux` | `tg115-cid-drafts.sqlite3` | `/workspace/data/tg115-cid-drafts.sqlite3` | 12.0 KB | 1 | 4 | 并入 `mediahub.db`（强一致门禁/草稿状态） |
 | `extra_active` | `refiner/refiner.db` | `/workspace/data/refiner/refiner.db` | 27.67 MB | 15 | 29,014 | 按表拆分：配置/规则/实体进 `mediahub.db`，流水/日志/缓存进 `telemetry.db` |
-| `extra_active` | `app/data/metadata_translate/translations.sqlite3` | `/workspace/app/data/metadata_translate/translations.sqlite3` | 1.35 MB | 3 | 3,183 | 按表拆分：配置/规则/实体进 `mediahub.db`，流水/日志/缓存进 `telemetry.db` |
 | `extra_active` | `playback.db` | `/workspace/data/playback.db` | 2.72 MB | 1 | 15,265 | 迁入 `telemetry.db`（高写/日志/作业/健康态，启用 TTL 轮转） |
 | `extra_active` | `playback-reporting.snapshot.db` | `/workspace/data/playback-reporting.snapshot.db` | 3.54 MB | 20 | 9,983 | 保持外部只读（Emby 30s 原子快照，不写回自管主库） |
 
@@ -84,7 +82,6 @@
 | `mediahub.db` | `hdhive_unlock_jobs` | 816 | `mediahub.db` | 否（核心业务/配置状态） |
 | `mediahub.db` | `insight_ignores` | 15 | `mediahub.db` | 否（核心业务/配置状态） |
 | `mediahub.db` | `invitations` | 8 | `mediahub.db` | 否（核心业务状态） |
-| `mediahub.db` | `keep_alive_violations` | 0 | `mediahub.db` | 否（核心业务/配置状态） |
 | `mediahub.db` | `local_users` | 2 | `mediahub.db` | 否（核心业务状态） |
 | `mediahub.db` | `login_failures` | 0 | `telemetry.db` | 是（建议 30~90 天 TTL） |
 | `mediahub.db` | `lottery_results` | 90 | `mediahub.db` | 否（核心业务/配置状态） |
@@ -145,8 +142,6 @@
 | `mediahub.db` | `sys_notifications` | 1,959 | `mediahub.db` | 否（核心业务/配置状态） |
 | `mediahub.db` | `task_config` | 1 | `mediahub.db` | 否（核心业务/配置状态） |
 | `mediahub.db` | `task_translations` | 0 | `mediahub.db` | 否（核心业务/配置状态） |
-| `mediahub.db` | `temp_account_password_history` | 0 | `telemetry.db` | 是（建议 90 天 TTL） |
-| `mediahub.db` | `temp_accounts` | 0 | `mediahub.db` | 否（核心业务状态） |
 | `mediahub.db` | `tg_bot_users` | 19 | `mediahub.db` | 否（核心业务/配置状态） |
 | `mediahub.db` | `tg_channel_bindings` | 2 | `mediahub.db` | 否（核心业务/配置状态） |
 | `mediahub.db` | `tg_rebind_requests` | 2 | `mediahub.db` | 否（核心业务/配置状态） |
@@ -182,13 +177,6 @@
 | `download-cleanup.sqlite3` | `history` | 721 | `telemetry.db` | 是（建议 30~90 天 TTL；下载清理流水与决策日志） |
 | `download-cleanup.sqlite3` | `observations` | 148 | `telemetry.db` | 是（建议 30~90 天 TTL；下载清理流水与决策日志） |
 | `ep_library_notification_deletes.sqlite3` | `library_notification_deletes` | 7 | `telemetry.db` | 是（建议 7~14 天 TTL；已删除入库通知防重复队列） |
-| `emby-scrape-history.sqlite3` | `bulk_items` | 0 | `telemetry.db` | 是（建议 30 天 TTL；批量作业记录） |
-| `emby-scrape-history.sqlite3` | `bulk_runs` | 0 | `telemetry.db` | 是（建议 30 天 TTL；批量作业记录） |
-| `emby-scrape-history.sqlite3` | `events` | 1,347,898 | `telemetry.db` | 是（强烈建议 30~90 天 TTL 或按 item 压缩；当前库 795MB / 167.6万行） |
-| `emby-scrape-history.sqlite3` | `history_episode_totals` | 5,104 | `telemetry.db` | 是（强烈建议 30~90 天 TTL 或按 item 压缩；当前库 795MB / 167.6万行） |
-| `emby-scrape-history.sqlite3` | `jobs` | 2 | `telemetry.db` | 是（强烈建议 30~90 天 TTL 或按 item 压缩；当前库 795MB / 167.6万行） |
-| `emby-scrape-history.sqlite3` | `meta` | 9 | `telemetry.db` | 是（强烈建议 30~90 天 TTL 或按 item 压缩；当前库 795MB / 167.6万行） |
-| `emby-scrape-history.sqlite3` | `observations` | 323,580 | `telemetry.db` | 是（强烈建议 30~90 天 TTL 或按 item 压缩；当前库 795MB / 167.6万行） |
 | `app/data/quark115/jobs.db` | `items` | 103 | `telemetry.db` | 是（建议 30~60 天 TTL；夸克→115 转存异步任务记录） |
 | `app/data/quark115/jobs.db` | `jobs` | 13 | `telemetry.db` | 是（建议 30~60 天 TTL；夸克→115 转存异步任务记录） |
 | `app/data/tg_channel_monitor/state.db` | `channels` | 2 | `mediahub.db` | 否（频道监控规则与游标状态） |
@@ -216,9 +204,6 @@
 | `refiner/refiner.db` | `subscribe_reviews` | 402 | `mediahub.db` | 否（洗版订阅规则、待审核队列与忽略清单） |
 | `refiner/refiner.db` | `subscribe_rules` | 2 | `mediahub.db` | 否（洗版订阅规则、待审核队列与忽略清单） |
 | `refiner/refiner.db` | `upgrade_plans` | 33 | `telemetry.db` | 是（建议 30~90 天 TTL；洗版扫描缓存/执行计划/历史） |
-| `app/data/metadata_translate/translations.sqlite3` | `cache` | 52 | `mediahub.db` | 否（翻译结果与原文持久映射） |
-| `app/data/metadata_translate/translations.sqlite3` | `jobs` | 123 | `telemetry.db` | 是（建议 30 天 TTL） |
-| `app/data/metadata_translate/translations.sqlite3` | `state` | 3,008 | `mediahub.db` | 否（翻译结果与原文持久映射） |
 | `playback.db` | `PlaybackActivity` | 15,265 | `telemetry.db` | 是（建议 180~365 天 TTL；历史播放缓存副本） |
 | `playback-reporting.snapshot.db` | `PlaybackActivity` | 9,983 | `external-readonly (Emby snapshot)` | 否（Emby 源只读 30s 覆盖快照） |
 | `playback-reporting.snapshot.db` | `UserList` | 0 | `external-readonly (Emby snapshot)` | 否（Emby 源只读 30s 覆盖快照） |
@@ -245,8 +230,6 @@
 
 | 排名 | 源库 | 表名 | 当前行数 | 目标库 | 建议 TTL 策略 |
 |---:|---|---|---:|---|---|
-| 1 | `emby-scrape-history.sqlite3` | `events` | **1,347,898** | `telemetry.db` | 是（强烈建议 30~90 天 TTL 或按 item 压缩；当前库 795MB / 167.6万行） |
-| 2 | `emby-scrape-history.sqlite3` | `observations` | **323,580** | `telemetry.db` | 是（强烈建议 30~90 天 TTL 或按 item 压缩；当前库 795MB / 167.6万行） |
 | 3 | `mediahub.db` | `ep_calendar_series` | **54,459** | `mediahub.db` | 否（核心业务/配置状态） |
 | 4 | `mediahub.db` | `download_traffic_samples` | **29,600** | `mediahub.db` | 否（核心业务/配置状态） |
 | 5 | `refiner/refiner.db` | `subscribe_logs` | **25,906** | `telemetry.db` | 是（建议 30~90 天 TTL；洗版扫描缓存/执行计划/历史） |
@@ -255,7 +238,6 @@
 | 8 | `playback-reporting.snapshot.db` | `PlaybackActivity` | **9,983** | `external-readonly (Emby snapshot)` | 否（Emby 源只读 30s 覆盖快照） |
 | 9 | `mediahub.db` | `sessions` | **6,247** | `mediahub.db` | 否（核心业务状态） |
 | 10 | `mediahub.db` | `tv_series_status` | **5,247** | `mediahub.db` | 否（核心业务/配置状态） |
-| 11 | `emby-scrape-history.sqlite3` | `history_episode_totals` | **5,104** | `telemetry.db` | 是（强烈建议 30~90 天 TTL 或按 item 压缩；当前库 795MB / 167.6万行） |
 | 12 | `mediahub.db` | `webhook_events` | **5,078** | `telemetry.db` | 是（建议 30~90 天 TTL） |
 | 13 | `mediahub.db` | `notification_deliveries` | **5,006** | `mediahub.db` | 否（核心业务/配置状态） |
 | 14 | `mediahub.db` | `webhook_dispatches` | **5,000** | `mediahub.db` | 否（核心业务/配置状态） |

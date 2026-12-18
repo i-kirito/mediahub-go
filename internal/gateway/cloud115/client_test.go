@@ -642,3 +642,120 @@ func TestNormalizeED2KURL(t *testing.T) {
 		t.Fatalf("magnet should not match ed2k regex, got %q", got)
 	}
 }
+
+func TestCloud115GetShareSnapAndCreateFolder(t *testing.T) {
+	const cookie = "UID=snap_uid_123456; CID=snap_cid_123456; SEID=snap_seid_123456"
+
+	var snapHits, folderHits atomic.Int32
+	var lastShareCode, lastReceiveCode, lastOffset, lastLimit string
+	var lastReferer, lastOrigin string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/share/snap", func(w http.ResponseWriter, r *http.Request) {
+		snapHits.Add(1)
+		if r.Header.Get("Cookie") != cookie {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		q := r.URL.Query()
+		lastShareCode = q.Get("share_code")
+		lastReceiveCode = q.Get("receive_code")
+		lastOffset = q.Get("offset")
+		lastLimit = q.Get("limit")
+		lastReferer = r.Header.Get("Referer")
+		lastOrigin = r.Header.Get("Origin")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":true,"data":{"count":2,"list":[
+			{"n":"Show.S01E01.mkv","fid":"111","s":1024,"fc":"1"},
+			{"n":"Sub","cid":"222","fc":"0"}
+		]}}`))
+	})
+	mux.HandleFunc("/files/add", func(w http.ResponseWriter, r *http.Request) {
+		folderHits.Add(1)
+		if r.Header.Get("Cookie") != cookie {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		if r.Form.Get("cname") != "Season 1" || r.Form.Get("pid") != "100" {
+			http.Error(w, "unexpected form", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":true,"data":{"cid":"333"}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	client, err := NewClientWithOptions(Options{
+		Cookie:     cookie,
+		Throttle:   throttle.NewBatchThrottle(throttle.Config{BatchSize: 5, BatchCooldown: time.Minute}),
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+	ctx := context.Background()
+
+	snap, err := client.GetShareSnap(ctx, ShareSnapRequest{ShareCode: "sw999", ReceiveCode: "pwd1", CID: "0", Offset: 0, Limit: 100})
+	if err != nil {
+		t.Fatalf("GetShareSnap: %v", err)
+	}
+	if snap.Count != 2 || len(snap.Items) != 2 {
+		t.Fatalf("unexpected snap: %+v", snap)
+	}
+	if snap.Items[0].Name != "Show.S01E01.mkv" || snap.Items[0].FileID != "111" || snap.Items[0].IsDir || snap.Items[0].Size != 1024 {
+		t.Fatalf("unexpected file item: %+v", snap.Items[0])
+	}
+	if !snap.Items[1].IsDir || snap.Items[1].CID != "222" {
+		t.Fatalf("unexpected folder item: %+v", snap.Items[1])
+	}
+	if lastShareCode != "sw999" || lastReceiveCode != "pwd1" || lastOffset != "0" || lastLimit != "100" {
+		t.Fatalf("unexpected query params: %+v", lastShareCode)
+	}
+	if lastReferer != "https://115cdn.com/s/sw999?password=pwd1" || lastOrigin != "https://115cdn.com" {
+		t.Fatalf("unexpected share headers: referer=%q origin=%q", lastReferer, lastOrigin)
+	}
+
+	folderID, err := client.CreateFolder(ctx, "Season 1", "100")
+	if err != nil {
+		t.Fatalf("CreateFolder: %v", err)
+	}
+	if folderID != "333" || folderHits.Load() != 1 {
+		t.Fatalf("unexpected folder result: id=%q hits=%d", folderID, folderHits.Load())
+	}
+
+	// state=false surfaces the API error message.
+	mux.HandleFunc("/share/snap2", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":false,"error":"密码错误"}`))
+	})
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":false,"error":"密码错误"}`))
+	}))
+	defer srv2.Close()
+	client2, _ := NewClientWithOptions(Options{Cookie: cookie, BaseURL: srv2.URL, HTTPClient: srv2.Client()})
+	if _, err := client2.GetShareSnap(ctx, ShareSnapRequest{ShareCode: "sw000"}); err == nil ||
+		!strings.Contains(err.Error(), "密码错误") {
+		t.Fatalf("expected share error message, got %v", err)
+	}
+
+	// Dry-run refuses both verification-critical reads (no fake success).
+	dryClient, err := NewClientWithOptions(Options{Cookie: cookie, BaseURL: srv.URL, HTTPClient: srv.Client(), DryRun: true})
+	if err != nil {
+		t.Fatalf("dry client: %v", err)
+	}
+	if _, err := dryClient.GetShareSnap(ctx, ShareSnapRequest{ShareCode: "sw999"}); !errors.Is(err, ErrDryRun) {
+		t.Fatalf("expected ErrDryRun for GetShareSnap, got %v", err)
+	}
+	if _, err := dryClient.CreateFolder(ctx, "X", "0"); !errors.Is(err, ErrDryRun) {
+		t.Fatalf("expected ErrDryRun for CreateFolder, got %v", err)
+	}
+	if snapHits.Load() != 1 {
+		t.Fatalf("dry-run must not hit the network, snap hits=%d", snapHits.Load())
+	}
+}

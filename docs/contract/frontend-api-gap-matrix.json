@@ -350,26 +350,6 @@
     },
     {
       "method": "DELETE",
-      "path": "/api/plugins/temp_account/accounts/{param}",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "templates/temp_account.html:641",
-        "static/js/plugin-panels/temp_account.js:585"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:80",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "DELETE",
       "path": "/api/plugins/user_backup/delete/{param}",
       "status": "aligned",
       "priority": "P1",
@@ -2991,36 +2971,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/plugins/auto_expire/expiring_users",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "/api/plugins/auto_expire/expiring_users",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "static/js/plugin-panels/auto_expire.js:25"
-      ],
-      "go_route": {
-        "method": "GET",
-        "path": "/api/plugins/auto_expire/expiring_users",
-        "location": "internal/domain/plugins/routes.go:72",
-        "handler": "handleAutoExpirePreview",
-        "envelope": {
-          "has_status_success": true,
-          "has_status_ok": false,
-          "has_bool_success": false,
-          "is_binary": false
-        }
-      },
-      "reason": "legacy status:success envelope matched",
-      "go_location": "internal/domain/plugins/routes.go:72",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "GET",
       "path": "/api/plugins/emby_restart/config",
       "status": "aligned",
       "priority": "P1",
@@ -3271,72 +3221,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/plugins/keep_alive/stats",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "static/js/plugin-panels/keep_alive.js:25"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:57",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "GET",
-      "path": "/api/plugins/keep_alive/violations",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "static/js/plugin-panels/keep_alive.js:43"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:58",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "GET",
-      "path": "/api/plugins/metadata_translate/{param}",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "/api/plugins/{plugin_id}/config",
-      "frontend_expects": [],
-      "frontend_refs": [
-        "static/js/plugin-panels/metadata_translate.js:15"
-      ],
-      "go_route": {
-        "method": "GET",
-        "path": "/api/plugins/{id}/config",
-        "location": "internal/domain/plugins/routes.go:26",
-        "handler": "handleGetPluginConfig",
-        "envelope": {
-          "has_status_success": true,
-          "has_status_ok": false,
-          "has_bool_success": false,
-          "is_binary": false
-        }
-      },
-      "reason": "legacy status:success envelope matched",
-      "go_location": "internal/domain/plugins/routes.go:26",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "GET",
       "path": "/api/plugins/quark115/qr/{param}/image",
       "status": "aligned",
       "priority": "P1",
@@ -3569,87 +3453,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/plugins/temp_account/accounts",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "templates/temp_account.html:494",
-        "templates/temp_account.html:495",
-        "static/js/plugin-panels/temp_account.js:23",
-        "static/js/plugin-panels/temp_account.js:24"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:77",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "GET",
-      "path": "/api/plugins/temp_account/accounts/{param}/history",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "templates/temp_account.html:662"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:81",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "GET",
-      "path": "/api/plugins/temp_account/routes",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "templates/temp_account.html:525",
-        "static/js/plugin-panels/temp_account.js:28"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:84",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "GET",
-      "path": "/api/plugins/temp_account/template_users",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "templates/temp_account.html:513",
-        "static/js/plugin-panels/temp_account.js:27"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:85",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "GET",
       "path": "/api/plugins/tg_channel_monitor",
       "status": "aligned",
       "priority": "P1",
@@ -3850,34 +3653,6 @@
       "go_route": null,
       "reason": "not mounted in Go router",
       "go_location": "internal/domain/plugins/compat_routes.go:94",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "GET",
-      "path": "/api/plugins/{param}/config",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "/api/plugins/auto_expire/config",
-      "frontend_expects": [],
-      "frontend_refs": [
-        "static/js/plugin-center.js:710"
-      ],
-      "go_route": {
-        "method": "GET",
-        "path": "/api/plugins/{id}/config",
-        "location": "internal/domain/plugins/routes.go:26",
-        "handler": "handleGetPluginConfig",
-        "envelope": {
-          "has_status_success": true,
-          "has_status_ok": false,
-          "has_bool_success": false,
-          "is_binary": false
-        }
-      },
-      "reason": "legacy status:success envelope matched",
-      "go_location": "internal/domain/plugins/routes.go:26",
       "notes": "legacy status:success envelope matched"
     },
     {
@@ -8613,55 +8388,6 @@
     },
     {
       "method": "POST",
-      "path": "/api/plugins/auto_expire/check_now",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "/api/plugins/auto_expire/check_now",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "static/js/plugin-panels/auto_expire.js:125"
-      ],
-      "go_route": {
-        "method": "POST",
-        "path": "/api/plugins/auto_expire/check_now",
-        "location": "internal/domain/plugins/routes.go:74",
-        "handler": "handleAutoExpireRun",
-        "envelope": {
-          "has_status_success": true,
-          "has_status_ok": false,
-          "has_bool_success": false,
-          "is_binary": false
-        }
-      },
-      "reason": "legacy status:success envelope matched",
-      "go_location": "internal/domain/plugins/routes.go:74",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "POST",
-      "path": "/api/plugins/auto_expire/clean_deleted",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "/api/plugins/auto_expire/clean_deleted",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "static/js/plugin-panels/auto_expire.js:104"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:98",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "POST",
       "path": "/api/plugins/emby_restart/config",
       "status": "aligned",
       "priority": "P1",
@@ -8938,44 +8664,6 @@
     },
     {
       "method": "POST",
-      "path": "/api/plugins/keep_alive/check_now",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "static/js/plugin-panels/keep_alive.js:114"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:59",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "POST",
-      "path": "/api/plugins/keep_alive/unban",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "static/js/plugin-panels/keep_alive.js:144"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:60",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "POST",
       "path": "/api/plugins/notify_template/preview",
       "status": "aligned",
       "priority": "P1",
@@ -9111,64 +8799,6 @@
       },
       "reason": "legacy status:success envelope matched",
       "go_location": "internal/domain/plugins/routes.go:104",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "POST",
-      "path": "/api/plugins/temp_account/accounts",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [],
-      "frontend_refs": [
-        "templates/temp_account.html:546",
-        "static/js/plugin-panels/temp_account.js:430"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:78",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "POST",
-      "path": "/api/plugins/temp_account/accounts/{param}/refresh_password",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "templates/temp_account.html:601",
-        "static/js/plugin-panels/temp_account.js:491"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:82",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "POST",
-      "path": "/api/plugins/temp_account/accounts/{param}/toggle",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "templates/temp_account.html:620",
-        "static/js/plugin-panels/temp_account.js:506"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:83",
       "notes": "legacy status:success envelope matched"
     },
     {
@@ -9406,36 +9036,6 @@
       },
       "reason": "legacy status:success envelope matched",
       "go_location": "internal/domain/plugins/routes.go:125",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "POST",
-      "path": "/api/plugins/{param}/config",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "/api/plugins/auto_expire/config",
-      "frontend_expects": [
-        "status:success"
-      ],
-      "frontend_refs": [
-        "static/js/plugin-center.js:1270"
-      ],
-      "go_route": {
-        "method": "POST",
-        "path": "/api/plugins/{id}/config",
-        "location": "internal/domain/plugins/routes.go:27",
-        "handler": "handleSavePluginConfig",
-        "envelope": {
-          "has_status_success": true,
-          "has_status_ok": false,
-          "has_bool_success": false,
-          "is_binary": false
-        }
-      },
-      "reason": "legacy status:success envelope matched",
-      "go_location": "internal/domain/plugins/routes.go:27",
       "notes": "legacy status:success envelope matched"
     },
     {
@@ -10817,23 +10417,6 @@
       },
       "reason": "legacy status:success envelope matched",
       "go_location": "internal/domain/auth/routes.go:77",
-      "notes": "legacy status:success envelope matched"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/plugins/temp_account/accounts/{param}",
-      "status": "aligned",
-      "priority": "P1",
-      "domain": "plugins",
-      "python_module": "unknown",
-      "python_path": "",
-      "frontend_expects": [],
-      "frontend_refs": [
-        "static/js/plugin-panels/temp_account.js:384"
-      ],
-      "go_route": null,
-      "reason": "not mounted in Go router",
-      "go_location": "internal/domain/plugins/compat_routes.go:79",
       "notes": "legacy status:success envelope matched"
     },
     {

@@ -160,6 +160,15 @@ func (s *Service) ListRefinerItems(ctx context.Context, filter RefinerItemFilter
 }
 
 func (s *Service) syncRefinerItemsFromEmby(ctx context.Context) error {
+	return s.syncRefinerItemsFromEmbyEx(ctx, nil, nil)
+}
+
+// syncRefinerItemsFromEmbyEx rebuilds the refiner_items table from Emby.
+// excludedOverride, when non-empty, replaces the configured excluded library
+// list for this run (POST /api/refiner/scan/start carries per-request
+// exclusions). progress, when non-nil, receives (scanned, total) checkpoints
+// so the scan-status endpoint can report counts to the frontend.
+func (s *Service) syncRefinerItemsFromEmbyEx(ctx context.Context, excludedOverride []string, progress func(scanned, total int)) error {
 	if s.emby == nil || !s.emby.Configured() {
 		return fmt.Errorf("%w: emby client is required to refresh refiner items", ErrDependencyNotConfigured)
 	}
@@ -167,63 +176,85 @@ func (s *Service) syncRefinerItemsFromEmby(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	excluded := make(map[string]struct{}, len(cfg.ExcludedLibraries))
-	for _, lib := range cfg.ExcludedLibraries {
+	excludedSource := cfg.ExcludedLibraries
+	if len(excludedOverride) > 0 {
+		excludedSource = excludedOverride
+	}
+	excluded := make(map[string]struct{}, len(excludedSource))
+	for _, lib := range excludedSource {
 		if norm := strings.ToLower(strings.TrimSpace(lib)); norm != "" {
 			excluded[norm] = struct{}{}
 		}
 	}
 
-	embyItems, err := s.emby.ListItems(ctx, EmbyItemQuery{
-		IncludeTypes: []string{"Movie", "Episode"},
-		Recursive:    true,
-	})
-	if err != nil {
-		return fmt.Errorf("list emby items for refiner: %w", err)
-	}
-
+	// Full-library scan: page through Emby explicitly so libraries larger
+	// than the server's default single-page cap (~10k) are not truncated.
+	// Full-library scan: iterate virtual folders and page each library with
+	// Limit/StartIndex, converting every page into compact RefinerItems
+	// immediately so raw Emby payloads are never accumulated whole (see
+	// emby_paging.go). Excluded libraries are skipped before any fetch.
 	targetTier := resolutionTier(cfg.TargetQuality)
 	var out []RefinerItem
-	for _, it := range embyItems {
-		if _, skip := excluded[strings.ToLower(strings.TrimSpace(it.LibraryName))]; skip {
-			continue
-		}
-		if _, skip := excluded[strings.ToLower(strings.TrimSpace(it.LibraryID))]; skip {
-			continue
-		}
-		qa := analyzeMediaQuality(it, nil)
-		tmdbID := extractTMDBID(it.ProviderIDs)
-		tmdbStr := ""
-		if tmdbID > 0 {
-			tmdbStr = strconv.Itoa(tmdbID)
-		}
-		upgradeCand := qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold
-		out = append(out, RefinerItem{
-			ItemID:           it.ID,
-			Title:            it.Name,
-			MediaType:        fallbackString(it.Type, "Movie"),
-			LibraryID:        it.LibraryID,
-			LibraryName:      it.LibraryName,
-			TMDBID:           tmdbStr,
-			FilePath:         qa.FilePath,
-			DirPath:          qa.DirPath,
-			IsSTRM:           qa.IsSTRM,
-			StorageType:      qa.Storage,
-			Resolution:       qa.Resolution,
-			VideoCodec:       qa.VideoCodec,
-			AudioCodec:       qa.AudioCodec,
-			Bitrate:          qa.Bitrate,
-			SizeBytes:        qa.SizeBytes,
-			HasHDR:           qa.HasHDR,
-			HasDoVi:          qa.HasDoVi,
-			CurrentQuality:   qa.Resolution,
-			TargetQuality:    cfg.TargetQuality,
-			Score:            qa.Score,
-			UpgradeCandidate: upgradeCand,
-			Status:           "indexed",
+	scanned := 0
+	scanErr := s.scanEmbyLibraries(ctx, excluded, nil, []string{"Movie", "Episode"}, func(_ EmbyLibrary, q EmbyItemQuery) error {
+		return s.forEachEmbyItemPage(ctx, q, func(page []EmbyMediaItem) error {
+			for i := range page {
+				it := page[i]
+				if _, skip := excluded[strings.ToLower(strings.TrimSpace(it.LibraryName))]; skip {
+					continue
+				}
+				if _, skip := excluded[strings.ToLower(strings.TrimSpace(it.LibraryID))]; skip {
+					continue
+				}
+				scanned++
+				qa := analyzeMediaQuality(it, nil)
+				tmdbID := extractTMDBID(it.ProviderIDs)
+				tmdbStr := ""
+				if tmdbID > 0 {
+					tmdbStr = strconv.Itoa(tmdbID)
+				}
+				upgradeCand := qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold
+				out = append(out, RefinerItem{
+					ItemID:           it.ID,
+					Title:            it.Name,
+					MediaType:        fallbackString(it.Type, "Movie"),
+					LibraryID:        it.LibraryID,
+					LibraryName:      it.LibraryName,
+					TMDBID:           tmdbStr,
+					FilePath:         qa.FilePath,
+					DirPath:          qa.DirPath,
+					IsSTRM:           qa.IsSTRM,
+					StorageType:      qa.Storage,
+					Resolution:       qa.Resolution,
+					VideoCodec:       qa.VideoCodec,
+					AudioCodec:       qa.AudioCodec,
+					Bitrate:          qa.Bitrate,
+					SizeBytes:        qa.SizeBytes,
+					HasHDR:           qa.HasHDR,
+					HasDoVi:          qa.HasDoVi,
+					CurrentQuality:   qa.Resolution,
+					TargetQuality:    cfg.TargetQuality,
+					Score:            qa.Score,
+					UpgradeCandidate: upgradeCand,
+					Status:           "indexed",
+				})
+			}
+			if progress != nil {
+				progress(scanned, 0)
+			}
+			return nil
 		})
+	})
+	if scanErr != nil {
+		return fmt.Errorf("list emby items for refiner: %w", scanErr)
 	}
-	return s.store.UpsertRefinerItems(ctx, out)
+	if err := s.store.UpsertRefinerItems(ctx, out); err != nil {
+		return err
+	}
+	if progress != nil {
+		progress(len(out), len(out))
+	}
+	return nil
 }
 
 // ListRefinerPlans lists upgrade plans matching filter.

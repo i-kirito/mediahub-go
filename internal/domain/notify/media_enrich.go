@@ -415,11 +415,9 @@ func formatEpisodeRanges(eps []*Event) string {
 	return strings.Join(parts, ", ")
 }
 
-func buildEmbyItemLink(base, itemID string) string {
-	b := strings.TrimRight(strings.TrimSpace(base), "/")
-	id := strings.TrimSpace(itemID)
-	if b == "" || id == "" {
-		return ""
-	}
-	return fmt.Sprintf("%s/web/index.html#!/item?id=%s", b, url.QueryEscape(id))
+// buildEmbyItemLink builds the absolute item URL for notification buttons.
+// The style selects between the Emby 4.x hash router and FBZ's history-mode
+// SPA routes (see gateway/emby.BuildItemURL).
+func buildEmbyItemLink(base, itemID, itemType string, style emby.EmbyLinkStyle) string {
+	return emby.BuildItemURL(style, base, itemID, itemType)
 }

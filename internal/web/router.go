@@ -273,6 +273,20 @@ func mountPortalRoutes(r chi.Router, deps Dependencies) {
 	if deps.Auth != nil {
 		deps.Auth.MountPublicSettingsRoute(r)
 	}
+	if deps.Analytics != nil {
+		if deps.Auth != nil {
+			r.Group(func(portal chi.Router) {
+				portal.Use(deps.Auth.AuthMiddleware())
+				portal.Use(deps.Auth.RequireAuth())
+				deps.Analytics.MountPortalUserStatsRoutes(portal)
+			})
+		} else {
+			r.Group(func(portal chi.Router) {
+				portal.Use(authUnavailableMiddleware)
+				deps.Analytics.MountPortalUserStatsRoutes(portal)
+			})
+		}
+	}
 	if deps.Ops != nil {
 		if deps.Auth != nil {
 			r.Group(func(portal chi.Router) {
@@ -515,14 +529,12 @@ func mountStage1Routes(r chi.Router, deps Dependencies) {
 }
 
 // mountLegacyStaticAssets serves legacy Python overlay asset trees that are not
-// present in the embedded web/static bundle (refiner engine & scrape history UI).
+// present in the embedded web/static bundle (refiner engine UI).
 // Each route maps to a dedicated subdirectory under every configured static dir
 // and reuses StaticAssetsHandler for traversal/symlink protection.
 func mountLegacyStaticAssets(r chi.Router, staticDirs []string) {
 	refinerDirs := staticSubdirs(staticDirs, "refiner-static")
-	scrapeDirs := staticSubdirs(staticDirs, "scrape-history-assets")
 	r.Handle("/refiner-static/*", http.StripPrefix("/refiner-static/", StaticAssetsHandler(refinerDirs...)))
-	r.Handle("/scrape-history-assets/*", http.StripPrefix("/scrape-history-assets/", StaticAssetsHandler(scrapeDirs...)))
 }
 
 func staticSubdirs(staticDirs []string, sub string) []string {
@@ -665,6 +677,7 @@ func buildStage1Status(deps Dependencies) map[string]any {
 		}
 		status["app_version"] = appVer
 		status["emby_link_base"] = deps.Templates.EmbyLinkBase()
+		status["emby_link_style"] = string(deps.Templates.EmbyLinkStyleValue())
 		status["changelog_entries"] = len(deps.Templates.ChangelogEntries())
 	} else if deps.Build.Version != "" {
 		status["app_version"] = deps.Build.Version
@@ -810,7 +823,7 @@ func baseDomains() []DomainDescriptor {
 		{Name: notify.DomainName, Stage: "stage1", Prefixes: []string{"/api/notify", "/api/v1/webhook"}},
 		{Name: ops.DomainName, Stage: "stage2", Prefixes: []string{"/api/115-playback-guard", "/api/manage/115-binding", "/api/user/115-binding", "/api/calendar/weekly", "/api/search", "/api/tasks", "/api/ops"}},
 		{Name: plugins.DomainName, Stage: "stage3", Prefixes: []string{"/api/plugins", "/api/plugin-center"}},
-		{Name: sysops.DomainName, Stage: "stage3", Prefixes: []string{"/api/audit", "/api/risk", "/api/insight", "/api/scrape-history", "/api/db", "/api/users", "/api/invites", "/api/operations"}},
+		{Name: sysops.DomainName, Stage: "stage3", Prefixes: []string{"/api/audit", "/api/risk", "/api/insight", "/api/db", "/api/users", "/api/invites", "/api/operations"}},
 	}
 }
 

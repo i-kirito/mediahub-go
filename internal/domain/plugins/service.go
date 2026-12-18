@@ -91,12 +91,12 @@ func WithHDHiveClient(c HDHiveClient) Option {
 	return func(s *Service) { s.hdhive = c }
 }
 
-// WithNotifier injects the notification sender for auto_expire and view_report.
+// WithNotifier injects the notification sender for view_report.
 func WithNotifier(n Notifier) Option {
 	return func(s *Service) { s.notifier = n }
 }
 
-// WithUserDirectory injects the user directory for auto_expire and user_backup.
+// WithUserDirectory injects the user directory for user_backup.
 func WithUserDirectory(d UserDirectory) Option {
 	return func(s *Service) { s.users = d }
 }

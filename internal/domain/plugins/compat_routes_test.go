@@ -46,8 +46,6 @@ func TestCompatRoutes_All41Endpoints_SQLiteAndMemory(t *testing.T) {
 						VALUES ('r1', 'PrimaryAcc', 'a***@x.com', 'plain-access-secret-123', 'plain-refresh-secret-456', 1, 1, 'normal');
 						INSERT INTO hdhive_accounts (remote_user_id, nickname, account_hint, access_token, refresh_token, is_primary, checkin_enabled, checkin_mode)
 						VALUES ('r2', 'SecondAcc', 'b***@x.com', 'plain-access-secret-789', '', 0, 1, 'normal');
-						INSERT INTO keep_alive_violations (user_id, user_name, year_month, hours, days, min_hours, min_days, action, disabled)
-						VALUES ('u-viol', 'Bob', '2026-11', 0.5, 1, 5.0, 3, 'disable', 1);
 						CREATE TABLE IF NOT EXISTS users_meta (user_id TEXT PRIMARY KEY, expire_date TEXT);
 						INSERT OR REPLACE INTO users_meta (user_id, expire_date) VALUES ('u-active', '2026-12-31'), ('u-deleted', '2026-10-01');
 					`)
@@ -76,12 +74,7 @@ func TestCompatRoutes_All41Endpoints_SQLiteAndMemory(t *testing.T) {
 				svc.compat.memHDHiveAccounts[2] = compatHDHiveAccount{
 					ID: 2, RemoteUserID: "r2", Nickname: "SecondAcc",
 					AccessToken: "plain-access-secret-789",
-					IsPrimary: false, CheckinEnabled: true, CheckinMode: "normal",
-				}
-				svc.compat.memNextViolationID = 1
-				svc.compat.memViolations[1] = compatKeepAliveViolation{
-					ID: 1, UserID: "u-viol", UserName: "Bob", YearMonth: "2026-11",
-					Hours: 0.5, Days: 1, MinHours: 5.0, MinDays: 3, Action: "disable", Disabled: 1,
+					IsPrimary:   false, CheckinEnabled: true, CheckinMode: "normal",
 				}
 				svc.compat.mu.Unlock()
 			}
@@ -155,12 +148,6 @@ func TestCompatRoutes_All41Endpoints_SQLiteAndMemory(t *testing.T) {
 			assertStatusSuccess(t, "fcloudpan/schedule", doJSONReq(t, r, http.MethodGet, "/api/plugins/fcloudpan/schedule", nil))
 			assertStatusSuccess(t, "fcloudpan/unlock-history", doJSONReq(t, r, http.MethodGet, "/api/plugins/fcloudpan/unlock-history", nil))
 
-			// ---- 3. keep_alive (4 endpoints) ----
-			assertStatusSuccess(t, "keep_alive/stats", doJSONReq(t, r, http.MethodGet, "/api/plugins/keep_alive/stats", nil))
-			assertStatusSuccess(t, "keep_alive/violations", doJSONReq(t, r, http.MethodGet, "/api/plugins/keep_alive/violations?year_month=2026-11&page=1&limit=10", nil))
-			assertStatusSuccess(t, "keep_alive/check_now", doJSONReq(t, r, http.MethodPost, "/api/plugins/keep_alive/check_now", map[string]any{"check_range": "last_month"}))
-			assertStatusSuccess(t, "keep_alive/unban", doJSONReq(t, r, http.MethodPost, "/api/plugins/keep_alive/unban", map[string]any{"user_id": "u-viol", "violation_id": 1}))
-
 			// ---- 4. quark115 (1 endpoint) ----
 			rec = httptest.NewRecorder()
 			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugins/quark115/qr/session_abc123/image", nil))
@@ -185,43 +172,6 @@ func TestCompatRoutes_All41Endpoints_SQLiteAndMemory(t *testing.T) {
 			})
 			assertStatusSuccess(t, "smart_collections create", createCol)
 			assertStatusSuccess(t, "smart_collections get one", doJSONReq(t, r, http.MethodGet, "/api/plugins/smart_collections/collection/1", nil))
-
-			// ---- 7. temp_account (9 endpoints) ----
-			rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/temp_account/accounts", map[string]any{
-				"usernames":             []string{"guest_01"},
-				"remark_prefix":         "访客",
-				"route_mode":            "block",
-				"routes":                "lineA",
-				"update_interval_hours": 12,
-				"notify_tg":             1,
-				"auto_update_enabled":   1,
-			})
-			assertStatusSuccess(t, "temp_account create", rec)
-			if !strings.Contains(rec.Body.String(), `"password":"********"`) {
-				t.Fatalf("temp_account create must mask password: %s", rec.Body.String())
-			}
-
-			rec = doJSONReq(t, r, http.MethodGet, "/api/plugins/temp_account/accounts?reveal=true", nil)
-			assertStatusSuccess(t, "temp_account list", rec)
-			if !strings.Contains(rec.Body.String(), `"current_password":"********"`) {
-				t.Fatalf("temp_account list must always mask current_password: %s", rec.Body.String())
-			}
-
-			// Update with masked placeholder password keeps existing password
-			assertStatusSuccess(t, "temp_account update", doJSONReq(t, r, http.MethodPut, "/api/plugins/temp_account/accounts/1", map[string]any{
-				"remark":   "更新备注",
-				"password": "***",
-			}))
-			assertStatusSuccess(t, "temp_account refresh_password", doJSONReq(t, r, http.MethodPost, "/api/plugins/temp_account/accounts/1/refresh_password", nil))
-			rec = doJSONReq(t, r, http.MethodGet, "/api/plugins/temp_account/accounts/1/history", nil)
-			assertStatusSuccess(t, "temp_account history", rec)
-			if !strings.Contains(rec.Body.String(), `"new_password":"***"`) {
-				t.Fatalf("temp_account history must mask passwords: %s", rec.Body.String())
-			}
-			assertStatusSuccess(t, "temp_account toggle", doJSONReq(t, r, http.MethodPost, "/api/plugins/temp_account/accounts/1/toggle", map[string]any{"enabled": 0}))
-			assertStatusSuccess(t, "temp_account routes", doJSONReq(t, r, http.MethodGet, "/api/plugins/temp_account/routes", nil))
-			assertStatusSuccess(t, "temp_account template_users", doJSONReq(t, r, http.MethodGet, "/api/plugins/temp_account/template_users", nil))
-			assertStatusSuccess(t, "temp_account delete", doJSONReq(t, r, http.MethodDelete, "/api/plugins/temp_account/accounts/1", nil))
 
 			// ---- 8. user_backup WebDAV (3 endpoints) ----
 			assertStatusSuccess(t, "user_backup/webdav_list", doJSONReq(t, r, http.MethodGet, "/api/plugins/user_backup/webdav_list", nil))
@@ -252,12 +202,6 @@ func TestCompatRoutes_All41Endpoints_SQLiteAndMemory(t *testing.T) {
 				t.Fatalf("view_report report_config did not persist: %s", rec.Body.String())
 			}
 
-			// ---- 10. auto_expire clean_deleted (1 endpoint) ----
-			rec = doJSONReq(t, r, http.MethodPost, "/api/plugins/auto_expire/clean_deleted", nil)
-			assertStatusSuccess(t, "auto_expire/clean_deleted", rec)
-			if tc.useSQLite && !strings.Contains(rec.Body.String(), `"cleaned":1`) {
-				t.Fatalf("expected 1 orphan candidate in dry_run, got: %s", rec.Body.String())
-			}
 		})
 	}
 }

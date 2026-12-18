@@ -1070,28 +1070,6 @@
       ]
     },
     {
-      "path": "scrape_history.html",
-      "full_path": "/workspace/templates/scrape_history.html",
-      "size_bytes": 10063,
-      "lines": 78,
-      "extends": "layout.html",
-      "includes": [],
-      "blocks": [
-        "content",
-        "head",
-        "scripts",
-        "title"
-      ],
-      "macros": [],
-      "imports": [],
-      "filters": [],
-      "custom_filters": [],
-      "jinja_features": [],
-      "migration_notes": [
-        "Inherits layout from layout.html"
-      ]
-    },
-    {
       "path": "settings.html",
       "full_path": "/workspace/templates/settings.html",
       "size_bytes": 121361,
@@ -1122,27 +1100,6 @@
       "blocks": [
         "content",
         "head",
-        "title"
-      ],
-      "macros": [],
-      "imports": [],
-      "filters": [],
-      "custom_filters": [],
-      "jinja_features": [],
-      "migration_notes": [
-        "Inherits layout from layout.html"
-      ]
-    },
-    {
-      "path": "temp_account.html",
-      "full_path": "/workspace/templates/temp_account.html",
-      "size_bytes": 38368,
-      "lines": 723,
-      "extends": "layout.html",
-      "includes": [],
-      "blocks": [
-        "content",
-        "extra_head",
         "title"
       ],
       "macros": [],
@@ -1198,21 +1155,6 @@
       ]
     },
     {
-      "path": "plugin_panels/auto_expire.html",
-      "full_path": "/workspace/templates/plugin_panels/auto_expire.html",
-      "size_bytes": 3888,
-      "lines": 50,
-      "extends": null,
-      "includes": [],
-      "blocks": [],
-      "macros": [],
-      "imports": [],
-      "filters": [],
-      "custom_filters": [],
-      "jinja_features": [],
-      "migration_notes": []
-    },
-    {
       "path": "plugin_panels/emby_restart.html",
       "full_path": "/workspace/templates/plugin_panels/emby_restart.html",
       "size_bytes": 14460,
@@ -1243,36 +1185,6 @@
       "migration_notes": []
     },
     {
-      "path": "plugin_panels/keep_alive.html",
-      "full_path": "/workspace/templates/plugin_panels/keep_alive.html",
-      "size_bytes": 7427,
-      "lines": 86,
-      "extends": null,
-      "includes": [],
-      "blocks": [],
-      "macros": [],
-      "imports": [],
-      "filters": [],
-      "custom_filters": [],
-      "jinja_features": [],
-      "migration_notes": []
-    },
-    {
-      "path": "plugin_panels/metadata_translate.html",
-      "full_path": "/workspace/templates/plugin_panels/metadata_translate.html",
-      "size_bytes": 4537,
-      "lines": 43,
-      "extends": null,
-      "includes": [],
-      "blocks": [],
-      "macros": [],
-      "imports": [],
-      "filters": [],
-      "custom_filters": [],
-      "jinja_features": [],
-      "migration_notes": []
-    },
-    {
       "path": "plugin_panels/quark115.html",
       "full_path": "/workspace/templates/plugin_panels/quark115.html",
       "size_bytes": 9964,
@@ -1292,21 +1204,6 @@
       "full_path": "/workspace/templates/plugin_panels/smart_collections.html",
       "size_bytes": 10945,
       "lines": 124,
-      "extends": null,
-      "includes": [],
-      "blocks": [],
-      "macros": [],
-      "imports": [],
-      "filters": [],
-      "custom_filters": [],
-      "jinja_features": [],
-      "migration_notes": []
-    },
-    {
-      "path": "plugin_panels/temp_account.html",
-      "full_path": "/workspace/templates/plugin_panels/temp_account.html",
-      "size_bytes": 24565,
-      "lines": 262,
       "extends": null,
       "includes": [],
       "blocks": [],
@@ -1782,13 +1679,6 @@
       "size_bytes": 6488
     },
     {
-      "path": "css/plugin-panels/metadata_translate.css",
-      "full_path": "/workspace/static/css/plugin-panels/metadata_translate.css",
-      "category": "css",
-      "ext": "css",
-      "size_bytes": 6497
-    },
-    {
       "path": "img/avatar-default.svg",
       "full_path": "/workspace/static/img/avatar-default.svg",
       "category": "img",
@@ -2139,13 +2029,6 @@
       "size_bytes": 72925
     },
     {
-      "path": "js/plugin-panels/auto_expire.js",
-      "full_path": "/workspace/static/js/plugin-panels/auto_expire.js",
-      "category": "js",
-      "ext": "js",
-      "size_bytes": 9244
-    },
-    {
       "path": "js/plugin-panels/emby_restart.js",
       "full_path": "/workspace/static/js/plugin-panels/emby_restart.js",
       "category": "js",
@@ -2160,20 +2043,6 @@
       "size_bytes": 38046
     },
     {
-      "path": "js/plugin-panels/keep_alive.js",
-      "full_path": "/workspace/static/js/plugin-panels/keep_alive.js",
-      "category": "js",
-      "ext": "js",
-      "size_bytes": 9842
-    },
-    {
-      "path": "js/plugin-panels/metadata_translate.js",
-      "full_path": "/workspace/static/js/plugin-panels/metadata_translate.js",
-      "category": "js",
-      "ext": "js",
-      "size_bytes": 14138
-    },
-    {
       "path": "js/plugin-panels/quark115.js",
       "full_path": "/workspace/static/js/plugin-panels/quark115.js",
       "category": "js",
@@ -2186,13 +2055,6 @@
       "category": "js",
       "ext": "js",
       "size_bytes": 15733
-    },
-    {
-      "path": "js/plugin-panels/temp_account.js",
-      "full_path": "/workspace/static/js/plugin-panels/temp_account.js",
-      "category": "js",
-      "ext": "js",
-      "size_bytes": 34533
     },
     {
       "path": "js/plugin-panels/tg_channel_monitor.js",
@@ -2384,20 +2246,6 @@
       "category": "(root)",
       "ext": "js",
       "size_bytes": 143489
-    },
-    {
-      "path": "scrape-history.css",
-      "full_path": "/workspace/overlay/static/scrape-history.css",
-      "category": "(root)",
-      "ext": "css",
-      "size_bytes": 27613
-    },
-    {
-      "path": "scrape-history.js",
-      "full_path": "/workspace/overlay/static/scrape-history.js",
-      "category": "(root)",
-      "ext": "js",
-      "size_bytes": 28985
     }
   ],
   "refiner_engine": {

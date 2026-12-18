@@ -34,15 +34,24 @@ type LegacyLatestMediaItem struct {
 
 // LegacyRecentActivityItem matches each entry in GET /api/stats/recent consumed by dashboard/widgets.js.
 type LegacyRecentActivityItem struct {
-	DateCreated string `json:"DateCreated"`
-	UserID      string `json:"UserId"`
-	User        string `json:"User"`
-	UserName    string `json:"UserName"`
-	ItemID      string `json:"ItemId"`
-	ItemName    string `json:"ItemName"`
-	DisplayName string `json:"DisplayName"`
-	ItemType    string `json:"ItemType"`
-	ImageTag    string `json:"ImageTag"`
+	DateCreated  string `json:"DateCreated"`
+	UserID       string `json:"UserId"`
+	User         string `json:"User"`
+	UserName     string `json:"UserName"`
+	ItemID       string `json:"ItemId"`
+	PosterItemID string `json:"PosterItemId,omitempty"`
+	ItemName     string `json:"ItemName"`
+	DisplayName  string `json:"DisplayName"`
+	ItemType     string `json:"ItemType"`
+	ImageTag     string `json:"ImageTag"`
+	// SeriesID/SeriesName carry the resolved series identity for episode rows
+	// (FBZ-era UUIDs); widgets.js groups consecutive episodes of one series via
+	// SeriesId. ItemUrl is the ready-made jump URL for the current media server
+	// (FBZ history-mode route or Emby hash route); empty when the row could not
+	// be mapped to a current item, so the frontend renders no dead link.
+	SeriesID   string `json:"SeriesId,omitempty"`
+	SeriesName string `json:"SeriesName,omitempty"`
+	ItemUrl    string `json:"ItemUrl,omitempty"`
 }
 
 func (s *Service) handleDashboardAttention(w http.ResponseWriter, r *http.Request) {
@@ -309,32 +318,135 @@ func (s *Service) handleRecentActivity(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	out := make([]LegacyRecentActivityItem, 0, len(resp.Items))
+
+	// FBZ switch compatibility: playback rows written during the Emby era carry
+	// old Emby numeric item IDs (and 32-hex user IDs). Resolve those legacy item
+	// IDs to current FBZ items by title search so posters, jump links and
+	// episode grouping all key off the same current-server ID. Unmappable rows
+	// keep their original ID but get no jump URL (safe degradation instead of a
+	// dead 404 link).
+	legacyRows := make([]LegacyItemRow, 0, len(resp.Items))
 	for _, it := range resp.Items {
+		id := strings.TrimSpace(it.ItemID)
+		if id == "" || isCurrentServerItemID(id) {
+			continue
+		}
+		legacyRows = append(legacyRows, LegacyItemRow{ItemID: id, ItemName: it.ItemName, ItemType: it.ItemType})
+	}
+	resolutions := map[string]LegacyItemResolution{}
+	if len(legacyRows) > 0 {
+		if resolver, ok := s.emby.(LegacyItemResolver); ok && resolver != nil {
+			if resolved, resolveErr := resolver.ResolveLegacyItems(r.Context(), legacyRows); resolveErr == nil {
+				resolutions = resolved
+			}
+		}
+	}
+
+	// Effective item ID per row: resolved FBZ ID for mapped legacy rows,
+	// otherwise the original ID. Posters are resolved against these effective IDs.
+	// rowLinkType carries the type used to build the jump URL (the resolved
+	// current type for mapped rows); the response keeps the row's original type.
+	effectiveIDs := make([]string, 0, len(resp.Items))
+	rowEffective := make([]string, len(resp.Items))
+	rowSeriesID := make([]string, len(resp.Items))
+	rowSeriesName := make([]string, len(resp.Items))
+	rowItemType := make([]string, len(resp.Items))
+	rowLinkType := make([]string, len(resp.Items))
+	seenIDs := make(map[string]struct{}, len(resp.Items))
+	for i, it := range resp.Items {
+		id := strings.TrimSpace(it.ItemID)
+		itemType := strings.TrimSpace(it.ItemType)
+		linkType := itemType
+		seriesID := ""
+		seriesName := ""
+		if res, ok := resolutions[id]; ok && res.Mapped && strings.TrimSpace(res.ItemID) != "" {
+			id = strings.TrimSpace(res.ItemID)
+			if resolvedType := strings.TrimSpace(res.ItemType); resolvedType != "" {
+				linkType = resolvedType
+			}
+			seriesID = strings.TrimSpace(res.SeriesID)
+			seriesName = strings.TrimSpace(res.SeriesName)
+		}
+		rowEffective[i] = id
+		rowItemType[i] = itemType
+		rowLinkType[i] = linkType
+		rowSeriesID[i] = seriesID
+		rowSeriesName[i] = seriesName
+		if id != "" {
+			if _, ok := seenIDs[id]; !ok {
+				seenIDs[id] = struct{}{}
+				effectiveIDs = append(effectiveIDs, id)
+			}
+		}
+	}
+
+	posters := map[string]ItemPosterInfo{}
+	if resolver, ok := s.emby.(RecentPosterResolver); ok && len(effectiveIDs) > 0 {
+		if resolved, resolveErr := resolver.ResolveRecentPosters(r.Context(), effectiveIDs); resolveErr == nil {
+			posters = resolved
+		}
+	}
+	out := make([]LegacyRecentActivityItem, 0, len(resp.Items))
+	for i, it := range resp.Items {
 		name := strings.TrimSpace(it.ItemName)
 		if name == "" {
 			name = "未知记录"
 		}
-		userName := strings.TrimSpace(it.UserName)
-		if userName == "" {
-			userName = it.UserID
+		// PlaybackActivity often stores only the Emby user ID (UserName column
+		// empty / UserList lookup misses), so the history reader falls back to
+		// the raw ID. Resolve the display name from the Emby user directory and
+		// only keep a neutral label if the ID truly cannot be resolved.
+		userName := s.resolveUserDisplayName(r.Context(), it.UserID, it.UserName, "未知用户")
+		if strings.TrimSpace(userName) == "" {
+			userName = "未知用户"
+		}
+		poster := posters[rowEffective[i]]
+		itemURL := ""
+		if rowEffective[i] != "" && isCurrentServerItemID(rowEffective[i]) && s.itemLinker != nil {
+			itemURL = s.itemLinker.BuildItemURL(rowEffective[i], rowLinkType[i])
 		}
 		out = append(out, LegacyRecentActivityItem{
-			DateCreated: it.DateCreated,
-			UserID:      it.UserID,
-			User:        userName,
-			UserName:    userName,
-			ItemID:      it.ItemID,
-			ItemName:    name,
-			DisplayName: name,
-			ItemType:    it.ItemType,
-			ImageTag:    "",
+			DateCreated:  it.DateCreated,
+			UserID:       it.UserID,
+			User:         userName,
+			UserName:     userName,
+			ItemID:       rowEffective[i],
+			PosterItemID: poster.PosterItemID,
+			ItemName:     name,
+			DisplayName:  name,
+			ItemType:     rowItemType[i],
+			ImageTag:     poster.ImageTag,
+			SeriesID:     rowSeriesID[i],
+			SeriesName:   rowSeriesName[i],
+			ItemUrl:      itemURL,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"data":   out,
 	})
+}
+
+// isCurrentServerItemID reports whether an item ID belongs to the current
+// media server's ID space. FBZ (and Emby 4.8+) use dashed UUIDs; legacy Emby
+// item IDs are numeric and legacy Emby user IDs are 32-hex without dashes.
+func isCurrentServerItemID(id string) bool {
+	s := strings.TrimSpace(id)
+	if len(s) != 36 {
+		return false
+	}
+	if s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+		return false
+	}
+	for _, seg := range []struct{ lo, hi int }{{0, 8}, {9, 13}, {14, 18}, {19, 23}, {24, 36}} {
+		for j := seg.lo; j < seg.hi; j++ {
+			c := s[j]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *Service) handleRecentAdded(w http.ResponseWriter, r *http.Request) {

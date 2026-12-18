@@ -70,15 +70,38 @@ func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (ma
 	if strings.TrimSpace(req.Query) == "" && strings.TrimSpace(req.TMDBID) == "" {
 		return nil, fmt.Errorf("%w: query or tmdb_id is required", ErrInvalidArgument)
 	}
+	req.Query = strings.TrimSpace(req.Query)
+	req.TMDBID = strings.TrimSpace(req.TMDBID)
 	if req.Page <= 0 {
 		req.Page = 1
 	}
+	// Keyword queries must first resolve to a TMDB id. The resolver is optional so
+	// direct-API clients keep their own behaviour.
+	if req.TMDBID == "" {
+		if resolver, ok := s.hdhive.(HDHiveQueryResolver); ok {
+			candidates, resolveErr := resolver.ResolveQuery(ctx, req.Query)
+			if resolveErr == nil {
+				switch len(candidates) {
+				case 0:
+					return map[string]any{"status": "success", "items": []HDHiveSearchItem{}, "resources": []any{}, "total": 0}, nil
+				case 1:
+					req.TMDBID = fmt.Sprintf("%d", candidates[0].ID)
+					if strings.TrimSpace(req.MediaType) == "" {
+						req.MediaType = candidates[0].Type
+					}
+				default:
+					return map[string]any{"status": "multiple_tmdb", "tmdb_list": candidates, "items": []HDHiveSearchItem{}, "total": 0}, nil
+				}
+			}
+		}
+	}
 	if s.hdhive == nil || !s.hdhive.Configured() {
 		return map[string]any{
-			"status":  "success",
-			"items":   []HDHiveSearchItem{},
-			"total":   0,
-			"message": "hdhive client is not configured",
+			"status":    "success",
+			"items":     []HDHiveSearchItem{},
+			"resources": []any{},
+			"total":     0,
+			"message":   "hdhive client is not configured",
 		}, nil
 	}
 	items, err := s.hdhive.Search(ctx, req)
@@ -88,10 +111,17 @@ func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (ma
 	if items == nil {
 		items = []HDHiveSearchItem{}
 	}
+	resources := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		if it.Raw != nil {
+			resources = append(resources, it.Raw)
+		}
+	}
 	return map[string]any{
-		"status": "success",
-		"items":  items,
-		"total":  len(items),
+		"status":    "success",
+		"items":     items,
+		"resources": resources,
+		"total":     len(items),
 	}, nil
 }
 
@@ -238,118 +268,6 @@ func (s *Service) ListHDHiveCheckinHistory(ctx context.Context, limit int) ([]HD
 		}
 	}
 	return items, nil
-}
-
-// ---------------- auto_expire ----------------
-
-// GetAutoExpireStatus returns auto_expire runtime status.
-func (s *Service) GetAutoExpireStatus(ctx context.Context) (map[string]any, error) {
-	def, err := s.GetPlugin(ctx, "auto_expire")
-	if err != nil {
-		return nil, err
-	}
-	preview, _ := s.PreviewAutoExpire(ctx, s.configInt(ctx, "auto_expire", "remind_days", 7))
-	return map[string]any{
-		"status":         "success",
-		"plugin_id":      def.ID,
-		"enabled":        def.Enabled,
-		"dry_run":        s.resolveDryRun(nil) || s.configBool(ctx, "auto_expire", "dry_run", true),
-		"remind_days":    s.configInt(ctx, "auto_expire", "remind_days", 7),
-		"expiring_count": len(preview),
-	}, nil
-}
-
-// PreviewAutoExpire lists users expiring within remindDays without sending notifications.
-func (s *Service) PreviewAutoExpire(ctx context.Context, remindDays int) ([]AutoExpirePreviewItem, error) {
-	if remindDays <= 0 {
-		remindDays = s.configInt(ctx, "auto_expire", "remind_days", 7)
-	}
-	if s.users == nil {
-		return []AutoExpirePreviewItem{}, nil
-	}
-	allUsers, err := s.users.ListUsers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	now := s.nowFn().UTC()
-	out := make([]AutoExpirePreviewItem, 0)
-	for _, u := range allUsers {
-		if u.IsAdmin || !u.Enabled || u.ExpiresAt.IsZero() {
-			continue
-		}
-		diff := u.ExpiresAt.UTC().Sub(now)
-		daysLeft := int(diff.Hours() / 24)
-		expired := diff <= 0
-		if expired || daysLeft <= remindDays {
-			action := "remind"
-			if expired {
-				action = "disable_or_warn"
-			}
-			out = append(out, AutoExpirePreviewItem{
-				UserID:    u.UserID,
-				Username:  u.Username,
-				Name:      u.Username,
-				ExpiresAt: formatSQLiteTime(u.ExpiresAt),
-				Expire:    u.ExpiresAt.UTC().Format("2006-01-02"),
-				DaysLeft:  daysLeft,
-				Expired:   expired,
-				IsDeleted: false,
-				Action:    action,
-			})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].DaysLeft < out[j].DaysLeft })
-	return out, nil
-}
-
-// RunAutoExpire scans expiring users and sends notifications ONLY when DryRun is disabled.
-func (s *Service) RunAutoExpire(ctx context.Context, req AutoExpireRunRequest) (AutoExpireRunResult, error) {
-	def, err := s.GetPlugin(ctx, "auto_expire")
-	if err != nil {
-		return AutoExpireRunResult{}, err
-	}
-	if !def.Enabled {
-		return AutoExpireRunResult{}, ErrPluginDisabled
-	}
-	remindDays := req.RemindDays
-	if remindDays <= 0 {
-		remindDays = s.configInt(ctx, "auto_expire", "remind_days", 7)
-	}
-	dryRun := s.resolveDryRun(req.DryRun)
-	items, err := s.PreviewAutoExpire(ctx, remindDays)
-	if err != nil {
-		return AutoExpireRunResult{}, err
-	}
-	notified := 0
-	for _, it := range items {
-		sent := false
-		msg := fmt.Sprintf("user %s expires at %s (days_left=%d)", it.Username, it.ExpiresAt, it.DaysLeft)
-		if !dryRun && s.notifier != nil && s.notifier.Configured() {
-			if nErr := s.notifier.Send(ctx, NotifyMessage{
-				PluginID: "auto_expire",
-				UserID:   it.UserID,
-				Title:    "账号到期提醒",
-				Body:     msg,
-				Metadata: map[string]any{"days_left": it.DaysLeft, "expired": it.Expired},
-			}); nErr == nil {
-				sent = true
-				notified++
-			}
-		}
-		_ = s.store.addAutoExpireRecord(ctx, it, dryRun, sent, msg)
-	}
-	nowStr := formatSQLiteTime(s.nowFn())
-	s.store.appendLog(ctx, "auto_expire", "info",
-		fmt.Sprintf("run finished: dry_run=%v matched=%d notified=%d", dryRun, len(items), notified))
-	return AutoExpireRunResult{
-		Status:       "success",
-		DryRun:       dryRun,
-		RemindDays:   remindDays,
-		MatchedCount: len(items),
-		Notified:     notified,
-		Items:        items,
-		ExecutedAt:   nowStr,
-	}, nil
 }
 
 // ---------------- emby_restart ----------------

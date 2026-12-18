@@ -237,7 +237,6 @@ func (s *Service) MountAdminRoutes(r chi.Router) {
 	r.Get("/api/search/media", s.handleSearchMedia)
 
 	r.Get("/api/tasks", s.handleListTasks)
-	r.Post("/api/tasks/{id}/run", s.handleRunTask)
 	s.MountTasksCalendarCompatRoutes(r)
 }
 
@@ -1562,52 +1561,6 @@ func (s *Service) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
-
-func (s *Service) handleRunTask(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdminIfPresent(w, r) {
-		return
-	}
-	taskID := strings.TrimSpace(chi.URLParam(r, "id"))
-	if taskID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "error": "task id is required"})
-		return
-	}
-
-	var req TaskRunRequest
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "error": "failed to read request body"})
-		return
-	}
-	if len(strings.TrimSpace(string(raw))) > 0 {
-		if err := json.Unmarshal(raw, &req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "error": "invalid json payload"})
-			return
-		}
-	}
-
-	resp, err := s.RunTask(r.Context(), taskID, req.Async)
-	if err != nil {
-		switch {
-		case errors.Is(err, ErrTaskNotFound):
-			writeJSON(w, http.StatusNotFound, map[string]any{"status": "error", "error": err.Error()})
-		case errors.Is(err, ErrTaskAlreadyRunning):
-			writeJSON(w, http.StatusConflict, map[string]any{"status": "error", "error": err.Error()})
-		case errors.Is(err, ErrTaskNoHandler):
-			writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "error": err.Error()})
-		default:
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "error": sanitizeErrorMessage(err)})
-		}
-		return
-	}
-	if resp.Status == "error" {
-		writeJSON(w, http.StatusInternalServerError, resp)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-// Internal helpers
 
 func (s *Service) resolvePrincipal(r *http.Request) (*auth.Principal, bool) {
 	if s.principalResolver != nil {

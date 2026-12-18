@@ -462,7 +462,19 @@ func TestMainCombinedRouterAndAllCompatEndpoints(t *testing.T) {
 		assertSuccessStatus(t, "safe_top", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/safe_top?category=Movie", nil, nil))
 		assertSuccessStatus(t, "trending", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/trending", nil, nil))
 		assertSuccessStatus(t, "requests/tv", doJSONReq(t, mainRouter, http.MethodGet, "/api/requests/tv/1399", nil, nil))
-		assertSuccessStatus(t, "quick-transfer", doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/quick-transfer", map[string]any{"tmdb_id": 603, "media_type": "movie", "title": "The Matrix"}, u1))
+		// quick-transfer now requires a valid official 115 share link and records
+		// a durable quick_import_requested submission event (round-3 port).
+		assertSuccessStatus(t, "quick-transfer", doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/quick-transfer", map[string]any{
+			"tmdb_id": 603, "media_type": "movie", "title": "The Matrix",
+			"share_url": "https://115.com/s/abc123XYZ",
+		}, u1))
+		badShareRec := doJSONReq(t, mainRouter, http.MethodPost, "/api/requests/quick-transfer", map[string]any{
+			"tmdb_id": 603, "media_type": "movie", "title": "The Matrix",
+			"share_url": "https://example.com/s/whatever",
+		}, u1)
+		if badShareRec.Code != http.StatusBadRequest {
+			t.Fatalf("quick-transfer with foreign share: expected 400, got %d: %s", badShareRec.Code, badShareRec.Body.String())
+		}
 
 		assertSuccessStatus(t, "user/my_series", doJSONReq(t, mainRouter, http.MethodGet, "/api/user/my_series", nil, u1))
 		assertSuccessStatus(t, "user/my_series/refresh", doJSONReq(t, mainRouter, http.MethodPost, "/api/user/my_series/refresh", nil, u1))

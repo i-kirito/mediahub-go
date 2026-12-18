@@ -33,8 +33,8 @@ type fakeEmby struct {
 	mu         sync.Mutex
 }
 
-func (f *fakeEmby) Configured() bool              { return f.configured }
-func (f *fakeEmby) Ping(_ context.Context) error  { return nil }
+func (f *fakeEmby) Configured() bool             { return f.configured }
+func (f *fakeEmby) Ping(_ context.Context) error { return nil }
 func (f *fakeEmby) GetVirtualFolders(_ context.Context) ([]EmbyLibrary, error) {
 	return f.libraries, nil
 }
@@ -130,12 +130,12 @@ type fake115 struct {
 	moveErr    error
 	uploadErr  error
 
-	mu          sync.Mutex
-	slots       int
-	moved       []string
-	deleted     []string
-	uploaded    []Cloud115UploadRequest
-	events      *[]string
+	mu       sync.Mutex
+	slots    int
+	moved    []string
+	deleted  []string
+	uploaded []Cloud115UploadRequest
+	events   *[]string
 }
 
 func (f *fake115) Configured() bool { return f.configured }
@@ -192,10 +192,10 @@ func (f *fake115) SearchFiles(_ context.Context, _ string, _ string) ([]Cloud115
 }
 
 type fakeLocalFiles struct {
-	mu      sync.Mutex
+	mu       sync.Mutex
 	existing map[string]bool
-	removed []string
-	events  *[]string
+	removed  []string
+	events   *[]string
 }
 
 func (f *fakeLocalFiles) FileExists(_ context.Context, path string) (bool, error) {

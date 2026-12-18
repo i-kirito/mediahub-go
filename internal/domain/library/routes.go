@@ -208,21 +208,116 @@ func (s *Service) handleQuickImportPreview(w http.ResponseWriter, r *http.Reques
 
 func (s *Service) handleDedupeResults(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	// The dedupe page (templates/dedupe.html) pages by group with
+	// {page, page_size=40, q}; older callers use {limit, offset}. Support both.
+	pageSize := parseIntQuery(r, "page_size", 0)
+	if pageSize <= 0 {
+		pageSize = parseIntQuery(r, "limit", defaultPageLimit)
+	}
+	offset := parseIntQuery(r, "offset", 0)
+	page := parseIntQuery(r, "page", 0)
+	if page > 1 && offset <= 0 {
+		offset = (page - 1) * pageSize
+	}
 	f := DedupeFilter{
 		MediaType:      strings.TrimSpace(q.Get("media_type")),
 		Classification: strings.TrimSpace(q.Get("classification")),
 		LibraryName:    strings.TrimSpace(q.Get("library_name")),
 		Search:         firstNonEmpty(q.Get("q"), q.Get("search")),
 		IncludeExempt:  parseBoolQuery(q.Get("include_exempt")),
-		Limit:          parseIntQuery(r, "limit", defaultPageLimit),
-		Offset:         parseIntQuery(r, "offset", 0),
+		Limit:          pageSize,
+		Offset:         offset,
 	}
 	res, err := s.GetDedupeResults(r.Context(), f)
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+
+	// Legacy envelope consumed by dedupe.html: {success, data: {groupKey: [items]},
+	// pagination, emby_url, server_id}. Items carry 0/1 numeric flags and
+	// 4K/1080P-style resolution labels the page's badge logic compares with ===.
+	// emby_url/server_id stay empty so the frontend falls back to the globally
+	// configured EmbyLinks base (layout.html ep_emby_link_base / server_id).
+	data := make(map[string]any, len(res.Groups))
+	for _, g := range res.Groups {
+		items := make([]map[string]any, 0, len(g.Items))
+		for _, it := range g.Items {
+			items = append(items, dedupeCompatItem(it))
+		}
+		data[g.GroupKey] = items
+	}
+	totalPages := 1
+	if res.Total > 0 && res.Limit > 0 {
+		totalPages = (res.Total + res.Limit - 1) / res.Limit
+	}
+	respPage := page
+	if respPage < 1 {
+		if res.Limit > 0 {
+			respPage = res.Offset/res.Limit + 1
+		} else {
+			respPage = 1
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"success": true,
+		"data":    data,
+		"groups":  res.Groups,
+		"items":   res.Items,
+		"total":   res.Total,
+		"limit":   res.Limit,
+		"offset":  res.Offset,
+		"pagination": map[string]any{
+			"page":        respPage,
+			"page_size":   res.Limit,
+			"total":       res.Total,
+			"total_pages": totalPages,
+		},
+		"emby_url":  "",
+		"server_id": "",
+	})
+}
+
+// dedupeCompatItem serializes a dedupe item onto the legacy JSON shape:
+// boolean flags as 0/1 integers (the page compares item.has_dovi === 1 etc.)
+// and resolution normalized to the 4K/1080P labels the badges expect.
+func dedupeCompatItem(it DedupeItem) map[string]any {
+	raw, err := json.Marshal(it)
+	m := map[string]any{}
+	if err == nil {
+		_ = json.Unmarshal(raw, &m)
+	}
+	flag := func(b bool) int {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	m["has_dovi"] = flag(it.HasDoVi)
+	m["has_ass_sub"] = flag(it.HasASSSub)
+	m["has_hdr"] = flag(it.HasHDR)
+	m["has_chi_sub"] = flag(it.HasChiSub)
+	m["is_strm"] = flag(it.IsSTRM)
+	m["is_exempt"] = flag(it.IsExempt)
+	m["is_recommended_del"] = flag(it.IsRecommendedDel)
+	m["resolution"] = dedupeCompatResolution(it.Resolution)
+	return m
+}
+
+func dedupeCompatResolution(res string) string {
+	switch strings.ToLower(strings.TrimSpace(res)) {
+	case "2160p", "4k", "uhd":
+		return "4K"
+	case "1080p", "1080":
+		return "1080P"
+	case "720p", "720":
+		return "720P"
+	case "480p", "480", "sd":
+		return "480P"
+	default:
+		return res
+	}
 }
 
 func (s *Service) handleDedupeScan(w http.ResponseWriter, r *http.Request) {

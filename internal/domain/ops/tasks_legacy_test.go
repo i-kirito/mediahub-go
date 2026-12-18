@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -96,47 +95,4 @@ func TestEmbyScheduledTasksShapeTranslationsAndTriggers(t *testing.T) {
 		return rec.Body.String(), []map[string]any{resp.Data[0].Tasks[0], resp.Data[1].Tasks[0]}
 	}
 	getTasks("扫描媒体库")
-
-	// User override via /api/tasks/translate takes precedence.
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/tasks/translate", strings.NewReader(`{"original_name":"Scan media library","translated_name":"扫描媒体库(别名)"}`))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("translate status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	_, tasks := getTasks("扫描媒体库(别名)")
-	if tasks[0]["Name"] != "扫描媒体库(别名)" {
-		t.Fatalf("custom translation not applied: %v", tasks[0])
-	}
-
-	// Start/stop delegate to Emby ScheduledTasks.
-	for _, path := range []string{"/api/tasks/task-1/start", "/api/tasks/task-1/stop"} {
-		rec = httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"success"`) {
-			t.Fatalf("POST %s failed: %d %s", path, rec.Code, rec.Body.String())
-		}
-	}
-	if len(fake.started) != 1 || fake.started[0] != "task-1" || len(fake.stopped) != 1 || fake.stopped[0] != "task-1" {
-		t.Fatalf("expected emby start/stop calls, started=%v stopped=%v", fake.started, fake.stopped)
-	}
-
-	// GET triggers comes from Emby task payload.
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tasks/task-1/triggers", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"success"`) {
-		t.Fatalf("GET triggers failed: %d %s", rec.Code, rec.Body.String())
-	}
-	// PUT triggers updates the full task payload.
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPut, "/api/tasks/task-1/triggers", strings.NewReader(`{"triggers":[{"Type":"IntervalTrigger","IntervalTicks":36000000000}]}`))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"success"`) {
-		t.Fatalf("PUT triggers failed: %d %s", rec.Code, rec.Body.String())
-	}
-	if len(fake.updated) != 1 || fake.lastTask["Id"] != "task-1" {
-		t.Fatalf("expected Emby task update, updated=%v task=%v", fake.updated, fake.lastTask)
-	}
 }

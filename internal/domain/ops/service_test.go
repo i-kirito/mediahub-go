@@ -490,57 +490,53 @@ func TestTasksListRunConcurrencyAndErrorRedaction(t *testing.T) {
 		}),
 	)
 
-	r := chi.NewRouter()
-	svc.MountAdminRoutes(r)
+	ctx := context.Background()
 
-	// 1. Unknown task -> 404
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/tasks/missing/run", nil))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("unknown task code = %d, want 404", rec.Code)
+	// 1. Unknown task -> ErrTaskNotFound
+	if _, err := svc.RunTask(ctx, "missing", false); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("unknown task err = %v, want ErrTaskNotFound", err)
 	}
 
 	// 2. Run sync_ok
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/tasks/sync_ok/run", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("sync_ok code = %d, body = %s", rec.Code, rec.Body.String())
+	runResp, err := svc.RunTask(ctx, "sync_ok", false)
+	if err != nil {
+		t.Fatalf("sync_ok err = %v", err)
 	}
-	var runResp TaskRunResponse
-	_ = json.Unmarshal(rec.Body.Bytes(), &runResp)
 	if runResp.Task.Status != "succeeded" || runResp.Task.RunCount != 1 {
 		t.Fatalf("unexpected sync_ok task status: %+v", runResp.Task)
 	}
 
-	// 3. Run sync_fail -> redacts secret in response and logs
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/tasks/sync_fail/run", nil))
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("sync_fail code = %d, want 500", rec.Code)
+	// 3. Run sync_fail -> reports an error status and redacts the secret from the
+	// response and the logs
+	failResp, failErr := svc.RunTask(ctx, "sync_fail", false)
+	if failErr != nil {
+		t.Fatalf("sync_fail transport err = %v", failErr)
 	}
-	if strings.Contains(rec.Body.String(), "SUPER_SECRET_TASK_TOKEN") || strings.Contains(logBuf.String(), "SUPER_SECRET_TASK_TOKEN") {
+	if failResp.Status != "error" || failResp.Error == "" {
+		t.Fatalf("expected sync_fail error status, got %+v", failResp)
+	}
+	if strings.Contains(failResp.Error, "SUPER_SECRET_TASK_TOKEN") || strings.Contains(logBuf.String(), "SUPER_SECRET_TASK_TOKEN") {
 		t.Fatalf("task error leaked secret!")
 	}
 
-	// 4. Concurrent run of sync_slow returns 409 Conflict
+	// 4. Concurrent run of sync_slow -> ErrTaskAlreadyRunning
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		r1 := httptest.NewRecorder()
-		r.ServeHTTP(r1, httptest.NewRequest(http.MethodPost, "/api/tasks/sync_slow/run", nil))
+		_, _ = svc.RunTask(ctx, "sync_slow", false)
 	}()
 	<-startedCh
-	recConflict := httptest.NewRecorder()
-	r.ServeHTTP(recConflict, httptest.NewRequest(http.MethodPost, "/api/tasks/sync_slow/run", nil))
+	if _, err := svc.RunTask(ctx, "sync_slow", false); !errors.Is(err, ErrTaskAlreadyRunning) {
+		t.Fatalf("expected ErrTaskAlreadyRunning for concurrent run, got %v", err)
+	}
 	close(releaseCh)
 	wg.Wait()
-	if recConflict.Code != http.StatusConflict {
-		t.Fatalf("expected 409 Conflict for concurrent task run, got %d", recConflict.Code)
-	}
 
 	// 5. GET /api/tasks reflects persisted run counts and SQLiteTimeLayout
-	rec = httptest.NewRecorder()
+	r := chi.NewRouter()
+	svc.MountAdminRoutes(r)
+	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tasks", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list tasks code = %d", rec.Code)

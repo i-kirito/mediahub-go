@@ -30,6 +30,8 @@ type compatState struct {
 	approvalNextID     int64
 	autoJobs           map[int64]*AutoRequestJob
 	autoJobNextID      int64
+	events             []RequestEvent // in-memory media_request_events (SQL builds its own table)
+	eventNextID        int64
 	conversations      map[string]*MessageConversation
 	convNextID         int64
 	convMessages       map[string][]ConversationMessage
@@ -194,18 +196,18 @@ type InviteRecord struct {
 }
 
 type UserSeriesItem struct {
-	SeriesID        string `json:"series_id"`
-	TMDBID          int64  `json:"tmdb_id"`
-	SeriesName      string `json:"series_name"`
-	Title           string `json:"title"`
-	PosterPath      string `json:"poster_path,omitempty"`
-	Season          int    `json:"season"`
-	Episodes        string `json:"episodes,omitempty"`
-	Status          int    `json:"status"`
-	StatusLabel     string `json:"status_label"`
-	HasUpdate       bool   `json:"has_update"`
-	LatestEpisode   string `json:"latest_episode,omitempty"`
-	UpdatedAt       string `json:"updated_at"`
+	SeriesID      string `json:"series_id"`
+	TMDBID        int64  `json:"tmdb_id"`
+	SeriesName    string `json:"series_name"`
+	Title         string `json:"title"`
+	PosterPath    string `json:"poster_path,omitempty"`
+	Season        int    `json:"season"`
+	Episodes      string `json:"episodes,omitempty"`
+	Status        int    `json:"status"`
+	StatusLabel   string `json:"status_label"`
+	HasUpdate     bool   `json:"has_update"`
+	LatestEpisode string `json:"latest_episode,omitempty"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 func newCompatState() *compatState {
@@ -298,6 +300,22 @@ func (s *Service) ensureCompatSchema(ctx context.Context) error {
 			config TEXT NOT NULL DEFAULT '{}',
 			updated_at TEXT NOT NULL DEFAULT ''
 		)`,
+		// media_request_events 工单生命周期事件表（legacy request_event_service 同构）。
+		`CREATE TABLE IF NOT EXISTS media_request_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			tmdb_id INTEGER NOT NULL,
+			season INTEGER DEFAULT 0,
+			event_type TEXT NOT NULL,
+			from_status INTEGER,
+			to_status INTEGER,
+			source TEXT DEFAULT 'system',
+			actor_id TEXT DEFAULT '',
+			actor_name TEXT DEFAULT '',
+			message TEXT DEFAULT '',
+			details TEXT DEFAULT '{}',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_media_request_events_target ON media_request_events(tmdb_id, season, id DESC)`,
 		`CREATE TABLE IF NOT EXISTS request_auto_jobs (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			dedupe_key TEXT NOT NULL DEFAULT '',
@@ -734,4 +752,16 @@ func (s *Service) parseSQLiteTimeOrZero(raw string) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// randomHexToken returns n random bytes hex-encoded (crypto/rand), used for
+// durable submission source ids (legacy uuid4().hex).
+func randomHexToken(n int) string {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		// crypto/rand never fails on supported platforms; fall back to a
+		// timestamp-derived token so callers still get a unique-ish id.
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf)
 }

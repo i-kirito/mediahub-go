@@ -52,6 +52,14 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Post("/api/plugins/quark115/submit", s.handleQuarkSubmit)
 	r.Post("/api/plugins/quark115/parse", s.handleQuarkParse)
 
+	// hhkan (好好看资源搜索：磁力搜索 + 一键 115 离线)
+	r.Get("/api/plugins/hhkan/status", s.handleHHKanStatus)
+	r.Get("/api/plugins/hhkan/search", s.handleHHKanSearch)
+	r.Get("/api/plugins/hhkan/search_bt", s.handleHHKanSearchBT)
+	r.Get("/api/plugins/hhkan/bt", s.handleHHKanBT)
+	r.Get("/api/plugins/hhkan/magnet", s.handleHHKanMagnet)
+	r.Post("/api/plugins/hhkan/offline", s.handleHHKanOffline)
+
 	// hdhive
 	r.Get("/api/plugins/hdhive/status", s.handleHDHiveStatus)
 	r.Get("/api/plugins/hdhive/search", s.handleHDHiveSearchGet)
@@ -63,15 +71,6 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Post("/api/plugins/hdhive/unlock", s.handleHDHiveUnlock)
 	r.Get("/api/plugins/hdhive/settings", s.handleNamedConfigGet("hdhive"))
 	r.Post("/api/plugins/hdhive/settings", s.handleNamedConfigSave("hdhive"))
-
-	// auto_expire
-	r.Get("/api/plugins/auto_expire/status", s.handleAutoExpireStatus)
-	r.Get("/api/plugins/auto_expire/config", s.handleNamedConfigGet("auto_expire"))
-	r.Post("/api/plugins/auto_expire/config", s.handleNamedConfigSave("auto_expire"))
-	r.Get("/api/plugins/auto_expire/preview", s.handleAutoExpirePreview)
-	r.Get("/api/plugins/auto_expire/expiring_users", s.handleAutoExpirePreview)
-	r.Post("/api/plugins/auto_expire/run", s.handleAutoExpireRun)
-	r.Post("/api/plugins/auto_expire/check_now", s.handleAutoExpireRun)
 
 	// emby_restart
 	r.Get("/api/plugins/emby_restart/status", s.handleEmbyRestartStatus)
@@ -728,64 +727,6 @@ func (s *Service) handleHDHiveUnlock(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"unlock": rec,
-	})
-}
-
-// ---------------- auto_expire Handlers ----------------
-
-func (s *Service) handleAutoExpireStatus(w http.ResponseWriter, r *http.Request) {
-	res, err := s.GetAutoExpireStatus(r.Context())
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Service) handleAutoExpirePreview(w http.ResponseWriter, r *http.Request) {
-	days := parseIntQuery(r, "days", 0)
-	if days <= 0 {
-		days = parseIntQuery(r, "remind_days", 0)
-	}
-	items, err := s.PreviewAutoExpire(r.Context(), days)
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"data":   items,
-		"items":  items,
-		"total":  len(items),
-	})
-}
-
-func (s *Service) handleAutoExpireRun(w http.ResponseWriter, r *http.Request) {
-	var req AutoExpireRunRequest
-	if err := decodeOptionalJSON(r, &req); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
-		return
-	}
-	res, err := s.RunAutoExpire(r.Context(), req)
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":        res.Status,
-		"dry_run":       res.DryRun,
-		"remind_days":   res.RemindDays,
-		"matched_count": res.MatchedCount,
-		"notified":      res.Notified,
-		"items":         res.Items,
-		"executed_at":   res.ExecutedAt,
-		"data": map[string]any{
-			"count":         res.MatchedCount,
-			"notified":      res.Notified,
-			"matched_count": res.MatchedCount,
-			"dry_run":       res.DryRun,
-			"items":         res.Items,
-		},
 	})
 }
 

@@ -40,19 +40,30 @@ type ReleaseNoteEntry struct {
 	Items   []string `json:"items"`
 }
 
+// LibrarySearchBadge is a small pill rendered next to a local search hit.
+type LibrarySearchBadge struct {
+	Text  string `json:"text"`
+	Color string `json:"color"`
+}
+
 // LibrarySearchItem represents a single matched media item in /api/library/search and /api/global-search.
 type LibrarySearchItem struct {
-	ID          string `json:"Id"`
-	ItemID      string `json:"item_id"`
-	Name        string `json:"Name"`
-	Title       string `json:"title"`
-	Type        string `json:"Type"`
-	MediaType   string `json:"media_type"`
-	LibraryName string `json:"library_name,omitempty"`
-	Resolution  string `json:"resolution,omitempty"`
-	VideoCodec  string `json:"video_codec,omitempty"`
-	Path        string `json:"path,omitempty"`
-	SizeBytes   int64  `json:"size_bytes,omitempty"`
+	ID          string               `json:"id"`
+	ItemID      string               `json:"item_id"`
+	Name        string               `json:"name"`
+	Title       string               `json:"title"`
+	Type        string               `json:"type"`
+	MediaType   string               `json:"media_type"`
+	Overview    string               `json:"overview,omitempty"`
+	Year        string               `json:"year,omitempty"`
+	Poster      string               `json:"poster,omitempty"`
+	EmbyURL     string               `json:"emby_url,omitempty"`
+	LibraryName string               `json:"library_name,omitempty"`
+	Resolution  string               `json:"resolution,omitempty"`
+	VideoCodec  string               `json:"video_codec,omitempty"`
+	Path        string               `json:"path,omitempty"`
+	SizeBytes   int64                `json:"size_bytes,omitempty"`
+	Badges      []LibrarySearchBadge `json:"badges,omitempty"`
 }
 
 // ---------------- Search Endpoints ----------------
@@ -62,7 +73,6 @@ func (s *Service) searchLibraryItems(ctx context.Context, query string, limit in
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	qLower := strings.ToLower(q)
 	seen := make(map[string]struct{})
 	results := make([]LibrarySearchItem, 0)
 
@@ -85,6 +95,10 @@ func (s *Service) searchLibraryItems(ctx context.Context, query string, limit in
 					item.ID = item.ItemID
 					item.Name = item.Title
 					item.Type = item.MediaType
+					if item.ItemID != "" {
+						item.Poster = "/api/proxy/image/" + url.PathEscape(item.ItemID) + "/primary"
+					}
+					item.Badges = buildSearchBadges(item.LibraryName, item.Resolution, item.VideoCodec, item.Type)
 					seen[item.ItemID] = struct{}{}
 					results = append(results, item)
 				}
@@ -94,21 +108,16 @@ func (s *Service) searchLibraryItems(ctx context.Context, query string, limit in
 		_ = rowsErr
 	}
 
-	// 2. Supplement from Emby provider if configured and room remains.
+	// 2. Server-side Emby search. The library holds 200k+ items, so paging a
+	// client-side window can never find titles deeper in the catalog.
 	if len(results) < limit && s.emby != nil && s.emby.Configured() {
-		if items, err := s.emby.ListMediaItems(ctx, 200); err == nil {
+		if items, err := s.emby.SearchMediaItems(ctx, q, limit); err == nil {
 			for _, it := range items {
 				if len(results) >= limit {
 					break
 				}
 				if _, exists := seen[it.ID]; exists {
 					continue
-				}
-				if qLower != "" {
-					hay := strings.ToLower(it.Name + " " + it.LibraryName + " " + it.Path + " " + it.Type)
-					if !strings.Contains(hay, qLower) {
-						continue
-					}
 				}
 				res := LibrarySearchItem{
 					ID:          it.ID,
@@ -117,9 +126,16 @@ func (s *Service) searchLibraryItems(ctx context.Context, query string, limit in
 					Title:       it.Name,
 					Type:        it.Type,
 					MediaType:   it.Type,
+					Overview:    it.Overview,
 					LibraryName: it.LibraryName,
 					Path:        it.Path,
 					SizeBytes:   it.SizeBytes,
+				}
+				if it.Year > 0 {
+					res.Year = fmt.Sprintf("%d", it.Year)
+				}
+				if it.ID != "" {
+					res.Poster = "/api/proxy/image/" + url.PathEscape(it.ID) + "/primary"
 				}
 				for _, st := range it.Streams {
 					if strings.EqualFold(st.Type, "Video") {
@@ -130,6 +146,7 @@ func (s *Service) searchLibraryItems(ctx context.Context, query string, limit in
 						break
 					}
 				}
+				res.Badges = buildSearchBadges(res.LibraryName, res.Resolution, res.VideoCodec, res.Type)
 				seen[it.ID] = struct{}{}
 				results = append(results, res)
 			}
@@ -137,6 +154,35 @@ func (s *Service) searchLibraryItems(ctx context.Context, query string, limit in
 	}
 
 	return results
+}
+
+// buildSearchBadges translates resolution/codec/type into the pills the local
+// search rows render.
+func buildSearchBadges(libraryName, resolution, codec, mediaType string) []LibrarySearchBadge {
+	badges := make([]LibrarySearchBadge, 0, 3)
+	if res := strings.TrimSpace(resolution); res != "" {
+		text := strings.ToUpper(res)
+		if text == "2160P" {
+			text = "4K"
+		}
+		badges = append(badges, LibrarySearchBadge{Text: text, Color: "bg-blue-100 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400"})
+	}
+	if c := strings.TrimSpace(codec); c != "" {
+		badges = append(badges, LibrarySearchBadge{Text: strings.ToUpper(c), Color: "bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400"})
+	}
+	if mt := strings.TrimSpace(mediaType); mt != "" {
+		label := mt
+		switch {
+		case strings.EqualFold(mt, "Series"):
+			label = "剧集"
+		case strings.EqualFold(mt, "Movie"):
+			label = "电影"
+		case strings.EqualFold(mt, "Episode"):
+			label = "单集"
+		}
+		badges = append(badges, LibrarySearchBadge{Text: label, Color: "bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-400"})
+	}
+	return badges
 }
 
 func (s *Service) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
@@ -198,23 +244,74 @@ func (s *Service) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	total := len(media) + len(usersOut) + len(invitesOut) + len(pagesOut)
+	// External resource providers (hhkan plugin, etc.) — fanned out concurrently, best-effort.
+	resourcesOut := s.searchExternalResources(r, q, limit)
+
+	total := len(media) + len(usersOut) + len(invitesOut) + len(pagesOut) + len(resourcesOut)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"success": true,
 		"query":   q,
 		"total":   total,
 		"data": map[string]any{
-			"media":   media,
-			"users":   usersOut,
-			"invites": invitesOut,
-			"pages":   pagesOut,
+			"media":     media,
+			"users":     usersOut,
+			"invites":   invitesOut,
+			"pages":     pagesOut,
+			"resources": resourcesOut,
 		},
-		"media":   media,
-		"users":   usersOut,
-		"invites": invitesOut,
-		"pages":   pagesOut,
+		"media":     media,
+		"users":     usersOut,
+		"invites":   invitesOut,
+		"pages":     pagesOut,
+		"resources": resourcesOut,
 	})
+}
+
+// searchExternalResources fans out to registered ResourceSearchers. Each provider gets its own
+// timeout so a slow sidecar never stalls the global search; errors are swallowed into an empty group.
+func (s *Service) searchExternalResources(r *http.Request, q string, limit int) []map[string]any {
+	q = strings.TrimSpace(q)
+	if q == "" || len(s.resourceSearchers) == 0 {
+		return []map[string]any{}
+	}
+	type res struct {
+		provider string
+		items    []ResourceSearchItem
+	}
+	ch := make(chan res, len(s.resourceSearchers))
+	for _, rs := range s.resourceSearchers {
+		go func(rs ResourceSearcher) {
+			ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+			defer cancel()
+			items, _ := rs.Search(ctx, q, limit)
+			ch <- res{provider: rs.Name(), items: items}
+		}(rs)
+	}
+	out := make([]map[string]any, 0)
+	for i := 0; i < len(s.resourceSearchers); i++ {
+		r := <-ch
+		for _, it := range r.items {
+			m := map[string]any{
+				"source":   firstNonEmpty(it.Source, r.provider),
+				"idx":      it.Idx,
+				"title":    it.Title,
+				"type":     "resource",
+				"year":     it.Year,
+				"rating":   it.Rating,
+				"episodes": it.Episodes,
+				"cast":     it.Cast,
+				"regions":  it.Regions,
+				"summary":  it.Summary,
+			}
+			if it.HasBT != nil {
+				m["has_bt"] = *it.HasBT
+				m["bt_count"] = it.BTCount
+			}
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func (s *Service) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {

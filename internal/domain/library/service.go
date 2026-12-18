@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,6 +46,18 @@ func WithCloud115Client(c Cloud115Client) Option {
 	return func(s *Service) { s.cloud115 = c }
 }
 
+// WithRefinerSearcher injects the external upgrade-resource provider used by the
+// quality-wash (洗版) search endpoints.
+func WithRefinerSearcher(s RefinerSearcher) Option {
+	return func(svc *Service) { svc.refinerSearcher = s }
+}
+
+// WithRefinerTransferer injects the unlock+transfer implementation used when the
+// operator asks the quality-wash page to actually download a resource.
+func WithRefinerTransferer(t RefinerTransferer) Option {
+	return func(svc *Service) { svc.refinerTransferer = t }
+}
+
 // WithLocalFileOps injects a local filesystem abstraction (defaults to osLocalFileOps).
 func WithLocalFileOps(ops LocalFileOps) Option {
 	return func(s *Service) {
@@ -73,6 +86,66 @@ func WithDryRun(dryRun bool) Option {
 	return func(s *Service) { s.dryRun = dryRun }
 }
 
+// GapResourceSearcher is an external resource provider used by the gaps page
+// (缺集管理 → 搜索资源). hhkan plugin implements it.
+type GapResourceSearcher interface {
+	Name() string
+	Search(ctx context.Context, query string, limit int) ([]GapResourceItem, error)
+	// BT returns the cloud/BT entries for a search result idx, and Magnet resolves entry j.
+	BT(ctx context.Context, idx int) ([]GapResourceBT, bool, error)
+	Magnet(ctx context.Context, idx, j int) (string, error)
+}
+
+// GapResourceExpander is an optional capability: turn search hits into one row per
+// torrent/file so the gaps list shows real resources (with size) instead of titles.
+type GapResourceExpander interface {
+	Expand(ctx context.Context, query string, limit int) ([]GapResourceItem, error)
+}
+
+type GapResourceItem struct {
+	Idx      int    `json:"idx"`
+	J        int    `json:"j,omitempty"`
+	Slug     string `json:"slug,omitempty"`
+	Title    string `json:"title"`
+	Size     string `json:"size,omitempty"`
+	Year     string `json:"year,omitempty"`
+	Type     string `json:"type,omitempty"`
+	Rating   string `json:"rating,omitempty"`
+	Episodes string `json:"episodes,omitempty"`
+	Summary  string `json:"summary,omitempty"`
+}
+
+type GapResourceBT struct {
+	J    int    `json:"j"`
+	Name string `json:"name"`
+	Size string `json:"size"`
+}
+
+// WithGapResourceSearchers registers external resource providers for the gaps page.
+func WithGapResourceSearchers(rs ...GapResourceSearcher) Option {
+	return func(s *Service) { s.gapResources = append(s.gapResources, rs...) }
+}
+
+// GapOfflineSubmitter hands a magnet/ed2k to 115 offline download (implemented by the plugins
+// service via cloud115). dry_run is controlled by the cloud115 plugin config.
+type GapOfflineSubmitter func(ctx context.Context, url, targetCID string) (map[string]any, error)
+
+// WithGapOfflineSubmitter enables 缺集管理 → hhkan → "下载到 115".
+func WithGapOfflineSubmitter(fn GapOfflineSubmitter) Option {
+	return func(s *Service) { s.gapOffline = fn }
+}
+
+// AttachGapResources registers providers after construction (library.Service is built before
+// plugins.Service in main, so the adapters are attached later).
+func (s *Service) AttachGapResources(rs ...GapResourceSearcher) {
+	s.gapResources = append(s.gapResources, rs...)
+}
+
+// AttachGapOfflineSubmitter wires the 115 offline submitter after construction.
+func (s *Service) AttachGapOfflineSubmitter(fn GapOfflineSubmitter) {
+	s.gapOffline = fn
+}
+
 type osLocalFileOps struct{}
 
 func (osLocalFileOps) FileExists(_ context.Context, path string) (bool, error) {
@@ -92,14 +165,18 @@ func (osLocalFileOps) RemoveFile(_ context.Context, path string) error {
 
 // Service implements Core Media Library Ops (gaps, dedupe, and refiner).
 type Service struct {
-	emby       EmbyClient
-	tmdb       TMDBClient
-	cms        CMSClient
-	cloud115   Cloud115Client
-	localFiles LocalFileOps
-	logger     *logx.Logger
-	nowFn      func() time.Time
-	dryRun     bool
+	emby              EmbyClient
+	tmdb              TMDBClient
+	cms               CMSClient
+	cloud115          Cloud115Client
+	gapResources      []GapResourceSearcher
+	gapOffline        GapOfflineSubmitter
+	refinerSearcher   RefinerSearcher
+	refinerTransferer RefinerTransferer
+	localFiles        LocalFileOps
+	logger            *logx.Logger
+	nowFn             func() time.Time
+	dryRun            bool
 
 	dbReader *sql.DB
 	dbWriter *sql.DB
@@ -107,6 +184,24 @@ type Service struct {
 
 	gapScanActive    atomic.Bool
 	dedupeScanActive atomic.Bool
+
+	// refinerScan tracks the in-flight quality scan started by
+	// POST /api/refiner/scan/start (legacy refiner_engine "Start Scan").
+	refinerScan refinerScanState
+}
+
+// refinerScanState is the in-memory single-flight state of the refiner
+// quality scan. The legacy engine ran the scan as a background task and the
+// frontend polled GET /api/refiner/scan/status for progress; Go keeps the
+// same contract with an in-process worker (no persistent job queue).
+type refinerScanState struct {
+	mu           sync.Mutex
+	scanning     bool
+	startedAt    time.Time
+	finishedAt   time.Time
+	scannedCount int
+	totalCount   int
+	lastError    string
 }
 
 // NewService constructs a library domain Service.

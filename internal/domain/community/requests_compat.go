@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -14,6 +15,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 )
+
+// adminPosterClient fetches TMDB posters server-side so the browser never has
+// to reach image.tmdb.org directly (which may be blocked/timed out).
+var adminPosterClient = &http.Client{Timeout: 10 * time.Second}
 
 func (s *Service) mountRequestsAdminCompatRoutes(r chi.Router) {
 	// 1. Admin Requests list + badge + batch + posters + episodes
@@ -47,6 +52,11 @@ func (s *Service) mountRequestsAdminCompatRoutes(r chi.Router) {
 	r.Post("/api/manage/requests/auto/settings", s.handleAdminAutoSettingsSave)
 	r.Post("/api/manage/requests/auto-status", s.handleAdminAutoStatus)
 	r.Post("/api/manage/requests/auto/enqueue-pending", s.handleAdminAutoEnqueuePending)
+
+	// 4. Per-request quick routes (events / quick-approval-status /
+	// quick-import-approve / auto-retry / auto-cancel) — legacy-contract
+	// compatible degraded implementations, see requests_quick_compat.go.
+	s.mountRequestsQuickCompatRoutes(r)
 }
 
 // ---------------- Admin Requests Core ----------------
@@ -84,7 +94,10 @@ func (s *Service) handleAdminRequestsCompatList(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	slaHours := 24
+	slaHours := parseSLALimit(q.Get("sla_limit"))
+	if slaHours <= 0 {
+		slaHours = 24
+	}
 	f := RequestFilter{
 		Status:      statusFilter,
 		MediaType:   strings.TrimSpace(q.Get("media_type")),
@@ -93,6 +106,8 @@ func (s *Service) handleAdminRequestsCompatList(w http.ResponseWriter, r *http.R
 		RequestType: requestTypeFilter,
 		Overdue:     overdueFilter,
 		SLAHours:    slaHours,
+		Sort:        firstNonEmptyStr(q.Get("sort"), q.Get("order_by"), q.Get("sort_by")),
+		Now:         s.nowFn().UTC(),
 		Limit:       pageSize,
 		Offset:      offset,
 	}
@@ -145,6 +160,9 @@ func (s *Service) handleAdminRequestsCompatList(w http.ResponseWriter, r *http.R
 
 	// Enrich legacy fields consumed by requests_admin.html (requester names, overdue/SLA wait).
 	s.enrichRequestsCompat(r.Context(), items, slaHours)
+	// Annotate quick-import state (is_quick_import / quick_submission_id /
+	// quick_approval / auto_job) consumed by the requests-admin approve flow.
+	s.annotateQuickImportCompat(r.Context(), items)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "success",
@@ -170,6 +188,7 @@ func (s *Service) requestStatusCounts(ctx context.Context, slaHours int) (map[st
 	}
 	if s.store.hasSQL() {
 		var total, newCount, updateCount, s0, s1, s2, s3, s4, s7, overdue int
+		nowRef := s.nowFn().UTC()
 		err := s.store.reader.QueryRowContext(ctx, `
 			SELECT COUNT(*) AS total,
 			       COALESCE(SUM(CASE WHEN status = 0 AND COALESCE(request_type, 'new') != 'update' THEN 1 ELSE 0 END), 0) AS new_count,
@@ -181,9 +200,9 @@ func (s *Service) requestStatusCounts(ctx context.Context, slaHours int) (map[st
 			       COALESCE(SUM(CASE WHEN status = 4 THEN 1 ELSE 0 END), 0) AS status_4,
 			       COALESCE(SUM(CASE WHEN status = 7 THEN 1 ELSE 0 END), 0) AS status_7,
 			       COALESCE(SUM(CASE WHEN status IN (0, 1, 4, 7)
-			                         AND COALESCE(NULLIF(sla_due_at, ''), datetime(created_at, ?)) < datetime('now')
+			                         AND datetime(CASE WHEN COALESCE(sla_due_at, '') <> '' THEN sla_due_at ELSE datetime(created_at, ?) END) < ?
 			                        THEN 1 ELSE 0 END), 0) AS overdue_count
-			FROM media_requests`, fmt.Sprintf("+%d hours", slaHours)).Scan(
+			FROM media_requests`, fmt.Sprintf("+%d hours", slaHours), formatSQLiteClock(nowRef)).Scan(
 			&total, &newCount, &updateCount, &s0, &s1, &s2, &s3, &s4, &s7, &overdue)
 		if err != nil {
 			return nil, err
@@ -562,6 +581,23 @@ func (s *Service) handleAdminRequestPoster(w http.ResponseWriter, r *http.Reques
 			"poster_path": posterPath,
 		})
 		return
+	}
+	// Proxy the real TMDB poster (same-origin) so clients never depend on
+	// reaching image.tmdb.org themselves.
+	if posterPath != "" {
+		imgURL := "https://image.tmdb.org/t/p/w500" + posterPath
+		if imgReq, imgErr := http.NewRequestWithContext(r.Context(), http.MethodGet, imgURL, nil); imgErr == nil {
+			if resp, doErr := adminPosterClient.Do(imgReq); doErr == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					w.Header().Set("Content-Type", "image/jpeg")
+					w.Header().Set("Cache-Control", "public, max-age=86400")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.Copy(w, io.LimitReader(resp.Body, 4<<20))
+					return
+				}
+			}
+		}
 	}
 	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450" viewBox="0 0 300 450"><rect width="300" height="450" fill="#1e293b"/><text x="150" y="220" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="18">%s #%d</text></svg>`, mediaType, tmdbID)
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
@@ -1243,7 +1279,8 @@ func (s *Service) handleAdminAutoStatus(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		Enabled *bool `json:"enabled"`
+		Enabled *bool            `json:"enabled"`
+		Items   []AutoStatusItem `json:"items"`
 	}
 	_ = decodeOptionalJSON(r, &body)
 	settings, err := s.getAutoSettingsCompat(r.Context())
@@ -1259,31 +1296,53 @@ func (s *Service) handleAdminAutoStatus(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	jobs, _ := s.listAutoJobsCompat(r.Context(), "", 100)
-	queued, running, completed, failed := 0, 0, 0, 0
-	for _, j := range jobs {
-		switch j.Status {
-		case "queued":
-			queued++
-		case "running":
-			running++
-		case "completed", "done":
-			completed++
-		case "failed", "error":
-			failed++
+
+	items := normalizeAutoStatusItems(body.Items)
+	if len(items) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "success",
+			"enabled": anyToBool(settings["enabled"], false),
+			"data":    map[string]any{},
+		})
+		return
+	}
+
+	// MoviePilot subscription state (one list call, keyed by media_type:tmdb:season).
+	mpByKey := map[string]map[string]any{}
+	mpErr := false
+	if s.autoStatus != nil {
+		if mp, err := s.autoStatus.MoviePilotStatuses(r.Context()); err == nil && mp != nil {
+			mpByKey = mp
+		} else {
+			mpErr = true
+		}
+	}
+	checkedAt := s.nowFn().Unix()
+	data := make(map[string]any, len(items))
+	for _, item := range items {
+		mp := moviePilotStatus(mpByKey[item.Key])
+		if mpErr {
+			mp = moviePilotStatusError()
+		}
+		hdhive := hdhiveStatusError()
+		if s.autoStatus != nil {
+			results, err := s.autoStatus.HDHiveResults(r.Context(), item)
+			if err != nil {
+				hdhive = hdhiveStatusError()
+			} else {
+				hdhive = hdhiveStatus(results, item.Season, item.Episodes)
+			}
+		}
+		data[item.Key] = AutoStatusState{
+			MP:        mp,
+			HDHive:    hdhive,
+			CheckedAt: checkedAt,
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"enabled": anyToBool(settings["enabled"], false),
-		"data": map[string]any{
-			"enabled":   anyToBool(settings["enabled"], false),
-			"queued":    queued,
-			"running":   running,
-			"completed": completed,
-			"failed":    failed,
-			"total":     len(jobs),
-		},
+		"data":    data,
 	})
 }
 
@@ -1650,6 +1709,19 @@ func boolToIntCompat(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// parseSLALimit parses the optional sla_limit query parameter (hours) used by
+// request-overdue settings. Invalid/non-positive values fall back to the default 24h.
+func parseSLALimit(raw string) int {
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || v <= 0 {
+		return 0
+	}
+	if v > 24*30 {
+		v = 24 * 30
+	}
+	return v
 }
 
 func ternaryStr(cond bool, a, b string) string {

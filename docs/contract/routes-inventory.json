@@ -387,16 +387,6 @@
   ],
   "plugins": [
     {
-      "id": "auto_expire",
-      "name": "用户到期提醒",
-      "version": "1.3.0",
-      "location": "app/plugins/auto_expire",
-      "enabled_in_db": true,
-      "stage": "Stage 2",
-      "description": "到期前自动提醒用户续费并通知管理员",
-      "runtime_route_count": 5
-    },
-    {
       "id": "cloud115",
       "name": "115 网盘转存",
       "version": "1.0.0",
@@ -427,26 +417,6 @@
       "runtime_route_count": 23
     },
     {
-      "id": "keep_alive",
-      "name": "保号规则",
-      "version": "2.0.0",
-      "location": "app/plugins/keep_alive",
-      "enabled_in_db": false,
-      "stage": "Stage 3",
-      "description": "设定每月最低播放要求，不达标自动警告或禁用（plugin_state 未启用）",
-      "runtime_route_count": 0
-    },
-    {
-      "id": "metadata_translate",
-      "name": "元数据中文翻译",
-      "version": "1.1.0",
-      "location": "app/plugins/metadata_translate",
-      "enabled_in_db": false,
-      "stage": "Stage 3",
-      "description": "优先复用 TMDB 中文资料，使用 LLM 翻译外文简介，保留原文和处理记录（独立 translations.sqlite3）",
-      "runtime_route_count": 0
-    },
-    {
       "id": "notify_template",
       "name": "自定义通知模板",
       "version": "1.1.0",
@@ -475,16 +445,6 @@
       "stage": "Stage 3",
       "description": "自定义合集管理，支持热播榜单、高分经典等多种类型自动维护",
       "runtime_route_count": 10
-    },
-    {
-      "id": "temp_account",
-      "name": "临时账号管理",
-      "version": "1.0.0",
-      "location": "app/plugins/temp_account",
-      "enabled_in_db": false,
-      "stage": "Stage 3",
-      "description": "创建临时观影账号，密码定时自动更新并推送通知",
-      "runtime_route_count": 0
     },
     {
       "id": "tg_channel_monitor",
@@ -527,33 +487,10 @@
       "runtime_route_count": 0
     }
   ],
-  "removed_or_shadow_routes": {
-    "remove_user_operations_patch": [
-      "/user_operations",
-      "/api/user-operations",
-      "/api/user-operations/* (10 routes removed at startup)"
-    ],
-    "route_hygiene_removed": [
-      {
-        "method": "GET",
-        "path": "/api/dashboard/layout",
-        "removed_endpoint": "app.routers.system",
-        "reason": "legacy_system_dashboard_layout"
-      },
-      {
-        "method": "POST",
-        "path": "/api/dashboard/layout",
-        "removed_endpoint": "app.routers.system",
-        "reason": "legacy_system_dashboard_layout"
-      },
-      {
-        "method": "GET",
-        "path": "/api/stats/top_movies",
-        "removed_endpoint": "app.routers.stats._get_top_movies",
-        "reason": "unauthenticated_top_movies"
-      }
-    ]
-  },
+  "removed_or_shadow_routes": [
+    "remove_user_operations_patch",
+    "route_hygiene_removed"
+  ],
   "routes": [
     {
       "method": "GET",
@@ -5174,81 +5111,6 @@
       "migration_stage": "Stage 3"
     },
     {
-      "method": "POST",
-      "path": "/api/plugins/auto_expire/check_now",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [
-        "Plugin: 用户到期提醒"
-      ],
-      "summary": "Api Check Now",
-      "operation_id": "api_check_now_api_plugins_auto_expire_check_now_post",
-      "source_module": "plugin:auto_expire",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 2"
-    },
-    {
-      "method": "POST",
-      "path": "/api/plugins/auto_expire/clean_deleted",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [
-        "Plugin: 用户到期提醒"
-      ],
-      "summary": "Api Clean Deleted Users",
-      "operation_id": "api_clean_deleted_users_api_plugins_auto_expire_clean_deleted_post",
-      "source_module": "plugin:auto_expire",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 2"
-    },
-    {
-      "method": "GET",
-      "path": "/api/plugins/auto_expire/config",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [
-        "Plugin: 用户到期提醒"
-      ],
-      "summary": "Api Get Config",
-      "operation_id": "api_get_config_api_plugins_auto_expire_config_get",
-      "source_module": "plugin:auto_expire",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 2"
-    },
-    {
-      "method": "POST",
-      "path": "/api/plugins/auto_expire/config",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [
-        "Plugin: 用户到期提醒"
-      ],
-      "summary": "Api Update Config",
-      "operation_id": "api_update_config_api_plugins_auto_expire_config_post",
-      "source_module": "plugin:auto_expire",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 2"
-    },
-    {
-      "method": "GET",
-      "path": "/api/plugins/auto_expire/expiring_users",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [
-        "Plugin: 用户到期提醒"
-      ],
-      "summary": "Api Get Expiring Users",
-      "operation_id": "api_get_expiring_users_api_plugins_auto_expire_expiring_users_get",
-      "source_module": "plugin:auto_expire",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 2"
-    },
-    {
       "method": "GET",
       "path": "/api/plugins/cloud115/folders",
       "kind": "api",
@@ -8262,136 +8124,6 @@
       "migration_stage": "Stage 1"
     },
     {
-      "method": "GET",
-      "path": "/api/scrape-history",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [],
-      "summary": "Listing",
-      "operation_id": "listing_api_scrape_history_get",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
-      "method": "POST",
-      "path": "/api/scrape-history/bulk/preview",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [],
-      "summary": "Bulk Preview",
-      "operation_id": "bulk_preview_api_scrape_history_bulk_preview_post",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
-      "method": "POST",
-      "path": "/api/scrape-history/bulk/start",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [],
-      "summary": "Bulk Start",
-      "operation_id": "bulk_start_api_scrape_history_bulk_start_post",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
-      "method": "GET",
-      "path": "/api/scrape-history/bulk/status",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [],
-      "summary": "Bulk Status",
-      "operation_id": "bulk_status_api_scrape_history_bulk_status_get",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
-      "method": "POST",
-      "path": "/api/scrape-history/bulk/{run_id}/cancel",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [],
-      "summary": "Bulk Cancel",
-      "operation_id": "bulk_cancel_api_scrape_history_bulk__run_id__cancel_post",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
-      "method": "GET",
-      "path": "/api/scrape-history/groups",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [],
-      "summary": "Groups",
-      "operation_id": "groups_api_scrape_history_groups_get",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
-      "method": "GET",
-      "path": "/api/scrape-history/groups/{group_id}/items",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [],
-      "summary": "Group Items",
-      "operation_id": "group_items_api_scrape_history_groups__group_id__items_get",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
-      "method": "GET",
-      "path": "/api/scrape-history/{key}",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [],
-      "summary": "Detail",
-      "operation_id": "detail_api_scrape_history__key__get",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
-      "method": "POST",
-      "path": "/api/scrape-history/{key}/check",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [],
-      "summary": "Check",
-      "operation_id": "check_api_scrape_history__key__check_post",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
-      "method": "POST",
-      "path": "/api/scrape-history/{key}/retry",
-      "kind": "api",
-      "in_openapi": true,
-      "tags": [],
-      "summary": "Retry",
-      "operation_id": "retry_api_scrape_history__key__retry_post",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
       "method": "POST",
       "path": "/api/scratch/buy",
       "kind": "api",
@@ -10283,36 +10015,6 @@
       "portal_10308_exposed": false,
       "private_mode_blocked": false,
       "migration_stage": "Stage 1"
-    },
-    {
-      "method": "GET",
-      "path": "/scrape-history",
-      "kind": "page",
-      "in_openapi": false,
-      "tags": [
-        "overlay.scrape_history"
-      ],
-      "summary": "Emby scrape history admin HTML page",
-      "operation_id": "",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
-    },
-    {
-      "method": "GET",
-      "path": "/scrape-history-assets/{name}",
-      "kind": "asset",
-      "in_openapi": false,
-      "tags": [
-        "overlay.scrape_history"
-      ],
-      "summary": "Scrape history static JS/CSS asset",
-      "operation_id": "",
-      "source_module": "overlay.scrape_history",
-      "portal_10308_exposed": false,
-      "private_mode_blocked": false,
-      "migration_stage": "Stage 3"
     },
     {
       "method": "GET",

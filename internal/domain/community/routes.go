@@ -147,6 +147,7 @@ func (s *Service) handlePortalRequestSearch(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
+		"data":   items,
 		"items":  items,
 		"page":   page,
 		"total":  total,

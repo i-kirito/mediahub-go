@@ -203,7 +203,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		"/api/manage/requests", "/api/manage/announcements", "/api/manage/feedback",
 		"/api/user/messages", "/api/user/feedback",
 		"/api/plugins", "/api/plugin-center",
-		"/api/audit", "/api/risk", "/api/insight", "/api/scrape-history",
+		"/api/audit", "/api/risk", "/api/insight",
 		"/api/db", "/api/users", "/api/invites", "/api/operations",
 	}, ",")
 
@@ -333,6 +333,12 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		analytics.WithEmbyProvider(NewEmbyAnalyticsAdapter(embyClient)),
 		analytics.WithPlaybackReader(NewPlaybackAnalyticsAdapter(playbackReader)),
 		analytics.WithVersion("2.0.0-stage3"),
+		analytics.WithPrincipalResolver(func(r *http.Request) (string, bool) {
+			if p, ok := auth.PrincipalFromContext(r.Context()); ok && p != nil {
+				return p.UserID, p.IsAdmin()
+			}
+			return "", false
+		}),
 	)
 	notifySvc := notify.NewEngine(notify.Config{DryRun: true}, notify.Dependencies{Telemetry: dbMgr.Telemetry, Logger: logger})
 	defer notifySvc.Close(ctx)
@@ -526,7 +532,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	// ---- 3. Portal (:10308) physical isolation + user portal routes ----
 	for _, blocked := range []string{
 		"/api/plugins", "/api/plugins/emby_restart/status", "/api/audit/logs", "/api/risk/status",
-		"/api/insight/summary", "/api/scrape-history/events", "/api/db/health", "/api/db/restore",
+		"/api/insight/summary", "/api/db/health", "/api/db/restore",
 		"/api/users/list", "/api/invites/list", "/api/operations/batch-disable",
 		"/api/manage/requests/list", "/api/manage/announcements", "/api/manage/feedback",
 		"/api/go/status", "/healthz",
@@ -590,6 +596,33 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	portalHandler.ServeHTTP(inboxRR, inboxReq)
 	if inboxRR.Code != http.StatusOK || inboxRR.Header().Get("X-MediaHub-Handler") != "go" {
 		t.Fatalf("portal GET /api/user/messages/inbox expected 200 go, got %d (%q): %s", inboxRR.Code, inboxRR.Header().Get("X-MediaHub-Handler"), inboxRR.Body.String())
+	}
+
+	// Portal user profile stats must be mounted on :10308 without exposing admin analytics routes.
+	for _, p := range []string{
+		"/api/stats/user_details?user_id=u-member",
+		"/api/stats/badges?user_id=u-member",
+		"/api/stats/trend?dimension=day&user_id=u-member",
+		"/api/stats/poster_data?user_id=u-member",
+	} {
+		statsReq := httptest.NewRequest(http.MethodGet, p, nil)
+		statsReq.RemoteAddr = "127.0.0.1:50000"
+		statsReq.Header.Set("X-Forwarded-Proto", "https")
+		statsReq.AddCookie(userCookie)
+		statsRR := httptest.NewRecorder()
+		portalHandler.ServeHTTP(statsRR, statsReq)
+		if statsRR.Code != http.StatusOK || statsRR.Header().Get("X-MediaHub-Handler") != "go" {
+			t.Fatalf("portal GET %s expected 200 go, got %d (%q): %s", p, statsRR.Code, statsRR.Header().Get("X-MediaHub-Handler"), statsRR.Body.String())
+		}
+	}
+
+	unauthStatsReq := httptest.NewRequest(http.MethodGet, "/api/stats/user_details?user_id=u-member", nil)
+	unauthStatsReq.RemoteAddr = "127.0.0.1:50000"
+	unauthStatsReq.Header.Set("X-Forwarded-Proto", "https")
+	unauthStatsRR := httptest.NewRecorder()
+	portalHandler.ServeHTTP(unauthStatsRR, unauthStatsReq)
+	if unauthStatsRR.Code != http.StatusUnauthorized || unauthStatsRR.Header().Get("X-MediaHub-Handler") != "go" {
+		t.Fatalf("portal unauth GET /api/stats/user_details expected 401 go, got %d (%q): %s", unauthStatsRR.Code, unauthStatsRR.Header().Get("X-MediaHub-Handler"), unauthStatsRR.Body.String())
 	}
 
 	// ---- 4. Plugins: retired re0_to_fcloudpan 403 + encrypted config at rest + DryRun ----

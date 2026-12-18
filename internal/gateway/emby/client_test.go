@@ -130,6 +130,17 @@ func TestEmbyClientEndpointsAndAuthHeaders(t *testing.T) {
 		if !checkAuth(w, r) {
 			return
 		}
+		if r.URL.Query().Get("ParentId") != "" && r.URL.Query().Get("Limit") == "1" {
+			total := 42
+			if r.URL.Query().Get("ParentId") == "lib-2" {
+				total = 7
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items":            []MediaItem{},
+				"TotalRecordCount": total,
+			})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"Items": []MediaItem{
 				{ID: "mv-200", Name: "Interstellar", Type: "Movie"},
@@ -160,6 +171,15 @@ func TestEmbyClientEndpointsAndAuthHeaders(t *testing.T) {
 	folders, err := client.GetVirtualFolders(ctx)
 	if err != nil || len(folders) != 2 || folders[0].Name != "Movies" {
 		t.Fatalf("GetVirtualFolders: %+v, err=%v", folders, err)
+	}
+
+	folderTotal, err := client.GetLibraryFolderTotal(ctx, "lib-1")
+	if err != nil || folderTotal != 42 {
+		t.Fatalf("GetLibraryFolderTotal lib-1: got %d, want 42 (err=%v)", folderTotal, err)
+	}
+	folderTotal, err = client.GetLibraryFolderTotal(ctx, "lib-2")
+	if err != nil || folderTotal != 7 {
+		t.Fatalf("GetLibraryFolderTotal lib-2: got %d, want 7 (err=%v)", folderTotal, err)
 	}
 
 	users, err := client.GetUsers(ctx)

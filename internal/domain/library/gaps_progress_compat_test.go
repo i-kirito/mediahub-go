@@ -85,7 +85,7 @@ func TestGapScanProgressFallbackGroupsRawRecords(t *testing.T) {
 		t.Fatalf("expected grouped 2 gaps, got %v", item)
 	}
 	first := gaps[0].(map[string]any)
-	if first["season"].(float64) != 2 || first["episode"].(float64) != 3 || item["poster"] != "/api/gaps/poster/s2" {
+	if first["season"].(float64) != 2 || first["episode"].(float64) != 3 || item["poster"] != "/api/gaps/poster/s2?name=Show+Two" {
 		t.Fatalf("unexpected grouped gap item: %v", item)
 	}
 }

@@ -151,7 +151,8 @@ func (s *Service) ScanGaps(ctx context.Context, req GapScanRequest) (GapScanResu
 		}
 	}
 
-	seriesList, err := s.emby.ListItems(ctx, EmbyItemQuery{
+	// Full-library scan: explicit Limit/StartIndex paging (see emby_paging.go).
+	seriesList, err := s.listAllEmbyItems(ctx, EmbyItemQuery{
 		IncludeTypes: []string{"Series"},
 		Recursive:    true,
 	})
@@ -196,7 +197,7 @@ func (s *Service) ScanGaps(ctx context.Context, req GapScanRequest) (GapScanResu
 			continue
 		}
 
-		existingEps, err := s.emby.ListItems(ctx, EmbyItemQuery{
+		existingEps, err := s.listAllEmbyItems(ctx, EmbyItemQuery{
 			SeriesID:     ser.ID,
 			IncludeTypes: []string{"Episode"},
 			Recursive:    true,

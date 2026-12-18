@@ -49,6 +49,7 @@ type Client interface {
 	ProbeSTRM(ctx context.Context, strmURL string, opts ...ProbeOption) (*STRMProbeResult, error)
 	TriggerSync(ctx context.Context, syncPath string) (*SyncResult, error)
 	QueryStatus(ctx context.Context) (*SyncStatus, error)
+	HDHiveProxy(ctx context.Context, operation string, payload map[string]any) (map[string]any, error)
 }
 
 // Options configures a CMS HTTPClient.
@@ -449,6 +450,43 @@ func (c *HTTPClient) QueryStatus(ctx context.Context) (*SyncStatus, error) {
 		}
 	}
 	return &status, nil
+}
+
+// HDHiveProxy forwards a high-level HDHive operation to the CMS-owned credential
+// gateway (/api/hdhive/proxy). CMS stays the sole owner of the OAuth token; the
+// caller only passes an operation name and its payload.
+func (c *HTTPClient) HDHiveProxy(ctx context.Context, operation string, payload map[string]any) (map[string]any, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	op := strings.TrimSpace(operation)
+	if op == "" {
+		return nil, fmt.Errorf("cms: hdhive proxy: operation is required")
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	body := map[string]any{"operation": op, "payload": payload}
+	data, _, err := c.doRaw(ctx, http.MethodPost, "/api/hdhive/proxy", body, true)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cms: decode hdhive proxy response: %w", err))
+	}
+	if ok, _ := out["success"].(bool); !ok {
+		msg, _ := out["message"].(string)
+		code, _ := out["code"].(string)
+		if strings.TrimSpace(msg) == "" {
+			msg = "hdhive proxy request failed"
+		}
+		if strings.TrimSpace(code) != "" {
+			return nil, fmt.Errorf("cms: hdhive %s: %s (%s)", op, msg, code)
+		}
+		return nil, fmt.Errorf("cms: hdhive %s: %s", op, msg)
+	}
+	return out, nil
 }
 
 func (c *HTTPClient) doRaw(ctx context.Context, method, path string, body any, withAuth bool) ([]byte, int, error) {

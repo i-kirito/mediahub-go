@@ -210,8 +210,12 @@ type SQLitePlaybackReader struct {
 // NewSQLitePlaybackReader constructs a PlaybackReader over a read-only SQLite handle.
 func NewSQLitePlaybackReader(db *sql.DB) *SQLitePlaybackReader {
 	return &SQLitePlaybackReader{
-		db:  db,
-		now: func() time.Time { return time.Now().UTC() },
+		db: db,
+		// Server-local clock (not forced UTC): calendar windows (content
+		// ranking "today"/"week"/…) must use the server's own calendar day,
+		// which is also the frame the playback source data is stored in
+		// (naive server-local wall clock; production TZ=Asia/Shanghai).
+		now: func() time.Time { return time.Now() },
 	}
 }
 
@@ -295,25 +299,27 @@ func (r *SQLitePlaybackReader) GetPlaybackTrend(ctx context.Context, days int) (
 }
 
 // GetTopMovies ranks the most played media items over the last N days.
+// Passing days <= 0 aggregates across all available history.
 func (r *SQLitePlaybackReader) GetTopMovies(ctx context.Context, days int, limit int) ([]TopItemStat, error) {
 	if !r.hasActivityTable(ctx) {
 		return []TopItemStat{}, nil
 	}
-	since := r.now().UTC().AddDate(0, 0, -days)
-	rows, err := r.db.QueryContext(
-		ctx,
-		`SELECT COALESCE(ItemId, ''), COALESCE(ItemName, ''), COALESCE(ItemType, ''),
+	query := `SELECT COALESCE(ItemId, ''), COALESCE(ItemName, ''), COALESCE(ItemType, ''),
 		        COUNT(1) AS play_count,
 		        COALESCE(SUM(PlayDuration), 0) AS duration_sec,
 		        COUNT(DISTINCT NULLIF(UserId, '')) AS unique_users
 		 FROM PlaybackActivity
-		 WHERE DateCreated >= ?
-		 GROUP BY ItemId, ItemName, ItemType
+		 `
+	args := make([]any, 0, 2)
+	if days > 0 {
+		query += `WHERE DateCreated >= ? `
+		args = append(args, formatSQLiteCutoff(r.now().UTC().AddDate(0, 0, -days)))
+	}
+	query += `GROUP BY ItemId, ItemName, ItemType
 		 ORDER BY play_count DESC, duration_sec DESC
-		 LIMIT ?`,
-		formatSQLiteCutoff(since),
-		limit,
-	)
+		 LIMIT ?`
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("analytics: query top movies: %w", err)
 	}

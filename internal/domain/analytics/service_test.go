@@ -31,6 +31,7 @@ type fakeEmbyProvider struct {
 	recentCalls atomic.Int32
 	counts      LibraryCounts
 	userCount   int
+	users       []EmbyUserBrief
 	sessions    []ActiveSession
 	recent      []RecentMediaItem
 }
@@ -53,6 +54,10 @@ func (f *fakeEmbyProvider) GetLibraryCounts(ctx context.Context) (LibraryCounts,
 func (f *fakeEmbyProvider) GetUserCount(ctx context.Context) (int, error) {
 	f.userCalls.Add(1)
 	return f.userCount, nil
+}
+
+func (f *fakeEmbyProvider) GetUsers(ctx context.Context) ([]EmbyUserBrief, error) {
+	return f.users, nil
 }
 
 func (f *fakeEmbyProvider) GetActiveSessions(ctx context.Context) ([]ActiveSession, error) {
@@ -525,5 +530,34 @@ func TestEmptyAndDegradedBoundaries(t *testing.T) {
 	items, total, err := pbReader.GetRecentHistory(context.Background(), 10, 0, "", "")
 	if err != nil || total != 0 || len(items) != 0 {
 		t.Fatalf("expected empty history without error, got items=%v total=%d err=%v", items, total, err)
+	}
+}
+
+func TestGetTopUsersResolvesEmbyDisplayNames(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+	svc := NewService(
+		WithClock(func() time.Time { return fixedNow }),
+		WithEmbyProvider(&fakeEmbyProvider{
+			users: []EmbyUserBrief{{ID: "u1", Name: "ikirito"}},
+		}),
+		WithPlaybackReader(&fakePlaybackReader{
+			users: []TopUserStat{{
+				UserID:          "u1",
+				UserName:        "u1",
+				PlayCount:       3,
+				DurationSeconds: 3600,
+			}},
+		}),
+	)
+
+	resp, err := svc.GetTopUsers(context.Background(), 30, 10, true)
+	if err != nil {
+		t.Fatalf("GetTopUsers: %v", err)
+	}
+	if len(resp.Data) != 1 || resp.Data[0].UserName != "ikirito" {
+		t.Fatalf("expected Emby display name in legacy data, got %+v", resp.Data)
+	}
+	if len(resp.Users) != 1 || resp.Users[0].UserName != "ikirito" {
+		t.Fatalf("expected Emby display name in users, got %+v", resp.Users)
 	}
 }

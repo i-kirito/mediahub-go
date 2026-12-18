@@ -1211,6 +1211,294 @@ func (s *Store) GetRefinerItem(ctx context.Context, itemID string) (RefinerItem,
 	return it, nil
 }
 
+// RefinerScanQuery filters the quality-wash page (GET /api/refiner/scan/items).
+// It mirrors the legacy Media Refiner "scan result" contract rather than the
+// generic /api/refiner/items listing.
+type RefinerScanQuery struct {
+	MinScore   int
+	MaxScore   int
+	Resolution string
+	VideoCodec string
+	VideoRange string
+	Anomaly    string
+	Search     string
+	SortDesc   bool
+	Limit      int
+	Offset     int
+}
+
+// RefinerScanSummary feeds the quality-wash stat cards.
+type RefinerScanSummary struct {
+	TotalCount     int            `json:"total_count"`
+	ResolutionDist map[string]int `json:"resolution_dist"`
+	CodecDist      map[string]int `json:"codec_dist"`
+	HdrDist        map[string]int `json:"hdr_dist"`
+	AnomalyCount   int            `json:"anomaly_count"`
+}
+
+// refinerAnomalySQL marks rows whose stored quality metadata is unusable.
+const refinerAnomalySQL = "(LOWER(TRIM(COALESCE(resolution, ''))) IN ('', 'unknown', '0x0') OR TRIM(COALESCE(video_codec, '')) = '')"
+
+func refinerResolutionGroup(res string) string {
+	v := strings.ToLower(strings.TrimSpace(res))
+	switch {
+	case strings.Contains(v, "2160"), strings.Contains(v, "4k"), strings.Contains(v, "uhd"):
+		return "4k"
+	case strings.Contains(v, "1080"):
+		return "1080p"
+	case strings.Contains(v, "720"):
+		return "720p"
+	default:
+		return "other"
+	}
+}
+
+func refinerCodecGroup(codec string) string {
+	v := strings.ToLower(strings.TrimSpace(codec))
+	switch {
+	case strings.Contains(v, "hevc"), strings.Contains(v, "265"):
+		return "hevc"
+	case strings.Contains(v, "264"), strings.Contains(v, "avc"):
+		return "avc"
+	case strings.Contains(v, "av1"):
+		return "av1"
+	default:
+		return ""
+	}
+}
+
+func refinerHdrGroup(hasHDR, hasDoVi bool) string {
+	if hasDoVi {
+		return "dolby_vision"
+	}
+	if hasHDR {
+		return "hdr"
+	}
+	return "sdr"
+}
+
+func refinerItemIsAnomaly(it RefinerItem) bool {
+	res := strings.ToLower(strings.TrimSpace(it.Resolution))
+	return res == "" || res == "unknown" || res == "0x0" || strings.TrimSpace(it.VideoCodec) == ""
+}
+
+// ListRefinerScanItems returns the filtered/paginated rows for the quality-wash page.
+func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([]RefinerItem, int, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, 0, err
+	}
+	limit := clampLimit(q.Limit, 30, maxPageLimit)
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	minScore := q.MinScore
+	if minScore < 0 {
+		minScore = 0
+	}
+	maxScore := q.MaxScore
+	if maxScore <= 0 {
+		maxScore = 100
+	}
+
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		searchLower := strings.ToLower(strings.TrimSpace(q.Search))
+		matched := make([]RefinerItem, 0)
+		for _, it := range s.memRefinerItems {
+			if it.Score < minScore || it.Score > maxScore {
+				continue
+			}
+			if q.Resolution != "" && refinerResolutionGroup(it.Resolution) != q.Resolution {
+				continue
+			}
+			if q.VideoCodec != "" && refinerCodecGroup(it.VideoCodec) != q.VideoCodec {
+				continue
+			}
+			if q.VideoRange != "" {
+				group := refinerHdrGroup(it.HasHDR, it.HasDoVi)
+				if group != q.VideoRange && !(q.VideoRange == "hdr10" && group == "hdr") {
+					continue
+				}
+			}
+			if q.Anomaly == "yes" && !refinerItemIsAnomaly(it) {
+				continue
+			}
+			if q.Anomaly == "no" && refinerItemIsAnomaly(it) {
+				continue
+			}
+			if searchLower != "" && !strings.Contains(strings.ToLower(it.Title), searchLower) && !strings.Contains(strings.ToLower(it.FilePath), searchLower) {
+				continue
+			}
+			matched = append(matched, it)
+		}
+		sort.Slice(matched, func(i, j int) bool {
+			if q.SortDesc {
+				return matched[i].Score > matched[j].Score
+			}
+			return matched[i].Score < matched[j].Score
+		})
+		total := len(matched)
+		if offset >= total {
+			return []RefinerItem{}, total, nil
+		}
+		end := offset + limit
+		if end > total {
+			end = total
+		}
+		return matched[offset:end], total, nil
+	}
+
+	where := []string{"score >= ?", "score <= ?"}
+	args := []any{minScore, maxScore}
+	switch q.Resolution {
+	case "4k":
+		where = append(where, "(LOWER(COALESCE(resolution,'')) LIKE '%2160%' OR LOWER(COALESCE(resolution,'')) LIKE '%4k%' OR LOWER(COALESCE(resolution,'')) LIKE '%uhd%')")
+	case "1080p":
+		where = append(where, "LOWER(COALESCE(resolution,'')) LIKE '%1080%'")
+	case "720p":
+		where = append(where, "LOWER(COALESCE(resolution,'')) LIKE '%720%'")
+	case "other":
+		where = append(where, "(LOWER(COALESCE(resolution,'')) NOT LIKE '%2160%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%4k%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%uhd%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%1080%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%720%')")
+	}
+	switch q.VideoCodec {
+	case "hevc":
+		where = append(where, "(LOWER(COALESCE(video_codec,'')) LIKE '%hevc%' OR LOWER(COALESCE(video_codec,'')) LIKE '%265%')")
+	case "avc":
+		where = append(where, "(LOWER(COALESCE(video_codec,'')) LIKE '%264%' OR LOWER(COALESCE(video_codec,'')) LIKE '%avc%')")
+	case "av1":
+		where = append(where, "LOWER(COALESCE(video_codec,'')) LIKE '%av1%'")
+	}
+	switch q.VideoRange {
+	case "sdr":
+		where = append(where, "has_hdr = 0 AND has_dovi = 0")
+	case "hdr":
+		where = append(where, "has_hdr = 1")
+	case "hdr10":
+		where = append(where, "has_hdr = 1 AND has_dovi = 0")
+	case "dolby_vision":
+		where = append(where, "has_dovi = 1")
+	}
+	switch q.Anomaly {
+	case "yes":
+		where = append(where, refinerAnomalySQL)
+	case "no":
+		where = append(where, "NOT "+refinerAnomalySQL)
+	}
+	if search := strings.TrimSpace(q.Search); search != "" {
+		where = append(where, "(title LIKE ? OR file_path LIKE ?)")
+		pat := "%" + search + "%"
+		args = append(args, pat, pat)
+	}
+	clause := " WHERE " + strings.Join(where, " AND ")
+
+	var total int
+	if err := s.reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM refiner_items`+clause, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count refiner_scan_items: %w", err)
+	}
+	if total == 0 {
+		return []RefinerItem{}, 0, nil
+	}
+
+	order := "ASC"
+	if q.SortDesc {
+		order = "DESC"
+	}
+	qArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT item_id, title, media_type, library_id, library_name, tmdb_id,
+		       file_path, dir_path, is_strm, storage_type, cloud115_file_id, cloud115_cid,
+		       resolution, video_codec, audio_codec, bitrate, size_bytes,
+		       has_hdr, has_dovi, current_quality, target_quality, score,
+		       upgrade_candidate, status, updated_at
+		FROM refiner_items`+clause+`
+		ORDER BY score `+order+`, item_id ASC
+		LIMIT ? OFFSET ?`, qArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("query refiner_scan_items: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]RefinerItem, 0, limit)
+	for rows.Next() {
+		var it RefinerItem
+		var isSTRM, hdr, dovi, cand int
+		if err := rows.Scan(
+			&it.ItemID, &it.Title, &it.MediaType, &it.LibraryID, &it.LibraryName, &it.TMDBID,
+			&it.FilePath, &it.DirPath, &isSTRM, &it.StorageType, &it.Cloud115FileID, &it.Cloud115CID,
+			&it.Resolution, &it.VideoCodec, &it.AudioCodec, &it.Bitrate, &it.SizeBytes,
+			&hdr, &dovi, &it.CurrentQuality, &it.TargetQuality, &it.Score,
+			&cand, &it.Status, &it.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scan refiner_scan_item: %w", err)
+		}
+		it.IsSTRM = isSTRM == 1
+		it.HasHDR = hdr == 1
+		it.HasDoVi = dovi == 1
+		it.UpgradeCandidate = cand == 1
+		out = append(out, it)
+	}
+	return out, total, rows.Err()
+}
+
+// RefinerScanSummary aggregates the quality-wash stat cards over the whole index.
+func (s *Store) RefinerScanSummary(ctx context.Context) (RefinerScanSummary, error) {
+	out := RefinerScanSummary{
+		ResolutionDist: map[string]int{},
+		CodecDist:      map[string]int{},
+		HdrDist:        map[string]int{},
+	}
+	if err := s.EnsureSchema(ctx); err != nil {
+		return out, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		out.TotalCount = len(s.memRefinerItems)
+		for _, it := range s.memRefinerItems {
+			out.ResolutionDist[refinerResolutionGroup(it.Resolution)]++
+			if g := refinerCodecGroup(it.VideoCodec); g != "" {
+				out.CodecDist[g]++
+			}
+			out.HdrDist[refinerHdrGroup(it.HasHDR, it.HasDoVi)]++
+			if refinerItemIsAnomaly(it) {
+				out.AnomalyCount++
+			}
+		}
+		return out, nil
+	}
+	var total, c4k, c1080, c720, chevc, chdr, cdv, canomaly int
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT COUNT(1),
+		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) LIKE '%2160%' OR LOWER(COALESCE(resolution,'')) LIKE '%4k%' OR LOWER(COALESCE(resolution,'')) LIKE '%uhd%' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) LIKE '%1080%' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) LIKE '%720%' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(video_codec,'')) LIKE '%hevc%' OR LOWER(COALESCE(video_codec,'')) LIKE '%265%' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN has_hdr = 1 THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN has_dovi = 1 THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN `+refinerAnomalySQL+` THEN 1 ELSE 0 END), 0)
+		FROM refiner_items`).Scan(&total, &c4k, &c1080, &c720, &chevc, &chdr, &cdv, &canomaly)
+	if err != nil {
+		return out, fmt.Errorf("summarise refiner_items: %w", err)
+	}
+	out.TotalCount = total
+	out.ResolutionDist["4k"] = c4k
+	out.ResolutionDist["1080p"] = c1080
+	out.ResolutionDist["720p"] = c720
+	out.ResolutionDist["other"] = total - c4k - c1080 - c720
+	out.CodecDist["hevc"] = chevc
+	nonDV := total - cdv
+	if nonDV < 0 {
+		nonDV = 0
+	}
+	out.HdrDist["sdr"] = nonDV - chdr
+	out.HdrDist["hdr"] = chdr
+	out.HdrDist["dolby_vision"] = cdv
+	out.AnomalyCount = canomaly
+	return out, nil
+}
+
 func (s *Store) ListRefinerItems(ctx context.Context, f RefinerItemFilter) ([]RefinerItem, int, error) {
 	if err := s.EnsureSchema(ctx); err != nil {
 		return nil, 0, err

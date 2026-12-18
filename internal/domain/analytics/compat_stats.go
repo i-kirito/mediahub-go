@@ -54,6 +54,7 @@ type UserDetailsPreference struct {
 type UserDetailsTopFav struct {
 	ItemName string `json:"ItemName"`
 	ItemID   string `json:"ItemId"`
+	PosterID string `json:"PosterId,omitempty"`
 	Count    int    `json:"c"`
 	Duration int64  `json:"d"`
 }
@@ -75,6 +76,7 @@ type UserDetailsLogItem struct {
 	DateCreated  string `json:"DateCreated"`
 	ItemName     string `json:"ItemName"`
 	ItemID       string `json:"ItemId"`
+	PosterID     string `json:"PosterId,omitempty"`
 	ItemType     string `json:"ItemType"`
 	PlayDuration int64  `json:"PlayDuration"`
 	Device       string `json:"Device"`
@@ -232,27 +234,38 @@ func (s *Service) fetchHistoryWindow(ctx context.Context, userID string, maxRows
 		return nil
 	}
 	const pageSize = 500
+	var out []PlaybackHistoryItem
 	if maxRows < pageSize {
 		items, _, err := s.playback.GetRecentHistory(ctx, maxRows, 0, userID, "")
 		if err != nil {
 			return nil
 		}
-		return items
+		out = items
+	} else {
+		out = make([]PlaybackHistoryItem, 0, pageSize)
+		for offset := 0; offset < maxRows; offset += pageSize {
+			remaining := maxRows - offset
+			lim := pageSize
+			if remaining < lim {
+				lim = remaining
+			}
+			batch, total, err := s.playback.GetRecentHistory(ctx, lim, offset, userID, "")
+			if err != nil || len(batch) == 0 {
+				break
+			}
+			out = append(out, batch...)
+			if len(batch) < lim || (total > 0 && len(out) >= total) {
+				break
+			}
+		}
 	}
-	out := make([]PlaybackHistoryItem, 0, pageSize)
-	for offset := 0; offset < maxRows; offset += pageSize {
-		remaining := maxRows - offset
-		lim := pageSize
-		if remaining < lim {
-			lim = remaining
-		}
-		batch, total, err := s.playback.GetRecentHistory(ctx, lim, offset, userID, "")
-		if err != nil || len(batch) == 0 {
-			break
-		}
-		out = append(out, batch...)
-		if len(batch) < lim || (total > 0 && len(out) >= total) {
-			break
+	// PlaybackActivity rows often carry only the Emby user ID; map them to
+	// display names from the Emby user directory so user-facing surfaces never
+	// show a raw 32-hex ID.
+	if len(out) > 0 {
+		dir := s.embyUserDirectory(ctx)
+		for i := range out {
+			out[i].UserName = displayUserName(out[i].UserID, out[i].UserName, dir, "")
 		}
 	}
 	return out
@@ -427,11 +440,8 @@ func (s *Service) handleUserDetails(w http.ResponseWriter, r *http.Request) {
 
 		if len(logs) < maxLogs {
 			uName := strings.TrimSpace(row.UserName)
-			if uName == "" {
-				uName = row.UserID
-			}
-			if uName == "" {
-				uName = "User"
+			if uName == "" || strings.EqualFold(uName, strings.TrimSpace(row.UserID)) {
+				uName = "未知用户"
 			}
 			logs = append(logs, UserDetailsLogItem{
 				DateCreated:  row.DateCreated,
@@ -477,6 +487,34 @@ func (s *Service) handleUserDetails(w http.ResponseWriter, r *http.Request) {
 				ItemID:   agg.id,
 				Count:    agg.c,
 				Duration: agg.d,
+			}
+		}
+	}
+
+	// Episodes report their own 16:9 still as Primary image; resolve to the
+	// series poster so portrait cards (top_fav, playback logs) are not cropped
+	// episode frames.
+	posterIDs := make([]string, 0, len(logs)+1)
+	if topFav != nil && strings.TrimSpace(topFav.ItemID) != "" {
+		posterIDs = append(posterIDs, topFav.ItemID)
+	}
+	for i := range logs {
+		if id := strings.TrimSpace(logs[i].ItemID); id != "" {
+			posterIDs = append(posterIDs, id)
+		}
+	}
+	if resolver, ok := s.emby.(RecentPosterResolver); ok && len(posterIDs) > 0 {
+		if posters, resolveErr := resolver.ResolveRecentPosters(ctx, posterIDs); resolveErr == nil {
+			for i := range logs {
+				if info, found := posters[strings.TrimSpace(logs[i].ItemID)]; found && strings.TrimSpace(info.PosterItemID) != "" {
+					logs[i].PosterID = info.PosterItemID
+					logs[i].SmartPoster = fmt.Sprintf("/api/proxy/smart_image?item_id=%s&type=Primary", url.QueryEscape(info.PosterItemID))
+				}
+			}
+			if topFav != nil {
+				if info, found := posters[strings.TrimSpace(topFav.ItemID)]; found && strings.TrimSpace(info.PosterItemID) != "" {
+					topFav.PosterID = info.PosterItemID
+				}
 			}
 		}
 	}
@@ -715,6 +753,15 @@ func (s *Service) handleItemDetail(w http.ResponseWriter, r *http.Request) {
 		ID:   itemID,
 		Name: itemName,
 		Type: "Movie",
+	}
+
+	// PlaybackActivity rows often carry only the Emby user ID; map them to
+	// display names so TopUsers / RecentPlays never show a raw ID.
+	if len(matched) > 0 {
+		dir := s.embyUserDirectory(ctx)
+		for i := range matched {
+			matched[i].UserName = displayUserName(matched[i].UserID, matched[i].UserName, dir, "未知用户")
+		}
 	}
 
 	// Enrich metadata from Emby recently added if present.

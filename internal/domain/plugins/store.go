@@ -22,21 +22,20 @@ type Store struct {
 	schemaMu      sync.Mutex
 	schemaEnsured bool
 
-	memMu          sync.RWMutex
-	memStates      map[string]pluginStateRow
-	memConfigs     map[string]pluginConfigRow
-	memLogs        []PluginLogEntry
-	memNextLogID   int64
-	memQuarkJobs   map[string]Quark115Job
-	memTGMatches   map[string]TGMatchRecord
-	memTGChannels  map[string]TGChannelState
-	memRules       map[int64]SmartCollectionRule
-	memNextRuleID  int64
-	memUnlocks     []HDHiveUnlockRecord
-	memCheckins    []HDHiveCheckinRecord
-	memRestarts    []EmbyRestartRecord
-	memExpireRecs  []AutoExpirePreviewItem
-	memNextHistID  int64
+	memMu         sync.RWMutex
+	memStates     map[string]pluginStateRow
+	memConfigs    map[string]pluginConfigRow
+	memLogs       []PluginLogEntry
+	memNextLogID  int64
+	memQuarkJobs  map[string]Quark115Job
+	memTGMatches  map[string]TGMatchRecord
+	memTGChannels map[string]TGChannelState
+	memRules      map[int64]SmartCollectionRule
+	memNextRuleID int64
+	memUnlocks    []HDHiveUnlockRecord
+	memCheckins   []HDHiveCheckinRecord
+	memRestarts   []EmbyRestartRecord
+	memNextHistID int64
 }
 
 type pluginStateRow struct {
@@ -214,18 +213,6 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			dry_run INTEGER NOT NULL DEFAULT 1,
 			detail TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL DEFAULT ''
-		)`,
-		`CREATE TABLE IF NOT EXISTS auto_expire_records (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			user_id TEXT NOT NULL,
-			username TEXT NOT NULL DEFAULT '',
-			expires_at TEXT NOT NULL DEFAULT '',
-			days_left INTEGER NOT NULL DEFAULT 0,
-			action TEXT NOT NULL DEFAULT 'notify',
-			dry_run INTEGER NOT NULL DEFAULT 1,
-			notified INTEGER NOT NULL DEFAULT 0,
-			message TEXT NOT NULL DEFAULT '',
-			created_at TEXT NOT NULL
 		)`,
 	}
 
@@ -1129,7 +1116,7 @@ func (s *Store) deleteSmartRule(ctx context.Context, id int64) error {
 	return nil
 }
 
-// ---------------- HDHive / EmbyRestart / AutoExpire Histories ----------------
+// ---------------- HDHive / EmbyRestart Histories ----------------
 
 func (s *Store) addHDHiveUnlock(ctx context.Context, rec HDHiveUnlockRecord) (HDHiveUnlockRecord, error) {
 	if err := s.ensureReady(ctx); err != nil {
@@ -1364,29 +1351,4 @@ func (s *Store) listEmbyRestarts(ctx context.Context, limit int) ([]EmbyRestartR
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) addAutoExpireRecord(ctx context.Context, item AutoExpirePreviewItem, dryRun, notified bool, msg string) error {
-	if err := s.ensureReady(ctx); err != nil {
-		return err
-	}
-	nowStr := formatSQLiteTime(s.nowFn())
-	if s.writer == nil {
-		s.memMu.Lock()
-		defer s.memMu.Unlock()
-		s.memExpireRecs = append([]AutoExpirePreviewItem{item}, s.memExpireRecs...)
-		return nil
-	}
-	dryInt, notInt := 0, 0
-	if dryRun {
-		dryInt = 1
-	}
-	if notified {
-		notInt = 1
-	}
-	_, err := s.writer.ExecContext(ctx, `
-		INSERT INTO auto_expire_records (user_id, username, expires_at, days_left, action, dry_run, notified, message, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, item.UserID, item.Username, item.ExpiresAt, item.DaysLeft, item.Action, dryInt, notInt, msg, nowStr)
-	return err
 }

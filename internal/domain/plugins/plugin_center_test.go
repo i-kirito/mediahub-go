@@ -17,7 +17,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(tplDir, "plugin_panels"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tplDir, "plugin_panels", "auto_expire.html"), []byte(`<div id="autoexpire-panel-modal">panel-html</div>`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tplDir, "plugin_panels", "quark115.html"), []byte(`<div id="quark115-panel-modal">panel-html</div>`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
@@ -30,7 +30,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 		t.Fatalf("EnsureSchema: %v", err)
 	}
 	// Seed a recent plugin log so runtime counters are populated.
-	if _, err := mgr.MediaHub.Writer.Exec(`INSERT INTO plugin_logs (plugin_id, level, message, created_at) VALUES ('auto_expire','error','boom',?), ('auto_expire','info','ok',?)`,
+	if _, err := mgr.MediaHub.Writer.Exec(`INSERT INTO plugin_logs (plugin_id, level, message, created_at) VALUES ('quark115','error','boom',?), ('quark115','info','ok',?)`,
 		now.Add(-time.Hour).Format(SQLiteTimeLayout), now.Add(-2*time.Hour).Format(SQLiteTimeLayout)); err != nil {
 		t.Fatalf("seed plugin_logs: %v", err)
 	}
@@ -49,26 +49,26 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode plugins: %v", err)
 	}
-	if list.Status != "success" || len(list.Data) != 14 || len(list.Plugins) != 14 || list.Total != 14 {
+	if list.Status != "success" || len(list.Data) != 11 || len(list.Plugins) != 11 || list.Total != 11 {
 		t.Fatalf("unexpected plugin list envelope: status=%s data=%d plugins=%d total=%d", list.Status, len(list.Data), len(list.Plugins), list.Total)
 	}
-	var autoExpire *PluginDefinition
+	var quark *PluginDefinition
 	for i := range list.Data {
-		if list.Data[i].ID == "auto_expire" {
-			autoExpire = &list.Data[i]
+		if list.Data[i].ID == "quark115" {
+			quark = &list.Data[i]
 		}
 	}
-	if autoExpire == nil {
-		t.Fatalf("auto_expire missing from list")
+	if quark == nil {
+		t.Fatalf("quark115 missing from list")
 	}
-	if autoExpire.Icon == "" || autoExpire.IconColor == "" || autoExpire.Author == "" || autoExpire.Compatibility == "" || len(autoExpire.Permissions) == 0 {
-		t.Fatalf("plugin metadata incomplete: %+v", autoExpire)
+	if quark.Icon == "" || quark.IconColor == "" || quark.Author == "" || quark.Compatibility == "" || len(quark.Permissions) == 0 {
+		t.Fatalf("plugin metadata incomplete: %+v", quark)
 	}
-	if autoExpire.Panel == nil || autoExpire.Panel.ButtonText == "" || autoExpire.Panel.ButtonIcon == "" || autoExpire.Panel.ButtonColor == "" || autoExpire.Panel.Script != "/static/js/plugin-panels/auto_expire.js" {
-		t.Fatalf("auto_expire panel metadata incomplete: %+v", autoExpire.Panel)
+	if quark.Panel == nil || quark.Panel.ButtonText == "" || quark.Panel.ButtonIcon == "" || quark.Panel.ButtonColor == "" || quark.Panel.Script != "/static/js/plugin-panels/quark115.js" {
+		t.Fatalf("quark115 panel metadata incomplete: %+v", quark.Panel)
 	}
-	if autoExpire.Runtime.Logs24h != 2 || autoExpire.Runtime.Errors24h != 1 || autoExpire.Runtime.LastRun == "" || autoExpire.Runtime.NextRun == "" || autoExpire.Runtime.RouteCount == 0 {
-		t.Fatalf("auto_expire runtime incomplete: %+v", autoExpire.Runtime)
+	if quark.Runtime.Logs24h != 2 || quark.Runtime.Errors24h != 1 || quark.Runtime.LastRun == "" || quark.Runtime.NextRun == "" || quark.Runtime.RouteCount == 0 {
+		t.Fatalf("quark115 runtime incomplete: %+v", quark.Runtime)
 	}
 	// Plugins without bundled panel assets must not advertise a panel.
 	for _, p := range list.Data {
@@ -78,7 +78,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	}
 
 	// Config endpoint provides legacy data.schema + data.values.
-	rec = doJSONReq(t, router, http.MethodGet, "/api/plugins/auto_expire/config", nil)
+	rec = doJSONReq(t, router, http.MethodGet, "/api/plugins/quark115/config", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET config status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -97,7 +97,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	}
 
 	// Logs endpoint returns data array for plugin-center.js.
-	rec = doJSONReq(t, router, http.MethodGet, "/api/plugins/auto_expire/logs", nil)
+	rec = doJSONReq(t, router, http.MethodGet, "/api/plugins/quark115/logs", nil)
 	var logsResp struct {
 		Status string           `json:"status"`
 		Data   []map[string]any `json:"data"`
@@ -111,8 +111,8 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	}
 
 	// Panel HTML route serves the bundled template.
-	rec = doJSONReq(t, router, http.MethodGet, "/api/plugin-center/panels/auto_expire", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Body.String(), "autoexpire-panel-modal") {
+	rec = doJSONReq(t, router, http.MethodGet, "/api/plugin-center/panels/quark115", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Body.String(), "quark115-panel-modal") {
 		t.Fatalf("panel route failed: code=%d ct=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 	rec = doJSONReq(t, router, http.MethodGet, "/api/plugin-center/panels/does_not_exist", nil)

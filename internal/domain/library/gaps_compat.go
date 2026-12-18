@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -61,9 +62,10 @@ func (s *Service) MountGapsCompatRoutes(r chi.Router) {
 	r.Post("/api/gaps/download_hdhive", s.handleGapDownloadHDHive)
 	r.Get("/api/gaps/quark_job/{job_id}", s.handleGapQuarkJob)
 
-	// Quick Import & AI Import (6)
+	// Quick Import & AI Import (7)
 	r.Post("/api/gaps/quick-import", s.handleGapQuickImportExecute)
 	r.Get("/api/gaps/quick-import/tmdb/{tmdb_id}", s.handleGapQuickImportTMDB)
+	r.Get("/api/gaps/quick-import/tmdb/{tmdb_id}/seasons", s.handleGapQuickImportTMDBSeasons)
 	r.Post("/api/gaps/quick-import/ai/preview", s.handleGapQuickImportAIPreview)
 	r.Post("/api/gaps/quick-import/ai/execute", s.handleGapQuickImportAIExecute)
 	r.Get("/api/gaps/quick-import/ai/jobs/{job_id}", s.handleGapQuickImportAIJob)
@@ -182,10 +184,14 @@ func (s *Service) handleGapScanProgress(w http.ResponseWriter, r *http.Request) 
 		list, _ := s.ListGaps(r.Context(), GapListFilter{Limit: maxPageLimit * 10})
 		results = groupGapRecordsForFrontend(list.Items)
 	}
+	processed := meta.ScannedSeries
+	if processed <= 0 {
+		processed = len(results)
+	}
 	summary := map[string]any{
 		"series_count":           len(results),
 		"gap_count":              0,
-		"processed":              meta.ScannedSeries,
+		"processed":              processed,
 		"library_count":          0,
 		"cache_revision":         firstNonEmptyString(meta.ScanID, meta.UpdatedAt),
 		"pipeline_pending_count": 0,
@@ -194,8 +200,10 @@ func (s *Service) handleGapScanProgress(w http.ResponseWriter, r *http.Request) 
 	for _, item := range results {
 		gaps, _ := item["gaps"].([]any)
 		gapCount := len(gaps)
-		if n, ok := item["gap_count"].(float64); ok && int(n) > gapCount {
+		if n, ok := item["gap_count"].(float64); ok && int(n) != 0 {
 			gapCount = int(n)
+		} else if n, ok := item["gap_count"].(int); ok && n != 0 {
+			gapCount = n
 		}
 		summary["gap_count"] = summary["gap_count"].(int) + gapCount
 		if libName, ok := item["library_name"].(string); ok && strings.TrimSpace(libName) != "" {
@@ -208,7 +216,7 @@ func (s *Service) handleGapScanProgress(w http.ResponseWriter, r *http.Request) 
 		"data": map[string]any{
 			"is_scanning":   s.gapScanActive.Load(),
 			"progress":      100,
-			"processed":     meta.ScannedSeries,
+			"processed":     processed,
 			"total":         len(results),
 			"results":       results,
 			"results_count": len(results),
@@ -262,7 +270,7 @@ func (s *Service) loadLegacyGapCacheResults(ctx context.Context) []map[string]an
 		}
 		out = append(out, item)
 	}
-	return out
+	return normaliseGapCacheResults(out)
 }
 
 // groupGapRecordsForFrontend converts flat gap_records into the series-grouped
@@ -281,13 +289,19 @@ func groupGapRecordsForFrontend(items []GapRecord) []map[string]any {
 		}
 		a, ok := bySeries[key]
 		if !ok {
+			posterURL := "/api/gaps/poster/" + rec.SeriesID
+			if name := strings.TrimSpace(rec.SeriesName); name != "" {
+				// The series title lets the poster proxy fall back when FBZ no longer
+				// knows the cached series_id (stale ID after a library rebuild).
+				posterURL += "?name=" + url.QueryEscape(name)
+			}
 			a = &agg{item: map[string]any{
 				"series_id":    rec.SeriesID,
 				"series_name":  rec.SeriesName,
 				"tmdb_id":      rec.TMDBID,
 				"library_id":   rec.LibraryID,
 				"library_name": rec.LibraryName,
-				"poster":       "/api/gaps/poster/" + rec.SeriesID,
+				"poster":       posterURL,
 				"media_kind":   "tv",
 				"gap_count":    0,
 			}, gaps: make([]any, 0)}
@@ -787,27 +801,196 @@ func (s *Service) handleGapSearchMP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleGapSearchHDHive serves 缺集管理 → "搜索资源". It fans out to every registered
+// external resource provider (hhkan) and keeps the legacy 影巢 response shape
+// ({"status":"success","data":[...],"results":[...]}) so the existing frontend keeps working.
+// Body: {"query"|"keyword"|"series_name": "...", "limit": 20}
 func (s *Service) handleGapSearchHDHive(w http.ResponseWriter, r *http.Request) {
-	var body map[string]any
+	var body struct {
+		Query      string `json:"query"`
+		Keyword    string `json:"keyword"`
+		Title      string `json:"title"`
+		SeriesName string `json:"series_name"`
+		Limit      int    `json:"limit"`
+	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	q := strings.TrimSpace(firstNonEmptyString(body.Query, body.Keyword, body.Title, body.SeriesName))
+	if q == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": []any{}, "results": []any{}})
+		return
+	}
+	if body.Limit <= 0 || body.Limit > 50 {
+		body.Limit = 20
+	}
+	type providerOut struct {
+		name  string
+		items []any
+		err   string
+	}
+	ch := make(chan providerOut, len(s.gapResources))
+	for _, rs := range s.gapResources {
+		go func(rs GapResourceSearcher) {
+			ctx, cancel := context.WithTimeout(r.Context(), 240*time.Second)
+			defer cancel()
+			var items []GapResourceItem
+			var err error
+			if ex, ok := rs.(GapResourceExpander); ok {
+				items, err = ex.Expand(ctx, q, body.Limit)
+			} else {
+				items, err = rs.Search(ctx, q, body.Limit)
+			}
+			if err != nil {
+				ch <- providerOut{name: rs.Name(), err: err.Error()}
+				return
+			}
+			out := make([]any, 0, len(items))
+			for _, it := range items {
+				slug := it.Slug
+				if slug == "" {
+					slug = rs.Name() + ":" + strconv.Itoa(it.Idx) + ":" + strconv.Itoa(it.J)
+				}
+				title := it.Title
+				if title == "" {
+					title = "未知资源"
+				}
+				out = append(out, map[string]any{
+					// 影巢风格字段（gaps.html / calendar.html 直接消费）
+					"title":            title,
+					"share_size":       it.Size,
+					"unlock_points":    0,
+					"video_resolution": []string{},
+					"source":           []string{rs.Name()},
+					"is_official":      false,
+					"validate_status":  "valid",
+					"is_unlocked":      true,
+					"slug":             slug,
+					"user":             map[string]any{},
+					"remark":           it.Summary,
+					// 通用字段
+					"provider":   rs.Name(),
+					"idx":        it.Idx,
+					"j":          it.J,
+					"name":       title,
+					"year":       it.Year,
+					"type":       it.Type,
+					"rating":     it.Rating,
+					"episodes":   it.Episodes,
+					"summary":    it.Summary,
+					"size":       it.Size,
+					"can_direct": true,
+				})
+			}
+			ch <- providerOut{name: rs.Name(), items: out}
+		}(rs)
+	}
+	data := make([]any, 0)
+	providers := make([]map[string]any, 0)
+	for i := 0; i < len(s.gapResources); i++ {
+		p := <-ch
+		data = append(data, p.items...)
+		entry := map[string]any{"source": p.name, "count": len(p.items)}
+		if p.err != "" {
+			entry["error"] = p.err
+		}
+		providers = append(providers, entry)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "success",
-		"data":    []any{},
-		"results": []any{},
+		"status":    "success",
+		"data":      data,
+		"results":   data,
+		"providers": providers,
+		"query":     q,
 	})
 }
 
+// parseGapSlug splits "hhkan:12:3" -> (12, 3, true).
+func parseGapSlug(slug string) (int, int, bool) {
+	parts := strings.Split(strings.TrimSpace(slug), ":")
+	if len(parts) != 3 {
+		return 0, 0, false
+	}
+	idx, err1 := strconv.Atoi(parts[1])
+	j, err2 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return idx, j, true
+}
+
+// handleGapHDHiveFilePreview serves 缺集管理 → resource detail preview.
+// Body: {"slug":"hhkan:12:3"} (影巢 slug 仍返回空清单，由影巢插件自身处理).
 func (s *Service) handleGapHDHiveFilePreview(w http.ResponseWriter, r *http.Request) {
-	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	var body struct {
+		Slug   string `json:"slug"`
+		Source string `json:"source"`
+		Idx    *int   `json:"idx"`
+		I      *int   `json:"i"`
+		J      *int   `json:"j"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+		return
+	}
+	idx, j := 0, 0
+	if pi, pj, ok := parseGapSlug(body.Slug); ok {
+		idx, j = pi, pj
+	} else {
+		if body.Idx != nil {
+			idx = *body.Idx
+		} else if body.I != nil {
+			idx = *body.I
+		}
+		if body.J != nil {
+			j = *body.J
+		}
+	}
+	for _, rs := range s.gapResources {
+		if body.Source != "" && !strings.EqualFold(rs.Name(), body.Source) {
+			continue
+		}
+		if body.Slug != "" && !strings.HasPrefix(body.Slug, rs.Name()+":") {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+		defer cancel()
+		bt, ok, err := rs.BT(ctx, idx)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"status": "success",
+				"data": map[string]any{"files": []any{}, "has_bt": false, "error": err.Error()}})
+			return
+		}
+		files := make([]any, 0, len(bt))
+		for _, b := range bt {
+			if j > 0 && b.J != j && j != -1 {
+				continue
+			}
+			ext := ""
+			if dot := strings.LastIndex(b.Name, "."); dot >= 0 {
+				ext = b.Name[dot+1:]
+			}
+			files = append(files, map[string]any{
+				"j": b.J, "idx": b.J, "name": b.Name, "title": b.Name, "path": b.Name,
+				"size": b.Size, "extension": ext, "source": rs.Name(),
+				"slug": rs.Name() + ":" + strconv.Itoa(idx) + ":" + strconv.Itoa(b.J),
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "success",
+			"data": map[string]any{
+				"files": files, "has_bt": ok, "file_count": len(files),
+				"preview_source": "bt_list", "preview_source_label": "磁力清单",
+				"share_title": "", "truncated": false, "returned_count": len(files),
+			}})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
-		"data": map[string]any{
-			"files": []any{},
-		},
+		"data":   map[string]any{"files": []any{}},
 	})
 }
 
+// handleGapDownloadHDHive serves 缺集管理 → "下载".
+// Legacy body: {"source":"hdhive",...} (queued job). Extended body: {"source":"hhkan","j":0,"idx":0}
+// resolves the magnet via the hhkan sidecar and submits it to 115 offline download.
 func (s *Service) handleGapDownload(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -822,9 +1005,28 @@ func (s *Service) handleGapDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request) {
-	var body map[string]any
+	var body struct {
+		Source    string `json:"source"`
+		Slug      string `json:"slug"`
+		J         *int   `json:"j"`
+		Idx       *int   `json:"idx"`
+		Magnet    string `json:"magnet"`
+		TargetCID string `json:"target_cid"`
+		FolderCID string `json:"folder_cid"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+		return
+	}
+	// hhkan 资源：slug = "hhkan:<idx>:<j>"
+	source := strings.TrimSpace(body.Source)
+	slug := strings.TrimSpace(body.Slug)
+	if source == "" && strings.HasPrefix(slug, "hhkan:") {
+		source = "hhkan"
+	}
+	if strings.EqualFold(source, "hhkan") {
+		target := firstNonEmptyString(body.TargetCID, body.FolderCID)
+		s.handleGapDownloadHHKan(w, r, slug, body.Magnet, body.Idx, body.J, target)
 		return
 	}
 	if !s.dryRun && s.cloud115 != nil && s.cloud115.Configured() {
@@ -846,6 +1048,66 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 		"message": "已提交影巢转存任务",
 		"dry_run": s.dryRun,
 	})
+}
+
+// handleGapDownloadHHKan resolves a hhkan magnet (slug hhkan:<idx>:<j>, or explicit magnet)
+// and submits it to 115 offline download.
+func (s *Service) handleGapDownloadHHKan(w http.ResponseWriter, r *http.Request, slug, magnet string, idxPtr, jPtr *int, targetCID string) {
+	idx, j := 0, 0
+	if pi, pj, ok := parseGapSlug(slug); ok {
+		idx, j = pi, pj
+	} else {
+		if idxPtr != nil {
+			idx = *idxPtr
+		}
+		if jPtr != nil {
+			j = *jPtr
+		}
+	}
+	if strings.TrimSpace(magnet) == "" {
+		var lastErr error
+		for _, rs := range s.gapResources {
+			if !strings.EqualFold(rs.Name(), "hhkan") {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+			m, err := rs.Magnet(ctx, idx, j)
+			cancel()
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			magnet = m
+			break
+		}
+		if strings.TrimSpace(magnet) == "" {
+			msg := "未取到磁力链接"
+			if lastErr != nil {
+				msg = lastErr.Error()
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"status": "error", "message": msg})
+			return
+		}
+	}
+	if s.gapOffline == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": "success", "magnet": magnet, "dry_run": true,
+			"message": "已获取磁力；115 离线未启用（cloud115 未配置）",
+		})
+		return
+	}
+	res, err := s.gapOffline(r.Context(), magnet, targetCID)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "error", "message": err.Error(), "magnet": magnet})
+		return
+	}
+	res["status"] = "success"
+	res["source"] = "hhkan"
+	res["magnet"] = magnet
+	if _, ok := res["message"]; !ok {
+		res["message"] = "已提交 115 离线下载"
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Service) handleGapQuarkJob(w http.ResponseWriter, r *http.Request) {
@@ -888,6 +1150,56 @@ func (s *Service) handleGapQuickImportTMDB(w http.ResponseWriter, r *http.Reques
 			"id":      tmdbID,
 			"name":    "",
 			"seasons": []any{},
+		},
+	})
+}
+
+// handleGapQuickImportTMDBSeasons serves GET /api/gaps/quick-import/tmdb/{tmdb_id}/seasons
+// (legacy overlay.gaps_extensions "Get Tmdb Seasons"). The quick-import modal
+// (static/js/gaps-quick-import.js) requires data.tmdb_id plus a non-empty
+// data.seasons array whose rows carry integer season_number (1-99, unique),
+// episode_count and selectable; a row failing any of those makes the modal
+// reject the whole list. TMDB special seasons (season_number 0) and duplicates
+// are therefore filtered out, and an unavailable TMDB degrades to an empty
+// list (the modal shows a friendly retry message) instead of a 500.
+func (s *Service) handleGapQuickImportTMDBSeasons(w http.ResponseWriter, r *http.Request) {
+	rawID := strings.TrimSpace(chi.URLParam(r, "tmdb_id"))
+	tmdbID, err := strconv.Atoi(rawID)
+	if err != nil || tmdbID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "无效的 TMDB ID"})
+		return
+	}
+	seasons := make([]map[string]any, 0, 8)
+	seriesName := ""
+	seen := make(map[int]struct{}, 8)
+	if s.tmdb != nil && s.tmdb.Configured() {
+		if detail, dErr := s.tmdb.GetSeriesDetail(r.Context(), tmdbID); dErr == nil && detail != nil {
+			seriesName = detail.Name
+			for _, season := range detail.Seasons {
+				if season.SeasonNumber < 1 || season.SeasonNumber > 99 {
+					continue
+				}
+				if _, dup := seen[season.SeasonNumber]; dup {
+					continue
+				}
+				seen[season.SeasonNumber] = struct{}{}
+				seasons = append(seasons, map[string]any{
+					"season_number": season.SeasonNumber,
+					"name":          season.Name,
+					"episode_count": season.EpisodeCount,
+					"air_date":      season.AirDate,
+					"selectable":    season.EpisodeCount > 0,
+				})
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data": map[string]any{
+			"tmdb_id": tmdbID,
+			"id":      tmdbID,
+			"name":    seriesName,
+			"seasons": seasons,
 		},
 	})
 }

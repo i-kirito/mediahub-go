@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -197,6 +198,7 @@ func (h *settingsCompatHandler) handleUpdateSettings(w http.ResponseWriter, r *h
 
 	allowedKeys := map[string]bool{
 		"server_type":                    true,
+		"emby_link_style":                true,
 		"emby_host":                      true,
 		"proxy_url":                      true,
 		"hidden_users":                   true,
@@ -233,6 +235,23 @@ func (h *settingsCompatHandler) handleUpdateSettings(w http.ResponseWriter, r *h
 		merged[k] = v
 	}
 
+	// Media-server flavour drives the FBZ-specific adaptations (item link style,
+	// tolerant poster lookups). Keep server_type and emby_link_style in sync so
+	// the choice survives restarts and is consumed at startup.
+	if raw, ok := merged["server_type"].(string); ok {
+		switch normalizedServerType(raw) {
+		case "fbz":
+			merged["server_type"] = "fbz"
+			merged["emby_link_style"] = "fbz"
+		case "jellyfin":
+			merged["server_type"] = "jellyfin"
+			merged["emby_link_style"] = "emby"
+		default:
+			merged["server_type"] = "emby"
+			merged["emby_link_style"] = "emby"
+		}
+	}
+
 	if err := h.persistOverrides(r.Context(), merged); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"status":  "error",
@@ -245,6 +264,40 @@ func (h *settingsCompatHandler) handleUpdateSettings(w http.ResponseWriter, r *h
 		"status":  "success",
 		"message": "设置保存成功",
 	})
+}
+
+// normalizedServerType maps the settings radio value onto the supported
+// media-server flavours. "fbz" is the aggregator gateway (UUID item ids,
+// /movie/:id SPA links) that needs its own adaptations.
+func normalizedServerType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "jellyfin":
+		return "jellyfin"
+	case "fbz", "fzb":
+		return "fbz"
+	default:
+		return "emby"
+	}
+}
+
+// StoredMediaServerType reads the persisted server_type from kv_state without
+// starting a full settings handler (used at startup to pick FBZ adaptations).
+func StoredMediaServerType(ctx context.Context, reader *sql.DB) string {
+	if reader == nil {
+		return ""
+	}
+	var raw string
+	if err := reader.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = ?`, legacySettingsKVKey).Scan(&raw); err != nil || strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(raw), &m) != nil || m == nil {
+		return ""
+	}
+	if v, ok := m["server_type"].(string); ok {
+		return normalizedServerType(v)
+	}
+	return ""
 }
 
 func (h *settingsCompatHandler) handleUpdateWeatherGreeting(w http.ResponseWriter, r *http.Request) {

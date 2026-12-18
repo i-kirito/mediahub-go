@@ -14,8 +14,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mediahub-go/internal/domain/analytics"
@@ -40,13 +42,61 @@ import (
 // without introducing a direct dependency from analytics onto gateway/emby.
 type EmbyAnalyticsAdapter struct {
 	client emby.Client
+
+	// linkStyle/linkBase drive FBZ-aware jump URLs (ItemUrl) on dashboard cards.
+	linkStyle EmbyLinkStyle
+	linkBase  string
+
+	// legacyUsers resolves pre-FBZ Emby user IDs (32-hex) to display names by
+	// reading the local Emby users.db; nil or empty-path disables the bridge.
+	legacyUsers *LegacyEmbyUserDirectory
+
+	// legacy item resolution cache (old Emby numeric ID → current FBZ item).
+	legacyMu       sync.Mutex
+	legacyItems    map[string]legacyItemCacheEntry
+	legacyTitleHit map[string]legacyTitleCacheEntry
 }
+
+type legacyItemCacheEntry struct {
+	res       analytics.LegacyItemResolution
+	expiresAt time.Time
+}
+
+type legacyTitleCacheEntry struct {
+	hit       *emby.MediaItem
+	expiresAt time.Time
+}
+
+const (
+	legacyItemCacheTTL  = 30 * time.Minute
+	legacyMissCacheTTL  = 10 * time.Minute
+	legacyTitleCacheTTL = 30 * time.Minute
+)
 
 var _ analytics.EmbyProvider = (*EmbyAnalyticsAdapter)(nil)
 
 // NewEmbyAnalyticsAdapter constructs an EmbyAnalyticsAdapter.
 func NewEmbyAnalyticsAdapter(client emby.Client) *EmbyAnalyticsAdapter {
 	return &EmbyAnalyticsAdapter{client: client}
+}
+
+// ConfigureLinkStyle sets the media-server link style/base used for dashboard
+// ItemUrl fields. Safe to call before serving; zero values keep Emby-style URLs.
+func (a *EmbyAnalyticsAdapter) ConfigureLinkStyle(style EmbyLinkStyle, base string) {
+	if a == nil {
+		return
+	}
+	a.linkStyle = style
+	a.linkBase = strings.TrimRight(strings.TrimSpace(base), "/")
+}
+
+// SetLegacyUserDirectory attaches the legacy Emby users.db bridge used to
+// resolve pre-FBZ playback user IDs to display names.
+func (a *EmbyAnalyticsAdapter) SetLegacyUserDirectory(d *LegacyEmbyUserDirectory) {
+	if a == nil {
+		return
+	}
+	a.legacyUsers = d
 }
 
 // MultiEmbyAnalyticsAdapter merges live playback sessions from a primary Emby
@@ -79,11 +129,79 @@ func (a *MultiEmbyAnalyticsAdapter) GetUserCount(ctx context.Context) (int, erro
 	return a.primary.GetUserCount(ctx)
 }
 
+// GetUsers implements analytics.EmbyUsersProvider by merging the primary Emby
+// user directory with any extra provider that can expose users.
+func (a *MultiEmbyAnalyticsAdapter) GetUsers(ctx context.Context) ([]analytics.EmbyUserBrief, error) {
+	if a == nil {
+		return []analytics.EmbyUserBrief{}, nil
+	}
+	out := make([]analytics.EmbyUserBrief, 0)
+	seen := make(map[string]struct{})
+	add := func(users []analytics.EmbyUserBrief) {
+		for _, u := range users {
+			id := strings.TrimSpace(u.ID)
+			if id == "" {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, u)
+		}
+	}
+	var primaryErr error
+	if up, ok := a.primary.(analytics.EmbyUsersProvider); ok && up != nil {
+		users, err := up.GetUsers(ctx)
+		if err != nil {
+			primaryErr = err
+		} else {
+			add(users)
+		}
+	}
+	for _, extra := range a.extra {
+		up, ok := extra.(analytics.EmbyUsersProvider)
+		if !ok || up == nil {
+			continue
+		}
+		if users, err := up.GetUsers(ctx); err == nil {
+			add(users)
+		}
+	}
+	if len(out) == 0 && primaryErr != nil {
+		return nil, primaryErr
+	}
+	return out, nil
+}
+
 func (a *MultiEmbyAnalyticsAdapter) GetRecentlyAdded(ctx context.Context, limit int) ([]analytics.RecentMediaItem, error) {
 	if a == nil || a.primary == nil {
 		return []analytics.RecentMediaItem{}, nil
 	}
 	return a.primary.GetRecentlyAdded(ctx, limit)
+}
+
+// ResolveRecentPosters delegates poster resolution to the primary Emby adapter.
+func (a *MultiEmbyAnalyticsAdapter) ResolveRecentPosters(ctx context.Context, itemIDs []string) (map[string]analytics.ItemPosterInfo, error) {
+	if a == nil || a.primary == nil {
+		return map[string]analytics.ItemPosterInfo{}, nil
+	}
+	if resolver, ok := a.primary.(analytics.RecentPosterResolver); ok {
+		return resolver.ResolveRecentPosters(ctx, itemIDs)
+	}
+	return map[string]analytics.ItemPosterInfo{}, nil
+}
+
+// ResolveLegacyItems delegates legacy-ID resolution to the primary adapter
+// (only the primary server can search its own catalog).
+func (a *MultiEmbyAnalyticsAdapter) ResolveLegacyItems(ctx context.Context, rows []analytics.LegacyItemRow) (map[string]analytics.LegacyItemResolution, error) {
+	if a == nil || a.primary == nil {
+		return map[string]analytics.LegacyItemResolution{}, nil
+	}
+	if resolver, ok := a.primary.(analytics.LegacyItemResolver); ok {
+		return resolver.ResolveLegacyItems(ctx, rows)
+	}
+	return map[string]analytics.LegacyItemResolution{}, nil
 }
 
 func (a *MultiEmbyAnalyticsAdapter) Ping(ctx context.Context) error {
@@ -312,13 +430,25 @@ func (a *EmbyAnalyticsAdapter) GetLibraryCounts(ctx context.Context) (analytics.
 		out.TotalItems = out.Movies + out.Series + out.Episodes
 	}
 
-	if folders, vfErr := a.client.GetVirtualFolders(ctx); vfErr == nil {
+	if folders, vfErr := a.orderedVirtualFolders(ctx); vfErr == nil {
 		libs := make([]analytics.LibraryInfo, 0, len(folders))
 		for _, vf := range folders {
+			// Emby's /Items/Counts only returns server-wide totals; per-library
+			// counts must come from each folder's recursive item count. Without
+			// this the dashboard shows "0 项" for every library card.
+			itemCount := 0
+			if folderCounter, ok := a.client.(interface {
+				GetLibraryFolderTotal(ctx context.Context, folderID string) (int, error)
+			}); ok {
+				if cnt, err := folderCounter.GetLibraryFolderTotal(ctx, vf.ItemID); err == nil {
+					itemCount = cnt
+				}
+			}
 			libs = append(libs, analytics.LibraryInfo{
-				ID:   vf.ItemID,
-				Name: vf.Name,
-				Type: vf.CollectionType,
+				ID:        vf.ItemID,
+				Name:      vf.Name,
+				Type:      vf.CollectionType,
+				ItemCount: itemCount,
 			})
 		}
 		out.Libraries = libs
@@ -338,7 +468,23 @@ func (a *EmbyAnalyticsAdapter) GetUserCount(ctx context.Context) (int, error) {
 	return len(users), nil
 }
 
+// orderedVirtualFolders returns the server's libraries in the owner's configured
+// home order (FBZ/Emby Configuration.OrderedViews), falling back to the server
+// default order when the client does not support ordered folders.
+func (a *EmbyAnalyticsAdapter) orderedVirtualFolders(ctx context.Context) ([]emby.VirtualFolder, error) {
+	if ordered, ok := a.client.(interface {
+		GetOrderedVirtualFolders(ctx context.Context) ([]emby.VirtualFolder, error)
+	}); ok {
+		return ordered.GetOrderedVirtualFolders(ctx)
+	}
+	return a.client.GetVirtualFolders(ctx)
+}
+
 // GetUsers implements analytics.EmbyUsersProvider for /api/dashboard/init.
+//
+// The directory merges the current server's users (FBZ UUIDs) with the legacy
+// Emby users.db map (32-hex IDs) so playback rows written during the Emby era
+// still resolve to real display names instead of 「未知用户」.
 func (a *EmbyAnalyticsAdapter) GetUsers(ctx context.Context) ([]analytics.EmbyUserBrief, error) {
 	if a == nil || a.client == nil || !a.client.Configured() {
 		return []analytics.EmbyUserBrief{}, emby.ErrNotConfigured
@@ -348,11 +494,31 @@ func (a *EmbyAnalyticsAdapter) GetUsers(ctx context.Context) ([]analytics.EmbyUs
 		return nil, err
 	}
 	out := make([]analytics.EmbyUserBrief, 0, len(users))
+	seen := make(map[string]struct{}, len(users))
 	for _, u := range users {
+		id := strings.TrimSpace(u.ID)
+		if id == "" {
+			continue
+		}
+		seen[strings.ToLower(id)] = struct{}{}
 		out = append(out, analytics.EmbyUserBrief{
 			ID:   u.ID,
 			Name: u.Name,
 		})
+	}
+	if a.legacyUsers != nil {
+		for id, name := range a.legacyUsers.Directory(ctx) {
+			id = strings.TrimSpace(id)
+			name = strings.TrimSpace(name)
+			if id == "" || name == "" {
+				continue
+			}
+			if _, dup := seen[strings.ToLower(id)]; dup {
+				continue
+			}
+			seen[strings.ToLower(id)] = struct{}{}
+			out = append(out, analytics.EmbyUserBrief{ID: id, Name: name})
+		}
 	}
 	return out, nil
 }
@@ -436,6 +602,362 @@ func (a *EmbyAnalyticsAdapter) GetRecentlyAdded(ctx context.Context, limit int) 
 	return out, nil
 }
 
+type embyBatchItemGetter interface {
+	GetItemsByIDs(ctx context.Context, ids []string) ([]emby.MediaItem, error)
+}
+
+// ResolveRecentPosters maps recent playback items to the poster item and image
+// tag that should be shown in dashboard cards. Episodes use their series poster
+// instead of the 16:9 episode still so portrait cards are not cropped to a face.
+func (a *EmbyAnalyticsAdapter) ResolveRecentPosters(ctx context.Context, itemIDs []string) (map[string]analytics.ItemPosterInfo, error) {
+	out := make(map[string]analytics.ItemPosterInfo, len(itemIDs))
+	if a == nil || a.client == nil || !a.client.Configured() || len(itemIDs) == 0 {
+		return out, nil
+	}
+	ids := make([]string, 0, len(itemIDs))
+	seen := make(map[string]struct{}, len(itemIDs))
+	for _, id := range itemIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var items []emby.MediaItem
+	if batch, ok := a.client.(embyBatchItemGetter); ok {
+		if batchItems, err := batch.GetItemsByIDs(ctx, ids); err == nil {
+			items = batchItems
+		}
+	}
+	if len(items) == 0 {
+		items = make([]emby.MediaItem, 0, len(ids))
+		for _, id := range ids {
+			if item, err := a.client.GetItemDetail(ctx, id); err == nil && item != nil {
+				items = append(items, *item)
+			}
+		}
+	}
+	for _, item := range items {
+		info := analytics.ItemPosterInfo{}
+		primaryTag := ""
+		if item.ImageTags != nil {
+			primaryTag = strings.TrimSpace(item.ImageTags["Primary"])
+		}
+		seriesID := strings.TrimSpace(item.SeriesID)
+		seriesTag := strings.TrimSpace(item.SeriesPrimaryImageTag)
+		if strings.EqualFold(item.Type, "Episode") && seriesID != "" && seriesTag != "" {
+			info.PosterItemID = seriesID
+			info.ImageTag = seriesTag
+		} else if primaryTag != "" {
+			info.PosterItemID = item.ID
+			info.ImageTag = primaryTag
+		}
+		out[item.ID] = info
+	}
+	return out, nil
+}
+
+// ResolveLegacyItems implements analytics.LegacyItemResolver: it maps legacy
+// (pre-FBZ Emby) playback item identifiers to current FBZ items by title search.
+//
+// FBZ items are UUID-keyed, so old Emby numeric IDs can never resolve by ID
+// alone. The legacy ItemName written by the old webhook contains the series or
+// movie title (often with a " - sXXeXX - …" episode suffix), which is extracted
+// and searched against FBZ; exact title matches win, otherwise the first result
+// is used. Episode rows resolve to their series (the FBZ jump target and poster
+// for an episode are the series page/poster). Results are cached per legacy ID
+// (30 min) and per searched title (30 min hits / 10 min misses) so repeated
+// dashboard refreshes do not hammer FBZ. Unmappable rows return Mapped=false so
+// the caller can degrade safely instead of emitting dead links.
+func (a *EmbyAnalyticsAdapter) ResolveLegacyItems(ctx context.Context, rows []analytics.LegacyItemRow) (map[string]analytics.LegacyItemResolution, error) {
+	out := make(map[string]analytics.LegacyItemResolution, len(rows))
+	if a == nil || a.client == nil || !a.client.Configured() || len(rows) == 0 {
+		return out, nil
+	}
+	now := time.Now()
+	pending := make([]analytics.LegacyItemRow, 0, len(rows))
+	a.legacyMu.Lock()
+	if a.legacyItems == nil {
+		a.legacyItems = make(map[string]legacyItemCacheEntry)
+	}
+	if a.legacyTitleHit == nil {
+		a.legacyTitleHit = make(map[string]legacyTitleCacheEntry)
+	}
+	for _, row := range rows {
+		id := strings.TrimSpace(row.ItemID)
+		if id == "" {
+			continue
+		}
+		if ent, ok := a.legacyItems[id]; ok && now.Before(ent.expiresAt) {
+			out[id] = ent.res
+			continue
+		}
+		pending = append(pending, row)
+	}
+	a.legacyMu.Unlock()
+
+	for _, row := range pending {
+		id := strings.TrimSpace(row.ItemID)
+		res := a.resolveOneLegacyItem(ctx, row, now)
+		ttl := legacyMissCacheTTL
+		if res.Mapped {
+			ttl = legacyItemCacheTTL
+		}
+		a.legacyMu.Lock()
+		a.legacyItems[id] = legacyItemCacheEntry{res: res, expiresAt: now.Add(ttl)}
+		a.legacyMu.Unlock()
+		out[id] = res
+	}
+	return out, nil
+}
+
+func (a *EmbyAnalyticsAdapter) resolveOneLegacyItem(ctx context.Context, row analytics.LegacyItemRow, now time.Time) analytics.LegacyItemResolution {
+	legacyID := strings.TrimSpace(row.ItemID)
+	res := analytics.LegacyItemResolution{LegacyID: legacyID}
+	title := legacyTitleFromItemName(row.ItemName)
+	if title == "" {
+		title = strings.TrimSpace(row.ItemName)
+	}
+	if title == "" {
+		return res
+	}
+	includeTypes := []string{"Movie", "Series"}
+	rowType := strings.TrimSpace(row.ItemType)
+	if strings.EqualFold(rowType, "Episode") {
+		includeTypes = []string{"Series"}
+	} else if strings.EqualFold(rowType, "Movie") {
+		includeTypes = []string{"Movie"}
+	}
+
+	hit := a.searchLegacyTitle(ctx, title, includeTypes, now)
+	if hit == nil {
+		// Fallback ladder for noisy legacy titles (e.g. "Jinricp 2024-02-19
+		// 01_第一季剪辑1080P60帧"): retry with progressively shorter prefixes.
+		for _, alt := range legacyTitleAlternatives(title) {
+			hit = a.searchLegacyTitle(ctx, alt, includeTypes, now)
+			if hit != nil {
+				break
+			}
+		}
+	}
+	if hit == nil {
+		return res
+	}
+	res.Mapped = true
+	res.ItemID = strings.TrimSpace(hit.ID)
+	res.ItemType = strings.TrimSpace(hit.Type)
+	if strings.EqualFold(rowType, "Episode") && strings.EqualFold(res.ItemType, "Series") {
+		res.SeriesID = res.ItemID
+		res.SeriesName = strings.TrimSpace(hit.Name)
+	}
+	return res
+}
+
+func (a *EmbyAnalyticsAdapter) searchLegacyTitle(ctx context.Context, title string, includeTypes []string, now time.Time) *emby.MediaItem {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return nil
+	}
+	key := strings.ToLower(title) + "|" + strings.Join(includeTypes, ",")
+	a.legacyMu.Lock()
+	if ent, ok := a.legacyTitleHit[key]; ok && now.Before(ent.expiresAt) {
+		hit := ent.hit
+		a.legacyMu.Unlock()
+		return hit
+	}
+	a.legacyMu.Unlock()
+
+	queryCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	items, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
+		SearchTerm:   title,
+		IncludeTypes: includeTypes,
+		Recursive:    true,
+		Limit:        8,
+		Fields:       "ProviderIds,Path,ProductionYear,DateCreated",
+	})
+	if err != nil {
+		// Transport errors are not cached: a transient FBZ outage must not
+		// poison the miss cache for its full TTL.
+		return nil
+	}
+	hit := pickBestLegacyMatch(items, title)
+	ttl := legacyMissCacheTTL
+	if hit != nil {
+		ttl = legacyTitleCacheTTL
+	}
+	a.legacyMu.Lock()
+	a.legacyTitleHit[key] = legacyTitleCacheEntry{hit: hit, expiresAt: now.Add(ttl)}
+	a.legacyMu.Unlock()
+	return hit
+}
+
+// legacyTitleCutRe matches the episode markers embedded in legacy ItemName
+// values ("… - s01e07 - …", "… - S5, Ep6 - …", "… - S01E07 - …"). The title is
+// everything before the first marker.
+var legacyTitleCutRe = regexp.MustCompile(`(?i)\s*[-–—]\s*(?:s\d{1,4}\s*e\d{1,4}|S\d{1,4}\s*,\s*Ep?\.?\s*\d{1,4}|S\d{1,4}E\d{1,4})\b`)
+
+// legacyTitleFromItemName extracts the series/movie title from a legacy
+// ItemName, stripping the episode marker suffix when present.
+func legacyTitleFromItemName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if loc := legacyTitleCutRe.FindStringIndex(s); loc != nil {
+		return strings.TrimSpace(s[:loc[0]])
+	}
+	return s
+}
+
+// legacyTitleAlternatives returns progressively shorter prefixes of a title for
+// fuzzy-search fallbacks (before "_", before " - ", first three tokens, first
+// token). The similarity guard in pickBestLegacyMatch keeps generic short
+// prefixes from matching unrelated items.
+func legacyTitleAlternatives(title string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" || v == title || seen[v] {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	if idx := strings.Index(title, "_"); idx > 0 {
+		add(title[:idx])
+	}
+	if idx := strings.Index(title, " - "); idx > 0 {
+		add(title[:idx])
+	}
+	tokens := strings.Fields(title)
+	if len(tokens) >= 3 {
+		add(strings.Join(tokens[:3], " "))
+	}
+	if len(tokens) >= 1 {
+		add(tokens[0])
+	}
+	return out
+}
+
+// pickBestLegacyMatch prefers an exact (case/whitespace/separator-insensitive)
+// title match; otherwise it accepts the closest containment match. FBZ's search
+// is fuzzy and can return unrelated items for garbage queries, so a bare
+// "first result" fallback is NOT safe — every candidate must share a meaningful
+// substring with the legacy title (either direction) or the row stays unmapped.
+func pickBestLegacyMatch(items []emby.MediaItem, title string) *emby.MediaItem {
+	if len(items) == 0 {
+		return nil
+	}
+	want := normalizeLegacyTitle(title)
+	if want == "" {
+		return nil
+	}
+	// 1) Exact match wins.
+	for i := range items {
+		if normalizeLegacyTitle(items[i].Name) == want {
+			return &items[i]
+		}
+	}
+	// 2) Containment match: prefer the candidate whose normalized length is
+	// closest to the query's (the most specific related item).
+	var best *emby.MediaItem
+	bestDiff := -1
+	for i := range items {
+		got := normalizeLegacyTitle(items[i].Name)
+		if !legacyTitlesRelated(want, got) {
+			continue
+		}
+		diff := absInt(len([]rune(got)) - len([]rune(want)))
+		if best == nil || diff < bestDiff {
+			best = &items[i]
+			bestDiff = diff
+		}
+	}
+	return best
+}
+
+// legacyTitlesRelated reports whether two normalized titles share a meaningful
+// substring in either direction (minimum 2 runes on the contained side).
+func legacyTitlesRelated(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) >= 2 && containsRunes(ra, rb) {
+		return true
+	}
+	if len(rb) >= 2 && containsRunes(rb, ra) {
+		return true
+	}
+	return false
+}
+
+func containsRunes(haystack, needle []rune) bool {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return false
+	}
+	for i := 0; i+len(needle) <= len(haystack); i++ {
+		match := true
+		for j := range needle {
+			if haystack[i+j] != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// normalizeLegacyTitle lowercases, trims, and strips whitespace and common
+// title separators so "Jinricp 2024-02-19 01" and "Jinricp20240219 01" compare
+// equal, and CJK punctuation does not break matching.
+func normalizeLegacyTitle(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	for _, r := range s {
+		if isLegacyTitleSeparator(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// isLegacyTitleSeparator reports whether r is whitespace or a punctuation
+// character that carries no meaning for title comparison.
+func isLegacyTitleSeparator(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\r', '-', '_', '—', '–', '·',
+		':', '：', ',', '，', '.', '。', '!', '！', '?', '？',
+		'(', ')', '（', '）', '[', ']', '【', '』', '『',
+		'\'', '\u201c', '\u201d', '\u2018', '\u2019', '~', '～':
+		return true
+	}
+	return false
+}
+
 // PlaybackAnalyticsAdapter adapts *playback.PlaybackReader to analytics.PlaybackReader.
 type PlaybackAnalyticsAdapter struct {
 	reader *playback.PlaybackReader
@@ -452,6 +974,15 @@ func NewPlaybackAnalyticsAdapter(reader *playback.PlaybackReader) *PlaybackAnaly
 	}
 }
 
+// playbackUnavailable reports whether err is the infrastructure-level
+// "playback snapshot not created yet" condition (missing source DB, syncer
+// never ran). Analytics treats it as "no data yet" — empty payloads — rather
+// than a server error, so dashboard/history pages render empty states instead
+// of 500s on fresh or playback-less installs.
+func playbackUnavailable(err error) bool {
+	return err != nil && errors.Is(err, playback.ErrSnapshotUnavailable)
+}
+
 func (a *PlaybackAnalyticsAdapter) GetPlaybackTotals(ctx context.Context, since time.Time) (analytics.PlaybackTotals, error) {
 	if a == nil || a.reader == nil {
 		return analytics.PlaybackTotals{}, nil
@@ -463,6 +994,9 @@ func (a *PlaybackAnalyticsAdapter) GetPlaybackTotals(ctx context.Context, since 
 	}
 	sum, err := a.reader.GetSummary(ctx, days)
 	if err != nil {
+		if playbackUnavailable(err) {
+			return analytics.PlaybackTotals{}, nil
+		}
 		return analytics.PlaybackTotals{}, err
 	}
 	return analytics.PlaybackTotals{
@@ -479,6 +1013,9 @@ func (a *PlaybackAnalyticsAdapter) GetPlaybackTrend(ctx context.Context, days in
 	}
 	pts, err := a.reader.GetDailyTrend(ctx, days)
 	if err != nil {
+		if playbackUnavailable(err) {
+			return []analytics.TrendPoint{}, nil
+		}
 		return nil, err
 	}
 	out := make([]analytics.TrendPoint, 0, len(pts))
@@ -500,6 +1037,45 @@ func (a *PlaybackAnalyticsAdapter) GetTopMovies(ctx context.Context, days int, l
 	}
 	items, err := a.reader.GetTopItems(ctx, days, limit)
 	if err != nil {
+		if playbackUnavailable(err) {
+			return []analytics.TopItemStat{}, nil
+		}
+		return nil, err
+	}
+	out := make([]analytics.TopItemStat, 0, len(items))
+	for _, it := range items {
+		out = append(out, analytics.TopItemStat{
+			ItemID:          it.ItemID,
+			ItemName:        it.ItemName,
+			ItemType:        it.ItemType,
+			PlayCount:       int(it.PlayCount),
+			DurationSeconds: it.TotalDurationSeconds,
+			DurationHours:   roundHours2(it.TotalDurationSeconds),
+			UniqueUsers:     int(it.UniqueUsers),
+		})
+	}
+	return out, nil
+}
+
+// GetTopItemsFiltered implements analytics.FilteredTopItemsProvider for the
+// content-ranking page (period window / user / category / exclude filters).
+func (a *PlaybackAnalyticsAdapter) GetTopItemsFiltered(ctx context.Context, f analytics.TopItemsFilter) ([]analytics.TopItemStat, error) {
+	if a == nil || a.reader == nil {
+		return []analytics.TopItemStat{}, nil
+	}
+	items, err := a.reader.GetTopItemsFiltered(ctx, playback.TopItemsQuery{
+		Start:        f.Start,
+		End:          f.End,
+		UserID:       f.UserID,
+		ItemTypes:    f.ItemTypes,
+		ExcludeTypes: f.ExcludeTypes,
+		SortByTime:   f.SortByTime,
+		Limit:        f.Limit,
+	})
+	if err != nil {
+		if playbackUnavailable(err) {
+			return []analytics.TopItemStat{}, nil
+		}
 		return nil, err
 	}
 	out := make([]analytics.TopItemStat, 0, len(items))
@@ -523,6 +1099,9 @@ func (a *PlaybackAnalyticsAdapter) GetTopUsers(ctx context.Context, days int, li
 	}
 	users, err := a.reader.GetTopUsers(ctx, days, limit)
 	if err != nil {
+		if playbackUnavailable(err) {
+			return []analytics.TopUserStat{}, nil
+		}
 		return nil, err
 	}
 	out := make([]analytics.TopUserStat, 0, len(users))
@@ -545,6 +1124,9 @@ func (a *PlaybackAnalyticsAdapter) GetClientStats(ctx context.Context, days int,
 	}
 	clients, err := a.reader.GetClientDistribution(ctx, days, limit)
 	if err != nil {
+		if playbackUnavailable(err) {
+			return []analytics.ClientStat{}, nil
+		}
 		return nil, err
 	}
 	out := make([]analytics.ClientStat, 0, len(clients))
@@ -567,6 +1149,9 @@ func (a *PlaybackAnalyticsAdapter) GetRecentHistory(ctx context.Context, limit i
 	if q == "" {
 		rows, err := a.reader.GetRecentActivity(ctx, limit, offset, userID)
 		if err != nil {
+			if playbackUnavailable(err) {
+				return []analytics.PlaybackHistoryItem{}, 0, nil
+			}
 			return nil, 0, err
 		}
 		items := convertActivityRecords(rows, offset)
@@ -582,6 +1167,9 @@ func (a *PlaybackAnalyticsAdapter) GetRecentHistory(ctx context.Context, limit i
 	// Filtered search over recent window (up to 500 entries).
 	rows, err := a.reader.GetRecentActivity(ctx, 500, 0, userID)
 	if err != nil {
+		if playbackUnavailable(err) {
+			return []analytics.PlaybackHistoryItem{}, 0, nil
+		}
 		return nil, 0, err
 	}
 	filtered := make([]playback.ActivityRecord, 0, len(rows))
@@ -658,9 +1246,20 @@ func (a *EmbyLibraryAdapter) GetVirtualFolders(ctx context.Context) ([]library.E
 	if !a.Configured() {
 		return nil, emby.ErrNotConfigured
 	}
-	folders, err := a.client.GetVirtualFolders(ctx)
-	if err != nil {
-		return nil, err
+	// Library selectors (gaps/dedupe/refiner/bot) must show libraries in the
+	// owner's configured home order, same as the dashboard "我的媒体库" card.
+	var folders []emby.VirtualFolder
+	if ordered, ok := a.client.(interface {
+		GetOrderedVirtualFolders(ctx context.Context) ([]emby.VirtualFolder, error)
+	}); ok {
+		folders, _ = ordered.GetOrderedVirtualFolders(ctx)
+	}
+	if folders == nil {
+		var err error
+		folders, err = a.client.GetVirtualFolders(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	out := make([]library.EmbyLibrary, 0, len(folders))
 	for _, vf := range folders {
@@ -1929,8 +2528,41 @@ func (a *TMDBCommunityAdapter) SearchMulti(ctx context.Context, query string, pa
 	if resp == nil {
 		return []community.TMDBSearchItem{}, 0, nil
 	}
-	out := make([]community.TMDBSearchItem, 0, len(resp.Results))
-	for _, it := range resp.Results {
+	out := mapTMDBSearchResults(a.client, resp.Results)
+	total := resp.TotalResults
+	if total < len(out) {
+		total = len(out)
+	}
+	return out, total, nil
+}
+
+// Trending adapts TMDB /trending/{media_type}/{time_window} to community search items.
+func (a *TMDBCommunityAdapter) Trending(ctx context.Context, mediaType, timeWindow string, page int) ([]community.TMDBSearchItem, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return []community.TMDBSearchItem{}, nil
+	}
+	trending, ok := a.client.(interface {
+		Trending(ctx context.Context, mediaType, timeWindow string, page int) (*tmdb.SearchResponse, error)
+	})
+	if !ok {
+		return []community.TMDBSearchItem{}, nil
+	}
+	if page <= 0 {
+		page = 1
+	}
+	resp, err := trending.Trending(ctx, mediaType, timeWindow, page)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return []community.TMDBSearchItem{}, nil
+	}
+	return mapTMDBSearchResults(a.client, resp.Results), nil
+}
+
+func mapTMDBSearchResults(client tmdb.Client, results []tmdb.SearchItem) []community.TMDBSearchItem {
+	out := make([]community.TMDBSearchItem, 0, len(results))
+	for _, it := range results {
 		mt := strings.ToLower(strings.TrimSpace(it.MediaType))
 		if mt != "movie" && mt != "tv" {
 			continue
@@ -1954,17 +2586,13 @@ func (a *TMDBCommunityAdapter) SearchMulti(ctx context.Context, query string, pa
 			OriginalTitle: orig,
 			Year:          year,
 			ReleaseDate:   dateStr,
-			PosterPath:    a.client.PosterURL(it.PosterPath, "w500"),
-			BackdropPath:  a.client.PosterURL(it.BackdropPath, "w780"),
+			PosterPath:    client.PosterURL(it.PosterPath, "w500"),
+			BackdropPath:  client.PosterURL(it.BackdropPath, "w780"),
 			Overview:      it.Overview,
 			VoteAverage:   it.VoteAverage,
 		})
 	}
-	total := resp.TotalResults
-	if total < len(out) {
-		total = len(out)
-	}
-	return out, total, nil
+	return out
 }
 
 func (a *TMDBCommunityAdapter) GetDetail(ctx context.Context, mediaType string, tmdbID int64) (*community.TMDBSearchItem, error) {
@@ -2021,6 +2649,7 @@ func (a *TMDBCommunityAdapter) GetDetail(ctx context.Context, mediaType string, 
 type EmbyCommunityAdapter struct {
 	client       emby.Client
 	embyLinkBase string
+	linkStyle    EmbyLinkStyle
 }
 
 var _ community.EmbyLibraryChecker = (*EmbyCommunityAdapter)(nil)
@@ -2031,7 +2660,25 @@ func NewEmbyCommunityAdapter(client emby.Client, embyLinkBase string) *EmbyCommu
 	return &EmbyCommunityAdapter{
 		client:       client,
 		embyLinkBase: strings.TrimRight(strings.TrimSpace(embyLinkBase), "/"),
+		linkStyle:    EmbyLinkStyleEmby,
 	}
+}
+
+// SetLinkStyle configures the media-server link style used for community
+// library links (FBZ history-mode routes vs Emby hash routes).
+func (a *EmbyCommunityAdapter) SetLinkStyle(style EmbyLinkStyle) {
+	if a == nil {
+		return
+	}
+	a.linkStyle = style
+}
+
+// communityItemURL builds the absolute item URL for one library hit.
+func (a *EmbyCommunityAdapter) communityItemURL(itemID, itemType string) string {
+	if a == nil || a.embyLinkBase == "" || strings.TrimSpace(itemID) == "" {
+		return ""
+	}
+	return BuildEmbyItemURL(a.linkStyle, a.embyLinkBase, itemID, itemType)
 }
 
 // ListCommunityUsers implements community.EmbyUserLister for legacy points user aggregation.
@@ -2088,7 +2735,7 @@ func (a *EmbyCommunityAdapter) LookupByTMDB(ctx context.Context, mediaType strin
 				Exists:    true,
 			}
 			if a.embyLinkBase != "" && it.ID != "" {
-				link.EmbyURL = a.embyLinkBase + "/web/index.html#!/item?id=" + url.QueryEscape(it.ID)
+				link.EmbyURL = a.communityItemURL(it.ID, it.Type)
 			}
 			return link, nil
 		}
@@ -2137,7 +2784,7 @@ func (a *EmbyCommunityAdapter) ListLibraryLinks(ctx context.Context, tmdbIDs []i
 			Exists:    true,
 		}
 		if a.embyLinkBase != "" && it.ID != "" {
-			link.EmbyURL = a.embyLinkBase + "/web/index.html#!/item?id=" + url.QueryEscape(it.ID)
+			link.EmbyURL = a.communityItemURL(it.ID, it.Type)
 		}
 		out = append(out, link)
 	}
@@ -2314,7 +2961,7 @@ func (a *Cloud115PluginAdapter) ListFolders(ctx context.Context, parentCID strin
 	return out, nil
 }
 
-func (a *Cloud115PluginAdapter) TransferShare(_ context.Context, shareURL, _, targetCID string) (*plugins.Cloud115TransferResult, error) {
+func (a *Cloud115PluginAdapter) TransferShare(ctx context.Context, shareURL, _, targetCID string) (*plugins.Cloud115TransferResult, error) {
 	if !a.Configured() {
 		return nil, cloud115.ErrNotConfigured
 	}
@@ -2325,7 +2972,23 @@ func (a *Cloud115PluginAdapter) TransferShare(_ context.Context, shareURL, _, ta
 			Message:  "dry-run: 115 share transfer skipped (" + logx.RedactInlineSecrets(shareURL) + ")",
 		}, nil
 	}
-	return nil, errors.New("cloud115: live share transfer requires external 115 share API support")
+	// Live transfer: POST /share/receive through the cloud115 gateway (share code +
+	// receive code parsed from the share URL, saved into targetCID).
+	received, err := a.client.TransferShare(ctx, cloud115.TransferShareRequest{
+		ShareURL:  shareURL,
+		TargetCID: targetCID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if received == nil {
+		return nil, errors.New("cloud115: empty transfer response")
+	}
+	return &plugins.Cloud115TransferResult{
+		Success:  received.OK,
+		SavePath: received.TargetCID,
+		Message:  received.Message,
+	}, nil
 }
 
 func (a *Cloud115PluginAdapter) UploadFile(_ context.Context, targetCID, fileName string, _ int64) (*plugins.Cloud115TransferResult, error) {
@@ -2606,29 +3269,20 @@ func (a *EmbySysOpsAdapter) UpdateUserPolicy(ctx context.Context, userID string,
 	})
 }
 
-func (a *EmbySysOpsAdapter) ListMediaItems(ctx context.Context, limit int) ([]sysops.EmbyMediaItem, error) {
-	if !a.Configured() {
-		return []sysops.EmbyMediaItem{}, nil
-	}
-	if limit <= 0 || limit > 500 {
-		limit = 200
-	}
-	items, err := a.client.QueryItems(ctx, emby.ItemQueryOptions{
-		IncludeTypes: []string{"Movie", "Episode"},
-		Recursive:    true,
-		Limit:        limit,
-		Fields:       "Path,MediaSources,MediaStreams",
-	})
-	if err != nil {
-		return nil, err
-	}
+func (a *EmbySysOpsAdapter) toSysOpsMediaItems(items []emby.MediaItem) []sysops.EmbyMediaItem {
 	out := make([]sysops.EmbyMediaItem, 0, len(items))
 	for _, it := range items {
 		mi := sysops.EmbyMediaItem{
-			ID:   it.ID,
-			Name: it.Name,
-			Type: it.Type,
-			Path: it.Path,
+			ID:       it.ID,
+			Name:     it.Name,
+			Type:     it.Type,
+			Path:     it.Path,
+			Overview: it.Overview,
+			Year:     it.ProductionYear,
+			SeriesID: it.SeriesID,
+		}
+		if tag, ok := it.ImageTags["Primary"]; ok {
+			mi.ImageTag = tag
 		}
 		if len(it.MediaSources) > 0 {
 			ms := it.MediaSources[0]
@@ -2648,6 +3302,70 @@ func (a *EmbySysOpsAdapter) ListMediaItems(ctx context.Context, limit int) ([]sy
 			}
 		}
 		out = append(out, mi)
+	}
+	return out
+}
+
+func (a *EmbySysOpsAdapter) ListMediaItems(ctx context.Context, limit int) ([]sysops.EmbyMediaItem, error) {
+	if !a.Configured() {
+		return []sysops.EmbyMediaItem{}, nil
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	items, err := a.client.QueryItems(ctx, emby.ItemQueryOptions{
+		IncludeTypes: []string{"Movie", "Episode"},
+		Recursive:    true,
+		Limit:        limit,
+		Fields:       "Path,MediaSources,MediaStreams,Overview,ProductionYear,ImageTags,SeriesId",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return a.toSysOpsMediaItems(items), nil
+}
+
+// SearchMediaItems runs a server-side Emby search (SearchTerm) across series,
+// movies and episodes. The local library search must not page through the whole
+// library client-side; 200-item windows never match titles deep in the catalog.
+func (a *EmbySysOpsAdapter) SearchMediaItems(ctx context.Context, query string, limit int) ([]sysops.EmbyMediaItem, error) {
+	if !a.Configured() {
+		return []sysops.EmbyMediaItem{}, nil
+	}
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return a.ListMediaItems(ctx, limit)
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	fields := "Path,MediaSources,MediaStreams,Overview,ProductionYear,ImageTags,SeriesId"
+	// Parents (series/movies) are queried first: FBZ/Emby pour episode matches
+	// into the same window and drown out the show itself.
+	parents, err := a.client.QueryItems(ctx, emby.ItemQueryOptions{
+		SearchTerm:   q,
+		IncludeTypes: []string{"Series", "Movie"},
+		Recursive:    true,
+		Limit:        limit,
+		Fields:       fields,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := a.toSysOpsMediaItems(parents)
+	if len(out) < limit {
+		if eps, epsErr := a.client.QueryItems(ctx, emby.ItemQueryOptions{
+			SearchTerm:   q,
+			IncludeTypes: []string{"Episode"},
+			Recursive:    true,
+			Limit:        limit,
+			Fields:       fields,
+		}); epsErr == nil {
+			out = append(out, a.toSysOpsMediaItems(eps)...)
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }

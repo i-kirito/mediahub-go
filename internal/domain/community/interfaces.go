@@ -8,6 +8,21 @@ type TMDBSearcher interface {
 	GetDetail(ctx context.Context, mediaType string, tmdbID int64) (*TMDBSearchItem, error)
 }
 
+// TMDBTrendingSearcher is an optional capability for TMDB real trending endpoints.
+// When unavailable the portal falls back to library-backed recommendations.
+type TMDBTrendingSearcher interface {
+	Trending(ctx context.Context, mediaType, timeWindow string, page int) ([]TMDBSearchItem, error)
+}
+
+// PortalExploreProvider supplies Emby/playback-backed data for the community portal home page.
+// It replaces the legacy practice of building explore shelves from the request table.
+type PortalExploreProvider interface {
+	LatestMedia(ctx context.Context, limit int) ([]PortalLatestMediaItem, error)
+	TopRated(ctx context.Context) ([]PortalRatedItem, error)
+	Genres(ctx context.Context) ([]PortalGenreStat, error)
+	TopPlayed(ctx context.Context, category string, limit int) ([]PortalPlayedItem, error)
+}
+
 // EmbyLibraryChecker decouples community in-library detection and admin library-link lookups from Emby.
 type EmbyLibraryChecker interface {
 	LookupByTMDB(ctx context.Context, mediaType string, tmdbID int64, season int) (*LibraryLink, error)

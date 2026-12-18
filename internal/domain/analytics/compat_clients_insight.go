@@ -650,10 +650,7 @@ func (s *Service) buildClientDevices(ctx context.Context) ([]ClientDeviceItem, C
 			appName = "未知客户端"
 		}
 		uName := strings.TrimSpace(row.UserName)
-		if uName == "" {
-			uName = strings.TrimSpace(row.UserID)
-		}
-		if uName == "" {
+		if uName == "" || strings.EqualFold(uName, strings.TrimSpace(row.UserID)) {
 			uName = "未知用户"
 		}
 		uID := strings.TrimSpace(row.UserID)

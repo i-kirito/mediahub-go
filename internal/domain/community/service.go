@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"mediahub-go/internal/domain/auth"
@@ -60,6 +61,13 @@ func WithTMDBSearcher(t TMDBSearcher) Option {
 	}
 }
 
+// WithPortalExploreProvider injects Emby/playback-backed shelves for the portal home page.
+func WithPortalExploreProvider(p PortalExploreProvider) Option {
+	return func(s *Service) {
+		s.portalExplore = p
+	}
+}
+
 // WithEmbyChecker injects an Emby library existence/link checker.
 func WithEmbyChecker(e EmbyLibraryChecker) Option {
 	return func(s *Service) {
@@ -86,6 +94,80 @@ func WithCD2Pusher(p CD2Pusher) Option {
 	return func(s *Service) {
 		s.cd2 = p
 	}
+}
+
+// WithAutoStatusProvider injects MoviePilot/HDHive availability state for the
+// admin request "自动接单状态" card (POST /api/manage/requests/auto-status).
+func WithAutoStatusProvider(p AutoStatusProvider) Option {
+	return func(s *Service) {
+		s.autoStatus = p
+	}
+}
+
+// SetAutoStatusProvider wires the auto-status provider after construction. It
+// exists because the plugins service (HDHive) is built after community in main,
+// and the provider is only needed when the admin auto-status endpoint is hit.
+func (s *Service) SetAutoStatusProvider(p AutoStatusProvider) {
+	if s == nil {
+		return
+	}
+	s.autoStatus = p
+}
+
+// WithQuickImportDrive wires the 115 drive used by the quick-import worker
+// (manual approval queue + user_quick_import auto jobs).
+func WithQuickImportDrive(d QuickImportDrive) Option {
+	return func(s *Service) {
+		s.quickDrive = d
+	}
+}
+
+// WithTMDBSeasonCounter wires per-season episode counts used by the automatic
+// quick-import path to confirm whole-season completeness.
+func WithTMDBSeasonCounter(c TMDBSeasonCounter) Option {
+	return func(s *Service) {
+		s.tmdbSeasons = c
+	}
+}
+
+// WithQuickImportWorkerInterval overrides the background executor period
+// (default QuickImportWorkerInterval). Values <= 0 keep the default.
+func WithQuickImportWorkerInterval(d time.Duration) Option {
+	return func(s *Service) {
+		if d > 0 {
+			s.quickWorkerInterval = d
+		}
+	}
+}
+
+// WithQuickImportTiming overrides the share-snapshot retry backoff and the
+// transfer-visibility poll delay (both default to the legacy values). Used by
+// tests to keep worker runs fast; nil/<=0 keep the defaults.
+func WithQuickImportTiming(retryDelays []time.Duration, verifyDelay time.Duration) Option {
+	return func(s *Service) {
+		if len(retryDelays) > 0 {
+			s.quickShareRetryDelays = retryDelays
+		}
+		if verifyDelay >= 0 {
+			s.quickVerifyDelay = verifyDelay
+		}
+	}
+}
+
+// SetQuickImportDrive wires the 115 drive after construction.
+func (s *Service) SetQuickImportDrive(d QuickImportDrive) {
+	if s == nil {
+		return
+	}
+	s.quickDrive = d
+}
+
+// SetTMDBSeasonCounter wires the season-count provider after construction.
+func (s *Service) SetTMDBSeasonCounter(c TMDBSeasonCounter) {
+	if s == nil {
+		return
+	}
+	s.tmdbSeasons = c
 }
 
 // WithClock overrides the clock for deterministic testing.
@@ -158,11 +240,21 @@ type Service struct {
 	logger            *logx.Logger
 	nowFn             func() time.Time
 
-	tmdb      TMDBSearcher
-	emby      EmbyLibraryChecker
-	embyUsers EmbyUserLister
-	momo      MomoCodeSearcher
-	cd2       CD2Pusher
+	tmdb          TMDBSearcher
+	tmdbSeasons   TMDBSeasonCounter
+	portalExplore PortalExploreProvider
+	emby          EmbyLibraryChecker
+	embyUsers     EmbyUserLister
+	momo          MomoCodeSearcher
+	cd2           CD2Pusher
+	autoStatus    AutoStatusProvider
+	quickDrive    QuickImportDrive
+
+	quickWorker           *QuickImportWorker
+	workerMu              sync.Mutex
+	quickWorkerInterval   time.Duration
+	quickShareRetryDelays []time.Duration
+	quickVerifyDelay      time.Duration
 
 	configFile     string
 	embyLibraries  func(ctx context.Context) ([]map[string]any, error)
@@ -177,9 +269,10 @@ type Service struct {
 // Calling NewService() with zero arguments remains valid for lightweight/skeleton initialization.
 func NewService(opts ...Option) *Service {
 	s := &Service{
-		nowFn:          func() time.Time { return time.Now().UTC() },
-		momoUnlockCost: defaultMomoUnlockCost,
-		checkinReward:  defaultCheckinReward,
+		nowFn:            func() time.Time { return time.Now().UTC() },
+		momoUnlockCost:   defaultMomoUnlockCost,
+		checkinReward:    defaultCheckinReward,
+		quickVerifyDelay: 2 * time.Second,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -317,6 +410,7 @@ func (s *Service) SearchMedia(ctx context.Context, query, mediaType string, page
 				for i := range filtered {
 					if inLib[filtered[i].TMDBID] {
 						filtered[i].InLibrary = true
+						filtered[i].LocalStatus = 1
 					}
 				}
 			}

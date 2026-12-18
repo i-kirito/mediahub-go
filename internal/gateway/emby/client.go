@@ -79,6 +79,8 @@ type ItemQueryOptions struct {
 	MinPremiereDate string
 	MaxPremiereDate string
 	Fields          string
+	SortBy          string
+	SortOrder       string
 }
 
 // Client defines the unified Emby Media Server gateway interface.
@@ -153,6 +155,10 @@ type HTTPClient struct {
 	cacheMu   sync.RWMutex
 	failCache map[string]failCacheEntry
 	itemTypes map[string]itemTypeEntry
+
+	userViewOrder        []string
+	userViewOrderFetched bool
+	userViewOrderAt      time.Time
 }
 
 // Compile-time check that HTTPClient implements Client.
@@ -329,6 +335,162 @@ func (c *HTTPClient) GetVirtualFolders(ctx context.Context) ([]VirtualFolder, er
 	return out, nil
 }
 
+// userViewOrderCacheTTL bounds how long a fetched Configuration.OrderedViews
+// snapshot is reused. Library order changes rarely; a short TTL keeps the
+// dashboard responsive without hammering /Users on every render.
+const userViewOrderCacheTTL = 10 * time.Minute
+
+// GetOrderedVirtualFolders returns the server's virtual folders sorted by the
+// first user's Configuration.OrderedViews (the FBZ/Emby home-layout order the
+// owner configured), falling back to the server-default order when no user has
+// a configured order. Music libraries are always moved to the end because the
+// owner's home layout keeps 音乐 last.
+//
+// This is the ordering source for every user-visible library list (dashboard
+// "我的媒体库", library selectors); internal scans keep using GetVirtualFolders
+// where order is irrelevant.
+func (c *HTTPClient) GetOrderedVirtualFolders(ctx context.Context) ([]VirtualFolder, error) {
+	folders, err := c.GetVirtualFolders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	order := c.cachedUserViewOrder(ctx)
+	return OrderVirtualFolders(folders, order), nil
+}
+
+// OrderVirtualFolders stably sorts folders by the given ordered-view IDs:
+// folders present in `order` come first in that order, remaining folders keep
+// their relative server order afterwards. Music-type libraries are moved to the
+// very end in both cases (owner preference: 音乐最后). An empty `order` keeps the
+// server order (with music last), which is the documented fallback.
+func OrderVirtualFolders(folders []VirtualFolder, order []string) []VirtualFolder {
+	if len(folders) == 0 {
+		return folders
+	}
+	pos := make(map[string]int, len(order))
+	for i, id := range order {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := pos[id]; !dup {
+			pos[id] = i
+		}
+	}
+	out := make([]VirtualFolder, 0, len(folders))
+	// First pass: folders that appear in the configured order.
+	used := make(map[string]bool, len(order))
+	for _, id := range order {
+		id = strings.TrimSpace(id)
+		if id == "" || used[id] {
+			continue
+		}
+		used[id] = true
+		for _, f := range folders {
+			if strings.TrimSpace(f.ItemID) == id {
+				out = append(out, f)
+				break
+			}
+		}
+	}
+	// Second pass: everything else in server order, music last.
+	var rest, musicRest []VirtualFolder
+	for _, f := range folders {
+		if used[strings.TrimSpace(f.ItemID)] {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(f.CollectionType), "music") {
+			musicRest = append(musicRest, f)
+		} else {
+			rest = append(rest, f)
+		}
+	}
+	out = append(out, rest...)
+	out = append(out, musicRest...)
+	return out
+}
+
+// cachedUserViewOrder returns the first configured Configuration.OrderedViews
+// across all users, cached for userViewOrderCacheTTL. A successful fetch with
+// no configured order is cached as "empty" (avoids re-fetching /Users on every
+// call); transport errors are NOT cached so the next call retries.
+func (c *HTTPClient) cachedUserViewOrder(ctx context.Context) []string {
+	c.cacheMu.RLock()
+	fetched := c.userViewOrderFetched
+	cached := c.userViewOrder
+	cachedAt := c.userViewOrderAt
+	c.cacheMu.RUnlock()
+	now := c.nowFn()
+	if fetched && now.Sub(cachedAt) < userViewOrderCacheTTL {
+		return cached
+	}
+	order, err := c.fetchUserViewOrder(ctx)
+	if err != nil {
+		return nil
+	}
+	c.cacheMu.Lock()
+	c.userViewOrderFetched = true
+	c.userViewOrder = order
+	c.userViewOrderAt = now
+	c.cacheMu.Unlock()
+	return order
+}
+
+func (c *HTTPClient) fetchUserViewOrder(ctx context.Context) ([]string, error) {
+	users, err := c.GetUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, u := range users {
+		if u.Configuration == nil {
+			continue
+		}
+		order := make([]string, 0, len(u.Configuration.OrderedViews))
+		seen := make(map[string]bool, len(u.Configuration.OrderedViews))
+		for _, id := range u.Configuration.OrderedViews {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			order = append(order, id)
+		}
+		if len(order) > 0 {
+			return order, nil
+		}
+	}
+	return nil, nil
+}
+
+// GetLibraryFolderTotal returns the recursive item count for one Emby virtual
+// folder via GET /Items?ParentId={folder}&Recursive=true&Limit=1, reading the
+// TotalRecordCount envelope field. It is used to populate per-library counts
+// that GET /Items/Counts does not expose.
+func (c *HTTPClient) GetLibraryFolderTotal(ctx context.Context, folderID string) (int, error) {
+	if !c.Configured() {
+		return 0, ErrNotConfigured
+	}
+	folderID = strings.TrimSpace(folderID)
+	if folderID == "" {
+		return 0, nil
+	}
+	q := url.Values{}
+	q.Set("ParentId", folderID)
+	q.Set("Recursive", "true")
+	q.Set("Limit", "1")
+	q.Set("Fields", "Path")
+	var wrapped struct {
+		TotalRecordCount int `json:"TotalRecordCount"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/Items", q, nil, true, &wrapped); err != nil {
+		return 0, err
+	}
+	if wrapped.TotalRecordCount < 0 {
+		return 0, nil
+	}
+	return wrapped.TotalRecordCount, nil
+}
+
 // GetUsers retrieves all Emby users via GET /Users.
 func (c *HTTPClient) GetUsers(ctx context.Context) ([]User, error) {
 	if !c.Configured() {
@@ -500,6 +662,12 @@ func (c *HTTPClient) QueryItems(ctx context.Context, opts ItemQueryOptions) ([]M
 	if maxD := strings.TrimSpace(opts.MaxPremiereDate); maxD != "" {
 		q.Set("MaxPremiereDate", maxD)
 	}
+	if sortBy := strings.TrimSpace(opts.SortBy); sortBy != "" {
+		q.Set("SortBy", sortBy)
+	}
+	if sortOrder := strings.TrimSpace(opts.SortOrder); sortOrder != "" {
+		q.Set("SortOrder", sortOrder)
+	}
 
 	var wrapped struct {
 		Items []MediaItem `json:"Items"`
@@ -549,6 +717,40 @@ func (c *HTTPClient) GetItemDetail(ctx context.Context, itemID string) (*MediaIt
 		c.RegisterItemType(item.ID, item.Type)
 	}
 	return &item, nil
+}
+
+// GetItemsByIDs retrieves multiple items in one GET /Items?Ids=... request.
+func (c *HTTPClient) GetItemsByIDs(ctx context.Context, ids []string) ([]MediaItem, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	cleaned := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			cleaned = append(cleaned, id)
+		}
+	}
+	if len(cleaned) == 0 {
+		return []MediaItem{}, nil
+	}
+	q := url.Values{}
+	q.Set("Ids", strings.Join(cleaned, ","))
+	q.Set("Fields", "ProviderIds,Path,ParentId,Overview,ProductionYear,PremiereDate,DateCreated,SeriesId,SeriesName,SeriesPrimaryImageTag")
+	var wrapped struct {
+		Items []MediaItem `json:"Items"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/Items", q, nil, true, &wrapped); err != nil {
+		return nil, err
+	}
+	for _, it := range wrapped.Items {
+		if it.ID != "" && it.Type != "" {
+			c.RegisterItemType(it.ID, it.Type)
+		}
+	}
+	if wrapped.Items == nil {
+		return []MediaItem{}, nil
+	}
+	return wrapped.Items, nil
 }
 
 // GetItemAncestors retrieves an item's ancestor chain (including its top-level library)

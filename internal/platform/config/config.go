@@ -136,11 +136,19 @@ type Config struct {
 	Cloud115CircuitBreak  time.Duration
 
 	// Legacy MediaHub / Emby-Pulse compatible fields (read-only compatible with config.json)
-	EmbyHost           string
-	EmbyAPIKey         string
-	FBZHost            string
-	FBZAPIKey          string
-	EmbyPublicURL      string
+	EmbyHost      string
+	EmbyAPIKey    string
+	FBZHost       string
+	FBZAPIKey     string
+	EmbyPublicURL string
+	// EmbyLinkStyle selects the media-server web UI that generated item/library
+	// links target: "emby" (4.x hash router), "fbz" (history-mode SPA), or
+	// "auto" (detect from /System/Info). Default "auto".
+	EmbyLinkStyle string
+	// LegacyEmbyUsersDB optionally points at the legacy Emby server's users.db
+	// used to resolve pre-FBZ playback user IDs (32-hex) to display names. When
+	// empty it is auto-detected next to PlaybackDBSource.
+	LegacyEmbyUsersDB  string
 	TMDBAPIKey         string
 	MoviePilotURL      string
 	MoviePilotToken    string
@@ -295,6 +303,8 @@ func (c *Config) loadLegacyJSON(path string) error {
 	c.FBZHost = firstString(raw, "fbz_host", "fbz_url", "FBZ_HOST")
 	c.FBZAPIKey = firstString(raw, "fbz_api_key", "FBZ_API_KEY")
 	c.EmbyPublicURL = extractEmbyPublicURL(firstString(raw, "emby_public_url", "emby_public_host", "public_url"))
+	c.EmbyLinkStyle = firstString(raw, "emby_link_style", "EP_EMBY_LINK_STYLE")
+	c.LegacyEmbyUsersDB = firstString(raw, "legacy_emby_users_db", "EP_LEGACY_EMBY_USERS_DB")
 	c.TMDBAPIKey = firstString(raw, "tmdb_api_key", "TMDB_API_KEY")
 	c.MoviePilotURL = firstString(raw, "moviepilot_url", "mp_url")
 	c.MoviePilotToken = firstString(raw, "moviepilot_token", "mp_token", "moviepilot_api_key")
@@ -643,6 +653,12 @@ func (c *Config) applyEnvOverrides(lookup func(string) (string, bool)) error {
 	}
 	if v, ok := lookupNonEmpty(lookup, "FBZ_API_KEY"); ok {
 		c.FBZAPIKey = v
+	}
+	if v, ok := lookupNonEmpty(lookup, "EP_EMBY_LINK_STYLE"); ok {
+		c.EmbyLinkStyle = v
+	}
+	if v, ok := lookupNonEmpty(lookup, "EP_LEGACY_EMBY_USERS_DB"); ok {
+		c.LegacyEmbyUsersDB = v
 	}
 	if v, ok := lookupNonEmpty(lookup, "TMDB_API_KEY"); ok {
 		c.TMDBAPIKey = v

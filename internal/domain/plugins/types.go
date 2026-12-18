@@ -1,7 +1,9 @@
 package plugins
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -237,6 +239,46 @@ type HDHiveSearchRequest struct {
 	Page      int    `json:"page,omitempty"`
 }
 
+// UnmarshalJSON tolerates a numeric tmdb_id (the web UI passes Number(id)) and
+// the legacy `keyword` field name, so the search endpoint never 400s on shape.
+func (r *HDHiveSearchRequest) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Query     string          `json:"query"`
+		Keyword   string          `json:"keyword"`
+		MediaType string          `json:"media_type"`
+		TMDBID    json.RawMessage `json:"tmdb_id"`
+		Page      int             `json:"page"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	r.Query = strings.TrimSpace(raw.Query)
+	if r.Query == "" {
+		r.Query = strings.TrimSpace(raw.Keyword)
+	}
+	r.MediaType = strings.TrimSpace(raw.MediaType)
+	r.Page = raw.Page
+	r.TMDBID = decodeJSONID(raw.TMDBID)
+	return nil
+}
+
+// decodeJSONID accepts either a JSON string or a JSON number and returns its
+// string form (empty when absent).
+func decodeJSONID(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	return strings.Trim(strings.TrimSpace(trimmed), `"`)
+}
+
 // HDHiveCheckinRequest triggers a daily HDHive checkin.
 type HDHiveCheckinRequest struct {
 	AccountID string `json:"account_id,omitempty"`
@@ -281,38 +323,6 @@ type HDHiveCheckinRecord struct {
 	DryRun       bool   `json:"dry_run"`
 	Message      string `json:"message"`
 	CreatedAt    string `json:"created_at"`
-}
-
-// ---------------- auto_expire ----------------
-
-// AutoExpirePreviewItem describes a user approaching or past expiration.
-type AutoExpirePreviewItem struct {
-	UserID    string `json:"user_id"`
-	Username  string `json:"username"`
-	Name      string `json:"name"`
-	ExpiresAt string `json:"expires_at"`
-	Expire    string `json:"expire"`
-	DaysLeft  int    `json:"days_left"`
-	Expired   bool   `json:"expired"`
-	IsDeleted bool   `json:"is_deleted"`
-	Action    string `json:"action"`
-}
-
-// AutoExpireRunRequest triggers an auto_expire notification scan.
-type AutoExpireRunRequest struct {
-	RemindDays int   `json:"remind_days,omitempty"`
-	DryRun     *bool `json:"dry_run,omitempty"`
-}
-
-// AutoExpireRunResult reports the outcome of an auto_expire run.
-type AutoExpireRunResult struct {
-	Status       string                  `json:"status"`
-	DryRun       bool                    `json:"dry_run"`
-	RemindDays   int                     `json:"remind_days"`
-	MatchedCount int                     `json:"matched_count"`
-	Notified     int                     `json:"notified"`
-	Items        []AutoExpirePreviewItem `json:"items"`
-	ExecutedAt   string                  `json:"executed_at"`
 }
 
 // ---------------- emby_restart ----------------

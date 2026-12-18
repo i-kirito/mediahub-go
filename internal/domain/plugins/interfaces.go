@@ -118,6 +118,28 @@ type HDHiveSearchItem struct {
 	PointsCost  int    `json:"points_cost"`
 	Unlocked    bool   `json:"unlocked"`
 	SourceGroup string `json:"source_group,omitempty"`
+	// Raw keeps the upstream resource object so the UI can render the fields it
+	// knows (share_size / unlock_points / video_resolution / remark / user...).
+	Raw map[string]any `json:"raw,omitempty"`
+}
+
+// HDHiveSearchCandidate is one TMDB candidate returned when a keyword query is
+// ambiguous; the UI lets the operator pick one before querying HDHive.
+type HDHiveSearchCandidate struct {
+	ID           int    `json:"id"`
+	Type         string `json:"type"`
+	Title        string `json:"title"`
+	Year         string `json:"year"`
+	Overview     string `json:"overview"`
+	PosterPath   string `json:"poster_path,omitempty"`
+	BackdropPath string `json:"backdrop_path,omitempty"`
+}
+
+// HDHiveQueryResolver is an optional extension implemented by HDHive clients
+// that can resolve a free-text query into TMDB candidates. Clients that only
+// accept a tmdb_id (e.g. the CMS gateway) implement this to keep keyword search.
+type HDHiveQueryResolver interface {
+	ResolveQuery(ctx context.Context, query string) ([]HDHiveSearchCandidate, error)
 }
 
 // HDHiveCheckinOutcome reports a live HDHive daily checkin response.
@@ -143,7 +165,7 @@ type HDHiveClient interface {
 	Unlock(ctx context.Context, req HDHiveUnlockRequest) (*HDHiveUnlockOutcome, error)
 }
 
-// NotifyMessage describes an outbound notification emitted by auto_expire or view_report.
+// NotifyMessage describes an outbound notification emitted by view_report.
 type NotifyMessage struct {
 	PluginID string         `json:"plugin_id"`
 	Target   string         `json:"target,omitempty"`
@@ -159,19 +181,19 @@ type Notifier interface {
 	Send(ctx context.Context, msg NotifyMessage) error
 }
 
-// ManagedUser represents an Emby/MediaHub user record used by auto_expire and user_backup.
+// ManagedUser represents an Emby/MediaHub user record used by user_backup.
 type ManagedUser struct {
-	UserID    string    `json:"user_id"`
-	Username  string    `json:"username"`
-	Email     string    `json:"email,omitempty"`
-	Enabled   bool      `json:"enabled"`
-	IsAdmin   bool      `json:"is_admin"`
-	ExpiresAt time.Time `json:"expires_at,omitempty"`
-	MaxConns  int       `json:"max_conns,omitempty"`
+	UserID    string         `json:"user_id"`
+	Username  string         `json:"username"`
+	Email     string         `json:"email,omitempty"`
+	Enabled   bool           `json:"enabled"`
+	IsAdmin   bool           `json:"is_admin"`
+	ExpiresAt time.Time      `json:"expires_at,omitempty"`
+	MaxConns  int            `json:"max_conns,omitempty"`
 	Policy    map[string]any `json:"policy,omitempty"`
 }
 
-// UserDirectory decouples auto_expire and user_backup from Emby/local user storage.
+// UserDirectory decouples user_backup from Emby/local user storage.
 type UserDirectory interface {
 	ListUsers(ctx context.Context) ([]ManagedUser, error)
 	RestoreUsers(ctx context.Context, users []ManagedUser, mode string) (int, error)

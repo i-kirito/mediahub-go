@@ -998,7 +998,7 @@ func TestAILLMConfigDirFallbackAndFrontendContract(t *testing.T) {
 		receivedAuth = r.Header.Get("Authorization")
 		receivedPath = r.URL.Path
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"data":[{"id":"auto/deepseek-v4.1-flash"}]}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o-mini"}]}`))
 	}))
 	defer llmOK.Close()
 
@@ -1009,11 +1009,11 @@ func TestAILLMConfigDirFallbackAndFrontendContract(t *testing.T) {
 	defer llmFail.Close()
 
 	configDir := t.TempDir()
-	const fileSecret = "sk-magpie-secret-key-4321"
+	const fileSecret = "sk-test-secret-key-4321"
 	rawCfg, err := json.Marshal(map[string]any{
-		"name":     "magpie",
+		"name":     "my-channel",
 		"base_url": llmOK.URL + "/v1",
-		"model":    "auto/deepseek-v4.1-flash",
+		"model":    "gpt-4o-mini",
 		"api_key":  fileSecret,
 	})
 	if err != nil {
@@ -1043,10 +1043,10 @@ func TestAILLMConfigDirFallbackAndFrontendContract(t *testing.T) {
 		t.Fatalf("GET /api/settings/ai-llm leaked plaintext API key!")
 	}
 	d := m["data"].(map[string]any)
-	if d["enabled"] != true || d["name"] != "magpie" || d["provider"] != "magpie" {
+	if d["enabled"] != true || d["name"] != "my-channel" || d["provider"] != "my-channel" {
 		t.Fatalf("unexpected enabled/name/provider: %v", d)
 	}
-	if d["base_url"] != llmOK.URL+"/v1" || d["model"] != "auto/deepseek-v4.1-flash" {
+	if d["base_url"] != llmOK.URL+"/v1" || d["model"] != "gpt-4o-mini" {
 		t.Fatalf("unexpected base_url/model: %v", d)
 	}
 	if d["api_key"] != "***" || d["api_key_masked"] != "sk-••••4321" || d["has_api_key"] != true || d["env_override"] != false {
@@ -1057,7 +1057,7 @@ func TestAILLMConfigDirFallbackAndFrontendContract(t *testing.T) {
 		t.Fatalf("expected 1 active_candidate, got %v", d["active_candidates"])
 	}
 	c0 := cands[0].(map[string]any)
-	if c0["name"] != "magpie" || c0["model"] != "auto/deepseek-v4.1-flash" || c0["source"] != "primary" || c0["base_url"] != llmOK.URL+"/v1" {
+	if c0["name"] != "my-channel" || c0["model"] != "gpt-4o-mini" || c0["source"] != "primary" || c0["base_url"] != llmOK.URL+"/v1" {
 		t.Fatalf("unexpected active_candidates[0]: %v", c0)
 	}
 
@@ -1073,7 +1073,7 @@ func TestAILLMConfigDirFallbackAndFrontendContract(t *testing.T) {
 		t.Fatalf("unexpected probe request path=%q auth=%q", receivedPath, receivedAuth)
 	}
 	td := m["data"].(map[string]any)
-	if td["ok"] != true || td["name"] != "magpie" || td["model"] != "auto/deepseek-v4.1-flash" || int(td["http_status"].(float64)) != 200 {
+	if td["ok"] != true || td["name"] != "my-channel" || td["model"] != "gpt-4o-mini" || int(td["http_status"].(float64)) != 200 {
 		t.Fatalf("unexpected test data payload: %v", td)
 	}
 	if _, hasLatency := td["latency_ms"]; !hasLatency {
@@ -1084,7 +1084,7 @@ func TestAILLMConfigDirFallbackAndFrontendContract(t *testing.T) {
 	rr = doReq(t, h, http.MethodPost, "/api/settings/ai-llm/test", map[string]any{
 		"name":     "failing-gateway",
 		"base_url": llmFail.URL + "/v1",
-		"model":    "auto/deepseek-v4.1-flash",
+		"model":    "gpt-4o-mini",
 		"api_key":  "***",
 	})
 	if rr.Code != http.StatusOK {
@@ -1104,13 +1104,13 @@ func TestAILLMConfigDirFallbackAndFrontendContract(t *testing.T) {
 
 	// 4. POST /api/settings/ai-llm accepts name (syncing provider when omitted), auto-enables, and preserves secret.
 	rr = doReq(t, h, http.MethodPost, "/api/settings/ai-llm", map[string]any{
-		"name":    "custom-magpie",
-		"model":   "auto/deepseek-v4.1-pro",
+		"name":    "custom-channel",
+		"model":   "gpt-4o",
 		"api_key": "",
 	})
 	m = assertStatusSuccess(t, rr, "save-ai-llm-name-preserve-key")
 	sd := m["data"].(map[string]any)
-	if sd["name"] != "custom-magpie" || sd["provider"] != "custom-magpie" || sd["enabled"] != true || sd["has_api_key"] != true || sd["api_key_masked"] != "sk-••••4321" {
+	if sd["name"] != "custom-channel" || sd["provider"] != "custom-channel" || sd["enabled"] != true || sd["has_api_key"] != true || sd["api_key_masked"] != "sk-••••4321" {
 		t.Fatalf("unexpected saved ai-llm data: %v", sd)
 	}
 	if strings.Contains(rr.Body.String(), fileSecret) {
@@ -1124,7 +1124,7 @@ func TestAILLMConfigDirFallbackAndFrontendContract(t *testing.T) {
 	rr = doReq(t, h, http.MethodGet, "/api/settings/ai-llm", nil)
 	m = assertStatusSuccess(t, rr, "get-ai-llm-empty-kv-fallback")
 	fd := m["data"].(map[string]any)
-	if fd["name"] != "magpie" || fd["has_api_key"] != true || fd["enabled"] != true {
+	if fd["name"] != "my-channel" || fd["has_api_key"] != true || fd["enabled"] != true {
 		t.Fatalf("expected fallback to gaps-ai-llm.json for empty kv entry, got %v", fd)
 	}
 
@@ -1135,7 +1135,7 @@ func TestAILLMConfigDirFallbackAndFrontendContract(t *testing.T) {
 	}{
 		{"http://127.0.0.1:3425/v1", true},
 		{"http://localhost:3425/v1", true},
-		{"http://192.168.31.216:3425/v1", true},
+		{"http://10.0.0.10:8080/v1", true},
 		{"http://10.0.0.8:8000/v1", true},
 		{"http://172.16.10.2:8000/v1", true},
 		{"https://api.openai.com/v1", false},

@@ -113,6 +113,22 @@ func (f *fakeEmbyProvider) ListMediaItems(_ context.Context, limit int) ([]EmbyM
 	return append([]EmbyMediaItem{}, f.mediaItems...), nil
 }
 
+func (f *fakeEmbyProvider) SearchMediaItems(_ context.Context, query string, limit int) ([]EmbyMediaItem, error) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]EmbyMediaItem, 0, len(f.mediaItems))
+	for _, it := range f.mediaItems {
+		if q == "" || strings.Contains(strings.ToLower(it.Name), q) {
+			out = append(out, it)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 func openTestDBManager(t *testing.T) *db.Manager {
 	t.Helper()
 	dir := t.TempDir()
@@ -420,61 +436,6 @@ func TestInsightAggregationsAndSingleflight(t *testing.T) {
 	_ = json.Unmarshal(rrLow.Body.Bytes(), &low)
 	if low.Total != 1 || low.Items[0].ItemID != "2" {
 		t.Fatalf("expected low-quality item 2, got %+v", low)
-	}
-}
-
-// ---------------- 4. Scrape History & 30-day TTL Eviction Tests ----------------
-
-func TestScrapeHistoryAnd30DayTTL(t *testing.T) {
-	mgr := openTestDBManager(t)
-	curNow := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	svc := NewService(
-		WithTelemetryDB(mgr.Telemetry.Reader, mgr.Telemetry.Writer, mgr.Telemetry.Path),
-		WithClock(func() time.Time { return curNow }),
-	)
-	_ = svc.EnsureSchema(context.Background())
-
-	// Insert an old event at now - 31 days.
-	if _, _, err := svc.RecordScrapeEvent(context.Background(), ScrapeEventInput{
-		ItemKey:   "movie:old-1",
-		EventType: "metadata_updated",
-		CreatedAt: curNow.AddDate(0, 0, -31),
-	}); err != nil {
-		t.Fatalf("insert old scrape event: %v", err)
-	}
-
-	// Recording a fresh event triggers automatic 30-day TTL eviction.
-	router := svc.Routes()
-	rrRec := doReq(t, router, http.MethodPost, "/api/scrape-history/record", map[string]any{
-		"item_key":   "movie:new-2",
-		"event_type": "tmdb_matched",
-		"detail":     map[string]any{"tmdb_id": 550, "token": "should-redact"},
-	})
-	if rrRec.Code != http.StatusOK {
-		t.Fatalf("POST /api/scrape-history/record status=%d body=%s", rrRec.Code, rrRec.Body.String())
-	}
-	var recResp struct {
-		Status      string `json:"status"`
-		PrunedCount int64  `json:"pruned_count"`
-	}
-	_ = json.Unmarshal(rrRec.Body.Bytes(), &recResp)
-	if recResp.PrunedCount != 1 {
-		t.Fatalf("expected 1 expired event pruned via 30d TTL, got %d", recResp.PrunedCount)
-	}
-
-	rrList := doReq(t, router, http.MethodGet, "/api/scrape-history/events", nil)
-	var listResp ScrapeHistoryListResponse
-	_ = json.Unmarshal(rrList.Body.Bytes(), &listResp)
-	if listResp.Total != 1 || listResp.Items[0].ItemKey != "movie:new-2" {
-		t.Fatalf("expected only movie:new-2 remaining, got %+v", listResp)
-	}
-	if strings.Contains(listResp.Items[0].DetailJSON, "should-redact") {
-		t.Fatalf("secret leaked in scrape detail_json: %s", listResp.Items[0].DetailJSON)
-	}
-
-	rrSum := doReq(t, router, http.MethodGet, "/api/scrape-history/summary", nil)
-	if rrSum.Code != http.StatusOK {
-		t.Fatalf("GET /api/scrape-history/summary status=%d", rrSum.Code)
 	}
 }
 

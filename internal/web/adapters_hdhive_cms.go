@@ -1,0 +1,214 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/gateway/cms"
+	"mediahub-go/internal/gateway/tmdb"
+)
+
+// CMSHDHiveAdapter implements plugins.HDHiveClient on top of the CMS-owned
+// HDHive credential gateway (/api/hdhive/proxy). MediaHub never stores the
+// OAuth token itself — CMS stays the sole owner of the credential.
+//
+// The CMS gateway only accepts tmdb_id searches, so keyword queries are first
+// resolved to TMDB candidates (ResolveQuery) before hitting the gateway.
+type CMSHDHiveAdapter struct {
+	cms  cms.Client
+	tmdb *tmdb.HTTPClient
+}
+
+// NewCMSHDHiveAdapter wires the CMS HDHive gateway with the TMDB search client.
+func NewCMSHDHiveAdapter(cmsClient cms.Client, tmdbClient *tmdb.HTTPClient) *CMSHDHiveAdapter {
+	return &CMSHDHiveAdapter{cms: cmsClient, tmdb: tmdbClient}
+}
+
+func (a *CMSHDHiveAdapter) Configured() bool {
+	return a != nil && a.cms != nil && a.cms.Configured()
+}
+
+// ResolveQuery turns a free-text title into TMDB movie/tv candidates.
+func (a *CMSHDHiveAdapter) ResolveQuery(ctx context.Context, query string) ([]plugins.HDHiveSearchCandidate, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	if a.tmdb == nil || !a.tmdb.Configured() {
+		return nil, fmt.Errorf("tmdb client is not configured")
+	}
+	resp, err := a.tmdb.SearchMulti(ctx, q, 1)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]plugins.HDHiveSearchCandidate, 0, 6)
+	for _, it := range resp.Results {
+		mt := strings.ToLower(strings.TrimSpace(it.MediaType))
+		if mt != "movie" && mt != "tv" {
+			continue
+		}
+		title := strings.TrimSpace(it.Title)
+		if title == "" {
+			title = strings.TrimSpace(it.Name)
+		}
+		date := strings.TrimSpace(it.ReleaseDate)
+		if mt == "tv" {
+			date = strings.TrimSpace(it.FirstAirDate)
+		}
+		year := ""
+		if len(date) >= 4 {
+			year = date[:4]
+		}
+		out = append(out, plugins.HDHiveSearchCandidate{
+			ID:           it.ID,
+			Type:         mt,
+			Title:        title,
+			Year:         year,
+			Overview:     it.Overview,
+			PosterPath:   it.PosterPath,
+			BackdropPath: it.BackdropPath,
+		})
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// Search queries HDHive resources for a TMDB id through the CMS gateway.
+func (a *CMSHDHiveAdapter) Search(ctx context.Context, req plugins.HDHiveSearchRequest) ([]plugins.HDHiveSearchItem, error) {
+	if !a.Configured() {
+		return nil, cms.ErrNotConfigured
+	}
+	tmdbID := strings.TrimSpace(req.TMDBID)
+	if tmdbID == "" {
+		return []plugins.HDHiveSearchItem{}, nil
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(req.MediaType))
+	if mediaType != "tv" && mediaType != "movie" {
+		mediaType = "movie"
+	}
+	resp, err := a.cms.HDHiveProxy(ctx, "resources", map[string]any{
+		"resource_type": mediaType,
+		"tmdb_id":       tmdbID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return hdhiveItemsFromProxy(resp, mediaType, tmdbID), nil
+}
+
+// Unlock unlocks one HDHive resource through the CMS gateway.
+func (a *CMSHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
+	if !a.Configured() {
+		return nil, cms.ErrNotConfigured
+	}
+	slug := strings.TrimSpace(req.Slug)
+	if slug == "" {
+		return nil, fmt.Errorf("%w: slug is required", plugins.ErrInvalidArgument)
+	}
+	resp, err := a.cms.HDHiveProxy(ctx, "unlock", map[string]any{"slug": slug})
+	if err != nil {
+		return nil, err
+	}
+	out := &plugins.HDHiveUnlockOutcome{Success: true, Message: hdhiveStr(resp, "message")}
+	if data, ok := resp["data"].(map[string]any); ok {
+		out.ShareURL = hdhiveStr(data, "url")
+		if out.ShareURL == "" {
+			out.ShareURL = hdhiveStr(data, "full_url")
+		}
+		// Share URLs sometimes arrive with a trailing "#" fragment; strip it so the
+		// access code lands in the query string, and never duplicate an existing
+		// password parameter.
+		if i := strings.Index(out.ShareURL, "#"); i >= 0 {
+			out.ShareURL = out.ShareURL[:i]
+		}
+		if ac := hdhiveStr(data, "access_code"); ac != "" && out.ShareURL != "" && !strings.Contains(out.ShareURL, "password=") {
+			sep := "?"
+			if strings.Contains(out.ShareURL, "?") {
+				sep = "&"
+			}
+			out.ShareURL += sep + "password=" + ac
+		}
+	}
+	return out, nil
+}
+
+// Checkin is intentionally unsupported: the CMS gateway exposes no checkin op.
+func (a *CMSHDHiveAdapter) Checkin(ctx context.Context, accountID, mode string) (*plugins.HDHiveCheckinOutcome, error) {
+	return nil, fmt.Errorf("hdhive checkin is not supported through the CMS gateway")
+}
+
+// hdhiveItemsFromProxy maps the CMS gateway's resource list into typed items,
+// keeping the raw object so the UI can render its richer fields.
+func hdhiveItemsFromProxy(resp map[string]any, mediaType, tmdbID string) []plugins.HDHiveSearchItem {
+	var data []any
+	switch v := resp["data"].(type) {
+	case []any:
+		data = v
+	case map[string]any:
+		if list, ok := v["list"].([]any); ok {
+			data = list
+		}
+	}
+	items := make([]plugins.HDHiveSearchItem, 0, len(data))
+	for _, entry := range data {
+		raw, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		item := plugins.HDHiveSearchItem{
+			Slug:        hdhiveStr(raw, "slug"),
+			ResourceID:  hdhiveStr(raw, "resource_id", "id"),
+			Title:       hdhiveStr(raw, "title"),
+			MediaType:   mediaType,
+			TMDBID:      tmdbID,
+			Size:        hdhiveStr(raw, "share_size", "size"),
+			PointsCost:  hdhiveInt(raw, "unlock_points"),
+			Unlocked:    hdhiveBool(raw, "is_unlocked"),
+			SourceGroup: hdhiveStr(raw, "source_group", "remark"),
+			Raw:         raw,
+		}
+		if mt := hdhiveStr(raw, "media_type", "type"); mt != "" {
+			item.MediaType = mt
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func hdhiveStr(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func hdhiveInt(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case int:
+			return v
+		case int64:
+			return int(v)
+		case float64:
+			return int(v)
+		}
+	}
+	return 0
+}
+
+func hdhiveBool(m map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		if v, ok := m[k].(bool); ok {
+			return v
+		}
+	}
+	return false
+}

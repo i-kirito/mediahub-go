@@ -27,10 +27,16 @@ func (s *Service) ListUsers(ctx context.Context, f UserListFilter) (map[string]a
 
 	var warnings []string
 	var embyUsers []EmbyUser
+	// embyAuthoritative marks a successful listing from the active media server
+	// (FBZ). In that case users_meta rows for IDs the server no longer knows are
+	// leftovers from the previous Emby instance and must not be listed.
+	var embyAuthoritative bool
 	if s.emby != nil && s.emby.Configured() {
 		embyUsers, err = s.emby.ListUsers(ctx)
 		if err != nil {
 			warnings = append(warnings, "emby_list_users: "+err.Error())
+		} else {
+			embyAuthoritative = true
 		}
 	} else {
 		warnings = append(warnings, "emby provider not configured")
@@ -48,6 +54,11 @@ func (s *Service) ListUsers(ctx context.Context, f UserListFilter) (map[string]a
 	}
 	for uid, m := range metaMap {
 		if _, exists := merged[uid]; !exists {
+			if embyAuthoritative {
+				// The 用户管理 page reads the active server; orphaned governance
+				// records for retired users stay in the table but are not listed.
+				continue
+			}
 			merged[uid] = mergeUserRecord(nil, &m, now)
 		}
 	}
@@ -93,7 +104,9 @@ func (s *Service) ListUsers(ctx context.Context, f UserListFilter) (map[string]a
 
 	total := len(items)
 	var page []ManagedUser
-	if offset < total {
+	if f.All {
+		page = items
+	} else if offset < total {
 		end := offset + limit
 		if end > total {
 			end = total
@@ -109,6 +122,10 @@ func (s *Service) ListUsers(ctx context.Context, f UserListFilter) (map[string]a
 		"total":  total,
 		"limit":  limit,
 		"offset": offset,
+	}
+	if f.All {
+		resp["limit"] = total
+		resp["offset"] = 0
 	}
 	if len(warnings) > 0 {
 		resp["warnings"] = warnings

@@ -15,31 +15,32 @@ import (
 
 // RefinerSubscribeRule represents a persisted auto-upgrade subscription rule.
 type RefinerSubscribeRule struct {
-	ID          int64          `json:"id"`
-	Name        string         `json:"name"`
-	Enabled     bool           `json:"enabled"`
-	Config      map[string]any `json:"config"`
-	CreatedAt   string         `json:"created_at"`
-	UpdatedAt   string         `json:"updated_at"`
+	ID        int64          `json:"id"`
+	Name      string         `json:"name"`
+	Enabled   bool           `json:"enabled"`
+	Config    map[string]any `json:"config"`
+	CreatedAt string         `json:"created_at"`
+	UpdatedAt string         `json:"updated_at"`
 }
 
 // RefinerSubscribeReview represents a pending/resolved candidate upgrade awaiting approval.
 type RefinerSubscribeReview struct {
-	ID         int64          `json:"id"`
-	RuleID     int64          `json:"rule_id"`
-	ItemID     string         `json:"item_id"`
-	Title      string         `json:"title"`
-	Status     string         `json:"status"` // pending, approved, rejected, ignored
-	Payload    map[string]any `json:"payload"`
-	CreatedAt  string         `json:"created_at"`
-	UpdatedAt  string         `json:"updated_at"`
+	ID        int64          `json:"id"`
+	RuleID    int64          `json:"rule_id"`
+	ItemID    string         `json:"item_id"`
+	Title     string         `json:"title"`
+	Status    string         `json:"status"` // pending, approved, rejected, ignored
+	Payload   map[string]any `json:"payload"`
+	CreatedAt string         `json:"created_at"`
+	UpdatedAt string         `json:"updated_at"`
 }
 
 // MountRefinerCompatRoutes mounts all 26 legacy Refiner routes inside library.MountRoutes.
 // Caller applies CSRF + RequireAdmin middleware.
 func (s *Service) MountRefinerCompatRoutes(r chi.Router) {
-	// Scan & Items (3)
+	// Scan & Items (4)
 	r.Get("/api/refiner/scan/status", s.handleRefinerScanStatus)
+	r.Post("/api/refiner/scan/start", s.handleRefinerScanStart)
 	r.Get("/api/refiner/scan/items", s.handleRefinerScanItems)
 	r.Post("/api/refiner/items/{item_id}/upgrade", s.handleRefinerItemUpgrade)
 
@@ -128,38 +129,230 @@ func (s *Service) ensureRefinerCompatSchema(ctx context.Context) error {
 
 func (s *Service) handleRefinerScanStatus(w http.ResponseWriter, r *http.Request) {
 	itemsResp, _ := s.ListRefinerItems(r.Context(), RefinerItemFilter{Limit: 1})
+	st := &s.refinerScan
+	st.mu.Lock()
+	scanning := st.scanning
+	scanned, total := st.scannedCount, st.totalCount
+	lastError := st.lastError
+	elapsed := 0
+	if !st.startedAt.IsZero() {
+		end := s.nowFn()
+		if !scanning && !st.finishedAt.IsZero() {
+			end = st.finishedAt
+		}
+		if secs := int(end.Sub(st.startedAt).Seconds()); secs > 0 {
+			elapsed = secs
+		}
+	}
+	st.mu.Unlock()
+
+	if !scanning {
+		// The scan goroutine clears its counters when it finishes; fall back to the
+		// indexed row count so the UI does not render "0/0" after a completed scan.
+		if total == 0 {
+			total = itemsResp.Total
+		}
+		if scanned == 0 {
+			scanned = itemsResp.Total
+		}
+	}
+
+	progress := 100
+	if scanning {
+		progress = 0
+		if total > 0 {
+			progress = scanned * 100 / total
+			if progress > 100 {
+				progress = 100
+			}
+		}
+	}
+	data := map[string]any{
+		"is_scanning":     scanning,
+		"progress":        progress,
+		"scanned_count":   scanned,
+		"total_count":     total,
+		"elapsed_seconds": elapsed,
+		"total":           itemsResp.Total,
+		"upgradable":      itemsResp.Total,
+		"dry_run":         s.dryRun,
+	}
+	if lastError != "" {
+		data["last_error"] = lastError
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   data,
+	})
+}
+
+// handleRefinerScanStart implements POST /api/refiner/scan/start (legacy
+// refiner_engine "Start Scan"). The frontend (refiner-static/dashboard.js)
+// starts the scan, then polls scan/status for {is_scanning, progress,
+// scanned_count, total_count, elapsed_seconds}. A second start while running
+// must answer 400 with a message containing "进行中" (the frontend special-
+// cases that string as a warning). The scan runs detached from the request
+// with a bounded timeout.
+func (s *Service) handleRefinerScanStart(w http.ResponseWriter, r *http.Request) {
+	if s.emby == nil || !s.emby.Configured() {
+		// FE reads json.detail || json.message; mirror both plus error/code.
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"status": "error", "code": "emby_not_configured",
+			"error": "Emby 未配置，无法启动质量扫描", "message": "Emby 未配置，无法启动质量扫描",
+		})
+		return
+	}
+	var body struct {
+		ExcludedLibraries []string `json:"excluded_libraries"`
+	}
+	_ = decodeOptionalJSON(r, &body)
+
+	st := &s.refinerScan
+	st.mu.Lock()
+	if st.scanning {
+		st.mu.Unlock()
+		// FE special-cases 400 + message containing 进行中 as a warning toast.
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"status": "error", "code": "scan_in_progress",
+			"error": "质量扫描已在进行中，请等待完成", "message": "质量扫描已在进行中，请等待完成",
+		})
+		return
+	}
+	st.scanning = true
+	st.startedAt = s.nowFn().UTC()
+	st.finishedAt = time.Time{}
+	st.scannedCount = 0
+	st.totalCount = 0
+	st.lastError = ""
+	st.mu.Unlock()
+
+	scanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	go func() {
+		defer cancel()
+		err := s.syncRefinerItemsFromEmbyEx(scanCtx, body.ExcludedLibraries, func(scanned, total int) {
+			st.mu.Lock()
+			st.scannedCount = scanned
+			st.totalCount = total
+			st.mu.Unlock()
+		})
+		st.mu.Lock()
+		st.scanning = false
+		st.finishedAt = s.nowFn().UTC()
+		if err != nil {
+			st.lastError = err.Error()
+			if s.logger != nil {
+				s.logger.WarnRateLimited(context.Background(), "refiner_scan", "refiner quality scan failed", "error", err.Error())
+			}
+		}
+		st.mu.Unlock()
+	}()
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"data": map[string]any{
-			"is_scanning": false,
-			"progress":    100,
-			"total":       itemsResp.Total,
-			"upgradable":  itemsResp.Total,
-			"dry_run":     s.dryRun,
+			"is_scanning": true,
+			"progress":    0,
+			"message":     "质量扫描已启动",
 		},
 	})
 }
 
+// handleRefinerScanItems serves the quality-wash list. The page reads
+// data.items / data.total / data.summary and renders item.emby_id / item.name /
+// item.quality_score, so the envelope must match that contract (it previously
+// returned a bare array and the page always looked empty).
 func (s *Service) handleRefinerScanItems(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	filter := RefinerItemFilter{
-		Search:      firstNonEmpty(q.Get("q"), q.Get("search")),
-		StorageType: strings.TrimSpace(q.Get("storage_type")),
-		UpgradeOnly: strings.EqualFold(strings.TrimSpace(q.Get("upgrade_only")), "true"),
-		Limit:       parseIntQuery(r, "limit", defaultPageLimit),
-		Offset:      parseIntQuery(r, "offset", 0),
+	page := parseIntQuery(r, "page", 1)
+	if page < 1 {
+		page = 1
 	}
-	resp, err := s.ListRefinerItems(r.Context(), filter)
+	pageSize := parseIntQuery(r, "page_size", 0)
+	if pageSize <= 0 {
+		pageSize = parseIntQuery(r, "limit", defaultPageLimit)
+	}
+	pageSize = clampLimit(pageSize, 30, maxPageLimit)
+
+	query := RefinerScanQuery{
+		MinScore:   parseIntQuery(r, "min_score", 0),
+		MaxScore:   refinerScanMaxScore(r),
+		Resolution: strings.ToLower(strings.TrimSpace(q.Get("resolution"))),
+		VideoCodec: strings.ToLower(strings.TrimSpace(q.Get("video_codec"))),
+		VideoRange: strings.ToLower(strings.TrimSpace(q.Get("video_range"))),
+		Anomaly:    strings.ToLower(strings.TrimSpace(q.Get("anomaly"))),
+		Search:     firstNonEmpty(q.Get("search"), q.Get("q")),
+		SortDesc:   strings.EqualFold(strings.TrimSpace(q.Get("sort_order")), "desc"),
+		Limit:      pageSize,
+		Offset:     (page - 1) * pageSize,
+	}
+
+	items, total, err := s.store.ListRefinerScanItems(r.Context(), query)
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
+	summary, err := s.store.RefinerScanSummary(r.Context())
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	uiItems := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		uiItems = append(uiItems, map[string]any{
+			"emby_id":           it.ItemID,
+			"name":              it.Title,
+			"path":              it.FilePath,
+			"library_name":      it.LibraryName,
+			"media_type":        it.MediaType,
+			"resolution":        it.Resolution,
+			"video_codec":       it.VideoCodec,
+			"audio_codec":       it.AudioCodec,
+			"video_range":       refinerVideoRangeLabel(it),
+			"quality_score":     it.Score,
+			"is_anomaly":        refinerItemIsAnomaly(it),
+			"size_bytes":        it.SizeBytes,
+			"bitrate":           it.Bitrate,
+			"target_quality":    it.TargetQuality,
+			"current_quality":   it.CurrentQuality,
+			"upgrade_candidate": it.UpgradeCandidate,
+		})
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
-		"items":  resp.Items,
-		"data":   resp.Items,
-		"total":  resp.Total,
+		"items":  uiItems,
+		"total":  total,
+		"data": map[string]any{
+			"items":     uiItems,
+			"total":     total,
+			"page":      page,
+			"page_size": pageSize,
+			"summary":   summary,
+		},
 	})
+}
+
+// refinerScanMaxScore treats the UI's "100" ceiling as unbounded: stored scores
+// can legitimately exceed 100 (e.g. 112 for a 4K DV release), and the page's
+// 0-100 slider must still show every indexed item.
+func refinerScanMaxScore(r *http.Request) int {
+	v := parseIntQuery(r, "max_score", 100)
+	if v >= 100 {
+		return 1 << 30
+	}
+	return v
+}
+
+// refinerVideoRangeLabel maps stored HDR flags to the badge strings the page expects.
+func refinerVideoRangeLabel(it RefinerItem) string {
+	if it.HasDoVi {
+		return "Dolby Vision"
+	}
+	if it.HasHDR {
+		return "HDR10"
+	}
+	return "SDR"
 }
 
 func (s *Service) handleRefinerItemUpgrade(w http.ResponseWriter, r *http.Request) {
@@ -192,20 +385,43 @@ func (s *Service) handleRefinerItemUpgrade(w http.ResponseWriter, r *http.Reques
 // ---------------- Search ----------------
 
 func (s *Service) handleRefinerSearchAll(w http.ResponseWriter, r *http.Request) {
+	keyword := strings.TrimSpace(firstNonEmpty(r.URL.Query().Get("keyword"), r.URL.Query().Get("q")))
+	resources, err := s.searchRefinerResources(r.Context(), keyword)
+	errors := map[string]any{"moviepilot": "本版未接入 MoviePilot 搜索，请在影巢结果中选择"}
+	if err != nil {
+		errors["hdhive"] = err.Error()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "success",
-		"source":  "all",
-		"data":    []any{},
-		"results": []any{},
+		"status": "success",
+		"source": "all",
+		"data": map[string]any{
+			"moviepilot": []any{},
+			"hdhive":     resources,
+			"errors":     errors,
+		},
+		"items":   resources,
+		"results": resources,
 	})
 }
 
 func (s *Service) handleRefinerSearchHDHive(w http.ResponseWriter, r *http.Request) {
+	keyword := strings.TrimSpace(firstNonEmpty(r.URL.Query().Get("keyword"), r.URL.Query().Get("q")))
+	resources, err := s.searchRefinerResources(r.Context(), keyword)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "success",
+			"source":  "hdhive",
+			"data":    []any{},
+			"results": []any{},
+			"errors":  map[string]any{"hdhive": err.Error()},
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"source":  "hdhive",
-		"data":    []any{},
-		"results": []any{},
+		"data":    resources,
+		"results": resources,
 	})
 }
 
@@ -217,12 +433,84 @@ func (s *Service) handleRefinerSearchSource(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "不支持的搜索来源"})
 		return
 	}
+	if source == "moviepilot" || source == "mp" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "success",
+			"source":  source,
+			"data":    []any{},
+			"results": []any{},
+			"errors":  map[string]any{"moviepilot": "本版未接入 MoviePilot 搜索"},
+		})
+		return
+	}
+	keyword := strings.TrimSpace(firstNonEmpty(r.URL.Query().Get("keyword"), r.URL.Query().Get("q")))
+	resources, err := s.searchRefinerResources(r.Context(), keyword)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "success",
+			"source":  source,
+			"data":    []any{},
+			"results": []any{},
+			"errors":  map[string]any{"hdhive": err.Error()},
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"source":  source,
-		"data":    []any{},
-		"results": []any{},
+		"data":    resources,
+		"results": resources,
 	})
+}
+
+// searchRefinerResources resolves the keyword through the injected 影巢 searcher.
+func (s *Service) searchRefinerResources(ctx context.Context, keyword string) ([]map[string]any, error) {
+	out := make([]map[string]any, 0)
+	if strings.TrimSpace(keyword) == "" {
+		return out, errors.New("请输入搜索关键词")
+	}
+	if s.refinerSearcher == nil {
+		return out, errors.New("影巢搜索未配置，请先在插件中心启用影巢插件")
+	}
+	items, err := s.refinerSearcher.SearchRefinerResources(ctx, keyword)
+	if err != nil {
+		return out, err
+	}
+	for _, it := range items {
+		out = append(out, map[string]any{
+			"title":            it.Title,
+			"share_size":       it.Size,
+			"size":             it.SizeBytes,
+			"seeders":          it.Seeders,
+			"resolution":       it.Resolution,
+			"video_resolution": it.VideoResolution,
+			"source":           it.Source,
+			"remark":           it.Remark,
+			"is_unlocked":      it.IsUnlocked,
+			"unlock_points":    it.UnlockPoints,
+			"pan_type":         it.PanType,
+			"slug":             it.Slug,
+			"resource_url":     it.ResourceURL,
+			"page_url":         it.PageURL,
+			"media_type":       it.MediaType,
+			"tmdb_id":          it.TMDBID,
+		})
+	}
+	return out, nil
+}
+
+// asString tolerates JSON numbers/strings when reading optional body fields.
+func asString(v any) string {
+	switch typed := v.(type) {
+	case string:
+		return typed
+	case float64:
+		return strconv.FormatFloat(typed, 'f', -1, 64)
+	case json.Number:
+		return typed.String()
+	default:
+		return ""
+	}
 }
 
 // ---------------- Download ----------------
@@ -257,10 +545,26 @@ func (s *Service) handleRefinerDownloadMP(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// handleRefinerDownloadHDHive unlocks an 影巢 resource and transfers it into the
+// 115 library. The page calls it with query params and no body, so query params
+// are the primary source (a JSON body is still accepted).
 func (s *Service) handleRefinerDownloadHDHive(w http.ResponseWriter, r *http.Request) {
-	var body map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
+	q := r.URL.Query()
+	resourceID := strings.TrimSpace(firstNonEmpty(q.Get("resource_id"), q.Get("slug"), q.Get("url")))
+	planID := strings.TrimSpace(firstNonEmpty(q.Get("plan_id"), q.Get("plan")))
+	if resourceID == "" {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body != nil {
+			resourceID = strings.TrimSpace(firstNonEmpty(asString(body["resource_id"]), asString(body["slug"]), asString(body["url"])))
+			planID = strings.TrimSpace(firstNonEmpty(planID, asString(body["plan_id"])))
+		}
+	}
+	if resourceID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "缺少资源标识"})
+		return
+	}
+	if s.refinerTransferer == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "error", "message": "影巢转存未配置，请检查影巢插件与 115 配置"})
 		return
 	}
 	if !s.dryRun && s.cloud115 != nil && s.cloud115.Configured() {
@@ -269,10 +573,21 @@ func (s *Service) handleRefinerDownloadHDHive(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
+	res, err := s.refinerTransferer.TransferRefinerResource(r.Context(), resourceID, planID)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"status": "error", "message": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"dry_run": s.dryRun,
-		"message": "已提交影巢转存任务",
+		"message": firstNonEmpty(res.Message, "已提交影巢转存任务"),
+		"data": map[string]any{
+			"share_url":    res.ShareURL,
+			"target_cid":   res.TargetCID,
+			"file_ids":     res.FileIDs,
+			"strm_rebuilt": res.StrmRebuilt,
+		},
 	})
 }
 

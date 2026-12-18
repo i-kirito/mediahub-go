@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/gateway/telegram"
 	"mediahub-go/internal/gateway/wecom"
 	"mediahub-go/internal/platform/db"
@@ -75,6 +76,10 @@ type Config struct {
 	TGChatID string
 	// EmbyLinkBase is the normalized public Emby URL for clickable links inside notifications.
 	EmbyLinkBase string
+	// EmbyLinkStyle selects the media-server web UI the notification links target
+	// ("emby" hash router, "fbz" history-mode SPA, or "auto" to detect). Empty
+	// defaults to auto-detection at construction time via the configured base.
+	EmbyLinkStyle string
 
 	// Feature toggles mirrored from config.json (nil defaults preserve legacy/test behavior).
 	EnableNotify        *bool
@@ -168,6 +173,8 @@ type pendingDeleteTask struct {
 	chatID    string
 	messageID int64
 	deleteAt  time.Time
+	createdAt time.Time
+	attempts  int
 	timer     *time.Timer
 }
 
@@ -203,14 +210,16 @@ type Service struct {
 	logger          *logx.Logger
 	nowFn           func() time.Time
 
-	tgChatID        string
-	libBlockedIDs   map[string]struct{}
-	libBlockedNames []string
-	libMosaicIDs    map[string]struct{}
-	pbExcludedIDs   map[string]struct{}
-	pbExcludedNames []string
-	debounceWindow  time.Duration
-	deleteAfter     time.Duration
+	tgChatID         string
+	libBlockedIDs    map[string]struct{}
+	libBlockedNames  []string
+	libMosaicIDs     map[string]struct{}
+	pbExcludedIDs    map[string]struct{}
+	pbExcludedNames  []string
+	debounceWindow   time.Duration
+	deleteAfter      time.Duration
+	deleteRetryDelay time.Duration
+	embyLinkStyle    emby.EmbyLinkStyle
 
 	mu             sync.Mutex
 	closed         bool
@@ -304,31 +313,42 @@ func NewEngine(cfg Config, deps Dependencies) *Service {
 		cfgCopy.NotifyGroups = cloneChannelTargets(cfg.NotifyGroups)
 	}
 	cfgCopy.TGChatID = strings.TrimSpace(cfg.TGChatID)
+	// Resolve the notification link style once. "auto" cannot be detected here
+	// (no server client); main.go resolves the concrete style from /System/Info
+	// and passes it in, so auto degrades to the Emby hash-router style.
+	linkStyle := emby.NormalizeEmbyLinkStyle(cfg.EmbyLinkStyle)
+	if linkStyle == emby.EmbyLinkStyleAuto {
+		linkStyle = emby.EmbyLinkStyleEmby
+	}
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 
-	return &Service{
-		cfg:             cfgCopy,
-		tg:              deps.Telegram,
-		wecom:           deps.WeCom,
-		mediaLookup:     deps.MediaLookup,
-		telemetry:       deps.Telemetry,
-		mediahub:        deps.MediaHub,
-		logger:          deps.Logger,
-		nowFn:           nowFn,
-		tgChatID:        cfgCopy.TGChatID,
-		libBlockedIDs:   libBlockedIDs,
-		libBlockedNames: libBlockedNames,
-		libMosaicIDs:    libMosaicIDs,
-		pbExcludedIDs:   pbExcludedIDs,
-		pbExcludedNames: pbExcludedNames,
-		debounceWindow:  debounce,
-		deleteAfter:     deleteAfter,
-		batches:         make(map[string]*episodeBatch),
-		pendingDeletes:  make(map[uint64]*pendingDeleteTask),
-		bgCtx:           bgCtx,
-		bgCancel:        bgCancel,
+	svc := &Service{
+		cfg:              cfgCopy,
+		tg:               deps.Telegram,
+		wecom:            deps.WeCom,
+		mediaLookup:      deps.MediaLookup,
+		telemetry:        deps.Telemetry,
+		mediahub:         deps.MediaHub,
+		logger:           deps.Logger,
+		nowFn:            nowFn,
+		tgChatID:         cfgCopy.TGChatID,
+		libBlockedIDs:    libBlockedIDs,
+		libBlockedNames:  libBlockedNames,
+		libMosaicIDs:     libMosaicIDs,
+		pbExcludedIDs:    pbExcludedIDs,
+		pbExcludedNames:  pbExcludedNames,
+		debounceWindow:   debounce,
+		deleteAfter:      deleteAfter,
+		deleteRetryDelay: 30 * time.Second,
+		embyLinkStyle:    linkStyle,
+		batches:          make(map[string]*episodeBatch),
+		pendingDeletes:   make(map[uint64]*pendingDeleteTask),
+		bgCtx:            bgCtx,
+		bgCancel:         bgCancel,
 	}
+	svc.initDeleteQueue()
+	return svc
 }
 
 func normalizeIDSet(ids []string) map[string]struct{} {
@@ -624,7 +644,15 @@ func isIgnoredNoiseEvent(eventType string) bool {
 		"system.updateavailable",
 		"plugins.plugininstalled",
 		"plugins.pluginupdated",
-		"plugins.pluginuninstalled":
+		"plugins.pluginuninstalled",
+		EventFBZSeriesBatchDigest,
+		EventFBZLibraryDigest,
+		"library.scan.started",
+		"library.scan.completed",
+		"library.scan.digest",
+		"library.scan.failed",
+		"metadata.refresh.failed",
+		"security.login.locked":
 		return true
 	default:
 		return false
@@ -954,10 +982,16 @@ func (s *Service) deliverSingleLibraryNew(ctx context.Context, ev *Event) Dispat
 		parseMode = "HTML"
 	}
 	linkID := strings.TrimSpace(ev.ItemID)
+	linkType := strings.TrimSpace(ev.ItemType)
+	if strings.EqualFold(ev.ItemType, "Episode") && strings.TrimSpace(ev.SeriesID) != "" {
+		linkID = strings.TrimSpace(ev.SeriesID)
+		linkType = "Series"
+	}
 	if enriched != nil && enriched.SeriesID != "" && (strings.EqualFold(ev.ItemType, "Episode") || strings.EqualFold(ev.ItemType, "Series")) {
 		linkID = enriched.SeriesID
+		linkType = "Series"
 	}
-	replyMarkup := buildEmbyInlineButtonMarkup(s.embyLinkBase(), linkID)
+	replyMarkup := s.buildEmbyInlineButtonMarkup(linkID, linkType)
 	var posterBytes []byte
 	posterFilename := ""
 	if enriched != nil && len(enriched.PosterBytes) > 0 {
@@ -1017,13 +1051,16 @@ func (s *Service) deliverEpisodeBatch(ctx context.Context, batch *episodeBatch) 
 		parseMode = "HTML"
 	}
 	linkID := strings.TrimSpace(batch.seriesID)
+	linkType := "Series"
 	if linkID == "" {
 		linkID = strings.TrimSpace(batch.itemID)
+		linkType = "Episode"
 	}
 	if enriched != nil && enriched.SeriesID != "" {
 		linkID = enriched.SeriesID
+		linkType = "Series"
 	}
-	replyMarkup := buildEmbyInlineButtonMarkup(s.embyLinkBase(), linkID)
+	replyMarkup := s.buildEmbyInlineButtonMarkup(linkID, linkType)
 	var posterBytes []byte
 	posterFilename := ""
 	if enriched != nil && len(enriched.PosterBytes) > 0 {
@@ -1034,8 +1071,8 @@ func (s *Service) deliverEpisodeBatch(ctx context.Context, batch *episodeBatch) 
 	s.dispatchLibraryMessage(ctx, SourceEmby, EventLibraryNew, batch.seriesName, msg, parseMode, "episode", batch.posterURL, posterBytes, posterFilename, hasSpoiler, replyMarkup)
 }
 
-func buildEmbyInlineButtonMarkup(embyLinkBase, itemID string) map[string]any {
-	link := buildEmbyItemLink(embyLinkBase, itemID)
+func (s *Service) buildEmbyInlineButtonMarkup(itemID, itemType string) map[string]any {
+	link := buildEmbyItemLink(s.embyLinkBase(), itemID, itemType, s.embyLinkStyle)
 	if link == "" {
 		return nil
 	}
@@ -1419,6 +1456,13 @@ func (s *Service) dispatchMessageWithMode(ctx context.Context, source, eventType
 }
 
 func (s *Service) scheduleTelegramDelete(chatID string, messageID int64) {
+	now := s.nowFn().UTC()
+	deleteAt := now.Add(s.deleteAfter)
+	s.persistPendingDelete(chatID, messageID, deleteAt, now)
+	s.schedulePendingDelete(chatID, messageID, deleteAt, now, 0, s.deleteAfter)
+}
+
+func (s *Service) schedulePendingDelete(chatID string, messageID int64, deleteAt, createdAt time.Time, attempts int, delay time.Duration) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -1430,9 +1474,14 @@ func (s *Service) scheduleTelegramDelete(chatID string, messageID int64) {
 		id:        taskID,
 		chatID:    chatID,
 		messageID: messageID,
-		deleteAt:  s.nowFn().UTC().Add(s.deleteAfter),
+		deleteAt:  deleteAt,
+		createdAt: createdAt,
+		attempts:  attempts,
 	}
-	task.timer = time.AfterFunc(s.deleteAfter, func() {
+	if delay < 0 {
+		delay = 0
+	}
+	task.timer = time.AfterFunc(delay, func() {
 		s.executeTelegramDelete(taskID)
 	})
 	s.pendingDeletes[taskID] = task
@@ -1468,8 +1517,10 @@ func (s *Service) executeTelegramDelete(taskID uint64) {
 				"error", err.Error(),
 			)
 		}
+		s.handleTelegramDeleteFailure(task, err)
 		return
 	}
+	s.removePendingDeleteRow(task.chatID, task.messageID)
 	s.mu.Lock()
 	s.stats.Deleted++
 	s.mu.Unlock()
@@ -1478,6 +1529,28 @@ func (s *Service) executeTelegramDelete(taskID uint64) {
 			"message_id", task.messageID,
 		)
 	}
+}
+
+func (s *Service) handleTelegramDeleteFailure(task *pendingDeleteTask, err error) {
+	if isPermanentTelegramDeleteError(err) || s.nowFn().UTC().Sub(task.createdAt) > pendingDeleteRetention {
+		s.removePendingDeleteRow(task.chatID, task.messageID)
+		return
+	}
+
+	attempts := task.attempts + 1
+	s.updatePendingDeleteAttempts(task.chatID, task.messageID, attempts)
+	if attempts >= pendingDeleteMaxAttempts {
+		if s.logger != nil {
+			s.logger.Warn("notify auto-delete giving up after retries",
+				"message_id", task.messageID,
+				"attempts", attempts,
+			)
+		}
+		s.removePendingDeleteRow(task.chatID, task.messageID)
+		return
+	}
+
+	s.schedulePendingDelete(task.chatID, task.messageID, task.deleteAt, task.createdAt, attempts, s.deleteRetryDelay)
 }
 
 func (s *Service) scheduleDryRunDelete(title string) {
@@ -1570,20 +1643,20 @@ func (s *Service) StatusSnapshot() map[string]any {
 	s.cfgMu.RUnlock()
 
 	return map[string]any{
-		"domain":                       DomainName,
-		"dry_run":                      s.cfg.DryRun,
-		"episode_debounce_seconds":     int64(s.debounceWindow.Seconds()),
-		"delete_after_seconds":         int64(s.deleteAfter.Seconds()),
-		"blocked_library_ids":          blockedIDs,
-		"blocked_library_names":        blockedNames,
-		"mosaic_library_ids":           mosaicIDs,
-		"playback_excluded_ids":        pbExcludedIDs,
-		"pending_episode_batches":      pendingBatches,
-		"pending_auto_deletes":         pendingDeletes,
-		"telegram_configured":          s.tg != nil && s.tg.Configured(),
-		"wecom_configured":             s.wecom != nil && s.wecom.Configured(),
-		"stats":                        stats,
-		"recent_deliveries":            recent,
+		"domain":                   DomainName,
+		"dry_run":                  s.cfg.DryRun,
+		"episode_debounce_seconds": int64(s.debounceWindow.Seconds()),
+		"delete_after_seconds":     int64(s.deleteAfter.Seconds()),
+		"blocked_library_ids":      blockedIDs,
+		"blocked_library_names":    blockedNames,
+		"mosaic_library_ids":       mosaicIDs,
+		"playback_excluded_ids":    pbExcludedIDs,
+		"pending_episode_batches":  pendingBatches,
+		"pending_auto_deletes":     pendingDeletes,
+		"telegram_configured":      s.tg != nil && s.tg.Configured(),
+		"wecom_configured":         s.wecom != nil && s.wecom.Configured(),
+		"stats":                    stats,
+		"recent_deliveries":        recent,
 	}
 }
 
@@ -1604,7 +1677,7 @@ func (s *Service) RecentDeliveries() []DeliveryRecord {
 }
 
 func (s *Service) handleWebhookHTTP(w http.ResponseWriter, r *http.Request) {
-	ev, err := ParseHTTPWebhookRequest(r, DefaultWebhookMaxBodyBytes)
+	events, err := ParseHTTPWebhookEvents(r, DefaultWebhookMaxBodyBytes)
 	if err != nil {
 		writeNotifyJSON(w, http.StatusBadRequest, map[string]any{
 			"status":  "error",
@@ -1613,7 +1686,10 @@ func (s *Service) handleWebhookHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res := s.HandleEvent(r.Context(), ev)
+	res := DispatchResult{Outcome: OutcomeIgnored, Reason: "empty_event_list", DryRun: s.cfg.DryRun}
+	for _, ev := range events {
+		res = s.HandleEvent(r.Context(), ev)
+	}
 	code := http.StatusOK
 	if res.Outcome == OutcomeError {
 		code = http.StatusBadGateway

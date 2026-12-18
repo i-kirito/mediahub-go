@@ -61,6 +61,10 @@ type EmbyMediaItem struct {
 	Path        string            `json:"path,omitempty"`
 	SizeBytes   int64             `json:"size_bytes,omitempty"`
 	Bitrate     int64             `json:"bitrate,omitempty"`
+	Overview    string            `json:"overview,omitempty"`
+	Year        int               `json:"year,omitempty"`
+	SeriesID    string            `json:"series_id,omitempty"`
+	ImageTag    string            `json:"image_tag,omitempty"`
 	Streams     []EmbyMediaStream `json:"streams,omitempty"`
 }
 
@@ -73,6 +77,7 @@ type EmbyProvider interface {
 	SetUserDisabled(ctx context.Context, userID string, disabled bool) error
 	UpdateUserPolicy(ctx context.Context, userID string, policy EmbyUserPolicy) error
 	ListMediaItems(ctx context.Context, limit int) ([]EmbyMediaItem, error)
+	SearchMediaItems(ctx context.Context, query string, limit int) ([]EmbyMediaItem, error)
 }
 
 // PlaybackSummary represents minimal playback context sysops may inspect without coupling to platform/playback.

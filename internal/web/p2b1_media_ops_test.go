@@ -119,7 +119,6 @@ func TestPhase2B1CoreMediaOpsSixDomains(t *testing.T) {
 		"/api/refiner/subscribe/rules",
 		"/api/download-center/clients",
 		"/api/dedupe/status",
-		"/api/tasks/config",
 		"/api/calendar/notify/config",
 	} {
 		rec := httptest.NewRecorder()
@@ -171,19 +170,7 @@ func TestPhase2B1CoreMediaOpsSixDomains(t *testing.T) {
 		return rr.Body.String()
 	}
 
-	// 2. Tasks (7) + Calendar (5)
-	assertOK(http.MethodPost, "/api/tasks/config", `{"enable_notify":true}`)
-	if body := assertOK(http.MethodGet, "/api/tasks/config", ""); !strings.Contains(body, `"enable_notify":true`) {
-		t.Fatalf("tasks config mismatch: %s", body)
-	}
-	assertOK(http.MethodPost, "/api/tasks/translate", `{"original_name":"Scan Media Library","translated_name":"扫描媒体库"}`)
-	assertOK(http.MethodPost, "/api/tasks/emby-scan/start", `{}`)
-	assertOK(http.MethodPost, "/api/tasks/emby-scan/stop", `{}`)
-	assertOK(http.MethodPut, "/api/tasks/emby-scan/triggers", `{"triggers":[{"Type":"IntervalTrigger","IntervalTicks":36000000000}]}`)
-	if body := assertOK(http.MethodGet, "/api/tasks/emby-scan/triggers", ""); !strings.Contains(body, `"IntervalTrigger"`) {
-		t.Fatalf("tasks triggers mismatch: %s", body)
-	}
-
+	// 2. Calendar (5)
 	assertOK(http.MethodPost, "/api/calendar/config", `{"calendar_cache_ttl":1800}`)
 	if rr := doAdmin(http.MethodPost, "/api/calendar/notify/config", `{"notify_time":"99:99"}`); rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid HH:MM, got %d", rr.Code)
@@ -309,7 +296,11 @@ func TestPhase2B1CoreMediaOpsSixDomains(t *testing.T) {
 	}
 	assertOK(http.MethodGet, "/api/refiner/download/plans", "")
 	assertOK(http.MethodPost, "/api/refiner/download/moviepilot", `{"item_id":"m1"}`)
-	assertOK(http.MethodPost, "/api/refiner/download/hdhive-transfer", `{"item_id":"m1"}`)
+	// The wash transfer endpoint now requires a resource id and returns 503 when no
+	// 影巢 transferer is wired (this test harness injects none).
+	if rr := doAdmin(http.MethodPost, "/api/refiner/download/hdhive-transfer?resource_id=test-slug", `{}`); rr.Code != http.StatusServiceUnavailable && rr.Code != http.StatusOK {
+		t.Fatalf("refiner hdhive transfer = %d, want 503 (or 200 when wired): %s", rr.Code, rr.Body.String())
+	}
 	ruleBody := assertOK(http.MethodPost, "/api/refiner/subscribe/rules", `{"name":"4K Remux Rule","enabled":true}`)
 	var ruleResp struct {
 		Data struct {

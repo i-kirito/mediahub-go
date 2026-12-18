@@ -1,26 +1,10 @@
 package plugins
 
-// builtinRegistry defines all 14 MediaHub plugins aligned 1:1 with docs/contract/routes-summary.md.
-// 10 enabled by default, 4 disabled/archived (re0_to_fcloudpan permanently retired).
+// builtinRegistry defines all built-in MediaHub plugins aligned with
+// docs/contract/routes-summary.md (legacy list; some plugins were removed).
+// re0_to_fcloudpan is permanently retired.
 func builtinRegistry() []PluginDefinition {
 	return []PluginDefinition{
-		{
-			ID:          "auto_expire",
-			Name:        "用户到期提醒",
-			Version:     "1.3.0",
-			Description: "到期前自动提醒用户续费并通知管理员",
-			Stage:       "Stage 2",
-			Category:    "users",
-			Enabled:     true,
-			Retired:     false,
-			HasPanel:    true,
-			SecretKeys:  []string{"webhook_token"},
-			Routes: []string{
-				"GET /api/plugins/auto_expire/status",
-				"GET /api/plugins/auto_expire/preview",
-				"POST /api/plugins/auto_expire/run",
-			},
-		},
 		{
 			ID:          "cloud115",
 			Name:        "115 网盘转存",
@@ -73,6 +57,25 @@ func builtinRegistry() []PluginDefinition {
 				"POST /api/plugins/hdhive/search",
 				"POST /api/plugins/hdhive/checkin",
 				"GET /api/plugins/hdhive/unlock-history",
+			},
+		},
+		{
+			ID:          "hhkan",
+			Name:        "好好看资源搜索",
+			Version:     "1.0.0",
+			Description: "通过 hhkan app 的后端搜索影视资源，获取磁力链接，可一键提交 115 离线下载",
+			Stage:       "Stage 2",
+			Category:    "resources",
+			Enabled:     false,
+			Retired:     false,
+			HasPanel:    true,
+			SecretKeys:  []string{"token"},
+			Routes: []string{
+				"GET /api/plugins/hhkan/status",
+				"GET /api/plugins/hhkan/search",
+				"GET /api/plugins/hhkan/search_bt",
+				"GET /api/plugins/hhkan/magnet",
+				"POST /api/plugins/hhkan/offline",
 			},
 		},
 		{
@@ -192,51 +195,6 @@ func builtinRegistry() []PluginDefinition {
 			},
 		},
 		{
-			ID:          "keep_alive",
-			Name:        "保号规则",
-			Version:     "2.0.0",
-			Description: "设定每月最低播放要求，不达标自动警告或禁用",
-			Stage:       "Stage 3",
-			Category:    "users",
-			Enabled:     false,
-			Retired:     false,
-			HasPanel:    false,
-		},
-		{
-			ID:          "metadata_translate",
-			Name:        "元数据中文翻译",
-			Version:     "1.1.0",
-			Description: "优先复用 TMDB 中文资料，使用 AxonHub MiniMax 翻译外文简介；保留原文和处理记录",
-			Stage:       "Stage 3",
-			Category:    "library",
-			Enabled:     false,
-			Retired:     false,
-			HasPanel:    true,
-			SecretKeys:  []string{"api_key", "llm_api_key", "tmdb_api_key"},
-			Routes: []string{
-				"GET /api/plugins/metadata_translate/settings",
-				"POST /api/plugins/metadata_translate/settings",
-				"POST /api/plugins/metadata_translate/test",
-				"POST /api/plugins/metadata_translate/preview/{id}",
-				"POST /api/plugins/metadata_translate/apply/{id}",
-				"GET /api/plugins/metadata_translate/history",
-				"GET /api/plugins/metadata_translate/history/{id}",
-				"DELETE /api/plugins/metadata_translate/history/{id}",
-			},
-		},
-		{
-			ID:          "temp_account",
-			Name:        "临时账号管理",
-			Version:     "1.0.0",
-			Description: "创建临时观影账号，密码定时自动更新并推送通知",
-			Stage:       "Stage 3",
-			Category:    "users",
-			Enabled:     false,
-			Retired:     false,
-			HasPanel:    false,
-			SecretKeys:  []string{"default_password"},
-		},
-		{
 			ID:          "re0_to_fcloudpan",
 			Name:        "影巢→FCloudPan 转发（已下线）",
 			Version:     "overlay",
@@ -252,18 +210,6 @@ func builtinRegistry() []PluginDefinition {
 
 func defaultPluginConfig(pluginID string) map[string]any {
 	switch pluginID {
-	case "auto_expire":
-		return map[string]any{
-			"dry_run":            true,
-			"remind_days":        3,
-			"notify_admin":       true,
-			"notify_user":        true,
-			"check_interval":     6,
-			"auto_clean_deleted": false,
-			"notify_enabled":     true,
-			"cron":               "0 9 * * *",
-			"webhook_token":      "",
-		}
 	case "cloud115":
 		return map[string]any{
 			"dry_run":         true,
@@ -288,6 +234,16 @@ func defaultPluginConfig(pluginID string) map[string]any {
 			"restart_weekdays": "",
 			"restart_cron":     "0 4 * * *",
 			"servers":          []any{},
+		}
+	case "hhkan":
+		return map[string]any{
+			"base_url":           "http://127.0.0.1:8899",
+			"token":              "",
+			"timeout_seconds":    150,
+			"default_limit":      20,
+			"probe_max":          5,
+			"offline_target_cid": "",
+			"offline_dry_run":    true,
 		}
 	case "hdhive":
 		return map[string]any{
@@ -317,7 +273,6 @@ func defaultPluginConfig(pluginID string) map[string]any {
 			"playback_stop":       "⏹️ {username} 停止播放 {title} {ep_info}",
 			"transfer_complete":   "{media_icon} 转存入库：{title} ({year})\n⭐ 评分：{rating}\n🎞️ 画质：{quality}\n📁 目录：{folder}",
 			"request_approved":    "✅ 求片已通过: {{title}}",
-			"auto_expire":         "⏰ 账号 {{username}} 将于 {{days_left}} 天后到期 ({{expires_at}})",
 			"notify_enabled":      true,
 		}
 	case "quark115":
@@ -392,45 +347,6 @@ func defaultPluginConfig(pluginID string) map[string]any {
 			"top_content_limit": "10",
 			"exclude_types":     []any{"Audio", "MusicVideo"},
 			"exclude_libraries": []any{},
-		}
-	case "keep_alive":
-		return map[string]any{
-			"dry_run":                  true,
-			"min_monthly_plays":        1,
-			"warn_before_disable":      true,
-			"check_range":              "last_month",
-			"min_hours":                2,
-			"min_days":                 0,
-			"action":                   "warn",
-			"whitelist":                "",
-			"auto_whitelist_permanent": true,
-			"schedule_mode":            "monthly",
-			"check_day":                1,
-			"check_hour":               9,
-			"cron_expression":          "0 9 1 * *",
-			"notify_enabled":           true,
-		}
-	case "metadata_translate":
-		return map[string]any{
-			"dry_run":                  true,
-			"prefer_tmdb":              true,
-			"api_key":                  "",
-			"llm_api_key":              "",
-			"tmdb_api_key":             "",
-			"base_url":                 "",
-			"model":                    "MiniMax-M2",
-			"glossary":                 "",
-			"auto_run":                 false,
-			"translate_episode_titles": false,
-			"libraries":                []any{},
-		}
-	case "temp_account":
-		return map[string]any{
-			"dry_run":          true,
-			"rotate_hours":     24,
-			"password_length":  12,
-			"notify_enabled":   true,
-			"default_password": "",
 		}
 	case "re0_to_fcloudpan":
 		return map[string]any{

@@ -96,7 +96,7 @@ func isMaskedAILLMKey(v string) bool {
 
 func (c storedAILLMConfig) maskedResponse() map[string]any {
 	hasKey := strings.TrimSpace(c.APIKey) != ""
-	displayName := firstNonEmpty(c.Name, c.Provider, "magpie")
+	displayName := firstNonEmpty(c.Name, c.Provider, "openai")
 	candidates := make([]map[string]any, 0, 1)
 	if hasKey && strings.TrimSpace(c.BaseURL) != "" {
 		candidates = append(candidates, map[string]any{
@@ -204,6 +204,7 @@ func (s *Service) handleCompatUsersList(w http.ResponseWriter, r *http.Request) 
 		Status: strings.TrimSpace(r.URL.Query().Get("status")),
 		Limit:  maxPageLimit,
 		Offset: 0,
+		All:    true, // users page paginates client-side; never truncate
 	})
 	if err != nil {
 		writeDomainError(w, err)
@@ -421,7 +422,7 @@ func (s *Service) handleTestAILLMSettings(w http.ResponseWriter, r *http.Request
 	}
 
 	stored := s.loadAILLMConfig(r.Context())
-	displayName := firstNonEmpty(body.Name, body.Provider, stored.Name, stored.Provider, "magpie")
+	displayName := firstNonEmpty(body.Name, body.Provider, stored.Name, stored.Provider, "openai")
 	provider := firstNonEmpty(body.Provider, body.Name, stored.Provider, stored.Name, "openai")
 	baseURL := firstNonEmpty(body.BaseURL, stored.BaseURL)
 	model := firstNonEmpty(body.Model, stored.Model)
@@ -1340,6 +1341,7 @@ func (s *Service) handleManageUsersList(w http.ResponseWriter, r *http.Request) 
 		Status: strings.TrimSpace(q.Get("status")),
 		Limit:  maxPageLimit,
 		Offset: 0,
+		All:    true, // users page paginates client-side; never truncate
 	})
 	if err != nil {
 		writeDomainError(w, err)

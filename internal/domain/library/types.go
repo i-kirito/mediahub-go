@@ -282,18 +282,18 @@ type QuickImportMatchedFile struct {
 
 // QuickImportPreviewResult reports the non-destructive preview of a quick import.
 type QuickImportPreviewResult struct {
-	Status             string                   `json:"status"`
-	DryRun             bool                     `json:"dry_run"`
-	SeriesID           string                   `json:"series_id,omitempty"`
-	SeriesName         string                   `json:"series_name"`
-	TMDBID             int                      `json:"tmdb_id"`
-	SeasonNumber       int                      `json:"season_number"`
-	FolderCID          string                   `json:"folder_cid,omitempty"`
-	TargetCID          string                   `json:"target_cid,omitempty"`
-	Matched            []QuickImportMatchedFile `json:"matched"`
-	UnmatchedFiles     []string                 `json:"unmatched_files"`
-	MissingEpisodes    []int                    `json:"missing_episodes"`
-	RequiresSTRMRebuild bool                    `json:"requires_strm_rebuild"`
+	Status              string                   `json:"status"`
+	DryRun              bool                     `json:"dry_run"`
+	SeriesID            string                   `json:"series_id,omitempty"`
+	SeriesName          string                   `json:"series_name"`
+	TMDBID              int                      `json:"tmdb_id"`
+	SeasonNumber        int                      `json:"season_number"`
+	FolderCID           string                   `json:"folder_cid,omitempty"`
+	TargetCID           string                   `json:"target_cid,omitempty"`
+	Matched             []QuickImportMatchedFile `json:"matched"`
+	UnmatchedFiles      []string                 `json:"unmatched_files"`
+	MissingEpisodes     []int                    `json:"missing_episodes"`
+	RequiresSTRMRebuild bool                     `json:"requires_strm_rebuild"`
 }
 
 // ---------------- Dedupe DTOs ----------------
@@ -411,10 +411,10 @@ type DedupePlanAction struct {
 
 // DedupePlanRequest configures POST /api/dedupe/plan.
 type DedupePlanRequest struct {
-	GroupKeys   []string `json:"group_keys,omitempty"`
-	ItemIDs     []string `json:"item_ids,omitempty"`
-	Target115CID string  `json:"target_115_cid,omitempty"`
-	DryRun      *bool    `json:"dry_run,omitempty"`
+	GroupKeys    []string `json:"group_keys,omitempty"`
+	ItemIDs      []string `json:"item_ids,omitempty"`
+	Target115CID string   `json:"target_115_cid,omitempty"`
+	DryRun       *bool    `json:"dry_run,omitempty"`
 }
 
 // DedupePlan represents a persisted dedupe execution plan.
@@ -442,13 +442,13 @@ type DedupeExecuteRequest struct {
 
 // DedupeActionOutcome records the result of evaluating or executing one DedupePlanAction.
 type DedupeActionOutcome struct {
-	ActionID     string   `json:"action_id"`
-	ItemID       string   `json:"item_id"`
-	ActionType   string   `json:"action_type"`
-	Status       string   `json:"status"` // previewed, executed, skipped, failed
-	Steps        []string `json:"steps"`
-	STRMRebuilt  bool     `json:"strm_rebuilt"`
-	Error        string   `json:"error,omitempty"`
+	ActionID    string   `json:"action_id"`
+	ItemID      string   `json:"item_id"`
+	ActionType  string   `json:"action_type"`
+	Status      string   `json:"status"` // previewed, executed, skipped, failed
+	Steps       []string `json:"steps"`
+	STRMRebuilt bool     `json:"strm_rebuilt"`
+	Error       string   `json:"error,omitempty"`
 }
 
 // DedupeExecutionResult reports the outcome of POST /api/dedupe/execute.
@@ -596,13 +596,13 @@ type RefinerExecuteRequest struct {
 
 // RefinerExecuteResult reports the execution or preview result of a RefinerPlan.
 type RefinerExecuteResult struct {
-	Status      string            `json:"status"`
-	Plan        RefinerPlan       `json:"plan"`
-	DryRun      bool              `json:"dry_run"`
-	Confirmed   bool              `json:"confirmed"`
-	Steps       []string          `json:"steps"`
-	STRMRebuilt bool              `json:"strm_rebuilt"`
-	HistoryID   int64             `json:"history_id,omitempty"`
+	Status      string      `json:"status"`
+	Plan        RefinerPlan `json:"plan"`
+	DryRun      bool        `json:"dry_run"`
+	Confirmed   bool        `json:"confirmed"`
+	Steps       []string    `json:"steps"`
+	STRMRebuilt bool        `json:"strm_rebuilt"`
+	HistoryID   int64       `json:"history_id,omitempty"`
 }
 
 // RefinerHistoryEntry records an immutable audit/history event for refiner actions.

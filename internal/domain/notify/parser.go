@@ -8,6 +8,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,9 @@ const (
 	EventItemDeleted            = "item.deleted"
 	EventMoviePilot             = "moviepilot.event"
 	EventSystem                 = "system.event"
+	EventFBZLibraryDigest       = "media.library.digest"
+	EventFBZSeriesBatchDigest   = "media.library.series_batch_digest"
+	EventUserAuthenticated      = "user.authenticated"
 )
 
 // Event is the normalized notification event parsed from Emby, MoviePilot, or internal system webhooks.
@@ -144,6 +148,51 @@ func ParseHTTPWebhookRequest(r *http.Request, maxBytes int64) (*Event, error) {
 	return ParseWebhookPayload(body)
 }
 
+// ParseHTTPWebhookEvents extracts one or more webhook Events from application/json
+// or multipart/form-data. FBZ media.library.digest episodes_digest payloads expand
+// into one Event per added episode.
+func ParseHTTPWebhookEvents(r *http.Request, maxBytes int64) ([]*Event, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultWebhookMaxBodyBytes
+	}
+	ct := r.Header.Get("Content-Type")
+	mediaType, params, _ := mime.ParseMediaType(ct)
+
+	if strings.HasPrefix(mediaType, "multipart/") {
+		boundary := params["boundary"]
+		if boundary == "" {
+			return nil, errors.New("notify: missing multipart boundary")
+		}
+		mr := multipart.NewReader(io.LimitReader(r.Body, maxBytes), boundary)
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return nil, fmt.Errorf("notify: read multipart webhook: %w", err)
+			}
+			name := strings.ToLower(strings.TrimSpace(part.FormName()))
+			if name == "data" || name == "payload" || name == "json" {
+				payload, rErr := io.ReadAll(io.LimitReader(part, maxBytes))
+				_ = part.Close()
+				if rErr != nil {
+					return nil, fmt.Errorf("notify: read multipart data: %w", rErr)
+				}
+				return ParseWebhookEvents(payload)
+			}
+			_ = part.Close()
+		}
+		return nil, errors.New("notify: multipart webhook missing data field")
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes))
+	if err != nil {
+		return nil, fmt.Errorf("notify: read webhook body: %w", err)
+	}
+	return ParseWebhookEvents(body)
+}
+
 // ParseWebhookPayload parses an Emby, MoviePilot, or internal system JSON webhook payload.
 func ParseWebhookPayload(body []byte) (*Event, error) {
 	trimmed := strings.TrimSpace(string(body))
@@ -155,7 +204,48 @@ func ParseWebhookPayload(body []byte) (*Event, error) {
 	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
 		return nil, fmt.Errorf("notify: invalid webhook JSON: %w", err)
 	}
+	return parseWebhookRaw(raw)
+}
 
+// ParseWebhookEvents parses a webhook payload and expands FBZ episodes_digest
+// events into one library.new Event per episode so they enter the normal
+// episode debounce aggregator.
+func ParseWebhookEvents(body []byte) ([]*Event, error) {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return nil, errors.New("notify: empty webhook payload")
+	}
+
+	raw := make(map[string]any)
+	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+		return nil, fmt.Errorf("notify: invalid webhook JSON: %w", err)
+	}
+
+	ev, err := parseWebhookRaw(raw)
+	if err != nil {
+		return nil, err
+	}
+	if isFBZEnvelope(raw) && fbzRawEvent(raw) == "media.library.digest" {
+		meta := nestedMapCI(raw, "metadata", "Metadata")
+		if fbzDigestKind(meta) == "episodes_digest" {
+			entries := extractFBZEpisodes(meta)
+			if len(entries) > 0 {
+				events := make([]*Event, 0, len(entries))
+				for _, entry := range entries {
+					expanded := *ev
+					applyFBZEpisodeEvent(&expanded, meta, firstStringCI(raw, "Title", "title"), entry)
+					expanded.EventType = EventLibraryNew
+					expanded.EpisodeNumber = entry.episode
+					events = append(events, &expanded)
+				}
+				return events, nil
+			}
+		}
+	}
+	return []*Event{ev}, nil
+}
+
+func parseWebhookRaw(raw map[string]any) (*Event, error) {
 	ev := &Event{
 		Timestamp: time.Now().UTC(),
 		Raw:       raw,
@@ -215,6 +305,9 @@ func ParseWebhookPayload(body []byte) (*Event, error) {
 	if ev.Path == "" {
 		ev.Path = firstStringCI(raw, "Path", "path")
 	}
+	if isFBZEnvelope(raw) {
+		applyFBZWebhook(raw, ev)
+	}
 	if ev.Title == "" {
 		if ev.SeriesName != "" && ev.IsEpisode() {
 			ev.Title = fmt.Sprintf("%s %s", ev.SeriesName, ev.EpisodeCode())
@@ -233,6 +326,346 @@ func ParseWebhookPayload(body []byte) (*Event, error) {
 	}
 
 	return ev, nil
+}
+
+func isFBZEnvelope(raw map[string]any) bool {
+	meta := nestedMapCI(raw, "metadata", "Metadata")
+	if meta == nil {
+		return false
+	}
+	if strings.TrimSpace(firstStringCI(raw, "specVersion", "spec_version")) != "" {
+		return true
+	}
+	eventType := fbzRawEvent(raw)
+	switch {
+	case strings.HasPrefix(eventType, "media."),
+		strings.HasPrefix(eventType, "library.scan."),
+		eventType == "playback.started",
+		eventType == "playback.stopped",
+		eventType == "user.login",
+		strings.HasPrefix(eventType, "security.login."):
+		return true
+	default:
+		return false
+	}
+}
+
+func fbzRawEvent(raw map[string]any) string {
+	return strings.ToLower(strings.TrimSpace(firstStringCI(raw, "event", "event_type", "type")))
+}
+
+func fbzDigestKind(meta map[string]any) string {
+	return strings.ToLower(strings.TrimSpace(firstStringCI(meta, "kind", "Kind")))
+}
+
+func applyFBZWebhook(raw map[string]any, ev *Event) {
+	meta := nestedMapCI(raw, "metadata", "Metadata")
+	if meta == nil {
+		return
+	}
+	eventType := fbzRawEvent(raw)
+	topTitle := firstStringCI(raw, "Title", "title", "subject")
+
+	ev.Source = SourceEmby
+	ev.LibraryName = firstStringCI(meta, "libraryName", "library_name")
+	// FBZ uses numeric virtual-folder IDs here. MediaHub expects UUIDs so
+	// resolveEventLibrary can fill the real UUID via mediaLookup instead.
+	if libID := firstStringCI(meta, "libraryId", "library_id"); strings.Contains(libID, "-") {
+		ev.LibraryID = libID
+	}
+	ev.ProductionYear = firstIntCI(meta, "year", "productionYear", "production_year")
+	ev.CommunityRating = firstFloat64CI(meta, "rating", "communityRating", "community_rating")
+	ev.Overview = firstStringCI(meta, "overview")
+	ev.PosterURL = firstStringCI(meta, "imageUrl", "image_url", "posterUrl", "poster_url")
+	if ts := firstInt64CI(raw, "timestamp", "Timestamp"); ts > 0 {
+		ev.Timestamp = time.Unix(ts, 0).UTC()
+	}
+
+	switch eventType {
+	case "media.movie.added":
+		ev.EventType = EventLibraryNew
+		ev.ItemType = "Movie"
+		ev.ItemID = firstNonEmpty(
+			firstStringCI(meta, "itemId", "item_id"),
+			extractUUIDFromImagePath(firstStringCI(meta, "imagePath", "image_path")),
+		)
+		ev.ItemName = firstNonEmpty(
+			firstStringCI(meta, "displayTitle", "display_title"),
+			firstStringCI(meta, "title"),
+			stripBrackets(topTitle),
+		)
+
+	case "media.episode.added":
+		ev.EventType = EventLibraryNew
+		entries := extractFBZEpisodes(meta)
+		if len(entries) > 0 {
+			applyFBZEpisodeEvent(ev, meta, topTitle, entries[0])
+			if len(entries) > 1 {
+				ev.EpisodeNumber = 0
+			}
+		} else {
+			itemIDs := stringSliceCI(meta, "itemIds", "item_ids")
+			applyFBZEpisodeEvent(ev, meta, topTitle, fbzEpisodeEntry{
+				season: firstIntCI(meta, "seasonNumber", "season_number"),
+				itemID: stringAt(itemIDs, 0),
+			})
+		}
+
+	case "media.library.digest":
+		switch fbzDigestKind(meta) {
+		case "episodes_digest":
+			ev.EventType = EventLibraryNew
+			entries := extractFBZEpisodes(meta)
+			if len(entries) > 0 {
+				applyFBZEpisodeEvent(ev, meta, topTitle, entries[0])
+			} else {
+				applyFBZEpisodeEvent(ev, meta, topTitle, fbzEpisodeEntry{
+					season: firstIntCI(meta, "seasonNumber", "season_number"),
+				})
+			}
+		case "series_batch_digest":
+			ev.EventType = EventFBZSeriesBatchDigest
+		default:
+			ev.EventType = EventFBZLibraryDigest
+		}
+
+	case "media.item.deleted":
+		ev.EventType = EventItemDeleted
+		ev.ItemID = firstNonEmpty(
+			firstStringCI(meta, "itemId", "item_id"),
+			extractUUIDFromImagePath(firstStringCI(meta, "imagePath", "image_path")),
+		)
+		ev.ItemName = firstNonEmpty(firstStringCI(meta, "displayTitle", "display_title"), firstStringCI(meta, "title"), stripBrackets(topTitle))
+
+	case "playback.started":
+		ev.EventType = EventPlaybackStart
+		ev.ItemID = firstStringCI(meta, "itemId", "item_id")
+		ev.ItemName = firstNonEmpty(firstStringCI(meta, "displayTitle", "display_title"), firstStringCI(meta, "title"), stripBrackets(topTitle))
+
+	case "playback.stopped":
+		ev.EventType = EventPlaybackStop
+		ev.ItemID = firstStringCI(meta, "itemId", "item_id")
+		ev.ItemName = firstNonEmpty(firstStringCI(meta, "displayTitle", "display_title"), firstStringCI(meta, "title"), stripBrackets(topTitle))
+
+	case "user.login":
+		ev.EventType = EventUserAuthenticated
+
+	case "notification.test":
+		ev.EventType = EventSystemNotificationTest
+
+	default:
+		ev.EventType = normalizeEventType(eventType)
+	}
+}
+
+type fbzEpisodeEntry struct {
+	season  int
+	episode int
+	itemID  string
+}
+
+var fbzDedupeEpisodeRe = regexp.MustCompile(`(?i)s(\d+)e(\d+)`)
+
+var (
+	fbzRangeWithSeasonRe = regexp.MustCompile(`^S(\d+)E(\d+)-S?(\d+)E(\d+)$`)
+	fbzRangeSameSeasonRe = regexp.MustCompile(`^S(\d+)E(\d+)-E?(\d+)$`)
+	fbzSingleSeasonRe    = regexp.MustCompile(`^S(\d+)E(\d+)$`)
+	fbzRangeNoSeasonRe   = regexp.MustCompile(`^E(\d+)-E?(\d+)$`)
+	fbzSingleNoSeasonRe  = regexp.MustCompile(`^E(\d+)$`)
+)
+
+func extractFBZEpisodes(meta map[string]any) []fbzEpisodeEntry {
+	if meta == nil {
+		return nil
+	}
+	itemIDs := stringSliceCI(meta, "itemIds", "item_ids")
+	dedupeKeys := stringSliceCI(meta, "dedupeKeys", "dedupe_keys")
+	defaultSeason := firstIntCI(meta, "seasonNumber", "season_number")
+
+	entries := make([]fbzEpisodeEntry, 0, len(dedupeKeys))
+	for i, key := range dedupeKeys {
+		m := fbzDedupeEpisodeRe.FindStringSubmatch(key)
+		if len(m) != 3 {
+			continue
+		}
+		season, _ := strconv.Atoi(m[1])
+		episode, _ := strconv.Atoi(m[2])
+		entries = append(entries, fbzEpisodeEntry{
+			season:  season,
+			episode: episode,
+			itemID:  stringAt(itemIDs, i),
+		})
+	}
+	if len(entries) > 0 {
+		return entries
+	}
+
+	episodeRange := firstStringCI(meta, "episodeRange", "episode_range")
+	if episodeRange != "" {
+		numbers := parseFBZEpisodeRange(defaultSeason, episodeRange)
+		if len(numbers) > 0 {
+			entries = make([]fbzEpisodeEntry, 0, len(numbers))
+			for i, entry := range numbers {
+				entry.itemID = stringAt(itemIDs, i)
+				entries = append(entries, entry)
+			}
+			return entries
+		}
+	}
+
+	if len(itemIDs) > 0 || defaultSeason > 0 {
+		return []fbzEpisodeEntry{{
+			season: defaultSeason,
+			itemID: stringAt(itemIDs, 0),
+		}}
+	}
+	return nil
+}
+
+func parseFBZEpisodeRange(defaultSeason int, raw string) []fbzEpisodeEntry {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	s = strings.NewReplacer("–", "-", "—", "-", " ", "").Replace(s)
+
+	if m := fbzRangeWithSeasonRe.FindStringSubmatch(s); len(m) == 5 {
+		season, _ := strconv.Atoi(m[1])
+		start, _ := strconv.Atoi(m[2])
+		end, _ := strconv.Atoi(m[4])
+		return episodeEntries(season, start, end)
+	}
+	if m := fbzRangeSameSeasonRe.FindStringSubmatch(s); len(m) == 4 {
+		season, _ := strconv.Atoi(m[1])
+		start, _ := strconv.Atoi(m[2])
+		end, _ := strconv.Atoi(m[3])
+		return episodeEntries(season, start, end)
+	}
+	if m := fbzSingleSeasonRe.FindStringSubmatch(s); len(m) == 3 {
+		season, _ := strconv.Atoi(m[1])
+		episode, _ := strconv.Atoi(m[2])
+		return []fbzEpisodeEntry{{season: season, episode: episode}}
+	}
+	if m := fbzRangeNoSeasonRe.FindStringSubmatch(s); len(m) == 3 {
+		season := defaultSeason
+		start, _ := strconv.Atoi(m[1])
+		end, _ := strconv.Atoi(m[2])
+		return episodeEntries(season, start, end)
+	}
+	if m := fbzSingleNoSeasonRe.FindStringSubmatch(s); len(m) == 2 {
+		episode, _ := strconv.Atoi(m[1])
+		return []fbzEpisodeEntry{{season: defaultSeason, episode: episode}}
+	}
+	return nil
+}
+
+func episodeEntries(season, start, end int) []fbzEpisodeEntry {
+	if start <= 0 || end < start {
+		return nil
+	}
+	entries := make([]fbzEpisodeEntry, 0, end-start+1)
+	for ep := start; ep <= end; ep++ {
+		entries = append(entries, fbzEpisodeEntry{season: season, episode: ep})
+	}
+	return entries
+}
+
+func applyFBZEpisodeEvent(ev *Event, meta map[string]any, topTitle string, entry fbzEpisodeEntry) {
+	ev.ItemType = "Episode"
+	ev.SeriesID = firstNonEmpty(
+		firstStringCI(meta, "seriesPublicId", "series_public_id"),
+		extractUUIDFromImagePath(firstStringCI(meta, "imagePath", "image_path")),
+	)
+	ev.SeriesName = firstNonEmpty(
+		firstStringCI(meta, "seriesTitle", "series_title"),
+		firstStringCI(meta, "displayTitle", "display_title"),
+		stripBrackets(topTitle),
+	)
+	ev.ItemName = firstNonEmpty(
+		firstStringCI(meta, "displayTitle", "display_title"),
+		firstStringCI(meta, "seriesTitle", "series_title"),
+		stripBrackets(topTitle),
+	)
+	ev.SeasonNumber = entry.season
+	ev.EpisodeNumber = entry.episode
+	ev.ItemID = entry.itemID
+	if ev.Title == "" {
+		ev.Title = firstNonEmpty(topTitle, ev.SeriesName)
+	}
+}
+
+func extractUUIDFromImagePath(imagePath string) string {
+	imagePath = strings.TrimSpace(imagePath)
+	if imagePath == "" {
+		return ""
+	}
+	parts := strings.Split(imagePath, "/")
+	for i, part := range parts {
+		if strings.EqualFold(part, "Items") && i+1 < len(parts) {
+			candidate := strings.TrimSpace(parts[i+1])
+			if strings.Contains(candidate, "-") {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
+func stringSliceCI(m map[string]any, keys ...string) []string {
+	for _, key := range keys {
+		v, ok := lookupCI(m, key)
+		if !ok || v == nil {
+			continue
+		}
+		items, ok := v.([]any)
+		if !ok {
+			continue
+		}
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			if s, ok := item.(string); ok {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func stringAt(items []string, idx int) string {
+	if idx >= 0 && idx < len(items) {
+		return items[idx]
+	}
+	if len(items) > 0 {
+		return items[0]
+	}
+	return ""
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func stripBrackets(title string) string {
+	title = strings.TrimSpace(title)
+	title = strings.ReplaceAll(title, "《", "")
+	title = strings.ReplaceAll(title, "》", "")
+	title = strings.TrimSpace(title)
+	for {
+		trimmed := strings.TrimSpace(title)
+		open := strings.LastIndex(trimmed, "(")
+		if open < 0 || !strings.HasSuffix(trimmed, ")") {
+			break
+		}
+		year := strings.TrimSpace(trimmed[open+1 : len(trimmed)-1])
+		if _, err := strconv.Atoi(year); err != nil {
+			break
+		}
+		title = strings.TrimSpace(trimmed[:open])
+	}
+	return title
 }
 
 func normalizeEventType(raw string) string {

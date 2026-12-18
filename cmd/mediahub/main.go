@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -35,6 +36,7 @@ import (
 	"mediahub-go/internal/platform/config"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/internal/platform/httpserver"
+	"mediahub-go/internal/platform/legacycrypto"
 	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/playback"
 	"mediahub-go/internal/platform/queue"
@@ -176,6 +178,16 @@ func run() error {
 		CircuitBreakDuration: cfg.Cloud115CircuitBreak,
 	})
 
+	// The 媒体服务器核心 setting can pin the media-server flavour (emby /
+	// jellyfin / fbz). Env/config values win; otherwise fall back to what the
+	// owner saved in the UI so FBZ-specific adaptations survive restarts.
+	if strings.TrimSpace(cfg.EmbyLinkStyle) == "" && dbMgr != nil && dbMgr.MediaHub != nil && dbMgr.MediaHub.Reader != nil {
+		if st := web.StoredMediaServerType(ctx, dbMgr.MediaHub.Reader); st == "fbz" {
+			cfg.EmbyLinkStyle = "fbz"
+			logger.Info("media-server type pinned to fbz from settings")
+		}
+	}
+
 	embyClient, err := emby.NewClientWithOptions(emby.Options{
 		BaseURL:       cfg.EmbyHost,
 		APIKey:        cfg.EmbyAPIKey,
@@ -185,6 +197,51 @@ func run() error {
 	})
 	if err != nil {
 		return fmt.Errorf("init emby client: %w", err)
+	}
+
+	// Media-server link base + style. FBZ serves a history-mode SPA whose item
+	// routes are /movie/:id, /tv/:id, /library/:id, while Emby 4.x uses the hash
+	// router (/web/index.html#!/item?id=...). Every jump link MediaHub generates
+	// (dashboard ItemUrl, community library links, notification buttons) must
+	// target the UI the owner actually serves, so the flavor is detected once
+	// from /System/Info (or forced via EP_EMBY_LINK_STYLE=fbz|emby).
+	mediaLinkBase := strings.TrimSpace(os.Getenv("EP_EMBY_LINK_BASE"))
+	if mediaLinkBase == "" {
+		mediaLinkBase = strings.TrimSpace(cfg.EmbyPublicURL)
+	}
+	if mediaLinkBase == "" {
+		mediaLinkBase = strings.TrimSpace(cfg.EmbyHost)
+	}
+	mediaLinkBase = web.NormalizeEmbyLinkBase(mediaLinkBase)
+	mediaLinkStyle := web.EmbyLinkStyleEmby
+	detected := false
+	if embyClient.Configured() {
+		infoStyleCtx, infoStyleCancel := context.WithTimeout(ctx, 5*time.Second)
+		info, infoErr := embyClient.GetSystemInfo(infoStyleCtx)
+		infoStyleCancel()
+		if infoErr == nil && info != nil {
+			mediaLinkStyle = web.ResolveEmbyLinkStyle(cfg.EmbyLinkStyle, info.ServerName, info.ProductName)
+			detected = true
+		}
+	}
+	if !detected {
+		mediaLinkStyle = web.ResolveEmbyLinkStyle(cfg.EmbyLinkStyle, "", "")
+		// Detection failed (e.g. FBZ not up yet at container start): fall back to
+		// the link-base host heuristic — EP_EMBY_LINK_BASE pointing at an fbz
+		// host implies the FBZ SPA.
+		if mediaLinkStyle != web.EmbyLinkStyleFBZ && strings.Contains(strings.ToLower(mediaLinkBase), "fbz") {
+			mediaLinkStyle = web.EmbyLinkStyleFBZ
+		}
+	}
+	logger.Info("media-server link style resolved", "style", string(mediaLinkStyle), "base", mediaLinkBase)
+
+	// Legacy Emby users.db bridge: playback rows written during the Emby era carry
+	// 32-hex user IDs that never match FBZ UUIDs; resolve them to display names
+	// from the local (read-only mounted) Emby users.db when available.
+	legacyUsersDBPath := web.ResolveLegacyEmbyUsersDBPath(cfg.LegacyEmbyUsersDB, cfg.PlaybackDBSource)
+	legacyUserDir := web.NewLegacyEmbyUserDirectory(legacyUsersDBPath)
+	if legacyUsersDBPath != "" {
+		logger.Info("legacy Emby user directory enabled", "path", legacyUsersDBPath)
 	}
 
 	tgClient, err := telegram.NewClientWithConfig(telegram.Config{
@@ -284,14 +341,7 @@ func run() error {
 			NotifyTypes: append([]string(nil), ch.NotifyTypes...),
 		})
 	}
-	embyLinkForNotify := strings.TrimSpace(os.Getenv("EP_EMBY_LINK_BASE"))
-	if embyLinkForNotify == "" {
-		embyLinkForNotify = strings.TrimSpace(cfg.EmbyPublicURL)
-	}
-	if embyLinkForNotify == "" {
-		embyLinkForNotify = strings.TrimSpace(cfg.EmbyHost)
-	}
-	embyLinkForNotify = web.NormalizeEmbyLinkBase(embyLinkForNotify)
+	embyLinkForNotify := mediaLinkBase
 
 	enableNotify := cfg.EnableNotify
 	enableLibraryNotify := cfg.EnableLibraryNotify
@@ -311,6 +361,7 @@ func run() error {
 		LibraryNotifyChannels:            cfg.LibraryNotifyChannels,
 		NotifyChannels:                   notifyChannelTargets,
 		EmbyLinkBase:                     embyLinkForNotify,
+		EmbyLinkStyle:                    string(mediaLinkStyle),
 		EnableNotify:                     &enableNotify,
 		EnableLibraryNotify:              &enableLibraryNotify,
 		NotifyItemDeleted:                &notifyItemDeleted,
@@ -353,8 +404,12 @@ func run() error {
 	}
 
 	var embyProv analytics.EmbyProvider
+	var embyAnalyticsAdapter *web.EmbyAnalyticsAdapter
 	if embyClient.Configured() {
-		embyProv = web.NewEmbyAnalyticsAdapter(embyClient)
+		embyAnalyticsAdapter = web.NewEmbyAnalyticsAdapter(embyClient)
+		embyAnalyticsAdapter.ConfigureLinkStyle(mediaLinkStyle, mediaLinkBase)
+		embyAnalyticsAdapter.SetLegacyUserDirectory(legacyUserDir)
+		embyProv = embyAnalyticsAdapter
 	}
 	// Optional FBZ live-session source for the dashboard "now playing" widget.
 	if fbzHost := strings.TrimSpace(cfg.FBZHost); fbzHost != "" && strings.TrimSpace(cfg.FBZAPIKey) != "" {
@@ -371,6 +426,7 @@ func run() error {
 		analytics.WithLayoutStore(analytics.NewSQLiteLayoutStore(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer)),
 		analytics.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		analytics.WithVersion(version),
+		analytics.WithItemLinkBuilder(web.NewItemURLBuilder(mediaLinkStyle, mediaLinkBase)),
 		analytics.WithPrincipalResolver(func(r *http.Request) (string, bool) {
 			if p, ok := auth.PrincipalFromContext(r.Context()); ok && p != nil {
 				return p.UserID, p.IsAdmin()
@@ -394,11 +450,20 @@ func run() error {
 		TemplateDirs:   templateDirs,
 		EmbyLinkBase:   cfg.EmbyPublicURL,
 		EmbyHost:       cfg.EmbyHost,
+		EmbyLinkStyle:  string(mediaLinkStyle),
 		AppVersion:     cfg.AppVersion,
 		ChangelogPaths: changelogPaths,
 	})
 
 	// 5b. Initialize Stage 2 domain services: library, ingestion, and ops (strictly enforcing stage2DryRun).
+	// The quality-wash (洗版) page shares the 影巢 client with the hdhive plugin.
+	refinerHDHive := web.NewCMSHDHiveAdapter(cmsClient, tmdbClient)
+	refinerAdapter := web.NewRefinerResourceAdapter(
+		refinerHDHive,
+		refinerHDHive,
+		web.NewCloud115PluginAdapter(cloud115Client, stage3DryRun),
+		"",
+	)
 	librarySvc := library.NewService(
 		library.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		library.WithEmbyClient(web.NewEmbyLibraryAdapter(embyClient)),
@@ -406,6 +471,8 @@ func run() error {
 		library.WithCMSClient(web.NewCMSLibraryAdapter(cmsClient, stage2DryRun)),
 		library.WithCloud115Client(web.NewCloud115LibraryAdapter(cloud115Client, stage2DryRun)),
 		library.WithLocalFileOps(web.NewSafeLocalFileOps(stage2DryRun)),
+		library.WithRefinerSearcher(refinerAdapter),
+		library.WithRefinerTransferer(refinerAdapter),
 		library.WithDryRun(stage2DryRun),
 		library.WithLogger(logger),
 	)
@@ -530,11 +597,16 @@ func run() error {
 	}
 
 	// 5c. Initialize Stage 3 domain services: community, plugins (14-plugin registry), and sysops.
+	embyCommunityChecker := web.NewEmbyCommunityAdapter(embyClient, mediaLinkBase)
+	embyCommunityChecker.SetLinkStyle(mediaLinkStyle)
+	embyCommunityUserLister := web.NewEmbyCommunityAdapter(embyClient, mediaLinkBase)
+	embyCommunityUserLister.SetLinkStyle(mediaLinkStyle)
 	communitySvc := community.NewService(
 		community.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		community.WithTMDBSearcher(web.NewTMDBCommunityAdapter(tmdbClient)),
-		community.WithEmbyChecker(web.NewEmbyCommunityAdapter(embyClient, cfg.EmbyPublicURL)),
-		community.WithEmbyUserLister(web.NewEmbyCommunityAdapter(embyClient, cfg.EmbyPublicURL)),
+		community.WithPortalExploreProvider(web.NewPortalExploreAdapter(analyticsSvc, embyClient)),
+		community.WithEmbyChecker(embyCommunityChecker),
+		community.WithEmbyUserLister(embyCommunityUserLister),
 		community.WithConfigFile(cfg.ConfigFile),
 		community.WithEmbyLibraries(func(ctx context.Context) ([]map[string]any, error) {
 			if embyClient == nil || !embyClient.Configured() {
@@ -542,7 +614,8 @@ func run() error {
 			}
 			libCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			folders, err := embyClient.GetVirtualFolders(libCtx)
+			// Bot library selectors follow the owner's configured home order.
+			folders, err := embyClient.GetOrderedVirtualFolders(libCtx)
 			if err != nil {
 				return nil, err
 			}
@@ -576,10 +649,15 @@ func run() error {
 		community.WithPrivateMode(cfg.PrivateMode),
 		community.WithDryRun(stage3DryRun),
 		community.WithLogger(logger),
+		community.WithQuickImportDrive(web.NewQuickImportDriveAdapter(cloud115Client)),
+		community.WithTMDBSeasonCounter(web.NewTMDBSeasonCounterAdapter(tmdbClient)),
 	)
 	if err := communitySvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure community schema: %w", err)
 	}
+	// Launch the quick-import background executor (manual approval queue +
+	// user_quick_import auto jobs). It no-ops when no 115 drive is wired.
+	communitySvc.StartQuickImportWorker()
 
 	pluginsSecretKey := authSvc.DeriveKey("plugins-config")
 	pluginsSvc := plugins.NewService(
@@ -593,13 +671,35 @@ func run() error {
 		plugins.WithQuarkClient(web.NewQuarkPluginAdapter(quarkClient, stage3DryRun)),
 		plugins.WithCloud115Client(web.NewCloud115PluginAdapter(cloud115Client, stage3DryRun)),
 		plugins.WithCMSClient(web.NewCMSPluginAdapter(cmsClient, stage3DryRun)),
+		plugins.WithHDHiveClient(refinerHDHive),
 		plugins.WithUserDirectory(web.NewEmbyUserDirAdapter(embyClient, stage3DryRun)),
+		plugins.WithTelegramClient(web.NewTGChannelAdapter(cfg.ProxyURL)),
 		plugins.WithReportProvider(web.NewPlaybackReportAdapter(playbackReader)),
 		plugins.WithLogger(logger),
 	)
+	// Wire the admin request "自动接单状态" card provider (MoviePilot + HDHive)
+	// now that pluginsSvc exists; the community service is constructed below.
+	autoStatusProvider := web.NewAutoStatusAdapter(moviepilotClient, pluginsSvc)
+	communitySvc.SetAutoStatusProvider(autoStatusProvider)
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}
+
+	// 洗版转存目标目录复用 cloud115 插件的 target_cid（插件服务建好后才能读到）。
+	refinerAdapter.SetTargetCIDProvider(func() string {
+		cfg, err := pluginsSvc.GetPluginConfig(context.Background(), "cloud115")
+		if err != nil {
+			return ""
+		}
+		if v, ok := cfg.Config["target_cid"].(string); ok {
+			return strings.TrimSpace(v)
+		}
+		return ""
+	})
+
+	// Wire the hhkan resource-search plugin into the gaps page (缺集管理 → 搜索资源 / 预览 / 下载).
+	librarySvc.AttachGapResources(web.NewHHKanGapsAdapter(pluginsSvc))
+	librarySvc.AttachGapOfflineSubmitter(web.NewHHKanOfflineSubmitter(pluginsSvc))
 
 	sysopsSvc := sysops.NewService(
 		sysops.WithDBManager(web.NewDBManagerSysOpsAdapter(dbMgr)),
@@ -614,6 +714,9 @@ func run() error {
 	if err := sysopsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure sysops schema: %w", err)
 	}
+
+	// Wire the hhkan plugin into 全局搜索 as an extra "resources" group.
+	sysopsSvc.AttachResourceSearchers(web.NewHHKanGlobalSearchAdapter(pluginsSvc))
 
 	// 6. Schedule daily telemetry.db TTL cleanup + PRAGMA incremental_vacuum (03:30 daily).
 	scheduler := cron.New()
@@ -685,6 +788,7 @@ func run() error {
 
 	cleanupBackground := func() {
 		cancelRun()
+		communitySvc.StopQuickImportWorker()
 		routesReloader.Wait()
 		playbackSyncer.Wait()
 		shutNotifyCtx, cancelNotify := context.WithTimeout(context.Background(), 5*time.Second)
@@ -785,6 +889,7 @@ func run() error {
 	}
 
 	cancelRun()
+	communitySvc.StopQuickImportWorker()
 	routesReloader.Wait()
 	playbackSyncer.Wait()
 
@@ -1052,14 +1157,48 @@ func hydrateLegacyPluginCredentials(ctx context.Context, mhDB *db.SQLiteDB, cfg 
 	}
 	if cfg.Cloud115Cookie == "" {
 		if c := readPluginKey("cloud115", "cookie", "cloud115_cookie", "115_cookie"); c != "" {
-			cfg.Cloud115Cookie = c
+			cfg.Cloud115Cookie = decryptLegacyCredential(c, cfg, logger, "cloud115.cookie")
 			logger.Info("hydrated cloud115 cookie from legacy plugin_state")
 		}
 	}
 	if cfg.QuarkCookie == "" {
 		if c := readPluginKey("quark115", "quark_cookie", "cookie"); c != "" {
-			cfg.QuarkCookie = c
+			cfg.QuarkCookie = decryptLegacyCredential(c, cfg, logger, "quark115.quark_cookie")
 			logger.Info("hydrated quark cookie from legacy plugin_state")
 		}
 	}
+}
+
+// decryptLegacyCredential unwraps legacy Python ENC2: values. The legacy stack stores plugin secrets
+// AES-256-GCM sealed under PBKDF2(SECRET_KEY); that key lives in <legacy config>/.secret_key and is
+// exposed to us as MH_LEGACY_SECRET_KEY (or MH_LEGACY_CONFIG_DIR/.secret_key). Plaintext values are
+// returned unchanged.
+func decryptLegacyCredential(v string, cfg *config.Config, logger *logx.Logger, label string) string {
+	v = strings.TrimSpace(v)
+	if !legacycrypto.IsEncrypted(v) {
+		return v
+	}
+	sk := strings.TrimSpace(os.Getenv("MH_LEGACY_SECRET_KEY"))
+	if sk == "" {
+		if f := strings.TrimSpace(os.Getenv("MH_LEGACY_SECRET_KEY_FILE")); f != "" {
+			if b, err := os.ReadFile(f); err == nil {
+				sk = strings.TrimSpace(string(b))
+			}
+		}
+	}
+	if sk == "" && strings.TrimSpace(os.Getenv("MH_LEGACY_CONFIG_DIR")) != "" {
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("MH_LEGACY_CONFIG_DIR"), ".secret_key")); err == nil {
+			sk = strings.TrimSpace(string(b))
+		}
+	}
+	if sk == "" {
+		logger.Warn("legacy credential is ENC2 encrypted but MH_LEGACY_SECRET_KEY is not set", "field", label)
+		return ""
+	}
+	pt, err := legacycrypto.Decrypt(v, sk)
+	if err != nil {
+		logger.Warn("failed to decrypt legacy ENC2 credential", "field", label, "error", err.Error())
+		return ""
+	}
+	return pt
 }

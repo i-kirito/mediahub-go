@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,6 +114,15 @@ func WithPrincipalResolver(fn func(*http.Request) (userID string, isAdmin bool))
 	}
 }
 
+// WithItemLinkBuilder injects the media-server URL builder used to attach
+// ready-made jump URLs (ItemUrl) to dashboard cards. Without it, item URLs are
+// omitted and the frontend falls back to its own link construction.
+func WithItemLinkBuilder(b ItemLinkBuilder) Option {
+	return func(s *Service) {
+		s.itemLinker = b
+	}
+}
+
 // Service implements dashboard overview aggregation, playback insights,
 // layout persistence, and singleflight-protected TTL caching.
 type Service struct {
@@ -129,6 +139,7 @@ type Service struct {
 	version           string
 	userIDResolver    func(*http.Request) string
 	principalResolver func(*http.Request) (string, bool)
+	itemLinker        ItemLinkBuilder
 
 	initMu          sync.RWMutex
 	initPayload     *DashboardInitPayload
@@ -203,6 +214,84 @@ func (s *Service) InvalidateCache() {
 	s.initGoodPayload = nil
 	s.initGoodAt = time.Time{}
 	s.initMu.Unlock()
+}
+
+const embyUserDirectoryCacheKey = "emby:user_directory"
+
+// embyUserDirectory returns a cached Emby user ID -> display name map.
+//
+// PlaybackActivity rows written by Emby's playback reporting plugin often carry
+// only the opaque Emby user ID (no UserName column value, or a stale/empty
+// UserList table), so every analytics surface that renders a user name must map
+// the ID through the Emby user directory before falling back to the raw ID.
+// The directory is cached for the shared cache TTL and degrades to an empty map
+// when no Emby provider is wired or the upstream call fails, so callers can
+// always fall back to a sensible label.
+func (s *Service) embyUserDirectory(ctx context.Context) map[string]string {
+	out := map[string]string{}
+	if s == nil || s.emby == nil {
+		return out
+	}
+	up, ok := s.emby.(EmbyUsersProvider)
+	if !ok || up == nil {
+		return out
+	}
+	raw, _, err := s.cache.GetOrLoad(ctx, embyUserDirectoryCacheKey, false, func(loadCtx context.Context) (any, error) {
+		users, err := up.GetUsers(loadCtx)
+		if err != nil {
+			return nil, err
+		}
+		names := make(map[string]string, len(users))
+		for _, u := range users {
+			id := strings.TrimSpace(u.ID)
+			name := strings.TrimSpace(u.Name)
+			if id != "" && name != "" {
+				names[id] = name
+			}
+		}
+		return names, nil
+	})
+	if err != nil {
+		return out
+	}
+	if names, ok := raw.(map[string]string); ok && names != nil {
+		return names
+	}
+	return out
+}
+
+// resolveUserDisplayName maps an Emby user ID to its display name using the
+// cached Emby user directory. The caller's current label is kept when it is a
+// real name; when it is empty or equals the raw user ID (the playback-reporting
+// fallback), the directory name is used. When the ID still cannot be resolved,
+// the raw ID is NOT shown again: fallback is returned instead (empty fallback
+// means the caller should apply its own neutral label).
+func (s *Service) resolveUserDisplayName(ctx context.Context, userID, current, fallback string) string {
+	return displayUserName(userID, current, s.embyUserDirectory(ctx), fallback)
+}
+
+// displayUserName picks the best user label for a playback row.
+//
+//   - current is kept when it is non-empty and differs from userID (a real name).
+//   - otherwise the Emby directory name for userID is used.
+//   - if the ID still cannot be resolved, fallback is returned (never the raw ID);
+//     when fallback is empty the original label is returned so the caller can
+//     apply its own neutral default.
+func displayUserName(userID, current string, directory map[string]string, fallback string) string {
+	id := strings.TrimSpace(userID)
+	label := strings.TrimSpace(current)
+	if label != "" && (id == "" || !strings.EqualFold(label, id)) {
+		return label
+	}
+	if id != "" {
+		if name := strings.TrimSpace(directory[id]); name != "" {
+			return name
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return label
 }
 
 // MountRoutes registers Stage 1 analytics and dashboard JSON API endpoints.
@@ -459,6 +548,7 @@ func (s *Service) GetTopMovies(ctx context.Context, days int, limit int, forceRe
 		}
 		return TopMoviesResponse{
 			Status:      "success",
+			Data:        legacyTopMovieItems(items),
 			Days:        days,
 			Items:       items,
 			GeneratedAt: s.now().UTC().Format(time.RFC3339),
@@ -470,6 +560,196 @@ func (s *Service) GetTopMovies(ctx context.Context, days int, limit int, forceRe
 	resp := raw.(TopMoviesResponse)
 	resp.Cached = hit
 	return resp, nil
+}
+
+// legacyTopMovieItems maps the snake_case top-item stats onto the PascalCase
+// rows the content-ranking frontend reads from the top-level "data" array.
+func legacyTopMovieItems(items []TopItemStat) []LegacyTopMovieItem {
+	out := make([]LegacyTopMovieItem, 0, len(items))
+	for _, it := range items {
+		out = append(out, LegacyTopMovieItem{
+			ItemID:         it.ItemID,
+			ItemName:       it.ItemName,
+			ItemType:       it.ItemType,
+			PlayCount:      it.PlayCount,
+			TotalTime:      it.DurationSeconds,
+			TotalTimeHours: it.DurationHours,
+			UniqueUsers:    it.UniqueUsers,
+		})
+	}
+	return out
+}
+
+// contentRankingLimit is the row count the content page renders ("当前 Top 50").
+const contentRankingLimit = 50
+
+// GetTopMoviesFiltered serves the content-ranking page contract
+// (GET /api/stats/top_movies?user_id=&category=&period=&sort_by=&exclude_types=).
+// When the injected playback reader supports filtered queries the period window,
+// user, category and exclusions are applied in SQL; otherwise the call degrades
+// to the rolling-window path (category/user/exclusions ignored, period mapped to
+// an approximate day count) instead of failing.
+func (s *Service) GetTopMoviesFiltered(ctx context.Context, f TopItemsFilter, forceRefresh bool) (TopMoviesResponse, error) {
+	f.Limit = clampInt(f.Limit, contentRankingLimit, 1, maxRankingLimit)
+	sortBy := "count"
+	if f.SortByTime {
+		sortBy = "time"
+	}
+	excludeCSV := strings.Join(f.ExcludeTypes, ",")
+	key := fmt.Sprintf("top_movies_filtered:%s:%s:%s:%s:%s:%s:%d:%s",
+		f.UserID, strings.Join(f.ItemTypes, ","), excludeCSV, sortBy,
+		f.Start.UTC().Format(time.RFC3339), f.End.UTC().Format(time.RFC3339), f.Limit, strconv.Itoa(f.Days))
+	raw, hit, err := s.cache.GetOrLoad(ctx, key, forceRefresh, func(loadCtx context.Context) (any, error) {
+		items := []TopItemStat{}
+		if provider, ok := s.playback.(FilteredTopItemsProvider); ok && provider != nil {
+			res, err := provider.GetTopItemsFiltered(loadCtx, f)
+			if err != nil {
+				return nil, err
+			}
+			items = res
+		} else if s.playback != nil {
+			// Degraded path: rolling window only.
+			days := f.Days
+			if days <= 0 {
+				days = 30
+			}
+			days = clampInt(days, 30, 1, maxTrendDays)
+			res, err := s.playback.GetTopMovies(loadCtx, days, f.Limit*4)
+			if err != nil {
+				return nil, err
+			}
+			items = filterTopItemsDegraded(res, f)
+			if f.SortByTime {
+				sort.SliceStable(items, func(i, j int) bool {
+					if items[i].DurationSeconds != items[j].DurationSeconds {
+						return items[i].DurationSeconds > items[j].DurationSeconds
+					}
+					return items[i].PlayCount > items[j].PlayCount
+				})
+			}
+			if len(items) > f.Limit {
+				items = items[:f.Limit]
+			}
+		}
+		for i := range items {
+			if items[i].DurationHours == 0 && items[i].DurationSeconds > 0 {
+				items[i].DurationHours = round2(float64(items[i].DurationSeconds) / 3600.0)
+			}
+		}
+		return TopMoviesResponse{
+			Status:      "success",
+			Data:        legacyTopMovieItems(items),
+			Days:        f.Days,
+			Items:       items,
+			GeneratedAt: s.now().UTC().Format(time.RFC3339),
+		}, nil
+	})
+	if err != nil {
+		return TopMoviesResponse{}, err
+	}
+	resp := raw.(TopMoviesResponse)
+	resp.Cached = hit
+	return resp, nil
+}
+
+// filterTopItemsDegraded applies the category/exclusion filters in Go for
+// readers without SQL filter support.
+func filterTopItemsDegraded(items []TopItemStat, f TopItemsFilter) []TopItemStat {
+	allow := make(map[string]struct{}, len(f.ItemTypes))
+	for _, t := range f.ItemTypes {
+		allow[strings.ToLower(strings.TrimSpace(t))] = struct{}{}
+	}
+	deny := make(map[string]struct{}, len(f.ExcludeTypes))
+	for _, t := range f.ExcludeTypes {
+		deny[strings.ToLower(strings.TrimSpace(t))] = struct{}{}
+	}
+	out := make([]TopItemStat, 0, len(items))
+	for _, it := range items {
+		lt := strings.ToLower(strings.TrimSpace(it.ItemType))
+		if len(allow) > 0 {
+			if _, ok := allow[lt]; !ok {
+				continue
+			}
+		}
+		if len(deny) > 0 {
+			if _, ok := deny[lt]; ok {
+				continue
+			}
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// resolveRankingPeriod maps the content-page period parameter onto a half-open
+// [Start, End) window computed in the clock's own location (converted to UTC
+// for the reader) plus a rolling-days approximation for degraded readers. The
+// "previous_<period>" variants requested by the page for trend comparison
+// resolve to the window immediately before the current one. ok=false means the
+// parameter is absent or "all" (no window).
+func resolveRankingPeriod(period string, now time.Time) (start, end time.Time, days int, ok bool) {
+	p := strings.ToLower(strings.TrimSpace(period))
+	if p == "" || p == "all" {
+		return time.Time{}, time.Time{}, 0, false
+	}
+	previous := false
+	if strings.HasPrefix(p, "previous_") {
+		previous = true
+		p = strings.TrimPrefix(p, "previous_")
+	}
+	// Calendar boundaries use the clock's own location: in production the
+	// service clock is time.Now() (server-local, e.g. Asia/Shanghai on the
+	// NAS), while tests can pin a UTC clock for determinism.
+	loc := now.Location()
+	var winStart, winEnd time.Time
+	switch p {
+	case "today":
+		winStart = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+		winEnd = winStart.AddDate(0, 0, 1)
+		days = 1
+	case "week":
+		weekday := (int(now.Weekday()) + 6) % 7 // Monday=0
+		winStart = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, -weekday)
+		winEnd = winStart.AddDate(0, 0, 7)
+		days = 7
+	case "month":
+		winStart = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
+		winEnd = winStart.AddDate(0, 1, 0)
+		days = 30
+	case "quarter":
+		qm := (int(now.Month())-1)/3*3 + 1
+		winStart = time.Date(now.Year(), time.Month(qm), 1, 0, 0, 0, 0, loc)
+		winEnd = winStart.AddDate(0, 3, 0)
+		days = 90
+	case "year":
+		winStart = time.Date(now.Year(), 1, 1, 0, 0, 0, 0, loc)
+		winEnd = winStart.AddDate(1, 0, 0)
+		days = 365
+	default:
+		return time.Time{}, time.Time{}, 0, false
+	}
+	if previous {
+		// Shift by calendar units so "上月/上季/上年" align with real
+		// month/quarter/year boundaries (months differ in length).
+		switch p {
+		case "today":
+			winStart = winStart.AddDate(0, 0, -1)
+			winEnd = winStart.AddDate(0, 0, 1)
+		case "week":
+			winStart = winStart.AddDate(0, 0, -7)
+			winEnd = winStart.AddDate(0, 0, 7)
+		case "month":
+			winStart = winStart.AddDate(0, -1, 0)
+			winEnd = winStart.AddDate(0, 1, 0)
+		case "quarter":
+			winStart = winStart.AddDate(0, -3, 0)
+			winEnd = winStart.AddDate(0, 3, 0)
+		case "year":
+			winStart = winStart.AddDate(-1, 0, 0)
+			winEnd = winStart.AddDate(1, 0, 0)
+		}
+	}
+	return winStart.UTC(), winEnd.UTC(), days, true
 }
 
 // GetTopUsers returns ranked most-active Emby users.
@@ -493,11 +773,31 @@ func (s *Service) GetTopUsers(ctx context.Context, days int, limit int, forceRef
 				users = res
 			}
 		}
+		// PlaybackActivity often stores only the Emby user ID. Resolve the
+		// display name from the Emby user directory so leaderboards do not
+		// show opaque IDs.
+		if up, ok := s.emby.(EmbyUsersProvider); ok && up != nil {
+			if fetched, err := up.GetUsers(loadCtx); err == nil && len(fetched) > 0 {
+				names := make(map[string]string, len(fetched))
+				for _, u := range fetched {
+					id := strings.TrimSpace(u.ID)
+					name := strings.TrimSpace(u.Name)
+					if id != "" && name != "" {
+						names[id] = name
+					}
+				}
+				for i := range users {
+					if name := names[strings.TrimSpace(users[i].UserID)]; name != "" {
+						users[i].UserName = name
+					}
+				}
+			}
+		}
 		legacyUsers := make([]LegacyTopUser, 0, len(users))
 		for _, u := range users {
 			name := strings.TrimSpace(u.UserName)
-			if name == "" {
-				name = "User " + u.UserID
+			if name == "" || strings.EqualFold(name, strings.TrimSpace(u.UserID)) {
+				name = "未知用户"
 			}
 			legacyUsers = append(legacyUsers, LegacyTopUser{
 				UserID:    u.UserID,
@@ -579,6 +879,14 @@ func (s *Service) GetRecentHistory(ctx context.Context, limit int, offset int, u
 			items = res
 		}
 		total = count
+	}
+	// PlaybackActivity rows frequently carry only the Emby user ID; map them to
+	// display names from the Emby user directory so history/recent widgets never
+	// render a raw 32-hex ID as the user label. When the ID truly cannot be
+	// resolved, fall back to a neutral label instead of echoing the ID.
+	directory := s.embyUserDirectory(ctx)
+	for i := range items {
+		items[i].UserName = displayUserName(items[i].UserID, items[i].UserName, directory, "未知用户")
 	}
 	return HistoryResponse{
 		Status:      "success",
@@ -874,6 +1182,7 @@ func (s *Service) handleLiveSessions(w http.ResponseWriter, r *http.Request) {
 	if s.emby != nil {
 		sessions, err := s.emby.GetActiveSessions(r.Context())
 		if err == nil {
+			var userDir map[string]string
 			for _, sess := range sessions {
 				imgID := sess.PrimaryImageItemID
 				if imgID == "" {
@@ -885,10 +1194,21 @@ func (s *Service) handleLiveSessions(w http.ResponseWriter, r *http.Request) {
 				if imgID == "" {
 					imgID = sess.ItemID
 				}
+				userName := strings.TrimSpace(sess.UserName)
+				if userName == "" || strings.EqualFold(userName, strings.TrimSpace(sess.UserID)) {
+					if userDir == nil {
+						userDir = s.embyUserDirectory(r.Context())
+					}
+					userName = displayUserName(sess.UserID, sess.UserName, userDir, "未知用户")
+				}
+				itemURL := ""
+				if s.itemLinker != nil && isCurrentServerItemID(imgID) {
+					itemURL = s.itemLinker.BuildItemURL(imgID, sess.ItemType)
+				}
 				out = append(out, LegacyLiveSession{
 					ID:         sess.SessionID,
 					UserID:     sess.UserID,
-					UserName:   sess.UserName,
+					UserName:   userName,
 					Client:     sess.Client,
 					DeviceName: sess.DeviceName,
 					ItemID:     sess.ItemID,
@@ -907,6 +1227,7 @@ func (s *Service) handleLiveSessions(w http.ResponseWriter, r *http.Request) {
 						IsPaused:      sess.IsPaused,
 						PlayMethod:    sess.PlaybackMethod,
 					},
+					ItemUrl: itemURL,
 				})
 			}
 		}
@@ -948,9 +1269,50 @@ func (s *Service) handleTrend(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleTopMovies(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	period := strings.TrimSpace(q.Get("period"))
+	force := parseRefreshParam(r)
+
+	// Content-ranking contract (templates/content.html): user_id, category,
+	// period (today/week/month/quarter/year[/all] and previous_* variants),
+	// sort_by (count|time) and exclude_types (CSV of Emby item types).
+	if period != "" {
+		f := TopItemsFilter{Limit: contentRankingLimit}
+		if start, end, days, ok := resolveRankingPeriod(period, s.now()); ok {
+			f.Start, f.End, f.Days = start, end, days
+		} else {
+			f.Days = parseIntParam(r, "days", 30)
+		}
+		if uid := strings.TrimSpace(q.Get("user_id")); uid != "" && !strings.EqualFold(uid, "all") {
+			f.UserID = uid
+		}
+		if cat := strings.TrimSpace(q.Get("category")); cat != "" && !strings.EqualFold(cat, "all") {
+			f.ItemTypes = []string{cat}
+		}
+		f.SortByTime = strings.EqualFold(strings.TrimSpace(q.Get("sort_by")), "time")
+		if ex := strings.TrimSpace(q.Get("exclude_types")); ex != "" {
+			for _, part := range strings.Split(ex, ",") {
+				if part = strings.TrimSpace(part); part != "" {
+					f.ExcludeTypes = append(f.ExcludeTypes, part)
+				}
+			}
+		}
+		if explicit := parseIntParam(r, "limit", 0); explicit > 0 {
+			f.Limit = explicit
+		}
+		resp, err := s.GetTopMoviesFiltered(r.Context(), f, force)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error()})
+			return
+		}
+		resp.Period = period
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
 	days := parseIntParam(r, "days", 30)
 	limit := parseIntParam(r, "limit", defaultRankingLimit)
-	resp, err := s.GetTopMovies(r.Context(), days, limit, parseRefreshParam(r))
+	resp, err := s.GetTopMovies(r.Context(), days, limit, force)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error()})
 		return

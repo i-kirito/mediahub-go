@@ -31,6 +31,7 @@ func (e *APIError) Error() string {
 type SystemInfo struct {
 	ID                         string `json:"Id"`
 	ServerName                 string `json:"ServerName"`
+	ProductName                string `json:"ProductName"`
 	Version                    string `json:"Version"`
 	OperatingSystem            string `json:"OperatingSystem"`
 	OperatingSystemDisplayName string `json:"OperatingSystemDisplayName"`
@@ -79,17 +80,27 @@ type UserPolicy struct {
 	SimultaneousStreamLimit  int      `json:"SimultaneousStreamLimit"`
 }
 
+// UserConfiguration mirrors the per-user Configuration object returned by
+// /Users and /Users/Query. FBZ (and Emby 4.8+) persist the user's home library
+// order in Configuration.OrderedViews (a list of virtual-folder item IDs);
+// MediaHub uses it to render "我的媒体库" in the owner's chosen order instead of
+// the server-default alphabetical order.
+type UserConfiguration struct {
+	OrderedViews []string `json:"OrderedViews,omitempty"`
+}
+
 // User mirrors an Emby user returned by /Users or /Users/{id}.
 type User struct {
-	ID                      string     `json:"Id"`
-	Name                    string     `json:"Name"`
-	ServerID                string     `json:"ServerId"`
-	HasPassword             bool       `json:"HasPassword"`
-	HasConfiguredPassword   bool       `json:"HasConfiguredPassword"`
-	PrimaryImageTag         string     `json:"PrimaryImageTag"`
-	LastLoginDate           string     `json:"LastLoginDate"`
-	LastActivityDate        string     `json:"LastActivityDate"`
-	Policy                  UserPolicy `json:"Policy"`
+	ID                    string             `json:"Id"`
+	Name                  string             `json:"Name"`
+	ServerID              string             `json:"ServerId"`
+	HasPassword           bool               `json:"HasPassword"`
+	HasConfiguredPassword bool               `json:"HasConfiguredPassword"`
+	PrimaryImageTag       string             `json:"PrimaryImageTag"`
+	LastLoginDate         string             `json:"LastLoginDate"`
+	LastActivityDate      string             `json:"LastActivityDate"`
+	Policy                UserPolicy         `json:"Policy"`
+	Configuration         *UserConfiguration `json:"Configuration,omitempty"`
 }
 
 // AuthResult mirrors POST /Users/AuthenticateByName.
@@ -146,19 +157,19 @@ type SessionInfo struct {
 
 // MediaItem mirrors an Emby library item returned by /Items or /Users/{id}/Items/Latest.
 type MediaItem struct {
-	ID                 string            `json:"Id"`
-	Name               string            `json:"Name"`
-	OriginalTitle      string            `json:"OriginalTitle,omitempty"`
-	Type               string            `json:"Type"`
-	MediaType          string            `json:"MediaType,omitempty"`
-	ParentID           string            `json:"ParentId,omitempty"`
-	PrimaryImageItemID string            `json:"PrimaryImageItemId,omitempty"`
-	SeriesID           string            `json:"SeriesId,omitempty"`
-	SeriesName        string            `json:"SeriesName,omitempty"`
-	SeasonID          string            `json:"SeasonId,omitempty"`
-	SeasonName        string            `json:"SeasonName,omitempty"`
-	ParentIndexNumber int               `json:"ParentIndexNumber,omitempty"`
-	IndexNumber       int               `json:"IndexNumber,omitempty"`
+	ID                    string            `json:"Id"`
+	Name                  string            `json:"Name"`
+	OriginalTitle         string            `json:"OriginalTitle,omitempty"`
+	Type                  string            `json:"Type"`
+	MediaType             string            `json:"MediaType,omitempty"`
+	ParentID              string            `json:"ParentId,omitempty"`
+	PrimaryImageItemID    string            `json:"PrimaryImageItemId,omitempty"`
+	SeriesID              string            `json:"SeriesId,omitempty"`
+	SeriesName            string            `json:"SeriesName,omitempty"`
+	SeasonID              string            `json:"SeasonId,omitempty"`
+	SeasonName            string            `json:"SeasonName,omitempty"`
+	ParentIndexNumber     int               `json:"ParentIndexNumber,omitempty"`
+	IndexNumber           int               `json:"IndexNumber,omitempty"`
 	ProductionYear        int               `json:"ProductionYear,omitempty"`
 	PremiereDate          string            `json:"PremiereDate,omitempty"`
 	DateCreated           string            `json:"DateCreated,omitempty"`
@@ -191,17 +202,17 @@ type MediaStream struct {
 
 // MediaSource mirrors a playable media source returned by PlaybackInfo.
 type MediaSource struct {
-	ID                 string        `json:"Id"`
-	Name               string        `json:"Name"`
-	Path               string        `json:"Path"`
-	Container          string        `json:"Container"`
-	Size               int64         `json:"Size"`
-	Bitrate            int64         `json:"Bitrate"`
-	RunTimeTicks       int64         `json:"RunTimeTicks"`
-	Protocol           string        `json:"Protocol"`
-	SupportsDirectPlay bool          `json:"SupportsDirectPlay"`
-	SupportsTranscoding bool         `json:"SupportsTranscoding"`
-	MediaStreams       []MediaStream `json:"MediaStreams,omitempty"`
+	ID                  string        `json:"Id"`
+	Name                string        `json:"Name"`
+	Path                string        `json:"Path"`
+	Container           string        `json:"Container"`
+	Size                int64         `json:"Size"`
+	Bitrate             int64         `json:"Bitrate"`
+	RunTimeTicks        int64         `json:"RunTimeTicks"`
+	Protocol            string        `json:"Protocol"`
+	SupportsDirectPlay  bool          `json:"SupportsDirectPlay"`
+	SupportsTranscoding bool          `json:"SupportsTranscoding"`
+	MediaStreams        []MediaStream `json:"MediaStreams,omitempty"`
 }
 
 // PlaybackInfoResponse mirrors /Items/{id}/PlaybackInfo with container-skip metadata.

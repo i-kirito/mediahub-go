@@ -138,3 +138,30 @@ type OfflineTaskResult struct {
 }
 
 var _ = logx.RedactedValue
+
+// ShareSnapRequest configures a GetShareSnap call (one page of a 115 share
+// file listing, legacy Cloud115Client.get_share_snap).
+type ShareSnapRequest struct {
+	ShareCode   string `json:"share_code"`
+	ReceiveCode string `json:"receive_code,omitempty"`
+	CID         string `json:"cid,omitempty"`
+	Offset      int    `json:"offset"`
+	Limit       int    `json:"limit"`
+}
+
+// ShareSnapItem is one file or folder entry inside a 115 share snapshot page.
+// Field names follow the raw 115 /share/snap keys (n/fc/cid/fid/s).
+type ShareSnapItem struct {
+	Name   string `json:"name"`
+	FileID string `json:"file_id,omitempty"`
+	CID    string `json:"cid,omitempty"`
+	IsDir  bool   `json:"is_dir"`
+	Size   int64  `json:"size,omitempty"`
+}
+
+// ShareSnapResult is one decoded page of a 115 share snapshot.
+type ShareSnapResult struct {
+	Items  []ShareSnapItem `json:"items"`
+	Count  int             `json:"count"`
+	Offset int             `json:"offset"`
+}

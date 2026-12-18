@@ -86,6 +86,18 @@ func WithDryRun(dryRun bool) Option {
 	return func(s *Service) { s.dryRun = dryRun }
 }
 
+// WithResourceSearchers registers external resource search providers (e.g. hhkan plugin)
+// that /api/global-search fans out to as a separate "resources" group.
+func WithResourceSearchers(rs ...ResourceSearcher) Option {
+	return func(s *Service) { s.resourceSearchers = append(s.resourceSearchers, rs...) }
+}
+
+// AttachResourceSearchers registers providers after construction (sysops.Service is built before
+// plugins.Service in main).
+func (s *Service) AttachResourceSearchers(rs ...ResourceSearcher) {
+	s.resourceSearchers = append(s.resourceSearchers, rs...)
+}
+
 // WithInsightCacheTTL configures the TTL for /api/insight/* singleflight caching.
 func WithInsightCacheTTL(ttl time.Duration) Option {
 	return func(s *Service) {
@@ -125,7 +137,7 @@ func WithConfigDir(dir string) Option {
 }
 
 // Service implements Stage 3C system operations and governance:
-// audit, risk, insight, scrape_history, db_tools, users, invites, and batch operations.
+// audit, risk, insight, db_tools, users, invites, and batch operations.
 type Service struct {
 	mhReader  *sql.DB
 	mhWriter  *sql.DB
@@ -140,6 +152,7 @@ type Service struct {
 	backupDir         string
 	dbRestoreHook     DBRestoreHook
 	dryRun            bool
+	resourceSearchers []ResourceSearcher
 	insightCacheTTL   time.Duration
 	insightCache      *ttlCache
 	nowFn             func() time.Time
@@ -203,11 +216,6 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Get("/api/insight/resolutions", s.handleInsightResolutions)
 	r.Get("/api/insight/low-quality", s.handleInsightLowQuality)
 
-	// 4. Scrape History Observability
-	r.Get("/api/scrape-history/events", s.handleListScrapeEvents)
-	r.Get("/api/scrape-history/summary", s.handleScrapeSummary)
-	r.Post("/api/scrape-history/record", s.handleRecordScrapeEvent)
-
 	// 5. SQLite DB Maintenance & Hot Backup/Restore
 	r.Get("/api/db/health", s.handleDBHealth)
 	r.Get("/api/db/tables", s.handleDBTables)
@@ -249,18 +257,6 @@ func (s *Service) mountCompatRoutes(r chi.Router) {
 	r.Post("/api/system/weather/refresh", s.handleSystemWeatherRefresh)
 	r.Post("/api/system/debug", s.handleSystemDebug)
 	r.Post("/api/system/restart", s.handleSystemRestart)
-
-	// Legacy scrape history grouped views (read-only over legacy emby-scrape-history.sqlite3)
-	r.Get("/api/scrape-history", s.handleLegacyScrapeListing)
-	r.Get("/api/scrape-history/groups", s.handleLegacyScrapeGroups)
-	r.Get("/api/scrape-history/groups/{group_id}/items", s.handleLegacyScrapeGroupItems)
-	r.Get("/api/scrape-history/bulk/status", s.handleLegacyScrapeBulkStatus)
-	r.Post("/api/scrape-history/bulk/preview", s.handleLegacyScrapeBulkPreview)
-	r.Post("/api/scrape-history/bulk/start", s.handleLegacyScrapeBulkStart)
-	r.Post("/api/scrape-history/bulk/{run_id}/cancel", s.handleLegacyScrapeBulkCancel)
-	r.Get("/api/scrape-history/{key}", s.handleLegacyScrapeDetail)
-	r.Post("/api/scrape-history/{key}/check", s.handleLegacyScrapeCheck)
-	r.Post("/api/scrape-history/{key}/retry", s.handleLegacyScrapeRetry)
 
 	// P2:audit (2)
 	r.Get("/api/audit/actions", s.handleAuditActions)
