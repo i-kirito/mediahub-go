@@ -17,20 +17,23 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.12"
+	defaultAppVersion    = "v2.0.13"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.13 (2026-12-19)
+
+> 2.0.13 版本：积分功能下线，机器人移除全部积分/娱乐类命令。
+
+- **下线 · 积分与娱乐指令** 机器人不再提供 /checkin、/points、/rank、/shop、/transfer、/gift、/rob、/pk、/upk、/lottery、/scratch、/hb、/grab；帮助菜单、命令列表与个人中心按钮同步移除，签到不再发放积分，历史积分数据保留不删除。
 
 ## v2.0.12 (2026-12-19)
 
 > 2.0.12 版本：Telegram 绑定与媒体服务器（FBZ）共用同一份数据，解绑可真正清除。
 
 - **修复 · TG 绑定双写** 机器人 /bind 成功后写入 FBZ 用户档案的 Telegram ID，/unbind 用空值清除（FBZ 把 null 视为不修改）；媒体服务器上手工设置的 Telegram ID 会在机器人启动时导入本地绑定表。
-
-
-- **修复 · TG 绑定双写** 机器人 /bind 成功后同步写入 FBZ 用户档案的 Telegram ID，/unbind 一并清除；媒体服务器上手工设置的 Telegram ID 会在机器人启动时导入本地绑定表，两边不再各存一份。
 
 ## v2.0.10 (2026-12-19)
 

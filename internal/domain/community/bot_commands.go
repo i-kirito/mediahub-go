@@ -69,12 +69,6 @@ func (s *Service) botHelpText(cfg map[string]any, tgUserID string, from *telegra
 	b.WriteString("/profile - 个人中心\n")
 	b.WriteString("/register - 开放注册 · /code 注册码\n")
 	b.WriteString("/renew 续期码 · /password - 修改密码\n\n")
-	b.WriteString("<b>积分与娱乐</b>\n")
-	b.WriteString("/checkin - 每日签到 · /points - 积分\n")
-	b.WriteString("/rank - 排行榜 · /shop - 积分商城\n")
-	b.WriteString("/transfer @用户 积分 · /gift @用户 积分\n")
-	b.WriteString("/rob @用户 · /pk 积分 · /upk @用户 积分\n")
-	b.WriteString("/lottery 1234 · /scratch · /hb 积分 数量 · /grab ID\n\n")
 	b.WriteString("<b>观看与查询</b>\n")
 	b.WriteString("/history - 播放记录 · /stats - 观看统计\n")
 	b.WriteString("/request 剧名 - 求片 · /myrequests - 我的求片\n")
@@ -99,8 +93,6 @@ func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[s
 		text = fmt.Sprintf("✅ 已绑定账号：<b>%s</b>\n\n", html.EscapeString(b.EmbyUsername)) + text
 	}
 	markup := botInlineKeyboard([]map[string]any{
-		botButton("✅ 签到", "ub_checkin"),
-		botButton("💰 积分", "ub_points"),
 		botButton("🔙 菜单", "ub_menu"),
 	})
 	s.botReply(ctx, api, msg, text, markup)
@@ -311,8 +303,6 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 	}
 	sb.WriteString("━━━━━━━━━━━━━━━━")
 	markup := botInlineKeyboard([]map[string]any{
-		botButton("✅ 签到领积分", "ub_checkin"),
-		botButton("💰 积分", "ub_points"),
 		botButton("🔙 主菜单", "ub_menu"),
 	})
 	s.botReply(ctx, api, msg, sb.String(), markup)

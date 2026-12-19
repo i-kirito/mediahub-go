@@ -442,17 +442,6 @@ func (s *Service) registerBotCommands(ctx context.Context, api BotTelegramAPI) {
 		{Command: "bind", Description: "绑定媒体账号 /bind 用户名 密码"},
 		{Command: "unbind", Description: "解除绑定"},
 		{Command: "profile", Description: "个人中心"},
-		{Command: "checkin", Description: "每日签到"},
-		{Command: "points", Description: "查看积分"},
-		{Command: "rank", Description: "积分排行榜"},
-		{Command: "shop", Description: "积分商城"},
-		{Command: "transfer", Description: "转赠积分"},
-		{Command: "gift", Description: "赠送积分"},
-		{Command: "rob", Description: "打劫积分"},
-		{Command: "pk", Description: "掷骰子比大小"},
-		{Command: "upk", Description: "用户 PK 邀请"},
-		{Command: "lottery", Description: "彩票"},
-		{Command: "scratch", Description: "刮刮乐"},
 		{Command: "history", Description: "播放记录"},
 		{Command: "stats", Description: "观看统计"},
 		{Command: "request", Description: "求片"},
@@ -967,36 +956,6 @@ func (s *Service) dispatchBotCommand(ctx context.Context, api BotTelegramAPI, cf
 		s.cmdBotPassword(ctx, api, cfg, msg, c)
 	case "check":
 		s.cmdBotCheck(ctx, api, cfg, msg, c)
-	case "checkin":
-		s.cmdBotCheckin(ctx, api, cfg, msg, c)
-	case "points":
-		s.cmdBotPoints(ctx, api, cfg, msg, c)
-	case "rank":
-		s.cmdBotRank(ctx, api, cfg, msg, c)
-	case "shop":
-		s.cmdBotShop(ctx, api, cfg, msg, c)
-	case "transfer":
-		s.cmdBotTransfer(ctx, api, cfg, msg, c)
-	case "gift":
-		s.cmdBotGift(ctx, api, cfg, msg, c)
-	case "rob":
-		s.cmdBotRob(ctx, api, cfg, msg, c)
-	case "pk":
-		s.cmdBotPK(ctx, api, cfg, msg, c)
-	case "upk":
-		s.cmdBotUPK(ctx, api, cfg, msg, c)
-	case "accept":
-		s.cmdBotPkAccept(ctx, api, cfg, msg, c)
-	case "reject":
-		s.cmdBotPkReject(ctx, api, cfg, msg, c)
-	case "lottery":
-		s.cmdBotLottery(ctx, api, cfg, msg, c)
-	case "scratch":
-		s.cmdBotScratch(ctx, api, cfg, msg, c)
-	case "hb":
-		s.cmdBotRedPacket(ctx, api, cfg, msg, c)
-	case "grab":
-		s.cmdBotGrabRedPacket(ctx, api, cfg, msg, c)
 	case "history":
 		s.cmdBotHistory(ctx, api, cfg, msg, c)
 	case "stats":
@@ -1041,7 +1000,7 @@ func (s *Service) dispatchBotCommand(ctx context.Context, api BotTelegramAPI, cf
 func (s *Service) botGroupCommandAllowed(cmd string, cfg map[string]any) bool {
 	allowedRaw := anyToString(cfg["user_bot_group_commands"])
 	if strings.TrimSpace(allowedRaw) == "" {
-		allowedRaw = "checkin,help"
+		allowedRaw = "help,history,stats"
 	}
 	allowed := map[string]bool{}
 	for _, item := range splitCSVTrimmed(allowedRaw) {
@@ -1051,8 +1010,6 @@ func (s *Service) botGroupCommandAllowed(cmd string, cfg map[string]any) bool {
 	switch cmd {
 	case "menu", "start":
 		canonical = "help"
-	case "gift":
-		canonical = "gift"
 	}
 	if allowed[canonical] {
 		return true
@@ -1155,21 +1112,11 @@ func (s *Service) handleBotCallback(ctx context.Context, api BotTelegramAPI, cfg
 	switch {
 	case strings.HasPrefix(data, "req:"):
 		s.callbackBotRequest(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "req:"))
-	case data == "ub_checkin":
-		s.handleBotCallbackSimple(ctx, api, cfg, cq, chatID, tgID, "checkin")
-	case data == "ub_points":
-		s.handleBotCallbackSimple(ctx, api, cfg, cq, chatID, tgID, "points")
 	case data == "ub_menu":
 		_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), nil)
 	case strings.HasPrefix(data, "ub_cancel_state"):
 		s.clearBotState(tgID)
 		_, _ = s.botSend(ctx, api, chatID, "已取消。", nil)
-	case strings.HasPrefix(data, "scratch:"):
-		s.callbackBotScratch(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "scratch:"))
-	case strings.HasPrefix(data, "redeem:"):
-		s.callbackBotRedeem(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "redeem:"))
-	case strings.HasPrefix(data, "pk_accept:"), strings.HasPrefix(data, "pk_reject:"):
-		s.callbackBotPk(ctx, api, cfg, cq, chatID, tgID, data)
 	}
 }
 

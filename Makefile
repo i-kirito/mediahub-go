@@ -1,6 +1,6 @@
 BINARY := mediahub
 BIN_DIR := bin
-VERSION ?= 2.0.12
+VERSION ?= 2.0.13
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 BUILD_TIME ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)

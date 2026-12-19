@@ -339,17 +339,16 @@ func (s *Service) testBotDispatch(t *testing.T, tg *fakeBotTG, update telegram.U
 	s.processBotUpdate(context.Background(), tg, cfg, update)
 }
 
-func TestBotRuntimeStartHelpAndBindCheckinPoints(t *testing.T) {
+func TestBotRuntimeStartHelpAndBindRetiredPoints(t *testing.T) {
 	svc, tg, _, _, mgr := newBotTestEnv(t, nil)
 	ctx := context.Background()
-	// Seed a legacy points balance for the bound account.
-	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO users_meta (user_id, points, expire_date) VALUES ('legacy-ikirito', 100, '2027-01-01')`); err != nil {
-		t.Fatalf("seed users_meta: %v", err)
-	}
 
 	svc.testBotDispatch(t, tg, botTestUpdate(1, 10001, 10001, "private", "alice", "/start"))
 	if !strings.Contains(tg.lastText(), "MediaHub 机器人") {
 		t.Fatalf("/start reply missing help text: %q", tg.lastText())
+	}
+	if strings.Contains(tg.lastText(), "/checkin") || strings.Contains(tg.lastText(), "/points") {
+		t.Fatalf("help text must not advertise retired point commands: %q", tg.lastText())
 	}
 
 	// /bind authenticates against the fake media server and stores the legacy canonical ID.
@@ -362,30 +361,17 @@ func TestBotRuntimeStartHelpAndBindCheckinPoints(t *testing.T) {
 		t.Fatalf("unexpected binding: %+v err=%v", b, err)
 	}
 
-	// /points shows the seeded legacy balance.
-	svc.testBotDispatch(t, tg, botTestUpdate(3, 10001, 10001, "private", "alice", "/points"))
-	if !strings.Contains(tg.lastText(), "100") {
-		t.Fatalf("/points reply missing balance: %q", tg.lastText())
-	}
-
-	// /checkin awards points and records a point_logs row.
-	svc.testBotDispatch(t, tg, botTestUpdate(4, 10001, 10001, "private", "alice", "/checkin"))
-	if !strings.Contains(tg.lastText(), "签到成功") {
-		t.Fatalf("/checkin failed: %q", tg.lastText())
-	}
-	pts := svc.botUserPoints(ctx, "legacy-ikirito")
-	if pts < 110 || pts > 130 {
-		t.Fatalf("expected points 110..130 after checkin, got %d", pts)
+	// Point commands are retired: they must not be handled and must not award points.
+	for i, cmd := range []string{"/points", "/checkin", "/rank", "/shop", "/rob", "/quest"} {
+		svc.testBotDispatch(t, tg, botTestUpdate(int64(10+i), 10001, 10001, "private", "alice", cmd))
+		if !strings.Contains(tg.lastText(), "未知命令") {
+			t.Fatalf("%s should be retired, got %q", cmd, tg.lastText())
+		}
 	}
 	var logs int
-	_ = mgr.MediaHub.Writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM point_logs WHERE user_id = 'legacy-ikirito' AND action LIKE '每日签到%'`).Scan(&logs)
-	if logs != 1 {
-		t.Fatalf("expected 1 checkin log, got %d", logs)
-	}
-	// Second checkin is rejected.
-	svc.testBotDispatch(t, tg, botTestUpdate(5, 10001, 10001, "private", "alice", "/checkin"))
-	if !strings.Contains(tg.lastText(), "今天已经签到") {
-		t.Fatalf("expected already-checked-in reply, got %q", tg.lastText())
+	_ = mgr.MediaHub.Writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM point_logs WHERE user_id = 'legacy-ikirito'`).Scan(&logs)
+	if logs != 0 {
+		t.Fatalf("retired commands must not write point_logs, got %d", logs)
 	}
 }
 
@@ -428,47 +414,25 @@ func TestBotRuntimeOpenRegisterFlowAndQuota(t *testing.T) {
 	}
 }
 
-func TestBotRuntimeTransferAndLottery(t *testing.T) {
+func TestBotRuntimeTransferAndLotteryRetired(t *testing.T) {
 	svc, tg, embySrv, _, mgr := newBotTestEnv(t, map[string]any{})
 	ctx := context.Background()
 	embySrv.users = append(embySrv.users, emby.User{ID: "fbz-a", Name: "alice"}, emby.User{ID: "fbz-b", Name: "bob"})
-	// Bind two users with balances.
 	_, _ = mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO users_meta (user_id, points, expire_date) VALUES ('u-a', 500, '2027-01-01'), ('u-b', 50, '2027-01-01')`)
-	_, _ = mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO point_config (key, value, updated_at) VALUES ('transfer_fee_rate','10',''), ('transfer_min','10',''), ('transfer_max','1000','')`)
 	_ = svc.botUpsertBinding(ctx, TGBinding{TGUserID: "30001", EmbyUserID: "u-a", EmbyUsername: "alice", TGUsername: "alice"})
 	_ = svc.botUpsertBinding(ctx, TGBinding{TGUserID: "30002", EmbyUserID: "u-b", EmbyUsername: "bob", TGUsername: "bob"})
 
-	svc.testBotDispatch(t, tg, botTestUpdate(1, 30001, 30001, "private", "alice", "/transfer @bob 100"))
-	if !strings.Contains(tg.lastText(), "转赠成功") {
-		t.Fatalf("expected transfer success, got %q", tg.lastText())
+	for i, cmd := range []string{"/transfer @bob 100", "/gift @bob 100", "/lottery 1234", "/scratch", "/hb 100 2", "/pk 100", "/upk @bob 100"} {
+		svc.testBotDispatch(t, tg, botTestUpdate(int64(i+1), 30001, 30001, "private", "alice", cmd))
+		if !strings.Contains(tg.lastText(), "未知命令") {
+			t.Fatalf("%s should be retired, got %q", cmd, tg.lastText())
+		}
 	}
-	if got := svc.botUserPoints(ctx, "u-a"); got != 390 { // 500 - 100 - 10% fee
-		t.Fatalf("expected sender balance 390, got %d", got)
+	if got := svc.botUserPoints(ctx, "u-a"); got != 500 {
+		t.Fatalf("sender balance must stay 500, got %d", got)
 	}
-	if got := svc.botUserPoints(ctx, "u-b"); got != 150 {
-		t.Fatalf("expected receiver balance 150, got %d", got)
-	}
-
-	// Lottery is disabled by default in production; enable it via point_config.
-	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO point_config (key, value, updated_at) VALUES ('enable_lottery','1',''), ('lottery_cost','100',''), ('lottery_max_per_day','10',''), ('lottery_draw_hour','20','')`); err != nil {
-		t.Fatalf("seed point_config: %v", err)
-	}
-	// Force draw date to today regardless of wall clock by buying then drawing today.
-	svc.testBotDispatch(t, tg, botTestUpdate(2, 30001, 30001, "private", "alice", "/lottery 1234"))
-	if !strings.Contains(tg.lastText(), "购买成功") {
-		t.Fatalf("expected lottery purchase success, got %q", tg.lastText())
-	}
-	var drawDate string
-	if err := mgr.MediaHub.Writer.QueryRowContext(ctx, `SELECT draw_date FROM lottery_tickets WHERE user_id = 'u-a' ORDER BY id DESC LIMIT 1`).Scan(&drawDate); err != nil || drawDate == "" {
-		t.Fatalf("expected lottery ticket draw_date, err=%v", err)
-	}
-	winning, winners, remaining, err := svc.botDrawLottery(ctx, svc.botPointConfigs(ctx), drawDate)
-	if err != nil || winning == "" {
-		t.Fatalf("draw failed: winning=%q winners=%d remaining=%d err=%v", winning, winners, remaining, err)
-	}
-	svc.testBotDispatch(t, tg, botTestUpdate(3, 30001, 30001, "private", "alice", "/lottery result"))
-	if !strings.Contains(tg.lastText(), "开奖结果") {
-		t.Fatalf("expected lottery result, got %q", tg.lastText())
+	if got := svc.botUserPoints(ctx, "u-b"); got != 50 {
+		t.Fatalf("receiver balance must stay 50, got %d", got)
 	}
 }
 
