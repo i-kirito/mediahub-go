@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strings"
 )
 
 // routePermissionRule maps an API path prefix to the page permissions that may
 // access it. The first matching rule wins, so more specific prefixes must come
-// before broader ones.
+// before broader ones. A rule with a non-empty methods list only matches those
+// HTTP methods; any other method falls through to the next rule.
 type routePermissionRule struct {
 	prefix      string
 	pages       []string
@@ -19,20 +21,38 @@ type routePermissionRule struct {
 	action      string   // empty means derive from HTTP method
 }
 
+// subAdminRouteRules is the single source of truth for sub-admin API access.
+//
+// An API path that matches no rule is denied (default-deny). Anything that is
+// not explicitly delegated to a page permission stays administrator-only, so
+// new admin endpoints are safe by default.
+//
+// Rules that delegate access MUST come before any broader admin-only prefix
+// they would otherwise be swallowed by.
 var subAdminRouteRules = []routePermissionRule{
-	// Credentials and destructive system operations stay administrator-only.
-	{prefix: "/api/db", adminOnly: true},
-	{prefix: "/api/system/transfer-settings", adminOnly: true},
-	{prefix: "/api/download-center/clients", adminOnly: true},
-	{prefix: "/api/auth/local-users", adminOnly: true},
-	{prefix: "/api/auth/settings", adminOnly: true},
+	// ---- Explicit sub-admin delegations (most specific first) ----
 
-	// Any authenticated sub-admin may read release notes and report frontend events.
+	// Public-safe settings subset used by the dashboard and ticket pages. The
+	// full /api/settings surface stays behind the "settings" page permission.
+	{prefix: "/api/settings/public", methods: []string{"GET"}, anySubAdmin: true},
+	{prefix: "/api/settings/weather_greeting", pages: []string{"dashboard", "settings"}},
+	{prefix: "/api/settings", pages: []string{"settings"}},
+
+	// Minimal user directory (id + display name + avatar tag) for page user
+	// pickers. The management API /api/users stays behind "users".
+	{prefix: "/api/users/directory", methods: []string{"GET"}, anySubAdmin: true},
+
+	// Release notes, frontend telemetry and the shared notification inbox are
+	// available to every authenticated sub-admin.
 	{prefix: "/api/release-notes", methods: []string{"GET"}, anySubAdmin: true},
 	{prefix: "/api/operations/frontend-events", anySubAdmin: true},
-	{prefix: "/api/notifications", methods: []string{"GET", "POST"}, anySubAdmin: true},
+	{prefix: "/api/notifications", anySubAdmin: true},
+	{prefix: "/api/system/version_check", methods: []string{"GET"}, anySubAdmin: true},
 
-	// Dashboard and analytics.
+	// Dashboard widgets.
+	{prefix: "/api/system/weather", pages: []string{"dashboard", "settings"}},
+	{prefix: "/api/system/network_summary", pages: []string{"dashboard", "settings"}},
+	{prefix: "/api/system/monitor", pages: []string{"dashboard", "settings"}},
 	{prefix: "/api/dashboard/", pages: []string{"dashboard"}},
 	{prefix: "/api/dashboard", pages: []string{"dashboard"}},
 	{prefix: "/api/stats/dashboard", pages: []string{"dashboard", "content", "details"}},
@@ -40,9 +60,11 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/stats/library_details", pages: []string{"dashboard", "content", "details"}},
 	{prefix: "/api/stats/latest", pages: []string{"dashboard", "content", "details"}},
 	{prefix: "/api/stats/recent", pages: []string{"dashboard", "content", "details"}},
+	{prefix: "/api/stats/recent_added", pages: []string{"dashboard", "content", "details"}},
 	{prefix: "/api/stats/live", pages: []string{"dashboard"}},
 	{prefix: "/api/stats/overview", pages: []string{"dashboard"}},
 	{prefix: "/api/stats/top_users", pages: []string{"dashboard", "details"}},
+	{prefix: "/api/stats/top_users_list", pages: []string{"dashboard", "details"}},
 	{prefix: "/api/stats/top_movies", pages: []string{"content", "dashboard"}},
 	{prefix: "/api/stats/item_detail", pages: []string{"content", "dashboard", "details"}},
 	{prefix: "/api/stats/poster_data", pages: []string{"dashboard", "details", "insight"}},
@@ -57,75 +79,145 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/insight/quality", pages: []string{"insight", "dashboard"}},
 	{prefix: "/api/insight/ignores", pages: []string{"insight", "dashboard"}},
 	{prefix: "/api/insight/", pages: []string{"insight"}},
-	{prefix: "/api/system/monitor", pages: []string{"dashboard", "settings"}},
-	{prefix: "/api/system/network_summary", pages: []string{"dashboard", "settings"}},
-	{prefix: "/api/system/weather", pages: []string{"dashboard", "settings"}},
-	{prefix: "/api/settings/weather_greeting", pages: []string{"dashboard", "settings"}},
-	{prefix: "/api/settings/", adminOnly: true},
-	{prefix: "/api/settings", methods: []string{"GET"}, pages: []string{"dashboard", "settings", "requests_admin", "requests_approve"}},
-	{prefix: "/api/settings", adminOnly: true},
+	{prefix: "/api/insight", pages: []string{"insight"}},
 	{prefix: "/api/tasks", methods: []string{"GET"}, pages: []string{"dashboard", "settings", "operations"}},
 	{prefix: "/api/tasks", pages: []string{"operations", "settings"}},
 	{prefix: "/api/calendar/weekly", methods: []string{"GET"}, pages: []string{"dashboard", "calendar"}},
 	{prefix: "/api/calendar/", pages: []string{"calendar"}},
 	{prefix: "/api/calendar", pages: []string{"calendar"}},
-	{prefix: "/api/requests/search", pages: []string{"content", "requests_admin", "requests_approve"}},
-	{prefix: "/api/proxy/clear_cache", pages: []string{"dashboard"}},
 	{prefix: "/api/search", pages: []string{"content", "gaps", "requests_admin", "dashboard"}},
 	{prefix: "/api/library/search", pages: []string{"content", "gaps"}},
 	{prefix: "/api/global-search", pages: []string{"content", "gaps", "dashboard"}},
+	{prefix: "/api/requests/search", pages: []string{"content", "requests_admin", "requests_approve"}},
 	{prefix: "/api/history/", methods: []string{"GET"}, pages: []string{"history", "details", "dashboard"}},
 	{prefix: "/api/history", methods: []string{"GET"}, pages: []string{"history", "details", "dashboard"}},
-	{prefix: "/api/history", adminOnly: true},
 
-	// User management is read-only for sub-admins; writes stay administrator-only.
-	{prefix: "/api/manage/users", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
-	{prefix: "/api/manage/users", adminOnly: true},
-	{prefix: "/api/manage/user/", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
-	{prefix: "/api/manage/user/", adminOnly: true},
-	{prefix: "/api/manage/libraries", methods: []string{"GET"}, pages: []string{"users", "users:view", "content", "details"}},
-	{prefix: "/api/manage/libraries", adminOnly: true},
-	{prefix: "/api/manage/tags", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
-	{prefix: "/api/manage/tags", adminOnly: true},
-	{prefix: "/api/manage/template/", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
-	{prefix: "/api/manage/template/", adminOnly: true},
-	{prefix: "/api/manage/invites", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
-	{prefix: "/api/manage/invites", adminOnly: true},
-	{prefix: "/api/manage/115-binding", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
-	{prefix: "/api/manage/115-binding", adminOnly: true},
-	{prefix: "/api/invites", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
-	{prefix: "/api/invites", adminOnly: true},
+	// User / library read surfaces for the users page.
 	{prefix: "/api/routes", methods: []string{"GET"}, pages: []string{"users", "users:view", "bot", "settings"}},
-	{prefix: "/api/users", methods: []string{"GET"}, pages: []string{"users", "users:view", "content", "details", "dashboard", "requests_admin", "requests_approve", "gaps", "history"}},
-	{prefix: "/api/users", adminOnly: true},
+	{prefix: "/api/manage/users", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
+	{prefix: "/api/manage/user/", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
+	{prefix: "/api/manage/libraries", methods: []string{"GET"}, pages: []string{"users", "users:view", "content", "details"}},
+	{prefix: "/api/manage/tags", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
+	{prefix: "/api/manage/template/", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
+	{prefix: "/api/manage/invites", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
+	{prefix: "/api/manage/115-binding", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
+	{prefix: "/api/invites", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
+	{prefix: "/api/users", methods: []string{"GET"}, pages: []string{"users", "users:view"}},
 
-	// Requests and feedback.
+	// Request tickets, feedback, FBZ native sync and approvals.
 	{prefix: "/api/manage/requests/ai/approvals", pages: []string{"requests_approve"}},
+	{prefix: "/api/manage/requests/fbz-sync/config", methods: []string{"GET"}, pages: []string{"requests_admin", "requests_approve"}},
+	{prefix: "/api/manage/requests/fbz-sync/config", pages: []string{"requests_admin"}},
+	{prefix: "/api/manage/requests/fbz-sync/run", pages: []string{"requests_admin"}},
+	{prefix: "/api/manage/requests/fbz-sync/status", pages: []string{"requests_admin", "requests_approve"}},
 	{prefix: "/api/manage/requests", pages: []string{"requests_admin", "requests_approve"}},
 	{prefix: "/api/manage/feedback", pages: []string{"requests_admin", "requests_approve"}},
+	{prefix: "/api/notify/rules", pages: []string{"settings", "operations", "requests_admin", "requests_approve", "users", "users:view"}},
+
+	// Notify mute management (settings page / tools menu).
+	{prefix: "/api/notify_rules", pages: []string{"settings"}},
+	{prefix: "/api/notify/", pages: []string{"settings"}},
+	{prefix: "/api/notify", pages: []string{"settings"}},
+	{prefix: "/api/pwa", pages: []string{"settings"}},
+
+	// Messages and announcements.
 	{prefix: "/api/manage/announcements", pages: []string{"messages"}},
+	{prefix: "/api/announcements", pages: []string{"messages"}},
+	{prefix: "/api/messages", pages: []string{"messages"}},
+	{prefix: "/api/points", pages: []string{"points"}},
 
 	// Media library maintenance.
 	{prefix: "/api/gaps/download_hdhive", pages: []string{"gaps", "requests_admin", "requests_approve"}},
 	{prefix: "/api/gaps/", pages: []string{"gaps"}},
+	{prefix: "/api/gaps", pages: []string{"gaps"}},
 	{prefix: "/api/dedupe/delete", pages: []string{"dedupe"}, action: "delete"},
 	{prefix: "/api/dedupe/execute", pages: []string{"dedupe"}, action: "delete"},
 	{prefix: "/api/dedupe/", pages: []string{"dedupe"}},
 	{prefix: "/api/refiner/search/hdhive", pages: []string{"refine", "requests_admin", "requests_approve"}},
 	{prefix: "/api/refiner/", pages: []string{"refine"}},
+	{prefix: "/api/download-center/clients", methods: []string{"GET"}, pages: []string{"downloads"}},
+	{prefix: "/api/download-center/clients", adminOnly: true},
 	{prefix: "/api/download-center/", pages: []string{"downloads"}},
+	{prefix: "/api/proxy/clear_cache", pages: []string{"dashboard"}},
 
-	// Operations, audit, risk, bot and plugins.
+	// Operations, audit, risk, bot.
 	{prefix: "/api/operations/", pages: []string{"operations", "settings"}},
 	{prefix: "/api/operations", pages: []string{"operations", "settings"}},
 	{prefix: "/api/audit", pages: []string{"audit"}},
 	{prefix: "/api/risk", pages: []string{"risk"}},
 	{prefix: "/api/bot/", pages: []string{"bot"}},
+	{prefix: "/api/bot", pages: []string{"bot"}},
+
+	// Plugin resource search / transfer surfaces shared with gaps & tickets.
 	{prefix: "/api/plugins/hdhive/unlock/jobs", pages: []string{"plugins", "requests_admin", "refine"}},
+	{prefix: "/api/plugins/hdhive/status", pages: []string{"plugins", "gaps"}},
+	{prefix: "/api/plugins/hdhive/search", pages: []string{"plugins", "gaps"}},
+	{prefix: "/api/plugins/hdhive/transfer", pages: []string{"plugins", "gaps"}},
+	{prefix: "/api/plugins/hhkan/status", pages: []string{"plugins", "gaps"}},
+	{prefix: "/api/plugins/hhkan/search", pages: []string{"plugins", "gaps"}},
+	{prefix: "/api/plugins/hhkan/search_bt", pages: []string{"plugins", "gaps"}},
+	{prefix: "/api/plugins/hhkan/bt", pages: []string{"plugins", "gaps"}},
+	{prefix: "/api/plugins/hhkan/magnet", pages: []string{"plugins", "gaps"}},
+	{prefix: "/api/plugins/hhkan/offline", pages: []string{"plugins", "gaps"}},
 	{prefix: "/api/plugins/", pages: []string{"plugins"}},
+	{prefix: "/api/plugins", pages: []string{"plugins"}},
 	{prefix: "/api/plugin-center/", pages: []string{"plugins"}},
-	{prefix: "/api/notify/rules", pages: []string{"settings", "requests_admin", "requests_approve"}},
-	{prefix: "/api/notify", pages: []string{"settings"}},
+
+	// ---- Administrator-only surfaces ----
+	{prefix: "/api/db", adminOnly: true},
+	{prefix: "/api/auth/local-users", adminOnly: true},
+	{prefix: "/api/auth/settings", adminOnly: true},
+	{prefix: "/api/system/transfer-settings", methods: []string{"GET"}, pages: []string{"refine", "settings"}},
+	{prefix: "/api/system/transfer-settings", adminOnly: true},
+	{prefix: "/api/system/", adminOnly: true},
+	{prefix: "/api/system", adminOnly: true},
+	{prefix: "/api/settings/", adminOnly: true},
+	{prefix: "/api/settings", adminOnly: true},
+	{prefix: "/api/routes", adminOnly: true},
+	{prefix: "/api/users", adminOnly: true},
+	{prefix: "/api/stats", adminOnly: true},
+	{prefix: "/api/history", adminOnly: true},
+	{prefix: "/api/download-center/clients", adminOnly: true},
+	{prefix: "/api/manage/announcements", adminOnly: true},
+	{prefix: "/api/manage/tags", adminOnly: true},
+	{prefix: "/api/manage/template", adminOnly: true},
+	{prefix: "/api/manage/invites", adminOnly: true},
+	{prefix: "/api/manage/invite", adminOnly: true},
+	{prefix: "/api/manage/115-binding", adminOnly: true},
+	{prefix: "/api/manage/audit_logs", adminOnly: true},
+	{prefix: "/api/manage/users", adminOnly: true},
+	{prefix: "/api/manage/user", adminOnly: true},
+	{prefix: "/api/manage/requests/fbz-sync", adminOnly: true},
+	{prefix: "/api/manage/libraries", adminOnly: true},
+	{prefix: "/api/invites", adminOnly: true},
+	{prefix: "/api/notify_rules", adminOnly: true},
+	{prefix: "/api/notify", adminOnly: true},
+	{prefix: "/api/announcements", adminOnly: true},
+	{prefix: "/api/messages", adminOnly: true},
+	{prefix: "/api/points", adminOnly: true},
+	{prefix: "/api/lottery", adminOnly: true},
+	{prefix: "/api/wheel", adminOnly: true},
+	{prefix: "/api/scratch", adminOnly: true},
+	{prefix: "/api/slot", adminOnly: true},
+	{prefix: "/api/guess", adminOnly: true},
+	{prefix: "/api/plugins/aiying", adminOnly: true},
+	{prefix: "/api/plugins/emby_restart", adminOnly: true},
+	{prefix: "/api/plugins/notify_template", adminOnly: true},
+	{prefix: "/api/plugins/smart_collections", adminOnly: true},
+	{prefix: "/api/plugins/user_backup", adminOnly: true},
+	{prefix: "/api/plugins/view_report", adminOnly: true},
+	{prefix: "/api/plugins/tg_channel_monitor", adminOnly: true},
+	{prefix: "/api/plugins/quark115", adminOnly: true},
+	{prefix: "/api/plugins/cloud115", adminOnly: true},
+	{prefix: "/api/plugins/hdhive/checkin", adminOnly: true},
+	{prefix: "/api/plugins/hdhive/auto-checkin", adminOnly: true},
+	{prefix: "/api/plugins/hdhive/checkins", adminOnly: true},
+	{prefix: "/api/plugins/hdhive/unlock-history", adminOnly: true},
+	{prefix: "/api/plugins/hdhive/unlock", adminOnly: true},
+	{prefix: "/api/plugins/hdhive/accounts", adminOnly: true},
+	{prefix: "/api/plugins/hdhive/dashboard", adminOnly: true},
+	{prefix: "/api/plugins/hdhive/oauth", adminOnly: true},
+	{prefix: "/api/plugins/hdhive/settings", adminOnly: true},
 }
 
 // subAdminRoutePermission resolves the page permissions and action required for
@@ -146,9 +238,6 @@ func subAdminRoutePermission(method, path string) ([]string, string, bool) {
 		if rule.adminOnly {
 			return nil, "", false
 		}
-		if rule.anySubAdmin {
-			return []string{"*"}, "view", true
-		}
 		action := rule.action
 		if action == "" {
 			switch m {
@@ -159,6 +248,9 @@ func subAdminRoutePermission(method, path string) ([]string, string, bool) {
 			default:
 				action = "edit"
 			}
+		}
+		if rule.anySubAdmin {
+			return []string{"*"}, action, true
 		}
 		return rule.pages, action, true
 	}
@@ -245,7 +337,27 @@ func (s *Service) persistedSubAdminPermissions(ctx context.Context, p *Principal
 	if err := json.Unmarshal([]byte(permsRaw), &perms); err != nil {
 		return nil, false
 	}
-	return perms, true
+	return normalizePermissionList(perms), true
+}
+
+// normalizePermissionList trims, lower-cases and de-duplicates stored
+// permission keys so grants such as "Gaps" or " gaps " still match.
+func normalizePermissionList(perms []string) []string {
+	out := make([]string, 0, len(perms))
+	seen := make(map[string]struct{}, len(perms))
+	for _, p := range perms {
+		key := strings.ToLower(strings.TrimSpace(p))
+		if key == "" {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // RequireAdminOrPermission allows administrators and active local sub-admins
@@ -306,4 +418,16 @@ func SubAdminCanAccessRequest(r *http.Request, p *Principal) bool {
 		return false
 	}
 	return subAdminAllows(p.Permissions, pages, action)
+}
+
+// SubAdminHasPage reports whether p holds at least one of the given page
+// permissions. Administrators always hold every page.
+func SubAdminHasPage(p *Principal, pages ...string) bool {
+	if p == nil {
+		return false
+	}
+	if p.IsAdmin() {
+		return true
+	}
+	return subAdminAllows(p.Permissions, pages, "view")
 }

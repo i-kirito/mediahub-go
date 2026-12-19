@@ -982,6 +982,49 @@ func (s *Service) loadPersistedSettings(ctx context.Context) {
 	}
 }
 
+// syncLocalPrincipal refreshes a local_users-backed principal from the database
+// so role changes, permission updates and account disabling take effect on the
+// very next request (including sessions created before the change).
+func (s *Service) syncLocalPrincipal(ctx context.Context, p *Principal) error {
+	if p == nil || s.reader == nil {
+		return nil
+	}
+	id, ok := parseLocalUserID(p.UserID)
+	if !ok {
+		return nil
+	}
+	var (
+		username string
+		role     string
+		enabled  int
+		permsRaw string
+	)
+	err := s.reader.QueryRowContext(ctx,
+		`SELECT username, COALESCE(role, ''), COALESCE(is_enabled, 1), COALESCE(permissions, '[]')
+		 FROM local_users WHERE id = ? LIMIT 1`, id).Scan(&username, &role, &enabled, &permsRaw)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrUnauthorized
+		}
+		return fmt.Errorf("auth: query local_users: %w", err)
+	}
+	if enabled == 0 {
+		return ErrUserDisabled
+	}
+	role = strings.TrimSpace(role)
+	if role == "" {
+		return ErrUnauthorized
+	}
+	var perms []string
+	if strings.TrimSpace(permsRaw) != "" {
+		_ = json.Unmarshal([]byte(permsRaw), &perms)
+	}
+	p.Username = username
+	p.Role = role
+	p.Permissions = normalizePermissionList(perms)
+	return nil
+}
+
 func (s *Service) authenticateLocal(ctx context.Context, username, password string) (*Principal, bool, error) {
 	// 1. Check local_users table in mediahub.db first.
 	if s.reader != nil {

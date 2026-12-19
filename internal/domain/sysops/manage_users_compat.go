@@ -257,6 +257,54 @@ func (s *Service) handleCompatUsersList(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+// handleUserDirectory serves the minimal, read-only user picker used by the
+// dashboard/content/details/history/bot/clients pages. It deliberately omits
+// VIP/expiry/Telegram/admin flags so pages without the "users" permission can
+// still render their user filters without exposing the user-management surface.
+func (s *Service) handleUserDirectory(w http.ResponseWriter, r *http.Request) {
+	res, err := s.ListUsers(r.Context(), UserListFilter{
+		Query:  firstNonEmpty(r.URL.Query().Get("q"), r.URL.Query().Get("search")),
+		Limit:  maxPageLimit,
+		Offset: 0,
+		All:    true,
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	managed, _ := res["items"].([]ManagedUser)
+	deletedSet := s.loadDeletedUsersSet(r.Context())
+	extrasMap := s.loadUserExtrasMap(r.Context())
+	out := make([]map[string]any, 0, len(managed))
+	for _, u := range managed {
+		if deletedSet[u.UserID] {
+			continue
+		}
+		name := firstNonEmpty(u.Username, u.UserID)
+		imgTag := ""
+		if ex, ok := extrasMap[u.UserID]; ok {
+			imgTag = ex.PrimaryImageTag
+		}
+		out = append(out, map[string]any{
+			"UserId":          u.UserID,
+			"UserName":        name,
+			"Id":              u.UserID,
+			"Name":            name,
+			"user_id":         u.UserID,
+			"username":        name,
+			"PrimaryImageTag": imgTag,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"success": true,
+		"data":    out,
+		"items":   out,
+		"users":   out,
+		"total":   len(out),
+	})
+}
+
 // loadTelegramBindings maps media user IDs and usernames to Telegram IDs so
 // the users page can show which accounts are bound to a Telegram user.
 func (s *Service) loadTelegramBindings(ctx context.Context) (map[string]string, map[string]string) {

@@ -237,7 +237,7 @@ func Test115BindingGateAndPrincipalStrictBinding(t *testing.T) {
 		{"u-carol", true, false},
 	} {
 		rec = httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/115-playback-guard?user_id="+tc.userID, nil))
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/115-playback-guard?user_id="+tc.userID, nil).WithContext(adminCtx))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("guard %s code = %d", tc.userID, rec.Code)
 		}
@@ -292,7 +292,7 @@ func Test115BindingGateAndPrincipalStrictBinding(t *testing.T) {
 
 	// Verify u-bob is now allowed on guard and login-reminder disappears
 	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/115-playback-guard?user_id=u-bob", nil))
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/115-playback-guard?user_id=u-bob", nil).WithContext(adminCtx))
 	var bobGuard PlaybackGuardResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &bobGuard)
 	if !bobGuard.Allowed || bobGuard.Blocked || !bobGuard.Exempt {

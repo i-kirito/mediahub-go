@@ -86,7 +86,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (cachedSettings && cachedSettings.status === 'success') {
         applySettings(cachedSettings.data);
     }
-    const cachedUsers = ApiCache.getSync('/api/users');
+    const cachedUsers = ApiCache.getSync('/api/users/directory');
     if (cachedUsers && cachedUsers.status === 'success') {
         allUsers = cachedUsers.data;
         const menu = document.getElementById('user-selector-menu');
@@ -106,7 +106,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 🔥 异步刷新（后台更新缓存）
     const [usersResult, settingsResult] = await Promise.allSettled([
-        ApiCache.fetch('/api/users').then(r => r.json()),
+        ApiCache.fetch('/api/users/directory').then(r => r.json()),
         ApiCache.fetch('/api/settings').then(r => r.json())
     ]);
 

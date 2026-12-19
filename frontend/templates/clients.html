@@ -1078,10 +1078,10 @@ function renderWhitelist() {
 
 async function fetchEmbyUsers() {
     try {
-        const res = await fetch('/api/users');
+        const res = await fetch('/api/users/directory');
         const data = await res.json();
         if (data.status === 'success') {
-            // 适配 /api/users 返回的数据结构 (UserId, UserName, PrimaryImageTag)
+            // 适配 /api/users/directory 返回的数据结构 (UserId, UserName, PrimaryImageTag)
             allEmbyUsers = (data.data || []).map(u => ({
                 Id: u.UserId || u.Id,
                 Name: u.UserName || u.Name,

@@ -1475,8 +1475,8 @@
                                     <p class="mh-t3 text-[12px] font-medium" x-text="'提交人: ' + (ap.requested_by_name || '-') + ' · 理由: ' + (ap.reason || '')"></p>
                                     <div class="space-y-2">
                                         <template x-for="t in (ap.targets || [])" :key="t.target_id">
-                                            <label class="mh-subcard flex items-start gap-2.5 p-2.5 text-[12px]" :class="isAdmin && ap.status === 'pending' ? 'cursor-pointer' : ''">
-                                                <input type="checkbox" :disabled="!isAdmin || ap.status !== 'pending'" x-model="approvalChecked[ap.approval_id][t.target_id]" class="mt-0.5 rounded text-rose-600 shrink-0">
+                                            <label class="mh-subcard flex items-start gap-2.5 p-2.5 text-[12px]" :class="canApproveRequests && ap.status === 'pending' ? 'cursor-pointer' : ''">
+                                                <input type="checkbox" :disabled="!canApproveRequests || ap.status !== 'pending'" x-model="approvalChecked[ap.approval_id][t.target_id]" class="mt-0.5 rounded text-rose-600 shrink-0">
                                                 <div class="min-w-0 flex-1 space-y-1">
                                                     <div class="flex items-center gap-1.5 flex-wrap">
                                                         <span class="mh-badge" :class="t.kind === 'emby' ? 'mh-badge-indigo' : 'mh-badge-amber'" x-text="t.kind === 'emby' ? 'Emby' : '115'"></span>
@@ -1487,14 +1487,14 @@
                                             </label>
                                         </template>
                                     </div>
-                                    <template x-if="isAdmin && ap.status === 'pending'">
+                                    <template x-if="canApproveRequests && ap.status === 'pending'">
                                         <div class="flex flex-wrap items-center gap-2 pt-1">
                                             <input type="text" x-model="approvalNotes[ap.approval_id]" placeholder="审批备注（可选）" class="mh-input flex-1 min-w-0">
                                             <button type="button" @click="rejectDelete(ap)" :disabled="approvalBusy[ap.approval_id]" class="mh-btn mh-btn-ghost px-3.5 py-2 text-[12px]">驳回</button>
                                             <button type="button" @click="approveDelete(ap)" :disabled="approvalBusy[ap.approval_id]" class="mh-btn mh-btn-rose px-4 py-2 text-[12px]">批准执行勾选删除</button>
                                         </div>
                                     </template>
-                                    <template x-if="!isAdmin && ap.status === 'pending'">
+                                    <template x-if="!canApproveRequests && ap.status === 'pending'">
                                         <div class="mh-alert mh-alert-amber">
                                             <i class="fa-solid fa-clock mr-1.5"></i>已提交审核，等待主管理员审批执行（子管理员不可直接批准删除）
                                         </div>
@@ -1519,7 +1519,7 @@
                     </span>
                     <div class="min-w-0">
                         <h3 class="mh-t1 text-[16px] font-black tracking-tight">删除类变更 · 待人工审核队列</h3>
-                        <p class="mh-t3 text-[12px] font-medium mt-0.5" x-text="isAdmin ? '主管理员可逐项勾选 Emby 条目 / 115 文件并批准执行或驳回' : '当前为子管理员视图，仅可查看审批状态，批准执行仅限主管理员'"></p>
+                        <p class="mh-t3 text-[12px] font-medium mt-0.5" x-text="canApproveRequests ? '可逐项勾选 Emby 条目 / 115 文件并批准执行或驳回' : '当前为只读视图，仅可查看审批状态，批准执行需要工单审核权限'"></p>
                     </div>
                 </div>
                 <button type="button" @click="approvalsModalOpen = false" class="mh-close-btn shrink-0" title="关闭弹窗" aria-label="关闭弹窗">
@@ -1549,8 +1549,8 @@
                         <div class="mh-t3 text-[12px] font-medium" x-text="'提交人: ' + (ap.requested_by_name || '-') + ' (' + (ap.requested_by_role || '') + ') · 时间: ' + (ap.created_at || '') + ' · 理由: ' + (ap.reason || '')"></div>
                         <div class="space-y-2">
                             <template x-for="t in (ap.targets || [])" :key="t.target_id">
-                                <label class="mh-subcard flex items-start gap-2.5 p-2.5 text-[12px]" :class="isAdmin && ap.status === 'pending' ? 'cursor-pointer' : ''">
-                                    <input type="checkbox" :disabled="!isAdmin || ap.status !== 'pending'" x-model="approvalChecked[ap.approval_id][t.target_id]" class="mt-0.5 rounded text-rose-600 shrink-0">
+                                <label class="mh-subcard flex items-start gap-2.5 p-2.5 text-[12px]" :class="canApproveRequests && ap.status === 'pending' ? 'cursor-pointer' : ''">
+                                    <input type="checkbox" :disabled="!canApproveRequests || ap.status !== 'pending'" x-model="approvalChecked[ap.approval_id][t.target_id]" class="mt-0.5 rounded text-rose-600 shrink-0">
                                     <div class="min-w-0 flex-1 space-y-1">
                                         <div class="flex items-center gap-1.5 flex-wrap">
                                             <span class="mh-badge" :class="t.kind === 'emby' ? 'mh-badge-indigo' : 'mh-badge-amber'" x-text="t.kind === 'emby' ? 'Emby' : '115'"></span>
@@ -1566,14 +1566,14 @@
                             <span x-show="ap.review_note" x-text="ap.review_note ? (' · 备注: ' + ap.review_note) : ''"></span>
                             <span x-show="ap.execution?.total" x-text="ap.execution?.total ? (' · 执行结果: 成功 ' + (ap.execution?.succeeded || 0) + '/' + (ap.execution?.total || 0)) : ''"></span>
                         </div>
-                        <template x-if="isAdmin && ap.status === 'pending'">
+                        <template x-if="canApproveRequests && ap.status === 'pending'">
                             <div class="flex flex-wrap items-center gap-2 pt-1">
                                 <input type="text" x-model="approvalNotes[ap.approval_id]" placeholder="审批备注（可选）" class="mh-input flex-1 min-w-0">
                                 <button type="button" @click="rejectDelete(ap)" :disabled="approvalBusy[ap.approval_id]" class="mh-btn mh-btn-ghost px-3.5 py-2 text-[12px]">驳回</button>
                                 <button type="button" @click="approveDelete(ap)" :disabled="approvalBusy[ap.approval_id]" class="mh-btn mh-btn-rose px-4 py-2 text-[12px]">批准执行勾选删除</button>
                             </div>
                         </template>
-                        <template x-if="!isAdmin && ap.status === 'pending'">
+                        <template x-if="!canApproveRequests && ap.status === 'pending'">
                             <div class="mh-alert mh-alert-amber">
                                 <i class="fa-solid fa-lock mr-1.5"></i>等待主管理员审批执行
                             </div>

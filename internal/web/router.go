@@ -374,10 +374,12 @@ func mountStage3Routes(r chi.Router, deps Dependencies) {
 	if deps.Plugins != nil {
 		if deps.Auth != nil {
 			// hhkan resource search: admin or any holder of the "gaps" permission (sub_admin).
+			// Uses the shared persisted-permission middleware so permission edits take
+			// effect immediately and other roles are denied by default.
 			r.Group(func(gaps chi.Router) {
 				gaps.Use(deps.Auth.CSRFMiddleware())
 				gaps.Use(deps.Auth.AuthMiddleware())
-				gaps.Use(deps.Auth.RequirePermission("gaps"))
+				gaps.Use(deps.Auth.RequireAdminOrPermission())
 				deps.Plugins.MountResourceSearchRoutes(gaps)
 			})
 			r.Group(func(admin chi.Router) {

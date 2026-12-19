@@ -766,7 +766,7 @@
 
     async function loadUsers() {
         try {
-            const res = await fetch('/api/users');
+            const res = await fetch('/api/users/directory');
             const json = await res.json();
             const menu = document.getElementById('user-menu');
             if(json.status === 'success') {

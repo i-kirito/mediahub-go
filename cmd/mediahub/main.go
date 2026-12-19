@@ -407,6 +407,13 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("init auth service: %w", err)
 	}
+	// Purge expired sessions and legacy Python-era rows (blank user_id / `{}`
+	// payload) so stale cookies can never authenticate or linger in the table.
+	if cleaned, cErr := authSvc.CleanupStaleSessions(ctx); cErr != nil {
+		logger.Warn("cleanup stale sessions failed", "error", cErr.Error())
+	} else if cleaned > 0 {
+		logger.Info("cleaned stale sessions", "count", cleaned)
+	}
 
 	var embyProv analytics.EmbyProvider
 	var embyAnalyticsAdapter *web.EmbyAnalyticsAdapter

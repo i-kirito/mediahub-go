@@ -205,6 +205,14 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		"/api/plugins", "/api/plugin-center",
 		"/api/audit", "/api/risk", "/api/insight",
 		"/api/db", "/api/users", "/api/invites", "/api/operations",
+		"/api/settings", "/api/system", "/api/gaps", "/api/refine", "/api/refiner",
+		"/api/notify_rules", "/api/notifications", "/api/release-notes",
+		"/api/tasks", "/api/calendar", "/api/clients", "/api/history",
+		"/api/global-search", "/api/search", "/api/library",
+		"/api/manage", "/api/routes", "/api/bot", "/api/115-playback-guard",
+		"/api/download-center", "/api/points", "/api/messages",
+		"/gaps", "/requests_admin", "/content", "/insight", "/refine",
+		"/settings", "/users_manage", "/plugins", "/audit", "/risk", "/operations",
 	}, ",")
 
 	cfg, err := config.LoadWithLookup(func(k string) (string, bool) {
@@ -514,6 +522,143 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("non-admin GET %s expected 403, got %d (%s)", path, rr.Code, rr.Body.String())
 		}
+	}
+
+	// Local sub-admin (mediahub) permission matrix through the full Main router.
+	const subAdminPass = "stage3-mediahub-pass"
+	subHash, err := auth.HashPassword(subAdminPass)
+	if err != nil {
+		t.Fatalf("HashPassword sub-admin: %v", err)
+	}
+	if _, err := dbMgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO local_users (id, username, password_hash, role, is_enabled, permissions) VALUES (2, 'mediahub', ?, 'sub_admin', 1, ?)`,
+		subHash, `["dashboard","content","insight","gaps","refine","requests_admin","requests_approve"]`); err != nil {
+		t.Fatalf("seed mediahub local user: %v", err)
+	}
+	subLoginBody, _ := json.Marshal(map[string]any{"username": "mediahub", "password": subAdminPass, "auth_type": "local"})
+	subLoginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(subLoginBody))
+	subLoginReq.RemoteAddr = "127.0.0.1:41234"
+	subLoginReq.Header.Set("Content-Type", "application/json")
+	subLoginRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(subLoginRR, subLoginReq)
+	if subLoginRR.Code != http.StatusOK || len(subLoginRR.Result().Cookies()) == 0 {
+		t.Fatalf("mediahub login failed: %d %s", subLoginRR.Code, subLoginRR.Body.String())
+	}
+	subCookie := subLoginRR.Result().Cookies()[0]
+
+	doSub := func(method, path, body string) *httptest.ResponseRecorder {
+		var reader *strings.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		} else {
+			reader = strings.NewReader("")
+		}
+		req := httptest.NewRequest(method, "http://127.0.0.1:10317"+path, reader)
+		req.RemoteAddr = "127.0.0.1:41234"
+		req.Header.Set("Origin", "http://127.0.0.1:10317")
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(subCookie)
+		rr := httptest.NewRecorder()
+		mainHandler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// Authorized pages and PR#3 routes must not be 401/403/404/500.
+	for _, path := range []string{
+		"/api/dashboard/init",
+		"/api/gaps/summary",
+		"/api/manage/requests/list",
+		"/api/manage/requests/fbz-sync/config",
+		"/api/manage/requests/fbz-sync/status",
+		"/api/manage/requests/ai/approvals",
+		"/api/notify/rules",
+		"/api/settings/public",
+		"/api/users/directory",
+		"/api/refine/health",
+		"/api/insight/summary",
+		"/api/release-notes",
+		"/api/notifications",
+	} {
+		rr := doSub(http.MethodGet, path, "")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("mediahub GET %s expected 200, got %d (%s)", path, rr.Code, rr.Body.String())
+		}
+	}
+	if rr := doSub(http.MethodPost, "/api/manage/requests/fbz-sync/run", `{"dry_run":true}`); rr.Code != http.StatusOK {
+		t.Fatalf("mediahub POST fbz-sync/run expected 200, got %d (%s)", rr.Code, rr.Body.String())
+	}
+	if rr := doSub(http.MethodPost, "/api/manage/requests/resources/search", `{"title":"Dune","limit":5}`); rr.Code != http.StatusOK {
+		t.Fatalf("mediahub POST resources/search expected 200, got %d (%s)", rr.Code, rr.Body.String())
+	}
+
+	// Unauthorized admin surfaces must be strictly 403 for mediahub.
+	for _, path := range []string{
+		"/api/settings",
+		"/api/settings/ai-llm",
+		"/api/users",
+		"/api/users/all",
+		"/api/users/list",
+		"/api/users/1",
+		"/api/plugins",
+		"/api/plugins/aiying/status",
+		"/api/audit/logs",
+		"/api/risk/status",
+		"/api/db/health",
+		"/api/operations",
+		"/api/system/logs",
+		"/api/system/network_check",
+		"/api/manage/users",
+		"/api/routes",
+		"/api/bot/settings",
+		"/api/115-playback-guard",
+	} {
+		rr := doSub(http.MethodGet, path, "")
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("mediahub GET %s expected 403, got %d (%s)", path, rr.Code, rr.Body.String())
+		}
+	}
+	if rr := doSub(http.MethodPost, "/api/settings", `{}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("mediahub POST /api/settings expected 403, got %d", rr.Code)
+	}
+
+	// Unauthorized pages are blocked for mediahub, authorized pages render.
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/gaps", http.StatusOK},
+		{"/requests_admin", http.StatusOK},
+		{"/content", http.StatusOK},
+		{"/insight", http.StatusOK},
+		{"/refine", http.StatusOK},
+		{"/settings", http.StatusForbidden},
+		{"/users_manage", http.StatusForbidden},
+		{"/plugins", http.StatusForbidden},
+		{"/audit", http.StatusForbidden},
+		{"/risk", http.StatusForbidden},
+		{"/operations", http.StatusForbidden},
+	} {
+		rr := doSub(http.MethodGet, tc.path, "")
+		if rr.Code != tc.want {
+			t.Fatalf("mediahub GET page %s expected %d, got %d", tc.path, tc.want, rr.Code)
+		}
+	}
+
+	// Permissions survive session refresh and remain readable through /api/auth/me.
+	if rr := doSub(http.MethodPost, "/api/auth/refresh", ""); rr.Code != http.StatusOK {
+		t.Fatalf("mediahub refresh expected 200, got %d (%s)", rr.Code, rr.Body.String())
+	}
+	meRR := doSub(http.MethodGet, "/api/auth/me", "")
+	if meRR.Code != http.StatusOK {
+		t.Fatalf("mediahub /api/auth/me expected 200, got %d", meRR.Code)
+	}
+	for _, perm := range []string{"dashboard", "content", "insight", "gaps", "refine", "requests_admin", "requests_approve"} {
+		if !strings.Contains(meRR.Body.String(), `"`+perm+`"`) {
+			t.Fatalf("mediahub /api/auth/me missing permission %q: %s", perm, meRR.Body.String())
+		}
+	}
+	if strings.Contains(meRR.Body.String(), `"settings"`) {
+		t.Fatalf("mediahub /api/auth/me unexpectedly includes settings: %s", meRR.Body.String())
 	}
 
 	// Every Aiying session/search operation must be mounted inside admin RBAC.

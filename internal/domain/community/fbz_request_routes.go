@@ -14,14 +14,14 @@ import (
 
 func (s *Service) mountFBZSyncRoutes(r chi.Router) {
 	r.Route("/api/manage/requests/fbz-sync", func(r chi.Router) {
+		// 工单大厅（requests_admin）子管理员可以管理 FBZ 原生求片同步；
+		// 路由级权限由 auth.RequireAdminOrPermission 统一校验，这里仅做兜底。
 		r.Use(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				p, ok := s.requirePrincipal(w, r)
-				if !ok {
+				if _, ok := s.requirePrincipal(w, r); !ok {
 					return
 				}
-				if !p.IsAdmin() {
-					writeErrorJSON(w, http.StatusForbidden, "forbidden", "需要管理员权限")
+				if !s.requireAdminIfPresent(w, r) {
 					return
 				}
 				next.ServeHTTP(w, r)

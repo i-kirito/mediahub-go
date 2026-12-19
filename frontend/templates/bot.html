@@ -1880,7 +1880,7 @@
                 updateRouteModeDesc();
                 await loadUserBotRoutes();
                 try {
-                    const usersRes = await fetch('/api/users');
+                    const usersRes = await fetch('/api/users/directory');
                     const usersJson = await usersRes.json();
                     const sel = document.getElementById('user_bot_template_user');
                     if (usersJson.status === 'success' && usersJson.data) {

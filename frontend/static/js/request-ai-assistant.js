@@ -11,6 +11,8 @@
         Alpine.data('requestAiApp', (options = {}) => ({
             canUseAi: Boolean(options.canApproveRequests),
             isAdmin: Boolean(options.isAdmin),
+            // 拥有 requests_approve 的子管理员与主管理员一样可以批准/驳回删除审核单。
+            canApproveRequests: Boolean(options.canApproveRequests || options.isAdmin),
 
             // Drawer state
             open: false,
@@ -1199,8 +1201,8 @@
             },
 
             async approveDelete(ap) {
-                if (!this.isAdmin) {
-                    _toast('仅主管理员可批准执行删除操作', 'error');
+                if (!this.canApproveRequests) {
+                    _toast('无工单审核权限', 'error');
                     return;
                 }
                 const checkedMap = this.approvalChecked[ap.approval_id] || {};
@@ -1244,8 +1246,8 @@
             },
 
             async rejectDelete(ap) {
-                if (!this.isAdmin) {
-                    _toast('仅主管理员可驳回审核单', 'error');
+                if (!this.canApproveRequests) {
+                    _toast('无工单审核权限', 'error');
                     return;
                 }
                 this.approvalBusy[ap.approval_id] = true;

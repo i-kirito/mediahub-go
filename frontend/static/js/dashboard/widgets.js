@@ -157,10 +157,12 @@ function updateWeatherGreeting() {
 }
 
 // 从后端加载问候语配置
+// 使用公开只读子集 /api/settings/public，避免没有 settings 权限的子账号被 403。
 function loadWeatherGreeting() {
-    return fetchJSON('/api/settings').then(res => {
-        if (res.status === 'success' && res.data.weather_greeting) {
-            _weatherGreeting = res.data.weather_greeting;
+    return fetchJSON('/api/settings/public').then(res => {
+        const data = res.data || res;
+        if (res.status === 'success' && data && data.weather_greeting) {
+            _weatherGreeting = data.weather_greeting;
         }
         _weatherGreetingLoaded = true;
     }).catch(() => {

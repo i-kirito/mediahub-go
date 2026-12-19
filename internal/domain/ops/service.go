@@ -1267,6 +1267,9 @@ func (s *Service) executeTaskAndPersist(ctx context.Context, def TaskDefinition,
 // HTTP handlers
 
 func (s *Service) handlePlaybackGuard(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdminIfPresent(w, r) {
+		return
+	}
 	userID := strings.TrimSpace(r.URL.Query().Get("user_id"))
 	if userID == "" {
 		userID = strings.TrimSpace(r.URL.Query().Get("emby_user_id"))
@@ -1275,8 +1278,13 @@ func (s *Service) handlePlaybackGuard(w http.ResponseWriter, r *http.Request) {
 	if p, ok := s.resolvePrincipal(r); ok && p != nil {
 		if userID == "" {
 			userID = strings.TrimSpace(p.UserID)
+			callerIsAdmin = p.IsAdmin()
+		} else {
+			// Only treat the caller as the subject when they query their own
+			// account; an admin inspecting another user must get that user's
+			// real gate result instead of admin_exempt.
+			callerIsAdmin = p.IsAdmin() && userID == strings.TrimSpace(p.UserID)
 		}
-		callerIsAdmin = p.IsAdmin()
 	}
 	resp, err := s.EvaluatePlaybackGuard(r.Context(), userID, callerIsAdmin)
 	if err != nil {

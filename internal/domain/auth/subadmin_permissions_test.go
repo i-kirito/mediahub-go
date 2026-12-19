@@ -1,7 +1,11 @@
 package auth
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -13,29 +17,81 @@ func TestSubAdminRoutePermissionMapping(t *testing.T) {
 		pages  []string
 		action string
 	}{
+		// Dashboard / analytics
 		{http.MethodGet, "/api/dashboard/init", true, []string{"dashboard"}, "view"},
 		{http.MethodGet, "/api/stats/dashboard", true, []string{"dashboard", "content", "details"}, "view"},
 		{http.MethodGet, "/api/stats/top_movies", true, []string{"content", "dashboard"}, "view"},
-		{http.MethodPost, "/api/gaps/ignore", true, []string{"gaps"}, "edit"},
-		{http.MethodGet, "/api/manage/requests", true, []string{"requests_admin", "requests_approve"}, "view"},
-		{http.MethodPost, "/api/manage/requests/ai/approvals/1/approve", true, []string{"requests_approve"}, "edit"},
-		{http.MethodPost, "/api/dedupe/delete", true, []string{"dedupe"}, "delete"},
+		{http.MethodGet, "/api/system/monitor", true, []string{"dashboard", "settings"}, "view"},
+		{http.MethodGet, "/api/system/weather", true, []string{"dashboard", "settings"}, "view"},
+		{http.MethodGet, "/api/settings/weather_greeting", true, []string{"dashboard", "settings"}, "view"},
+		{http.MethodGet, "/api/system/logs", false, nil, ""},
+		{http.MethodGet, "/api/system/network_check", false, nil, ""},
+		{http.MethodPost, "/api/system/restart", false, nil, ""},
+		{http.MethodGet, "/api/system/version_check", true, []string{"*"}, "view"},
+		{http.MethodGet, "/api/system/transfer-settings", true, []string{"refine", "settings"}, "view"},
+		{http.MethodPost, "/api/system/transfer-settings", false, nil, ""},
+
+		// Settings / users: only the owning page permission is delegated.
+		{http.MethodGet, "/api/settings", true, []string{"settings"}, "view"},
+		{http.MethodGet, "/api/settings/ai-llm", true, []string{"settings"}, "view"},
+		{http.MethodPost, "/api/settings", true, []string{"settings"}, "edit"},
+		{http.MethodGet, "/api/settings/public", true, []string{"*"}, "view"},
+		{http.MethodGet, "/api/users", true, []string{"users", "users:view"}, "view"},
+		{http.MethodGet, "/api/users/all", true, []string{"users", "users:view"}, "view"},
+		{http.MethodGet, "/api/users/42", true, []string{"users", "users:view"}, "view"},
+		{http.MethodGet, "/api/users/directory", true, []string{"*"}, "view"},
+		{http.MethodPost, "/api/users", false, nil, ""},
 		{http.MethodGet, "/api/manage/users", true, []string{"users", "users:view"}, "view"},
 		{http.MethodPost, "/api/manage/users", false, nil, ""},
-		{http.MethodGet, "/api/settings", true, []string{"dashboard", "settings", "requests_admin", "requests_approve"}, "view"},
-		{http.MethodGet, "/api/settings/ai-llm", false, nil, ""},
-		{http.MethodPost, "/api/settings", false, nil, ""},
-		{http.MethodGet, "/api/db/health", false, nil, ""},
-		{http.MethodGet, "/api/system/transfer-settings", false, nil, ""},
-		{http.MethodGet, "/api/release-notes", true, []string{"*"}, "view"},
+		{http.MethodGet, "/api/manage/libraries", true, []string{"users", "users:view", "content", "details"}, "view"},
+		{http.MethodPost, "/api/manage/libraries", false, nil, ""},
+
+		// Gaps / refine / requests / FBZ native sync
+		{http.MethodPost, "/api/gaps/ignore", true, []string{"gaps"}, "edit"},
+		{http.MethodPost, "/api/gaps/download_hdhive", true, []string{"gaps", "requests_admin", "requests_approve"}, "edit"},
+		{http.MethodGet, "/api/gaps/auto-fill/config", true, []string{"gaps"}, "view"},
+		{http.MethodGet, "/api/refiner/search/hdhive", true, []string{"refine", "requests_admin", "requests_approve"}, "view"},
+		{http.MethodGet, "/api/manage/requests", true, []string{"requests_admin", "requests_approve"}, "view"},
+		{http.MethodPost, "/api/manage/requests/resources/search", true, []string{"requests_admin", "requests_approve"}, "edit"},
+		{http.MethodPost, "/api/manage/requests/ai/approvals/1/approve", true, []string{"requests_approve"}, "edit"},
+		{http.MethodGet, "/api/manage/requests/fbz-sync/config", true, []string{"requests_admin", "requests_approve"}, "view"},
+		{http.MethodPost, "/api/manage/requests/fbz-sync/config", true, []string{"requests_admin"}, "edit"},
+		{http.MethodPost, "/api/manage/requests/fbz-sync/run", true, []string{"requests_admin"}, "edit"},
+		{http.MethodGet, "/api/manage/requests/fbz-sync/status", true, []string{"requests_admin", "requests_approve"}, "view"},
+		{http.MethodPost, "/api/manage/feedback/action", true, []string{"requests_admin", "requests_approve"}, "edit"},
+
+		// Plugins: resource search/transfer surfaces are shared with gaps, the
+		// rest of the plugin center stays behind "plugins".
+		{http.MethodGet, "/api/plugins", true, []string{"plugins"}, "view"},
+		{http.MethodGet, "/api/plugins/aiying/status", true, []string{"plugins"}, "view"},
+		{http.MethodPost, "/api/plugins/aiying/search", true, []string{"plugins"}, "edit"},
 		{http.MethodGet, "/api/plugins/hdhive/unlock/jobs", true, []string{"plugins", "requests_admin", "refine"}, "view"},
+		{http.MethodGet, "/api/plugins/hdhive/search", true, []string{"plugins", "gaps"}, "view"},
+		{http.MethodPost, "/api/plugins/hdhive/transfer", true, []string{"plugins", "gaps"}, "edit"},
+		{http.MethodPost, "/api/plugins/hdhive/transfer-folder", true, []string{"plugins", "gaps"}, "edit"},
+		{http.MethodGet, "/api/plugins/hhkan/search_bt", true, []string{"plugins", "gaps"}, "view"},
+		{http.MethodPost, "/api/plugins/hhkan/offline", true, []string{"plugins", "gaps"}, "edit"},
 		{http.MethodGet, "/api/plugins/cloud115/config", true, []string{"plugins"}, "view"},
+
+		// Admin-only surfaces.
+		{http.MethodGet, "/api/audit/logs", true, []string{"audit"}, "view"},
+		{http.MethodGet, "/api/risk/status", true, []string{"risk"}, "view"},
+		{http.MethodGet, "/api/db/health", false, nil, ""},
+		{http.MethodGet, "/api/auth/local-users", false, nil, ""},
+		{http.MethodPost, "/api/auth/local-users", false, nil, ""},
+		{http.MethodGet, "/api/download-center/clients", true, []string{"downloads"}, "view"},
+		{http.MethodPost, "/api/download-center/clients", false, nil, ""},
+		{http.MethodGet, "/api/release-notes", true, []string{"*"}, "view"},
+		{http.MethodGet, "/api/notifications", true, []string{"*"}, "view"},
+		{http.MethodDelete, "/api/notifications/clear", true, []string{"*"}, "delete"},
+		{http.MethodPost, "/api/operations/frontend-events", true, []string{"*"}, "edit"},
+		{http.MethodGet, "/api/operations", true, []string{"operations", "settings"}, "view"},
 		{http.MethodGet, "/api/unknown/thing", false, nil, ""},
 	}
 	for _, tc := range cases {
 		pages, action, ok := subAdminRoutePermission(tc.method, tc.path)
 		if ok != tc.ok {
-			t.Fatalf("%s %s: ok=%v want %v", tc.method, tc.path, ok, tc.ok)
+			t.Fatalf("%s %s: ok=%v want %v (pages=%v action=%q)", tc.method, tc.path, ok, tc.ok, pages, action)
 		}
 		if !ok {
 			continue
@@ -75,10 +131,310 @@ func TestSubAdminPermissionEvaluation(t *testing.T) {
 		{"missing page", perms, []string{"dedupe"}, "view", false},
 		{"users view literal", []string{"users:view"}, []string{"users", "users:view"}, "view", true},
 		{"users view literal denies edit", []string{"users:view"}, []string{"users", "users:view"}, "edit", false},
+		{"case and space normalised", []string{" Gaps "}, []string{"gaps"}, "view", true},
 	}
 	for _, tc := range cases {
 		if got := subAdminAllows(tc.perms, tc.pages, tc.action); got != tc.want {
 			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestSubAdminMediahubPermissionMatrix pins the production mediahub account's
+// permission matrix: pages granted to mediahub work, every other admin API is
+// strictly denied.
+func TestSubAdminMediahubPermissionMatrix(t *testing.T) {
+	mediahub := []string{"dashboard", "content", "insight", "gaps", "refine", "requests_admin", "requests_approve"}
+	cases := []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		// Allowed: authorized pages and PR#3 surfaces.
+		{http.MethodGet, "/api/dashboard/init", true},
+		{http.MethodGet, "/api/stats/top_movies", true},
+		{http.MethodGet, "/api/insight/summary", true},
+		{http.MethodGet, "/api/gaps/summary", true},
+		{http.MethodPost, "/api/gaps/search_hdhive", true},
+		{http.MethodPost, "/api/gaps/download_hdhive", true},
+		{http.MethodGet, "/api/gaps/auto-fill/config", true},
+		{http.MethodPost, "/api/gaps/auto-fill/run", true},
+		{http.MethodGet, "/api/refiner/items", true},
+		{http.MethodGet, "/api/manage/requests/list", true},
+		{http.MethodPost, "/api/manage/requests/resources/search", true},
+		{http.MethodPost, "/api/manage/requests/{id}/status", true},
+		{http.MethodGet, "/api/manage/requests/ai/approvals", true},
+		{http.MethodPost, "/api/manage/requests/ai/approvals/1/approve", true},
+		{http.MethodGet, "/api/manage/requests/fbz-sync/config", true},
+		{http.MethodPost, "/api/manage/requests/fbz-sync/config", true},
+		{http.MethodGet, "/api/manage/requests/fbz-sync/status", true},
+		{http.MethodPost, "/api/manage/requests/fbz-sync/run", true},
+		{http.MethodGet, "/api/plugins/hdhive/search", true},
+		{http.MethodPost, "/api/plugins/hdhive/transfer", true},
+		{http.MethodGet, "/api/plugins/hdhive/unlock/jobs", true},
+		{http.MethodGet, "/api/plugins/hhkan/search_bt", true},
+		{http.MethodPost, "/api/plugins/hhkan/offline", true},
+		{http.MethodGet, "/api/refiner/search/hdhive", true},
+		{http.MethodGet, "/api/settings/public", true},
+		{http.MethodGet, "/api/settings/weather_greeting", true},
+		{http.MethodPost, "/api/settings/weather_greeting", true},
+		{http.MethodGet, "/api/users/directory", true},
+		{http.MethodGet, "/api/notify/rules", true},
+		{http.MethodGet, "/api/tasks", true},
+		{http.MethodGet, "/api/calendar/weekly", true},
+		{http.MethodGet, "/api/system/monitor", true},
+		{http.MethodGet, "/api/system/weather", true},
+		{http.MethodPost, "/api/system/weather/refresh", true},
+		{http.MethodGet, "/api/clients/data", true},
+		{http.MethodGet, "/api/notifications", true},
+		{http.MethodDelete, "/api/notifications/1", true},
+		{http.MethodGet, "/api/release-notes", true},
+		{http.MethodGet, "/api/operations/frontend-events", true},
+
+		// Denied: settings/users/plugins/audit/risk and other admin surfaces.
+		{http.MethodGet, "/api/settings", false},
+		{http.MethodPost, "/api/settings", false},
+		{http.MethodGet, "/api/settings/ai-llm", false},
+		{http.MethodGet, "/api/users", false},
+		{http.MethodGet, "/api/users/all", false},
+		{http.MethodGet, "/api/users/list", false},
+		{http.MethodGet, "/api/users/search", false},
+		{http.MethodGet, "/api/users/1", false},
+		{http.MethodPost, "/api/users", false},
+		{http.MethodGet, "/api/manage/users", false},
+		{http.MethodGet, "/api/manage/user/1", false},
+		{http.MethodGet, "/api/plugins", false},
+		{http.MethodGet, "/api/plugins/aiying/status", false},
+		{http.MethodPost, "/api/plugins/aiying/search", false},
+		{http.MethodGet, "/api/plugins/hdhive/settings", false},
+		{http.MethodPost, "/api/plugins/hdhive/unlock", false},
+		{http.MethodGet, "/api/audit/logs", false},
+		{http.MethodGet, "/api/risk/status", false},
+		{http.MethodGet, "/api/operations", false},
+		{http.MethodGet, "/api/operations/diagnostics", false},
+		{http.MethodGet, "/api/db/health", false},
+		{http.MethodGet, "/api/routes", false},
+		{http.MethodGet, "/api/bot/settings", false},
+		{http.MethodGet, "/api/messages/conversations", false},
+		{http.MethodGet, "/api/points/users", false},
+		{http.MethodGet, "/api/system/logs", false},
+		{http.MethodGet, "/api/system/network_check", false},
+		{http.MethodPost, "/api/system/restart", false},
+		{http.MethodPost, "/api/system/transfer-settings", false},
+		{http.MethodGet, "/api/download-center/tasks", false},
+		{http.MethodGet, "/api/115-playback-guard", false},
+		{http.MethodGet, "/api/manage/115-binding/status", false},
+		{http.MethodGet, "/api/manage/announcements", false},
+	}
+	for _, tc := range cases {
+		pages, action, ok := subAdminRoutePermission(tc.method, tc.path)
+		got := ok && subAdminAllows(mediahub, pages, action)
+		if got != tc.want {
+			t.Fatalf("%s %s: allowed=%v want %v (mapped=%v pages=%v action=%q)", tc.method, tc.path, got, tc.want, ok, pages, action)
+		}
+	}
+}
+
+func TestRequireAdminOrPermissionMiddleware(t *testing.T) {
+	enabled := true
+	svc, _, mgr, _ := newTestAuthEnv(t, ServiceConfig{
+		LocalAuthEnabled:   &enabled,
+		LocalAdminUsername: "admin",
+		LocalAdminPassword: "admin-pass-123",
+	})
+	ctx := context.Background()
+	perms, _ := json.Marshal([]string{"dashboard", "content", "insight", "gaps", "refine", "requests_admin", "requests_approve"})
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO local_users (id, username, password_hash, role, is_enabled, permissions) VALUES (2, 'mediahub', 'x', 'sub_admin', 1, ?)`,
+		string(perms)); err != nil {
+		t.Fatalf("seed local_users: %v", err)
+	}
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := svc.RequireAdminOrPermission()(next)
+
+	do := func(p *Principal, method, path string) int {
+		req := httptest.NewRequest(method, "http://mediahub.local"+path, nil)
+		if p != nil {
+			req = req.WithContext(WithPrincipal(req.Context(), p))
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	admin := &Principal{UserID: "local-admin", Username: "admin", Role: "admin", AuthSource: "local"}
+	sub := &Principal{UserID: "local:2", Username: "mediahub", Role: "sub_admin", AuthSource: "local", Permissions: []string{"stale"}}
+	embySub := &Principal{UserID: "local:2", Username: "mediahub", Role: "sub_admin", AuthSource: "emby"}
+
+	if code := do(admin, http.MethodGet, "/api/settings"); code != http.StatusOK {
+		t.Fatalf("admin /api/settings = %d want 200", code)
+	}
+	for _, path := range []string{"/api/dashboard/init", "/api/gaps/summary", "/api/manage/requests/list", "/api/manage/requests/fbz-sync/config", "/api/plugins/hdhive/search", "/api/settings/public", "/api/users/directory", "/api/manage/requests/ai/approvals"} {
+		if code := do(sub, http.MethodGet, path); code != http.StatusOK {
+			t.Fatalf("mediahub GET %s = %d want 200", path, code)
+		}
+	}
+	if code := do(sub, http.MethodPost, "/api/manage/requests/fbz-sync/run"); code != http.StatusOK {
+		t.Fatalf("mediahub POST fbz-sync/run = %d want 200", code)
+	}
+	if code := do(sub, http.MethodPost, "/api/plugins/hdhive/transfer"); code != http.StatusOK {
+		t.Fatalf("mediahub POST hdhive/transfer = %d want 200", code)
+	}
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/settings"},
+		{http.MethodPost, "/api/settings"},
+		{http.MethodGet, "/api/users"},
+		{http.MethodGet, "/api/users/all"},
+		{http.MethodGet, "/api/plugins"},
+		{http.MethodGet, "/api/plugins/aiying/status"},
+		{http.MethodGet, "/api/audit/logs"},
+		{http.MethodGet, "/api/risk/status"},
+		{http.MethodGet, "/api/db/health"},
+		{http.MethodGet, "/api/operations"},
+		{http.MethodGet, "/api/system/logs"},
+		{http.MethodPost, "/api/auth/local-users"},
+	} {
+		if code := do(sub, tc.method, tc.path); code != http.StatusForbidden {
+			t.Fatalf("mediahub %s %s = %d want 403", tc.method, tc.path, code)
+		}
+	}
+	if code := do(nil, http.MethodGet, "/api/gaps/summary"); code != http.StatusUnauthorized {
+		t.Fatalf("anonymous = %d want 401", code)
+	}
+	if code := do(embySub, http.MethodGet, "/api/gaps/summary"); code != http.StatusForbidden {
+		t.Fatalf("non-local sub_admin = %d want 403", code)
+	}
+
+	// Revoking permissions in the database takes effect immediately.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE local_users SET permissions = '["dashboard"]' WHERE id = 2`); err != nil {
+		t.Fatalf("update permissions: %v", err)
+	}
+	if code := do(sub, http.MethodGet, "/api/gaps/summary"); code != http.StatusForbidden {
+		t.Fatalf("revoked gaps = %d want 403", code)
+	}
+	if code := do(sub, http.MethodGet, "/api/dashboard/init"); code != http.StatusOK {
+		t.Fatalf("retained dashboard = %d want 200", code)
+	}
+
+	// Disabling the account rejects every request even with an active session.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE local_users SET is_enabled = 0 WHERE id = 2`); err != nil {
+		t.Fatalf("disable user: %v", err)
+	}
+	if code := do(sub, http.MethodGet, "/api/dashboard/init"); code != http.StatusForbidden {
+		t.Fatalf("disabled sub_admin = %d want 403", code)
+	}
+}
+
+func TestLocalSubAdminPrincipalSyncedFromDatabase(t *testing.T) {
+	enabled := true
+	svc, _, mgr, _ := newTestAuthEnv(t, ServiceConfig{
+		LocalAuthEnabled:   &enabled,
+		LocalAdminUsername: "admin",
+		LocalAdminPassword: "admin-pass-123",
+	})
+	ctx := context.Background()
+	perms, _ := json.Marshal([]string{"dashboard", "gaps"})
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO local_users (id, username, password_hash, role, is_enabled, permissions) VALUES (2, 'mediahub', 'x', 'sub_admin', 1, ?)`,
+		string(perms)); err != nil {
+		t.Fatalf("seed local_users: %v", err)
+	}
+	// Session payload intentionally carries stale permissions.
+	sess, err := svc.CreateSession(ctx, SessionData{
+		UserID:      "local:2",
+		Username:    "mediahub",
+		Role:        "sub_admin",
+		AuthSource:  "local",
+		Permissions: []string{"dashboard"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://mediahub.local/api/auth/me", nil)
+	req.AddCookie(&http.Cookie{Name: DefaultSessionCookieName, Value: sess.ID})
+	p, err := svc.AuthenticateRequest(req)
+	if err != nil {
+		t.Fatalf("AuthenticateRequest: %v", err)
+	}
+	if !hasExactPerm(p.Permissions, "gaps") {
+		t.Fatalf("expected persisted gaps permission, got %v", p.Permissions)
+	}
+	// Changing permissions in DB is reflected on the next request.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE local_users SET permissions = '["content"]' WHERE id = 2`); err != nil {
+		t.Fatalf("update permissions: %v", err)
+	}
+	p, err = svc.AuthenticateRequest(req)
+	if err != nil {
+		t.Fatalf("AuthenticateRequest after update: %v", err)
+	}
+	if len(p.Permissions) != 1 || p.Permissions[0] != "content" {
+		t.Fatalf("expected refreshed permissions [content], got %v", p.Permissions)
+	}
+	// Disabled accounts are rejected even though the session row still exists.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE local_users SET is_enabled = 0 WHERE id = 2`); err != nil {
+		t.Fatalf("disable user: %v", err)
+	}
+	if _, err := svc.AuthenticateRequest(req); err == nil {
+		t.Fatalf("expected disabled local user session to be rejected")
+	}
+}
+
+func TestLegacySessionsRejectedAndCleaned(t *testing.T) {
+	enabled := true
+	svc, _, mgr, clk := newTestAuthEnv(t, ServiceConfig{LocalAuthEnabled: &enabled})
+	ctx := context.Background()
+	now := clk.Now().UTC()
+	nowUnix := float64(now.UnixNano()) / 1e9
+	// Legacy Python-shaped row: blank user_id + `{}` data.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO sessions (session_id, data, created_at, expires_at, signature, user_id) VALUES ('legacy-blank', '{}', ?, ?, '', '')`,
+		nowUnix, nowUnix+3600); err != nil {
+		t.Fatalf("seed blank session: %v", err)
+	}
+	// Legacy nested user payload without top-level user_id/auth_source.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO sessions (session_id, data, created_at, expires_at, signature, user_id) VALUES ('legacy-python', '{"user":{"id":1,"role":"admin"}}', ?, ?, '', '1')`,
+		nowUnix, nowUnix+3600); err != nil {
+		t.Fatalf("seed python session: %v", err)
+	}
+	if _, err := svc.GetSession(ctx, "legacy-blank"); err == nil {
+		t.Fatalf("expected blank legacy session to be rejected")
+	}
+	if _, err := svc.GetSession(ctx, "legacy-python"); err == nil {
+		t.Fatalf("expected python-shaped session to be rejected")
+	}
+	var remaining int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE session_id IN ('legacy-blank','legacy-python')`).Scan(&remaining); err != nil {
+		t.Fatalf("count legacy sessions: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("expected invalid legacy sessions deleted, %d remain", remaining)
+	}
+	// Valid Go session survives cleanup.
+	valid, err := svc.CreateSession(ctx, SessionData{UserID: "u-1", Username: "u1", Role: "user", AuthSource: "local"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO sessions (session_id, data, created_at, expires_at, signature, user_id) VALUES ('legacy-expired', '{}', ?, ?, '', '')`,
+		nowUnix-7200, nowUnix-3600); err != nil {
+		t.Fatalf("seed expired session: %v", err)
+	}
+	cleaned, err := svc.CleanupStaleSessions(ctx)
+	if err != nil {
+		t.Fatalf("CleanupStaleSessions: %v", err)
+	}
+	if cleaned < 1 {
+		t.Fatalf("expected cleanup to remove stale rows, cleaned=%d", cleaned)
+	}
+	if _, err := svc.GetSession(ctx, valid.ID); err != nil {
+		t.Fatalf("valid session should survive cleanup: %v", err)
+	}
+	// A stale row with a leftover cookie must not authenticate.
+	req := httptest.NewRequest(http.MethodGet, "http://mediahub.local/api/auth/me", nil)
+	req.AddCookie(&http.Cookie{Name: DefaultSessionCookieName, Value: "legacy-blank"})
+	if _, err := svc.AuthenticateRequest(req); err == nil || !strings.Contains(err.Error(), "session") {
+		t.Fatalf("expected stale cookie rejected, got %v", err)
 	}
 }

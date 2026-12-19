@@ -140,10 +140,19 @@ func (s *Service) GetSession(ctx context.Context, sessionID string) (*Session, e
 
 	var data SessionData
 	if err := json.Unmarshal([]byte(rawData), &data); err != nil {
+		_ = s.DeleteSession(ctx, sid)
 		return nil, fmt.Errorf("auth: decode session data: %w", err)
 	}
 	if data.UserID == "" {
 		data.UserID = userID
+	}
+	// Reject and purge legacy/incomplete rows (for example Python-era sessions
+	// whose payload is `{}` or nests user data under another key). Without a
+	// subject or role such a row cannot identify an account and must never be
+	// treated as an authenticated principal.
+	if strings.TrimSpace(data.UserID) == "" || strings.TrimSpace(data.Role) == "" {
+		_ = s.DeleteSession(ctx, sid)
+		return nil, ErrSessionInvalid
 	}
 
 	return &Session{
@@ -206,6 +215,32 @@ func (s *Service) CleanupExpiredSessions(ctx context.Context) (int64, error) {
 	res, err := s.writer.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, nowUnix)
 	if err != nil {
 		return 0, fmt.Errorf("auth: cleanup expired sessions: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// CleanupStaleSessions deletes expired sessions plus legacy rows that cannot be
+// interpreted as a Go SessionData payload (blank user_id, `{}` data, or the old
+// Python session shape without user_id/auth_source/role keys). It is safe to
+// call on every startup: valid Go sessions always carry those keys.
+func (s *Service) CleanupStaleSessions(ctx context.Context) (int64, error) {
+	if s.writer == nil {
+		return 0, errors.New("auth: database writer not configured")
+	}
+	nowUnix := float64(s.now().UTC().UnixNano()) / 1e9
+	res, err := s.writer.ExecContext(ctx, `
+		DELETE FROM sessions
+		WHERE expires_at <= ?
+		   OR COALESCE(user_id, '') = ''
+		   OR data IS NULL
+		   OR TRIM(data) = ''
+		   OR TRIM(data) = '{}'
+		   OR data NOT LIKE '%"user_id"%'
+		   OR data NOT LIKE '%"auth_source"%'
+		   OR data NOT LIKE '%"role"%'`, nowUnix)
+	if err != nil {
+		return 0, fmt.Errorf("auth: cleanup stale sessions: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	return n, nil

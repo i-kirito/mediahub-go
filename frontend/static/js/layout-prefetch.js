@@ -24,7 +24,7 @@
             // 工单列表由页面按页加载，这里只预取轻量反馈数据，避免在任意页面
             // 悬停菜单时提前读取 200 条工单并与页面请求重复。
             '/requests_admin': ['/api/manage/feedback'],
-            '/settings': ['/api/users', '/api/settings'],
+            '/settings': ['/api/users/directory', '/api/settings'],
             '/points': ['/api/points/config', '/api/points/users?page=1&page_size=50']
         };
         var prefetchedApis = new Set();

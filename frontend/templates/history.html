@@ -717,7 +717,7 @@
     async function loadUsers() {
         try {
             console.log('Loading users...');
-            const res = await fetch('/api/users');
+            const res = await fetch('/api/users/directory');
             const json = await res.json();
             console.log('Users API response:', json);
             if(json.status === 'success') {

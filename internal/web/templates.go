@@ -34,6 +34,9 @@ type Stage1PageRoute struct {
 	Path       string
 	Template   string
 	ActivePage string
+	// Permissions lists the page permission keys that may open this page. A
+	// local sub-admin needs at least one of them; administrators always pass.
+	Permissions []string
 	// AdminOnly marks pages that must never render for non-administrators, even by direct URL.
 	// The nav already hides them via the "no-permission" class; this closes the direct-link hole.
 	AdminOnly bool
@@ -42,13 +45,13 @@ type Stage1PageRoute struct {
 
 // Stage1PageRoutes defines the Stage 1 HTML SSR routes rendered by TemplateEngine.
 var Stage1PageRoutes = []Stage1PageRoute{
-	{Path: "/", Template: "index.html", ActivePage: "dashboard", Title: "仪表盘"},
+	{Path: "/", Template: "index.html", ActivePage: "dashboard", Permissions: []string{"dashboard"}, Title: "仪表盘"},
 	{Path: "/login", Template: "login.html", ActivePage: "login", Title: "登录"},
-	{Path: "/details", Template: "details.html", ActivePage: "details", Title: "媒体详情"},
-	{Path: "/insight", Template: "insight.html", ActivePage: "insight", Title: "质量洞察"},
-	{Path: "/history", Template: "history.html", ActivePage: "history", Title: "观看历史"},
-	{Path: "/about", Template: "about.html", ActivePage: "about", Title: "关于"},
-	{Path: "/settings", Template: "settings.html", ActivePage: "settings", Title: "系统设置"},
+	{Path: "/details", Template: "details.html", ActivePage: "details", Permissions: []string{"details"}, Title: "媒体详情"},
+	{Path: "/insight", Template: "insight.html", ActivePage: "insight", Permissions: []string{"insight"}, Title: "质量洞察"},
+	{Path: "/history", Template: "history.html", ActivePage: "history", Permissions: []string{"history"}, Title: "观看历史"},
+	{Path: "/about", Template: "about.html", ActivePage: "about", Permissions: []string{"about"}, Title: "关于"},
+	{Path: "/settings", Template: "settings.html", ActivePage: "settings", Permissions: []string{"settings"}, Title: "系统设置"},
 }
 
 // PortalPageRoutes defines the user-safe HTML SSR routes mounted on the isolated :10308 User Portal.
@@ -61,26 +64,26 @@ var PortalPageRoutes = []Stage1PageRoute{
 
 // Stage23PageRoutes defines the Stage 2 & Stage 3 admin HTML SSR routes mounted on the Main listener.
 var Stage23PageRoutes = []Stage1PageRoute{
-	{Path: "/gaps", Template: "gaps.html", ActivePage: "gaps", Title: "缺集管理"},
-	{Path: "/dedupe", Template: "dedupe.html", ActivePage: "dedupe", Title: "去重治理"},
-	{Path: "/refine", Template: "refine_items.html", ActivePage: "refine", Title: "洗版升级"},
-	{Path: "/refiner", Template: "refine_items.html", ActivePage: "refine", Title: "洗版升级"},
-	{Path: "/downloads", Template: "downloads.html", ActivePage: "downloads", Title: "下载中心"},
-	{Path: "/calendar", Template: "calendar.html", ActivePage: "calendar", Title: "追剧日历"},
-	{Path: "/plugins", Template: "plugins.html", ActivePage: "plugins", Title: "插件中心", AdminOnly: true},
-	{Path: "/requests_admin", Template: "requests_admin.html", ActivePage: "requests_admin", Title: "求片管理"},
-	{Path: "/messages", Template: "messages.html", ActivePage: "messages", Title: "用户消息"},
-	{Path: "/points", Template: "points.html", ActivePage: "points", Title: "积分中心"},
-	{Path: "/audit", Template: "audit.html", ActivePage: "audit", Title: "审计日志"},
-	{Path: "/risk", Template: "risk.html", ActivePage: "risk", Title: "并发风控"},
-	{Path: "/users", Template: "users.html", ActivePage: "users", Title: "用户管理"},
-	{Path: "/users_manage", Template: "users.html", ActivePage: "users", Title: "用户管理"},
-	{Path: "/system", Template: "settings.html", ActivePage: "settings", Title: "系统设置"},
-	{Path: "/operations", Template: "operations.html", ActivePage: "operations", Title: "批量运维"},
-	{Path: "/notify", Template: "notify_admin.html", ActivePage: "notify", Title: "通知中心"},
-	{Path: "/content", Template: "content.html", ActivePage: "content", Title: "内容库"},
-	{Path: "/clients", Template: "clients.html", ActivePage: "clients", Title: "客户端"},
-	{Path: "/bot", Template: "bot.html", ActivePage: "bot", Title: "机器人"},
+	{Path: "/gaps", Template: "gaps.html", ActivePage: "gaps", Permissions: []string{"gaps"}, Title: "缺集管理"},
+	{Path: "/dedupe", Template: "dedupe.html", ActivePage: "dedupe", Permissions: []string{"dedupe"}, Title: "去重治理"},
+	{Path: "/refine", Template: "refine_items.html", ActivePage: "refine", Permissions: []string{"refine"}, Title: "洗版升级"},
+	{Path: "/refiner", Template: "refine_items.html", ActivePage: "refine", Permissions: []string{"refine"}, Title: "洗版升级"},
+	{Path: "/downloads", Template: "downloads.html", ActivePage: "downloads", Permissions: []string{"downloads"}, Title: "下载中心"},
+	{Path: "/calendar", Template: "calendar.html", ActivePage: "calendar", Permissions: []string{"calendar"}, Title: "追剧日历"},
+	{Path: "/plugins", Template: "plugins.html", ActivePage: "plugins", Permissions: []string{"plugins"}, Title: "插件中心", AdminOnly: true},
+	{Path: "/requests_admin", Template: "requests_admin.html", ActivePage: "requests_admin", Permissions: []string{"requests_admin", "requests_approve"}, Title: "求片管理"},
+	{Path: "/messages", Template: "messages.html", ActivePage: "messages", Permissions: []string{"messages"}, Title: "用户消息"},
+	{Path: "/points", Template: "points.html", ActivePage: "points", Permissions: []string{"points"}, Title: "积分中心"},
+	{Path: "/audit", Template: "audit.html", ActivePage: "audit", Permissions: []string{"audit"}, Title: "审计日志"},
+	{Path: "/risk", Template: "risk.html", ActivePage: "risk", Permissions: []string{"risk"}, Title: "并发风控"},
+	{Path: "/users", Template: "users.html", ActivePage: "users", Permissions: []string{"users"}, Title: "用户管理"},
+	{Path: "/users_manage", Template: "users.html", ActivePage: "users", Permissions: []string{"users"}, Title: "用户管理"},
+	{Path: "/system", Template: "settings.html", ActivePage: "settings", Permissions: []string{"settings"}, Title: "系统设置"},
+	{Path: "/operations", Template: "operations.html", ActivePage: "operations", Permissions: []string{"operations", "settings"}, Title: "批量运维"},
+	{Path: "/notify", Template: "notify_admin.html", ActivePage: "notify", Permissions: []string{"settings", "operations", "requests_admin", "requests_approve", "messages"}, Title: "通知中心"},
+	{Path: "/content", Template: "content.html", ActivePage: "content", Permissions: []string{"content"}, Title: "内容库"},
+	{Path: "/clients", Template: "clients.html", ActivePage: "clients", Permissions: []string{"clients"}, Title: "客户端"},
+	{Path: "/bot", Template: "bot.html", ActivePage: "bot", Permissions: []string{"bot"}, Title: "机器人"},
 }
 
 // ChangelogEntry represents a parsed release section from CHANGELOG.md.
@@ -210,6 +213,7 @@ func NewTemplateEngine(opts TemplateEngineOptions) *TemplateEngine {
 		return eng.MediaServerName()
 	}
 	set.Globals["nav_permission_class"] = navPermissionClassHelper
+	set.Globals["nav_permission_class_any"] = navPermissionClassAnyHelper
 
 	return eng
 }
@@ -374,6 +378,28 @@ func (e *TemplateEngine) RenderPage(w http.ResponseWriter, r *http.Request, temp
 	_, _ = io.WriteString(w, html)
 }
 
+func isLocalSubAdmin(p *auth.Principal) bool {
+	if p == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(p.Role), "sub_admin") &&
+		strings.EqualFold(strings.TrimSpace(p.AuthSource), "local")
+}
+
+// subAdminPageAllowed blocks direct URL access to pages outside a local
+// sub-admin's persisted page permissions. Administrators, other roles and
+// routes without permission metadata keep their previous behaviour.
+func subAdminPageAllowed(req *http.Request, rt Stage1PageRoute) bool {
+	if len(rt.Permissions) == 0 {
+		return true
+	}
+	p, ok := auth.PrincipalFromContext(req.Context())
+	if !ok || p == nil || p.IsAdmin() || !isLocalSubAdmin(p) {
+		return true
+	}
+	return auth.SubAdminHasPage(p, rt.Permissions...)
+}
+
 // MountStage1Pages registers the Stage 1 HTML SSR routes on a chi.Router without auth redirects.
 func (e *TemplateEngine) MountStage1Pages(r chi.Router) {
 	e.MountStage1PagesWithAuth(r, nil, nil)
@@ -395,6 +421,10 @@ func (e *TemplateEngine) MountStage1PagesWithAuth(
 		target.Get(rt.Path, func(w http.ResponseWriter, req *http.Request) {
 			if requireLogin && isAuthed != nil && !isAuthed(req) {
 				http.Redirect(w, req, "/login", http.StatusTemporaryRedirect)
+				return
+			}
+			if !subAdminPageAllowed(req, rt) {
+				http.Error(w, "无此页面权限", http.StatusForbidden)
 				return
 			}
 			e.RenderPage(w, req, rt.Template, map[string]any{
@@ -460,10 +490,20 @@ func (e *TemplateEngine) MountStage23PagesWithAuth(
 					return
 				}
 				if rt.AdminOnly {
-					if p, ok := auth.PrincipalFromContext(req.Context()); !ok || p == nil || !p.IsAdmin() {
+					p, ok := auth.PrincipalFromContext(req.Context())
+					allowed := ok && p != nil && (p.IsAdmin() || (isLocalSubAdmin(p) && len(rt.Permissions) > 0 && auth.SubAdminHasPage(p, rt.Permissions...)))
+					if !allowed {
+						if ok && p != nil && isLocalSubAdmin(p) {
+							http.Error(w, "无此页面权限", http.StatusForbidden)
+							return
+						}
 						http.Redirect(w, req, "/", http.StatusFound)
 						return
 					}
+				}
+				if !subAdminPageAllowed(req, rt) {
+					http.Error(w, "无此页面权限", http.StatusForbidden)
+					return
 				}
 				e.RenderPage(w, req, rt.Template, map[string]any{
 					"active_page": rt.ActivePage,
@@ -709,17 +749,52 @@ func navPermissionClassHelper(ctx *pongo2.ExecutionContext, args ...*pongo2.Valu
 	return pongo2.AsValue("hidden")
 }
 
+// navPermissionClassAnyHelper implements nav_permission_class_any(p1, p2, ...).
+// Returns "" when the current user holds at least one of the listed page
+// permissions, or "hidden" when none of them are granted.
+func navPermissionClassAnyHelper(ctx *pongo2.ExecutionContext, args ...*pongo2.Value) *pongo2.Value {
+	if len(args) == 0 {
+		return pongo2.AsValue("")
+	}
+	if ctx != nil && ctx.Public != nil {
+		if role, ok := ctx.Public["user_role"].(string); ok && strings.EqualFold(role, "admin") {
+			return pongo2.AsValue("")
+		}
+		if isAdmin, ok := ctx.Public["is_admin"].(bool); ok && isAdmin {
+			return pongo2.AsValue("")
+		}
+	}
+	var permSource any
+	if ctx != nil && ctx.Public != nil {
+		if v, ok := ctx.Public["user_permissions"]; ok {
+			permSource = v
+		} else if v, ok := ctx.Public["permissions"]; ok {
+			permSource = v
+		}
+	}
+	if permSource == nil {
+		return pongo2.AsValue("")
+	}
+	for _, arg := range args {
+		perm := strings.TrimSpace(arg.String())
+		if perm != "" && hasPermission(permSource, perm) {
+			return pongo2.AsValue("")
+		}
+	}
+	return pongo2.AsValue("hidden")
+}
+
 func hasPermission(source any, target string) bool {
 	switch v := source.(type) {
 	case []string:
 		for _, item := range v {
-			if item == "*" || item == target {
+			if item == "*" || item == "all" || item == target {
 				return true
 			}
 		}
 	case []any:
 		for _, item := range v {
-			if s, ok := item.(string); ok && (s == "*" || s == target) {
+			if s, ok := item.(string); ok && (s == "*" || s == "all" || s == target) {
 				return true
 			}
 		}
@@ -799,7 +874,7 @@ func (l *layeredTemplateLoader) Get(tplPath string) (io.Reader, error) {
 }
 
 var (
-	reJinjaNavMacro     = regexp.MustCompile(`(?s)\{%-?\s*macro\s+nav_permission_class\([^)]*\)\s*-?%\}.*?\{%-?\s*endmacro\s*-?%\}`)
+	reJinjaNavMacro     = regexp.MustCompile(`(?s)\{%-?\s*macro\s+nav_permission_class(?:_any)?\([^)]*\)\s*-?%\}.*?\{%-?\s*endmacro\s*-?%\}`)
 	reJinjaSetDispVer   = regexp.MustCompile(`\{%-?\s*set\s+display_version\s*=\s*version\.split\([^\n%]*%\}`)
 	reJinjaSetUserPerms = regexp.MustCompile(`\{%-?\s*set\s+_user_permissions\s*=\s*user_permissions\s+or\s+\[\]\s*-?%\}`)
 	reJinjaInlineIf     = regexp.MustCompile(`\{\{\s*([^}]+?)\s+if\s+([^}]+?)\s+else\s+([^}]+?)\s*\}\}`)

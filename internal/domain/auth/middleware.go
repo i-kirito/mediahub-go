@@ -337,18 +337,25 @@ func (s *Service) AuthenticateRequest(r *http.Request) (*Principal, error) {
 			p := s.principalForUserID(r.Context(), tok.UserID)
 			p.AuthSource = "api_token"
 			p.TokenID = tok.ID
+			if err := s.syncLocalPrincipal(r.Context(), p); err != nil {
+				return nil, err
+			}
 			return p, nil
 		}
 		if s.tokens != nil {
 			if claims, err := s.tokens.Parse(rawToken); err == nil && claims != nil {
 				// Reject temporary TOTP pending tokens from accessing authenticated routes.
 				if claims.Role != totpPendingRole {
-					return &Principal{
+					p := &Principal{
 						UserID:     claims.Subject,
 						Username:   claims.Username,
 						Role:       claims.Role,
 						AuthSource: "jwt",
-					}, nil
+					}
+					if err := s.syncLocalPrincipal(r.Context(), p); err != nil {
+						return nil, err
+					}
+					return p, nil
 				}
 			}
 		}
@@ -360,14 +367,20 @@ func (s *Service) AuthenticateRequest(r *http.Request) (*Principal, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &Principal{
+		p := &Principal{
 			UserID:      sess.Data.UserID,
 			Username:    sess.Data.Username,
 			Role:        sess.Data.Role,
 			AuthSource:  sess.Data.AuthSource,
 			SessionID:   sess.ID,
 			Permissions: append([]string(nil), sess.Data.Permissions...),
-		}, nil
+		}
+		// Refresh local_users-backed principals so permission edits and
+		// disabling apply to existing sessions immediately.
+		if err := s.syncLocalPrincipal(r.Context(), p); err != nil {
+			return nil, err
+		}
+		return p, nil
 	}
 
 	return nil, ErrUnauthorized
@@ -398,10 +411,10 @@ func (s *Service) RequireAuth() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p, ok := PrincipalFromContext(r.Context())
-			if !ok {
+			if !ok || p == nil || strings.TrimSpace(p.UserID) == "" {
 				var err error
 				p, err = s.AuthenticateRequest(r)
-				if err != nil || p == nil {
+				if err != nil || p == nil || strings.TrimSpace(p.UserID) == "" {
 					writeAuthJSON(w, http.StatusUnauthorized, map[string]any{
 						"error":   "unauthorized",
 						"message": "authentication required",
@@ -424,7 +437,26 @@ func (s *Service) RequirePermission(key string) func(http.Handler) http.Handler 
 	return func(next http.Handler) http.Handler {
 		return s.RequireAuth()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p, _ := PrincipalFromContext(r.Context())
-			if p == nil || (!p.IsAdmin() && !HasPermission(p.Permissions, key)) {
+			if p == nil {
+				writeAuthJSON(w, http.StatusForbidden, map[string]any{
+					"error":   "forbidden",
+					"message": "permission required: " + key,
+				})
+				return
+			}
+			if !p.IsAdmin() && strings.EqualFold(strings.TrimSpace(p.Role), "sub_admin") && strings.EqualFold(strings.TrimSpace(p.AuthSource), "local") {
+				perms, ok := s.persistedSubAdminPermissions(r.Context(), p)
+				if !ok {
+					writeAuthJSON(w, http.StatusForbidden, map[string]any{
+						"error":   "forbidden",
+						"message": "账号不可用或角色已变更，请重新登录",
+					})
+					return
+				}
+				p.Permissions = append([]string(nil), perms...)
+				r = r.WithContext(WithPrincipal(r.Context(), p))
+			}
+			if !p.IsAdmin() && !HasPermission(p.Permissions, key) {
 				writeAuthJSON(w, http.StatusForbidden, map[string]any{
 					"error":   "forbidden",
 					"message": "permission required: " + key,

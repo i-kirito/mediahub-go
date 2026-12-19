@@ -239,6 +239,9 @@ func (s *Service) MountRoutes(r chi.Router) {
 	// routes chi matches them to /api/users/{id} and answers "user not found" (404).
 	r.Get("/api/users/all", s.handleCompatUsersList)
 	r.Get("/api/users/search", s.handleCompatUsersList)
+	// Minimal user picker (id + display name + avatar tag) for pages that lack
+	// the "users" permission. Registered before /api/users/{id}.
+	r.Get("/api/users/directory", s.handleUserDirectory)
 	r.Get("/api/users/{id}", s.handleGetUser)
 	r.Post("/api/users/{id}/expiry", s.handleUpdateUserExpiry)
 	r.Post("/api/users/{id}/policy", s.handleUpdateUserPolicy)

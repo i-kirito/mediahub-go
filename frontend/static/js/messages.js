@@ -719,7 +719,7 @@ async function searchUsers(query) {
     clearTimeout(msgSearchTimeout);
     msgSearchTimeout = setTimeout(async () => {
         try {
-            const res = await fetch(`/api/users/search?q=${encodeURIComponent(query)}`);
+            const res = await fetch(`/api/users/directory?q=${encodeURIComponent(query)}`);
             const data = await res.json();
             if (data.status === 'success' && data.users && data.users.length > 0) {
                 const resultsHtml = data.users.slice(0, 5).map(user => `
@@ -810,7 +810,7 @@ async function loadAllUsers() {
         </div>`;
     
     try {
-        const res = await fetch('/api/users/all');
+        const res = await fetch('/api/users/directory');
         const data = await res.json();
         if (data.status === 'success') {
             renderUserList(data.users || []);
@@ -878,7 +878,7 @@ async function searchUsersInModal(query) {
         </div>`;
     
     try {
-        const res = await fetch(`/api/users/search?q=${encodeURIComponent(query)}`);
+        const res = await fetch(`/api/users/directory?q=${encodeURIComponent(query)}`);
         const data = await res.json();
         if (data.status === 'success') {
             renderUserList(data.users || []);
@@ -1154,7 +1154,7 @@ async function searchMuteUsers(query) {
     
     muteSearchTimeout = setTimeout(async () => {
         try {
-            const res = await fetch(`/api/users/search?q=${encodeURIComponent(query)}`);
+            const res = await fetch(`/api/users/directory?q=${encodeURIComponent(query)}`);
             const data = await res.json();
             if (data.status === 'success' && data.users && data.users.length > 0) {
                 renderMuteUserResults(data.users);
@@ -1711,7 +1711,7 @@ async function loadBroadcastUsers() {
     container.innerHTML = '<div class="p-3 text-center text-gray-400 text-sm"><i class="fa-solid fa-spinner fa-spin mr-2"></i>加载用户列表...</div>';
     
     try {
-        const res = await fetch('/api/users/all');
+        const res = await fetch('/api/users/directory');
         const data = await res.json();
         
         if (data.status === 'success' && data.users) {

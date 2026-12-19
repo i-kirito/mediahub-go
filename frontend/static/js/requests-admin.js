@@ -608,6 +608,9 @@ document.addEventListener('keydown', event => {
         Alpine.data('adminApp', (options = {}) => ({
             canApproveRequests: Boolean(options.canApproveRequests),
             isAdmin: Boolean(options.isAdmin),
+            // 工单大厅的操作权限：requests_admin / requests_approve 子管理员与主管理员一致，
+            // 可执行审批、影巢搜索/转存、追新搜索、自动接单与通知设置等工单操作。
+            canManageRequests: Boolean(options.canApproveRequests || options.isAdmin),
             viewMode: 'request',
             requests: [],
             feedbacks: [],
@@ -732,7 +735,8 @@ document.addEventListener('keydown', event => {
                 if (!link) return;
 
                 try {
-                    const res = await ApiCache.fetch('/api/settings');
+                    // 公开只读设置子集：没有 settings 权限的子账号也能读取用户门户地址
+                    const res = await ApiCache.fetch('/api/settings/public');
                     const result = await res.json();
                     const data = result.data || result;  // 兼容两种返回格式
 
@@ -1499,8 +1503,8 @@ document.addEventListener('keydown', event => {
             },
 
             async retryAutoRequest(item) {
-                if (!this.isAdmin) {
-                    this.showToast('该操作仅限管理员', 'error');
+                if (!this.canManageRequests) {
+                    this.showToast('无工单管理权限', 'error');
                     return;
                 }
                 this.isOperating = true;
@@ -1825,8 +1829,8 @@ document.addEventListener('keydown', event => {
 
             // 影巢搜索相关方法
             async openHDHiveSearch(item) {
-                if (!this.isAdmin) {
-                    this.showToast('该操作仅限管理员', 'error');
+                if (!this.canManageRequests) {
+                    this.showToast('无工单管理权限', 'error');
                     return;
                 }
 
@@ -2037,7 +2041,7 @@ document.addEventListener('keydown', event => {
             },
 
             async submitHDHiveResource(resource, modal, folderCid = null) {
-                if (!this.isAdmin || !resource || modal.isSubmitting) return;
+                if (!this.canManageRequests || !resource || modal.isSubmitting) return;
                 const key = this.hdhiveResourceKey(resource, modal);
                 const previous = this.hdhiveResourceStates[key];
                 if (previous && !['error','folder'].includes(previous.status)) return;
@@ -2113,8 +2117,8 @@ document.addEventListener('keydown', event => {
             episodeModal: { open: false, isLoading: false, targetItem: null, results: [], selectedItems: [] },
 
             async openEpisodeSearch(item) {
-                if (!this.isAdmin) {
-                    this.showToast('该操作仅限管理员', 'error');
+                if (!this.canManageRequests) {
+                    this.showToast('无工单管理权限', 'error');
                     return;
                 }
                 // 解析集数
@@ -2193,8 +2197,8 @@ document.addEventListener('keydown', event => {
             },
 
             async downloadSelectedEpisodes() {
-                if (!this.isAdmin) {
-                    this.showToast('该操作仅限管理员', 'error');
+                if (!this.canManageRequests) {
+                    this.showToast('无工单管理权限', 'error');
                     return;
                 }
                 if (this.episodeModal.selectedItems.length === 0) return;

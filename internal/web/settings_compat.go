@@ -32,9 +32,33 @@ func newSettingsCompatHandler(deps Dependencies) *settingsCompatHandler {
 }
 
 func (h *settingsCompatHandler) mountAdminRoutes(admin chi.Router) {
+	// Public-safe read-only subset for pages without the "settings" permission
+	// (dashboard weather greeting, ticket hall portal link).
+	admin.Get("/api/settings/public", h.handleGetPublicSettings)
 	admin.Get("/api/settings", h.handleGetSettings)
 	admin.Post("/api/settings", h.handleUpdateSettings)
 	admin.Post("/api/settings/weather_greeting", h.handleUpdateWeatherGreeting)
+}
+
+// handleGetPublicSettings exposes only non-secret display fields so sub-admins
+// without the "settings" page permission can still render dashboard/ticket UI.
+func (h *settingsCompatHandler) handleGetPublicSettings(w http.ResponseWriter, r *http.Request) {
+	data := map[string]any{
+		"user_portal_url":  "",
+		"weather_greeting": "",
+	}
+	h.mu.RLock()
+	if v, ok := h.overrides["user_portal_url"].(string); ok {
+		data["user_portal_url"] = v
+	}
+	if v, ok := h.overrides["weather_greeting"].(string); ok {
+		data["weather_greeting"] = v
+	}
+	h.mu.RUnlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   data,
+	})
 }
 
 func (h *settingsCompatHandler) loadOverrides(ctx context.Context) {
