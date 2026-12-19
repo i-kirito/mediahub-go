@@ -32,7 +32,7 @@
                     <span class="inline-flex items-center gap-1.5 min-w-0">
                         <i x-show="index > 0" class="fa-solid fa-chevron-right text-[9px] text-gray-400"></i>
                         <button type="button" @click="goTo(index)" :disabled="loading || index === breadcrumbs.length - 1"
-                                class="max-w-full text-left break-all text-indigo-500 disabled:text-gray-500" :aria-current="index === breadcrumbs.length - 1 ? 'page' : null" x-text="crumb.name"></button>
+                                class="max-w-full text-left break-all text-indigo-500" :aria-current="index === breadcrumbs.length - 1 ? 'page' : null" x-text="crumb.name"></button>
                     </span>
                 </template>
             </nav>
@@ -86,6 +86,7 @@
     .quick-file-icon { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 10px; }
     .quick-files-page { padding: 7px 10px; border: 1px solid #8883; border-radius: 9px; font-size: 11px; cursor: pointer; }
     .quick-files-page:disabled { opacity: .35; cursor: default; }
+    .quick-files-dialog nav button:disabled { color: #9ca3af; cursor: default; }
     .quick-files-dialog button:focus-visible, .quick-files-dialog a:focus-visible { outline: 2px solid #818cf8; outline-offset: 3px; }
     body:has(.quick-files-dialog[open]) { overflow: hidden; }
     @media (max-width: 600px) { .quick-files-dialog { width: calc(100vw - 16px); border-radius: 20px; } .quick-files-content { padding: 16px; } }

@@ -65,10 +65,14 @@ function closeRequestNotifyModal() {
     modal.classList.add('hidden');
 }
 
-async function saveRequestNotifyModal() {
-    const btn = event.target;
-    btn.disabled = true;
-    btn.innerHTML = '<i class="fa-solid fa-spinner animate-spin"></i> 保存中...';
+async function saveRequestNotifyModal(trigger) {
+    const btn = trigger?.closest?.('button')
+        || (typeof event !== 'undefined' && event?.target?.closest?.('button'))
+        || null;
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner animate-spin text-xs"></i><span>保存中...</span>';
+    }
 
     try {
         // 收集通知规则
@@ -113,10 +117,12 @@ async function saveRequestNotifyModal() {
         }
     } catch (e) {
         showNotifyToast('网络请求失败', 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-floppy-disk text-xs"></i><span>保存通知设置</span>';
+        }
     }
-
-    btn.disabled = false;
-    btn.innerHTML = '<i class="fa-solid fa-save"></i> 保存设置';
 }
 
 // 🔥 独立 toast 提示函数 - 重命名避免与 Alpine 方法冲突
@@ -165,7 +171,7 @@ function updateRequestAutoIndicator(payload) {
     const indicator = requestAutoElement('request-auto-indicator');
     const label = requestAutoElement('request-auto-label');
     if (!indicator || !label) return;
-    indicator.className = `w-2 h-2 rounded-full ${settings.enabled ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.15)]' : 'bg-gray-300 dark:bg-gray-600'}`;
+    indicator.className = `ra-live-dot ${settings.enabled ? 'is-on' : ''}`;
     label.textContent = settings.enabled ? '自动接单已开启' : '自动接单';
 }
 
@@ -201,16 +207,16 @@ function renderRequestAutoCapabilities(payload) {
 
 function requestAutoStatusMeta(status) {
     return ({
-        queued: ['排队中', 'text-sky-600 bg-sky-50 dark:bg-sky-500/10'],
-        processing: ['处理中', 'text-indigo-600 bg-indigo-50 dark:bg-indigo-500/10'],
-        mp_subscribed: ['等待 MP 入库', 'text-emerald-600 bg-emerald-50 dark:bg-emerald-500/10'],
-        hdhive_queued: ['影巢处理中', 'text-violet-600 bg-violet-50 dark:bg-violet-500/10'],
-        waiting_library: ['等待入库', 'text-emerald-600 bg-emerald-50 dark:bg-emerald-500/10'],
-        manual_required: ['已转人工', 'text-amber-600 bg-amber-50 dark:bg-amber-500/10'],
-        completed: ['已完成', 'text-gray-600 bg-gray-100 dark:bg-white/10'],
-        cancelled: ['已取消', 'text-gray-500 bg-gray-100 dark:bg-white/10'],
-        failed: ['失败', 'text-red-600 bg-red-50 dark:bg-red-500/10'],
-    })[status] || [status || '未知', 'text-gray-500 bg-gray-100 dark:bg-white/10'];
+        queued: ['排队中', 'text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-500/10'],
+        processing: ['处理中', 'text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/10'],
+        mp_subscribed: ['等待 MP 入库', 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10'],
+        hdhive_queued: ['影巢处理中', 'text-purple-600 dark:text-purple-300 bg-purple-50 dark:bg-purple-500/10'],
+        waiting_library: ['等待入库', 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10'],
+        manual_required: ['已转人工', 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10'],
+        completed: ['已完成', 'text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-white/10'],
+        cancelled: ['已取消', 'text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-white/10'],
+        failed: ['失败', 'text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10'],
+    })[status] || [status || '未知', 'text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-white/10'];
 }
 
 function requestAutoAnalysisRow(item, filtered = false) {
@@ -651,6 +657,7 @@ document.addEventListener('keydown', event => {
             feedSearchQuery: '',
             isOperating: false,
             toast: { show: false, message: '', type: 'success' },
+            selectionMode: false,
             selectedKeys: [],
             selectedFeedbacks: [],
 
@@ -795,7 +802,14 @@ document.addEventListener('keydown', event => {
                 }
             },
 
+            setSelectionMode(enabled) {
+                this.selectionMode = Boolean(enabled);
+                document.body.classList.toggle('selection-mode', this.selectionMode);
+                if (!this.selectionMode) this.selectedKeys = [];
+            },
+
             switchView(mode) {
+                this.setSelectionMode(false);
                 this.viewMode = mode;
                 this.currentPage = 1; // 🔥 切换视图时重置分页
                 window.history.replaceState({}, '', '/requests_admin');
@@ -1341,10 +1355,12 @@ document.addEventListener('keydown', event => {
                 if (allCurrentSelected) {
                     // 取消当前页的选择
                     this.selectedKeys = this.selectedKeys.filter(k => !currentPageKeys.includes(k));
+                    if (this.selectedKeys.length === 0) this.setSelectionMode(false);
                 } else {
                     // 添加当前页的选择（保留其他页已选的）
                     const newKeys = currentPageKeys.filter(k => !this.selectedKeys.includes(k));
                     this.selectedKeys = [...this.selectedKeys, ...newKeys];
+                    if (this.selectedKeys.length > 0 && !this.selectionMode) this.setSelectionMode(true);
                 }
             },
 
@@ -1390,7 +1406,7 @@ document.addEventListener('keydown', event => {
                     });
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
-                    if(data.status === 'success') this.selectedKeys = [];
+                    if (data.status === 'success') this.setSelectionMode(false);
                     this.loadData();
                 } catch (e) {
                     this.showToast('批量操作失败', 'error');
@@ -1655,8 +1671,7 @@ document.addEventListener('keydown', event => {
                 if (confirmed) this.feedAction(id, 'delete');
             },
             async confirmBatchDelete() {
-                const confirmed = await this.showConfirm({ type: 'danger', title: '批量删除确认', message: '确认批量删除选中的求片项目吗？', confirmText: '确定删除' });
-                if (confirmed) this.batchAction('delete');
+                return this.batchAction('delete');
             },
 
             openRejectModal(items) {
@@ -1692,7 +1707,7 @@ document.addEventListener('keydown', event => {
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
                     this.rejectModal.open = false;
-                    this.selectedKeys = [];
+                    if (data.status === 'success') this.setSelectionMode(false);
                     ApiCache.invalidate('/api/manage/requests');
                     this.loadData();
                 } finally { this.isOperating = false; }
