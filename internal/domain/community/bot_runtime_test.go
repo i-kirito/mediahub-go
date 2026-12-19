@@ -344,8 +344,8 @@ func TestBotRuntimeStartHelpAndBindRetiredPoints(t *testing.T) {
 	ctx := context.Background()
 
 	svc.testBotDispatch(t, tg, botTestUpdate(1, 10001, 10001, "private", "alice", "/start"))
-	if !strings.Contains(tg.lastText(), "MediaHub 机器人") {
-		t.Fatalf("/start reply missing help text: %q", tg.lastText())
+	if !strings.Contains(tg.lastText(), "MediaHub") || !strings.Contains(tg.lastText(), "/bind") {
+		t.Fatalf("/start reply missing the home card: %q", tg.lastText())
 	}
 	if strings.Contains(tg.lastText(), "/checkin") || strings.Contains(tg.lastText(), "/points") {
 		t.Fatalf("help text must not advertise retired point commands: %q", tg.lastText())

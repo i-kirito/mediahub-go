@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mediahub-go/internal/gateway/emby"
@@ -130,14 +131,16 @@ func (s *Service) botHelpCategory(cfg map[string]any, tgUserID, category string)
 	return s.botHelpText(cfg, tgUserID, nil)
 }
 
-// botHelpKeyboard builds the category menu shown under /start and /help.
-func (s *Service) botHelpKeyboard(cfg map[string]any, tgUserID string) map[string]any {
+// botMainKeyboard is the home menu shown under /start, /help and every
+// category card. Buttons navigate between levels; leaf actions either run a
+// command or explain its usage.
+func (s *Service) botMainKeyboard(cfg map[string]any, tgUserID string) map[string]any {
 	rows := [][]map[string]any{
-		{botButton("👤 账号", "help:account"), botButton("🎬 观看", "help:watch")},
-		{botButton("🎟 求片", "help:request"), botButton("🔙 完整菜单", "ub_menu")},
+		{botButton("👤 账号", "menu:acct"), botButton("🎬 观看", "menu:watch")},
+		{botButton("🎟 求片", "menu:req"), botButton("📋 全部命令", "help:all")},
 	}
 	if s.botIsAdmin(tgUserID, cfg) {
-		rows[1] = append(rows[1], botButton("🛠 管理", "help:admin"))
+		rows[1] = append(rows[1], botButton("🛠 管理", "menu:admin"))
 	}
 	if portal := s.botPortalURL(cfg); portal != "" {
 		rows = append(rows, []map[string]any{{"text": "🌐 用户中心", "url": portal}})
@@ -145,12 +148,128 @@ func (s *Service) botHelpKeyboard(cfg map[string]any, tgUserID string) map[strin
 	return botInlineKeyboard(rows...)
 }
 
+// botMenuKeyboard returns the buttons for one category card.
+func (s *Service) botMenuKeyboard(cfg map[string]any, tgUserID, category string) map[string]any {
+	back := botButton("🔙 返回", "menu:main")
+	switch category {
+	case "acct":
+		return botInlineKeyboard(
+			[]map[string]any{botButton("👤 个人中心", "run:profile"), botButton("🔑 修改密码", "run:password")},
+			[]map[string]any{botButton("🔗 绑定账号", "hint:bind"), botButton("⛔ 解除绑定", "run:unbind")},
+			[]map[string]any{botButton("🆕 注册", "run:register"), botButton("🎟 注册码", "hint:code"), botButton("📅 续期码", "hint:renew")},
+			[]map[string]any{back},
+		)
+	case "watch":
+		return botInlineKeyboard(
+			[]map[string]any{botButton("🕘 最近观看", "run:history"), botButton("📊 观看统计", "run:stats")},
+			[]map[string]any{botButton("📚 媒体库", "run:library"), botButton("☁️ 115 绑定", "run:bind115")},
+			[]map[string]any{botButton("📡 服务器", "run:server")},
+			[]map[string]any{back},
+		)
+	case "req":
+		return botInlineKeyboard(
+			[]map[string]any{botButton("🎟 求片", "hint:request"), botButton("📋 我的求片", "run:myrequests")},
+			[]map[string]any{back},
+		)
+	case "admin":
+		if !s.botIsAdmin(tgUserID, cfg) {
+			return botInlineKeyboard([]map[string]any{back})
+		}
+		return botInlineKeyboard(
+			[]map[string]any{botButton("🩺 连通性", "run:check"), botButton("▶️ 正在播放", "run:now")},
+			[]map[string]any{botButton("🆕 最近入库", "run:latest"), botButton("🕘 最近播放", "run:recent")},
+			[]map[string]any{botButton("📅 今日更新", "run:calendar"), botButton("🔍 搜索", "hint:search")},
+			[]map[string]any{botButton("📈 本周", "run:weekly"), botButton("📈 本月", "run:monthly"), botButton("📈 年度", "run:yearly")},
+			[]map[string]any{botButton("👤 用户信息", "hint:whois"), botButton("♻️ 重启媒体服务器", "run:emby_restart")},
+			[]map[string]any{back},
+		)
+	}
+	return s.botMainKeyboard(cfg, tgUserID)
+}
+
+// botCommandHint explains how to use a command that needs arguments.
+func botCommandHint(cmd string) string {
+	switch cmd {
+	case "bind":
+		return "🔗 <b>绑定账号</b>\n\n发送：<code>/bind 用户名 密码</code>\n\n绑定后才能使用观看、求片等功能。"
+	case "code":
+		return "🎟 <b>注册码</b>\n\n发送：<code>/code 你的注册码</code>\n\n注册码由管理员发放，用完即失效。"
+	case "renew":
+		return "📅 <b>续期码</b>\n\n发送：<code>/renew 你的续期码</code>\n\n续期码会给账号延长有效期。"
+	case "request":
+		return "🎟 <b>求片</b>\n\n发送：<code>/request 剧名</code>\n\n可以一次提交多个，用空格分开。"
+	case "search":
+		return "🔍 <b>搜索</b>\n\n发送：<code>/search 关键词</code>"
+	case "whois":
+		return "👤 <b>用户信息</b>\n\n发送：<code>/whois 用户名</code>"
+	}
+	return "发送 <code>/" + cmd + "</code> 使用该功能。"
+}
+
+// cmdBotStart renders the home card. It intentionally shows a compact summary
+// plus category buttons instead of the full command list (that is /help).
 func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
+	var sb strings.Builder
+	sb.WriteString("🤖 <b>MediaHub</b>\n")
+
+	b, _ := s.botBinding(ctx, c.TGUserID)
+	if b == nil || strings.TrimSpace(b.EmbyUserID) == "" {
+		name := ""
+		if msg.From != nil {
+			name = msg.From.DisplayName()
+		}
+		if name != "" {
+			sb.WriteString("👋 " + html.EscapeString(name) + "\n")
+		}
+		sb.WriteString("━━━━━━━━━━━━━\n")
+		sb.WriteString("还没有绑定账号。\n")
+		sb.WriteString("发送 <code>/bind 用户名 密码</code> 绑定，或 <code>/register</code> 注册。\n")
+		s.botReply(ctx, api, msg, sb.String(), s.botMainKeyboard(cfg, c.TGUserID))
+		return
+	}
+
+	expiry := s.botUserExpiry(ctx, b.EmbyUserID)
+	if mediaExpiry, ok := s.botMediaServerExpiry(ctx, b.EmbyUsername); ok {
+		expiry = mediaExpiry
+	}
+	sb.WriteString("👤 <b>" + html.EscapeString(b.EmbyUsername) + "</b> · " + html.EscapeString(firstNonEmptyStr(expiry, "未设置")) + "\n")
+
+	body := make([]string, 0, 6)
+	if movies, episodes, ok := s.botWatchedCounts(ctx, b.EmbyUsername); ok && (movies > 0 || episodes > 0) {
+		body = append(body, fmt.Sprintf("🎞 电影 <b>%d</b> 部 · 📺 剧集 <b>%d</b> 集", movies, episodes))
+	}
+	if s.botAnalytics != nil {
+		if items, total, err := s.botAnalytics.BotHistory(ctx, b.EmbyUserID, b.EmbyUsername, 1, 0); err == nil {
+			if len(items) > 0 {
+				body = append(body, "▶️ 最后播放："+html.EscapeString(items[0].ItemName))
+			}
+			if total > 0 && len(items) > 0 && items[0].Source != "fbz" {
+				body = append(body, fmt.Sprintf("🎬 播放记录 <b>%d</b> 条", total))
+			}
+		}
+	}
+	if mediaUserID := s.botMediaServerUserID(ctx, b.EmbyUsername); mediaUserID != "" {
+		if watched := s.botWatchSeconds(ctx, mediaUserID); watched > 0 {
+			body = append(body, "⏱ 观看时长 "+formatBotDuration(watched))
+		}
+	}
+	if len(body) > 0 {
+		sb.WriteString("━━━━━━━━━━━━━\n")
+		sb.WriteString(strings.Join(body, "\n") + "\n")
+	}
+	if portal := s.botPortalURL(cfg); portal != "" {
+		sb.WriteString("━━━━━━━━━━━━━\n🔗 " + html.EscapeString(portal))
+	}
+	s.botReply(ctx, api, msg, sb.String(), s.botMainKeyboard(cfg, c.TGUserID))
+}
+
+// cmdBotHelp sends the complete command reference.
+func (s *Service) cmdBotHelp(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
 	text := s.botHelpText(cfg, c.TGUserID, msg.From)
 	if b, _ := s.botBinding(ctx, c.TGUserID); b != nil {
 		text = fmt.Sprintf("✅ 已绑定账号：<b>%s</b>\n\n", html.EscapeString(b.EmbyUsername)) + text
 	}
-	s.botReply(ctx, api, msg, text, s.botHelpKeyboard(cfg, c.TGUserID))
+	s.botReply(ctx, api, msg, text, s.botMainKeyboard(cfg, c.TGUserID))
 }
 
 func (s *Service) botRequireBinding(ctx context.Context, api BotTelegramAPI, msg *telegram.IncomingMessage, c botCommandContext) (*TGBinding, bool) {
@@ -290,6 +409,41 @@ func (s *Service) cmdBotUnbind(ctx context.Context, api BotTelegramAPI, cfg map[
 	s.botReply(ctx, api, msg, fmt.Sprintf("✅ 已解除与 <b>%s</b> 的绑定。", html.EscapeString(b.EmbyUsername)), nil)
 }
 
+// botWatchedCounts returns how many movies and episodes the user has watched,
+// read live from the media server. ok=false when the server cannot answer.
+func (s *Service) botWatchedCounts(ctx context.Context, username string) (int, int, bool) {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return 0, 0, false
+	}
+	counter, ok := s.botEmby.(interface {
+		CountPlayedItems(ctx context.Context, userID, itemTypes string) (int, error)
+	})
+	if !ok {
+		return 0, 0, false
+	}
+	userID := s.botMediaServerUserID(ctx, username)
+	if userID == "" {
+		return 0, 0, false
+	}
+	var movies, episodes int
+	var mErr, eErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		movies, mErr = counter.CountPlayedItems(ctx, userID, "Movie")
+	}()
+	go func() {
+		defer wg.Done()
+		episodes, eErr = counter.CountPlayedItems(ctx, userID, "Episode")
+	}()
+	wg.Wait()
+	if mErr != nil && eErr != nil {
+		return 0, 0, false
+	}
+	return movies, episodes, true
+}
+
 // botMediaServerUserID resolves the media server's user id for a username.
 func (s *Service) botMediaServerUserID(ctx context.Context, username string) string {
 	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
@@ -406,6 +560,10 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 	sb.WriteString("⏳ <b>有效期至：</b>" + html.EscapeString(firstNonEmptyStr(expiry, "未设置")) + "\n")
 	sb.WriteString("━━━━━━━━━━━━━━━━\n")
 	if fromMediaServer {
+		if movies, episodes, ok := s.botWatchedCounts(ctx, b.EmbyUsername); ok {
+			sb.WriteString(fmt.Sprintf("🎞 <b>已看电影：</b>%d 部\n", movies))
+			sb.WriteString(fmt.Sprintf("📺 <b>已看剧集：</b>%d 集\n", episodes))
+		}
 		if mediaUserID := s.botMediaServerUserID(ctx, b.EmbyUsername); mediaUserID != "" {
 			if watched := s.botWatchSeconds(ctx, mediaUserID); watched > 0 {
 				duration = watched

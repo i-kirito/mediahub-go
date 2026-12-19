@@ -548,6 +548,35 @@ func (c *HTTPClient) GetPlayedItems(ctx context.Context, userID string, limit in
 	return out.Items, out.TotalRecordCount, nil
 }
 
+// CountPlayedItems counts how many items of the given types (e.g. "Movie",
+// "Episode") the user has played. It issues a single-item query and reads
+// TotalRecordCount, so it stays cheap on large libraries.
+func (c *HTTPClient) CountPlayedItems(ctx context.Context, userID, itemTypes string) (int, error) {
+	if !c.Configured() {
+		return 0, ErrNotConfigured
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return 0, fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	query := url.Values{}
+	query.Set("Recursive", "true")
+	query.Set("Filters", "IsPlayed")
+	query.Set("Limit", "1")
+	query.Set("EnableImages", "false")
+	if types := strings.TrimSpace(itemTypes); types != "" {
+		query.Set("IncludeItemTypes", types)
+	}
+	var out struct {
+		TotalRecordCount int `json:"TotalRecordCount"`
+	}
+	path := "/Users/" + url.PathEscape(uid) + "/Items"
+	if err := c.doJSON(ctx, http.MethodGet, path, query, nil, true, &out); err != nil {
+		return 0, err
+	}
+	return out.TotalRecordCount, nil
+}
+
 // GetHostingProfile reads one user's FBZ hosting profile (Telegram binding,
 // device limits). Servers without the hosting route return an error.
 func (c *HTTPClient) GetHostingProfile(ctx context.Context, userID string) (*HostingProfile, error) {

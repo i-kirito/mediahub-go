@@ -1015,8 +1015,10 @@ type botCommandContext struct {
 
 func (s *Service) dispatchBotCommand(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
 	switch c.Command {
-	case "start", "help", "menu":
+	case "start", "menu":
 		s.cmdBotStart(ctx, api, cfg, msg, c)
+	case "help":
+		s.cmdBotHelp(ctx, api, cfg, msg, c)
 	case "bind":
 		s.cmdBotBind(ctx, api, cfg, msg, c)
 	case "unbind":
@@ -1198,10 +1200,24 @@ func (s *Service) handleBotCallback(ctx context.Context, api BotTelegramAPI, cfg
 	switch {
 	case strings.HasPrefix(data, "req:"):
 		s.callbackBotRequest(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "req:"))
-	case data == "ub_menu":
-		_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), s.botHelpKeyboard(cfg, tgID))
+	case data == "ub_menu", data == "menu:main":
+		card := &telegram.IncomingMessage{Chat: telegram.IncomingChat{ID: mustParseInt64(chatID), Type: "private"}, From: cq.From}
+		c := botCommandContext{ChatID: chatID, ChatType: "private", TGUserID: tgID, TGUsername: cq.From.Username, TGDisplay: cq.From.DisplayName(), IsAdmin: s.botIsAdmin(tgID, cfg)}
+		s.cmdBotStart(ctx, api, cfg, card, c)
+	case strings.HasPrefix(data, "menu:"):
+		if cat := strings.TrimPrefix(data, "menu:"); cat != "main" {
+			_, _ = s.botSend(ctx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, cat))
+		}
 	case strings.HasPrefix(data, "help:"):
-		_, _ = s.botSend(ctx, api, chatID, s.botHelpCategory(cfg, tgID, strings.TrimPrefix(data, "help:")), s.botHelpKeyboard(cfg, tgID))
+		if cat := strings.TrimPrefix(data, "help:"); cat == "all" {
+			_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), s.botMainKeyboard(cfg, tgID))
+		} else {
+			_, _ = s.botSend(ctx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, hdhiveMenuCategory(cat)))
+		}
+	case strings.HasPrefix(data, "run:"):
+		s.handleBotCallbackSimple(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "run:"))
+	case strings.HasPrefix(data, "hint:"):
+		_, _ = s.botSend(ctx, api, chatID, botCommandHint(strings.TrimPrefix(data, "hint:")), nil)
 	case strings.HasPrefix(data, "ub_cancel_state"):
 		s.clearBotState(tgID)
 		_, _ = s.botSend(ctx, api, chatID, "已取消。", nil)
@@ -1212,6 +1228,21 @@ func (s *Service) handleBotCallbackSimple(ctx context.Context, api BotTelegramAP
 	fakeMsg := &telegram.IncomingMessage{Chat: telegram.IncomingChat{ID: mustParseInt64(chatID), Type: "private"}, From: cq.From}
 	c := botCommandContext{ChatID: chatID, ChatType: "private", TGUserID: tgID, TGUsername: cq.From.Username, TGDisplay: cq.From.DisplayName(), IsAdmin: s.botIsAdmin(tgID, cfg), Command: cmd}
 	s.dispatchBotCommand(ctx, api, cfg, fakeMsg, c)
+}
+
+// hdhiveMenuCategory maps compact callback ids to help categories.
+func hdhiveMenuCategory(cat string) string {
+	switch strings.TrimSpace(cat) {
+	case "acct", "account":
+		return "account"
+	case "watch":
+		return "watch"
+	case "req", "request":
+		return "request"
+	case "admin":
+		return "admin"
+	}
+	return "account"
 }
 
 func mustParseInt64(s string) int64 {
