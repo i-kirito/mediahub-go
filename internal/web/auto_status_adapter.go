@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +30,11 @@ type AutoStatusAdapter struct {
 	capCached     map[string]bool
 	capCachedAt   time.Time
 	capRefreshing bool
+
+	mpMu         sync.RWMutex
+	mpCached     map[string]map[string]any
+	mpCachedAt   time.Time
+	mpRefreshing bool
 }
 
 var _ community.AutoStatusProvider = (*AutoStatusAdapter)(nil)
@@ -128,17 +134,14 @@ func (a *AutoStatusAdapter) AutoCapabilities(ctx context.Context) map[string]boo
 	return cloneBoolMap(a.computeAutoCapabilities(ctx))
 }
 
-// MoviePilotStatuses returns MoviePilot subscription state keyed by
-// "media_type:tmdb_id:season", mirroring legacy _subscription_key().
-func (a *AutoStatusAdapter) MoviePilotStatuses(ctx context.Context) (map[string]map[string]any, error) {
-	out := make(map[string]map[string]any)
-	if a == nil || a.moviePilot == nil {
-		return out, nil
-	}
+const moviePilotStatusesCacheTTL = 30 * time.Second
+
+func (a *AutoStatusAdapter) fetchMoviePilotStatuses(ctx context.Context) (map[string]map[string]any, error) {
 	subs, err := a.moviePilot.ListSubscribes(ctx)
 	if err != nil {
 		return nil, err
 	}
+	out := make(map[string]map[string]any, len(subs))
 	for _, sub := range subs {
 		key := moviePilotSubscriptionKey(sub)
 		if key == "" {
@@ -148,13 +151,51 @@ func (a *AutoStatusAdapter) MoviePilotStatuses(ctx context.Context) (map[string]
 			out[key] = subscriptionToMap(sub)
 		}
 	}
+	a.mpMu.Lock()
+	a.mpCached = out
+	a.mpCachedAt = time.Now()
+	a.mpMu.Unlock()
 	return out, nil
+}
+
+// MoviePilotStatuses returns MoviePilot subscription state keyed by
+// "media_type:tmdb_id:season", mirroring legacy _subscription_key().
+func (a *AutoStatusAdapter) MoviePilotStatuses(ctx context.Context) (map[string]map[string]any, error) {
+	if a == nil || a.moviePilot == nil {
+		return make(map[string]map[string]any), nil
+	}
+	a.mpMu.RLock()
+	cached := a.mpCached
+	cachedAt := a.mpCachedAt
+	a.mpMu.RUnlock()
+	if cached != nil {
+		if time.Since(cachedAt) >= moviePilotStatusesCacheTTL {
+			a.mpMu.Lock()
+			if !a.mpRefreshing {
+				a.mpRefreshing = true
+				go func() {
+					defer func() {
+						a.mpMu.Lock()
+						a.mpRefreshing = false
+						a.mpMu.Unlock()
+					}()
+					bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					_, _ = a.fetchMoviePilotStatuses(bgCtx)
+				}()
+			}
+			a.mpMu.Unlock()
+		}
+		return cached, nil
+	}
+	return a.fetchMoviePilotStatuses(ctx)
 }
 
 func moviePilotSubscriptionKey(sub moviepilot.SubscribeItem) string {
 	tmdbID := sub.TMDBID
 	mediaType := "tv"
-	if sub.Type == "movie" {
+	rawType := strings.ToLower(strings.TrimSpace(sub.Type))
+	if rawType == "movie" || rawType == "电影" {
 		mediaType = "movie"
 	}
 	season := 0

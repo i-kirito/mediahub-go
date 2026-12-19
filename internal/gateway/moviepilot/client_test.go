@@ -16,7 +16,12 @@ func TestMoviePilotHealthDownloadsSubscribesAndAddSubscribe(t *testing.T) {
 	var lastReq AddSubscribeRequest
 	mux := http.NewServeMux()
 	checkAuth := func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Header.Get("X-API-KEY") != token || r.Header.Get("Authorization") != "Bearer "+token {
+		// MoviePilot v2 rejects non-JWT tokens when Authorization: Bearer is sent.
+		if r.Header.Get("Authorization") != "" {
+			http.Error(w, `{"success":false,"message":"token校验不通过"}`, http.StatusForbidden)
+			return false
+		}
+		if r.Header.Get("X-API-KEY") != token {
 			http.Error(w, "invalid token: "+token, http.StatusUnauthorized)
 			return false
 		}

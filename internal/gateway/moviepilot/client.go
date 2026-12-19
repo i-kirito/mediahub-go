@@ -345,8 +345,11 @@ func (c *HTTPClient) doRaw(ctx context.Context, method, path string, body any) (
 		return nil, 0, c.sanitizeError(fmt.Errorf("moviepilot: build request: %w", err))
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-API-KEY", c.token)
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	if strings.Count(c.token, ".") == 2 {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	} else {
+		req.Header.Set("X-API-KEY", c.token)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

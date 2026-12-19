@@ -2812,10 +2812,10 @@ func (a *EmbyCommunityAdapter) LookupByTMDB(ctx context.Context, mediaType strin
 	return &community.LibraryLink{TMDBID: tmdbID, Season: season, Exists: false}, nil
 }
 
-const embyLibraryLinksCacheTTL = 60 * time.Second
+const embyLibraryLinksCacheTTL = 5 * time.Minute
 
 func (a *EmbyCommunityAdapter) fetchLibraryLinksSnapshot(ctx context.Context) (map[int64]community.LibraryLink, error) {
-	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	queryCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	items, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
 		IncludeTypes: []string{"Movie", "Series"},
@@ -2858,6 +2858,24 @@ func (a *EmbyCommunityAdapter) fetchLibraryLinksSnapshot(ctx context.Context) (m
 	return byTMDB, nil
 }
 
+func (a *EmbyCommunityAdapter) triggerLibraryLinksRefresh() {
+	a.libCacheMu.Lock()
+	if a.libCacheRefreshing {
+		a.libCacheMu.Unlock()
+		return
+	}
+	a.libCacheRefreshing = true
+	a.libCacheMu.Unlock()
+	go func() {
+		defer func() {
+			a.libCacheMu.Lock()
+			a.libCacheRefreshing = false
+			a.libCacheMu.Unlock()
+		}()
+		_, _ = a.fetchLibraryLinksSnapshot(context.Background())
+	}()
+}
+
 func (a *EmbyCommunityAdapter) ListLibraryLinks(ctx context.Context, tmdbIDs []int64) ([]community.LibraryLink, error) {
 	if a == nil || a.client == nil || !a.client.Configured() || len(tmdbIDs) == 0 {
 		return []community.LibraryLink{}, nil
@@ -2867,31 +2885,16 @@ func (a *EmbyCommunityAdapter) ListLibraryLinks(ctx context.Context, tmdbIDs []i
 	cachedAt := a.libCacheAt
 	a.libCacheMu.RUnlock()
 
-	var snapshot map[int64]community.LibraryLink
-	if cached != nil {
-		snapshot = cached
-		if time.Since(cachedAt) >= embyLibraryLinksCacheTTL {
-			a.libCacheMu.Lock()
-			if !a.libCacheRefreshing {
-				a.libCacheRefreshing = true
-				go func() {
-					defer func() {
-						a.libCacheMu.Lock()
-						a.libCacheRefreshing = false
-						a.libCacheMu.Unlock()
-					}()
-					_, _ = a.fetchLibraryLinksSnapshot(context.Background())
-				}()
-			}
-			a.libCacheMu.Unlock()
-		}
-	} else {
-		var err error
-		snapshot, err = a.fetchLibraryLinksSnapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
+	if cached == nil {
+		// Never block admin request list / library-links on a cold FBZ recursive scan;
+		// warm asynchronously with a generous timeout and return immediately.
+		a.triggerLibraryLinksRefresh()
+		return []community.LibraryLink{}, nil
 	}
+	if time.Since(cachedAt) >= embyLibraryLinksCacheTTL {
+		a.triggerLibraryLinksRefresh()
+	}
+	snapshot := cached
 
 	out := make([]community.LibraryLink, 0, len(tmdbIDs))
 	seen := make(map[int64]bool, len(tmdbIDs))

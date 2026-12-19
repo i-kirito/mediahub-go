@@ -1282,6 +1282,7 @@ document.addEventListener('keydown', event => {
                         timeout: 12000,
                         retries: background ? 0 : 1,
                         silent: true,
+                        cache: 'no-store',
                         signal: controller.signal,
                     });
                     if (loadSeq !== this.requestLoadSeq || this._destroyed) return false;
@@ -1372,7 +1373,11 @@ document.addEventListener('keydown', event => {
                     });
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
-                    this.loadFeedback();
+                    if (res.ok && data.status === 'success' && action === 'delete') {
+                        this.feedbacks = this.feedbacks.filter(f => f.id !== id);
+                        this.selectedFeedbacks = this.selectedFeedbacks.filter(fid => fid !== id);
+                    }
+                    await this.loadFeedback();
                 } catch(e) { this.showToast('操作失败', 'error'); }
                 finally { this.isOperating = false; }
             },
@@ -1390,8 +1395,14 @@ document.addEventListener('keydown', event => {
                     });
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
-                    if(data.status === 'success') this.selectedFeedbacks = [];
-                    this.loadFeedback();
+                    if (res.ok && data.status === 'success') {
+                        if (action === 'delete') {
+                            const removed = new Set(this.selectedFeedbacks);
+                            this.feedbacks = this.feedbacks.filter(f => !removed.has(f.id));
+                        }
+                        this.selectedFeedbacks = [];
+                    }
+                    await this.loadFeedback();
                 } catch(e) { this.showToast('批量操作失败', 'error'); }
                 finally { this.isOperating = false; }
             },
@@ -1445,21 +1456,32 @@ document.addEventListener('keydown', event => {
                     });
                 }
 
+                const targetObjects = this._getKeysAsObjects();
                 this.isOperating = true;
                 try {
                     const res = await fetch('/api/manage/requests/batch', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ items: this._getKeysAsObjects(), action: action })
+                        body: JSON.stringify({ items: targetObjects, action: action })
                     });
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
-                    if (data.status === 'success') this.setSelectionMode(false);
+                    if (res.ok && data.status === 'success') {
+                        if (action === 'delete') {
+                            const deletedSet = new Set(targetObjects.map(it => `${Number(it.tmdb_id)}_${Number(it.season || 0)}`));
+                            const beforeLen = this.requests.length;
+                            this.requests = this.requests.filter(r => !deletedSet.has(`${Number(r.tmdb_id)}_${Number(r.season || 0)}`));
+                            const removedCount = Math.max(0, beforeLen - this.requests.length);
+                            if (removedCount > 0) this.requestTotal = Math.max(0, this.requestTotal - removedCount);
+                        }
+                        this.setSelectionMode(false);
+                    }
                     this._invalidateRequestListCache();
-                    this.loadData({ force: true });
+                    ApiCache.invalidate('/api/manage/requests');
+                    await this.loadData({ force: true });
                 } catch (e) {
                     this.showToast('批量操作失败', 'error');
-                    this.loadData();
+                    await this.loadData({ force: true });
                 } finally { this.isOperating = false; }
             },
 
@@ -1480,16 +1502,25 @@ document.addEventListener('keydown', event => {
                     const res = await fetch('/api/manage/requests/batch', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ items: [{tmdb_id: id, season: season}], action, reject_reason: rejectReason })
+                        body: JSON.stringify({ items: [{tmdb_id: Number(id), season: Number(season || 0)}], action, reject_reason: rejectReason })
                     });
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
+                    if (res.ok && data.status === 'success' && action === 'delete') {
+                        const targetTmdb = Number(id);
+                        const targetSeason = Number(season || 0);
+                        const beforeLen = this.requests.length;
+                        this.requests = this.requests.filter(r => !(Number(r.tmdb_id) === targetTmdb && Number(r.season || 0) === targetSeason));
+                        const removedCount = Math.max(0, beforeLen - this.requests.length);
+                        if (removedCount > 0) this.requestTotal = Math.max(0, this.requestTotal - removedCount);
+                        this.selectedKeys = this.selectedKeys.filter(k => !String(k).endsWith(`${targetTmdb}_${targetSeason}`) && !String(k).endsWith(`:${targetTmdb}:${targetSeason}`));
+                    }
                     this._invalidateRequestListCache();
                     ApiCache.invalidate('/api/manage/requests');
-                    this.loadData({ force: true });
+                    await this.loadData({ force: true });
                 } catch (e) {
                     this.showToast('网络请求失败', 'error');
-                    this.loadData();
+                    await this.loadData({ force: true });
                 } finally { this.isOperating = false; }
             },
 

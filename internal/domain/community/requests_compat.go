@@ -461,15 +461,31 @@ func (s *Service) deleteRequestCompat(ctx context.Context, rawID string) error {
 		if err1 != nil || err2 != nil {
 			return ErrInvalidArgument
 		}
-		_, err := s.store.writer.ExecContext(ctx, `DELETE FROM media_requests WHERE tmdb_id = ? AND season = ?`, tmdbID, season)
-		return err
+		res, err := s.store.writer.ExecContext(ctx, `DELETE FROM media_requests WHERE tmdb_id = ? AND season = ?`, tmdbID, season)
+		if err != nil {
+			return err
+		}
+		if aff, _ := res.RowsAffected(); aff == 0 {
+			return ErrNotFound
+		}
+		_, _ = s.store.writer.ExecContext(ctx, `DELETE FROM media_request_votes WHERE tmdb_id = ? AND season = ?`, tmdbID, season)
+		_, _ = s.store.writer.ExecContext(ctx, `DELETE FROM request_auto_jobs WHERE tmdb_id = ? AND season = ?`, tmdbID, season)
+		_, _ = s.store.writer.ExecContext(ctx, `DELETE FROM request_quick_approvals WHERE tmdb_id = ? AND season = ?`, tmdbID, season)
+		_, _ = s.store.writer.ExecContext(ctx, `DELETE FROM hdhive_request_links WHERE tmdb_id = ? AND season = ?`, tmdbID, season)
+		return nil
 	}
 	id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
 	if err != nil {
 		return ErrInvalidArgument
 	}
-	_, err = s.store.writer.ExecContext(ctx, `DELETE FROM media_requests WHERE rowid = ? OR tmdb_id = ?`, id, id)
-	return err
+	res, err := s.store.writer.ExecContext(ctx, `DELETE FROM media_requests WHERE rowid = ? OR tmdb_id = ?`, id, id)
+	if err != nil {
+		return err
+	}
+	if aff, _ := res.RowsAffected(); aff == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Service) handleAdminRequestsSearchEpisodes(w http.ResponseWriter, r *http.Request) {
