@@ -68,66 +68,33 @@ func (s *Service) botHelpText(cfg map[string]any, tgUserID string, from *telegra
 		b.WriteString("👋 " + html.EscapeString(name) + "，你想做什么？\n")
 	}
 	b.WriteString("━━━━━━━━━━━━\n")
-
-	b.WriteString("👤 <b>账号</b>\n")
-	b.WriteString("/bind <i>用户名 密码</i> · 绑定媒体账号\n")
-	b.WriteString("/unbind · 解除绑定\n")
-	b.WriteString("/profile · 个人中心\n")
-	b.WriteString("/password · 修改密码\n")
-	b.WriteString("/register · 注册新账号　/code · 注册码　/renew · 续期码\n\n")
-
-	b.WriteString("🎬 <b>观看</b>\n")
-	b.WriteString("/history · 最近观看　/stats · 观看统计\n")
-	b.WriteString("/server · 服务器状态　/library · 媒体库统计\n")
-	b.WriteString("/bind115 · 115 绑定状态\n\n")
-
-	b.WriteString("🎟 <b>求片</b>\n")
-	b.WriteString("/request <i>剧名</i> · 提交求片　/myrequests · 我的求片\n")
-
-	if s.botIsAdmin(tgUserID, cfg) {
-		b.WriteString("\n🛠 <b>管理员</b>\n")
-		b.WriteString("/check · 连通性检查　/search <i>关键词</i> · 搜索\n")
-		b.WriteString("/now · 正在播放　/latest · 最近入库　/recent · 最近播放\n")
-		b.WriteString("/calendar · 今日更新　/weekly /monthly /yearly · 统计\n")
-		b.WriteString("/whois <i>用户</i> · 用户信息　/emby_restart · 重启媒体服务器\n")
-	}
+	b.WriteString("👇 所有功能都在下方按钮中，点击即可使用。")
 	return b.String()
 }
 
-// botHelpCategory renders one help section, used by the menu buttons.
+// botHelpCategory renders one section description; the commands themselves
+// are shown as buttons underneath by botMenuKeyboard.
 func (s *Service) botHelpCategory(cfg map[string]any, tgUserID, category string) string {
 	switch category {
 	case "account":
 		return "👤 <b>账号</b>\n━━━━━━━━━━━━\n" +
-			"/bind <i>用户名 密码</i>\n　绑定你的媒体账号，绑定后才能使用观看/求片功能\n\n" +
-			"/unbind\n　解除当前绑定\n\n" +
-			"/profile\n　查看账号状态、有效期与最近观看\n\n" +
-			"/password\n　修改媒体账号密码（新密码至少 8 位）\n\n" +
-			"/register · /code · /renew\n　自助注册账号 / 使用注册码 / 续期码"
+			"绑定/解绑媒体账号，查看个人中心与有效期，修改密码，以及自助注册、注册码和续期码。\n\n" +
+			"👇 点击下方按钮操作："
 	case "watch":
 		return "🎬 <b>观看</b>\n━━━━━━━━━━━━\n" +
-			"/history [页码]\n　最近观看，按最近播放排序\n\n" +
-			"/stats\n　本月与总计观看统计\n\n" +
-			"/server\n　媒体服务器线路与响应速度\n\n" +
-			"/library\n　媒体库电影/剧集/集数统计\n\n" +
-			"/bind115\n　查看 115 网盘绑定状态"
+			"查看最近观看、观看统计、媒体库数据、服务器线路状态和 115 网盘绑定。\n\n" +
+			"👇 点击下方按钮操作："
 	case "request":
 		return "🎟 <b>求片</b>\n━━━━━━━━━━━━\n" +
-			"/request <i>剧名</i>\n　提交求片，支持一次提交多个（用空格分隔）\n\n" +
-			"/myrequests\n　查看我提交的求片进度"
+			"提交想看的影视，并查看已提交求片的处理进度。\n\n" +
+			"👇 点击下方按钮操作："
 	case "admin":
 		if !s.botIsAdmin(tgUserID, cfg) {
 			return "🔒 该分类仅管理员可用。"
 		}
 		return "🛠 <b>管理员</b>\n━━━━━━━━━━━━\n" +
-			"/check · 服务器/数据库/机器人连通性\n" +
-			"/search <i>关键词</i> · 搜索影视\n" +
-			"/now · 正在播放的会话\n" +
-			"/latest · 最近入库　/recent · 最近播放\n" +
-			"/calendar · 今日更新\n" +
-			"/weekly · /monthly · /yearly · 周期统计\n" +
-			"/whois <i>用户</i> · 用户信息\n" +
-			"/emby_restart · 重启媒体服务器"
+			"连通性检查、影视搜索、正在播放、最近入库/播放、今日更新、周期统计、用户信息与重启媒体服务器。\n\n" +
+			"👇 点击下方按钮操作："
 	}
 	return s.botHelpText(cfg, tgUserID, nil)
 }

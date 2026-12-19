@@ -657,7 +657,38 @@ func TestBotCallbacksEditCardInPlace(t *testing.T) {
 	if !strings.Contains(tg.edits[2].Text, "个人中心") {
 		t.Fatalf("run:profile edit text unexpected: %q", tg.edits[2].Text)
 	}
-	if !strings.Contains(tg.edits[3].Text, "全部") && !strings.Contains(tg.edits[3].Text, "/bind") {
+	if !strings.Contains(tg.edits[3].Text, "所有功能") {
 		t.Fatalf("help:all edit text unexpected: %q", tg.edits[3].Text)
+	}
+}
+
+func TestBotCategoryCardsUseButtonsInsteadOfCommandText(t *testing.T) {
+	svc, _, _, _, _ := newBotTestEnv(t, nil)
+	cfg := map[string]any{"admin_tg_ids": []any{float64(999999)}}
+	cmdTokens := []string{"/bind", "/unbind", "/profile", "/password", "/register", "/code", "/renew",
+		"/history", "/stats", "/server", "/library", "/bind115", "/request", "/myrequests",
+		"/check", "/search", "/now", "/latest", "/recent", "/calendar", "/weekly", "/monthly", "/yearly", "/whois", "/emby_restart"}
+	for _, cat := range []string{"account", "watch", "request", "admin"} {
+		text := svc.botHelpCategory(cfg, "999999", cat)
+		for _, tok := range cmdTokens {
+			if strings.Contains(text, tok) {
+				t.Fatalf("category %s text should not list command %s: %q", cat, tok, text)
+			}
+		}
+	}
+	// Every category must expose its commands as buttons.
+	checks := map[string][]string{
+		"acct":  {"run:profile", "run:password", "run:bind", "run:unbind", "run:register", "run:code", "run:renew"},
+		"watch": {"run:history", "run:stats", "run:library", "run:bind115", "run:server"},
+		"req":   {"run:request", "run:myrequests"},
+		"admin": {"run:check", "run:now", "run:latest", "run:recent", "run:calendar", "run:search", "run:weekly", "run:monthly", "run:yearly", "run:whois", "run:emby_restart"},
+	}
+	for cat, want := range checks {
+		raw, _ := json.Marshal(svc.botMenuKeyboard(cfg, "999999", cat))
+		for _, token := range want {
+			if !strings.Contains(string(raw), token) {
+				t.Fatalf("category %s keyboard missing button %s: %s", cat, token, raw)
+			}
+		}
 	}
 }
