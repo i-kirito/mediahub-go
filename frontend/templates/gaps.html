@@ -1316,7 +1316,7 @@ button,.custom-select-trigger{border-radius:10px!important}
 {% endblock %}
 
 {% block content %}
-<div x-data="gapManager()" x-init="init()" class="gaps-page w-full max-w-[1800px] mx-auto py-4 pb-40 px-4 sm:px-6 md:px-8 space-y-4 md:space-y-6" x-cloak>
+<div x-data="gapManager()" class="gaps-page w-full max-w-[1800px] mx-auto py-4 pb-40 px-4 sm:px-6 md:px-8 space-y-4 md:space-y-6" x-cloak>
 
     <div class="apple-card gaps-workspace-header w-full mb-2 p-5 md:p-6">
         <div class="flex flex-col gap-4 w-full">
@@ -1897,8 +1897,8 @@ button,.custom-select-trigger{border-radius:10px!important}
                         </form>
                     </details>
                     <div class="flex flex-wrap gap-2">
-                        <button type="button" @click="runWorker(true)" :disabled="!workerConfig || workerBusy || workerStatus.running" class="gap-worker-dry-run rounded-lg px-3 py-1.5 font-semibold disabled:opacity-50">模拟预演（Dry-Run）</button>
-                        <button type="button" @click="runWorker(false)" :disabled="!workerConfig || workerBusy || workerStatus.running" class="rounded-lg bg-cyan-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">立即执行一轮</button>
+                        <button type="button" @click="runWorker(true)" :disabled="!workerStatus.config || workerBusy || workerStatus.running" class="gap-worker-dry-run rounded-lg px-3 py-1.5 font-semibold disabled:opacity-50">模拟预演（Dry-Run）</button>
+                        <button type="button" @click="runWorker(false)" :disabled="!workerStatus.config || workerBusy || workerStatus.running" class="rounded-lg bg-cyan-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">立即执行一轮</button>
                     </div>
                     <details x-show="workerStatus.history?.length">
                         <summary class="cursor-pointer font-semibold">最近执行记录</summary>
@@ -2928,7 +2928,8 @@ document.addEventListener('alpine:init', () => {
             this._loadFromCache();
             this.bootstrapEngineMeta();
             this.loadTransferMarks();
-            this.checkStatus();
+            this.checkStatus().then(() => this.loadAutoFillJobs());
+            this.loadWorkerStatus();
             this.startSilentPolling();
 
             // 🔥 搜索防抖：300ms
@@ -3137,7 +3138,6 @@ document.addEventListener('alpine:init', () => {
                     this.hydrateEmbyUrls();
                 }
             } catch (e) {}
-            this.loadAutoFillJobs();
         },
 
         _loadFromCache() {
@@ -4406,11 +4406,12 @@ document.addEventListener('alpine:init', () => {
         startSilentPolling() {
             if (this.silentPollInterval) clearInterval(this.silentPollInterval);
             this.silentPollInterval = setInterval(() => {
-                if (document.hidden || this.isScanning || this.movieBatch.active) return;
+                if (document.hidden) return;
+                if (!this.workerBusy) this.loadWorkerStatus();
+                if (this.isScanning || this.movieBatch.active) return;
                 this.checkStatusSilent();
                 this.loadTransferMarks();
                 if (this.autoFillPanel.open && !this.autoFillBusy) this.loadAutoFillJobs();
-                if ((this.autoFillPanel.open || this.workerStatus.running) && !this.workerBusy) this.loadWorkerStatus();
             }, 15000);
         },
 
@@ -4554,6 +4555,7 @@ document.addEventListener('alpine:init', () => {
                 this.closeConfigModal();
                 this.showToast('success', '保存成功');
                 await this.checkStatus();
+                await this.loadAutoFillJobs();
             } catch(e) { this.showToast('error', '保存失败', e.message); }
         },
 
@@ -4891,9 +4893,12 @@ document.addEventListener('alpine:init', () => {
                 const status = await this.workerRequest('status');
                 if (requestId !== this._workerStatusRequestId) return;
                 this.workerStatus = status;
+                this.workerError = '';
                 if (refreshConfig || !this.workerConfig) this.workerConfig = { ...status.config };
             } catch (error) {
-                if (requestId === this._workerStatusRequestId && refreshConfig) this.workerError = error.message;
+                if (requestId !== this._workerStatusRequestId) return;
+                this.workerStatus = {};
+                this.workerError = error.message || '巡检状态读取失败';
             }
         },
 
