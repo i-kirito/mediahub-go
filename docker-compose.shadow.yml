@@ -7,7 +7,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.shadow
-    image: mediahub-go:v2.0.8-shadow
+    image: mediahub-go:v2.0.9-shadow
     container_name: mediahub-go-shadow
     restart: unless-stopped
     network_mode: host
@@ -43,7 +43,7 @@ services:
       - MH_CLOUD115_BATCH_SIZE=5
       - MH_CLOUD115_BATCH_COOLDOWN=60s
       - MH_CLOUD115_CIRCUIT_BREAK=10m
-      # Stage 4: Read-only extracted frontend templates, static assets, and v2.0.8 synced CHANGELOG.md
+      # Stage 4: Read-only extracted frontend templates, static assets, and v2.0.9 synced CHANGELOG.md
       - MH_TEMPLATES_DIR=/app/templates
       - MH_STATIC_DIRS=/app/static
       - MH_CHANGELOG_PATH=/app/CHANGELOG.md

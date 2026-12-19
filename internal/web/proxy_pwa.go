@@ -26,15 +26,18 @@ import (
 )
 
 const (
-	maxProxyImageBytes     = 8 << 20 // 8 MiB per proxied poster
-	maxProxyCacheEntries   = 256
-	proxyCacheTTL          = 30 * time.Minute
-	maxPWAIconUploadBytes  = 10 << 20 // 10 MiB
-	defaultImageMaxWidth   = 600
-	defaultImageQuality    = 85
-	pwaConfigKVKey         = "pwa_config"
-	defaultPWAAppName      = "用户中心 - MediaHub"
-	defaultPWAAppShortName = "用户中心"
+	maxProxyImageBytes   = 8 << 20 // 8 MiB per proxied poster
+	maxProxyCacheEntries = 256
+	proxyCacheTTL        = 30 * time.Minute
+	// unversionedImageCacheTTL bounds how long artwork without a ?v= cache
+	// buster (library covers) is reused, so regenerated covers appear quickly.
+	unversionedImageCacheTTL = 5 * time.Minute
+	maxPWAIconUploadBytes    = 10 << 20 // 10 MiB
+	defaultImageMaxWidth     = 600
+	defaultImageQuality      = 85
+	pwaConfigKVKey           = "pwa_config"
+	defaultPWAAppName        = "用户中心 - MediaHub"
+	defaultPWAAppShortName   = "用户中心"
 	// defaultUserAvatarURL is the local fallback when a user has no uploaded
 	// avatar and the media server has no user image. The legacy Python build
 	// pointed at an external image host whose link later turned into a
@@ -42,7 +45,7 @@ const (
 	defaultUserAvatarURL = "/static/img/avatar-default.svg"
 	// mediaHubUserAgent identifies MediaHub-Go to media servers / image hosts;
 	// Go's default Go-http-client UA is blocked by FBZ client admission rules.
-	mediaHubUserAgent = "MediaHub-Go/2.0.8"
+	mediaHubUserAgent = "MediaHub-Go/2.0.9"
 )
 
 var (
@@ -253,9 +256,19 @@ func (h *proxyPWAHandler) embyBaseAndKey() (string, string, bool) {
 }
 
 func (h *proxyPWAHandler) proxyEmbyImage(w http.ResponseWriter, r *http.Request, cacheKey, embyRelPath string) bool {
+	// Versioned requests (?v=<image tag>) change URL whenever the artwork
+	// changes, so they can be cached aggressively. Requests without a version
+	// (library covers do not expose an image tag) must stay short-lived:
+	// otherwise a regenerated cover keeps showing the old picture for a day.
+	cacheTTL := proxyCacheTTL
+	cacheControl := "public, max-age=86400"
+	if strings.TrimSpace(r.URL.Query().Get("v")) == "" {
+		cacheTTL = unversionedImageCacheTTL
+		cacheControl = "public, max-age=300"
+	}
 	if cached, ok := h.cache.get(cacheKey); ok {
 		w.Header().Set("Content-Type", cached.contentType)
-		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("Cache-Control", cacheControl)
 		w.Header().Set("X-Proxy-Cache", "HIT")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(cached.body)
@@ -300,11 +313,11 @@ func (h *proxyPWAHandler) proxyEmbyImage(w http.ResponseWriter, r *http.Request,
 	h.cache.set(cacheKey, cachedImage{
 		contentType: ct,
 		body:        body,
-		expiresAt:   time.Now().Add(proxyCacheTTL),
+		expiresAt:   time.Now().Add(cacheTTL),
 	})
 
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", cacheControl)
 	w.Header().Set("X-Proxy-Cache", "MISS")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)

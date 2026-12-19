@@ -259,7 +259,9 @@ function renderLibraries(libraries) {
     libraries.forEach(lib => {
         const imageTag = lib.ImageTag || '';
         const versionParam = imageTag ? `?v=${imageTag}` : '';
-        const imgUrl = `/api/proxy/image/${encodeURIComponent(lib.Id)}/primary${versionParam}${versionParam ? '&' : '?'}w=320&q=72`;
+        // rv 为一次性缓存修订号：媒体库封面没有 ImageTag，旧响应会被浏览器缓存 24h，
+        // 提升 rv 可强制所有客户端重新拉取一次（之后由后端 5 分钟 TTL 保证新鲜）。
+        const imgUrl = `/api/proxy/image/${encodeURIComponent(lib.Id)}/primary${versionParam}${versionParam ? '&' : '?'}w=320&q=72&rv=3`;
         const name = escapeHtml(lib.Name);
         html += `<div onclick="jumpToLibrary('${escapeHtml(lib.Id)}')" class="lib-card relative aspect-video rounded-2xl overflow-hidden cursor-pointer bg-gray-200 dark:bg-apple-hoverDark">
             <img src="${imgUrl}" class="lib-cover" alt="${name}" onload="autoFitLibraryHeight()" onerror="this.src='/static/img/logo-app.png'" loading="lazy">
