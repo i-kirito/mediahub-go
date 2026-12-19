@@ -17,11 +17,17 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.14"
+	defaultAppVersion    = "v2.0.15"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.15 (2026-12-19)
+
+> 2.0.15 版本：机器人个人中心去掉积分区块，只保留账号与播放信息。
+
+- **下线 · 个人中心积分信息** 机器人 /profile 不再显示积分余额、排名、累计获得/消费与签到天数；这些数据仍保留在库中。
 
 ## v2.0.14 (2026-12-19)
 

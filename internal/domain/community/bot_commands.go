@@ -243,21 +243,11 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 	if !s.botVerifyBindingAlive(ctx, api, msg, b) {
 		return
 	}
-	points := s.botUserPoints(ctx, b.EmbyUserID)
 	expiry := s.botUserExpiry(ctx, b.EmbyUserID)
-	streak, _ := s.botCheckinStreak(ctx, b.EmbyUserID)
-	rank := 0
-	if s.store.hasSQL() {
-		_ = s.store.reader.QueryRowContext(ctx, `SELECT COUNT(*) + 1 FROM users_meta WHERE COALESCE(points,0) > ?`, points).Scan(&rank)
-	}
-	var earned, spent, checkinDays, plays int
+	var plays int
 	var duration int64
 	var lastItem, lastDate string
 	fromMediaServer := false
-	if s.store.hasSQL() {
-		_ = s.store.reader.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END),0), COALESCE(SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END),0) FROM point_logs WHERE user_id = ?`, b.EmbyUserID).Scan(&earned, &spent)
-		_ = s.store.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM point_logs WHERE user_id = ? AND action LIKE '每日签到%'`, b.EmbyUserID).Scan(&checkinDays)
-	}
 	if s.botAnalytics != nil {
 		if items, total, err := s.botAnalytics.BotHistory(ctx, b.EmbyUserID, b.EmbyUsername, 500, 0); err == nil {
 			plays = total
@@ -289,13 +279,6 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 	sb.WriteString("📅 <b>绑定时间：</b>" + html.EscapeString(firstNonEmptyStr(b.BoundAt, "未知")) + "\n")
 	sb.WriteString("🔰 <b>账号状态：</b>" + status + "\n")
 	sb.WriteString("━━━━━━━━━━━━━━━━\n")
-	sb.WriteString(fmt.Sprintf("💰 <b>积分余额：</b>%d\n", points))
-	if rank > 0 {
-		sb.WriteString(fmt.Sprintf("🏅 <b>积分排名：</b>第 %d 名\n", rank))
-	}
-	sb.WriteString(fmt.Sprintf("📈 <b>累计获得：</b>%d 积分\n", earned))
-	sb.WriteString(fmt.Sprintf("📉 <b>累计消费：</b>%d 积分\n", spent))
-	sb.WriteString(fmt.Sprintf("📊 <b>签到天数：</b>%d 天（连续 %d 天）\n", checkinDays, streak))
 	sb.WriteString("⏳ <b>有效期至：</b>" + html.EscapeString(firstNonEmptyStr(expiry, "未设置")) + "\n")
 	sb.WriteString("━━━━━━━━━━━━━━━━\n")
 	if fromMediaServer {
