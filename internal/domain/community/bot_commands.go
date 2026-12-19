@@ -233,6 +233,8 @@ func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[s
 		expiry = mediaExpiry
 	}
 	sb.WriteString("👤 <b>" + html.EscapeString(b.EmbyUsername) + "</b> · " + html.EscapeString(firstNonEmptyStr(expiry, "未设置")) + "\n")
+	sb.WriteString("🆔 用户 ID：<code>" + html.EscapeString(strings.TrimSpace(b.EmbyUserID)) + "</code>\n")
+	sb.WriteString("📅 服务器绑定时间：" + html.EscapeString(firstNonEmptyStr(b.BoundAt, "未知")) + "\n")
 
 	body := make([]string, 0, 6)
 	if movies, episodes, ok := s.botWatchedCounts(ctx, b.EmbyUsername); ok && (movies > 0 || episodes > 0) {
