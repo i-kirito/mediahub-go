@@ -166,6 +166,15 @@ func WithBotMediaServer(m BotMediaServer) Option {
 	return func(s *Service) { s.botEmby = m }
 }
 
+// WithBotMediaServerLink configures the public media server URL and flavour
+// ("fbz" or "emby") for the home card server button.
+func WithBotMediaServerLink(baseURL, style string) Option {
+	return func(s *Service) {
+		s.botMediaBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+		s.botMediaStyle = strings.ToLower(strings.TrimSpace(style))
+	}
+}
+
 // WithBotAnalyticsProvider injects the analytics-backed provider used by the bot.
 func WithBotAnalyticsProvider(p BotAnalyticsProvider) Option {
 	return func(s *Service) { s.botAnalytics = p }
@@ -794,6 +803,47 @@ func (s *Service) botPortalURL(cfg map[string]any) string {
 	return strings.TrimSpace(anyToString(cfg["user_bot_portal_url"]))
 }
 
+// botMediaServerLink returns the public URL and button label for the active
+// media server (FBZ or Emby) shown on the bot home card.
+func (s *Service) botMediaServerLink(cfg map[string]any) (serverURL, label string) {
+	style := strings.ToLower(strings.TrimSpace(s.botMediaStyle))
+	serverURL = strings.TrimRight(strings.TrimSpace(s.botMediaBaseURL), "/")
+
+	if serverURL == "" {
+		cfgFile := s.loadConfigFileMap()
+		if mainURL := parseEmbyPublicMainURL(cfgFile); mainURL != "" {
+			serverURL = mainURL
+		} else if v := strings.TrimSpace(anyToString(cfgFile["fbz_host"])); v != "" {
+			serverURL = strings.TrimRight(v, "/")
+		} else if v := strings.TrimSpace(anyToString(cfgFile["emby_host"])); v != "" {
+			serverURL = strings.TrimRight(v, "/")
+		}
+		if style == "" {
+			style = strings.ToLower(strings.TrimSpace(anyToString(cfgFile["emby_link_style"])))
+		}
+		if style == "" {
+			style = strings.ToLower(strings.TrimSpace(anyToString(cfgFile["server_type"])))
+		}
+	}
+	if style == "" {
+		style = strings.ToLower(strings.TrimSpace(anyToString(cfg["emby_link_style"])))
+	}
+	if style == "" {
+		style = strings.ToLower(strings.TrimSpace(anyToString(cfg["server_type"])))
+	}
+	if style == "" && strings.Contains(strings.ToLower(serverURL), "fbz") {
+		style = "fbz"
+	}
+
+	if !strings.HasPrefix(serverURL, "http://") && !strings.HasPrefix(serverURL, "https://") {
+		return "", ""
+	}
+	if style == "fbz" {
+		return serverURL, "🌐 FBZ 服务端"
+	}
+	return serverURL, "🌐 Emby 服务端"
+}
+
 func (s *Service) botCheckRestrictions(ctx context.Context, api BotTelegramAPI, tgUserID string, cfg map[string]any) (bool, string) {
 	if !anyToBool(cfg["user_bot_restriction_enabled"], false) {
 		return true, ""
@@ -1331,7 +1381,9 @@ func (s *Service) handleBotCallback(ctx context.Context, api BotTelegramAPI, cfg
 		}
 	case strings.HasPrefix(data, "help:"):
 		if cat := strings.TrimPrefix(data, "help:"); cat == "all" {
-			_, _ = s.botSend(editCtx, api, chatID, s.botHelpText(cfg, tgID, cq.From), s.botAllCommandsKeyboard(cfg, tgID))
+			// Send a new message with command descriptions instead of editing
+			// the card into a large button wall.
+			_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), nil)
 		} else {
 			_, _ = s.botSend(editCtx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, hdhiveMenuCategory(cat)))
 		}

@@ -674,6 +674,7 @@ func run() error {
 		community.WithDryRun(stage3DryRun),
 		community.WithLogger(logger),
 		community.WithBotMediaServer(embyClient),
+		community.WithBotMediaServerLink(mediaLinkBase, string(mediaLinkStyle)),
 		community.WithBotAnalyticsProvider(web.NewBotAnalyticsAdapter(analyticsSvc).WithMediaServer(embyClient)),
 		community.WithBotCalendarProvider(web.NewBotCalendarAdapter(opsSvc)),
 		community.WithBotProxyURL(cfg.ProxyURL),

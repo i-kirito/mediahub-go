@@ -300,6 +300,8 @@ type Service struct {
 
 	// Interactive Telegram bot runtime (unified single bot token).
 	botEmby          BotMediaServer
+	botMediaBaseURL  string
+	botMediaStyle    string
 	watchCancel      context.CancelFunc
 	botUserLocksMu   sync.Mutex
 	botUserLocks     map[string]*sync.Mutex

@@ -65,11 +65,42 @@ func (s *Service) botHelpText(cfg map[string]any, tgUserID string, from *telegra
 	}
 	b.WriteString("🤖 <b>MediaHub 机器人</b>\n")
 	if name != "" {
-		b.WriteString("👋 " + html.EscapeString(name) + "，你想做什么？\n")
+		b.WriteString("👋 " + html.EscapeString(name) + "，全部命令如下：\n")
 	}
 	b.WriteString("━━━━━━━━━━━━\n")
-	b.WriteString("👇 所有功能都在下方按钮中，点击即可使用。")
-	return b.String()
+
+	b.WriteString("👤 <b>账号</b>\n")
+	b.WriteString("/bind <i>用户名 密码</i> · 绑定媒体账号\n")
+	b.WriteString("/unbind · 解除当前绑定\n")
+	b.WriteString("/profile · 个人中心与有效期\n")
+	b.WriteString("/password · 修改媒体账号密码\n")
+	b.WriteString("/register · 自助注册新账号\n")
+	b.WriteString("/code <i>注册码</i> · 使用注册码\n")
+	b.WriteString("/renew <i>续期码</i> · 使用续期码\n\n")
+
+	b.WriteString("🎬 <b>观看</b>\n")
+	b.WriteString("/history <i>[页码]</i> · 最近观看记录\n")
+	b.WriteString("/stats · 观看统计\n")
+	b.WriteString("/library · 媒体库统计\n")
+	b.WriteString("/server · 服务器线路与状态\n")
+	b.WriteString("/bind115 · 115 网盘绑定状态\n\n")
+
+	b.WriteString("🎟 <b>求片</b>\n")
+	b.WriteString("/request <i>剧名</i> · 提交求片（支持多个）\n")
+	b.WriteString("/myrequests · 查看我的求片进度\n")
+
+	if s.botIsAdmin(tgUserID, cfg) {
+		b.WriteString("\n🛠 <b>管理员</b>\n")
+		b.WriteString("/check · 连通性检查\n")
+		b.WriteString("/search <i>关键词</i> · 搜索影视\n")
+		b.WriteString("/now · 正在播放\n")
+		b.WriteString("/latest · 最近入库　/recent · 最近播放\n")
+		b.WriteString("/calendar · 今日更新\n")
+		b.WriteString("/weekly · /monthly · /yearly · 周期统计\n")
+		b.WriteString("/whois <i>用户名</i> · 用户信息\n")
+		b.WriteString("/emby_restart · 重启媒体服务器\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // botHelpCategory renders one section description; the commands themselves
@@ -93,7 +124,7 @@ func (s *Service) botHelpCategory(cfg map[string]any, tgUserID, category string)
 			return "🔒 该分类仅管理员可用。"
 		}
 		return "🛠 <b>管理员</b>\n━━━━━━━━━━━━\n" +
-			"连通性检查、影视搜索、正在播放、最近入库/播放、今日更新、周期统计、用户信息与重启媒体服务器。\n\n" +
+			"常用运维操作已放在下方按钮中；更多查询与周期统计请在「全部命令」中查看。\n\n" +
 			"👇 点击下方按钮操作："
 	}
 	return s.botHelpText(cfg, tgUserID, nil)
@@ -110,8 +141,8 @@ func (s *Service) botMainKeyboard(cfg map[string]any, tgUserID string) map[strin
 	if s.botIsAdmin(tgUserID, cfg) {
 		rows[1] = append(rows[1], botButton("🛠 管理", "menu:admin"))
 	}
-	if portal := s.botPortalURL(cfg); portal != "" {
-		rows = append(rows, []map[string]any{{"text": "🌐 用户中心", "url": portal}})
+	if serverURL, label := s.botMediaServerLink(cfg); serverURL != "" {
+		rows = append(rows, []map[string]any{{"text": label, "url": serverURL}})
 	}
 	return botInlineKeyboard(rows...)
 }
@@ -145,39 +176,12 @@ func (s *Service) botMenuKeyboard(cfg map[string]any, tgUserID, category string)
 		}
 		return botInlineKeyboard(
 			[]map[string]any{botButton("🩺 连通性", "run:check"), botButton("▶️ 正在播放", "run:now")},
-			[]map[string]any{botButton("🆕 最近入库", "run:latest"), botButton("🕘 最近播放", "run:recent")},
-			[]map[string]any{botButton("📅 今日更新", "run:calendar"), botButton("🔍 搜索", "run:search")},
-			[]map[string]any{botButton("📈 本周", "run:weekly"), botButton("📈 本月", "run:monthly"), botButton("📈 年度", "run:yearly")},
-			[]map[string]any{botButton("👤 用户信息", "run:whois"), botButton("♻️ 重启媒体服务器", "run:emby_restart")},
+			[]map[string]any{botButton("🔍 搜索", "run:search"), botButton("👤 用户信息", "run:whois")},
+			[]map[string]any{botButton("♻️ 重启媒体服务器", "run:emby_restart")},
 			[]map[string]any{back},
 		)
 	}
 	return s.botMainKeyboard(cfg, tgUserID)
-}
-
-// botAllCommandsKeyboard exposes every bot command as a button, grouped by
-// section. It is used by /help so no command needs to be typed manually.
-func (s *Service) botAllCommandsKeyboard(cfg map[string]any, tgUserID string) map[string]any {
-	rows := [][]map[string]any{
-		{botButton("👤 个人中心", "run:profile"), botButton("🔗 绑定账号", "run:bind"), botButton("⛔ 解除绑定", "run:unbind")},
-		{botButton("🔑 修改密码", "run:password"), botButton("🆕 注册", "run:register"), botButton("🎟 注册码", "run:code"), botButton("📅 续期码", "run:renew")},
-		{botButton("🕘 最近观看", "run:history"), botButton("📊 观看统计", "run:stats"), botButton("📚 媒体库", "run:library")},
-		{botButton("📡 服务器", "run:server"), botButton("☁️ 115 绑定", "run:bind115"), botButton("🎟 求片", "run:request"), botButton("📋 我的求片", "run:myrequests")},
-	}
-	if s.botIsAdmin(tgUserID, cfg) {
-		rows = append(rows,
-			[]map[string]any{botButton("🩺 连通性", "run:check"), botButton("🔍 搜索", "run:search"), botButton("▶️ 正在播放", "run:now")},
-			[]map[string]any{botButton("🆕 最近入库", "run:latest"), botButton("🕘 最近播放", "run:recent"), botButton("📅 今日更新", "run:calendar")},
-			[]map[string]any{botButton("📈 本周", "run:weekly"), botButton("📈 本月", "run:monthly"), botButton("📈 年度", "run:yearly")},
-			[]map[string]any{botButton("👤 用户信息", "run:whois"), botButton("♻️ 重启媒体服务器", "run:emby_restart")},
-		)
-	}
-	last := []map[string]any{botButton("🏠 主菜单", "menu:main"), botButton("❓ 帮助", "help:all")}
-	if portal := s.botPortalURL(cfg); portal != "" {
-		last = append(last, map[string]any{"text": "🌐 用户中心", "url": portal})
-	}
-	rows = append(rows, last)
-	return botInlineKeyboard(rows...)
 }
 
 // botCommandHint explains how to use a command that needs arguments.
@@ -333,7 +337,7 @@ func (s *Service) cmdBotHelp(ctx context.Context, api BotTelegramAPI, cfg map[st
 	if b, _ := s.botBinding(ctx, c.TGUserID); b != nil {
 		text = fmt.Sprintf("✅ 已绑定账号：<b>%s</b>\n\n", html.EscapeString(b.EmbyUsername)) + text
 	}
-	s.botReply(ctx, api, msg, text, s.botAllCommandsKeyboard(cfg, c.TGUserID))
+	s.botReply(ctx, api, msg, text, nil)
 }
 
 func (s *Service) botRequireBinding(ctx context.Context, api BotTelegramAPI, msg *telegram.IncomingMessage, c botCommandContext) (*TGBinding, bool) {

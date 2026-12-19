@@ -589,19 +589,22 @@ func TestBotStartCardShowsIdentityNowPlayingAndAllCommandButtons(t *testing.T) {
 		t.Fatalf("/start keyboard missing menu buttons: %s", markupRaw)
 	}
 
-	// /help exposes every command as a button for an admin.
+	// /help sends full command text and descriptions without the giant button grid.
 	svc.testBotDispatch(t, tg, botTestUpdate(4, 999999, 999999, "private", "admin", "/help"))
 	tg.mu.Lock()
-	helpRaw, _ := json.Marshal(tg.sent[len(tg.sent)-1].ReplyMarkup)
+	helpMsg := tg.sent[len(tg.sent)-1]
 	tg.mu.Unlock()
+	if helpMsg.ReplyMarkup != nil {
+		t.Fatalf("/help should not attach a button wall, got %#v", helpMsg.ReplyMarkup)
+	}
 	for _, want := range []string{
-		"run:profile", "run:bind", "run:unbind", "run:password", "run:register", "run:code", "run:renew",
-		"run:history", "run:stats", "run:library", "run:server", "run:bind115", "run:request", "run:myrequests",
-		"run:check", "run:search", "run:now", "run:latest", "run:recent", "run:calendar",
-		"run:weekly", "run:monthly", "run:yearly", "run:whois", "run:emby_restart",
+		"/bind", "/unbind", "/profile", "/password", "/register", "/code", "/renew",
+		"/history", "/stats", "/library", "/server", "/bind115", "/request", "/myrequests",
+		"/check", "/search", "/now", "/latest", "/recent", "/calendar",
+		"/weekly", "/monthly", "/yearly", "/whois", "/emby_restart",
 	} {
-		if !strings.Contains(string(helpRaw), want) {
-			t.Fatalf("/help keyboard missing %s: %s", want, helpRaw)
+		if !strings.Contains(helpMsg.Text, want) {
+			t.Fatalf("/help text missing %s: %q", want, helpMsg.Text)
 		}
 	}
 }
@@ -638,11 +641,17 @@ func TestBotCallbacksEditCardInPlace(t *testing.T) {
 
 	tg.mu.Lock()
 	defer tg.mu.Unlock()
-	if len(tg.sent) != 0 {
-		t.Fatalf("button clicks must not send new cards, sent=%d", len(tg.sent))
+	if len(tg.sent) != 1 {
+		t.Fatalf("only help:all should send a new text message, sent=%d", len(tg.sent))
 	}
-	if len(tg.edits) != 5 {
-		t.Fatalf("expected 5 in-place edits, got %d", len(tg.edits))
+	if tg.sent[0].ReplyMarkup != nil {
+		t.Fatalf("help:all should send plain command descriptions without buttons, got %#v", tg.sent[0].ReplyMarkup)
+	}
+	if !strings.Contains(tg.sent[0].Text, "/bind") || !strings.Contains(tg.sent[0].Text, "绑定媒体账号") {
+		t.Fatalf("help:all sent text unexpected: %q", tg.sent[0].Text)
+	}
+	if len(tg.edits) != 4 {
+		t.Fatalf("expected 4 in-place edits, got %d", len(tg.edits))
 	}
 	for i, ed := range tg.edits {
 		if ed.MessageID != 77 || ed.ChatID != "10001" {
@@ -658,13 +667,10 @@ func TestBotCallbacksEditCardInPlace(t *testing.T) {
 	if !strings.Contains(tg.edits[2].Text, "个人中心") {
 		t.Fatalf("run:profile edit text unexpected: %q", tg.edits[2].Text)
 	}
-	if !strings.Contains(tg.edits[3].Text, "所有功能") {
-		t.Fatalf("help:all edit text unexpected: %q", tg.edits[3].Text)
+	if !strings.Contains(tg.edits[3].Text, "观看统计") {
+		t.Fatalf("menu:watch should open stats directly, got: %q", tg.edits[3].Text)
 	}
-	if !strings.Contains(tg.edits[4].Text, "观看统计") {
-		t.Fatalf("menu:watch should open stats directly, got: %q", tg.edits[4].Text)
-	}
-	if raw, _ := json.Marshal(tg.edits[4].ReplyMarkup); !strings.Contains(string(raw), "menu:main") {
+	if raw, _ := json.Marshal(tg.edits[3].ReplyMarkup); !strings.Contains(string(raw), "menu:main") {
 		t.Fatalf("menu:watch stats card missing back button: %s", raw)
 	}
 }
@@ -688,7 +694,7 @@ func TestBotCategoryCardsUseButtonsInsteadOfCommandText(t *testing.T) {
 		"acct":  {"run:profile", "run:password", "run:bind", "run:unbind", "run:register", "run:code", "run:renew"},
 		"watch": {"run:history", "run:stats", "run:library", "run:bind115", "run:server"},
 		"req":   {"run:request", "run:myrequests"},
-		"admin": {"run:check", "run:now", "run:latest", "run:recent", "run:calendar", "run:search", "run:weekly", "run:monthly", "run:yearly", "run:whois", "run:emby_restart"},
+		"admin": {"run:check", "run:now", "run:search", "run:whois", "run:emby_restart"},
 	}
 	for cat, want := range checks {
 		raw, _ := json.Marshal(svc.botMenuKeyboard(cfg, "999999", cat))
@@ -697,5 +703,43 @@ func TestBotCategoryCardsUseButtonsInsteadOfCommandText(t *testing.T) {
 				t.Fatalf("category %s keyboard missing button %s: %s", cat, token, raw)
 			}
 		}
+	}
+	adminRaw, _ := json.Marshal(svc.botMenuKeyboard(cfg, "999999", "admin"))
+	for _, removed := range []string{"run:latest", "run:recent", "run:calendar", "run:weekly", "run:monthly", "run:yearly"} {
+		if strings.Contains(string(adminRaw), removed) {
+			t.Fatalf("admin keyboard should stay compact and drop %s: %s", removed, adminRaw)
+		}
+	}
+}
+
+func TestBotMainKeyboardUsesActiveMediaServerLink(t *testing.T) {
+	svc, _, _, _, _ := newBotTestEnv(t, nil)
+	cfg := map[string]any{"user_bot_portal_url": "https://portal.example.com"}
+
+	// Explicit FBZ configuration.
+	WithBotMediaServerLink("https://fbz.xazz.top/", "fbz")(svc)
+	fbzRaw, _ := json.Marshal(svc.botMainKeyboard(cfg, "10001"))
+	if !strings.Contains(string(fbzRaw), "FBZ 服务端") || !strings.Contains(string(fbzRaw), "https://fbz.xazz.top") {
+		t.Fatalf("expected FBZ server button, got %s", fbzRaw)
+	}
+	if strings.Contains(string(fbzRaw), "portal.example.com") || strings.Contains(string(fbzRaw), "用户中心") {
+		t.Fatalf("should not link to portal when FBZ server is configured: %s", fbzRaw)
+	}
+
+	// Explicit Emby configuration.
+	WithBotMediaServerLink("https://emby.xazz.top", "emby")(svc)
+	embyRaw, _ := json.Marshal(svc.botMainKeyboard(cfg, "10001"))
+	if !strings.Contains(string(embyRaw), "Emby 服务端") || !strings.Contains(string(embyRaw), "https://emby.xazz.top") {
+		t.Fatalf("expected Emby server button, got %s", embyRaw)
+	}
+
+	// Fallback to config.json emby_public_url is_main line when link option is unset.
+	WithBotMediaServerLink("", "")(svc)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	_ = os.WriteFile(cfgPath, []byte(`{"emby_public_url":"[{\"name\":\"备\",\"url\":\"https://emby2.example.com\",\"is_main\":false},{\"name\":\"主 (FBZ)\",\"url\":\"https://fbz.example.com\",\"is_main\":true}]"}`), 0o600)
+	svc.configFile = cfgPath
+	fallbackRaw, _ := json.Marshal(svc.botMainKeyboard(cfg, "10001"))
+	if !strings.Contains(string(fallbackRaw), "FBZ 服务端") || !strings.Contains(string(fallbackRaw), "https://fbz.example.com") {
+		t.Fatalf("expected fallback main FBZ line button, got %s", fallbackRaw)
 	}
 }

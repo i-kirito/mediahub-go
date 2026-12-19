@@ -650,6 +650,43 @@ func parseEmbyPublicLines(configFile map[string]any) []map[string]string {
 	return out
 }
 
+// parseEmbyPublicMainURL extracts the primary public URL from emby_public_url
+// (JSON line array, decoded slice, or plain URL string).
+func parseEmbyPublicMainURL(configFile map[string]any) string {
+	rawVal := configFile["emby_public_url"]
+	if rawVal == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(anyToString(rawVal))
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+		return strings.TrimRight(raw, "/")
+	}
+	var arr []map[string]any
+	if err := json.Unmarshal([]byte(raw), &arr); err != nil {
+		if slice, ok := rawVal.([]any); ok {
+			for _, item := range slice {
+				if m, ok := item.(map[string]any); ok {
+					arr = append(arr, m)
+				}
+			}
+		}
+	}
+	firstURL := ""
+	for _, item := range arr {
+		url := strings.TrimRight(strings.TrimSpace(anyToString(item["url"])), "/")
+		if url == "" {
+			continue
+		}
+		if anyToBool(item["is_main"], false) {
+			return url
+		}
+		if firstURL == "" {
+			firstURL = url
+		}
+	}
+	return firstURL
+}
+
 func (s *Service) botRegisterLog(ctx context.Context, tgUserID, username, userID, regType string) {
 	if err := s.ensureCompatSchema(ctx); err != nil {
 		return
