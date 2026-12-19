@@ -1009,10 +1009,15 @@ func (s *Service) syncLocalPrincipal(ctx context.Context, p *Principal) error {
 		return fmt.Errorf("auth: query local_users: %w", err)
 	}
 	if enabled == 0 {
-		return ErrUserDisabled
+		return ErrUnauthorized
 	}
 	role = strings.TrimSpace(role)
 	if role == "" {
+		return ErrUnauthorized
+	}
+	// A role changed in local_users invalidates existing sessions/tokens; the
+	// user must sign in again so the new role is picked up cleanly.
+	if prev := strings.TrimSpace(p.Role); prev != "" && !strings.EqualFold(prev, role) {
 		return ErrUnauthorized
 	}
 	var perms []string

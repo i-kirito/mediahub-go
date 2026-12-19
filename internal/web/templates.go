@@ -50,7 +50,8 @@ var Stage1PageRoutes = []Stage1PageRoute{
 	{Path: "/details", Template: "details.html", ActivePage: "details", Permissions: []string{"details"}, Title: "媒体详情"},
 	{Path: "/insight", Template: "insight.html", ActivePage: "insight", Permissions: []string{"insight"}, Title: "质量洞察"},
 	{Path: "/history", Template: "history.html", ActivePage: "history", Permissions: []string{"history"}, Title: "观看历史"},
-	{Path: "/about", Template: "about.html", ActivePage: "about", Permissions: []string{"about"}, Title: "关于"},
+	// /about is informational (changelog/support) and open to every signed-in user.
+	{Path: "/about", Template: "about.html", ActivePage: "about", Title: "关于"},
 	{Path: "/settings", Template: "settings.html", ActivePage: "settings", Permissions: []string{"settings"}, Title: "系统设置"},
 }
 
@@ -491,8 +492,7 @@ func (e *TemplateEngine) MountStage23PagesWithAuth(
 				}
 				if rt.AdminOnly {
 					p, ok := auth.PrincipalFromContext(req.Context())
-					allowed := ok && p != nil && (p.IsAdmin() || (isLocalSubAdmin(p) && len(rt.Permissions) > 0 && auth.SubAdminHasPage(p, rt.Permissions...)))
-					if !allowed {
+					if !ok || p == nil || !p.IsAdmin() {
 						if ok && p != nil && isLocalSubAdmin(p) {
 							http.Error(w, "无此页面权限", http.StatusForbidden)
 							return

@@ -63,12 +63,12 @@ func TestSubAdminPagePermissionEnforcement(t *testing.T) {
 	}
 	admin := &auth.Principal{UserID: "local-admin", Username: "admin", Role: "admin", AuthSource: "local"}
 
-	for _, path := range []string{"/", "/content", "/insight", "/gaps", "/refine", "/refiner", "/requests_admin"} {
+	for _, path := range []string{"/", "/content", "/insight", "/gaps", "/refine", "/refiner", "/requests_admin", "/about"} {
 		if rec := doPageRequest(r, http.MethodGet, path, mediahub); rec.Code != http.StatusOK {
 			t.Fatalf("mediahub GET %s = %d want 200", path, rec.Code)
 		}
 	}
-	for _, path := range []string{"/settings", "/system", "/users", "/users_manage", "/plugins", "/audit", "/risk", "/operations", "/bot", "/messages", "/points", "/clients", "/calendar", "/downloads", "/dedupe", "/details", "/history", "/about"} {
+	for _, path := range []string{"/settings", "/system", "/users", "/users_manage", "/plugins", "/audit", "/risk", "/operations", "/bot", "/messages", "/points", "/clients", "/calendar", "/downloads", "/dedupe", "/details", "/history"} {
 		if rec := doPageRequest(r, http.MethodGet, path, mediahub); rec.Code != http.StatusForbidden {
 			t.Fatalf("mediahub GET %s = %d want 403", path, rec.Code)
 		}
@@ -81,10 +81,11 @@ func TestSubAdminPagePermissionEnforcement(t *testing.T) {
 	if rec := doPageRequest(r, http.MethodGet, "/gaps", approver); rec.Code != http.StatusForbidden {
 		t.Fatalf("approver GET /gaps = %d want 403", rec.Code)
 	}
-	// A sub-admin with plugins permission can open /plugins.
+	// /plugins is AdminOnly and stays closed to non-admin accounts even with the
+	// plugins permission (API scope is handled separately by subAdminRouteRules).
 	pluginAdmin := &auth.Principal{UserID: "local:4", Username: "plug", Role: "sub_admin", AuthSource: "local", Permissions: []string{"plugins"}}
-	if rec := doPageRequest(r, http.MethodGet, "/plugins", pluginAdmin); rec.Code != http.StatusOK {
-		t.Fatalf("plugin sub_admin GET /plugins = %d want 200", rec.Code)
+	if rec := doPageRequest(r, http.MethodGet, "/plugins", pluginAdmin); rec.Code != http.StatusForbidden {
+		t.Fatalf("plugin sub_admin GET /plugins = %d want 403", rec.Code)
 	}
 	// Administrators keep full page access.
 	for _, path := range []string{"/", "/settings", "/plugins", "/users", "/audit", "/risk"} {
@@ -168,7 +169,7 @@ func TestRealTemplatesRenderForAllPages(t *testing.T) {
 			t.Fatalf("admin render %s = %d: %s", rt.Path, rec.Code, rec.Body.String())
 		}
 		want := http.StatusForbidden
-		if auth.SubAdminHasPage(mediahub, rt.Permissions...) {
+		if len(rt.Permissions) == 0 || (!rt.AdminOnly && auth.SubAdminHasPage(mediahub, rt.Permissions...)) {
 			want = http.StatusOK
 		}
 		rec = doPageRequest(r, http.MethodGet, rt.Path, mediahub)
