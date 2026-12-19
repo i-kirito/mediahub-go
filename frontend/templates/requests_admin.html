@@ -8,7 +8,7 @@
 {% block title %}资源求片与反馈大厅 - MediaHub{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/requests-admin.css?v=20261220-perf-v2">
+<link rel="stylesheet" href="/static/css/requests-admin.css?v=20261220-perf-v4">
 <style>
     .ra-auto-cap-grid {
         display: grid;
@@ -1031,7 +1031,7 @@
 
     <!-- 9. 顶部轻提示 Toast -->
     <div x-show="toast.show" x-transition x-cloak
-         class="fixed top-20 left-1/2 -translate-x-1/2 z-[110] px-5 py-2.5 shadow-2xl border flex items-center gap-2 font-bold text-xs ra-modal-panel ra-toast"
+         class="font-bold text-xs ra-toast"
          :class="toast.type === 'success' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'">
         <i :class="toast.type === 'success' ? 'fa-solid fa-circle-check' : 'fa-solid fa-circle-xmark'"></i>
         <span x-text="toast.message"></span>
@@ -1498,6 +1498,6 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v=20261220-perf-v3-fbz-organizer"></script>
+<script src="/static/js/requests-admin.js?v=20261220-perf-v4"></script>
 <script src="/static/js/request-ai-assistant.js?v=request-ai-v1.1.2-multisource"></script>
 {% endblock %}

@@ -2083,13 +2083,23 @@ document.addEventListener('keydown', event => {
                 }
                 const mediaType = this.normalizeHDHiveMediaType(item);
                 const isMovie = mediaType === 'movie';
+                const targetSeason = isMovie ? 0 : (item.season || 0);
+                // 若工单仍处于待审批/手动接单，清掉内存中可能残留的旧 success 锁态，允许重新提交转存
+                if ([0, 4].includes(Number(item.status))) {
+                    const keyPrefix = `${item.tmdb_id}_${targetSeason}_`;
+                    Object.keys(this.hdhiveResourceStates).forEach(k => {
+                        if (k.startsWith(keyPrefix) && this.hdhiveResourceStates[k]?.status === 'success') {
+                            delete this.hdhiveResourceStates[k];
+                        }
+                    });
+                }
                 this.hdhiveModal = {
                     open: true,
                     isLoading: true,
                     isSubmitting: false,
                     targetTitle: item.title,
                     targetTmdbId: item.tmdb_id,
-                    targetSeason: isMovie ? 0 : (item.season || 0),
+                    targetSeason: targetSeason,
                     targetMediaType: mediaType,
                     results: [],
                     selectedItems: [],

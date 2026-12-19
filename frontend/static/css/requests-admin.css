@@ -74,7 +74,24 @@ html.dark {
 .ra-res-card:hover { background-color: var(--ra-subtle); border-color: var(--ra-border-strong); }
 .ra-res-card--emerald { border-color: #10b981 !important; background-color: rgba(16, 185, 129, 0.09) !important; }
 .ra-res-card--amber { border-color: #f59e0b !important; background-color: rgba(245, 158, 11, 0.09) !important; }
-.ra-toast { flex-direction: row !important; border-radius: 9999px !important; }
+.ra-toast {
+    position: fixed !important;
+    top: 5rem;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 120;
+    width: max-content !important;
+    max-width: min(92vw, 460px);
+    display: inline-flex !important;
+    flex-direction: row !important;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.625rem 1.125rem;
+    border-radius: 9999px !important;
+    background-color: var(--ra-modal-bg);
+    border: 1px solid var(--ra-border-strong);
+    box-shadow: 0 18px 40px -12px rgba(15, 23, 42, 0.28);
+}
 .ra-notify-modal-box { max-height: 88vh; }
 
 /* Selection mode lock (scoped strictly to request cards so feedback cards stay interactive) */
