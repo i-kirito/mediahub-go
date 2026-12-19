@@ -99,6 +99,20 @@ func (s *Service) addWatchSample(ctx context.Context, userID, username, day stri
 		userID, username, day, seconds, formatSQLiteClock(s.nowFn()))
 }
 
+// botWatchSecondsSince returns sampled watch time for a user from the given
+// local day onward (inclusive).
+func (s *Service) botWatchSecondsSince(ctx context.Context, userID string, since time.Time) int64 {
+	if s == nil || !s.store.hasSQL() || strings.TrimSpace(userID) == "" {
+		return 0
+	}
+	day := since.In(time.Local).Format(time.DateOnly)
+	var total int64
+	_ = s.store.reader.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(seconds),0) FROM watch_samples WHERE user_id = ? AND day >= ?`,
+		strings.TrimSpace(userID), day).Scan(&total)
+	return total
+}
+
 // botWatchSeconds returns the total sampled watch time for a user.
 func (s *Service) botWatchSeconds(ctx context.Context, userID string) int64 {
 	if s == nil || !s.store.hasSQL() || strings.TrimSpace(userID) == "" {

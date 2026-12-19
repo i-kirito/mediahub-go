@@ -1322,6 +1322,9 @@ func (s *Service) handleBotCallback(ctx context.Context, api BotTelegramAPI, cfg
 		card := &telegram.IncomingMessage{Chat: telegram.IncomingChat{ID: mustParseInt64(chatID), Type: "private"}, From: cq.From}
 		c := botCommandContext{ChatID: chatID, ChatType: "private", TGUserID: tgID, TGUsername: cq.From.Username, TGDisplay: cq.From.DisplayName(), IsAdmin: s.botIsAdmin(tgID, cfg)}
 		s.cmdBotStart(editCtx, api, cfg, card, c)
+	case data == "menu:watch":
+		// The 观看 button opens the watch statistics directly instead of a submenu.
+		s.handleBotCallbackSimple(editCtx, api, cfg, cq, chatID, tgID, "stats")
 	case strings.HasPrefix(data, "menu:"):
 		if cat := strings.TrimPrefix(data, "menu:"); cat != "main" {
 			_, _ = s.botSend(editCtx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, cat))

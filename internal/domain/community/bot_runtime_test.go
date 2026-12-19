@@ -634,14 +634,15 @@ func TestBotCallbacksEditCardInPlace(t *testing.T) {
 	callback(11, "menu:main")
 	callback(12, "run:profile")
 	callback(13, "help:all")
+	callback(14, "menu:watch")
 
 	tg.mu.Lock()
 	defer tg.mu.Unlock()
 	if len(tg.sent) != 0 {
 		t.Fatalf("button clicks must not send new cards, sent=%d", len(tg.sent))
 	}
-	if len(tg.edits) != 4 {
-		t.Fatalf("expected 4 in-place edits, got %d", len(tg.edits))
+	if len(tg.edits) != 5 {
+		t.Fatalf("expected 5 in-place edits, got %d", len(tg.edits))
 	}
 	for i, ed := range tg.edits {
 		if ed.MessageID != 77 || ed.ChatID != "10001" {
@@ -659,6 +660,12 @@ func TestBotCallbacksEditCardInPlace(t *testing.T) {
 	}
 	if !strings.Contains(tg.edits[3].Text, "所有功能") {
 		t.Fatalf("help:all edit text unexpected: %q", tg.edits[3].Text)
+	}
+	if !strings.Contains(tg.edits[4].Text, "观看统计") {
+		t.Fatalf("menu:watch should open stats directly, got: %q", tg.edits[4].Text)
+	}
+	if raw, _ := json.Marshal(tg.edits[4].ReplyMarkup); !strings.Contains(string(raw), "menu:main") {
+		t.Fatalf("menu:watch stats card missing back button: %s", raw)
 	}
 }
 

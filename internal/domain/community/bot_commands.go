@@ -2177,6 +2177,15 @@ func (s *Service) botPersonalStatsReply(ctx context.Context, api BotTelegramAPI,
 			periodDur += it.Duration
 		}
 	}
+	// FBZ history has no playback duration; use the watch sampler when available.
+	if mediaUserID := s.botMediaServerUserID(ctx, b.EmbyUsername); mediaUserID != "" {
+		if watched := s.botWatchSeconds(ctx, mediaUserID); watched > 0 {
+			totalDur = watched
+		}
+		if watched := s.botWatchSecondsSince(ctx, mediaUserID, cutoff); watched > 0 {
+			periodDur = watched
+		}
+	}
 	label := "本周"
 	if days == 30 {
 		label = "本月"
@@ -2185,9 +2194,16 @@ func (s *Service) botPersonalStatsReply(ctx context.Context, api BotTelegramAPI,
 	} else if days == 1 {
 		label = "最近"
 	}
-	text := fmt.Sprintf("📊 <b>观看统计</b>\n\n👤 %s\n📅 <b>%s</b>：%d 次播放，%s\n📅 <b>总计</b>：%d 次播放，%s",
-		html.EscapeString(b.EmbyUsername), label, periodCount, formatBotDuration(periodDur), total, formatBotDuration(totalDur))
-	s.botReply(ctx, api, msg, text, nil)
+	var sb strings.Builder
+	sb.WriteString("📊 <b>观看统计</b>\n━━━━━━━━━━━━━━━━\n")
+	sb.WriteString("📛 用户名：<b>" + html.EscapeString(b.EmbyUsername) + "</b>\n")
+	if movies, episodes, ok := s.botWatchedCounts(ctx, b.EmbyUsername); ok && (movies > 0 || episodes > 0) {
+		sb.WriteString(fmt.Sprintf("🎞 电影 <b>%d</b> 部 · 📺 剧集 <b>%d</b> 集\n", movies, episodes))
+	}
+	sb.WriteString("━━━━━━━━━━━━━━━━\n")
+	sb.WriteString(fmt.Sprintf("📅 <b>%s</b>：%d 次播放 · %s\n", label, periodCount, formatBotDuration(periodDur)))
+	sb.WriteString(fmt.Sprintf("📅 <b>总计</b>：%d 次播放 · %s", total, formatBotDuration(totalDur)))
+	s.botReply(ctx, api, msg, sb.String(), nil)
 }
 
 func (s *Service) botAdminStatsReply(ctx context.Context, api BotTelegramAPI, msg *telegram.IncomingMessage, days int) {
