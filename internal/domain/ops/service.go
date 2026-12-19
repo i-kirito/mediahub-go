@@ -1584,7 +1584,7 @@ func (s *Service) requirePrincipal(w http.ResponseWriter, r *http.Request) (*aut
 
 func (s *Service) requireAdminIfPresent(w http.ResponseWriter, r *http.Request) bool {
 	p, ok := s.resolvePrincipal(r)
-	if ok && p != nil && !p.IsAdmin() {
+	if ok && p != nil && !auth.SubAdminCanAccessRequest(r, p) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"status":  "error",
 			"error":   "forbidden",

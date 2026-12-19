@@ -355,7 +355,7 @@ func mountStage3Routes(r chi.Router, deps Dependencies) {
 			r.Group(func(admin chi.Router) {
 				admin.Use(deps.Auth.CSRFMiddleware())
 				admin.Use(deps.Auth.AuthMiddleware())
-				admin.Use(deps.Auth.RequireAdmin())
+				admin.Use(deps.Auth.RequireAdminOrPermission())
 				deps.Community.MountAdminRoutes(admin)
 			})
 			r.Group(func(portal chi.Router) {
@@ -383,7 +383,7 @@ func mountStage3Routes(r chi.Router, deps Dependencies) {
 			r.Group(func(admin chi.Router) {
 				admin.Use(deps.Auth.CSRFMiddleware())
 				admin.Use(deps.Auth.AuthMiddleware())
-				admin.Use(deps.Auth.RequireAdmin())
+				admin.Use(deps.Auth.RequireAdminOrPermission())
 				deps.Plugins.MountRoutes(admin)
 			})
 		} else {
@@ -398,7 +398,7 @@ func mountStage3Routes(r chi.Router, deps Dependencies) {
 			r.Group(func(admin chi.Router) {
 				admin.Use(deps.Auth.CSRFMiddleware())
 				admin.Use(deps.Auth.AuthMiddleware())
-				admin.Use(deps.Auth.RequireAdmin())
+				admin.Use(deps.Auth.RequireAdminOrPermission())
 				deps.SysOps.MountRoutes(admin)
 			})
 		} else {
@@ -416,7 +416,7 @@ func mountStage2Routes(r chi.Router, deps Dependencies) {
 			r.Group(func(admin chi.Router) {
 				admin.Use(deps.Auth.CSRFMiddleware())
 				admin.Use(deps.Auth.AuthMiddleware())
-				admin.Use(deps.Auth.RequireAdmin())
+				admin.Use(deps.Auth.RequireAdminOrPermission())
 				deps.Library.MountRoutes(admin)
 			})
 		} else {
@@ -431,7 +431,7 @@ func mountStage2Routes(r chi.Router, deps Dependencies) {
 			r.Group(func(admin chi.Router) {
 				admin.Use(deps.Auth.CSRFMiddleware())
 				admin.Use(deps.Auth.AuthMiddleware())
-				admin.Use(deps.Auth.RequireAdmin())
+				admin.Use(deps.Auth.RequireAdminOrPermission())
 				deps.Ingestion.MountRoutes(admin)
 			})
 		} else {
@@ -446,7 +446,7 @@ func mountStage2Routes(r chi.Router, deps Dependencies) {
 			r.Group(func(admin chi.Router) {
 				admin.Use(deps.Auth.CSRFMiddleware())
 				admin.Use(deps.Auth.AuthMiddleware())
-				admin.Use(deps.Auth.RequireAdmin())
+				admin.Use(deps.Auth.RequireAdminOrPermission())
 				deps.Ops.MountAdminRoutes(admin)
 			})
 			r.Group(func(user chi.Router) {
@@ -473,7 +473,7 @@ func mountStage1Routes(r chi.Router, deps Dependencies) {
 		r.Group(func(admin chi.Router) {
 			admin.Use(deps.Auth.CSRFMiddleware())
 			admin.Use(deps.Auth.AuthMiddleware())
-			admin.Use(deps.Auth.RequireAdmin())
+			admin.Use(deps.Auth.RequireAdminOrPermission())
 			proxyPWA.mountAdminRoutes(admin)
 			settingsCompat.mountAdminRoutes(admin)
 		})
@@ -490,7 +490,7 @@ func mountStage1Routes(r chi.Router, deps Dependencies) {
 			r.Group(func(admin chi.Router) {
 				admin.Use(deps.Auth.CSRFMiddleware())
 				admin.Use(deps.Auth.AuthMiddleware())
-				admin.Use(deps.Auth.RequireAdmin())
+				admin.Use(deps.Auth.RequireAdminOrPermission())
 				deps.Analytics.MountRoutes(admin)
 			})
 		} else {
@@ -505,13 +505,13 @@ func mountStage1Routes(r chi.Router, deps Dependencies) {
 		if deps.Auth != nil {
 			r.Group(func(admin chi.Router) {
 				admin.Use(deps.Auth.AuthMiddleware())
-				admin.Use(deps.Auth.RequireAdmin())
+				admin.Use(deps.Auth.RequireAdminOrPermission())
 				deps.Notify.MountStatusRoute(admin)
 			})
 			r.Group(func(admin chi.Router) {
 				admin.Use(deps.Auth.CSRFMiddleware())
 				admin.Use(deps.Auth.AuthMiddleware())
-				admin.Use(deps.Auth.RequireAdmin())
+				admin.Use(deps.Auth.RequireAdminOrPermission())
 				deps.Notify.MountTestRoute(admin)
 				deps.Notify.MountInboxRoutes(admin)
 			})
