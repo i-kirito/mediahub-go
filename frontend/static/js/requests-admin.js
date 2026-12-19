@@ -527,6 +527,7 @@ document.addEventListener('keydown', event => {
             settings: {},
             busy: false,
             message: '',
+            openPanel: '',
             toggles: [
                 { key: 'enabled', label: '定时同步' },
                 { key: 'auto_process_approved', label: '自动处理已批准求片' },
@@ -541,6 +542,21 @@ document.addEventListener('keydown', event => {
             ],
             init() {
                 this.refresh(true);
+            },
+            togglePanel(name) {
+                this.openPanel = this.openPanel === name ? '' : name;
+                if (this.openPanel === 'history') this.refresh(false);
+            },
+            statusState() {
+                if (!this.snapshot) return 'loading';
+                if (this.snapshot.running) return 'running';
+                return this.snapshot.config?.enabled ? 'enabled' : 'disabled';
+            },
+            statusBadgeText() {
+                const st = this.statusState();
+                if (st === 'loading') return '读取中';
+                if (st === 'running') return '同步中';
+                return st === 'enabled' ? '已开启' : '已关闭';
             },
             async api(path, payload) {
                 const options = payload === undefined ? { cache: 'no-store' } : {
@@ -561,9 +577,8 @@ document.addEventListener('keydown', event => {
                 }
             },
             summary() {
-                if (!this.snapshot) return '正在读取同步状态';
-                const state = this.snapshot.running ? '同步中' : this.snapshot.config.enabled ? '已开启' : '已关闭';
-                return state + ' · 已同步 ' + this.snapshot.total + ' 条 · 下次同步 ' + timeLabel(this.snapshot.next_run_at);
+                if (!this.snapshot) return '正在读取同步状态...';
+                return '已同步 ' + (this.snapshot.total || 0) + ' 条 · 下次同步 ' + timeLabel(this.snapshot.next_run_at);
             },
             describeRun(run, showTime = false) {
                 const prefix = showTime ? timeLabel(run.finished_at) + ' · ' : '';
@@ -605,12 +620,23 @@ document.addEventListener('keydown', event => {
     });
 
     document.addEventListener('alpine:init', () => {
-        Alpine.data('adminApp', (options = {}) => ({
-            canApproveRequests: Boolean(options.canApproveRequests),
-            isAdmin: Boolean(options.isAdmin),
+        Alpine.data('adminApp', (options = {}) => {
+            const perms = Array.isArray(options.userPermissions) ? options.userPermissions : [];
+            const isAdmin = Boolean(options.isAdmin);
+            const canApprove = Boolean(
+                options.canApproveRequests ||
+                isAdmin ||
+                perms.includes('all') ||
+                perms.includes('*') ||
+                perms.includes('requests_approve')
+            );
+            const canManage = Boolean(canApprove || perms.includes('requests_admin'));
+            return {
+            canApproveRequests: canApprove,
+            isAdmin: isAdmin,
             // 工单大厅的操作权限：requests_admin / requests_approve 子管理员与主管理员一致，
             // 可执行审批、影巢搜索/转存、追新搜索、自动接单与通知设置等工单操作。
-            canManageRequests: Boolean(options.canApproveRequests || options.isAdmin),
+            canManageRequests: canManage,
             viewMode: 'request',
             requests: [],
             feedbacks: [],
@@ -888,12 +914,55 @@ document.addEventListener('keydown', event => {
 
             formatLocalTime(dateString) {
                 if (!dateString) return '';
-                const date = new Date(dateString.replace(' ', 'T') + 'Z');
+                let raw = String(dateString).trim();
+                if (!raw) return '';
+                if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw)) {
+                    raw = raw.replace(' ', 'T');
+                }
+                // Truncate sub-millisecond nanoseconds (Go RFC3339Nano) to 3 digits
+                raw = raw.replace(/(\.\d{3})\d+/, '$1');
+                if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+                    raw += 'Z';
+                }
+                const date = new Date(raw);
+                if (Number.isNaN(date.getTime())) return String(dateString).slice(0, 16);
                 const month = (date.getMonth() + 1).toString().padStart(2, '0');
                 const day = date.getDate().toString().padStart(2, '0');
                 const hours = date.getHours().toString().padStart(2, '0');
                 const minutes = date.getMinutes().toString().padStart(2, '0');
                 return `${month}-${day} ${hours}:${minutes}`;
+            },
+
+            displayRequester(item) {
+                const name = String(item?.requested_by_name || item?.username || '').trim();
+                if (name) return name;
+                const raw = String(item?.requested_by || '').trim();
+                return raw || '未知用户';
+            },
+
+            formatRequestTitle(item) {
+                const base = String(item?.title || '').trim();
+                if (!base) return '未命名求片';
+                if (item?.quick_scope === 'episode' && item?.quick_episodes?.length) {
+                    return base + ' E' + item.quick_episodes.join('-');
+                }
+                const season = Number(item?.season || 0);
+                if (item?.quick_seasons?.length > 1) {
+                    const cleaned = base.replace(/\s*(?:第\s*\d+\s*季|S\d+)\s*$/i, '');
+                    if (season > 0) return `${cleaned} S${season}`;
+                    return `${cleaned} S${item.quick_seasons[0]}–S${item.quick_seasons[item.quick_seasons.length - 1]}`;
+                }
+                if (item?.media_type === 'tv' && season > 0 && !/(?:第\s*\d+\s*季|\bS0?\d+\b)/i.test(base)) {
+                    return `${base} S${season}`;
+                }
+                return base;
+            },
+
+            quickSeasonsBadge(item) {
+                if (!(item?.quick_seasons?.length > 1)) return '';
+                const first = item.quick_seasons[0];
+                const last = item.quick_seasons[item.quick_seasons.length - 1];
+                return `含 S${first}–S${last}`;
             },
 
             requestLibraryKey(item) {
@@ -2237,5 +2306,6 @@ document.addEventListener('keydown', event => {
 
                 this.episodeModal.isLoading = false;
             }
-        }));
+            };
+        });
     });

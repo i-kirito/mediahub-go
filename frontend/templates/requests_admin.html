@@ -505,7 +505,8 @@
 {% endblock %}
 
 {% block content %}
-<div x-data="adminApp({canApproveRequests: {{ can_approve_requests | tojson }}, isAdmin: {{ is_admin | tojson }}})" x-init="init()" @fbz-sync-updated="loadData()" class="w-full max-w-[1600px] mx-auto py-4 pb-32 px-4 sm:px-6 md:px-8 space-y-4 md:space-y-6">
+{% set can_approve_requests = is_admin or 'all' in user_permissions or 'requests_approve' in user_permissions %}
+<div x-data="adminApp({canApproveRequests: {{ can_approve_requests | tojson }}, isAdmin: {{ is_admin | tojson }}, userPermissions: {{ user_permissions | tojson }}})" x-init="init()" @fbz-sync-updated="loadData()" class="w-full max-w-[1600px] mx-auto py-4 pb-32 px-4 sm:px-6 md:px-8 space-y-4 md:space-y-6">
     
     <!-- 标题栏 - 固定在内容区域顶部 -->
     <div class="ep-req-header apple-card flex flex-col xl:flex-row xl:items-center justify-between gap-5 w-full mb-2 p-5 md:p-6 sticky top-[72px] z-30 bg-white/95 dark:bg-gray-800/95 backdrop-blur-xl border-b border-gray-200/50 dark:border-white/5 sticky-header">
@@ -564,54 +565,107 @@
     </div>
 
     {% if is_admin %}
-    <section x-data="fbzRequestSync" x-show="viewMode === 'request'" x-cloak class="apple-card p-4 md:p-5 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-                <h3 class="font-bold text-sm">FBZ 原生求片同步</h3>
-                <p class="text-xs text-gray-500 mt-1" x-text="summary()"></p>
+    <section x-data="fbzRequestSync" x-show="viewMode === 'request'" x-cloak class="apple-card !p-4 !rounded-[20px]">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border"
+                     :class="statusState() === 'enabled' || statusState() === 'running' ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-200/70 dark:border-indigo-500/25' : 'bg-gray-100 dark:bg-[#2C2C2E] text-gray-500 dark:text-gray-400 border-gray-200/70 dark:border-white/5'">
+                    <i class="fa-solid fa-arrows-rotate text-sm" :class="statusState() === 'running' || busy ? 'animate-spin text-indigo-500' : ''"></i>
+                </div>
+                <div class="min-w-0">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h3 class="font-bold text-[13px] text-gray-900 dark:text-white tracking-tight">FBZ 原生求片同步</h3>
+                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-bold"
+                              :class="statusState() === 'running' ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300' : (statusState() === 'enabled' ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-gray-100 dark:bg-white/[0.06] text-gray-500 dark:text-gray-400')">
+                            <span class="w-1.5 h-1.5 rounded-full"
+                                  :class="statusState() === 'running' ? 'bg-indigo-500 animate-pulse' : (statusState() === 'enabled' ? 'bg-emerald-500' : 'bg-gray-400 dark:bg-gray-500')"></span>
+                            <span x-text="statusBadgeText()"></span>
+                        </span>
+                    </div>
+                    <p class="text-[11.5px] text-gray-500 dark:text-gray-400 mt-0.5 truncate" x-text="summary()"></p>
+                </div>
             </div>
-            <div class="flex flex-wrap gap-2 text-xs font-semibold">
-                <button type="button" class="rounded-lg bg-gray-100 dark:bg-gray-700 px-3 py-2" @click="run(true)" :disabled="busy || snapshot?.running">模拟预演（Dry-Run）</button>
-                <button type="button" class="rounded-lg bg-indigo-600 text-white px-3 py-2" @click="run(false)" :disabled="busy || snapshot?.running">立即同步一轮</button>
+
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button type="button" @click="togglePanel('config')"
+                        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-[11px] text-[12px] font-bold transition-all border"
+                        :class="openPanel === 'config' ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30' : 'bg-gray-50 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-300 border-gray-200/70 dark:border-white/5 hover:bg-gray-100 dark:hover:bg-[#3A3A3C]'">
+                    <i class="fa-solid fa-sliders text-[11px]"></i>
+                    <span>同步配置</span>
+                    <i class="fa-solid fa-chevron-down text-[9px] transition-transform duration-200" :class="openPanel === 'config' ? 'rotate-180' : ''"></i>
+                </button>
+                <button type="button" @click="togglePanel('history')"
+                        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-[11px] text-[12px] font-bold transition-all border"
+                        :class="openPanel === 'history' ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30' : 'bg-gray-50 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-300 border-gray-200/70 dark:border-white/5 hover:bg-gray-100 dark:hover:bg-[#3A3A3C]'">
+                    <i class="fa-solid fa-clock-rotate-left text-[11px]"></i>
+                    <span>近期记录</span>
+                    <i class="fa-solid fa-chevron-down text-[9px] transition-transform duration-200" :class="openPanel === 'history' ? 'rotate-180' : ''"></i>
+                </button>
+                <span class="hidden sm:inline-block w-px h-5 bg-gray-200 dark:bg-white/10 mx-0.5" aria-hidden="true"></span>
+                <button type="button" @click="run(true)" :disabled="busy || snapshot?.running"
+                        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[11px] text-[12px] font-bold bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-700 dark:text-gray-200 border border-transparent dark:border-white/5 transition-all active:scale-95 disabled:opacity-50">
+                    <i class="fa-solid fa-flask text-[11px] text-amber-500"></i>
+                    <span>模拟预演</span>
+                </button>
+                <button type="button" @click="run(false)" :disabled="busy || snapshot?.running"
+                        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[11px] text-[12px] font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-500/25 transition-all active:scale-95 disabled:opacity-50">
+                    <i class="fa-solid fa-play text-[10px]"></i>
+                    <span>立即同步一轮</span>
+                </button>
             </div>
         </div>
-        <p x-show="message" x-text="message" role="status" class="text-xs text-gray-600 dark:text-gray-300"></p>
-        <details>
-            <summary class="cursor-pointer text-xs font-bold">同步配置</summary>
-            <form x-show="snapshot" @submit.prevent="save()" class="mt-3 space-y-3 text-xs">
-                <div class="flex flex-wrap gap-4">
+
+        <p x-show="message" x-text="message" role="status"
+           class="mt-3 px-3 py-2 rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 text-[12px] font-medium text-indigo-700 dark:text-indigo-300"></p>
+
+        <div x-show="openPanel === 'config'" x-transition class="mt-3 pt-3.5 border-t border-gray-100 dark:border-white/[0.06]">
+            <form x-show="snapshot" @submit.prevent="save()" class="space-y-3.5 text-xs">
+                <div class="flex flex-wrap gap-2.5">
                     <template x-for="toggle in toggles" :key="toggle.key">
-                        <label class="flex items-center gap-2"><input type="checkbox" x-model="settings[toggle.key]"><span x-text="toggle.label"></span></label>
+                        <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200/70 dark:border-white/5 cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors">
+                            <input type="checkbox" x-model="settings[toggle.key]" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
+                            <span class="font-bold text-gray-700 dark:text-gray-200" x-text="toggle.label"></span>
+                        </label>
                     </template>
                 </div>
-                <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                     <template x-for="field in fields" :key="field.key">
-                        <label class="grid gap-1"><span x-text="field.label"></span><input type="number" min="1" :max="field.max" required x-model.number="settings[field.key]" class="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-transparent px-2 py-1"></label>
+                        <label class="grid gap-1">
+                            <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400" x-text="field.label"></span>
+                            <input type="number" min="1" :max="field.max" required x-model.number="settings[field.key]"
+                                   class="w-full rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-gray-800 dark:text-gray-100 px-3 py-2 text-[12px] font-mono font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500/30">
+                        </label>
                     </template>
                 </div>
-                <button type="submit" class="rounded-lg bg-indigo-600 text-white px-3 py-2 font-semibold" :disabled="busy">保存配置</button>
+                <div class="flex justify-end">
+                    <button type="submit" :disabled="busy"
+                            class="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 text-[12px] font-bold shadow-sm shadow-indigo-500/20 transition-all active:scale-95 disabled:opacity-50">
+                        <i class="fa-solid fa-floppy-disk text-[11px]"></i>
+                        <span>保存配置</span>
+                    </button>
+                </div>
             </form>
-        </details>
-        <details>
-            <summary class="cursor-pointer text-xs font-bold" @click="refresh()">近期同步记录</summary>
-            <ul class="mt-2 space-y-1 max-h-48 overflow-auto text-xs">
-                <template x-for="entry in snapshot?.history || []">
-                    <li x-text="describeRun(entry, true)"></li>
+        </div>
+
+        <div x-show="openPanel === 'history'" x-transition class="mt-3 pt-3.5 border-t border-gray-100 dark:border-white/[0.06] space-y-3">
+            <ul class="space-y-1.5 max-h-44 overflow-auto mac-scrollbar text-xs">
+                <template x-for="(entry, idx) in snapshot?.history || []" :key="idx">
+                    <li class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#2C2C2E]/70 text-gray-600 dark:text-gray-300 font-medium" x-text="describeRun(entry, true)"></li>
                 </template>
-                <li x-show="snapshot && !snapshot.history?.length" class="text-gray-500">暂无记录</li>
+                <li x-show="snapshot && !snapshot.history?.length" class="text-center py-4 text-gray-400">暂无近期同步记录</li>
             </ul>
-            <ul class="mt-3 space-y-1 max-h-48 overflow-auto text-xs">
+            <ul x-show="snapshot?.items?.length" class="space-y-1.5 max-h-44 overflow-auto mac-scrollbar text-xs">
                 <template x-for="entry in snapshot?.items || []" :key="entry.fbz_request_id">
-                    <li class="flex flex-wrap items-center gap-2">
-                        <span class="font-bold text-indigo-500">FBZ</span>
-                        <span x-text="entry.request.title"></span>
-                        <span class="text-gray-500" x-text="entry.request.requesterUsername"></span>
-                        <span x-text="fbzRequestStatusLabel(entry)"></span>
-                        <span x-show="entry.last_error" x-text="entry.last_error" class="text-amber-600"></span>
+                    <li class="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#2C2C2E]/50">
+                        <span class="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/20 font-bold text-[10px] text-indigo-600 dark:text-indigo-300">FBZ</span>
+                        <span class="font-bold text-gray-800 dark:text-gray-100" x-text="entry.request.title"></span>
+                        <span class="text-gray-500 dark:text-gray-400" x-text="entry.request.requesterUsername"></span>
+                        <span class="px-1.5 py-0.5 rounded bg-gray-200/70 dark:bg-white/10 text-[10px] font-bold text-gray-700 dark:text-gray-200" x-text="fbzRequestStatusLabel(entry)"></span>
+                        <span x-show="entry.last_error" x-text="entry.last_error" class="text-amber-600 dark:text-amber-400"></span>
                     </li>
                 </template>
             </ul>
-        </details>
+        </div>
     </section>
     {% endif %}
 
@@ -720,7 +774,7 @@
                             <div class="flex items-start justify-between gap-2 mb-1.5">
                                 <div class="min-w-0">
                                     <div class="flex items-center gap-2 mb-1">
-                                        <h3 class="font-bold text-gray-900 dark:text-white truncate text-[14px] md:text-[15px]" x-text="item.quick_scope === 'episode' && item.quick_episodes?.length ? item.title + ' E' + (item.quick_episodes || []).join('-') : (item.quick_seasons?.length > 1 ? item.title.replace(/\s*(?:第\s*\d+\s*季|S\d+)\s*$/i, '') + ' S' + item.quick_seasons[0] + '–S' + item.quick_seasons[item.quick_seasons.length - 1] : item.title)"></h3>
+                                        <h3 class="font-bold text-gray-900 dark:text-white truncate text-[14px] md:text-[15px]" x-text="formatRequestTitle(item)"></h3>
                                         <a x-show="requestTmdbLink(item)" :href="requestTmdbLink(item)" target="_blank" rel="noopener noreferrer" @click.stop
                                            class="w-6 h-6 shrink-0 inline-flex items-center justify-center rounded-lg text-cyan-600 hover:text-cyan-700 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 transition-colors"
                                            :title="'在 TMDB 中查看 ' + item.title" :aria-label="'在 TMDB 中查看 ' + item.title">
@@ -744,10 +798,11 @@
                                         <!-- 追新或快速入库单集显示季集数 -->
                                         <span x-show="!item.is_quick_import && item.request_type === 'update' && item.episodes" class="text-orange-500 dark:text-orange-400 font-bold text-[11px]" x-text="'S' + (item.season || 1) + 'E' + item.episodes.replace(',', '-')"></span>
                                         <span x-show="item.is_quick_import && item.quick_scope === 'episode' && item.quick_episodes?.length" class="text-indigo-500 dark:text-indigo-400 font-bold text-[11px]" x-text="'S' + (item.season || 1) + 'E' + (item.quick_episodes || []).join('-')"></span>
+                                        <span x-show="quickSeasonsBadge(item)" class="px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-bold text-[10px]" x-text="quickSeasonsBadge(item)"></span>
                                         <span class="ep-meta-dot" aria-hidden="true"></span>
                                         <span class="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400 min-w-0">
                                             <i class="fa-solid fa-user text-[9px] opacity-70"></i>
-                                            <span class="truncate font-semibold text-gray-700 dark:text-gray-300" x-text="item.requested_by"></span>
+                                            <span class="truncate font-semibold text-gray-700 dark:text-gray-300" x-text="displayRequester(item)"></span>
                                         </span>
                                         <span x-show="[0, 1, 4, 7].includes(item.status)" :class="item.overdue ? 'bg-red-50 text-red-600 border-red-200 dark:bg-red-500/10 dark:text-red-400 dark:border-red-500/20' : 'bg-amber-50 text-amber-600 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-500/20'" class="inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10px] font-bold">
                                             <i class="fa-solid fa-clock mr-1 text-[9px]"></i><span x-text="item.overdue ? '已超时 ' + formatWait(Math.max(0, item.wait_seconds - item.sla_hours * 3600)) : '已等待 ' + formatWait(item.wait_seconds)"></span>
@@ -1661,6 +1716,6 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v=request-fbz-sync-review-20261219"></script>
+<script src="/static/js/requests-admin.js?v=request-admin-ui-fix-20261219b"></script>
 <script src="/static/js/request-ai-assistant.js?v=request-ai-v1.1.2-multisource"></script>
 {% endblock %}
