@@ -629,13 +629,24 @@ func (s *Service) botSend(ctx context.Context, api BotTelegramAPI, chatID, text 
 		if i == len(chunks)-1 {
 			markup = replyMarkup
 		}
-		res, err := api.SendMessage(ctx, telegram.SendMessageRequest{
+		req := telegram.SendMessageRequest{
 			ChatID:                chatID,
 			Text:                  chunk,
 			ParseMode:             "HTML",
 			ReplyMarkup:           markup,
 			DisableWebPagePreview: true,
-		})
+		}
+		res, err := api.SendMessage(ctx, req)
+		if err != nil {
+			// The proxy path to Telegram is occasionally slow or resets the TLS
+			// handshake; one short retry avoids dropping the reply entirely.
+			select {
+			case <-ctx.Done():
+				return first, err
+			case <-time.After(400 * time.Millisecond):
+			}
+			res, err = api.SendMessage(ctx, req)
+		}
 		if err != nil {
 			return first, err
 		}
