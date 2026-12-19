@@ -222,6 +222,8 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     // 用户列表属于首屏关键数据；表单选项和默认模板放到浏览器空闲阶段加载。
     const usersReady = loadUsers();
+    // 115 绑定统计来自媒体服务器，和用户列表并行拉取。
+    const bindingReady = loadBindingOverview();
     const loadSupportingData = async () => {
         const [, , , templateResult] = await Promise.allSettled([
             loadLibraries(),
@@ -230,6 +232,7 @@ document.addEventListener('DOMContentLoaded', function() {
             ApiCache.fetch('/api/manage/template/default').then(r => r.json())
         ]);
         await usersReady;
+        await bindingReady;
         if (templateResult.status === 'fulfilled') applyDefaultTemplate(templateResult.value);
         // 路由名称可能在用户首屏之后返回；只更新线路徽章，避免整表闪烁。
         if (users.length) refreshUserRouteBadges();
@@ -1012,17 +1015,49 @@ function escapeHtml(text) {
     return div.innerHTML;
 }
 
+// 115 绑定状态以媒体服务器（FBZ /api/admin/users 的 preferredCloud115AccountId）为准，
+// 本页自己拉 /api/manage/115-binding/overview，不再依赖门户注入的 UI 脚本。
+let bindingOverviewRows = null;
+let bindingOverviewError = '';
+
+function bindingRowUserID(row) {
+    return String((row && (row.user_id ?? row.emby_id ?? row.UserId)) ?? '').trim();
+}
+
 function is115BindingOverviewReady() {
-    return typeof window.__ep115BindingOverviewReady === 'function'
-        && window.__ep115BindingOverviewReady() === true;
+    if (typeof window.__ep115BindingOverviewReady === 'function'
+        && window.__ep115BindingOverviewReady() === true) {
+        return true;
+    }
+    return Array.isArray(bindingOverviewRows);
 }
 
 function isUserUnbound115(user) {
-    if (!is115BindingOverviewReady() || typeof window.__ep115IsUnboundUser !== 'function') {
-        return false;
-    }
     const id = String((user && (user.Id ?? user.id)) ?? '').trim();
-    return !!id && window.__ep115IsUnboundUser(id) === true;
+    if (!id) return false;
+    if (typeof window.__ep115IsUnboundUser === 'function' && is115BindingOverviewReady()) {
+        const remote = window.__ep115IsUnboundUser(id);
+        if (remote === true || remote === false) return remote === true;
+    }
+    if (!Array.isArray(bindingOverviewRows)) return false;
+    const row = bindingOverviewRows.find(item => bindingRowUserID(item) === id);
+    return !!row && row.bound !== true;
+}
+
+async function loadBindingOverview() {
+    try {
+        const res = await fetch(USERS_BINDING_OVERVIEW_URL, { credentials: 'same-origin' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const payload = await res.json();
+        const rows = Array.isArray(payload) ? payload : (payload.data || payload.rows || []);
+        bindingOverviewRows = Array.isArray(rows) ? rows : [];
+        bindingOverviewError = '';
+    } catch (err) {
+        bindingOverviewRows = null;
+        bindingOverviewError = String((err && err.message) || err || '');
+    }
+    updateUnbound115Stat();
+    renderUsers();
 }
 
 function hasFullLibraryAccess(user) {
@@ -1048,6 +1083,9 @@ function exactUnbound115Count() {
         const count = Number(window.__ep115BindingOverviewUnboundCount());
         if (Number.isInteger(count) && count >= 0) return count;
     }
+    if (Array.isArray(bindingOverviewRows)) {
+        return bindingOverviewRows.filter(row => row && row.bound !== true).length;
+    }
     const overviewRows = cachedBindingOverviewRows();
     if (overviewRows) {
         return overviewRows.filter(row => row && row.bound !== true).length;
@@ -1060,9 +1098,9 @@ function updateUnbound115Stat() {
     if (!stat) return;
     if (!is115BindingOverviewReady()) {
         stat.innerText = '--';
-        const error = typeof window.__ep115BindingOverviewError === 'function'
+        const error = bindingOverviewError || (typeof window.__ep115BindingOverviewError === 'function'
             ? window.__ep115BindingOverviewError()
-            : '';
+            : '');
         stat.title = error ? '115 绑定状态读取失败，请刷新后重试' : '正在读取 115 绑定状态';
         return;
     }
