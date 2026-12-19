@@ -163,7 +163,7 @@ func NewService(opts ...Option) *Service {
 	s := &Service{
 		cacheTTL: defaultCacheTTL,
 		now:      func() time.Time { return time.Now().UTC() },
-		version:  "2.0.15",
+		version:  "2.1.0",
 	}
 	for _, opt := range opts {
 		if opt != nil {

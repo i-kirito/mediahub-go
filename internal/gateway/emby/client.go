@@ -27,7 +27,7 @@ const (
 	defaultClientName           = "MediaHub-Go"
 	defaultDeviceName           = "MediaHub-Server"
 	defaultDeviceID             = "mediahub-go-server"
-	defaultClientVersion        = "2.0.15"
+	defaultClientVersion        = "2.1.0"
 )
 
 var (

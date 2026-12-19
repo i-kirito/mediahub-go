@@ -9,7 +9,7 @@ RUN go mod download
 
 COPY . .
 
-ARG VERSION=2.0.15
+ARG VERSION=2.1.0
 ARG CHANGELOG_B64=""
 ARG COMMIT=local
 ARG BUILD_TIME=unknown
