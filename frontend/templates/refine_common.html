@@ -136,6 +136,25 @@ function badgeHdr(range) {
     </div>
 
     <form id="refineConfigForm" class="flex-1 min-h-0 overflow-y-auto mac-scrollbar p-4 sm:p-5 space-y-4 bg-gray-50/40 dark:bg-black/10" onsubmit="return saveRefineConfig(event)">
+      <!-- 屏蔽媒体库设置（对齐缺集/去重页交互，保存即刻生效） -->
+      <div id="refineExcludedLibrariesSection" class="p-4 rounded-2xl bg-white dark:bg-[#242426] border border-gray-100 dark:border-white/5 shadow-sm space-y-3">
+        <div class="flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h4 class="font-bold text-[13px] flex items-center gap-2 text-gray-800 dark:text-gray-100">
+              <i class="fa-solid fa-ban text-rose-500"></i> 屏蔽媒体库
+              <span id="refineExcludedSummaryPill" class="px-2 py-0.5 rounded-full text-[10px] font-bold" style="background: rgba(244,63,94,0.14); color: #f43f5e;">未屏蔽</span>
+            </h4>
+            <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">勾选的媒体库将在洗版统计、列表展示与全库重扫中被自动排除（保存后立即生效）</p>
+          </div>
+          <button type="button" onclick="clearRefineExcludedLibraries()" class="shrink-0 h-7 px-2.5 rounded-lg text-[11px] font-bold text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white bg-gray-100 dark:bg-white/5 transition">
+            全不屏蔽
+          </button>
+        </div>
+        <div id="refineExcludedLibrariesGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <div class="col-span-full py-4 text-center text-[12px] text-gray-400">正在加载媒体库列表...</div>
+        </div>
+      </div>
+
       <!-- 转存与数据源连接状态 -->
       <div class="p-4 rounded-2xl bg-white dark:bg-[#242426] border border-gray-100 dark:border-white/5 shadow-sm space-y-3">
         <div class="flex items-center justify-between gap-3">
@@ -246,6 +265,8 @@ function badgeHdr(range) {
 <script>
 (function(){
   let refineConfigLoading = false;
+  let refineLibrariesCache = [];
+  let refineExcludedSet = new Set();
 
   function configToast(type, message) {
     if (typeof showToast === 'function') {
@@ -255,7 +276,85 @@ function badgeHdr(range) {
     console.log(type, message);
   }
 
-  window.openRefineConfigModal = async function() {
+  function updateRefineExcludedBadges() {
+    const count = refineExcludedSet.size;
+    const headerBadge = document.getElementById('refineExcludedLibCount');
+    if (headerBadge) {
+      headerBadge.textContent = String(count);
+      headerBadge.classList.toggle('hidden', count === 0);
+    }
+    const pill = document.getElementById('refineExcludedSummaryPill');
+    if (pill) {
+      pill.textContent = count > 0 ? ('已屏蔽 ' + count + ' 个库') : '未屏蔽';
+    }
+  }
+
+  function renderRefineExcludedGrid() {
+    const grid = document.getElementById('refineExcludedLibrariesGrid');
+    if (!grid) return;
+    if (!refineLibrariesCache.length) {
+      grid.innerHTML = '<div class="col-span-full py-3 text-center text-[12px] text-gray-400">暂无可用媒体库</div>';
+      updateRefineExcludedBadges();
+      return;
+    }
+    const normalizedSet = new Set(Array.from(refineExcludedSet).map(v => String(v || '').trim().toLowerCase()));
+    grid.innerHTML = refineLibrariesCache.map(lib => {
+      const id = String(lib.id || lib.Id || '').trim();
+      const name = String(lib.name || lib.Name || id).trim();
+      const checked = normalizedSet.has(id.toLowerCase()) || normalizedSet.has(name.toLowerCase());
+      const activeStyle = checked
+        ? 'border-color: rgba(244,63,94,0.45); background: rgba(244,63,94,0.10); color: #fb7185;'
+        : '';
+      return `
+        <label class="flex items-center gap-2 px-3 py-2 rounded-xl border border-gray-200/80 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] cursor-pointer text-[12px] font-bold text-gray-700 dark:text-gray-200 transition-all select-none" style="${activeStyle}">
+          <input type="checkbox" class="refine-excluded-lib-cb w-4 h-4 rounded text-rose-500 focus:ring-rose-500 shrink-0" value="${escapeHtml(id || name)}" data-lib-name="${escapeHtml(name)}" ${checked ? 'checked' : ''} onchange="onRefineExcludedLibToggle(this)">
+          <span class="truncate flex-1" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+          ${checked ? '<i class="fa-solid fa-ban text-[10px] text-rose-500 shrink-0"></i>' : ''}
+        </label>
+      `;
+    }).join('');
+    updateRefineExcludedBadges();
+  }
+
+  window.onRefineExcludedLibToggle = function(cb) {
+    if (!cb) return;
+    const val = String(cb.value || '').trim();
+    const libName = String(cb.dataset.libName || '').trim();
+    if (cb.checked) {
+      if (val) refineExcludedSet.add(val);
+    } else {
+      Array.from(refineExcludedSet).forEach(existing => {
+        const low = String(existing).trim().toLowerCase();
+        if (low === val.toLowerCase() || (libName && low === libName.toLowerCase())) {
+          refineExcludedSet.delete(existing);
+        }
+      });
+    }
+    renderRefineExcludedGrid();
+  };
+
+  window.clearRefineExcludedLibraries = function() {
+    refineExcludedSet.clear();
+    renderRefineExcludedGrid();
+  };
+
+  async function loadRefineLibraries() {
+    for (const url of ['/api/refiner/libraries', '/api/dedupe/libraries', '/api/gaps/libraries']) {
+      try {
+        const resp = await fetch(url + '?_t=' + Date.now(), { cache: 'no-store' });
+        if (!resp.ok) continue;
+        const json = await resp.json();
+        const rows = Array.isArray(json.data) ? json.data : (Array.isArray(json.libraries) ? json.libraries : []);
+        if (rows.length) {
+          refineLibrariesCache = rows;
+          return rows;
+        }
+      } catch (e) {}
+    }
+    return refineLibrariesCache;
+  }
+
+  window.openRefineConfigModal = async function(focusSection) {
     const modal = document.getElementById('refineConfigModal');
     const shell = document.getElementById('refineConfigShell');
     if (!modal || !shell) return;
@@ -263,7 +362,11 @@ function badgeHdr(range) {
     void modal.offsetWidth;
     modal.classList.remove('opacity-0');
     shell.classList.remove('scale-95');
-    await Promise.all([loadRefineConfigModal(), loadRefineTransferStatus()]);
+    await Promise.all([loadRefineLibraries(), loadRefineConfigModal(), loadRefineTransferStatus()]);
+    renderRefineExcludedGrid();
+    if (focusSection === 'excluded') {
+      document.getElementById('refineExcludedLibrariesSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   };
 
   window.closeRefineConfigModal = function() {
@@ -301,6 +404,10 @@ function badgeHdr(range) {
       document.querySelectorAll('#refineConfigForm input[name="preferred_codec"]').forEach(cb => {
         cb.checked = codecs.includes(cb.value.toLowerCase());
       });
+
+      refineExcludedSet = new Set(Array.isArray(c.excluded_libraries) ? c.excluded_libraries.map(s => String(s).trim()).filter(Boolean) : []);
+      updateRefineExcludedBadges();
+      if (refineLibrariesCache.length) renderRefineExcludedGrid();
 
       const tsEl = document.getElementById('refineConfigUpdatedAt');
       if (tsEl) {
@@ -380,6 +487,7 @@ function badgeHdr(range) {
       batch_size_115: Math.max(1, parseInt(document.getElementById('cfgBatchSize115')?.value || '5', 10) || 5),
       default_dry_run: Boolean(document.getElementById('cfgDefaultDryRun')?.checked),
       target_115_cid: (document.getElementById('cfgTarget115Cid')?.value || '').trim(),
+      excluded_libraries: Array.from(refineExcludedSet),
     };
     try {
       const resp = await fetch('/api/refiner/config', {
@@ -389,8 +497,10 @@ function badgeHdr(range) {
       });
       const json = await resp.json();
       if (resp.ok && json.status === 'success') {
-        configToast('success', '洗版策略已保存');
+        configToast('success', '洗版策略与屏蔽库已保存并生效');
         await loadRefineConfigModal();
+        renderRefineExcludedGrid();
+        window.dispatchEvent(new CustomEvent('refine-config-saved', { detail: payload }));
       } else {
         configToast('error', '保存失败: ' + (json.message || json.error || resp.statusText));
       }
@@ -401,6 +511,7 @@ function badgeHdr(range) {
   };
 
   document.addEventListener('DOMContentLoaded', () => {
+    loadRefineConfigModal().catch(() => {});
     try {
       const qs = new URLSearchParams(location.search || '');
       if (qs.get('settings') === '1' || location.hash === '#settings') {

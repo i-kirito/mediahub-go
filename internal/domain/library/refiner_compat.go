@@ -38,7 +38,8 @@ type RefinerSubscribeReview struct {
 // MountRefinerCompatRoutes mounts all 26 legacy Refiner routes inside library.MountRoutes.
 // Caller applies CSRF + RequireAdmin middleware.
 func (s *Service) MountRefinerCompatRoutes(r chi.Router) {
-	// Scan & Items (4)
+	// Scan & Items (5)
+	r.Get("/api/refiner/libraries", s.handleRefinerLibraries)
 	r.Get("/api/refiner/scan/status", s.handleRefinerScanStatus)
 	r.Post("/api/refiner/scan/start", s.handleRefinerScanStart)
 	r.Get("/api/refiner/scan/items", s.handleRefinerScanItems)
@@ -257,6 +258,29 @@ func (s *Service) handleRefinerScanStart(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// handleRefinerLibraries returns the Emby/FBZ virtual folders for the refiner
+// library-exclusion picker (accessible to any user with refine permission).
+func (s *Service) handleRefinerLibraries(w http.ResponseWriter, r *http.Request) {
+	if s.emby == nil || !s.emby.Configured() {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": []any{}})
+		return
+	}
+	folders, err := s.emby.GetVirtualFolders(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": []any{}, "message": err.Error()})
+		return
+	}
+	out := make([]map[string]any, 0, len(folders))
+	for _, f := range folders {
+		out = append(out, map[string]any{
+			"id":              f.ID,
+			"name":            f.Name,
+			"collection_type": f.CollectionType,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": out})
+}
+
 // handleRefinerScanItems serves the quality-wash list. The page reads
 // data.items / data.total / data.summary and renders item.emby_id / item.name /
 // item.quality_score, so the envelope must match that contract (it previously
@@ -273,17 +297,21 @@ func (s *Service) handleRefinerScanItems(w http.ResponseWriter, r *http.Request)
 	}
 	pageSize = clampLimit(pageSize, 30, maxPageLimit)
 
+	cfg, _ := s.GetRefinerConfig(r.Context())
+	excludedTokens := s.resolveExcludedLibraryTokens(r.Context(), cfg.ExcludedLibraries)
+
 	query := RefinerScanQuery{
-		MinScore:   parseIntQuery(r, "min_score", 0),
-		MaxScore:   refinerScanMaxScore(r),
-		Resolution: strings.ToLower(strings.TrimSpace(q.Get("resolution"))),
-		VideoCodec: strings.ToLower(strings.TrimSpace(q.Get("video_codec"))),
-		VideoRange: strings.ToLower(strings.TrimSpace(q.Get("video_range"))),
-		Anomaly:    strings.ToLower(strings.TrimSpace(q.Get("anomaly"))),
-		Search:     firstNonEmpty(q.Get("search"), q.Get("q")),
-		SortDesc:   strings.EqualFold(strings.TrimSpace(q.Get("sort_order")), "desc"),
-		Limit:      pageSize,
-		Offset:     (page - 1) * pageSize,
+		MinScore:          parseIntQuery(r, "min_score", 0),
+		MaxScore:          refinerScanMaxScore(r),
+		Resolution:        strings.ToLower(strings.TrimSpace(q.Get("resolution"))),
+		VideoCodec:        strings.ToLower(strings.TrimSpace(q.Get("video_codec"))),
+		VideoRange:        strings.ToLower(strings.TrimSpace(q.Get("video_range"))),
+		Anomaly:           strings.ToLower(strings.TrimSpace(q.Get("anomaly"))),
+		Search:            firstNonEmpty(q.Get("search"), q.Get("q")),
+		SortDesc:          strings.EqualFold(strings.TrimSpace(q.Get("sort_order")), "desc"),
+		Limit:             pageSize,
+		Offset:            (page - 1) * pageSize,
+		ExcludedLibraries: excludedTokens,
 	}
 
 	items, total, err := s.store.ListRefinerScanItems(r.Context(), query)
@@ -291,7 +319,7 @@ func (s *Service) handleRefinerScanItems(w http.ResponseWriter, r *http.Request)
 		writeDomainError(w, err)
 		return
 	}
-	summary, err := s.store.RefinerScanSummary(r.Context())
+	summary, err := s.store.RefinerScanSummaryFiltered(r.Context(), excludedTokens)
 	if err != nil {
 		writeDomainError(w, err)
 		return

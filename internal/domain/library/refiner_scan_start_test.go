@@ -164,3 +164,67 @@ func TestRefinerScanStartEmbyUnconfigured(t *testing.T) {
 		t.Fatalf("unexpected error body: %s", rec.Body.String())
 	}
 }
+
+func TestRefinerExcludedLibrariesQueryAndPrune(t *testing.T) {
+	mgr := openTestDB(t)
+	ctx := context.Background()
+	emby := &slowEmby{
+		fakeEmby: fakeEmby{configured: true},
+		release:  make(chan struct{}),
+		items: []EmbyMediaItem{
+			{ID: "keep-1", Name: "正经电影", Type: "Movie", Path: "华语电影/正经电影.strm"},
+		},
+	}
+	close(emby.release)
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithEmbyClient(emby))
+
+	// Seed legacy rows including one from an excluded library where library_name was blank.
+	if err := svc.store.UpsertRefinerItems(ctx, []RefinerItem{
+		{ItemID: "keep-1", Title: "正经电影", MediaType: "Movie", FilePath: "华语电影/正经电影.strm", Resolution: "1080p", VideoCodec: "hevc", Score: 70},
+		{ItemID: "adult-1", Title: "涩涩片", MediaType: "Movie", FilePath: "小姐姐/ABC-001.strm", Resolution: "1080p", VideoCodec: "h264", Score: 40},
+		{ItemID: "adult-2", Title: "里番片", MediaType: "Movie", LibraryID: "lib-lifan", LibraryName: "里番", FilePath: "里番/01.strm", Resolution: "720p", VideoCodec: "h264", Score: 30},
+	}); err != nil {
+		t.Fatalf("seed refiner_items: %v", err)
+	}
+	if _, err := svc.SaveRefinerConfig(ctx, RefinerConfig{
+		TargetQuality:     "2160p",
+		MinScoreThreshold: 110,
+		ExcludedLibraries: []string{"小姐姐", "lib-lifan"},
+	}); err != nil {
+		t.Fatalf("SaveRefinerConfig: %v", err)
+	}
+
+	router := chi.NewRouter()
+	svc.MountRoutes(router)
+	rec := doJSONReq(t, router, http.MethodGet, "/api/refiner/scan/items?page=1&page_size=20", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scan/items status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Status string `json:"status"`
+		Total  int    `json:"total"`
+		Data   struct {
+			Summary RefinerScanSummary `json:"summary"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode scan/items: %v", err)
+	}
+	if resp.Total != 1 || resp.Data.Summary.TotalCount != 1 {
+		t.Fatalf("expected 1 visible item after exclusion, got total=%d summary=%+v", resp.Total, resp.Data.Summary)
+	}
+
+	// ReplaceRefinerItems must prune rows no longer in the scanned result.
+	if err := svc.store.ReplaceRefinerItems(ctx, []RefinerItem{
+		{ItemID: "keep-1", Title: "正经电影", MediaType: "Movie", LibraryName: "华语电影", FilePath: "华语电影/正经电影.strm", Resolution: "1080p", VideoCodec: "hevc", Score: 70},
+	}); err != nil {
+		t.Fatalf("ReplaceRefinerItems: %v", err)
+	}
+	var rawCount int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM refiner_items`).Scan(&rawCount); err != nil {
+		t.Fatal(err)
+	}
+	if rawCount != 1 {
+		t.Fatalf("expected ReplaceRefinerItems to prune stale rows to 1, got %d", rawCount)
+	}
+}

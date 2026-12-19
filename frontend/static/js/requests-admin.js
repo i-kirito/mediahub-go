@@ -630,7 +630,7 @@ document.addEventListener('keydown', event => {
                 perms.includes('*') ||
                 perms.includes('requests_approve')
             );
-            const canManage = Boolean(canApprove || perms.includes('requests_admin'));
+            const canManage = Boolean(options.canManageRequests || canApprove || perms.includes('requests_admin'));
             return {
             canApproveRequests: canApprove,
             isAdmin: isAdmin,

@@ -1,5 +1,11 @@
 {# Unified MediaHub action buttons for Refine pages #}
 <div class="flex flex-wrap items-center gap-2" role="group" aria-label="洗版功能">
+  <button type="button" aria-label="屏蔽媒体库" onclick="openRefineConfigModal('excluded')"
+          class="h-10 px-3.5 inline-flex items-center gap-1.5 rounded-xl text-[13px] font-bold transition-all active:scale-95 border text-gray-700 dark:text-gray-200 bg-gray-100/90 hover:bg-gray-200/90 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] border-gray-200/70 dark:border-white/10">
+    <i class="fa-solid fa-ban text-[12px] text-rose-500 dark:text-rose-400" aria-hidden="true"></i>
+    <span>屏蔽库</span>
+    <span id="refineExcludedLibCount" class="hidden px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums" style="background: rgba(244,63,94,0.16); color: #f43f5e;">0</span>
+  </button>
   <button type="button" aria-label="洗版历史" onclick="openRefineHistoryModal()"
           class="h-10 px-3.5 inline-flex items-center gap-1.5 rounded-xl text-[13px] font-bold transition-all active:scale-95 border text-gray-700 dark:text-gray-200 bg-gray-100/90 hover:bg-gray-200/90 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] border-gray-200/70 dark:border-white/10">
     <i class="fa-solid fa-clock-rotate-left text-[12px] text-indigo-500 dark:text-indigo-400" aria-hidden="true"></i>

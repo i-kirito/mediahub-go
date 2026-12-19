@@ -159,6 +159,49 @@ func (s *Service) ListRefinerItems(ctx context.Context, filter RefinerItemFilter
 	}, nil
 }
 
+// resolveExcludedLibraryTokens expands configured excluded library entries (IDs or names)
+// with both their virtual-folder ID and Name so query-time filtering works even on legacy
+// rows where library_name was blank and only file_path carries the library prefix.
+func (s *Service) resolveExcludedLibraryTokens(ctx context.Context, excluded []string) []string {
+	tokens := normalizeExcludedTokens(excluded)
+	if len(tokens) == 0 {
+		return nil
+	}
+	if s.emby == nil || !s.emby.Configured() {
+		return tokens
+	}
+	folders, err := s.emby.GetVirtualFolders(ctx)
+	if err != nil || len(folders) == 0 {
+		return tokens
+	}
+	tokenSet := make(map[string]struct{}, len(tokens)*2)
+	for _, t := range tokens {
+		tokenSet[t] = struct{}{}
+	}
+	expanded := append([]string(nil), tokens...)
+	for _, lib := range folders {
+		id := strings.ToLower(strings.TrimSpace(lib.ID))
+		name := strings.ToLower(strings.TrimSpace(lib.Name))
+		_, idHit := tokenSet[id]
+		_, nameHit := tokenSet[name]
+		if idHit || nameHit {
+			if id != "" {
+				if _, ok := tokenSet[id]; !ok {
+					tokenSet[id] = struct{}{}
+					expanded = append(expanded, id)
+				}
+			}
+			if name != "" {
+				if _, ok := tokenSet[name]; !ok {
+					tokenSet[name] = struct{}{}
+					expanded = append(expanded, name)
+				}
+			}
+		}
+	}
+	return expanded
+}
+
 func (s *Service) syncRefinerItemsFromEmby(ctx context.Context) error {
 	return s.syncRefinerItemsFromEmbyEx(ctx, nil, nil)
 }
@@ -196,11 +239,16 @@ func (s *Service) syncRefinerItemsFromEmbyEx(ctx context.Context, excludedOverri
 	targetTier := resolutionTier(cfg.TargetQuality)
 	var out []RefinerItem
 	scanned := 0
-	scanErr := s.scanEmbyLibraries(ctx, excluded, nil, []string{"Movie", "Episode"}, func(_ EmbyLibrary, q EmbyItemQuery) error {
+	scanErr := s.scanEmbyLibraries(ctx, excluded, nil, []string{"Movie", "Episode"}, func(lib EmbyLibrary, q EmbyItemQuery) error {
 		return s.forEachEmbyItemPage(ctx, q, func(page []EmbyMediaItem) error {
 			for i := range page {
 				it := page[i]
-				if _, skip := excluded[strings.ToLower(strings.TrimSpace(it.LibraryName))]; skip {
+				libName := fallbackString(it.LibraryName, lib.Name)
+				libID := fallbackString(lib.ID, it.LibraryID)
+				if _, skip := excluded[strings.ToLower(strings.TrimSpace(libName))]; skip {
+					continue
+				}
+				if _, skip := excluded[strings.ToLower(strings.TrimSpace(libID))]; skip {
 					continue
 				}
 				if _, skip := excluded[strings.ToLower(strings.TrimSpace(it.LibraryID))]; skip {
@@ -218,8 +266,8 @@ func (s *Service) syncRefinerItemsFromEmbyEx(ctx context.Context, excludedOverri
 					ItemID:           it.ID,
 					Title:            it.Name,
 					MediaType:        fallbackString(it.Type, "Movie"),
-					LibraryID:        it.LibraryID,
-					LibraryName:      it.LibraryName,
+					LibraryID:        libID,
+					LibraryName:      libName,
 					TMDBID:           tmdbStr,
 					FilePath:         qa.FilePath,
 					DirPath:          qa.DirPath,
@@ -248,7 +296,7 @@ func (s *Service) syncRefinerItemsFromEmbyEx(ctx context.Context, excludedOverri
 	if scanErr != nil {
 		return fmt.Errorf("list emby items for refiner: %w", scanErr)
 	}
-	if err := s.store.UpsertRefinerItems(ctx, out); err != nil {
+	if err := s.store.ReplaceRefinerItems(ctx, out); err != nil {
 		return err
 	}
 	if progress != nil {

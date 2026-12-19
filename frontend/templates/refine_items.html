@@ -16,6 +16,71 @@
     box-shadow: 0 8px 28px -12px rgba(0, 0, 0, 0.45);
   }
 
+  .refine-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+  .refine-kpi-grid #kpi-anomaly {
+    grid-column: span 2 / span 2;
+  }
+  @media (min-width: 640px) {
+    .refine-kpi-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .refine-kpi-grid #kpi-anomaly {
+      grid-column: auto;
+    }
+  }
+  @media (min-width: 1024px) {
+    .refine-kpi-grid {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 0.875rem;
+    }
+    .refine-kpi-grid #kpi-anomaly {
+      grid-column: auto;
+    }
+  }
+
+  .refine-kpi-icon {
+    width: 1.85rem;
+    height: 1.85rem;
+    border-radius: 0.55rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.75rem;
+    flex-shrink: 0;
+  }
+  .refine-kpi-icon--indigo { background: rgba(99, 102, 241, 0.12); color: #6366f1; }
+  .refine-kpi-icon--purple { background: rgba(168, 85, 247, 0.12); color: #a855f7; }
+  .refine-kpi-icon--emerald { background: rgba(16, 185, 129, 0.12); color: #10b981; }
+  .refine-kpi-icon--sky { background: rgba(14, 165, 233, 0.12); color: #0ea5e9; }
+  .refine-kpi-icon--rose { background: rgba(244, 63, 94, 0.12); color: #f43f5e; }
+  html.dark .refine-kpi-icon--indigo { background: rgba(99, 102, 241, 0.18); color: #a5b4fc; }
+  html.dark .refine-kpi-icon--purple { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
+  html.dark .refine-kpi-icon--emerald { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+  html.dark .refine-kpi-icon--sky { background: rgba(14, 165, 233, 0.18); color: #7dd3fc; }
+  html.dark .refine-kpi-icon--rose { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
+
+  .refine-kpi-track {
+    width: 100%;
+    height: 6px;
+    border-radius: 9999px;
+    margin-top: 0.65rem;
+    overflow: hidden;
+    background: rgba(148, 163, 184, 0.18);
+  }
+  html.dark .refine-kpi-track {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .refine-kpi-track--rose {
+    background: rgba(244, 63, 94, 0.15);
+  }
+  html.dark .refine-kpi-track--rose {
+    background: rgba(244, 63, 94, 0.18);
+  }
+
   .refine-kpi {
     border-radius: 20px;
     border: 1px solid rgba(226, 232, 240, 0.9);
@@ -140,74 +205,74 @@
   <!-- 扫描进度条容器（由 ScanManager 控制显隐） -->
   <div id="scan-progress" class="hidden"></div>
 
-  <!-- 5 格交互式 KPI 统计卡片（点击可直接联动筛选） -->
-  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+  <!-- 5 格交互式 KPI 统计卡片（桌面单行 5 列自适应，点击联动筛选） -->
+  <div class="refine-kpi-grid">
     <div id="kpi-total" class="refine-kpi p-4" onclick="applyKpiFilter('reset')">
       <div class="flex items-center justify-between gap-2 mb-2">
-        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">媒体总量</span>
-        <span class="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 flex items-center justify-center text-xs"><i class="fa-solid fa-layer-group"></i></span>
+        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400 truncate">媒体总量</span>
+        <span class="refine-kpi-icon refine-kpi-icon--indigo"><i class="fa-solid fa-layer-group"></i></span>
       </div>
       <div class="flex items-baseline justify-between gap-2">
         <span id="totalCount" class="text-2xl font-black text-gray-900 dark:text-white tabular-nums">-</span>
         <span id="totalCountPct" class="text-[11px] font-bold text-indigo-500 tabular-nums">100%</span>
       </div>
-      <div class="w-full h-1.5 bg-gray-100 dark:bg-white/5 rounded-full mt-2.5 overflow-hidden">
+      <div class="refine-kpi-track">
         <div id="totalCountBar" class="h-full bg-indigo-500 rounded-full transition-all duration-500" style="width:0%"></div>
       </div>
     </div>
 
     <div id="kpi-4k" class="refine-kpi p-4" onclick="applyKpiFilter('4k')">
       <div class="flex items-center justify-between gap-2 mb-2">
-        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">4K 超高清</span>
-        <span class="w-7 h-7 rounded-lg bg-purple-50 dark:bg-purple-500/15 text-purple-500 dark:text-purple-400 flex items-center justify-center text-xs"><i class="fa-solid fa-tv"></i></span>
+        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400 truncate">4K 超高清</span>
+        <span class="refine-kpi-icon refine-kpi-icon--purple"><i class="fa-solid fa-tv"></i></span>
       </div>
       <div class="flex items-baseline justify-between gap-2">
         <span id="res4k" class="text-2xl font-black text-gray-900 dark:text-white tabular-nums">-</span>
         <span id="res4kPct" class="text-[11px] font-bold text-purple-500 tabular-nums">0%</span>
       </div>
-      <div class="w-full h-1.5 bg-gray-100 dark:bg-white/5 rounded-full mt-2.5 overflow-hidden">
+      <div class="refine-kpi-track">
         <div id="res4kBar" class="h-full bg-purple-500 rounded-full transition-all duration-500" style="width:0%"></div>
       </div>
     </div>
 
     <div id="kpi-hevc" class="refine-kpi p-4" onclick="applyKpiFilter('hevc')">
       <div class="flex items-center justify-between gap-2 mb-2">
-        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">HEVC 编码</span>
-        <span class="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 flex items-center justify-center text-xs"><i class="fa-solid fa-file-video"></i></span>
+        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400 truncate">HEVC 编码</span>
+        <span class="refine-kpi-icon refine-kpi-icon--emerald"><i class="fa-solid fa-file-video"></i></span>
       </div>
       <div class="flex items-baseline justify-between gap-2">
         <span id="codecHevc" class="text-2xl font-black text-gray-900 dark:text-white tabular-nums">-</span>
         <span id="codecHevcPct" class="text-[11px] font-bold text-emerald-500 tabular-nums">0%</span>
       </div>
-      <div class="w-full h-1.5 bg-gray-100 dark:bg-white/5 rounded-full mt-2.5 overflow-hidden">
+      <div class="refine-kpi-track">
         <div id="codecHevcBar" class="h-full bg-emerald-500 rounded-full transition-all duration-500" style="width:0%"></div>
       </div>
     </div>
 
     <div id="kpi-sdr" class="refine-kpi p-4" onclick="applyKpiFilter('sdr')">
       <div class="flex items-center justify-between gap-2 mb-2">
-        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">SDR 动态范围</span>
-        <span class="w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-500/15 text-sky-500 dark:text-sky-400 flex items-center justify-center text-xs"><i class="fa-solid fa-sun"></i></span>
+        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400 truncate">SDR 动态范围</span>
+        <span class="refine-kpi-icon refine-kpi-icon--sky"><i class="fa-solid fa-sun"></i></span>
       </div>
       <div class="flex items-baseline justify-between gap-2">
         <span id="hdrSdr" class="text-2xl font-black text-gray-900 dark:text-white tabular-nums">-</span>
         <span id="hdrSdrPct" class="text-[11px] font-bold text-sky-500 tabular-nums">0%</span>
       </div>
-      <div class="w-full h-1.5 bg-gray-100 dark:bg-white/5 rounded-full mt-2.5 overflow-hidden">
+      <div class="refine-kpi-track">
         <div id="hdrSdrBar" class="h-full bg-sky-500 rounded-full transition-all duration-500" style="width:0%"></div>
       </div>
     </div>
 
-    <div id="kpi-anomaly" class="refine-kpi p-4 col-span-2 sm:col-span-1" onclick="applyKpiFilter('anomaly')">
+    <div id="kpi-anomaly" class="refine-kpi p-4" onclick="applyKpiFilter('anomaly')">
       <div class="flex items-center justify-between gap-2 mb-2">
-        <span class="text-[11px] font-bold text-rose-500 dark:text-rose-400">异常 / 待探测</span>
-        <span class="w-7 h-7 rounded-lg bg-rose-50 dark:bg-rose-500/15 text-rose-500 dark:text-rose-400 flex items-center justify-center text-xs"><i class="fa-solid fa-triangle-exclamation"></i></span>
+        <span class="text-[11px] font-bold text-rose-500 dark:text-rose-400 truncate">异常 / 待探测</span>
+        <span class="refine-kpi-icon refine-kpi-icon--rose"><i class="fa-solid fa-triangle-exclamation"></i></span>
       </div>
       <div class="flex items-baseline justify-between gap-2">
         <span id="totalAnomaly" class="text-2xl font-black text-rose-500 dark:text-rose-400 tabular-nums">-</span>
         <span id="totalAnomalyPct" class="text-[11px] font-bold text-rose-500 tabular-nums">0%</span>
       </div>
-      <div class="w-full h-1.5 bg-rose-100 dark:bg-rose-500/15 rounded-full mt-2.5 overflow-hidden">
+      <div class="refine-kpi-track refine-kpi-track--rose">
         <div id="totalAnomalyBar" class="h-full bg-rose-500 rounded-full transition-all duration-500" style="width:0%"></div>
       </div>
     </div>
@@ -921,5 +986,10 @@
       }
     }
   }
+
+  window.addEventListener('refine-config-saved', () => {
+    currentPage = 1;
+    loadItems();
+  });
 </script>
 {% endblock %}

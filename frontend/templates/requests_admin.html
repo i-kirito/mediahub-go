@@ -506,7 +506,8 @@
 
 {% block content %}
 {% set can_approve_requests = is_admin or 'all' in user_permissions or 'requests_approve' in user_permissions %}
-<div x-data="adminApp({canApproveRequests: {{ can_approve_requests | tojson }}, isAdmin: {{ is_admin | tojson }}, userPermissions: {{ user_permissions | tojson }}})" x-init="init()" @fbz-sync-updated="loadData()" class="w-full max-w-[1600px] mx-auto py-4 pb-32 px-4 sm:px-6 md:px-8 space-y-4 md:space-y-6">
+{% set can_manage_requests = can_approve_requests or 'requests_admin' in user_permissions %}
+<div x-data="adminApp({canApproveRequests: {{ can_approve_requests | tojson }}, canManageRequests: {{ can_manage_requests | tojson }}, isAdmin: {{ is_admin | tojson }}})" x-init="init()" @fbz-sync-updated="loadData()" class="w-full max-w-[1600px] mx-auto py-4 pb-32 px-4 sm:px-6 md:px-8 space-y-4 md:space-y-6">
     
     <!-- 标题栏 - 固定在内容区域顶部 -->
     <div class="ep-req-header apple-card flex flex-col xl:flex-row xl:items-center justify-between gap-5 w-full mb-2 p-5 md:p-6 sticky top-[72px] z-30 bg-white/95 dark:bg-gray-800/95 backdrop-blur-xl border-b border-gray-200/50 dark:border-white/5 sticky-header">
@@ -1716,6 +1717,6 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v=request-admin-ui-fix-20261219b"></script>
+<script src="/static/js/requests-admin.js?v=request-admin-ui-fix-20261219c"></script>
 <script src="/static/js/request-ai-assistant.js?v=request-ai-v1.1.2-multisource"></script>
 {% endblock %}

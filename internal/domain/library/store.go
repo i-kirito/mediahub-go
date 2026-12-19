@@ -1172,6 +1172,103 @@ func (s *Store) UpsertRefinerItems(ctx context.Context, items []RefinerItem) err
 	return tx.Commit()
 }
 
+// ReplaceRefinerItems replaces the full refiner index in one transaction while
+// preserving existing cloud115_file_id / cloud115_cid bindings on retained items.
+// Stale items (deleted from Emby or belonging to newly excluded libraries) are pruned.
+func (s *Store) ReplaceRefinerItems(ctx context.Context, items []RefinerItem) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		next := make(map[string]RefinerItem, len(items))
+		for _, it := range items {
+			if prev, ok := s.memRefinerItems[it.ItemID]; ok {
+				if it.Cloud115FileID == "" {
+					it.Cloud115FileID = prev.Cloud115FileID
+				}
+				if it.Cloud115CID == "" {
+					it.Cloud115CID = prev.Cloud115CID
+				}
+			}
+			it.UpdatedAt = nowStr
+			next[it.ItemID] = it
+		}
+		s.memRefinerItems = next
+		s.memMu.Unlock()
+		return nil
+	}
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin replace refiner_items: %w", err)
+	}
+	defer tx.Rollback()
+
+	if len(items) == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM refiner_items`); err != nil {
+			return fmt.Errorf("clear refiner_items: %w", err)
+		}
+		return tx.Commit()
+	}
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO refiner_items (
+			item_id, title, media_type, library_id, library_name, tmdb_id,
+			file_path, dir_path, is_strm, storage_type, cloud115_file_id, cloud115_cid,
+			resolution, video_codec, audio_codec, bitrate, size_bytes,
+			has_hdr, has_dovi, current_quality, target_quality, score,
+			upgrade_candidate, status, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(item_id) DO UPDATE SET
+			title = excluded.title,
+			media_type = excluded.media_type,
+			library_id = excluded.library_id,
+			library_name = excluded.library_name,
+			tmdb_id = excluded.tmdb_id,
+			file_path = excluded.file_path,
+			dir_path = excluded.dir_path,
+			is_strm = excluded.is_strm,
+			storage_type = excluded.storage_type,
+			cloud115_file_id = CASE WHEN excluded.cloud115_file_id <> '' THEN excluded.cloud115_file_id ELSE refiner_items.cloud115_file_id END,
+			cloud115_cid = CASE WHEN excluded.cloud115_cid <> '' THEN excluded.cloud115_cid ELSE refiner_items.cloud115_cid END,
+			resolution = excluded.resolution,
+			video_codec = excluded.video_codec,
+			audio_codec = excluded.audio_codec,
+			bitrate = excluded.bitrate,
+			size_bytes = excluded.size_bytes,
+			has_hdr = excluded.has_hdr,
+			has_dovi = excluded.has_dovi,
+			current_quality = excluded.current_quality,
+			target_quality = excluded.target_quality,
+			score = excluded.score,
+			upgrade_candidate = excluded.upgrade_candidate,
+			status = excluded.status,
+			updated_at = excluded.updated_at
+	`)
+	if err != nil {
+		return fmt.Errorf("prepare replace refiner_items: %w", err)
+	}
+	defer stmt.Close()
+
+	for _, it := range items {
+		if _, err := stmt.ExecContext(ctx,
+			it.ItemID, it.Title, it.MediaType, it.LibraryID, it.LibraryName, it.TMDBID,
+			it.FilePath, it.DirPath, boolToInt(it.IsSTRM), it.StorageType, it.Cloud115FileID, it.Cloud115CID,
+			it.Resolution, it.VideoCodec, it.AudioCodec, it.Bitrate, it.SizeBytes,
+			boolToInt(it.HasHDR), boolToInt(it.HasDoVi), it.CurrentQuality, it.TargetQuality, it.Score,
+			boolToInt(it.UpgradeCandidate), it.Status, nowStr,
+		); err != nil {
+			return fmt.Errorf("replace refiner_item %s: %w", it.ItemID, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM refiner_items WHERE updated_at <> ?`, nowStr); err != nil {
+		return fmt.Errorf("prune stale refiner_items: %w", err)
+	}
+	return tx.Commit()
+}
+
 func (s *Store) GetRefinerItem(ctx context.Context, itemID string) (RefinerItem, error) {
 	if err := s.EnsureSchema(ctx); err != nil {
 		return RefinerItem{}, err
@@ -1218,16 +1315,67 @@ func (s *Store) GetRefinerItem(ctx context.Context, itemID string) (RefinerItem,
 // It mirrors the legacy Media Refiner "scan result" contract rather than the
 // generic /api/refiner/items listing.
 type RefinerScanQuery struct {
-	MinScore   int
-	MaxScore   int
-	Resolution string
-	VideoCodec string
-	VideoRange string
-	Anomaly    string
-	Search     string
-	SortDesc   bool
-	Limit      int
-	Offset     int
+	MinScore          int
+	MaxScore          int
+	Resolution        string
+	VideoCodec        string
+	VideoRange        string
+	Anomaly           string
+	Search            string
+	SortDesc          bool
+	Limit             int
+	Offset            int
+	ExcludedLibraries []string
+}
+
+func normalizeExcludedTokens(excluded []string) []string {
+	if len(excluded) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(excluded))
+	out := make([]string, 0, len(excluded))
+	for _, raw := range excluded {
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if norm == "" {
+			continue
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
+}
+
+func refinerItemExcluded(it RefinerItem, tokens []string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	libID := strings.ToLower(strings.TrimSpace(it.LibraryID))
+	libName := strings.ToLower(strings.TrimSpace(it.LibraryName))
+	fp := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(it.FilePath), "\\", "/"))
+	for _, t := range tokens {
+		if libID != "" && libID == t {
+			return true
+		}
+		if libName != "" && libName == t {
+			return true
+		}
+		if fp != "" && (strings.HasPrefix(fp, t+"/") || strings.Contains(fp, "/"+t+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendRefinerExclusionSQL(tokens []string, where *[]string, args *[]any) {
+	for _, t := range tokens {
+		*where = append(*where,
+			"(LOWER(COALESCE(library_id,'')) <> ? AND LOWER(COALESCE(library_name,'')) <> ? AND LOWER(REPLACE(COALESCE(file_path,''), '\\', '/')) NOT LIKE ? AND LOWER(REPLACE(COALESCE(file_path,''), '\\', '/')) NOT LIKE ?)",
+		)
+		*args = append(*args, t, t, t+"/%", "%/"+t+"/%")
+	}
 }
 
 // RefinerScanSummary feeds the quality-wash stat cards.
@@ -1304,12 +1452,17 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 		maxScore = 100
 	}
 
+	excludedTokens := normalizeExcludedTokens(q.ExcludedLibraries)
+
 	if !s.hasSQL() {
 		s.memMu.RLock()
 		defer s.memMu.RUnlock()
 		searchLower := strings.ToLower(strings.TrimSpace(q.Search))
 		matched := make([]RefinerItem, 0)
 		for _, it := range s.memRefinerItems {
+			if refinerItemExcluded(it, excludedTokens) {
+				continue
+			}
 			if it.Score < minScore || it.Score > maxScore {
 				continue
 			}
@@ -1394,6 +1547,7 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 		pat := "%" + search + "%"
 		args = append(args, pat, pat)
 	}
+	appendRefinerExclusionSQL(excludedTokens, &where, &args)
 	clause := " WHERE " + strings.Join(where, " AND ")
 
 	var total int
@@ -1447,6 +1601,11 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 
 // RefinerScanSummary aggregates the quality-wash stat cards over the whole index.
 func (s *Store) RefinerScanSummary(ctx context.Context) (RefinerScanSummary, error) {
+	return s.RefinerScanSummaryFiltered(ctx, nil)
+}
+
+// RefinerScanSummaryFiltered aggregates stat cards while excluding configured libraries.
+func (s *Store) RefinerScanSummaryFiltered(ctx context.Context, excluded []string) (RefinerScanSummary, error) {
 	out := RefinerScanSummary{
 		ResolutionDist: map[string]int{},
 		CodecDist:      map[string]int{},
@@ -1455,11 +1614,15 @@ func (s *Store) RefinerScanSummary(ctx context.Context) (RefinerScanSummary, err
 	if err := s.EnsureSchema(ctx); err != nil {
 		return out, err
 	}
+	excludedTokens := normalizeExcludedTokens(excluded)
 	if !s.hasSQL() {
 		s.memMu.RLock()
 		defer s.memMu.RUnlock()
-		out.TotalCount = len(s.memRefinerItems)
 		for _, it := range s.memRefinerItems {
+			if refinerItemExcluded(it, excludedTokens) {
+				continue
+			}
+			out.TotalCount++
 			out.ResolutionDist[refinerResolutionGroup(it.Resolution)]++
 			if g := refinerCodecGroup(it.VideoCodec); g != "" {
 				out.CodecDist[g]++
@@ -1471,6 +1634,13 @@ func (s *Store) RefinerScanSummary(ctx context.Context) (RefinerScanSummary, err
 		}
 		return out, nil
 	}
+	var where []string
+	var args []any
+	appendRefinerExclusionSQL(excludedTokens, &where, &args)
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
 	var total, c4k, c1080, c720, chevc, chdr, cdv, canomaly int
 	err := s.reader.QueryRowContext(ctx, `
 		SELECT COUNT(1),
@@ -1481,7 +1651,7 @@ func (s *Store) RefinerScanSummary(ctx context.Context) (RefinerScanSummary, err
 		       COALESCE(SUM(CASE WHEN has_hdr = 1 THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN has_dovi = 1 THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN `+refinerAnomalySQL+` THEN 1 ELSE 0 END), 0)
-		FROM refiner_items`).Scan(&total, &c4k, &c1080, &c720, &chevc, &chdr, &cdv, &canomaly)
+		FROM refiner_items`+clause, args...).Scan(&total, &c4k, &c1080, &c720, &chevc, &chdr, &cdv, &canomaly)
 	if err != nil {
 		return out, fmt.Errorf("summarise refiner_items: %w", err)
 	}
