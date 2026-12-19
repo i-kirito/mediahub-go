@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -389,7 +391,11 @@ func (h *proxyPWAHandler) proxyEmbyImageStatus(w http.ResponseWriter, r *http.Re
 func writeProxyImage(w http.ResponseWriter, img cachedImage, cache, cacheControl string) {
 	w.Header().Set("Content-Type", img.contentType)
 	w.Header().Set("Cache-Control", cacheControl)
-	w.Header().Set("X-Proxy-Cache", cache)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	if cache != "" {
+		w.Header().Set("X-Proxy-Cache", cache)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(img.body)
 }
@@ -429,25 +435,58 @@ func (h *proxyPWAHandler) fetchProxyImage(ctx context.Context, path string) (cac
 		return cachedImage{}, resp.StatusCode
 	}
 	defer resp.Body.Close()
-	return readProxyImage(resp, false)
+	return readProxyImage(resp)
 }
 
-func readProxyImage(resp *http.Response, requireImageType bool) (cachedImage, int) {
+func readProxyImage(resp *http.Response) (cachedImage, int) {
 	if resp.StatusCode != http.StatusOK {
 		return cachedImage{}, resp.StatusCode
 	}
-	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
-		if requireImageType {
-			return cachedImage{}, 0
-		}
-		ct = "image/jpeg"
+	ct := proxyImageMediaType(resp.Header.Get("Content-Type"))
+	if ct == "" {
+		return cachedImage{}, 0
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProxyImageBytes+1))
-	if err != nil || len(body) == 0 || len(body) > maxProxyImageBytes {
+	if err != nil || len(body) > maxProxyImageBytes || !matchesProxyImageType(ct, body) {
 		return cachedImage{}, 0
 	}
 	return cachedImage{contentType: ct, body: body}, http.StatusOK
+}
+
+func proxyImageMediaType(raw string) string {
+	ct, _, err := mime.ParseMediaType(raw)
+	if err != nil {
+		return ""
+	}
+	switch ct {
+	case "image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/bmp":
+		return ct
+	}
+	return ""
+}
+
+func matchesProxyImageType(ct string, body []byte) bool {
+	if http.DetectContentType(body) == ct {
+		return true
+	}
+	// Go's sniffer does not recognize AVIF. Inspect its first FileTypeBox
+	// for an AVIF major or compatible brand and skip the minor version.
+	if ct != "image/avif" || len(body) < 16 || string(body[4:8]) != "ftyp" {
+		return false
+	}
+	size := binary.BigEndian.Uint32(body[:4])
+	if size < 16 || uint64(size) > uint64(len(body)) || size%4 != 0 {
+		return false
+	}
+	if brand := string(body[8:12]); brand == "avif" || brand == "avis" {
+		return true
+	}
+	for offset := uint32(16); offset < size; offset += 4 {
+		if brand := string(body[offset : offset+4]); brand == "avif" || brand == "avis" {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *proxyPWAHandler) handleProxyItemImage(w http.ResponseWriter, r *http.Request) {
@@ -711,7 +750,7 @@ func (h *proxyPWAHandler) fetchRemoteImage(ctx context.Context, imageURL string)
 		return cachedImage{}, false
 	}
 	defer resp.Body.Close()
-	img, status := readProxyImage(resp, true)
+	img, status := readProxyImage(resp)
 	return img, status == http.StatusOK
 }
 
@@ -780,16 +819,16 @@ func (h *proxyPWAHandler) serveStoredUserAvatar(w http.ResponseWriter, r *http.R
 		return false
 	}
 	meta := avatar[len("data:"):comma]
-	mimeType := strings.SplitN(meta, ";", 2)[0]
-	decoded, err := base64.StdEncoding.DecodeString(avatar[comma+1:])
-	if err != nil || len(decoded) == 0 {
+	ct := proxyImageMediaType(strings.TrimSuffix(meta, ";base64"))
+	if ct == "" {
 		return false
 	}
-	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Cache-Control", "private, max-age=60")
+	decoded, err := base64.StdEncoding.DecodeString(avatar[comma+1:])
+	if err != nil || len(decoded) > maxProxyImageBytes || !matchesProxyImageType(ct, decoded) {
+		return false
+	}
 	w.Header().Set("X-Avatar-Source", "upload")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(decoded)
+	writeProxyImage(w, cachedImage{contentType: ct, body: decoded}, "", "private, max-age=60")
 	return true
 }
 

@@ -2,8 +2,10 @@ package web
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +19,8 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"mediahub-go/internal/platform/config"
+	"mediahub-go/internal/platform/db"
+	"mediahub-go/migrations"
 )
 
 type posterTransport func(*http.Request) (*http.Response, error)
@@ -32,7 +36,7 @@ func gapPosterFixture(transport posterTransport) (*proxyPWAHandler, chi.Router) 
 }
 
 func posterResponse(code int) *http.Response {
-	return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"image/jpeg"}}, Body: io.NopCloser(strings.NewReader("poster"))}
+	return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(tinyTestPNG))}
 }
 
 func TestGapPosterRedirectUsesConfiguredProxyAndCache(t *testing.T) {
@@ -75,7 +79,7 @@ func TestGapPosterRedirectUsesConfiguredProxyAndCache(t *testing.T) {
 			}
 		}
 		resp := posterResponse(http.StatusOK)
-		resp.ContentLength = int64(len("poster"))
+		resp.ContentLength = int64(len(tinyTestPNG))
 		resp.Close = true
 		if err := resp.Write(tunnel); err != nil {
 			t.Error(err)
@@ -107,9 +111,13 @@ func TestGapPosterRedirectUsesConfiguredProxyAndCache(t *testing.T) {
 		req.Header.Set("Cookie", "session=fixture")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK || rec.Body.String() != "poster" ||
-			rec.Header().Get("Content-Type") != "image/jpeg" || rec.Header().Get("X-Proxy-Cache") != cache {
-			t.Fatalf("want %s, got %d %s %s", cache, rec.Code, rec.Header().Get("X-Proxy-Cache"), rec.Body.String())
+		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), tinyTestPNG) ||
+			rec.Header().Get("Content-Type") != "image/png" || rec.Header().Get("X-Proxy-Cache") != cache {
+			t.Fatalf("want %s with PNG, got %d %v", cache, rec.Code, rec.Header())
+		}
+		if rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			rec.Header().Get("Content-Security-Policy") != "default-src 'none'; sandbox" {
+			t.Fatalf("missing image response protections on %s: %v", cache, rec.Header())
 		}
 	}
 	if upstream.Load() != 1 || proxied.Load() != 1 {
@@ -175,6 +183,121 @@ func TestGapPosterRejectsInvalidRedirectResponses(t *testing.T) {
 			}
 			if _, ok := h.cache.get("unversioned:gap-poster:a:w300q78"); ok {
 				t.Fatal("invalid poster was cached")
+			}
+		})
+	}
+}
+
+func TestGapPosterRejectsUntrustedImageContent(t *testing.T) {
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>`
+	for _, test := range []struct {
+		name, contentType, body string
+	}{
+		{"SVG", "image/svg+xml", svg},
+		{"SVG disguised as PNG", "image/png", svg},
+		{"XML SVG disguised as JPEG", "image/jpeg", `<?xml version="1.0"?>` + svg},
+		{"HTML disguised as WebP", "image/webp", "<!DOCTYPE HTML><html><body>fixture</body></html>"},
+		{"SVG disguised as AVIF", "image/avif", svg},
+		{"unlisted image type", "image/tiff", string(tinyTestPNG)},
+		{"malformed media type", "image/png; invalid", string(tinyTestPNG)},
+		{"missing media type", "", string(tinyTestPNG)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			untrusted := func(*http.Request) (*http.Response, error) {
+				resp := posterResponse(http.StatusOK)
+				resp.Header.Set("Content-Type", test.contentType)
+				resp.Body = io.NopCloser(strings.NewReader(test.body))
+				return resp, nil
+			}
+			for _, source := range []string{"Emby", "redirect"} {
+				t.Run(source, func(t *testing.T) {
+					upstream := untrusted
+					if source == "redirect" {
+						upstream = func(*http.Request) (*http.Response, error) {
+							resp := posterResponse(http.StatusFound)
+							resp.Header.Set("Location", "https://image.tmdb.org/t/p/original/poster.jpg")
+							return resp, nil
+						}
+					}
+					h, router := gapPosterFixture(upstream)
+					h.remoteImages.Transport = posterTransport(untrusted)
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/gaps/poster/a", nil))
+					if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/static/img/logo-app.png" {
+						t.Fatalf("untrusted image returned %d %v", rec.Code, rec.Header())
+					}
+					if _, ok := h.cache.get("unversioned:gap-poster:a:w300q78"); ok {
+						t.Fatal("untrusted image was cached")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestReadProxyImageRecognizesRasterMIMEs(t *testing.T) {
+	for _, test := range []struct {
+		contentType, body string
+	}{
+		{"image/jpeg", "\xff\xd8\xff"},
+		{"image/png", string(tinyTestPNG)},
+		{"image/webp", "RIFF\x00\x00\x00\x00WEBPVP"},
+		{"image/gif", "GIF89a"},
+		{"image/bmp", "BM"},
+		{"image/avif", "\x00\x00\x00\x14ftypavif\x00\x00\x00\x00mif1"},
+		{"image/avif", "\x00\x00\x00\x14ftypmsf1\x00\x00\x00\x00avis"},
+	} {
+		t.Run(test.contentType, func(t *testing.T) {
+			resp := posterResponse(http.StatusOK)
+			resp.Header.Set("Content-Type", test.contentType+"; fixture=1")
+			resp.Body = io.NopCloser(strings.NewReader(test.body))
+			img, status := readProxyImage(resp)
+			if status != http.StatusOK || img.contentType != test.contentType || string(img.body) != test.body {
+				t.Fatalf("raster signature rejected: status=%d type=%q", status, img.contentType)
+			}
+		})
+	}
+}
+
+func TestProxyUserImageChecksStoredAvatarContent(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, db.Options{DataDir: t.TempDir(), MediaHubMigrations: migrations.MediaHubFS()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	h := newProxyPWAHandler(Dependencies{DB: store})
+	router := chi.NewRouter()
+	h.mountPublicRoutes(router)
+
+	for _, test := range []struct {
+		id, body string
+		want     int
+	}{
+		{"raster", string(tinyTestPNG), http.StatusOK},
+		{"markup", "<svg></svg>", http.StatusFound},
+	} {
+		t.Run(test.id, func(t *testing.T) {
+			avatar := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte(test.body))
+			if _, err := store.MediaHub.Writer.ExecContext(ctx,
+				"INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)",
+				"avatar:"+test.id, fmt.Sprintf("%q", avatar), time.Now().UTC().Format(time.RFC3339),
+			); err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/proxy/user_image/"+test.id, nil))
+			if rec.Code != test.want {
+				t.Fatalf("status=%d, want %d", rec.Code, test.want)
+			}
+			if test.want == http.StatusOK {
+				if rec.Header().Get("X-Avatar-Source") != "upload" || rec.Header().Get("Content-Type") != "image/png" ||
+					rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+					rec.Header().Get("Content-Security-Policy") != "default-src 'none'; sandbox" {
+					t.Fatal(rec.Header())
+				}
+			} else if rec.Header().Get("Location") != defaultUserAvatarURL {
+				t.Fatal(rec.Header())
 			}
 		})
 	}
@@ -259,7 +382,7 @@ func TestGapPosterDeduplicationAndConcurrency(t *testing.T) {
 			defer wg.Done()
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, httptest.NewRequest("GET", fmt.Sprintf("/api/gaps/poster/%d", i%10), nil))
-			if rec.Code != 200 || rec.Body.String() != "poster" {
+			if rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), tinyTestPNG) {
 				t.Errorf("invalid poster response: %d", rec.Code)
 			}
 		}()
