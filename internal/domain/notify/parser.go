@@ -44,6 +44,7 @@ type Event struct {
 	DeviceName         string         `json:"device_name,omitempty"`
 	ClientName         string         `json:"client_name,omitempty"`
 	IPAddress          string         `json:"ip_address,omitempty"`
+	TMDBID             int64          `json:"tmdb_id,omitempty"`
 	ItemID             string         `json:"item_id,omitempty"`
 	ItemName           string         `json:"item_name,omitempty"`
 	ItemType           string         `json:"item_type,omitempty"`
@@ -257,6 +258,7 @@ func parseWebhookRaw(raw map[string]any) (*Event, error) {
 	ev.Source = detectSource(raw, ev.EventType)
 	ev.Title = firstStringCI(raw, "Title", "title", "subject")
 	ev.Description = firstStringCI(raw, "Description", "description", "text", "message", "body")
+	ev.TMDBID = firstInt64CI(raw, "tmdb_id", "tmdbId")
 	ev.PosterURL = firstStringCI(raw, "PosterUrl", "poster_url", "image", "picurl")
 
 	if srv := nestedMapCI(raw, "Server", "server"); srv != nil {
@@ -369,6 +371,9 @@ func applyFBZWebhook(raw map[string]any, ev *Event) {
 	topTitle := firstStringCI(raw, "Title", "title", "subject")
 
 	ev.Source = SourceEmby
+	if id := firstInt64CI(meta, "tmdb_id", "tmdbId"); id > 0 {
+		ev.TMDBID = id
+	}
 	ev.LibraryName = firstStringCI(meta, "libraryName", "library_name")
 	// FBZ uses numeric virtual-folder IDs here. MediaHub expects UUIDs so
 	// resolveEventLibrary can fill the real UUID via mediaLookup instead.

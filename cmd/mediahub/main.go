@@ -763,6 +763,11 @@ func run() error {
 	defer librarySvc.StopGapAutoFillWorker()
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
 	communitySvc.AttachResourceRouter(resourceRouter, librarySvc.TransferAiyingResource)
+	communitySvc.AttachFBZRequestSync(embyClient, pluginsSvc.TransferHDHiveGap, pluginsSvc.IsCloud115DryRun,
+		pluginsSvc.HDHiveGapDryRun, notifySvc.SendFBZRequestSyncNotice)
+	notifySvc.AttachFBZRequestLibraryAdded(communitySvc.FBZRequestLibraryAdded)
+	communitySvc.StartFBZRequestSync(ctx)
+	defer communitySvc.StopFBZRequestSync()
 
 	// 洗版转存目标目录复用 cloud115 插件的 target_cid（插件服务建好后才能读到）。
 	refinerAdapter.SetTargetCIDProvider(func() string {
@@ -872,6 +877,7 @@ func run() error {
 		cancelRun()
 		librarySvc.StopGapAutoFillWorker()
 		pluginsSvc.StopHDHiveAutoCheckin()
+		communitySvc.StopFBZRequestSync()
 		pluginsSvc.CloseAiying()
 		communitySvc.StopBotRuntime()
 		communitySvc.StopQuickImportWorker()
@@ -977,6 +983,7 @@ func run() error {
 	cancelRun()
 	librarySvc.StopGapAutoFillWorker()
 	pluginsSvc.StopHDHiveAutoCheckin()
+	communitySvc.StopFBZRequestSync()
 	pluginsSvc.CloseAiying()
 	communitySvc.StopBotRuntime()
 	communitySvc.StopQuickImportWorker()

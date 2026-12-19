@@ -13,6 +13,8 @@ const (
 )
 
 type Query struct {
+	AllowPack       bool   `json:"-"`
+	StopOnLimit     bool   `json:"-"`
 	Automatic       bool   `json:"-"`
 	Title           string `json:"title"`
 	MediaType       string `json:"media_type"`
@@ -109,6 +111,9 @@ func (r MultiSourceRouter) Search(ctx context.Context, q Query) Result {
 		}
 		if err != nil {
 			out.Reasons[name] = Reason(err)
+			if q.StopOnLimit && (out.Reasons[name] == RateLimited || out.Reasons[name] == QuotaExhausted) {
+				break
+			}
 			continue
 		}
 		if name == HDHive {

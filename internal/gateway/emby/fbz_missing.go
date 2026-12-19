@@ -109,10 +109,7 @@ func (c *HTTPClient) fbzMissingRequest(ctx context.Context, suffix string, query
 	}
 	// The FBZ API lives at the native application root. Prevent redirect
 	// responses from forwarding X-Emby-Token to another origin.
-	httpClient := *c.httpClient
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	root := &HTTPClient{baseURL: strings.TrimSuffix(c.baseURL, "/emby"), apiKey: c.apiKey, httpClient: &httpClient,
-		clientName: c.clientName, deviceName: c.deviceName, deviceID: c.deviceID, clientVersion: c.clientVersion}
+	root := c.fbzNoRedirect(strings.TrimSuffix(c.baseURL, "/emby"))
 	return root.doRaw(ctx, http.MethodGet, "/api/admin/missing-episodes"+suffix, query, nil, true)
 }
 

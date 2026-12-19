@@ -60,6 +60,7 @@ func (s *Service) mountRequestsAdminCompatRoutes(r chi.Router) {
 	// quick-import-approve / auto-retry / auto-cancel) — legacy-contract
 	// compatible degraded implementations, see requests_quick_compat.go.
 	s.mountRequestsQuickCompatRoutes(r)
+	s.mountFBZSyncRoutes(r)
 }
 
 // ---------------- Admin Requests Core ----------------
@@ -166,6 +167,7 @@ func (s *Service) handleAdminRequestsCompatList(w http.ResponseWriter, r *http.R
 	// Annotate quick-import state (is_quick_import / quick_submission_id /
 	// quick_approval / auto_job) consumed by the requests-admin approve flow.
 	s.annotateQuickImportCompat(r.Context(), items)
+	s.annotateFBZRequests(r.Context(), items)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "success",
@@ -376,6 +378,7 @@ func (s *Service) handleAdminRequestsBatch(w http.ResponseWriter, r *http.Reques
 
 	updated := 0
 	deleted := 0
+	fbzFailures := 0
 	for _, rawID := range targets {
 		if action == "delete" || action == "remove" {
 			if err := s.deleteRequestCompat(r.Context(), rawID); err == nil {
@@ -399,14 +402,26 @@ func (s *Service) handleAdminRequestsBatch(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
-		if _, err := s.UpdateRequestStatus(r.Context(), rawID, UpdateRequestStatusInput{
+		if item, err := s.adminUpdateRequestStatus(r.Context(), rawID, UpdateRequestStatusInput{
 			Status:       targetStatus,
 			RejectReason: body.RejectReason,
 			AssigneeID:   actorID,
 			AssigneeName: actorName,
 		}); err == nil {
 			updated++
+		} else if item != nil || errors.Is(err, errFBZSyncBusy) || errors.Is(err, errFBZMirror) {
+			if item != nil {
+				updated++
+			}
+			fbzFailures++
 		}
+	}
+	if fbzFailures > 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"status": "error", "message": fmt.Sprintf("更新 %d 条，删除 %d 条，%d 条操作需核对", updated, deleted, fbzFailures),
+			"updated": updated, "deleted": deleted,
+		})
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1406,8 +1421,12 @@ func (s *Service) handleAdminAutoEnqueuePending(w http.ResponseWriter, r *http.R
 		writeDomainError(w, err)
 		return
 	}
+	s.annotateFBZRequests(r.Context(), reqs)
 	enqueued := 0
 	for _, it := range reqs {
+		if len(it.FBZRequests) > 0 {
+			continue
+		}
 		_, jErr := s.createAutoJobCompat(r.Context(), AutoRequestJob{
 			DedupeKey:   fmt.Sprintf("pending:%d:%d", it.TMDBID, it.Season),
 			TMDBID:      it.TMDBID,

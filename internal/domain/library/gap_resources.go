@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ func (s *Service) transferAiyingResource(ctx context.Context, slug string, dryRu
 	}
 	candidate, ok := s.aiyingTransfers.AiyingCandidate(slug)
 	if !ok || !strings.HasPrefix(slug, "aiying:") {
-		return nil, errors.New("爱影候选已过期，请重新搜索")
+		return nil, fmt.Errorf("%w：爱影候选已过期，请重新搜索", resources.ErrTransferNotStarted)
 	}
 	if dryRun || s.dryRun || s.aiyingTransfers.IsCloud115DryRun(ctx) {
 		return map[string]any{"status": "success", "dry_run": true, "message": "模拟执行，未提交 115", "provider": "aiying"}, nil
@@ -56,7 +57,7 @@ func (s *Service) transferAiyingResource(ctx context.Context, slug string, dryRu
 		return nil, errors.New("爱影转存请求已取消")
 	}
 	if _, ok := s.aiyingTransfers.AiyingCandidate(slug); !ok {
-		return nil, errors.New("爱影候选已过期，请重新搜索")
+		return nil, fmt.Errorf("%w：爱影候选已过期，请重新搜索", resources.ErrTransferNotStarted)
 	}
 
 	key := aiyingTransferKey(candidate)
@@ -120,7 +121,7 @@ func (s *Service) transferAiyingResource(ctx context.Context, slug string, dryRu
 		return nil, errors.New("115 已确认提交，转存标记更新失败，请勿重复提交")
 	}
 	return map[string]any{"status": "success", "provider": "aiying", "data": map[string]any{"status": mark.Status},
-		"resource_kind": candidate.Kind, "message": message, "transferred": true}, nil
+		"resource_kind": candidate.Kind, "message": message, "transferred": true, "target_cid": response["target_cid"]}, nil
 }
 
 func aiyingTransferKey(candidate resources.TransferCandidate) string {

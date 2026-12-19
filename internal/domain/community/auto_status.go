@@ -536,10 +536,8 @@ func HDHiveGapCoverage(q resources.Query, item map[string]any) ([]int, bool) {
 	if _, match := seasons[q.Season]; !known || !match || len(seasons) != 1 || q.Season <= 0 {
 		return nil, false
 	}
-	for _, key := range []string{"pan_type", "cloud_type"} {
-		if pan := strings.ToLower(anyToString(item[key])); pan != "" && pan != "115" && pan != "115网盘" {
-			return nil, false
-		}
+	if !hdhive115Resource(item) {
+		return nil, false
 	}
 	episodes := coverageEpisodes(item, q.Season)
 	out := make([]int, 0, len(episodes))
@@ -553,4 +551,13 @@ func HDHiveGapCoverage(q resources.Query, item map[string]any) ([]int, bool) {
 	text := coverageText(item)
 	return nil, strings.Contains(text, "全集") || strings.Contains(text, "整季") ||
 		strings.Contains(text, "全季") || strings.Contains(text, "完结") || strings.Contains(text, "complete")
+}
+
+func hdhive115Resource(item map[string]any) bool {
+	for _, key := range []string{"pan_type", "cloud_type"} {
+		if pan := strings.ToLower(anyToString(item[key])); pan != "" && pan != "115" && pan != "115网盘" {
+			return false
+		}
+	}
+	return true
 }

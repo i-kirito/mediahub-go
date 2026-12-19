@@ -510,6 +510,100 @@ document.addEventListener('keydown', event => {
         return `/api/manage/requests/poster/${mediaType}/${tmdbId}`;
     }
 
+    function fbzRequestStatusLabel(entry) {
+        const labels = {
+            pending: '待批准', approved: '已批准', processing: '处理中',
+            waiting_library: '待入库', no_resource: '暂无资源', manual_required: '需人工处理',
+            fulfilled: '已入库', rejected: '已拒绝', cancelled: '已取消'
+        };
+        return labels[entry.local_status] || labels[entry.fbz_status] || '已同步';
+    }
+
+    document.addEventListener('alpine:init', () => {
+        const root = '/api/manage/requests/fbz-sync';
+        const timeLabel = value => value ? new Date(value).toLocaleString('zh-CN') : '—';
+        Alpine.data('fbzRequestSync', () => ({
+            snapshot: null,
+            settings: {},
+            busy: false,
+            message: '',
+            toggles: [
+                { key: 'enabled', label: '定时同步' },
+                { key: 'auto_process_approved', label: '自动处理已批准求片' },
+                { key: 'notify_enabled', label: '企微通知' }
+            ],
+            fields: [
+                { key: 'interval_minutes', label: '同步间隔（分钟）', max: 1440 },
+                { key: 'max_requests_per_run', label: '单轮上限', max: 30 },
+                { key: 'waiting_cooldown_hours', label: '待入库冷却（小时）', max: 8760 },
+                { key: 'no_resource_backoff_hours', label: '无源冷却（小时）', max: 8760 },
+                { key: 'max_retries', label: '重试上限', max: 30 }
+            ],
+            init() {
+                this.refresh(true);
+            },
+            async api(path, payload) {
+                const options = payload === undefined ? { cache: 'no-store' } : {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                };
+                const response = await fetch(root + path, options);
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.message || 'FBZ 同步请求失败');
+                return data;
+            },
+            async refresh(loadSettings = false) {
+                try {
+                    this.snapshot = await this.api('/status');
+                    if (loadSettings) this.settings = { ...this.snapshot.config };
+                } catch (error) {
+                    this.message = error.message;
+                }
+            },
+            summary() {
+                if (!this.snapshot) return '正在读取同步状态';
+                const state = this.snapshot.running ? '同步中' : this.snapshot.config.enabled ? '已开启' : '已关闭';
+                return state + ' · 已同步 ' + this.snapshot.total + ' 条 · 下次同步 ' + timeLabel(this.snapshot.next_run_at);
+            },
+            describeRun(run, showTime = false) {
+                const prefix = showTime ? timeLabel(run.finished_at) + ' · ' : '';
+                if (run.dry_run) return prefix + '本地快照预演：已同步 ' + run.synced + ' 条，可处理 ' + run.eligible + ' 条';
+                const tail = run.error || (run.limit ? '资源配额或限流' : '');
+                return prefix + '同步 ' + run.synced + ' 条，转存 ' + run.transferred +
+                    ' 次，完成 ' + run.fulfilled + ' 条，人工 ' + run.manual_required +
+                    ' 条，异常 ' + run.errors + ' 条' + (tail ? ' · ' + tail : '');
+            },
+            async save() {
+                this.busy = true;
+                try {
+                    await this.api('/config', this.settings);
+                    this.message = '配置已保存';
+                    await this.refresh(true);
+                } catch (error) {
+                    this.message = error.message;
+                } finally {
+                    this.busy = false;
+                }
+            },
+            async run(dryRun) {
+                this.busy = true;
+                try {
+                    const run = await this.api('/run', { dry_run: dryRun });
+                    this.message = this.describeRun(run);
+                    if (!run.dry_run) {
+                        ApiCache.invalidate('/api/manage/requests');
+                        this.$dispatch('fbz-sync-updated');
+                    }
+                } catch (error) {
+                    this.message = error.message;
+                } finally {
+                    await this.refresh();
+                    this.busy = false;
+                }
+            }
+        }));
+    });
+
     document.addEventListener('alpine:init', () => {
         Alpine.data('adminApp', (options = {}) => ({
             canApproveRequests: Boolean(options.canApproveRequests),
@@ -864,7 +958,7 @@ document.addEventListener('keydown', event => {
             async loadAutoStatus(loadSeq) {
                 clearTimeout(this.autoStatusPollTimer);
                 const automatic = this.requests.filter(item =>
-                    Number(item?.status) === 1 &&
+                    Number(item?.status) === 1 && !item.fbz_requests?.length &&
                     Number(item?.tmdb_id) > 0 &&
                     ['movie', 'tv'].includes(String(item?.media_type || '').toLowerCase()),
                 );

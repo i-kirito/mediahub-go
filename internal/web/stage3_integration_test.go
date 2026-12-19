@@ -470,7 +470,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	}
 
 	// ---- 2. Auth, RBAC, and CSRF enforcement on Main (:10307) ----
-	for _, path := range []string{"/api/plugins", "/api/plugins/aiying/status", "/api/plugins/aiying/config", "/api/audit/logs", "/api/risk/status", "/api/db/health", "/api/users/list", "/api/manage/requests/list"} {
+	for _, path := range []string{"/api/plugins", "/api/plugins/aiying/status", "/api/plugins/aiying/config", "/api/audit/logs", "/api/risk/status", "/api/db/health", "/api/users/list", "/api/manage/requests/list", "/api/manage/requests/fbz-sync/config", "/api/manage/requests/fbz-sync/status"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.RemoteAddr = "127.0.0.1:41234"
 		rr := httptest.NewRecorder()
@@ -505,7 +505,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	userCookie := &http.Cookie{Name: auth.DefaultSessionCookieName, Value: userSess.ID}
 
 	// Non-admin must get 403 on all Stage 3 admin endpoints
-	for _, path := range []string{"/api/plugins", "/api/plugins/aiying/status", "/api/plugins/aiying/config", "/api/audit/logs", "/api/db/health", "/api/users/list", "/api/manage/requests/list"} {
+	for _, path := range []string{"/api/plugins", "/api/plugins/aiying/status", "/api/plugins/aiying/config", "/api/audit/logs", "/api/db/health", "/api/users/list", "/api/manage/requests/list", "/api/manage/requests/fbz-sync/config", "/api/manage/requests/fbz-sync/status"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.RemoteAddr = "127.0.0.1:41234"
 		req.AddCookie(userCookie)
@@ -549,6 +549,46 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	mainHandler.ServeHTTP(csrfRR, csrfReq)
 	if csrfRR.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 CSRF block, got %d (%s)", csrfRR.Code, csrfRR.Body.String())
+	}
+
+	const fbzSyncBase = "/api/manage/requests/fbz-sync"
+	for _, route := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/config", ""},
+		{http.MethodGet, "/status", ""},
+		{http.MethodPost, "/config", `{"enabled":false}`},
+		{http.MethodPost, "/run", `{"dry_run":true}`},
+	} {
+		for _, test := range []struct {
+			name   string
+			router http.Handler
+			cookie *http.Cookie
+			origin string
+			want   int
+		}{
+			{"admin", mainHandler, adminCookie, "http://127.0.0.1:10317", http.StatusOK},
+			{"anonymous", mainHandler, nil, "http://127.0.0.1:10317", http.StatusUnauthorized},
+			{"non-admin", mainHandler, userCookie, "http://127.0.0.1:10317", http.StatusForbidden},
+			{"portal", portalHandler, adminCookie, "http://127.0.0.1:10317", http.StatusNotFound},
+			{"cross-origin", mainHandler, adminCookie, "https://untrusted.invalid", http.StatusForbidden},
+		} {
+			if route.method == http.MethodGet && test.name == "cross-origin" {
+				continue
+			}
+			req := httptest.NewRequest(route.method, "http://127.0.0.1:10317"+fbzSyncBase+route.path, strings.NewReader(route.body))
+			req.Header.Set("Origin", test.origin)
+			if test.cookie != nil {
+				req.AddCookie(test.cookie)
+			}
+			rec := httptest.NewRecorder()
+			test.router.ServeHTTP(rec, req)
+			if rec.Code != test.want {
+				t.Fatalf("FBZ sync %s %s %s: got %d want %d, %s", test.name, route.method, route.path, rec.Code, test.want, rec.Body)
+			}
+		}
 	}
 
 	// ---- 3. Portal (:10308) physical isolation + user portal routes ----

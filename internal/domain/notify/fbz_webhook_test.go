@@ -17,6 +17,25 @@ const (
 	fbzEpisodeUUID = "4ba0b0f4-0430-4556-aef3-4f8b0abe4931"
 )
 
+func TestFBZRequestSyncReceivesLibraryArrivalIdentity(t *testing.T) {
+	svc, _ := newFBZTestService(t, time.Second)
+	var ids []int64
+	var titles []string
+	svc.AttachFBZRequestLibraryAdded(func(_ context.Context, tmdbID int64, title string) {
+		ids, titles = append(ids, tmdbID), append(titles, title)
+	})
+	event, err := ParseWebhookPayload(fbZPayload("media.movie.added", map[string]any{
+		"itemId": fbzMovieUUID, "title": "Fixture Movie", "tmdb_id": "4231",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.HandleEvent(context.Background(), event)
+	if len(ids) != 1 || ids[0] != 4231 || titles[0] != "Fixture Movie" {
+		t.Fatalf("webhook identity: ids=%v titles=%v", ids, titles)
+	}
+}
+
 func fbZPayload(event string, metadata map[string]any) []byte {
 	raw := map[string]any{
 		"specVersion": "1.0",

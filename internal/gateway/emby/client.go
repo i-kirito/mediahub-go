@@ -1249,9 +1249,12 @@ func (c *HTTPClient) doRaw(ctx context.Context, method, path string, query url.V
 		}
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxResponseBodyBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxResponseBodyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("emby: read response body: %w", err)
+	}
+	if len(data) > defaultMaxResponseBodyBytes {
+		return nil, errors.New("emby: response body too large")
 	}
 	return data, nil
 }

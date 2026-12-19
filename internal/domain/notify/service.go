@@ -198,20 +198,21 @@ type RuntimeBotConfigUpdate struct {
 // 300s episode debounce aggregation, auto-delete scheduling, DryRun shadow switch,
 // and chi HTTP endpoints.
 type Service struct {
-	gapEpisodeAdded func(context.Context, string, int, int) error
-	cfgMu           sync.RWMutex
-	cfg             Config
-	tg              telegram.Client
-	unpinner        *channelForwardUnpinner
-	wecom           wecom.Client
-	mediaLookup     MediaLookup
-	telemetry       *db.SQLiteDB
-	mediahub        *db.SQLiteDB
-	inboxSchemaOnce sync.Once
-	compatOnce      sync.Once
-	compatMem       *rulesCompatMemory
-	logger          *logx.Logger
-	nowFn           func() time.Time
+	fbzRequestLibraryAdded func(context.Context, int64, string)
+	gapEpisodeAdded        func(context.Context, string, int, int) error
+	cfgMu                  sync.RWMutex
+	cfg                    Config
+	tg                     telegram.Client
+	unpinner               *channelForwardUnpinner
+	wecom                  wecom.Client
+	mediaLookup            MediaLookup
+	telemetry              *db.SQLiteDB
+	mediahub               *db.SQLiteDB
+	inboxSchemaOnce        sync.Once
+	compatOnce             sync.Once
+	compatMem              *rulesCompatMemory
+	logger                 *logx.Logger
+	nowFn                  func() time.Time
 
 	tgChatID         string
 	libBlockedIDs    map[string]struct{}
@@ -791,6 +792,9 @@ func (s *Service) HandleEvent(ctx context.Context, ev *Event) DispatchResult {
 
 	switch ev.EventType {
 	case EventLibraryNew:
+		if s.fbzRequestLibraryAdded != nil && !s.cfg.DryRun && ev.Source == SourceEmby {
+			s.fbzRequestLibraryAdded(ctx, ev.TMDBID, firstNonEmpty(ev.SeriesName, ev.ItemName, ev.Title))
+		}
 		if s.gapEpisodeAdded != nil && ev.SeriesID != "" && ev.EpisodeNumber > 0 &&
 			(ev.SeasonNumber > 0 || ev.SeasonKnown) {
 			if err := s.gapEpisodeAdded(ctx, ev.SeriesID, ev.SeasonNumber, ev.EpisodeNumber); err != nil {
@@ -2033,8 +2037,20 @@ func (s *Service) AttachGapEpisodeAdded(fn func(context.Context, string, int, in
 	s.gapEpisodeAdded = fn
 }
 
+func (s *Service) AttachFBZRequestLibraryAdded(fn func(context.Context, int64, string)) {
+	s.fbzRequestLibraryAdded = fn
+}
+
 // SendGapAutoFillSummary sends the inspection summary through the configured WeCom client.
 func (s *Service) SendGapAutoFillSummary(ctx context.Context, message string) error {
+	return s.sendSystemWeComText(ctx, "gap.autofill", message)
+}
+
+func (s *Service) SendFBZRequestSyncNotice(ctx context.Context, message string) error {
+	return s.sendSystemWeComText(ctx, "fbz.request.sync", message)
+}
+
+func (s *Service) sendSystemWeComText(ctx context.Context, event, message string) error {
 	if s.cfg.DryRun || s.isNotifyDisabled() {
 		return nil
 	}
@@ -2042,9 +2058,9 @@ func (s *Service) SendGapAutoFillSummary(ctx context.Context, message string) er
 		return errors.New("企微未配置")
 	}
 	if err := s.wecom.SendText(ctx, message); err != nil {
-		s.recordDelivery(ctx, "system", "gap.autofill", OutcomeError, "wecom_send_failed", message, nil)
+		s.recordDelivery(ctx, "system", event, OutcomeError, "wecom_send_failed", message, nil)
 		return err
 	}
-	s.recordDelivery(ctx, "system", "gap.autofill", OutcomeSent, "", message, []string{"wecom"})
+	s.recordDelivery(ctx, "system", event, OutcomeSent, "", message, []string{"wecom"})
 	return nil
 }

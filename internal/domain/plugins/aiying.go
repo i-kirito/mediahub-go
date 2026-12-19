@@ -303,6 +303,7 @@ func (s *Service) SearchAiying(ctx context.Context, q resources.Query) ([]map[st
 			return nil, resources.Failed
 		}
 	}
+	cfg.AllowPack = cfg.AllowPack || q.AllowPack
 	rows, err := s.aiying.engine.Search(ctx, cfg, q)
 	if errors.Is(err, resources.Unauthorized) {
 		s.aiying.knownAuthorization.Store(-1)

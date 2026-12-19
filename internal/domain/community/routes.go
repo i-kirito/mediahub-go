@@ -491,7 +491,11 @@ func (s *Service) handleAdminUpdateRequestStatus(w http.ResponseWriter, r *http.
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	updated, err := s.UpdateRequestStatus(r.Context(), rawID, input)
+	updated, err := s.adminUpdateRequestStatus(r.Context(), rawID, input)
+	if errors.Is(err, errFBZSyncBusy) || (err != nil && updated != nil) {
+		writeErrorJSON(w, http.StatusConflict, "fbz_sync_action", "工单状态或 FBZ 回写未完全更新，请查看同步记录")
+		return
+	}
 	if err != nil {
 		writeDomainError(w, err)
 		return
