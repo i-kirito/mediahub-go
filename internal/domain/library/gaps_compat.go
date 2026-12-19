@@ -503,10 +503,17 @@ func (s *Service) handleGapLibraries(w http.ResponseWriter, r *http.Request) {
 // ---------------- Auto-Fill Toggles ----------------
 
 func (s *Service) handleGapGetAutoFill(w http.ResponseWriter, r *http.Request) {
-	state := s.readKVMap(r.Context(), "gaps_auto_fill")
+	ctx := r.Context()
+	state := s.readKVMap(ctx, "gaps_auto_fill")
 	state["enabled"], _ = state["_all"].(bool)
-	if rows, err := s.gapAutoFillRows(r.Context(), s.nativeGaps(r.Context()), true); err == nil {
-		if states, err := s.gapAutoFillStates(r.Context()); err == nil {
+	native := s.nativeGaps(ctx)
+	state["gap_data_source"] = selfScan
+	if native {
+		state["gap_data_source"] = fbzNative
+	}
+	state["resource_source_order"] = s.ResourceSourceOrder(ctx)
+	if rows, err := s.gapAutoFillRows(ctx, native, true); err == nil {
+		if states, err := s.gapAutoFillStates(ctx); err == nil {
 			jobs := map[gapEpisodeKey]map[string]any{}
 			ordered := []map[string]any{}
 			for _, row := range rows {
@@ -561,7 +568,10 @@ func (s *Service) handleGapToggleAutoFill(w http.ResponseWriter, r *http.Request
 	}
 	state := s.readKVMap(r.Context(), "gaps_auto_fill")
 	state[strings.TrimSpace(body.SeriesID)] = body.Enabled
-	_ = s.writeKVMap(r.Context(), "gaps_auto_fill", state)
+	if s.dbWriter == nil || s.writeKVMap(r.Context(), "gaps_auto_fill", state) != nil {
+		writeGapAutoFillError(w, http.StatusServiceUnavailable, "剧集补齐设置保存失败")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"message": "自动补缺状态已更新",
@@ -585,7 +595,11 @@ func (s *Service) handleGapToggleAutoFillAll(w http.ResponseWriter, r *http.Requ
 			state[strings.TrimSpace(sid)] = body.Enabled
 		}
 	}
-	_ = s.writeKVMap(r.Context(), "gaps_auto_fill", state)
+	if s.dbWriter == nil || s.writeKVMap(r.Context(), "gaps_auto_fill", state) != nil {
+		writeGapAutoFillError(w, http.StatusServiceUnavailable, "默认补齐设置保存失败")
+		return
+	}
+	state["enabled"] = body.Enabled
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"message": "批量自动补缺状态已更新",

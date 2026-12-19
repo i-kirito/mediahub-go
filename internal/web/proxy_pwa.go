@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -160,6 +163,7 @@ type proxyPWAHandler struct {
 	deps         Dependencies
 	cache        *imageProxyCache
 	httpClient   *http.Client
+	remoteImages *http.Client
 	imageGate    chan struct{}
 	imageMu      sync.Mutex
 	imageFlights map[string]*imageFlight
@@ -182,6 +186,10 @@ type smartTitleTarget struct {
 }
 
 func newProxyPWAHandler(deps Dependencies) *proxyPWAHandler {
+	var proxyURL string
+	if deps.Config != nil {
+		proxyURL = strings.TrimSpace(deps.Config.ProxyURL)
+	}
 	h := &proxyPWAHandler{
 		deps:         deps,
 		cache:        newImageProxyCache(),
@@ -189,12 +197,8 @@ func newProxyPWAHandler(deps Dependencies) *proxyPWAHandler {
 		imageFlights: make(map[string]*imageFlight),
 		smartIDs:     make(map[string]smartTitleTarget),
 		smartGate:    make(chan struct{}, 6),
-		httpClient: &http.Client{
-			Timeout: 15 * time.Second,
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		httpClient:   newImageClient(nil),
+		remoteImages: newRemoteImageClient(proxyURL),
 		pwaCfg: pwaConfigState{
 			DefaultIcon:  "default",
 			AppName:      defaultPWAAppName,
@@ -203,6 +207,55 @@ func newProxyPWAHandler(deps Dependencies) *proxyPWAHandler {
 	}
 	h.loadPWAConfig(context.Background())
 	return h
+}
+
+func newImageClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func newRemoteImageClient(proxyURL string) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	if proxyURL != "" {
+		// The configured proxy is trusted to resolve the exact allowlisted host.
+		proxy, err := url.Parse(proxyURL)
+		if err != nil || proxy.Hostname() == "" ||
+			(proxy.Scheme != "http" && proxy.Scheme != "https" && proxy.Scheme != "socks5" && proxy.Scheme != "socks5h") {
+			transport.Proxy = func(*http.Request) (*url.URL, error) {
+				return nil, fmt.Errorf("invalid remote image proxy URL")
+			}
+		} else {
+			transport.Proxy = http.ProxyURL(proxy)
+		}
+	} else {
+		// Inspect the resolved address at dial time so a private DNS answer
+		// cannot turn even an allowlisted host into a local request.
+		dialer := &net.Dialer{KeepAlive: 30 * time.Second, Control: guardRemoteImageDial}
+		transport.DialContext = dialer.DialContext
+	}
+	return newImageClient(transport)
+}
+
+func guardRemoteImageDial(_, addr string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return err
+	}
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
+		return fmt.Errorf("remote image resolved to a non-public address")
+	}
+	return nil
 }
 
 func (h *proxyPWAHandler) mountPublicRoutes(r chi.Router) {
@@ -352,6 +405,8 @@ func (h *proxyPWAHandler) fetchProxyImage(ctx context.Context, path string) (cac
 	if !ok {
 		return cachedImage{}, 0
 	}
+	ctx, cancel := context.WithTimeout(ctx, h.httpClient.Timeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
 	if err != nil {
 		return cachedImage{}, 0
@@ -364,17 +419,33 @@ func (h *proxyPWAHandler) fetchProxyImage(ctx context.Context, path string) (cac
 	if err != nil {
 		return cachedImage{}, 0
 	}
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		location := resp.Header.Get("Location")
+		resp.Body.Close()
+		if img, ok := h.fetchRemoteImage(ctx, location); ok {
+			return img, http.StatusOK
+		}
+		return cachedImage{}, resp.StatusCode
+	}
 	defer resp.Body.Close()
+	return readProxyImage(resp, false)
+}
+
+func readProxyImage(resp *http.Response, requireImageType bool) (cachedImage, int) {
 	if resp.StatusCode != http.StatusOK {
 		return cachedImage{}, resp.StatusCode
+	}
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		if requireImageType {
+			return cachedImage{}, 0
+		}
+		ct = "image/jpeg"
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProxyImageBytes+1))
 	if err != nil || len(body) == 0 || len(body) > maxProxyImageBytes {
 		return cachedImage{}, 0
-	}
-	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
-		ct = "image/jpeg"
 	}
 	return cachedImage{contentType: ct, body: body}, http.StatusOK
 }
@@ -511,9 +582,6 @@ func (h *proxyPWAHandler) trySmartImageFallback(w http.ResponseWriter, r *http.R
 					continue
 				}
 				imgURL := h.deps.TMDB.PosterURL(path, "w500")
-				if !strings.HasPrefix(imgURL, "https://image.tmdb.org/") {
-					continue
-				}
 				if h.proxyRemoteImage(w, r, "smart:"+itemID+":"+imgType+render.cache, imgURL) {
 					return true
 				}
@@ -611,41 +679,40 @@ func (h *proxyPWAHandler) serveSmartTarget(w http.ResponseWriter, r *http.Reques
 // proxyRemoteImage downloads and caches an allowlisted remote image URL.
 func (h *proxyPWAHandler) proxyRemoteImage(w http.ResponseWriter, r *http.Request, cacheKey, imageURL string) bool {
 	if cached, ok := h.cache.get(cacheKey); ok {
-		w.Header().Set("Content-Type", cached.contentType)
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Header().Set("X-Proxy-Cache", "HIT")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(cached.body)
+		writeProxyImage(w, cached, "HIT", "public, max-age=86400")
 		return true
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, imageURL, nil)
-	if err != nil {
+	img, ok := h.fetchRemoteImage(r.Context(), imageURL)
+	if !ok {
 		return false
+	}
+	img.expiresAt = time.Now().Add(proxyCacheTTL)
+	h.cache.set(cacheKey, img)
+	writeProxyImage(w, img, "MISS", "public, max-age=86400")
+	return true
+}
+
+func (h *proxyPWAHandler) fetchRemoteImage(ctx context.Context, imageURL string) (cachedImage, bool) {
+	target, err := url.Parse(imageURL)
+	// TMDB is the existing remote artwork allowlist. Exact host matching also
+	// excludes IP literals, lookalike domains and relative redirects.
+	if err != nil || target.Scheme != "https" || target.User != nil ||
+		(target.Host != "image.tmdb.org" && target.Host != "image.tmdb.org:443") {
+		return cachedImage{}, false
+	}
+	// Build a fresh request without any headers or cookies from Emby or the browser.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return cachedImage{}, false
 	}
 	req.Header.Set("User-Agent", mediaHubUserAgent)
-	resp, err := h.httpClient.Do(req)
+	resp, err := h.remoteImages.Do(req)
 	if err != nil {
-		return false
+		return cachedImage{}, false
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProxyImageBytes+1))
-	if err != nil || len(body) == 0 || len(body) > maxProxyImageBytes {
-		return false
-	}
-	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
-		ct = "image/jpeg"
-	}
-	h.cache.set(cacheKey, cachedImage{contentType: ct, body: body, expiresAt: time.Now().Add(proxyCacheTTL)})
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	w.Header().Set("X-Proxy-Cache", "MISS")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
-	return true
+	img, status := readProxyImage(resp, true)
+	return img, status == http.StatusOK
 }
 
 func (h *proxyPWAHandler) handleProxyUserImageQuery(w http.ResponseWriter, r *http.Request) {

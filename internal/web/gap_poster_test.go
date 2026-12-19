@@ -1,7 +1,9 @@
 package web
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +33,164 @@ func gapPosterFixture(transport posterTransport) (*proxyPWAHandler, chi.Router) 
 
 func posterResponse(code int) *http.Response {
 	return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"image/jpeg"}}, Body: io.NopCloser(strings.NewReader("poster"))}
+}
+
+func TestGapPosterRedirectUsesConfiguredProxyAndCache(t *testing.T) {
+	const target = "https://image.tmdb.org/t/p/original/poster.jpg"
+	cdn := httptest.NewTLSServer(http.NotFoundHandler())
+	defer cdn.Close()
+	var upstream, proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		if r.Method != http.MethodConnect || r.Host != "image.tmdb.org:443" {
+			t.Errorf("unexpected proxy request: %s %s", r.Method, r.Host)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+		if err := rw.Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		tunnel := tls.Server(conn, &tls.Config{Certificates: cdn.TLS.Certificates})
+		request, err := http.ReadRequest(bufio.NewReader(tunnel))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer request.Body.Close()
+		if request.Host != "image.tmdb.org" || request.URL.Path != "/t/p/original/poster.jpg" {
+			t.Errorf("unexpected CDN request: %s %s", request.Host, request.URL)
+		}
+		for _, header := range []string{"X-Emby-Token", "Authorization", "Cookie", "Referer"} {
+			if request.Header.Get(header) != "" {
+				t.Errorf("%s reached the CDN", header)
+			}
+		}
+		resp := posterResponse(http.StatusOK)
+		resp.ContentLength = int64(len("poster"))
+		resp.Close = true
+		if err := resp.Write(tunnel); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer proxy.Close()
+
+	h := newProxyPWAHandler(Dependencies{Config: &config.Config{
+		EmbyHost: "https://fixture.invalid", EmbyAPIKey: "fixture-emby-token", ProxyURL: proxy.URL,
+	}})
+	configuredTransport := h.remoteImages.Transport.(*http.Transport)
+	configuredTransport.TLSClientConfig = cdn.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	configuredTransport.TLSClientConfig.ServerName = cdn.Certificate().DNSNames[0]
+	defer h.remoteImages.CloseIdleConnections()
+	h.httpClient.Transport = posterTransport(func(r *http.Request) (*http.Response, error) {
+		upstream.Add(1)
+		if r.Header.Get("X-Emby-Token") != "fixture-emby-token" {
+			t.Error("Emby credential did not reach the media server")
+		}
+		resp := posterResponse(http.StatusFound)
+		resp.Header.Set("Location", target)
+		return resp, nil
+	})
+	router := chi.NewRouter()
+	h.mountPublicRoutes(router)
+	for _, cache := range []string{"MISS", "HIT"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/gaps/poster/a?tag=revision", nil)
+		req.Header.Set("Authorization", "Bearer fixture-browser")
+		req.Header.Set("Cookie", "session=fixture")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "poster" ||
+			rec.Header().Get("Content-Type") != "image/jpeg" || rec.Header().Get("X-Proxy-Cache") != cache {
+			t.Fatalf("want %s, got %d %s %s", cache, rec.Code, rec.Header().Get("X-Proxy-Cache"), rec.Body.String())
+		}
+	}
+	if upstream.Load() != 1 || proxied.Load() != 1 {
+		t.Fatalf("Emby requests=%d, proxy CONNECT requests=%d", upstream.Load(), proxied.Load())
+	}
+}
+
+func TestGapPosterRejectsUnsafeRedirectTargets(t *testing.T) {
+	for _, location := range []string{
+		"", "/local/poster.jpg", "http://image.tmdb.org/poster.jpg",
+		"https://image.tmdb.org.attacker.invalid/poster.jpg", "https://user:fixture@image.tmdb.org/poster.jpg",
+		"https://image.tmdb.org:8443/poster.jpg", "https://127.0.0.1/poster.jpg",
+		"https://192.168.1.1/poster.jpg", "https://[::1]/poster.jpg", "https://[::ffff:127.0.0.1]/poster.jpg",
+	} {
+		t.Run(location, func(t *testing.T) {
+			h, router := gapPosterFixture(func(*http.Request) (*http.Response, error) {
+				resp := posterResponse(http.StatusFound)
+				resp.Header.Set("Location", location)
+				return resp, nil
+			})
+			h.remoteImages.Transport = posterTransport(func(*http.Request) (*http.Response, error) {
+				t.Error("unsafe redirect reached the external transport")
+				return nil, fmt.Errorf("unexpected outbound request")
+			})
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/gaps/poster/a", nil))
+			if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/static/img/logo-app.png" {
+				t.Fatal(rec.Code, rec.Header())
+			}
+		})
+	}
+}
+
+func TestGapPosterRejectsInvalidRedirectResponses(t *testing.T) {
+	for _, test := range []string{"second redirect", "non-image", "oversize", "empty"} {
+		t.Run(test, func(t *testing.T) {
+			h, router := gapPosterFixture(func(*http.Request) (*http.Response, error) {
+				resp := posterResponse(http.StatusFound)
+				resp.Header.Set("Location", "https://image.tmdb.org/t/p/original/poster.jpg")
+				return resp, nil
+			})
+			var calls int
+			h.remoteImages.Transport = posterTransport(func(*http.Request) (*http.Response, error) {
+				calls++
+				resp := posterResponse(http.StatusOK)
+				switch test {
+				case "second redirect":
+					resp.StatusCode = http.StatusTemporaryRedirect
+					resp.Header.Set("Location", "https://image.tmdb.org/another.jpg")
+				case "non-image":
+					resp.Header.Set("Content-Type", "text/html")
+				case "oversize":
+					resp.Body = io.NopCloser(strings.NewReader(strings.Repeat("x", maxProxyImageBytes+1)))
+				case "empty":
+					resp.Body = http.NoBody
+				}
+				return resp, nil
+			})
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/gaps/poster/a", nil))
+			if calls != 1 || rec.Code != http.StatusFound || rec.Header().Get("Location") != "/static/img/logo-app.png" {
+				t.Fatal(calls, rec.Code, rec.Header())
+			}
+			if _, ok := h.cache.get("unversioned:gap-poster:a:w300q78"); ok {
+				t.Fatal("invalid poster was cached")
+			}
+		})
+	}
+}
+
+func TestRemoteImageDialRejectsNonPublicIP(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:443", "192.168.1.1:443", "169.254.169.254:443", "100.64.0.1:443", "[::1]:443", "[::ffff:127.0.0.1]:443"} {
+		if err := guardRemoteImageDial("tcp", addr, nil); err == nil {
+			t.Errorf("accepted %s", addr)
+		}
+	}
+	for _, addr := range []string{"1.1.1.1:443", "[2606:4700:4700::1111]:443"} {
+		if err := guardRemoteImageDial("tcp", addr, nil); err != nil {
+			t.Errorf("rejected %s: %v", addr, err)
+		}
+	}
 }
 
 func TestGapPosterTimeoutAndFallbackPolicy(t *testing.T) {
