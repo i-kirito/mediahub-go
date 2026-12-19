@@ -17,11 +17,17 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.13"
+	defaultAppVersion    = "v2.0.14"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.14 (2026-12-19)
+
+> 2.0.14 版本：机器人播放数据改为读媒体服务器（FBZ）实时数据。
+
+- **修复 · 机器人播放数据来源** 个人中心与 /history 改为读取 FBZ 的已看条目（按最近播放排序），不再显示冻结在 12-16 的旧 Emby 播放库；FBZ 不提供累计观看时长时不再展示该字段。
 
 ## v2.0.13 (2026-12-19)
 

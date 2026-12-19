@@ -8,16 +8,27 @@ import (
 	"mediahub-go/internal/domain/analytics"
 	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/ops"
+	"mediahub-go/internal/gateway/emby"
 )
 
 // BotAnalyticsAdapter adapts analytics.Service to community.BotAnalyticsProvider.
 type BotAnalyticsAdapter struct {
-	svc *analytics.Service
+	svc   *analytics.Service
+	media emby.Client
 }
 
 // NewBotAnalyticsAdapter constructs a BotAnalyticsAdapter.
 func NewBotAnalyticsAdapter(svc *analytics.Service) *BotAnalyticsAdapter {
 	return &BotAnalyticsAdapter{svc: svc}
+}
+
+// WithMediaServer lets the bot read playback history straight from the live
+// media server (FBZ) instead of the legacy playback database.
+func (a *BotAnalyticsAdapter) WithMediaServer(client emby.Client) *BotAnalyticsAdapter {
+	if a != nil {
+		a.media = client
+	}
+	return a
 }
 
 var _ community.BotAnalyticsProvider = (*BotAnalyticsAdapter)(nil)
@@ -73,6 +84,9 @@ func (a *BotAnalyticsAdapter) BotHistory(ctx context.Context, userID, username s
 	if a == nil || a.svc == nil {
 		return nil, 0, nil
 	}
+	if items, total, ok := a.mediaServerHistory(ctx, username, limit, offset); ok {
+		return items, total, nil
+	}
 	if limit <= 0 {
 		limit = 10
 	}
@@ -119,6 +133,66 @@ func (a *BotAnalyticsAdapter) BotHistory(ctx context.Context, userID, username s
 		end = total
 	}
 	return mapBotHistory(filtered[offset:end]), total, nil
+}
+
+// mediaServerHistory reads the user's played items from the live media server.
+// It returns ok=false when the server is unavailable so callers can fall back to
+// the legacy playback database.
+func (a *BotAnalyticsAdapter) mediaServerHistory(ctx context.Context, username string, limit, offset int) ([]community.BotHistoryItem, int, bool) {
+	if a == nil || a.media == nil || !a.media.Configured() {
+		return nil, 0, false
+	}
+	name := strings.TrimSpace(username)
+	if name == "" {
+		return nil, 0, false
+	}
+	users, err := a.media.GetUsers(ctx)
+	if err != nil {
+		return nil, 0, false
+	}
+	userID := ""
+	for _, u := range users {
+		if strings.EqualFold(strings.TrimSpace(u.Name), name) {
+			userID = u.ID
+			break
+		}
+	}
+	if userID == "" {
+		return nil, 0, false
+	}
+	reader, ok := a.media.(interface {
+		GetPlayedItems(ctx context.Context, userID string, limit int) ([]emby.PlayedItem, int, error)
+	})
+	if !ok {
+		return nil, 0, false
+	}
+	// The provider contract pages by offset; fetch enough rows to slice locally.
+	items, total, err := reader.GetPlayedItems(ctx, userID, limit+offset)
+	if err != nil {
+		return nil, 0, false
+	}
+	if offset >= len(items) {
+		return []community.BotHistoryItem{}, total, true
+	}
+	end := offset + limit
+	if end > len(items) {
+		end = len(items)
+	}
+	out := make([]community.BotHistoryItem, 0, end-offset)
+	for _, it := range items[offset:end] {
+		itemName := it.Name
+		if strings.TrimSpace(it.SeriesName) != "" {
+			itemName = it.SeriesName + " - " + it.Name
+		}
+		out = append(out, community.BotHistoryItem{
+			UserName: name,
+			ItemName: itemName,
+			ItemType: it.Type,
+			Date:     it.UserData.LastPlayedDate,
+			Source:   "fbz",
+		})
+	}
+	return out, total, true
 }
 
 func mapBotHistory(items []analytics.PlaybackHistoryItem) []community.BotHistoryItem {

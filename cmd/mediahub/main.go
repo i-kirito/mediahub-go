@@ -46,7 +46,7 @@ import (
 )
 
 var (
-	version   = "2.0.13"
+	version   = "2.0.14"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -665,7 +665,7 @@ func run() error {
 		community.WithDryRun(stage3DryRun),
 		community.WithLogger(logger),
 		community.WithBotMediaServer(embyClient),
-		community.WithBotAnalyticsProvider(web.NewBotAnalyticsAdapter(analyticsSvc)),
+		community.WithBotAnalyticsProvider(web.NewBotAnalyticsAdapter(analyticsSvc).WithMediaServer(embyClient)),
 		community.WithBotCalendarProvider(web.NewBotCalendarAdapter(opsSvc)),
 		community.WithBotProxyURL(cfg.ProxyURL),
 		community.WithBotUpdateSink(func(ctx context.Context, upd telegram.Update) {

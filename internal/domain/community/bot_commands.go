@@ -253,6 +253,7 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 	var earned, spent, checkinDays, plays int
 	var duration int64
 	var lastItem, lastDate string
+	fromMediaServer := false
 	if s.store.hasSQL() {
 		_ = s.store.reader.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END),0), COALESCE(SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END),0) FROM point_logs WHERE user_id = ?`, b.EmbyUserID).Scan(&earned, &spent)
 		_ = s.store.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM point_logs WHERE user_id = ? AND action LIKE '每日签到%'`, b.EmbyUserID).Scan(&checkinDays)
@@ -263,6 +264,7 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 			if len(items) > 0 {
 				lastItem = items[0].ItemName
 				lastDate = items[0].Date
+				fromMediaServer = items[0].Source == "fbz"
 			}
 			for _, it := range items {
 				duration += it.Duration
@@ -296,10 +298,20 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 	sb.WriteString(fmt.Sprintf("📊 <b>签到天数：</b>%d 天（连续 %d 天）\n", checkinDays, streak))
 	sb.WriteString("⏳ <b>有效期至：</b>" + html.EscapeString(firstNonEmptyStr(expiry, "未设置")) + "\n")
 	sb.WriteString("━━━━━━━━━━━━━━━━\n")
-	sb.WriteString(fmt.Sprintf("🎬 <b>播放次数：</b>%d 次\n", plays))
-	sb.WriteString(fmt.Sprintf("⏱ <b>观看时长：</b>%s\n", formatBotDuration(duration)))
+	if fromMediaServer {
+		sb.WriteString(fmt.Sprintf("🎬 <b>已看条目：</b>%d 部/集\n", plays))
+	} else {
+		sb.WriteString(fmt.Sprintf("🎬 <b>播放次数：</b>%d 次\n", plays))
+		if duration > 0 {
+			sb.WriteString(fmt.Sprintf("⏱ <b>观看时长：</b>%s\n", formatBotDuration(duration)))
+		}
+	}
 	if lastItem != "" {
-		sb.WriteString(fmt.Sprintf("📺 <b>最后播放：</b>%s (%s)\n", html.EscapeString(lastItem), html.EscapeString(lastDate)))
+		if lastDate != "" {
+			sb.WriteString(fmt.Sprintf("📺 <b>最后播放：</b>%s (%s)\n", html.EscapeString(lastItem), html.EscapeString(lastDate)))
+		} else {
+			sb.WriteString(fmt.Sprintf("📺 <b>最后播放：</b>%s\n", html.EscapeString(lastItem)))
+		}
 	}
 	sb.WriteString("━━━━━━━━━━━━━━━━")
 	markup := botInlineKeyboard([]map[string]any{

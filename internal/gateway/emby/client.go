@@ -27,7 +27,7 @@ const (
 	defaultClientName           = "MediaHub-Go"
 	defaultDeviceName           = "MediaHub-Server"
 	defaultDeviceID             = "mediahub-go-server"
-	defaultClientVersion        = "2.0.13"
+	defaultClientVersion        = "2.0.14"
 )
 
 var (
@@ -509,6 +509,38 @@ func (c *HTTPClient) GetUsers(ctx context.Context) ([]User, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// GetPlayedItems returns a user's played items ordered by most recent playback.
+// It reads FBZ/Emby directly, so it reflects the live media server rather than
+// any legacy playback database.
+func (c *HTTPClient) GetPlayedItems(ctx context.Context, userID string, limit int) ([]PlayedItem, int, error) {
+	if !c.Configured() {
+		return nil, 0, ErrNotConfigured
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return nil, 0, fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	query := url.Values{}
+	query.Set("SortBy", "DatePlayed")
+	query.Set("SortOrder", "Descending")
+	query.Set("Filters", "IsPlayed")
+	query.Set("Recursive", "true")
+	query.Set("Fields", "UserData,SeriesName,ProductionYear")
+	query.Set("Limit", fmt.Sprintf("%d", limit))
+	var out struct {
+		Items            []PlayedItem `json:"Items"`
+		TotalRecordCount int          `json:"TotalRecordCount"`
+	}
+	path := "/Users/" + url.PathEscape(uid) + "/Items"
+	if err := c.doJSON(ctx, http.MethodGet, path, query, nil, true, &out); err != nil {
+		return nil, 0, err
+	}
+	return out.Items, out.TotalRecordCount, nil
 }
 
 // GetHostingProfile reads one user's FBZ hosting profile (Telegram binding,

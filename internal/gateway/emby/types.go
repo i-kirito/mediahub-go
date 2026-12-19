@@ -103,6 +103,24 @@ type User struct {
 	Configuration         *UserConfiguration `json:"Configuration,omitempty"`
 }
 
+// PlayedItem is one row of a user's played-items query (newest first).
+// FBZ does not expose LastPlayedDate, so Date may be empty.
+type PlayedItem struct {
+	ID                string `json:"Id"`
+	Name              string `json:"Name"`
+	Type              string `json:"Type"`
+	SeriesID          string `json:"SeriesId"`
+	SeriesName        string `json:"SeriesName"`
+	ParentIndexNumber int    `json:"ParentIndexNumber"`
+	IndexNumber       int    `json:"IndexNumber"`
+	ProductionYear    int    `json:"ProductionYear"`
+	UserData          struct {
+		PlayCount      int    `json:"PlayCount"`
+		LastPlayedDate string `json:"LastPlayedDate"`
+		Played         bool   `json:"Played"`
+	} `json:"UserData"`
+}
+
 // HostingProfile is the per-user profile returned by FBZ's admin hosting API.
 // telegramUserId is the Telegram chat the user's bot notifications go to.
 type HostingProfile struct {

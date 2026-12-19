@@ -80,6 +80,9 @@ type BotHistoryItem struct {
 	Device   string
 	Date     string
 	Duration int64
+	// Source is "fbz" when the row came from the live media server (no legacy
+	// duration metrics) and empty for the legacy playback database.
+	Source string
 }
 
 // BotTopItem is one ranked playback item.
