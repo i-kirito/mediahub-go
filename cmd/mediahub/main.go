@@ -705,6 +705,7 @@ func run() error {
 	communitySvc.StartQuickImportWorker()
 	// Launch the unified Telegram bot runtime (getUpdates poller + lottery scheduler).
 	communitySvc.StartBotRuntime(ctx)
+	communitySvc.StartWatchSampler(ctx)
 
 	pluginsSecretKey := authSvc.DeriveKey("plugins-config")
 	pluginsSvc := plugins.NewService(
@@ -855,6 +856,7 @@ func run() error {
 	cleanupBackground := func() {
 		cancelRun()
 		pluginsSvc.StopHDHiveAutoCheckin()
+		communitySvc.StopWatchSampler()
 		communitySvc.StopBotRuntime()
 		communitySvc.StopQuickImportWorker()
 		routesReloader.Wait()

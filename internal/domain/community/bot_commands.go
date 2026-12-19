@@ -290,6 +290,27 @@ func (s *Service) cmdBotUnbind(ctx context.Context, api BotTelegramAPI, cfg map[
 	s.botReply(ctx, api, msg, fmt.Sprintf("✅ 已解除与 <b>%s</b> 的绑定。", html.EscapeString(b.EmbyUsername)), nil)
 }
 
+// botMediaServerUserID resolves the media server's user id for a username.
+func (s *Service) botMediaServerUserID(ctx context.Context, username string) string {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return ""
+	}
+	name := strings.TrimSpace(username)
+	if name == "" {
+		return ""
+	}
+	users, err := s.botEmby.GetUsers(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, u := range users {
+		if strings.EqualFold(strings.TrimSpace(u.Name), name) {
+			return u.ID
+		}
+	}
+	return ""
+}
+
 // botMediaServerExpiry reads the account expiry from the media server. The
 // boolean is false when the server is unavailable, so callers fall back to the
 // local record. A nil expiresAt means a permanent account.
@@ -385,7 +406,15 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 	sb.WriteString("⏳ <b>有效期至：</b>" + html.EscapeString(firstNonEmptyStr(expiry, "未设置")) + "\n")
 	sb.WriteString("━━━━━━━━━━━━━━━━\n")
 	if fromMediaServer {
+		if mediaUserID := s.botMediaServerUserID(ctx, b.EmbyUsername); mediaUserID != "" {
+			if watched := s.botWatchSeconds(ctx, mediaUserID); watched > 0 {
+				duration = watched
+			}
+		}
 		sb.WriteString(fmt.Sprintf("🎬 <b>已看条目：</b>%d 部/集\n", plays))
+		if duration > 0 {
+			sb.WriteString(fmt.Sprintf("⏱ <b>观看时长：</b>%s\n", formatBotDuration(duration)))
+		}
 	} else {
 		sb.WriteString(fmt.Sprintf("🎬 <b>播放次数：</b>%d 次\n", plays))
 		if duration > 0 {
