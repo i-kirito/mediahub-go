@@ -189,6 +189,7 @@ func (a *BotAnalyticsAdapter) mediaServerHistory(ctx context.Context, username s
 			ItemName: itemName,
 			ItemType: it.Type,
 			Date:     it.UserData.LastPlayedDate,
+			Plays:    it.UserData.PlayCount,
 			Source:   "fbz",
 		})
 	}

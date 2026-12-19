@@ -80,6 +80,8 @@ type BotHistoryItem struct {
 	Device   string
 	Date     string
 	Duration int64
+	// Plays is the play count reported by the media server (0 for legacy rows).
+	Plays int
 	// Source is "fbz" when the row came from the live media server (no legacy
 	// duration metrics) and empty for the legacy playback database.
 	Source string

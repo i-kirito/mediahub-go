@@ -1724,6 +1724,12 @@ func (s *Service) cmdBotHistory(ctx context.Context, api BotTelegramAPI, cfg map
 	if n, err := strconv.Atoi(strings.TrimSpace(c.Args)); err == nil && n > 0 {
 		page = n
 	}
+	// Media-server history is a per-item state list, not an event log; cap the
+	// page window so /history cannot page through tens of thousands of rows.
+	const maxHistoryPage = 5
+	if page > maxHistoryPage {
+		page = maxHistoryPage
+	}
 	limit := 10
 	offset := (page - 1) * limit
 	items, total, err := s.botAnalytics.BotHistory(ctx, b.EmbyUserID, b.EmbyUsername, limit, offset)
@@ -1735,14 +1741,33 @@ func (s *Service) cmdBotHistory(ctx context.Context, api BotTelegramAPI, cfg map
 		s.botReply(ctx, api, msg, "📜 <b>播放记录</b>\n\n暂无播放记录。", nil)
 		return
 	}
+	mediaServerSource := len(items) > 0 && items[0].Source == "fbz"
 	var sb strings.Builder
-	pages := (total + limit - 1) / limit
-	if pages < 1 {
-		pages = 1
-	}
-	sb.WriteString(fmt.Sprintf("📜 <b>播放记录</b> (第 %d/%d 页，共 %d 条)\n\n", page, pages, total))
-	for _, it := range items {
-		sb.WriteString(fmt.Sprintf("🎬 <b>%s</b>\n   ⏱ %s • 📅 %s\n", html.EscapeString(firstNonEmptyStr(it.ItemName, "未知")), formatBotDuration(it.Duration), html.EscapeString(firstNonEmptyStr(it.Date, "未知"))))
+	if mediaServerSource {
+		// FBZ only exposes per-item play state (no history rows, duration or
+		// timestamps), so list the most recently played items instead of paging
+		// through tens of thousands of rows.
+		header := fmt.Sprintf("📜 <b>最近观看</b>（已看 %d 部/集）", total)
+		if page > 1 {
+			header = fmt.Sprintf("📜 <b>最近观看</b>（第 %d 页 · 已看 %d 部/集）", page, total)
+		}
+		sb.WriteString(header + "\n\n")
+		for _, it := range items {
+			if it.Plays > 0 {
+				sb.WriteString(fmt.Sprintf("🎬 <b>%s</b>\n   ▶ 播放 %d 次\n", html.EscapeString(firstNonEmptyStr(it.ItemName, "未知")), it.Plays))
+			} else {
+				sb.WriteString(fmt.Sprintf("🎬 <b>%s</b>\n", html.EscapeString(firstNonEmptyStr(it.ItemName, "未知"))))
+			}
+		}
+	} else {
+		pages := (total + limit - 1) / limit
+		if pages < 1 {
+			pages = 1
+		}
+		sb.WriteString(fmt.Sprintf("📜 <b>播放记录</b> (第 %d/%d 页，共 %d 条)\n\n", page, pages, total))
+		for _, it := range items {
+			sb.WriteString(fmt.Sprintf("🎬 <b>%s</b>\n   ⏱ %s • 📅 %s\n", html.EscapeString(firstNonEmptyStr(it.ItemName, "未知")), formatBotDuration(it.Duration), html.EscapeString(firstNonEmptyStr(it.Date, "未知"))))
+		}
 	}
 	s.botReply(ctx, api, msg, sb.String(), nil)
 }
