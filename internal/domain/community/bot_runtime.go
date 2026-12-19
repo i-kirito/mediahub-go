@@ -442,14 +442,14 @@ func (s *Service) registerBotCommands(ctx context.Context, api BotTelegramAPI) {
 		return
 	}
 	cmds := []telegram.BotCommand{
-		{Command: "start", Description: "开始使用"},
-		{Command: "help", Description: "查看帮助"},
-		{Command: "bind", Description: "绑定媒体账号 /bind 用户名 密码"},
+		{Command: "start", Description: "打开菜单"},
+		{Command: "help", Description: "查看全部指令"},
+		{Command: "bind", Description: "绑定账号：用户名 密码"},
 		{Command: "unbind", Description: "解除绑定"},
 		{Command: "profile", Description: "个人中心"},
-		{Command: "history", Description: "播放记录"},
+		{Command: "history", Description: "最近观看"},
 		{Command: "stats", Description: "观看统计"},
-		{Command: "request", Description: "求片"},
+		{Command: "request", Description: "求片：剧名"},
 		{Command: "myrequests", Description: "我的求片"},
 		{Command: "server", Description: "服务器状态"},
 		{Command: "library", Description: "媒体库统计"},
@@ -458,13 +458,13 @@ func (s *Service) registerBotCommands(ctx context.Context, api BotTelegramAPI) {
 		{Command: "renew", Description: "使用续期码"},
 		{Command: "password", Description: "修改密码"},
 		{Command: "bind115", Description: "115 绑定状态"},
-		{Command: "check", Description: "服务器连通性/账号检查"},
-		{Command: "search", Description: "搜索影视"},
+		{Command: "check", Description: "连通性检查"},
+		{Command: "search", Description: "搜索影视：关键词"},
 		{Command: "now", Description: "正在播放"},
 		{Command: "latest", Description: "最近入库"},
 		{Command: "recent", Description: "最近播放"},
 		{Command: "calendar", Description: "今日更新"},
-		{Command: "whois", Description: "查询用户信息"},
+		{Command: "whois", Description: "用户信息：用户名"},
 		{Command: "emby_restart", Description: "重启媒体服务器"},
 	}
 	setCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -1118,7 +1118,9 @@ func (s *Service) handleBotCallback(ctx context.Context, api BotTelegramAPI, cfg
 	case strings.HasPrefix(data, "req:"):
 		s.callbackBotRequest(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "req:"))
 	case data == "ub_menu":
-		_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), nil)
+		_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), s.botHelpKeyboard(cfg, tgID))
+	case strings.HasPrefix(data, "help:"):
+		_, _ = s.botSend(ctx, api, chatID, s.botHelpCategory(cfg, tgID, strings.TrimPrefix(data, "help:")), s.botHelpKeyboard(cfg, tgID))
 	case strings.HasPrefix(data, "ub_cancel_state"):
 		s.clearBotState(tgID)
 		_, _ = s.botSend(ctx, api, chatID, "已取消。", nil)
