@@ -601,10 +601,10 @@
                             <select x-model="organizerSettings.mapping_id" class="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-transparent px-2 py-1">
                                 <option value="">自动选择唯一已启用的 115 映射</option>
                                 <template x-if="organizerSettings.mapping_id && !mappings.some(mapping => mapping.id === organizerSettings.mapping_id)">
-                                    <option :value="organizerSettings.mapping_id" x-text="organizerSettings.mapping_id"></option>
+                                    <option :value="organizerSettings.mapping_id" :selected="true" x-text="organizerSettings.mapping_id"></option>
                                 </template>
                                 <template x-for="mapping in mappings" :key="mapping.id">
-                                    <option :value="mapping.id" x-text="(mapping.name || mapping.id) + ' · ' + mapping.sourceMode + (mapping.enabled ? '' : '（已停用）')"></option>
+                                    <option :value="mapping.id" :selected="mapping.id === organizerSettings.mapping_id" x-text="(mapping.name || mapping.id) + ' · ' + mapping.sourceMode + (mapping.enabled ? '' : '（已停用）')"></option>
                                 </template>
                             </select>
                         </label>

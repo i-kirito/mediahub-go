@@ -648,6 +648,14 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "115 转存后自动触发 FBZ 整理") {
 		t.Fatalf("admin organizer settings did not render: %d", page.Code)
 	}
+	for _, option := range []string{
+		`<option :value="organizerSettings.mapping_id" :selected="true"`,
+		`<option :value="mapping.id" :selected="mapping.id === organizerSettings.mapping_id"`,
+	} {
+		if !strings.Contains(page.Body.String(), option) {
+			t.Errorf("admin organizer mapping option missing selection binding: %s", option)
+		}
+	}
 
 	// ---- 3. Portal (:10308) physical isolation + user portal routes ----
 	for _, blocked := range []string{
