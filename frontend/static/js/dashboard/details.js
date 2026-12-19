@@ -41,7 +41,7 @@
         nowplaying: {
             title: '正在热播', subtitle: '实时播放会话、设备和传输状态', kicker: 'Live sessions',
             icon: 'fa-satellite-dish', accent: '#ef4444', rgb: '239, 68, 68', periods: [],
-            links: [['/history', 'fa-clock-rotate-left', '播放历史'], ['/risk', 'fa-shield-halved', '风险管控']]
+            links: [['/history', 'fa-clock-rotate-left', '播放历史'], ['/clients', 'fa-desktop', '客户端管控']]
         }
     };
 

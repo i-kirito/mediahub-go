@@ -281,8 +281,8 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 			t.Fatalf("plugin %s updated_at %q does not match fixed-width SQLiteTimeLayout", p.ID, p.UpdatedAt)
 		}
 	}
-	if enabledCount != 9 {
-		t.Fatalf("expected 9 enabled plugins, got %d", enabledCount)
+	if enabledCount != 8 {
+		t.Fatalf("expected 8 enabled plugins, got %d", enabledCount)
 	}
 	if retiredPlugin == nil || !retiredPlugin.Retired || retiredPlugin.Enabled {
 		t.Fatalf("expected re0_to_fcloudpan retired=true enabled=false, got %#v", retiredPlugin)
@@ -720,7 +720,7 @@ func TestOtherPlugins_HDHive_NotifyTemplate_SmartCollections_ViewReport(t *testi
 		t.Fatalf("notify_template failed to escape HTML: %d %s", tplRec.Code, tplRec.Body.String())
 	}
 
-	// smart_collections: CRUD + sync.
+	// smart_collections is permanently retired: rule sync must be rejected as disabled.
 	ruleRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/smart_collections/rules", map[string]any{
 		"name":       "Top Rated Sci-Fi",
 		"min_rating": 8.0,
@@ -730,8 +730,8 @@ func TestOtherPlugins_HDHive_NotifyTemplate_SmartCollections_ViewReport(t *testi
 		t.Fatalf("create smart_collection rule failed: %d %s", ruleRec.Code, ruleRec.Body.String())
 	}
 	syncRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/smart_collections/sync", map[string]any{})
-	if syncRec.Code != http.StatusOK || syncer.syncCalls.Load() != 1 || !strings.Contains(syncRec.Body.String(), `"dry_run":true`) {
-		t.Fatalf("smart_collections sync failed: %d calls=%d body=%s", syncRec.Code, syncer.syncCalls.Load(), syncRec.Body.String())
+	if syncRec.Code != http.StatusConflict || syncer.syncCalls.Load() != 0 {
+		t.Fatalf("retired smart_collections sync should be blocked (409): %d calls=%d body=%s", syncRec.Code, syncer.syncCalls.Load(), syncRec.Body.String())
 	}
 
 	// Verify router mounts cleanly under chi with CSRF/admin wrapper pattern.

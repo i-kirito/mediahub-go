@@ -6,14 +6,14 @@
     background-color: rgba(255, 255, 255, 0.96);
     backdrop-filter: blur(20px);
     -webkit-backdrop-filter: blur(20px);
-    border-radius: 24px;
+    border-radius: 22px;
     border: 1px solid rgba(15, 23, 42, 0.06);
     box-shadow: 0 4px 24px -8px rgba(15, 23, 42, 0.06);
   }
   html.dark .refine-card {
-    background-color: rgba(28, 28, 30, 0.9);
-    border-color: rgba(255, 255, 255, 0.06);
-    box-shadow: 0 8px 28px -12px rgba(0, 0, 0, 0.45);
+    background-color: #1b1c21;
+    border-color: rgba(255, 255, 255, 0.055);
+    box-shadow: 0 8px 28px -12px rgba(0, 0, 0, 0.5);
   }
 
   .refine-kpi-grid {
@@ -43,9 +43,9 @@
   }
 
   .refine-kpi-icon {
-    width: 1.85rem;
-    height: 1.85rem;
-    border-radius: 0.55rem;
+    width: 1.9rem;
+    height: 1.9rem;
+    border-radius: 0.6rem;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -65,9 +65,9 @@
 
   .refine-kpi-track {
     width: 100%;
-    height: 6px;
+    height: 5px;
     border-radius: 9999px;
-    margin-top: 0.65rem;
+    margin-top: 0.7rem;
     overflow: hidden;
     background: rgba(148, 163, 184, 0.18);
   }
@@ -86,33 +86,34 @@
     border: 1px solid rgba(226, 232, 240, 0.9);
     background: rgba(255, 255, 255, 0.96);
     box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.05);
-    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
     cursor: pointer;
     user-select: none;
   }
   .refine-kpi:hover {
     transform: translateY(-2px);
     border-color: rgba(99, 102, 241, 0.35);
-    box-shadow: 0 10px 24px -12px rgba(79, 70, 229, 0.22);
+    box-shadow: 0 12px 26px -12px rgba(79, 70, 229, 0.24);
   }
-  .refine-kpi:active { transform: scale(0.98); }
+  .refine-kpi:active { transform: scale(0.985); }
   .refine-kpi.kpi-active {
     border-color: #6366f1 !important;
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22) !important;
-    background: rgba(238, 242, 255, 0.55) !important;
+    box-shadow: 0 0 0 1.5px rgba(99, 102, 241, 0.28), 0 10px 24px -12px rgba(79, 70, 229, 0.3) !important;
+    background: rgba(238, 242, 255, 0.65) !important;
   }
   html.dark .refine-kpi {
-    background: rgba(28, 28, 30, 0.9);
-    border-color: rgba(255, 255, 255, 0.07);
-    box-shadow: 0 4px 16px -8px rgba(0, 0, 0, 0.45);
+    background: #1b1c21;
+    border-color: rgba(255, 255, 255, 0.06);
+    box-shadow: 0 4px 18px -8px rgba(0, 0, 0, 0.48);
   }
   html.dark .refine-kpi:hover {
-    border-color: rgba(129, 140, 248, 0.4);
+    background: #202229;
+    border-color: rgba(129, 140, 248, 0.38);
   }
   html.dark .refine-kpi.kpi-active {
     border-color: #818cf8 !important;
-    background: rgba(99, 102, 241, 0.14) !important;
-    box-shadow: 0 0 0 2px rgba(129, 140, 248, 0.25) !important;
+    background: linear-gradient(145deg, rgba(99, 102, 241, 0.16), rgba(30, 32, 44, 0.92)) !important;
+    box-shadow: 0 0 0 1.5px rgba(129, 140, 248, 0.3), 0 10px 26px -12px rgba(99, 102, 241, 0.38) !important;
   }
 
   .refine-pill {
@@ -122,7 +123,7 @@
     font-size: 12px;
     font-weight: 700;
     border: 1px solid transparent;
-    background: rgba(243, 244, 246, 0.9);
+    background: rgba(243, 244, 246, 0.95);
     color: #4b5563;
     transition: all 0.15s ease;
     cursor: pointer;
@@ -133,7 +134,7 @@
     color: #111827;
   }
   html.dark .refine-pill {
-    background: rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.055);
     color: #9ca3af;
     border-color: rgba(255, 255, 255, 0.04);
   }
@@ -142,33 +143,109 @@
     color: #f3f4f6;
   }
   .refine-pill.active {
-    background: #4f46e5 !important;
+    background: linear-gradient(135deg, #6366f1, #4f46e5) !important;
     color: #ffffff !important;
     border-color: transparent !important;
-    box-shadow: 0 4px 12px -4px rgba(79, 70, 229, 0.5);
-  }
-  html.dark .refine-pill.active {
-    background: #6366f1 !important;
-    color: #ffffff !important;
+    box-shadow: 0 4px 12px -4px rgba(79, 70, 229, 0.55);
   }
 
   .refine-row {
-    transition: background-color 0.15s ease;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 18px;
+    transition: background-color 0.16s ease;
+  }
+  @media (min-width: 640px) {
+    .refine-row {
+      flex-direction: row;
+      align-items: center;
+      gap: 16px;
+      padding: 14px 20px;
+    }
   }
   .refine-row:hover {
-    background-color: rgba(248, 250, 252, 0.9);
+    background-color: rgba(248, 250, 252, 0.95);
   }
   html.dark .refine-row:hover {
-    background-color: rgba(255, 255, 255, 0.03);
+    background-color: rgba(255, 255, 255, 0.032);
   }
 
   .refine-poster {
-    width: 46px;
-    height: 66px;
-    border-radius: 10px;
+    width: 48px;
+    height: 70px;
+    border-radius: 11px;
     object-fit: cover;
     background: rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.25);
     flex-shrink: 0;
+    transition: transform 0.2s ease;
+  }
+  html.dark .refine-poster {
+    border-color: rgba(255, 255, 255, 0.08);
+    box-shadow: 0 6px 14px -4px rgba(0, 0, 0, 0.55);
+  }
+  .refine-row:hover .refine-poster {
+    transform: scale(1.03);
+  }
+
+  .refine-row-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+    padding-left: 62px;
+  }
+  @media (min-width: 640px) {
+    .refine-row-actions {
+      justify-content: flex-end;
+      padding-left: 0;
+    }
+  }
+
+  .refine-score-box {
+    width: 66px;
+    padding: 6px 4px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .refine-score-box--rose    { background: #fff1f2; border-color: rgba(244,63,94,0.22); color: #e11d48; }
+  .refine-score-box--amber   { background: #fffbeb; border-color: rgba(245,158,11,0.24); color: #d97706; }
+  .refine-score-box--indigo  { background: #eef2ff; border-color: rgba(99,102,241,0.22); color: #4f46e5; }
+  .refine-score-box--emerald { background: #ecfdf5; border-color: rgba(16,185,129,0.22); color: #059669; }
+  html.dark .refine-score-box--rose    { background: rgba(244,63,94,0.14); border-color: rgba(244,63,94,0.28); color: #fda4af; }
+  html.dark .refine-score-box--amber   { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.28); color: #fcd34d; }
+  html.dark .refine-score-box--indigo  { background: rgba(99,102,241,0.16); border-color: rgba(99,102,241,0.3); color: #c7d2fe; }
+  html.dark .refine-score-box--emerald { background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.28); color: #6ee7b7; }
+
+  .refine-upgrade-btn {
+    height: 36px;
+    padding: 0 15px;
+    border-radius: 11px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #ffffff;
+    background: linear-gradient(135deg, #6366f1, #4f46e5);
+    box-shadow: 0 4px 14px -4px rgba(79, 70, 229, 0.5);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    transition: transform 0.14s ease, filter 0.16s ease, box-shadow 0.16s ease;
+  }
+  .refine-upgrade-btn:hover {
+    filter: brightness(1.08);
+    box-shadow: 0 6px 18px -4px rgba(99, 102, 241, 0.6);
+  }
+  .refine-upgrade-btn:active {
+    transform: scale(0.96);
   }
 </style>
 {% endblock %}
@@ -185,17 +262,17 @@
       <div class="min-w-0">
         <div class="flex items-center gap-2.5 flex-wrap">
           <h1 class="text-xl md:text-[22px] font-black tracking-tight text-gray-900 dark:text-white">洗版管理</h1>
-          <span id="headerTotalBadge" class="text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-100 dark:border-indigo-500/20 tabular-nums">已索引 - 部</span>
+          <span id="headerTotalBadge" class="rf-badge rf-badge--indigo tabular-nums">已索引 - 部</span>
         </div>
         <p class="text-[12px] text-gray-500 dark:text-gray-400 mt-1 font-medium">全景评估媒体画质规格，一键检索高清片源并转存升级</p>
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center gap-2 w-full xl:w-auto justify-start xl:justify-end">
+    <div class="flex flex-wrap items-center gap-2 w-full xl:w-auto justify-start">
       {% set refine_tab = 'items' %}
       {% include 'refine_tabs.html' %}
       <button id="btnReScan" type="button" onclick="ScanManager.start()"
-              class="h-10 px-4 rounded-xl text-[13px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-md shadow-indigo-500/25 transition-all active:scale-95 inline-flex items-center gap-2">
+              class="refine-upgrade-btn !h-10 !px-4 !text-[13px]">
         <i class="fa-solid fa-rotate"></i>
         <span>重新扫描</span>
       </button>
@@ -279,26 +356,26 @@
   </div>
 
   <!-- 检索与筛选工具卡 -->
-  <div class="refine-card p-4 md:p-5 space-y-3.5">
+  <div class="refine-card p-4 md:p-5 space-y-3">
     <div class="flex flex-col md:flex-row items-stretch md:items-center gap-3">
       <div class="relative flex-1">
         <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-gray-400"></i>
         <input id="refineSearchInput" type="text" placeholder="搜索片名、剧名或文件路径..."
-               class="w-full h-10 pl-9 pr-9 rounded-xl bg-gray-100/90 dark:bg-[#2C2C2E] border border-gray-200/70 dark:border-white/5 text-[13px] font-medium text-gray-800 dark:text-white placeholder-gray-400 outline-none focus:ring-2 focus:ring-indigo-500/40 transition"
+               class="w-full h-10 pl-9 pr-9 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] border border-gray-200/70 dark:border-white/5 text-[13px] font-medium text-gray-800 dark:text-white placeholder-gray-400 outline-none focus:ring-2 focus:ring-indigo-500/50 transition"
                oninput="onRefineSearchInput(this.value)"
                onkeydown="if(event.key==='Enter'){clearTimeout(_searchTimer);filterState.search=this.value.trim();currentPage=1;loadItems();}">
-        <button id="refineSearchClear" type="button" onclick="clearRefineSearch()" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 flex items-center justify-center">
+        <button id="refineSearchClear" type="button" onclick="clearRefineSearch()" class="hidden absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 flex items-center justify-center">
           <i class="fa-solid fa-xmark text-xs"></i>
         </button>
       </div>
 
       <div class="flex items-center gap-2 shrink-0">
         <select id="sortOrder" onchange="currentPage=1;loadItems()"
-                class="h-10 px-3 rounded-xl bg-gray-100/90 dark:bg-[#2C2C2E] border border-gray-200/70 dark:border-white/5 text-[12px] font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-indigo-500/40">
+                class="h-10 px-3 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] border border-gray-200/70 dark:border-white/5 text-[12px] font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-indigo-500/50">
           <option value="asc">评分 ↑ 低→高（优先洗版）</option>
           <option value="desc">评分 ↓ 高→低</option>
         </select>
-        <button id="btnResetFilters" type="button" onclick="resetAllFilters()" class="hidden h-10 px-3 rounded-xl text-[12px] font-bold text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition inline-flex items-center gap-1.5">
+        <button id="btnResetFilters" type="button" onclick="resetAllFilters()" class="hidden h-10 px-3 rounded-xl text-[12px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition inline-flex items-center gap-1.5">
           <i class="fa-solid fa-rotate-left text-[11px]"></i>重置
         </button>
       </div>
@@ -379,10 +456,10 @@
 </div>
 
 <!-- 洗版高清片源搜索 Modal -->
-<div id="search-modal" class="fixed inset-0 z-[115] hidden opacity-0 transition-opacity duration-200">
-  <div class="absolute inset-0 bg-black/55 backdrop-blur-sm" onclick="closeSearchModal()"></div>
-  <div id="search-modal-container" class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-3xl bg-white dark:bg-[#1C1C1E] rounded-[24px] shadow-2xl border border-gray-100 dark:border-white/10 overflow-hidden flex flex-col transform scale-95 transition-transform duration-200 max-h-[88vh]">
-    <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/70 dark:bg-black/15 shrink-0 gap-3">
+<div id="search-modal" class="fixed inset-0 hidden opacity-0 transition-opacity duration-200" style="z-index: 120;">
+  <div class="rf-modal-backdrop" onclick="closeSearchModal()"></div>
+  <div id="search-modal-container" class="rf-modal-shell absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-3xl rounded-[24px] overflow-hidden flex flex-col transform scale-95 transition-transform duration-200">
+    <div class="rf-modal-header px-5 py-4 border-b flex justify-between items-center shrink-0 gap-3">
       <div class="min-w-0">
         <h3 class="font-black text-[16px] text-gray-900 dark:text-white flex items-center gap-2 truncate">
           <i class="fa-solid fa-wand-magic-sparkles text-indigo-500"></i>
@@ -394,7 +471,7 @@
         <i class="fa-solid fa-xmark text-sm"></i>
       </button>
     </div>
-    <div id="search-modal-body" class="p-5 overflow-y-auto mac-scrollbar flex-1 space-y-4 bg-gray-50/30 dark:bg-black/10"></div>
+    <div id="search-modal-body" class="p-5 overflow-y-auto mac-scrollbar flex-1 space-y-4"></div>
   </div>
 </div>
 {% endblock %}
@@ -641,7 +718,7 @@
 
       if (!items.length) {
         listEl.innerHTML = `
-          <div class="p-16 text-center text-gray-400">
+          <div class="py-16 px-6 text-center text-gray-400">
             <div class="w-12 h-12 rounded-2xl bg-gray-100 dark:bg-white/5 flex items-center justify-center mx-auto mb-3">
               <i class="fa-solid fa-film text-xl opacity-50"></i>
             </div>
@@ -654,41 +731,47 @@
       listEl.innerHTML = items.map((item, idx) => {
         const score = Number(item.quality_score || 0);
         const scoreMeta = score <= 30
-          ? { cls: 'text-rose-500 bg-rose-50 border-rose-200/70 dark:bg-rose-500/15 dark:border-rose-500/20', label: '需洗版' }
+          ? { cls: 'refine-score-box--rose', label: '需洗版' }
           : score <= 60
-            ? { cls: 'text-amber-600 bg-amber-50 border-amber-200/70 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-500/20', label: '偏低' }
+            ? { cls: 'refine-score-box--amber', label: '偏低' }
             : score <= 95
-              ? { cls: 'text-indigo-600 bg-indigo-50 border-indigo-200/70 dark:text-indigo-300 dark:bg-indigo-500/15 dark:border-indigo-500/20', label: '良好' }
-              : { cls: 'text-emerald-600 bg-emerald-50 border-emerald-200/70 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-500/20', label: '顶级' };
+              ? { cls: 'refine-score-box--indigo', label: '良好' }
+              : { cls: 'refine-score-box--emerald', label: '顶级' };
         const safeName = escapeHtml(item.name || '未命名');
-        const safePath = escapeHtml(item.path || item.library_name || '');
+        const rawPath = String(item.path || '');
+        const libLabel = String(item.library_name || (rawPath.includes('/') ? rawPath.split('/')[0] : '')).trim();
+        const safePath = escapeHtml(rawPath || libLabel);
         const mediaTypeLabel = String(item.media_type || '').toLowerCase() === 'episode' ? '剧集' : '电影';
         const posterUrl = item.emby_id ? `/api/library/image/${encodeURIComponent(item.emby_id)}?w=160&q=75` : '/static/img/logo-app-320.png';
         const embyUrl = (window.EmbyLinks && window.EmbyLinks.base && item.emby_id)
           ? window.EmbyLinks.item(item.emby_id, embyServerId)
           : '';
+        const libBadge = libLabel
+          ? `<span class="rf-badge rf-badge--indigo">${escapeHtml(libLabel)}</span>`
+          : '';
         const sizeBadge = item.size_bytes > 0
-          ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400 tabular-nums">${formatBytes(item.size_bytes)}</span>`
+          ? `<span class="rf-badge rf-badge--neutral tabular-nums">${formatBytes(item.size_bytes)}</span>`
           : '';
         const br = formatBitrate(item.bitrate);
         const bitrateBadge = br
-          ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400 tabular-nums">${br}</span>`
+          ? `<span class="rf-badge rf-badge--neutral tabular-nums">${br}</span>`
           : '';
         const audioBadge = item.audio_codec
-          ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400 uppercase">${escapeHtml(item.audio_codec)}</span>`
+          ? `<span class="rf-badge rf-badge--neutral uppercase">${escapeHtml(item.audio_codec)}</span>`
           : '';
 
         return `
-          <div class="refine-row flex flex-col sm:flex-row sm:items-center gap-3.5 px-4 md:px-5 py-3.5">
+          <div class="refine-row">
             <div class="flex items-center gap-3.5 flex-1 min-w-0">
-              <img src="${posterUrl}" alt="" loading="lazy" class="refine-poster border border-gray-200/70 dark:border-white/10"
+              <img src="${posterUrl}" alt="" loading="lazy" class="refine-poster"
                    onerror="this.onerror=null;this.src='/static/img/logo-app-320.png';">
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="font-bold text-[14px] text-gray-900 dark:text-white truncate max-w-full">${safeName}</span>
-                  <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-gray-100 dark:bg-white/10 text-gray-500 dark:text-gray-300">${mediaTypeLabel}</span>
-                  ${item.is_anomaly ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200/70 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/20"><i class="fa-solid fa-triangle-exclamation text-[9px]"></i>待探测</span>' : ''}
-                  ${embyUrl ? `<a href="${embyUrl}" target="_blank" rel="noopener" class="inline-flex items-center justify-center w-6 h-6 rounded-lg text-gray-400 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 transition" title="在媒体库中打开"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i></a>` : ''}
+                  ${libBadge}
+                  <span class="rf-badge rf-badge--neutral">${mediaTypeLabel}</span>
+                  ${item.is_anomaly ? '<span class="rf-badge rf-badge--amber"><i class="fa-solid fa-triangle-exclamation text-[9px]"></i>待探测</span>' : ''}
+                  ${embyUrl ? `<a href="${embyUrl}" target="_blank" rel="noopener" class="inline-flex items-center justify-center w-6 h-6 rounded-lg text-gray-400 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition" title="在媒体库中打开"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i></a>` : ''}
                 </div>
                 <div class="flex items-center gap-1.5 mt-1.5 flex-wrap">
                   ${badgeRes(item.resolution)}
@@ -702,13 +785,12 @@
               </div>
             </div>
 
-            <div class="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-[60px] sm:pl-0">
-              <div class="w-[62px] py-1.5 rounded-xl border ${scoreMeta.cls} flex flex-col items-center justify-center shrink-0">
+            <div class="refine-row-actions">
+              <div class="refine-score-box ${scoreMeta.cls}">
                 <span class="font-mono font-black text-[17px] leading-none tabular-nums">${score}</span>
-                <span class="text-[9px] font-bold mt-1 opacity-85">${scoreMeta.label}</span>
+                <span class="text-[9px] font-bold mt-1" style="opacity:.88">${scoreMeta.label}</span>
               </div>
-              <button type="button" onclick="openUpgradeByIndex(${idx})"
-                      class="h-9 px-4 rounded-xl text-[12px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm shadow-indigo-500/20 transition-all active:scale-95 inline-flex items-center gap-1.5 shrink-0">
+              <button type="button" onclick="openUpgradeByIndex(${idx})" class="refine-upgrade-btn">
                 <i class="fa-solid fa-wand-magic-sparkles text-[11px]"></i>洗版
               </button>
             </div>

@@ -1,13 +1,140 @@
 {# Shared helpers and modals for MediaHub Refine pages #}
-<div id="universal-modal" class="fixed inset-0 z-[110] hidden opacity-0 transition-opacity duration-200">
-  <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="closeUniversalModal()"></div>
-  <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-2xl bg-white dark:bg-[#1C1C1E] rounded-[24px] shadow-2xl border border-gray-100 dark:border-white/10 overflow-hidden flex flex-col transform scale-95 transition-transform duration-200 max-h-[90vh]" id="um-container">
-    <div id="um-header" class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/70 dark:bg-black/15 shrink-0">
+<style id="ep-refine-common-css">
+  /* Unified Apple-grade badges (light + dark, zero missing Tailwind JIT classes) */
+  .rf-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 7px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.45;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .rf-badge--neutral { background: #f3f4f6; color: #4b5563; border-color: rgba(15,23,42,0.06); }
+  .rf-badge--purple  { background: #faf5ff; color: #7e22ce; border-color: rgba(147,51,234,0.18); }
+  .rf-badge--blue    { background: #eff6ff; color: #1d4ed8; border-color: rgba(37,99,235,0.18); }
+  .rf-badge--cyan    { background: #ecfeff; color: #0e7490; border-color: rgba(6,182,212,0.22); }
+  .rf-badge--emerald { background: #ecfdf5; color: #047857; border-color: rgba(16,185,129,0.2); }
+  .rf-badge--teal    { background: #f0fdfa; color: #0f766e; border-color: rgba(20,184,166,0.2); }
+  .rf-badge--amber   { background: #fffbeb; color: #b45309; border-color: rgba(245,158,11,0.24); }
+  .rf-badge--indigo  { background: #eef2ff; color: #4338ca; border-color: rgba(99,102,241,0.22); }
+  .rf-badge--sky     { background: #f0f9ff; color: #0369a1; border-color: rgba(14,165,233,0.22); }
+  .rf-badge--rose    { background: #fff1f2; color: #be123c; border-color: rgba(244,63,94,0.22); }
+
+  html.dark .rf-badge--neutral { background: rgba(255,255,255,0.06); color: #9ca3af; border-color: rgba(255,255,255,0.08); }
+  html.dark .rf-badge--purple  { background: rgba(168,85,247,0.16); color: #d8b4fe; border-color: rgba(168,85,247,0.26); }
+  html.dark .rf-badge--blue    { background: rgba(59,130,246,0.16); color: #93c5fd; border-color: rgba(59,130,246,0.26); }
+  html.dark .rf-badge--cyan    { background: rgba(6,182,212,0.16);  color: #67e8f9; border-color: rgba(6,182,212,0.26); }
+  html.dark .rf-badge--emerald { background: rgba(16,185,129,0.16); color: #6ee7b7; border-color: rgba(16,185,129,0.26); }
+  html.dark .rf-badge--teal    { background: rgba(20,184,166,0.16); color: #5eead4; border-color: rgba(20,184,166,0.26); }
+  html.dark .rf-badge--amber   { background: rgba(245,158,11,0.16); color: #fcd34d; border-color: rgba(245,158,11,0.26); }
+  html.dark .rf-badge--indigo  { background: rgba(99,102,241,0.18); color: #c7d2fe; border-color: rgba(99,102,241,0.3); }
+  html.dark .rf-badge--sky     { background: rgba(14,165,233,0.16); color: #7dd3fc; border-color: rgba(14,165,233,0.26); }
+  html.dark .rf-badge--rose    { background: rgba(244,63,94,0.16);  color: #fda4af; border-color: rgba(244,63,94,0.28); }
+
+  /* Modal backdrop & layered surfaces */
+  .rf-modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.62);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+  .rf-modal-shell {
+    max-height: 86vh;
+    background: #ffffff;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.35);
+  }
+  html.dark .rf-modal-shell {
+    background: #1b1c21;
+    border-color: rgba(255, 255, 255, 0.08);
+    box-shadow: 0 28px 72px -16px rgba(0, 0, 0, 0.72);
+  }
+  .rf-modal-header,
+  .rf-modal-footer {
+    background: rgba(248, 250, 252, 0.85);
+    border-color: rgba(15, 23, 42, 0.06);
+  }
+  html.dark .rf-modal-header,
+  html.dark .rf-modal-footer {
+    background: rgba(255, 255, 255, 0.025);
+    border-color: rgba(255, 255, 255, 0.07);
+  }
+  .rf-modal-section {
+    background: #ffffff;
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    border-radius: 18px;
+    padding: 16px;
+    box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.05);
+  }
+  html.dark .rf-modal-section {
+    background: #23252b;
+    border-color: rgba(255, 255, 255, 0.07);
+    box-shadow: none;
+  }
+  .rf-modal-subcard {
+    background: rgba(248, 250, 252, 0.9);
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    border-radius: 12px;
+    padding: 12px;
+  }
+  html.dark .rf-modal-subcard {
+    background: rgba(255, 255, 255, 0.035);
+    border-color: rgba(255, 255, 255, 0.06);
+  }
+  .rf-lib-chip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    background: #f8fafc;
+    color: #374151;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.16s ease;
+  }
+  .rf-lib-chip:hover {
+    border-color: rgba(99, 102, 241, 0.35);
+    background: #f1f5f9;
+  }
+  html.dark .rf-lib-chip {
+    background: #2c2e35;
+    border-color: rgba(255, 255, 255, 0.08);
+    color: #e5e7eb;
+  }
+  html.dark .rf-lib-chip:hover {
+    background: #353841;
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+  .rf-lib-chip.is-excluded {
+    background: rgba(244, 63, 94, 0.1) !important;
+    border-color: rgba(244, 63, 94, 0.42) !important;
+    color: #e11d48 !important;
+  }
+  html.dark .rf-lib-chip.is-excluded {
+    background: rgba(244, 63, 94, 0.16) !important;
+    border-color: rgba(244, 63, 94, 0.45) !important;
+    color: #fda4af !important;
+  }
+</style>
+
+<div id="universal-modal" class="fixed inset-0 hidden opacity-0 transition-opacity duration-200" style="z-index: 130;">
+  <div class="rf-modal-backdrop" onclick="closeUniversalModal()"></div>
+  <div class="rf-modal-shell absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-2xl rounded-[24px] overflow-hidden flex flex-col transform scale-95 transition-transform duration-200" id="um-container">
+    <div id="um-header" class="rf-modal-header px-5 py-4 border-b flex justify-between items-center shrink-0">
       <h3 id="um-title" class="font-bold text-[16px] text-gray-900 dark:text-white flex items-center gap-2"></h3>
       <button type="button" onclick="closeUniversalModal()" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors w-8 h-8 rounded-full flex justify-center items-center bg-gray-100 dark:bg-white/10"><i class="fa-solid fa-xmark"></i></button>
     </div>
     <div id="um-body" class="p-5 overflow-y-auto mac-scrollbar flex-1"></div>
-    <div id="um-footer" class="px-5 py-4 border-t border-gray-100 dark:border-white/5 bg-gray-50/70 dark:bg-black/15 shrink-0 flex justify-end gap-2 hidden"></div>
+    <div id="um-footer" class="rf-modal-footer px-5 py-4 border-t shrink-0 flex justify-end gap-2 hidden"></div>
   </div>
 </div>
 
@@ -70,79 +197,79 @@ function getQualityColor(score) {
 
 function badgeRes(resolution) {
   if (resolution === '蓝光目录') {
-    return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200/70 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/20">蓝光目录</span>';
+    return '<span class="rf-badge rf-badge--amber">蓝光目录</span>';
   }
   const value = String(resolution || '').trim().toLowerCase();
   if (!value || value === 'unknown' || value === '0x0') {
-    return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-gray-100 text-gray-500 border border-gray-200/70 dark:bg-white/5 dark:text-gray-400 dark:border-white/10">未探测</span>';
+    return '<span class="rf-badge rf-badge--neutral">未探测</span>';
   }
   const dimensions = value.match(/^(\d+)\s*x\s*(\d+)$/);
   const width = dimensions ? Number(dimensions[1]) : 0;
   const height = dimensions ? Number(dimensions[2]) : 0;
   if (/(?:2160|4k|uhd)/.test(value) || width >= 3800 || height >= 2000) {
-    return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-purple-50 text-purple-700 border border-purple-200/70 dark:bg-purple-500/15 dark:text-purple-300 dark:border-purple-500/20">4K</span>';
+    return '<span class="rf-badge rf-badge--purple">4K</span>';
   }
   if (/1080/.test(value) || height >= 1000) {
-    return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200/70 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/20">1080p</span>';
+    return '<span class="rf-badge rf-badge--blue">1080p</span>';
   }
   if (/720/.test(value) || height >= 700) {
-    return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-cyan-50 text-cyan-700 border border-cyan-200/70 dark:bg-cyan-500/15 dark:text-cyan-300 dark:border-cyan-500/20">720p</span>';
+    return '<span class="rf-badge rf-badge--cyan">720p</span>';
   }
-  return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-gray-100 text-gray-600 border border-gray-200/70 dark:bg-white/5 dark:text-gray-300 dark:border-white/10">' + escapeHtml(resolution) + '</span>';
+  return '<span class="rf-badge rf-badge--neutral">' + escapeHtml(resolution) + '</span>';
 }
 
 function badgeCodec(codec) {
   const c = String(codec || '').trim().toLowerCase();
   if (!c || c === 'unknown') return '';
   if (c.includes('hevc') || c.includes('h265') || c.includes('x265')) {
-    return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/70 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/20">HEVC</span>';
+    return '<span class="rf-badge rf-badge--emerald">HEVC</span>';
   }
   if (c.includes('av1')) {
-    return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-teal-50 text-teal-700 border border-teal-200/70 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-500/20">AV1</span>';
+    return '<span class="rf-badge rf-badge--teal">AV1</span>';
   }
   if (c.includes('h264') || c.includes('x264') || c === 'avc') {
-    return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200/70 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/20">H.264</span>';
+    return '<span class="rf-badge rf-badge--amber">H.264</span>';
   }
-  return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-gray-100 text-gray-600 border border-gray-200/70 dark:bg-white/5 dark:text-gray-300 dark:border-white/10">' + escapeHtml(codec.toUpperCase()) + '</span>';
+  return '<span class="rf-badge rf-badge--neutral">' + escapeHtml(codec.toUpperCase()) + '</span>';
 }
 
 function badgeHdr(range) {
   const r = String(range || '').trim().toLowerCase();
   if (r.includes('dolby') || r === 'dv') {
-    return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/20">Dolby Vision</span>';
+    return '<span class="rf-badge rf-badge--indigo">Dolby Vision</span>';
   }
   if (r.includes('hdr')) {
-    return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 text-sky-700 border border-sky-200/70 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/20">' + (r.includes('10') ? 'HDR10' : 'HDR') + '</span>';
+    return '<span class="rf-badge rf-badge--sky">' + (r.includes('10') ? 'HDR10' : 'HDR') + '</span>';
   }
-  return '<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-gray-100 text-gray-500 border border-gray-200/70 dark:bg-white/5 dark:text-gray-400 dark:border-white/10">SDR</span>';
+  return '<span class="rf-badge rf-badge--neutral">SDR</span>';
 }
 </script>
 
 <!-- 洗版设置弹窗（完全对齐 MediaHub 系统卡片与 Go RefinerConfig 接口） -->
-<div id="refineConfigModal" class="fixed inset-0 z-[120] hidden opacity-0 transition-opacity duration-200">
-  <div class="absolute inset-0 bg-black/55 backdrop-blur-sm" onclick="closeRefineConfigModal()"></div>
-  <div id="refineConfigShell" class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-2xl bg-white dark:bg-[#1C1C1E] rounded-[24px] shadow-2xl border border-gray-100 dark:border-white/10 overflow-hidden flex flex-col max-h-[86vh] transform scale-95 transition-transform duration-200">
-    <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/70 dark:bg-black/15 shrink-0">
+<div id="refineConfigModal" class="fixed inset-0 hidden opacity-0 transition-opacity duration-200" style="z-index: 120;">
+  <div class="rf-modal-backdrop" onclick="closeRefineConfigModal()"></div>
+  <div id="refineConfigShell" class="rf-modal-shell absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-2xl rounded-[24px] overflow-hidden flex flex-col transform scale-95 transition-transform duration-200">
+    <div class="rf-modal-header px-5 py-4 border-b flex justify-between items-center shrink-0">
       <div class="min-w-0">
         <h3 class="font-black text-[17px] text-gray-900 dark:text-white flex items-center gap-2">
           <i class="fa-solid fa-sliders text-indigo-500"></i>
           <span>洗版策略设置</span>
         </h3>
-        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">配置画质升级目标与评分阈值，转存凭据统一复用系统设置与插件中心</p>
+        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">配置屏蔽媒体库、画质升级目标与评分阈值，转存凭据统一复用系统设置</p>
       </div>
       <button type="button" onclick="closeRefineConfigModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-400 hover:text-rose-500 transition flex items-center justify-center" title="关闭">
         <i class="fa-solid fa-xmark text-sm"></i>
       </button>
     </div>
 
-    <form id="refineConfigForm" class="flex-1 min-h-0 overflow-y-auto mac-scrollbar p-4 sm:p-5 space-y-4 bg-gray-50/40 dark:bg-black/10" onsubmit="return saveRefineConfig(event)">
+    <form id="refineConfigForm" class="flex-1 min-h-0 overflow-y-auto mac-scrollbar p-4 sm:p-5 space-y-4" onsubmit="return saveRefineConfig(event)">
       <!-- 屏蔽媒体库设置（对齐缺集/去重页交互，保存即刻生效） -->
-      <div id="refineExcludedLibrariesSection" class="p-4 rounded-2xl bg-white dark:bg-[#242426] border border-gray-100 dark:border-white/5 shadow-sm space-y-3">
+      <div id="refineExcludedLibrariesSection" class="rf-modal-section space-y-3">
         <div class="flex items-center justify-between gap-3">
           <div class="min-w-0">
             <h4 class="font-bold text-[13px] flex items-center gap-2 text-gray-800 dark:text-gray-100">
               <i class="fa-solid fa-ban text-rose-500"></i> 屏蔽媒体库
-              <span id="refineExcludedSummaryPill" class="px-2 py-0.5 rounded-full text-[10px] font-bold" style="background: rgba(244,63,94,0.14); color: #f43f5e;">未屏蔽</span>
+              <span id="refineExcludedSummaryPill" class="rf-badge rf-badge--rose">未屏蔽</span>
             </h4>
             <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">勾选的媒体库将在洗版统计、列表展示与全库重扫中被自动排除（保存后立即生效）</p>
           </div>
@@ -156,31 +283,31 @@ function badgeHdr(range) {
       </div>
 
       <!-- 转存与数据源连接状态 -->
-      <div class="p-4 rounded-2xl bg-white dark:bg-[#242426] border border-gray-100 dark:border-white/5 shadow-sm space-y-3">
+      <div class="rf-modal-section space-y-3">
         <div class="flex items-center justify-between gap-3">
           <h4 class="font-bold text-[13px] flex items-center gap-2 text-gray-800 dark:text-gray-100">
             <i class="fa-solid fa-plug-circle-check text-indigo-500"></i> 转存与片源状态
           </h4>
-          <span class="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">统一复用</span>
+          <span class="rf-badge rf-badge--emerald">统一复用</span>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div class="rounded-xl border border-gray-100 dark:border-white/5 bg-gray-50/80 dark:bg-white/[0.03] p-3">
+          <div class="rf-modal-subcard">
             <div class="flex items-center justify-between gap-2 text-[12px] font-bold text-gray-800 dark:text-gray-100">
               <span><i class="fa-solid fa-cloud-arrow-up text-indigo-500 mr-1.5"></i>115 网盘</span>
-              <span id="refineModalCloud115Badge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-200/80 dark:bg-white/10 text-gray-500">读取中</span>
+              <span id="refineModalCloud115Badge" class="rf-badge rf-badge--neutral">读取中</span>
             </div>
             <p id="refineModalCloud115Status" class="text-[11px] text-gray-500 dark:text-gray-400 mt-1.5">正在检测连接状态...</p>
           </div>
-          <div class="rounded-xl border border-gray-100 dark:border-white/5 bg-gray-50/80 dark:bg-white/[0.03] p-3">
+          <div class="rf-modal-subcard">
             <div class="flex items-center justify-between gap-2 text-[12px] font-bold text-gray-800 dark:text-gray-100">
               <span><i class="fa-solid fa-server text-emerald-500 mr-1.5"></i>CMS / 影巢片源</span>
-              <span id="refineModalCmsBadge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-200/80 dark:bg-white/10 text-gray-500">读取中</span>
+              <span id="refineModalCmsBadge" class="rf-badge rf-badge--neutral">读取中</span>
             </div>
             <p id="refineModalCmsStatus" class="text-[11px] text-gray-500 dark:text-gray-400 mt-1.5">正在检测服务配置...</p>
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2 pt-0.5">
-          <a href="/plugins" class="h-8 px-3 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 inline-flex items-center gap-1.5 transition">
+          <a href="/plugins" class="h-8 px-3 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 inline-flex items-center gap-1.5 transition">
             <i class="fa-solid fa-puzzle-piece"></i> 管理影巢 / 115 插件
           </a>
           <a href="/settings" class="h-8 px-3 rounded-lg bg-gray-100 dark:bg-white/5 text-[11px] font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-white/10 inline-flex items-center gap-1.5 transition">
@@ -190,7 +317,7 @@ function badgeHdr(range) {
       </div>
 
       <!-- 洗版目标与评分策略 -->
-      <div class="p-4 rounded-2xl bg-white dark:bg-[#242426] border border-gray-100 dark:border-white/5 shadow-sm space-y-4">
+      <div class="rf-modal-section space-y-4">
         <h4 class="font-bold text-[13px] flex items-center gap-2 text-gray-800 dark:text-gray-100">
           <i class="fa-solid fa-wand-magic-sparkles text-indigo-500"></i> 画质目标与阈值
         </h4>
@@ -234,15 +361,15 @@ function badgeHdr(range) {
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-          <label class="flex items-center justify-between gap-2 p-3 rounded-xl bg-gray-50 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5 cursor-pointer">
+          <label class="rf-modal-subcard flex items-center justify-between gap-2 cursor-pointer">
             <span class="text-[12px] font-bold text-gray-700 dark:text-gray-200">优先 HDR</span>
             <input type="checkbox" id="cfgPreferHdr" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
           </label>
-          <label class="flex items-center justify-between gap-2 p-3 rounded-xl bg-gray-50 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5 cursor-pointer">
+          <label class="rf-modal-subcard flex items-center justify-between gap-2 cursor-pointer">
             <span class="text-[12px] font-bold text-gray-700 dark:text-gray-200">优先 Dolby Vision</span>
             <input type="checkbox" id="cfgPreferDovi" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
           </label>
-          <label class="flex items-center justify-between gap-2 p-3 rounded-xl bg-gray-50 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5 cursor-pointer" title="仅影响自动洗版计划执行演练，不影响手动点击转存">
+          <label class="rf-modal-subcard flex items-center justify-between gap-2 cursor-pointer" title="仅影响自动洗版计划执行演练，不影响手动点击转存">
             <span class="text-[12px] font-bold text-gray-700 dark:text-gray-200">计划默认演练</span>
             <input type="checkbox" id="cfgDefaultDryRun" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
           </label>
@@ -250,11 +377,11 @@ function badgeHdr(range) {
       </div>
     </form>
 
-    <div class="px-5 py-4 border-t border-gray-100 dark:border-white/5 flex items-center justify-between gap-3 shrink-0 bg-white dark:bg-[#1C1C1E]">
+    <div class="rf-modal-footer px-5 py-4 border-t flex items-center justify-between gap-3 shrink-0">
       <span id="refineConfigUpdatedAt" class="text-[11px] text-gray-400 font-mono truncate"></span>
       <div class="flex items-center gap-2 shrink-0">
         <button type="button" onclick="closeRefineConfigModal()" class="h-10 px-4 rounded-xl text-[13px] font-bold text-gray-600 dark:text-gray-300 bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] transition">取消</button>
-        <button type="button" onclick="document.getElementById('refineConfigForm')?.requestSubmit()" class="h-10 px-5 rounded-xl text-[13px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition shadow-md shadow-indigo-500/20 active:scale-95">
+        <button type="button" onclick="document.getElementById('refineConfigForm')?.requestSubmit()" class="h-10 px-5 rounded-xl text-[13px] font-bold text-white bg-indigo-600 hover:bg-indigo-500 transition shadow-md shadow-indigo-500/20 active:scale-95">
           <i class="fa-solid fa-check mr-1.5"></i>保存配置
         </button>
       </div>
@@ -302,14 +429,11 @@ function badgeHdr(range) {
       const id = String(lib.id || lib.Id || '').trim();
       const name = String(lib.name || lib.Name || id).trim();
       const checked = normalizedSet.has(id.toLowerCase()) || normalizedSet.has(name.toLowerCase());
-      const activeStyle = checked
-        ? 'border-color: rgba(244,63,94,0.45); background: rgba(244,63,94,0.10); color: #fb7185;'
-        : '';
       return `
-        <label class="flex items-center gap-2 px-3 py-2 rounded-xl border border-gray-200/80 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] cursor-pointer text-[12px] font-bold text-gray-700 dark:text-gray-200 transition-all select-none" style="${activeStyle}">
+        <label class="rf-lib-chip ${checked ? 'is-excluded' : ''}">
           <input type="checkbox" class="refine-excluded-lib-cb w-4 h-4 rounded text-rose-500 focus:ring-rose-500 shrink-0" value="${escapeHtml(id || name)}" data-lib-name="${escapeHtml(name)}" ${checked ? 'checked' : ''} onchange="onRefineExcludedLibToggle(this)">
           <span class="truncate flex-1" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
-          ${checked ? '<i class="fa-solid fa-ban text-[10px] text-rose-500 shrink-0"></i>' : ''}
+          ${checked ? '<i class="fa-solid fa-ban text-[10px] shrink-0"></i>' : ''}
         </label>
       `;
     }).join('');
@@ -423,9 +547,7 @@ function badgeHdr(range) {
   function setStatusBadge(el, ok, text) {
     if (!el) return;
     el.textContent = text;
-    el.className = ok
-      ? 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-      : 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-300';
+    el.className = ok ? 'rf-badge rf-badge--emerald' : 'rf-badge rf-badge--amber';
   }
 
   async function loadRefineTransferStatus() {
@@ -525,10 +647,10 @@ function badgeHdr(range) {
 </script>
 
 <!-- 洗版历史弹窗 -->
-<div id="refineHistoryModal" class="fixed inset-0 z-[120] hidden opacity-0 transition-opacity duration-200">
-  <div class="absolute inset-0 bg-black/55 backdrop-blur-sm" onclick="closeRefineHistoryModal()"></div>
-  <div id="refineHistoryShell" style="max-height: 86vh" class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-4xl bg-white dark:bg-[#1C1C1E] rounded-[24px] shadow-2xl border border-gray-100 dark:border-white/10 overflow-hidden flex flex-col transform scale-95 transition-transform duration-200">
-    <div class="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/70 dark:bg-black/15 shrink-0 gap-3">
+<div id="refineHistoryModal" class="fixed inset-0 hidden opacity-0 transition-opacity duration-200" style="z-index: 120;">
+  <div class="rf-modal-backdrop" onclick="closeRefineHistoryModal()"></div>
+  <div id="refineHistoryShell" class="rf-modal-shell absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-4xl rounded-[24px] overflow-hidden flex flex-col transform scale-95 transition-transform duration-200">
+    <div class="rf-modal-header px-5 py-4 border-b flex justify-between items-center shrink-0 gap-3">
       <div class="min-w-0">
         <h3 class="font-black text-[17px] text-gray-900 dark:text-white flex items-center gap-2">
           <i class="fa-solid fa-clock-rotate-left text-indigo-500"></i>

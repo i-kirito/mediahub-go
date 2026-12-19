@@ -1,9 +1,58 @@
 (() => {
-    const panel = document.getElementById('aiying-panel');
-    const config = panel.querySelector('[data-aiying-form="config"]');
-    const login = panel.querySelector('[data-aiying-form="verify_code"]');
-    const feedback = panel.querySelector('[data-aiying-feedback]');
-    const results = panel.querySelector('[data-aiying-results]');
+    const modal = document.getElementById('aiying-panel-modal');
+    const content = document.getElementById('aiying-panel-content');
+    if (!modal || !content) return;
+
+    const configForm = modal.querySelector('[data-aiying-form="config"]');
+    const loginForm = modal.querySelector('[data-aiying-form="verify_code"]');
+    const importForm = modal.querySelector('[data-aiying-form="import_telethon"]');
+    const resultsEl = modal.querySelector('[data-aiying-results]');
+    const noticeBox = document.getElementById('aiying-panel-notice');
+    const noticeTitle = noticeBox?.querySelector('[data-notice-title]');
+    const noticeMessage = noticeBox?.querySelector('[data-notice-message]');
+    const noticeIcon = noticeBox?.querySelector('[data-notice-icon]');
+
+    const AUTH_LABELS = {
+        signed_out: '尚未登录',
+        session_saved: '已保存待验证',
+        authorized: '已授权',
+        unauthorized: '会话已失效'
+    };
+
+    let currentTab = 'overview';
+
+    function showNotice(type, title, message) {
+        if (!noticeBox) return;
+        noticeBox.dataset.type = type || 'info';
+        if (noticeTitle) noticeTitle.textContent = title || '提示';
+        if (noticeMessage) noticeMessage.textContent = message || '';
+        if (noticeIcon) {
+            noticeIcon.className = type === 'error'
+                ? 'fa-solid fa-circle-xmark text-xs'
+                : type === 'warning'
+                    ? 'fa-solid fa-triangle-exclamation text-xs'
+                    : type === 'info'
+                        ? 'fa-solid fa-spinner fa-spin text-xs'
+                        : 'fa-solid fa-circle-check text-xs';
+        }
+        noticeBox.classList.remove('hidden');
+    }
+
+    function hideNotice() {
+        if (noticeBox) noticeBox.classList.add('hidden');
+    }
+
+    function switchTab(tabName) {
+        currentTab = tabName || 'overview';
+        modal.querySelectorAll('[data-aiying-tab]').forEach(btn => {
+            btn.classList.toggle('is-active', btn.dataset.aiyingTab === currentTab);
+        });
+        modal.querySelectorAll('[data-aiying-section]').forEach(sec => {
+            sec.classList.toggle('hidden', sec.dataset.aiyingSection !== currentTab);
+        });
+        const scroller = document.getElementById('aiying-panel-scroll');
+        if (scroller) scroller.scrollTop = 0;
+    }
 
     async function request(action, payload) {
         const options = { credentials: 'same-origin' };
@@ -16,117 +65,253 @@
         const body = await response.json();
         if (!response.ok || body.status !== 'success') {
             const reasons = {
-                disabled: '爱影插件未启用', unauthorized: '请先登录爱影',
-                quota_exhausted: '搜索配额已用完', rate_limited: '爱影搜索限流中', timeout: '搜索超时'
+                disabled: '爱影插件未启用',
+                unauthorized: '请先登录爱影 Telegram 会话',
+                quota_exhausted: '今日搜索配额已用完',
+                rate_limited: '爱影搜索限流退避中',
+                timeout: '搜索请求超时'
             };
             throw new Error(reasons[body.code] || body.message || body.detail || body.error || '操作失败');
         }
         return body;
     }
 
-    async function refreshStatus() {
-        const { data } = await request('status');
-        const state = {
-            signed_out: '尚未登录', session_saved: '会话已保存，等待搜索验证',
-            authorized: '已授权', unauthorized: '会话已失效'
-        };
-        const quota = data.quota || {};
-        const parts = [
-            data.enabled ? '已启用' : '已停用',
-            state[data.authorization] || '状态未知',
-            data.connected ? '连接中' : '',
-            '今日已搜索 ' + (quota.queries_today || 0) + (data.daily_quota_limit ? ' / ' + data.daily_quota_limit : ' 次')
-        ];
-        if (quota.bot_remaining != null) parts.push('机器人剩余 ' + quota.bot_remaining + ' 次');
-        if (quota.backoff_until) parts.push('退避至 ' + new Date(quota.backoff_until).toLocaleString());
-        panel.querySelector('[data-aiying-status]').textContent = parts.filter(Boolean).join(' · ');
+    function syncConfigChips() {
+        const enabledChip = document.getElementById('aiying-cfg-enabled-chip');
+        const botChip = document.getElementById('aiying-cfg-bot-chip');
+        const intervalChip = document.getElementById('aiying-cfg-interval-chip');
+        if (enabledChip) {
+            const on = Boolean(configForm?.elements?.enabled?.checked);
+            enabledChip.innerHTML = `<i class="fa-solid fa-power-off"></i>${on ? '已启用' : '已停用'}`;
+        }
+        if (botChip) {
+            const botName = (configForm?.elements?.bot_username?.value || 'ayclub_bot').replace(/^@/, '');
+            botChip.innerHTML = `<i class="fa-solid fa-robot"></i>@${botName}`;
+        }
+        if (intervalChip) {
+            const sec = configForm?.elements?.min_interval_seconds?.value || 5;
+            intervalChip.innerHTML = `<i class="fa-solid fa-clock"></i>间隔 ${sec}s`;
+        }
     }
 
-    async function run(action) {
-        const buttons = [...panel.querySelectorAll('button:not([data-aiying-close])')];
+    async function refreshStatus() {
+        const { data } = await request('status');
+        const quota = data.quota || {};
+        const authLabel = AUTH_LABELS[data.authorization] || '状态未知';
+        const queriesText = (quota.queries_today || 0) + (data.daily_quota_limit ? ' / ' + data.daily_quota_limit : ' 次');
+
+        const parts = [
+            data.enabled ? '已启用' : '已停用',
+            authLabel,
+            data.connected ? '在线连接中' : '',
+            '今日已搜索 ' + queriesText
+        ];
+        if (quota.bot_remaining != null) parts.push('机器人剩余 ' + quota.bot_remaining + ' 次');
+        if (quota.backoff_until) parts.push('退避至 ' + new Date(quota.backoff_until).toLocaleString('zh-CN'));
+
+        const statusEl = modal.querySelector('[data-aiying-status]');
+        if (statusEl) statusEl.textContent = parts.filter(Boolean).join(' · ');
+
+        const headerBadge = document.getElementById('aiying-header-badge');
+        if (headerBadge) headerBadge.textContent = data.enabled ? (data.authorization === 'authorized' ? '运行就绪' : authLabel) : '已停用';
+
+        const authChip = document.getElementById('aiying-auth-chip');
+        if (authChip) authChip.innerHTML = `<i class="fa-solid fa-shield-halved"></i>${authLabel}`;
+
+        const kpiEnabled = document.getElementById('aiying-kpi-enabled');
+        if (kpiEnabled) {
+            kpiEnabled.textContent = data.enabled ? '已启用' : '已停用';
+            kpiEnabled.className = 'text-lg font-black mt-1.5 ' + (data.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400');
+        }
+        const kpiAuth = document.getElementById('aiying-kpi-auth');
+        if (kpiAuth) {
+            kpiAuth.textContent = authLabel;
+            kpiAuth.className = 'text-lg font-black mt-1.5 ' + (data.authorization === 'authorized' ? 'text-sky-600 dark:text-sky-400' : 'text-amber-600 dark:text-amber-400');
+        }
+        const kpiQueries = document.getElementById('aiying-kpi-queries');
+        if (kpiQueries) kpiQueries.textContent = queriesText;
+        const kpiRem = document.getElementById('aiying-kpi-remaining');
+        if (kpiRem) kpiRem.textContent = quota.bot_remaining != null ? String(quota.bot_remaining) : '—';
+
+        const overviewSession = document.getElementById('aiying-overview-session');
+        if (overviewSession) {
+            const lines = [
+                `当前授权：<strong>${authLabel}</strong>${data.connected ? '（长连接活跃）' : ''}`,
+                quota.backoff_until ? `风控退避：至 ${new Date(quota.backoff_until).toLocaleString('zh-CN')}` : '风控状态：正常，无退避限制'
+            ];
+            overviewSession.innerHTML = lines.join('<br>');
+        }
+
+        const overviewParams = document.getElementById('aiying-overview-params');
+        if (overviewParams) {
+            const botName = (configForm?.elements?.bot_username?.value || 'ayclub_bot').replace(/^@/, '');
+            const timeout = configForm?.elements?.timeout_seconds?.value || 45;
+            const maxPages = configForm?.elements?.max_pages?.value || 3;
+            const interval = configForm?.elements?.min_interval_seconds?.value || 5;
+            overviewParams.innerHTML = `目标机器人：<strong>@${botName}</strong> · 超时 ${timeout}s · 最多 ${maxPages} 页 · 间隔 ${interval}s`;
+        }
+        syncConfigChips();
+    }
+
+    async function loadConfig() {
+        const { config: values } = await request('config');
+        for (const field of configForm.elements) {
+            if (field.type === 'checkbox') field.checked = Boolean(values[field.name]);
+            else if (field.name) field.value = field.name === 'api_hash' ? '' : (values[field.name] ?? '');
+        }
+        syncConfigChips();
+    }
+
+    async function run(action, successTitle) {
+        const buttons = [...modal.querySelectorAll('button:not([data-aiying-close]):not([data-aiying-tab]):not([data-aiying-jump]):not([data-aiying-notice-close])')];
         if (buttons.some(button => button.disabled)) return;
         buttons.forEach(button => { button.disabled = true; });
-        feedback.textContent = '处理中…';
+        showNotice('info', '处理中', '正在与后端通信，请稍候…');
         try {
-            feedback.textContent = await action();
+            const msg = await action();
             await refreshStatus();
+            showNotice('success', successTitle || '操作完成', msg || '执行成功');
         } catch (error) {
-            feedback.textContent = error.message;
-            try { await refreshStatus(); } catch (_) { /* Preserve the operation error. */ }
+            showNotice('error', '操作失败', error.message || '请求出错');
+            try { await refreshStatus(); } catch (_) {}
         } finally {
             buttons.forEach(button => { button.disabled = false; });
         }
     }
 
-    config.addEventListener('submit', event => {
+    function openModal() {
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+        document.body.classList.add('aiying-panel-open');
+        requestAnimationFrame(() => {
+            modal.classList.remove('opacity-0');
+            content.classList.remove('scale-95');
+        });
+    }
+
+    function closeModal() {
+        modal.classList.add('opacity-0');
+        content.classList.add('scale-95');
+        document.body.classList.remove('aiying-panel-open');
+        setTimeout(() => {
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+            if (configForm?.elements?.api_hash) configForm.elements.api_hash.value = '';
+            loginForm?.reset();
+            importForm?.reset();
+        }, 180);
+    }
+
+    modal.addEventListener('click', e => {
+        if (e.target === modal) closeModal();
+    });
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && !modal.classList.contains('hidden')) closeModal();
+    });
+
+    modal.querySelectorAll('[data-aiying-tab]').forEach(btn => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.aiyingTab));
+    });
+    modal.querySelectorAll('[data-aiying-jump]').forEach(btn => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.aiyingJump));
+    });
+    modal.querySelector('[data-aiying-close]')?.addEventListener('click', closeModal);
+    modal.querySelector('[data-aiying-notice-close]')?.addEventListener('click', hideNotice);
+    modal.querySelector('[data-aiying-refresh]')?.addEventListener('click', () => run(async () => {
+        await loadConfig();
+        return '已同步最新状态与配置';
+    }, '刷新完成'));
+
+    configForm.addEventListener('submit', event => {
         event.preventDefault();
         run(async () => {
-            const values = Object.fromEntries(new FormData(config));
+            const values = Object.fromEntries(new FormData(configForm));
             for (const key of ['api_id', 'timeout_seconds', 'max_pages', 'min_interval_seconds', 'daily_quota_limit']) {
                 values[key] = Number(values[key]);
             }
-            values.enabled = config.elements.enabled.checked;
-            values.allow_whole_season_for_partial = config.elements.allow_whole_season_for_partial.checked;
+            values.enabled = configForm.elements.enabled.checked;
+            values.allow_whole_season_for_partial = configForm.elements.allow_whole_season_for_partial.checked;
             await request('config', values);
-            config.elements.api_hash.value = '';
+            configForm.elements.api_hash.value = '';
             if (typeof window.loadPlugins === 'function') await window.loadPlugins();
-            return '配置已保存';
-        });
+            return '搜索配置与凭据已保存';
+        }, '配置已保存');
     });
 
     for (const action of ['import_telethon', 'verify_code', 'search']) {
-        const form = panel.querySelector('[data-aiying-form="' + action + '"]');
+        const form = modal.querySelector('[data-aiying-form="' + action + '"]');
+        if (!form) continue;
         form.addEventListener('submit', event => {
             event.preventDefault();
             run(async () => {
                 const values = Object.fromEntries(new FormData(form));
                 if (action === 'search') {
-                    results.replaceChildren();
+                    resultsEl.replaceChildren();
                     values.limit = 20;
                 }
                 const response = await request(action, values);
                 for (const key of ['session_string', 'path', 'code', 'password']) {
                     if (form.elements[key]) form.elements[key].value = '';
                 }
-                if (action !== 'search') return '会话已保存';
-                for (const item of response.data || []) {
-                    const row = document.createElement('li');
-                    row.textContent = [item.title, item.resource_kind === 'ed2k' ? 'ED2K' : '115 分享', item.share_size, item.remark]
-                        .filter(Boolean).join(' · ');
-                    results.appendChild(row);
+                if (action !== 'search') return 'Telegram 会话已导入保存';
+                const list = response.data || [];
+                for (const item of list) {
+                    const li = document.createElement('li');
+                    li.className = 'aiying-result-card';
+                    const isEd2k = item.resource_kind === 'ed2k';
+                    const top = document.createElement('div');
+                    top.className = 'flex items-center justify-between gap-2';
+                    const title = document.createElement('span');
+                    title.className = 'text-[13px] font-bold text-gray-900 dark:text-white break-all';
+                    title.textContent = item.title || '未命名资源';
+                    const badge = document.createElement('span');
+                    badge.className = isEd2k
+                        ? 'px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                        : 'px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400';
+                    badge.textContent = isEd2k ? 'ED2K' : '115 分享';
+                    top.append(title, badge);
+                    li.append(top);
+                    const metaText = [item.share_size, item.remark].filter(Boolean).join(' · ');
+                    if (metaText) {
+                        const meta = document.createElement('p');
+                        meta.className = 'text-[11px] text-gray-500 dark:text-gray-400 break-words';
+                        meta.textContent = metaText;
+                        li.append(meta);
+                    }
+                    resultsEl.append(li);
                 }
-                return results.childElementCount ? '找到 ' + results.childElementCount + ' 条资源' : '暂无匹配资源';
-            });
+                return list.length ? `找到 ${list.length} 条可用资源` : '暂无匹配资源';
+            }, action === 'search' ? '搜索完成' : '授权成功');
         });
     }
 
-    panel.querySelector('[data-aiying-send-code]').addEventListener('click', () => run(async () => {
-        await request('send_code', { phone: login.elements.phone.value.trim() });
-        login.elements.code.focus();
-        return '验证码已发送';
-    }));
-    panel.querySelector('[data-aiying-logout]').addEventListener('click', () => run(async () => {
-        await request('logout', {});
-        login.reset();
-        results.replaceChildren();
-        return '本机会话已清除';
-    }));
-    panel.querySelector('[data-aiying-close]').addEventListener('click', () => panel.close());
-    panel.addEventListener('close', () => {
-        config.elements.api_hash.value = '';
-        login.reset();
-        panel.querySelector('[data-aiying-form="import_telethon"]').reset();
-    });
+    modal.querySelector('[data-aiying-send-code]')?.addEventListener('click', () => run(async () => {
+        const phone = loginForm.elements.phone.value.trim();
+        if (!phone) throw new Error('请先输入含国际区号的手机号');
+        await request('send_code', { phone });
+        loginForm.elements.code.focus();
+        return '登录验证码已发送至你的 Telegram';
+    }, '验证码已发送'));
 
-    window.PluginPanelLoader.register('aiying', { open: async () => {
-        feedback.textContent = '';
-        results.replaceChildren();
-        const { config: values } = await request('config');
-        for (const field of config.elements) {
-            if (field.type === 'checkbox') field.checked = Boolean(values[field.name]);
-            else if (field.name) field.value = field.name === 'api_hash' ? '' : (values[field.name] ?? '');
+    modal.querySelector('[data-aiying-logout]')?.addEventListener('click', () => run(async () => {
+        await request('logout', {});
+        loginForm.reset();
+        resultsEl.replaceChildren();
+        return '本机 Telegram 会话已清除';
+    }, '已退出登录'));
+
+    window.PluginPanelLoader.register('aiying', {
+        open: async () => {
+            hideNotice();
+            resultsEl.replaceChildren();
+            switchTab('overview');
+            openModal();
+            try {
+                await loadConfig();
+                await refreshStatus();
+            } catch (err) {
+                showNotice('error', '初始化失败', err.message || '读取爱影配置失败');
+            }
         }
-        await refreshStatus();
-        if (!panel.open) panel.showModal();
-    } });
+    });
 })();

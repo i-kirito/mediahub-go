@@ -1,6 +1,6 @@
     let currentPluginId = null;
     let _cachedPlugins = null;
-    const PLUGIN_ASSET_VERSION = String(window.EMBYPULSE_PLUGIN_CONFIG?.version || 'dev') + '-20261218-wecom115';
+    const PLUGIN_ASSET_VERSION = String(window.EMBYPULSE_PLUGIN_CONFIG?.version || 'dev') + '-20261220-aiying-v2';
     // Explicit allowlist keeps server metadata from becoming arbitrary CSS classes and
     // also makes every dynamic hover class visible to Tailwind's build-time scanner.
     const PANEL_BUTTON_HOVER = Object.freeze({
@@ -173,8 +173,8 @@
                 </div>`;
                 return;
             }
-            // Studio/FCloudPan 不在此处展示；隐藏历史注册记录，不删除配置和历史数据。
-            const pluginList = res.data.filter(item => !['fcloudpan', 're0_to_fcloudpan'].includes(item.id));
+            // 已下线/移除插件不在此处展示；保留历史配置和数据不删库。
+            const pluginList = res.data.filter(item => !['fcloudpan', 're0_to_fcloudpan', 'smart_collections'].includes(item.id));
             let html = '';
             pluginList.forEach(p => {
                 const iconGrad = p.icon_color || 'from-violet-500 to-purple-600';

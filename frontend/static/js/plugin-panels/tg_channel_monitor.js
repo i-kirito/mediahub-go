@@ -11,10 +11,14 @@
   };
   const STATUS = {
     dry_run: ['dry-run', 'bg-sky-50 text-sky-600 border-sky-200 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/20'],
+    dry_run_matched: ['历史试跑', 'bg-sky-50 text-sky-600 border-sky-200 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/20'],
     matched: ['命中', 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-500/10 dark:text-teal-300 dark:border-teal-500/20'],
     queued: ['处理中', 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'],
+    throttled: ['限速等待', 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'],
     done: ['已入库', 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'],
+    transferred: ['已转存', 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'],
     failed: ['失败', 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/20'],
+    transfer_failed: ['转存失败', 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/20'],
     skip: ['跳过', 'bg-gray-100 text-gray-500 border-gray-200 dark:bg-white/5 dark:text-gray-400 dark:border-white/10'],
     observed: ['游标', 'bg-gray-100 text-gray-500 border-gray-200 dark:bg-white/5 dark:text-gray-400 dark:border-white/10']
   };
@@ -188,7 +192,7 @@
     const rows = Array.isArray(meta.channels) ? meta.channels : [];
     if (!rows.length) { body.textContent = '尚未执行巡检。'; return; }
     const chMap = new Map((state.channels || []).map(c => [c.name, c]));
-    body.innerHTML = `<div class="text-[10px] text-gray-400 mb-1">${meta.dry_run ? 'dry-run（不转存）' : '自动模式'} · 点击频道可快速筛选记录</div>` + rows.map(row => {
+    body.innerHTML = `<div class="text-[10px] text-gray-400 mb-1">${meta.dry_run ? 'dry-run（不转存）' : '自动入库（实际转存）'} · 点击频道可快速筛选记录</div>` + rows.map(row => {
       const ch = chMap.get(row.channel) || {};
       const cursor = row.cursor || ch.last_message_id || 0;
       const total = ch.scanned_total || 0;
@@ -420,9 +424,15 @@
     const stPills = document.getElementById('tgm-rec-status-pills');
     if (stPills) {
       const baseByCh = channelFilter ? state.records.filter(r => r.channel === channelFilter) : state.records;
-      const cntOf = st => !st ? baseByCh.length : (st === 'matched'
-        ? baseByCh.filter(r => r.status === 'matched' || r.status === 'dry_run').length
-        : baseByCh.filter(r => r.status === st).length);
+      const matchSt = (rowStatus, st) => {
+        if (!st) return true;
+        if (st === 'matched') return rowStatus === 'matched' || rowStatus === 'dry_run' || rowStatus === 'dry_run_matched';
+        if (st === 'done') return rowStatus === 'done' || rowStatus === 'transferred';
+        if (st === 'failed') return rowStatus === 'failed' || rowStatus === 'transfer_failed';
+        if (st === 'queued') return rowStatus === 'queued' || rowStatus === 'throttled';
+        return rowStatus === st;
+      };
+      const cntOf = st => baseByCh.filter(r => matchSt(r.status, st)).length;
       const defs = [['', '全部'], ['matched', '命中'], ['queued', '处理中'], ['done', '已入库'], ['failed', '失败'], ['skip', '跳过'], ['observed', '游标']];
       const pillCls = active => active
         ? 'bg-teal-600 text-white border-teal-600'
@@ -438,7 +448,13 @@
       if (channelFilter && row.channel !== channelFilter) return false;
       if (filter) {
         if (filter === 'matched') {
-          if (row.status !== 'matched' && row.status !== 'dry_run') return false;
+          if (row.status !== 'matched' && row.status !== 'dry_run' && row.status !== 'dry_run_matched') return false;
+        } else if (filter === 'done') {
+          if (row.status !== 'done' && row.status !== 'transferred') return false;
+        } else if (filter === 'failed') {
+          if (row.status !== 'failed' && row.status !== 'transfer_failed') return false;
+        } else if (filter === 'queued') {
+          if (row.status !== 'queued' && row.status !== 'throttled') return false;
         } else if (row.status !== filter) {
           return false;
         }
@@ -487,8 +503,10 @@
       const badge = STATUS[row.status] || [row.status || '—', 'bg-gray-100 text-gray-500 border-gray-200'];
       const reason = REASON[row.reason_code] || row.reason || '';
       const kind = matchKindBadge(row.match_kind);
-      const canRetry = (row.status === 'failed' && row.reason_code !== 'transfer_uncertain')
-        || row.reason_code === 'dry_run_match';
+      const canRetry = ((row.status === 'failed' || row.status === 'transfer_failed' || row.status === 'throttled') && row.reason_code !== 'transfer_uncertain')
+        || row.reason_code === 'dry_run_match'
+        || row.status === 'dry_run_matched'
+        || row.status === 'dry_run';
       return `<tr class="border-t border-gray-50 dark:border-white/5 align-top">
         <td class="p-3 whitespace-nowrap">
           <a href="https://t.me/${esc(row.channel)}/${esc(row.message_id)}" target="_blank" rel="noopener" class="font-bold text-teal-600 dark:text-teal-400 hover:underline">@${esc(row.channel)}</a>

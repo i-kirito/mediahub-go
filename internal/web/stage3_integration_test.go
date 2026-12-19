@@ -212,7 +212,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		"/api/manage", "/api/routes", "/api/bot", "/api/115-playback-guard",
 		"/api/download-center", "/api/points", "/api/messages",
 		"/gaps", "/requests_admin", "/content", "/insight", "/refine",
-		"/settings", "/users_manage", "/plugins", "/audit", "/risk", "/operations",
+		"/settings", "/users_manage", "/plugins", "/audit", "/operations",
 	}, ",")
 
 	cfg, err := config.LoadWithLookup(func(k string) (string, bool) {
@@ -635,7 +635,6 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		{"/users_manage", http.StatusForbidden},
 		{"/plugins", http.StatusForbidden},
 		{"/audit", http.StatusForbidden},
-		{"/risk", http.StatusForbidden},
 		{"/operations", http.StatusForbidden},
 	} {
 		rr := doSub(http.MethodGet, tc.path, "")

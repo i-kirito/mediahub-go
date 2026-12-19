@@ -589,27 +589,27 @@
 
             <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <button type="button" @click="togglePanel('config')"
-                        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-[11px] text-[12px] font-bold transition-all border"
-                        :class="openPanel === 'config' ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30' : 'bg-gray-50 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-300 border-gray-200/70 dark:border-white/5 hover:bg-gray-100 dark:hover:bg-[#3A3A3C]'">
+                        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-bold transition-all border"
+                        :class="openPanel === 'config' ? 'bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-500/30' : 'bg-gray-50 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-300 border-gray-200/70 dark:border-white/5 hover:bg-gray-100 dark:hover:bg-[#3A3A3C]'">
                     <i class="fa-solid fa-sliders text-[11px]"></i>
                     <span>同步配置</span>
                     <i class="fa-solid fa-chevron-down text-[9px] transition-transform duration-200" :class="openPanel === 'config' ? 'rotate-180' : ''"></i>
                 </button>
                 <button type="button" @click="togglePanel('history')"
-                        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-[11px] text-[12px] font-bold transition-all border"
-                        :class="openPanel === 'history' ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30' : 'bg-gray-50 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-300 border-gray-200/70 dark:border-white/5 hover:bg-gray-100 dark:hover:bg-[#3A3A3C]'">
+                        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-bold transition-all border"
+                        :class="openPanel === 'history' ? 'bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-500/30' : 'bg-gray-50 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-300 border-gray-200/70 dark:border-white/5 hover:bg-gray-100 dark:hover:bg-[#3A3A3C]'">
                     <i class="fa-solid fa-clock-rotate-left text-[11px]"></i>
                     <span>近期记录</span>
                     <i class="fa-solid fa-chevron-down text-[9px] transition-transform duration-200" :class="openPanel === 'history' ? 'rotate-180' : ''"></i>
                 </button>
-                <span class="hidden sm:inline-block w-px h-5 bg-gray-200 dark:bg-white/10 mx-0.5" aria-hidden="true"></span>
+                <span class="hidden sm:inline-block w-px h-5 bg-gray-200 dark:bg-white/10 mx-1" aria-hidden="true"></span>
                 <button type="button" @click="run(true)" :disabled="busy || snapshot?.running"
-                        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[11px] text-[12px] font-bold bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-700 dark:text-gray-200 border border-transparent dark:border-white/5 transition-all active:scale-95 disabled:opacity-50">
+                        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-bold bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-700 dark:text-gray-200 border border-transparent dark:border-white/5 transition-all active:scale-95 disabled:opacity-50">
                     <i class="fa-solid fa-flask text-[11px] text-amber-500"></i>
                     <span>模拟预演</span>
                 </button>
                 <button type="button" @click="run(false)" :disabled="busy || snapshot?.running"
-                        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[11px] text-[12px] font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-500/25 transition-all active:scale-95 disabled:opacity-50">
+                        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-500/20 transition-all active:scale-95 disabled:opacity-50">
                     <i class="fa-solid fa-play text-[10px]"></i>
                     <span>立即同步一轮</span>
                 </button>
@@ -617,13 +617,13 @@
         </div>
 
         <p x-show="message" x-text="message" role="status"
-           class="mt-3 px-3 py-2 rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 text-[12px] font-medium text-indigo-700 dark:text-indigo-300"></p>
+           class="mt-3 px-3 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 text-[12px] font-medium text-indigo-700 dark:text-indigo-300"></p>
 
-        <div x-show="openPanel === 'config'" x-transition class="mt-3 pt-3.5 border-t border-gray-100 dark:border-white/[0.06]">
-            <form x-show="snapshot" @submit.prevent="save()" class="space-y-3.5 text-xs">
+        <div x-show="openPanel === 'config'" x-transition class="mt-3 pt-3 border-t border-gray-100 dark:border-white/5">
+            <form x-show="snapshot" @submit.prevent="save()" class="space-y-3 text-xs">
                 <div class="flex flex-wrap gap-2.5">
                     <template x-for="toggle in toggles" :key="toggle.key">
-                        <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200/70 dark:border-white/5 cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors">
+                        <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-gray-200/70 dark:border-white/5 cursor-pointer hover:border-indigo-300 transition-colors">
                             <input type="checkbox" x-model="settings[toggle.key]" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
                             <span class="font-bold text-gray-700 dark:text-gray-200" x-text="toggle.label"></span>
                         </label>
@@ -648,20 +648,20 @@
             </form>
         </div>
 
-        <div x-show="openPanel === 'history'" x-transition class="mt-3 pt-3.5 border-t border-gray-100 dark:border-white/[0.06] space-y-3">
-            <ul class="space-y-1.5 max-h-44 overflow-auto mac-scrollbar text-xs">
+        <div x-show="openPanel === 'history'" x-transition class="mt-3 pt-3 border-t border-gray-100 dark:border-white/5 space-y-3">
+            <ul class="space-y-1.5 max-h-48 overflow-auto mac-scrollbar text-xs">
                 <template x-for="(entry, idx) in snapshot?.history || []" :key="idx">
-                    <li class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#2C2C2E]/70 text-gray-600 dark:text-gray-300 font-medium" x-text="describeRun(entry, true)"></li>
+                    <li class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-transparent dark:border-white/5 text-gray-600 dark:text-gray-300 font-medium" x-text="describeRun(entry, true)"></li>
                 </template>
                 <li x-show="snapshot && !snapshot.history?.length" class="text-center py-4 text-gray-400">暂无近期同步记录</li>
             </ul>
-            <ul x-show="snapshot?.items?.length" class="space-y-1.5 max-h-44 overflow-auto mac-scrollbar text-xs">
+            <ul x-show="snapshot?.items?.length" class="space-y-1.5 max-h-48 overflow-auto mac-scrollbar text-xs">
                 <template x-for="entry in snapshot?.items || []" :key="entry.fbz_request_id">
-                    <li class="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#2C2C2E]/50">
+                    <li class="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#2C2C2E] border border-transparent dark:border-white/5">
                         <span class="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/20 font-bold text-[10px] text-indigo-600 dark:text-indigo-300">FBZ</span>
                         <span class="font-bold text-gray-800 dark:text-gray-100" x-text="entry.request.title"></span>
                         <span class="text-gray-500 dark:text-gray-400" x-text="entry.request.requesterUsername"></span>
-                        <span class="px-1.5 py-0.5 rounded bg-gray-200/70 dark:bg-white/10 text-[10px] font-bold text-gray-700 dark:text-gray-200" x-text="fbzRequestStatusLabel(entry)"></span>
+                        <span class="px-1.5 py-0.5 rounded bg-gray-200 dark:bg-white/10 text-[10px] font-bold text-gray-700 dark:text-gray-200" x-text="fbzRequestStatusLabel(entry)"></span>
                         <span x-show="entry.last_error" x-text="entry.last_error" class="text-amber-600 dark:text-amber-400"></span>
                     </li>
                 </template>

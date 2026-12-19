@@ -1,28 +1,62 @@
-    /* === 🔥 Apple 级极简卡片质感 === */
+    /* === Apple 级极简卡片质感（对齐全站 #1b1c21 暗黑体系） === */
     .apple-card {
-        background-color: rgba(255, 255, 255, 0.95);
+        background-color: rgba(255, 255, 255, 0.96);
         backdrop-filter: blur(20px);
         -webkit-backdrop-filter: blur(20px);
-        border-radius: 24px;
-        padding: 24px;
-        box-shadow: 0 4px 24px -8px rgba(0,0,0,0.04);
-        border: 1px solid rgba(0,0,0,0.02);
-        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        border-radius: 22px;
+        padding: 20px 22px;
+        box-shadow: 0 4px 24px -8px rgba(15, 23, 42, 0.06);
+        border: 1px solid rgba(15, 23, 42, 0.055);
+        transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
     }
 
     html.dark .apple-card {
-        background-color: rgba(28, 28, 30, 0.85);
-        box-shadow: 0 4px 24px -8px rgba(0, 0, 0, 0.4);
-        border: 1px solid rgba(255,255,255,0.04);
+        background-color: #1b1c21;
+        box-shadow: 0 6px 24px -10px rgba(0, 0, 0, 0.5);
+        border: 1px solid rgba(255, 255, 255, 0.055);
     }
 
-    /* Column counts come from the template's Tailwind classes (grid-cols-2 md:grid-cols-3). */
+    /* 10 张 KPI 卡片：桌面端整齐 5x2 双行网格，彻底消除 3x3+1 孤立行 */
+    .users-stats-grid {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 0.75rem !important;
+    }
+    @media (min-width: 768px) {
+        .users-stats-grid {
+            grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+            gap: 0.75rem !important;
+        }
+    }
     .users-stats-grid > div {
         min-width: 0;
-        padding: 1rem 1.05rem !important;
+        border-radius: 18px !important;
+        padding: 0.9rem 1rem !important;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        position: relative;
+        overflow: hidden;
+    }
+    html.dark .users-stats-grid > div {
+        background-color: #1b1c21;
+        border-color: rgba(255, 255, 255, 0.06);
+    }
+    html.dark .users-stats-grid > div:hover {
+        background-color: #21232a;
+        border-color: rgba(129, 140, 248, 0.32);
     }
     .users-stats-grid > div > div:first-child {
-        line-height: 1.25;
+        line-height: 1.3;
+        letter-spacing: 0.03em;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .users-stats-grid > div > div:last-child {
+        font-size: 1.55rem !important;
+        line-height: 1.15;
+        font-variant-numeric: tabular-nums;
     }
     .users-table-card {
         display: none;
@@ -133,15 +167,15 @@
         gap: 8px;
         padding: 10px 14px;
         background: white;
-        border: 1px solid #e5e7eb;
+        border: 1px solid rgba(226, 232, 240, 0.9);
         border-radius: 12px;
         cursor: pointer;
         transition: all 0.2s ease;
         min-width: 220px;
     }
     .dark .sort-trigger {
-        background: #1f2937;
-        border-color: #374151;
+        background: #1b1c21;
+        border-color: rgba(255, 255, 255, 0.08);
     }
     .sort-trigger:hover {
         border-color: #6366f1;
@@ -157,8 +191,8 @@
         left: 0;
         right: 0;
         background: white;
-        border: 1px solid #e5e7eb;
-        border-radius: 12px;
+        border: 1px solid rgba(226, 232, 240, 0.9);
+        border-radius: 14px;
         box-shadow: 0 12px 32px -8px rgba(0,0,0,0.15);
         z-index: 50;
         padding: 6px;
@@ -166,9 +200,9 @@
         animation: dropdownFadeIn 0.15s ease-out;
     }
     .dark .sort-menu {
-        background: #1f2937;
-        border-color: #374151;
-        box-shadow: 0 12px 32px -8px rgba(0,0,0,0.5);
+        background: #23252b;
+        border-color: rgba(255, 255, 255, 0.1);
+        box-shadow: 0 16px 36px -8px rgba(0,0,0,0.65);
     }
     .sort-dropdown.open .sort-menu { display: block; }
 

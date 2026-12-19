@@ -920,7 +920,7 @@
                             <div class="min-w-0 flex-1">
                                 <div class="font-medium text-[12px] text-gray-800 dark:text-gray-200 leading-tight truncate" title="${escapeHtml(item.ItemName)}">${escapeHtml(item.ItemName)}</div>
                                 <div class="text-[10px] text-gray-400 mt-0.5">${escapeHtml(item.ItemType) || ''}${item.SessionCount > 1 ? ` · ${item.SessionCount} 条记录` : ''}</div>
-                                ${isAbnormalSession(item) ? `<a href="/risk?search=${encodeURIComponent(item.UserName)}" class="inline-flex mt-1 text-[9px] font-bold text-rose-500 hover:underline"><i class="fa-solid fa-shield-halved mr-1"></i>异常会话 · 前往风险管控</a>` : ''}
+                                ${isAbnormalSession(item) ? `<span class="inline-flex mt-1 text-[9px] font-bold text-rose-500"><i class="fa-solid fa-triangle-exclamation mr-1"></i>异常短会话</span>` : ''}
                             </div>
                         </div>
                     </td>
@@ -961,7 +961,7 @@
                                     ${item.IP ? `<span class="poster-badge px-2 py-0.5 bg-violet-50 dark:bg-violet-500/10 rounded-md font-semibold text-violet-600 dark:text-violet-400 border border-violet-100 dark:border-violet-500/20">${escapeHtml(item.IP)}</span>` : ''}
                                     ${item.SessionCount > 1 ? `<span class="poster-badge px-2 py-0.5 bg-slate-100 dark:bg-white/10 rounded-md font-semibold">${item.SessionCount} 条记录</span>` : ''}
                                 </div>
-                                ${isAbnormalSession(item) ? `<a href="/risk?search=${encodeURIComponent(item.UserName)}" class="inline-flex mt-2 text-[10px] font-bold text-rose-500"><i class="fa-solid fa-shield-halved mr-1"></i>异常会话 · 风险管控</a>` : ''}
+                                ${isAbnormalSession(item) ? `<span class="inline-flex mt-2 text-[10px] font-bold text-rose-500"><i class="fa-solid fa-triangle-exclamation mr-1"></i>异常短会话</span>` : ''}
                             </div>
                         </div>
                         <div class="flex items-center justify-between mt-3 pt-3 border-t border-gray-100 dark:border-white/5">

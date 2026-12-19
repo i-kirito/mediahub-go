@@ -1,51 +1,311 @@
-<dialog id="aiying-panel" class="w-[min(92vw,42rem)] max-h-[88vh] overflow-auto rounded-2xl border border-gray-200 bg-white p-6 text-gray-900 shadow-xl dark:border-white/10 dark:bg-[#1C1C1E] dark:text-gray-100">
-    <div class="mb-4 flex items-center justify-between gap-3">
-        <h2 class="text-xl font-bold">爱影资源中心</h2>
-        <button type="button" data-aiying-close class="rounded-lg px-3 py-2 text-sm">关闭</button>
-    </div>
-    <p data-aiying-status class="mb-4 text-sm text-gray-500 dark:text-gray-400" aria-live="polite"></p>
-    <form data-aiying-form="config" class="grid gap-3 text-sm sm:grid-cols-2">
-        <label class="flex items-center gap-2 sm:col-span-2"><input type="checkbox" name="enabled"> 启用爱影搜索</label>
-        <label>Telegram API ID <input type="number" min="0" max="2147483647" name="api_id" class="w-full rounded border bg-transparent p-2"></label>
-        <label>Telegram API Hash <input type="password" name="api_hash" autocomplete="new-password" placeholder="留空保留" class="w-full rounded border bg-transparent p-2"></label>
-        <label>机器人用户名 <input name="bot_username" value="ayclub_bot" class="w-full rounded border bg-transparent p-2"></label>
-        <label>代理 <input name="proxy_url" placeholder="留空继承全局，direct 直连" class="w-full rounded border bg-transparent p-2"></label>
-        <label>搜索超时（秒） <input type="number" min="1" max="180" name="timeout_seconds" class="w-full rounded border bg-transparent p-2"></label>
-        <label>最多页数 <input type="number" min="1" max="20" name="max_pages" class="w-full rounded border bg-transparent p-2"></label>
-        <label>搜索间隔（秒） <input type="number" min="1" max="300" name="min_interval_seconds" class="w-full rounded border bg-transparent p-2"></label>
-        <label>每日搜索上限 <input type="number" min="0" max="100000" name="daily_quota_limit" placeholder="0 表示仅统计" class="w-full rounded border bg-transparent p-2"></label>
-        <label class="flex items-center gap-2 sm:col-span-2"><input type="checkbox" name="allow_whole_season_for_partial"> 部分缺集时允许整季资源</label>
-        <button type="submit" class="justify-self-start rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white">保存配置</button>
-    </form>
-    <div class="mt-5 border-t pt-4">
-        <h3 class="mb-2 font-semibold">导入 Telegram 会话</h3>
-        <form data-aiying-form="import_telethon" class="grid gap-2 text-sm" autocomplete="off">
-            <label>Telethon .session 绝对路径（限 DataDir/plugin-data/aiying/imports 内） <input name="path" class="w-full rounded border bg-transparent p-2"></label>
-            <label>Telethon 或 Gogram StringSession <input type="password" name="session_string" autocomplete="new-password" class="w-full rounded border bg-transparent p-2"></label>
-            <span class="text-gray-500">路径与 StringSession 填写其中一项。</span>
-            <button type="submit" class="justify-self-start rounded-lg border px-4 py-2">导入会话</button>
-        </form>
-    </div>
-    <div class="mt-5 border-t pt-4">
-        <h3 class="mb-2 font-semibold">手机号登录</h3>
-        <form data-aiying-form="verify_code" class="grid gap-2 text-sm" autocomplete="off">
-            <label>手机号（含国际区号） <input type="tel" name="phone" required placeholder="+86…" class="w-full rounded border bg-transparent p-2"></label>
-            <button type="button" data-aiying-send-code class="justify-self-start rounded-lg border px-4 py-2">发送验证码</button>
-            <label>验证码 <input name="code" inputmode="numeric" autocomplete="one-time-code" required class="w-full rounded border bg-transparent p-2"></label>
-            <label>两步验证密码（如已启用） <input type="password" name="password" autocomplete="new-password" class="w-full rounded border bg-transparent p-2"></label>
-            <div class="flex gap-2">
-                <button type="submit" class="rounded-lg border px-4 py-2">验证并保存会话</button>
-                <button type="button" data-aiying-logout class="rounded-lg border px-4 py-2">退出本机会话</button>
+<!-- 爱影资源中心（复刻影巢资源中心模态面板架构） -->
+<div id="aiying-panel-modal" data-app-modal role="dialog" aria-modal="true" aria-labelledby="aiying-panel-title"
+     class="fixed inset-0 z-[220] hidden items-center justify-center p-2 sm:p-4 bg-black/50 backdrop-blur-sm opacity-0 transition-opacity duration-200">
+    <div id="aiying-panel-content"
+         class="relative bg-white dark:bg-[#1C1C1E] w-full max-w-5xl rounded-2xl sm:rounded-[24px] shadow-2xl flex flex-col transform transition-transform duration-200 scale-95 border border-gray-100 dark:border-white/10 overflow-hidden">
+
+        <!-- 顶部标题栏 -->
+        <div class="px-4 sm:px-6 py-4 border-b border-gray-100 dark:border-white/5 flex items-center gap-3 bg-gray-50/80 dark:bg-black/20 shrink-0">
+            <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-500 flex items-center justify-center shadow-md shadow-indigo-500/20 shrink-0">
+                <i class="fa-solid fa-magnifying-glass text-white text-[13px]"></i>
             </div>
-        </form>
+            <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                    <h3 id="aiying-panel-title" class="text-[16px] font-black text-gray-800 dark:text-gray-100 truncate">爱影资源中心</h3>
+                    <span id="aiying-header-badge" class="aiying-settings-chip">读取中</span>
+                </div>
+                <p data-aiying-status class="text-[10.5px] text-gray-400 truncate mt-0.5" aria-live="polite">Telegram 搜片 · 115 / ED2K 资源 · 每日配额保护</p>
+            </div>
+            <button type="button" data-aiying-refresh class="ml-auto min-w-10 h-10 px-3 flex items-center justify-center rounded-xl text-gray-400 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 transition-colors" title="刷新爱影状态">
+                <i class="fa-solid fa-rotate"></i>
+            </button>
+            <button type="button" data-aiying-close class="w-10 h-10 flex items-center justify-center rounded-xl bg-gray-200/70 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors" aria-label="关闭">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+
+        <!-- 顶部 Notice 反馈横幅 -->
+        <div id="aiying-panel-notice" class="hidden shrink-0 px-3 sm:px-5 pt-3" role="status" aria-live="polite" data-type="success">
+            <div class="aiying-panel-notice-card flex items-start gap-3 rounded-xl border px-3 py-2.5 shadow-sm">
+                <div class="aiying-panel-notice-icon w-7 h-7 rounded-lg flex items-center justify-center shrink-0">
+                    <i data-notice-icon class="fa-solid fa-circle-check text-xs"></i>
+                </div>
+                <div class="min-w-0 flex-1">
+                    <div data-notice-title class="text-[12px] font-black">操作完成</div>
+                    <div data-aiying-feedback data-notice-message class="text-[11px] mt-0.5 leading-relaxed break-words"></div>
+                </div>
+                <button type="button" data-aiying-notice-close class="w-7 h-7 rounded-lg flex items-center justify-center opacity-60 hover:opacity-100 shrink-0" aria-label="关闭提示">
+                    <i class="fa-solid fa-xmark text-xs"></i>
+                </button>
+            </div>
+        </div>
+
+        <!-- 标签导航栏 -->
+        <div class="px-3 sm:px-5 pt-3 border-b border-gray-100 dark:border-white/5 shrink-0 overflow-x-auto mac-scrollbar">
+            <div class="flex gap-1 min-w-max" id="aiying-tabs">
+                <button type="button" data-aiying-tab="overview" class="aiying-tab is-active px-4 py-2.5 rounded-t-xl text-[12px] font-bold transition-colors"><i class="fa-solid fa-chart-pie mr-1.5"></i>概览</button>
+                <button type="button" data-aiying-tab="auth" class="aiying-tab px-4 py-2.5 rounded-t-xl text-[12px] font-bold transition-colors"><i class="fa-brands fa-telegram mr-1.5"></i>账号授权</button>
+                <button type="button" data-aiying-tab="settings" class="aiying-tab px-4 py-2.5 rounded-t-xl text-[12px] font-bold transition-colors"><i class="fa-solid fa-sliders mr-1.5"></i>搜索设置</button>
+                <button type="button" data-aiying-tab="search" class="aiying-tab px-4 py-2.5 rounded-t-xl text-[12px] font-bold transition-colors"><i class="fa-solid fa-magnifying-glass mr-1.5"></i>测试搜索</button>
+            </div>
+        </div>
+
+        <!-- 滚动主体 -->
+        <div id="aiying-panel-scroll" class="p-4 sm:p-5 overflow-y-auto mac-scrollbar flex-1 min-h-0 bg-gray-50/40 dark:bg-black/10">
+
+            <!-- 1. 概览 -->
+            <section data-aiying-section="overview" class="space-y-4">
+                <div class="grid grid-cols-2 lg:grid-cols-4 gap-3" id="aiying-summary-cards">
+                    <div class="aiying-setting-card">
+                        <div class="text-[10.5px] font-bold text-gray-400">插件状态</div>
+                        <div id="aiying-kpi-enabled" class="text-lg font-black text-gray-900 dark:text-white mt-1.5">-</div>
+                    </div>
+                    <div class="aiying-setting-card">
+                        <div class="text-[10.5px] font-bold text-gray-400">授权状态</div>
+                        <div id="aiying-kpi-auth" class="text-lg font-black text-gray-900 dark:text-white mt-1.5">-</div>
+                    </div>
+                    <div class="aiying-setting-card">
+                        <div class="text-[10.5px] font-bold text-gray-400">今日已搜索</div>
+                        <div id="aiying-kpi-queries" class="text-lg font-black text-indigo-600 dark:text-indigo-400 font-mono mt-1.5">0</div>
+                    </div>
+                    <div class="aiying-setting-card">
+                        <div class="text-[10.5px] font-bold text-gray-400">机器人剩余额度</div>
+                        <div id="aiying-kpi-remaining" class="text-lg font-black text-emerald-600 dark:text-emerald-400 font-mono mt-1.5">—</div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div class="aiying-setting-card">
+                        <div class="aiying-setting-head">
+                            <div class="aiying-setting-icon is-sky"><i class="fa-brands fa-telegram"></i></div>
+                            <div class="min-w-0 flex-1">
+                                <h5 class="aiying-setting-title">Telegram 会话概览</h5>
+                                <p class="aiying-setting-sub">通过个人 Telegram 会话与爱影机器人交互搜索资源。</p>
+                            </div>
+                        </div>
+                        <div id="aiying-overview-session" class="text-[12px] text-gray-600 dark:text-gray-300 leading-relaxed">正在读取会话状态…</div>
+                        <div class="mt-3 flex flex-wrap gap-2">
+                            <button type="button" data-aiying-jump="auth" class="aiying-secondary-btn"><i class="fa-solid fa-key"></i>管理账号授权</button>
+                            <button type="button" data-aiying-jump="search" class="aiying-secondary-btn"><i class="fa-solid fa-magnifying-glass"></i>立即测试搜索</button>
+                        </div>
+                    </div>
+
+                    <div class="aiying-setting-card">
+                        <div class="aiying-setting-head">
+                            <div class="aiying-setting-icon is-indigo"><i class="fa-solid fa-gauge-high"></i></div>
+                            <div class="min-w-0 flex-1">
+                                <h5 class="aiying-setting-title">当前运行参数</h5>
+                                <p class="aiying-setting-sub">自动对接缺集补全、求片大厅多源搜片与风控退避。</p>
+                            </div>
+                        </div>
+                        <div id="aiying-overview-params" class="text-[12px] text-gray-600 dark:text-gray-300 leading-relaxed">正在读取运行配置…</div>
+                        <div class="mt-3">
+                            <button type="button" data-aiying-jump="settings" class="aiying-secondary-btn"><i class="fa-solid fa-sliders"></i>调整搜索设置</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="rounded-2xl border border-blue-100 dark:border-blue-500/20 bg-blue-50/70 dark:bg-blue-500/10 p-4 text-[11px] leading-relaxed text-blue-700 dark:text-blue-300">
+                    <i class="fa-solid fa-circle-info mr-1.5"></i>爱影资源中心支持通过 Telethon / Gogram 会话或手机号验证码登录；触发限流后将自动记录退避时间并跳过请求，保护 Telegram 账号安全。
+                </div>
+            </section>
+
+            <!-- 2. 账号授权 -->
+            <section data-aiying-section="auth" class="hidden space-y-4">
+                <div class="aiying-settings-hero">
+                    <div class="flex items-start gap-3">
+                        <div class="aiying-settings-hero-icon"><i class="fa-brands fa-telegram"></i></div>
+                        <div class="min-w-0 flex-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h4 class="text-[15px] font-black text-gray-800 dark:text-gray-100">Telegram 账号授权</h4>
+                                <span id="aiying-auth-chip" class="aiying-settings-chip"><i class="fa-solid fa-shield-halved"></i>尚未登录</span>
+                            </div>
+                            <p class="text-[10.5px] text-gray-500 dark:text-gray-400 mt-1.5 leading-relaxed">请先在「搜索设置」中填写 Telegram API ID 与 API Hash，再使用下方任意一种方式完成登录授权。</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <!-- 手机号登录 -->
+                    <form data-aiying-form="verify_code" class="aiying-setting-card flex flex-col gap-3" autocomplete="off">
+                        <div class="aiying-setting-head !mb-1">
+                            <div class="aiying-setting-icon is-sky"><i class="fa-solid fa-mobile-screen-button"></i></div>
+                            <div class="min-w-0 flex-1">
+                                <h5 class="aiying-setting-title">手机号验证码登录</h5>
+                                <p class="aiying-setting-sub">输入含国际区号的手机号接收 Telegram 登录验证码。</p>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2.5 items-end">
+                            <label class="aiying-field">
+                                <span class="aiying-field-label">手机号（含国际区号）</span>
+                                <input type="tel" name="phone" required placeholder="+86..." class="aiying-input">
+                            </label>
+                            <button type="button" data-aiying-send-code class="aiying-secondary-btn"><i class="fa-solid fa-paper-plane"></i>发送验证码</button>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <label class="aiying-field">
+                                <span class="aiying-field-label">验证码</span>
+                                <input name="code" inputmode="numeric" autocomplete="one-time-code" required placeholder="输入收到的验证码" class="aiying-input">
+                            </label>
+                            <label class="aiying-field">
+                                <span class="aiying-field-label">两步验证密码（如已启用）</span>
+                                <input type="password" name="password" autocomplete="new-password" placeholder="未开启可留空" class="aiying-input">
+                            </label>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 pt-2 mt-auto">
+                            <button type="submit" class="aiying-primary-btn flex-1"><i class="fa-solid fa-check"></i>验证并保存会话</button>
+                            <button type="button" data-aiying-logout class="aiying-danger-btn"><i class="fa-solid fa-right-from-bracket"></i>退出本机会话</button>
+                        </div>
+                    </form>
+
+                    <!-- 导入会话 -->
+                    <form data-aiying-form="import_telethon" class="aiying-setting-card flex flex-col gap-3" autocomplete="off">
+                        <div class="aiying-setting-head !mb-1">
+                            <div class="aiying-setting-icon is-purple"><i class="fa-solid fa-file-import"></i></div>
+                            <div class="min-w-0 flex-1">
+                                <h5 class="aiying-setting-title">导入现有 Telegram 会话</h5>
+                                <p class="aiying-setting-sub">支持本地 Telethon .session 文件或 StringSession，二选一填写即可。</p>
+                            </div>
+                        </div>
+                        <label class="aiying-field">
+                            <span class="aiying-field-label">Telethon .session 绝对路径（限 DataDir/plugin-data/aiying/imports 内）</span>
+                            <input name="path" placeholder="/app/data/plugin-data/aiying/imports/user.session" class="aiying-input">
+                        </label>
+                        <label class="aiying-field">
+                            <span class="aiying-field-label">Telethon 或 Gogram StringSession</span>
+                            <input type="password" name="session_string" autocomplete="new-password" placeholder="粘贴 StringSession 凭据" class="aiying-input">
+                        </label>
+                        <div class="pt-2 mt-auto">
+                            <button type="submit" class="aiying-secondary-btn w-full"><i class="fa-solid fa-upload"></i>导入会话</button>
+                        </div>
+                    </form>
+                </div>
+            </section>
+
+            <!-- 3. 搜索设置 -->
+            <section data-aiying-section="settings" class="hidden space-y-4">
+                <div class="aiying-settings-hero">
+                    <div class="flex items-start gap-3">
+                        <div class="aiying-settings-hero-icon"><i class="fa-solid fa-sliders"></i></div>
+                        <div class="min-w-0 flex-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h4 class="text-[15px] font-black text-gray-800 dark:text-gray-100">搜索设置</h4>
+                                <span id="aiying-cfg-enabled-chip" class="aiying-settings-chip"><i class="fa-solid fa-power-off"></i>已停用</span>
+                                <span id="aiying-cfg-bot-chip" class="aiying-settings-chip"><i class="fa-solid fa-robot"></i>@ayclub_bot</span>
+                                <span id="aiying-cfg-interval-chip" class="aiying-settings-chip"><i class="fa-solid fa-clock"></i>间隔 5s</span>
+                            </div>
+                            <p class="text-[10.5px] text-gray-500 dark:text-gray-400 mt-1.5 leading-relaxed">Telegram API 凭据、代理策略、搜索频率与每日额度集中配置，保存后立即生效。</p>
+                        </div>
+                    </div>
+                </div>
+
+                <form data-aiying-form="config" class="space-y-4">
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <!-- Telegram 连接凭据 -->
+                        <div class="aiying-setting-card space-y-3">
+                            <div class="aiying-setting-head !mb-2">
+                                <div class="aiying-setting-icon is-sky"><i class="fa-solid fa-key"></i></div>
+                                <div class="min-w-0 flex-1">
+                                    <h5 class="aiying-setting-title">Telegram API 与通道</h5>
+                                    <p class="aiying-setting-sub">凭据加密存储于本地数据库，API Hash 留空即保留原值。</p>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <label class="aiying-field">
+                                    <span class="aiying-field-label">Telegram API ID</span>
+                                    <input type="number" min="0" max="2147483647" name="api_id" class="aiying-input">
+                                </label>
+                                <label class="aiying-field">
+                                    <span class="aiying-field-label">Telegram API Hash</span>
+                                    <input type="password" name="api_hash" autocomplete="new-password" placeholder="留空保留已保存凭据" class="aiying-input">
+                                </label>
+                                <label class="aiying-field">
+                                    <span class="aiying-field-label">机器人用户名</span>
+                                    <input name="bot_username" value="ayclub_bot" class="aiying-input">
+                                </label>
+                                <label class="aiying-field">
+                                    <span class="aiying-field-label">代理地址</span>
+                                    <input name="proxy_url" placeholder="留空继承全局，direct 直连" class="aiying-input">
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- 速率与配额保护 -->
+                        <div class="aiying-setting-card space-y-3">
+                            <div class="aiying-setting-head !mb-2">
+                                <div class="aiying-setting-icon is-amber"><i class="fa-solid fa-gauge-high"></i></div>
+                                <div class="min-w-0 flex-1">
+                                    <h5 class="aiying-setting-title">搜索速率与配额</h5>
+                                    <p class="aiying-setting-sub">控制翻页深度、请求间隔与每日上限，避免触发限流。</p>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-2 gap-3">
+                                <label class="aiying-field">
+                                    <span class="aiying-field-label">搜索超时（秒）</span>
+                                    <input type="number" min="1" max="180" name="timeout_seconds" class="aiying-input">
+                                </label>
+                                <label class="aiying-field">
+                                    <span class="aiying-field-label">最多翻页数</span>
+                                    <input type="number" min="1" max="20" name="max_pages" class="aiying-input">
+                                </label>
+                                <label class="aiying-field">
+                                    <span class="aiying-field-label">搜索间隔（秒）</span>
+                                    <input type="number" min="1" max="300" name="min_interval_seconds" class="aiying-input">
+                                </label>
+                                <label class="aiying-field">
+                                    <span class="aiying-field-label">每日搜索上限</span>
+                                    <input type="number" min="0" max="100000" name="daily_quota_limit" placeholder="0 表示仅统计" class="aiying-input">
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- 开关策略 -->
+                        <div class="aiying-setting-card lg:col-span-2">
+                            <div class="aiying-setting-head !mb-3">
+                                <div class="aiying-setting-icon is-emerald"><i class="fa-solid fa-toggle-on"></i></div>
+                                <div class="min-w-0 flex-1">
+                                    <h5 class="aiying-setting-title">运行与匹配开关</h5>
+                                    <p class="aiying-setting-sub">控制爱影搜索总开关及部分缺集场景的资源匹配策略。</p>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <label class="aiying-toggle-row">
+                                    <span><strong>启用爱影搜索</strong><small>开启后将接入工单与缺集多源检索</small></span>
+                                    <input type="checkbox" name="enabled" class="ep-checkbox">
+                                </label>
+                                <label class="aiying-toggle-row">
+                                    <span><strong>部分缺集时允许整季资源</strong><small>仅缺部分集数时也可匹配整季分享包</small></span>
+                                    <input type="checkbox" name="allow_whole_season_for_partial" class="ep-checkbox">
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="aiying-settings-actions">
+                        <p class="text-[10.5px] text-gray-400"><i class="fa-solid fa-circle-info mr-1"></i>保存后立即生效，并同步更新插件中心卡片启用状态。</p>
+                        <button type="submit" class="aiying-primary-btn"><i class="fa-solid fa-check"></i>保存配置</button>
+                    </div>
+                </form>
+            </section>
+
+            <!-- 4. 测试搜索 -->
+            <section data-aiying-section="search" class="hidden space-y-4">
+                <div class="aiying-setting-card space-y-3">
+                    <div class="aiying-setting-head !mb-1">
+                        <div class="aiying-setting-icon is-indigo"><i class="fa-solid fa-magnifying-glass"></i></div>
+                        <div class="min-w-0 flex-1">
+                            <h5 class="aiying-setting-title">在线搜片测试</h5>
+                            <p class="aiying-setting-sub">直接向爱影机器人发起一次关键词检索，校验会话可用性与返回解析质量。</p>
+                        </div>
+                    </div>
+                    <form data-aiying-form="search" class="flex flex-col sm:flex-row gap-2.5">
+                        <input name="title" aria-label="片名或剧名" placeholder="输入片名或剧名，例如：盗梦空间、庆余年..." required maxlength="150" class="aiying-input !mt-0 flex-1">
+                        <button type="submit" class="aiying-primary-btn sm:w-auto"><i class="fa-solid fa-magnifying-glass"></i>开始搜索</button>
+                    </form>
+                </div>
+
+                <ul data-aiying-results class="space-y-2.5"></ul>
+            </section>
+        </div>
     </div>
-    <div class="mt-5 border-t pt-4">
-        <h3 class="mb-2 font-semibold">测试搜索</h3>
-        <form data-aiying-form="search" class="flex gap-2 text-sm">
-            <input name="title" aria-label="片名或剧名" placeholder="片名或剧名" required maxlength="150" class="min-w-0 flex-1 rounded border bg-transparent p-2">
-            <button type="submit" class="rounded-lg border px-4 py-2">搜索</button>
-        </form>
-        <ul data-aiying-results class="mt-2 grid gap-1 text-sm"></ul>
-    </div>
-    <p data-aiying-feedback class="sticky bottom-0 mt-4 bg-white py-2 text-sm dark:bg-[#1C1C1E]" role="status" aria-live="polite"></p>
-</dialog>
+</div>

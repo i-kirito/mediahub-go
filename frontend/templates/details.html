@@ -666,7 +666,7 @@
         const change = baseline > 0 ? Math.round((latest - baseline) * 100 / baseline) : 0;
         const severity = Math.abs(change) >= 50 ? '明显异常' : (Math.abs(change) >= 20 ? '值得关注' : '整体稳定');
         const direction = change >= 0 ? '上升' : '下降';
-        el.innerHTML = `<div class="font-black text-gray-900 dark:text-white">${severity}</div><div class="mt-1">最近周期播放时长较历史均值${direction} <b class="${change >= 0 ? 'text-emerald-500' : 'text-rose-500'}">${Math.abs(change)}%</b>。${Math.abs(change) >= 50 ? '建议结合播放历史和风险管控核查具体用户、设备与网络。' : '暂未发现需要立即处置的剧烈波动。'}</div>`;
+        el.innerHTML = `<div class="font-black text-gray-900 dark:text-white">${severity}</div><div class="mt-1">最近周期播放时长较历史均值${direction} <b class="${change >= 0 ? 'text-emerald-500' : 'text-rose-500'}">${Math.abs(change)}%</b>。${Math.abs(change) >= 50 ? '建议结合播放历史和客户端管控核查具体用户、设备与网络。' : '暂未发现需要立即处置的剧烈波动。'}</div>`;
         if (metrics) metrics.innerHTML = [
             ['最近周期', `${Math.round(latest)} 小时`],
             ['历史均值', `${Math.round(baseline)} 小时`],

@@ -20,6 +20,7 @@ type pluginCenterMeta struct {
 // /static/css/plugin-panels/ in addition to their HTML template and JS.
 var pluginPanelStyles = map[string]bool{
 	"hdhive": true,
+	"aiying": true,
 }
 
 // pluginCenterCatalog carries display metadata aligned with the legacy Python

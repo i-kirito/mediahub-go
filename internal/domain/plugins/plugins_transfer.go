@@ -77,6 +77,33 @@ func normalizeTGChannelName(raw string) string {
 }
 
 // GetTGMonitorStatus returns runtime status for tg_channel_monitor.
+// tgMonitorDryRun resolves effective dry-run mode for tg_channel_monitor:
+// service-wide DryRun always wins; an explicit per-request flag is honored next;
+// otherwise live transfers run whenever auto_ingest is enabled and plugin dry_run is not forced true.
+func (s *Service) tgMonitorDryRun(ctx context.Context, reqDryRun *bool) bool {
+	if s.dryRun {
+		return true
+	}
+	if reqDryRun != nil {
+		return *reqDryRun
+	}
+	if s.configBool(ctx, "tg_channel_monitor", "dry_run", false) {
+		return true
+	}
+	return !s.configBool(ctx, "tg_channel_monitor", "auto_ingest", false)
+}
+
+func (s *Service) tgMonitorTargetCID(ctx context.Context) string {
+	cid := strings.TrimSpace(s.configString(ctx, "tg_channel_monitor", "target_cid", ""))
+	if cid == "" || cid == "0" {
+		cid = strings.TrimSpace(s.configString(ctx, "cloud115", "target_cid", "0"))
+	}
+	if cid == "" {
+		return "0"
+	}
+	return cid
+}
+
 func (s *Service) GetTGMonitorStatus(ctx context.Context) (map[string]any, error) {
 	def, err := s.GetPlugin(ctx, "tg_channel_monitor")
 	if err != nil {
@@ -131,8 +158,8 @@ func (s *Service) GetTGMonitorStatus(ctx context.Context) (map[string]any, error
 		}
 	}
 
-	dryRun := s.resolveDryRun(nil) || s.configBool(ctx, "tg_channel_monitor", "dry_run", true)
 	autoIngest := s.configBool(ctx, "tg_channel_monitor", "auto_ingest", false)
+	dryRun := s.tgMonitorDryRun(ctx, nil)
 	return map[string]any{
 		"status":              "success",
 		"plugin_id":           def.ID,
@@ -326,10 +353,7 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 		return TGScanResult{}, ErrPluginDisabled
 	}
 
-	dryRun := s.resolveDryRun(req.DryRun)
-	if !dryRun && s.configBool(ctx, "tg_channel_monitor", "dry_run", false) {
-		dryRun = true
-	}
+	dryRun := s.tgMonitorDryRun(ctx, req.DryRun)
 
 	channels, err := s.ListTGChannels(ctx)
 	if err != nil {
@@ -353,7 +377,7 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 		return res, nil
 	}
 
-	targetCID := s.configString(ctx, "tg_channel_monitor", "target_cid", "0")
+	targetCID := s.tgMonitorTargetCID(ctx)
 
 	for _, ch := range channels {
 		if !ch.Enabled {
@@ -421,6 +445,10 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 				}
 			}
 
+			initialStatus := "dry_run_matched"
+			if !dryRun {
+				initialStatus = "matched"
+			}
 			rec := TGMatchRecord{
 				DedupeKey: dedupeKey,
 				Channel:   ch.Name,
@@ -431,15 +459,18 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 				Episode:   episode,
 				ShareURL:  shareURL,
 				MatchKind: matchKind,
-				Status:    "dry_run_matched",
+				Status:    initialStatus,
 				DryRun:    dryRun,
 				Detail:    map[string]any{"raw_excerpt": truncateString(msg.Text, 200)},
 				CreatedAt: nowStr,
 				UpdatedAt: nowStr,
 			}
 
-			if !dryRun && shareURL != "" && s.cloud115 != nil && s.cloud115.Configured() {
-				if err := s.throttle.Acquire(ctx); err != nil {
+			if !dryRun && shareURL != "" {
+				if s.cloud115 == nil || !s.cloud115.Configured() {
+					rec.Status = "transfer_failed"
+					rec.Detail["error"] = "115 云盘未配置"
+				} else if err := s.throttle.Acquire(ctx); err != nil {
 					rec.Status = "throttled"
 					rec.Detail["error"] = err.Error()
 				} else if tr, trErr := s.cloud115.TransferShare(ctx, shareURL, "", targetCID); trErr != nil {
@@ -493,19 +524,31 @@ func (s *Service) RetryTGMatch(ctx context.Context, dedupeKey string, reqDryRun 
 	if !ok {
 		return TGMatchRecord{}, fmt.Errorf("%w: match %q", ErrNotFound, dedupeKey)
 	}
-	dryRun := s.resolveDryRun(reqDryRun)
+	dryRun := s.tgMonitorDryRun(ctx, reqDryRun)
 	nowStr := formatSQLiteTime(s.nowFn())
 	rec.DryRun = dryRun
 	rec.UpdatedAt = nowStr
 	if rec.Detail == nil {
 		rec.Detail = map[string]any{}
 	}
-	if dryRun || rec.ShareURL == "" || s.cloud115 == nil || !s.cloud115.Configured() {
+	if dryRun {
 		rec.Status = "dry_run_matched"
 		_ = s.store.saveTGMatch(ctx, rec)
 		return rec, nil
 	}
-	targetCID := s.configString(ctx, "tg_channel_monitor", "target_cid", "0")
+	if rec.ShareURL == "" {
+		rec.Status = "matched"
+		rec.Detail["error"] = "消息不含可转存分享链接"
+		_ = s.store.saveTGMatch(ctx, rec)
+		return rec, nil
+	}
+	if s.cloud115 == nil || !s.cloud115.Configured() {
+		rec.Status = "transfer_failed"
+		rec.Detail["error"] = "115 云盘未配置"
+		_ = s.store.saveTGMatch(ctx, rec)
+		return rec, nil
+	}
+	targetCID := s.tgMonitorTargetCID(ctx)
 	if err := s.throttle.Acquire(ctx); err != nil {
 		return rec, err
 	}

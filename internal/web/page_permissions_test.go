@@ -68,7 +68,7 @@ func TestSubAdminPagePermissionEnforcement(t *testing.T) {
 			t.Fatalf("mediahub GET %s = %d want 200", path, rec.Code)
 		}
 	}
-	for _, path := range []string{"/settings", "/system", "/users", "/users_manage", "/plugins", "/audit", "/risk", "/operations", "/bot", "/messages", "/points", "/clients", "/calendar", "/downloads", "/dedupe", "/details", "/history"} {
+	for _, path := range []string{"/settings", "/system", "/users", "/users_manage", "/plugins", "/audit", "/operations", "/bot", "/points", "/clients", "/calendar", "/downloads", "/dedupe", "/details", "/history"} {
 		if rec := doPageRequest(r, http.MethodGet, path, mediahub); rec.Code != http.StatusForbidden {
 			t.Fatalf("mediahub GET %s = %d want 403", path, rec.Code)
 		}
@@ -88,7 +88,7 @@ func TestSubAdminPagePermissionEnforcement(t *testing.T) {
 		t.Fatalf("plugin sub_admin GET /plugins = %d want 403", rec.Code)
 	}
 	// Administrators keep full page access.
-	for _, path := range []string{"/", "/settings", "/plugins", "/users", "/audit", "/risk"} {
+	for _, path := range []string{"/", "/settings", "/plugins", "/users", "/audit"} {
 		if rec := doPageRequest(r, http.MethodGet, path, admin); rec.Code != http.StatusOK {
 			t.Fatalf("admin GET %s = %d want 200", path, rec.Code)
 		}

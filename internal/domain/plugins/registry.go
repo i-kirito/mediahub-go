@@ -144,12 +144,12 @@ func builtinRegistry() []PluginDefinition {
 			ID:          "smart_collections",
 			Name:        "智能合集",
 			Version:     "2.0.0",
-			Description: "自定义合集管理，支持热播榜单、高分经典等多种类型自动维护",
+			Description: "自定义合集管理，支持热播榜单、高分经典等多种类型自动维护（已移除）",
 			Stage:       "Stage 3",
 			Category:    "library",
-			Enabled:     true,
-			Retired:     false,
-			HasPanel:    true,
+			Enabled:     false,
+			Retired:     true,
+			HasPanel:    false,
 			SecretKeys:  []string{"tmdb_api_key"},
 			Routes: []string{
 				"GET /api/plugins/smart_collections/list",
@@ -331,9 +331,9 @@ func defaultPluginConfig(pluginID string) map[string]any {
 		}
 	case "tg_channel_monitor":
 		return map[string]any{
-			"dry_run":           true,
+			"dry_run":           false,
 			"auto_transfer":     false,
-			"auto_ingest":       false,
+			"auto_ingest":       true,
 			"scan_interval_min": 30,
 			"interval_minutes":  10,
 			"initial_limit":     20,
