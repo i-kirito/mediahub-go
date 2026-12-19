@@ -669,6 +669,7 @@ document.addEventListener('keydown', event => {
             requestLoadSeq: 0,
             requestInFlight: false,
             requestAbort: null,
+            _requestListCache: {},
             _destroyed: false,
             _visibilityHandler: null,
             _showToastHandler: null,
@@ -839,12 +840,35 @@ document.addEventListener('keydown', event => {
                 if (this.currentPage < this.totalPages) this.goToPage(this.currentPage + 1);
             },
 
+            _requestCacheKey() {
+                return `${this.filterStatus}|${this.currentPage}|${this.pageSize}|${this.sortBy}|${String(this.searchQuery || '').trim()}`;
+            },
+
+            _invalidateRequestListCache() {
+                this._requestListCache = {};
+            },
+
+            _scheduleSecondaryEnrich(loadSeq) {
+                const run = () => {
+                    if (loadSeq !== this.requestLoadSeq || this._destroyed) return;
+                    this.loadPosters(loadSeq);
+                    this.loadLibraryLinks(loadSeq);
+                    this.loadHDHiveLinks(loadSeq);
+                    this.loadAutoStatus(loadSeq);
+                };
+                if (typeof requestAnimationFrame === 'function') {
+                    requestAnimationFrame(() => run());
+                } else {
+                    setTimeout(run, 0);
+                }
+            },
+
             goToPage(p) {
                 const nextPage = Math.max(1, Math.min(this.totalPages, Number(p) || 1));
                 if (nextPage === this.currentPage) return;
                 this.currentPage = nextPage;
                 this.selectedKeys = [];
-                this.loadData();
+                this.loadData({ preferCache: true });
             },
 
             changePageSize(size) {
@@ -852,7 +876,7 @@ document.addEventListener('keydown', event => {
                 this.pageSize = size;
                 this.currentPage = 1;
                 this.selectedKeys = [];
-                this.loadData();
+                this.loadData({ preferCache: true });
             },
 
             setRequestFilter(filter) {
@@ -860,7 +884,7 @@ document.addEventListener('keydown', event => {
                 this.filterStatus = filter;
                 this.currentPage = 1;
                 this.selectedKeys = [];
-                this.loadData();
+                this.loadData({ preferCache: true });
             },
 
             // 🔥 获取页码数组（最多显示5个）
@@ -1019,10 +1043,10 @@ document.addEventListener('keydown', event => {
             },
 
             async loadLibraryLinks(loadSeq) {
-                this.libraryItemIds = {};
                 const linkable = this.requests.filter(item =>
                     (item?.media_type === 'movie' || item?.media_type === 'tv') &&
-                    Number.isSafeInteger(Number(item?.tmdb_id)) && Number(item.tmdb_id) > 0,
+                    Number.isSafeInteger(Number(item?.tmdb_id)) && Number(item.tmdb_id) > 0 &&
+                    !(this.requestLibraryKey(item) in this.libraryItemIds),
                 );
                 if (!linkable.length) return;
                 const items = linkable.map(item => ({
@@ -1034,7 +1058,12 @@ document.addEventListener('keydown', event => {
                     const res = await ApiCache.fetch('/api/manage/requests/library-links?items=' + encodeURIComponent(JSON.stringify(items)));
                     const data = await res.json();
                     if (loadSeq === this.requestLoadSeq && data.status === 'success' && data.data && typeof data.data === 'object') {
-                        this.libraryItemIds = data.data;
+                        const next = { ...this.libraryItemIds };
+                        linkable.forEach(item => {
+                            const key = this.requestLibraryKey(item);
+                            next[key] = data.data[key] || '';
+                        });
+                        this.libraryItemIds = next;
                     }
                 } catch (e) {
                     // TMDB remains the safe fallback when Emby is temporarily unavailable.
@@ -1082,9 +1111,9 @@ document.addEventListener('keydown', event => {
                     }
                     if (pollSeq !== this.autoStatusPollSeq || loadSeq !== this.requestLoadSeq) return;
                     const byKey = body.data || {};
-                    this.requests = this.requests.map(item => {
+                    this.requests.forEach(item => {
                         const key = `${item.media_type}:${Number(item.tmdb_id || 0)}:${Number(item.season || 0)}`;
-                        return byKey[key] ? { ...item, auto_status: byKey[key] } : item;
+                        if (byKey[key]) item.auto_status = byKey[key];
                     });
                 } catch (error) {
                     if (pollSeq !== this.autoStatusPollSeq || loadSeq !== this.requestLoadSeq) return;
@@ -1094,7 +1123,6 @@ document.addEventListener('keydown', event => {
                             hdhive: { status: 'error', label: '影巢检查失败', detail: '稍后自动重试' },
                         };
                     });
-                    this.requests = [...this.requests];
                 } finally {
                     if (pollSeq === this.autoStatusPollSeq && loadSeq === this.requestLoadSeq) {
                         this.autoStatusPollTimer = setTimeout(
@@ -1160,7 +1188,7 @@ document.addEventListener('keydown', event => {
                         message = `已刷新，当前 ${Number(data.present_count || 0)}/${Number(data.expected_count || 0)} 集${missing}`;
                     }
                     this.showToast(message, data.complete ? 'success' : 'error');
-                    await this.loadData();
+                    await this.loadData({ force: true });
                 } catch (error) {
                     this.showToast(error?.message || 'Emby 刷新失败', 'error');
                 } finally {
@@ -1198,7 +1226,7 @@ document.addEventListener('keydown', event => {
                 this.requests = (Array.isArray(nextRows) ? nextRows : []).map(row => {
                     const key = this.requestRowKey(row);
                     const existing = previous.get(key);
-                    if (!existing || !row || typeof row !== 'object') return row;
+                    if (!existing || !row || typeof row !== 'object') return row && typeof row === 'object' ? { ...row } : row;
                     Object.assign(existing, row);
                     return existing;
                 });
@@ -1206,7 +1234,25 @@ document.addEventListener('keydown', event => {
 
             async loadData(options = {}) {
                 const background = options.background === true;
+                const preferCache = options.preferCache === true;
                 if (this._destroyed) return false;
+
+                const cacheKey = this._requestCacheKey();
+                if (options.force === true) this._invalidateRequestListCache();
+                if (preferCache && !background) {
+                    const hit = this._requestListCache[cacheKey];
+                    if (hit && (Date.now() - hit.at) < 30000) {
+                        this.requestTotal = hit.total;
+                        this.requestCounts = { ...hit.counts };
+                        this._mergeRequestRows(hit.rows);
+                        this.isLoading = false;
+                        this.loadError = '';
+                        const seq = ++this.requestLoadSeq;
+                        this._scheduleSecondaryEnrich(seq);
+                        return this.loadData({ background: true });
+                    }
+                }
+
                 if (this.requestInFlight && background) return false;
                 if (this.requestInFlight && this.requestAbort) this.requestAbort.abort();
 
@@ -1252,15 +1298,17 @@ document.addEventListener('keydown', event => {
                             needsPageReload = true;
                         } else {
                             this._mergeRequestRows(data.data);
-                            if (!background) this.libraryItemIds = {};
                             const currentKeys = this.requests.map(r => this.requestRowKey(r));
                             this.selectedKeys = this.selectedKeys.filter(k => currentKeys.includes(k));
                             this.lastSuccessfulRefreshAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+                            this._requestListCache[cacheKey] = {
+                                at: Date.now(),
+                                total: this.requestTotal,
+                                counts: { ...this.requestCounts },
+                                rows: Array.isArray(data.data) ? data.data : [],
+                            };
                             applied = true;
-                            this.loadPosters(loadSeq);
-                            this.loadLibraryLinks(loadSeq);
-                            this.loadHDHiveLinks(loadSeq);
-                            this.loadAutoStatus(loadSeq);
+                            this._scheduleSecondaryEnrich(loadSeq);
                         }
                     } else {
                         throw new Error(data.message || '工单数据加载失败');
@@ -1407,7 +1455,8 @@ document.addEventListener('keydown', event => {
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
                     if (data.status === 'success') this.setSelectionMode(false);
-                    this.loadData();
+                    this._invalidateRequestListCache();
+                    this.loadData({ force: true });
                 } catch (e) {
                     this.showToast('批量操作失败', 'error');
                     this.loadData();
@@ -1435,8 +1484,9 @@ document.addEventListener('keydown', event => {
                     });
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
+                    this._invalidateRequestListCache();
                     ApiCache.invalidate('/api/manage/requests');
-                    this.loadData();
+                    this.loadData({ force: true });
                 } catch (e) {
                     this.showToast('网络请求失败', 'error');
                     this.loadData();
@@ -1505,7 +1555,7 @@ document.addEventListener('keydown', event => {
                         }
                     }
                 }
-                await this.loadData();
+                await this.loadData({ force: true });
                 if (!approval) return;
                 if (approval.status === 'waiting_library' || approval.status === 'completed') {
                     this.showToast(approval.message || '审核完成，已进入待入库流程', 'success');
@@ -1598,7 +1648,7 @@ document.addEventListener('keydown', event => {
                     const data = await response.json();
                     if (!response.ok || data.status !== 'success') throw new Error(data.message || '重试失败');
                     this.showToast(data.message || '已重新加入自动接单队列', 'success');
-                    await this.loadData();
+                    await this.loadData({ force: true });
                     loadRequestAutoSummary(false);
                 } catch (error) {
                     this.showToast(error.message || '自动接单重试失败', 'error');
@@ -1708,8 +1758,9 @@ document.addEventListener('keydown', event => {
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
                     this.rejectModal.open = false;
                     if (data.status === 'success') this.setSelectionMode(false);
+                    this._invalidateRequestListCache();
                     ApiCache.invalidate('/api/manage/requests');
-                    this.loadData();
+                    this.loadData({ force: true });
                 } finally { this.isOperating = false; }
             },
 
@@ -1876,15 +1927,14 @@ document.addEventListener('keydown', event => {
                             link
                         ])
                     );
-                    this.requests = this.requests.map(item => {
+                    this.requests.forEach(item => {
                         const saved = byKey.get(
                             `${item.tmdb_id}_${Number(item.season || 0)}`
                         );
-                        return saved ? {
-                            ...item,
-                            hdhive_media_url: saved.media_url || '',
-                            hdhive_media_slug: saved.media_slug || ''
-                        } : item;
+                        if (saved) {
+                            item.hdhive_media_url = saved.media_url || '';
+                            item.hdhive_media_slug = saved.media_slug || '';
+                        }
                     });
 
                     const pending = this.requests.filter(item => {
@@ -1903,9 +1953,7 @@ document.addEventListener('keydown', event => {
                             this.normalizeHDHiveMediaType(item),
                             { silent: true }
                         )
-                    )).then(() => {
-                        if (loadSeq === this.requestLoadSeq) this.requests = [...this.requests];
-                    });
+                    ));
                 } catch (error) {
                     console.warn('[HDHive] persistent links unavailable', error);
                 }
@@ -2105,7 +2153,7 @@ document.addEventListener('keydown', event => {
                         if (!messages[status]) throw new Error('任务状态待核验');
                         if (this.hdhiveResourceStates[key] !== state) return;
                         this.hdhiveResourceStates[key] = {...state, status:status === 'failed' ? 'error' : status, message:messages[status]};
-                        if (status === 'success') this.loadData();
+                        if (status === 'success') this.loadData({ force: true });
                     } catch (error) {
                         if (this.hdhiveResourceStates[key] === state) {
                             this.hdhiveResourceStates[key] = {...state, message:'已提交，状态暂时无法更新；请勿重复提交'};
@@ -2151,7 +2199,7 @@ document.addEventListener('keydown', event => {
                             status: response.ok && body.status === 'success' ? (body.dry_run ? 'preview' : 'success') : 'uncertain',
                             message: body.message || '请核对 115 提交结果'
                         };
-                        if (response.ok && !body.dry_run) this.loadData();
+                        if (response.ok && !body.dry_run) this.loadData({ force: true });
                         return;
                     }
                     if (body.status === 'need_folder') {
@@ -2171,7 +2219,7 @@ document.addEventListener('keydown', event => {
                         if (this.hdhiveModal === modal && modal.open) this.refreshHDHiveResourceStates();
                     } else if (['transferred','already_owned','success','ok'].includes(status)) {
                         this.hdhiveResourceStates[key] = {status:'success', message:'转存完成，等待媒体入库'};
-                        this.loadData();
+                        this.loadData({ force: true });
                     } else {
                         this.hdhiveResourceStates[key] = {status:'uncertain', message:'请求已提交，结果待核验；请勿重复提交'};
                     }

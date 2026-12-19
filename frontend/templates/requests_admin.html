@@ -8,7 +8,7 @@
 {% block title %}资源求片与反馈大厅 - MediaHub{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/requests-admin.css?v=20261220-bento-v3">
+<link rel="stylesheet" href="/static/css/requests-admin.css?v=20261220-perf-v1">
 <style>
     .ra-auto-cap-grid {
         display: grid;
@@ -28,7 +28,7 @@
 {% set can_manage_requests = can_approve_requests or 'requests_admin' in user_permissions %}
 <div x-data="adminApp({canApproveRequests: {{ can_approve_requests | tojson }}, canManageRequests: {{ can_manage_requests | tojson }}, isAdmin: {{ is_admin | tojson }}})"
      x-init="init()"
-     @fbz-sync-updated="loadData()"
+     @fbz-sync-updated="loadData({ force: true })"
      class="w-full ra-page-shell mx-auto py-4 pb-32 px-4 sm:px-6 md:px-8 space-y-4">
 
     <!-- 1. 顶部大厅头部卡 -->
@@ -112,7 +112,7 @@
                 </button>
 
                 <button type="button"
-                        @click="viewMode === 'request' ? loadData() : loadFeedback()"
+                        @click="viewMode === 'request' ? loadData({ force: true }) : loadFeedback()"
                         class="ra-head-btn ra-head-btn--icon shrink-0"
                         title="立即刷新列表"
                         aria-label="立即刷新列表">
@@ -1407,6 +1407,6 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v=20261220-bento-v3"></script>
+<script src="/static/js/requests-admin.js?v=20261220-perf-v1"></script>
 <script src="/static/js/request-ai-assistant.js?v=request-ai-v1.1.2-multisource"></script>
 {% endblock %}

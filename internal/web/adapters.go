@@ -2712,9 +2712,13 @@ func (a *TMDBCommunityAdapter) GetDetail(ctx context.Context, mediaType string, 
 
 // EmbyCommunityAdapter adapts emby.Client to community.EmbyLibraryChecker.
 type EmbyCommunityAdapter struct {
-	client       emby.Client
-	embyLinkBase string
-	linkStyle    EmbyLinkStyle
+	client             emby.Client
+	embyLinkBase       string
+	linkStyle          EmbyLinkStyle
+	libCacheMu         sync.RWMutex
+	libCacheByTMDB     map[int64]community.LibraryLink
+	libCacheAt         time.Time
+	libCacheRefreshing bool
 }
 
 var _ community.EmbyLibraryChecker = (*EmbyCommunityAdapter)(nil)
@@ -2808,19 +2812,9 @@ func (a *EmbyCommunityAdapter) LookupByTMDB(ctx context.Context, mediaType strin
 	return &community.LibraryLink{TMDBID: tmdbID, Season: season, Exists: false}, nil
 }
 
-func (a *EmbyCommunityAdapter) ListLibraryLinks(ctx context.Context, tmdbIDs []int64) ([]community.LibraryLink, error) {
-	if a == nil || a.client == nil || !a.client.Configured() || len(tmdbIDs) == 0 {
-		return []community.LibraryLink{}, nil
-	}
-	want := make(map[string]int64, len(tmdbIDs))
-	for _, id := range tmdbIDs {
-		if id > 0 {
-			want[strconv.FormatInt(id, 10)] = id
-		}
-	}
-	if len(want) == 0 {
-		return []community.LibraryLink{}, nil
-	}
+const embyLibraryLinksCacheTTL = 60 * time.Second
+
+func (a *EmbyCommunityAdapter) fetchLibraryLinksSnapshot(ctx context.Context) (map[int64]community.LibraryLink, error) {
 	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	items, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
@@ -2832,15 +2826,19 @@ func (a *EmbyCommunityAdapter) ListLibraryLinks(ctx context.Context, tmdbIDs []i
 	if err != nil {
 		return nil, err
 	}
-	out := make([]community.LibraryLink, 0, len(want))
-	seen := make(map[int64]bool, len(want))
+	byTMDB := make(map[int64]community.LibraryLink, len(items))
 	for _, it := range items {
 		tidStr := extractEmbyTMDBID(it.ProviderIDs)
-		tid, ok := want[tidStr]
-		if !ok || seen[tid] {
+		if tidStr == "" {
 			continue
 		}
-		seen[tid] = true
+		tid, parseErr := strconv.ParseInt(tidStr, 10, 64)
+		if parseErr != nil || tid <= 0 {
+			continue
+		}
+		if _, exists := byTMDB[tid]; exists {
+			continue
+		}
 		link := community.LibraryLink{
 			TMDBID:    tid,
 			MediaType: strings.ToLower(it.Type),
@@ -2851,7 +2849,60 @@ func (a *EmbyCommunityAdapter) ListLibraryLinks(ctx context.Context, tmdbIDs []i
 		if a.embyLinkBase != "" && it.ID != "" {
 			link.EmbyURL = a.communityItemURL(it.ID, it.Type)
 		}
-		out = append(out, link)
+		byTMDB[tid] = link
+	}
+	a.libCacheMu.Lock()
+	a.libCacheByTMDB = byTMDB
+	a.libCacheAt = time.Now()
+	a.libCacheMu.Unlock()
+	return byTMDB, nil
+}
+
+func (a *EmbyCommunityAdapter) ListLibraryLinks(ctx context.Context, tmdbIDs []int64) ([]community.LibraryLink, error) {
+	if a == nil || a.client == nil || !a.client.Configured() || len(tmdbIDs) == 0 {
+		return []community.LibraryLink{}, nil
+	}
+	a.libCacheMu.RLock()
+	cached := a.libCacheByTMDB
+	cachedAt := a.libCacheAt
+	a.libCacheMu.RUnlock()
+
+	var snapshot map[int64]community.LibraryLink
+	if cached != nil {
+		snapshot = cached
+		if time.Since(cachedAt) >= embyLibraryLinksCacheTTL {
+			a.libCacheMu.Lock()
+			if !a.libCacheRefreshing {
+				a.libCacheRefreshing = true
+				go func() {
+					defer func() {
+						a.libCacheMu.Lock()
+						a.libCacheRefreshing = false
+						a.libCacheMu.Unlock()
+					}()
+					_, _ = a.fetchLibraryLinksSnapshot(context.Background())
+				}()
+			}
+			a.libCacheMu.Unlock()
+		}
+	} else {
+		var err error
+		snapshot, err = a.fetchLibraryLinksSnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	out := make([]community.LibraryLink, 0, len(tmdbIDs))
+	seen := make(map[int64]bool, len(tmdbIDs))
+	for _, tid := range tmdbIDs {
+		if tid <= 0 || seen[tid] {
+			continue
+		}
+		seen[tid] = true
+		if link, ok := snapshot[tid]; ok {
+			out = append(out, link)
+		}
 	}
 	return out, nil
 }

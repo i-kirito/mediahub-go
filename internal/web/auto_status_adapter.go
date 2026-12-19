@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"strconv"
+	"sync"
+	"time"
 
 	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/plugins"
@@ -23,6 +25,10 @@ type AutoStatusAdapter struct {
 	hdhive interface {
 		SearchHDHive(ctx context.Context, req plugins.HDHiveSearchRequest) (map[string]any, error)
 	}
+	capMu         sync.RWMutex
+	capCached     map[string]bool
+	capCachedAt   time.Time
+	capRefreshing bool
 }
 
 var _ community.AutoStatusProvider = (*AutoStatusAdapter)(nil)
@@ -45,10 +51,9 @@ func NewAutoStatusAdapter(mp any, hd any) *AutoStatusAdapter {
 	return a
 }
 
-// AutoCapabilities implements community.AutoCapabilityProvider. MoviePilot is
-// ready when the client is configured; HDHive is ready when the plugin service
-// reports a usable credential (CMS RE0 account when using the CMS gateway).
-func (a *AutoStatusAdapter) AutoCapabilities(ctx context.Context) map[string]bool {
+const autoCapabilitiesCacheTTL = 30 * time.Second
+
+func (a *AutoStatusAdapter) computeAutoCapabilities(ctx context.Context) map[string]bool {
 	out := map[string]bool{"moviepilot": false, "hdhive": false, "aiying": false}
 	if a == nil {
 		return out
@@ -74,7 +79,53 @@ func (a *AutoStatusAdapter) AutoCapabilities(ctx context.Context) map[string]boo
 			out["hdhive"] = true
 		}
 	}
+	a.capMu.Lock()
+	a.capCached = out
+	a.capCachedAt = time.Now()
+	a.capMu.Unlock()
 	return out
+}
+
+func cloneBoolMap(src map[string]bool) map[string]bool {
+	dst := make(map[string]bool, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+// AutoCapabilities implements community.AutoCapabilityProvider. MoviePilot is
+// ready when the client is configured; HDHive is ready when the plugin service
+// reports a usable credential (CMS RE0 account when using the CMS gateway).
+func (a *AutoStatusAdapter) AutoCapabilities(ctx context.Context) map[string]bool {
+	if a == nil {
+		return map[string]bool{"moviepilot": false, "hdhive": false, "aiying": false}
+	}
+	a.capMu.RLock()
+	cached := a.capCached
+	cachedAt := a.capCachedAt
+	a.capMu.RUnlock()
+	if cached != nil {
+		if time.Since(cachedAt) >= autoCapabilitiesCacheTTL {
+			a.capMu.Lock()
+			if !a.capRefreshing {
+				a.capRefreshing = true
+				go func() {
+					defer func() {
+						a.capMu.Lock()
+						a.capRefreshing = false
+						a.capMu.Unlock()
+					}()
+					bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					a.computeAutoCapabilities(bgCtx)
+				}()
+			}
+			a.capMu.Unlock()
+		}
+		return cloneBoolMap(cached)
+	}
+	return cloneBoolMap(a.computeAutoCapabilities(ctx))
 }
 
 // MoviePilotStatuses returns MoviePilot subscription state keyed by

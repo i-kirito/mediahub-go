@@ -355,7 +355,7 @@ html.dark .ra-live-dot {
     box-shadow: var(--ra-shadow);
     text-align: left;
     cursor: pointer;
-    transition: all 0.18s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
 }
 .ra-kpi-card:hover {
     background-color: var(--ra-card-hover);
@@ -458,7 +458,7 @@ html.dark .ra-kpi-val--rose {
     border: 1px solid var(--ra-border);
     cursor: pointer;
     white-space: nowrap;
-    transition: all 0.15s ease;
+    transition: background-color 0.14s ease, color 0.14s ease;
 }
 .ra-fbz-btn:hover:not(:disabled) {
     background-color: var(--ra-subtle-hover);
@@ -501,10 +501,11 @@ html.dark .ra-fbz-btn.is-open {
     padding: 10px 14px;
     border-radius: 18px;
     background-color: var(--ra-elevated);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     border: 1px solid var(--ra-border);
     box-shadow: var(--ra-shadow);
+    will-change: transform;
 }
 @media (min-width: 1420px) {
     .ra-toolbar {
@@ -536,7 +537,7 @@ html.dark .ra-fbz-btn.is-open {
     border: 1px solid transparent;
     cursor: pointer;
     white-space: nowrap;
-    transition: all 0.15s ease;
+    transition: background-color 0.14s ease, color 0.14s ease;
 }
 .ra-tab:hover {
     background-color: var(--ra-subtle);
@@ -752,7 +753,8 @@ html.dark .ep-batch-selectall.is-checked {
     box-shadow: var(--ra-shadow);
     position: relative;
     overflow: hidden;
-    transition: transform 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    contain: layout style;
+    transition: transform 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
 }
 .pulse-list-row:hover {
     transform: translateY(-2px);
