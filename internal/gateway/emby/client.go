@@ -27,7 +27,7 @@ const (
 	defaultClientName           = "MediaHub-Go"
 	defaultDeviceName           = "MediaHub-Server"
 	defaultDeviceID             = "mediahub-go-server"
-	defaultClientVersion        = "2.0.11"
+	defaultClientVersion        = "2.0.12"
 )
 
 var (
@@ -539,11 +539,8 @@ func (c *HTTPClient) UpdateHostingTelegramUserID(ctx context.Context, userID, tg
 	if uid == "" {
 		return fmt.Errorf("%w: userID is required", ErrInvalidArgument)
 	}
-	value := any(nil)
-	if trimmed := strings.TrimSpace(tgUserID); trimmed != "" {
-		value = trimmed
-	}
-	body := map[string]any{"telegramUserId": value}
+	// FBZ treats null as "leave unchanged"; an empty string clears the binding.
+	body := map[string]any{"telegramUserId": strings.TrimSpace(tgUserID)}
 	path := "/api/admin/hosting/users/" + url.PathEscape(uid) + "/profile"
 	return c.doJSON(ctx, http.MethodPut, path, nil, body, true, nil)
 }

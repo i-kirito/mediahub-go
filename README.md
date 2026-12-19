@@ -1,4 +1,4 @@
-# MediaHub-Go v2.0.11
+# MediaHub-Go v2.0.12
 
 Single-binary, low-memory (`<= 120 MiB` RSS target) Go rewrite foundation for MediaHub (35 routes + 14 plugins), built with a **Strangler Fig** reverse proxy so routes can be migrated incrementally with 5-second canary rollout and instant rollback.
 
@@ -61,10 +61,10 @@ curl -s http://127.0.0.1:10317/api/go/status | jq .
 
 ## Docker Image
 
-预构建镜像发布在 Docker Hub：`ikirito/mediahub:v2.0.11`（同时提供 `latest`），已内置后端二进制、页面模板、静态资源与 `CHANGELOG.md`。
+预构建镜像发布在 Docker Hub：`ikirito/mediahub:v2.0.12`（同时提供 `latest`），已内置后端二进制、页面模板、静态资源与 `CHANGELOG.md`。
 
 ```bash
-docker pull ikirito/mediahub:v2.0.11
+docker pull ikirito/mediahub:v2.0.12
 
 docker run -d --name mediahub \
   --network host \
@@ -73,7 +73,7 @@ docker run -d --name mediahub \
   -e EMBY_HOST=http://192.168.1.100:8096 \
   -e EMBY_API_KEY=your-emby-api-key \
   -e EP_EMBY_LINK_BASE=http://192.168.1.100:8096 \
-  ikirito/mediahub:v2.0.11
+  ikirito/mediahub:v2.0.12
 ```
 
 - 管理端口：`10307`；社区/用户门户：`10308`（容器内监听 `127.0.0.1:10308`，由内置 Edge `:19298` 转发）；Webhook 桥：`10309`。
