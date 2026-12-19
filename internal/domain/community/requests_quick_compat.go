@@ -470,12 +470,52 @@ func (s *Service) handleAdminRequestAutoRetry(w http.ResponseWriter, r *http.Req
 		jobStatus = "dry_run"
 	}
 	if job, found := s.findLatestAutoJob(r.Context(), tmdbID, season); found {
+		if strings.EqualFold(strings.TrimSpace(job.Status), "processing") {
+			writeErrorJSON(w, http.StatusConflict, "auto_job_running", "该工单正在自动接单处理中，请勿重复重试")
+			return
+		}
+		src := anyToString(job.Details["source"])
+		if strings.HasPrefix(src, QuickImportSourcePrefix+":") {
+			if err := s.setAutoJobStatusCompat(r.Context(), job.ID, jobStatus, ""); err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			job.Status = jobStatus
+			job.ErrorMessage = ""
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status":  "success",
+				"message": "已重新加入自动接单队列",
+				"job":     job,
+				"data":    job,
+			})
+			return
+		}
+		if req, hasReq := s.findRequestByTMDBSeason(r.Context(), tmdbID, season); hasReq {
+			requeued, _, err := s.enqueueAutoDispatchRequest(r.Context(), *req, "admin_retry", "", true)
+			if err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			if requeued != nil && requeued.Status == "queued" {
+				s.WakeAutoDispatcher()
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status":  "success",
+				"message": "已重新加入自动接单队列",
+				"job":     requeued,
+				"data":    requeued,
+			})
+			return
+		}
 		if err := s.setAutoJobStatusCompat(r.Context(), job.ID, jobStatus, ""); err != nil {
 			writeDomainError(w, err)
 			return
 		}
 		job.Status = jobStatus
 		job.ErrorMessage = ""
+		if jobStatus == "queued" {
+			s.WakeAutoDispatcher()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "success",
 			"message": "已重新加入自动接单队列",
@@ -489,21 +529,13 @@ func (s *Service) handleAdminRequestAutoRetry(w http.ResponseWriter, r *http.Req
 		writeErrorJSON(w, http.StatusNotFound, "request_not_found", "未找到该工单或自动接单任务")
 		return
 	}
-	created, err := s.createAutoJobCompat(r.Context(), AutoRequestJob{
-		DedupeKey:   "retry:" + strconv.FormatInt(tmdbID, 10) + ":" + strconv.Itoa(season),
-		TMDBID:      tmdbID,
-		Season:      season,
-		MediaType:   firstNonEmptyStr(req.MediaType, "movie"),
-		Title:       req.Title,
-		Year:        req.Year,
-		RequestType: firstNonEmptyStr(req.RequestType, "new"),
-		Episodes:    req.Episodes,
-		Provider:    "auto",
-		Status:      jobStatus,
-	})
+	created, _, err := s.enqueueAutoDispatchRequest(r.Context(), *req, "admin_retry", "", true)
 	if err != nil {
 		writeDomainError(w, err)
 		return
+	}
+	if created != nil && created.Status == "queued" {
+		s.WakeAutoDispatcher()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",

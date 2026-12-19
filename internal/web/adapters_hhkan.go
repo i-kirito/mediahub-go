@@ -171,8 +171,12 @@ func NewHHKanOfflineSubmitter(svc *plugins.Service) library.GapOfflineSubmitter 
 	if svc == nil {
 		return nil
 	}
-	return func(ctx context.Context, url, targetCID string) (map[string]any, error) {
-		res, err := svc.TransferCloud115Offline(ctx, plugins.Cloud115OfflineRequest{URL: url, TargetCID: targetCID})
+	return func(ctx context.Context, url, targetCID, mediaType string) (map[string]any, error) {
+		res, err := svc.TransferCloud115Offline(ctx, plugins.Cloud115OfflineRequest{
+			URL:       url,
+			TargetCID: targetCID,
+			MediaType: firstNonEmptyWeb(mediaType, "tv"),
+		})
 		if err != nil {
 			return nil, err
 		}

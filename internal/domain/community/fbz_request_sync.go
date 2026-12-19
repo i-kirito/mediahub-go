@@ -217,6 +217,15 @@ func (s *Service) beginFBZOperation(ctx context.Context, wait bool) (context.Con
 }
 
 func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, arrival fbzLibraryArrival) (run fbzSyncRun, err error) {
+	var pendingAutoApprove []MediaRequest
+	defer func() {
+		if len(pendingAutoApprove) == 0 {
+			return
+		}
+		for i := range pendingAutoApprove {
+			s.maybeAutoApproveNewRequest(context.WithoutCancel(ctx), &pendingAutoApprove[i])
+		}
+	}()
 	ctx, end, err := s.beginFBZOperation(ctx, trigger == "webhook")
 	if err != nil {
 		return run, err
@@ -291,7 +300,7 @@ func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, arri
 		}
 		return run, nil
 	}
-	err = s.syncFBZRequests(ctx, cfg, &run)
+	pendingAutoApprove, err = s.syncFBZRequests(ctx, cfg, &run)
 	return run, err
 }
 
@@ -313,7 +322,7 @@ func (s *Service) recordFBZInventoryError(ctx context.Context, st *fbzRequestSta
 }
 
 func fbzSearchAllowed(cfg fbzSyncConfig, st fbzRequestState, now time.Time) bool {
-	if st.AdminIntent != "" || !cfg.AutoProcessApproved || st.cooling(now) || st.LocalStatus == "manual_required" || st.LocalStatus == "processing" {
+	if st.AdminIntent != "" || !cfg.AutoProcessApproved || st.cooling(now) || st.LocalStatus == "manual_required" || st.LocalStatus == "processing" || st.LocalStatus == "mp_subscribed" {
 		return false
 	}
 	// A processing request is eligible only as a retry of our own confirmed transfer.
@@ -333,22 +342,23 @@ func fbzStatusError(operation string, err error) string {
 	return operation + "失败"
 }
 
-func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *fbzSyncRun) error {
+func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *fbzSyncRun) ([]MediaRequest, error) {
 	w := &s.fbzSync
 	requests, err := w.client.ListFBZRequests(ctx, "")
 	if err != nil {
 		run.Error = fbzStatusError("读取 FBZ 求片", err)
-		return errors.New(run.Error)
+		return nil, errors.New(run.Error)
 	}
 	states, err := s.readFBZRequests(ctx, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	byID := make(map[string]fbzRequestState, len(states))
 	for _, st := range states {
 		byID[st.FBZRequestID] = st
 	}
 	active := make([]fbzRequestState, 0, len(requests))
+	var pendingAutoApprove []MediaRequest
 	now := s.nowFn()
 	for _, incoming := range requests {
 		req, valid := normalizeFBZRequest(incoming)
@@ -387,7 +397,7 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 		}
 		previousError := st.LastError
 		if err := s.saveFBZRequest(ctx, &st); err != nil {
-			return err
+			return nil, err
 		}
 		run.Synced++
 		if st.MediaHubRequestID == 0 {
@@ -400,6 +410,10 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 		}
 		if !st.ticketManual && st.AdminIntent == "" && (st.FBZStatus == "approved" || st.FBZStatus == "processing") {
 			active = append(active, st)
+		} else if !st.ticketManual && st.AdminIntent == "" && st.FBZStatus == "pending" {
+			if mhReq, found := s.findRequestByTMDBSeason(ctx, st.Request.TMDBID, st.ticketSeason); found {
+				pendingAutoApprove = append(pendingAutoApprove, *mhReq)
+			}
 		}
 	}
 
@@ -408,25 +422,25 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 		missing, err := w.client.FBZRequestMissingSeasons(ctx, st.Request)
 		if err != nil {
 			if err := s.recordFBZInventoryError(ctx, st, run, err); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		if len(missing) == 0 {
 			if err := s.fulfillFBZ(ctx, cfg, st, run); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		if st.LocalStatus == "processing" {
 			if err := s.flagFBZManual(ctx, cfg, st, run, "上次转存结果待核验"); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		if st.TransferTarget != "" && st.LocalStatus == "waiting_library" && st.FBZStatus == "approved" {
 			if err := s.markFBZProcessing(ctx, st, run); err != nil {
-				return err
+				return nil, err
 			}
 			if st.FBZStatus != "processing" {
 				continue
@@ -440,18 +454,18 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 		if st.TransferTarget != "" && st.Attempts+1 >= cfg.MaxRetries {
 			st.Attempts++
 			if err := s.flagFBZManual(ctx, cfg, st, run, "转存后仍未入库，已达重试上限"); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		if err := s.searchAndTransferFBZ(ctx, cfg, st, missing, run); err != nil {
-			return err
+			return nil, err
 		}
 		if run.Limit != "" {
 			break
 		}
 	}
-	return nil
+	return pendingAutoApprove, nil
 }
 
 func (s *Service) fbzTransferAlreadyWaiting(active []fbzRequestState, st fbzRequestState, missing []int) bool {
@@ -619,7 +633,14 @@ func (s *Service) transferFBZCandidate(ctx context.Context, cfg fbzSyncConfig, s
 		}
 	case resources.HDHive:
 		if s.fbzSync.transfer != nil && (s.fbzSync.hiveDryRun == nil || !s.fbzSync.hiveDryRun(ctx)) {
-			transfer = func() (map[string]any, error) { return s.fbzSync.transfer(ctx, item) }
+			row := make(map[string]any, len(item)+1)
+			for k, v := range item {
+				row[k] = v
+			}
+			if st.Request.MediaType != "" {
+				row["media_type"] = st.Request.MediaType
+			}
+			transfer = func() (map[string]any, error) { return s.fbzSync.transfer(ctx, row) }
 		}
 	}
 	if transfer == nil || ctx.Err() != nil || s.fbzDryRun(ctx) {

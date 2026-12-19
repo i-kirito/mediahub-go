@@ -1244,6 +1244,11 @@ func (c *HTTPClient) CreateFolder(ctx context.Context, name, parentCID string) (
 	if pid == "" {
 		pid = "0"
 	}
+	if c.throttle != nil {
+		if err := c.throttle.Acquire(ctx); err != nil {
+			return "", err
+		}
+	}
 	form := url.Values{}
 	form.Set("pid", pid)
 	form.Set("cname", folderName)

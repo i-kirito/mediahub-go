@@ -72,6 +72,11 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	if err = s.checkGapUnlockRate(ctx); err != nil {
 		return nil, err
 	}
+	mediaType, _ := row["media_type"].(string)
+	if strings.TrimSpace(mediaType) == "" {
+		mediaType = "tv"
+	}
+	cid, categoryLeaf := s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
 	if _, err = s.store.addHDHiveUnlock(ctx, HDHiveUnlockRecord{Slug: slug, Title: title, Status: gapUnlockAttempt}); err != nil {
 		return nil, resources.ErrTransferNotStarted
 	}
@@ -91,7 +96,32 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	default:
 		return nil, resources.Failed
 	}
-	return s.TransferCloud115Link(ctx, Cloud115TransferRequest{ShareURL: u.String(), TargetCID: cid})
+	res, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{ShareURL: u.String(), TargetCID: cid})
+	if err != nil {
+		return nil, err
+	}
+	if res != nil && categoryLeaf != "" {
+		res["category"] = categoryLeaf
+		res["message"] = "影巢资源已解锁并转存至 115（" + categoryLeaf + "），等待媒体入库"
+	}
+	return res, nil
+}
+
+// TransferHDHiveAuto performs an unattended/batch auto-dispatch HDHive unlock +
+// 115 categorized transfer while strictly enforcing configured points limits and
+// unlock rate limits (unlike TransferHDHiveManualWithMediaType).
+func (s *Service) TransferHDHiveAuto(ctx context.Context, row map[string]any, mediaType string, dryRun bool) (map[string]any, error) {
+	if dryRun || s.HDHiveGapDryRun(ctx) {
+		return map[string]any{"status": "success", "dry_run": true, "message": "模拟执行，未提交 115"}, nil
+	}
+	cloned := make(map[string]any, len(row)+1)
+	for k, v := range row {
+		cloned[k] = v
+	}
+	if strings.TrimSpace(mediaType) != "" {
+		cloned["media_type"] = mediaType
+	}
+	return s.TransferHDHiveGap(ctx, cloned)
 }
 
 func (s *Service) gapUnlockPointsAllowed(ctx context.Context, unlocked, known bool, points int) bool {
@@ -107,7 +137,14 @@ func (s *Service) gapUnlockPointsAllowed(ctx context.Context, unlocked, known bo
 
 // TransferHDHiveManual executes an admin-initiated HDHive unlock + 115 cloud transfer
 // from /requests_admin or /gaps without applying background autofill rate/points caps.
+// When targetCID is empty/default and mediaType is provided ("movie"/"tv"), files are
+// automatically placed into the "电影" or "剧集" subfolder under target_cid so
+// MoviePilot / FBZ organizer can process them cleanly.
 func (s *Service) TransferHDHiveManual(ctx context.Context, slug, title, targetCID string, dryRun bool) (map[string]any, error) {
+	return s.TransferHDHiveManualWithMediaType(ctx, slug, title, targetCID, "", dryRun)
+}
+
+func (s *Service) TransferHDHiveManualWithMediaType(ctx context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error) {
 	s.gapUnlockMu.Lock()
 	defer s.gapUnlockMu.Unlock()
 
@@ -129,12 +166,16 @@ func (s *Service) TransferHDHiveManual(ctx context.Context, slug, title, targetC
 		return nil, errors.New("115 网盘未配置，无法执行转存")
 	}
 	cid := strings.TrimSpace(targetCID)
+	categoryLeaf := ""
 	if cid == "" || cid == "0" {
 		resolved, _, err := s.cloud115Target(ctx, false)
 		if err != nil || resolved == "" || resolved == "0" {
 			return nil, errors.New("未配置 115 默认转存目录（target_cid）")
 		}
 		cid = resolved
+		if mediaType != "" {
+			cid, categoryLeaf = s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
+		}
 	}
 	unlockRec, shareURL, err := s.unlockHDHive(ctx, HDHiveUnlockRequest{
 		Slug:   slug,
@@ -173,17 +214,23 @@ func (s *Service) TransferHDHiveManual(ctx context.Context, slug, title, targetC
 	if err != nil {
 		return nil, err
 	}
+	msg := "影巢资源已解锁并转存至 115，等待媒体入库"
+	if categoryLeaf != "" {
+		msg = "影巢资源已解锁并转存至 115（" + categoryLeaf + "），等待媒体入库"
+	}
 	return map[string]any{
 		"status":      "success",
 		"provider":    "hdhive",
 		"slug":        slug,
 		"transferred": true,
 		"target_cid":  cid,
+		"category":    categoryLeaf,
 		"data": map[string]any{
 			"status":     "transferred",
 			"target_cid": cid,
+			"category":   categoryLeaf,
 			"transfer":   tr,
 		},
-		"message": "影巢资源已解锁并转存至 115，等待媒体入库",
+		"message": msg,
 	}, nil
 }

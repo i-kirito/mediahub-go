@@ -891,8 +891,13 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 		return nil, fmt.Errorf("%w: share_url is required", ErrInvalidArgument)
 	}
 	targetCID := strings.TrimSpace(req.TargetCID)
-	if targetCID == "" {
-		targetCID = s.configString(ctx, "cloud115", "target_cid", "0")
+	usedDefaultTarget := targetCID == "" || targetCID == "0"
+	if usedDefaultTarget {
+		if resolved, _, tErr := s.cloud115Target(ctx, false); tErr == nil && strings.TrimSpace(resolved) != "" {
+			targetCID = strings.TrimSpace(resolved)
+		} else if targetCID == "" {
+			targetCID = s.configString(ctx, "cloud115", "target_cid", "0")
+		}
 	}
 	dryRun := s.dryRun
 	if req.DryRun != nil {
@@ -913,6 +918,12 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 	}
 	if s.cloud115 == nil || !s.cloud115.Configured() {
 		return nil, ErrDependencyNotConfigured
+	}
+	if usedDefaultTarget && req.MediaType != "" {
+		if targetCID == "" || targetCID == "0" {
+			return nil, fmt.Errorf("%w: 未配置有效的 115 默认转存目录（target_cid）", ErrInvalidArgument)
+		}
+		targetCID, _ = s.ResolveCloud115CategoryCID(ctx, targetCID, req.MediaType)
 	}
 	if err := s.throttle.Acquire(ctx); err != nil {
 		return nil, err

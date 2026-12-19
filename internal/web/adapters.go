@@ -3080,6 +3080,37 @@ func (a *Cloud115PluginAdapter) ListFolders(ctx context.Context, parentCID strin
 	return out, nil
 }
 
+func (a *Cloud115PluginAdapter) CreateFolder(ctx context.Context, name, parentCID string) (string, error) {
+	if !a.Configured() {
+		return "", cloud115.ErrNotConfigured
+	}
+	if a.dryRun || a.client.DryRun() {
+		return "", cloud115.ErrDryRun
+	}
+	return a.client.CreateFolder(ctx, name, parentCID)
+}
+
+func (a *Cloud115PluginAdapter) SearchFolder(ctx context.Context, name, parentCID string) (string, error) {
+	if !a.Configured() {
+		return "", cloud115.ErrNotConfigured
+	}
+	entries, err := a.client.SearchFiles(ctx, name, parentCID)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if !e.IsDir {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(e.Name), strings.TrimSpace(name)) &&
+			(parentCID == "" || strings.TrimSpace(e.ParentCID) == "" || strings.TrimSpace(e.ParentCID) == strings.TrimSpace(parentCID)) &&
+			strings.TrimSpace(e.FileID) != "" {
+			return strings.TrimSpace(e.FileID), nil
+		}
+	}
+	return "", nil
+}
+
 func (a *Cloud115PluginAdapter) TransferShare(ctx context.Context, shareURL, passcode, targetCID string) (*plugins.Cloud115TransferResult, error) {
 	if !a.Configured() {
 		return nil, cloud115.ErrNotConfigured

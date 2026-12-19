@@ -260,6 +260,7 @@ func WithNotifyReloader(fn func(ctx context.Context, settings map[string]any, bl
 type Service struct {
 	fbzSync           fbzSyncWorker
 	fbzOrganizer      *fbzOrganizerTrigger
+	autoDisp          autoDispatcherRuntime
 	resourceRouter    *resources.MultiSourceRouter
 	transferAiying    func(context.Context, string, bool) (map[string]any, error)
 	dbReader          *sql.DB
@@ -521,7 +522,11 @@ func (s *Service) SubmitRequest(ctx context.Context, input SubmitRequestInput, u
 	if input.Season < 0 {
 		return nil, false, fmt.Errorf("%w: season cannot be negative", ErrInvalidArgument)
 	}
-	return s.store.SubmitRequest(ctx, input, strings.TrimSpace(userID), strings.TrimSpace(username))
+	rec, created, err := s.store.SubmitRequest(ctx, input, strings.TrimSpace(userID), strings.TrimSpace(username))
+	if err == nil && created && rec != nil {
+		s.maybeAutoApproveNewRequest(ctx, rec)
+	}
+	return rec, created, err
 }
 
 func (s *Service) VoteRequest(ctx context.Context, rawID, userID, username string) (*VoteResult, error) {

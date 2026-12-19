@@ -76,6 +76,8 @@ func (st fbzRequestState) ticketStatus() int {
 		return RequestStatusRejected
 	case "manual_required":
 		return 4
+	case "mp_subscribed":
+		return RequestStatusApproved
 	case "processing", "waiting_library":
 		return 7
 	}

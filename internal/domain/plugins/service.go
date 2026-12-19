@@ -178,6 +178,9 @@ type Service struct {
 
 	hdhiveAutoMu      sync.Mutex
 	hdhiveAutoCancel  context.CancelFunc
+	catFolderMu       sync.Mutex
+	catFolders        map[string]cloud115CatEntry
+	catInflight       map[string]*cloud115CatCall
 	hdhiveAutoWG      sync.WaitGroup
 	hdhiveAutoLastDay string
 	hdhiveAutoRunning bool

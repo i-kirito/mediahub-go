@@ -4,7 +4,137 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 )
+
+// Cloud115FolderCreator is an optional capability interface on Cloud115Client
+// allowing automatic creation of media category subfolders ("电影" / "剧集")
+// under the configured 115 intake directory so MoviePilot can organize files.
+type Cloud115FolderCreator interface {
+	CreateFolder(ctx context.Context, name, parentCID string) (string, error)
+}
+
+// Cloud115FolderSearcher is an optional capability interface on Cloud115Client
+// used when ListFolders' 115-item window doesn't include an older category folder.
+type Cloud115FolderSearcher interface {
+	SearchFolder(ctx context.Context, name, parentCID string) (string, error)
+}
+
+type cloud115CatEntry struct {
+	cid       string
+	expiresAt time.Time
+}
+
+type cloud115CatCall struct {
+	done chan struct{}
+	cid  string
+	leaf string
+}
+
+const cloud115CategoryCacheTTL = 5 * time.Minute
+
+// Cloud115CategoryLeaf maps mediaType to the 115 intake subfolder name ("电影" or "剧集").
+// Returns "" when mediaType is empty or unrecognized.
+func Cloud115CategoryLeaf(mediaType string) string {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "movie", "film", "影片", "电影":
+		return "电影"
+	case "tv", "series", "show", "anime", "剧集", "电视剧", "番剧", "动漫":
+		return "剧集"
+	default:
+		return ""
+	}
+}
+
+// ResolveCloud115CategoryCID resolves (and creates if missing) the "电影" or "剧集"
+// subfolder under baseCID using per-key singleflight coalescing so concurrent
+// transfers never race to create duplicate folders. Falls back safely to baseCID
+// on error or when mediaType is unspecified.
+func (s *Service) ResolveCloud115CategoryCID(ctx context.Context, baseCID, mediaType string) (string, string) {
+	baseCID = strings.TrimSpace(baseCID)
+	leaf := Cloud115CategoryLeaf(mediaType)
+	if baseCID == "" || baseCID == "0" || leaf == "" || s.cloud115 == nil || !s.cloud115.Configured() {
+		return baseCID, ""
+	}
+	now := s.nowFn()
+	cacheKey := baseCID + "|" + leaf
+
+	s.catFolderMu.Lock()
+	if entry, ok := s.catFolders[cacheKey]; ok && entry.cid != "" && now.Before(entry.expiresAt) {
+		s.catFolderMu.Unlock()
+		return entry.cid, leaf
+	}
+	if inflight, ok := s.catInflight[cacheKey]; ok {
+		s.catFolderMu.Unlock()
+		select {
+		case <-inflight.done:
+			if inflight.cid != "" {
+				return inflight.cid, inflight.leaf
+			}
+			return baseCID, ""
+		case <-ctx.Done():
+			return baseCID, ""
+		}
+	}
+	call := &cloud115CatCall{done: make(chan struct{})}
+	if s.catInflight == nil {
+		s.catInflight = make(map[string]*cloud115CatCall)
+	}
+	s.catInflight[cacheKey] = call
+	s.catFolderMu.Unlock()
+
+	resolvedCID, resolvedLeaf := s.lookupOrCreateCategoryFolder(ctx, baseCID, leaf)
+	call.cid = resolvedCID
+	call.leaf = resolvedLeaf
+
+	s.catFolderMu.Lock()
+	if resolvedLeaf != "" && resolvedCID != "" {
+		if s.catFolders == nil {
+			s.catFolders = make(map[string]cloud115CatEntry)
+		}
+		s.catFolders[cacheKey] = cloud115CatEntry{cid: resolvedCID, expiresAt: s.nowFn().Add(cloud115CategoryCacheTTL)}
+	}
+	delete(s.catInflight, cacheKey)
+	close(call.done)
+	s.catFolderMu.Unlock()
+
+	if resolvedLeaf != "" && resolvedCID != "" {
+		return resolvedCID, resolvedLeaf
+	}
+	return baseCID, ""
+}
+
+func (s *Service) findCategoryFolder(ctx context.Context, baseCID, leaf string) string {
+	if folders, err := s.cloud115.ListFolders(ctx, baseCID); err == nil {
+		for _, f := range folders {
+			if strings.EqualFold(strings.TrimSpace(f.Name), leaf) && strings.TrimSpace(f.CID) != "" {
+				return strings.TrimSpace(f.CID)
+			}
+		}
+	}
+	if searcher, ok := s.cloud115.(Cloud115FolderSearcher); ok {
+		if found, err := searcher.SearchFolder(ctx, leaf, baseCID); err == nil && strings.TrimSpace(found) != "" {
+			return strings.TrimSpace(found)
+		}
+	}
+	return ""
+}
+
+func (s *Service) lookupOrCreateCategoryFolder(ctx context.Context, baseCID, leaf string) (string, string) {
+	if cid := s.findCategoryFolder(ctx, baseCID, leaf); cid != "" {
+		return cid, leaf
+	}
+	if creator, ok := s.cloud115.(Cloud115FolderCreator); ok {
+		if createdCID, cErr := creator.CreateFolder(ctx, leaf, baseCID); cErr == nil && strings.TrimSpace(createdCID) != "" {
+			return strings.TrimSpace(createdCID), leaf
+		}
+		// Re-check in case another process/client created the folder concurrently.
+		if cid := s.findCategoryFolder(ctx, baseCID, leaf); cid != "" {
+			return cid, leaf
+		}
+	}
+	return baseCID, ""
+}
 
 // Cloud115CallbackTarget uses the plugin's default CID or its sole named
 // folder. A list without a default needs an explicit choice in the web UI.

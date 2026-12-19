@@ -47,7 +47,7 @@ import (
 )
 
 var (
-	version   = "2.1.0"
+	version   = "2.1.1"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -772,7 +772,7 @@ func run() error {
 	librarySvc.StartGapAutoFillWorker(ctx)
 	defer librarySvc.StopGapAutoFillWorker()
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
-	librarySvc.AttachManualHDHiveTransfer(pluginsSvc.TransferHDHiveManual)
+	librarySvc.AttachManualHDHiveTransfer(pluginsSvc.TransferHDHiveManualWithMediaType)
 	librarySvc.AttachTransferNotifier(notifySvc.SendTransferNotice)
 	adminPublicBase := firstNonEmptyEnv(
 		os.Getenv("EP_ADMIN_PUBLIC_URL"),
@@ -786,6 +786,16 @@ func run() error {
 	notifySvc.AttachFBZRequestLibraryAdded(communitySvc.FBZRequestLibraryAdded)
 	communitySvc.StartFBZRequestSync(ctx)
 	defer communitySvc.StopFBZRequestSync()
+	communitySvc.AttachAutoDispatcher(web.BuildAutoDispatchDeps(
+		dbMgr.MediaHub.Reader,
+		pluginsSvc,
+		moviepilotClient,
+		adminPublicBase,
+		notifySvc.SendTransferNoticeWithButtons,
+		notifySvc.SendTransferNotice,
+	))
+	communitySvc.StartAutoDispatcher(ctx)
+	defer communitySvc.StopAutoDispatcher()
 
 	// 洗版转存目标目录复用 cloud115 插件的 target_cid（插件服务建好后才能读到）。
 	refinerAdapter.SetTargetCIDProvider(func() string {

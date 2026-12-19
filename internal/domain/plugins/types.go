@@ -466,6 +466,7 @@ type Cloud115TransferRequest struct {
 	ShareURL    string `json:"share_url"`
 	Passcode    string `json:"passcode,omitempty"`
 	TargetCID   string `json:"target_cid"`
+	MediaType   string `json:"media_type,omitempty"` // optional "movie"/"tv" -> auto-route to 电影/剧集 subfolder when target_cid is default
 	RebuildSTRM *bool  `json:"rebuild_strm,omitempty"`
 	DryRun      *bool  `json:"dry_run,omitempty"`
 }

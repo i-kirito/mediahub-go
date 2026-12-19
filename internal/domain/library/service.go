@@ -129,7 +129,7 @@ func WithGapResourceSearchers(rs ...GapResourceSearcher) Option {
 
 // GapOfflineSubmitter hands a magnet/ed2k to 115 offline download (implemented by the plugins
 // service via cloud115). dry_run is controlled by the cloud115 plugin config.
-type GapOfflineSubmitter func(ctx context.Context, url, targetCID string) (map[string]any, error)
+type GapOfflineSubmitter func(ctx context.Context, url, targetCID, mediaType string) (map[string]any, error)
 
 // WithGapOfflineSubmitter enables 缺集管理 → hhkan → "下载到 115".
 func WithGapOfflineSubmitter(fn GapOfflineSubmitter) Option {
@@ -173,7 +173,7 @@ type Service struct {
 	gapResources       []GapResourceSearcher
 	resourceRouter       *resources.MultiSourceRouter
 	aiyingTransfers      AiyingTransfers
-	manualHDHiveTransfer   func(ctx context.Context, slug, title, targetCID string, dryRun bool) (map[string]any, error)
+	manualHDHiveTransfer   func(ctx context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error)
 	transferNotifier       func(ctx context.Context, message string) error
 	transferButtonNotifier func(ctx context.Context, message string, buttons []map[string]string) error
 	adminBaseURL           string

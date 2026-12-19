@@ -31,7 +31,7 @@ func (s *Service) AttachRequestPendingMarker(fn func(context.Context, int64, int
 	s.markRequestPending = fn
 }
 
-func (s *Service) AttachManualHDHiveTransfer(fn func(ctx context.Context, slug, title, targetCID string, dryRun bool) (map[string]any, error)) {
+func (s *Service) AttachManualHDHiveTransfer(fn func(ctx context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error)) {
 	s.manualHDHiveTransfer = fn
 }
 

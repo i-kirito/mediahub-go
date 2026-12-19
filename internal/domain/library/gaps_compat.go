@@ -1127,6 +1127,7 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 		Slug               string `json:"slug"`
 		Title              string `json:"title"`
 		SeriesName         string `json:"series_name"`
+		MediaType          string `json:"media_type"`
 		J                  *int   `json:"j"`
 		Idx                *int   `json:"idx"`
 		Magnet             string `json:"magnet"`
@@ -1142,6 +1143,16 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
 		return
 	}
+	mediaType := strings.ToLower(strings.TrimSpace(body.MediaType))
+	if mediaType == "" && body.TMDBID > 0 && s.dbReader != nil {
+		_ = s.dbReader.QueryRowContext(r.Context(),
+			`SELECT LOWER(COALESCE(media_type,'')) FROM media_requests WHERE tmdb_id = ? AND season = ? LIMIT 1`,
+			body.TMDBID, body.Season,
+		).Scan(&mediaType)
+	}
+	if mediaType == "" && body.Season > 0 {
+		mediaType = "tv"
+	}
 	displayTitle := firstNonEmptyString(body.Title, body.SeriesName, body.Slug)
 	searchKeyword := firstNonEmptyString(body.SeriesName, body.Title)
 	// hhkan 资源：slug = "hhkan:<idx>:<j>"
@@ -1156,12 +1167,12 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 	}
 	if strings.EqualFold(source, "hhkan") {
 		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
-		s.handleGapDownloadHHKan(w, r, slug, body.Magnet, body.Idx, body.J, target)
+		s.handleGapDownloadHHKan(w, r, slug, body.Magnet, body.Idx, body.J, target, mediaType)
 		return
 	}
 	if s.manualHDHiveTransfer != nil {
 		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
-		res, err := s.manualHDHiveTransfer(r.Context(), slug, displayTitle, target, body.DryRun)
+		res, err := s.manualHDHiveTransfer(r.Context(), slug, displayTitle, target, mediaType, body.DryRun)
 		if err != nil {
 			s.sendTransferNotice(r.Context(), "影巢 115", displayTitle, searchKeyword, body.Season, false, err.Error())
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -1212,7 +1223,7 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 
 // handleGapDownloadHHKan resolves a hhkan magnet (slug hhkan:<idx>:<j>, or explicit magnet)
 // and submits it to 115 offline download.
-func (s *Service) handleGapDownloadHHKan(w http.ResponseWriter, r *http.Request, slug, magnet string, idxPtr, jPtr *int, targetCID string) {
+func (s *Service) handleGapDownloadHHKan(w http.ResponseWriter, r *http.Request, slug, magnet string, idxPtr, jPtr *int, targetCID, mediaType string) {
 	idx, j := 0, 0
 	if pi, pj, ok := parseGapSlug(slug); ok {
 		idx, j = pi, pj
@@ -1256,7 +1267,7 @@ func (s *Service) handleGapDownloadHHKan(w http.ResponseWriter, r *http.Request,
 		})
 		return
 	}
-	res, err := s.gapOffline(r.Context(), magnet, targetCID)
+	res, err := s.gapOffline(r.Context(), magnet, targetCID, firstNonEmptyString(mediaType, "tv"))
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "error", "message": err.Error(), "magnet": magnet})
 		return

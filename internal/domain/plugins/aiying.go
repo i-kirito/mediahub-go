@@ -396,6 +396,9 @@ func (s *Service) TransferAiying(ctx context.Context, c resources.TransferCandid
 	if err != nil || (cid == "0" && !s.dryRun && !s.configBool(ctx, "cloud115", "dry_run", true)) {
 		return nil, resources.ErrTransferNotStarted
 	}
+	if c.Query.MediaType != "" && !s.IsCloud115DryRun(ctx) {
+		cid, _ = s.ResolveCloud115CategoryCID(ctx, cid, c.Query.MediaType)
+	}
 	var result map[string]any
 	if c.Kind == "ed2k" {
 		if c.Query.Automatic && s.configBool(ctx, "cloud115", "offline_dry_run", true) {

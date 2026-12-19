@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/domain/resources"
 )
 
@@ -375,6 +376,56 @@ func (s *Service) handleAdminRequestsBatch(w http.ResponseWriter, r *http.Reques
 	if p, ok := s.resolvePrincipal(r); ok && p != nil {
 		actorID = p.UserID
 		actorName = p.Username
+	}
+
+	if action == "auto_dispatch" || action == "auto" {
+		if p, ok := s.resolvePrincipal(r); ok && p != nil && !p.IsAdmin() && !auth.SubAdminHasPage(p, "requests_approve") {
+			writeErrorJSON(w, http.StatusForbidden, "forbidden", "需要工单审批权限才能执行批量自动接单")
+			return
+		}
+		enqueued := 0
+		skipped := 0
+		for _, rawID := range targets {
+			var req *MediaRequest
+			if tmdbStr, seasonStr, ok := strings.Cut(rawID, ":"); ok {
+				tid, err1 := strconv.ParseInt(strings.TrimSpace(tmdbStr), 10, 64)
+				ssn, err2 := strconv.Atoi(strings.TrimSpace(seasonStr))
+				if err1 == nil && err2 == nil && tid > 0 {
+					if rItem, found := s.findRequestByTMDBSeason(r.Context(), tid, ssn); found {
+						req = rItem
+					}
+				}
+			} else if id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64); err == nil && id > 0 {
+				if rItem, found := s.findRequestByID(r.Context(), id); found {
+					req = rItem
+				}
+			}
+			if req == nil || req.Status == RequestStatusCompleted || req.Status == RequestStatusRejected || req.Status == 7 {
+				skipped++
+				continue
+			}
+			if _, created, jErr := s.enqueueAutoDispatchRequest(r.Context(), *req, "batch_auto_dispatch", "", true); jErr == nil && created {
+				enqueued++
+			} else {
+				skipped++
+			}
+		}
+		if enqueued > 0 {
+			s.WakeAutoDispatcher()
+		}
+		msg := fmt.Sprintf("已将 %d 条工单加入自动接单队列（优先网盘资源，无资源自动推 MP）", enqueued)
+		if enqueued == 0 && skipped > 0 {
+			msg = "所选工单已在处理队列中或无需接单"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "success",
+			"message":  msg,
+			"enqueued": enqueued,
+			"updated":  enqueued,
+			"skipped":  skipped,
+			"action":   action,
+		})
+		return
 	}
 
 	updated := 0
@@ -1350,7 +1401,7 @@ func (s *Service) handleAdminAutoJobsList(w http.ResponseWriter, r *http.Request
 // credentials are owned by CMS, so the provider checks the CMS RE0 account
 // snapshot rather than local OAuth rows.
 func (s *Service) autoCapabilities(ctx context.Context) map[string]bool {
-	out := map[string]bool{"moviepilot": false, "hdhive": false}
+	out := map[string]bool{"moviepilot": false, "hdhive": false, "aiying": false, "hhkan": false, "tg_monitor": false}
 	if p, ok := s.autoStatus.(AutoCapabilityProvider); ok && p != nil {
 		for k, v := range p.AutoCapabilities(ctx) {
 			out[k] = v
@@ -1384,14 +1435,28 @@ func (s *Service) handleAdminAutoSettingsSave(w http.ResponseWriter, r *http.Req
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	if anyToBool(payload["auto_approve"], false) {
+		if _, hasEnabled := payload["enabled"]; !hasEnabled {
+			payload["enabled"] = true
+		}
+	}
 	saved, err := s.saveAutoSettingsCompat(r.Context(), payload)
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
+	enqueued := 0
+	if anyToBool(saved["enabled"], false) && anyToBool(saved["auto_approve"], false) {
+		enqueued = s.sweepPendingForAutoApprove(r.Context(), saved)
+	}
+	msg := "自动求片配置已保存"
+	if enqueued > 0 {
+		msg = fmt.Sprintf("自动审批已开启，已自动将 %d 条待审批工单加入自动接单队列", enqueued)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":       "success",
-		"message":      "自动求片配置已保存",
+		"message":      msg,
+		"enqueued":     enqueued,
 		"data":         saved,
 		"capabilities": s.autoCapabilities(r.Context()),
 	})
@@ -1489,32 +1554,19 @@ func (s *Service) handleAdminAutoEnqueuePending(w http.ResponseWriter, r *http.R
 		writeDomainError(w, err)
 		return
 	}
-	s.annotateFBZRequests(r.Context(), reqs)
 	enqueued := 0
 	for _, it := range reqs {
-		if len(it.FBZRequests) > 0 {
-			continue
-		}
-		_, jErr := s.createAutoJobCompat(r.Context(), AutoRequestJob{
-			DedupeKey:   fmt.Sprintf("pending:%d:%d", it.TMDBID, it.Season),
-			TMDBID:      it.TMDBID,
-			Season:      it.Season,
-			MediaType:   it.MediaType,
-			Title:       it.Title,
-			Year:        it.Year,
-			RequestType: it.RequestType,
-			Episodes:    it.Episodes,
-			Provider:    "auto",
-			Status:      "queued",
-		})
-		if jErr == nil {
+		if _, created, jErr := s.enqueueAutoDispatchRequest(r.Context(), it, "manual_enqueue_pending", "", true); jErr == nil && created {
 			enqueued++
 		}
+	}
+	if enqueued > 0 {
+		s.WakeAutoDispatcher()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":   "success",
 		"enqueued": enqueued,
-		"message":  fmt.Sprintf("已将 %d 条待处理求片加入自动队列", enqueued),
+		"message":  fmt.Sprintf("已将 %d 条待审批求片加入自动接单队列（优先网盘资源，无资源推 MP）", enqueued),
 	})
 }
 

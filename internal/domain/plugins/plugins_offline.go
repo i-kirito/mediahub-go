@@ -19,6 +19,7 @@ type Cloud115OfflineTaskCreator interface {
 type Cloud115OfflineRequest struct {
 	URL       string `json:"url"`                  // 离线链接（magnet / ed2k / http 直链）
 	TargetCID string `json:"target_cid,omitempty"` // 115 目标目录 cid，缺省用 cloud115.target_cid 配置或 "0"
+	MediaType string `json:"media_type,omitempty"` // 可选 movie/tv，缺省目录时自动归入 电影/剧集 子目录
 	DryRun    *bool  `json:"dry_run,omitempty"`
 }
 
@@ -54,8 +55,13 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 		return nil, fmt.Errorf("%w: url is required", ErrInvalidArgument)
 	}
 	targetCID := strings.TrimSpace(req.TargetCID)
-	if targetCID == "" {
-		targetCID = s.configString(ctx, "cloud115", "target_cid", "0")
+	usedDefaultTarget := targetCID == "" || targetCID == "0"
+	if usedDefaultTarget {
+		if resolved, _, tErr := s.cloud115Target(ctx, true); tErr == nil && strings.TrimSpace(resolved) != "" {
+			targetCID = strings.TrimSpace(resolved)
+		} else if targetCID == "" {
+			targetCID = s.configString(ctx, "cloud115", "target_cid", "0")
+		}
 	}
 	dryRun := s.dryRun
 	if req.DryRun != nil {
@@ -76,6 +82,12 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 	}
 	if s.cloud115 == nil || !s.cloud115.Configured() {
 		return nil, ErrDependencyNotConfigured
+	}
+	if usedDefaultTarget && req.MediaType != "" {
+		if targetCID == "" || targetCID == "0" {
+			return nil, fmt.Errorf("%w: 未配置有效的 115 默认转存目录（target_cid）", ErrInvalidArgument)
+		}
+		targetCID, _ = s.ResolveCloud115CategoryCID(ctx, targetCID, req.MediaType)
 	}
 	creator, ok := s.cloud115.(Cloud115OfflineTaskCreator)
 	if !ok {

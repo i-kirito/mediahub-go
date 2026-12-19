@@ -9,7 +9,7 @@
 {%- endmacro %}
 <html lang="zh-CN" class="antialiased">
 <head>
-    <script src="/static/js/emby-links.js?v=internal-links-v189"></script>
+    <script src="/static/js/emby-links.js?v=20261220-v211"></script>
     <style>
         /* 页面缩放只作用于应用壳容器，html/body 绝不带 transform：
            否则 body 会成为 position: fixed 后代的包含块，注入到 body 的浮层
@@ -136,7 +136,7 @@
         window.addEventListener('load', resizeAllCharts);
     })();
     </script>
-    <script>window.EmbyLinks.configure({{ ep_emby_link_base() | tojson }}, {{ server_id | default('', true) | tojson }});</script>
+    <script>window.EmbyLinks.configure({{ ep_emby_link_base() | tojson }}, {{ server_id | default('', true) | tojson }}, {{ emby_link_style() | tojson }});</script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>{% block title %}MediaHub Admin{% endblock %}</title>

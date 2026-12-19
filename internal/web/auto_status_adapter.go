@@ -60,7 +60,7 @@ func NewAutoStatusAdapter(mp any, hd any) *AutoStatusAdapter {
 const autoCapabilitiesCacheTTL = 30 * time.Second
 
 func (a *AutoStatusAdapter) computeAutoCapabilities(ctx context.Context) map[string]bool {
-	out := map[string]bool{"moviepilot": false, "hdhive": false, "aiying": false}
+	out := map[string]bool{"moviepilot": false, "hdhive": false, "aiying": false, "hhkan": false, "tg_monitor": false}
 	if a == nil {
 		return out
 	}
@@ -73,6 +73,20 @@ func (a *AutoStatusAdapter) computeAutoCapabilities(ctx context.Context) map[str
 	}
 	if p, ok := a.hdhive.(interface{ AiyingReady(context.Context) bool }); ok {
 		out["aiying"] = p.AiyingReady(ctx)
+	}
+	if p, ok := a.hdhive.(interface {
+		HHKanEnabled(context.Context) (bool, error)
+	}); ok {
+		if okHH, err := p.HHKanEnabled(ctx); err == nil && okHH {
+			out["hhkan"] = true
+		}
+	}
+	if p, ok := a.hdhive.(interface {
+		GetPlugin(context.Context, string) (plugins.PluginDefinition, error)
+	}); ok {
+		if def, err := p.GetPlugin(ctx, "tg_channel_monitor"); err == nil && def.Enabled {
+			out["tg_monitor"] = true
+		}
 	}
 	if a.hdhive != nil {
 		if c, ok := a.hdhive.(interface {

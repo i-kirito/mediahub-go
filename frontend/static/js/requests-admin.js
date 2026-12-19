@@ -170,9 +170,13 @@ function updateRequestAutoIndicator(payload) {
     const settings = payload?.data || {};
     const indicator = requestAutoElement('request-auto-indicator');
     const label = requestAutoElement('request-auto-label');
-    if (!indicator || !label) return;
-    indicator.className = `ra-live-dot ${settings.enabled ? 'is-on' : ''}`;
-    label.textContent = settings.enabled ? '自动接单已开启' : '自动接单';
+    if (indicator && label) {
+        indicator.className = `ra-live-dot ${settings.enabled ? 'is-on' : ''}`;
+        label.textContent = settings.enabled ? (settings.auto_approve ? '自动接单 · 自动审批' : '自动接单已开启') : '自动接单';
+    }
+    window.dispatchEvent(new CustomEvent('request-auto-settings-changed', {
+        detail: { enabled: Boolean(settings.enabled), auto_approve: Boolean(settings.auto_approve) }
+    }));
 }
 
 function renderRequestAutoCapabilities(payload) {
@@ -181,9 +185,11 @@ function renderRequestAutoCapabilities(payload) {
     const capabilities = payload?.capabilities || {};
     const stats = payload?.stats || {};
     const items = [
-        ['fa-robot', 'MoviePilot', capabilities.moviepilot ? '已就绪' : '未配置', capabilities.moviepilot],
         ['fa-cloud', '影巢', capabilities.hdhive ? '已就绪' : '未授权', capabilities.hdhive],
         ['fa-magnifying-glass', '爱影', capabilities.aiying ? '已就绪' : '未授权', capabilities.aiying],
+        ['fa-film', '好好看', capabilities.hhkan ? '已就绪' : '未启用', capabilities.hhkan],
+        ['fa-paper-plane', 'TG监控', capabilities.tg_monitor ? '已就绪' : '未启用', capabilities.tg_monitor],
+        ['fa-robot', 'MoviePilot', capabilities.moviepilot ? '已就绪' : '未配置', capabilities.moviepilot],
         ['fa-list-check', '活动任务', String(Number(stats.active || 0)), true],
         ['fa-user-gear', '待人工', String(Number(stats.manual_required || 0)), Number(stats.manual_required || 0) === 0],
     ];
@@ -370,7 +376,9 @@ async function loadRequestAutoJobs(showError = false) {
 function populateRequestAutoSettings(payload) {
     const data = payload?.data || {};
     requestAutoElement('request-auto-enabled').checked = Boolean(data.enabled);
-    requestAutoElement('request-auto-provider-mode').value = data.provider_mode || 'mp_first';
+    const approveEl = requestAutoElement('request-auto-approve');
+    if (approveEl) approveEl.checked = Boolean(data.auto_approve);
+    requestAutoElement('request-auto-provider-mode').value = data.provider_mode || 'hdhive_first';
     requestAutoElement('request-auto-quality-profile').value = data.quality_profile || 'compatibility';
     requestAutoElement('request-auto-movies').checked = data.auto_movies !== false;
     requestAutoElement('request-auto-tv').checked = data.auto_tv !== false;
@@ -426,8 +434,13 @@ function closeRequestAutoModal() {
 }
 
 function collectRequestAutoSettings() {
+    const enabledEl = requestAutoElement('request-auto-enabled');
+    const approveEl = requestAutoElement('request-auto-approve');
+    const autoApprove = approveEl ? approveEl.checked : false;
+    const enabled = (enabledEl ? enabledEl.checked : false) || autoApprove;
     return {
-        enabled: requestAutoElement('request-auto-enabled').checked,
+        enabled,
+        auto_approve: autoApprove,
         provider_mode: requestAutoElement('request-auto-provider-mode').value,
         auto_movies: requestAutoElement('request-auto-movies').checked,
         auto_tv: requestAutoElement('request-auto-tv').checked,
@@ -734,6 +747,10 @@ document.addEventListener('keydown', event => {
             feedSearchQuery: '',
             isOperating: false,
             toast: { show: false, message: '', type: 'success' },
+            _toastTimer: null,
+            autoApproveEnabled: false,
+            autoApproveBusy: false,
+            _autoSettingsHandler: null,
             selectionMode: false,
             selectedKeys: [],
             selectedFeedbacks: [],
@@ -817,6 +834,10 @@ document.addEventListener('keydown', event => {
                 window.addEventListener('show-toast', this._showToastHandler);
                 this._autoReloadHandler = () => this.loadData({ background: true });
                 window.addEventListener('request-auto-reload', this._autoReloadHandler);
+                this._autoSettingsHandler = (e) => {
+                    this.autoApproveEnabled = Boolean(e?.detail?.enabled && e?.detail?.auto_approve);
+                };
+                window.addEventListener('request-auto-settings-changed', this._autoSettingsHandler);
                 loadRequestAutoSummary(false);
 
                 // 搜索输入防抖，避免每次按键都请求数据库。
@@ -838,6 +859,8 @@ document.addEventListener('keydown', event => {
                 if (this._visibilityHandler) document.removeEventListener('visibilitychange', this._visibilityHandler);
                 if (this._showToastHandler) window.removeEventListener('show-toast', this._showToastHandler);
                 if (this._autoReloadHandler) window.removeEventListener('request-auto-reload', this._autoReloadHandler);
+                if (this._autoSettingsHandler) window.removeEventListener('request-auto-settings-changed', this._autoSettingsHandler);
+                clearTimeout(this._toastTimer);
                 document.body.classList.remove('selection-mode');
             },
 
@@ -1002,8 +1025,51 @@ document.addEventListener('keydown', event => {
             },
 
             showToast(msg, type = 'success') {
-                this.toast = { show: true, message: msg, type };
-                setTimeout(() => this.toast.show = false, 3000);
+                const text = String(msg == null ? '' : msg).trim();
+                if (!text) return;
+                clearTimeout(this._toastTimer);
+                const resolvedType = ['success', 'info', 'error'].includes(type) ? type : 'success';
+                this.toast = { show: true, message: text, type: resolvedType };
+                this._toastTimer = setTimeout(() => {
+                    this.toast.show = false;
+                }, 3200);
+            },
+
+            async toggleAutoApprove() {
+                if (!this.isAdmin || this.autoApproveBusy) return;
+                const next = !this.autoApproveEnabled;
+                this.autoApproveBusy = true;
+                try {
+                    const payload = { auto_approve: next };
+                    if (next) payload.enabled = true;
+                    const res = await fetch('/api/manage/requests/auto/settings', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload),
+                    });
+                    const data = await res.json();
+                    if (!res.ok || data.status !== 'success') {
+                        throw new Error(data.message || '自动审批设置保存失败');
+                    }
+                    this.autoApproveEnabled = Boolean(data?.data?.enabled && data?.data?.auto_approve);
+                    requestAutoSnapshot = data;
+                    updateRequestAutoIndicator(data);
+                    this.showToast(
+                        next
+                            ? (data.enqueued > 0 ? data.message : '已开启待审批自动审批（新工单将自动接单）')
+                            : '已关闭待审批自动审批',
+                        next ? 'success' : 'info'
+                    );
+                    if (next) {
+                        this._invalidateRequestListCache();
+                        ApiCache.invalidate('/api/manage/requests');
+                        await this.loadData({ force: true });
+                    }
+                } catch (error) {
+                    this.showToast(error?.message || '切换自动审批失败', 'error');
+                } finally {
+                    this.autoApproveBusy = false;
+                }
             },
 
             // 🔔 Confirm 确认框方法
@@ -1101,6 +1167,9 @@ document.addEventListener('keydown', event => {
                 ) return window.EmbyLinks.item(embyId, window.EmbyLinks.serverId);
                 const title = String(item?.title || '').trim();
                 if (!title || !window.EmbyLinks || !window.EmbyLinks.base) return '';
+                if (typeof window.EmbyLinks.search === 'function') {
+                    return window.EmbyLinks.search(title);
+                }
                 const query = new URLSearchParams({ query: title }).toString();
                 return window.EmbyLinks.base + '/web/index.html#!/search?' + query;
             },
@@ -1265,7 +1334,7 @@ document.addEventListener('keydown', event => {
                             : '';
                         message = `已刷新，当前 ${Number(data.present_count || 0)}/${Number(data.expected_count || 0)} 集${missing}`;
                     }
-                    this.showToast(message, data.complete ? 'success' : 'error');
+                    this.showToast(message, data.complete ? 'success' : 'info');
                     await this.loadData({ force: true });
                 } catch (error) {
                     this.showToast(error?.message || 'Emby 刷新失败', 'error');
@@ -1735,7 +1804,14 @@ document.addEventListener('keydown', event => {
 
             autoJobDescription(job) {
                 if (!job) return '';
-                const provider = job.provider === 'moviepilot' ? 'MoviePilot' : job.provider === 'hdhive' ? '影巢' : '自动调度';
+                const providerMap = {
+                    moviepilot: 'MoviePilot',
+                    hdhive: '影巢',
+                    aiying: '爱影',
+                    hhkan: '好好看',
+                    tg_monitor: 'TG 频道',
+                };
+                const provider = providerMap[job.provider] || '自动调度';
                 if (job.selected_title) {
                     const score = job.selected_score !== null && job.selected_score !== undefined ? ` · ${job.selected_score}分` : '';
                     return `${provider} · ${job.selected_title}${score}`;
@@ -2305,6 +2381,7 @@ document.addEventListener('keydown', event => {
                 try {
                     const payload = {slug:resource.slug, source:resource.provider, result:resource,
                         series_name:modal.targetTitle || '', title:resource.ui_title || resource.title || modal.targetTitle || '',
+                        media_type:modal.targetMediaType || 'tv',
                         tmdb_id:modal.targetTmdbId, season:modal.targetSeason, mark_request_pending:true};
                     if (folderCid !== null) Object.assign(payload, {folder_id:String(folderCid), folder_cid:folderCid});
                     const response = await fetch('/api/gaps/download_hdhive', {

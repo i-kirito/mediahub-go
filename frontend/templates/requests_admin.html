@@ -8,7 +8,7 @@
 {% block title %}资源求片与反馈大厅 - MediaHub{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/requests-admin.css?v=20261220-perf-v4">
+<link rel="stylesheet" href="/static/css/requests-admin.css?v=20261220-v211">
 <style>
     .ra-auto-cap-grid {
         display: grid;
@@ -17,7 +17,12 @@
     }
     @media (min-width: 640px) {
         .ra-auto-cap-grid {
-            grid-template-columns: repeat(5, minmax(0, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+    }
+    @media (min-width: 768px) {
+        .ra-auto-cap-grid {
+            grid-template-columns: repeat(7, minmax(0, 1fr));
         }
     }
 </style>
@@ -502,6 +507,18 @@
                     命中 <span x-text="requestTotal" class="font-bold text-brand-500"></span> 条
                 </div>
 
+                <button x-show="isAdmin"
+                        type="button"
+                        @click="toggleAutoApprove()"
+                        :disabled="autoApproveBusy"
+                        :class="autoApproveEnabled ? 'is-active' : ''"
+                        title="开启后，待审批求片（含 FBZ 同步）自动审批并优先检索影巢/爱影/好好看/TG网盘资源，无资源则自动推送 MoviePilot"
+                        class="ra-auto-approve-chip shrink-0">
+                    <span class="ra-live-dot" :class="autoApproveEnabled ? 'is-on' : ''"></span>
+                    <i class="fa-solid text-[11px]" :class="autoApproveBusy ? 'fa-spinner fa-spin' : 'fa-bolt'"></i>
+                    <span x-text="autoApproveEnabled ? '自动审批：开' : '自动审批'"></span>
+                </button>
+
                 <div class="ep-batch-bar shrink-0"
                      x-show="canApproveRequests && paginatedRequests.length > 0">
                     <button type="button"
@@ -951,16 +968,19 @@
             <span class="text-xs font-bold text-gray-700 dark:text-gray-200 ml-2 whitespace-nowrap">项已选</span>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
-            <button type="button" @click="batchAction('approve')" class="ra-act-btn ra-act-btn--solid-blue ra-btn-sm">
+            <button type="button" @click="batchAction('auto_dispatch')" :disabled="isOperating" class="ra-act-btn ra-act-btn--solid-indigo ra-btn-sm" title="优先查询影巢 / 爱影 / 好好看 / TG 网盘资源转存 115，无资源则自动推送 MoviePilot">
+                <i class="fa-solid fa-wand-magic-sparkles text-xs"></i><span>自动接单</span>
+            </button>
+            <button type="button" @click="batchAction('approve')" :disabled="isOperating" class="ra-act-btn ra-act-btn--solid-blue ra-btn-sm">
                 <i class="fa-solid fa-robot text-xs"></i><span>推 MP</span>
             </button>
-            <button type="button" @click="batchAction('manual')" class="ra-act-btn ra-act-btn--violet ra-btn-sm">
+            <button type="button" @click="batchAction('manual')" :disabled="isOperating" class="ra-act-btn ra-act-btn--violet ra-btn-sm">
                 <i class="fa-regular fa-hand text-xs"></i><span>手动接单</span>
             </button>
-            <button type="button" @click="openBatchRejectModal()" class="ra-act-btn ra-act-btn--amber ra-btn-sm">
+            <button type="button" @click="openBatchRejectModal()" :disabled="isOperating" class="ra-act-btn ra-act-btn--amber ra-btn-sm">
                 <i class="fa-solid fa-ban text-xs"></i><span>批量拒绝</span>
             </button>
-            <button type="button" @click="confirmBatchDelete()" class="request-action-icon request-action-icon--danger ra-icon-sm" title="批量删除">
+            <button type="button" @click="confirmBatchDelete()" :disabled="isOperating" class="request-action-icon request-action-icon--danger ra-icon-sm" title="批量删除">
                 <i class="fa-regular fa-trash-can text-xs"></i>
             </button>
         </div>
@@ -1030,10 +1050,11 @@
     </div>
 
     <!-- 9. 顶部轻提示 Toast -->
-    <div x-show="toast.show" x-transition x-cloak
+    <div x-show="toast.show && toast.message" x-transition.opacity.duration.180ms x-cloak
          class="font-bold text-xs ra-toast"
-         :class="toast.type === 'success' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'">
-        <i :class="toast.type === 'success' ? 'fa-solid fa-circle-check' : 'fa-solid fa-circle-xmark'"></i>
+         :class="toast.type === 'success' ? 'ra-toast--success' : (toast.type === 'info' ? 'ra-toast--info' : 'ra-toast--error')"
+         role="status" aria-live="polite">
+        <i :class="toast.type === 'success' ? 'fa-solid fa-circle-check' : (toast.type === 'info' ? 'fa-solid fa-circle-info' : 'fa-solid fa-circle-xmark')"></i>
         <span x-text="toast.message"></span>
     </div>
 
@@ -1306,7 +1327,18 @@
                         <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">关闭后新工单保持人工审批，队列不触发外部转存</p>
                     </div>
                     <label class="ra-switch">
-                        <input id="request-auto-enabled" type="checkbox" class="sr-only">
+                        <input id="request-auto-enabled" type="checkbox" class="sr-only" onchange="if (!this.checked) { var el = document.getElementById('request-auto-approve'); if (el) el.checked = false; }">
+                        <span class="ra-switch-track"></span>
+                    </label>
+                </div>
+
+                <div class="ra-notify-group flex items-center justify-between gap-4">
+                    <div>
+                        <p class="text-sm font-extrabold text-gray-900 dark:text-white">待审批自动审批</p>
+                        <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">开启后，待审批求片（含 FBZ 原生同步）自动审批并优先查询影巢 / 爱影 / 好好看 / TG 网盘资源，无资源自动推 MoviePilot</p>
+                    </div>
+                    <label class="ra-switch">
+                        <input id="request-auto-approve" type="checkbox" class="sr-only" onchange="if (this.checked) { var el = document.getElementById('request-auto-enabled'); if (el) el.checked = true; }">
                         <span class="ra-switch-track"></span>
                     </label>
                 </div>
@@ -1333,10 +1365,10 @@
                         <span class="text-xs font-bold text-gray-700 dark:text-gray-300">处理顺序</span>
                         <span class="relative block">
                             <select id="request-auto-provider-mode" class="appearance-none w-full ra-select ra-select-lg">
-                                <option value="mp_first">MoviePilot 优先，失败转影巢</option>
-                                <option value="hdhive_first">影巢优先，失败转 MoviePilot</option>
+                                <option value="hdhive_first">网盘资源优先（影巢 / 爱影 / 好好看 / TG），无资源推 MoviePilot</option>
+                                <option value="mp_first">MoviePilot 优先，失败转网盘资源</option>
+                                <option value="hdhive_only">仅网盘资源（影巢 / 爱影 / 好好看 / TG）</option>
                                 <option value="mp_only">仅 MoviePilot</option>
-                                <option value="hdhive_only">仅影巢</option>
                             </select>
                             <i class="fa-solid fa-chevron-down absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs pointer-events-none"></i>
                         </span>
@@ -1498,6 +1530,6 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v=20261220-perf-v4"></script>
+<script src="/static/js/requests-admin.js?v=20261220-v211"></script>
 <script src="/static/js/request-ai-assistant.js?v=request-ai-v1.1.2-multisource"></script>
 {% endblock %}

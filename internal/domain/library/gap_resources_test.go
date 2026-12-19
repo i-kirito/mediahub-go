@@ -190,7 +190,7 @@ func TestManualHDHiveTransferMarksPendingAndNotifies(t *testing.T) {
 		markedTMDB, markedSeason = tmdb, season
 		return nil
 	})
-	svc.AttachManualHDHiveTransfer(func(_ context.Context, slug, title, targetCID string, dryRun bool) (map[string]any, error) {
+	svc.AttachManualHDHiveTransfer(func(_ context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error) {
 		return map[string]any{
 			"status":      "success",
 			"provider":    "hdhive",
