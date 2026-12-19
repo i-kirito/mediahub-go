@@ -29,6 +29,28 @@
         border: 1px solid rgba(255,255,255,0.04);
     }
 
+    .gap-worker-card {
+        background-color: #fff;
+        color: #1f2937;
+    }
+
+    html.dark .gap-worker-card {
+        background-color: #242426;
+        color: #f3f4f6;
+    }
+
+    .gap-worker-dry-run, .gap-task-status-neutral {
+        background-color: #f3f4f6;
+        color: #374151;
+        border-color: #e5e7eb;
+    }
+
+    html.dark .gap-worker-dry-run, html.dark .gap-task-status-neutral {
+        background-color: #353538;
+        color: #e5e7eb;
+        border-color: #48484b;
+    }
+
     [x-cloak] { display: none !important; }
     
     @keyframes radar-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
@@ -1349,7 +1371,7 @@ button,.custom-select-trigger{border-radius:10px!important}
                                 <span class="gaps-auto-fill-label hidden sm:inline" x-text="autoFillButtonLabel()"></span>
                                 <span class="min-w-5 h-5 px-1 rounded-md bg-black/10 dark:bg-white/10 text-[10px] font-black inline-flex items-center justify-center"
                                       x-text="autoFillActiveCount()"
-                                      x-show="autoFillEnabled && autoFillActiveCount() > 0"
+                                      x-show="autoFillActiveCount() > 0"
                                       x-cloak></span>
                             </button>
                             <button @click="openIgnoreModal()" class="w-10 h-10 flex items-center justify-center rounded-[12px] text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-[#2C2C2E] hover:bg-gray-200 dark:hover:bg-[#3A3A3C] transition-all shadow-sm border border-transparent dark:border-white/5 active:scale-95" title="忽略清单">
@@ -1808,10 +1830,10 @@ button,.custom-select-trigger{border-radius:10px!important}
                         <i class="fa-solid fa-cloud-arrow-down text-cyan-500"></i>
                         <span>自动补季/集</span>
                     </h3>
-                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1 truncate" x-text="autoFillPanelSubtitle()"></p>
+                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1" x-text="autoFillPanelSubtitle()"></p>
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
-                    <button type="button" @click="loadAutoFillJobs(true)" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-400 hover:text-cyan-500 transition shadow-sm flex items-center justify-center" title="按最新缺失缓存刷新列表">
+                    <button type="button" @click="loadAutoFillJobs(true); loadWorkerStatus()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-400 hover:text-cyan-500 transition shadow-sm flex items-center justify-center" title="刷新任务列表和巡检状态">
                         <i class="fa-solid fa-rotate text-sm" :class="autoFillPanel.loading ? 'fa-spin' : ''"></i>
                     </button>
                     <button type="button" @click="closeAutoFillPanel()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-400 hover:text-rose-500 transition shadow-sm flex items-center justify-center" title="关闭">
@@ -1850,14 +1872,14 @@ button,.custom-select-trigger{border-radius:10px!important}
 
             <div class="flex-1 min-h-[180px] overflow-y-auto p-4 mac-scrollbar space-y-3 bg-gray-50/30 dark:bg-black/10">
 
-                <section class="rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#242426] p-3 space-y-3 text-[12px]">
+                <section class="gap-worker-card rounded-xl border border-gray-200 dark:border-white/10 p-3 space-y-3 text-[12px]">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <h4 class="font-bold">定时补集巡检</h4>
-                        <span role="status" class="text-gray-600 dark:text-gray-300" x-text="workerStatus.running ? '运行中' : (workerStatus.config?.enabled ? '等待巡检' : '定时关闭')"></span>
+                        <span role="status" class="text-gray-600 dark:text-gray-300" x-text="workerScheduleStatus()"></span>
                     </div>
                     <div class="grid grid-cols-2 gap-2 text-gray-600 dark:text-gray-300">
-                        <span x-text="'上次：' + (shortDateTime(workerStatus.last_run?.finished_at) || '暂无')"></span>
-                        <span x-text="'下次：' + (shortDateTime(workerStatus.next_run_at) || '暂无')"></span>
+                        <span x-text="'上次：' + shortDateTime(workerStatus.last_run?.finished_at)"></span>
+                        <span x-text="'下次：' + shortDateTime(workerStatus.config?.enabled ? workerStatus.next_run_at : null)"></span>
                     </div>
                     <p x-show="workerError || workerPreview" role="status" class="break-words" x-text="workerError || workerPreview"></p>
                     <details>
@@ -1875,7 +1897,7 @@ button,.custom-select-trigger{border-radius:10px!important}
                         </form>
                     </details>
                     <div class="flex flex-wrap gap-2">
-                        <button type="button" @click="runWorker(true)" :disabled="!workerConfig || workerBusy || workerStatus.running" class="rounded-lg bg-gray-100 px-3 py-1.5 font-semibold dark:bg-white/10 disabled:opacity-50">模拟预演（Dry-Run）</button>
+                        <button type="button" @click="runWorker(true)" :disabled="!workerConfig || workerBusy || workerStatus.running" class="gap-worker-dry-run rounded-lg px-3 py-1.5 font-semibold disabled:opacity-50">模拟预演（Dry-Run）</button>
                         <button type="button" @click="runWorker(false)" :disabled="!workerConfig || workerBusy || workerStatus.running" class="rounded-lg bg-cyan-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">立即执行一轮</button>
                     </div>
                     <details x-show="workerStatus.history?.length">
@@ -1928,7 +1950,7 @@ button,.custom-select-trigger{border-radius:10px!important}
                                         </span>
                                         <button type="button"
                                                 @click="toggleAutoFillJob(job)"
-                                                :disabled="job.view_state !== 'current' || !autoFillCache.available"
+                                                :disabled="autoFillBusy || job.view_state !== 'current' || !autoFillCache.available"
                                                 :title="job.view_state !== 'current' ? job.view_message : ''"
                                                 class="h-8 px-3 rounded-lg text-[11px] font-bold border shadow-sm transition-all active:scale-95"
                                                 :class="job.enabled
@@ -1979,13 +2001,14 @@ button,.custom-select-trigger{border-radius:10px!important}
 
             <div class="px-5 py-4 border-t border-gray-100 dark:border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0 bg-white dark:bg-[#1C1C1E]">
                 <div class="text-[12px] font-bold text-gray-500 dark:text-gray-400" x-text="autoFillPanelSummary()"></div>
-                <button type="button" @click="toggleAutoFillAll()" :disabled="autoFillBusy"
+                <button type="button" @click="toggleAutoFillAll()" :disabled="autoFillBusy || autoFillEnabled === null"
+                        title="设置未单独配置的剧集是否参与自动补齐"
                         class="px-5 py-2.5 rounded-xl text-[13px] font-bold transition-all active:scale-95 flex items-center justify-center gap-2 disabled:opacity-60 shadow-sm"
                         :class="autoFillEnabled
                             ? 'bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-300 border border-red-100 dark:border-red-500/20 hover:bg-red-100 dark:hover:bg-red-500/20'
                             : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-md'">
                     <i class="fa-solid" :class="autoFillBusy ? 'fa-circle-notch fa-spin' : (autoFillEnabled ? 'fa-stop' : 'fa-clock')"></i>
-                    <span x-text="autoFillBusy ? '处理中' : (autoFillEnabled ? '关闭自动补季/集' : '启用自动补季/集')"></span>
+                    <span x-text="autoFillBusy ? '处理中' : (autoFillEnabled ? '关闭默认补齐' : '启用默认补齐')"></span>
                 </button>
             </div>
         </div>
@@ -2815,7 +2838,9 @@ document.addEventListener('alpine:init', () => {
         embyBase: '',
         embyServerId: '',
         refreshingIds: [],
-        autoFillEnabled: false,
+        autoFillEnabled: null,
+        autoFillGapSource: '',
+        autoFillResourceOrder: '',
         autoFillJobs: [],
         _autoFillRequestId: 0,
         autoFillCache: { available: false, complete: false, created_at: '' },
@@ -2823,6 +2848,7 @@ document.addEventListener('alpine:init', () => {
         autoFillRun: { is_running: false, progress: 0, total: 0, processed: 0, current_item: '', error: '' },
         workerConfig: null,
         workerStatus: {},
+        _workerStatusRequestId: 0,
         workerBusy: false,
         workerError: '',
         workerPreview: '',
@@ -3108,7 +3134,6 @@ document.addEventListener('alpine:init', () => {
                     } else if (data.data.emby_server_id || data.data.server_id) {
                         this.embyServerId = String(data.data.emby_server_id || data.data.server_id);
                     }
-                    if (data.data.auto_fill_enabled != null) this.autoFillEnabled = !!data.data.auto_fill_enabled;
                     this.hydrateEmbyUrls();
                 }
             } catch (e) {}
@@ -4384,10 +4409,8 @@ document.addEventListener('alpine:init', () => {
                 if (document.hidden || this.isScanning || this.movieBatch.active) return;
                 this.checkStatusSilent();
                 this.loadTransferMarks();
-                if (this.autoFillPanel.open) {
-                    this.loadAutoFillJobs();
-                    this.loadWorkerStatus();
-                }
+                if (this.autoFillPanel.open && !this.autoFillBusy) this.loadAutoFillJobs();
+                if ((this.autoFillPanel.open || this.workerStatus.running) && !this.workerBusy) this.loadWorkerStatus();
             }, 15000);
         },
 
@@ -4493,7 +4516,6 @@ document.addEventListener('alpine:init', () => {
                     if (typeof globalEmbyServerId !== 'undefined' && globalEmbyServerId) this.embyServerId = String(globalEmbyServerId);
                     else if (configData.data.emby_server_id || configData.data.server_id) this.embyServerId = String(configData.data.emby_server_id || configData.data.server_id);
                     this.hydrateEmbyUrls();
-                    if (configData.data.auto_fill_enabled != null) this.autoFillEnabled = !!configData.data.auto_fill_enabled;
                 }
                 if (libsData.status === 'success') {
                     this.configModal.libraries = (libsData.data || []).map(lib => ({
@@ -4714,7 +4736,6 @@ document.addEventListener('alpine:init', () => {
                 }
                 this.updateVerificationState(meta);
                 if (Array.isArray(meta.auto_fill_jobs)) this.autoFillJobs = meta.auto_fill_jobs;
-                if (meta.auto_fill_enabled != null) this.autoFillEnabled = !!meta.auto_fill_enabled;
                 if (meta.auto_fill) this.autoFillRun = meta.auto_fill || this.autoFillRun;
                 if (meta.auto_fill_view) this.autoFillCache = meta.auto_fill_view;
             } else {
@@ -4783,7 +4804,6 @@ document.addEventListener('alpine:init', () => {
             this.scanItem = state.current_item || (this.isScanning ? '扫描中...' : '等待启航...');
             this.updateVerificationState(state);
             if (Array.isArray(state.auto_fill_jobs)) this.autoFillJobs = state.auto_fill_jobs;
-            if (state.auto_fill_enabled != null) this.autoFillEnabled = !!state.auto_fill_enabled;
             if (state.auto_fill) this.autoFillRun = state.auto_fill || this.autoFillRun;
             if (state.auto_fill_view) this.autoFillCache = state.auto_fill_view;
             if (Array.isArray(state.results)) {
@@ -4866,13 +4886,25 @@ document.addEventListener('alpine:init', () => {
         },
 
         async loadWorkerStatus(refreshConfig = false) {
+            const requestId = ++this._workerStatusRequestId;
             try {
                 const status = await this.workerRequest('status');
+                if (requestId !== this._workerStatusRequestId) return;
                 this.workerStatus = status;
                 if (refreshConfig || !this.workerConfig) this.workerConfig = { ...status.config };
             } catch (error) {
-                if (refreshConfig) this.workerError = error.message;
+                if (requestId === this._workerStatusRequestId && refreshConfig) this.workerError = error.message;
             }
+        },
+
+        workerScheduleStatus() {
+            if (this.workerStatus.running) return '巡检运行中';
+            if (!this.workerStatus.config) return '巡检状态待确认';
+            if (!this.workerStatus.config.enabled) return '定时巡检已关闭';
+            if (this.autoFillCache.available && this.autoFillActiveCount() === 0) {
+                return '等待巡检 · 当前无启用剧集';
+            }
+            return '等待巡检';
         },
 
         async saveWorkerConfig() {
@@ -4880,6 +4912,7 @@ document.addEventListener('alpine:init', () => {
             this.workerError = '';
             try {
                 this.workerConfig = await this.workerRequest('config', this.workerConfig);
+                this.workerStatus = { ...this.workerStatus, config: { ...this.workerConfig } };
                 await this.loadWorkerStatus();
             } catch (error) {
                 this.workerError = error.message;
@@ -4931,9 +4964,9 @@ document.addEventListener('alpine:init', () => {
         },
 
         autoFillStatusMeta(job) {
-            if (job.view_state === 'history') return { label: '历史任务', icon: 'fa-clock-rotate-left', className: 'bg-gray-100 text-gray-500' };
-            if (job.view_state === 'unverified') return { label: '待核实', icon: 'fa-circle-question', className: 'bg-amber-50 text-amber-700' };
-            if (!job.registered) return { label: '未搜索', icon: 'fa-magnifying-glass', className: 'bg-gray-100 text-gray-500' };
+            if (job.view_state === 'history') return { label: '历史任务', icon: 'fa-clock-rotate-left', className: 'gap-task-status-neutral' };
+            if (job.view_state === 'unverified') return { label: '待核实', icon: 'fa-circle-question', className: 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300' };
+            if (!job.registered) return { label: '未搜索', icon: 'fa-magnifying-glass', className: 'gap-task-status-neutral' };
             const status = String(job?.status || 'waiting');
             const map = {
                 searching: { label: '搜索中', icon: 'fa-circle-notch fa-spin', className: 'bg-cyan-50 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300' },
@@ -5003,14 +5036,29 @@ document.addEventListener('alpine:init', () => {
         },
 
         autoFillPanelSubtitle() {
+            const resourceOrder = {
+                hdhive_then_aiying: '影巢优先 → 爱影',
+                aiying_then_hdhive: '爱影优先 → 影巢',
+                aiying_only: '仅爱影',
+                hdhive_only: '仅影巢',
+            };
+            const gapSource = { fbz_native: 'FBZ 原生缺集', self_scan: '本地缓存' };
+            const parts = [
+                this.autoFillEnabled === null ? '默认补齐状态待确认' : (this.autoFillEnabled ? '默认补齐已启用' : '默认补齐已关闭'),
+                resourceOrder[this.autoFillResourceOrder] || '资源顺序待确认',
+                gapSource[this.autoFillGapSource] || '缺集来源待确认',
+            ];
             const run = this.autoFillRun || {};
             if (run.is_running) {
                 const progress = Number(run.progress || 0);
                 const current = run.current_item || '自动补齐中';
-                return `补季中 ${progress}% · ${current}`;
+                parts.push(`补季中 ${progress}% · ${current}`);
             }
-            if (!this.autoFillCache.available) return '缺失缓存不可用 · 历史任务待核实';
-            return `${this.autoFillEnabled ? '已启用' : '已关闭'} · 影巢 + MoviePilot · 缺失缓存 ${this.shortDateTime(this.autoFillCache.created_at)}${this.autoFillCache.complete ? '' : ' · 扫描不完整'}`;
+            if (!this.autoFillPanel.loading) {
+                if (!this.autoFillCache.available) parts.push('缺集数据暂不可用');
+                else if (!this.autoFillCache.complete) parts.push('扫描不完整');
+            }
+            return parts.join(' · ');
         },
 
         autoFillPanelSummary() {
@@ -5054,20 +5102,17 @@ document.addEventListener('alpine:init', () => {
         },
 
         autoFillButtonLabel() {
-            return this.autoFillRun?.is_running ? '补齐中' : '自动补齐';
+            return this.autoFillRun?.is_running || this.workerStatus.running ? '巡检中' : '自动补齐';
         },
 
         autoFillButtonIcon() {
-            if (this.autoFillBusy || this.autoFillRun?.is_running) return 'fa-circle-notch fa-spin';
+            if (this.autoFillBusy || this.autoFillRun?.is_running || this.workerStatus.running) return 'fa-circle-notch fa-spin';
             return this.autoFillEnabled ? 'fa-clock-rotate-left' : 'fa-clock';
         },
 
         autoFillButtonTitle() {
             const active = this.autoFillActiveCount();
-            if (this.autoFillEnabled) {
-                return `查看自动补季/集任务${active ? `，等待任务 ${active}` : ''}`;
-            }
-            return '查看自动补季/集任务（当前关闭）';
+            return `查看自动补季/集任务${active ? `，已启用任务 ${active}` : ''}`;
         },
 
         joinList(value) {
@@ -5086,9 +5131,14 @@ document.addEventListener('alpine:init', () => {
         },
 
         shortDateTime(value) {
-            const raw = String(value || '').trim();
-            if (!raw) return '';
-            return raw.replace('T', ' ').slice(0, 16);
+            const raw = typeof value === 'string' ? value.trim() : '';
+            const stamp = /^(\d{4}-\d{2}-\d{2})[T ]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)(Z|[+-]\d{2}:?\d{2})?$/.exec(raw);
+            if (!stamp) return '—';
+            const [, day, time, zone = 'Z'] = stamp;
+            const date = new Date(`${day}T${time}${zone}`);
+            if (Number.isNaN(date.getTime()) || new Date(`${day}T00:00Z`).toISOString().slice(0, 10) !== day) return '—';
+            const pad = number => String(number).padStart(2, '0');
+            return `${String(date.getFullYear()).padStart(4, '0')}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
         },
 
         async loadAutoFillJobs(showLoading = false) {
@@ -5101,7 +5151,9 @@ document.addEventListener('alpine:init', () => {
                 if (requestId !== this._autoFillRequestId) return;
                 if (data.status === 'success') {
                     const d = data.data || {};
-                    this.autoFillEnabled = !!d.enabled;
+                    this.autoFillEnabled = typeof d.enabled === 'boolean' ? d.enabled : null;
+                    this.autoFillGapSource = d.gap_data_source || '';
+                    this.autoFillResourceOrder = d.resource_source_order || '';
                     this.autoFillJobs = Array.isArray(d.jobs) ? d.jobs : [];
                     this.autoFillRun = d.run || this.autoFillRun || {};
                     this.autoFillCache = d.cache || { available: false, complete: false, created_at: '' };
@@ -5110,6 +5162,7 @@ document.addEventListener('alpine:init', () => {
                 }
             } catch (e) {
                 if (requestId !== this._autoFillRequestId) return;
+                this.autoFillEnabled = null;
                 this.autoFillCache.available = false;
                 this.autoFillJobs = this.autoFillJobs.map(job => ({ ...job, view_state: 'unverified', view_message: '刷新失败，当前缺口待确认' }));
                 if (showLoading) this.showToast('error', '任务加载失败', e.message || '');
@@ -5119,7 +5172,7 @@ document.addEventListener('alpine:init', () => {
         },
 
         async toggleAutoFillAll() {
-            if (this.autoFillBusy) return;
+            if (this.autoFillBusy || this.autoFillEnabled === null) return;
             const enabled = !this.autoFillEnabled;
             this.autoFillBusy = true;
             try {
@@ -5128,11 +5181,11 @@ document.addEventListener('alpine:init', () => {
                     body: JSON.stringify({ enabled })
                 });
                 const data = await res.json();
-                if (data.status === 'success') {
+                if (res.ok && data.status === 'success') {
                     const d = data.data || {};
-                    this.autoFillEnabled = d.enabled != null ? !!d.enabled : enabled;
+                    this.autoFillEnabled = d.enabled;
                     await this.loadAutoFillJobs();
-                    this.showToast('success', enabled ? '已启用自动补季/集' : '已关闭自动补季/集', data.message || '');
+                    this.showToast('success', d.enabled ? '已启用默认补齐' : '已关闭默认补齐', data.message || '');
                 } else {
                     this.showToast('error', '操作失败', data.message || '');
                 }
@@ -5144,6 +5197,8 @@ document.addEventListener('alpine:init', () => {
         },
 
         async toggleAutoFillJob(job) {
+            if (this.autoFillBusy) return;
+            this.autoFillBusy = true;
             try {
                 const res = await fetch('/api/gaps/auto-fill/toggle', {
                     method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -5161,6 +5216,8 @@ document.addEventListener('alpine:init', () => {
                 }
             } catch (e) {
                 this.showToast('error', '更新失败', e.message || '');
+            } finally {
+                this.autoFillBusy = false;
             }
         },
 

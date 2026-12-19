@@ -79,6 +79,11 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 	if rec := request("GET", "/api/gaps/config", ""); !strings.Contains(rec.Body.String(), `"gap_data_source":"self_scan"`) {
 		t.Fatal(rec.Body.String())
 	}
+	if rec := request("GET", "/api/gaps/auto-fill", ""); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), `"gap_data_source":"self_scan"`) ||
+		!strings.Contains(rec.Body.String(), `"resource_source_order":"hdhive_then_aiying"`) {
+		t.Fatal(rec.Body.String())
+	}
 	if rec := request("POST", "/api/gaps/config", `{"gap_data_source":"fbz_native","resource_source_order":"aiying_only"}`); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
 	}
@@ -89,6 +94,19 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 		t.Fatal(rec.Body.String())
 	}
 	if rec := request("POST", "/api/gaps/auto-fill/toggle", `{"series_id":"S1","enabled":true}`); rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	if rec := request("POST", "/api/gaps/auto-fill/toggle-all", `{"enabled":false}`); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), `"enabled":false`) || !strings.Contains(rec.Body.String(), `"S1":true`) {
+		t.Fatal(rec.Body.String())
+	}
+	if rec := request("POST", "/api/gaps/auto-fill/config", `{"enabled":true}`); rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	if rec := request("GET", "/api/gaps/auto-fill", ""); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), `"enabled":false`) ||
+		!strings.Contains(rec.Body.String(), `"gap_data_source":"fbz_native"`) ||
+		!strings.Contains(rec.Body.String(), `"resource_source_order":"aiying_only"`) {
 		t.Fatal(rec.Body.String())
 	}
 	if _, err := svc.CreateTransferMark(ctx, CreateTransferMarkRequest{
