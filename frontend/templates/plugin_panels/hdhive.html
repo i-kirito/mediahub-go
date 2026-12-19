@@ -92,11 +92,17 @@
                                     <option value="direct">本地 / 原生直连</option>
                                 </select>
                             </label>
-                            <label id="hdhive-symedia-url-wrap" class="hdhive-field hidden"><span class="hdhive-field-label">Symedia 地址</span>
+                            <label data-hdhive-symedia-field class="hdhive-field hidden"><span class="hdhive-field-label">Symedia 地址</span>
                                 <input id="hdhive-symedia-base-url" type="text" placeholder="http://127.0.0.1:8095" class="hdhive-input">
                             </label>
-                            <label id="hdhive-symedia-key-wrap" class="hdhive-field hidden"><span class="hdhive-field-label">Symedia API Token</span>
+                            <label data-hdhive-symedia-field class="hdhive-field hidden"><span class="hdhive-field-label">Symedia API Token</span>
                                 <input id="hdhive-symedia-api-key" type="password" autocomplete="new-password" placeholder="Symedia → 系统 → 设置 → 常规设置 → API Token" class="hdhive-input">
+                            </label>
+                            <label data-hdhive-symedia-field class="hdhive-field hidden"><span class="hdhive-field-label">Symedia 用户名</span>
+                                <input id="hdhive-symedia-username" type="text" autocomplete="username" class="hdhive-input">
+                            </label>
+                            <label data-hdhive-symedia-field class="hdhive-field hidden"><span class="hdhive-field-label">Symedia 密码</span>
+                                <input id="hdhive-symedia-password" type="password" autocomplete="new-password" class="hdhive-input">
                             </label>
                             <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">影巢地址</span>
                                 <input id="hdhive-direct-base-url" type="url" placeholder="https://re0.me" class="hdhive-input">
@@ -109,7 +115,7 @@
                             </label>
                         </div>
                         <p class="hdhive-setting-note hidden" data-hdhive-direct-field><i class="fa-solid fa-circle-info mr-1"></i>填写应用 Secret 和已授权的用户 Access Token。用户授权需涵盖搜索、签到及解锁。已保存的凭据留空即可保留。</p>
-                        <p class="hdhive-setting-note"><i class="fa-solid fa-circle-info mr-1"></i>选择 Symedia 后，账号信息、搜索与授权状态将复用 Symedia Open API；Symedia 暂不支持的签到与按 slug 解锁会给出提示。</p>
+                        <p class="hdhive-setting-note hidden" data-hdhive-symedia-field><i class="fa-solid fa-circle-info mr-1"></i>可选：填写 Symedia 登录账密后，可同步影巢账号名、今日签到状态、签到历史并支持触发签到。总积分与 VIP 仍受 Symedia 代理接口限制，需原生直连获取。</p>
                     </div>
 
                     <div class="hdhive-setting-card">

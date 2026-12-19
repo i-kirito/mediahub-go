@@ -15,6 +15,28 @@ import (
 	"testing"
 )
 
+func TestDecodeCallbackAESKey(t *testing.T) {
+	key := bytes.Repeat([]byte{0x14}, 32)
+	canonical := base64.RawStdEncoding.EncodeToString(key)
+	wecomKey := canonical[:42] + "R" // Q and R differ only in unused bits.
+	if got, err := decodeCallbackAESKey(wecomKey); err != nil || !bytes.Equal(got, key) {
+		t.Fatalf("expected the original 32-byte key, got %d bytes and %v", len(got), err)
+	}
+	for _, tc := range []struct{ name, key string }{
+		{"invalid length", wecomKey[:42]},
+		{"padding character", wecomKey + "="},
+		{"invalid character", wecomKey[:42] + "-"},
+		{"newline", wecomKey[:21] + "\n" + wecomKey[22:]},
+		{"whitespace", wecomKey[:21] + " " + wecomKey[22:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := decodeCallbackAESKey(tc.key); !errors.Is(err, ErrInvalidCallback) {
+				t.Fatalf("expected invalid callback key, got %v", err)
+			}
+		})
+	}
+}
+
 func TestCallbackCodec(t *testing.T) {
 	key := bytes.Repeat([]byte{0x42}, 32)
 	encodedKey := base64.RawStdEncoding.EncodeToString(key)

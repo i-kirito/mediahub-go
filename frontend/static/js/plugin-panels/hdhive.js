@@ -227,6 +227,13 @@
         return `授权剩余 ${Math.ceil(seconds / 86400)} 天`;
     }
 
+    function formatSymediaTime(value) {
+        if (value == null || value === '') return '';
+        const seconds = Number(value);
+        const date = new Date(Number.isFinite(seconds) ? seconds * 1000 : value);
+        return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+    }
+
     function formatNextCheckin(timestamp, enabled, authorized) {
         if (!enabled) return '已关闭自动签到';
         if (!authorized) return '等待重新授权';
@@ -292,14 +299,14 @@
             ['每周免费额度', cmsQuotaText(account), 'text-blue-500']
         ];
         if (includeLevel) metrics.push(['账号等级', account.level, 'text-purple-500']);
-        const symedia = account.source === 'symedia';
-        const visible = metrics.filter(([, value]) => !symedia || value != null);
+        const legacySymedia = account.source === 'symedia' && !account.symedia_internal_enabled;
+        const visible = metrics.filter(([, value]) => !legacySymedia || value != null);
         const rows = visible.map(([label, value, color]) => `
             <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3 text-center">
                 <div class="text-[9px] text-gray-400">${label}</div>
                 <div class="text-[13px] font-black ${color} truncate">${esc(value ?? '暂无数据')}</div>
             </div>`).join('');
-        const note = symedia && visible.length < metrics.length
+        const note = legacySymedia && visible.length < metrics.length
             ? '<p class="mt-3 text-[11px] text-gray-500 dark:text-gray-400">由 Symedia 托管，Open API 暂未提供部分积分、签到或额度明细。</p>'
             : '';
         return '<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4">' + rows + '</div>' + note;
@@ -341,6 +348,7 @@
             const vipBadge = vipText && vipText !== '普通用户' ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[8px] font-black shrink-0">' + vipText + '</span>' : '';
             const blockedBadge = cms.is_blocked ? '<span class="px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-500/20 text-red-600 text-[8px] font-black shrink-0">已封禁</span>' : '';
             const username = cms.username ? `@${esc(cms.username)}` : hdhiveSourceLabel(data, cms);
+            const expiry = cms.symedia_internal_enabled ? formatSymediaTime(cms.refresh_expires_at) : '';
             primaryEl.innerHTML = `
                 <div class="flex items-center gap-3">
                     <div class="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center font-black">${esc(String(cmsAccountName(cms)).slice(0, 1).toUpperCase())}</div>
@@ -349,7 +357,9 @@
                         <div class="text-[10px] text-gray-400 truncate">${username} · ${cms.authorized ? '已授权' : '未授权或需重新授权'}</div>
                     </div>
                 </div>
-                ${hdhiveAccountMetrics(cms, false)}`;
+                ${expiry ? `<p class="mt-2 text-[10px] text-gray-400">授权到期时间 ${esc(expiry)}（北京时间）</p>` : ''}
+                ${hdhiveAccountMetrics(cms, false)}
+                ${cms.symedia_internal_warning ? `<p class="mt-2 text-[11px] text-amber-600 dark:text-amber-400">${esc(cms.symedia_internal_warning)}</p>` : ''}`;
             cacheTimeEl.textContent = cms.fetched_at ? formatAge(cms.fetched_at) : hdhiveSourceLabel(data, cms) + ' 实时';
             usageEl.innerHTML = `<div class="grid grid-cols-3 gap-2 text-center">
                 <div class="rounded-xl bg-gray-50 dark:bg-black/20 p-3"><div class="text-[9px] text-gray-400">账号等级</div><div class="text-[13px] font-black text-purple-500 truncate">${esc(cms.level ?? '暂无数据')}</div></div>
@@ -396,6 +406,7 @@
         const username = cms.username ? `@${esc(cms.username)}` : esc(sourceLabel);
         const vipText = hdhiveVIPText(cms);
         const mode = data.settings?.checkin_mode === 'gambler' ? 'gambler' : 'normal';
+        const canCheckin = cms.authorized && (cms.source === 'direct' || cms.symedia_checkin_available);
         const badges = [
             vipText ? '<span class="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-500/20 text-amber-600 text-[9px] font-black">' + vipText + '</span>' : '',
             cms.authorized ? '<span class="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-500/20 text-emerald-600 text-[9px] font-black">已授权</span>'
@@ -414,7 +425,7 @@
                     <div class="flex flex-wrap items-center gap-2"><h5 class="text-[14px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(cmsAccountName(cms))}</h5><span class="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[9px] font-black">${esc(sourceLabel)} / RE0 账号</span>${badges}</div>
                     <p class="text-[10px] text-gray-400 mt-1 truncate">${username}</p>
                 </div>
-                ${cms.source === 'direct' && cms.authorized ? `<button data-hdhive-checkin-button="primary" onclick="hdhiveCheckinAccount('primary', '${mode}')" class="hdhive-secondary-btn"><i class="fa-solid fa-calendar-check mr-1"></i><span>立即签到</span></button>` : ''}
+                ${canCheckin ? `<button data-hdhive-checkin-button="primary" onclick="hdhiveCheckinAccount('primary', '${mode}')" class="hdhive-secondary-btn"><i class="fa-solid fa-calendar-check mr-1"></i><span>立即签到</span></button>` : ''}
                 <button onclick="hdhiveRefreshAll()" class="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold"><i class="fa-solid fa-rotate mr-1"></i>刷新账号信息</button>
             </div>
             ${hdhiveAccountMetrics(cms, true)}
@@ -513,6 +524,13 @@
             symediaKey.value = '';
             symediaKey.placeholder = settings.has_symedia_api_key ? '已配置（留空保持不变）' : 'Symedia → 系统 → 设置 → 常规设置 → API Token';
         }
+        const symediaUsername = document.getElementById('hdhive-symedia-username');
+        if (symediaUsername) symediaUsername.value = settings.symedia_username || '';
+        const symediaPassword = document.getElementById('hdhive-symedia-password');
+        if (symediaPassword) {
+            symediaPassword.value = '';
+            symediaPassword.placeholder = settings.has_symedia_password ? '已配置（留空保持不变）' : '可选';
+        }
         hdhiveToggleSymediaFields();
         const autoCheckin = document.getElementById('hdhive-auto-checkin');
         if (autoCheckin) autoCheckin.checked = !!settings.auto_checkin;
@@ -553,7 +571,7 @@
         }
         list.innerHTML = items.map(item => `<div class="bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 flex items-center gap-3">
             <div class="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0"><i class="fa-solid ${item.mode === 'gambler' ? 'fa-dice' : 'fa-calendar-check'}"></i></div>
-            <div class="min-w-0 flex-1"><div class="text-[12px] font-bold text-gray-800 dark:text-gray-200 truncate">${esc(item.nickname || item.account_hint || `账号 ${item.account_id}`)}</div><div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc(item.checkin_date)} · ${item.trigger_type === 'manual' ? '手动' : '自动'} · ${esc(item.message || '等待执行')}</div></div>
+            <div class="min-w-0 flex-1"><div class="text-[12px] font-bold text-gray-800 dark:text-gray-200 truncate">${esc(item.account_name || item.nickname || item.account_hint || `账号 ${item.account_id}`)}</div><div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc((item.source && formatSymediaTime(item.created_at)) || item.checkin_date)} · ${esc(item.trigger_type === 'manual' ? '手动' : item.trigger_type === 'auto' ? '自动' : item.source || '自动')} · ${esc(item.message || '等待执行')}</div></div>
             <div class="text-right shrink-0">${statusBadge(item.status)}<div class="mt-1 text-[10px] font-bold ${item.points_delta >= 0 ? 'text-emerald-500' : 'text-red-500'}">${item.points_delta ? `${item.points_delta > 0 ? '+' : ''}${item.points_delta} 分` : ''}</div></div>
         </div>`).join('');
     }
@@ -783,8 +801,7 @@
         const source = document.getElementById('hdhive-account-source')?.value;
         const isSymedia = source === 'symedia';
         document.querySelectorAll('[data-hdhive-direct-field]').forEach(field => field.classList.toggle('hidden', source !== 'direct'));
-        document.getElementById('hdhive-symedia-url-wrap')?.classList.toggle('hidden', !isSymedia);
-        document.getElementById('hdhive-symedia-key-wrap')?.classList.toggle('hidden', !isSymedia);
+        document.querySelectorAll('[data-hdhive-symedia-field]').forEach(field => field.classList.toggle('hidden', !isSymedia));
         const sourceField = document.getElementById('hdhive-account-source')?.closest('.hdhive-field');
         if (sourceField) sourceField.style.gridColumn = source === 'cms' ? '1 / -1' : '';
         updateSettingsChips();
@@ -805,6 +822,8 @@
                 direct_access_token: document.getElementById('hdhive-direct-access-token').value,
                 symedia_base_url: document.getElementById('hdhive-symedia-base-url')?.value.trim() || 'http://127.0.0.1:8095',
                 symedia_api_key: document.getElementById('hdhive-symedia-api-key')?.value || '',
+                symedia_username: document.getElementById('hdhive-symedia-username')?.value.trim() || '',
+                symedia_password: document.getElementById('hdhive-symedia-password')?.value || '',
                 auto_checkin: !!document.getElementById('hdhive-auto-checkin')?.checked,
                 checkin_mode: document.getElementById('hdhive-auto-checkin-mode')?.value === 'gambler' ? 'gambler' : 'normal',
                 unlock_rate_count: Number(document.getElementById('hdhive-rate-count').value || 3),

@@ -195,6 +195,35 @@ func (d *wecomTestDrive) TransferCloud115Offline(context.Context, plugins.Cloud1
 	return map[string]any{"submitted": true, "result": map[string]any{"ok": true}}, nil
 }
 
+func TestWeComCallbackURLVerificationEncodingAESKey(t *testing.T) {
+	key := bytes.Repeat([]byte{0x14}, 32)
+	encodedKey := base64.RawStdEncoding.EncodeToString(key)[:42] + "R"
+	const token, corp, echo = "fixture-token", "fixture-receiver", "url-challenge"
+	for _, tc := range []struct {
+		name, aesKey string
+		status       int
+	}{
+		{"WeCom generated key", encodedKey, http.StatusOK},
+		{"invalid length", encodedKey[:42], http.StatusServiceUnavailable},
+		{"invalid character", encodedKey[:42] + "-", http.StatusServiceUnavailable},
+		{"newline", encodedKey[:21] + "\n" + encodedKey[22:], http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defaults := &config.Config{
+				WeComCallbackEnabled: true, WeComCallbackToken: token, WeComCallbackAESKey: tc.aesKey,
+				WeComCorpID: corp, WeComSecret: "test-app-secret", WeComAgentID: "1",
+			}
+			communitySvc := community.NewService(community.WithWeComDefaults(defaults))
+			rr := httptest.NewRecorder()
+			NewMainHandler(Dependencies{Config: defaults, Community: communitySvc}).ServeHTTP(rr,
+				signedWeComRequest(t, http.MethodGet, key, token, corp, echo))
+			if rr.Code != tc.status || (tc.status == http.StatusOK && rr.Body.String() != echo) {
+				t.Fatalf("challenge returned %d %q, want status %d", rr.Code, rr.Body.String(), tc.status)
+			}
+		})
+	}
+}
+
 func TestWeComCallbackRouteAndAsyncTransfer(t *testing.T) {
 	key := bytes.Repeat([]byte{0x13}, 32)
 	encodedKey := base64.RawStdEncoding.EncodeToString(key)
