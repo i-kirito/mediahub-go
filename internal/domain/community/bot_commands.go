@@ -53,6 +53,10 @@ func botButton(text, data string) map[string]any {
 	return map[string]any{"text": text, "callback_data": data}
 }
 
+func botCancelKeyboard() map[string]any {
+	return botInlineKeyboard([]map[string]any{botButton("❌ 取消", "ub_cancel_state")})
+}
+
 func (s *Service) botHelpText(cfg map[string]any, tgUserID string, from *telegram.IncomingUser) string {
 	var b strings.Builder
 	name := ""
@@ -155,8 +159,8 @@ func (s *Service) botMenuKeyboard(cfg map[string]any, tgUserID, category string)
 	case "acct":
 		return botInlineKeyboard(
 			[]map[string]any{botButton("👤 个人中心", "run:profile"), botButton("🔑 修改密码", "run:password")},
-			[]map[string]any{botButton("🔗 绑定账号", "hint:bind"), botButton("⛔ 解除绑定", "run:unbind")},
-			[]map[string]any{botButton("🆕 注册", "run:register"), botButton("🎟 注册码", "hint:code"), botButton("📅 续期码", "hint:renew")},
+			[]map[string]any{botButton("🔗 绑定账号", "run:bind"), botButton("⛔ 解除绑定", "run:unbind")},
+			[]map[string]any{botButton("🆕 注册", "run:register"), botButton("🎟 注册码", "run:code"), botButton("📅 续期码", "run:renew")},
 			[]map[string]any{back},
 		)
 	case "watch":
@@ -168,7 +172,7 @@ func (s *Service) botMenuKeyboard(cfg map[string]any, tgUserID, category string)
 		)
 	case "req":
 		return botInlineKeyboard(
-			[]map[string]any{botButton("🎟 求片", "hint:request"), botButton("📋 我的求片", "run:myrequests")},
+			[]map[string]any{botButton("🎟 求片", "run:request"), botButton("📋 我的求片", "run:myrequests")},
 			[]map[string]any{back},
 		)
 	case "admin":
@@ -178,13 +182,38 @@ func (s *Service) botMenuKeyboard(cfg map[string]any, tgUserID, category string)
 		return botInlineKeyboard(
 			[]map[string]any{botButton("🩺 连通性", "run:check"), botButton("▶️ 正在播放", "run:now")},
 			[]map[string]any{botButton("🆕 最近入库", "run:latest"), botButton("🕘 最近播放", "run:recent")},
-			[]map[string]any{botButton("📅 今日更新", "run:calendar"), botButton("🔍 搜索", "hint:search")},
+			[]map[string]any{botButton("📅 今日更新", "run:calendar"), botButton("🔍 搜索", "run:search")},
 			[]map[string]any{botButton("📈 本周", "run:weekly"), botButton("📈 本月", "run:monthly"), botButton("📈 年度", "run:yearly")},
-			[]map[string]any{botButton("👤 用户信息", "hint:whois"), botButton("♻️ 重启媒体服务器", "run:emby_restart")},
+			[]map[string]any{botButton("👤 用户信息", "run:whois"), botButton("♻️ 重启媒体服务器", "run:emby_restart")},
 			[]map[string]any{back},
 		)
 	}
 	return s.botMainKeyboard(cfg, tgUserID)
+}
+
+// botAllCommandsKeyboard exposes every bot command as a button, grouped by
+// section. It is used by /help so no command needs to be typed manually.
+func (s *Service) botAllCommandsKeyboard(cfg map[string]any, tgUserID string) map[string]any {
+	rows := [][]map[string]any{
+		{botButton("👤 个人中心", "run:profile"), botButton("🔗 绑定账号", "run:bind"), botButton("⛔ 解除绑定", "run:unbind")},
+		{botButton("🔑 修改密码", "run:password"), botButton("🆕 注册", "run:register"), botButton("🎟 注册码", "run:code"), botButton("📅 续期码", "run:renew")},
+		{botButton("🕘 最近观看", "run:history"), botButton("📊 观看统计", "run:stats"), botButton("📚 媒体库", "run:library")},
+		{botButton("📡 服务器", "run:server"), botButton("☁️ 115 绑定", "run:bind115"), botButton("🎟 求片", "run:request"), botButton("📋 我的求片", "run:myrequests")},
+	}
+	if s.botIsAdmin(tgUserID, cfg) {
+		rows = append(rows,
+			[]map[string]any{botButton("🩺 连通性", "run:check"), botButton("🔍 搜索", "run:search"), botButton("▶️ 正在播放", "run:now")},
+			[]map[string]any{botButton("🆕 最近入库", "run:latest"), botButton("🕘 最近播放", "run:recent"), botButton("📅 今日更新", "run:calendar")},
+			[]map[string]any{botButton("📈 本周", "run:weekly"), botButton("📈 本月", "run:monthly"), botButton("📈 年度", "run:yearly")},
+			[]map[string]any{botButton("👤 用户信息", "run:whois"), botButton("♻️ 重启媒体服务器", "run:emby_restart")},
+		)
+	}
+	last := []map[string]any{botButton("🏠 主菜单", "menu:main"), botButton("❓ 帮助", "help:all")}
+	if portal := s.botPortalURL(cfg); portal != "" {
+		last = append(last, map[string]any{"text": "🌐 用户中心", "url": portal})
+	}
+	rows = append(rows, last)
+	return botInlineKeyboard(rows...)
 }
 
 // botCommandHint explains how to use a command that needs arguments.
@@ -211,6 +240,7 @@ func botCommandHint(cmd string) string {
 func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
 	var sb strings.Builder
 	sb.WriteString("🤖 <b>MediaHub</b>\n")
+	sb.WriteString("━━━━━━━━━━━━━\n")
 
 	b, _ := s.botBinding(ctx, c.TGUserID)
 	if b == nil || strings.TrimSpace(b.EmbyUserID) == "" {
@@ -240,6 +270,9 @@ func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[s
 	if movies, episodes, ok := s.botWatchedCounts(ctx, b.EmbyUsername); ok && (movies > 0 || episodes > 0) {
 		body = append(body, fmt.Sprintf("🎞 电影 <b>%d</b> 部 · 📺 剧集 <b>%d</b> 集", movies, episodes))
 	}
+	if now := s.botUserNowPlaying(ctx, b.EmbyUsername); now != "" {
+		body = append(body, "▶️ 正在播放："+html.EscapeString(now))
+	}
 	if s.botAnalytics != nil {
 		if items, total, err := s.botAnalytics.BotHistory(ctx, b.EmbyUserID, b.EmbyUsername, 1, 0); err == nil {
 			if len(items) > 0 {
@@ -265,13 +298,66 @@ func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[s
 	s.botReply(ctx, api, msg, sb.String(), s.botMainKeyboard(cfg, c.TGUserID))
 }
 
+// botUserNowPlaying returns a short "正在播放" summary for one media-server
+// user, or "" when nothing is playing.
+func (s *Service) botUserNowPlaying(ctx context.Context, username string) string {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return ""
+	}
+	name := strings.TrimSpace(username)
+	if name == "" {
+		return ""
+	}
+	sessions, err := s.botEmby.GetActiveSessions(ctx)
+	if err != nil {
+		return ""
+	}
+	parts := make([]string, 0, 2)
+	for _, it := range sessions {
+		if it.NowPlayingItem == nil {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(it.UserName), name) {
+			continue
+		}
+		item := strings.TrimSpace(it.NowPlayingItem.Name)
+		if sn := strings.TrimSpace(it.NowPlayingItem.SeriesName); sn != "" {
+			item = sn + " - " + item
+		}
+		if item == "" {
+			continue
+		}
+		prefix := ""
+		if it.PlayState != nil {
+			if it.PlayState.IsPaused {
+				prefix = "⏸ "
+			}
+			if it.NowPlayingItem.RunTimeTicks > 0 {
+				pct := int(it.PlayState.PositionTicks * 100 / it.NowPlayingItem.RunTimeTicks)
+				if pct < 0 {
+					pct = 0
+				}
+				if pct > 100 {
+					pct = 100
+				}
+				item = fmt.Sprintf("%s (%d%%)", item, pct)
+			}
+		}
+		parts = append(parts, prefix+item)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "、")
+}
+
 // cmdBotHelp sends the complete command reference.
 func (s *Service) cmdBotHelp(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
 	text := s.botHelpText(cfg, c.TGUserID, msg.From)
 	if b, _ := s.botBinding(ctx, c.TGUserID); b != nil {
 		text = fmt.Sprintf("✅ 已绑定账号：<b>%s</b>\n\n", html.EscapeString(b.EmbyUsername)) + text
 	}
-	s.botReply(ctx, api, msg, text, s.botMainKeyboard(cfg, c.TGUserID))
+	s.botReply(ctx, api, msg, text, s.botAllCommandsKeyboard(cfg, c.TGUserID))
 }
 
 func (s *Service) botRequireBinding(ctx context.Context, api BotTelegramAPI, msg *telegram.IncomingMessage, c botCommandContext) (*TGBinding, bool) {
@@ -313,7 +399,8 @@ func (s *Service) cmdBotBind(ctx context.Context, api BotTelegramAPI, cfg map[st
 	}
 	args := strings.TrimSpace(c.Args)
 	if args == "" {
-		s.botReply(ctx, api, msg, "📝 <b>绑定账号</b>\n\n请发送命令（用户名和密码用空格隔开）：\n<code>/bind 用户名 密码</code>\n\n例如：<code>/bind zhangsan mypassword</code>", nil)
+		s.setBotState(c.TGUserID, "bind_input", nil)
+		s.botReply(ctx, api, msg, "📝 <b>绑定账号</b>\n\n请直接发送 <code>用户名 密码</code>（用空格隔开），例如：<code>zhangsan mypassword</code>", botCancelKeyboard())
 		return
 	}
 	idx := strings.IndexAny(args, " \t")
@@ -2183,7 +2270,8 @@ func (s *Service) cmdBotRequest(ctx context.Context, api BotTelegramAPI, cfg map
 	}
 	args := strings.TrimSpace(c.Args)
 	if args == "" {
-		s.botReply(ctx, api, msg, "🔍 请输入要搜索的影视名称：<code>/request 剧名</code>", nil)
+		s.setBotState(c.TGUserID, "request_input", nil)
+		s.botReply(ctx, api, msg, "🎟 <b>求片</b>\n\n请直接发送影视名称（可一次多个，用空格分隔）：", botCancelKeyboard())
 		return
 	}
 	// Direct submission: /request <tmdb_id> <movie|tv> [season]
@@ -2442,7 +2530,8 @@ func (s *Service) cmdBotSearch(ctx context.Context, api BotTelegramAPI, cfg map[
 	}
 	query := strings.TrimSpace(c.Args)
 	if query == "" {
-		s.botReply(ctx, api, msg, "🔍 使用方法：<code>/search 关键词</code>", nil)
+		s.setBotState(c.TGUserID, "search_input", nil)
+		s.botReply(ctx, api, msg, "🔍 <b>搜索</b>\n\n请直接发送搜索关键词：", botCancelKeyboard())
 		return
 	}
 	var sb strings.Builder
@@ -2682,7 +2771,8 @@ func (s *Service) cmdBotWhois(ctx context.Context, api BotTelegramAPI, cfg map[s
 	}
 	name := strings.TrimSpace(c.Args)
 	if name == "" {
-		s.botReply(ctx, api, msg, "🔍 使用方法：<code>/whois 用户名</code>", nil)
+		s.setBotState(c.TGUserID, "whois_input", nil)
+		s.botReply(ctx, api, msg, "👤 <b>用户信息</b>\n\n请直接发送用户名：", botCancelKeyboard())
 		return
 	}
 	var embyUser *emby.User

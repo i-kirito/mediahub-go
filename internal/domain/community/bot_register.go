@@ -166,7 +166,8 @@ func (s *Service) cmdBotCode(ctx context.Context, api BotTelegramAPI, cfg map[st
 	}
 	code := strings.TrimSpace(c.Args)
 	if code == "" {
-		s.botReply(ctx, api, msg, "❌ 请输入注册码：<code>/code 你的注册码</code>", nil)
+		s.setBotState(c.TGUserID, "code_input", nil)
+		s.botReply(ctx, api, msg, "🎟️ <b>注册码</b>\n\n请直接发送注册码：", botCancelKeyboard())
 		return
 	}
 	if !s.store.hasSQL() {
@@ -444,7 +445,8 @@ func (s *Service) cmdBotRenew(ctx context.Context, api BotTelegramAPI, cfg map[s
 	}
 	code := strings.TrimSpace(c.Args)
 	if code == "" {
-		s.botReply(ctx, api, msg, "❌ 请输入续期码：<code>/renew 你的续期码</code>", nil)
+		s.setBotState(c.TGUserID, "renew_input", nil)
+		s.botReply(ctx, api, msg, "📅 <b>续期码</b>\n\n请直接发送续期码：", botCancelKeyboard())
 		return
 	}
 	days, expireDate, err := s.redeemCodeAtomicCompat(ctx, code, b.EmbyUserID, b.EmbyUsername)

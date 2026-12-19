@@ -1184,9 +1184,60 @@ func (s *Service) handleBotStateInput(ctx context.Context, api BotTelegramAPI, c
 	case "rebind_reason":
 		s.clearBotState(tgID)
 		s.botReply(ctx, api, msg, "已取消换绑申请。", nil)
+	case "bind_input":
+		if len(strings.Fields(text)) < 2 {
+			s.botReply(ctx, api, msg, "❌ 格式：<code>用户名 密码</code>（用空格隔开），请重新发送。", botCancelKeyboard())
+			return
+		}
+		s.clearBotState(tgID)
+		s.dispatchBotStateCommand(ctx, api, cfg, msg, tgID, tgDisplay, "bind", text)
+	case "code_input":
+		s.clearBotState(tgID)
+		s.dispatchBotStateCommand(ctx, api, cfg, msg, tgID, tgDisplay, "code", text)
+	case "renew_input":
+		s.clearBotState(tgID)
+		s.dispatchBotStateCommand(ctx, api, cfg, msg, tgID, tgDisplay, "renew", text)
+	case "request_input":
+		s.clearBotState(tgID)
+		s.dispatchBotStateCommand(ctx, api, cfg, msg, tgID, tgDisplay, "request", text)
+	case "search_input":
+		s.clearBotState(tgID)
+		s.dispatchBotStateCommand(ctx, api, cfg, msg, tgID, tgDisplay, "search", text)
+	case "whois_input":
+		s.clearBotState(tgID)
+		s.dispatchBotStateCommand(ctx, api, cfg, msg, tgID, tgDisplay, "whois", text)
 	default:
 		s.clearBotState(tgID)
 	}
+}
+
+// dispatchBotStateCommand runs a command collected from an interactive button
+// prompt (for example the bind or search flow).
+func (s *Service) dispatchBotStateCommand(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, tgID, tgDisplay, cmd, args string) {
+	chatID := ""
+	chatType := "private"
+	tgUsername := ""
+	if msg != nil {
+		if msg.Chat.ID != 0 {
+			chatID = strconv.FormatInt(msg.Chat.ID, 10)
+		}
+		if msg.Chat.Type != "" {
+			chatType = msg.Chat.Type
+		}
+		if msg.From != nil {
+			tgUsername = msg.From.Username
+		}
+	}
+	s.dispatchBotCommand(ctx, api, cfg, msg, botCommandContext{
+		ChatID:     chatID,
+		ChatType:   chatType,
+		TGUserID:   tgID,
+		TGUsername: tgUsername,
+		TGDisplay:  tgDisplay,
+		IsAdmin:    s.botIsAdmin(tgID, cfg),
+		Command:    cmd,
+		Args:       strings.TrimSpace(args),
+	})
 }
 
 // ---------------- Callback Query Handling ----------------
@@ -1221,7 +1272,7 @@ func (s *Service) handleBotCallback(ctx context.Context, api BotTelegramAPI, cfg
 		}
 	case strings.HasPrefix(data, "help:"):
 		if cat := strings.TrimPrefix(data, "help:"); cat == "all" {
-			_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), s.botMainKeyboard(cfg, tgID))
+			_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), s.botAllCommandsKeyboard(cfg, tgID))
 		} else {
 			_, _ = s.botSend(ctx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, hdhiveMenuCategory(cat)))
 		}

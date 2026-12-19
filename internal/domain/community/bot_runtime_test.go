@@ -535,3 +535,55 @@ func TestLegacyPointsBridgeAlignsPortalAndBot(t *testing.T) {
 		t.Fatalf("bot/portal mismatch after grant: bot=%d portal=%d", got, pb2.Balance)
 	}
 }
+
+func TestBotStartCardShowsIdentityNowPlayingAndAllCommandButtons(t *testing.T) {
+	svc, tg, _, _, _ := newBotTestEnv(t, nil)
+
+	// Pressing the bind button must prompt for input instead of only showing a hint.
+	svc.testBotDispatch(t, tg, telegram.Update{UpdateID: 1, CallbackQuery: &telegram.CallbackQuery{
+		ID:      "cb-bind",
+		From:    &telegram.IncomingUser{ID: 10001, FirstName: "alice", Username: "alice"},
+		Message: &telegram.IncomingMessage{MessageID: 1, Chat: telegram.IncomingChat{ID: 10001, Type: "private"}},
+		Data:    "run:bind",
+	}})
+	if !strings.Contains(tg.lastText(), "绑定账号") {
+		t.Fatalf("bind button did not prompt: %q", tg.lastText())
+	}
+	// Plain text then completes the bind flow.
+	svc.testBotDispatch(t, tg, botTestUpdate(2, 10001, 10001, "private", "alice", "ikirito secret"))
+	if !strings.Contains(tg.lastText(), "绑定成功") {
+		t.Fatalf("interactive bind failed: %q", tg.lastText())
+	}
+
+	// /start card: identity block + now playing + last played.
+	svc.testBotDispatch(t, tg, botTestUpdate(3, 10001, 10001, "private", "alice", "/start"))
+	card := tg.lastText()
+	for _, want := range []string{"MediaHub", "用户 ID", "legacy-ikirito", "服务器绑定时间", "正在播放", "测试影片"} {
+		if !strings.Contains(card, want) {
+			t.Fatalf("/start card missing %q: %q", want, card)
+		}
+	}
+	// The home card keeps the layered buttons.
+	tg.mu.Lock()
+	markupRaw, _ := json.Marshal(tg.sent[len(tg.sent)-1].ReplyMarkup)
+	tg.mu.Unlock()
+	if !strings.Contains(string(markupRaw), "menu:acct") || !strings.Contains(string(markupRaw), "help:all") {
+		t.Fatalf("/start keyboard missing menu buttons: %s", markupRaw)
+	}
+
+	// /help exposes every command as a button for an admin.
+	svc.testBotDispatch(t, tg, botTestUpdate(4, 999999, 999999, "private", "admin", "/help"))
+	tg.mu.Lock()
+	helpRaw, _ := json.Marshal(tg.sent[len(tg.sent)-1].ReplyMarkup)
+	tg.mu.Unlock()
+	for _, want := range []string{
+		"run:profile", "run:bind", "run:unbind", "run:password", "run:register", "run:code", "run:renew",
+		"run:history", "run:stats", "run:library", "run:server", "run:bind115", "run:request", "run:myrequests",
+		"run:check", "run:search", "run:now", "run:latest", "run:recent", "run:calendar",
+		"run:weekly", "run:monthly", "run:yearly", "run:whois", "run:emby_restart",
+	} {
+		if !strings.Contains(string(helpRaw), want) {
+			t.Fatalf("/help keyboard missing %s: %s", want, helpRaw)
+		}
+	}
+}
