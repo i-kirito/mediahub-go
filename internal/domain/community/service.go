@@ -259,6 +259,7 @@ func WithNotifyReloader(fn func(ctx context.Context, settings map[string]any, bl
 // user inbox/feedback, MOMO code search/unlock/push, and points/checkin domain.
 type Service struct {
 	fbzSync           fbzSyncWorker
+	fbzOrganizer      *fbzOrganizerTrigger
 	resourceRouter    *resources.MultiSourceRouter
 	transferAiying    func(context.Context, string, bool) (map[string]any, error)
 	dbReader          *sql.DB

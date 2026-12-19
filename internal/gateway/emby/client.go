@@ -1377,6 +1377,10 @@ func (c *HTTPClient) newRequest(ctx context.Context, method, path string, query 
 }
 
 func (c *HTTPClient) doRaw(ctx context.Context, method, path string, query url.Values, body any, withAPIKey bool) ([]byte, error) {
+	return c.doRawLimited(ctx, method, path, query, body, withAPIKey, defaultMaxResponseBodyBytes)
+}
+
+func (c *HTTPClient) doRawLimited(ctx context.Context, method, path string, query url.Values, body any, withAPIKey bool, limit int) ([]byte, error) {
 	req, err := c.newRequest(ctx, method, path, query, body, withAPIKey)
 	if err != nil {
 		return nil, err
@@ -1397,11 +1401,11 @@ func (c *HTTPClient) doRaw(ctx context.Context, method, path string, query url.V
 		}
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxResponseBodyBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, fmt.Errorf("emby: read response body: %w", err)
 	}
-	if len(data) > defaultMaxResponseBodyBytes {
+	if len(data) > limit {
 		return nil, errors.New("emby: response body too large")
 	}
 	return data, nil

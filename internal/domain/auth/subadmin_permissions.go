@@ -112,6 +112,7 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/manage/requests/fbz-sync/config", adminOnly: true},
 	{prefix: "/api/manage/requests/fbz-sync/run", pages: []string{"requests_approve"}},
 	{prefix: "/api/manage/requests/fbz-sync/status", pages: []string{"requests_admin", "requests_approve"}},
+	{prefix: "/api/manage/requests/fbz-organizer", adminOnly: true},
 	{prefix: "/api/manage/requests", pages: []string{"requests_admin", "requests_approve"}},
 	{prefix: "/api/manage/feedback", pages: []string{"requests_admin", "requests_approve"}},
 	{prefix: "/api/notify/rules", pages: []string{"settings", "operations", "requests_admin", "requests_approve", "users", "users:view"}},

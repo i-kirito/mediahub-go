@@ -623,6 +623,83 @@ document.addEventListener('keydown', event => {
                 }
             }
         }));
+
+        Alpine.data('fbzOrganizer', () => ({
+            snapshot: null,
+            organizerSettings: { enabled: false, mapping_id: '', debounce_seconds: 30, min_interval_seconds: 60 },
+            mappings: [],
+            organizerBusy: false,
+            organizerMessage: '',
+            statusTimer: null,
+            async organizerAPI(path, payload) {
+                const options = payload === undefined ? { cache: 'no-store' } : {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                };
+                const response = await fetch('/api/manage/requests/fbz-organizer' + path, options);
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.message || 'FBZ 整理请求失败');
+                return data;
+            },
+            async refreshOrganizerStatus() {
+                if (this.organizerBusy) return;
+                const previous = this.snapshot;
+                try {
+                    const current = await this.organizerAPI('/config');
+                    if (this.organizerBusy || this.snapshot !== previous) return;
+                    if (!this.snapshot) this.organizerSettings = { ...current.config };
+                    this.snapshot = current;
+                } catch (error) {
+                    this.organizerMessage = error.message;
+                }
+            },
+            toggleOrganizer(open) {
+                clearInterval(this.statusTimer);
+                if (!open) return;
+                this.refreshOrganizerStatus();
+                this.refreshMappings();
+                this.statusTimer = setInterval(() => this.refreshOrganizerStatus(), 5000);
+            },
+            destroy() {
+                clearInterval(this.statusTimer);
+            },
+            async refreshMappings() {
+                try {
+                    const data = await this.organizerAPI('/mappings');
+                    this.mappings = data.items;
+                    this.organizerMessage = '';
+                } catch (error) {
+                    this.organizerMessage = error.message;
+                }
+            },
+            async saveOrganizer() {
+                this.organizerBusy = true;
+                try {
+                    this.snapshot = await this.organizerAPI('/config', this.organizerSettings);
+                    this.organizerSettings = { ...this.snapshot.config };
+                    this.organizerMessage = '整理配置已保存';
+                } catch (error) {
+                    this.organizerMessage = error.message;
+                } finally {
+                    this.organizerBusy = false;
+                }
+            },
+            async scanOrganizer() {
+                this.organizerBusy = true;
+                try {
+                    const result = await this.organizerAPI('/scan', {});
+                    this.organizerMessage = '已提交整理任务 ' + result.job_id;
+                } catch (error) {
+                    this.organizerMessage = error.message;
+                } finally {
+                    this.organizerBusy = false;
+                    await this.refreshOrganizerStatus();
+                }
+            },
+            organizerTime(value) {
+                return timeLabel(value);
+            }
+        }));
     });
 
     document.addEventListener('alpine:init', () => {

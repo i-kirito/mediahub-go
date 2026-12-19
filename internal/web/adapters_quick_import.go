@@ -106,7 +106,7 @@ func (a *QuickImportDriveAdapter) TransferShare(ctx context.Context, req communi
 	if a == nil || a.client == nil {
 		return community.QuickTransferResult{}, cloud115.ErrNotConfigured
 	}
-	result, err := a.client.TransferShare(ctx, cloud115.TransferShareRequest{
+	result, err := a.client.TransferShare(cloud115.WithTransferSource(ctx, "quick_import"), cloud115.TransferShareRequest{
 		ShareCode:   req.ShareCode,
 		ReceiveCode: req.ReceiveCode,
 		TargetCID:   req.TargetCID,

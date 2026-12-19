@@ -294,7 +294,7 @@ func (h *wecomCallback) transfer(ctx context.Context, corpID string, link wecom1
 		out, err = h.drive.TransferCloud115Offline(linkCtx, plugins.Cloud115OfflineRequest{URL: link.url, TargetCID: cid})
 	} else {
 		rebuild := false
-		out, err = h.drive.TransferCloud115Link(linkCtx, plugins.Cloud115TransferRequest{
+		out, err = h.drive.TransferCloud115Link(cloud115.WithTransferSource(linkCtx, "wecom"), plugins.Cloud115TransferRequest{
 			ShareURL: link.url, Passcode: link.passcode, TargetCID: cid, RebuildSTRM: &rebuild,
 		})
 	}

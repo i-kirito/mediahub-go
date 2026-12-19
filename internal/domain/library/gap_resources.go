@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/cloud115"
 )
 
 type AiyingTransfers interface {
@@ -218,7 +219,7 @@ func aiyingTransferKey(candidate resources.TransferCandidate) string {
 }
 
 func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request, slug, title, searchKeyword string, dryRun bool, tmdbID int64, season int, markRequestPending bool) {
-	data, err := s.TransferAiyingResource(r.Context(), slug, dryRun)
+	data, err := s.TransferAiyingResource(cloud115.WithTransferSource(r.Context(), "gap_manual"), slug, dryRun)
 	if err != nil {
 		s.sendTransferNotice(r.Context(), "爱影 115", title, searchKeyword, season, false, err.Error())
 		writeJSON(w, http.StatusConflict, map[string]any{"status": "error", "message": err.Error()})

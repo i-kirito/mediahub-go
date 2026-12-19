@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/throttle"
 )
@@ -915,6 +916,9 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 	}
 	if err := s.throttle.Acquire(ctx); err != nil {
 		return nil, err
+	}
+	if req.DryRun != nil && !*req.DryRun && s.IsCloud115DryRun(ctx) {
+		ctx = cloud115.WithoutTransferNotification(ctx)
 	}
 	res, err := s.cloud115.TransferShare(ctx, shareURL, strings.TrimSpace(req.Passcode), targetCID)
 	if err != nil {

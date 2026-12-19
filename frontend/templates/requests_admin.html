@@ -266,6 +266,13 @@
                     <span>同步配置</span>
                     <i class="fa-solid fa-chevron-down text-[9px] transition-transform" :class="openPanel === 'config' ? 'rotate-180' : ''"></i>
                 </button>
+                <button type="button" @click="togglePanel('organizer')"
+                        class="ra-fbz-btn"
+                        :class="openPanel === 'organizer' ? 'is-open' : ''">
+                    <i class="fa-solid fa-folder-tree text-[10px]"></i>
+                    <span>自动整理</span>
+                    <i class="fa-solid fa-chevron-down text-[9px] transition-transform" :class="openPanel === 'organizer' ? 'rotate-180' : ''"></i>
+                </button>
                 {% endif %}
                 <button type="button" @click="togglePanel('history')"
                         class="ra-fbz-btn"
@@ -315,6 +322,90 @@
                     </button>
                 </div>
             </form>
+        </div>
+        {% endif %}
+
+        {% if is_admin %}
+        <div x-data="fbzOrganizer"
+             x-init="$watch(() => openPanel === 'organizer' && viewMode === 'request', open => toggleOrganizer(open))"
+             x-show="openPanel === 'organizer'"
+             x-transition
+             class="mt-3 pt-3 border-t border-gray-100 dark:border-white/5 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-bold text-gray-900 dark:text-white">115 转存后自动触发 FBZ 整理</span>
+                <label class="ra-channel-chip" x-show="snapshot">
+                    <input type="checkbox" x-model="organizerSettings.enabled" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
+                    <span>启用自动整理</span>
+                </label>
+            </div>
+            <form x-show="snapshot" @submit.prevent="saveOrganizer()" class="space-y-3">
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <label class="grid gap-1 col-span-2">
+                        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">FBZ 整理映射</span>
+                        <select x-model="organizerSettings.mapping_id" class="ra-select w-full">
+                            <option value="">自动选择唯一已启用的 115 映射</option>
+                            <template x-if="organizerSettings.mapping_id && !mappings.some(mapping => mapping.id === organizerSettings.mapping_id)">
+                                <option :value="organizerSettings.mapping_id" :selected="true" x-text="organizerSettings.mapping_id"></option>
+                            </template>
+                            <template x-for="mapping in mappings" :key="mapping.id">
+                                <option :value="mapping.id" :selected="mapping.id === organizerSettings.mapping_id" x-text="(mapping.name || mapping.id) + ' · ' + mapping.sourceMode + (mapping.enabled ? '' : '（已停用）')"></option>
+                            </template>
+                        </select>
+                    </label>
+                    <label class="grid gap-1">
+                        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">防抖秒数（5-300）</span>
+                        <input type="number" min="5" max="300" required x-model.number="organizerSettings.debounce_seconds"
+                               class="ra-search-input ra-input-plain font-mono font-bold">
+                    </label>
+                    <label class="grid gap-1">
+                        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">最小间隔秒数（30-3600）</span>
+                        <input type="number" min="30" max="3600" required x-model.number="organizerSettings.min_interval_seconds"
+                               class="ra-search-input ra-input-plain font-mono font-bold">
+                    </label>
+                </div>
+                <div class="flex flex-wrap items-center justify-end gap-1.5">
+                    <button type="button" @click="refreshMappings()" :disabled="organizerBusy" class="ra-fbz-btn ra-btn-sm">
+                        <i class="fa-solid fa-rotate text-[11px]"></i>
+                        <span>刷新映射</span>
+                    </button>
+                    <button type="button" @click="scanOrganizer()" :disabled="organizerBusy || organizerSettings.mapping_id !== snapshot?.config.mapping_id" class="ra-fbz-btn ra-btn-sm">
+                        <i class="fa-solid fa-bolt text-[11px] text-amber-500"></i>
+                        <span>立即触发整理</span>
+                    </button>
+                    <button type="submit" :disabled="organizerBusy" class="ra-fbz-btn ra-fbz-btn--primary ra-btn-sm">
+                        <i class="fa-solid fa-floppy-disk text-[11px]"></i>
+                        <span>保存整理配置</span>
+                    </button>
+                </div>
+            </form>
+            <dl x-show="snapshot" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
+                    <dt class="text-[11px] text-gray-400">最近入队</dt>
+                    <dd class="font-mono font-bold text-gray-800 dark:text-gray-100 mt-0.5 truncate" x-text="organizerTime(snapshot?.last_triggered_at)"></dd>
+                </div>
+                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
+                    <dt class="text-[11px] text-gray-400">最近任务 ID</dt>
+                    <dd class="font-mono font-bold text-gray-800 dark:text-gray-100 mt-0.5 break-all" x-text="snapshot?.last_job_id || '—'"></dd>
+                </div>
+                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
+                    <dt class="text-[11px] text-gray-400">最近触发来源</dt>
+                    <dd class="font-bold text-gray-800 dark:text-gray-100 mt-0.5 truncate" x-text="snapshot?.last_source || '—'"></dd>
+                </div>
+                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
+                    <dt class="text-[11px] text-gray-400">等待合并转存</dt>
+                    <dd class="font-mono font-bold text-indigo-600 dark:text-indigo-400 mt-0.5" x-text="snapshot?.pending_events ?? 0"></dd>
+                </div>
+                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
+                    <dt class="text-[11px] text-gray-400">下次触发</dt>
+                    <dd class="font-mono font-bold text-gray-800 dark:text-gray-100 mt-0.5 truncate" x-text="organizerTime(snapshot?.next_trigger_at)"></dd>
+                </div>
+                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
+                    <dt class="text-[11px] text-gray-400">最近错误</dt>
+                    <dd class="font-medium text-amber-600 dark:text-amber-400 mt-0.5 truncate" :title="snapshot?.last_error || ''" x-text="snapshot?.last_error || '—'"></dd>
+                </div>
+            </dl>
+            <p x-show="organizerMessage" x-text="organizerMessage" role="status"
+               class="px-3 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 text-xs font-medium text-indigo-700 dark:text-indigo-300"></p>
         </div>
         {% endif %}
 
@@ -1407,6 +1498,6 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v=20261220-perf-v2"></script>
+<script src="/static/js/requests-admin.js?v=20261220-perf-v3-fbz-organizer"></script>
 <script src="/static/js/request-ai-assistant.js?v=request-ai-v1.1.2-multisource"></script>
 {% endblock %}

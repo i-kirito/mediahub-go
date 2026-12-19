@@ -34,6 +34,20 @@ func (s *Service) mountFBZSyncRoutes(r chi.Router) {
 	})
 }
 
+func (s *Service) requireFBZAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := s.requirePrincipal(w, r)
+		if !ok {
+			return
+		}
+		if !p.IsAdmin() {
+			writeErrorJSON(w, http.StatusForbidden, "forbidden", "需要管理员权限")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Service) handleFBZSyncConfig(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.fbzConfig(r.Context())
 	if err != nil {

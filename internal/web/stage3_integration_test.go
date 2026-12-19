@@ -50,7 +50,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 
-	var destructiveCalls atomic.Int64
+	var destructiveCalls, organizerScans atomic.Int64
 
 	// 1. Mock legacy upstream (:10307)
 	legacyUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,6 +72,11 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 				"ServerName": "ShadowEmby",
 				"Version":    "4.8.10.0",
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/admin/organizer/mappings":
+			_, _ = w.Write([]byte(`{"items":[{"id":"intake","name":"115 入库","sourceMode":"cloud115","sourcePath":"private-intake-path","enabled":true}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/admin/organizer/mappings/intake/scan":
+			organizerScans.Add(1)
+			_, _ = w.Write([]byte(`{"job":{"id":"scan-1","status":"queued"}}`))
 		case r.URL.Path == "/System/Restart":
 			destructiveCalls.Add(1)
 			w.WriteHeader(http.StatusInternalServerError)
@@ -367,6 +372,10 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	if err := communitySvc.EnsureSchema(ctx); err != nil {
 		t.Fatalf("community EnsureSchema: %v", err)
 	}
+	var organizerDryRun atomic.Bool
+	organizerDryRun.Store(true)
+	communitySvc.StartFBZOrganizer(ctx, embyClient, func(context.Context) bool { return organizerDryRun.Load() })
+	defer communitySvc.StopFBZOrganizer()
 
 	pluginsSvc := plugins.NewService(
 		plugins.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
@@ -398,7 +407,10 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		t.Fatalf("sysops EnsureSchema: %v", err)
 	}
 
-	templateEngine := NewTemplateEngine(TemplateEngineOptions{AppVersion: "2.0.0-stage3"})
+	templateEngine := NewTemplateEngine(TemplateEngineOptions{
+		AppVersion:   "2.0.0-stage3",
+		TemplateDirs: []string{filepath.Join("..", "..", "frontend", "templates")},
+	})
 	strangler, err := NewStranglerProxy(cfg.LegacyUpstream, NewTakeoverPolicy(cfg.TakeoverPrefixes), logger)
 	if err != nil {
 		t.Fatalf("NewStranglerProxy: %v", err)
@@ -611,11 +623,16 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		"/api/routes",
 		"/api/bot/settings",
 		"/api/115-playback-guard",
+		"/api/manage/requests/fbz-organizer/config",
+		"/api/manage/requests/fbz-organizer/mappings",
 	} {
 		rr := doSub(http.MethodGet, path, "")
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("mediahub GET %s expected 403, got %d (%s)", path, rr.Code, rr.Body.String())
 		}
+	}
+	if rr := doSub(http.MethodPost, "/api/manage/requests/fbz-organizer/scan", `{}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("mediahub POST /api/manage/requests/fbz-organizer/scan expected 403, got %d", rr.Code)
 	}
 	if rr := doSub(http.MethodPost, "/api/settings", `{}`); rr.Code != http.StatusForbidden {
 		t.Fatalf("mediahub POST /api/settings expected 403, got %d", rr.Code)
@@ -695,17 +712,27 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		t.Fatalf("expected 403 CSRF block, got %d (%s)", csrfRR.Code, csrfRR.Body.String())
 	}
 
-	const fbzSyncBase = "/api/manage/requests/fbz-sync"
+	const fbzBase = "/api/manage/requests/fbz-"
 	for _, route := range []struct {
 		method string
 		path   string
 		body   string
+		admin  int
+		verify string
 	}{
-		{http.MethodGet, "/config", ""},
-		{http.MethodGet, "/status", ""},
-		{http.MethodPost, "/config", `{"enabled":false}`},
-		{http.MethodPost, "/run", `{"dry_run":true}`},
+		{http.MethodGet, "sync/config", "", http.StatusOK, ""},
+		{http.MethodGet, "sync/status", "", http.StatusOK, ""},
+		{http.MethodPost, "sync/config", `{"enabled":false}`, http.StatusOK, ""},
+		{http.MethodPost, "sync/run", `{"dry_run":true}`, http.StatusOK, ""},
+		{http.MethodGet, "organizer/config", "", http.StatusOK, `"enabled":false`},
+		{http.MethodGet, "organizer/mappings", "", http.StatusOK, `"id":"intake"`},
+		{http.MethodPost, "organizer/config", `{"mapping_id":"../other"}`, http.StatusBadRequest, ""},
+		{http.MethodPost, "organizer/config", `{"mapping_id":"intake","debounce_seconds":5,"min_interval_seconds":30}`, http.StatusOK, `"mapping_id":"intake"`},
+		{http.MethodPost, "organizer/scan", "{}", http.StatusConflict, ""},
+		{http.MethodPost, "organizer/scan", "{}", http.StatusOK, `"job_id":"scan-1"`},
+		{http.MethodGet, "organizer/config", "", http.StatusOK, `"last_job_id":"scan-1"`},
 	} {
+		organizerDryRun.Store(route.path != "organizer/scan" || route.admin != http.StatusOK)
 		for _, test := range []struct {
 			name   string
 			router http.Handler
@@ -713,16 +740,20 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 			origin string
 			want   int
 		}{
-			{"admin", mainHandler, adminCookie, "http://127.0.0.1:10317", http.StatusOK},
-			{"anonymous", mainHandler, nil, "http://127.0.0.1:10317", http.StatusUnauthorized},
-			{"non-admin", mainHandler, userCookie, "http://127.0.0.1:10317", http.StatusForbidden},
-			{"portal", portalHandler, adminCookie, "http://127.0.0.1:10317", http.StatusNotFound},
+			{"admin", mainHandler, adminCookie, "http://127.0.0.1:10307", route.admin},
+			{"anonymous", mainHandler, nil, "http://127.0.0.1:10307", http.StatusUnauthorized},
+			{"non-admin", mainHandler, userCookie, "http://127.0.0.1:10307", http.StatusForbidden},
+			{"portal", portalHandler, adminCookie, "http://127.0.0.1:10308", http.StatusNotFound},
 			{"cross-origin", mainHandler, adminCookie, "https://untrusted.invalid", http.StatusForbidden},
 		} {
 			if route.method == http.MethodGet && test.name == "cross-origin" {
 				continue
 			}
-			req := httptest.NewRequest(route.method, "http://127.0.0.1:10317"+fbzSyncBase+route.path, strings.NewReader(route.body))
+			host := "http://127.0.0.1:10307"
+			if test.name == "portal" {
+				host = "http://127.0.0.1:10308"
+			}
+			req := httptest.NewRequest(route.method, host+fbzBase+route.path, strings.NewReader(route.body))
 			req.Header.Set("Origin", test.origin)
 			if test.cookie != nil {
 				req.AddCookie(test.cookie)
@@ -730,8 +761,47 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 			rec := httptest.NewRecorder()
 			test.router.ServeHTTP(rec, req)
 			if rec.Code != test.want {
-				t.Fatalf("FBZ sync %s %s %s: got %d want %d, %s", test.name, route.method, route.path, rec.Code, test.want, rec.Body)
+				t.Fatalf("FBZ %s %s %s: got %d want %d, %s", test.name, route.method, route.path, rec.Code, test.want, rec.Body)
 			}
+			if test.name == "admin" && !strings.Contains(rec.Body.String(), route.verify) {
+				t.Fatalf("FBZ %s missing %s: %s", route.path, route.verify, rec.Body)
+			}
+			if route.path == "organizer/mappings" && strings.Contains(rec.Body.String(), "private-intake-path") {
+				t.Fatalf("FBZ mapping leaked its source path: %s", rec.Body)
+			}
+		}
+	}
+	if organizerScans.Load() != 1 {
+		t.Fatalf("expected exactly one authorized live organizer scan, got %d", organizerScans.Load())
+	}
+	restarted := community.NewService(community.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer))
+	restarted.StartFBZOrganizer(ctx, embyClient, func(context.Context) bool { return true })
+	defer restarted.StopFBZOrganizer()
+	restartedDeps := deps
+	restartedDeps.Community = restarted
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10307"+fbzBase+"organizer/config", nil)
+	req.AddCookie(adminCookie)
+	restartedConfig := httptest.NewRecorder()
+	NewMainHandler(restartedDeps).ServeHTTP(restartedConfig, req)
+	if restartedConfig.Code != http.StatusOK || !strings.Contains(restartedConfig.Body.String(),
+		`"config":{"enabled":false,"mapping_id":"intake","debounce_seconds":5,"min_interval_seconds":30}`) {
+		t.Fatalf("organizer config did not survive restart: %d %s", restartedConfig.Code, restartedConfig.Body)
+	}
+	pageReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:10307/requests_admin", nil)
+	pageReq.RemoteAddr = "127.0.0.1:50000"
+	pageReq.Header.Set("Accept", "text/html")
+	pageReq.AddCookie(adminCookie)
+	page := httptest.NewRecorder()
+	mainHandler.ServeHTTP(page, pageReq)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "115 转存后自动触发 FBZ 整理") {
+		t.Fatalf("admin organizer settings did not render: %d", page.Code)
+	}
+	for _, option := range []string{
+		`<option :value="organizerSettings.mapping_id" :selected="true"`,
+		`<option :value="mapping.id" :selected="mapping.id === organizerSettings.mapping_id"`,
+	} {
+		if !strings.Contains(page.Body.String(), option) {
+			t.Errorf("admin organizer mapping option missing selection binding: %s", option)
 		}
 	}
 

@@ -58,6 +58,10 @@ func TestSubAdminRoutePermissionMapping(t *testing.T) {
 		{http.MethodPost, "/api/manage/requests/fbz-sync/config", false, nil, ""},
 		{http.MethodPost, "/api/manage/requests/fbz-sync/run", true, []string{"requests_approve"}, "edit"},
 		{http.MethodGet, "/api/manage/requests/fbz-sync/status", true, []string{"requests_admin", "requests_approve"}, "view"},
+		{http.MethodGet, "/api/manage/requests/fbz-organizer/config", false, nil, ""},
+		{http.MethodPost, "/api/manage/requests/fbz-organizer/config", false, nil, ""},
+		{http.MethodGet, "/api/manage/requests/fbz-organizer/mappings", false, nil, ""},
+		{http.MethodPost, "/api/manage/requests/fbz-organizer/scan", false, nil, ""},
 		{http.MethodPost, "/api/manage/feedback/action", true, []string{"requests_admin", "requests_approve"}, "edit"},
 
 		// Plugins: resource search/transfer surfaces are shared with gaps, the
@@ -169,6 +173,10 @@ func TestSubAdminMediahubPermissionMatrix(t *testing.T) {
 		{http.MethodPost, "/api/manage/requests/fbz-sync/config", false},
 		{http.MethodGet, "/api/manage/requests/fbz-sync/status", true},
 		{http.MethodPost, "/api/manage/requests/fbz-sync/run", true},
+		{http.MethodGet, "/api/manage/requests/fbz-organizer/config", false},
+		{http.MethodPost, "/api/manage/requests/fbz-organizer/config", false},
+		{http.MethodGet, "/api/manage/requests/fbz-organizer/mappings", false},
+		{http.MethodPost, "/api/manage/requests/fbz-organizer/scan", false},
 		{http.MethodGet, "/api/plugins/hdhive/search", true},
 		{http.MethodPost, "/api/plugins/hdhive/transfer", true},
 		{http.MethodGet, "/api/plugins/hdhive/unlock/jobs", true},
