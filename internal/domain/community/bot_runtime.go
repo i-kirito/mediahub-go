@@ -8,11 +8,26 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/gateway/telegram"
 )
+
+// botUsers returns the media server user list, preferring the short-lived cache
+// so one bot reply does not repeat the same round trip.
+func (s *Service) botUsers(ctx context.Context) ([]emby.User, error) {
+	if s == nil || s.botEmby == nil {
+		return nil, nil
+	}
+	if cached, ok := s.botEmby.(interface {
+		GetUsersCached(ctx context.Context) ([]emby.User, error)
+	}); ok {
+		return cached.GetUsersCached(ctx)
+	}
+	return s.botEmby.GetUsers(ctx)
+}
 
 // BotMediaServer is the narrow subset of the Emby/FBZ client needed by the
 // interactive Telegram bot runtime.
@@ -417,9 +432,60 @@ func (s *Service) runBotRuntime(ctx context.Context) {
 				offset = u.UpdateID + 1
 				s.saveBotOffset(ctx, offset)
 			}
-			s.processBotUpdate(ctx, api, cfg, u)
+			s.dispatchBotUpdateAsync(ctx, api, cfg, u)
 		}
 	}
+}
+
+// dispatchBotUpdateAsync handles updates concurrently so one slow command does
+// not delay everyone else's replies. Updates from the same user are serialized
+// to keep the multi-step state machine (register/password flows) in order.
+func (s *Service) dispatchBotUpdateAsync(ctx context.Context, api BotTelegramAPI, cfg map[string]any, u telegram.Update) {
+	if s == nil {
+		return
+	}
+	key := botUpdateLockKey(u)
+	unlock := s.lockBotUser(key)
+	s.botWG.Add(1)
+	go func() {
+		defer s.botWG.Done()
+		defer unlock()
+		defer func() {
+			if r := recover(); r != nil && s.logger != nil {
+				s.logger.WarnRateLimited(ctx, "bot:dispatch:panic", "处理 Telegram 更新时发生异常")
+			}
+		}()
+		s.processBotUpdate(ctx, api, cfg, u)
+	}()
+}
+
+// botUpdateLockKey identifies the chat/person an update belongs to.
+func botUpdateLockKey(u telegram.Update) string {
+	if u.CallbackQuery != nil {
+		return "cb:" + strconv.FormatInt(u.CallbackQuery.From.ID, 10)
+	}
+	if u.Message != nil {
+		if u.Message.From != nil {
+			return "u:" + strconv.FormatInt(u.Message.From.ID, 10)
+		}
+		return "c:" + strconv.FormatInt(u.Message.Chat.ID, 10)
+	}
+	return "default"
+}
+
+func (s *Service) lockBotUser(key string) func() {
+	s.botUserLocksMu.Lock()
+	if s.botUserLocks == nil {
+		s.botUserLocks = make(map[string]*sync.Mutex)
+	}
+	mu := s.botUserLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.botUserLocks[key] = mu
+	}
+	s.botUserLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 // waitBotReload waits for d, the bot reload signal, or ctx cancellation.

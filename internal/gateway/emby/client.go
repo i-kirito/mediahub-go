@@ -167,6 +167,11 @@ type HTTPClient struct {
 	userViewOrder        []string
 	userViewOrderFetched bool
 	userViewOrderAt      time.Time
+
+	usersCacheMu  sync.RWMutex
+	usersCache    []User
+	usersCacheAt  time.Time
+	usersCacheTTL time.Duration
 }
 
 // Compile-time check that HTTPClient implements Client.
@@ -589,6 +594,40 @@ func (c *HTTPClient) GetAdminUsers(ctx context.Context) ([]AdminUser, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// usersCacheWindow bounds how long GetUsersCached reuses the user list. Bot
+// commands hit the media server several times per reply, so a short cache
+// removes most of the round trips without hiding account changes for long.
+const usersCacheWindow = 2 * time.Minute
+
+// GetUsersCached is GetUsers with a short TTL cache.
+func (c *HTTPClient) GetUsersCached(ctx context.Context) ([]User, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	ttl := c.usersCacheTTL
+	if ttl <= 0 {
+		ttl = usersCacheWindow
+	}
+	now := c.nowFn()
+	c.usersCacheMu.RLock()
+	if len(c.usersCache) > 0 && now.Sub(c.usersCacheAt) < ttl {
+		cached := c.usersCache
+		c.usersCacheMu.RUnlock()
+		return cached, nil
+	}
+	c.usersCacheMu.RUnlock()
+
+	users, err := c.GetUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.usersCacheMu.Lock()
+	c.usersCache = users
+	c.usersCacheAt = now
+	c.usersCacheMu.Unlock()
+	return users, nil
 }
 
 // GetUserByID retrieves a single Emby user via GET /Users/{userID}.

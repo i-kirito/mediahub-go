@@ -146,7 +146,15 @@ func (a *BotAnalyticsAdapter) mediaServerHistory(ctx context.Context, username s
 	if name == "" {
 		return nil, 0, false
 	}
-	users, err := a.media.GetUsers(ctx)
+	var users []emby.User
+	var err error
+	if cached, ok := a.media.(interface {
+		GetUsersCached(ctx context.Context) ([]emby.User, error)
+	}); ok {
+		users, err = cached.GetUsersCached(ctx)
+	} else {
+		users, err = a.media.GetUsers(ctx)
+	}
 	if err != nil {
 		return nil, 0, false
 	}

@@ -299,7 +299,7 @@ func (s *Service) botMediaServerUserID(ctx context.Context, username string) str
 	if name == "" {
 		return ""
 	}
-	users, err := s.botEmby.GetUsers(ctx)
+	users, err := s.botUsers(ctx)
 	if err != nil {
 		return ""
 	}
@@ -328,7 +328,7 @@ func (s *Service) botMediaServerExpiry(ctx context.Context, username string) (st
 	if !ok {
 		return "", false
 	}
-	users, err := s.botEmby.GetUsers(ctx)
+	users, err := s.botUsers(ctx)
 	if err != nil {
 		return "", false
 	}
@@ -2527,7 +2527,7 @@ func (s *Service) cmdBotWhois(ctx context.Context, api BotTelegramAPI, cfg map[s
 	}
 	var embyUser *emby.User
 	if s.botEmby != nil && s.botEmby.Configured() {
-		if users, err := s.botEmby.GetUsers(ctx); err == nil {
+		if users, err := s.botUsers(ctx); err == nil {
 			for i := range users {
 				if strings.EqualFold(strings.TrimSpace(users[i].Name), name) {
 					u := users[i]
