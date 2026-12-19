@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -67,6 +68,14 @@ type fbzSyncRun struct {
 	Error       string    `json:"error,omitempty"`
 }
 
+const fbzArrivalCapacity = 64
+
+type fbzLibraryArrival struct {
+	mediaType string
+	tmdbID    int64
+	title     string
+}
+
 type fbzSyncWorker struct {
 	client      FBZRequestsClient
 	transfer    func(context.Context, map[string]any) (map[string]any, error)
@@ -77,14 +86,17 @@ type fbzSyncWorker struct {
 	runMu sync.Mutex
 	mu    sync.Mutex
 	// Cancellation and completion also cover runs initiated by handlers.
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	wake    chan struct{}
-	stopped bool
-	running bool
-	last    time.Time
-	next    time.Time
+	ctx             context.Context
+	cancel          context.CancelFunc
+	done            chan struct{}
+	wake            chan struct{}
+	stopped         bool
+	running         bool
+	last            time.Time
+	next            time.Time
+	arrivals        chan fbzLibraryArrival
+	arrivalsDone    chan struct{}
+	pendingArrivals map[fbzLibraryArrival]struct{}
 }
 
 var errFBZSyncBusy = errors.New("FBZ 同步正在运行")
@@ -106,20 +118,26 @@ func (s *Service) StartFBZRequestSync(parent context.Context) {
 	w.ctx, w.cancel = context.WithCancel(parent)
 	w.done, w.wake = make(chan struct{}), make(chan struct{}, 1)
 	w.stopped = false
+	w.arrivals, w.arrivalsDone = make(chan fbzLibraryArrival, fbzArrivalCapacity), make(chan struct{})
+	w.pendingArrivals = make(map[fbzLibraryArrival]struct{})
 	go s.fbzSyncSchedule(w.ctx, w.done, w.wake)
+	go s.consumeFBZLibraryArrivals(w.ctx, w.arrivals, w.arrivalsDone)
 }
 
 func (s *Service) StopFBZRequestSync() {
 	w := &s.fbzSync
 	w.mu.Lock()
 	w.stopped = true
-	done := w.done
+	done, arrivalsDone := w.done, w.arrivalsDone
 	if w.cancel != nil {
 		w.cancel()
 	}
 	w.mu.Unlock()
 	if done != nil {
 		<-done
+	}
+	if arrivalsDone != nil {
+		<-arrivalsDone
 	}
 	w.runMu.Lock()
 	w.runMu.Unlock()
@@ -150,7 +168,7 @@ func (s *Service) fbzSyncSchedule(ctx context.Context, done chan struct{}, wake 
 		case <-wake:
 		case <-tick:
 			if err == nil {
-				_, _ = s.runFBZSync(ctx, false, "scheduled", 0, "")
+				_, _ = s.runFBZSync(ctx, false, "scheduled", fbzLibraryArrival{})
 			}
 		}
 		if timer != nil {
@@ -172,14 +190,16 @@ func (s *Service) fbzDryRun(ctx context.Context) bool {
 	return s.dryRun || (w.cloudDryRun != nil && w.cloudDryRun(ctx))
 }
 
-func (s *Service) beginFBZOperation(ctx context.Context) (context.Context, func(), error) {
+func (s *Service) beginFBZOperation(ctx context.Context, wait bool) (context.Context, func(), error) {
 	w := &s.fbzSync
-	if !w.runMu.TryLock() {
+	if wait {
+		w.runMu.Lock()
+	} else if !w.runMu.TryLock() {
 		return ctx, nil, errFBZSyncBusy
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.stopped {
+	if w.stopped || ctx.Err() != nil {
 		w.runMu.Unlock()
 		return ctx, nil, ErrServiceUnavailable
 	}
@@ -195,8 +215,8 @@ func (s *Service) beginFBZOperation(ctx context.Context) (context.Context, func(
 	}, nil
 }
 
-func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, tmdbID int64, title string) (run fbzSyncRun, err error) {
-	ctx, end, err := s.beginFBZOperation(ctx)
+func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, arrival fbzLibraryArrival) (run fbzSyncRun, err error) {
+	ctx, end, err := s.beginFBZOperation(ctx, trigger == "webhook")
 	if err != nil {
 		return run, err
 	}
@@ -217,9 +237,10 @@ func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, tmdb
 	var webhookTargets []fbzRequestState
 	if trigger == "webhook" {
 		webhookTargets, err = s.readFBZRequests(ctx, `WHERE
-			mediahub_request_id<>0 AND admin_intent='' AND (fbz_status='processing' OR (fbz_status='approved' AND local_status='waiting_library'))
-			AND ((? > 0 AND tmdb_id=?) OR (?=0 AND title=?)) ORDER BY fbz_request_id LIMIT ?`,
-			tmdbID, tmdbID, tmdbID, title, cfg.MaxRequestsPerRun)
+			`+fbzAutomaticTicket+` AND admin_intent='' AND (fbz_status='processing' OR (fbz_status='approved' AND local_status='waiting_library'))
+			AND (?='' OR media_type=?) AND ((? > 0 AND tmdb_id=?) OR (?=0 AND title=? COLLATE NOCASE))
+			ORDER BY fbz_request_id LIMIT ?`, arrival.mediaType, arrival.mediaType,
+			arrival.tmdbID, arrival.tmdbID, arrival.tmdbID, arrival.title, cfg.MaxRequestsPerRun)
 		if err != nil || len(webhookTargets) == 0 {
 			return run, err
 		}
@@ -248,7 +269,11 @@ func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, tmdb
 	}()
 	if dry {
 		states, readErr := s.readFBZRequests(ctx, "ORDER BY fbz_request_id")
-		for _, st := range states {
+		if readErr != nil {
+			return run, readErr
+		}
+		eligible, readErr := s.readFBZRequests(ctx, "WHERE "+fbzAutomaticTicket)
+		for _, st := range eligible {
 			if fbzSearchAllowed(cfg, st, s.nowFn()) {
 				run.Eligible++
 			}
@@ -372,7 +397,7 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 			}
 			continue
 		}
-		if st.AdminIntent == "" && (st.FBZStatus == "approved" || st.FBZStatus == "processing") {
+		if !st.ticketManual && st.AdminIntent == "" && (st.FBZStatus == "approved" || st.FBZStatus == "processing") {
 			active = append(active, st)
 		}
 	}
@@ -637,13 +662,51 @@ func (s *Service) transferFBZCandidate(ctx context.Context, cfg fbzSyncConfig, s
 	return true, nil
 }
 
-// FBZRequestLibraryAdded only reconciles tickets already queued for import.
-func (s *Service) FBZRequestLibraryAdded(ctx context.Context, tmdbID int64, title string) {
-	if tmdbID <= 0 && title == "" {
+// FBZRequestLibraryAdded queues a library reconciliation without using the webhook request context.
+func (s *Service) FBZRequestLibraryAdded(mediaType string, tmdbID int64, title string) {
+	key := fbzLibraryArrival{mediaType: mediaType, tmdbID: max(0, tmdbID)}
+	if key.tmdbID == 0 {
+		key.title = strings.TrimSpace(title)
+		if key.title == "" || len(key.title) > maxFBZTitleBytes {
+			return
+		}
+	}
+	w := &s.fbzSync
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped || w.ctx == nil || w.ctx.Err() != nil || len(w.pendingArrivals) >= fbzArrivalCapacity {
 		return
 	}
-	if _, err := s.runFBZSync(ctx, false, "webhook", max(0, tmdbID), title); err != nil &&
-		!errors.Is(err, errFBZSyncBusy) && !errors.Is(err, ErrServiceUnavailable) && s.logger != nil {
-		s.logger.Warn("FBZ 求片入库对账失败")
+	if _, pending := w.pendingArrivals[key]; pending {
+		return
+	}
+	select {
+	case w.arrivals <- key:
+		w.pendingArrivals[key] = struct{}{}
+	default:
+		// Periodic sync will check requests missed by a full queue.
+	}
+}
+
+func (s *Service) consumeFBZLibraryArrivals(ctx context.Context, arrivals <-chan fbzLibraryArrival, done chan<- struct{}) {
+	defer close(done)
+	defer func() {
+		s.fbzSync.mu.Lock()
+		s.fbzSync.pendingArrivals, s.fbzSync.arrivals = nil, nil
+		s.fbzSync.mu.Unlock()
+	}()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case key := <-arrivals:
+			_, err := s.runFBZSync(ctx, false, "webhook", key)
+			s.fbzSync.mu.Lock()
+			delete(s.fbzSync.pendingArrivals, key)
+			s.fbzSync.mu.Unlock()
+			if err != nil && ctx.Err() == nil && !errors.Is(err, ErrServiceUnavailable) && s.logger != nil {
+				s.logger.Warn("FBZ 求片入库对账失败")
+			}
+		}
 	}
 }

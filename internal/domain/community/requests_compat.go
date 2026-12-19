@@ -395,6 +395,8 @@ func (s *Service) handleAdminRequestsBatch(w http.ResponseWriter, r *http.Reques
 				targetStatus = RequestStatusCompleted
 			case "reject", "rejected", "decline", "3":
 				targetStatus = RequestStatusRejected
+			case "manual", "4":
+				targetStatus = 4
 			case "pending", "reset", "reopen", "0":
 				targetStatus = RequestStatusPending
 			default:

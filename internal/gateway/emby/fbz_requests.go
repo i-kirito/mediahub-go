@@ -41,6 +41,25 @@ type FBZRequest struct {
 	UpdatedAt            string  `json:"updatedAt"`
 }
 
+func (r FBZRequest) ValidID() bool {
+	return fbzRequestID.MatchString(r.ID)
+}
+
+func (r FBZRequest) ValidateMediaScope() error {
+	if r.TMDBID <= 0 || int64(int(r.TMDBID)) != r.TMDBID || (r.MediaType != "movie" && r.MediaType != "tv") {
+		return errors.New("FBZ 求片媒体类型或 TMDB ID 无效")
+	}
+	if len(r.SeasonNumbers) > 100 {
+		return errors.New("FBZ 求片季数超限")
+	}
+	for _, season := range r.SeasonNumbers {
+		if season < 0 || season > 9999 {
+			return errors.New("FBZ 求片季号无效")
+		}
+	}
+	return nil
+}
+
 func (c *HTTPClient) fbzNoRedirect(baseURL string) *HTTPClient {
 	client := *c.httpClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -73,7 +92,7 @@ func (c *HTTPClient) ListFBZRequests(ctx context.Context, statusFilter string) (
 	ids := make(map[string]bool, len(requests))
 	for i := range requests {
 		req := &requests[i]
-		if !fbzRequestID.MatchString(req.ID) || ids[req.ID] {
+		if !req.ValidID() || ids[req.ID] {
 			return nil, errors.New("FBZ 求片 ID 格式无效或重复")
 		}
 		ids[req.ID] = true
@@ -146,11 +165,12 @@ func (c *HTTPClient) FBZRequestMissingSeasons(ctx context.Context, req FBZReques
 	if !c.Configured() {
 		return nil, ErrNotConfigured
 	}
+	if err := req.ValidateMediaScope(); err != nil {
+		return nil, err
+	}
 	kind := "Movie"
 	if req.MediaType == "tv" {
 		kind = "Series"
-	} else if req.MediaType != "movie" {
-		return nil, errors.New("FBZ 求片媒体类型无效")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

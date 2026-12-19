@@ -67,10 +67,17 @@ func (s *Service) handleFBZSyncStatus(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
-	states, err := s.readFBZRequests(ctx, "ORDER BY last_synced_at DESC, fbz_request_id")
+	states, err := s.readFBZRequests(ctx, "ORDER BY last_synced_at DESC, fbz_request_id LIMIT 200")
 	if err != nil {
 		writeDomainError(w, err)
 		return
+	}
+	total := len(states)
+	if len(states) == 200 {
+		if err := s.store.reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM fbz_request_sync_state").Scan(&total); err != nil {
+			writeDomainError(w, err)
+			return
+		}
 	}
 	history, err := s.readFBZHistory(ctx)
 	if err != nil {
@@ -93,7 +100,7 @@ func (s *Service) handleFBZSyncStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"config": cfg, "running": running,
 		"last_run_at": formatSQLiteTime(last), "next_run_at": formatSQLiteTime(next),
-		"total": len(states), "items": states, "history": history})
+		"total": total, "items": states, "history": history})
 }
 
 func (s *Service) handleFBZSyncRun(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +112,7 @@ func (s *Service) handleFBZSyncRun(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", "FBZ 同步请求格式无效")
 		return
 	}
-	run, err := s.runFBZSync(r.Context(), input.DryRun, "manual", 0, "")
+	run, err := s.runFBZSync(r.Context(), input.DryRun, "manual", fbzLibraryArrival{})
 	switch {
 	case errors.Is(err, errFBZSyncBusy):
 		writeErrorJSON(w, http.StatusConflict, "fbz_sync_busy", err.Error())
@@ -133,20 +140,24 @@ func (s *Service) annotateFBZRequests(ctx context.Context, items []MediaRequest)
 		values = append(values, "?")
 		index[reqKey(item.TMDBID, item.Season)] = item
 	}
-	states, err := s.readFBZRequests(ctx, "WHERE mediahub_request_id IN ("+strings.Join(values, ",")+") ORDER BY fbz_request_id", keys...)
+	states, err := s.readFBZRequests(ctx, "WHERE mediahub_request_id IN ("+strings.Join(values, ",")+") AND "+fbzOwnedTicket+" ORDER BY fbz_request_id", keys...)
 	if err != nil {
 		return
 	}
 	for _, st := range states {
 		item := index[reqKey(st.Request.TMDBID, st.ticketSeason)]
-		if item == nil || item.MediaType != st.Request.MediaType {
+		if item == nil || item.ID != st.MediaHubRequestID || item.MediaType != st.Request.MediaType {
 			continue
 		}
 		if item.RequestedBy == "" {
 			item.RequestedBy = item.RequestedByName
 		}
-		item.FBZRequests = append(item.FBZRequests, FBZRequestBadge{ID: st.FBZRequestID, Status: st.FBZStatus,
-			LocalStatus: st.LocalStatus, Seasons: st.Request.SeasonNumbers})
+		badge := FBZRequestBadge{ID: st.FBZRequestID, Status: st.FBZStatus,
+			LocalStatus: st.LocalStatus, Seasons: st.Request.SeasonNumbers, AdminIntent: st.AdminIntent}
+		if st.AdminIntent == "rejected" {
+			badge.RejectReason = st.Request.RejectReason
+		}
+		item.FBZRequests = append(item.FBZRequests, badge)
 	}
 }
 
@@ -155,18 +166,26 @@ var errFBZMirror = errors.New("FBZ 工单回写未完全更新")
 func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, input UpdateRequestStatusInput) (*MediaRequest, error) {
 	status, _ := parseRequestStatus(input.Status)
 	if s.fbzSync.client == nil || !s.store.hasSQL() ||
-		(status != RequestStatusApproved && status != RequestStatusRejected && status != RequestStatusCompleted) {
+		(status != RequestStatusApproved && status != RequestStatusRejected && status != RequestStatusCompleted && status != 4) {
 		return s.UpdateRequestStatus(ctx, rawID, input)
 	}
-	where := "WHERE mediahub_request_id=?"
-	args := []any{strings.TrimSpace(rawID)}
+	var where string
+	var args []any
 	if tmdb, season, ok := strings.Cut(rawID, ":"); ok {
-		where = "WHERE tmdb_id=? AND ticket_season=?"
-		args = []any{strings.TrimSpace(tmdb), strings.TrimSpace(season)}
-	} else if id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64); err == nil {
-		where += " AND tmdb_id=(SELECT tmdb_id FROM media_requests WHERE rowid=?)"
-		args = append(args, id)
+		id, idErr := strconv.ParseInt(strings.TrimSpace(tmdb), 10, 64)
+		seasonNumber, seasonErr := strconv.Atoi(strings.TrimSpace(season))
+		if idErr != nil || seasonErr != nil || id <= 0 || seasonNumber < 0 {
+			return nil, ErrInvalidArgument
+		}
+		where, args = "WHERE tmdb_id=? AND ticket_season=?", []any{id, seasonNumber}
+	} else {
+		id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
+		if err != nil || id <= 0 {
+			return nil, ErrInvalidArgument
+		}
+		where, args = "WHERE mediahub_request_id=?", []any{id}
 	}
+	where += " AND " + fbzOwnedTicket
 	states, err := s.readFBZRequests(ctx, where, args...)
 	if err != nil {
 		return nil, err
@@ -181,7 +200,7 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 	if !cfg.Enabled || s.fbzDryRun(ctx) {
 		return s.UpdateRequestStatus(ctx, rawID, input)
 	}
-	ctx, end, err := s.beginFBZOperation(ctx)
+	ctx, end, err := s.beginFBZOperation(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -190,16 +209,13 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 	if err != nil {
 		return nil, err
 	}
-	updated, err := s.UpdateRequestStatus(ctx, rawID, input)
-	if err != nil {
-		return updated, err
+	if len(states) == 0 || status == 4 {
+		return s.UpdateRequestStatus(ctx, rawID, input)
 	}
 	run := fbzSyncRun{Trigger: "admin", Started: s.nowFn().UTC()}
 	for i := range states {
 		st := &states[i]
-		if st.Request.TMDBID != updated.TMDBID || st.Request.MediaType != updated.MediaType ||
-			st.ticketSeason != updated.Season || st.FBZStatus == "cancelled" ||
-			st.FBZStatus == "rejected" || st.FBZStatus == "fulfilled" {
+		if fbzTerminalStatus(st.FBZStatus) {
 			continue
 		}
 		var action, target string
@@ -215,8 +231,12 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 			}
 		case RequestStatusRejected:
 			action, target = "拒绝", "rejected"
-			st.Request.RejectReason = updated.RejectReason
-			writeFBZ = func() error { return s.fbzSync.client.RejectFBZRequest(ctx, st.FBZRequestID, updated.RejectReason) }
+			reason := strings.TrimSpace(input.RejectReason)
+			if reason == "" && st.AdminIntent == "rejected" {
+				reason = st.Request.RejectReason
+			}
+			st.Request.RejectReason = reason
+			writeFBZ = func() error { return s.fbzSync.client.RejectFBZRequest(ctx, st.FBZRequestID, reason) }
 		case RequestStatusCompleted:
 			action, target = "完成", "fulfilled"
 			writeFBZ = func() error {
@@ -225,13 +245,16 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 		}
 		st.AdminIntent, st.LastError = target, "等待 FBZ 确认管理员操作"
 		if err := s.saveFBZResult(ctx, st); err != nil {
-			return updated, err
+			return nil, fmt.Errorf("%w: %v", errFBZMirror, err)
+		}
+		if st.MediaHubRequestID == 0 {
+			return nil, errFBZMirror
 		}
 		if remoteErr := writeFBZ(); remoteErr != nil {
 			st.LastError = fbzStatusError("回写 FBZ "+action, remoteErr)
 			run.Errors++
 			if err := s.saveFBZActionError(ctx, st); err != nil {
-				return updated, err
+				return nil, fmt.Errorf("%w: %v", errFBZMirror, err)
 			}
 			continue
 		}
@@ -241,20 +264,20 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 		}
 		st.CooldownUntil, st.LastError = "", ""
 		if err := s.saveFBZResult(ctx, st); err != nil {
-			return updated, err
+			return nil, fmt.Errorf("%w: %v", errFBZMirror, err)
 		}
 		run.Synced++
 	}
 	if run.Synced+run.Errors > 0 {
 		run.Finished = s.nowFn().UTC()
 		if err := s.appendFBZHistory(ctx, run); err != nil {
-			return updated, err
+			return nil, fmt.Errorf("%w: %v", errFBZMirror, err)
 		}
 	}
 	if run.Errors > 0 {
-		return updated, fmt.Errorf("%w：%d 条回写失败", errFBZMirror, run.Errors)
+		return nil, fmt.Errorf("%w：%d 条回写失败", errFBZMirror, run.Errors)
 	}
-	return updated, nil
+	return s.store.getRequestByTarget(ctx, states[0].Request.TMDBID, states[0].ticketSeason, "")
 }
 
 func (s *Service) saveFBZActionError(ctx context.Context, st *fbzRequestState) error {

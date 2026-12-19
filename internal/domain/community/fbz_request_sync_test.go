@@ -2,10 +2,12 @@ package community
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"mediahub-go/internal/domain/auth"
+	"mediahub-go/internal/domain/notify"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/platform/db"
@@ -26,6 +29,7 @@ type fbzSyncFixture struct {
 	inLibrary      bool
 	inventoryError error
 	mutationError  error
+	inventory      func(context.Context, emby.FBZRequest) ([]int, error)
 }
 
 func (f *fbzSyncFixture) ListFBZRequests(ctx context.Context, status string) ([]emby.FBZRequest, error) {
@@ -38,8 +42,11 @@ func (f *fbzSyncFixture) ListFBZRequests(ctx context.Context, status string) ([]
 	return f.requests, nil
 }
 
-func (f *fbzSyncFixture) FBZRequestMissingSeasons(_ context.Context, req emby.FBZRequest) ([]int, error) {
+func (f *fbzSyncFixture) FBZRequestMissingSeasons(ctx context.Context, req emby.FBZRequest) ([]int, error) {
 	f.calls = append(f.calls, "inventory "+req.ID)
+	if f.inventory != nil {
+		return f.inventory(ctx, req)
+	}
 	if f.inventoryError != nil || f.inLibrary {
 		return nil, f.inventoryError
 	}
@@ -115,7 +122,7 @@ func fbzState(t *testing.T, s *Service, id string) fbzRequestState {
 
 func runFBZFixture(t *testing.T, s *Service, dry bool) fbzSyncRun {
 	t.Helper()
-	run, err := s.runFBZSync(context.Background(), dry, "manual", 0, "")
+	run, err := s.runFBZSync(context.Background(), dry, "manual", fbzLibraryArrival{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +132,185 @@ func runFBZFixture(t *testing.T, s *Service, dry bool) fbzSyncRun {
 func fbzMovie(id, status string, tmdb int64) emby.FBZRequest {
 	return emby.FBZRequest{ID: id, MediaType: "movie", TMDBID: tmdb, Status: status, Title: "Fixture",
 		Year: 2026, RequesterUsername: "<tester>", PosterURL: "https://image.tmdb.org/t/p/w200/fixture.png"}
+}
+
+func waitForFBZArrivals(t *testing.T, s *Service) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		s.fbzSync.mu.Lock()
+		remaining := len(s.fbzSync.pendingArrivals)
+		s.fbzSync.mu.Unlock()
+		if remaining == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("FBZ arrival worker did not finish")
+}
+
+func TestFBZArrivalWebhookReturnsWhileInventoryIsBlocked(t *testing.T) {
+	s, f, _ := newFBZSyncFixture(t)
+	req := fbzMovie("arrival", "processing", 42)
+	req.MediaType, req.SeasonNumbers = "tv", []int{1}
+	f.requests = []emby.FBZRequest{req}
+	runFBZFixture(t, s, false)
+	entered, canceled := make(chan struct{}), make(chan struct{})
+	f.inventory = func(ctx context.Context, req emby.FBZRequest) ([]int, error) {
+		close(entered)
+		<-ctx.Done()
+		close(canceled)
+		return nil, ctx.Err()
+	}
+	s.StartFBZRequestSync(context.Background())
+	notifyEnabled := false
+	notifySvc := notify.NewEngine(notify.Config{EnableLibraryNotify: &notifyEnabled}, notify.Dependencies{})
+	t.Cleanup(func() { _ = notifySvc.Close(context.Background()) })
+	notifySvc.AttachFBZRequestLibraryAdded(s.FBZRequestLibraryAdded)
+	body := `{"specVersion":"1.0","event":"media.library.digest","metadata":{"kind":"episodes_digest",
+		"tmdbId":42,"seriesTitle":"Fixture","seasonNumber":1,
+		"dedupeKeys":["ep:tmdb:42:s1e1","ep:tmdb:42:s1e2"],"itemIds":["item1","item2"]}}`
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	httpReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhook", strings.NewReader(body)).WithContext(ctx)
+	httpReq.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	responded := make(chan struct{})
+	go func() {
+		notifySvc.Routes().ServeHTTP(rec, httpReq)
+		close(responded)
+	}()
+	select {
+	case <-responded:
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unexpected webhook status %d: %s", rec.Code, rec.Body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("webhook blocked on FBZ inventory")
+	}
+	cancel()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("background reconciliation did not start")
+	}
+
+	select {
+	case <-canceled:
+		t.Fatal("reconciliation was canceled by the webhook request")
+	default:
+	}
+	worker := &s.fbzSync
+	worker.mu.Lock()
+	pending := len(worker.pendingArrivals)
+	worker.mu.Unlock()
+	if pending != 1 {
+		t.Fatalf("one digest should produce one in-flight arrival, got %d", pending)
+	}
+	s.FBZRequestLibraryAdded("tv", 42, "同一部剧")
+	s.FBZRequestLibraryAdded("movie", 42, "另一个媒体类型")
+	for id := int64(100); id < 300; id++ {
+		s.FBZRequestLibraryAdded("tv", id, "")
+	}
+	worker.mu.Lock()
+	pending, buffered := len(worker.pendingArrivals), len(worker.arrivals)
+	_, containsMovie := worker.pendingArrivals[fbzLibraryArrival{mediaType: "movie", tmdbID: 42}]
+	worker.mu.Unlock()
+	if pending != fbzArrivalCapacity || buffered != fbzArrivalCapacity-1 || !containsMovie {
+		t.Fatalf("queue bounds or media identity failed: pending=%d buffered=%d movie=%t", pending, buffered, containsMovie)
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		s.StopFBZRequestSync()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stop did not cancel and join the FBZ arrival worker")
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Fatal("FBZ inventory was not canceled at shutdown")
+	}
+	s.FBZRequestLibraryAdded("tv", 42, "")
+	waitForFBZArrivals(t, s)
+}
+
+func TestFBZSyncIsolatesExistingAndPreviouslyLinkedPortalTickets(t *testing.T) {
+	s, f, _ := newFBZSyncFixture(t)
+	ctx := context.Background()
+	f.requests = []emby.FBZRequest{fbzMovie("old-link", "pending", 1)}
+	runFBZFixture(t, s, false)
+	// Simulate a persisted link from the affected version and a normal quick-import ticket.
+	if _, err := s.store.writer.ExecContext(ctx, `UPDATE media_requests SET fbz_native=0, status=4, title='Quick import' WHERE tmdb_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.writer.ExecContext(ctx, `INSERT INTO media_requests(tmdb_id,title,status) VALUES (2,'Portal',4)`); err != nil {
+		t.Fatal(err)
+	}
+	f.calls = nil
+	for _, rawID := range []string{"1:0", strconv.FormatInt(fbzState(t, s, "old-link").MediaHubRequestID, 10)} {
+		if _, err := s.adminUpdateRequestStatus(ctx, rawID, UpdateRequestStatusInput{Status: RequestStatusApproved}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("ordinary portal approval wrote to FBZ: %v", f.calls)
+	}
+	if _, err := s.UpdateRequestStatus(ctx, "1:0", UpdateRequestStatusInput{Status: 4}); err != nil {
+		t.Fatal(err)
+	}
+	f.requests[0].Status = "cancelled"
+	f.requests = append(f.requests, fbzMovie("new-conflict", "processing", 2))
+	f.inLibrary = true
+	if run := runFBZFixture(t, s, false); run.Errors != 2 || !reflect.DeepEqual(f.calls, []string{"list"}) {
+		t.Fatalf("conflicting ticket had side effects: run=%+v calls=%v", run, f.calls)
+	}
+	for i, title := range []string{"Quick import", "Portal"} {
+		st := fbzState(t, s, f.requests[i].ID)
+		ticket, err := s.store.getRequestByTarget(ctx, int64(i+1), 0, "")
+		if err != nil || ticket.Status != 4 || ticket.Title != title || st.MediaHubRequestID != 0 || st.LastError != fbzTicketSourceConflict {
+			t.Fatalf("ticket=%+v state=%+v err=%v", ticket, st, err)
+		}
+	}
+}
+
+func TestFBZSyncPreservesManualAdminStatusUntilTerminal(t *testing.T) {
+	s, f, _ := newFBZSyncFixture(t)
+	ctx := context.Background()
+	f.requests = []emby.FBZRequest{fbzMovie("manual", "pending", 1)}
+	runFBZFixture(t, s, false)
+	router := chi.NewRouter()
+	s.MountAdminRoutes(router)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/manage/requests/batch",
+		strings.NewReader(`{"ids":["1:0"],"action":"manual"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manual action status=%d body=%s", rec.Code, rec.Body)
+	}
+	s.AttachResourceRouter(&resources.MultiSourceRouter{Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+		t.Fatal("auto search ran after manual takeover")
+		return nil, nil
+	}}, nil)
+	f.inLibrary = true
+	for _, status := range []string{"pending", "approved", "processing", "fulfilled"} {
+		f.requests[0].Status = status
+		runFBZFixture(t, s, false)
+		want := 4
+		if status == "fulfilled" {
+			want = RequestStatusCompleted
+		}
+		ticket, err := s.store.getRequestByTarget(ctx, 1, 0, "")
+		if err != nil || ticket.Status != want {
+			t.Fatalf("FBZ %s: ticket=%+v err=%v want status=%d", status, ticket, err, want)
+		}
+	}
+	if !reflect.DeepEqual(f.calls, []string{"list", "list", "list", "list", "list"}) {
+		t.Fatalf("manual takeover reached upstream automation: %v", f.calls)
+	}
 }
 
 func TestFBZRequestSyncLifecycleAndWebhook(t *testing.T) {
@@ -176,7 +362,9 @@ func TestFBZRequestSyncLifecycleAndWebhook(t *testing.T) {
 		t.Fatalf("repeated during cooldown: search=%v notify=%v", searched, notices)
 	}
 	f.inLibrary = true
-	s.FBZRequestLibraryAdded(ctx, 2, "Fixture")
+	s.StartFBZRequestSync(ctx)
+	s.FBZRequestLibraryAdded("movie", 2, "Fixture")
+	waitForFBZArrivals(t, s)
 	if got := fbzState(t, s, "approved"); got.LocalStatus != "fulfilled" || got.FBZStatus != "fulfilled" ||
 		len(searched) != 2 || len(notices) != 2 || !strings.HasPrefix(notices[1], "求片已入库：") {
 		t.Fatalf("state=%+v searches=%v notices=%v", got, searched, notices)
@@ -332,7 +520,7 @@ func TestFBZRequestSyncManualAdminAndFailedWrite(t *testing.T) {
 	if run := runFBZFixture(t, s, false); run.Fulfilled != 0 || run.Eligible != 0 {
 		t.Fatalf("automation ran despite a pending admin rejection: %+v", run)
 	}
-	if got := fbzState(t, s, "three"); got.AdminIntent != "rejected" || got.ticketStatus() != RequestStatusRejected {
+	if got := fbzState(t, s, "three"); got.AdminIntent != "rejected" || got.ticketStatus() != RequestStatusApproved {
 		t.Fatalf("did not retain manual intent: %+v", got)
 	}
 }
@@ -344,7 +532,7 @@ func TestFBZRequestSyncTryLockAndStop(t *testing.T) {
 	s.StartFBZRequestSync(ctx)
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.runFBZSync(ctx, false, "manual", 0, "")
+		_, err := s.runFBZSync(ctx, false, "manual", fbzLibraryArrival{})
 		done <- err
 	}()
 	select {
@@ -352,7 +540,7 @@ func TestFBZRequestSyncTryLockAndStop(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("sync did not enter fake FBZ list")
 	}
-	if _, err := s.runFBZSync(ctx, true, "manual", 0, ""); !errors.Is(err, errFBZSyncBusy) {
+	if _, err := s.runFBZSync(ctx, true, "manual", fbzLibraryArrival{}); !errors.Is(err, errFBZSyncBusy) {
 		t.Fatalf("reentrant run err=%v", err)
 	}
 	stopped := make(chan struct{})
@@ -368,7 +556,7 @@ func TestFBZRequestSyncTryLockAndStop(t *testing.T) {
 	if err := <-done; err == nil {
 		t.Fatal("stopped run reported success")
 	}
-	if _, err := s.runFBZSync(ctx, false, "manual", 0, ""); !errors.Is(err, ErrServiceUnavailable) {
+	if _, err := s.runFBZSync(ctx, false, "manual", fbzLibraryArrival{}); !errors.Is(err, ErrServiceUnavailable) {
 		t.Fatalf("run after stop err=%v", err)
 	}
 }
@@ -426,5 +614,50 @@ func TestFBZRequestSyncHistoryIsBounded(t *testing.T) {
 	history, err := s.readFBZHistory(ctx)
 	if err != nil || len(history) != 100 || history[0].Synced != 104 || history[99].Synced != 5 {
 		t.Fatalf("unexpected retained history length=%d err=%v", len(history), err)
+	}
+}
+
+func TestFBZAdminCompletionFailureKeepsWorkVisibleAndRetryable(t *testing.T) {
+	s, f, _ := newFBZSyncFixture(t)
+	ctx := context.Background()
+	f.requests = []emby.FBZRequest{fbzMovie("finish", "processing", 1)}
+	runFBZFixture(t, s, false)
+	f.mutationError = errors.New("upstream unavailable")
+	input := UpdateRequestStatusInput{Status: RequestStatusCompleted}
+	if _, err := s.adminUpdateRequestStatus(ctx, "1:0", input); !errors.Is(err, errFBZMirror) {
+		t.Fatalf("expected retryable failure, got %v", err)
+	}
+	runFBZFixture(t, s, false)
+	ticket, err := s.store.getRequestByTarget(ctx, 1, 0, "")
+	if err != nil || ticket.Status != 7 {
+		t.Fatalf("unconfirmed completion hid active ticket: ticket=%+v err=%v", ticket, err)
+	}
+	items := []MediaRequest{*ticket}
+	s.annotateFBZRequests(ctx, items)
+	if badges := items[0].FBZRequests; len(badges) != 1 || badges[0].AdminIntent != "fulfilled" {
+		t.Fatalf("missing retry action: %+v", badges)
+	}
+	f.mutationError = nil
+	updated, err := s.adminUpdateRequestStatus(ctx, "1:0", input)
+	if err != nil || updated.Status != RequestStatusCompleted || fbzState(t, s, "finish").AdminIntent != "" {
+		t.Fatalf("retry failed: updated=%+v err=%v", updated, err)
+	}
+}
+
+func TestFBZSyncStatusBoundsItemsAndKeepsTotal(t *testing.T) {
+	s, f, _ := newFBZSyncFixture(t)
+	for i := 1; i <= 205; i++ {
+		f.requests = append(f.requests, fbzMovie(strconv.Itoa(i), "pending", int64(i)))
+	}
+	runFBZFixture(t, s, false)
+	rec := httptest.NewRecorder()
+	s.handleFBZSyncStatus(rec, httptest.NewRequest(http.MethodGet, "/api/manage/requests/fbz-sync/status", nil))
+	var response struct {
+		Total int
+		Items []fbzRequestState
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil ||
+		response.Total != 205 || len(response.Items) != 200 {
+		t.Fatalf("status=%d total=%d count=%d", rec.Code, response.Total, len(response.Items))
 	}
 }

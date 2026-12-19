@@ -160,3 +160,22 @@ func TestFBZRequestsInventoryChecksExactTypeIDAndSeasons(t *testing.T) {
 		t.Fatalf("movie missing=%v err=%v", missing, err)
 	}
 }
+
+func TestFBZInventoryRejectsInvalidScopeBeforeHTTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("invalid scope reached FBZ inventory")
+	}))
+	defer srv.Close()
+	client := NewClient(srv.URL, "test-token", time.Second)
+	for _, req := range []FBZRequest{
+		{MediaType: "tv", TMDBID: -1},
+		{MediaType: "series", TMDBID: 1},
+		{MediaType: "tv", TMDBID: 1, SeasonNumbers: []int{-1}},
+		{MediaType: "tv", TMDBID: 1, SeasonNumbers: []int{10000}},
+		{MediaType: "tv", TMDBID: 1, SeasonNumbers: make([]int, 101)},
+	} {
+		if missing, err := client.FBZRequestMissingSeasons(context.Background(), req); err == nil {
+			t.Errorf("invalid scope accepted: req=%+v missing=%v", req, missing)
+		}
+	}
+}

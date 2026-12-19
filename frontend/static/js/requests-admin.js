@@ -516,7 +516,7 @@ document.addEventListener('keydown', event => {
             waiting_library: '待入库', no_resource: '暂无资源', manual_required: '需人工处理',
             fulfilled: '已入库', rejected: '已拒绝', cancelled: '已取消'
         };
-        return labels[entry.local_status] || labels[entry.fbz_status] || '已同步';
+        return labels[entry.local_status] || labels[entry.fbz_status] || labels[entry.status] || '已同步';
     }
 
     document.addEventListener('alpine:init', () => {
@@ -1325,7 +1325,7 @@ document.addEventListener('keydown', event => {
                 } finally { this.isOperating = false; }
             },
 
-            async doAction(id, season, action) {
+            async doAction(id, season, action, rejectReason = undefined) {
                 if (!this.canApproveRequests) {
                     this.showToast('没有工单审核与处理权限', 'error');
                     return;
@@ -1342,18 +1342,12 @@ document.addEventListener('keydown', event => {
                     const res = await fetch('/api/manage/requests/batch', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ items: [{tmdb_id: id, season: season}], action: action })
+                        body: JSON.stringify({ items: [{tmdb_id: id, season: season}], action, reject_reason: rejectReason })
                     });
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
-                    if (data.status !== 'success' && newStatus !== undefined) {
-                        // API失败，回滚乐观更新
-                        const item = this.requests.find(r => r.tmdb_id === id && r.season === season && !r.quick_submission_id);
-                        if (item) item.status = statusMap[action] === undefined ? item.status : Object.entries(statusMap).find(([k,v]) => v === item.status)?.[0] ? item.status : 0;
-                        this.loadData();
-                    } else {
-                        this.loadData();
-                    }
+                    ApiCache.invalidate('/api/manage/requests');
+                    this.loadData();
                 } catch (e) {
                     this.showToast('网络请求失败', 'error');
                     this.loadData();

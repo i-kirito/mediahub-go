@@ -876,6 +876,12 @@
                                         <i class="fa-solid fa-wand-magic-sparkles mr-1 text-[10px]"></i>AI 助手
                                     </button>
                                 </template>
+                                <template x-for="native in (item.fbz_requests || []).filter(entry => entry.admin_intent === 'rejected' || entry.admin_intent === 'fulfilled')" :key="'retry-' + native.id">
+                                    <button x-show="canApproveRequests" type="button" :disabled="isOperating"
+                                            @click="doAction(item.tmdb_id, item.season, native.admin_intent === 'rejected' ? 'reject' : 'finish', native.reject_reason)"
+                                            class="px-1.5 py-1 rounded-lg bg-amber-500 text-white text-[10px] font-bold disabled:opacity-50"
+                                            x-text="native.admin_intent === 'rejected' ? '重试拒绝回写' : '重试完成回写'"></button>
+                                </template>
                                 <!-- 待入库：确认入库，与影巢/强制入库共用底部操作行 -->
                                 <template x-if="canApproveRequests && item.status === 7">
                                     <button @click="doAction(item.tmdb_id, item.season, 'finish')" title="确认入库" aria-label="确认入库" data-action-tone="success" class="ep-btn-primary-emerald px-1.5 py-1 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg text-[10px] font-bold transition shadow-sm active:scale-95 flex items-center shrink-0">
@@ -1655,6 +1661,6 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v=request-fbz-sync-20261219"></script>
+<script src="/static/js/requests-admin.js?v=request-fbz-sync-review-20261219"></script>
 <script src="/static/js/request-ai-assistant.js?v=request-ai-v1.1.2-multisource"></script>
 {% endblock %}

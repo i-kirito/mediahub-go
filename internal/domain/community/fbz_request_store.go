@@ -4,14 +4,31 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"mediahub-go/internal/gateway/emby"
 )
 
-const fbzTicketTypeConflict = "工单 TMDB ID 与媒体类型冲突"
+const (
+	fbzTicketTypeConflict   = "工单 TMDB ID 与媒体类型冲突"
+	fbzTicketSourceConflict = "同一媒体季已有非 FBZ 工单"
+	maxFBZTitleBytes        = 512
+)
+
+// Always revalidate persisted links. Older versions could associate a portal ticket.
+const fbzTicketLink = `EXISTS (SELECT 1 FROM media_requests AS ticket
+	WHERE ticket.rowid = fbz_request_sync_state.mediahub_request_id AND ticket.fbz_native = 1
+	AND ticket.tmdb_id = fbz_request_sync_state.tmdb_id AND ticket.season = fbz_request_sync_state.ticket_season
+	AND ticket.media_type = fbz_request_sync_state.media_type`
+
+const (
+	fbzOwnedTicket     = fbzTicketLink + `)`
+	fbzAutomaticTicket = fbzTicketLink + ` AND COALESCE(ticket.status,0) <> 4)`
+)
 
 var fbzRequestSchema = []string{
 	`CREATE TABLE IF NOT EXISTS fbz_request_sync_state (
@@ -44,6 +61,7 @@ type fbzRequestState struct {
 	UpdatedAt         string          `json:"updated_at"`
 	AdminIntent       string          `json:"admin_intent,omitempty"`
 	ticketSeason      int
+	ticketManual      bool
 }
 
 func (st fbzRequestState) cooling(now time.Time) bool {
@@ -51,14 +69,6 @@ func (st fbzRequestState) cooling(now time.Time) bool {
 }
 
 func (st fbzRequestState) ticketStatus() int {
-	switch st.AdminIntent {
-	case "approved":
-		return RequestStatusApproved
-	case "rejected":
-		return RequestStatusRejected
-	case "fulfilled":
-		return RequestStatusCompleted
-	}
 	switch st.LocalStatus {
 	case "fulfilled":
 		return RequestStatusCompleted
@@ -143,16 +153,25 @@ func (s *Service) saveFBZRequest(ctx context.Context, st *fbzRequestState) error
 		return err
 	}
 	var ticketType string
-	err = tx.QueryRowContext(ctx, `SELECT rowid, media_type FROM media_requests WHERE tmdb_id=? AND season=?`,
-		req.TMDBID, st.ticketSeason).Scan(&st.MediaHubRequestID, &ticketType)
+	var native bool
+	var ticketStatus int
+	err = tx.QueryRowContext(ctx, `SELECT rowid, COALESCE(media_type,''), COALESCE(fbz_native,0), COALESCE(status,0)
+		FROM media_requests WHERE tmdb_id=? AND season=?`, req.TMDBID, st.ticketSeason).
+		Scan(&st.MediaHubRequestID, &ticketType, &native, &ticketStatus)
 	if err != nil {
 		return err
 	}
-	if ticketType != req.MediaType {
-		st.MediaHubRequestID, st.LastError = 0, fbzTicketTypeConflict
-		if st.LocalStatus != "fulfilled" && st.LocalStatus != "rejected" && st.LocalStatus != "cancelled" {
-			st.LocalStatus = "manual_required"
-		}
+	st.ticketManual = ticketStatus == 4
+	switch {
+	case !native:
+		st.MediaHubRequestID, st.LastError, st.AdminIntent = 0, fbzTicketSourceConflict, ""
+	case ticketType != req.MediaType:
+		st.MediaHubRequestID, st.LastError, st.AdminIntent = 0, fbzTicketTypeConflict, ""
+	case st.LastError == fbzTicketSourceConflict || st.LastError == fbzTicketTypeConflict:
+		st.LastError = ""
+	}
+	if st.MediaHubRequestID == 0 && !fbzTerminalStatus(st.FBZStatus) {
+		st.LocalStatus = "manual_required"
 	}
 	seasons, _ := json.Marshal(req.SeasonNumbers)
 	metadata, err := json.Marshal(req)
@@ -189,9 +208,9 @@ func projectFBZTicket(ctx context.Context, tx *sql.Tx, st *fbzRequestState) erro
 	req := st.Request
 	// Prefer active requests when several FBZ requests share the same hall ticket.
 	projected, err := scanFBZRequest(tx.QueryRowContext(ctx, `SELECT `+fbzStateFields+` FROM fbz_request_sync_state
-		WHERE tmdb_id=? AND ticket_season=? AND media_type=?
+		WHERE tmdb_id=? AND ticket_season=? AND media_type=? AND mediahub_request_id=?
 		ORDER BY CASE fbz_status WHEN 'processing' THEN 0 WHEN 'approved' THEN 1 WHEN 'pending' THEN 2
-			WHEN 'fulfilled' THEN 3 ELSE 4 END, fbz_request_id LIMIT 1`, req.TMDBID, st.ticketSeason, req.MediaType))
+			WHEN 'fulfilled' THEN 3 ELSE 4 END, fbz_request_id LIMIT 1`, req.TMDBID, st.ticketSeason, req.MediaType, st.MediaHubRequestID))
 	if err != nil {
 		return err
 	}
@@ -201,8 +220,9 @@ func projectFBZTicket(ctx context.Context, tx *sql.Tx, st *fbzRequestState) erro
 		reason = "FBZ 求片已取消"
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE media_requests SET status=?, reject_reason=?, updated_at=?
-		WHERE rowid=? AND (COALESCE(status,0) != ? OR COALESCE(reject_reason,'') != ?)`,
-		status, reason, st.UpdatedAt, st.MediaHubRequestID, status, reason); err != nil {
+		WHERE rowid=? AND fbz_native=1 AND (COALESCE(status,0) <> 4 OR ?)
+		AND (COALESCE(status,0) <> ? OR COALESCE(reject_reason,'') <> ?)`,
+		status, reason, st.UpdatedAt, st.MediaHubRequestID, fbzTerminalStatus(projected.FBZStatus), status, reason); err != nil {
 		return err
 	}
 	display := projected.Request
@@ -219,21 +239,34 @@ func projectFBZTicket(ctx context.Context, tx *sql.Tx, st *fbzRequestState) erro
 	return nil
 }
 
+func fbzTerminalStatus(status string) bool {
+	return status == "fulfilled" || status == "rejected" || status == "cancelled"
+}
+
 func normalizeFBZRequest(req emby.FBZRequest) (emby.FBZRequest, bool) {
 	switch req.Status {
 	case "pending", "approved", "processing", "fulfilled", "rejected", "cancelled":
 	default:
 		return req, false
 	}
-	if req.TMDBID <= 0 || (req.MediaType != "movie" && req.MediaType != "tv") {
+	if !req.ValidID() || req.ValidateMediaScope() != nil ||
+		math.IsNaN(req.VoteAverage) || math.IsInf(req.VoteAverage, 0) {
+		return req, false
+	}
+	req.Title = strings.TrimSpace(req.Title)
+	req.OriginalTitle = strings.TrimSpace(req.OriginalTitle)
+	if req.Title == "" {
+		req.Title = req.OriginalTitle
+	}
+	if req.Title == "" || len(req.Title) > maxFBZTitleBytes || len(req.OriginalTitle) > maxFBZTitleBytes ||
+		len(req.ReleaseDate)+len(req.PosterURL)+len(req.Overview)+len(req.RequesterUsername)+
+			len(req.UserNote)+len(req.AdminNote)+len(req.RejectReason)+len(req.CreatedAt)+len(req.UpdatedAt)+
+			len(req.FulfilledMediaItemID) > 32<<10 {
 		return req, false
 	}
 	req.SeasonNumbers = slices.Clone(req.SeasonNumbers)
 	slices.Sort(req.SeasonNumbers)
 	req.SeasonNumbers = slices.Compact(req.SeasonNumbers)
-	if len(req.SeasonNumbers) > 100 || (len(req.SeasonNumbers) > 0 && req.SeasonNumbers[0] < 0) {
-		return req, false
-	}
 	if req.MediaType == "movie" || len(req.SeasonNumbers) == 0 {
 		req.SeasonNumbers = []int{}
 	}

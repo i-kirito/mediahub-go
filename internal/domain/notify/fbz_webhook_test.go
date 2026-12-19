@@ -21,7 +21,10 @@ func TestFBZRequestSyncReceivesLibraryArrivalIdentity(t *testing.T) {
 	svc, _ := newFBZTestService(t, time.Second)
 	var ids []int64
 	var titles []string
-	svc.AttachFBZRequestLibraryAdded(func(_ context.Context, tmdbID int64, title string) {
+	svc.AttachFBZRequestLibraryAdded(func(mediaType string, tmdbID int64, title string) {
+		if mediaType != "movie" {
+			t.Errorf("arrival media type=%q", mediaType)
+		}
 		ids, titles = append(ids, tmdbID), append(titles, title)
 	})
 	event, err := ParseWebhookPayload(fbZPayload("media.movie.added", map[string]any{
@@ -354,10 +357,20 @@ func TestFBZWebhookHTTPDigestEndpoint(t *testing.T) {
 		"libraryName":    "动漫",
 	})
 	svc, tg := newFBZTestService(t, 30*time.Millisecond)
+	arrivals := 0
+	svc.AttachFBZRequestLibraryAdded(func(mediaType string, _ int64, title string) {
+		arrivals++
+		if mediaType != "tv" || title != "FX战士久留美" {
+			t.Errorf("wrong digest arrival: type=%q title=%q", mediaType, title)
+		}
+	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhook", strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	svc.handleWebhookHTTP(rec, req)
+	if arrivals != 1 {
+		t.Fatalf("expanded digest submitted %d arrivals", arrivals)
+	}
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected HTTP 200, got %d body=%s", rec.Code, rec.Body.String())
 	}

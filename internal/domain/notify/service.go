@@ -198,7 +198,7 @@ type RuntimeBotConfigUpdate struct {
 // 300s episode debounce aggregation, auto-delete scheduling, DryRun shadow switch,
 // and chi HTTP endpoints.
 type Service struct {
-	fbzRequestLibraryAdded func(context.Context, int64, string)
+	fbzRequestLibraryAdded func(string, int64, string)
 	gapEpisodeAdded        func(context.Context, string, int, int) error
 	cfgMu                  sync.RWMutex
 	cfg                    Config
@@ -772,6 +772,10 @@ func isIgnoredNoiseEvent(eventType string) bool {
 // HandleEvent processes a parsed webhook/system Event through filtering, episode debounce aggregation,
 // DryRun gating, channel dispatch, and auto-delete scheduling.
 func (s *Service) HandleEvent(ctx context.Context, ev *Event) DispatchResult {
+	return s.handleEvent(ctx, ev, nil)
+}
+
+func (s *Service) handleEvent(ctx context.Context, ev *Event, arrivals map[fbzArrivalKey]struct{}) DispatchResult {
 	if ev == nil {
 		return DispatchResult{Outcome: OutcomeIgnored, Reason: "nil_event", DryRun: s.cfg.DryRun}
 	}
@@ -792,8 +796,8 @@ func (s *Service) HandleEvent(ctx context.Context, ev *Event) DispatchResult {
 
 	switch ev.EventType {
 	case EventLibraryNew:
-		if s.fbzRequestLibraryAdded != nil && !s.cfg.DryRun && ev.Source == SourceEmby {
-			s.fbzRequestLibraryAdded(ctx, ev.TMDBID, firstNonEmpty(ev.SeriesName, ev.ItemName, ev.Title))
+		if ev.Source == SourceEmby {
+			s.queueFBZLibraryArrival(ev, arrivals)
 		}
 		if s.gapEpisodeAdded != nil && ev.SeriesID != "" && ev.EpisodeNumber > 0 &&
 			(ev.SeasonNumber > 0 || ev.SeasonKnown) {
@@ -1833,8 +1837,12 @@ func (s *Service) handleWebhookHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res := DispatchResult{Outcome: OutcomeIgnored, Reason: "empty_event_list", DryRun: s.cfg.DryRun}
+	var arrivals map[fbzArrivalKey]struct{}
+	if len(events) > 1 {
+		arrivals = make(map[fbzArrivalKey]struct{})
+	}
 	for _, ev := range events {
-		res = s.HandleEvent(r.Context(), ev)
+		res = s.handleEvent(r.Context(), ev, arrivals)
 	}
 	code := http.StatusOK
 	if res.Outcome == OutcomeError {
@@ -2037,8 +2045,45 @@ func (s *Service) AttachGapEpisodeAdded(fn func(context.Context, string, int, in
 	s.gapEpisodeAdded = fn
 }
 
-func (s *Service) AttachFBZRequestLibraryAdded(fn func(context.Context, int64, string)) {
+func (s *Service) AttachFBZRequestLibraryAdded(fn func(string, int64, string)) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
 	s.fbzRequestLibraryAdded = fn
+}
+
+type fbzArrivalKey struct {
+	mediaType string
+	tmdbID    int64
+	title     string
+}
+
+func (s *Service) queueFBZLibraryArrival(ev *Event, arrivals map[fbzArrivalKey]struct{}) {
+	s.cfgMu.RLock()
+	queue, dryRun := s.fbzRequestLibraryAdded, s.cfg.DryRun
+	s.cfgMu.RUnlock()
+	if queue == nil || dryRun {
+		return
+	}
+	var mediaType string
+	switch {
+	case strings.EqualFold(ev.ItemType, "Movie"):
+		mediaType = "movie"
+	case ev.IsEpisode(), strings.EqualFold(ev.ItemType, "Series"), strings.EqualFold(ev.ItemType, "Season"):
+		mediaType = "tv"
+	}
+	title := strings.TrimSpace(firstNonEmpty(ev.SeriesName, ev.ItemName, ev.Title))
+	id := max(0, ev.TMDBID)
+	if arrivals != nil {
+		key := fbzArrivalKey{mediaType: mediaType, tmdbID: id}
+		if id == 0 {
+			key.title = title
+		}
+		if _, seen := arrivals[key]; seen {
+			return
+		}
+		arrivals[key] = struct{}{}
+	}
+	queue(mediaType, id, title)
 }
 
 // SendGapAutoFillSummary sends the inspection summary through the configured WeCom client.
