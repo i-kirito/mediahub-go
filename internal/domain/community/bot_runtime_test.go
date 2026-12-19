@@ -558,7 +558,7 @@ func TestBotStartCardShowsIdentityNowPlayingAndAllCommandButtons(t *testing.T) {
 	// /start card: identity block + now playing + last played.
 	svc.testBotDispatch(t, tg, botTestUpdate(3, 10001, 10001, "private", "alice", "/start"))
 	card := tg.lastText()
-	for _, want := range []string{"MediaHub", "用户 ID", "legacy-ikirito", "服务器绑定时间", "正在播放", "测试影片"} {
+	for _, want := range []string{"MediaHub", "ikirito", "服务器绑定时间", "正在播放", "测试影片"} {
 		if !strings.Contains(card, want) {
 			t.Fatalf("/start card missing %q: %q", want, card)
 		}

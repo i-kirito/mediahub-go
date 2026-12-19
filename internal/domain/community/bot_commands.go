@@ -273,7 +273,6 @@ func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[s
 	}
 	sb.WriteString(sep + "\n")
 	sb.WriteString("📛 用户名：<b>" + html.EscapeString(b.EmbyUsername) + "</b>\n")
-	sb.WriteString("🆔 用户 ID：<code>" + html.EscapeString(strings.TrimSpace(b.EmbyUserID)) + "</code>\n")
 	sb.WriteString("📅 服务器绑定时间：" + html.EscapeString(firstNonEmptyStr(b.BoundAt, "未知")) + "\n")
 	sb.WriteString("🔰 账号状态：" + status + "\n")
 	sb.WriteString("⏳ 有效期至：" + html.EscapeString(expiryText) + "\n")
