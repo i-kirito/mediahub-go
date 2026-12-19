@@ -85,6 +85,16 @@ type SendPhotoRequest struct {
 	MessageThreadID     int64
 }
 
+// EditMessageRequest defines parameters for Telegram editMessageText.
+type EditMessageRequest struct {
+	ChatID                string
+	MessageID             int64
+	Text                  string
+	ParseMode             string
+	ReplyMarkup           any
+	DisableWebPagePreview bool
+}
+
 // MessageResult captures the Telegram message metadata returned by sendMessage / sendPhoto.
 type MessageResult struct {
 	MessageID int64  `json:"message_id"`
@@ -381,6 +391,55 @@ func (c *HTTPClient) SendMessage(ctx context.Context, req SendMessageRequest) (*
 		return firstRes, nil
 	}
 	return nil, lastErr
+}
+
+// EditMessageText edits an existing message in place. When the new content is
+// identical Telegram returns "message is not modified"; that is treated as a
+// successful no-op so callers can edit cards without spamming new messages.
+func (c *HTTPClient) EditMessageText(ctx context.Context, req EditMessageRequest) (*MessageResult, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	chatID := strings.TrimSpace(req.ChatID)
+	if chatID == "" {
+		chatID = c.chatID
+	}
+	if chatID == "" {
+		return nil, ErrChatIDRequired
+	}
+	if req.MessageID <= 0 {
+		return nil, errors.New("telegram: message_id is required")
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		return nil, errors.New("telegram: message text is required")
+	}
+	body := map[string]any{
+		"chat_id":                  chatID,
+		"message_id":               req.MessageID,
+		"text":                     req.Text,
+		"disable_web_page_preview": req.DisableWebPagePreview,
+	}
+	if req.ParseMode != "" {
+		body["parse_mode"] = req.ParseMode
+	}
+	if req.ReplyMarkup != nil {
+		body["reply_markup"] = req.ReplyMarkup
+	}
+	env, err := c.postJSON(ctx, "editMessageText", body)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "message is not modified") {
+			return &MessageResult{MessageID: req.MessageID, ChatID: chatID}, nil
+		}
+		return nil, err
+	}
+	var msg telegramMessagePayload
+	if len(env.Result) > 0 {
+		_ = json.Unmarshal(env.Result, &msg)
+	}
+	if msg.MessageID == 0 {
+		msg.MessageID = req.MessageID
+	}
+	return &MessageResult{MessageID: msg.MessageID, ChatID: chatID}, nil
 }
 
 // SendPhoto calls Telegram Bot API sendPhoto using JSON (for photo URL/file_id)

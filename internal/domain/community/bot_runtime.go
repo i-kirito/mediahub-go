@@ -55,6 +55,7 @@ type BotMediaServer interface {
 type BotTelegramAPI interface {
 	GetUpdates(ctx context.Context, offset int64, timeoutSec int, allowedUpdates []string) ([]telegram.Update, error)
 	SendMessage(ctx context.Context, req telegram.SendMessageRequest) (*telegram.MessageResult, error)
+	EditMessageText(ctx context.Context, req telegram.EditMessageRequest) (*telegram.MessageResult, error)
 	DeleteMessage(ctx context.Context, chatID string, messageID int64) error
 	AnswerCallbackQuery(ctx context.Context, callbackID, text string, showAlert bool) error
 	GetChat(ctx context.Context, chatID string) (*telegram.ChatInfo, error)
@@ -618,12 +619,63 @@ func splitBotText(text string, limit int) []string {
 	return chunks
 }
 
+// botEditTarget identifies the card message a callback button belongs to so
+// replies can edit that card in place instead of sending a new message.
+type botEditTarget struct {
+	ChatID    string
+	MessageID int64
+}
+
+type botEditTargetKey struct{}
+
+func withBotEditTarget(ctx context.Context, chatID string, messageID int64) context.Context {
+	if messageID <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, botEditTargetKey{}, botEditTarget{ChatID: chatID, MessageID: messageID})
+}
+
+func botEditTargetFromContext(ctx context.Context) (botEditTarget, bool) {
+	if ctx == nil {
+		return botEditTarget{}, false
+	}
+	t, ok := ctx.Value(botEditTargetKey{}).(botEditTarget)
+	return t, ok && t.MessageID > 0
+}
+
 func (s *Service) botSend(ctx context.Context, api BotTelegramAPI, chatID, text string, replyMarkup any) (*telegram.MessageResult, error) {
 	if api == nil || strings.TrimSpace(chatID) == "" || strings.TrimSpace(text) == "" {
 		return nil, nil
 	}
 	var first *telegram.MessageResult
 	chunks := splitBotText(text, 3900)
+	// Button clicks switch the existing card in place. Long multi-message
+	// output still falls back to new messages below.
+	if target, ok := botEditTargetFromContext(ctx); ok && len(chunks) == 1 {
+		markup := replyMarkup
+		if markup == nil {
+			markup = botInlineKeyboard([]map[string]any{botButton("🔙 返回主菜单", "menu:main")})
+		}
+		req := telegram.EditMessageRequest{
+			ChatID:                target.ChatID,
+			MessageID:             target.MessageID,
+			Text:                  chunks[0],
+			ParseMode:             "HTML",
+			ReplyMarkup:           markup,
+			DisableWebPagePreview: true,
+		}
+		if _, err := api.EditMessageText(ctx, req); err != nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(400 * time.Millisecond):
+				if _, retryErr := api.EditMessageText(ctx, req); retryErr == nil {
+					return &telegram.MessageResult{MessageID: target.MessageID, ChatID: target.ChatID}, nil
+				}
+			}
+		} else {
+			return &telegram.MessageResult{MessageID: target.MessageID, ChatID: target.ChatID}, nil
+		}
+	}
 	for i, chunk := range chunks {
 		var markup any
 		if i == len(chunks)-1 {
@@ -1258,31 +1310,35 @@ func (s *Service) handleBotCallback(ctx context.Context, api BotTelegramAPI, cfg
 	if chatID == "" {
 		chatID = tgID
 	}
+	editCtx := ctx
+	if cq.Message != nil && cq.Message.MessageID > 0 {
+		editCtx = withBotEditTarget(ctx, chatID, cq.Message.MessageID)
+	}
 	data := strings.TrimSpace(cq.Data)
 	switch {
 	case strings.HasPrefix(data, "req:"):
-		s.callbackBotRequest(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "req:"))
+		s.callbackBotRequest(editCtx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "req:"))
 	case data == "ub_menu", data == "menu:main":
 		card := &telegram.IncomingMessage{Chat: telegram.IncomingChat{ID: mustParseInt64(chatID), Type: "private"}, From: cq.From}
 		c := botCommandContext{ChatID: chatID, ChatType: "private", TGUserID: tgID, TGUsername: cq.From.Username, TGDisplay: cq.From.DisplayName(), IsAdmin: s.botIsAdmin(tgID, cfg)}
-		s.cmdBotStart(ctx, api, cfg, card, c)
+		s.cmdBotStart(editCtx, api, cfg, card, c)
 	case strings.HasPrefix(data, "menu:"):
 		if cat := strings.TrimPrefix(data, "menu:"); cat != "main" {
-			_, _ = s.botSend(ctx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, cat))
+			_, _ = s.botSend(editCtx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, cat))
 		}
 	case strings.HasPrefix(data, "help:"):
 		if cat := strings.TrimPrefix(data, "help:"); cat == "all" {
-			_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), s.botAllCommandsKeyboard(cfg, tgID))
+			_, _ = s.botSend(editCtx, api, chatID, s.botHelpText(cfg, tgID, cq.From), s.botAllCommandsKeyboard(cfg, tgID))
 		} else {
-			_, _ = s.botSend(ctx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, hdhiveMenuCategory(cat)))
+			_, _ = s.botSend(editCtx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, hdhiveMenuCategory(cat)))
 		}
 	case strings.HasPrefix(data, "run:"):
-		s.handleBotCallbackSimple(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "run:"))
+		s.handleBotCallbackSimple(editCtx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "run:"))
 	case strings.HasPrefix(data, "hint:"):
-		_, _ = s.botSend(ctx, api, chatID, botCommandHint(strings.TrimPrefix(data, "hint:")), nil)
+		_, _ = s.botSend(editCtx, api, chatID, botCommandHint(strings.TrimPrefix(data, "hint:")), s.botMainKeyboard(cfg, tgID))
 	case strings.HasPrefix(data, "ub_cancel_state"):
 		s.clearBotState(tgID)
-		_, _ = s.botSend(ctx, api, chatID, "已取消。", nil)
+		_, _ = s.botSend(editCtx, api, chatID, "已取消。", s.botMainKeyboard(cfg, tgID))
 	}
 }
 

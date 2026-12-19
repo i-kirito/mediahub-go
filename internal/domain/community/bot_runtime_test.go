@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ type fakeBotTG struct {
 	mu        sync.Mutex
 	updates   []telegram.Update
 	sent      []telegram.SendMessageRequest
+	edits     []telegram.EditMessageRequest
 	deleted   []int64
 	callbacks []string
 	chat      map[string]*telegram.ChatInfo
@@ -40,6 +42,13 @@ func (f *fakeBotTG) SendMessage(_ context.Context, req telegram.SendMessageReque
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, req)
 	return &telegram.MessageResult{MessageID: int64(len(f.sent)), ChatID: req.ChatID}, nil
+}
+
+func (f *fakeBotTG) EditMessageText(_ context.Context, req telegram.EditMessageRequest) (*telegram.MessageResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.edits = append(f.edits, req)
+	return &telegram.MessageResult{MessageID: req.MessageID, ChatID: req.ChatID}, nil
 }
 
 func (f *fakeBotTG) DeleteMessage(_ context.Context, _ string, messageID int64) error {
@@ -546,8 +555,14 @@ func TestBotStartCardShowsIdentityNowPlayingAndAllCommandButtons(t *testing.T) {
 		Message: &telegram.IncomingMessage{MessageID: 1, Chat: telegram.IncomingChat{ID: 10001, Type: "private"}},
 		Data:    "run:bind",
 	}})
-	if !strings.Contains(tg.lastText(), "绑定账号") {
-		t.Fatalf("bind button did not prompt: %q", tg.lastText())
+	tg.mu.Lock()
+	bindPrompt := ""
+	if len(tg.edits) > 0 {
+		bindPrompt = tg.edits[len(tg.edits)-1].Text
+	}
+	tg.mu.Unlock()
+	if !strings.Contains(bindPrompt, "绑定账号") {
+		t.Fatalf("bind button did not prompt: %q", bindPrompt)
 	}
 	// Plain text then completes the bind flow.
 	svc.testBotDispatch(t, tg, botTestUpdate(2, 10001, 10001, "private", "alice", "ikirito secret"))
@@ -588,5 +603,61 @@ func TestBotStartCardShowsIdentityNowPlayingAndAllCommandButtons(t *testing.T) {
 		if !strings.Contains(string(helpRaw), want) {
 			t.Fatalf("/help keyboard missing %s: %s", want, helpRaw)
 		}
+	}
+}
+
+func TestBotCallbacksEditCardInPlace(t *testing.T) {
+	svc, tg, _, _, _ := newBotTestEnv(t, nil)
+
+	// Bind first so run:profile renders the profile card.
+	svc.testBotDispatch(t, tg, botTestUpdate(1, 10001, 10001, "private", "alice", "/bind ikirito secret"))
+	if !strings.Contains(tg.lastText(), "绑定成功") {
+		t.Fatalf("bind failed: %q", tg.lastText())
+	}
+	// Clear out the bind replies; from here on button clicks must only edit.
+	tg.mu.Lock()
+	tg.sent = nil
+	tg.edits = nil
+	tg.mu.Unlock()
+
+	callback := func(id int64, data string) {
+		t.Helper()
+		svc.testBotDispatch(t, tg, telegram.Update{UpdateID: id, CallbackQuery: &telegram.CallbackQuery{
+			ID:      fmt.Sprintf("cb-%d", id),
+			From:    &telegram.IncomingUser{ID: 10001, FirstName: "alice", Username: "alice"},
+			Message: &telegram.IncomingMessage{MessageID: 77, Chat: telegram.IncomingChat{ID: 10001, Type: "private"}},
+			Data:    data,
+		}})
+	}
+
+	callback(10, "menu:acct")
+	callback(11, "menu:main")
+	callback(12, "run:profile")
+	callback(13, "help:all")
+
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	if len(tg.sent) != 0 {
+		t.Fatalf("button clicks must not send new cards, sent=%d", len(tg.sent))
+	}
+	if len(tg.edits) != 4 {
+		t.Fatalf("expected 4 in-place edits, got %d", len(tg.edits))
+	}
+	for i, ed := range tg.edits {
+		if ed.MessageID != 77 || ed.ChatID != "10001" {
+			t.Fatalf("edit %d targeted message %d chat %s", i, ed.MessageID, ed.ChatID)
+		}
+	}
+	if !strings.Contains(tg.edits[0].Text, "账号") {
+		t.Fatalf("menu:acct edit text unexpected: %q", tg.edits[0].Text)
+	}
+	if !strings.Contains(tg.edits[1].Text, "MediaHub") {
+		t.Fatalf("menu:main edit text unexpected: %q", tg.edits[1].Text)
+	}
+	if !strings.Contains(tg.edits[2].Text, "个人中心") {
+		t.Fatalf("run:profile edit text unexpected: %q", tg.edits[2].Text)
+	}
+	if !strings.Contains(tg.edits[3].Text, "全部") && !strings.Contains(tg.edits[3].Text, "/bind") {
+		t.Fatalf("help:all edit text unexpected: %q", tg.edits[3].Text)
 	}
 }
