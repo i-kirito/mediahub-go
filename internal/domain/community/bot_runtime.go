@@ -8,11 +8,26 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/gateway/telegram"
 )
+
+// botUsers returns the media server user list, preferring the short-lived cache
+// so one bot reply does not repeat the same round trip.
+func (s *Service) botUsers(ctx context.Context) ([]emby.User, error) {
+	if s == nil || s.botEmby == nil {
+		return nil, nil
+	}
+	if cached, ok := s.botEmby.(interface {
+		GetUsersCached(ctx context.Context) ([]emby.User, error)
+	}); ok {
+		return cached.GetUsersCached(ctx)
+	}
+	return s.botEmby.GetUsers(ctx)
+}
 
 // BotMediaServer is the narrow subset of the Emby/FBZ client needed by the
 // interactive Telegram bot runtime.
@@ -80,6 +95,11 @@ type BotHistoryItem struct {
 	Device   string
 	Date     string
 	Duration int64
+	// Plays is the play count reported by the media server (0 for legacy rows).
+	Plays int
+	// Source is "fbz" when the row came from the live media server (no legacy
+	// duration metrics) and empty for the legacy playback database.
+	Source string
 }
 
 // BotTopItem is one ranked playback item.
@@ -195,6 +215,12 @@ func (s *Service) StartBotRuntime(ctx context.Context) {
 	s.botWG.Add(2)
 	s.botMu.Unlock()
 
+	s.botWG.Add(1)
+	go func() {
+		defer s.botWG.Done()
+		// 与媒体服务器共用同一份 TG 绑定：启动时把 FBZ 侧已设置的 Telegram ID 导入本地。
+		s.importMediaServerBindings(runCtx)
+	}()
 	go func() {
 		defer s.botWG.Done()
 		s.runBotRuntime(runCtx)
@@ -205,6 +231,71 @@ func (s *Service) StartBotRuntime(ctx context.Context) {
 	}()
 	if s.logger != nil {
 		s.logger.Info("Telegram 机器人运行时已启动")
+	}
+}
+
+// importMediaServerBindings pulls Telegram ids that were set directly on the
+// media server (FBZ user profile telegramUserId) into the local binding table so
+// both systems share one binding. Existing local bindings are never overwritten.
+func (s *Service) importMediaServerBindings(ctx context.Context) {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return
+	}
+	type adminUserLister interface {
+		GetAdminUsers(ctx context.Context) ([]emby.AdminUser, error)
+	}
+	type profileReader interface {
+		GetHostingProfile(ctx context.Context, userID string) (*emby.HostingProfile, error)
+	}
+	lister, ok := s.botEmby.(adminUserLister)
+	if !ok {
+		return
+	}
+	reader, ok := s.botEmby.(profileReader)
+	if !ok {
+		return
+	}
+	users, err := lister.GetAdminUsers(ctx)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.WarnRateLimited(ctx, "bot:tg-binding:import", "读取媒体服务器用户列表失败", "error", err.Error())
+		}
+		return
+	}
+	imported := 0
+	for _, u := range users {
+		if ctx.Err() != nil {
+			return
+		}
+		profile, pErr := reader.GetHostingProfile(ctx, u.ID)
+		if pErr != nil || profile == nil || profile.TelegramUserID == nil {
+			continue
+		}
+		tgID := strings.TrimSpace(*profile.TelegramUserID)
+		if tgID == "" {
+			continue
+		}
+		if existing, _ := s.botBinding(ctx, tgID); existing != nil && strings.TrimSpace(existing.EmbyUserID) != "" {
+			continue
+		}
+		name := strings.TrimSpace(u.DisplayName)
+		if name == "" {
+			name = strings.TrimSpace(u.Username)
+		}
+		binding := TGBinding{
+			TGUserID:      tgID,
+			EmbyUserID:    strings.TrimSpace(u.ID),
+			EmbyUsername:  name,
+			NotifyEnabled: true,
+			BoundAt:       formatSQLiteClock(s.nowFn()),
+		}
+		if err := s.botUpsertBinding(ctx, binding); err != nil {
+			continue
+		}
+		imported++
+	}
+	if imported > 0 && s.logger != nil {
+		s.logger.Info("已从媒体服务器导入 Telegram 绑定", "count", imported)
 	}
 }
 
@@ -341,9 +432,60 @@ func (s *Service) runBotRuntime(ctx context.Context) {
 				offset = u.UpdateID + 1
 				s.saveBotOffset(ctx, offset)
 			}
-			s.processBotUpdate(ctx, api, cfg, u)
+			s.dispatchBotUpdateAsync(ctx, api, cfg, u)
 		}
 	}
+}
+
+// dispatchBotUpdateAsync handles updates concurrently so one slow command does
+// not delay everyone else's replies. Updates from the same user are serialized
+// to keep the multi-step state machine (register/password flows) in order.
+func (s *Service) dispatchBotUpdateAsync(ctx context.Context, api BotTelegramAPI, cfg map[string]any, u telegram.Update) {
+	if s == nil {
+		return
+	}
+	key := botUpdateLockKey(u)
+	unlock := s.lockBotUser(key)
+	s.botWG.Add(1)
+	go func() {
+		defer s.botWG.Done()
+		defer unlock()
+		defer func() {
+			if r := recover(); r != nil && s.logger != nil {
+				s.logger.WarnRateLimited(ctx, "bot:dispatch:panic", "处理 Telegram 更新时发生异常")
+			}
+		}()
+		s.processBotUpdate(ctx, api, cfg, u)
+	}()
+}
+
+// botUpdateLockKey identifies the chat/person an update belongs to.
+func botUpdateLockKey(u telegram.Update) string {
+	if u.CallbackQuery != nil {
+		return "cb:" + strconv.FormatInt(u.CallbackQuery.From.ID, 10)
+	}
+	if u.Message != nil {
+		if u.Message.From != nil {
+			return "u:" + strconv.FormatInt(u.Message.From.ID, 10)
+		}
+		return "c:" + strconv.FormatInt(u.Message.Chat.ID, 10)
+	}
+	return "default"
+}
+
+func (s *Service) lockBotUser(key string) func() {
+	s.botUserLocksMu.Lock()
+	if s.botUserLocks == nil {
+		s.botUserLocks = make(map[string]*sync.Mutex)
+	}
+	mu := s.botUserLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.botUserLocks[key] = mu
+	}
+	s.botUserLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 // waitBotReload waits for d, the bot reload signal, or ctx cancellation.
@@ -366,25 +508,14 @@ func (s *Service) registerBotCommands(ctx context.Context, api BotTelegramAPI) {
 		return
 	}
 	cmds := []telegram.BotCommand{
-		{Command: "start", Description: "开始使用"},
-		{Command: "help", Description: "查看帮助"},
-		{Command: "bind", Description: "绑定媒体账号 /bind 用户名 密码"},
+		{Command: "start", Description: "打开菜单"},
+		{Command: "help", Description: "查看全部指令"},
+		{Command: "bind", Description: "绑定账号：用户名 密码"},
 		{Command: "unbind", Description: "解除绑定"},
 		{Command: "profile", Description: "个人中心"},
-		{Command: "checkin", Description: "每日签到"},
-		{Command: "points", Description: "查看积分"},
-		{Command: "rank", Description: "积分排行榜"},
-		{Command: "shop", Description: "积分商城"},
-		{Command: "transfer", Description: "转赠积分"},
-		{Command: "gift", Description: "赠送积分"},
-		{Command: "rob", Description: "打劫积分"},
-		{Command: "pk", Description: "掷骰子比大小"},
-		{Command: "upk", Description: "用户 PK 邀请"},
-		{Command: "lottery", Description: "彩票"},
-		{Command: "scratch", Description: "刮刮乐"},
-		{Command: "history", Description: "播放记录"},
+		{Command: "history", Description: "最近观看"},
 		{Command: "stats", Description: "观看统计"},
-		{Command: "request", Description: "求片"},
+		{Command: "request", Description: "求片：剧名"},
 		{Command: "myrequests", Description: "我的求片"},
 		{Command: "server", Description: "服务器状态"},
 		{Command: "library", Description: "媒体库统计"},
@@ -393,13 +524,13 @@ func (s *Service) registerBotCommands(ctx context.Context, api BotTelegramAPI) {
 		{Command: "renew", Description: "使用续期码"},
 		{Command: "password", Description: "修改密码"},
 		{Command: "bind115", Description: "115 绑定状态"},
-		{Command: "check", Description: "服务器连通性/账号检查"},
-		{Command: "search", Description: "搜索影视"},
+		{Command: "check", Description: "连通性检查"},
+		{Command: "search", Description: "搜索影视：关键词"},
 		{Command: "now", Description: "正在播放"},
 		{Command: "latest", Description: "最近入库"},
 		{Command: "recent", Description: "最近播放"},
 		{Command: "calendar", Description: "今日更新"},
-		{Command: "whois", Description: "查询用户信息"},
+		{Command: "whois", Description: "用户信息：用户名"},
 		{Command: "emby_restart", Description: "重启媒体服务器"},
 	}
 	setCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -498,13 +629,24 @@ func (s *Service) botSend(ctx context.Context, api BotTelegramAPI, chatID, text 
 		if i == len(chunks)-1 {
 			markup = replyMarkup
 		}
-		res, err := api.SendMessage(ctx, telegram.SendMessageRequest{
+		req := telegram.SendMessageRequest{
 			ChatID:                chatID,
 			Text:                  chunk,
 			ParseMode:             "HTML",
 			ReplyMarkup:           markup,
 			DisableWebPagePreview: true,
-		})
+		}
+		res, err := api.SendMessage(ctx, req)
+		if err != nil {
+			// The proxy path to Telegram is occasionally slow or resets the TLS
+			// handshake; one short retry avoids dropping the reply entirely.
+			select {
+			case <-ctx.Done():
+				return first, err
+			case <-time.After(400 * time.Millisecond):
+			}
+			res, err = api.SendMessage(ctx, req)
+		}
 		if err != nil {
 			return first, err
 		}
@@ -826,6 +968,12 @@ func (s *Service) handleBotMessage(ctx context.Context, api BotTelegramAPI, cfg 
 	}
 	if isGroup {
 		if !s.botGroupCommandAllowed(cmd, cfg) {
+			// Private-only commands used to disappear without any feedback, which
+			// reads like "the bot does not answer". Tell the user where to run it.
+			if botPrivateOnlyCommand(cmd) {
+				s.scheduleBotGroupDelete(ctx, api, chatID, msg.MessageID, cfg)
+				s.botReply(ctx, api, msg, "💬 请私聊机器人使用 <code>/"+cmd+"</code>。", nil)
+			}
 			return
 		}
 		s.scheduleBotGroupDelete(ctx, api, chatID, msg.MessageID, cfg)
@@ -878,8 +1026,10 @@ type botCommandContext struct {
 
 func (s *Service) dispatchBotCommand(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
 	switch c.Command {
-	case "start", "help", "menu":
+	case "start", "menu":
 		s.cmdBotStart(ctx, api, cfg, msg, c)
+	case "help":
+		s.cmdBotHelp(ctx, api, cfg, msg, c)
 	case "bind":
 		s.cmdBotBind(ctx, api, cfg, msg, c)
 	case "unbind":
@@ -896,36 +1046,6 @@ func (s *Service) dispatchBotCommand(ctx context.Context, api BotTelegramAPI, cf
 		s.cmdBotPassword(ctx, api, cfg, msg, c)
 	case "check":
 		s.cmdBotCheck(ctx, api, cfg, msg, c)
-	case "checkin":
-		s.cmdBotCheckin(ctx, api, cfg, msg, c)
-	case "points":
-		s.cmdBotPoints(ctx, api, cfg, msg, c)
-	case "rank":
-		s.cmdBotRank(ctx, api, cfg, msg, c)
-	case "shop":
-		s.cmdBotShop(ctx, api, cfg, msg, c)
-	case "transfer":
-		s.cmdBotTransfer(ctx, api, cfg, msg, c)
-	case "gift":
-		s.cmdBotGift(ctx, api, cfg, msg, c)
-	case "rob":
-		s.cmdBotRob(ctx, api, cfg, msg, c)
-	case "pk":
-		s.cmdBotPK(ctx, api, cfg, msg, c)
-	case "upk":
-		s.cmdBotUPK(ctx, api, cfg, msg, c)
-	case "accept":
-		s.cmdBotPkAccept(ctx, api, cfg, msg, c)
-	case "reject":
-		s.cmdBotPkReject(ctx, api, cfg, msg, c)
-	case "lottery":
-		s.cmdBotLottery(ctx, api, cfg, msg, c)
-	case "scratch":
-		s.cmdBotScratch(ctx, api, cfg, msg, c)
-	case "hb":
-		s.cmdBotRedPacket(ctx, api, cfg, msg, c)
-	case "grab":
-		s.cmdBotGrabRedPacket(ctx, api, cfg, msg, c)
 	case "history":
 		s.cmdBotHistory(ctx, api, cfg, msg, c)
 	case "stats":
@@ -967,10 +1087,19 @@ func (s *Service) dispatchBotCommand(ctx context.Context, api BotTelegramAPI, cf
 	}
 }
 
+// botPrivateOnlyCommand reports commands that only make sense in a private chat.
+func botPrivateOnlyCommand(cmd string) bool {
+	switch cmd {
+	case "register", "code", "renew", "bind", "unbind", "password", "profile":
+		return true
+	}
+	return false
+}
+
 func (s *Service) botGroupCommandAllowed(cmd string, cfg map[string]any) bool {
 	allowedRaw := anyToString(cfg["user_bot_group_commands"])
 	if strings.TrimSpace(allowedRaw) == "" {
-		allowedRaw = "checkin,help"
+		allowedRaw = "help,history,stats"
 	}
 	allowed := map[string]bool{}
 	for _, item := range splitCSVTrimmed(allowedRaw) {
@@ -980,8 +1109,6 @@ func (s *Service) botGroupCommandAllowed(cmd string, cfg map[string]any) bool {
 	switch cmd {
 	case "menu", "start":
 		canonical = "help"
-	case "gift":
-		canonical = "gift"
 	}
 	if allowed[canonical] {
 		return true
@@ -1084,21 +1211,27 @@ func (s *Service) handleBotCallback(ctx context.Context, api BotTelegramAPI, cfg
 	switch {
 	case strings.HasPrefix(data, "req:"):
 		s.callbackBotRequest(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "req:"))
-	case data == "ub_checkin":
-		s.handleBotCallbackSimple(ctx, api, cfg, cq, chatID, tgID, "checkin")
-	case data == "ub_points":
-		s.handleBotCallbackSimple(ctx, api, cfg, cq, chatID, tgID, "points")
-	case data == "ub_menu":
-		_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), nil)
+	case data == "ub_menu", data == "menu:main":
+		card := &telegram.IncomingMessage{Chat: telegram.IncomingChat{ID: mustParseInt64(chatID), Type: "private"}, From: cq.From}
+		c := botCommandContext{ChatID: chatID, ChatType: "private", TGUserID: tgID, TGUsername: cq.From.Username, TGDisplay: cq.From.DisplayName(), IsAdmin: s.botIsAdmin(tgID, cfg)}
+		s.cmdBotStart(ctx, api, cfg, card, c)
+	case strings.HasPrefix(data, "menu:"):
+		if cat := strings.TrimPrefix(data, "menu:"); cat != "main" {
+			_, _ = s.botSend(ctx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, cat))
+		}
+	case strings.HasPrefix(data, "help:"):
+		if cat := strings.TrimPrefix(data, "help:"); cat == "all" {
+			_, _ = s.botSend(ctx, api, chatID, s.botHelpText(cfg, tgID, cq.From), s.botMainKeyboard(cfg, tgID))
+		} else {
+			_, _ = s.botSend(ctx, api, chatID, s.botHelpCategory(cfg, tgID, hdhiveMenuCategory(cat)), s.botMenuKeyboard(cfg, tgID, hdhiveMenuCategory(cat)))
+		}
+	case strings.HasPrefix(data, "run:"):
+		s.handleBotCallbackSimple(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "run:"))
+	case strings.HasPrefix(data, "hint:"):
+		_, _ = s.botSend(ctx, api, chatID, botCommandHint(strings.TrimPrefix(data, "hint:")), nil)
 	case strings.HasPrefix(data, "ub_cancel_state"):
 		s.clearBotState(tgID)
 		_, _ = s.botSend(ctx, api, chatID, "已取消。", nil)
-	case strings.HasPrefix(data, "scratch:"):
-		s.callbackBotScratch(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "scratch:"))
-	case strings.HasPrefix(data, "redeem:"):
-		s.callbackBotRedeem(ctx, api, cfg, cq, chatID, tgID, strings.TrimPrefix(data, "redeem:"))
-	case strings.HasPrefix(data, "pk_accept:"), strings.HasPrefix(data, "pk_reject:"):
-		s.callbackBotPk(ctx, api, cfg, cq, chatID, tgID, data)
 	}
 }
 
@@ -1106,6 +1239,21 @@ func (s *Service) handleBotCallbackSimple(ctx context.Context, api BotTelegramAP
 	fakeMsg := &telegram.IncomingMessage{Chat: telegram.IncomingChat{ID: mustParseInt64(chatID), Type: "private"}, From: cq.From}
 	c := botCommandContext{ChatID: chatID, ChatType: "private", TGUserID: tgID, TGUsername: cq.From.Username, TGDisplay: cq.From.DisplayName(), IsAdmin: s.botIsAdmin(tgID, cfg), Command: cmd}
 	s.dispatchBotCommand(ctx, api, cfg, fakeMsg, c)
+}
+
+// hdhiveMenuCategory maps compact callback ids to help categories.
+func hdhiveMenuCategory(cat string) string {
+	switch strings.TrimSpace(cat) {
+	case "acct", "account":
+		return "account"
+	case "watch":
+		return "watch"
+	case "req", "request":
+		return "request"
+	case "admin":
+		return "admin"
+	}
+	return "account"
 }
 
 func mustParseInt64(s string) int64 {

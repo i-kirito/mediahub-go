@@ -12,9 +12,9 @@ import (
 )
 
 var (
-	validItemIDRe      = regexp.MustCompile(`^[a-zA-Z0-9_\-\.]+$`)
-	seasonSuffixEnRe   = regexp.MustCompile(`(?i)\s+S\d+.*$`)
-	seasonSuffixZhRe   = regexp.MustCompile(`\s*第\s*\d+\s*季.*$`)
+	validItemIDRe    = regexp.MustCompile(`^[a-zA-Z0-9_\-\.]+$`)
+	seasonSuffixEnRe = regexp.MustCompile(`(?i)\s+S\d+.*$`)
+	seasonSuffixZhRe = regexp.MustCompile(`\s*第\s*\d+\s*季.*$`)
 )
 
 // HistoryStatsData matches GET /api/history/stats consumed by templates/history.html.
@@ -160,10 +160,12 @@ type LibraryDetailItem struct {
 
 // PosterTopItem matches data.top_list[] in GET /api/stats/poster_data.
 type PosterTopItem struct {
-	ItemName string `json:"ItemName"`
-	ItemID   string `json:"ItemId"`
-	Count    int    `json:"Count"`
-	Duration int64  `json:"Duration"`
+	ItemName    string `json:"ItemName"`
+	ItemID      string `json:"ItemId"`
+	PosterID    string `json:"PosterId,omitempty"`
+	SmartPoster string `json:"smart_poster,omitempty"`
+	Count       int    `json:"Count"`
+	Duration    int64  `json:"Duration"`
 }
 
 // PosterDailyStat matches data.daily_stats[] in GET /api/stats/poster_data.
@@ -228,11 +230,61 @@ func (s *Service) resolveScopedUserID(w http.ResponseWriter, r *http.Request) (s
 	return userID, true
 }
 
+// playbackUserID maps a current media-server user ID (FBZ UUID) to the legacy
+// Emby 32-hex ID used by playback_reporting rows when both identities share the
+// same display name. Without this bridge the portal profile and trends query a
+// UUID that never appears in PlaybackActivity and render zero data.
+func (s *Service) playbackUserID(ctx context.Context, userID string) string {
+	id := strings.TrimSpace(userID)
+	if id == "" {
+		return ""
+	}
+	dir := s.embyUserDirectory(ctx)
+	name := ""
+	for candidate, candidateName := range dir {
+		if strings.EqualFold(strings.TrimSpace(candidate), id) {
+			name = strings.TrimSpace(candidateName)
+			break
+		}
+	}
+	if name == "" {
+		return id
+	}
+	legacy := make([]string, 0, 2)
+	for candidate, candidateName := range dir {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" || strings.EqualFold(candidate, id) || !strings.EqualFold(strings.TrimSpace(candidateName), name) {
+			continue
+		}
+		if isLegacyPlaybackUserID(candidate) {
+			legacy = append(legacy, candidate)
+		}
+	}
+	if len(legacy) == 0 {
+		return id
+	}
+	sort.Strings(legacy)
+	return legacy[0]
+}
+
+func isLegacyPlaybackUserID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for _, r := range id {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 // fetchHistoryWindow paginates through s.playback.GetRecentHistory up to maxRows records.
 func (s *Service) fetchHistoryWindow(ctx context.Context, userID string, maxRows int) []PlaybackHistoryItem {
 	if s.playback == nil || maxRows <= 0 {
 		return nil
 	}
+	userID = s.playbackUserID(ctx, userID)
 	const pageSize = 500
 	var out []PlaybackHistoryItem
 	if maxRows < pageSize {
@@ -1074,6 +1126,48 @@ func (s *Service) handlePosterData(w http.ResponseWriter, r *http.Request) {
 	})
 	if len(topList) > 10 {
 		topList = topList[:10]
+	}
+	// Playback rows may still carry pre-FBZ numeric item IDs. Resolve those to
+	// current server IDs first, then map episodes to their series poster.
+	posterIDs := make([]string, len(topList))
+	legacyRows := make([]LegacyItemRow, 0, len(topList))
+	for i := range topList {
+		posterIDs[i] = strings.TrimSpace(topList[i].ItemID)
+		if posterIDs[i] != "" && !isCurrentServerItemID(posterIDs[i]) {
+			legacyRows = append(legacyRows, LegacyItemRow{
+				ItemID:   posterIDs[i],
+				ItemName: topList[i].ItemName,
+				ItemType: "Episode",
+			})
+		}
+	}
+	if resolver, ok := s.emby.(LegacyItemResolver); ok && len(legacyRows) > 0 {
+		if resolved, resolveErr := resolver.ResolveLegacyItems(ctx, legacyRows); resolveErr == nil {
+			for i := range topList {
+				if res, found := resolved[posterIDs[i]]; found && res.Mapped {
+					if res.SeriesID != "" {
+						posterIDs[i] = res.SeriesID
+					} else if res.ItemID != "" {
+						posterIDs[i] = res.ItemID
+					}
+				}
+			}
+		}
+	}
+	if resolver, ok := s.emby.(RecentPosterResolver); ok && len(posterIDs) > 0 {
+		posters, resolveErr := resolver.ResolveRecentPosters(ctx, posterIDs)
+		if resolveErr == nil {
+			for i := range topList {
+				posterID := posterIDs[i]
+				if info, found := posters[posterID]; found && strings.TrimSpace(info.PosterItemID) != "" {
+					posterID = info.PosterItemID
+				}
+				if posterID != "" {
+					topList[i].PosterID = posterID
+					topList[i].SmartPoster = "/api/proxy/smart_image?item_id=" + url.QueryEscape(posterID) + "&type=Primary"
+				}
+			}
+		}
 	}
 
 	// Build daily_stats, binge_day, and streak_days

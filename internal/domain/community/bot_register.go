@@ -60,7 +60,7 @@ func validBotUsername(name string) (string, string) {
 
 func (s *Service) botUsernameTaken(ctx context.Context, name string) bool {
 	if s.botEmby != nil && s.botEmby.Configured() {
-		if users, err := s.botEmby.GetUsers(ctx); err == nil {
+		if users, err := s.botUsers(ctx); err == nil {
 			for _, u := range users {
 				if strings.EqualFold(strings.TrimSpace(u.Name), name) {
 					return true
@@ -104,7 +104,7 @@ func (s *Service) botOpenRegAllowed(ctx context.Context, cfg map[string]any) (bo
 	if maxReg > 0 {
 		totalUsers := 0
 		if s.botEmby != nil && s.botEmby.Configured() {
-			if users, err := s.botEmby.GetUsers(ctx); err == nil {
+			if users, err := s.botUsers(ctx); err == nil {
 				totalUsers = len(users)
 			}
 		}
@@ -120,7 +120,7 @@ func (s *Service) botOpenRegAllowed(ctx context.Context, cfg map[string]any) (bo
 	if mode != "batch" && quota > 0 {
 		totalUsers := 0
 		if s.botEmby != nil && s.botEmby.Configured() {
-			if users, err := s.botEmby.GetUsers(ctx); err == nil {
+			if users, err := s.botUsers(ctx); err == nil {
 				totalUsers = len(users)
 			}
 		}

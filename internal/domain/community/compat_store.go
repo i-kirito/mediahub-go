@@ -274,6 +274,14 @@ func (s *Service) ensureCompatSchema(ctx context.Context) error {
 	}
 
 	ddls := []string{
+		`CREATE TABLE IF NOT EXISTS watch_samples (
+			user_id TEXT NOT NULL,
+			username TEXT NOT NULL DEFAULT '',
+			day TEXT NOT NULL,
+			seconds INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (user_id, day)
+		)`,
 		`CREATE TABLE IF NOT EXISTS community_kv_config (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL DEFAULT '{}',

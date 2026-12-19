@@ -47,7 +47,7 @@ import (
 )
 
 var (
-	version   = "2.0.5"
+	version   = "2.0.15"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -667,7 +667,7 @@ func run() error {
 		community.WithDryRun(stage3DryRun),
 		community.WithLogger(logger),
 		community.WithBotMediaServer(embyClient),
-		community.WithBotAnalyticsProvider(web.NewBotAnalyticsAdapter(analyticsSvc)),
+		community.WithBotAnalyticsProvider(web.NewBotAnalyticsAdapter(analyticsSvc).WithMediaServer(embyClient)),
 		community.WithBotCalendarProvider(web.NewBotCalendarAdapter(opsSvc)),
 		community.WithBotProxyURL(cfg.ProxyURL),
 		community.WithBotUpdateSink(func(ctx context.Context, upd telegram.Update) {
@@ -707,6 +707,7 @@ func run() error {
 	communitySvc.StartQuickImportWorker()
 	// Launch the unified Telegram bot runtime (getUpdates poller + lottery scheduler).
 	communitySvc.StartBotRuntime(ctx)
+	communitySvc.StartWatchSampler(ctx)
 
 	pluginsSecretKey := authSvc.DeriveKey("plugins-config")
 	pluginsSvc := plugins.NewService(
@@ -879,6 +880,7 @@ func run() error {
 		pluginsSvc.StopHDHiveAutoCheckin()
 		communitySvc.StopFBZRequestSync()
 		pluginsSvc.CloseAiying()
+		communitySvc.StopWatchSampler()
 		communitySvc.StopBotRuntime()
 		communitySvc.StopQuickImportWorker()
 		routesReloader.Wait()
@@ -985,6 +987,7 @@ func run() error {
 	pluginsSvc.StopHDHiveAutoCheckin()
 	communitySvc.StopFBZRequestSync()
 	pluginsSvc.CloseAiying()
+	communitySvc.StopWatchSampler()
 	communitySvc.StopBotRuntime()
 	communitySvc.StopQuickImportWorker()
 	routesReloader.Wait()

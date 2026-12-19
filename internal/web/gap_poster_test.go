@@ -136,3 +136,36 @@ func TestGapPosterDeduplicationAndConcurrency(t *testing.T) {
 		t.Fatal(calls.Load(), maxLive.Load())
 	}
 }
+
+func TestProxyArtworkCachePolicyPreservesVersionedGapTags(t *testing.T) {
+	var calls atomic.Int32
+	h, router := gapPosterFixture(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return posterResponse(http.StatusOK), nil
+	})
+	for _, test := range []struct {
+		path, key, cacheControl string
+		ttl                     time.Duration
+	}{
+		{"/api/gaps/poster/a", "unversioned:gap-poster:a:w300q78", "public, max-age=300", unversionedImageCacheTTL},
+		{"/api/gaps/poster/a?tag=unversioned", "gap-poster:a:w300q78:unversioned", "public, max-age=86400", proxyCacheTTL},
+		{"/api/proxy/image/a/primary?v=revision", "item:a:Primary:revision", "public, max-age=86400", proxyCacheTTL},
+	} {
+		before := time.Now()
+		for _, cache := range []string{"MISS", "HIT"} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, test.path, nil))
+			if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != test.cacheControl ||
+				rec.Header().Get("X-Proxy-Cache") != cache {
+				t.Fatalf("%s: status=%d headers=%v", test.path, rec.Code, rec.Header())
+			}
+		}
+		entry, ok := h.cache.get(test.key)
+		if !ok || entry.expiresAt.Before(before.Add(test.ttl)) || entry.expiresAt.After(time.Now().Add(test.ttl)) {
+			t.Fatalf("%s: unexpected cache expiry %v (present=%t)", test.path, entry.expiresAt, ok)
+		}
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("upstream image calls=%d, want 3", got)
+	}
+}

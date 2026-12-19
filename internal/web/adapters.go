@@ -2198,6 +2198,53 @@ func (a *EmbyUsersAdapter) ListUsers(ctx context.Context) ([]ops.EmbyUserSummary
 	return out, nil
 }
 
+// ListUser115Bindings reads the 115 playback binding from FBZ's admin user API,
+// where it is stored per user as preferredCloud115AccountId. Servers without the
+// admin route simply return no rows so the local table stays authoritative.
+func (a *EmbyUsersAdapter) ListUser115Bindings(ctx context.Context) (map[string]ops.User115Binding, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return nil, nil
+	}
+	lister, ok := a.client.(interface {
+		GetAdminUsers(ctx context.Context) ([]emby.AdminUser, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	users, err := lister.GetAdminUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]ops.User115Binding, len(users))
+	for _, u := range users {
+		id := strings.TrimSpace(u.ID)
+		if id == "" {
+			continue
+		}
+		name := strings.TrimSpace(u.DisplayName)
+		if name == "" {
+			name = strings.TrimSpace(u.Username)
+		}
+		binding := ops.User115Binding{
+			UserID:             id,
+			Username:           name,
+			IsAdmin:            strings.EqualFold(u.RoleName, "Administrator"),
+			RequirePersonal115: u.RequirePersonalCloud115,
+		}
+		if u.PreferredCloud115AccountID != nil && strings.TrimSpace(*u.PreferredCloud115AccountID) != "" {
+			binding.Bound = true
+			switch {
+			case u.PreferredCloud115AccountName != nil && strings.TrimSpace(*u.PreferredCloud115AccountName) != "":
+				binding.UID115 = strings.TrimSpace(*u.PreferredCloud115AccountName)
+			default:
+				binding.UID115 = strings.TrimSpace(*u.PreferredCloud115AccountID)
+			}
+		}
+		out[id] = binding
+	}
+	return out, nil
+}
+
 func (a *EmbyUsersAdapter) GetUser(ctx context.Context, userID string) (*ops.EmbyUserSummary, error) {
 	if a == nil || a.client == nil || !a.client.Configured() {
 		return nil, nil

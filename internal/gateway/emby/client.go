@@ -27,7 +27,7 @@ const (
 	defaultClientName           = "MediaHub-Go"
 	defaultDeviceName           = "MediaHub-Server"
 	defaultDeviceID             = "mediahub-go-server"
-	defaultClientVersion        = "2.0.5"
+	defaultClientVersion        = "2.0.15"
 )
 
 var (
@@ -168,6 +168,11 @@ type HTTPClient struct {
 	userViewOrder        []string
 	userViewOrderFetched bool
 	userViewOrderAt      time.Time
+
+	usersCacheMu  sync.RWMutex
+	usersCache    []User
+	usersCacheAt  time.Time
+	usersCacheTTL time.Duration
 }
 
 // Compile-time check that HTTPClient implements Client.
@@ -510,6 +515,149 @@ func (c *HTTPClient) GetUsers(ctx context.Context) ([]User, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// GetPlayedItems returns a user's played items ordered by most recent playback.
+// It reads FBZ/Emby directly, so it reflects the live media server rather than
+// any legacy playback database.
+func (c *HTTPClient) GetPlayedItems(ctx context.Context, userID string, limit int) ([]PlayedItem, int, error) {
+	if !c.Configured() {
+		return nil, 0, ErrNotConfigured
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return nil, 0, fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	query := url.Values{}
+	query.Set("SortBy", "DatePlayed")
+	query.Set("SortOrder", "Descending")
+	query.Set("Filters", "IsPlayed")
+	query.Set("Recursive", "true")
+	query.Set("Fields", "UserData,SeriesName,ProductionYear")
+	query.Set("Limit", fmt.Sprintf("%d", limit))
+	var out struct {
+		Items            []PlayedItem `json:"Items"`
+		TotalRecordCount int          `json:"TotalRecordCount"`
+	}
+	path := "/Users/" + url.PathEscape(uid) + "/Items"
+	if err := c.doJSON(ctx, http.MethodGet, path, query, nil, true, &out); err != nil {
+		return nil, 0, err
+	}
+	return out.Items, out.TotalRecordCount, nil
+}
+
+// CountPlayedItems counts how many items of the given types (e.g. "Movie",
+// "Episode") the user has played. It issues a single-item query and reads
+// TotalRecordCount, so it stays cheap on large libraries.
+func (c *HTTPClient) CountPlayedItems(ctx context.Context, userID, itemTypes string) (int, error) {
+	if !c.Configured() {
+		return 0, ErrNotConfigured
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return 0, fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	query := url.Values{}
+	query.Set("Recursive", "true")
+	query.Set("Filters", "IsPlayed")
+	query.Set("Limit", "1")
+	query.Set("EnableImages", "false")
+	if types := strings.TrimSpace(itemTypes); types != "" {
+		query.Set("IncludeItemTypes", types)
+	}
+	var out struct {
+		TotalRecordCount int `json:"TotalRecordCount"`
+	}
+	path := "/Users/" + url.PathEscape(uid) + "/Items"
+	if err := c.doJSON(ctx, http.MethodGet, path, query, nil, true, &out); err != nil {
+		return 0, err
+	}
+	return out.TotalRecordCount, nil
+}
+
+// GetHostingProfile reads one user's FBZ hosting profile (Telegram binding,
+// device limits). Servers without the hosting route return an error.
+func (c *HTTPClient) GetHostingProfile(ctx context.Context, userID string) (*HostingProfile, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return nil, fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	var out HostingProfile
+	path := "/api/admin/hosting/users/" + url.PathEscape(uid) + "/profile"
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// UpdateHostingTelegramUserID mirrors a bot binding into FBZ so the media
+// server and MediaHub share one Telegram binding. Empty tgUserID clears it.
+func (c *HTTPClient) UpdateHostingTelegramUserID(ctx context.Context, userID, tgUserID string) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	// FBZ treats null as "leave unchanged"; an empty string clears the binding.
+	body := map[string]any{"telegramUserId": strings.TrimSpace(tgUserID)}
+	path := "/api/admin/hosting/users/" + url.PathEscape(uid) + "/profile"
+	return c.doJSON(ctx, http.MethodPut, path, nil, body, true, nil)
+}
+
+// GetAdminUsers lists users from FBZ's admin API, which exposes the per-user
+// 115 playback account (preferredCloud115AccountId) used by the binding gate.
+// Servers without the admin route return ErrNotFound-style errors.
+func (c *HTTPClient) GetAdminUsers(ctx context.Context) ([]AdminUser, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	var out []AdminUser
+	if err := c.doJSON(ctx, http.MethodGet, "/api/admin/users", nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// usersCacheWindow bounds how long GetUsersCached reuses the user list. Bot
+// commands hit the media server several times per reply, so a short cache
+// removes most of the round trips without hiding account changes for long.
+const usersCacheWindow = 2 * time.Minute
+
+// GetUsersCached is GetUsers with a short TTL cache.
+func (c *HTTPClient) GetUsersCached(ctx context.Context) ([]User, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	ttl := c.usersCacheTTL
+	if ttl <= 0 {
+		ttl = usersCacheWindow
+	}
+	now := c.nowFn()
+	c.usersCacheMu.RLock()
+	if len(c.usersCache) > 0 && now.Sub(c.usersCacheAt) < ttl {
+		cached := c.usersCache
+		c.usersCacheMu.RUnlock()
+		return cached, nil
+	}
+	c.usersCacheMu.RUnlock()
+
+	users, err := c.GetUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.usersCacheMu.Lock()
+	c.usersCache = users
+	c.usersCacheAt = now
+	c.usersCacheMu.Unlock()
+	return users, nil
 }
 
 // GetUserByID retrieves a single Emby user via GET /Users/{userID}.

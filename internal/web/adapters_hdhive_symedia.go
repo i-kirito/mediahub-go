@@ -96,7 +96,11 @@ func (a *SymediaHDHiveAdapter) httpClient(cfg SymediaHDHiveConfig) *http.Client 
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	return &http.Client{Timeout: timeout}
+	return &http.Client{
+		Timeout: timeout,
+		// A 307 or 308 can forward API keys and login forms to another host.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 func (a *SymediaHDHiveAdapter) doJSON(ctx context.Context, cfg SymediaHDHiveConfig, method, path string, body any) (map[string]any, error) {

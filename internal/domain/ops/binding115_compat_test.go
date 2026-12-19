@@ -148,3 +148,57 @@ func TestUser115BindingUIJS(t *testing.T) {
 		t.Fatalf("expected 404 for admin overview on MountUserRoutes, got %d", recPortal.Code)
 	}
 }
+
+type fakeEmbyUsersWith115 struct {
+	*fakeEmbyUsers
+	bindings map[string]User115Binding
+	err      error
+}
+
+func (f *fakeEmbyUsersWith115) ListUser115Bindings(context.Context) (map[string]User115Binding, error) {
+	return f.bindings, f.err
+}
+
+// The media server (FBZ) owns the real 115 binding: preferredCloud115AccountId
+// must win over whatever the local cache table says.
+func TestManage115OverviewPrefersMediaServerBindings(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	svc := NewService(
+		WithClock(func() time.Time { return fixedNow }),
+		WithEmbyUsers(&fakeEmbyUsersWith115{
+			fakeEmbyUsers: &fakeEmbyUsers{users: []EmbyUserSummary{
+				{ID: "u-fbz-bound", Name: "Alice"},
+				{ID: "u-stale-local", Name: "Bob"},
+			}},
+			bindings: map[string]User115Binding{
+				"u-fbz-bound":   {UserID: "u-fbz-bound", Bound: true, UID115: "小号A", RequirePersonal115: true},
+				"u-stale-local": {UserID: "u-stale-local", Bound: false},
+			},
+		}),
+	)
+	if _, err := svc.store.UpsertUserBinding(context.Background(), User115Binding{
+		UserID: "u-stale-local", Username: "Bob", Bound: true, UID115: "old-local",
+	}, fixedNow); err != nil {
+		t.Fatalf("seed stale binding: %v", err)
+	}
+
+	resp, err := svc.GetManage115Overview(context.Background())
+	if err != nil {
+		t.Fatalf("overview: %v", err)
+	}
+	if resp.Summary.Bound != 1 || resp.Summary.Unbound != 1 {
+		t.Fatalf("summary = %+v, want 1 bound / 1 unbound", resp.Summary)
+	}
+	for _, row := range resp.Data {
+		switch row.UserID {
+		case "u-fbz-bound":
+			if !row.Bound || row.UserName115 == nil || *row.UserName115 == "" {
+				t.Fatalf("media-server binding not applied: %+v", row)
+			}
+		case "u-stale-local":
+			if row.Bound {
+				t.Fatalf("stale local binding must be overridden by the media server: %+v", row)
+			}
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mediahub-go/internal/gateway/emby"
@@ -58,34 +59,33 @@ func (s *Service) botHelpText(cfg map[string]any, tgUserID string, from *telegra
 	if from != nil {
 		name = from.DisplayName()
 	}
+	b.WriteString("🤖 <b>MediaHub 机器人</b>\n")
 	if name != "" {
-		b.WriteString("👋 你好，" + html.EscapeString(name) + "！\n\n")
+		b.WriteString("👋 " + html.EscapeString(name) + "，你想做什么？\n")
 	}
-	b.WriteString("🤖 <b>MediaHub 机器人</b>\n\n")
-	b.WriteString("<b>账号</b>\n")
-	b.WriteString("/start 开始使用 · /help 帮助\n")
-	b.WriteString("/bind 用户名 密码 - 绑定媒体账号\n")
-	b.WriteString("/unbind - 解除绑定\n")
-	b.WriteString("/profile - 个人中心\n")
-	b.WriteString("/register - 开放注册 · /code 注册码\n")
-	b.WriteString("/renew 续期码 · /password - 修改密码\n\n")
-	b.WriteString("<b>积分与娱乐</b>\n")
-	b.WriteString("/checkin - 每日签到 · /points - 积分\n")
-	b.WriteString("/rank - 排行榜 · /shop - 积分商城\n")
-	b.WriteString("/transfer @用户 积分 · /gift @用户 积分\n")
-	b.WriteString("/rob @用户 · /pk 积分 · /upk @用户 积分\n")
-	b.WriteString("/lottery 1234 · /scratch · /hb 积分 数量 · /grab ID\n\n")
-	b.WriteString("<b>观看与查询</b>\n")
-	b.WriteString("/history - 播放记录 · /stats - 观看统计\n")
-	b.WriteString("/request 剧名 - 求片 · /myrequests - 我的求片\n")
-	b.WriteString("/server - 服务器状态\n")
-	b.WriteString("/library - 媒体库统计 · /bind115 - 115 绑定状态\n")
+	b.WriteString("━━━━━━━━━━━━\n")
+
+	b.WriteString("👤 <b>账号</b>\n")
+	b.WriteString("/bind <i>用户名 密码</i> · 绑定媒体账号\n")
+	b.WriteString("/unbind · 解除绑定\n")
+	b.WriteString("/profile · 个人中心\n")
+	b.WriteString("/password · 修改密码\n")
+	b.WriteString("/register · 注册新账号　/code · 注册码　/renew · 续期码\n\n")
+
+	b.WriteString("🎬 <b>观看</b>\n")
+	b.WriteString("/history · 最近观看　/stats · 观看统计\n")
+	b.WriteString("/server · 服务器状态　/library · 媒体库统计\n")
+	b.WriteString("/bind115 · 115 绑定状态\n\n")
+
+	b.WriteString("🎟 <b>求片</b>\n")
+	b.WriteString("/request <i>剧名</i> · 提交求片　/myrequests · 我的求片\n")
+
 	if s.botIsAdmin(tgUserID, cfg) {
-		b.WriteString("\n<b>管理员</b>\n")
-		b.WriteString("/check - 连通性检查 · /search 关键词 - 搜索\n")
-		b.WriteString("/now · /latest · /recent · /calendar\n")
-		b.WriteString("/weekly · /monthly · /yearly · /whois 用户\n")
-		b.WriteString("/emby_restart - 重启媒体服务器\n")
+		b.WriteString("\n🛠 <b>管理员</b>\n")
+		b.WriteString("/check · 连通性检查　/search <i>关键词</i> · 搜索\n")
+		b.WriteString("/now · 正在播放　/latest · 最近入库　/recent · 最近播放\n")
+		b.WriteString("/calendar · 今日更新　/weekly /monthly /yearly · 统计\n")
+		b.WriteString("/whois <i>用户</i> · 用户信息　/emby_restart · 重启媒体服务器\n")
 	}
 	if portal := s.botPortalURL(cfg); portal != "" {
 		b.WriteString("\n🔗 用户中心：" + html.EscapeString(portal))
@@ -93,17 +93,185 @@ func (s *Service) botHelpText(cfg map[string]any, tgUserID string, from *telegra
 	return b.String()
 }
 
+// botHelpCategory renders one help section, used by the menu buttons.
+func (s *Service) botHelpCategory(cfg map[string]any, tgUserID, category string) string {
+	switch category {
+	case "account":
+		return "👤 <b>账号</b>\n━━━━━━━━━━━━\n" +
+			"/bind <i>用户名 密码</i>\n　绑定你的媒体账号，绑定后才能使用观看/求片功能\n\n" +
+			"/unbind\n　解除当前绑定\n\n" +
+			"/profile\n　查看账号状态、有效期与最近观看\n\n" +
+			"/password\n　修改媒体账号密码（新密码至少 8 位）\n\n" +
+			"/register · /code · /renew\n　自助注册账号 / 使用注册码 / 续期码"
+	case "watch":
+		return "🎬 <b>观看</b>\n━━━━━━━━━━━━\n" +
+			"/history [页码]\n　最近观看，按最近播放排序\n\n" +
+			"/stats\n　本月与总计观看统计\n\n" +
+			"/server\n　媒体服务器线路与响应速度\n\n" +
+			"/library\n　媒体库电影/剧集/集数统计\n\n" +
+			"/bind115\n　查看 115 网盘绑定状态"
+	case "request":
+		return "🎟 <b>求片</b>\n━━━━━━━━━━━━\n" +
+			"/request <i>剧名</i>\n　提交求片，支持一次提交多个（用空格分隔）\n\n" +
+			"/myrequests\n　查看我提交的求片进度"
+	case "admin":
+		if !s.botIsAdmin(tgUserID, cfg) {
+			return "🔒 该分类仅管理员可用。"
+		}
+		return "🛠 <b>管理员</b>\n━━━━━━━━━━━━\n" +
+			"/check · 服务器/数据库/机器人连通性\n" +
+			"/search <i>关键词</i> · 搜索影视\n" +
+			"/now · 正在播放的会话\n" +
+			"/latest · 最近入库　/recent · 最近播放\n" +
+			"/calendar · 今日更新\n" +
+			"/weekly · /monthly · /yearly · 周期统计\n" +
+			"/whois <i>用户</i> · 用户信息\n" +
+			"/emby_restart · 重启媒体服务器"
+	}
+	return s.botHelpText(cfg, tgUserID, nil)
+}
+
+// botMainKeyboard is the home menu shown under /start, /help and every
+// category card. Buttons navigate between levels; leaf actions either run a
+// command or explain its usage.
+func (s *Service) botMainKeyboard(cfg map[string]any, tgUserID string) map[string]any {
+	rows := [][]map[string]any{
+		{botButton("👤 账号", "menu:acct"), botButton("🎬 观看", "menu:watch")},
+		{botButton("🎟 求片", "menu:req"), botButton("📋 全部命令", "help:all")},
+	}
+	if s.botIsAdmin(tgUserID, cfg) {
+		rows[1] = append(rows[1], botButton("🛠 管理", "menu:admin"))
+	}
+	if portal := s.botPortalURL(cfg); portal != "" {
+		rows = append(rows, []map[string]any{{"text": "🌐 用户中心", "url": portal}})
+	}
+	return botInlineKeyboard(rows...)
+}
+
+// botMenuKeyboard returns the buttons for one category card.
+func (s *Service) botMenuKeyboard(cfg map[string]any, tgUserID, category string) map[string]any {
+	back := botButton("🔙 返回", "menu:main")
+	switch category {
+	case "acct":
+		return botInlineKeyboard(
+			[]map[string]any{botButton("👤 个人中心", "run:profile"), botButton("🔑 修改密码", "run:password")},
+			[]map[string]any{botButton("🔗 绑定账号", "hint:bind"), botButton("⛔ 解除绑定", "run:unbind")},
+			[]map[string]any{botButton("🆕 注册", "run:register"), botButton("🎟 注册码", "hint:code"), botButton("📅 续期码", "hint:renew")},
+			[]map[string]any{back},
+		)
+	case "watch":
+		return botInlineKeyboard(
+			[]map[string]any{botButton("🕘 最近观看", "run:history"), botButton("📊 观看统计", "run:stats")},
+			[]map[string]any{botButton("📚 媒体库", "run:library"), botButton("☁️ 115 绑定", "run:bind115")},
+			[]map[string]any{botButton("📡 服务器", "run:server")},
+			[]map[string]any{back},
+		)
+	case "req":
+		return botInlineKeyboard(
+			[]map[string]any{botButton("🎟 求片", "hint:request"), botButton("📋 我的求片", "run:myrequests")},
+			[]map[string]any{back},
+		)
+	case "admin":
+		if !s.botIsAdmin(tgUserID, cfg) {
+			return botInlineKeyboard([]map[string]any{back})
+		}
+		return botInlineKeyboard(
+			[]map[string]any{botButton("🩺 连通性", "run:check"), botButton("▶️ 正在播放", "run:now")},
+			[]map[string]any{botButton("🆕 最近入库", "run:latest"), botButton("🕘 最近播放", "run:recent")},
+			[]map[string]any{botButton("📅 今日更新", "run:calendar"), botButton("🔍 搜索", "hint:search")},
+			[]map[string]any{botButton("📈 本周", "run:weekly"), botButton("📈 本月", "run:monthly"), botButton("📈 年度", "run:yearly")},
+			[]map[string]any{botButton("👤 用户信息", "hint:whois"), botButton("♻️ 重启媒体服务器", "run:emby_restart")},
+			[]map[string]any{back},
+		)
+	}
+	return s.botMainKeyboard(cfg, tgUserID)
+}
+
+// botCommandHint explains how to use a command that needs arguments.
+func botCommandHint(cmd string) string {
+	switch cmd {
+	case "bind":
+		return "🔗 <b>绑定账号</b>\n\n发送：<code>/bind 用户名 密码</code>\n\n绑定后才能使用观看、求片等功能。"
+	case "code":
+		return "🎟 <b>注册码</b>\n\n发送：<code>/code 你的注册码</code>\n\n注册码由管理员发放，用完即失效。"
+	case "renew":
+		return "📅 <b>续期码</b>\n\n发送：<code>/renew 你的续期码</code>\n\n续期码会给账号延长有效期。"
+	case "request":
+		return "🎟 <b>求片</b>\n\n发送：<code>/request 剧名</code>\n\n可以一次提交多个，用空格分开。"
+	case "search":
+		return "🔍 <b>搜索</b>\n\n发送：<code>/search 关键词</code>"
+	case "whois":
+		return "👤 <b>用户信息</b>\n\n发送：<code>/whois 用户名</code>"
+	}
+	return "发送 <code>/" + cmd + "</code> 使用该功能。"
+}
+
+// cmdBotStart renders the home card. It intentionally shows a compact summary
+// plus category buttons instead of the full command list (that is /help).
 func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
+	var sb strings.Builder
+	sb.WriteString("🤖 <b>MediaHub</b>\n")
+
+	b, _ := s.botBinding(ctx, c.TGUserID)
+	if b == nil || strings.TrimSpace(b.EmbyUserID) == "" {
+		name := ""
+		if msg.From != nil {
+			name = msg.From.DisplayName()
+		}
+		if name != "" {
+			sb.WriteString("👋 " + html.EscapeString(name) + "\n")
+		}
+		sb.WriteString("━━━━━━━━━━━━━\n")
+		sb.WriteString("还没有绑定账号。\n")
+		sb.WriteString("发送 <code>/bind 用户名 密码</code> 绑定，或 <code>/register</code> 注册。\n")
+		s.botReply(ctx, api, msg, sb.String(), s.botMainKeyboard(cfg, c.TGUserID))
+		return
+	}
+
+	expiry := s.botUserExpiry(ctx, b.EmbyUserID)
+	if mediaExpiry, ok := s.botMediaServerExpiry(ctx, b.EmbyUsername); ok {
+		expiry = mediaExpiry
+	}
+	sb.WriteString("👤 <b>" + html.EscapeString(b.EmbyUsername) + "</b> · " + html.EscapeString(firstNonEmptyStr(expiry, "未设置")) + "\n")
+	sb.WriteString("🆔 用户 ID：<code>" + html.EscapeString(strings.TrimSpace(b.EmbyUserID)) + "</code>\n")
+	sb.WriteString("📅 服务器绑定时间：" + html.EscapeString(firstNonEmptyStr(b.BoundAt, "未知")) + "\n")
+
+	body := make([]string, 0, 6)
+	if movies, episodes, ok := s.botWatchedCounts(ctx, b.EmbyUsername); ok && (movies > 0 || episodes > 0) {
+		body = append(body, fmt.Sprintf("🎞 电影 <b>%d</b> 部 · 📺 剧集 <b>%d</b> 集", movies, episodes))
+	}
+	if s.botAnalytics != nil {
+		if items, total, err := s.botAnalytics.BotHistory(ctx, b.EmbyUserID, b.EmbyUsername, 1, 0); err == nil {
+			if len(items) > 0 {
+				body = append(body, "▶️ 最后播放："+html.EscapeString(items[0].ItemName))
+			}
+			if total > 0 && len(items) > 0 && items[0].Source != "fbz" {
+				body = append(body, fmt.Sprintf("🎬 播放记录 <b>%d</b> 条", total))
+			}
+		}
+	}
+	if mediaUserID := s.botMediaServerUserID(ctx, b.EmbyUsername); mediaUserID != "" {
+		if watched := s.botWatchSeconds(ctx, mediaUserID); watched > 0 {
+			body = append(body, "⏱ 观看时长 "+formatBotDuration(watched))
+		}
+	}
+	if len(body) > 0 {
+		sb.WriteString("━━━━━━━━━━━━━\n")
+		sb.WriteString(strings.Join(body, "\n") + "\n")
+	}
+	if portal := s.botPortalURL(cfg); portal != "" {
+		sb.WriteString("━━━━━━━━━━━━━\n🔗 " + html.EscapeString(portal))
+	}
+	s.botReply(ctx, api, msg, sb.String(), s.botMainKeyboard(cfg, c.TGUserID))
+}
+
+// cmdBotHelp sends the complete command reference.
+func (s *Service) cmdBotHelp(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
 	text := s.botHelpText(cfg, c.TGUserID, msg.From)
 	if b, _ := s.botBinding(ctx, c.TGUserID); b != nil {
 		text = fmt.Sprintf("✅ 已绑定账号：<b>%s</b>\n\n", html.EscapeString(b.EmbyUsername)) + text
 	}
-	markup := botInlineKeyboard([]map[string]any{
-		botButton("✅ 签到", "ub_checkin"),
-		botButton("💰 积分", "ub_points"),
-		botButton("🔙 菜单", "ub_menu"),
-	})
-	s.botReply(ctx, api, msg, text, markup)
+	s.botReply(ctx, api, msg, text, s.botMainKeyboard(cfg, c.TGUserID))
 }
 
 func (s *Service) botRequireBinding(ctx context.Context, api BotTelegramAPI, msg *telegram.IncomingMessage, c botCommandContext) (*TGBinding, bool) {
@@ -182,6 +350,8 @@ func (s *Service) cmdBotBind(ctx context.Context, api BotTelegramAPI, cfg map[st
 		s.botReply(ctx, api, msg, "❌ 绑定失败，请稍后重试。", nil)
 		return
 	}
+	// 与媒体服务器共用同一份 TG 绑定：FBZ 侧也记录该用户的 Telegram ID。
+	s.syncBotBindingToMediaServer(ctx, canonicalID, c.TGUserID)
 	s.botReply(ctx, api, msg, fmt.Sprintf("✅ <b>绑定成功！</b>\n\n👤 媒体账号：<b>%s</b>\n\n发送 /profile 查看个人中心。", html.EscapeString(displayName)), nil)
 }
 
@@ -201,6 +371,27 @@ func (s *Service) botCanonicalUserID(ctx context.Context, username, fallbackID s
 	return strings.TrimSpace(fallbackID)
 }
 
+// syncBotBindingToMediaServer mirrors a Telegram binding into the media server
+// (FBZ stores it as the user's telegramUserId) so both sides share one record.
+// Failures are logged, never surfaced to the user.
+func (s *Service) syncBotBindingToMediaServer(ctx context.Context, userID, tgUserID string) {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return
+	}
+	updater, ok := s.botEmby.(interface {
+		UpdateHostingTelegramUserID(ctx context.Context, userID, tgUserID string) error
+	})
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(userID) == "" {
+		return
+	}
+	if err := updater.UpdateHostingTelegramUserID(ctx, userID, tgUserID); err != nil && s.logger != nil {
+		s.logger.WarnRateLimited(ctx, "bot:tg-binding:mirror", "同步 Telegram 绑定到媒体服务器失败", "user_id", userID, "error", err.Error())
+	}
+}
+
 func (s *Service) cmdBotUnbind(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
 	if c.IsGroup {
 		s.botReply(ctx, api, msg, "请私聊机器人解除绑定。", nil)
@@ -215,7 +406,110 @@ func (s *Service) cmdBotUnbind(ctx context.Context, api BotTelegramAPI, cfg map[
 		s.botReply(ctx, api, msg, "❌ 解绑失败，请稍后重试。", nil)
 		return
 	}
+	// 同步清除媒体服务器上的 Telegram 绑定，保持两边一致。
+	s.syncBotBindingToMediaServer(ctx, b.EmbyUserID, "")
 	s.botReply(ctx, api, msg, fmt.Sprintf("✅ 已解除与 <b>%s</b> 的绑定。", html.EscapeString(b.EmbyUsername)), nil)
+}
+
+// botWatchedCounts returns how many movies and episodes the user has watched,
+// read live from the media server. ok=false when the server cannot answer.
+func (s *Service) botWatchedCounts(ctx context.Context, username string) (int, int, bool) {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return 0, 0, false
+	}
+	counter, ok := s.botEmby.(interface {
+		CountPlayedItems(ctx context.Context, userID, itemTypes string) (int, error)
+	})
+	if !ok {
+		return 0, 0, false
+	}
+	userID := s.botMediaServerUserID(ctx, username)
+	if userID == "" {
+		return 0, 0, false
+	}
+	var movies, episodes int
+	var mErr, eErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		movies, mErr = counter.CountPlayedItems(ctx, userID, "Movie")
+	}()
+	go func() {
+		defer wg.Done()
+		episodes, eErr = counter.CountPlayedItems(ctx, userID, "Episode")
+	}()
+	wg.Wait()
+	if mErr != nil && eErr != nil {
+		return 0, 0, false
+	}
+	return movies, episodes, true
+}
+
+// botMediaServerUserID resolves the media server's user id for a username.
+func (s *Service) botMediaServerUserID(ctx context.Context, username string) string {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return ""
+	}
+	name := strings.TrimSpace(username)
+	if name == "" {
+		return ""
+	}
+	users, err := s.botUsers(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, u := range users {
+		if strings.EqualFold(strings.TrimSpace(u.Name), name) {
+			return u.ID
+		}
+	}
+	return ""
+}
+
+// botMediaServerExpiry reads the account expiry from the media server. The
+// boolean is false when the server is unavailable, so callers fall back to the
+// local record. A nil expiresAt means a permanent account.
+func (s *Service) botMediaServerExpiry(ctx context.Context, username string) (string, bool) {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return "", false
+	}
+	name := strings.TrimSpace(username)
+	if name == "" {
+		return "", false
+	}
+	reader, ok := s.botEmby.(interface {
+		GetHostingProfile(ctx context.Context, userID string) (*emby.HostingProfile, error)
+	})
+	if !ok {
+		return "", false
+	}
+	users, err := s.botUsers(ctx)
+	if err != nil {
+		return "", false
+	}
+	userID := ""
+	for _, u := range users {
+		if strings.EqualFold(strings.TrimSpace(u.Name), name) {
+			userID = u.ID
+			break
+		}
+	}
+	if userID == "" {
+		return "", false
+	}
+	profile, pErr := reader.GetHostingProfile(ctx, userID)
+	if pErr != nil || profile == nil {
+		return "", false
+	}
+	if profile.ExpiresAt == nil || strings.TrimSpace(*profile.ExpiresAt) == "" {
+		return "永久", true
+	}
+	value := strings.TrimSpace(*profile.ExpiresAt)
+	if t, parseErr := time.Parse(time.RFC3339, value); parseErr == nil {
+		return t.In(time.Local).Format("2006-01-02"), true
+	}
+	return value, true
 }
 
 func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
@@ -226,26 +520,21 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 	if !s.botVerifyBindingAlive(ctx, api, msg, b) {
 		return
 	}
-	points := s.botUserPoints(ctx, b.EmbyUserID)
 	expiry := s.botUserExpiry(ctx, b.EmbyUserID)
-	streak, _ := s.botCheckinStreak(ctx, b.EmbyUserID)
-	rank := 0
-	if s.store.hasSQL() {
-		_ = s.store.reader.QueryRowContext(ctx, `SELECT COUNT(*) + 1 FROM users_meta WHERE COALESCE(points,0) > ?`, points).Scan(&rank)
+	if mediaExpiry, ok := s.botMediaServerExpiry(ctx, b.EmbyUsername); ok {
+		expiry = mediaExpiry
 	}
-	var earned, spent, checkinDays, plays int
+	var plays int
 	var duration int64
 	var lastItem, lastDate string
-	if s.store.hasSQL() {
-		_ = s.store.reader.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END),0), COALESCE(SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END),0) FROM point_logs WHERE user_id = ?`, b.EmbyUserID).Scan(&earned, &spent)
-		_ = s.store.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM point_logs WHERE user_id = ? AND action LIKE '每日签到%'`, b.EmbyUserID).Scan(&checkinDays)
-	}
+	fromMediaServer := false
 	if s.botAnalytics != nil {
 		if items, total, err := s.botAnalytics.BotHistory(ctx, b.EmbyUserID, b.EmbyUsername, 500, 0); err == nil {
 			plays = total
 			if len(items) > 0 {
 				lastItem = items[0].ItemName
 				lastDate = items[0].Date
+				fromMediaServer = items[0].Source == "fbz"
 			}
 			for _, it := range items {
 				duration += it.Duration
@@ -270,24 +559,37 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 	sb.WriteString("📅 <b>绑定时间：</b>" + html.EscapeString(firstNonEmptyStr(b.BoundAt, "未知")) + "\n")
 	sb.WriteString("🔰 <b>账号状态：</b>" + status + "\n")
 	sb.WriteString("━━━━━━━━━━━━━━━━\n")
-	sb.WriteString(fmt.Sprintf("💰 <b>积分余额：</b>%d\n", points))
-	if rank > 0 {
-		sb.WriteString(fmt.Sprintf("🏅 <b>积分排名：</b>第 %d 名\n", rank))
-	}
-	sb.WriteString(fmt.Sprintf("📈 <b>累计获得：</b>%d 积分\n", earned))
-	sb.WriteString(fmt.Sprintf("📉 <b>累计消费：</b>%d 积分\n", spent))
-	sb.WriteString(fmt.Sprintf("📊 <b>签到天数：</b>%d 天（连续 %d 天）\n", checkinDays, streak))
 	sb.WriteString("⏳ <b>有效期至：</b>" + html.EscapeString(firstNonEmptyStr(expiry, "未设置")) + "\n")
 	sb.WriteString("━━━━━━━━━━━━━━━━\n")
-	sb.WriteString(fmt.Sprintf("🎬 <b>播放次数：</b>%d 次\n", plays))
-	sb.WriteString(fmt.Sprintf("⏱ <b>观看时长：</b>%s\n", formatBotDuration(duration)))
+	if fromMediaServer {
+		if movies, episodes, ok := s.botWatchedCounts(ctx, b.EmbyUsername); ok {
+			sb.WriteString(fmt.Sprintf("🎞 <b>已看电影：</b>%d 部\n", movies))
+			sb.WriteString(fmt.Sprintf("📺 <b>已看剧集：</b>%d 集\n", episodes))
+		}
+		if mediaUserID := s.botMediaServerUserID(ctx, b.EmbyUsername); mediaUserID != "" {
+			if watched := s.botWatchSeconds(ctx, mediaUserID); watched > 0 {
+				duration = watched
+			}
+		}
+		sb.WriteString(fmt.Sprintf("🎬 <b>已看条目：</b>%d 部/集\n", plays))
+		if duration > 0 {
+			sb.WriteString(fmt.Sprintf("⏱ <b>观看时长：</b>%s\n", formatBotDuration(duration)))
+		}
+	} else {
+		sb.WriteString(fmt.Sprintf("🎬 <b>播放次数：</b>%d 次\n", plays))
+		if duration > 0 {
+			sb.WriteString(fmt.Sprintf("⏱ <b>观看时长：</b>%s\n", formatBotDuration(duration)))
+		}
+	}
 	if lastItem != "" {
-		sb.WriteString(fmt.Sprintf("📺 <b>最后播放：</b>%s (%s)\n", html.EscapeString(lastItem), html.EscapeString(lastDate)))
+		if lastDate != "" {
+			sb.WriteString(fmt.Sprintf("📺 <b>最后播放：</b>%s (%s)\n", html.EscapeString(lastItem), html.EscapeString(lastDate)))
+		} else {
+			sb.WriteString(fmt.Sprintf("📺 <b>最后播放：</b>%s\n", html.EscapeString(lastItem)))
+		}
 	}
 	sb.WriteString("━━━━━━━━━━━━━━━━")
 	markup := botInlineKeyboard([]map[string]any{
-		botButton("✅ 签到领积分", "ub_checkin"),
-		botButton("💰 积分", "ub_points"),
 		botButton("🔙 主菜单", "ub_menu"),
 	})
 	s.botReply(ctx, api, msg, sb.String(), markup)
@@ -1714,6 +2016,12 @@ func (s *Service) cmdBotHistory(ctx context.Context, api BotTelegramAPI, cfg map
 	if n, err := strconv.Atoi(strings.TrimSpace(c.Args)); err == nil && n > 0 {
 		page = n
 	}
+	// Media-server history is a per-item state list, not an event log; cap the
+	// page window so /history cannot page through tens of thousands of rows.
+	const maxHistoryPage = 5
+	if page > maxHistoryPage {
+		page = maxHistoryPage
+	}
 	limit := 10
 	offset := (page - 1) * limit
 	items, total, err := s.botAnalytics.BotHistory(ctx, b.EmbyUserID, b.EmbyUsername, limit, offset)
@@ -1725,14 +2033,33 @@ func (s *Service) cmdBotHistory(ctx context.Context, api BotTelegramAPI, cfg map
 		s.botReply(ctx, api, msg, "📜 <b>播放记录</b>\n\n暂无播放记录。", nil)
 		return
 	}
+	mediaServerSource := len(items) > 0 && items[0].Source == "fbz"
 	var sb strings.Builder
-	pages := (total + limit - 1) / limit
-	if pages < 1 {
-		pages = 1
-	}
-	sb.WriteString(fmt.Sprintf("📜 <b>播放记录</b> (第 %d/%d 页，共 %d 条)\n\n", page, pages, total))
-	for _, it := range items {
-		sb.WriteString(fmt.Sprintf("🎬 <b>%s</b>\n   ⏱ %s • 📅 %s\n", html.EscapeString(firstNonEmptyStr(it.ItemName, "未知")), formatBotDuration(it.Duration), html.EscapeString(firstNonEmptyStr(it.Date, "未知"))))
+	if mediaServerSource {
+		// FBZ only exposes per-item play state (no history rows, duration or
+		// timestamps), so list the most recently played items instead of paging
+		// through tens of thousands of rows.
+		header := fmt.Sprintf("📜 <b>最近观看</b>（已看 %d 部/集）", total)
+		if page > 1 {
+			header = fmt.Sprintf("📜 <b>最近观看</b>（第 %d 页 · 已看 %d 部/集）", page, total)
+		}
+		sb.WriteString(header + "\n\n")
+		for _, it := range items {
+			if it.Plays > 0 {
+				sb.WriteString(fmt.Sprintf("🎬 <b>%s</b>\n   ▶ 播放 %d 次\n", html.EscapeString(firstNonEmptyStr(it.ItemName, "未知")), it.Plays))
+			} else {
+				sb.WriteString(fmt.Sprintf("🎬 <b>%s</b>\n", html.EscapeString(firstNonEmptyStr(it.ItemName, "未知"))))
+			}
+		}
+	} else {
+		pages := (total + limit - 1) / limit
+		if pages < 1 {
+			pages = 1
+		}
+		sb.WriteString(fmt.Sprintf("📜 <b>播放记录</b> (第 %d/%d 页，共 %d 条)\n\n", page, pages, total))
+		for _, it := range items {
+			sb.WriteString(fmt.Sprintf("🎬 <b>%s</b>\n   ⏱ %s • 📅 %s\n", html.EscapeString(firstNonEmptyStr(it.ItemName, "未知")), formatBotDuration(it.Duration), html.EscapeString(firstNonEmptyStr(it.Date, "未知"))))
+		}
 	}
 	s.botReply(ctx, api, msg, sb.String(), nil)
 }
@@ -2360,7 +2687,7 @@ func (s *Service) cmdBotWhois(ctx context.Context, api BotTelegramAPI, cfg map[s
 	}
 	var embyUser *emby.User
 	if s.botEmby != nil && s.botEmby.Configured() {
-		if users, err := s.botEmby.GetUsers(ctx); err == nil {
+		if users, err := s.botUsers(ctx); err == nil {
 			for i := range users {
 				if strings.EqualFold(strings.TrimSpace(users[i].Name), name) {
 					u := users[i]
@@ -2518,11 +2845,14 @@ func (s *Service) cmdBotCheck(ctx context.Context, api BotTelegramAPI, cfg map[s
 		return
 	}
 	expiry := s.botUserExpiry(ctx, b.EmbyUserID)
+	if mediaExpiry, ok := s.botMediaServerExpiry(ctx, b.EmbyUsername); ok {
+		expiry = mediaExpiry
+	}
 	status := "✅ 账号正常"
 	if exp := parseBotDate(expiry); !exp.IsZero() && exp.Before(s.nowFn().In(time.Local)) {
 		status = "⚠️ 账号已过期（" + expiry + "）"
 	} else if expiry != "" {
 		status += "，有效期至 " + expiry
 	}
-	s.botReply(ctx, api, msg, fmt.Sprintf("✅ 检查完成\n\n👤 %s\n%s\n💰 积分：%d", html.EscapeString(b.EmbyUsername), status, s.botUserPoints(ctx, b.EmbyUserID)), nil)
+	s.botReply(ctx, api, msg, fmt.Sprintf("✅ 检查完成\n\n👤 %s\n%s", html.EscapeString(b.EmbyUsername), status), nil)
 }

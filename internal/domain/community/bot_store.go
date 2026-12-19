@@ -520,7 +520,7 @@ func (s *Service) botFindMediaUserByName(ctx context.Context, name string) (id, 
 		return "", ""
 	}
 	if s.botEmby != nil && s.botEmby.Configured() {
-		users, err := s.botEmby.GetUsers(ctx)
+		users, err := s.botUsers(ctx)
 		if err == nil {
 			for _, u := range users {
 				if strings.EqualFold(strings.TrimSpace(u.Name), name) {
@@ -551,6 +551,19 @@ func (s *Service) botMediaUserExists(ctx context.Context, binding *TGBinding) bo
 	}
 	if s.botEmby == nil || !s.botEmby.Configured() {
 		return true
+	}
+	// Positive hits come from the short-lived cache; anything not found is
+	// re-checked live so a freshly created account is never unbound.
+	if users, err := s.botUsers(ctx); err == nil {
+		bindingID := strings.TrimSpace(binding.EmbyUserID)
+		for _, u := range users {
+			if bindingID != "" && strings.EqualFold(strings.TrimSpace(u.ID), bindingID) {
+				return true
+			}
+			if strings.EqualFold(strings.TrimSpace(u.Name), strings.TrimSpace(binding.EmbyUsername)) {
+				return true
+			}
+		}
 	}
 	if strings.TrimSpace(binding.EmbyUserID) != "" {
 		if u, err := s.botEmby.GetUserByID(ctx, binding.EmbyUserID); err == nil && u != nil && strings.TrimSpace(u.ID) != "" {

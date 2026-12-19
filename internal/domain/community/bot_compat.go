@@ -924,7 +924,7 @@ func (s *Service) loadRawBotSettings(ctx context.Context) (map[string]any, error
 		"user_bot_reg_total_limit":       0,
 		"user_bot_group_enabled":         false,
 		"user_bot_allowed_groups":        "",
-		"user_bot_group_commands":        "checkin,help",
+		"user_bot_group_commands":        "help,history,stats",
 		"user_bot_welcome_msg":           "",
 		"user_bot_group_delete_delay":    30,
 		"user_bot_restriction_enabled":   false,

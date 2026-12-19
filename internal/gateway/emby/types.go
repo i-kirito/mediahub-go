@@ -103,6 +103,57 @@ type User struct {
 	Configuration         *UserConfiguration `json:"Configuration,omitempty"`
 }
 
+// PlayedItem is one row of a user's played-items query (newest first).
+// FBZ does not expose LastPlayedDate, so Date may be empty.
+type PlayedItem struct {
+	ID                string `json:"Id"`
+	Name              string `json:"Name"`
+	Type              string `json:"Type"`
+	SeriesID          string `json:"SeriesId"`
+	SeriesName        string `json:"SeriesName"`
+	ParentIndexNumber int    `json:"ParentIndexNumber"`
+	IndexNumber       int    `json:"IndexNumber"`
+	ProductionYear    int    `json:"ProductionYear"`
+	UserData          struct {
+		PlayCount      int    `json:"PlayCount"`
+		LastPlayedDate string `json:"LastPlayedDate"`
+		Played         bool   `json:"Played"`
+	} `json:"UserData"`
+}
+
+// HostingProfile is the per-user profile returned by FBZ's admin hosting API.
+// telegramUserId is the Telegram chat the user's bot notifications go to.
+type HostingProfile struct {
+	UserID         string  `json:"userId"`
+	Username       string  `json:"username"`
+	TelegramUserID *string `json:"telegramUserId"`
+	MaxDevices     int     `json:"maxDevices"`
+	// ExpiresAt empty/nil means the account never expires (permanent).
+	ExpiresAt     *string `json:"expiresAt"`
+	RemainingDays *int    `json:"remainingDays"`
+}
+
+// AdminUser is one row of FBZ's GET /api/admin/users response. It carries the
+// per-user 115 playback account ("仅使用小号播放") that the Emby-compatible
+// /Users endpoint does not expose.
+type AdminUser struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName"`
+	RoleName    string `json:"roleName"`
+	IsDisabled  bool   `json:"isDisabled"`
+	// RequirePersonalCloud115 means the user must bind their own 115 account.
+	RequirePersonalCloud115 bool `json:"requirePersonalCloud115"`
+	// PreferredCloud115Account* describe the shared playback account chosen for
+	// the user; non-nil means the user plays through that 115 account.
+	PreferredCloud115AccountID   *string `json:"preferredCloud115AccountId"`
+	PreferredCloud115AccountName *string `json:"preferredCloud115AccountName"`
+	PreferredGuangyaAccountID    *string `json:"preferredGuangyaAccountId"`
+	PreferredGuangyaAccountName  *string `json:"preferredGuangyaAccountName"`
+	MaxDevices                   int     `json:"maxDevices"`
+	MaxConcurrentStreams         int     `json:"maxConcurrentStreams"`
+}
+
 // AuthResult mirrors POST /Users/AuthenticateByName.
 // AccessToken must never be logged.
 type AuthResult struct {
