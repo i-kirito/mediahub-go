@@ -128,6 +128,9 @@ type HostingProfile struct {
 	Username       string  `json:"username"`
 	TelegramUserID *string `json:"telegramUserId"`
 	MaxDevices     int     `json:"maxDevices"`
+	// ExpiresAt empty/nil means the account never expires (permanent).
+	ExpiresAt     *string `json:"expiresAt"`
+	RemainingDays *int    `json:"remainingDays"`
 }
 
 // AdminUser is one row of FBZ's GET /api/admin/users response. It carries the

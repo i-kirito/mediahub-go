@@ -290,6 +290,51 @@ func (s *Service) cmdBotUnbind(ctx context.Context, api BotTelegramAPI, cfg map[
 	s.botReply(ctx, api, msg, fmt.Sprintf("✅ 已解除与 <b>%s</b> 的绑定。", html.EscapeString(b.EmbyUsername)), nil)
 }
 
+// botMediaServerExpiry reads the account expiry from the media server. The
+// boolean is false when the server is unavailable, so callers fall back to the
+// local record. A nil expiresAt means a permanent account.
+func (s *Service) botMediaServerExpiry(ctx context.Context, username string) (string, bool) {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return "", false
+	}
+	name := strings.TrimSpace(username)
+	if name == "" {
+		return "", false
+	}
+	reader, ok := s.botEmby.(interface {
+		GetHostingProfile(ctx context.Context, userID string) (*emby.HostingProfile, error)
+	})
+	if !ok {
+		return "", false
+	}
+	users, err := s.botEmby.GetUsers(ctx)
+	if err != nil {
+		return "", false
+	}
+	userID := ""
+	for _, u := range users {
+		if strings.EqualFold(strings.TrimSpace(u.Name), name) {
+			userID = u.ID
+			break
+		}
+	}
+	if userID == "" {
+		return "", false
+	}
+	profile, pErr := reader.GetHostingProfile(ctx, userID)
+	if pErr != nil || profile == nil {
+		return "", false
+	}
+	if profile.ExpiresAt == nil || strings.TrimSpace(*profile.ExpiresAt) == "" {
+		return "永久", true
+	}
+	value := strings.TrimSpace(*profile.ExpiresAt)
+	if t, parseErr := time.Parse(time.RFC3339, value); parseErr == nil {
+		return t.In(time.Local).Format("2006-01-02"), true
+	}
+	return value, true
+}
+
 func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
 	b, ok := s.botRequireBinding(ctx, api, msg, c)
 	if !ok {
@@ -299,6 +344,9 @@ func (s *Service) cmdBotProfile(ctx context.Context, api BotTelegramAPI, cfg map
 		return
 	}
 	expiry := s.botUserExpiry(ctx, b.EmbyUserID)
+	if mediaExpiry, ok := s.botMediaServerExpiry(ctx, b.EmbyUsername); ok {
+		expiry = mediaExpiry
+	}
 	var plays int
 	var duration int64
 	var lastItem, lastDate string
@@ -2608,11 +2656,14 @@ func (s *Service) cmdBotCheck(ctx context.Context, api BotTelegramAPI, cfg map[s
 		return
 	}
 	expiry := s.botUserExpiry(ctx, b.EmbyUserID)
+	if mediaExpiry, ok := s.botMediaServerExpiry(ctx, b.EmbyUsername); ok {
+		expiry = mediaExpiry
+	}
 	status := "✅ 账号正常"
 	if exp := parseBotDate(expiry); !exp.IsZero() && exp.Before(s.nowFn().In(time.Local)) {
 		status = "⚠️ 账号已过期（" + expiry + "）"
 	} else if expiry != "" {
 		status += "，有效期至 " + expiry
 	}
-	s.botReply(ctx, api, msg, fmt.Sprintf("✅ 检查完成\n\n👤 %s\n%s\n💰 积分：%d", html.EscapeString(b.EmbyUsername), status, s.botUserPoints(ctx, b.EmbyUserID)), nil)
+	s.botReply(ctx, api, msg, fmt.Sprintf("✅ 检查完成\n\n👤 %s\n%s", html.EscapeString(b.EmbyUsername), status), nil)
 }
