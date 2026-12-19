@@ -957,6 +957,12 @@ func (s *Service) handleBotMessage(ctx context.Context, api BotTelegramAPI, cfg 
 	}
 	if isGroup {
 		if !s.botGroupCommandAllowed(cmd, cfg) {
+			// Private-only commands used to disappear without any feedback, which
+			// reads like "the bot does not answer". Tell the user where to run it.
+			if botPrivateOnlyCommand(cmd) {
+				s.scheduleBotGroupDelete(ctx, api, chatID, msg.MessageID, cfg)
+				s.botReply(ctx, api, msg, "💬 请私聊机器人使用 <code>/"+cmd+"</code>。", nil)
+			}
 			return
 		}
 		s.scheduleBotGroupDelete(ctx, api, chatID, msg.MessageID, cfg)
@@ -1066,6 +1072,15 @@ func (s *Service) dispatchBotCommand(ctx context.Context, api BotTelegramAPI, cf
 			s.botReply(ctx, api, msg, "未知命令。发送 /help 查看可用指令。", nil)
 		}
 	}
+}
+
+// botPrivateOnlyCommand reports commands that only make sense in a private chat.
+func botPrivateOnlyCommand(cmd string) bool {
+	switch cmd {
+	case "register", "code", "renew", "bind", "unbind", "password", "profile":
+		return true
+	}
+	return false
 }
 
 func (s *Service) botGroupCommandAllowed(cmd string, cfg map[string]any) bool {
