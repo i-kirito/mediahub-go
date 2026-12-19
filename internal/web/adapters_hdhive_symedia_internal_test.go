@@ -145,6 +145,10 @@ func TestSymediaInternalHistoryShanghaiStats(t *testing.T) {
 		if err != nil || len(history) != 6 || history[0].record.ID != 4 {
 			t.Fatalf("expected six Symedia entries, latest first: %v, %v", history, err)
 		}
+		conflict := history[4]
+		if conflict.record.ID != 6 || conflict.record.Status != "success" || !conflict.success {
+			t.Fatalf("status/success conflict was not normalized: %+v", conflict)
+		}
 		record := history[2].record
 		if record.ID != 2 || record.CheckinDate != "2026-12-18" || record.AccountName != "Main" ||
 			record.PointsEarned != 8 || record.PointsDelta != 8 || record.Mode != "gambler" || record.TriggerType != "auto" || record.Source != "auto" {
@@ -157,7 +161,7 @@ func TestSymediaInternalHistoryShanghaiStats(t *testing.T) {
 		}{
 			{"30313", true, 2},
 			{"other", false, 1},
-			{"failed", false, 0},
+			{"failed", false, 1},
 			{"", true, 3},
 		} {
 			info := map[string]any{"id": tc.id}
@@ -177,6 +181,29 @@ func TestSymediaInternalHistoryShanghaiStats(t *testing.T) {
 		if info["checked_in_today"] != true || info["signin_days_total"] != 1 {
 			t.Fatalf("aggregate history did not count for main account: %+v", info)
 		}
+	}
+}
+
+func TestSymediaCheckinStatusNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		row     map[string]any
+		status  string
+		success bool
+	}{
+		{"success status wins over false flag", map[string]any{"status": "success", "success": false}, "success", true},
+		{"failed status wins over true flag", map[string]any{"status": "failed", "success": true}, "failed", false},
+		{"already counts as success", map[string]any{"status": "already", "success": false}, "already", true},
+		{"status casing is normalized", map[string]any{"status": "SUCCESS"}, "success", true},
+		{"missing status uses flag", map[string]any{"success": true}, "success", true},
+		{"missing fields default to failed", map[string]any{}, "failed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, success := symediaCheckinStatus(tc.row)
+			if status != tc.status || success != tc.success {
+				t.Fatalf("got status=%q success=%v, want status=%q success=%v", status, success, tc.status, tc.success)
+			}
+		})
 	}
 }
 

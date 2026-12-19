@@ -6,11 +6,47 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"mediahub-go/internal/domain/plugins"
 )
+
+func TestSymediaOpenAPIKeyDoesNotFollowRedirects(t *testing.T) {
+	var received atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.Add(1)
+		if r.Header.Get("X-API-Key") != "" {
+			t.Error("redirect destination received X-API-Key")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	redirectURL := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/open/system/health" {
+			t.Errorf("unexpected upstream request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("X-API-Key") != "redirect-test-key" {
+			t.Error("Open API request is missing its credential")
+		}
+		http.Redirect(w, r, redirectURL, http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+
+	adapter := NewSymediaHDHiveAdapter(func(context.Context) SymediaHDHiveConfig {
+		return SymediaHDHiveConfig{BaseURL: server.URL, APIKey: "redirect-test-key", Timeout: 3 * time.Second}
+	})
+	if _, err := adapter.AccountInfo(context.Background()); err == nil {
+		t.Fatal("expected redirected Open API request to fail")
+	}
+	if received.Load() != 0 {
+		t.Fatal("redirect destination received the Open API request")
+	}
+}
 
 func TestSymediaHDHiveAdapterAccountInfoAndSearch(t *testing.T) {
 	mux := http.NewServeMux()

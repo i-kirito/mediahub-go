@@ -101,8 +101,6 @@ func (a *SymediaHDHiveAdapter) internalToken(ctx context.Context, cfg SymediaHDH
 
 func (a *SymediaHDHiveAdapter) internalJSON(ctx context.Context, cfg SymediaHDHiveConfig, method, path string, out any) (string, error) {
 	client := a.httpClient(cfg)
-	// A 307 or 308 can forward the login form as well as credential headers.
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	for attempt := 0; attempt < 2; attempt++ {
 		token, err := a.internalToken(ctx, cfg, client)
 		if err != nil {
@@ -282,14 +280,7 @@ func (a *SymediaHDHiveAdapter) readCheckinHistory(ctx context.Context, cfg Symed
 			return nil, errors.New("Symedia 签到历史格式无效")
 		}
 		id, _ := strconv.ParseInt(symediaFirstString(row, "id"), 10, 64)
-		success, _ := row["success"].(bool)
-		status := symediaFirstString(row, "status")
-		if status == "" {
-			status = "failed"
-			if success {
-				status = "success"
-			}
-		}
+		status, success := symediaCheckinStatus(row)
 		mode := "normal"
 		if symediaFirstBool(row, "is_gambler") {
 			mode = "gambler"
@@ -325,6 +316,22 @@ func symediaCheckinRecords(history []symediaCheckinEntry) []plugins.HDHiveChecki
 		records[i] = entry.record
 	}
 	return records
+}
+
+func symediaCheckinStatus(row map[string]any) (string, bool) {
+	status := strings.ToLower(symediaFirstString(row, "status"))
+	if status == "" {
+		if symediaFirstBool(row, "success") {
+			return "success", true
+		}
+		return "failed", false
+	}
+	switch status {
+	case "success", "already", "already_checked", "ok":
+		return status, true
+	default:
+		return status, false
+	}
 }
 
 func symediaApplyCheckinStats(info map[string]any, history []symediaCheckinEntry, now time.Time) {
