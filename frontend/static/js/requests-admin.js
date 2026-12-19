@@ -177,6 +177,7 @@ function renderRequestAutoCapabilities(payload) {
     const items = [
         ['fa-robot', 'MoviePilot', capabilities.moviepilot ? '已就绪' : '未配置', capabilities.moviepilot],
         ['fa-cloud', '影巢', capabilities.hdhive ? '已就绪' : '未授权', capabilities.hdhive],
+        ['fa-magnifying-glass', '爱影', capabilities.aiying ? '已就绪' : '未授权', capabilities.aiying],
         ['fa-list-check', '活动任务', String(Number(stats.active || 0)), true],
         ['fa-user-gear', '待人工', String(Number(stats.manual_required || 0)), Number(stats.manual_required || 0) === 0],
     ];
@@ -508,6 +509,100 @@ document.addEventListener('keydown', event => {
 
         return `/api/manage/requests/poster/${mediaType}/${tmdbId}`;
     }
+
+    function fbzRequestStatusLabel(entry) {
+        const labels = {
+            pending: '待批准', approved: '已批准', processing: '处理中',
+            waiting_library: '待入库', no_resource: '暂无资源', manual_required: '需人工处理',
+            fulfilled: '已入库', rejected: '已拒绝', cancelled: '已取消'
+        };
+        return labels[entry.local_status] || labels[entry.fbz_status] || labels[entry.status] || '已同步';
+    }
+
+    document.addEventListener('alpine:init', () => {
+        const root = '/api/manage/requests/fbz-sync';
+        const timeLabel = value => value ? new Date(value).toLocaleString('zh-CN') : '—';
+        Alpine.data('fbzRequestSync', () => ({
+            snapshot: null,
+            settings: {},
+            busy: false,
+            message: '',
+            toggles: [
+                { key: 'enabled', label: '定时同步' },
+                { key: 'auto_process_approved', label: '自动处理已批准求片' },
+                { key: 'notify_enabled', label: '企微通知' }
+            ],
+            fields: [
+                { key: 'interval_minutes', label: '同步间隔（分钟）', max: 1440 },
+                { key: 'max_requests_per_run', label: '单轮上限', max: 30 },
+                { key: 'waiting_cooldown_hours', label: '待入库冷却（小时）', max: 8760 },
+                { key: 'no_resource_backoff_hours', label: '无源冷却（小时）', max: 8760 },
+                { key: 'max_retries', label: '重试上限', max: 30 }
+            ],
+            init() {
+                this.refresh(true);
+            },
+            async api(path, payload) {
+                const options = payload === undefined ? { cache: 'no-store' } : {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                };
+                const response = await fetch(root + path, options);
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.message || 'FBZ 同步请求失败');
+                return data;
+            },
+            async refresh(loadSettings = false) {
+                try {
+                    this.snapshot = await this.api('/status');
+                    if (loadSettings) this.settings = { ...this.snapshot.config };
+                } catch (error) {
+                    this.message = error.message;
+                }
+            },
+            summary() {
+                if (!this.snapshot) return '正在读取同步状态';
+                const state = this.snapshot.running ? '同步中' : this.snapshot.config.enabled ? '已开启' : '已关闭';
+                return state + ' · 已同步 ' + this.snapshot.total + ' 条 · 下次同步 ' + timeLabel(this.snapshot.next_run_at);
+            },
+            describeRun(run, showTime = false) {
+                const prefix = showTime ? timeLabel(run.finished_at) + ' · ' : '';
+                if (run.dry_run) return prefix + '本地快照预演：已同步 ' + run.synced + ' 条，可处理 ' + run.eligible + ' 条';
+                const tail = run.error || (run.limit ? '资源配额或限流' : '');
+                return prefix + '同步 ' + run.synced + ' 条，转存 ' + run.transferred +
+                    ' 次，完成 ' + run.fulfilled + ' 条，人工 ' + run.manual_required +
+                    ' 条，异常 ' + run.errors + ' 条' + (tail ? ' · ' + tail : '');
+            },
+            async save() {
+                this.busy = true;
+                try {
+                    await this.api('/config', this.settings);
+                    this.message = '配置已保存';
+                    await this.refresh(true);
+                } catch (error) {
+                    this.message = error.message;
+                } finally {
+                    this.busy = false;
+                }
+            },
+            async run(dryRun) {
+                this.busy = true;
+                try {
+                    const run = await this.api('/run', { dry_run: dryRun });
+                    this.message = this.describeRun(run);
+                    if (!run.dry_run) {
+                        ApiCache.invalidate('/api/manage/requests');
+                        this.$dispatch('fbz-sync-updated');
+                    }
+                } catch (error) {
+                    this.message = error.message;
+                } finally {
+                    await this.refresh();
+                    this.busy = false;
+                }
+            }
+        }));
+    });
 
     document.addEventListener('alpine:init', () => {
         Alpine.data('adminApp', (options = {}) => ({
@@ -863,7 +958,7 @@ document.addEventListener('keydown', event => {
             async loadAutoStatus(loadSeq) {
                 clearTimeout(this.autoStatusPollTimer);
                 const automatic = this.requests.filter(item =>
-                    Number(item?.status) === 1 &&
+                    Number(item?.status) === 1 && !item.fbz_requests?.length &&
                     Number(item?.tmdb_id) > 0 &&
                     ['movie', 'tv'].includes(String(item?.media_type || '').toLowerCase()),
                 );
@@ -1230,7 +1325,7 @@ document.addEventListener('keydown', event => {
                 } finally { this.isOperating = false; }
             },
 
-            async doAction(id, season, action) {
+            async doAction(id, season, action, rejectReason = undefined) {
                 if (!this.canApproveRequests) {
                     this.showToast('没有工单审核与处理权限', 'error');
                     return;
@@ -1247,18 +1342,12 @@ document.addEventListener('keydown', event => {
                     const res = await fetch('/api/manage/requests/batch', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ items: [{tmdb_id: id, season: season}], action: action })
+                        body: JSON.stringify({ items: [{tmdb_id: id, season: season}], action, reject_reason: rejectReason })
                     });
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
-                    if (data.status !== 'success' && newStatus !== undefined) {
-                        // API失败，回滚乐观更新
-                        const item = this.requests.find(r => r.tmdb_id === id && r.season === season && !r.quick_submission_id);
-                        if (item) item.status = statusMap[action] === undefined ? item.status : Object.entries(statusMap).find(([k,v]) => v === item.status)?.[0] ? item.status : 0;
-                        this.loadData();
-                    } else {
-                        this.loadData();
-                    }
+                    ApiCache.invalidate('/api/manage/requests');
+                    this.loadData();
                 } catch (e) {
                     this.showToast('网络请求失败', 'error');
                     this.loadData();
@@ -1764,13 +1853,14 @@ document.addEventListener('keydown', event => {
                 const modal = this.hdhiveModal;
 
                 try {
-                    const params = new URLSearchParams({
-                        keyword: String(item.title || ''),
-                        tmdb_id: String(item.tmdb_id || 0),
-                        media_type: mediaType
-                    });
-                    const res = await fetch(`/api/refiner/search/hdhive?${params.toString()}`, {
-                        headers: { 'Accept': 'application/json' }
+                    const res = await fetch('/api/manage/requests/resources/search', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                        body: JSON.stringify({
+                            title: item.title || '', tmdb_id: Number(item.tmdb_id || 0), media_type: mediaType,
+                            season: modal.targetSeason, episodes: Array.isArray(item.episodes) ? item.episodes.map(Number).filter(Number.isInteger) : [],
+                            limit: 20
+                        })
                     });
                     const data = await res.json();
                     if (this.hdhiveModal !== modal || !modal.open) return;
@@ -1793,7 +1883,8 @@ document.addEventListener('keydown', event => {
                         index: index,
                         ui_title: r.title || '未知资源',
                         ui_size: r.share_size || '未知大小',
-                        ui_site: '影巢115',
+                        ui_site: r.provider === 'aiying' ? (r.resource_kind === 'ed2k' ? '爱影 ED2K' : '爱影 115') : '影巢115',
+                        provider: r.provider,
                         ui_seeders: r.unlock_points || 0,
                         match_score: r.is_unlocked ? 100 : (r.unlock_points === 0 || r.unlock_points === null ? 90 : 80),
                         hdhive_info: {
@@ -1812,6 +1903,7 @@ document.addEventListener('keydown', event => {
                             unlock_points: r.unlock_points
                         },
                         ui_labels: [
+                            r.fallback_used ? '自动兜底' : '',
                             r.is_official ? '官方' : '',
                             r.validate_status === 'valid' ? '有效' : '',
                             r.is_unlocked ? '✅已解锁' : (r.unlock_points === 0 || r.unlock_points === null ? '🆓免费' : `🔴${r.unlock_points}积分`),
@@ -1956,7 +2048,7 @@ document.addEventListener('keydown', event => {
                 modal.isSubmitting = true;
                 this.hdhiveResourceStates[key] = {status:'submitting', message:'正在提交解锁转存请求…'};
                 try {
-                    const payload = {slug:resource.slug, result:resource,
+                    const payload = {slug:resource.slug, source:resource.provider, result:resource,
                         series_name:modal.targetTitle || '', title:resource.ui_title || resource.title || modal.targetTitle || '',
                         tmdb_id:modal.targetTmdbId, season:modal.targetSeason, mark_request_pending:true};
                     if (folderCid !== null) Object.assign(payload, {folder_id:String(folderCid), folder_cid:folderCid});
@@ -1966,6 +2058,14 @@ document.addEventListener('keydown', event => {
                     });
                     const body = await response.json();
                     const data = body.data && typeof body.data === 'object' ? body.data : {};
+                    if (resource.provider === 'aiying') {
+                        this.hdhiveResourceStates[key] = {
+                            status: response.ok && body.status === 'success' ? (body.dry_run ? 'preview' : 'success') : 'uncertain',
+                            message: body.message || '请核对 115 提交结果'
+                        };
+                        if (response.ok && !body.dry_run) this.loadData();
+                        return;
+                    }
                     if (body.status === 'need_folder') {
                         this.hdhiveResourceStates[key] = {status:'folder', message:'请选择转存文件夹'};
                         if (this.hdhiveModal === modal && modal.open) this.showFolderSelect(body.folders || data.folders, resource.slug, resource, modal);

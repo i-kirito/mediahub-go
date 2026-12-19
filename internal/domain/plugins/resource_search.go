@@ -1,0 +1,143 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+
+	"mediahub-go/internal/domain/resources"
+)
+
+func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) ([]map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "hdhive")
+	if err != nil {
+		return nil, resources.Failed
+	}
+	if !def.Enabled {
+		return nil, resources.Disabled
+	}
+	if q.Automatic {
+		if s.HDHiveGapDryRun(ctx) || s.HDHiveSource(ctx) == "symedia" {
+			return nil, resources.Disabled
+		}
+		if err := s.checkGapUnlockRate(ctx); err != nil {
+			return nil, err
+		}
+	}
+	client := s.activeHDHiveClient(ctx)
+	if client == nil || !client.Configured() {
+		return nil, resources.Unauthorized
+	}
+	var account map[string]any
+	if provider, ok := client.(HDHiveAccountProvider); ok {
+		account, err = provider.AccountInfo(ctx)
+		if err != nil {
+			return nil, hdhiveSearchError(err)
+		}
+		if !hdhiveAccountAuthorized(account) {
+			return nil, resources.Unauthorized
+		}
+	} else if provider, ok := client.(HDHiveAuthorizationProvider); ok && !provider.Authorized(ctx) {
+		return nil, resources.Unauthorized
+	}
+	tmdbID := ""
+	if q.TMDBID > 0 {
+		tmdbID = strconv.Itoa(q.TMDBID)
+	}
+	mediaType := q.MediaType
+	if mediaType == "" && q.Season > 0 {
+		mediaType = "tv"
+	}
+	found, err := s.SearchHDHive(ctx, HDHiveSearchRequest{Query: q.Title, TMDBID: tmdbID, MediaType: mediaType, Page: 1})
+	if err != nil {
+		return nil, hdhiveSearchError(err)
+	}
+	items, _ := found["items"].([]HDHiveSearchItem)
+	rows := make([]map[string]any, 0, len(items))
+	blocked := false
+	balance, balanceKnown := hdhiveNumber(account["points"])
+	for _, item := range items {
+		if item.Slug == "" || (item.MediaType != "" && mediaType != "" && item.MediaType != mediaType) ||
+			(item.TMDBID != "" && tmdbID != "" && item.TMDBID != tmdbID) {
+			continue
+		}
+		data := cloneMap(item.Raw)
+		if data == nil {
+			data = map[string]any{}
+		}
+		validation, _ := data["validate_status"].(string)
+		if validation != "" && !strings.EqualFold(validation, "valid") && validation != "有效" {
+			continue
+		}
+		data["validate_status"] = "valid"
+		data["title"], data["name"], data["slug"] = item.Title, item.Title, item.Slug
+		known := item.PointsCost > 0
+		for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
+			if value, ok := hdhiveNumber(data[key]); ok && value == item.PointsCost {
+				known = true
+			}
+		}
+		if q.Automatic && !s.gapUnlockPointsAllowed(ctx, item.Unlocked, known, item.PointsCost) {
+			blocked = true
+			continue
+		}
+		data["unlock_points_known"] = known
+		data["unlock_points"], data["is_unlocked"] = item.PointsCost, item.Unlocked
+		if data["share_size"] == nil {
+			data["share_size"] = item.Size
+		}
+		if data["remark"] == nil {
+			data["remark"] = item.Quality
+		}
+		if data["description"] == nil {
+			data["description"] = item.SourceGroup
+		}
+		if !item.Unlocked && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
+			(q.MaxUnlockPoints != nil && item.PointsCost > *q.MaxUnlockPoints)) {
+			blocked = true
+			continue
+		}
+		rows = append(rows, data)
+	}
+	if len(rows) == 0 && blocked {
+		return nil, resources.PointsExceeded
+	}
+	return rows, nil
+}
+
+func hdhiveNumber(value any) (int, bool) {
+	switch number := value.(type) {
+	case int:
+		return number, true
+	case float64:
+		return int(number), true
+	case json.Number:
+		n, err := number.Int64()
+		return int(n), err == nil
+	case string:
+		n, err := strconv.Atoi(number)
+		return n, err == nil
+	}
+	return 0, false
+}
+
+func hdhiveSearchError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, ErrPluginDisabled):
+		return resources.Disabled
+	case errors.Is(err, ErrDependencyNotConfigured), strings.Contains(message, "unauthorized"), strings.Contains(message, "http 401"), strings.Contains(message, "http 403"), strings.Contains(message, "未授权"):
+		return resources.Unauthorized
+	case strings.Contains(message, "积分不足"), strings.Contains(message, "积分超"), strings.Contains(message, "insufficient points"):
+		return resources.PointsExceeded
+	case isRateLimitErr(err), strings.Contains(message, "限流"):
+		return resources.RateLimited
+	default:
+		return resources.Failed
+	}
+}

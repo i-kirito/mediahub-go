@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/domain/resources"
 )
 
 // adminPosterClient fetches TMDB posters server-side so the browser never has
@@ -21,6 +23,7 @@ import (
 var adminPosterClient = &http.Client{Timeout: 10 * time.Second}
 
 func (s *Service) mountRequestsAdminCompatRoutes(r chi.Router) {
+	r.Post("/api/manage/requests/resources/search", s.handleAdminResourceSearch)
 	// 1. Admin Requests list + badge + batch + posters + episodes
 	r.Get("/api/manage/requests", s.handleAdminRequestsCompatList)
 	r.Post("/api/manage/requests/batch", s.handleAdminRequestsBatch)
@@ -57,6 +60,7 @@ func (s *Service) mountRequestsAdminCompatRoutes(r chi.Router) {
 	// quick-import-approve / auto-retry / auto-cancel) — legacy-contract
 	// compatible degraded implementations, see requests_quick_compat.go.
 	s.mountRequestsQuickCompatRoutes(r)
+	s.mountFBZSyncRoutes(r)
 }
 
 // ---------------- Admin Requests Core ----------------
@@ -163,6 +167,7 @@ func (s *Service) handleAdminRequestsCompatList(w http.ResponseWriter, r *http.R
 	// Annotate quick-import state (is_quick_import / quick_submission_id /
 	// quick_approval / auto_job) consumed by the requests-admin approve flow.
 	s.annotateQuickImportCompat(r.Context(), items)
+	s.annotateFBZRequests(r.Context(), items)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "success",
@@ -373,6 +378,7 @@ func (s *Service) handleAdminRequestsBatch(w http.ResponseWriter, r *http.Reques
 
 	updated := 0
 	deleted := 0
+	fbzFailures := 0
 	for _, rawID := range targets {
 		if action == "delete" || action == "remove" {
 			if err := s.deleteRequestCompat(r.Context(), rawID); err == nil {
@@ -389,6 +395,8 @@ func (s *Service) handleAdminRequestsBatch(w http.ResponseWriter, r *http.Reques
 				targetStatus = RequestStatusCompleted
 			case "reject", "rejected", "decline", "3":
 				targetStatus = RequestStatusRejected
+			case "manual", "4":
+				targetStatus = 4
 			case "pending", "reset", "reopen", "0":
 				targetStatus = RequestStatusPending
 			default:
@@ -396,14 +404,26 @@ func (s *Service) handleAdminRequestsBatch(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
-		if _, err := s.UpdateRequestStatus(r.Context(), rawID, UpdateRequestStatusInput{
+		if item, err := s.adminUpdateRequestStatus(r.Context(), rawID, UpdateRequestStatusInput{
 			Status:       targetStatus,
 			RejectReason: body.RejectReason,
 			AssigneeID:   actorID,
 			AssigneeName: actorName,
 		}); err == nil {
 			updated++
+		} else if item != nil || errors.Is(err, errFBZSyncBusy) || errors.Is(err, errFBZMirror) {
+			if item != nil {
+				updated++
+			}
+			fbzFailures++
 		}
+	}
+	if fbzFailures > 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"status": "error", "message": fmt.Sprintf("更新 %d 条，删除 %d 条，%d 条操作需核对", updated, deleted, fbzFailures),
+			"updated": updated, "deleted": deleted,
+		})
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1086,9 +1106,23 @@ func (s *Service) handleAdminAIHDHiveSearch(w http.ResponseWriter, r *http.Reque
 		Season    int    `json:"season"`
 		MediaType string `json:"media_type"`
 		Title     string `json:"title"`
+		Keyword   string `json:"keyword"`
+		Episodes  []int  `json:"episodes"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if s.resourceRouter != nil {
+		out := s.resourceRouter.Search(r.Context(), resources.Query{
+			TMDBID: int(body.TMDBID), Title: firstNonEmptyStr(body.Title, body.Keyword), MediaType: body.MediaType,
+			Season: body.Season, Episodes: body.Episodes, Limit: 20,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": map[string]any{"items": out.Items},
+			"results": out.Items, "total": len(out.Items), "matched_provider": out.MatchedProvider,
+			"fallback_used": out.FallbackUsed, "fallback_reason": out.FallbackReason,
+			"attempted_providers": out.AttemptedProviders, "hdhive": out.HDHiveRows,
+		})
 		return
 	}
 	var seasonPtr *int
@@ -1146,14 +1180,22 @@ func (s *Service) handleAdminAIOneClickExecute(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var body struct {
-		TMDBID    int64  `json:"tmdb_id"`
-		Season    int    `json:"season"`
-		MediaType string `json:"media_type"`
-		Title     string `json:"title"`
-		DryRun    bool   `json:"dry_run"`
+		TMDBID             int64  `json:"tmdb_id"`
+		Season             int    `json:"season"`
+		MediaType          string `json:"media_type"`
+		Title              string `json:"title"`
+		DryRun             bool   `json:"dry_run"`
+		Slug               string `json:"slug"`
+		HDHiveSlug         string `json:"hdhive_slug"`
+		MarkRequestPending bool   `json:"mark_request_pending"`
 	}
 	if err := decodeRequiredJSON(r, &body); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	slug := firstNonEmptyStr(body.Slug, body.HDHiveSlug)
+	if strings.HasPrefix(slug, "aiying:") {
+		s.sendAiyingRequestResource(w, r, slug, body.DryRun, body.TMDBID, body.Season, body.MarkRequestPending)
 		return
 	}
 	if body.TMDBID <= 0 {
@@ -1339,20 +1381,30 @@ func (s *Service) handleAdminAutoStatus(w http.ResponseWriter, r *http.Request) 
 		if mpErr {
 			mp = moviePilotStatusError()
 		}
-		hdhive := hdhiveStatusError()
-		if s.autoStatus != nil {
+		state := AutoStatusState{MP: mp, HDHive: hdhiveStatusError(), CheckedAt: checkedAt}
+		// Background 30s polling must never trigger live Telegram bot searches via Aiying;
+		// only explicit admin resource search endpoints route through Aiying.
+		if s.resourceRouter != nil && s.resourceRouter.HDHive != nil {
+			hdOnly := resources.MultiSourceRouter{
+				Order:        func(context.Context) string { return "hdhive_only" },
+				HDHive:       s.resourceRouter.HDHive,
+				AcceptHDHive: s.resourceRouter.AcceptHDHive,
+			}
+			out := hdOnly.Search(r.Context(), resources.Query{
+				Title: item.Title, TMDBID: int(item.TMDBID), MediaType: item.MediaType, Season: item.Season, Episodes: item.Episodes, Limit: 20,
+			})
+			state.Resources = &out
+			state.MatchedProvider = out.MatchedProvider
+			if _, attempted := out.Reasons[resources.HDHive]; !attempted || out.HDHiveRows != nil || out.Reasons[resources.HDHive] == resources.NoMatch {
+				state.HDHive = hdhiveStatus(out.HDHiveRows, item.Season, item.Episodes)
+			}
+		} else if s.autoStatus != nil {
 			results, err := s.autoStatus.HDHiveResults(r.Context(), item)
-			if err != nil {
-				hdhive = hdhiveStatusError()
-			} else {
-				hdhive = hdhiveStatus(results, item.Season, item.Episodes)
+			if err == nil {
+				state.HDHive = hdhiveStatus(results, item.Season, item.Episodes)
 			}
 		}
-		data[item.Key] = AutoStatusState{
-			MP:        mp,
-			HDHive:    hdhive,
-			CheckedAt: checkedAt,
-		}
+		data[item.Key] = state
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
@@ -1371,8 +1423,12 @@ func (s *Service) handleAdminAutoEnqueuePending(w http.ResponseWriter, r *http.R
 		writeDomainError(w, err)
 		return
 	}
+	s.annotateFBZRequests(r.Context(), reqs)
 	enqueued := 0
 	for _, it := range reqs {
+		if len(it.FBZRequests) > 0 {
+			continue
+		}
 		_, jErr := s.createAutoJobCompat(r.Context(), AutoRequestJob{
 			DedupeKey:   fmt.Sprintf("pending:%d:%d", it.TMDBID, it.Season),
 			TMDBID:      it.TMDBID,

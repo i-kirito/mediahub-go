@@ -49,7 +49,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode plugins: %v", err)
 	}
-	if list.Status != "success" || len(list.Data) != 11 || len(list.Plugins) != 11 || list.Total != 11 {
+	if list.Status != "success" || len(list.Data) != 12 || len(list.Plugins) != 12 || list.Total != 12 {
 		t.Fatalf("unexpected plugin list envelope: status=%s data=%d plugins=%d total=%d", list.Status, len(list.Data), len(list.Plugins), list.Total)
 	}
 	var quark *PluginDefinition

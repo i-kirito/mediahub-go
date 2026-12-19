@@ -1362,7 +1362,7 @@ func mapEmbyMediaItem(it emby.MediaItem) library.EmbyMediaItem {
 		})
 	}
 	return library.EmbyMediaItem{
-		ID:                it.ID,
+		LocationType: it.LocationType, ID: it.ID,
 		Name:              it.Name,
 		OriginalTitle:     it.OriginalTitle,
 		Type:              it.Type,

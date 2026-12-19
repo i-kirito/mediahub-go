@@ -46,6 +46,7 @@ type EmbyMediaSource struct {
 
 // EmbyMediaItem represents a Movie, Series, or Episode fetched from Emby.
 type EmbyMediaItem struct {
+	LocationType      string            `json:"location_type,omitempty"`
 	ID                string            `json:"id"`
 	Name              string            `json:"name"`
 	OriginalTitle     string            `json:"original_title,omitempty"`

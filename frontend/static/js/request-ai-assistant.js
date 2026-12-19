@@ -52,6 +52,7 @@
             hdhiveSearching: false,
             hdhiveResults: [],
             hdhiveError: '',
+            hdhiveNotice: '',
             previewLoading: false,
             previewError: '',
             previewPlan: null,
@@ -279,6 +280,7 @@
                 this.tmdbLookupInfo = null;
                 this.hdhiveResults = [];
                 this.hdhiveError = '';
+                this.hdhiveNotice = '';
                 this.previewLoading = false;
                 this.previewPlan = null;
                 this.snapshotState = null;
@@ -680,6 +682,7 @@
             async searchHdhive() {
                 this.hdhiveSearching = true;
                 this.hdhiveError = '';
+                this.hdhiveNotice = '';
                 this.hdhiveResults = [];
                 try {
                     const res = await fetch('/api/manage/requests/ai/hdhive-search', {
@@ -699,7 +702,7 @@
                     if (!res.ok || body.status !== 'success') {
                         throw new Error(body.detail || body.message || '影巢检索失败');
                     }
-                    this.hdhiveResults = body.data?.items || [];
+                    this.hdhiveResults = body.data?.items || body.results || [];
                     if (!this.hdhiveResults.length) {
                         this.hdhiveError = '未在影巢找到该作品的 115 资源';
                     }
@@ -710,7 +713,39 @@
                 }
             },
 
-            selectHdhiveCandidate(item) {
+            async selectHdhiveCandidate(item) {
+                if (item.provider === 'aiying') {
+                    if (this.hdhiveSearching) return;
+                    this.hdhiveSearching = true;
+                    this.hdhiveError = '';
+                    this.hdhiveNotice = '';
+                    try {
+                        const res = await fetch('/api/manage/requests/ai/one-click/execute', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                slug: item.slug,
+                                tmdb_id: Number(this.transferForm.tmdb_id || 0),
+                                season: Number(this.transferForm.season || 0),
+                                mark_request_pending: true,
+                            })
+                        });
+                        const body = await res.json();
+                        if (res.ok && body.status === 'success') {
+                            this.hdhiveNotice = body.message || (body.dry_run ? '模拟执行，未提交 115' : '已提交 115');
+                            _toast(this.hdhiveNotice, body.dry_run ? 'info' : 'success');
+                        } else {
+                            this.hdhiveError = body.message || body.detail || '请核对 115 提交结果';
+                            _toast(this.hdhiveError, 'error');
+                        }
+                    } catch (_) {
+                        this.hdhiveError = '提交结果待核验，请先检查 115，避免重复提交';
+                        _toast(this.hdhiveError, 'error');
+                    } finally {
+                        this.hdhiveSearching = false;
+                    }
+                    return;
+                }
                 this.transferForm.share_url = item.resource_url || '';
                 this.transferForm.hdhive_slug = item.slug || '';
                 this.transferForm.receive_code = '';

@@ -184,7 +184,17 @@ type LibraryLink struct {
 
 // ---------------- Media Requests & Votes ----------------
 
+type FBZRequestBadge struct {
+	ID           string `json:"id"`
+	Status       string `json:"status"`
+	LocalStatus  string `json:"local_status"`
+	Seasons      []int  `json:"seasons"`
+	AdminIntent  string `json:"admin_intent,omitempty"`
+	RejectReason string `json:"reject_reason,omitempty"`
+}
+
 type MediaRequest struct {
+	FBZRequests     []FBZRequestBadge   `json:"fbz_requests,omitempty"`
 	ID              int64               `json:"id"`
 	TMDBID          int64               `json:"tmdb_id"`
 	MediaType       string              `json:"media_type"`

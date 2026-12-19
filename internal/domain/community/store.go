@@ -235,7 +235,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		)`,
 	}
 
-	for _, ddl := range ddls {
+	for _, ddl := range append(ddls, fbzRequestSchema...) {
 		if _, err := s.writer.ExecContext(ctx, ddl); err != nil {
 			return fmt.Errorf("community ensure schema: %w", err)
 		}
@@ -247,6 +247,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		col   string
 		def   string
 	}{
+		{"media_requests", "fbz_native", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_requests", "overview", "TEXT NOT NULL DEFAULT ''"},
 		{"media_requests", "vote_count", "INTEGER NOT NULL DEFAULT 0"},
 		{"media_requests", "requested_by", "TEXT NOT NULL DEFAULT ''"},

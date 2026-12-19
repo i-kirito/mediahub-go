@@ -3,8 +3,11 @@ package community
 import (
 	"context"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+
+	"mediahub-go/internal/domain/resources"
 )
 
 // AutoStatusItem is one requested item sent by requests_admin.html to
@@ -23,9 +26,12 @@ type AutoStatusItem struct {
 // AutoStatusState is the per-item {mp, hdhive, checked_at} payload consumed by
 // the "自动接单状态" card in requests_admin.html.
 type AutoStatusState struct {
-	MP        map[string]any `json:"mp"`
-	HDHive    map[string]any `json:"hdhive"`
-	CheckedAt int64          `json:"checked_at"`
+	MP              map[string]any    `json:"mp"`
+	HDHive          map[string]any    `json:"hdhive"`
+	Resources       *resources.Result `json:"resources,omitempty"`
+	MatchedProvider string            `json:"matched_provider,omitempty"`
+	Aiying          []map[string]any  `json:"aiying,omitempty"`
+	CheckedAt       int64             `json:"checked_at"`
 }
 
 // AutoStatusProvider supplies MoviePilot / HDHive availability state for the
@@ -381,17 +387,11 @@ func hdhiveStatus(results []map[string]any, season int, episodes []int) map[stri
 		mismatchCount := 0
 		unmarkedCount := 0
 		for _, item := range validRows {
-			coverage := hdhiveCoverage(item, season)
-			if coverage == "unmarked" {
+			switch hdhiveResourceCoverage(item, season, targetEpisodes) {
+			case "unmarked":
 				unmarkedCount++
 				continue
-			}
-			if coverage == "mismatch" {
-				mismatchCount++
-				continue
-			}
-			explicitEpisodes := coverageEpisodes(item, season)
-			if len(targetEpisodes) > 0 && len(explicitEpisodes) > 0 && !intersects(targetEpisodes, explicitEpisodes) {
+			case "mismatch":
 				mismatchCount++
 				continue
 			}
@@ -505,4 +505,59 @@ func maxIntCompat(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func hdhiveResourceCoverage(item map[string]any, season int, episodes map[int]struct{}) string {
+	coverage := hdhiveCoverage(item, season)
+	if coverage != "match" || len(episodes) == 0 {
+		return coverage
+	}
+	explicit := coverageEpisodes(item, season)
+	if len(explicit) > 0 && !intersects(episodes, explicit) {
+		return "mismatch"
+	}
+	return coverage
+}
+
+func HDHiveResourceMatches(q resources.Query, item map[string]any) bool {
+	if q.Season <= 0 {
+		return true
+	}
+	episodes := make(map[int]struct{}, len(q.Episodes))
+	for _, ep := range q.Episodes {
+		episodes[ep] = struct{}{}
+	}
+	return hdhiveResourceCoverage(item, q.Season, episodes) == "match"
+}
+
+// HDHiveGapCoverage requires a single identifiable season and explicit episode or pack evidence.
+func HDHiveGapCoverage(q resources.Query, item map[string]any) ([]int, bool) {
+	known, seasons := coverageSeasons(item)
+	if _, match := seasons[q.Season]; !known || !match || len(seasons) != 1 || q.Season <= 0 {
+		return nil, false
+	}
+	if !hdhive115Resource(item) {
+		return nil, false
+	}
+	episodes := coverageEpisodes(item, q.Season)
+	out := make([]int, 0, len(episodes))
+	for ep := range episodes {
+		out = append(out, ep)
+	}
+	if len(out) > 0 {
+		sort.Ints(out)
+		return out, true
+	}
+	text := coverageText(item)
+	return nil, strings.Contains(text, "全集") || strings.Contains(text, "整季") ||
+		strings.Contains(text, "全季") || strings.Contains(text, "完结") || strings.Contains(text, "complete")
+}
+
+func hdhive115Resource(item map[string]any) bool {
+	for _, key := range []string{"pan_type", "cloud_type"} {
+		if pan := strings.ToLower(anyToString(item[key])); pan != "" && pan != "115" && pan != "115网盘" {
+			return false
+		}
+	}
+	return true
 }

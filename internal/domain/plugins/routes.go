@@ -35,6 +35,7 @@ func (s *Service) MountResourceSearchRoutes(r chi.Router) {
 // MountRoutes registers the 14-plugin registry, lifecycle management, and plugin-specific HTTP routes.
 // Caller (internal/web/router.go) applies CSRF + Auth + RequireAdmin middleware around this group.
 func (s *Service) MountRoutes(r chi.Router) {
+	s.mountAiyingRoutes(r)
 	// Generic Plugin Center
 	r.Get("/api/plugins", s.handleListPlugins)
 	r.Get("/api/plugins/{id}", s.handleGetPlugin)
@@ -269,6 +270,9 @@ func (s *Service) serveConfigGet(w http.ResponseWriter, r *http.Request, pluginI
 }
 
 func (s *Service) serveConfigSave(w http.ResponseWriter, r *http.Request, pluginID string) {
+	if strings.EqualFold(strings.TrimSpace(pluginID), aiyingID) {
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	}
 	var body map[string]any
 	if err := decodeRequiredJSON(r, &body); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())

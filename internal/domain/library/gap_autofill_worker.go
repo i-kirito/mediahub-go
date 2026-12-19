@@ -1,0 +1,703 @@
+package library
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"mediahub-go/internal/domain/resources"
+)
+
+type gapAutoFillConfig struct {
+	Enabled              bool `json:"enabled"`
+	IntervalMinutes      int  `json:"interval_minutes"`
+	MaxSeriesPerRun      int  `json:"max_series_per_run"`
+	WaitingCooldownHours int  `json:"waiting_cooldown_hours"`
+	AiringBackoffHours   int  `json:"airing_backoff_hours"`
+	EndedBackoffHours    int  `json:"ended_backoff_hours"`
+	MaxRetries           int  `json:"max_retries"`
+	NotifyEnabled        bool `json:"notify_enabled"`
+}
+
+func defaultGapAutoFillConfig() gapAutoFillConfig {
+	return gapAutoFillConfig{IntervalMinutes: 30, MaxSeriesPerRun: 10, WaitingCooldownHours: 6,
+		AiringBackoffHours: 12, EndedBackoffHours: 72, MaxRetries: 2, NotifyEnabled: true}
+}
+
+func (c gapAutoFillConfig) validate() error {
+	if c.IntervalMinutes < 10 || c.IntervalMinutes > 1440 || c.MaxSeriesPerRun < 1 || c.MaxSeriesPerRun > 50 ||
+		c.WaitingCooldownHours < 1 || c.WaitingCooldownHours > 8760 || c.AiringBackoffHours < 1 || c.AiringBackoffHours > 8760 ||
+		c.EndedBackoffHours < 1 || c.EndedBackoffHours > 8760 || c.MaxRetries < 0 || c.MaxRetries > 100 {
+		return errors.New("巡检间隔须为 10–1440 分钟，每轮 1–50 部，冷却 1–8760 小时，重试 0–100 次")
+	}
+	return nil
+}
+
+type gapAutoFillLibraryCheckFailure struct {
+	SeriesID string `json:"series_id"`
+	Reason   string `json:"reason"`
+}
+
+type gapAutoFillRun struct {
+	halt        bool
+	Started     time.Time `json:"started_at"`
+	Finished    time.Time `json:"finished_at"`
+	DryRun      bool      `json:"dry_run"`
+	Series      int       `json:"series"`
+	Eligible    int       `json:"eligible"`
+	Completed   int       `json:"completed"`
+	Aiying      int       `json:"aiying"`
+	HDHive      int       `json:"hdhive"`
+	Waiting     int       `json:"waiting_library"`
+	NoResource  int       `json:"no_resource"`
+	Manual      int       `json:"manual_required"`
+	Limit       string    `json:"limit_reason,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	NoticeError bool      `json:"notice_error,omitempty"`
+
+	LibraryCheckFailures []gapAutoFillLibraryCheckFailure `json:"library_check_failures,omitempty"`
+}
+
+type gapAutoFillWorker struct {
+	mu                sync.Mutex
+	root              context.Context
+	stop              context.CancelFunc
+	loopDone, runDone chan struct{}
+	wake              chan struct{}
+	next              time.Time
+	cursor            string
+	transferHDHive    func(context.Context, map[string]any) (map[string]any, error)
+	hdhiveCoverage    func(resources.Query, map[string]any) ([]int, bool)
+	hdhiveDryRun      func(context.Context) bool
+	hdhivePointsLimit func(context.Context) *int
+	notify            func(context.Context, string) error
+}
+
+// AttachGapAutoFill wires the provider and notification adapters before startup.
+func (s *Service) AttachGapAutoFill(transfer func(context.Context, map[string]any) (map[string]any, error),
+	coverage func(resources.Query, map[string]any) ([]int, bool), hdhiveDryRun func(context.Context) bool,
+	hdhivePointsLimit func(context.Context) *int, notice func(context.Context, string) error) {
+	s.autoFill.transferHDHive, s.autoFill.hdhiveCoverage = transfer, coverage
+	s.autoFill.hdhiveDryRun, s.autoFill.hdhivePointsLimit, s.autoFill.notify = hdhiveDryRun, hdhivePointsLimit, notice
+}
+
+func (s *Service) StartGapAutoFillWorker(ctx context.Context) {
+	w := &s.autoFill
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.root != nil {
+		return
+	}
+	w.root, w.stop = context.WithCancel(ctx)
+	w.loopDone, w.wake = make(chan struct{}), make(chan struct{}, 1)
+	go s.gapAutoFillLoop(w.root, w.loopDone, w.wake)
+}
+
+func (s *Service) StopGapAutoFillWorker() {
+	w := &s.autoFill
+	w.mu.Lock()
+	if w.stop == nil {
+		w.mu.Unlock()
+		return
+	}
+	w.stop()
+	loop, run := w.loopDone, w.runDone
+	w.mu.Unlock()
+	<-loop
+	if run != nil {
+		<-run
+	}
+}
+
+func (s *Service) gapAutoFillLoop(ctx context.Context, done chan struct{}, wake <-chan struct{}) {
+	w := &s.autoFill
+	defer close(done)
+	defer func() { w.mu.Lock(); w.next = time.Time{}; w.mu.Unlock() }()
+	for ctx.Err() == nil {
+		cfg, err := s.loadGapAutoFillConfig(ctx)
+		var next time.Time
+		delay := time.Minute
+		if err == nil && cfg.Enabled {
+			delay = time.Duration(cfg.IntervalMinutes) * time.Minute
+			next = s.nowFn().Add(delay)
+		}
+		w.mu.Lock()
+		w.next = next
+		w.mu.Unlock()
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+		case <-wake:
+		case <-timer.C:
+			if !next.IsZero() {
+				w.mu.Lock()
+				w.next = time.Time{}
+				w.mu.Unlock()
+				cfg, err := s.loadGapAutoFillConfig(ctx)
+				if err == nil && cfg.Enabled {
+					if runCtx, finish, err := s.beginGapAutoFillRun(); err == nil {
+						s.executeGapAutoFill(runCtx, cfg, false)
+						finish()
+					}
+				}
+			}
+		}
+		timer.Stop()
+	}
+}
+
+var errGapAutoFillBusy = errors.New("已有一轮缺集巡检正在运行")
+
+func (s *Service) beginGapAutoFillRun() (context.Context, func(), error) {
+	w := &s.autoFill
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.root == nil || w.root.Err() != nil || s.dbWriter == nil {
+		return nil, nil, ErrDependencyNotConfigured
+	}
+	if w.runDone != nil {
+		return nil, nil, errGapAutoFillBusy
+	}
+	w.runDone = make(chan struct{})
+	return w.root, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		close(w.runDone)
+		w.runDone = nil
+	}, nil
+}
+
+func (s *Service) gapAutoFillDryRun(ctx context.Context, requested bool) bool {
+	if requested || s.dryRun || (s.aiyingTransfers != nil && s.aiyingTransfers.IsCloud115DryRun(ctx)) {
+		return true
+	}
+	router := s.resourceRouter
+	if router == nil || s.autoFill.hdhiveDryRun == nil || !s.autoFill.hdhiveDryRun(ctx) {
+		return false
+	}
+	order := resources.DefaultOrder
+	if router.Order != nil {
+		order = router.Order(ctx)
+	}
+	switch order {
+	case "hdhive_only":
+		return true
+	case "aiying_only":
+		return false
+	default:
+		return router.Aiying == nil || s.aiyingTransfers == nil || !s.aiyingTransfers.AiyingReady(ctx)
+	}
+}
+
+func (s *Service) executeGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, dry bool) gapAutoFillRun {
+	dry = s.gapAutoFillDryRun(ctx, dry)
+	run := gapAutoFillRun{Started: s.nowFn().UTC(), DryRun: dry}
+	if err := s.inspectGapAutoFill(ctx, cfg, &run); err != nil {
+		run.Error = "巡检未完成，请检查缺集数据、服务器连接与数据库"
+		if errors.Is(err, errGapCacheEmpty) {
+			run.Error = errGapCacheEmpty.Error()
+		}
+		if ctx.Err() != nil {
+			run.Error = "巡检已取消"
+		}
+		if s.logger != nil {
+			s.logger.Warn("gap autofill stopped", "error", run.Error)
+		}
+	}
+	run.Finished = s.nowFn().UTC()
+	if dry {
+		return run
+	}
+
+	if cfg.NotifyEnabled && s.autoFill.notify != nil && (run.Aiying+run.HDHive+run.Manual > 0 || run.Limit != "") {
+		noticeCtx, cancel := gapDBContext(ctx)
+		message := fmt.Sprintf("缺集巡检：检查 %d 部，爱影转存 %d 次，影巢转存 %d 次，%d 集待入库，%d 集需人工核对。",
+			run.Series, run.Aiying, run.HDHive, run.Waiting, run.Manual)
+		if run.Limit != "" {
+			message += "部分搜索因配额、限流或积分限制而跳过。"
+		}
+		run.NoticeError = s.autoFill.notify(noticeCtx, message) != nil
+		cancel()
+	}
+
+	writeCtx, cancel := gapDBContext(ctx)
+	defer cancel()
+	if err := s.recordGapAutoFillRun(writeCtx, run); err != nil {
+		run.Error = "巡检历史保存失败"
+		if s.logger != nil {
+			s.logger.Warn("gap autofill history write failed")
+		}
+	}
+	return run
+}
+
+type gapAutoFillSeries struct {
+	seasons map[int][]GapRecord
+}
+
+func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun) error {
+	enabled := map[string]bool{}
+	if err := s.readGapAutoFillKV(ctx, "gaps_auto_fill", &enabled); err != nil {
+		return err
+	}
+	native := s.nativeGaps(ctx)
+	rows, err := s.gapAutoFillRows(ctx, native, run.DryRun)
+	if err != nil {
+		return err
+	}
+	states, err := s.gapAutoFillStates(ctx)
+	if err != nil {
+		return err
+	}
+	marks, err := s.ListTransferMarks(ctx)
+	if err != nil {
+		return err
+	}
+	markKeys := make(map[string]bool, len(marks))
+	for _, mark := range marks {
+		markKeys[mark.ResourceKey] = true
+	}
+	series := make(map[string]*gapAutoFillSeries)
+	for _, row := range rows {
+		active, explicit := enabled[row.SeriesID]
+		if !explicit {
+			active = enabled["_all"]
+		}
+		if !active || !safeGapIDRe.MatchString(row.SeriesID) || row.SeasonNumber < 0 || row.EpisodeNumber < 1 {
+			continue
+		}
+		if series[row.SeriesID] == nil {
+			series[row.SeriesID] = &gapAutoFillSeries{seasons: map[int][]GapRecord{}}
+		}
+		series[row.SeriesID].seasons[row.SeasonNumber] = append(series[row.SeriesID].seasons[row.SeasonNumber], row)
+	}
+
+	if !run.DryRun {
+		seen := make(map[gapEpisodeKey]bool, len(rows))
+		for _, row := range rows {
+			seen[episodeKey(row)] = true
+		}
+		for key, state := range states {
+			if seen[key] || (state.status != gapWaiting && state.status != gapManual) {
+				continue
+			}
+			if series[key.series] == nil {
+				series[key.series] = &gapAutoFillSeries{seasons: map[int][]GapRecord{}}
+			}
+			pending := series[key.series]
+			pending.seasons[key.season] = append(pending.seasons[key.season], GapRecord{SeriesID: key.series, SeasonNumber: key.season, EpisodeNumber: key.episode, Status: 1})
+		}
+	}
+	ids := make([]string, 0, len(series))
+	for id := range series {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	if !run.DryRun {
+		start, _ := slices.BinarySearch(ids, s.autoFill.cursor)
+		if start < len(ids) && ids[start] == s.autoFill.cursor {
+			start++
+		}
+		ids = append(slices.Clone(ids[start:]), ids[:start]...)
+	}
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if run.Series >= cfg.MaxSeriesPerRun {
+			break
+		}
+		if !run.DryRun {
+			s.autoFill.cursor = id
+		}
+		show := series[id]
+		var seasons []int
+		for season, seasonRows := range show.seasons {
+			if slices.ContainsFunc(seasonRows, func(row GapRecord) bool {
+				st := states[episodeKey(row)]
+				// Expired waits and manual states can be reconciled against the live library.
+				if !run.DryRun && (st.status == gapWaiting || st.status == gapManual) {
+					return true
+				}
+				return gapCandidate(row, run.Started) && !gapManualMark(marks, row) && st.status != gapCompleted &&
+					(st.status == gapManual || st.until <= run.Started.Unix())
+			}) {
+				seasons = append(seasons, season)
+			}
+		}
+		if len(seasons) == 0 {
+			continue
+		}
+		run.Series++
+		slices.Sort(seasons)
+
+		present := map[gapEpisodeKey]bool{}
+		if !run.DryRun {
+			checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			err = s.forEachEmbyItemPage(checkCtx, EmbyItemQuery{ParentID: id, SeriesID: id, IncludeTypes: []string{"Episode"}, Recursive: true},
+				func(items []EmbyMediaItem) error {
+					for _, item := range items {
+						if item.SeriesID == id && !strings.EqualFold(item.LocationType, "Virtual") && strings.EqualFold(item.Type, "Episode") && item.IndexNumber > 0 {
+							present[gapEpisodeKey{id, item.ParentIndexNumber, item.IndexNumber}] = true
+						}
+					}
+					return nil
+				})
+			cancel()
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				reason := "inventory_check_failed"
+				switch {
+				case errors.Is(err, context.DeadlineExceeded):
+					reason = "inventory_check_timeout"
+				case errors.Is(err, ErrDependencyNotConfigured):
+					reason = "media_server_unconfigured"
+				}
+				run.LibraryCheckFailures = append(run.LibraryCheckFailures, gapAutoFillLibraryCheckFailure{SeriesID: id, Reason: reason})
+				if s.logger != nil {
+					s.logger.Warn("gap autofill skipped series", "series_id", id, "reason", reason)
+				}
+				continue
+			}
+		}
+		for _, season := range seasons {
+			if err := s.fillGapSeason(ctx, cfg, run, show.seasons[season], native, present, states, marks, markKeys); err != nil {
+				return err
+			}
+			if run.halt {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+func gapCandidate(row GapRecord, now time.Time) bool {
+	air := gapAirDate(row.AirDate)
+	return row.Status == 0 && !strings.EqualFold(strings.TrimSpace(row.AirDate), "unaired") && (air.IsZero() || !air.After(now))
+}
+
+func gapAirDate(raw string) time.Time {
+	if stamp, err := time.Parse(time.RFC3339, raw); err == nil {
+		return stamp
+	}
+	stamp, _ := time.ParseInLocation(time.DateOnly, raw, time.FixedZone("Asia/Shanghai", 8*3600))
+	return stamp
+}
+
+func gapManualMark(marks []GapTransferMark, row GapRecord) bool {
+	for _, m := range marks {
+		switch m.Status {
+		case "marked", "transferred", "submitted", "waiting", "aiying_pending":
+		default:
+			continue
+		}
+		if m.SeriesID == row.SeriesID && (m.SeasonNumber == row.SeasonNumber || m.SeasonNumber < 0) &&
+			(len(m.EpisodeNumbers) == 0 || slices.Contains(m.EpisodeNumbers, row.EpisodeNumber)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, rows []GapRecord, native bool,
+	present map[gapEpisodeKey]bool, states map[gapEpisodeKey]gapAutoFillState, marks []GapTransferMark, markKeys map[string]bool) error {
+	now := s.nowFn()
+	ready := map[int]GapRecord{}
+	updates := map[gapEpisodeKey]gapAutoFillState{}
+	blockPack := false
+	var latest time.Time
+	var episodes []int
+	var tmdbID int
+	for _, row := range rows {
+		k := episodeKey(row)
+		st := states[k]
+		if present[k] {
+			if st.status != gapCompleted {
+				st.status, st.detail, st.until = gapCompleted, "", 0
+				updates[k] = st
+				run.Completed++
+			}
+			continue
+		}
+		if !gapCandidate(row, now) || gapManualMark(marks, row) || st.status == gapManual || st.status == gapCompleted || st.until > now.Unix() {
+			blockPack = true
+			continue
+		}
+		if st.status == gapWaiting || (st.status == gapNoResource && st.provider != "") {
+			st.attempts++
+			if st.attempts > cfg.MaxRetries {
+				st.status, st.detail, st.until = gapManual, "超过待入库重试上限", 0
+				updates[k] = st
+				run.Manual++
+				blockPack = true
+				continue
+			}
+		}
+		states[k] = st
+		ready[row.EpisodeNumber] = row
+		episodes = append(episodes, row.EpisodeNumber)
+		if air := gapAirDate(row.AirDate); air.After(latest) {
+			latest = air
+		}
+		if tmdbID <= 0 {
+			tmdbID, _ = strconv.Atoi(row.TMDBID)
+		}
+	}
+	run.Eligible += len(ready)
+	if run.DryRun {
+		return nil
+	}
+	if _, err := s.setGapAutoFillStates(ctx, updates, false); err != nil {
+		return err
+	}
+	if len(ready) == 0 {
+		return nil
+	}
+	if s.resourceRouter == nil {
+		return ErrDependencyNotConfigured
+	}
+	base := rows[0]
+	if native && tmdbID <= 0 {
+		tmdbID = s.fbzSeriesTMDBID(ctx, base.SeriesID)
+	}
+	q := resources.Query{Automatic: true, Title: base.SeriesName, TMDBID: tmdbID, SeriesID: base.SeriesID, MediaType: "tv",
+		Season: base.SeasonNumber, Episodes: episodes, Limit: 20}
+	if s.autoFill.hdhivePointsLimit != nil {
+		q.MaxUnlockPoints = s.autoFill.hdhivePointsLimit(ctx)
+	}
+
+	router := *s.resourceRouter
+	coverage := map[string][]int{}
+	var aiyingBackoff resources.Code
+	if search := router.Aiying; search != nil {
+		router.Aiying = func(ctx context.Context, query resources.Query) ([]map[string]any, error) {
+			result, err := search(ctx, query)
+			for _, item := range result {
+				if reason, ok := item["provider_backoff"].(resources.Code); ok && (reason == resources.QuotaExhausted || reason == resources.RateLimited) {
+					aiyingBackoff = reason
+					break
+				}
+			}
+			filtered := make([]map[string]any, 0, len(result))
+			for _, item := range result {
+				slug, _ := item["slug"].(string)
+				if s.aiyingTransfers == nil {
+					break
+				}
+				candidate, ok := s.aiyingTransfers.AiyingCandidate(slug)
+				if !ok || candidate.Season != q.Season || markKeys[aiyingTransferKey(candidate)] {
+					continue
+				}
+				covers := gapCoverage(candidate.Episodes, ready, episodes, present, q, blockPack)
+				if candidate.Through > 0 && len(candidate.Episodes) == 0 {
+					covers = slices.DeleteFunc(slices.Clone(covers), func(ep int) bool { return ep > candidate.Through })
+				}
+				if len(covers) == 0 {
+					continue
+				}
+				coverage[resources.Aiying+":"+slug] = covers
+				filtered = append(filtered, item)
+			}
+			// Filtering an unusable first page must preserve the provider's stop reason.
+			if len(filtered) == 0 && aiyingBackoff != "" {
+				return nil, aiyingBackoff
+			}
+			return filtered, err
+		}
+	}
+	if s.autoFill.transferHDHive == nil || s.autoFill.hdhiveCoverage == nil || (s.autoFill.hdhiveDryRun != nil && s.autoFill.hdhiveDryRun(ctx)) {
+		router.HDHive = nil
+	} else {
+		accept := router.AcceptHDHive
+		router.AcceptHDHive = func(query resources.Query, item map[string]any) bool {
+			slug, _ := item["slug"].(string)
+			if slug == "" || (accept != nil && !accept(query, item)) || markKeys[hdhiveGapKey(slug)] {
+				return false
+			}
+			explicit, ok := s.autoFill.hdhiveCoverage(query, item)
+			if !ok {
+				return false
+			}
+			covers := gapCoverage(explicit, ready, episodes, present, q, blockPack)
+			if len(covers) == 0 {
+				return false
+			}
+			coverage[resources.HDHive+":"+slug] = covers
+			return true
+		}
+	}
+
+	result := router.Search(ctx, q)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, provider := range result.AttemptedProviders {
+		switch result.Reasons[provider] {
+		case resources.QuotaExhausted, resources.RateLimited:
+			run.Limit, run.halt = provider+":"+string(result.Reasons[provider]), true
+		case resources.PointsExceeded:
+			if run.Limit == "" {
+				run.Limit = provider + ":" + string(resources.PointsExceeded)
+			}
+		}
+	}
+	if len(result.Items) > 0 {
+		item := result.Items[0]
+		if result.MatchedProvider == resources.Aiying && aiyingBackoff != "" {
+			run.Limit, run.halt = resources.Aiying+":"+string(aiyingBackoff), true
+		}
+		slug, _ := item["slug"].(string)
+		return s.submitGapAutoFill(ctx, cfg, run, q, result.MatchedProvider, item, coverage[result.MatchedProvider+":"+slug], ready, states, markKeys)
+	}
+	if run.halt {
+		return nil
+	}
+
+	// A cooldown requires an actual search outcome. Skips alone do not establish it.
+	searched := false
+	for _, reason := range result.Reasons {
+		switch reason {
+		case resources.NoMatch, resources.PointsExceeded:
+			searched = true
+		case resources.Disabled, resources.Unauthorized:
+		default:
+			return fmt.Errorf("资源搜索暂不可用：%s", reason)
+		}
+	}
+	if !searched {
+		return nil
+	}
+	hours := cfg.EndedBackoffHours
+	if !latest.IsZero() && !latest.Before(now.AddDate(0, 0, -14)) {
+		hours = cfg.AiringBackoffHours
+	}
+	updates = map[gapEpisodeKey]gapAutoFillState{}
+	for _, row := range ready {
+		k := episodeKey(row)
+		st := states[k]
+		st.status, st.detail, st.until = gapNoResource, "", now.Add(time.Duration(hours)*time.Hour).Unix()
+		updates[k] = st
+	}
+	if _, err := s.setGapAutoFillStates(ctx, updates, false); err != nil {
+		return err
+	}
+	run.NoResource += len(ready)
+	return nil
+}
+
+func gapCoverage(explicit []int, ready map[int]GapRecord, episodes []int, present map[gapEpisodeKey]bool, q resources.Query, blockPack bool) []int {
+	if len(explicit) == 0 {
+		if blockPack {
+			return nil
+		}
+		return episodes
+	}
+	var covers []int
+	for _, ep := range explicit {
+		if _, ok := ready[ep]; ok {
+			covers = append(covers, ep)
+			continue
+		}
+		if !present[gapEpisodeKey{q.SeriesID, q.Season, ep}] {
+			return nil
+		}
+	}
+	return covers
+}
+
+func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, q resources.Query,
+	provider string, item map[string]any, coverage []int, ready map[int]GapRecord, states map[gapEpisodeKey]gapAutoFillState,
+	markKeys map[string]bool) error {
+	if len(coverage) == 0 {
+		return errors.New("无法确认转存覆盖范围")
+	}
+	slug, _ := item["slug"].(string)
+	updates := map[gapEpisodeKey]gapAutoFillState{}
+	for _, episode := range coverage {
+		key := episodeKey(ready[episode])
+		prev := states[key]
+		updates[key] = gapAutoFillState{status: gapManual, provider: provider, attempts: prev.attempts, detail: gapSubmitting}
+	}
+	if _, err := s.setGapAutoFillStates(ctx, updates, true); err != nil {
+		if errors.Is(err, errGapReservationBlocked) {
+			return nil
+		}
+		return err
+	}
+
+	var receipt map[string]any
+	var err error
+	switch provider {
+	case resources.Aiying:
+		if c, ok := s.aiyingTransfers.AiyingCandidate(slug); ok {
+			markKeys[aiyingTransferKey(c)] = true
+		}
+		receipt, err = s.transferAiyingResource(ctx, slug, false, true)
+	case resources.HDHive:
+		key := hdhiveGapKey(slug)
+		markKeys[key] = true
+		// A durable resource mark also prevents the same paid unlock after a cooldown.
+		_, err = s.CreateTransferMark(ctx, CreateTransferMarkRequest{ResourceKey: key, ResourceTitle: "影巢自动补集",
+			SeriesID: q.SeriesID, SeriesName: q.Title, SeasonNumber: q.Season, EpisodeNumbers: coverage, Status: "autofill_pending"})
+		if err == nil {
+			receipt, err = s.autoFill.transferHDHive(ctx, item)
+		}
+	}
+	writeCtx, cancel := gapDBContext(ctx)
+	defer cancel()
+	if errors.Is(err, resources.ErrTransferNotStarted) || err == resources.PointsExceeded || err == resources.RateLimited || receipt["dry_run"] == true {
+		if err == resources.PointsExceeded || err == resources.RateLimited {
+			run.Limit = provider + ":" + err.Error()
+			run.halt = err == resources.RateLimited
+		}
+		if provider == resources.HDHive {
+			if err := s.DeleteTransferMark(writeCtx, hdhiveGapKey(slug)); err != nil {
+				return err
+			}
+		}
+		for key := range updates {
+			state := states[key]
+			if state.status == gapWaiting || (state.status == gapNoResource && state.provider != "") {
+				state.attempts--
+			}
+			updates[key] = state
+		}
+		_, err := s.setGapAutoFillStates(writeCtx, updates, false)
+		return err
+	}
+	if err != nil || receipt["transferred"] != true {
+		run.Manual += len(updates)
+		return nil
+	}
+	until := s.nowFn().Add(time.Duration(cfg.WaitingCooldownHours) * time.Hour).Unix()
+	for key, state := range updates {
+		state.status, state.detail, state.until = gapWaiting, "", until
+		updates[key] = state
+	}
+	if provider == resources.Aiying {
+		run.Aiying++
+	} else {
+		run.HDHive++
+	}
+	affected, err := s.setGapAutoFillStates(writeCtx, updates, false)
+	if err != nil {
+		run.Manual += len(updates)
+		return err
+	}
+	run.Waiting += affected
+	run.Completed += len(updates) - affected
+	return nil
+}
+
+func hdhiveGapKey(slug string) string {
+	return fmt.Sprintf("autofill:hdhive:%x", sha256.Sum256([]byte(slug)))
+}

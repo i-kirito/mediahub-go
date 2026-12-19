@@ -1576,7 +1576,7 @@ button,.custom-select-trigger{border-radius:10px!important}
                             <i class="fa-solid fa-photo-film text-2xl"></i>
                             <span class="text-[10px] font-bold">暂无封面</span>
                         </div>
-                        <img :src="seriesPoster(series)" crossorigin="anonymous" loading="lazy" decoding="async" :data-color-done="false" :onload="`applyThemeColor(this, 'card-${series.series_id}')`" onerror="this.style.display='none'" class="relative z-10 w-full h-full object-cover group-hover/poster:scale-105 transition-transform duration-700 bg-gray-100 dark:bg-[#2C2C2E]">
+                        <img :src="seriesPoster(series)" crossorigin="anonymous" loading="lazy" decoding="async" :data-color-done="false" @load="applyThemeColor($event.target, 'card-' + series.series_id)" onerror="this.style.display='none'" class="relative z-10 w-full h-full object-cover group-hover/poster:scale-105 transition-transform duration-700 bg-gray-100 dark:bg-[#2C2C2E]">
                         <div class="absolute inset-0 z-20 bg-black/40 opacity-0 group-hover/poster:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
                             <i class="fa-solid fa-play text-white/90 text-3xl drop-shadow-lg"></i>
                         </div>
@@ -1751,6 +1751,8 @@ button,.custom-select-trigger{border-radius:10px!important}
                                                 :class="ep.status === 2 ? 'bg-blue-50 border-blue-200 text-blue-600 hover:bg-blue-100 dark:bg-blue-500/20 dark:text-blue-400 dark:border-blue-500/30' : 'bg-white dark:bg-[#2C2C2E] text-rose-600 border-rose-200 hover:bg-rose-500 hover:text-white hover:border-rose-500 dark:text-rose-400 dark:border-rose-500/30 dark:hover:bg-rose-600 dark:hover:text-white'">
                                             <div x-show="ep.status === 2" class="absolute inset-x-0 bottom-0 bg-blue-300 dark:bg-blue-500/50 animate-pulse h-1/2"></div>
                                             <span class="relative z-10" x-text="isSeasonMissingGap(ep) ? '整季缺失' : `E${ep.episode}`"></span>
+                                            <span x-show="aiyingReceiptForEpisode(series, ep)" class="relative z-10 ml-1 text-emerald-600 dark:text-emerald-400"
+                                                  x-text="aiyingReceiptForEpisode(series, ep)?.status === 'submitted' ? '爱影已提交离线' : '爱影已转存'"></span>
                                         </button>
                                     </template>
                                 </div>
@@ -1847,6 +1849,52 @@ button,.custom-select-trigger{border-radius:10px!important}
             </div>
 
             <div class="flex-1 min-h-[180px] overflow-y-auto p-4 mac-scrollbar space-y-3 bg-gray-50/30 dark:bg-black/10">
+
+                <section class="rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#242426] p-3 space-y-3 text-[12px]">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h4 class="font-bold">定时补集巡检</h4>
+                        <span role="status" class="text-gray-600 dark:text-gray-300" x-text="workerStatus.running ? '运行中' : (workerStatus.config?.enabled ? '等待巡检' : '定时关闭')"></span>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 text-gray-600 dark:text-gray-300">
+                        <span x-text="'上次：' + (shortDateTime(workerStatus.last_run?.finished_at) || '暂无')"></span>
+                        <span x-text="'下次：' + (shortDateTime(workerStatus.next_run_at) || '暂无')"></span>
+                    </div>
+                    <p x-show="workerError || workerPreview" role="status" class="break-words" x-text="workerError || workerPreview"></p>
+                    <details>
+                        <summary class="cursor-pointer font-semibold">巡检设置</summary>
+                        <form x-show="workerConfig" @submit.prevent="saveWorkerConfig()" class="mt-2 grid grid-cols-2 gap-2">
+                            <label class="flex items-center gap-2"><input type="checkbox" x-model="workerConfig.enabled">开启定时巡检</label>
+                            <label class="flex items-center gap-2"><input type="checkbox" x-model="workerConfig.notify_enabled">企微通知</label>
+                            <template x-for="field in workerFields" :key="field.key">
+                                <label class="flex flex-col gap-1">
+                                    <span x-text="field.label"></span>
+                                    <input x-model.number="workerConfig[field.key]" type="number" :min="field.min" :max="field.max" required class="w-full rounded-md border border-gray-200 dark:border-white/10 bg-transparent px-2 py-1">
+                                </label>
+                            </template>
+                            <button type="submit" :disabled="workerBusy" class="col-span-2 justify-self-start rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">保存设置</button>
+                        </form>
+                    </details>
+                    <div class="flex flex-wrap gap-2">
+                        <button type="button" @click="runWorker(true)" :disabled="!workerConfig || workerBusy || workerStatus.running" class="rounded-lg bg-gray-100 px-3 py-1.5 font-semibold dark:bg-white/10 disabled:opacity-50">模拟预演（Dry-Run）</button>
+                        <button type="button" @click="runWorker(false)" :disabled="!workerConfig || workerBusy || workerStatus.running" class="rounded-lg bg-cyan-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">立即执行一轮</button>
+                    </div>
+                    <details x-show="workerStatus.history?.length">
+                        <summary class="cursor-pointer font-semibold">最近执行记录</summary>
+                        <div class="overflow-x-auto">
+                            <table class="mt-2 w-full text-left">
+                                <thead><tr><th>完成时间</th><th>巡检结果</th></tr></thead>
+                                <tbody>
+                                    <template x-for="(run, index) in (workerStatus.history || [])" :key="index">
+                                        <tr class="border-t border-gray-100 dark:border-white/10">
+                                            <td class="whitespace-nowrap py-1 pr-2" x-text="shortDateTime(run.finished_at)"></td>
+                                            <td class="py-1" x-text="workerRunSummary(run)"></td>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                </section>
                 <template x-if="autoFillPanel.loading">
                     <div class="py-20 text-center text-gray-400 apple-card !shadow-none !border-dashed"><i class="fa-solid fa-circle-notch fa-spin text-2xl"></i></div>
                 </template>
@@ -1880,8 +1928,8 @@ button,.custom-select-trigger{border-radius:10px!important}
                                         </span>
                                         <button type="button"
                                                 @click="toggleAutoFillJob(job)"
-                                                :disabled="job.view_state !== 'current' || !autoFillEnabled || !autoFillCache.available"
-                                                :title="job.view_state !== 'current' ? job.view_message : (!autoFillEnabled ? '请先启用全局自动补季/集' : '')"
+                                                :disabled="job.view_state !== 'current' || !autoFillCache.available"
+                                                :title="job.view_state !== 'current' ? job.view_message : ''"
                                                 class="h-8 px-3 rounded-lg text-[11px] font-bold border shadow-sm transition-all active:scale-95"
                                                 :class="job.enabled
                                                     ? 'bg-emerald-50 text-emerald-600 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'
@@ -2059,6 +2107,23 @@ button,.custom-select-trigger{border-radius:10px!important}
             <div class="p-6 space-y-5 max-h-[70vh] overflow-y-auto mac-scrollbar">
                 <p class="text-[11px] text-gray-500 dark:text-gray-400 mb-2 leading-relaxed bg-indigo-50 dark:bg-indigo-500/10 p-3 rounded-xl border border-indigo-100 dark:border-indigo-500/20">配置后，系统将在向 MP 发送整季包种子后，秘密潜入下载器中精确切除非必要集数。</p>
 
+                <div class="grid gap-3 text-sm">
+                    <label class="block">缺集数据来源
+                        <select x-model="configModal.gap_data_source" class="mt-1 w-full rounded-lg border bg-transparent p-2 dark:bg-[#1C1C1E]">
+                            <option value="self_scan">MediaHub 自扫描</option>
+                            <option value="fbz_native">FBZ 原生缺集</option>
+                        </select>
+                    </label>
+                    <label class="block">多源搜索优先级
+                        <select x-model="configModal.resource_source_order" class="mt-1 w-full rounded-lg border bg-transparent p-2 dark:bg-[#1C1C1E]">
+                            <option value="hdhive_then_aiying">影巢优先 → 爱影兜底</option>
+                            <option value="aiying_then_hdhive">爱影优先 → 影巢兜底</option>
+                            <option value="aiying_only">仅爱影</option>
+                            <option value="hdhive_only">仅影巢</option>
+                        </select>
+                    </label>
+                </div>
+
                 <!-- 雷达扫描与缓存使用同一更新周期 -->
                 <div class="bg-orange-50/50 dark:bg-orange-500/10 rounded-xl p-3 border border-orange-100 dark:border-orange-500/20">
                     <label class="block text-[11px] font-bold text-orange-600 dark:text-orange-400 mb-1.5 uppercase tracking-wider pl-1 flex items-center gap-2">
@@ -2213,7 +2278,7 @@ button,.custom-select-trigger{border-radius:10px!important}
                     <h3 class="text-[17px] font-black text-gray-900 dark:text-white flex items-center gap-2 tracking-tight">
                         <i class="fa-solid fa-cloud text-emerald-500" x-show="resolver.targetDesc && resolver.targetDesc.includes('影巢')"></i>
                         <i class="fa-solid fa-dna text-indigo-500" x-show="!resolver.targetDesc || !resolver.targetDesc.includes('影巢')"></i>
-                        <span x-text="resolver.targetDesc && resolver.targetDesc.includes('影巢') ? '影巢资源列表' : '基因配型中心'"></span>
+                        <span x-text="resolver.targetDesc && resolver.targetDesc.includes('爱影') ? '爱影资源列表' : (resolver.targetDesc && resolver.targetDesc.includes('影巢') ? '影巢资源列表' : '基因配型中心')"></span>
                         <span x-show="movieBatch.active" x-cloak
                               class="shrink-0 px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300 text-[10px] font-black"
                               x-text="`${Math.min(movieBatch.index + 1, movieBatch.queue.length)}/${movieBatch.queue.length}`"></span>
@@ -2241,7 +2306,7 @@ button,.custom-select-trigger{border-radius:10px!important}
                     <div class="text-[10px] font-bold text-gray-400 dark:text-gray-500 tracking-widest uppercase mb-3 flex items-center gap-2">
                         <i class="fa-solid fa-cloud text-emerald-500" x-show="resolver.targetDesc && resolver.targetDesc.includes('影巢')"></i>
                         <i class="fa-solid fa-satellite-dish" x-show="!resolver.targetDesc || !resolver.targetDesc.includes('影巢')"></i>
-                        <span x-text="resolver.targetDesc && resolver.targetDesc.includes('影巢') ? '影巢资源' : 'MoviePilot 匹配舱'"></span>
+                        <span x-text="resolver.targetDesc && resolver.targetDesc.includes('爱影') ? '爱影资源' : (resolver.targetDesc && resolver.targetDesc.includes('影巢') ? '影巢资源' : 'MoviePilot 匹配舱')"></span>
                         <span x-show="resolver.cacheHit && (!resolver.targetDesc || !resolver.targetDesc.includes('影巢'))" x-cloak class="rounded-full bg-emerald-50 px-2 py-0.5 text-[9px] font-black tracking-normal text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-300">缓存命中</span>
                         <i x-show="resolver.isLoading" class="fa-solid fa-circle-notch fa-spin text-indigo-500 ml-1"></i>
                     </div>
@@ -2536,7 +2601,9 @@ button,.custom-select-trigger{border-radius:10px!important}
                     <span x-show="!resolver.isSubmitting">
                         <i class="fa-solid fa-bolt mr-1" x-show="!resolver.targetDesc || !resolver.targetDesc.includes('影巢')"></i>
                         <i class="fa-solid fa-lock-open mr-1" x-show="resolver.targetDesc && resolver.targetDesc.includes('影巢')"></i>
-                        <span x-text="isCurrentMovieBatch() && movieBatch.finishAfterCurrent
+                        <span x-text="resolver.results[resolver.selectedItems[0]]?.provider === 'aiying'
+                            ? (selectedResolverIsEd2k() ? '提交 115 离线' : '转存到 115')
+                            : isCurrentMovieBatch() && movieBatch.finishAfterCurrent
                             ? '解锁合集并结束系列'
                             : (resolver.targetDesc && resolver.targetDesc.includes('影巢') ? (selectedResolverIsEd2k() ? 'ED2K 离线转存' : (selectedResolverIsQuark() ? '一键解锁并跨盘转存' : '一键解锁并转存')) : (resolver.selectedItems.length > 1 ? `批量提交 (${resolver.selectedItems.length})` : (resolver.mediaType === 'movie' ? '一键补片' : '一键补齐')))"></span>
                     </span>
@@ -2754,6 +2821,19 @@ document.addEventListener('alpine:init', () => {
         autoFillCache: { available: false, complete: false, created_at: '' },
         autoFillBusy: false,
         autoFillRun: { is_running: false, progress: 0, total: 0, processed: 0, current_item: '', error: '' },
+        workerConfig: null,
+        workerStatus: {},
+        workerBusy: false,
+        workerError: '',
+        workerPreview: '',
+        workerFields: [
+            { key: 'interval_minutes', label: '巡检间隔（分钟）', min: 10, max: 1440 },
+            { key: 'max_series_per_run', label: '每轮剧集上限', min: 1, max: 50 },
+            { key: 'waiting_cooldown_hours', label: '待入库冷却（小时）', min: 1, max: 8760 },
+            { key: 'airing_backoff_hours', label: '近 14 天播出无源冷却（小时）', min: 1, max: 8760 },
+            { key: 'ended_backoff_hours', label: '旧集无源冷却（小时）', min: 1, max: 8760 },
+            { key: 'max_retries', label: '待入库最多重试次数', min: 0, max: 100 },
+        ],
         autoFillPanel: { open: false, loading: false, filter: 'all', query: '' },
         copiedTitleKey: '',
         _gapTitleCopyTimer: null,
@@ -2788,7 +2868,7 @@ document.addEventListener('alpine:init', () => {
         ignoreSelectedItems: [], // 🔥 选中的忽略项
         ignoreSearchQuery: '', // 🔥 回收站搜索关键词
         
-        configModal: { open: false, downloadClients: [], downloadClientsLoading: false, libraries: [], excludedLibraries: [], cache_interval_hours: '6' },
+        configModal: { open: false, downloadClients: [], downloadClientsLoading: false, libraries: [], excludedLibraries: [], gap_data_source: "self_scan", resource_source_order: "hdhive_then_aiying", cache_interval_hours: '6' },
         resolver: { open: false, isLoading: false, isSubmitting: false, tmdbId: null, seriesId: '', seriesName: '', season: 0, episodes: [], targets: [], targetDesc: '', targetType: 'single', mediaType: 'tv', genes: [], results: [], selectedItems: [], cacheHit: false, cacheAt: '', sourceEpObj: null, sourceEpsArray: [] },
         _resolverMPCache: {},
         movieBatch: { active: false, busy: false, franchiseId: '', franchiseName: '', franchise: null, source: '', queue: [], index: 0, succeeded: 0, skipped: 0, refreshNeeded: false, currentError: '', retryRequiresConfirm: false, bundleSuggested: false, bundleStrong: false, bundleHint: '', bundleCoverageCount: 0, previewOpened: false, finishAfterCurrent: false, bundleFinished: false },
@@ -2868,6 +2948,20 @@ document.addEventListener('alpine:init', () => {
                     || (mark?.waiting_import === true && mark?.cloud115_present === true));
         },
 
+        _isAiyingReceipt(mark) {
+            return String(mark?.resource_key || '').startsWith('aiying:')
+                && ['transferred', 'submitted'].includes(mark?.status);
+        },
+
+        aiyingReceiptForEpisode(series, episode) {
+            return this.transferMarks.find(mark =>
+                this._isAiyingReceipt(mark) && String(mark.series_id || '') === String(series.series_id || '')
+                && Number(mark.season_number) === Number(episode.season)
+                && Array.isArray(mark.episode_numbers)
+                && (mark.episode_numbers.length === 0 || mark.episode_numbers.includes(Number(episode.episode)))
+            );
+        },
+
         _normaliseTransferMarkText(value) {
             let text = String(value || '').trim();
             try { text = text.normalize('NFKC'); } catch (_) {}
@@ -2884,8 +2978,9 @@ document.addEventListener('alpine:init', () => {
             try {
                 const res = await fetch(`/api/gaps/transfer-marks?_t=${Date.now()}`, { cache: 'no-store', signal: controller.signal });
                 const data = await res.json();
-                if (data.status === 'success' && Array.isArray(data.data)) {
-                    this.transferMarks = data.data.filter(mark => this._isVerifiedWaitingMark(mark));
+                const marks = Array.isArray(data.data) ? data.data : data.items;
+                if (data.status === 'success' && Array.isArray(marks)) {
+                    this.transferMarks = marks.filter(mark => this._isVerifiedWaitingMark(mark) || this._isAiyingReceipt(mark));
                 } else {
                     this.transferMarks = [];
                 }
@@ -3570,7 +3665,7 @@ document.addEventListener('alpine:init', () => {
 
         hdhivePreviewSlug(result = null) {
             const item = result || this.movieBatchSelectedResult();
-            if (!item?.is_hdhive) return '';
+            if (!item?.is_hdhive || item.provider === 'aiying') return '';
             const raw = item._raw || {};
             const candidates = [
                 item.hdhive_slug,
@@ -3813,12 +3908,12 @@ document.addEventListener('alpine:init', () => {
             const batchResult = this.movieBatchSelectedResult();
             const selectedIndex = Number(this.resolver.selectedItems?.[0]);
             const result = batchResult || (Number.isInteger(selectedIndex) ? (this.resolver.results[selectedIndex] || null) : null);
-            if (!result?.is_hdhive) return false;
+            if (!result?.is_hdhive || result.provider === 'aiying') return false;
             return Boolean(result.preview_loading) || Boolean(result.preview_loaded && result.preview_files?.length > 0 && result.preview_available === false);
         },
 
         async toggleHDHiveFilePreview(result, index, forceOpen = false) {
-            if (!result?.is_hdhive) return;
+            if (!result?.is_hdhive || result.provider === 'aiying') return;
             if (result.preview_open && !forceOpen) {
                 result.preview_open = false;
                 return;
@@ -4289,16 +4384,19 @@ document.addEventListener('alpine:init', () => {
                 if (document.hidden || this.isScanning || this.movieBatch.active) return;
                 this.checkStatusSilent();
                 this.loadTransferMarks();
-                if (this.autoFillPanel.open) this.loadAutoFillJobs();
+                if (this.autoFillPanel.open) {
+                    this.loadAutoFillJobs();
+                    this.loadWorkerStatus();
+                }
             }, 15000);
         },
 
-        async _fetchGapProgress() {
+        async _fetchGapProgress(reportError = false) {
             try {
                 const res = await fetch('/api/gaps/scan/progress?_t=' + Date.now(), { cache: 'no-store' });
-                if (!res.ok) return null;
                 const data = await res.json();
-                return data.status === 'success' ? data : null;
+                if (!res.ok && reportError) this.showToast('error', '缺集读取失败', data.message || '服务器响应异常');
+                return res.ok && data.status === 'success' ? data : null;
             } catch (e) {
                 return null;
             }
@@ -4388,6 +4486,8 @@ document.addEventListener('alpine:init', () => {
                         ? configuredExcluded.map(value => String(value ?? '')).filter(Boolean)
                         : [];
                     this.configModal.cache_interval_hours = String(configData.data.cache_interval_hours || 6);
+                    this.configModal.gap_data_source = configData.data.gap_data_source || 'self_scan';
+                    this.configModal.resource_source_order = configData.data.resource_source_order || 'hdhive_then_aiying';
                     const embyUrl = configData.data.emby_host || configData.data.emby_url || '';
                     if (embyUrl) this.embyBase = String(embyUrl).replace(/\/$/, '');
                     if (typeof globalEmbyServerId !== 'undefined' && globalEmbyServerId) this.embyServerId = String(globalEmbyServerId);
@@ -4412,28 +4512,31 @@ document.addEventListener('alpine:init', () => {
         },
         closeConfigModal() { this.configModal.open = false; },
 
-                async saveConfig() {
+        async saveConfig() {
             try {
                 const res = await fetch('/api/gaps/config', {
                     method: 'POST', headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
                         excluded_libraries: this.configModal.excludedLibraries.map(value => String(value ?? '')).filter(Boolean),
-                        cache_interval_hours: this.configModal.cache_interval_hours
+                        cache_interval_hours: this.configModal.cache_interval_hours,
+                        gap_data_source: this.configModal.gap_data_source,
+                        resource_source_order: this.configModal.resource_source_order
                     })
                 });
                 const saved = await res.json();
-                if (!res.ok || saved.status !== 'success') throw new Error(saved.message || '配置未保存');
+                if (!res.ok || saved.status !== 'success') throw new Error(saved.message || saved.error || '配置未保存');
                 if (Array.isArray(saved.data?.excluded_libraries)) {
                     this.configModal.excludedLibraries = saved.data.excluded_libraries.map(value => String(value ?? '')).filter(Boolean);
                 }
                 this.configModal.cache_interval_hours = String(saved.data?.cache_interval_hours || this.configModal.cache_interval_hours);
                 this.closeConfigModal();
-                this.showToast('success', '保存成功', `每 ${this.configModal.cache_interval_hours} 小时扫描并同步刷新缓存`);
-            } catch(e) { this.showToast('error', '保存失败'); }
+                this.showToast('success', '保存成功');
+                await this.checkStatus();
+            } catch(e) { this.showToast('error', '保存失败', e.message); }
         },
 
         async checkStatus() {
-            const response = await this._fetchGapProgress();
+            const response = await this._fetchGapProgress(true);
             if (!response) return;
             const state = response.data || {};
             this._lastResultsRevision = this._gapRevision(state);
@@ -4745,10 +4848,66 @@ document.addEventListener('alpine:init', () => {
             this.autoFillPanel.filter = 'all';
             this.autoFillPanel.query = '';
             this.loadAutoFillJobs(true);
+            this.loadWorkerStatus(true);
         },
 
         closeAutoFillPanel() {
             this.autoFillPanel.open = false;
+        },
+
+        async workerRequest(path, payload) {
+            const options = payload === undefined ? { cache: 'no-store' } : {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+            };
+            const response = await fetch('/api/gaps/auto-fill/' + path, options);
+            const result = await response.json();
+            if (!response.ok || result.status !== 'success') throw new Error(result.message || '巡检请求失败');
+            return result.data;
+        },
+
+        async loadWorkerStatus(refreshConfig = false) {
+            try {
+                const status = await this.workerRequest('status');
+                this.workerStatus = status;
+                if (refreshConfig || !this.workerConfig) this.workerConfig = { ...status.config };
+            } catch (error) {
+                if (refreshConfig) this.workerError = error.message;
+            }
+        },
+
+        async saveWorkerConfig() {
+            this.workerBusy = true;
+            this.workerError = '';
+            try {
+                this.workerConfig = await this.workerRequest('config', this.workerConfig);
+                await this.loadWorkerStatus();
+            } catch (error) {
+                this.workerError = error.message;
+            } finally {
+                this.workerBusy = false;
+            }
+        },
+
+        workerRunSummary(run) {
+            if (run.error) return run.error;
+            if (run.dry_run) return '预演：' + run.series + ' 部剧，' + run.eligible + ' 集待核对';
+            const details = '检查 ' + run.series + ' 部 · 爱影 ' + run.aiying + ' 次 · 影巢 ' + run.hdhive + ' 次 · 待入库 ' + run.waiting_library + ' 集 · 无资源 ' + run.no_resource + ' 集 · 人工 ' + run.manual_required + ' 集';
+            return details + (run.limit_reason ? ' · 来源触及配额或限制' : '') + (run.notice_error ? ' · 企微发送失败' : '');
+        },
+
+        async runWorker(dryRun) {
+            this.workerBusy = true;
+            this.workerError = '';
+            this.workerPreview = '';
+            try {
+                const run = await this.workerRequest('run', { dry_run: dryRun });
+                if (run.dry_run) this.workerPreview = this.workerRunSummary(run);
+                await this.loadWorkerStatus();
+            } catch (error) {
+                this.workerError = error.message;
+            } finally {
+                this.workerBusy = false;
+            }
         },
 
         autoFillActiveJobs() {
@@ -4783,6 +4942,7 @@ document.addEventListener('alpine:init', () => {
                 error: { label: '失败', icon: 'fa-triangle-exclamation', className: 'bg-red-50 dark:bg-red-500/10 text-red-700 dark:text-red-300' },
                 blocked: { label: '已阻止', icon: 'fa-ban', className: 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300' },
                 disabled: { label: '已关闭', icon: 'fa-pause', className: 'bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400' },
+                waiting_library: { label: '待入库', icon: 'fa-clock', className: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-300' },
                 waiting: { label: '等待', icon: 'fa-clock', className: 'bg-gray-100 dark:bg-white/5 text-gray-600 dark:text-gray-300' },
             };
             return map[status] || map.waiting;
@@ -4794,7 +4954,7 @@ document.addEventListener('alpine:init', () => {
             if (filter === 'unverified') return job.view_state === 'unverified';
             if (job.view_state !== 'current') return false;
             if (filter === 'matched') return this.autoFillJobResults(job).length > 0;
-            if (filter === 'waiting') return ['waiting', 'searching', 'transferring'].includes(status) && !!job?.enabled;
+            if (filter === 'waiting') return ['waiting', 'searching', 'transferring', 'waiting_library'].includes(status) && !!job?.enabled;
             if (filter === 'completed') return status === 'completed';
             if (filter === 'issues') return ['error', 'blocked'].includes(status);
             return true;
@@ -5608,6 +5768,7 @@ document.addEventListener('alpine:init', () => {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
+                        source: 'hhkan',
                         series_name: targetName,
                         query: targetName,
                         tmdb_id: targetTmdbId,
@@ -5705,6 +5866,7 @@ document.addEventListener('alpine:init', () => {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
+                        source: 'hdhive',
                         series_name: targetName,
                         tmdb_id: targetTmdbId,
                         season: p.season,
@@ -5721,7 +5883,7 @@ document.addEventListener('alpine:init', () => {
                 if (searchData.status !== 'success') {
                     const message = searchData.message || '未知错误';
                     this.markMovieBatchError(message);
-                    this.showToast('error', '影巢搜索失败', message);
+                    this.showToast('error', '资源搜索失败', message);
                     this.resolver.isLoading = false;
                     if (!this.isCurrentMovieBatch()) this.resolver.open = false;
                     return;
@@ -5732,7 +5894,7 @@ document.addEventListener('alpine:init', () => {
                     ? searchData.data
                     : (Array.isArray(searchData.data?.results) ? searchData.data.results : []);
                 if (resources.length === 0) {
-                    const message = searchData.message || '影巢暂无匹配资源，可重新搜索或跳过此片';
+                    const message = searchData.message || '暂无匹配资源，可重新搜索或跳过此片';
                     this.markMovieBatchError(message);
                     this.showToast('warning', '未找到资源', message);
                     this.resolver.isLoading = false;
@@ -5742,13 +5904,15 @@ document.addEventListener('alpine:init', () => {
 
                 // 转换为resolver可用的格式（影巢115/夸克资源专用）
                 this.resolver.results = resources.map((r, index) => {
-                    const panType = this.resolverPanType(r);
+                    const isAiying = r.provider === 'aiying';
+                    const panType = isAiying ? r.resource_kind : this.resolverPanType(r);
                     const panLabel = panType === 'quark' ? '夸克分享' : (panType === 'ed2k' ? 'ED2K' : '115直连');
                     return {
                         index: index,
                         ui_title: r.title || '未知资源',
                         ui_size: r.share_size || '未知大小',
-                        ui_site: panType === 'quark' ? '影巢夸克' : (panType === 'ed2k' ? '影巢ED2K' : '影巢115'),
+                        ui_site: isAiying ? (panType === 'ed2k' ? '爱影 ED2K' : '爱影 115') : (panType === 'quark' ? '影巢夸克' : (panType === 'ed2k' ? '影巢ED2K' : '影巢115')),
+                        provider: r.provider || 'hdhive',
                         ui_identity_mismatch: r.ui_identity_mismatch === true,
                         ui_identity_labels: Array.isArray(r.ui_identity_labels) ? r.ui_identity_labels : [],
                         ui_episode_match_ratio: Number(r.ui_episode_match_ratio || 0),
@@ -5777,6 +5941,7 @@ document.addEventListener('alpine:init', () => {
                         },
                         ui_labels: [
                             panLabel,
+                            r.fallback_used ? "自动兜底" : "",
                             r.is_official ? '官方' : '',
                             r.validate_status === 'valid' ? '有效' : '',
                             r.is_unlocked ? '✅已解锁' : (r.unlock_points === 0 || r.unlock_points === null ? '🆓免费' : `🔴${r.unlock_points}积分`),
@@ -5799,6 +5964,13 @@ document.addEventListener('alpine:init', () => {
                     };
                 });
 
+                if (searchData.matched_provider === 'aiying') {
+                    this.resolver.targetDesc = this.resolver.targetDesc.replace('影巢资源', '爱影资源');
+                }
+                if (searchData.fallback_used && searchData.matched_provider) {
+                    const provider = searchData.matched_provider === 'aiying' ? '爱影' : '影巢';
+                    this.showToast('info', '已自动兜底', '命中' + provider + '资源');
+                }
                 const defaultIndex = this.resolver.results.findIndex(r => !r.ui_identity_mismatch);
                 if (defaultIndex >= 0) {
                     this.resolver.selectedItems = [defaultIndex];
@@ -5915,6 +6087,11 @@ document.addEventListener('alpine:init', () => {
         // 显示来源选择弹窗或执行解锁
         showSourceSelect() {
             if(this.resolver.selectedItems.length === 0 || (this.isCurrentMovieBatch() && this.movieBatch.retryRequiresConfirm)) return;
+            const selected = this.resolver.results[this.resolver.selectedItems[0]];
+            if (selected?.provider === 'aiying') {
+                this.sendToAiying(selected);
+                return;
+            }
             if (this.resolver.targetDesc && this.resolver.targetDesc.includes('影巢') && this.hdhivePreviewUnlockBlocked()) {
                 this.showToast('warning', '请先预览文件', '必须确认预览中包含 MKV 或 MP4 文件后才能解锁或复制链接');
                 return;
@@ -5934,6 +6111,36 @@ document.addEventListener('alpine:init', () => {
             } else {
                 // 初始状态，弹出来源选择框
                 this.showSourceModal = true;
+            }
+        },
+
+        async sendToAiying(resource) {
+            if (this.resolver.isSubmitting || !resource?.slug) return;
+            this.resolver.isSubmitting = true;
+            try {
+                const response = await fetch('/api/gaps/download_hdhive', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ source: 'aiying', slug: resource.slug })
+                });
+                const result = await response.json();
+                if (!response.ok || result.status !== 'success') {
+                    this.showToast('error', '爱影提交未完成', result.message);
+                    this.markMovieBatchError(result.message || '115 提交结果待核验', true);
+                    return;
+                }
+                this.showToast('success', result.dry_run ? '模拟执行' : '爱影资源已处理', result.message);
+                if (result.dry_run) return;
+                this.closeResolver();
+                await this.loadTransferMarks();
+                if (this.isCurrentMovieBatch()) await this.completeMovieBatchItem();
+                else await this.checkStatus();
+            } catch (_) {
+                const message = '提交结果待核验，请先检查 115，避免重复提交';
+                this.markMovieBatchError(message, true);
+                this.showToast('error', '爱影提交待核验', message);
+            } finally {
+                this.resolver.isSubmitting = false;
             }
         },
 

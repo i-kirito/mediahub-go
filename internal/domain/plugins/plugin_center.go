@@ -26,6 +26,7 @@ var pluginPanelStyles = map[string]bool{
 // plugin classes. Plugins without a bundled panel template/script keep Panel nil.
 // Plugins whose config lives inside their dedicated management panel set hideConfig: true.
 var pluginCenterCatalog = map[string]pluginCenterMeta{
+	aiyingID:             {icon: "fa-magnifying-glass", iconColor: "from-sky-500 to-indigo-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, hideConfig: true},
 	"cloud115":           {icon: "fa-cloud-arrow-down", iconColor: "from-blue-500 to-cyan-500", author: "EmbyPulse", permissions: []string{"后台接口", "115 转存"}},
 	"emby_restart":       {icon: "fa-rotate", iconColor: "from-orange-500 to-red-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "重启面板", hideConfig: true},
 	"hdhive":             {icon: "fa-clapperboard", iconColor: "from-emerald-500 to-teal-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板", hideConfig: true},
@@ -213,7 +214,7 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 			},
 		}
 
-	case "emby_restart", "hdhive", "user_backup":
+	case "emby_restart", "hdhive", "user_backup", aiyingID:
 		return []map[string]any{}
 
 	case "notify_template":

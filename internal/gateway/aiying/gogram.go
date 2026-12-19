@@ -1,0 +1,558 @@
+package aiying
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"net"
+	"net/url"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf16"
+
+	tg "github.com/amarnathcjd/gogram/telegram"
+	"mediahub-go/internal/domain/resources"
+)
+
+var botName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{3,31}$`)
+var floodWait = regexp.MustCompile(`FLOOD_(?:PREMIUM_)?WAIT_?([0-9]+)`)
+var migration = regexp.MustCompile(`(?:PHONE|NETWORK|USER)_MIGRATE_([1-5])`)
+
+var (
+	ErrPasswordRequired = errors.New("请输入 Telegram 两步验证密码")
+	ErrLogin            = errors.New("Telegram 登录失败，请检查凭据、验证码和代理")
+	ErrProxy            = errors.New("Telegram 代理须为 HTTP、SOCKS5 或 direct")
+)
+
+type LoginChallenge struct {
+	Session      string
+	CodeHash     string
+	needPassword bool
+}
+
+func ValidateBot(name string) bool { return botName.MatchString(strings.TrimPrefix(name, "@")) }
+
+func parseProxy(raw string) (*url.URL, error) {
+	if raw == "" || raw == "direct" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "socks5" && u.Scheme != "socks5h") ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return nil, ErrProxy
+	}
+	if u.Scheme == "socks5h" {
+		u.Scheme = "socks5"
+	}
+	if u.Port() == "" {
+		port := "1080"
+		if u.Scheme == "http" {
+			port = "80"
+		}
+		u.Host = net.JoinHostPort(u.Hostname(), port)
+	}
+	if u.Scheme == "http" && u.User == nil {
+		u.User = url.UserPassword("", "")
+	}
+	return u, nil
+}
+
+func ValidateProxy(raw string) bool { _, err := parseProxy(raw); return err == nil }
+
+type telegramClient struct {
+	*tg.Client
+	tunnel      *tunnelState
+	connectDone chan struct{}
+	closeOnce   sync.Once
+}
+
+func (c *telegramClient) Close() {
+	c.closeOnce.Do(func() {
+		// Prevent the SDK reader from reconnecting while startup unwinds.
+		c.SetTerminated(true)
+		closeClient := func() {
+			_ = c.Terminate()
+			c.tunnel.stop()
+		}
+		if c.connectDone == nil {
+			closeClient()
+			return
+		}
+		select {
+		case <-c.connectDone:
+			closeClient()
+		default:
+			// Stop the local tunnel immediately so an in-flight Connect()
+			// unblocks rather than waiting for the full dial/RPC timeout,
+			// then Terminate once Connect finishes to avoid racing m.transport.
+			c.tunnel.stop()
+			go func() { <-c.connectDone; _ = c.Terminate() }()
+		}
+	})
+}
+
+func connectTimeout(ctx context.Context) (time.Duration, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	timeout := 15 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = min(timeout, time.Until(deadline))
+		if timeout < 200*time.Millisecond {
+			return 0, context.DeadlineExceeded
+		}
+	}
+	return timeout, nil
+}
+
+func openClient(ctx context.Context, cfg Config, dc int) (*telegramClient, error) {
+	proxy, err := parseProxy(cfg.Proxy)
+	if err != nil {
+		return nil, resources.Failed
+	}
+	if cfg.AppID <= 0 || cfg.AppHash == "" {
+		return nil, resources.Unauthorized
+	}
+	if cfg.Session != "" {
+		cfg.Session, err = ImportString(cfg.Session, cfg.AppID)
+		if err != nil {
+			return nil, resources.Unauthorized
+		}
+	}
+	timeout, err := connectTimeout(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tunnel, err := startTunnel(context.WithoutCancel(ctx), proxy)
+	if err != nil {
+		return nil, resources.Failed
+	}
+	raw, err := tg.NewClient(tg.ClientConfig{
+		AppID: cfg.AppID, AppHash: cfg.AppHash, StringSession: cfg.Session, Proxy: tunnel.url, DataCenter: dc,
+		MemorySession: true, NoPreconnect: true, DisableCache: true, NoUpdates: true, TransportMode: "abridged",
+		LogLevel: tg.LogDisable, Timeout: timeout, ReqTimeout: timeout,
+	})
+	if err != nil {
+		tunnel.stop()
+		return nil, resources.Failed
+	}
+	preventReconnect := func() { raw.SetTerminated(true) }
+	tunnel.preventReconnect.Store(&preventReconnect)
+	client := &telegramClient{Client: raw, tunnel: tunnel, connectDone: make(chan struct{})}
+	result := make(chan error, 1)
+	go func() {
+		err := client.Connect()
+		close(client.connectDone)
+		result <- err
+	}()
+	select {
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-tunnel.failure.Done():
+		err = context.Cause(tunnel.failure)
+	case err = <-result:
+		if err == nil {
+			err = ctx.Err()
+		}
+	}
+	if err = client.requestError(err); err != nil {
+		client.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+func (c *telegramClient) requestContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	request, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.tunnel.failure, cancel)
+	return request, func() { stop(); cancel() }
+}
+
+func (c *telegramClient) requestError(err error) error {
+	if c.tunnel.authInvalid.Load() {
+		return resources.Unauthorized
+	}
+	if failure := context.Cause(c.tunnel.failure); failure != nil && errors.Is(failure, resources.Failed) {
+		return failure
+	}
+	mapped := telegramError(err)
+	if errors.Is(mapped, resources.Unauthorized) {
+		c.tunnel.report(mapped)
+	}
+	return mapped
+}
+
+// GogramConnections owns one long-lived search connection. Engine serializes
+// conversations, and the owner closes the connection on configuration changes.
+type GogramConnections struct {
+	mu       sync.Mutex
+	current  *gogramConversation
+	key      gogramConfig
+	rejected bool
+	connect  func(context.Context, Config) (*gogramConversation, error)
+}
+
+type gogramConfig struct {
+	appID                     int32
+	hash, session, proxy, bot string
+}
+
+func (p *GogramConnections) Reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.disconnect()
+	p.key = gogramConfig{}
+	p.rejected = false
+}
+
+func (p *GogramConnections) disconnect() {
+	if p.current != nil {
+		p.current.client.Close()
+		p.current = nil
+	}
+}
+
+func (p *GogramConnections) Open(ctx context.Context, cfg Config) (Conversation, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := gogramConfig{cfg.AppID, cfg.AppHash, cfg.Session, cfg.Proxy, cfg.Bot}
+	if p.key != key {
+		p.disconnect()
+		p.key, p.rejected = key, false
+	}
+	if p.current != nil {
+		err := p.current.client.requestError(nil)
+		if err == nil && p.current.client.IsConnected() {
+			return p.current, nil
+		}
+		p.rejected = errors.Is(err, resources.Unauthorized)
+		p.disconnect()
+	}
+	if p.rejected {
+		return nil, resources.Unauthorized
+	}
+	connect := p.connect
+	if connect == nil {
+		connect = openGogram
+	}
+	conv, err := connect(ctx, cfg)
+	if err != nil {
+		p.rejected = errors.Is(err, resources.Unauthorized)
+		return nil, err
+	}
+	p.current = conv
+	conv.onClose = p.release
+	return conv, nil
+}
+
+func (p *GogramConnections) release(conv *gogramConversation) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.current != conv || conv == nil || conv.client == nil {
+		return
+	}
+	err := conv.client.requestError(nil)
+	if err == nil && conv.client.IsConnected() {
+		return
+	}
+	p.rejected = errors.Is(err, resources.Unauthorized)
+	p.disconnect()
+}
+
+func openGogram(ctx context.Context, cfg Config) (*gogramConversation, error) {
+	name := strings.TrimPrefix(cfg.Bot, "@")
+	if name == "" {
+		name = "ayclub_bot"
+	}
+	if !ValidateBot(name) {
+		return nil, resources.Failed
+	}
+	client, err := openClient(ctx, cfg, 0)
+	if err != nil {
+		return nil, err
+	}
+	request, cancel := client.requestContext(ctx)
+	defer cancel()
+	value, err := client.MakeRequestCtx(request, &tg.ContactsResolveUsernameParams{Username: name})
+	if err = client.requestError(err); err != nil {
+		client.Close()
+		return nil, err
+	}
+	if resolved, ok := value.(*tg.ContactsResolvedPeer); ok {
+		if peer, ok := resolved.Peer.(*tg.PeerUser); ok {
+			for _, record := range resolved.Users {
+				if user, ok := record.(*tg.UserObj); ok && user.Bot && user.ID == peer.UserID && user.AccessHash != 0 {
+					return &gogramConversation{client: client, peer: &tg.InputPeerUser{UserID: user.ID, AccessHash: user.AccessHash}}, nil
+				}
+			}
+		}
+	}
+	client.Close()
+	return nil, resources.Failed
+}
+
+type gogramConversation struct {
+	client  *telegramClient
+	peer    *tg.InputPeerUser
+	onClose func(*gogramConversation)
+}
+
+// The connection belongs to GogramConnections; returning a healthy conversation
+// keeps its shared MTProto session alive, while a failed or unauthorized
+// session is closed immediately.
+func (c *gogramConversation) Close() {
+	if c.onClose != nil {
+		c.onClose(c)
+	}
+}
+
+func (c *gogramConversation) Send(ctx context.Context, text string) (int32, error) {
+	if unsafeSearch.MatchString(text) || strings.ContainsAny(text, "\r\n\x00") {
+		return 0, resources.NoMatch
+	}
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return 0, resources.Failed
+	}
+	id := int64(binary.LittleEndian.Uint64(random[:]))
+	request, cancel := c.client.requestContext(ctx)
+	defer cancel()
+	value, err := c.client.MakeRequestCtx(request, &tg.MessagesSendMessageParams{
+		Peer: c.peer, Message: text, RandomID: id, NoWebpage: true,
+	})
+	if err = c.client.requestError(err); err != nil {
+		return 0, err
+	}
+	var updates []tg.Update
+	switch message := value.(type) {
+	case *tg.UpdateShortSentMessage:
+		return message.ID, nil
+	case *tg.UpdatesObj:
+		updates = message.Updates
+	case *tg.UpdatesCombined:
+		updates = message.Updates
+	case *tg.UpdateShort:
+		updates = []tg.Update{message.Update}
+	}
+	for _, update := range updates {
+		if sent, ok := update.(*tg.UpdateMessageID); ok && sent.RandomID == id {
+			return sent.ID, nil
+		}
+		if sent, ok := update.(*tg.UpdateNewMessage); ok {
+			if m, ok := sent.Message.(*tg.MessageObj); ok && m.Out && m.Message == text {
+				return m.ID, nil
+			}
+		}
+	}
+	return 0, resources.Failed
+}
+
+func (c *gogramConversation) Next(ctx context.Context, sent int32, previous *Message) (Message, error) {
+	request, cancel := c.client.requestContext(ctx)
+	defer cancel()
+	ticker := time.NewTicker(800 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		value, err := c.client.MakeRequestCtx(request, &tg.MessagesGetHistoryParams{Peer: c.peer, MinID: sent, Limit: 12})
+		if err = c.client.requestError(err); err != nil {
+			return Message{}, err
+		}
+		var rows []tg.Message
+		switch history := value.(type) {
+		case *tg.MessagesMessagesObj:
+			rows = history.Messages
+		case *tg.MessagesMessagesSlice:
+			rows = history.Messages
+		}
+		if snapshot, ok := findReply(rows, c.peer.UserID, sent, previous); ok {
+			return snapshot, nil
+		}
+		select {
+		case <-request.Done():
+			return Message{}, c.client.requestError(request.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func findReply(rows []tg.Message, peerID int64, sent int32, previous *Message) (Message, bool) {
+	ordered := make([]*tg.MessageObj, 0, len(rows))
+	for _, row := range rows {
+		if m, ok := row.(*tg.MessageObj); ok {
+			ordered = append(ordered, m)
+		}
+	}
+	slices.SortStableFunc(ordered, func(a, b *tg.MessageObj) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	for _, r := range ordered {
+		m := r
+		if m.Out || m.ID <= sent || m.FwdFrom != nil {
+			continue
+		}
+		peer, ok := m.PeerID.(*tg.PeerUser)
+		if !ok || peer.UserID != peerID {
+			continue
+		}
+		if from, ok := m.FromID.(*tg.PeerUser); ok && from.UserID != peerID {
+			continue
+		}
+		if reply, ok := m.ReplyTo.(*tg.MessageReplyHeaderObj); ok && reply.ReplyToMsgID != 0 && reply.ReplyToMsgID != sent &&
+			(previous == nil || reply.ReplyToMsgID != previous.ID) {
+			continue
+		}
+		snapshot := snapshotMessage(m)
+		if previous != nil {
+			if m.ID < previous.ID || reflect.DeepEqual(snapshot, *previous) {
+				continue
+			}
+			if pageNumber.MatchString(snapshot.Text) && firstMatch(pageNumber, snapshot.Text) == firstMatch(pageNumber, previous.Text) {
+				continue
+			}
+		}
+		if pageNumber.MatchString(snapshot.Text) || shareLink.MatchString(snapshot.Text) || ed2kLink.MatchString(snapshot.Text) ||
+			noResults.MatchString(snapshot.Text) || quotaNotice.MatchString(strings.TrimSpace(snapshot.Text)) ||
+			rateNotice.MatchString(strings.TrimSpace(snapshot.Text)) || len(snapshot.Entities) > 0 || slices.ContainsFunc(snapshot.Buttons, func(b Button) bool { return pageData.MatchString(b.Data) }) {
+			return snapshot, true
+		}
+	}
+	return Message{}, false
+}
+
+func (c *gogramConversation) Click(ctx context.Context, m Message, b Button) error {
+	if !pageData.MatchString(b.Data) {
+		return resources.Failed
+	}
+	request, cancel := c.client.requestContext(ctx)
+	defer cancel()
+	_, err := c.client.MakeRequestCtx(request, &tg.MessagesGetBotCallbackAnswerParams{Peer: c.peer, MsgID: m.ID, Data: []byte(b.Data)})
+	if err != nil && strings.Contains(err.Error(), "BOT_RESPONSE_TIMEOUT") {
+		err = nil
+	}
+	return c.client.requestError(err)
+}
+
+func snapshotMessage(m *tg.MessageObj) Message {
+	out := Message{ID: m.ID, Text: m.Message}
+	units := utf16.Encode([]rune(m.Message))
+	for _, entity := range m.Entities {
+		if e, ok := entity.(*tg.MessageEntityTextURL); ok && e.Offset >= 0 && e.Length > 0 && int64(e.Offset)+int64(e.Length) <= int64(len(units)) {
+			if shareLink.MatchString(e.URL) || ed2kLink.MatchString(e.URL) {
+				out.Entities = append(out.Entities, Entity{Label: string(utf16.Decode(units[e.Offset : e.Offset+e.Length])), URL: e.URL})
+			}
+		}
+	}
+	if markup, ok := m.ReplyMarkup.(*tg.ReplyInlineMarkup); ok {
+		for _, row := range markup.Rows {
+			for _, button := range row.Buttons {
+				switch b := button.(type) {
+				case *tg.KeyboardButtonCallback:
+					if !b.RequiresPassword {
+						out.Buttons = append(out.Buttons, Button{Text: b.Text, Data: string(b.Data)})
+					}
+				case *tg.KeyboardButtonURL:
+					out.Buttons = append(out.Buttons, Button{Text: b.Text})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func telegramError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if strings.Contains(err.Error(), "AUTH_KEY_INVALID") || strings.Contains(err.Error(), "AUTH_KEY_UNREGISTERED") || strings.Contains(err.Error(), "SESSION_REVOKED") ||
+		strings.Contains(err.Error(), "SESSION_EXPIRED") {
+		return resources.Unauthorized
+	}
+	if seconds, _ := strconv.Atoi(firstMatch(floodWait, err.Error())); seconds > 0 {
+		return FloodWait(time.Duration(min(seconds, 86400*30)) * time.Second)
+	}
+	return resources.Failed
+}
+
+func SendCode(ctx context.Context, cfg Config, phone string) (LoginChallenge, error) {
+	cfg.Session = ""
+	dc := 0
+	for attempt := 0; attempt < 2; attempt++ {
+		client, err := openClient(ctx, cfg, dc)
+		if err != nil {
+			return LoginChallenge{}, ErrLogin
+		}
+		request, cancel := client.requestContext(ctx)
+		value, err := client.MakeRequestCtx(request, &tg.AuthSendCodeParams{
+			PhoneNumber: phone, APIID: cfg.AppID, APIHash: cfg.AppHash, Settings: &tg.CodeSettings{AllowAppHash: true},
+		})
+		cancel()
+		var challenge LoginChallenge
+		if code, ok := value.(*tg.AuthSentCodeObj); ok && code.PhoneCodeHash != "" {
+			challenge = LoginChallenge{Session: client.ExportSession(), CodeHash: code.PhoneCodeHash}
+		}
+		client.Close()
+		if challenge.CodeHash != "" {
+			return challenge, nil
+		}
+		if err == nil {
+			break
+		}
+		dc, _ = strconv.Atoi(firstMatch(migration, err.Error()))
+		if dc == 0 {
+			break
+		}
+	}
+	return LoginChallenge{}, ErrLogin
+}
+
+func VerifyCode(ctx context.Context, cfg Config, phone, code, password string, challenge *LoginChallenge) (string, error) {
+	cfg.Session = challenge.Session
+	client, err := openClient(ctx, cfg, 0)
+	if err != nil {
+		return "", ErrLogin
+	}
+	defer client.Close()
+	request, cancel := client.requestContext(ctx)
+	defer cancel()
+	var value any
+	if !challenge.needPassword {
+		value, err = client.MakeRequestCtx(request, &tg.AuthSignInParams{PhoneNumber: phone, PhoneCode: code, PhoneCodeHash: challenge.CodeHash})
+		challenge.needPassword = err != nil && strings.Contains(err.Error(), "SESSION_PASSWORD_NEEDED")
+	}
+	if challenge.needPassword {
+		if password == "" {
+			return "", ErrPasswordRequired
+		}
+		raw, e := client.MakeRequestCtx(request, &tg.AccountGetPasswordParams{})
+		params, ok := raw.(*tg.AccountPassword)
+		if e != nil || !ok {
+			return "", ErrLogin
+		}
+		proof, e := tg.GetInputCheckPassword(password, params)
+		if e != nil {
+			return "", ErrLogin
+		}
+		value, err = client.MakeRequestCtx(request, &tg.AuthCheckPasswordParams{Password: proof})
+	}
+	if auth, ok := value.(*tg.AuthAuthorizationObj); err == nil && ok {
+		if account, ok := auth.User.(*tg.UserObj); ok && !account.Bot {
+			return ImportString(client.ExportSession(), cfg.AppID)
+		}
+	}
+	return "", ErrLogin
+}

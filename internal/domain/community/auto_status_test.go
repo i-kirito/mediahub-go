@@ -9,6 +9,7 @@ import (
 
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/domain/community"
+	"mediahub-go/internal/domain/resources"
 )
 
 type stubAutoStatusProvider struct {
@@ -101,5 +102,100 @@ func TestAdminAutoStatusReturnsLegacyShape(t *testing.T) {
 	m = assertSuccessStatus(t, "auto-status empty", rec)
 	if d, _ := m["data"].(map[string]any); d == nil || len(d) != 0 {
 		t.Fatalf("expected empty data map, got %v", m["data"])
+	}
+}
+
+func TestRequestSourcesUseSameRouterForProbeSearchAndTransfer(t *testing.T) {
+	mgr := openTestDB(t)
+	svc := community.NewService(
+		community.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		community.WithEmbyChecker(&mockEmby{links: map[int64]community.LibraryLink{}}),
+	)
+	ctx := context.Background()
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO media_requests (tmdb_id, media_type, title, status, season, request_type, created_at, updated_at) VALUES (66, 'tv', 'Severance', 0, 2, 'new', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`); err != nil {
+		t.Fatal(err)
+	}
+
+	hdCalls, aiyingCalls, transferCalls := 0, 0, 0
+	order := "hdhive_then_aiying"
+	router := &resources.MultiSourceRouter{
+		Order: func(context.Context) string { return order },
+		HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+			hdCalls++
+			return []map[string]any{{"title": "Severance S01E01", "validate_status": "valid"}}, nil
+		},
+		Aiying: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+			aiyingCalls++
+			if q.TMDBID != 66 || q.Season != 2 || q.Title != "Severance" {
+				t.Errorf("scope lost: %#v", q)
+			}
+			return []map[string]any{{"slug": "aiying:cached-resource", "title": "Severance S02E03"}}, nil
+		},
+		AcceptHDHive: community.HDHiveResourceMatches,
+	}
+	svc.AttachResourceRouter(router, func(_ context.Context, slug string, dryRun bool) (map[string]any, error) {
+		transferCalls++
+		if slug != "aiying:cached-resource" || dryRun {
+			t.Errorf("wrong slug=%s dryRun=%v", slug, dryRun)
+		}
+		return map[string]any{"status": "success", "provider": "aiying"}, nil
+	})
+	r := chi.NewRouter()
+	svc.MountAdminRoutes(r)
+	admin := &auth.Principal{UserID: "admin", Role: "admin"}
+	query := map[string]any{"media_type": "tv", "tmdb_id": 66, "season": 2, "title": "Severance", "episodes": []int{3}}
+
+	// P1-4: background auto-status polling must NEVER call Aiying, even if Order is aiying_only.
+	order = "aiying_only"
+	rec := doJSONReq(t, r, http.MethodPost, "/api/manage/requests/auto-status", map[string]any{"items": []any{query}}, admin)
+	m := assertSuccessStatus(t, "auto-status", rec)
+	data := m["data"].(map[string]any)["tv:66:2"].(map[string]any)
+	if aiyingCalls != 0 || hdCalls != 1 {
+		t.Fatalf("auto-status must only query HDHive and never Aiying: HD=%d Aiying=%d", hdCalls, aiyingCalls)
+	}
+	if mp, _ := data["matched_provider"].(string); mp != "" {
+		t.Fatalf("expected no matched_provider when HDHive had no season match, got %#v", data)
+	}
+
+	// Explicit resource search endpoints DO route through Aiying fallback.
+	order = "hdhive_then_aiying"
+	rec = doJSONReq(t, r, http.MethodPost, "/api/manage/requests/resources/search", query, admin)
+	m = assertSuccessStatus(t, "resource search", rec)
+	if m["matched_provider"] != "aiying" || m["fallback_used"] != true || m["fallback_reason"] != "no_match" {
+		t.Fatalf("wrong route result: %#v", m)
+	}
+	rec = doJSONReq(t, r, http.MethodPost, "/api/manage/requests/ai/hdhive-search", query, admin)
+	m = assertSuccessStatus(t, "ai hdhive-search", rec)
+	if m["matched_provider"] != "aiying" || aiyingCalls != 2 {
+		t.Fatalf("ai hdhive-search did not route to aiying: %#v aiyingCalls=%d", m, aiyingCalls)
+	}
+
+	// Dry-run execute must not call transfer or mutate request status.
+	rec = doJSONReq(t, r, http.MethodPost, "/api/manage/requests/ai/one-click/execute", map[string]any{
+		"slug": "aiying:cached-resource", "tmdb_id": 66, "season": 2, "mark_request_pending": true, "dry_run": true,
+	}, admin)
+	m = assertSuccessStatus(t, "dry transfer", rec)
+	if m["dry_run"] != true || transferCalls != 0 {
+		t.Fatal("dry-run transfer escaped")
+	}
+	var st int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT status FROM media_requests WHERE tmdb_id = 66 AND season = 2`).Scan(&st); err != nil || st != 0 {
+		t.Fatalf("dry-run mutated request status to %d (err=%v)", st, err)
+	}
+
+	// Live execute with mark_request_pending transitions status 0 -> 7 (waiting_library).
+	rec = doJSONReq(t, r, http.MethodPost, "/api/manage/requests/ai/one-click/execute", map[string]any{
+		"slug": "aiying:cached-resource", "tmdb_id": 66, "season": 2, "mark_request_pending": true,
+	}, admin)
+	assertSuccessStatus(t, "Aiying one click", rec)
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT status FROM media_requests WHERE tmdb_id = 66 AND season = 2`).Scan(&st); err != nil || st != 7 {
+		t.Fatalf("expected request status 7 (waiting_library), got %d (err=%v)", st, err)
+	}
+	if hdCalls != 3 || aiyingCalls != 2 || transferCalls != 1 {
+		t.Fatalf("receipts: HD=%d Aiying=%d transfer=%d", hdCalls, aiyingCalls, transferCalls)
 	}
 }

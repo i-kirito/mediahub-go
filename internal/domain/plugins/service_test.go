@@ -263,8 +263,8 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if listResp.Total != 11 || len(listResp.Plugins) != 11 {
-		t.Fatalf("expected 11 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
+	if listResp.Total != 12 || len(listResp.Plugins) != 12 {
+		t.Fatalf("expected 12 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
 	}
 
 	enabledCount := 0
