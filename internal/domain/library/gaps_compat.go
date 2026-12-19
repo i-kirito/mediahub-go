@@ -1125,11 +1125,14 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Source             string `json:"source"`
 		Slug               string `json:"slug"`
+		Title              string `json:"title"`
+		SeriesName         string `json:"series_name"`
 		J                  *int   `json:"j"`
 		Idx                *int   `json:"idx"`
 		Magnet             string `json:"magnet"`
 		TargetCID          string `json:"target_cid"`
 		FolderCID          string `json:"folder_cid"`
+		FolderID           string `json:"folder_id"`
 		DryRun             bool   `json:"dry_run"`
 		TMDBID             int64  `json:"tmdb_id"`
 		Season             int    `json:"season"`
@@ -1139,19 +1142,50 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
 		return
 	}
+	displayTitle := firstNonEmptyString(body.Title, body.SeriesName, body.Slug)
 	// hhkan 资源：slug = "hhkan:<idx>:<j>"
 	source := strings.TrimSpace(body.Source)
 	slug := strings.TrimSpace(body.Slug)
 	if strings.EqualFold(source, "aiying") || strings.HasPrefix(slug, "aiying:") {
-		s.handleAiyingGapDownload(w, r, slug, body.DryRun, body.TMDBID, body.Season, body.MarkRequestPending)
+		s.handleAiyingGapDownload(w, r, slug, displayTitle, body.DryRun, body.TMDBID, body.Season, body.MarkRequestPending)
 		return
 	}
 	if source == "" && strings.HasPrefix(slug, "hhkan:") {
 		source = "hhkan"
 	}
 	if strings.EqualFold(source, "hhkan") {
-		target := firstNonEmptyString(body.TargetCID, body.FolderCID)
+		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
 		s.handleGapDownloadHHKan(w, r, slug, body.Magnet, body.Idx, body.J, target)
+		return
+	}
+	if s.manualHDHiveTransfer != nil {
+		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
+		res, err := s.manualHDHiveTransfer(r.Context(), slug, displayTitle, target, body.DryRun)
+		if err != nil {
+			s.sendTransferNotice(r.Context(), "影巢 115", displayTitle, body.Season, false, err.Error())
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status":  "error",
+				"message": err.Error(),
+			})
+			return
+		}
+		if res["dry_run"] != true {
+			if body.MarkRequestPending && body.TMDBID > 0 && s.markRequestPending != nil {
+				if mErr := s.markRequestPending(r.Context(), body.TMDBID, body.Season); mErr == nil {
+					res["request_marked_waiting"] = true
+				}
+			}
+			_, _ = s.CreateTransferMark(r.Context(), CreateTransferMarkRequest{
+				ResourceKey:   "hdhive:" + slug,
+				ResourceTitle: displayTitle,
+				SeriesName:    firstNonEmptyString(body.SeriesName, body.Title),
+				SeasonNumber:  body.Season,
+				Status:        "transferred",
+			})
+			detail, _ := res["message"].(string)
+			s.sendTransferNotice(r.Context(), "影巢 115", displayTitle, body.Season, true, detail)
+		}
+		writeJSON(w, http.StatusOK, res)
 		return
 	}
 	if !s.dryRun && s.cloud115 != nil && s.cloud115.Configured() {

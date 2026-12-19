@@ -771,6 +771,8 @@ func run() error {
 	librarySvc.StartGapAutoFillWorker(ctx)
 	defer librarySvc.StopGapAutoFillWorker()
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
+	librarySvc.AttachManualHDHiveTransfer(pluginsSvc.TransferHDHiveManual)
+	librarySvc.AttachTransferNotifier(notifySvc.SendTransferNotice)
 	communitySvc.AttachResourceRouter(resourceRouter, librarySvc.TransferAiyingResource)
 	communitySvc.AttachFBZRequestSync(embyClient, pluginsSvc.TransferHDHiveGap, pluginsSvc.IsCloud115DryRun,
 		pluginsSvc.HDHiveGapDryRun, notifySvc.SendFBZRequestSyncNotice)

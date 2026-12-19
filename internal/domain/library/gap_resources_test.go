@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"mediahub-go/internal/domain/plugins"
 	"mediahub-go/internal/domain/resources"
@@ -171,5 +174,57 @@ func TestGapsRouteAiyingTransfersAndDeduplication(t *testing.T) {
 			(mark.Status != "transferred" && mark.Status != "submitted") {
 			t.Fatalf("bad mark %+v", mark)
 		}
+	}
+}
+
+func TestManualHDHiveTransferMarksPendingAndNotifies(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var markedTMDB int64
+	var markedSeason int
+	svc.AttachRequestPendingMarker(func(_ context.Context, tmdb int64, season int) error {
+		markedTMDB, markedSeason = tmdb, season
+		return nil
+	})
+	svc.AttachManualHDHiveTransfer(func(_ context.Context, slug, title, targetCID string, dryRun bool) (map[string]any, error) {
+		return map[string]any{
+			"status":      "success",
+			"provider":    "hdhive",
+			"slug":        slug,
+			"transferred": true,
+			"target_cid":  "3512091384368596447",
+			"data":        map[string]any{"status": "transferred"},
+			"message":     "影巢资源已解锁并转存至 115，等待媒体入库",
+		}, nil
+	})
+	notified := make(chan string, 1)
+	svc.AttachTransferNotifier(func(_ context.Context, msg string) error {
+		notified <- msg
+		return nil
+	})
+
+	httpRouter := chi.NewRouter()
+	svc.MountRoutes(httpRouter)
+
+	rec := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"slug":"hd-slug-1","title":"大明风华 (2019)","tmdb_id":96738,"season":0,"mark_request_pending":true}`)))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"transferred":true`) {
+		t.Fatalf("unexpected response: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if markedTMDB != 96738 || markedSeason != 0 {
+		t.Fatalf("expected mark_request_pending(96738,0), got (%d,%d)", markedTMDB, markedSeason)
+	}
+	select {
+	case msg := <-notified:
+		if !strings.Contains(msg, "大明风华 (2019)") || !strings.Contains(msg, "115 转存完成") {
+			t.Fatalf("unexpected notice: %q", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected transfer notification to fire")
 	}
 }

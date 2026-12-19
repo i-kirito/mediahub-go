@@ -2086,26 +2086,76 @@ func (s *Service) queueFBZLibraryArrival(ev *Event, arrivals map[fbzArrivalKey]s
 	queue(mediaType, id, title)
 }
 
-// SendGapAutoFillSummary sends the inspection summary through the configured WeCom client.
+// SendGapAutoFillSummary sends the inspection summary through configured Telegram and WeCom clients.
 func (s *Service) SendGapAutoFillSummary(ctx context.Context, message string) error {
-	return s.sendSystemWeComText(ctx, "gap.autofill", message)
+	return s.sendSystemNotice(ctx, "gap.autofill", message)
 }
 
 func (s *Service) SendFBZRequestSyncNotice(ctx context.Context, message string) error {
-	return s.sendSystemWeComText(ctx, "fbz.request.sync", message)
+	return s.sendSystemNotice(ctx, "fbz.request.sync", message)
 }
 
-func (s *Service) sendSystemWeComText(ctx context.Context, event, message string) error {
+// SendTransferNotice sends a 115/HDHive/Aiying transfer outcome alert to configured Telegram and WeCom targets.
+func (s *Service) SendTransferNotice(ctx context.Context, message string) error {
+	return s.sendSystemNotice(ctx, "transfer.notice", message)
+}
+
+func (s *Service) sendSystemNotice(ctx context.Context, event, message string) error {
 	if s.cfg.DryRun || s.isNotifyDisabled() {
 		return nil
 	}
-	if s.wecom == nil || !s.wecom.Configured() {
-		return errors.New("企微未配置")
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		return nil
 	}
-	if err := s.wecom.SendText(ctx, message); err != nil {
-		s.recordDelivery(ctx, "system", event, OutcomeError, "wecom_send_failed", message, nil)
-		return err
+	var channels []string
+	var errs []string
+	if s.tg != nil && s.tg.Configured() {
+		targetChatIDs := splitCSVChatIDs(s.configuredTGChatID())
+		if len(targetChatIDs) == 0 {
+			targetChatIDs = []string{""}
+		}
+		tgSent := false
+		for _, targetChatID := range targetChatIDs {
+			_, err := s.tg.SendMessage(ctx, telegram.SendMessageRequest{
+				ChatID:    targetChatID,
+				Text:      msg,
+				ParseMode: "HTML",
+			})
+			if err != nil {
+				_, err = s.tg.SendMessage(ctx, telegram.SendMessageRequest{
+					ChatID: targetChatID,
+					Text:   stripHTMLTags(msg),
+				})
+			}
+			if err != nil {
+				errs = append(errs, "telegram: "+err.Error())
+			} else {
+				tgSent = true
+			}
+		}
+		if tgSent {
+			channels = append(channels, "telegram")
+		}
 	}
-	s.recordDelivery(ctx, "system", event, OutcomeSent, "", message, []string{"wecom"})
+	if s.wecom != nil && s.wecom.Configured() {
+		if err := s.wecom.SendText(ctx, stripHTMLTags(msg)); err != nil {
+			errs = append(errs, "wecom: "+err.Error())
+		} else {
+			channels = append(channels, "wecom")
+		}
+	}
+	if len(channels) == 0 {
+		reason := "no_channel_configured"
+		if len(errs) > 0 {
+			reason = strings.Join(errs, "; ")
+		}
+		s.recordDelivery(ctx, "system", event, OutcomeError, reason, stripHTMLTags(msg), nil)
+		if len(errs) > 0 {
+			return errors.New(reason)
+		}
+		return errors.New("未配置 Telegram 或企业微信通知渠道")
+	}
+	s.recordDelivery(ctx, "system", event, OutcomeSent, strings.Join(errs, "; "), stripHTMLTags(msg), channels)
 	return nil
 }

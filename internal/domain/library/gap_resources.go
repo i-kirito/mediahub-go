@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"time"
@@ -26,6 +27,48 @@ func (s *Service) AttachResourceRouter(router *resources.MultiSourceRouter, tran
 
 func (s *Service) AttachRequestPendingMarker(fn func(context.Context, int64, int) error) {
 	s.markRequestPending = fn
+}
+
+func (s *Service) AttachManualHDHiveTransfer(fn func(ctx context.Context, slug, title, targetCID string, dryRun bool) (map[string]any, error)) {
+	s.manualHDHiveTransfer = fn
+}
+
+func (s *Service) AttachTransferNotifier(fn func(ctx context.Context, message string) error) {
+	s.transferNotifier = fn
+}
+
+func (s *Service) sendTransferNotice(ctx context.Context, provider, title string, season int, ok bool, detail string) {
+	if s == nil || s.transferNotifier == nil {
+		return
+	}
+	heading := "115 转存完成"
+	statusLabel := "已转存至 115，等待媒体入库"
+	if !ok {
+		heading = "115 转存失败"
+		statusLabel = "转存失败"
+	}
+	lines := []string{
+		fmt.Sprintf("<b>%s</b>", html.EscapeString(heading)),
+		fmt.Sprintf("来源：%s", html.EscapeString(provider)),
+	}
+	if strings.TrimSpace(title) != "" {
+		lines = append(lines, fmt.Sprintf("标题：<code>%s</code>", html.EscapeString(strings.TrimSpace(title))))
+	}
+	if season > 0 {
+		lines = append(lines, fmt.Sprintf("季号：S%02d", season))
+	}
+	lines = append(lines, fmt.Sprintf("状态：%s", html.EscapeString(statusLabel)))
+	if strings.TrimSpace(detail) != "" {
+		lines = append(lines, fmt.Sprintf("详情：%s", html.EscapeString(strings.TrimSpace(detail))))
+	}
+	msg := strings.Join(lines, "\n")
+	go func() {
+		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := s.transferNotifier(notifyCtx, msg); err != nil && s.logger != nil {
+			s.logger.Warn("transfer notification failed", "provider", provider, "error", err.Error())
+		}
+	}()
 }
 
 func (s *Service) ResourceSourceOrder(ctx context.Context) string {
@@ -137,16 +180,21 @@ func aiyingTransferKey(candidate resources.TransferCandidate) string {
 	return "aiying:" + hex.EncodeToString(digest[:])
 }
 
-func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request, slug string, dryRun bool, tmdbID int64, season int, markRequestPending bool) {
+func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request, slug, title string, dryRun bool, tmdbID int64, season int, markRequestPending bool) {
 	data, err := s.TransferAiyingResource(r.Context(), slug, dryRun)
 	if err != nil {
+		s.sendTransferNotice(r.Context(), "爱影 115", title, season, false, err.Error())
 		writeJSON(w, http.StatusConflict, map[string]any{"status": "error", "message": err.Error()})
 		return
 	}
-	if markRequestPending && tmdbID > 0 && data["dry_run"] != true && s.markRequestPending != nil {
-		if mErr := s.markRequestPending(r.Context(), tmdbID, season); mErr == nil {
-			data["request_marked_waiting"] = true
+	if data["dry_run"] != true {
+		if markRequestPending && tmdbID > 0 && s.markRequestPending != nil {
+			if mErr := s.markRequestPending(r.Context(), tmdbID, season); mErr == nil {
+				data["request_marked_waiting"] = true
+			}
 		}
+		detail, _ := data["message"].(string)
+		s.sendTransferNotice(r.Context(), "爱影 115", title, season, true, detail)
 	}
 	writeJSON(w, http.StatusOK, data)
 }

@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"regexp"
 	"strings"
@@ -102,4 +103,87 @@ func (s *Service) gapUnlockPointsAllowed(ctx context.Context, unlocked, known bo
 		return limit == nil && s.configBool(ctx, "hdhive", "allow_unknown_points", false)
 	}
 	return points >= 0 && (limit == nil || points <= *limit)
+}
+
+// TransferHDHiveManual executes an admin-initiated HDHive unlock + 115 cloud transfer
+// from /requests_admin or /gaps without applying background autofill rate/points caps.
+func (s *Service) TransferHDHiveManual(ctx context.Context, slug, title, targetCID string, dryRun bool) (map[string]any, error) {
+	s.gapUnlockMu.Lock()
+	defer s.gapUnlockMu.Unlock()
+
+	slug = strings.TrimSpace(slug)
+	title = strings.TrimSpace(title)
+	if slug == "" {
+		return nil, errors.New("缺少影巢资源标识")
+	}
+	effectiveDryRun := dryRun || s.dryRun || s.IsCloud115DryRun(ctx)
+	if effectiveDryRun {
+		return map[string]any{
+			"status":  "success",
+			"dry_run": true,
+			"slug":    slug,
+			"message": "模拟执行，未提交 115",
+		}, nil
+	}
+	if s.cloud115 == nil || !s.cloud115.Configured() {
+		return nil, errors.New("115 网盘未配置，无法执行转存")
+	}
+	cid := strings.TrimSpace(targetCID)
+	if cid == "" || cid == "0" {
+		resolved, _, err := s.cloud115Target(ctx, false)
+		if err != nil || resolved == "" || resolved == "0" {
+			return nil, errors.New("未配置 115 默认转存目录（target_cid）")
+		}
+		cid = resolved
+	}
+	unlockRec, shareURL, err := s.unlockHDHive(ctx, HDHiveUnlockRequest{
+		Slug:   slug,
+		Title:  title,
+		DryRun: &effectiveDryRun,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if unlockRec.DryRun {
+		return map[string]any{
+			"status":  "success",
+			"dry_run": true,
+			"slug":    slug,
+			"message": "影巢处于模拟模式，未提交 115",
+		}, nil
+	}
+	shareURL = strings.TrimSpace(shareURL)
+	if shareURL == "" {
+		return nil, errors.New("影巢解锁成功但未返回 115 分享链接")
+	}
+	u, err := url.Parse(shareURL)
+	if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") || !gapSharePath.MatchString(u.Path) {
+		return nil, errors.New("影巢返回的分享链接格式无效，仅支持 115 分享")
+	}
+	switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+	case "115.com", "115cdn.com", "anxia.com":
+	default:
+		return nil, errors.New("该资源不是 115 网盘分享链接，无法直接转存")
+	}
+	tr, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:  u.String(),
+		TargetCID: cid,
+		DryRun:    &effectiveDryRun,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"status":      "success",
+		"provider":    "hdhive",
+		"slug":        slug,
+		"transferred": true,
+		"target_cid":  cid,
+		"data": map[string]any{
+			"status":     "transferred",
+			"target_cid": cid,
+			"transfer":   tr,
+		},
+		"message": "影巢资源已解锁并转存至 115，等待媒体入库",
+	}, nil
 }
