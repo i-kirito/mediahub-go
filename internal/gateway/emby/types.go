@@ -103,6 +103,15 @@ type User struct {
 	Configuration         *UserConfiguration `json:"Configuration,omitempty"`
 }
 
+// HostingProfile is the per-user profile returned by FBZ's admin hosting API.
+// telegramUserId is the Telegram chat the user's bot notifications go to.
+type HostingProfile struct {
+	UserID         string  `json:"userId"`
+	Username       string  `json:"username"`
+	TelegramUserID *string `json:"telegramUserId"`
+	MaxDevices     int     `json:"maxDevices"`
+}
+
 // AdminUser is one row of FBZ's GET /api/admin/users response. It carries the
 // per-user 115 playback account ("仅使用小号播放") that the Emby-compatible
 // /Users endpoint does not expose.

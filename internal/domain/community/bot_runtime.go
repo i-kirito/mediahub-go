@@ -195,6 +195,12 @@ func (s *Service) StartBotRuntime(ctx context.Context) {
 	s.botWG.Add(2)
 	s.botMu.Unlock()
 
+	s.botWG.Add(1)
+	go func() {
+		defer s.botWG.Done()
+		// 与媒体服务器共用同一份 TG 绑定：启动时把 FBZ 侧已设置的 Telegram ID 导入本地。
+		s.importMediaServerBindings(runCtx)
+	}()
 	go func() {
 		defer s.botWG.Done()
 		s.runBotRuntime(runCtx)
@@ -205,6 +211,71 @@ func (s *Service) StartBotRuntime(ctx context.Context) {
 	}()
 	if s.logger != nil {
 		s.logger.Info("Telegram 机器人运行时已启动")
+	}
+}
+
+// importMediaServerBindings pulls Telegram ids that were set directly on the
+// media server (FBZ user profile telegramUserId) into the local binding table so
+// both systems share one binding. Existing local bindings are never overwritten.
+func (s *Service) importMediaServerBindings(ctx context.Context) {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return
+	}
+	type adminUserLister interface {
+		GetAdminUsers(ctx context.Context) ([]emby.AdminUser, error)
+	}
+	type profileReader interface {
+		GetHostingProfile(ctx context.Context, userID string) (*emby.HostingProfile, error)
+	}
+	lister, ok := s.botEmby.(adminUserLister)
+	if !ok {
+		return
+	}
+	reader, ok := s.botEmby.(profileReader)
+	if !ok {
+		return
+	}
+	users, err := lister.GetAdminUsers(ctx)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.WarnRateLimited(ctx, "bot:tg-binding:import", "读取媒体服务器用户列表失败", "error", err.Error())
+		}
+		return
+	}
+	imported := 0
+	for _, u := range users {
+		if ctx.Err() != nil {
+			return
+		}
+		profile, pErr := reader.GetHostingProfile(ctx, u.ID)
+		if pErr != nil || profile == nil || profile.TelegramUserID == nil {
+			continue
+		}
+		tgID := strings.TrimSpace(*profile.TelegramUserID)
+		if tgID == "" {
+			continue
+		}
+		if existing, _ := s.botBinding(ctx, tgID); existing != nil && strings.TrimSpace(existing.EmbyUserID) != "" {
+			continue
+		}
+		name := strings.TrimSpace(u.DisplayName)
+		if name == "" {
+			name = strings.TrimSpace(u.Username)
+		}
+		binding := TGBinding{
+			TGUserID:      tgID,
+			EmbyUserID:    strings.TrimSpace(u.ID),
+			EmbyUsername:  name,
+			NotifyEnabled: true,
+			BoundAt:       formatSQLiteClock(s.nowFn()),
+		}
+		if err := s.botUpsertBinding(ctx, binding); err != nil {
+			continue
+		}
+		imported++
+	}
+	if imported > 0 && s.logger != nil {
+		s.logger.Info("已从媒体服务器导入 Telegram 绑定", "count", imported)
 	}
 }
 

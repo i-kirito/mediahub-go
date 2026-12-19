@@ -27,7 +27,7 @@ const (
 	defaultClientName           = "MediaHub-Go"
 	defaultDeviceName           = "MediaHub-Server"
 	defaultDeviceID             = "mediahub-go-server"
-	defaultClientVersion        = "2.0.10"
+	defaultClientVersion        = "2.0.11"
 )
 
 var (
@@ -509,6 +509,43 @@ func (c *HTTPClient) GetUsers(ctx context.Context) ([]User, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// GetHostingProfile reads one user's FBZ hosting profile (Telegram binding,
+// device limits). Servers without the hosting route return an error.
+func (c *HTTPClient) GetHostingProfile(ctx context.Context, userID string) (*HostingProfile, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return nil, fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	var out HostingProfile
+	path := "/api/admin/hosting/users/" + url.PathEscape(uid) + "/profile"
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// UpdateHostingTelegramUserID mirrors a bot binding into FBZ so the media
+// server and MediaHub share one Telegram binding. Empty tgUserID clears it.
+func (c *HTTPClient) UpdateHostingTelegramUserID(ctx context.Context, userID, tgUserID string) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return fmt.Errorf("%w: userID is required", ErrInvalidArgument)
+	}
+	value := any(nil)
+	if trimmed := strings.TrimSpace(tgUserID); trimmed != "" {
+		value = trimmed
+	}
+	body := map[string]any{"telegramUserId": value}
+	path := "/api/admin/hosting/users/" + url.PathEscape(uid) + "/profile"
+	return c.doJSON(ctx, http.MethodPut, path, nil, body, true, nil)
 }
 
 // GetAdminUsers lists users from FBZ's admin API, which exposes the per-user

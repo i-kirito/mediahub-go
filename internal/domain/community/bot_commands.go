@@ -182,6 +182,8 @@ func (s *Service) cmdBotBind(ctx context.Context, api BotTelegramAPI, cfg map[st
 		s.botReply(ctx, api, msg, "❌ 绑定失败，请稍后重试。", nil)
 		return
 	}
+	// 与媒体服务器共用同一份 TG 绑定：FBZ 侧也记录该用户的 Telegram ID。
+	s.syncBotBindingToMediaServer(ctx, canonicalID, c.TGUserID)
 	s.botReply(ctx, api, msg, fmt.Sprintf("✅ <b>绑定成功！</b>\n\n👤 媒体账号：<b>%s</b>\n\n发送 /profile 查看个人中心。", html.EscapeString(displayName)), nil)
 }
 
@@ -201,6 +203,27 @@ func (s *Service) botCanonicalUserID(ctx context.Context, username, fallbackID s
 	return strings.TrimSpace(fallbackID)
 }
 
+// syncBotBindingToMediaServer mirrors a Telegram binding into the media server
+// (FBZ stores it as the user's telegramUserId) so both sides share one record.
+// Failures are logged, never surfaced to the user.
+func (s *Service) syncBotBindingToMediaServer(ctx context.Context, userID, tgUserID string) {
+	if s == nil || s.botEmby == nil || !s.botEmby.Configured() {
+		return
+	}
+	updater, ok := s.botEmby.(interface {
+		UpdateHostingTelegramUserID(ctx context.Context, userID, tgUserID string) error
+	})
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(userID) == "" {
+		return
+	}
+	if err := updater.UpdateHostingTelegramUserID(ctx, userID, tgUserID); err != nil && s.logger != nil {
+		s.logger.WarnRateLimited(ctx, "bot:tg-binding:mirror", "同步 Telegram 绑定到媒体服务器失败", "user_id", userID, "error", err.Error())
+	}
+}
+
 func (s *Service) cmdBotUnbind(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
 	if c.IsGroup {
 		s.botReply(ctx, api, msg, "请私聊机器人解除绑定。", nil)
@@ -215,6 +238,8 @@ func (s *Service) cmdBotUnbind(ctx context.Context, api BotTelegramAPI, cfg map[
 		s.botReply(ctx, api, msg, "❌ 解绑失败，请稍后重试。", nil)
 		return
 	}
+	// 同步清除媒体服务器上的 Telegram 绑定，保持两边一致。
+	s.syncBotBindingToMediaServer(ctx, b.EmbyUserID, "")
 	s.botReply(ctx, api, msg, fmt.Sprintf("✅ 已解除与 <b>%s</b> 的绑定。", html.EscapeString(b.EmbyUsername)), nil)
 }
 
