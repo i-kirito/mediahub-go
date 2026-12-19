@@ -140,15 +140,10 @@ func (s *Service) botMainKeyboard(cfg map[string]any, tgUserID string) map[strin
 		{botButton("👤 账号", "menu:acct"), botButton("🎬 观看", "menu:watch")},
 		{botButton("🎟 求片", "menu:req"), botButton("📋 全部命令", "help:all")},
 	}
-	isAdmin := s.botIsAdmin(tgUserID, cfg)
-	portal := s.botPortalURL(cfg)
-	if isAdmin {
-		last := []map[string]any{botButton("🛠 管理", "menu:admin")}
-		if portal != "" {
-			last = append(last, map[string]any{"text": "🌐 用户中心", "url": portal})
-		}
-		rows = append(rows, last)
-	} else if portal != "" {
+	if s.botIsAdmin(tgUserID, cfg) {
+		rows[1] = append(rows[1], botButton("🛠 管理", "menu:admin"))
+	}
+	if portal := s.botPortalURL(cfg); portal != "" {
 		rows = append(rows, []map[string]any{{"text": "🌐 用户中心", "url": portal}})
 	}
 	return botInlineKeyboard(rows...)
@@ -240,6 +235,7 @@ func botCommandHint(cmd string) string {
 // cmdBotStart renders the home card. It intentionally shows a compact summary
 // plus category buttons instead of the full command list (that is /help).
 func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[string]any, msg *telegram.IncomingMessage, c botCommandContext) {
+	const sep = "━━━━━━━━━━━━━━━━"
 	var sb strings.Builder
 	sb.WriteString("🤖 <b>MediaHub</b>\n")
 
@@ -252,7 +248,8 @@ func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[s
 		if name != "" {
 			sb.WriteString("👋 " + html.EscapeString(name) + "\n")
 		}
-		sb.WriteString("\n还没有绑定账号。\n\n")
+		sb.WriteString(sep + "\n")
+		sb.WriteString("还没有绑定账号。\n")
 		sb.WriteString("发送 <code>/bind 用户名 密码</code> 绑定，或 <code>/register</code> 注册。")
 		s.botReply(ctx, api, msg, sb.String(), s.botMainKeyboard(cfg, c.TGUserID))
 		return
@@ -262,9 +259,24 @@ func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[s
 	if mediaExpiry, ok := s.botMediaServerExpiry(ctx, b.EmbyUsername); ok {
 		expiry = mediaExpiry
 	}
-	sb.WriteString("👤 <b>" + html.EscapeString(b.EmbyUsername) + "</b> · " + html.EscapeString(firstNonEmptyStr(expiry, "未设置")) + "\n\n")
+	expiryText := firstNonEmptyStr(expiry, "未设置")
+	status := "✅ 正常"
+	if expiry != "" {
+		if exp := parseBotDate(expiry); !exp.IsZero() && exp.Before(s.nowFn().In(time.Local)) {
+			status = "❌ 已过期 (" + expiry + ")"
+		} else if !exp.IsZero() {
+			days := int(exp.Sub(s.nowFn().In(time.Local)).Hours() / 24)
+			if days >= 0 {
+				status += fmt.Sprintf("（剩余 %d 天）", days)
+			}
+		}
+	}
+	sb.WriteString(sep + "\n")
+	sb.WriteString("📛 用户名：<b>" + html.EscapeString(b.EmbyUsername) + "</b>\n")
 	sb.WriteString("🆔 用户 ID：<code>" + html.EscapeString(strings.TrimSpace(b.EmbyUserID)) + "</code>\n")
 	sb.WriteString("📅 服务器绑定时间：" + html.EscapeString(firstNonEmptyStr(b.BoundAt, "未知")) + "\n")
+	sb.WriteString("🔰 账号状态：" + status + "\n")
+	sb.WriteString("⏳ 有效期至：" + html.EscapeString(expiryText) + "\n")
 
 	body := make([]string, 0, 6)
 	if movies, episodes, ok := s.botWatchedCounts(ctx, b.EmbyUsername); ok && (movies > 0 || episodes > 0) {
@@ -276,7 +288,7 @@ func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[s
 	if s.botAnalytics != nil {
 		if items, total, err := s.botAnalytics.BotHistory(ctx, b.EmbyUserID, b.EmbyUsername, 1, 0); err == nil {
 			if len(items) > 0 {
-				body = append(body, "🕘 最后播放："+html.EscapeString(items[0].ItemName))
+				body = append(body, "📺 最后播放："+html.EscapeString(items[0].ItemName))
 			}
 			if total > 0 && len(items) > 0 && items[0].Source != "fbz" {
 				body = append(body, fmt.Sprintf("🎬 播放记录 <b>%d</b> 条", total))
@@ -289,7 +301,9 @@ func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[s
 		}
 	}
 	if len(body) > 0 {
-		sb.WriteString("\n" + strings.Join(body, "\n"))
+		sb.WriteString(sep + "\n")
+		sb.WriteString(strings.Join(body, "\n") + "\n")
+		sb.WriteString(sep)
 	}
 	s.botReply(ctx, api, msg, sb.String(), s.botMainKeyboard(cfg, c.TGUserID))
 }
