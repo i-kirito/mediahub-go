@@ -55,7 +55,7 @@ func TestSubAdminRoutePermissionMapping(t *testing.T) {
 		{http.MethodPost, "/api/manage/requests/resources/search", true, []string{"requests_admin", "requests_approve"}, "edit"},
 		{http.MethodPost, "/api/manage/requests/ai/approvals/1/approve", true, []string{"requests_approve"}, "edit"},
 		{http.MethodGet, "/api/manage/requests/fbz-sync/config", true, []string{"requests_admin", "requests_approve"}, "view"},
-		{http.MethodPost, "/api/manage/requests/fbz-sync/config", true, []string{"requests_admin"}, "edit"},
+		{http.MethodPost, "/api/manage/requests/fbz-sync/config", false, nil, ""},
 		{http.MethodPost, "/api/manage/requests/fbz-sync/run", true, []string{"requests_approve"}, "edit"},
 		{http.MethodGet, "/api/manage/requests/fbz-sync/status", true, []string{"requests_admin", "requests_approve"}, "view"},
 		{http.MethodPost, "/api/manage/feedback/action", true, []string{"requests_admin", "requests_approve"}, "edit"},
@@ -63,14 +63,14 @@ func TestSubAdminRoutePermissionMapping(t *testing.T) {
 		// Plugins: resource search/transfer surfaces are shared with gaps, the
 		// rest of the plugin center stays behind "plugins".
 		{http.MethodGet, "/api/plugins", true, []string{"plugins"}, "view"},
-		{http.MethodGet, "/api/plugins/aiying/status", true, []string{"plugins"}, "view"},
-		{http.MethodPost, "/api/plugins/aiying/search", true, []string{"plugins"}, "edit"},
+		{http.MethodGet, "/api/plugins/aiying/status", false, nil, ""},
+		{http.MethodPost, "/api/plugins/aiying/search", false, nil, ""},
 		{http.MethodGet, "/api/plugins/hdhive/unlock/jobs", true, []string{"plugins", "requests_admin", "requests_approve", "refine", "gaps"}, "view"},
-		{http.MethodGet, "/api/plugins/hdhive/search", true, []string{"plugins", "gaps"}, "view"},
-		{http.MethodPost, "/api/plugins/hdhive/transfer", true, []string{"plugins", "gaps"}, "edit"},
-		{http.MethodPost, "/api/plugins/hdhive/transfer-folder", true, []string{"plugins", "gaps"}, "edit"},
-		{http.MethodGet, "/api/plugins/hhkan/search_bt", true, []string{"plugins", "gaps"}, "view"},
-		{http.MethodPost, "/api/plugins/hhkan/offline", true, []string{"plugins", "gaps"}, "edit"},
+		{http.MethodGet, "/api/plugins/hdhive/search", true, []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}, "view"},
+		{http.MethodPost, "/api/plugins/hdhive/transfer", true, []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}, "edit"},
+		{http.MethodPost, "/api/plugins/hdhive/transfer-folder", true, []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}, "edit"},
+		{http.MethodGet, "/api/plugins/hhkan/search_bt", true, []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}, "view"},
+		{http.MethodPost, "/api/plugins/hhkan/offline", true, []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}, "edit"},
 		{http.MethodGet, "/api/plugins/cloud115/config", true, []string{"plugins"}, "view"},
 
 		// Admin-only surfaces.
@@ -166,7 +166,7 @@ func TestSubAdminMediahubPermissionMatrix(t *testing.T) {
 		{http.MethodGet, "/api/manage/requests/ai/approvals", true},
 		{http.MethodPost, "/api/manage/requests/ai/approvals/1/approve", true},
 		{http.MethodGet, "/api/manage/requests/fbz-sync/config", true},
-		{http.MethodPost, "/api/manage/requests/fbz-sync/config", true},
+		{http.MethodPost, "/api/manage/requests/fbz-sync/config", false},
 		{http.MethodGet, "/api/manage/requests/fbz-sync/status", true},
 		{http.MethodPost, "/api/manage/requests/fbz-sync/run", true},
 		{http.MethodGet, "/api/plugins/hdhive/search", true},
@@ -280,6 +280,22 @@ func TestRequireAdminOrPermissionMiddleware(t *testing.T) {
 	}
 	if code := do(sub, http.MethodPost, "/api/plugins/hdhive/transfer"); code != http.StatusOK {
 		t.Fatalf("mediahub POST hdhive/transfer = %d want 200", code)
+	}
+	// A sub-admin with the plugins page permission reaches the plugin center but
+	// never the Aiying MTProto endpoints (admin-only).
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO local_users (id, username, password_hash, role, is_enabled, permissions) VALUES (3, 'pluginadmin', 'x', 'sub_admin', 1, '["plugins"]')`); err != nil {
+		t.Fatalf("seed plugins sub_admin: %v", err)
+	}
+	pluginsSub := &Principal{UserID: "local:3", Username: "pluginadmin", Role: "sub_admin", AuthSource: "local", Permissions: []string{"plugins"}}
+	if code := do(pluginsSub, http.MethodGet, "/api/plugins"); code != http.StatusOK {
+		t.Fatalf("plugins sub_admin GET /api/plugins = %d want 200", code)
+	}
+	if code := do(pluginsSub, http.MethodGet, "/api/plugins/aiying/status"); code != http.StatusForbidden {
+		t.Fatalf("plugins sub_admin GET /api/plugins/aiying/status = %d want 403", code)
+	}
+	if code := do(pluginsSub, http.MethodPost, "/api/plugins/aiying/send_code"); code != http.StatusForbidden {
+		t.Fatalf("plugins sub_admin POST /api/plugins/aiying/send_code = %d want 403", code)
 	}
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/settings"},

@@ -109,7 +109,7 @@ var subAdminRouteRules = []routePermissionRule{
 	// FBZ native request sync: GET status/config is visible to both ticket roles,
 	// config writes belong to requests_admin and manual runs to requests_approve.
 	{prefix: "/api/manage/requests/fbz-sync/config", methods: []string{"GET"}, pages: []string{"requests_admin", "requests_approve"}},
-	{prefix: "/api/manage/requests/fbz-sync/config", pages: []string{"requests_admin"}},
+	{prefix: "/api/manage/requests/fbz-sync/config", adminOnly: true},
 	{prefix: "/api/manage/requests/fbz-sync/run", pages: []string{"requests_approve"}},
 	{prefix: "/api/manage/requests/fbz-sync/status", pages: []string{"requests_admin", "requests_approve"}},
 	{prefix: "/api/manage/requests", pages: []string{"requests_admin", "requests_approve"}},
@@ -150,25 +150,28 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/bot/", pages: []string{"bot"}},
 	{prefix: "/api/bot", pages: []string{"bot"}},
 
-	// Plugin resource search / transfer surfaces shared with gaps & tickets.
+	// Plugin resource search / transfer surfaces shared with gaps, refine and
+	// ticket pages (gaps / gaps:view / gaps:edit / requests_admin /
+	// requests_approve / refine / plugins all map through these page keys).
 	{prefix: "/api/plugins/hdhive/unlock/jobs", pages: []string{"plugins", "requests_admin", "requests_approve", "refine", "gaps"}},
-	{prefix: "/api/plugins/hdhive/status", pages: []string{"plugins", "gaps"}},
-	{prefix: "/api/plugins/hdhive/search", pages: []string{"plugins", "gaps"}},
-	{prefix: "/api/plugins/hdhive/transfer", pages: []string{"plugins", "gaps"}},
-	{prefix: "/api/plugins/hhkan/status", pages: []string{"plugins", "gaps"}},
-	{prefix: "/api/plugins/hhkan/search", pages: []string{"plugins", "gaps"}},
-	{prefix: "/api/plugins/hhkan/search_bt", pages: []string{"plugins", "gaps"}},
-	{prefix: "/api/plugins/hhkan/bt", pages: []string{"plugins", "gaps"}},
-	{prefix: "/api/plugins/hhkan/magnet", pages: []string{"plugins", "gaps"}},
-	{prefix: "/api/plugins/hhkan/offline", pages: []string{"plugins", "gaps"}},
+	{prefix: "/api/plugins/hdhive/status", pages: []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}},
+	{prefix: "/api/plugins/hdhive/search", pages: []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}},
+	{prefix: "/api/plugins/hdhive/transfer", pages: []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}},
+	{prefix: "/api/plugins/hhkan/status", pages: []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}},
+	{prefix: "/api/plugins/hhkan/search", pages: []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}},
+	{prefix: "/api/plugins/hhkan/search_bt", pages: []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}},
+	{prefix: "/api/plugins/hhkan/bt", pages: []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}},
+	{prefix: "/api/plugins/hhkan/magnet", pages: []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}},
+	{prefix: "/api/plugins/hhkan/offline", pages: []string{"plugins", "gaps", "refine", "requests_admin", "requests_approve"}},
+
+	// Aiying holds MTProto credentials/session import and must never be delegated
+	// to a page permission; keep it ahead of the /api/plugins/ fallback below.
+	{prefix: "/api/plugins/aiying", adminOnly: true},
 	{prefix: "/api/plugins/", pages: []string{"plugins"}},
 	{prefix: "/api/plugins", pages: []string{"plugins"}},
 	{prefix: "/api/plugin-center/", pages: []string{"plugins"}},
 
 	// ---- Administrator-only surfaces ----
-	// Aiying holds MTProto credentials/session import and must never be delegated
-	// to a page permission (keep ahead of the /api/plugins/ fallback).
-	{prefix: "/api/plugins/aiying", adminOnly: true},
 	{prefix: "/api/db", adminOnly: true},
 	{prefix: "/api/auth/local-users", adminOnly: true},
 	{prefix: "/api/auth/settings", adminOnly: true},
