@@ -106,9 +106,11 @@ var subAdminRouteRules = []routePermissionRule{
 
 	// Request tickets, feedback, FBZ native sync and approvals.
 	{prefix: "/api/manage/requests/ai/approvals", pages: []string{"requests_approve"}},
+	// FBZ native request sync: GET status/config is visible to both ticket roles,
+	// config writes belong to requests_admin and manual runs to requests_approve.
 	{prefix: "/api/manage/requests/fbz-sync/config", methods: []string{"GET"}, pages: []string{"requests_admin", "requests_approve"}},
 	{prefix: "/api/manage/requests/fbz-sync/config", pages: []string{"requests_admin"}},
-	{prefix: "/api/manage/requests/fbz-sync/run", pages: []string{"requests_admin"}},
+	{prefix: "/api/manage/requests/fbz-sync/run", pages: []string{"requests_approve"}},
 	{prefix: "/api/manage/requests/fbz-sync/status", pages: []string{"requests_admin", "requests_approve"}},
 	{prefix: "/api/manage/requests", pages: []string{"requests_admin", "requests_approve"}},
 	{prefix: "/api/manage/feedback", pages: []string{"requests_admin", "requests_approve"}},
@@ -149,7 +151,7 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/bot", pages: []string{"bot"}},
 
 	// Plugin resource search / transfer surfaces shared with gaps & tickets.
-	{prefix: "/api/plugins/hdhive/unlock/jobs", pages: []string{"plugins", "requests_admin", "refine"}},
+	{prefix: "/api/plugins/hdhive/unlock/jobs", pages: []string{"plugins", "requests_admin", "requests_approve", "refine", "gaps"}},
 	{prefix: "/api/plugins/hdhive/status", pages: []string{"plugins", "gaps"}},
 	{prefix: "/api/plugins/hdhive/search", pages: []string{"plugins", "gaps"}},
 	{prefix: "/api/plugins/hdhive/transfer", pages: []string{"plugins", "gaps"}},
@@ -164,6 +166,9 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/plugin-center/", pages: []string{"plugins"}},
 
 	// ---- Administrator-only surfaces ----
+	// Aiying holds MTProto credentials/session import and must never be delegated
+	// to a page permission (keep ahead of the /api/plugins/ fallback).
+	{prefix: "/api/plugins/aiying", adminOnly: true},
 	{prefix: "/api/db", adminOnly: true},
 	{prefix: "/api/auth/local-users", adminOnly: true},
 	{prefix: "/api/auth/settings", adminOnly: true},
@@ -200,7 +205,6 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/scratch", adminOnly: true},
 	{prefix: "/api/slot", adminOnly: true},
 	{prefix: "/api/guess", adminOnly: true},
-	{prefix: "/api/plugins/aiying", adminOnly: true},
 	{prefix: "/api/plugins/emby_restart", adminOnly: true},
 	{prefix: "/api/plugins/notify_template", adminOnly: true},
 	{prefix: "/api/plugins/smart_collections", adminOnly: true},

@@ -56,7 +56,7 @@ func TestSubAdminRoutePermissionMapping(t *testing.T) {
 		{http.MethodPost, "/api/manage/requests/ai/approvals/1/approve", true, []string{"requests_approve"}, "edit"},
 		{http.MethodGet, "/api/manage/requests/fbz-sync/config", true, []string{"requests_admin", "requests_approve"}, "view"},
 		{http.MethodPost, "/api/manage/requests/fbz-sync/config", true, []string{"requests_admin"}, "edit"},
-		{http.MethodPost, "/api/manage/requests/fbz-sync/run", true, []string{"requests_admin"}, "edit"},
+		{http.MethodPost, "/api/manage/requests/fbz-sync/run", true, []string{"requests_approve"}, "edit"},
 		{http.MethodGet, "/api/manage/requests/fbz-sync/status", true, []string{"requests_admin", "requests_approve"}, "view"},
 		{http.MethodPost, "/api/manage/feedback/action", true, []string{"requests_admin", "requests_approve"}, "edit"},
 
@@ -65,7 +65,7 @@ func TestSubAdminRoutePermissionMapping(t *testing.T) {
 		{http.MethodGet, "/api/plugins", true, []string{"plugins"}, "view"},
 		{http.MethodGet, "/api/plugins/aiying/status", true, []string{"plugins"}, "view"},
 		{http.MethodPost, "/api/plugins/aiying/search", true, []string{"plugins"}, "edit"},
-		{http.MethodGet, "/api/plugins/hdhive/unlock/jobs", true, []string{"plugins", "requests_admin", "refine"}, "view"},
+		{http.MethodGet, "/api/plugins/hdhive/unlock/jobs", true, []string{"plugins", "requests_admin", "requests_approve", "refine", "gaps"}, "view"},
 		{http.MethodGet, "/api/plugins/hdhive/search", true, []string{"plugins", "gaps"}, "view"},
 		{http.MethodPost, "/api/plugins/hdhive/transfer", true, []string{"plugins", "gaps"}, "edit"},
 		{http.MethodPost, "/api/plugins/hdhive/transfer-folder", true, []string{"plugins", "gaps"}, "edit"},
