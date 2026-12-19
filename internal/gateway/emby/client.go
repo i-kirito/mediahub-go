@@ -27,7 +27,7 @@ const (
 	defaultClientName           = "MediaHub-Go"
 	defaultDeviceName           = "MediaHub-Server"
 	defaultDeviceID             = "mediahub-go-server"
-	defaultClientVersion        = "2.0.9"
+	defaultClientVersion        = "2.0.10"
 )
 
 var (
@@ -506,6 +506,20 @@ func (c *HTTPClient) GetUsers(ctx context.Context) ([]User, error) {
 	}
 	var out []User
 	if err := c.doJSON(ctx, http.MethodGet, "/Users", nil, nil, true, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetAdminUsers lists users from FBZ's admin API, which exposes the per-user
+// 115 playback account (preferredCloud115AccountId) used by the binding gate.
+// Servers without the admin route return ErrNotFound-style errors.
+func (c *HTTPClient) GetAdminUsers(ctx context.Context) ([]AdminUser, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	var out []AdminUser
+	if err := c.doJSON(ctx, http.MethodGet, "/api/admin/users", nil, nil, true, &out); err != nil {
 		return nil, err
 	}
 	return out, nil

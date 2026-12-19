@@ -1631,6 +1631,29 @@ func (s *Service) collectMergedUsers(ctx context.Context, cfg BindingGateConfig,
 		}
 	}
 
+	// FBZ owns the real 115 binding (preferredCloud115AccountId = 仅使用小号播放).
+	// When available it overrides the local table, which is only a cache now.
+	if provider, ok := s.embyUsers.(User115BindingProvider); ok {
+		remote, rErr := provider.ListUser115Bindings(ctx)
+		if rErr != nil {
+			warnings = append(warnings, "emby_115_bindings: "+sanitizeErrorMessage(rErr))
+		} else {
+			for id, bind := range remote {
+				rec, exists := byID[id]
+				if !exists {
+					continue
+				}
+				rec.Bound = bind.Bound
+				rec.RequirePersonal115 = bind.RequirePersonal115
+				rec.UID115 = bind.UID115
+				if rec.Username == "" {
+					rec.Username = bind.Username
+				}
+				byID[id] = rec
+			}
+		}
+	}
+
 	out := make([]User115Binding, 0, len(byID))
 	for _, rec := range byID {
 		out = append(out, s.applyGateEvaluation(rec, cfg, now))

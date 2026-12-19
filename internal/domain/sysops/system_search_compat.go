@@ -17,11 +17,17 @@ import (
 const (
 	kvKeyWeatherCache    = "compat_weather_cache"
 	kvKeyLegacySettings  = "legacy_system_settings"
-	defaultAppVersion    = "v2.0.9"
+	defaultAppVersion    = "v2.0.10"
 	defaultWeatherCity   = "北京"
 	weatherFetchTimeout  = 5 * time.Second
 	weatherMaxBodyBytes  = 2 << 20
 	defaultChangelogText = `# MediaHub 更新日志
+
+## v2.0.10 (2026-12-19)
+
+> 2.0.10 版本：115 绑定状态改为读媒体服务器（FBZ），不再依赖本地空表。
+
+- **修复 · 115 绑定状态来源** 用户管理与「未绑定 115」统计改为读取 FBZ /api/admin/users 的 preferredCloud115AccountId（即「仅使用小号播放」的 115 账号），本地绑定表降级为缓存；FBZ 不可用时自动回退本地数据并给出告警。
 
 ## v2.0.9 (2026-12-19)
 

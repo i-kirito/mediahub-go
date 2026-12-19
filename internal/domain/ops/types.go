@@ -119,6 +119,13 @@ type BindingGateConfigUpdate struct {
 	ReminderMessage      *string `json:"reminder_message,omitempty"`
 }
 
+// User115BindingProvider exposes the media server's own 115 binding state
+// (FBZ stores it on the user as preferredCloud115AccountId). Optional: when the
+// provider is absent the local binding table stays the only source.
+type User115BindingProvider interface {
+	ListUser115Bindings(ctx context.Context) (map[string]User115Binding, error)
+}
+
 // User115Binding represents one user's 115 binding and gate exemption state (never holds secrets).
 type User115Binding struct {
 	UserID         string `json:"user_id"`
@@ -138,6 +145,8 @@ type User115Binding struct {
 	Allowed        bool   `json:"allowed"`
 	Blocked        bool   `json:"blocked"`
 	UpdatedAt      string `json:"updated_at,omitempty"`
+	// RequirePersonal115 mirrors FBZ requirePersonalCloud115 (user must bind own 115).
+	RequirePersonal115 bool `json:"require_personal_115,omitempty"`
 }
 
 // PlaybackGuardResponse is returned by GET /api/115-playback-guard.

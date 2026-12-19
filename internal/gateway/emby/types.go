@@ -103,6 +103,27 @@ type User struct {
 	Configuration         *UserConfiguration `json:"Configuration,omitempty"`
 }
 
+// AdminUser is one row of FBZ's GET /api/admin/users response. It carries the
+// per-user 115 playback account ("仅使用小号播放") that the Emby-compatible
+// /Users endpoint does not expose.
+type AdminUser struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName"`
+	RoleName    string `json:"roleName"`
+	IsDisabled  bool   `json:"isDisabled"`
+	// RequirePersonalCloud115 means the user must bind their own 115 account.
+	RequirePersonalCloud115 bool `json:"requirePersonalCloud115"`
+	// PreferredCloud115Account* describe the shared playback account chosen for
+	// the user; non-nil means the user plays through that 115 account.
+	PreferredCloud115AccountID   *string `json:"preferredCloud115AccountId"`
+	PreferredCloud115AccountName *string `json:"preferredCloud115AccountName"`
+	PreferredGuangyaAccountID    *string `json:"preferredGuangyaAccountId"`
+	PreferredGuangyaAccountName  *string `json:"preferredGuangyaAccountName"`
+	MaxDevices                   int     `json:"maxDevices"`
+	MaxConcurrentStreams         int     `json:"maxConcurrentStreams"`
+}
+
 // AuthResult mirrors POST /Users/AuthenticateByName.
 // AccessToken must never be logged.
 type AuthResult struct {
