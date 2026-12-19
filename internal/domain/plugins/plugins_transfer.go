@@ -79,16 +79,13 @@ func normalizeTGChannelName(raw string) string {
 // GetTGMonitorStatus returns runtime status for tg_channel_monitor.
 // tgMonitorDryRun resolves effective dry-run mode for tg_channel_monitor:
 // service-wide DryRun always wins; an explicit per-request flag is honored next;
-// otherwise live transfers run whenever auto_ingest is enabled and plugin dry_run is not forced true.
+// otherwise live transfers run whenever auto_ingest ("总开关：自动执行转存入库") is enabled.
 func (s *Service) tgMonitorDryRun(ctx context.Context, reqDryRun *bool) bool {
 	if s.dryRun {
 		return true
 	}
 	if reqDryRun != nil {
 		return *reqDryRun
-	}
-	if s.configBool(ctx, "tg_channel_monitor", "dry_run", false) {
-		return true
 	}
 	return !s.configBool(ctx, "tg_channel_monitor", "auto_ingest", false)
 }
