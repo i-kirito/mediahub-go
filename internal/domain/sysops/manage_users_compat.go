@@ -213,6 +213,7 @@ func (s *Service) handleCompatUsersList(w http.ResponseWriter, r *http.Request) 
 	managed, _ := res["items"].([]ManagedUser)
 	deletedSet := s.loadDeletedUsersSet(r.Context())
 	extrasMap := s.loadUserExtrasMap(r.Context())
+	tgByUserID, tgByUsername := s.loadTelegramBindings(r.Context())
 
 	out := make([]map[string]any, 0, len(managed))
 	for _, u := range managed {
@@ -223,6 +224,12 @@ func (s *Service) handleCompatUsersList(w http.ResponseWriter, r *http.Request) 
 		imgTag := ""
 		if ex, ok := extrasMap[u.UserID]; ok {
 			imgTag = ex.PrimaryImageTag
+		}
+		// A Telegram binding is keyed by media server ID, but users can be
+		// recreated with a new ID, so fall back to the username.
+		tgUserID := tgByUserID[u.UserID]
+		if tgUserID == "" {
+			tgUserID = tgByUsername[strings.ToLower(strings.TrimSpace(name))]
 		}
 		out = append(out, map[string]any{
 			"UserId":          u.UserID,
@@ -236,6 +243,7 @@ func (s *Service) handleCompatUsersList(w http.ResponseWriter, r *http.Request) 
 			"is_disabled":     u.IsDisabled || u.AdminDisabled,
 			"is_vip":          u.IsVIP,
 			"expire_date":     u.ExpireDate,
+			"TgUserId":        tgUserID,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -247,6 +255,34 @@ func (s *Service) handleCompatUsersList(w http.ResponseWriter, r *http.Request) 
 		"users": out,
 		"total": len(out),
 	})
+}
+
+// loadTelegramBindings maps media user IDs and usernames to Telegram IDs so
+// the users page can show which accounts are bound to a Telegram user.
+func (s *Service) loadTelegramBindings(ctx context.Context) (map[string]string, map[string]string) {
+	byID := make(map[string]string)
+	byName := make(map[string]string)
+	if s == nil || s.mhReader == nil {
+		return byID, byName
+	}
+	rows, err := s.mhReader.QueryContext(ctx, `SELECT tg_user_id, emby_user_id, emby_username FROM tg_user_bindings`)
+	if err != nil {
+		return byID, byName
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tgID, userID, username string
+		if err := rows.Scan(&tgID, &userID, &username); err != nil {
+			continue
+		}
+		if id := strings.TrimSpace(userID); id != "" && strings.TrimSpace(tgID) != "" {
+			byID[id] = strings.TrimSpace(tgID)
+		}
+		if name := strings.ToLower(strings.TrimSpace(username)); name != "" && strings.TrimSpace(tgID) != "" {
+			byName[name] = strings.TrimSpace(tgID)
+		}
+	}
+	return byID, byName
 }
 
 func (s *Service) handleCompatRoutes(w http.ResponseWriter, r *http.Request) {
@@ -1255,7 +1291,7 @@ func (s *Service) loadUserExtrasMap(ctx context.Context) map[string]userExtraMet
 	return out
 }
 
-func formatManagedUserCompat(u ManagedUser, pinned bool, extra userExtraMeta) map[string]any {
+func formatManagedUserCompat(u ManagedUser, pinned bool, extra userExtraMeta, tgUserID string) map[string]any {
 	name := firstNonEmpty(u.Username, u.UserID)
 	disabled := u.IsDisabled || u.AdminDisabled
 	enabledFolders := u.EnabledFolders
@@ -1296,6 +1332,7 @@ func formatManagedUserCompat(u ManagedUser, pinned bool, extra userExtraMeta) ma
 		"is_vip":                   u.IsVIP,
 		"MaxConcurrent":            u.MaxConcurrent,
 		"max_concurrent":           u.MaxConcurrent,
+		"TgUserId":                 tgUserID,
 		"RiskLevel":                firstNonEmpty(u.RiskLevel, "safe"),
 		"risk_level":               firstNonEmpty(u.RiskLevel, "safe"),
 		"Points":                   u.Points,
@@ -1351,13 +1388,18 @@ func (s *Service) handleManageUsersList(w http.ResponseWriter, r *http.Request) 
 	pinnedSet := s.loadPinnedUsersSet(r.Context())
 	deletedSet := s.loadDeletedUsersSet(r.Context())
 	extrasMap := s.loadUserExtrasMap(r.Context())
+	tgByUserID, tgByUsername := s.loadTelegramBindings(r.Context())
 
 	items := make([]map[string]any, 0, len(managed))
 	for _, u := range managed {
 		if deletedSet[u.UserID] {
 			continue
 		}
-		items = append(items, formatManagedUserCompat(u, pinnedSet[u.UserID], extrasMap[u.UserID]))
+		tgUserID := tgByUserID[u.UserID]
+		if tgUserID == "" {
+			tgUserID = tgByUsername[strings.ToLower(strings.TrimSpace(firstNonEmpty(u.Username, u.UserID)))]
+		}
+		items = append(items, formatManagedUserCompat(u, pinnedSet[u.UserID], extrasMap[u.UserID], tgUserID))
 	}
 	// Sort pinned users first, then by name.
 	sort.Slice(items, func(i, j int) bool {
@@ -1451,7 +1493,12 @@ func (s *Service) handleManageGetUser(w http.ResponseWriter, r *http.Request) {
 	}
 	pinned := s.loadPinnedUsersSet(r.Context())[uid]
 	extra := s.loadUserExtrasMap(r.Context())[uid]
-	formatted := formatManagedUserCompat(u, pinned, extra)
+	tgByUserID, tgByUsername := s.loadTelegramBindings(r.Context())
+	tgUserID := tgByUserID[uid]
+	if tgUserID == "" {
+		tgUserID = tgByUsername[strings.ToLower(strings.TrimSpace(firstNonEmpty(u.Username, u.UserID)))]
+	}
+	formatted := formatManagedUserCompat(u, pinned, extra, tgUserID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"success": true,
@@ -1909,7 +1956,7 @@ func (s *Service) handleManageUserNew(w http.ResponseWriter, r *http.Request) {
 		"dry_run":  s.dryRun,
 	})
 
-	formatted := formatManagedUserCompat(meta, false, userExtraMeta{})
+	formatted := formatManagedUserCompat(meta, false, userExtraMeta{}, "")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"success": true,
