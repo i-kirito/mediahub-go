@@ -173,9 +173,11 @@ type Service struct {
 	gapResources       []GapResourceSearcher
 	resourceRouter       *resources.MultiSourceRouter
 	aiyingTransfers      AiyingTransfers
-	manualHDHiveTransfer func(ctx context.Context, slug, title, targetCID string, dryRun bool) (map[string]any, error)
-	transferNotifier     func(ctx context.Context, message string) error
-	markRequestPending   func(context.Context, int64, int) error
+	manualHDHiveTransfer   func(ctx context.Context, slug, title, targetCID string, dryRun bool) (map[string]any, error)
+	transferNotifier       func(ctx context.Context, message string) error
+	transferButtonNotifier func(ctx context.Context, message string, buttons []map[string]string) error
+	adminBaseURL           string
+	markRequestPending     func(context.Context, int64, int) error
 	aiyingTransferMu   sync.Mutex
 	fbz                FBZMissingClient
 	fbzCache           fbzGapCache

@@ -48,7 +48,7 @@ func (s *Service) MarkRequestWaitingLibrary(ctx context.Context, tmdbID int64, s
 		s.store.memMu.Lock()
 		defer s.store.memMu.Unlock()
 		for _, rec := range s.store.memRequests {
-			if rec.TMDBID == tmdbID && rec.Season == season && (rec.Status == RequestStatusPending || rec.Status == 4) {
+			if rec.TMDBID == tmdbID && rec.Season == season && (rec.Status == RequestStatusPending || rec.Status == RequestStatusApproved || rec.Status == 4) {
 				rec.Status = 7
 				rec.StatusLabel = RequestStatusLabel(7)
 				rec.UpdatedAt = nowStr
@@ -59,7 +59,7 @@ func (s *Service) MarkRequestWaitingLibrary(ctx context.Context, tmdbID int64, s
 	s.store.writeMu.Lock()
 	defer s.store.writeMu.Unlock()
 	_, err := s.store.writer.ExecContext(ctx,
-		`UPDATE media_requests SET status = 7, updated_at = ? WHERE tmdb_id = ? AND season = ? AND status IN (0, 4)`,
+		`UPDATE media_requests SET status = 7, updated_at = ? WHERE tmdb_id = ? AND season = ? AND status IN (0, 1, 4)`,
 		nowStr, tmdbID, season,
 	)
 	return err

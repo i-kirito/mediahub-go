@@ -2088,19 +2088,37 @@ func (s *Service) queueFBZLibraryArrival(ev *Event, arrivals map[fbzArrivalKey]s
 
 // SendGapAutoFillSummary sends the inspection summary through configured Telegram and WeCom clients.
 func (s *Service) SendGapAutoFillSummary(ctx context.Context, message string) error {
-	return s.sendSystemNotice(ctx, "gap.autofill", message)
+	return s.sendSystemNotice(ctx, "gap.autofill", message, nil)
 }
 
 func (s *Service) SendFBZRequestSyncNotice(ctx context.Context, message string) error {
-	return s.sendSystemNotice(ctx, "fbz.request.sync", message)
+	return s.sendSystemNotice(ctx, "fbz.request.sync", message, nil)
 }
 
 // SendTransferNotice sends a 115/HDHive/Aiying transfer outcome alert to configured Telegram and WeCom targets.
 func (s *Service) SendTransferNotice(ctx context.Context, message string) error {
-	return s.sendSystemNotice(ctx, "transfer.notice", message)
+	return s.sendSystemNotice(ctx, "transfer.notice", message, nil)
 }
 
-func (s *Service) sendSystemNotice(ctx context.Context, event, message string) error {
+// SendTransferNoticeWithButtons sends a transfer alert with optional Telegram inline URL buttons
+// (each entry is a {text, url} map).
+func (s *Service) SendTransferNoticeWithButtons(ctx context.Context, message string, buttons []map[string]string) error {
+	var markup any
+	row := make([]map[string]string, 0, len(buttons))
+	for _, b := range buttons {
+		text := strings.TrimSpace(b["text"])
+		u := strings.TrimSpace(b["url"])
+		if text != "" && (strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://")) {
+			row = append(row, map[string]string{"text": text, "url": u})
+		}
+	}
+	if len(row) > 0 {
+		markup = map[string]any{"inline_keyboard": [][]map[string]string{row}}
+	}
+	return s.sendSystemNotice(ctx, "transfer.notice", message, markup)
+}
+
+func (s *Service) sendSystemNotice(ctx context.Context, event, message string, replyMarkup any) error {
 	if s.cfg.DryRun || s.isNotifyDisabled() {
 		return nil
 	}
@@ -2118,14 +2136,18 @@ func (s *Service) sendSystemNotice(ctx context.Context, event, message string) e
 		tgSent := false
 		for _, targetChatID := range targetChatIDs {
 			_, err := s.tg.SendMessage(ctx, telegram.SendMessageRequest{
-				ChatID:    targetChatID,
-				Text:      msg,
-				ParseMode: "HTML",
+				ChatID:                targetChatID,
+				Text:                  msg,
+				ParseMode:             "HTML",
+				ReplyMarkup:           replyMarkup,
+				DisableWebPagePreview: true,
 			})
 			if err != nil {
 				_, err = s.tg.SendMessage(ctx, telegram.SendMessageRequest{
-					ChatID: targetChatID,
-					Text:   stripHTMLTags(msg),
+					ChatID:                targetChatID,
+					Text:                  stripHTMLTags(msg),
+					ReplyMarkup:           replyMarkup,
+					DisableWebPagePreview: true,
 				})
 			}
 			if err != nil {

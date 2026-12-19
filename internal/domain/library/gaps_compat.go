@@ -1143,11 +1143,12 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 		return
 	}
 	displayTitle := firstNonEmptyString(body.Title, body.SeriesName, body.Slug)
+	searchKeyword := firstNonEmptyString(body.SeriesName, body.Title)
 	// hhkan 资源：slug = "hhkan:<idx>:<j>"
 	source := strings.TrimSpace(body.Source)
 	slug := strings.TrimSpace(body.Slug)
 	if strings.EqualFold(source, "aiying") || strings.HasPrefix(slug, "aiying:") {
-		s.handleAiyingGapDownload(w, r, slug, displayTitle, body.DryRun, body.TMDBID, body.Season, body.MarkRequestPending)
+		s.handleAiyingGapDownload(w, r, slug, displayTitle, searchKeyword, body.DryRun, body.TMDBID, body.Season, body.MarkRequestPending)
 		return
 	}
 	if source == "" && strings.HasPrefix(slug, "hhkan:") {
@@ -1162,7 +1163,7 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
 		res, err := s.manualHDHiveTransfer(r.Context(), slug, displayTitle, target, body.DryRun)
 		if err != nil {
-			s.sendTransferNotice(r.Context(), "影巢 115", displayTitle, body.Season, false, err.Error())
+			s.sendTransferNotice(r.Context(), "影巢 115", displayTitle, searchKeyword, body.Season, false, err.Error())
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":  "error",
 				"message": err.Error(),
@@ -1183,7 +1184,7 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 				Status:        "transferred",
 			})
 			detail, _ := res["message"].(string)
-			s.sendTransferNotice(r.Context(), "影巢 115", displayTitle, body.Season, true, detail)
+			s.sendTransferNotice(r.Context(), "影巢 115", displayTitle, searchKeyword, body.Season, true, detail)
 		}
 		writeJSON(w, http.StatusOK, res)
 		return

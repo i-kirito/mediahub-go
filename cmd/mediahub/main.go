@@ -773,6 +773,12 @@ func run() error {
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
 	librarySvc.AttachManualHDHiveTransfer(pluginsSvc.TransferHDHiveManual)
 	librarySvc.AttachTransferNotifier(notifySvc.SendTransferNotice)
+	adminPublicBase := firstNonEmptyEnv(
+		os.Getenv("EP_ADMIN_PUBLIC_URL"),
+		os.Getenv("EP_HDHIVE_OAUTH_CALLBACK_BASE"),
+		os.Getenv("EP_PUBLIC_BASE_URL"),
+	)
+	librarySvc.AttachTransferButtonNotifier(adminPublicBase, notifySvc.SendTransferNoticeWithButtons)
 	communitySvc.AttachResourceRouter(resourceRouter, librarySvc.TransferAiyingResource)
 	communitySvc.AttachFBZRequestSync(embyClient, pluginsSvc.TransferHDHiveGap, pluginsSvc.IsCloud115DryRun,
 		pluginsSvc.HDHiveGapDryRun, notifySvc.SendFBZRequestSyncNotice)

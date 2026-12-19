@@ -712,8 +712,9 @@ document.addEventListener('keydown', event => {
                 if (urlParams.get('search')) {
                     this.searchQuery = urlParams.get('search').slice(0, 80);
                 }
-                if (urlParams.get('filter') === 'overdue') {
-                    this.filterStatus = 'overdue';
+                const initFilter = String(urlParams.get('filter') || '').trim();
+                if (['all', 'new', 'update', 'overdue', '0', '1', '2', '3', '4', '7'].includes(initFilter)) {
+                    this.filterStatus = initFilter;
                 }
                 // 首屏只请求当前标签的数据，避免求片与报错接口同时争用资源。
                 if (this.viewMode === 'request') this.loadData();
@@ -2226,11 +2227,17 @@ document.addEventListener('keydown', event => {
                     const body = await response.json();
                     const data = body.data && typeof body.data === 'object' ? body.data : {};
                     if (resource.provider === 'aiying') {
+                        const aiyingOK = response.ok && body.status === 'success' && !body.dry_run;
                         this.hdhiveResourceStates[key] = {
                             status: response.ok && body.status === 'success' ? (body.dry_run ? 'preview' : 'success') : 'uncertain',
                             message: body.message || '请核对 115 提交结果'
                         };
-                        if (response.ok && !body.dry_run) this.loadData({ force: true });
+                        if (aiyingOK) {
+                            this._markLocalRequestWaiting(modal.targetTmdbId, modal.targetSeason);
+                            this._invalidateRequestListCache();
+                            ApiCache.invalidate('/api/manage/requests');
+                            await this.loadData({ force: true });
+                        }
                         return;
                     }
                     if (body.status === 'need_folder') {
@@ -2250,7 +2257,10 @@ document.addEventListener('keydown', event => {
                         if (this.hdhiveModal === modal && modal.open) this.refreshHDHiveResourceStates();
                     } else if (['transferred','already_owned','success','ok'].includes(status)) {
                         this.hdhiveResourceStates[key] = {status:'success', message:'转存完成，等待媒体入库'};
-                        this.loadData({ force: true });
+                        this._markLocalRequestWaiting(modal.targetTmdbId, modal.targetSeason);
+                        this._invalidateRequestListCache();
+                        ApiCache.invalidate('/api/manage/requests');
+                        await this.loadData({ force: true });
                     } else {
                         this.hdhiveResourceStates[key] = {status:'uncertain', message:'请求已提交，结果待核验；请勿重复提交'};
                     }
@@ -2262,6 +2272,17 @@ document.addEventListener('keydown', event => {
                 } finally {
                     modal.isSubmitting = false;
                 }
+            },
+
+            _markLocalRequestWaiting(tmdbId, season) {
+                const tid = Number(tmdbId || 0);
+                const ssn = Number(season || 0);
+                if (tid <= 0) return;
+                this.requests.forEach(item => {
+                    if (Number(item?.tmdb_id) === tid && Number(item?.season || 0) === ssn && [0, 1, 4].includes(Number(item?.status))) {
+                        item.status = 7;
+                    }
+                });
             },
 
             showFolderSelect(folders, slug, resource = {}, modal = this.hdhiveModal) {

@@ -685,17 +685,46 @@ func (s *Service) handleAdminRequestPosters(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+// parseRequestPathTarget accepts both frontend "/{tmdb_id}/{season}/..." and
+// legacy "/{media_type}/{tmdb_id}/..." path parameter orders.
+func (s *Service) parseRequestPathTarget(r *http.Request, bodyMediaType string) (mediaType string, tmdbID int64, season int, ok bool) {
+	p1 := strings.TrimSpace(chi.URLParam(r, "media_type"))
+	p2 := strings.TrimSpace(chi.URLParam(r, "tmdb_id"))
+	if id1, err1 := strconv.ParseInt(p1, 10, 64); err1 == nil && id1 > 0 {
+		if s2, err2 := strconv.Atoi(p2); err2 == nil && s2 >= 0 {
+			mt := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(bodyMediaType, r.URL.Query().Get("media_type"))))
+			if mt == "" && s.store != nil && s.store.hasSQL() {
+				_ = s.store.reader.QueryRowContext(r.Context(),
+					`SELECT LOWER(COALESCE(media_type,'')) FROM media_requests WHERE tmdb_id = ? AND season = ? LIMIT 1`,
+					id1, s2,
+				).Scan(&mt)
+			}
+			if mt != "movie" && mt != "tv" {
+				if s2 > 0 {
+					mt = "tv"
+				} else {
+					mt = "movie"
+				}
+			}
+			return mt, id1, s2, true
+		}
+	}
+	id2, err2 := strconv.ParseInt(p2, 10, 64)
+	if err2 != nil || id2 <= 0 {
+		return "", 0, 0, false
+	}
+	return strings.ToLower(p1), id2, parseIntQuery(r, "season", 0), true
+}
+
 func (s *Service) handleAdminRequestQuickImportFiles(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdminIfPresent(w, r) {
 		return
 	}
-	mediaType := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "media_type")))
-	tmdbID, err := strconv.ParseInt(strings.TrimSpace(chi.URLParam(r, "tmdb_id")), 10, 64)
-	if err != nil || tmdbID <= 0 {
+	mediaType, tmdbID, season, ok := s.parseRequestPathTarget(r, "")
+	if !ok {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_tmdb_id", "invalid tmdb_id")
 		return
 	}
-	season := parseIntQuery(r, "season", 0)
 	links, _ := s.ListHDHiveLinks(r.Context(), tmdbID, nil)
 	files := make([]map[string]any, 0, len(links))
 	for _, l := range links {
@@ -721,13 +750,15 @@ func (s *Service) handleAdminRequestRefreshEmby(w http.ResponseWriter, r *http.R
 	if !s.requireAdminIfPresent(w, r) {
 		return
 	}
-	mediaType := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "media_type")))
-	tmdbID, err := strconv.ParseInt(strings.TrimSpace(chi.URLParam(r, "tmdb_id")), 10, 64)
-	if err != nil || tmdbID <= 0 {
+	var body struct {
+		MediaType string `json:"media_type"`
+	}
+	_ = decodeOptionalJSON(r, &body)
+	mediaType, tmdbID, season, ok := s.parseRequestPathTarget(r, body.MediaType)
+	if !ok {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_tmdb_id", "invalid tmdb_id")
 		return
 	}
-	season := parseIntQuery(r, "season", 0)
 	var link *LibraryLink
 	if s.emby != nil {
 		if l, lErr := s.emby.LookupByTMDB(r.Context(), mediaType, tmdbID, season); lErr == nil {
@@ -735,6 +766,23 @@ func (s *Service) handleAdminRequestRefreshEmby(w http.ResponseWriter, r *http.R
 		}
 	}
 	inLibrary := link != nil && link.Exists
+	if inLibrary && s.store != nil && s.store.hasSQL() {
+		nowStr := formatSQLiteTime(s.nowFn())
+		s.store.writeMu.Lock()
+		_, _ = s.store.writer.ExecContext(r.Context(),
+			`UPDATE media_requests SET status = 2, updated_at = ? WHERE tmdb_id = ? AND season = ? AND status IN (0, 1, 4, 7)`,
+			nowStr, tmdbID, season,
+		)
+		s.store.writeMu.Unlock()
+	}
+	dataObj := map[string]any{
+		"found":    inLibrary,
+		"complete": inLibrary,
+	}
+	if link != nil {
+		dataObj["item_id"] = link.ItemID
+		dataObj["emby_url"] = link.EmbyURL
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":       "success",
 		"media_type":   mediaType,
@@ -742,8 +790,9 @@ func (s *Service) handleAdminRequestRefreshEmby(w http.ResponseWriter, r *http.R
 		"season":       season,
 		"in_library":   inLibrary,
 		"library_link": link,
+		"data":         dataObj,
 		"dry_run":      s.dryRun,
-		"message":      ternaryStr(inLibrary, "Emby 媒体库中已检测到该影片", "已触发 Emby 库状态刷新"),
+		"message":      ternaryStr(inLibrary, "媒体库中已检测到该影片，已更新为已入库", "已刷新媒体库检测，暂未发现入库条目"),
 	})
 }
 

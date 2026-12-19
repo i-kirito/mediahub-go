@@ -201,9 +201,13 @@ func TestManualHDHiveTransferMarksPendingAndNotifies(t *testing.T) {
 			"message":     "影巢资源已解锁并转存至 115，等待媒体入库",
 		}, nil
 	})
-	notified := make(chan string, 1)
-	svc.AttachTransferNotifier(func(_ context.Context, msg string) error {
-		notified <- msg
+	type sentNotice struct {
+		msg     string
+		buttons []map[string]string
+	}
+	notified := make(chan sentNotice, 1)
+	svc.AttachTransferButtonNotifier("https://mh.ikirito.de", func(_ context.Context, msg string, buttons []map[string]string) error {
+		notified <- sentNotice{msg: msg, buttons: buttons}
 		return nil
 	})
 
@@ -212,7 +216,7 @@ func TestManualHDHiveTransferMarksPendingAndNotifies(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	httpRouter.ServeHTTP(rec, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
-		`{"slug":"hd-slug-1","title":"大明风华 (2019)","tmdb_id":96738,"season":0,"mark_request_pending":true}`)))
+		`{"slug":"hd-slug-1","series_name":"大明风华","title":"大明风华 (2019)","tmdb_id":96738,"season":0,"mark_request_pending":true}`)))
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"transferred":true`) {
 		t.Fatalf("unexpected response: code=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -220,9 +224,12 @@ func TestManualHDHiveTransferMarksPendingAndNotifies(t *testing.T) {
 		t.Fatalf("expected mark_request_pending(96738,0), got (%d,%d)", markedTMDB, markedSeason)
 	}
 	select {
-	case msg := <-notified:
-		if !strings.Contains(msg, "大明风华 (2019)") || !strings.Contains(msg, "115 转存完成") {
-			t.Fatalf("unexpected notice: %q", msg)
+	case n := <-notified:
+		if !strings.Contains(n.msg, "大明风华 (2019)") || !strings.Contains(n.msg, "115 转存完成") {
+			t.Fatalf("unexpected notice: %q", n.msg)
+		}
+		if len(n.buttons) != 2 || !strings.Contains(n.buttons[0]["url"], "https://mh.ikirito.de/requests_admin?filter=7&search=") || n.buttons[1]["url"] != "https://mh.ikirito.de/requests_admin?filter=7" {
+			t.Fatalf("unexpected buttons: %+v", n.buttons)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected transfer notification to fire")

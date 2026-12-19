@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -37,8 +38,37 @@ func (s *Service) AttachTransferNotifier(fn func(ctx context.Context, message st
 	s.transferNotifier = fn
 }
 
-func (s *Service) sendTransferNotice(ctx context.Context, provider, title string, season int, ok bool, detail string) {
-	if s == nil || s.transferNotifier == nil {
+func (s *Service) AttachTransferButtonNotifier(adminBaseURL string, fn func(ctx context.Context, message string, buttons []map[string]string) error) {
+	s.adminBaseURL = strings.TrimRight(strings.TrimSpace(adminBaseURL), "/")
+	s.transferButtonNotifier = fn
+}
+
+func (s *Service) buildTransferButtons(searchKeyword string, ok bool) []map[string]string {
+	base := strings.TrimRight(strings.TrimSpace(s.adminBaseURL), "/")
+	if base == "" {
+		return nil
+	}
+	if !ok {
+		return []map[string]string{
+			{"text": "前往工单大厅排查", "url": base + "/requests_admin"},
+		}
+	}
+	q := url.Values{}
+	q.Set("filter", "7")
+	if kw := strings.TrimSpace(searchKeyword); kw != "" {
+		q.Set("search", kw)
+	}
+	btns := []map[string]string{
+		{"text": "查看该待入库工单", "url": base + "/requests_admin?" + q.Encode()},
+	}
+	if strings.TrimSpace(searchKeyword) != "" {
+		btns = append(btns, map[string]string{"text": "全部待入库", "url": base + "/requests_admin?filter=7"})
+	}
+	return btns
+}
+
+func (s *Service) sendTransferNotice(ctx context.Context, provider, title, searchKeyword string, season int, ok bool, detail string) {
+	if s == nil || (s.transferButtonNotifier == nil && s.transferNotifier == nil) {
 		return
 	}
 	heading := "115 转存完成"
@@ -62,10 +92,17 @@ func (s *Service) sendTransferNotice(ctx context.Context, provider, title string
 		lines = append(lines, fmt.Sprintf("详情：%s", html.EscapeString(strings.TrimSpace(detail))))
 	}
 	msg := strings.Join(lines, "\n")
+	buttons := s.buildTransferButtons(searchKeyword, ok)
 	go func() {
 		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if err := s.transferNotifier(notifyCtx, msg); err != nil && s.logger != nil {
+		var err error
+		if s.transferButtonNotifier != nil {
+			err = s.transferButtonNotifier(notifyCtx, msg, buttons)
+		} else {
+			err = s.transferNotifier(notifyCtx, msg)
+		}
+		if err != nil && s.logger != nil {
 			s.logger.Warn("transfer notification failed", "provider", provider, "error", err.Error())
 		}
 	}()
@@ -180,10 +217,10 @@ func aiyingTransferKey(candidate resources.TransferCandidate) string {
 	return "aiying:" + hex.EncodeToString(digest[:])
 }
 
-func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request, slug, title string, dryRun bool, tmdbID int64, season int, markRequestPending bool) {
+func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request, slug, title, searchKeyword string, dryRun bool, tmdbID int64, season int, markRequestPending bool) {
 	data, err := s.TransferAiyingResource(r.Context(), slug, dryRun)
 	if err != nil {
-		s.sendTransferNotice(r.Context(), "爱影 115", title, season, false, err.Error())
+		s.sendTransferNotice(r.Context(), "爱影 115", title, searchKeyword, season, false, err.Error())
 		writeJSON(w, http.StatusConflict, map[string]any{"status": "error", "message": err.Error()})
 		return
 	}
@@ -194,7 +231,7 @@ func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request
 			}
 		}
 		detail, _ := data["message"].(string)
-		s.sendTransferNotice(r.Context(), "爱影 115", title, season, true, detail)
+		s.sendTransferNotice(r.Context(), "爱影 115", title, searchKeyword, season, true, detail)
 	}
 	writeJSON(w, http.StatusOK, data)
 }
