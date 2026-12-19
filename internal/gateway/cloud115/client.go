@@ -83,15 +83,16 @@ type Options struct {
 // HTTPClient wraps 115 Cloud access with mandatory anti-risk batch throttling,
 // DryRun zero-outbound mode, and strict Cookie redaction.
 type HTTPClient struct {
-	cookie         string
-	throttle       *throttle.BatchThrottle
-	baseURL        string
-	offlineBaseURL string
-	proxyURL       string
-	httpClient     *http.Client
-	dryRun         bool
-	userAgent      string
-	logger         *logx.Logger
+	cookie            string
+	throttle          *throttle.BatchThrottle
+	baseURL           string
+	offlineBaseURL    string
+	proxyURL          string
+	httpClient        *http.Client
+	dryRun            bool
+	userAgent         string
+	logger            *logx.Logger
+	onTransferSuccess func(source string)
 }
 
 var _ Client = (*HTTPClient)(nil)
@@ -498,7 +499,7 @@ func (c *HTTPClient) SafeMove(ctx context.Context, req MoveRequest) (*MoveResult
 		return nil, err
 	}
 
-	msg, err := c.parseMutateResponse(http.MethodPost, "/files/move", body)
+	msg, _, err := c.parseMutateResponse(http.MethodPost, "/files/move", body)
 	if err != nil {
 		return nil, err
 	}
@@ -554,7 +555,7 @@ func (c *HTTPClient) SafeDelete(ctx context.Context, req DeleteRequest) (*Delete
 		return nil, err
 	}
 
-	msg, err := c.parseMutateResponse(http.MethodPost, "/rb/delete", body)
+	msg, _, err := c.parseMutateResponse(http.MethodPost, "/rb/delete", body)
 	if err != nil {
 		return nil, err
 	}
@@ -619,11 +620,14 @@ func (c *HTTPClient) TransferShare(ctx context.Context, req TransferShareRequest
 		return nil, err
 	}
 
-	msg, err := c.parseMutateResponse(http.MethodPost, "/share/receive", body)
+	msg, confirmed, err := c.parseMutateResponse(http.MethodPost, "/share/receive", body)
 	if err != nil {
 		return nil, err
 	}
 	c.throttle.RecordSuccess()
+	if confirmed {
+		c.notifyTransferSuccess(ctx)
+	}
 
 	return &TransferShareResult{
 		OK:        true,
@@ -634,7 +638,7 @@ func (c *HTTPClient) TransferShare(ctx context.Context, req TransferShareRequest
 	}, nil
 }
 
-func (c *HTTPClient) parseMutateResponse(method, path string, body []byte) (string, error) {
+func (c *HTTPClient) parseMutateResponse(method, path string, body []byte) (string, bool, error) {
 	var raw struct {
 		State   any    `json:"state"`
 		ErrNo   int    `json:"errNo"`
@@ -643,16 +647,20 @@ func (c *HTTPClient) parseMutateResponse(method, path string, body []byte) (stri
 		Message string `json:"message"`
 	}
 	if len(strings.TrimSpace(string(body))) == 0 {
-		return "", nil
+		return "", false, nil
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return "", c.sanitizeError(fmt.Errorf("cloud115: decode %s response: %w", path, err))
+		return "", false, c.sanitizeError(fmt.Errorf("cloud115: decode %s response: %w", path, err))
 	}
 	msg := firstNonEmpty(raw.Error, raw.Message)
 	if err := c.checkAPIState(method, path, http.StatusOK, nil, raw.State, firstNonZero(raw.ErrNo, raw.Errno), msg, true); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return msg, nil
+	confirmed := raw.State == true || raw.State == float64(1) || raw.State == "1"
+	if state, ok := raw.State.(string); ok && strings.EqualFold(state, "true") {
+		confirmed = true
+	}
+	return msg, confirmed, nil
 }
 
 func (c *HTTPClient) doHTTP(ctx context.Context, method, path string, query url.Values, form url.Values, isMutation bool) ([]byte, error) {

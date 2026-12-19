@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/cloud115"
 )
 
 type gapAutoFillConfig struct {
@@ -636,6 +637,7 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 
 	var receipt map[string]any
 	var err error
+	ctx = cloud115.WithTransferSource(ctx, "gap_autofill")
 	switch provider {
 	case resources.Aiying:
 		if c, ok := s.aiyingTransfers.AiyingCandidate(slug); ok {

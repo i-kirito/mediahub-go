@@ -61,6 +61,7 @@ func (s *Service) mountRequestsAdminCompatRoutes(r chi.Router) {
 	// compatible degraded implementations, see requests_quick_compat.go.
 	s.mountRequestsQuickCompatRoutes(r)
 	s.mountFBZSyncRoutes(r)
+	s.mountFBZOrganizerRoutes(r)
 }
 
 // ---------------- Admin Requests Core ----------------

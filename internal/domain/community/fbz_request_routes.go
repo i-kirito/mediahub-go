@@ -14,23 +14,25 @@ import (
 
 func (s *Service) mountFBZSyncRoutes(r chi.Router) {
 	r.Route("/api/manage/requests/fbz-sync", func(r chi.Router) {
-		r.Use(func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				p, ok := s.requirePrincipal(w, r)
-				if !ok {
-					return
-				}
-				if !p.IsAdmin() {
-					writeErrorJSON(w, http.StatusForbidden, "forbidden", "需要管理员权限")
-					return
-				}
-				next.ServeHTTP(w, r)
-			})
-		})
+		r.Use(s.requireFBZAdmin)
 		r.Get("/config", s.handleFBZSyncConfig)
 		r.Post("/config", s.handleFBZSyncConfig)
 		r.Get("/status", s.handleFBZSyncStatus)
 		r.Post("/run", s.handleFBZSyncRun)
+	})
+}
+
+func (s *Service) requireFBZAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := s.requirePrincipal(w, r)
+		if !ok {
+			return
+		}
+		if !p.IsAdmin() {
+			writeErrorJSON(w, http.StatusForbidden, "forbidden", "需要管理员权限")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

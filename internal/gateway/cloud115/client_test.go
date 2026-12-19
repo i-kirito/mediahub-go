@@ -15,6 +15,51 @@ import (
 	"mediahub-go/internal/platform/throttle"
 )
 
+func TestTransferShareNotifiesOnlyConfirmedLiveSuccess(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.FormValue("share_code") {
+		case "confirmed":
+			_, _ = w.Write([]byte(`{"state":true}`))
+		case "unconfirmed":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			_, _ = w.Write([]byte(`{"state":false}`))
+		}
+	}))
+	defer server.Close()
+	var sources []string
+	for _, tc := range []struct {
+		code          string
+		clientDryRun  bool
+		requestDryRun bool
+		suppress      bool
+	}{
+		{code: "confirmed"},
+		{code: "confirmed", clientDryRun: true},
+		{code: "confirmed", requestDryRun: true},
+		{code: "confirmed", suppress: true},
+		{code: "unconfirmed"},
+		{code: "failed"},
+	} {
+		client, err := NewClientWithOptions(Options{BaseURL: server.URL, Cookie: "fixture", DryRun: tc.clientDryRun})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.SetTransferSuccessObserver(func(source string) { sources = append(sources, source) })
+		ctx := WithTransferSource(context.Background(), "fbz_request")
+		if tc.suppress {
+			ctx = WithoutTransferNotification(ctx)
+		}
+		_, err = client.TransferShare(ctx, TransferShareRequest{ShareCode: tc.code, TargetCID: "123", DryRun: tc.requestDryRun})
+		if (err != nil) != (tc.code == "failed") {
+			t.Fatalf("share %s transfer: %v", tc.code, err)
+		}
+	}
+	if len(sources) != 1 || sources[0] != "fbz_request" {
+		t.Fatalf("expected one notification for the confirmed live transfer, got %v", sources)
+	}
+}
+
 func TestCloud115ListFoldersCheckQuotaAndMutateThrottle(t *testing.T) {
 	const cookie = "UID=123456_A1_1700000000; CID=cidsecret987654; SEID=seidsecretabcdef; KID=kidsecret112233"
 

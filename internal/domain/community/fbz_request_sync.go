@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/emby"
 )
 
@@ -608,6 +609,7 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 
 func (s *Service) transferFBZCandidate(ctx context.Context, cfg fbzSyncConfig, st *fbzRequestState,
 	provider string, item map[string]any, attempts int, run *fbzSyncRun) (bool, error) {
+	ctx = cloud115.WithTransferSource(ctx, "fbz_request")
 	var transfer func() (map[string]any, error)
 	switch provider {
 	case resources.Aiying:

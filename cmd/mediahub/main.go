@@ -702,13 +702,6 @@ func run() error {
 	if err := communitySvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure community schema: %w", err)
 	}
-	// Launch the quick-import background executor (manual approval queue +
-	// user_quick_import auto jobs). It no-ops when no 115 drive is wired.
-	communitySvc.StartQuickImportWorker()
-	// Launch the unified Telegram bot runtime (getUpdates poller + lottery scheduler).
-	communitySvc.StartBotRuntime(ctx)
-	communitySvc.StartWatchSampler(ctx)
-
 	pluginsSecretKey := authSvc.DeriveKey("plugins-config")
 	pluginsSvc := plugins.NewService(
 		plugins.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
@@ -751,6 +744,14 @@ func run() error {
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}
+	communitySvc.StartFBZOrganizer(ctx, embyClient, pluginsSvc.IsCloud115DryRun)
+	defer communitySvc.StopFBZOrganizer()
+	cloud115Client.SetTransferSuccessObserver(communitySvc.NotifyCloud115TransferSuccess)
+
+	// Start transfer callers after the organizer observer is wired.
+	communitySvc.StartQuickImportWorker()
+	communitySvc.StartBotRuntime(ctx)
+	communitySvc.StartWatchSampler(ctx)
 	pluginsSvc.StartHDHiveAutoCheckin(ctx)
 	resourceRouter := &resources.MultiSourceRouter{
 		Order: librarySvc.ResourceSourceOrder, Aiying: pluginsSvc.SearchAiying, HDHive: pluginsSvc.SearchHDHiveResources,
@@ -876,6 +877,7 @@ func run() error {
 
 	cleanupBackground := func() {
 		cancelRun()
+		communitySvc.StopFBZOrganizer()
 		librarySvc.StopGapAutoFillWorker()
 		pluginsSvc.StopHDHiveAutoCheckin()
 		communitySvc.StopFBZRequestSync()
@@ -983,6 +985,7 @@ func run() error {
 	}
 
 	cancelRun()
+	communitySvc.StopFBZOrganizer()
 	librarySvc.StopGapAutoFillWorker()
 	pluginsSvc.StopHDHiveAutoCheckin()
 	communitySvc.StopFBZRequestSync()
