@@ -563,6 +563,9 @@ func TestBotStartCardShowsIdentityNowPlayingAndAllCommandButtons(t *testing.T) {
 			t.Fatalf("/start card missing %q: %q", want, card)
 		}
 	}
+	if strings.Contains(card, "portal.example.com") || strings.Contains(card, "https://") {
+		t.Fatalf("/start card must not display a website URL: %q", card)
+	}
 	// The home card keeps the layered buttons.
 	tg.mu.Lock()
 	markupRaw, _ := json.Marshal(tg.sent[len(tg.sent)-1].ReplyMarkup)

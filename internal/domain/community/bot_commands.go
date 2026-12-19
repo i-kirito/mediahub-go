@@ -91,9 +91,6 @@ func (s *Service) botHelpText(cfg map[string]any, tgUserID string, from *telegra
 		b.WriteString("/calendar · 今日更新　/weekly /monthly /yearly · 统计\n")
 		b.WriteString("/whois <i>用户</i> · 用户信息　/emby_restart · 重启媒体服务器\n")
 	}
-	if portal := s.botPortalURL(cfg); portal != "" {
-		b.WriteString("\n🔗 用户中心：" + html.EscapeString(portal))
-	}
 	return b.String()
 }
 
@@ -291,9 +288,6 @@ func (s *Service) cmdBotStart(ctx context.Context, api BotTelegramAPI, cfg map[s
 	if len(body) > 0 {
 		sb.WriteString("━━━━━━━━━━━━━\n")
 		sb.WriteString(strings.Join(body, "\n") + "\n")
-	}
-	if portal := s.botPortalURL(cfg); portal != "" {
-		sb.WriteString("━━━━━━━━━━━━━\n🔗 " + html.EscapeString(portal))
 	}
 	s.botReply(ctx, api, msg, sb.String(), s.botMainKeyboard(cfg, c.TGUserID))
 }
@@ -2515,11 +2509,7 @@ func (s *Service) cmdBotBind115(ctx context.Context, api BotTelegramAPI, cfg map
 	if gate != "" {
 		sb.WriteString("📌 状态：" + html.EscapeString(gate) + "\n")
 	}
-	if portal := s.botPortalURL(cfg); portal != "" {
-		sb.WriteString("\n🔗 请前往用户中心完成/查看 115 绑定：\n" + html.EscapeString(portal))
-	} else {
-		sb.WriteString("\n💡 请在用户中心完成 115 绑定。")
-	}
+	sb.WriteString("\n💡 请在用户中心完成 115 绑定。")
 	s.botReply(ctx, api, msg, sb.String(), nil)
 }
 
