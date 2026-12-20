@@ -10,7 +10,20 @@ import (
 	"time"
 )
 
-const gapAutoFillConfigKey = "gaps_auto_fill_worker_config"
+const (
+	gapAutoFillConfigKey      = "gaps_auto_fill_worker_config"
+	gapAutoFillLimitNoticeKey = "gaps_auto_fill_limit_notice"
+)
+
+type gapAutoFillLimitNotice struct {
+	Reason        string    `json:"limit_reason"`
+	SuppressUntil time.Time `json:"suppress_until"`
+}
+
+func (s *Service) clearGapAutoFillLimitNotice(ctx context.Context) error {
+	_, err := s.dbWriter.ExecContext(ctx, "DELETE FROM kv_state WHERE key = ?", gapAutoFillLimitNoticeKey)
+	return err
+}
 
 var gapAutoFillSchema = []string{
 	`CREATE TABLE IF NOT EXISTS kv_state (
