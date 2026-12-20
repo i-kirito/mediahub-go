@@ -521,8 +521,14 @@ func hdhiveResourceCoverage(item map[string]any, season int, episodes map[int]st
 }
 
 func HDHiveResourceMatches(q resources.Query, item map[string]any) bool {
-	if !hdhive115Resource(item) {
-		return false
+	if q.Automatic {
+		if !hdhive115Resource(item) {
+			return false
+		}
+	} else {
+		if !hdhiveSupportedPanResource(item) {
+			return false
+		}
 	}
 	if q.Season <= 0 {
 		return true
@@ -557,9 +563,9 @@ func HDHiveGapCoverage(q resources.Query, item map[string]any) ([]int, bool) {
 		strings.Contains(text, "全季") || strings.Contains(text, "完结") || strings.Contains(text, "complete")
 }
 
-func hdhive115Resource(item map[string]any) bool {
+func normalizeHDHivePan(item map[string]any) string {
 	if len(item) == 0 {
-		return true
+		return ""
 	}
 	for _, key := range []string{"website", "pan_type", "drive_type", "cloud_type", "pan"} {
 		raw, ok := item[key]
@@ -582,8 +588,11 @@ func hdhive115Resource(item map[string]any) bool {
 		}
 		switch strings.ToLower(pan) {
 		case "115", "115网盘", "115pan", "cloud115", "115.com", "115cdn.com", "anxia.com":
+			return "115"
+		case "quark", "夸克", "夸克网盘", "quarkpan", "pan.quark.cn", "quark.cn":
+			return "quark"
 		default:
-			return false
+			return strings.ToLower(pan)
 		}
 	}
 	for _, key := range []string{"full_url", "url", "share_url"} {
@@ -592,12 +601,26 @@ func hdhive115Resource(item map[string]any) bool {
 			continue
 		}
 		if u, err := url.Parse(rawURL); err == nil && u.Hostname() != "" {
-			switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+			host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+			switch host {
 			case "115.com", "115cdn.com", "anxia.com":
+				return "115"
+			case "pan.quark.cn", "quark.cn":
+				return "quark"
 			default:
-				return false
+				return host
 			}
 		}
 	}
-	return true
+	return ""
+}
+
+func hdhive115Resource(item map[string]any) bool {
+	pan := normalizeHDHivePan(item)
+	return pan == "" || pan == "115"
+}
+
+func hdhiveSupportedPanResource(item map[string]any) bool {
+	pan := normalizeHDHivePan(item)
+	return pan == "" || pan == "115" || pan == "quark"
 }

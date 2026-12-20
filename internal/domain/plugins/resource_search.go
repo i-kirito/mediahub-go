@@ -68,15 +68,23 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if data == nil {
 			data = map[string]any{}
 		}
-		if !IsHDHive115Resource(data) {
-			continue
+		if q.Automatic {
+			if !IsHDHive115Resource(data) {
+				continue
+			}
+		} else {
+			if !IsHDHiveSupportedPanResource(data) {
+				continue
+			}
 		}
 		validation, _ := data["validate_status"].(string)
 		if validation != "" && !strings.EqualFold(validation, "valid") && validation != "有效" {
 			continue
 		}
 		data["validate_status"] = "valid"
-		if extractHDHivePanToken(data["pan_type"]) == "" {
+		if pan := NormalizeHDHivePanType(data); pan != "" {
+			data["pan_type"] = pan
+		} else {
 			data["pan_type"] = "115"
 		}
 		data["title"], data["name"], data["slug"] = item.Title, item.Title, item.Slug
@@ -149,22 +157,25 @@ func hdhiveSearchError(err error) error {
 	}
 }
 
-// IsHDHive115Resource reports whether a raw HDHive search entry belongs to 115
-// cloud storage (filtering out Quark, Baidu, Aliyun, PikPak, UC, etc. which
-// cannot be transferred directly to 115).
-func IsHDHive115Resource(data map[string]any) bool {
+// NormalizeHDHivePanType extracts a canonical pan type ("115", "quark", or
+// another lowercased pan identifier) from a raw HDHive search entry. Returns ""
+// when no pan metadata or URL is present.
+func NormalizeHDHivePanType(data map[string]any) string {
 	if len(data) == 0 {
-		return true
+		return ""
 	}
 	for _, key := range []string{"website", "pan_type", "drive_type", "cloud_type", "pan"} {
-		pan := extractHDHivePanToken(data[key])
+		pan := strings.ToLower(extractHDHivePanToken(data[key]))
 		if pan == "" {
 			continue
 		}
-		switch strings.ToLower(pan) {
+		switch pan {
 		case "115", "115网盘", "115pan", "cloud115", "115.com", "115cdn.com", "anxia.com":
+			return "115"
+		case "quark", "夸克", "夸克网盘", "quarkpan", "pan.quark.cn", "quark.cn":
+			return "quark"
 		default:
-			return false
+			return pan
 		}
 	}
 	for _, key := range []string{"full_url", "url", "share_url"} {
@@ -177,14 +188,32 @@ func IsHDHive115Resource(data map[string]any) bool {
 			continue
 		}
 		if u, err := url.Parse(rawURL); err == nil && u.Hostname() != "" {
-			switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+			host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+			switch host {
 			case "115.com", "115cdn.com", "anxia.com":
+				return "115"
+			case "pan.quark.cn", "quark.cn":
+				return "quark"
 			default:
-				return false
+				return host
 			}
 		}
 	}
-	return true
+	return ""
+}
+
+// IsHDHive115Resource reports whether a raw HDHive search entry belongs to 115
+// cloud storage (or omits pan metadata in minimal fixtures).
+func IsHDHive115Resource(data map[string]any) bool {
+	pan := NormalizeHDHivePanType(data)
+	return pan == "" || pan == "115"
+}
+
+// IsHDHiveSupportedPanResource reports whether a raw HDHive search entry can be
+// transferred via built-in plugins (115 direct transfer or quark115 plugin).
+func IsHDHiveSupportedPanResource(data map[string]any) bool {
+	pan := NormalizeHDHivePanType(data)
+	return pan == "" || pan == "115" || pan == "quark"
 }
 
 func extractHDHivePanToken(raw any) string {

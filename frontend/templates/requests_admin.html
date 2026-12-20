@@ -1085,7 +1085,7 @@
                 <div class="min-w-0">
                     <h3 class="text-base font-extrabold text-gray-900 dark:text-white flex items-center gap-2">
                         <i class="fa-solid fa-cloud text-emerald-500"></i>
-                        <span>影巢 115 资源检索</span>
+                        <span>影巢网盘资源检索</span>
                     </h3>
                     <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
                         目标：<strong class="text-gray-800 dark:text-gray-200" x-text="hdhiveModal.targetTitle"></strong>
@@ -1122,9 +1122,9 @@
                                 </div>
                                 <div class="flex flex-wrap items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
                                     <span class="ra-type-chip" x-text="res.ui_size"></span>
-                                    <span class="text-emerald-600 dark:text-emerald-400 font-bold"><i class="fa-solid fa-cloud mr-1"></i>115网盘</span>
+                                    <span class="font-bold" :class="res.pan_type === 'quark' ? 'text-sky-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400'"><i class="fa-solid fa-cloud mr-1"></i><span x-text="res.pan_label || '115网盘'"></span></span>
                                     <template x-for="tag in res.extracted_tags || []" :key="tag">
-                                        <span class="ra-tag-chip ra-tag-chip--indigo" x-text="tag"></span>
+                                        <span class="ra-tag-chip" :class="res.pan_type === 'quark' ? 'ra-tag-chip--amber' : 'ra-tag-chip--indigo'" x-text="tag"></span>
                                     </template>
                                     <template x-if="res.hdhive_info && res.hdhive_info.uploader">
                                         <span class="ra-tag-chip ra-tag-chip--amber"><i class="fa-regular fa-user"></i><span x-text="res.hdhive_info.uploader"></span></span>
@@ -1145,7 +1145,7 @@
                 </div>
                 <div x-show="!hdhiveModal.isLoading && hdhiveModal.results.length === 0" class="text-center py-14 text-gray-400">
                     <i class="fa-solid fa-cloud text-4xl mb-3 block opacity-40"></i>
-                    <p class="text-xs font-bold">未检索到匹配的 115 网盘资源</p>
+                    <p class="text-xs font-bold">未检索到匹配的网盘资源</p>
                 </div>
             </div>
 

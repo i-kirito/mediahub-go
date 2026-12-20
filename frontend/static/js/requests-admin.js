@@ -2222,18 +2222,34 @@ document.addEventListener('keydown', event => {
 
                     const resources = this.unwrapHDHiveResults(data);
                     if (resources.length === 0) {
-                        this.showToast('未找到115网盘资源', 'error');
+                        this.showToast('未找到可用的 115 / 夸克网盘资源', 'error');
                         this.hdhiveModal.open = false;
                         return;
                     }
 
-                    // 转换为前端展示格式
-                    this.hdhiveModal.results = resources.map((r, index) => ({
+                    // 转换为前端展示格式（按真实网盘类型展示 115网盘 / 夸克网盘 / 爱影）
+                    this.hdhiveModal.results = resources.map((r, index) => {
+                        const rawWebsite = r && typeof r.website === 'object' && r.website
+                            ? (r.website.slug || r.website.code || r.website.name || '')
+                            : (r?.website || '');
+                        const rawPan = String(r.pan_type || rawWebsite || r.drive_type || r.cloud_type || '').trim().toLowerCase();
+                        const isQuark = rawPan === 'quark' || rawPan.includes('夸克') || rawPan.includes('quark');
+                        const isAiying = r.provider === 'aiying';
+                        const panType = isQuark ? 'quark' : '115';
+                        const panLabel = isAiying
+                            ? (r.resource_kind === 'ed2k' ? '爱影 ED2K' : '爱影 115')
+                            : (isQuark ? '夸克网盘' : '115网盘');
+                        const panTag = isAiying
+                            ? (r.resource_kind === 'ed2k' ? 'ED2K' : '爱影')
+                            : (isQuark ? '夸克' : '115');
+                        return {
                         index: index,
                         ui_title: r.title || '未知资源',
                         ui_size: r.share_size || '未知大小',
-                        ui_site: r.provider === 'aiying' ? (r.resource_kind === 'ed2k' ? '爱影 ED2K' : '爱影 115') : '影巢115',
+                        ui_site: isAiying ? panLabel : (isQuark ? '影巢夸克' : '影巢115'),
                         provider: r.provider,
+                        pan_type: panType,
+                        pan_label: panLabel,
                         ui_seeders: r.unlock_points || 0,
                         match_score: r.is_unlocked ? 100 : (r.unlock_points === 0 || r.unlock_points === null ? 90 : 80),
                         hdhive_info: {
@@ -2261,12 +2277,13 @@ document.addEventListener('keydown', event => {
                         ].filter(Boolean),
                         slug: r.slug,
                         is_pack: false,
-                        extracted_tags: ['115'],
+                        extracted_tags: [panTag],
                         is_hdhive: true,
                         media_url: r.media_url || '',
                         media_slug: r.media_slug || '',
                         _raw: r
-                    }));
+                        };
+                    });
 
                     const mediaPage = resources.find(r => r.media_url || r.media_slug);
                     if (mediaPage) {

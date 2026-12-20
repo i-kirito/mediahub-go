@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -162,20 +163,11 @@ func (s *Service) TransferHDHiveManualWithMediaType(ctx context.Context, slug, t
 			"message": "模拟执行，未提交 115",
 		}, nil
 	}
-	if s.cloud115 == nil || !s.cloud115.Configured() {
-		return nil, errors.New("115 网盘未配置，无法执行转存")
-	}
-	cid := strings.TrimSpace(targetCID)
-	categoryLeaf := ""
-	if cid == "" || cid == "0" {
-		resolved, _, err := s.cloud115Target(ctx, false)
-		if err != nil || resolved == "" || resolved == "0" {
-			return nil, errors.New("未配置 115 默认转存目录（target_cid）")
-		}
-		cid = resolved
-		if mediaType != "" {
-			cid, categoryLeaf = s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
-		}
+	cloud115Ready := s.cloud115 != nil && s.cloud115.Configured()
+	quarkDef, quarkDefErr := s.GetPlugin(ctx, "quark115")
+	quarkReady := quarkDefErr == nil && quarkDef.Enabled && ((s.quark != nil && s.quark.Configured()) || cloud115Ready)
+	if !cloud115Ready && !quarkReady {
+		return nil, errors.New("115 网盘与夸克转存插件均未配置，无法执行转存")
 	}
 	unlockRec, shareURL, err := s.unlockHDHive(ctx, HDHiveUnlockRequest{
 		Slug:   slug,
@@ -190,47 +182,120 @@ func (s *Service) TransferHDHiveManualWithMediaType(ctx context.Context, slug, t
 			"status":  "success",
 			"dry_run": true,
 			"slug":    slug,
-			"message": "影巢处于模拟模式，未提交 115",
+			"message": "影巢处于模拟模式，未提交转存",
 		}, nil
 	}
 	shareURL = strings.TrimSpace(shareURL)
 	if shareURL == "" {
-		return nil, errors.New("影巢解锁成功但未返回 115 分享链接")
+		return nil, errors.New("影巢解锁成功但未返回有效分享链接")
 	}
 	u, err := url.Parse(shareURL)
 	if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") || !gapSharePath.MatchString(u.Path) {
-		return nil, errors.New("影巢返回的分享链接格式无效，仅支持 115 分享")
+		return nil, errors.New("影巢返回的分享链接格式无效，仅支持 115 / 夸克分享")
 	}
-	switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	switch host {
 	case "115.com", "115cdn.com", "anxia.com":
+		if !cloud115Ready {
+			return nil, errors.New("115 网盘未配置，无法执行转存")
+		}
+		cid := strings.TrimSpace(targetCID)
+		categoryLeaf := ""
+		if cid == "" || cid == "0" {
+			resolved, _, err := s.cloud115Target(ctx, false)
+			if err != nil || resolved == "" || resolved == "0" {
+				return nil, errors.New("未配置 115 默认转存目录（target_cid）")
+			}
+			cid = resolved
+			if mediaType != "" {
+				cid, categoryLeaf = s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
+			}
+		}
+		tr, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{
+			ShareURL:  u.String(),
+			TargetCID: cid,
+			DryRun:    &effectiveDryRun,
+		})
+		if err != nil {
+			return nil, err
+		}
+		msg := "影巢资源已解锁并转存至 115，等待媒体入库"
+		if categoryLeaf != "" {
+			msg = "影巢资源已解锁并转存至 115（" + categoryLeaf + "），等待媒体入库"
+		}
+		return map[string]any{
+			"status":      "success",
+			"provider":    "hdhive",
+			"pan_type":    "115",
+			"slug":        slug,
+			"transferred": true,
+			"target_cid":  cid,
+			"category":    categoryLeaf,
+			"data": map[string]any{
+				"status":     "transferred",
+				"target_cid": cid,
+				"category":   categoryLeaf,
+				"transfer":   tr,
+			},
+			"message": msg,
+		}, nil
+	case "pan.quark.cn", "quark.cn":
+		passcode := strings.TrimSpace(u.Query().Get("password"))
+		if passcode == "" {
+			passcode = strings.TrimSpace(u.Query().Get("pwd"))
+		}
+		categoryLeaf := ""
+		targetPath := ""
+		switch strings.ToLower(strings.TrimSpace(mediaType)) {
+		case "movie", "movies", "电影":
+			categoryLeaf = "电影"
+			targetPath = "/115转存/电影"
+		case "tv", "series", "show", "剧集", "电视剧":
+			categoryLeaf = "剧集"
+			targetPath = "/115转存/剧集"
+		}
+		job, qErr := s.SubmitQuark115Job(ctx, QuarkSubmitRequest{
+			ShareURL:   u.String(),
+			Passcode:   passcode,
+			TargetPath: targetPath,
+			SeriesName: title,
+			DryRun:     &effectiveDryRun,
+		})
+		if qErr != nil {
+			if errors.Is(qErr, ErrPluginDisabled) {
+				return nil, errors.New("夸克转存插件（quark115）未启用，请先在插件中心开启")
+			}
+			return nil, fmt.Errorf("夸克转存失败：%w", qErr)
+		}
+		if job.Status == "failed" {
+			errMsg := strings.TrimSpace(job.LastError)
+			if errMsg == "" {
+				errMsg = "夸克转存任务执行失败"
+			}
+			return nil, errors.New(errMsg)
+		}
+		msg := "影巢夸克资源已解锁并提交夸克转存插件处理，等待媒体入库"
+		if categoryLeaf != "" {
+			msg = "影巢夸克资源已解锁并通过夸克转存插件提交（" + categoryLeaf + "），等待媒体入库"
+		}
+		return map[string]any{
+			"status":      "success",
+			"provider":    "quark115",
+			"pan_type":    "quark",
+			"slug":        slug,
+			"transferred": true,
+			"target_cid":  job.TargetCID,
+			"category":    categoryLeaf,
+			"job":         job,
+			"data": map[string]any{
+				"status":     "transferred",
+				"target_cid": job.TargetCID,
+				"category":   categoryLeaf,
+				"job":        job,
+			},
+			"message": msg,
+		}, nil
 	default:
-		return nil, errors.New("该资源不是 115 网盘分享链接，无法直接转存")
+		return nil, errors.New("该资源暂不支持直接转存（仅支持 115 网盘与夸克网盘）")
 	}
-	tr, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{
-		ShareURL:  u.String(),
-		TargetCID: cid,
-		DryRun:    &effectiveDryRun,
-	})
-	if err != nil {
-		return nil, err
-	}
-	msg := "影巢资源已解锁并转存至 115，等待媒体入库"
-	if categoryLeaf != "" {
-		msg = "影巢资源已解锁并转存至 115（" + categoryLeaf + "），等待媒体入库"
-	}
-	return map[string]any{
-		"status":      "success",
-		"provider":    "hdhive",
-		"slug":        slug,
-		"transferred": true,
-		"target_cid":  cid,
-		"category":    categoryLeaf,
-		"data": map[string]any{
-			"status":     "transferred",
-			"target_cid": cid,
-			"category":   categoryLeaf,
-			"transfer":   tr,
-		},
-		"message": msg,
-	}, nil
 }
