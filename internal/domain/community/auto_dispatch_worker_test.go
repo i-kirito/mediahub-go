@@ -260,6 +260,51 @@ func TestAutoDispatchPriority_CloudFirstThenMoviePilot(t *testing.T) {
 			t.Fatalf("expected status=1 (auto downloading), got %d", updated.Status)
 		}
 	})
+
+	// Case 6: All cloud & MP providers fail -> manual_required MUST send failure transfer notice.
+	t.Run("all_fail_sends_failure_notice", func(t *testing.T) {
+		svc := NewService()
+		req, _, _ := svc.SubmitRequest(ctx, SubmitRequestInput{TMDBID: 1005, MediaType: "movie", Title: "这个杀手不太冷", Year: "1994"}, "u1", "alice")
+		var gotOK bool
+		var gotDetail string
+		noticeCalled := false
+		svc.AttachResourceRouter(&resources.MultiSourceRouter{
+			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return []map[string]any{{
+					"slug":            "hd-fail-1",
+					"title":           "这个杀手不太冷 (1994) 4K",
+					"provider":        resources.HDHive,
+					"validate_status": "valid",
+					"is_unlocked":     true,
+					"pan_type":        "115",
+				}}, nil
+			},
+		}, nil)
+		svc.AttachAutoDispatcher(AutoDispatchDeps{
+			TransferHDHive: func(context.Context, map[string]any, string, bool) (map[string]any, error) {
+				return nil, errors.New("115 分享链接已失效")
+			},
+			SearchAndOfflineHHKan: func(context.Context, string, string, string, int, []string, bool) (*AutoDispatchCloudHit, error) {
+				return nil, nil
+			},
+			SearchAndTransferTG: func(context.Context, int64, string, string, string, int, bool) (*AutoDispatchCloudHit, error) {
+				return nil, nil
+			},
+			PushMoviePilot: func(context.Context, string, int64, string, string, int) (string, error) {
+				return "", errors.New("MoviePilot 未配置")
+			},
+			SendTransferNotice: func(_ context.Context, providerLabel, displayTitle, searchTitle string, season int, ok bool, detail string) {
+				noticeCalled = true
+				gotOK = ok
+				gotDetail = detail
+			},
+		})
+		_, _, _ = svc.enqueueAutoDispatchRequest(ctx, *req, "batch_auto_dispatch", autoDispatchModeCloudFirst, true)
+		svc.RunAutoDispatcherOnce(ctx)
+		if !noticeCalled || gotOK || gotDetail == "" {
+			t.Fatalf("expected failure notice on manual_required, called=%v ok=%v detail=%q", noticeCalled, gotOK, gotDetail)
+		}
+	})
 }
 
 func TestBatchAutoDispatchAtomicEnqueueAndSQLiteRecovery(t *testing.T) {

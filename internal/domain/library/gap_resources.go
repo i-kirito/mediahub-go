@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,42 +47,216 @@ func (s *Service) AttachTransferButtonNotifier(adminBaseURL string, fn func(ctx 
 }
 
 func (s *Service) buildTransferButtons(searchKeyword string, ok bool) []map[string]string {
-	base := strings.TrimRight(strings.TrimSpace(s.adminBaseURL), "/")
+	return buildTransferButtonsForBase(s.adminBaseURL, searchKeyword, ok)
+}
+
+func buildTransferButtonsForBase(adminBaseURL, searchKeyword string, ok bool) []map[string]string {
+	base := strings.TrimRight(strings.TrimSpace(adminBaseURL), "/")
 	if base == "" {
 		return nil
 	}
+	kw := strings.TrimSpace(searchKeyword)
 	if !ok {
+		if kw != "" {
+			q := url.Values{}
+			q.Set("search", kw)
+			return []map[string]string{
+				{"text": "排查该工单", "url": base + "/requests_admin?" + q.Encode()},
+				{"text": "前往工单大厅", "url": base + "/requests_admin"},
+			}
+		}
 		return []map[string]string{
 			{"text": "前往工单大厅排查", "url": base + "/requests_admin"},
 		}
 	}
 	q := url.Values{}
 	q.Set("filter", "7")
-	if kw := strings.TrimSpace(searchKeyword); kw != "" {
+	if kw != "" {
 		q.Set("search", kw)
 	}
 	btns := []map[string]string{
 		{"text": "查看该待入库工单", "url": base + "/requests_admin?" + q.Encode()},
 	}
-	if strings.TrimSpace(searchKeyword) != "" {
+	if kw != "" {
 		btns = append(btns, map[string]string{"text": "全部待入库", "url": base + "/requests_admin?filter=7"})
 	}
 	return btns
 }
 
+func firstForwardedToken(v string) string {
+	if idx := strings.IndexByte(v, ','); idx >= 0 {
+		v = v[:idx]
+	}
+	return strings.TrimSpace(v)
+}
+
+func parsePublicAdminHost(raw string) (hostPort string, hostOnly string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n/@\\") {
+		return "", "", false
+	}
+	host := raw
+	port := ""
+	if strings.Contains(raw, ":") {
+		h, p, err := net.SplitHostPort(raw)
+		if err != nil {
+			return "", "", false
+		}
+		pNum, err := strconv.Atoi(p)
+		if err != nil || pNum <= 0 || pNum > 65535 {
+			return "", "", false
+		}
+		host = h
+		port = p
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" || !strings.Contains(host, ".") || host == "localhost" || host == "example.com" || host == "ep.xazz.top" {
+		return "", "", false
+	}
+	if strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".localhost") {
+		return "", "", false
+	}
+	if net.ParseIP(host) != nil {
+		return "", "", false
+	}
+	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return "", "", false
+	}
+	for _, r := range host {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-') {
+			return "", "", false
+		}
+	}
+	if port != "" && port != "443" && port != "80" {
+		return host + ":" + port, host, true
+	}
+	return host, host, true
+}
+
+func isKnownAdminHost(hostOnly, configuredBase string) bool {
+	if hostOnly == "mh.ikirito.de" || hostOnly == "epa.xazz.top" ||
+		strings.HasSuffix(hostOnly, ".ikirito.de") || strings.HasSuffix(hostOnly, ".xazz.top") {
+		return true
+	}
+	if u, err := url.Parse(strings.TrimSpace(configuredBase)); err == nil {
+		cfgHost := strings.ToLower(strings.TrimSpace(u.Hostname()))
+		if cfgHost != "" && cfgHost == hostOnly {
+			return true
+		}
+		cfgParts := strings.Split(cfgHost, ".")
+		gotParts := strings.Split(hostOnly, ".")
+		if len(cfgParts) >= 2 && len(gotParts) >= 2 {
+			cfgApex := cfgParts[len(cfgParts)-2] + "." + cfgParts[len(cfgParts)-1]
+			gotApex := gotParts[len(gotParts)-2] + "." + gotParts[len(gotParts)-1]
+			if cfgApex == gotApex {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func resolveTransferAdminBase(r *http.Request, configuredBase string) string {
+	fallback := strings.TrimRight(strings.TrimSpace(configuredBase), "/")
+	if r == nil {
+		return fallback
+	}
+	proto := strings.ToLower(firstForwardedToken(r.Header.Get("X-Forwarded-Proto")))
+	if proto != "http" && proto != "https" {
+		proto = "https"
+	}
+	if xfh := firstForwardedToken(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+		if hp, _, ok := parsePublicAdminHost(xfh); ok {
+			return proto + "://" + hp
+		}
+	}
+	if hp, hostOnly, ok := parsePublicAdminHost(r.Host); ok {
+		if fallback == "" || isKnownAdminHost(hostOnly, fallback) {
+			return proto + "://" + hp
+		}
+	}
+	return fallback
+}
+
+func normalizeTransferPanType(panType, provider, shareURL, detail string) string {
+	check := func(v string) string {
+		s := strings.ToLower(strings.TrimSpace(v))
+		switch {
+		case s == "":
+			return ""
+		case strings.Contains(s, "quark") || strings.Contains(s, "夸克"):
+			return "quark"
+		case strings.Contains(s, "offline") || strings.Contains(s, "离线") || strings.Contains(s, "magnet") || strings.Contains(s, "ed2k"):
+			return "offline"
+		case strings.Contains(s, "115"):
+			return "115"
+		default:
+			return ""
+		}
+	}
+	if p := check(panType); p != "" {
+		return p
+	}
+	if u, err := url.Parse(strings.TrimSpace(shareURL)); err == nil {
+		host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+		if host == "pan.quark.cn" || host == "quark.cn" {
+			return "quark"
+		}
+		if host == "115.com" || host == "115cdn.com" || host == "anxia.com" {
+			return "115"
+		}
+	}
+	if p := check(provider); p != "" {
+		return p
+	}
+	if p := check(detail); p != "" {
+		return p
+	}
+	return "115"
+}
+
+func transferPanPresentation(panType string, ok bool) (heading, panLabel, statusLabel string) {
+	switch panType {
+	case "quark":
+		if ok {
+			return "夸克转存完成", "夸克网盘", "已提交夸克转存，等待媒体入库"
+		}
+		return "夸克转存失败", "夸克网盘", "转存失败"
+	case "offline":
+		if ok {
+			return "115 离线转存完成", "115离线", "已提交 115 离线，等待媒体入库"
+		}
+		return "115 离线转存失败", "115离线", "转存失败"
+	default:
+		if ok {
+			return "115 转存完成", "115网盘", "已转存至 115，等待媒体入库"
+		}
+		return "115 转存失败", "115网盘", "转存失败"
+	}
+}
+
 func (s *Service) sendTransferNotice(ctx context.Context, provider, title, searchKeyword string, season int, ok bool, detail string) {
+	s.sendTransferNoticeWithBase(ctx, s.adminBaseURL, provider, "", title, searchKeyword, season, ok, detail)
+}
+
+func (s *Service) sendTransferNoticeForRequest(r *http.Request, provider, panType, title, searchKeyword string, season int, ok bool, detail string) {
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
+	s.sendTransferNoticeWithBase(ctx, resolveTransferAdminBase(r, s.adminBaseURL), provider, panType, title, searchKeyword, season, ok, detail)
+}
+
+func (s *Service) sendTransferNoticeWithBase(ctx context.Context, adminBase, provider, panType, title, searchKeyword string, season int, ok bool, detail string) {
 	if s == nil || (s.transferButtonNotifier == nil && s.transferNotifier == nil) {
 		return
 	}
-	heading := "115 转存完成"
-	statusLabel := "已转存至 115，等待媒体入库"
-	if !ok {
-		heading = "115 转存失败"
-		statusLabel = "转存失败"
-	}
+	normPan := normalizeTransferPanType(panType, provider, "", detail)
+	heading, panLabel, statusLabel := transferPanPresentation(normPan, ok)
 	lines := []string{
 		fmt.Sprintf("<b>%s</b>", html.EscapeString(heading)),
 		fmt.Sprintf("来源：%s", html.EscapeString(provider)),
+		fmt.Sprintf("网盘：%s", html.EscapeString(panLabel)),
 	}
 	if strings.TrimSpace(title) != "" {
 		lines = append(lines, fmt.Sprintf("标题：<code>%s</code>", html.EscapeString(strings.TrimSpace(title))))
@@ -93,9 +269,9 @@ func (s *Service) sendTransferNotice(ctx context.Context, provider, title, searc
 		lines = append(lines, fmt.Sprintf("详情：%s", html.EscapeString(strings.TrimSpace(detail))))
 	}
 	msg := strings.Join(lines, "\n")
-	buttons := s.buildTransferButtons(searchKeyword, ok)
+	buttons := buildTransferButtonsForBase(adminBase, searchKeyword, ok)
 	go func() {
-		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 		defer cancel()
 		var err error
 		if s.transferButtonNotifier != nil {
@@ -104,7 +280,7 @@ func (s *Service) sendTransferNotice(ctx context.Context, provider, title, searc
 			err = s.transferNotifier(notifyCtx, msg)
 		}
 		if err != nil && s.logger != nil {
-			s.logger.Warn("transfer notification failed", "provider", provider, "error", err.Error())
+			s.logger.Warn("transfer notification failed", "provider", provider, "pan_type", normPan, "ok", ok, "error", err.Error())
 		}
 	}()
 }
@@ -218,10 +394,14 @@ func aiyingTransferKey(candidate resources.TransferCandidate) string {
 	return "aiying:" + hex.EncodeToString(digest[:])
 }
 
-func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request, slug, title, searchKeyword string, dryRun bool, tmdbID int64, season int, markRequestPending bool) {
+func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request, slug, title, searchKeyword, hintPanType string, dryRun bool, tmdbID int64, season int, markRequestPending bool) {
+	effectiveDry := dryRun || s.dryRun
 	data, err := s.TransferAiyingResource(cloud115.WithTransferSource(r.Context(), "gap_manual"), slug, dryRun)
 	if err != nil {
-		s.sendTransferNotice(r.Context(), "爱影 115", title, searchKeyword, season, false, err.Error())
+		if !effectiveDry {
+			panType := normalizeTransferPanType(hintPanType, "爱影", "", err.Error())
+			s.sendTransferNoticeForRequest(r, "爱影", panType, title, searchKeyword, season, false, err.Error())
+		}
 		writeJSON(w, http.StatusConflict, map[string]any{"status": "error", "message": err.Error()})
 		return
 	}
@@ -231,8 +411,12 @@ func (s *Service) handleAiyingGapDownload(w http.ResponseWriter, r *http.Request
 				data["request_marked_waiting"] = true
 			}
 		}
-		detail, _ := data["message"].(string)
-		s.sendTransferNotice(r.Context(), "爱影 115", title, searchKeyword, season, true, detail)
+		if data["already_transferred"] != true {
+			detail, _ := data["message"].(string)
+			kind, _ := data["resource_kind"].(string)
+			panType := normalizeTransferPanType(firstNonEmptyString(kind, hintPanType), "爱影", "", detail)
+			s.sendTransferNoticeForRequest(r, "爱影", panType, title, searchKeyword, season, true, detail)
+		}
 	}
 	writeJSON(w, http.StatusOK, data)
 }

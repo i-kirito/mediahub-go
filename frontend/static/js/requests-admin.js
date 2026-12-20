@@ -2568,6 +2568,7 @@ document.addEventListener('keydown', event => {
                     const payload = {
                         slug: resource.slug,
                         source: resource.provider,
+                        pan_type: resource.pan_type || resource.resource_kind || '',
                         magnet_id: resource.magnet_id || '',
                         idx: resource.idx,
                         j: resource.j,

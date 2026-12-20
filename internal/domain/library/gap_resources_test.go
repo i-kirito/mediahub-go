@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http/httptest"
 	"strings"
@@ -233,5 +234,178 @@ func TestManualHDHiveTransferMarksPendingAndNotifies(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected transfer notification to fire")
+	}
+}
+
+func TestManualMultiSourceTransferNotifications_SuccessFailurePanAndDomainAdapt(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	type sentNotice struct {
+		msg     string
+		buttons []map[string]string
+	}
+	notified := make(chan sentNotice, 16)
+	svc.AttachTransferButtonNotifier("https://mh.ikirito.de", func(_ context.Context, msg string, buttons []map[string]string) error {
+		notified <- sentNotice{msg: msg, buttons: buttons}
+		return nil
+	})
+	expectNotice := func(t *testing.T) sentNotice {
+		t.Helper()
+		select {
+		case n := <-notified:
+			return n
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for transfer notification")
+			return sentNotice{}
+		}
+	}
+	expectNoNotice := func(t *testing.T) {
+		t.Helper()
+		select {
+		case n := <-notified:
+			t.Fatalf("expected no duplicate notice, got %+v", n)
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+
+	httpRouter := chi.NewRouter()
+	svc.MountRoutes(httpRouter)
+
+	// 1. HDHive Quark success + external entry domain adaptation (epa.xazz.top) + idempotent re-click no duplicate notice.
+	svc.AttachManualHDHiveTransfer(func(_ context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error) {
+		switch slug {
+		case "hd-quark-ok":
+			return map[string]any{
+				"status":      "success",
+				"provider":    "quark115",
+				"pan_type":    "quark",
+				"slug":        slug,
+				"transferred": true,
+				"message":     "影巢夸克资源已解锁并提交夸克转存插件处理（电影），等待媒体入库",
+			}, nil
+		case "hd-quark-fail":
+			return nil, errors.New("积分不足，无法解锁")
+		case "hd-soft-error":
+			return map[string]any{
+				"status":   "error",
+				"pan_type": "115",
+				"message":  "115 分享链接已失效",
+			}, nil
+		default:
+			return nil, errors.New("未知测试 slug")
+		}
+	})
+
+	req1 := httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"slug":"hd-quark-ok","pan_type":"quark","series_name":"这个杀手不太冷","title":"这个杀手不太冷 (1994)","tmdb_id":101,"season":0,"mark_request_pending":true}`))
+	req1.Header.Set("X-Forwarded-Host", "epa.xazz.top")
+	req1.Header.Set("X-Forwarded-Proto", "https")
+	rec1 := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec1, req1)
+	if rec1.Code != 200 {
+		t.Fatalf("hd-quark-ok status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	n1 := expectNotice(t)
+	if !strings.Contains(n1.msg, "夸克转存完成") || !strings.Contains(n1.msg, "来源：影巢") || !strings.Contains(n1.msg, "网盘：夸克网盘") || !strings.Contains(n1.msg, "这个杀手不太冷 (1994)") {
+		t.Fatalf("unexpected quark success notice: %q", n1.msg)
+	}
+	if len(n1.buttons) != 2 || !strings.HasPrefix(n1.buttons[0]["url"], "https://epa.xazz.top/requests_admin?filter=7&search=") || n1.buttons[1]["url"] != "https://epa.xazz.top/requests_admin?filter=7" {
+		t.Fatalf("expected epa.xazz.top adaptive buttons, got %+v", n1.buttons)
+	}
+
+	// Idempotent re-click on hd-quark-ok must NOT send a second duplicate success notice.
+	rec1Dup := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec1Dup, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"slug":"hd-quark-ok","pan_type":"quark","series_name":"这个杀手不太冷","title":"这个杀手不太冷 (1994)"}`)))
+	if rec1Dup.Code != 200 || !strings.Contains(rec1Dup.Body.String(), `"already_transferred":true`) {
+		t.Fatalf("expected already_transferred=true, got %d %s", rec1Dup.Code, rec1Dup.Body.String())
+	}
+	expectNoNotice(t)
+
+	// 2. HDHive Quark failure -> notifies failure with pan_type hint and mh.ikirito.de fallback on LAN host.
+	req2 := httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"slug":"hd-quark-fail","pan_type":"quark","series_name":"星际穿越","title":"星际穿越 (2014)"}`))
+	req2.Host = "192.168.31.213:10307"
+	rec2 := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec2, req2)
+	n2 := expectNotice(t)
+	if !strings.Contains(n2.msg, "夸克转存失败") || !strings.Contains(n2.msg, "网盘：夸克网盘") || !strings.Contains(n2.msg, "积分不足，无法解锁") {
+		t.Fatalf("unexpected quark failure notice: %q", n2.msg)
+	}
+	if len(n2.buttons) != 2 || !strings.HasPrefix(n2.buttons[0]["url"], "https://mh.ikirito.de/requests_admin?search=") || n2.buttons[1]["url"] != "https://mh.ikirito.de/requests_admin" {
+		t.Fatalf("expected mh.ikirito.de fallback failure buttons, got %+v", n2.buttons)
+	}
+
+	// 3. HDHive soft error response (err == nil, status == "error") -> notifies failure, no transfer mark saved.
+	rec3 := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec3, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"slug":"hd-soft-error","series_name":"盗梦空间","title":"盗梦空间 (2010)"}`)))
+	n3 := expectNotice(t)
+	if !strings.Contains(n3.msg, "115 转存失败") || !strings.Contains(n3.msg, "115 分享链接已失效") {
+		t.Fatalf("unexpected soft-error failure notice: %q", n3.msg)
+	}
+	if svc.hasTransferMarkKey(ctx, "hdhive:hd-soft-error") {
+		t.Fatal("soft error must not persist transfer mark")
+	}
+
+	// 4. TG unconfigured failure -> notifies failure!
+	rec4 := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec4, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"source":"tg_monitor","slug":"tg:unconf","share_url":"https://pan.quark.cn/s/abc123","series_name":"沙丘","title":"沙丘 4K"}`)))
+	n4 := expectNotice(t)
+	if !strings.Contains(n4.msg, "夸克转存失败") || !strings.Contains(n4.msg, "来源：TG 频道") || !strings.Contains(n4.msg, "TG 网盘转存未配置") {
+		t.Fatalf("unexpected TG unconfigured notice: %q", n4.msg)
+	}
+
+	// 5. TG Quark success + failure when configured.
+	svc.AttachManualShareTransfer(func(_ context.Context, shareURL, passcode, targetCID, mediaType, title string, dryRun bool) (map[string]any, error) {
+		if strings.Contains(shareURL, "bad") {
+			return nil, errors.New("TG 夸克分享未成功转存任何文件")
+		}
+		return map[string]any{
+			"status":      "success",
+			"provider":    "tg_monitor",
+			"pan_type":    "quark",
+			"transferred": true,
+			"message":     "TG 频道夸克分享已提交转存 115（电影），等待媒体入库",
+		}, nil
+	})
+	rec5 := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec5, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"source":"tg_monitor","slug":"tg:ok1","share_url":"https://pan.quark.cn/s/ok1","series_name":"沙丘","title":"沙丘 4K"}`)))
+	n5 := expectNotice(t)
+	if !strings.Contains(n5.msg, "夸克转存完成") || !strings.Contains(n5.msg, "来源：TG 频道") || !strings.Contains(n5.msg, "网盘：夸克网盘") {
+		t.Fatalf("unexpected TG success notice: %q", n5.msg)
+	}
+	rec6 := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec6, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"source":"tg_monitor","slug":"tg:bad1","share_url":"https://pan.quark.cn/s/bad1","series_name":"沙丘","title":"沙丘 4K"}`)))
+	n6 := expectNotice(t)
+	if !strings.Contains(n6.msg, "夸克转存失败") || !strings.Contains(n6.msg, "TG 夸克分享未成功转存任何文件") {
+		t.Fatalf("unexpected TG failure notice: %q", n6.msg)
+	}
+
+	// 6. HHKan invalid magnet + offline success/failure.
+	rec7 := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec7, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"source":"hhkan","slug":"hhkan:1:0","magnet":"not-a-magnet","series_name":"黑客帝国","title":"黑客帝国"}`)))
+	n7 := expectNotice(t)
+	if !strings.Contains(n7.msg, "115 离线转存失败") || !strings.Contains(n7.msg, "来源：好好看") || !strings.Contains(n7.msg, "无效的磁力链接格式") {
+		t.Fatalf("unexpected HHKan invalid magnet notice: %q", n7.msg)
+	}
+	svc.AttachGapOfflineSubmitter(func(_ context.Context, magnet, targetCID, mediaType string) (map[string]any, error) {
+		return map[string]any{"submitted": true, "message": "好好看磁力已提交 115 离线下载，等待媒体入库"}, nil
+	})
+	rec8 := httptest.NewRecorder()
+	httpRouter.ServeHTTP(rec8, httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
+		`{"source":"hhkan","slug":"hhkan:1:2","magnet":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567","series_name":"黑客帝国","title":"黑客帝国 4K"}`)))
+	n8 := expectNotice(t)
+	if !strings.Contains(n8.msg, "115 离线转存完成") || !strings.Contains(n8.msg, "来源：好好看") || !strings.Contains(n8.msg, "网盘：115离线") {
+		t.Fatalf("unexpected HHKan success notice: %q", n8.msg)
 	}
 }

@@ -647,6 +647,12 @@ func (s *Service) processAutoDispatchJob(ctx context.Context, job *AutoRequestJo
 		Message:   reason,
 		Details:   map[string]any{"job_id": job.ID, "mode": mode},
 	})
+
+	if !dryRun && anyToBool(settings["notify_admin"], true) {
+		if deps := s.autoDispatchDeps(); deps.SendTransferNotice != nil {
+			deps.SendTransferNotice(ctx, "自动接单", job.Title, job.Title, job.Season, false, reason)
+		}
+	}
 }
 
 func (s *Service) tryAutoDispatchCloud(ctx context.Context, job *AutoRequestJob, settings map[string]any, dryRun bool) (*AutoDispatchCloudHit, []string) {

@@ -144,21 +144,33 @@ func sendAutoTransferNoticeAsync(
 	msg := strings.Join(lines, "\n")
 
 	go func() {
-		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 		defer cancel()
-		if ok && buttonNotifier != nil && adminBase != "" {
-			allURL := adminBase + "/requests_admin?filter=7"
-			buttons := make([]map[string]string, 0, 2)
-			if q := strings.TrimSpace(searchTitle); q != "" {
+		if buttonNotifier != nil && adminBase != "" {
+			var buttons []map[string]string
+			if ok {
+				allURL := adminBase + "/requests_admin?filter=7"
+				buttons = make([]map[string]string, 0, 2)
+				if q := strings.TrimSpace(searchTitle); q != "" {
+					buttons = append(buttons, map[string]string{
+						"text": "查看该待入库工单",
+						"url":  allURL + "&search=" + url.QueryEscape(q),
+					})
+				}
 				buttons = append(buttons, map[string]string{
-					"text": "查看该待入库工单",
-					"url":  allURL + "&search=" + url.QueryEscape(q),
+					"text": "全部待入库",
+					"url":  allURL,
 				})
+			} else if q := strings.TrimSpace(searchTitle); q != "" {
+				buttons = []map[string]string{
+					{"text": "排查该工单", "url": adminBase + "/requests_admin?search=" + url.QueryEscape(q)},
+					{"text": "前往工单大厅", "url": adminBase + "/requests_admin"},
+				}
+			} else {
+				buttons = []map[string]string{
+					{"text": "前往工单大厅排查", "url": adminBase + "/requests_admin"},
+				}
 			}
-			buttons = append(buttons, map[string]string{
-				"text": "全部待入库",
-				"url":  allURL,
-			})
 			_ = buttonNotifier(notifyCtx, msg, buttons)
 			return
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -221,9 +222,11 @@ type Service struct {
 	pbExcludedIDs    map[string]struct{}
 	pbExcludedNames  []string
 	debounceWindow   time.Duration
-	deleteAfter      time.Duration
-	deleteRetryDelay time.Duration
-	embyLinkStyle    emby.EmbyLinkStyle
+	deleteAfter                time.Duration
+	deleteRetryDelay           time.Duration
+	systemNoticeAttemptTimeout time.Duration
+	systemNoticeRetryDelays    []time.Duration
+	embyLinkStyle              emby.EmbyLinkStyle
 
 	mu             sync.Mutex
 	closed         bool
@@ -2118,6 +2121,147 @@ func (s *Service) SendTransferNoticeWithButtons(ctx context.Context, message str
 	return s.sendSystemNotice(ctx, "transfer.notice", message, markup)
 }
 
+const defaultSystemNoticeAttemptTimeout = 15 * time.Second
+
+var defaultSystemNoticeRetryDelays = []time.Duration{
+	1 * time.Second,
+	3 * time.Second,
+}
+
+func isTelegramHTMLParseError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "can't parse entities") ||
+		strings.Contains(lower, "unsupported start tag") ||
+		strings.Contains(lower, "can't find end of the entity") {
+		return true
+	}
+	return strings.Contains(lower, "http=400") &&
+		(strings.Contains(lower, "parse") || strings.Contains(lower, "entit") || strings.Contains(lower, "tag") || strings.Contains(lower, "utf-8"))
+}
+
+func isTelegramMarkupError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "inline keyboard") ||
+		strings.Contains(lower, "button_url_invalid") ||
+		strings.Contains(lower, "reply_markup") {
+		return true
+	}
+	return strings.Contains(lower, "http=400") &&
+		(strings.Contains(lower, "button") || strings.Contains(lower, "url") || strings.Contains(lower, "markup"))
+}
+
+func isTransientTelegramError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	for _, token := range []string{
+		"context deadline exceeded",
+		"timeout",
+		"tls handshake",
+		"eof",
+		"connection reset",
+		"connection refused",
+		"broken pipe",
+		"temporary failure",
+		"http=429",
+		"error_code=429",
+		"too many requests",
+		"http=500",
+		"http=502",
+		"http=503",
+		"http=504",
+		"bad gateway",
+		"service unavailable",
+		"gateway timeout",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) systemNoticeTiming() (time.Duration, []time.Duration) {
+	perAttempt := s.systemNoticeAttemptTimeout
+	if perAttempt <= 0 {
+		perAttempt = defaultSystemNoticeAttemptTimeout
+	}
+	delays := s.systemNoticeRetryDelays
+	if delays == nil {
+		delays = defaultSystemNoticeRetryDelays
+	}
+	return perAttempt, delays
+}
+
+func (s *Service) sendTelegramSystemNoticeToChat(ctx context.Context, targetChatID, msg string, replyMarkup any) error {
+	perAttempt, retryDelays := s.systemNoticeTiming()
+	sendOnce := func(req telegram.SendMessageRequest) error {
+		attemptCtx, cancel := context.WithTimeout(ctx, perAttempt)
+		defer cancel()
+		_, err := s.tg.SendMessage(attemptCtx, req)
+		return err
+	}
+
+	var lastErr error
+	for attempt := 0; attempt <= len(retryDelays); attempt++ {
+		err := sendOnce(telegram.SendMessageRequest{
+			ChatID:                targetChatID,
+			Text:                  msg,
+			ParseMode:             "HTML",
+			ReplyMarkup:           replyMarkup,
+			DisableWebPagePreview: true,
+		})
+		if err == nil {
+			return nil
+		}
+		if isTelegramHTMLParseError(err) {
+			return sendOnce(telegram.SendMessageRequest{
+				ChatID:                targetChatID,
+				Text:                  stripHTMLTags(msg),
+				ReplyMarkup:           replyMarkup,
+				DisableWebPagePreview: true,
+			})
+		}
+		if replyMarkup != nil && isTelegramMarkupError(err) {
+			return sendOnce(telegram.SendMessageRequest{
+				ChatID:                targetChatID,
+				Text:                  msg,
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+			})
+		}
+		lastErr = err
+		if !isTransientTelegramError(err) || attempt >= len(retryDelays) || ctx.Err() != nil {
+			return lastErr
+		}
+		delay := retryDelays[attempt]
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return lastErr
+			case <-timer.C:
+			}
+		}
+	}
+	return lastErr
+}
+
 func (s *Service) sendSystemNotice(ctx context.Context, event, message string, replyMarkup any) error {
 	if s.cfg.DryRun || s.isNotifyDisabled() {
 		return nil
@@ -2126,6 +2270,7 @@ func (s *Service) sendSystemNotice(ctx context.Context, event, message string, r
 	if msg == "" {
 		return nil
 	}
+	perAttempt, _ := s.systemNoticeTiming()
 	var channels []string
 	var errs []string
 	if s.tg != nil && s.tg.Configured() {
@@ -2133,23 +2278,22 @@ func (s *Service) sendSystemNotice(ctx context.Context, event, message string, r
 		if len(targetChatIDs) == 0 {
 			targetChatIDs = []string{""}
 		}
-		tgSent := false
-		for _, targetChatID := range targetChatIDs {
-			_, err := s.tg.SendMessage(ctx, telegram.SendMessageRequest{
-				ChatID:                targetChatID,
-				Text:                  msg,
-				ParseMode:             "HTML",
-				ReplyMarkup:           replyMarkup,
-				DisableWebPagePreview: true,
-			})
-			if err != nil {
-				_, err = s.tg.SendMessage(ctx, telegram.SendMessageRequest{
-					ChatID:                targetChatID,
-					Text:                  stripHTMLTags(msg),
-					ReplyMarkup:           replyMarkup,
-					DisableWebPagePreview: true,
-				})
+		chatErrs := make([]error, len(targetChatIDs))
+		if len(targetChatIDs) == 1 {
+			chatErrs[0] = s.sendTelegramSystemNoticeToChat(ctx, targetChatIDs[0], msg, replyMarkup)
+		} else {
+			var wg sync.WaitGroup
+			for i, targetChatID := range targetChatIDs {
+				wg.Add(1)
+				go func(idx int, cid string) {
+					defer wg.Done()
+					chatErrs[idx] = s.sendTelegramSystemNoticeToChat(ctx, cid, msg, replyMarkup)
+				}(i, targetChatID)
 			}
+			wg.Wait()
+		}
+		tgSent := false
+		for _, err := range chatErrs {
 			if err != nil {
 				errs = append(errs, "telegram: "+err.Error())
 			} else {
@@ -2161,23 +2305,28 @@ func (s *Service) sendSystemNotice(ctx context.Context, event, message string, r
 		}
 	}
 	if s.wecom != nil && s.wecom.Configured() {
-		if err := s.wecom.SendText(ctx, stripHTMLTags(msg)); err != nil {
+		wecomCtx, cancel := context.WithTimeout(ctx, perAttempt)
+		err := s.wecom.SendText(wecomCtx, stripHTMLTags(msg))
+		cancel()
+		if err != nil {
 			errs = append(errs, "wecom: "+err.Error())
 		} else {
 			channels = append(channels, "wecom")
 		}
 	}
+	recCtx, recCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer recCancel()
 	if len(channels) == 0 {
 		reason := "no_channel_configured"
 		if len(errs) > 0 {
 			reason = strings.Join(errs, "; ")
 		}
-		s.recordDelivery(ctx, "system", event, OutcomeError, reason, stripHTMLTags(msg), nil)
+		s.recordDelivery(recCtx, "system", event, OutcomeError, reason, stripHTMLTags(msg), nil)
 		if len(errs) > 0 {
 			return errors.New(reason)
 		}
 		return errors.New("未配置 Telegram 或企业微信通知渠道")
 	}
-	s.recordDelivery(ctx, "system", event, OutcomeSent, strings.Join(errs, "; "), stripHTMLTags(msg), channels)
+	s.recordDelivery(recCtx, "system", event, OutcomeSent, strings.Join(errs, "; "), stripHTMLTags(msg), channels)
 	return nil
 }
