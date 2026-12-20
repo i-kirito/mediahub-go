@@ -290,6 +290,9 @@ func (s *Service) AiyingReady(ctx context.Context) bool {
 
 // AiyingBackoff returns the active search backoff for patrol notifications.
 func (s *Service) AiyingBackoff() (resources.Code, time.Time) {
+	if s == nil || s.aiying.engine == nil {
+		return "", time.Time{}
+	}
 	quota, _ := s.aiying.engine.Status()
 	if quota.BackoffUntil == nil {
 		return "", time.Time{}

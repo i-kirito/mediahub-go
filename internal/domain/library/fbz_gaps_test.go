@@ -79,10 +79,18 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 	if rec := request("GET", "/api/gaps/config", ""); !strings.Contains(rec.Body.String(), `"gap_data_source":"self_scan"`) {
 		t.Fatal(rec.Body.String())
 	}
-	if rec := request("GET", "/api/gaps/auto-fill", ""); rec.Code != 200 ||
-		!strings.Contains(rec.Body.String(), `"gap_data_source":"self_scan"`) ||
-		!strings.Contains(rec.Body.String(), `"resource_source_order":"hdhive_then_aiying"`) {
+	if rec := request("GET", "/api/gaps/auto-fill", ""); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
+	} else {
+		var resp struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Data["gap_data_source"] != "self_scan" || resp.Data["resource_source_order"] != "hdhive_then_aiying" {
+			t.Fatalf("unexpected auto-fill config: %+v", resp.Data)
+		}
 	}
 	if rec := request("POST", "/api/gaps/config", `{"gap_data_source":"fbz_native","resource_source_order":"aiying_only"}`); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
@@ -95,19 +103,45 @@ func TestFBZGapsPaginationCacheMarksAndFailure(t *testing.T) {
 	}
 	if rec := request("POST", "/api/gaps/auto-fill/toggle", `{"series_id":"S1","enabled":true}`); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
+	} else {
+		var resp struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Data["S1"] != true || resp.Data["enabled"] != false {
+			t.Fatalf("unexpected toggle response: %+v", resp.Data)
+		}
 	}
-	if rec := request("POST", "/api/gaps/auto-fill/toggle-all", `{"enabled":false}`); rec.Code != 200 ||
-		!strings.Contains(rec.Body.String(), `"enabled":false`) || !strings.Contains(rec.Body.String(), `"S1":true`) {
+	if rec := request("POST", "/api/gaps/auto-fill/toggle-all", `{"enabled":false}`); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
+	} else {
+		var resp struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Data["enabled"] != false || resp.Data["S1"] != true {
+			t.Fatalf("unexpected toggle-all response: %+v", resp.Data)
+		}
 	}
 	if rec := request("POST", "/api/gaps/auto-fill/config", `{"enabled":true}`); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
 	}
-	if rec := request("GET", "/api/gaps/auto-fill", ""); rec.Code != 200 ||
-		!strings.Contains(rec.Body.String(), `"enabled":false`) ||
-		!strings.Contains(rec.Body.String(), `"gap_data_source":"fbz_native"`) ||
-		!strings.Contains(rec.Body.String(), `"resource_source_order":"aiying_only"`) {
+	if rec := request("GET", "/api/gaps/auto-fill", ""); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
+	} else {
+		var resp struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Data["enabled"] != false || resp.Data["gap_data_source"] != "fbz_native" || resp.Data["resource_source_order"] != "aiying_only" {
+			t.Fatalf("unexpected auto-fill payload: %+v", resp.Data)
+		}
 	}
 	if _, err := svc.CreateTransferMark(ctx, CreateTransferMarkRequest{
 		ResourceKey: "mark-1", SeriesID: "S1", SeasonNumber: 2, EpisodeNumbers: []int{3}, Status: "transferred",
@@ -312,5 +346,47 @@ func TestFBZTMDBCacheRefreshAtCapacityKeepsOtherEntries(t *testing.T) {
 	}
 	if _, exists := s.fbzTMDB[oldest]; exists {
 		t.Fatal("new key did not evict the oldest entry")
+	}
+}
+
+func TestGapAutoFillToggleFailsClosedOnWriteOrReadError(t *testing.T) {
+	ctx := context.Background()
+
+	// Missing dbWriter must return 503 on both toggle endpoints.
+	noDB := NewService()
+	noDBRouter := noDB.Routes()
+	for _, tc := range []struct{ path, body string }{
+		{"/api/gaps/auto-fill/toggle", `{"series_id":"S1","enabled":true}`},
+		{"/api/gaps/auto-fill/toggle-all", `{"enabled":true}`},
+	} {
+		rec := httptest.NewRecorder()
+		noDBRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s without dbWriter: status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Corrupted kv_state JSON must fail with 503 and preserve the stored row instead of overwriting.
+	svc, _, _ := gapWorkerFixture(t, gapFixtureRecord("S1", 1, ""))
+	if _, err := svc.dbWriter.ExecContext(ctx,
+		`INSERT INTO kv_state (key, value_json, updated_at) VALUES ('gaps_auto_fill', '{corrupt', '2026-12-20T00:00:00Z')
+		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	router := svc.Routes()
+	for _, tc := range []struct{ path, body string }{
+		{"/api/gaps/auto-fill/toggle", `{"series_id":"S1","enabled":true}`},
+		{"/api/gaps/auto-fill/toggle-all", `{"enabled":false}`},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s with corrupt kv_state: status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+	var raw string
+	if err := svc.dbReader.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = 'gaps_auto_fill'`).Scan(&raw); err != nil || raw != "{corrupt" {
+		t.Fatalf("corrupt kv_state was unexpectedly modified: raw=%q err=%v", raw, err)
 	}
 }

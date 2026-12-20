@@ -2851,6 +2851,7 @@ document.addEventListener('alpine:init', () => {
         _workerStatusRequestId: 0,
         workerBusy: false,
         workerError: '',
+        _workerErrorFromStatus: false,
         workerPreview: '',
         workerFields: [
             { key: 'interval_minutes', label: '巡检间隔（分钟）', min: 10, max: 1440 },
@@ -4407,7 +4408,7 @@ document.addEventListener('alpine:init', () => {
             if (this.silentPollInterval) clearInterval(this.silentPollInterval);
             this.silentPollInterval = setInterval(() => {
                 if (document.hidden) return;
-                if (!this.workerBusy) this.loadWorkerStatus();
+                if (!this.workerBusy) this.loadWorkerStatus(false, true);
                 if (this.isScanning || this.movieBatch.active) return;
                 this.checkStatusSilent();
                 this.loadTransferMarks();
@@ -4887,18 +4888,22 @@ document.addEventListener('alpine:init', () => {
             return result.data;
         },
 
-        async loadWorkerStatus(refreshConfig = false) {
+        async loadWorkerStatus(refreshConfig = false, silent = false) {
             const requestId = ++this._workerStatusRequestId;
             try {
                 const status = await this.workerRequest('status');
                 if (requestId !== this._workerStatusRequestId) return;
                 this.workerStatus = status;
-                this.workerError = '';
+                if (!silent || this._workerErrorFromStatus) {
+                    this.workerError = '';
+                    this._workerErrorFromStatus = false;
+                }
                 if (refreshConfig || !this.workerConfig) this.workerConfig = { ...status.config };
             } catch (error) {
                 if (requestId !== this._workerStatusRequestId) return;
                 this.workerStatus = {};
                 this.workerError = error.message || '巡检状态读取失败';
+                this._workerErrorFromStatus = true;
             }
         },
 
@@ -4915,12 +4920,14 @@ document.addEventListener('alpine:init', () => {
         async saveWorkerConfig() {
             this.workerBusy = true;
             this.workerError = '';
+            this._workerErrorFromStatus = false;
             try {
                 this.workerConfig = await this.workerRequest('config', this.workerConfig);
                 this.workerStatus = { ...this.workerStatus, config: { ...this.workerConfig } };
                 await this.loadWorkerStatus();
             } catch (error) {
                 this.workerError = error.message;
+                this._workerErrorFromStatus = false;
             } finally {
                 this.workerBusy = false;
             }
@@ -4936,6 +4943,7 @@ document.addEventListener('alpine:init', () => {
         async runWorker(dryRun) {
             this.workerBusy = true;
             this.workerError = '';
+            this._workerErrorFromStatus = false;
             this.workerPreview = '';
             try {
                 const run = await this.workerRequest('run', { dry_run: dryRun });
@@ -4943,6 +4951,7 @@ document.addEventListener('alpine:init', () => {
                 await this.loadWorkerStatus();
             } catch (error) {
                 this.workerError = error.message;
+                this._workerErrorFromStatus = false;
             } finally {
                 this.workerBusy = false;
             }

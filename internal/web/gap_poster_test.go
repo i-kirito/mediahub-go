@@ -257,6 +257,23 @@ func TestReadProxyImageRecognizesRasterMIMEs(t *testing.T) {
 			}
 		})
 	}
+	for _, test := range []struct {
+		name, body string
+	}{
+		{"size smaller than header", "\x00\x00\x00\x0cftypavif\x00\x00\x00\x00"},
+		{"unaligned box size", "\x00\x00\x00\x12ftypavif\x00\x00\x00\x00mif1"},
+		{"box larger than body", "\x00\x00\x00\x40ftypavif\x00\x00\x00\x00mif1"},
+		{"brand only in minor version", "\x00\x00\x00\x14ftypisomavifmif1"},
+	} {
+		t.Run("malformed avif "+test.name, func(t *testing.T) {
+			resp := posterResponse(http.StatusOK)
+			resp.Header.Set("Content-Type", "image/avif")
+			resp.Body = io.NopCloser(strings.NewReader(test.body))
+			if _, status := readProxyImage(resp); status != 0 {
+				t.Fatalf("malformed AVIF accepted with status %d", status)
+			}
+		})
+	}
 }
 
 func TestArtworkProxyRoutesEnforceRasterPolicy(t *testing.T) {
@@ -343,7 +360,11 @@ func TestProxyUserImageChecksStoredAvatarContent(t *testing.T) {
 }
 
 func TestRemoteImageDialRejectsNonPublicIP(t *testing.T) {
-	for _, addr := range []string{"127.0.0.1:443", "192.168.1.1:443", "169.254.169.254:443", "100.64.0.1:443", "[::1]:443", "[::ffff:127.0.0.1]:443"} {
+	for _, addr := range []string{
+		"0.0.0.1:443", "127.0.0.1:443", "192.168.1.1:443", "169.254.169.254:443",
+		"100.64.0.1:443", "240.0.0.1:443", "[::1]:443", "[::ffff:127.0.0.1]:443",
+		"[64:ff9b::127.0.0.1]:443", "[2002:7f00:0001::1]:443",
+	} {
 		if err := guardRemoteImageDial("tcp", addr, nil); err == nil {
 			t.Errorf("accepted %s", addr)
 		}

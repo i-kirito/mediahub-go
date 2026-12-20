@@ -337,6 +337,33 @@ func TestGapAutoFillLimitNoticeWindows(t *testing.T) {
 			*now = now.Add(30 * time.Minute)
 		}
 	})
+
+	t.Run("expired short rate limit does not suppress until midnight", func(t *testing.T) {
+		s, _, now := gapWorkerFixture(t, gapFixtureRecord("series", 1, ""))
+		shortDrive := &gapWorkerAiying{backoff: resources.RateLimited, until: now.Add(-time.Second)}
+		s.AttachResourceRouter(&resources.MultiSourceRouter{
+			Order: func(context.Context) string { return "aiying_only" },
+			Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return nil, resources.RateLimited
+			},
+		}, shortDrive)
+		var notices int
+		s.AttachGapAutoFill(nil, nil, nil, nil, func(context.Context, string) error {
+			notices++
+			return nil
+		})
+		for i := 1; i <= 2; i++ {
+			result := s.executeGapAutoFill(ctx, cfg, false)
+			if result.Limit != throttle || result.NoticeError || notices != i {
+				t.Fatalf("run %d = %+v, notices = %d", i, result, notices)
+			}
+			*now = now.Add(10 * time.Minute)
+		}
+		var saved gapAutoFillLimitNotice
+		if err := s.readGapAutoFillKV(ctx, gapAutoFillLimitNoticeKey, &saved); err != nil || !saved.SuppressUntil.IsZero() {
+			t.Fatalf("expired rate limit must not persist midnight suppression: %+v err=%v", saved, err)
+		}
+	})
 }
 
 func TestGapAutoFillRunEndpointProtectsReentryAndJoinsOnShutdown(t *testing.T) {

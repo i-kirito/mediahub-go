@@ -21,6 +21,9 @@ type gapAutoFillLimitNotice struct {
 }
 
 func (s *Service) clearGapAutoFillLimitNotice(ctx context.Context) error {
+	if s.dbWriter == nil {
+		return ErrDependencyNotConfigured
+	}
 	_, err := s.dbWriter.ExecContext(ctx, "DELETE FROM kv_state WHERE key = ?", gapAutoFillLimitNoticeKey)
 	return err
 }

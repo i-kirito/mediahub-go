@@ -3,8 +3,10 @@ package library
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -139,6 +141,55 @@ func (s *Service) writeKVMap(ctx context.Context, key string, val any) error {
 		key, string(raw), s.nowFn().UTC().Format(time.RFC3339),
 	)
 	return err
+}
+
+// updateKVMap performs an atomic read-modify-write on a JSON map row in kv_state
+// inside a write transaction. Unlike readKVMap, read/unmarshal errors fail closed
+// instead of falling back to an empty map and overwriting existing settings.
+func (s *Service) updateKVMap(ctx context.Context, key string, mutate func(map[string]any)) (map[string]any, error) {
+	if s.dbWriter == nil {
+		return nil, ErrDependencyNotConfigured
+	}
+	if err := s.ensureGapsCompatSchema(ctx); err != nil {
+		return nil, err
+	}
+	tx, err := s.dbWriter.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	state := map[string]any{}
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = ?`, key).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if err == nil && strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &state); err != nil {
+			return nil, err
+		}
+		if state == nil {
+			state = map[string]any{}
+		}
+	}
+	mutate(state)
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+		key, string(encoded), s.nowFn().UTC().Format(time.RFC3339),
+	); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return state, nil
 }
 
 func newShortJobID(prefix string) string {
@@ -566,12 +617,15 @@ func (s *Service) handleGapToggleAutoFill(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "剧集 ID 无效"})
 		return
 	}
-	state := s.readKVMap(r.Context(), "gaps_auto_fill")
-	state[strings.TrimSpace(body.SeriesID)] = body.Enabled
-	if s.dbWriter == nil || s.writeKVMap(r.Context(), "gaps_auto_fill", state) != nil {
+	seriesID := strings.TrimSpace(body.SeriesID)
+	state, err := s.updateKVMap(r.Context(), "gaps_auto_fill", func(m map[string]any) {
+		m[seriesID] = body.Enabled
+	})
+	if err != nil {
 		writeGapAutoFillError(w, http.StatusServiceUnavailable, "剧集补齐设置保存失败")
 		return
 	}
+	state["enabled"], _ = state["_all"].(bool)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"message": "自动补缺状态已更新",
@@ -588,14 +642,15 @@ func (s *Service) handleGapToggleAutoFillAll(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
 		return
 	}
-	state := s.readKVMap(r.Context(), "gaps_auto_fill")
-	state["_all"] = body.Enabled
-	for _, sid := range body.SeriesIDs {
-		if safeGapIDRe.MatchString(strings.TrimSpace(sid)) {
-			state[strings.TrimSpace(sid)] = body.Enabled
+	state, err := s.updateKVMap(r.Context(), "gaps_auto_fill", func(m map[string]any) {
+		m["_all"] = body.Enabled
+		for _, sid := range body.SeriesIDs {
+			if clean := strings.TrimSpace(sid); safeGapIDRe.MatchString(clean) {
+				m[clean] = body.Enabled
+			}
 		}
-	}
-	if s.dbWriter == nil || s.writeKVMap(r.Context(), "gaps_auto_fill", state) != nil {
+	})
+	if err != nil {
 		writeGapAutoFillError(w, http.StatusServiceUnavailable, "默认补齐设置保存失败")
 		return
 	}

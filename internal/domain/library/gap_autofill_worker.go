@@ -247,19 +247,22 @@ func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 			}
 		}
 	} else {
-		window = gapAutoFillLimitNotice{
-			Reason: run.Limit, SuppressUntil: s.gapAutoFillLimitDeadline(run.Limit, run.Finished).UTC(),
-		}
-		var previous gapAutoFillLimitNotice
-		if err := s.readGapAutoFillKV(stateCtx, gapAutoFillLimitNoticeKey, &previous); err != nil {
-			run.NoticeError = true
-			if s.logger != nil {
-				s.logger.Warn("gap autofill limit notice state read failed")
+		deadline := s.gapAutoFillLimitDeadline(run.Limit, run.Finished)
+		if !deadline.IsZero() {
+			window = gapAutoFillLimitNotice{
+				Reason: run.Limit, SuppressUntil: deadline.UTC(),
 			}
-			return
-		}
-		if previous.Reason == window.Reason && previous.SuppressUntil.Equal(window.SuppressUntil) {
-			return
+			var previous gapAutoFillLimitNotice
+			if err := s.readGapAutoFillKV(stateCtx, gapAutoFillLimitNoticeKey, &previous); err != nil {
+				run.NoticeError = true
+				if s.logger != nil {
+					s.logger.Warn("gap autofill limit notice state read failed")
+				}
+				return
+			}
+			if previous.Reason == window.Reason && previous.SuppressUntil.Equal(window.SuppressUntil) {
+				return
+			}
 		}
 	}
 	if !notify {
@@ -276,7 +279,7 @@ func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 		run.NoticeError = true
 		return
 	}
-	if !progress {
+	if !progress && !window.SuppressUntil.IsZero() {
 		writeCtx, cancelWrite := gapDBContext(ctx)
 		defer cancelWrite()
 		if err := s.writeKVMap(writeCtx, gapAutoFillLimitNoticeKey, window); err != nil {
@@ -296,6 +299,11 @@ func (s *Service) gapAutoFillLimitDeadline(reason string, now time.Time) time.Ti
 		if reason == resources.Aiying+":"+string(code) && until.After(now) {
 			return until
 		}
+	}
+	// Transient rate-limits that already expired before the run finished should
+	// not fall through to the daily midnight suppression window.
+	if strings.HasSuffix(reason, ":"+string(resources.RateLimited)) {
+		return time.Time{}
 	}
 	// Daily quotas without an explicit deadline reset at Shanghai midnight.
 	local := now.In(time.FixedZone("Asia/Shanghai", 8*3600))

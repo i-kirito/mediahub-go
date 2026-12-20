@@ -244,6 +244,14 @@ func newRemoteImageClient(proxyURL string) *http.Client {
 	return newImageClient(transport)
 }
 
+var remoteImageBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("2002::/16"),
+}
+
 func guardRemoteImageDial(_, addr string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -254,8 +262,13 @@ func guardRemoteImageDial(_, addr string, _ syscall.RawConn) error {
 		return err
 	}
 	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return fmt.Errorf("remote image resolved to a non-public address")
+	}
+	for _, prefix := range remoteImageBlockedPrefixes {
+		if prefix.Contains(ip) {
+			return fmt.Errorf("remote image resolved to a non-public address")
+		}
 	}
 	return nil
 }
