@@ -740,7 +740,29 @@ func (s *Service) SubmitQuark115Job(ctx context.Context, req QuarkSubmitRequest)
 		return job, nil
 	}
 
-	// Live execution: require configured Quark client or 115 client and route every item through BatchThrottle.
+	// Live execution: require configured Quark client or 115 client and non-empty parsed items
+	// so missing Quark cookie or empty share never silently reports "completed" with 0 transfers.
+	if (s.quark == nil || !s.quark.Configured()) && (s.cloud115 == nil || !s.cloud115.Configured()) {
+		job.Status = "failed"
+		job.LastError = "未配置夸克 Cookie 或 115 客户端，无法执行转存"
+		job.UpdatedAt = nowStr
+		job.FinishedAt = nowStr
+		_ = s.store.upsertQuarkJob(ctx, job, passEnc)
+		return job, ErrDependencyNotConfigured
+	}
+	if len(job.Items) == 0 {
+		job.Status = "failed"
+		if s.quark == nil || !s.quark.Configured() {
+			job.LastError = "未配置夸克 Cookie，无法解析夸克分享文件清单"
+		} else {
+			job.LastError = "夸克分享中未解析到可转存文件，请检查链接或提取码"
+		}
+		job.UpdatedAt = nowStr
+		job.FinishedAt = nowStr
+		_ = s.store.upsertQuarkJob(ctx, job, passEnc)
+		return job, errors.New(job.LastError)
+	}
+
 	job.Status = "running"
 	if err := s.store.upsertQuarkJob(ctx, job, passEnc); err != nil {
 		return Quark115Job{}, err

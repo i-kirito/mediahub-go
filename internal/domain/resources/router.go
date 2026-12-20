@@ -256,7 +256,7 @@ func (r MultiSourceRouter) SearchAll(ctx context.Context, q Query) Result {
 func (r MultiSourceRouter) providerSearcher(name string) (Searcher, time.Duration) {
 	switch name {
 	case HDHive:
-		return r.HDHive, 30 * time.Second
+		return r.HDHive, 45 * time.Second
 	case Aiying:
 		return r.Aiying, 25 * time.Second
 	case HHKan:

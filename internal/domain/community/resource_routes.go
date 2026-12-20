@@ -24,6 +24,10 @@ func (s *Service) handleAdminResourceSearch(w http.ResponseWriter, r *http.Reque
 	}
 	out := resources.Result{Items: []map[string]any{}}
 	if s.resourceRouter != nil {
+		q.MediaType = strings.ToLower(strings.TrimSpace(q.MediaType))
+		if len(q.Episodes) == 0 {
+			q.AllowPack = true
+		}
 		if q.Limit <= 0 {
 			q.Limit = 20
 		}
@@ -62,12 +66,26 @@ func (s *Service) MarkRequestWaitingLibrary(ctx context.Context, tmdbID int64, s
 		return nil
 	}
 	s.store.writeMu.Lock()
-	defer s.store.writeMu.Unlock()
-	_, err := s.store.writer.ExecContext(ctx,
+	res, err := s.store.writer.ExecContext(ctx,
 		`UPDATE media_requests SET status = 7, updated_at = ? WHERE tmdb_id = ? AND season = ? AND status IN (0, 1, 4)`,
 		nowStr, tmdbID, season,
 	)
-	return err
+	s.store.writeMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		toStatus := 7
+		s.RecordRequestEvent(ctx, RequestEvent{
+			TMDBID:    tmdbID,
+			Season:    season,
+			EventType: "hdhive_done",
+			ToStatus:  &toStatus,
+			Source:    "web_admin",
+			Message:   "管理员多源选源转存已提交，等待媒体入库",
+		})
+	}
+	return nil
 }
 
 func (s *Service) sendAiyingRequestResource(w http.ResponseWriter, r *http.Request, slug string, dryRun bool, tmdbID int64, season int, markRequestPending bool) {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/emby"
 )
@@ -1190,7 +1191,64 @@ func (s *Service) handleGapDownload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func canMarkRequestPending(ctx context.Context) bool {
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok || p == nil || p.IsAdmin() {
+		return true
+	}
+	for _, perm := range p.Permissions {
+		switch strings.ToLower(strings.TrimSpace(perm)) {
+		case "*", "all", "requests_admin", "requests_approve":
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) hasTransferMarkKey(ctx context.Context, key string) bool {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return false
+	}
+	marks, err := s.ListTransferMarks(ctx)
+	if err != nil {
+		return false
+	}
+	for _, m := range marks {
+		if m.ResourceKey == key && m.Status != "failed" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) persistTransferPostActions(
+	rCtx context.Context,
+	resourceKey, displayTitle, searchKeyword string,
+	tmdbID int64, season int,
+	markPending bool,
+	res map[string]any,
+) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(rCtx), 5*time.Second)
+	defer cancel()
+	if markPending && tmdbID > 0 && s.markRequestPending != nil {
+		if mErr := s.markRequestPending(persistCtx, tmdbID, season); mErr == nil {
+			res["request_marked_waiting"] = true
+		}
+	}
+	if strings.TrimSpace(resourceKey) != "" {
+		_, _ = s.CreateTransferMark(persistCtx, CreateTransferMarkRequest{
+			ResourceKey:   strings.TrimSpace(resourceKey),
+			ResourceTitle: displayTitle,
+			SeriesName:    searchKeyword,
+			SeasonNumber:  season,
+			Status:        "transferred",
+		})
+	}
+}
+
 func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	var body struct {
 		Source             string         `json:"source"`
 		Slug               string         `json:"slug"`
@@ -1216,6 +1274,7 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "请求参数格式错误"})
 		return
 	}
+	allowMarkPending := body.MarkRequestPending && canMarkRequestPending(r.Context())
 	mediaType := strings.ToLower(strings.TrimSpace(body.MediaType))
 	if mediaType == "" && body.TMDBID > 0 && s.dbReader != nil {
 		_ = s.dbReader.QueryRowContext(r.Context(),
@@ -1232,7 +1291,7 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 	source := strings.TrimSpace(body.Source)
 	slug := strings.TrimSpace(body.Slug)
 	if strings.EqualFold(source, "aiying") || strings.HasPrefix(slug, "aiying:") {
-		s.handleAiyingGapDownload(w, r, slug, displayTitle, searchKeyword, body.DryRun, body.TMDBID, body.Season, body.MarkRequestPending)
+		s.handleAiyingGapDownload(w, r, slug, displayTitle, searchKeyword, body.DryRun, body.TMDBID, body.Season, allowMarkPending)
 		return
 	}
 	if source == "" && strings.HasPrefix(slug, "tg:") {
@@ -1258,7 +1317,7 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 			}
 		}
 		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
-		s.handleGapDownloadTG(w, r, slug, shareURL, passcode, target, mediaType, displayTitle, searchKeyword, body.DryRun, body.TMDBID, body.Season, body.MarkRequestPending)
+		s.handleGapDownloadTG(w, r, slug, shareURL, passcode, target, mediaType, displayTitle, searchKeyword, body.DryRun, body.TMDBID, body.Season, allowMarkPending)
 		return
 	}
 	if source == "" && strings.HasPrefix(slug, "hhkan:") {
@@ -1275,14 +1334,33 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 			}
 		}
 		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
-		s.handleGapDownloadHHKan(w, r, slug, body.Magnet, magnetID, body.Idx, body.J, target, mediaType, displayTitle, searchKeyword, body.DryRun, body.TMDBID, body.Season, body.MarkRequestPending)
+		s.handleGapDownloadHHKan(w, r, slug, body.Magnet, magnetID, body.Idx, body.J, target, mediaType, displayTitle, searchKeyword, body.DryRun, body.TMDBID, body.Season, allowMarkPending)
 		return
 	}
 	if s.manualHDHiveTransfer != nil {
+		resourceKey := "hdhive:" + slug
+		if !body.DryRun && !s.dryRun && slug != "" {
+			s.aiyingTransferMu.Lock()
+			if s.hasTransferMarkKey(r.Context(), resourceKey) {
+				s.aiyingTransferMu.Unlock()
+				res := map[string]any{
+					"status":              "success",
+					"provider":            "hdhive",
+					"already_transferred": true,
+					"message":             "该影巢资源已提交过转存，请勿重复操作",
+				}
+				s.persistTransferPostActions(r.Context(), "", displayTitle, searchKeyword, body.TMDBID, body.Season, allowMarkPending, res)
+				writeJSON(w, http.StatusOK, res)
+				return
+			}
+			defer s.aiyingTransferMu.Unlock()
+		}
 		target := firstNonEmptyString(body.TargetCID, body.FolderCID, body.FolderID)
 		res, err := s.manualHDHiveTransfer(r.Context(), slug, displayTitle, target, mediaType, body.DryRun)
 		if err != nil {
-			s.sendTransferNotice(r.Context(), "影巢 115", displayTitle, searchKeyword, body.Season, false, err.Error())
+			if !body.DryRun && !s.dryRun {
+				s.sendTransferNotice(r.Context(), "影巢 115", displayTitle, searchKeyword, body.Season, false, err.Error())
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":  "error",
 				"message": err.Error(),
@@ -1290,18 +1368,7 @@ func (s *Service) handleGapDownloadHDHive(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if res["dry_run"] != true {
-			if body.MarkRequestPending && body.TMDBID > 0 && s.markRequestPending != nil {
-				if mErr := s.markRequestPending(r.Context(), body.TMDBID, body.Season); mErr == nil {
-					res["request_marked_waiting"] = true
-				}
-			}
-			_, _ = s.CreateTransferMark(r.Context(), CreateTransferMarkRequest{
-				ResourceKey:   "hdhive:" + slug,
-				ResourceTitle: displayTitle,
-				SeriesName:    firstNonEmptyString(body.SeriesName, body.Title),
-				SeasonNumber:  body.Season,
-				Status:        "transferred",
-			})
+			s.persistTransferPostActions(r.Context(), resourceKey, displayTitle, searchKeyword, body.TMDBID, body.Season, allowMarkPending, res)
 			detail, _ := res["message"].(string)
 			s.sendTransferNotice(r.Context(), "影巢 115", displayTitle, searchKeyword, body.Season, true, detail)
 		}
@@ -1339,6 +1406,18 @@ func extractNestedString(m map[string]any, key string) string {
 	return ""
 }
 
+func normalizedTGResourceKey(slug, shareURL string) string {
+	if u, err := url.Parse(strings.TrimSpace(shareURL)); err == nil && u.Path != "" {
+		return "tg:" + strings.ToLower(strings.TrimPrefix(u.Hostname(), "www.")) + strings.TrimRight(u.Path, "/")
+	}
+	return firstNonEmptyString(slug, "tg:"+strings.TrimSpace(shareURL))
+}
+
+func isValidMagnetURI(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(s, "magnet:?xt=urn:btih:") || strings.HasPrefix(s, "magnet:?xt=urn:btmh:")
+}
+
 // handleGapDownloadTG transfers a TG-indexed 115 / Quark share link and marks the request waiting.
 func (s *Service) handleGapDownloadTG(
 	w http.ResponseWriter, r *http.Request,
@@ -1349,32 +1428,41 @@ func (s *Service) handleGapDownloadTG(
 		writeJSON(w, http.StatusOK, map[string]any{"status": "error", "message": "TG 网盘转存未配置"})
 		return
 	}
-	res, err := s.manualShareTransfer(r.Context(), shareURL, passcode, targetCID, mediaType, displayTitle, dryRun || s.dryRun)
+	effectiveDry := dryRun || s.dryRun
+	resourceKey := normalizedTGResourceKey(slug, shareURL)
+	if !effectiveDry {
+		s.aiyingTransferMu.Lock()
+		if s.hasTransferMarkKey(r.Context(), resourceKey) {
+			s.aiyingTransferMu.Unlock()
+			res := map[string]any{
+				"status":              "success",
+				"provider":            "tg_monitor",
+				"already_transferred": true,
+				"message":             "该 TG 分享已提交过转存，请勿重复操作",
+			}
+			s.persistTransferPostActions(r.Context(), "", displayTitle, searchKeyword, tmdbID, season, markRequestPending, res)
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		defer s.aiyingTransferMu.Unlock()
+	}
+	res, err := s.manualShareTransfer(r.Context(), shareURL, passcode, targetCID, mediaType, displayTitle, effectiveDry)
 	if err != nil {
-		s.sendTransferNotice(r.Context(), "TG 频道", displayTitle, searchKeyword, season, false, err.Error())
+		if !effectiveDry {
+			s.sendTransferNotice(r.Context(), "TG 频道", displayTitle, searchKeyword, season, false, err.Error())
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "error", "message": err.Error()})
 		return
 	}
 	if res["dry_run"] != true {
-		if markRequestPending && tmdbID > 0 && s.markRequestPending != nil {
-			if mErr := s.markRequestPending(r.Context(), tmdbID, season); mErr == nil {
-				res["request_marked_waiting"] = true
-			}
-		}
-		_, _ = s.CreateTransferMark(r.Context(), CreateTransferMarkRequest{
-			ResourceKey:   slug,
-			ResourceTitle: displayTitle,
-			SeriesName:    searchKeyword,
-			SeasonNumber:  season,
-			Status:        "transferred",
-		})
+		s.persistTransferPostActions(r.Context(), resourceKey, displayTitle, searchKeyword, tmdbID, season, markRequestPending, res)
 		detail, _ := res["message"].(string)
 		s.sendTransferNotice(r.Context(), "TG 频道", displayTitle, searchKeyword, season, true, detail)
 	}
 	writeJSON(w, http.StatusOK, res)
 }
 
-// handleGapDownloadHHKan resolves a hhkan magnet (slug hhkan:<idx>:<j>, magnet_id, or explicit magnet)
+// handleGapDownloadHHKan resolves a hhkan magnet (magnet_id, slug hhkan:<idx>:<j>, or explicit magnet)
 // and submits it to 115 offline download.
 func (s *Service) handleGapDownloadHHKan(
 	w http.ResponseWriter, r *http.Request,
@@ -1382,6 +1470,50 @@ func (s *Service) handleGapDownloadHHKan(
 	targetCID, mediaType, displayTitle, searchKeyword string,
 	dryRun bool, tmdbID int64, season int, markRequestPending bool,
 ) {
+	effectiveDry := dryRun || s.dryRun
+	if explicit := strings.TrimSpace(magnet); explicit != "" && !isValidMagnetURI(explicit) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "无效的磁力链接格式"})
+		return
+	}
+	if effectiveDry {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": "success", "source": "hhkan", "provider": "hhkan", "magnet": strings.TrimSpace(magnet), "dry_run": true,
+			"message": "模拟执行，未提交 115 离线",
+		})
+		return
+	}
+
+	resourceKey := firstNonEmptyString(
+		func() string {
+			if strings.TrimSpace(magnetID) != "" {
+				return "hhkan:mid:" + strings.TrimSpace(magnetID)
+			}
+			return ""
+		}(),
+		slug,
+		func() string {
+			if strings.TrimSpace(magnet) != "" {
+				return "hhkan:mag:" + strings.TrimSpace(magnet)
+			}
+			return ""
+		}(),
+	)
+	s.aiyingTransferMu.Lock()
+	if s.hasTransferMarkKey(r.Context(), resourceKey) {
+		s.aiyingTransferMu.Unlock()
+		res := map[string]any{
+			"status":              "success",
+			"source":              "hhkan",
+			"provider":            "hhkan",
+			"already_transferred": true,
+			"message":             "该好好看磁力已提交过 115 离线，请勿重复操作",
+		}
+		s.persistTransferPostActions(r.Context(), "", displayTitle, searchKeyword, tmdbID, season, markRequestPending, res)
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	defer s.aiyingTransferMu.Unlock()
+
 	idx, j := 0, 0
 	if pi, pj, ok := parseGapSlug(slug); ok {
 		idx, j = pi, pj
@@ -1393,13 +1525,24 @@ func (s *Service) handleGapDownloadHHKan(
 			j = *jPtr
 		}
 	}
-	if strings.TrimSpace(magnet) == "" && strings.TrimSpace(magnetID) != "" && s.hhkanMagnetByID != nil {
+	if strings.TrimSpace(magnet) == "" && strings.TrimSpace(magnetID) != "" {
+		if s.hhkanMagnetByID == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"status": "error", "message": "好好看磁力解析服务未就绪"})
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		m, err := s.hhkanMagnetByID(ctx, magnetID)
 		cancel()
-		if err == nil && strings.TrimSpace(m) != "" {
-			magnet = strings.TrimSpace(m)
+		if err != nil || !isValidMagnetURI(m) {
+			msg := "按 magnet_id 解析磁力链接失败，请重新搜索"
+			if err != nil {
+				msg = err.Error()
+			}
+			s.sendTransferNotice(r.Context(), "好好看 115离线", displayTitle, searchKeyword, season, false, msg)
+			writeJSON(w, http.StatusOK, map[string]any{"status": "error", "message": msg})
+			return
 		}
+		magnet = strings.TrimSpace(m)
 	}
 	if strings.TrimSpace(magnet) == "" {
 		var lastErr error
@@ -1414,11 +1557,11 @@ func (s *Service) handleGapDownloadHHKan(
 				lastErr = err
 				continue
 			}
-			magnet = m
+			magnet = strings.TrimSpace(m)
 			break
 		}
-		if strings.TrimSpace(magnet) == "" {
-			msg := "未取到磁力链接"
+		if !isValidMagnetURI(magnet) {
+			msg := "未取到有效的磁力链接"
 			if lastErr != nil {
 				msg = lastErr.Error()
 			}
@@ -1426,13 +1569,6 @@ func (s *Service) handleGapDownloadHHKan(
 			writeJSON(w, http.StatusOK, map[string]any{"status": "error", "message": msg})
 			return
 		}
-	}
-	if dryRun || s.dryRun {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status": "success", "source": "hhkan", "magnet": magnet, "dry_run": true,
-			"message": "模拟执行，未提交 115 离线",
-		})
-		return
 	}
 	if s.gapOffline == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1455,18 +1591,7 @@ func (s *Service) handleGapDownloadHHKan(
 		res["message"] = "好好看磁力已提交 115 离线下载，等待媒体入库"
 	}
 	if res["dry_run"] != true {
-		if markRequestPending && tmdbID > 0 && s.markRequestPending != nil {
-			if mErr := s.markRequestPending(r.Context(), tmdbID, season); mErr == nil {
-				res["request_marked_waiting"] = true
-			}
-		}
-		_, _ = s.CreateTransferMark(r.Context(), CreateTransferMarkRequest{
-			ResourceKey:   slug,
-			ResourceTitle: displayTitle,
-			SeriesName:    searchKeyword,
-			SeasonNumber:  season,
-			Status:        "transferred",
-		})
+		s.persistTransferPostActions(r.Context(), resourceKey, displayTitle, searchKeyword, tmdbID, season, markRequestPending, res)
 		detail, _ := res["message"].(string)
 		s.sendTransferNotice(r.Context(), "好好看 115离线", displayTitle, searchKeyword, season, true, detail)
 	}

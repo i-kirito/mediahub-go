@@ -8,7 +8,7 @@
 {% block title %}资源求片与反馈大厅 - MediaHub{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/requests-admin.css?v=20261220-v211">
+<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-multisource-20261220-v2">
 <style>
     .ra-auto-cap-grid {
         display: grid;
@@ -1080,7 +1080,7 @@
     <!-- 11. 多源资源搜索弹窗（影巢 / 爱影 / 好好看 / TG） -->
     <div x-show="hdhiveModal.open" class="fixed inset-0 z-[100] flex items-end md:items-center justify-center p-0 md:p-4" x-cloak>
         <div x-show="hdhiveModal.open" x-transition.opacity @click="closeHDHiveModal()" class="ra-modal-backdrop"></div>
-        <div x-show="hdhiveModal.open" x-transition class="ra-modal-panel request-sheet w-full md:w-[760px]">
+        <div x-show="hdhiveModal.open" x-transition class="ra-modal-panel ra-modal-panel--multisource request-sheet w-full md:max-w-3xl">
             <div class="ra-modal-head">
                 <div class="min-w-0">
                     <h3 class="text-base font-extrabold text-gray-900 dark:text-white flex items-center gap-2">
@@ -1137,7 +1137,7 @@
                             <input type="radio" name="hdhive-resource" :disabled="hdhiveModal.isSubmitting" :value="res.index" :checked="hdhiveModal.selectedItems.includes(res.index)" @change="toggleHDHiveSelection(res.index)" class="w-4 h-4 mt-1 text-emerald-600 cursor-pointer">
                             <div class="flex-1 min-w-0">
                                 <div class="flex items-center gap-2 mb-1.5 min-w-0">
-                                    <span class="shrink-0 px-2 py-0.5 rounded-md text-[10px] font-black tracking-wide" :class="res.source_badge_class" x-text="res.source_badge"></span>
+                                    <span :class="res.source_badge_class" x-text="res.source_badge"></span>
                                     <div class="font-bold text-sm text-gray-900 dark:text-white truncate" x-text="res.ui_title"></div>
                                 </div>
                                 <div class="flex flex-wrap items-center gap-1.5 mb-1.5">
@@ -1150,7 +1150,7 @@
                                     <template x-if="res.ui_labels && res.ui_labels.includes('官方')">
                                         <span class="ra-status-pill ra-status-pill--pending ra-pill-xs">官方</span>
                                     </template>
-                                    <template x-for="label in (res.ui_labels || []).filter(l => l !== '免费' && l !== '官方' && !l.includes('积分'))" :key="label">
+                                    <template x-for="(label, lIdx) in (res.ui_labels || []).filter(l => l !== '免费' && l !== '官方' && !l.includes('积分'))" :key="lIdx + ':' + label">
                                         <span class="ra-tag-chip ra-tag-chip--indigo" x-text="label"></span>
                                     </template>
                                 </div>
@@ -1569,6 +1569,6 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v=20261220-v211"></script>
+<script src="/static/js/requests-admin.js?v={{ asset_version }}-multisource-20261220-v2"></script>
 <script src="/static/js/request-ai-assistant.js?v=request-ai-v1.1.2-multisource"></script>
 {% endblock %}

@@ -466,6 +466,10 @@ func run() error {
 	if strings.TrimSpace(cfg.AppVersion) == "" {
 		cfg.AppVersion = version
 	}
+	assetVer := cfg.AppVersion
+	if c := strings.TrimSpace(commit); c != "" && c != "dev" {
+		assetVer = cfg.AppVersion + "-" + c
+	}
 	templateEngine := web.NewTemplateEngine(web.TemplateEngineOptions{
 		TemplateDirs:    templateDirs,
 		EmbyLinkBase:    cfg.EmbyPublicURL,
@@ -473,6 +477,7 @@ func run() error {
 		EmbyLinkStyle:   string(mediaLinkStyle),
 		MediaServerName: mediaServerName,
 		AppVersion:      cfg.AppVersion,
+		AssetVersion:    assetVer,
 		ChangelogPaths:  changelogPaths,
 	})
 

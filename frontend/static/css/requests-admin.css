@@ -1389,8 +1389,47 @@ html.dark .ra-act-btn--solid-emerald:hover:not(:disabled) {
 
 .request-sheet { max-height: 92vh; max-height: min(92dvh, 800px); overscroll-behavior: contain; }
 .request-sheet-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-bottom: max(1.25rem, env(safe-area-inset-bottom)); }
+.ra-modal-panel--multisource {
+    width: 100%;
+    max-width: 760px;
+}
+@media (min-width: 768px) {
+    .ra-modal-panel--multisource {
+        width: min(760px, calc(100vw - 32px), calc(100vw / var(--ep-zoom, 1) - 32px));
+    }
+}
 @media (max-width: 767px) {
     .request-sheet { height: 92vh; height: min(92dvh, 800px); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+}
+
+/* Multi-source resource search badges & solid amber filter tab */
+.ra-source-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    line-height: 1.4;
+    flex-shrink: 0;
+}
+.ra-source-badge--hdhive { background-color: rgba(16, 185, 129, 0.14); color: #047857; }
+html.dark .ra-source-badge--hdhive { background-color: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+.ra-source-badge--aiying { background-color: rgba(139, 92, 246, 0.14); color: #6d28d9; }
+html.dark .ra-source-badge--aiying { background-color: rgba(139, 92, 246, 0.22); color: #c4b5fd; }
+.ra-source-badge--hhkan { background-color: rgba(245, 158, 11, 0.16); color: #b45309; }
+html.dark .ra-source-badge--hhkan { background-color: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+.ra-source-badge--tg { background-color: rgba(14, 165, 233, 0.15); color: #0369a1; }
+html.dark .ra-source-badge--tg { background-color: rgba(14, 165, 233, 0.22); color: #7dd3fc; }
+.ra-act-btn--solid-amber {
+    background-color: #d97706;
+    border-color: #d97706;
+    color: #ffffff;
+}
+.ra-act-btn--solid-amber:hover {
+    background-color: #b45309;
+    border-color: #b45309;
 }
 
 /* Floating Bottom Batch Bar */

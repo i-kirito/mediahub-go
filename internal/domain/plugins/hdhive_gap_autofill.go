@@ -244,19 +244,23 @@ func (s *Service) TransferHDHiveManualWithMediaType(ctx context.Context, slug, t
 		if passcode == "" {
 			passcode = strings.TrimSpace(u.Query().Get("pwd"))
 		}
-		categoryLeaf := ""
-		targetPath := ""
-		switch strings.ToLower(strings.TrimSpace(mediaType)) {
-		case "movie", "movies", "电影":
-			categoryLeaf = "电影"
-			targetPath = "/115转存/电影"
-		case "tv", "series", "show", "剧集", "电视剧":
-			categoryLeaf = "剧集"
-			targetPath = "/115转存/剧集"
+		categoryLeaf := Cloud115CategoryLeaf(mediaType)
+		basePath := strings.TrimRight(strings.TrimSpace(s.configString(ctx, "quark115", "target_path", "/115转存")), "/")
+		if basePath == "" {
+			basePath = "/115转存"
+		}
+		targetPath := basePath
+		if categoryLeaf != "" {
+			targetPath = basePath + "/" + categoryLeaf
+		}
+		qTargetCID := strings.TrimSpace(targetCID)
+		if qTargetCID == "" && categoryLeaf != "" {
+			qTargetCID, _ = s.ResolveCloud115CategoryCID(ctx, "", mediaType)
 		}
 		job, qErr := s.SubmitQuark115Job(ctx, QuarkSubmitRequest{
 			ShareURL:   u.String(),
 			Passcode:   passcode,
+			TargetCID:  qTargetCID,
 			TargetPath: targetPath,
 			SeriesName: title,
 			DryRun:     &effectiveDryRun,
@@ -274,8 +278,13 @@ func (s *Service) TransferHDHiveManualWithMediaType(ctx context.Context, slug, t
 			}
 			return nil, errors.New(errMsg)
 		}
+		if !job.DryRun && (job.TotalItems == 0 || job.ProcessedItems == 0) {
+			return nil, errors.New("夸克分享未成功转存任何文件，请检查夸克 Cookie 与链接有效性")
+		}
 		msg := "影巢夸克资源已解锁并提交夸克转存插件处理，等待媒体入库"
-		if categoryLeaf != "" {
+		if job.DryRun {
+			msg = "模拟执行，未提交夸克转存"
+		} else if categoryLeaf != "" {
 			msg = "影巢夸克资源已解锁并通过夸克转存插件提交（" + categoryLeaf + "），等待媒体入库"
 		}
 		return map[string]any{
@@ -283,7 +292,8 @@ func (s *Service) TransferHDHiveManualWithMediaType(ctx context.Context, slug, t
 			"provider":    "quark115",
 			"pan_type":    "quark",
 			"slug":        slug,
-			"transferred": true,
+			"transferred": !job.DryRun,
+			"dry_run":     job.DryRun,
 			"target_cid":  job.TargetCID,
 			"category":    categoryLeaf,
 			"job":         job,

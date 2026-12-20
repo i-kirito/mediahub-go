@@ -15,7 +15,10 @@ import (
 	"mediahub-go/internal/domain/resources"
 )
 
-var tgQuarkURLRe = regexp.MustCompile(`https?://(?:www\.)?(?:pan\.quark\.cn|quark\.cn)/s/[A-Za-z0-9_-]+(?:\?[A-Za-z0-9_=&%-]+)?`)
+var (
+	tgQuarkURLRe     = regexp.MustCompile(`https?://(?:www\.)?(?:pan\.quark\.cn|quark\.cn)/s/[A-Za-z0-9_-]+(?:\?[A-Za-z0-9_=&%-]+)?`)
+	validSharePathRe = regexp.MustCompile(`^/s/[A-Za-z0-9_-]+/?$`)
+)
 
 // NewHHKanMultiSearcher exposes 好好看 (hhkan) BT resources as a resources.Searcher
 // for concurrent multi-source search in /requests_admin.
@@ -45,6 +48,9 @@ func NewHHKanMultiSearcher(svc *plugins.Service) resources.Searcher {
 		}
 		probed, _ := res["probed"].([]map[string]any)
 		wantNorm := normalizeBaseTitleKey(title)
+		mediaType := strings.ToLower(strings.TrimSpace(q.MediaType))
+		isTV := mediaType == "tv"
+		wantSeason := q.Season
 		out := make([]map[string]any, 0, limit)
 		seenSlug := make(map[string]struct{}, limit)
 
@@ -56,16 +62,22 @@ func NewHHKanMultiSearcher(svc *plugins.Service) resources.Searcher {
 			rowYear, _ := row["year"].(string)
 			rowType, _ := row["type"].(string)
 			rowEpisodes, _ := row["episodes"].(string)
-			if q.MediaType != "" && !hhkanTypeMatches(q.MediaType, rowType) {
+			if mediaType != "" && !hhkanTypeMatches(mediaType, rowType) {
 				continue
 			}
 			gotNorm := normalizeBaseTitleKey(rowTitle)
-			if wantNorm != "" && gotNorm != "" && !titlesMatchLoose(wantNorm, gotNorm) {
+			if wantNorm != "" && gotNorm != "" && !titlesMatchManual(wantNorm, gotNorm) {
 				continue
 			}
 			idx, _ := row["i"].(int)
+			vodID, _ := row["vodId"].(string)
 			btItems, _ := row["bt_items"].([]plugins.HHKanBTItem)
 			for _, b := range btItems {
+				if isTV && wantSeason > 0 {
+					if sNum, known := extractSeasonFromText(b.Name); known && sNum != wantSeason {
+						continue
+					}
+				}
 				slug := fmt.Sprintf("hhkan:%d:%d", idx, b.J)
 				if _, dup := seenSlug[slug]; dup {
 					continue
@@ -89,19 +101,20 @@ func NewHHKanMultiSearcher(svc *plugins.Service) resources.Searcher {
 					remarkParts = append(remarkParts, b.Name)
 				}
 				out = append(out, map[string]any{
-					"provider":        resources.HHKan,
-					"slug":            slug,
-					"idx":             idx,
-					"j":               b.J,
-					"magnet_id":       strings.TrimSpace(b.MagnetID),
-					"title":           displayTitle,
-					"share_size":      firstNonEmptyWeb(b.Size, "磁力资源"),
-					"pan_type":        "magnet",
-					"resource_kind":   "magnet",
-					"remark":          strings.Join(remarkParts, " · "),
-					"is_unlocked":     true,
-					"unlock_points":   0,
-					"validate_status": "valid",
+					"provider":         resources.HHKan,
+					"slug":             slug,
+					"vod_id":           strings.TrimSpace(vodID),
+					"idx":              idx,
+					"j":                b.J,
+					"magnet_id":        strings.TrimSpace(b.MagnetID),
+					"title":            displayTitle,
+					"share_size":       firstNonEmptyWeb(b.Size, "磁力资源"),
+					"pan_type":         "magnet",
+					"resource_kind":    "magnet",
+					"remark":           strings.Join(remarkParts, " · "),
+					"is_unlocked":      true,
+					"unlock_points":    0,
+					"validate_status":  "valid",
 					"video_resolution": extractResolutionTags(b.Name),
 				})
 				if len(out) >= limit {
@@ -123,26 +136,41 @@ func NewTGMultiSearcher(dbReader *sql.DB, svc *plugins.Service) resources.Search
 		return nil
 	}
 	return func(ctx context.Context, q resources.Query) ([]map[string]any, error) {
+		pluginDisabled := false
 		if svc != nil {
 			if def, err := svc.GetPlugin(ctx, "tg_channel_monitor"); err == nil && !def.Enabled {
-				// Still allow searching studio_tg_items if populated, unless both tables empty;
-				// fall through and return Disabled only when no rows exist.
-				items := searchTGMultiRows(ctx, dbReader, q)
-				if len(items) == 0 {
-					return nil, resources.Disabled
-				}
-				return items, nil
+				pluginDisabled = true
 			}
 		}
-		items := searchTGMultiRows(ctx, dbReader, q)
+		items, err := searchTGMultiRows(ctx, dbReader, q)
+		if err != nil {
+			return nil, err
+		}
 		if len(items) == 0 {
+			if pluginDisabled {
+				return nil, resources.Disabled
+			}
 			return nil, resources.NoMatch
 		}
 		return items, nil
 	}
 }
 
-func searchTGMultiRows(ctx context.Context, dbReader *sql.DB, q resources.Query) []map[string]any {
+func shareDedupeKey(panType, rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err == nil {
+		cleanPath := strings.TrimRight(strings.TrimSpace(u.Path), "/")
+		if cleanPath != "" {
+			return panType + ":" + cleanPath
+		}
+	}
+	return panType + ":" + strings.TrimSpace(rawURL)
+}
+
+func searchTGMultiRows(ctx context.Context, dbReader *sql.DB, q resources.Query) ([]map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 20
@@ -154,26 +182,44 @@ func searchTGMultiRows(ctx context.Context, dbReader *sql.DB, q resources.Query)
 		tmdbStr = strconv.FormatInt(tmdbID, 10)
 	}
 	mediaType := strings.ToLower(strings.TrimSpace(q.MediaType))
-	seenURL := make(map[string]struct{}, limit)
+	isTV := mediaType == "tv"
+	wantSeason := q.Season
+
+	seenIdx := make(map[string]map[string]any, limit)
 	exact := make([]map[string]any, 0, limit)
 	loose := make([]map[string]any, 0, limit)
 
 	appendRow := func(isExact bool, shareURL, passcode, panType, title, channel, size, key, remark string) {
 		shareURL = strings.TrimSpace(shareURL)
+		passcode = strings.TrimSpace(passcode)
 		if shareURL == "" {
 			return
 		}
-		if _, dup := seenURL[shareURL]; dup {
+		dKey := shareDedupeKey(panType, shareURL)
+		if existing, dup := seenIdx[dKey]; dup {
+			// Merge richer metadata (especially passcode / size from studio_tg_items) onto existing row.
+			if passcode != "" && strVal(existing["passcode"]) == "" {
+				existing["passcode"] = passcode
+				if curRem := strVal(existing["remark"]); !strings.Contains(curRem, "含提取码") {
+					if curRem != "" {
+						existing["remark"] = curRem + " · 含提取码"
+					} else {
+						existing["remark"] = "含提取码"
+					}
+				}
+			}
+			if size != "" && (strVal(existing["share_size"]) == "" || strVal(existing["share_size"]) == "网盘分享") {
+				existing["share_size"] = size
+			}
 			return
 		}
-		seenURL[shareURL] = struct{}{}
-		slug := "tg:" + firstNonEmptyWeb(key, shareURL)
+		slug := "tg:" + firstNonEmptyWeb(key, dKey)
 		row := map[string]any{
 			"provider":         resources.TGMonitor,
 			"slug":             slug,
 			"title":            firstNonEmptyWeb(title, q.Title, "TG 网盘分享"),
 			"share_url":        shareURL,
-			"passcode":         strings.TrimSpace(passcode),
+			"passcode":         passcode,
 			"channel":          strings.TrimSpace(channel),
 			"share_size":       firstNonEmptyWeb(size, "网盘分享"),
 			"pan_type":         panType,
@@ -187,6 +233,7 @@ func searchTGMultiRows(ctx context.Context, dbReader *sql.DB, q resources.Query)
 		if channel != "" {
 			row["user"] = map[string]any{"username": "@" + strings.TrimPrefix(channel, "@")}
 		}
+		seenIdx[dKey] = row
 		if isExact {
 			exact = append(exact, row)
 		} else {
@@ -194,12 +241,35 @@ func searchTGMultiRows(ctx context.Context, dbReader *sql.DB, q resources.Query)
 		}
 	}
 
-	// 1. Query tg_channel_monitor_state
-	if rows, err := dbReader.QueryContext(ctx, `
-		SELECT dedupe_key, channel, COALESCE(title,''), COALESCE(tmdb_id,''), COALESCE(season,0), COALESCE(episode,0), COALESCE(match_kind,''), COALESCE(share_url,'')
-		FROM tg_channel_monitor_state
-		WHERE share_url != ''
-		ORDER BY updated_at DESC, rowid DESC LIMIT 400`); err == nil {
+	seasonCompatible := func(gotSeason int, rowTitle string) bool {
+		if !isTV || wantSeason <= 0 {
+			return true
+		}
+		if gotSeason <= 0 {
+			if s2, ok := extractSeasonFromText(rowTitle); ok {
+				gotSeason = s2
+			}
+		}
+		if gotSeason > 0 && gotSeason != wantSeason {
+			return false
+		}
+		if wantSeason > 1 && gotSeason == 0 {
+			return false
+		}
+		return true
+	}
+
+	scanMonitor := func(query string, args []any) error {
+		rows, err := dbReader.QueryContext(ctx, query, args...)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if isMissingTableErr(err) {
+				return nil
+			}
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var key, channel, rTitle, rTMDB, rMatchKind, shareURL string
@@ -211,31 +281,71 @@ func searchTGMultiRows(ctx context.Context, dbReader *sql.DB, q resources.Query)
 			if u == "" {
 				continue
 			}
-			if mediaType == "movie" && (rSeason > 0 || rEpisode > 0 || strings.EqualFold(rMatchKind, "gap")) {
-				continue
+			parsedSeason, hasSeasonTag := extractSeasonFromText(rTitle)
+			if rSeason <= 0 && hasSeasonTag {
+				rSeason = parsedSeason
+			}
+			if mediaType == "movie" {
+				if rSeason > 0 || rEpisode > 0 || strings.EqualFold(rMatchKind, "gap") || isSingleEpisodeOnlyName(rTitle) {
+					continue
+				}
+			} else if isTV {
+				if !seasonCompatible(rSeason, rTitle) {
+					continue
+				}
 			}
 			rTMDB = strings.TrimSpace(rTMDB)
+			gotNorm := normalizeBaseTitleKey(rTitle)
 			if tmdbID > 0 && rTMDB != "" && rTMDB != "0" {
 				if rTMDB != tmdbStr {
+					continue
+				}
+				// Guard against Movie/TV TMDB ID namespace collisions when titles clearly diverge.
+				if wantNorm != "" && gotNorm != "" && !titlesMatchManual(wantNorm, gotNorm) {
 					continue
 				}
 				rem := buildTGRemark(channel, "", rSeason, rEpisode, "")
 				appendRow(true, u, "", panType, rTitle, channel, "", key, rem)
 				continue
 			}
-			gotNorm := normalizeBaseTitleKey(rTitle)
-			if wantNorm != "" && gotNorm != "" && titlesMatchLoose(wantNorm, gotNorm) {
+			if wantNorm != "" && gotNorm != "" && titlesMatchManual(wantNorm, gotNorm) {
 				rem := buildTGRemark(channel, "", rSeason, rEpisode, "")
 				appendRow(gotNorm == wantNorm, u, "", panType, rTitle, channel, "", key, rem)
 			}
 		}
+		return rows.Err()
 	}
 
-	// 2. Query studio_tg_items (TMDB targeted pass + recent 500 title pass)
-	scanStudio := func(query string, args []any, tmdbOnly bool) {
+	// 1a. Targeted TMDB lookup on tg_channel_monitor_state (no 400-row recency truncation)
+	if tmdbID > 0 {
+		if err := scanMonitor(`
+			SELECT dedupe_key, channel, COALESCE(title,''), COALESCE(tmdb_id,''), COALESCE(season,0), COALESCE(episode,0), COALESCE(match_kind,''), COALESCE(share_url,'')
+			FROM tg_channel_monitor_state
+			WHERE share_url != '' AND tmdb_id = ?
+			ORDER BY updated_at DESC, rowid DESC LIMIT 100`, []any{tmdbStr}); err != nil {
+			return nil, err
+		}
+	}
+	// 1b. Recent rows title pass
+	if err := scanMonitor(`
+		SELECT dedupe_key, channel, COALESCE(title,''), COALESCE(tmdb_id,''), COALESCE(season,0), COALESCE(episode,0), COALESCE(match_kind,''), COALESCE(share_url,'')
+		FROM tg_channel_monitor_state
+		WHERE share_url != ''
+		ORDER BY updated_at DESC, rowid DESC LIMIT 400`, nil); err != nil {
+		return nil, err
+	}
+
+	// 2. Query studio_tg_items (exact json_extract TMDB pass + recent 500 title pass)
+	scanStudio := func(query string, args []any, tmdbOnly bool) error {
 		rows, err := dbReader.QueryContext(ctx, query, args...)
 		if err != nil {
-			return
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if isMissingTableErr(err) {
+				return nil
+			}
+			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
@@ -273,6 +383,17 @@ func searchTGMultiRows(ctx context.Context, dbReader *sql.DB, q resources.Query)
 			if pSeason <= 0 {
 				pSeason = int(int64Val(nestedAny(p, "parsed", "season")))
 			}
+			if pSeason <= 0 {
+				if s2, ok := extractSeasonFromText(pTitle); ok {
+					pSeason = s2
+				}
+			}
+			if mediaType == "movie" && (pSeason > 0 || isSingleEpisodeOnlyName(pTitle)) {
+				continue
+			}
+			if isTV && !seasonCompatible(pSeason, pTitle) {
+				continue
+			}
 			pSize := firstNonEmptyWeb(strVal(p["size"]), nestedStr(p, "parsed", "size"))
 			extra := firstNonEmptyWeb(strVal(p["remark"]), nestedStr(p, "parsed", "quality"))
 			rem := buildTGRemark(channel, passcode, pSeason, 0, extra)
@@ -291,32 +412,48 @@ func searchTGMultiRows(ctx context.Context, dbReader *sql.DB, q resources.Query)
 			if gotNorm == "" {
 				gotNorm = normalizeBaseTitleKey(pTitle)
 			}
-			if wantNorm != "" && gotNorm != "" && titlesMatchLoose(wantNorm, gotNorm) {
+			if wantNorm != "" && gotNorm != "" && titlesMatchManual(wantNorm, gotNorm) {
 				appendRow(gotNorm == wantNorm, u, passcode, panType, pTitle, channel, pSize, shareKey, rem)
 			}
 		}
+		return rows.Err()
 	}
 
 	if tmdbID > 0 {
-		scanStudio(`
+		if err := scanStudio(`
 			SELECT channel, COALESCE(share_key, id, ''), payload
 			FROM studio_tg_items
-			WHERE payload != '' AND payload LIKE ?
+			WHERE payload != ''
+			  AND (
+				CAST(json_extract(payload, '$.media.tmdb_id') AS TEXT) = ?
+				OR CAST(json_extract(payload, '$.tmdb_match.id') AS TEXT) = ?
+			  )
 			ORDER BY updated_at DESC, created_at DESC LIMIT 120`,
-			[]any{"%" + tmdbStr + "%"}, true)
+			[]any{tmdbStr, tmdbStr}, true); err != nil {
+			return nil, err
+		}
 	}
-	scanStudio(`
+	if err := scanStudio(`
 		SELECT channel, COALESCE(share_key, id, ''), payload
 		FROM studio_tg_items
 		WHERE payload != ''
 		ORDER BY updated_at DESC, created_at DESC LIMIT 500`,
-		nil, false)
+		nil, false); err != nil {
+		return nil, err
+	}
 
 	merged := append(exact, loose...)
 	if len(merged) > limit {
 		merged = merged[:limit]
 	}
-	return merged
+	return merged, nil
+}
+
+func isMissingTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "no such table")
 }
 
 func extractTGShareURL(raw string) (string, string) {
@@ -348,17 +485,18 @@ func buildTGRemark(channel, passcode string, season, episode int, extra string) 
 	return strings.Join(parts, " · ")
 }
 
-func titlesMatchLoose(want, got string) bool {
+// titlesMatchManual requires exact normalized equality, or allows a longer candidate
+// title to contain a >=3-char target title (e.g. "沙丘2" matching "沙丘2 2160p" without
+// matching "沙丘", and preventing short titles like "英雄" matching "射雕英雄传").
+func titlesMatchManual(want, got string) bool {
 	if want == "" || got == "" {
 		return false
 	}
 	if want == got {
 		return true
 	}
-	if len([]rune(want)) >= 2 && strings.Contains(got, want) {
-		return true
-	}
-	if len([]rune(got)) >= 2 && strings.Contains(want, got) {
+	wantRunes := []rune(want)
+	if len(wantRunes) >= 3 && strings.HasPrefix(got, want) {
 		return true
 	}
 	return false
@@ -405,14 +543,14 @@ func NewTGShareTransferer(svc *plugins.Service) func(ctx context.Context, shareU
 			return nil, errors.New("缺少 TG 分享链接")
 		}
 		u, err := url.Parse(raw)
-		if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") {
+		if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") || !validSharePathRe.MatchString(u.Path) {
 			return nil, errors.New("无效的网盘分享链接")
 		}
 		host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-		effectiveDry := dryRun || svc.IsCloud115DryRun(ctx)
 
 		switch host {
 		case "115.com", "115cdn.com", "anxia.com":
+			effectiveDry := dryRun || svc.IsCloud115DryRun(ctx)
 			tr, tErr := svc.TransferCloud115Link(ctx, plugins.Cloud115TransferRequest{
 				ShareURL:  u.String(),
 				Passcode:  strings.TrimSpace(passcode),
@@ -423,20 +561,21 @@ func NewTGShareTransferer(svc *plugins.Service) func(ctx context.Context, shareU
 			if tErr != nil {
 				return nil, tErr
 			}
-			if !effectiveDry && tr["transferred"] != true {
+			actualDry := effectiveDry || tr["dry_run"] == true
+			if !actualDry && tr["transferred"] != true {
 				return nil, errors.New("115 未确认转存成功")
 			}
 			cat := plugins.Cloud115CategoryLeaf(mediaType)
 			msg := "TG 频道 115 分享已转存" + categoryParen(cat) + "，等待媒体入库"
-			if effectiveDry {
+			if actualDry {
 				msg = "模拟执行，未提交 115"
 			}
 			return map[string]any{
 				"status":      "success",
 				"provider":    resources.TGMonitor,
 				"pan_type":    "115",
-				"transferred": !effectiveDry,
-				"dry_run":     effectiveDry,
+				"transferred": !actualDry,
+				"dry_run":     actualDry,
 				"target_cid":  tr["target_cid"],
 				"category":    cat,
 				"data":        map[string]any{"status": "transferred", "transfer": tr},
@@ -449,17 +588,32 @@ func NewTGShareTransferer(svc *plugins.Service) func(ctx context.Context, shareU
 				pwd = firstNonEmptyWeb(strings.TrimSpace(u.Query().Get("password")), strings.TrimSpace(u.Query().Get("pwd")))
 			}
 			cat := plugins.Cloud115CategoryLeaf(mediaType)
-			targetPath := ""
-			if cat != "" {
-				targetPath = "/115转存/" + cat
+			basePath := "/115转存"
+			if cfg, cErr := svc.GetPluginConfig(ctx, "quark115"); cErr == nil {
+				if v, ok := cfg.Config["target_path"].(string); ok && strings.TrimSpace(v) != "" {
+					basePath = strings.TrimRight(strings.TrimSpace(v), "/")
+				}
 			}
-			job, qErr := svc.SubmitQuark115Job(ctx, plugins.QuarkSubmitRequest{
+			targetPath := basePath
+			if cat != "" {
+				targetPath = basePath + "/" + cat
+			}
+			qTargetCID := strings.TrimSpace(targetCID)
+			if qTargetCID == "" && cat != "" {
+				qTargetCID, _ = svc.ResolveCloud115CategoryCID(ctx, "", mediaType)
+			}
+			req := plugins.QuarkSubmitRequest{
 				ShareURL:   u.String(),
 				Passcode:   pwd,
+				TargetCID:  qTargetCID,
 				TargetPath: targetPath,
 				SeriesName: strings.TrimSpace(title),
-				DryRun:     &effectiveDry,
-			})
+			}
+			if dryRun {
+				dr := true
+				req.DryRun = &dr
+			}
+			job, qErr := svc.SubmitQuark115Job(ctx, req)
 			if qErr != nil {
 				if errors.Is(qErr, plugins.ErrPluginDisabled) {
 					return nil, errors.New("夸克转存插件（quark115）未启用，请先在插件中心开启")
@@ -469,16 +623,20 @@ func NewTGShareTransferer(svc *plugins.Service) func(ctx context.Context, shareU
 			if job.Status == "failed" {
 				return nil, fmt.Errorf("TG 夸克转存失败：%s", firstNonEmptyWeb(job.LastError, "请检查夸克 Cookie 与链接"))
 			}
+			if !job.DryRun && (job.TotalItems == 0 || job.ProcessedItems == 0) {
+				return nil, errors.New("TG 夸克分享未成功转存任何文件，请检查夸克 Cookie 与提取码")
+			}
 			msg := "TG 频道夸克分享已提交转存 115" + categoryParen(cat) + "，等待媒体入库"
-			if effectiveDry {
+			if job.DryRun {
 				msg = "模拟执行，未提交夸克转存"
 			}
 			return map[string]any{
 				"status":      "success",
 				"provider":    resources.TGMonitor,
 				"pan_type":    "quark",
-				"transferred": !effectiveDry,
-				"dry_run":     effectiveDry,
+				"transferred": !job.DryRun,
+				"dry_run":     job.DryRun,
+				"target_cid":  job.TargetCID,
 				"category":    cat,
 				"data":        map[string]any{"status": "transferred", "quark_job": job},
 				"message":     msg,

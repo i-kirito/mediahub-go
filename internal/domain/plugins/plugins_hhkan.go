@@ -190,12 +190,22 @@ func (s *Service) HHKanSearchWithBT(ctx context.Context, query string, limit, pr
 	}
 	probed := make([]map[string]any, 0, probeMax)
 	withBT := 0
+	probeErrCount := 0
+	var lastProbeErr error
 	for k := 0; k < probeMax; k++ {
+		if err := ctx.Err(); err != nil {
+			if withBT == 0 {
+				return nil, err
+			}
+			break
+		}
 		it := rawItems[k]
 		entry := map[string]any{
 			"i":        it.I,
 			"vodId":    it.VodID,
 			"title":    it.Title,
+			"year":     it.Year,
+			"episodes": it.Episodes,
 			"type":     it.Type,
 			"rating":   it.Rating,
 			"has_bt":   false,
@@ -219,9 +229,14 @@ func (s *Service) HHKanSearchWithBT(ctx context.Context, query string, limit, pr
 				withBT++
 			}
 		} else if err != nil {
+			probeErrCount++
+			lastProbeErr = err
 			entry["error"] = err.Error()
 		}
 		probed = append(probed, entry)
+	}
+	if probeMax > 0 && withBT == 0 && probeErrCount == len(probed) && lastProbeErr != nil {
+		return nil, lastProbeErr
 	}
 	out := map[string]any{
 		"status":         "success",

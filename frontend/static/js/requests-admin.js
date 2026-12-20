@@ -793,6 +793,7 @@ document.addEventListener('keydown', event => {
             hdhiveResourceStates: {},
             hdhivePollTimer: null,
             hdhivePollSeq: 0,
+            hdhiveSearchAbort: null,
             timelineModal: { open: false, loading: false, item: null, events: [] },
 
             // 🔔 Confirm 确认框状态
@@ -854,6 +855,8 @@ document.addEventListener('keydown', event => {
             destroy() {
                 this._destroyed = true;
                 if (this.requestAbort) this.requestAbort.abort();
+                if (this.hdhiveSearchAbort) this.hdhiveSearchAbort.abort();
+                clearTimeout(this.hdhivePollTimer);
                 clearTimeout(this.searchTimer);
                 window.AppRuntime?.stopPoll('requests-admin.current-view');
                 if (this._visibilityHandler) document.removeEventListener('visibilitychange', this._visibilityHandler);
@@ -2217,12 +2220,40 @@ document.addEventListener('keydown', event => {
                 await this._runMultiSourceSearch(modal.targetItem, modal);
             },
 
+            _parseEpisodeList(raw) {
+                if (Array.isArray(raw)) {
+                    return Array.from(new Set(raw.map(Number).filter(n => Number.isInteger(n) && n > 0)));
+                }
+                const text = String(raw || '').trim();
+                if (!text) return [];
+                const out = [];
+                for (const part of text.split(/[,，\s]+/)) {
+                    const m = part.match(/^(\d+)\s*[-~～]\s*(\d+)$/);
+                    if (m) {
+                        const a = Number(m[1]), b = Number(m[2]);
+                        if (a > 0 && b >= a && (b - a) <= 200) {
+                            for (let n = a; n <= b; n++) out.push(n);
+                        }
+                    } else {
+                        const n = Number(part);
+                        if (Number.isInteger(n) && n > 0) out.push(n);
+                    }
+                }
+                return Array.from(new Set(out));
+            },
+
             async _runMultiSourceSearch(item, modal) {
+                if (this.hdhiveSearchAbort) {
+                    try { this.hdhiveSearchAbort.abort(); } catch (_) {}
+                }
+                const controller = new AbortController();
+                this.hdhiveSearchAbort = controller;
                 const mediaType = modal.targetMediaType || this.normalizeHDHiveMediaType(item);
                 try {
                     const res = await fetch('/api/manage/requests/resources/search', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                        signal: controller.signal,
                         body: JSON.stringify({
                             mode: 'all',
                             providers: ['hdhive', 'aiying', 'hhkan', 'tg_monitor'],
@@ -2230,7 +2261,7 @@ document.addEventListener('keydown', event => {
                             tmdb_id: Number(item.tmdb_id || 0),
                             media_type: mediaType,
                             season: modal.targetSeason,
-                            episodes: Array.isArray(item.episodes) ? item.episodes.map(Number).filter(Number.isInteger) : [],
+                            episodes: this._parseEpisodeList(item.episodes),
                             limit: 20
                         })
                     });
@@ -2264,24 +2295,24 @@ document.addEventListener('keydown', event => {
                         let panToneClass = isQuark ? 'text-sky-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400';
                         let panIconClass = 'fa-cloud';
                         let sourceBadge = '影巢';
-                        let sourceBadgeClass = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+                        let sourceBadgeClass = 'ra-source-badge ra-source-badge--hdhive';
 
                         if (isAiying) {
                             sourceBadge = '爱影';
-                            sourceBadgeClass = 'bg-violet-500/15 text-violet-700 dark:text-violet-300';
+                            sourceBadgeClass = 'ra-source-badge ra-source-badge--aiying';
                             panLabel = r.resource_kind === 'ed2k' ? '爱影 ED2K' : '爱影 115';
                             panTag = r.resource_kind === 'ed2k' ? 'ED2K' : '115';
                             panToneClass = 'text-violet-600 dark:text-violet-400';
                         } else if (isMagnet) {
                             sourceBadge = '好好看';
-                            sourceBadgeClass = 'bg-amber-500/15 text-amber-700 dark:text-amber-300';
+                            sourceBadgeClass = 'ra-source-badge ra-source-badge--hhkan';
                             panLabel = '磁力 → 115 离线';
                             panTag = '磁力';
                             panToneClass = 'text-amber-600 dark:text-amber-400';
                             panIconClass = 'fa-magnet';
                         } else if (isTG) {
                             sourceBadge = 'TG';
-                            sourceBadgeClass = 'bg-sky-500/15 text-sky-700 dark:text-sky-300';
+                            sourceBadgeClass = 'ra-source-badge ra-source-badge--tg';
                             panLabel = isQuark ? 'TG 夸克分享' : 'TG 115分享';
                             panTag = isQuark ? '夸克' : '115';
                             panToneClass = 'text-sky-600 dark:text-sky-400';
@@ -2301,6 +2332,7 @@ document.addEventListener('keydown', event => {
                         }
                         if (Array.isArray(r.video_resolution)) labels.push(...r.video_resolution);
                         if (Array.isArray(r.source)) labels.push(...r.source);
+                        const dedupedLabels = Array.from(new Set(labels.map(v => String(v || '').trim()).filter(Boolean)));
 
                         return {
                             index: index,
@@ -2329,7 +2361,7 @@ document.addEventListener('keydown', event => {
                                 is_unlocked: r.is_unlocked,
                                 unlock_points: r.unlock_points
                             },
-                            ui_labels: labels.filter(Boolean),
+                            ui_labels: dedupedLabels,
                             slug: r.slug,
                             magnet_id: r.magnet_id || '',
                             idx: r.idx,
@@ -2340,16 +2372,16 @@ document.addEventListener('keydown', event => {
                             extracted_tags: [panTag],
                             is_hdhive: provider === 'hdhive',
                             media_url: r.media_url || '',
-                            media_slug: r.media_slug || '',
-                            _raw: r
+                            media_slug: r.media_slug || ''
                         };
                     });
 
-                    const mediaPage = resources.find(r => r.media_url || r.media_slug);
+                    const mediaPage = resources.find(r => (r.provider === 'hdhive' || !r.provider) && (r.media_url || r.media_slug));
                     if (mediaPage) {
                         item.hdhive_media_url = mediaPage.media_url || '';
                         item.hdhive_media_slug = mediaPage.media_slug || '';
-                        await this.persistHDHiveLink(item, mediaType).catch(error => {
+                        // Async non-blocking persist so results render immediately
+                        this.persistHDHiveLink(item, mediaType).catch(error => {
                             console.warn('[HDHive] link persistence failed', error);
                         });
                     }
@@ -2361,10 +2393,13 @@ document.addEventListener('keydown', event => {
                     }
                     this.refreshHDHiveResourceStates();
                 } catch (e) {
+                    if (e?.name === 'AbortError') return;
                     if (this.hdhiveModal !== modal || !modal.open) return;
                     this.showToast('搜索请求失败', 'error');
+                } finally {
+                    if (this.hdhiveSearchAbort === controller) this.hdhiveSearchAbort = null;
+                    if (this.hdhiveModal === modal) modal.isLoading = false;
                 }
-                modal.isLoading = false;
             },
 
             hdhiveProviderTabs() {
@@ -2383,7 +2418,7 @@ document.addEventListener('keydown', event => {
                 const defs = [
                     { key: 'hdhive', label: '影巢', activeClass: 'ra-act-btn--solid-emerald' },
                     { key: 'aiying', label: '爱影', activeClass: 'ra-act-btn--solid-indigo' },
-                    { key: 'hhkan', label: '好好看', activeClass: 'ra-act-btn--amber' },
+                    { key: 'hhkan', label: '好好看', activeClass: 'ra-act-btn--solid-amber' },
                     { key: 'tg_monitor', label: 'TG', activeClass: 'ra-act-btn--solid-blue' },
                 ];
                 return defs.map(d => {
@@ -2416,6 +2451,10 @@ document.addEventListener('keydown', event => {
             },
 
             closeHDHiveModal() {
+                if (this.hdhiveSearchAbort) {
+                    try { this.hdhiveSearchAbort.abort(); } catch (_) {}
+                    this.hdhiveSearchAbort = null;
+                }
                 this.hdhiveModal.open = false;
                 this.folderModal.open = false;
                 clearTimeout(this.hdhivePollTimer);
@@ -2529,7 +2568,6 @@ document.addEventListener('keydown', event => {
                     const payload = {
                         slug: resource.slug,
                         source: resource.provider,
-                        result: resource,
                         magnet_id: resource.magnet_id || '',
                         idx: resource.idx,
                         j: resource.j,
