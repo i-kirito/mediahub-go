@@ -2782,65 +2782,48 @@ func (a *EmbyCommunityAdapter) LookupByTMDB(ctx context.Context, mediaType strin
 	case "tv", "series":
 		includeTypes = []string{"Series"}
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	queryCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	items, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
-		IncludeTypes: includeTypes,
-		Recursive:    true,
-		Limit:        500,
-		Fields:       "ProviderIds,ParentId",
+		IncludeTypes:        includeTypes,
+		Recursive:           true,
+		AnyProviderIdEquals: "tmdb." + wantID,
+		Limit:               50,
+		Fields:              "ProviderIds,ParentId",
 	})
 	if err != nil {
 		return nil, err
 	}
 	for _, it := range items {
-		if extractEmbyTMDBID(it.ProviderIDs) == wantID {
-			link := &community.LibraryLink{
-				TMDBID:    tmdbID,
-				Season:    season,
-				MediaType: strings.ToLower(it.Type),
-				ItemID:    it.ID,
-				Title:     it.Name,
-				Exists:    true,
+		if strings.EqualFold(it.LocationType, "Virtual") {
+			continue
+		}
+		if extractEmbyTMDBID(it.ProviderIDs) != wantID {
+			continue
+		}
+		if strings.EqualFold(it.Type, "Series") && season > 0 && it.ID != "" {
+			seasons, sErr := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
+				ParentID:     it.ID,
+				IncludeTypes: []string{"Season"},
+				Limit:        100,
+				Fields:       "ProviderIds",
+			})
+			if sErr == nil && len(seasons) > 0 {
+				matchedSeason := false
+				for _, s := range seasons {
+					if !strings.EqualFold(s.LocationType, "Virtual") && s.IndexNumber == season {
+						matchedSeason = true
+						break
+					}
+				}
+				if !matchedSeason {
+					continue
+				}
 			}
-			if a.embyLinkBase != "" && it.ID != "" {
-				link.EmbyURL = a.communityItemURL(it.ID, it.Type)
-			}
-			return link, nil
 		}
-	}
-	return &community.LibraryLink{TMDBID: tmdbID, Season: season, Exists: false}, nil
-}
-
-const embyLibraryLinksCacheTTL = 5 * time.Minute
-
-func (a *EmbyCommunityAdapter) fetchLibraryLinksSnapshot(ctx context.Context) (map[int64]community.LibraryLink, error) {
-	queryCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	items, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
-		IncludeTypes: []string{"Movie", "Series"},
-		Recursive:    true,
-		Limit:        500,
-		Fields:       "ProviderIds,ParentId",
-	})
-	if err != nil {
-		return nil, err
-	}
-	byTMDB := make(map[int64]community.LibraryLink, len(items))
-	for _, it := range items {
-		tidStr := extractEmbyTMDBID(it.ProviderIDs)
-		if tidStr == "" {
-			continue
-		}
-		tid, parseErr := strconv.ParseInt(tidStr, 10, 64)
-		if parseErr != nil || tid <= 0 {
-			continue
-		}
-		if _, exists := byTMDB[tid]; exists {
-			continue
-		}
-		link := community.LibraryLink{
-			TMDBID:    tid,
+		link := &community.LibraryLink{
+			TMDBID:    tmdbID,
+			Season:    season,
 			MediaType: strings.ToLower(it.Type),
 			ItemID:    it.ID,
 			Title:     it.Name,
@@ -2849,7 +2832,68 @@ func (a *EmbyCommunityAdapter) fetchLibraryLinksSnapshot(ctx context.Context) (m
 		if a.embyLinkBase != "" && it.ID != "" {
 			link.EmbyURL = a.communityItemURL(it.ID, it.Type)
 		}
-		byTMDB[tid] = link
+		a.libCacheMu.Lock()
+		if a.libCacheByTMDB != nil {
+			a.libCacheByTMDB[tmdbID] = *link
+		}
+		a.libCacheMu.Unlock()
+		return link, nil
+	}
+	return &community.LibraryLink{TMDBID: tmdbID, Season: season, Exists: false}, nil
+}
+
+const embyLibraryLinksCacheTTL = 5 * time.Minute
+
+func (a *EmbyCommunityAdapter) fetchLibraryLinksSnapshot(ctx context.Context) (map[int64]community.LibraryLink, error) {
+	queryCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	const pageSize = 1000
+	const maxItems = 25000
+	byTMDB := make(map[int64]community.LibraryLink, 2048)
+	for start := 0; start < maxItems; start += pageSize {
+		items, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
+			IncludeTypes: []string{"Movie", "Series"},
+			Recursive:    true,
+			StartIndex:   start,
+			Limit:        pageSize,
+			Fields:       "ProviderIds,ParentId",
+		})
+		if err != nil {
+			if start == 0 {
+				return nil, err
+			}
+			break
+		}
+		for _, it := range items {
+			if strings.EqualFold(it.LocationType, "Virtual") {
+				continue
+			}
+			tidStr := extractEmbyTMDBID(it.ProviderIDs)
+			if tidStr == "" {
+				continue
+			}
+			tid, parseErr := strconv.ParseInt(tidStr, 10, 64)
+			if parseErr != nil || tid <= 0 {
+				continue
+			}
+			if _, exists := byTMDB[tid]; exists {
+				continue
+			}
+			link := community.LibraryLink{
+				TMDBID:    tid,
+				MediaType: strings.ToLower(it.Type),
+				ItemID:    it.ID,
+				Title:     it.Name,
+				Exists:    true,
+			}
+			if a.embyLinkBase != "" && it.ID != "" {
+				link.EmbyURL = a.communityItemURL(it.ID, it.Type)
+			}
+			byTMDB[tid] = link
+		}
+		if len(items) < pageSize {
+			break
+		}
 	}
 	a.libCacheMu.Lock()
 	a.libCacheByTMDB = byTMDB

@@ -723,6 +723,7 @@ func (s *Service) consumeFBZLibraryArrivals(ctx context.Context, arrivals <-chan
 		case <-ctx.Done():
 			return
 		case key := <-arrivals:
+			s.reconcileLibraryArrivalRequests(ctx, key.mediaType, key.tmdbID, key.title)
 			_, err := s.runFBZSync(ctx, false, "webhook", key)
 			s.fbzSync.mu.Lock()
 			delete(s.fbzSync.pendingArrivals, key)

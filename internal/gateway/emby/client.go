@@ -79,8 +79,9 @@ type ItemQueryOptions struct {
 	Recursive       bool
 	StartIndex      int
 	Limit           int
-	SearchTerm      string
-	MinPremiereDate string
+	SearchTerm          string
+	AnyProviderIdEquals string
+	MinPremiereDate     string
 	MaxPremiereDate string
 	Fields          string
 	SortBy          string
@@ -818,6 +819,9 @@ func (c *HTTPClient) QueryItems(ctx context.Context, opts ItemQueryOptions) ([]M
 	}
 	if term := strings.TrimSpace(opts.SearchTerm); term != "" {
 		q.Set("SearchTerm", term)
+	}
+	if pid := strings.TrimSpace(opts.AnyProviderIdEquals); pid != "" {
+		q.Set("AnyProviderIdEquals", pid)
 	}
 	if minD := strings.TrimSpace(opts.MinPremiereDate); minD != "" {
 		q.Set("MinPremiereDate", minD)

@@ -839,13 +839,18 @@ func (s *Service) handleAdminRequestRefreshEmby(w http.ResponseWriter, r *http.R
 	}
 	inLibrary := link != nil && link.Exists
 	if inLibrary && s.store != nil && s.store.hasSQL() {
-		nowStr := formatSQLiteTime(s.nowFn())
-		s.store.writeMu.Lock()
-		_, _ = s.store.writer.ExecContext(r.Context(),
-			`UPDATE media_requests SET status = 2, updated_at = ? WHERE tmdb_id = ? AND season = ? AND status IN (0, 1, 4, 7)`,
-			nowStr, tmdbID, season,
-		)
-		s.store.writeMu.Unlock()
+		reqObj, found := s.findRequestByTMDBSeason(r.Context(), tmdbID, season)
+		if found && reqObj != nil {
+			s.completeRequestInLibrary(r.Context(), *reqObj, link, "admin_refresh_emby")
+		} else {
+			nowStr := formatSQLiteTime(s.nowFn())
+			s.store.writeMu.Lock()
+			_, _ = s.store.writer.ExecContext(r.Context(),
+				`UPDATE media_requests SET status = 2, updated_at = ? WHERE tmdb_id = ? AND season = ? AND status IN (0, 1, 4, 7)`,
+				nowStr, tmdbID, season,
+			)
+			s.store.writeMu.Unlock()
+		}
 	}
 	dataObj := map[string]any{
 		"found":    inLibrary,
