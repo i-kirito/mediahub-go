@@ -175,6 +175,14 @@ func (s *Service) annotateFBZRequests(ctx context.Context, items []MediaRequest)
 	}
 }
 
+func (s *Service) hasOwnedFBZRequest(ctx context.Context, item *MediaRequest) bool {
+	if item == nil || !s.store.hasSQL() || item.TMDBID <= 0 {
+		return false
+	}
+	states, err := s.readFBZRequests(ctx, "WHERE tmdb_id=? AND ticket_season=? AND "+fbzOwnedTicket, item.TMDBID, item.Season)
+	return err == nil && len(states) > 0
+}
+
 var errFBZMirror = errors.New("FBZ 工单回写未完全更新")
 
 func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, input UpdateRequestStatusInput) (*MediaRequest, error) {
@@ -207,11 +215,9 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 	if len(states) == 0 {
 		return s.UpdateRequestStatus(ctx, rawID, input)
 	}
-	cfg, err := s.fbzConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !cfg.Enabled || s.fbzDryRun(ctx) {
+	// Explicit admin actions (approve/reject/finish) on already-synced FBZ tickets
+	// must still mirror back to FBZ even when periodic background FBZ sync is off.
+	if s.fbzDryRun(ctx) {
 		return s.UpdateRequestStatus(ctx, rawID, input)
 	}
 	ctx, end, err := s.beginFBZOperation(ctx, false)

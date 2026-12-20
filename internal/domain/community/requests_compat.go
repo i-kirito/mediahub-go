@@ -431,6 +431,7 @@ func (s *Service) handleAdminRequestsBatch(w http.ResponseWriter, r *http.Reques
 	updated := 0
 	deleted := 0
 	fbzFailures := 0
+	autoEnqueued := 0
 	for _, rawID := range targets {
 		if action == "delete" || action == "remove" {
 			if err := s.deleteRequestCompat(r.Context(), rawID); err == nil {
@@ -463,6 +464,17 @@ func (s *Service) handleAdminRequestsBatch(w http.ResponseWriter, r *http.Reques
 			AssigneeName: actorName,
 		}); err == nil {
 			updated++
+			if targetStatus == RequestStatusApproved && item != nil {
+				// FBZ 批准求片进入完整自动搜片流程（影巢/爱影/好好看/TG -> MP 兜底）；
+				// 非 FBZ 卡片主按钮为「推给 MP」，直接走 MoviePilot 订阅队列。
+				dispatchMode := autoDispatchModeMPOnly
+				if s.hasOwnedFBZRequest(r.Context(), item) {
+					dispatchMode = ""
+				}
+				if _, created, jErr := s.enqueueAutoDispatchRequest(r.Context(), *item, "admin_approve", dispatchMode, true); jErr == nil && created {
+					autoEnqueued++
+				}
+			}
 		} else if item != nil || errors.Is(err, errFBZSyncBusy) || errors.Is(err, errFBZMirror) {
 			if item != nil {
 				updated++
@@ -470,20 +482,28 @@ func (s *Service) handleAdminRequestsBatch(w http.ResponseWriter, r *http.Reques
 			fbzFailures++
 		}
 	}
+	if autoEnqueued > 0 {
+		s.WakeAutoDispatcher()
+	}
 	if fbzFailures > 0 {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"status": "error", "message": fmt.Sprintf("更新 %d 条，删除 %d 条，%d 条操作需核对", updated, deleted, fbzFailures),
-			"updated": updated, "deleted": deleted,
+			"updated": updated, "deleted": deleted, "auto_enqueued": autoEnqueued,
 		})
 		return
 	}
 
+	msg := fmt.Sprintf("批量操作完成：更新 %d 条，删除 %d 条", updated, deleted)
+	if autoEnqueued > 0 && deleted == 0 {
+		msg = fmt.Sprintf("已批准 %d 条求片，已进入自动搜片/接单流程", autoEnqueued)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "success",
-		"message": fmt.Sprintf("批量操作完成：更新 %d 条，删除 %d 条", updated, deleted),
-		"updated": updated,
-		"deleted": deleted,
-		"action":  action,
+		"status":        "success",
+		"message":       msg,
+		"updated":       updated,
+		"deleted":       deleted,
+		"auto_enqueued": autoEnqueued,
+		"action":        action,
 	})
 }
 

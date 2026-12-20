@@ -661,3 +661,48 @@ func TestFBZSyncStatusBoundsItemsAndKeepsTotal(t *testing.T) {
 		t.Fatalf("status=%d total=%d count=%d", rec.Code, response.Total, len(response.Items))
 	}
 }
+
+func TestFBZManualApproveMirrorsWhenSyncDisabledAndEnqueuesAutoDispatch(t *testing.T) {
+	s, f, _ := newFBZSyncFixture(t)
+	ctx := context.Background()
+	f.requests = []emby.FBZRequest{fbzMovie("minotaur", "pending", 1316375)}
+	runFBZFixture(t, s, false)
+
+	// Turn off periodic background FBZ sync to reproduce production state.
+	cfg, err := s.fbzConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Enabled = false
+	if err := s.setKVJSON(ctx, fbzSyncConfigKey, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	s.principalResolver = func(*http.Request) (*auth.Principal, bool) {
+		return &auth.Principal{UserID: "admin", Role: "admin"}, true
+	}
+	router := chi.NewRouter()
+	s.MountAdminRoutes(router)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/manage/requests/batch",
+		strings.NewReader(`{"items":[{"tmdb_id":1316375,"season":0}],"action":"approve"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	if !reflect.DeepEqual(f.calls, []string{"list", "approve minotaur"}) {
+		t.Fatalf("expected FBZ approve mirror even when periodic sync is disabled, got calls=%v", f.calls)
+	}
+	st := fbzState(t, s, "minotaur")
+	if st.FBZStatus != "approved" || st.LocalStatus != "synced" {
+		t.Fatalf("expected fbz_status=approved local_status=synced, got %+v", st)
+	}
+	job, found := s.findLatestAutoJob(ctx, 1316375, 0)
+	if !found || job.Status != "queued" {
+		t.Fatalf("expected queued auto-dispatch job after manual FBZ approve, found=%v job=%+v", found, job)
+	}
+	if anyToString(job.Details["source"]) != "admin_approve" || anyToString(job.Details["mode"]) != "" {
+		t.Fatalf("expected source=admin_approve and default cloud-first mode, got details=%+v", job.Details)
+	}
+}

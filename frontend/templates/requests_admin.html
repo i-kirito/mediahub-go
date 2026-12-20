@@ -742,7 +742,7 @@
                                 </button>
                             </template>
 
-                            <template x-if="canManageRequests && item.status === 0 && !item.is_quick_import && item.auto_job?.status === 'manual_required'">
+                            <template x-if="canManageRequests && [0, 1, 4].includes(item.status) && !item.is_quick_import && item.auto_job?.status === 'manual_required'">
                                 <button type="button" @click="retryAutoRequest(item)" title="重试自动接单" aria-label="重试自动接单" class="ra-act-btn ra-act-btn--violet">
                                     <i class="fa-solid fa-rotate-right text-[10px]"></i><span>重试自动</span>
                                 </button>

@@ -1221,7 +1221,8 @@ document.addEventListener('keydown', event => {
             async loadAutoStatus(loadSeq) {
                 clearTimeout(this.autoStatusPollTimer);
                 const automatic = this.requests.filter(item =>
-                    Number(item?.status) === 1 && !item.fbz_requests?.length &&
+                    Number(item?.status) === 1 &&
+                    (!item.fbz_requests?.length || item.auto_job?.status === 'mp_subscribed') &&
                     Number(item?.tmdb_id) > 0 &&
                     ['movie', 'tv'].includes(String(item?.media_type || '').toLowerCase()),
                 );
@@ -1593,13 +1594,17 @@ document.addEventListener('keydown', event => {
                     if (!confirmed) return;
                 }
 
-                // 乐观更新：批量修改本地status
+                // 乐观更新：批量修改本地status，并记录原值以便失败时立即回滚
                 const statusMap = { approve: 1, manual: 4, reject: 3, finish: 2, hdhive_done: 7 };
                 const newStatus = statusMap[action];
+                const rollbackItems = [];
                 if (newStatus !== undefined) {
                     this.selectedKeys.forEach(k => {
                         const item = this.requests.find(r => this.requestRowKey(r) === k);
-                        if (item) item.status = newStatus;
+                        if (item) {
+                            rollbackItems.push({ item, status: item.status });
+                            item.status = newStatus;
+                        }
                     });
                 }
 
@@ -1622,11 +1627,14 @@ document.addEventListener('keydown', event => {
                             if (removedCount > 0) this.requestTotal = Math.max(0, this.requestTotal - removedCount);
                         }
                         this.setSelectionMode(false);
+                    } else {
+                        rollbackItems.forEach(entry => { entry.item.status = entry.status; });
                     }
                     this._invalidateRequestListCache();
                     ApiCache.invalidate('/api/manage/requests');
                     await this.loadData({ force: true });
                 } catch (e) {
+                    rollbackItems.forEach(entry => { entry.item.status = entry.status; });
                     this.showToast('批量操作失败', 'error');
                     await this.loadData({ force: true });
                 } finally { this.isOperating = false; }
@@ -1637,12 +1645,17 @@ document.addEventListener('keydown', event => {
                     this.showToast('没有工单审核与处理权限', 'error');
                     return;
                 }
-                // 乐观更新：先本地修改status，避免筛选条件下记录闪烁消失
+                // 乐观更新：先本地修改status，并记录原值以便接口失败时立即回滚
                 const statusMap = { approve: 1, manual: 4, reject: 3, finish: 2, hdhive_done: 7 };
                 const newStatus = statusMap[action];
+                let targetItem = null;
+                let prevStatus = undefined;
                 if (newStatus !== undefined) {
-                    const item = this.requests.find(r => r.tmdb_id === id && r.season === season && !r.quick_submission_id);
-                    if (item) item.status = newStatus;
+                    targetItem = this.requests.find(r => r.tmdb_id === id && r.season === season && !r.quick_submission_id) || null;
+                    if (targetItem) {
+                        prevStatus = targetItem.status;
+                        targetItem.status = newStatus;
+                    }
                 }
                 this.isOperating = true;
                 try {
@@ -1653,19 +1666,24 @@ document.addEventListener('keydown', event => {
                     });
                     const data = await res.json();
                     this.showToast(data.message, data.status === 'success' ? 'success' : 'error');
-                    if (res.ok && data.status === 'success' && action === 'delete') {
-                        const targetTmdb = Number(id);
-                        const targetSeason = Number(season || 0);
-                        const beforeLen = this.requests.length;
-                        this.requests = this.requests.filter(r => !(Number(r.tmdb_id) === targetTmdb && Number(r.season || 0) === targetSeason));
-                        const removedCount = Math.max(0, beforeLen - this.requests.length);
-                        if (removedCount > 0) this.requestTotal = Math.max(0, this.requestTotal - removedCount);
-                        this.selectedKeys = this.selectedKeys.filter(k => !String(k).endsWith(`${targetTmdb}_${targetSeason}`) && !String(k).endsWith(`:${targetTmdb}:${targetSeason}`));
+                    if (res.ok && data.status === 'success') {
+                        if (action === 'delete') {
+                            const targetTmdb = Number(id);
+                            const targetSeason = Number(season || 0);
+                            const beforeLen = this.requests.length;
+                            this.requests = this.requests.filter(r => !(Number(r.tmdb_id) === targetTmdb && Number(r.season || 0) === targetSeason));
+                            const removedCount = Math.max(0, beforeLen - this.requests.length);
+                            if (removedCount > 0) this.requestTotal = Math.max(0, this.requestTotal - removedCount);
+                            this.selectedKeys = this.selectedKeys.filter(k => !String(k).endsWith(`${targetTmdb}_${targetSeason}`) && !String(k).endsWith(`:${targetTmdb}:${targetSeason}`));
+                        }
+                    } else if (targetItem && prevStatus !== undefined) {
+                        targetItem.status = prevStatus;
                     }
                     this._invalidateRequestListCache();
                     ApiCache.invalidate('/api/manage/requests');
                     await this.loadData({ force: true });
                 } catch (e) {
+                    if (targetItem && prevStatus !== undefined) targetItem.status = prevStatus;
                     this.showToast('网络请求失败', 'error');
                     await this.loadData({ force: true });
                 } finally { this.isOperating = false; }
