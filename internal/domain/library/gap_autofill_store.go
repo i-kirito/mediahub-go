@@ -10,7 +10,36 @@ import (
 	"time"
 )
 
-const gapAutoFillConfigKey = "gaps_auto_fill_worker_config"
+const (
+	gapAutoFillConfigKey      = "gaps_auto_fill_worker_config"
+	gapAutoFillLimitNoticeKey = "gaps_auto_fill_limit_notice"
+)
+
+type gapAutoFillLimitNotice struct {
+	Reason        string    `json:"limit_reason"`
+	SuppressUntil time.Time `json:"suppress_until"`
+}
+
+func (s *Service) claimGapAutoFillLimitNotice(ctx context.Context, reason string, until time.Time) (bool, error) {
+	raw, err := json.Marshal(gapAutoFillLimitNotice{Reason: reason, SuppressUntil: until.UTC()})
+	if err != nil {
+		return false, err
+	}
+	result, err := s.dbWriter.ExecContext(ctx, `INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+		WHERE kv_state.value_json <> excluded.value_json`,
+		gapAutoFillLimitNoticeKey, string(raw), s.nowFn().UTC().Format(time.RFC3339))
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	return changed == 1, err
+}
+
+func (s *Service) clearGapAutoFillLimitNotice(ctx context.Context) error {
+	_, err := s.dbWriter.ExecContext(ctx, "DELETE FROM kv_state WHERE key = ?", gapAutoFillLimitNoticeKey)
+	return err
+}
 
 var gapAutoFillSchema = []string{
 	`CREATE TABLE IF NOT EXISTS kv_state (

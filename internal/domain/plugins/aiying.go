@@ -288,6 +288,15 @@ func (s *Service) AiyingReady(ctx context.Context) bool {
 	return err == nil && cfg.Enabled && cfg.AppID > 0 && cfg.AppHash != "" && cfg.Session != "" && s.aiying.knownAuthorization.Load() >= 0
 }
 
+// AiyingBackoff returns the active search backoff for patrol notifications.
+func (s *Service) AiyingBackoff() (resources.Code, time.Time) {
+	quota, _ := s.aiying.engine.Status()
+	if quota.BackoffUntil == nil {
+		return "", time.Time{}
+	}
+	return quota.BackoffReason, *quota.BackoffUntil
+}
+
 func (s *Service) SearchAiying(ctx context.Context, q resources.Query) ([]map[string]any, error) {
 	s.aiying.mu.RLock()
 	defer s.aiying.mu.RUnlock()

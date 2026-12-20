@@ -21,9 +21,15 @@ type gapWorkerAiying struct {
 	dry         bool
 	unavailable bool
 	err         error
+	backoff     resources.Code
+	until       time.Time
 }
 
 func (d *gapWorkerAiying) AiyingReady(context.Context) bool { return !d.unavailable }
+
+func (d *gapWorkerAiying) AiyingBackoff() (resources.Code, time.Time) {
+	return d.backoff, d.until
+}
 
 func (d *gapWorkerAiying) AiyingCandidate(slug string) (resources.TransferCandidate, bool) {
 	return d.candidate, slug == "aiying:fixture"
@@ -208,6 +214,90 @@ func TestGapAutoFillBackoffAndQuotaFallback(t *testing.T) {
 		}
 		requireGapState(t, s, row, gapWaiting)
 	})
+}
+
+func TestGapAutoFillLimitNoticeWindows(t *testing.T) {
+	ctx := context.Background()
+	s, emby, now := gapWorkerFixture(t, gapFixtureRecord("series", 1, ""), gapFixtureRecord("series", 2, ""))
+	cfg := defaultGapAutoFillConfig()
+	quota := resources.Aiying + ":" + string(resources.QuotaExhausted)
+	throttle := resources.Aiying + ":" + string(resources.RateLimited)
+	drive := &gapWorkerAiying{backoff: resources.QuotaExhausted, until: now.Add(8 * time.Hour)}
+	var notices int
+	var transfer, failNotice bool
+	router := &resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "aiying_only" },
+		Aiying: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+			if !transfer {
+				return nil, drive.backoff
+			}
+			drive.candidate = resources.TransferCandidate{Query: q, Season: q.Season, Kind: "115",
+				URL: "https://115.com/s/fixture", Episodes: []int{1}}
+			return []map[string]any{{"slug": "aiying:fixture", "provider_backoff": drive.backoff}}, nil
+		},
+	}
+	wire := func(s *Service) {
+		s.AttachResourceRouter(router, drive)
+		s.AttachGapAutoFill(nil, nil, nil, nil, func(context.Context, string) error {
+			notices++
+			if failNotice {
+				return errors.New("delivery outcome unknown")
+			}
+			return nil
+		})
+	}
+	wire(s)
+	run := func(wantLimit string, wantNotices int) gapAutoFillRun {
+		t.Helper()
+		result := s.executeGapAutoFill(ctx, cfg, false)
+		if result.Error != "" || result.Limit != wantLimit || notices != wantNotices {
+			t.Fatalf("run = %+v, notices = %d, want limit %q and %d notices", result, notices, wantLimit, wantNotices)
+		}
+		return result
+	}
+	if result := s.executeGapAutoFill(ctx, cfg, true); !result.DryRun || notices != 0 {
+		t.Fatalf("dry run = %+v, notices = %d", result, notices)
+	}
+	run(quota, 1)
+	*now = now.Add(30 * time.Minute)
+	run(quota, 1)
+
+	// Recreate the service on the same database, as after a container restart.
+	s = NewService(WithDB(s.dbReader, s.dbWriter), WithEmbyClient(emby), WithClock(func() time.Time { return *now }))
+	wire(s)
+	*now = now.Add(30 * time.Minute)
+	run(quota, 1)
+	history, err := s.gapAutoFillHistory(ctx)
+	if err != nil || len(history) != 3 {
+		t.Fatalf("history = %+v, err = %v", history, err)
+	}
+
+	*now = drive.until
+	drive.until = time.Time{} // local daily quota can return the same code without a deadline
+	run(quota, 2)
+	*now = now.Add(30 * time.Minute)
+	run(quota, 2)
+	*now = now.Add(23*time.Hour + 30*time.Minute)
+	run(quota, 3)
+
+	drive.backoff, drive.until = resources.RateLimited, now.Add(time.Hour)
+	failNotice = true
+	if result := run(throttle, 4); !result.NoticeError {
+		t.Fatalf("notification failure missing from run: %+v", result)
+	}
+	failNotice = false
+	run(throttle, 4)
+	*now = drive.until
+	drive.until = now.Add(time.Hour)
+	run(throttle, 5)
+
+	transfer = true
+	if result := run(throttle, 6); result.Aiying != 1 || result.Waiting != 1 || drive.calls != 1 {
+		t.Fatalf("expected real transfer: %+v, calls = %d", result, drive.calls)
+	}
+	transfer = false
+	run(throttle, 7)
+	run(throttle, 7)
 }
 
 func TestGapAutoFillRunEndpointProtectsReentryAndJoinsOnShutdown(t *testing.T) {

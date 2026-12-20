@@ -216,16 +216,7 @@ func (s *Service) executeGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 		return run
 	}
 
-	if cfg.NotifyEnabled && s.autoFill.notify != nil && (run.Aiying+run.HDHive+run.Manual > 0 || run.Limit != "") {
-		noticeCtx, cancel := gapDBContext(ctx)
-		message := fmt.Sprintf("缺集巡检：检查 %d 部，爱影转存 %d 次，影巢转存 %d 次，%d 集待入库，%d 集需人工核对。",
-			run.Series, run.Aiying, run.HDHive, run.Waiting, run.Manual)
-		if run.Limit != "" {
-			message += "部分搜索因配额、限流或积分限制而跳过。"
-		}
-		run.NoticeError = s.autoFill.notify(noticeCtx, message) != nil
-		cancel()
-	}
+	s.notifyGapAutoFill(ctx, cfg, &run)
 
 	writeCtx, cancel := gapDBContext(ctx)
 	defer cancel()
@@ -236,6 +227,65 @@ func (s *Service) executeGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 		}
 	}
 	return run
+}
+
+// The scheduled and manual paths hold the run slot through notification and history writes.
+func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun) {
+	progress := run.Aiying+run.HDHive+run.Waiting+run.Manual > 0
+	notify := cfg.NotifyEnabled && s.autoFill.notify != nil
+	if !progress && (!notify || run.Limit == "") {
+		return
+	}
+	stateCtx, cancel := gapDBContext(ctx)
+	defer cancel()
+	if progress {
+		if err := s.clearGapAutoFillLimitNotice(stateCtx); err != nil {
+			run.NoticeError = true
+			if s.logger != nil {
+				s.logger.Warn("gap autofill limit notice state clear failed")
+			}
+		}
+	} else if run.Error == "" {
+		// Reserve before sending so an uncertain delivery or restart cannot repeat the alert.
+		claimed, err := s.claimGapAutoFillLimitNotice(stateCtx, run.Limit, s.gapAutoFillLimitDeadline(run.Limit, run.Finished))
+		if err != nil {
+			run.NoticeError = true
+			if s.logger != nil {
+				s.logger.Warn("gap autofill limit notice state write failed")
+			}
+			return
+		}
+		if !claimed {
+			return
+		}
+	}
+	if !notify {
+		return
+	}
+	noticeCtx, cancelNotice := gapDBContext(ctx)
+	defer cancelNotice()
+	message := fmt.Sprintf("缺集巡检：检查 %d 部，爱影转存 %d 次，影巢转存 %d 次，%d 集待入库，%d 集需人工核对。",
+		run.Series, run.Aiying, run.HDHive, run.Waiting, run.Manual)
+	if run.Limit != "" {
+		message += "部分搜索因配额、限流或积分限制而跳过。"
+	}
+	if err := s.autoFill.notify(noticeCtx, message); err != nil {
+		run.NoticeError = true
+	}
+}
+
+func (s *Service) gapAutoFillLimitDeadline(reason string, now time.Time) time.Time {
+	if source, ok := s.aiyingTransfers.(interface {
+		AiyingBackoff() (resources.Code, time.Time)
+	}); ok && strings.HasPrefix(reason, resources.Aiying+":") {
+		code, until := source.AiyingBackoff()
+		if reason == resources.Aiying+":"+string(code) && until.After(now) {
+			return until
+		}
+	}
+	// Daily quotas without an explicit deadline reset at Shanghai midnight.
+	local := now.In(time.FixedZone("Asia/Shanghai", 8*3600))
+	return time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, local.Location())
 }
 
 type gapAutoFillSeries struct {
