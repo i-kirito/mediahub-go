@@ -259,6 +259,45 @@ func TestReadProxyImageRecognizesRasterMIMEs(t *testing.T) {
 	}
 }
 
+func TestArtworkProxyRoutesEnforceRasterPolicy(t *testing.T) {
+	for _, route := range []struct {
+		path           string
+		rejectedStatus int
+	}{
+		{"/api/proxy/image/%s/primary", http.StatusFound},
+		{"/api/proxy/smart_image?item_id=%s", http.StatusNotFound},
+		{"/api/proxy/user_image?user_id=%s", http.StatusFound},
+		{"/api/proxy/user_image/%s", http.StatusFound},
+		{"/api/library/image/%s", http.StatusFound},
+		{"/api/gaps/poster/%s", http.StatusFound},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			_, router := gapPosterFixture(func(r *http.Request) (*http.Response, error) {
+				response := posterResponse(http.StatusOK)
+				if strings.Contains(r.URL.Path, "/b/") {
+					response.Body = io.NopCloser(strings.NewReader("<svg></svg>"))
+				}
+				return response, nil
+			})
+			for _, cache := range []string{"MISS", "HIT"} {
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf(route.path, "a"), nil))
+				headers := rec.Header()
+				if rec.Code != http.StatusOK || headers.Get("Content-Type") != "image/png" ||
+					headers.Get("X-Proxy-Cache") != cache || headers.Get("X-Content-Type-Options") != "nosniff" ||
+					headers.Get("Content-Security-Policy") != "default-src 'none'; sandbox" {
+					t.Fatalf("raster %s: status = %d, headers = %v", cache, rec.Code, headers)
+				}
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf(route.path, "b"), nil))
+			if rec.Code != route.rejectedStatus {
+				t.Fatalf("mismatched signature: status = %d, want %d", rec.Code, route.rejectedStatus)
+			}
+		})
+	}
+}
+
 func TestProxyUserImageChecksStoredAvatarContent(t *testing.T) {
 	ctx := context.Background()
 	store, err := db.Open(ctx, db.Options{DataDir: t.TempDir(), MediaHubMigrations: migrations.MediaHubFS()})
