@@ -199,3 +199,23 @@ func TestRequestSourcesUseSameRouterForProbeSearchAndTransfer(t *testing.T) {
 		t.Fatalf("receipts: HD=%d Aiying=%d transfer=%d", hdCalls, aiyingCalls, transferCalls)
 	}
 }
+
+func TestHDHiveResourceMatchesFiltersNon115Websites(t *testing.T) {
+	movieQ := resources.Query{TMDBID: 1022789, MediaType: "movie", Season: 0}
+	if community.HDHiveResourceMatches(movieQ, map[string]any{"title": "头脑特工队2", "website": "quark"}) {
+		t.Fatal("expected movie query to reject quark website")
+	}
+	if community.HDHiveResourceMatches(movieQ, map[string]any{"title": "头脑特工队2", "url": "https://pan.quark.cn/s/6130624d1c2d"}) {
+		t.Fatal("expected movie query to reject pan.quark.cn url")
+	}
+	if !community.HDHiveResourceMatches(movieQ, map[string]any{"title": "头脑特工队2", "website": "115"}) {
+		t.Fatal("expected movie query to accept 115 website")
+	}
+	tvQ := resources.Query{TMDBID: 100, MediaType: "tv", Season: 1}
+	if community.HDHiveResourceMatches(tvQ, map[string]any{"title": "S01 全集", "website": "baidu"}) {
+		t.Fatal("expected tv query to reject baidu website")
+	}
+	if !community.HDHiveResourceMatches(tvQ, map[string]any{"title": "S01 全集", "website": "115"}) {
+		t.Fatal("expected tv query to accept 115 website")
+	}
+}

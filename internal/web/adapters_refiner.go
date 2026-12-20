@@ -87,7 +87,7 @@ func (a *RefinerResourceAdapter) SearchRefinerResources(ctx context.Context, key
 			Remark:       firstNonEmptyStr(hdhiveRawStr(raw, "remark"), item.SourceGroup),
 			IsUnlocked:   item.Unlocked,
 			UnlockPoints: item.PointsCost,
-			PanType:      hdhiveRawStr(raw, "pan_type"),
+			PanType:      firstNonEmptyStr(hdhiveRawStr(raw, "website"), hdhiveRawStr(raw, "pan_type"), hdhiveRawStr(raw, "drive_type"), hdhiveRawStr(raw, "cloud_type")),
 			Slug:         item.Slug,
 			ResourceURL:  item.Slug,
 			PageURL:      firstNonEmptyStr(hdhiveRawStr(raw, "media_url"), hdhiveRawStr(raw, "page_url")),

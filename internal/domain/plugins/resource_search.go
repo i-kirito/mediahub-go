@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -67,11 +68,17 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if data == nil {
 			data = map[string]any{}
 		}
+		if !IsHDHive115Resource(data) {
+			continue
+		}
 		validation, _ := data["validate_status"].(string)
 		if validation != "" && !strings.EqualFold(validation, "valid") && validation != "有效" {
 			continue
 		}
 		data["validate_status"] = "valid"
+		if extractHDHivePanToken(data["pan_type"]) == "" {
+			data["pan_type"] = "115"
+		}
 		data["title"], data["name"], data["slug"] = item.Title, item.Title, item.Slug
 		known := item.PointsCost > 0
 		for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
@@ -140,4 +147,69 @@ func hdhiveSearchError(err error) error {
 	default:
 		return resources.Failed
 	}
+}
+
+// IsHDHive115Resource reports whether a raw HDHive search entry belongs to 115
+// cloud storage (filtering out Quark, Baidu, Aliyun, PikPak, UC, etc. which
+// cannot be transferred directly to 115).
+func IsHDHive115Resource(data map[string]any) bool {
+	if len(data) == 0 {
+		return true
+	}
+	for _, key := range []string{"website", "pan_type", "drive_type", "cloud_type", "pan"} {
+		pan := extractHDHivePanToken(data[key])
+		if pan == "" {
+			continue
+		}
+		switch strings.ToLower(pan) {
+		case "115", "115网盘", "115pan", "cloud115", "115.com", "115cdn.com", "anxia.com":
+		default:
+			return false
+		}
+	}
+	for _, key := range []string{"full_url", "url", "share_url"} {
+		rawURL, ok := data[key].(string)
+		if !ok {
+			continue
+		}
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" {
+			continue
+		}
+		if u, err := url.Parse(rawURL); err == nil && u.Hostname() != "" {
+			switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+			case "115.com", "115cdn.com", "anxia.com":
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func extractHDHivePanToken(raw any) string {
+	switch v := raw.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(v)
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case float64:
+		if v == float64(int64(v)) {
+			return strconv.FormatInt(int64(v), 10)
+		}
+		return ""
+	case json.Number:
+		return strings.TrimSpace(v.String())
+	case map[string]any:
+		for _, nk := range []string{"slug", "code", "name", "type", "id", "key"} {
+			if tok := extractHDHivePanToken(v[nk]); tok != "" {
+				return tok
+			}
+		}
+	}
+	return ""
 }

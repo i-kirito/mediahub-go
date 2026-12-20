@@ -2,6 +2,7 @@ package community
 
 import (
 	"context"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -520,6 +521,9 @@ func hdhiveResourceCoverage(item map[string]any, season int, episodes map[int]st
 }
 
 func HDHiveResourceMatches(q resources.Query, item map[string]any) bool {
+	if !hdhive115Resource(item) {
+		return false
+	}
 	if q.Season <= 0 {
 		return true
 	}
@@ -554,9 +558,45 @@ func HDHiveGapCoverage(q resources.Query, item map[string]any) ([]int, bool) {
 }
 
 func hdhive115Resource(item map[string]any) bool {
-	for _, key := range []string{"pan_type", "cloud_type"} {
-		if pan := strings.ToLower(anyToString(item[key])); pan != "" && pan != "115" && pan != "115网盘" {
+	if len(item) == 0 {
+		return true
+	}
+	for _, key := range []string{"website", "pan_type", "drive_type", "cloud_type", "pan"} {
+		raw, ok := item[key]
+		if !ok || raw == nil {
+			continue
+		}
+		pan := ""
+		if nested, isMap := raw.(map[string]any); isMap {
+			for _, nk := range []string{"slug", "code", "name", "type", "id", "key"} {
+				if v := strings.TrimSpace(anyToString(nested[nk])); v != "" {
+					pan = v
+					break
+				}
+			}
+		} else {
+			pan = strings.TrimSpace(anyToString(raw))
+		}
+		if pan == "" {
+			continue
+		}
+		switch strings.ToLower(pan) {
+		case "115", "115网盘", "115pan", "cloud115", "115.com", "115cdn.com", "anxia.com":
+		default:
 			return false
+		}
+	}
+	for _, key := range []string{"full_url", "url", "share_url"} {
+		rawURL := strings.TrimSpace(anyToString(item[key]))
+		if rawURL == "" {
+			continue
+		}
+		if u, err := url.Parse(rawURL); err == nil && u.Hostname() != "" {
+			switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+			case "115.com", "115cdn.com", "anxia.com":
+			default:
+				return false
+			}
 		}
 	}
 	return true
