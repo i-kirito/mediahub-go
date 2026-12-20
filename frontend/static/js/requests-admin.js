@@ -785,8 +785,8 @@ document.addEventListener('keydown', event => {
             rejectModal: { open: false, items: [], reasonType: '未找到可用资源', customReason: '' },
             predefinedReasons: ['影片未上映', '剧集未开播', '未找到可用资源', '质量太差等待洗版', '其他原因...'],
 
-            // 影巢相关状态
-            hdhiveModal: { open: false, isLoading: false, isSubmitting: false, targetTitle: '', targetTmdbId: null, targetSeason: 0, targetMediaType: 'tv', results: [], selectedItems: [], pendingSlug: null },
+            // 多源资源搜索弹窗状态（影巢 / 爱影 / 好好看 / TG）
+            hdhiveModal: { open: false, isLoading: false, isSubmitting: false, targetItem: null, targetTitle: '', targetTmdbId: null, targetSeason: 0, targetMediaType: 'tv', providerFilter: 'all', providerCounts: {}, providerReasons: {}, results: [], selectedItems: [], pendingSlug: null },
             folderModal: { open: false, folders: [], pendingSlug: null },
             hdhiveLinkAttempts: {},
             hdhiveLinkJobs: {},
@@ -2162,7 +2162,7 @@ document.addEventListener('keydown', event => {
                 }
             },
 
-            // 影巢搜索相关方法
+            // 多源资源搜索相关方法（影巢 / 爱影 / 好好看 / TG 并发搜索）
             async openHDHiveSearch(item) {
                 if (!this.canManageRequests) {
                     this.showToast('无工单管理权限', 'error');
@@ -2191,23 +2191,46 @@ document.addEventListener('keydown', event => {
                     open: true,
                     isLoading: true,
                     isSubmitting: false,
+                    targetItem: item,
                     targetTitle: item.title,
                     targetTmdbId: item.tmdb_id,
                     targetSeason: targetSeason,
                     targetMediaType: mediaType,
+                    providerFilter: 'all',
+                    providerCounts: {},
+                    providerReasons: {},
                     results: [],
                     selectedItems: [],
                     pendingSlug: null
                 };
-                const modal = this.hdhiveModal;
+                await this._runMultiSourceSearch(item, this.hdhiveModal);
+            },
 
+            async reloadResourceSearch() {
+                const modal = this.hdhiveModal;
+                if (!modal.open || modal.isLoading || modal.isSubmitting || !modal.targetItem) return;
+                modal.isLoading = true;
+                modal.results = [];
+                modal.selectedItems = [];
+                modal.providerCounts = {};
+                modal.providerReasons = {};
+                await this._runMultiSourceSearch(modal.targetItem, modal);
+            },
+
+            async _runMultiSourceSearch(item, modal) {
+                const mediaType = modal.targetMediaType || this.normalizeHDHiveMediaType(item);
                 try {
                     const res = await fetch('/api/manage/requests/resources/search', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                         body: JSON.stringify({
-                            title: item.title || '', tmdb_id: Number(item.tmdb_id || 0), media_type: mediaType,
-                            season: modal.targetSeason, episodes: Array.isArray(item.episodes) ? item.episodes.map(Number).filter(Number.isInteger) : [],
+                            mode: 'all',
+                            providers: ['hdhive', 'aiying', 'hhkan', 'tg_monitor'],
+                            title: item.title || '',
+                            tmdb_id: Number(item.tmdb_id || 0),
+                            media_type: mediaType,
+                            season: modal.targetSeason,
+                            episodes: Array.isArray(item.episodes) ? item.episodes.map(Number).filter(Number.isInteger) : [],
                             limit: 20
                         })
                     });
@@ -2216,72 +2239,109 @@ document.addEventListener('keydown', event => {
 
                     if (!res.ok || data.status !== 'success') {
                         this.showToast(data.message || '搜索失败', 'error');
-                        this.hdhiveModal.open = false;
+                        modal.isLoading = false;
                         return;
                     }
 
                     const resources = this.unwrapHDHiveResults(data);
-                    if (resources.length === 0) {
-                        this.showToast('未找到可用的 115 / 夸克网盘资源', 'error');
-                        this.hdhiveModal.open = false;
-                        return;
-                    }
+                    modal.providerCounts = data.provider_counts && typeof data.provider_counts === 'object' ? data.provider_counts : {};
+                    modal.providerReasons = data.provider_reasons && typeof data.provider_reasons === 'object' ? data.provider_reasons : {};
 
-                    // 转换为前端展示格式（按真实网盘类型展示 115网盘 / 夸克网盘 / 爱影）
-                    this.hdhiveModal.results = resources.map((r, index) => {
+                    modal.results = resources.map((r, index) => {
+                        const provider = String(r.provider || r.matched_provider || 'hdhive').trim().toLowerCase();
                         const rawWebsite = r && typeof r.website === 'object' && r.website
                             ? (r.website.slug || r.website.code || r.website.name || '')
                             : (r?.website || '');
                         const rawPan = String(r.pan_type || rawWebsite || r.drive_type || r.cloud_type || '').trim().toLowerCase();
                         const isQuark = rawPan === 'quark' || rawPan.includes('夸克') || rawPan.includes('quark');
-                        const isAiying = r.provider === 'aiying';
-                        const panType = isQuark ? 'quark' : '115';
-                        const panLabel = isAiying
-                            ? (r.resource_kind === 'ed2k' ? '爱影 ED2K' : '爱影 115')
-                            : (isQuark ? '夸克网盘' : '115网盘');
-                        const panTag = isAiying
-                            ? (r.resource_kind === 'ed2k' ? 'ED2K' : '爱影')
-                            : (isQuark ? '夸克' : '115');
+                        const isMagnet = provider === 'hhkan' || rawPan === 'magnet' || r.resource_kind === 'magnet';
+                        const isAiying = provider === 'aiying';
+                        const isTG = provider === 'tg_monitor';
+
+                        let panType = isMagnet ? 'magnet' : (isQuark ? 'quark' : '115');
+                        let panLabel = isQuark ? '夸克网盘' : '115网盘';
+                        let panTag = isQuark ? '夸克' : '115';
+                        let panToneClass = isQuark ? 'text-sky-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400';
+                        let panIconClass = 'fa-cloud';
+                        let sourceBadge = '影巢';
+                        let sourceBadgeClass = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+
+                        if (isAiying) {
+                            sourceBadge = '爱影';
+                            sourceBadgeClass = 'bg-violet-500/15 text-violet-700 dark:text-violet-300';
+                            panLabel = r.resource_kind === 'ed2k' ? '爱影 ED2K' : '爱影 115';
+                            panTag = r.resource_kind === 'ed2k' ? 'ED2K' : '115';
+                            panToneClass = 'text-violet-600 dark:text-violet-400';
+                        } else if (isMagnet) {
+                            sourceBadge = '好好看';
+                            sourceBadgeClass = 'bg-amber-500/15 text-amber-700 dark:text-amber-300';
+                            panLabel = '磁力 → 115 离线';
+                            panTag = '磁力';
+                            panToneClass = 'text-amber-600 dark:text-amber-400';
+                            panIconClass = 'fa-magnet';
+                        } else if (isTG) {
+                            sourceBadge = 'TG';
+                            sourceBadgeClass = 'bg-sky-500/15 text-sky-700 dark:text-sky-300';
+                            panLabel = isQuark ? 'TG 夸克分享' : 'TG 115分享';
+                            panTag = isQuark ? '夸克' : '115';
+                            panToneClass = 'text-sky-600 dark:text-sky-400';
+                            panIconClass = 'fa-paper-plane';
+                        }
+
+                        const labels = [];
+                        if (r.fallback_used) labels.push('自动兜底');
+                        if (r.is_official) labels.push('官方');
+                        if (provider === 'hdhive') {
+                            if (r.validate_status === 'valid') labels.push('有效');
+                            if (r.is_unlocked) labels.push('已解锁');
+                            else if (r.unlock_points === 0 || r.unlock_points === null || r.unlock_points === undefined) labels.push('免费');
+                            else labels.push(`${r.unlock_points}积分`);
+                        } else if (isTG && r.passcode) {
+                            labels.push('含提取码');
+                        }
+                        if (Array.isArray(r.video_resolution)) labels.push(...r.video_resolution);
+                        if (Array.isArray(r.source)) labels.push(...r.source);
+
                         return {
-                        index: index,
-                        ui_title: r.title || '未知资源',
-                        ui_size: r.share_size || '未知大小',
-                        ui_site: isAiying ? panLabel : (isQuark ? '影巢夸克' : '影巢115'),
-                        provider: r.provider,
-                        pan_type: panType,
-                        pan_label: panLabel,
-                        ui_seeders: r.unlock_points || 0,
-                        match_score: r.is_unlocked ? 100 : (r.unlock_points === 0 || r.unlock_points === null ? 90 : 80),
-                        hdhive_info: {
-                            resolution: r.video_resolution || [],
-                            source: r.source || [],
-                            subtitle_lang: r.subtitle_language || [],
-                            subtitle_type: r.subtitle_type || [],
-                            remark: r.remark || '',
-                            is_official: r.is_official,
-                            validate_status: r.validate_status,
-                            unlocked_count: r.unlocked_users_count || 0,
-                            // 新增：分享人信息
-                            uploader: r.user ? (r.user.username || r.user.name || r.user.nickname || '') : '',
-                            // 新增：解锁状态
-                            is_unlocked: r.is_unlocked,
-                            unlock_points: r.unlock_points
-                        },
-                        ui_labels: [
-                            r.fallback_used ? '自动兜底' : '',
-                            r.is_official ? '官方' : '',
-                            r.validate_status === 'valid' ? '有效' : '',
-                            r.is_unlocked ? '✅已解锁' : (r.unlock_points === 0 || r.unlock_points === null ? '🆓免费' : `🔴${r.unlock_points}积分`),
-                            ...(r.video_resolution || []),
-                            ...(r.source || [])
-                        ].filter(Boolean),
-                        slug: r.slug,
-                        is_pack: false,
-                        extracted_tags: [panTag],
-                        is_hdhive: true,
-                        media_url: r.media_url || '',
-                        media_slug: r.media_slug || '',
-                        _raw: r
+                            index: index,
+                            ui_title: r.title || '未知资源',
+                            ui_size: r.share_size || '未知大小',
+                            ui_site: sourceBadge,
+                            provider: provider,
+                            source_badge: sourceBadge,
+                            source_badge_class: sourceBadgeClass,
+                            pan_type: panType,
+                            pan_label: panLabel,
+                            pan_tone_class: panToneClass,
+                            pan_icon_class: panIconClass,
+                            ui_seeders: r.unlock_points || 0,
+                            match_score: r.is_unlocked ? 100 : (r.unlock_points === 0 || r.unlock_points === null ? 90 : 80),
+                            hdhive_info: {
+                                resolution: r.video_resolution || [],
+                                source: r.source || [],
+                                subtitle_lang: r.subtitle_language || [],
+                                subtitle_type: r.subtitle_type || [],
+                                remark: r.remark || '',
+                                is_official: r.is_official,
+                                validate_status: r.validate_status,
+                                unlocked_count: r.unlocked_users_count || 0,
+                                uploader: r.user ? (r.user.username || r.user.name || r.user.nickname || '') : (r.channel ? '@' + String(r.channel).replace(/^@/, '') : ''),
+                                is_unlocked: r.is_unlocked,
+                                unlock_points: r.unlock_points
+                            },
+                            ui_labels: labels.filter(Boolean),
+                            slug: r.slug,
+                            magnet_id: r.magnet_id || '',
+                            idx: r.idx,
+                            j: r.j,
+                            share_url: r.share_url || '',
+                            passcode: r.passcode || '',
+                            is_pack: false,
+                            extracted_tags: [panTag],
+                            is_hdhive: provider === 'hdhive',
+                            media_url: r.media_url || '',
+                            media_slug: r.media_slug || '',
+                            _raw: r
                         };
                     });
 
@@ -2294,19 +2354,65 @@ document.addEventListener('keydown', event => {
                         });
                     }
 
-                    // 默认选中第一个
                     if (this.hdhiveModal !== modal || !modal.open) return;
-                    if (this.hdhiveModal.results.length > 0) {
-                        this.hdhiveModal.selectedItems = [0];
+                    const visible = this.filteredHDHiveResults();
+                    if (visible.length > 0) {
+                        this.hdhiveModal.selectedItems = [visible[0].index];
                     }
                     this.refreshHDHiveResourceStates();
-
                 } catch (e) {
                     if (this.hdhiveModal !== modal || !modal.open) return;
                     this.showToast('搜索请求失败', 'error');
-                    this.hdhiveModal.open = false;
                 }
                 modal.isLoading = false;
+            },
+
+            hdhiveProviderTabs() {
+                const reasonText = {
+                    disabled: '未启用',
+                    unauthorized: '未授权',
+                    rate_limited: '限流',
+                    quota_exhausted: '额度耗尽',
+                    points_exceeded: '超积分',
+                    no_match: '无匹配',
+                    timeout: '超时',
+                    search_failed: '检索异常',
+                };
+                const counts = this.hdhiveModal.providerCounts || {};
+                const reasons = this.hdhiveModal.providerReasons || {};
+                const defs = [
+                    { key: 'hdhive', label: '影巢', activeClass: 'ra-act-btn--solid-emerald' },
+                    { key: 'aiying', label: '爱影', activeClass: 'ra-act-btn--solid-indigo' },
+                    { key: 'hhkan', label: '好好看', activeClass: 'ra-act-btn--amber' },
+                    { key: 'tg_monitor', label: 'TG', activeClass: 'ra-act-btn--solid-blue' },
+                ];
+                return defs.map(d => {
+                    const count = typeof counts[d.key] === 'number'
+                        ? counts[d.key]
+                        : this.hdhiveModal.results.filter(r => r.provider === d.key).length;
+                    const shortReason = reasonText[reasons[d.key]] || '';
+                    return {
+                        ...d,
+                        count,
+                        shortReason,
+                        hint: shortReason ? `${d.label}：${shortReason}` : `${d.label}：找到 ${count} 条资源`,
+                    };
+                });
+            },
+
+            setHDHiveProviderFilter(providerKey) {
+                this.hdhiveModal.providerFilter = providerKey || 'all';
+                const visible = this.filteredHDHiveResults();
+                const current = this.hdhiveModal.selectedItems[0];
+                if (!visible.some(r => r.index === current)) {
+                    this.hdhiveModal.selectedItems = visible.length > 0 ? [visible[0].index] : [];
+                }
+            },
+
+            filteredHDHiveResults() {
+                const f = this.hdhiveModal.providerFilter || 'all';
+                if (f === 'all') return this.hdhiveModal.results || [];
+                return (this.hdhiveModal.results || []).filter(r => r.provider === f);
             },
 
             closeHDHiveModal() {
@@ -2341,8 +2447,14 @@ document.addEventListener('keydown', event => {
                 const resource = this.hdhiveModal.results[this.hdhiveModal.selectedItems[0]];
                 if (!resource) return '请选择资源';
                 const state = this.hdhiveResourceState(resource)?.status;
-                return {submitting:'正在提交',queued:'已加入队列',waiting:'等待处理',running:'正在解锁并转存',
-                    success:'已转存',uncertain:'结果待核验',error:'重新提交',folder:'选择转存文件夹'}[state] || '一键解锁并转存';
+                if (state) {
+                    return {submitting:'正在提交',queued:'已加入队列',waiting:'等待处理',running:'正在处理转存',
+                        success:'已提交转存',uncertain:'结果待核验',error:'重新提交',folder:'选择转存文件夹'}[state] || '立即转存';
+                }
+                if (resource.provider === 'hhkan') return '提交 115 离线下载';
+                if (resource.provider === 'tg_monitor') return resource.pan_type === 'quark' ? '提交夸克转存 115' : '一键转存至 115';
+                if (resource.provider === 'aiying') return '提交爱影转存';
+                return resource.pan_type === 'quark' ? '一键解锁并夸克转存' : '一键解锁并转存';
             },
 
             hdhiveStateTone(state) {
@@ -2414,10 +2526,22 @@ document.addEventListener('keydown', event => {
                 modal.isSubmitting = true;
                 this.hdhiveResourceStates[key] = {status:'submitting', message:'正在提交解锁转存请求…'};
                 try {
-                    const payload = {slug:resource.slug, source:resource.provider, result:resource,
-                        series_name:modal.targetTitle || '', title:resource.ui_title || resource.title || modal.targetTitle || '',
-                        media_type:modal.targetMediaType || 'tv',
-                        tmdb_id:modal.targetTmdbId, season:modal.targetSeason, mark_request_pending:true};
+                    const payload = {
+                        slug: resource.slug,
+                        source: resource.provider,
+                        result: resource,
+                        magnet_id: resource.magnet_id || '',
+                        idx: resource.idx,
+                        j: resource.j,
+                        share_url: resource.share_url || '',
+                        passcode: resource.passcode || '',
+                        series_name: modal.targetTitle || '',
+                        title: resource.ui_title || resource.title || modal.targetTitle || '',
+                        media_type: modal.targetMediaType || 'tv',
+                        tmdb_id: modal.targetTmdbId,
+                        season: modal.targetSeason,
+                        mark_request_pending: true
+                    };
                     if (folderCid !== null) Object.assign(payload, {folder_id:String(folderCid), folder_cid:folderCid});
                     const response = await fetch('/api/gaps/download_hdhive', {
                         method:'POST', headers:{'Content-Type':'application/json'},
@@ -2425,13 +2549,14 @@ document.addEventListener('keydown', event => {
                     });
                     const body = await response.json();
                     const data = body.data && typeof body.data === 'object' ? body.data : {};
-                    if (resource.provider === 'aiying') {
-                        const aiyingOK = response.ok && body.status === 'success' && !body.dry_run;
+                    if (['aiying', 'hhkan', 'tg_monitor'].includes(resource.provider)) {
+                        const ok = response.ok && body.status === 'success';
+                        const liveOK = ok && !body.dry_run;
                         this.hdhiveResourceStates[key] = {
-                            status: response.ok && body.status === 'success' ? (body.dry_run ? 'preview' : 'success') : 'uncertain',
-                            message: body.message || '请核对 115 提交结果'
+                            status: ok ? (body.dry_run ? 'uncertain' : 'success') : 'error',
+                            message: body.message || (ok ? '已提交转存，等待媒体入库' : '提交失败，请检查后重试')
                         };
-                        if (aiyingOK) {
+                        if (liveOK) {
                             this._markLocalRequestWaiting(modal.targetTmdbId, modal.targetSeason);
                             this._invalidateRequestListCache();
                             ApiCache.invalidate('/api/manage/requests');

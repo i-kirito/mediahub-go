@@ -732,8 +732,8 @@
                                 </button>
                             </template>
 
-                            <button type="button" @click="openHDHiveSearch(item)" title="搜索影巢资源；自动下载中的工单会先停止自动接单" aria-label="影巢搜索" class="ra-act-btn ra-act-btn--emerald">
-                                <i class="fa-solid fa-cloud text-[10px]"></i><span>影巢搜索</span>
+                            <button type="button" @click="openHDHiveSearch(item)" title="同时搜索影巢 / 爱影 / 好好看 / TG 资源；自动下载中的工单会先停止自动接单" aria-label="资源搜索" class="ra-act-btn ra-act-btn--emerald">
+                                <i class="fa-solid fa-magnifying-glass text-[10px]"></i><span>资源搜索</span>
                             </button>
 
                             <template x-if="canApproveRequests">
@@ -1077,35 +1077,69 @@
         </div>
     </template>
 
-    <!-- 11. 影巢资源搜索弹窗 -->
+    <!-- 11. 多源资源搜索弹窗（影巢 / 爱影 / 好好看 / TG） -->
     <div x-show="hdhiveModal.open" class="fixed inset-0 z-[100] flex items-end md:items-center justify-center p-0 md:p-4" x-cloak>
         <div x-show="hdhiveModal.open" x-transition.opacity @click="closeHDHiveModal()" class="ra-modal-backdrop"></div>
-        <div x-show="hdhiveModal.open" x-transition class="ra-modal-panel request-sheet w-full md:w-[700px]">
+        <div x-show="hdhiveModal.open" x-transition class="ra-modal-panel request-sheet w-full md:w-[760px]">
             <div class="ra-modal-head">
                 <div class="min-w-0">
                     <h3 class="text-base font-extrabold text-gray-900 dark:text-white flex items-center gap-2">
-                        <i class="fa-solid fa-cloud text-emerald-500"></i>
-                        <span>影巢网盘资源检索</span>
+                        <i class="fa-solid fa-magnifying-glass text-emerald-500"></i>
+                        <span>多源资源检索</span>
                     </h3>
                     <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
                         目标：<strong class="text-gray-800 dark:text-gray-200" x-text="hdhiveModal.targetTitle"></strong>
+                        <span class="ml-1.5 text-[11px] opacity-75">· 影巢 / 爱影 / 好好看 / TG 并发搜索</span>
                     </p>
                 </div>
-                <button type="button" @click="closeHDHiveModal()" class="ra-modal-close" aria-label="关闭"><i class="fa-solid fa-xmark text-xs"></i></button>
+                <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" @click="reloadResourceSearch()" :disabled="hdhiveModal.isLoading || hdhiveModal.isSubmitting" class="ra-modal-close" title="重新搜索全部来源" aria-label="重新搜索">
+                        <i class="fa-solid fa-rotate-right text-xs" :class="hdhiveModal.isLoading ? 'animate-spin' : ''"></i>
+                    </button>
+                    <button type="button" @click="closeHDHiveModal()" class="ra-modal-close" aria-label="关闭"><i class="fa-solid fa-xmark text-xs"></i></button>
+                </div>
+            </div>
+
+            <!-- 来源筛选胶囊条 -->
+            <div class="px-5 pt-3 pb-2 border-b border-gray-100 dark:border-white/5 flex flex-wrap items-center gap-1.5">
+                <button type="button" @click="setHDHiveProviderFilter('all')"
+                        class="ra-act-btn ra-btn-xs"
+                        :class="hdhiveModal.providerFilter === 'all' ? 'ra-act-btn--solid-emerald' : 'ra-act-btn--slate'">
+                    <span>全部</span>
+                    <span class="font-mono font-black ml-0.5" x-text="hdhiveModal.results.length"></span>
+                </button>
+                <template x-for="tab in hdhiveProviderTabs()" :key="tab.key">
+                    <button type="button" @click="setHDHiveProviderFilter(tab.key)"
+                            :title="tab.hint"
+                            class="ra-act-btn ra-btn-xs"
+                            :class="hdhiveModal.providerFilter === tab.key ? tab.activeClass : (tab.count > 0 ? 'ra-act-btn--slate' : 'ra-act-btn--slate opacity-60')">
+                        <span x-text="tab.label"></span>
+                        <span class="font-mono font-black ml-0.5" x-text="hdhiveModal.isLoading ? '…' : tab.count"></span>
+                        <span x-show="!hdhiveModal.isLoading && tab.count === 0 && tab.shortReason" class="text-[10px] opacity-75 ml-0.5" x-text="'· ' + tab.shortReason"></span>
+                    </button>
+                </template>
             </div>
 
             <div class="p-5 overflow-y-auto flex-1 mac-scrollbar">
                 <div x-show="hdhiveModal.isLoading" class="space-y-3">
+                    <div class="flex items-center gap-2 text-xs font-semibold text-gray-500 dark:text-gray-400">
+                        <i class="fa-solid fa-spinner fa-spin text-emerald-500"></i>
+                        <span>正在并发检索影巢、爱影、好好看、TG 频道资源…</span>
+                    </div>
+                    <div class="h-20 w-full rounded-2xl animate-pulse bg-gray-100 dark:bg-white/5"></div>
                     <div class="h-20 w-full rounded-2xl animate-pulse bg-gray-100 dark:bg-white/5"></div>
                     <div class="h-20 w-full rounded-2xl animate-pulse bg-gray-100 dark:bg-white/5"></div>
                 </div>
-                <div x-show="!hdhiveModal.isLoading && hdhiveModal.results.length > 0" class="space-y-2.5">
-                    <template x-for="(res, index) in hdhiveModal.results" :key="index">
+                <div x-show="!hdhiveModal.isLoading && filteredHDHiveResults().length > 0" class="space-y-2.5">
+                    <template x-for="res in filteredHDHiveResults()" :key="res.index">
                         <label class="flex items-start gap-3 p-3.5 cursor-pointer ra-res-card"
-                               :class="hdhiveModal.selectedItems.includes(index) ? 'ra-res-card--emerald' : ''">
-                            <input type="radio" name="hdhive-resource" :disabled="hdhiveModal.isSubmitting" :value="index" :checked="hdhiveModal.selectedItems.includes(index)" @change="toggleHDHiveSelection(index)" class="w-4 h-4 mt-1 text-emerald-600 cursor-pointer">
+                               :class="hdhiveModal.selectedItems.includes(res.index) ? 'ra-res-card--emerald' : ''">
+                            <input type="radio" name="hdhive-resource" :disabled="hdhiveModal.isSubmitting" :value="res.index" :checked="hdhiveModal.selectedItems.includes(res.index)" @change="toggleHDHiveSelection(res.index)" class="w-4 h-4 mt-1 text-emerald-600 cursor-pointer">
                             <div class="flex-1 min-w-0">
-                                <div class="font-bold text-sm text-gray-900 dark:text-white truncate mb-1.5" x-text="res.ui_title"></div>
+                                <div class="flex items-center gap-2 mb-1.5 min-w-0">
+                                    <span class="shrink-0 px-2 py-0.5 rounded-md text-[10px] font-black tracking-wide" :class="res.source_badge_class" x-text="res.source_badge"></span>
+                                    <div class="font-bold text-sm text-gray-900 dark:text-white truncate" x-text="res.ui_title"></div>
+                                </div>
                                 <div class="flex flex-wrap items-center gap-1.5 mb-1.5">
                                     <template x-if="res.ui_labels && res.ui_labels.includes('免费')">
                                         <span class="ra-status-pill ra-status-pill--waiting ra-pill-xs"><i class="fa-solid fa-gift text-[9px]"></i>免费</span>
@@ -1122,9 +1156,9 @@
                                 </div>
                                 <div class="flex flex-wrap items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
                                     <span class="ra-type-chip" x-text="res.ui_size"></span>
-                                    <span class="font-bold" :class="res.pan_type === 'quark' ? 'text-sky-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400'"><i class="fa-solid fa-cloud mr-1"></i><span x-text="res.pan_label || '115网盘'"></span></span>
+                                    <span class="font-bold" :class="res.pan_tone_class"><i class="fa-solid mr-1" :class="res.pan_icon_class"></i><span x-text="res.pan_label || '115网盘'"></span></span>
                                     <template x-for="tag in res.extracted_tags || []" :key="tag">
-                                        <span class="ra-tag-chip" :class="res.pan_type === 'quark' ? 'ra-tag-chip--amber' : 'ra-tag-chip--indigo'" x-text="tag"></span>
+                                        <span class="ra-tag-chip" :class="res.pan_type === 'quark' || res.pan_type === 'magnet' ? 'ra-tag-chip--amber' : 'ra-tag-chip--indigo'" x-text="tag"></span>
                                     </template>
                                     <template x-if="res.hdhive_info && res.hdhive_info.uploader">
                                         <span class="ra-tag-chip ra-tag-chip--amber"><i class="fa-regular fa-user"></i><span x-text="res.hdhive_info.uploader"></span></span>
@@ -1143,9 +1177,14 @@
                         </label>
                     </template>
                 </div>
-                <div x-show="!hdhiveModal.isLoading && hdhiveModal.results.length === 0" class="text-center py-14 text-gray-400">
-                    <i class="fa-solid fa-cloud text-4xl mb-3 block opacity-40"></i>
-                    <p class="text-xs font-bold">未检索到匹配的网盘资源</p>
+                <div x-show="!hdhiveModal.isLoading && filteredHDHiveResults().length === 0" class="text-center py-12 text-gray-400 space-y-3">
+                    <i class="fa-solid fa-magnifying-glass text-3xl block opacity-40"></i>
+                    <p class="text-xs font-bold" x-text="hdhiveModal.providerFilter === 'all' ? '四大来源均未检索到匹配资源' : '当前来源下暂无匹配资源'"></p>
+                    <div x-show="hdhiveModal.providerFilter === 'all'" class="flex flex-wrap items-center justify-center gap-2 text-[11px]">
+                        <template x-for="tab in hdhiveProviderTabs()" :key="'empty-' + tab.key">
+                            <span class="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400" x-text="tab.label + '：' + (tab.shortReason || '无结果')"></span>
+                        </template>
+                    </div>
                 </div>
             </div>
 
@@ -1155,7 +1194,7 @@
                         class="flex-1 ra-head-btn justify-center disabled:opacity-45"
                         :class="hdhiveModal.selectedItems.length > 0 ? 'ra-btn-solid-emerald' : ''">
                     <i x-show="hdhiveModal.isSubmitting" class="fa-solid fa-spinner fa-spin text-xs"></i>
-                    <span x-show="!hdhiveModal.isSubmitting"><i class="fa-solid fa-lock-open mr-1 text-xs"></i><span x-text="hdhiveSubmitLabel()"></span></span>
+                    <span x-show="!hdhiveModal.isSubmitting"><i class="fa-solid fa-cloud-arrow-down mr-1 text-xs"></i><span x-text="hdhiveSubmitLabel()"></span></span>
                 </button>
             </div>
         </div>

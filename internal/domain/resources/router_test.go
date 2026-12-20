@@ -63,3 +63,37 @@ func TestMultiSourceRouterOrdersAndFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestMultiSourceRouterSearchAllConcurrent(t *testing.T) {
+	r := MultiSourceRouter{
+		HDHive: func(context.Context, Query) ([]map[string]any, error) {
+			return []map[string]any{{"slug": "hd1", "title": "HD Item"}}, nil
+		},
+		Aiying: func(context.Context, Query) ([]map[string]any, error) {
+			return nil, Disabled
+		},
+		HHKan: func(context.Context, Query) ([]map[string]any, error) {
+			return []map[string]any{{"slug": "hhkan:1:0", "title": "HH Item"}}, nil
+		},
+		TG: func(context.Context, Query) ([]map[string]any, error) {
+			return []map[string]any{{"slug": "tg:abc", "title": "TG Item"}}, nil
+		},
+	}
+	out := r.SearchAll(context.Background(), Query{Title: "Dune", Mode: "all", Limit: 10})
+	wantOrder := []string{HDHive, Aiying, HHKan, TGMonitor}
+	if !reflect.DeepEqual(out.AttemptedProviders, wantOrder) {
+		t.Fatalf("attempted=%v want %v", out.AttemptedProviders, wantOrder)
+	}
+	if len(out.Items) != 3 {
+		t.Fatalf("expected 3 merged items, got %d (%+v)", len(out.Items), out.Items)
+	}
+	if out.Items[0]["provider"] != HDHive || out.Items[1]["provider"] != HHKan || out.Items[2]["provider"] != TGMonitor {
+		t.Fatalf("unexpected provider order: %+v", out.Items)
+	}
+	if out.ProviderCounts[HDHive] != 1 || out.ProviderCounts[Aiying] != 0 || out.ProviderCounts[HHKan] != 1 || out.ProviderCounts[TGMonitor] != 1 {
+		t.Fatalf("unexpected provider counts: %+v", out.ProviderCounts)
+	}
+	if out.Reasons[Aiying] != Disabled {
+		t.Fatalf("expected aiying disabled reason, got %+v", out.Reasons)
+	}
+}

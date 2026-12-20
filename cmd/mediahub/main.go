@@ -762,7 +762,11 @@ func run() error {
 	communitySvc.StartWatchSampler(ctx)
 	pluginsSvc.StartHDHiveAutoCheckin(ctx)
 	resourceRouter := &resources.MultiSourceRouter{
-		Order: librarySvc.ResourceSourceOrder, Aiying: pluginsSvc.SearchAiying, HDHive: pluginsSvc.SearchHDHiveResources,
+		Order:        librarySvc.ResourceSourceOrder,
+		Aiying:       pluginsSvc.SearchAiying,
+		HDHive:       pluginsSvc.SearchHDHiveResources,
+		HHKan:        web.NewHHKanMultiSearcher(pluginsSvc),
+		TG:           web.NewTGMultiSearcher(dbMgr.MediaHub.Reader, pluginsSvc),
 		AcceptHDHive: community.HDHiveResourceMatches,
 	}
 	librarySvc.AttachResourceRouter(resourceRouter, pluginsSvc)
@@ -773,6 +777,8 @@ func run() error {
 	defer librarySvc.StopGapAutoFillWorker()
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
 	librarySvc.AttachManualHDHiveTransfer(pluginsSvc.TransferHDHiveManualWithMediaType)
+	librarySvc.AttachHHKanMagnetByID(web.NewHHKanMagnetByIDResolver(pluginsSvc))
+	librarySvc.AttachManualShareTransfer(web.NewTGShareTransferer(pluginsSvc))
 	librarySvc.AttachTransferNotifier(notifySvc.SendTransferNotice)
 	adminPublicBase := firstNonEmptyEnv(
 		os.Getenv("EP_ADMIN_PUBLIC_URL"),

@@ -147,6 +147,16 @@ func (s *Service) AttachGapOfflineSubmitter(fn GapOfflineSubmitter) {
 	s.gapOffline = fn
 }
 
+// AttachHHKanMagnetByID wires stable magnet_id resolution for HHKan manual transfers.
+func (s *Service) AttachHHKanMagnetByID(fn func(ctx context.Context, magnetID string) (string, error)) {
+	s.hhkanMagnetByID = fn
+}
+
+// AttachManualShareTransfer wires manual 115 / Quark share link transfers (e.g. TG results).
+func (s *Service) AttachManualShareTransfer(fn func(ctx context.Context, shareURL, passcode, targetCID, mediaType, title string, dryRun bool) (map[string]any, error)) {
+	s.manualShareTransfer = fn
+}
+
 type osLocalFileOps struct{}
 
 func (osLocalFileOps) FileExists(_ context.Context, path string) (bool, error) {
@@ -174,6 +184,8 @@ type Service struct {
 	resourceRouter       *resources.MultiSourceRouter
 	aiyingTransfers      AiyingTransfers
 	manualHDHiveTransfer   func(ctx context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error)
+	hhkanMagnetByID        func(ctx context.Context, magnetID string) (string, error)
+	manualShareTransfer    func(ctx context.Context, shareURL, passcode, targetCID, mediaType, title string, dryRun bool) (map[string]any, error)
 	transferNotifier       func(ctx context.Context, message string) error
 	transferButtonNotifier func(ctx context.Context, message string, buttons []map[string]string) error
 	adminBaseURL           string

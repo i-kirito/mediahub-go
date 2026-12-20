@@ -28,11 +28,16 @@ func (s *Service) handleAdminResourceSearch(w http.ResponseWriter, r *http.Reque
 			q.Limit = 20
 		}
 		q.Limit = min(50, q.Limit)
-		out = s.resourceRouter.Search(r.Context(), q)
+		if strings.EqualFold(strings.TrimSpace(q.Mode), "all") || len(q.Providers) > 0 {
+			out = s.resourceRouter.SearchAll(r.Context(), q)
+		} else {
+			out = s.resourceRouter.Search(r.Context(), q)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": out.Items, "results": out.Items,
 		"hdhive": out.HDHiveRows, "matched_provider": out.MatchedProvider, "fallback_used": out.FallbackUsed,
-		"fallback_reason": out.FallbackReason, "attempted_providers": out.AttemptedProviders, "provider_reasons": out.Reasons,
+		"fallback_reason": out.FallbackReason, "attempted_providers": out.AttemptedProviders,
+		"provider_reasons": out.Reasons, "provider_counts": out.ProviderCounts,
 	})
 }
 

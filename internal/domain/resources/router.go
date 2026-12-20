@@ -3,27 +3,33 @@ package resources
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"time"
 )
 
 const (
 	Aiying       = "aiying"
 	HDHive       = "hdhive"
+	HHKan        = "hhkan"
+	TGMonitor    = "tg_monitor"
 	DefaultOrder = "hdhive_then_aiying"
 )
 
 type Query struct {
-	AllowPack       bool   `json:"-"`
-	StopOnLimit     bool   `json:"-"`
-	Automatic       bool   `json:"-"`
-	Title           string `json:"title"`
-	MediaType       string `json:"media_type"`
-	TMDBID          int    `json:"tmdb_id"`
-	SeriesID        string `json:"series_id"`
-	Season          int    `json:"season"`
-	Episodes        []int  `json:"episodes"`
-	MaxUnlockPoints *int   `json:"max_unlock_points,omitempty"`
-	Limit           int    `json:"limit"`
+	AllowPack       bool     `json:"-"`
+	StopOnLimit     bool     `json:"-"`
+	Automatic       bool     `json:"-"`
+	Mode            string   `json:"mode,omitempty"`
+	Providers       []string `json:"providers,omitempty"`
+	Title           string   `json:"title"`
+	MediaType       string   `json:"media_type"`
+	TMDBID          int      `json:"tmdb_id"`
+	SeriesID        string   `json:"series_id"`
+	Season          int      `json:"season"`
+	Episodes        []int    `json:"episodes"`
+	MaxUnlockPoints *int     `json:"max_unlock_points,omitempty"`
+	Limit           int      `json:"limit"`
 }
 
 type Searcher func(context.Context, Query) ([]map[string]any, error)
@@ -51,12 +57,15 @@ type Result struct {
 	AttemptedProviders []string         `json:"attempted_providers"`
 	HDHiveRows         []map[string]any `json:"-"`
 	Reasons            map[string]Code  `json:"provider_reasons"`
+	ProviderCounts     map[string]int   `json:"provider_counts,omitempty"`
 }
 
 type MultiSourceRouter struct {
 	Order        func(context.Context) string
 	Aiying       Searcher
 	HDHive       Searcher
+	HHKan        Searcher
+	TG           Searcher
 	AcceptHDHive func(Query, map[string]any) bool
 }
 
@@ -147,6 +156,140 @@ func (r MultiSourceRouter) Search(ctx context.Context, q Query) Result {
 			out.Items = append(out.Items, item)
 		}
 		break
+	}
+	return out
+}
+
+// SearchAll concurrently queries all requested (or all four default) providers
+// and merges their results in deterministic provider order for manual selection.
+func (r MultiSourceRouter) SearchAll(ctx context.Context, q Query) Result {
+	sources := normalizeProviders(q.Providers)
+	out := Result{
+		Items:              []map[string]any{},
+		AttemptedProviders: append([]string(nil), sources...),
+		Reasons:            make(map[string]Code, len(sources)),
+		ProviderCounts:     make(map[string]int, len(sources)),
+	}
+	if len(sources) == 0 {
+		return out
+	}
+
+	type providerResult struct {
+		name       string
+		items      []map[string]any
+		hdhiveRows []map[string]any
+		reason     Code
+	}
+	slot := make([]providerResult, len(sources))
+
+	var wg sync.WaitGroup
+	for idx, name := range sources {
+		wg.Add(1)
+		go func(i int, prov string) {
+			defer wg.Done()
+			fn, timeout := r.providerSearcher(prov)
+			if fn == nil {
+				slot[i] = providerResult{name: prov, reason: Disabled}
+				return
+			}
+			pCtx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			rows, err := fn(pCtx, q)
+			if err != nil {
+				slot[i] = providerResult{name: prov, reason: Reason(err)}
+				return
+			}
+			var rawHD []map[string]any
+			if prov == HDHive {
+				rawHD = rows
+				if r.AcceptHDHive != nil {
+					filtered := make([]map[string]any, 0, len(rows))
+					for _, row := range rows {
+						if r.AcceptHDHive(q, row) {
+							filtered = append(filtered, row)
+						}
+					}
+					rows = filtered
+				}
+			}
+			if q.Limit > 0 && len(rows) > q.Limit {
+				rows = rows[:q.Limit]
+			}
+			if len(rows) == 0 {
+				slot[i] = providerResult{name: prov, hdhiveRows: rawHD, reason: NoMatch}
+				return
+			}
+			tagged := make([]map[string]any, 0, len(rows))
+			for _, row := range rows {
+				item := make(map[string]any, len(row)+3)
+				for key, value := range row {
+					item[key] = value
+				}
+				item["provider"] = prov
+				item["matched_provider"] = prov
+				item["fallback_used"] = false
+				tagged = append(tagged, item)
+			}
+			slot[i] = providerResult{name: prov, items: tagged, hdhiveRows: rawHD}
+		}(idx, name)
+	}
+	wg.Wait()
+
+	for _, pr := range slot {
+		if pr.name == HDHive && len(pr.hdhiveRows) > 0 {
+			out.HDHiveRows = pr.hdhiveRows
+		}
+		out.ProviderCounts[pr.name] = len(pr.items)
+		if pr.reason != "" {
+			out.Reasons[pr.name] = pr.reason
+		}
+		if len(pr.items) > 0 {
+			if out.MatchedProvider == "" {
+				out.MatchedProvider = pr.name
+			}
+			out.Items = append(out.Items, pr.items...)
+		}
+	}
+	return out
+}
+
+func (r MultiSourceRouter) providerSearcher(name string) (Searcher, time.Duration) {
+	switch name {
+	case HDHive:
+		return r.HDHive, 30 * time.Second
+	case Aiying:
+		return r.Aiying, 25 * time.Second
+	case HHKan:
+		return r.HHKan, 35 * time.Second
+	case TGMonitor:
+		return r.TG, 10 * time.Second
+	default:
+		return nil, 15 * time.Second
+	}
+}
+
+func normalizeProviders(raw []string) []string {
+	defaults := []string{HDHive, Aiying, HHKan, TGMonitor}
+	if len(raw) == 0 {
+		return defaults
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		p := strings.ToLower(strings.TrimSpace(entry))
+		if p == "tg" {
+			p = TGMonitor
+		}
+		switch p {
+		case HDHive, Aiying, HHKan, TGMonitor:
+			if _, ok := seen[p]; !ok {
+				seen[p] = struct{}{}
+				out = append(out, p)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return defaults
 	}
 	return out
 }
