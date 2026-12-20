@@ -238,6 +238,7 @@ func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	}
 	stateCtx, cancel := gapDBContext(ctx)
 	defer cancel()
+	var window gapAutoFillLimitNotice
 	if progress {
 		if err := s.clearGapAutoFillLimitNotice(stateCtx); err != nil {
 			run.NoticeError = true
@@ -245,17 +246,19 @@ func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 				s.logger.Warn("gap autofill limit notice state clear failed")
 			}
 		}
-	} else if run.Error == "" {
-		// Reserve before sending so an uncertain delivery or restart cannot repeat the alert.
-		claimed, err := s.claimGapAutoFillLimitNotice(stateCtx, run.Limit, s.gapAutoFillLimitDeadline(run.Limit, run.Finished))
-		if err != nil {
+	} else {
+		window = gapAutoFillLimitNotice{
+			Reason: run.Limit, SuppressUntil: s.gapAutoFillLimitDeadline(run.Limit, run.Finished).UTC(),
+		}
+		var previous gapAutoFillLimitNotice
+		if err := s.readGapAutoFillKV(stateCtx, gapAutoFillLimitNoticeKey, &previous); err != nil {
 			run.NoticeError = true
 			if s.logger != nil {
-				s.logger.Warn("gap autofill limit notice state write failed")
+				s.logger.Warn("gap autofill limit notice state read failed")
 			}
 			return
 		}
-		if !claimed {
+		if previous.Reason == window.Reason && previous.SuppressUntil.Equal(window.SuppressUntil) {
 			return
 		}
 	}
@@ -271,6 +274,17 @@ func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	}
 	if err := s.autoFill.notify(noticeCtx, message); err != nil {
 		run.NoticeError = true
+		return
+	}
+	if !progress {
+		writeCtx, cancelWrite := gapDBContext(ctx)
+		defer cancelWrite()
+		if err := s.writeKVMap(writeCtx, gapAutoFillLimitNoticeKey, window); err != nil {
+			run.NoticeError = true
+			if s.logger != nil {
+				s.logger.Warn("gap autofill limit notice state write failed")
+			}
+		}
 	}
 }
 

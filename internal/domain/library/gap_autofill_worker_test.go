@@ -241,7 +241,7 @@ func TestGapAutoFillLimitNoticeWindows(t *testing.T) {
 		s.AttachGapAutoFill(nil, nil, nil, nil, func(context.Context, string) error {
 			notices++
 			if failNotice {
-				return errors.New("delivery outcome unknown")
+				return errors.New("notification delivery failed")
 			}
 			return nil
 		})
@@ -285,19 +285,58 @@ func TestGapAutoFillLimitNoticeWindows(t *testing.T) {
 	if result := run(throttle, 4); !result.NoticeError {
 		t.Fatalf("notification failure missing from run: %+v", result)
 	}
+	history, err = s.gapAutoFillHistory(ctx)
+	if err != nil || len(history) == 0 || !history[0].NoticeError {
+		t.Fatalf("notification failure missing from history: %+v, err = %v", history, err)
+	}
+	var suppressed gapAutoFillLimitNotice
+	if err := s.readGapAutoFillKV(ctx, gapAutoFillLimitNoticeKey, &suppressed); err != nil || suppressed.Reason != quota {
+		t.Fatalf("failed notification changed suppression: %+v, err = %v", suppressed, err)
+	}
 	failNotice = false
-	run(throttle, 4)
+	if result := run(throttle, 5); result.NoticeError {
+		t.Fatalf("notification retry failed: %+v", result)
+	}
+	run(throttle, 5)
 	*now = drive.until
 	drive.until = now.Add(time.Hour)
-	run(throttle, 5)
+	run(throttle, 6)
 
 	transfer = true
-	if result := run(throttle, 6); result.Aiying != 1 || result.Waiting != 1 || drive.calls != 1 {
+	if result := run(throttle, 7); result.Aiying != 1 || result.Waiting != 1 || drive.calls != 1 {
 		t.Fatalf("expected real transfer: %+v, calls = %d", result, drive.calls)
 	}
 	transfer = false
-	run(throttle, 7)
-	run(throttle, 7)
+	run(throttle, 8)
+	run(throttle, 8)
+
+	t.Run("limit with a search error", func(t *testing.T) {
+		s, _, now := gapWorkerFixture(t, gapFixtureRecord("series", 1, ""))
+		s.AttachResourceRouter(&resources.MultiSourceRouter{
+			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return nil, resources.PointsExceeded
+			},
+			Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return nil, resources.Failed
+			},
+		}, nil)
+		var notices int
+		s.AttachGapAutoFill(func(context.Context, map[string]any) (map[string]any, error) {
+			t.Fatal("failed search attempted a transfer")
+			return nil, nil
+		}, func(resources.Query, map[string]any) ([]int, bool) { return nil, false }, nil, nil, func(context.Context, string) error {
+			notices++
+			return nil
+		})
+		for i := 0; i < 3; i++ {
+			result := s.executeGapAutoFill(ctx, cfg, false)
+			if result.Limit != "hdhive:points_exceeded" || result.Error == "" || result.NoticeError ||
+				result.Aiying+result.HDHive+result.Waiting+result.Manual != 0 || notices != 1 {
+				t.Fatalf("run %d = %+v, notices = %d", i+1, result, notices)
+			}
+			*now = now.Add(30 * time.Minute)
+		}
+	})
 }
 
 func TestGapAutoFillRunEndpointProtectsReentryAndJoinsOnShutdown(t *testing.T) {
