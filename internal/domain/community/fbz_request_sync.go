@@ -293,8 +293,9 @@ func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, arri
 		return run, readErr
 	}
 	if trigger == "webhook" {
+		var liveByID map[string]emby.FBZRequest
 		for i := range webhookTargets {
-			if err := s.checkFBZInventoryAndFulfill(ctx, cfg, &webhookTargets[i], &run); err != nil {
+			if err := s.checkFBZInventoryAndFulfill(ctx, cfg, &webhookTargets[i], &run, &liveByID); err != nil {
 				return run, err
 			}
 		}
@@ -304,13 +305,13 @@ func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, arri
 	return run, err
 }
 
-func (s *Service) checkFBZInventoryAndFulfill(ctx context.Context, cfg fbzSyncConfig, st *fbzRequestState, run *fbzSyncRun) error {
+func (s *Service) checkFBZInventoryAndFulfill(ctx context.Context, cfg fbzSyncConfig, st *fbzRequestState, run *fbzSyncRun, liveCache *map[string]emby.FBZRequest) error {
 	missing, err := s.fbzSync.client.FBZRequestMissingSeasons(ctx, st.Request)
 	if err != nil {
 		return s.recordFBZInventoryError(ctx, st, run, err)
 	}
 	if len(missing) == 0 {
-		return s.fulfillFBZ(ctx, cfg, st, run)
+		return s.fulfillFBZ(ctx, cfg, st, run, liveCache)
 	}
 	return nil
 }
@@ -417,6 +418,7 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 		}
 	}
 
+	var liveByID map[string]emby.FBZRequest
 	for i := range active {
 		st := &active[i]
 		missing, err := w.client.FBZRequestMissingSeasons(ctx, st.Request)
@@ -427,7 +429,7 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 			continue
 		}
 		if len(missing) == 0 {
-			if err := s.fulfillFBZ(ctx, cfg, st, run); err != nil {
+			if err := s.fulfillFBZ(ctx, cfg, st, run, &liveByID); err != nil {
 				return nil, err
 			}
 			continue
@@ -484,13 +486,69 @@ func (s *Service) fbzTransferAlreadyWaiting(active []fbzRequestState, st fbzRequ
 	return false
 }
 
-func (s *Service) fulfillFBZ(ctx context.Context, cfg fbzSyncConfig, st *fbzRequestState, run *fbzSyncRun) error {
+func (s *Service) fetchLiveFBZRequestStatuses(ctx context.Context) (map[string]emby.FBZRequest, error) {
+	requests, err := s.fbzSync.client.ListFBZRequests(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]emby.FBZRequest, len(requests))
+	for _, incoming := range requests {
+		if req, ok := normalizeFBZRequest(incoming); ok {
+			byID[req.ID] = req
+		}
+	}
+	return byID, nil
+}
+
+func (s *Service) convergeFBZTerminalState(ctx context.Context, st *fbzRequestState, liveReq emby.FBZRequest) error {
+	if liveReq.TMDBID == st.Request.TMDBID && liveReq.MediaType == st.Request.MediaType {
+		st.Request = liveReq
+	}
+	st.FBZStatus = liveReq.Status
+	st.LocalStatus = liveReq.Status
+	st.AdminIntent = ""
+	st.CooldownUntil = ""
+	st.LastError = ""
+	st.LastSyncedAt = formatSQLiteTime(s.nowFn())
+	return s.saveFBZResult(ctx, st)
+}
+
+func (s *Service) fulfillFBZ(ctx context.Context, cfg fbzSyncConfig, st *fbzRequestState, run *fbzSyncRun, liveCache *map[string]emby.FBZRequest) error {
+	var liveByID map[string]emby.FBZRequest
+	if liveCache != nil && *liveCache != nil {
+		liveByID = *liveCache
+	} else {
+		fetched, err := s.fetchLiveFBZRequestStatuses(ctx)
+		if err != nil {
+			st.LastError = fbzStatusError("核对 FBZ 工单状态", err)
+			run.Errors++
+			return s.saveFBZRequest(ctx, st)
+		}
+		liveByID = fetched
+		if liveCache != nil {
+			*liveCache = fetched
+		}
+	}
+	if liveReq, ok := liveByID[st.FBZRequestID]; ok {
+		if fbzTerminalStatus(liveReq.Status) {
+			if err := s.convergeFBZTerminalState(ctx, st, liveReq); err != nil {
+				return err
+			}
+			run.Synced++
+			return nil
+		}
+		if liveReq.TMDBID == st.Request.TMDBID && liveReq.MediaType == st.Request.MediaType {
+			st.Request = liveReq
+		}
+		st.FBZStatus = liveReq.Status
+		st.LastSyncedAt = formatSQLiteTime(s.nowFn())
+	}
 	if err := s.fbzSync.client.FulfillFBZRequest(ctx, st.FBZRequestID, "MediaHub 已核对 FBZ 媒体库"); err != nil {
 		st.LastError = fbzStatusError("回写 FBZ 已入库", err)
 		run.Errors++
 		return s.saveFBZRequest(ctx, st)
 	}
-	st.FBZStatus, st.LocalStatus, st.CooldownUntil, st.LastError = "fulfilled", "fulfilled", "", ""
+	st.FBZStatus, st.LocalStatus, st.AdminIntent, st.CooldownUntil, st.LastError = "fulfilled", "fulfilled", "", "", ""
 	if err := s.saveFBZResult(ctx, st); err != nil {
 		return err
 	}

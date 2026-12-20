@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/gateway/emby"
 )
 
 func (s *Service) mountFBZSyncRoutes(r chi.Router) {
@@ -233,18 +235,62 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 		return s.UpdateRequestStatus(ctx, rawID, input)
 	}
 	run := fbzSyncRun{Trigger: "admin", Started: s.nowFn().UTC()}
+	var liveByID map[string]emby.FBZRequest
+	liveLoaded := false
 	for i := range states {
 		st := &states[i]
 		if fbzTerminalStatus(st.FBZStatus) {
 			continue
 		}
+		if status == RequestStatusApproved && st.FBZStatus != "pending" {
+			continue
+		}
+		if !liveLoaded {
+			live, liveErr := s.fetchLiveFBZRequestStatuses(ctx)
+			if liveErr != nil {
+				st.LastError = fbzStatusError("核对 FBZ 工单状态", liveErr)
+				run.Errors++
+				if err := s.saveFBZActionError(ctx, st); err != nil {
+					return nil, fmt.Errorf("%w: %v", errFBZMirror, err)
+				}
+				break
+			}
+			liveByID = live
+			liveLoaded = true
+		}
+		if liveReq, ok := liveByID[st.FBZRequestID]; ok {
+			if fbzTerminalStatus(liveReq.Status) {
+				if err := s.convergeFBZTerminalState(ctx, st, liveReq); err != nil {
+					return nil, fmt.Errorf("%w: %v", errFBZMirror, err)
+				}
+				run.Synced++
+				continue
+			}
+			prevRejectReason := st.Request.RejectReason
+			if liveReq.TMDBID == st.Request.TMDBID && liveReq.MediaType == st.Request.MediaType {
+				st.Request = liveReq
+				if st.AdminIntent == "rejected" && st.Request.RejectReason == "" {
+					st.Request.RejectReason = prevRejectReason
+				}
+			}
+			st.FBZStatus = liveReq.Status
+			st.LastSyncedAt = formatSQLiteTime(s.nowFn())
+			if status == RequestStatusApproved && st.FBZStatus != "pending" {
+				st.AdminIntent, st.LastError = "", ""
+				if st.FBZStatus == "approved" && fbzTerminalStatus(st.LocalStatus) {
+					st.LocalStatus = "synced"
+				}
+				if err := s.saveFBZResult(ctx, st); err != nil {
+					return nil, fmt.Errorf("%w: %v", errFBZMirror, err)
+				}
+				run.Synced++
+				continue
+			}
+		}
 		var action, target string
 		var writeFBZ func() error
 		switch status {
 		case RequestStatusApproved:
-			if st.FBZStatus != "pending" {
-				continue
-			}
 			action, target = "批准", "approved"
 			writeFBZ = func() error {
 				return s.fbzSync.client.ApproveFBZRequest(ctx, st.FBZRequestID, "MediaHub 管理员已批准")

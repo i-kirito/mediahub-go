@@ -27,6 +27,7 @@ type fbzSyncFixture struct {
 	calls          []string
 	busy           chan struct{}
 	inLibrary      bool
+	listError      error
 	inventoryError error
 	mutationError  error
 	inventory      func(context.Context, emby.FBZRequest) ([]int, error)
@@ -38,6 +39,9 @@ func (f *fbzSyncFixture) ListFBZRequests(ctx context.Context, status string) ([]
 		close(f.busy)
 		<-ctx.Done()
 		return nil, ctx.Err()
+	}
+	if f.listError != nil {
+		return nil, f.listError
 	}
 	return f.requests, nil
 }
@@ -423,7 +427,7 @@ func TestFBZRequestSyncAlreadyInLibraryUsesNoSearch(t *testing.T) {
 		return nil, nil
 	}}, nil)
 	run := runFBZFixture(t, s, false)
-	if run.Fulfilled != 1 || !reflect.DeepEqual(f.calls, []string{"list", "inventory present", "fulfill present"}) {
+	if run.Fulfilled != 1 || !reflect.DeepEqual(f.calls, []string{"list", "inventory present", "list", "fulfill present"}) {
 		t.Fatalf("run=%+v calls=%v", run, f.calls)
 	}
 }
@@ -502,7 +506,7 @@ func TestFBZRequestSyncManualAdminAndFailedWrite(t *testing.T) {
 	batch(`{"ids":["1:0"],"action":"approve"}`, http.StatusOK)
 	batch(`{"ids":["2:0"],"action":"reject","reject_reason":"reason"}`, http.StatusOK)
 	batch(`{"ids":["1:0"],"action":"finish"}`, http.StatusOK)
-	if !reflect.DeepEqual(f.calls, []string{"list", "approve one", "reject two", "fulfill one"}) ||
+	if !reflect.DeepEqual(f.calls, []string{"list", "list", "approve one", "list", "reject two", "list", "fulfill one"}) ||
 		fbzState(t, s, "one").LocalStatus != "fulfilled" || fbzState(t, s, "two").LocalStatus != "rejected" {
 		t.Fatalf("admin actions not mirrored: %v", f.calls)
 	}
@@ -691,7 +695,7 @@ func TestFBZManualApproveMirrorsWhenSyncDisabledAndEnqueuesAutoDispatch(t *testi
 		t.Fatalf("approve failed: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	if !reflect.DeepEqual(f.calls, []string{"list", "approve minotaur"}) {
+	if !reflect.DeepEqual(f.calls, []string{"list", "list", "approve minotaur"}) {
 		t.Fatalf("expected FBZ approve mirror even when periodic sync is disabled, got calls=%v", f.calls)
 	}
 	st := fbzState(t, s, "minotaur")
@@ -705,4 +709,192 @@ func TestFBZManualApproveMirrorsWhenSyncDisabledAndEnqueuesAutoDispatch(t *testi
 	if anyToString(job.Details["source"]) != "admin_approve" || anyToString(job.Details["mode"]) != "" {
 		t.Fatalf("expected source=admin_approve and default cloud-first mode, got details=%+v", job.Details)
 	}
+}
+
+func TestFBZAdminUpdateSkipsFulfillWhenLiveStatusAlreadyFulfilled(t *testing.T) {
+	s, f, now := newFBZSyncFixture(t)
+	ctx := context.Background()
+	f.requests = []emby.FBZRequest{
+		fbzMovie("leon", "processing", 101),
+		fbzMovie("still-active", "approved", 102),
+		fbzMovie("already-done-reject", "pending", 103),
+	}
+	runFBZFixture(t, s, false)
+
+	// Mark stale local fields to verify convergence clears them cleanly.
+	if _, err := s.store.writer.ExecContext(ctx,
+		`UPDATE fbz_request_sync_state SET admin_intent='fulfilled', cooldown_until=?, last_error='stale' WHERE fbz_request_id='leon'`,
+		formatSQLiteTime(now.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate FBZ native fulfill_hook.rs auto-fulfilling "leon" and "already-done-reject"
+	// while MediaHub local cache still holds processing/pending.
+	f.requests[0].Status = "fulfilled"
+	f.requests[0].AdminNote = "媒体已入库，系统自动完成"
+	f.requests[2].Status = "fulfilled"
+	f.calls = nil
+
+	// 1. RequestStatusCompleted on already-fulfilled FBZ ticket must NOT call FulfillFBZRequest.
+	updated, err := s.adminUpdateRequestStatus(ctx, "101:0", UpdateRequestStatusInput{Status: RequestStatusCompleted})
+	if err != nil || updated == nil || updated.Status != RequestStatusCompleted {
+		t.Fatalf("expected converged completed ticket, updated=%+v err=%v", updated, err)
+	}
+	stLeon := fbzState(t, s, "leon")
+	if stLeon.FBZStatus != "fulfilled" || stLeon.LocalStatus != "fulfilled" ||
+		stLeon.AdminIntent != "" || stLeon.CooldownUntil != "" || stLeon.LastError != "" {
+		t.Fatalf("leon did not converge cleanly: %+v", stLeon)
+	}
+	if !reflect.DeepEqual(f.calls, []string{"list"}) {
+		t.Fatalf("expected only live status check without FulfillFBZRequest, got calls=%v", f.calls)
+	}
+
+	// 2. RequestStatusRejected / RequestStatusApproved must NOT overwrite an already-fulfilled FBZ ticket.
+	f.calls = nil
+	updated3, err := s.adminUpdateRequestStatus(ctx, "103:0", UpdateRequestStatusInput{Status: RequestStatusRejected, RejectReason: "dup"})
+	if err != nil || updated3 == nil || updated3.Status != RequestStatusCompleted {
+		t.Fatalf("expected ticket 103 to converge to completed, updated=%+v err=%v", updated3, err)
+	}
+	if st3 := fbzState(t, s, "already-done-reject"); st3.FBZStatus != "fulfilled" || st3.LocalStatus != "fulfilled" {
+		t.Fatalf("ticket 103 did not converge to fulfilled: %+v", st3)
+	}
+	if !reflect.DeepEqual(f.calls, []string{"list"}) {
+		t.Fatalf("expected no reject call on fulfilled FBZ ticket, got calls=%v", f.calls)
+	}
+
+	// 3. RequestStatusCompleted on still-active FBZ ticket MUST still call FulfillFBZRequest.
+	f.calls = nil
+	updated2, err := s.adminUpdateRequestStatus(ctx, "102:0", UpdateRequestStatusInput{Status: RequestStatusCompleted})
+	if err != nil || updated2 == nil || updated2.Status != RequestStatusCompleted {
+		t.Fatalf("expected active ticket to fulfill, updated=%+v err=%v", updated2, err)
+	}
+	if !reflect.DeepEqual(f.calls, []string{"list", "fulfill still-active"}) {
+		t.Fatalf("expected list + fulfill for active ticket, got calls=%v", f.calls)
+	}
+}
+
+func TestFBZAdminUpdateFailsClosedWhenLiveStatusLookupFails(t *testing.T) {
+	s, f, _ := newFBZSyncFixture(t)
+	ctx := context.Background()
+	f.requests = []emby.FBZRequest{fbzMovie("fail-closed", "processing", 201)}
+	runFBZFixture(t, s, false)
+
+	f.calls = nil
+	f.listError = errors.New("fbz timeout")
+	if _, err := s.adminUpdateRequestStatus(ctx, "201:0", UpdateRequestStatusInput{Status: RequestStatusCompleted}); !errors.Is(err, errFBZMirror) {
+		t.Fatalf("expected errFBZMirror when live status check fails, got %v", err)
+	}
+	if !reflect.DeepEqual(f.calls, []string{"list"}) {
+		t.Fatalf("expected fail-closed without calling FulfillFBZRequest, got calls=%v", f.calls)
+	}
+	if st := fbzState(t, s, "fail-closed"); st.FBZStatus != "processing" || st.LastError == "" {
+		t.Fatalf("expected error recorded and status preserved, got %+v", st)
+	}
+}
+
+func TestFBZWebhookAndPeriodicFulfillSkipWhenLiveStatusAlreadyFulfilled(t *testing.T) {
+	t.Run("webhook arrival skips duplicate fulfill and notice", func(t *testing.T) {
+		s, f, _ := newFBZSyncFixture(t)
+		ctx := context.Background()
+		var notices []string
+		s.AttachFBZRequestSync(f, nil, nil, nil, func(_ context.Context, msg string) error {
+			notices = append(notices, msg)
+			return nil
+		})
+		f.requests = []emby.FBZRequest{
+			fbzMovie("wh-auto-done", "processing", 301),
+			fbzMovie("wh-auto-done-2", "processing", 301),
+		}
+		runFBZFixture(t, s, false)
+
+		// FBZ native fulfill_hook already marked both tickets fulfilled before webhook arrived.
+		f.requests[0].Status = "fulfilled"
+		f.requests[1].Status = "fulfilled"
+		f.inLibrary = true
+		f.calls = nil
+
+		run, err := s.runFBZSync(ctx, false, "webhook", fbzLibraryArrival{mediaType: "movie", tmdbID: 301})
+		if err != nil {
+			t.Fatalf("webhook run failed: %v", err)
+		}
+		if run.Fulfilled != 0 || run.Synced != 2 || run.Errors != 0 {
+			t.Fatalf("unexpected webhook run stats: %+v", run)
+		}
+		if len(notices) != 0 {
+			t.Fatalf("unexpected duplicate MediaHub notice when FBZ already fulfilled: %v", notices)
+		}
+		// Only one shared ListFBZRequests call for both tickets in the same webhook run, zero FulfillFBZRequest.
+		if !reflect.DeepEqual(f.calls, []string{"inventory wh-auto-done", "list", "inventory wh-auto-done-2"}) {
+			t.Fatalf("unexpected FBZ calls: %v", f.calls)
+		}
+		for _, id := range []string{"wh-auto-done", "wh-auto-done-2"} {
+			st := fbzState(t, s, id)
+			if st.FBZStatus != "fulfilled" || st.LocalStatus != "fulfilled" || st.CooldownUntil != "" || st.LastError != "" {
+				t.Fatalf("ticket %s did not converge: %+v", id, st)
+			}
+		}
+		ticket, err := s.store.getRequestByTarget(ctx, 301, 0, "")
+		if err != nil || ticket.Status != RequestStatusCompleted {
+			t.Fatalf("media_requests ticket did not converge: ticket=%+v err=%v", ticket, err)
+		}
+	})
+
+	t.Run("periodic sync race skips duplicate fulfill when FBZ auto-fulfills before fulfillFBZ", func(t *testing.T) {
+		s, f, _ := newFBZSyncFixture(t)
+		var notices []string
+		s.AttachFBZRequestSync(f, nil, nil, nil, func(_ context.Context, msg string) error {
+			notices = append(notices, msg)
+			return nil
+		})
+		f.requests = []emby.FBZRequest{fbzMovie("race", "processing", 302)}
+		// Simulate the exact race window: initial ListFBZRequests saw "processing",
+		// then FBZ ingests the movie & auto-fulfills before FBZRequestMissingSeasons returns empty.
+		f.inventory = func(_ context.Context, _ emby.FBZRequest) ([]int, error) {
+			f.requests[0].Status = "fulfilled"
+			return nil, nil
+		}
+
+		run := runFBZFixture(t, s, false)
+		if run.Fulfilled != 0 || run.Errors != 0 {
+			t.Fatalf("expected race to converge without duplicate fulfill: %+v", run)
+		}
+		if len(notices) != 0 {
+			t.Fatalf("unexpected notice for already-fulfilled race ticket: %v", notices)
+		}
+		if !reflect.DeepEqual(f.calls, []string{"list", "inventory race", "list"}) {
+			t.Fatalf("expected second live check without FulfillFBZRequest, got calls=%v", f.calls)
+		}
+		if st := fbzState(t, s, "race"); st.FBZStatus != "fulfilled" || st.LocalStatus != "fulfilled" {
+			t.Fatalf("race ticket did not converge: %+v", st)
+		}
+	})
+
+	t.Run("webhook library reconcile path skips duplicate FulfillFBZRequest", func(t *testing.T) {
+		s, f, _ := newFBZSyncFixture(t)
+		ctx := context.Background()
+		s.emby = &stubLibraryEmby{
+			found: map[int64]LibraryLink{
+				303: {TMDBID: 303, MediaType: "movie", ItemID: "item-303", Title: "Fixture", Exists: true},
+			},
+		}
+		f.requests = []emby.FBZRequest{fbzMovie("leon-e2e", "processing", 303)}
+		runFBZFixture(t, s, false)
+
+		// FBZ native fulfill_hook already marked it fulfilled; now arrival webhook hits MediaHub.
+		f.requests[0].Status = "fulfilled"
+		f.inLibrary = true
+		f.calls = nil
+
+		s.StartFBZRequestSync(ctx)
+		s.FBZRequestLibraryAdded("movie", 303, "Fixture")
+		waitForFBZArrivals(t, s)
+
+		if !reflect.DeepEqual(f.calls, []string{"list"}) {
+			t.Fatalf("expected single live status check without FulfillFBZRequest or extra webhook check, got calls=%v", f.calls)
+		}
+		st := fbzState(t, s, "leon-e2e")
+		if st.FBZStatus != "fulfilled" || st.LocalStatus != "fulfilled" {
+			t.Fatalf("e2e arrival ticket did not converge: %+v", st)
+		}
+	})
 }

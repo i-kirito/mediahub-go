@@ -14,6 +14,7 @@ import (
 
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/gateway/emby"
 )
 
 const (
@@ -992,10 +993,29 @@ func (s *Service) mirrorFBZAutoDispatch(ctx context.Context, tmdbID int64, seaso
 		return
 	}
 	cfg, _ := s.fbzConfig(opCtx)
+	var liveByID map[string]emby.FBZRequest
+	liveLoaded := false
 	for i := range states {
 		st := &states[i]
 		if fbzTerminalStatus(st.FBZStatus) {
 			continue
+		}
+		if !liveLoaded {
+			if live, liveErr := s.fetchLiveFBZRequestStatuses(opCtx); liveErr == nil {
+				liveByID = live
+			}
+			liveLoaded = true
+		}
+		if liveReq, ok := liveByID[st.FBZRequestID]; ok {
+			if fbzTerminalStatus(liveReq.Status) {
+				_ = s.convergeFBZTerminalState(opCtx, st, liveReq)
+				continue
+			}
+			if liveReq.TMDBID == st.Request.TMDBID && liveReq.MediaType == st.Request.MediaType {
+				st.Request = liveReq
+			}
+			st.FBZStatus = liveReq.Status
+			st.LastSyncedAt = formatSQLiteTime(s.nowFn())
 		}
 		if st.FBZStatus == "pending" {
 			if err := s.fbzSync.client.ApproveFBZRequest(opCtx, st.FBZRequestID, "MediaHub 自动审批通过"); err == nil {
