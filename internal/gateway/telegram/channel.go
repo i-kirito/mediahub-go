@@ -31,8 +31,9 @@ var (
 	reMessageText = regexp.MustCompile(`(?s)<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>`)
 	reHref        = regexp.MustCompile(`(?i)href="([^"]+)"`)
 	reTag         = regexp.MustCompile(`(?s)<[^>]*>`)
-	reShareLink   = regexp.MustCompile(`(?i)(?:https?://(?:115\.com|115cdn\.com|anxia\.com|pan\.quark\.cn)/s/[A-Za-z0-9_\-]+|ed2k://[^\s"'<>]+|magnet:\?[^\s"'<>]+)`)
-	rePreviewHost = regexp.MustCompile(`(?i)^https?://(?:www\.)?(?:t|telegram)\.me/(?:s/)?`)
+	reShareLink   = regexp.MustCompile(`(?i)^https?://(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com|pan\.quark\.cn)/s/|^ed2k://|^magnet:\?`)
+	reChannelName = regexp.MustCompile(`^[a-zA-Z0-9_]{1,32}$`)
+	reBreak       = regexp.MustCompile(`(?i)<br\s*/?>`)
 )
 
 // ChannelMessage is one post scraped from a public Telegram channel preview.
@@ -67,17 +68,18 @@ func NewChannelFetcher(proxyURL string) (*ChannelFetcher, error) {
 	if proxyURL != "" {
 		parsed, err := url.Parse(proxyURL)
 		if err != nil || parsed.Host == "" {
-			return nil, fmt.Errorf("%w: %s", ErrInvalidProxyURL, proxyURL)
+			return nil, ErrInvalidProxyURL
 		}
 		switch strings.ToLower(parsed.Scheme) {
 		case "http", "https", "socks5", "socks5h":
 		default:
-			return nil, fmt.Errorf("%w: unsupported scheme %q", ErrInvalidProxyURL, parsed.Scheme)
+			return nil, ErrInvalidProxyURL
 		}
 		transport.Proxy = http.ProxyURL(parsed)
 	}
 	return &ChannelFetcher{
-		client:  &http.Client{Transport: transport, Timeout: 30 * time.Second},
+		client: &http.Client{Transport: transport, Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		baseURL: DefaultPreviewBase,
 		proxy:   proxyURL,
 	}, nil
@@ -116,7 +118,10 @@ func (f *ChannelFetcher) Fetch(ctx context.Context, channel string, sinceMessage
 
 	resp, err := f.client.Do(req)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("telegram: public channel fetch failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -127,6 +132,9 @@ func (f *ChannelFetcher) Fetch(ctx context.Context, channel string, sinceMessage
 		return nil, err
 	}
 	messages := ParseChannelPreview(string(body), name)
+	if len(messages) == 0 {
+		return nil, ErrChannelNotFound
+	}
 	if sinceMessageID > 0 {
 		kept := make([]ChannelMessage, 0, len(messages))
 		for _, m := range messages {
@@ -150,17 +158,17 @@ func (f *ChannelFetcher) ResolveArticleShareLinks(ctx context.Context, pageURL s
 		return nil, ErrNotConfigured
 	}
 	pageURL = strings.TrimSpace(pageURL)
-	if !strings.HasPrefix(pageURL, "http://") && !strings.HasPrefix(pageURL, "https://") {
+	if !IsArticleURL(pageURL) {
 		return nil, ErrChannelNotFound
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, ErrChannelNotFound
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
 	resp, err := f.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("telegram: resource article fetch failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -170,27 +178,49 @@ func (f *ChannelFetcher) ResolveArticleShareLinks(ctx context.Context, pageURL s
 	if err != nil {
 		return nil, err
 	}
-	htmlDoc := html.UnescapeString(string(body))
 	found := make([]string, 0, 4)
-	for _, u := range reShareLink.FindAllString(htmlDoc, -1) {
-		found = append(found, strings.TrimRight(u, ".,);"))
+	for _, m := range reHref.FindAllStringSubmatch(string(body), -1) {
+		if link := html.UnescapeString(m[1]); reShareLink.MatchString(link) {
+			found = append(found, link)
+		}
 	}
+	found = append(found, shareLinksInText(html.UnescapeString(reTag.ReplaceAllString(string(body), " ")))...)
 	return dedupeStrings(found), nil
+}
+
+func IsArticleURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return false
+	}
+	switch strings.ToLower(u.Host) {
+	case "telegra.ph", "www.telegra.ph", "telegram.space":
+		return u.Path != "" && u.Path != "/"
+	}
+	return false
 }
 
 // NormalizeChannelName accepts t.me URLs, @handles, or bare names.
 func NormalizeChannelName(raw string) string {
 	s := strings.TrimSpace(raw)
-	if s == "" {
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+			return ""
+		}
+		switch strings.ToLower(u.Host) {
+		case "t.me", "telegram.me", "www.t.me", "www.telegram.me":
+		default:
+			return ""
+		}
+		s = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(u.EscapedPath(), "/"), "s/"), "/")
+	} else {
+		s = strings.TrimPrefix(s, "@")
+	}
+	if !reChannelName.MatchString(s) {
 		return ""
 	}
-	s = rePreviewHost.ReplaceAllString(s, "")
-	s = strings.TrimPrefix(s, "@")
-	s = strings.ToLower(s)
-	if i := strings.IndexAny(s, "/?#"); i >= 0 {
-		s = s[:i]
-	}
-	return strings.TrimSpace(s)
+	return strings.ToLower(s)
 }
 
 // ParseChannelPreview extracts messages from a t.me/s/<channel> HTML page.
@@ -214,14 +244,14 @@ func ParseChannelPreview(page, channel string) []ChannelMessage {
 		if err != nil || id <= 0 {
 			continue
 		}
+		name := strings.ToLower(postChannel)
+		if channel != "" && !strings.EqualFold(name, channel) {
+			continue
+		}
 		if _, dup := seen[id]; dup {
 			continue
 		}
 		seen[id] = struct{}{}
-		name := strings.ToLower(strings.TrimSpace(postChannel))
-		if name == "" {
-			name = channel
-		}
 		msg := ChannelMessage{Channel: name, MessageID: id}
 		if tm := reTimeAttr.FindStringSubmatch(block); len(tm) == 2 {
 			msg.PostedAt = strings.TrimSpace(tm[1])
@@ -234,18 +264,27 @@ func ParseChannelPreview(page, channel string) []ChannelMessage {
 					urls = append(urls, u)
 				}
 			}
-			text := html.UnescapeString(reTag.ReplaceAllString(inner, " "))
-			text = strings.Join(strings.Fields(text), " ")
+			text := html.UnescapeString(reTag.ReplaceAllString(reBreak.ReplaceAllString(inner, "\n"), " "))
+			text = strings.TrimSpace(text)
 			msg.Text = text
-			for _, u := range reShareLink.FindAllString(text+" "+strings.Join(urls, " "), -1) {
-				urls = append(urls, strings.TrimRight(u, ".,);"))
-			}
+			urls = append(urls, shareLinksInText(text)...)
 			msg.URLs = dedupeStrings(urls)
 		}
 		out = append(out, msg)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].MessageID < out[j].MessageID })
 	return out
+}
+
+func shareLinksInText(text string) []string {
+	var links []string
+	for _, word := range strings.Fields(text) {
+		link := strings.Trim(word, "(),.;[]")
+		if reShareLink.MatchString(link) {
+			links = append(links, link)
+		}
+	}
+	return links
 }
 
 func dedupeStrings(in []string) []string {

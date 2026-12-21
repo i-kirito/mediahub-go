@@ -896,21 +896,6 @@ func (s *Store) listTGChannels(ctx context.Context) ([]TGChannelState, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) hasTGMatch(ctx context.Context, dedupeKey string) (bool, error) {
-	if err := s.ensureReady(ctx); err != nil {
-		return false, err
-	}
-	if s.reader == nil {
-		s.memMu.RLock()
-		defer s.memMu.RUnlock()
-		_, ok := s.memTGMatches[dedupeKey]
-		return ok, nil
-	}
-	var cnt int
-	err := s.reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM tg_channel_monitor_state WHERE dedupe_key = ?`, dedupeKey).Scan(&cnt)
-	return cnt > 0, err
-}
-
 func (s *Store) saveTGMatch(ctx context.Context, rec TGMatchRecord) error {
 	if err := s.ensureReady(ctx); err != nil {
 		return err
@@ -932,6 +917,12 @@ func (s *Store) saveTGMatch(ctx context.Context, rec TGMatchRecord) error {
 			share_url, match_kind, status, dry_run, detail_json, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(dedupe_key) DO UPDATE SET
+			title = excluded.title,
+			tmdb_id = excluded.tmdb_id,
+			season = excluded.season,
+			episode = excluded.episode,
+			share_url = excluded.share_url,
+			match_kind = excluded.match_kind,
 			status = excluded.status,
 			dry_run = excluded.dry_run,
 			detail_json = excluded.detail_json,
@@ -976,6 +967,10 @@ func (s *Store) getTGMatch(ctx context.Context, dedupeKey string) (TGMatchRecord
 }
 
 func (s *Store) listTGMatches(ctx context.Context, channel, status string, limit int) ([]TGMatchRecord, error) {
+	return s.listTGMatchesFiltered(ctx, channel, status, limit, false)
+}
+
+func (s *Store) listTGMatchesFiltered(ctx context.Context, channel, status string, limit int, replayOnly bool) ([]TGMatchRecord, error) {
 	if err := s.ensureReady(ctx); err != nil {
 		return nil, err
 	}
@@ -987,6 +982,9 @@ func (s *Store) listTGMatches(ctx context.Context, channel, status string, limit
 		defer s.memMu.RUnlock()
 		out := make([]TGMatchRecord, 0, len(s.memTGMatches))
 		for _, r := range s.memTGMatches {
+			if replayOnly && !tgCanReplay(r) {
+				continue
+			}
 			if channel != "" && r.Channel != channel {
 				continue
 			}
@@ -995,7 +993,12 @@ func (s *Store) listTGMatches(ctx context.Context, channel, status string, limit
 			}
 			out = append(out, r)
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
+		sort.Slice(out, func(i, j int) bool {
+			if replayOnly && out[i].UpdatedAt != out[j].UpdatedAt {
+				return out[i].UpdatedAt < out[j].UpdatedAt
+			}
+			return out[i].CreatedAt > out[j].CreatedAt
+		})
 		if len(out) > limit {
 			out = out[:limit]
 		}
@@ -1013,7 +1016,15 @@ func (s *Store) listTGMatches(ctx context.Context, channel, status string, limit
 		q += ` AND status = ?`
 		args = append(args, status)
 	}
-	q += ` ORDER BY created_at DESC LIMIT ?`
+	if replayOnly {
+		q += ` AND status NOT IN ('transferred', 'transfer_pending')
+			AND (dry_run = 1 OR status IN ('dry_run', 'dry_run_matched', 'transfer_deferred'))`
+	}
+	if replayOnly {
+		q += ` ORDER BY updated_at ASC, message_id DESC LIMIT ?`
+	} else {
+		q += ` ORDER BY created_at DESC LIMIT ?`
+	}
 	args = append(args, limit)
 	rows, err := s.reader.QueryContext(ctx, q, args...)
 	if err != nil {

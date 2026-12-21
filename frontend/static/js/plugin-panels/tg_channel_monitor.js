@@ -15,6 +15,8 @@
     matched: ['命中', 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-500/10 dark:text-teal-300 dark:border-teal-500/20'],
     queued: ['处理中', 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'],
     throttled: ['限速等待', 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'],
+    transfer_deferred: ['待下次巡检', 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'],
+    transfer_pending: ['转存结果待核验', 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'],
     done: ['已入库', 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'],
     transferred: ['已转存', 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'],
     failed: ['失败', 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/20'],
@@ -157,7 +159,7 @@
     const box = document.getElementById('tgm-status-pills');
     if (!box) return;
     box.innerHTML = [
-      pill(status.worker_alive, status.worker_alive ? '监控线程运行中' : '监控线程未启动'),
+      pill(status.worker_running ?? status.worker_alive, (status.worker_running ?? status.worker_alive) ? '监控线程运行中' : '监控线程未启动'),
       pill(cfg.auto_ingest, cfg.auto_ingest ? '自动入库已开启' : 'dry-run 模式'),
       pill((status.summary?.channels_enabled || 0) > 0, `${status.summary?.channels_enabled || 0}/${status.summary?.channels || 0} 频道启用`),
       pill(!status.last_error, status.last_error || '最近巡检正常'),
@@ -428,8 +430,8 @@
         if (!st) return true;
         if (st === 'matched') return rowStatus === 'matched' || rowStatus === 'dry_run' || rowStatus === 'dry_run_matched';
         if (st === 'done') return rowStatus === 'done' || rowStatus === 'transferred';
-        if (st === 'failed') return rowStatus === 'failed' || rowStatus === 'transfer_failed';
-        if (st === 'queued') return rowStatus === 'queued' || rowStatus === 'throttled';
+        if (st === 'failed') return rowStatus === 'failed' || rowStatus === 'transfer_failed' || rowStatus === 'transfer_pending';
+        if (st === 'queued') return rowStatus === 'queued' || rowStatus === 'throttled' || rowStatus === 'transfer_deferred';
         return rowStatus === st;
       };
       const cntOf = st => baseByCh.filter(r => matchSt(r.status, st)).length;
@@ -452,9 +454,9 @@
         } else if (filter === 'done') {
           if (row.status !== 'done' && row.status !== 'transferred') return false;
         } else if (filter === 'failed') {
-          if (row.status !== 'failed' && row.status !== 'transfer_failed') return false;
+          if (row.status !== 'failed' && row.status !== 'transfer_failed' && row.status !== 'transfer_pending') return false;
         } else if (filter === 'queued') {
-          if (row.status !== 'queued' && row.status !== 'throttled') return false;
+          if (row.status !== 'queued' && row.status !== 'throttled' && row.status !== 'transfer_deferred') return false;
         } else if (row.status !== filter) {
           return false;
         }

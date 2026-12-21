@@ -780,9 +780,13 @@ func run() error {
 	librarySvc.AttachResourceRouter(resourceRouter, pluginsSvc)
 	librarySvc.AttachGapAutoFill(pluginsSvc.TransferHDHiveGap, community.HDHiveGapCoverage, pluginsSvc.HDHiveGapDryRun,
 		pluginsSvc.HDHiveGapPointsLimit, notifySvc.SendGapAutoFillSummary)
+	librarySvc.AttachTGGapSource(pluginsSvc.TGGapSource, pluginsSvc.TransferTGGap)
 	notifySvc.AttachGapEpisodeAdded(librarySvc.GapEpisodeAdded)
 	librarySvc.StartGapAutoFillWorker(ctx)
 	defer librarySvc.StopGapAutoFillWorker()
+	pluginsSvc.SetTGGapProcessor(librarySvc.ProcessTGMonitorGap)
+	stopTGMonitor := pluginsSvc.StartTGMonitor(ctx)
+	defer stopTGMonitor()
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
 	librarySvc.AttachManualHDHiveTransfer(pluginsSvc.TransferHDHiveManualWithMediaType)
 	librarySvc.AttachHHKanMagnetByID(web.NewHHKanMagnetByIDResolver(pluginsSvc))
@@ -917,6 +921,7 @@ func run() error {
 
 	cleanupBackground := func() {
 		cancelRun()
+		stopTGMonitor()
 		communitySvc.StopFBZOrganizer()
 		librarySvc.StopGapAutoFillWorker()
 		pluginsSvc.StopHDHiveAutoCheckin()
@@ -1025,6 +1030,7 @@ func run() error {
 	}
 
 	cancelRun()
+	stopTGMonitor()
 	communitySvc.StopFBZOrganizer()
 	librarySvc.StopGapAutoFillWorker()
 	pluginsSvc.StopHDHiveAutoCheckin()

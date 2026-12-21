@@ -1,6 +1,12 @@
 package telegram
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
 
 func TestParseChannelPreviewExtractsMessagesAndLinks(t *testing.T) {
 	page := `
@@ -63,5 +69,61 @@ func TestNormalizeChannelName(t *testing.T) {
 		if got := NormalizeChannelName(in); got != want {
 			t.Fatalf("NormalizeChannelName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestChannelFetcherRejectsUnsafeChannelsAndRedirects(t *testing.T) {
+	for _, raw := range []string{"https://evil.test/s/valid", "https://evil.test@t.me/s/valid", "https://t.me:444/valid",
+		"https://t.me/%2fvalid", "https://t.me/s/valid/123", "../valid", "https://127.0.0.1/s/valid"} {
+		if name := NormalizeChannelName(raw); name != "" {
+			t.Errorf("accepted unsafe channel %q as %q", raw, name)
+		}
+	}
+	for _, raw := range []string{"https://telegra.ph.evil.test/title", "https://evil.test@telegra.ph/title", "https://telegra.ph:444/title",
+		"https://127.0.0.1/title", "file:///tmp/test"} {
+		if IsArticleURL(raw) {
+			t.Errorf("accepted unsafe article %q", raw)
+		}
+	}
+	fetcher, err := NewChannelFetcher("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("preview followed redirect")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer redirected.Close()
+	preview := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/s/valid" {
+			t.Errorf("wrong preview path %q", r.URL.Path)
+		}
+		http.Redirect(w, r, redirected.URL, http.StatusFound)
+	}))
+	defer preview.Close()
+	fetcher.baseURL = preview.URL
+	if _, err := fetcher.Fetch(context.Background(), "@valid", 0, 20); err == nil {
+		t.Fatal("expected redirect to fail")
+	}
+}
+
+func TestChannelFetcherWorksWithoutMTProto(t *testing.T) {
+	preview := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/s/valid" || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected public preview request: %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`<div data-post="valid/12"><div class="tgme_widget_message_text">剧名 S02E03<br><a href="https://115.com/s/share?password=fixture">115</a></div></div>
+<div data-post="other/13"><div class="tgme_widget_message_text">另一部剧名 S02E03</div></div>`))
+	}))
+	defer preview.Close()
+	fetcher, err := NewChannelFetcher("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher.baseURL = preview.URL
+	messages, err := fetcher.Fetch(context.Background(), "https://t.me/s/Valid", 11, 20)
+	if err != nil || len(messages) != 1 || messages[0].MessageID != 12 ||
+		!strings.Contains(messages[0].Text, "剧名 S02E03\n") || len(messages[0].URLs) != 1 {
+		t.Fatalf("public fetch result: %+v err=%v", messages, err)
 	}
 }

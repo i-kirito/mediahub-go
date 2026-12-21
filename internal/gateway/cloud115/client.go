@@ -631,6 +631,7 @@ func (c *HTTPClient) TransferShare(ctx context.Context, req TransferShareRequest
 
 	return &TransferShareResult{
 		OK:        true,
+		Confirmed: confirmed,
 		DryRun:    false,
 		ShareCode: shareCode,
 		TargetCID: targetCID,
@@ -722,7 +723,7 @@ func (c *HTTPClient) doRequest(ctx context.Context, method, path, target string,
 		}
 		if isRiskHTTPStatus(resp.StatusCode) || looksLikeRiskMessage(snippet) {
 			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
-			reason := fmt.Sprintf("%s %s http=%d %s", method, path, resp.StatusCode, snippet)
+			reason := fmt.Sprintf("%s %s http=%d", method, path, resp.StatusCode)
 			if isMutation || isRiskHTTPStatus(resp.StatusCode) {
 				c.RecordRiskError(retryAfter, reason)
 			}
@@ -901,7 +902,7 @@ func (c *HTTPClient) checkAPIState(method, path string, httpStatus int, headers 
 			retryAfter = parseRetryAfter(headers.Get("Retry-After"))
 		}
 		if recordRisk || isRiskErrno(errno) {
-			c.RecordRiskError(retryAfter, fmt.Sprintf("%s %s errno=%d %s", method, path, errno, msg))
+			c.RecordRiskError(retryAfter, fmt.Sprintf("%s %s errno=%d", method, path, errno))
 		}
 		return fmt.Errorf("%w: %w: %w",
 			throttle.ErrRateLimited,

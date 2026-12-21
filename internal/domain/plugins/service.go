@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/aiying"
 	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/throttle"
@@ -154,22 +155,27 @@ type Service struct {
 	nowFn    func() time.Time
 	logger   *logx.Logger
 
-	embyRestarter EmbyRestarter
-	cloud115      Cloud115Client
-	quark         QuarkClient
-	cms           CMSClient
-	telegram      TelegramClient
-	gapMatcher    GapMatcher
+	embyRestarter          EmbyRestarter
+	cloud115               Cloud115Client
+	quark                  QuarkClient
+	cms                    CMSClient
+	telegram               TelegramClient
+	gapMatcher             GapMatcher
+	tgScanMu               sync.Mutex
+	tgWorkerMu             sync.Mutex
+	tgWorkerStop           func()
+	tgWorkerDone           <-chan struct{}
+	tgGapProcessor         func(context.Context, resources.TGRelease, bool) (resources.TGGapStatus, error)
 	gapUnlockMu            sync.Mutex
 	hdhivePointsMu         sync.Mutex
 	hdhivePaidBlockedUntil time.Time
 	hdhive                 HDHiveClient
-	hdhiveSymedia HDHiveClient
-	hdhiveDirect  HDHiveClient
-	notifier      Notifier
-	users         UserDirectory
-	collections   CollectionSyncer
-	reports       ReportProvider
+	hdhiveSymedia          HDHiveClient
+	hdhiveDirect           HDHiveClient
+	notifier               Notifier
+	users                  UserDirectory
+	collections            CollectionSyncer
+	reports                ReportProvider
 
 	onHDHiveIngestSuccess func(string)
 

@@ -1,0 +1,122 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/domain/auth"
+	"mediahub-go/internal/domain/community"
+	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/cloud115"
+)
+
+func TestTGChannelAdapterUsesConfiguredProxyWithoutSession(t *testing.T) {
+	var calls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodConnect || r.Host != "t.me:443" || r.Header.Get("Proxy-Authorization") == "" {
+			t.Error("public channel request did not use configured proxy credentials")
+		}
+		http.Error(w, "fixture proxy rejected request", http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	adapter := NewTGChannelAdapter("://invalid-global")
+	_, err := adapter.FetchChannelMessages(context.Background(), plugins.TGChannelConfig{
+		Name: "Fixture", URL: "https://t.me/Fixture", Proxy: strings.Replace(proxy.URL, "://", "://proxy-user:fixture-secret@", 1),
+	}, 0, 20)
+	if err == nil || calls.Load() != 1 || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "proxy-user") {
+		t.Fatalf("unexpected proxy result calls=%d err=%v", calls.Load(), err)
+	}
+}
+
+func TestVerifiedTGTransferSelectsOneEpisodeAndQueuesFBZDebounce(t *testing.T) {
+	var posts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/share/snap":
+			if r.Method != http.MethodGet || r.URL.Query().Get("receive_code") != "fixture-secret" {
+				t.Error("missing share snapshot credentials")
+			}
+			if r.URL.Query().Get("cid") == "0" {
+				fmt.Fprint(w, `{"state":true,"data":{"count":1,"list":[{"n":"TV","cid":"555","fc":"0"}]}}`)
+				return
+			}
+			fmt.Fprint(w, `{"state":true,"data":{"count":4,"list":[
+{"n":"剧名.S01E02.mkv","fid":"11","fc":"1"},{"n":"其他剧.S02E02.mkv","fid":"22","fc":"1"},
+{"n":"剧名.S02E01.mkv","fid":"33","fc":"1"},{"n":"剧名.S02E02.2160p.mkv","fid":"44","fc":"1"}]}}`)
+		case "/share/receive":
+			posts.Add(1)
+			if err := r.ParseForm(); err != nil || r.Method != http.MethodPost || r.Form.Get("file_id") != "44" ||
+				r.Form.Get("receive_code") != "fixture-secret" || r.Form.Get("cid") != "777" {
+				t.Error("transfer did not select exactly the verified 115 episode")
+			}
+			if r.Form.Get("share_code") == "unconfirmed" {
+				fmt.Fprint(w, `{}`)
+			} else {
+				fmt.Fprint(w, `{"state":true}`)
+			}
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client, err := cloud115.NewClientWithOptions(cloud115.Options{BaseURL: server.URL, Cookie: "UID=fixture-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	organizer := community.NewService(community.WithPrincipalResolver(func(*http.Request) (*auth.Principal, bool) {
+		return &auth.Principal{UserID: "admin", Role: "admin"}, true
+	}))
+	ctx := context.Background()
+	organizer.StartFBZOrganizer(ctx, nil, nil)
+	defer organizer.StopFBZOrganizer()
+	router := chi.NewRouter()
+	organizer.MountAdminRoutes(router)
+	const route = "/api/manage/requests/fbz-organizer/config"
+	request := func(method, payload string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(method, route, strings.NewReader(payload)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s organizer config: %d %s", method, rec.Code, rec.Body.String())
+		}
+		return rec
+	}
+	request(http.MethodPost, `{"enabled":true,"debounce_seconds":30,"min_interval_seconds":60}`)
+	client.SetTransferSuccessObserver(organizer.NotifyCloud115TransferSuccess)
+	adapter := NewCloud115PluginAdapter(client, false)
+	release := resources.TGRelease{Title: "剧名", Season: 2, Episode: 2, ShareURL: "https://115.com/s/fixture?password=fixture-secret"}
+	for _, source := range []string{"tg_channel_monitor", "gap_autofill"} {
+		if err := adapter.TransferVerifiedTGShare(cloud115.WithTransferSource(ctx, source), release, "777"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mismatch := release
+	mismatch.Episode = 3
+	if err := adapter.TransferVerifiedTGShare(ctx, mismatch, "777"); !errors.Is(err, resources.ErrTransferNotStarted) || posts.Load() != 2 {
+		t.Fatalf("wrong episode reached 115 receive: %v", err)
+	}
+	release.ShareURL = "https://115.com/s/unconfirmed?password=fixture-secret"
+	if err := adapter.TransferVerifiedTGShare(ctx, release, "777"); err == nil || errors.Is(err, resources.ErrTransferNotStarted) {
+		t.Fatalf("ambiguous receipt was treated as confirmed or safe to retry: %v", err)
+	}
+	var state struct {
+		Pending int    `json:"pending_events"`
+		Next    string `json:"next_trigger_at"`
+	}
+	rec := request(http.MethodGet, "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil || state.Pending != 2 || state.Next == "" {
+		t.Fatalf("wrong organizer debounce state: %s", rec.Body.String())
+	}
+}

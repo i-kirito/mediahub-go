@@ -118,6 +118,7 @@ type TGChannelConfig struct {
 	Name    string `json:"name"`
 	URL     string `json:"url"`
 	Enabled bool   `json:"enabled"`
+	Proxy   string `json:"-"`
 }
 
 // TGChannelState represents persisted scan state for one monitored Telegram channel.
@@ -154,22 +155,24 @@ type TGMatchRecord struct {
 
 // TGScanRequest triggers a Telegram channel monitor scan.
 type TGScanRequest struct {
-	Channel string `json:"channel,omitempty"`
-	DryRun  *bool  `json:"dry_run,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	DryRun    *bool  `json:"dry_run,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	scheduled bool
 }
 
 // TGScanResult summarizes a Telegram channel monitor scan run.
 type TGScanResult struct {
-	Status       string          `json:"status"`
-	DryRun       bool            `json:"dry_run"`
-	ScannedMsgs  int             `json:"scanned_messages"`
-	MatchedCount int             `json:"matched_count"`
-	SkippedDupes int             `json:"skipped_duplicates"`
-	Transferred  int             `json:"transferred"`
-	Matches      []TGMatchRecord `json:"matches"`
-	Message      string          `json:"message,omitempty"`
-	ExecutedAt   string          `json:"executed_at"`
+	Status         string          `json:"status"`
+	DryRun         bool            `json:"dry_run"`
+	ScannedMsgs    int             `json:"scanned_messages"`
+	MatchedCount   int             `json:"matched_count"`
+	SkippedDupes   int             `json:"skipped_duplicates"`
+	Transferred    int             `json:"transferred"`
+	FailedChannels int             `json:"failed_channels"`
+	Matches        []TGMatchRecord `json:"matches"`
+	Message        string          `json:"message,omitempty"`
+	ExecutedAt     string          `json:"executed_at"`
 }
 
 // ---------------- quark115 ----------------

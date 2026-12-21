@@ -6,18 +6,20 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/gateway/telegram"
 	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/throttle"
 )
 
-var (
-	reQuarkShareCode = regexp.MustCompile(`/s/([A-Za-z0-9_-]+)`)
-	reShareURLInText = regexp.MustCompile(`https?://(?:115\.com|115cdn\.com|anxia\.com|pan\.quark\.cn)/s/[^\s<>"']+`)
-)
+var reQuarkShareCode = regexp.MustCompile(`/s/([A-Za-z0-9_-]+)`)
+var reTGQuarkPath = regexp.MustCompile(`^/s/[A-Za-z0-9_-]+/?$`)
+var errTGScanBusy = fmt.Errorf("%w: TG scan already running", ErrInvalidArgument)
 
 // ---------------- tg_channel_monitor ----------------
 
@@ -63,18 +65,14 @@ func parseConfiguredTGChannels(raw any) []string {
 }
 
 func normalizeTGChannelName(raw string) string {
-	s := strings.TrimSpace(raw)
-	s = strings.TrimPrefix(s, "https://t.me/s/")
-	s = strings.TrimPrefix(s, "http://t.me/s/")
-	s = strings.TrimPrefix(s, "https://t.me/")
-	s = strings.TrimPrefix(s, "http://t.me/")
-	s = strings.TrimPrefix(s, "https://telegram.me/")
-	s = strings.TrimPrefix(s, "http://telegram.me/")
-	s = strings.TrimLeft(s, "@")
-	if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
-		s = s[:idx]
+	if telegram.NormalizeChannelName(raw) == "" {
+		return ""
 	}
-	return strings.TrimSpace(s)
+	// Preserve the casing of legacy cursor keys.
+	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Host != "" {
+		return strings.Trim(strings.TrimPrefix(u.Path, "/s/"), "/")
+	}
+	return strings.TrimPrefix(strings.TrimSpace(raw), "@")
 }
 
 // GetTGMonitorStatus returns runtime status for tg_channel_monitor.
@@ -88,7 +86,7 @@ func (s *Service) tgMonitorDryRun(ctx context.Context, reqDryRun *bool) bool {
 	if reqDryRun != nil {
 		return *reqDryRun
 	}
-	return !s.configBool(ctx, "tg_channel_monitor", "auto_ingest", false)
+	return s.configBool(ctx, tgMonitorID, "dry_run", false) || !s.configBool(ctx, tgMonitorID, "auto_ingest", false)
 }
 
 func (s *Service) tgMonitorTargetCID(ctx context.Context) string {
@@ -143,11 +141,11 @@ func (s *Service) GetTGMonitorStatus(ctx context.Context) (map[string]any, error
 			byStatus["dry_run"]++
 		case "matched":
 			byStatus["matched"]++
-		case "queued":
+		case "queued", "transfer_deferred":
 			byStatus["queued"]++
 		case "done", "transferred":
 			byStatus["done"]++
-		case "failed", "transfer_failed":
+		case "failed", "transfer_failed", "transfer_pending":
 			byStatus["failed"]++
 		case "observed":
 			byStatus["observed"]++
@@ -157,23 +155,24 @@ func (s *Service) GetTGMonitorStatus(ctx context.Context) (map[string]any, error
 	}
 
 	autoIngest := s.configBool(ctx, "tg_channel_monitor", "auto_ingest", false)
-	dryRun := s.tgMonitorDryRun(ctx, nil)
+	dryRun := s.tgMonitorDryRun(ctx, nil) || (s.tgGapProcessor != nil && s.IsCloud115DryRun(ctx))
 	return map[string]any{
 		"status":              "success",
 		"plugin_id":           def.ID,
 		"enabled":             def.Enabled,
 		"worker_alive":        def.Enabled,
+		"worker_running":      def.Enabled && s.tgMonitorRunning(),
 		"dry_run":             dryRun,
 		"telegram_configured": s.telegram != nil && s.telegram.Configured(),
 		"cloud115_configured": s.cloud115 != nil && s.cloud115.Configured(),
 		"channel_count":       len(channels),
 		"match_count":         len(matches),
-		"scan_interval_min":   s.configInt(ctx, "tg_channel_monitor", "scan_interval_min", 30),
+		"scan_interval_min":   s.tgIntervalMinutes(ctx),
 		"last_error":          lastError,
 		"settings": map[string]any{
 			"channels":         cfgChans,
 			"auto_ingest":      autoIngest,
-			"interval_minutes": s.configInt(ctx, "tg_channel_monitor", "interval_minutes", 10),
+			"interval_minutes": s.tgIntervalMinutes(ctx),
 			"enable_115":       s.configBool(ctx, "tg_channel_monitor", "enable_115", true),
 			"enable_quark":     s.configBool(ctx, "tg_channel_monitor", "enable_quark", true),
 			"prefer_115":       s.configBool(ctx, "tg_channel_monitor", "prefer_115", true),
@@ -306,20 +305,42 @@ func (s *Service) ListTGChannels(ctx context.Context) ([]TGChannelState, error) 
 
 // SaveTGChannels registers or updates monitored Telegram channels.
 func (s *Service) SaveTGChannels(ctx context.Context, channels []TGChannelConfig) ([]TGChannelState, error) {
+	cfg, err := s.store.getRawConfig(ctx, tgMonitorID)
+	if err != nil {
+		return nil, err
+	}
+	entries, ok := cfg.Config["channels"].([]any)
+	if !ok {
+		for _, entry := range parseConfiguredTGChannels(cfg.Config["channels"]) {
+			entries = append(entries, entry)
+		}
+	} else {
+		entries = slices.Clone(entries)
+	}
+	names := make(map[string]bool, len(channels))
+	for _, ch := range channels {
+		name := telegram.NormalizeChannelName(ch.Name)
+		if name == "" || telegram.NormalizeChannelName(ch.URL) != name {
+			return nil, fmt.Errorf("%w: invalid public TG channel", ErrInvalidArgument)
+		}
+		names[name] = true
+	}
+	entries = slices.DeleteFunc(entries, func(entry any) bool {
+		list := parseConfiguredTGChannels([]any{entry})
+		return len(list) != 0 && names[telegram.NormalizeChannelName(list[0])]
+	})
+	existing, err := s.store.listTGChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
 	nowStr := formatSQLiteTime(s.nowFn())
 	for _, ch := range channels {
 		name := strings.TrimSpace(ch.Name)
-		if name == "" {
-			return nil, fmt.Errorf("%w: channel name is required", ErrInvalidArgument)
-		}
-		if strings.TrimSpace(ch.URL) == "" {
-			return nil, fmt.Errorf("%w: channel url is required for %s", ErrInvalidArgument, name)
-		}
-		existingList, _ := s.store.listTGChannels(ctx)
 		var state TGChannelState
-		for _, ex := range existingList {
-			if ex.Name == name {
+		for _, ex := range existing {
+			if strings.EqualFold(ex.Name, name) {
 				state = ex
+				name = ex.Name
 				break
 			}
 		}
@@ -330,6 +351,10 @@ func (s *Service) SaveTGChannels(ctx context.Context, channels []TGChannelConfig
 		if err := s.store.upsertTGChannel(ctx, state); err != nil {
 			return nil, err
 		}
+		entries = append(entries, ch.URL)
+	}
+	if _, err := s.SavePluginConfig(ctx, tgMonitorID, map[string]any{"channels": entries}, ""); err != nil {
+		return nil, err
 	}
 	s.store.appendLog(ctx, "tg_channel_monitor", "info", fmt.Sprintf("saved %d monitored channels", len(channels)))
 	return s.ListTGChannels(ctx)
@@ -343,6 +368,10 @@ func (s *Service) ListTGMatches(ctx context.Context, channel, status string, lim
 // ScanTGChannels scans enabled Telegram channels, matches against gaps/requests, deduplicates,
 // and performs throttled 115 transfers only when DryRun is explicitly disabled.
 func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScanResult, error) {
+	if !s.tgScanMu.TryLock() {
+		return TGScanResult{}, errTGScanBusy
+	}
+	defer s.tgScanMu.Unlock()
 	def, err := s.GetPlugin(ctx, "tg_channel_monitor")
 	if err != nil {
 		return TGScanResult{}, err
@@ -352,14 +381,17 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 	}
 
 	dryRun := s.tgMonitorDryRun(ctx, req.DryRun)
+	if s.tgGapProcessor != nil {
+		dryRun = dryRun || s.IsCloud115DryRun(ctx)
+	}
 
-	channels, err := s.ListTGChannels(ctx)
+	channels, proxy, err := s.activeTGChannels(ctx)
 	if err != nil {
 		return TGScanResult{}, err
 	}
 	limit := req.Limit
 	if limit <= 0 || limit > 200 {
-		limit = 50
+		limit = min(max(s.configInt(ctx, tgMonitorID, "initial_limit", 20), 1), 200)
 	}
 	nowStr := formatSQLiteTime(s.nowFn())
 	res := TGScanResult{
@@ -368,6 +400,9 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 		Matches:    make([]TGMatchRecord, 0),
 		ExecutedAt: nowStr,
 	}
+	if req.scheduled && len(channels) == 0 {
+		return res, nil
+	}
 
 	if s.telegram == nil || !s.telegram.Configured() {
 		res.Message = "巡检已完成"
@@ -375,44 +410,65 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 		return res, nil
 	}
 
-	targetCID := s.tgMonitorTargetCID(ctx)
-
 	for _, ch := range channels {
 		if !ch.Enabled {
 			continue
 		}
-		if req.Channel != "" && ch.Name != strings.TrimSpace(req.Channel) {
+		if req.Channel != "" && !strings.EqualFold(ch.Name, strings.TrimSpace(req.Channel)) {
 			continue
 		}
-		msgs, fetchErr := s.telegram.FetchChannelMessages(ctx, TGChannelConfig{
-			Name:    ch.Name,
-			URL:     ch.URL,
-			Enabled: ch.Enabled,
-		}, ch.LastMessageID, limit)
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		msgs, fetchErr := s.fetchTGChannel(ctx, ch, proxy, ch.LastMessageID, limit)
 		if fetchErr != nil {
+			res.FailedChannels++
 			ch.LastStatus = "error"
-			ch.LastError = logx.RedactInlineSecrets(fetchErr.Error())
+			ch.LastError = "公开频道抓取失败"
 			ch.LastScanAt = nowStr
 			ch.UpdatedAt = nowStr
-			_ = s.store.upsertTGChannel(ctx, ch)
-			continue
+			if err := s.store.upsertTGChannel(ctx, ch); err != nil {
+				return res, err
+			}
 		}
-
-		maxID := ch.LastMessageID
+		if !dryRun {
+			replay, err := s.store.listTGMatchesFiltered(ctx, ch.Name, "", limit, true)
+			if err != nil {
+				return res, err
+			}
+			msgs = append(msgs, tgDryRunReplay(replay, msgs)...)
+		}
 		for _, msg := range msgs {
+			if err := ctx.Err(); err != nil {
+				return res, err
+			}
 			res.ScannedMsgs++
 			ch.ScannedTotal++
-			if msg.MessageID > maxID {
-				maxID = msg.MessageID
-			}
-
 			dedupeKey := fmt.Sprintf("%s:%d", ch.Name, msg.MessageID)
-			exists, _ := s.store.hasTGMatch(ctx, dedupeKey)
-			if exists {
+			prior, exists, err := s.store.getTGMatch(ctx, dedupeKey)
+			if err != nil {
+				return res, err
+			}
+			if exists && (dryRun || !tgCanReplay(prior)) {
 				res.SkippedDupes++
 				continue
 			}
 
+			if s.tgGapProcessor != nil {
+				rec, err := s.processTGScanPost(ctx, ch.Name, msg, dryRun)
+				if err != nil {
+					return res, err
+				}
+				if rec.Status != "" {
+					res.Matches = append(res.Matches, rec)
+					res.MatchedCount++
+					ch.MatchedTotal++
+					if rec.Status == "transferred" {
+						res.Transferred++
+					}
+				}
+				continue
+			}
 			var target *GapMatchTarget
 			if s.gapMatcher != nil {
 				target, _ = s.gapMatcher.FindMatchingTarget(ctx, msg)
@@ -459,62 +515,49 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 				MatchKind: matchKind,
 				Status:    initialStatus,
 				DryRun:    dryRun,
-				Detail:    map[string]any{"raw_excerpt": truncateString(msg.Text, 200)},
 				CreatedAt: nowStr,
 				UpdatedAt: nowStr,
 			}
 
-			if !dryRun && shareURL != "" {
-				if s.cloud115 == nil || !s.cloud115.Configured() {
-					rec.Status = "transfer_failed"
-					rec.Detail["error"] = "115 云盘未配置"
-				} else if err := s.throttle.Acquire(ctx); err != nil {
-					rec.Status = "throttled"
-					rec.Detail["error"] = err.Error()
-				} else if tr, trErr := s.cloud115.TransferShare(ctx, shareURL, "", targetCID); trErr != nil {
-					if isRateLimitErr(trErr) {
-						s.throttle.RecordRateLimit(0, trErr.Error())
-					}
-					rec.Status = "transfer_failed"
-					rec.Detail["error"] = logx.RedactInlineSecrets(trErr.Error())
-				} else {
-					s.throttle.RecordSuccess()
-					rec.Status = "transferred"
-					rec.Detail["transfer_file_id"] = tr.FileID
-					res.Transferred++
-					if s.cms != nil && s.cms.Configured() {
-						_, _ = s.cms.RebuildSTRM(ctx, STRMRebuildRequest{
-							CID:    targetCID,
-							Reason: "tg_channel_monitor:" + dedupeKey,
-						})
-					}
-				}
+			if err := s.store.saveTGMatch(ctx, rec); err != nil {
+				return res, err
 			}
-
-			if saveErr := s.store.saveTGMatch(ctx, rec); saveErr == nil {
-				res.MatchedCount++
-				ch.MatchedTotal++
-				res.Matches = append(res.Matches, rec)
-			}
+			res.MatchedCount++
+			ch.MatchedTotal++
+			res.Matches = append(res.Matches, rec)
 		}
 
-		ch.LastMessageID = maxID
+		for _, msg := range msgs {
+			ch.LastMessageID = max(ch.LastMessageID, msg.MessageID)
+		}
 		ch.LastScanAt = nowStr
-		ch.LastStatus = "ok"
-		ch.LastError = ""
+		if fetchErr == nil {
+			ch.LastStatus = "ok"
+			ch.LastError = ""
+		}
 		ch.UpdatedAt = nowStr
-		_ = s.store.upsertTGChannel(ctx, ch)
+		if err := s.store.upsertTGChannel(ctx, ch); err != nil {
+			return res, err
+		}
 	}
 
 	res.Message = fmt.Sprintf("巡检完成：扫描 %d 条，命中 %d 条", res.ScannedMsgs, res.MatchedCount)
 	s.store.appendLog(ctx, "tg_channel_monitor", "info",
-		fmt.Sprintf("scan finished: dry_run=%v scanned=%d matched=%d skipped_dupes=%d transferred=%d",
-			dryRun, res.ScannedMsgs, res.MatchedCount, res.SkippedDupes, res.Transferred))
+		fmt.Sprintf("scan finished: dry_run=%v scanned=%d matched=%d skipped_dupes=%d transferred=%d failed_channels=%d",
+			dryRun, res.ScannedMsgs, res.MatchedCount, res.SkippedDupes, res.Transferred, res.FailedChannels))
+	if req.scheduled && s.logger != nil {
+		s.logger.Info("TG scheduled scan completed", "dry_run", dryRun, "scanned", res.ScannedMsgs,
+			"matched", res.MatchedCount, "transferred", res.Transferred, "failed_channels", res.FailedChannels)
+	}
 	return res, nil
 }
 
 // RetryTGMatch retries transferring a recorded TG match (still enforcing DryRun protection).
 func (s *Service) RetryTGMatch(ctx context.Context, dedupeKey string, reqDryRun *bool) (TGMatchRecord, error) {
+	if !s.tgScanMu.TryLock() {
+		return TGMatchRecord{}, errTGScanBusy
+	}
+	defer s.tgScanMu.Unlock()
 	rec, ok, err := s.store.getTGMatch(ctx, strings.TrimSpace(dedupeKey))
 	if err != nil {
 		return TGMatchRecord{}, err
@@ -522,48 +565,25 @@ func (s *Service) RetryTGMatch(ctx context.Context, dedupeKey string, reqDryRun 
 	if !ok {
 		return TGMatchRecord{}, fmt.Errorf("%w: match %q", ErrNotFound, dedupeKey)
 	}
+	if rec.Status == "transferred" || rec.Status == "transfer_pending" {
+		return rec, nil
+	}
 	dryRun := s.tgMonitorDryRun(ctx, reqDryRun)
-	nowStr := formatSQLiteTime(s.nowFn())
-	rec.DryRun = dryRun
-	rec.UpdatedAt = nowStr
-	if rec.Detail == nil {
-		rec.Detail = map[string]any{}
-	}
-	if dryRun {
-		rec.Status = "dry_run_matched"
-		_ = s.store.saveTGMatch(ctx, rec)
-		return rec, nil
-	}
-	if rec.ShareURL == "" {
-		rec.Status = "matched"
-		rec.Detail["error"] = "消息不含可转存分享链接"
-		_ = s.store.saveTGMatch(ctx, rec)
-		return rec, nil
-	}
-	if s.cloud115 == nil || !s.cloud115.Configured() {
-		rec.Status = "transfer_failed"
-		rec.Detail["error"] = "115 云盘未配置"
-		_ = s.store.saveTGMatch(ctx, rec)
-		return rec, nil
-	}
-	targetCID := s.tgMonitorTargetCID(ctx)
-	if err := s.throttle.Acquire(ctx); err != nil {
-		return rec, err
-	}
-	tr, trErr := s.cloud115.TransferShare(ctx, rec.ShareURL, "", targetCID)
-	if trErr != nil {
-		if isRateLimitErr(trErr) {
-			s.throttle.RecordRateLimit(0, trErr.Error())
+	if s.tgGapProcessor != nil {
+		msg := tgReplayMessage(rec)
+		updated, err := s.processTGScanPost(ctx, rec.Channel, msg, dryRun || s.IsCloud115DryRun(ctx))
+		if updated.Status == "" {
+			return rec, err
 		}
-		rec.Status = "transfer_failed"
-		rec.Detail["error"] = logx.RedactInlineSecrets(trErr.Error())
-	} else {
-		s.throttle.RecordSuccess()
-		rec.Status = "transferred"
-		rec.Detail["transfer_file_id"] = tr.FileID
+		return updated, err
 	}
-	_ = s.store.saveTGMatch(ctx, rec)
-	return rec, nil
+	if !dryRun {
+		return rec, ErrDependencyNotConfigured
+	}
+	rec.DryRun = true
+	rec.Status = "dry_run_matched"
+	rec.UpdatedAt = formatSQLiteTime(s.nowFn())
+	return rec, s.store.saveTGMatch(ctx, rec)
 }
 
 // ---------------- quark115 ----------------
@@ -1000,15 +1020,22 @@ func extractQuarkShareCode(rawURL string) (string, error) {
 }
 
 func firstShareURL(msg TGChannelMessage) string {
+	var quark string
 	for _, u := range msg.ShareURLs {
-		if trimmed := strings.TrimSpace(u); trimmed != "" {
-			return trimmed
+		u = strings.TrimSpace(u)
+		if resources.TG115ShareCode(u) != "" {
+			return u
+		}
+		if quark != "" {
+			continue
+		}
+		parsed, err := url.Parse(u)
+		if err == nil && parsed.User == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") &&
+			strings.EqualFold(parsed.Host, "pan.quark.cn") && reTGQuarkPath.MatchString(parsed.EscapedPath()) {
+			quark = u
 		}
 	}
-	if m := reShareURLInText.FindString(msg.Text); m != "" {
-		return m
-	}
-	return ""
+	return quark
 }
 
 func isRateLimitErr(err error) bool {
@@ -1024,12 +1051,4 @@ func isRateLimitErr(err error) bool {
 		strings.Contains(msg, "429") ||
 		strings.Contains(msg, "风控") ||
 		strings.Contains(msg, "频繁")
-}
-
-func truncateString(s string, max int) string {
-	r := []rune(strings.TrimSpace(s))
-	if len(r) <= max {
-		return string(r)
-	}
-	return string(r[:max]) + "..."
 }

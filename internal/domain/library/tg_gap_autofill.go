@@ -1,0 +1,129 @@
+package library
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"strings"
+	"time"
+
+	"mediahub-go/internal/domain/resources"
+)
+
+func (s *Service) AttachTGGapSource(source func(context.Context) (resources.Searcher, error),
+	transfer func(context.Context, resources.TGRelease) (map[string]any, error)) {
+	s.autoFill.tgSource, s.autoFill.transferTG = source, transfer
+}
+
+func tgGapKey(release resources.TGRelease) string {
+	code := resources.TG115ShareCode(release.ShareURL)
+	if code == "" {
+		return ""
+	}
+	identity := fmt.Sprintf("%s:%d:%d", code, release.Season, release.Episode)
+	return fmt.Sprintf("autofill:tg:%x", sha256.Sum256([]byte(identity)))
+}
+
+// ProcessTGMonitorGap applies the same inventory check and durable episode
+// reservation as gap autofill, under the shared run lock.
+func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGRelease, dry bool) (resources.TGGapStatus, error) {
+	if s.autoFill.transferTG == nil || tgGapKey(release) == "" {
+		return "", nil
+	}
+	root, finish, err := s.beginGapAutoFillRun()
+	if err != nil {
+		return "", err
+	}
+	defer finish()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(root, cancel)
+	defer stop()
+	cfg, err := s.loadGapAutoFillConfig(ctx)
+	if err != nil {
+		return "", err
+	}
+	rows, err := s.gapAutoFillRows(ctx, s.nativeGaps(ctx), dry)
+	if err != nil {
+		return "", err
+	}
+	var match GapRecord
+	var seriesID string
+	title := resources.TGTitleKey(release.Title)
+	for _, row := range rows {
+		if resources.TGTitleKey(row.SeriesName) != title || !safeGapIDRe.MatchString(row.SeriesID) {
+			continue
+		}
+		if seriesID != "" && seriesID != row.SeriesID {
+			return "", nil
+		}
+		seriesID = row.SeriesID
+		if row.SeasonNumber == release.Season && row.EpisodeNumber == release.Episode {
+			match = row
+		}
+	}
+	if match.SeriesID == "" || !gapCandidate(match, s.nowFn()) {
+		return "", nil
+	}
+	if dry {
+		return resources.TGGapMatched, nil
+	}
+	states, err := s.gapAutoFillStates(ctx)
+	if err != nil {
+		return resources.TGGapMatched, err
+	}
+	key := episodeKey(match)
+	state := states[key]
+	if state.status == gapCompleted || state.status == gapManual || state.status == gapWaiting || state.until > s.nowFn().Unix() {
+		return resources.TGGapMatched, nil
+	}
+	marks, err := s.ListTransferMarks(ctx)
+	if err != nil || gapManualMark(marks, match) {
+		return resources.TGGapMatched, err
+	}
+	for _, mark := range marks {
+		if mark.ResourceKey == tgGapKey(release) {
+			return resources.TGGapMatched, nil
+		}
+	}
+	checkCtx, cancelCheck := context.WithTimeout(ctx, 20*time.Second)
+	present := false
+	err = s.forEachEmbyItemPage(checkCtx, EmbyItemQuery{ParentID: match.SeriesID, SeriesID: match.SeriesID, IncludeTypes: []string{"Episode"}, Recursive: true},
+		func(items []EmbyMediaItem) error {
+			for _, item := range items {
+				if item.SeriesID == match.SeriesID && strings.EqualFold(item.Type, "Episode") && !strings.EqualFold(item.LocationType, "Virtual") &&
+					item.ParentIndexNumber == match.SeasonNumber && item.IndexNumber == match.EpisodeNumber {
+					present = true
+				}
+			}
+			return nil
+		})
+	cancelCheck()
+	if err != nil || present {
+		return resources.TGGapMatched, err
+	}
+	if state.status == gapNoResource && state.provider != "" {
+		state.attempts++
+		if state.attempts > cfg.MaxRetries {
+			return resources.TGGapMatched, nil
+		}
+		states[key] = state
+	}
+	run := gapAutoFillRun{fromTGMonitor: true}
+	q := resources.Query{Title: match.SeriesName, SeriesID: match.SeriesID, Season: match.SeasonNumber}
+	_, issue, err := s.submitGapAutoFill(ctx, cfg, &run, q, resources.TG, map[string]any{"tg_release": release}, []int{match.EpisodeNumber},
+		map[int]GapRecord{match.EpisodeNumber: match}, states, map[string]bool{})
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case run.TG > 0:
+		return resources.TGGapTransferred, nil
+	case run.Manual > 0:
+		return resources.TGGapPending, nil
+	case issue != "" && issue != resources.NoMatch:
+		return resources.TGGapDeferred, nil
+	default:
+		return resources.TGGapMatched, nil
+	}
+}
