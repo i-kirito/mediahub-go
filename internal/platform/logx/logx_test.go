@@ -182,17 +182,22 @@ func TestLoggerRecursiveAnyAndInlineSecretRedaction(t *testing.T) {
 func TestRedactInlineSecretsHandlesMultiSegmentCookiesAndJSONCredentials(t *testing.T) {
 	input := strings.Join([]string{
 		"Cookie: a=secret1; b=secret2; c=secret3",
+		`Cookie: a="one"; b=two`,
 		"Set-Cookie: UID=u111; CID=c222; SEID=s333; HttpOnly",
 		`{"token":"json-tok-1","cookie":"k1=v1; k2=v2","password":"json-pw-1","secret":"json-sec-1","api_key":"json-key-1","authorization":"Bearer json-jwt-1","session":"json-sess-1","access_code":"json-ac-1","safe":"keep-me"}`,
 		`{"wrapped":"{\"token\":\"nested-tok-2\",\"cookie\":\"n1=nv1; n2=nv2\"}"}`,
+		`{"token":"secret_truncated`,
+		`{"cookie":"trunc1=v1; trunc2=v2`,
 	}, "\n")
 
 	got := RedactInlineSecrets(input)
 	for _, secret := range []string{
 		"a=secret1", "b=secret2", "c=secret3",
+		`"one"`, "b=two",
 		"UID=u111", "CID=c222", "SEID=s333",
 		"json-tok-1", "k1=v1", "k2=v2", "json-pw-1", "json-sec-1", "json-key-1", "json-jwt-1", "json-sess-1", "json-ac-1",
 		"nested-tok-2", "n1=nv1", "n2=nv2",
+		"secret_truncated", "trunc1=v1", "trunc2=v2",
 	} {
 		if strings.Contains(got, secret) {
 			t.Fatalf("expected secret %q to be redacted, got:\n%s", secret, got)

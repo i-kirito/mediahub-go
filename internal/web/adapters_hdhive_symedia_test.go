@@ -607,6 +607,8 @@ func TestSymediaIngestDetectsInsufficientPoints(t *testing.T) {
 		{"mixed receipt status=transferred with INSUFFICIENT_POINTS error must stay unconfirmed", http.StatusOK, `{"ok":true,"data":{"status":"transferred","error":"INSUFFICIENT_POINTS"}}`, false, false},
 		{"mixed receipt summary submitted with INSUFFICIENT_POINTS error must stay unconfirmed", http.StatusOK, `{"ok":true,"summary":"已提交 115 转存","error":"INSUFFICIENT_POINTS"}`, false, false},
 		{"mixed receipt http 402 with status=submitted must stay unconfirmed", http.StatusPaymentRequired, `{"ok":false,"data":{"status":"submitted","code":"INSUFFICIENT_POINTS"}}`, false, false},
+		{"mixed receipt ok=false data.succeeded=1 code=INSUFFICIENT_POINTS must stay unconfirmed", http.StatusOK, `{"ok":false,"data":{"succeeded":1},"code":"INSUFFICIENT_POINTS"}`, false, false},
+		{"mixed receipt ok=true data.status=transferred code=INSUFFICIENT_POINTS must stay unconfirmed not success", http.StatusOK, `{"ok":true,"data":{"status":"transferred"},"code":"INSUFFICIENT_POINTS"}`, false, false},
 		{"confirmed transfer whose folder mentions balance", http.StatusOK, `{"ok":true,"summary":"已提交 115_share 转存到「余额不足」"}`, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

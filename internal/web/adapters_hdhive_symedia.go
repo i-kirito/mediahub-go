@@ -507,16 +507,19 @@ func (a *SymediaHDHiveAdapter) IngestHDHive115(ctx context.Context, resourceURL 
 	}
 	text := "https://re0.me/resource/115/" + slug
 	out, status, err := a.doJSONResponse(ctx, cfg, http.MethodPost, symediaIngestPath, map[string]string{"text": text})
-	confirmed, failed := symediaIngestReceipt(out, false)
-	if err != nil || (out["ok"] != true && out["success"] != true) || failed || !confirmed {
-		if !symediaIngestReachedTransferStage(out) && symediaIsInsufficientPoints(status, out, err) {
+	confirmed, receiptFailed := symediaIngestReceipt(out, false)
+	insufficientSignal := symediaIsInsufficientPoints(status, out, err)
+	hasFailureSignal := err != nil || (out["ok"] != true && out["success"] != true) || receiptFailed || insufficientSignal
+	hasSubmissionEvidence := confirmed || symediaIngestHasSubmissionEvidence(out, 0)
+	if hasFailureSignal || !confirmed {
+		if insufficientSignal && !hasSubmissionEvidence {
 			return resources.ErrHDHiveInsufficientPoints
 		}
-		if status == http.StatusOK && !confirmed && a.logger != nil {
+		if status == http.StatusOK && (!confirmed || hasFailureSignal) && a.logger != nil {
 			a.logUnconfirmedIngest(ctx, cfg, out)
 		}
-		// An HTTP error or incomplete receipt may follow an unlock. Preserve the
-		// caller's reservation, and keep upstream payloads out of error messages.
+		// An HTTP error, conflicting receipt, or incomplete receipt may follow an unlock.
+		// Preserve the caller's reservation, and keep upstream payloads out of error messages.
 		return errors.New("Symedia 未确认 115 转存成功")
 	}
 	return nil
@@ -527,22 +530,44 @@ func symediaIsInsufficientPoints(status int, out map[string]any, err error) bool
 		return true
 	}
 	if out != nil {
-		return resources.IsInsufficientPointsValue(out)
+		return resources.IsInsufficientPointsValue(symediaSanitizeSubmittedSummary(out))
 	}
 	return resources.IsInsufficientPointsError(err)
 }
 
-var symediaSubmittedHint = regexp.MustCompile(`已提交[^\r\n]{0,24}(?:转存|保存)`)
-
-// symediaIngestReachedTransferStage reports whether the response carries any
-// submission or transfer evidence (such as status=submitted/transferred/processing,
-// resolved_type=115_share, positive transfer counts, target_folder, or submitted
-// summary messages). Mixed receipts with both submission evidence and an error
-// must stay unconfirmed (manual_required) to avoid duplicate unlock/submission.
-func symediaIngestReachedTransferStage(out map[string]any) bool {
-	return symediaIngestHasSubmissionEvidence(out, 0)
+// symediaSanitizeSubmittedSummary strips the destination folder name inside a
+// strictly matched "已提交 115_share 转存到「...」" receipt template so a folder
+// titled e.g. "余额不足" is not mistaken for an insufficient-points error, while
+// preserving all error/code/status fields intact.
+func symediaSanitizeSubmittedSummary(out map[string]any) map[string]any {
+	cleaned := make(map[string]any, len(out))
+	for k, v := range out {
+		switch val := v.(type) {
+		case string:
+			if symedia115Submitted.MatchString(strings.TrimSpace(val)) {
+				cleaned[k] = "已提交 115_share 转存"
+				continue
+			}
+		case map[string]any:
+			if k == "data" {
+				cleaned[k] = symediaSanitizeSubmittedSummary(val)
+				continue
+			}
+		}
+		cleaned[k] = v
+	}
+	return cleaned
 }
 
+var symediaSubmittedHint = regexp.MustCompile(`已提交[^\r\n]{0,24}(?:转存|保存)`)
+
+// symediaIngestHasSubmissionEvidence reports whether the response carries any
+// submission or transfer evidence (such as status=submitted/transferred/processing,
+// resolved_type=115_share, positive transfer counts including succeeded>0,
+// target_folder, or submitted summary messages). Conflicting receipts with both
+// submission evidence and an error/insufficient-points signal must return an
+// unconfirmed error (manual_required), never success and never retryable
+// insufficient points.
 func symediaIngestHasSubmissionEvidence(value any, depth int) bool {
 	if value == nil || depth > 8 {
 		return false
@@ -552,10 +577,10 @@ func symediaIngestHasSubmissionEvidence(value any, depth int) bool {
 		if strings.EqualFold(symediaFirstString(v, "resolved_type"), "115_share") {
 			return true
 		}
-		if v["transferred"] == true || v["succeeded"] == true || v["submitted"] == true || v["dispatched"] == true || v["accepted"] == true {
+		if (depth > 0 && v["success"] == true) || v["transferred"] == true || v["succeeded"] == true || v["submitted"] == true || v["dispatched"] == true || v["accepted"] == true {
 			return true
 		}
-		for _, key := range []string{"success_count", "saved_count", "transferred_count"} {
+		for _, key := range []string{"success_count", "saved_count", "transferred_count", "succeeded"} {
 			if symediaFirstInt(v, key) > 0 {
 				return true
 			}
@@ -593,6 +618,9 @@ func symediaIngestHasSubmissionEvidence(value any, depth int) bool {
 }
 
 func symediaTransferStageHint(text string) bool {
+	if confirmed, _ := symediaIngestMessageReceipt(text); confirmed {
+		return true
+	}
 	return strings.Contains(text, "已提交 115_share") ||
 		strings.Contains(text, "115转存任务") ||
 		strings.Contains(text, "目标cid=") ||
