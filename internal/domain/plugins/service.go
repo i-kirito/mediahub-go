@@ -201,6 +201,7 @@ func NewService(opts ...Option) *Service {
 			opt(s)
 		}
 	}
+	s.aiying.engine.SetLogger(s.logger)
 	s.cipher = newSecretCipher(s.secretKey)
 	s.store = NewStore(s.dbReader, s.dbWriter, s.nowFn)
 	if s.dbWriter != nil {

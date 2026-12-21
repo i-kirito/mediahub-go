@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	tg "github.com/amarnathcjd/gogram/telegram"
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/platform/logx"
 )
 
 func TestTelethonSessionImport(t *testing.T) {
@@ -192,6 +194,18 @@ func TestSearchBotNoticesAndBackoff(t *testing.T) {
 		{"当月的查询配额已用完", resources.MonthlyQuotaExhausted, true},
 		{"月额度已耗尽", resources.MonthlyQuotaExhausted, true},
 		{"每月搜索次数用尽", resources.MonthlyQuotaExhausted, true},
+		{"本自然月请求已达到配额上限", resources.MonthlyQuotaExhausted, true},
+		{"月限已满，请稍候", resources.MonthlyQuotaExhausted, true},
+		{"本月限额已用完", resources.MonthlyQuotaExhausted, true},
+		{"本月限额已用完，今日无法继续查询", resources.MonthlyQuotaExhausted, true},
+		{"月次数受限", resources.MonthlyQuotaExhausted, true},
+		{"搜索配额不足，请下月再试", resources.MonthlyQuotaExhausted, true},
+		{"额度已达上限，请等待次月恢复", resources.MonthlyQuotaExhausted, true},
+		{"今日搜索次数已用尽，请下月再试", resources.QuotaExhausted, true},
+		{"今天的搜索额度已满", resources.QuotaExhausted, true},
+		{"每日查询次数达到上限", resources.QuotaExhausted, true},
+		{"搜索配额用完，请在 24 小时后搜索，下月活动照常", resources.QuotaExhausted, true},
+		{"FloodWait：请求次数受限，下月活动照常", resources.QuotaExhausted, true},
 		{"⚠️ 搜索太频繁，请 12 秒后再试", resources.RateLimited, true},
 		{"未找到相关资源", resources.NoMatch, false},
 	} {
@@ -210,6 +224,55 @@ func TestSearchBotNoticesAndBackoff(t *testing.T) {
 			}
 			if (opens == 1) != test.blocked {
 				t.Fatalf("opens=%d", opens)
+			}
+		})
+	}
+}
+
+func TestQuotaNoticeDoesNotMatchRemainingAllowanceOrFloodWait(t *testing.T) {
+	for _, notice := range []string{"本月剩余次数：4", "本月额度未用完", "FLOOD_WAIT_60", "本月额度已用尽 https://115.com/s/fixture"} {
+		if reason := quotaNoticeReason(notice); reason != "" {
+			t.Fatalf("notice %q classified as %s", notice, reason)
+		}
+	}
+}
+
+func TestQuotaBackoffLogsRedactedBotNotice(t *testing.T) {
+	for _, tc := range []struct {
+		notice string
+		reason resources.Code
+	}{
+		{"当月配额不足", resources.MonthlyQuotaExhausted},
+		{"今天次数达到上限", resources.QuotaExhausted},
+	} {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			var logs bytes.Buffer
+			text := tc.notice + "，账号 123456789；https://example.test/private?token=secret-url\n" +
+				"token=secret-token\nCookie: fixture=a; other=secret-cookie\n" + strings.Repeat("核", 110)
+			engine := NewEngine(func(context.Context, Config) (Conversation, error) {
+				return &fakeConversation{messages: []Message{{ID: 11, Text: text}}}, nil
+			})
+			engine.SetLogger(logx.New(logx.Options{Writer: &logs}))
+			q := resources.Query{Title: "Fixture"}
+			for i := 0; i < 2; i++ {
+				if _, err := engine.Search(context.Background(), testConfig(), q); !errors.Is(err, tc.reason) {
+					t.Fatal(err)
+				}
+			}
+			var entry struct {
+				Level, Notice string
+				Reason        resources.Code `json:"backoff_reason"`
+				Until         time.Time      `json:"backoff_until"`
+			}
+			state, _ := engine.Status()
+			if err := json.Unmarshal(logs.Bytes(), &entry); err != nil || entry.Level != "INFO" || entry.Reason != tc.reason ||
+				state.BackoffUntil == nil || !entry.Until.Equal(*state.BackoffUntil) || !strings.HasPrefix(entry.Notice, tc.notice) || len([]rune(entry.Notice)) != 100 {
+				t.Fatalf("unexpected quota diagnostic %s, err=%v", logs.String(), err)
+			}
+			for _, secret := range []string{"123456789", "example.test", "secret-url", "secret-token", "secret-cookie"} {
+				if strings.Contains(entry.Notice, secret) {
+					t.Fatalf("quota diagnostic leaked %q: %s", secret, entry.Notice)
+				}
 			}
 		})
 	}

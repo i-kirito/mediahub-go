@@ -743,7 +743,7 @@ func run() error {
 	// Symedia-owned HDHive account reuse. The adapter reads its connection
 	// settings from the hdhive plugin config on every request, so switching the
 	// reuse source between CMS and Symedia takes effect without a restart.
-	pluginsSvc.SetHDHiveSymediaClient(web.NewSymediaHDHiveAdapter(func(ctx context.Context) web.SymediaHDHiveConfig {
+	symediaHDHive := web.NewSymediaHDHiveAdapter(func(ctx context.Context) web.SymediaHDHiveConfig {
 		baseURL, apiKey, username, password, timeoutSeconds := pluginsSvc.HDHiveSymediaSettings(ctx)
 		return web.SymediaHDHiveConfig{
 			BaseURL:  baseURL,
@@ -752,7 +752,9 @@ func run() error {
 			Password: password,
 			Timeout:  time.Duration(timeoutSeconds) * time.Second,
 		}
-	}))
+	})
+	symediaHDHive.SetLogger(logger)
+	pluginsSvc.SetHDHiveSymediaClient(symediaHDHive)
 	pluginsSvc.SetHDHiveDirectClient(web.NewDirectHDHiveAdapter(pluginsSvc.HDHiveDirectSettings, refinerHDHive))
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)

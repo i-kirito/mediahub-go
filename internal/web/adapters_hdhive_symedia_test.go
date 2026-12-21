@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/platform/db"
+	"mediahub-go/internal/platform/logx"
 	"mediahub-go/migrations"
 )
 
@@ -221,6 +223,14 @@ func TestSymediaIngestRequiresSuccessfulReceipt(t *testing.T) {
 		wantError  bool
 	}{
 		{"confirmed", `{"ok":true,"data":{"success":true}}`, http.StatusOK, false},
+		{"success envelope", `{"success":true,"message":"转存成功","data":{"saved_count":1}}`, http.StatusOK, false},
+		{"transferred count", `{"ok":true,"data":{"transferred_count":"1"}}`, http.StatusOK, false},
+		{"Chinese transfer result", `{"ok":true,"summary":"115转存任务处理完成，目标cid=123，成功=1，失败=0，跳过=0"}`, http.StatusOK, false},
+		{"Chinese transfer message", `{"ok":true,"data":{"message":"转存成功"}}`, http.StatusOK, false},
+		{"failed tally overrides count", `{"ok":true,"data":{"saved_count":1,"message":"转存任务处理完成，成功=1，失败=1"}}`, http.StatusOK, true},
+		{"negated transfer message", `{"ok":true,"data":{"message":"未转存成功"}}`, http.StatusOK, true},
+		{"only generic count and dispatch", `{"ok":true,"data":{"count":1,"submitted":true,"dispatched":true}}`, http.StatusOK, true},
+		{"zero saved count overrides flag", `{"success":true,"data":{"saved_count":0}}`, http.StatusOK, true},
 		{"confirmed result", `{"ok":true,"data":{"results":[{"status":"transferred"}]}}`, http.StatusOK, false},
 		{"envelope only", `{"ok":true}`, http.StatusOK, true},
 		{"empty data", `{"ok":true,"data":{}}`, http.StatusOK, true},
@@ -256,6 +266,40 @@ func TestSymediaIngestRequiresSuccessfulReceipt(t *testing.T) {
 	}
 }
 
+func TestSymediaLogsRedactedUnconfirmedReceipt(t *testing.T) {
+	var logs bytes.Buffer
+	const opaqueKey = "test-api-key"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true, "message": "待核验 " + strings.Repeat("核", 170) + " https://example.test/s/secret-share?password=secret-link",
+			"data": map[string]any{"status": "unknown " + opaqueKey + ` {"Cookie":"secret-cookie; UID=00000"}`, "opaque": "secret-value"},
+		})
+	}))
+	defer upstream.Close()
+	adapter := NewSymediaHDHiveAdapter(func(context.Context) SymediaHDHiveConfig {
+		return SymediaHDHiveConfig{BaseURL: upstream.URL, APIKey: opaqueKey}
+	})
+	adapter.SetLogger(logx.New(logx.Options{Writer: &logs}))
+	if err := adapter.IngestHDHive115(context.Background(), "https://re0.me/resource/115/"+strings.Repeat("9", 32)); err == nil {
+		t.Fatal("unexpected transfer confirmation")
+	}
+	var entry struct {
+		Level, Status, Message string
+		ResponseKeys           []string `json:"response_keys"`
+		DataKeys               []string `json:"data_keys"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil || entry.Level != "WARN" ||
+		strings.Join(entry.ResponseKeys, ",") != "data,message,ok" || strings.Join(entry.DataKeys, ",") != "opaque,status" ||
+		!strings.HasPrefix(entry.Status, "unknown") || !strings.HasPrefix(entry.Message, "待核验") || len([]rune(entry.Message)) != 160 {
+		t.Fatalf("unexpected ingest diagnostic %s, err=%v", logs.String(), err)
+	}
+	for _, secret := range []string{opaqueKey, "example.test", "secret-share", "secret-link", "secret-cookie", "00000", "secret-value"} {
+		if strings.Contains(logs.String(), secret) {
+			t.Fatalf("ingest diagnostic leaked %q: %s", secret, logs.String())
+		}
+	}
+}
+
 func TestSymediaIngestParticipatesInGapAutofillAndFBZSync(t *testing.T) {
 	ctx := context.Background()
 	const apiKey = "symedia-test-key"
@@ -281,8 +325,10 @@ func TestSymediaIngestParticipatesInGapAutofillAndFBZSync(t *testing.T) {
 				return
 			}
 			switch payload.Text {
-			case resource("1"), resource("2"), resource("3"):
+			case resource("1"), resource("2"):
 				_, _ = w.Write([]byte(`{"ok":true,"data":{"success":true}}`))
+			case resource("3"):
+				_, _ = w.Write([]byte(`{"success":true,"message":"115转存任务处理完成，成功=1，失败=0","data":{"saved_count":1}}`))
 			case resource("9"):
 				_, _ = w.Write([]byte(`{"ok":true,"data":{"success":false}}`))
 			default:
