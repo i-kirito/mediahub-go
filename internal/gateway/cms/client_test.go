@@ -378,3 +378,42 @@ func TestCMSHDHiveInfoReturnsAccountData(t *testing.T) {
 		t.Fatalf("unexpected hdhive info: %#v", info)
 	}
 }
+
+func TestCMSHDHiveProxyDetectsInsufficientPointsEnvelopesAndLong502Body(t *testing.T) {
+	padding := strings.Repeat("x", 320)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"http 200 msg", http.StatusOK, `{"success":false,"msg":"积分不足，请先签到"}`},
+		{"http 200 error string", http.StatusOK, `{"success":false,"error":"INSUFFICIENT_POINTS"}`},
+		{"http 200 error object", http.StatusOK, `{"success":false,"error":{"code":"INSUFFICIENT_POINTS","message":"余额不足"}}`},
+		{"http 200 detail", http.StatusOK, `{"success":false,"detail":"影巢积分不足"}`},
+		{"http 200 nested data", http.StatusOK, `{"success":false,"data":{"code":"INSUFFICIENT_POINTS","msg":"no points"}}`},
+		{"http 200 numeric code 402", http.StatusOK, `{"success":false,"code":402,"msg":"payment required"}`},
+		{"http 200 nested numeric code 402", http.StatusOK, `{"success":false,"data":{"status_code":402}}`},
+		{"http 402 empty body", http.StatusPaymentRequired, ``},
+		{"http 502 long body keyword after 256 bytes", http.StatusBadGateway, `{"error":"` + padding + `","detail":"upstream INSUFFICIENT_POINTS"}`},
+		{"http 502 long body zh after 256 bytes", http.StatusBadGateway, padding + " 影巢积分不足，无法解锁"},
+		{"http 502 long json numeric code 402", http.StatusBadGateway, `{"padding":"` + padding + `","code":402}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/hdhive/proxy" {
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.URL, "cms-test-token")
+			_, err := c.HDHiveProxy(context.Background(), "unlock", map[string]any{"slug": "paid-slug"})
+			if !errors.Is(err, ErrInsufficientPoints) {
+				t.Fatalf("got err=%v want ErrInsufficientPoints", err)
+			}
+		})
+	}
+}

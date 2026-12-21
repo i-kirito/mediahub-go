@@ -79,7 +79,10 @@ func isInsufficientPointsValueDepth(value any, depth int) bool {
 	case string:
 		return IsInsufficientPointsText(v)
 	case map[string]any:
-		for _, child := range v {
+		for key, child := range v {
+			if isInsufficientPointsStatusKey(key) && isHTTP402Value(child) {
+				return true
+			}
 			if isInsufficientPointsValueDepth(child, depth+1) {
 				return true
 			}
@@ -92,6 +95,32 @@ func isInsufficientPointsValueDepth(value any, depth int) bool {
 		}
 	}
 	return false
+}
+
+func isInsufficientPointsStatusKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "code", "status", "status_code", "http_status", "http_code":
+		return true
+	default:
+		return false
+	}
+}
+
+func isHTTP402Value(v any) bool {
+	switch val := v.(type) {
+	case string:
+		return strings.TrimSpace(val) == "402"
+	case float64:
+		return val == 402
+	case int:
+		return val == 402
+	case int64:
+		return val == 402
+	case json.Number:
+		return strings.TrimSpace(val.String()) == "402"
+	default:
+		return false
+	}
 }
 
 // IsInsufficientPointsError reports whether err represents an HDHive

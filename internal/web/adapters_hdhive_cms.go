@@ -2,7 +2,10 @@ package web
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"mediahub-go/internal/domain/plugins"
@@ -112,7 +115,7 @@ func (a *CMSHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockR
 	}
 	resp, err := a.cms.HDHiveProxy(ctx, "unlock", map[string]any{"slug": slug})
 	if err != nil {
-		if resources.IsInsufficientPointsError(err) {
+		if isCMSInsufficientPointsErr(err) {
 			return nil, resources.ErrHDHiveInsufficientPoints
 		}
 		return nil, err
@@ -241,6 +244,29 @@ func hdhiveBool(m map[string]any, keys ...string) bool {
 	for _, k := range keys {
 		if v, ok := m[k].(bool); ok {
 			return v
+		}
+	}
+	return false
+}
+
+func isCMSInsufficientPointsErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, cms.ErrInsufficientPoints) || resources.IsInsufficientPointsError(err) {
+		return true
+	}
+	var apiErr *cms.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.StatusCode == http.StatusPaymentRequired || resources.IsInsufficientPointsText(apiErr.Message) {
+			return true
+		}
+		trimmed := strings.TrimSpace(apiErr.Message)
+		if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+			var parsed any
+			if json.Unmarshal([]byte(trimmed), &parsed) == nil && resources.IsInsufficientPointsValue(parsed) {
+				return true
+			}
 		}
 	}
 	return false
