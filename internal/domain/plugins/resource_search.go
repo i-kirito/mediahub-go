@@ -75,7 +75,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if symediaShares {
 			// Symedia can search HDHive, but its adapter cannot unlock a slug.
 			// Only a usable 115 share can go through MediaHub's own transfer client.
-			if symediaHDHive115Share(data) == "" {
+			if symediaHDHive115Share(data) == nil {
 				continue
 			}
 			data["pan_type"] = "115"

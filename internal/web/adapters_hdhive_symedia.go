@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -260,12 +261,37 @@ func symediaExtractItems(data map[string]any) []plugins.HDHiveSearchItem {
 			SourceGroup: symediaFirstString(m, "source_group", "remark", "group", "source"),
 			Raw:         m,
 		}
+		if item.Slug == "" {
+			item.Slug = symediaHDHive115Slug(symediaFirstString(m, "url"))
+		}
 		if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Slug) == "" {
 			continue
 		}
 		items = append(items, item)
 	}
 	return items
+}
+
+func symediaHDHive115Slug(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Port() != "" {
+		return ""
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "re0.me", "hdhive.com":
+	default:
+		return ""
+	}
+	slug, ok := strings.CutPrefix(strings.TrimSuffix(u.Path, "/"), "/resource/115/")
+	if !ok || len(slug) != 32 {
+		return ""
+	}
+	for _, ch := range slug {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", ch) {
+			return ""
+		}
+	}
+	return slug
 }
 
 func symediaFirstString(m map[string]any, keys ...string) string {

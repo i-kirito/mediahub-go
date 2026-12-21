@@ -70,12 +70,17 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	if strings.TrimSpace(mediaType) == "" {
 		mediaType = "tv"
 	}
-	var share string
+	var share *url.URL
+	var passcode string
 	if source == "symedia" {
 		def, err := s.GetPlugin(ctx, "hdhive")
 		share = symediaHDHive115Share(row)
-		if err != nil || !def.Enabled || share == "" || s.hdhiveSymedia == nil || !s.hdhiveSymedia.Configured() {
+		if err != nil || !def.Enabled || share == nil || s.hdhiveSymedia == nil || !s.hdhiveSymedia.Configured() {
 			return nil, resources.ErrTransferNotStarted
+		}
+		if strings.TrimSpace(share.Query().Get("password")) == "" {
+			code, _ := row["access_code"].(string)
+			passcode = strings.TrimSpace(code)
 		}
 	} else {
 		points, known := hdhiveNumber(row["unlock_points"])
@@ -103,10 +108,10 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		}
 		share = hdhive115ShareURL(unlockedShare)
 	}
-	if share == "" {
+	if share == nil {
 		return nil, resources.Failed
 	}
-	res, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{ShareURL: share, TargetCID: cid})
+	res, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{ShareURL: share.String(), Passcode: passcode, TargetCID: cid})
 	if err != nil {
 		return nil, err
 	}
@@ -117,27 +122,26 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	return res, nil
 }
 
-func symediaHDHive115Share(row map[string]any) string {
+func symediaHDHive115Share(row map[string]any) *url.URL {
 	for _, key := range []string{"share_url", "full_url", "url"} {
-		if raw, _ := row[key].(string); raw != "" {
-			if share := hdhive115ShareURL(raw); share != "" {
-				return share
-			}
+		raw, _ := row[key].(string)
+		if share := hdhive115ShareURL(raw); share != nil {
+			return share
 		}
 	}
-	return ""
+	return nil
 }
 
-func hdhive115ShareURL(raw string) string {
-	u, err := url.Parse(raw)
+func hdhive115ShareURL(raw string) *url.URL {
+	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") || !gapSharePath.MatchString(u.Path) {
-		return ""
+		return nil
 	}
 	switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
 	case "115.com", "115cdn.com", "anxia.com":
-		return u.String()
+		return u
 	default:
-		return ""
+		return nil
 	}
 }
 

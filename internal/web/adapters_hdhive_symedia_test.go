@@ -146,6 +146,25 @@ func TestSymediaHDHiveAdapterAccountInfoAndSearch(t *testing.T) {
 	}
 }
 
+func TestSymediaExtractsHDHiveSlugFromResourcePage(t *testing.T) {
+	const slug = "0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct{ url, want string }{
+		{" https://re0.me/resource/115/" + slug + " ", slug},
+		{"https://hdhive.com/resource/115/" + slug + "/", slug},
+		{"https://re0.me/resource/quark/" + slug, ""},
+		{"https://re0.me.example.com/resource/115/" + slug, ""},
+		{"https://re0.me/resource/115/" + slug + "/more", ""},
+		{"https://re0.me/resource/115/" + strings.Repeat("z", 32), ""},
+	} {
+		items := symediaExtractItems(map[string]any{"items": []any{map[string]any{
+			"source": "hdhive", "title": "Fixture (2024)", "cloud_type": "115", "url": tc.url, "points": float64(0),
+		}}})
+		if len(items) != 1 || items[0].Slug != tc.want || items[0].PointsCost != 0 {
+			t.Fatalf("url=%q items=%+v want slug %q", tc.url, items, tc.want)
+		}
+	}
+}
+
 func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
 	ctx := context.Background()
 	const apiKey = "symedia-test-key"
@@ -168,10 +187,10 @@ func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
 				return
 			}
 			// A slug-only candidate must not be unlocked or block a usable share behind it.
-			items := []map[string]any{{"slug": "requires-unlock", "title": "Fixture S01E02", "pan_type": "115", "unlock_points": 10}}
+			items := []map[string]any{{"url": "https://re0.me/resource/115/0123456789abcdef0123456789abcdef", "title": "Fixture S01E02", "cloud_type": "115", "points": 0}}
 			switch q.TMDBID {
 			case 201:
-				items = append(items, map[string]any{"slug": "union", "title": "Fixture S01E02", "share_url": "https://115.com/s/union?password=test"})
+				items = append(items, map[string]any{"slug": "union", "title": "Fixture S01E02", "share_url": " https://115.com/s/union ", "access_code": " code "})
 			case 202:
 				items = append(items, map[string]any{"slug": "fallback", "title": "Fixture S01E01", "share_url": "https://115.com/s/fallback?password=test"})
 			case 203:
@@ -193,9 +212,12 @@ func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
 	defer mgr.Close()
 	reader, writer := mgr.MediaHub.Reader, mgr.MediaHub.Writer
 	pluginSvc := plugins.NewService(plugins.WithDB(reader, writer), plugins.WithSecretKey([]byte("symedia-test-encryption-key")),
-		plugins.WithCloud115Client(symediaTestDrive{transfer: func(share, cid string) {
-			if cid != "123" || (share != "https://115.com/s/union?password=test" && share != "https://115.com/s/fallback?password=test" && share != "https://115.com/s/fbz?password=test") {
+		plugins.WithCloud115Client(symediaTestDrive{transfer: func(share, passcode, cid string) {
+			if cid != "123" || (share != "https://115.com/s/union" && share != "https://115.com/s/fallback?password=test" && share != "https://115.com/s/fbz?password=test") {
 				t.Errorf("unexpected 115 transfer to CID %q", cid)
+			}
+			if share == "https://115.com/s/union" && passcode != "code" {
+				t.Error("the standalone access code was not sent to 115")
 			}
 			transfers.Add(1)
 		}}))
@@ -296,15 +318,15 @@ func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
 
 type symediaTestDrive struct {
 	plugins.Cloud115Client
-	transfer func(share, cid string)
+	transfer func(share, passcode, cid string)
 }
 
 func (symediaTestDrive) Configured() bool { return true }
 func (symediaTestDrive) ListFolders(context.Context, string) ([]plugins.Cloud115Folder, error) {
 	return nil, nil
 }
-func (d symediaTestDrive) TransferShare(_ context.Context, share, _, cid string) (*plugins.Cloud115TransferResult, error) {
-	d.transfer(share, cid)
+func (d symediaTestDrive) TransferShare(_ context.Context, share, passcode, cid string) (*plugins.Cloud115TransferResult, error) {
+	d.transfer(share, passcode, cid)
 	return &plugins.Cloud115TransferResult{Success: true}, nil
 }
 
