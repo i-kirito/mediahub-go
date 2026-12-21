@@ -5,8 +5,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/platform/throttle"
 )
 
 type tgMatchFunc func(context.Context, TGChannelMessage) (*GapMatchTarget, error)
@@ -119,5 +121,84 @@ func TestTGIngestManualPreflightPreservesReplayState(t *testing.T) {
 	saved, _, err := s.store.getTGMatch(ctx, prior.DedupeKey)
 	if err != nil || saved.Status != prior.Status || saved.Detail["defer_attempts"] != 2 {
 		t.Fatalf("retry corrupted the replay state: %+v %v", saved, err)
+	}
+}
+
+type tgIngestFailingQuark struct {
+	fakeQuark
+	failFile string
+}
+
+func (q *tgIngestFailingQuark) TransferItem(ctx context.Context, code string, item QuarkJobItem, cid string) (*Cloud115TransferResult, error) {
+	if item.FileID == q.failFile {
+		return nil, errors.New("invalid share")
+	}
+	return q.fakeQuark.TransferItem(ctx, code, item, cid)
+}
+
+func TestTGIngestQuarkFailureStates(t *testing.T) {
+	rateLimited := &fakeQuark{}
+	rateLimited.rateLimitOnce.Store(true)
+	tests := []struct {
+		name      string
+		quark     QuarkClient
+		disabled  bool
+		blocked   bool
+		processed int
+		want      resources.TGGapStatus
+	}{
+		{name: "missing cookie", want: resources.TGGapDeferred},
+		{name: "disabled plugin", quark: &fakeQuark{}, disabled: true, want: resources.TGGapDeferred},
+		{name: "throttle deadline before first item", quark: &fakeQuark{}, blocked: true, want: resources.TGGapDeferred},
+		{name: "rate limit reported in job", quark: rateLimited, want: resources.TGGapDeferred},
+		{name: "terminal failure on first item", quark: &tgIngestFailingQuark{failFile: "qf1"}, want: resources.TGGapFailed},
+		{name: "failure after a write", quark: &tgIngestFailingQuark{failFile: "qf2"}, processed: 1, want: resources.TGGapPending},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			bt := throttle.NewBatchThrottle(throttle.Config{SleepFunc: func(context.Context, time.Duration) error {
+				return context.DeadlineExceeded
+			}})
+			if tc.blocked {
+				bt.RecordRateLimit(0, "fixture rate limit")
+			}
+			s := NewService(WithDryRun(false), WithCloud115Client(&fakeCloud115{}), WithQuarkClient(tc.quark), WithThrottle(bt),
+				WithGapMatcher(tgMatchFunc(func(context.Context, TGChannelMessage) (*GapMatchTarget, error) {
+					return &GapMatchTarget{MatchKind: "request", Title: "剧名"}, nil
+				})))
+			defer s.CloseAiying()
+			saveTGTestConfig(t, s, map[string]any{"target_cid": "800"})
+			setTGTestDriveLive(t, s)
+			if tc.disabled {
+				if _, err := s.DisablePlugin(ctx, "quark115"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			post := TGChannelMessage{MessageID: 1, Text: "剧名", ShareURLs: []string{"https://pan.quark.cn/s/fixture"}}
+			rec, err := s.processTGScanPost(ctx, "Fixture", post, TGMatchRecord{}, false, false)
+			if err != nil || rec.Status != string(tc.want) {
+				t.Fatalf("want %s, got %s (%v)", tc.want, rec.Status, err)
+			}
+			saved, ok, err := s.store.getTGMatch(ctx, rec.DedupeKey)
+			if err != nil || !ok || saved.Status != string(tc.want) || tgCanReplay(saved) != (tc.want == resources.TGGapDeferred) {
+				t.Fatalf("unexpected persisted replay state: status=%s found=%v err=%v", saved.Status, ok, err)
+			}
+			if !tc.disabled {
+				id, _ := saved.Detail["quark_job_id"].(string)
+				job, err := s.GetQuark115Job(ctx, id)
+				if err != nil || job.Status != "failed" || job.ProcessedItems != tc.processed {
+					t.Fatalf("unexpected quark receipt: status=%s processed=%d err=%v", job.Status, job.ProcessedItems, err)
+				}
+			}
+			if tc.want == resources.TGGapFailed {
+				// A terminal zero-item failure may still be retried manually.
+				tc.quark.(*tgIngestFailingQuark).failFile = ""
+				retried, err := s.RetryTGMatch(ctx, rec.DedupeKey, nil)
+				if err != nil || retried.Status != string(resources.TGGapTransferred) {
+					t.Fatalf("retry did not transfer: status=%s err=%v", retried.Status, err)
+				}
+			}
+		})
 	}
 }

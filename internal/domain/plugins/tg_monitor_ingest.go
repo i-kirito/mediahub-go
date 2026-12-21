@@ -11,6 +11,7 @@ import (
 
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/gateway/quark"
 )
 
 var reTGPasscode = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
@@ -129,8 +130,8 @@ func (s *Service) tgIngestShareURL(ctx context.Context, primary string, links []
 }
 
 func (s *Service) transferTGIngestTarget(ctx context.Context, rec *TGMatchRecord, target *GapMatchTarget, release resources.TGRelease, strict bool) (resources.TGGapStatus, error) {
-	quark := tgQuarkURL(rec.ShareURL)
-	use115 := quark == nil
+	quarkURL := tgQuarkURL(rec.ShareURL)
+	use115 := quarkURL == nil
 	if use115 && target.Episode > 0 && !strict {
 		rec.Status = "skip"
 		rec.Detail["reason_code"], rec.Detail["reason"] = "no_match", "单集分享缺少可核验的剧名及季集号"
@@ -173,7 +174,7 @@ func (s *Service) transferTGIngestTarget(ctx context.Context, rec *TGMatchRecord
 	if !use115 {
 		live := false
 		job, err := s.SubmitQuark115Job(ctx, QuarkSubmitRequest{
-			ShareURL: rec.ShareURL, Passcode: quark.Query().Get("pwd"), TargetCID: cid, SeriesName: rec.Title, DryRun: &live,
+			ShareURL: rec.ShareURL, Passcode: quarkURL.Query().Get("pwd"), TargetCID: cid, SeriesName: rec.Title, DryRun: &live,
 		})
 		if job.ID != "" {
 			rec.Detail["quark_job_id"] = job.ID
@@ -181,13 +182,17 @@ func (s *Service) transferTGIngestTarget(ctx context.Context, rec *TGMatchRecord
 		if err == nil && job.Status == "completed" && job.ProcessedItems > 0 {
 			return resources.TGGapTransferred, nil
 		}
-		if job.ID == "" || errors.Is(err, ErrDependencyNotConfigured) {
-			if errors.Is(err, ErrPluginDisabled) || errors.Is(err, ErrDependencyNotConfigured) {
-				return resources.TGGapDeferred, nil
-			}
-			return resources.TGGapFailed, nil
+		if job.ProcessedItems > 0 {
+			return resources.TGGapPending, nil
 		}
-		return resources.TGGapPending, nil
+		// Item-level throttling is recorded on the job even when SubmitQuark115Job returns nil.
+		if s.quark == nil || !s.quark.Configured() || errors.Is(err, quark.ErrNotConfigured) ||
+			errors.Is(err, ErrPluginDisabled) || errors.Is(err, ErrDependencyNotConfigured) ||
+			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+			isRateLimitErr(err) || isRateLimitErr(errors.New(job.LastError)) {
+			return resources.TGGapDeferred, nil
+		}
+		return resources.TGGapFailed, nil
 	}
 	if strict {
 		drive, ok := s.cloud115.(interface {
