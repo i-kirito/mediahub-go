@@ -532,6 +532,66 @@ func TestFBZRequestSyncFallsBackAndReconcilesDespiteLimits(t *testing.T) {
 	}
 }
 
+func TestFBZRequestSyncPartialSearchCooldownMakesRoomForLaterRequests(t *testing.T) {
+	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.Failed} {
+		t.Run(string(reason), func(t *testing.T) {
+			s, f, now := newFBZSyncFixture(t)
+			ctx := context.Background()
+			cfg, err := s.fbzConfig(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.MaxRequestsPerRun = 1
+			if err := s.setKVJSON(ctx, fbzSyncConfigKey, cfg); err != nil {
+				t.Fatal(err)
+			}
+			f.requests = []emby.FBZRequest{fbzMovie("first", "approved", 1), fbzMovie("later", "approved", 2)}
+			var searched []int
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				Order: func(context.Context) string { return "aiying_then_hdhive" },
+				Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+					return nil, reason
+				},
+				HDHive: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+					searched = append(searched, q.TMDBID)
+					if q.TMDBID == 1 {
+						return nil, resources.NoMatch
+					}
+					return []map[string]any{{"slug": "hive_fixture", "pan_type": "115"}}, nil
+				},
+			}, nil)
+			s.AttachFBZRequestSync(f, func(context.Context, map[string]any) (map[string]any, error) {
+				return map[string]any{"transferred": true}, nil
+			}, nil, nil, nil)
+
+			deadline := now.Add(20 * time.Minute)
+			if run := runFBZFixture(t, s, false); run.Eligible != 1 || run.Limit != "" || run.NoResource != 0 || !reflect.DeepEqual(searched, []int{1}) {
+				t.Fatalf("first run=%+v searches=%v", run, searched)
+			}
+			if st := fbzState(t, s, "first"); st.CooldownUntil != formatSQLiteTime(deadline) || st.LocalStatus != "synced" || st.Attempts != 0 {
+				t.Fatalf("partial search state=%+v", st)
+			}
+
+			*now = now.Add(2 * time.Minute)
+			if run := runFBZFixture(t, s, false); run.Transferred != 1 || !reflect.DeepEqual(searched, []int{1, 2}) {
+				t.Fatalf("second run=%+v searches=%v", run, searched)
+			}
+			if st := fbzState(t, s, "later"); st.LocalStatus != "waiting_library" || st.MatchedProvider != resources.HDHive {
+				t.Fatalf("later request state=%+v", st)
+			}
+
+			*now = deadline.Add(-time.Second)
+			if run := runFBZFixture(t, s, false); run.Eligible != 0 || len(searched) != 2 {
+				t.Fatalf("searched during cooldown: run=%+v searches=%v", run, searched)
+			}
+			*now = deadline
+			if run := runFBZFixture(t, s, false); run.Eligible != 1 || !reflect.DeepEqual(searched, []int{1, 2, 1}) {
+				t.Fatalf("did not retry after cooldown: run=%+v searches=%v", run, searched)
+			}
+		})
+	}
+}
+
 func TestFBZRequestSyncManualAdminAndFailedWrite(t *testing.T) {
 	s, f, _ := newFBZSyncFixture(t)
 	f.requests = []emby.FBZRequest{fbzMovie("one", "pending", 1), fbzMovie("two", "pending", 2)}

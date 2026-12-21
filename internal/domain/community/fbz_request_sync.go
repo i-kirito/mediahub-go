@@ -36,7 +36,10 @@ type fbzSyncConfig struct {
 	NotifyEnabled          bool `json:"notify_enabled"`
 }
 
-const fbzSyncConfigKey = "fbz_request_sync_config"
+const (
+	fbzSyncConfigKey         = "fbz_request_sync_config"
+	fbzPartialSearchCooldown = 20 * time.Minute
+)
 
 func (s *Service) fbzConfig(ctx context.Context) (fbzSyncConfig, error) {
 	cfg := fbzSyncConfig{IntervalMinutes: 2, AutoProcessApproved: true, MaxRequestsPerRun: 5,
@@ -682,7 +685,13 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 			return nil
 		}
 	}
-	if !matched && noMatch && !unavailable {
+	if !matched && noMatch {
+		if unavailable {
+			// Retry incomplete searches soon and leave room for other requests in the next run.
+			st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(fbzPartialSearchCooldown))
+			st.LastError = "部分资源源暂不可用，稍后重试"
+			return s.saveFBZResult(ctx, st)
+		}
 		st.LocalStatus = "no_resource"
 		st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(time.Duration(cfg.NoResourceBackoffHours) * time.Hour))
 		st.LastError = "未找到可转存资源"
