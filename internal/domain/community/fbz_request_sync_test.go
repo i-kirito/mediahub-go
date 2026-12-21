@@ -1167,4 +1167,67 @@ func TestFBZRequestSyncFreeCandidateTransientFailureUsesShortCooldown(t *testing
 			t.Fatalf("expected 20m short cooldown (%s), got state=%+v", wantDeadline, st)
 		}
 	})
+
+	for _, tc := range []struct {
+		name  string
+		order string
+	}{
+		{"hdhive_only free candidate rate limited sets 20m cooldown", "hdhive_only"},
+		{"aiying monthly locked + hdhive free rate limited sets 20m cooldown", "hdhive_then_aiying"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, now := newFBZSyncFixture(t)
+			f.requests = []emby.FBZRequest{fbzMovie("free-rl-locked", "approved", 203)}
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				Order: func(context.Context) string { return tc.order },
+				HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+					return []map[string]any{
+						{"slug": "paid-1", "pan_type": "115", "unlock_points": 4, "unlock_points_known": true},
+						{"slug": "free-1", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+					}, nil
+				},
+				Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+					return nil, resources.MonthlyQuotaExhausted
+				},
+			}, nil)
+			s.AttachFBZRequestSync(f, func(_ context.Context, item map[string]any) (map[string]any, error) {
+				if item["slug"] == "paid-1" {
+					return nil, resources.ErrHDHiveInsufficientPoints
+				}
+				return nil, resources.RateLimited
+			}, nil, nil, nil)
+
+			run := runFBZFixture(t, s, false)
+			if run.Manual != 0 || run.Limit != string(resources.RateLimited) {
+				t.Fatalf("unexpected run=%+v", run)
+			}
+			st := fbzState(t, s, "free-rl-locked")
+			wantDeadline := formatSQLiteTime(now.Add(fbzPartialSearchCooldown))
+			if st.LocalStatus == "manual_required" || st.CooldownUntil != wantDeadline {
+				t.Fatalf("expected 20m short cooldown (%s), got state=%+v", wantDeadline, st)
+			}
+		})
+	}
+
+	t.Run("untyped post-submission error mentioning insufficient points keeps manual_required", func(t *testing.T) {
+		s, f, _ := newFBZSyncFixture(t)
+		f.requests = []emby.FBZRequest{fbzMovie("post-submit-err", "approved", 204)}
+		s.AttachResourceRouter(&resources.MultiSourceRouter{
+			Order: func(context.Context) string { return "hdhive_only" },
+			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return []map[string]any{{"slug": "free-1", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true}}, nil
+			},
+		}, nil)
+		s.AttachFBZRequestSync(f, func(context.Context, map[string]any) (map[string]any, error) {
+			return nil, errors.New("115 转存回执异常：余额不足 HTTP 402")
+		}, nil, nil, nil)
+
+		run := runFBZFixture(t, s, false)
+		if run.Manual != 1 {
+			t.Fatalf("untyped post-submission error must flag manual_required, got run=%+v", run)
+		}
+		if st := fbzState(t, s, "post-submit-err"); st.LocalStatus != "manual_required" {
+			t.Fatalf("expected manual_required, got state=%+v", st)
+		}
+	})
 }

@@ -65,31 +65,49 @@ func IsInsufficientPointsText(text string) bool {
 		insufficientPointsHTTPRe.MatchString(lower)
 }
 
-// IsInsufficientPointsValue recursively inspects a decoded JSON payload for
-// insufficient-points markers.
+// IsInsufficientPointsValue inspects explicit error/status fields of a decoded
+// JSON payload for insufficient-points markers without scanning unrelated text
+// fields such as media titles or folder names.
 func IsInsufficientPointsValue(value any) bool {
-	return isInsufficientPointsValueDepth(value, 0)
+	return isInsufficientPointsValueDepth(value, 0, false)
 }
 
-func isInsufficientPointsValueDepth(value any, depth int) bool {
+func isInsufficientPointsValueDepth(value any, depth int, inErrorField bool) bool {
 	if value == nil || depth > 8 {
 		return false
 	}
 	switch v := value.(type) {
 	case string:
-		return IsInsufficientPointsText(v)
+		return inErrorField && IsInsufficientPointsText(v)
 	case map[string]any:
 		for key, child := range v {
-			if isInsufficientPointsStatusKey(key) && isHTTP402Value(child) {
-				return true
+			if isInsufficientPointsStatusKey(key) {
+				if isHTTP402Value(child) {
+					return true
+				}
+				if s, ok := child.(string); ok && IsInsufficientPointsText(s) {
+					return true
+				}
+				continue
 			}
-			if isInsufficientPointsValueDepth(child, depth+1) {
-				return true
+			if isInsufficientPointsMessageKey(key) {
+				if s, ok := child.(string); ok && IsInsufficientPointsText(s) {
+					return true
+				}
+				if isInsufficientPointsValueDepth(child, depth+1, true) {
+					return true
+				}
+				continue
+			}
+			if isInsufficientPointsContainerKey(key) {
+				if isInsufficientPointsValueDepth(child, depth+1, inErrorField) {
+					return true
+				}
 			}
 		}
 	case []any:
 		for _, child := range v {
-			if isInsufficientPointsValueDepth(child, depth+1) {
+			if isInsufficientPointsValueDepth(child, depth+1, inErrorField) {
 				return true
 			}
 		}
@@ -99,7 +117,25 @@ func isInsufficientPointsValueDepth(value any, depth int) bool {
 
 func isInsufficientPointsStatusKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "code", "status", "status_code", "http_status", "http_code":
+	case "code", "error_code", "err_code", "status", "status_code", "http_status", "http_code":
+		return true
+	default:
+		return false
+	}
+}
+
+func isInsufficientPointsMessageKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "error", "err", "message", "msg", "detail", "details", "summary", "reason", "error_message", "err_msg":
+		return true
+	default:
+		return false
+	}
+}
+
+func isInsufficientPointsContainerKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "data", "raw_result", "result", "results", "errors":
 		return true
 	default:
 		return false
@@ -136,7 +172,8 @@ func IsInsufficientPointsError(err error) bool {
 
 // HDHiveCandidateFreeOrDirect reports whether an HDHive candidate row is safe
 // to attempt without spending points: either it already carries a direct 115
-// share link, is already unlocked, or has a confirmed unlock cost of 0 points.
+// share link, or it has a confirmed non-fractional unlock cost of 0 points.
+// An unverified is_unlocked flag without a direct 115 link is not sufficient.
 func HDHiveCandidateFreeOrDirect(row map[string]any) bool {
 	if len(row) == 0 {
 		return false
@@ -147,21 +184,22 @@ func HDHiveCandidateFreeOrDirect(row map[string]any) bool {
 			return true
 		}
 	}
-	if row["is_unlocked"] == true {
-		return true
-	}
 	if row["unlock_points_known"] == false {
 		return false
 	}
+	foundPoints := false
 	for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
 		val, exists := row[key]
 		if !exists || val == nil {
 			continue
 		}
 		points, ok := parseNonNegativeInt(val)
-		return ok && points == 0
+		if !ok || points != 0 {
+			return false
+		}
+		foundPoints = true
 	}
-	return false
+	return foundPoints
 }
 
 func isDirect115ShareURL(raw string) bool {

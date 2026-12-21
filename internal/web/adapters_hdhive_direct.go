@@ -115,8 +115,8 @@ func (a *DirectHDHiveAdapter) request(ctx context.Context, cfg directHDHiveConfi
 		decodeErr = json.Unmarshal(rawBody, &out)
 	}
 	insufficient := resp.StatusCode == http.StatusPaymentRequired ||
-		resources.IsInsufficientPointsValue(out) ||
-		resources.IsInsufficientPointsText(string(rawBody))
+		(decodeErr == nil && resources.IsInsufficientPointsValue(out)) ||
+		(decodeErr != nil && resources.IsInsufficientPointsText(string(rawBody)))
 	if resp.StatusCode == http.StatusPaymentRequired {
 		return nil, resources.ErrHDHiveInsufficientPoints
 	}

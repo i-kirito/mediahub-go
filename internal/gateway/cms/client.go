@@ -482,24 +482,80 @@ func (c *HTTPClient) HDHiveProxy(ctx context.Context, operation string, payload 
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("cms: decode hdhive proxy response: %w", err))
 	}
-	if ok, _ := out["success"].(bool); !ok {
+	if cmsProxyPayloadFailed(out) {
 		msg, code := cmsProxyErrorDetails(out)
-		msg = c.redactAllSecrets(msg)
-		if strings.TrimSpace(msg) == "" {
+		msg = c.sanitizeProxyField(msg, 200)
+		code = c.sanitizeProxyField(code, 64)
+		if msg == "" {
 			msg = "hdhive proxy request failed"
 		}
-		if isCMSInsufficientPointsValue(out, 0) {
-			if strings.TrimSpace(code) != "" {
+		if isCMSInsufficientPointsValue(out, 0, false) {
+			if code != "" {
 				return nil, fmt.Errorf("%w: hdhive %s: %s (%s)", ErrInsufficientPoints, op, msg, code)
 			}
 			return nil, fmt.Errorf("%w: hdhive %s: %s", ErrInsufficientPoints, op, msg)
 		}
-		if strings.TrimSpace(code) != "" {
+		if code != "" {
 			return nil, fmt.Errorf("cms: hdhive %s: %s (%s)", op, msg, code)
 		}
 		return nil, fmt.Errorf("cms: hdhive %s: %s", op, msg)
 	}
 	return out, nil
+}
+
+func (c *HTTPClient) sanitizeProxyField(raw string, maxRunes int) string {
+	clean := strings.TrimSpace(c.redactAllSecrets(raw))
+	if maxRunes <= 0 {
+		return clean
+	}
+	runes := []rune(clean)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "..."
+	}
+	return clean
+}
+
+// cmsProxyPayloadFailed reports whether a 200 OK CMS proxy envelope represents
+// an error, giving nested data failures and HTTP-402 codes strict priority over
+// an outer success=true flag.
+func cmsProxyPayloadFailed(out map[string]any) bool {
+	if out == nil {
+		return true
+	}
+	if ok, _ := out["success"].(bool); !ok {
+		return true
+	}
+	if ok, exists := out["ok"].(bool); exists && !ok {
+		return true
+	}
+	for _, key := range []string{"code", "status_code", "http_status", "http_code"} {
+		if cmsScalarCode(out[key]) == "402" {
+			return true
+		}
+	}
+	if data, ok := out["data"].(map[string]any); ok {
+		if v, exists := data["success"].(bool); exists && !v {
+			return true
+		}
+		if v, exists := data["ok"].(bool); exists && !v {
+			return true
+		}
+		for _, key := range []string{"code", "status_code", "http_status", "http_code"} {
+			if cmsScalarCode(data[key]) == "402" {
+				return true
+			}
+		}
+		if errStr, ok := data["error"].(string); ok && strings.TrimSpace(errStr) != "" {
+			return true
+		}
+		if errMap, ok := data["error"].(map[string]any); ok && len(errMap) > 0 {
+			return true
+		}
+		if isCMSInsufficientPointsValue(data, 0, false) {
+			return true
+		}
+	}
+	return false
 }
 
 func cmsProxyErrorDetails(out map[string]any) (msg, code string) {
@@ -510,21 +566,7 @@ func cmsProxyErrorDetailsDepth(out map[string]any, depth int) (msg, code string)
 	if out == nil || depth > 6 {
 		return "", ""
 	}
-	for _, key := range []string{"message", "msg", "detail", "summary", "error"} {
-		if s, ok := out[key].(string); ok && strings.TrimSpace(s) != "" {
-			msg = strings.TrimSpace(s)
-			break
-		}
-	}
-	for _, key := range []string{"code", "status_code", "http_status", "http_code", "status"} {
-		if s := cmsScalarCode(out[key]); s != "" {
-			code = s
-			break
-		}
-	}
-	if msg != "" && code != "" {
-		return msg, code
-	}
+	// Prefer nested error/data details when outer success=true wraps an inner failure.
 	for _, nestedKey := range []string{"error", "data"} {
 		if sub, ok := out[nestedKey].(map[string]any); ok {
 			subMsg, subCode := cmsProxyErrorDetailsDepth(sub, depth+1)
@@ -534,8 +576,21 @@ func cmsProxyErrorDetailsDepth(out map[string]any, depth int) (msg, code string)
 			if code == "" {
 				code = subCode
 			}
-			if msg != "" && code != "" {
-				return msg, code
+		}
+	}
+	if msg == "" {
+		for _, key := range []string{"message", "msg", "detail", "summary", "error"} {
+			if s, ok := out[key].(string); ok && strings.TrimSpace(s) != "" {
+				msg = strings.TrimSpace(s)
+				break
+			}
+		}
+	}
+	if code == "" {
+		for _, key := range []string{"code", "error_code", "err_code", "status_code", "http_status", "http_code", "status"} {
+			if s := cmsScalarCode(out[key]); s != "" {
+				code = s
+				break
 			}
 		}
 	}
@@ -561,18 +616,17 @@ func cmsScalarCode(v any) string {
 }
 
 func isCMSInsufficientPointsBody(body string) bool {
-	if isCMSInsufficientPointsText(body) {
-		return true
-	}
 	trimmed := strings.TrimSpace(body)
-	if trimmed == "" || (trimmed[0] != '{' && trimmed[0] != '[') {
+	if trimmed == "" {
 		return false
 	}
-	var parsed any
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
-		return false
+	if trimmed[0] == '{' || trimmed[0] == '[' {
+		var parsed any
+		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+			return isCMSInsufficientPointsValue(parsed, 0, false)
+		}
 	}
-	return isCMSInsufficientPointsValue(parsed, 0)
+	return isCMSInsufficientPointsText(trimmed)
 }
 
 func isCMSInsufficientPointsText(text string) bool {
@@ -588,28 +642,41 @@ func isCMSInsufficientPointsText(text string) bool {
 		strings.Contains(lower, "status 402")
 }
 
-func isCMSInsufficientPointsValue(value any, depth int) bool {
+// isCMSInsufficientPointsValue inspects only explicit error/status fields so
+// unrelated fields (such as media titles) cannot trigger false positives.
+func isCMSInsufficientPointsValue(value any, depth int, inErrorField bool) bool {
 	if value == nil || depth > 8 {
 		return false
 	}
 	switch v := value.(type) {
 	case string:
-		return isCMSInsufficientPointsText(v)
+		return inErrorField && isCMSInsufficientPointsText(v)
 	case map[string]any:
 		for key, child := range v {
 			switch strings.ToLower(strings.TrimSpace(key)) {
-			case "code", "status", "status_code", "http_status", "http_code":
+			case "code", "error_code", "err_code", "status", "status_code", "http_status", "http_code":
 				if cmsScalarCode(child) == "402" {
 					return true
 				}
-			}
-			if isCMSInsufficientPointsValue(child, depth+1) {
-				return true
+				if s, ok := child.(string); ok && isCMSInsufficientPointsText(s) {
+					return true
+				}
+			case "error", "err", "message", "msg", "detail", "details", "summary", "reason", "error_message", "err_msg":
+				if s, ok := child.(string); ok && isCMSInsufficientPointsText(s) {
+					return true
+				}
+				if isCMSInsufficientPointsValue(child, depth+1, true) {
+					return true
+				}
+			case "data", "raw_result", "result", "results", "errors":
+				if isCMSInsufficientPointsValue(child, depth+1, inErrorField) {
+					return true
+				}
 			}
 		}
 	case []any:
 		for _, child := range v {
-			if isCMSInsufficientPointsValue(child, depth+1) {
+			if isCMSInsufficientPointsValue(child, depth+1, inErrorField) {
 				return true
 			}
 		}

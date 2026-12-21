@@ -152,30 +152,46 @@ func TestHDHiveInsufficientPointsCooldownAllowsFreeAndClearsOnCheckin(t *testing
 		t.Fatalf("blocked paid attempt wrote unlock history: before=%d after=%d err=%v", historyBefore, historyAfter, err)
 	}
 
-	// Confirmed 0-point free resource and already-unlocked resource still succeed during cooldown.
+	// Confirmed 0-point free resource succeeds during cooldown.
 	if res, err := s.TransferHDHiveGap(ctx, map[string]any{
 		"slug": "free-0", "title": "Free 0", "unlock_points": 0, "unlock_points_known": true,
 	}); err != nil || res["transferred"] != true || hive.unlockCalls.Load() != 2 {
 		t.Fatalf("free resource failed during cooldown: res=%v err=%v calls=%d", res, err, hive.unlockCalls.Load())
 	}
+	// Fractional positive points (0.5) must never truncate to 0 free.
+	if _, err := s.TransferHDHiveGap(ctx, map[string]any{
+		"slug": "fractional-paid", "title": "Fractional", "unlock_points": 0.5,
+	}); !errors.Is(err, resources.PointsExceeded) || hive.unlockCalls.Load() != 2 {
+		t.Fatalf("fractional points should be rejected: err=%v calls=%d", err, hive.unlockCalls.Load())
+	}
+	// Unverified is_unlocked without a real direct 115 share URL must NOT bypass cooldown.
+	if _, err := s.TransferHDHiveGap(ctx, map[string]any{
+		"slug": "unverified-unlocked", "title": "Unverified", "unlock_points": 8, "unlock_points_known": true, "is_unlocked": true,
+	}); !errors.Is(err, resources.ErrHDHiveInsufficientPoints) || hive.unlockCalls.Load() != 2 {
+		t.Fatalf("unverified is_unlocked should be blocked during cooldown: err=%v calls=%d", err, hive.unlockCalls.Load())
+	}
+	// Non-Symedia candidate with a real direct 115 share URL transfers directly without calling Unlock.
 	if res, err := s.TransferHDHiveGap(ctx, map[string]any{
-		"slug": "already-unlocked", "title": "Unlocked", "unlock_points": 8, "unlock_points_known": true, "is_unlocked": true,
-	}); err != nil || res["transferred"] != true || hive.unlockCalls.Load() != 3 {
-		t.Fatalf("already unlocked resource failed during cooldown: res=%v err=%v calls=%d", res, err, hive.unlockCalls.Load())
+		"slug": "direct-115", "title": "Direct 115", "unlock_points": 8, "share_url": "https://115.com/s/direct115", "access_code": "abcd",
+	}); err != nil || res["transferred"] != true || hive.unlockCalls.Load() != 2 {
+		t.Fatalf("direct 115 link should bypass unlock even in non-Symedia mode: res=%v err=%v calls=%d", res, err, hive.unlockCalls.Load())
 	}
 
-	// Automatic search during cooldown filters out paid items and keeps 0-point free items.
+	// Automatic search during cooldown filters out paid, fractional, and unverified is_unlocked items; keeps 0-point free and direct 115 items.
 	hive.searchRows = []HDHiveSearchItem{
 		{Slug: "paid-search", Title: "Paid", PointsCost: 5, Raw: map[string]any{"unlock_points": 5, "pan_type": "115"}},
+		{Slug: "fractional-search", Title: "Fractional", PointsCost: 0, Raw: map[string]any{"unlock_points": 0.5, "pan_type": "115"}},
+		{Slug: "unverified-unlocked-search", Title: "UnlockedNoLink", PointsCost: 5, Unlocked: true, Raw: map[string]any{"unlock_points": 5, "is_unlocked": true, "pan_type": "115"}},
 	}
 	if _, err := s.SearchHDHiveResources(ctx, resources.Query{Automatic: true, Title: "Fixture", MediaType: "movie"}); !errors.Is(err, resources.ErrHDHiveInsufficientPoints) {
 		t.Fatalf("paid-only search during cooldown got err=%v", err)
 	}
-	hive.searchRows = append(hive.searchRows, HDHiveSearchItem{
-		Slug: "free-search", Title: "Free", PointsCost: 0, Raw: map[string]any{"unlock_points": 0, "pan_type": "115"},
-	})
+	hive.searchRows = append(hive.searchRows,
+		HDHiveSearchItem{Slug: "free-search", Title: "Free", PointsCost: 0, Raw: map[string]any{"unlock_points": 0, "pan_type": "115"}},
+		HDHiveSearchItem{Slug: "direct-search", Title: "Direct", PointsCost: 5, Raw: map[string]any{"unlock_points": 5, "share_url": "https://115.com/s/direct2", "pan_type": "115"}},
+	)
 	rows, err := s.SearchHDHiveResources(ctx, resources.Query{Automatic: true, Title: "Fixture", MediaType: "movie"})
-	if err != nil || len(rows) != 1 || rows[0]["slug"] != "free-search" {
+	if err != nil || len(rows) != 2 || rows[0]["slug"] != "free-search" || rows[1]["slug"] != "direct-search" {
 		t.Fatalf("mixed search during cooldown got rows=%v err=%v", rows, err)
 	}
 
@@ -189,7 +205,7 @@ func TestHDHiveInsufficientPointsCooldownAllowsFreeAndClearsOnCheckin(t *testing
 	}
 	if res, err := s.TransferHDHiveGap(ctx, map[string]any{
 		"slug": "paid-after-checkin", "title": "Paid After Checkin", "unlock_points": 4, "unlock_points_known": true,
-	}); err != nil || res["transferred"] != true || hive.unlockCalls.Load() != 4 {
+	}); err != nil || res["transferred"] != true || hive.unlockCalls.Load() != 3 {
 		t.Fatalf("paid unlock after checkin failed: res=%v err=%v calls=%d", res, err, hive.unlockCalls.Load())
 	}
 }

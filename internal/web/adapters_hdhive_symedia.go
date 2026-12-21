@@ -509,7 +509,7 @@ func (a *SymediaHDHiveAdapter) IngestHDHive115(ctx context.Context, resourceURL 
 	out, status, err := a.doJSONResponse(ctx, cfg, http.MethodPost, symediaIngestPath, map[string]string{"text": text})
 	confirmed, failed := symediaIngestReceipt(out, false)
 	if err != nil || (out["ok"] != true && out["success"] != true) || failed || !confirmed {
-		if symediaIsInsufficientPoints(status, out, err) {
+		if !symediaIngestReachedTransferStage(out) && symediaIsInsufficientPoints(status, out, err) {
 			return resources.ErrHDHiveInsufficientPoints
 		}
 		if status == http.StatusOK && !confirmed && a.logger != nil {
@@ -523,9 +523,51 @@ func (a *SymediaHDHiveAdapter) IngestHDHive115(ctx context.Context, resourceURL 
 }
 
 func symediaIsInsufficientPoints(status int, out map[string]any, err error) bool {
-	return status == http.StatusPaymentRequired ||
-		resources.IsInsufficientPointsError(err) ||
-		resources.IsInsufficientPointsValue(out)
+	if status == http.StatusPaymentRequired {
+		return true
+	}
+	if out != nil {
+		return resources.IsInsufficientPointsValue(out)
+	}
+	return resources.IsInsufficientPointsError(err)
+}
+
+// symediaIngestReachedTransferStage reports whether the response indicates
+// Symedia already unlocked the resource and moved to the 115 transfer stage.
+// Failures after this point must remain manual_required (pending verification).
+func symediaIngestReachedTransferStage(out map[string]any) bool {
+	if out == nil {
+		return false
+	}
+	if data, ok := out["data"].(map[string]any); ok {
+		if strings.EqualFold(symediaFirstString(data, "resolved_type"), "115_share") {
+			return true
+		}
+		if symediaFirstString(data, "target_folder") != "" && (out["ok"] == true || out["success"] == true) {
+			return true
+		}
+	}
+	for _, key := range []string{"summary", "message", "msg"} {
+		text, _ := out[key].(string)
+		if symediaTransferStageHint(text) {
+			return true
+		}
+	}
+	if data, ok := out["data"].(map[string]any); ok {
+		for _, key := range []string{"summary", "message", "msg"} {
+			text, _ := data[key].(string)
+			if symediaTransferStageHint(text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func symediaTransferStageHint(text string) bool {
+	return strings.Contains(text, "已提交 115_share") ||
+		strings.Contains(text, "115转存任务") ||
+		strings.Contains(text, "目标cid=")
 }
 
 func (a *SymediaHDHiveAdapter) logUnconfirmedIngest(ctx context.Context, cfg SymediaHDHiveConfig, out map[string]any) {

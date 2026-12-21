@@ -99,7 +99,7 @@ var china = time.FixedZone("Asia/Shanghai", 8*3600)
 var (
 	remainingNotice     = regexp.MustCompile(`(?:本月|今日|今天|当日)剩余(?:搜索)?(?:次数|额度|配额)\s*[：:]\s*([0-9]+)`)
 	monthlyQuotaPeriod  = regexp.MustCompile(`本月|当月|每月|每个月|月度|自然月|月限|月额度|月次数|月配额|下月|次月`)
-	shortQuotaPeriod    = regexp.MustCompile(`(?i)今日|今天|每日|每天|当日|当天|明日|明天|次日|日限额|日上限|24\s*(?:小?时|h\b)|小时|分钟|秒|flood\s*_?\s*wait`)
+	shortQuotaPeriod    = regexp.MustCompile(`(?i)今日|今天|每日|每天|当日|当天|明日|明天|次日|日限额|日上限|24\s*(?:小?时|h\b)|小时|分钟|秒|稍后再试|请稍后|稍候|片刻|一会儿|频繁|临时|flood\s*_?\s*wait`)
 	impliedMonthlyQuota = regexp.MustCompile(`(?:请求|查询)次数已?(?:用尽|用完|耗尽)`)
 	quotaExhaustion     = regexp.MustCompile(`(?:额度|限额|配额|次数|上限|月限|限制)[^\r\n，。；,;!?！？]{0,12}(?:用尽|用完|耗尽|不足|已满|受限|已达|达到|超过|超出)|(?:已达|达到|超过|超出|触及|已满|用尽|用完|耗尽)[^\r\n，。；,;!?！？]{0,12}(?:额度|限额|配额|次数|上限|月限|限制)`)
 	quotaNotExhausted   = regexp.MustCompile(`未(?:达到?|用尽|用完|耗尽|超过|超出)|没有(?:达到?|用尽|用完|耗尽|超过|超出)|尚未(?:受限|耗尽)`)

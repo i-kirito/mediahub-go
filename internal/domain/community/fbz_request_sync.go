@@ -662,10 +662,8 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 					if st.LocalStatus == "manual_required" {
 						return err
 					}
-					if resources.IsInsufficientPointsError(err) {
-						if provider == resources.HDHive {
-							run.hdhiveInsufficientPoints = true
-						}
+					if provider == resources.HDHive && (errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints)) {
+						run.hdhiveInsufficientPoints = true
 						skippedPaid = true
 						if reason == "" || reason == resources.NoMatch {
 							reason = resources.InsufficientPoints
@@ -741,6 +739,9 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 		if run.Limit != "" {
 			previous := st.LastError
 			st.LastError = run.Limit
+			if freeUnavailable {
+				st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(fbzPartialSearchCooldown))
+			}
 			if err := s.saveFBZResult(ctx, st); err != nil {
 				return err
 			}
@@ -810,7 +811,7 @@ func (s *Service) transferFBZCandidate(ctx context.Context, cfg fbzSyncConfig, s
 	}
 	receipt, err := transfer()
 	switch {
-	case resources.IsInsufficientPointsError(err):
+	case provider == resources.HDHive && (errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints)):
 		*st = before
 		if restoreErr := s.saveFBZResult(ctx, st); restoreErr != nil {
 			return false, restoreErr

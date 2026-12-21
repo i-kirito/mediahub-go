@@ -118,6 +118,9 @@ func TestHDHiveInsufficientPointsAndFreeCandidateClassification(t *testing.T) {
 	if !IsInsufficientPointsValue(map[string]any{"data": map[string]any{"raw_result": []any{map[string]any{"code": "INSUFFICIENT_POINTS"}}}}) {
 		t.Fatal("nested JSON INSUFFICIENT_POINTS was not recognized")
 	}
+	if IsInsufficientPointsValue(map[string]any{"title": "积分不足", "description": "INSUFFICIENT_POINTS", "data": map[string]any{"target_folder": "余额不足"}}) {
+		t.Fatal("unrelated title/description/folder fields must not trigger insufficient points")
+	}
 	for _, tc := range []struct {
 		name string
 		row  map[string]any
@@ -126,12 +129,14 @@ func TestHDHiveInsufficientPointsAndFreeCandidateClassification(t *testing.T) {
 		{"confirmed free 0pt", map[string]any{"unlock_points": 0, "unlock_points_known": true}, true},
 		{"explicit 0pt", map[string]any{"points": float64(0)}, true},
 		{"direct 115 share", map[string]any{"share_url": "https://115.com/s/abcdef", "points": 10}, true},
-		{"already unlocked", map[string]any{"is_unlocked": true, "unlock_points": 5}, true},
+		{"unverified is_unlocked without direct 115 link", map[string]any{"is_unlocked": true, "unlock_points": 5}, false},
 		{"paid", map[string]any{"unlock_points": 4, "unlock_points_known": true}, false},
+		{"contradictory points keys", map[string]any{"unlock_points": 0, "points": 5}, false},
 		{"unknown flag false", map[string]any{"unlock_points": 0, "unlock_points_known": false}, false},
 		{"missing points", map[string]any{"slug": "abc"}, false},
 		{"nil points", map[string]any{"points": nil}, false},
 		{"fractional points", map[string]any{"points": 0.5}, false},
+		{"fractional string points", map[string]any{"unlock_points": "0.5"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := HDHiveCandidateFreeOrDirect(tc.row); got != tc.want {

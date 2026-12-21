@@ -690,6 +690,9 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	if !latest.IsZero() && !latest.Before(now.AddDate(0, 0, -14)) {
 		hours = cfg.AiringBackoffHours
 	}
+	if noResourceDetail == "影巢积分不足" {
+		hours = min(hours, 4)
+	}
 	updates = map[gapEpisodeKey]gapAutoFillState{}
 	for _, row := range ready {
 		k := episodeKey(row)
@@ -777,11 +780,9 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	var reason resources.Code
 	if err != nil {
 		reason = resources.Reason(err)
-		if reason == resources.Failed && resources.IsInsufficientPointsError(err) {
-			reason = resources.InsufficientPoints
-		}
 	}
-	if errors.Is(err, resources.ErrTransferNotStarted) || reason == resources.PointsExceeded || reason == resources.InsufficientPoints || reason.IsThrottle() || receipt["dry_run"] == true {
+	insufficientPoints := provider == resources.HDHive && reason == resources.InsufficientPoints
+	if errors.Is(err, resources.ErrTransferNotStarted) || reason == resources.PointsExceeded || insufficientPoints || reason.IsThrottle() || receipt["dry_run"] == true {
 		if provider == resources.HDHive {
 			if err := s.DeleteTransferMark(writeCtx, hdhiveGapKey(slug)); err != nil {
 				return false, "", err

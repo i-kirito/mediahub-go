@@ -804,7 +804,7 @@ func TestGapAutoFillInventoryFailureSkipsOnlyAffectedSeries(t *testing.T) {
 func TestGapAutoFillInsufficientPointsSkipsPaidContinuesFreeAndAvoidsManual(t *testing.T) {
 	ctx := context.Background()
 	show1 := gapFixtureRecord("a_show", 1, "2026-12-18")
-	show2 := gapFixtureRecord("b_show", 1, "2026-12-18")
+	show2 := gapFixtureRecord("b_show", 1, "2020-01-01") // Ended show: must get 4h cooldown, NOT 72h!
 	s, _, now := gapWorkerFixture(t, show1, show2)
 
 	var attempted []string
@@ -853,8 +853,8 @@ func TestGapAutoFillInsufficientPointsSkipsPaidContinuesFreeAndAvoidsManual(t *t
 	}
 	requireGapState(t, s, show1, gapWaiting)
 	st2 := requireGapState(t, s, show2, gapNoResource)
-	if st2.detail != "影巢积分不足" || st2.until != now.Add(12*time.Hour).Unix() {
-		t.Fatalf("show2 state=%+v", st2)
+	if st2.detail != "影巢积分不足" || st2.until != now.Add(4*time.Hour).Unix() {
+		t.Fatalf("ended show2 should use 4h insufficient-points cooldown (not 72h), got state=%+v", st2)
 	}
 	if len(notices) != 1 || !strings.Contains(notices[0], "0 集需人工核对") || !strings.Contains(notices[0], "影巢积分不足") {
 		t.Fatalf("unexpected notices=%v", notices)
@@ -870,4 +870,26 @@ func TestGapAutoFillInsufficientPointsSkipsPaidContinuesFreeAndAvoidsManual(t *t
 			t.Fatalf("failed insufficient-points candidate retained mark: %+v", m)
 		}
 	}
+
+	// Verify an untyped post-submission error whose message mentions "积分不足" MUST stay manual_required.
+	t.Run("untyped post-submission error keeps manual_required protection", func(t *testing.T) {
+		row := gapFixtureRecord("post_submit", 1, "2026-12-18")
+		s2, _, _ := gapWorkerFixture(t, row)
+		s2.AttachResourceRouter(&resources.MultiSourceRouter{
+			Order: func(context.Context) string { return "hdhive_only" },
+			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return []map[string]any{{"slug": "post-1", "unlock_points": 0, "unlock_points_known": true, "eps": []int{1}}}, nil
+			},
+		}, nil)
+		s2.AttachGapAutoFill(func(context.Context, map[string]any) (map[string]any, error) {
+			return nil, errors.New("115 转存异常：目录名 积分不足 HTTP 402")
+		}, func(_ resources.Query, item map[string]any) ([]int, bool) {
+			return item["eps"].([]int), true
+		}, nil, nil, nil)
+		run2 := s2.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+		if run2.Manual != 1 {
+			t.Fatalf("untyped post-submission error must preserve manual_required, got run=%+v", run2)
+		}
+		requireGapState(t, s2, row, gapManual)
+	})
 }

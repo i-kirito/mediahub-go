@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
 	"slices"
 	"strconv"
@@ -108,14 +109,16 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 			data["pan_type"] = "115"
 		}
 		data["title"], data["name"], data["slug"] = item.Title, item.Title, item.Slug
-		known := item.PointsCost > 0
-		for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
-			if value, ok := hdhiveNumber(data[key]); ok && value == item.PointsCost {
-				known = true
-			}
+		hasDirect115 := symediaHDHive115Share(data) != nil
+		rawPoints, rawPointsKnown, hasRawPoints := hdhiveRawPointsCost(data)
+		known := false
+		if hasRawPoints {
+			item.PointsCost, known = rawPoints, rawPointsKnown
+		} else if item.PointsCost > 0 {
+			known = true
 		}
 		if symedia {
-			if symediaHDHive115Share(data) != nil {
+			if hasDirect115 {
 				item.Unlocked, item.PointsCost, known = true, 0, true
 			} else {
 				if !canIngest || resourceURL == "" {
@@ -128,7 +131,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 					continue
 				}
 			}
-		} else if q.Automatic && !s.gapUnlockPointsAllowed(ctx, item.Unlocked, known, item.PointsCost) {
+		} else if q.Automatic && !hasDirect115 && !s.gapUnlockPointsAllowed(ctx, item.Unlocked, known, item.PointsCost) {
 			blocked = true
 			continue
 		}
@@ -146,11 +149,11 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if data["description"] == nil {
 			data["description"] = item.SourceGroup
 		}
-		if paidBlocked && !item.Unlocked && !(known && item.PointsCost == 0) {
+		if paidBlocked && !hasDirect115 && !(known && item.PointsCost == 0) {
 			insufficientBlocked = true
 			continue
 		}
-		if known && !item.Unlocked && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
+		if known && !hasDirect115 && !item.Unlocked && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
 			(q.MaxUnlockPoints != nil && item.PointsCost > *q.MaxUnlockPoints)) {
 			blocked = true
 			continue
@@ -189,18 +192,56 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 	return rows, nil
 }
 
+func hdhiveRawPointsCost(data map[string]any) (points int, known bool, present bool) {
+	if data == nil {
+		return 0, false, false
+	}
+	if data["unlock_points_known"] == false {
+		return 0, false, true
+	}
+	for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
+		val, exists := data[key]
+		if !exists || val == nil {
+			continue
+		}
+		n, ok := hdhiveNumber(val)
+		if !ok || n < 0 {
+			return 0, false, true
+		}
+		if !present || n > points {
+			points = n
+		}
+		present = true
+	}
+	if !present {
+		return 0, false, false
+	}
+	return points, true, true
+}
+
 func hdhiveNumber(value any) (int, bool) {
 	switch number := value.(type) {
 	case int:
-		return number, true
+		return number, number >= 0
+	case int64:
+		if number < 0 || number > math.MaxInt32 {
+			return 0, false
+		}
+		return int(number), true
 	case float64:
+		if math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number > math.MaxInt32 || math.Trunc(number) != number {
+			return 0, false
+		}
 		return int(number), true
 	case json.Number:
 		n, err := number.Int64()
-		return int(n), err == nil
+		if err != nil || n < 0 || n > math.MaxInt32 {
+			return 0, false
+		}
+		return int(n), true
 	case string:
-		n, err := strconv.Atoi(number)
-		return n, err == nil
+		n, err := strconv.Atoi(strings.TrimSpace(number))
+		return n, err == nil && n >= 0
 	}
 	return 0, false
 }

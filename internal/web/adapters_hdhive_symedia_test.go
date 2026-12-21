@@ -599,6 +599,9 @@ func TestSymediaIngestDetectsInsufficientPoints(t *testing.T) {
 		{"http 200 ok false zh", http.StatusOK, `{"ok":false,"message":"影巢积分不足"}`, true, false},
 		{"http 200 summary balance", http.StatusOK, `{"ok":true,"summary":"解锁失败：余额不足"}`, true, false},
 		{"http 500 detail", http.StatusInternalServerError, `{"detail":"HDHive error: INSUFFICIENT_POINTS"}`, true, false},
+		{"unrelated title field with zh keyword must not trigger insufficient points", http.StatusOK, `{"ok":true,"data":{"title":"积分不足","target_folder":"余额不足"}}`, false, false},
+		{"http 500 unrelated title field must not trigger insufficient points", http.StatusInternalServerError, `{"title":"INSUFFICIENT_POINTS"}`, false, false},
+		{"post-unlock transfer failure must stay unconfirmed not insufficient points", http.StatusOK, `{"ok":true,"summary":"已提交 115_share 转存到「余额不足」","data":{"resolved_type":"115_share","raw_result":{"results":[{"success":false}]}}}`, false, false},
 		{"confirmed transfer whose folder mentions balance", http.StatusOK, `{"ok":true,"summary":"已提交 115_share 转存到「余额不足」"}`, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -617,8 +620,14 @@ func TestSymediaIngestDetectsInsufficientPoints(t *testing.T) {
 				}
 				return
 			}
-			if tc.wantInsufficient && (!errors.Is(err, resources.ErrHDHiveInsufficientPoints) || resources.Reason(err) != resources.InsufficientPoints) {
-				t.Fatalf("got err=%v want ErrHDHiveInsufficientPoints", err)
+			if tc.wantInsufficient {
+				if !errors.Is(err, resources.ErrHDHiveInsufficientPoints) || resources.Reason(err) != resources.InsufficientPoints {
+					t.Fatalf("got err=%v want ErrHDHiveInsufficientPoints", err)
+				}
+				return
+			}
+			if err == nil || errors.Is(err, resources.ErrHDHiveInsufficientPoints) {
+				t.Fatalf("got err=%v want non-insufficient-points error", err)
 			}
 		})
 	}

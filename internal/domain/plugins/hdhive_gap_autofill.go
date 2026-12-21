@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"net/url"
 	"regexp"
 	"strings"
@@ -124,31 +123,27 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	if strings.TrimSpace(mediaType) == "" {
 		mediaType = "tv"
 	}
-	var share *url.URL
+	share := symediaHDHive115Share(row)
 	var passcode string
+	if share != nil && strings.TrimSpace(share.Query().Get("password")) == "" {
+		code, _ := row["access_code"].(string)
+		passcode = strings.TrimSpace(code)
+	}
 	if source == "symedia" {
 		def, err := s.GetPlugin(ctx, "hdhive")
-		share = symediaHDHive115Share(row)
 		if err != nil || !def.Enabled || s.hdhiveSymedia == nil || !s.hdhiveSymedia.Configured() {
 			return nil, resources.ErrTransferNotStarted
 		}
 		if share == nil {
 			return s.ingestSymediaGap(ctx, row, slug, title, cid)
 		}
-		if strings.TrimSpace(share.Query().Get("password")) == "" {
-			code, _ := row["access_code"].(string)
-			passcode = strings.TrimSpace(code)
-		}
-	} else {
-		points, known := hdhiveNumber(row["unlock_points"])
-		if row["unlock_points_known"] == false {
-			known = false
-		}
+	} else if share == nil {
+		points, known := symediaHDHiveUnlockCost(row)
 		unlocked := row["is_unlocked"] == true
 		if !s.gapUnlockPointsAllowed(ctx, unlocked, known, points) {
 			return nil, resources.PointsExceeded
 		}
-		if s.hdhivePaidUnlockBlocked() && !unlocked && !(known && points == 0) {
+		if s.hdhivePaidUnlockBlocked() && !(known && points == 0) {
 			return nil, resources.ErrHDHiveInsufficientPoints
 		}
 		if err = s.checkGapUnlockRate(ctx); err != nil {
@@ -159,7 +154,7 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		return nil, resources.ErrTransferNotStarted
 	}
 	cid, categoryLeaf := s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
-	if source != "symedia" {
+	if source != "symedia" && share == nil {
 		if _, err = s.store.addHDHiveUnlock(ctx, HDHiveUnlockRecord{Slug: slug, Title: title, Status: gapUnlockAttempt}); err != nil {
 			return nil, resources.ErrTransferNotStarted
 		}
@@ -225,21 +220,11 @@ func (s *Service) ingestSymediaGap(ctx context.Context, row map[string]any, slug
 }
 
 func symediaHDHiveUnlockCost(row map[string]any) (int, bool) {
-	if row["unlock_points_known"] == false {
+	points, known, present := hdhiveRawPointsCost(row)
+	if !present {
 		return 0, false
 	}
-	for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
-		value := row[key]
-		if value == nil {
-			continue
-		}
-		if number, ok := value.(float64); ok && (number < 0 || number > math.MaxInt32 || math.Trunc(number) != number) {
-			return 0, false
-		}
-		points, known := hdhiveNumber(value)
-		return points, known && points >= 0
-	}
-	return 0, false
+	return points, known
 }
 
 func (s *Service) symediaGapUnlockPointsAllowed(ctx context.Context, points int, known bool) bool {

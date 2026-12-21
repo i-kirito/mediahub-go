@@ -15,12 +15,13 @@ import (
 
 type stubCMSUnlockClient struct {
 	cms.Client
-	err error
+	resp map[string]any
+	err  error
 }
 
 func (s stubCMSUnlockClient) Configured() bool { return true }
 func (s stubCMSUnlockClient) HDHiveProxy(context.Context, string, map[string]any) (map[string]any, error) {
-	return nil, s.err
+	return s.resp, s.err
 }
 
 func TestCMSHDHiveAdapterUnlockDetectsInsufficientPoints(t *testing.T) {
@@ -38,6 +39,8 @@ func TestCMSHDHiveAdapterUnlockDetectsInsufficientPoints(t *testing.T) {
 		{"http 402 status", http.StatusPaymentRequired, `{}`},
 		{"http 502 long body >256 bytes", http.StatusBadGateway, `{"trace":"` + padding + `","message":"INSUFFICIENT_POINTS: 积分不足"}`},
 		{"http 502 long body numeric 402 >256 bytes", http.StatusBadGateway, `{"trace":"` + padding + `","data":{"code":402}}`},
+		{"outer success true with nested data.success false", http.StatusOK, `{"success":true,"data":{"success":false,"code":"INSUFFICIENT_POINTS","message":"积分不足"}}`},
+		{"outer success true with nested data.code 402", http.StatusOK, `{"success":true,"data":{"code":402,"msg":"余额不足"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +72,22 @@ func TestCMSHDHiveAdapterUnlockDetectsInsufficientPoints(t *testing.T) {
 		_, err := adapter.Unlock(context.Background(), plugins.HDHiveUnlockRequest{Slug: "paid-slug"})
 		if !errors.Is(err, resources.ErrHDHiveInsufficientPoints) || resources.Reason(err) != resources.InsufficientPoints {
 			t.Fatalf("got err=%v want ErrHDHiveInsufficientPoints", err)
+		}
+	})
+
+	// Defensive check when a CMS client returns outer success=true with nested data failure.
+	t.Run("defensive nested data failure on outer success true", func(t *testing.T) {
+		adapter402 := NewCMSHDHiveAdapter(stubCMSUnlockClient{
+			resp: map[string]any{"success": true, "data": map[string]any{"code": 402, "msg": "积分不足"}},
+		}, nil)
+		if _, err := adapter402.Unlock(context.Background(), plugins.HDHiveUnlockRequest{Slug: "paid-slug"}); !errors.Is(err, resources.ErrHDHiveInsufficientPoints) {
+			t.Fatalf("nested data.code=402 got err=%v", err)
+		}
+		adapterFail := NewCMSHDHiveAdapter(stubCMSUnlockClient{
+			resp: map[string]any{"success": true, "data": map[string]any{"success": false, "message": "failed"}},
+		}, nil)
+		if _, err := adapterFail.Unlock(context.Background(), plugins.HDHiveUnlockRequest{Slug: "paid-slug"}); err == nil || errors.Is(err, resources.ErrHDHiveInsufficientPoints) {
+			t.Fatalf("nested data.success=false got err=%v", err)
 		}
 	})
 }
