@@ -18,7 +18,6 @@ const (
 
 type Query struct {
 	AllowPack       bool     `json:"-"`
-	StopOnLimit     bool     `json:"-"`
 	Automatic       bool     `json:"-"`
 	Mode            string   `json:"mode,omitempty"`
 	Providers       []string `json:"providers,omitempty"`
@@ -37,6 +36,8 @@ type Searcher func(context.Context, Query) ([]map[string]any, error)
 type Code string
 
 func (c Code) Error() string { return string(c) }
+
+func (c Code) IsThrottle() bool { return c == RateLimited || c == QuotaExhausted }
 
 const (
 	Disabled       Code = "disabled"
@@ -77,29 +78,38 @@ func ValidOrder(order string) bool {
 	return false
 }
 
-func (r MultiSourceRouter) Search(ctx context.Context, q Query) Result {
+func (r MultiSourceRouter) OrderedProviders(ctx context.Context) []string {
 	order := DefaultOrder
 	if r.Order != nil {
 		order = r.Order(ctx)
 	}
-	sources := []string{HDHive, Aiying}
 	switch order {
 	case "aiying_then_hdhive":
-		sources = []string{Aiying, HDHive}
+		return []string{Aiying, HDHive}
 	case "aiying_only":
-		sources = []string{Aiying}
+		return []string{Aiying}
 	case "hdhive_only":
-		sources = []string{HDHive}
+		return []string{HDHive}
 	}
+	return []string{HDHive, Aiying}
+}
+
+func (r MultiSourceRouter) Search(ctx context.Context, q Query) Result {
+	return r.searchOrdered(ctx, q, r.OrderedProviders(ctx))
+}
+
+// SearchProvider lets automated consumers choose the next source after inspecting transfer results.
+func (r MultiSourceRouter) SearchProvider(ctx context.Context, q Query, provider string) Result {
+	return r.searchOrdered(ctx, q, []string{provider})
+}
+
+func (r MultiSourceRouter) searchOrdered(ctx context.Context, q Query, sources []string) Result {
 	out := Result{Items: []map[string]any{}, AttemptedProviders: []string{}, Reasons: map[string]Code{}}
 	for i, name := range sources {
 		if ctx.Err() != nil {
 			break
 		}
-		fn := r.HDHive
-		if name == Aiying {
-			fn = r.Aiying
-		}
+		fn, timeout := r.providerSearcher(name)
 		out.AttemptedProviders = append(out.AttemptedProviders, name)
 		if i > 0 {
 			out.FallbackUsed = true
@@ -112,7 +122,7 @@ func (r MultiSourceRouter) Search(ctx context.Context, q Query) Result {
 		var items []map[string]any
 		var err error
 		if name == HDHive {
-			attempt, cancel := context.WithTimeout(ctx, 45*time.Second)
+			attempt, cancel := context.WithTimeout(ctx, timeout)
 			items, err = fn(attempt, q)
 			cancel()
 		} else {
@@ -120,9 +130,6 @@ func (r MultiSourceRouter) Search(ctx context.Context, q Query) Result {
 		}
 		if err != nil {
 			out.Reasons[name] = Reason(err)
-			if q.StopOnLimit && (out.Reasons[name] == RateLimited || out.Reasons[name] == QuotaExhausted) {
-				break
-			}
 			continue
 		}
 		if name == HDHive {

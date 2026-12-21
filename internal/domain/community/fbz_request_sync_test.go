@@ -486,6 +486,52 @@ func TestFBZRequestSyncProviderLimitsAndDryRun(t *testing.T) {
 	}
 }
 
+func TestFBZRequestSyncFallsBackAndReconcilesDespiteLimits(t *testing.T) {
+	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.RateLimited, resources.Failed} {
+		t.Run(string(reason), func(t *testing.T) {
+			s, f, _ := newFBZSyncFixture(t)
+			f.requests = []emby.FBZRequest{fbzMovie("a", "approved", 1), fbzMovie("b", "approved", 2)}
+			var hiveLimit, arrived bool
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				Order: func(context.Context) string { return "aiying_then_hdhive" },
+				Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+					return nil, reason
+				},
+				HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+					if hiveLimit {
+						return nil, resources.RateLimited
+					}
+					return []map[string]any{{"slug": "hive_fixture", "pan_type": "115"}}, nil
+				},
+			}, nil)
+			s.AttachFBZRequestSync(f, func(context.Context, map[string]any) (map[string]any, error) {
+				return map[string]any{"transferred": true}, nil
+			}, nil, nil, nil)
+			f.inventory = func(_ context.Context, req emby.FBZRequest) ([]int, error) {
+				if req.ID == "b" && arrived {
+					return nil, nil
+				}
+				return []int{0}, nil
+			}
+			if run := runFBZFixture(t, s, false); run.Limit != "" || run.Transferred != 2 {
+				t.Fatal(run)
+			}
+			if st := fbzState(t, s, "b"); st.LocalStatus != "waiting_library" || st.MatchedProvider != resources.HDHive {
+				t.Fatal(st)
+			}
+			// A new request hits limits before the existing waiting request's inventory check.
+			f.requests[0] = fbzMovie("new", "approved", 3)
+			hiveLimit, arrived = true, true
+			if run := runFBZFixture(t, s, false); (run.Limit != "") != reason.IsThrottle() || run.Transferred != 0 || run.Fulfilled != 1 {
+				t.Fatal(run)
+			}
+			if st := fbzState(t, s, "b"); st.LocalStatus != "fulfilled" {
+				t.Fatal(st)
+			}
+		})
+	}
+}
+
 func TestFBZRequestSyncManualAdminAndFailedWrite(t *testing.T) {
 	s, f, _ := newFBZSyncFixture(t)
 	f.requests = []emby.FBZRequest{fbzMovie("one", "pending", 1), fbzMovie("two", "pending", 2)}

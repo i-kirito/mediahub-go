@@ -18,7 +18,7 @@ type Config struct {
 	AppID                        int32
 	AppHash, Session, Proxy, Bot string
 	Timeout, MinInterval         time.Duration
-	MaxPages, DailyLimit         int
+	MaxPages                     int
 	AllowPack                    bool
 }
 
@@ -67,6 +67,14 @@ func (e *Engine) SetQuotaRecorder(record func(context.Context, Snapshot, time.Ti
 func (e *Engine) RestoreQuota(state Snapshot, last time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if state.BackoffReason == resources.QuotaExhausted && state.BackoffUntil != nil {
+		// Previous versions stored daily and monthly quota locks at Shanghai midnight.
+		until := state.BackoffUntil.In(china)
+		midnight := time.Date(until.Year(), until.Month(), until.Day(), 0, 0, 0, 0, china)
+		if until.Equal(midnight) || until.After(e.now().Add(quotaProbeInterval)) {
+			state.BackoffUntil, state.BackoffReason = nil, ""
+		}
+	}
 	e.state, e.last = state, last
 }
 
@@ -79,6 +87,8 @@ func (e *Engine) persistQuota(ctx context.Context) error {
 	e.mu.Unlock()
 	return e.record(ctx, state, last)
 }
+
+const quotaProbeInterval = 20 * time.Minute
 
 var china = time.FixedZone("Asia/Shanghai", 8*3600)
 var (
@@ -183,10 +193,6 @@ func (e *Engine) Search(ctx context.Context, cfg Config, q resources.Query) ([]C
 	if state.BackoffUntil != nil {
 		e.mu.Unlock()
 		return nil, state.BackoffReason
-	}
-	if cfg.DailyLimit > 0 && state.Queries >= cfg.DailyLimit {
-		e.mu.Unlock()
-		return nil, resources.QuotaExhausted
 	}
 	wait := e.last.Add(cfg.MinInterval).Sub(e.now())
 	e.cancel = cancel
@@ -349,11 +355,7 @@ func (e *Engine) observe(text string) error {
 		e.mu.Unlock()
 	}
 	if quotaNotice.MatchString(text) {
-		until := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, china)
-		if strings.Contains(text, "本月") || strings.Contains(text, "下月") {
-			until = time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, china)
-		}
-		e.block(until, resources.QuotaExhausted)
+		e.block(now.Add(quotaProbeInterval), resources.QuotaExhausted)
 		return resources.QuotaExhausted
 	}
 	if rateNotice.MatchString(text) {

@@ -62,6 +62,8 @@ type gapAutoFillRun struct {
 	Error       string    `json:"error,omitempty"`
 	NoticeError bool      `json:"notice_error,omitempty"`
 
+	ProviderIssues map[string]resources.Code `json:"provider_issues,omitempty"`
+
 	LibraryCheckFailures []gapAutoFillLibraryCheckFailure `json:"library_check_failures,omitempty"`
 }
 
@@ -296,7 +298,7 @@ func (s *Service) gapAutoFillLimitDeadline(reason string, now time.Time) time.Ti
 		AiyingBackoff() (resources.Code, time.Time)
 	}); ok && strings.HasPrefix(reason, resources.Aiying+":") {
 		code, until := source.AiyingBackoff()
-		if reason == resources.Aiying+":"+string(code) && until.After(now) {
+		if code == resources.RateLimited && reason == resources.Aiying+":"+string(code) && until.After(now) {
 			return until
 		}
 	}
@@ -305,7 +307,7 @@ func (s *Service) gapAutoFillLimitDeadline(reason string, now time.Time) time.Ti
 	if strings.HasSuffix(reason, ":"+string(resources.RateLimited)) {
 		return time.Time{}
 	}
-	// Daily quotas without an explicit deadline reset at Shanghai midnight.
+	// Keep quota/points notices deduplicated per day, independently of provider retry timing.
 	local := now.In(time.FixedZone("Asia/Shanghai", 8*3600))
 	return time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, local.Location())
 }
@@ -337,6 +339,7 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 		markKeys[mark.ResourceKey] = true
 	}
 	series := make(map[string]*gapAutoFillSeries)
+	seen := make(map[gapEpisodeKey]bool, len(rows))
 	for _, row := range rows {
 		active, explicit := enabled[row.SeriesID]
 		if !explicit {
@@ -349,13 +352,10 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 			series[row.SeriesID] = &gapAutoFillSeries{seasons: map[int][]GapRecord{}}
 		}
 		series[row.SeriesID].seasons[row.SeasonNumber] = append(series[row.SeriesID].seasons[row.SeasonNumber], row)
+		seen[episodeKey(row)] = true
 	}
 
 	if !run.DryRun {
-		seen := make(map[gapEpisodeKey]bool, len(rows))
-		for _, row := range rows {
-			seen[episodeKey(row)] = true
-		}
 		for key, state := range states {
 			if seen[key] || (state.status != gapWaiting && state.status != gapManual) {
 				continue
@@ -445,9 +445,6 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 			if err := s.fillGapSeason(ctx, cfg, run, show.seasons[season], native, present, states, marks, markKeys); err != nil {
 				return err
 			}
-			if run.halt {
-				return nil
-			}
 		}
 	}
 	return nil
@@ -488,7 +485,6 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	updates := map[gapEpisodeKey]gapAutoFillState{}
 	blockPack := false
 	var latest time.Time
-	var episodes []int
 	var tmdbID int
 	for _, row := range rows {
 		k := episodeKey(row)
@@ -517,7 +513,6 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 		}
 		states[k] = st
 		ready[row.EpisodeNumber] = row
-		episodes = append(episodes, row.EpisodeNumber)
 		if air := gapAirDate(row.AirDate); air.After(latest) {
 			latest = air
 		}
@@ -532,7 +527,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	if _, err := s.setGapAutoFillStates(ctx, updates, false); err != nil {
 		return err
 	}
-	if len(ready) == 0 {
+	if len(ready) == 0 || run.halt {
 		return nil
 	}
 	if s.resourceRouter == nil {
@@ -543,110 +538,127 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 		tmdbID = s.fbzSeriesTMDBID(ctx, base.SeriesID)
 	}
 	q := resources.Query{Automatic: true, Title: base.SeriesName, TMDBID: tmdbID, SeriesID: base.SeriesID, MediaType: "tv",
-		Season: base.SeasonNumber, Episodes: episodes, Limit: 20}
+		Season: base.SeasonNumber, Limit: 20}
 	if s.autoFill.hdhivePointsLimit != nil {
 		q.MaxUnlockPoints = s.autoFill.hdhivePointsLimit(ctx)
 	}
 
 	router := *s.resourceRouter
-	coverage := map[string][]int{}
-	var aiyingBackoff resources.Code
-	if search := router.Aiying; search != nil {
-		router.Aiying = func(ctx context.Context, query resources.Query) ([]map[string]any, error) {
-			result, err := search(ctx, query)
-			for _, item := range result {
-				if reason, ok := item["provider_backoff"].(resources.Code); ok && (reason == resources.QuotaExhausted || reason == resources.RateLimited) {
-					aiyingBackoff = reason
-					break
-				}
-			}
-			filtered := make([]map[string]any, 0, len(result))
-			for _, item := range result {
-				slug, _ := item["slug"].(string)
-				if s.aiyingTransfers == nil {
-					break
-				}
-				candidate, ok := s.aiyingTransfers.AiyingCandidate(slug)
-				if !ok || candidate.Season != q.Season || markKeys[aiyingTransferKey(candidate)] {
-					continue
-				}
-				covers := gapCoverage(candidate.Episodes, ready, episodes, present, q, blockPack)
-				if candidate.Through > 0 && len(candidate.Episodes) == 0 {
-					covers = slices.DeleteFunc(slices.Clone(covers), func(ep int) bool { return ep > candidate.Through })
-				}
-				if len(covers) == 0 {
-					continue
-				}
-				coverage[resources.Aiying+":"+slug] = covers
-				filtered = append(filtered, item)
-			}
-			// Filtering an unusable first page must preserve the provider's stop reason.
-			if len(filtered) == 0 && aiyingBackoff != "" {
-				return nil, aiyingBackoff
-			}
-			return filtered, err
-		}
-	}
 	if s.autoFill.transferHDHive == nil || s.autoFill.hdhiveCoverage == nil || (s.autoFill.hdhiveDryRun != nil && s.autoFill.hdhiveDryRun(ctx)) {
 		router.HDHive = nil
-	} else {
-		accept := router.AcceptHDHive
-		router.AcceptHDHive = func(query resources.Query, item map[string]any) bool {
-			slug, _ := item["slug"].(string)
-			if slug == "" || (accept != nil && !accept(query, item)) || markKeys[hdhiveGapKey(slug)] {
-				return false
-			}
-			explicit, ok := s.autoFill.hdhiveCoverage(query, item)
-			if !ok {
-				return false
-			}
-			covers := gapCoverage(explicit, ready, episodes, present, q, blockPack)
-			if len(covers) == 0 {
-				return false
-			}
-			coverage[resources.HDHive+":"+slug] = covers
-			return true
-		}
 	}
-
-	result := router.Search(ctx, q)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	for _, provider := range result.AttemptedProviders {
-		switch result.Reasons[provider] {
-		case resources.QuotaExhausted, resources.RateLimited:
-			run.Limit, run.halt = provider+":"+string(result.Reasons[provider]), true
-		case resources.PointsExceeded:
-			if run.Limit == "" {
-				run.Limit = provider + ":" + string(resources.PointsExceeded)
-			}
-		}
-	}
-	if len(result.Items) > 0 {
-		item := result.Items[0]
-		if result.MatchedProvider == resources.Aiying && aiyingBackoff != "" {
-			run.Limit, run.halt = resources.Aiying+":"+string(aiyingBackoff), true
-		}
+	// A transfer uses the whole resource. Recheck its coverage after each submission
+	// so neither explicit overlaps nor unbounded packs can duplicate a held episode.
+	coverage := func(provider string, query resources.Query, item map[string]any) []int {
 		slug, _ := item["slug"].(string)
-		return s.submitGapAutoFill(ctx, cfg, run, q, result.MatchedProvider, item, coverage[result.MatchedProvider+":"+slug], ready, states, markKeys)
+		if slug == "" {
+			return nil
+		}
+		if provider == resources.Aiying {
+			if s.aiyingTransfers == nil {
+				return nil
+			}
+			candidate, ok := s.aiyingTransfers.AiyingCandidate(slug)
+			if !ok || candidate.Season != q.Season || markKeys[aiyingTransferKey(candidate)] {
+				return nil
+			}
+			covers := gapCoverage(candidate.Episodes, ready, query.Episodes, present, query, blockPack)
+			if candidate.Through > 0 && len(candidate.Episodes) == 0 {
+				covers = slices.DeleteFunc(slices.Clone(covers), func(ep int) bool { return ep > candidate.Through })
+			}
+			return covers
+		}
+		if markKeys[hdhiveGapKey(slug)] {
+			return nil
+		}
+		explicit, ok := s.autoFill.hdhiveCoverage(query, item)
+		if !ok {
+			return nil
+		}
+		return gapCoverage(explicit, ready, query.Episodes, present, query, blockPack)
 	}
-	if run.halt {
-		return nil
+	accept := router.AcceptHDHive
+	router.AcceptHDHive = func(query resources.Query, item map[string]any) bool {
+		return (accept == nil || accept(query, item)) && len(coverage(resources.HDHive, query, item)) != 0
 	}
 
-	// A cooldown requires an actual search outcome. Skips alone do not establish it.
-	searched := false
-	for _, reason := range result.Reasons {
+	searched, usable, transient, searchFailed, allBlocked := false, false, false, false, true
+	var limit string
+	providers := router.OrderedProviders(ctx)
+	for _, provider := range providers {
+		q.Episodes = gapReadyEpisodes(ready)
+		result := router.SearchProvider(ctx, q, provider)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		reason := result.Reasons[provider]
+		if len(result.Items) > 0 {
+			reason = resources.NoMatch
+		}
+		for _, item := range result.Items {
+			backoff, _ := item["provider_backoff"].(resources.Code)
+			if backoff.IsThrottle() {
+				reason = backoff
+			}
+			q.Episodes = gapReadyEpisodes(ready)
+			covers := coverage(provider, q, item)
+			if len(covers) == 0 {
+				continue
+			}
+			held, issue, err := s.submitGapAutoFill(ctx, cfg, run, q, provider, item, covers, ready, states, markKeys)
+			if err != nil {
+				return err
+			}
+			if held {
+				for _, episode := range covers {
+					delete(ready, episode)
+				}
+				blockPack = true
+			}
+			if issue != "" && !reason.IsThrottle() {
+				reason = issue
+			}
+			if len(ready) == 0 || issue.IsThrottle() {
+				break
+			}
+		}
+		if reason != resources.NoMatch {
+			if run.ProviderIssues == nil {
+				run.ProviderIssues = make(map[string]resources.Code)
+			}
+			run.ProviderIssues[provider] = reason
+		}
+		if limit == "" && (reason.IsThrottle() || reason == resources.PointsExceeded) {
+			limit = provider + ":" + string(reason)
+		}
 		switch reason {
-		case resources.NoMatch, resources.PointsExceeded:
-			searched = true
+		case resources.NoMatch:
+			searched, usable, allBlocked = true, true, false
+		case resources.PointsExceeded:
+			// The cost of the next title can differ.
+			searched, allBlocked = true, false
 		case resources.Disabled, resources.Unauthorized:
+		case resources.QuotaExhausted, resources.RateLimited:
+			transient = true
 		default:
-			return fmt.Errorf("资源搜索暂不可用：%s", reason)
+			transient, searchFailed, allBlocked = true, true, false
+		}
+		if len(ready) == 0 {
+			// The next series still needs to try any fallback left untested here.
+			if len(providers) == 1 && limit != "" {
+				run.Limit, run.halt = limit, allBlocked
+			}
+			return nil
 		}
 	}
-	if !searched {
+	if !usable && limit != "" {
+		run.Limit, run.halt = limit, allBlocked
+	}
+	if !usable && searchFailed {
+		run.Error = "部分缺集资源搜索暂不可用"
+	}
+	// Recheck promptly when a source was temporarily unavailable, even if another found no match.
+	if !searched || transient {
 		return nil
 	}
 	hours := cfg.EndedBackoffHours
@@ -665,6 +677,15 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	}
 	run.NoResource += len(ready)
 	return nil
+}
+
+func gapReadyEpisodes(ready map[int]GapRecord) []int {
+	episodes := make([]int, 0, len(ready))
+	for episode := range ready {
+		episodes = append(episodes, episode)
+	}
+	slices.Sort(episodes)
+	return episodes
 }
 
 func gapCoverage(explicit []int, ready map[int]GapRecord, episodes []int, present map[gapEpisodeKey]bool, q resources.Query, blockPack bool) []int {
@@ -689,9 +710,9 @@ func gapCoverage(explicit []int, ready map[int]GapRecord, episodes []int, presen
 
 func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, q resources.Query,
 	provider string, item map[string]any, coverage []int, ready map[int]GapRecord, states map[gapEpisodeKey]gapAutoFillState,
-	markKeys map[string]bool) error {
+	markKeys map[string]bool) (bool, resources.Code, error) {
 	if len(coverage) == 0 {
-		return errors.New("无法确认转存覆盖范围")
+		return false, "", errors.New("无法确认转存覆盖范围")
 	}
 	slug, _ := item["slug"].(string)
 	updates := map[gapEpisodeKey]gapAutoFillState{}
@@ -702,9 +723,9 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	}
 	if _, err := s.setGapAutoFillStates(ctx, updates, true); err != nil {
 		if errors.Is(err, errGapReservationBlocked) {
-			return nil
+			return true, "", nil
 		}
-		return err
+		return false, "", err
 	}
 
 	var receipt map[string]any
@@ -728,14 +749,14 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	}
 	writeCtx, cancel := gapDBContext(ctx)
 	defer cancel()
-	if errors.Is(err, resources.ErrTransferNotStarted) || err == resources.PointsExceeded || err == resources.RateLimited || receipt["dry_run"] == true {
-		if err == resources.PointsExceeded || err == resources.RateLimited {
-			run.Limit = provider + ":" + err.Error()
-			run.halt = err == resources.RateLimited
-		}
+	var reason resources.Code
+	if err != nil {
+		reason = resources.Reason(err)
+	}
+	if errors.Is(err, resources.ErrTransferNotStarted) || reason == resources.PointsExceeded || reason.IsThrottle() || receipt["dry_run"] == true {
 		if provider == resources.HDHive {
 			if err := s.DeleteTransferMark(writeCtx, hdhiveGapKey(slug)); err != nil {
-				return err
+				return false, "", err
 			}
 		}
 		for key := range updates {
@@ -746,11 +767,14 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 			updates[key] = state
 		}
 		_, err := s.setGapAutoFillStates(writeCtx, updates, false)
-		return err
+		if reason == "" {
+			reason = resources.Failed
+		}
+		return false, reason, err
 	}
 	if err != nil || receipt["transferred"] != true {
 		run.Manual += len(updates)
-		return nil
+		return true, "", nil
 	}
 	until := s.nowFn().Add(time.Duration(cfg.WaitingCooldownHours) * time.Hour).Unix()
 	for key, state := range updates {
@@ -765,11 +789,11 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	affected, err := s.setGapAutoFillStates(writeCtx, updates, false)
 	if err != nil {
 		run.Manual += len(updates)
-		return err
+		return true, "", err
 	}
 	run.Waiting += affected
 	run.Completed += len(updates) - affected
-	return nil
+	return true, "", nil
 }
 
 func hdhiveGapKey(slug string) string {

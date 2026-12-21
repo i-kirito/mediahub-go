@@ -212,7 +212,48 @@ func TestSearchBotNoticesAndBackoff(t *testing.T) {
 	}
 }
 
-func TestSearchSerialCancellationQuotaAndNoSend(t *testing.T) {
+func TestRemoteQuotaUsesShortProbeAndRestoresFloodWait(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 0, 0, 15, 0, china)
+	opens := 0
+	open := func(context.Context, Config) (Conversation, error) {
+		opens++
+		if opens == 2 {
+			return nil, FloodWait(93 * time.Second)
+		}
+		return &fakeConversation{messages: []Message{{ID: 11, Text: "今日搜索次数已用尽，请明日再试"}}}, nil
+	}
+	e := NewEngine(open)
+	e.now = func() time.Time { return now }
+	q := resources.Query{Title: "Fixture"}
+	if _, err := e.Search(ctx, testConfig(), q); !errors.Is(err, resources.QuotaExhausted) {
+		t.Fatal(err)
+	}
+	state, _ := e.Status()
+	if state.Queries != 1 || state.BackoffUntil == nil || !state.BackoffUntil.Equal(now.Add(20*time.Minute)) {
+		t.Fatalf("expected a 20-minute probe window: %+v", state)
+	}
+	reopened := NewEngine(open)
+	reopened.now = e.now
+	reopened.RestoreQuota(state, now)
+	if _, err := reopened.Search(ctx, testConfig(), q); !errors.Is(err, resources.QuotaExhausted) || opens != 1 {
+		t.Fatalf("restart lost short backoff: err=%v opens=%d", err, opens)
+	}
+	now = *state.BackoffUntil
+	if _, err := reopened.Search(ctx, testConfig(), q); !errors.Is(err, resources.RateLimited) || opens != 2 {
+		t.Fatalf("did not probe on time: err=%v opens=%d", err, opens)
+	}
+	state, _ = reopened.Status()
+	if state.BackoffUntil == nil || !state.BackoffUntil.Equal(now.Add(93*time.Second)) {
+		t.Fatalf("unexpected FloodWait duration: %+v", state)
+	}
+	e.RestoreQuota(state, now)
+	if _, err := e.Search(ctx, testConfig(), q); !errors.Is(err, resources.RateLimited) || opens != 2 {
+		t.Fatalf("restart ignored FloodWait: err=%v opens=%d", err, opens)
+	}
+}
+
+func TestSearchSerialCancellationAndNoSend(t *testing.T) {
 	var opens, live atomic.Int32
 	started := make(chan struct{})
 	wait := make(chan struct{})
@@ -236,7 +277,6 @@ func TestSearchSerialCancellationQuotaAndNoSend(t *testing.T) {
 		}, nil
 	})
 	cfg := testConfig()
-	cfg.DailyLimit = 1
 	q := resources.Query{Title: "Severance", MediaType: "movie"}
 	done := make(chan error, 1)
 	go func() { _, err := e.Search(context.Background(), cfg, q); done <- err }()
@@ -254,10 +294,6 @@ func TestSearchSerialCancellationQuotaAndNoSend(t *testing.T) {
 	if connected || state.Queries != 1 || state.Remaining == nil || *state.Remaining != 4 {
 		t.Fatalf("unexpected quota: %+v", state)
 	}
-	if _, err := e.Search(context.Background(), cfg, q); !errors.Is(err, resources.QuotaExhausted) {
-		t.Fatalf("quota error %v", err)
-	}
-	cfg.DailyLimit = 0
 	for _, title := range []string{"https://115.com/s/x", "115.com/s/x", "/start", "hello\n/start"} {
 		if _, err := e.Search(context.Background(), cfg, resources.Query{Title: title}); !errors.Is(err, resources.NoMatch) {
 			t.Fatalf("unsafe search accepted: %q", title)

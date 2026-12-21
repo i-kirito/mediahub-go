@@ -448,7 +448,8 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 				continue
 			}
 		}
-		if !fbzSearchAllowed(cfg, *st, now) || run.Eligible >= cfg.MaxRequestsPerRun ||
+		// A search limit must not skip inventory checks for later requests.
+		if run.Limit != "" || !fbzSearchAllowed(cfg, *st, now) || run.Eligible >= cfg.MaxRequestsPerRun ||
 			s.fbzTransferAlreadyWaiting(active, *st, missing) {
 			continue
 		}
@@ -462,9 +463,6 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 		}
 		if err := s.searchAndTransferFBZ(ctx, cfg, st, missing, run); err != nil {
 			return nil, err
-		}
-		if run.Limit != "" {
-			break
 		}
 	}
 	return pendingAutoApprove, nil
@@ -613,6 +611,7 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 	}
 	original := *st
 	matched, noMatch, unavailable := false, false, false
+	providers := router.OrderedProviders(ctx)
 	for _, season := range missing {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -625,34 +624,51 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 			}
 			searchSeason = 1
 		}
-		result := router.Search(ctx, resources.Query{Automatic: true, AllowPack: true, StopOnLimit: true,
+		query := resources.Query{Automatic: true, AllowPack: true,
 			TMDBID: int(req.TMDBID), MediaType: req.MediaType, Title: req.Title, Season: searchSeason,
-			SeriesID: "fbz-request:" + strconv.FormatInt(req.TMDBID, 10), Limit: 1})
-		for _, reason := range result.Reasons {
-			if reason == resources.RateLimited || reason == resources.QuotaExhausted {
-				run.Limit = string(reason)
+			SeriesID: "fbz-request:" + strconv.FormatInt(req.TMDBID, 10), Limit: 1}
+		var limit resources.Code
+		allBlocked := true
+		for _, provider := range providers {
+			result := router.SearchProvider(ctx, query, provider)
+			if err := ctx.Err(); err != nil {
+				return err
 			}
+			reason := result.Reasons[provider]
+			if len(result.Items) > 0 {
+				item := result.Items[0]
+				attempts := original.Attempts
+				if original.TransferTarget != "" {
+					attempts++
+				}
+				confirmed, err := s.transferFBZCandidate(ctx, cfg, st, provider, item, attempts, run)
+				if st.LocalStatus == "manual_required" {
+					return err
+				}
+				if err != nil {
+					reason = resources.Reason(err)
+					if confirmed || !reason.IsThrottle() {
+						return err
+					}
+				}
+				if confirmed {
+					allBlocked, matched = false, true
+					break
+				}
+				if backoff, _ := item["provider_backoff"].(resources.Code); backoff.IsThrottle() && reason == "" {
+					reason = backoff
+				}
+			}
+			if reason.IsThrottle() && limit == "" {
+				limit = reason
+			}
+			// A failed lookup can be title-specific. Only provider-wide blocks pause the batch.
+			allBlocked = allBlocked && (reason.IsThrottle() || reason == resources.Disabled || reason == resources.Unauthorized)
 			noMatch = noMatch || reason == resources.NoMatch
 			unavailable = unavailable || (reason != resources.NoMatch && reason != resources.Disabled && reason != resources.Unauthorized)
 		}
-		if len(result.Items) > 0 {
-			item := result.Items[0]
-			backoff, _ := item["provider_backoff"].(resources.Code)
-			if backoff == resources.RateLimited || backoff == resources.QuotaExhausted {
-				run.Limit = string(backoff)
-			}
-			attempts := original.Attempts
-			if original.TransferTarget != "" {
-				attempts++
-			}
-			confirmed, err := s.transferFBZCandidate(ctx, cfg, st, result.MatchedProvider, item, attempts, run)
-			if err != nil {
-				return err
-			}
-			matched = matched || confirmed
-			if st.LocalStatus == "manual_required" {
-				return nil
-			}
+		if allBlocked && limit != "" {
+			run.Limit = string(limit)
 		}
 		if run.Limit != "" {
 			previous := st.LastError
@@ -712,9 +728,11 @@ func (s *Service) transferFBZCandidate(ctx context.Context, cfg fbzSyncConfig, s
 	receipt, err := transfer()
 	switch {
 	case errors.Is(err, resources.RateLimited), errors.Is(err, resources.QuotaExhausted):
-		run.Limit = string(resources.Reason(err))
 		*st = before
-		return false, s.saveFBZResult(ctx, st)
+		if restoreErr := s.saveFBZResult(ctx, st); restoreErr != nil {
+			return false, restoreErr
+		}
+		return false, err
 	case errors.Is(err, resources.ErrTransferNotStarted), errors.Is(err, resources.PointsExceeded), receipt["dry_run"] == true:
 		*st = before
 		return false, s.saveFBZResult(ctx, st)
