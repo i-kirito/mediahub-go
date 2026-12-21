@@ -1,8 +1,14 @@
 package resources
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
-var ErrTransferNotStarted = errors.New("115 转存请求尚未发送")
+var (
+	ErrTransferNotStarted       = errors.New("115 转存请求尚未发送")
+	ErrHDHiveInsufficientPoints = fmt.Errorf("影巢积分不足: %w", InsufficientPoints)
+)
 
 // TransferCandidate keeps a provider's download credentials on the server.
 type TransferCandidate struct {

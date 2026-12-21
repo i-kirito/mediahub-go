@@ -46,8 +46,9 @@ type gapAutoFillLibraryCheckFailure struct {
 }
 
 type gapAutoFillRun struct {
-	halt        bool
-	Started     time.Time `json:"started_at"`
+	halt                     bool
+	hdhiveInsufficientPoints bool
+	Started                  time.Time `json:"started_at"`
 	Finished    time.Time `json:"finished_at"`
 	DryRun      bool      `json:"dry_run"`
 	Series      int       `json:"series"`
@@ -274,7 +275,9 @@ func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	defer cancelNotice()
 	message := fmt.Sprintf("缺集巡检：检查 %d 部，爱影转存 %d 次，影巢转存 %d 次，%d 集待入库，%d 集需人工核对。",
 		run.Series, run.Aiying, run.HDHive, run.Waiting, run.Manual)
-	if run.Limit != "" {
+	if run.Limit == resources.HDHive+":"+string(resources.InsufficientPoints) {
+		message += "部分资源因影巢积分不足已跳过付费解锁（仅尝试免费资源）。"
+	} else if run.Limit != "" {
 		message += "部分搜索因配额、限流或积分限制而跳过。"
 	}
 	if err := s.autoFill.notify(noticeCtx, message); err != nil {
@@ -584,6 +587,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 
 	searched, usable, transient, searchFailed, allBlocked := false, false, false, false, true
 	var limit string
+	var noResourceDetail string
 	providers := router.OrderedProviders(ctx)
 	for _, provider := range providers {
 		q.Episodes = gapReadyEpisodes(ready)
@@ -595,6 +599,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 		if len(result.Items) > 0 {
 			reason = resources.NoMatch
 		}
+		skippedPaid := false
 		for _, item := range result.Items {
 			backoff, _ := item["provider_backoff"].(resources.Code)
 			if backoff.IsThrottle() {
@@ -603,6 +608,10 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 			q.Episodes = gapReadyEpisodes(ready)
 			covers := coverage(provider, q, item)
 			if len(covers) == 0 {
+				continue
+			}
+			if provider == resources.HDHive && run.hdhiveInsufficientPoints && !resources.HDHiveCandidateFreeOrDirect(item) {
+				skippedPaid = true
 				continue
 			}
 			held, issue, err := s.submitGapAutoFill(ctx, cfg, run, q, provider, item, covers, ready, states, markKeys)
@@ -615,6 +624,10 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 				}
 				blockPack = true
 			}
+			if issue == resources.InsufficientPoints && provider == resources.HDHive {
+				run.hdhiveInsufficientPoints = true
+				skippedPaid = true
+			}
 			if issue != "" && !reason.IsThrottle() {
 				reason = issue
 			}
@@ -622,13 +635,19 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 				break
 			}
 		}
+		if len(ready) > 0 && skippedPaid && reason == resources.NoMatch {
+			reason = resources.InsufficientPoints
+		}
+		if reason == resources.InsufficientPoints && provider == resources.HDHive {
+			run.hdhiveInsufficientPoints = true
+		}
 		if reason != resources.NoMatch {
 			if run.ProviderIssues == nil {
 				run.ProviderIssues = make(map[string]resources.Code)
 			}
 			run.ProviderIssues[provider] = reason
 		}
-		if limit == "" && (reason.IsThrottle() || reason == resources.PointsExceeded) {
+		if limit == "" && (reason.IsThrottle() || reason == resources.PointsExceeded || reason == resources.InsufficientPoints) {
 			limit = provider + ":" + string(reason)
 		}
 		switch reason {
@@ -637,6 +656,12 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 		case resources.PointsExceeded:
 			// The cost of the next title can differ.
 			searched, allBlocked = true, false
+		case resources.InsufficientPoints:
+			// Paid unlocks failed due to balance, but other titles may still have free candidates.
+			searched, allBlocked = true, false
+			if noResourceDetail == "" {
+				noResourceDetail = "影巢积分不足"
+			}
 		case resources.Disabled, resources.Unauthorized:
 		case resources.QuotaExhausted, resources.MonthlyQuotaExhausted, resources.RateLimited:
 			transient = true
@@ -669,7 +694,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	for _, row := range ready {
 		k := episodeKey(row)
 		st := states[k]
-		st.status, st.detail, st.until = gapNoResource, "", now.Add(time.Duration(hours)*time.Hour).Unix()
+		st.status, st.detail, st.until = gapNoResource, noResourceDetail, now.Add(time.Duration(hours)*time.Hour).Unix()
 		updates[k] = st
 	}
 	if _, err := s.setGapAutoFillStates(ctx, updates, false); err != nil {
@@ -752,8 +777,11 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	var reason resources.Code
 	if err != nil {
 		reason = resources.Reason(err)
+		if reason == resources.Failed && resources.IsInsufficientPointsError(err) {
+			reason = resources.InsufficientPoints
+		}
 	}
-	if errors.Is(err, resources.ErrTransferNotStarted) || reason == resources.PointsExceeded || reason.IsThrottle() || receipt["dry_run"] == true {
+	if errors.Is(err, resources.ErrTransferNotStarted) || reason == resources.PointsExceeded || reason == resources.InsufficientPoints || reason.IsThrottle() || receipt["dry_run"] == true {
 		if provider == resources.HDHive {
 			if err := s.DeleteTransferMark(writeCtx, hdhiveGapKey(slug)); err != nil {
 				return false, "", err

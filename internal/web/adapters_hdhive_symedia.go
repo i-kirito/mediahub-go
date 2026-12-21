@@ -159,6 +159,9 @@ func (a *SymediaHDHiveAdapter) doJSONResponse(ctx context.Context, cfg SymediaHD
 	var out map[string]any
 	if len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, &out); err != nil {
+			if resp.StatusCode == http.StatusPaymentRequired || resources.IsInsufficientPointsText(string(data)) {
+				return nil, resp.StatusCode, fmt.Errorf("symedia: %s %s: status %d: %w", method, path, resp.StatusCode, resources.ErrHDHiveInsufficientPoints)
+			}
 			return nil, resp.StatusCode, fmt.Errorf("symedia: decode response: %w", err)
 		}
 	}
@@ -170,7 +173,7 @@ func (a *SymediaHDHiveAdapter) doJSONResponse(ctx context.Context, cfg SymediaHD
 		if len(msg) > 240 {
 			msg = msg[:240]
 		}
-		return nil, resp.StatusCode, fmt.Errorf("symedia: %s %s: status %d%s", method, path, resp.StatusCode, symediaErrSuffix(msg))
+		return out, resp.StatusCode, fmt.Errorf("symedia: %s %s: status %d%s", method, path, resp.StatusCode, symediaErrSuffix(msg))
 	}
 	if ok, present := out["ok"].(bool); present && !ok {
 		msg := symediaEnvelopeMessage(out)
@@ -506,6 +509,9 @@ func (a *SymediaHDHiveAdapter) IngestHDHive115(ctx context.Context, resourceURL 
 	out, status, err := a.doJSONResponse(ctx, cfg, http.MethodPost, symediaIngestPath, map[string]string{"text": text})
 	confirmed, failed := symediaIngestReceipt(out, false)
 	if err != nil || (out["ok"] != true && out["success"] != true) || failed || !confirmed {
+		if symediaIsInsufficientPoints(status, out, err) {
+			return resources.ErrHDHiveInsufficientPoints
+		}
 		if status == http.StatusOK && !confirmed && a.logger != nil {
 			a.logUnconfirmedIngest(ctx, cfg, out)
 		}
@@ -514,6 +520,12 @@ func (a *SymediaHDHiveAdapter) IngestHDHive115(ctx context.Context, resourceURL 
 		return errors.New("Symedia 未确认 115 转存成功")
 	}
 	return nil
+}
+
+func symediaIsInsufficientPoints(status int, out map[string]any, err error) bool {
+	return status == http.StatusPaymentRequired ||
+		resources.IsInsufficientPointsError(err) ||
+		resources.IsInsufficientPointsValue(out)
 }
 
 func (a *SymediaHDHiveAdapter) logUnconfirmedIngest(ctx context.Context, cfg SymediaHDHiveConfig, out map[string]any) {

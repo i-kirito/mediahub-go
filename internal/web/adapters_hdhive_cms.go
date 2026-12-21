@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cms"
 	"mediahub-go/internal/gateway/tmdb"
 )
@@ -111,6 +112,9 @@ func (a *CMSHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockR
 	}
 	resp, err := a.cms.HDHiveProxy(ctx, "unlock", map[string]any{"slug": slug})
 	if err != nil {
+		if resources.IsInsufficientPointsError(err) {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
 		return nil, err
 	}
 	out := &plugins.HDHiveUnlockOutcome{Success: true, Message: hdhiveStr(resp, "message")}

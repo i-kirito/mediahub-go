@@ -581,3 +581,224 @@ func (symediaTestFBZ) FBZRequestMissingSeasons(context.Context, emby.FBZRequest)
 	return []int{0}, nil
 }
 func (symediaTestFBZ) MarkFBZRequestProcessing(context.Context, string, string) error { return nil }
+
+func TestSymediaIngestDetectsInsufficientPoints(t *testing.T) {
+	const slug = "0123456789abcdef0123456789abcdef"
+	const resURL = "https://re0.me/resource/115/" + slug
+	for _, tc := range []struct {
+		name             string
+		status           int
+		body             string
+		wantInsufficient bool
+		wantNil          bool
+	}{
+		{"http 402 json", http.StatusPaymentRequired, `{"ok":false,"code":"INSUFFICIENT_POINTS","message":"积分不足"}`, true, false},
+		{"http 402 plain text", http.StatusPaymentRequired, `INSUFFICIENT_POINTS`, true, false},
+		{"http 402 empty", http.StatusPaymentRequired, ``, true, false},
+		{"http 200 ok false code", http.StatusOK, `{"ok":false,"code":"INSUFFICIENT_POINTS","message":"unlock failed"}`, true, false},
+		{"http 200 ok false zh", http.StatusOK, `{"ok":false,"message":"影巢积分不足"}`, true, false},
+		{"http 200 summary balance", http.StatusOK, `{"ok":true,"summary":"解锁失败：余额不足"}`, true, false},
+		{"http 500 detail", http.StatusInternalServerError, `{"detail":"HDHive error: INSUFFICIENT_POINTS"}`, true, false},
+		{"confirmed transfer whose folder mentions balance", http.StatusOK, `{"ok":true,"summary":"已提交 115_share 转存到「余额不足」"}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer upstream.Close()
+			adapter := NewSymediaHDHiveAdapter(func(context.Context) SymediaHDHiveConfig {
+				return SymediaHDHiveConfig{BaseURL: upstream.URL, APIKey: "fixture-key"}
+			})
+			err := adapter.IngestHDHive115(context.Background(), resURL)
+			if tc.wantNil {
+				if err != nil {
+					t.Fatalf("got err=%v want nil", err)
+				}
+				return
+			}
+			if tc.wantInsufficient && (!errors.Is(err, resources.ErrHDHiveInsufficientPoints) || resources.Reason(err) != resources.InsufficientPoints) {
+				t.Fatalf("got err=%v want ErrHDHiveInsufficientPoints", err)
+			}
+		})
+	}
+}
+
+func TestSymediaInsufficientPointsSkipsPaidAndAllowsFreeAcrossGapAndFBZ(t *testing.T) {
+	ctx := context.Background()
+	const apiKey = "symedia-points-key"
+	var ingestTexts []string
+	resource := func(hexDigit string) string { return "https://re0.me/resource/115/" + strings.Repeat(hexDigit, 32) }
+	candidate := func(hexDigit, title string, points any) map[string]any {
+		return map[string]any{"url": resource(hexDigit), "title": title, "source": "hdhive", "cloud_type": "115", "points": points}
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/open/system/health":
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"hdhive":{"configured":true,"reauth_required":false}}}`))
+		case "POST " + symediaIngestPath:
+			var payload struct{ Text string }
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			ingestTexts = append(ingestTexts, payload.Text)
+			switch payload.Text {
+			case resource("1"):
+				w.WriteHeader(http.StatusPaymentRequired)
+				_, _ = w.Write([]byte(`{"ok":false,"code":"INSUFFICIENT_POINTS","message":"积分不足"}`))
+			case resource("3"), resource("5"):
+				_, _ = w.Write([]byte(`{"ok":true,"summary":"已提交 115_share 转存到「转存目录」"}`))
+			default:
+				t.Errorf("paid candidate %q should not be sent to ingest after INSUFFICIENT_POINTS", payload.Text)
+				w.WriteHeader(http.StatusPaymentRequired)
+				_, _ = w.Write([]byte(`{"ok":false,"code":"INSUFFICIENT_POINTS"}`))
+			}
+		case "POST /api/v1/open/resources/search":
+			var q struct {
+				TMDBID int `json:"tmdb_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&q)
+			var items []map[string]any
+			switch q.TMDBID {
+			case 301:
+				// Only paid candidates; first triggers 402 INSUFFICIENT_POINTS, second must not hit ingest.
+				items = []map[string]any{candidate("1", "Fixture S01E01", 4), candidate("2", "Fixture S01E01", 6)}
+			case 302:
+				// Paid + free; during cooldown paid must be filtered out and free must succeed.
+				items = []map[string]any{candidate("4", "Fixture S01E01", 5), candidate("3", "Fixture S01E01", 0)}
+			case 303:
+				// FBZ request with paid only.
+				items = []map[string]any{candidate("6", "FBZ Paid Only", 5)}
+			case 304:
+				// FBZ request with paid + free.
+				items = []map[string]any{candidate("7", "FBZ Free", 5), candidate("5", "FBZ Free", 0)}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": map[string]any{"items": items}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	mgr, err := db.Open(ctx, db.Options{DataDir: t.TempDir(), MediaHubMigrations: migrations.MediaHubFS(), TelemetryMigrations: migrations.TelemetryFS()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	reader, writer := mgr.MediaHub.Reader, mgr.MediaHub.Writer
+
+	pluginSvc := plugins.NewService(plugins.WithDB(reader, writer), plugins.WithSecretKey([]byte("symedia-points-secret-key")),
+		plugins.WithCloud115Client(symediaTestDrive{}))
+	pluginSvc.SetHDHiveSymediaClient(NewSymediaHDHiveAdapter(func(ctx context.Context) SymediaHDHiveConfig {
+		baseURL, key, _, _, timeout := pluginSvc.HDHiveSymediaSettings(ctx)
+		return SymediaHDHiveConfig{BaseURL: baseURL, APIKey: key, Timeout: time.Duration(timeout) * time.Second}
+	}))
+	if err := pluginSvc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for id, cfg := range map[string]map[string]any{
+		"hdhive":   {"account_source": "symedia", "symedia_base_url": upstream.URL, "symedia_api_key": apiKey, "dry_run": false, "unlock_points_limit": 20, "unlock_rate_count": 10},
+		"cloud115": {"target_cid": "123", "dry_run": false},
+	} {
+		if _, err := pluginSvc.SavePluginConfig(ctx, id, cfg, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	libSvc := library.NewService(library.WithDB(reader, writer), library.WithEmbyClient(symediaTestInventory{}))
+	if err := libSvc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := library.NewStore(reader, writer, time.Now).ReplaceGapRecords(ctx, []library.GapRecord{
+		{SeriesID: "a_paid", SeriesName: "Fixture", TMDBID: "301", SeasonNumber: 1, EpisodeNumber: 1},
+		{SeriesID: "b_free", SeriesName: "Fixture", TMDBID: "302", SeasonNumber: 1, EpisodeNumber: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.ExecContext(ctx, `INSERT INTO kv_state(key,value_json,updated_at) VALUES ('gaps_auto_fill','{"_all":true}','')`); err != nil {
+		t.Fatal(err)
+	}
+	resourceRouter := &resources.MultiSourceRouter{
+		Order:        func(context.Context) string { return "hdhive_only" },
+		HDHive:       pluginSvc.SearchHDHiveResources,
+		AcceptHDHive: community.HDHiveResourceMatches,
+	}
+	libSvc.AttachResourceRouter(resourceRouter, nil)
+	libSvc.AttachGapAutoFill(pluginSvc.TransferHDHiveGap, community.HDHiveGapCoverage, pluginSvc.HDHiveGapDryRun, pluginSvc.HDHiveGapPointsLimit, nil)
+	libSvc.StartGapAutoFillWorker(ctx)
+	defer libSvc.StopGapAutoFillWorker()
+
+	router := chi.NewRouter()
+	libSvc.MountGapsCompatRoutes(router)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/gaps/auto-fill/run", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("gap run status=%d body=%s", rec.Code, rec.Body)
+	}
+	var gapHistory string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		if err := reader.QueryRowContext(ctx, `SELECT record_json FROM gap_autofill_runs ORDER BY id DESC LIMIT 1`).Scan(&gapHistory); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	var gapRun struct {
+		HDHive         int                       `json:"hdhive"`
+		Waiting        int                       `json:"waiting_library"`
+		NoResource     int                       `json:"no_resource"`
+		Manual         int                       `json:"manual_required"`
+		ProviderIssues map[string]resources.Code `json:"provider_issues"`
+	}
+	if err := json.Unmarshal([]byte(gapHistory), &gapRun); err != nil || gapRun.HDHive != 1 || gapRun.Waiting != 1 ||
+		gapRun.NoResource != 1 || gapRun.Manual != 0 || gapRun.ProviderIssues[resources.HDHive] != resources.InsufficientPoints {
+		t.Fatalf("unexpected gap run: %s err=%v", gapHistory, err)
+	}
+	var paidStatus, paidErr string
+	if err := reader.QueryRowContext(ctx, `SELECT status, last_error FROM gap_autofill_state WHERE series_id='a_paid'`).Scan(&paidStatus, &paidErr); err != nil || paidStatus != "no_resource" || paidErr != "影巢积分不足" {
+		t.Fatalf("a_paid state status=%q err=%q scanErr=%v", paidStatus, paidErr, err)
+	}
+
+	// Now verify FBZ request sync under the active insufficient-points cooldown.
+	commSvc := community.NewService(community.WithDB(reader, writer), community.WithPrincipalResolver(func(*http.Request) (*auth.Principal, bool) {
+		return &auth.Principal{UserID: "admin", Role: "admin"}, true
+	}))
+	if err := commSvc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	commSvc.AttachResourceRouter(resourceRouter, nil)
+	commSvc.AttachFBZRequestSync(symediaPointsFBZ{}, pluginSvc.TransferHDHiveGap, pluginSvc.IsCloud115DryRun, pluginSvc.HDHiveGapDryRun, nil)
+	commSvc.MountAdminRoutes(router)
+	fbzRec := httptest.NewRecorder()
+	router.ServeHTTP(fbzRec, httptest.NewRequest(http.MethodPost, "/api/manage/requests/fbz-sync/run", strings.NewReader(`{}`)))
+	var fbzRun struct {
+		Transferred int `json:"transferred"`
+		Manual      int `json:"manual_required"`
+	}
+	if err := json.Unmarshal(fbzRec.Body.Bytes(), &fbzRun); fbzRec.Code != http.StatusOK || err != nil || fbzRun.Transferred != 1 || fbzRun.Manual != 0 {
+		t.Fatalf("FBZ run code=%d body=%s err=%v", fbzRec.Code, fbzRec.Body, err)
+	}
+	var fbzPaidStatus, fbzPaidErr, fbzPaidCooldown string
+	if err := reader.QueryRowContext(ctx, `SELECT local_status, last_error, cooldown_until FROM fbz_request_sync_state WHERE fbz_request_id='paid-only'`).Scan(&fbzPaidStatus, &fbzPaidErr, &fbzPaidCooldown); err != nil ||
+		fbzPaidStatus == "manual_required" || fbzPaidErr != "影巢积分不足，已跳过付费资源" || fbzPaidCooldown == "" {
+		t.Fatalf("FBZ paid-only state=%q err=%q cooldown=%q scanErr=%v", fbzPaidStatus, fbzPaidErr, fbzPaidCooldown, err)
+	}
+	var fbzFreeStatus string
+	if err := reader.QueryRowContext(ctx, `SELECT local_status FROM fbz_request_sync_state WHERE fbz_request_id='has-free'`).Scan(&fbzFreeStatus); err != nil || fbzFreeStatus != "waiting_library" {
+		t.Fatalf("FBZ has-free state=%q err=%v", fbzFreeStatus, err)
+	}
+	wantIngests := []string{resource("1"), resource("3"), resource("5")}
+	if strings.Join(ingestTexts, ",") != strings.Join(wantIngests, ",") {
+		t.Fatalf("ingest calls=%v want=%v", ingestTexts, wantIngests)
+	}
+}
+
+type symediaPointsFBZ struct{ community.FBZRequestsClient }
+
+func (symediaPointsFBZ) ListFBZRequests(context.Context, string) ([]emby.FBZRequest, error) {
+	return []emby.FBZRequest{
+		{ID: "paid-only", TMDBID: 303, MediaType: "movie", Title: "FBZ Paid Only", Status: "approved"},
+		{ID: "has-free", TMDBID: 304, MediaType: "movie", Title: "FBZ Free", Status: "approved"},
+	}, nil
+}
+func (symediaPointsFBZ) FBZRequestMissingSeasons(context.Context, emby.FBZRequest) ([]int, error) {
+	return []int{0}, nil
+}
+func (symediaPointsFBZ) MarkFBZRequestProcessing(context.Context, string, string) error { return nil }

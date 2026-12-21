@@ -13,7 +13,60 @@ import (
 	"mediahub-go/internal/domain/resources"
 )
 
-const gapUnlockAttempt = "autofill_unlock_attempt"
+const (
+	gapUnlockAttempt                 = "autofill_unlock_attempt"
+	hdhiveInsufficientPointsCooldown = 4 * time.Hour
+)
+
+func (s *Service) markHDHiveInsufficientPoints(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	until := s.nowFn().Add(hdhiveInsufficientPointsCooldown)
+	s.hdhivePointsMu.Lock()
+	if until.After(s.hdhivePaidBlockedUntil) {
+		s.hdhivePaidBlockedUntil = until
+	}
+	s.hdhivePointsMu.Unlock()
+	if s.logger != nil {
+		s.logger.WarnContext(ctx, "HDHive insufficient points: pausing paid unlocks, free resources still allowed",
+			"cooldown_until", until.UTC().Format(time.RFC3339))
+	}
+}
+
+func (s *Service) clearHDHiveInsufficientPoints() {
+	if s == nil {
+		return
+	}
+	s.hdhivePointsMu.Lock()
+	s.hdhivePaidBlockedUntil = time.Time{}
+	s.hdhivePointsMu.Unlock()
+}
+
+func (s *Service) hdhivePaidUnlockBlocked() bool {
+	if s == nil {
+		return false
+	}
+	s.hdhivePointsMu.Lock()
+	until := s.hdhivePaidBlockedUntil
+	s.hdhivePointsMu.Unlock()
+	return !until.IsZero() && s.nowFn().Before(until)
+}
+
+// HDHiveInsufficientPointsCooldownUntil reports when paid HDHive unlock retries
+// resume after an insufficient-points response, or zero if not cooling down.
+func (s *Service) HDHiveInsufficientPointsCooldownUntil() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	s.hdhivePointsMu.Lock()
+	until := s.hdhivePaidBlockedUntil
+	s.hdhivePointsMu.Unlock()
+	if !until.IsZero() && s.nowFn().Before(until) {
+		return until
+	}
+	return time.Time{}
+}
 
 var gapSharePath = regexp.MustCompile(`^/s/[a-zA-Z0-9_-]+/?$`)
 
@@ -91,8 +144,12 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		if row["unlock_points_known"] == false {
 			known = false
 		}
-		if !s.gapUnlockPointsAllowed(ctx, row["is_unlocked"] == true, known, points) {
+		unlocked := row["is_unlocked"] == true
+		if !s.gapUnlockPointsAllowed(ctx, unlocked, known, points) {
 			return nil, resources.PointsExceeded
+		}
+		if s.hdhivePaidUnlockBlocked() && !unlocked && !(known && points == 0) {
+			return nil, resources.ErrHDHiveInsufficientPoints
 		}
 		if err = s.checkGapUnlockRate(ctx); err != nil {
 			return nil, err
@@ -108,6 +165,10 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		}
 		unlock, unlockedShare, err := s.unlockHDHive(ctx, HDHiveUnlockRequest{Slug: slug, Title: title})
 		if err != nil {
+			if resources.IsInsufficientPointsError(err) {
+				s.markHDHiveInsufficientPoints(ctx)
+				return nil, resources.ErrHDHiveInsufficientPoints
+			}
 			return nil, err
 		}
 		if unlock.DryRun {
@@ -140,6 +201,9 @@ func (s *Service) ingestSymediaGap(ctx context.Context, row map[string]any, slug
 	if !s.symediaGapUnlockPointsAllowed(ctx, points, known) {
 		return nil, resources.PointsExceeded
 	}
+	if s.hdhivePaidUnlockBlocked() && !(known && points == 0) {
+		return nil, resources.ErrHDHiveInsufficientPoints
+	}
 	if err := s.checkGapUnlockRate(ctx); err != nil {
 		return nil, err
 	}
@@ -148,6 +212,10 @@ func (s *Service) ingestSymediaGap(ctx context.Context, row map[string]any, slug
 	}
 	// Ingest uses Symedia's configured 115 intake. It must match MediaHub's target.
 	if err := ingester.IngestHDHive115(ctx, resourceURL); err != nil {
+		if resources.IsInsufficientPointsError(err) {
+			s.markHDHiveInsufficientPoints(ctx)
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
 		return nil, err
 	}
 	if s.onHDHiveIngestSuccess != nil {

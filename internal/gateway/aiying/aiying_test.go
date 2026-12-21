@@ -201,7 +201,16 @@ func TestSearchBotNoticesAndBackoff(t *testing.T) {
 		{"月次数受限", resources.MonthlyQuotaExhausted, true},
 		{"搜索配额不足，请下月再试", resources.MonthlyQuotaExhausted, true},
 		{"额度已达上限，请等待次月恢复", resources.MonthlyQuotaExhausted, true},
+		{"请求次数已用尽，等待刷新！", resources.MonthlyQuotaExhausted, true},
+		{"❌ 请求次数已用尽，等待刷新！", resources.MonthlyQuotaExhausted, true},
+		{"请求次数已用尽", resources.MonthlyQuotaExhausted, true},
+		{"查询次数已用尽", resources.MonthlyQuotaExhausted, true},
 		{"今日搜索次数已用尽，请下月再试", resources.QuotaExhausted, true},
+		{"今日请求次数已用尽，等待刷新！", resources.QuotaExhausted, true},
+		{"查询次数已用尽，次日刷新！", resources.QuotaExhausted, true},
+		{"请求次数已用尽，1 小时后刷新", resources.QuotaExhausted, true},
+		{"请求次数已用尽，30 分钟后重试", resources.QuotaExhausted, true},
+		{"请求次数已用尽，60 秒后重试", resources.QuotaExhausted, true},
 		{"今天的搜索额度已满", resources.QuotaExhausted, true},
 		{"每日查询次数达到上限", resources.QuotaExhausted, true},
 		{"搜索配额用完，明日重置，下月活动照常", resources.QuotaExhausted, true},
@@ -324,6 +333,85 @@ func TestMonthlyQuotaPausesUntilShanghaiNewYearAfterRestart(t *testing.T) {
 	}
 	if state, _ := reopened.Status(); state.BackoffUntil != nil || state.Queries != 1 {
 		t.Fatalf("wrong quota after resumption: %+v", state)
+	}
+}
+
+func TestObservedRefreshNoticeLocksUntilNextMonthAndCrossesYear(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name         string
+		now          time.Time
+		reply        string
+		wantReason   resources.Code
+		wantDeadline time.Time
+	}{
+		{
+			name:         "production refresh notice in December crosses year",
+			now:          time.Date(2026, 12, 21, 13, 11, 0, 0, china),
+			reply:        "请求次数已用尽，等待刷新！",
+			wantReason:   resources.MonthlyQuotaExhausted,
+			wantDeadline: time.Date(2027, 1, 1, 0, 5, 0, 0, china),
+		},
+		{
+			name:         "production refresh notice mid-year locks until next month",
+			now:          time.Date(2026, 6, 15, 10, 0, 0, 0, china),
+			reply:        "请求次数已用尽，等待刷新！",
+			wantReason:   resources.MonthlyQuotaExhausted,
+			wantDeadline: time.Date(2026, 7, 1, 0, 5, 0, 0, china),
+		},
+		{
+			name:         "explicit today notice stays short 20m backoff",
+			now:          time.Date(2026, 12, 21, 13, 11, 0, 0, china),
+			reply:        "今日请求次数已用尽，等待刷新！",
+			wantReason:   resources.QuotaExhausted,
+			wantDeadline: time.Date(2026, 12, 21, 13, 31, 0, 0, china),
+		},
+		{
+			name:         "explicit next-day notice stays short 20m backoff",
+			now:          time.Date(2026, 12, 21, 13, 11, 0, 0, china),
+			reply:        "查询次数已用尽，次日刷新！",
+			wantReason:   resources.QuotaExhausted,
+			wantDeadline: time.Date(2026, 12, 21, 13, 31, 0, 0, china),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := tc.now
+			opens := 0
+			open := func(context.Context, Config) (Conversation, error) {
+				opens++
+				text := tc.reply
+				if opens > 1 {
+					text = "Fixture https://115.com/s/fixture"
+				}
+				return &fakeConversation{messages: []Message{{ID: 11, Text: text}}}, nil
+			}
+			var saved Snapshot
+			var last time.Time
+			e := NewEngine(open)
+			e.now = func() time.Time { return now }
+			e.SetQuotaRecorder(func(_ context.Context, state Snapshot, stamp time.Time) error {
+				saved, last = state, stamp
+				return nil
+			})
+			q := resources.Query{Title: "Fixture", MediaType: "movie"}
+			if _, err := e.Search(ctx, testConfig(), q); !errors.Is(err, tc.wantReason) {
+				t.Fatalf("got err=%v want %s", err, tc.wantReason)
+			}
+			if saved.BackoffReason != tc.wantReason || saved.BackoffUntil == nil || !saved.BackoffUntil.Equal(tc.wantDeadline) {
+				t.Fatalf("saved=%+v want reason=%s until=%s", saved, tc.wantReason, tc.wantDeadline)
+			}
+			reopened := NewEngine(open)
+			reopened.now = func() time.Time { return now }
+			reopened.RestoreQuota(saved, last)
+			now = tc.wantDeadline.Add(-time.Second)
+			if _, err := reopened.Search(ctx, testConfig(), q); !errors.Is(err, tc.wantReason) || opens != 1 {
+				t.Fatalf("lock lifted early: err=%v opens=%d", err, opens)
+			}
+			now = tc.wantDeadline
+			if rows, err := reopened.Search(ctx, testConfig(), q); err != nil || len(rows) != 1 || opens != 2 {
+				t.Fatalf("did not resume at deadline: rows=%v err=%v opens=%d", rows, err, opens)
+			}
+		})
 	}
 }
 

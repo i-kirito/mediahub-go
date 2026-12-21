@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
 )
 
 const directHDHiveSnapshotTTL = time.Minute
@@ -107,18 +108,40 @@ func (a *DirectHDHiveAdapter) request(ctx context.Context, cfg directHDHiveConfi
 		return nil, errors.New("影巢请求未获确认")
 	}
 	defer resp.Body.Close()
+	rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	var out map[string]any
+	decodeErr := readErr
+	if decodeErr == nil {
+		decodeErr = json.Unmarshal(rawBody, &out)
+	}
+	insufficient := resp.StatusCode == http.StatusPaymentRequired ||
+		resources.IsInsufficientPointsValue(out) ||
+		resources.IsInsufficientPointsText(string(rawBody))
+	if resp.StatusCode == http.StatusPaymentRequired {
+		return nil, resources.ErrHDHiveInsufficientPoints
+	}
 	switch resp.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusUnauthorized:
+		return nil, errors.New("影巢凭据已失效或缺少该操作的 Open API 权限")
+	case http.StatusForbidden:
+		if insufficient {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
 		return nil, errors.New("影巢凭据已失效或缺少该操作的 Open API 权限")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if insufficient {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
 		return nil, fmt.Errorf("影巢 Open API 返回 HTTP %d", resp.StatusCode)
 	}
-	var out map[string]any
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+	if decodeErr != nil {
 		return nil, errors.New("影巢 Open API 返回了无效数据")
 	}
 	if out["success"] != true {
+		if resources.IsInsufficientPointsValue(out) {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
 		return nil, errors.New("影巢 Open API 未确认操作成功")
 	}
 	return out, nil

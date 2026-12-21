@@ -800,3 +800,74 @@ func TestGapAutoFillInventoryFailureSkipsOnlyAffectedSeries(t *testing.T) {
 	requireGapState(t, s, first, "")
 	requireGapState(t, s, later, gapNoResource)
 }
+
+func TestGapAutoFillInsufficientPointsSkipsPaidContinuesFreeAndAvoidsManual(t *testing.T) {
+	ctx := context.Background()
+	show1 := gapFixtureRecord("a_show", 1, "2026-12-18")
+	show2 := gapFixtureRecord("b_show", 1, "2026-12-18")
+	s, _, now := gapWorkerFixture(t, show1, show2)
+
+	var attempted []string
+	var notices []string
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "hdhive_only" },
+		HDHive: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+			if q.SeriesID == "a_show" {
+				return []map[string]any{
+					{"slug": "paid-1", "unlock_points": 4, "unlock_points_known": true, "eps": []int{1}},
+					{"slug": "paid-2", "unlock_points": 6, "unlock_points_known": true, "eps": []int{1}},
+					{"slug": "unknown-1", "unlock_points": 0, "unlock_points_known": false, "eps": []int{1}},
+					{"slug": "free-1", "unlock_points": 0, "unlock_points_known": true, "eps": []int{1}},
+				}, nil
+			}
+			return []map[string]any{
+				{"slug": "paid-3", "unlock_points": 5, "unlock_points_known": true, "eps": []int{1}},
+			}, nil
+		},
+	}, nil)
+	s.AttachGapAutoFill(func(_ context.Context, item map[string]any) (map[string]any, error) {
+		slug, _ := item["slug"].(string)
+		attempted = append(attempted, slug)
+		if slug == "paid-1" {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
+		if slug == "free-1" {
+			return map[string]any{"transferred": true}, nil
+		}
+		t.Fatalf("unexpected transfer attempt for %q", slug)
+		return nil, nil
+	}, func(_ resources.Query, item map[string]any) ([]int, bool) {
+		return item["eps"].([]int), true
+	}, nil, nil, func(_ context.Context, msg string) error {
+		notices = append(notices, msg)
+		return nil
+	})
+
+	run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+	if run.HDHive != 1 || run.Waiting != 1 || run.NoResource != 1 || run.Manual != 0 ||
+		run.Limit != "hdhive:insufficient_points" || run.ProviderIssues[resources.HDHive] != resources.InsufficientPoints {
+		t.Fatalf("unexpected run=%+v", run)
+	}
+	if strings.Join(attempted, ",") != "paid-1,free-1" {
+		t.Fatalf("attempted transfers=%v want [paid-1 free-1]", attempted)
+	}
+	requireGapState(t, s, show1, gapWaiting)
+	st2 := requireGapState(t, s, show2, gapNoResource)
+	if st2.detail != "影巢积分不足" || st2.until != now.Add(12*time.Hour).Unix() {
+		t.Fatalf("show2 state=%+v", st2)
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "0 集需人工核对") || !strings.Contains(notices[0], "影巢积分不足") {
+		t.Fatalf("unexpected notices=%v", notices)
+	}
+
+	// Verify failed paid slug left no durable transfer mark behind.
+	marks, err := s.ListTransferMarks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range marks {
+		if m.ResourceKey == hdhiveGapKey("paid-1") {
+			t.Fatalf("failed insufficient-points candidate retained mark: %+v", m)
+		}
+	}
+}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/platform/logx"
 )
 
@@ -237,6 +238,7 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 	if err != nil {
 		return HDHiveCheckinRecord{}, err
 	}
+	s.clearHDHiveInsufficientPoints()
 	s.store.appendLog(ctx, "hdhive", "info", fmt.Sprintf("checkin completed (+%d points)", outcome.PointsEarned))
 	return saved, nil
 }
@@ -284,6 +286,9 @@ func (s *Service) unlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HD
 	}
 	out, err := client.Unlock(ctx, req)
 	if err != nil {
+		if resources.IsInsufficientPointsError(err) && !errors.Is(err, resources.ErrHDHiveInsufficientPoints) {
+			return HDHiveUnlockRecord{}, "", fmt.Errorf("%w: %s", resources.ErrHDHiveInsufficientPoints, err.Error())
+		}
 		return HDHiveUnlockRecord{}, "", err
 	}
 	if out == nil || !out.Success {

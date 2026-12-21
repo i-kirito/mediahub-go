@@ -97,3 +97,46 @@ func TestMultiSourceRouterSearchAllConcurrent(t *testing.T) {
 		t.Fatalf("expected aiying disabled reason, got %+v", out.Reasons)
 	}
 }
+
+func TestHDHiveInsufficientPointsAndFreeCandidateClassification(t *testing.T) {
+	if Reason(ErrHDHiveInsufficientPoints) != InsufficientPoints || InsufficientPoints.IsThrottle() {
+		t.Fatalf("Reason=%s IsThrottle=%t", Reason(ErrHDHiveInsufficientPoints), InsufficientPoints.IsThrottle())
+	}
+	if !IsInsufficientPointsError(ErrHDHiveInsufficientPoints) || !IsInsufficientPointsError(InsufficientPoints) {
+		t.Fatal("sentinel insufficient-points errors were not recognized")
+	}
+	for _, positive := range []string{"INSUFFICIENT_POINTS", "insufficient points", "影巢积分不足", "账户余额不足", "HTTP 402", "status 402"} {
+		if !IsInsufficientPointsText(positive) {
+			t.Fatalf("expected insufficient points match for %q", positive)
+		}
+	}
+	for _, negative := range []string{"", "ok", "已提交 115_share 转存（消耗 4 积分）", "slug402abc"} {
+		if IsInsufficientPointsText(negative) {
+			t.Fatalf("unexpected insufficient points match for %q", negative)
+		}
+	}
+	if !IsInsufficientPointsValue(map[string]any{"data": map[string]any{"raw_result": []any{map[string]any{"code": "INSUFFICIENT_POINTS"}}}}) {
+		t.Fatal("nested JSON INSUFFICIENT_POINTS was not recognized")
+	}
+	for _, tc := range []struct {
+		name string
+		row  map[string]any
+		want bool
+	}{
+		{"confirmed free 0pt", map[string]any{"unlock_points": 0, "unlock_points_known": true}, true},
+		{"explicit 0pt", map[string]any{"points": float64(0)}, true},
+		{"direct 115 share", map[string]any{"share_url": "https://115.com/s/abcdef", "points": 10}, true},
+		{"already unlocked", map[string]any{"is_unlocked": true, "unlock_points": 5}, true},
+		{"paid", map[string]any{"unlock_points": 4, "unlock_points_known": true}, false},
+		{"unknown flag false", map[string]any{"unlock_points": 0, "unlock_points_known": false}, false},
+		{"missing points", map[string]any{"slug": "abc"}, false},
+		{"nil points", map[string]any{"points": nil}, false},
+		{"fractional points", map[string]any{"points": 0.5}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HDHiveCandidateFreeOrDirect(tc.row); got != tc.want {
+				t.Fatalf("HDHiveCandidateFreeOrDirect(%+v) = %t, want %t", tc.row, got, tc.want)
+			}
+		})
+	}
+}

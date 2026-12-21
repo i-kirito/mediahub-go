@@ -1004,3 +1004,83 @@ func TestFBZWebhookAndPeriodicFulfillSkipWhenLiveStatusAlreadyFulfilled(t *testi
 		}
 	})
 }
+
+func TestFBZRequestSyncInsufficientPointsSkipsPaidAllowsFreeAndAvoidsManual(t *testing.T) {
+	s, f, now := newFBZSyncFixture(t)
+	f.requests = []emby.FBZRequest{
+		fbzMovie("paid-then-free", "approved", 101),
+		fbzMovie("paid-only", "approved", 102),
+	}
+	var attempted []string
+	var notices []string
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "hdhive_only" },
+		HDHive: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+			if q.TMDBID == 101 {
+				return []map[string]any{
+					{"slug": "paid-1", "pan_type": "115", "unlock_points": 4, "unlock_points_known": true},
+					{"slug": "paid-2", "pan_type": "115", "unlock_points": 8, "unlock_points_known": true},
+					{"slug": "unknown-1", "pan_type": "115", "unlock_points": 0, "unlock_points_known": false},
+					{"slug": "free-1", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+				}, nil
+			}
+			return []map[string]any{
+				{"slug": "paid-3", "pan_type": "115", "unlock_points": 5, "unlock_points_known": true},
+			}, nil
+		},
+	}, nil)
+	allowRetry := false
+	s.AttachFBZRequestSync(f, func(_ context.Context, item map[string]any) (map[string]any, error) {
+		slug, _ := item["slug"].(string)
+		attempted = append(attempted, slug)
+		if slug == "paid-1" || (allowRetry && slug == "paid-3") {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
+		if slug == "free-1" {
+			return map[string]any{"transferred": true, "target_cid": "42"}, nil
+		}
+		t.Fatalf("unexpected paid transfer attempt for %q", slug)
+		return nil, nil
+	}, nil, nil, func(_ context.Context, msg string) error {
+		notices = append(notices, msg)
+		return nil
+	})
+
+	run := runFBZFixture(t, s, false)
+	if run.Transferred != 1 || run.Manual != 0 || run.Limit != "" ||
+		run.ProviderIssues[resources.HDHive] != resources.InsufficientPoints {
+		t.Fatalf("unexpected run=%+v", run)
+	}
+	if !reflect.DeepEqual(attempted, []string{"paid-1", "free-1"}) {
+		t.Fatalf("attempted=%v want [paid-1 free-1]", attempted)
+	}
+	stFree := fbzState(t, s, "paid-then-free")
+	if stFree.LocalStatus != "waiting_library" || stFree.MatchedProvider != resources.HDHive {
+		t.Fatalf("paid-then-free state=%+v", stFree)
+	}
+	stPaid := fbzState(t, s, "paid-only")
+	if stPaid.LocalStatus == "manual_required" || stPaid.LocalStatus == "processing" ||
+		stPaid.LastError != "影巢积分不足，已跳过付费资源" ||
+		stPaid.CooldownUntil != formatSQLiteTime(now.Add(4*time.Hour)) {
+		t.Fatalf("paid-only state=%+v", stPaid)
+	}
+	for _, msg := range notices {
+		if strings.Contains(msg, "需人工处理") {
+			t.Fatalf("insufficient points triggered manual-required notice: %q", msg)
+		}
+	}
+
+	// During the 4h cooldown, paid-only must not be re-searched.
+	*now = now.Add(2 * time.Hour)
+	run2 := runFBZFixture(t, s, false)
+	if run2.Eligible != 0 || run2.Manual != 0 {
+		t.Fatalf("paid-only was retried during cooldown: %+v", run2)
+	}
+	// After 4h cooldown expires, paid-only becomes eligible again and still avoids manual_required.
+	allowRetry = true
+	*now = now.Add(2*time.Hour + time.Minute)
+	run3 := runFBZFixture(t, s, false)
+	if run3.Eligible != 1 || run3.Manual != 0 || !reflect.DeepEqual(attempted, []string{"paid-1", "free-1", "paid-3"}) {
+		t.Fatalf("paid-only did not cleanly retry after cooldown: run=%+v attempted=%v", run3, attempted)
+	}
+}

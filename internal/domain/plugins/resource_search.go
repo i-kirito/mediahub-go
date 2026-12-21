@@ -65,6 +65,8 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 	_, canIngest := client.(HDHive115Ingester)
 	rows := make([]map[string]any, 0, len(items))
 	blocked := false
+	insufficientBlocked := false
+	paidBlocked := q.Automatic && s.hdhivePaidUnlockBlocked()
 	balance, balanceKnown := hdhiveNumber(account["points"])
 	for _, item := range items {
 		if item.Slug == "" || (item.MediaType != "" && mediaType != "" && item.MediaType != mediaType) ||
@@ -144,6 +146,10 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if data["description"] == nil {
 			data["description"] = item.SourceGroup
 		}
+		if paidBlocked && !item.Unlocked && !(known && item.PointsCost == 0) {
+			insufficientBlocked = true
+			continue
+		}
 		if known && !item.Unlocked && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
 			(q.MaxUnlockPoints != nil && item.PointsCost > *q.MaxUnlockPoints)) {
 			blocked = true
@@ -151,8 +157,13 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		}
 		rows = append(rows, data)
 	}
-	if len(rows) == 0 && blocked {
-		return nil, resources.PointsExceeded
+	if len(rows) == 0 {
+		if insufficientBlocked {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
+		if blocked {
+			return nil, resources.PointsExceeded
+		}
 	}
 	if symedia {
 		slices.SortStableFunc(rows, func(left, right map[string]any) int {
@@ -204,7 +215,9 @@ func hdhiveSearchError(err error) error {
 		return resources.Disabled
 	case errors.Is(err, ErrDependencyNotConfigured), strings.Contains(message, "unauthorized"), strings.Contains(message, "http 401"), strings.Contains(message, "http 403"), strings.Contains(message, "未授权"):
 		return resources.Unauthorized
-	case strings.Contains(message, "积分不足"), strings.Contains(message, "积分超"), strings.Contains(message, "insufficient points"):
+	case resources.IsInsufficientPointsError(err):
+		return resources.ErrHDHiveInsufficientPoints
+	case strings.Contains(message, "积分超"):
 		return resources.PointsExceeded
 	case isRateLimitErr(err), strings.Contains(message, "限流"):
 		return resources.RateLimited

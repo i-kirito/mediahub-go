@@ -48,6 +48,7 @@ const (
 	QuotaExhausted        Code = "quota_exhausted"
 	MonthlyQuotaExhausted Code = "monthly_quota_exhausted"
 	PointsExceeded        Code = "points_exceeded"
+	InsufficientPoints    Code = "insufficient_points"
 	NoMatch               Code = "no_match"
 	Timeout               Code = "timeout"
 	Failed                Code = "search_failed"
@@ -308,7 +309,7 @@ func Reason(err error) Code {
 	var code Code
 	if errors.As(err, &code) {
 		switch code {
-		case Disabled, Unauthorized, RateLimited, QuotaExhausted, MonthlyQuotaExhausted, PointsExceeded, NoMatch, Timeout, Failed:
+		case Disabled, Unauthorized, RateLimited, QuotaExhausted, MonthlyQuotaExhausted, PointsExceeded, InsufficientPoints, NoMatch, Timeout, Failed:
 			return code
 		}
 	}

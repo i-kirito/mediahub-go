@@ -160,8 +160,10 @@ type Service struct {
 	cms           CMSClient
 	telegram      TelegramClient
 	gapMatcher    GapMatcher
-	gapUnlockMu   sync.Mutex
-	hdhive        HDHiveClient
+	gapUnlockMu            sync.Mutex
+	hdhivePointsMu         sync.Mutex
+	hdhivePaidBlockedUntil time.Time
+	hdhive                 HDHiveClient
 	hdhiveSymedia HDHiveClient
 	hdhiveDirect  HDHiveClient
 	notifier      Notifier
@@ -421,6 +423,7 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 		return PluginConfigView{}, err
 	}
 	if def.ID == "hdhive" {
+		s.clearHDHiveInsufficientPoints()
 		if client, ok := s.hdhiveSymedia.(interface{ InvalidateSymediaLogin() }); ok {
 			for _, key := range []string{"symedia_base_url", "symedia_username", "symedia_password"} {
 				before, _ := existingRow.Config[key].(string)
