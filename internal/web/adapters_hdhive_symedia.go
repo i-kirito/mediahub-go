@@ -268,7 +268,7 @@ func symediaExtractItems(data map[string]any) []plugins.HDHiveSearchItem {
 			Raw:         m,
 		}
 		if item.Slug == "" {
-			item.Slug = resources.HDHive115Slug(symediaFirstString(m, "url"))
+			_, item.Slug = resources.HDHive115Resource(m, "")
 		}
 		if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Slug) == "" {
 			continue
@@ -481,12 +481,15 @@ func (a *SymediaHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnl
 }
 
 func (a *SymediaHDHiveAdapter) IngestHDHive115(ctx context.Context, resourceURL string) error {
+	slug := resources.HDHive115Slug(resourceURL)
 	cfg := a.load(ctx)
-	if resources.HDHive115Slug(resourceURL) == "" || cfg.BaseURL == "" || cfg.APIKey == "" || ctx.Err() != nil {
+	if slug == "" || cfg.BaseURL == "" || cfg.APIKey == "" || ctx.Err() != nil {
 		return resources.ErrTransferNotStarted
 	}
-	out, err := a.doJSON(ctx, cfg, http.MethodPost, symediaIngestPath, map[string]string{"text": strings.TrimSpace(resourceURL)})
-	if err != nil || out["ok"] != true || symediaIngestFailed(out) {
+	text := "https://re0.me/resource/115/" + slug
+	out, err := a.doJSON(ctx, cfg, http.MethodPost, symediaIngestPath, map[string]string{"text": text})
+	confirmed, failed := symediaIngestReceipt(out)
+	if err != nil || out["ok"] != true || failed || !confirmed {
 		// An HTTP error or incomplete receipt may follow an unlock. Preserve the
 		// caller's reservation, and keep upstream payloads out of error messages.
 		return errors.New("Symedia 未确认 115 转存成功")
@@ -494,28 +497,46 @@ func (a *SymediaHDHiveAdapter) IngestHDHive115(ctx context.Context, resourceURL 
 	return nil
 }
 
-func symediaIngestFailed(value any) bool {
+// The Open API envelope reports request success. Require a separate transfer
+// confirmation and let any explicit failure or empty result list override it.
+func symediaIngestReceipt(value any) (confirmed, failed bool) {
 	switch data := value.(type) {
 	case map[string]any:
 		if data["ok"] == false || data["success"] == false || data["transferred"] == false || data["failed"] == true ||
 			symediaFirstInt(data, "failed_count", "failed") > 0 || symediaFirstString(data, "error") != "" {
-			return true
+			return false, true
 		}
-		if count, ok := data["success_count"].(float64); ok && count <= 0 {
-			return true
+		confirmed = data["success"] == true || data["transferred"] == true
+		if count, ok := data["success_count"].(float64); ok {
+			if count <= 0 {
+				return false, true
+			}
+			confirmed = confirmed || count >= 1
 		}
 		switch strings.ToLower(symediaFirstString(data, "status")) {
-		case "failed", "failure", "error", "partial_failure", "pending", "queued", "processing", "submitted", "accepted":
-			return true
+		case "failed", "failure", "error", "partial_failure", "skipped", "pending", "queued", "processing", "submitted", "accepted":
+			return false, true
+		case "success", "succeeded", "transferred":
+			confirmed = true
 		}
-		return symediaIngestFailed(data["data"]) || symediaIngestFailed(data["result"]) ||
-			symediaIngestFailed(data["results"]) || symediaIngestFailed(data["items"])
-	case []any:
-		for _, row := range data {
-			if symediaIngestFailed(row) {
-				return true
+		for _, key := range []string{"data", "result", "results", "items"} {
+			childConfirmed, childFailed := symediaIngestReceipt(data[key])
+			if childFailed {
+				return false, true
 			}
+			confirmed = confirmed || childConfirmed
+		}
+	case []any:
+		if len(data) == 0 {
+			return false, true
+		}
+		for _, row := range data {
+			childConfirmed, childFailed := symediaIngestReceipt(row)
+			if childFailed {
+				return false, true
+			}
+			confirmed = confirmed || childConfirmed
 		}
 	}
-	return false
+	return confirmed, false
 }

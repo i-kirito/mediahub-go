@@ -132,7 +132,7 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 // The caller holds gapUnlockMu across the quota check, reservation and submission.
 func (s *Service) ingestSymediaGap(ctx context.Context, row map[string]any, slug, title, cid string) (map[string]any, error) {
 	ingester, ok := s.hdhiveSymedia.(HDHive115Ingester)
-	resourceURL := symediaHDHiveResourceURL(row, slug)
+	resourceURL, _ := resources.HDHive115Resource(row, slug)
 	if !ok || resourceURL == "" {
 		return nil, resources.ErrTransferNotStarted
 	}
@@ -154,16 +154,6 @@ func (s *Service) ingestSymediaGap(ctx context.Context, row map[string]any, slug
 		s.onHDHiveIngestSuccess("symedia_hdhive")
 	}
 	return map[string]any{"transferred": true, "target_cid": cid, "message": "影巢资源已通过 Symedia 转存至 115，等待入库"}, nil
-}
-
-func symediaHDHiveResourceURL(row map[string]any, slug string) string {
-	for _, key := range []string{"url", "full_url", "share_url"} {
-		raw, _ := row[key].(string)
-		if id := resources.HDHive115Slug(raw); id != "" && id == slug {
-			return strings.TrimSpace(raw)
-		}
-	}
-	return ""
 }
 
 func symediaHDHiveUnlockCost(row map[string]any) (int, bool) {

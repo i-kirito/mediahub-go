@@ -75,7 +75,11 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if data == nil {
 			data = map[string]any{}
 		}
-		if symedia && symediaHDHiveResourceURL(data, item.Slug) != "" {
+		var resourceURL string
+		if symedia {
+			resourceURL, _ = resources.HDHive115Resource(data, item.Slug)
+		}
+		if resourceURL != "" {
 			// The resource page path gives the pan when the response omits it.
 			switch NormalizeHDHivePanType(data) {
 			case "re0.me", "hdhive.com":
@@ -112,7 +116,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 			if symediaHDHive115Share(data) != nil {
 				item.Unlocked, item.PointsCost, known = true, 0, true
 			} else {
-				if !canIngest || symediaHDHiveResourceURL(data, item.Slug) == "" {
+				if !canIngest || resourceURL == "" {
 					continue
 				}
 				item.PointsCost, known = symediaHDHiveUnlockCost(data)

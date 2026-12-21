@@ -156,6 +156,11 @@ func TestSymediaExtractsHDHiveSlugFromResourcePage(t *testing.T) {
 		{"https://re0.me.example.com/resource/115/" + slug, ""},
 		{"https://re0.me/resource/115/" + slug + "/more", ""},
 		{"https://re0.me/resource/115/" + strings.Repeat("z", 32), ""},
+		{"https://re0.me/resource/115/" + slug + "?ref=fixture", ""},
+		{"https://re0.me/resource/115/" + slug + "#fixture", ""},
+		{"https://re0.me/resource/115/" + strings.Repeat("a", 31) + "%20", ""},
+		{"https://re0.me/resource/115/" + strings.Repeat("a", 31) + "%0a", ""},
+		{"https://re0.me/resource/115/" + strings.Repeat("a", 30) + "%2fa", ""},
 	} {
 		items := symediaExtractItems(map[string]any{"items": []any{map[string]any{
 			"source": "hdhive", "title": "Fixture (2024)", "cloud_type": "115", "url": tc.url, "points": float64(0),
@@ -166,6 +171,49 @@ func TestSymediaExtractsHDHiveSlugFromResourcePage(t *testing.T) {
 	}
 }
 
+func TestSymediaExtractsSlugFromResourceURLAliases(t *testing.T) {
+	const slug = "0123456789abcdef0123456789abcdef"
+	for _, key := range []string{"full_url", "share_url"} {
+		t.Run(key, func(t *testing.T) {
+			items := symediaExtractItems(map[string]any{"items": []any{map[string]any{
+				"url": "https://115.com/s/fixture", key: "https://re0.me/resource/115/" + slug,
+			}}})
+			if len(items) != 1 || items[0].Slug != slug {
+				t.Fatalf("expected slug from %q, got %+v", key, items)
+			}
+		})
+	}
+}
+
+func TestSymediaIngestSendsOnlyCanonicalResourceURL(t *testing.T) {
+	const slug = "0123456789abcdef0123456789abcdef"
+	const canonical = "https://re0.me/resource/115/" + slug
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var payload struct{ Text string }
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Text != canonical {
+			t.Errorf("ingest text=%q, err=%v, want=%q", payload.Text, err, canonical)
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"transferred":true}}`))
+	}))
+	defer upstream.Close()
+	adapter := NewSymediaHDHiveAdapter(func(context.Context) SymediaHDHiveConfig {
+		return SymediaHDHiveConfig{BaseURL: upstream.URL, APIKey: "fixture-key"}
+	})
+	for _, suffix := range []string{"?ref=fixture", "#fixture"} {
+		if err := adapter.IngestHDHive115(context.Background(), canonical+suffix); !errors.Is(err, resources.ErrTransferNotStarted) {
+			t.Fatalf("expected preflight rejection for %q, got %v", suffix, err)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("requests sent for rejected URLs: %d", requests.Load())
+	}
+	if err := adapter.IngestHDHive115(context.Background(), " http://hdhive.com/resource/115/"+slug+"/ "); err != nil || requests.Load() != 1 {
+		t.Fatalf("canonical ingest failed: err=%v requests=%d", err, requests.Load())
+	}
+}
+
 func TestSymediaIngestRequiresSuccessfulReceipt(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -173,6 +221,15 @@ func TestSymediaIngestRequiresSuccessfulReceipt(t *testing.T) {
 		wantError  bool
 	}{
 		{"confirmed", `{"ok":true,"data":{"success":true}}`, http.StatusOK, false},
+		{"confirmed result", `{"ok":true,"data":{"results":[{"status":"transferred"}]}}`, http.StatusOK, false},
+		{"envelope only", `{"ok":true}`, http.StatusOK, true},
+		{"empty data", `{"ok":true,"data":{}}`, http.StatusOK, true},
+		{"empty results", `{"ok":true,"data":{"results":[]}}`, http.StatusOK, true},
+		{"skipped", `{"ok":true,"data":{"status":"skipped"}}`, http.StatusOK, true},
+		{"skipped with success flag", `{"ok":true,"data":{"success":true,"status":"skipped"}}`, http.StatusOK, true},
+		{"zero successes", `{"ok":true,"data":{"success":true,"success_count":0}}`, http.StatusOK, true},
+		{"unconfirmed result", `{"ok":true,"data":{"results":[{}]}}`, http.StatusOK, true},
+		{"mixed results", `{"ok":true,"data":{"results":[{"success":true},{"success":false}]}}`, http.StatusOK, true},
 		{"http error", `{"ok":true}`, http.StatusBadGateway, true},
 		{"accepted only", `{"ok":true}`, http.StatusAccepted, true},
 		{"envelope failure", `{"ok":false}`, http.StatusOK, true},
@@ -247,7 +304,7 @@ func TestSymediaIngestParticipatesInGapAutofillAndFBZSync(t *testing.T) {
 			case 202:
 				items = []map[string]any{candidate("a", "Fixture S01E01", 21), candidate("b", "Fixture S01E01", nil), candidate("2", "Fixture S01E01", 6)}
 			case 203:
-				items = []map[string]any{candidate("3", "Fixture", 0)}
+				items = []map[string]any{{"full_url": resource("3"), "title": "Fixture", "cloud_type": "115", "points": 0}}
 			default:
 				t.Errorf("unexpected search TMDB ID %d", q.TMDBID)
 			}
