@@ -12,6 +12,14 @@ import (
 	"time"
 )
 
+func TestUpstreamExcerptRedactsLowercaseAccountLabels(t *testing.T) {
+	got := UpstreamExcerpt("今日额度不足，id=1234 telegram id:5678", 100)
+	want := "今日额度不足，" + RedactedValue + " " + RedactedValue
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestLoggerRedactsSensitiveAttributes(t *testing.T) {
 	var buf bytes.Buffer
 	logger := New(Options{

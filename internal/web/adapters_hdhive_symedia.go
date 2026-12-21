@@ -504,7 +504,7 @@ func (a *SymediaHDHiveAdapter) IngestHDHive115(ctx context.Context, resourceURL 
 	}
 	text := "https://re0.me/resource/115/" + slug
 	out, status, err := a.doJSONResponse(ctx, cfg, http.MethodPost, symediaIngestPath, map[string]string{"text": text})
-	confirmed, failed := symediaIngestReceipt(out)
+	confirmed, failed := symediaIngestReceipt(out, false)
 	if err != nil || (out["ok"] != true && out["success"] != true) || failed || !confirmed {
 		if status == http.StatusOK && !confirmed && a.logger != nil {
 			a.logUnconfirmedIngest(ctx, cfg, out)
@@ -548,14 +548,14 @@ var (
 
 // The Open API envelope reports request success. Require a separate transfer
 // confirmation and let any explicit failure or empty result list override it.
-func symediaIngestReceipt(value any) (confirmed, failed bool) {
+func symediaIngestReceipt(value any, nested bool) (confirmed, failed bool) {
 	switch data := value.(type) {
 	case map[string]any:
 		if data["ok"] == false || data["success"] == false || data["transferred"] == false || data["succeeded"] == false || data["failed"] == true ||
 			symediaFirstInt(data, "failed_count", "failed") > 0 || symediaFirstString(data, "error") != "" {
 			return false, true
 		}
-		confirmed = data["success"] == true || data["transferred"] == true || data["succeeded"] == true
+		confirmed = (nested && data["success"] == true) || data["transferred"] == true || data["succeeded"] == true
 		for _, key := range []string{"success_count", "saved_count", "transferred_count", "succeeded"} {
 			var count float64
 			switch value := data[key].(type) {
@@ -600,7 +600,7 @@ func symediaIngestReceipt(value any) (confirmed, failed bool) {
 			}
 		}
 		for _, key := range []string{"data", "result", "results", "items"} {
-			childConfirmed, childFailed := symediaIngestReceipt(data[key])
+			childConfirmed, childFailed := symediaIngestReceipt(data[key], true)
 			if childFailed {
 				return false, true
 			}
@@ -611,7 +611,7 @@ func symediaIngestReceipt(value any) (confirmed, failed bool) {
 			return false, true
 		}
 		for _, row := range data {
-			childConfirmed, childFailed := symediaIngestReceipt(row)
+			childConfirmed, childFailed := symediaIngestReceipt(row, nested)
 			if childFailed {
 				return false, true
 			}
