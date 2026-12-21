@@ -123,6 +123,10 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	if strings.TrimSpace(mediaType) == "" {
 		mediaType = "tv"
 	}
+	def, err := s.GetPlugin(ctx, "hdhive")
+	if err != nil || !def.Enabled {
+		return nil, resources.ErrTransferNotStarted
+	}
 	share := symediaHDHive115Share(row)
 	var passcode string
 	if share != nil && strings.TrimSpace(share.Query().Get("password")) == "" {
@@ -130,8 +134,7 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		passcode = strings.TrimSpace(code)
 	}
 	if source == "symedia" {
-		def, err := s.GetPlugin(ctx, "hdhive")
-		if err != nil || !def.Enabled || s.hdhiveSymedia == nil || !s.hdhiveSymedia.Configured() {
+		if s.hdhiveSymedia == nil || !s.hdhiveSymedia.Configured() {
 			return nil, resources.ErrTransferNotStarted
 		}
 		if share == nil {
@@ -139,8 +142,7 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		}
 	} else if share == nil {
 		points, known := symediaHDHiveUnlockCost(row)
-		unlocked := row["is_unlocked"] == true
-		if !s.gapUnlockPointsAllowed(ctx, unlocked, known, points) {
+		if !s.gapUnlockPointsAllowed(ctx, known, points) {
 			return nil, resources.PointsExceeded
 		}
 		if s.hdhivePaidUnlockBlocked() && !(known && points == 0) {
@@ -160,7 +162,7 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		}
 		unlock, unlockedShare, err := s.unlockHDHive(ctx, HDHiveUnlockRequest{Slug: slug, Title: title})
 		if err != nil {
-			if resources.IsInsufficientPointsError(err) {
+			if errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints) {
 				s.markHDHiveInsufficientPoints(ctx)
 				return nil, resources.ErrHDHiveInsufficientPoints
 			}
@@ -207,7 +209,7 @@ func (s *Service) ingestSymediaGap(ctx context.Context, row map[string]any, slug
 	}
 	// Ingest uses Symedia's configured 115 intake. It must match MediaHub's target.
 	if err := ingester.IngestHDHive115(ctx, resourceURL); err != nil {
-		if resources.IsInsufficientPointsError(err) {
+		if errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints) {
 			s.markHDHiveInsufficientPoints(ctx)
 			return nil, resources.ErrHDHiveInsufficientPoints
 		}
@@ -278,10 +280,7 @@ func (s *Service) TransferHDHiveAuto(ctx context.Context, row map[string]any, me
 	return s.TransferHDHiveGap(ctx, cloned)
 }
 
-func (s *Service) gapUnlockPointsAllowed(ctx context.Context, unlocked, known bool, points int) bool {
-	if unlocked {
-		return true
-	}
+func (s *Service) gapUnlockPointsAllowed(ctx context.Context, known bool, points int) bool {
 	limit := s.HDHiveGapPointsLimit(ctx)
 	if !known {
 		return limit == nil && s.configBool(ctx, "hdhive", "allow_unknown_points", false)

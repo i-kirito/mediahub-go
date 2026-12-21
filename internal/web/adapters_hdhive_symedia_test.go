@@ -602,6 +602,11 @@ func TestSymediaIngestDetectsInsufficientPoints(t *testing.T) {
 		{"unrelated title field with zh keyword must not trigger insufficient points", http.StatusOK, `{"ok":true,"data":{"title":"积分不足","target_folder":"余额不足"}}`, false, false},
 		{"http 500 unrelated title field must not trigger insufficient points", http.StatusInternalServerError, `{"title":"INSUFFICIENT_POINTS"}`, false, false},
 		{"post-unlock transfer failure must stay unconfirmed not insufficient points", http.StatusOK, `{"ok":true,"summary":"已提交 115_share 转存到「余额不足」","data":{"resolved_type":"115_share","raw_result":{"results":[{"success":false}]}}}`, false, false},
+		{"mixed receipt status=submitted with INSUFFICIENT_POINTS error must stay unconfirmed", http.StatusOK, `{"ok":true,"data":{"status":"submitted","error":"INSUFFICIENT_POINTS"}}`, false, false},
+		{"mixed receipt ok=false status=submitted with INSUFFICIENT_POINTS code must stay unconfirmed", http.StatusOK, `{"ok":false,"data":{"status":"submitted","code":"INSUFFICIENT_POINTS"}}`, false, false},
+		{"mixed receipt status=transferred with INSUFFICIENT_POINTS error must stay unconfirmed", http.StatusOK, `{"ok":true,"data":{"status":"transferred","error":"INSUFFICIENT_POINTS"}}`, false, false},
+		{"mixed receipt summary submitted with INSUFFICIENT_POINTS error must stay unconfirmed", http.StatusOK, `{"ok":true,"summary":"已提交 115 转存","error":"INSUFFICIENT_POINTS"}`, false, false},
+		{"mixed receipt http 402 with status=submitted must stay unconfirmed", http.StatusPaymentRequired, `{"ok":false,"data":{"status":"submitted","code":"INSUFFICIENT_POINTS"}}`, false, false},
 		{"confirmed transfer whose folder mentions balance", http.StatusOK, `{"ok":true,"summary":"已提交 115_share 转存到「余额不足」"}`, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

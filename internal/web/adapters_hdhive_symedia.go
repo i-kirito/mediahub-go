@@ -532,34 +532,62 @@ func symediaIsInsufficientPoints(status int, out map[string]any, err error) bool
 	return resources.IsInsufficientPointsError(err)
 }
 
-// symediaIngestReachedTransferStage reports whether the response indicates
-// Symedia already unlocked the resource and moved to the 115 transfer stage.
-// Failures after this point must remain manual_required (pending verification).
+var symediaSubmittedHint = regexp.MustCompile(`已提交[^\r\n]{0,24}(?:转存|保存)`)
+
+// symediaIngestReachedTransferStage reports whether the response carries any
+// submission or transfer evidence (such as status=submitted/transferred/processing,
+// resolved_type=115_share, positive transfer counts, target_folder, or submitted
+// summary messages). Mixed receipts with both submission evidence and an error
+// must stay unconfirmed (manual_required) to avoid duplicate unlock/submission.
 func symediaIngestReachedTransferStage(out map[string]any) bool {
-	if out == nil {
+	return symediaIngestHasSubmissionEvidence(out, 0)
+}
+
+func symediaIngestHasSubmissionEvidence(value any, depth int) bool {
+	if value == nil || depth > 8 {
 		return false
 	}
-	if data, ok := out["data"].(map[string]any); ok {
-		if strings.EqualFold(symediaFirstString(data, "resolved_type"), "115_share") {
+	switch v := value.(type) {
+	case map[string]any:
+		if strings.EqualFold(symediaFirstString(v, "resolved_type"), "115_share") {
 			return true
 		}
-		if symediaFirstString(data, "target_folder") != "" && (out["ok"] == true || out["success"] == true) {
+		if v["transferred"] == true || v["succeeded"] == true || v["submitted"] == true || v["dispatched"] == true || v["accepted"] == true {
 			return true
 		}
-	}
-	for _, key := range []string{"summary", "message", "msg"} {
-		text, _ := out[key].(string)
-		if symediaTransferStageHint(text) {
-			return true
-		}
-	}
-	if data, ok := out["data"].(map[string]any); ok {
-		for _, key := range []string{"summary", "message", "msg"} {
-			text, _ := data[key].(string)
-			if symediaTransferStageHint(text) {
+		for _, key := range []string{"success_count", "saved_count", "transferred_count"} {
+			if symediaFirstInt(v, key) > 0 {
 				return true
 			}
 		}
+		for _, key := range []string{"target_folder", "target_cid", "save_path", "file_id", "pick_code"} {
+			if symediaFirstString(v, key) != "" {
+				return true
+			}
+		}
+		switch strings.ToLower(symediaFirstString(v, "status")) {
+		case "submitted", "accepted", "dispatched", "queued", "processing", "pending",
+			"transferred", "succeeded", "success", "已提交", "处理中", "已转存", "转存成功", "成功":
+			return true
+		}
+		for _, key := range []string{"summary", "message", "msg", "detail"} {
+			if text, ok := v[key].(string); ok && symediaTransferStageHint(text) {
+				return true
+			}
+		}
+		for _, key := range []string{"data", "raw_result", "result", "results", "items"} {
+			if symediaIngestHasSubmissionEvidence(v[key], depth+1) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if symediaIngestHasSubmissionEvidence(item, depth+1) {
+				return true
+			}
+		}
+	case string:
+		return symediaTransferStageHint(v)
 	}
 	return false
 }
@@ -567,7 +595,9 @@ func symediaIngestReachedTransferStage(out map[string]any) bool {
 func symediaTransferStageHint(text string) bool {
 	return strings.Contains(text, "已提交 115_share") ||
 		strings.Contains(text, "115转存任务") ||
-		strings.Contains(text, "目标cid=")
+		strings.Contains(text, "目标cid=") ||
+		symediaSubmittedHint.MatchString(text) ||
+		symediaTransferSuccess.MatchString(text)
 }
 
 func (a *SymediaHDHiveAdapter) logUnconfirmedIngest(ctx context.Context, cfg SymediaHDHiveConfig, out map[string]any) {

@@ -38,6 +38,17 @@ func TestHDHiveGapTransferUsesPointsRateAndDryRunGuards(t *testing.T) {
 	if _, err := s.TransferHDHiveGap(ctx, row); !errors.Is(err, resources.PointsExceeded) || hive.unlockCalls.Load() != 0 {
 		t.Fatal(err)
 	}
+	// P1-A: outside cooldown, is_unlocked=true without a direct 115 link must NOT bypass points/unknown-points limits.
+	if _, err := s.TransferHDHiveGap(ctx, map[string]any{
+		"slug": "unlocked-over-limit", "title": "OverLimit", "unlock_points": 6, "unlock_points_known": true, "is_unlocked": true,
+	}); !errors.Is(err, resources.PointsExceeded) || hive.unlockCalls.Load() != 0 {
+		t.Fatalf("is_unlocked without direct link bypassed points limit: err=%v calls=%d", err, hive.unlockCalls.Load())
+	}
+	if _, err := s.TransferHDHiveGap(ctx, map[string]any{
+		"slug": "unlocked-unknown", "title": "Unknown", "unlock_points": 5, "unlock_points_known": false, "is_unlocked": true,
+	}); !errors.Is(err, resources.PointsExceeded) || hive.unlockCalls.Load() != 0 {
+		t.Fatalf("is_unlocked without direct link bypassed unknown-points guard: err=%v calls=%d", err, hive.unlockCalls.Load())
+	}
 	row["unlock_points_known"] = true
 	if result, err := s.TransferHDHiveGap(ctx, row); err != nil || result["transferred"] != true || result["target_cid"] != "123" || hive.unlockCalls.Load() != 1 {
 		t.Fatal(result, err)
@@ -47,6 +58,15 @@ func TestHDHiveGapTransferUsesPointsRateAndDryRunGuards(t *testing.T) {
 	}
 	if _, err := s.TransferHDHiveGap(ctx, row); !errors.Is(err, resources.RateLimited) || hive.unlockCalls.Load() != 1 {
 		t.Fatal(err)
+	}
+	// P1-B: disabling hdhive must block direct-115 share fast path too.
+	if _, err := s.DisablePlugin(ctx, "hdhive"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TransferHDHiveGap(ctx, map[string]any{
+		"slug": "direct-while-disabled", "title": "Direct", "share_url": "https://115.com/s/directdisabled",
+	}); !errors.Is(err, resources.ErrTransferNotStarted) || hive.unlockCalls.Load() != 1 {
+		t.Fatalf("disabled hdhive plugin allowed direct 115 transfer: err=%v calls=%d", err, hive.unlockCalls.Load())
 	}
 }
 

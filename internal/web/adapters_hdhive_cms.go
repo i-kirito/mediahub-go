@@ -118,6 +118,10 @@ func (a *CMSHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockR
 		if isCMSInsufficientPointsErr(err) {
 			return nil, resources.ErrHDHiveInsufficientPoints
 		}
+		var apiErr *cms.APIError
+		if errors.As(err, &apiErr) {
+			return nil, fmt.Errorf("CMS 影巢代理返回 HTTP %d", apiErr.StatusCode)
+		}
 		return nil, err
 	}
 	if err := validateCMSUnlockResponse(resp); err != nil {
@@ -296,7 +300,7 @@ func isCMSInsufficientPointsErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, cms.ErrInsufficientPoints) || resources.IsInsufficientPointsError(err) {
+	if errors.Is(err, cms.ErrInsufficientPoints) || errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints) {
 		return true
 	}
 	var apiErr *cms.APIError
@@ -310,10 +314,10 @@ func isCMSInsufficientPointsErr(err error) bool {
 			if json.Unmarshal([]byte(trimmed), &parsed) == nil {
 				return resources.IsInsufficientPointsValue(parsed)
 			}
+			// Malformed or truncated JSON: do not fall back to broad full-text scan.
+			return false
 		}
-		if resources.IsInsufficientPointsText(trimmed) {
-			return true
-		}
+		return resources.IsInsufficientPointsText(trimmed)
 	}
-	return false
+	return resources.IsInsufficientPointsError(err)
 }

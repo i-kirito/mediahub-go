@@ -90,4 +90,42 @@ func TestCMSHDHiveAdapterUnlockDetectsInsufficientPoints(t *testing.T) {
 			t.Fatalf("nested data.success=false got err=%v", err)
 		}
 	})
+
+	// P1-D: HTTP 502 JSON containing "title":"积分不足" (or truncated JSON) must NOT be classified as insufficient points.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"http 502 json title insufficient points", `{"title":"积分不足","error":"bad gateway"}`},
+		{"http 502 truncated json title insufficient points", `{"title":"积分不足","note":"truncated`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			adapter := NewCMSHDHiveAdapter(cms.NewClient(srv.URL, "cms-test-token"), nil)
+			_, err := adapter.Unlock(context.Background(), plugins.HDHiveUnlockRequest{Slug: "paid-slug"})
+			if err == nil || errors.Is(err, resources.ErrHDHiveInsufficientPoints) || resources.IsInsufficientPointsError(err) {
+				t.Fatalf("HTTP 502 with title field misclassified as insufficient points: %v", err)
+			}
+
+			// Also verify raw *cms.APIError directly against adapter and resources.IsInsufficientPointsError.
+			rawErr := &cms.APIError{
+				StatusCode: http.StatusBadGateway,
+				Method:     http.MethodPost,
+				Path:       "/api/hdhive/proxy",
+				Message:    tc.body,
+			}
+			if resources.IsInsufficientPointsError(rawErr) {
+				t.Fatalf("resources.IsInsufficientPointsError misclassified raw 502 JSON: %v", rawErr)
+			}
+			rawAdapter := NewCMSHDHiveAdapter(stubCMSUnlockClient{err: rawErr}, nil)
+			if _, err := rawAdapter.Unlock(context.Background(), plugins.HDHiveUnlockRequest{Slug: "paid-slug"}); err == nil || errors.Is(err, resources.ErrHDHiveInsufficientPoints) {
+				t.Fatalf("raw 502 APIError with title field misclassified: %v", err)
+			}
+		})
+	}
 }

@@ -131,7 +131,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 					continue
 				}
 			}
-		} else if q.Automatic && !hasDirect115 && !s.gapUnlockPointsAllowed(ctx, item.Unlocked, known, item.PointsCost) {
+		} else if q.Automatic && !hasDirect115 && !s.gapUnlockPointsAllowed(ctx, known, item.PointsCost) {
 			blocked = true
 			continue
 		}
@@ -153,7 +153,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 			insufficientBlocked = true
 			continue
 		}
-		if known && !hasDirect115 && !item.Unlocked && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
+		if known && !hasDirect115 && (!item.Unlocked || q.Automatic) && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
 			(q.MaxUnlockPoints != nil && item.PointsCost > *q.MaxUnlockPoints)) {
 			blocked = true
 			continue

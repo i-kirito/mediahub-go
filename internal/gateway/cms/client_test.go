@@ -457,6 +457,29 @@ func TestCMSHDHiveProxyDetectsInsufficientPointsEnvelopesAndLong502Body(t *testi
 		}
 	})
 
+	t.Run("nested code and msg redact multi-segment cookies and json-quoted credentials", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": false,
+				"data": map[string]any{
+					"code":    `Cookie: a=111; b=222; c=333`,
+					"message": `upstream {"token":"tok-json-secret","cookie":"x=444; y=555","api_key":"key-666","password":"pw-777"}`,
+				},
+			})
+		}))
+		defer srv.Close()
+		c := NewClient(srv.URL, "cms-test-token")
+		_, err := c.HDHiveProxy(context.Background(), "unlock", map[string]any{"slug": "x"})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		for _, secret := range []string{"a=111", "b=222", "c=333", "tok-json-secret", "x=444", "y=555", "key-666", "pw-777"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error leaked secret %q: %q", secret, err.Error())
+			}
+		}
+	})
+
 	t.Run("unrelated title field with insufficient points text does not misclassify", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"success":false,"title":"积分不足","message":"generic upstream error"}`))

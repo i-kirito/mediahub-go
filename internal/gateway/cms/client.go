@@ -625,6 +625,7 @@ func isCMSInsufficientPointsBody(body string) bool {
 		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
 			return isCMSInsufficientPointsValue(parsed, 0, false)
 		}
+		return false
 	}
 	return isCMSInsufficientPointsText(trimmed)
 }

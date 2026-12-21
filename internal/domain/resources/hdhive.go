@@ -160,14 +160,34 @@ func isHTTP402Value(v any) bool {
 }
 
 // IsInsufficientPointsError reports whether err represents an HDHive
-// insufficient-points failure.
+// insufficient-points failure. When the error text embeds a JSON payload,
+// only structured error/status fields of that JSON are inspected so unrelated
+// fields (such as media titles) cannot cause false positives.
 func IsInsufficientPointsError(err error) bool {
 	if err == nil {
 		return false
 	}
-	return errors.Is(err, ErrHDHiveInsufficientPoints) ||
-		errors.Is(err, InsufficientPoints) ||
-		IsInsufficientPointsText(err.Error())
+	if errors.Is(err, ErrHDHiveInsufficientPoints) || errors.Is(err, InsufficientPoints) {
+		return true
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		return false
+	}
+	if idx := strings.IndexAny(msg, "{["); idx >= 0 {
+		prefix := strings.TrimSpace(msg[:idx])
+		if IsInsufficientPointsText(prefix) {
+			return true
+		}
+		jsonPart := strings.TrimSpace(msg[idx:])
+		var parsed any
+		if json.Unmarshal([]byte(jsonPart), &parsed) == nil {
+			return IsInsufficientPointsValue(parsed)
+		}
+		// Malformed/truncated JSON payload: do not fall back to broad text scan.
+		return false
+	}
+	return IsInsufficientPointsText(msg)
 }
 
 // HDHiveCandidateFreeOrDirect reports whether an HDHive candidate row is safe
