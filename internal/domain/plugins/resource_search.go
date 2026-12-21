@@ -1,10 +1,13 @@
 package plugins
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,15 +22,19 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 	if !def.Enabled {
 		return nil, resources.Disabled
 	}
+	source := s.HDHiveSource(ctx)
+	symedia := q.Automatic && source == "symedia"
 	if q.Automatic {
-		if s.HDHiveGapDryRun(ctx) || s.HDHiveSource(ctx) == "symedia" {
+		if s.HDHiveGapDryRun(ctx) {
 			return nil, resources.Disabled
 		}
-		if err := s.checkGapUnlockRate(ctx); err != nil {
-			return nil, err
+		if !symedia {
+			if err := s.checkGapUnlockRate(ctx); err != nil {
+				return nil, err
+			}
 		}
 	}
-	client := s.activeHDHiveClient(ctx)
+	client := s.hdhiveClientForSource(source)
 	if client == nil || !client.Configured() {
 		return nil, resources.Unauthorized
 	}
@@ -51,13 +58,16 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 	if mediaType == "" && q.Season > 0 {
 		mediaType = "tv"
 	}
-	found, err := s.SearchHDHive(ctx, HDHiveSearchRequest{Query: q.Title, TMDBID: tmdbID, MediaType: mediaType, Page: 1})
+	found, err := searchHDHive(ctx, client, HDHiveSearchRequest{Query: q.Title, TMDBID: tmdbID, MediaType: mediaType, Page: 1})
 	if err != nil {
 		return nil, hdhiveSearchError(err)
 	}
 	items, _ := found["items"].([]HDHiveSearchItem)
+	_, canIngest := client.(HDHive115Ingester)
 	rows := make([]map[string]any, 0, len(items))
 	blocked := false
+	insufficientBlocked := false
+	paidBlocked := q.Automatic && s.hdhivePaidUnlockBlocked()
 	balance, balanceKnown := hdhiveNumber(account["points"])
 	for _, item := range items {
 		if item.Slug == "" || (item.MediaType != "" && mediaType != "" && item.MediaType != mediaType) ||
@@ -67,6 +77,17 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		data := cloneMap(item.Raw)
 		if data == nil {
 			data = map[string]any{}
+		}
+		var resourceURL string
+		if symedia {
+			resourceURL, _ = resources.HDHive115Resource(data, item.Slug)
+		}
+		if resourceURL != "" {
+			// The resource page path gives the pan when the response omits it.
+			switch NormalizeHDHivePanType(data) {
+			case "re0.me", "hdhive.com":
+				data["pan_type"] = "115"
+			}
 		}
 		if q.Automatic {
 			if !IsHDHive115Resource(data) {
@@ -88,18 +109,37 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 			data["pan_type"] = "115"
 		}
 		data["title"], data["name"], data["slug"] = item.Title, item.Title, item.Slug
-		known := item.PointsCost > 0
-		for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
-			if value, ok := hdhiveNumber(data[key]); ok && value == item.PointsCost {
-				known = true
-			}
+		hasDirect115 := symediaHDHive115Share(data) != nil
+		rawPoints, rawPointsKnown, hasRawPoints := hdhiveRawPointsCost(data)
+		known := false
+		if hasRawPoints {
+			item.PointsCost, known = rawPoints, rawPointsKnown
+		} else if item.PointsCost > 0 {
+			known = true
 		}
-		if q.Automatic && !s.gapUnlockPointsAllowed(ctx, item.Unlocked, known, item.PointsCost) {
+		if symedia {
+			if hasDirect115 {
+				item.Unlocked, item.PointsCost, known = true, 0, true
+			} else {
+				if !canIngest || resourceURL == "" {
+					continue
+				}
+				item.PointsCost, known = symediaHDHiveUnlockCost(data)
+				item.Unlocked = false // Ingest decides whether to unlock the resource.
+				if !s.symediaGapUnlockPointsAllowed(ctx, item.PointsCost, known) {
+					blocked = true
+					continue
+				}
+			}
+		} else if q.Automatic && !hasDirect115 && !s.gapUnlockPointsAllowed(ctx, known, item.PointsCost) {
 			blocked = true
 			continue
 		}
 		data["unlock_points_known"] = known
 		data["unlock_points"], data["is_unlocked"] = item.PointsCost, item.Unlocked
+		if q.Automatic {
+			data["hdhive_account_source"] = source
+		}
 		if data["share_size"] == nil {
 			data["share_size"] = item.Size
 		}
@@ -109,31 +149,99 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if data["description"] == nil {
 			data["description"] = item.SourceGroup
 		}
-		if !item.Unlocked && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
+		if paidBlocked && !hasDirect115 && !(known && item.PointsCost == 0) {
+			insufficientBlocked = true
+			continue
+		}
+		if known && !hasDirect115 && (!item.Unlocked || q.Automatic) && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
 			(q.MaxUnlockPoints != nil && item.PointsCost > *q.MaxUnlockPoints)) {
 			blocked = true
 			continue
 		}
 		rows = append(rows, data)
 	}
-	if len(rows) == 0 && blocked {
-		return nil, resources.PointsExceeded
+	if len(rows) == 0 {
+		if insufficientBlocked {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
+		if blocked {
+			return nil, resources.PointsExceeded
+		}
+	}
+	if symedia {
+		slices.SortStableFunc(rows, func(left, right map[string]any) int {
+			leftDirect := left["is_unlocked"] == true
+			rightDirect := right["is_unlocked"] == true
+			if leftDirect != rightDirect {
+				if leftDirect {
+					return -1
+				}
+				return 1
+			}
+			leftPoints, leftKnown := symediaHDHiveUnlockCost(left)
+			rightPoints, rightKnown := symediaHDHiveUnlockCost(right)
+			if leftKnown != rightKnown {
+				if leftKnown {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(leftPoints, rightPoints)
+		})
 	}
 	return rows, nil
+}
+
+func hdhiveRawPointsCost(data map[string]any) (points int, known bool, present bool) {
+	if data == nil {
+		return 0, false, false
+	}
+	if data["unlock_points_known"] == false {
+		return 0, false, true
+	}
+	for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
+		val, exists := data[key]
+		if !exists || val == nil {
+			continue
+		}
+		n, ok := hdhiveNumber(val)
+		if !ok || n < 0 {
+			return 0, false, true
+		}
+		if !present || n > points {
+			points = n
+		}
+		present = true
+	}
+	if !present {
+		return 0, false, false
+	}
+	return points, true, true
 }
 
 func hdhiveNumber(value any) (int, bool) {
 	switch number := value.(type) {
 	case int:
-		return number, true
+		return number, number >= 0
+	case int64:
+		if number < 0 || number > math.MaxInt32 {
+			return 0, false
+		}
+		return int(number), true
 	case float64:
+		if math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number > math.MaxInt32 || math.Trunc(number) != number {
+			return 0, false
+		}
 		return int(number), true
 	case json.Number:
 		n, err := number.Int64()
-		return int(n), err == nil
+		if err != nil || n < 0 || n > math.MaxInt32 {
+			return 0, false
+		}
+		return int(n), true
 	case string:
-		n, err := strconv.Atoi(number)
-		return n, err == nil
+		n, err := strconv.Atoi(strings.TrimSpace(number))
+		return n, err == nil && n >= 0
 	}
 	return 0, false
 }
@@ -148,7 +256,9 @@ func hdhiveSearchError(err error) error {
 		return resources.Disabled
 	case errors.Is(err, ErrDependencyNotConfigured), strings.Contains(message, "unauthorized"), strings.Contains(message, "http 401"), strings.Contains(message, "http 403"), strings.Contains(message, "未授权"):
 		return resources.Unauthorized
-	case strings.Contains(message, "积分不足"), strings.Contains(message, "积分超"), strings.Contains(message, "insufficient points"):
+	case resources.IsInsufficientPointsError(err):
+		return resources.ErrHDHiveInsufficientPoints
+	case strings.Contains(message, "积分超"):
 		return resources.PointsExceeded
 	case isRateLimitErr(err), strings.Contains(message, "限流"):
 		return resources.RateLimited

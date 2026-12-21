@@ -378,3 +378,116 @@ func TestCMSHDHiveInfoReturnsAccountData(t *testing.T) {
 		t.Fatalf("unexpected hdhive info: %#v", info)
 	}
 }
+
+func TestCMSHDHiveProxyDetectsInsufficientPointsEnvelopesAndLong502Body(t *testing.T) {
+	padding := strings.Repeat("x", 320)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"http 200 msg", http.StatusOK, `{"success":false,"msg":"积分不足，请先签到"}`},
+		{"http 200 error string", http.StatusOK, `{"success":false,"error":"INSUFFICIENT_POINTS"}`},
+		{"http 200 error object", http.StatusOK, `{"success":false,"error":{"code":"INSUFFICIENT_POINTS","message":"余额不足"}}`},
+		{"http 200 detail", http.StatusOK, `{"success":false,"detail":"影巢积分不足"}`},
+		{"http 200 nested data", http.StatusOK, `{"success":false,"data":{"code":"INSUFFICIENT_POINTS","msg":"no points"}}`},
+		{"http 200 numeric code 402", http.StatusOK, `{"success":false,"code":402,"msg":"payment required"}`},
+		{"http 200 nested numeric code 402", http.StatusOK, `{"success":false,"data":{"status_code":402}}`},
+		{"http 402 empty body", http.StatusPaymentRequired, ``},
+		{"http 502 long body keyword after 256 bytes", http.StatusBadGateway, `{"error":"` + padding + `","detail":"upstream INSUFFICIENT_POINTS"}`},
+		{"http 502 long body zh after 256 bytes", http.StatusBadGateway, padding + " 影巢积分不足，无法解锁"},
+		{"http 502 long json numeric code 402", http.StatusBadGateway, `{"padding":"` + padding + `","code":402}`},
+		{"outer success true with nested data.success false and insufficient points", http.StatusOK, `{"success":true,"data":{"success":false,"code":"INSUFFICIENT_POINTS","message":"积分不足"}}`},
+		{"outer success true with nested data.code 402", http.StatusOK, `{"success":true,"data":{"code":402,"msg":"payment required"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/hdhive/proxy" {
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.URL, "cms-test-token")
+			_, err := c.HDHiveProxy(context.Background(), "unlock", map[string]any{"slug": "paid-slug"})
+			if !errors.Is(err, ErrInsufficientPoints) {
+				t.Fatalf("got err=%v want ErrInsufficientPoints", err)
+			}
+		})
+	}
+
+	t.Run("outer success true with nested data.success false fails cleanly", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"success":true,"data":{"success":false,"message":"upstream rejected"}}`))
+		}))
+		defer srv.Close()
+		c := NewClient(srv.URL, "cms-test-token")
+		if _, err := c.HDHiveProxy(context.Background(), "unlock", map[string]any{"slug": "x"}); err == nil || errors.Is(err, ErrInsufficientPoints) {
+			t.Fatalf("expected non-points failure for nested data.success=false, got err=%v", err)
+		}
+	})
+
+	t.Run("nested code and msg are redacted and length-bounded", func(t *testing.T) {
+		const secretTok = "cms-super-secret-bearer-token-xyz"
+		longCode := "CODE_" + secretTok + "_" + strings.Repeat("Z", 180)
+		longMsg := "MSG_" + secretTok + "_" + strings.Repeat("M", 400)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": false,
+				"data": map[string]any{
+					"code":    longCode,
+					"message": longMsg,
+				},
+			})
+		}))
+		defer srv.Close()
+		c := NewClient(srv.URL, secretTok)
+		_, err := c.HDHiveProxy(context.Background(), "unlock", map[string]any{"slug": "x"})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if strings.Contains(err.Error(), secretTok) {
+			t.Fatalf("error leaked secret token in code/msg: %q", err.Error())
+		}
+		if len([]rune(err.Error())) > 340 {
+			t.Fatalf("error was not length-bounded (%d runes): %q", len([]rune(err.Error())), err.Error())
+		}
+	})
+
+	t.Run("nested code and msg redact multi-segment cookies and json-quoted credentials", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": false,
+				"data": map[string]any{
+					"code":    `Cookie: a=111; b=222; c=333`,
+					"message": `upstream {"token":"tok-json-secret","cookie":"x=444; y=555","api_key":"key-666","password":"pw-777"}`,
+				},
+			})
+		}))
+		defer srv.Close()
+		c := NewClient(srv.URL, "cms-test-token")
+		_, err := c.HDHiveProxy(context.Background(), "unlock", map[string]any{"slug": "x"})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		for _, secret := range []string{"a=111", "b=222", "c=333", "tok-json-secret", "x=444", "y=555", "key-666", "pw-777"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error leaked secret %q: %q", secret, err.Error())
+			}
+		}
+	})
+
+	t.Run("unrelated title field with insufficient points text does not misclassify", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"success":false,"title":"积分不足","message":"generic upstream error"}`))
+		}))
+		defer srv.Close()
+		c := NewClient(srv.URL, "cms-test-token")
+		if _, err := c.HDHiveProxy(context.Background(), "unlock", map[string]any{"slug": "x"}); err == nil || errors.Is(err, ErrInsufficientPoints) {
+			t.Fatalf("unrelated title field should not trigger ErrInsufficientPoints: %v", err)
+		}
+	})
+}

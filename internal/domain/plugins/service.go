@@ -160,14 +160,18 @@ type Service struct {
 	cms           CMSClient
 	telegram      TelegramClient
 	gapMatcher    GapMatcher
-	gapUnlockMu   sync.Mutex
-	hdhive        HDHiveClient
+	gapUnlockMu            sync.Mutex
+	hdhivePointsMu         sync.Mutex
+	hdhivePaidBlockedUntil time.Time
+	hdhive                 HDHiveClient
 	hdhiveSymedia HDHiveClient
 	hdhiveDirect  HDHiveClient
 	notifier      Notifier
 	users         UserDirectory
 	collections   CollectionSyncer
 	reports       ReportProvider
+
+	onHDHiveIngestSuccess func(string)
 
 	registryOrder []string
 	registryMap   map[string]PluginDefinition
@@ -199,6 +203,7 @@ func NewService(opts ...Option) *Service {
 			opt(s)
 		}
 	}
+	s.aiying.engine.SetLogger(s.logger)
 	s.cipher = newSecretCipher(s.secretKey)
 	s.store = NewStore(s.dbReader, s.dbWriter, s.nowFn)
 	if s.dbWriter != nil {
@@ -418,6 +423,7 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 		return PluginConfigView{}, err
 	}
 	if def.ID == "hdhive" {
+		s.clearHDHiveInsufficientPoints()
 		if client, ok := s.hdhiveSymedia.(interface{ InvalidateSymediaLogin() }); ok {
 			for _, key := range []string{"symedia_base_url", "symedia_username", "symedia_password"} {
 				before, _ := existingRow.Config[key].(string)
@@ -564,12 +570,21 @@ func (s *Service) SetHDHiveSymediaClient(c HDHiveClient) {
 	s.hdhiveSymedia = c
 }
 
+// SetHDHiveIngestSuccessObserver wires the organizer before ingest callers start.
+func (s *Service) SetHDHiveIngestSuccessObserver(observer func(string)) {
+	s.onHDHiveIngestSuccess = observer
+}
+
 // activeHDHiveClient resolves the HDHive client for the configured reuse source.
 func (s *Service) activeHDHiveClient(ctx context.Context) HDHiveClient {
 	if s == nil {
 		return nil
 	}
-	switch s.HDHiveSource(ctx) {
+	return s.hdhiveClientForSource(s.HDHiveSource(ctx))
+}
+
+func (s *Service) hdhiveClientForSource(source string) HDHiveClient {
+	switch source {
 	case "symedia":
 		return s.hdhiveSymedia
 	case "direct":

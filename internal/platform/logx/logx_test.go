@@ -12,6 +12,14 @@ import (
 	"time"
 )
 
+func TestUpstreamExcerptRedactsLowercaseAccountLabels(t *testing.T) {
+	got := UpstreamExcerpt("今日额度不足，id=1234 telegram id:5678", 100)
+	want := "今日额度不足，" + RedactedValue + " " + RedactedValue
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestLoggerRedactsSensitiveAttributes(t *testing.T) {
 	var buf bytes.Buffer
 	logger := New(Options{
@@ -168,5 +176,58 @@ func TestLoggerRecursiveAnyAndInlineSecretRedaction(t *testing.T) {
 	}
 	if !strings.Contains(out, "visible-value") {
 		t.Fatalf("expected non-secret nested field to remain visible, got: %s", out)
+	}
+}
+
+func TestRedactInlineSecretsHandlesMultiSegmentCookiesAndJSONCredentials(t *testing.T) {
+	input := strings.Join([]string{
+		"Cookie: a=secret1; b=secret2; c=secret3",
+		`Cookie: a="one"; b=two`,
+		"Set-Cookie: UID=u111; CID=c222; SEID=s333; HttpOnly",
+		`{"token":"json-tok-1","cookie":"k1=v1; k2=v2","password":"json-pw-1","secret":"json-sec-1","api_key":"json-key-1","authorization":"Bearer json-jwt-1","session":"json-sess-1","access_code":"json-ac-1","safe":"keep-me"}`,
+		`{"wrapped":"{\"token\":\"nested-tok-2\",\"cookie\":\"n1=nv1; n2=nv2\"}"}`,
+		`{"token":"secret_truncated`,
+		`{"cookie":"trunc1=v1; trunc2=v2`,
+	}, "\n")
+
+	got := RedactInlineSecrets(input)
+	for _, secret := range []string{
+		"a=secret1", "b=secret2", "c=secret3",
+		`"one"`, "b=two",
+		"UID=u111", "CID=c222", "SEID=s333",
+		"json-tok-1", "k1=v1", "k2=v2", "json-pw-1", "json-sec-1", "json-key-1", "json-jwt-1", "json-sess-1", "json-ac-1",
+		"nested-tok-2", "n1=nv1", "n2=nv2",
+		"secret_truncated", "trunc1=v1", "trunc2=v2",
+	} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("expected secret %q to be redacted, got:\n%s", secret, got)
+		}
+	}
+	if !strings.Contains(got, `"safe":"keep-me"`) {
+		t.Fatalf("expected safe field to remain visible, got:\n%s", got)
+	}
+
+	// Edge cases: JSON credential truncated at a lone trailing backslash before EOF,
+	// and unclosed JSON credential followed by CRLF (\r\n).
+	for _, tc := range []struct {
+		name   string
+		input  string
+		secret string
+		keep   string
+	}{
+		{"truncated trailing lone backslash at EOF", `{"token":"abc123\`, "abc123", ""},
+		{"truncated escaped json trailing backslash at EOF", `{\"token\":\"esc456\`, "esc456", ""},
+		{"unclosed json credential before CRLF", "{\"token\":\"crlf789\r\nsafe-line", "crlf789", "safe-line"},
+		{"unclosed json credential with trailing backslash before CRLF", "{\"token\":\"crlfbs999\\\r\nsafe-line2", "crlfbs999", "safe-line2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := RedactInlineSecrets(tc.input)
+			if strings.Contains(res, tc.secret) {
+				t.Fatalf("expected secret %q to be redacted, got %q", tc.secret, res)
+			}
+			if tc.keep != "" && !strings.Contains(res, tc.keep) {
+				t.Fatalf("expected %q to remain visible, got %q", tc.keep, res)
+			}
+		})
 	}
 }

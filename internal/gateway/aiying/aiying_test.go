@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	tg "github.com/amarnathcjd/gogram/telegram"
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/platform/logx"
 )
 
 func TestTelethonSessionImport(t *testing.T) {
@@ -188,7 +190,40 @@ func TestSearchBotNoticesAndBackoff(t *testing.T) {
 		want    resources.Code
 		blocked bool
 	}{
-		{"❌ 本月搜索次数已用尽，请下月再试", resources.QuotaExhausted, true},
+		{"❌ 本月搜索次数已用尽，请下月再试", resources.MonthlyQuotaExhausted, true},
+		{"当月的查询配额已用完", resources.MonthlyQuotaExhausted, true},
+		{"月额度已耗尽", resources.MonthlyQuotaExhausted, true},
+		{"每月搜索次数用尽", resources.MonthlyQuotaExhausted, true},
+		{"本自然月请求已达到配额上限", resources.MonthlyQuotaExhausted, true},
+		{"月限已满，请稍候", resources.MonthlyQuotaExhausted, true},
+		{"本月限额已用完", resources.MonthlyQuotaExhausted, true},
+		{"本月限额已用完，今日无法继续查询", resources.MonthlyQuotaExhausted, true},
+		{"月次数受限", resources.MonthlyQuotaExhausted, true},
+		{"搜索配额不足，请下月再试", resources.MonthlyQuotaExhausted, true},
+		{"额度已达上限，请等待次月恢复", resources.MonthlyQuotaExhausted, true},
+		{"请求次数已用尽，等待刷新！", resources.MonthlyQuotaExhausted, true},
+		{"❌ 请求次数已用尽，等待刷新！", resources.MonthlyQuotaExhausted, true},
+		{"请求次数已用尽", resources.MonthlyQuotaExhausted, true},
+		{"查询次数已用尽", resources.MonthlyQuotaExhausted, true},
+		{"今日搜索次数已用尽，请下月再试", resources.QuotaExhausted, true},
+		{"今日请求次数已用尽，等待刷新！", resources.QuotaExhausted, true},
+		{"查询次数已用尽，次日刷新！", resources.QuotaExhausted, true},
+		{"请求次数已用尽，1 小时后刷新", resources.QuotaExhausted, true},
+		{"请求次数已用尽，30 分钟后重试", resources.QuotaExhausted, true},
+		{"请求次数已用尽，60 秒后重试", resources.QuotaExhausted, true},
+		{"请求次数已用尽，请稍后再试", resources.QuotaExhausted, true},
+		{"请求次数已用尽，请稍候", resources.QuotaExhausted, true},
+		{"查询次数已用尽，片刻后重试", resources.QuotaExhausted, true},
+		{"请求次数已用尽，请一会儿再试", resources.QuotaExhausted, true},
+		{"请求次数已用尽，操作频繁", resources.QuotaExhausted, true},
+		{"请求次数已用尽，临时受限", resources.QuotaExhausted, true},
+		{"今天的搜索额度已满", resources.QuotaExhausted, true},
+		{"每日查询次数达到上限", resources.QuotaExhausted, true},
+		{"搜索配额用完，明日重置，下月活动照常", resources.QuotaExhausted, true},
+		{"搜索配额用完，明天重置，下月活动照常", resources.QuotaExhausted, true},
+		{"搜索配额用完，次日重置，下月活动照常", resources.QuotaExhausted, true},
+		{"搜索配额用完，请在 24 小时后搜索，下月活动照常", resources.QuotaExhausted, true},
+		{"FloodWait：请求次数受限，下月活动照常", resources.QuotaExhausted, true},
 		{"⚠️ 搜索太频繁，请 12 秒后再试", resources.RateLimited, true},
 		{"未找到相关资源", resources.NoMatch, false},
 	} {
@@ -212,7 +247,229 @@ func TestSearchBotNoticesAndBackoff(t *testing.T) {
 	}
 }
 
-func TestSearchSerialCancellationQuotaAndNoSend(t *testing.T) {
+func TestQuotaNoticeDoesNotMatchRemainingAllowanceOrFloodWait(t *testing.T) {
+	for _, notice := range []string{"本月剩余次数：4", "本月额度未用完", "FLOOD_WAIT_60", "本月额度已用尽 https://115.com/s/fixture"} {
+		if reason := quotaNoticeReason(notice); reason != "" {
+			t.Fatalf("notice %q classified as %s", notice, reason)
+		}
+	}
+}
+
+func TestQuotaBackoffLogsRedactedBotNotice(t *testing.T) {
+	for _, tc := range []struct {
+		notice string
+		reason resources.Code
+	}{
+		{"当月配额不足", resources.MonthlyQuotaExhausted},
+		{"今天次数达到上限", resources.QuotaExhausted},
+	} {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			var logs bytes.Buffer
+			text := tc.notice + "，账号 123456789；https://example.test/private?token=secret-url\n" +
+				"token=secret-token\nCookie: fixture=a; other=secret-cookie\n" + strings.Repeat("核", 110)
+			engine := NewEngine(func(context.Context, Config) (Conversation, error) {
+				return &fakeConversation{messages: []Message{{ID: 11, Text: text}}}, nil
+			})
+			engine.SetLogger(logx.New(logx.Options{Writer: &logs}))
+			q := resources.Query{Title: "Fixture"}
+			for i := 0; i < 2; i++ {
+				if _, err := engine.Search(context.Background(), testConfig(), q); !errors.Is(err, tc.reason) {
+					t.Fatal(err)
+				}
+			}
+			var entry struct {
+				Level, Notice string
+				Reason        resources.Code `json:"backoff_reason"`
+				Until         time.Time      `json:"backoff_until"`
+			}
+			state, _ := engine.Status()
+			if err := json.Unmarshal(logs.Bytes(), &entry); err != nil || entry.Level != "INFO" || entry.Reason != tc.reason ||
+				state.BackoffUntil == nil || !entry.Until.Equal(*state.BackoffUntil) || !strings.HasPrefix(entry.Notice, tc.notice) || len([]rune(entry.Notice)) != 100 {
+				t.Fatalf("unexpected quota diagnostic %s, err=%v", logs.String(), err)
+			}
+			for _, secret := range []string{"123456789", "example.test", "secret-url", "secret-token", "secret-cookie"} {
+				if strings.Contains(entry.Notice, secret) {
+					t.Fatalf("quota diagnostic leaked %q: %s", secret, entry.Notice)
+				}
+			}
+		})
+	}
+}
+
+func TestMonthlyQuotaPausesUntilShanghaiNewYearAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 10, 8, 35, 0, china)
+	opens := 0
+	open := func(context.Context, Config) (Conversation, error) {
+		opens++
+		text := "本月额度已耗尽"
+		if opens > 1 {
+			text = "Fixture https://115.com/s/fixture"
+		}
+		return &fakeConversation{messages: []Message{{ID: 11, Text: text}}}, nil
+	}
+	var saved Snapshot
+	var last time.Time
+	e := NewEngine(open)
+	e.now = func() time.Time { return now }
+	e.SetQuotaRecorder(func(_ context.Context, state Snapshot, stamp time.Time) error {
+		saved, last = state, stamp
+		return nil
+	})
+	q := resources.Query{Title: "Fixture", MediaType: "movie"}
+	if _, err := e.Search(ctx, testConfig(), q); !errors.Is(err, resources.MonthlyQuotaExhausted) {
+		t.Fatal(err)
+	}
+	deadline := time.Date(2027, 1, 1, 0, 5, 0, 0, china)
+	if saved.BackoffReason != resources.MonthlyQuotaExhausted || saved.BackoffUntil == nil || !saved.BackoffUntil.Equal(deadline) || saved.Queries != 1 {
+		t.Fatalf("incorrect persisted monthly quota: %+v", saved)
+	}
+	reopened := NewEngine(open)
+	reopened.now = e.now
+	reopened.RestoreQuota(saved, last)
+	for _, stamp := range []time.Time{now, now.AddDate(0, 0, 1), deadline.Add(-time.Second)} {
+		now = stamp
+		if _, err := reopened.Search(ctx, testConfig(), q); !errors.Is(err, resources.MonthlyQuotaExhausted) || opens != 1 {
+			t.Fatalf("monthly lock lifted at %s: err=%v opens=%d", now, err, opens)
+		}
+	}
+	now = deadline
+	if rows, err := reopened.Search(ctx, testConfig(), q); err != nil || len(rows) != 1 || opens != 2 {
+		t.Fatalf("search did not resume at %s: rows=%v err=%v opens=%d", now, rows, err, opens)
+	}
+	if state, _ := reopened.Status(); state.BackoffUntil != nil || state.Queries != 1 {
+		t.Fatalf("wrong quota after resumption: %+v", state)
+	}
+}
+
+func TestObservedRefreshNoticeLocksUntilNextMonthAndCrossesYear(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name         string
+		now          time.Time
+		reply        string
+		wantReason   resources.Code
+		wantDeadline time.Time
+	}{
+		{
+			name:         "production refresh notice in December crosses year",
+			now:          time.Date(2026, 12, 21, 13, 11, 0, 0, china),
+			reply:        "请求次数已用尽，等待刷新！",
+			wantReason:   resources.MonthlyQuotaExhausted,
+			wantDeadline: time.Date(2027, 1, 1, 0, 5, 0, 0, china),
+		},
+		{
+			name:         "production refresh notice mid-year locks until next month",
+			now:          time.Date(2026, 6, 15, 10, 0, 0, 0, china),
+			reply:        "请求次数已用尽，等待刷新！",
+			wantReason:   resources.MonthlyQuotaExhausted,
+			wantDeadline: time.Date(2026, 7, 1, 0, 5, 0, 0, china),
+		},
+		{
+			name:         "explicit today notice stays short 20m backoff",
+			now:          time.Date(2026, 12, 21, 13, 11, 0, 0, china),
+			reply:        "今日请求次数已用尽，等待刷新！",
+			wantReason:   resources.QuotaExhausted,
+			wantDeadline: time.Date(2026, 12, 21, 13, 31, 0, 0, china),
+		},
+		{
+			name:         "explicit next-day notice stays short 20m backoff",
+			now:          time.Date(2026, 12, 21, 13, 11, 0, 0, china),
+			reply:        "查询次数已用尽，次日刷新！",
+			wantReason:   resources.QuotaExhausted,
+			wantDeadline: time.Date(2026, 12, 21, 13, 31, 0, 0, china),
+		},
+		{
+			name:         "temporary retry hint stays short 20m backoff",
+			now:          time.Date(2026, 12, 21, 13, 11, 0, 0, china),
+			reply:        "请求次数已用尽，请稍后再试",
+			wantReason:   resources.QuotaExhausted,
+			wantDeadline: time.Date(2026, 12, 21, 13, 31, 0, 0, china),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := tc.now
+			opens := 0
+			open := func(context.Context, Config) (Conversation, error) {
+				opens++
+				text := tc.reply
+				if opens > 1 {
+					text = "Fixture https://115.com/s/fixture"
+				}
+				return &fakeConversation{messages: []Message{{ID: 11, Text: text}}}, nil
+			}
+			var saved Snapshot
+			var last time.Time
+			e := NewEngine(open)
+			e.now = func() time.Time { return now }
+			e.SetQuotaRecorder(func(_ context.Context, state Snapshot, stamp time.Time) error {
+				saved, last = state, stamp
+				return nil
+			})
+			q := resources.Query{Title: "Fixture", MediaType: "movie"}
+			if _, err := e.Search(ctx, testConfig(), q); !errors.Is(err, tc.wantReason) {
+				t.Fatalf("got err=%v want %s", err, tc.wantReason)
+			}
+			if saved.BackoffReason != tc.wantReason || saved.BackoffUntil == nil || !saved.BackoffUntil.Equal(tc.wantDeadline) {
+				t.Fatalf("saved=%+v want reason=%s until=%s", saved, tc.wantReason, tc.wantDeadline)
+			}
+			reopened := NewEngine(open)
+			reopened.now = func() time.Time { return now }
+			reopened.RestoreQuota(saved, last)
+			now = tc.wantDeadline.Add(-time.Second)
+			if _, err := reopened.Search(ctx, testConfig(), q); !errors.Is(err, tc.wantReason) || opens != 1 {
+				t.Fatalf("lock lifted early: err=%v opens=%d", err, opens)
+			}
+			now = tc.wantDeadline
+			if rows, err := reopened.Search(ctx, testConfig(), q); err != nil || len(rows) != 1 || opens != 2 {
+				t.Fatalf("did not resume at deadline: rows=%v err=%v opens=%d", rows, err, opens)
+			}
+		})
+	}
+}
+
+func TestRemoteQuotaUsesShortProbeAndRestoresFloodWait(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 0, 0, 15, 0, china)
+	opens := 0
+	open := func(context.Context, Config) (Conversation, error) {
+		opens++
+		if opens == 2 {
+			return nil, FloodWait(93 * time.Second)
+		}
+		return &fakeConversation{messages: []Message{{ID: 11, Text: "今日搜索次数已用尽，请明日再试"}}}, nil
+	}
+	e := NewEngine(open)
+	e.now = func() time.Time { return now }
+	q := resources.Query{Title: "Fixture"}
+	if _, err := e.Search(ctx, testConfig(), q); !errors.Is(err, resources.QuotaExhausted) {
+		t.Fatal(err)
+	}
+	state, _ := e.Status()
+	if state.Queries != 1 || state.BackoffUntil == nil || !state.BackoffUntil.Equal(now.Add(20*time.Minute)) {
+		t.Fatalf("expected a 20-minute probe window: %+v", state)
+	}
+	reopened := NewEngine(open)
+	reopened.now = e.now
+	reopened.RestoreQuota(state, now)
+	if _, err := reopened.Search(ctx, testConfig(), q); !errors.Is(err, resources.QuotaExhausted) || opens != 1 {
+		t.Fatalf("restart lost short backoff: err=%v opens=%d", err, opens)
+	}
+	now = *state.BackoffUntil
+	if _, err := reopened.Search(ctx, testConfig(), q); !errors.Is(err, resources.RateLimited) || opens != 2 {
+		t.Fatalf("did not probe on time: err=%v opens=%d", err, opens)
+	}
+	state, _ = reopened.Status()
+	if state.BackoffUntil == nil || !state.BackoffUntil.Equal(now.Add(93*time.Second)) {
+		t.Fatalf("unexpected FloodWait duration: %+v", state)
+	}
+	e.RestoreQuota(state, now)
+	if _, err := e.Search(ctx, testConfig(), q); !errors.Is(err, resources.RateLimited) || opens != 2 {
+		t.Fatalf("restart ignored FloodWait: err=%v opens=%d", err, opens)
+	}
+}
+
+func TestSearchSerialCancellationAndNoSend(t *testing.T) {
 	var opens, live atomic.Int32
 	started := make(chan struct{})
 	wait := make(chan struct{})
@@ -236,7 +493,6 @@ func TestSearchSerialCancellationQuotaAndNoSend(t *testing.T) {
 		}, nil
 	})
 	cfg := testConfig()
-	cfg.DailyLimit = 1
 	q := resources.Query{Title: "Severance", MediaType: "movie"}
 	done := make(chan error, 1)
 	go func() { _, err := e.Search(context.Background(), cfg, q); done <- err }()
@@ -254,10 +510,6 @@ func TestSearchSerialCancellationQuotaAndNoSend(t *testing.T) {
 	if connected || state.Queries != 1 || state.Remaining == nil || *state.Remaining != 4 {
 		t.Fatalf("unexpected quota: %+v", state)
 	}
-	if _, err := e.Search(context.Background(), cfg, q); !errors.Is(err, resources.QuotaExhausted) {
-		t.Fatalf("quota error %v", err)
-	}
-	cfg.DailyLimit = 0
 	for _, title := range []string{"https://115.com/s/x", "115.com/s/x", "/start", "hello\n/start"} {
 		if _, err := e.Search(context.Background(), cfg, resources.Query{Title: title}); !errors.Is(err, resources.NoMatch) {
 			t.Fatalf("unsafe search accepted: %q", title)

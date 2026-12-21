@@ -18,6 +18,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/platform/logx"
 )
 
@@ -107,6 +108,10 @@ func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (ma
 	if !def.Enabled {
 		return nil, ErrPluginDisabled
 	}
+	return searchHDHive(ctx, s.activeHDHiveClient(ctx), req)
+}
+
+func searchHDHive(ctx context.Context, client HDHiveClient, req HDHiveSearchRequest) (map[string]any, error) {
 	if strings.TrimSpace(req.Query) == "" && strings.TrimSpace(req.TMDBID) == "" {
 		return nil, fmt.Errorf("%w: query or tmdb_id is required", ErrInvalidArgument)
 	}
@@ -117,7 +122,6 @@ func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (ma
 	}
 	// Keyword queries must first resolve to a TMDB id. The resolver is optional so
 	// direct-API clients keep their own behaviour.
-	client := s.activeHDHiveClient(ctx)
 	if req.TMDBID == "" {
 		if resolver, ok := client.(HDHiveQueryResolver); ok {
 			candidates, resolveErr := resolver.ResolveQuery(ctx, req.Query)
@@ -234,6 +238,7 @@ func (s *Service) CheckinHDHive(ctx context.Context, req HDHiveCheckinRequest) (
 	if err != nil {
 		return HDHiveCheckinRecord{}, err
 	}
+	s.clearHDHiveInsufficientPoints()
 	s.store.appendLog(ctx, "hdhive", "info", fmt.Sprintf("checkin completed (+%d points)", outcome.PointsEarned))
 	return saved, nil
 }
@@ -281,6 +286,9 @@ func (s *Service) unlockHDHive(ctx context.Context, req HDHiveUnlockRequest) (HD
 	}
 	out, err := client.Unlock(ctx, req)
 	if err != nil {
+		if resources.IsInsufficientPointsError(err) && !errors.Is(err, resources.ErrHDHiveInsufficientPoints) {
+			return HDHiveUnlockRecord{}, "", fmt.Errorf("%w: %s", resources.ErrHDHiveInsufficientPoints, err.Error())
+		}
 		return HDHiveUnlockRecord{}, "", err
 	}
 	if out == nil || !out.Success {

@@ -36,7 +36,10 @@ type fbzSyncConfig struct {
 	NotifyEnabled          bool `json:"notify_enabled"`
 }
 
-const fbzSyncConfigKey = "fbz_request_sync_config"
+const (
+	fbzSyncConfigKey         = "fbz_request_sync_config"
+	fbzPartialSearchCooldown = 20 * time.Minute
+)
 
 func (s *Service) fbzConfig(ctx context.Context) (fbzSyncConfig, error) {
 	cfg := fbzSyncConfig{IntervalMinutes: 2, AutoProcessApproved: true, MaxRequestsPerRun: 5,
@@ -54,19 +57,21 @@ func (c fbzSyncConfig) valid() bool {
 }
 
 type fbzSyncRun struct {
-	Trigger     string    `json:"trigger"`
-	DryRun      bool      `json:"dry_run"`
-	Started     time.Time `json:"started_at"`
-	Finished    time.Time `json:"finished_at"`
-	Synced      int       `json:"synced"`
-	Eligible    int       `json:"eligible"`
-	Transferred int       `json:"transferred"`
-	Fulfilled   int       `json:"fulfilled"`
-	NoResource  int       `json:"no_resource"`
-	Manual      int       `json:"manual_required"`
-	Errors      int       `json:"errors"`
-	Limit       string    `json:"limit,omitempty"`
-	Error       string    `json:"error,omitempty"`
+	hdhiveInsufficientPoints bool
+	Trigger                  string                    `json:"trigger"`
+	DryRun                   bool                      `json:"dry_run"`
+	Started                  time.Time                 `json:"started_at"`
+	Finished                 time.Time                 `json:"finished_at"`
+	Synced                   int                       `json:"synced"`
+	Eligible                 int                       `json:"eligible"`
+	Transferred              int                       `json:"transferred"`
+	Fulfilled                int                       `json:"fulfilled"`
+	NoResource               int                       `json:"no_resource"`
+	Manual                   int                       `json:"manual_required"`
+	Errors                   int                       `json:"errors"`
+	Limit                    string                    `json:"limit,omitempty"`
+	Error                    string                    `json:"error,omitempty"`
+	ProviderIssues           map[string]resources.Code `json:"provider_issues,omitempty"`
 }
 
 const fbzArrivalCapacity = 64
@@ -448,7 +453,8 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 				continue
 			}
 		}
-		if !fbzSearchAllowed(cfg, *st, now) || run.Eligible >= cfg.MaxRequestsPerRun ||
+		// A search limit must not skip inventory checks for later requests.
+		if run.Limit != "" || !fbzSearchAllowed(cfg, *st, now) || run.Eligible >= cfg.MaxRequestsPerRun ||
 			s.fbzTransferAlreadyWaiting(active, *st, missing) {
 			continue
 		}
@@ -462,9 +468,6 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 		}
 		if err := s.searchAndTransferFBZ(ctx, cfg, st, missing, run); err != nil {
 			return nil, err
-		}
-		if run.Limit != "" {
-			break
 		}
 	}
 	return pendingAutoApprove, nil
@@ -612,7 +615,8 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 		router.HDHive = nil
 	}
 	original := *st
-	matched, noMatch, unavailable := false, false, false
+	matched, noMatch, unavailable, insufficientPoints, freeUnavailable := false, false, false, false, false
+	providers := router.OrderedProviders(ctx)
 	for _, season := range missing {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -625,38 +629,119 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 			}
 			searchSeason = 1
 		}
-		result := router.Search(ctx, resources.Query{Automatic: true, AllowPack: true, StopOnLimit: true,
+		query := resources.Query{Automatic: true, AllowPack: true,
 			TMDBID: int(req.TMDBID), MediaType: req.MediaType, Title: req.Title, Season: searchSeason,
-			SeriesID: "fbz-request:" + strconv.FormatInt(req.TMDBID, 10), Limit: 1})
-		for _, reason := range result.Reasons {
-			if reason == resources.RateLimited || reason == resources.QuotaExhausted {
-				run.Limit = string(reason)
+			SeriesID: "fbz-request:" + strconv.FormatInt(req.TMDBID, 10), Limit: 1}
+		var limit resources.Code
+		allBlocked := true
+		for _, provider := range providers {
+			providerQuery := query
+			if provider == resources.HDHive {
+				providerQuery.Limit = 20
 			}
-			noMatch = noMatch || reason == resources.NoMatch
-			unavailable = unavailable || (reason != resources.NoMatch && reason != resources.Disabled && reason != resources.Unauthorized)
-		}
-		if len(result.Items) > 0 {
-			item := result.Items[0]
-			backoff, _ := item["provider_backoff"].(resources.Code)
-			if backoff == resources.RateLimited || backoff == resources.QuotaExhausted {
-				run.Limit = string(backoff)
-			}
-			attempts := original.Attempts
-			if original.TransferTarget != "" {
-				attempts++
-			}
-			confirmed, err := s.transferFBZCandidate(ctx, cfg, st, result.MatchedProvider, item, attempts, run)
-			if err != nil {
+			result := router.SearchProvider(ctx, providerQuery, provider)
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			matched = matched || confirmed
-			if st.LocalStatus == "manual_required" {
-				return nil
+			reason := result.Reasons[provider]
+			if len(result.Items) > 0 {
+				attempts := original.Attempts
+				if original.TransferTarget != "" {
+					attempts++
+				}
+				skippedPaid := false
+				providerMatched := false
+				providerFreeUnavailable := false
+				for _, item := range result.Items {
+					if provider == resources.HDHive && run.hdhiveInsufficientPoints && !resources.HDHiveCandidateFreeOrDirect(item) {
+						skippedPaid = true
+						continue
+					}
+					isFreeHDHive := provider == resources.HDHive && resources.HDHiveCandidateFreeOrDirect(item)
+					confirmed, err := s.transferFBZCandidate(ctx, cfg, st, provider, item, attempts, run)
+					if st.LocalStatus == "manual_required" {
+						return err
+					}
+					if provider == resources.HDHive && (errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints)) {
+						run.hdhiveInsufficientPoints = true
+						skippedPaid = true
+						if reason == "" || reason == resources.NoMatch {
+							reason = resources.InsufficientPoints
+						}
+						continue
+					}
+					if err != nil {
+						reason = resources.Reason(err)
+						if confirmed || !reason.IsThrottle() {
+							return err
+						}
+						if isFreeHDHive {
+							providerFreeUnavailable = true
+						}
+						break
+					}
+					if confirmed {
+						allBlocked, matched, providerMatched = false, true, true
+						break
+					}
+					if isFreeHDHive {
+						providerFreeUnavailable = true
+						if reason == "" || reason == resources.NoMatch || reason == resources.InsufficientPoints {
+							reason = resources.Failed
+						}
+					}
+					if backoff, _ := item["provider_backoff"].(resources.Code); backoff.IsThrottle() && reason == "" {
+						reason = backoff
+					}
+					if provider != resources.HDHive {
+						break
+					}
+				}
+				if providerMatched {
+					if skippedPaid && provider == resources.HDHive {
+						if run.ProviderIssues == nil {
+							run.ProviderIssues = make(map[string]resources.Code)
+						}
+						run.ProviderIssues[provider] = resources.InsufficientPoints
+					}
+					break
+				}
+				if providerFreeUnavailable {
+					freeUnavailable = true
+				}
+				if skippedPaid && !providerFreeUnavailable && (reason == "" || reason == resources.NoMatch) {
+					reason = resources.InsufficientPoints
+				}
 			}
+			if reason == resources.InsufficientPoints {
+				if provider == resources.HDHive {
+					run.hdhiveInsufficientPoints = true
+				}
+				insufficientPoints = true
+			}
+			if reason != "" && reason != resources.NoMatch {
+				if run.ProviderIssues == nil {
+					run.ProviderIssues = make(map[string]resources.Code)
+				}
+				run.ProviderIssues[provider] = reason
+			}
+			if reason.IsThrottle() && limit == "" {
+				limit = reason
+			}
+			// A failed lookup or balance shortage can be title-specific. Only provider-wide blocks pause the batch.
+			allBlocked = allBlocked && (reason.IsThrottle() || reason == resources.Disabled || reason == resources.Unauthorized)
+			noMatch = noMatch || reason == resources.NoMatch
+			unavailable = unavailable || (reason != resources.NoMatch && reason != resources.Disabled && reason != resources.Unauthorized && reason != resources.InsufficientPoints)
+		}
+		if allBlocked && limit != "" {
+			run.Limit = string(limit)
 		}
 		if run.Limit != "" {
 			previous := st.LastError
 			st.LastError = run.Limit
+			if freeUnavailable {
+				st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(fbzPartialSearchCooldown))
+			}
 			if err := s.saveFBZResult(ctx, st); err != nil {
 				return err
 			}
@@ -666,7 +751,22 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 			return nil
 		}
 	}
-	if !matched && noMatch && !unavailable {
+	if !matched && unavailable && (noMatch || insufficientPoints || freeUnavailable) {
+		// Retry incomplete searches soon and leave room for other requests in the next run.
+		st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(fbzPartialSearchCooldown))
+		st.LastError = "部分资源源暂不可用，稍后重试"
+		return s.saveFBZResult(ctx, st)
+	}
+	if !matched && insufficientPoints {
+		cooldownHours := min(cfg.NoResourceBackoffHours, 4)
+		if cooldownHours <= 0 {
+			cooldownHours = 4
+		}
+		st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(time.Duration(cooldownHours) * time.Hour))
+		st.LastError = "影巢积分不足，已跳过付费资源"
+		return s.saveFBZResult(ctx, st)
+	}
+	if !matched && noMatch {
 		st.LocalStatus = "no_resource"
 		st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(time.Duration(cfg.NoResourceBackoffHours) * time.Hour))
 		st.LastError = "未找到可转存资源"
@@ -711,10 +811,18 @@ func (s *Service) transferFBZCandidate(ctx context.Context, cfg fbzSyncConfig, s
 	}
 	receipt, err := transfer()
 	switch {
-	case errors.Is(err, resources.RateLimited), errors.Is(err, resources.QuotaExhausted):
-		run.Limit = string(resources.Reason(err))
+	case provider == resources.HDHive && (errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints)):
 		*st = before
-		return false, s.saveFBZResult(ctx, st)
+		if restoreErr := s.saveFBZResult(ctx, st); restoreErr != nil {
+			return false, restoreErr
+		}
+		return false, resources.ErrHDHiveInsufficientPoints
+	case resources.Reason(err).IsThrottle():
+		*st = before
+		if restoreErr := s.saveFBZResult(ctx, st); restoreErr != nil {
+			return false, restoreErr
+		}
+		return false, err
 	case errors.Is(err, resources.ErrTransferNotStarted), errors.Is(err, resources.PointsExceeded), receipt["dry_run"] == true:
 		*st = before
 		return false, s.saveFBZResult(ctx, st)

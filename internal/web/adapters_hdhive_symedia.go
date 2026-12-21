@@ -7,14 +7,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/platform/logx"
 )
+
+const symediaIngestPath = "/api/v1/open/ingest"
 
 // SymediaHDHiveConfig describes one Symedia connection and optional internal login.
 type SymediaHDHiveConfig struct {
@@ -32,6 +39,7 @@ type SymediaHDHiveConfig struct {
 // enables account details and checkins.
 type SymediaHDHiveAdapter struct {
 	configFn        func(ctx context.Context) SymediaHDHiveConfig
+	logger          *logx.Logger
 	loginMu         sync.Mutex // Serialize login exchanges without blocking config changes.
 	authMu          sync.Mutex
 	loginKey        symediaLoginKey
@@ -45,8 +53,12 @@ func NewSymediaHDHiveAdapter(configFn func(ctx context.Context) SymediaHDHiveCon
 	return &SymediaHDHiveAdapter{configFn: configFn}
 }
 
+// SetLogger wires diagnostics before the adapter is published to callers.
+func (a *SymediaHDHiveAdapter) SetLogger(logger *logx.Logger) { a.logger = logger }
+
 var (
 	_ plugins.HDHiveClient                 = (*SymediaHDHiveAdapter)(nil)
+	_ plugins.HDHive115Ingester            = (*SymediaHDHiveAdapter)(nil)
 	_ plugins.HDHiveAccountProvider        = (*SymediaHDHiveAdapter)(nil)
 	_ plugins.HDHiveAuthorizationProvider  = (*SymediaHDHiveAdapter)(nil)
 	_ plugins.HDHiveCheckinHistoryProvider = (*SymediaHDHiveAdapter)(nil)
@@ -104,20 +116,28 @@ func (a *SymediaHDHiveAdapter) httpClient(cfg SymediaHDHiveConfig) *http.Client 
 }
 
 func (a *SymediaHDHiveAdapter) doJSON(ctx context.Context, cfg SymediaHDHiveConfig, method, path string, body any) (map[string]any, error) {
+	out, _, err := a.doJSONResponse(ctx, cfg, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (a *SymediaHDHiveAdapter) doJSONResponse(ctx context.Context, cfg SymediaHDHiveConfig, method, path string, body any) (map[string]any, int, error) {
 	if cfg.BaseURL == "" || cfg.APIKey == "" {
-		return nil, errors.New("symedia: base url or api key is not configured")
+		return nil, 0, errors.New("symedia: base url or api key is not configured")
 	}
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, cfg.BaseURL+path, reader)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-API-Key", cfg.APIKey)
@@ -126,17 +146,23 @@ func (a *SymediaHDHiveAdapter) doJSON(ctx context.Context, cfg SymediaHDHiveConf
 	}
 	resp, err := a.httpClient(cfg).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("symedia: %s %s: %w", method, path, err)
+		return nil, 0, fmt.Errorf("symedia: %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
+	if path == symediaIngestPath && resp.StatusCode == http.StatusAccepted {
+		return nil, resp.StatusCode, errors.New("Symedia has accepted the request without confirming the transfer")
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, fmt.Errorf("symedia: read response: %w", err)
+		return nil, resp.StatusCode, fmt.Errorf("symedia: read response: %w", err)
 	}
 	var out map[string]any
 	if len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, &out); err != nil {
-			return nil, fmt.Errorf("symedia: decode response: %w", err)
+			if resp.StatusCode == http.StatusPaymentRequired || resources.IsInsufficientPointsText(string(data)) {
+				return nil, resp.StatusCode, fmt.Errorf("symedia: %s %s: status %d: %w", method, path, resp.StatusCode, resources.ErrHDHiveInsufficientPoints)
+			}
+			return nil, resp.StatusCode, fmt.Errorf("symedia: decode response: %w", err)
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -147,16 +173,16 @@ func (a *SymediaHDHiveAdapter) doJSON(ctx context.Context, cfg SymediaHDHiveConf
 		if len(msg) > 240 {
 			msg = msg[:240]
 		}
-		return nil, fmt.Errorf("symedia: %s %s: status %d%s", method, path, resp.StatusCode, symediaErrSuffix(msg))
+		return out, resp.StatusCode, fmt.Errorf("symedia: %s %s: status %d%s", method, path, resp.StatusCode, symediaErrSuffix(msg))
 	}
 	if ok, present := out["ok"].(bool); present && !ok {
 		msg := symediaEnvelopeMessage(out)
 		if msg == "" {
 			msg = "request failed"
 		}
-		return nil, fmt.Errorf("symedia: %s %s: %s", method, path, msg)
+		return out, resp.StatusCode, fmt.Errorf("symedia: %s %s: %s", method, path, msg)
 	}
-	return out, nil
+	return out, resp.StatusCode, nil
 }
 
 func symediaErrSuffix(msg string) string {
@@ -259,6 +285,9 @@ func symediaExtractItems(data map[string]any) []plugins.HDHiveSearchItem {
 			Unlocked:    symediaFirstBool(m, "is_unlocked", "unlocked", "already_unlocked"),
 			SourceGroup: symediaFirstString(m, "source_group", "remark", "group", "source"),
 			Raw:         m,
+		}
+		if item.Slug == "" {
+			_, item.Slug = resources.HDHive115Resource(m, "")
 		}
 		if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Slug) == "" {
 			continue
@@ -468,4 +497,256 @@ func symediaInferAuthorized(info, data map[string]any) bool {
 
 func (a *SymediaHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
 	return nil, errors.New("Symedia Open API 暂不支持按 slug 解锁，请在影巢资源中心切换回 CMS 或前往 Symedia 转存")
+}
+
+func (a *SymediaHDHiveAdapter) IngestHDHive115(ctx context.Context, resourceURL string) error {
+	slug := resources.HDHive115Slug(resourceURL)
+	cfg := a.load(ctx)
+	if slug == "" || cfg.BaseURL == "" || cfg.APIKey == "" || ctx.Err() != nil {
+		return resources.ErrTransferNotStarted
+	}
+	text := "https://re0.me/resource/115/" + slug
+	out, status, err := a.doJSONResponse(ctx, cfg, http.MethodPost, symediaIngestPath, map[string]string{"text": text})
+	confirmed, receiptFailed := symediaIngestReceipt(out, false)
+	insufficientSignal := symediaIsInsufficientPoints(status, out, err)
+	hasFailureSignal := err != nil || (out["ok"] != true && out["success"] != true) || receiptFailed || insufficientSignal
+	hasSubmissionEvidence := confirmed || symediaIngestHasSubmissionEvidence(out, 0)
+	if hasFailureSignal || !confirmed {
+		if insufficientSignal && !hasSubmissionEvidence {
+			return resources.ErrHDHiveInsufficientPoints
+		}
+		if status == http.StatusOK && (!confirmed || hasFailureSignal) && a.logger != nil {
+			a.logUnconfirmedIngest(ctx, cfg, out)
+		}
+		// An HTTP error, conflicting receipt, or incomplete receipt may follow an unlock.
+		// Preserve the caller's reservation, and keep upstream payloads out of error messages.
+		return errors.New("Symedia 未确认 115 转存成功")
+	}
+	return nil
+}
+
+func symediaIsInsufficientPoints(status int, out map[string]any, err error) bool {
+	if status == http.StatusPaymentRequired {
+		return true
+	}
+	if out != nil {
+		return resources.IsInsufficientPointsValue(symediaSanitizeSubmittedSummary(out))
+	}
+	return resources.IsInsufficientPointsError(err)
+}
+
+// symediaSanitizeSubmittedSummary strips the destination folder name inside a
+// strictly matched "已提交 115_share 转存到「...」" receipt template so a folder
+// titled e.g. "余额不足" is not mistaken for an insufficient-points error, while
+// preserving all error/code/status fields intact.
+func symediaSanitizeSubmittedSummary(out map[string]any) map[string]any {
+	cleaned := make(map[string]any, len(out))
+	for k, v := range out {
+		switch val := v.(type) {
+		case string:
+			if symedia115Submitted.MatchString(strings.TrimSpace(val)) {
+				cleaned[k] = "已提交 115_share 转存"
+				continue
+			}
+		case map[string]any:
+			if k == "data" {
+				cleaned[k] = symediaSanitizeSubmittedSummary(val)
+				continue
+			}
+		}
+		cleaned[k] = v
+	}
+	return cleaned
+}
+
+var symediaSubmittedHint = regexp.MustCompile(`已提交[^\r\n]{0,24}(?:转存|保存)`)
+
+// symediaIngestHasSubmissionEvidence reports whether the response carries any
+// submission or transfer evidence (such as status=submitted/transferred/processing,
+// resolved_type=115_share, positive transfer counts including succeeded>0,
+// target_folder, or submitted summary messages). Conflicting receipts with both
+// submission evidence and an error/insufficient-points signal must return an
+// unconfirmed error (manual_required), never success and never retryable
+// insufficient points.
+func symediaIngestHasSubmissionEvidence(value any, depth int) bool {
+	if value == nil || depth > 8 {
+		return false
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		if strings.EqualFold(symediaFirstString(v, "resolved_type"), "115_share") {
+			return true
+		}
+		if (depth > 0 && v["success"] == true) || v["transferred"] == true || v["succeeded"] == true || v["submitted"] == true || v["dispatched"] == true || v["accepted"] == true {
+			return true
+		}
+		for _, key := range []string{"success_count", "saved_count", "transferred_count", "succeeded"} {
+			if symediaFirstInt(v, key) > 0 {
+				return true
+			}
+		}
+		for _, key := range []string{"target_folder", "target_cid", "save_path", "file_id", "pick_code"} {
+			if symediaFirstString(v, key) != "" {
+				return true
+			}
+		}
+		switch strings.ToLower(symediaFirstString(v, "status")) {
+		case "submitted", "accepted", "dispatched", "queued", "processing", "pending",
+			"transferred", "succeeded", "success", "已提交", "处理中", "已转存", "转存成功", "成功":
+			return true
+		}
+		for _, key := range []string{"summary", "message", "msg", "detail"} {
+			if text, ok := v[key].(string); ok && symediaTransferStageHint(text) {
+				return true
+			}
+		}
+		for _, key := range []string{"data", "raw_result", "result", "results", "items"} {
+			if symediaIngestHasSubmissionEvidence(v[key], depth+1) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if symediaIngestHasSubmissionEvidence(item, depth+1) {
+				return true
+			}
+		}
+	case string:
+		return symediaTransferStageHint(v)
+	}
+	return false
+}
+
+func symediaTransferStageHint(text string) bool {
+	if confirmed, _ := symediaIngestMessageReceipt(text); confirmed {
+		return true
+	}
+	return strings.Contains(text, "已提交 115_share") ||
+		strings.Contains(text, "115转存任务") ||
+		strings.Contains(text, "目标cid=") ||
+		symediaSubmittedHint.MatchString(text) ||
+		symediaTransferSuccess.MatchString(text)
+}
+
+func (a *SymediaHDHiveAdapter) logUnconfirmedIngest(ctx context.Context, cfg SymediaHDHiveConfig, out map[string]any) {
+	data, _ := out["data"].(map[string]any)
+	safe := func(value string) string {
+		return logx.UpstreamExcerpt(value, 160, cfg.APIKey, cfg.Username, cfg.Password)
+	}
+	keys := func(fields map[string]any) []string {
+		names := make([]string, 0, len(fields))
+		for key := range fields {
+			names = append(names, safe(key))
+		}
+		slices.Sort(names)
+		return names[:min(len(names), 32)]
+	}
+	status := symediaFirstString(data, "status")
+	if status == "" {
+		status = symediaFirstString(out, "status")
+	}
+	message := symediaEnvelopeMessage(out)
+	a.logger.WarnContext(ctx, "Symedia ingest returned no confirmed transfer",
+		"response_keys", keys(out), "data_keys", keys(data), "status", safe(status), "message", safe(message))
+}
+
+var (
+	symediaTransferSuccess = regexp.MustCompile(`(?:^|[\s，。；：:])(?:115\s*)?(?:转存|保存)成功(?:$|[\s，。；：:!！,，])`)
+	symedia115Submitted    = regexp.MustCompile(`^已提交\s+115_share\s+转存到「[^「」\r\n]+」(?:（消耗\s+[0-9]+\s+积分）)?$`)
+	symediaSuccessTally    = regexp.MustCompile(`成功\s*[=:：]\s*([0-9]+)`)
+	symediaFailureTally    = regexp.MustCompile(`失败\s*[=:：]\s*([0-9]+)`)
+	symediaNoSkips         = regexp.MustCompile(`跳过\s*[=:：]\s*0+\b`)
+	symediaTransferFailure = regexp.MustCompile(`转存失败|保存失败|未(?:能|成功)?转存|转存未(?:完成|成功)|未(?:能)?(?:确认|完成).*转存|跳过|部分失败`)
+)
+
+// The Open API envelope reports request success. Require a separate transfer
+// confirmation and let any explicit failure or empty result list override it.
+func symediaIngestReceipt(value any, nested bool) (confirmed, failed bool) {
+	switch data := value.(type) {
+	case map[string]any:
+		if data["ok"] == false || data["success"] == false || data["transferred"] == false || data["succeeded"] == false || data["failed"] == true ||
+			data["skipped"] == true || symediaFirstInt(data, "failed_count") > 0 || symediaFirstInt(data, "failed") > 0 ||
+			symediaFirstInt(data, "skipped_count") > 0 || symediaFirstString(data, "error") != "" {
+			return false, true
+		}
+		confirmed = (nested && data["success"] == true) || data["transferred"] == true || data["succeeded"] == true
+		for _, key := range []string{"success_count", "saved_count", "transferred_count", "succeeded", "count"} {
+			var count float64
+			switch value := data[key].(type) {
+			case float64:
+				count = value
+			case string:
+				n, err := strconv.Atoi(strings.TrimSpace(value))
+				if err != nil {
+					continue
+				}
+				count = float64(n)
+			default:
+				continue
+			}
+			if count <= 0 {
+				return false, true
+			}
+			confirmed = confirmed || (key != "count" && count == math.Trunc(count))
+		}
+		switch strings.ToLower(symediaFirstString(data, "status")) {
+		case "failed", "failure", "error", "partial_failure", "skipped", "pending", "queued", "processing", "submitted", "accepted", "dispatched", "失败", "跳过", "处理中", "已提交":
+			return false, true
+		case "success", "succeeded", "transferred", "转存成功", "已转存", "成功":
+			confirmed = true
+		}
+		for _, key := range []string{"message", "summary", "msg", "detail"} {
+			message, _ := data[key].(string)
+			messageConfirmed, messageFailed := symediaIngestMessageReceipt(message)
+			if messageFailed {
+				return false, true
+			}
+			confirmed = confirmed || messageConfirmed
+		}
+		for _, key := range []string{"data", "raw_result", "result", "results", "items"} {
+			childConfirmed, childFailed := symediaIngestReceipt(data[key], true)
+			if childFailed {
+				return false, true
+			}
+			confirmed = confirmed || childConfirmed
+		}
+	case []any:
+		if len(data) == 0 {
+			return false, true
+		}
+		for _, row := range data {
+			childConfirmed, childFailed := symediaIngestReceipt(row, nested)
+			if childFailed {
+				return false, true
+			}
+			confirmed = confirmed || childConfirmed
+		}
+	case string:
+		return symediaIngestMessageReceipt(data)
+	}
+	return confirmed, false
+}
+
+func symediaIngestMessageReceipt(message string) (confirmed, failed bool) {
+	message = strings.TrimSpace(message)
+	switch strings.ToLower(message) {
+	case "failed", "failure", "error", "skipped":
+		return false, true
+	}
+	if symediaTransferFailure.MatchString(symediaNoSkips.ReplaceAllString(message, "")) {
+		return false, true
+	}
+	if match := symediaFailureTally.FindStringSubmatch(message); len(match) > 0 && strings.TrimLeft(match[1], "0") != "" {
+		return false, true
+	}
+	if !strings.Contains(message, "转存") && !strings.Contains(message, "保存") {
+		return false, false
+	}
+	if match := symediaSuccessTally.FindStringSubmatch(message); len(match) > 0 {
+		if strings.TrimLeft(match[1], "0") == "" {
+			return false, true
+		}
+		return true, false
+	}
+	return symediaTransferSuccess.MatchString(message) || symedia115Submitted.MatchString(message), false
 }

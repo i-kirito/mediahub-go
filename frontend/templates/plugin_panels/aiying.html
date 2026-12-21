@@ -14,7 +14,7 @@
                     <h3 id="aiying-panel-title" class="text-[16px] font-black text-gray-800 dark:text-gray-100 truncate">爱影资源中心</h3>
                     <span id="aiying-header-badge" class="aiying-settings-chip">读取中</span>
                 </div>
-                <p data-aiying-status class="text-[10.5px] text-gray-400 truncate mt-0.5" aria-live="polite">Telegram 搜片 · 115 / ED2K 资源 · 每日配额保护</p>
+                <p data-aiying-status class="text-[10.5px] text-gray-400 truncate mt-0.5" aria-live="polite">Telegram 搜片 · 115 / ED2K 资源</p>
             </div>
             <button type="button" data-aiying-refresh class="ml-auto min-w-10 h-10 px-3 flex items-center justify-center rounded-xl text-gray-400 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 transition-colors" title="刷新爱影状态">
                 <i class="fa-solid fa-rotate"></i>
@@ -194,7 +194,7 @@
                                 <span id="aiying-cfg-bot-chip" class="aiying-settings-chip"><i class="fa-solid fa-robot"></i>@ayclub_bot</span>
                                 <span id="aiying-cfg-interval-chip" class="aiying-settings-chip"><i class="fa-solid fa-clock"></i>间隔 5s</span>
                             </div>
-                            <p class="text-[10.5px] text-gray-500 dark:text-gray-400 mt-1.5 leading-relaxed">Telegram API 凭据、代理策略、搜索频率与每日额度集中配置，保存后立即生效。</p>
+                            <p class="text-[10.5px] text-gray-500 dark:text-gray-400 mt-1.5 leading-relaxed">设置 Telegram API 凭据、代理和搜索间隔，保存后立即生效。</p>
                         </div>
                     </div>
                 </div>
@@ -236,7 +236,7 @@
                                 <div class="aiying-setting-icon is-amber"><i class="fa-solid fa-gauge-high"></i></div>
                                 <div class="min-w-0 flex-1">
                                     <h5 class="aiying-setting-title">搜索速率与配额</h5>
-                                    <p class="aiying-setting-sub">控制翻页深度、请求间隔与每日上限，避免触发限流。</p>
+                                    <p class="aiying-setting-sub">控制翻页深度与请求间隔，今日搜索次数仅用于统计。</p>
                                 </div>
                             </div>
                             <div class="grid grid-cols-2 gap-3">
@@ -251,10 +251,6 @@
                                 <label class="aiying-field">
                                     <span class="aiying-field-label">搜索间隔（秒）</span>
                                     <input type="number" min="1" max="300" name="min_interval_seconds" class="aiying-input">
-                                </label>
-                                <label class="aiying-field">
-                                    <span class="aiying-field-label">每日搜索上限</span>
-                                    <input type="number" min="0" max="100000" name="daily_quota_limit" placeholder="0 表示仅统计" class="aiying-input">
                                 </label>
                             </div>
                         </div>

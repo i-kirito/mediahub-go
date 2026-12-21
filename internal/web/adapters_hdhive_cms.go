@@ -2,10 +2,14 @@ package web
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cms"
 	"mediahub-go/internal/gateway/tmdb"
 )
@@ -111,6 +115,16 @@ func (a *CMSHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockR
 	}
 	resp, err := a.cms.HDHiveProxy(ctx, "unlock", map[string]any{"slug": slug})
 	if err != nil {
+		if isCMSInsufficientPointsErr(err) {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
+		var apiErr *cms.APIError
+		if errors.As(err, &apiErr) {
+			return nil, fmt.Errorf("CMS 影巢代理返回 HTTP %d", apiErr.StatusCode)
+		}
+		return nil, err
+	}
+	if err := validateCMSUnlockResponse(resp); err != nil {
 		return nil, err
 	}
 	out := &plugins.HDHiveUnlockOutcome{Success: true, Message: hdhiveStr(resp, "message")}
@@ -227,6 +241,9 @@ func hdhiveInt(m map[string]any, keys ...string) int {
 		case int64:
 			return int(v)
 		case float64:
+			if v > 0 && v < 1 {
+				return 1
+			}
 			return int(v)
 		}
 	}
@@ -240,4 +257,67 @@ func hdhiveBool(m map[string]any, keys ...string) bool {
 		}
 	}
 	return false
+}
+
+func validateCMSUnlockResponse(resp map[string]any) error {
+	if resp == nil {
+		return errors.New("CMS 影巢代理未返回有效数据")
+	}
+	failed := false
+	if v, exists := resp["success"].(bool); exists && !v {
+		failed = true
+	}
+	if v, exists := resp["ok"].(bool); exists && !v {
+		failed = true
+	}
+	if data, ok := resp["data"].(map[string]any); ok {
+		if v, exists := data["success"].(bool); exists && !v {
+			failed = true
+		}
+		if v, exists := data["ok"].(bool); exists && !v {
+			failed = true
+		}
+		if errStr, ok := data["error"].(string); ok && strings.TrimSpace(errStr) != "" {
+			failed = true
+		}
+		if errMap, ok := data["error"].(map[string]any); ok && len(errMap) > 0 {
+			failed = true
+		}
+		if resources.IsInsufficientPointsValue(data) {
+			return resources.ErrHDHiveInsufficientPoints
+		}
+	}
+	if resources.IsInsufficientPointsValue(resp) {
+		return resources.ErrHDHiveInsufficientPoints
+	}
+	if failed {
+		return errors.New("CMS 影巢代理未确认解锁成功")
+	}
+	return nil
+}
+
+func isCMSInsufficientPointsErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, cms.ErrInsufficientPoints) || errors.Is(err, resources.ErrHDHiveInsufficientPoints) || errors.Is(err, resources.InsufficientPoints) {
+		return true
+	}
+	var apiErr *cms.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.StatusCode == http.StatusPaymentRequired {
+			return true
+		}
+		trimmed := strings.TrimSpace(apiErr.Message)
+		if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+			var parsed any
+			if json.Unmarshal([]byte(trimmed), &parsed) == nil {
+				return resources.IsInsufficientPointsValue(parsed)
+			}
+			// Malformed or truncated JSON: do not fall back to broad full-text scan.
+			return false
+		}
+		return resources.IsInsufficientPointsText(trimmed)
+	}
+	return resources.IsInsufficientPointsError(err)
 }

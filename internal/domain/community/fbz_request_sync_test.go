@@ -433,7 +433,7 @@ func TestFBZRequestSyncAlreadyInLibraryUsesNoSearch(t *testing.T) {
 }
 
 func TestFBZRequestSyncProviderLimitsAndDryRun(t *testing.T) {
-	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.RateLimited, resources.Disabled, resources.NoMatch} {
+	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.MonthlyQuotaExhausted, resources.RateLimited, resources.Disabled, resources.NoMatch} {
 		t.Run(string(reason), func(t *testing.T) {
 			s, f, _ := newFBZSyncFixture(t)
 			f.requests = []emby.FBZRequest{fbzMovie("a", "approved", 1), fbzMovie("b", "approved", 2)}
@@ -465,7 +465,7 @@ func TestFBZRequestSyncProviderLimitsAndDryRun(t *testing.T) {
 			run := runFBZFixture(t, s, false)
 			st := fbzState(t, s, "a")
 			switch reason {
-			case resources.QuotaExhausted, resources.RateLimited:
+			case resources.QuotaExhausted, resources.MonthlyQuotaExhausted, resources.RateLimited:
 				if run.Limit != string(reason) || searches != 1 || st.CooldownUntil != "" {
 					t.Fatalf("run=%+v searches=%d state=%+v", run, searches, st)
 				}
@@ -481,6 +481,112 @@ func TestFBZRequestSyncProviderLimitsAndDryRun(t *testing.T) {
 				if searches != 2 {
 					t.Fatalf("searched again during no-resource cooldown: %d", searches)
 				}
+			}
+		})
+	}
+}
+
+func TestFBZRequestSyncFallsBackAndReconcilesDespiteLimits(t *testing.T) {
+	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.RateLimited, resources.Failed} {
+		t.Run(string(reason), func(t *testing.T) {
+			s, f, _ := newFBZSyncFixture(t)
+			f.requests = []emby.FBZRequest{fbzMovie("a", "approved", 1), fbzMovie("b", "approved", 2)}
+			var hiveLimit, arrived bool
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				Order: func(context.Context) string { return "aiying_then_hdhive" },
+				Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+					return nil, reason
+				},
+				HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+					if hiveLimit {
+						return nil, resources.RateLimited
+					}
+					return []map[string]any{{"slug": "hive_fixture", "pan_type": "115"}}, nil
+				},
+			}, nil)
+			s.AttachFBZRequestSync(f, func(context.Context, map[string]any) (map[string]any, error) {
+				return map[string]any{"transferred": true}, nil
+			}, nil, nil, nil)
+			f.inventory = func(_ context.Context, req emby.FBZRequest) ([]int, error) {
+				if req.ID == "b" && arrived {
+					return nil, nil
+				}
+				return []int{0}, nil
+			}
+			if run := runFBZFixture(t, s, false); run.Limit != "" || run.Transferred != 2 {
+				t.Fatal(run)
+			}
+			if st := fbzState(t, s, "b"); st.LocalStatus != "waiting_library" || st.MatchedProvider != resources.HDHive {
+				t.Fatal(st)
+			}
+			// A new request hits limits before the existing waiting request's inventory check.
+			f.requests[0] = fbzMovie("new", "approved", 3)
+			hiveLimit, arrived = true, true
+			if run := runFBZFixture(t, s, false); (run.Limit != "") != reason.IsThrottle() || run.Transferred != 0 || run.Fulfilled != 1 {
+				t.Fatal(run)
+			}
+			if st := fbzState(t, s, "b"); st.LocalStatus != "fulfilled" {
+				t.Fatal(st)
+			}
+		})
+	}
+}
+
+func TestFBZRequestSyncPartialSearchCooldownMakesRoomForLaterRequests(t *testing.T) {
+	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.MonthlyQuotaExhausted, resources.Failed} {
+		t.Run(string(reason), func(t *testing.T) {
+			s, f, now := newFBZSyncFixture(t)
+			ctx := context.Background()
+			cfg, err := s.fbzConfig(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.MaxRequestsPerRun = 1
+			if err := s.setKVJSON(ctx, fbzSyncConfigKey, cfg); err != nil {
+				t.Fatal(err)
+			}
+			f.requests = []emby.FBZRequest{fbzMovie("first", "approved", 1), fbzMovie("later", "approved", 2)}
+			var searched []int
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				Order: func(context.Context) string { return "aiying_then_hdhive" },
+				Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+					return nil, reason
+				},
+				HDHive: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+					searched = append(searched, q.TMDBID)
+					if q.TMDBID == 1 {
+						return nil, resources.NoMatch
+					}
+					return []map[string]any{{"slug": "hive_fixture", "pan_type": "115"}}, nil
+				},
+			}, nil)
+			s.AttachFBZRequestSync(f, func(context.Context, map[string]any) (map[string]any, error) {
+				return map[string]any{"transferred": true}, nil
+			}, nil, nil, nil)
+
+			deadline := now.Add(20 * time.Minute)
+			if run := runFBZFixture(t, s, false); run.Eligible != 1 || run.Limit != "" || run.NoResource != 0 || !reflect.DeepEqual(searched, []int{1}) {
+				t.Fatalf("first run=%+v searches=%v", run, searched)
+			}
+			if st := fbzState(t, s, "first"); st.CooldownUntil != formatSQLiteTime(deadline) || st.LocalStatus != "synced" || st.Attempts != 0 {
+				t.Fatalf("partial search state=%+v", st)
+			}
+
+			*now = now.Add(2 * time.Minute)
+			if run := runFBZFixture(t, s, false); run.Transferred != 1 || !reflect.DeepEqual(searched, []int{1, 2}) {
+				t.Fatalf("second run=%+v searches=%v", run, searched)
+			}
+			if st := fbzState(t, s, "later"); st.LocalStatus != "waiting_library" || st.MatchedProvider != resources.HDHive {
+				t.Fatalf("later request state=%+v", st)
+			}
+
+			*now = deadline.Add(-time.Second)
+			if run := runFBZFixture(t, s, false); run.Eligible != 0 || len(searched) != 2 {
+				t.Fatalf("searched during cooldown: run=%+v searches=%v", run, searched)
+			}
+			*now = deadline
+			if run := runFBZFixture(t, s, false); run.Eligible != 1 || !reflect.DeepEqual(searched, []int{1, 2, 1}) {
+				t.Fatalf("did not retry after cooldown: run=%+v searches=%v", run, searched)
 			}
 		})
 	}
@@ -895,6 +1001,233 @@ func TestFBZWebhookAndPeriodicFulfillSkipWhenLiveStatusAlreadyFulfilled(t *testi
 		st := fbzState(t, s, "leon-e2e")
 		if st.FBZStatus != "fulfilled" || st.LocalStatus != "fulfilled" {
 			t.Fatalf("e2e arrival ticket did not converge: %+v", st)
+		}
+	})
+}
+
+func TestFBZRequestSyncInsufficientPointsSkipsPaidAllowsFreeAndAvoidsManual(t *testing.T) {
+	s, f, now := newFBZSyncFixture(t)
+	f.requests = []emby.FBZRequest{
+		fbzMovie("paid-then-free", "approved", 101),
+		fbzMovie("paid-only", "approved", 102),
+	}
+	var attempted []string
+	var notices []string
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "hdhive_only" },
+		HDHive: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+			if q.TMDBID == 101 {
+				return []map[string]any{
+					{"slug": "paid-1", "pan_type": "115", "unlock_points": 4, "unlock_points_known": true},
+					{"slug": "paid-2", "pan_type": "115", "unlock_points": 8, "unlock_points_known": true},
+					{"slug": "unknown-1", "pan_type": "115", "unlock_points": 0, "unlock_points_known": false},
+					{"slug": "free-1", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+				}, nil
+			}
+			return []map[string]any{
+				{"slug": "paid-3", "pan_type": "115", "unlock_points": 5, "unlock_points_known": true},
+			}, nil
+		},
+	}, nil)
+	allowRetry := false
+	s.AttachFBZRequestSync(f, func(_ context.Context, item map[string]any) (map[string]any, error) {
+		slug, _ := item["slug"].(string)
+		attempted = append(attempted, slug)
+		if slug == "paid-1" || (allowRetry && slug == "paid-3") {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
+		if slug == "free-1" {
+			return map[string]any{"transferred": true, "target_cid": "42"}, nil
+		}
+		t.Fatalf("unexpected paid transfer attempt for %q", slug)
+		return nil, nil
+	}, nil, nil, func(_ context.Context, msg string) error {
+		notices = append(notices, msg)
+		return nil
+	})
+
+	run := runFBZFixture(t, s, false)
+	if run.Transferred != 1 || run.Manual != 0 || run.Limit != "" ||
+		run.ProviderIssues[resources.HDHive] != resources.InsufficientPoints {
+		t.Fatalf("unexpected run=%+v", run)
+	}
+	if !reflect.DeepEqual(attempted, []string{"paid-1", "free-1"}) {
+		t.Fatalf("attempted=%v want [paid-1 free-1]", attempted)
+	}
+	stFree := fbzState(t, s, "paid-then-free")
+	if stFree.LocalStatus != "waiting_library" || stFree.MatchedProvider != resources.HDHive {
+		t.Fatalf("paid-then-free state=%+v", stFree)
+	}
+	stPaid := fbzState(t, s, "paid-only")
+	if stPaid.LocalStatus == "manual_required" || stPaid.LocalStatus == "processing" ||
+		stPaid.LastError != "影巢积分不足，已跳过付费资源" ||
+		stPaid.CooldownUntil != formatSQLiteTime(now.Add(4*time.Hour)) {
+		t.Fatalf("paid-only state=%+v", stPaid)
+	}
+	for _, msg := range notices {
+		if strings.Contains(msg, "需人工处理") {
+			t.Fatalf("insufficient points triggered manual-required notice: %q", msg)
+		}
+	}
+
+	// During the 4h cooldown, paid-only must not be re-searched.
+	*now = now.Add(2 * time.Hour)
+	run2 := runFBZFixture(t, s, false)
+	if run2.Eligible != 0 || run2.Manual != 0 {
+		t.Fatalf("paid-only was retried during cooldown: %+v", run2)
+	}
+	// After 4h cooldown expires, paid-only becomes eligible again and still avoids manual_required.
+	allowRetry = true
+	*now = now.Add(2*time.Hour + time.Minute)
+	run3 := runFBZFixture(t, s, false)
+	if run3.Eligible != 1 || run3.Manual != 0 || !reflect.DeepEqual(attempted, []string{"paid-1", "free-1", "paid-3"}) {
+		t.Fatalf("paid-only did not cleanly retry after cooldown: run=%+v attempted=%v", run3, attempted)
+	}
+}
+
+func TestFBZRequestSyncFreeCandidateTransientFailureUsesShortCooldown(t *testing.T) {
+	t.Run("free candidate rate limited keeps 20m retry cooldown", func(t *testing.T) {
+		s, f, now := newFBZSyncFixture(t)
+		f.requests = []emby.FBZRequest{fbzMovie("free-ratelimited", "approved", 201)}
+		freeRateLimited := true
+		var attempted []string
+		s.AttachResourceRouter(&resources.MultiSourceRouter{
+			Order: func(context.Context) string { return "hdhive_then_aiying" },
+			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return []map[string]any{
+					{"slug": "paid-1", "pan_type": "115", "unlock_points": 4, "unlock_points_known": true},
+					{"slug": "free-1", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+				}, nil
+			},
+			Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return nil, resources.NoMatch
+			},
+		}, nil)
+		s.AttachFBZRequestSync(f, func(_ context.Context, item map[string]any) (map[string]any, error) {
+			slug, _ := item["slug"].(string)
+			attempted = append(attempted, slug)
+			if slug == "paid-1" {
+				return nil, resources.ErrHDHiveInsufficientPoints
+			}
+			if freeRateLimited {
+				return nil, resources.RateLimited
+			}
+			return map[string]any{"transferred": true, "target_cid": "42"}, nil
+		}, nil, nil, nil)
+
+		run := runFBZFixture(t, s, false)
+		if run.Transferred != 0 || run.Manual != 0 || run.Limit != "" ||
+			run.ProviderIssues[resources.HDHive] != resources.RateLimited {
+			t.Fatalf("unexpected run=%+v", run)
+		}
+		st := fbzState(t, s, "free-ratelimited")
+		wantDeadline := formatSQLiteTime(now.Add(fbzPartialSearchCooldown))
+		if st.LocalStatus == "manual_required" || st.CooldownUntil != wantDeadline || st.LastError != "部分资源源暂不可用，稍后重试" {
+			t.Fatalf("expected 20m short cooldown (%s), got state=%+v", wantDeadline, st)
+		}
+
+		// After 20m short cooldown expires, retry succeeds on free-1 without waiting 4 hours.
+		freeRateLimited = false
+		*now = now.Add(fbzPartialSearchCooldown)
+		run2 := runFBZFixture(t, s, false)
+		if run2.Transferred != 1 || run2.Manual != 0 {
+			t.Fatalf("expected transfer after 20m short cooldown, got run=%+v", run2)
+		}
+		if st2 := fbzState(t, s, "free-ratelimited"); st2.LocalStatus != "waiting_library" {
+			t.Fatalf("expected waiting_library after retry, got %+v", st2)
+		}
+	})
+
+	t.Run("free candidate not started keeps 20m retry cooldown", func(t *testing.T) {
+		s, f, now := newFBZSyncFixture(t)
+		f.requests = []emby.FBZRequest{fbzMovie("free-not-started", "approved", 202)}
+		s.AttachResourceRouter(&resources.MultiSourceRouter{
+			Order: func(context.Context) string { return "hdhive_only" },
+			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return []map[string]any{
+					{"slug": "paid-1", "pan_type": "115", "unlock_points": 4, "unlock_points_known": true},
+					{"slug": "free-1", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+				}, nil
+			},
+		}, nil)
+		s.AttachFBZRequestSync(f, func(_ context.Context, item map[string]any) (map[string]any, error) {
+			if item["slug"] == "paid-1" {
+				return nil, resources.ErrHDHiveInsufficientPoints
+			}
+			return nil, resources.ErrTransferNotStarted
+		}, nil, nil, nil)
+
+		run := runFBZFixture(t, s, false)
+		if run.Transferred != 0 || run.Manual != 0 || run.Limit != "" {
+			t.Fatalf("unexpected run=%+v", run)
+		}
+		st := fbzState(t, s, "free-not-started")
+		wantDeadline := formatSQLiteTime(now.Add(fbzPartialSearchCooldown))
+		if st.LocalStatus == "manual_required" || st.CooldownUntil != wantDeadline || st.LastError != "部分资源源暂不可用，稍后重试" {
+			t.Fatalf("expected 20m short cooldown (%s), got state=%+v", wantDeadline, st)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		order string
+	}{
+		{"hdhive_only free candidate rate limited sets 20m cooldown", "hdhive_only"},
+		{"aiying monthly locked + hdhive free rate limited sets 20m cooldown", "hdhive_then_aiying"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, now := newFBZSyncFixture(t)
+			f.requests = []emby.FBZRequest{fbzMovie("free-rl-locked", "approved", 203)}
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				Order: func(context.Context) string { return tc.order },
+				HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+					return []map[string]any{
+						{"slug": "paid-1", "pan_type": "115", "unlock_points": 4, "unlock_points_known": true},
+						{"slug": "free-1", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+					}, nil
+				},
+				Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+					return nil, resources.MonthlyQuotaExhausted
+				},
+			}, nil)
+			s.AttachFBZRequestSync(f, func(_ context.Context, item map[string]any) (map[string]any, error) {
+				if item["slug"] == "paid-1" {
+					return nil, resources.ErrHDHiveInsufficientPoints
+				}
+				return nil, resources.RateLimited
+			}, nil, nil, nil)
+
+			run := runFBZFixture(t, s, false)
+			if run.Manual != 0 || run.Limit != string(resources.RateLimited) {
+				t.Fatalf("unexpected run=%+v", run)
+			}
+			st := fbzState(t, s, "free-rl-locked")
+			wantDeadline := formatSQLiteTime(now.Add(fbzPartialSearchCooldown))
+			if st.LocalStatus == "manual_required" || st.CooldownUntil != wantDeadline {
+				t.Fatalf("expected 20m short cooldown (%s), got state=%+v", wantDeadline, st)
+			}
+		})
+	}
+
+	t.Run("untyped post-submission error mentioning insufficient points keeps manual_required", func(t *testing.T) {
+		s, f, _ := newFBZSyncFixture(t)
+		f.requests = []emby.FBZRequest{fbzMovie("post-submit-err", "approved", 204)}
+		s.AttachResourceRouter(&resources.MultiSourceRouter{
+			Order: func(context.Context) string { return "hdhive_only" },
+			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return []map[string]any{{"slug": "free-1", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true}}, nil
+			},
+		}, nil)
+		s.AttachFBZRequestSync(f, func(context.Context, map[string]any) (map[string]any, error) {
+			return nil, errors.New("115 转存回执异常：余额不足 HTTP 402")
+		}, nil, nil, nil)
+
+		run := runFBZFixture(t, s, false)
+		if run.Manual != 1 {
+			t.Fatalf("untyped post-submission error must flag manual_required, got run=%+v", run)
+		}
+		if st := fbzState(t, s, "post-submit-err"); st.LocalStatus != "manual_required" {
+			t.Fatalf("expected manual_required, got state=%+v", st)
 		}
 	})
 }

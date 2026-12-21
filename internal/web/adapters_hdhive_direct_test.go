@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
 )
 
 func TestDirectHDHiveMissingDependencies(t *testing.T) {
@@ -138,5 +139,35 @@ func TestHDHiveAccountAuthorizationShapes(t *testing.T) {
 	}
 	if account, err := directHDHiveAccount(map[string]any{"id": 1, "is_blocked": true}); err != nil || account["authorized"] != false || account["points"] != nil {
 		t.Fatalf("native blocked account: %+v, %v", account, err)
+	}
+}
+
+func TestDirectHDHiveUnlockDetectsInsufficientPoints(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"http 402", http.StatusPaymentRequired, `{"success":false,"code":"INSUFFICIENT_POINTS","message":"积分不足"}`},
+		{"http 402 empty body", http.StatusPaymentRequired, `{}`},
+		{"http 400 code", http.StatusBadRequest, `{"success":false,"error":"INSUFFICIENT_POINTS"}`},
+		{"http 200 zh message", http.StatusOK, `{"success":false,"message":"积分不足，无法解锁"}`},
+		{"http 403 balance message", http.StatusForbidden, `{"success":false,"message":"余额不足"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			a := NewDirectHDHiveAdapter(func(context.Context) (string, string, string) {
+				return srv.URL, "fake-app-key", "fake-user-token"
+			}, nil)
+			a.httpClient.Transport = srv.Client().Transport
+			_, err := a.Unlock(context.Background(), plugins.HDHiveUnlockRequest{Slug: "paid-slug"})
+			if !errors.Is(err, resources.ErrHDHiveInsufficientPoints) || !errors.Is(err, resources.InsufficientPoints) {
+				t.Fatalf("got err=%v want ErrHDHiveInsufficientPoints", err)
+			}
+		})
 	}
 }

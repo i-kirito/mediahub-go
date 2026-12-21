@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/platform/logx"
 )
 
 type Config struct {
@@ -18,7 +19,7 @@ type Config struct {
 	AppID                        int32
 	AppHash, Session, Proxy, Bot string
 	Timeout, MinInterval         time.Duration
-	MaxPages, DailyLimit         int
+	MaxPages                     int
 	AllowPack                    bool
 }
 
@@ -44,6 +45,7 @@ type Snapshot struct {
 
 type Engine struct {
 	record func(context.Context, Snapshot, time.Time) error
+	logger *logx.Logger
 	slot   chan struct{}
 	open   OpenConversation
 	now    func() time.Time
@@ -64,9 +66,20 @@ func (e *Engine) SetQuotaRecorder(record func(context.Context, Snapshot, time.Ti
 	e.record = record
 }
 
+// SetLogger wires quota diagnostics before the engine is published.
+func (e *Engine) SetLogger(logger *logx.Logger) { e.logger = logger }
+
 func (e *Engine) RestoreQuota(state Snapshot, last time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if state.BackoffReason == resources.QuotaExhausted && state.BackoffUntil != nil {
+		// Legacy quota locks used Shanghai midnight without identifying the quota period.
+		until := state.BackoffUntil.In(china)
+		midnight := time.Date(until.Year(), until.Month(), until.Day(), 0, 0, 0, 0, china)
+		if until.Equal(midnight) {
+			state.BackoffUntil, state.BackoffReason = nil, ""
+		}
+	}
 	e.state, e.last = state, last
 }
 
@@ -80,16 +93,44 @@ func (e *Engine) persistQuota(ctx context.Context) error {
 	return e.record(ctx, state, last)
 }
 
+const quotaProbeInterval = 20 * time.Minute
+
 var china = time.FixedZone("Asia/Shanghai", 8*3600)
 var (
-	remainingNotice = regexp.MustCompile(`(?:本月|今日|今天|当日)剩余(?:搜索)?(?:次数|额度|配额)\s*[：:]\s*([0-9]+)`)
-	quotaNotice     = regexp.MustCompile(`^(?:❌|🚫|⛔|⚠️?)?\s*(?:(?:您的?|你的?)?(?:(?:本月|今日|今天|当日)?(?:搜索)?(?:次数|额度|配额))(?:已经?|已)?(?:用完|耗尽|用尽)|请求次数已用尽)[，,。.!！；;：:\s]*(?:(?:请|等待|明日|下月|次月)[^\r\n]{0,100})?$`)
-	rateNotice      = regexp.MustCompile(`^(?:❌|🚫|⛔|⚠️?)?\s*(?:操作|请求|搜索)?(?:太频繁|过于频繁|频率过高|限流|请勿频繁|请稍后再试)[^\r\n]{0,80}$`)
-	rateSeconds     = regexp.MustCompile(`([0-9]+)\s*秒`)
-	noResults       = regexp.MustCompile(`没有找到(?:相关)?资源|未找到(?:相关)?资源|暂无(?:相关)?资源|没有找到匹配`)
-	pageNumber      = regexp.MustCompile(`第\s*([0-9]+)\s*页`)
-	pageData        = regexp.MustCompile(`^page:([0-9a-fA-F]{16}):([0-9]+)$`)
+	remainingNotice     = regexp.MustCompile(`(?:本月|今日|今天|当日)剩余(?:搜索)?(?:次数|额度|配额)\s*[：:]\s*([0-9]+)`)
+	monthlyQuotaPeriod  = regexp.MustCompile(`本月|当月|每月|每个月|月度|自然月|月限|月额度|月次数|月配额|下月|次月`)
+	shortQuotaPeriod    = regexp.MustCompile(`(?i)今日|今天|每日|每天|当日|当天|明日|明天|次日|日限额|日上限|24\s*(?:小?时|h\b)|小时|分钟|秒|稍后再试|请稍后|稍候|片刻|一会儿|频繁|临时|flood\s*_?\s*wait`)
+	impliedMonthlyQuota = regexp.MustCompile(`(?:请求|查询)次数已?(?:用尽|用完|耗尽)`)
+	quotaExhaustion     = regexp.MustCompile(`(?:额度|限额|配额|次数|上限|月限|限制)[^\r\n，。；,;!?！？]{0,12}(?:用尽|用完|耗尽|不足|已满|受限|已达|达到|超过|超出)|(?:已达|达到|超过|超出|触及|已满|用尽|用完|耗尽)[^\r\n，。；,;!?！？]{0,12}(?:额度|限额|配额|次数|上限|月限|限制)`)
+	quotaNotExhausted   = regexp.MustCompile(`未(?:达到?|用尽|用完|耗尽|超过|超出)|没有(?:达到?|用尽|用完|耗尽|超过|超出)|尚未(?:受限|耗尽)`)
+	rateNotice          = regexp.MustCompile(`^(?:❌|🚫|⛔|⚠️?)?\s*(?:操作|请求|搜索)?(?:太频繁|过于频繁|频率过高|限流|请勿频繁|请稍后再试)[^\r\n]{0,80}$`)
+	rateSeconds         = regexp.MustCompile(`([0-9]+)\s*秒`)
+	noResults           = regexp.MustCompile(`没有找到(?:相关)?资源|未找到(?:相关)?资源|暂无(?:相关)?资源|没有找到匹配`)
+	pageNumber          = regexp.MustCompile(`第\s*([0-9]+)\s*页`)
+	pageData            = regexp.MustCompile(`^page:([0-9a-fA-F]{16}):([0-9]+)$`)
 )
+
+func quotaNoticeReason(text string) resources.Code {
+	if shareLink.MatchString(text) || ed2kLink.MatchString(text) {
+		return ""
+	}
+	for _, clause := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("\r\n，。；,;!?！？", r) }) {
+		if !quotaExhaustion.MatchString(clause) || quotaNotExhausted.MatchString(clause) {
+			continue
+		}
+		if shortQuotaPeriod.MatchString(clause) {
+			return resources.QuotaExhausted
+		}
+		if monthlyQuotaPeriod.MatchString(clause) || (monthlyQuotaPeriod.MatchString(text) && !shortQuotaPeriod.MatchString(text)) {
+			return resources.MonthlyQuotaExhausted
+		}
+		if impliedMonthlyQuota.MatchString(clause) && !shortQuotaPeriod.MatchString(text) {
+			return resources.MonthlyQuotaExhausted
+		}
+		return resources.QuotaExhausted
+	}
+	return ""
+}
 
 func (e *Engine) snapshotLocked() Snapshot {
 	now := e.now().In(china)
@@ -184,10 +225,6 @@ func (e *Engine) Search(ctx context.Context, cfg Config, q resources.Query) ([]C
 		e.mu.Unlock()
 		return nil, state.BackoffReason
 	}
-	if cfg.DailyLimit > 0 && state.Queries >= cfg.DailyLimit {
-		e.mu.Unlock()
-		return nil, resources.QuotaExhausted
-	}
 	wait := e.last.Add(cfg.MinInterval).Sub(e.now())
 	e.cancel = cancel
 	e.mu.Unlock()
@@ -265,7 +302,7 @@ func (e *Engine) exchange(ctx context.Context, cfg Config, q resources.Query, ti
 		if m.ID <= sent {
 			return out, resources.Failed
 		}
-		if err := e.observe(m.Text); err != nil {
+		if err := e.observe(ctx, cfg, m.Text); err != nil {
 			if err == resources.NoMatch && len(out) > 0 {
 				return out, nil
 			}
@@ -339,7 +376,7 @@ func nextButton(m Message, page int) (Button, string, bool) {
 	return found, key, key != ""
 }
 
-func (e *Engine) observe(text string) error {
+func (e *Engine) observe(ctx context.Context, cfg Config, text string) error {
 	text = strings.TrimSpace(text)
 	now := e.now().In(china)
 	if match := remainingNotice.FindStringSubmatch(text); match != nil {
@@ -348,20 +385,24 @@ func (e *Engine) observe(text string) error {
 		e.state.Remaining = &left
 		e.mu.Unlock()
 	}
-	if quotaNotice.MatchString(text) {
-		until := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, china)
-		if strings.Contains(text, "本月") || strings.Contains(text, "下月") {
-			until = time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, china)
+	if reason := quotaNoticeReason(text); reason != "" {
+		until := now.Add(quotaProbeInterval)
+		if reason == resources.MonthlyQuotaExhausted {
+			until = time.Date(now.Year(), now.Month()+1, 1, 0, 5, 0, 0, china)
 		}
-		e.block(until, resources.QuotaExhausted)
-		return resources.QuotaExhausted
+		e.block(until, reason)
+		if e.logger != nil {
+			e.logger.InfoContext(ctx, "Aiying quota backoff started", "backoff_reason", reason, "backoff_until", until,
+				"notice", logx.UpstreamExcerpt(text, 100, cfg.AppHash, cfg.Session, cfg.Proxy))
+		}
+		return reason
 	}
 	if rateNotice.MatchString(text) {
 		seconds, _ := strconv.Atoi(firstMatch(rateSeconds, text))
 		if seconds <= 0 {
-			seconds = 60
+			seconds = int(quotaProbeInterval / time.Second)
 		}
-		e.block(now.Add(time.Duration(min(seconds, 86400))*time.Second), resources.RateLimited)
+		e.block(now.Add(time.Duration(min(seconds, int(quotaProbeInterval/time.Second)))*time.Second), resources.RateLimited)
 		return resources.RateLimited
 	}
 	if noResults.MatchString(text) && !shareLink.MatchString(text) && !ed2kLink.MatchString(text) {

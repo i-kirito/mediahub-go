@@ -24,7 +24,7 @@ const (
 	DefaultStatusPath        = "/api/account_115/list?type=3&page=1&page_size=1"
 	DefaultCDNRange          = "bytes=0-1023"
 	defaultMaxResponseBytes  = 4 << 20 // 4 MiB
-	defaultMaxErrorBodyBytes = 4096
+	defaultMaxErrorBodyBytes = 16384
 	defaultMaxCDNProbeBytes  = 1024
 )
 
@@ -39,6 +39,8 @@ var (
 	ErrUnexpectedRedirect = errors.New("cms: unexpected strm redirect response")
 	// ErrCDNProbeFailed indicates the optional 115 CDN byte-range check did not return HTTP 206.
 	ErrCDNProbeFailed = errors.New("cms: 115 cdn range probe failed")
+	// ErrInsufficientPoints indicates an upstream HDHive proxy operation failed due to insufficient points.
+	ErrInsufficientPoints = errors.New("cms: insufficient points")
 )
 
 // Client defines the Cloud Media Sync (CMS) gateway interface.
@@ -470,24 +472,217 @@ func (c *HTTPClient) HDHiveProxy(ctx context.Context, operation string, payload 
 	body := map[string]any{"operation": op, "payload": payload}
 	data, _, err := c.doRaw(ctx, http.MethodPost, "/api/hdhive/proxy", body, true)
 	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusPaymentRequired || isCMSInsufficientPointsBody(apiErr.Message)) {
+			return nil, fmt.Errorf("%w: %w", ErrInsufficientPoints, err)
+		}
 		return nil, err
 	}
 	var out map[string]any
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("cms: decode hdhive proxy response: %w", err))
 	}
-	if ok, _ := out["success"].(bool); !ok {
-		msg, _ := out["message"].(string)
-		code, _ := out["code"].(string)
-		if strings.TrimSpace(msg) == "" {
+	if cmsProxyPayloadFailed(out) {
+		msg, code := cmsProxyErrorDetails(out)
+		msg = c.sanitizeProxyField(msg, 200)
+		code = c.sanitizeProxyField(code, 64)
+		if msg == "" {
 			msg = "hdhive proxy request failed"
 		}
-		if strings.TrimSpace(code) != "" {
+		if isCMSInsufficientPointsValue(out, 0, false) {
+			if code != "" {
+				return nil, fmt.Errorf("%w: hdhive %s: %s (%s)", ErrInsufficientPoints, op, msg, code)
+			}
+			return nil, fmt.Errorf("%w: hdhive %s: %s", ErrInsufficientPoints, op, msg)
+		}
+		if code != "" {
 			return nil, fmt.Errorf("cms: hdhive %s: %s (%s)", op, msg, code)
 		}
 		return nil, fmt.Errorf("cms: hdhive %s: %s", op, msg)
 	}
 	return out, nil
+}
+
+func (c *HTTPClient) sanitizeProxyField(raw string, maxRunes int) string {
+	clean := strings.TrimSpace(c.redactAllSecrets(raw))
+	if maxRunes <= 0 {
+		return clean
+	}
+	runes := []rune(clean)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "..."
+	}
+	return clean
+}
+
+// cmsProxyPayloadFailed reports whether a 200 OK CMS proxy envelope represents
+// an error, giving nested data failures and HTTP-402 codes strict priority over
+// an outer success=true flag.
+func cmsProxyPayloadFailed(out map[string]any) bool {
+	if out == nil {
+		return true
+	}
+	if ok, _ := out["success"].(bool); !ok {
+		return true
+	}
+	if ok, exists := out["ok"].(bool); exists && !ok {
+		return true
+	}
+	for _, key := range []string{"code", "status_code", "http_status", "http_code"} {
+		if cmsScalarCode(out[key]) == "402" {
+			return true
+		}
+	}
+	if data, ok := out["data"].(map[string]any); ok {
+		if v, exists := data["success"].(bool); exists && !v {
+			return true
+		}
+		if v, exists := data["ok"].(bool); exists && !v {
+			return true
+		}
+		for _, key := range []string{"code", "status_code", "http_status", "http_code"} {
+			if cmsScalarCode(data[key]) == "402" {
+				return true
+			}
+		}
+		if errStr, ok := data["error"].(string); ok && strings.TrimSpace(errStr) != "" {
+			return true
+		}
+		if errMap, ok := data["error"].(map[string]any); ok && len(errMap) > 0 {
+			return true
+		}
+		if isCMSInsufficientPointsValue(data, 0, false) {
+			return true
+		}
+	}
+	return false
+}
+
+func cmsProxyErrorDetails(out map[string]any) (msg, code string) {
+	return cmsProxyErrorDetailsDepth(out, 0)
+}
+
+func cmsProxyErrorDetailsDepth(out map[string]any, depth int) (msg, code string) {
+	if out == nil || depth > 6 {
+		return "", ""
+	}
+	// Prefer nested error/data details when outer success=true wraps an inner failure.
+	for _, nestedKey := range []string{"error", "data"} {
+		if sub, ok := out[nestedKey].(map[string]any); ok {
+			subMsg, subCode := cmsProxyErrorDetailsDepth(sub, depth+1)
+			if msg == "" {
+				msg = subMsg
+			}
+			if code == "" {
+				code = subCode
+			}
+		}
+	}
+	if msg == "" {
+		for _, key := range []string{"message", "msg", "detail", "summary", "error"} {
+			if s, ok := out[key].(string); ok && strings.TrimSpace(s) != "" {
+				msg = strings.TrimSpace(s)
+				break
+			}
+		}
+	}
+	if code == "" {
+		for _, key := range []string{"code", "error_code", "err_code", "status_code", "http_status", "http_code", "status"} {
+			if s := cmsScalarCode(out[key]); s != "" {
+				code = s
+				break
+			}
+		}
+	}
+	return msg, code
+}
+
+func cmsScalarCode(v any) string {
+	switch val := v.(type) {
+	case string:
+		return strings.TrimSpace(val)
+	case float64:
+		if val == float64(int64(val)) {
+			return fmt.Sprintf("%d", int64(val))
+		}
+	case int:
+		return fmt.Sprintf("%d", val)
+	case int64:
+		return fmt.Sprintf("%d", val)
+	case json.Number:
+		return strings.TrimSpace(val.String())
+	}
+	return ""
+}
+
+func isCMSInsufficientPointsBody(body string) bool {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return false
+	}
+	if trimmed[0] == '{' || trimmed[0] == '[' {
+		var parsed any
+		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+			return isCMSInsufficientPointsValue(parsed, 0, false)
+		}
+		return false
+	}
+	return isCMSInsufficientPointsText(trimmed)
+}
+
+func isCMSInsufficientPointsText(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "insufficient_points") ||
+		strings.Contains(lower, "insufficient points") ||
+		strings.Contains(lower, "积分不足") ||
+		strings.Contains(lower, "余额不足") ||
+		strings.Contains(lower, "http 402") ||
+		strings.Contains(lower, "status 402")
+}
+
+// isCMSInsufficientPointsValue inspects only explicit error/status fields so
+// unrelated fields (such as media titles) cannot trigger false positives.
+func isCMSInsufficientPointsValue(value any, depth int, inErrorField bool) bool {
+	if value == nil || depth > 8 {
+		return false
+	}
+	switch v := value.(type) {
+	case string:
+		return inErrorField && isCMSInsufficientPointsText(v)
+	case map[string]any:
+		for key, child := range v {
+			switch strings.ToLower(strings.TrimSpace(key)) {
+			case "code", "error_code", "err_code", "status", "status_code", "http_status", "http_code":
+				if cmsScalarCode(child) == "402" {
+					return true
+				}
+				if s, ok := child.(string); ok && isCMSInsufficientPointsText(s) {
+					return true
+				}
+			case "error", "err", "message", "msg", "detail", "details", "summary", "reason", "error_message", "err_msg":
+				if s, ok := child.(string); ok && isCMSInsufficientPointsText(s) {
+					return true
+				}
+				if isCMSInsufficientPointsValue(child, depth+1, true) {
+					return true
+				}
+			case "data", "raw_result", "result", "results", "errors":
+				if isCMSInsufficientPointsValue(child, depth+1, inErrorField) {
+					return true
+				}
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if isCMSInsufficientPointsValue(child, depth+1, inErrorField) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // HDHiveInfo returns the CMS-owned RE0 account snapshot

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -186,34 +187,152 @@ func TestGapAutoFillBackoffAndQuotaFallback(t *testing.T) {
 			}
 		}
 	})
-	t.Run("quota with HDHive fallback", func(t *testing.T) {
-		row := gapFixtureRecord("first", 1, "")
-		s, _, _ := gapWorkerFixture(t, row, gapFixtureRecord("later", 2, ""))
-		var calls []string
-		s.AttachResourceRouter(&resources.MultiSourceRouter{
-			Order: func(context.Context) string { return "aiying_then_hdhive" },
-			Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
-				calls = append(calls, "aiying")
-				return nil, resources.QuotaExhausted
-			},
-			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
-				calls = append(calls, "hdhive")
-				return []map[string]any{{"slug": "fixture", "title": "S01E01"}}, nil
-			},
-		}, nil)
-		s.AttachGapAutoFill(func(_ context.Context, _ map[string]any) (map[string]any, error) {
-			calls = append(calls, "transfer")
-			return map[string]any{"transferred": true}, nil
-		}, func(resources.Query, map[string]any) ([]int, bool) { return []int{1}, true }, nil, nil, func(context.Context, string) error {
-			calls = append(calls, "notify")
-			return nil
+	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.MonthlyQuotaExhausted, resources.RateLimited, resources.Disabled, resources.Failed, resources.NoMatch} {
+		t.Run(string(reason), func(t *testing.T) {
+			first, later := gapFixtureRecord("first", 1, ""), gapFixtureRecord("later", 2, "")
+			s, _, _ := gapWorkerFixture(t, first, later)
+			var searches, transfers int
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				Order: func(context.Context) string { return "aiying_then_hdhive" },
+				Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+					return nil, reason
+				},
+				HDHive: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+					searches++
+					return []map[string]any{{"slug": q.SeriesID}}, nil
+				},
+			}, nil)
+			s.AttachGapAutoFill(func(context.Context, map[string]any) (map[string]any, error) {
+				transfers++
+				return map[string]any{"transferred": true}, nil
+			}, func(q resources.Query, _ map[string]any) ([]int, bool) { return q.Episodes, true }, nil, nil, nil)
+			run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+			if run.HDHive != 2 || run.Limit != "" || run.Error != "" || run.halt || searches != 2 || transfers != 2 {
+				t.Fatalf("run=%+v searches=%d transfers=%d", run, searches, transfers)
+			}
+			if reason != resources.NoMatch && run.ProviderIssues[resources.Aiying] != reason {
+				t.Fatalf("missing primary source issue: %+v", run)
+			}
+			requireGapState(t, s, first, gapWaiting)
+			requireGapState(t, s, later, gapWaiting)
 		})
-		run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
-		if run.HDHive != 1 || run.Limit != "aiying:quota_exhausted" || strings.Join(calls, ",") != "aiying,hdhive,transfer,notify" {
-			t.Fatal(run, calls)
-		}
-		requireGapState(t, s, row, gapWaiting)
-	})
+	}
+}
+
+func TestGapAutoFillAllSourcesLimitedStillReconcilesFBZArrival(t *testing.T) {
+	ctx := context.Background()
+	s, inventory, now := gapWorkerFixture(t)
+	s.fbz = &workerFBZ{}
+	if err := s.saveGapSettings(ctx, map[string]any{"gap_data_source": fbzNative}); err != nil {
+		t.Fatal(err)
+	}
+	waiting := gapFixtureRecord("zz", 10, "")
+	if _, err := s.setGapAutoFillStates(ctx, map[gapEpisodeKey]gapAutoFillState{
+		episodeKey(waiting): {status: gapWaiting, until: now.Add(6 * time.Hour).Unix()},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	inventory.items = []EmbyMediaItem{{ID: "arrival", Type: "Episode", SeriesID: "zz", LibraryID: "zz", ParentIndexNumber: 1, IndexNumber: 10}}
+	var aiying, hdhive int
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "aiying_then_hdhive" },
+		Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+			aiying++
+			return nil, resources.QuotaExhausted
+		},
+		HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+			hdhive++
+			return nil, resources.RateLimited
+		},
+	}, nil)
+	s.AttachGapAutoFill(func(context.Context, map[string]any) (map[string]any, error) {
+		t.Fatal("limited sources cannot transfer")
+		return nil, nil
+	}, func(resources.Query, map[string]any) ([]int, bool) { return nil, false }, nil, nil, nil)
+	run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+	if run.Completed != 1 || run.Limit != "aiying:quota_exhausted" || !run.halt || run.Error != "" ||
+		run.ProviderIssues[resources.HDHive] != resources.RateLimited || aiying != 1 || hdhive != 1 {
+		t.Fatalf("run=%+v search calls=%d/%d", run, aiying, hdhive)
+	}
+	requireGapState(t, s, waiting, gapCompleted)
+	requireGapState(t, s, gapFixtureRecord("fbz1", 1, ""), "")
+}
+
+func TestGapAutoFillCombinesNonOverlappingCoverage(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		order      string
+		primaryErr error
+	}{
+		{name: "aiying first", order: "aiying_then_hdhive"},
+		{name: "hdhive first", order: resources.DefaultOrder},
+		{name: "uncertain primary transfer", order: "aiying_then_hdhive", primaryErr: errors.New("fixture transport failure")},
+		{name: "primary did not submit", order: "aiying_then_hdhive", primaryErr: resources.ErrTransferNotStarted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := gapFixtureRecord("series", 1, ""), gapFixtureRecord("series", 2, "")
+			s, _, _ := gapWorkerFixture(t, first, second)
+			drive := &gapWorkerAiying{err: tc.primaryErr}
+			aiEp, hiveEp := 1, 2
+			if tc.order == resources.DefaultOrder {
+				aiEp, hiveEp = 2, 1
+			}
+			notStarted := errors.Is(tc.primaryErr, resources.ErrTransferNotStarted)
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				Order: func(context.Context) string { return tc.order },
+				Aiying: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+					if tc.order == resources.DefaultOrder && !slices.Equal(q.Episodes, []int{aiEp}) {
+						t.Fatal(q.Episodes)
+					}
+					drive.candidate = resources.TransferCandidate{Kind: "115", Season: 1, Episodes: []int{aiEp},
+						Query: q, URL: "https://115.com/s/fixture"}
+					return []map[string]any{{"slug": "aiying:fixture", "provider_backoff": resources.QuotaExhausted}}, nil
+				},
+				HDHive: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+					want := []int{hiveEp}
+					if tc.order == resources.DefaultOrder || notStarted {
+						want = []int{1, 2}
+					}
+					if !slices.Equal(q.Episodes, want) {
+						t.Fatalf("fallback episodes = %v, want %v", q.Episodes, want)
+					}
+					single := map[string]any{"slug": "single", "eps": []int{hiveEp}}
+					if tc.order == resources.DefaultOrder {
+						return []map[string]any{single}, nil
+					}
+					return []map[string]any{
+						{"slug": "overlap", "eps": []int{1, 2}},
+						{"slug": "pack", "eps": []int(nil)},
+						single,
+					}, nil
+				},
+			}, drive)
+			s.AttachGapAutoFill(func(_ context.Context, item map[string]any) (map[string]any, error) {
+				want := "single"
+				if notStarted {
+					want = "overlap"
+				}
+				if item["slug"] != want {
+					t.Fatalf("submitted %v, want %q", item["slug"], want)
+				}
+				return map[string]any{"transferred": true}, nil
+			}, func(_ resources.Query, item map[string]any) ([]int, bool) { return item["eps"].([]int), true }, nil, nil, nil)
+			run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+			if run.Limit != "" || run.Error != "" || run.halt || run.HDHive != 1 || drive.calls != 1 || run.Waiting+run.Manual != 2 {
+				t.Fatalf("run=%+v aiying calls=%d", run, drive.calls)
+			}
+			status := gapWaiting
+			if tc.primaryErr != nil && !notStarted {
+				status = gapManual
+			}
+			st := requireGapState(t, s, first, status)
+			if notStarted && st.provider != resources.HDHive {
+				t.Fatal(st)
+			}
+			requireGapState(t, s, second, gapWaiting)
+		})
+	}
 }
 
 func TestGapAutoFillLimitNoticeWindows(t *testing.T) {
@@ -273,7 +392,7 @@ func TestGapAutoFillLimitNoticeWindows(t *testing.T) {
 	}
 
 	*now = drive.until
-	drive.until = time.Time{} // local daily quota can return the same code without a deadline
+	drive.until = time.Time{} // Quota notices use the daily suppression window.
 	run(quota, 2)
 	*now = now.Add(30 * time.Minute)
 	run(quota, 2)
@@ -309,6 +428,16 @@ func TestGapAutoFillLimitNoticeWindows(t *testing.T) {
 	transfer = false
 	run(throttle, 8)
 	run(throttle, 8)
+
+	local := now.In(time.FixedZone("Asia/Shanghai", 8*3600))
+	drive.backoff = resources.MonthlyQuotaExhausted
+	drive.until = time.Date(local.Year(), local.Month()+1, 1, 0, 5, 0, 0, local.Location())
+	monthly := resources.Aiying + ":" + string(drive.backoff)
+	run(monthly, 9)
+	*now = now.AddDate(0, 0, 1)
+	run(monthly, 9)
+	*now = drive.until.Add(-time.Second)
+	run(monthly, 9)
 
 	t.Run("limit with a search error", func(t *testing.T) {
 		s, _, now := gapWorkerFixture(t, gapFixtureRecord("series", 1, ""))
@@ -529,19 +658,17 @@ func TestGapAutoFillPreservesPartialAiyingBackoffAfterFiltering(t *testing.T) {
 					return nil, nil
 				}, func(resources.Query, map[string]any) ([]int, bool) { return nil, false }, nil, nil, nil)
 				run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
-				if run.Limit != "aiying:"+string(reason) || !run.halt || run.NoResource != 0 ||
-					run.Error != "" || primary != 1 {
-					t.Fatalf("run=%+v primary calls=%d", run, primary)
+				wantFallback := 2
+				if usable {
+					wantFallback = 1
+				}
+				if run.Limit != "" || run.halt || run.NoResource != 0 || run.Error != "" || primary != 2 ||
+					fallback != wantFallback || run.ProviderIssues[resources.Aiying] != reason {
+					t.Fatalf("run=%+v primary=%d fallback=%d", run, primary, fallback)
 				}
 				if usable {
-					if fallback != 0 || drive.calls != 1 {
-						t.Fatalf("fallback=%d transfers=%d", fallback, drive.calls)
-					}
 					requireGapState(t, s, first, gapWaiting)
 				} else {
-					if fallback != 1 || drive.calls != 0 {
-						t.Fatalf("fallback=%d transfers=%d", fallback, drive.calls)
-					}
 					requireGapState(t, s, first, "")
 				}
 				requireGapState(t, s, later, "")
@@ -672,4 +799,97 @@ func TestGapAutoFillInventoryFailureSkipsOnlyAffectedSeries(t *testing.T) {
 	}
 	requireGapState(t, s, first, "")
 	requireGapState(t, s, later, gapNoResource)
+}
+
+func TestGapAutoFillInsufficientPointsSkipsPaidContinuesFreeAndAvoidsManual(t *testing.T) {
+	ctx := context.Background()
+	show1 := gapFixtureRecord("a_show", 1, "2026-12-18")
+	show2 := gapFixtureRecord("b_show", 1, "2020-01-01") // Ended show: must get 4h cooldown, NOT 72h!
+	s, _, now := gapWorkerFixture(t, show1, show2)
+
+	var attempted []string
+	var notices []string
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "hdhive_only" },
+		HDHive: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+			if q.SeriesID == "a_show" {
+				return []map[string]any{
+					{"slug": "paid-1", "unlock_points": 4, "unlock_points_known": true, "eps": []int{1}},
+					{"slug": "paid-2", "unlock_points": 6, "unlock_points_known": true, "eps": []int{1}},
+					{"slug": "unknown-1", "unlock_points": 0, "unlock_points_known": false, "eps": []int{1}},
+					{"slug": "free-1", "unlock_points": 0, "unlock_points_known": true, "eps": []int{1}},
+				}, nil
+			}
+			return []map[string]any{
+				{"slug": "paid-3", "unlock_points": 5, "unlock_points_known": true, "eps": []int{1}},
+			}, nil
+		},
+	}, nil)
+	s.AttachGapAutoFill(func(_ context.Context, item map[string]any) (map[string]any, error) {
+		slug, _ := item["slug"].(string)
+		attempted = append(attempted, slug)
+		if slug == "paid-1" {
+			return nil, resources.ErrHDHiveInsufficientPoints
+		}
+		if slug == "free-1" {
+			return map[string]any{"transferred": true}, nil
+		}
+		t.Fatalf("unexpected transfer attempt for %q", slug)
+		return nil, nil
+	}, func(_ resources.Query, item map[string]any) ([]int, bool) {
+		return item["eps"].([]int), true
+	}, nil, nil, func(_ context.Context, msg string) error {
+		notices = append(notices, msg)
+		return nil
+	})
+
+	run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+	if run.HDHive != 1 || run.Waiting != 1 || run.NoResource != 1 || run.Manual != 0 ||
+		run.Limit != "hdhive:insufficient_points" || run.ProviderIssues[resources.HDHive] != resources.InsufficientPoints {
+		t.Fatalf("unexpected run=%+v", run)
+	}
+	if strings.Join(attempted, ",") != "paid-1,free-1" {
+		t.Fatalf("attempted transfers=%v want [paid-1 free-1]", attempted)
+	}
+	requireGapState(t, s, show1, gapWaiting)
+	st2 := requireGapState(t, s, show2, gapNoResource)
+	if st2.detail != "影巢积分不足" || st2.until != now.Add(4*time.Hour).Unix() {
+		t.Fatalf("ended show2 should use 4h insufficient-points cooldown (not 72h), got state=%+v", st2)
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "0 集需人工核对") || !strings.Contains(notices[0], "影巢积分不足") {
+		t.Fatalf("unexpected notices=%v", notices)
+	}
+
+	// Verify failed paid slug left no durable transfer mark behind.
+	marks, err := s.ListTransferMarks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range marks {
+		if m.ResourceKey == hdhiveGapKey("paid-1") {
+			t.Fatalf("failed insufficient-points candidate retained mark: %+v", m)
+		}
+	}
+
+	// Verify an untyped post-submission error whose message mentions "积分不足" MUST stay manual_required.
+	t.Run("untyped post-submission error keeps manual_required protection", func(t *testing.T) {
+		row := gapFixtureRecord("post_submit", 1, "2026-12-18")
+		s2, _, _ := gapWorkerFixture(t, row)
+		s2.AttachResourceRouter(&resources.MultiSourceRouter{
+			Order: func(context.Context) string { return "hdhive_only" },
+			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return []map[string]any{{"slug": "post-1", "unlock_points": 0, "unlock_points_known": true, "eps": []int{1}}}, nil
+			},
+		}, nil)
+		s2.AttachGapAutoFill(func(context.Context, map[string]any) (map[string]any, error) {
+			return nil, errors.New("115 转存异常：目录名 积分不足 HTTP 402")
+		}, func(_ resources.Query, item map[string]any) ([]int, bool) {
+			return item["eps"].([]int), true
+		}, nil, nil, nil)
+		run2 := s2.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+		if run2.Manual != 1 {
+			t.Fatalf("untyped post-submission error must preserve manual_required, got run=%+v", run2)
+		}
+		requireGapState(t, s2, row, gapManual)
+	})
 }

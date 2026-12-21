@@ -118,7 +118,7 @@ func (s *Service) aiyingConfig(ctx context.Context) (aiying.Config, error) {
 		Session: stringValue("session_string"), Bot: bot, Proxy: proxy, AllowPack: allow,
 		Timeout:     time.Duration(intValue("timeout_seconds")) * time.Second,
 		MinInterval: time.Duration(intValue("min_interval_seconds")) * time.Second,
-		MaxPages:    intValue("max_pages"), DailyLimit: intValue("daily_quota_limit"),
+		MaxPages:    intValue("max_pages"),
 	}, nil
 }
 
@@ -149,6 +149,7 @@ func (s *Service) aiyingConfigView(stored map[string]any, enabled bool) map[stri
 	}
 	cfg["has_session"], _ = cfg["has_session_string"].(bool)
 	cfg["enabled"] = enabled
+	cfg["daily_quota_limit"] = 0
 	// A proxy URL can carry proxy credentials.
 	rawProxy, _ := stored["proxy_url"].(string)
 	proxy, ok := s.cipher.decrypt(rawProxy)
@@ -178,7 +179,10 @@ func (s *Service) saveAiyingConfigLocked(ctx context.Context, incoming map[strin
 			}
 			enabled = &v
 			delete(values, key)
-		case "api_id", "timeout_seconds", "max_pages", "min_interval_seconds", "daily_quota_limit":
+		case "daily_quota_limit":
+			// Older clients may still send this field. Searches only use the remote backoff.
+			values[key] = 0
+		case "api_id", "timeout_seconds", "max_pages", "min_interval_seconds":
 			n, ok := aiyingInt(value)
 			lo, hi := 0, math.MaxInt32
 			switch key {
@@ -188,8 +192,6 @@ func (s *Service) saveAiyingConfigLocked(ctx context.Context, incoming map[strin
 				lo, hi = 1, 20
 			case "min_interval_seconds":
 				lo, hi = 1, 300
-			case "daily_quota_limit":
-				hi = 100000
 			case "api_id":
 				cfg.AppID = int32(n)
 			}
@@ -325,7 +327,7 @@ func (s *Service) SearchAiying(ctx context.Context, q resources.Query) ([]map[st
 		return nil, err
 	}
 	var backoff resources.Code
-	if reason := resources.Reason(err); reason == resources.QuotaExhausted || reason == resources.RateLimited {
+	if reason := resources.Reason(err); reason.IsThrottle() {
 		backoff = reason
 	}
 	// A concurrent result from an earlier search cannot clear a known rejection.
@@ -459,7 +461,7 @@ func (s *Service) handleAiyingStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": map[string]any{
 		"enabled": cfg.Enabled, "has_session": cfg.Session != "", "authorization": authorization,
-		"connected": active, "quota": quota, "daily_quota_limit": cfg.DailyLimit,
+		"connected": active, "quota": quota, "daily_quota_limit": 0,
 	}})
 }
 

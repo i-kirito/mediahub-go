@@ -67,7 +67,8 @@
             const reasons = {
                 disabled: '爱影插件未启用',
                 unauthorized: '请先登录爱影 Telegram 会话',
-                quota_exhausted: '今日搜索配额已用完',
+                quota_exhausted: '爱影搜索额度暂不可用',
+                monthly_quota_exhausted: '爱影本月额度已耗尽，下月 1 日 00:05（北京时间）恢复',
                 rate_limited: '爱影搜索限流退避中',
                 timeout: '搜索请求超时'
             };
@@ -98,7 +99,7 @@
         const { data } = await request('status');
         const quota = data.quota || {};
         const authLabel = AUTH_LABELS[data.authorization] || '状态未知';
-        const queriesText = (quota.queries_today || 0) + (data.daily_quota_limit ? ' / ' + data.daily_quota_limit : ' 次');
+        const queriesText = (quota.queries_today || 0) + ' 次';
 
         const parts = [
             data.enabled ? '已启用' : '已停用',
@@ -226,7 +227,7 @@
         event.preventDefault();
         run(async () => {
             const values = Object.fromEntries(new FormData(configForm));
-            for (const key of ['api_id', 'timeout_seconds', 'max_pages', 'min_interval_seconds', 'daily_quota_limit']) {
+            for (const key of ['api_id', 'timeout_seconds', 'max_pages', 'min_interval_seconds']) {
                 values[key] = Number(values[key]);
             }
             values.enabled = configForm.elements.enabled.checked;
