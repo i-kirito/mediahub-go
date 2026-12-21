@@ -206,4 +206,28 @@ func TestRedactInlineSecretsHandlesMultiSegmentCookiesAndJSONCredentials(t *test
 	if !strings.Contains(got, `"safe":"keep-me"`) {
 		t.Fatalf("expected safe field to remain visible, got:\n%s", got)
 	}
+
+	// Edge cases: JSON credential truncated at a lone trailing backslash before EOF,
+	// and unclosed JSON credential followed by CRLF (\r\n).
+	for _, tc := range []struct {
+		name   string
+		input  string
+		secret string
+		keep   string
+	}{
+		{"truncated trailing lone backslash at EOF", `{"token":"abc123\`, "abc123", ""},
+		{"truncated escaped json trailing backslash at EOF", `{\"token\":\"esc456\`, "esc456", ""},
+		{"unclosed json credential before CRLF", "{\"token\":\"crlf789\r\nsafe-line", "crlf789", "safe-line"},
+		{"unclosed json credential with trailing backslash before CRLF", "{\"token\":\"crlfbs999\\\r\nsafe-line2", "crlfbs999", "safe-line2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := RedactInlineSecrets(tc.input)
+			if strings.Contains(res, tc.secret) {
+				t.Fatalf("expected secret %q to be redacted, got %q", tc.secret, res)
+			}
+			if tc.keep != "" && !strings.Contains(res, tc.keep) {
+				t.Fatalf("expected %q to remain visible, got %q", tc.keep, res)
+			}
+		})
+	}
 }
