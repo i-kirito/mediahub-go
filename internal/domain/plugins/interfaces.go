@@ -165,6 +165,12 @@ type HDHiveClient interface {
 	Unlock(ctx context.Context, req HDHiveUnlockRequest) (*HDHiveUnlockOutcome, error)
 }
 
+// HDHive115Ingester transfers an HDHive resource through the provider and returns
+// nil only after the provider confirms the transfer.
+type HDHive115Ingester interface {
+	IngestHDHive115(ctx context.Context, resourceURL string) error
+}
+
 // HDHiveAccountProvider returns a display-safe snapshot of the active RE0 account.
 type HDHiveAccountProvider interface {
 	AccountInfo(ctx context.Context) (map[string]any, error)

@@ -107,6 +107,10 @@ func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (ma
 	if !def.Enabled {
 		return nil, ErrPluginDisabled
 	}
+	return searchHDHive(ctx, s.activeHDHiveClient(ctx), req)
+}
+
+func searchHDHive(ctx context.Context, client HDHiveClient, req HDHiveSearchRequest) (map[string]any, error) {
 	if strings.TrimSpace(req.Query) == "" && strings.TrimSpace(req.TMDBID) == "" {
 		return nil, fmt.Errorf("%w: query or tmdb_id is required", ErrInvalidArgument)
 	}
@@ -117,7 +121,6 @@ func (s *Service) SearchHDHive(ctx context.Context, req HDHiveSearchRequest) (ma
 	}
 	// Keyword queries must first resolve to a TMDB id. The resolver is optional so
 	// direct-API clients keep their own behaviour.
-	client := s.activeHDHiveClient(ctx)
 	if req.TMDBID == "" {
 		if resolver, ok := client.(HDHiveQueryResolver); ok {
 			candidates, resolveErr := resolver.ResolveQuery(ctx, req.Query)

@@ -169,6 +169,8 @@ type Service struct {
 	collections   CollectionSyncer
 	reports       ReportProvider
 
+	onHDHiveIngestSuccess func(string)
+
 	registryOrder []string
 	registryMap   map[string]PluginDefinition
 
@@ -564,12 +566,21 @@ func (s *Service) SetHDHiveSymediaClient(c HDHiveClient) {
 	s.hdhiveSymedia = c
 }
 
+// SetHDHiveIngestSuccessObserver wires the organizer before ingest callers start.
+func (s *Service) SetHDHiveIngestSuccessObserver(observer func(string)) {
+	s.onHDHiveIngestSuccess = observer
+}
+
 // activeHDHiveClient resolves the HDHive client for the configured reuse source.
 func (s *Service) activeHDHiveClient(ctx context.Context) HDHiveClient {
 	if s == nil {
 		return nil
 	}
-	switch s.HDHiveSource(ctx) {
+	return s.hdhiveClientForSource(s.HDHiveSource(ctx))
+}
+
+func (s *Service) hdhiveClientForSource(source string) HDHiveClient {
+	switch source {
 	case "symedia":
 		return s.hdhiveSymedia
 	case "direct":

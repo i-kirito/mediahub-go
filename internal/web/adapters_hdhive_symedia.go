@@ -8,14 +8,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
 )
+
+const symediaIngestPath = "/api/v1/open/ingest"
 
 // SymediaHDHiveConfig describes one Symedia connection and optional internal login.
 type SymediaHDHiveConfig struct {
@@ -48,6 +50,7 @@ func NewSymediaHDHiveAdapter(configFn func(ctx context.Context) SymediaHDHiveCon
 
 var (
 	_ plugins.HDHiveClient                 = (*SymediaHDHiveAdapter)(nil)
+	_ plugins.HDHive115Ingester            = (*SymediaHDHiveAdapter)(nil)
 	_ plugins.HDHiveAccountProvider        = (*SymediaHDHiveAdapter)(nil)
 	_ plugins.HDHiveAuthorizationProvider  = (*SymediaHDHiveAdapter)(nil)
 	_ plugins.HDHiveCheckinHistoryProvider = (*SymediaHDHiveAdapter)(nil)
@@ -130,6 +133,9 @@ func (a *SymediaHDHiveAdapter) doJSON(ctx context.Context, cfg SymediaHDHiveConf
 		return nil, fmt.Errorf("symedia: %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
+	if path == symediaIngestPath && resp.StatusCode == http.StatusAccepted {
+		return nil, errors.New("Symedia has accepted the request without confirming the transfer")
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, fmt.Errorf("symedia: read response: %w", err)
@@ -262,7 +268,7 @@ func symediaExtractItems(data map[string]any) []plugins.HDHiveSearchItem {
 			Raw:         m,
 		}
 		if item.Slug == "" {
-			item.Slug = symediaHDHive115Slug(symediaFirstString(m, "url"))
+			item.Slug = resources.HDHive115Slug(symediaFirstString(m, "url"))
 		}
 		if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Slug) == "" {
 			continue
@@ -270,28 +276,6 @@ func symediaExtractItems(data map[string]any) []plugins.HDHiveSearchItem {
 		items = append(items, item)
 	}
 	return items
-}
-
-func symediaHDHive115Slug(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Port() != "" {
-		return ""
-	}
-	switch strings.ToLower(u.Hostname()) {
-	case "re0.me", "hdhive.com":
-	default:
-		return ""
-	}
-	slug, ok := strings.CutPrefix(strings.TrimSuffix(u.Path, "/"), "/resource/115/")
-	if !ok || len(slug) != 32 {
-		return ""
-	}
-	for _, ch := range slug {
-		if !strings.ContainsRune("0123456789abcdefABCDEF", ch) {
-			return ""
-		}
-	}
-	return slug
 }
 
 func symediaFirstString(m map[string]any, keys ...string) string {
@@ -494,4 +478,44 @@ func symediaInferAuthorized(info, data map[string]any) bool {
 
 func (a *SymediaHDHiveAdapter) Unlock(ctx context.Context, req plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
 	return nil, errors.New("Symedia Open API 暂不支持按 slug 解锁，请在影巢资源中心切换回 CMS 或前往 Symedia 转存")
+}
+
+func (a *SymediaHDHiveAdapter) IngestHDHive115(ctx context.Context, resourceURL string) error {
+	cfg := a.load(ctx)
+	if resources.HDHive115Slug(resourceURL) == "" || cfg.BaseURL == "" || cfg.APIKey == "" || ctx.Err() != nil {
+		return resources.ErrTransferNotStarted
+	}
+	out, err := a.doJSON(ctx, cfg, http.MethodPost, symediaIngestPath, map[string]string{"text": strings.TrimSpace(resourceURL)})
+	if err != nil || out["ok"] != true || symediaIngestFailed(out) {
+		// An HTTP error or incomplete receipt may follow an unlock. Preserve the
+		// caller's reservation, and keep upstream payloads out of error messages.
+		return errors.New("Symedia 未确认 115 转存成功")
+	}
+	return nil
+}
+
+func symediaIngestFailed(value any) bool {
+	switch data := value.(type) {
+	case map[string]any:
+		if data["ok"] == false || data["success"] == false || data["transferred"] == false || data["failed"] == true ||
+			symediaFirstInt(data, "failed_count", "failed") > 0 || symediaFirstString(data, "error") != "" {
+			return true
+		}
+		if count, ok := data["success_count"].(float64); ok && count <= 0 {
+			return true
+		}
+		switch strings.ToLower(symediaFirstString(data, "status")) {
+		case "failed", "failure", "error", "partial_failure", "pending", "queued", "processing", "submitted", "accepted":
+			return true
+		}
+		return symediaIngestFailed(data["data"]) || symediaIngestFailed(data["result"]) ||
+			symediaIngestFailed(data["results"]) || symediaIngestFailed(data["items"])
+	case []any:
+		for _, row := range data {
+			if symediaIngestFailed(row) {
+				return true
+			}
+		}
+	}
+	return false
 }

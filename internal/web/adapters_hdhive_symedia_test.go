@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -165,10 +166,47 @@ func TestSymediaExtractsHDHiveSlugFromResourcePage(t *testing.T) {
 	}
 }
 
-func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
+func TestSymediaIngestRequiresSuccessfulReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		wantError  bool
+	}{
+		{"confirmed", `{"ok":true,"data":{"success":true}}`, http.StatusOK, false},
+		{"http error", `{"ok":true}`, http.StatusBadGateway, true},
+		{"accepted only", `{"ok":true}`, http.StatusAccepted, true},
+		{"envelope failure", `{"ok":false}`, http.StatusOK, true},
+		{"business failure", `{"ok":true,"data":{"results":[{"success":false}]}}`, http.StatusOK, true},
+		{"processing", `{"ok":true,"data":{"status":"processing"}}`, http.StatusOK, true},
+		{"missing receipt", `{}`, http.StatusOK, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != symediaIngestPath || r.Method != http.MethodPost || r.Header.Get("X-API-Key") != "fixture-key" {
+					t.Error("invalid ingest request")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer upstream.Close()
+			adapter := NewSymediaHDHiveAdapter(func(context.Context) SymediaHDHiveConfig {
+				return SymediaHDHiveConfig{BaseURL: upstream.URL, APIKey: "fixture-key"}
+			})
+			if err := adapter.IngestHDHive115(context.Background(), "https://re0.me/resource/115/"+strings.Repeat("9", 32)); (err != nil) != tc.wantError {
+				t.Fatalf("ingest error=%v, want failure=%t", err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestSymediaIngestParticipatesInGapAutofillAndFBZSync(t *testing.T) {
 	ctx := context.Background()
 	const apiKey = "symedia-test-key"
-	var transfers atomic.Int32
+	var ingests, directTransfers, notifications atomic.Int32
+	resource := func(hexDigit string) string { return "https://re0.me/resource/115/" + strings.Repeat(hexDigit, 32) }
+	candidate := func(hexDigit, title string, points any) map[string]any {
+		return map[string]any{"url": resource(hexDigit), "title": title, "source": "hdhive", "cloud_type": "115", "points": points}
+	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-API-Key") != apiKey {
 			t.Error("Symedia API key missing")
@@ -177,7 +215,23 @@ func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/open/system/health":
-			_, _ = w.Write([]byte(`{"ok":true,"data":{"hdhive":{"configured":true,"reauth_required":false,"points":0}}}`))
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"hdhive":{"configured":true,"reauth_required":false,"points":100}}}`))
+		case "POST " + symediaIngestPath:
+			ingests.Add(1)
+			var payload struct{ Text string }
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Error(err)
+				return
+			}
+			switch payload.Text {
+			case resource("1"), resource("2"), resource("3"):
+				_, _ = w.Write([]byte(`{"ok":true,"data":{"success":true}}`))
+			case resource("9"):
+				_, _ = w.Write([]byte(`{"ok":true,"data":{"success":false}}`))
+			default:
+				t.Errorf("unexpected request for ingest candidate %q", payload.Text)
+				http.Error(w, "unexpected", http.StatusBadRequest)
+			}
 		case "POST /api/v1/open/resources/search":
 			var q struct {
 				TMDBID int `json:"tmdb_id"`
@@ -186,15 +240,14 @@ func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			// A slug-only candidate must not be unlocked or block a usable share behind it.
-			items := []map[string]any{{"url": "https://re0.me/resource/115/0123456789abcdef0123456789abcdef", "title": "Fixture S01E02", "cloud_type": "115", "points": 0}}
+			var items []map[string]any
 			switch q.TMDBID {
 			case 201:
-				items = append(items, map[string]any{"slug": "union", "title": "Fixture S01E02", "share_url": " https://115.com/s/union ", "access_code": " code "})
+				items = []map[string]any{candidate("f", "Fixture S01E02", 4), candidate("1", "Fixture S01E02", 0)}
 			case 202:
-				items = append(items, map[string]any{"slug": "fallback", "title": "Fixture S01E01", "share_url": "https://115.com/s/fallback?password=test"})
+				items = []map[string]any{candidate("a", "Fixture S01E01", 21), candidate("b", "Fixture S01E01", nil), candidate("2", "Fixture S01E01", 6)}
 			case 203:
-				items = append(items, map[string]any{"slug": "fbz", "title": "Fixture", "share_url": "https://115.com/s/fbz?password=test"})
+				items = []map[string]any{candidate("3", "Fixture", 0)}
 			default:
 				t.Errorf("unexpected search TMDB ID %d", q.TMDBID)
 			}
@@ -213,13 +266,13 @@ func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
 	reader, writer := mgr.MediaHub.Reader, mgr.MediaHub.Writer
 	pluginSvc := plugins.NewService(plugins.WithDB(reader, writer), plugins.WithSecretKey([]byte("symedia-test-encryption-key")),
 		plugins.WithCloud115Client(symediaTestDrive{transfer: func(share, passcode, cid string) {
-			if cid != "123" || (share != "https://115.com/s/union" && share != "https://115.com/s/fallback?password=test" && share != "https://115.com/s/fbz?password=test") {
+			if cid != "123" || share != "https://115.com/s/direct" {
 				t.Errorf("unexpected 115 transfer to CID %q", cid)
 			}
-			if share == "https://115.com/s/union" && passcode != "code" {
+			if passcode != "code" {
 				t.Error("the standalone access code was not sent to 115")
 			}
-			transfers.Add(1)
+			directTransfers.Add(1)
 		}}))
 	pluginSvc.SetHDHiveSymediaClient(NewSymediaHDHiveAdapter(func(ctx context.Context) SymediaHDHiveConfig {
 		baseURL, key, _, _, timeout := pluginSvc.HDHiveSymediaSettings(ctx)
@@ -228,12 +281,39 @@ func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
 	if err := pluginSvc.EnsureSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
+	pluginSvc.SetHDHiveIngestSuccessObserver(func(source string) {
+		if source != "symedia_hdhive" {
+			t.Errorf("unexpected organizer source %q", source)
+		}
+		notifications.Add(1)
+	})
 	for id, config := range map[string]map[string]any{
-		"hdhive":   {"account_source": "symedia", "symedia_base_url": upstream.URL, "symedia_api_key": apiKey, "dry_run": false, "unlock_points_limit": 20},
+		"hdhive":   {"account_source": "symedia", "symedia_base_url": upstream.URL, "symedia_api_key": apiKey, "dry_run": true, "unlock_points_limit": 20, "unlock_rate_count": 3},
 		"cloud115": {"target_cid": "123", "dry_run": false},
 	} {
 		if _, err := pluginSvc.SavePluginConfig(ctx, id, config, "test"); err != nil {
 			t.Fatal(err)
+		}
+	}
+	configureHDHive := func(config map[string]any) {
+		t.Helper()
+		if _, err := pluginSvc.SavePluginConfig(ctx, "hdhive", config, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	transfer := func(hexDigit string, points any) (map[string]any, error) {
+		t.Helper()
+		row := candidate(hexDigit, "Fixture", points)
+		row["slug"] = strings.Repeat(hexDigit, 32)
+		return pluginSvc.TransferHDHiveGap(ctx, row)
+	}
+	if result, err := transfer("9", 0); err != nil || result["dry_run"] != true || ingests.Load() != 0 {
+		t.Fatalf("dry run called ingest: %v, %v", result, err)
+	}
+	configureHDHive(map[string]any{"dry_run": false})
+	for _, points := range []any{21, nil, 20.5} {
+		if _, err := transfer("9", points); !errors.Is(err, resources.PointsExceeded) || ingests.Load() != 0 {
+			t.Fatalf("invalid cost %v reached ingest: %v", points, err)
 		}
 	}
 	var accounts int
@@ -292,6 +372,13 @@ func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
 	if err := json.Unmarshal([]byte(gapHistory), &gaps); err != nil || gaps.Aiying != 1 || gaps.HDHive != 2 || gaps.Limit != "" {
 		t.Fatalf("unexpected gap history %s, err=%v", gapHistory, err)
 	}
+	var waiting, marks int
+	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_autofill_state WHERE status='waiting_library'`).Scan(&waiting); err != nil || waiting != 3 {
+		t.Fatalf("expected three gaps waiting for the library, got %d, err=%v", waiting, err)
+	}
+	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_transfer_marks WHERE resource_key LIKE 'autofill:hdhive:%'`).Scan(&marks); err != nil || marks != 2 {
+		t.Fatalf("expected two durable HDHive marks, got %d, err=%v", marks, err)
+	}
 
 	commSvc := community.NewService(community.WithDB(reader, writer), community.WithPrincipalResolver(func(*http.Request) (*auth.Principal, bool) {
 		return &auth.Principal{UserID: "admin", Role: "admin"}, true
@@ -307,12 +394,28 @@ func TestSymediaSharesParticipateInGapAutofillAndFBZSync(t *testing.T) {
 		Transferred int
 		Limit       string
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &fbz); rec.Code != http.StatusOK || err != nil || fbz.Transferred != 1 || fbz.Limit != "" || transfers.Load() != 3 {
-		t.Fatalf("FBZ run returned %d: %s, transfers=%d, err=%v", rec.Code, rec.Body, transfers.Load(), err)
+	if err := json.Unmarshal(rec.Body.Bytes(), &fbz); rec.Code != http.StatusOK || err != nil || fbz.Transferred != 1 || fbz.Limit != "" || ingests.Load() != 3 || notifications.Load() != 3 {
+		t.Fatalf("FBZ run returned %d: %s, ingests=%d, notifications=%d, err=%v", rec.Code, rec.Body, ingests.Load(), notifications.Load(), err)
+	}
+	var requestStatus string
+	if err := reader.QueryRowContext(ctx, `SELECT local_status FROM fbz_request_sync_state WHERE fbz_request_id='fixture'`).Scan(&requestStatus); err != nil || requestStatus != "waiting_library" {
+		t.Fatalf("FBZ request status=%q, err=%v", requestStatus, err)
+	}
+	if _, err := transfer("9", 0); !errors.Is(err, resources.RateLimited) || ingests.Load() != 3 {
+		t.Fatalf("local rate limit did not block a fourth ingest: %v", err)
+	}
+	if result, err := pluginSvc.TransferHDHiveGap(ctx, map[string]any{
+		"slug": "direct", "share_url": " https://115.com/s/direct ", "access_code": " code ",
+	}); err != nil || result["transferred"] != true || directTransfers.Load() != 1 || ingests.Load() != 3 {
+		t.Fatalf("direct share should bypass ingest: %v, %v", result, err)
+	}
+	configureHDHive(map[string]any{"unlock_rate_count": 4})
+	if result, err := transfer("9", 0); err == nil || result["transferred"] == true || ingests.Load() != 4 || notifications.Load() != 3 {
+		t.Fatalf("business failure was treated as successful: %v, %v", result, err)
 	}
 	var unlocks int
-	if err := reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM hdhive_unlock_history").Scan(&unlocks); err != nil || unlocks != 0 {
-		t.Fatalf("direct shares must not unlock HDHive resources, got %d, err=%v", unlocks, err)
+	if err := reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM hdhive_unlock_history").Scan(&unlocks); err != nil || unlocks != 4 {
+		t.Fatalf("expected all and only sent ingest attempts to count against the local limit, got %d, err=%v", unlocks, err)
 	}
 }
 

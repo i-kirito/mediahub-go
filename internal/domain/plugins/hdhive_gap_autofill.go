@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"strings"
@@ -55,7 +56,7 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	}
 	slug, _ := row["slug"].(string)
 	title, _ := row["title"].(string)
-	if ctx.Err() != nil || strings.TrimSpace(slug) == "" || s.cloud115 == nil || !s.cloud115.Configured() {
+	if ctx.Err() != nil || strings.TrimSpace(slug) == "" {
 		return nil, resources.ErrTransferNotStarted
 	}
 	source := s.HDHiveSource(ctx)
@@ -75,8 +76,11 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	if source == "symedia" {
 		def, err := s.GetPlugin(ctx, "hdhive")
 		share = symediaHDHive115Share(row)
-		if err != nil || !def.Enabled || share == nil || s.hdhiveSymedia == nil || !s.hdhiveSymedia.Configured() {
+		if err != nil || !def.Enabled || s.hdhiveSymedia == nil || !s.hdhiveSymedia.Configured() {
 			return nil, resources.ErrTransferNotStarted
+		}
+		if share == nil {
+			return s.ingestSymediaGap(ctx, row, slug, title, cid)
 		}
 		if strings.TrimSpace(share.Query().Get("password")) == "" {
 			code, _ := row["access_code"].(string)
@@ -93,6 +97,9 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		if err = s.checkGapUnlockRate(ctx); err != nil {
 			return nil, err
 		}
+	}
+	if s.cloud115 == nil || !s.cloud115.Configured() {
+		return nil, resources.ErrTransferNotStarted
 	}
 	cid, categoryLeaf := s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
 	if source != "symedia" {
@@ -120,6 +127,72 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		res["message"] = "影巢资源已解锁并转存至 115（" + categoryLeaf + "），等待媒体入库"
 	}
 	return res, nil
+}
+
+// The caller holds gapUnlockMu across the quota check, reservation and submission.
+func (s *Service) ingestSymediaGap(ctx context.Context, row map[string]any, slug, title, cid string) (map[string]any, error) {
+	ingester, ok := s.hdhiveSymedia.(HDHive115Ingester)
+	resourceURL := symediaHDHiveResourceURL(row, slug)
+	if !ok || resourceURL == "" {
+		return nil, resources.ErrTransferNotStarted
+	}
+	points, known := symediaHDHiveUnlockCost(row)
+	if !s.symediaGapUnlockPointsAllowed(ctx, points, known) {
+		return nil, resources.PointsExceeded
+	}
+	if err := s.checkGapUnlockRate(ctx); err != nil {
+		return nil, err
+	}
+	if _, err := s.store.addHDHiveUnlock(ctx, HDHiveUnlockRecord{Slug: slug, Title: title, Status: gapUnlockAttempt}); err != nil {
+		return nil, resources.ErrTransferNotStarted
+	}
+	// Ingest uses Symedia's configured 115 intake. It must match MediaHub's target.
+	if err := ingester.IngestHDHive115(ctx, resourceURL); err != nil {
+		return nil, err
+	}
+	if s.onHDHiveIngestSuccess != nil {
+		s.onHDHiveIngestSuccess("symedia_hdhive")
+	}
+	return map[string]any{"transferred": true, "target_cid": cid, "message": "影巢资源已通过 Symedia 转存至 115，等待入库"}, nil
+}
+
+func symediaHDHiveResourceURL(row map[string]any, slug string) string {
+	for _, key := range []string{"url", "full_url", "share_url"} {
+		raw, _ := row[key].(string)
+		if id := resources.HDHive115Slug(raw); id != "" && id == slug {
+			return strings.TrimSpace(raw)
+		}
+	}
+	return ""
+}
+
+func symediaHDHiveUnlockCost(row map[string]any) (int, bool) {
+	if row["unlock_points_known"] == false {
+		return 0, false
+	}
+	for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
+		value := row[key]
+		if value == nil {
+			continue
+		}
+		if number, ok := value.(float64); ok && (number < 0 || number > math.MaxInt32 || math.Trunc(number) != number) {
+			return 0, false
+		}
+		points, known := hdhiveNumber(value)
+		return points, known && points >= 0
+	}
+	return 0, false
+}
+
+func (s *Service) symediaGapUnlockPointsAllowed(ctx context.Context, points int, known bool) bool {
+	limit := s.HDHiveGapPointsLimit(ctx)
+	if limit == nil {
+		return true
+	}
+	if !known {
+		return s.configBool(ctx, "hdhive", "allow_unknown_points", false)
+	}
+	return points <= *limit
 }
 
 func symediaHDHive115Share(row map[string]any) *url.URL {

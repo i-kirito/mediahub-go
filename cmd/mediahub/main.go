@@ -760,6 +760,7 @@ func run() error {
 	communitySvc.StartFBZOrganizer(ctx, embyClient, pluginsSvc.IsCloud115DryRun)
 	defer communitySvc.StopFBZOrganizer()
 	cloud115Client.SetTransferSuccessObserver(communitySvc.NotifyCloud115TransferSuccess)
+	pluginsSvc.SetHDHiveIngestSuccessObserver(communitySvc.NotifyCloud115TransferSuccess)
 
 	// Start transfer callers after the organizer observer is wired.
 	communitySvc.StartQuickImportWorker()

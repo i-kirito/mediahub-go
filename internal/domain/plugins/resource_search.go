@@ -1,10 +1,12 @@
 package plugins
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,18 +22,18 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		return nil, resources.Disabled
 	}
 	source := s.HDHiveSource(ctx)
-	symediaShares := q.Automatic && source == "symedia"
+	symedia := q.Automatic && source == "symedia"
 	if q.Automatic {
 		if s.HDHiveGapDryRun(ctx) {
 			return nil, resources.Disabled
 		}
-		if !symediaShares {
+		if !symedia {
 			if err := s.checkGapUnlockRate(ctx); err != nil {
 				return nil, err
 			}
 		}
 	}
-	client := s.activeHDHiveClient(ctx)
+	client := s.hdhiveClientForSource(source)
 	if client == nil || !client.Configured() {
 		return nil, resources.Unauthorized
 	}
@@ -55,11 +57,12 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 	if mediaType == "" && q.Season > 0 {
 		mediaType = "tv"
 	}
-	found, err := s.SearchHDHive(ctx, HDHiveSearchRequest{Query: q.Title, TMDBID: tmdbID, MediaType: mediaType, Page: 1})
+	found, err := searchHDHive(ctx, client, HDHiveSearchRequest{Query: q.Title, TMDBID: tmdbID, MediaType: mediaType, Page: 1})
 	if err != nil {
 		return nil, hdhiveSearchError(err)
 	}
 	items, _ := found["items"].([]HDHiveSearchItem)
+	_, canIngest := client.(HDHive115Ingester)
 	rows := make([]map[string]any, 0, len(items))
 	blocked := false
 	balance, balanceKnown := hdhiveNumber(account["points"])
@@ -72,14 +75,12 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if data == nil {
 			data = map[string]any{}
 		}
-		if symediaShares {
-			// Symedia can search HDHive, but its adapter cannot unlock a slug.
-			// Only a usable 115 share can go through MediaHub's own transfer client.
-			if symediaHDHive115Share(data) == nil {
-				continue
+		if symedia && symediaHDHiveResourceURL(data, item.Slug) != "" {
+			// The resource page path gives the pan when the response omits it.
+			switch NormalizeHDHivePanType(data) {
+			case "re0.me", "hdhive.com":
+				data["pan_type"] = "115"
 			}
-			data["pan_type"] = "115"
-			item.Unlocked, item.PointsCost = true, 0
 		}
 		if q.Automatic {
 			if !IsHDHive115Resource(data) {
@@ -101,13 +102,27 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 			data["pan_type"] = "115"
 		}
 		data["title"], data["name"], data["slug"] = item.Title, item.Title, item.Slug
-		known := symediaShares || item.PointsCost > 0
+		known := item.PointsCost > 0
 		for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
 			if value, ok := hdhiveNumber(data[key]); ok && value == item.PointsCost {
 				known = true
 			}
 		}
-		if q.Automatic && !s.gapUnlockPointsAllowed(ctx, item.Unlocked, known, item.PointsCost) {
+		if symedia {
+			if symediaHDHive115Share(data) != nil {
+				item.Unlocked, item.PointsCost, known = true, 0, true
+			} else {
+				if !canIngest || symediaHDHiveResourceURL(data, item.Slug) == "" {
+					continue
+				}
+				item.PointsCost, known = symediaHDHiveUnlockCost(data)
+				item.Unlocked = false // Ingest decides whether to unlock the resource.
+				if !s.symediaGapUnlockPointsAllowed(ctx, item.PointsCost, known) {
+					blocked = true
+					continue
+				}
+			}
+		} else if q.Automatic && !s.gapUnlockPointsAllowed(ctx, item.Unlocked, known, item.PointsCost) {
 			blocked = true
 			continue
 		}
@@ -125,7 +140,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if data["description"] == nil {
 			data["description"] = item.SourceGroup
 		}
-		if !item.Unlocked && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
+		if known && !item.Unlocked && item.PointsCost > 0 && ((balanceKnown && item.PointsCost > balance) ||
 			(q.MaxUnlockPoints != nil && item.PointsCost > *q.MaxUnlockPoints)) {
 			blocked = true
 			continue
@@ -134,6 +149,27 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 	}
 	if len(rows) == 0 && blocked {
 		return nil, resources.PointsExceeded
+	}
+	if symedia {
+		slices.SortStableFunc(rows, func(left, right map[string]any) int {
+			leftDirect := left["is_unlocked"] == true
+			rightDirect := right["is_unlocked"] == true
+			if leftDirect != rightDirect {
+				if leftDirect {
+					return -1
+				}
+				return 1
+			}
+			leftPoints, leftKnown := symediaHDHiveUnlockCost(left)
+			rightPoints, rightKnown := symediaHDHiveUnlockCost(right)
+			if leftKnown != rightKnown {
+				if leftKnown {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(leftPoints, rightPoints)
+		})
 	}
 	return rows, nil
 }
