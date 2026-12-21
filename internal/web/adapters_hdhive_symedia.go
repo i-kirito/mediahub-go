@@ -540,6 +540,7 @@ func (a *SymediaHDHiveAdapter) logUnconfirmedIngest(ctx context.Context, cfg Sym
 
 var (
 	symediaTransferSuccess = regexp.MustCompile(`(?:^|[\s，。；：:])(?:115\s*)?(?:转存|保存)成功(?:$|[\s，。；：:!！,，])`)
+	symedia115Submitted    = regexp.MustCompile(`^已提交\s+115_share\s+转存到「[^「」\r\n]+」(?:（消耗\s+[0-9]+\s+积分）)?$`)
 	symediaSuccessTally    = regexp.MustCompile(`成功\s*[=:：]\s*([0-9]+)`)
 	symediaFailureTally    = regexp.MustCompile(`失败\s*[=:：]\s*([0-9]+)`)
 	symediaNoSkips         = regexp.MustCompile(`跳过\s*[=:：]\s*0+\b`)
@@ -552,11 +553,12 @@ func symediaIngestReceipt(value any, nested bool) (confirmed, failed bool) {
 	switch data := value.(type) {
 	case map[string]any:
 		if data["ok"] == false || data["success"] == false || data["transferred"] == false || data["succeeded"] == false || data["failed"] == true ||
-			symediaFirstInt(data, "failed_count", "failed") > 0 || symediaFirstString(data, "error") != "" {
+			data["skipped"] == true || symediaFirstInt(data, "failed_count") > 0 || symediaFirstInt(data, "failed") > 0 ||
+			symediaFirstInt(data, "skipped_count") > 0 || symediaFirstString(data, "error") != "" {
 			return false, true
 		}
 		confirmed = (nested && data["success"] == true) || data["transferred"] == true || data["succeeded"] == true
-		for _, key := range []string{"success_count", "saved_count", "transferred_count", "succeeded"} {
+		for _, key := range []string{"success_count", "saved_count", "transferred_count", "succeeded", "count"} {
 			var count float64
 			switch value := data[key].(type) {
 			case float64:
@@ -573,7 +575,7 @@ func symediaIngestReceipt(value any, nested bool) (confirmed, failed bool) {
 			if count <= 0 {
 				return false, true
 			}
-			confirmed = confirmed || count == math.Trunc(count)
+			confirmed = confirmed || (key != "count" && count == math.Trunc(count))
 		}
 		switch strings.ToLower(symediaFirstString(data, "status")) {
 		case "failed", "failure", "error", "partial_failure", "skipped", "pending", "queued", "processing", "submitted", "accepted", "dispatched", "失败", "跳过", "处理中", "已提交":
@@ -583,23 +585,13 @@ func symediaIngestReceipt(value any, nested bool) (confirmed, failed bool) {
 		}
 		for _, key := range []string{"message", "summary", "msg", "detail"} {
 			message, _ := data[key].(string)
-			if symediaTransferFailure.MatchString(symediaNoSkips.ReplaceAllString(message, "")) {
+			messageConfirmed, messageFailed := symediaIngestMessageReceipt(message)
+			if messageFailed {
 				return false, true
 			}
-			if match := symediaFailureTally.FindStringSubmatch(message); len(match) > 0 && strings.TrimLeft(match[1], "0") != "" {
-				return false, true
-			}
-			if strings.Contains(message, "转存") || strings.Contains(message, "保存") {
-				if match := symediaSuccessTally.FindStringSubmatch(message); len(match) > 0 {
-					if strings.TrimLeft(match[1], "0") == "" {
-						return false, true
-					}
-					confirmed = true
-				}
-				confirmed = confirmed || symediaTransferSuccess.MatchString(strings.TrimSpace(message))
-			}
+			confirmed = confirmed || messageConfirmed
 		}
-		for _, key := range []string{"data", "result", "results", "items"} {
+		for _, key := range []string{"data", "raw_result", "result", "results", "items"} {
 			childConfirmed, childFailed := symediaIngestReceipt(data[key], true)
 			if childFailed {
 				return false, true
@@ -617,6 +609,32 @@ func symediaIngestReceipt(value any, nested bool) (confirmed, failed bool) {
 			}
 			confirmed = confirmed || childConfirmed
 		}
+	case string:
+		return symediaIngestMessageReceipt(data)
 	}
 	return confirmed, false
+}
+
+func symediaIngestMessageReceipt(message string) (confirmed, failed bool) {
+	message = strings.TrimSpace(message)
+	switch strings.ToLower(message) {
+	case "failed", "failure", "error", "skipped":
+		return false, true
+	}
+	if symediaTransferFailure.MatchString(symediaNoSkips.ReplaceAllString(message, "")) {
+		return false, true
+	}
+	if match := symediaFailureTally.FindStringSubmatch(message); len(match) > 0 && strings.TrimLeft(match[1], "0") != "" {
+		return false, true
+	}
+	if !strings.Contains(message, "转存") && !strings.Contains(message, "保存") {
+		return false, false
+	}
+	if match := symediaSuccessTally.FindStringSubmatch(message); len(match) > 0 {
+		if strings.TrimLeft(match[1], "0") == "" {
+			return false, true
+		}
+		return true, false
+	}
+	return symediaTransferSuccess.MatchString(message) || symedia115Submitted.MatchString(message), false
 }
