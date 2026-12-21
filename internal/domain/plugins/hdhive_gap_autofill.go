@@ -176,6 +176,14 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	if share == nil {
 		return nil, resources.Failed
 	}
+	if tmdbID, _ := hdhiveNumber(row["tmdb_id"]); tmdbID > 0 {
+		anchorTitle, _ := row["media_title"].(string)
+		if strings.TrimSpace(anchorTitle) == "" {
+			anchorTitle = title
+		}
+		anchorYear, _ := row["year"].(string)
+		cid, _ = s.ResolveCloud115TMDBFolderCID(ctx, cid, anchorTitle, anchorYear, int64(tmdbID))
+	}
 	res, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{ShareURL: share.String(), Passcode: passcode, TargetCID: cid})
 	if err != nil {
 		return nil, err

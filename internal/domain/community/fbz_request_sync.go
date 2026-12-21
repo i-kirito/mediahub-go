@@ -307,6 +307,9 @@ func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, arri
 		return run, nil
 	}
 	pendingAutoApprove, err = s.syncFBZRequests(ctx, cfg, &run)
+	if !dry {
+		s.patrolWaitingLibraryTransfers(ctx)
+	}
 	return run, err
 }
 
@@ -739,7 +742,7 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 		if run.Limit != "" {
 			previous := st.LastError
 			st.LastError = run.Limit
-			if freeUnavailable {
+			if freeUnavailable && !matched && st.LocalStatus != "waiting_library" {
 				st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(fbzPartialSearchCooldown))
 			}
 			if err := s.saveFBZResult(ctx, st); err != nil {

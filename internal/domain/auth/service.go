@@ -267,10 +267,11 @@ type LoginRequest struct {
 
 // LoginResult is returned by Service.Login.
 type LoginResult struct {
-	Session      *Session   `json:"-"`
-	Principal    *Principal `json:"user,omitempty"`
-	TOTPRequired bool       `json:"totp_required,omitempty"`
-	PendingToken string     `json:"pending_token,omitempty"`
+	Session        *Session   `json:"-"`
+	Principal      *Principal `json:"user,omitempty"`
+	TOTPRequired   bool       `json:"totp_required,omitempty"`
+	PendingToken   string     `json:"pending_token,omitempty"`
+	FBZAccessToken string     `json:"-"`
 }
 
 // Service owns Stage 1 authentication, persistent sessions, TOTP 2FA, API tokens, CSRF, and login throttling.
@@ -868,16 +869,18 @@ func (s *Service) LoginPortal(ctx context.Context, username, password string) (*
 	}
 	var (
 		principal *Principal
+		fbzToken  string
 		err       error
 	)
 	if s.emby != nil {
-		principal, err = s.authenticateEmby(ctx, u, password)
+		principal, fbzToken, err = s.authenticateEmbyWithToken(ctx, u, password)
 	} else {
 		err = ErrEmbyUnavailable
 	}
 	if err != nil && s.GetSettings().LocalAuthEnabled {
 		if lp, matched, lErr := s.authenticateLocal(ctx, u, password); lErr == nil && lp != nil {
 			principal = lp
+			fbzToken = ""
 			err = nil
 		} else if matched {
 			err = lErr
@@ -901,8 +904,9 @@ func (s *Service) LoginPortal(ctx context.Context, username, password string) (*
 	}
 	principal.SessionID = sess.ID
 	return &LoginResult{
-		Session:   sess,
-		Principal: principal,
+		Session:        sess,
+		Principal:      principal,
+		FBZAccessToken: fbzToken,
 	}, nil
 }
 
@@ -1088,24 +1092,29 @@ func (s *Service) authenticateLocal(ctx context.Context, username, password stri
 }
 
 func (s *Service) authenticateEmby(ctx context.Context, username, password string) (*Principal, error) {
+	p, _, err := s.authenticateEmbyWithToken(ctx, username, password)
+	return p, err
+}
+
+func (s *Service) authenticateEmbyWithToken(ctx context.Context, username, password string) (*Principal, string, error) {
 	if s.emby == nil {
-		return nil, ErrEmbyUnavailable
+		return nil, "", ErrEmbyUnavailable
 	}
 	res, err := s.emby.AuthenticateByName(ctx, username, password)
 	if err != nil {
 		if errors.Is(err, emby.ErrClientBlocked) {
-			return nil, ErrEmbyClientBlocked
+			return nil, "", ErrEmbyClientBlocked
 		}
 		if errors.Is(err, emby.ErrNotConfigured) {
-			return nil, ErrEmbyUnavailable
+			return nil, "", ErrEmbyUnavailable
 		}
-		return nil, ErrInvalidCredentials
+		return nil, "", ErrInvalidCredentials
 	}
 	if res == nil || res.User.ID == "" {
-		return nil, ErrInvalidCredentials
+		return nil, "", ErrInvalidCredentials
 	}
 	if res.User.Policy.IsDisabled {
-		return nil, ErrUserDisabled
+		return nil, "", ErrUserDisabled
 	}
 	role := "user"
 	if res.User.Policy.IsAdministrator {
@@ -1120,7 +1129,7 @@ func (s *Service) authenticateEmby(ctx context.Context, username, password strin
 		Username:   name,
 		Role:       role,
 		AuthSource: "emby",
-	}, nil
+	}, strings.TrimSpace(res.AccessToken), nil
 }
 
 func (s *Service) getTOTPRecord(ctx context.Context, userID string) (secret string, enabled bool, err error) {

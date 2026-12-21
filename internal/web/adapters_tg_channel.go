@@ -54,9 +54,25 @@ func (a *Cloud115PluginAdapter) TransferVerifiedTGShare(ctx context.Context, rel
 	if fileID == "" {
 		return errors.Join(resources.ErrTransferNotStarted, resources.NoMatch)
 	}
-	result, err := a.client.TransferShare(ctx, cloud115.TransferShareRequest{
+	return a.receiveTGShare(ctx, cloud115.TransferShareRequest{
 		ShareCode: code, ReceiveCode: passcode, TargetCID: cid, FileIDs: []string{fileID},
 	})
+}
+
+// TransferTGWholeShare handles an admitted movie or season-pack import.
+func (a *Cloud115PluginAdapter) TransferTGWholeShare(ctx context.Context, shareURL, cid string) error {
+	if !a.Configured() || a.dryRun || a.client.DryRun() || ctx.Err() != nil {
+		return resources.ErrTransferNotStarted
+	}
+	_, code, passcode := cloud115.ParsePublicShareURL(shareURL)
+	if code == "" {
+		return errors.Join(resources.ErrTransferNotStarted, resources.TGShareInvalid)
+	}
+	return a.receiveTGShare(ctx, cloud115.TransferShareRequest{ShareCode: code, ReceiveCode: passcode, TargetCID: cid})
+}
+
+func (a *Cloud115PluginAdapter) receiveTGShare(ctx context.Context, req cloud115.TransferShareRequest) error {
+	result, err := a.client.TransferShare(ctx, req)
 	if errors.Is(err, cloud115.ErrShareReceiveNotStarted) {
 		return errors.Join(resources.ErrTransferNotStarted, resources.RateLimited)
 	}
@@ -220,7 +236,7 @@ func (a *TGChannelAdapter) FetchChannelMessages(ctx context.Context, channel plu
 		if !has115 && articleURL != "" {
 			resolved, seen := articles[articleURL]
 			if !seen && len(articles) < 6 && ctx.Err() == nil {
-				articleCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				articleCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 				resolved, _ = fetcher.ResolveArticleShareLinks(articleCtx, articleURL)
 				cancel()
 				articles[articleURL] = resolved

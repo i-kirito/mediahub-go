@@ -99,24 +99,51 @@ func (s *Service) HHKanStatus(ctx context.Context) map[string]any {
 	timeout, _ := cfg["timeout_seconds"].(float64)
 	sidecar := s.hhkanSidecar(ctx)
 	configuredBt := sidecar != nil && sidecar.Configured()
+	mode := "unconfigured"
+	if sidecar != nil {
+		mode = sidecar.Mode()
+	}
+
+	overrideCID, _ := cfg["offline_target_cid"].(string)
+	overrideCID = strings.TrimSpace(overrideCID)
+	effectiveCID := overrideCID
+	usingGlobalTarget := false
+	if effectiveCID == "" || effectiveCID == "0" {
+		usingGlobalTarget = true
+		if resolved, _, tErr := s.cloud115Target(ctx, true); tErr == nil && strings.TrimSpace(resolved) != "" {
+			effectiveCID = strings.TrimSpace(resolved)
+		} else {
+			effectiveCID = strings.TrimSpace(s.configString(ctx, "cloud115", "target_cid", ""))
+		}
+	}
+	hhkanDry, _ := cfg["offline_dry_run"].(bool)
+	effectiveDry := s.dryRun || hhkanDry || s.configBool(ctx, "cloud115", "dry_run", true)
 
 	out := map[string]any{
-		"plugin_id":       "hhkan",
-		"enabled":         enabled,
-		"configured":      configuredBt,
-		"base_url":        baseURL,
-		"timeout_seconds": timeout,
+		"plugin_id":               "hhkan",
+		"enabled":                 enabled,
+		"configured":              configuredBt,
+		"mode":                    mode,
+		"base_url":                baseURL,
+		"timeout_seconds":         timeout,
+		"offline_target_cid":      overrideCID,
+		"effective_target_cid":    effectiveCID,
+		"using_global_115_target": usingGlobalTarget,
+		"offline_dry_run":         hhkanDry,
+		"effective_dry_run":       effectiveDry,
 	}
 	if enabled && configuredBt {
 		ok, msg := sidecar.Health(ctx)
 		out["sidecar_ok"] = ok
-		if !ok {
+		if ok {
+			out["upstream"] = msg
+		} else {
 			out["sidecar_error"] = msg
 		}
 	} else {
 		out["sidecar_ok"] = false
 		if !configuredBt {
-			out["message"] = "hhkan sidecar base_url is not configured"
+			out["message"] = "hhkan backend is not configured"
 		}
 	}
 	return out
@@ -307,20 +334,21 @@ func (s *Service) HHKanMagnetByID(ctx context.Context, magnetID string) (map[str
 	}, nil
 }
 
-// hhkanSidecar resolves the sidecar client from the plugin's raw config (base_url + token
-// are editable at runtime through the plugin panel, so the client is rebuilt per call).
+// hhkanSidecar resolves the hhkan client from the plugin's raw config.
+// By default (empty base_url or retired local 127.0.0.1:8899), it uses the
+// shared in-process NativeClient so no external sidecar service is needed.
 func (s *Service) hhkanSidecar(ctx context.Context) *hhkan.Client {
 	row, err := s.store.getRawConfig(ctx, "hhkan")
 	if err != nil {
-		return nil
+		return hhkan.NewWithNative("", "", 30*time.Second, s.hhkanNative)
 	}
 	baseURL, _ := row.Config["base_url"].(string)
 	token, _ := row.Config["token"].(string)
-	timeout := 150.0
+	timeout := 30.0
 	if v, ok := row.Config["timeout_seconds"].(float64); ok && v > 0 {
 		timeout = v
 	}
-	return hhkan.New(baseURL, token, time.Duration(timeout)*time.Second)
+	return hhkan.NewWithNative(baseURL, token, time.Duration(timeout)*time.Second, s.hhkanNative)
 }
 
 // hhkanConfig returns the plugin's raw config map (merged with defaults), or nil.

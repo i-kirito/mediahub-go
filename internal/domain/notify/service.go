@@ -887,6 +887,14 @@ func (s *Service) handleEvent(ctx context.Context, ev *Event, arrivals map[fbzAr
 		return s.dispatchMessage(ctx, ev.Source, ev.EventType, ev.Title, msg, "", false)
 
 	case EventItemDeleted:
+		if ev.IsWash {
+			msg := s.formatWashDeletedMessage(ctx, ev)
+			return s.dispatchMessageWithMode(ctx, ev.Source, "media.washed", ev.Title, msg, "", "HTML", false)
+		}
+		if ev.FBZDelete {
+			msg := formatFBZDeletedMessage(ev)
+			return s.dispatchMessageWithMode(ctx, ev.Source, ev.EventType, ev.Title, msg, "", "HTML", false)
+		}
 		if s.isItemDeletedNotifyDisabled() {
 			return DispatchResult{
 				Outcome: OutcomeIgnored,

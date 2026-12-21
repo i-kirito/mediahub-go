@@ -136,6 +136,83 @@ func (s *Service) lookupOrCreateCategoryFolder(ctx context.Context, baseCID, lea
 	return baseCID, ""
 }
 
+// FormatCloud115TMDBFolderName builds a safe MoviePilot/Emby-recognized anchor
+// directory name such as "三傻大闹宝莱坞 (2009) {tmdbid=20453}" so downstream
+// organizers lock onto the exact TMDB ID instead of guessing from raw share names.
+func FormatCloud115TMDBFolderName(title, year string, tmdbID int64) string {
+	if tmdbID <= 0 {
+		return ""
+	}
+	cleanTitle := sanitizeCloud115FolderName(title)
+	cleanYear := strings.TrimSpace(year)
+	if len(cleanYear) >= 4 {
+		cleanYear = cleanYear[:4]
+	}
+	var b strings.Builder
+	if cleanTitle != "" {
+		b.WriteString(cleanTitle)
+		b.WriteByte(' ')
+	}
+	if len(cleanYear) == 4 && cleanYear[0] >= '1' && cleanYear[0] <= '2' {
+		b.WriteByte('(')
+		b.WriteString(cleanYear)
+		b.WriteString(") ")
+	}
+	fmt.Fprintf(&b, "{tmdbid=%d}", tmdbID)
+	return strings.TrimSpace(b.String())
+}
+
+func sanitizeCloud115FolderName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for _, r := range s {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '\r', '\n', '\t':
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+		default:
+			if r == ' ' {
+				if !lastSpace {
+					b.WriteByte(' ')
+					lastSpace = true
+				}
+			} else {
+				b.WriteRune(r)
+				lastSpace = false
+			}
+		}
+	}
+	out := strings.Trim(strings.TrimSpace(b.String()), ".")
+	runes := []rune(out)
+	if len(runes) > 80 {
+		out = strings.TrimSpace(string(runes[:80]))
+	}
+	return out
+}
+
+// ResolveCloud115TMDBFolderCID resolves or creates a "{Title} ({Year}) {tmdbid=X}"
+// subfolder under parentCID. Falls back safely to parentCID if tmdbID <= 0 or if
+// folder creation fails so transfers are never blocked.
+func (s *Service) ResolveCloud115TMDBFolderCID(ctx context.Context, parentCID, title, year string, tmdbID int64) (string, string) {
+	parentCID = strings.TrimSpace(parentCID)
+	folderName := FormatCloud115TMDBFolderName(title, year, tmdbID)
+	if parentCID == "" || parentCID == "0" || folderName == "" || s.cloud115 == nil || !s.cloud115.Configured() {
+		return parentCID, ""
+	}
+	resolvedCID, resolvedName := s.lookupOrCreateCategoryFolder(ctx, parentCID, folderName)
+	if resolvedName != "" && resolvedCID != "" {
+		return resolvedCID, resolvedName
+	}
+	return parentCID, ""
+}
+
 // Cloud115CallbackTarget uses the plugin's default CID or its sole named
 // folder. A list without a default needs an explicit choice in the web UI.
 func (s *Service) Cloud115CallbackTarget(ctx context.Context, offline bool) (cid, name string, err error) {

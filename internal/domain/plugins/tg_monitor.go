@@ -12,6 +12,7 @@ import (
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/telegram"
+	"mediahub-go/internal/platform/logx"
 )
 
 const tgMonitorID = "tg_channel_monitor"
@@ -20,111 +21,6 @@ const tgDeferredReplayLimit = 3
 // SetTGGapProcessor connects channel scans to the library's episode reservations.
 func (s *Service) SetTGGapProcessor(fn func(context.Context, resources.TGRelease, bool) (resources.TGGapStatus, error)) {
 	s.tgGapProcessor = fn
-}
-
-func (s *Service) StartTGMonitor(ctx context.Context) func() {
-	s.tgWorkerMu.Lock()
-	defer s.tgWorkerMu.Unlock()
-	if s.tgMonitorRunningLocked() {
-		return s.tgWorkerStop
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	s.tgWorkerDone = done
-	s.tgWorkerStop = func() {
-		cancel()
-		<-done
-	}
-	go func() {
-		defer close(done)
-		s.runTGMonitor(ctx, 5*time.Second, time.Minute)
-	}()
-	return s.tgWorkerStop
-}
-
-func (s *Service) tgMonitorRunning() bool {
-	s.tgWorkerMu.Lock()
-	defer s.tgWorkerMu.Unlock()
-	return s.tgMonitorRunningLocked()
-}
-
-func (s *Service) tgMonitorRunningLocked() bool {
-	if s.tgWorkerDone == nil {
-		return false
-	}
-	select {
-	case <-s.tgWorkerDone:
-		return false
-	default:
-		return true
-	}
-}
-
-func (s *Service) runTGMonitor(ctx context.Context, poll, intervalUnit time.Duration) {
-	ticker := time.NewTicker(poll)
-	defer ticker.Stop()
-	last := s.lastTGScan(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			last = s.tgMonitorTick(ctx, last, intervalUnit)
-		}
-	}
-}
-
-func (s *Service) lastTGScan(ctx context.Context) time.Time {
-	channels, _, _ := s.activeTGChannels(ctx)
-	var last time.Time
-	for _, ch := range channels {
-		if at, err := time.Parse(time.RFC3339, ch.LastScanAt); err == nil && at.After(last) {
-			last = at
-		}
-	}
-	if now := s.nowFn(); last.After(now) {
-		return now
-	}
-	return last
-}
-
-func (s *Service) tgMonitorTick(ctx context.Context, last time.Time, intervalUnit time.Duration) (next time.Time) {
-	defer func() {
-		if recover() != nil {
-			next = s.nowFn()
-			if s.logger != nil {
-				s.logger.Error("TG scheduled scan panicked")
-			}
-		}
-	}()
-	def, err := s.GetPlugin(ctx, tgMonitorID)
-	if err != nil {
-		return last
-	}
-	if !def.Enabled {
-		return time.Time{}
-	}
-	if now := s.nowFn(); !last.IsZero() && now.Sub(last) < time.Duration(s.tgIntervalMinutes(ctx))*intervalUnit {
-		return last
-	}
-	scanCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	_, err = s.ScanTGChannels(scanCtx, TGScanRequest{scheduled: true})
-	if errors.Is(err, errTGScanBusy) {
-		return last
-	}
-	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrPluginDisabled) && s.logger != nil {
-		s.logger.Warn("TG scheduled scan did not complete")
-	}
-	return s.nowFn()
-}
-
-func (s *Service) tgIntervalMinutes(ctx context.Context) int {
-	minutes := s.configInt(ctx, tgMonitorID, "interval_minutes", 0)
-	if minutes <= 0 {
-		minutes = s.configInt(ctx, tgMonitorID, "scan_interval_min", 30)
-	}
-	return min(max(minutes, 1), 1440)
 }
 
 func configuredTGChannelNames(raw any) map[string]bool {
@@ -201,10 +97,18 @@ func tgCanReplay(rec TGMatchRecord) bool {
 
 func tgReplayMessage(rec TGMatchRecord) TGChannelMessage {
 	text, _ := rec.Detail["raw_excerpt"].(string)
-	if rec.Title != "" && rec.Episode > 0 {
+	if text == "" && rec.Title != "" && rec.Episode > 0 {
 		text = fmt.Sprintf("%s S%02dE%02d", rec.Title, rec.Season, rec.Episode)
 	}
-	return TGChannelMessage{Channel: rec.Channel, MessageID: rec.MessageID, Text: text, ShareURLs: []string{rec.ShareURL}}
+	passcode, _ := rec.Detail["passcode"].(string)
+	year, _ := rec.Detail["year"].(string)
+	mediaType, _ := rec.Detail["media_type"].(string)
+	msg := TGChannelMessage{Channel: rec.Channel, MessageID: rec.MessageID, Text: text, ShareURLs: []string{rec.ShareURL},
+		Passcode: passcode, TMDBID: rec.TMDBID, Year: year, MediaType: mediaType, Season: rec.Season, Episode: rec.Episode}
+	if text == "" {
+		msg.Title = rec.Title
+	}
+	return msg
 }
 
 func tgDryRunReplay(records []TGMatchRecord, fetched []TGChannelMessage) []TGChannelMessage {
@@ -222,6 +126,7 @@ func tgDryRunReplay(records []TGMatchRecord, fetched []TGChannelMessage) []TGCha
 }
 
 func (s *Service) processTGScanPost(ctx context.Context, channel string, msg TGChannelMessage, prior TGMatchRecord, dry, retry bool) (TGMatchRecord, error) {
+	msg.ShareURLs = tgShareLinks(msg)
 	release, strict := resources.ParseTGRelease(msg.Text, msg.ShareURLs)
 	share := firstShareURL(msg)
 	if share == "" {
@@ -229,43 +134,61 @@ func (s *Service) processTGScanPost(ctx context.Context, channel string, msg TGC
 	}
 	now := formatSQLiteTime(s.nowFn())
 	rec := TGMatchRecord{DedupeKey: fmt.Sprintf("%s:%d", channel, msg.MessageID), Channel: channel, MessageID: msg.MessageID,
-		ShareURL: share, MatchKind: "channel_share", Status: "matched", DryRun: dry, CreatedAt: now, UpdatedAt: now}
+		ShareURL: share, MatchKind: "channel_share", Status: "matched", DryRun: dry, CreatedAt: now, UpdatedAt: now, Detail: map[string]any{}}
 	if dry {
 		rec.Status = "dry_run_matched"
 	}
 	if prior.CreatedAt != "" {
 		rec.CreatedAt = prior.CreatedAt
 	}
+	var outcome resources.TGGapStatus
 	if strict {
 		rec.ShareURL, rec.Title, rec.Season, rec.Episode = release.ShareURL, release.Title, release.Season, release.Episode
-		outcome, err := s.tgGapProcessor(cloud115.WithTransferSource(ctx, tgMonitorID), release, dry)
+	}
+	ctx = cloud115.WithTransferSource(ctx, tgMonitorID)
+	if strict && s.tgGapProcessor != nil && s.configBool(ctx, tgMonitorID, "enable_115", true) {
+		var err error
+		outcome, err = s.tgGapProcessor(ctx, release, dry)
 		if err != nil {
 			return TGMatchRecord{}, err
 		}
 		if outcome != "" {
 			rec.MatchKind = "gap"
-			if !dry {
-				rec.Status = string(outcome)
-			}
 		}
-		if !dry && outcome == resources.TGGapDeferred {
-			if retry {
-				return prior, errTGTransferDeferred
+	}
+	if outcome == "" && s.gapMatcher != nil {
+		rec.Detail["raw_excerpt"] = boundedTGExcerpt(logx.RedactInlineSecrets(reTGPasscodeInText.ReplaceAllString(msg.Text, "${1}[REDACTED]${3}")))
+		var err error
+		outcome, err = s.processTGIngestTarget(ctx, &rec, msg, release, strict)
+		if err != nil {
+			return TGMatchRecord{}, err
+		}
+	}
+	if !dry && outcome != "" {
+		rec.Status = string(outcome)
+	}
+	if !dry && outcome == resources.TGGapDeferred {
+		if retry {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := s.store.saveTGMatch(writeCtx, prior); err != nil {
+				return prior, err
 			}
-			attempts := 0
-			if prior.Status == string(resources.TGGapDeferred) {
-				switch n := prior.Detail["defer_attempts"].(type) {
-				case int:
-					attempts = n
-				case float64:
-					attempts = int(n)
-				}
-				attempts++
+			return prior, errTGTransferDeferred
+		}
+		attempts := 0
+		if prior.Status == string(resources.TGGapDeferred) {
+			switch n := prior.Detail["defer_attempts"].(type) {
+			case int:
+				attempts = n
+			case float64:
+				attempts = int(n)
 			}
-			rec.Detail = map[string]any{"defer_attempts": attempts}
-			if attempts >= tgDeferredReplayLimit {
-				rec.Status = string(resources.TGGapFailed)
-			}
+			attempts++
+		}
+		rec.Detail["defer_attempts"] = attempts
+		if attempts >= tgDeferredReplayLimit {
+			rec.Status = string(resources.TGGapFailed)
 		}
 	}
 	if dry && retry {
@@ -273,7 +196,13 @@ func (s *Service) processTGScanPost(ctx context.Context, channel string, msg TGC
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return rec, s.store.saveTGMatch(writeCtx, rec)
+	if err := s.store.saveTGMatch(writeCtx, rec); err != nil {
+		return rec, err
+	}
+	if cid, _ := rec.Detail["target_cid"].(string); rec.Status == "transferred" && cid != "" && s.cms != nil && s.cms.Configured() {
+		_, _ = s.cms.RebuildSTRM(writeCtx, STRMRebuildRequest{CID: cid, Reason: tgMonitorID + ":" + rec.DedupeKey})
+	}
+	return rec, nil
 }
 
 // TGGapSource snapshots the enabled channel list and lazily fetches it once
@@ -308,7 +237,7 @@ func (s *Service) TGGapSource(ctx context.Context) (resources.Searcher, error) {
 			seen := make(map[episodeShare]bool)
 			failed := make(map[episodeShare]bool)
 			add := func(post TGChannelMessage, terminal bool) {
-				if release, ok := resources.ParseTGRelease(post.Text, post.ShareURLs); ok {
+				if release, ok := resources.ParseTGRelease(post.Text, tgShareLinks(post)); ok {
 					key := keyOf(release)
 					if terminal {
 						failed[key] = true

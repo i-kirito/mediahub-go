@@ -395,6 +395,8 @@ func TestPanelResponseShapes_All11Panels(t *testing.T) {
 	}
 
 	// 8. tg_channel_monitor: status settings/summary, channels items, records items, logs items
+	svc.StartTGChannelMonitor(context.Background())
+	defer svc.StopTGChannelMonitor()
 	tgStatus := doJSONReq(t, r, http.MethodGet, "/api/plugins/tg_channel_monitor/status", nil)
 	if !strings.Contains(tgStatus.Body.String(), `"worker_alive":true`) || !strings.Contains(tgStatus.Body.String(), `"by_status":{`) {
 		t.Fatalf("tg_channel_monitor/status missing fields: %s", tgStatus.Body.String())

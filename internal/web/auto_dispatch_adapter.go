@@ -357,6 +357,9 @@ func searchAndTransferTG(ctx context.Context, dbReader *sql.DB, pluginsSvc *plug
 		ShareURL:  cand.shareURL,
 		Passcode:  cand.passcode,
 		MediaType: mediaType,
+		TMDBID:    tmdbID,
+		Title:     title,
+		Year:      year,
 		DryRun:    &dr,
 	})
 	if err != nil {

@@ -83,8 +83,8 @@ func builtinRegistry() []PluginDefinition {
 		{
 			ID:          "hhkan",
 			Name:        "好好看资源搜索",
-			Version:     "1.0.0",
-			Description: "通过 hhkan app 的后端搜索影视资源，获取磁力链接，可一键提交 115 离线下载",
+			Version:     "2.0.0",
+			Description: "内置好好看影视资源搜索与磁力解析，无需外部服务，默认复用全局 115 离线下载目录",
 			Stage:       "Stage 2",
 			Category:    "resources",
 			Enabled:     false,
@@ -258,13 +258,13 @@ func defaultPluginConfig(pluginID string) map[string]any {
 		}
 	case "hhkan":
 		return map[string]any{
-			"base_url":           "http://127.0.0.1:8899",
+			"base_url":           "",
 			"token":              "",
-			"timeout_seconds":    150,
+			"timeout_seconds":    30,
 			"default_limit":      20,
 			"probe_max":          5,
 			"offline_target_cid": "",
-			"offline_dry_run":    true,
+			"offline_dry_run":    false,
 		}
 	case "hdhive":
 		return map[string]any{

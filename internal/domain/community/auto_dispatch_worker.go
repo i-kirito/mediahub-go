@@ -854,7 +854,20 @@ func (s *Service) tryAutoDispatchRouter(ctx context.Context, job *AutoRequestJob
 				lastNote = "影巢转存未配置"
 				continue
 			}
-			receipt, err = deps.TransferHDHive(ctx, best.item, job.MediaType, dryRun)
+			transferRow := make(map[string]any, len(best.item)+3)
+			for k, v := range best.item {
+				transferRow[k] = v
+			}
+			if job.TMDBID > 0 {
+				transferRow["tmdb_id"] = job.TMDBID
+			}
+			if strings.TrimSpace(job.Title) != "" {
+				transferRow["media_title"] = job.Title
+			}
+			if strings.TrimSpace(job.Year) != "" {
+				transferRow["year"] = job.Year
+			}
+			receipt, err = deps.TransferHDHive(ctx, transferRow, job.MediaType, dryRun)
 		}
 		if err != nil {
 			lastNote = fmt.Sprintf("%s转存失败: %s", autoProviderDisplayName(provider), err.Error())

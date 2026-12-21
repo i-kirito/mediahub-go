@@ -470,6 +470,9 @@ type Cloud115TransferRequest struct {
 	Passcode    string `json:"passcode,omitempty"`
 	TargetCID   string `json:"target_cid"`
 	MediaType   string `json:"media_type,omitempty"` // optional "movie"/"tv" -> auto-route to 电影/剧集 subfolder when target_cid is default
+	TMDBID      int64  `json:"tmdb_id,omitempty"`    // optional TMDB ID -> auto-create "{Title} ({Year}) {tmdbid=X}" anchor subfolder
+	Title       string `json:"title,omitempty"`
+	Year        string `json:"year,omitempty"`
 	RebuildSTRM *bool  `json:"rebuild_strm,omitempty"`
 	DryRun      *bool  `json:"dry_run,omitempty"`
 }

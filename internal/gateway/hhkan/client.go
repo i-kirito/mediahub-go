@@ -13,27 +13,80 @@ import (
 	"time"
 )
 
-// Client talks to the hhkan sidecar (search_api.py running next to the
-// Android emulator that hosts the hhkan app). The sidecar drives the app's
-// UI over adb and exposes /search, /open, /bt, /magnet as JSON.
+// Client talks to the hhkan backend: by default it runs the built-in native
+// HTTP/TLS protocol directly in-process (no sidecar required). If a custom
+// non-local base_url is explicitly configured, it falls back to talking to
+// that HTTP sidecar over /search, /open, /bt, /magnet.
 type Client struct {
 	baseURL string
 	token   string
+	timeout time.Duration
 	http    *http.Client
+	native  *NativeClient
+}
+
+// isBuiltinBaseURL reports whether baseURL selects the built-in native client.
+// Empty values, explicit "builtin"/"native" markers, and the retired legacy
+// local sidecar default ("http://127.0.0.1:8899" / "http://localhost:8899")
+// all resolve to the built-in implementation so existing configs work out of
+// the box without needing a separate container.
+func isBuiltinBaseURL(baseURL string) bool {
+	u := strings.ToLower(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
+	switch u {
+	case "", "builtin", "native", "http://127.0.0.1:8899", "http://localhost:8899":
+		return true
+	default:
+		return false
+	}
 }
 
 func New(baseURL, token string, timeout time.Duration) *Client {
+	return NewWithNative(baseURL, token, timeout, nil)
+}
+
+// NewWithNative creates a Client sharing an optional NativeClient instance so
+// stateful index-based calls (/search -> /bt?i= -> /magnet?j=) keep state
+// across requests while stateless vodId/magnetId calls remain fully concurrent.
+func NewWithNative(baseURL, token string, timeout time.Duration, native *NativeClient) *Client {
 	if timeout <= 0 {
-		timeout = 150 * time.Second
+		timeout = 30 * time.Second
+	}
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if isBuiltinBaseURL(trimmed) {
+		if native == nil {
+			native = NewNative(timeout)
+		}
+		return &Client{
+			timeout: timeout,
+			native:  native,
+		}
 	}
 	return &Client{
-		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		baseURL: trimmed,
 		token:   strings.TrimSpace(token),
+		timeout: timeout,
 		http:    &http.Client{Timeout: timeout},
 	}
 }
 
-func (c *Client) Configured() bool { return c != nil && c.baseURL != "" }
+func (c *Client) Configured() bool {
+	return c != nil && (c.native != nil || c.baseURL != "")
+}
+
+// Mode returns "builtin" when using the in-process protocol or "sidecar" when
+// using an external HTTP sidecar URL.
+func (c *Client) Mode() string {
+	if c == nil {
+		return "unconfigured"
+	}
+	if c.native != nil {
+		return "builtin"
+	}
+	if c.baseURL != "" {
+		return "sidecar"
+	}
+	return "unconfigured"
+}
 
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
 	if !c.Configured() {
@@ -105,8 +158,11 @@ func (c *Client) post(ctx context.Context, path string, payload any, out any) er
 	return json.Unmarshal(body, out)
 }
 
-// Health probes the sidecar.
+// Health probes the built-in upstream or configured sidecar.
 func (c *Client) Health(ctx context.Context) (bool, string) {
+	if c != nil && c.native != nil {
+		return c.native.Health(ctx)
+	}
 	var out struct {
 		OK  bool   `json:"ok"`
 		PID string `json:"pid"`
@@ -141,6 +197,9 @@ type searchResp struct {
 }
 
 func (c *Client) Search(ctx context.Context, query string, limit int) ([]SearchItem, string, error) {
+	if c != nil && c.native != nil {
+		return c.native.Search(ctx, query, limit, c.timeout)
+	}
 	q := url.Values{"q": {query}}
 	if limit > 0 {
 		q.Set("limit", fmt.Sprint(limit))
@@ -190,6 +249,9 @@ type OpenResult struct {
 }
 
 func (c *Client) Open(ctx context.Context, idx int) (*OpenResult, error) {
+	if c != nil && c.native != nil {
+		return c.native.Open(ctx, idx, c.timeout)
+	}
 	var out OpenResult
 	if err := c.get(ctx, "/open", url.Values{"i": {fmt.Sprint(idx)}}, &out); err != nil {
 		return nil, err
@@ -221,6 +283,9 @@ type BTResult struct {
 
 // BTByVod returns the torrent page for a vodId (stateless; preferred over idx).
 func (c *Client) BTByVod(ctx context.Context, vodID string) (*BTResult, error) {
+	if c != nil && c.native != nil {
+		return c.native.BTByVod(ctx, vodID, c.timeout)
+	}
 	var out BTResult
 	if err := c.get(ctx, "/bt", url.Values{"vodId": {vodID}}, &out); err != nil {
 		return nil, err
@@ -232,6 +297,9 @@ func (c *Client) BTByVod(ctx context.Context, vodID string) (*BTResult, error) {
 }
 
 func (c *Client) BT(ctx context.Context, idx int) (*BTResult, error) {
+	if c != nil && c.native != nil {
+		return c.native.BT(ctx, idx, c.timeout)
+	}
 	var out BTResult
 	if err := c.get(ctx, "/bt", url.Values{"i": {fmt.Sprint(idx)}}, &out); err != nil {
 		return nil, err
@@ -256,6 +324,9 @@ type MagnetResult struct {
 
 // MagnetByID resolves a magnet directly by magnetId (stateless; preferred over j).
 func (c *Client) MagnetByID(ctx context.Context, magnetID string) (*MagnetResult, error) {
+	if c != nil && c.native != nil {
+		return c.native.MagnetByID(ctx, magnetID, c.timeout)
+	}
 	var out MagnetResult
 	if err := c.get(ctx, "/magnet", url.Values{"magnetId": {magnetID}}, &out); err != nil {
 		return nil, err
@@ -267,6 +338,9 @@ func (c *Client) MagnetByID(ctx context.Context, magnetID string) (*MagnetResult
 }
 
 func (c *Client) Magnet(ctx context.Context, j int) (*MagnetResult, error) {
+	if c != nil && c.native != nil {
+		return c.native.Magnet(ctx, j, c.timeout)
+	}
 	var out MagnetResult
 	if err := c.get(ctx, "/magnet", url.Values{"j": {fmt.Sprint(j)}}, &out); err != nil {
 		return nil, err

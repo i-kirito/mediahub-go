@@ -108,6 +108,10 @@ func (s *Service) handleHHKanOffline(w http.ResponseWriter, r *http.Request) {
 		J         *int   `json:"j"`
 		I         *int   `json:"i"`
 		TargetCID string `json:"target_cid,omitempty"`
+		MediaType string `json:"media_type,omitempty"`
+		TMDBID    int64  `json:"tmdb_id,omitempty"`
+		Title     string `json:"title,omitempty"`
+		Year      string `json:"year,omitempty"`
 		DryRun    *bool  `json:"dry_run,omitempty"`
 	}
 	if err := decodeOptionalJSON(r, &req); err != nil {
@@ -155,20 +159,24 @@ func (s *Service) handleHHKanOffline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.hhkanConfig(r.Context())
-	if req.TargetCID == "" {
+	if strings.TrimSpace(req.TargetCID) == "" {
 		if v, _ := cfg["offline_target_cid"].(string); strings.TrimSpace(v) != "" {
 			req.TargetCID = strings.TrimSpace(v)
 		}
-		if req.DryRun == nil {
-			if v, ok := cfg["offline_dry_run"].(bool); ok {
-				dv := v
-				req.DryRun = &dv
-			}
+	}
+	if req.DryRun == nil {
+		if v, ok := cfg["offline_dry_run"].(bool); ok && v {
+			dv := true
+			req.DryRun = &dv
 		}
 	}
 	res, err := s.TransferCloud115Offline(r.Context(), Cloud115OfflineRequest{
 		URL:       magnet,
 		TargetCID: req.TargetCID,
+		MediaType: req.MediaType,
+		TMDBID:    req.TMDBID,
+		Title:     req.Title,
+		Year:      req.Year,
 		DryRun:    req.DryRun,
 	})
 	if err != nil {

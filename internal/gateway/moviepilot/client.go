@@ -18,8 +18,9 @@ import (
 const (
 	DefaultTimeout           = 15 * time.Second
 	DefaultHealthPath        = "/api/v1/system/health"
-	DefaultDownloadsPath     = "/api/v1/download/"
-	DefaultSubscribesPath    = "/api/v1/subscribe/"
+	DefaultDownloadsPath       = "/api/v1/download/"
+	DefaultSubscribesPath      = "/api/v1/subscribe/"
+	DefaultTransferHistoryPath = "/api/v1/history/transfer"
 	defaultMaxResponseBytes  = 8 << 20 // 8 MiB
 	defaultMaxErrorBodyBytes = 4096
 )
@@ -326,6 +327,74 @@ func (c *HTTPClient) AddSubscribe(ctx context.Context, req AddSubscribeRequest) 
 		}
 	}
 	return res, nil
+}
+
+// ListTransferHistory fetches recent transfer records from MoviePilot
+// GET /api/v1/history/transfer?page=<page>&count=<count>.
+func (c *HTTPClient) ListTransferHistory(ctx context.Context, page, count int) ([]TransferHistoryItem, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	if page <= 0 {
+		page = 1
+	}
+	if count <= 0 {
+		count = 50
+	}
+	path := fmt.Sprintf("%s?page=%d&count=%d", DefaultTransferHistoryPath, page, count)
+	data, _, err := c.doRaw(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return []TransferHistoryItem{}, nil
+	}
+	if trimmed[0] == '[' {
+		var items []TransferHistoryItem
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, c.sanitizeError(fmt.Errorf("moviepilot: decode transfer history array: %w", err))
+		}
+		return items, nil
+	}
+	var env struct {
+		Success *bool           `json:"success"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("moviepilot: decode transfer history envelope: %w", err))
+	}
+	if env.Success != nil && !*env.Success {
+		return nil, &APIError{
+			StatusCode: http.StatusOK,
+			Method:     http.MethodGet,
+			Path:       DefaultTransferHistoryPath,
+			Message:    env.Message,
+			token:      c.token,
+		}
+	}
+	d := bytes.TrimSpace(env.Data)
+	if len(d) == 0 || string(d) == "null" {
+		return []TransferHistoryItem{}, nil
+	}
+	if d[0] == '[' {
+		var items []TransferHistoryItem
+		if err := json.Unmarshal(d, &items); err != nil {
+			return nil, c.sanitizeError(fmt.Errorf("moviepilot: decode transfer history list: %w", err))
+		}
+		return items, nil
+	}
+	var pageData struct {
+		List []TransferHistoryItem `json:"list"`
+	}
+	if err := json.Unmarshal(d, &pageData); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("moviepilot: decode transfer history page: %w", err))
+	}
+	if pageData.List == nil {
+		return []TransferHistoryItem{}, nil
+	}
+	return pageData.List, nil
 }
 
 func (c *HTTPClient) doRaw(ctx context.Context, method, path string, body any) ([]byte, int, error) {

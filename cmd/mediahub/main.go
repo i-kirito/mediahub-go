@@ -47,7 +47,7 @@ import (
 )
 
 var (
-	version   = "2.1.1"
+	version   = "2.1.2"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -716,7 +716,8 @@ func run() error {
 		return fmt.Errorf("ensure community schema: %w", err)
 	}
 	pluginsSecretKey := authSvc.DeriveKey("plugins-config")
-	pluginsSvc := plugins.NewService(
+	var pluginsSvc *plugins.Service
+	pluginsSvc = plugins.NewService(
 		plugins.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		plugins.WithSecretKey(pluginsSecretKey),
 		plugins.WithThrottle(cloud115Throttle),
@@ -730,6 +731,24 @@ func run() error {
 		plugins.WithHDHiveClient(refinerHDHive),
 		plugins.WithUserDirectory(web.NewEmbyUserDirAdapter(embyClient, stage3DryRun)),
 		plugins.WithTelegramClient(web.NewTGChannelAdapter(cfg.ProxyURL)),
+		plugins.WithGapMatcher(web.NewTGChannelGapMatcher(
+			dbMgr.MediaHub.Reader,
+			tmdbClient,
+			embyClient,
+			func(ctx context.Context) bool {
+				if pluginsSvc == nil {
+					return true
+				}
+				cfgRow, err := pluginsSvc.GetPluginConfig(ctx, "tg_channel_monitor")
+				if err != nil {
+					return true
+				}
+				if v, ok := cfgRow.Config["auto_new_enabled"].(bool); ok {
+					return v
+				}
+				return true
+			},
+		)),
 		plugins.WithAiyingProxy(cfg.ProxyURL),
 		plugins.WithAiyingDataDir(cfg.DataDir),
 		plugins.WithReportProvider(web.NewPlaybackReportAdapter(playbackReader)),
@@ -785,8 +804,8 @@ func run() error {
 	librarySvc.StartGapAutoFillWorker(ctx)
 	defer librarySvc.StopGapAutoFillWorker()
 	pluginsSvc.SetTGGapProcessor(librarySvc.ProcessTGMonitorGap)
-	stopTGMonitor := pluginsSvc.StartTGMonitor(ctx)
-	defer stopTGMonitor()
+	pluginsSvc.StartTGChannelMonitor(ctx)
+	defer pluginsSvc.StopTGChannelMonitor()
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
 	librarySvc.AttachManualHDHiveTransfer(pluginsSvc.TransferHDHiveManualWithMediaType)
 	librarySvc.AttachHHKanMagnetByID(web.NewHHKanMagnetByIDResolver(pluginsSvc))
@@ -801,6 +820,7 @@ func run() error {
 	communitySvc.AttachResourceRouter(resourceRouter, librarySvc.TransferAiyingResource)
 	communitySvc.AttachFBZRequestSync(embyClient, pluginsSvc.TransferHDHiveGap, pluginsSvc.IsCloud115DryRun,
 		pluginsSvc.HDHiveGapDryRun, notifySvc.SendFBZRequestSyncNotice)
+	communitySvc.AttachTransferMismatchPatrol(moviepilotClient, notifySvc.SendTransferNotice)
 	notifySvc.AttachFBZRequestLibraryAdded(communitySvc.FBZRequestLibraryAdded)
 	communitySvc.StartFBZRequestSync(ctx)
 	defer communitySvc.StopFBZRequestSync()
@@ -921,7 +941,7 @@ func run() error {
 
 	cleanupBackground := func() {
 		cancelRun()
-		stopTGMonitor()
+		pluginsSvc.StopTGChannelMonitor()
 		communitySvc.StopFBZOrganizer()
 		librarySvc.StopGapAutoFillWorker()
 		pluginsSvc.StopHDHiveAutoCheckin()
@@ -1030,7 +1050,7 @@ func run() error {
 	}
 
 	cancelRun()
-	stopTGMonitor()
+	pluginsSvc.StopTGChannelMonitor()
 	communitySvc.StopFBZOrganizer()
 	librarySvc.StopGapAutoFillWorker()
 	pluginsSvc.StopHDHiveAutoCheckin()

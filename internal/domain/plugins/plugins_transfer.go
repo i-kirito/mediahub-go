@@ -144,13 +144,14 @@ func (s *Service) GetTGMonitorStatus(ctx context.Context) (map[string]any, error
 	}
 
 	autoIngest := s.configBool(ctx, "tg_channel_monitor", "auto_ingest", false)
-	dryRun := s.tgMonitorDryRun(ctx, nil) || (s.tgGapProcessor != nil && s.IsCloud115DryRun(ctx))
+	dryRun := s.tgMonitorDryRun(ctx, nil) || s.IsCloud115DryRun(ctx)
+	workerRunning := def.Enabled && s.tgMonitorRunning()
 	return map[string]any{
 		"status":              "success",
 		"plugin_id":           def.ID,
 		"enabled":             def.Enabled,
-		"worker_alive":        def.Enabled,
-		"worker_running":      def.Enabled && s.tgMonitorRunning(),
+		"worker_alive":        workerRunning,
+		"worker_running":      workerRunning,
 		"dry_run":             dryRun,
 		"telegram_configured": s.telegram != nil && s.telegram.Configured(),
 		"cloud115_configured": s.cloud115 != nil && s.cloud115.Configured(),
@@ -369,10 +370,7 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 		return TGScanResult{}, ErrPluginDisabled
 	}
 
-	dryRun := s.tgMonitorDryRun(ctx, req.DryRun)
-	if s.tgGapProcessor != nil {
-		dryRun = dryRun || s.IsCloud115DryRun(ctx)
-	}
+	dryRun := s.tgMonitorDryRun(ctx, req.DryRun) || s.IsCloud115DryRun(ctx)
 
 	channels, proxy, err := s.activeTGChannels(ctx)
 	if err != nil {
@@ -400,153 +398,95 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 	}
 
 	for _, ch := range channels {
-		if !ch.Enabled {
-			continue
-		}
 		if req.Channel != "" && !strings.EqualFold(ch.Name, strings.TrimSpace(req.Channel)) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		msgs, fetchErr := s.fetchTGChannel(ctx, ch, proxy, ch.LastMessageID, limit)
-		fetchedCount := len(msgs)
-		if fetchErr != nil {
-			res.FailedChannels++
-			ch.LastStatus = "error"
-			ch.LastError = "公开频道抓取失败"
-			ch.LastScanAt = nowStr
-			ch.UpdatedAt = nowStr
-			if err := s.store.upsertTGChannel(ctx, ch); err != nil {
-				return res, err
-			}
-		}
-		if !dryRun {
-			replay, err := s.store.listTGMatchesFiltered(ctx, ch.Name, "", limit, true)
-			if err != nil {
-				return res, err
-			}
-			msgs = append(msgs, tgDryRunReplay(replay, msgs)...)
-		}
-		for i, msg := range msgs {
-			if err := ctx.Err(); err != nil {
-				return res, err
-			}
-			newPost := i < fetchedCount && msg.MessageID > ch.LastMessageID
-			if newPost {
-				res.ScannedMsgs++
-				ch.ScannedTotal++
-			}
-			dedupeKey := fmt.Sprintf("%s:%d", ch.Name, msg.MessageID)
-			prior, exists, err := s.store.getTGMatch(ctx, dedupeKey)
-			if err != nil {
-				return res, err
-			}
-			if exists && (dryRun || !tgCanReplay(prior)) {
-				res.SkippedDupes++
-				continue
-			}
-
-			if s.tgGapProcessor != nil {
-				rec, err := s.processTGScanPost(ctx, ch.Name, msg, prior, dryRun, false)
-				if err != nil {
-					return res, err
-				}
-				if rec.Status != "" {
-					res.Matches = append(res.Matches, rec)
-					if newPost && !exists {
-						res.MatchedCount++
-						ch.MatchedTotal++
-					}
-					if rec.Status == "transferred" {
-						res.Transferred++
-					}
-				}
-				continue
-			}
-			var target *GapMatchTarget
-			if s.gapMatcher != nil {
-				target, _ = s.gapMatcher.FindMatchingTarget(ctx, msg)
-			}
-			shareURL := firstShareURL(msg)
-			if target == nil && shareURL == "" {
-				continue
-			}
-
-			title := msg.Title
-			tmdbID := msg.TMDBID
-			season := msg.Season
-			episode := msg.Episode
-			matchKind := "channel_share"
-			if target != nil {
-				matchKind = target.MatchKind
-				if title == "" {
-					title = target.Title
-				}
-				if tmdbID == "" {
-					tmdbID = target.TMDBID
-				}
-				if season == 0 {
-					season = target.Season
-				}
-				if episode == 0 {
-					episode = target.Episode
-				}
-			}
-
-			initialStatus := "dry_run_matched"
-			if !dryRun {
-				initialStatus = "matched"
-			}
-			rec := TGMatchRecord{
-				DedupeKey: dedupeKey,
-				Channel:   ch.Name,
-				MessageID: msg.MessageID,
-				Title:     title,
-				TMDBID:    tmdbID,
-				Season:    season,
-				Episode:   episode,
-				ShareURL:  shareURL,
-				MatchKind: matchKind,
-				Status:    initialStatus,
-				DryRun:    dryRun,
-				CreatedAt: nowStr,
-				UpdatedAt: nowStr,
-			}
-
-			if err := s.store.saveTGMatch(ctx, rec); err != nil {
-				return res, err
-			}
-			if newPost && !exists {
-				res.MatchedCount++
-				ch.MatchedTotal++
-			}
-			res.Matches = append(res.Matches, rec)
-		}
-
-		for _, msg := range msgs {
-			ch.LastMessageID = max(ch.LastMessageID, msg.MessageID)
-		}
-		ch.LastScanAt = formatSQLiteTime(s.nowFn())
-		if fetchErr == nil {
-			ch.LastStatus = "ok"
-			ch.LastError = ""
-		}
-		ch.UpdatedAt = ch.LastScanAt
-		if err := s.store.upsertTGChannel(ctx, ch); err != nil {
+		if err := s.scanTGChannel(ctx, ch, proxy, limit, &res); err != nil {
 			return res, err
 		}
 	}
 
-	res.Message = fmt.Sprintf("巡检完成：扫描 %d 条，命中 %d 条", res.ScannedMsgs, res.MatchedCount)
-	s.store.appendLog(ctx, "tg_channel_monitor", "info",
+	res.Message = fmt.Sprintf("巡检完成：扫描 %d 条，命中 %d 条，转存 %d 条", res.ScannedMsgs, res.MatchedCount, res.Transferred)
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	s.store.appendLog(logCtx, tgMonitorID, "info",
 		fmt.Sprintf("scan finished: dry_run=%v scanned=%d matched=%d skipped_dupes=%d transferred=%d failed_channels=%d",
-			dryRun, res.ScannedMsgs, res.MatchedCount, res.SkippedDupes, res.Transferred, res.FailedChannels))
-	if req.scheduled && s.logger != nil {
-		s.logger.Info("TG scheduled scan completed", "dry_run", dryRun, "scanned", res.ScannedMsgs,
+			res.DryRun, res.ScannedMsgs, res.MatchedCount, res.SkippedDupes, res.Transferred, res.FailedChannels))
+	if req.scheduled && s.logger != nil && (res.ScannedMsgs > 0 || res.Transferred > 0 || res.FailedChannels > 0) {
+		s.logger.Info("TG scheduled scan completed", "dry_run", res.DryRun, "scanned", res.ScannedMsgs,
 			"matched", res.MatchedCount, "transferred", res.Transferred, "failed_channels", res.FailedChannels)
 	}
 	return res, nil
+}
+
+func (s *Service) scanTGChannel(ctx context.Context, ch TGChannelState, proxy string, limit int, res *TGScanResult) (err error) {
+	chCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	defer func() {
+		if errors.Is(err, context.DeadlineExceeded) || (err != nil && chCtx.Err() == context.DeadlineExceeded) {
+			res.FailedChannels++
+			ch.LastStatus, ch.LastError = "error", "频道巡检超时"
+			err = ctx.Err()
+		}
+		ch.LastScanAt = formatSQLiteTime(s.nowFn())
+		ch.UpdatedAt = ch.LastScanAt
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		err = errors.Join(err, s.store.upsertTGChannel(writeCtx, ch))
+	}()
+
+	msgs, fetchErr := s.fetchTGChannel(chCtx, ch, proxy, ch.LastMessageID, limit)
+	ch.LastStatus, ch.LastError = "ok", ""
+	if fetchErr != nil {
+		res.FailedChannels++
+		ch.LastStatus, ch.LastError = "error", "公开频道抓取失败"
+	}
+	fetchedCount := len(msgs)
+	if !res.DryRun {
+		replay, err := s.store.listTGMatchesFiltered(chCtx, ch.Name, "", limit, true)
+		if err != nil {
+			return err
+		}
+		msgs = append(msgs, tgDryRunReplay(replay, msgs)...)
+	}
+	for i, msg := range msgs {
+		if err := chCtx.Err(); err != nil {
+			return err
+		}
+		newPost := i < fetchedCount && msg.MessageID > ch.LastMessageID
+		dedupeKey := fmt.Sprintf("%s:%d", ch.Name, msg.MessageID)
+		prior, exists, err := s.store.getTGMatch(chCtx, dedupeKey)
+		if err != nil {
+			return err
+		}
+		if exists && (res.DryRun || !tgCanReplay(prior)) {
+			res.SkippedDupes++
+		} else {
+			rec, err := s.processTGScanPost(chCtx, ch.Name, msg, prior, res.DryRun, false)
+			if err != nil {
+				return err
+			}
+			if rec.Status != "" {
+				res.Matches = append(res.Matches, rec)
+				if newPost && !exists && rec.Status != "skip" {
+					res.MatchedCount++
+					ch.MatchedTotal++
+				}
+				if rec.Status == "transferred" {
+					res.Transferred++
+				}
+			}
+		}
+		if newPost {
+			res.ScannedMsgs++
+			ch.ScannedTotal++
+			ch.LastMessageID = msg.MessageID
+		}
+	}
+	return nil
 }
 
 // RetryTGMatch retries transferring a recorded TG match (still enforcing DryRun protection).
@@ -565,22 +505,18 @@ func (s *Service) RetryTGMatch(ctx context.Context, dedupeKey string, reqDryRun 
 	if rec.Status == "transferred" || rec.Status == "transfer_pending" {
 		return rec, nil
 	}
-	dryRun := s.tgMonitorDryRun(ctx, reqDryRun)
-	if s.tgGapProcessor != nil {
-		msg := tgReplayMessage(rec)
-		updated, err := s.processTGScanPost(ctx, rec.Channel, msg, rec, dryRun || s.IsCloud115DryRun(ctx), true)
-		if updated.Status == "" {
+	if def, err := s.GetPlugin(ctx, tgMonitorID); err != nil || !def.Enabled {
+		if err != nil {
 			return rec, err
 		}
-		return updated, err
+		return rec, ErrPluginDisabled
 	}
-	if !dryRun {
-		return rec, ErrDependencyNotConfigured
+	dryRun := s.tgMonitorDryRun(ctx, reqDryRun) || s.IsCloud115DryRun(ctx)
+	updated, err := s.processTGScanPost(ctx, rec.Channel, tgReplayMessage(rec), rec, dryRun, true)
+	if updated.Status == "" {
+		return rec, err
 	}
-	rec.DryRun = true
-	rec.Status = "dry_run_matched"
-	rec.UpdatedAt = formatSQLiteTime(s.nowFn())
-	return rec, s.store.saveTGMatch(ctx, rec)
+	return updated, err
 }
 
 // ---------------- quark115 ----------------
@@ -963,6 +899,9 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 			return nil, fmt.Errorf("%w: 未配置有效的 115 默认转存目录（target_cid）", ErrInvalidArgument)
 		}
 		targetCID, _ = s.ResolveCloud115CategoryCID(ctx, targetCID, req.MediaType)
+	}
+	if req.TMDBID > 0 && targetCID != "" && targetCID != "0" {
+		targetCID, _ = s.ResolveCloud115TMDBFolderCID(ctx, targetCID, req.Title, req.Year, req.TMDBID)
 	}
 	if err := s.throttle.Acquire(ctx); err != nil {
 		return nil, err
