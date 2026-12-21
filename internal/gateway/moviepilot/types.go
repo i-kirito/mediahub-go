@@ -105,3 +105,22 @@ type SubscribeResult struct {
 	ID      int    `json:"id,omitempty"`
 	Message string `json:"message,omitempty"`
 }
+
+// TransferHistoryItem represents a transfer history record returned by MoviePilot
+// GET /api/v1/history/transfer.
+type TransferHistoryItem struct {
+	ID          int    `json:"id"`
+	Src         string `json:"src"`
+	SrcStorage  string `json:"src_storage,omitempty"`
+	Dest        string `json:"dest"`
+	DestStorage string `json:"dest_storage,omitempty"`
+	Title       string `json:"title"`
+	Year        string `json:"year"`
+	Type        string `json:"type"`
+	TMDBID      int    `json:"tmdbid"`
+	Seasons     string `json:"seasons,omitempty"`
+	Episodes    string `json:"episodes,omitempty"`
+	Status      bool   `json:"status"`
+	ErrMsg      string `json:"errmsg,omitempty"`
+	Date        string `json:"date"`
+}

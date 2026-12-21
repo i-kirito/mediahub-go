@@ -63,6 +63,12 @@ type Event struct {
 	PlayedToCompletion bool           `json:"played_to_completion,omitempty"`
 	PositionTicks      int64          `json:"position_ticks,omitempty"`
 	RunTimeTicks       int64          `json:"run_time_ticks,omitempty"`
+	FBZDelete          bool           `json:"fbz_delete,omitempty"`
+	IsWash             bool           `json:"is_wash,omitempty"`
+	DeleteSummary      string         `json:"delete_summary,omitempty"`
+	PurgedFiles        int            `json:"purged_files,omitempty"`
+	OldFiles           []string       `json:"old_files,omitempty"`
+	EventTimeText      string         `json:"event_time_text,omitempty"`
 	Timestamp          time.Time      `json:"timestamp"`
 	Raw                map[string]any `json:"-"`
 }
@@ -438,11 +444,23 @@ func applyFBZWebhook(raw map[string]any, ev *Event) {
 
 	case "media.item.deleted":
 		ev.EventType = EventItemDeleted
+		ev.FBZDelete = true
 		ev.ItemID = firstNonEmpty(
 			firstStringCI(meta, "itemId", "item_id"),
 			extractUUIDFromImagePath(firstStringCI(meta, "imagePath", "image_path")),
 		)
 		ev.ItemName = firstNonEmpty(firstStringCI(meta, "displayTitle", "display_title"), firstStringCI(meta, "title"), stripBrackets(topTitle))
+		ev.UserName = firstNonEmpty(firstStringCI(meta, "source"), firstStringCI(meta, "username"), ev.UserName)
+		ev.DeleteSummary = firstStringCI(meta, "deleteSummary", "delete_summary")
+		ev.PurgedFiles = firstIntCI(meta, "purgedFiles", "purged_files")
+		ev.EventTimeText = firstStringCI(meta, "eventTime", "event_time")
+		kind := strings.ToLower(firstStringCI(meta, "kind"))
+		isWashFlag, _ := firstBoolCI(meta, "isWash", "is_wash")
+		ev.IsWash = isWashFlag ||
+			kind == "media_washed" ||
+			strings.Contains(topTitle, "洗版替换") ||
+			strings.Contains(ev.ItemName, "洗版替换")
+		ev.OldFiles = parseFBZDeletedBulletFiles(firstStringCI(raw, "message", "Message", "description", "Description"))
 
 	case "playback.started":
 		ev.EventType = EventPlaybackStart

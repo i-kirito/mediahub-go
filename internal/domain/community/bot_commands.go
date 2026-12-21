@@ -464,6 +464,10 @@ func (s *Service) cmdBotUnbind(ctx context.Context, api BotTelegramAPI, cfg map[
 		s.botReply(ctx, api, msg, "请私聊机器人解除绑定。", nil)
 		return
 	}
+	if strings.HasPrefix(strings.TrimSpace(c.TGUserID), "-") {
+		s.botReply(ctx, api, msg, "ℹ️ 当前为小程序直连账号会话，如需切换账号请点击右上角「退出登录」。", nil)
+		return
+	}
 	b, _ := s.botBinding(ctx, c.TGUserID)
 	if b == nil {
 		s.botReply(ctx, api, msg, "ℹ️ 你当前没有绑定账号。", nil)

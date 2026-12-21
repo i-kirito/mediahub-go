@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mediahub-go/internal/gateway/aiying"
+	"mediahub-go/internal/gateway/hhkan"
 	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/throttle"
 )
@@ -176,8 +177,9 @@ type Service struct {
 	registryOrder []string
 	registryMap   map[string]PluginDefinition
 
-	aiying   aiyingRuntime
-	configMu sync.Mutex
+	aiying      aiyingRuntime
+	hhkanNative *hhkan.NativeClient
+	configMu    sync.Mutex
 	compat   *compatStore
 
 	hdhiveAutoMu      sync.Mutex
@@ -188,6 +190,11 @@ type Service struct {
 	hdhiveAutoWG      sync.WaitGroup
 	hdhiveAutoLastDay string
 	hdhiveAutoRunning bool
+
+	tgMonitorMu     sync.Mutex
+	tgMonitorCancel context.CancelFunc
+	tgMonitorWG     sync.WaitGroup
+	tgMonitorScanMu sync.Mutex
 }
 
 // NewService constructs a plugins Service. Zero-argument NewService() works in memory with safe DryRun defaults.
@@ -195,6 +202,7 @@ func NewService(opts ...Option) *Service {
 	s := &Service{
 		nowFn:       func() time.Time { return time.Now().UTC() },
 		registryMap: make(map[string]PluginDefinition),
+		hhkanNative: hhkan.NewNative(30 * time.Second),
 	}
 	s.aiying.lifetime, s.aiying.stop = context.WithCancel(context.Background())
 	s.aiying.engine = aiying.NewEngine(s.aiying.connections.Open)

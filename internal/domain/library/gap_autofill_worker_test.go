@@ -893,3 +893,45 @@ func TestGapAutoFillInsufficientPointsSkipsPaidContinuesFreeAndAvoidsManual(t *t
 		requireGapState(t, s2, row, gapManual)
 	})
 }
+
+func TestGapAutoFillHaltReconcilesWaitingWithoutAdvancingCursorOrQuota(t *testing.T) {
+	ctx := context.Background()
+	s1 := gapFixtureRecord("a_trigger_halt", 1, "2026-12-18")
+	s2 := gapFixtureRecord("b_unsearched", 1, "2026-12-18")
+	s3 := gapFixtureRecord("c_waiting_arrived", 1, "2026-12-18")
+	s, emby, now := gapWorkerFixture(t, s1, s2, s3)
+
+	// Mark s3 as waiting_library AND already present in Emby so it must reconcile even when halted
+	// and even when MaxSeriesPerRun=1 was already consumed by s1.
+	if _, err := s.setGapAutoFillStates(ctx, map[gapEpisodeKey]gapAutoFillState{
+		episodeKey(s3): {status: gapWaiting, provider: resources.HDHive, until: now.Add(6 * time.Hour).Unix()},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	emby.items = []EmbyMediaItem{{ID: "ep-c1", SeriesID: "c_waiting_arrived", LibraryID: "c_waiting_arrived", Type: "Episode", ParentIndexNumber: 1, IndexNumber: 1}}
+
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "hdhive_only" },
+		HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+			return nil, resources.RateLimited
+		},
+	}, nil)
+	s.AttachGapAutoFill(func(context.Context, map[string]any) (map[string]any, error) {
+		return nil, resources.ErrTransferNotStarted
+	}, func(resources.Query, map[string]any) ([]int, bool) { return nil, false }, nil, nil, nil)
+
+	cfg := defaultGapAutoFillConfig()
+	cfg.MaxSeriesPerRun = 1
+	run := s.executeGapAutoFill(ctx, cfg, false)
+	if run.Limit != "hdhive:rate_limited" {
+		t.Fatalf("expected rate_limited halt, got run=%+v", run)
+	}
+	if run.Series != 1 || run.Eligible != 1 || run.Completed != 1 {
+		t.Fatalf("expected Series=1 Eligible=1 Completed=1 (s2 untouched, s3 reconciled), got run=%+v", run)
+	}
+	if s.autoFill.cursor != "a_trigger_halt" {
+		t.Fatalf("cursor must stop at halted series a_trigger_halt, got %q", s.autoFill.cursor)
+	}
+	requireGapState(t, s, s2, "")
+	requireGapState(t, s, s3, gapCompleted)
+}

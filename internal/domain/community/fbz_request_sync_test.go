@@ -1231,3 +1231,54 @@ func TestFBZRequestSyncFreeCandidateTransientFailureUsesShortCooldown(t *testing
 		}
 	})
 }
+
+func TestFBZMultiSeasonPreservesWaitingCooldownWhenLaterSeasonRateLimited(t *testing.T) {
+	s, f, now := newFBZSyncFixture(t)
+	req := emby.FBZRequest{
+		ID:        "multi-season-rl",
+		Status:    "approved",
+		MediaType: "tv",
+		Title:     "MultiShow",
+		TMDBID:    9988,
+	}
+	f.requests = []emby.FBZRequest{req}
+	f.inventory = func(context.Context, emby.FBZRequest) ([]int, error) {
+		return []int{1, 2}, nil
+	}
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "hdhive_only" },
+		HDHive: func(_ context.Context, q resources.Query) ([]map[string]any, error) {
+			if q.Season == 1 {
+				return []map[string]any{{"slug": "s1-free", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true}}, nil
+			}
+			return []map[string]any{
+				{"slug": "s2-paid", "pan_type": "115", "unlock_points": 5, "unlock_points_known": true},
+				{"slug": "s2-free", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+			}, nil
+		},
+	}, nil)
+	s.AttachFBZRequestSync(f, func(_ context.Context, item map[string]any) (map[string]any, error) {
+		switch item["slug"] {
+		case "s1-free":
+			return map[string]any{"transferred": true}, nil
+		case "s2-paid":
+			return nil, resources.ErrHDHiveInsufficientPoints
+		default:
+			return nil, resources.RateLimited
+		}
+	}, nil, nil, nil)
+
+	run := runFBZFixture(t, s, false)
+	if run.Transferred != 1 || run.Limit != string(resources.RateLimited) {
+		t.Fatalf("unexpected run=%+v", run)
+	}
+	st := fbzState(t, s, "multi-season-rl")
+	cfg, err := s.fbzConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWaitDeadline := formatSQLiteTime(now.Add(time.Duration(cfg.WaitingCooldownHours) * time.Hour))
+	if st.LocalStatus != "waiting_library" || st.CooldownUntil != wantWaitDeadline {
+		t.Fatalf("expected waiting_library with full WaitingCooldownHours (%s), got state=%+v", wantWaitDeadline, st)
+	}
+}

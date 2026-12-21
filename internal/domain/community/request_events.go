@@ -56,6 +56,8 @@ var requestEventLabels = map[string]string{
 	"quick_import_transfer_accepted": "115 已接受转存",
 	"quick_import_admin_reopened":    "审核失败退回待审批",
 	"quick_import_admin_failed":      "快速审核转存失败",
+	"transfer_tmdb_mismatch":         "疑似 TMDB 误识别入库",
+	"transfer_failed":                "整理入库失败",
 }
 
 // RequestEventLabel returns the localized label for an event type (legacy EVENT_LABELS).

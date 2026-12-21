@@ -224,7 +224,7 @@ func (s *Service) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 
 	s.rateLimiter.Reset(clientIP)
 	s.SetSessionCookie(w, r, res.Session)
-	writeAuthJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"status":  "success",
 		"message": "登录成功",
 		"user": map[string]any{
@@ -232,7 +232,19 @@ func (s *Service) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 			"Name":     res.Principal.Username,
 			"is_admin": res.Principal.IsAdmin(),
 		},
-	})
+	}
+	if res.Session != nil {
+		resp["expires_at"] = res.Session.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	if s.tokens != nil && res.Principal != nil {
+		if tokenStr, err := s.tokens.Issue(res.Principal.UserID, res.Principal.Username, res.Principal.Role, s.sessionMaxAge()); err == nil && tokenStr != "" {
+			resp["token"] = tokenStr
+		}
+	}
+	if strings.TrimSpace(res.FBZAccessToken) != "" {
+		resp["fbz_token"] = strings.TrimSpace(res.FBZAccessToken)
+	}
+	writeAuthJSON(w, http.StatusOK, resp)
 }
 
 func (s *Service) handlePortalCheck(w http.ResponseWriter, r *http.Request) {

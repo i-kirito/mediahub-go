@@ -365,16 +365,18 @@ func (s *Service) completeBotRegister(ctx context.Context, api BotTelegramAPI, c
 		s.botReply(ctx, api, msg, "❌ 注册失败，请稍后重试。", nil)
 		return
 	}
-	if err := s.botUpsertBinding(ctx, TGBinding{
-		TGUserID:      tgID,
-		EmbyUserID:    canonicalID,
-		EmbyUsername:  username,
-		TGDisplayName: tgDisplay,
-		NotifyEnabled: true,
-		BoundAt:       formatSQLiteClock(s.nowFn()),
-	}); err != nil {
-		s.botReply(ctx, api, msg, "❌ 账号已创建，但绑定 Telegram 失败，请联系管理员。", nil)
-		return
+	if !strings.HasPrefix(strings.TrimSpace(tgID), "-") {
+		if err := s.botUpsertBinding(ctx, TGBinding{
+			TGUserID:      tgID,
+			EmbyUserID:    canonicalID,
+			EmbyUsername:  username,
+			TGDisplayName: tgDisplay,
+			NotifyEnabled: true,
+			BoundAt:       formatSQLiteClock(s.nowFn()),
+		}); err != nil {
+			s.botReply(ctx, api, msg, "❌ 账号已创建，但绑定 Telegram 失败，请联系管理员。", nil)
+			return
+		}
 	}
 	s.botRegisterLog(ctx, tgID, username, canonicalID, regType)
 	if regType == "open" {

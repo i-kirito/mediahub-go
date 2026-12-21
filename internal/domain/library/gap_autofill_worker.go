@@ -386,11 +386,8 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if run.Series >= cfg.MaxSeriesPerRun {
+		if !run.halt && run.Series >= cfg.MaxSeriesPerRun {
 			break
-		}
-		if !run.DryRun {
-			s.autoFill.cursor = id
 		}
 		show := series[id]
 		var seasons []int
@@ -401,6 +398,9 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 				if !run.DryRun && (st.status == gapWaiting || st.status == gapManual) {
 					return true
 				}
+				if run.halt {
+					return false
+				}
 				return gapCandidate(row, run.Started) && !gapManualMark(marks, row) && st.status != gapCompleted &&
 					(st.status == gapManual || st.until <= run.Started.Unix())
 			}) {
@@ -410,7 +410,12 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 		if len(seasons) == 0 {
 			continue
 		}
-		run.Series++
+		if !run.halt {
+			if !run.DryRun {
+				s.autoFill.cursor = id
+			}
+			run.Series++
+		}
 		slices.Sort(seasons)
 
 		present := map[gapEpisodeKey]bool{}
@@ -498,6 +503,9 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 				updates[k] = st
 				run.Completed++
 			}
+			continue
+		}
+		if run.halt {
 			continue
 		}
 		if !gapCandidate(row, now) || gapManualMark(marks, row) || st.status == gapManual || st.status == gapCompleted || st.until > now.Unix() {

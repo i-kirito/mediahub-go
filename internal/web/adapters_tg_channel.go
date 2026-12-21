@@ -77,8 +77,9 @@ func (a *TGChannelAdapter) FetchChannelMessages(ctx context.Context, channel plu
 			}
 		}
 		if len(shares) == 0 && articleURL != "" {
-			// Channel posts sometimes only link to a resource article page.
-			articleCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			// Channel posts sometimes only link to a resource article page; keep a
+			// tight timeout so slow telegraph hosts never starve other channels.
+			articleCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			resolved, rErr := a.fetcher.ResolveArticleShareLinks(articleCtx, articleURL)
 			cancel()
 			if rErr == nil {

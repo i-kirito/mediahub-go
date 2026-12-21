@@ -47,7 +47,7 @@ import (
 )
 
 var (
-	version   = "2.1.1"
+	version   = "2.1.2"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -716,7 +716,8 @@ func run() error {
 		return fmt.Errorf("ensure community schema: %w", err)
 	}
 	pluginsSecretKey := authSvc.DeriveKey("plugins-config")
-	pluginsSvc := plugins.NewService(
+	var pluginsSvc *plugins.Service
+	pluginsSvc = plugins.NewService(
 		plugins.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		plugins.WithSecretKey(pluginsSecretKey),
 		plugins.WithThrottle(cloud115Throttle),
@@ -730,6 +731,24 @@ func run() error {
 		plugins.WithHDHiveClient(refinerHDHive),
 		plugins.WithUserDirectory(web.NewEmbyUserDirAdapter(embyClient, stage3DryRun)),
 		plugins.WithTelegramClient(web.NewTGChannelAdapter(cfg.ProxyURL)),
+		plugins.WithGapMatcher(web.NewTGChannelGapMatcher(
+			dbMgr.MediaHub.Reader,
+			tmdbClient,
+			embyClient,
+			func(ctx context.Context) bool {
+				if pluginsSvc == nil {
+					return true
+				}
+				cfgRow, err := pluginsSvc.GetPluginConfig(ctx, "tg_channel_monitor")
+				if err != nil {
+					return true
+				}
+				if v, ok := cfgRow.Config["auto_new_enabled"].(bool); ok {
+					return v
+				}
+				return true
+			},
+		)),
 		plugins.WithAiyingProxy(cfg.ProxyURL),
 		plugins.WithAiyingDataDir(cfg.DataDir),
 		plugins.WithReportProvider(web.NewPlaybackReportAdapter(playbackReader)),
@@ -759,6 +778,8 @@ func run() error {
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}
+	pluginsSvc.StartTGChannelMonitor(ctx)
+	defer pluginsSvc.StopTGChannelMonitor()
 	communitySvc.StartFBZOrganizer(ctx, embyClient, pluginsSvc.IsCloud115DryRun)
 	defer communitySvc.StopFBZOrganizer()
 	cloud115Client.SetTransferSuccessObserver(communitySvc.NotifyCloud115TransferSuccess)
@@ -797,6 +818,7 @@ func run() error {
 	communitySvc.AttachResourceRouter(resourceRouter, librarySvc.TransferAiyingResource)
 	communitySvc.AttachFBZRequestSync(embyClient, pluginsSvc.TransferHDHiveGap, pluginsSvc.IsCloud115DryRun,
 		pluginsSvc.HDHiveGapDryRun, notifySvc.SendFBZRequestSyncNotice)
+	communitySvc.AttachTransferMismatchPatrol(moviepilotClient, notifySvc.SendTransferNotice)
 	notifySvc.AttachFBZRequestLibraryAdded(communitySvc.FBZRequestLibraryAdded)
 	communitySvc.StartFBZRequestSync(ctx)
 	defer communitySvc.StopFBZRequestSync()

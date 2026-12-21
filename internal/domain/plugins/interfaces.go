@@ -79,8 +79,11 @@ type TGChannelMessage struct {
 	MessageID int64    `json:"message_id"`
 	Text      string   `json:"text"`
 	ShareURLs []string `json:"share_urls,omitempty"`
+	Passcode  string   `json:"passcode,omitempty"`
 	TMDBID    string   `json:"tmdb_id,omitempty"`
 	Title     string   `json:"title,omitempty"`
+	Year      string   `json:"year,omitempty"`
+	MediaType string   `json:"media_type,omitempty"`
 	Season    int      `json:"season,omitempty"`
 	Episode   int      `json:"episode,omitempty"`
 	PostedAt  string   `json:"posted_at,omitempty"`
@@ -92,13 +95,18 @@ type TelegramClient interface {
 	FetchChannelMessages(ctx context.Context, channel TGChannelConfig, sinceMessageID int64, limit int) ([]TGChannelMessage, error)
 }
 
-// GapMatchTarget represents a missing gap or pending user media request eligible for channel matching.
+// GapMatchTarget represents a missing gap, pending user request, or new-ingest decision.
 type GapMatchTarget struct {
-	MatchKind string `json:"match_kind"` // gap or request
-	Title     string `json:"title"`
-	TMDBID    string `json:"tmdb_id"`
-	Season    int    `json:"season"`
-	Episode   int    `json:"episode"`
+	MatchKind  string `json:"match_kind"` // gap, request, new, or skip
+	Title      string `json:"title"`
+	Year       string `json:"year,omitempty"`
+	MediaType  string `json:"media_type,omitempty"` // movie or tv
+	TMDBID     string `json:"tmdb_id"`
+	Season     int    `json:"season"`
+	Episode    int    `json:"episode"`
+	Skip       bool   `json:"skip,omitempty"`
+	ReasonCode string `json:"reason_code,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // GapMatcher resolves whether a Telegram channel message matches a missing episode or pending request.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,8 +16,9 @@ import (
 )
 
 var (
-	reQuarkShareCode = regexp.MustCompile(`/s/([A-Za-z0-9_-]+)`)
-	reShareURLInText = regexp.MustCompile(`https?://(?:115\.com|115cdn\.com|anxia\.com|pan\.quark\.cn)/s/[^\s<>"']+`)
+	reQuarkShareCode   = regexp.MustCompile(`/s/([A-Za-z0-9_-]+)`)
+	reShareURLInText   = regexp.MustCompile(`https?://(?:115\.com|115cdn\.com|anxia\.com|pan\.quark\.cn)/s/[^\s<>"']+`)
+	reTGPasscodeInText = regexp.MustCompile(`(?i)(?:提取码|访问码|密码|pwd|password)\s*[:：=]?\s*([A-Za-z0-9]{4})\b`)
 )
 
 // ---------------- tg_channel_monitor ----------------
@@ -162,7 +164,7 @@ func (s *Service) GetTGMonitorStatus(ctx context.Context) (map[string]any, error
 		"status":              "success",
 		"plugin_id":           def.ID,
 		"enabled":             def.Enabled,
-		"worker_alive":        def.Enabled,
+		"worker_alive":        def.Enabled && s.tgMonitorWorkerAlive(),
 		"dry_run":             dryRun,
 		"telegram_configured": s.telegram != nil && s.telegram.Configured(),
 		"cloud115_configured": s.cloud115 != nil && s.cloud115.Configured(),
@@ -351,6 +353,9 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 		return TGScanResult{}, ErrPluginDisabled
 	}
 
+	s.tgMonitorScanMu.Lock()
+	defer s.tgMonitorScanMu.Unlock()
+
 	dryRun := s.tgMonitorDryRun(ctx, req.DryRun)
 
 	channels, err := s.ListTGChannels(ctx)
@@ -384,17 +389,21 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 		if req.Channel != "" && ch.Name != strings.TrimSpace(req.Channel) {
 			continue
 		}
-		msgs, fetchErr := s.telegram.FetchChannelMessages(ctx, TGChannelConfig{
+		chCtx, chCancel := context.WithTimeout(ctx, 3*time.Minute)
+		msgs, fetchErr := s.telegram.FetchChannelMessages(chCtx, TGChannelConfig{
 			Name:    ch.Name,
 			URL:     ch.URL,
 			Enabled: ch.Enabled,
 		}, ch.LastMessageID, limit)
 		if fetchErr != nil {
+			chCancel()
 			ch.LastStatus = "error"
 			ch.LastError = logx.RedactInlineSecrets(fetchErr.Error())
 			ch.LastScanAt = nowStr
 			ch.UpdatedAt = nowStr
-			_ = s.store.upsertTGChannel(ctx, ch)
+			writeCtx, wCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = s.store.upsertTGChannel(writeCtx, ch)
+			wCancel()
 			continue
 		}
 
@@ -413,24 +422,37 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 				continue
 			}
 
+			shareURL := firstShareURL(msg)
+			if shareURL == "" {
+				continue
+			}
 			var target *GapMatchTarget
 			if s.gapMatcher != nil {
-				target, _ = s.gapMatcher.FindMatchingTarget(ctx, msg)
-			}
-			shareURL := firstShareURL(msg)
-			if target == nil && shareURL == "" {
-				continue
+				target, _ = s.gapMatcher.FindMatchingTarget(chCtx, msg)
 			}
 
 			title := msg.Title
+			year := msg.Year
+			mediaType := msg.MediaType
 			tmdbID := msg.TMDBID
 			season := msg.Season
 			episode := msg.Episode
 			matchKind := "channel_share"
+			skipMatch := false
+			reasonCode := ""
+			reasonText := ""
 			if target != nil {
-				matchKind = target.MatchKind
+				if target.MatchKind != "" {
+					matchKind = target.MatchKind
+				}
 				if title == "" {
 					title = target.Title
+				}
+				if year == "" {
+					year = target.Year
+				}
+				if mediaType == "" {
+					mediaType = target.MediaType
 				}
 				if tmdbID == "" {
 					tmdbID = target.TMDBID
@@ -441,11 +463,38 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 				if episode == 0 {
 					episode = target.Episode
 				}
+				skipMatch = target.Skip
+				reasonCode = target.ReasonCode
+				reasonText = target.Reason
+			} else if s.gapMatcher != nil {
+				skipMatch = true
+				matchKind = "skip"
+				reasonCode = "no_match"
+				reasonText = "未命中求片/缺口/入库条件"
 			}
 
+			passcode := extractTGSharePasscode(shareURL, msg.Passcode, msg.Text)
 			initialStatus := "dry_run_matched"
-			if !dryRun {
+			if skipMatch {
+				initialStatus = "skip"
+			} else if !dryRun {
 				initialStatus = "matched"
+			}
+			detail := map[string]any{"raw_excerpt": truncateString(msg.Text, 240)}
+			if mediaType != "" {
+				detail["media_type"] = mediaType
+			}
+			if year != "" {
+				detail["year"] = year
+			}
+			if passcode != "" {
+				detail["passcode"] = passcode
+			}
+			if reasonCode != "" {
+				detail["reason_code"] = reasonCode
+			}
+			if reasonText != "" {
+				detail["reason"] = reasonText
 			}
 			rec := TGMatchRecord{
 				DedupeKey: dedupeKey,
@@ -459,57 +508,46 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 				MatchKind: matchKind,
 				Status:    initialStatus,
 				DryRun:    dryRun,
-				Detail:    map[string]any{"raw_excerpt": truncateString(msg.Text, 200)},
+				Detail:    detail,
 				CreatedAt: nowStr,
 				UpdatedAt: nowStr,
 			}
 
-			if !dryRun && shareURL != "" {
-				if s.cloud115 == nil || !s.cloud115.Configured() {
-					rec.Status = "transfer_failed"
-					rec.Detail["error"] = "115 云盘未配置"
-				} else if err := s.throttle.Acquire(ctx); err != nil {
-					rec.Status = "throttled"
-					rec.Detail["error"] = err.Error()
-				} else if tr, trErr := s.cloud115.TransferShare(ctx, shareURL, "", targetCID); trErr != nil {
-					if isRateLimitErr(trErr) {
-						s.throttle.RecordRateLimit(0, trErr.Error())
-					}
-					rec.Status = "transfer_failed"
-					rec.Detail["error"] = logx.RedactInlineSecrets(trErr.Error())
-				} else {
-					s.throttle.RecordSuccess()
-					rec.Status = "transferred"
-					rec.Detail["transfer_file_id"] = tr.FileID
+			if !dryRun && !skipMatch && shareURL != "" {
+				if transferred := s.transferTGShareRecord(chCtx, &rec, targetCID, mediaType, title, year, tmdbID, passcode, dedupeKey); transferred {
 					res.Transferred++
-					if s.cms != nil && s.cms.Configured() {
-						_, _ = s.cms.RebuildSTRM(ctx, STRMRebuildRequest{
-							CID:    targetCID,
-							Reason: "tg_channel_monitor:" + dedupeKey,
-						})
-					}
 				}
 			}
 
-			if saveErr := s.store.saveTGMatch(ctx, rec); saveErr == nil {
-				res.MatchedCount++
-				ch.MatchedTotal++
+			saveCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			saveErr := s.store.saveTGMatch(saveCtx, rec)
+			sCancel()
+			if saveErr == nil {
+				if !skipMatch {
+					res.MatchedCount++
+					ch.MatchedTotal++
+				}
 				res.Matches = append(res.Matches, rec)
 			}
 		}
+		chCancel()
 
 		ch.LastMessageID = maxID
 		ch.LastScanAt = nowStr
 		ch.LastStatus = "ok"
 		ch.LastError = ""
 		ch.UpdatedAt = nowStr
-		_ = s.store.upsertTGChannel(ctx, ch)
+		writeCtx, wCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.store.upsertTGChannel(writeCtx, ch)
+		wCancel()
 	}
 
-	res.Message = fmt.Sprintf("巡检完成：扫描 %d 条，命中 %d 条", res.ScannedMsgs, res.MatchedCount)
-	s.store.appendLog(ctx, "tg_channel_monitor", "info",
+	res.Message = fmt.Sprintf("巡检完成：扫描 %d 条，命中 %d 条，转存 %d 条", res.ScannedMsgs, res.MatchedCount, res.Transferred)
+	logCtx, lCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	s.store.appendLog(logCtx, "tg_channel_monitor", "info",
 		fmt.Sprintf("scan finished: dry_run=%v scanned=%d matched=%d skipped_dupes=%d transferred=%d",
 			dryRun, res.ScannedMsgs, res.MatchedCount, res.SkippedDupes, res.Transferred))
+	lCancel()
 	return res, nil
 }
 
@@ -540,30 +578,143 @@ func (s *Service) RetryTGMatch(ctx context.Context, dedupeKey string, reqDryRun 
 		_ = s.store.saveTGMatch(ctx, rec)
 		return rec, nil
 	}
+	mediaType, _ := rec.Detail["media_type"].(string)
+	year, _ := rec.Detail["year"].(string)
+	rawExcerpt, _ := rec.Detail["raw_excerpt"].(string)
+	if (rec.Title == "" || rec.TMDBID == "") && s.gapMatcher != nil && rawExcerpt != "" {
+		if target, tErr := s.gapMatcher.FindMatchingTarget(ctx, TGChannelMessage{
+			Channel:   rec.Channel,
+			MessageID: rec.MessageID,
+			Text:      rawExcerpt,
+			ShareURLs: []string{rec.ShareURL},
+		}); tErr == nil && target != nil {
+			if rec.Title == "" && target.Title != "" {
+				rec.Title = target.Title
+			}
+			if rec.TMDBID == "" && target.TMDBID != "" {
+				rec.TMDBID = target.TMDBID
+			}
+			if mediaType == "" && target.MediaType != "" {
+				mediaType = target.MediaType
+				rec.Detail["media_type"] = mediaType
+			}
+			if year == "" && target.Year != "" {
+				year = target.Year
+				rec.Detail["year"] = year
+			}
+		}
+	}
+	passcode, _ := rec.Detail["passcode"].(string)
+	passcode = extractTGSharePasscode(rec.ShareURL, passcode, rawExcerpt)
+	targetCID := s.tgMonitorTargetCID(ctx)
+	s.transferTGShareRecord(ctx, &rec, targetCID, mediaType, rec.Title, year, rec.TMDBID, passcode, rec.DedupeKey)
+	_ = s.store.saveTGMatch(ctx, rec)
+	return rec, nil
+}
+
+func (s *Service) transferTGShareRecord(
+	ctx context.Context,
+	rec *TGMatchRecord,
+	baseTargetCID, mediaType, title, year, tmdbIDStr, passcode, dedupeKey string,
+) bool {
+	if rec == nil || strings.TrimSpace(rec.ShareURL) == "" {
+		return false
+	}
+	if rec.Detail == nil {
+		rec.Detail = map[string]any{}
+	}
+	lowerURL := strings.ToLower(strings.TrimSpace(rec.ShareURL))
+	if strings.Contains(lowerURL, "pan.quark.cn") || strings.Contains(lowerURL, "quark.cn") {
+		if !s.configBool(ctx, "tg_channel_monitor", "enable_quark", true) {
+			rec.Status = "skip"
+			rec.Detail["reason_code"] = "quark_disabled"
+			rec.Detail["reason"] = "未启用夸克来源"
+			return false
+		}
+		dryFalse := false
+		job, err := s.SubmitQuark115Job(ctx, QuarkSubmitRequest{
+			ShareURL:   rec.ShareURL,
+			Passcode:   passcode,
+			TargetCID:  baseTargetCID,
+			SeriesName: title,
+			DryRun:     &dryFalse,
+		})
+		if err != nil {
+			rec.Status = "transfer_failed"
+			rec.Detail["error"] = logx.RedactInlineSecrets(err.Error())
+			return false
+		}
+		rec.Status = "transferred"
+		rec.Detail["quark_job_id"] = job.ID
+		return true
+	}
+
+	if !s.configBool(ctx, "tg_channel_monitor", "enable_115", true) {
+		rec.Status = "skip"
+		rec.Detail["reason_code"] = "cloud115_disabled"
+		rec.Detail["reason"] = "未启用 115 来源"
+		return false
+	}
 	if s.cloud115 == nil || !s.cloud115.Configured() {
 		rec.Status = "transfer_failed"
 		rec.Detail["error"] = "115 云盘未配置"
-		_ = s.store.saveTGMatch(ctx, rec)
-		return rec, nil
+		return false
 	}
-	targetCID := s.tgMonitorTargetCID(ctx)
+	finalCID := strings.TrimSpace(baseTargetCID)
+	if finalCID == "" || finalCID == "0" {
+		if resolved, _, err := s.cloud115Target(ctx, false); err == nil && strings.TrimSpace(resolved) != "" {
+			finalCID = strings.TrimSpace(resolved)
+		}
+	}
+	if mediaType != "" && finalCID != "" && finalCID != "0" {
+		finalCID, _ = s.ResolveCloud115CategoryCID(ctx, finalCID, mediaType)
+	}
+	if tmdbID, err := strconv.ParseInt(strings.TrimSpace(tmdbIDStr), 10, 64); err == nil && tmdbID > 0 && finalCID != "" && finalCID != "0" {
+		finalCID, _ = s.ResolveCloud115TMDBFolderCID(ctx, finalCID, title, year, tmdbID)
+	}
 	if err := s.throttle.Acquire(ctx); err != nil {
-		return rec, err
+		rec.Status = "throttled"
+		rec.Detail["error"] = err.Error()
+		return false
 	}
-	tr, trErr := s.cloud115.TransferShare(ctx, rec.ShareURL, "", targetCID)
+	tr, trErr := s.cloud115.TransferShare(ctx, rec.ShareURL, passcode, finalCID)
 	if trErr != nil {
 		if isRateLimitErr(trErr) {
 			s.throttle.RecordRateLimit(0, trErr.Error())
 		}
 		rec.Status = "transfer_failed"
 		rec.Detail["error"] = logx.RedactInlineSecrets(trErr.Error())
-	} else {
-		s.throttle.RecordSuccess()
-		rec.Status = "transferred"
-		rec.Detail["transfer_file_id"] = tr.FileID
+		return false
 	}
-	_ = s.store.saveTGMatch(ctx, rec)
-	return rec, nil
+	s.throttle.RecordSuccess()
+	rec.Status = "transferred"
+	rec.Detail["transfer_file_id"] = tr.FileID
+	rec.Detail["target_cid"] = finalCID
+	delete(rec.Detail, "error")
+	if s.cms != nil && s.cms.Configured() {
+		_, _ = s.cms.RebuildSTRM(ctx, STRMRebuildRequest{
+			CID:    finalCID,
+			Reason: "tg_channel_monitor:" + dedupeKey,
+		})
+	}
+	return true
+}
+
+func extractTGSharePasscode(shareURL, explicitPass, text string) string {
+	if p := strings.TrimSpace(explicitPass); p != "" {
+		return p
+	}
+	if u, err := url.Parse(strings.TrimSpace(shareURL)); err == nil {
+		for _, key := range []string{"password", "pwd"} {
+			if v := strings.TrimSpace(u.Query().Get(key)); v != "" {
+				return v
+			}
+		}
+	}
+	if m := reTGPasscodeInText.FindStringSubmatch(text); len(m) == 2 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
 }
 
 // ---------------- quark115 ----------------
@@ -946,6 +1097,9 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 			return nil, fmt.Errorf("%w: 未配置有效的 115 默认转存目录（target_cid）", ErrInvalidArgument)
 		}
 		targetCID, _ = s.ResolveCloud115CategoryCID(ctx, targetCID, req.MediaType)
+	}
+	if req.TMDBID > 0 && targetCID != "" && targetCID != "0" {
+		targetCID, _ = s.ResolveCloud115TMDBFolderCID(ctx, targetCID, req.Title, req.Year, req.TMDBID)
 	}
 	if err := s.throttle.Acquire(ctx); err != nil {
 		return nil, err

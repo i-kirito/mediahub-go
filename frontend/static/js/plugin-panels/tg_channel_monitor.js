@@ -45,8 +45,15 @@
     const meta = MATCH_KIND[kind] || [kind, 'bg-teal-50 text-teal-600 dark:bg-teal-500/10 dark:text-teal-300'];
     return `<span class="ml-1 rounded px-1 py-0.5 text-[9px] font-black ${meta[1]}">${esc(meta[0])}</span>`;
   }
+  const parseTs = value => {
+    if (!value) return 0;
+    const n = Number(value);
+    if (Number.isFinite(n) && n > 0) return n > 1e12 ? Math.floor(n / 1000) : n;
+    const parsed = Date.parse(String(value));
+    return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : 0;
+  };
   const fmtShortTime = value => {
-    const n = Number(value || 0);
+    const n = parseTs(value);
     if (!n) return '—';
     const d = new Date(n * 1000);
     const pad = v => String(v).padStart(2, '0');
@@ -55,8 +62,8 @@
   function sortRecordsDesc(list, order = 'desc') {
     const dir = order === 'asc' ? 1 : -1;
     return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
-      const ta = Number(a?.updated_at || a?.created_at || 0);
-      const tb = Number(b?.updated_at || b?.created_at || 0);
+      const ta = parseTs(a?.updated_at || a?.created_at);
+      const tb = parseTs(b?.updated_at || b?.created_at);
       if (ta !== tb) return (ta - tb) * dir;
       const ia = Number(a?.id || 0), ib = Number(b?.id || 0);
       if (ia !== ib) return (ia - ib) * dir;
@@ -479,7 +486,9 @@
       } else {
         ovBody.innerHTML = topRows.map(row => {
           const badge = STATUS[row.status] || [row.status || '—', 'bg-gray-100 text-gray-500 border-gray-200'];
-          const reason = REASON[row.reason_code] || row.reason || '';
+          const reasonCode = row.reason_code || row.detail?.reason_code || '';
+          const reasonRaw = row.reason || row.detail?.reason || row.detail?.error || '';
+          const reason = REASON[reasonCode] || reasonRaw || '';
           const ts = fmtShortTime(row.updated_at || row.created_at);
           return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-gray-50/80 dark:bg-black/20 px-3 py-2 text-[11px]">
             <div class="flex items-center gap-2 min-w-0 flex-1">
@@ -487,7 +496,7 @@
               <span class="font-bold text-gray-700 dark:text-gray-200 truncate">${esc(row.title || '—')}${matchKindBadge(row.match_kind)}</span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <span class="text-[10px] text-gray-400 max-w-[180px] truncate hidden sm:inline" title="${esc(row.reason || reason)}">${esc(reason)}</span>
+              <span class="text-[10px] text-gray-400 max-w-[180px] truncate hidden sm:inline" title="${esc(reasonRaw || reason)}">${esc(reason)}</span>
               <span class="inline-flex rounded-full border px-2 py-0.5 text-[10px] font-black ${badge[1]}">${esc(badge[0])}</span>
               <span class="text-[10px] text-gray-400 tabular-nums w-[76px] text-right">${esc(ts)}</span>
             </div>
@@ -501,12 +510,15 @@
     }
     body.innerHTML = rows.map(row => {
       const badge = STATUS[row.status] || [row.status || '—', 'bg-gray-100 text-gray-500 border-gray-200'];
-      const reason = REASON[row.reason_code] || row.reason || '';
+      const reasonCode = row.reason_code || row.detail?.reason_code || '';
+      const reasonRaw = row.reason || row.detail?.reason || row.detail?.error || '';
+      const reason = REASON[reasonCode] || reasonRaw || '';
       const kind = matchKindBadge(row.match_kind);
-      const canRetry = ((row.status === 'failed' || row.status === 'transfer_failed' || row.status === 'throttled') && row.reason_code !== 'transfer_uncertain')
-        || row.reason_code === 'dry_run_match'
+      const recordKey = String(row.dedupe_key || row.id || '');
+      const canRetry = recordKey && (((row.status === 'failed' || row.status === 'transfer_failed' || row.status === 'throttled') && reasonCode !== 'transfer_uncertain')
+        || reasonCode === 'dry_run_match'
         || row.status === 'dry_run_matched'
-        || row.status === 'dry_run';
+        || row.status === 'dry_run');
       return `<tr class="border-t border-gray-50 dark:border-white/5 align-top">
         <td class="p-3 whitespace-nowrap">
           <a href="https://t.me/${esc(row.channel)}/${esc(row.message_id)}" target="_blank" rel="noopener" class="font-bold text-teal-600 dark:text-teal-400 hover:underline">@${esc(row.channel)}</a>
@@ -516,15 +528,15 @@
         <td class="p-3 min-w-[220px]">
           <div class="font-bold text-gray-700 dark:text-gray-200">${esc(row.title || '—')}${kind}</div>
           <div class="text-[10px] text-gray-400">${esc(row.target_label || '')}</div>
-          <div class="text-[10px] text-gray-400">TMDB ${esc(row.tmdb_id || '—')} · ${esc((row.seasons || []).map(s => 'S' + String(s).padStart(2, '0')).join(','))}</div>
+          <div class="text-[10px] text-gray-400">TMDB ${esc(row.tmdb_id || '—')} · ${esc((row.seasons || (row.season ? [row.season] : [])).map(s => 'S' + String(s).padStart(2, '0')).join(','))}</div>
         </td>
         <td class="p-3 text-center whitespace-nowrap"><span class="inline-flex rounded-full border px-2 py-0.5 text-[10px] font-black ${badge[1]}">${esc(badge[0])}</span></td>
         <td class="p-3 max-w-[260px] text-gray-500 dark:text-gray-400">
-          <div class="font-bold ${row.reason_code === 'missing_s01' ? 'text-rose-500' : ''}">${esc(reason)}</div>
-          ${row.reason && row.reason !== reason ? `<div class="text-[10px] text-gray-400 mt-0.5">${esc(row.reason)}</div>` : ''}
+          <div class="font-bold ${reasonCode === 'missing_s01' ? 'text-rose-500' : ''}">${esc(reason)}</div>
+          ${reasonRaw && reasonRaw !== reason ? `<div class="text-[10px] text-gray-400 mt-0.5">${esc(reasonRaw)}</div>` : ''}
         </td>
         <td class="p-3 text-right whitespace-nowrap">
-          ${canRetry ? `<button onclick="tgmRetry(${Number(row.id)})" class="rounded-lg border border-teal-200 px-2 py-1 text-[10px] font-bold text-teal-600 hover:bg-teal-50 dark:border-teal-500/30 dark:text-teal-300 dark:hover:bg-teal-500/10"><i class="fa-solid fa-rotate-right mr-1"></i>重试</button>` : '<span class="text-[10px] text-gray-300">—</span>'}
+          ${canRetry ? `<button onclick="tgmRetry('${esc(recordKey)}')" class="rounded-lg border border-teal-200 px-2 py-1 text-[10px] font-bold text-teal-600 hover:bg-teal-50 dark:border-teal-500/30 dark:text-teal-300 dark:hover:bg-teal-500/10"><i class="fa-solid fa-rotate-right mr-1"></i>重试</button>` : '<span class="text-[10px] text-gray-300">—</span>'}
         </td>
       </tr>`;
     }).join('');
@@ -550,8 +562,8 @@
   window.tgmRetry = async function (id) {
     if (!confirm('确认重新发起该条记录的转存？')) return;
     try {
-      const result = await api(`/records/${id}/retry`, { method: 'POST', body: '{}' });
-      message('已重新排队：' + (result.job_ref || '任务'), 'success');
+      const result = await api(`/records/${encodeURIComponent(String(id))}/retry`, { method: 'POST', body: '{}' });
+      message('已重新执行：' + (result.status || result.job_ref || '完成'), 'success');
       await tgmReload(true);
     } catch (error) {
       message(error.message, 'error');

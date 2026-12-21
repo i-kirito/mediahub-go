@@ -13,6 +13,23 @@ import (
 
 // ---------------- Bindings & Bot Users ----------------
 
+type botVirtualBindingKey struct{}
+
+func withBotVirtualBinding(ctx context.Context, b *TGBinding) context.Context {
+	if b == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, botVirtualBindingKey{}, b)
+}
+
+func botVirtualBindingFromContext(ctx context.Context) *TGBinding {
+	if ctx == nil {
+		return nil
+	}
+	b, _ := ctx.Value(botVirtualBindingKey{}).(*TGBinding)
+	return b
+}
+
 func (s *Service) botBinding(ctx context.Context, tgUserID string) (*TGBinding, error) {
 	if err := s.ensureCompatSchema(ctx); err != nil {
 		return nil, err
@@ -21,13 +38,20 @@ func (s *Service) botBinding(ctx context.Context, tgUserID string) (*TGBinding, 
 	if tgUserID == "" {
 		return nil, nil
 	}
+	virtualFallback := func() (*TGBinding, error) {
+		if vb := botVirtualBindingFromContext(ctx); vb != nil && strings.TrimSpace(vb.TGUserID) == tgUserID {
+			cp := *vb
+			return &cp, nil
+		}
+		return nil, nil
+	}
 	if !s.store.hasSQL() {
 		cs := s.compatState()
 		cs.mu.RLock()
 		b, ok := cs.tgBindings[tgUserID]
 		cs.mu.RUnlock()
 		if !ok || b == nil {
-			return nil, nil
+			return virtualFallback()
 		}
 		cp := *b
 		return &cp, nil
@@ -40,7 +64,7 @@ func (s *Service) botBinding(ctx context.Context, tgUserID string) (*TGBinding, 
 		FROM tg_user_bindings WHERE tg_user_id = ?`, tgUserID).
 		Scan(&b.TGUserID, &b.EmbyUserID, &b.EmbyUsername, &b.TGUsername, &b.TGDisplayName, &notify, &b.BoundAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return virtualFallback()
 	}
 	if err != nil {
 		return nil, err
@@ -205,6 +229,9 @@ func (s *Service) botFindBindingByEmbyUserID(ctx context.Context, embyUserID str
 }
 
 func (s *Service) recordBotUser(ctx context.Context, tgUserID, name string) {
+	if strings.HasPrefix(strings.TrimSpace(tgUserID), "-") {
+		return
+	}
 	if err := s.ensureCompatSchema(ctx); err != nil {
 		return
 	}

@@ -110,6 +110,13 @@ func CSRFMiddleware(cfg CSRFConfig) func(http.Handler) http.Handler {
 			origin := strings.TrimSpace(r.Header.Get("Origin"))
 			referer := strings.TrimSpace(r.Header.Get("Referer"))
 
+			// WeChat Mini Program runtime (wx.request) injects Referer: https://servicewechat.com/...
+			// When no session cookie is attached (e.g. login / guest registration), allow it safely.
+			if !hasSessionCookie && origin == "" && isWeChatMiniProgramReferer(referer) {
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			if origin == "" && referer == "" {
 				if hasSessionCookie {
 					writeAuthJSON(w, http.StatusForbidden, map[string]any{
@@ -155,6 +162,17 @@ func CSRFMiddleware(cfg CSRFConfig) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func isWeChatMiniProgramReferer(referer string) bool {
+	if referer == "" {
+		return false
+	}
+	parsed, err := url.Parse(referer)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
+		return false
+	}
+	return strings.EqualFold(normalizeHostname(parsed.Host), "servicewechat.com")
 }
 
 func normalizeHostname(hostport string) string {
