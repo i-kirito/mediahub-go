@@ -12,6 +12,20 @@ import (
 	"time"
 )
 
+func TestRedactProxyAndReceiveCode(t *testing.T) {
+	in := `socks5h://proxy:secret-proxy@127.0.0.1:1080 socks5://proxy:second-secret@host receive_code=secret-one&receive-code=secret-two {"receive_code":"secret-three"}`
+	got := RedactInlineSecrets(in)
+	if strings.Contains(got, "secret") || !strings.Contains(got, "socks5h://proxy:"+RedactedValue+"@127.0.0.1:1080") ||
+		strings.Count(got, RedactedValue) != 5 {
+		t.Fatalf("proxy or passcode was not redacted: %q", got)
+	}
+	for _, key := range []string{"receive_code", "receive-code", "ReceiveCode"} {
+		if !IsSensitiveKey(key) {
+			t.Fatalf("structured field not considered sensitive: %q", key)
+		}
+	}
+}
+
 func TestUpstreamExcerptRedactsLowercaseAccountLabels(t *testing.T) {
 	got := UpstreamExcerpt("今日额度不足，id=1234 telegram id:5678", 100)
 	want := "今日额度不足，" + RedactedValue + " " + RedactedValue

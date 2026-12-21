@@ -1017,7 +1017,7 @@ func (s *Store) listTGMatchesFiltered(ctx context.Context, channel, status strin
 		args = append(args, status)
 	}
 	if replayOnly {
-		q += ` AND status NOT IN ('transferred', 'transfer_pending')
+		q += ` AND status NOT IN ('transferred', 'transfer_pending', 'transfer_failed')
 			AND (dry_run = 1 OR status IN ('dry_run', 'dry_run_matched', 'transfer_deferred'))`
 	}
 	if replayOnly {

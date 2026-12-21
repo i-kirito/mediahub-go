@@ -1,15 +1,17 @@
 package resources
 
 import (
-	"net/url"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"mediahub-go/internal/gateway/cloud115"
 )
 
 const TG = "tg"
+const TGShareInvalid Code = "tg_share_invalid"
 
 type TGGapStatus string
 
@@ -18,6 +20,7 @@ const (
 	TGGapTransferred TGGapStatus = "transferred"
 	TGGapPending     TGGapStatus = "transfer_pending"
 	TGGapDeferred    TGGapStatus = "transfer_deferred"
+	TGGapFailed      TGGapStatus = "transfer_failed"
 )
 
 // TGRelease identifies one explicitly labelled episode in a public channel post.
@@ -27,7 +30,6 @@ type TGRelease struct {
 }
 
 var (
-	tg115Path      = regexp.MustCompile(`^/s/[A-Za-z0-9_-]+/?$`)
 	tgEpisode      = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._-]*E([0-9]{1,3})\b|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})\s*集`)
 	tgTitleLabel   = regexp.MustCompile(`^(?:名称|标题|剧名|资源名称)\s*[:：]\s*`)
 	tgPack         = regexp.MustCompile(`(?i)^\s*(?:[-–—~～+&,，/、]|E[0-9]|第\s*[0-9]+\s*集|全[0-9]*集|合集|全集)`)
@@ -36,30 +38,23 @@ var (
 
 // TG115ShareCode validates the entire URL before it reaches a transfer client.
 func TG115ShareCode(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.User != nil || u.Port() != "" || u.Fragment != "" ||
-		(u.Scheme != "http" && u.Scheme != "https") || !tg115Path.MatchString(u.EscapedPath()) {
-		return ""
-	}
-	switch strings.ToLower(u.Host) {
-	case "115.com", "www.115.com", "115cdn.com", "www.115cdn.com", "anxia.com", "www.anxia.com":
-		return strings.Trim(strings.TrimPrefix(u.Path, "/s/"), "/")
-	}
-	return ""
+	_, code, _ := cloud115.ParsePublicShareURL(raw)
+	return code
 }
 
 func ParseTGRelease(text string, links []string) (TGRelease, bool) {
 	var release TGRelease
+	var shareCode, password string
 	for _, raw := range links {
-		code := TG115ShareCode(raw)
+		clean, code, pass := cloud115.ParsePublicShareURL(raw)
 		if code == "" {
 			continue
 		}
-		if release.ShareURL != "" && code != TG115ShareCode(release.ShareURL) {
+		if shareCode != "" && code != shareCode {
 			return TGRelease{}, false
 		}
-		if len(raw) > len(release.ShareURL) {
-			release.ShareURL = strings.TrimSpace(raw)
+		if shareCode == "" || (password == "" && pass != "") {
+			release.ShareURL, shareCode, password = clean, code, pass
 		}
 	}
 	if release.ShareURL == "" {

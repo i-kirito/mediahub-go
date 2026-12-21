@@ -36,6 +36,7 @@ import (
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/playback"
+	"mediahub-go/internal/platform/throttle"
 )
 
 // EmbyAnalyticsAdapter adapts an emby.Client (*emby.HTTPClient) to analytics.EmbyProvider
@@ -3090,15 +3091,18 @@ func (a *QuarkPluginAdapter) TransferItem(ctx context.Context, shareCode string,
 // Note: plugins.Service acquires BatchThrottle single-point before invoking TransferShare/UploadFile,
 // so this adapter does not re-acquire BatchThrottle.
 type Cloud115PluginAdapter struct {
-	client cloud115.Client
-	dryRun bool
+	client             cloud115.Client
+	dryRun             bool
+	tgSnapshotThrottle *throttle.BatchThrottle
 }
 
 var _ plugins.Cloud115Client = (*Cloud115PluginAdapter)(nil)
 
 // NewCloud115PluginAdapter constructs a Cloud115PluginAdapter.
 func NewCloud115PluginAdapter(client cloud115.Client, dryRun bool) *Cloud115PluginAdapter {
-	return &Cloud115PluginAdapter{client: client, dryRun: dryRun}
+	return &Cloud115PluginAdapter{client: client, dryRun: dryRun, tgSnapshotThrottle: throttle.NewBatchThrottle(throttle.Config{
+		BatchSize: 8, ItemDelay: 250 * time.Millisecond, BatchCooldown: time.Second,
+	})}
 }
 
 func (a *Cloud115PluginAdapter) Configured() bool {

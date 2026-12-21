@@ -3,6 +3,8 @@ package library
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -195,5 +197,101 @@ func TestTGGapMonitorDryRunToLiveAndSilentDisabledOrEmpty(t *testing.T) {
 	saveChannels("")
 	if source, err := p.TGGapSource(ctx); err != nil || source != nil {
 		t.Fatalf("removed channel remained active: %v", err)
+	}
+}
+
+func TestTGGapNoMatchPreservesPrimaryLimitAndNotice(t *testing.T) {
+	ctx := context.Background()
+	row := gapFixtureRecord("series", 1, "2020-01-01")
+	s, _, _ := gapWorkerFixture(t, row)
+	feed := &gapTGFeed{}
+	setupGapTG(t, s, feed, &gapTGDrive{})
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "aiying_then_hdhive" },
+		Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+			return nil, resources.MonthlyQuotaExhausted
+		},
+		HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+			return nil, resources.InsufficientPoints
+		},
+	}, nil)
+	var notice string
+	s.AttachGapAutoFill(func(context.Context, map[string]any) (map[string]any, error) {
+		t.Fatal("there were no candidates to transfer")
+		return nil, nil
+	}, func(resources.Query, map[string]any) ([]int, bool) { return nil, false }, nil, nil,
+		func(_ context.Context, msg string) error { notice = msg; return nil })
+	run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+	if run.Limit != "aiying:monthly_quota_exhausted" || run.ProviderIssues[resources.HDHive] != resources.InsufficientPoints ||
+		!strings.Contains(notice, "配额") || run.NoResource != 0 || feed.calls != 1 || run.halt {
+		t.Fatalf("limited primary sources were concealed: run=%+v notice=%q", run, notice)
+	}
+	requireGapState(t, s, row, "")
+}
+
+func TestTGMonitorCoexistsWithActiveGapAutofill(t *testing.T) {
+	ctx := context.Background()
+	first, second := gapFixtureRecord("series", 1, ""), gapFixtureRecord("series", 2, "")
+	s, _, _ := gapWorkerFixture(t, first, second)
+	drive := &gapTGDrive{}
+	feed := &gapTGFeed{posts: []plugins.TGChannelMessage{tgGapPost(1, "剧名 S01E01", "https://115.com/s/one")}}
+	p := setupGapTG(t, s, feed, drive)
+	s.StartGapAutoFillWorker(ctx)
+	defer s.StopGapAutoFillWorker()
+	_, finish, err := s.beginGapAutoFillRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("while_worker_owns_slot", func(t *testing.T) {
+		defer finish()
+		dry := true
+		result, err := p.ScanTGChannels(ctx, plugins.TGScanRequest{DryRun: &dry})
+		if err != nil || len(result.Matches) != 1 || result.Matches[0].MatchKind != "gap" {
+			t.Fatalf("read-only scan could not match: %+v %v", result, err)
+		}
+		feed.posts = append(feed.posts, tgGapPost(2, "剧名 S01E02", "https://115.com/s/two"))
+		result, err = p.ScanTGChannels(ctx, plugins.TGScanRequest{})
+		if err != nil || len(result.Matches) != 2 || result.Matches[1].Status != "transfer_deferred" || len(drive.episodes) != 0 {
+			t.Fatalf("live scan did not defer and continue: %+v %v", result, err)
+		}
+		channels, err := p.ListTGChannels(ctx)
+		if err != nil || len(channels) != 1 || channels[0].LastMessageID != 2 {
+			t.Fatalf("cursor not saved: %+v %v", channels, err)
+		}
+		w := httptest.NewRecorder()
+		p.Routes().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/plugins/tg_channel_monitor/records/Fixture%3A1/retry", nil))
+		if w.Code != http.StatusConflict {
+			t.Fatalf("busy retry: %d %s", w.Code, w.Body.String())
+		}
+	})
+	result, err := p.ScanTGChannels(ctx, plugins.TGScanRequest{})
+	slices.Sort(drive.episodes)
+	if err != nil || result.Transferred != 2 || result.ScannedMsgs != 0 || !slices.Equal(drive.episodes, []int{1, 2}) {
+		t.Fatalf("queued posts did not recover: %+v err=%v transferred=%v", result, err, drive.episodes)
+	}
+}
+
+func TestTGMonitorMarksInvalidShareAsFailed(t *testing.T) {
+	ctx := context.Background()
+	row := gapFixtureRecord("series", 1, "")
+	s, _, _ := gapWorkerFixture(t, row)
+	drive := &gapTGDrive{err: errors.Join(resources.ErrTransferNotStarted, resources.TGShareInvalid)}
+	p := setupGapTG(t, s, &gapTGFeed{posts: []plugins.TGChannelMessage{
+		tgGapPost(1, "剧名 S01E01", "https://115.com/s/invalid"),
+	}}, drive)
+	s.StartGapAutoFillWorker(ctx)
+	defer s.StopGapAutoFillWorker()
+	result, err := p.ScanTGChannels(ctx, plugins.TGScanRequest{})
+	if err != nil || len(result.Matches) != 1 || result.Matches[0].Status != "transfer_failed" {
+		t.Fatalf("share failure was not terminal: %+v %v", result, err)
+	}
+	result, err = p.ScanTGChannels(ctx, plugins.TGScanRequest{})
+	if err != nil || len(result.Matches) != 0 || len(drive.episodes) != 1 {
+		t.Fatalf("invalid share was replayed: %+v %v", result, err)
+	}
+	requireGapState(t, s, row, "")
+	marks, err := s.ListTransferMarks(ctx)
+	if err != nil || len(marks) != 0 {
+		t.Fatalf("definitive preflight left a write reservation: %+v %v", marks, err)
 	}
 }

@@ -48,12 +48,27 @@ func TestVerifiedTGTransferSelectsOneEpisodeAndQueuesFBZDebounce(t *testing.T) {
 				t.Error("missing share snapshot credentials")
 			}
 			if r.URL.Query().Get("cid") == "0" {
+				switch r.URL.Query().Get("share_code") {
+				case "invalid":
+					fmt.Fprint(w, `{"state":false,"error":"分享已取消"}`)
+					return
+				case "transient":
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				case "tied":
+					fmt.Fprint(w, `{"state":true,"data":{"count":2,"list":[
+{"n":"剧名.S02E02.1080p.mkv","fid":"41","fc":"1","s":1000},{"n":"剧名.S02E02.2160p.mkv","fid":"44","fc":"1","s":1000}]}}`)
+					return
+				}
 				fmt.Fprint(w, `{"state":true,"data":{"count":1,"list":[{"n":"TV","cid":"555","fc":"0"}]}}`)
 				return
 			}
-			fmt.Fprint(w, `{"state":true,"data":{"count":4,"list":[
+			fmt.Fprint(w, `{"state":true,"data":{"count":10,"list":[
 {"n":"剧名.S01E02.mkv","fid":"11","fc":"1"},{"n":"其他剧.S02E02.mkv","fid":"22","fc":"1"},
-{"n":"剧名.S02E01.mkv","fid":"33","fc":"1"},{"n":"剧名.S02E02.2160p.mkv","fid":"44","fc":"1"}]}}`)
+{"n":"剧名.S02E01.mkv","fid":"33","fc":"1"},{"n":"剧名.S02E02.1080p.mkv","fid":"34","fc":"1","s":300},
+{"n":"剧名.S02E02.Sample.mkv","fid":"35","fc":"1","s":10000},{"n":"剧名.S02E02.Trailer2.mkv","fid":"36","fc":"1","s":10000},
+{"n":"剧名.S02E02.预告.mkv","fid":"37","fc":"1","s":10000},{"n":"剧名.S02E02.PV1.mkv","fid":"38","fc":"1","s":10000},
+{"n":"剧名.S02E02.花絮.mkv","fid":"39","fc":"1","s":10000},{"n":"剧名.S02E02.2160p.mkv","fid":"44","fc":"1","s":1000}]}}`)
 		case "/share/receive":
 			posts.Add(1)
 			if err := r.ParseForm(); err != nil || r.Method != http.MethodPost || r.Form.Get("file_id") != "44" ||
@@ -106,6 +121,14 @@ func TestVerifiedTGTransferSelectsOneEpisodeAndQueuesFBZDebounce(t *testing.T) {
 	mismatch.Episode = 3
 	if err := adapter.TransferVerifiedTGShare(ctx, mismatch, "777"); !errors.Is(err, resources.ErrTransferNotStarted) || posts.Load() != 2 {
 		t.Fatalf("wrong episode reached 115 receive: %v", err)
+	}
+	for code, want := range map[string]resources.Code{"invalid": resources.TGShareInvalid, "transient": resources.Failed, "tied": resources.NoMatch} {
+		other := release
+		other.ShareURL = "https://115.com/s/" + code + "?receive_code=fixture-secret"
+		err := adapter.TransferVerifiedTGShare(ctx, other, "777")
+		if !errors.Is(err, resources.ErrTransferNotStarted) || resources.Reason(err) != want || posts.Load() != 2 {
+			t.Fatalf("%s share sent a receive or returned wrong result: %v", code, err)
+		}
 	}
 	release.ShareURL = "https://115.com/s/unconfirmed?password=fixture-secret"
 	if err := adapter.TransferVerifiedTGShare(ctx, release, "777"); err == nil || errors.Is(err, resources.ErrTransferNotStarted) {

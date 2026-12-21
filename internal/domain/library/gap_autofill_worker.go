@@ -678,6 +678,9 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 				run.hdhiveInsufficientPoints = true
 				skippedPaid = true
 			}
+			if issue == resources.TGShareInvalid {
+				continue
+			}
 			if issue != "" && !reason.IsThrottle() {
 				reason = issue
 			}
@@ -702,7 +705,10 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 		}
 		switch reason {
 		case resources.NoMatch:
-			searched, usable, allBlocked = true, true, false
+			allBlocked = false
+			if provider != resources.TG {
+				searched, usable = true, true
+			}
 		case resources.PointsExceeded:
 			// The cost of the next title can differ.
 			searched, allBlocked = true, false

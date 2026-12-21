@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,18 +31,20 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 	if s.autoFill.transferTG == nil || tgGapKey(release) == "" {
 		return "", nil
 	}
-	root, finish, err := s.beginGapAutoFillRun()
-	if err != nil {
-		return "", err
-	}
-	defer finish()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(root, cancel)
-	defer stop()
-	cfg, err := s.loadGapAutoFillConfig(ctx)
-	if err != nil {
-		return "", err
+	if !dry {
+		root, finish, err := s.beginGapAutoFillRun()
+		if errors.Is(err, errGapAutoFillBusy) {
+			return resources.TGGapDeferred, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		defer finish()
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(root, cancel)
+		defer stop()
+		ctx = runCtx
 	}
 	rows, err := s.gapAutoFillRows(ctx, s.nativeGaps(ctx), dry)
 	if err != nil {
@@ -67,6 +70,10 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 	}
 	if dry {
 		return resources.TGGapMatched, nil
+	}
+	cfg, err := s.loadGapAutoFillConfig(ctx)
+	if err != nil {
+		return "", err
 	}
 	states, err := s.gapAutoFillStates(ctx)
 	if err != nil {
@@ -121,6 +128,8 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 		return resources.TGGapTransferred, nil
 	case run.Manual > 0:
 		return resources.TGGapPending, nil
+	case issue == resources.TGShareInvalid:
+		return resources.TGGapFailed, nil
 	case issue != "" && issue != resources.NoMatch:
 		return resources.TGGapDeferred, nil
 	default:

@@ -447,6 +447,14 @@ func (s *Service) handleTGDryRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleTGRetry(w http.ResponseWriter, r *http.Request) {
 	recordID := chi.URLParam(r, "record_id")
+	if r.URL.RawPath != "" {
+		var err error
+		recordID, err = url.PathUnescape(recordID)
+		if err != nil {
+			writeDomainError(w, ErrInvalidArgument)
+			return
+		}
+	}
 	var req struct {
 		DryRun *bool `json:"dry_run"`
 	}
@@ -1400,6 +1408,8 @@ func decodeRequiredJSON(r *http.Request, dst any) error {
 
 func writeDomainError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errTGScanBusy), errors.Is(err, errTGTransferDeferred):
+		writeErrorJSON(w, http.StatusConflict, "tg_busy", err.Error())
 	case errors.Is(err, ErrPluginRetired):
 		writeErrorJSON(w, http.StatusForbidden, "plugin_retired", err.Error())
 	case errors.Is(err, ErrPluginDisabled):

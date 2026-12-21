@@ -4,10 +4,15 @@
   const API = '/api/plugins/tg_channel_monitor';
   const state = { status: null, channels: [], records: [], tab: 'overview', timer: null, busy: false, sortOrder: 'desc', query: '', _chSig: '' };
   const esc = value => String(value ?? '').replace(/[&<>'"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
+  const timeMillis = value => {
+    if (value == null || String(value).trim() === '') return NaN;
+    const number = Number(value);
+    return Number.isFinite(number) ? number * 1000 : Date.parse(value);
+  };
   const fmtTime = value => {
-    const n = Number(value || 0);
-    if (!n) return '—';
-    return new Date(n * 1000).toLocaleString('zh-CN', { hour12: false });
+    const ms = timeMillis(value);
+    if (!Number.isFinite(ms)) return '—';
+    return new Date(ms).toLocaleString('zh-CN', { hour12: false });
   };
   const STATUS = {
     dry_run: ['dry-run', 'bg-sky-50 text-sky-600 border-sky-200 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/20'],
@@ -48,17 +53,17 @@
     return `<span class="ml-1 rounded px-1 py-0.5 text-[9px] font-black ${meta[1]}">${esc(meta[0])}</span>`;
   }
   const fmtShortTime = value => {
-    const n = Number(value || 0);
-    if (!n) return '—';
-    const d = new Date(n * 1000);
+    const ms = timeMillis(value);
+    if (!Number.isFinite(ms)) return '—';
+    const d = new Date(ms);
     const pad = v => String(v).padStart(2, '0');
     return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
   function sortRecordsDesc(list, order = 'desc') {
     const dir = order === 'asc' ? 1 : -1;
     return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
-      const ta = Number(a?.updated_at || a?.created_at || 0);
-      const tb = Number(b?.updated_at || b?.created_at || 0);
+      const ta = timeMillis(a?.updated_at ?? a?.created_at) || 0;
+      const tb = timeMillis(b?.updated_at ?? b?.created_at) || 0;
       if (ta !== tb) return (ta - tb) * dir;
       const ia = Number(a?.id || 0), ib = Number(b?.id || 0);
       if (ia !== ib) return (ia - ib) * dir;
@@ -155,12 +160,11 @@
 
   function tgmRenderStatus() {
     const status = state.status || {};
-    const cfg = status.settings || {};
     const box = document.getElementById('tgm-status-pills');
     if (!box) return;
     box.innerHTML = [
       pill(status.worker_running ?? status.worker_alive, (status.worker_running ?? status.worker_alive) ? '监控线程运行中' : '监控线程未启动'),
-      pill(cfg.auto_ingest, cfg.auto_ingest ? '自动入库已开启' : 'dry-run 模式'),
+      pill(!status.dry_run, !status.dry_run ? '自动入库已开启' : 'dry-run 模式'),
       pill((status.summary?.channels_enabled || 0) > 0, `${status.summary?.channels_enabled || 0}/${status.summary?.channels || 0} 频道启用`),
       pill(!status.last_error, status.last_error || '最近巡检正常'),
     ].join('');
@@ -505,10 +509,11 @@
       const badge = STATUS[row.status] || [row.status || '—', 'bg-gray-100 text-gray-500 border-gray-200'];
       const reason = REASON[row.reason_code] || row.reason || '';
       const kind = matchKindBadge(row.match_kind);
-      const canRetry = ((row.status === 'failed' || row.status === 'transfer_failed' || row.status === 'throttled') && row.reason_code !== 'transfer_uncertain')
+      const retryKey = row.dedupe_key ?? row.id;
+      const canRetry = retryKey != null && (((row.status === 'failed' || row.status === 'transfer_failed' || row.status === 'throttled' || row.status === 'transfer_deferred') && row.reason_code !== 'transfer_uncertain')
         || row.reason_code === 'dry_run_match'
         || row.status === 'dry_run_matched'
-        || row.status === 'dry_run';
+        || row.status === 'dry_run');
       return `<tr class="border-t border-gray-50 dark:border-white/5 align-top">
         <td class="p-3 whitespace-nowrap">
           <a href="https://t.me/${esc(row.channel)}/${esc(row.message_id)}" target="_blank" rel="noopener" class="font-bold text-teal-600 dark:text-teal-400 hover:underline">@${esc(row.channel)}</a>
@@ -526,7 +531,7 @@
           ${row.reason && row.reason !== reason ? `<div class="text-[10px] text-gray-400 mt-0.5">${esc(row.reason)}</div>` : ''}
         </td>
         <td class="p-3 text-right whitespace-nowrap">
-          ${canRetry ? `<button onclick="tgmRetry(${Number(row.id)})" class="rounded-lg border border-teal-200 px-2 py-1 text-[10px] font-bold text-teal-600 hover:bg-teal-50 dark:border-teal-500/30 dark:text-teal-300 dark:hover:bg-teal-500/10"><i class="fa-solid fa-rotate-right mr-1"></i>重试</button>` : '<span class="text-[10px] text-gray-300">—</span>'}
+          ${canRetry ? `<button data-record-key="${esc(retryKey)}" onclick="tgmRetry(this.dataset.recordKey)" class="rounded-lg border border-teal-200 px-2 py-1 text-[10px] font-bold text-teal-600 hover:bg-teal-50 dark:border-teal-500/30 dark:text-teal-300 dark:hover:bg-teal-500/10"><i class="fa-solid fa-rotate-right mr-1"></i>重试</button>` : '<span class="text-[10px] text-gray-300">—</span>'}
         </td>
       </tr>`;
     }).join('');
@@ -552,8 +557,9 @@
   window.tgmRetry = async function (id) {
     if (!confirm('确认重新发起该条记录的转存？')) return;
     try {
-      const result = await api(`/records/${id}/retry`, { method: 'POST', body: '{}' });
-      message('已重新排队：' + (result.job_ref || '任务'), 'success');
+      const result = await api(`/records/${encodeURIComponent(id)}/retry`, { method: 'POST', body: '{}' });
+      const status = result.record?.status;
+      message(STATUS[status]?.[0] || '已处理重试请求', status === 'transfer_failed' ? 'error' : 'success');
       await tgmReload(true);
     } catch (error) {
       message(error.message, 'error');

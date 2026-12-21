@@ -127,3 +127,15 @@ func TestChannelFetcherWorksWithoutMTProto(t *testing.T) {
 		t.Fatalf("public fetch result: %+v err=%v", messages, err)
 	}
 }
+
+func TestTelegramPreviewKeepsCleanHrefAndNormalizesPlainText(t *testing.T) {
+	html := `<div data-post="valid/12"><div class="tgme_widget_message_text">
+<a href="https://115.com/s/one?pwd=abcd">https://115.com/s/one?password=wrong汉字，</a>
+https://115.com/s/two?receive_code=valid_12（复制）
+</div></div>`
+	messages := ParseChannelPreview(html, "valid")
+	if len(messages) != 1 || strings.Join(messages[0].URLs, " ") !=
+		"https://115.com/s/one?password=abcd https://115.com/s/two?password=valid_12" {
+		t.Fatalf("share candidates: %+v", messages)
+	}
+}

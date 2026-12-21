@@ -3,7 +3,7 @@ package web
 import (
 	"context"
 	"errors"
-	"net/url"
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -13,12 +13,14 @@ import (
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/telegram"
+	"mediahub-go/internal/platform/throttle"
 )
 
 // tgShareURLRe keeps only real cloud-drive/BT share links; channel posts often
 // also link to preview bots (t.me/tpbox_bot) or posters, which must not be
 // treated as transferable resources.
 var tgShareURLRe = regexp.MustCompile(`(?i)^(?:https?://(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com|pan\.quark\.cn)/s/|ed2k://|magnet:\?)`)
+var tgSampleName = regexp.MustCompile(`(?i)\b(?:sample|trailer|pv)[0-9]*\b|预告|花絮|片花`)
 
 // TGChannelAdapter feeds tg_channel_monitor with public Telegram channel posts
 // scraped from the t.me web preview. The plugin used to be wired without any
@@ -33,17 +35,20 @@ type TGChannelAdapter struct {
 // TransferVerifiedTGShare checks the actual file names before saving a single
 // matching episode. A channel caption cannot authorize receiving a whole share.
 func (a *Cloud115PluginAdapter) TransferVerifiedTGShare(ctx context.Context, release resources.TGRelease, cid string) error {
-	code := resources.TG115ShareCode(release.ShareURL)
-	if code == "" || !a.Configured() || a.dryRun || a.client.DryRun() {
+	_, code, passcode := cloud115.ParsePublicShareURL(release.ShareURL)
+	if !a.Configured() || a.dryRun || a.client.DryRun() {
 		return resources.ErrTransferNotStarted
 	}
-	u, _ := url.Parse(release.ShareURL)
-	query := u.Query()
-	passcode := firstNonEmptyWeb(query.Get("password"), query.Get("pwd"), query.Get("receive_code"))
+	if code == "" {
+		return errors.Join(resources.ErrTransferNotStarted, resources.TGShareInvalid)
+	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	fileID, err := a.tgShareEpisodeFile(lookupCtx, release, code, passcode)
 	cancel()
-	if err != nil || ctx.Err() != nil {
+	if err != nil {
+		return errors.Join(resources.ErrTransferNotStarted, err)
+	}
+	if ctx.Err() != nil {
 		return resources.ErrTransferNotStarted
 	}
 	if fileID == "" {
@@ -52,6 +57,9 @@ func (a *Cloud115PluginAdapter) TransferVerifiedTGShare(ctx context.Context, rel
 	result, err := a.client.TransferShare(ctx, cloud115.TransferShareRequest{
 		ShareCode: code, ReceiveCode: passcode, TargetCID: cid, FileIDs: []string{fileID},
 	})
+	if errors.Is(err, cloud115.ErrShareReceiveNotStarted) {
+		return errors.Join(resources.ErrTransferNotStarted, resources.RateLimited)
+	}
 	if err != nil {
 		return err
 	}
@@ -69,16 +77,27 @@ func (a *Cloud115PluginAdapter) tgShareEpisodeFile(ctx context.Context, release 
 	}
 	queue := []page{{cid: "0"}}
 	seen := map[string]bool{"0": true}
+	var best cloud115.ShareSnapItem
+	var tied bool
 	for requests := 0; requests < 8 && len(queue) != 0 && ctx.Err() == nil; requests++ {
 		next := queue[0]
 		queue = queue[1:]
+		if a.client.ThrottleStats().State == throttle.StateCircuitOpen {
+			return "", resources.RateLimited
+		}
+		if err := a.tgSnapshotThrottle.Acquire(ctx); err != nil {
+			return "", resources.Failed
+		}
 		result, err := a.client.GetShareSnap(ctx, cloud115.ShareSnapRequest{
 			ShareCode: code, ReceiveCode: passcode, CID: next.cid, Offset: next.offset, Limit: pageSize,
 		})
 		if err != nil || result == nil {
-			return "", resources.Failed
+			return "", classifyTGShareSnapshot(err)
 		}
 		for _, item := range result.Items {
+			if tgSampleName.MatchString(strings.ReplaceAll(item.Name, "_", " ")) {
+				continue
+			}
 			if item.IsDir {
 				if next.depth < 2 && item.CID != "" && !seen[item.CID] {
 					seen[item.CID] = true
@@ -87,7 +106,12 @@ func (a *Cloud115PluginAdapter) tgShareEpisodeFile(ctx context.Context, release 
 				continue
 			}
 			if item.FileID != "" && strings.Trim(item.FileID, "0123456789") == "" && release.MatchesVideo(item.Name) {
-				return item.FileID, nil
+				switch {
+				case best.FileID == "" || item.Size > best.Size:
+					best, tied = item, false
+				case item.Size == best.Size && item.FileID != best.FileID:
+					tied = true
+				}
 			}
 		}
 		if len(result.Items) == pageSize && next.offset+pageSize < result.Count {
@@ -97,7 +121,32 @@ func (a *Cloud115PluginAdapter) tgShareEpisodeFile(ctx context.Context, release 
 	if len(queue) != 0 {
 		return "", resources.Failed
 	}
-	return "", nil
+	if tied {
+		return "", nil
+	}
+	return best.FileID, nil
+}
+
+func classifyTGShareSnapshot(err error) resources.Code {
+	if errors.Is(err, throttle.ErrRateLimited) {
+		return resources.RateLimited
+	}
+	var apiErr *cloud115.APIError
+	if !errors.As(err, &apiErr) || apiErr.Path != "/share/snap" {
+		return resources.Failed
+	}
+	if apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusGone {
+		return resources.TGShareInvalid
+	}
+	msg := strings.ToLower(apiErr.Message)
+	for _, marker := range []string{"密码错误", "提取码错误", "提取码不正确", "访问码错误", "分享失效", "分享已失效", "分享不存在",
+		"分享已取消", "分享已被取消", "取消分享", "分享已过期", "请输入访问码", "请输入提取码",
+		"invalid password", "incorrect password", "invalid receive code", "share not found", "share expired", "share cancelled"} {
+		if strings.Contains(msg, marker) {
+			return resources.TGShareInvalid
+		}
+	}
+	return resources.Failed
 }
 
 // NewTGChannelAdapter builds the adapter. proxyURL is the global Telegram proxy

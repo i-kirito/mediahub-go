@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/telegram"
 	"mediahub-go/internal/platform/logx"
@@ -19,7 +18,8 @@ import (
 
 var reQuarkShareCode = regexp.MustCompile(`/s/([A-Za-z0-9_-]+)`)
 var reTGQuarkPath = regexp.MustCompile(`^/s/[A-Za-z0-9_-]+/?$`)
-var errTGScanBusy = fmt.Errorf("%w: TG scan already running", ErrInvalidArgument)
+var errTGScanBusy = errors.New("TG scan already running")
+var errTGTransferDeferred = errors.New("TG transfer is temporarily unavailable")
 
 // ---------------- tg_channel_monitor ----------------
 
@@ -87,17 +87,6 @@ func (s *Service) tgMonitorDryRun(ctx context.Context, reqDryRun *bool) bool {
 		return *reqDryRun
 	}
 	return s.configBool(ctx, tgMonitorID, "dry_run", false) || !s.configBool(ctx, tgMonitorID, "auto_ingest", false)
-}
-
-func (s *Service) tgMonitorTargetCID(ctx context.Context) string {
-	cid := strings.TrimSpace(s.configString(ctx, "tg_channel_monitor", "target_cid", ""))
-	if cid == "" || cid == "0" {
-		cid = strings.TrimSpace(s.configString(ctx, "cloud115", "target_cid", "0"))
-	}
-	if cid == "" {
-		return "0"
-	}
-	return cid
 }
 
 func (s *Service) GetTGMonitorStatus(ctx context.Context) (map[string]any, error) {
@@ -421,6 +410,7 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 			return res, err
 		}
 		msgs, fetchErr := s.fetchTGChannel(ctx, ch, proxy, ch.LastMessageID, limit)
+		fetchedCount := len(msgs)
 		if fetchErr != nil {
 			res.FailedChannels++
 			ch.LastStatus = "error"
@@ -438,12 +428,15 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 			}
 			msgs = append(msgs, tgDryRunReplay(replay, msgs)...)
 		}
-		for _, msg := range msgs {
+		for i, msg := range msgs {
 			if err := ctx.Err(); err != nil {
 				return res, err
 			}
-			res.ScannedMsgs++
-			ch.ScannedTotal++
+			newPost := i < fetchedCount && msg.MessageID > ch.LastMessageID
+			if newPost {
+				res.ScannedMsgs++
+				ch.ScannedTotal++
+			}
 			dedupeKey := fmt.Sprintf("%s:%d", ch.Name, msg.MessageID)
 			prior, exists, err := s.store.getTGMatch(ctx, dedupeKey)
 			if err != nil {
@@ -455,14 +448,16 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 			}
 
 			if s.tgGapProcessor != nil {
-				rec, err := s.processTGScanPost(ctx, ch.Name, msg, dryRun)
+				rec, err := s.processTGScanPost(ctx, ch.Name, msg, prior, dryRun, false)
 				if err != nil {
 					return res, err
 				}
 				if rec.Status != "" {
 					res.Matches = append(res.Matches, rec)
-					res.MatchedCount++
-					ch.MatchedTotal++
+					if newPost && !exists {
+						res.MatchedCount++
+						ch.MatchedTotal++
+					}
 					if rec.Status == "transferred" {
 						res.Transferred++
 					}
@@ -522,20 +517,22 @@ func (s *Service) ScanTGChannels(ctx context.Context, req TGScanRequest) (TGScan
 			if err := s.store.saveTGMatch(ctx, rec); err != nil {
 				return res, err
 			}
-			res.MatchedCount++
-			ch.MatchedTotal++
+			if newPost && !exists {
+				res.MatchedCount++
+				ch.MatchedTotal++
+			}
 			res.Matches = append(res.Matches, rec)
 		}
 
 		for _, msg := range msgs {
 			ch.LastMessageID = max(ch.LastMessageID, msg.MessageID)
 		}
-		ch.LastScanAt = nowStr
+		ch.LastScanAt = formatSQLiteTime(s.nowFn())
 		if fetchErr == nil {
 			ch.LastStatus = "ok"
 			ch.LastError = ""
 		}
-		ch.UpdatedAt = nowStr
+		ch.UpdatedAt = ch.LastScanAt
 		if err := s.store.upsertTGChannel(ctx, ch); err != nil {
 			return res, err
 		}
@@ -571,7 +568,7 @@ func (s *Service) RetryTGMatch(ctx context.Context, dedupeKey string, reqDryRun 
 	dryRun := s.tgMonitorDryRun(ctx, reqDryRun)
 	if s.tgGapProcessor != nil {
 		msg := tgReplayMessage(rec)
-		updated, err := s.processTGScanPost(ctx, rec.Channel, msg, dryRun || s.IsCloud115DryRun(ctx))
+		updated, err := s.processTGScanPost(ctx, rec.Channel, msg, rec, dryRun || s.IsCloud115DryRun(ctx), true)
 		if updated.Status == "" {
 			return rec, err
 		}
@@ -1023,8 +1020,8 @@ func firstShareURL(msg TGChannelMessage) string {
 	var quark string
 	for _, u := range msg.ShareURLs {
 		u = strings.TrimSpace(u)
-		if resources.TG115ShareCode(u) != "" {
-			return u
+		if clean, code, _ := cloud115.ParsePublicShareURL(u); code != "" {
+			return clean
 		}
 		if quark != "" {
 			continue

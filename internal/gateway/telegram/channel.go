@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mediahub-go/internal/gateway/cloud115"
 )
 
 // ErrChannelNotFound indicates the public channel preview is unavailable
@@ -294,10 +296,22 @@ func dedupeStrings(in []string) []string {
 	// Links scraped from plain text lose their query string (the password), so
 	// collapse entries that share the same base URL and keep the richest form.
 	byBase := make(map[string]int, len(in))
+	by115 := make(map[string]int, len(in))
 	out := make([]string, 0, len(in))
 	for _, s := range in {
 		s = strings.TrimSpace(s)
 		if s == "" {
+			continue
+		}
+		if clean, code, pass := cloud115.ParsePublicShareURL(s); code != "" {
+			if idx, ok := by115[code]; ok {
+				if _, _, oldPass := cloud115.ParsePublicShareURL(out[idx]); oldPass == "" && pass != "" {
+					out[idx] = clean
+				}
+				continue
+			}
+			by115[code] = len(out)
+			out = append(out, clean)
 			continue
 		}
 		base := s

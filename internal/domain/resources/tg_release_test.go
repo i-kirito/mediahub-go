@@ -33,3 +33,35 @@ func TestTGReleaseExactEpisodeAndSafeShare(t *testing.T) {
 		t.Fatal("accepted an ambiguous pair of shares")
 	}
 }
+
+func TestTGReleaseNormalizesVisibleShareAndPrefersCleanHref(t *testing.T) {
+	href := "https://115.com/s/fixture?password=right"
+	r, ok := ParseTGRelease("剧名 S01E01", []string{href,
+		"https://115.com/s/fixture?password=wrong逗号，附说明",
+		"https://115.com/s/fixture?password=right%EF%BC%8C",
+	})
+	if !ok || r.ShareURL != href {
+		t.Fatalf("dirty visible link replaced href: %+v", r)
+	}
+	for raw, want := range map[string]string{
+		"https://115.com/s/fixture，复制链接":                    "https://115.com/s/fixture",
+		"https://115.com/s/fixture?pwd=valid-12）说明":         "https://115.com/s/fixture?password=valid-12",
+		"https://115.com/s/fixture?receive_code=valid_12说明": "https://115.com/s/fixture?password=valid_12",
+	} {
+		r, ok := ParseTGRelease("剧名 S01E01", []string{raw})
+		if !ok || r.ShareURL != want {
+			t.Fatalf("did not clean pasted URL %q: %+v", raw, r)
+		}
+	}
+	for _, raw := range []string{
+		"https://115.com/s/fixture?password=bad%40x",
+		"https://115.com/s/fixture?receive_code=bad%20x",
+		"https://115.com/s/fixture?pwd=",
+		"https://115.com/s/fixture?pwd=abc&password=xyz",
+		"https://115.com/s/fixture?pwd=abcdefghijklmnopqrstuvwxyz1234567",
+	} {
+		if _, ok := ParseTGRelease("剧名 S01E01", []string{raw}); ok {
+			t.Fatalf("accepted invalid passcode: %q", raw)
+		}
+	}
+}

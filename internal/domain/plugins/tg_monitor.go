@@ -15,6 +15,7 @@ import (
 )
 
 const tgMonitorID = "tg_channel_monitor"
+const tgDeferredReplayLimit = 3
 
 // SetTGGapProcessor connects channel scans to the library's episode reservations.
 func (s *Service) SetTGGapProcessor(fn func(context.Context, resources.TGRelease, bool) (resources.TGGapStatus, error)) {
@@ -62,34 +63,60 @@ func (s *Service) tgMonitorRunningLocked() bool {
 func (s *Service) runTGMonitor(ctx context.Context, poll, intervalUnit time.Duration) {
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
-	var last time.Time
+	last := s.lastTGScan(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-ticker.C:
-			def, err := s.GetPlugin(ctx, tgMonitorID)
-			if err != nil || !def.Enabled {
-				last = time.Time{}
-				continue
-			}
-			if !last.IsZero() && now.Sub(last) < time.Duration(s.tgIntervalMinutes(ctx))*intervalUnit {
-				continue
-			}
-			dry := s.tgMonitorDryRun(ctx, nil) || !s.configBool(ctx, tgMonitorID, "auto_transfer", false) ||
-				!s.configBool(ctx, tgMonitorID, "auto_new_enabled", true)
-			scanCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			_, err = s.ScanTGChannels(scanCtx, TGScanRequest{DryRun: &dry, scheduled: true})
-			cancel()
-			if errors.Is(err, errTGScanBusy) {
-				continue
-			}
-			last = now
-			if err != nil && ctx.Err() == nil && !errors.Is(err, ErrPluginDisabled) && s.logger != nil {
-				s.logger.Warn("TG scheduled scan did not complete")
-			}
+		case <-ticker.C:
+			last = s.tgMonitorTick(ctx, last, intervalUnit)
 		}
 	}
+}
+
+func (s *Service) lastTGScan(ctx context.Context) time.Time {
+	channels, _, _ := s.activeTGChannels(ctx)
+	var last time.Time
+	for _, ch := range channels {
+		if at, err := time.Parse(time.RFC3339, ch.LastScanAt); err == nil && at.After(last) {
+			last = at
+		}
+	}
+	if now := s.nowFn(); last.After(now) {
+		return now
+	}
+	return last
+}
+
+func (s *Service) tgMonitorTick(ctx context.Context, last time.Time, intervalUnit time.Duration) (next time.Time) {
+	defer func() {
+		if recover() != nil {
+			next = s.nowFn()
+			if s.logger != nil {
+				s.logger.Error("TG scheduled scan panicked")
+			}
+		}
+	}()
+	def, err := s.GetPlugin(ctx, tgMonitorID)
+	if err != nil {
+		return last
+	}
+	if !def.Enabled {
+		return time.Time{}
+	}
+	if now := s.nowFn(); !last.IsZero() && now.Sub(last) < time.Duration(s.tgIntervalMinutes(ctx))*intervalUnit {
+		return last
+	}
+	scanCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	_, err = s.ScanTGChannels(scanCtx, TGScanRequest{scheduled: true})
+	if errors.Is(err, errTGScanBusy) {
+		return last
+	}
+	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrPluginDisabled) && s.logger != nil {
+		s.logger.Warn("TG scheduled scan did not complete")
+	}
+	return s.nowFn()
 }
 
 func (s *Service) tgIntervalMinutes(ctx context.Context) int {
@@ -168,7 +195,7 @@ func (s *Service) fetchTGChannel(ctx context.Context, ch TGChannelState, proxy s
 }
 
 func tgCanReplay(rec TGMatchRecord) bool {
-	return rec.Status != "transferred" && rec.Status != "transfer_pending" &&
+	return rec.Status != "transferred" && rec.Status != "transfer_pending" && rec.Status != "transfer_failed" &&
 		(rec.DryRun || rec.Status == "dry_run_matched" || rec.Status == "dry_run" || rec.Status == string(resources.TGGapDeferred))
 }
 
@@ -194,7 +221,7 @@ func tgDryRunReplay(records []TGMatchRecord, fetched []TGChannelMessage) []TGCha
 	return replay
 }
 
-func (s *Service) processTGScanPost(ctx context.Context, channel string, msg TGChannelMessage, dry bool) (TGMatchRecord, error) {
+func (s *Service) processTGScanPost(ctx context.Context, channel string, msg TGChannelMessage, prior TGMatchRecord, dry, retry bool) (TGMatchRecord, error) {
 	release, strict := resources.ParseTGRelease(msg.Text, msg.ShareURLs)
 	share := firstShareURL(msg)
 	if share == "" {
@@ -205,6 +232,9 @@ func (s *Service) processTGScanPost(ctx context.Context, channel string, msg TGC
 		ShareURL: share, MatchKind: "channel_share", Status: "matched", DryRun: dry, CreatedAt: now, UpdatedAt: now}
 	if dry {
 		rec.Status = "dry_run_matched"
+	}
+	if prior.CreatedAt != "" {
+		rec.CreatedAt = prior.CreatedAt
 	}
 	if strict {
 		rec.ShareURL, rec.Title, rec.Season, rec.Episode = release.ShareURL, release.Title, release.Season, release.Episode
@@ -218,6 +248,28 @@ func (s *Service) processTGScanPost(ctx context.Context, channel string, msg TGC
 				rec.Status = string(outcome)
 			}
 		}
+		if !dry && outcome == resources.TGGapDeferred {
+			if retry {
+				return prior, errTGTransferDeferred
+			}
+			attempts := 0
+			if prior.Status == string(resources.TGGapDeferred) {
+				switch n := prior.Detail["defer_attempts"].(type) {
+				case int:
+					attempts = n
+				case float64:
+					attempts = int(n)
+				}
+				attempts++
+			}
+			rec.Detail = map[string]any{"defer_attempts": attempts}
+			if attempts >= tgDeferredReplayLimit {
+				rec.Status = string(resources.TGGapFailed)
+			}
+		}
+	}
+	if dry && retry {
+		return rec, nil
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -246,6 +298,26 @@ func (s *Service) TGGapSource(ctx context.Context) (resources.Searcher, error) {
 	return func(ctx context.Context, q resources.Query) ([]map[string]any, error) {
 		if !loaded {
 			loaded = true
+			type episodeShare struct {
+				code            string
+				season, episode int
+			}
+			keyOf := func(release resources.TGRelease) episodeShare {
+				return episodeShare{resources.TG115ShareCode(release.ShareURL), release.Season, release.Episode}
+			}
+			seen := make(map[episodeShare]bool)
+			failed := make(map[episodeShare]bool)
+			add := func(post TGChannelMessage, terminal bool) {
+				if release, ok := resources.ParseTGRelease(post.Text, post.ShareURLs); ok {
+					key := keyOf(release)
+					if terminal {
+						failed[key] = true
+					} else if !seen[key] {
+						seen[key] = true
+						releases = append(releases, release)
+					}
+				}
+			}
 			fetchCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
 			for _, ch := range channels {
@@ -258,9 +330,7 @@ func (s *Service) TGGapSource(ctx context.Context) (resources.Searcher, error) {
 					fetchFailed = true
 				}
 				for i := len(posts) - 1; i >= 0; i-- {
-					if release, ok := resources.ParseTGRelease(posts[i].Text, posts[i].ShareURLs); ok {
-						releases = append(releases, release)
-					}
+					add(posts[i], false)
 				}
 				// Reuse older observations for these same configured channels.
 				records, err := s.store.listTGMatches(fetchCtx, ch.Name, "", 200)
@@ -268,12 +338,10 @@ func (s *Service) TGGapSource(ctx context.Context) (resources.Searcher, error) {
 					fetchFailed = true
 				}
 				for _, rec := range records {
-					post := tgReplayMessage(rec)
-					if release, ok := resources.ParseTGRelease(post.Text, post.ShareURLs); ok {
-						releases = append(releases, release)
-					}
+					add(tgReplayMessage(rec), rec.Status == string(resources.TGGapFailed))
 				}
 			}
+			releases = slices.DeleteFunc(releases, func(release resources.TGRelease) bool { return failed[keyOf(release)] })
 		}
 		var items []map[string]any
 		for _, release := range releases {
@@ -293,11 +361,12 @@ func (s *Service) TGGapSource(ctx context.Context) (resources.Searcher, error) {
 func (s *Service) TransferTGGap(ctx context.Context, release resources.TGRelease) (map[string]any, error) {
 	def, err := s.GetPlugin(ctx, tgMonitorID)
 	drive, driveErr := s.GetPlugin(ctx, "cloud115")
-	cid := s.tgMonitorTargetCID(ctx)
 	if err != nil || driveErr != nil || !def.Enabled || !drive.Enabled || s.IsCloud115DryRun(ctx) ||
-		!s.configBool(ctx, tgMonitorID, "enable_115", true) || s.cloud115 == nil || !s.cloud115.Configured() ||
-		cid == "0" || resources.TG115ShareCode(release.ShareURL) == "" || ctx.Err() != nil {
+		!s.configBool(ctx, tgMonitorID, "enable_115", true) || s.cloud115 == nil || !s.cloud115.Configured() || ctx.Err() != nil {
 		return nil, resources.ErrTransferNotStarted
+	}
+	if resources.TG115ShareCode(release.ShareURL) == "" {
+		return nil, errors.Join(resources.ErrTransferNotStarted, resources.TGShareInvalid)
 	}
 	verified, ok := s.cloud115.(interface {
 		TransferVerifiedTGShare(context.Context, resources.TGRelease, string) error
@@ -305,10 +374,20 @@ func (s *Service) TransferTGGap(ctx context.Context, release resources.TGRelease
 	if !ok {
 		return nil, resources.ErrTransferNotStarted
 	}
+	cid := strings.TrimSpace(s.configString(ctx, tgMonitorID, "target_cid", ""))
+	if cid == "" || cid == "0" {
+		var err error
+		cid, _, err = s.cloud115Target(ctx, false)
+		if err != nil || cid == "" || cid == "0" {
+			return nil, resources.ErrTransferNotStarted
+		}
+		cid, _ = s.ResolveCloud115CategoryCID(ctx, cid, "tv")
+	}
 	if err := verified.TransferVerifiedTGShare(ctx, release, cid); err != nil {
 		if errors.Is(err, resources.ErrTransferNotStarted) {
-			if errors.Is(err, resources.NoMatch) {
-				return nil, errors.Join(resources.ErrTransferNotStarted, resources.NoMatch)
+			switch reason := resources.Reason(err); reason {
+			case resources.NoMatch, resources.TGShareInvalid, resources.RateLimited:
+				return nil, errors.Join(resources.ErrTransferNotStarted, reason)
 			}
 			return nil, resources.ErrTransferNotStarted
 		}
