@@ -736,7 +736,7 @@ func (s *Service) transferFBZCandidate(ctx context.Context, cfg fbzSyncConfig, s
 	}
 	receipt, err := transfer()
 	switch {
-	case errors.Is(err, resources.RateLimited), errors.Is(err, resources.QuotaExhausted):
+	case resources.Reason(err).IsThrottle():
 		*st = before
 		if restoreErr := s.saveFBZResult(ctx, st); restoreErr != nil {
 			return false, restoreErr

@@ -46,7 +46,7 @@ func (s *Service) checkGapUnlockRate(ctx context.Context) error {
 	return nil
 }
 
-// TransferHDHiveGap unlocks only a worker-vetted candidate and requires an explicit 115 receipt.
+// TransferHDHiveGap transfers only a worker-vetted candidate and requires an explicit 115 receipt.
 func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (map[string]any, error) {
 	s.gapUnlockMu.Lock()
 	defer s.gapUnlockMu.Unlock()
@@ -55,49 +55,58 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	}
 	slug, _ := row["slug"].(string)
 	title, _ := row["title"].(string)
-	if ctx.Err() != nil || strings.TrimSpace(slug) == "" || s.cloud115 == nil || !s.cloud115.Configured() ||
-		s.HDHiveSource(ctx) == "symedia" {
+	if ctx.Err() != nil || strings.TrimSpace(slug) == "" || s.cloud115 == nil || !s.cloud115.Configured() {
+		return nil, resources.ErrTransferNotStarted
+	}
+	source := s.HDHiveSource(ctx)
+	if searchedSource, _ := row["hdhive_account_source"].(string); searchedSource != "" && searchedSource != source {
 		return nil, resources.ErrTransferNotStarted
 	}
 	cid, _, err := s.cloud115Target(ctx, false)
 	if err != nil || cid == "" || cid == "0" {
 		return nil, resources.ErrTransferNotStarted
 	}
-	points, known := hdhiveNumber(row["unlock_points"])
-	if row["unlock_points_known"] == false {
-		known = false
-	}
-	if !s.gapUnlockPointsAllowed(ctx, row["is_unlocked"] == true, known, points) {
-		return nil, resources.PointsExceeded
-	}
-	if err = s.checkGapUnlockRate(ctx); err != nil {
-		return nil, err
-	}
 	mediaType, _ := row["media_type"].(string)
 	if strings.TrimSpace(mediaType) == "" {
 		mediaType = "tv"
 	}
+	var share string
+	if source == "symedia" {
+		def, err := s.GetPlugin(ctx, "hdhive")
+		share = symediaHDHive115Share(row)
+		if err != nil || !def.Enabled || share == "" || s.hdhiveSymedia == nil || !s.hdhiveSymedia.Configured() {
+			return nil, resources.ErrTransferNotStarted
+		}
+	} else {
+		points, known := hdhiveNumber(row["unlock_points"])
+		if row["unlock_points_known"] == false {
+			known = false
+		}
+		if !s.gapUnlockPointsAllowed(ctx, row["is_unlocked"] == true, known, points) {
+			return nil, resources.PointsExceeded
+		}
+		if err = s.checkGapUnlockRate(ctx); err != nil {
+			return nil, err
+		}
+	}
 	cid, categoryLeaf := s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
-	if _, err = s.store.addHDHiveUnlock(ctx, HDHiveUnlockRecord{Slug: slug, Title: title, Status: gapUnlockAttempt}); err != nil {
-		return nil, resources.ErrTransferNotStarted
+	if source != "symedia" {
+		if _, err = s.store.addHDHiveUnlock(ctx, HDHiveUnlockRecord{Slug: slug, Title: title, Status: gapUnlockAttempt}); err != nil {
+			return nil, resources.ErrTransferNotStarted
+		}
+		unlock, unlockedShare, err := s.unlockHDHive(ctx, HDHiveUnlockRequest{Slug: slug, Title: title})
+		if err != nil {
+			return nil, err
+		}
+		if unlock.DryRun {
+			return map[string]any{"dry_run": true}, nil
+		}
+		share = hdhive115ShareURL(unlockedShare)
 	}
-	unlock, share, err := s.unlockHDHive(ctx, HDHiveUnlockRequest{Slug: slug, Title: title})
-	if err != nil {
-		return nil, err
-	}
-	if unlock.DryRun {
-		return map[string]any{"dry_run": true}, nil
-	}
-	u, err := url.Parse(share)
-	if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") || !gapSharePath.MatchString(u.Path) {
+	if share == "" {
 		return nil, resources.Failed
 	}
-	switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
-	case "115.com", "115cdn.com", "anxia.com":
-	default:
-		return nil, resources.Failed
-	}
-	res, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{ShareURL: u.String(), TargetCID: cid})
+	res, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{ShareURL: share, TargetCID: cid})
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +115,30 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		res["message"] = "影巢资源已解锁并转存至 115（" + categoryLeaf + "），等待媒体入库"
 	}
 	return res, nil
+}
+
+func symediaHDHive115Share(row map[string]any) string {
+	for _, key := range []string{"share_url", "full_url", "url"} {
+		if raw, _ := row[key].(string); raw != "" {
+			if share := hdhive115ShareURL(raw); share != "" {
+				return share
+			}
+		}
+	}
+	return ""
+}
+
+func hdhive115ShareURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") || !gapSharePath.MatchString(u.Path) {
+		return ""
+	}
+	switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+	case "115.com", "115cdn.com", "anxia.com":
+		return u.String()
+	default:
+		return ""
+	}
 }
 
 // TransferHDHiveAuto performs an unattended/batch auto-dispatch HDHive unlock +

@@ -423,7 +423,7 @@ func findReply(rows []tg.Message, peerID int64, sent int32, previous *Message) (
 			}
 		}
 		if pageNumber.MatchString(snapshot.Text) || shareLink.MatchString(snapshot.Text) || ed2kLink.MatchString(snapshot.Text) ||
-			noResults.MatchString(snapshot.Text) || quotaNotice.MatchString(strings.TrimSpace(snapshot.Text)) ||
+			noResults.MatchString(snapshot.Text) || quotaNoticeReason(strings.TrimSpace(snapshot.Text)) != "" ||
 			rateNotice.MatchString(strings.TrimSpace(snapshot.Text)) || len(snapshot.Entities) > 0 || slices.ContainsFunc(snapshot.Buttons, func(b Button) bool { return pageData.MatchString(b.Data) }) {
 			return snapshot, true
 		}

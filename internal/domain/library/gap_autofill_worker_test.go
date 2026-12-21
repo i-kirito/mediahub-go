@@ -187,7 +187,7 @@ func TestGapAutoFillBackoffAndQuotaFallback(t *testing.T) {
 			}
 		}
 	})
-	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.RateLimited, resources.Disabled, resources.Failed, resources.NoMatch} {
+	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.MonthlyQuotaExhausted, resources.RateLimited, resources.Disabled, resources.Failed, resources.NoMatch} {
 		t.Run(string(reason), func(t *testing.T) {
 			first, later := gapFixtureRecord("first", 1, ""), gapFixtureRecord("later", 2, "")
 			s, _, _ := gapWorkerFixture(t, first, later)
@@ -428,6 +428,16 @@ func TestGapAutoFillLimitNoticeWindows(t *testing.T) {
 	transfer = false
 	run(throttle, 8)
 	run(throttle, 8)
+
+	local := now.In(time.FixedZone("Asia/Shanghai", 8*3600))
+	drive.backoff = resources.MonthlyQuotaExhausted
+	drive.until = time.Date(local.Year(), local.Month()+1, 1, 0, 5, 0, 0, local.Location())
+	monthly := resources.Aiying + ":" + string(drive.backoff)
+	run(monthly, 9)
+	*now = now.AddDate(0, 0, 1)
+	run(monthly, 9)
+	*now = drive.until.Add(-time.Second)
+	run(monthly, 9)
 
 	t.Run("limit with a search error", func(t *testing.T) {
 		s, _, now := gapWorkerFixture(t, gapFixtureRecord("series", 1, ""))

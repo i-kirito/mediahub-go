@@ -188,7 +188,10 @@ func TestSearchBotNoticesAndBackoff(t *testing.T) {
 		want    resources.Code
 		blocked bool
 	}{
-		{"❌ 本月搜索次数已用尽，请下月再试", resources.QuotaExhausted, true},
+		{"❌ 本月搜索次数已用尽，请下月再试", resources.MonthlyQuotaExhausted, true},
+		{"当月的查询配额已用完", resources.MonthlyQuotaExhausted, true},
+		{"月额度已耗尽", resources.MonthlyQuotaExhausted, true},
+		{"每月搜索次数用尽", resources.MonthlyQuotaExhausted, true},
 		{"⚠️ 搜索太频繁，请 12 秒后再试", resources.RateLimited, true},
 		{"未找到相关资源", resources.NoMatch, false},
 	} {
@@ -209,6 +212,52 @@ func TestSearchBotNoticesAndBackoff(t *testing.T) {
 				t.Fatalf("opens=%d", opens)
 			}
 		})
+	}
+}
+
+func TestMonthlyQuotaPausesUntilShanghaiNewYearAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 10, 8, 35, 0, china)
+	opens := 0
+	open := func(context.Context, Config) (Conversation, error) {
+		opens++
+		text := "本月额度已耗尽"
+		if opens > 1 {
+			text = "Fixture https://115.com/s/fixture"
+		}
+		return &fakeConversation{messages: []Message{{ID: 11, Text: text}}}, nil
+	}
+	var saved Snapshot
+	var last time.Time
+	e := NewEngine(open)
+	e.now = func() time.Time { return now }
+	e.SetQuotaRecorder(func(_ context.Context, state Snapshot, stamp time.Time) error {
+		saved, last = state, stamp
+		return nil
+	})
+	q := resources.Query{Title: "Fixture", MediaType: "movie"}
+	if _, err := e.Search(ctx, testConfig(), q); !errors.Is(err, resources.MonthlyQuotaExhausted) {
+		t.Fatal(err)
+	}
+	deadline := time.Date(2027, 1, 1, 0, 5, 0, 0, china)
+	if saved.BackoffReason != resources.MonthlyQuotaExhausted || saved.BackoffUntil == nil || !saved.BackoffUntil.Equal(deadline) || saved.Queries != 1 {
+		t.Fatalf("incorrect persisted monthly quota: %+v", saved)
+	}
+	reopened := NewEngine(open)
+	reopened.now = e.now
+	reopened.RestoreQuota(saved, last)
+	for _, stamp := range []time.Time{now, now.AddDate(0, 0, 1), deadline.Add(-time.Second)} {
+		now = stamp
+		if _, err := reopened.Search(ctx, testConfig(), q); !errors.Is(err, resources.MonthlyQuotaExhausted) || opens != 1 {
+			t.Fatalf("monthly lock lifted at %s: err=%v opens=%d", now, err, opens)
+		}
+	}
+	now = deadline
+	if rows, err := reopened.Search(ctx, testConfig(), q); err != nil || len(rows) != 1 || opens != 2 {
+		t.Fatalf("search did not resume at %s: rows=%v err=%v opens=%d", now, rows, err, opens)
+	}
+	if state, _ := reopened.Status(); state.BackoffUntil != nil || state.Queries != 1 {
+		t.Fatalf("wrong quota after resumption: %+v", state)
 	}
 }
 

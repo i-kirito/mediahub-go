@@ -298,7 +298,7 @@ func (s *Service) gapAutoFillLimitDeadline(reason string, now time.Time) time.Ti
 		AiyingBackoff() (resources.Code, time.Time)
 	}); ok && strings.HasPrefix(reason, resources.Aiying+":") {
 		code, until := source.AiyingBackoff()
-		if code == resources.RateLimited && reason == resources.Aiying+":"+string(code) && until.After(now) {
+		if (code == resources.RateLimited || code == resources.MonthlyQuotaExhausted) && reason == resources.Aiying+":"+string(code) && until.After(now) {
 			return until
 		}
 	}
@@ -638,7 +638,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 			// The cost of the next title can differ.
 			searched, allBlocked = true, false
 		case resources.Disabled, resources.Unauthorized:
-		case resources.QuotaExhausted, resources.RateLimited:
+		case resources.QuotaExhausted, resources.MonthlyQuotaExhausted, resources.RateLimited:
 			transient = true
 		default:
 			transient, searchFailed, allBlocked = true, true, false

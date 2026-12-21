@@ -67,7 +67,8 @@
             const reasons = {
                 disabled: '爱影插件未启用',
                 unauthorized: '请先登录爱影 Telegram 会话',
-                quota_exhausted: '今日搜索配额已用完',
+                quota_exhausted: '爱影搜索额度暂不可用',
+                monthly_quota_exhausted: '爱影本月额度已耗尽，下月 1 日 00:05（北京时间）恢复',
                 rate_limited: '爱影搜索限流退避中',
                 timeout: '搜索请求超时'
             };

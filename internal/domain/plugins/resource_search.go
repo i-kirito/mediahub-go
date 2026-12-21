@@ -19,12 +19,16 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 	if !def.Enabled {
 		return nil, resources.Disabled
 	}
+	source := s.HDHiveSource(ctx)
+	symediaShares := q.Automatic && source == "symedia"
 	if q.Automatic {
-		if s.HDHiveGapDryRun(ctx) || s.HDHiveSource(ctx) == "symedia" {
+		if s.HDHiveGapDryRun(ctx) {
 			return nil, resources.Disabled
 		}
-		if err := s.checkGapUnlockRate(ctx); err != nil {
-			return nil, err
+		if !symediaShares {
+			if err := s.checkGapUnlockRate(ctx); err != nil {
+				return nil, err
+			}
 		}
 	}
 	client := s.activeHDHiveClient(ctx)
@@ -68,6 +72,15 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		if data == nil {
 			data = map[string]any{}
 		}
+		if symediaShares {
+			// Symedia can search HDHive, but its adapter cannot unlock a slug.
+			// Only a usable 115 share can go through MediaHub's own transfer client.
+			if symediaHDHive115Share(data) == "" {
+				continue
+			}
+			data["pan_type"] = "115"
+			item.Unlocked, item.PointsCost = true, 0
+		}
 		if q.Automatic {
 			if !IsHDHive115Resource(data) {
 				continue
@@ -88,7 +101,7 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 			data["pan_type"] = "115"
 		}
 		data["title"], data["name"], data["slug"] = item.Title, item.Title, item.Slug
-		known := item.PointsCost > 0
+		known := symediaShares || item.PointsCost > 0
 		for _, key := range []string{"unlock_points", "points_cost", "points", "score", "cost"} {
 			if value, ok := hdhiveNumber(data[key]); ok && value == item.PointsCost {
 				known = true
@@ -100,6 +113,9 @@ func (s *Service) SearchHDHiveResources(ctx context.Context, q resources.Query) 
 		}
 		data["unlock_points_known"] = known
 		data["unlock_points"], data["is_unlocked"] = item.PointsCost, item.Unlocked
+		if q.Automatic {
+			data["hdhive_account_source"] = source
+		}
 		if data["share_size"] == nil {
 			data["share_size"] = item.Size
 		}

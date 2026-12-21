@@ -37,17 +37,20 @@ type Code string
 
 func (c Code) Error() string { return string(c) }
 
-func (c Code) IsThrottle() bool { return c == RateLimited || c == QuotaExhausted }
+func (c Code) IsThrottle() bool {
+	return c == RateLimited || c == QuotaExhausted || c == MonthlyQuotaExhausted
+}
 
 const (
-	Disabled       Code = "disabled"
-	Unauthorized   Code = "unauthorized"
-	RateLimited    Code = "rate_limited"
-	QuotaExhausted Code = "quota_exhausted"
-	PointsExceeded Code = "points_exceeded"
-	NoMatch        Code = "no_match"
-	Timeout        Code = "timeout"
-	Failed         Code = "search_failed"
+	Disabled              Code = "disabled"
+	Unauthorized          Code = "unauthorized"
+	RateLimited           Code = "rate_limited"
+	QuotaExhausted        Code = "quota_exhausted"
+	MonthlyQuotaExhausted Code = "monthly_quota_exhausted"
+	PointsExceeded        Code = "points_exceeded"
+	NoMatch               Code = "no_match"
+	Timeout               Code = "timeout"
+	Failed                Code = "search_failed"
 )
 
 type Result struct {
@@ -305,7 +308,7 @@ func Reason(err error) Code {
 	var code Code
 	if errors.As(err, &code) {
 		switch code {
-		case Disabled, Unauthorized, RateLimited, QuotaExhausted, PointsExceeded, NoMatch, Timeout, Failed:
+		case Disabled, Unauthorized, RateLimited, QuotaExhausted, MonthlyQuotaExhausted, PointsExceeded, NoMatch, Timeout, Failed:
 			return code
 		}
 	}

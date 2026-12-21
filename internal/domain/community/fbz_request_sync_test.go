@@ -433,7 +433,7 @@ func TestFBZRequestSyncAlreadyInLibraryUsesNoSearch(t *testing.T) {
 }
 
 func TestFBZRequestSyncProviderLimitsAndDryRun(t *testing.T) {
-	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.RateLimited, resources.Disabled, resources.NoMatch} {
+	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.MonthlyQuotaExhausted, resources.RateLimited, resources.Disabled, resources.NoMatch} {
 		t.Run(string(reason), func(t *testing.T) {
 			s, f, _ := newFBZSyncFixture(t)
 			f.requests = []emby.FBZRequest{fbzMovie("a", "approved", 1), fbzMovie("b", "approved", 2)}
@@ -465,7 +465,7 @@ func TestFBZRequestSyncProviderLimitsAndDryRun(t *testing.T) {
 			run := runFBZFixture(t, s, false)
 			st := fbzState(t, s, "a")
 			switch reason {
-			case resources.QuotaExhausted, resources.RateLimited:
+			case resources.QuotaExhausted, resources.MonthlyQuotaExhausted, resources.RateLimited:
 				if run.Limit != string(reason) || searches != 1 || st.CooldownUntil != "" {
 					t.Fatalf("run=%+v searches=%d state=%+v", run, searches, st)
 				}
@@ -533,7 +533,7 @@ func TestFBZRequestSyncFallsBackAndReconcilesDespiteLimits(t *testing.T) {
 }
 
 func TestFBZRequestSyncPartialSearchCooldownMakesRoomForLaterRequests(t *testing.T) {
-	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.Failed} {
+	for _, reason := range []resources.Code{resources.QuotaExhausted, resources.MonthlyQuotaExhausted, resources.Failed} {
 		t.Run(string(reason), func(t *testing.T) {
 			s, f, now := newFBZSyncFixture(t)
 			ctx := context.Background()

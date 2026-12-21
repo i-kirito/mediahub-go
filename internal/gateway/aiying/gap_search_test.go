@@ -71,7 +71,7 @@ func TestSearchKeepsPaginationBlockingErrorsWithFirstPage(t *testing.T) {
 		want  resources.Code
 	}{
 		{name: "rejected session", click: fmt.Errorf("click: %w", resources.Unauthorized), want: resources.Unauthorized},
-		{name: "quota notice", reply: "本月搜索次数已用尽，请下月再试", want: resources.QuotaExhausted},
+		{name: "monthly quota notice", reply: "本月搜索次数已用尽，请下月再试", want: resources.MonthlyQuotaExhausted},
 		{name: "rate notice", reply: "搜索太频繁，请 12 秒后再试", want: resources.RateLimited},
 		{name: "telegram flood wait", click: FloodWait(time.Minute), want: resources.RateLimited},
 	} {

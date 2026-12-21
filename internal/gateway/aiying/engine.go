@@ -68,10 +68,10 @@ func (e *Engine) RestoreQuota(state Snapshot, last time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if state.BackoffReason == resources.QuotaExhausted && state.BackoffUntil != nil {
-		// Previous versions stored daily and monthly quota locks at Shanghai midnight.
+		// Legacy quota locks used Shanghai midnight without identifying the quota period.
 		until := state.BackoffUntil.In(china)
 		midnight := time.Date(until.Year(), until.Month(), until.Day(), 0, 0, 0, 0, china)
-		if until.Equal(midnight) || until.After(e.now().Add(quotaProbeInterval)) {
+		if until.Equal(midnight) {
 			state.BackoffUntil, state.BackoffReason = nil, ""
 		}
 	}
@@ -92,14 +92,25 @@ const quotaProbeInterval = 20 * time.Minute
 
 var china = time.FixedZone("Asia/Shanghai", 8*3600)
 var (
-	remainingNotice = regexp.MustCompile(`(?:本月|今日|今天|当日)剩余(?:搜索)?(?:次数|额度|配额)\s*[：:]\s*([0-9]+)`)
-	quotaNotice     = regexp.MustCompile(`^(?:❌|🚫|⛔|⚠️?)?\s*(?:(?:您的?|你的?)?(?:(?:本月|今日|今天|当日)?(?:搜索)?(?:次数|额度|配额))(?:已经?|已)?(?:用完|耗尽|用尽)|请求次数已用尽)[，,。.!！；;：:\s]*(?:(?:请|等待|明日|下月|次月)[^\r\n]{0,100})?$`)
-	rateNotice      = regexp.MustCompile(`^(?:❌|🚫|⛔|⚠️?)?\s*(?:操作|请求|搜索)?(?:太频繁|过于频繁|频率过高|限流|请勿频繁|请稍后再试)[^\r\n]{0,80}$`)
-	rateSeconds     = regexp.MustCompile(`([0-9]+)\s*秒`)
-	noResults       = regexp.MustCompile(`没有找到(?:相关)?资源|未找到(?:相关)?资源|暂无(?:相关)?资源|没有找到匹配`)
-	pageNumber      = regexp.MustCompile(`第\s*([0-9]+)\s*页`)
-	pageData        = regexp.MustCompile(`^page:([0-9a-fA-F]{16}):([0-9]+)$`)
+	remainingNotice    = regexp.MustCompile(`(?:本月|今日|今天|当日)剩余(?:搜索)?(?:次数|额度|配额)\s*[：:]\s*([0-9]+)`)
+	monthlyQuotaNotice = regexp.MustCompile(`^(?:❌|🚫|⛔|⚠️?)?\s*(?:您的?|你的?)?\s*(?:本月|当月|每月|月度|月)\s*(?:的\s*)?(?:搜索|查询|请求|使用)?\s*(?:次数|额度|配额)\s*(?:已经?|已)?\s*(?:用完|耗尽|用尽)[，,。.!！；;：:\s]*(?:(?:请|等待|下月|次月)[^\r\n]{0,100})?$`)
+	quotaNotice        = regexp.MustCompile(`^(?:❌|🚫|⛔|⚠️?)?\s*(?:(?:您的?|你的?)?(?:(?:本月|今日|今天|当日)?(?:搜索)?(?:次数|额度|配额))(?:已经?|已)?(?:用完|耗尽|用尽)|请求次数已用尽)[，,。.!！；;：:\s]*(?:(?:请|等待|明日|下月|次月)[^\r\n]{0,100})?$`)
+	rateNotice         = regexp.MustCompile(`^(?:❌|🚫|⛔|⚠️?)?\s*(?:操作|请求|搜索)?(?:太频繁|过于频繁|频率过高|限流|请勿频繁|请稍后再试)[^\r\n]{0,80}$`)
+	rateSeconds        = regexp.MustCompile(`([0-9]+)\s*秒`)
+	noResults          = regexp.MustCompile(`没有找到(?:相关)?资源|未找到(?:相关)?资源|暂无(?:相关)?资源|没有找到匹配`)
+	pageNumber         = regexp.MustCompile(`第\s*([0-9]+)\s*页`)
+	pageData           = regexp.MustCompile(`^page:([0-9a-fA-F]{16}):([0-9]+)$`)
 )
+
+func quotaNoticeReason(text string) resources.Code {
+	if monthlyQuotaNotice.MatchString(text) && !shareLink.MatchString(text) && !ed2kLink.MatchString(text) {
+		return resources.MonthlyQuotaExhausted
+	}
+	if quotaNotice.MatchString(text) {
+		return resources.QuotaExhausted
+	}
+	return ""
+}
 
 func (e *Engine) snapshotLocked() Snapshot {
 	now := e.now().In(china)
@@ -354,16 +365,20 @@ func (e *Engine) observe(text string) error {
 		e.state.Remaining = &left
 		e.mu.Unlock()
 	}
-	if quotaNotice.MatchString(text) {
-		e.block(now.Add(quotaProbeInterval), resources.QuotaExhausted)
-		return resources.QuotaExhausted
+	switch reason := quotaNoticeReason(text); reason {
+	case resources.MonthlyQuotaExhausted:
+		e.block(time.Date(now.Year(), now.Month()+1, 1, 0, 5, 0, 0, china), reason)
+		return reason
+	case resources.QuotaExhausted:
+		e.block(now.Add(quotaProbeInterval), reason)
+		return reason
 	}
 	if rateNotice.MatchString(text) {
 		seconds, _ := strconv.Atoi(firstMatch(rateSeconds, text))
 		if seconds <= 0 {
-			seconds = 60
+			seconds = int(quotaProbeInterval / time.Second)
 		}
-		e.block(now.Add(time.Duration(min(seconds, 86400))*time.Second), resources.RateLimited)
+		e.block(now.Add(time.Duration(min(seconds, int(quotaProbeInterval/time.Second)))*time.Second), resources.RateLimited)
 		return resources.RateLimited
 	}
 	if noResults.MatchString(text) && !shareLink.MatchString(text) && !ed2kLink.MatchString(text) {

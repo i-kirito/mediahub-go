@@ -148,6 +148,17 @@ func TestAiyingLegacyQuotaDoesNotBlockAfterReconstruction(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().In(time.FixedZone("Asia/Shanghai", 8*3600))
+	nextMonth := time.Date(now.Year(), now.Month()+1, 1, 0, 5, 0, 0, now.Location())
+	monthly := aiying.Snapshot{Day: now.Format(time.DateOnly), Queries: 1,
+		BackoffReason: resources.MonthlyQuotaExhausted, BackoffUntil: &nextMonth}
+	if err := s.recordAiyingQuota(ctx, monthly, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	blocked := newService()
+	if _, err := blocked.SearchAiying(ctx, resources.Query{Title: "Fixture", MediaType: "movie"}); !errors.Is(err, resources.MonthlyQuotaExhausted) || opens != 0 {
+		t.Fatalf("monthly lock was lost after restart: err=%v opens=%d", err, opens)
+	}
+	blocked.CloseAiying()
 	midnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
 	legacy := aiying.Snapshot{Day: now.Format(time.DateOnly), Queries: 100000,
 		BackoffReason: resources.QuotaExhausted, BackoffUntil: &midnight}
@@ -276,7 +287,7 @@ func TestAiyingPaginationPublishesBackoffAndRecordsSessionRejection(t *testing.T
 		clickErr error
 	}{
 		{reason: resources.Unauthorized, clickErr: resources.Unauthorized},
-		{reason: resources.QuotaExhausted, text: "本月搜索次数已用尽，请下月再试"},
+		{reason: resources.MonthlyQuotaExhausted, text: "本月搜索次数已用尽，请下月再试"},
 		{reason: resources.RateLimited, text: "搜索太频繁，请 12 秒后再试"},
 	} {
 		t.Run(string(tt.reason), func(t *testing.T) {

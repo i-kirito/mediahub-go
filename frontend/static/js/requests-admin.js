@@ -2408,6 +2408,7 @@ document.addEventListener('keydown', event => {
                     unauthorized: '未授权',
                     rate_limited: '限流',
                     quota_exhausted: '额度耗尽',
+                    monthly_quota_exhausted: '月度额度耗尽',
                     points_exceeded: '超积分',
                     no_match: '无匹配',
                     timeout: '超时',

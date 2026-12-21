@@ -327,7 +327,7 @@ func (s *Service) SearchAiying(ctx context.Context, q resources.Query) ([]map[st
 		return nil, err
 	}
 	var backoff resources.Code
-	if reason := resources.Reason(err); reason == resources.QuotaExhausted || reason == resources.RateLimited {
+	if reason := resources.Reason(err); reason.IsThrottle() {
 		backoff = reason
 	}
 	// A concurrent result from an earlier search cannot clear a known rejection.
