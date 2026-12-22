@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,22 +37,50 @@ func (s *Service) HHKanGapSource(ctx context.Context) (resources.HHKanGapSearch,
 	return s.searchHHKanGap, nil
 }
 
-func (s *Service) searchHHKanGap(ctx context.Context, title string, year int) (resources.HHKanGapCatalog, error) {
+func (s *Service) searchHHKanGap(ctx context.Context, q resources.HHKanGapQuery) (resources.HHKanGapCatalog, error) {
 	cfg := s.hhkanConfig(ctx)
 	if hhkanOfflineDryRun(cfg) {
 		return resources.HHKanGapCatalog{}, nil
 	}
 	probeMax := max(1, min(hhkanGapProbeLimit, hhkanConfigInt(cfg, "probe_max", 5)))
-	catalog := resources.HHKanGapCatalog{ProbeMax: probeMax, AllowPack: hhkanConfigBool(cfg["allow_whole_season"], false)}
-	res, err := s.HHKanSearch(ctx, title, hhkanSearchLimit(cfg))
+	catalog := resources.HHKanGapCatalog{ProbeMax: probeMax, AllowPack: hhkanConfigBool(cfg["allow_whole_season"], false), Searched: true}
+	res, err := s.HHKanSearch(ctx, q.Title, hhkanSearchLimit(cfg))
 	if err != nil {
 		return catalog, err
 	}
 	items, _ := res["items"].([]HHKanSearchItem)
+	type candidate struct {
+		item HHKanSearchItem
+		card resources.HHKanGapCard
+	}
+	candidates := make([]candidate, 0, len(items))
+	for _, item := range items {
+		if item.VodID == "" {
+			continue
+		}
+		card, match := q.MatchCard(resources.HHKanCardMetadata{
+			Title: item.Title, Type: item.Type, SourceType: item.sourceType, Year: item.Year, Episodes: item.Episodes, Texts: item.Texts,
+		})
+		switch match {
+		case resources.HHKanCardMatched:
+			candidates = append(candidates, candidate{item, card})
+			catalog.Cards.Matched++
+		case resources.HHKanCardSkippedType:
+			catalog.Cards.SkippedType++
+		case resources.HHKanCardSkippedTitle:
+			catalog.Cards.SkippedTitle++
+		case resources.HHKanCardSkippedSeason:
+			catalog.Cards.SkippedSeason++
+		case resources.HHKanCardSkippedYear:
+			catalog.Cards.SkippedYear++
+		}
+	}
+	slices.SortStableFunc(candidates, func(a, b candidate) int { return b.card.Season - a.card.Season })
 	seenVod := map[string]bool{}
 	var probeErr error
-	for _, item := range items {
-		if item.VodID == "" || seenVod[item.VodID] || !resources.HHKanCardMatches(title, item.Title, item.Type, item.Year, year) {
+	for _, candidate := range candidates {
+		item := candidate.item
+		if seenVod[item.VodID] {
 			continue
 		}
 		if len(seenVod) >= probeMax {
@@ -73,7 +102,7 @@ func (s *Service) searchHHKanGap(ctx context.Context, title string, year int) (r
 			if entry.MagnetID == "" {
 				continue
 			}
-			release, ok := resources.ParseHHKanGapRelease(title, item.Title, item.Year, entry.Name, year)
+			release, ok := candidate.card.ParseRelease(entry.Name)
 			if !ok {
 				continue
 			}

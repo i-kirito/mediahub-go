@@ -13,16 +13,17 @@ import (
 
 // HHKanSearchItem mirrors one result card on the app's search page.
 type HHKanSearchItem struct {
-	I        int      `json:"i"`
-	VodID    string   `json:"vodId"`
-	Title    string   `json:"title"`
-	Texts    []string `json:"texts"`
-	Year     string   `json:"year,omitempty"`
-	Type     string   `json:"type,omitempty"`
-	Rating   string   `json:"rating,omitempty"`
-	Episodes string   `json:"episodes,omitempty"`
-	Cast     string   `json:"cast,omitempty"`
-	Regions  string   `json:"regions,omitempty"`
+	I          int      `json:"i"`
+	VodID      string   `json:"vodId"`
+	Title      string   `json:"title"`
+	Texts      []string `json:"texts"`
+	Year       string   `json:"year,omitempty"`
+	Type       string   `json:"type,omitempty"`
+	Rating     string   `json:"rating,omitempty"`
+	Episodes   string   `json:"episodes,omitempty"`
+	Cast       string   `json:"cast,omitempty"`
+	Regions    string   `json:"regions,omitempty"`
+	sourceType string
 }
 
 // HHKanOpenResult is a detail page (has_bt tells whether the server gave this title a cloud/BT entry).
@@ -181,7 +182,7 @@ func (s *Service) HHKanSearch(ctx context.Context, query string, limit int) (map
 	for _, it := range raw {
 		items = append(items, HHKanSearchItem{
 			I: it.I, VodID: it.VodID, Title: it.Title, Texts: it.Texts, Year: it.Year, Type: it.Type,
-			Rating: it.Rating, Episodes: it.Episodes, Cast: it.Cast, Regions: it.Regions,
+			Rating: it.Rating, Episodes: it.Episodes, Cast: it.Cast, Regions: it.Regions, sourceType: it.SourceType,
 		})
 	}
 	out := map[string]any{
