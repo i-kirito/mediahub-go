@@ -831,3 +831,50 @@ func TestCloud115GetShareSnapAndCreateFolder(t *testing.T) {
 		t.Fatalf("dry-run must not hit the network, snap hits=%d", snapHits.Load())
 	}
 }
+
+func TestCloud115OfflineRequiresExplicitReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, space, body string
+		status            int
+		rejected          bool
+	}{
+		{name: "missing state", body: `{"message":"maybe"}`},
+		{name: "invalid state", body: `{"state":{"unexpected":true}}`},
+		{name: "malformed response", body: `not-json`},
+		{name: "duplicate", body: `{"state":false,"error":"任务已存在"}`},
+		{name: "server failure", status: http.StatusInternalServerError},
+		{name: "preflight failed", space: `{"state":false,"error":"离线额度不足"}`, rejected: true},
+		{name: "quota", body: `{"state":false,"error":"离线额度不足"}`, rejected: true},
+		{name: "quota without state", body: `{"message":"离线任务次数已用完"}`, rejected: true},
+		{name: "rate", status: http.StatusTooManyRequests, rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/" {
+					if tc.space != "" {
+						_, _ = w.Write([]byte(tc.space))
+						return
+					}
+					_, _ = w.Write([]byte(`{"state":true,"sign":"test","time":123}`))
+					return
+				}
+				if tc.space != "" {
+					t.Error("sent offline add after failed preflight")
+				}
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c, err := NewClientWithOptions(Options{Cookie: "UID=fixture; CID=fixture", OfflineBaseURL: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := c.CreateOfflineTask(context.Background(), OfflineTaskRequest{URL: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"})
+			if res != nil || err == nil || errors.Is(err, ErrOfflineNotSubmitted) != tc.rejected {
+				t.Fatalf("result=%+v err=%v, want rejected=%t", res, err, tc.rejected)
+			}
+		})
+	}
+}

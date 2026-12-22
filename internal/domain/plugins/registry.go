@@ -265,6 +265,7 @@ func defaultPluginConfig(pluginID string) map[string]any {
 			"probe_max":          5,
 			"offline_target_cid": "",
 			"offline_dry_run":    false,
+			"allow_whole_season": false,
 		}
 	case "hdhive":
 		return map[string]any{

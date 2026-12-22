@@ -800,6 +800,7 @@ func run() error {
 	librarySvc.AttachGapAutoFill(pluginsSvc.TransferHDHiveGap, community.HDHiveGapCoverage, pluginsSvc.HDHiveGapDryRun,
 		pluginsSvc.HDHiveGapPointsLimit, notifySvc.SendGapAutoFillSummary)
 	librarySvc.AttachTGGapSource(pluginsSvc.TGGapSource, pluginsSvc.TransferTGGap)
+	librarySvc.AttachHHKanGapSource(pluginsSvc.HHKanGapSource, pluginsSvc.TransferHHKanGap, communitySvc.NotifyCloud115TransferSuccess)
 	notifySvc.AttachGapEpisodeAdded(librarySvc.GapEpisodeAdded)
 	librarySvc.StartGapAutoFillWorker(ctx)
 	defer librarySvc.StopGapAutoFillWorker()

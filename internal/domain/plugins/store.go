@@ -46,10 +46,11 @@ type pluginStateRow struct {
 }
 
 type pluginConfigRow struct {
-	PluginID  string
-	Config    map[string]any
-	UpdatedBy string
-	UpdatedAt string
+	PluginID   string
+	Config     map[string]any
+	UpdatedBy  string
+	UpdatedAt  string
+	incomplete bool // A persisted config could not be read or decoded.
 }
 
 // NewStore creates a plugins persistence Store.
@@ -433,17 +434,22 @@ func (s *Store) getRawConfig(ctx context.Context, pluginID string) (pluginConfig
 	// Load legacy/existing keys stored in plugin_state.config first so keys not in
 	// defaultPluginConfig or migrated from Python are never lost.
 	var stateCfgJSON string
-	hasStateCfg := false
-	if sErr := s.reader.QueryRowContext(ctx, `
+	hasStateCfg, incomplete := false, false
+	stateErr := s.reader.QueryRowContext(ctx, `
 		SELECT COALESCE(config, '') FROM plugin_state WHERE plugin_id = ?
-	`, pluginID).Scan(&stateCfgJSON); sErr == nil && strings.TrimSpace(stateCfgJSON) != "" {
+	`, pluginID).Scan(&stateCfgJSON)
+	if stateErr == nil && strings.TrimSpace(stateCfgJSON) != "" {
 		var stateMap map[string]any
-		if uErr := json.Unmarshal([]byte(stateCfgJSON), &stateMap); uErr == nil && len(stateMap) > 0 {
-			hasStateCfg = true
+		if err := json.Unmarshal([]byte(stateCfgJSON), &stateMap); err == nil {
+			hasStateCfg = len(stateMap) > 0
 			for k, v := range stateMap {
 				cfg[k] = v
 			}
+		} else {
+			incomplete = true
 		}
+	} else if stateErr != nil && !errors.Is(stateErr, sql.ErrNoRows) {
+		incomplete = true
 	}
 
 	var rawJSON, updatedBy, updatedAt string
@@ -451,14 +457,14 @@ func (s *Store) getRawConfig(ctx context.Context, pluginID string) (pluginConfig
 		SELECT config_json, updated_by, updated_at FROM plugin_configs WHERE plugin_id = ?
 	`, pluginID).Scan(&rawJSON, &updatedBy, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return pluginConfigRow{PluginID: pluginID, Config: cfg}, nil
+		return pluginConfigRow{PluginID: pluginID, Config: cfg, incomplete: incomplete}, nil
 	}
 	if err != nil {
 		return pluginConfigRow{}, fmt.Errorf("plugins query plugin_configs: %w", err)
 	}
 	if strings.TrimSpace(rawJSON) != "" {
 		var stored map[string]any
-		if uErr := json.Unmarshal([]byte(rawJSON), &stored); uErr == nil {
+		if uErr := json.Unmarshal([]byte(rawJSON), &stored); uErr == nil && stored != nil {
 			// If plugin_configs is still the untouched initial 'system' seed while plugin_state
 			// already holds legacy saved keys, only fill missing keys instead of overwriting
 			// legacy values with empty defaults.
@@ -473,13 +479,16 @@ func (s *Store) getRawConfig(ctx context.Context, pluginID string) (pluginConfig
 					cfg[k] = v
 				}
 			}
+		} else {
+			incomplete = true
 		}
 	}
 	return pluginConfigRow{
-		PluginID:  pluginID,
-		Config:    cfg,
-		UpdatedBy: updatedBy,
-		UpdatedAt: updatedAt,
+		PluginID:   pluginID,
+		Config:     cfg,
+		UpdatedBy:  updatedBy,
+		UpdatedAt:  updatedAt,
+		incomplete: incomplete,
 	}, nil
 }
 

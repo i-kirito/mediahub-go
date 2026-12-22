@@ -42,6 +42,12 @@ var gapAutoFillSchema = []string{
 		cooldown_until INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
 		updated_at INTEGER NOT NULL, PRIMARY KEY (series_id, season_number, episode_number)
 	)`,
+	`CREATE TABLE IF NOT EXISTS gap_hhkan_submissions (
+		resource_key TEXT PRIMARY KEY, series_id TEXT NOT NULL, season_number INTEGER NOT NULL,
+		is_pack INTEGER NOT NULL
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS gap_hhkan_one_pack
+		ON gap_hhkan_submissions (series_id, season_number) WHERE is_pack = 1`,
 	`CREATE TABLE IF NOT EXISTS gap_autofill_runs (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, record_json TEXT NOT NULL
 	)`,
@@ -65,11 +71,12 @@ type gapAutoFillState struct {
 }
 
 const (
-	gapWaiting    = "waiting_library"
-	gapNoResource = "no_resource"
-	gapManual     = "manual_required"
-	gapCompleted  = "completed"
-	gapSubmitting = "提交结果待核验"
+	gapWaiting      = "waiting_library"
+	gapNoResource   = "no_resource"
+	gapManual       = "manual_required"
+	gapCompleted    = "completed"
+	gapHHKanPending = "submission_pending"
+	gapSubmitting   = "提交结果待核验"
 )
 
 func (s *Service) readGapAutoFillKV(ctx context.Context, key string, dst any) error {
@@ -124,6 +131,14 @@ func (s *Service) setGapAutoFillStates(ctx context.Context, states map[gapEpisod
 		return 0, err
 	}
 	defer tx.Rollback()
+	affected, err := s.writeGapAutoFillStates(ctx, tx, states, reserve)
+	if err != nil {
+		return 0, err
+	}
+	return affected, tx.Commit()
+}
+
+func (s *Service) writeGapAutoFillStates(ctx context.Context, tx *sql.Tx, states map[gapEpisodeKey]gapAutoFillState, reserve bool) (int, error) {
 	affected := 0
 	for k, state := range states {
 		if reserve {
@@ -141,7 +156,7 @@ func (s *Service) setGapAutoFillStates(ctx context.Context, states map[gapEpisod
 			}
 		}
 		if state.status == "" {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM gap_autofill_state WHERE series_id=? AND season_number=? AND episode_number=? AND status='manual_required'", k.args()...); err != nil {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM gap_autofill_state WHERE series_id=? AND season_number=? AND episode_number=? AND status IN ('manual_required','submission_pending')", k.args()...); err != nil {
 				return 0, err
 			}
 			continue
@@ -153,7 +168,7 @@ func (s *Service) setGapAutoFillStates(ctx context.Context, states map[gapEpisod
 			provider=excluded.provider, attempts=excluded.attempts, cooldown_until=excluded.cooldown_until,
 			last_error=excluded.last_error, updated_at=excluded.updated_at
 			WHERE (gap_autofill_state.status <> 'completed' OR excluded.status = 'completed')
-    AND (NOT ? OR (gap_autofill_state.status <> 'manual_required' AND gap_autofill_state.cooldown_until <= excluded.updated_at))`,
+    AND (NOT ? OR (gap_autofill_state.status NOT IN ('manual_required','submission_pending') AND gap_autofill_state.cooldown_until <= excluded.updated_at))`,
 			k.series, k.season, k.episode, state.status, state.provider, state.attempts, state.until, state.detail, s.nowFn().Unix(), reserve)
 		if err != nil {
 			return 0, err
@@ -166,9 +181,6 @@ func (s *Service) setGapAutoFillStates(ctx context.Context, states map[gapEpisod
 		if reserve && changed != 1 {
 			return 0, errGapReservationBlocked
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
 	}
 	return affected, nil
 }

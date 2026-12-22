@@ -81,7 +81,7 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 	}
 	key := episodeKey(match)
 	state := states[key]
-	if state.status == gapCompleted || state.status == gapManual || state.status == gapWaiting || state.until > s.nowFn().Unix() {
+	if state.status == gapCompleted || state.status == gapManual || state.status == gapHHKanPending || state.status == gapWaiting || state.until > s.nowFn().Unix() {
 		return resources.TGGapMatched, nil
 	}
 	marks, err := s.ListTransferMarks(ctx)

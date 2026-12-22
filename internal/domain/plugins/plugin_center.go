@@ -235,7 +235,7 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 				"type":        "number",
 				"placeholder": "5",
 				"default":     "5",
-				"hint":        "自动搜索与补全时最多探测前几条结果的磁力列表",
+				"hint":        "自动补集每部剧最多解析此数量的磁力，最多 8 条",
 			},
 			{
 				"key":         "timeout_seconds",
@@ -257,6 +257,13 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 				"type":    "toggle",
 				"default": false,
 				"hint":    "关闭时跟随全局 115 设置真实提交离线任务；开启时仅预览不实际提交",
+			},
+			{
+				"key":     "allow_whole_season",
+				"label":   "自动补集允许多集包",
+				"type":    "toggle",
+				"default": false,
+				"hint":    "优先单集。仅接受季号和集数范围明确、覆盖集全部待补的多集包",
 			},
 			{
 				"key":         "base_url",
