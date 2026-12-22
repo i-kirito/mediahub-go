@@ -180,15 +180,17 @@ func hhkanNumber(text string, slots ...[]int) int {
 
 func (meta HHKanCardMetadata) allowsEpisodicMatch() bool {
 	mediaType := strings.ToLower(strings.TrimSpace(meta.Type))
+	sourceType := strings.ToLower(strings.TrimSpace(meta.SourceType))
 	if (mediaType != "" && !hhkanEpisodicType(mediaType)) ||
-		hhkanFilmLabel(strings.ToLower(strings.TrimSpace(meta.SourceType))) {
+		(sourceType != "" && !hhkanEpisodicType(sourceType)) {
 		return false
 	}
 	episodes := strings.TrimSpace(meta.Episodes)
 	if hhkanFilmLabel(strings.ToLower(episodes)) {
 		return false
 	}
-	hasEpisodicEvidence := mediaType != "" || hhkanEpisodicLabel(episodes)
+	// The gateway can derive Type from genre labels, which can also describe films.
+	hasEpisodicEvidence := hhkanSeriesType(mediaType) || hhkanSeriesType(sourceType) || hhkanEpisodicLabel(episodes)
 	hasFilmStatus := hhkanFilmStatus(episodes)
 	for _, text := range meta.Texts {
 		label := strings.ToLower(strings.TrimSpace(text))
@@ -204,13 +206,22 @@ func (meta HHKanCardMetadata) allowsEpisodicMatch() bool {
 }
 
 func hhkanEpisodicLabel(label string) bool {
-	return hhkanEpisodicType(label) || label == "已完结" || label == "完结" || hhkanEpisodeStatus.MatchString(label)
+	return hhkanSeriesType(label) || label == "已完结" || label == "完结" || hhkanEpisodeStatus.MatchString(label)
 }
 
 func hhkanEpisodicType(label string) bool {
 	switch label {
-	case "剧集", "电视剧", "连续剧", "国产剧", "美剧", "韩剧", "日剧", "动漫", "动画", "短剧", "综艺纪录", "综艺",
-		"tv", "series", "anime":
+	case "动漫", "动画", "综艺纪录", "综艺", "anime":
+		return true
+	default:
+		return hhkanSeriesType(label)
+	}
+}
+
+func hhkanSeriesType(label string) bool {
+	switch label {
+	case "剧集", "电视剧", "连续剧", "国产剧", "美剧", "欧美剧", "港剧", "台剧", "日剧", "韩剧", "泰剧", "海外剧", "短剧",
+		"tv", "series":
 		return true
 	default:
 		return false
@@ -220,7 +231,7 @@ func hhkanEpisodicType(label string) bool {
 func hhkanFilmLabel(label string) bool {
 	switch label {
 	case "电影", "movie", "film", "动作片", "剧情片", "喜剧片", "科幻片", "恐怖片", "爱情片", "战争片",
-		"动画片", "纪录片", "微电影", "短片", "福利", "伦理":
+		"悬疑片", "惊悚片", "犯罪片", "奇幻片", "冒险片", "动画片", "纪录片", "微电影", "短片", "福利", "伦理":
 		return true
 	default:
 		return false

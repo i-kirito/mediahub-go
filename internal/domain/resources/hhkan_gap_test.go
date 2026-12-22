@@ -297,3 +297,64 @@ func TestHHKanExplicitNonSeriesTypesOverrideEpisodeEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestHHKanGenreDoesNotOverrideFilmStatus(t *testing.T) {
+	q := HHKanGapQuery{Title: "同名作品", Year: 2025, Season: 1}
+	for _, genre := range []string{"动画", "动漫", "综艺"} {
+		for _, tc := range []struct {
+			meta HHKanCardMetadata
+			want HHKanCardMatch
+		}{
+			{HHKanCardMetadata{Texts: []string{genre, "奇幻", "正片"}}, HHKanCardSkippedType},
+			{HHKanCardMetadata{Type: genre, Texts: []string{genre, "正片"}}, HHKanCardSkippedType},
+			{HHKanCardMetadata{Episodes: "更新至高清", Texts: []string{genre}}, HHKanCardSkippedType},
+			{HHKanCardMetadata{Type: genre, SourceType: genre, Episodes: "更新至高清"}, HHKanCardSkippedType},
+			{HHKanCardMetadata{Type: genre, SourceType: genre}, HHKanCardMatched},
+			{HHKanCardMetadata{Type: genre, SourceType: "电视剧", Texts: []string{"正片"}}, HHKanCardMatched},
+			{HHKanCardMetadata{Texts: []string{genre, "正片", "更新至11集"}}, HHKanCardMatched},
+			{HHKanCardMetadata{Texts: []string{genre, "正片", "已完结"}}, HHKanCardMatched},
+		} {
+			tc.meta.Title, tc.meta.Year = q.Title, "2025"
+			if _, got := q.MatchCard(tc.meta); got != tc.want {
+				t.Errorf("metadata %+v: got %v, want %v", tc.meta, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestHHKanSeriesAndFilmSubcategories(t *testing.T) {
+	q := HHKanGapQuery{Title: "同名作品", Year: 2025, Season: 1}
+	for _, category := range []string{"欧美剧", "港剧", "台剧", "泰剧", "海外剧"} {
+		for _, meta := range []HHKanCardMetadata{
+			{Type: category, SourceType: category},
+			{Texts: []string{category, "正片"}},
+		} {
+			meta.Title, meta.Year = q.Title, "2025"
+			if _, got := q.MatchCard(meta); got != HHKanCardMatched {
+				t.Errorf("rejected episodic metadata %+v: %v", meta, got)
+			}
+		}
+	}
+	for _, category := range []string{"悬疑片", "惊悚片", "犯罪片", "奇幻片", "冒险片"} {
+		for _, meta := range []HHKanCardMetadata{
+			{Type: category},
+			{Type: "剧集", SourceType: category},
+			{Texts: []string{category}},
+		} {
+			meta.Title, meta.Year, meta.Episodes = q.Title, "2025", "第1集"
+			if _, got := q.MatchCard(meta); got != HHKanCardSkippedType {
+				t.Errorf("accepted film metadata %+v: %v", meta, got)
+			}
+		}
+	}
+}
+
+func TestHHKanSourceTypeRequiresKnownEpisodicCategory(t *testing.T) {
+	q := HHKanGapQuery{Title: "同名作品", Year: 2025, Season: 1}
+	for _, sourceType := range []string{"电影", "短片", "舞台剧", "未知分类", "第1集"} {
+		meta := HHKanCardMetadata{Title: q.Title, Year: "2025", Type: "剧集", SourceType: sourceType, Episodes: "第1集"}
+		if _, got := q.MatchCard(meta); got != HHKanCardSkippedType {
+			t.Errorf("accepted non-series source type %q: %v", sourceType, got)
+		}
+	}
+}
