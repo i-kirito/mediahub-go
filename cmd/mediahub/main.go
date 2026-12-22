@@ -778,8 +778,6 @@ func run() error {
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}
-	pluginsSvc.StartTGChannelMonitor(ctx)
-	defer pluginsSvc.StopTGChannelMonitor()
 	communitySvc.StartFBZOrganizer(ctx, embyClient, pluginsSvc.IsCloud115DryRun)
 	defer communitySvc.StopFBZOrganizer()
 	cloud115Client.SetTransferSuccessObserver(communitySvc.NotifyCloud115TransferSuccess)
@@ -801,9 +799,13 @@ func run() error {
 	librarySvc.AttachResourceRouter(resourceRouter, pluginsSvc)
 	librarySvc.AttachGapAutoFill(pluginsSvc.TransferHDHiveGap, community.HDHiveGapCoverage, pluginsSvc.HDHiveGapDryRun,
 		pluginsSvc.HDHiveGapPointsLimit, notifySvc.SendGapAutoFillSummary)
+	librarySvc.AttachTGGapSource(pluginsSvc.TGGapSource, pluginsSvc.TransferTGGap)
 	notifySvc.AttachGapEpisodeAdded(librarySvc.GapEpisodeAdded)
 	librarySvc.StartGapAutoFillWorker(ctx)
 	defer librarySvc.StopGapAutoFillWorker()
+	pluginsSvc.SetTGGapProcessor(librarySvc.ProcessTGMonitorGap)
+	pluginsSvc.StartTGChannelMonitor(ctx)
+	defer pluginsSvc.StopTGChannelMonitor()
 	librarySvc.AttachRequestPendingMarker(communitySvc.MarkRequestWaitingLibrary)
 	librarySvc.AttachManualHDHiveTransfer(pluginsSvc.TransferHDHiveManualWithMediaType)
 	librarySvc.AttachHHKanMagnetByID(web.NewHHKanMagnetByIDResolver(pluginsSvc))
@@ -939,6 +941,7 @@ func run() error {
 
 	cleanupBackground := func() {
 		cancelRun()
+		pluginsSvc.StopTGChannelMonitor()
 		communitySvc.StopFBZOrganizer()
 		librarySvc.StopGapAutoFillWorker()
 		pluginsSvc.StopHDHiveAutoCheckin()
@@ -1047,6 +1050,7 @@ func run() error {
 	}
 
 	cancelRun()
+	pluginsSvc.StopTGChannelMonitor()
 	communitySvc.StopFBZOrganizer()
 	librarySvc.StopGapAutoFillWorker()
 	pluginsSvc.StopHDHiveAutoCheckin()

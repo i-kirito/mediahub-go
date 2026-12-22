@@ -4,10 +4,15 @@
   const API = '/api/plugins/tg_channel_monitor';
   const state = { status: null, channels: [], records: [], tab: 'overview', timer: null, busy: false, sortOrder: 'desc', query: '', _chSig: '' };
   const esc = value => String(value ?? '').replace(/[&<>'"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
+  const timeMillis = value => {
+    if (value == null || String(value).trim() === '') return NaN;
+    const number = Number(value);
+    return Number.isFinite(number) ? (number > 1e12 ? number : number * 1000) : Date.parse(value);
+  };
   const fmtTime = value => {
-    const n = Number(value || 0);
-    if (!n) return '—';
-    return new Date(n * 1000).toLocaleString('zh-CN', { hour12: false });
+    const ms = timeMillis(value);
+    if (!Number.isFinite(ms)) return '—';
+    return new Date(ms).toLocaleString('zh-CN', { hour12: false });
   };
   const STATUS = {
     dry_run: ['dry-run', 'bg-sky-50 text-sky-600 border-sky-200 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/20'],
@@ -15,6 +20,8 @@
     matched: ['命中', 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-500/10 dark:text-teal-300 dark:border-teal-500/20'],
     queued: ['处理中', 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'],
     throttled: ['限速等待', 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'],
+    transfer_deferred: ['待下次巡检', 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'],
+    transfer_pending: ['转存结果待核验', 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'],
     done: ['已入库', 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'],
     transferred: ['已转存', 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20'],
     failed: ['失败', 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/20'],
@@ -45,25 +52,18 @@
     const meta = MATCH_KIND[kind] || [kind, 'bg-teal-50 text-teal-600 dark:bg-teal-500/10 dark:text-teal-300'];
     return `<span class="ml-1 rounded px-1 py-0.5 text-[9px] font-black ${meta[1]}">${esc(meta[0])}</span>`;
   }
-  const parseTs = value => {
-    if (!value) return 0;
-    const n = Number(value);
-    if (Number.isFinite(n) && n > 0) return n > 1e12 ? Math.floor(n / 1000) : n;
-    const parsed = Date.parse(String(value));
-    return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : 0;
-  };
   const fmtShortTime = value => {
-    const n = parseTs(value);
-    if (!n) return '—';
-    const d = new Date(n * 1000);
+    const ms = timeMillis(value);
+    if (!Number.isFinite(ms)) return '—';
+    const d = new Date(ms);
     const pad = v => String(v).padStart(2, '0');
     return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
   function sortRecordsDesc(list, order = 'desc') {
     const dir = order === 'asc' ? 1 : -1;
     return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
-      const ta = parseTs(a?.updated_at || a?.created_at);
-      const tb = parseTs(b?.updated_at || b?.created_at);
+      const ta = timeMillis(a?.updated_at ?? a?.created_at) || 0;
+      const tb = timeMillis(b?.updated_at ?? b?.created_at) || 0;
       if (ta !== tb) return (ta - tb) * dir;
       const ia = Number(a?.id || 0), ib = Number(b?.id || 0);
       if (ia !== ib) return (ia - ib) * dir;
@@ -160,12 +160,11 @@
 
   function tgmRenderStatus() {
     const status = state.status || {};
-    const cfg = status.settings || {};
     const box = document.getElementById('tgm-status-pills');
     if (!box) return;
     box.innerHTML = [
-      pill(status.worker_alive, status.worker_alive ? '监控线程运行中' : '监控线程未启动'),
-      pill(cfg.auto_ingest, cfg.auto_ingest ? '自动入库已开启' : 'dry-run 模式'),
+      pill(status.worker_running ?? status.worker_alive, (status.worker_running ?? status.worker_alive) ? '监控线程运行中' : '监控线程未启动'),
+      pill(!status.dry_run, !status.dry_run ? '自动入库已开启' : 'dry-run 模式'),
       pill((status.summary?.channels_enabled || 0) > 0, `${status.summary?.channels_enabled || 0}/${status.summary?.channels || 0} 频道启用`),
       pill(!status.last_error, status.last_error || '最近巡检正常'),
     ].join('');
@@ -435,8 +434,8 @@
         if (!st) return true;
         if (st === 'matched') return rowStatus === 'matched' || rowStatus === 'dry_run' || rowStatus === 'dry_run_matched';
         if (st === 'done') return rowStatus === 'done' || rowStatus === 'transferred';
-        if (st === 'failed') return rowStatus === 'failed' || rowStatus === 'transfer_failed';
-        if (st === 'queued') return rowStatus === 'queued' || rowStatus === 'throttled';
+        if (st === 'failed') return rowStatus === 'failed' || rowStatus === 'transfer_failed' || rowStatus === 'transfer_pending';
+        if (st === 'queued') return rowStatus === 'queued' || rowStatus === 'throttled' || rowStatus === 'transfer_deferred';
         return rowStatus === st;
       };
       const cntOf = st => baseByCh.filter(r => matchSt(r.status, st)).length;
@@ -459,9 +458,9 @@
         } else if (filter === 'done') {
           if (row.status !== 'done' && row.status !== 'transferred') return false;
         } else if (filter === 'failed') {
-          if (row.status !== 'failed' && row.status !== 'transfer_failed') return false;
+          if (row.status !== 'failed' && row.status !== 'transfer_failed' && row.status !== 'transfer_pending') return false;
         } else if (filter === 'queued') {
-          if (row.status !== 'queued' && row.status !== 'throttled') return false;
+          if (row.status !== 'queued' && row.status !== 'throttled' && row.status !== 'transfer_deferred') return false;
         } else if (row.status !== filter) {
           return false;
         }
@@ -514,8 +513,8 @@
       const reasonRaw = row.reason || row.detail?.reason || row.detail?.error || '';
       const reason = REASON[reasonCode] || reasonRaw || '';
       const kind = matchKindBadge(row.match_kind);
-      const recordKey = String(row.dedupe_key || row.id || '');
-      const canRetry = recordKey && (((row.status === 'failed' || row.status === 'transfer_failed' || row.status === 'throttled') && reasonCode !== 'transfer_uncertain')
+      const retryKey = row.dedupe_key ?? row.id;
+      const canRetry = retryKey != null && (((row.status === 'failed' || row.status === 'transfer_failed' || row.status === 'throttled' || row.status === 'transfer_deferred') && reasonCode !== 'transfer_uncertain')
         || reasonCode === 'dry_run_match'
         || row.status === 'dry_run_matched'
         || row.status === 'dry_run');
@@ -536,7 +535,7 @@
           ${reasonRaw && reasonRaw !== reason ? `<div class="text-[10px] text-gray-400 mt-0.5">${esc(reasonRaw)}</div>` : ''}
         </td>
         <td class="p-3 text-right whitespace-nowrap">
-          ${canRetry ? `<button onclick="tgmRetry('${esc(recordKey)}')" class="rounded-lg border border-teal-200 px-2 py-1 text-[10px] font-bold text-teal-600 hover:bg-teal-50 dark:border-teal-500/30 dark:text-teal-300 dark:hover:bg-teal-500/10"><i class="fa-solid fa-rotate-right mr-1"></i>重试</button>` : '<span class="text-[10px] text-gray-300">—</span>'}
+          ${canRetry ? `<button data-record-key="${esc(retryKey)}" onclick="tgmRetry(this.dataset.recordKey)" class="rounded-lg border border-teal-200 px-2 py-1 text-[10px] font-bold text-teal-600 hover:bg-teal-50 dark:border-teal-500/30 dark:text-teal-300 dark:hover:bg-teal-500/10"><i class="fa-solid fa-rotate-right mr-1"></i>重试</button>` : '<span class="text-[10px] text-gray-300">—</span>'}
         </td>
       </tr>`;
     }).join('');
@@ -562,8 +561,9 @@
   window.tgmRetry = async function (id) {
     if (!confirm('确认重新发起该条记录的转存？')) return;
     try {
-      const result = await api(`/records/${encodeURIComponent(String(id))}/retry`, { method: 'POST', body: '{}' });
-      message('已重新执行：' + (result.status || result.job_ref || '完成'), 'success');
+      const result = await api(`/records/${encodeURIComponent(id)}/retry`, { method: 'POST', body: '{}' });
+      const status = result.record?.status;
+      message(STATUS[status]?.[0] || '已处理重试请求', status === 'transfer_failed' ? 'error' : 'success');
       await tgmReload(true);
     } catch (error) {
       message(error.message, 'error');

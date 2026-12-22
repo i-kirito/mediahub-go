@@ -114,6 +114,7 @@ type TransferShareRequest struct {
 // TransferShareResult summarizes the outcome of TransferShare.
 type TransferShareResult struct {
 	OK        bool   `json:"ok"`
+	Confirmed bool   `json:"-"`
 	DryRun    bool   `json:"dry_run"`
 	ShareCode string `json:"share_code"`
 	TargetCID string `json:"target_cid"`

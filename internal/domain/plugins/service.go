@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/aiying"
 	"mediahub-go/internal/gateway/hhkan"
 	"mediahub-go/internal/platform/logx"
@@ -155,22 +156,27 @@ type Service struct {
 	nowFn    func() time.Time
 	logger   *logx.Logger
 
-	embyRestarter EmbyRestarter
-	cloud115      Cloud115Client
-	quark         QuarkClient
-	cms           CMSClient
-	telegram      TelegramClient
-	gapMatcher    GapMatcher
+	embyRestarter          EmbyRestarter
+	cloud115               Cloud115Client
+	quark                  QuarkClient
+	cms                    CMSClient
+	telegram               TelegramClient
+	gapMatcher             GapMatcher
+	tgScanMu               sync.Mutex
+	tgWorkerMu             sync.Mutex
+	tgWorkerStop           func()
+	tgWorkerDone           <-chan struct{}
+	tgGapProcessor         func(context.Context, resources.TGRelease, bool) (resources.TGGapStatus, error)
 	gapUnlockMu            sync.Mutex
 	hdhivePointsMu         sync.Mutex
 	hdhivePaidBlockedUntil time.Time
 	hdhive                 HDHiveClient
-	hdhiveSymedia HDHiveClient
-	hdhiveDirect  HDHiveClient
-	notifier      Notifier
-	users         UserDirectory
-	collections   CollectionSyncer
-	reports       ReportProvider
+	hdhiveSymedia          HDHiveClient
+	hdhiveDirect           HDHiveClient
+	notifier               Notifier
+	users                  UserDirectory
+	collections            CollectionSyncer
+	reports                ReportProvider
 
 	onHDHiveIngestSuccess func(string)
 
@@ -180,7 +186,7 @@ type Service struct {
 	aiying      aiyingRuntime
 	hhkanNative *hhkan.NativeClient
 	configMu    sync.Mutex
-	compat   *compatStore
+	compat      *compatStore
 
 	hdhiveAutoMu      sync.Mutex
 	hdhiveAutoCancel  context.CancelFunc
@@ -190,11 +196,6 @@ type Service struct {
 	hdhiveAutoWG      sync.WaitGroup
 	hdhiveAutoLastDay string
 	hdhiveAutoRunning bool
-
-	tgMonitorMu     sync.Mutex
-	tgMonitorCancel context.CancelFunc
-	tgMonitorWG     sync.WaitGroup
-	tgMonitorScanMu sync.Mutex
 }
 
 // NewService constructs a plugins Service. Zero-argument NewService() works in memory with safe DryRun defaults.

@@ -35,6 +35,8 @@ var (
 	ErrInvalidProxyURL = errors.New("cloud115: invalid proxy url")
 	// ErrRiskControl indicates 115 returned a rate-limit or anti-bot risk-control signal.
 	ErrRiskControl = errors.New("cloud115: risk control triggered")
+	// ErrShareReceiveNotStarted means the transfer ended while waiting for a throttle slot.
+	ErrShareReceiveNotStarted = errors.New("cloud115: share receive not sent")
 
 	reCookiePairs = regexp.MustCompile(`(?i)\b(UID|CID|SEID|KID|PHPSESSID|acw_tc|115_lang)=([^;\s,"'&]+)`)
 
@@ -602,7 +604,7 @@ func (c *HTTPClient) TransferShare(ctx context.Context, req TransferShareRequest
 	}
 
 	if err := c.throttle.Acquire(ctx); err != nil {
-		return nil, c.sanitizeError(fmt.Errorf("cloud115: throttle acquire: %w", err))
+		return nil, fmt.Errorf("%w: %w", ErrShareReceiveNotStarted, c.sanitizeError(err))
 	}
 
 	form := url.Values{}
@@ -631,6 +633,7 @@ func (c *HTTPClient) TransferShare(ctx context.Context, req TransferShareRequest
 
 	return &TransferShareResult{
 		OK:        true,
+		Confirmed: confirmed,
 		DryRun:    false,
 		ShareCode: shareCode,
 		TargetCID: targetCID,
@@ -722,7 +725,7 @@ func (c *HTTPClient) doRequest(ctx context.Context, method, path, target string,
 		}
 		if isRiskHTTPStatus(resp.StatusCode) || looksLikeRiskMessage(snippet) {
 			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
-			reason := fmt.Sprintf("%s %s http=%d %s", method, path, resp.StatusCode, snippet)
+			reason := fmt.Sprintf("%s %s http=%d", method, path, resp.StatusCode)
 			if isMutation || isRiskHTTPStatus(resp.StatusCode) {
 				c.RecordRiskError(retryAfter, reason)
 			}
@@ -901,7 +904,7 @@ func (c *HTTPClient) checkAPIState(method, path string, httpStatus int, headers 
 			retryAfter = parseRetryAfter(headers.Get("Retry-After"))
 		}
 		if recordRisk || isRiskErrno(errno) {
-			c.RecordRiskError(retryAfter, fmt.Sprintf("%s %s errno=%d %s", method, path, errno, msg))
+			c.RecordRiskError(retryAfter, fmt.Sprintf("%s %s errno=%d", method, path, errno))
 		}
 		return fmt.Errorf("%w: %w: %w",
 			throttle.ErrRateLimited,
@@ -1152,12 +1155,20 @@ func (c *HTTPClient) GetShareSnap(ctx context.Context, req ShareSnapRequest) (*S
 	if err != nil {
 		return nil, err
 	}
-	return decodeShareSnap(body, offset)
+	snapshot, err := decodeShareSnap(body, offset)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && (isRiskErrno(apiErr.ErrNo) || looksLikeRiskMessage(apiErr.Message)) {
+		c.RecordRiskError(0, "GET /share/snap rate limited")
+		return nil, fmt.Errorf("%w: %w", ErrRiskControl, throttle.ErrRateLimited)
+	}
+	return snapshot, err
 }
 
 func decodeShareSnap(body []byte, offset int) (*ShareSnapResult, error) {
 	var raw struct {
 		State   any    `json:"state"`
+		ErrNo   any    `json:"errNo"`
+		Errno   any    `json:"errno"`
 		Error   string `json:"error"`
 		ErrMsg  string `json:"error_msg"`
 		Message string `json:"message"`
@@ -1177,7 +1188,9 @@ func decodeShareSnap(body []byte, offset int) (*ShareSnapResult, error) {
 		if msg == "" {
 			msg = "分享快照读取失败"
 		}
-		return nil, &APIError{StatusCode: http.StatusOK, Method: "GET", Path: "/share/snap", Message: msg}
+		errNo, _ := strconv.Atoi(rawStringValue(raw.ErrNo))
+		errno, _ := strconv.Atoi(rawStringValue(raw.Errno))
+		return nil, &APIError{StatusCode: http.StatusOK, Method: "GET", Path: "/share/snap", ErrNo: firstNonZero(errNo, errno), Message: msg}
 	}
 	out := &ShareSnapResult{Offset: offset, Items: make([]ShareSnapItem, 0, len(raw.Data.List))}
 	for _, item := range raw.Data.List {

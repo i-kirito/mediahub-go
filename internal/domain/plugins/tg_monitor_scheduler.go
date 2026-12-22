@@ -2,124 +2,145 @@ package plugins
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
-const (
-	tgMonitorInitialDelay = 20 * time.Second
-	tgMonitorMinInterval  = 5 * time.Minute
-	tgMonitorMaxInterval  = 120 * time.Minute
-)
+const tgMonitorInitialDelay = 20 * time.Second
 
-// StartTGChannelMonitor launches the background polling loop for tg_channel_monitor.
-// It runs an initial scan shortly after startup and then repeats every configured
-// interval_minutes (default 10m, clamped to 5..120m) while the plugin is enabled.
+// StartTGChannelMonitor launches the single background worker for channel scans.
 func (s *Service) StartTGChannelMonitor(ctx context.Context) {
 	if s == nil {
 		return
 	}
-	s.tgMonitorMu.Lock()
-	if s.tgMonitorCancel != nil {
-		s.tgMonitorMu.Unlock()
+	s.tgWorkerMu.Lock()
+	defer s.tgWorkerMu.Unlock()
+	if s.tgMonitorRunningLocked() {
 		return
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	s.tgMonitorCancel = cancel
-	s.tgMonitorWG.Add(1)
-	s.tgMonitorMu.Unlock()
-
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	s.tgWorkerDone = done
+	s.tgWorkerStop = func() {
+		cancel()
+		<-done
+	}
 	go func() {
-		defer s.tgMonitorWG.Done()
-		initTimer := time.NewTimer(tgMonitorInitialDelay)
+		defer close(done)
+		timer := time.NewTimer(tgMonitorInitialDelay)
+		defer timer.Stop()
 		select {
-		case <-runCtx.Done():
-			initTimer.Stop()
+		case <-ctx.Done():
 			return
-		case <-initTimer.C:
+		case <-timer.C:
 		}
-		s.runTGMonitorScheduledTick(runCtx)
-
-		for runCtx.Err() == nil {
-			interval := s.tgMonitorInterval(runCtx)
-			timer := time.NewTimer(interval)
-			select {
-			case <-runCtx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-			s.runTGMonitorScheduledTick(runCtx)
-		}
+		s.runTGMonitor(ctx, 5*time.Second, time.Minute)
 	}()
 	if s.logger != nil {
 		s.logger.Info("TG 频道监控补缺后台轮询已启动")
 	}
 }
 
-// StopTGChannelMonitor gracefully stops the background channel polling loop.
 func (s *Service) StopTGChannelMonitor() {
 	if s == nil {
 		return
 	}
-	s.tgMonitorMu.Lock()
-	cancel := s.tgMonitorCancel
-	s.tgMonitorCancel = nil
-	s.tgMonitorMu.Unlock()
-	if cancel != nil {
-		cancel()
-		s.tgMonitorWG.Wait()
+	s.tgWorkerMu.Lock()
+	stop := s.tgWorkerStop
+	s.tgWorkerMu.Unlock()
+	if stop != nil {
+		stop()
 	}
 }
 
-func (s *Service) tgMonitorWorkerAlive() bool {
-	if s == nil {
+func (s *Service) tgMonitorRunning() bool {
+	s.tgWorkerMu.Lock()
+	defer s.tgWorkerMu.Unlock()
+	return s.tgMonitorRunningLocked()
+}
+
+func (s *Service) tgMonitorRunningLocked() bool {
+	if s.tgWorkerDone == nil {
 		return false
 	}
-	s.tgMonitorMu.Lock()
-	alive := s.tgMonitorCancel != nil
-	s.tgMonitorMu.Unlock()
-	return alive
+	select {
+	case <-s.tgWorkerDone:
+		return false
+	default:
+		return true
+	}
 }
 
-func (s *Service) tgMonitorInterval(ctx context.Context) time.Duration {
-	mins := s.configInt(ctx, "tg_channel_monitor", "interval_minutes", 10)
-	d := time.Duration(mins) * time.Minute
-	if d < tgMonitorMinInterval {
-		return tgMonitorMinInterval
+func (s *Service) runTGMonitor(ctx context.Context, poll, intervalUnit time.Duration) {
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	last := s.tgMonitorTick(ctx, s.lastTGScan(ctx), intervalUnit)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			last = s.tgMonitorTick(ctx, last, intervalUnit)
+		}
 	}
-	if d > tgMonitorMaxInterval {
-		return tgMonitorMaxInterval
-	}
-	return d
 }
 
-func (s *Service) runTGMonitorScheduledTick(ctx context.Context) {
-	if s == nil || ctx.Err() != nil {
-		return
+func (s *Service) lastTGScan(ctx context.Context) time.Time {
+	channels, _, _ := s.activeTGChannels(ctx)
+	var last time.Time
+	for _, ch := range channels {
+		if at, err := time.Parse(time.RFC3339, ch.LastScanAt); err == nil && at.After(last) {
+			last = at
+		}
 	}
-	def, err := s.GetPlugin(ctx, "tg_channel_monitor")
-	if err != nil || !def.Enabled {
-		return
+	if now := s.nowFn(); last.After(now) {
+		return now
 	}
-	limit := s.configInt(ctx, "tg_channel_monitor", "initial_limit", 20)
-	if limit <= 0 || limit > 50 {
+	return last
+}
+
+func (s *Service) tgMonitorTick(ctx context.Context, last time.Time, intervalUnit time.Duration) (next time.Time) {
+	if ctx.Err() != nil {
+		return last
+	}
+	defer func() {
+		if recover() != nil {
+			next = s.nowFn()
+			if s.logger != nil {
+				s.logger.Error("TG scheduled scan panicked")
+			}
+		}
+	}()
+	def, err := s.GetPlugin(ctx, tgMonitorID)
+	if err != nil {
+		return last
+	}
+	if !def.Enabled {
+		return time.Time{}
+	}
+	if now := s.nowFn(); !last.IsZero() && now.Sub(last) < time.Duration(s.tgIntervalMinutes(ctx))*intervalUnit {
+		return last
+	}
+	limit := s.configInt(ctx, tgMonitorID, "initial_limit", 20)
+	if limit < 1 || limit > 50 {
 		limit = 20
 	}
 	scanCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
-	res, err := s.ScanTGChannels(scanCtx, TGScanRequest{Limit: limit})
-	if err != nil {
-		if s.logger != nil {
-			s.logger.WarnRateLimited(ctx, "tg_channel_monitor:scheduled_scan", "TG 频道定时巡检失败", "error", err.Error())
-		}
-		return
+	_, err = s.ScanTGChannels(scanCtx, TGScanRequest{Limit: limit, scheduled: true})
+	if errors.Is(err, errTGScanBusy) {
+		return last
 	}
-	if s.logger != nil && (res.ScannedMsgs > 0 || res.Transferred > 0) {
-		s.logger.Info("TG 频道定时巡检完成",
-			"dry_run", res.DryRun,
-			"scanned", res.ScannedMsgs,
-			"matched", res.MatchedCount,
-			"transferred", res.Transferred,
-		)
+	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrPluginDisabled) && s.logger != nil {
+		s.logger.WarnRateLimited(ctx, tgMonitorID+":scheduled_scan", "TG scheduled scan did not complete")
 	}
+	return s.nowFn()
+}
+
+func (s *Service) tgIntervalMinutes(ctx context.Context) int {
+	minutes := s.configInt(ctx, tgMonitorID, "interval_minutes", 0)
+	if minutes <= 0 {
+		minutes = s.configInt(ctx, tgMonitorID, "scan_interval_min", 30)
+	}
+	return min(max(minutes, 5), 120)
 }

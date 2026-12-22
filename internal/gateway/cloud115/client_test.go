@@ -15,6 +15,33 @@ import (
 	"mediahub-go/internal/platform/throttle"
 )
 
+func TestShareSnapshotRiskAndTransferThrottledBeforeRequest(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path != "/share/snap" {
+			t.Errorf("request should not have been sent: %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"state":false,"errno":"911","error":"操作频繁 receive_code=fixture-secret"}`))
+	}))
+	defer server.Close()
+	client, err := NewClientWithOptions(Options{BaseURL: server.URL, Cookie: "UID=fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.GetShareSnap(context.Background(), ShareSnapRequest{ShareCode: "fixture", ReceiveCode: "fixture-secret"})
+	if !errors.Is(err, throttle.ErrRateLimited) || strings.Contains(err.Error(), "fixture-secret") ||
+		client.ThrottleStats().State != throttle.StateCircuitOpen {
+		t.Fatalf("share snapshot risk state not detected or sanitized: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	_, err = client.TransferShare(ctx, TransferShareRequest{ShareCode: "fixture", TargetCID: "123"})
+	if !errors.Is(err, ErrShareReceiveNotStarted) || !errors.Is(err, context.DeadlineExceeded) || requests.Load() != 1 {
+		t.Fatalf("throttled receive reported wrong outcome: %v, requests=%d", err, requests.Load())
+	}
+}
+
 func TestTransferShareNotifiesOnlyConfirmedLiveSuccess(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.FormValue("share_code") {

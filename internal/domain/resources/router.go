@@ -309,7 +309,7 @@ func Reason(err error) Code {
 	var code Code
 	if errors.As(err, &code) {
 		switch code {
-		case Disabled, Unauthorized, RateLimited, QuotaExhausted, MonthlyQuotaExhausted, PointsExceeded, InsufficientPoints, NoMatch, Timeout, Failed:
+		case Disabled, Unauthorized, RateLimited, QuotaExhausted, MonthlyQuotaExhausted, PointsExceeded, InsufficientPoints, NoMatch, Timeout, Failed, TGShareInvalid:
 			return code
 		}
 	}

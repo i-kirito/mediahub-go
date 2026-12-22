@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 
 	"mediahub-go/internal/platform/logx"
@@ -168,6 +169,10 @@ func sanitizeConfigMap(storedCfg map[string]any, c secretCipher) map[string]any 
 			out[k] = sanitizeConfigMap(sub, c)
 			continue
 		}
+		if raw, ok := v.(string); ok && strings.EqualFold(k, "proxy") {
+			out[k] = maskProxyURL(raw)
+			continue
+		}
 		if isSensitiveField(k) {
 			rawStr, _ := v.(string)
 			hasVal := strings.TrimSpace(rawStr) != ""
@@ -187,6 +192,17 @@ func sanitizeConfigMap(storedCfg map[string]any, c secretCipher) map[string]any 
 		out[k] = v
 	}
 	return out
+}
+
+func maskProxyURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err == nil && u.User != nil {
+		if _, hasPassword := u.User.Password(); hasPassword {
+			u.User = url.UserPassword(u.User.Username(), "****")
+			return u.String()
+		}
+	}
+	return logx.RedactInlineSecrets(raw)
 }
 
 // mergeAndEncryptConfigMap merges incoming config into existing stored config:
@@ -216,6 +232,17 @@ func mergeAndEncryptConfigMap(existing, incoming map[string]any, c secretCipher)
 			}
 			merged[k] = nextSub
 			continue
+		}
+		if raw, ok := v.(string); ok && lk == "proxy" {
+			if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.User != nil {
+				if pass, _ := u.User.Password(); pass == "****" {
+					previous, _ := merged[k].(string)
+					if previous != "" && maskProxyURL(previous) == u.String() {
+						continue
+					}
+					return nil, fmt.Errorf("%w: changing a proxy address requires its password", ErrInvalidArgument)
+				}
+			}
 		}
 		if isSensitiveField(k) {
 			if clearAll {
