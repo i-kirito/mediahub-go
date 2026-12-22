@@ -22,11 +22,13 @@ type hhkanGapRun struct {
 	titles        map[string]EmbyMediaItem
 	ambiguous     map[string]bool
 	seriesID      string
+	seriesHeld    bool
 	searchBudget  time.Duration
 	catalog       resources.HHKanGapCatalog
 	catalogSeason int
 	catalogErr    error
 	probes        int
+	probeCapped   bool
 	submissions   int
 	stopped       bool
 }
@@ -75,6 +77,7 @@ func (h *hhkanGapRun) canSearch() bool {
 func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, q resources.Query,
 	ready map[int]GapRecord, states map[gapEpisodeKey]gapAutoFillState, markKeys map[string]bool) (resources.Code, error) {
 	h := run.hhkan
+	h.probeCapped = false
 	title := resources.HHKanTitleKey(q.Title)
 	if title == "" || q.Season < 1 || h.ambiguous[title] {
 		return resources.NoMatch, nil
@@ -118,9 +121,11 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 	query := resources.HHKanGapQuery{Title: q.Title, OriginalTitle: originalTitle, Year: item.ProductionYear, Season: q.Season}
 	if h.seriesID != q.SeriesID {
 		h.seriesID, h.catalogSeason, h.probes, h.searchBudget = q.SeriesID, 0, 0, hhkanGapSearchTimeout
+		h.seriesHeld = false
 	}
 	if h.catalogSeason != q.Season {
 		if h.catalog.ProbeMax > 0 && h.probes >= h.catalog.ProbeMax && h.catalogSeason != 0 {
+			h.probeCapped = true
 			return resources.NoMatch, nil
 		}
 		searchCtx, cancel := context.WithTimeout(ctx, h.searchBudget)
@@ -141,7 +146,7 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 
 	probeErr := h.catalogErr
 	for _, release := range h.catalog.Releases {
-		if !h.canSearch() || len(ready) == 0 || h.probes >= h.catalog.ProbeMax {
+		if !h.canSearch() || len(ready) == 0 {
 			break
 		}
 		if release.Season != q.Season || len(release.Episodes) == 0 || release.Resolve == nil ||
@@ -149,6 +154,10 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 			(len(release.Episodes) > 1 && (!h.catalog.AllowPack || markKeys[hhkanPackKey(q)])) ||
 			slices.ContainsFunc(release.Episodes, func(ep int) bool { return ready[ep].SeriesID == "" }) {
 			continue
+		}
+		if h.probes >= h.catalog.ProbeMax {
+			h.probeCapped = true
+			break
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, h.searchBudget)
 		if err := probeCtx.Err(); err != nil {
@@ -262,6 +271,7 @@ func (s *Service) submitHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run
 		return true, "", err
 	}
 	run.HHKan++
+	h.seriesHeld = true
 	run.Waiting += affected
 	run.Completed += len(updates) - affected
 	if s.autoFill.hhkanIngest != nil {
