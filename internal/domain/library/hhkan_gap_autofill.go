@@ -16,6 +16,8 @@ const (
 	hhkanGapSearchTimeout   = 12 * time.Second
 )
 
+var errHHKanSubmissionMarked = errors.New("HHKan resource or pack was already reserved")
+
 type hhkanGapRun struct {
 	search        resources.HHKanGapSearch
 	indexed       bool
@@ -36,6 +38,12 @@ type hhkanGapRun struct {
 	seriesSearched     int
 	releasesMatched    int
 	cards              resources.HHKanGapCardCounts
+	readyCandidates    int
+	skippedPack        int
+	skippedDetail      int
+	skippedLinkName    int
+	skippedDedup       int
+	skippedProbeCap    int
 }
 
 func (s *Service) AttachHHKanGapSource(source func(context.Context) (resources.HHKanGapSearch, error),
@@ -108,7 +116,13 @@ func (s *Service) logHHKanGapSummary(run *gapAutoFillRun) {
 		"skipped_type", h.cards.SkippedType,
 		"skipped_title", h.cards.SkippedTitle,
 		"skipped_season", h.cards.SkippedSeason,
-		"skipped_year", h.cards.SkippedYear)
+		"skipped_year", h.cards.SkippedYear,
+		"ready_candidates", h.readyCandidates,
+		"skipped_pack", h.skippedPack,
+		"skipped_detail", h.skippedDetail,
+		"skipped_link_name", h.skippedLinkName,
+		"skipped_dedup", h.skippedDedup,
+		"skipped_probe_cap", h.skippedProbeCap)
 }
 
 func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, q resources.Query,
@@ -163,6 +177,8 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 	if h.catalogSeason != q.Season {
 		if h.catalog.ProbeMax > 0 && h.probes >= h.catalog.ProbeMax && h.catalogSeason != 0 {
 			h.probeCapped = true
+			// Count the skipped season search once because its candidate count is unknown.
+			h.skippedProbeCap++
 			return resources.NoMatch, nil
 		}
 		searchCtx, cancel := context.WithTimeout(ctx, h.searchBudget)
@@ -188,14 +204,23 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 			break
 		}
 		if release.Season != q.Season || len(release.Episodes) == 0 || release.Resolve == nil ||
-			(release.MagnetID != "" && markKeys["hhkan:mid:"+release.MagnetID]) ||
-			(len(release.Episodes) > 1 && (!h.catalog.AllowPack || markKeys[hhkanPackKey(q)])) ||
 			slices.ContainsFunc(release.Episodes, func(ep int) bool { return ready[ep].SeriesID == "" }) {
+			continue
+		}
+		h.readyCandidates++
+		pack := len(release.Episodes) > 1
+		if pack && !h.catalog.AllowPack {
+			h.skippedPack++
+			continue
+		}
+		if (release.MagnetID != "" && markKeys["hhkan:mid:"+release.MagnetID]) || (pack && markKeys[hhkanPackKey(q)]) {
+			h.skippedDedup++
 			continue
 		}
 		if h.probes >= h.catalog.ProbeMax {
 			h.probeCapped = true
-			break
+			h.skippedProbeCap++
+			continue
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, h.searchBudget)
 		if err := probeCtx.Err(); err != nil {
@@ -214,8 +239,19 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 		}
 		link = strings.TrimSpace(link)
 		key := resources.HHKanOfflineKey(link)
-		if key == "" || markKeys[key] || (name != "" && !release.MatchesDetail(query, name)) ||
-			!release.MatchesLinkName(query, link) {
+		if key == "" {
+			continue
+		}
+		if markKeys[key] {
+			h.skippedDedup++
+			continue
+		}
+		if name != "" && !release.MatchesDetail(query, name) {
+			h.skippedDetail++
+			continue
+		}
+		if !release.MatchesLinkName(query, link) {
+			h.skippedLinkName++
 			continue
 		}
 		held, reason, err := s.submitHHKanGap(ctx, cfg, run, q, key, link, release.Episodes, states)
@@ -261,6 +297,10 @@ func (s *Service) submitHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run
 		previous[k] = state
 	}
 	reserved, err := s.reserveHHKanGap(ctx, q, key, len(episodes) > 1, updates)
+	if errors.Is(err, errHHKanSubmissionMarked) {
+		run.hhkan.skippedDedup++
+		return false, "", nil
+	}
 	if err != nil || !reserved {
 		return false, "", err
 	}
@@ -331,8 +371,11 @@ func (s *Service) reserveHHKanGap(ctx context.Context, q resources.Query, key st
 		return false, err
 	}
 	count, err := result.RowsAffected()
-	if err != nil || count == 0 {
+	if err != nil {
 		return false, err
+	}
+	if count == 0 {
+		return false, errHHKanSubmissionMarked
 	}
 	if _, err = s.writeGapAutoFillStates(ctx, tx, updates, true); err != nil {
 		if errors.Is(err, errGapReservationBlocked) {

@@ -526,10 +526,11 @@ func TestHHKanNoSendDoesNotConsumeSubmissionCap(t *testing.T) {
 
 func TestHHKanProductionGapNamesReachOfflineSubmission(t *testing.T) {
 	const (
-		herding  = "[连载分集] · 牧神记.年番1[第76集][国语配音/中文字幕].Tales.of.Herding.Gods.S01.2024.1080p.WEB-DL.H264.AAC-BlackTV"
-		ruler    = "[连载分集] · 大主宰[第08集][国语配音/中文字幕].The.Great.Ruler.2023.S01.1080p.WEB-DL.H264.AAC-Huawei"
-		mayans   = "[第05集] · Mayans.M.C.S05E05.1080p.WEB.h264-ETHEL"
-		mayansDN = "Mayans.M.C.S05E05.1080p.WEB.h264-ETHEL.mkv"
+		herding   = "[连载分集] · 牧神记.年番1[第76集][国语配音/中文字幕].Tales.of.Herding.Gods.S01.2024.1080p.WEB-DL.H264.AAC-BlackTV"
+		herdingDN = "【高清剧集网发布 www.BPHDTV.com】牧神记.年番1[第76集][国语配音+中文字幕].Tales.of.Herding.Gods.S01.2024.1080p.WEB-DL.H264.AAC-BlackTV"
+		ruler     = "[连载分集] · 大主宰[第08集][国语配音/中文字幕].The.Great.Ruler.2023.S01.1080p.WEB-DL.H264.AAC-Huawei"
+		mayans    = "[第05集] · Mayans.M.C.S05E05.1080p.WEB.h264-ETHEL"
+		mayansDN  = "Mayans.M.C.S05E05.1080p.WEB.h264-ETHEL.mkv"
 	)
 	first, second, third := gapFixtureRecord("series1", 76, ""), gapFixtureRecord("series2", 8, ""), gapFixtureRecord("series3", 5, "")
 	first.SeriesName, second.SeriesName, third.SeriesName = "牧神记", "大主宰", "玛雅帮"
@@ -545,7 +546,7 @@ func TestHHKanProductionGapNamesReachOfflineSubmission(t *testing.T) {
 	var notice string
 	attachHHKanPrimaryLimits(s, &notice)
 	links := []string{
-		hhkanMagnet(1) + "&dn=" + url.QueryEscape(herding),
+		hhkanMagnet(1) + "&dn=" + url.QueryEscape(herdingDN),
 		hhkanMagnet(2) + "&dn=" + url.QueryEscape(ruler),
 		hhkanMagnet(3) + "&dn=" + url.QueryEscape(mayansDN),
 	}
@@ -590,6 +591,16 @@ func TestHHKanProductionGapNamesReachOfflineSubmission(t *testing.T) {
 			t.Fatalf("%s not assigned to HHKan", row.SeriesName)
 		}
 	}
+	requireHHKanSummary(t, &logs, map[string]string{
+		"series_searched": "3", "cards_matched": "4", "releases_matched": "3", "submitted": "3",
+		"skipped_type": "4", "skipped_title": "1", "skipped_season": "4", "skipped_year": "1",
+		"ready_candidates": "3", "skipped_pack": "0", "skipped_detail": "0", "skipped_link_name": "0",
+		"skipped_dedup": "0", "skipped_probe_cap": "0",
+	})
+}
+
+func requireHHKanSummary(t *testing.T, logs *bytes.Buffer, want map[string]string) {
+	t.Helper()
 	var summary map[string]json.RawMessage
 	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
 		var record map[string]json.RawMessage
@@ -603,10 +614,7 @@ func TestHHKanProductionGapNamesReachOfflineSubmission(t *testing.T) {
 			summary = record
 		}
 	}
-	want := map[string]string{
-		"series_searched": "3", "cards_matched": "4", "releases_matched": "3", "submitted": "3",
-		"skipped_type": "4", "skipped_title": "1", "skipped_season": "4", "skipped_year": "1",
-	}
+
 	if len(summary) != len(want)+3 { // time, level and msg are the standard logger fields.
 		t.Fatalf("unexpected HHKan summary fields: %s", logs.String())
 	}
@@ -615,7 +623,6 @@ func TestHHKanProductionGapNamesReachOfflineSubmission(t *testing.T) {
 			t.Errorf("summary %s=%s, want %s", key, summary[key], value)
 		}
 	}
-
 }
 
 func TestHHKanProductionRangeRemainsPackGated(t *testing.T) {
@@ -726,4 +733,51 @@ func TestHHKanProbeCapCooldownAfterPartialSubmission(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHHKanSummaryCountsPostParseFilters(t *testing.T) {
+	ctx := context.Background()
+	first, second := gapFixtureRecord("series", 1, ""), gapFixtureRecord("series", 2, "")
+	s, emby, _ := gapWorkerFixture(t, first, second)
+	var logs bytes.Buffer
+	s.logger = logx.New(logx.Options{Writer: &logs})
+	var notice string
+	attachHHKanPrimaryLimits(s, &notice)
+
+	midKey := "hhkan:mid:legacy-mark"
+	hashKey := resources.HHKanOfflineKey(hhkanMagnet(2))
+	for _, key := range []string{midKey, hashKey} {
+		if _, err := s.CreateTransferMark(ctx, CreateTransferMarkRequest{ResourceKey: key, Status: "autofill_transferred"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.dbWriter.ExecContext(ctx, `INSERT INTO gap_hhkan_submissions (resource_key, series_id, season_number, is_pack)
+		VALUES (?, ?, 1, 0)`, resources.HHKanOfflineKey(hhkanMagnet(3)), first.SeriesID); err != nil {
+		t.Fatal(err)
+	}
+
+	drive := &hhkanGapDrive{}
+	_, hits := setupHHKanGap(t, s, emby, []GapRecord{first, second}, nil, map[string][]hhkanGapTestEntry{
+		"剧名": {
+			{"legacy-mark", "剧名.S01E01", hhkanMagnet(1), ""},
+			{"hash-mark", "剧名.S01E01", hhkanMagnet(2), ""},
+			{"journal-mark", "剧名.S01E01", hhkanMagnet(3), ""},
+			{"bad-detail", "剧名.S01E01", hhkanMagnet(4), "另一剧.S01E01"},
+			{"bad-dn", "剧名.S01E01", hhkanMagnet(5) + "&dn=" + url.QueryEscape("剧名.S01E02"), "剧名.S01E01"},
+			{"capped", "剧名.S01E01", hhkanMagnet(6), ""},
+			{"pack", "剧名.S01E01-E02", hhkanMagnet(7), ""},
+			{"not-missing", "剧名.S01E03", hhkanMagnet(8), ""},
+		},
+	}, drive, map[string]any{"probe_max": "4"}, nil)
+
+	run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+	if hits.Load() != 4 || len(drive.links) != 0 || run.HHKan != 0 || run.Error != "" {
+		t.Fatalf("unexpected probe count or submission: probes=%d run=%+v", hits.Load(), run)
+	}
+	requireHHKanSummary(t, &logs, map[string]string{
+		"series_searched": "1", "cards_matched": "1", "releases_matched": "8", "submitted": "0",
+		"skipped_type": "0", "skipped_title": "0", "skipped_season": "0", "skipped_year": "0",
+		"ready_candidates": "7", "skipped_pack": "1", "skipped_detail": "1", "skipped_link_name": "1",
+		"skipped_dedup": "3", "skipped_probe_cap": "1",
+	})
 }
