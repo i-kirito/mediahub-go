@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"mediahub-go/internal/domain/plugins"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/platform/logx"
 )
 
 type hhkanGapDrive struct {
@@ -327,6 +329,8 @@ func TestHHKanGapDryRunAndDisabled(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			row := gapFixtureRecord("series", 1, "")
 			s, emby, _ := gapWorkerFixture(t, row)
+			var logs bytes.Buffer
+			s.logger = logx.New(logx.Options{Writer: &logs})
 			var notice string
 			attachHHKanPrimaryLimits(s, &notice)
 			drive := &hhkanGapDrive{}
@@ -349,6 +353,9 @@ func TestHHKanGapDryRunAndDisabled(t *testing.T) {
 				t.Fatalf("unexpected work for %s: %+v drive=%+v", mode, run, drive)
 			}
 			requireGapState(t, s, row, "")
+			if strings.Contains(logs.String(), "hhkan gap autofill summary") {
+				t.Fatal("emitted HHKan summary without a search")
+			}
 		})
 	}
 }
@@ -519,31 +526,39 @@ func TestHHKanNoSendDoesNotConsumeSubmissionCap(t *testing.T) {
 
 func TestHHKanProductionGapNamesReachOfflineSubmission(t *testing.T) {
 	const (
-		herding = "[连载分集] · 牧神记.年番1[第76集][国语配音/中文字幕].Tales.of.Herding.Gods.S01.2024.1080p.WEB-DL.H264.AAC-BlackTV"
-		ruler   = "[连载分集] · 大主宰[第08集][国语配音/中文字幕].The.Great.Ruler.2023.S01.1080p.WEB-DL.H264.AAC-Huawei"
-		mayans  = "[第05集] · Mayans.M.C.S05E05.1080p.WEB.h264-ETHEL"
+		herding  = "[连载分集] · 牧神记.年番1[第76集][国语配音/中文字幕].Tales.of.Herding.Gods.S01.2024.1080p.WEB-DL.H264.AAC-BlackTV"
+		ruler    = "[连载分集] · 大主宰[第08集][国语配音/中文字幕].The.Great.Ruler.2023.S01.1080p.WEB-DL.H264.AAC-Huawei"
+		mayans   = "[第05集] · Mayans.M.C.S05E05.1080p.WEB.h264-ETHEL"
+		mayansDN = "Mayans.M.C.S05E05.1080p.WEB.h264-ETHEL.mkv"
 	)
 	first, second, third := gapFixtureRecord("series1", 76, ""), gapFixtureRecord("series2", 8, ""), gapFixtureRecord("series3", 5, "")
 	first.SeriesName, second.SeriesName, third.SeriesName = "牧神记", "大主宰", "玛雅帮"
 	third.SeasonNumber = 5
 	s, emby, _ := gapWorkerFixture(t, first, second, third)
+	var logs bytes.Buffer
+	s.logger = logx.New(logx.Options{Writer: &logs})
 	emby.items = []EmbyMediaItem{
 		{ID: first.SeriesID, Name: first.SeriesName, Type: "Series", ProductionYear: 2024},
 		{ID: second.SeriesID, Name: second.SeriesName, Type: "Series", ProductionYear: 2023},
-		{ID: third.SeriesID, Name: third.SeriesName, Type: "Series", ProductionYear: 2018, OriginalTitle: "Mayans M.C."},
+		{ID: third.SeriesID, Name: third.SeriesName, Type: "Series", ProductionYear: 2018, OriginalTitle: "Mayans M C"},
 	}
 	var notice string
 	attachHHKanPrimaryLimits(s, &notice)
 	links := []string{
 		hhkanMagnet(1) + "&dn=" + url.QueryEscape(herding),
 		hhkanMagnet(2) + "&dn=" + url.QueryEscape(ruler),
-		hhkanMagnet(3) + "&dn=" + url.QueryEscape(mayans),
+		hhkanMagnet(3) + "&dn=" + url.QueryEscape(mayansDN),
 	}
 	cards := map[string][]plugins.HHKanSearchItem{
 		"牧神记": {
+			{VodID: "322778", Title: "战犬帮", Type: "", Year: "2025", Texts: []string{"动作", "动作片", "战犬帮", "2025", "美国", "正片"}},
+			{VodID: "294735", Title: "挽救计划", Type: "", Year: "2026", Texts: []string{"剧情", "惊悚", "科幻", "挽救计划", "2026", "美国", "正片"}},
+			{VodID: "movie", Title: "牧神记", Type: "电影", Year: "2024", Texts: []string{"剧集"}},
+			{VodID: "hd", Title: "牧神记", Type: "", Year: "2024", Episodes: "更新至高清"},
 			{VodID: "old", Title: "牧神记", Type: "动漫", Year: "2003"},
 			{VodID: "spinoff", Title: "牧神记之延康变法", Type: "动漫", Year: "2025"},
-			{VodID: "253847", Title: "牧神记", Type: "动漫", Year: "2024"},
+			{VodID: "253847", Title: "牧神记", Type: "", Year: "2024", Episodes: "更新至114集",
+				Texts: []string{"动画", "奇幻", "冒险", "牧神记", "2024", "中国大陆", "更新至114集"}},
 		},
 		"大主宰": {{VodID: "ruler", Title: "大主宰", Type: "动漫", Year: "2023"}},
 		"玛雅帮": {
@@ -551,12 +566,15 @@ func TestHHKanProductionGapNamesReachOfflineSubmission(t *testing.T) {
 			{VodID: "55631", Title: "玛雅帮第三季", Type: "剧集", Year: "2021"},
 			{VodID: "56012", Title: "玛雅帮第一季", Type: "剧集", Year: "2018"},
 			{VodID: "56861", Title: "玛雅帮第二季", Type: "剧集", Year: "2019"},
-			{VodID: "171422", Title: "玛雅帮第五季", Type: "剧集", Year: "2023"},
+			{VodID: "171422", Title: "玛雅帮第五季", Type: "", Year: "2023", Episodes: "第1集",
+				Texts: []string{"剧情", "惊悚", "犯罪", "玛雅帮第五季", "2023", "美国", "第1集"}},
 			{VodID: "56360", Title: "玛雅帮第四季", Type: "剧集", Year: "2022"},
 		},
 	}
 	drive := &hhkanGapDrive{}
 	_, hits := setupHHKanGap(t, s, emby, []GapRecord{first, second, third}, cards, map[string][]hhkanGapTestEntry{
+		"movie":  {{"unsafe-film", herding, hhkanMagnet(10), herding}},
+		"hd":     {{"unsafe-hd-film", herding, hhkanMagnet(11), herding}},
 		"253847": {{"herding", herding, links[0], herding}},
 		"ruler":  {{"ruler", ruler, links[1], ruler}},
 		"171422": {{"mayans", mayans, links[2], mayans}},
@@ -572,6 +590,32 @@ func TestHHKanProductionGapNamesReachOfflineSubmission(t *testing.T) {
 			t.Fatalf("%s not assigned to HHKan", row.SeriesName)
 		}
 	}
+	var summary map[string]json.RawMessage
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var record map[string]json.RawMessage
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if string(record["msg"]) == `"hhkan gap autofill summary"` {
+			if summary != nil {
+				t.Fatal("emitted more than one HHKan summary")
+			}
+			summary = record
+		}
+	}
+	want := map[string]string{
+		"series_searched": "3", "cards_matched": "4", "releases_matched": "3", "submitted": "3",
+		"skipped_type": "4", "skipped_title": "1", "skipped_season": "4", "skipped_year": "1",
+	}
+	if len(summary) != len(want)+3 { // time, level and msg are the standard logger fields.
+		t.Fatalf("unexpected HHKan summary fields: %s", logs.String())
+	}
+	for key, value := range want {
+		if string(summary[key]) != value {
+			t.Errorf("summary %s=%s, want %s", key, summary[key], value)
+		}
+	}
+
 }
 
 func TestHHKanProductionRangeRemainsPackGated(t *testing.T) {

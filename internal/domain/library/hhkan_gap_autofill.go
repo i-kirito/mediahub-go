@@ -31,6 +31,11 @@ type hhkanGapRun struct {
 	probeCapped   bool
 	submissions   int
 	stopped       bool
+
+	lastSearchedSeries string
+	seriesSearched     int
+	releasesMatched    int
+	cards              resources.HHKanGapCardCounts
 }
 
 func (s *Service) AttachHHKanGapSource(source func(context.Context) (resources.HHKanGapSearch, error),
@@ -72,6 +77,38 @@ func (r *gapAutoFillRun) setHHKanIssue(reason resources.Code) {
 
 func (h *hhkanGapRun) canSearch() bool {
 	return !h.stopped && h.submissions < hhkanGapSubmissionLimit
+}
+
+func (h *hhkanGapRun) recordSearch() {
+	if !h.catalog.Searched {
+		return
+	}
+	if h.lastSearchedSeries != h.seriesID {
+		h.seriesSearched++
+		h.lastSearchedSeries = h.seriesID
+	}
+	h.releasesMatched += len(h.catalog.Releases)
+	h.cards.Matched += h.catalog.Cards.Matched
+	h.cards.SkippedType += h.catalog.Cards.SkippedType
+	h.cards.SkippedTitle += h.catalog.Cards.SkippedTitle
+	h.cards.SkippedSeason += h.catalog.Cards.SkippedSeason
+	h.cards.SkippedYear += h.catalog.Cards.SkippedYear
+}
+
+func (s *Service) logHHKanGapSummary(run *gapAutoFillRun) {
+	h := run.hhkan
+	if s.logger == nil || h == nil || h.seriesSearched == 0 {
+		return
+	}
+	s.logger.Info("hhkan gap autofill summary",
+		"series_searched", h.seriesSearched,
+		"cards_matched", h.cards.Matched,
+		"releases_matched", h.releasesMatched,
+		"submitted", run.HHKan,
+		"skipped_type", h.cards.SkippedType,
+		"skipped_title", h.cards.SkippedTitle,
+		"skipped_season", h.cards.SkippedSeason,
+		"skipped_year", h.cards.SkippedYear)
 }
 
 func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, q resources.Query,
@@ -138,6 +175,7 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 		h.catalog, h.catalogErr = h.search(searchCtx, query)
 		h.searchBudget -= time.Since(start)
 		cancel()
+		h.recordSearch()
 		// Keep the source order for equally precise releases, but always try singles first.
 		slices.SortStableFunc(h.catalog.Releases, func(a, b resources.HHKanGapRelease) int {
 			return len(a.Episodes) - len(b.Episodes)
