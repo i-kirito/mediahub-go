@@ -709,8 +709,14 @@ func (s *Store) UpsertTransferMark(ctx context.Context, m GapTransferMark) (GapT
 		return m, nil
 	}
 
+	return m, writeGapTransferMark(ctx, s.writer, m)
+}
+
+func writeGapTransferMark(ctx context.Context, writer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, m GapTransferMark) error {
 	epsBytes, _ := json.Marshal(m.EpisodeNumbers)
-	_, err := s.writer.ExecContext(ctx, `
+	_, err := writer.ExecContext(ctx, `
 		INSERT INTO gap_transfer_marks (
 			resource_key, resource_title, series_id, series_name, season_number,
 			episode_numbers_json, status, response_json, created_at, updated_at
@@ -727,9 +733,9 @@ func (s *Store) UpsertTransferMark(ctx context.Context, m GapTransferMark) (GapT
 	`, m.ResourceKey, m.ResourceTitle, m.SeriesID, m.SeriesName, m.SeasonNumber,
 		string(epsBytes), m.Status, m.ResponseJSON, m.CreatedAt, m.UpdatedAt)
 	if err != nil {
-		return GapTransferMark{}, fmt.Errorf("upsert gap_transfer_mark: %w", err)
+		return fmt.Errorf("upsert gap_transfer_mark: %w", err)
 	}
-	return m, nil
+	return nil
 }
 
 func (s *Store) DeleteTransferMark(ctx context.Context, id string) error {

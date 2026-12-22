@@ -1,0 +1,294 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"mediahub-go/internal/domain/resources"
+)
+
+const (
+	hhkanGapSubmissionLimit = 3
+	hhkanGapSearchTimeout   = 12 * time.Second
+	hhkanGapSubmitTimeout   = 25 * time.Second
+)
+
+type hhkanGapRun struct {
+	search      resources.HHKanGapSearch
+	indexed     bool
+	titles      map[string]EmbyMediaItem
+	ambiguous   map[string]bool
+	seriesID    string
+	deadline    time.Time
+	catalog     resources.HHKanGapCatalog
+	catalogErr  error
+	probes      int
+	submissions int
+	stopped     bool
+}
+
+func (s *Service) AttachHHKanGapSource(source func(context.Context) (resources.HHKanGapSearch, error),
+	transfer func(context.Context, string) (map[string]any, error), ingest func(string)) {
+	s.autoFill.hhkanSource, s.autoFill.transferHHKan, s.autoFill.hhkanIngest = source, transfer, ingest
+}
+
+func (s *Service) prepareHHKanGapRun(ctx context.Context, run *gapAutoFillRun, rows []GapRecord) {
+	if run.DryRun || s.autoFill.hhkanSource == nil || s.autoFill.transferHHKan == nil {
+		return
+	}
+	search, err := s.autoFill.hhkanSource(ctx)
+	if err != nil {
+		run.setHHKanIssue(resources.Reason(err))
+	}
+	if search == nil {
+		return
+	}
+	h := &hhkanGapRun{search: search, titles: map[string]EmbyMediaItem{}, ambiguous: map[string]bool{}}
+	ids := map[string]string{}
+	for _, row := range rows {
+		title := resources.HHKanTitleKey(row.SeriesName)
+		if previous, ok := ids[title]; ok && previous != row.SeriesID {
+			h.ambiguous[title] = true
+		}
+		ids[title] = row.SeriesID
+	}
+	run.hhkan = h
+}
+
+func (r *gapAutoFillRun) setHHKanIssue(reason resources.Code) {
+	if r.ProviderIssues == nil {
+		r.ProviderIssues = map[string]resources.Code{}
+	}
+	if !r.ProviderIssues[resources.HHKan].IsThrottle() {
+		r.ProviderIssues[resources.HHKan] = reason
+	}
+}
+
+func (h *hhkanGapRun) canSearch() bool {
+	return !h.stopped && h.submissions < hhkanGapSubmissionLimit
+}
+
+func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, q resources.Query,
+	ready map[int]GapRecord, states map[gapEpisodeKey]gapAutoFillState, markKeys map[string]bool) (resources.Code, error) {
+	h := run.hhkan
+	title := resources.HHKanTitleKey(q.Title)
+	if title == "" || q.Season < 1 || h.ambiguous[title] {
+		return resources.NoMatch, nil
+	}
+	if !h.indexed {
+		h.indexed = true
+		checkCtx, cancel := context.WithTimeout(ctx, hhkanGapSearchTimeout)
+		err := s.forEachEmbyItemPage(checkCtx, EmbyItemQuery{IncludeTypes: []string{"Series"}, Recursive: true},
+			func(page []EmbyMediaItem) error {
+				for _, item := range page {
+					if !strings.EqualFold(item.Type, "Series") || item.ID == "" {
+						continue
+					}
+					key := resources.HHKanTitleKey(item.Name)
+					if other, ok := h.titles[key]; ok && other.ID != item.ID {
+						h.ambiguous[key] = true
+					}
+					h.titles[key] = item
+				}
+				return nil
+			})
+		cancel()
+		if err != nil {
+			h.stopped = true
+			return resources.Reason(err), ctx.Err()
+		}
+	}
+	item := h.titles[title]
+	if item.ID != q.SeriesID || h.ambiguous[title] {
+		return resources.NoMatch, nil
+	}
+
+	if h.seriesID != q.SeriesID {
+		h.seriesID, h.probes, h.deadline = q.SeriesID, 0, time.Now().Add(hhkanGapSearchTimeout)
+		searchCtx, cancel := context.WithDeadline(ctx, h.deadline)
+		h.catalog, h.catalogErr = h.search(searchCtx, q.Title, item.ProductionYear)
+		cancel()
+		// Keep the source order for equally precise releases, but always try singles first.
+		slices.SortStableFunc(h.catalog.Releases, func(a, b resources.HHKanGapRelease) int {
+			return len(a.Episodes) - len(b.Episodes)
+		})
+	}
+
+	probeErr := h.catalogErr
+	for _, release := range h.catalog.Releases {
+		if !h.canSearch() || len(ready) == 0 || h.probes >= h.catalog.ProbeMax {
+			break
+		}
+		if release.Season != q.Season || len(release.Episodes) == 0 || release.Resolve == nil ||
+			(release.MagnetID != "" && markKeys["hhkan:mid:"+release.MagnetID]) ||
+			(len(release.Episodes) > 1 && (!h.catalog.AllowPack || markKeys[hhkanPackKey(q)])) ||
+			slices.ContainsFunc(release.Episodes, func(ep int) bool { return ready[ep].SeriesID == "" }) {
+			continue
+		}
+		probeCtx, cancel := context.WithDeadline(ctx, h.deadline)
+		if err := probeCtx.Err(); err != nil {
+			cancel()
+			probeErr = err
+			break
+		}
+		h.probes++
+		name, link, err := release.Resolve(probeCtx)
+		cancel()
+		if err != nil {
+			probeErr = err
+			continue
+		}
+		link = strings.TrimSpace(link)
+		key := resources.HHKanOfflineKey(link)
+		if key == "" || markKeys[key] || (name != "" && !release.MatchesDetail(q.Title, name)) ||
+			!release.MatchesLinkName(q.Title, link) {
+			continue
+		}
+		held, reason, err := s.submitHHKanGap(ctx, cfg, run, q, key, link, release.Episodes, states)
+		if err != nil {
+			return reason, err
+		}
+		if held {
+			markKeys[key] = true
+			if len(release.Episodes) > 1 {
+				markKeys[hhkanPackKey(q)] = true
+			}
+			for _, episode := range release.Episodes {
+				delete(ready, episode)
+			}
+		}
+		if reason != "" {
+			return reason, ctx.Err()
+		}
+	}
+	if probeErr != nil && len(ready) > 0 {
+		return resources.Reason(probeErr), ctx.Err()
+	}
+	return resources.NoMatch, ctx.Err()
+}
+
+func hhkanPackKey(q resources.Query) string {
+	return q.SeriesID + ":" + strconv.Itoa(q.Season)
+}
+
+// The journal protects the resource across episodes and runs before making a
+// non-idempotent request. Only confirmed receipts create transfer marks.
+func (s *Service) submitHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, q resources.Query,
+	key, link string, episodes []int, states map[gapEpisodeKey]gapAutoFillState) (bool, resources.Code, error) {
+	updates := map[gapEpisodeKey]gapAutoFillState{}
+	previous := map[gapEpisodeKey]gapAutoFillState{}
+	for _, episode := range episodes {
+		k := gapEpisodeKey{q.SeriesID, q.Season, episode}
+		state := states[k]
+		updates[k] = gapAutoFillState{status: gapHHKanPending, provider: resources.HHKan, attempts: state.attempts, detail: gapSubmitting}
+		if state.status == gapWaiting || (state.status == gapNoResource && state.provider != "") {
+			state.attempts--
+		}
+		previous[k] = state
+	}
+	reserved, err := s.reserveHHKanGap(ctx, q, key, len(episodes) > 1, updates)
+	if err != nil || !reserved {
+		return false, "", err
+	}
+
+	h := run.hhkan
+	h.submissions++
+	sendCtx, cancelSend := context.WithTimeout(ctx, hhkanGapSubmitTimeout)
+	receipt, submitErr := s.autoFill.transferHHKan(sendCtx, link)
+	cancelSend()
+	writeCtx, cancelWrite := gapDBContext(ctx)
+	defer cancelWrite()
+	reason := resources.NoMatch
+	if submitErr != nil {
+		reason = resources.Reason(submitErr)
+		if reason.IsThrottle() {
+			h.stopped = true
+		}
+	}
+	if errors.Is(submitErr, resources.ErrTransferNotStarted) || receipt["dry_run"] == true {
+		if receipt["dry_run"] == true {
+			h.stopped = true
+		}
+		_, err := s.finishHHKanGap(writeCtx, key, previous, nil)
+		return false, reason, err
+	}
+	if submitErr != nil || receipt["submitted"] != true {
+		if !reason.IsThrottle() {
+			reason = resources.HHKanSubmissionPending
+		}
+		return true, reason, nil
+	}
+
+	now := s.nowFn()
+	until := now.Add(time.Duration(cfg.WaitingCooldownHours) * time.Hour).Unix()
+	for k, state := range updates {
+		state.status, state.detail, state.until = gapWaiting, "", until
+		updates[k] = state
+	}
+	mark := GapTransferMark{ResourceKey: key, ResourceTitle: "好好看自动补集",
+		SeriesID: q.SeriesID, SeriesName: q.Title, SeasonNumber: q.Season, EpisodeNumbers: episodes,
+		Status: "autofill_transferred", ResponseJSON: "{}", CreatedAt: formatSQLiteTime(now), UpdatedAt: formatSQLiteTime(now)}
+	affected, err := s.finishHHKanGap(writeCtx, key, updates, &mark)
+	if err != nil {
+		return true, "", err
+	}
+	run.HHKan++
+	run.Waiting += affected
+	run.Completed += len(updates) - affected
+	if s.autoFill.hhkanIngest != nil {
+		s.autoFill.hhkanIngest("gap_autofill")
+	}
+	return true, "", nil
+}
+
+func (s *Service) reserveHHKanGap(ctx context.Context, q resources.Query, key string, pack bool, updates map[gapEpisodeKey]gapAutoFillState) (bool, error) {
+	tx, err := s.dbWriter.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO gap_hhkan_submissions (resource_key, series_id, season_number, is_pack)
+		SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM gap_transfer_marks WHERE resource_key = ?)
+		ON CONFLICT DO NOTHING`, key, q.SeriesID, q.Season, pack, key)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil || count == 0 {
+		return false, err
+	}
+	if _, err = s.writeGapAutoFillStates(ctx, tx, updates, true); err != nil {
+		if errors.Is(err, errGapReservationBlocked) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+func (s *Service) finishHHKanGap(ctx context.Context, key string, updates map[gapEpisodeKey]gapAutoFillState, mark *GapTransferMark) (int, error) {
+	tx, err := s.dbWriter.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if mark == nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM gap_hhkan_submissions WHERE resource_key = ?", key); err != nil {
+			return 0, err
+		}
+	} else if err := writeGapTransferMark(ctx, tx, *mark); err != nil {
+		return 0, err
+	}
+	count, err := s.writeGapAutoFillStates(ctx, tx, updates, false)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return count, nil
+}

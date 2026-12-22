@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -29,6 +30,10 @@ const (
 var (
 	// ErrNotConfigured indicates the 115 cookie is missing.
 	ErrNotConfigured = errors.New("cloud115: client not configured")
+	// ErrOfflineNotSubmitted means the request was never sent or 115 explicitly rejected it.
+	ErrOfflineNotSubmitted = errors.New("cloud115: offline task was not submitted")
+	// ErrOfflineQuotaExhausted means 115 reported that offline-task quota is unavailable.
+	ErrOfflineQuotaExhausted = errors.New("cloud115: offline task quota exhausted")
 	// ErrInvalidArgument indicates missing or malformed request parameters.
 	ErrInvalidArgument = errors.New("cloud115: invalid argument")
 	// ErrInvalidProxyURL indicates a malformed proxy URL.
@@ -709,7 +714,12 @@ func (c *HTTPClient) doRequest(ctx context.Context, method, path, target string,
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, c.sanitizeError(fmt.Errorf("cloud115 %s %s: %w", method, path, err))
+		clean := c.sanitizeError(fmt.Errorf("cloud115 %s %s: %w", method, path, err))
+		var op *net.OpError
+		if path == offlineAddPath && errors.As(err, &op) && op.Op == "dial" {
+			clean = fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, clean)
+		}
+		return nil, clean
 	}
 	defer resp.Body.Close()
 
@@ -796,7 +806,7 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 		}, nil
 	}
 	if err := c.throttle.Acquire(ctx); err != nil {
-		return nil, c.sanitizeError(fmt.Errorf("cloud115: throttle acquire: %w", err))
+		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, c.sanitizeError(err))
 	}
 
 	spaceURL := c.offlineBaseURL + offlineSpacePath
@@ -807,18 +817,24 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 
 	spaceBody, err := c.doRequest(ctx, http.MethodGet, offlineSpacePath, spaceURL, nil, nil, spaceURL, offlineHeaders, false)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, err)
 	}
 	// 115 returns `data` as a bare UID number on success and as an object on some
 	// legacy/region variants; decode leniently so neither shape breaks offline add.
 	var space struct {
-		State any             `json:"state"`
-		Sign  string          `json:"sign"`
-		Time  json.RawMessage `json:"time"`
-		Data  json.RawMessage `json:"data"`
+		State    any             `json:"state"`
+		Sign     string          `json:"sign"`
+		Time     json.RawMessage `json:"time"`
+		Data     json.RawMessage `json:"data"`
+		ErrNo    int             `json:"errNo"`
+		Errno    int             `json:"errno"`
+		ErrCode  int             `json:"errcode"`
+		Error    string          `json:"error"`
+		ErrorMsg string          `json:"error_msg"`
+		Message  string          `json:"message"`
 	}
 	if err := json.Unmarshal(spaceBody, &space); err != nil {
-		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode offline space response: %w", err))
+		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, c.sanitizeError(err))
 	}
 	var dataObj struct {
 		Sign string          `json:"sign"`
@@ -827,13 +843,17 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 	if len(space.Data) > 0 && space.Data[0] == '{' {
 		_ = json.Unmarshal(space.Data, &dataObj)
 	}
-	if err := c.checkAPIState(http.MethodGet, offlineSpacePath, http.StatusOK, nil, space.State, 0, "", true); err != nil {
-		return nil, err
+	spaceMessage := firstNonEmpty(space.ErrorMsg, space.Error, space.Message)
+	if offlineQuotaExhausted(spaceMessage) {
+		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, ErrOfflineQuotaExhausted)
+	}
+	if err := c.checkAPIState(http.MethodGet, offlineSpacePath, http.StatusOK, nil, space.State, firstNonZero(space.ErrNo, space.Errno, space.ErrCode), spaceMessage, true); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, err)
 	}
 	sign := firstNonEmpty(space.Sign, dataObj.Sign)
 	timestamp := firstNonEmpty(rawJSONString(space.Time), rawJSONString(dataObj.Time))
 	if sign == "" || timestamp == "" {
-		return nil, c.sanitizeError(errors.New("cloud115: offline space response missing sign/time"))
+		return nil, fmt.Errorf("%w: offline space response missing sign/time", ErrOfflineNotSubmitted)
 	}
 
 	form := url.Values{}
@@ -841,8 +861,22 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 	form.Set("wp_path_id", targetCID)
 	form.Set("sign", sign)
 	form.Set("time", timestamp)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, err)
+	}
 	addBody, err := c.doRequest(ctx, http.MethodPost, offlineAddPath, c.offlineBaseURL+offlineAddPath, nil, form, spaceURL, offlineHeaders, true)
 	if err != nil {
+		var api *APIError
+		if errors.As(err, &api) {
+			if existingOfflineTask(api.Message) {
+				return nil, err
+			}
+			switch api.StatusCode {
+			case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+				http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+				return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, err)
+			}
+		}
 		return nil, err
 	}
 	var added struct {
@@ -861,8 +895,23 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 	if added.ErrCode != 0 && msg != "" {
 		msg = fmt.Sprintf("[%d] %s", added.ErrCode, msg)
 	}
+	if existingOfflineTask(msg) {
+		// An existing task might be ours. Keep the caller's reservation.
+		return nil, errors.New("cloud115: offline task already exists")
+	}
+	if offlineQuotaExhausted(msg) {
+		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, ErrOfflineQuotaExhausted)
+	}
 	if err := c.checkAPIState(http.MethodPost, offlineAddPath, http.StatusOK, nil, added.State, firstNonZero(added.ErrNo, added.Errno, added.ErrCode), msg, true); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, err)
+	}
+	switch added.State {
+	case true, float64(1), "1", "true":
+		if added.Error != "" || added.ErrorMsg != "" {
+			return nil, c.sanitizeError(fmt.Errorf("cloud115: conflicting offline receipt: %s", msg))
+		}
+	default:
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: unconfirmed offline receipt: %s", msg))
 	}
 	c.throttle.RecordSuccess()
 
@@ -874,6 +923,26 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 		Message:   msg,
 		Raw:       json.RawMessage(addBody),
 	}, nil
+}
+
+func existingOfflineTask(message string) bool {
+	m := strings.ToLower(message)
+	return strings.Contains(m, "已存在") || strings.Contains(m, "已添加") ||
+		strings.Contains(m, "already exist") || strings.Contains(m, "already added") ||
+		strings.Contains(m, "重复") || strings.Contains(m, "duplicate")
+}
+
+func offlineQuotaExhausted(message string) bool {
+	m := strings.ToLower(message)
+	if strings.Contains(m, "quota") {
+		return strings.Contains(m, "exhaust") || strings.Contains(m, "exceed") ||
+			strings.Contains(m, "insufficient") || strings.Contains(m, "out of quota") || strings.Contains(m, "reached")
+	}
+	if strings.Contains(m, "额度") || strings.Contains(m, "配额") || strings.Contains(m, "次数") || strings.Contains(m, "任务数") {
+		return strings.Contains(m, "不足") || strings.Contains(m, "用完") || strings.Contains(m, "用尽") ||
+			strings.Contains(m, "上限") || strings.Contains(m, "超出") || strings.Contains(m, "超过")
+	}
+	return false
 }
 
 func (c *HTTPClient) checkAPIState(method, path string, httpStatus int, headers http.Header, state any, errno int, msg string, recordRisk bool) error {

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"mediahub-go/internal/domain/resources"
 )
 
 // Cloud115OfflineTaskCreator is an optional capability interface: when the injected Cloud115Client
@@ -102,12 +104,12 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 		return nil, fmt.Errorf("%w: cloud115 offline task is not supported by the injected client", ErrDependencyNotConfigured)
 	}
 	if err := s.throttle.Acquire(ctx); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, err)
 	}
 	res, err := creator.CreateOfflineTask(ctx, offlineURL, targetCID)
 	if err != nil {
 		if isRateLimitErr(err) {
-			s.throttle.RecordRateLimit(0, err.Error())
+			s.throttle.RecordRateLimit(0, "115 offline rate limited")
 		}
 		return nil, err
 	}

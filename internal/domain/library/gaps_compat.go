@@ -590,10 +590,11 @@ func (s *Service) handleGapGetAutoFill(w http.ResponseWriter, r *http.Request) {
 					ordered = append(ordered, job)
 				}
 				job["episodes"] = append(job["episodes"].([]int), row.EpisodeNumber)
-				if ep.status == gapManual || (ep.status == gapWaiting && job["status"] != "blocked") {
+				blocked := ep.status == gapManual || ep.status == gapHHKanPending
+				if blocked || (ep.status == gapWaiting && job["status"] != "blocked") {
 					job["registered"] = true
 					job["status"] = ep.status
-					if ep.status == gapManual {
+					if blocked {
 						job["status"], job["last_message"] = "blocked", ep.detail
 					}
 				}

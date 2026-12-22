@@ -51,6 +51,7 @@ type gapAutoFillRun struct {
 	tgSearch                 resources.Searcher
 	tgAmbiguousTitles        map[string]bool
 	fromTGMonitor            bool
+	hhkan                    *hhkanGapRun
 	Started                  time.Time `json:"started_at"`
 	Finished                 time.Time `json:"finished_at"`
 	DryRun                   bool      `json:"dry_run"`
@@ -60,6 +61,7 @@ type gapAutoFillRun struct {
 	Aiying                   int       `json:"aiying"`
 	HDHive                   int       `json:"hdhive"`
 	TG                       int       `json:"tg"`
+	HHKan                    int       `json:"hhkan"`
 	Waiting                  int       `json:"waiting_library"`
 	NoResource               int       `json:"no_resource"`
 	Manual                   int       `json:"manual_required"`
@@ -87,6 +89,9 @@ type gapAutoFillWorker struct {
 	tgSource          func(context.Context) (resources.Searcher, error)
 	transferTG        func(context.Context, resources.TGRelease) (map[string]any, error)
 	notify            func(context.Context, string) error
+	hhkanSource       func(context.Context) (resources.HHKanGapSearch, error)
+	transferHHKan     func(context.Context, string) (map[string]any, error)
+	hhkanIngest       func(string)
 }
 
 // AttachGapAutoFill wires the provider and notification adapters before startup.
@@ -196,6 +201,11 @@ func (s *Service) gapAutoFillDryRun(ctx context.Context, requested bool) bool {
 			return false
 		}
 	}
+	if s.autoFill.hhkanSource != nil && s.autoFill.transferHHKan != nil {
+		if search, err := s.autoFill.hhkanSource(ctx); err == nil && search != nil {
+			return false
+		}
+	}
 	order := resources.DefaultOrder
 	if router.Order != nil {
 		order = router.Order(ctx)
@@ -245,7 +255,7 @@ func (s *Service) executeGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 
 // The scheduled and manual paths hold the run slot through notification and history writes.
 func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun) {
-	progress := run.Aiying+run.HDHive+run.TG+run.Waiting+run.Manual > 0
+	progress := run.Aiying+run.HDHive+run.TG+run.HHKan+run.Waiting+run.Manual > 0
 	notify := cfg.NotifyEnabled && s.autoFill.notify != nil
 	if !progress && (!notify || run.Limit == "") {
 		return
@@ -284,8 +294,8 @@ func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	}
 	noticeCtx, cancelNotice := gapDBContext(ctx)
 	defer cancelNotice()
-	message := fmt.Sprintf("缺集巡检：检查 %d 部，爱影转存 %d 次，影巢转存 %d 次，TG 转存 %d 次，%d 集待入库，%d 集需人工核对。",
-		run.Series, run.Aiying, run.HDHive, run.TG, run.Waiting, run.Manual)
+	message := fmt.Sprintf("缺集巡检：检查 %d 部，爱影转存 %d 次，影巢转存 %d 次，TG 转存 %d 次，好好看离线 %d 次，%d 集待入库，%d 集需人工核对。",
+		run.Series, run.Aiying, run.HDHive, run.TG, run.HHKan, run.Waiting, run.Manual)
 	if run.Limit == resources.HDHive+":"+string(resources.InsufficientPoints) {
 		message += "部分资源因影巢积分不足已跳过付费解锁（仅尝试免费资源）。"
 	} else if run.Limit != "" {
@@ -358,6 +368,7 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 			idsByTitle[title] = row.SeriesID
 		}
 	}
+	s.prepareHHKanGapRun(ctx, run, rows)
 	states, err := s.gapAutoFillStates(ctx)
 	if err != nil {
 		return err
@@ -369,6 +380,11 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 	markKeys := make(map[string]bool, len(marks))
 	for _, mark := range marks {
 		markKeys[mark.ResourceKey] = true
+		if run.hhkan != nil && mark.Status != "failed" {
+			if key := resources.HHKanOfflineKey(strings.TrimPrefix(mark.ResourceKey, "hhkan:mag:")); key != "" {
+				markKeys[key] = true
+			}
+		}
 	}
 	series := make(map[string]*gapAutoFillSeries)
 	seen := make(map[gapEpisodeKey]bool, len(rows))
@@ -389,7 +405,7 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 
 	if !run.DryRun {
 		for key, state := range states {
-			if seen[key] || (state.status != gapWaiting && state.status != gapManual) {
+			if seen[key] || (state.status != gapWaiting && state.status != gapManual && state.status != gapHHKanPending) {
 				continue
 			}
 			if series[key.series] == nil {
@@ -424,7 +440,7 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 			if slices.ContainsFunc(seasonRows, func(row GapRecord) bool {
 				st := states[episodeKey(row)]
 				// Expired waits and manual states can be reconciled against the live library.
-				if !run.DryRun && (st.status == gapWaiting || st.status == gapManual) {
+				if !run.DryRun && (st.status == gapWaiting || st.status == gapManual || st.status == gapHHKanPending) {
 					return true
 				}
 				if run.halt {
@@ -537,7 +553,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 		if run.halt {
 			continue
 		}
-		if !gapCandidate(row, now) || gapManualMark(marks, row) || st.status == gapManual || st.status == gapCompleted || st.until > now.Unix() {
+		if !gapCandidate(row, now) || gapManualMark(marks, row) || st.status == gapManual || st.status == gapHHKanPending || st.status == gapCompleted || st.until > now.Unix() {
 			blockPack = true
 			continue
 		}
@@ -740,6 +756,20 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 			return nil
 		}
 	}
+	if run.hhkan != nil && run.hhkan.canSearch() {
+		allBlocked = false // The supplemental source can still find a later title.
+		reason, err := s.fillHHKanGap(ctx, cfg, run, q, ready, states, markKeys)
+		if err != nil {
+			return err
+		}
+		if reason != "" && reason != resources.NoMatch {
+			run.setHHKanIssue(reason)
+			transient = true
+			if reason.IsThrottle() && (limit == "" || usable) && run.Limit == "" {
+				run.Limit = resources.HHKan + ":" + string(reason)
+			}
+		}
+	}
 	if !usable && limit != "" {
 		run.Limit, run.halt = limit, allBlocked
 	}
@@ -747,7 +777,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 		run.Error = "部分缺集资源搜索暂不可用"
 	}
 	// Recheck promptly when a source was temporarily unavailable, even if another found no match.
-	if !searched || transient {
+	if !searched || transient || (run.hhkan != nil && !run.hhkan.canSearch()) {
 		return nil
 	}
 	hours := cfg.EndedBackoffHours

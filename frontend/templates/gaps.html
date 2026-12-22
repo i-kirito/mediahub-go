@@ -4936,7 +4936,7 @@ document.addEventListener('alpine:init', () => {
         workerRunSummary(run) {
             if (run.error) return run.error;
             if (run.dry_run) return '预演：' + run.series + ' 部剧，' + run.eligible + ' 集待核对';
-            const details = '检查 ' + run.series + ' 部 · 爱影 ' + run.aiying + ' 次 · 影巢 ' + run.hdhive + ' 次 · TG 转存 ' + (run.tg ?? 0) + ' 次 · 待入库 ' + run.waiting_library + ' 集 · 无资源 ' + run.no_resource + ' 集 · 人工 ' + run.manual_required + ' 集';
+            const details = '检查 ' + run.series + ' 部 · 爱影 ' + run.aiying + ' 次 · 影巢 ' + run.hdhive + ' 次 · TG 转存 ' + (run.tg ?? 0) + ' 次 · 好好看离线 ' + (run.hhkan ?? 0) + ' 次 · 待入库 ' + run.waiting_library + ' 集 · 无资源 ' + run.no_resource + ' 集 · 人工 ' + run.manual_required + ' 集';
             return details + (run.limit_reason ? ' · 来源触及配额或限制' : '') + (run.notice_error ? ' · 企微发送失败' : '');
         },
 
