@@ -53,9 +53,9 @@ func (f *fakeItemLinker) BuildItemURL(itemID, itemType string) string {
 		return ""
 	}
 	if itemType == "Series" || itemType == "Episode" {
-		return "https://fbz.xazz.top/tv/" + itemID
+		return "https://fbz.example.net/tv/" + itemID
 	}
-	return "https://fbz.xazz.top/movie/" + itemID
+	return "https://fbz.example.net/movie/" + itemID
 }
 
 // TestRecentActivityResolvesLegacyItemIDsAndLinks verifies the FBZ-switch
@@ -136,7 +136,7 @@ func TestRecentActivityResolvesLegacyItemIDsAndLinks(t *testing.T) {
 	if ep.SeriesID != seriesUUID || ep.SeriesName != "你好，我是警察" {
 		t.Fatalf("series identity missing: %+v", ep)
 	}
-	if ep.ItemUrl != "https://fbz.xazz.top/tv/"+seriesUUID {
+	if ep.ItemUrl != "https://fbz.example.net/tv/"+seriesUUID {
 		t.Fatalf("episode ItemUrl = %q", ep.ItemUrl)
 	}
 	if ep.PosterItemID != seriesUUID || ep.ImageTag != "tag-series" {
@@ -148,7 +148,7 @@ func TestRecentActivityResolvesLegacyItemIDsAndLinks(t *testing.T) {
 
 	// Mapped movie → movie UUID + movie URL.
 	mov := byItem[movieUUID]
-	if mov.ItemUrl != "https://fbz.xazz.top/movie/"+movieUUID {
+	if mov.ItemUrl != "https://fbz.example.net/movie/"+movieUUID {
 		t.Fatalf("movie ItemUrl = %q", mov.ItemUrl)
 	}
 	if mov.PosterItemID != movieUUID {
@@ -248,7 +248,7 @@ func TestLiveSessionsCarryItemUrl(t *testing.T) {
 	if len(payload.Data) != 2 {
 		t.Fatalf("payload = %s", rec.Body.String())
 	}
-	if payload.Data[0].ItemUrl != "https://fbz.xazz.top/tv/febb0119-d6b1-491e-b490-3c3a2cc6333a" {
+	if payload.Data[0].ItemUrl != "https://fbz.example.net/tv/febb0119-d6b1-491e-b490-3c3a2cc6333a" {
 		t.Fatalf("live ItemUrl = %q", payload.Data[0].ItemUrl)
 	}
 	if payload.Data[1].ItemUrl != "" {

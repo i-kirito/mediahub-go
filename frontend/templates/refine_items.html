@@ -1,389 +1,162 @@
 {% extends "layout.html" %}
 {% block title %}洗版管理 - MediaHub{% endblock %}
 {% block head %}
-<style id="ep-refine-v2-css">
-  .refine-card {
-    background-color: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border-radius: 22px;
-    border: 1px solid rgba(15, 23, 42, 0.06);
-    box-shadow: 0 4px 24px -8px rgba(15, 23, 42, 0.06);
-  }
-  html.dark .refine-card {
-    background-color: #1b1c21;
-    border-color: rgba(255, 255, 255, 0.055);
-    box-shadow: 0 8px 28px -12px rgba(0, 0, 0, 0.5);
-  }
-
-  .refine-kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.75rem;
-  }
-  .refine-kpi-grid #kpi-anomaly {
-    grid-column: span 2 / span 2;
-  }
-  @media (min-width: 640px) {
-    .refine-kpi-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-    .refine-kpi-grid #kpi-anomaly {
-      grid-column: auto;
-    }
-  }
-  @media (min-width: 1024px) {
-    .refine-kpi-grid {
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 0.875rem;
-    }
-    .refine-kpi-grid #kpi-anomaly {
-      grid-column: auto;
-    }
-  }
-
-  .refine-kpi-icon {
-    width: 1.9rem;
-    height: 1.9rem;
-    border-radius: 0.6rem;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 0.75rem;
-    flex-shrink: 0;
-  }
-  .refine-kpi-icon--indigo { background: rgba(99, 102, 241, 0.12); color: #6366f1; }
-  .refine-kpi-icon--purple { background: rgba(168, 85, 247, 0.12); color: #a855f7; }
-  .refine-kpi-icon--emerald { background: rgba(16, 185, 129, 0.12); color: #10b981; }
-  .refine-kpi-icon--sky { background: rgba(14, 165, 233, 0.12); color: #0ea5e9; }
-  .refine-kpi-icon--rose { background: rgba(244, 63, 94, 0.12); color: #f43f5e; }
-  html.dark .refine-kpi-icon--indigo { background: rgba(99, 102, 241, 0.18); color: #a5b4fc; }
-  html.dark .refine-kpi-icon--purple { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
-  html.dark .refine-kpi-icon--emerald { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
-  html.dark .refine-kpi-icon--sky { background: rgba(14, 165, 233, 0.18); color: #7dd3fc; }
-  html.dark .refine-kpi-icon--rose { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
-
-  .refine-kpi-track {
-    width: 100%;
-    height: 5px;
-    border-radius: 9999px;
-    margin-top: 0.7rem;
-    overflow: hidden;
-    background: rgba(148, 163, 184, 0.18);
-  }
-  html.dark .refine-kpi-track {
-    background: rgba(255, 255, 255, 0.08);
-  }
-  .refine-kpi-track--rose {
-    background: rgba(244, 63, 94, 0.15);
-  }
-  html.dark .refine-kpi-track--rose {
-    background: rgba(244, 63, 94, 0.18);
-  }
-
-  .refine-kpi {
-    border-radius: 20px;
-    border: 1px solid rgba(226, 232, 240, 0.9);
-    background: rgba(255, 255, 255, 0.96);
-    box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.05);
-    transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
-    cursor: pointer;
-    user-select: none;
-  }
-  .refine-kpi:hover {
-    transform: translateY(-2px);
-    border-color: rgba(99, 102, 241, 0.35);
-    box-shadow: 0 12px 26px -12px rgba(79, 70, 229, 0.24);
-  }
-  .refine-kpi:active { transform: scale(0.985); }
-  .refine-kpi.kpi-active {
-    border-color: #6366f1 !important;
-    box-shadow: 0 0 0 1.5px rgba(99, 102, 241, 0.28), 0 10px 24px -12px rgba(79, 70, 229, 0.3) !important;
-    background: rgba(238, 242, 255, 0.65) !important;
-  }
-  html.dark .refine-kpi {
-    background: #1b1c21;
-    border-color: rgba(255, 255, 255, 0.06);
-    box-shadow: 0 4px 18px -8px rgba(0, 0, 0, 0.48);
-  }
-  html.dark .refine-kpi:hover {
-    background: #202229;
-    border-color: rgba(129, 140, 248, 0.38);
-  }
-  html.dark .refine-kpi.kpi-active {
-    border-color: #818cf8 !important;
-    background: linear-gradient(145deg, rgba(99, 102, 241, 0.16), rgba(30, 32, 44, 0.92)) !important;
-    box-shadow: 0 0 0 1.5px rgba(129, 140, 248, 0.3), 0 10px 26px -12px rgba(99, 102, 241, 0.38) !important;
-  }
-
-  .refine-pill {
-    min-height: 30px;
-    padding: 4px 12px;
-    border-radius: 10px;
-    font-size: 12px;
-    font-weight: 700;
-    border: 1px solid transparent;
-    background: rgba(243, 244, 246, 0.95);
-    color: #4b5563;
-    transition: all 0.15s ease;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .refine-pill:hover {
-    background: rgba(229, 231, 235, 0.95);
-    color: #111827;
-  }
-  html.dark .refine-pill {
-    background: rgba(255, 255, 255, 0.055);
-    color: #9ca3af;
-    border-color: rgba(255, 255, 255, 0.04);
-  }
-  html.dark .refine-pill:hover {
-    background: rgba(255, 255, 255, 0.11);
-    color: #f3f4f6;
-  }
-  .refine-pill.active {
-    background: linear-gradient(135deg, #6366f1, #4f46e5) !important;
-    color: #ffffff !important;
-    border-color: transparent !important;
-    box-shadow: 0 4px 12px -4px rgba(79, 70, 229, 0.55);
-  }
-
-  .refine-row {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 14px 18px;
-    transition: background-color 0.16s ease;
-  }
-  @media (min-width: 640px) {
-    .refine-row {
-      flex-direction: row;
-      align-items: center;
-      gap: 16px;
-      padding: 14px 20px;
-    }
-  }
-  .refine-row:hover {
-    background-color: rgba(248, 250, 252, 0.95);
-  }
-  html.dark .refine-row:hover {
-    background-color: rgba(255, 255, 255, 0.032);
-  }
-
-  .refine-poster {
-    width: 48px;
-    height: 70px;
-    border-radius: 11px;
-    object-fit: cover;
-    background: rgba(148, 163, 184, 0.14);
-    border: 1px solid rgba(15, 23, 42, 0.08);
-    box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.25);
-    flex-shrink: 0;
-    transition: transform 0.2s ease;
-  }
-  html.dark .refine-poster {
-    border-color: rgba(255, 255, 255, 0.08);
-    box-shadow: 0 6px 14px -4px rgba(0, 0, 0, 0.55);
-  }
-  .refine-row:hover .refine-poster {
-    transform: scale(1.03);
-  }
-
-  .refine-row-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-shrink: 0;
-    padding-left: 62px;
-  }
-  @media (min-width: 640px) {
-    .refine-row-actions {
-      justify-content: flex-end;
-      padding-left: 0;
-    }
-  }
-
-  .refine-score-box {
-    width: 66px;
-    padding: 6px 4px;
-    border-radius: 12px;
-    border: 1px solid transparent;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-  .refine-score-box--rose    { background: #fff1f2; border-color: rgba(244,63,94,0.22); color: #e11d48; }
-  .refine-score-box--amber   { background: #fffbeb; border-color: rgba(245,158,11,0.24); color: #d97706; }
-  .refine-score-box--indigo  { background: #eef2ff; border-color: rgba(99,102,241,0.22); color: #4f46e5; }
-  .refine-score-box--emerald { background: #ecfdf5; border-color: rgba(16,185,129,0.22); color: #059669; }
-  html.dark .refine-score-box--rose    { background: rgba(244,63,94,0.14); border-color: rgba(244,63,94,0.28); color: #fda4af; }
-  html.dark .refine-score-box--amber   { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.28); color: #fcd34d; }
-  html.dark .refine-score-box--indigo  { background: rgba(99,102,241,0.16); border-color: rgba(99,102,241,0.3); color: #c7d2fe; }
-  html.dark .refine-score-box--emerald { background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.28); color: #6ee7b7; }
-
-  .refine-upgrade-btn {
-    height: 36px;
-    padding: 0 15px;
-    border-radius: 11px;
-    font-size: 12px;
-    font-weight: 700;
-    color: #ffffff;
-    background: linear-gradient(135deg, #6366f1, #4f46e5);
-    box-shadow: 0 4px 14px -4px rgba(79, 70, 229, 0.5);
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-    transition: transform 0.14s ease, filter 0.16s ease, box-shadow 0.16s ease;
-  }
-  .refine-upgrade-btn:hover {
-    filter: brightness(1.08);
-    box-shadow: 0 6px 18px -4px rgba(99, 102, 241, 0.6);
-  }
-  .refine-upgrade-btn:active {
-    transform: scale(0.96);
-  }
-</style>
+<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261222-v4">
+<link rel="stylesheet" href="/static/css/refine-bento.css?v={{ asset_version }}-20261222-v4">
 {% endblock %}
 
 {% block content %}
-<div class="w-full max-w-[1800px] mx-auto p-4 md:p-8 pb-24 space-y-5">
+<div class="rf-page w-full ra-page-shell mx-auto py-4 pb-32 px-4 sm:px-6 md:px-8 space-y-4">
 
-  <!-- 顶部工作区 Header（统一 MediaHub Apple 极简风 + 侧边栏蓝紫品牌色） -->
-  <div class="refine-card p-5 md:p-6 flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4">
+  <!-- 1. 顶部工作区头部卡（基于独立容器自适应） -->
+  <div class="rf-header-shell">
+  <header class="rf-header">
     <div class="flex items-center gap-3.5 min-w-0">
-      <div class="w-12 h-12 rounded-[14px] bg-gradient-to-br from-indigo-500 to-blue-600 text-white flex items-center justify-center text-xl shadow-lg shadow-indigo-500/25 shrink-0">
+      <div class="ra-brand-badge ra-brand-badge--refine">
         <i class="fa-solid fa-wand-magic-sparkles"></i>
       </div>
       <div class="min-w-0">
         <div class="flex items-center gap-2.5 flex-wrap">
-          <h1 class="text-xl md:text-[22px] font-black tracking-tight text-gray-900 dark:text-white">洗版管理</h1>
-          <span id="headerTotalBadge" class="rf-badge rf-badge--indigo tabular-nums">已索引 - 部</span>
+          <h1 class="text-lg md:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">洗版管理</h1>
+          <span id="headerTotalBadge" class="ra-status-pill ra-status-pill--auto font-mono">已索引 - 部</span>
         </div>
-        <p class="text-[12px] text-gray-500 dark:text-gray-400 mt-1 font-medium">全景评估媒体画质规格，一键检索高清片源并转存升级</p>
+        <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">全景评估媒体画质规格 · 一键检索高清片源并转存升级</p>
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center gap-2 w-full xl:w-auto justify-start">
+    <div class="rf-header-actions">
       {% set refine_tab = 'items' %}
       {% include 'refine_tabs.html' %}
       <button id="btnReScan" type="button" onclick="ScanManager.start()"
-              class="refine-upgrade-btn !h-10 !px-4 !text-[13px]">
-        <i class="fa-solid fa-rotate"></i>
+              class="ra-head-btn ra-head-btn--primary">
+        <i class="fa-solid fa-rotate text-xs"></i>
         <span>重新扫描</span>
       </button>
     </div>
+  </header>
   </div>
 
   <!-- 扫描进度条容器（由 ScanManager 控制显隐） -->
   <div id="scan-progress" class="hidden"></div>
 
-  <!-- 5 格交互式 KPI 统计卡片（桌面单行 5 列自适应，点击联动筛选） -->
-  <div class="refine-kpi-grid">
-    <div id="kpi-total" class="refine-kpi p-4" onclick="applyKpiFilter('reset')">
-      <div class="flex items-center justify-between gap-2 mb-2">
-        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400 truncate">媒体总量</span>
-        <span class="refine-kpi-icon refine-kpi-icon--indigo"><i class="fa-solid fa-layer-group"></i></span>
+  <!-- 2. 5 列可点击 Bento 指标速览卡（基于独立容器自适应） -->
+  <div class="rf-kpi-shell">
+  <section class="rf-kpi-grid" aria-label="画质分布概览">
+    <button id="kpi-total" type="button" class="ra-kpi-card" onclick="applyKpiFilter('reset')">
+      <div class="ra-kpi-top">
+        <span class="ra-kpi-label">媒体总量</span>
+        <span class="ra-kpi-icon ra-kpi-icon--indigo"><i class="fa-solid fa-layer-group"></i></span>
       </div>
-      <div class="flex items-baseline justify-between gap-2">
-        <span id="totalCount" class="text-2xl font-black text-gray-900 dark:text-white tabular-nums">-</span>
-        <span id="totalCountPct" class="text-[11px] font-bold text-indigo-500 tabular-nums">100%</span>
+      <div class="ra-kpi-bottom">
+        <span id="totalCount" class="ra-kpi-val">-</span>
+        <span id="totalCountPct" class="ra-kpi-sub text-indigo-500 font-mono">100%</span>
       </div>
-      <div class="refine-kpi-track">
+      <div class="rf-kpi-track">
         <div id="totalCountBar" class="h-full bg-indigo-500 rounded-full transition-all duration-500" style="width:0%"></div>
       </div>
-    </div>
+    </button>
 
-    <div id="kpi-4k" class="refine-kpi p-4" onclick="applyKpiFilter('4k')">
-      <div class="flex items-center justify-between gap-2 mb-2">
-        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400 truncate">4K 超高清</span>
-        <span class="refine-kpi-icon refine-kpi-icon--purple"><i class="fa-solid fa-tv"></i></span>
+    <button id="kpi-4k" type="button" class="ra-kpi-card" onclick="applyKpiFilter('4k')">
+      <div class="ra-kpi-top">
+        <span class="ra-kpi-label">4K 超高清</span>
+        <span class="ra-kpi-icon ra-kpi-icon--purple"><i class="fa-solid fa-tv"></i></span>
       </div>
-      <div class="flex items-baseline justify-between gap-2">
-        <span id="res4k" class="text-2xl font-black text-gray-900 dark:text-white tabular-nums">-</span>
-        <span id="res4kPct" class="text-[11px] font-bold text-purple-500 tabular-nums">0%</span>
+      <div class="ra-kpi-bottom">
+        <span id="res4k" class="ra-kpi-val">-</span>
+        <span id="res4kPct" class="ra-kpi-sub text-purple-500 font-mono">0%</span>
       </div>
-      <div class="refine-kpi-track">
+      <div class="rf-kpi-track">
         <div id="res4kBar" class="h-full bg-purple-500 rounded-full transition-all duration-500" style="width:0%"></div>
       </div>
-    </div>
+    </button>
 
-    <div id="kpi-hevc" class="refine-kpi p-4" onclick="applyKpiFilter('hevc')">
-      <div class="flex items-center justify-between gap-2 mb-2">
-        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400 truncate">HEVC 编码</span>
-        <span class="refine-kpi-icon refine-kpi-icon--emerald"><i class="fa-solid fa-file-video"></i></span>
+    <button id="kpi-hevc" type="button" class="ra-kpi-card" onclick="applyKpiFilter('hevc')">
+      <div class="ra-kpi-top">
+        <span class="ra-kpi-label">HEVC 编码</span>
+        <span class="ra-kpi-icon ra-kpi-icon--emerald"><i class="fa-solid fa-file-video"></i></span>
       </div>
-      <div class="flex items-baseline justify-between gap-2">
-        <span id="codecHevc" class="text-2xl font-black text-gray-900 dark:text-white tabular-nums">-</span>
-        <span id="codecHevcPct" class="text-[11px] font-bold text-emerald-500 tabular-nums">0%</span>
+      <div class="ra-kpi-bottom">
+        <span id="codecHevc" class="ra-kpi-val">-</span>
+        <span id="codecHevcPct" class="ra-kpi-sub text-emerald-500 font-mono">0%</span>
       </div>
-      <div class="refine-kpi-track">
+      <div class="rf-kpi-track">
         <div id="codecHevcBar" class="h-full bg-emerald-500 rounded-full transition-all duration-500" style="width:0%"></div>
       </div>
-    </div>
+    </button>
 
-    <div id="kpi-sdr" class="refine-kpi p-4" onclick="applyKpiFilter('sdr')">
-      <div class="flex items-center justify-between gap-2 mb-2">
-        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400 truncate">SDR 动态范围</span>
-        <span class="refine-kpi-icon refine-kpi-icon--sky"><i class="fa-solid fa-sun"></i></span>
+    <button id="kpi-sdr" type="button" class="ra-kpi-card" onclick="applyKpiFilter('sdr')">
+      <div class="ra-kpi-top">
+        <span class="ra-kpi-label">SDR 动态范围</span>
+        <span class="ra-kpi-icon ra-kpi-icon--sky"><i class="fa-solid fa-sun"></i></span>
       </div>
-      <div class="flex items-baseline justify-between gap-2">
-        <span id="hdrSdr" class="text-2xl font-black text-gray-900 dark:text-white tabular-nums">-</span>
-        <span id="hdrSdrPct" class="text-[11px] font-bold text-sky-500 tabular-nums">0%</span>
+      <div class="ra-kpi-bottom">
+        <span id="hdrSdr" class="ra-kpi-val">-</span>
+        <span id="hdrSdrPct" class="ra-kpi-sub text-sky-500 font-mono">0%</span>
       </div>
-      <div class="refine-kpi-track">
+      <div class="rf-kpi-track">
         <div id="hdrSdrBar" class="h-full bg-sky-500 rounded-full transition-all duration-500" style="width:0%"></div>
       </div>
-    </div>
+    </button>
 
-    <div id="kpi-anomaly" class="refine-kpi p-4" onclick="applyKpiFilter('anomaly')">
-      <div class="flex items-center justify-between gap-2 mb-2">
-        <span class="text-[11px] font-bold text-rose-500 dark:text-rose-400 truncate">异常 / 待探测</span>
-        <span class="refine-kpi-icon refine-kpi-icon--rose"><i class="fa-solid fa-triangle-exclamation"></i></span>
+    <button id="kpi-anomaly" type="button" class="ra-kpi-card ra-kpi-card--danger" onclick="applyKpiFilter('anomaly')">
+      <div class="ra-kpi-top">
+        <span class="ra-kpi-label">异常 / 待探测</span>
+        <span class="ra-kpi-icon ra-kpi-icon--rose"><i class="fa-solid fa-triangle-exclamation"></i></span>
       </div>
-      <div class="flex items-baseline justify-between gap-2">
-        <span id="totalAnomaly" class="text-2xl font-black text-rose-500 dark:text-rose-400 tabular-nums">-</span>
-        <span id="totalAnomalyPct" class="text-[11px] font-bold text-rose-500 tabular-nums">0%</span>
+      <div class="ra-kpi-bottom">
+        <span id="totalAnomaly" class="ra-kpi-val ra-kpi-val--rose">-</span>
+        <span id="totalAnomalyPct" class="ra-kpi-sub text-rose-500 font-mono">0%</span>
       </div>
-      <div class="refine-kpi-track refine-kpi-track--rose">
+      <div class="rf-kpi-track rf-kpi-track--rose">
         <div id="totalAnomalyBar" class="h-full bg-rose-500 rounded-full transition-all duration-500" style="width:0%"></div>
       </div>
-    </div>
+    </button>
+  </section>
   </div>
 
-  <!-- 检索与筛选工具卡 -->
-  <div class="refine-card p-4 md:p-5 space-y-3">
-    <div class="flex flex-col md:flex-row items-stretch md:items-center gap-3">
-      <div class="relative flex-1">
-        <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-gray-400"></i>
-        <input id="refineSearchInput" type="text" placeholder="搜索片名、剧名或文件路径..."
-               class="w-full h-10 pl-9 pr-9 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] border border-gray-200/70 dark:border-white/5 text-[13px] font-medium text-gray-800 dark:text-white placeholder-gray-400 outline-none focus:ring-2 focus:ring-indigo-500/50 transition"
-               oninput="onRefineSearchInput(this.value)"
-               onkeydown="if(event.key==='Enter'){clearTimeout(_searchTimer);filterState.search=this.value.trim();currentPage=1;loadItems();}">
-        <button id="refineSearchClear" type="button" onclick="clearRefineSearch()" class="hidden absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 flex items-center justify-center">
-          <i class="fa-solid fa-xmark text-xs"></i>
-        </button>
-      </div>
+  <!-- 3. 吸顶检索与规格筛选工具栏（基于容器宽度自适应） -->
+  <div class="rf-toolbar">
+    <div class="rf-toolbar-top">
+      <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 min-w-0">
+        <div class="relative flex-1 sm:max-w-sm">
+          <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none"></i>
+          <input id="refineSearchInput" type="text" placeholder="搜索片名、剧名或文件路径..."
+                 class="ra-search-input"
+                 oninput="onRefineSearchInput(this.value)"
+                 onkeydown="if(event.key==='Enter'){clearTimeout(_searchTimer);filterState.search=this.value.trim();currentPage=1;loadItems();}">
+          <button id="refineSearchClear" type="button" onclick="clearRefineSearch()" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-indigo-500 transition-colors">
+            <i class="fa-solid fa-circle-xmark text-xs"></i>
+          </button>
+        </div>
 
-      <div class="flex items-center gap-2 shrink-0">
-        <select id="sortOrder" onchange="currentPage=1;loadItems()"
-                class="h-10 px-3 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] border border-gray-200/70 dark:border-white/5 text-[12px] font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-indigo-500/50">
+        <select id="sortOrder" onchange="currentPage=1;loadItems()" class="ra-select">
           <option value="asc">评分 ↑ 低→高（优先洗版）</option>
           <option value="desc">评分 ↓ 高→低</option>
         </select>
-        <button id="btnResetFilters" type="button" onclick="resetAllFilters()" class="hidden h-10 px-3 rounded-xl text-[12px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition inline-flex items-center gap-1.5">
-          <i class="fa-solid fa-rotate-left text-[11px]"></i>重置
+
+        <button id="btnResetFilters" type="button" onclick="resetAllFilters()" class="hidden ra-act-btn ra-act-btn--violet !h-[36px] !px-3">
+          <i class="fa-solid fa-rotate-left text-[11px]"></i>重置筛选
         </button>
+      </div>
+
+      <div class="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+        <span id="pageInfoTop" class="text-[11.5px] font-bold text-gray-400 font-mono whitespace-nowrap">加载中...</span>
+        <div class="ra-mode-seg" role="group" aria-label="视图切换">
+          <button id="btnViewCard" type="button" onclick="setRefineViewMode('card')" class="ra-mode-btn is-active-request !h-7 !px-2.5 !text-[11.5px]">
+            <i class="fa-solid fa-grip text-[11px]"></i><span>卡片</span>
+          </button>
+          <button id="btnViewList" type="button" onclick="setRefineViewMode('list')" class="ra-mode-btn !h-7 !px-2.5 !text-[11.5px]">
+            <i class="fa-solid fa-list text-[11px]"></i><span>列表</span>
+          </button>
+        </div>
       </div>
     </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-2.5 pt-2 border-t border-gray-100 dark:border-white/5">
-      <div class="flex items-center gap-2 flex-wrap">
-        <span class="w-12 shrink-0 text-[11px] font-bold text-gray-400 dark:text-gray-500">分辨率</span>
+    <div class="rf-toolbar-divider"></div>
+
+    <div class="rf-filter-grid">
+      <div class="rf-filter-group">
+        <span class="rf-filter-label">分辨率</span>
         <button type="button" class="refine-pill active" data-group="resolution" data-value="" onclick="setTagFilter(this)">全部</button>
         <button type="button" class="refine-pill" data-group="resolution" data-value="4k" onclick="setTagFilter(this)">4K</button>
         <button type="button" class="refine-pill" data-group="resolution" data-value="1080" onclick="setTagFilter(this)">1080p</button>
@@ -391,16 +164,16 @@
         <button type="button" class="refine-pill" data-group="resolution" data-value="other" onclick="setTagFilter(this)">其他</button>
       </div>
 
-      <div class="flex items-center gap-2 flex-wrap">
-        <span class="w-12 shrink-0 text-[11px] font-bold text-gray-400 dark:text-gray-500">编码</span>
+      <div class="rf-filter-group">
+        <span class="rf-filter-label">编码</span>
         <button type="button" class="refine-pill active" data-group="codec" data-value="" onclick="setTagFilter(this)">全部</button>
         <button type="button" class="refine-pill" data-group="codec" data-value="hevc" onclick="setTagFilter(this)">HEVC</button>
         <button type="button" class="refine-pill" data-group="codec" data-value="avc" onclick="setTagFilter(this)">H.264</button>
         <button type="button" class="refine-pill" data-group="codec" data-value="av1" onclick="setTagFilter(this)">AV1</button>
       </div>
 
-      <div class="flex items-center gap-2 flex-wrap">
-        <span class="w-12 shrink-0 text-[11px] font-bold text-gray-400 dark:text-gray-500">HDR</span>
+      <div class="rf-filter-group">
+        <span class="rf-filter-label">HDR</span>
         <button type="button" class="refine-pill active" data-group="hdr" data-value="" onclick="setTagFilter(this)">全部</button>
         <button type="button" class="refine-pill" data-group="hdr" data-value="sdr" onclick="setTagFilter(this)">SDR</button>
         <button type="button" class="refine-pill" data-group="hdr" data-value="hdr" onclick="setTagFilter(this)">HDR</button>
@@ -408,66 +181,54 @@
         <button type="button" class="refine-pill" data-group="hdr" data-value="hdr10" onclick="setTagFilter(this)">HDR10</button>
       </div>
 
-      <div class="flex items-center gap-2 flex-wrap">
-        <span class="w-12 shrink-0 text-[11px] font-bold text-gray-400 dark:text-gray-500">状态</span>
+      <div class="rf-filter-group">
+        <span class="rf-filter-label">状态</span>
         <button type="button" class="refine-pill active" data-group="anomaly" data-value="" onclick="setTagFilter(this)">全部</button>
         <button type="button" class="refine-pill" data-group="anomaly" data-value="no" onclick="setTagFilter(this)">正常已探测</button>
         <button type="button" class="refine-pill" data-group="anomaly" data-value="yes" onclick="setTagFilter(this)">
-          <i class="fa-solid fa-triangle-exclamation text-[10px] mr-1"></i>仅看异常
+          <i class="fa-solid fa-triangle-exclamation text-[10px]"></i>仅看异常
         </button>
       </div>
     </div>
   </div>
 
-  <!-- 列表主容器 -->
-  <div class="refine-card overflow-hidden">
-    <div class="px-5 py-3.5 border-b border-gray-100 dark:border-white/5 bg-gray-50/60 dark:bg-black/10 flex items-center justify-between gap-3">
-      <div class="flex items-center gap-2">
-        <span class="w-1.5 h-4 rounded-full bg-indigo-500"></span>
-        <span class="text-[13px] font-bold text-gray-800 dark:text-gray-100">媒体画质明细</span>
-      </div>
-      <span id="pageInfoTop" class="text-[12px] font-bold text-gray-400 tabular-nums">加载中...</span>
-    </div>
+  <!-- 4. 加载态 + Bento 3 列卡片 / 列表主容器 -->
+  <div id="items-loading" class="apple-card text-center py-16 text-gray-400 hidden">
+    <i class="fa-solid fa-circle-notch fa-spin text-2xl mb-2.5 text-indigo-500"></i>
+    <p class="text-xs font-bold">正在加载媒体画质数据...</p>
+  </div>
 
-    <div id="items-loading" class="text-center py-16 text-gray-400 hidden">
-      <i class="fa-solid fa-circle-notch fa-spin text-2xl mb-2.5 text-indigo-500"></i>
-      <p class="text-xs font-bold">正在加载媒体画质数据...</p>
-    </div>
+  <div id="itemsList" class="rf-cards-shell">
+    <div class="apple-card p-12 text-center text-gray-400 text-sm">正在加载...</div>
+  </div>
 
-    <div id="itemsList" class="divide-y divide-gray-100 dark:divide-white/5">
-      <div class="p-12 text-center text-gray-400 text-sm">正在加载...</div>
-    </div>
-
-    <!-- 底部分页 -->
-    <div class="px-5 py-3.5 border-t border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-black/10 flex flex-col sm:flex-row items-center justify-between gap-3">
-      <div id="pageInfo2" class="text-[12px] font-bold text-gray-500 dark:text-gray-400 tabular-nums">第 1 页</div>
-      <div class="flex items-center gap-2">
-        <button id="prevBtn" type="button" onclick="changePage(-1)" disabled
-                class="h-9 px-4 rounded-xl text-[12px] font-bold text-gray-600 dark:text-gray-300 bg-white dark:bg-[#2C2C2E] border border-gray-200/80 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-[#3A3A3C] transition disabled:opacity-40 disabled:cursor-not-allowed">
-          <i class="fa-solid fa-chevron-left mr-1 text-[10px]"></i>上一页
-        </button>
-        <button id="nextBtn" type="button" onclick="changePage(1)" disabled
-                class="h-9 px-4 rounded-xl text-[12px] font-bold text-gray-600 dark:text-gray-300 bg-white dark:bg-[#2C2C2E] border border-gray-200/80 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-[#3A3A3C] transition disabled:opacity-40 disabled:cursor-not-allowed">
-          下一页<i class="fa-solid fa-chevron-right ml-1 text-[10px]"></i>
-        </button>
-      </div>
+  <!-- 5. Bento 底部分页卡（对齐工单大厅 .ra-pager-card） -->
+  <div class="apple-card ra-pager-card flex flex-col sm:flex-row items-center justify-between gap-3">
+    <div id="pageInfo2" class="text-xs font-bold text-gray-500 dark:text-gray-400 font-mono">第 1 页</div>
+    <div class="flex items-center gap-2">
+      <button id="prevBtn" type="button" onclick="changePage(-1)" disabled class="ra-act-btn ra-act-btn--slate">
+        <i class="fa-solid fa-chevron-left text-[10px]"></i>上一页
+      </button>
+      <button id="nextBtn" type="button" onclick="changePage(1)" disabled class="ra-act-btn ra-act-btn--solid-indigo">
+        下一页<i class="fa-solid fa-chevron-right text-[10px]"></i>
+      </button>
     </div>
   </div>
 </div>
 
-<!-- 洗版高清片源搜索 Modal -->
+<!-- 洗版高清片源搜索 Modal（对齐工单大厅 .ra-modal-panel） -->
 <div id="search-modal" class="fixed inset-0 hidden opacity-0 transition-opacity duration-200" style="z-index: 120;">
-  <div class="rf-modal-backdrop" onclick="closeSearchModal()"></div>
-  <div id="search-modal-container" class="rf-modal-shell absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-3xl rounded-[24px] overflow-hidden flex flex-col transform scale-95 transition-transform duration-200">
-    <div class="rf-modal-header px-5 py-4 border-b flex justify-between items-center shrink-0 gap-3">
+  <div class="ra-modal-backdrop" onclick="closeSearchModal()"></div>
+  <div id="search-modal-container" class="ra-modal-panel absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95%] max-w-3xl max-h-[86vh] transform scale-95 transition-transform duration-200">
+    <div class="ra-modal-head">
       <div class="min-w-0">
-        <h3 class="font-black text-[16px] text-gray-900 dark:text-white flex items-center gap-2 truncate">
+        <h3 class="font-extrabold text-[15px] text-gray-900 dark:text-white flex items-center gap-2 truncate">
           <i class="fa-solid fa-wand-magic-sparkles text-indigo-500"></i>
           <span id="search-modal-title" class="truncate">搜索高清片源</span>
         </h3>
-        <p id="search-modal-subtitle" class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate"></p>
+        <p id="search-modal-subtitle" class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate font-mono"></p>
       </div>
-      <button type="button" onclick="closeSearchModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] text-gray-400 hover:text-rose-500 transition flex items-center justify-center shrink-0">
+      <button type="button" onclick="closeSearchModal()" class="ra-modal-close shrink-0" aria-label="关闭">
         <i class="fa-solid fa-xmark text-sm"></i>
       </button>
     </div>
@@ -501,6 +262,9 @@
   let _allResults = [];
   let _currentEmbyId = '';
   let _panFilter = 'all'; // 'all' | '115' | 'other'
+  let _viewMode = (function() {
+    try { return localStorage.getItem('mh_refine_view') === 'list' ? 'list' : 'card'; } catch (e) { return 'card'; }
+  })();
   const _searchCache = new Map();
   const SEARCH_CACHE_TTL = 60 * 60 * 1000;
   window._resultData = [];
@@ -513,6 +277,20 @@
     try { return JSON.parse(text); } catch (e) {
       throw new Error(`服务器返回异常 (${resp.status}): ${text.slice(0, 160)}`);
     }
+  }
+
+  function setRefineViewMode(mode) {
+    _viewMode = mode === 'list' ? 'list' : 'card';
+    try { localStorage.setItem('mh_refine_view', _viewMode); } catch (e) {}
+    syncViewButtons();
+    renderCurrentItems();
+  }
+
+  function syncViewButtons() {
+    const cardBtn = document.getElementById('btnViewCard');
+    const listBtn = document.getElementById('btnViewList');
+    if (cardBtn) cardBtn.classList.toggle('is-active-request', _viewMode === 'card');
+    if (listBtn) listBtn.classList.toggle('is-active-request', _viewMode === 'list');
   }
 
   document.addEventListener('DOMContentLoaded', async () => {
@@ -535,6 +313,7 @@
       if (input) input.value = searchName;
       document.getElementById('refineSearchClear')?.classList.remove('hidden');
     }
+    syncViewButtons();
     syncFilterUI();
     loadItems();
   });
@@ -611,11 +390,17 @@
     const hasFilter = Boolean(filterState.resolution || filterState.codec || filterState.hdr || filterState.anomaly || filterState.search);
     document.getElementById('btnResetFilters')?.classList.toggle('hidden', !hasFilter);
 
-    document.getElementById('kpi-total')?.classList.toggle('kpi-active', !hasFilter);
-    document.getElementById('kpi-4k')?.classList.toggle('kpi-active', filterState.resolution === '4k');
-    document.getElementById('kpi-hevc')?.classList.toggle('kpi-active', filterState.codec === 'hevc');
-    document.getElementById('kpi-sdr')?.classList.toggle('kpi-active', filterState.hdr === 'sdr');
-    document.getElementById('kpi-anomaly')?.classList.toggle('kpi-active', filterState.anomaly === 'yes');
+    const setKpi = (id, on) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.toggle('is-active', on);
+      el.classList.toggle('kpi-active', on);
+    };
+    setKpi('kpi-total', !hasFilter);
+    setKpi('kpi-4k', filterState.resolution === '4k');
+    setKpi('kpi-hevc', filterState.codec === 'hevc');
+    setKpi('kpi-sdr', filterState.hdr === 'sdr');
+    setKpi('kpi-anomaly', filterState.anomaly === 'yes');
   }
 
   function formatCount(value) {
@@ -661,6 +446,140 @@
       }
     }
     return rawName;
+  }
+
+  function scoreInfo(score) {
+    if (score <= 30) return { pill: 'rf-score-pill--rose', bar: '#e11d48', label: '需洗版' };
+    if (score <= 60) return { pill: 'rf-score-pill--amber', bar: '#d97706', label: '偏低' };
+    if (score <= 95) return { pill: 'rf-score-pill--indigo', bar: '#4f46e5', label: '良好' };
+    return { pill: 'rf-score-pill--emerald', bar: '#059669', label: '顶级' };
+  }
+
+  function renderCurrentItems() {
+    const listEl = document.getElementById('itemsList');
+    if (!listEl) return;
+    const items = window._rowItems || [];
+    if (!items.length) {
+      listEl.innerHTML = `
+        <div class="apple-card py-16 px-6 text-center text-gray-400">
+          <div class="w-14 h-14 rounded-2xl bg-gray-100 dark:bg-white/5 flex items-center justify-center mx-auto mb-3.5">
+            <i class="fa-solid fa-film text-2xl opacity-50"></i>
+          </div>
+          <p class="text-sm font-extrabold text-gray-700 dark:text-gray-200">当前筛选条件下没有匹配媒体</p>
+          <p class="text-xs text-gray-400 mt-1">试试清空关键词或点击工具栏重置筛选</p>
+        </div>`;
+      return;
+    }
+
+    if (_viewMode === 'list') {
+      listEl.innerHTML = `<div class="rf-list-wrap">${items.map((item, idx) => renderListRow(item, idx)).join('')}</div>`;
+    } else {
+      listEl.innerHTML = `<div class="rf-cards-grid">${items.map((item, idx) => renderBentoCard(item, idx)).join('')}</div>`;
+    }
+  }
+
+  function extractItemMeta(item) {
+    const score = Number(item.quality_score || 0);
+    const sm = scoreInfo(score);
+    const safeName = escapeHtml(item.name || '未命名');
+    const rawPath = String(item.path || '');
+    const libLabel = String(item.library_name || (rawPath.includes('/') ? rawPath.split('/')[0] : '')).trim();
+    const safePath = escapeHtml(rawPath || libLabel);
+    const mediaTypeLabel = String(item.media_type || '').toLowerCase() === 'episode' ? 'TV' : 'MOVIE';
+    const posterUrl = item.emby_id ? `/api/library/image/${encodeURIComponent(item.emby_id)}?w=240&q=78` : '/static/img/logo-app-320.png';
+    const embyUrl = (window.EmbyLinks && window.EmbyLinks.base && item.emby_id)
+      ? window.EmbyLinks.item(item.emby_id, embyServerId)
+      : '';
+    const br = formatBitrate(item.bitrate);
+    const specs = [
+      badgeRes(item.resolution),
+      badgeCodec(item.video_codec),
+      badgeHdr(item.video_range),
+      item.audio_codec ? `<span class="rf-badge rf-badge--neutral uppercase">${escapeHtml(item.audio_codec)}</span>` : '',
+      item.size_bytes > 0 ? `<span class="rf-badge rf-badge--neutral font-mono">${formatBytes(item.size_bytes)}</span>` : '',
+      br ? `<span class="rf-badge rf-badge--neutral font-mono">${br}</span>` : '',
+    ].filter(Boolean).join('');
+    return { score, sm, safeName, libLabel, safePath, mediaTypeLabel, posterUrl, embyUrl, specs };
+  }
+
+  function renderBentoCard(item, idx) {
+    const m = extractItemMeta(item);
+    const scorePct = Math.min(100, Math.max(4, Math.round(m.score)));
+    const posterTag = m.embyUrl
+      ? `<a href="${m.embyUrl}" target="_blank" rel="noopener" class="ra-poster-link"><img src="${m.posterUrl}" alt="" loading="lazy" class="ra-poster-img" onerror="this.onerror=null;this.src='/static/img/logo-app-320.png';"></a>`
+      : `<div class="ra-poster-link"><img src="${m.posterUrl}" alt="" loading="lazy" class="ra-poster-img" onerror="this.onerror=null;this.src='/static/img/logo-app-320.png';"></div>`;
+
+    return `
+      <article class="pulse-list-row ${item.is_anomaly ? 'is-overdue' : ''}">
+        <div class="ep-card-body">
+          <div class="request-poster-column">${posterTag}</div>
+          <div class="flex-1 min-w-0">
+            <div class="ra-title-row">
+              <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                <h3 class="ra-card-title" title="${m.safeName}">${m.safeName}</h3>
+                ${m.embyUrl ? `<a href="${m.embyUrl}" target="_blank" rel="noopener" class="ra-micro-link ra-micro-link--tmdb" title="在媒体库中打开"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>` : ''}
+              </div>
+              <span class="rf-score-pill ${m.sm.pill}">${m.score} 分 · ${m.sm.label}</span>
+            </div>
+
+            <div class="ep-meta-ribbon">
+              <span class="ra-type-chip">${m.mediaTypeLabel}</span>
+              ${m.libLabel ? `<span class="ra-tag-chip ra-tag-chip--indigo">${escapeHtml(m.libLabel)}</span>` : ''}
+              ${item.is_anomaly ? '<span class="ra-tag-chip ra-tag-chip--amber"><i class="fa-solid fa-triangle-exclamation text-[9px]"></i>待探测</span>' : ''}
+            </div>
+
+            <div class="ep-status-stack">
+              <div class="ra-pipeline-box !gap-1.5">${m.specs}</div>
+              ${m.safePath ? `<div class="text-[10.5px] text-gray-400 dark:text-gray-500 font-mono truncate" title="${m.safePath}">${m.safePath}</div>` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div class="request-card-footer">
+          <div class="ep-footer-left">
+            <div class="rf-score-meter" title="画质综合评分 ${m.score}/100">
+              <div class="rf-score-bar-track">
+                <div class="rf-score-bar-fill" style="width:${scorePct}%;background:${m.sm.bar}"></div>
+              </div>
+              <span class="request-created-at">${m.score}/100</span>
+            </div>
+          </div>
+          <div class="request-footer-actions">
+            <button type="button" onclick="openUpgradeByIndex(${idx})" class="ra-act-btn ra-act-btn--solid-indigo">
+              <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>洗版搜片
+            </button>
+          </div>
+        </div>
+      </article>`;
+  }
+
+  function renderListRow(item, idx) {
+    const m = extractItemMeta(item);
+    return `
+      <div class="rf-list-row">
+        <div class="flex items-center gap-3.5 flex-1 min-w-0">
+          <img src="${m.posterUrl}" alt="" loading="lazy" class="rf-list-poster"
+               onerror="this.onerror=null;this.src='/static/img/logo-app-320.png';">
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="font-extrabold text-[14px] text-gray-900 dark:text-white truncate max-w-full">${m.safeName}</span>
+              <span class="ra-type-chip">${m.mediaTypeLabel}</span>
+              ${m.libLabel ? `<span class="ra-tag-chip ra-tag-chip--indigo">${escapeHtml(m.libLabel)}</span>` : ''}
+              ${item.is_anomaly ? '<span class="ra-tag-chip ra-tag-chip--amber"><i class="fa-solid fa-triangle-exclamation text-[9px]"></i>待探测</span>' : ''}
+              ${m.embyUrl ? `<a href="${m.embyUrl}" target="_blank" rel="noopener" class="ra-micro-link ra-micro-link--tmdb" title="在媒体库中打开"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>` : ''}
+            </div>
+            <div class="flex items-center gap-1.5 mt-1.5 flex-wrap">${m.specs}</div>
+            ${m.safePath ? `<div class="text-[10.5px] text-gray-400 dark:text-gray-500 mt-1 truncate font-mono" title="${m.safePath}">${m.safePath}</div>` : ''}
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-14 sm:pl-0">
+          <span class="rf-score-pill ${m.sm.pill}">${m.score} 分 · ${m.sm.label}</span>
+          <button type="button" onclick="openUpgradeByIndex(${idx})" class="ra-act-btn ra-act-btn--solid-indigo">
+            <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>洗版搜片
+          </button>
+        </div>
+      </div>`;
   }
 
   async function loadItems() {
@@ -715,90 +634,10 @@
       document.getElementById('nextBtn').disabled = currentPage >= maxPage;
 
       window._rowItems = items;
-
-      if (!items.length) {
-        listEl.innerHTML = `
-          <div class="py-16 px-6 text-center text-gray-400">
-            <div class="w-12 h-12 rounded-2xl bg-gray-100 dark:bg-white/5 flex items-center justify-center mx-auto mb-3">
-              <i class="fa-solid fa-film text-xl opacity-50"></i>
-            </div>
-            <p class="text-sm font-bold text-gray-500 dark:text-gray-400">当前筛选条件下没有匹配媒体</p>
-            <p class="text-xs text-gray-400 mt-1">试试清空关键词或点击右上角重置筛选</p>
-          </div>`;
-        return;
-      }
-
-      listEl.innerHTML = items.map((item, idx) => {
-        const score = Number(item.quality_score || 0);
-        const scoreMeta = score <= 30
-          ? { cls: 'refine-score-box--rose', label: '需洗版' }
-          : score <= 60
-            ? { cls: 'refine-score-box--amber', label: '偏低' }
-            : score <= 95
-              ? { cls: 'refine-score-box--indigo', label: '良好' }
-              : { cls: 'refine-score-box--emerald', label: '顶级' };
-        const safeName = escapeHtml(item.name || '未命名');
-        const rawPath = String(item.path || '');
-        const libLabel = String(item.library_name || (rawPath.includes('/') ? rawPath.split('/')[0] : '')).trim();
-        const safePath = escapeHtml(rawPath || libLabel);
-        const mediaTypeLabel = String(item.media_type || '').toLowerCase() === 'episode' ? '剧集' : '电影';
-        const posterUrl = item.emby_id ? `/api/library/image/${encodeURIComponent(item.emby_id)}?w=160&q=75` : '/static/img/logo-app-320.png';
-        const embyUrl = (window.EmbyLinks && window.EmbyLinks.base && item.emby_id)
-          ? window.EmbyLinks.item(item.emby_id, embyServerId)
-          : '';
-        const libBadge = libLabel
-          ? `<span class="rf-badge rf-badge--indigo">${escapeHtml(libLabel)}</span>`
-          : '';
-        const sizeBadge = item.size_bytes > 0
-          ? `<span class="rf-badge rf-badge--neutral tabular-nums">${formatBytes(item.size_bytes)}</span>`
-          : '';
-        const br = formatBitrate(item.bitrate);
-        const bitrateBadge = br
-          ? `<span class="rf-badge rf-badge--neutral tabular-nums">${br}</span>`
-          : '';
-        const audioBadge = item.audio_codec
-          ? `<span class="rf-badge rf-badge--neutral uppercase">${escapeHtml(item.audio_codec)}</span>`
-          : '';
-
-        return `
-          <div class="refine-row">
-            <div class="flex items-center gap-3.5 flex-1 min-w-0">
-              <img src="${posterUrl}" alt="" loading="lazy" class="refine-poster"
-                   onerror="this.onerror=null;this.src='/static/img/logo-app-320.png';">
-              <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="font-bold text-[14px] text-gray-900 dark:text-white truncate max-w-full">${safeName}</span>
-                  ${libBadge}
-                  <span class="rf-badge rf-badge--neutral">${mediaTypeLabel}</span>
-                  ${item.is_anomaly ? '<span class="rf-badge rf-badge--amber"><i class="fa-solid fa-triangle-exclamation text-[9px]"></i>待探测</span>' : ''}
-                  ${embyUrl ? `<a href="${embyUrl}" target="_blank" rel="noopener" class="inline-flex items-center justify-center w-6 h-6 rounded-lg text-gray-400 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition" title="在媒体库中打开"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i></a>` : ''}
-                </div>
-                <div class="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                  ${badgeRes(item.resolution)}
-                  ${badgeCodec(item.video_codec)}
-                  ${badgeHdr(item.video_range)}
-                  ${audioBadge}
-                  ${sizeBadge}
-                  ${bitrateBadge}
-                </div>
-                ${safePath ? `<div class="text-[11px] text-gray-400 dark:text-gray-500 mt-1 truncate font-mono" title="${safePath}">${safePath}</div>` : ''}
-              </div>
-            </div>
-
-            <div class="refine-row-actions">
-              <div class="refine-score-box ${scoreMeta.cls}">
-                <span class="font-mono font-black text-[17px] leading-none tabular-nums">${score}</span>
-                <span class="text-[9px] font-bold mt-1" style="opacity:.88">${scoreMeta.label}</span>
-              </div>
-              <button type="button" onclick="openUpgradeByIndex(${idx})" class="refine-upgrade-btn">
-                <i class="fa-solid fa-wand-magic-sparkles text-[11px]"></i>洗版
-              </button>
-            </div>
-          </div>`;
-      }).join('');
+      renderCurrentItems();
     } catch (e) {
       loading.classList.add('hidden');
-      listEl.innerHTML = `<div class="p-12 text-center text-rose-500 text-sm font-medium">加载失败: ${escapeHtml(e.message)}</div>`;
+      listEl.innerHTML = `<div class="apple-card p-12 text-center text-rose-500 text-sm font-medium">加载失败: ${escapeHtml(e.message)}</div>`;
     }
   }
 
@@ -834,19 +673,18 @@
     document.getElementById('search-modal-body').innerHTML = `
       <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
         <div class="relative flex-1">
-          <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-gray-400"></i>
+          <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none"></i>
           <input id="searchKeyword" type="text" value="${escapeHtml(suggestedKeyword)}" placeholder="输入片名或剧名（可附年份）..."
-                 class="w-full h-10 pl-9 pr-3 rounded-xl bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 text-[13px] font-medium text-gray-800 dark:text-white outline-none focus:ring-2 focus:ring-indigo-500/40"
+                 class="ra-search-input"
                  onkeydown="if(event.key==='Enter') doSearch('${escapeHtml(itemId)}', true)">
         </div>
         <div class="flex items-center gap-2 shrink-0">
-          <select id="searchSort" onchange="renderSearchResults()"
-                  class="h-10 px-3 rounded-xl bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 text-[12px] font-bold text-gray-600 dark:text-gray-200 outline-none">
+          <select id="searchSort" onchange="renderSearchResults()" class="ra-select">
             <option value="quality">按画质优先</option>
             <option value="size">按体积降序</option>
           </select>
           <button type="button" onclick="doSearch('${escapeHtml(itemId)}', true)"
-                  class="h-10 px-4 rounded-xl text-[12px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition active:scale-95 inline-flex items-center gap-1.5">
+                  class="ra-act-btn ra-act-btn--solid-indigo !h-[36px] !px-4">
             <i class="fa-solid fa-magnifying-glass text-[11px]"></i>搜索
           </button>
         </div>
@@ -942,12 +780,12 @@
   function panMeta(item) {
     const p = String(item?.pan_type || '').trim().toLowerCase();
     const u = String(item?.resource_url || item?.page_url || item?.slug || '').toLowerCase();
-    if (p === '115' || p.includes('115')) return { key: '115', label: '115 网盘', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200/70 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/20', is115: true };
-    if (p === 'ed2k' || u.includes('/resource/ed2k/')) return { key: 'ed2k', label: 'ED2K', cls: 'bg-orange-50 text-orange-700 border-orange-200/70 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-500/20', is115: false };
-    if (p === 'quark') return { key: 'quark', label: '夸克', cls: 'bg-cyan-50 text-cyan-700 border-cyan-200/70 dark:bg-cyan-500/15 dark:text-cyan-300 dark:border-cyan-500/20', is115: false };
-    if (p === 'baidu') return { key: 'baidu', label: '百度网盘', cls: 'bg-blue-50 text-blue-700 border-blue-200/70 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/20', is115: false };
-    if (p) return { key: p, label: p.toUpperCase(), cls: 'bg-gray-100 text-gray-600 border-gray-200 dark:bg-white/10 dark:text-gray-300 dark:border-white/10', is115: false };
-    return { key: '115', label: '影巢', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200/70 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/20', is115: true };
+    if (p === '115' || p.includes('115')) return { key: '115', label: '115 网盘', cls: 'ra-source-badge--hdhive', is115: true };
+    if (p === 'ed2k' || u.includes('/resource/ed2k/')) return { key: 'ed2k', label: 'ED2K', cls: 'ra-source-badge--hhkan', is115: false };
+    if (p === 'quark') return { key: 'quark', label: '夸克', cls: 'ra-source-badge--tg', is115: false };
+    if (p === 'baidu') return { key: 'baidu', label: '百度网盘', cls: 'ra-source-badge--aiying', is115: false };
+    if (p) return { key: p, label: p.toUpperCase(), cls: 'rf-badge--neutral', is115: false };
+    return { key: '115', label: '影巢', cls: 'ra-source-badge--hdhive', is115: true };
   }
 
   function setPanFilter(f) {
@@ -978,10 +816,10 @@
 
     const filterBar = `
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div class="flex items-center gap-1 p-1 rounded-xl bg-gray-100 dark:bg-[#2C2C2E]">
-          <button type="button" onclick="setPanFilter('all')" class="px-3 py-1 rounded-lg text-[11px] font-bold transition ${_panFilter==='all' ? 'bg-white dark:bg-[#3A3A3C] text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400'}">全部 (${sorted.length})</button>
-          <button type="button" onclick="setPanFilter('115')" class="px-3 py-1 rounded-lg text-[11px] font-bold transition ${_panFilter==='115' ? 'bg-white dark:bg-[#3A3A3C] text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400'}">115 直转 (${cnt115})</button>
-          ${cntOther > 0 ? `<button type="button" onclick="setPanFilter('other')" class="px-3 py-1 rounded-lg text-[11px] font-bold transition ${_panFilter==='other' ? 'bg-white dark:bg-[#3A3A3C] text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400'}">其他网盘 (${cntOther})</button>` : ''}
+        <div class="ra-mode-seg">
+          <button type="button" onclick="setPanFilter('all')" class="ra-mode-btn !h-7 !px-3 !text-[11px] ${_panFilter==='all' ? 'is-active-request' : ''}">全部 (${sorted.length})</button>
+          <button type="button" onclick="setPanFilter('115')" class="ra-mode-btn !h-7 !px-3 !text-[11px] ${_panFilter==='115' ? 'is-active-request' : ''}">115 直转 (${cnt115})</button>
+          ${cntOther > 0 ? `<button type="button" onclick="setPanFilter('other')" class="ra-mode-btn !h-7 !px-3 !text-[11px] ${_panFilter==='other' ? 'is-active-request' : ''}">其他网盘 (${cntOther})</button>` : ''}
         </div>
         <span class="text-[11px] text-gray-400">支持 115 分享一键解锁转存</span>
       </div>`;
@@ -1002,7 +840,7 @@
       const sourceTags = (Array.isArray(r.source) ? r.source : [])
         .filter(s => s && !/^(4k|1080p|720p|2160p)$/i.test(String(s).trim()))
         .slice(0, 3)
-        .map(s => `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-gray-100 dark:bg-white/10 text-gray-600 dark:text-gray-300">${escapeHtml(s)}</span>`).join('');
+        .map(s => `<span class="rf-badge rf-badge--neutral">${escapeHtml(s)}</span>`).join('');
       const unlockBadge = r.is_unlocked
         ? '<span class="text-emerald-600 dark:text-emerald-400 font-bold"><i class="fa-solid fa-unlock mr-1"></i>已解锁</span>'
         : (Number(r.unlock_points || 0) === 0
@@ -1011,23 +849,23 @@
       const sizeText = r.share_size || (r.size ? formatBytes(r.size) : '');
 
       return `
-        <div class="rounded-2xl bg-white dark:bg-[#242426] border border-gray-100 dark:border-white/5 p-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="rf-search-card">
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border ${pm.cls}">${pm.label}</span>
+              <span class="ra-source-badge ${pm.cls}">${pm.label}</span>
               <span class="font-bold text-[13px] text-gray-900 dark:text-white truncate max-w-full">${escapeHtml(r.title || '未知')}</span>
               ${resBadges}${sourceTags}
             </div>
             <div class="flex items-center gap-3 mt-1.5 text-[11px] text-gray-500 dark:text-gray-400 flex-wrap">
-              ${sizeText ? `<span class="tabular-nums"><i class="fa-solid fa-hard-drive mr-1 opacity-60"></i>${escapeHtml(sizeText)}</span>` : ''}
+              ${sizeText ? `<span class="font-mono"><i class="fa-solid fa-hard-drive mr-1 opacity-60"></i>${escapeHtml(sizeText)}</span>` : ''}
               ${unlockBadge}
               ${r.remark ? `<span class="truncate max-w-[260px]" title="${escapeHtml(r.remark)}">${escapeHtml(r.remark)}</span>` : ''}
             </div>
           </div>
           <div class="flex items-center gap-2 shrink-0">
-            ${r.page_url ? `<a href="${escapeHtml(r.page_url)}" target="_blank" rel="noopener" class="h-9 px-3 rounded-xl text-[11px] font-bold text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-white/10 hover:bg-gray-200 dark:hover:bg-white/15 inline-flex items-center gap-1 transition" title="查看原页面"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>详情</a>` : ''}
+            ${r.page_url ? `<a href="${escapeHtml(r.page_url)}" target="_blank" rel="noopener" class="ra-act-btn ra-act-btn--slate" title="查看原页面"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>详情</a>` : ''}
             <button type="button" id="transfer-btn-${ridx}" onclick="startTransferByIndex(${ridx})"
-                    class="h-9 px-4 rounded-xl text-[12px] font-bold text-white ${pm.is115 ? 'bg-indigo-600 hover:bg-indigo-700 shadow-sm shadow-indigo-500/20' : 'bg-gray-500 hover:bg-gray-600'} transition active:scale-95 inline-flex items-center gap-1.5">
+                    class="ra-act-btn ${pm.is115 ? 'ra-act-btn--solid-indigo' : 'ra-act-btn--slate'}">
               <i class="fa-solid fa-cloud-arrow-up text-[11px]"></i>${pm.is115 ? '转存 115' : '尝试转存'}
             </button>
           </div>

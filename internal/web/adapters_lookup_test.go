@@ -30,7 +30,7 @@ func TestEmbyCommunityAdapterLookupByTMDBUsesAnyProviderIdEqualsAndSeasonCheck(t
 	defer srv.Close()
 
 	client := emby.NewClient(srv.URL, "test-api-key", 5*time.Second)
-	adapter := NewEmbyCommunityAdapter(client, "https://fbz.xazz.top")
+	adapter := NewEmbyCommunityAdapter(client, "https://fbz.example.net")
 
 	// 1. Season 0 (whole-series request like 大明风华) hits immediately via AnyProviderIdEquals.
 	link, err := adapter.LookupByTMDB(context.Background(), "tv", 96738, 0)
@@ -80,7 +80,7 @@ func TestEmbyCommunityAdapterFetchLibraryLinksSnapshotPaginatesBeyond500(t *test
 	defer srv.Close()
 
 	client := emby.NewClient(srv.URL, "test-api-key", 5*time.Second)
-	adapter := NewEmbyCommunityAdapter(client, "https://fbz.xazz.top")
+	adapter := NewEmbyCommunityAdapter(client, "https://fbz.example.net")
 	snap, err := adapter.fetchLibraryLinksSnapshot(context.Background())
 	if err != nil {
 		t.Fatalf("fetchLibraryLinksSnapshot: %v", err)

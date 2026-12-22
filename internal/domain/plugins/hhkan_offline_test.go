@@ -26,7 +26,7 @@ func TestHHKanBuiltinAndGlobal115OfflineReuse(t *testing.T) {
 	fake115 := &fakeOfflineCloud115{
 		stubCategoryCloud115: stubCategoryCloud115{
 			folders: map[string][]Cloud115Folder{
-				"3512091384368596447": {},
+				"1000000000000000001": {},
 			},
 		},
 	}
@@ -37,8 +37,8 @@ func TestHHKanBuiltinAndGlobal115OfflineReuse(t *testing.T) {
 	// Configure global cloud115 (live mode + global target_cid).
 	if _, err := svc.SavePluginConfig(ctx, "cloud115", map[string]any{
 		"dry_run":    false,
-		"target_cid": "3512091384368596447",
-		"folders":    "转存:3512091384368596447",
+		"target_cid": "1000000000000000001",
+		"folders":    "转存:1000000000000000001",
 	}, "test"); err != nil {
 		t.Fatalf("SavePluginConfig cloud115: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestHHKanBuiltinAndGlobal115OfflineReuse(t *testing.T) {
 	if fake115.lastURL != "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("unexpected offline URL: %q", fake115.lastURL)
 	}
-	if fake115.lastTargetCID == "" || fake115.lastTargetCID == "3512091384368596447" {
+	if fake115.lastTargetCID == "" || fake115.lastTargetCID == "1000000000000000001" {
 		t.Fatalf("expected movie + tmdb child folder cid under global target, got %q", fake115.lastTargetCID)
 	}
 	if fake115.createCalls.Load() != 2 {

@@ -197,7 +197,7 @@ func TestManualHDHiveTransferMarksPendingAndNotifies(t *testing.T) {
 			"provider":    "hdhive",
 			"slug":        slug,
 			"transferred": true,
-			"target_cid":  "3512091384368596447",
+			"target_cid":  "1000000000000000001",
 			"data":        map[string]any{"status": "transferred"},
 			"message":     "影巢资源已解锁并转存至 115，等待媒体入库",
 		}, nil
@@ -207,7 +207,7 @@ func TestManualHDHiveTransferMarksPendingAndNotifies(t *testing.T) {
 		buttons []map[string]string
 	}
 	notified := make(chan sentNotice, 1)
-	svc.AttachTransferButtonNotifier("https://mh.ikirito.de", func(_ context.Context, msg string, buttons []map[string]string) error {
+	svc.AttachTransferButtonNotifier("https://mh.example.com", func(_ context.Context, msg string, buttons []map[string]string) error {
 		notified <- sentNotice{msg: msg, buttons: buttons}
 		return nil
 	})
@@ -229,7 +229,7 @@ func TestManualHDHiveTransferMarksPendingAndNotifies(t *testing.T) {
 		if !strings.Contains(n.msg, "大明风华 (2019)") || !strings.Contains(n.msg, "115 转存完成") {
 			t.Fatalf("unexpected notice: %q", n.msg)
 		}
-		if len(n.buttons) != 2 || !strings.Contains(n.buttons[0]["url"], "https://mh.ikirito.de/requests_admin?filter=7&search=") || n.buttons[1]["url"] != "https://mh.ikirito.de/requests_admin?filter=7" {
+		if len(n.buttons) != 2 || !strings.Contains(n.buttons[0]["url"], "https://mh.example.com/requests_admin?filter=7&search=") || n.buttons[1]["url"] != "https://mh.example.com/requests_admin?filter=7" {
 			t.Fatalf("unexpected buttons: %+v", n.buttons)
 		}
 	case <-time.After(2 * time.Second):
@@ -250,7 +250,7 @@ func TestManualMultiSourceTransferNotifications_SuccessFailurePanAndDomainAdapt(
 		buttons []map[string]string
 	}
 	notified := make(chan sentNotice, 16)
-	svc.AttachTransferButtonNotifier("https://mh.ikirito.de", func(_ context.Context, msg string, buttons []map[string]string) error {
+	svc.AttachTransferButtonNotifier("https://mh.example.com", func(_ context.Context, msg string, buttons []map[string]string) error {
 		notified <- sentNotice{msg: msg, buttons: buttons}
 		return nil
 	})
@@ -276,7 +276,7 @@ func TestManualMultiSourceTransferNotifications_SuccessFailurePanAndDomainAdapt(
 	httpRouter := chi.NewRouter()
 	svc.MountRoutes(httpRouter)
 
-	// 1. HDHive Quark success + external entry domain adaptation (epa.xazz.top) + idempotent re-click no duplicate notice.
+	// 1. HDHive Quark success + external entry domain adaptation (admin.example.net) + idempotent re-click no duplicate notice.
 	svc.AttachManualHDHiveTransfer(func(_ context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error) {
 		switch slug {
 		case "hd-quark-ok":
@@ -303,7 +303,7 @@ func TestManualMultiSourceTransferNotifications_SuccessFailurePanAndDomainAdapt(
 
 	req1 := httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
 		`{"slug":"hd-quark-ok","pan_type":"quark","series_name":"这个杀手不太冷","title":"这个杀手不太冷 (1994)","tmdb_id":101,"season":0,"mark_request_pending":true}`))
-	req1.Header.Set("X-Forwarded-Host", "epa.xazz.top")
+	req1.Header.Set("X-Forwarded-Host", "admin.example.net")
 	req1.Header.Set("X-Forwarded-Proto", "https")
 	rec1 := httptest.NewRecorder()
 	httpRouter.ServeHTTP(rec1, req1)
@@ -314,8 +314,8 @@ func TestManualMultiSourceTransferNotifications_SuccessFailurePanAndDomainAdapt(
 	if !strings.Contains(n1.msg, "夸克转存完成") || !strings.Contains(n1.msg, "来源：影巢") || !strings.Contains(n1.msg, "网盘：夸克网盘") || !strings.Contains(n1.msg, "这个杀手不太冷 (1994)") {
 		t.Fatalf("unexpected quark success notice: %q", n1.msg)
 	}
-	if len(n1.buttons) != 2 || !strings.HasPrefix(n1.buttons[0]["url"], "https://epa.xazz.top/requests_admin?filter=7&search=") || n1.buttons[1]["url"] != "https://epa.xazz.top/requests_admin?filter=7" {
-		t.Fatalf("expected epa.xazz.top adaptive buttons, got %+v", n1.buttons)
+	if len(n1.buttons) != 2 || !strings.HasPrefix(n1.buttons[0]["url"], "https://admin.example.net/requests_admin?filter=7&search=") || n1.buttons[1]["url"] != "https://admin.example.net/requests_admin?filter=7" {
+		t.Fatalf("expected admin.example.net adaptive buttons, got %+v", n1.buttons)
 	}
 
 	// Idempotent re-click on hd-quark-ok must NOT send a second duplicate success notice.
@@ -327,18 +327,18 @@ func TestManualMultiSourceTransferNotifications_SuccessFailurePanAndDomainAdapt(
 	}
 	expectNoNotice(t)
 
-	// 2. HDHive Quark failure -> notifies failure with pan_type hint and mh.ikirito.de fallback on LAN host.
+	// 2. HDHive Quark failure -> notifies failure with pan_type hint and mh.example.com fallback on LAN host.
 	req2 := httptest.NewRequest("POST", "/api/gaps/download_hdhive", strings.NewReader(
 		`{"slug":"hd-quark-fail","pan_type":"quark","series_name":"星际穿越","title":"星际穿越 (2014)"}`))
-	req2.Host = "192.168.31.213:10307"
+	req2.Host = "192.168.1.100:10307"
 	rec2 := httptest.NewRecorder()
 	httpRouter.ServeHTTP(rec2, req2)
 	n2 := expectNotice(t)
 	if !strings.Contains(n2.msg, "夸克转存失败") || !strings.Contains(n2.msg, "网盘：夸克网盘") || !strings.Contains(n2.msg, "积分不足，无法解锁") {
 		t.Fatalf("unexpected quark failure notice: %q", n2.msg)
 	}
-	if len(n2.buttons) != 2 || !strings.HasPrefix(n2.buttons[0]["url"], "https://mh.ikirito.de/requests_admin?search=") || n2.buttons[1]["url"] != "https://mh.ikirito.de/requests_admin" {
-		t.Fatalf("expected mh.ikirito.de fallback failure buttons, got %+v", n2.buttons)
+	if len(n2.buttons) != 2 || !strings.HasPrefix(n2.buttons[0]["url"], "https://mh.example.com/requests_admin?search=") || n2.buttons[1]["url"] != "https://mh.example.com/requests_admin" {
+		t.Fatalf("expected mh.example.com fallback failure buttons, got %+v", n2.buttons)
 	}
 
 	// 3. HDHive soft error response (err == nil, status == "error") -> notifies failure, no transfer mark saved.

@@ -1,6 +1,6 @@
 # MediaHub-Go 重构审查报告 · 第四轮（2026-12-17）
 
-> 范围：mediahub-go 从 Emby 切换到 FBZ（EMBY_HOST=:18780、EP_EMBY_LINK_BASE=https://fbz.xazz.top、FBZ API Key）后首页/媒体库不兼容问题（item 113）：①「全站最近播放」点击跳转不到条目 + 占位海报 + 「未知用户」；②「我的媒体库」顺序为 FBZ 默认拼音序而非主人配置序；③相关条目详情跳转 URL 在 FBZ 下失效。
+> 范围：mediahub-go 从 Emby 切换到 FBZ（EMBY_HOST=:18780、EP_EMBY_LINK_BASE=https://fbz.example.net、FBZ API Key）后首页/媒体库不兼容问题（item 113）：①「全站最近播放」点击跳转不到条目 + 占位海报 + 「未知用户」；②「我的媒体库」顺序为 FBZ 默认拼音序而非主人配置序；③相关条目详情跳转 URL 在 FBZ 下失效。
 > 基线：`go build` / `go vet` / `go test` 全绿（27 个测试包全部通过）。前三轮未提交改动全部保留。
 > 线上部署未改动；NAS 仅做只读核对（未改任何 NAS 文件/容器），部署由 coordinator 执行。
 > 方法说明：FBZ 行为以**线上只读实测**为准（FBZ 0.2.25，自报 Emby Server 4.8.10.0 兼容 API；API key 取自 mediahub-go 容器 env，未外泄/未落盘/未打印）；前端契约以 NAS 生产前端（`/volume2/docker/mediahub-go/frontend`）实际加载的 JS 为准；播放数据以旧 Emby `playback_reporting.db` 与 mediahub-go 快照库实测为准。
@@ -120,7 +120,7 @@ function build(route, key, id, sid) {
 
 **可选增强（精确链接，非必需）**：`/api/stats/recent` 与 `/api/stats/live` 现在返回 `ItemUrl`（后端已按类型构造 `/tv/`、`/movie/`、`/library/` 精确路由）。`widgets.js` 的 `buildRecentHtml` 可改为 `const jumpUrl = item.ItemUrl || EmbyLinks.item(itemId);` 并用它渲染 onclick，省去 FBZ 详情页的一次类型重定向。
 
-**可选显式化**：`templates/layout.html:136` 的 `EmbyLinks.configure(...)` 追加第三参 `{{ emby_link_style() | tojson }}`（Go 已提供该全局）。不打补丁时 `linkStyle` 缺省为 emby，但上面的主机名启发式（`/fbz/i.test(base)`）在 `EP_EMBY_LINK_BASE=https://fbz.xazz.top` 下也能正确判定 FBZ——即**只改 emby-links.js 一个文件即可生效**。
+**可选显式化**：`templates/layout.html:136` 的 `EmbyLinks.configure(...)` 追加第三参 `{{ emby_link_style() | tojson }}`（Go 已提供该全局）。不打补丁时 `linkStyle` 缺省为 emby，但上面的主机名启发式（`/fbz/i.test(base)`）在 `EP_EMBY_LINK_BASE=https://fbz.example.net` 下也能正确判定 FBZ——即**只改 emby-links.js 一个文件即可生效**。
 
 ## 五、修复文件清单（本轮）
 

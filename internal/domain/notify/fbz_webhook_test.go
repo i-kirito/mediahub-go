@@ -71,7 +71,7 @@ func newFBZTestService(t *testing.T, debounce time.Duration) (*Service, *recordi
 			Enabled:     true,
 			NotifyTypes: []string{"movie", "series", "episode"},
 		}},
-		EmbyLinkBase:             "https://fbz.xazz.top",
+		EmbyLinkBase:             "https://fbz.example.net",
 		EmbyLinkStyle:            "fbz",
 		EpisodeDebounceWindow:    debounce,
 		LibraryNotifyDeleteAfter: -1,
@@ -139,7 +139,7 @@ func TestFBZMovieAddedParsingAndFBZLink(t *testing.T) {
 	if len(tg.photos) != 1 {
 		t.Fatalf("expected one movie photo, got %d", len(tg.photos))
 	}
-	wantURL := "https://fbz.xazz.top/movie/" + fbzMovieUUID
+	wantURL := "https://fbz.example.net/movie/" + fbzMovieUUID
 	if got := inlineButtonURL(t, tg.photos[0].ReplyMarkup); got != wantURL {
 		t.Fatalf("movie button url = %q, want %q", got, wantURL)
 	}
@@ -221,7 +221,7 @@ func TestFBZEpisodeAddedParsingAndSeriesLink(t *testing.T) {
 	if len(tg.photos) != 1 {
 		t.Fatalf("expected one episode photo, got %d", len(tg.photos))
 	}
-	wantURL := "https://fbz.xazz.top/tv/" + fbzSeriesUUID
+	wantURL := "https://fbz.example.net/tv/" + fbzSeriesUUID
 	if got := inlineButtonURL(t, tg.photos[0].ReplyMarkup); got != wantURL {
 		t.Fatalf("episode button url = %q, want %q", got, wantURL)
 	}
@@ -293,7 +293,7 @@ func TestFBZEpisodesDigestExpandsIntoDebouncedBatch(t *testing.T) {
 	if !strings.Contains(photo.Caption, "S01E01-S01E08") {
 		t.Fatalf("expected aggregated range in caption, got %q", photo.Caption)
 	}
-	wantURL := "https://fbz.xazz.top/tv/" + fbzSeriesUUID
+	wantURL := "https://fbz.example.net/tv/" + fbzSeriesUUID
 	if got := inlineButtonURL(t, photo.ReplyMarkup); got != wantURL {
 		t.Fatalf("digest button url = %q, want %q", got, wantURL)
 	}
@@ -391,7 +391,7 @@ func TestFBZWebhookHTTPDigestEndpoint(t *testing.T) {
 	if !strings.Contains(photo.Caption, "S01E01-S01E02") {
 		t.Fatalf("expected aggregated range in caption, got %q", photo.Caption)
 	}
-	wantURL := "https://fbz.xazz.top/tv/" + fbzSeriesUUID
+	wantURL := "https://fbz.example.net/tv/" + fbzSeriesUUID
 	if got := inlineButtonURL(t, photo.ReplyMarkup); got != wantURL {
 		t.Fatalf("digest button url = %q, want %q", got, wantURL)
 	}

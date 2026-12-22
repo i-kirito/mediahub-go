@@ -4,8 +4,8 @@
 # Uses built-in pure-Go `mediahub backup-db` (zero external image pulls) and auto-rollbacks via trap on failure.
 set -eu
 
-BASE_DIR="/volume2/docker/mediahub-go"
-LEGACY_DIR="/volume2/docker/mediahub"
+BASE_DIR="${BASE_DIR:-/opt/mediahub-go}"
+LEGACY_DIR="${LEGACY_DIR:-/opt/mediahub}"
 PROD_DATA="${BASE_DIR}/prod-data"
 BACKUP_TAG="$(date -u +%Y%m%dT%H%M%SZ)"
 EXECUTE=0

@@ -664,7 +664,7 @@ func TestBotSettingsConfigHydrationMaskingEmbyLibrariesAndTelegramTest(t *testin
 		"library_notify_channels":              `["tg_channel","tg_group"]`,
 		"notify_channels":                      rawNotifyChannels,
 		"notify_groups":                        rawNotifyGroups,
-		"user_bot_portal_url":                  "https://ep.xazz.top",
+		"user_bot_portal_url":                  "https://portal.example.net",
 		"user_bot_reg_days":                    45,
 		"library_notify_blocked_library_ids":   []string{"218692", "999001"},
 		"library_notify_mosaic_library_ids":    []string{"420047"},
@@ -771,7 +771,7 @@ func TestBotSettingsConfigHydrationMaskingEmbyLibrariesAndTelegramTest(t *testin
 	if d["notify_channels"] != rawNotifyChannels || d["notify_groups"] != rawNotifyGroups {
 		t.Fatalf("expected notify_channels/notify_groups preserved as JSON strings, got ch=%v grp=%v", d["notify_channels"], d["notify_groups"])
 	}
-	if d["user_bot_portal_url"] != "https://ep.xazz.top" || int(d["user_bot_reg_days"].(float64)) != 45 {
+	if d["user_bot_portal_url"] != "https://portal.example.net" || int(d["user_bot_reg_days"].(float64)) != 45 {
 		t.Fatalf("expected user_bot_* hydrated, got portal=%v days=%v", d["user_bot_portal_url"], d["user_bot_reg_days"])
 	}
 

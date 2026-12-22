@@ -23,7 +23,7 @@ func TestHttpsEnforcementBlocksExternalHostSpoofing(t *testing.T) {
 		"127.0.0.1",
 		"127.0.0.1:10308",
 		"[::1]:10308",
-		"192.168.31.213:10307",
+		"192.168.1.100:10307",
 		"nas.local",
 	}
 
@@ -123,7 +123,7 @@ func TestHttpsEnforcementDirectAdminVsStrictModes(t *testing.T) {
 
 	// Direct LAN peer allowed.
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "http://192.168.31.213:10307/api/login", nil)
+	req = httptest.NewRequest(http.MethodPost, "http://192.168.1.100:10307/api/login", nil)
 	req.RemoteAddr = "192.168.31.88:52001"
 	adminH.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

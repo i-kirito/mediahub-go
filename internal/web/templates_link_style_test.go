@@ -28,7 +28,7 @@ func TestTemplateEngineEmbyLinkStyleGlobal(t *testing.T) {
 	for _, tc := range cases {
 		eng := NewTemplateEngine(TemplateEngineOptions{
 			TemplateDirs:  []string{tplDir},
-			EmbyLinkBase:  "https://fbz.xazz.top",
+			EmbyLinkBase:  "https://fbz.example.net",
 			EmbyLinkStyle: tc.configured,
 		})
 		w := httptest.NewRecorder()
@@ -37,7 +37,7 @@ func TestTemplateEngineEmbyLinkStyleGlobal(t *testing.T) {
 		if want := "style=" + tc.want; !strings.Contains(body, want) {
 			t.Fatalf("configured %q: body = %q, want substring %q", tc.configured, body, want)
 		}
-		if !strings.Contains(body, "base=https://fbz.xazz.top") {
+		if !strings.Contains(body, "base=https://fbz.example.net") {
 			t.Fatalf("configured %q: base missing from %q", tc.configured, body)
 		}
 	}
@@ -59,21 +59,21 @@ func TestEmbyLinkStyleValueNormalizesAuto(t *testing.T) {
 }
 
 func TestItemURLBuilder(t *testing.T) {
-	b := NewItemURLBuilder(EmbyLinkStyleFBZ, "https://fbz.xazz.top/")
-	if got := b.BuildItemURL("abc-123", "Series"); got != "https://fbz.xazz.top/tv/abc-123" {
+	b := NewItemURLBuilder(EmbyLinkStyleFBZ, "https://fbz.example.net/")
+	if got := b.BuildItemURL("abc-123", "Series"); got != "https://fbz.example.net/tv/abc-123" {
 		t.Fatalf("fbz series = %q", got)
 	}
-	if got := b.BuildItemURL("abc-123", "Movie"); got != "https://fbz.xazz.top/movie/abc-123" {
+	if got := b.BuildItemURL("abc-123", "Movie"); got != "https://fbz.example.net/movie/abc-123" {
 		t.Fatalf("fbz movie = %q", got)
 	}
-	if got := b.BuildLibraryURL("lib-1"); got != "https://fbz.xazz.top/library/lib-1" {
+	if got := b.BuildLibraryURL("lib-1"); got != "https://fbz.example.net/library/lib-1" {
 		t.Fatalf("fbz library = %q", got)
 	}
-	e := NewItemURLBuilder(EmbyLinkStyleEmby, "https://emby.ikirito.de")
-	if got := e.BuildItemURL("abc-123", "Movie"); got != "https://emby.ikirito.de/web/index.html#!/item?id=abc-123" {
+	e := NewItemURLBuilder(EmbyLinkStyleEmby, "https://emby.example.com")
+	if got := e.BuildItemURL("abc-123", "Movie"); got != "https://emby.example.com/web/index.html#!/item?id=abc-123" {
 		t.Fatalf("emby item = %q", got)
 	}
-	if got := e.BuildLibraryURL("lib-1"); got != "https://emby.ikirito.de/web/index.html#!/videos?parentId=lib-1" {
+	if got := e.BuildLibraryURL("lib-1"); got != "https://emby.example.com/web/index.html#!/videos?parentId=lib-1" {
 		t.Fatalf("emby library = %q", got)
 	}
 	var nilB *ItemURLBuilder

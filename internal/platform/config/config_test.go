@@ -18,7 +18,7 @@ func TestLoadLegacyConfigAndEnvOverrides(t *testing.T) {
 	}
 
 	legacy := `{
-		"emby_host": "http://192.168.31.213:8096",
+		"emby_host": "http://192.168.1.100:8096",
 		"emby_public_url": "[{\"name\":\"备\",\"url\":\"https://emby2.example.com\",\"is_main\":false},{\"name\":\"主\",\"url\":\"https://emby.example.com\",\"is_main\":true}]",
 		"emby_api_key": "legacy-secret-emby-key",
 		"tmdb_api_key": "legacy-tmdb-key",
@@ -293,7 +293,7 @@ func TestWebhookBridgeLoopbackValidationAndTakeoverAlias(t *testing.T) {
 	}
 
 	// Non-loopback / wildcard addresses must be rejected.
-	for _, badAddr := range []string{":10309", "0.0.0.0:10309", "[::]:10309", "192.168.31.213:10309", "mediahub.local:10309", "127.0.0.1"} {
+	for _, badAddr := range []string{":10309", "0.0.0.0:10309", "[::]:10309", "192.168.1.100:10309", "mediahub.local:10309", "127.0.0.1"} {
 		_, err := LoadWithLookup(func(k string) (string, bool) {
 			switch k {
 			case "MH_DATA_DIR", "MH_CONFIG_DIR":

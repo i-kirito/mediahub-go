@@ -3,13 +3,13 @@ package emby
 import "testing"
 
 func TestBuildItemURLEmbyStyle(t *testing.T) {
-	got := BuildItemURL(EmbyLinkStyleEmby, "https://emby.ikirito.de", "abc-123", "Movie")
-	want := "https://emby.ikirito.de/web/index.html#!/item?id=abc-123"
+	got := BuildItemURL(EmbyLinkStyleEmby, "https://emby.example.com", "abc-123", "Movie")
+	want := "https://emby.example.com/web/index.html#!/item?id=abc-123"
 	if got != want {
 		t.Fatalf("emby item url = %q, want %q", got, want)
 	}
 	// Trailing slash on base must not produce a double slash.
-	got = BuildItemURL(EmbyLinkStyleEmby, "https://emby.ikirito.de/", "abc-123", "Series")
+	got = BuildItemURL(EmbyLinkStyleEmby, "https://emby.example.com/", "abc-123", "Series")
 	if got != want {
 		t.Fatalf("emby item url (trailing slash) = %q, want %q", got, want)
 	}
@@ -30,27 +30,27 @@ func TestBuildItemURLFBZStyle(t *testing.T) {
 		id       string
 		want     string
 	}{
-		{"movie", "Movie", uuid, "https://fbz.xazz.top/movie/" + uuid},
-		{"empty type defaults to movie", "", uuid, "https://fbz.xazz.top/movie/" + uuid},
-		{"series", "Series", uuid, "https://fbz.xazz.top/tv/" + uuid},
-		{"episode maps to tv route", "Episode", uuid, "https://fbz.xazz.top/tv/" + uuid},
-		{"season maps to tv route", "Season", uuid, "https://fbz.xazz.top/tv/" + uuid},
-		{"music album", "MusicAlbum", "abc", "https://fbz.xazz.top/album/abc"},
-		{"audio", "Audio", "abc", "https://fbz.xazz.top/album/abc"},
-		{"music video stays movie", "MusicVideo", "abc", "https://fbz.xazz.top/movie/abc"},
-		{"book", "Book", "abc", "https://fbz.xazz.top/book/abc"},
-		{"audiobook", "AudioBook", "abc", "https://fbz.xazz.top/book/abc"},
-		{"unknown type falls back to movie", "Trailer", "abc", "https://fbz.xazz.top/movie/abc"},
+		{"movie", "Movie", uuid, "https://fbz.example.net/movie/" + uuid},
+		{"empty type defaults to movie", "", uuid, "https://fbz.example.net/movie/" + uuid},
+		{"series", "Series", uuid, "https://fbz.example.net/tv/" + uuid},
+		{"episode maps to tv route", "Episode", uuid, "https://fbz.example.net/tv/" + uuid},
+		{"season maps to tv route", "Season", uuid, "https://fbz.example.net/tv/" + uuid},
+		{"music album", "MusicAlbum", "abc", "https://fbz.example.net/album/abc"},
+		{"audio", "Audio", "abc", "https://fbz.example.net/album/abc"},
+		{"music video stays movie", "MusicVideo", "abc", "https://fbz.example.net/movie/abc"},
+		{"book", "Book", "abc", "https://fbz.example.net/book/abc"},
+		{"audiobook", "AudioBook", "abc", "https://fbz.example.net/book/abc"},
+		{"unknown type falls back to movie", "Trailer", "abc", "https://fbz.example.net/movie/abc"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := BuildItemURL(EmbyLinkStyleFBZ, "https://fbz.xazz.top", tc.id, tc.itemType)
+			got := BuildItemURL(EmbyLinkStyleFBZ, "https://fbz.example.net", tc.id, tc.itemType)
 			if got != tc.want {
 				t.Fatalf("BuildItemURL(fbz, %q, %q) = %q, want %q", tc.itemType, tc.id, got, tc.want)
 			}
 		})
 	}
-	if got := BuildItemURL(EmbyLinkStyleFBZ, "https://fbz.xazz.top/", "abc", "Movie"); got != "https://fbz.xazz.top/movie/abc" {
+	if got := BuildItemURL(EmbyLinkStyleFBZ, "https://fbz.example.net/", "abc", "Movie"); got != "https://fbz.example.net/movie/abc" {
 		t.Fatalf("trailing slash base = %q", got)
 	}
 	if BuildItemURL(EmbyLinkStyleFBZ, "", "abc", "Movie") != "" {
@@ -59,10 +59,10 @@ func TestBuildItemURLFBZStyle(t *testing.T) {
 }
 
 func TestBuildLibraryURL(t *testing.T) {
-	if got := BuildLibraryURL(EmbyLinkStyleEmby, "https://emby.ikirito.de", "lib-1"); got != "https://emby.ikirito.de/web/index.html#!/videos?parentId=lib-1" {
+	if got := BuildLibraryURL(EmbyLinkStyleEmby, "https://emby.example.com", "lib-1"); got != "https://emby.example.com/web/index.html#!/videos?parentId=lib-1" {
 		t.Fatalf("emby library = %q", got)
 	}
-	if got := BuildLibraryURL(EmbyLinkStyleFBZ, "https://fbz.xazz.top", "c7098343-995c-488e-992f-de1131ef1e74"); got != "https://fbz.xazz.top/library/c7098343-995c-488e-992f-de1131ef1e74" {
+	if got := BuildLibraryURL(EmbyLinkStyleFBZ, "https://fbz.example.net", "c7098343-995c-488e-992f-de1131ef1e74"); got != "https://fbz.example.net/library/c7098343-995c-488e-992f-de1131ef1e74" {
 		t.Fatalf("fbz library = %q", got)
 	}
 	if BuildLibraryURL(EmbyLinkStyleFBZ, "", "x") != "" {

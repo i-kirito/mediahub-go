@@ -1,5 +1,6 @@
 bin/
 data/
+mediahub-linux-amd64
 .codex-tasks/
 *.bak
 *.bak-*

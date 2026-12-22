@@ -76,7 +76,7 @@ func TestSymediaHDHiveAdapterAccountInfoAndSearch(t *testing.T) {
 				"reauth_required": false,
 				"hdhive": map[string]any{
 					"userid":             "54606",
-					"display_name":       "g2412712507@gmail.com",
+					"display_name":       "demo@example.com",
 					"refresh_expires_at": "2027-01-01T00:00:00Z",
 					"points":             9050,
 					"checked_in_today":   true,

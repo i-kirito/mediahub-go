@@ -186,7 +186,7 @@ func TestPhase2B1CoreMediaOpsSixDomains(t *testing.T) {
 	if rr := doAdmin(http.MethodPost, "/api/download-center/clients", `{"name":"bad","base_url":"file:///etc/passwd"}`); rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for SSRF URL scheme, got %d", rr.Code)
 	}
-	savedClientBody := assertOK(http.MethodPost, "/api/download-center/clients", `{"name":"qB-Main","client_type":"qbittorrent","base_url":"http://192.168.31.213:8080","username":"qbadmin","password":"SuperSecretQBPassword"}`)
+	savedClientBody := assertOK(http.MethodPost, "/api/download-center/clients", `{"name":"qB-Main","client_type":"qbittorrent","base_url":"http://192.168.1.100:8080","username":"qbadmin","password":"SuperSecretQBPassword"}`)
 	if strings.Contains(savedClientBody, "SuperSecretQBPassword") {
 		t.Fatalf("plaintext password leaked in response: %s", savedClientBody)
 	}
@@ -202,7 +202,7 @@ func TestPhase2B1CoreMediaOpsSixDomains(t *testing.T) {
 	if body := assertOK(http.MethodGet, "/api/download-center/clients", ""); !strings.Contains(body, `"password_set":true`) || strings.Contains(body, "SuperSecretQBPassword") {
 		t.Fatalf("clients list failed masking: %s", body)
 	}
-	assertOK(http.MethodPost, "/api/download-center/clients/test", `{"client_type":"qbittorrent","base_url":"http://192.168.31.213:8080"}`)
+	assertOK(http.MethodPost, "/api/download-center/clients/test", `{"client_type":"qbittorrent","base_url":"http://192.168.1.100:8080"}`)
 	assertOK(http.MethodPost, fmt.Sprintf("/api/download-center/clients/%d", savedClient.Client.ID), `{"name":"qB-Updated"}`)
 	assertOK(http.MethodGet, "/api/download-center/snapshot", "")
 	assertOK(http.MethodGet, "/api/download-center/traffic", "")

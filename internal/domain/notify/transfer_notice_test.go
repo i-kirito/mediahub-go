@@ -57,7 +57,7 @@ func TestSendTransferNoticeWithButtons_RetriesTransientTimeoutPreservingHTML(t *
 	err := svc.SendTransferNoticeWithButtons(
 		context.Background(),
 		"<b>115 转存完成</b>\n来源：影巢\n标题：<code>这个杀手不太冷 (1994)</code>",
-		[]map[string]string{{"text": "查看该待入库工单", "url": "https://mh.ikirito.de/requests_admin?filter=7"}},
+		[]map[string]string{{"text": "查看该待入库工单", "url": "https://mh.example.com/requests_admin?filter=7"}},
 	)
 	if err != nil {
 		t.Fatalf("expected retry to succeed, got err=%v", err)
@@ -89,7 +89,7 @@ func TestSendTransferNoticeWithButtons_MultiRecipientIsolation(t *testing.T) {
 	err := svc.SendTransferNoticeWithButtons(
 		context.Background(),
 		"<b>115 转存失败</b>\n详情：链接失效",
-		[]map[string]string{{"text": "前往工单大厅排查", "url": "https://epa.xazz.top/requests_admin"}},
+		[]map[string]string{{"text": "前往工单大厅排查", "url": "https://admin.example.net/requests_admin"}},
 	)
 	if err != nil {
 		t.Fatalf("expected partial delivery to chat 222 to succeed, got %v", err)

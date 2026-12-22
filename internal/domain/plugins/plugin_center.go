@@ -27,7 +27,7 @@ var pluginPanelStyles = map[string]bool{
 // plugin classes. Plugins without a bundled panel template/script keep Panel nil.
 // Plugins whose config lives inside their dedicated management panel set hideConfig: true.
 var pluginCenterCatalog = map[string]pluginCenterMeta{
-	aiyingID:             {icon: "fa-magnifying-glass", iconColor: "from-sky-500 to-indigo-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, hideConfig: true},
+	aiyingID:             {icon: "fa-magnifying-glass", iconColor: "from-cyan-500 to-indigo-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, hideConfig: true},
 	"cloud115":           {icon: "fa-cloud-arrow-down", iconColor: "from-blue-500 to-cyan-500", author: "EmbyPulse", permissions: []string{"后台接口", "115 转存"}},
 	"emby_restart":       {icon: "fa-rotate", iconColor: "from-orange-500 to-red-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "重启面板", hideConfig: true},
 	"hdhive":             {icon: "fa-clapperboard", iconColor: "from-emerald-500 to-teal-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板", hideConfig: true},
@@ -35,7 +35,7 @@ var pluginCenterCatalog = map[string]pluginCenterMeta{
 	"notify_template":    {icon: "fa-palette", iconColor: "from-rose-500 to-orange-500", author: "EmbyPulse", permissions: []string{"后台接口"}},
 	"quark115":           {icon: "fa-right-left", iconColor: "from-blue-500 to-cyan-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
 	"smart_collections":  {icon: "fa-layer-group", iconColor: "from-purple-500 to-pink-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "智能合集"},
-	"tg_channel_monitor": {icon: "fa-tower-broadcast", iconColor: "from-teal-500 to-sky-600", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
+	"tg_channel_monitor": {icon: "fa-tower-broadcast", iconColor: "from-teal-500 to-blue-600", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
 	"user_backup":        {icon: "fa-database", iconColor: "from-blue-500 to-cyan-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "用户备份", hideConfig: true},
 	"view_report":        {icon: "fa-chart-line", iconColor: "from-blue-500 to-purple-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "观影报告"},
 	"re0_to_fcloudpan":   {icon: "fa-ban", iconColor: "from-gray-500 to-slate-600", author: "EmbyPulse", permissions: []string{"已下线"}},

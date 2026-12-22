@@ -10,1607 +10,284 @@
 <script defer src="/static/js/alpine.min.js?v=3.14.9"></script>
 <script src="/static/js/gap-episode-groups.js?v={{ asset_version }}-tmdb-group-safe-json-v594"></script>
 
-<style>
-    /* === 🔥 Apple 级极简卡片质感 === */
-    .apple-card { 
-        background-color: rgba(255, 255, 255, 0.95); 
-        backdrop-filter: blur(20px);
-        -webkit-backdrop-filter: blur(20px);
-        border-radius: 24px; 
-        padding: 24px; 
-        box-shadow: 0 4px 24px -8px rgba(0,0,0,0.04);
-        border: 1px solid rgba(0,0,0,0.02);
-        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    
-    html.dark .apple-card {
-        background-color: rgba(28, 28, 30, 0.85); 
-        box-shadow: 0 4px 24px -8px rgba(0, 0, 0, 0.4);
-        border: 1px solid rgba(255,255,255,0.04);
-    }
-
-    .gap-worker-card {
-        background-color: #fff;
-        color: #1f2937;
-    }
-
-    html.dark .gap-worker-card {
-        background-color: #242426;
-        color: #f3f4f6;
-    }
-
-    .gap-worker-dry-run, .gap-task-status-neutral {
-        background-color: #f3f4f6;
-        color: #374151;
-        border-color: #e5e7eb;
-    }
-
-    html.dark .gap-worker-dry-run, html.dark .gap-task-status-neutral {
-        background-color: #353538;
-        color: #e5e7eb;
-        border-color: #48484b;
-    }
-
-    [x-cloak] { display: none !important; }
-    
-    @keyframes radar-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-    .radar-sweep { background: conic-gradient(from 0deg at 50% 50%, transparent 270deg, rgba(99, 102, 241, 0.4) 360deg); border-radius: 50%; animation: radar-spin 2s linear infinite; }
-    .dark .radar-sweep { background: conic-gradient(from 0deg at 50% 50%, transparent 270deg, rgba(129, 140, 248, 0.4) 360deg); }
-    
-    input[type="search"]::-webkit-search-decoration,
-    input[type="search"]::-webkit-search-cancel-button,
-    input[type="search"]::-webkit-search-results-button,
-    input[type="search"]::-webkit-search-results-decoration { display: none; }
-
-    /* === 🔔 Toast 通知样式 - 顶部居中胶囊气泡 === */
-    .toast-container { position: fixed; top: 40px; left: 50%; transform: translateX(-50%); z-index: 9999; display: flex; flex-direction: column; align-items: center; gap: 12px; width: min(calc(100vw - 24px), 520px); pointer-events: none; }
-    .toast-item { 
-        display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-radius: 9999px; 
-        background: rgba(255,255,255,0.98); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-        box-shadow: 0 8px 32px -8px rgba(0,0,0,0.2); border: 1px solid rgba(0,0,0,0.04);
-        width: 100%;
-        max-width: 100%;
-        min-width: 0;
-        pointer-events: auto;
-        animation: toast-in 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
-    }
-    .toast-item.toast-out { animation: toast-out 0.25s ease-in forwards; }
-    html.dark .toast-item { background: rgba(44,44,46,0.98); border-color: rgba(255,255,255,0.08); box-shadow: 0 8px 32px -8px rgba(0,0,0,0.6); }
-    .toast-icon { width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; flex-shrink: 0; }
-    .toast-icon.success { background: linear-gradient(135deg, #10b981, #059669); color: white; }
-    .toast-icon.error { background: linear-gradient(135deg, #ef4444, #dc2626); color: white; }
-    .toast-icon.warning { background: linear-gradient(135deg, #f59e0b, #d97706); color: white; }
-    .toast-icon.info { background: linear-gradient(135deg, #6366f1, #4f46e5); color: white; }
-    .toast-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-    .toast-title { font-size: 13px; font-weight: 700; color: #1f2937; line-height: 1.3; }
-    html.dark .toast-title { color: #f3f4f6; }
-    .toast-message { font-size: 11px; color: #6b7280; margin-top: 2px; line-height: 1.4; overflow-wrap: anywhere; }
-    html.dark .toast-message { color: #9ca3af; }
-    .toast-close { width: 20px; height: 20px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #9ca3af; cursor: pointer; transition: all 0.2s; flex-shrink: 0; font-size: 10px; }
-    .toast-close:hover { background: rgba(0,0,0,0.05); color: #374151; }
-    html.dark .toast-close:hover { background: rgba(255,255,255,0.1); color: #e5e7eb; }
-    /* Toast 类型颜色 */
-    .toast-item.success { border-color: rgba(16, 185, 129, 0.3); }
-    .toast-item.error { border-color: rgba(239, 68, 68, 0.3); }
-    .toast-item.warning { border-color: rgba(245, 158, 11, 0.3); }
-    .toast-item.info { border-color: rgba(99, 102, 241, 0.3); }
-    html.dark .toast-item.success { border-color: rgba(16, 185, 129, 0.4); }
-    html.dark .toast-item.error { border-color: rgba(239, 68, 68, 0.4); }
-    html.dark .toast-item.warning { border-color: rgba(245, 158, 11, 0.4); }
-    html.dark .toast-item.info { border-color: rgba(99, 102, 241, 0.4); }
-    @keyframes toast-in { from { opacity: 0; transform: translateY(-20px); } to { opacity: 1; transform: translateY(0); } }
-    @keyframes toast-out { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(-20px); } }
-
-    /* === 🔥 自定义下拉菜单样式 === */
-    .custom-select { position: relative; }
-    .custom-select.open { z-index: 9999; }
-    .custom-select-trigger {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 12px 16px;
-        background: rgba(243,244,246,1);
-        border: 1px solid transparent;
-        border-radius: 12px;
-        cursor: pointer;
-        transition: all 0.2s ease;
-        font-size: 13px;
-        font-weight: 500;
-        color: #374151;
-        width: 100%;
-    }
-    html.dark .custom-select-trigger {
-        background: #2C2C2E;
-        border-color: rgba(255,255,255,0.05);
-        color: #d1d5db;
-    }
-    .custom-select-trigger:hover {
-        border-color: rgba(99,102,241,0.3);
-        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
-    }
-    html.dark .custom-select-trigger:hover {
-        border-color: rgba(129,140,248,0.3);
-        box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.15);
-    }
-    .custom-select-trigger-icon { font-size: 10px; color: #9ca3af; transition: transform 0.2s; }
-    .custom-select.open .custom-select-trigger-icon { transform: rotate(180deg); }
-    .custom-select-menu {
-        position: absolute;
-        top: 100%;
-        left: 0;
-        right: 0;
-        margin-top: 6px;
-        max-height: 200px;
-        overflow-y: auto;
-        background: rgba(255,255,255,0.98);
-        border: 1px solid rgba(229,231,235,0.8);
-        border-radius: 12px;
-        box-shadow: 0 12px 32px -8px rgba(0,0,0,0.15);
-        z-index: 9999;
-        padding: 6px;
-        display: none;
-        animation: dropdownFadeIn 0.15s ease-out;
-    }
-    html.dark .custom-select-menu {
-        background: #1f2937;
-        border-color: #374151;
-        box-shadow: 0 12px 32px -8px rgba(0,0,0,0.5);
-    }
-    .custom-select-option {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        padding: 10px 12px;
-        border-radius: 8px;
-        cursor: pointer;
-        font-size: 13px;
-        font-weight: 500;
-        color: #374151;
-        transition: all 0.15s;
-    }
-    html.dark .custom-select-option { color: #d1d5db; }
-    .custom-select-option:hover { background: #f3f4f6; }
-    html.dark .custom-select-option:hover { background: #374151; }
-    .custom-select-option.active {
-        background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
-        color: white;
-    }
-    .custom-select-option-icon { font-size: 12px; width: 16px; text-align: center; }
-    @keyframes dropdownFadeIn {
-        from { opacity: 0; transform: translateY(-4px); }
-        to { opacity: 1; transform: translateY(0); }
-    }
-
-    /* === 🔔 Confirm 确认框样式 === */
-    .confirm-overlay { position: fixed; inset: 0; z-index: 9998; background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); }
-    .confirm-modal {
-        position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 9999;
-        width: 90%; max-width: 400px; padding: 24px; border-radius: 24px;
-        background: rgba(255,255,255,0.98); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-        box-shadow: 0 24px 48px -12px rgba(0,0,0,0.2); border: 1px solid rgba(0,0,0,0.04);
-        animation: confirm-in 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-    }
-    html.dark .confirm-modal { background: rgba(44,44,46,0.98); border-color: rgba(255,255,255,0.08); box-shadow: 0 24px 48px -12px rgba(0,0,0,0.6); }
-    @keyframes confirm-in { from { opacity: 0; transform: translate(-50%, -50%) scale(0.9); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
-    .confirm-icon { width: 56px; height: 56px; border-radius: 16px; margin: 0 auto 16px; display: flex; align-items: center; justify-content: center; font-size: 24px; }
-    .confirm-icon.warning { background: linear-gradient(135deg, #fef3c7, #fde68a); color: #d97706; }
-    .confirm-icon.danger { background: linear-gradient(135deg, #fee2e2, #fecaca); color: #dc2626; }
-    html.dark .confirm-icon.warning { background: linear-gradient(135deg, rgba(217,119,6,0.2), rgba(217,119,6,0.1)); color: #fbbf24; }
-    html.dark .confirm-icon.danger { background: linear-gradient(135deg, rgba(220,38,38,0.2), rgba(220,38,38,0.1)); color: #f87171; }
-    .confirm-title { font-size: 18px; font-weight: 800; text-align: center; color: #111827; margin-bottom: 8px; }
-    html.dark .confirm-title { color: #f9fafb; }
-    .confirm-message { font-size: 14px; text-align: center; color: #6b7280; line-height: 1.5; white-space: pre-line; }
-    html.dark .confirm-message { color: #9ca3af; }
-    .confirm-buttons { display: flex; gap: 12px; margin-top: 24px; }
-    .confirm-btn { flex: 1; padding: 14px 20px; border-radius: 14px; font-size: 14px; font-weight: 700; cursor: pointer; transition: all 0.2s; }
-    .confirm-btn.cancel { background: #f3f4f6; color: #374151; border: 1px solid #e5e7eb; }
-    .confirm-btn.cancel:hover { background: #e5e7eb; }
-    html.dark .confirm-btn.cancel { background: #374151; color: #d1d5db; border-color: #4b5563; }
-    html.dark .confirm-btn.cancel:hover { background: #4b5563; }
-    .confirm-btn.danger { background: linear-gradient(135deg, #ef4444, #dc2626); color: white; border: none; box-shadow: 0 4px 12px -2px rgba(239,68,68,0.4); }
-    .confirm-btn.danger:hover { box-shadow: 0 6px 16px -2px rgba(239,68,68,0.5); transform: translateY(-1px); }
-    .confirm-btn.primary { background: linear-gradient(135deg, #6366f1, #4f46e5); color: white; border: none; box-shadow: 0 4px 12px -2px rgba(99,102,241,0.4); }
-    .confirm-btn.primary:hover { box-shadow: 0 6px 16px -2px rgba(99,102,241,0.5); transform: translateY(-1px); }
-
-    /*
-     * The desktop sidebar leaves this workspace roughly 729px wide on a
-     * 969px viewport. Keep the operational summary dense at that width and
-     * let the library selector scroll within its own rail instead of widening
-     * the document.
-     */
-    .gaps-page {
-        max-width: min(2000px, 100%) !important;
-        min-width: 0;
-    }
-    /* Fixed overlays are direct children of .gaps-page; keep space-y-* from
-       shifting their containing viewport down by one spacing unit. */
-    .gaps-page > .fixed {
-        margin-top: 0 !important;
-    }
-    .gaps-page > .gaps-workspace-header,
-    .gaps-page > .gaps-summary-card,
-    .gaps-page > .gaps-scan-card {
-        border-radius: 18px;
-    }
-    .gaps-workspace-header {
-        container-type: inline-size;
-        container-name: gaps-header;
-        padding: 16px 18px !important;
-    }
-    .gaps-header-row {
-        display: grid !important;
-        grid-template-columns: minmax(240px, 0.9fr) minmax(0, 1.4fr);
-        align-items: center !important;
-        gap: 16px !important;
-    }
-    .gaps-header-brand {
-        gap: 12px !important;
-    }
-    .gaps-header-icon {
-        width: 42px !important;
-        height: 42px !important;
-        border-radius: 13px !important;
-        font-size: 17px !important;
-        box-shadow: 0 7px 16px rgba(79, 70, 229, 0.22) !important;
-    }
-    .gaps-header-copy h2 {
-        font-size: 19px !important;
-        line-height: 1.15 !important;
-        letter-spacing: 0 !important;
-    }
-    .gaps-header-meta {
-        margin-top: 4px !important;
-        line-height: 1.35 !important;
-    }
-    .gaps-header-controls {
-        display: grid !important;
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: center !important;
-        gap: 10px !important;
-        width: 100% !important;
-    }
-    .gaps-search-control input {
-        min-height: 40px;
-        padding-top: 9px !important;
-        padding-bottom: 9px !important;
-        border-radius: 11px !important;
-    }
-    .gaps-header-actions {
-        width: auto !important;
-        flex-wrap: nowrap !important;
-        gap: 8px !important;
-    }
-    .gaps-icon-actions {
-        gap: 6px !important;
-    }
-    .gaps-icon-actions > button,
-    .gaps-header-actions > button {
-        min-height: 40px;
-    }
-    .gaps-header-actions > button:last-child {
-        min-width: 116px !important;
-        padding-right: 14px !important;
-        padding-left: 14px !important;
-    }
-
-    .gaps-summary-card {
-        container-type: inline-size;
-        container-name: gaps-summary;
-        padding: 14px !important;
-        position: relative;
-        z-index: 20;
-        overflow: visible;
-    }
-    .gaps-kpi-grid {
-        gap: 10px !important;
-        margin-bottom: 12px !important;
-    }
-    .gaps-kpi {
-        position: relative;
-        display: flex;
-        flex-direction: column;
-        justify-content: center;
-        min-height: 68px;
-        padding: 11px 13px !important;
-        border-radius: 14px !important;
-        background: #fafafa !important;
-        overflow: hidden;
-        --gaps-kpi-accent: #94a3b8;
-    }
-    .gaps-kpi::before {
-        position: absolute;
-        inset: 0 auto 0 0;
-        width: 3px;
-        background: var(--gaps-kpi-accent);
-        content: "";
-    }
-    .gaps-kpi:nth-child(2)::before {
-        --gaps-kpi-accent: #818cf8;
-    }
-    .gaps-kpi:nth-child(3)::before {
-        --gaps-kpi-accent: #34d399;
-    }
-    .gaps-kpi--status {
-        --gaps-kpi-accent: #22c55e;
-    }
-    .gaps-kpi-topline {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-    }
-    .gaps-kpi-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 24px;
-        height: 24px;
-        flex: 0 0 auto;
-        border-radius: 8px;
-        background: color-mix(in srgb, var(--gaps-kpi-accent) 13%, transparent);
-        color: var(--gaps-kpi-accent);
-        font-size: 10px;
-    }
-    .gaps-kpi-icon--indigo {
-        --gaps-kpi-accent: #6366f1;
-    }
-    .gaps-kpi-icon--emerald {
-        --gaps-kpi-accent: #10b981;
-    }
-    .gaps-kpi-label {
-        min-width: 0;
-        margin: 0 !important;
-        letter-spacing: 0 !important;
-        line-height: 1.15 !important;
-    }
-    .gaps-kpi-value {
-        font-size: 20px !important;
-        line-height: 1 !important;
-        margin-top: 9px;
-        font-variant-numeric: tabular-nums;
-        letter-spacing: -0.02em;
-    }
-    .gaps-kpi--status {
-        background: rgba(248, 250, 252, 0.72) !important;
-        border-color: rgba(226, 232, 240, 0.8) !important;
-    }
-    .gaps-kpi--status .gaps-kpi-label {
-        color: #9ca3af !important;
-    }
-    .gaps-kpi--status .gaps-kpi-value {
-        color: #64748b !important;
-        font-size: 14px !important;
-        font-weight: 800 !important;
-        display: flex;
-        align-items: center;
-        gap: 7px;
-        letter-spacing: 0 !important;
-    }
-    .gaps-kpi--status .gaps-kpi-value::before {
-        width: 7px;
-        height: 7px;
-        flex: 0 0 auto;
-        border-radius: 999px;
-        background: #22c55e;
-        box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.12);
-        content: "";
-    }
-    .gaps-kpi--status.gaps-kpi--active {
-        background: #eef2ff !important;
-        border-color: #c7d2fe !important;
-        --gaps-kpi-accent: #6366f1;
-    }
-    .gaps-kpi--status.gaps-kpi--active .gaps-kpi-label,
-    .gaps-kpi--status.gaps-kpi--active .gaps-kpi-value {
-        color: #4338ca !important;
-    }
-    .gaps-kpi--status.gaps-kpi--active .gaps-kpi-value::before {
-        background: #6366f1;
-        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.14);
-        animation: gaps-status-pulse 1.8s ease-in-out infinite;
-    }
-    @keyframes gaps-status-pulse {
-        0%, 100% { opacity: 0.65; transform: scale(0.9); }
-        50% { opacity: 1; transform: scale(1.15); }
-    }
-
-    .gaps-media-type-filter {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px 12px;
-        padding-bottom: 12px;
-    }
-    .gaps-media-type-filter > .gaps-filter-label {
-        margin-bottom: 0;
-        white-space: nowrap;
-    }
-    .gaps-media-type-options {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 7px;
-        min-width: 0;
-    }
-    .gaps-media-type-options > button {
-        min-height: 36px;
-        padding: 0 11px;
-        border-radius: 10px;
-        white-space: nowrap;
-    }
-    .gaps-filter-workspace {
-        display: grid !important;
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: start !important;
-        gap: 14px !important;
-        padding-top: 12px;
-        border-top: 1px solid rgba(226, 232, 240, 0.88);
-    }
-    .gaps-library-filter {
-        min-width: 0;
-        position: relative;
-    }
-    .gaps-library-filter--scrollable::after {
-        display: none;
-    }
-    .gaps-filter-label,
-    .gaps-sort-label {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        margin-bottom: 7px;
-        color: #9ca3af;
-        font-size: 10.5px;
-        font-weight: 800;
-        line-height: 1;
-    }
-    .gaps-filter-hint {
-        display: none;
-    }
-    .gaps-filter-label i,
-    .gaps-sort-label i {
-        color: #818cf8;
-        font-size: 10.5px;
-    }
-    .gaps-library-scroller {
-        display: flex;
-        flex-wrap: wrap !important;
-        align-items: center;
-        min-width: 0;
-        gap: 6px !important;
-        overflow: visible;
-        padding: 0;
-    }
-    .gaps-lib-chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        height: 34px;
-        padding: 0 9px 0 11px !important;
-        border-radius: 10px !important;
-        border: 1px solid rgba(226, 232, 240, 0.95);
-        background: #ffffff;
-        color: #334155;
-        font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.01em;
-        white-space: nowrap;
-        cursor: pointer;
-        user-select: none;
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-        transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
-    }
-    .gaps-lib-chip:hover {
-        border-color: rgba(99, 102, 241, 0.45);
-        background: #f5f7ff;
-        color: #4338ca;
-        box-shadow: 0 2px 6px rgba(99, 102, 241, 0.09);
-    }
-    .gaps-lib-chip:active {
-        transform: scale(0.97);
-    }
-    .gaps-lib-chip.is-active {
-        background: #4f46e5 !important;
-        border-color: #4f46e5 !important;
-        color: #ffffff !important;
-        box-shadow: 0 3px 10px -2px rgba(79, 70, 229, 0.42);
-    }
-    .gaps-lib-chip.is-active:hover {
-        background: #4338ca !important;
-        border-color: #4338ca !important;
-        color: #ffffff !important;
-    }
-    .gaps-lib-count {
-        display: inline-flex;
-        align-items: center;
-        height: 19px;
-        padding: 0 6px;
-        border-radius: 6px;
-        font-size: 10.5px;
-        font-weight: 700;
-        font-variant-numeric: tabular-nums;
-        background: rgba(15, 23, 42, 0.055);
-        color: #64748b;
-        transition: background-color 0.16s ease, color 0.16s ease;
-    }
-    .gaps-lib-chip:hover .gaps-lib-count {
-        background: rgba(99, 102, 241, 0.12);
-        color: #4f46e5;
-    }
-    .gaps-lib-chip.is-active .gaps-lib-count {
-        background: rgba(255, 255, 255, 0.22) !important;
-        color: #ffffff !important;
-    }
-    html.dark .gaps-lib-chip {
-        background: rgba(255, 255, 255, 0.05);
-        border-color: rgba(255, 255, 255, 0.085);
-        color: #cbd5e1;
-        box-shadow: none;
-    }
-    html.dark .gaps-lib-chip:hover {
-        background: rgba(255, 255, 255, 0.09);
-        border-color: rgba(129, 140, 248, 0.45);
-        color: #f8fafc;
-        box-shadow: none;
-    }
-    html.dark .gaps-lib-chip.is-active {
-        background: #6366f1 !important;
-        border-color: #6366f1 !important;
-        color: #ffffff !important;
-        box-shadow: 0 3px 12px -2px rgba(99, 102, 241, 0.45);
-    }
-    html.dark .gaps-lib-count {
-        background: rgba(255, 255, 255, 0.08);
-        color: #94a3b8;
-    }
-    html.dark .gaps-lib-chip:hover .gaps-lib-count {
-        background: rgba(129, 140, 248, 0.2);
-        color: #c7d2fe;
-    }
-    .gaps-sort-control {
-        position: relative;
-        min-width: 142px;
-    }
-    .gaps-sort-dropdown {
-        position: relative;
-        width: 100%;
-    }
-    .gaps-sort-trigger {
-        display: inline-flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        width: 100%;
-        height: 34px;
-        padding: 0 11px;
-        border-radius: 10px;
-        background: #ffffff;
-        border: 1px solid rgba(226, 232, 240, 0.95);
-        color: #1e293b;
-        font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.01em;
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-        cursor: pointer;
-        user-select: none;
-        white-space: nowrap;
-        transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
-    }
-    .gaps-sort-trigger:hover {
-        border-color: rgba(99, 102, 241, 0.45);
-        background: #f8fafc;
-        box-shadow: 0 2px 6px rgba(99, 102, 241, 0.08);
-    }
-    .gaps-sort-trigger:active {
-        transform: scale(0.985);
-    }
-    .gaps-sort-trigger.is-open {
-        border-color: #6366f1;
-        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.14);
-    }
-    .gaps-sort-trigger-main {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        min-width: 0;
-    }
-    .gaps-sort-trigger-icon {
-        color: #6366f1;
-        font-size: 11px;
-        flex-shrink: 0;
-    }
-    .gaps-sort-trigger-chevron {
-        color: #94a3b8;
-        font-size: 10px;
-        flex-shrink: 0;
-        transition: transform 0.2s ease, color 0.16s ease;
-    }
-    .gaps-sort-trigger.is-open .gaps-sort-trigger-chevron {
-        transform: rotate(180deg);
-        color: #6366f1;
-    }
-    .gaps-sort-menu {
-        position: absolute;
-        top: calc(100% + 6px);
-        right: 0;
-        min-width: 168px;
-        padding: 5px;
-        border-radius: 14px;
-        background: rgba(255, 255, 255, 0.96);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
-        border: 1px solid rgba(226, 232, 240, 0.9);
-        box-shadow: 0 12px 32px -6px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.05);
-        z-index: 60;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
-    .gaps-sort-option {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        width: 100%;
-        padding: 8px 10px;
-        border-radius: 9px;
-        border: none;
-        background: transparent;
-        color: #334155;
-        font-size: 12px;
-        font-weight: 600;
-        text-align: left;
-        cursor: pointer;
-        white-space: nowrap;
-        transition: background-color 0.14s ease, color 0.14s ease;
-    }
-    .gaps-sort-option:hover {
-        background: #f1f5f9;
-        color: #0f172a;
-    }
-    .gaps-sort-option.is-active {
-        background: rgba(99, 102, 241, 0.1);
-        color: #4f46e5;
-        font-weight: 700;
-    }
-    .gaps-sort-option-left {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-    }
-    .gaps-sort-option-left i {
-        width: 13px;
-        text-align: center;
-        font-size: 11px;
-        color: #94a3b8;
-    }
-    .gaps-sort-option.is-active .gaps-sort-option-left i {
-        color: #6366f1;
-    }
-    .gaps-sort-option-check {
-        font-size: 11px;
-        color: #4f46e5;
-    }
-    html.dark .gaps-sort-trigger {
-        background: rgba(255, 255, 255, 0.055);
-        border-color: rgba(255, 255, 255, 0.09);
-        color: #f1f5f9;
-        box-shadow: none;
-    }
-    html.dark .gaps-sort-trigger:hover {
-        background: rgba(255, 255, 255, 0.09);
-        border-color: rgba(129, 140, 248, 0.45);
-        box-shadow: none;
-    }
-    html.dark .gaps-sort-trigger.is-open {
-        border-color: #818cf8;
-        box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.2);
-    }
-    html.dark .gaps-sort-trigger-icon {
-        color: #a5b4fc;
-    }
-    html.dark .gaps-sort-menu {
-        background: rgba(28, 29, 34, 0.96);
-        border-color: rgba(255, 255, 255, 0.09);
-        box-shadow: 0 16px 36px -6px rgba(0, 0, 0, 0.55);
-    }
-    html.dark .gaps-sort-option {
-        color: #cbd5e1;
-    }
-    html.dark .gaps-sort-option:hover {
-        background: rgba(255, 255, 255, 0.07);
-        color: #f8fafc;
-    }
-    html.dark .gaps-sort-option.is-active {
-        background: rgba(99, 102, 241, 0.2);
-        color: #c7d2fe;
-    }
-    html.dark .gaps-sort-option.is-active .gaps-sort-option-left i,
-    html.dark .gaps-sort-option-check {
-        color: #a5b4fc;
-    }
-    .gaps-scan-card {
-        padding: 14px !important;
-        border-radius: 16px !important;
-    }
-    .gaps-results-shell {
-        container-type: inline-size;
-        container-name: gaps-results;
-        min-width: 0;
-    }
-    .gaps-results {
-        grid-template-columns: minmax(0, 1fr) !important;
-    }
-    .gaps-ignore-controls {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-    }
-    .gaps-ignore-filters,
-    .gaps-ignore-bulk-actions {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-    }
-    .gaps-ignore-bulk-actions {
-        margin-left: auto;
-        flex-wrap: wrap;
-        justify-content: flex-end;
-    }
-    .gaps-ignore-filters > button {
-        flex: 0 0 auto;
-    }
-
-    .gaps-card-title-row {
-        display: flex;
-        align-items: flex-start;
-        min-width: 0;
-        gap: 6px;
-    }
-    .gaps-card-title-row .gaps-card-title {
-        flex: 1 1 auto;
-        min-width: 0;
-    }
-    .gaps-card-title-copy {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        width: 100%;
-        min-width: 0;
-        margin: 0;
-        padding: 0;
-        border: 0;
-        background: transparent;
-        color: inherit;
-        font: inherit;
-        line-height: inherit;
-        text-align: left;
-        cursor: copy;
-    }
-    .gaps-card-title-copy:focus-visible {
-        outline: 2px solid rgba(99, 102, 241, 0.55);
-        outline-offset: 2px;
-        border-radius: 4px;
-    }
-    .gaps-card-title-copy-text {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .gaps-card-title-copy-icon {
-        flex: 0 0 auto;
-        opacity: 0.28;
-        transition: opacity 0.2s ease, color 0.2s ease;
-    }
-    .gaps-card-title-copy:hover .gaps-card-title-copy-icon,
-    .gaps-card-title-copy:focus-visible .gaps-card-title-copy-icon {
-        opacity: 1;
-        color: #4f46e5;
-    }
-    .gaps-movie-target-copy {
-        width: 28px;
-        height: 28px;
-        border-color: rgba(148, 163, 184, 0.28);
-        background: rgba(255, 255, 255, 0.86);
-        color: rgba(100, 116, 139, 0.85);
-        cursor: copy;
-    }
-    .gaps-movie-target-copy:hover,
-    .gaps-movie-target-copy:focus-visible {
-        border-color: rgba(99, 102, 241, 0.45);
-        background: rgba(99, 102, 241, 0.1);
-        color: #4f46e5;
-        outline: none;
-    }
-    .gaps-movie-target-copy.is-copied {
-        border-color: rgba(16, 185, 129, 0.45);
-        background: rgba(16, 185, 129, 0.12);
-        color: #10b981;
-    }
-    html.dark .gaps-movie-target-copy {
-        border-color: rgba(255, 255, 255, 0.1);
-        background: rgba(44, 44, 46, 0.9);
-        color: rgba(156, 163, 175, 0.85);
-    }
-    html.dark .gaps-movie-target-copy:hover,
-    html.dark .gaps-movie-target-copy:focus-visible {
-        border-color: rgba(129, 140, 248, 0.48);
-        background: rgba(99, 102, 241, 0.18);
-        color: #a5b4fc;
-    }
-    html.dark .gaps-movie-target-copy.is-copied {
-        border-color: rgba(52, 211, 153, 0.45);
-        background: rgba(16, 185, 129, 0.18);
-        color: #34d399;
-    }
-    .gaps-tmdb-link {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        min-width: 28px;
-        min-height: 28px;
-        padding: 0 7px;
-        flex: 0 0 auto;
-        border: 1px solid rgba(14, 165, 233, 0.32);
-        border-radius: 8px;
-        background: rgba(14, 165, 233, 0.08);
-        color: #0369a1;
-        font-size: 10px;
-        font-weight: 700;
-        line-height: 1;
-        text-decoration: none;
-        white-space: nowrap;
-        transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
-    }
-    .gaps-tmdb-link:hover {
-        background: rgba(14, 165, 233, 0.16);
-        border-color: rgba(14, 165, 233, 0.55);
-        color: #075985;
-    }
-    .gaps-tmdb-link:focus-visible {
-        outline: 2px solid #38bdf8;
-        outline-offset: 2px;
-    }
-    html.dark .gaps-tmdb-link {
-        background: rgba(56, 189, 248, 0.12);
-        border-color: rgba(56, 189, 248, 0.35);
-        color: #7dd3fc;
-    }
-    html.dark .gaps-tmdb-link:hover {
-        background: rgba(56, 189, 248, 0.2);
-        border-color: rgba(125, 211, 252, 0.55);
-        color: #e0f2fe;
-    }
-
-    html.dark .gaps-page > .gaps-workspace-header,
-    html.dark .gaps-page > .gaps-summary-card,
-    html.dark .gaps-page > .gaps-scan-card {
-        background: #242426 !important;
-        border-color: rgba(255, 255, 255, 0.12) !important;
-        box-shadow: 0 12px 28px -18px rgba(0, 0, 0, 0.6) !important;
-    }
-    html.dark .gaps-kpi {
-        background: rgba(255, 255, 255, 0.055) !important;
-        border-color: rgba(255, 255, 255, 0.11) !important;
-    }
-    html.dark .gaps-kpi-icon {
-        background: color-mix(in srgb, var(--gaps-kpi-accent) 19%, transparent);
-    }
-    html.dark .gaps-kpi--status {
-        background: rgba(255, 255, 255, 0.035) !important;
-        border-color: rgba(255, 255, 255, 0.08) !important;
-    }
-    html.dark .gaps-kpi--status .gaps-kpi-value {
-        color: #a1a1aa !important;
-    }
-    html.dark .gaps-kpi--status.gaps-kpi--active {
-        background: rgba(99, 102, 241, 0.16) !important;
-        border-color: rgba(129, 140, 248, 0.3) !important;
-    }
-    html.dark .gaps-kpi--status.gaps-kpi--active .gaps-kpi-label,
-    html.dark .gaps-kpi--status.gaps-kpi--active .gaps-kpi-value {
-        color: #c4b5fd !important;
-    }
-    html.dark .gaps-filter-workspace {
-        border-top-color: rgba(255, 255, 255, 0.09);
-    }
-    html.dark .gaps-filter-label,
-    html.dark .gaps-sort-label {
-        color: #a1a1aa;
-    }
-    html.dark .gaps-filter-hint {
-        color: #71717a;
-    }
-    html.dark .gaps-filter-label i,
-    html.dark .gaps-sort-label i {
-        color: #a5b4fc;
-    }
-    html.dark .gaps-library-filter--scrollable::after {
-        background: linear-gradient(90deg, rgba(36, 36, 38, 0), #242426 84%);
-    }
-
-    @container gaps-header (max-width: 880px) {
-        .gaps-header-row {
-            grid-template-columns: minmax(0, 1fr);
-            gap: 12px !important;
-        }
-    }
-    @container gaps-header (max-width: 700px) {
-        .gaps-header-controls {
-            grid-template-columns: minmax(0, 1fr);
-        }
-        .gaps-header-actions {
-            width: 100% !important;
-            display: grid !important;
-            grid-template-columns: minmax(0, 1fr) minmax(116px, auto);
-        }
-        .gaps-icon-actions {
-            display: grid !important;
-            grid-template-columns: repeat(3, 40px);
-        }
-        .gaps-auto-fill {
-            width: 40px !important;
-            position: relative;
-            padding: 0 !important;
-        }
-        .gaps-auto-fill-label {
-            display: none !important;
-        }
-        .gaps-auto-fill > span:last-child {
-            position: absolute;
-            top: -5px;
-            right: -5px;
-            min-width: 17px !important;
-            height: 17px !important;
-            padding: 0 3px !important;
-            border-radius: 999px !important;
-            font-size: 9px !important;
-        }
-        .gaps-header-actions > button:last-child {
-            width: 100%;
-        }
-    }
-    @container gaps-summary (max-width: 920px) {
-        .gaps-kpi-grid {
-            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-        }
-    }
-    @container gaps-summary (max-width: 760px) {
-        .gaps-filter-workspace {
-            grid-template-columns: minmax(0, 1fr);
-            gap: 10px !important;
-            padding-top: 11px;
-        }
-        .gaps-library-scroller {
-            flex-wrap: nowrap !important;
-            overflow-x: auto !important;
-            overflow-y: hidden;
-            -webkit-overflow-scrolling: touch;
-            overscroll-behavior-x: contain;
-            scrollbar-width: none;
-            padding: 0 20px 2px 0;
-            mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
-            -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
-        }
-        .gaps-library-scroller::-webkit-scrollbar {
-            display: none;
-        }
-        .gaps-lib-chip {
-            flex: 0 0 auto;
-            height: 32px;
-            padding: 0 8px 0 10px !important;
-            font-size: 11.5px;
-        }
-        .gaps-sort-control {
-            display: grid;
-            grid-template-columns: auto minmax(0, 1fr);
-            align-items: center;
-            gap: 10px;
-            min-width: 0;
-            width: 100%;
-        }
-        .gaps-sort-label {
-            margin: 0;
-            white-space: nowrap;
-        }
-        .gaps-sort-trigger {
-            min-height: 36px;
-            height: 36px;
-            width: 100%;
-        }
-        .gaps-sort-menu {
-            left: 0;
-            right: 0;
-            width: 100%;
-            min-width: 0;
-        }
-    }
-    @container gaps-summary (max-width: 420px) {
-        .gaps-kpi {
-            min-height: 64px;
-            padding: 10px 11px !important;
-        }
-        .gaps-kpi-icon {
-            width: 22px;
-            height: 22px;
-            border-radius: 7px;
-        }
-        .gaps-kpi-value {
-            font-size: 18px !important;
-        }
-    }
-    @container gaps-results (min-width: 900px) {
-        .gaps-results {
-            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-            gap: 16px !important;
-        }
-        .gaps-result-card {
-            height: 206px !important;
-            min-height: 206px;
-            padding: 13px !important;
-            gap: 13px !important;
-            border-radius: 20px !important;
-        }
-        .gaps-card-heading {
-            margin-bottom: 8px !important;
-        }
-    }
-    @container gaps-results (min-width: 1280px) {
-        .gaps-results {
-            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-        }
-    }
-    @container gaps-results (min-width: 1780px) {
-        .gaps-results {
-            grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-        }
-    }
-
-    @media (max-width: 1180px) {
-        .gaps-page {
-            padding-right: 14px !important;
-            padding-left: 14px !important;
-        }
-    }
-    @media (max-width: 640px) {
-        .gaps-page {
-            padding: 10px 10px 5rem !important;
-        }
-        .gaps-page > .gaps-workspace-header,
-        .gaps-page > .gaps-summary-card,
-        .gaps-page > .gaps-scan-card {
-            border-radius: 16px;
-        }
-        .gaps-workspace-header {
-            padding: 12px !important;
-        }
-        .gaps-header-row {
-            gap: 10px !important;
-        }
-        .gaps-header-brand {
-            gap: 10px !important;
-        }
-        .gaps-header-icon {
-            width: 38px !important;
-            height: 38px !important;
-            border-radius: 12px !important;
-            font-size: 15px !important;
-        }
-        .gaps-header-copy h2 {
-            font-size: 17px !important;
-        }
-        .gaps-header-meta {
-            margin-top: 3px !important;
-            gap: 5px !important;
-            font-size: 11px !important;
-        }
-        .gaps-header-description,
-        .gaps-header-description-separator {
-            display: none !important;
-        }
-        .gaps-summary-card {
-            padding: 10px !important;
-        }
-        .gaps-kpi-grid {
-            gap: 8px !important;
-            margin-bottom: 10px !important;
-        }
-        .gaps-kpi {
-            min-height: 60px;
-            padding: 9px 10px !important;
-        }
-        .gaps-kpi-value {
-            margin-top: 7px;
-            font-size: 17px !important;
-        }
-        .gaps-filter-workspace {
-            grid-template-columns: minmax(0, 1fr);
-            gap: 10px !important;
-            padding-top: 9px;
-        }
-        .gaps-library-scroller {
-            flex-wrap: nowrap !important;
-            overflow-x: auto !important;
-            overflow-y: hidden;
-            -webkit-overflow-scrolling: touch;
-            overscroll-behavior-x: contain;
-            scrollbar-width: none;
-            padding: 0 20px 2px 0;
-            mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
-            -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
-        }
-        .gaps-library-scroller::-webkit-scrollbar {
-            display: none;
-        }
-        .gaps-lib-chip {
-            flex: 0 0 auto;
-            height: 32px;
-            padding: 0 8px 0 10px !important;
-            font-size: 11.5px;
-        }
-        .gaps-sort-control {
-            display: grid;
-            grid-template-columns: auto minmax(0, 1fr);
-            align-items: center;
-            gap: 10px;
-            min-width: 0;
-            width: 100%;
-        }
-        .gaps-sort-label {
-            margin: 0;
-            white-space: nowrap;
-        }
-        .gaps-sort-trigger {
-            min-height: 36px;
-            height: 36px;
-            width: 100%;
-        }
-        .gaps-sort-menu {
-            left: 0;
-            right: 0;
-            width: 100%;
-            min-width: 0;
-        }
-        .gaps-icon-actions {
-            grid-template-columns: minmax(0, auto) 40px 40px;
-        }
-        .gaps-auto-fill {
-            width: auto !important;
-            padding-right: 10px !important;
-            padding-left: 10px !important;
-        }
-        .gaps-auto-fill-label {
-            display: inline !important;
-        }
-        .gaps-series-select {
-            opacity: 1 !important;
-            transform: scale(1) !important;
-        }
-        .gaps-results {
-            gap: 12px !important;
-        }
-        .gaps-result-card {
-            height: 192px !important;
-            min-height: 192px;
-            gap: 12px !important;
-            padding: 12px !important;
-            border-radius: 18px !important;
-        }
-        .gaps-poster {
-            width: 96px !important;
-            height: 144px !important;
-            flex: 0 0 96px !important;
-            align-self: flex-start;
-            border-radius: 12px !important;
-        }
-        .gaps-card-heading {
-            gap: 8px !important;
-            margin-bottom: 7px !important;
-        }
-        .gaps-card-title {
-            display: -webkit-box;
-            overflow: hidden;
-            -webkit-box-orient: vertical;
-            -webkit-line-clamp: 2;
-            font-size: 14px !important;
-            line-height: 1.28 !important;
-            white-space: normal !important;
-        }
-        .gaps-card-title-copy {
-            align-items: flex-start;
-        }
-        .gaps-card-title-copy-text {
-            display: -webkit-box;
-            overflow: hidden;
-            -webkit-box-orient: vertical;
-            -webkit-line-clamp: 2;
-            white-space: normal;
-        }
-        .gaps-card-meta {
-            gap: 4px !important;
-            margin-top: 4px !important;
-            font-size: 10px !important;
-            line-height: 1.3 !important;
-        }
-        .gaps-card-actions {
-            gap: 4px !important;
-        }
-        .gaps-card-action {
-            width: 30px !important;
-            height: 30px !important;
-        }
-        .gaps-episode-list {
-            margin-top: 0 !important;
-            padding-right: 0 !important;
-            padding-bottom: 1px !important;
-            overscroll-behavior: contain;
-            -webkit-overflow-scrolling: touch;
-        }
-        .gaps-season-header {
-            gap: 6px !important;
-        }
-        .gaps-season-fill {
-            padding: 3px 7px !important;
-            font-size: 9px !important;
-            white-space: nowrap;
-        }
-        .gaps-episode-chip {
-            min-height: 29px;
-            padding: 0 8px !important;
-            font-size: 10px !important;
-        }
-        .gaps-movie-target {
-            min-width: 0;
-            max-width: 100%;
-        }
-        .gaps-movie-target-button {
-            min-width: 0;
-            max-width: 100%;
-        }
-        .gaps-movie-target-label {
-            min-width: 0;
-            max-width: 180px;
-        }
-        .gaps-ignore-controls {
-            flex-wrap: wrap;
-        }
-        .gaps-ignore-filters {
-            flex: 1 0 100%;
-            max-width: 100%;
-            overflow-x: auto;
-            overscroll-behavior-x: contain;
-            -webkit-overflow-scrolling: touch;
-            padding-bottom: 2px;
-            scrollbar-width: none;
-        }
-        .gaps-ignore-filters::-webkit-scrollbar {
-            display: none;
-        }
-        .gaps-ignore-bulk-actions {
-            width: 100%;
-            margin-left: 0;
-            justify-content: flex-end;
-        }
-    }
-    @media (max-width: 390px) {
-        .gaps-icon-actions {
-            grid-template-columns: repeat(3, 40px);
-        }
-        .gaps-auto-fill {
-            width: 40px !important;
-            padding-right: 0 !important;
-            padding-left: 0 !important;
-        }
-        .gaps-auto-fill-label {
-            display: none !important;
-        }
-    }
-
-/* unified tab visual language */
-.apple-card,.refine-section,.plans-page section{border-radius:20px!important;border:1px solid rgba(148,163,184,.18)!important;box-shadow:0 8px 24px -12px rgba(15,23,42,.28)!important}
-button,.custom-select-trigger{border-radius:10px!important}
-</style>
+<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261222-v4">
+<link rel="stylesheet" href="/static/css/gaps-bento.css?v={{ asset_version }}-20261222-v4">
 {% endblock %}
 
 {% block content %}
-<div x-data="gapManager()" class="gaps-page w-full max-w-[1800px] mx-auto py-4 pb-40 px-4 sm:px-6 md:px-8 space-y-4 md:space-y-6" x-cloak>
+<div x-data="gapManager()" class="gaps-page w-full ra-page-shell mx-auto py-4 pb-32 px-4 sm:px-6 md:px-8 space-y-4" x-cloak>
 
-    <div class="apple-card gaps-workspace-header w-full mb-2 p-5 md:p-6">
-        <div class="flex flex-col gap-4 w-full">
-            <div class="gaps-header-row flex flex-col xl:flex-row xl:items-center gap-4 w-full min-w-0">
-                <div class="gaps-header-brand flex items-center gap-4 pl-1 min-w-0 xl:max-w-[420px] xl:shrink-0">
-                    <div class="gaps-header-icon w-12 h-12 rounded-[14px] bg-gradient-to-br from-indigo-500 to-purple-600 text-white flex items-center justify-center text-xl shadow-lg shadow-indigo-500/30 shrink-0 relative overflow-hidden">
-                        <div x-show="isScanning" class="absolute inset-0 radar-sweep"></div>
-                        <i class="fa-solid fa-tower-broadcast relative z-10" :class="isScanning ? 'animate-pulse' : ''"></i>
-                    </div>
-                    <div class="gaps-header-copy min-w-0">
-                        <h2 class="text-xl md:text-[22px] font-bold tracking-tight text-gray-900 dark:text-white truncate">缺失管理</h2>
-                        <div class="gaps-header-meta text-[12px] text-gray-500 mt-1 font-medium flex flex-wrap items-center gap-1.5">
-                            <i class="fa-solid fa-satellite-dish opacity-70"></i>
-                            <span class="gaps-header-description truncate">剧集缺集与电影系列缺片 · 智能截胡与缺失补全</span>
-                            <span class="gaps-header-description-separator w-1 h-1 rounded-full bg-gray-300 dark:bg-gray-600"></span>
-                            <span class="gaps-header-status text-gray-400" x-text="statusHint"></span>
-                            <span class="gaps-header-library-separator w-1 h-1 rounded-full bg-gray-300 dark:bg-gray-600" x-show="libraryCount>0"></span>
-                            <span class="text-gray-400" x-show="libraryCount>0" x-text="`媒体库 ${libraryCount}`"></span>
-                        </div>
-                    </div>
+    <!-- 1. 顶部大厅头部卡（对齐工单大厅 Bento 风格，基于独立容器自适应） -->
+    <div class="gaps-header-shell">
+    <header class="gaps-header">
+        <div class="flex items-center gap-3.5 min-w-0">
+            <div class="ra-brand-badge ra-brand-badge--gaps">
+                <div x-show="isScanning" class="absolute inset-0 radar-sweep"></div>
+                <i class="fa-solid fa-tower-broadcast relative z-10" :class="isScanning ? 'animate-pulse' : ''"></i>
+            </div>
+            <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                    <h2 class="text-lg md:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">缺失管理</h2>
+                    <span class="ra-status-pill" :class="isScanning ? 'ra-status-pill--auto' : 'ra-status-pill--waiting'">
+                        <span class="w-1.5 h-1.5 rounded-full" :class="isScanning ? 'bg-indigo-500 animate-pulse' : 'bg-emerald-500'"></span>
+                        <span x-text="statusHint || '空闲'"></span>
+                    </span>
+                    <span x-show="libraryCount > 0"
+                          class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400"
+                          x-text="'媒体库 ' + libraryCount"></span>
                 </div>
-
-                <div class="gaps-header-controls flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full min-w-0 xl:flex-1">
-                    <div class="gaps-search-control relative w-full min-w-0 flex-1">
-                        <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
-                            <i class="fa-solid fa-magnifying-glass transition-colors"></i>
-                        </div>
-                        <input type="search"
-                               x-model="searchQuery"
-                               autocomplete="off"
-                               name="gap_search_safeguard"
-                               data-lpignore="true"
-                               data-form-type="other"
-                               placeholder="搜索缺失的剧集或电影系列..."
-                               class="w-full min-w-0 pl-10 pr-10 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] border border-transparent dark:border-white/5 rounded-[12px] text-[13px] font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:bg-white dark:focus:bg-black/30 transition-all text-gray-800 dark:text-gray-200 shadow-sm placeholder-gray-400">
-                        <button x-show="searchQuery" @click="searchQuery = ''; debouncedSearchQuery = ''" class="absolute inset-y-0 right-0 pr-3.5 flex items-center text-gray-400 hover:text-indigo-500 transition-colors">
-                            <i class="fa-solid fa-circle-xmark"></i>
-                        </button>
-                    </div>
-
-                    <div class="gaps-header-actions flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0 sm:justify-end">
-                        <div class="gaps-icon-actions flex gap-2 shrink-0">
-                            <button @click="openAutoFillPanel()" type="button"
-                                    class="gaps-auto-fill h-10 px-3 flex items-center justify-center gap-1.5 rounded-[12px] text-[12px] font-bold transition-all shadow-sm border active:scale-95 disabled:opacity-60"
-                                    :class="autoFillEnabled
-                                        ? 'text-emerald-700 bg-emerald-50 border-emerald-200/60 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/20'
-                                        : 'text-cyan-700 bg-cyan-50 border-cyan-200/50 dark:bg-cyan-500/10 dark:text-cyan-300 dark:border-cyan-500/20 hover:bg-cyan-100 dark:hover:bg-cyan-500/20'"
-                                    :title="autoFillButtonTitle()"
-                                    :disabled="autoFillBusy"
-                                    aria-haspopup="dialog">
-                                <i class="fa-solid" :class="autoFillButtonIcon()"></i>
-                                <span class="gaps-auto-fill-label hidden sm:inline" x-text="autoFillButtonLabel()"></span>
-                                <span class="min-w-5 h-5 px-1 rounded-md bg-black/10 dark:bg-white/10 text-[10px] font-black inline-flex items-center justify-center"
-                                      x-text="autoFillActiveCount()"
-                                      x-show="autoFillActiveCount() > 0"
-                                      x-cloak></span>
-                            </button>
-                            <button @click="openIgnoreModal()" class="w-10 h-10 flex items-center justify-center rounded-[12px] text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-[#2C2C2E] hover:bg-gray-200 dark:hover:bg-[#3A3A3C] transition-all shadow-sm border border-transparent dark:border-white/5 active:scale-95" title="忽略清单">
-                                <i class="fa-solid fa-trash-can-arrow-up"></i>
-                            </button>
-                            <button @click="openConfigModal()" class="w-10 h-10 flex items-center justify-center rounded-[12px] text-indigo-600 bg-indigo-50 dark:bg-indigo-500/10 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition-all shadow-sm border border-indigo-200/50 dark:border-indigo-500/20 active:scale-95" title="缺集引擎配置">
-                                <i class="fa-solid fa-gear"></i>
-                            </button>
-                        </div>
-
-                        <button x-show="isScanning" x-cloak @click="stopScan()" class="px-4 py-2.5 rounded-xl text-orange-600 bg-orange-50 dark:bg-orange-500/10 font-bold text-[13px]">停止扫描</button>
-                        <button @click="startScan()" :disabled="isScanning" class="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-2.5 rounded-[12px] text-[13px] font-bold transition-all shadow-sm active:scale-95 border border-transparent min-w-[120px]"
-                                :class="isScanning ? 'bg-gray-100 text-gray-400 dark:bg-[#2C2C2E] dark:text-gray-500 cursor-not-allowed dark:border-white/5' : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-indigo-500/30 shadow-md'">
-                            <i x-show="!isScanning" class="fa-solid fa-satellite-dish"></i>
-                            <i x-show="isScanning" class="fa-solid fa-circle-notch fa-spin text-gray-400 dark:text-gray-500"></i>
-                            <span x-text="isScanning ? '雷达扫描中...' : '重新扫描'"></span>
-                        </button>
-                    </div>
-                </div>
+                <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">剧集缺集与电影系列缺片 · 四源自动补集与精准截胡</p>
             </div>
         </div>
+
+        <div class="gaps-header-actions">
+            <button @click="openAutoFillPanel()" type="button"
+                    class="ra-head-btn"
+                    :title="autoFillButtonTitle()"
+                    :disabled="autoFillBusy"
+                    aria-haspopup="dialog">
+                <span class="ra-live-dot" :class="autoFillEnabled ? 'is-on' : ''"></span>
+                <i class="fa-solid text-xs" :class="[autoFillButtonIcon(), autoFillEnabled ? 'text-emerald-500' : 'text-indigo-500']"></i>
+                <span x-text="autoFillButtonLabel()"></span>
+                <span class="ra-tab-cnt" x-text="autoFillActiveCount()" x-show="autoFillActiveCount() > 0" x-cloak></span>
+            </button>
+
+            <button @click="openIgnoreModal()" type="button" class="ra-head-btn" title="忽略清单">
+                <i class="fa-solid fa-trash-can-arrow-up text-xs text-rose-500"></i>
+                <span>忽略清单</span>
+            </button>
+
+            <button @click="openConfigModal()" type="button" class="ra-head-btn" title="缺集引擎配置">
+                <i class="fa-solid fa-sliders text-xs text-indigo-500"></i>
+                <span>引擎配置</span>
+            </button>
+
+            <button x-show="isScanning" x-cloak @click="stopScan()" type="button" class="ra-head-btn ra-head-btn--alert">
+                <i class="fa-solid fa-stop text-xs"></i>
+                <span>停止扫描</span>
+            </button>
+
+            <button @click="startScan()" :disabled="isScanning" type="button"
+                    class="ra-head-btn ra-head-btn--primary gaps-scan-btn disabled:opacity-55 disabled:cursor-not-allowed">
+                <i x-show="!isScanning" class="fa-solid fa-satellite-dish text-xs"></i>
+                <i x-show="isScanning" class="fa-solid fa-circle-notch fa-spin text-xs"></i>
+                <span x-text="isScanning ? '扫描中...' : '重新扫描'"></span>
+            </button>
+        </div>
+    </header>
     </div>
 
+    <!-- 2. 4 列 Bento 指标速览卡（对齐工单大厅） -->
+    <div class="gaps-kpi-shell">
+    <section class="gaps-kpi-grid" aria-label="缺失队列概览">
+        <button type="button" @click="selectMediaType('all'); selectLibrary('')" class="ra-kpi-card" :class="activeMediaType === 'all' && !activeLibrary ? 'is-active' : ''">
+            <div class="ra-kpi-top">
+                <span class="ra-kpi-label">缺失条目</span>
+                <span class="ra-kpi-icon ra-kpi-icon--indigo"><i class="fa-solid fa-film"></i></span>
+            </div>
+            <div class="ra-kpi-bottom">
+                <span class="ra-kpi-val" x-text="stats.series_count || 0">0</span>
+                <span class="ra-kpi-sub" x-text="'覆盖 ' + (libraryCount || 0) + ' 个媒体库'"></span>
+            </div>
+        </button>
 
-    <div class="apple-card gaps-summary-card !p-4 md:!p-5" x-cloak>
-        <div class="gaps-kpi-grid grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
-            <div class="gaps-kpi rounded-2xl border border-gray-100 dark:border-white/10 bg-gray-50/80 dark:bg-white/5 px-4 py-3">
-                <div class="gaps-kpi-topline">
-                    <span class="gaps-kpi-icon"><i class="fa-solid fa-film"></i></span>
-                    <div class="gaps-kpi-label text-[10px] font-black text-gray-400">缺失条目</div>
-                </div>
-                <div class="gaps-kpi-value text-xl font-black text-gray-900 dark:text-white" x-text="stats.series_count">0</div>
+        <button type="button" @click="sortMode = 'gap_desc'" class="ra-kpi-card ra-kpi-card--danger" :class="sortMode === 'gap_desc' ? 'is-active' : ''">
+            <div class="ra-kpi-top">
+                <span class="ra-kpi-label">缺口总数</span>
+                <span class="ra-kpi-icon ra-kpi-icon--rose"><i class="fa-solid fa-list-ol"></i></span>
             </div>
-            <div class="gaps-kpi rounded-2xl border border-gray-100 dark:border-white/10 bg-gray-50/80 dark:bg-white/5 px-4 py-3">
-                <div class="gaps-kpi-topline">
-                    <span class="gaps-kpi-icon gaps-kpi-icon--indigo"><i class="fa-solid fa-list-ol"></i></span>
-                    <div class="gaps-kpi-label text-[10px] font-black text-gray-400">缺口总数</div>
-                </div>
-                <div class="gaps-kpi-value text-xl font-black text-indigo-500" x-text="stats.gap_count">0</div>
-                <div x-show="stats.pipeline_pending_count" x-cloak class="mt-0.5 text-[10px] font-bold text-sky-600 dark:text-sky-300">
-                    另有 <span x-text="stats.pipeline_pending_count"></span> 项待同步或复核
-                </div>
+            <div class="ra-kpi-bottom">
+                <span class="ra-kpi-val" :class="(stats.gap_count || 0) > 0 ? 'ra-kpi-val--rose' : ''" x-text="stats.gap_count || 0">0</span>
+                <span class="ra-kpi-sub" x-text="stats.pipeline_pending_count ? ('待同步 ' + stats.pipeline_pending_count + ' 项') : '按缺口最多排序'"></span>
             </div>
-            <div class="gaps-kpi rounded-2xl border border-gray-100 dark:border-white/10 bg-gray-50/80 dark:bg-white/5 px-4 py-3">
-                <div class="gaps-kpi-topline">
-                    <span class="gaps-kpi-icon gaps-kpi-icon--emerald"><i class="fa-solid fa-check"></i></span>
-                    <div class="gaps-kpi-label text-[10px] font-black text-gray-400">累计已处理</div>
-                </div>
-                <div class="gaps-kpi-value text-xl font-black text-gray-900 dark:text-white" x-text="stats.processed || scanProgress">0</div>
+        </button>
+
+        <button type="button" @click="openAutoFillPanel()" class="ra-kpi-card">
+            <div class="ra-kpi-top">
+                <span class="ra-kpi-label">累计已处理</span>
+                <span class="ra-kpi-icon ra-kpi-icon--emerald"><i class="fa-solid fa-check-double"></i></span>
             </div>
-            <div class="gaps-kpi gaps-kpi--status rounded-2xl border border-gray-100 dark:border-white/10 bg-gray-50/80 dark:bg-white/5 px-4 py-3" :class="isScanning ? 'gaps-kpi--active' : ''">
-                <div class="gaps-kpi-topline">
-                    <span class="gaps-kpi-icon gaps-kpi-icon--status"><i class="fa-solid fa-satellite-dish"></i></span>
-                    <div class="gaps-kpi-label text-[10px] font-black text-gray-400">扫描状态</div>
-                </div>
-                <div class="gaps-kpi-value text-sm font-black text-gray-900 dark:text-white truncate" x-text="statusHint">空闲</div>
+            <div class="ra-kpi-bottom">
+                <span class="ra-kpi-val" x-text="stats.processed || scanProgress || 0">0</span>
+                <span class="ra-kpi-sub" x-text="autoFillEnabled ? '自动补集运行中' : '点此管理自动补集'"></span>
             </div>
-        </div>
-        <div class="gaps-media-type-filter" role="group" aria-label="资源类型">
-            <div class="gaps-filter-label"><i class="fa-solid fa-film"></i><span>资源类型</span></div>
-            <div class="gaps-media-type-options">
+        </button>
+
+        <button type="button" @click="if (!isScanning) startScan()" class="ra-kpi-card" :class="isScanning ? 'is-active' : ''">
+            <div class="ra-kpi-top">
+                <span class="ra-kpi-label">雷达引擎</span>
+                <span class="ra-kpi-icon ra-kpi-icon--blue"><i class="fa-solid fa-satellite-dish" :class="isScanning ? 'animate-pulse' : ''"></i></span>
+            </div>
+            <div class="ra-kpi-bottom">
+                <span class="ra-kpi-val !text-base truncate" x-text="statusHint || '空闲'">空闲</span>
+                <span class="ra-kpi-sub" x-text="isScanning ? (scanPercent + '% 进行中') : '点击立即扫描'"></span>
+            </div>
+        </button>
+    </section>
+    </div>
+
+    <!-- 3. 吸顶筛选与检索工具栏（基于容器宽度自适应） -->
+    <div class="gaps-toolbar">
+        <div class="gaps-toolbar-main">
+            <div class="ra-tabs no-scrollbar" role="group" aria-label="资源类型">
                 <template x-for="type in mediaTypeStats" :key="type.key">
-                    <button type="button" @click="selectMediaType(type.key)" class="border text-xs font-black transition-all active:scale-95"
-                        :aria-pressed="activeMediaType === type.key"
-                        :title="`${type.label}：${type.seriesCount} 个条目 / ${type.gapCount} 个缺口`"
-                        :class="activeMediaType === type.key ? 'bg-indigo-500 border-indigo-500 text-white shadow-sm' : 'bg-gray-50 dark:bg-[#2C2C2E] border-gray-200 dark:border-white/10 text-gray-600 dark:text-gray-300'">
-                        <span x-text="type.label"></span><span class="opacity-70 ml-1" x-text="`${type.seriesCount}/${type.gapCount}`"></span>
+                    <button type="button" @click="selectMediaType(type.key)"
+                            class="ra-tab"
+                            :aria-pressed="activeMediaType === type.key"
+                            :title="`${type.label}：${type.seriesCount} 个条目 / ${type.gapCount} 个缺口`"
+                            :class="activeMediaType === type.key ? 'is-active' : ''">
+                        <span x-text="type.label"></span>
+                        <span class="ra-tab-cnt" x-text="`${type.seriesCount}/${type.gapCount}`"></span>
                     </button>
                 </template>
             </div>
-        </div>
-        <div class="gaps-filter-workspace flex flex-col lg:flex-row gap-3 lg:items-center">
-            <div class="gaps-library-filter flex-1 min-w-0">
-                <div class="gaps-filter-label">
-                    <i class="fa-solid fa-layer-group"></i>
-                    <span>媒体库筛选</span>
+
+            <div class="gaps-toolbar-controls">
+                <div class="relative min-w-0">
+                    <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none"></i>
+                    <input type="search"
+                           x-model="searchQuery"
+                           autocomplete="off"
+                           name="gap_search_safeguard"
+                           data-lpignore="true"
+                           data-form-type="other"
+                           placeholder="搜索剧集或电影系列..."
+                           class="ra-search-input">
+                    <button x-show="searchQuery" type="button" @click="searchQuery = ''; debouncedSearchQuery = ''"
+                            class="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-indigo-500 transition-colors">
+                        <i class="fa-solid fa-circle-xmark text-xs"></i>
+                    </button>
                 </div>
-                <div class="gaps-library-scroller flex flex-wrap gap-1.5 flex-1 min-w-0" aria-label="媒体库筛选">
+
+                <select x-model="sortMode" class="ra-select" aria-label="排序方式">
+                    <option value="gap_desc">缺口最多</option>
+                    <option value="gap_asc">缺口最少</option>
+                    <option value="name_asc">剧名 A-Z</option>
+                    <option value="name_desc">剧名 Z-A</option>
+                    <option value="library_asc">媒体库 A-Z</option>
+                    <option value="library_desc">媒体库 Z-A</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="gaps-toolbar-divider"></div>
+
+        <div class="gaps-lib-row">
+            <span class="gaps-lib-row-label"><i class="fa-solid fa-layer-group text-indigo-500"></i>媒体库</span>
+            <div class="gaps-lib-scroller no-scrollbar" aria-label="媒体库筛选">
                 <button type="button" @click="selectLibrary('')" class="gaps-lib-chip"
-                    :aria-pressed="!activeLibrary"
-                    :class="!activeLibrary ? 'is-active' : ''">
+                        :aria-pressed="!activeLibrary"
+                        :class="!activeLibrary ? 'is-active' : ''">
                     <span>全部媒体库</span>
                     <span class="gaps-lib-count" x-text="`${mediaTypeGaps.length}/${mediaTypeGapCount}`"></span>
                 </button>
                 <template x-for="lib in visibleLibraryStats" :key="lib.name">
                     <button type="button" @click="selectLibrary(lib.name)" class="gaps-lib-chip"
-                        :aria-pressed="activeLibrary===lib.name"
-                        :class="activeLibrary===lib.name ? 'is-active' : ''">
+                            :aria-pressed="activeLibrary === lib.name"
+                            :class="activeLibrary === lib.name ? 'is-active' : ''">
                         <span x-text="lib.name"></span>
                         <span class="gaps-lib-count" x-text="`${lib.seriesCount}/${lib.gapCount}`"></span>
                     </button>
                 </template>
-                </div>
-            </div>
-            <div class="gaps-sort-control"
-                 x-data="{
-                     open: false,
-                     options: [
-                         { value: 'gap_desc', label: '缺口最多', icon: 'fa-arrow-down-wide-short' },
-                         { value: 'gap_asc', label: '缺口最少', icon: 'fa-arrow-up-short-wide' },
-                         { value: 'name_asc', label: '剧名 A-Z', icon: 'fa-arrow-down-a-z' },
-                         { value: 'name_desc', label: '剧名 Z-A', icon: 'fa-arrow-down-z-a' },
-                         { value: 'library_asc', label: '媒体库 A-Z', icon: 'fa-folder-open' },
-                         { value: 'library_desc', label: '媒体库 Z-A', icon: 'fa-folder' }
-                     ],
-                     current() {
-                         return this.options.find(o => o.value === sortMode) || this.options[0];
-                     }
-                 }"
-                 @click.outside="open = false"
-                 @keydown.escape.window="open = false">
-                <span class="gaps-sort-label"><i class="fa-solid fa-arrow-down-wide-short"></i><span>排序</span></span>
-                <div class="gaps-sort-dropdown">
-                    <button type="button"
-                            class="gaps-sort-trigger"
-                            :class="{ 'is-open': open }"
-                            :aria-expanded="open"
-                            aria-haspopup="listbox"
-                            @click="open = !open">
-                        <span class="gaps-sort-trigger-main">
-                            <i class="fa-solid gaps-sort-trigger-icon" :class="current().icon"></i>
-                            <span x-text="current().label"></span>
-                        </span>
-                        <i class="fa-solid fa-chevron-down gaps-sort-trigger-chevron"></i>
-                    </button>
-                    <div x-show="open"
-                         x-cloak
-                         x-transition:enter="transition ease-out duration-150"
-                         x-transition:enter-start="opacity-0 scale-95 -translate-y-1"
-                         x-transition:enter-end="opacity-100 scale-100 translate-y-0"
-                         x-transition:leave="transition ease-in duration-100"
-                         x-transition:leave-start="opacity-100 scale-100 translate-y-0"
-                         x-transition:leave-end="opacity-0 scale-95 -translate-y-1"
-                         class="gaps-sort-menu"
-                         role="listbox">
-                        <template x-for="opt in options" :key="opt.value">
-                            <button type="button"
-                                    role="option"
-                                    :aria-selected="sortMode === opt.value"
-                                    class="gaps-sort-option"
-                                    :class="{ 'is-active': sortMode === opt.value }"
-                                    @click="sortMode = opt.value; open = false">
-                                <span class="gaps-sort-option-left">
-                                    <i class="fa-solid" :class="opt.icon"></i>
-                                    <span x-text="opt.label"></span>
-                                </span>
-                                <i x-show="sortMode === opt.value" class="fa-solid fa-check gaps-sort-option-check"></i>
-                            </button>
-                        </template>
-                    </div>
-                </div>
             </div>
         </div>
     </div>
 
-    <div x-show="!isScanning && scanVerificationHint" x-cloak role="status" class="apple-card !p-4 text-sm text-amber-700 dark:text-amber-300">
-        <p x-text="scanVerificationHint"></p>
-        <details x-show="scanUnverifiedSeries.length" class="mt-3">
+    <!-- 待核实告警条 -->
+    <div x-show="!isScanning && scanVerificationHint" x-cloak role="status" class="apple-card !p-4 text-xs text-amber-700 dark:text-amber-300">
+        <p class="font-semibold" x-text="scanVerificationHint"></p>
+        <details x-show="scanUnverifiedSeries.length" class="mt-2.5">
             <summary class="cursor-pointer font-bold" x-text="`查看 ${scanUnverifiedSeries.length} 部待核实名单与原因`"></summary>
             <div class="mt-2 max-h-64 overflow-y-auto space-y-2">
                 <template x-for="item in scanUnverifiedSeries" :key="item.series_id">
-                    <div class="rounded-lg bg-amber-50 dark:bg-white/5 px-3 py-2">
+                    <div class="rounded-xl bg-amber-50 dark:bg-white/5 px-3 py-2 border border-amber-200/60 dark:border-white/10">
                         <div class="font-bold" x-text="`${item.series_name || item.series_id} · ${item.library_name || '未分类'}`"></div>
                         <div class="text-xs mt-1" x-text="verificationReasons(item)"></div>
-                        <div class="text-xs mt-1 opacity-70" x-text="`核实时间：${item.checked_at || '未记录'} · 补查 ${item.retry_count || 0} 轮`"></div>
+                        <div class="text-[11px] mt-1 opacity-70" x-text="`核实时间：${item.checked_at || '未记录'} · 补查 ${item.retry_count || 0} 轮`"></div>
                     </div>
                 </template>
             </div>
         </details>
     </div>
 
-    <div x-show="isScanning" class="apple-card gaps-scan-card !p-4 md:!p-5" x-cloak>
-        <div class="flex items-center gap-3">
-            <div class="relative w-11 h-11 shrink-0">
-                <div class="absolute inset-0 border-[3px] border-indigo-50 dark:border-indigo-900/30 rounded-full"></div>
+    <!-- 雷达扫描实时进度卡 -->
+    <div x-show="isScanning" class="apple-card !p-4" x-cloak>
+        <div class="flex items-center gap-3.5">
+            <div class="relative w-10 h-10 shrink-0">
+                <div class="absolute inset-0 border-[3px] border-indigo-100 dark:border-indigo-900/40 rounded-full"></div>
                 <div class="absolute inset-0 border-[3px] border-indigo-500 rounded-full border-t-transparent animate-spin"></div>
-                <i class="fa-solid fa-rocket text-sm text-indigo-500 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"></i>
+                <i class="fa-solid fa-rocket text-xs text-indigo-500 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"></i>
             </div>
             <div class="flex-1 min-w-0">
                 <div class="flex items-center justify-between gap-3 mb-1.5">
-                    <h3 class="text-sm font-bold text-gray-800 dark:text-white truncate" x-text="scanItem || '雷达扫描中...'"></h3>
-                    <div class="text-[11px] font-bold text-gray-400 dark:text-gray-500 tracking-wider font-mono uppercase shrink-0">
+                    <h3 class="text-xs sm:text-sm font-bold text-gray-800 dark:text-white truncate" x-text="scanItem || '雷达扫描中...'"></h3>
+                    <div class="text-[11px] font-bold text-gray-400 font-mono shrink-0">
                         <span x-text="scanProcessed"></span> / <span x-text="scanTotal"></span>
-                        <span class="ml-1 opacity-70" x-text="`(${scanPercent}%)`"></span>
+                        <span class="ml-1 opacity-75" x-text="`(${scanPercent}%)`"></span>
                     </div>
                 </div>
-                <div class="h-2 bg-gray-100 dark:bg-black/30 rounded-full overflow-hidden shadow-inner border border-transparent dark:border-white/5">
+                <div class="h-1.5 bg-gray-100 dark:bg-white/10 rounded-full overflow-hidden">
                     <div class="h-full bg-gradient-to-r from-blue-500 to-indigo-500 transition-all duration-300 ease-out" :style="`width: ${scanPercent}%`"></div>
                 </div>
-                <p class="text-[11px] text-gray-400 dark:text-gray-500 mt-1.5 font-medium">正在读取最新库存，当前为扫描中间结果；结束前会再次复核已发现的缺口</p>
+                <p class="text-[11px] text-gray-400 mt-1.5 font-medium">正在读取最新库存，当前为扫描中间结果；结束前会再次复核已发现的缺口</p>
             </div>
         </div>
     </div>
 
-    <div x-show="hasScanned && filteredGaps.length === 0 && (searchQuery || activeLibrary || activeMediaType !== 'all')" class="text-center py-32 apple-card" x-cloak>
-        <div class="w-24 h-24 bg-gray-50 dark:bg-[#2C2C2E] rounded-full flex items-center justify-center mx-auto mb-5 border border-gray-100 dark:border-white/5 shadow-sm">
-            <i class="fa-solid fa-magnifying-glass text-4xl text-gray-300 dark:text-gray-600"></i>
+    <!-- 空筛选结果 -->
+    <div x-show="hasScanned && filteredGaps.length === 0 && (searchQuery || activeLibrary || activeMediaType !== 'all')" class="apple-card text-center py-20" x-cloak>
+        <div class="w-16 h-16 rounded-2xl bg-gray-100 dark:bg-white/5 flex items-center justify-center mx-auto mb-4 text-gray-400">
+            <i class="fa-solid fa-magnifying-glass text-2xl"></i>
         </div>
-        <h3 class="text-xl font-bold text-gray-900 dark:text-white">未找到匹配条目</h3>
-        <p class="text-sm text-gray-500 dark:text-gray-400 mt-2 font-medium">试试其他资源类型、媒体库或关键词，当前筛选下没有缺失条目。</p>
+        <h3 class="text-base font-extrabold text-gray-900 dark:text-white">未找到匹配条目</h3>
+        <p class="text-xs text-gray-500 dark:text-gray-400 mt-1.5 font-medium">试试其他资源类型、媒体库或关键词，当前筛选下没有缺失条目。</p>
     </div>
 
-    <div x-show="filteredGaps.length > 0" class="gaps-results-shell" x-cloak>
-        <div class="gaps-results grid grid-cols-1 gap-4 md:gap-5 lg:gap-6">
-            <template x-for="series in displayedGaps" :key="gapCardKey(series)">
-            
-            <div :id="'card-' + series.series_id" class="gaps-result-card relative apple-card !p-4 sm:!p-5 !rounded-[24px] transition-all duration-500 z-10 group hover:-translate-y-1 hover:shadow-[0_16px_32px_-12px_rgba(0,0,0,0.1)] dark:hover:shadow-[0_16px_32px_-12px_rgba(0,0,0,0.6)] overflow-hidden flex flex-row items-stretch h-[198px] sm:h-[206px] xl:h-[214px] gap-4 sm:gap-5 border border-gray-100 dark:border-white/5"
-                 :class="selectedSeries.includes(series.series_id) ? 'ring-2 ring-indigo-500 bg-indigo-50/20 dark:bg-indigo-900/10' : ''">
-                
-                <div :id="'tint-' + series.series_id" class="absolute inset-0 z-0 opacity-[0.12] dark:opacity-20 pointer-events-none"></div>
+    <!-- 4. 3 列响应式 Bento 缺失卡片网格（基于独立容器实际宽度切列） -->
+    <div x-show="filteredGaps.length > 0" class="gaps-cards-shell" x-cloak>
+    <div class="gaps-cards-grid">
+        <template x-for="series in displayedGaps" :key="gapCardKey(series)">
+            <article :id="'card-' + series.series_id"
+                     class="pulse-list-row gaps-bento-card group"
+                     :class="selectedSeries.includes(series.series_id) ? 'is-selected' : ''">
 
-                <div class="gaps-poster shrink-0 relative rounded-[14px] overflow-hidden shadow-md aspect-[2/3] h-full block group/poster border border-gray-200/50 dark:border-white/10 z-10">
-                    
-                    <label x-show="!isMovieFranchise(series)" class="gaps-series-select absolute top-2 left-2 z-30 cursor-pointer transition-all duration-400" 
-                           :class="selectedSeries.includes(series.series_id) ? 'opacity-100 scale-100' : 'opacity-0 scale-90 group-hover/poster:opacity-100 group-hover/poster:scale-100'">
-                        <input type="checkbox" :value="series.series_id" x-model="selectedSeries" class="hidden peer">
-                        <div class="w-[24px] h-[24px] rounded-full border-[1.5px] border-white/90 bg-black/30 backdrop-blur-md peer-checked:bg-indigo-500 peer-checked:border-indigo-500 shadow-sm flex items-center justify-center transition-all duration-300 group-hover/poster:bg-black/50 peer-checked:group-hover/poster:bg-indigo-600">
-                            <i class="fa-solid fa-check text-white text-[12px] opacity-0 peer-checked:opacity-100 transform scale-50 peer-checked:scale-100 transition-all duration-300"></i>
-                        </div>
-                    </label>
+                <div :id="'tint-' + series.series_id" class="gaps-card-tint"></div>
 
-                    <a :href="seriesEmbyUrl(series)" target="_blank" rel="noopener noreferrer" class="w-full h-full block" @click="if (seriesEmbyUrl(series) === '#') $event.preventDefault()" @click.stop>
-                        <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-slate-100 via-slate-50 to-indigo-50 text-slate-400 dark:from-[#25252a] dark:via-[#1C1C1E] dark:to-indigo-950/40 dark:text-slate-500 pointer-events-none">
-                            <i class="fa-solid fa-photo-film text-2xl"></i>
-                            <span class="text-[10px] font-bold">暂无封面</span>
-                        </div>
-                        <img :src="seriesPoster(series)" crossorigin="anonymous" loading="lazy" decoding="async" :data-color-done="false" @load="applyThemeColor($event.target, 'card-' + series.series_id)" onerror="this.style.display='none'" class="relative z-10 w-full h-full object-cover group-hover/poster:scale-105 transition-transform duration-700 bg-gray-100 dark:bg-[#2C2C2E]">
-                        <div class="absolute inset-0 z-20 bg-black/40 opacity-0 group-hover/poster:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
-                            <i class="fa-solid fa-play text-white/90 text-3xl drop-shadow-lg"></i>
-                        </div>
-                    </a>
-                </div>
+                <!-- 卡片主体：左海报 + 右详情与季集列表 -->
+                <div class="ep-card-body relative z-10 min-h-0">
+                    <!-- 海报列 -->
+                    <div class="request-poster-column">
+                        <div class="gaps-poster-wrap group/poster">
+                            <label x-show="!isMovieFranchise(series)"
+                                   class="absolute top-1.5 left-1.5 z-30 cursor-pointer transition-all duration-200"
+                                   :class="selectedSeries.includes(series.series_id) ? 'opacity-100 scale-100' : 'opacity-0 scale-90 group-hover/poster:opacity-100 group-hover/poster:scale-100'">
+                                <input type="checkbox" :value="series.series_id" x-model="selectedSeries" class="hidden peer">
+                                <div class="w-5 h-5 rounded-md border-[1.5px] border-white/90 bg-black/40 backdrop-blur-md peer-checked:bg-indigo-500 peer-checked:border-indigo-500 flex items-center justify-center transition-all">
+                                    <i class="fa-solid fa-check text-white text-[10px] opacity-0 peer-checked:opacity-100 transition-opacity"></i>
+                                </div>
+                            </label>
 
-                <div class="gaps-card-content flex-1 min-w-0 flex flex-col justify-start z-10 h-full overflow-hidden">
-                    
-                    <div class="gaps-card-heading flex justify-between items-start gap-2 mb-3 shrink-0">
-                        <div class="min-w-0 flex-1">
-                            <div class="gaps-card-title-row">
-                                <h3 class="gaps-card-title text-[15px] sm:text-[16px] xl:text-[17px] font-bold text-gray-900 dark:text-white truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                            <a :href="seriesEmbyUrl(series)" target="_blank" rel="noopener noreferrer" class="block w-full h-full" @click="if (seriesEmbyUrl(series) === '#') $event.preventDefault()" @click.stop>
+                                <div class="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-slate-100 via-slate-50 to-indigo-50 text-slate-400 dark:from-[#25252a] dark:via-[#1C1C1E] dark:to-indigo-950/40 dark:text-slate-500 pointer-events-none">
+                                    <i class="fa-solid fa-photo-film text-xl"></i>
+                                    <span class="text-[9px] font-bold">暂无封面</span>
+                                </div>
+                                <img :src="seriesPoster(series)" crossorigin="anonymous" loading="lazy" decoding="async" :data-color-done="false"
+                                     @load="applyThemeColor($event.target, 'card-' + series.series_id)"
+                                     onerror="this.style.display='none'"
+                                     class="gaps-poster-img relative z-10">
+                                <div class="absolute inset-0 z-20 bg-black/35 opacity-0 group-hover/poster:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
+                                    <i class="fa-solid fa-play text-white/90 text-xl drop-shadow"></i>
+                                </div>
+                            </a>
+                        </div>
+                    </div>
+
+                    <!-- 右侧信息列 -->
+                    <div class="flex-1 min-w-0 flex flex-col min-h-0 h-full">
+                        <div class="ra-title-row">
+                            <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                                <h3 class="ra-card-title">
                                     <template x-if="!isMovieFranchise(series)">
                                         <button type="button" @click.stop="copyGapCardTitle(series)"
                                                 class="gaps-card-title-copy"
@@ -1618,7 +295,7 @@ button,.custom-select-trigger{border-radius:10px!important}
                                                 :aria-label="'复制名称：' + gapCardTitle(series)">
                                             <span class="gaps-card-title-copy-text" x-text="gapCardTitle(series)"></span>
                                             <i class="gaps-card-title-copy-icon fa-solid text-[10px]"
-                                               :class="copiedTitleKey === gapCardKey(series) ? 'fa-check text-emerald-500' : 'fa-copy'"
+                                               :class="copiedTitleKey === gapCardKey(series) ? 'fa-check text-emerald-500 !opacity-100' : 'fa-copy'"
                                                aria-hidden="true"></i>
                                         </button>
                                     </template>
@@ -1627,195 +304,209 @@ button,.custom-select-trigger{border-radius:10px!important}
                                     </template>
                                 </h3>
                                 <a x-show="gapCardTmdbUrl(series)" x-cloak :href="gapCardTmdbUrl(series)" target="_blank" rel="noopener noreferrer" @click.stop
-                                   class="gaps-tmdb-link" :title="'在 TMDB 中查看《' + gapCardTitle(series) + '》'" :aria-label="'在 TMDB 中查看《' + gapCardTitle(series) + '》'">
-                                    <span>TMDB</span>
-                                    <i class="fa-solid fa-arrow-up-right-from-square text-[9px]" aria-hidden="true"></i>
+                                   class="ra-micro-link ra-micro-link--tmdb" :title="'在 TMDB 中查看《' + gapCardTitle(series) + '》'" :aria-label="'在 TMDB 中查看《' + gapCardTitle(series) + '》'">
+                                    <i class="fa-solid fa-arrow-up-right-from-square"></i>
                                 </a>
+                            </div>
+
+                            <div class="flex items-center gap-1 shrink-0">
                                 <span x-show="waitingImportForSeries(series) && !isMovieFranchise(series)" x-cloak
-                                      class="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-200 bg-amber-50 text-[10px] font-bold text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+                                      class="ra-status-pill ra-status-pill--downloading ra-pill-xs"
                                       title="视频已在目标目录确认，等待 Emby 入库">
-                                    <i class="fa-solid fa-clock" aria-hidden="true"></i><span>等待入库</span>
+                                    <i class="fa-solid fa-clock text-[9px]"></i>等待入库
                                 </span>
                                 <span x-show="series.pipeline_pending_count" x-cloak
-                                      class="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-sky-200 bg-sky-50 text-[10px] font-bold text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300"
+                                      class="ra-status-pill ra-status-pill--auto ra-pill-xs"
                                       title="115/CMS/STRM/Emby 尚待同步或复核；不计入真实缺口">
-                                    <i class="fa-solid fa-database" aria-hidden="true"></i><span>待同步 <span x-text="series.pipeline_pending_count"></span></span>
+                                    待同步 <span x-text="series.pipeline_pending_count"></span>
                                 </span>
                             </div>
-                            <div class="gaps-card-meta text-[11px] sm:text-[12px] text-gray-500 dark:text-gray-400 mt-1.5 flex items-center gap-1.5 font-medium flex-wrap">
-                                <span class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/5 border border-gray-200/70 dark:border-white/10" x-text="series.library_name || '未分类'"></span>
-                                <span x-show="!isMovieFranchise(series) && series.episode_group_name" x-cloak class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300 border border-violet-100 dark:border-violet-500/20" :title="series.episode_group_name">
-                                    <i class="fa-solid fa-layer-group text-[9px]"></i>
-                                    <span class="max-w-[120px] truncate" x-text="series.episode_group_name || 'TMDB 剧集组'"></span>
-                                    <span x-text="series.episode_group_origin === 'emby' ? '· Emby' : '· 手动'"></span>
-                                </span>
-                                <span x-show="!isMovieFranchise(series) && series.episode_group_warning" x-cloak class="text-amber-600" :title="series.episode_group_warning">Emby 剧集组无效 · 已回退默认</span>
-                                <template x-if="isMovieFranchise(series)">
-                                    <span>
-                                        <span x-text="series.inventory_uncertain ? '待核实' : '发现'"></span> <span class="text-rose-500 font-bold bg-rose-50 dark:bg-rose-500/10 px-1.5 py-0.5 rounded shadow-sm border border-rose-100 dark:border-rose-900/30" x-text="movieTargets(series).length"></span> 部缺片
-                                    </span>
-                                </template>
-                                <template x-if="!isMovieFranchise(series)">
-                                    <span>
-                                        <span x-text="series.inventory_uncertain ? '待核实' : '发现'"></span> <span class="text-rose-500 font-bold bg-rose-50 dark:bg-rose-500/10 px-1.5 py-0.5 rounded shadow-sm border border-rose-100 dark:border-rose-900/30" x-text="series.gaps.length"></span> 处断层
-                                        <span x-show="seriesAnomalies(series).length" class="text-amber-500 font-bold">异常 <span x-text="seriesAnomalies(series).length"></span></span>
-                                    </span>
-                                </template>
-                            </div>
                         </div>
-                        <div class="gaps-card-actions flex items-center gap-1 shrink-0">
-                            <button x-show="!isMovieFranchise(series) && series.tmdb_id" @click.prevent="openEpisodeGroupModal(series)"
-                                    class="gaps-card-action w-8 h-8 rounded-full bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center text-violet-600 dark:text-violet-300 border border-violet-200/50 dark:border-violet-500/20" title="TMDB 剧集组设置">
-                                <i class="fa-solid fa-layer-group text-[12px]"></i>
-                            </button>
-                            <button @click.prevent="refreshSeries(series)"
-                                    class="gaps-card-action w-8 h-8 rounded-full bg-gray-100/80 dark:bg-black/20 flex items-center justify-center text-gray-400 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition-all border border-gray-200/80 dark:border-white/5 backdrop-blur-md shadow-sm disabled:opacity-50 disabled:cursor-wait"
-                                    :disabled="refreshingIds.length > 0"
-                                    :title="refreshingIds.length ? '正在刷新，请等待当前条目完成' : (isMovieFranchise(series) ? '刷新该系列；状态变化后自动更新或清理' : '刷新该剧；若已从 Emby 删除会自动清理')">
-                                <i class="fa-solid fa-rotate text-[12px]" :class="refreshingIds.includes(series.series_id) ? 'fa-spin text-indigo-500' : ''"></i>
-                            </button>
-                            <button @click.prevent="ignoreSeries(series)" class="gaps-card-action w-8 h-8 rounded-full bg-gray-100/80 dark:bg-black/20 flex items-center justify-center text-gray-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/20 transition-all border border-gray-200/80 dark:border-white/5 backdrop-blur-md shadow-sm" :title="isMovieFranchise(series) ? '永久忽略该电影系列' : '永久忽略该剧'">
-                                <i class="fa-solid fa-eye-slash text-[12px]"></i>
-                            </button>
-                        </div>
-                    </div>
 
-                    <p x-show="refreshingIds.includes(String(series.series_id))" role="status" class="text-xs text-indigo-500 mb-2">正在核对 Emby 库存和缺失信息，请稍候…</p>
-                    <p x-show="series.inventory_uncertain" x-cloak class="text-xs text-amber-600 mb-2" x-text="series.verification_message || '本轮未能核实，暂时保留旧缺口'"></p>
-                    <div x-show="series.pipeline_pending_count" x-cloak class="mb-2 rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2 text-sky-800 dark:border-sky-500/25 dark:bg-sky-500/10 dark:text-sky-200">
-                        <div class="flex items-center justify-between gap-2">
-                            <span class="text-[11px] font-bold">
-                                <i class="fa-solid fa-database mr-1" aria-hidden="true"></i>
-                                一致性核对：<span x-text="series.pipeline_pending_count"></span> 项待同步或复核
-                            </span>
-                            <button type="button" @click.stop="refreshSeries(series)" :disabled="refreshingIds.length > 0"
-                                    class="shrink-0 rounded-md border border-sky-300 bg-white px-2 py-1 text-[10px] font-bold text-sky-700 disabled:opacity-50 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200"
-                                    title="通知 Emby 刷新已存在的 STRM；CMS 待生成或索引失败项会继续等待复核">
-                                刷新 Emby
-                            </button>
-                        </div>
-                        <div class="mt-1.5 flex flex-wrap gap-1">
-                            <template x-for="pending in (series.pipeline_pending || []).slice(0, 12)" :key="String(pending.id || (pending.season + '-' + pending.episode))">
-                                <span class="inline-flex max-w-full items-center gap-1 rounded-md border border-sky-200 bg-white/80 px-1.5 py-0.5 text-[10px] dark:border-sky-500/20 dark:bg-sky-500/10">
-                                    <span class="font-bold" x-text="pipelinePendingLabel(pending)"></span>
-                                    <span class="truncate opacity-75" x-text="pending.pipeline_message || '等待入库'"></span>
+                        <!-- 元数据丝带 -->
+                        <div class="ep-meta-ribbon">
+                            <span class="ra-type-chip ra-chip-normal" x-text="series.library_name || '未分类'"></span>
+                            <template x-if="isMovieFranchise(series)">
+                                <span class="ra-tag-chip ra-tag-chip--rose">
+                                    <span x-text="(series.inventory_uncertain ? '待核实 ' : '缺 ') + movieTargets(series).length + ' 部'"></span>
                                 </span>
+                            </template>
+                            <template x-if="!isMovieFranchise(series)">
+                                <span class="ra-tag-chip ra-tag-chip--rose">
+                                    <span x-text="(series.inventory_uncertain ? '待核实 ' : '缺 ') + series.gaps.length + ' 集'"></span>
+                                </span>
+                            </template>
+                            <span x-show="!isMovieFranchise(series) && seriesAnomalies(series).length" x-cloak class="ra-tag-chip ra-tag-chip--amber">
+                                异常 <span x-text="seriesAnomalies(series).length"></span>
+                            </span>
+                            <span x-show="!isMovieFranchise(series) && series.episode_group_name" x-cloak
+                                  class="ra-tag-chip ra-tag-chip--indigo max-w-[140px] truncate"
+                                  :title="series.episode_group_name">
+                                <i class="fa-solid fa-layer-group text-[9px]"></i>
+                                <span class="truncate" x-text="series.episode_group_name || 'TMDB 剧集组'"></span>
+                            </span>
+                        </div>
+
+                        <p x-show="refreshingIds.includes(String(series.series_id))" role="status" class="text-[11px] font-semibold text-indigo-500 mt-1.5">正在核对库存和缺失信息…</p>
+                        <p x-show="series.inventory_uncertain" x-cloak class="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-1" x-text="series.verification_message || '本轮未能核实，暂时保留旧缺口'"></p>
+
+                        <!-- 一致性待同步提示条 -->
+                        <div x-show="series.pipeline_pending_count" x-cloak class="mt-2 rounded-lg border border-sky-200/80 bg-sky-50/70 px-2.5 py-1.5 text-sky-800 dark:border-sky-500/25 dark:bg-sky-500/10 dark:text-sky-200">
+                            <div class="flex items-center justify-between gap-2 text-[10.5px] font-bold">
+                                <span><i class="fa-solid fa-database mr-1"></i><span x-text="series.pipeline_pending_count"></span> 项待同步</span>
+                                <button type="button" @click.stop="refreshSeries(series)" :disabled="refreshingIds.length > 0"
+                                        class="underline hover:opacity-80 disabled:opacity-50">刷新 Emby</button>
+                            </div>
+                        </div>
+
+                        <!-- 可滚动季/集芯片列表 -->
+                        <div class="gaps-episode-scroll mac-scrollbar">
+                            <template x-if="isMovieFranchise(series)">
+                                <div class="gaps-season-block">
+                                    <div class="gaps-season-head">
+                                        <span class="gaps-season-tag"><i class="fa-solid fa-clapperboard text-[10px]"></i>系列电影</span>
+                                        <button type="button" @click.stop="openMovieBatchResolver(series)"
+                                                :disabled="movieBatch.active || movieBatch.busy || movieBatchTargets(series).length === 0"
+                                                class="gaps-mini-btn gaps-mini-btn--indigo disabled:opacity-50"
+                                                :title="movieBatch.active && movieBatch.franchiseId === gapCardKey(series) ? '当前系列正在补片' : `按合集顺序补齐 ${movieBatchTargets(series).length} 部缺片`">
+                                            <span x-show="!(movieBatch.active && movieBatch.franchiseId === gapCardKey(series))">一键补齐</span>
+                                            <span x-show="movieBatch.active && movieBatch.franchiseId === gapCardKey(series)" x-cloak>
+                                                补片 <span x-text="Math.min(movieBatch.index + 1, movieBatch.queue.length)"></span>/<span x-text="movieBatch.queue.length"></span>
+                                            </span>
+                                        </button>
+                                    </div>
+                                    <div class="flex flex-wrap gap-1.5">
+                                        <template x-for="(movie, movieIndex) in movieTargets(series)" :key="movieTargetKey(series, movie, movieIndex)">
+                                            <div class="inline-flex items-center gap-1 max-w-full">
+                                                <button type="button" @click="openMovieResolver(series, movie)"
+                                                        :disabled="movieBatch.active"
+                                                        class="gaps-ep-chip max-w-full disabled:opacity-50"
+                                                        :title="movieTargetTitle(movie)">
+                                                    <span class="truncate max-w-[165px]" x-text="movieTargetLabel(movie)"></span>
+                                                </button>
+                                                <button type="button"
+                                                        @click.stop="copyMovieTargetTitle(series, movie, movieIndex)"
+                                                        class="gaps-movie-target-copy inline-flex items-center justify-center shrink-0 text-[10px]"
+                                                        :class="copiedTitleKey === movieTargetCopyKey(series, movie, movieIndex) ? 'is-copied' : ''"
+                                                        :title="'点击复制片名：' + movieTargetTitle(movie)"
+                                                        :aria-label="'复制片名：' + movieTargetTitle(movie)">
+                                                    <i class="fa-solid" :class="copiedTitleKey === movieTargetCopyKey(series, movie, movieIndex) ? 'fa-check' : 'fa-copy'"></i>
+                                                </button>
+                                                <span x-show="waitingImportForMovie(series, movie)" x-cloak class="ra-tag-chip ra-tag-chip--amber">等待入库</span>
+                                            </div>
+                                        </template>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <template x-if="!isMovieFranchise(series)">
+                                <template x-for="seasonGroup in series.grouped_gaps" :key="seasonGroup.season_num">
+                                    <div class="gaps-season-block">
+                                        <div class="gaps-season-head">
+                                            <span class="gaps-season-tag">
+                                                <span>S<span x-text="String(seasonGroup.season_num).padStart(2,'0')"></span></span>
+                                                <span x-show="waitingImportForSeason(series, seasonGroup.season_num)" x-cloak class="ra-tag-chip ra-tag-chip--amber !py-0 !text-[9px]">等待入库</span>
+                                            </span>
+                                            <div class="flex items-center gap-1 shrink-0">
+                                                <button type="button" @click="openResolverMulti(series, seasonGroup.season_num, seasonGroup.episodes)"
+                                                        class="gaps-mini-btn gaps-mini-btn--indigo">一键补齐</button>
+                                                <button type="button" @click.stop="ignoreSeason(series, seasonGroup.season_num)"
+                                                        class="gaps-mini-btn gaps-mini-btn--rose"
+                                                        :title="`忽略 S${String(seasonGroup.season_num).padStart(2, '0')} 单季缺失`">忽略季</button>
+                                            </div>
+                                        </div>
+                                        <div class="flex flex-wrap gap-1">
+                                            <template x-for="ep in visibleSeasonEpisodes(series, seasonGroup)" :key="`${ep.episode}-${ep.season_missing ? 'season' : 'episode'}`">
+                                                <button type="button" @click="openResolver(series, ep)"
+                                                        class="gaps-ep-chip"
+                                                        :class="ep.status === 2 ? 'gaps-ep-chip--active' : ''">
+                                                    <span class="relative z-10" x-text="isSeasonMissingGap(ep) ? '整季缺失' : `E${ep.episode}`"></span>
+                                                    <span x-show="aiyingReceiptForEpisode(series, ep)" class="relative z-10 text-emerald-600 dark:text-emerald-400 text-[9.5px]"
+                                                          x-text="aiyingReceiptForEpisode(series, ep)?.status === 'submitted' ? '已离线' : '已转存'"></span>
+                                                </button>
+                                            </template>
+                                        </div>
+                                    </div>
+                                </template>
                             </template>
                         </div>
                     </div>
-                    <div class="gaps-episode-list mt-1 overflow-y-auto pr-1.5 space-y-3 mac-scrollbar flex-1 pb-2">
-                        <template x-if="isMovieFranchise(series)">
-                            <div class="flex flex-col gap-2">
-                                <div class="gaps-season-header flex items-center justify-between">
-                                    <span class="text-[12px] font-black text-indigo-500 dark:text-indigo-400 tracking-wider">
-                                        系列电影
-                                    </span>
-                                    <button @click.stop="openMovieBatchResolver(series)"
-                                            :disabled="movieBatch.active || movieBatch.busy || movieBatchTargets(series).length === 0"
-                                            class="gaps-season-fill text-[10px] bg-indigo-50 text-indigo-600 hover:bg-indigo-500 hover:text-white px-2.5 py-0.5 rounded border border-indigo-200/50 shadow-sm dark:bg-indigo-900/30 dark:border-indigo-800 dark:text-indigo-400 transition-colors font-bold active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
-                                            :title="movieBatch.active && movieBatch.franchiseId === gapCardKey(series) ? '当前系列正在补片' : `按合集顺序补齐 ${movieBatchTargets(series).length} 部缺片`">
-                                        <span x-show="!(movieBatch.active && movieBatch.franchiseId === gapCardKey(series))">一键补齐</span>
-                                        <span x-show="movieBatch.active && movieBatch.franchiseId === gapCardKey(series)" x-cloak>
-                                            补片 <span x-text="Math.min(movieBatch.index + 1, movieBatch.queue.length)"></span>/<span x-text="movieBatch.queue.length"></span>
-                                        </span>
-                                    </button>
-                                </div>
-                                <div class="flex flex-wrap gap-1.5">
-                                    <template x-for="(movie, movieIndex) in movieTargets(series)" :key="movieTargetKey(series, movie, movieIndex)">
-                                        <div class="gaps-movie-target inline-flex items-center gap-1.5 max-w-full">
-                                            <button @click="openMovieResolver(series, movie)"
-                                                    :disabled="movieBatch.active"
-                                                    class="gaps-movie-target-button gaps-episode-chip max-w-full px-2.5 py-1.5 rounded-md border text-[11px] font-bold transition-all relative overflow-hidden shadow-sm active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 bg-white dark:bg-[#2C2C2E] text-rose-600 border-rose-200 hover:bg-rose-500 hover:text-white hover:border-rose-500 dark:text-rose-400 dark:border-rose-500/30 dark:hover:bg-rose-600 dark:hover:text-white"
-                                                    :title="movieTargetTitle(movie)">
-                                                <span class="gaps-movie-target-label relative z-10 truncate inline-block max-w-[180px]" x-text="movieTargetLabel(movie)"></span>
-                                            </button>
-                                            <button type="button"
-                                                    @click.stop="copyMovieTargetTitle(series, movie, movieIndex)"
-                                                    class="gaps-movie-target-copy shrink-0 inline-flex items-center justify-center rounded-md border text-[10px] transition-all active:scale-95"
-                                                    :class="copiedTitleKey === movieTargetCopyKey(series, movie, movieIndex) ? 'is-copied' : ''"
-                                                    :title="'点击复制片名：' + movieTargetTitle(movie)"
-                                                    :aria-label="'复制片名：' + movieTargetTitle(movie)">
-                                                <i class="fa-solid"
-                                                   :class="copiedTitleKey === movieTargetCopyKey(series, movie, movieIndex) ? 'fa-check' : 'fa-copy'"
-                                                   aria-hidden="true"></i>
-                                            </button>
-                                            <span x-show="waitingImportForMovie(series, movie)" x-cloak
-                                                  class="shrink-0 inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-700 shadow-sm dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
-                                                  title="视频已在目标目录确认，等待 Emby 入库">
-                                                <i class="fa-solid fa-clock text-[9px]" aria-hidden="true"></i><span>等待入库</span>
-                                            </span>
-                                        </div>
-                                    </template>
-                                </div>
-                            </div>
-                        </template>
-                        <template x-if="!isMovieFranchise(series)">
-                        <template x-for="seasonGroup in series.grouped_gaps" :key="seasonGroup.season_num">
-                            <div class="flex flex-col gap-2">
-                                <div class="gaps-season-header flex items-center justify-between">
-                                    <span class="inline-flex items-center text-[12px] font-black text-indigo-500 dark:text-indigo-400 tracking-wider">S<span x-text="String(seasonGroup.season_num).padStart(2,'0')"></span><span x-show="waitingImportForSeason(series, seasonGroup.season_num)" x-cloak class="ml-1.5 rounded px-1 py-0.5 text-[9px] font-black tracking-normal text-amber-700 bg-amber-100 dark:text-amber-200 dark:bg-amber-500/20">等待入库</span></span>
-                                    <div class="flex shrink-0 items-center gap-1">
-                                        <button @click="openResolverMulti(series, seasonGroup.season_num, seasonGroup.episodes)"
-                                                class="gaps-season-fill text-[10px] bg-indigo-50 text-indigo-600 hover:bg-indigo-500 hover:text-white px-2.5 py-0.5 rounded border border-indigo-200/50 shadow-sm dark:bg-indigo-900/30 dark:border-indigo-800 dark:text-indigo-400 transition-colors font-bold active:scale-95">
-                                            一键补齐
-                                        </button>
-                                        <button @click.stop="ignoreSeason(series, seasonGroup.season_num)"
-                                                class="gaps-season-fill text-[10px] bg-rose-50 text-rose-600 hover:bg-rose-500 hover:text-white px-2.5 py-0.5 rounded border border-rose-200/60 shadow-sm dark:bg-rose-500/10 dark:border-rose-500/30 dark:text-rose-300 transition-colors font-bold active:scale-95"
-                                                :title="`忽略 S${String(seasonGroup.season_num).padStart(2, '0')} 单季缺失，后续扫描不再显示`">
-                                            忽略单季
-                                        </button>
-                                    </div>
-                                </div>
-                                <div class="flex flex-wrap gap-1.5">
-                                    <template x-for="ep in visibleSeasonEpisodes(series, seasonGroup)" :key="`${ep.episode}-${ep.season_missing ? 'season' : 'episode'}`">
-                                        <button @click="openResolver(series, ep)" 
-                                                class="gaps-episode-chip px-2.5 py-1.5 rounded-md border text-[11px] font-bold transition-all relative overflow-hidden shadow-sm active:scale-95"
-                                                :class="ep.status === 2 ? 'bg-blue-50 border-blue-200 text-blue-600 hover:bg-blue-100 dark:bg-blue-500/20 dark:text-blue-400 dark:border-blue-500/30' : 'bg-white dark:bg-[#2C2C2E] text-rose-600 border-rose-200 hover:bg-rose-500 hover:text-white hover:border-rose-500 dark:text-rose-400 dark:border-rose-500/30 dark:hover:bg-rose-600 dark:hover:text-white'">
-                                            <div x-show="ep.status === 2" class="absolute inset-x-0 bottom-0 bg-blue-300 dark:bg-blue-500/50 animate-pulse h-1/2"></div>
-                                            <span class="relative z-10" x-text="isSeasonMissingGap(ep) ? '整季缺失' : `E${ep.episode}`"></span>
-                                            <span x-show="aiyingReceiptForEpisode(series, ep)" class="relative z-10 ml-1 text-emerald-600 dark:text-emerald-400"
-                                                  x-text="aiyingReceiptForEpisode(series, ep)?.status === 'submitted' ? '爱影已提交离线' : '爱影已转存'"></span>
-                                        </button>
-                                    </template>
-                                </div>
+                </div>
 
-                            </div>
+                <!-- 卡片底栏：对齐工单大厅 3 级操作层级 -->
+                <div class="request-card-footer relative z-10">
+                    <div class="ep-footer-left">
+                        <div class="ep-footer-utils">
+                            <button x-show="!isMovieFranchise(series) && series.tmdb_id" type="button"
+                                    @click.prevent="openEpisodeGroupModal(series)"
+                                    class="request-action-icon" title="TMDB 剧集组设置">
+                                <i class="fa-solid fa-layer-group text-xs text-violet-500"></i>
+                            </button>
+                            <button type="button" @click.prevent="refreshSeries(series)"
+                                    :disabled="refreshingIds.length > 0"
+                                    class="request-action-icon request-action-icon--sky disabled:opacity-45"
+                                    :title="isMovieFranchise(series) ? '刷新该系列库存' : '刷新该剧库存'">
+                                <i class="fa-solid fa-rotate text-xs" :class="refreshingIds.includes(series.series_id) ? 'fa-spin' : ''"></i>
+                            </button>
+                            <button type="button" @click.prevent="ignoreSeries(series)"
+                                    class="request-action-icon request-action-icon--danger"
+                                    :title="isMovieFranchise(series) ? '永久忽略该电影系列' : '永久忽略该剧'">
+                                <i class="fa-solid fa-eye-slash text-xs"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="request-footer-actions">
+                        <template x-if="!isMovieFranchise(series) && series.grouped_gaps && series.grouped_gaps.length > 0">
+                            <button type="button"
+                                    @click="openResolverMulti(series, series.grouped_gaps[0].season_num, series.grouped_gaps[0].episodes)"
+                                    class="ra-act-btn ra-act-btn--solid-indigo">
+                                <i class="fa-solid fa-bolt text-[10px]"></i>
+                                <span x-text="series.grouped_gaps.length === 1 ? '一键补齐 S' + String(series.grouped_gaps[0].season_num).padStart(2,'0') : '补齐首缺季'"></span>
+                            </button>
                         </template>
+                        <template x-if="isMovieFranchise(series)">
+                            <button type="button"
+                                    @click.stop="openMovieBatchResolver(series)"
+                                    :disabled="movieBatch.active || movieBatch.busy || movieBatchTargets(series).length === 0"
+                                    class="ra-act-btn ra-act-btn--solid-indigo">
+                                <i class="fa-solid fa-bolt text-[10px]"></i>
+                                <span>系列一键补齐</span>
+                            </button>
                         </template>
                     </div>
                 </div>
-            </div>
-            </template>
-        </div>
+            </article>
+        </template>
+    </div>
     </div>
 
-    <div x-show="filteredGaps.length > displayLimit" class="text-center mt-10 pb-10" x-cloak>
-        <div class="inline-flex items-center gap-2 rounded-full bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/5 p-1.5 shadow-sm">
-            <button @click="prevGapPage()" :disabled="gapPage <= 0"
-                    class="px-4 py-2.5 rounded-full text-[12px] font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 disabled:opacity-30 disabled:cursor-not-allowed transition-colors">
-                <i class="fa-solid fa-angle-left mr-1"></i>上一页
+    <!-- 5. Bento 分页条 -->
+    <div x-show="filteredGaps.length > displayLimit" class="apple-card ra-pager-card flex flex-col sm:flex-row items-center justify-between gap-3" x-cloak>
+        <div class="text-xs font-bold text-gray-500 dark:text-gray-400 font-mono">
+            第 <span class="text-indigo-500 font-extrabold" x-text="gapPage + 1"></span> / <span x-text="gapPageCount"></span> 页
+            <span class="mx-1.5 opacity-40">·</span>
+            <span x-text="`显示 ${gapPageStart}-${gapPageEnd} / 共 ${filteredGaps.length} 条`"></span>
+        </div>
+        <div class="flex items-center gap-2">
+            <button type="button" @click="prevGapPage()" :disabled="gapPage <= 0" class="ra-act-btn ra-act-btn--slate">
+                <i class="fa-solid fa-chevron-left text-[10px]"></i>上一页
             </button>
-            <span class="px-3 text-[12px] font-bold text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                第 <span class="text-indigo-500 font-black" x-text="gapPage + 1"></span> / <span x-text="gapPageCount"></span> 页
-                <span class="mx-1 text-gray-300 dark:text-gray-700">·</span>
-                <span x-text="`${gapPageStart}-${gapPageEnd} / ${filteredGaps.length}`"></span>
-            </span>
-            <button @click="nextGapPage()" :disabled="!hasNextGapPage"
-                    class="px-4 py-2.5 rounded-full bg-indigo-500 text-white text-[12px] font-bold hover:bg-indigo-600 disabled:opacity-30 disabled:cursor-not-allowed transition-colors">
-                下一页<i class="fa-solid fa-angle-right ml-1"></i>
+            <button type="button" @click="nextGapPage()" :disabled="!hasNextGapPage" class="ra-act-btn ra-act-btn--solid-indigo">
+                下一页<i class="fa-solid fa-chevron-right text-[10px]"></i>
             </button>
         </div>
     </div>
 
-    <div x-show="hasScanned && gapData.length === 0 && !searchQuery" class="text-center py-32 apple-card" x-cloak>
-        <div class="w-24 h-24 bg-emerald-50 dark:bg-emerald-900/20 rounded-full flex items-center justify-center mx-auto mb-5 border border-emerald-100 dark:border-emerald-800/50 shadow-sm">
-            <i class="fa-solid fa-check-double text-4xl text-emerald-500"></i>
+    <!-- 完美无缺空态 -->
+    <div x-show="hasScanned && gapData.length === 0 && !searchQuery" class="apple-card text-center py-20" x-cloak>
+        <div class="w-16 h-16 rounded-2xl bg-emerald-50 dark:bg-emerald-500/15 flex items-center justify-center mx-auto mb-4 text-emerald-500">
+            <i class="fa-solid fa-check-double text-2xl"></i>
         </div>
-        <h3 class="text-xl font-bold text-gray-900 dark:text-white tracking-tight"><span x-text="isScanning ? '扫描进行中' : '媒体库完美无暇'"></span></h3>
-        <p class="text-[13px] font-medium text-gray-500 dark:text-gray-400 mt-2"><span x-text="isScanning ? '发现缺失剧集或电影系列缺片后会立刻出现在下方列表' : '没有发现任何缺失的剧集或电影系列缺片。'"></span></p>
+        <h3 class="text-base font-extrabold text-gray-900 dark:text-white"><span x-text="isScanning ? '扫描进行中' : '媒体库完美无暇'"></span></h3>
+        <p class="text-xs font-medium text-gray-500 dark:text-gray-400 mt-1.5"><span x-text="isScanning ? '发现缺失剧集或电影系列缺片后会立刻出现在下方列表' : '没有发现任何缺失的剧集或电影系列缺片。'"></span></p>
     </div>
 
-    
     <!-- 自动补季/集面板 -->
     <div x-show="autoFillPanel.open" class="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm" x-cloak>
         <div class="absolute inset-0" @click="closeAutoFillPanel()"></div>
@@ -2015,37 +706,30 @@ button,.custom-select-trigger{border-radius:10px!important}
     </div>
 
 
-<div x-show="selectedSeries.length > 0" 
-         x-transition:enter="transition ease-out duration-400 cubic-bezier(0.34, 1.56, 0.64, 1)" 
-         x-transition:enter-start="opacity-0 translate-y-16 scale-90" 
-         x-transition:enter-end="opacity-100 translate-y-0 scale-100" 
-         x-transition:leave="transition ease-in duration-200" 
-         x-transition:leave-start="opacity-100 translate-y-0 scale-100" 
-         x-transition:leave-end="opacity-0 translate-y-16 scale-90" 
-         class="fixed z-[90] left-1/2 -translate-x-1/2 bottom-[88px] md:bottom-10 w-[92%] sm:w-auto max-w-2xl pointer-events-none" 
+    <!-- 悬浮批量操作栏（对齐工单大厅 .ra-float-bar） -->
+    <div x-show="selectedSeries.length > 0"
+         x-transition:enter="transition ease-out duration-200"
+         x-transition:enter-start="opacity-0 translate-y-6 scale-95"
+         x-transition:enter-end="opacity-100 translate-y-0 scale-100"
+         x-transition:leave="transition ease-in duration-150"
+         x-transition:leave-start="opacity-100 translate-y-0 scale-100"
+         x-transition:leave-end="opacity-0 translate-y-6 scale-95"
+         class="ra-float-bar"
          x-cloak>
-        
-        <div class="bg-white/90 dark:bg-[#1C1C1E]/90 backdrop-blur-2xl border border-gray-200/50 dark:border-white/10 shadow-[0_20px_40px_rgba(0,0,0,0.15)] dark:shadow-[0_20px_40px_rgba(0,0,0,0.6)] rounded-full px-2 py-2 flex items-center justify-between gap-4 md:gap-8 pointer-events-auto">
-            
-            <div class="flex items-center pl-2 md:pl-4 shrink-0">
-                <div class="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-black text-[13px] shadow-inner border border-indigo-200/50 dark:border-indigo-500/30">
-                    <span x-text="selectedSeries.length"></span>
-                </div>
-                <span class="ml-2.5 text-[13px] font-bold text-gray-700 dark:text-gray-200 hidden sm:inline">项已选择</span>
-            </div>
-
-            <div class="flex items-center gap-1.5 pr-1">
-                <button @click="toggleSelectAll()" class="px-3 md:px-4 py-2 rounded-full text-[12px] font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors whitespace-nowrap active:scale-95">
-                    <span x-text="selectedSeries.length === selectableDisplayedGaps().length ? '取消全选' : '全选本页'"></span>
-                </button>
-                <div class="w-[1px] h-5 bg-gray-200 dark:bg-gray-600 mx-1"></div>
-                <button @click="selectedSeries = []" class="w-9 h-9 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors shrink-0 active:scale-90" title="清空选择">
-                    <i class="fa-solid fa-xmark text-[14px]"></i>
-                </button>
-                <button @click="batchIgnoreSeries()" class="flex items-center gap-1.5 px-4 md:px-6 py-2.5 bg-rose-500 hover:bg-rose-600 text-white rounded-full text-[12px] md:text-[13px] font-bold shadow-md shadow-rose-500/30 transition-all active:scale-95 whitespace-nowrap ml-1 md:ml-2">
-                    <i class="fa-solid fa-eye-slash"></i> <span class="hidden sm:inline">批量忽略</span><span class="sm:inline hidden md:hidden">忽略</span>
-                </button>
-            </div>
+        <div class="flex items-center gap-2.5 shrink-0">
+            <span class="w-7 h-7 rounded-full bg-indigo-500 text-white font-mono font-extrabold text-xs inline-flex items-center justify-center" x-text="selectedSeries.length"></span>
+            <span class="text-xs font-bold text-gray-700 dark:text-gray-200 whitespace-nowrap">项已选</span>
+        </div>
+        <div class="flex items-center gap-1.5">
+            <button type="button" @click="toggleSelectAll()" class="ra-act-btn ra-act-btn--slate">
+                <span x-text="selectedSeries.length === selectableDisplayedGaps().length ? '取消全选' : '全选本页'"></span>
+            </button>
+            <button type="button" @click="selectedSeries = []" class="ra-act-btn ra-act-btn--slate" title="清空选择">
+                <i class="fa-solid fa-xmark text-xs"></i>
+            </button>
+            <button type="button" @click="batchIgnoreSeries()" class="ra-act-btn ra-btn-solid-rose">
+                <i class="fa-solid fa-eye-slash text-[11px]"></i>批量忽略
+            </button>
         </div>
     </div>
 

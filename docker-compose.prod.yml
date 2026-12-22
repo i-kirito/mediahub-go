@@ -44,10 +44,10 @@ services:
       - EP_PRIVATE_MODE=false
       - LOCAL_AUTH_ENABLED=true
       - LOCAL_ADMIN_USERNAME=admin
-      - EP_PUBLIC_BASE_URL=https://ep.xazz.top
-      - EP_EMBY_LINK_BASE=https://emby.ikirito.de
-      - EP_HDHIVE_OAUTH_CALLBACK_BASE=https://mh.ikirito.de
-      - EMBY_HOST=http://192.168.31.213:8096
+      - EP_PUBLIC_BASE_URL=https://portal.example.com
+      - EP_EMBY_LINK_BASE=https://emby.example.com
+      - EP_HDHIVE_OAUTH_CALLBACK_BASE=https://mediahub.example.com
+      - EMBY_HOST=http://192.168.1.100:8096
       - EP_LIBRARY_NOTIFY_EPISODE_QUIET_SECONDS=300
       - EP_LIBRARY_NOTIFY_DELETE_AFTER_SECONDS=1800
       - MH_ROUTES_FILE=/app/routing/routes.yaml
@@ -67,20 +67,18 @@ services:
       - DB_PATH=/emby-data/playback_reporting.db
       - EP_SYSTEM_DB=/app/data/mediahub.db
     volumes:
-      - /volume2/docker/mediahub/config:/app/config:ro
-      - /volume2/docker/mediahub-go/prod-data:/app/data
+      - ./config:/app/config:ro
+      - ./prod-data:/app/data
       # Read-only legacy data for scrape-history grouped view and quality insight cache
-      - /volume2/docker/mediahub/data:/legacy-data:ro
-      - /volume2/docker/emby/data:/emby-data:ro
-      - /volume2/docker/mediahub-go/frontend/templates:/app/templates:ro
-      - /volume2/docker/mediahub-go/frontend/static:/app/static:ro
-      - /volume2/docker/mediahub-go/frontend/CHANGELOG.md:/app/CHANGELOG.md:ro
-      - /volume2/docker/mediahub-go/routing:/app/routing:ro
-      - /volume1/media:/media:ro
-      - /volume1/media/115/115影视:/media/115/115影视:ro
-      - /volume1/media/待上传:/media/待上传
-      - /volume1/CloudNAS/CloudDrive/115open/115:/cloud115:ro
-      - /volume2/docker/cms/config:/cms-config:ro
+      - ./legacy-data:/legacy-data:ro
+      - ./emby-data:/emby-data:ro
+      - ./frontend/templates:/app/templates:ro
+      - ./frontend/static:/app/static:ro
+      - ./frontend/CHANGELOG.md:/app/CHANGELOG.md:ro
+      - ./routing:/app/routing:ro
+      - /srv/media:/media:ro
+      - /srv/media/cloud115:/cloud115:ro
+      - /srv/cms/config:/cms-config:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:10307/healthz >/dev/null || exit 1"]
       interval: 30s

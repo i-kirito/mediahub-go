@@ -717,9 +717,9 @@ func TestBotMainKeyboardUsesActiveMediaServerLink(t *testing.T) {
 	cfg := map[string]any{"user_bot_portal_url": "https://portal.example.com"}
 
 	// Explicit FBZ configuration.
-	WithBotMediaServerLink("https://fbz.xazz.top/", "fbz")(svc)
+	WithBotMediaServerLink("https://fbz.example.net/", "fbz")(svc)
 	fbzRaw, _ := json.Marshal(svc.botMainKeyboard(cfg, "10001"))
-	if !strings.Contains(string(fbzRaw), "FBZ 服务端") || !strings.Contains(string(fbzRaw), "https://fbz.xazz.top") {
+	if !strings.Contains(string(fbzRaw), "FBZ 服务端") || !strings.Contains(string(fbzRaw), "https://fbz.example.net") {
 		t.Fatalf("expected FBZ server button, got %s", fbzRaw)
 	}
 	if strings.Contains(string(fbzRaw), "portal.example.com") || strings.Contains(string(fbzRaw), "用户中心") {
@@ -727,9 +727,9 @@ func TestBotMainKeyboardUsesActiveMediaServerLink(t *testing.T) {
 	}
 
 	// Explicit Emby configuration.
-	WithBotMediaServerLink("https://emby.xazz.top", "emby")(svc)
+	WithBotMediaServerLink("https://emby.example.net", "emby")(svc)
 	embyRaw, _ := json.Marshal(svc.botMainKeyboard(cfg, "10001"))
-	if !strings.Contains(string(embyRaw), "Emby 服务端") || !strings.Contains(string(embyRaw), "https://emby.xazz.top") {
+	if !strings.Contains(string(embyRaw), "Emby 服务端") || !strings.Contains(string(embyRaw), "https://emby.example.net") {
 		t.Fatalf("expected Emby server button, got %s", embyRaw)
 	}
 

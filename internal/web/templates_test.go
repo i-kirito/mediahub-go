@@ -79,7 +79,7 @@ func TestTemplateEngineJinja2LayoutMacroToJSONAndEmbyBase(t *testing.T) {
 
 	eng := NewTemplateEngine(TemplateEngineOptions{
 		TemplateDirs:   []string{tplDir},
-		EmbyLinkBase:   "https://emby.ikirito.de/web/index.html",
+		EmbyLinkBase:   "https://emby.example.com/web/index.html",
 		AppVersion:     "1.0.0-fallback",
 		ChangelogPaths: []string{changelogPath},
 	})
@@ -87,8 +87,8 @@ func TestTemplateEngineJinja2LayoutMacroToJSONAndEmbyBase(t *testing.T) {
 	if eng.AppVersion() != "2.1.3" {
 		t.Fatalf("expected app_version synced from CHANGELOG.md to 2.1.3, got %q", eng.AppVersion())
 	}
-	if eng.EmbyLinkBase() != "https://emby.ikirito.de" {
-		t.Fatalf("expected normalized emby base https://emby.ikirito.de, got %q", eng.EmbyLinkBase())
+	if eng.EmbyLinkBase() != "https://emby.example.com" {
+		t.Fatalf("expected normalized emby base https://emby.example.com, got %q", eng.EmbyLinkBase())
 	}
 
 	w := httptest.NewRecorder()
@@ -114,7 +114,7 @@ func TestTemplateEngineJinja2LayoutMacroToJSONAndEmbyBase(t *testing.T) {
 		`<title>仪表盘 - MediaHub</title>`,
 		`/static/app.css?v=2.1.3`,
 		`data-active="dashboard"`,
-		`data-emby="https://emby.ikirito.de"`,
+		`data-emby="https://emby.example.com"`,
 		`<span class="version">v2.1.3</span>`,
 		`data-ver="2.1.3"`,
 		`新增 Pongo2 Jinja2 兼容渲染引擎`,
@@ -122,7 +122,7 @@ func TestTemplateEngineJinja2LayoutMacroToJSONAndEmbyBase(t *testing.T) {
 		`<a class="nav-audit hidden" href="/audit">`,
 		`<h1>欢迎回到 MediaHub</h1>`,
 		`<span class="badge badge-emerald">在线</span>`,
-		`href="https://emby.ikirito.de/web/index.html#!/home"`,
+		`href="https://emby.example.com/web/index.html#!/home"`,
 		`<strong class="ok">SAFE_HTML</strong>`,
 		`\u003c/script\u003e\u003cimg src=x\u003e\u0026\u0027ok\u0027`,
 	}
@@ -341,11 +341,11 @@ func TestNormalizeEmbyLinkBase(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"https://emby.ikirito.de/web/index.html", "https://emby.ikirito.de"},
-		{"https://emby.ikirito.de/web/", "https://emby.ikirito.de"},
-		{"https://emby.ikirito.de/web", "https://emby.ikirito.de"},
-		{"https://emby.ikirito.de///", "https://emby.ikirito.de"},
-		{"  http://192.168.31.213:8096/WEB/INDEX.HTML  ", "http://192.168.31.213:8096"},
+		{"https://emby.example.com/web/index.html", "https://emby.example.com"},
+		{"https://emby.example.com/web/", "https://emby.example.com"},
+		{"https://emby.example.com/web", "https://emby.example.com"},
+		{"https://emby.example.com///", "https://emby.example.com"},
+		{"  http://192.168.1.100:8096/WEB/INDEX.HTML  ", "http://192.168.1.100:8096"},
 		{"", ""},
 	}
 	for _, tc := range cases {

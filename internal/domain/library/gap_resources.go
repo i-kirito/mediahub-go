@@ -110,7 +110,7 @@ func parsePublicAdminHost(raw string) (hostPort string, hostOnly string, ok bool
 		port = p
 	}
 	host = strings.ToLower(strings.TrimSpace(host))
-	if host == "" || !strings.Contains(host, ".") || host == "localhost" || host == "example.com" || host == "ep.xazz.top" {
+	if host == "" || !strings.Contains(host, ".") || host == "localhost" || host == "example.com" {
 		return "", "", false
 	}
 	if strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".localhost") {
@@ -134,10 +134,6 @@ func parsePublicAdminHost(raw string) (hostPort string, hostOnly string, ok bool
 }
 
 func isKnownAdminHost(hostOnly, configuredBase string) bool {
-	if hostOnly == "mh.ikirito.de" || hostOnly == "epa.xazz.top" ||
-		strings.HasSuffix(hostOnly, ".ikirito.de") || strings.HasSuffix(hostOnly, ".xazz.top") {
-		return true
-	}
 	if u, err := url.Parse(strings.TrimSpace(configuredBase)); err == nil {
 		cfgHost := strings.ToLower(strings.TrimSpace(u.Hostname()))
 		if cfgHost != "" && cfgHost == hostOnly {

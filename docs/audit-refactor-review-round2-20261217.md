@@ -3,7 +3,7 @@
 > 审查范围：第一轮 3 个 P1 修复复核 + 权限/可见性 + 分页/排序/筛选参数契约 + 错误路径/空数据 + 前端↔Go 路由全量匹配 + 第一轮遗留 5 个工单路由。
 > 基线：`go build` / `go vet` / `go test` 全绿（27 个测试包全部通过，含本轮新增 13 个测试文件）。
 > 线上部署未改动；本报告仅修改 Go 仓库代码/测试，部署由 coordinator 执行。
-> 方法说明：前端契约以**线上生产环境实际加载的 static/js 文件**（只读抓取 mh.ikirito.de，56 个 JS）+ `docs/contract/frontend-assets-manifest.json` 清单 + 本地 merged 模板交叉验证；Go 路由表由新增的 `TestDumpRouteInventory` 直接遍历 chi 注册表生成（973 条，含 portal）。
+> 方法说明：前端契约以**线上生产环境实际加载的 static/js 文件**（只读抓取 mh.example.com，56 个 JS）+ `docs/contract/frontend-assets-manifest.json` 清单 + 本地 merged 模板交叉验证；Go 路由表由新增的 `TestDumpRouteInventory` 直接遍历 chi 注册表生成（973 条，含 portal）。
 
 ## 一、第一轮修复复核结果
 

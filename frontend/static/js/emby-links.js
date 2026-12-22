@@ -24,13 +24,14 @@
             const isFbzTarget = style === 'fbz' || /fbz/i.test(targetHost);
             if (!isFbzTarget) return normalized;
             const isPrivateHost = host => /^(localhost|127\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/i.test(host);
-            const isInternalAdmin = pageHost === 'mh.ikirito.de' || pageHost.endsWith('.ikirito.de') || isPrivateHost(pageHost);
-            const isExternalAdmin = pageHost === 'epa.xazz.top' || pageHost === 'ep.xazz.top' || pageHost.endsWith('.xazz.top');
-            if (isInternalAdmin && (targetHost === 'fbz.xazz.top' || (targetHost.endsWith('.xazz.top') && /fbz/i.test(targetHost)) || isPrivateHost(targetHost))) {
-                return 'https://fbz.ikirito.de';
-            }
-            if (isExternalAdmin && (targetHost === 'fbz.ikirito.de' || (targetHost.endsWith('.ikirito.de') && /fbz/i.test(targetHost)) || isPrivateHost(targetHost))) {
-                return 'https://fbz.xazz.top';
+            const apexOf = host => {
+                const parts = host.split('.').filter(Boolean);
+                return parts.length >= 2 ? parts.slice(-2).join('.') : '';
+            };
+            const pageApex = !isPrivateHost(pageHost) ? apexOf(pageHost) : '';
+            const targetApex = !isPrivateHost(targetHost) ? apexOf(targetHost) : '';
+            if (pageApex && (isPrivateHost(targetHost) || (targetApex && targetApex !== pageApex && /^fbz\./i.test(targetHost)))) {
+                return 'https://fbz.' + pageApex;
             }
         } catch (_) { /* keep normalized */ }
         return normalized;

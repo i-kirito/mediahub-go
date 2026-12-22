@@ -2,7 +2,7 @@
 # MediaHub-Go v2.0.0 Stage 4 Instant Rollback Script (<5s recovery to legacy 3 Python containers)
 set -eu
 
-BASE_DIR="/volume2/docker/mediahub-go"
+BASE_DIR="${BASE_DIR:-/opt/mediahub-go}"
 
 echo "[Rollback] Stopping mediahub-go production container..."
 cd "${BASE_DIR}"

@@ -47,7 +47,7 @@ services:
       - MH_TEMPLATES_DIR=/app/templates
       - MH_STATIC_DIRS=/app/static
       - MH_CHANGELOG_PATH=/app/CHANGELOG.md
-      - EP_PUBLIC_BASE_URL=https://ep.xazz.top
+      - EP_PUBLIC_BASE_URL=https://portal.example.com
       # PlaybackReporting atomic snapshot sync directly from live Emby DB (:ro) -> local snapshot
       - EP_PLAYBACK_DB_SOURCE=/emby-data/playback_reporting.db
       - EP_PLAYBACK_DB_SNAPSHOT=/app/data/playback-reporting.snapshot.db
@@ -64,14 +64,14 @@ services:
       - DB_PATH=/emby-data/playback_reporting.db
       - EP_SYSTEM_DB=/app/data/mediahub.db
     volumes:
-      - /volume2/docker/mediahub/config:/app/config:ro
-      - /volume2/docker/mediahub/data:/legacy-data:ro
-      - /volume2/docker/emby/data:/emby-data:ro
-      - /volume2/docker/mediahub-go/frontend/templates:/app/templates:ro
-      - /volume2/docker/mediahub-go/frontend/static:/app/static:ro
-      - /volume2/docker/mediahub-go/frontend/CHANGELOG.md:/app/CHANGELOG.md:ro
-      - /volume2/docker/mediahub-go/routing:/app/routing:ro
-      - /volume2/docker/mediahub-go/data:/app/data
+      - ./config:/app/config:ro
+      - ./legacy-data:/legacy-data:ro
+      - ./emby-data:/emby-data:ro
+      - ./frontend/templates:/app/templates:ro
+      - ./frontend/static:/app/static:ro
+      - ./frontend/CHANGELOG.md:/app/CHANGELOG.md:ro
+      - ./routing:/app/routing:ro
+      - ./data:/app/data
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:10317/healthz >/dev/null || exit 1"]
       interval: 30s

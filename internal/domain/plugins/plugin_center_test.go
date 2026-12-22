@@ -120,3 +120,21 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 		t.Fatalf("unknown panel route = %d, want 404", rec.Code)
 	}
 }
+
+func TestPluginCenterIconColorsExistInCompiledTailwind(t *testing.T) {
+	cssBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "frontend", "static", "css", "tailwind.min.css"))
+	if err != nil {
+		t.Fatalf("read tailwind.min.css: %v", err)
+	}
+	css := string(cssBytes)
+	for id, meta := range pluginCenterCatalog {
+		if id == "re0_to_fcloudpan" {
+			continue
+		}
+		for _, cls := range strings.Fields(meta.iconColor) {
+			if !strings.Contains(css, "."+cls+"{") {
+				t.Errorf("plugin %q iconColor class %q is missing from frontend/static/css/tailwind.min.css", id, cls)
+			}
+		}
+	}
+}

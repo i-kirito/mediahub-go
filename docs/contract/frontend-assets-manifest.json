@@ -246,7 +246,7 @@
       {
         "name": "ep_emby_link_base",
         "source": "overlay/emby_links_patch.py",
-        "behavior": "Returns normalized EP_EMBY_LINK_BASE env var (e.g., https://emby.ikirito.de) or falls back to config.emby_host, stripping /web or /web/index.html suffix; injected into Jinja2 DEFAULT_NAMESPACE and all active Environment.globals."
+        "behavior": "Returns normalized EP_EMBY_LINK_BASE env var (e.g., https://emby.example.com) or falls back to config.emby_host, stripping /web or /web/index.html suffix; injected into Jinja2 DEFAULT_NAMESPACE and all active Environment.globals."
       }
     ],
     "runtime_html_injections": [

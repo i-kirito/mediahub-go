@@ -1,7 +1,7 @@
 # MediaHub-Go 重构后全功能审查报告
 
 > 审查时间：2026-12-17 | 审查范围：侧边栏菜单 21 个页面 + 契约资料对照 | 基线：`go build/vet/test` 全绿（修复后）
-> 线上部署 https://mh.ikirito.de 未改动；本报告仅修改 Go 仓库代码/测试，部署由 coordinator 执行。
+> 线上部署 https://mh.example.com 未改动；本报告仅修改 Go 仓库代码/测试，部署由 coordinator 执行。
 
 ## 一、基线检查（修复前）
 

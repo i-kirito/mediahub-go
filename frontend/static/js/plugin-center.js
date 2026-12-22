@@ -176,8 +176,12 @@
             // 已下线/移除插件不在此处展示；保留历史配置和数据不删库。
             const pluginList = res.data.filter(item => !['fcloudpan', 're0_to_fcloudpan', 'smart_collections'].includes(item.id));
             let html = '';
+            // 兼容历史后端返回未编入 tailwind.min.css 的 sky 渐变类，避免白字撞白底隐身。
+            const normalizeIconGrad = (raw) => String(raw || 'from-violet-500 to-purple-600')
+                .replace(/\bfrom-sky-500\b/g, 'from-cyan-500')
+                .replace(/\bto-sky-600\b/g, 'to-blue-600');
             pluginList.forEach(p => {
-                const iconGrad = p.icon_color || 'from-violet-500 to-purple-600';
+                const iconGrad = normalizeIconGrad(p.icon_color);
                 const panelHover = PANEL_BUTTON_HOVER[p.panel?.button_color] || 'hover:text-brand-500';
                 const panelIcon = /^fa-[a-z0-9-]+$/.test(p.panel?.button_icon || '') ? p.panel.button_icon : 'fa-window-maximize';
                 const panelButton = (p.enabled || p.id === 'aiying') && p.panel ? `

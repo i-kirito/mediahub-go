@@ -103,7 +103,7 @@ func TestLibraryNotifyChannelRoutingPosterMosaicBlockAndNoiseSuppression(t *test
 				NotifyTypes: []string{"movie", "series", "episode"},
 			},
 		},
-		EmbyLinkBase:             "https://emby.ikirito.de",
+		EmbyLinkBase:             "https://emby.example.com",
 		NotifyItemDeleted:        &falseVal,
 		NotifyUserLogin:          &falseVal,
 		EpisodeDebounceWindow:    50 * time.Millisecond,
@@ -164,7 +164,7 @@ func TestLibraryNotifyChannelRoutingPosterMosaicBlockAndNoiseSuppression(t *test
 	if len(p0.PhotoBytes) == 0 || !strings.Contains(p0.Caption, "⭐ 8.2") || !strings.Contains(p0.Caption, "<blockquote expandable>") {
 		t.Errorf("expected rich HTML movie caption with poster bytes and expandable blockquote, got %q (bytes=%d)", p0.Caption, len(p0.PhotoBytes))
 	}
-	if strings.Contains(p0.Caption, "https://emby.ikirito.de") {
+	if strings.Contains(p0.Caption, "https://emby.example.com") {
 		t.Errorf("expected Emby link to be in inline button, not raw caption text: %q", p0.Caption)
 	}
 	rm, ok := p0.ReplyMarkup.(map[string]any)
@@ -172,7 +172,7 @@ func TestLibraryNotifyChannelRoutingPosterMosaicBlockAndNoiseSuppression(t *test
 		t.Fatalf("expected inline_keyboard ReplyMarkup, got %#v", p0.ReplyMarkup)
 	}
 	rows, _ := rm["inline_keyboard"].([][]map[string]any)
-	if len(rows) != 1 || len(rows[0]) != 1 || rows[0][0]["text"] != "🔗 跳转详情" || rows[0][0]["url"] != "https://emby.ikirito.de/web/index.html#!/item?id=m-101" {
+	if len(rows) != 1 || len(rows[0]) != 1 || rows[0][0]["text"] != "🔗 跳转详情" || rows[0][0]["url"] != "https://emby.example.com/web/index.html#!/item?id=m-101" {
 		t.Errorf("unexpected inline_keyboard button: %#v", rows)
 	}
 
@@ -229,7 +229,7 @@ func TestLibraryNotifyChannelRoutingPosterMosaicBlockAndNoiseSuppression(t *test
 	}
 	rm2, _ := p2.ReplyMarkup.(map[string]any)
 	rows2, _ := rm2["inline_keyboard"].([][]map[string]any)
-	if len(rows2) != 1 || len(rows2[0]) != 1 || rows2[0][0]["url"] != "https://emby.ikirito.de/web/index.html#!/item?id=s-200" {
+	if len(rows2) != 1 || len(rows2[0]) != 1 || rows2[0][0]["url"] != "https://emby.example.com/web/index.html#!/item?id=s-200" {
 		t.Errorf("unexpected flushed batch inline button: %#v", rows2)
 	}
 }

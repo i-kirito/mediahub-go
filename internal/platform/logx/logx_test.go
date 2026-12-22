@@ -43,7 +43,7 @@ func TestLoggerRedactsSensitiveAttributes(t *testing.T) {
 	})
 
 	logger.Info("config loaded",
-		"emby_host", "http://192.168.31.213:8096",
+		"emby_host", "http://192.168.1.100:8096",
 		"emby_api_key", "super-secret-api-key",
 		"tg_bot_token", "12345:secret-token",
 		"local_admin_password", "my-password",
@@ -60,7 +60,7 @@ func TestLoggerRedactsSensitiveAttributes(t *testing.T) {
 			t.Fatalf("expected secret %q to be redacted, got log: %s", leaked, out)
 		}
 	}
-	if !strings.Contains(out, "http://192.168.31.213:8096") {
+	if !strings.Contains(out, "http://192.168.1.100:8096") {
 		t.Fatalf("expected non-secret host to remain visible, got: %s", out)
 	}
 	if !strings.Contains(out, `"safe_field":"visible"`) {

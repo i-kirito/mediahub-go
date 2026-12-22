@@ -20,31 +20,31 @@ func TestBuildEmbyInlineButtonMarkupStyle(t *testing.T) {
 			style:    emby.EmbyLinkStyleEmby,
 			itemID:   "m-101",
 			itemType: "Movie",
-			wantURL:  "https://emby.ikirito.de/web/index.html#!/item?id=m-101",
+			wantURL:  "https://emby.example.com/web/index.html#!/item?id=m-101",
 		},
 		{
 			name:     "fbz series links to tv route",
 			style:    emby.EmbyLinkStyleFBZ,
 			itemID:   "03b9d094-07f6-4545-b680-8d217bff2e08",
 			itemType: "Series",
-			wantURL:  "https://fbz.xazz.top/tv/03b9d094-07f6-4545-b680-8d217bff2e08",
+			wantURL:  "https://fbz.example.net/tv/03b9d094-07f6-4545-b680-8d217bff2e08",
 		},
 		{
 			name:     "fbz movie links to movie route",
 			style:    emby.EmbyLinkStyleFBZ,
 			itemID:   "febb0119-d6b1-491e-b490-3c3a2cc6333a",
 			itemType: "Movie",
-			wantURL:  "https://fbz.xazz.top/movie/febb0119-d6b1-491e-b490-3c3a2cc6333a",
+			wantURL:  "https://fbz.example.net/movie/febb0119-d6b1-491e-b490-3c3a2cc6333a",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &Service{
-				cfg:           Config{EmbyLinkBase: "https://fbz.xazz.top"},
+				cfg:           Config{EmbyLinkBase: "https://fbz.example.net"},
 				embyLinkStyle: tc.style,
 			}
 			if tc.style == emby.EmbyLinkStyleEmby {
-				svc.cfg.EmbyLinkBase = "https://emby.ikirito.de"
+				svc.cfg.EmbyLinkBase = "https://emby.example.com"
 			}
 			markup := svc.buildEmbyInlineButtonMarkup(tc.itemID, tc.itemType)
 			if markup == nil {

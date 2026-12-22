@@ -13,7 +13,7 @@ import (
 func TestSafeLocalFileOpsDefenseInDepth(t *testing.T) {
 	tmp := t.TempDir()
 	strmPath := filepath.Join(tmp, "movie.strm")
-	if err := os.WriteFile(strmPath, []byte("http://192.168.31.213:9527/d/abc"), 0o600); err != nil {
+	if err := os.WriteFile(strmPath, []byte("http://192.168.1.100:9527/d/abc"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mkvPath := filepath.Join(tmp, "movie.mkv")
