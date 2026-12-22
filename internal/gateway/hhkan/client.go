@@ -175,17 +175,18 @@ func (c *Client) Health(ctx context.Context) (bool, string) {
 
 // SearchItem is one result card from the app's search page.
 type SearchItem struct {
-	I        int      `json:"i"`
-	VodID    string   `json:"vodId"`
-	Title    string   `json:"title"`
-	Texts    []string `json:"texts"`
-	Tap      []int    `json:"tap"`
-	Year     string   `json:"year,omitempty"`
-	Type     string   `json:"type,omitempty"`
-	Rating   string   `json:"rating,omitempty"`
-	Episodes string   `json:"episodes,omitempty"`
-	Cast     string   `json:"cast,omitempty"`
-	Regions  string   `json:"regions,omitempty"`
+	I          int      `json:"i"`
+	VodID      string   `json:"vodId"`
+	Title      string   `json:"title"`
+	Texts      []string `json:"texts"`
+	Tap        []int    `json:"tap"`
+	Year       string   `json:"year,omitempty"`
+	Type       string   `json:"type,omitempty"`
+	SourceType string   `json:"-"` // Type supplied before labels are applied.
+	Rating     string   `json:"rating,omitempty"`
+	Episodes   string   `json:"episodes,omitempty"`
+	Cast       string   `json:"cast,omitempty"`
+	Regions    string   `json:"regions,omitempty"`
 }
 
 type searchResp struct {
@@ -216,6 +217,7 @@ func (c *Client) Search(ctx context.Context, query string, limit int) ([]SearchI
 
 // decorate extracts year/type/rating from the card's text list produced by the app.
 func decorate(it *SearchItem) {
+	it.SourceType = it.Type
 	for _, t := range it.Texts {
 		switch {
 		case strings.HasSuffix(t, "分"):

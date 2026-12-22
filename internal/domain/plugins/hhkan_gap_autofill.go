@@ -43,7 +43,7 @@ func (s *Service) searchHHKanGap(ctx context.Context, q resources.HHKanGapQuery)
 		return resources.HHKanGapCatalog{}, nil
 	}
 	probeMax := max(1, min(hhkanGapProbeLimit, hhkanConfigInt(cfg, "probe_max", 5)))
-	catalog := resources.HHKanGapCatalog{ProbeMax: probeMax, AllowPack: hhkanConfigBool(cfg["allow_whole_season"], false)}
+	catalog := resources.HHKanGapCatalog{ProbeMax: probeMax, AllowPack: hhkanConfigBool(cfg["allow_whole_season"], false), Searched: true}
 	res, err := s.HHKanSearch(ctx, q.Title, hhkanSearchLimit(cfg))
 	if err != nil {
 		return catalog, err
@@ -55,8 +55,24 @@ func (s *Service) searchHHKanGap(ctx context.Context, q resources.HHKanGapQuery)
 	}
 	candidates := make([]candidate, 0, len(items))
 	for _, item := range items {
-		if card, ok := q.MatchCard(item.Title, item.Type, item.Year); ok && item.VodID != "" {
+		if item.VodID == "" {
+			continue
+		}
+		card, match := q.MatchCard(resources.HHKanCardMetadata{
+			Title: item.Title, Type: item.Type, SourceType: item.sourceType, Year: item.Year, Episodes: item.Episodes, Texts: item.Texts,
+		})
+		switch match {
+		case resources.HHKanCardMatched:
 			candidates = append(candidates, candidate{item, card})
+			catalog.Cards.Matched++
+		case resources.HHKanCardSkippedType:
+			catalog.Cards.SkippedType++
+		case resources.HHKanCardSkippedTitle:
+			catalog.Cards.SkippedTitle++
+		case resources.HHKanCardSkippedSeason:
+			catalog.Cards.SkippedSeason++
+		case resources.HHKanCardSkippedYear:
+			catalog.Cards.SkippedYear++
 		}
 	}
 	slices.SortStableFunc(candidates, func(a, b candidate) int { return b.card.Season - a.card.Season })

@@ -34,15 +34,15 @@ func TestHHKanEpisodeTokenBoundaries(t *testing.T) {
 		"剧名.S01E01_E02.mkv", "剧名_S01E01_complete.mkv", "剧名.S01E02.sample.mkv", "剧名-S01E02-trailer.mkv",
 	} {
 		q := HHKanGapQuery{Title: "剧名", Year: 2020, Season: 1}
-		card, _ := q.MatchCard("剧名", "剧集", "2020")
+		card, _ := q.MatchCard(HHKanCardMetadata{Title: "剧名", Type: "剧集", Year: "2020"})
 		if release, ok := card.ParseRelease(name); ok {
 			t.Errorf("unsafe episode match for %q: %+v", name, release)
 		}
 	}
 	for _, title := range []string{"Examples", "Moviegoer", "Specialist", "Completeness"} {
 		q := HHKanGapQuery{Title: title, Year: 2020, Season: 1}
-		card, ok := q.MatchCard(title, "剧集", "2020")
-		if !ok {
+		card, match := q.MatchCard(HHKanCardMetadata{Title: title, Type: "剧集", Year: "2020"})
+		if match != HHKanCardMatched {
 			t.Errorf("rejected title %q", title)
 		}
 		release, ok := card.ParseRelease(title + "_S01E02_1080p.mkv")
@@ -91,8 +91,8 @@ func TestHHKanProductionReleaseNames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := HHKanGapQuery{Title: tc.title, OriginalTitle: tc.original, Year: tc.year, Season: tc.season}
-			card, ok := q.MatchCard(tc.card, "剧集", tc.cardYear)
-			if !ok {
+			card, match := q.MatchCard(HHKanCardMetadata{Title: tc.card, Type: "剧集", Year: tc.cardYear})
+			if match != HHKanCardMatched {
 				t.Fatalf("valid VOD rejected: %s", tc.card)
 			}
 			release, ok := card.ParseRelease(tc.name)
@@ -117,11 +117,11 @@ func TestHHKanProductionReleaseNames(t *testing.T) {
 func TestHHKanProductionCardSeasonAndYear(t *testing.T) {
 	mayans := HHKanGapQuery{Title: "玛雅帮", OriginalTitle: "Mayans M.C.", Year: 2018, Season: 5}
 	for _, title := range []string{"玛雅帮第五季", "玛雅帮 第5季", "玛雅帮Season 5", "玛雅帮 S05"} {
-		if card, ok := mayans.MatchCard(title, "剧集", "2023"); !ok || card.Season != 5 {
+		if card, match := mayans.MatchCard(HHKanCardMetadata{Title: title, Type: "剧集", Year: "2023"}); match != HHKanCardMatched || card.Season != 5 {
 			t.Errorf("target season rejected: %q %+v", title, card)
 		}
 	}
-	if card, ok := (HHKanGapQuery{Title: "剧名", Year: 2018, Season: 20}).MatchCard("剧名第二十季", "剧集", "2023"); !ok || card.Season != 20 {
+	if card, match := (HHKanGapQuery{Title: "剧名", Year: 2018, Season: 20}).MatchCard(HHKanCardMetadata{Title: "剧名第二十季", Type: "剧集", Year: "2023"}); match != HHKanCardMatched || card.Season != 20 {
 		t.Errorf("Chinese season 20 rejected: %+v", card)
 	}
 	herding := HHKanGapQuery{Title: "牧神记", Year: 2024, Season: 1}
@@ -138,7 +138,7 @@ func TestHHKanProductionCardSeasonAndYear(t *testing.T) {
 		{mayans, "玛雅帮第五季 (2021)", "2023"},
 		{mayans, "玛雅帮", "2023"},
 	} {
-		if card, ok := tc.q.MatchCard(tc.name, "剧集", tc.year); ok {
+		if card, match := tc.q.MatchCard(HHKanCardMetadata{Title: tc.name, Type: "剧集", Year: tc.year}); match == HHKanCardMatched {
 			t.Errorf("unsafe VOD accepted: %q (%s) %+v", tc.name, tc.year, card)
 		}
 	}
@@ -166,8 +166,8 @@ func TestHHKanProductionNamesRejectConflictingEvidence(t *testing.T) {
 		{HHKanGapQuery{Title: "牧神记", Season: 1, Year: 2024}, "牧神记", "2024", "牧神记[第76集].S01.2024_Complete"},
 		{HHKanGapQuery{Title: "牧神记", Season: 1, Year: 2024}, "牧神记", "2024", "牧神记番外[第76集].S01.2024"},
 	} {
-		card, ok := tc.q.MatchCard(tc.card, "剧集", tc.year)
-		if !ok {
+		card, match := tc.q.MatchCard(HHKanCardMetadata{Title: tc.card, Type: "剧集", Year: tc.year})
+		if match != HHKanCardMatched {
 			t.Fatalf("test VOD rejected unexpectedly: %+v", tc)
 		}
 		if release, ok := card.ParseRelease(tc.name); ok {
@@ -176,7 +176,7 @@ func TestHHKanProductionNamesRejectConflictingEvidence(t *testing.T) {
 	}
 
 	q := HHKanGapQuery{Title: "牧神记", Season: 1, Year: 2024}
-	card, _ := q.MatchCard("牧神记", "剧集", "2024")
+	card, _ := q.MatchCard(HHKanCardMetadata{Title: "牧神记", Type: "剧集", Year: "2024"})
 	release, ok := card.ParseRelease("牧神记[第76集].S01.2024")
 	if !ok {
 		t.Fatal("valid release rejected")
@@ -199,7 +199,7 @@ func TestHHKanQueryTitleSeasonMustMatch(t *testing.T) {
 		t.Run(title, func(t *testing.T) {
 			q := HHKanGapQuery{Title: title, OriginalTitle: "Mayans M.C.", Year: 2023, Season: 1}
 			for _, vod := range []string{"玛雅帮第一季", "玛雅帮"} {
-				if _, ok := q.MatchCard(vod, "剧集", "2023"); ok {
+				if _, match := q.MatchCard(HHKanCardMetadata{Title: vod, Type: "剧集", Year: "2023"}); match == HHKanCardMatched {
 					t.Errorf("conflicting query season accepted VOD %q", vod)
 				}
 			}
@@ -212,11 +212,88 @@ func TestHHKanQueryTitleSeasonMustMatch(t *testing.T) {
 		})
 	}
 	q := HHKanGapQuery{Title: "玛雅帮　第五季（2023）", Year: 2023, Season: 5}
-	card, ok := q.MatchCard("玛雅帮　第五季（2023）", "剧集", "2023")
-	if !ok || card.Season != 5 {
+	card, match := q.MatchCard(HHKanCardMetadata{Title: "玛雅帮　第五季（2023）", Type: "剧集", Year: "2023"})
+	if match != HHKanCardMatched || card.Season != 5 {
 		t.Fatalf("matching full-width season rejected: %+v", card)
 	}
 	if _, ok := card.ParseRelease("玛雅帮.S05E02.2023"); !ok {
 		t.Fatal("matching full-width query rejected the correct release")
+	}
+}
+
+func TestHHKanCardsWithoutTypeUseProductionEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		query HHKanGapQuery
+		meta  HHKanCardMetadata
+		want  HHKanCardMatch
+	}{
+		{
+			HHKanGapQuery{Title: "玛雅帮", OriginalTitle: "Mayans M C", Year: 2018, Season: 5},
+			HHKanCardMetadata{Title: "玛雅帮第五季", Type: "", Year: "2023", Episodes: "第1集",
+				Texts: []string{"剧情", "惊悚", "犯罪", "玛雅帮第五季", "2023", "美国", "第1集"}},
+			HHKanCardMatched,
+		},
+		{
+			HHKanGapQuery{Title: "牧神记", Year: 2024, Season: 1},
+			HHKanCardMetadata{Title: "牧神记", Type: "", Year: "2024", Episodes: "更新至114集",
+				Texts: []string{"动画", "奇幻", "冒险", "牧神记", "2024", "中国大陆", "更新至114集"}},
+			HHKanCardMatched,
+		},
+		{
+			HHKanGapQuery{Title: "罚罪2", Year: 2025, Season: 1},
+			HHKanCardMetadata{Title: "罚罪2", Type: "", Year: "2025", Episodes: "更新至第40集完结",
+				Texts: []string{"国产剧", "罚罪2", "2025", "中国大陆", "更新至第40集完结"}},
+			HHKanCardMatched,
+		},
+		{
+			HHKanGapQuery{Title: "战犬帮", Year: 2025, Season: 1},
+			HHKanCardMetadata{Title: "战犬帮", Type: "", Year: "2025",
+				Texts: []string{"动作", "动作片", "战犬帮", "2025", "美国", "正片"}},
+			HHKanCardSkippedType,
+		},
+		{
+			HHKanGapQuery{Title: "挽救计划", Year: 2026, Season: 1},
+			HHKanCardMetadata{Title: "挽救计划", Type: "", Year: "2026",
+				Texts: []string{"剧情", "惊悚", "科幻", "挽救计划", "2026", "美国", "正片"}},
+			HHKanCardSkippedType,
+		},
+		{
+			HHKanGapQuery{Title: "挽救计划", Year: 2026, Season: 1},
+			HHKanCardMetadata{Title: "挽救计划", Type: "", Year: "2026", Episodes: "更新至高清",
+				Texts: []string{"剧情", "惊悚", "科幻", "挽救计划", "2026", "美国"}},
+			HHKanCardSkippedType,
+		},
+		{
+			HHKanGapQuery{Title: "挽救计划", Year: 2026, Season: 1},
+			HHKanCardMetadata{Title: "挽救计划", Type: "", Year: "2026", Episodes: "正片"},
+			HHKanCardSkippedType,
+		},
+		{
+			HHKanGapQuery{Title: "罚罪2", Year: 2025, Season: 1},
+			HHKanCardMetadata{Title: "罚罪2", Type: "", Year: "2025", Episodes: "正片", Texts: []string{"国产剧"}},
+			HHKanCardMatched,
+		},
+		{
+			HHKanGapQuery{Title: "罚罪2", Year: 2025, Season: 1},
+			HHKanCardMetadata{Title: "罚罪2", Type: "", Year: "2025"},
+			HHKanCardMatched,
+		},
+	} {
+		if _, got := tc.query.MatchCard(tc.meta); got != tc.want {
+			t.Errorf("card %+v: match=%v, want %v", tc.meta, got, tc.want)
+		}
+	}
+}
+
+func TestHHKanExplicitNonSeriesTypesOverrideEpisodeEvidence(t *testing.T) {
+	q := HHKanGapQuery{Title: "剧名", Year: 2025, Season: 1}
+	for _, mediaType := range []string{
+		"电影", "movie", "film", "动作片", "剧情片", "喜剧片", "科幻片", "恐怖片", "爱情片", "战争片",
+		"动画片", "纪录片", "微电影", "短片", "福利", "伦理",
+	} {
+		meta := HHKanCardMetadata{Title: "剧名", Year: "2025", Type: mediaType, Episodes: "第1集"}
+		if _, got := q.MatchCard(meta); got != HHKanCardSkippedType {
+			t.Errorf("allowed explicit non-series type %q", mediaType)
+		}
 	}
 }

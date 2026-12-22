@@ -250,6 +250,7 @@ func (s *Service) executeGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 			s.logger.Warn("gap autofill history write failed")
 		}
 	}
+	s.logHHKanGapSummary(&run)
 	return run
 }
 

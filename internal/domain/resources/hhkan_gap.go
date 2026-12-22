@@ -33,10 +33,32 @@ type HHKanGapCard struct {
 	year   int
 }
 
+// HHKanCardMetadata contains the search fields used to validate a VOD card.
+type HHKanCardMetadata struct {
+	Title, Type, SourceType, Year, Episodes string
+	Texts                                   []string
+}
+
+type HHKanCardMatch uint8
+
+const (
+	HHKanCardMatched HHKanCardMatch = iota
+	HHKanCardSkippedType
+	HHKanCardSkippedTitle
+	HHKanCardSkippedSeason
+	HHKanCardSkippedYear
+)
+
 type HHKanGapCatalog struct {
 	Releases  []HHKanGapRelease
 	ProbeMax  int
 	AllowPack bool
+	Searched  bool
+	Cards     HHKanGapCardCounts
+}
+
+type HHKanGapCardCounts struct {
+	Matched, SkippedType, SkippedTitle, SkippedSeason, SkippedYear int
 }
 
 type HHKanGapRelease struct {
@@ -104,6 +126,8 @@ func HHKanOfflineKey(link string) string {
 
 var hhkanTitleReplacer = strings.NewReplacer("（", "(", "）", ")", "　", " ")
 
+var hhkanEpisodeStatus = regexp.MustCompile(`^(?:(?:已)?更新(?:至|到)?|连载至|全)?\s*第?\s*[0-9]+\s*[集期](?:\s*(?:已)?完结)?$`)
+
 func HHKanTitleKey(title string) string {
 	base, _, _, _ := hhkanTitleMetadata(title)
 	return TGTitleKey(base)
@@ -154,35 +178,94 @@ func hhkanNumber(text string, slots ...[]int) int {
 	return 0
 }
 
-func (q HHKanGapQuery) MatchCard(title, mediaType, cardYear string) (HHKanGapCard, bool) {
-	switch strings.ToLower(strings.TrimSpace(mediaType)) {
-	case "剧集", "电视剧", "动漫", "动画", "短剧", "纪录片", "综艺纪录", "综艺", "tv", "series", "anime":
+func (meta HHKanCardMetadata) allowsEpisodicMatch() bool {
+	mediaType := strings.ToLower(strings.TrimSpace(meta.Type))
+	if (mediaType != "" && !hhkanEpisodicType(mediaType)) ||
+		hhkanFilmLabel(strings.ToLower(strings.TrimSpace(meta.SourceType))) {
+		return false
+	}
+	episodes := strings.TrimSpace(meta.Episodes)
+	if hhkanFilmLabel(strings.ToLower(episodes)) {
+		return false
+	}
+	hasEpisodicEvidence := mediaType != "" || hhkanEpisodicLabel(episodes)
+	hasFilmStatus := hhkanFilmStatus(episodes)
+	for _, text := range meta.Texts {
+		label := strings.ToLower(strings.TrimSpace(text))
+		if hhkanFilmLabel(label) {
+			return false
+		}
+		hasEpisodicEvidence = hasEpisodicEvidence || hhkanEpisodicLabel(label)
+		hasFilmStatus = hasFilmStatus || label == "正片" ||
+			(strings.HasPrefix(label, "更新至") && hhkanFilmStatus(label))
+	}
+	// Native cards often omit Type, including cards with no status label at all.
+	return !hasFilmStatus || hasEpisodicEvidence
+}
+
+func hhkanEpisodicLabel(label string) bool {
+	return hhkanEpisodicType(label) || label == "已完结" || label == "完结" || hhkanEpisodeStatus.MatchString(label)
+}
+
+func hhkanEpisodicType(label string) bool {
+	switch label {
+	case "剧集", "电视剧", "连续剧", "国产剧", "美剧", "韩剧", "日剧", "动漫", "动画", "短剧", "综艺纪录", "综艺",
+		"tv", "series", "anime":
+		return true
 	default:
-		return HHKanGapCard{}, false
+		return false
 	}
-	base, yearInTitle, season, hasSeason := hhkanTitleMetadata(title)
+}
+
+func hhkanFilmLabel(label string) bool {
+	switch label {
+	case "电影", "movie", "film", "动作片", "剧情片", "喜剧片", "科幻片", "恐怖片", "爱情片", "战争片",
+		"动画片", "纪录片", "微电影", "短片", "福利", "伦理":
+		return true
+	default:
+		return false
+	}
+}
+
+func hhkanFilmStatus(label string) bool {
+	label = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(label, "更新至")))
+	switch label {
+	case "正片", "高清", "超清", "标清", "蓝光", "hd", "bd", "4k", "1080p", "720p":
+		return true
+	default:
+		return false
+	}
+}
+
+func (q HHKanGapQuery) MatchCard(meta HHKanCardMetadata) (HHKanGapCard, HHKanCardMatch) {
+	if !meta.allowsEpisodicMatch() {
+		return HHKanGapCard{}, HHKanCardSkippedType
+	}
+	base, yearInTitle, season, hasSeason := hhkanTitleMetadata(meta.Title)
 	queryBase, queryYear, querySeason, hasQuerySeason := hhkanTitleMetadata(q.Title)
-	if hasQuerySeason && (querySeason < 1 || querySeason != q.Season) {
-		return HHKanGapCard{}, false
+	if (hasQuerySeason && (querySeason < 1 || querySeason != q.Season)) ||
+		(hasSeason && (season < 1 || season != q.Season)) {
+		return HHKanGapCard{}, HHKanCardSkippedSeason
 	}
-	y, err := strconv.Atoi(strings.TrimSpace(cardYear))
 	queryKey := TGTitleKey(queryBase)
-	if (cardYear != "" && (err != nil || y < 1900 || y > 2099)) ||
-		!hhkanYearsAgree(y, yearInTitle) || !hhkanYearsAgree(q.Year, queryYear) ||
-		hhkanExtra.MatchString(title) || hhkanMoreEpisodes.MatchString(base) ||
-		(hasSeason && (season < 1 || season != q.Season)) ||
+	if hhkanExtra.MatchString(meta.Title) || hhkanMoreEpisodes.MatchString(base) ||
 		queryKey == "" || queryKey != TGTitleKey(base) {
-		return HHKanGapCard{}, false
+		return HHKanGapCard{}, HHKanCardSkippedTitle
+	}
+	y, err := strconv.Atoi(strings.TrimSpace(meta.Year))
+	if (meta.Year != "" && (err != nil || y < 1900 || y > 2099)) ||
+		!hhkanYearsAgree(y, yearInTitle) || !hhkanYearsAgree(q.Year, queryYear) {
+		return HHKanGapCard{}, HHKanCardSkippedYear
 	}
 	cardDate, seriesYear := max(y, yearInTitle), max(q.Year, queryYear)
 	if season > 1 {
 		if cardDate != 0 && cardDate < seriesYear {
-			return HHKanGapCard{}, false
+			return HHKanGapCard{}, HHKanCardSkippedYear
 		}
 	} else if !hhkanYearsAgree(cardDate, seriesYear) {
-		return HHKanGapCard{}, false
+		return HHKanGapCard{}, HHKanCardSkippedYear
 	}
-	return HHKanGapCard{query: q, Season: season, year: max(cardDate, seriesYear)}, true
+	return HHKanGapCard{query: q, Season: season, year: max(cardDate, seriesYear)}, HHKanCardMatched
 }
 
 func hhkanYearsAgree(years ...int) bool {
