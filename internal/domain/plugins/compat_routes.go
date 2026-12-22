@@ -3,10 +3,8 @@ package plugins
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +38,7 @@ func (s *Service) mountCompatRoutes(r chi.Router) {
 	r.Get("/api/plugins/hdhive/dashboard", s.handleHDHiveDashboard)
 	r.Post("/api/plugins/hdhive/dashboard/refresh", s.handleHDHiveDashboardRefresh)
 	r.Get("/api/plugins/hdhive/oauth/authorize", s.handleHDHiveOAuthAuthorize)
+	r.Get("/api/plugins/hdhive/oauth/callback", s.handleHDHiveOAuthCallback)
 	r.Delete("/api/plugins/hdhive/accounts/{id}", s.handleHDHiveDeleteAccount)
 	r.Post("/api/plugins/hdhive/accounts/{id}/options", s.handleHDHiveAccountOptions)
 	r.Post("/api/plugins/hdhive/accounts/{id}/primary", s.handleHDHiveAccountPrimary)
@@ -452,83 +451,6 @@ func (s *Service) handleHDHiveDashboardRefresh(w http.ResponseWriter, r *http.Re
 	res["refreshed"] = true
 	res["message"] = "已刷新账号数据"
 	writeJSON(w, http.StatusOK, res)
-}
-
-// GET /api/plugins/hdhive/oauth/authorize
-func (s *Service) handleHDHiveOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	if err := s.compat.ensureSchema(ctx); err != nil {
-		writeDomainError(w, err)
-		return
-	}
-
-	rawState := make([]byte, 24)
-	if _, err := rand.Read(rawState); err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, "state_error", "failed to generate oauth state")
-		return
-	}
-	state := hex.EncodeToString(rawState)
-	sum := sha256.Sum256([]byte(state))
-	stateHash := hex.EncodeToString(sum[:])
-
-	now := s.nowFn().UTC()
-	expiresAt := now.Add(10 * time.Minute)
-	var targetAccountID *int64
-	if rawAcc := strings.TrimSpace(r.URL.Query().Get("account_id")); rawAcc != "" {
-		if id, err := strconv.ParseInt(rawAcc, 10, 64); err == nil && id > 0 {
-			targetAccountID = &id
-		}
-	}
-
-	if s.compat.writer == nil {
-		s.compat.mu.Lock()
-		s.compat.memOAuthStates[stateHash] = expiresAt
-		s.compat.mu.Unlock()
-	} else {
-		_, err := s.compat.writer.ExecContext(ctx, `
-			INSERT INTO hdhive_oauth_states (state_hash, target_account_id, created_at, expires_at)
-			VALUES (?, ?, ?, ?)
-		`, stateHash, targetAccountID, float64(now.Unix()), float64(expiresAt.Unix()))
-		if err != nil {
-			writeDomainError(w, err)
-			return
-		}
-	}
-
-	clientID := s.configString(ctx, "hdhive", "client_id", "mediahub-go")
-	baseURL := strings.TrimRight(s.configString(ctx, "hdhive", "public_url", ""), "/")
-	if baseURL == "" && r.Host != "" {
-		scheme := "http"
-		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-			scheme = "https"
-		}
-		baseURL = scheme + "://" + r.Host
-	}
-	if baseURL == "" {
-		baseURL = "http://localhost:10307"
-	}
-	redirectURI := baseURL + "/api/plugins/hdhive/oauth/callback"
-
-	q := url.Values{}
-	q.Set("client_id", clientID)
-	q.Set("redirect_uri", redirectURI)
-	q.Set("response_type", "code")
-	q.Set("scope", "meta query unlock write vip")
-	q.Set("state", state)
-	authorizeURL := "https://hdhive.com/oauth/authorize?" + q.Encode()
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           "success",
-		"success":          true,
-		"authorize_url":    authorizeURL,
-		"redirect_uri":     redirectURI,
-		"state_expires_in": 600,
-		"data": map[string]any{
-			"authorize_url":    authorizeURL,
-			"redirect_uri":     redirectURI,
-			"state_expires_in": 600,
-		},
-	})
 }
 
 // DELETE /api/plugins/hdhive/accounts/{id}

@@ -47,7 +47,7 @@ import (
 )
 
 var (
-	version   = "2.1.3"
+	version   = "2.1.4"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -774,7 +774,11 @@ func run() error {
 	})
 	symediaHDHive.SetLogger(logger)
 	pluginsSvc.SetHDHiveSymediaClient(symediaHDHive)
-	pluginsSvc.SetHDHiveDirectClient(web.NewDirectHDHiveAdapter(pluginsSvc.HDHiveDirectSettings, refinerHDHive))
+	directHDHive := web.NewDirectHDHiveAdapter(pluginsSvc.HDHiveDirectSettings, refinerHDHive)
+	directHDHive.SetRelayProvider(pluginsSvc.HDHiveDirectRelaySettings)
+	directHDHive.SetProxyProvider(pluginsSvc.HDHiveDirectProxy)
+	directHDHive.SetTokenRefresher(pluginsSvc.RefreshHDHiveDirectToken)
+	pluginsSvc.SetHDHiveDirectClient(directHDHive)
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}

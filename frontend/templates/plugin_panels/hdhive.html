@@ -104,17 +104,36 @@
                             <label data-hdhive-symedia-field class="hdhive-field hidden"><span class="hdhive-field-label">Symedia 密码</span>
                                 <input id="hdhive-symedia-password" type="password" autocomplete="new-password" class="hdhive-input">
                             </label>
-                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">影巢地址</span>
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">RE0 中转网关地址（可选，填了免填 Secret）</span>
+                                <input id="hdhive-direct-relay-url" type="url" placeholder="https://re0-relay.example.com" class="hdhive-input">
+                            </label>
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">中转访问令牌（可选）</span>
+                                <input id="hdhive-direct-relay-token" type="password" autocomplete="new-password" placeholder="中转网关开启 X-Relay-Token 时填写" class="hdhive-input">
+                            </label>
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">影巢地址（直连模式）</span>
                                 <input id="hdhive-direct-base-url" type="url" placeholder="https://re0.me" class="hdhive-input">
                             </label>
-                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">Open API 应用 Secret</span>
-                                <input id="hdhive-direct-api-key" type="password" autocomplete="new-password" class="hdhive-input">
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">Open API Client ID（直连模式）</span>
+                                <input id="hdhive-direct-client-id" type="text" placeholder="app_...（使用中转时可留空）" class="hdhive-input">
                             </label>
-                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">用户 Access Token</span>
-                                <input id="hdhive-direct-access-token" type="password" autocomplete="new-password" class="hdhive-input">
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">Open API 应用 Secret（直连模式）</span>
+                                <input id="hdhive-direct-api-key" type="password" autocomplete="new-password" placeholder="X-API-Key（使用中转时可留空）" class="hdhive-input">
+                            </label>
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">用户 Access Token（OAuth 自动写入）</span>
+                                <input id="hdhive-direct-access-token" type="password" autocomplete="new-password" placeholder="可手动填或点击下方 OAuth 一键授权" class="hdhive-input">
+                            </label>
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">Refresh Token（自动续期）</span>
+                                <input id="hdhive-direct-refresh-token" type="password" autocomplete="new-password" placeholder="OAuth 授权后自动保存" class="hdhive-input">
+                            </label>
+                            <label data-hdhive-direct-field class="hdhive-field hidden"><span class="hdhive-field-label">HTTP / SOCKS5 代理（可选）</span>
+                                <input id="hdhive-direct-proxy" type="text" placeholder="http://127.0.0.1:7890" class="hdhive-input">
                             </label>
                         </div>
-                        <p class="hdhive-setting-note hidden" data-hdhive-direct-field><i class="fa-solid fa-circle-info mr-1"></i>填写应用 Secret 和已授权的用户 Access Token。用户授权需涵盖搜索、签到及解锁。已保存的凭据留空即可保留。</p>
+                        <div class="mt-3 flex flex-wrap items-center gap-2 hidden" data-hdhive-direct-field>
+                            <button type="button" onclick="hdhiveAuthorize()" class="hdhive-secondary-btn"><i class="fa-solid fa-key"></i>OAuth 2.0 一键授权（RE0）</button>
+                            <span class="text-[10px] text-gray-400">填好“RE0 中转网关地址”（或自己的 Client ID + 应用 Secret）并点击“保存设置”，再点授权即可自动换取并保存 Token。</span>
+                        </div>
+                        <p class="hdhive-setting-note hidden" data-hdhive-direct-field><i class="fa-solid fa-circle-info mr-1"></i>推荐使用自建 RE0 中转网关（<code>cmd/re0-relay</code>），服务端托管 Secret 且固定出口 IP，客户端只需填网关地址即可 OAuth 授权与自动续期；未填中转地址时自动走原生直连。已保存的凭据留空即可保留。</p>
                         <p class="hdhive-setting-note hidden" data-hdhive-symedia-field><i class="fa-solid fa-circle-info mr-1"></i>可选：填写 Symedia 登录账密后，可同步影巢账号名、今日签到状态、签到历史并支持触发签到。总积分与 VIP 仍受 Symedia 代理接口限制，需原生直连获取。</p>
                     </div>
 

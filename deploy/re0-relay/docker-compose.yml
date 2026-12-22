@@ -1,0 +1,23 @@
+services:
+  re0-relay:
+    build:
+      context: ../..
+      dockerfile: deploy/re0-relay/Dockerfile
+    container_name: mediahub-re0-relay
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      RE0_RELAY_LISTEN: ":8787"
+      # Fill in your own approved RE0 OpenAPI credentials via .env
+      RE0_CLIENT_ID: "${RE0_CLIENT_ID:?RE0_CLIENT_ID is required}"
+      RE0_API_KEY: "${RE0_API_KEY:?RE0_API_KEY is required}"
+      RE0_UPSTREAM_BASE_URL: "${RE0_UPSTREAM_BASE_URL:-https://re0.me}"
+      RE0_RELAY_PUBLIC_URL: "${RE0_RELAY_PUBLIC_URL:-}"
+      # Optional: set a shared secret to restrict relay access (X-Relay-Token)
+      RE0_RELAY_SHARED_TOKEN: "${RE0_RELAY_SHARED_TOKEN:-}"
+      # Optional: HTTP/HTTPS/SOCKS5 upstream proxy if the host needs one
+      RE0_UPSTREAM_PROXY: "${RE0_UPSTREAM_PROXY:-}"
+      RE0_RELAY_RATE_LIMIT_RPM: "${RE0_RELAY_RATE_LIMIT_RPM:-120}"
+      # Set true when deployed behind Nginx / Caddy / Cloudflare reverse proxy
+      RE0_RELAY_TRUST_PROXY: "${RE0_RELAY_TRUST_PROXY:-true}"

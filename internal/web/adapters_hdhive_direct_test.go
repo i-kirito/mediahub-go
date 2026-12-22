@@ -11,6 +11,7 @@ import (
 
 	"mediahub-go/internal/domain/plugins"
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/re0relay"
 )
 
 func TestDirectHDHiveMissingDependencies(t *testing.T) {
@@ -169,5 +170,123 @@ func TestDirectHDHiveUnlockDetectsInsufficientPoints(t *testing.T) {
 				t.Fatalf("got err=%v want ErrHDHiveInsufficientPoints", err)
 			}
 		})
+	}
+}
+
+func TestDirectHDHiveAutoRefreshOn401(t *testing.T) {
+	var meCalls, refreshCalls atomic.Int32
+	currentToken := "expired-token"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/open/me" {
+			meCalls.Add(1)
+			if r.Header.Get("Authorization") != "Bearer fresh-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "token expired"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"data":    map[string]any{"id": 9, "nickname": "续期成功"},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	a := NewDirectHDHiveAdapter(func(context.Context) (string, string, string) {
+		return srv.URL, "fake-app-key", currentToken
+	}, nil)
+	a.httpClient.Transport = srv.Client().Transport
+	a.SetTokenRefresher(func(context.Context) (string, error) {
+		refreshCalls.Add(1)
+		currentToken = "fresh-token"
+		return currentToken, nil
+	})
+
+	info, err := a.AccountInfo(context.Background())
+	if err != nil {
+		t.Fatalf("AccountInfo after 401 refresh: %v", err)
+	}
+	if info["nickname"] != "续期成功" || meCalls.Load() != 2 || refreshCalls.Load() != 1 {
+		t.Fatalf("unexpected refresh result: info=%+v meCalls=%d refreshCalls=%d", info, meCalls.Load(), refreshCalls.Load())
+	}
+}
+
+func TestDirectHDHiveProxyProviderValidation(t *testing.T) {
+	a := NewDirectHDHiveAdapter(func(context.Context) (string, string, string) {
+		return "https://re0.example.com", "fake-app-key", "fake-user-token"
+	}, nil)
+	a.SetProxyProvider(func(context.Context) string {
+		return "ftp://127.0.0.1:7890"
+	})
+	if _, err := a.AccountInfo(context.Background()); err == nil {
+		t.Fatal("expected unsupported proxy scheme to fail")
+	}
+
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		// Reject CONNECT immediately so the test finishes instantaneously while proving proxy routing was used.
+		http.Error(w, "proxy reached", http.StatusBadGateway)
+	}))
+	defer proxySrv.Close()
+
+	a.SetProxyProvider(func(context.Context) string {
+		return proxySrv.URL
+	})
+	_, _ = a.AccountInfo(context.Background())
+	if proxyHits.Load() == 0 {
+		t.Fatal("expected direct HDHive request to route through configured proxy")
+	}
+}
+
+func TestDirectHDHiveRelayModeEndToEnd(t *testing.T) {
+	var seenAPIKey, seenAuth string
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAPIKey = r.Header.Get("X-API-Key")
+		seenAuth = r.Header.Get("Authorization")
+		if r.URL.Path == "/api/open/me" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"data":    map[string]any{"id": 7, "nickname": "中转模式用户", "points": 888},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	relayHandler, err := re0relay.NewServer(re0relay.Config{
+		ClientID:        "app_owner_e2e",
+		APIKey:          "server-side-api-key",
+		UpstreamBaseURL: upstream.URL,
+		SharedToken:     "e2e-relay-token",
+		HTTPClient:      upstream.Client(),
+	})
+	if err != nil {
+		t.Fatalf("re0relay.NewServer: %v", err)
+	}
+	relaySrv := httptest.NewTLSServer(relayHandler)
+	defer relaySrv.Close()
+
+	// Client has NO apiKey, only user accessToken + relay URL/token.
+	a := NewDirectHDHiveAdapter(func(context.Context) (string, string, string) {
+		return "https://re0.me", "", "user-oauth-bearer-token"
+	}, nil)
+	a.SetRelayProvider(func(context.Context) (string, string) {
+		return relaySrv.URL, "e2e-relay-token"
+	})
+	a.httpClient.Transport = relaySrv.Client().Transport
+
+	if !a.Configured() {
+		t.Fatal("expected relay-backed DirectHDHiveAdapter to report Configured() == true")
+	}
+	info, err := a.AccountInfo(context.Background())
+	if err != nil {
+		t.Fatalf("AccountInfo via relay: %v", err)
+	}
+	if info["nickname"] != "中转模式用户" || seenAPIKey != "server-side-api-key" || seenAuth != "Bearer user-oauth-bearer-token" {
+		t.Fatalf("unexpected e2e relay result: info=%+v apiKey=%q auth=%q", info, seenAPIKey, seenAuth)
 	}
 }

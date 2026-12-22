@@ -23,6 +23,8 @@ const directHDHiveSnapshotTTL = time.Minute
 
 type directHDHiveConfig struct {
 	baseURL     string
+	relayURL    string
+	relayToken  string
 	apiKey      string
 	accessToken string
 }
@@ -30,11 +32,17 @@ type directHDHiveConfig struct {
 // DirectHDHiveAdapter owns no credentials. It resolves the plugin's encrypted
 // settings when called and keeps a short-lived read-only account snapshot.
 type DirectHDHiveAdapter struct {
-	resolver   plugins.HDHiveQueryResolver
-	settings   func(context.Context) (string, string, string)
-	httpClient *http.Client
+	resolver       plugins.HDHiveQueryResolver
+	settings       func(context.Context) (string, string, string)
+	relayProvider  func(context.Context) (string, string)
+	proxyProvider  func(context.Context) string
+	tokenRefresher func(context.Context) (string, error)
+	httpClient     *http.Client
 
 	mu          sync.Mutex
+	proxyURL    string
+	proxyClient *http.Client
+	refreshMu   sync.Mutex
 	cacheConfig directHDHiveConfig
 	snapshot    map[string]any
 	expires     time.Time
@@ -46,10 +54,70 @@ func NewDirectHDHiveAdapter(settings func(context.Context) (string, string, stri
 		resolver: resolver,
 		settings: settings,
 		httpClient: &http.Client{
-			Timeout:       10 * time.Second,
+			Timeout:       15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+}
+
+// SetRelayProvider supplies an optional self-hosted RE0 relay gateway URL & token.
+func (a *DirectHDHiveAdapter) SetRelayProvider(fn func(context.Context) (string, string)) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.relayProvider = fn
+	a.mu.Unlock()
+}
+
+// SetProxyProvider supplies an optional runtime HTTP/HTTPS/SOCKS5 proxy URL.
+func (a *DirectHDHiveAdapter) SetProxyProvider(fn func(context.Context) string) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.proxyProvider = fn
+	a.mu.Unlock()
+}
+
+// SetTokenRefresher supplies an optional OAuth refresh handler invoked once on HTTP 401.
+func (a *DirectHDHiveAdapter) SetTokenRefresher(fn func(context.Context) (string, error)) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.tokenRefresher = fn
+	a.mu.Unlock()
+}
+
+func (a *DirectHDHiveAdapter) clientForRequest(ctx context.Context) (*http.Client, error) {
+	a.mu.Lock()
+	provider := a.proxyProvider
+	a.mu.Unlock()
+	if provider == nil {
+		return a.httpClient, nil
+	}
+	rawProxy := strings.TrimSpace(provider(ctx))
+	if rawProxy == "" {
+		return a.httpClient, nil
+	}
+	a.mu.Lock()
+	if a.proxyClient != nil && a.proxyURL == rawProxy {
+		c := a.proxyClient
+		a.mu.Unlock()
+		return c, nil
+	}
+	a.mu.Unlock()
+
+	c, err := plugins.BuildProxyHTTPClient(rawProxy, 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	a.proxyURL = rawProxy
+	a.proxyClient = c
+	a.mu.Unlock()
+	return c, nil
 }
 
 func (a *DirectHDHiveAdapter) ResolveQuery(ctx context.Context, query string) ([]plugins.HDHiveSearchCandidate, error) {
@@ -68,13 +136,36 @@ func (a *DirectHDHiveAdapter) load(ctx context.Context) directHDHiveConfig {
 	if baseURL == "" {
 		baseURL = "https://re0.me"
 	}
-	return directHDHiveConfig{baseURL, key, token}
+	var relayURL, relayToken string
+	a.mu.Lock()
+	relayProvider := a.relayProvider
+	a.mu.Unlock()
+	if relayProvider != nil {
+		relayURL, relayToken = relayProvider(ctx)
+		relayURL = strings.TrimRight(strings.TrimSpace(relayURL), "/")
+		relayToken = strings.TrimSpace(relayToken)
+	}
+	return directHDHiveConfig{
+		baseURL:     baseURL,
+		relayURL:    relayURL,
+		relayToken:  relayToken,
+		apiKey:      key,
+		accessToken: token,
+	}
 }
 
 func (c directHDHiveConfig) configured() bool {
+	if c.accessToken == "" {
+		return false
+	}
+	if c.relayURL != "" {
+		u, err := url.Parse(c.relayURL)
+		return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" &&
+			u.User == nil && u.RawQuery == "" && u.Fragment == ""
+	}
 	u, err := url.Parse(c.baseURL)
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
-		u.RawQuery == "" && u.Fragment == "" && c.apiKey != "" && c.accessToken != ""
+		u.RawQuery == "" && u.Fragment == "" && c.apiKey != ""
 }
 
 func (a *DirectHDHiveAdapter) Configured() bool {
@@ -82,8 +173,16 @@ func (a *DirectHDHiveAdapter) Configured() bool {
 }
 
 func (a *DirectHDHiveAdapter) request(ctx context.Context, cfg directHDHiveConfig, method, operation string, body map[string]any) (map[string]any, error) {
+	return a.requestAttempt(ctx, cfg, method, operation, body, true)
+}
+
+func (a *DirectHDHiveAdapter) requestAttempt(ctx context.Context, cfg directHDHiveConfig, method, operation string, body map[string]any, allowRefresh bool) (map[string]any, error) {
 	if !cfg.configured() {
-		return nil, fmt.Errorf("%w: 请在影巢设置中填写 HTTPS 地址、Open API 应用 Secret 和用户 Access Token", plugins.ErrDependencyNotConfigured)
+		return nil, fmt.Errorf("%w: 请在影巢设置中配置 RE0 中转网关并完成 OAuth 授权，或填写 HTTPS 地址、Open API 应用 Secret 和用户 Access Token", plugins.ErrDependencyNotConfigured)
+	}
+	client, err := a.clientForRequest(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var reader io.Reader
 	if body != nil {
@@ -93,17 +192,27 @@ func (a *DirectHDHiveAdapter) request(ctx context.Context, cfg directHDHiveConfi
 		}
 		reader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, cfg.baseURL+"/api/open"+operation, reader)
+	targetURL := cfg.baseURL + "/api/open" + operation
+	if cfg.relayURL != "" {
+		targetURL = cfg.relayURL + "/re0/api" + operation
+	}
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, reader)
 	if err != nil {
 		return nil, errors.New("影巢请求地址无效")
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-API-Key", cfg.apiKey)
+	if cfg.relayURL != "" {
+		if cfg.relayToken != "" {
+			req.Header.Set("X-Relay-Token", cfg.relayToken)
+		}
+	} else {
+		req.Header.Set("X-API-Key", cfg.apiKey)
+	}
 	req.Header.Set("Authorization", "Bearer "+cfg.accessToken)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := a.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errors.New("影巢请求未获确认")
 	}
@@ -122,6 +231,12 @@ func (a *DirectHDHiveAdapter) request(ctx context.Context, cfg directHDHiveConfi
 	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
+		if allowRefresh {
+			if freshToken, ok := a.tryRefreshToken(ctx, cfg.accessToken); ok {
+				cfg.accessToken = freshToken
+				return a.requestAttempt(ctx, cfg, method, operation, body, false)
+			}
+		}
 		return nil, errors.New("影巢凭据已失效或缺少该操作的 Open API 权限")
 	case http.StatusForbidden:
 		if insufficient {
@@ -145,6 +260,27 @@ func (a *DirectHDHiveAdapter) request(ctx context.Context, cfg directHDHiveConfi
 		return nil, errors.New("影巢 Open API 未确认操作成功")
 	}
 	return out, nil
+}
+
+func (a *DirectHDHiveAdapter) tryRefreshToken(ctx context.Context, failedToken string) (string, bool) {
+	a.mu.Lock()
+	refresher := a.tokenRefresher
+	a.mu.Unlock()
+	if refresher == nil {
+		return "", false
+	}
+	a.refreshMu.Lock()
+	defer a.refreshMu.Unlock()
+	// Another goroutine may already have refreshed the token while we waited.
+	if latest := a.load(ctx); latest.accessToken != "" && latest.accessToken != failedToken {
+		return latest.accessToken, true
+	}
+	fresh, err := refresher(ctx)
+	if err != nil || strings.TrimSpace(fresh) == "" {
+		return "", false
+	}
+	a.invalidateAccount()
+	return strings.TrimSpace(fresh), true
 }
 
 func (a *DirectHDHiveAdapter) AccountInfo(ctx context.Context) (map[string]any, error) {

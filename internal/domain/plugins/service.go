@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -173,6 +175,7 @@ type Service struct {
 	hdhive                 HDHiveClient
 	hdhiveSymedia          HDHiveClient
 	hdhiveDirect           HDHiveClient
+	hdhiveOAuthHTTPClient  *http.Client
 	notifier               Notifier
 	users                  UserDirectory
 	collections            CollectionSyncer
@@ -524,18 +527,96 @@ func (s *Service) HDHiveSource(ctx context.Context) string {
 	}
 }
 
-// HDHiveDirectSettings resolves the native Open API URL and decrypted credentials.
-func (s *Service) HDHiveDirectSettings(ctx context.Context) (baseURL, apiKey, accessToken string) {
+// DirectHDHiveSettings holds decrypted settings for native re0.me Open API & OAuth 2.0.
+type DirectHDHiveSettings struct {
+	BaseURL      string
+	RelayURL     string
+	RelayToken   string
+	ClientID     string
+	APIKey       string
+	AccessToken  string
+	RefreshToken string
+	Proxy        string
+}
+
+// HDHiveDirectFullSettings resolves the full decrypted native Open API / OAuth config.
+func (s *Service) HDHiveDirectFullSettings(ctx context.Context) DirectHDHiveSettings {
 	row, err := s.store.getRawConfig(ctx, "hdhive")
 	if err != nil {
-		return "", "", ""
+		return DirectHDHiveSettings{}
 	}
-	baseURL, _ = row.Config["direct_base_url"].(string)
+	baseURL, _ := row.Config["direct_base_url"].(string)
+	relayURL, _ := row.Config["direct_relay_url"].(string)
+	relayTokEnc, _ := row.Config["direct_relay_token"].(string)
+	clientID, _ := row.Config["direct_client_id"].(string)
+	if strings.TrimSpace(clientID) == "" {
+		clientID, _ = row.Config["client_id"].(string)
+	}
 	key, _ := row.Config["direct_api_key"].(string)
 	token, _ := row.Config["direct_access_token"].(string)
-	apiKey, _ = s.cipher.decrypt(key)
-	accessToken, _ = s.cipher.decrypt(token)
-	return strings.TrimSpace(baseURL), strings.TrimSpace(apiKey), strings.TrimSpace(accessToken)
+	refresh, _ := row.Config["direct_refresh_token"].(string)
+	proxy, _ := row.Config["direct_proxy"].(string)
+	apiKey, _ := s.cipher.decrypt(key)
+	accessToken, _ := s.cipher.decrypt(token)
+	refreshToken, _ := s.cipher.decrypt(refresh)
+	proxyPlain, _ := s.cipher.decrypt(proxy)
+	relayToken, _ := s.cipher.decrypt(relayTokEnc)
+	relayURL = strings.TrimSpace(relayURL)
+	relayToken = strings.TrimSpace(relayToken)
+	if relayURL == "" && strings.TrimSpace(apiKey) == "" {
+		if envRelay := strings.TrimSpace(os.Getenv("EP_HDHIVE_RELAY_URL")); envRelay != "" {
+			relayURL = envRelay
+			if relayToken == "" {
+				relayToken = strings.TrimSpace(os.Getenv("EP_HDHIVE_RELAY_TOKEN"))
+			}
+		}
+	}
+	return DirectHDHiveSettings{
+		BaseURL:      strings.TrimSpace(baseURL),
+		RelayURL:     relayURL,
+		RelayToken:   relayToken,
+		ClientID:     strings.TrimSpace(clientID),
+		APIKey:       strings.TrimSpace(apiKey),
+		AccessToken:  strings.TrimSpace(accessToken),
+		RefreshToken: strings.TrimSpace(refreshToken),
+		Proxy:        strings.TrimSpace(proxyPlain),
+	}
+}
+
+// HDHiveDirectRelaySettings resolves the optional RE0 relay gateway URL and shared token.
+func (s *Service) HDHiveDirectRelaySettings(ctx context.Context) (relayURL, relayToken string) {
+	cfg := s.HDHiveDirectFullSettings(ctx)
+	return cfg.RelayURL, cfg.RelayToken
+}
+
+// HDHiveDirectSettings resolves the native Open API URL and decrypted credentials.
+func (s *Service) HDHiveDirectSettings(ctx context.Context) (baseURL, apiKey, accessToken string) {
+	cfg := s.HDHiveDirectFullSettings(ctx)
+	return cfg.BaseURL, cfg.APIKey, cfg.AccessToken
+}
+
+// HDHiveDirectProxy resolves the optional decrypted proxy URL for native re0.me requests.
+func (s *Service) HDHiveDirectProxy(ctx context.Context) string {
+	return s.HDHiveDirectFullSettings(ctx).Proxy
+}
+
+// SaveHDHiveDirectTokens encrypts and persists OAuth access/refresh tokens for native re0.me mode.
+func (s *Service) SaveHDHiveDirectTokens(ctx context.Context, accessToken, refreshToken string, expiresAt time.Time) error {
+	patch := map[string]any{}
+	if strings.TrimSpace(accessToken) != "" {
+		patch["direct_access_token"] = strings.TrimSpace(accessToken)
+	}
+	if strings.TrimSpace(refreshToken) != "" {
+		patch["direct_refresh_token"] = strings.TrimSpace(refreshToken)
+	}
+	if !expiresAt.IsZero() {
+		patch["direct_token_expires_at"] = expiresAt.UTC().Format(time.RFC3339)
+	}
+	if len(patch) == 0 {
+		return nil
+	}
+	_, err := s.SavePluginConfig(ctx, "hdhive", patch, "oauth")
+	return err
 }
 
 // SetHDHiveDirectClient wires the local Open API adapter during startup.

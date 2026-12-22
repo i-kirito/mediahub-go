@@ -442,8 +442,13 @@
         const subtitle = document.getElementById('hdhive-account-subtitle');
         const direct = data.account_source === 'direct';
         if (direct) accounts = [];
-        if (addBtn) addBtn.style.display = cms || direct ? 'none' : '';
-        if (subtitle) subtitle.textContent = direct ? '原生凭据在“设置”中维护。' : cms
+        if (addBtn) {
+            addBtn.style.display = (cms && !direct) ? 'none' : '';
+            addBtn.innerHTML = direct
+                ? '<i class="fa-solid fa-key mr-1.5"></i>OAuth 授权 / 重新授权'
+                : '<i class="fa-solid fa-user-plus mr-1.5"></i>添加账号';
+        }
+        if (subtitle) subtitle.textContent = direct ? '原生 RE0 凭据在“解锁设置”中配置，支持标准 OAuth 2.0 一键授权与自动续期。' : cms
             ? (data.account_source === 'symedia'
                 ? '影巢（RE0）账号由 Symedia 统一授权与托管，此处直接复用，无需重复绑定。'
                 : '影巢（RE0）账号由 CMS 统一授权与托管，此处直接复用，无需重复绑定。')
@@ -508,14 +513,23 @@
         const sourceSelect = document.getElementById('hdhive-account-source');
         if (sourceSelect) sourceSelect.value = ['direct', 're0'].includes(settings.account_source) ? 'direct'
             : settings.account_source === 'symedia' ? 'symedia' : 'cms';
+        const directRelayUrl = document.getElementById('hdhive-direct-relay-url');
+        if (directRelayUrl) directRelayUrl.value = settings.direct_relay_url || '';
         document.getElementById('hdhive-direct-base-url').value = settings.direct_base_url || 'https://re0.me';
-        for (const [id, present] of [
-            ['hdhive-direct-api-key', settings.has_direct_api_key],
-            ['hdhive-direct-access-token', settings.has_direct_access_token]
+        const directClientId = document.getElementById('hdhive-direct-client-id');
+        if (directClientId) directClientId.value = settings.direct_client_id || '';
+        const directProxy = document.getElementById('hdhive-direct-proxy');
+        if (directProxy) directProxy.value = settings.direct_proxy || '';
+        for (const [id, present, fallback] of [
+            ['hdhive-direct-relay-token', settings.has_direct_relay_token, '中转网关开启 X-Relay-Token 时填写'],
+            ['hdhive-direct-api-key', settings.has_direct_api_key, 'X-API-Key（使用中转时可留空）'],
+            ['hdhive-direct-access-token', settings.has_direct_access_token, '可手动填或点击下方 OAuth 一键授权'],
+            ['hdhive-direct-refresh-token', settings.has_direct_refresh_token, 'OAuth 授权后自动保存']
         ]) {
             const input = document.getElementById(id);
+            if (!input) continue;
             input.value = '';
-            input.placeholder = present ? '已配置（留空保持不变）' : '';
+            input.placeholder = present ? '已配置（留空保持不变）' : fallback;
         }
         const symediaUrl = document.getElementById('hdhive-symedia-base-url');
         if (symediaUrl) symediaUrl.value = settings.symedia_base_url || 'http://127.0.0.1:8095';
@@ -817,9 +831,14 @@
                 hide_over_limit: document.getElementById('hdhive-hide-over-limit').checked,
                 allow_unknown_points: document.getElementById('hdhive-allow-unknown-points').checked,
                 account_source: document.getElementById('hdhive-account-source').value,
+                direct_relay_url: document.getElementById('hdhive-direct-relay-url')?.value.trim() || '',
+                direct_relay_token: document.getElementById('hdhive-direct-relay-token')?.value || '',
                 direct_base_url: document.getElementById('hdhive-direct-base-url').value.trim() || 'https://re0.me',
+                direct_client_id: document.getElementById('hdhive-direct-client-id')?.value.trim() || '',
                 direct_api_key: document.getElementById('hdhive-direct-api-key').value,
                 direct_access_token: document.getElementById('hdhive-direct-access-token').value,
+                direct_refresh_token: document.getElementById('hdhive-direct-refresh-token')?.value || '',
+                direct_proxy: document.getElementById('hdhive-direct-proxy')?.value.trim() || '',
                 symedia_base_url: document.getElementById('hdhive-symedia-base-url')?.value.trim() || 'http://127.0.0.1:8095',
                 symedia_api_key: document.getElementById('hdhive-symedia-api-key')?.value || '',
                 symedia_username: document.getElementById('hdhive-symedia-username')?.value.trim() || '',

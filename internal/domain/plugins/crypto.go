@@ -169,7 +169,7 @@ func sanitizeConfigMap(storedCfg map[string]any, c secretCipher) map[string]any 
 			out[k] = sanitizeConfigMap(sub, c)
 			continue
 		}
-		if raw, ok := v.(string); ok && strings.EqualFold(k, "proxy") {
+		if raw, ok := v.(string); ok && isProxyField(k) {
 			plain, decrypted := c.decrypt(raw)
 			if !decrypted {
 				out[k] = "****"
@@ -197,6 +197,11 @@ func sanitizeConfigMap(storedCfg map[string]any, c secretCipher) map[string]any 
 		out[k] = v
 	}
 	return out
+}
+
+func isProxyField(key string) bool {
+	lk := strings.ToLower(strings.TrimSpace(key))
+	return lk == "proxy" || strings.HasSuffix(lk, "_proxy")
 }
 
 func maskProxyURL(raw string) string {
@@ -238,7 +243,7 @@ func mergeAndEncryptConfigMap(existing, incoming map[string]any, c secretCipher)
 			merged[k] = nextSub
 			continue
 		}
-		if raw, ok := v.(string); ok && lk == "proxy" {
+		if raw, ok := v.(string); ok && isProxyField(lk) {
 			trimmed := strings.TrimSpace(raw)
 			if trimmed == "" {
 				merged[k] = ""
