@@ -427,3 +427,81 @@ func TestHHKanGapOnlyOneExplicitPackAndPrefersSingles(t *testing.T) {
 	requireGapState(t, s, rows[3], "")
 	requireGapState(t, s, rows[4], "")
 }
+
+func TestHHKanSearchBudgetExcludesOfflineSubmission(t *testing.T) {
+	first := gapFixtureRecord("series", 1, "")
+	second := gapFixtureRecord("series", 2, "")
+	nextSeason := first
+	nextSeason.SeasonNumber = 2
+
+	s, emby, _ := gapWorkerFixture(t, first, second, nextSeason)
+	emby.items = []EmbyMediaItem{{ID: "series", Type: "Series", Name: first.SeriesName}}
+	var notice string
+	attachHHKanPrimaryLimits(s, &notice)
+	var searches, transfers int
+	s.AttachHHKanGapSource(func(context.Context) (resources.HHKanGapSearch, error) {
+		return func(context.Context, string, int) (resources.HHKanGapCatalog, error) {
+			searches++
+			var releases []resources.HHKanGapRelease
+			for i, row := range []GapRecord{first, second, nextSeason} {
+				releases = append(releases, resources.HHKanGapRelease{
+					Season: row.SeasonNumber, Episodes: []int{row.EpisodeNumber},
+					Resolve: func(ctx context.Context) (string, string, error) { return "", hhkanMagnet(i + 1), ctx.Err() },
+				})
+			}
+			return resources.HHKanGapCatalog{Releases: releases, ProbeMax: 3}, nil
+		}, nil
+	}, func(ctx context.Context, _ string) (map[string]any, error) {
+		transfers++
+		if transfers == 1 {
+			// One slow 115 submission exceeds the entire per-series HHKan search budget.
+			time.Sleep(hhkanGapSearchTimeout + 100*time.Millisecond)
+		}
+		return map[string]any{"submitted": true}, ctx.Err()
+	}, nil)
+
+	run := s.executeGapAutoFill(context.Background(), defaultGapAutoFillConfig(), false)
+	if run.HHKan != 3 || run.Waiting != 3 || searches != 1 || transfers != 3 || run.ProviderIssues[resources.HHKan] != "" {
+		t.Fatalf("slow 115 submission consumed HHKan search time: run=%+v searches=%d transfers=%d", run, searches, transfers)
+	}
+}
+
+func TestHHKanNoSendDoesNotConsumeSubmissionCap(t *testing.T) {
+	ctx := context.Background()
+	rows := make([]GapRecord, 5)
+	for i := range rows {
+		rows[i] = gapFixtureRecord("series", i+1, "")
+	}
+	s, emby, _ := gapWorkerFixture(t, rows...)
+	emby.items = []EmbyMediaItem{{ID: "series", Type: "Series", Name: rows[0].SeriesName}}
+	var notice string
+	attachHHKanPrimaryLimits(s, &notice)
+	var attempts int
+	s.AttachHHKanGapSource(func(context.Context) (resources.HHKanGapSearch, error) {
+		return func(context.Context, string, int) (resources.HHKanGapCatalog, error) {
+			var releases []resources.HHKanGapRelease
+			for _, row := range rows {
+				releases = append(releases, resources.HHKanGapRelease{
+					Season: row.SeasonNumber, Episodes: []int{row.EpisodeNumber},
+					Resolve: func(context.Context) (string, string, error) { return "", hhkanMagnet(row.EpisodeNumber), nil },
+				})
+			}
+			return resources.HHKanGapCatalog{Releases: releases, ProbeMax: len(rows)}, nil
+		}, nil
+	}, func(_ context.Context, _ string) (map[string]any, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, resources.Timeout)
+		}
+		return map[string]any{"submitted": true}, nil
+	}, nil)
+	run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+	if run.HHKan != 3 || run.Waiting != 3 || attempts != 4 || run.ProviderIssues[resources.HHKan] != "" {
+		t.Fatalf("unsent task affected cap: run=%+v calls=%d", run, attempts)
+	}
+	requireGapState(t, s, rows[0], "")
+	for _, row := range rows[1:4] {
+		requireGapState(t, s, row, gapWaiting)
+	}
+	requireGapState(t, s, rows[4], "")
+}

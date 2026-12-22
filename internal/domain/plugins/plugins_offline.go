@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/cloud115"
 )
 
 // Cloud115OfflineTaskCreator is an optional capability interface: when the injected Cloud115Client
@@ -17,15 +19,21 @@ type Cloud115OfflineTaskCreator interface {
 	CreateOfflineTask(ctx context.Context, offlineURL, targetCID string) (map[string]any, error)
 }
 
+// A gateway adapter owns its offline slot, risk accounting, and post-acquisition timeout.
+type throttledOfflineTaskCreator interface {
+	CreateThrottledOfflineTask(ctx context.Context, offlineURL, targetCID string, httpTimeout time.Duration) (map[string]any, error)
+}
+
 // Cloud115OfflineRequest configures a 115 offline-download submission (magnet / ed2k / direct link → 115 离线下载).
 type Cloud115OfflineRequest struct {
-	URL       string `json:"url"`                  // 离线链接（magnet / ed2k / http 直链）
-	TargetCID string `json:"target_cid,omitempty"` // 115 目标目录 cid，缺省用 cloud115.target_cid 配置或 "0"
-	MediaType string `json:"media_type,omitempty"` // 可选 movie/tv，缺省目录时自动归入 电影/剧集 子目录
-	TMDBID    int64  `json:"tmdb_id,omitempty"`    // 可选 TMDB ID，缺省目录时自动创建 {Title} ({Year}) {tmdbid=X} 子目录
-	Title     string `json:"title,omitempty"`      // 可选作品标题，与 TMDBID 配合创建锚点子目录
-	Year      string `json:"year,omitempty"`       // 可选年份
-	DryRun    *bool  `json:"dry_run,omitempty"`
+	httpTimeout time.Duration
+	URL         string `json:"url"`                  // 离线链接（magnet / ed2k / http 直链）
+	TargetCID   string `json:"target_cid,omitempty"` // 115 目标目录 cid，缺省用 cloud115.target_cid 配置或 "0"
+	MediaType   string `json:"media_type,omitempty"` // 可选 movie/tv，缺省目录时自动归入 电影/剧集 子目录
+	TMDBID      int64  `json:"tmdb_id,omitempty"`    // 可选 TMDB ID，缺省目录时自动创建 {Title} ({Year}) {tmdbid=X} 子目录
+	Title       string `json:"title,omitempty"`      // 可选作品标题，与 TMDBID 配合创建锚点子目录
+	Year        string `json:"year,omitempty"`       // 可选年份
+	DryRun      *bool  `json:"dry_run,omitempty"`
 }
 
 // handleCloud115Offline serves POST /api/plugins/cloud115/offline.
@@ -50,7 +58,7 @@ func (s *Service) handleCloud115Offline(w http.ResponseWriter, r *http.Request) 
 func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115OfflineRequest) (map[string]any, error) {
 	def, err := s.GetPlugin(ctx, "cloud115")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, err)
 	}
 	if !def.Enabled {
 		return nil, ErrPluginDisabled
@@ -99,18 +107,8 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 			targetCID, _ = s.ResolveCloud115TMDBFolderCID(ctx, targetCID, req.Title, req.Year, req.TMDBID)
 		}
 	}
-	creator, ok := s.cloud115.(Cloud115OfflineTaskCreator)
-	if !ok {
-		return nil, fmt.Errorf("%w: cloud115 offline task is not supported by the injected client", ErrDependencyNotConfigured)
-	}
-	if err := s.throttle.Acquire(ctx); err != nil {
-		return nil, fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, err)
-	}
-	res, err := creator.CreateOfflineTask(ctx, offlineURL, targetCID)
+	res, err := s.createCloud115OfflineTask(ctx, offlineURL, targetCID, req.httpTimeout)
 	if err != nil {
-		if isRateLimitErr(err) {
-			s.throttle.RecordRateLimit(0, "115 offline rate limited")
-		}
 		return nil, err
 	}
 	if res["dry_run"] == true {
@@ -119,7 +117,6 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 	if res["ok"] != true {
 		return nil, errors.New("115 未确认离线任务")
 	}
-	s.throttle.RecordSuccess()
 	s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("offline task submitted cid=%s", targetCID))
 	return map[string]any{
 		"status":      "success",
@@ -129,4 +126,32 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 		"result":      res,
 		"executed_at": nowStr,
 	}, nil
+}
+
+func (s *Service) createCloud115OfflineTask(ctx context.Context, offlineURL, targetCID string, httpTimeout time.Duration) (map[string]any, error) {
+	if creator, ok := s.cloud115.(throttledOfflineTaskCreator); ok {
+		return creator.CreateThrottledOfflineTask(ctx, offlineURL, targetCID, httpTimeout)
+	}
+	creator, ok := s.cloud115.(Cloud115OfflineTaskCreator)
+	if !ok {
+		return nil, fmt.Errorf("%w: cloud115 offline task is not supported by the injected client", ErrDependencyNotConfigured)
+	}
+	if err := s.throttle.Acquire(ctx); err != nil {
+		return nil, fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, err)
+	}
+	requestCtx := ctx
+	if httpTimeout > 0 {
+		var cancel context.CancelFunc
+		requestCtx, cancel = context.WithTimeout(ctx, httpTimeout)
+		defer cancel()
+	}
+	res, err := creator.CreateOfflineTask(requestCtx, offlineURL, targetCID)
+	if err != nil {
+		if errors.Is(err, cloud115.ErrRiskControl) || isRateLimitErr(err) {
+			s.throttle.RecordRateLimit(0, "115 offline rate limited")
+		}
+	} else if res["dry_run"] != true && res["ok"] == true {
+		s.throttle.RecordSuccess()
+	}
+	return res, err
 }

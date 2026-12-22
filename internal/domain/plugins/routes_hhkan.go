@@ -1,7 +1,6 @@
 package plugins
 
 import (
-	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -164,11 +163,9 @@ func (s *Service) handleHHKanOffline(w http.ResponseWriter, r *http.Request) {
 			req.TargetCID = strings.TrimSpace(v)
 		}
 	}
-	if req.DryRun == nil {
-		if v, ok := cfg["offline_dry_run"].(bool); ok && v {
-			dv := true
-			req.DryRun = &dv
-		}
+	if hhkanOfflineDryRun(cfg) {
+		dry := true
+		req.DryRun = &dry
 	}
 	res, err := s.TransferCloud115Offline(r.Context(), Cloud115OfflineRequest{
 		URL:       magnet,
@@ -185,18 +182,4 @@ func (s *Service) handleHHKanOffline(w http.ResponseWriter, r *http.Request) {
 	}
 	res["plugin"] = "hhkan"
 	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Service) hhkanDefaultLimit(ctx context.Context) int {
-	if v, ok := s.hhkanConfig(ctx)["default_limit"].(float64); ok && v > 0 {
-		return int(v)
-	}
-	return 20
-}
-
-func (s *Service) hhkanProbeMax(ctx context.Context) int {
-	if v, ok := s.hhkanConfig(ctx)["probe_max"].(float64); ok && v > 0 {
-		return int(v)
-	}
-	return 5
 }

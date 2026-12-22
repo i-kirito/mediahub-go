@@ -14,6 +14,11 @@ import (
 
 const HHKanSubmissionPending Code = "submission_pending"
 
+const (
+	hhkanMaxOfflineLinkBytes  = 4096
+	hhkanMaxED2KFilenameBytes = 512
+)
+
 type HHKanGapSearch func(context.Context, string, int) (HHKanGapCatalog, error)
 
 type HHKanGapCatalog struct {
@@ -36,16 +41,19 @@ var (
 	hhkanCardSeason   = regexp.MustCompile(`(?i)(?:[ ._\-]+S([0-9]{1,2})|\s*第\s*([0-9]{1,2})\s*季)$`)
 	hhkanYear         = regexp.MustCompile(`(?:[ ._\-]+((?:19|20)[0-9]{2})|\s*[(（\[【]((?:19|20)[0-9]{2})[)）\]】])$`)
 	hhkanEpisode      = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._\-]*E([0-9]{1,3})(?:\s*[-–—~～]\s*E?([0-9]{1,3}))?|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})(?:\s*[-–—~～]\s*(?:第\s*)?([0-9]{1,3}))?\s*集`)
-	hhkanExtra        = regexp.MustCompile(`(?i)预告|花絮|幕后|彩蛋|特辑|电影|剧场版|\b(?:teaser|trailer|sample|featurette|extras?|movie|specials?)\b`)
+	hhkanExtra        = regexp.MustCompile(`(?i)预告|花絮|幕后|彩蛋|特辑|电影|剧场版|(?:^|[^0-9a-z])(?:teaser|trailer|sample|featurette|extras?|movie|specials?)(?:$|[^0-9a-z])`)
 	hhkanTail         = regexp.MustCompile(`(?i)^(?:$|[\s._(\[（【-])`)
-	hhkanMoreEpisodes = regexp.MustCompile(`(?i)^\s*[-–—~～+&,，/、]|\b[SE][0-9]+|第\s*[0-9]+\s*[季集]|全\s*[0-9]*\s*集|全集|合集|\bcomplete\b`)
+	hhkanMoreEpisodes = regexp.MustCompile(`(?i)^\s*[-–—~～+&,，/、]|(?:^|[^0-9a-z])[SE][0-9]+(?:$|[^0-9a-z])|第\s*[0-9]+\s*[季集]|全\s*[0-9]*\s*集|全集|合集|(?:^|[^0-9a-z])complete(?:$|[^0-9a-z])`)
 )
 
 // HHKanOfflineKey validates the entire URI and canonicalizes hex and base32 BTIH to the same key.
 func HHKanOfflineKey(link string) string {
+	if len(link) > hhkanMaxOfflineLinkBytes {
+		return ""
+	}
 	if m := hhkanED2K.FindStringSubmatch(link); len(m) > 0 {
 		size, err := strconv.ParseUint(m[2], 10, 64)
-		if err == nil && size > 0 && !strings.ContainsFunc(m[1], unicode.IsControl) {
+		if err == nil && size > 0 && len(m[1]) <= hhkanMaxED2KFilenameBytes && !strings.ContainsFunc(m[1], unicode.IsControl) {
 			return HHKan + ":ed2k:" + strings.ToLower(m[3])
 		}
 		return ""

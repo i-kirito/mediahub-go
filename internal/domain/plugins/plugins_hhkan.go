@@ -96,7 +96,7 @@ func (s *Service) HHKanStatus(ctx context.Context) map[string]any {
 	enabled := err == nil && def.Enabled
 	cfg := s.hhkanConfig(ctx)
 	baseURL, _ := cfg["base_url"].(string)
-	timeout, _ := cfg["timeout_seconds"].(float64)
+	timeout := hhkanTimeout(cfg)
 	sidecar := s.hhkanSidecar(ctx)
 	configuredBt := sidecar != nil && sidecar.Configured()
 	mode := "unconfigured"
@@ -116,7 +116,7 @@ func (s *Service) HHKanStatus(ctx context.Context) map[string]any {
 			effectiveCID = strings.TrimSpace(s.configString(ctx, "cloud115", "target_cid", ""))
 		}
 	}
-	hhkanDry, _ := cfg["offline_dry_run"].(bool)
+	hhkanDry := hhkanOfflineDryRun(cfg)
 	effectiveDry := s.dryRun || hhkanDry || s.configBool(ctx, "cloud115", "dry_run", true)
 
 	out := map[string]any{
@@ -125,7 +125,7 @@ func (s *Service) HHKanStatus(ctx context.Context) map[string]any {
 		"configured":              configuredBt,
 		"mode":                    mode,
 		"base_url":                baseURL,
-		"timeout_seconds":         timeout,
+		"timeout_seconds":         timeout / time.Second,
 		"offline_target_cid":      overrideCID,
 		"effective_target_cid":    effectiveCID,
 		"using_global_115_target": usingGlobalTarget,
@@ -338,29 +338,19 @@ func (s *Service) HHKanMagnetByID(ctx context.Context, magnetID string) (map[str
 // By default (empty base_url or retired local 127.0.0.1:8899), it uses the
 // shared in-process NativeClient so no external sidecar service is needed.
 func (s *Service) hhkanSidecar(ctx context.Context) *hhkan.Client {
-	row, err := s.store.getRawConfig(ctx, "hhkan")
-	if err != nil {
-		return hhkan.NewWithNative("", "", 30*time.Second, s.hhkanNative)
-	}
-	baseURL, _ := row.Config["base_url"].(string)
-	token, _ := row.Config["token"].(string)
-	timeout := 30.0
-	if v, ok := row.Config["timeout_seconds"].(float64); ok && v > 0 {
-		timeout = v
-	}
-	return hhkan.NewWithNative(baseURL, token, time.Duration(timeout)*time.Second, s.hhkanNative)
+	cfg := s.hhkanConfig(ctx)
+	baseURL, _ := cfg["base_url"].(string)
+	token, _ := cfg["token"].(string)
+	return hhkan.NewWithNative(baseURL, token, hhkanTimeout(cfg), s.hhkanNative)
 }
 
-// hhkanConfig returns the plugin's raw config map (merged with defaults), or nil.
-func (s *Service) hhkanConfig(ctx context.Context) map[string]any {
-	row, err := s.store.getRawConfig(ctx, "hhkan")
-	if err != nil {
-		return map[string]any{}
+func hhkanTimeout(cfg map[string]any) time.Duration {
+	seconds := hhkanConfigInt(cfg, "timeout_seconds", 30)
+	if seconds <= 0 {
+		return 30 * time.Second
 	}
-	if row.Config == nil {
-		return map[string]any{}
-	}
-	return row.Config
+	const maxTimeoutSeconds = int64(1<<63-1) / int64(time.Second)
+	return time.Duration(min(int64(seconds), maxTimeoutSeconds)) * time.Second
 }
 
 // HHKanBT returns the cloud/BT page for search result idx (falls back to the last search).

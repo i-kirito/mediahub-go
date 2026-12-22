@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"mediahub-go/internal/platform/logx"
 )
@@ -123,9 +124,10 @@ type TransferShareResult struct {
 
 // OfflineTaskRequest configures a CreateOfflineTask call (115 Web offline download: magnet / ed2k / direct link).
 type OfflineTaskRequest struct {
-	URL       string `json:"url"`                  // 离线链接（magnet / ed2k / http 直链）
-	TargetCID string `json:"target_cid,omitempty"` // 115 目标目录 cid，缺省 "0"（根目录）
-	DryRun    bool   `json:"dry_run,omitempty"`
+	HTTPTimeout time.Duration `json:"-"`                    // Budget for the offline HTTP exchange, after acquiring a batch slot.
+	URL         string        `json:"url"`                  // 离线链接（magnet / ed2k / http 直链）
+	TargetCID   string        `json:"target_cid,omitempty"` // 115 目标目录 cid，缺省 "0"（根目录）
+	DryRun      bool          `json:"dry_run,omitempty"`
 }
 
 // OfflineTaskResult summarizes the outcome of CreateOfflineTask.

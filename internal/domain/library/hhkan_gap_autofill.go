@@ -14,21 +14,20 @@ import (
 const (
 	hhkanGapSubmissionLimit = 3
 	hhkanGapSearchTimeout   = 12 * time.Second
-	hhkanGapSubmitTimeout   = 25 * time.Second
 )
 
 type hhkanGapRun struct {
-	search      resources.HHKanGapSearch
-	indexed     bool
-	titles      map[string]EmbyMediaItem
-	ambiguous   map[string]bool
-	seriesID    string
-	deadline    time.Time
-	catalog     resources.HHKanGapCatalog
-	catalogErr  error
-	probes      int
-	submissions int
-	stopped     bool
+	search       resources.HHKanGapSearch
+	indexed      bool
+	titles       map[string]EmbyMediaItem
+	ambiguous    map[string]bool
+	seriesID     string
+	searchBudget time.Duration
+	catalog      resources.HHKanGapCatalog
+	catalogErr   error
+	probes       int
+	submissions  int
+	stopped      bool
 }
 
 func (s *Service) AttachHHKanGapSource(source func(context.Context) (resources.HHKanGapSearch, error),
@@ -108,9 +107,11 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 	}
 
 	if h.seriesID != q.SeriesID {
-		h.seriesID, h.probes, h.deadline = q.SeriesID, 0, time.Now().Add(hhkanGapSearchTimeout)
-		searchCtx, cancel := context.WithDeadline(ctx, h.deadline)
+		h.seriesID, h.probes, h.searchBudget = q.SeriesID, 0, hhkanGapSearchTimeout
+		searchCtx, cancel := context.WithTimeout(ctx, h.searchBudget)
+		start := time.Now()
 		h.catalog, h.catalogErr = h.search(searchCtx, q.Title, item.ProductionYear)
+		h.searchBudget -= time.Since(start)
 		cancel()
 		// Keep the source order for equally precise releases, but always try singles first.
 		slices.SortStableFunc(h.catalog.Releases, func(a, b resources.HHKanGapRelease) int {
@@ -129,14 +130,16 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 			slices.ContainsFunc(release.Episodes, func(ep int) bool { return ready[ep].SeriesID == "" }) {
 			continue
 		}
-		probeCtx, cancel := context.WithDeadline(ctx, h.deadline)
+		probeCtx, cancel := context.WithTimeout(ctx, h.searchBudget)
 		if err := probeCtx.Err(); err != nil {
 			cancel()
 			probeErr = err
 			break
 		}
 		h.probes++
+		start := time.Now()
 		name, link, err := release.Resolve(probeCtx)
+		h.searchBudget -= time.Since(start)
 		cancel()
 		if err != nil {
 			probeErr = err
@@ -196,10 +199,12 @@ func (s *Service) submitHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run
 	}
 
 	h := run.hhkan
-	h.submissions++
-	sendCtx, cancelSend := context.WithTimeout(ctx, hhkanGapSubmitTimeout)
-	receipt, submitErr := s.autoFill.transferHHKan(sendCtx, link)
-	cancelSend()
+	receipt, submitErr := s.autoFill.transferHHKan(ctx, link)
+	notStarted := errors.Is(submitErr, resources.ErrTransferNotStarted)
+	dry := receipt["dry_run"] == true
+	if !notStarted && !dry {
+		h.submissions++
+	}
 	writeCtx, cancelWrite := gapDBContext(ctx)
 	defer cancelWrite()
 	reason := resources.NoMatch
@@ -209,9 +214,12 @@ func (s *Service) submitHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run
 			h.stopped = true
 		}
 	}
-	if errors.Is(submitErr, resources.ErrTransferNotStarted) || receipt["dry_run"] == true {
-		if receipt["dry_run"] == true {
+	if notStarted || dry || errors.Is(submitErr, resources.ErrTransferRejected) {
+		if dry {
 			h.stopped = true
+		}
+		if notStarted && (reason == resources.Timeout || submitErr == resources.ErrTransferNotStarted) {
+			reason = ""
 		}
 		_, err := s.finishHHKanGap(writeCtx, key, previous, nil)
 		return false, reason, err

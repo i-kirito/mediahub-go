@@ -7,6 +7,7 @@ import (
 
 var (
 	ErrTransferNotStarted       = errors.New("115 转存请求尚未发送")
+	ErrTransferRejected         = errors.New("115 已明确拒绝提交")
 	ErrHDHiveInsufficientPoints = fmt.Errorf("影巢积分不足: %w", InsufficientPoints)
 )
 

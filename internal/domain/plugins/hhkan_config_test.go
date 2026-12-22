@@ -1,0 +1,197 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+)
+
+const hhkanFixtureMagnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+
+func configureHHKanGapTest(t *testing.T, svc *Service, hhkan, cloud map[string]any) {
+	t.Helper()
+	ctx := context.Background()
+	for name, cfg := range map[string]map[string]any{"hhkan": hhkan, "cloud115": cloud} {
+		if _, err := svc.EnablePlugin(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SavePluginConfig(ctx, name, cfg, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestHHKanGapSearchRespectsPanelNumberStrings(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		probe, limit, wantLimit string
+		wantProbes              int32
+	}{
+		{"2", "20", "20", 2},
+		{"0", "0", "1", 1},
+		{"-1", "-1", "1", 1},
+		{"99", "99", "50", 8},
+	} {
+		t.Run(tc.probe, func(t *testing.T) {
+			var probes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/search":
+					if got := r.URL.Query().Get("limit"); got != tc.wantLimit {
+						t.Errorf("search limit = %s, want %s", got, tc.wantLimit)
+					}
+					cards := make([]HHKanSearchItem, 10)
+					for i := range cards {
+						cards[i] = HHKanSearchItem{VodID: fmt.Sprint(i + 1), Title: "剧名", Type: "剧集", Year: "2020"}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": cards})
+				case "/bt":
+					probes.Add(1)
+					_, _ = w.Write([]byte(`{"has_bt":false}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			mgr := openTestDB(t)
+			svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithCloud115Client(&fakeOfflineCloud115{}))
+			t.Cleanup(svc.CloseAiying)
+			configureHHKanGapTest(t, svc, map[string]any{
+				"base_url": server.URL, "probe_max": tc.probe, "default_limit": tc.limit, "allow_whole_season": "1",
+				"offline_dry_run": "0", "timeout_seconds": "150",
+			}, map[string]any{"dry_run": false, "target_cid": "123"})
+			search, err := svc.HHKanGapSource(ctx)
+			if err != nil || search == nil {
+				t.Fatalf("HHKan source unavailable: %v", err)
+			}
+			catalog, err := search(ctx, "剧名", 2020)
+			if err != nil || catalog.ProbeMax != int(tc.wantProbes) || probes.Load() != tc.wantProbes || !catalog.AllowPack {
+				t.Fatalf("catalog=%+v probes=%d err=%v", catalog, probes.Load(), err)
+			}
+			if got := hhkanTimeout(svc.hhkanConfig(ctx)).Seconds(); got != 150 {
+				t.Fatalf("timeout=%v", got)
+			}
+		})
+	}
+}
+
+func TestHHKanConfigValueTypes(t *testing.T) {
+	for _, value := range []any{2, int64(2), float64(2), json.Number("2"), "2"} {
+		if n, ok := hhkanConfigInteger(value); !ok || n != 2 {
+			t.Errorf("integer rejected for %T(%v)", value, value)
+		}
+	}
+	for _, value := range []any{false, 0, int64(0), float64(0), json.Number("0"), "0", "false"} {
+		if hhkanOfflineDryRun(map[string]any{"offline_dry_run": value}) || hhkanConfigBool(value, true) {
+			t.Errorf("false flag rejected for %T(%v)", value, value)
+		}
+	}
+	for _, value := range []any{true, 1, int64(1), float64(1), json.Number("1"), "1", "true"} {
+		if !hhkanOfflineDryRun(map[string]any{"offline_dry_run": value}) || !hhkanConfigBool(value, false) {
+			t.Errorf("true flag rejected for %T(%v)", value, value)
+		}
+	}
+}
+
+func TestHHKanOfflineDryRunFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name                 string
+		value                any
+		corrupt, unavailable bool
+	}{
+		{name: "true string", value: "true"}, {name: "one string", value: "1"}, {name: "one number", value: 1},
+		{name: "unknown value", value: "yes"}, {name: "corrupt row", corrupt: true}, {name: "db read error", unavailable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			drive := &fakeOfflineCloud115{}
+			mgr := openTestDB(t)
+			svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithCloud115Client(drive))
+			t.Cleanup(svc.CloseAiying)
+			configureHHKanGapTest(t, svc, map[string]any{"offline_dry_run": tc.value, "offline_target_cid": "987"}, map[string]any{"dry_run": false})
+			if tc.corrupt {
+				if _, err := mgr.MediaHub.Writer.ExecContext(ctx, "UPDATE plugin_configs SET config_json='{' WHERE plugin_id='hhkan'"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.unavailable {
+				if _, err := mgr.MediaHub.Writer.ExecContext(ctx, "DROP TABLE plugin_configs"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if search, err := svc.HHKanGapSource(ctx); search != nil || err != nil {
+				t.Fatalf("dry run activated search, err=%v", err)
+			}
+			res, err := svc.TransferHHKanGap(ctx, hhkanFixtureMagnet)
+			if err != nil || res["dry_run"] != true || drive.lastURL != "" {
+				t.Fatalf("unsafe automatic result %+v err=%v, submitted=%t", res, err, drive.lastURL != "")
+			}
+			router := chi.NewRouter()
+			svc.MountResourceSearchRoutes(router)
+			rec := doJSONReq(t, router, http.MethodPost, "/api/plugins/hhkan/offline", map[string]any{
+				"magnet": hhkanFixtureMagnet, "target_cid": "987", "dry_run": false,
+			})
+			if rec.Code != http.StatusOK || drive.lastURL != "" {
+				t.Fatalf("unsafe panel result %d, submitted=%t", rec.Code, drive.lastURL != "")
+			}
+			var receipt map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &receipt); err != nil || receipt["dry_run"] != true || receipt["submitted"] != false {
+				t.Fatalf("wrong panel receipt %+v err=%v", receipt, err)
+			}
+			if tc.corrupt {
+				if _, err := svc.SavePluginConfig(ctx, "hhkan", map[string]any{"offline_dry_run": false}, "test"); err != nil {
+					t.Fatalf("could not repair config: %v", err)
+				}
+				if hhkanOfflineDryRun(svc.hhkanConfig(ctx)) {
+					t.Fatal("repaired config did not take effect")
+				}
+			}
+		})
+	}
+}
+
+type unavailableHHKanCloud struct{ fakeOfflineCloud115 }
+
+func (*unavailableHHKanCloud) Configured() bool { return false }
+
+func TestHHKanGapSourceRequiresUsableCloud115(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name                      string
+		drive                     Cloud115Client
+		disabled                  bool
+		target, folders, override string
+		wantSource                bool
+	}{
+		{name: "nil drive", override: "987"},
+		{name: "unconfigured drive", drive: &unavailableHHKanCloud{}, override: "987"},
+		{name: "disabled plugin", drive: &fakeOfflineCloud115{}, disabled: true, override: "987"},
+		{name: "root only", drive: &fakeOfflineCloud115{}, target: "0", override: "0"},
+		{name: "ambiguous target", drive: &fakeOfflineCloud115{}, folders: "one:1,two:2"},
+		{name: "valid override", drive: &fakeOfflineCloud115{}, override: "987", folders: "one:1,two:2", wantSource: true},
+		{name: "valid global folder", drive: &fakeOfflineCloud115{}, folders: "one:123", override: "0", wantSource: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewService(WithCloud115Client(tc.drive))
+			t.Cleanup(svc.CloseAiying)
+			configureHHKanGapTest(t, svc, map[string]any{"offline_target_cid": tc.override}, map[string]any{
+				"dry_run": false, "target_cid": tc.target, "folders": tc.folders,
+			})
+			if tc.disabled {
+				if _, err := svc.DisablePlugin(ctx, "cloud115"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source, err := svc.HHKanGapSource(ctx)
+			if err != nil || (source != nil) != tc.wantSource {
+				t.Fatalf("source available=%v err=%v, want available=%v", source != nil, err, tc.wantSource)
+			}
+		})
+	}
+}

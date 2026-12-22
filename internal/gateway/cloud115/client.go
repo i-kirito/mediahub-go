@@ -32,6 +32,8 @@ var (
 	ErrNotConfigured = errors.New("cloud115: client not configured")
 	// ErrOfflineNotSubmitted means the request was never sent or 115 explicitly rejected it.
 	ErrOfflineNotSubmitted = errors.New("cloud115: offline task was not submitted")
+	// ErrOfflineRequestNotSent identifies failures before the offline add request was sent.
+	ErrOfflineRequestNotSent = fmt.Errorf("%w: add request was not sent", ErrOfflineNotSubmitted)
 	// ErrOfflineQuotaExhausted means 115 reported that offline-task quota is unavailable.
 	ErrOfflineQuotaExhausted = errors.New("cloud115: offline task quota exhausted")
 	// ErrInvalidArgument indicates missing or malformed request parameters.
@@ -696,7 +698,11 @@ func (c *HTTPClient) doRequest(ctx context.Context, method, path, target string,
 
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
-		return nil, c.sanitizeError(fmt.Errorf("cloud115: build request: %w", err))
+		clean := c.sanitizeError(fmt.Errorf("cloud115: build request: %w", err))
+		if path == offlineAddPath {
+			clean = fmt.Errorf("%w: %w", ErrOfflineRequestNotSent, clean)
+		}
+		return nil, clean
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Cookie", c.cookie)
@@ -717,7 +723,7 @@ func (c *HTTPClient) doRequest(ctx context.Context, method, path, target string,
 		clean := c.sanitizeError(fmt.Errorf("cloud115 %s %s: %w", method, path, err))
 		var op *net.OpError
 		if path == offlineAddPath && errors.As(err, &op) && op.Op == "dial" {
-			clean = fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, clean)
+			clean = fmt.Errorf("%w: %w", ErrOfflineRequestNotSent, clean)
 		}
 		return nil, clean
 	}
@@ -806,7 +812,13 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 		}, nil
 	}
 	if err := c.throttle.Acquire(ctx); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, c.sanitizeError(err))
+		return nil, fmt.Errorf("%w: %w", ErrOfflineRequestNotSent, c.sanitizeError(err))
+	}
+
+	if req.HTTPTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, req.HTTPTimeout)
+		defer cancel()
 	}
 
 	spaceURL := c.offlineBaseURL + offlineSpacePath
@@ -815,9 +827,9 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 		"X-Requested-With": "XMLHttpRequest",
 	}
 
-	spaceBody, err := c.doRequest(ctx, http.MethodGet, offlineSpacePath, spaceURL, nil, nil, spaceURL, offlineHeaders, false)
+	spaceBody, err := c.doRequest(ctx, http.MethodGet, offlineSpacePath, spaceURL, nil, nil, spaceURL, offlineHeaders, true)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, err)
+		return nil, fmt.Errorf("%w: %w", ErrOfflineRequestNotSent, err)
 	}
 	// 115 returns `data` as a bare UID number on success and as an object on some
 	// legacy/region variants; decode leniently so neither shape breaks offline add.
@@ -834,7 +846,7 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 		Message  string          `json:"message"`
 	}
 	if err := json.Unmarshal(spaceBody, &space); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, c.sanitizeError(err))
+		return nil, fmt.Errorf("%w: %w", ErrOfflineRequestNotSent, c.sanitizeError(err))
 	}
 	var dataObj struct {
 		Sign string          `json:"sign"`
@@ -845,15 +857,15 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 	}
 	spaceMessage := firstNonEmpty(space.ErrorMsg, space.Error, space.Message)
 	if offlineQuotaExhausted(spaceMessage) {
-		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, ErrOfflineQuotaExhausted)
+		return nil, fmt.Errorf("%w: %w", ErrOfflineRequestNotSent, ErrOfflineQuotaExhausted)
 	}
 	if err := c.checkAPIState(http.MethodGet, offlineSpacePath, http.StatusOK, nil, space.State, firstNonZero(space.ErrNo, space.Errno, space.ErrCode), spaceMessage, true); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, err)
+		return nil, fmt.Errorf("%w: %w", ErrOfflineRequestNotSent, err)
 	}
 	sign := firstNonEmpty(space.Sign, dataObj.Sign)
 	timestamp := firstNonEmpty(rawJSONString(space.Time), rawJSONString(dataObj.Time))
 	if sign == "" || timestamp == "" {
-		return nil, fmt.Errorf("%w: offline space response missing sign/time", ErrOfflineNotSubmitted)
+		return nil, fmt.Errorf("%w: offline space response missing sign/time", ErrOfflineRequestNotSent)
 	}
 
 	form := url.Values{}
@@ -862,7 +874,7 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 	form.Set("sign", sign)
 	form.Set("time", timestamp)
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrOfflineNotSubmitted, err)
+		return nil, fmt.Errorf("%w: %w", ErrOfflineRequestNotSent, err)
 	}
 	addBody, err := c.doRequest(ctx, http.MethodPost, offlineAddPath, c.offlineBaseURL+offlineAddPath, nil, form, spaceURL, offlineHeaders, true)
 	if err != nil {
