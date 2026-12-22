@@ -193,3 +193,30 @@ func TestHHKanProductionNamesRejectConflictingEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestHHKanQueryTitleSeasonMustMatch(t *testing.T) {
+	for _, title := range []string{"玛雅帮 第五季", "玛雅帮　第五季", "玛雅帮 S00"} {
+		t.Run(title, func(t *testing.T) {
+			q := HHKanGapQuery{Title: title, OriginalTitle: "Mayans M.C.", Year: 2023, Season: 1}
+			for _, vod := range []string{"玛雅帮第一季", "玛雅帮"} {
+				if _, ok := q.MatchCard(vod, "剧集", "2023"); ok {
+					t.Errorf("conflicting query season accepted VOD %q", vod)
+				}
+			}
+			release := HHKanGapRelease{Season: 1, Episodes: []int{2}, Year: 2023}
+			for _, name := range []string{"玛雅帮.S01E02.2023", "Mayans.M.C.S01E02.2023"} {
+				if release.MatchesDetail(q, name) {
+					t.Errorf("conflicting query season accepted release %q", name)
+				}
+			}
+		})
+	}
+	q := HHKanGapQuery{Title: "玛雅帮　第五季（2023）", Year: 2023, Season: 5}
+	card, ok := q.MatchCard("玛雅帮　第五季（2023）", "剧集", "2023")
+	if !ok || card.Season != 5 {
+		t.Fatalf("matching full-width season rejected: %+v", card)
+	}
+	if _, ok := card.ParseRelease("玛雅帮.S05E02.2023"); !ok {
+		t.Fatal("matching full-width query rejected the correct release")
+	}
+}

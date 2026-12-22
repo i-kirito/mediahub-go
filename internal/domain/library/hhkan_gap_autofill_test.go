@@ -602,3 +602,84 @@ func TestHHKanProductionRangeRemainsPackGated(t *testing.T) {
 		})
 	}
 }
+
+func TestHHKanProbeCapCooldownAfterPartialSubmission(t *testing.T) {
+	for _, tc := range []struct {
+		name                                      string
+		nextSeason, firstSucceeds, secondEligible bool
+		wantCooldown                              bool
+	}{
+		{name: "unsearched next season", nextSeason: true, firstSucceeds: true, secondEligible: true},
+		{name: "unprobed same-season candidate", firstSucceeds: true, secondEligible: true},
+		{name: "no successful submission", secondEligible: true, wantCooldown: true},
+		{name: "no eligible candidate left", firstSucceeds: true, wantCooldown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := gapFixtureRecord("series", 1, ""), gapFixtureRecord("series", 2, "")
+			if tc.nextSeason {
+				second.SeasonNumber, second.EpisodeNumber = 2, 1
+			}
+			s, emby, _ := gapWorkerFixture(t, first, second)
+			emby.items = []EmbyMediaItem{{ID: first.SeriesID, Type: "Series", Name: first.SeriesName}}
+			s.AttachResourceRouter(&resources.MultiSourceRouter{
+				Order: func(context.Context) string { return "aiying_only" },
+				Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+					return nil, resources.NoMatch
+				},
+			}, nil)
+			var searchedSeasons []int
+			var probes, submits int
+			s.AttachHHKanGapSource(func(context.Context) (resources.HHKanGapSearch, error) {
+				return func(_ context.Context, q resources.HHKanGapQuery) (resources.HHKanGapCatalog, error) {
+					searchedSeasons = append(searchedSeasons, q.Season)
+					secondEpisode := second.EpisodeNumber
+					if !tc.secondEligible {
+						secondEpisode = first.EpisodeNumber
+					}
+					return resources.HHKanGapCatalog{
+						ProbeMax: 1,
+						Releases: []resources.HHKanGapRelease{
+							{Season: first.SeasonNumber, Episodes: []int{first.EpisodeNumber},
+								Resolve: func(context.Context) (string, string, error) {
+									probes++
+									if !tc.firstSucceeds {
+										return "", "https://example.test/unmatched", nil
+									}
+									return "", hhkanMagnet(1), nil
+								}},
+							{Season: second.SeasonNumber, Episodes: []int{secondEpisode},
+								Resolve: func(context.Context) (string, string, error) {
+									probes++
+									return "", hhkanMagnet(2), nil
+								}},
+						},
+					}, nil
+				}, nil
+			}, func(context.Context, string) (map[string]any, error) {
+				submits++
+				return map[string]any{"submitted": true}, nil
+			}, nil)
+
+			run := s.executeGapAutoFill(context.Background(), defaultGapAutoFillConfig(), false)
+			wantSubmits, wantNoResource, wantSecondState := 0, 0, ""
+			if tc.firstSucceeds {
+				wantSubmits = 1
+				requireGapState(t, s, first, gapWaiting)
+			} else {
+				wantNoResource++
+				requireGapState(t, s, first, gapNoResource)
+			}
+			if tc.wantCooldown {
+				wantNoResource++
+				wantSecondState = gapNoResource
+			}
+			requireGapState(t, s, second, wantSecondState)
+			if !slices.Equal(searchedSeasons, []int{1}) || probes != 1 || submits != wantSubmits ||
+				run.HHKan != wantSubmits || run.NoResource != wantNoResource ||
+				run.ProviderIssues[resources.HHKan] != "" || run.Error != "" {
+				t.Fatalf("unexpected probe cap result: run=%+v seasons=%v probes=%d submits=%d",
+					run, searchedSeasons, probes, submits)
+			}
+		})
+	}
+}

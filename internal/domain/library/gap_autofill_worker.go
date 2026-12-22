@@ -762,6 +762,8 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 		if err != nil {
 			return err
 		}
+		// A partial HHKan transfer can leave other episodes unprobed when the series budget runs out.
+		transient = transient || (run.hhkan.seriesHeld && run.hhkan.probeCapped)
 		if reason != "" && reason != resources.NoMatch {
 			run.setHHKanIssue(reason)
 			transient = true

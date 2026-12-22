@@ -102,14 +102,15 @@ func HHKanOfflineKey(link string) string {
 	return HHKan + ":" + hex.EncodeToString(raw)
 }
 
+var hhkanTitleReplacer = strings.NewReplacer("（", "(", "）", ")", "　", " ")
+
 func HHKanTitleKey(title string) string {
-	title = strings.NewReplacer("（", "(", "）", ")", "　", " ").Replace(title)
 	base, _, _, _ := hhkanTitleMetadata(title)
 	return TGTitleKey(base)
 }
 
 func hhkanTitleMetadata(title string) (string, int, int, bool) {
-	title = strings.TrimSpace(title)
+	title = strings.TrimSpace(hhkanTitleReplacer.Replace(title))
 	var year, season int
 	var hasSeason bool
 	for {
@@ -160,13 +161,17 @@ func (q HHKanGapQuery) MatchCard(title, mediaType, cardYear string) (HHKanGapCar
 		return HHKanGapCard{}, false
 	}
 	base, yearInTitle, season, hasSeason := hhkanTitleMetadata(title)
-	_, queryYear, _, _ := hhkanTitleMetadata(q.Title)
+	queryBase, queryYear, querySeason, hasQuerySeason := hhkanTitleMetadata(q.Title)
+	if hasQuerySeason && (querySeason < 1 || querySeason != q.Season) {
+		return HHKanGapCard{}, false
+	}
 	y, err := strconv.Atoi(strings.TrimSpace(cardYear))
+	queryKey := TGTitleKey(queryBase)
 	if (cardYear != "" && (err != nil || y < 1900 || y > 2099)) ||
 		!hhkanYearsAgree(y, yearInTitle) || !hhkanYearsAgree(q.Year, queryYear) ||
 		hhkanExtra.MatchString(title) || hhkanMoreEpisodes.MatchString(base) ||
 		(hasSeason && (season < 1 || season != q.Season)) ||
-		HHKanTitleKey(q.Title) == "" || HHKanTitleKey(q.Title) != TGTitleKey(base) {
+		queryKey == "" || queryKey != TGTitleKey(base) {
 		return HHKanGapCard{}, false
 	}
 	cardDate, seriesYear := max(y, yearInTitle), max(q.Year, queryYear)
@@ -292,8 +297,13 @@ func (c HHKanGapCard) ParseRelease(name string) (HHKanGapRelease, bool) {
 }
 
 func (q HHKanGapQuery) matchesReleaseTitle(base string) bool {
+	queryBase, _, querySeason, hasQuerySeason := hhkanTitleMetadata(q.Title)
+	if hasQuerySeason && (querySeason < 1 || querySeason != q.Season) {
+		return false
+	}
+	queryKey := TGTitleKey(queryBase)
 	key := TGTitleKey(base)
-	if key != "" && (key == HHKanTitleKey(q.Title) || key == TGTitleKey(q.OriginalTitle)) {
+	if key != "" && (key == queryKey || key == TGTitleKey(q.OriginalTitle)) {
 		return true
 	}
 	// Only known edition labels may follow the exact series name.
@@ -303,7 +313,7 @@ func (q HHKanGapQuery) matchesReleaseTitle(base string) bool {
 			return false
 		}
 		base = strings.TrimSpace(base[:p[0]])
-		if key := TGTitleKey(base); key != "" && key == HHKanTitleKey(q.Title) {
+		if key := TGTitleKey(base); key != "" && key == queryKey {
 			return true
 		}
 	}
