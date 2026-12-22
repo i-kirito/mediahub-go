@@ -218,9 +218,6 @@ func (s *Service) submitHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run
 		if dry {
 			h.stopped = true
 		}
-		if notStarted && (reason == resources.Timeout || submitErr == resources.ErrTransferNotStarted) {
-			reason = ""
-		}
 		_, err := s.finishHHKanGap(writeCtx, key, previous, nil)
 		return false, reason, err
 	}

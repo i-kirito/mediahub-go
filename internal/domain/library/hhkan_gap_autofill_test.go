@@ -470,34 +470,44 @@ func TestHHKanNoSendDoesNotConsumeSubmissionCap(t *testing.T) {
 	ctx := context.Background()
 	rows := make([]GapRecord, 5)
 	for i := range rows {
-		rows[i] = gapFixtureRecord("series", i+1, "")
+		rows[i] = gapFixtureRecord(fmt.Sprintf("series%d", i+1), 1, "")
+		rows[i].SeriesName = fmt.Sprintf("节目%d", i+1)
 	}
 	s, emby, _ := gapWorkerFixture(t, rows...)
-	emby.items = []EmbyMediaItem{{ID: "series", Type: "Series", Name: rows[0].SeriesName}}
-	var notice string
-	attachHHKanPrimaryLimits(s, &notice)
-	var attempts int
+	releases := map[string][]resources.HHKanGapRelease{}
+	for i, row := range rows {
+		emby.items = append(emby.items, EmbyMediaItem{ID: row.SeriesID, Type: "Series", Name: row.SeriesName})
+		releases[row.SeriesName] = []resources.HHKanGapRelease{{
+			Season: 1, Episodes: []int{1},
+			Resolve: func(context.Context) (string, string, error) { return "", hhkanMagnet(i + 1), nil },
+		}}
+	}
+	releases[rows[0].SeriesName] = append(releases[rows[0].SeriesName], resources.HHKanGapRelease{
+		Season: 1, Episodes: []int{1},
+		Resolve: func(context.Context) (string, string, error) { return "", hhkanMagnet(6), nil },
+	})
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "aiying_only" },
+		Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+			return nil, resources.NoMatch
+		},
+	}, nil)
+	var attempts []string
 	s.AttachHHKanGapSource(func(context.Context) (resources.HHKanGapSearch, error) {
-		return func(context.Context, string, int) (resources.HHKanGapCatalog, error) {
-			var releases []resources.HHKanGapRelease
-			for _, row := range rows {
-				releases = append(releases, resources.HHKanGapRelease{
-					Season: row.SeasonNumber, Episodes: []int{row.EpisodeNumber},
-					Resolve: func(context.Context) (string, string, error) { return "", hhkanMagnet(row.EpisodeNumber), nil },
-				})
-			}
-			return resources.HHKanGapCatalog{Releases: releases, ProbeMax: len(rows)}, nil
+		return func(_ context.Context, title string, _ int) (resources.HHKanGapCatalog, error) {
+			return resources.HHKanGapCatalog{Releases: releases[title], ProbeMax: 2}, nil
 		}, nil
-	}, func(_ context.Context, _ string) (map[string]any, error) {
-		attempts++
-		if attempts == 1 {
+	}, func(_ context.Context, link string) (map[string]any, error) {
+		attempts = append(attempts, link)
+		if link == hhkanMagnet(1) || link == hhkanMagnet(6) {
 			return nil, fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, resources.Timeout)
 		}
 		return map[string]any{"submitted": true}, nil
 	}, nil)
 	run := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
-	if run.HHKan != 3 || run.Waiting != 3 || attempts != 4 || run.ProviderIssues[resources.HHKan] != "" {
-		t.Fatalf("unsent task affected cap: run=%+v calls=%d", run, attempts)
+	if run.HHKan != 3 || run.Waiting != 3 || run.NoResource != 0 || run.ProviderIssues[resources.HHKan] != resources.Timeout ||
+		!slices.Equal(attempts, []string{hhkanMagnet(1), hhkanMagnet(2), hhkanMagnet(3), hhkanMagnet(4)}) {
+		t.Fatalf("unsent task affected cooldown, retries, or cap: run=%+v calls=%v", run, attempts)
 	}
 	requireGapState(t, s, rows[0], "")
 	for _, row := range rows[1:4] {
