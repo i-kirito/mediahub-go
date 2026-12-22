@@ -19,7 +19,19 @@ const (
 	hhkanMaxED2KFilenameBytes = 512
 )
 
-type HHKanGapSearch func(context.Context, string, int) (HHKanGapCatalog, error)
+type HHKanGapSearch func(context.Context, HHKanGapQuery) (HHKanGapCatalog, error)
+
+type HHKanGapQuery struct {
+	Title, OriginalTitle string
+	Year, Season         int
+}
+
+// HHKanGapCard holds the season and year verified against the requested series.
+type HHKanGapCard struct {
+	query  HHKanGapQuery
+	Season int
+	year   int
+}
 
 type HHKanGapCatalog struct {
 	Releases  []HHKanGapRelease
@@ -28,22 +40,28 @@ type HHKanGapCatalog struct {
 }
 
 type HHKanGapRelease struct {
-	MagnetID string
-	Season   int
-	Episodes []int
-	Year     int
-	Resolve  func(context.Context) (name, link string, err error)
+	MagnetID   string
+	cardSeason int
+	Season     int
+	Episodes   []int
+	Year       int
+	Resolve    func(context.Context) (name, link string, err error)
 }
 
 var (
-	hhkanMagnetStart  = regexp.MustCompile(`(?i)^magnet:\?xt=urn:btih:[a-z0-9]+(?:&|$)`)
-	hhkanED2K         = regexp.MustCompile(`^ed2k://\|file\|([^|]+)\|([0-9]+)\|([a-fA-F0-9]{32})\|/$`)
-	hhkanCardSeason   = regexp.MustCompile(`(?i)(?:[ ._\-]+S([0-9]{1,2})|\s*第\s*([0-9]{1,2})\s*季)$`)
-	hhkanYear         = regexp.MustCompile(`(?:[ ._\-]+((?:19|20)[0-9]{2})|\s*[(（\[【]((?:19|20)[0-9]{2})[)）\]】])$`)
-	hhkanEpisode      = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._\-]*E([0-9]{1,3})(?:\s*[-–—~～]\s*E?([0-9]{1,3}))?|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})(?:\s*[-–—~～]\s*(?:第\s*)?([0-9]{1,3}))?\s*集`)
-	hhkanExtra        = regexp.MustCompile(`(?i)预告|花絮|幕后|彩蛋|特辑|电影|剧场版|(?:^|[^0-9a-z])(?:teaser|trailer|sample|featurette|extras?|movie|specials?)(?:$|[^0-9a-z])`)
-	hhkanTail         = regexp.MustCompile(`(?i)^(?:$|[\s._(\[（【-])`)
-	hhkanMoreEpisodes = regexp.MustCompile(`(?i)^\s*[-–—~～+&,，/、]|(?:^|[^0-9a-z])[SE][0-9]+(?:$|[^0-9a-z])|第\s*[0-9]+\s*[季集]|全\s*[0-9]*\s*集|全集|合集|(?:^|[^0-9a-z])complete(?:$|[^0-9a-z])`)
+	hhkanMagnetStart    = regexp.MustCompile(`(?i)^magnet:\?xt=urn:btih:[a-z0-9]+(?:&|$)`)
+	hhkanED2K           = regexp.MustCompile(`^ed2k://\|file\|([^|]+)\|([0-9]+)\|([a-fA-F0-9]{32})\|/$`)
+	hhkanCardSeason     = regexp.MustCompile(`(?i)(?:[ ._\-]+S([0-9]{1,2})|[ ._\-]*Season[ ._\-]+([0-9]{1,2})|\s*第\s*([0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*季)$`)
+	hhkanYear           = regexp.MustCompile(`(?:[ ._\-]+((?:19|20)[0-9]{2})|\s*[(（\[【]((?:19|20)[0-9]{2})[)）\]】])$`)
+	hhkanEpisode        = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._\-]*E([0-9]{1,3})(?:\s*[-–—~～]\s*E?([0-9]{1,3}))?|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})(?:\s*[-–—~～]\s*(?:第\s*)?([0-9]{1,3}))?\s*集`)
+	hhkanExtra          = regexp.MustCompile(`(?i)预告|花絮|幕后|彩蛋|特辑|电影|剧场版|番外|(?:^|[^0-9a-z])(?:teaser|trailer|sample|featurette|extras?|movie|specials?)(?:$|[^0-9a-z])`)
+	hhkanTail           = regexp.MustCompile(`(?i)^(?:$|[\s._(\[（【-])`)
+	hhkanMoreEpisodes   = regexp.MustCompile(`(?i)^\s*[-–—~～+&,，/、]|(?:^|[^0-9a-z])[SE][0-9]+(?:$|[^0-9a-z])|第\s*(?:[0-9]+|[一二三四五六七八九十]+)\s*[季集]|(?:^|[^0-9a-z])season[ ._\-]+[0-9]+(?:$|[^0-9a-z])|全\s*[0-9]*\s*集|全集|合集|(?:^|[^0-9a-z])complete(?:$|[^0-9a-z])`)
+	hhkanChineseEpisode = regexp.MustCompile(`第\s*([0-9]{1,3})(?:\s*[-–—~～]\s*(?:第\s*)?([0-9]{1,3}))?\s*集`)
+	hhkanDisplayPrefix  = regexp.MustCompile(`^\[(?:连载分集|全集|第\s*[0-9]{1,3}(?:\s*[-–—~～]\s*[0-9]{1,3})?\s*集)\]\s*·\s*`)
+	hhkanReleaseEdition = regexp.MustCompile(`(?:[ ._\-]+年番[0-9]{1,2}|\s*\[60帧率版本\])$`)
+	hhkanSeasonToken    = regexp.MustCompile(`(?i)S[0-9]+`)
+	hhkanYearToken      = regexp.MustCompile(`(?:19|20)[0-9]{2}`)
 )
 
 // HHKanOfflineKey validates the entire URI and canonicalizes hex and base32 BTIH to the same key.
@@ -98,7 +116,10 @@ func hhkanTitleMetadata(title string) (string, int, int, bool) {
 		switch {
 		case !hasSeason && hhkanCardSeason.MatchString(title):
 			m := hhkanCardSeason.FindStringSubmatchIndex(title)
-			season = hhkanNumber(title, m[2:4], m[4:6])
+			season = hhkanNumber(title, m[2:4], m[4:6], m[6:8])
+			if season == 0 && m[6] >= 0 {
+				season = hhkanChineseSeason(title[m[6]:m[7]])
+			}
 			title, hasSeason = title[:m[0]], true
 		case year == 0 && hhkanYear.MatchString(title):
 			m := hhkanYear.FindStringSubmatchIndex(title)
@@ -108,6 +129,18 @@ func hhkanTitleMetadata(title string) (string, int, int, bool) {
 			return strings.Trim(title, " ._-"), year, season, hasSeason
 		}
 	}
+}
+
+func hhkanChineseSeason(value string) int {
+	for i, name := range []string{
+		"一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+		"十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+	} {
+		if value == name {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 func hhkanNumber(text string, slots ...[]int) int {
@@ -120,18 +153,31 @@ func hhkanNumber(text string, slots ...[]int) int {
 	return 0
 }
 
-func HHKanCardMatches(title, card, mediaType, cardYear string, year int) bool {
+func (q HHKanGapQuery) MatchCard(title, mediaType, cardYear string) (HHKanGapCard, bool) {
 	switch strings.ToLower(strings.TrimSpace(mediaType)) {
 	case "剧集", "电视剧", "动漫", "动画", "短剧", "纪录片", "综艺纪录", "综艺", "tv", "series", "anime":
 	default:
-		return false
+		return HHKanGapCard{}, false
 	}
-	base, yearInTitle, _, _ := hhkanTitleMetadata(card)
-	_, queryYear, _, _ := hhkanTitleMetadata(title)
+	base, yearInTitle, season, hasSeason := hhkanTitleMetadata(title)
+	_, queryYear, _, _ := hhkanTitleMetadata(q.Title)
 	y, err := strconv.Atoi(strings.TrimSpace(cardYear))
-	return (cardYear == "" || (err == nil && y >= 1900 && y <= 2099)) &&
-		hhkanYearsAgree(year, queryYear, yearInTitle, y) && !hhkanExtra.MatchString(card) &&
-		HHKanTitleKey(title) != "" && HHKanTitleKey(title) == TGTitleKey(base)
+	if (cardYear != "" && (err != nil || y < 1900 || y > 2099)) ||
+		!hhkanYearsAgree(y, yearInTitle) || !hhkanYearsAgree(q.Year, queryYear) ||
+		hhkanExtra.MatchString(title) || hhkanMoreEpisodes.MatchString(base) ||
+		(hasSeason && (season < 1 || season != q.Season)) ||
+		HHKanTitleKey(q.Title) == "" || HHKanTitleKey(q.Title) != TGTitleKey(base) {
+		return HHKanGapCard{}, false
+	}
+	cardDate, seriesYear := max(y, yearInTitle), max(q.Year, queryYear)
+	if season > 1 {
+		if cardDate != 0 && cardDate < seriesYear {
+			return HHKanGapCard{}, false
+		}
+	} else if !hhkanYearsAgree(cardDate, seriesYear) {
+		return HHKanGapCard{}, false
+	}
+	return HHKanGapCard{query: q, Season: season, year: max(cardDate, seriesYear)}, true
 }
 
 func hhkanYearsAgree(years ...int) bool {
@@ -148,54 +194,151 @@ func hhkanYearsAgree(years ...int) bool {
 	return true
 }
 
-// ParseHHKanGapRelease requires explicit episode bounds, including for season packs.
-func ParseHHKanGapRelease(title, card, cardYear, name string, year int) (HHKanGapRelease, bool) {
-	m := hhkanEpisode.FindAllStringSubmatchIndex(name, 2)
-	if len(m) != 1 || hhkanExtra.MatchString(name) {
+// ParseRelease requires explicit episode bounds, including for season packs.
+// The only inferred season comes from a VOD card already matched to the target season.
+func (c HHKanGapCard) ParseRelease(name string) (HHKanGapRelease, bool) {
+	prefix := hhkanDisplayPrefix.FindString(name)
+	name = strings.TrimPrefix(name, prefix)
+	// A whole-series display label conflicts with a bounded episode file.
+	if strings.HasPrefix(prefix, "[全集]") || hhkanExtra.MatchString(name) {
 		return HHKanGapRelease{}, false
 	}
-	p := m[0]
-	prefix, suffix := strings.Trim(name[:p[0]], " ._-"), name[p[1]:]
-	base, yearInName, _, embeddedSeason := hhkanTitleMetadata(prefix)
-	_, yearInTitle, cardSeason, hasCardSeason := hhkanTitleMetadata(card)
-	cardDate, _ := strconv.Atoi(strings.TrimSpace(cardYear))
-	_, queryYear, _, _ := hhkanTitleMetadata(title)
-	if embeddedSeason || !hhkanYearsAgree(year, queryYear, yearInTitle, cardDate, yearInName) ||
-		TGTitleKey(base) != HHKanTitleKey(title) || !hhkanTail.MatchString(suffix) ||
-		hhkanMoreEpisodes.MatchString(suffix) {
+	combined := hhkanEpisode.FindAllStringSubmatchIndex(name, 2)
+	if len(combined) > 1 {
 		return HHKanGapRelease{}, false
 	}
-	season := hhkanNumber(name, p[2:4], p[8:10])
-	first := hhkanNumber(name, p[4:6], p[10:12])
-	last := hhkanNumber(name, p[6:8], p[12:14])
-	if last == 0 {
+	var marker []int
+	var season, first, last int
+	var hasRange bool
+	if len(combined) == 1 {
+		marker = combined[0]
+		season = hhkanNumber(name, marker[2:4], marker[8:10])
+		first = hhkanNumber(name, marker[4:6], marker[10:12])
+		last = hhkanNumber(name, marker[6:8], marker[12:14])
+		hasRange = marker[6] >= 0 || marker[12] >= 0
+	} else {
+		marker = hhkanChineseEpisode.FindStringSubmatchIndex(name)
+		if marker == nil {
+			return HHKanGapRelease{}, false
+		}
+		first = hhkanNumber(name, marker[2:4])
+		last = hhkanNumber(name, marker[4:6])
+		hasRange = marker[4] >= 0
+	}
+	if !hasRange {
 		last = first
 	}
-	if season < 1 || (hasCardSeason && cardSeason != season) || first < 1 || last < first || last-first >= 100 {
+	if ranges := hhkanChineseEpisode.FindStringSubmatchIndex(prefix); ranges != nil {
+		labelFirst := hhkanNumber(prefix, ranges[2:4])
+		labelLast := labelFirst
+		if ranges[4] >= 0 {
+			labelLast = hhkanNumber(prefix, ranges[4:6])
+		}
+		if first != labelFirst || last != labelLast {
+			return HHKanGapRelease{}, false
+		}
+	}
+
+	before, after := name[:marker[0]], name[marker[1]:]
+	if strings.HasSuffix(before, "[") && strings.HasPrefix(after, "]") {
+		before, after = strings.TrimSuffix(before, "["), strings.TrimPrefix(after, "]")
+	}
+	if !hhkanTail.MatchString(after) {
+		return HHKanGapRelease{}, false
+	}
+	base, titleYear, titleSeason, explicitTitleSeason := hhkanTitleMetadata(strings.Trim(before, " ._-"))
+	suffixSeasons := hhkanTokens(after, hhkanSeasonToken)
+	if len(suffixSeasons) > 1 || (len(suffixSeasons) == 1 && (len(combined) != 0 || explicitTitleSeason)) ||
+		(explicitTitleSeason && (len(combined) != 0 || titleSeason < 1)) {
+		return HHKanGapRelease{}, false
+	}
+	if len(suffixSeasons) == 1 {
+		t := suffixSeasons[0]
+		season, _ = strconv.Atoi(after[t[0]+1 : t[1]])
+		if season < 1 {
+			return HHKanGapRelease{}, false
+		}
+		after = after[:t[0]] + " " + after[t[1]:]
+	}
+	if explicitTitleSeason {
+		season = titleSeason
+	}
+	if season == 0 && len(combined) == 0 {
+		season = c.Season
+	}
+	if season < 1 || season != c.query.Season || (c.Season != 0 && c.Season != season) ||
+		first < 1 || last < first || last-first >= 100 || hhkanMoreEpisodes.MatchString(base) ||
+		hhkanMoreEpisodes.MatchString(after) {
+		return HHKanGapRelease{}, false
+	}
+
+	// Year tokens may appear on either side of the standalone season in the suffix.
+	releaseYear := titleYear
+	for _, token := range hhkanTokens(after, hhkanYearToken) {
+		y, _ := strconv.Atoi(after[token[0]:token[1]])
+		if !hhkanYearsAgree(releaseYear, y) {
+			return HHKanGapRelease{}, false
+		}
+		releaseYear = y
+	}
+	if !hhkanYearsAgree(c.year, releaseYear) || !c.query.matchesReleaseTitle(base) {
 		return HHKanGapRelease{}, false
 	}
 	episodes := make([]int, 0, last-first+1)
 	for ep := first; ep <= last; ep++ {
 		episodes = append(episodes, ep)
 	}
-	return HHKanGapRelease{Season: season, Episodes: episodes, Year: max(year, queryYear, yearInTitle, cardDate, yearInName)}, true
+	return HHKanGapRelease{Season: season, Episodes: episodes, Year: max(c.year, releaseYear), cardSeason: c.Season}, true
 }
 
-func (r HHKanGapRelease) MatchesDetail(title, name string) bool {
-	detail, ok := ParseHHKanGapRelease(title, "", "", name, r.Year)
+func (q HHKanGapQuery) matchesReleaseTitle(base string) bool {
+	key := TGTitleKey(base)
+	if key != "" && (key == HHKanTitleKey(q.Title) || key == TGTitleKey(q.OriginalTitle)) {
+		return true
+	}
+	// Only known edition labels may follow the exact series name.
+	for {
+		p := hhkanReleaseEdition.FindStringIndex(base)
+		if p == nil {
+			return false
+		}
+		base = strings.TrimSpace(base[:p[0]])
+		if key := TGTitleKey(base); key != "" && key == HHKanTitleKey(q.Title) {
+			return true
+		}
+	}
+}
+
+// Find token boundaries without consuming shared separators between adjacent tokens.
+func hhkanTokens(text string, pattern *regexp.Regexp) [][]int {
+	return slices.DeleteFunc(pattern.FindAllStringIndex(text, -1), func(p []int) bool {
+		return (p[0] > 0 && hhkanAlphaNum(text[p[0]-1])) || (p[1] < len(text) && hhkanAlphaNum(text[p[1]]))
+	})
+}
+
+func hhkanAlphaNum(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+func (r HHKanGapRelease) MatchesDetail(query HHKanGapQuery, name string) bool {
+	card := HHKanGapCard{query: query, Season: r.cardSeason, year: r.Year}
+	detail, ok := card.ParseRelease(name)
 	return ok && detail.Season == r.Season && slices.Equal(detail.Episodes, r.Episodes)
 }
 
 // An ED2K file advertises a single filename. A magnet can omit its display name.
-func (r HHKanGapRelease) MatchesLinkName(title, link string) bool {
+func (r HHKanGapRelease) MatchesLinkName(query HHKanGapQuery, link string) bool {
+	if HHKanOfflineKey(link) == "" {
+		return false
+	}
 	if m := hhkanED2K.FindStringSubmatch(link); len(m) > 0 {
 		name, err := url.PathUnescape(m[1])
-		return err == nil && len(r.Episodes) == 1 && r.MatchesDetail(title, name)
+		return err == nil && len(r.Episodes) == 1 && r.MatchesDetail(query, name)
 	}
 	u, err := url.Parse(link)
 	if err != nil {
 		return false
 	}
 	names := u.Query()["dn"]
-	return len(names) == 0 || (len(names) == 1 && (names[0] == "" || r.MatchesDetail(title, names[0])))
+	return len(names) == 0 || (len(names) == 1 && (names[0] == "" || r.MatchesDetail(query, names[0])))
 }

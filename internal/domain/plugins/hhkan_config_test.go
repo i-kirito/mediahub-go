@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/domain/resources"
 )
 
 const hhkanFixtureMagnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
@@ -70,7 +72,7 @@ func TestHHKanGapSearchRespectsPanelNumberStrings(t *testing.T) {
 			if err != nil || search == nil {
 				t.Fatalf("HHKan source unavailable: %v", err)
 			}
-			catalog, err := search(ctx, "剧名", 2020)
+			catalog, err := search(ctx, resources.HHKanGapQuery{Title: "剧名", Year: 2020, Season: 1})
 			if err != nil || catalog.ProbeMax != int(tc.wantProbes) || probes.Load() != tc.wantProbes || !catalog.AllowPack {
 				t.Fatalf("catalog=%+v probes=%d err=%v", catalog, probes.Load(), err)
 			}

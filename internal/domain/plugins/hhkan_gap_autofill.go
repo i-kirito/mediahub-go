@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,22 +37,34 @@ func (s *Service) HHKanGapSource(ctx context.Context) (resources.HHKanGapSearch,
 	return s.searchHHKanGap, nil
 }
 
-func (s *Service) searchHHKanGap(ctx context.Context, title string, year int) (resources.HHKanGapCatalog, error) {
+func (s *Service) searchHHKanGap(ctx context.Context, q resources.HHKanGapQuery) (resources.HHKanGapCatalog, error) {
 	cfg := s.hhkanConfig(ctx)
 	if hhkanOfflineDryRun(cfg) {
 		return resources.HHKanGapCatalog{}, nil
 	}
 	probeMax := max(1, min(hhkanGapProbeLimit, hhkanConfigInt(cfg, "probe_max", 5)))
 	catalog := resources.HHKanGapCatalog{ProbeMax: probeMax, AllowPack: hhkanConfigBool(cfg["allow_whole_season"], false)}
-	res, err := s.HHKanSearch(ctx, title, hhkanSearchLimit(cfg))
+	res, err := s.HHKanSearch(ctx, q.Title, hhkanSearchLimit(cfg))
 	if err != nil {
 		return catalog, err
 	}
 	items, _ := res["items"].([]HHKanSearchItem)
+	type candidate struct {
+		item HHKanSearchItem
+		card resources.HHKanGapCard
+	}
+	candidates := make([]candidate, 0, len(items))
+	for _, item := range items {
+		if card, ok := q.MatchCard(item.Title, item.Type, item.Year); ok && item.VodID != "" {
+			candidates = append(candidates, candidate{item, card})
+		}
+	}
+	slices.SortStableFunc(candidates, func(a, b candidate) int { return b.card.Season - a.card.Season })
 	seenVod := map[string]bool{}
 	var probeErr error
-	for _, item := range items {
-		if item.VodID == "" || seenVod[item.VodID] || !resources.HHKanCardMatches(title, item.Title, item.Type, item.Year, year) {
+	for _, candidate := range candidates {
+		item := candidate.item
+		if seenVod[item.VodID] {
 			continue
 		}
 		if len(seenVod) >= probeMax {
@@ -73,7 +86,7 @@ func (s *Service) searchHHKanGap(ctx context.Context, title string, year int) (r
 			if entry.MagnetID == "" {
 				continue
 			}
-			release, ok := resources.ParseHHKanGapRelease(title, item.Title, item.Year, entry.Name, year)
+			release, ok := candidate.card.ParseRelease(entry.Name)
 			if !ok {
 				continue
 			}

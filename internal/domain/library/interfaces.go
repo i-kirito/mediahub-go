@@ -15,6 +15,7 @@ type EmbyItemQuery struct {
 	ParentID     string
 	SeriesID     string
 	IncludeTypes []string // e.g. "Movie", "Series", "Episode"
+	Fields       string
 	Recursive    bool
 	StartIndex   int
 	Limit        int

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -440,7 +441,7 @@ func TestHHKanSearchBudgetExcludesOfflineSubmission(t *testing.T) {
 	attachHHKanPrimaryLimits(s, &notice)
 	var searches, transfers int
 	s.AttachHHKanGapSource(func(context.Context) (resources.HHKanGapSearch, error) {
-		return func(context.Context, string, int) (resources.HHKanGapCatalog, error) {
+		return func(context.Context, resources.HHKanGapQuery) (resources.HHKanGapCatalog, error) {
 			searches++
 			var releases []resources.HHKanGapRelease
 			for i, row := range []GapRecord{first, second, nextSeason} {
@@ -461,7 +462,7 @@ func TestHHKanSearchBudgetExcludesOfflineSubmission(t *testing.T) {
 	}, nil)
 
 	run := s.executeGapAutoFill(context.Background(), defaultGapAutoFillConfig(), false)
-	if run.HHKan != 3 || run.Waiting != 3 || searches != 1 || transfers != 3 || run.ProviderIssues[resources.HHKan] != "" {
+	if run.HHKan != 3 || run.Waiting != 3 || searches != 2 || transfers != 3 || run.ProviderIssues[resources.HHKan] != "" {
 		t.Fatalf("slow 115 submission consumed HHKan search time: run=%+v searches=%d transfers=%d", run, searches, transfers)
 	}
 }
@@ -494,8 +495,8 @@ func TestHHKanNoSendDoesNotConsumeSubmissionCap(t *testing.T) {
 	}, nil)
 	var attempts []string
 	s.AttachHHKanGapSource(func(context.Context) (resources.HHKanGapSearch, error) {
-		return func(_ context.Context, title string, _ int) (resources.HHKanGapCatalog, error) {
-			return resources.HHKanGapCatalog{Releases: releases[title], ProbeMax: 2}, nil
+		return func(_ context.Context, q resources.HHKanGapQuery) (resources.HHKanGapCatalog, error) {
+			return resources.HHKanGapCatalog{Releases: releases[q.Title], ProbeMax: 2}, nil
 		}, nil
 	}, func(_ context.Context, link string) (map[string]any, error) {
 		attempts = append(attempts, link)
@@ -514,4 +515,90 @@ func TestHHKanNoSendDoesNotConsumeSubmissionCap(t *testing.T) {
 		requireGapState(t, s, row, gapWaiting)
 	}
 	requireGapState(t, s, rows[4], "")
+}
+
+func TestHHKanProductionGapNamesReachOfflineSubmission(t *testing.T) {
+	const (
+		herding = "[连载分集] · 牧神记.年番1[第76集][国语配音/中文字幕].Tales.of.Herding.Gods.S01.2024.1080p.WEB-DL.H264.AAC-BlackTV"
+		ruler   = "[连载分集] · 大主宰[第08集][国语配音/中文字幕].The.Great.Ruler.2023.S01.1080p.WEB-DL.H264.AAC-Huawei"
+		mayans  = "[第05集] · Mayans.M.C.S05E05.1080p.WEB.h264-ETHEL"
+	)
+	first, second, third := gapFixtureRecord("series1", 76, ""), gapFixtureRecord("series2", 8, ""), gapFixtureRecord("series3", 5, "")
+	first.SeriesName, second.SeriesName, third.SeriesName = "牧神记", "大主宰", "玛雅帮"
+	third.SeasonNumber = 5
+	s, emby, _ := gapWorkerFixture(t, first, second, third)
+	emby.items = []EmbyMediaItem{
+		{ID: first.SeriesID, Name: first.SeriesName, Type: "Series", ProductionYear: 2024},
+		{ID: second.SeriesID, Name: second.SeriesName, Type: "Series", ProductionYear: 2023},
+		{ID: third.SeriesID, Name: third.SeriesName, Type: "Series", ProductionYear: 2018, OriginalTitle: "Mayans M.C."},
+	}
+	var notice string
+	attachHHKanPrimaryLimits(s, &notice)
+	links := []string{
+		hhkanMagnet(1) + "&dn=" + url.QueryEscape(herding),
+		hhkanMagnet(2) + "&dn=" + url.QueryEscape(ruler),
+		hhkanMagnet(3) + "&dn=" + url.QueryEscape(mayans),
+	}
+	cards := map[string][]plugins.HHKanSearchItem{
+		"牧神记": {
+			{VodID: "old", Title: "牧神记", Type: "动漫", Year: "2003"},
+			{VodID: "spinoff", Title: "牧神记之延康变法", Type: "动漫", Year: "2025"},
+			{VodID: "253847", Title: "牧神记", Type: "动漫", Year: "2024"},
+		},
+		"大主宰": {{VodID: "ruler", Title: "大主宰", Type: "动漫", Year: "2023"}},
+		"玛雅帮": {
+			{VodID: "general", Title: "玛雅帮", Type: "剧集", Year: "2018"},
+			{VodID: "55631", Title: "玛雅帮第三季", Type: "剧集", Year: "2021"},
+			{VodID: "56012", Title: "玛雅帮第一季", Type: "剧集", Year: "2018"},
+			{VodID: "56861", Title: "玛雅帮第二季", Type: "剧集", Year: "2019"},
+			{VodID: "171422", Title: "玛雅帮第五季", Type: "剧集", Year: "2023"},
+			{VodID: "56360", Title: "玛雅帮第四季", Type: "剧集", Year: "2022"},
+		},
+	}
+	drive := &hhkanGapDrive{}
+	_, hits := setupHHKanGap(t, s, emby, []GapRecord{first, second, third}, cards, map[string][]hhkanGapTestEntry{
+		"253847": {{"herding", herding, links[0], herding}},
+		"ruler":  {{"ruler", ruler, links[1], ruler}},
+		"171422": {{"mayans", mayans, links[2], mayans}},
+	}, drive, map[string]any{"probe_max": "1"}, nil)
+
+	run := s.executeGapAutoFill(context.Background(), defaultGapAutoFillConfig(), false)
+	if !slices.Equal(drive.links, links) || hits.Load() != 3 || run.HHKan != 3 || run.Waiting != 3 ||
+		run.ProviderIssues[resources.HHKan] != "" || run.Error != "" {
+		t.Fatalf("production names failed: run=%+v resolved=%d submitted=%d", run, hits.Load(), len(drive.links))
+	}
+	for _, row := range []GapRecord{first, second, third} {
+		if requireGapState(t, s, row, gapWaiting).provider != resources.HHKan {
+			t.Fatalf("%s not assigned to HHKan", row.SeriesName)
+		}
+	}
+}
+
+func TestHHKanProductionRangeRemainsPackGated(t *testing.T) {
+	const name = "[连载分集] · 斗罗大陆2：绝世唐门[第01-02集][国语配音/中文字幕].Dou.Luo.Da.Lu.II.Jue.Shi.Tang.Men.2023.S02.1080p.WEB-DL.H264.AAC-Huawei"
+	for _, allow := range []bool{false, true} {
+		t.Run(fmt.Sprint(allow), func(t *testing.T) {
+			first, second := gapFixtureRecord("series", 1, ""), gapFixtureRecord("series", 2, "")
+			first.SeriesName, second.SeriesName = "斗罗大陆2：绝世唐门", "斗罗大陆2：绝世唐门"
+			first.SeasonNumber, second.SeasonNumber = 2, 2
+			s, emby, _ := gapWorkerFixture(t, first, second)
+			emby.items = []EmbyMediaItem{{ID: first.SeriesID, Name: first.SeriesName, Type: "Series", ProductionYear: 2023}}
+			var notice string
+			attachHHKanPrimaryLimits(s, &notice)
+			cards := map[string][]plugins.HHKanSearchItem{
+				first.SeriesName: {{VodID: "series", Title: first.SeriesName, Type: "动漫", Year: "2023"}},
+			}
+			drive := &hhkanGapDrive{}
+			_, hits := setupHHKanGap(t, s, emby, []GapRecord{first, second}, cards, map[string][]hhkanGapTestEntry{
+				"series": {{"pack", name, hhkanMagnet(1) + "&dn=" + url.QueryEscape(name), name}},
+			}, drive, map[string]any{"allow_whole_season": allow}, nil)
+			run := s.executeGapAutoFill(context.Background(), defaultGapAutoFillConfig(), false)
+			if !allow && (hits.Load() != 0 || len(drive.links) != 0 || run.HHKan != 0) {
+				t.Fatalf("episode range bypassed pack gate: %+v", run)
+			}
+			if allow && (hits.Load() != 1 || len(drive.links) != 1 || run.HHKan != 1 || run.Waiting != 2) {
+				t.Fatalf("eligible pack did not submit: %+v", run)
+			}
+		})
+	}
 }
