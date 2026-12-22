@@ -736,7 +736,7 @@ func (c *HTTPClient) GetLatestItems(ctx context.Context, userID, libraryID strin
 	}
 	q := url.Values{}
 	q.Set("Limit", strconv.Itoa(limit))
-	q.Set("Fields", "PrimaryImageAspectRatio,BasicSyncInfo,Overview,DateCreated,ProductionYear,ProviderIds,Path")
+	q.Set("Fields", "PrimaryImageAspectRatio,BasicSyncInfo,Overview,DateCreated,ProductionYear,ProviderIds,Path,ParentId,OfficialRating,Genres,IsAdult")
 	if lib := strings.TrimSpace(libraryID); lib != "" {
 		q.Set("ParentId", lib)
 	}
@@ -864,7 +864,7 @@ func (c *HTTPClient) GetItemDetail(ctx context.Context, itemID string) (*MediaIt
 	}
 	q := url.Values{}
 	q.Set("Ids", id)
-	q.Set("Fields", "ProviderIds,Path,MediaSources,MediaStreams,ParentId,Overview,ProductionYear,PremiereDate,DateCreated,CommunityRating,Genres,ProductionLocations")
+	q.Set("Fields", "ProviderIds,Path,MediaSources,MediaStreams,ParentId,Overview,ProductionYear,PremiereDate,DateCreated,CommunityRating,OfficialRating,Genres,ProductionLocations,IsAdult")
 	var wrapped struct {
 		Items []MediaItem `json:"Items"`
 	}
@@ -902,7 +902,7 @@ func (c *HTTPClient) GetItemsByIDs(ctx context.Context, ids []string) ([]MediaIt
 	}
 	q := url.Values{}
 	q.Set("Ids", strings.Join(cleaned, ","))
-	q.Set("Fields", "ProviderIds,Path,ParentId,Overview,ProductionYear,PremiereDate,DateCreated,SeriesId,SeriesName,SeriesPrimaryImageTag")
+	q.Set("Fields", "ProviderIds,Path,ParentId,Overview,ProductionYear,PremiereDate,DateCreated,SeriesId,SeriesName,SeriesPrimaryImageTag,OfficialRating,Genres,IsAdult")
 	var wrapped struct {
 		Items []MediaItem `json:"Items"`
 	}

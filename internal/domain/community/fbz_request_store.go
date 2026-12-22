@@ -217,6 +217,11 @@ func projectFBZTicket(ctx context.Context, tx *sql.Tx, st *fbzRequestState) erro
 		return err
 	}
 	status := projected.ticketStatus()
+	// Never downgrade an ongoing MediaHub "following" (8) TV ticket back to completed (2)
+	// when FBZ auto-fulfills a single episode-batch request.
+	if status == RequestStatusCompleted && projected.Request.MediaType == "tv" && isSQLFollowingStatus(ctx, tx, st.MediaHubRequestID) {
+		status = RequestStatusFollowing
+	}
 	reason := projected.Request.RejectReason
 	if projected.LocalStatus == "cancelled" {
 		reason = "FBZ 求片已取消"
@@ -269,8 +274,38 @@ func normalizeFBZRequest(req emby.FBZRequest) (emby.FBZRequest, bool) {
 	req.SeasonNumbers = slices.Clone(req.SeasonNumbers)
 	slices.Sort(req.SeasonNumbers)
 	req.SeasonNumbers = slices.Compact(req.SeasonNumbers)
-	if req.MediaType == "movie" || len(req.SeasonNumbers) == 0 {
+	if req.MediaType == "movie" {
 		req.SeasonNumbers = []int{}
+		req.EpisodeTargets = nil
+	} else {
+		if len(req.SeasonNumbers) == 0 {
+			req.SeasonNumbers = []int{}
+		}
+		if len(req.EpisodeTargets) > 0 {
+			normTargets := make(map[string][]int, len(req.EpisodeTargets))
+			for k, eps := range req.EpisodeTargets {
+				sNum, err := strconv.Atoi(strings.TrimSpace(k))
+				if err != nil || sNum < 0 || len(eps) == 0 {
+					continue
+				}
+				c := slices.Clone(eps)
+				slices.Sort(c)
+				c = slices.Compact(c)
+				if len(c) > 0 {
+					normTargets[strconv.Itoa(sNum)] = c
+					if !slices.Contains(req.SeasonNumbers, sNum) {
+						req.SeasonNumbers = append(req.SeasonNumbers, sNum)
+					}
+				}
+			}
+			slices.Sort(req.SeasonNumbers)
+			req.SeasonNumbers = slices.Compact(req.SeasonNumbers)
+			if len(normTargets) > 0 {
+				req.EpisodeTargets = normTargets
+			} else {
+				req.EpisodeTargets = nil
+			}
+		}
 	}
 	return req, true
 }

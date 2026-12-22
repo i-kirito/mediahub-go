@@ -28,9 +28,10 @@ type FBZRequest struct {
 	ReleaseDate          string  `json:"releaseDate"`
 	PosterURL            string  `json:"posterUrl"`
 	Overview             string  `json:"overview"`
-	VoteAverage          float64 `json:"voteAverage"`
-	SeasonNumbers        []int   `json:"seasonNumbers"`
-	Status               string  `json:"status"`
+	VoteAverage          float64          `json:"voteAverage"`
+	SeasonNumbers        []int            `json:"seasonNumbers"`
+	EpisodeTargets       map[string][]int `json:"episodeTargets,omitempty"`
+	Status               string           `json:"status"`
 	VoteCount            int     `json:"voteCount"`
 	RequesterUsername    string  `json:"requesterUsername"`
 	UserNote             string  `json:"userNote"`
@@ -55,6 +56,23 @@ func (r FBZRequest) ValidateMediaScope() error {
 	for _, season := range r.SeasonNumbers {
 		if season < 0 || season > 9999 {
 			return errors.New("FBZ 求片季号无效")
+		}
+	}
+	if len(r.EpisodeTargets) > 100 {
+		return errors.New("FBZ 求片目标集季数超限")
+	}
+	for rawSeason, eps := range r.EpisodeTargets {
+		sNum, err := strconv.Atoi(strings.TrimSpace(rawSeason))
+		if err != nil || sNum < 0 || sNum > 9999 {
+			return errors.New("FBZ 求片目标集季号无效")
+		}
+		if len(eps) > 500 {
+			return errors.New("FBZ 求片目标集数量超限")
+		}
+		for _, ep := range eps {
+			if ep <= 0 || ep > 9999 {
+				return errors.New("FBZ 求片目标集号无效")
+			}
 		}
 	}
 	return nil
@@ -145,6 +163,7 @@ func (c *HTTPClient) FulfillFBZRequest(ctx context.Context, id, note string) err
 type fbzInventoryItem struct {
 	MediaItem
 	Season  *int `json:"ParentIndexNumber"`
+	Episode *int `json:"IndexNumber"`
 	Missing bool `json:"IsMissing"`
 }
 
@@ -183,11 +202,39 @@ func (c *HTTPClient) FBZRequestMissingSeasons(ctx context.Context, req FBZReques
 	if err != nil {
 		return nil, err
 	}
-	want := req.SeasonNumbers
+	want := slices.Clone(req.SeasonNumbers)
+	targetEpsBySeason := make(map[int][]int, len(req.EpisodeTargets))
+	for rawSeason, eps := range req.EpisodeTargets {
+		if len(eps) == 0 {
+			continue
+		}
+		sNum, parseErr := strconv.Atoi(strings.TrimSpace(rawSeason))
+		if parseErr != nil || sNum < 0 {
+			continue
+		}
+		cleaned := make([]int, 0, len(eps))
+		for _, ep := range eps {
+			if ep > 0 {
+				cleaned = append(cleaned, ep)
+			}
+		}
+		if len(cleaned) == 0 {
+			continue
+		}
+		slices.Sort(cleaned)
+		cleaned = slices.Compact(cleaned)
+		targetEpsBySeason[sNum] = cleaned
+		if !slices.Contains(want, sNum) {
+			want = append(want, sNum)
+		}
+	}
+	slices.Sort(want)
+	want = slices.Compact(want)
 	if len(want) == 0 || kind == "Movie" {
 		want = []int{0}
 	}
 	found := make(map[int]bool)
+	presentEps := make(map[int]map[int]bool)
 	for _, item := range items {
 		if item.ID == "" || item.Type == "" {
 			return nil, errors.New("FBZ 媒体库缺少项目标识")
@@ -222,14 +269,97 @@ func (c *HTTPClient) FBZRequestMissingSeasons(ctx context.Context, req FBZReques
 				strings.EqualFold(episode.LocationType, "Virtual") || (episode.SeriesID != "" && episode.SeriesID != item.ID) {
 				continue
 			}
-			if len(req.SeasonNumbers) == 0 {
+			if len(req.SeasonNumbers) == 0 && len(targetEpsBySeason) == 0 {
 				return nil, nil
 			}
 			if episode.Season == nil {
 				return nil, errors.New("FBZ 媒体库剧集缺少季号")
 			}
-			found[*episode.Season] = true
+			sNum := *episode.Season
+			found[sNum] = true
+			if episode.Episode != nil && *episode.Episode > 0 {
+				if presentEps[sNum] == nil {
+					presentEps[sNum] = make(map[int]bool)
+				}
+				presentEps[sNum][*episode.Episode] = true
+			}
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(want), func(season int) bool { return found[season] }), nil
+	return slices.DeleteFunc(slices.Clone(want), func(season int) bool {
+		if targets := targetEpsBySeason[season]; len(targets) > 0 {
+			epSet := presentEps[season]
+			for _, ep := range targets {
+				if !epSet[ep] {
+					return false
+				}
+			}
+			return true
+		}
+		return found[season]
+	}), nil
+}
+
+// PresentSeasonEpisodes returns sorted, deduplicated non-virtual episode numbers
+// currently present in Emby/FBZ for the given TV series TMDB ID and season.
+func (c *HTTPClient) PresentSeasonEpisodes(ctx context.Context, tmdbID int64, season int) ([]int, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	if tmdbID <= 0 {
+		return nil, nil
+	}
+	if season <= 0 {
+		season = 1
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	client := c.fbzNoRedirect(c.baseURL)
+	id := strconv.FormatInt(tmdbID, 10)
+	items, err := client.fbzInventory(ctx, url.Values{
+		"Recursive": {"true"}, "IncludeItemTypes": {"Series"},
+		"AnyProviderIdEquals": {"tmdb." + id}, "Fields": {"ProviderIds"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	present := make(map[int]struct{})
+	for _, item := range items {
+		if item.ID == "" || !strings.EqualFold(item.Type, "Series") || item.Missing || strings.EqualFold(item.LocationType, "Virtual") {
+			continue
+		}
+		matched := false
+		for provider, value := range item.ProviderIDs {
+			if strings.EqualFold(provider, "tmdb") && value == id {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		episodes, err := client.fbzInventory(ctx, url.Values{
+			"Recursive": {"true"}, "ParentId": {item.ID}, "IncludeItemTypes": {"Episode"}, "IsMissing": {"false"},
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, ep := range episodes {
+			if ep.Missing || !strings.EqualFold(ep.Type, "Episode") || strings.EqualFold(ep.LocationType, "Virtual") {
+				continue
+			}
+			if ep.SeriesID != "" && ep.SeriesID != item.ID {
+				continue
+			}
+			if ep.Season == nil || *ep.Season != season || ep.Episode == nil || *ep.Episode <= 0 {
+				continue
+			}
+			present[*ep.Episode] = struct{}{}
+		}
+	}
+	out := make([]int, 0, len(present))
+	for ep := range present {
+		out = append(out, ep)
+	}
+	slices.Sort(out)
+	return out, nil
 }

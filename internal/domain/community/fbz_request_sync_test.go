@@ -1282,3 +1282,120 @@ func TestFBZMultiSeasonPreservesWaitingCooldownWhenLaterSeasonRateLimited(t *tes
 		t.Fatalf("expected waiting_library with full WaitingCooldownHours (%s), got state=%+v", wantWaitDeadline, st)
 	}
 }
+
+func TestFBZRequestWebhookTriggersImmediateSyncWithoutPeriodicPolling(t *testing.T) {
+	s, f, _ := newFBZSyncFixture(t)
+	ctx := context.Background()
+	// Explicitly disable legacy periodic polling flag to verify webhook works without it.
+	cfg, err := s.fbzConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Enabled = false
+	if err := s.setKVJSON(ctx, fbzSyncConfigKey, cfg); err != nil {
+		t.Fatal(err)
+	}
+	f.requests = []emby.FBZRequest{fbzMovie("webhook-req-1", "pending", 279405)}
+
+	notifyEnabled := false
+	notifySvc := notify.NewEngine(notify.Config{EnableLibraryNotify: &notifyEnabled}, notify.Dependencies{})
+	notifySvc.AttachFBZRequestEvent(s.FBZRequestWebhookEvent)
+
+	s.StartFBZRequestSync(ctx)
+	defer s.StopFBZRequestSync()
+
+	body := `{"event":"hosting.request.created","title":"新求片工单","metadata":{"tmdbId":279405,"title":"心诉"}}`
+	httpReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhook", strings.NewReader(body))
+	httpReq.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r := chi.NewRouter()
+	notifySvc.MountWebhookRoute(r)
+	r.ServeHTTP(rec, httpReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("webhook returned %d: %s", rec.Code, rec.Body.String())
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		states, _ := s.readFBZRequests(ctx, "WHERE fbz_request_id='webhook-req-1'")
+		if len(states) == 1 && states[0].MediaHubRequestID > 0 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for hosting.request.created webhook to import FBZ request into MediaHub")
+}
+
+func TestFBZRequestWebhookSuppressesSelfEcho(t *testing.T) {
+	s, f, _ := newFBZSyncFixture(t)
+	ctx := context.Background()
+	f.requests = []emby.FBZRequest{fbzMovie("echo-req-1", "fulfilled", 7777)}
+
+	s.StartFBZRequestSync(ctx)
+	defer s.StopFBZRequestSync()
+
+	// Record a self-initiated fulfill mutation; matching webhook echo must be suppressed.
+	s.recordFBZSelfMutation("echo-req-1", "fulfilled")
+	f.calls = nil
+	s.FBZRequestWebhookEvent("hosting.request.fulfilled", "echo-req-1", 7777, "EchoTest")
+	time.Sleep(80 * time.Millisecond)
+	if len(f.calls) != 0 {
+		t.Fatalf("expected self-echo webhook to be suppressed, got FBZ calls=%v", f.calls)
+	}
+}
+
+func TestFBZRequestSyncHandsOffOrCoolsDownWhenPrimaryProviderUnavailable(t *testing.T) {
+	t.Run("hands off to multi-source auto-dispatcher when HDHive fails and Aiying disabled", func(t *testing.T) {
+		s, f, _ := newFBZSyncFixture(t)
+		ctx := context.Background()
+		f.requests = []emby.FBZRequest{fbzMovie("cms-down-handoff", "approved", 279405)}
+		s.AttachResourceRouter(&resources.MultiSourceRouter{
+			Order: func(context.Context) string { return "hdhive_then_aiying" },
+			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return nil, resources.Failed
+			},
+			Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return nil, resources.Disabled
+			},
+		}, nil)
+		s.AttachAutoDispatcher(AutoDispatchDeps{
+			PushMoviePilot: func(context.Context, string, int64, string, string, int) (string, error) {
+				return "mp ok", nil
+			},
+		})
+
+		run := runFBZFixture(t, s, false)
+		if run.Errors != 0 {
+			t.Fatalf("unexpected run errors: %+v", run)
+		}
+		st := fbzState(t, s, "cms-down-handoff")
+		if st.CooldownUntil == "" || !strings.Contains(st.LastError, "已转交多源自动接单") {
+			t.Fatalf("expected handoff to auto-dispatch with cooldown, got state=%+v", st)
+		}
+		job, found := s.findLatestAutoJob(ctx, 279405, 0)
+		if !found || job.Status != "queued" {
+			t.Fatalf("expected queued auto-dispatch job, found=%v job=%+v", found, job)
+		}
+	})
+
+	t.Run("sets short retry cooldown when auto-dispatcher is not wired", func(t *testing.T) {
+		s, f, now := newFBZSyncFixture(t)
+		f.requests = []emby.FBZRequest{fbzMovie("cms-down-cooldown", "approved", 279406)}
+		s.AttachResourceRouter(&resources.MultiSourceRouter{
+			Order: func(context.Context) string { return "hdhive_then_aiying" },
+			HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return nil, resources.Failed
+			},
+			Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+				return nil, resources.Disabled
+			},
+		}, nil)
+
+		_ = runFBZFixture(t, s, false)
+		st := fbzState(t, s, "cms-down-cooldown")
+		wantDeadline := formatSQLiteTime(now.Add(fbzPartialSearchCooldown))
+		if st.CooldownUntil != wantDeadline || st.LastError != "部分资源源暂不可用，稍后重试" {
+			t.Fatalf("expected 20m retry cooldown (%s), got state=%+v", wantDeadline, st)
+		}
+	})
+}

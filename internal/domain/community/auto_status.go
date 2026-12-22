@@ -52,9 +52,9 @@ type AutoCapabilityProvider interface {
 }
 
 // normalizeAutoStatusItems mirrors legacy _normalise_items(): dedupe by
-// "media_type:tmdb_id:season", cap at 12 items, and drop invalid entries.
+// "media_type:tmdb_id:season", cap at 30 items, and drop invalid entries.
 func normalizeAutoStatusItems(raw []AutoStatusItem) []AutoStatusItem {
-	const maxItems = 12
+	const maxItems = 30
 	out := make([]AutoStatusItem, 0, len(raw))
 	seen := make(map[string]struct{}, len(raw))
 	for _, item := range raw {

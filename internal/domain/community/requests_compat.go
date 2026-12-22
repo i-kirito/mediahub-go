@@ -170,6 +170,7 @@ func (s *Service) handleAdminRequestsCompatList(w http.ResponseWriter, r *http.R
 	// quick_approval / auto_job) consumed by the requests-admin approve flow.
 	s.annotateQuickImportCompat(r.Context(), items)
 	s.annotateFBZRequests(r.Context(), items)
+	s.annotateFollowInfo(r.Context(), items)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "success",
@@ -187,14 +188,14 @@ func (s *Service) handleAdminRequestsCompatList(w http.ResponseWriter, r *http.R
 
 func (s *Service) requestStatusCounts(ctx context.Context, slaHours int) (map[string]int, error) {
 	counts := map[string]int{
-		"all": 0, "new": 0, "update": 0, "0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "7": 0, "overdue": 0,
-		"pending": 0, "approved": 0, "completed": 0, "rejected": 0, "manual": 0,
+		"all": 0, "new": 0, "update": 0, "0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "7": 0, "8": 0, "overdue": 0,
+		"pending": 0, "approved": 0, "completed": 0, "rejected": 0, "manual": 0, "following": 0,
 	}
 	if slaHours <= 0 {
 		slaHours = 24
 	}
 	if s.store.hasSQL() {
-		var total, newCount, updateCount, s0, s1, s2, s3, s4, s7, overdue int
+		var total, newCount, updateCount, s0, s1, s2, s3, s4, s7, s8, overdue int
 		nowRef := s.nowFn().UTC()
 		err := s.store.reader.QueryRowContext(ctx, `
 			SELECT COUNT(*) AS total,
@@ -206,11 +207,12 @@ func (s *Service) requestStatusCounts(ctx context.Context, slaHours int) (map[st
 			       COALESCE(SUM(CASE WHEN status = 3 THEN 1 ELSE 0 END), 0) AS status_3,
 			       COALESCE(SUM(CASE WHEN status = 4 THEN 1 ELSE 0 END), 0) AS status_4,
 			       COALESCE(SUM(CASE WHEN status = 7 THEN 1 ELSE 0 END), 0) AS status_7,
+			       COALESCE(SUM(CASE WHEN status = 8 THEN 1 ELSE 0 END), 0) AS status_8,
 			       COALESCE(SUM(CASE WHEN status IN (0, 1, 4, 7)
 			                         AND datetime(CASE WHEN COALESCE(sla_due_at, '') <> '' THEN sla_due_at ELSE datetime(created_at, ?) END) < ?
 			                        THEN 1 ELSE 0 END), 0) AS overdue_count
 			FROM media_requests`, fmt.Sprintf("+%d hours", slaHours), formatSQLiteClock(nowRef)).Scan(
-			&total, &newCount, &updateCount, &s0, &s1, &s2, &s3, &s4, &s7, &overdue)
+			&total, &newCount, &updateCount, &s0, &s1, &s2, &s3, &s4, &s7, &s8, &overdue)
 		if err != nil {
 			return nil, err
 		}
@@ -223,12 +225,14 @@ func (s *Service) requestStatusCounts(ctx context.Context, slaHours int) (map[st
 		counts["3"] = s3
 		counts["4"] = s4
 		counts["7"] = s7
+		counts["8"] = s8
 		counts["overdue"] = overdue
 		counts["pending"] = s0
 		counts["approved"] = s1
 		counts["completed"] = s2
 		counts["rejected"] = s3
 		counts["manual"] = s4
+		counts["following"] = s8
 		return counts, nil
 	}
 	all, _, err := s.ListRequests(ctx, RequestFilter{Limit: maxPageLimit})
@@ -256,6 +260,8 @@ func (s *Service) requestStatusCounts(ctx context.Context, slaHours int) (map[st
 			counts["rejected"]++
 		case 4:
 			counts["manual"]++
+		case RequestStatusFollowing:
+			counts["following"]++
 		}
 		if it.Status == 0 || it.Status == 1 || it.Status == 4 || it.Status == 7 {
 			created := s.parseSQLiteTimeOrZero(it.CreatedAt)
@@ -838,18 +844,28 @@ func (s *Service) handleAdminRequestRefreshEmby(w http.ResponseWriter, r *http.R
 		}
 	}
 	inLibrary := link != nil && link.Exists
-	if inLibrary && s.store != nil && s.store.hasSQL() {
+	respMsg := ternaryStr(inLibrary, "媒体库中已检测到该影片，已更新为已入库", "已刷新媒体库检测，暂未发现入库条目")
+	if s.store != nil && s.store.hasSQL() {
 		reqObj, found := s.findRequestByTMDBSeason(r.Context(), tmdbID, season)
-		if found && reqObj != nil {
-			s.completeRequestInLibrary(r.Context(), *reqObj, link, "admin_refresh_emby")
-		} else {
-			nowStr := formatSQLiteTime(s.nowFn())
-			s.store.writeMu.Lock()
-			_, _ = s.store.writer.ExecContext(r.Context(),
-				`UPDATE media_requests SET status = 2, updated_at = ? WHERE tmdb_id = ? AND season = ? AND status IN (0, 1, 4, 7)`,
-				nowStr, tmdbID, season,
-			)
-			s.store.writeMu.Unlock()
+		if found && reqObj != nil && reqObj.Status == RequestStatusFollowing {
+			followMsg, newStatus := s.checkFollowingRequestNow(r.Context(), tmdbID, season)
+			respMsg = followMsg
+			inLibrary = newStatus == RequestStatusCompleted || inLibrary
+		} else if inLibrary {
+			if found && reqObj != nil {
+				s.completeRequestInLibrary(r.Context(), *reqObj, link, "admin_refresh_emby")
+				if refreshed, ok := s.findRequestByTMDBSeason(r.Context(), tmdbID, season); ok && refreshed != nil && refreshed.Status == RequestStatusFollowing {
+					respMsg = "媒体库已有部分集数，但本季尚未完结，已自动转入追更中"
+				}
+			} else {
+				nowStr := formatSQLiteTime(s.nowFn())
+				s.store.writeMu.Lock()
+				_, _ = s.store.writer.ExecContext(r.Context(),
+					`UPDATE media_requests SET status = 2, updated_at = ? WHERE tmdb_id = ? AND season = ? AND status IN (0, 1, 4, 7)`,
+					nowStr, tmdbID, season,
+				)
+				s.store.writeMu.Unlock()
+			}
 		}
 	}
 	dataObj := map[string]any{
@@ -869,7 +885,7 @@ func (s *Service) handleAdminRequestRefreshEmby(w http.ResponseWriter, r *http.R
 		"library_link": link,
 		"data":         dataObj,
 		"dry_run":      s.dryRun,
-		"message":      ternaryStr(inLibrary, "媒体库中已检测到该影片，已更新为已入库", "已刷新媒体库检测，暂未发现入库条目"),
+		"message":      respMsg,
 	})
 }
 
@@ -1520,48 +1536,8 @@ func (s *Service) handleAdminAutoStatus(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// MoviePilot subscription state (one list call, keyed by media_type:tmdb:season).
-	mpByKey := map[string]map[string]any{}
-	mpErr := false
-	if s.autoStatus != nil {
-		if mp, err := s.autoStatus.MoviePilotStatuses(r.Context()); err == nil && mp != nil {
-			mpByKey = mp
-		} else {
-			mpErr = true
-		}
-	}
-	checkedAt := s.nowFn().Unix()
-	data := make(map[string]any, len(items))
-	for _, item := range items {
-		mp := moviePilotStatus(mpByKey[item.Key])
-		if mpErr {
-			mp = moviePilotStatusError()
-		}
-		state := AutoStatusState{MP: mp, HDHive: hdhiveStatusError(), CheckedAt: checkedAt}
-		// Background 30s polling must never trigger live Telegram bot searches via Aiying;
-		// only explicit admin resource search endpoints route through Aiying.
-		if s.resourceRouter != nil && s.resourceRouter.HDHive != nil {
-			hdOnly := resources.MultiSourceRouter{
-				Order:        func(context.Context) string { return "hdhive_only" },
-				HDHive:       s.resourceRouter.HDHive,
-				AcceptHDHive: s.resourceRouter.AcceptHDHive,
-			}
-			out := hdOnly.Search(r.Context(), resources.Query{
-				Title: item.Title, TMDBID: int(item.TMDBID), MediaType: item.MediaType, Season: item.Season, Episodes: item.Episodes, Limit: 20,
-			})
-			state.Resources = &out
-			state.MatchedProvider = out.MatchedProvider
-			if _, attempted := out.Reasons[resources.HDHive]; !attempted || out.HDHiveRows != nil || out.Reasons[resources.HDHive] == resources.NoMatch {
-				state.HDHive = hdhiveStatus(out.HDHiveRows, item.Season, item.Episodes)
-			}
-		} else if s.autoStatus != nil {
-			results, err := s.autoStatus.HDHiveResults(r.Context(), item)
-			if err == nil {
-				state.HDHive = hdhiveStatus(results, item.Season, item.Episodes)
-			}
-		}
-		data[item.Key] = state
-	}
+	// Built-in MP cache (5m) + HDHive 1-hour cache with serial staggered multi-item probing.
+	data := s.resolveAutoStatusItems(r.Context(), items)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"enabled": anyToBool(settings["enabled"], false),

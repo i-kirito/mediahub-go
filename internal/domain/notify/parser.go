@@ -28,6 +28,10 @@ const (
 	EventSystem                 = "system.event"
 	EventFBZLibraryDigest       = "media.library.digest"
 	EventFBZSeriesBatchDigest   = "media.library.series_batch_digest"
+	EventFBZRequestCreated      = "hosting.request.created"
+	EventFBZRequestApproved     = "hosting.request.approved"
+	EventFBZRequestFulfilled    = "hosting.request.fulfilled"
+	EventFBZRequestRejected     = "hosting.request.rejected"
 	EventUserAuthenticated      = "user.authenticated"
 )
 
@@ -350,6 +354,7 @@ func isFBZEnvelope(raw map[string]any) bool {
 	switch {
 	case strings.HasPrefix(eventType, "media."),
 		strings.HasPrefix(eventType, "library.scan."),
+		strings.HasPrefix(eventType, "hosting.request."),
 		eventType == "playback.started",
 		eventType == "playback.stopped",
 		eventType == "user.login",
@@ -471,6 +476,15 @@ func applyFBZWebhook(raw map[string]any, ev *Event) {
 		ev.EventType = EventPlaybackStop
 		ev.ItemID = firstStringCI(meta, "itemId", "item_id")
 		ev.ItemName = firstNonEmpty(firstStringCI(meta, "displayTitle", "display_title"), firstStringCI(meta, "title"), stripBrackets(topTitle))
+
+	case EventFBZRequestCreated, EventFBZRequestApproved, EventFBZRequestFulfilled, EventFBZRequestRejected:
+		ev.EventType = eventType
+		ev.ItemID = firstStringCI(meta, "requestId", "request_id", "id")
+		ev.ItemName = firstNonEmpty(
+			firstStringCI(meta, "displayTitle", "display_title"),
+			firstStringCI(meta, "title"),
+			stripBrackets(topTitle),
+		)
 
 	case "user.login":
 		ev.EventType = EventUserAuthenticated

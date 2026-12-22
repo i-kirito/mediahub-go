@@ -826,19 +826,19 @@ func (c *HTTPClient) resolveBearerToken(ctx context.Context, forceRefresh bool) 
 		"password": c.password,
 	})
 	if err != nil {
-		return "", c.sanitizeError(fmt.Errorf("cms: marshal login body: %w", err))
+		return "", c.sanitizeErrorWithCached(fmt.Errorf("cms: marshal login body: %w", err), c.cachedToken)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+c.loginPath, bytes.NewReader(loginPayload))
 	if err != nil {
-		return "", c.sanitizeError(fmt.Errorf("cms: build login request: %w", err))
+		return "", c.sanitizeErrorWithCached(fmt.Errorf("cms: build login request: %w", err), c.cachedToken)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", c.sanitizeError(fmt.Errorf("cms POST %s: %w", c.loginPath, err))
+		return "", c.sanitizeErrorWithCached(fmt.Errorf("cms POST %s: %w", c.loginPath, err), c.cachedToken)
 	}
 	defer resp.Body.Close()
 
@@ -848,14 +848,14 @@ func (c *HTTPClient) resolveBearerToken(ctx context.Context, forceRefresh bool) 
 			StatusCode: resp.StatusCode,
 			Method:     http.MethodPost,
 			Path:       c.loginPath,
-			Message:    c.redactAllSecrets(string(errBody)),
+			Message:    c.redactAllSecretsWithCached(string(errBody), c.cachedToken),
 			token:      c.token,
 		}
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxResponseBytes))
 	if err != nil {
-		return "", c.sanitizeError(fmt.Errorf("cms: read login response: %w", err))
+		return "", c.sanitizeErrorWithCached(fmt.Errorf("cms: read login response: %w", err), c.cachedToken)
 	}
 
 	var parsed struct {
@@ -866,17 +866,17 @@ func (c *HTTPClient) resolveBearerToken(ctx context.Context, forceRefresh bool) 
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		return "", c.sanitizeError(fmt.Errorf("cms: decode login response: %w", err))
+		return "", c.sanitizeErrorWithCached(fmt.Errorf("cms: decode login response: %w", err), c.cachedToken)
 	}
 	if !isCMSCodeOK(parsed.Code) {
-		return "", c.sanitizeError(errors.New("cms: login rejected by upstream"))
+		return "", c.sanitizeErrorWithCached(errors.New("cms: login rejected by upstream"), c.cachedToken)
 	}
 	tok := strings.TrimSpace(parsed.Data.Token)
 	if tok == "" {
 		tok = strings.TrimSpace(parsed.Token)
 	}
 	if tok == "" {
-		return "", c.sanitizeError(errors.New("cms: login response contained no token"))
+		return "", c.sanitizeErrorWithCached(errors.New("cms: login response contained no token"), c.cachedToken)
 	}
 	c.cachedToken = tok
 	return tok, nil
@@ -933,13 +933,17 @@ func encodeSTRMURL(baseURL, raw string) (string, error) {
 }
 
 func (c *HTTPClient) redactAllSecrets(msg string) string {
+	c.authMu.Lock()
+	cached := c.cachedToken
+	c.authMu.Unlock()
+	return c.redactAllSecretsWithCached(msg, cached)
+}
+
+func (c *HTTPClient) redactAllSecretsWithCached(msg, cached string) string {
 	clean := redactSecrets(msg, c.token, c.proxyURL)
 	if c.password != "" {
 		clean = redactSecrets(clean, c.password, "")
 	}
-	c.authMu.Lock()
-	cached := c.cachedToken
-	c.authMu.Unlock()
 	if cached != "" {
 		clean = redactSecrets(clean, cached, "")
 	}
@@ -950,7 +954,17 @@ func (c *HTTPClient) sanitizeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	clean := c.redactAllSecrets(err.Error())
+	c.authMu.Lock()
+	cached := c.cachedToken
+	c.authMu.Unlock()
+	return c.sanitizeErrorWithCached(err, cached)
+}
+
+func (c *HTTPClient) sanitizeErrorWithCached(err error, cached string) error {
+	if err == nil {
+		return nil
+	}
+	clean := c.redactAllSecretsWithCached(err.Error(), cached)
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		return err

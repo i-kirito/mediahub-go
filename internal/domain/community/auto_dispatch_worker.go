@@ -188,13 +188,20 @@ func (s *Service) runAutoDispatcherLoop(ctx context.Context, done chan struct{},
 	jobTicker := time.NewTicker(autoDispatcherPollInterval)
 	sweepTicker := time.NewTicker(autoApproveSweepInterval)
 	libraryTicker := time.NewTicker(libraryArrivalSweepInterval)
+	followTicker := time.NewTicker(followPatrolInterval)
+	warmStatusTicker := time.NewTicker(autoStatusWarmInterval)
 	defer jobTicker.Stop()
 	defer sweepTicker.Stop()
 	defer libraryTicker.Stop()
+	defer followTicker.Stop()
+	defer warmStatusTicker.Stop()
 
+	s.setAutoStatusWorkerContext(ctx)
 	s.reconcileActiveRequestsWithLibrary(ctx)
+	s.patrolFollowingRequests(ctx)
 	s.maybeSweepPendingAutoApprove(ctx)
 	s.RunAutoDispatcherOnce(ctx)
+	go s.warmActiveAutoStatuses(ctx)
 
 	for {
 		select {
@@ -209,6 +216,11 @@ func (s *Service) runAutoDispatcherLoop(ctx context.Context, done chan struct{},
 			s.maybeSweepPendingAutoApprove(ctx)
 		case <-libraryTicker.C:
 			s.reconcileActiveRequestsWithLibrary(ctx)
+			s.patrolWaitingLibraryTransfers(ctx)
+		case <-followTicker.C:
+			s.patrolFollowingRequests(ctx)
+		case <-warmStatusTicker.C:
+			s.warmActiveAutoStatuses(ctx)
 		}
 	}
 }

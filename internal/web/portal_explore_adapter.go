@@ -15,7 +15,16 @@ import (
 	"mediahub-go/internal/gateway/emby"
 )
 
-const portalHubCacheTTL = 5 * time.Minute
+const (
+	portalHubCacheTTL    = 5 * time.Minute
+	portalLegacyCacheTTL = 10 * time.Minute
+)
+
+type legacyTopCheckEntry struct {
+	posterID  string
+	blocked   bool
+	expiresAt time.Time
+}
 
 // PortalExploreAdapter supplies Emby/playback-backed shelves for the community
 // portal home page. In a healthy deployment it is always wired; nil analytics or
@@ -24,29 +33,110 @@ type PortalExploreAdapter struct {
 	analytics *analytics.Service
 	emby      *emby.HTTPClient
 
-	cacheMu     sync.Mutex
-	hubCachedAt time.Time
-	ratedCache  []community.PortalRatedItem
-	genreCache  []community.PortalGenreStat
+	cacheMu             sync.Mutex
+	hubCachedAt         time.Time
+	ratedCache          []community.PortalRatedItem
+	genreCache          []community.PortalGenreStat
+	adultParentIDsCache map[string]struct{}
+	adultParentCachedAt time.Time
+	legacyTopCache      map[string]legacyTopCheckEntry
 }
 
 var _ community.PortalExploreProvider = (*PortalExploreAdapter)(nil)
 
 // NewPortalExploreAdapter constructs a PortalExploreAdapter.
 func NewPortalExploreAdapter(analyticsSvc *analytics.Service, embyClient *emby.HTTPClient) *PortalExploreAdapter {
-	return &PortalExploreAdapter{analytics: analyticsSvc, emby: embyClient}
+	return &PortalExploreAdapter{
+		analytics:      analyticsSvc,
+		emby:           embyClient,
+		legacyTopCache: make(map[string]legacyTopCheckEntry),
+	}
+}
+
+func (a *PortalExploreAdapter) adultParentIDs(ctx context.Context) map[string]struct{} {
+	a.cacheMu.Lock()
+	if len(a.adultParentIDsCache) > 0 && time.Since(a.adultParentCachedAt) < portalHubCacheTTL {
+		cached := a.adultParentIDsCache
+		a.cacheMu.Unlock()
+		return cached
+	}
+	a.cacheMu.Unlock()
+
+	ids := defaultAdultParentIDs()
+	if a != nil && a.emby != nil && a.emby.Configured() {
+		if folders, err := a.emby.GetVirtualFolders(ctx); err == nil {
+			for _, vf := range folders {
+				if isAdultVirtualFolder(vf) {
+					if id := strings.ToLower(strings.TrimSpace(vf.ItemID)); id != "" {
+						ids[id] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+
+	a.cacheMu.Lock()
+	a.adultParentIDsCache = ids
+	a.adultParentCachedAt = time.Now()
+	a.cacheMu.Unlock()
+	return ids
 }
 
 func (a *PortalExploreAdapter) LatestMedia(ctx context.Context, limit int) ([]community.PortalLatestMediaItem, error) {
 	if a == nil || a.analytics == nil {
 		return []community.PortalLatestMediaItem{}, nil
 	}
-	items, err := a.analytics.LatestMedia(ctx, limit)
+	if limit <= 0 {
+		limit = 15
+	}
+	fetchLimit := limit * 3
+	if fetchLimit < 45 {
+		fetchLimit = 45
+	}
+	if fetchLimit > 100 {
+		fetchLimit = 100
+	}
+	items, err := a.analytics.LatestMedia(ctx, fetchLimit)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]community.PortalLatestMediaItem, 0, len(items))
+	if len(items) == 0 {
+		return []community.PortalLatestMediaItem{}, nil
+	}
+
+	adultParents := a.adultParentIDs(ctx)
+	candidates := make([]analytics.LegacyLatestMediaItem, 0, len(items))
+	ids := make([]string, 0, len(items))
+	seenID := make(map[string]struct{}, len(items))
 	for _, it := range items {
+		if isAdultTitleOrCode(it.Name) || isAdultTitleOrCode(it.SeriesName) || isAdultLatestItem(it, adultParents) {
+			continue
+		}
+		candidates = append(candidates, it)
+		if id := strings.TrimSpace(it.ID); id != "" {
+			if _, dup := seenID[id]; !dup {
+				seenID[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+	}
+
+	blockedByID := make(map[string]struct{})
+	if a.emby != nil && a.emby.Configured() && len(ids) > 0 {
+		if embyItems, err := a.emby.GetItemsByIDs(ctx, ids); err == nil {
+			for _, it := range embyItems {
+				if isAdultEmbyItem(it, adultParents) {
+					blockedByID[strings.TrimSpace(it.ID)] = struct{}{}
+				}
+			}
+		}
+	}
+
+	out := make([]community.PortalLatestMediaItem, 0, min(len(candidates), limit))
+	for _, it := range candidates {
+		if _, blocked := blockedByID[strings.TrimSpace(it.ID)]; blocked {
+			continue
+		}
 		out = append(out, community.PortalLatestMediaItem{
 			ID:           it.ID,
 			Name:         it.Name,
@@ -62,6 +152,9 @@ func (a *PortalExploreAdapter) LatestMedia(ctx context.Context, limit int) ([]co
 			EpisodeMin:   it.EpisodeMin,
 			EpisodeMax:   it.EpisodeMax,
 		})
+		if len(out) >= limit {
+			break
+		}
 	}
 	return out, nil
 }
@@ -105,17 +198,21 @@ func (a *PortalExploreAdapter) fetchTopRated(ctx context.Context) []community.Po
 		IncludeTypes: []string{"Movie", "Series"},
 		Recursive:    true,
 		Limit:        100,
-		Fields:       "CommunityRating",
+		Fields:       "CommunityRating,OfficialRating,Genres,Path,ParentId,IsAdult",
 		SortBy:       "CommunityRating",
 		SortOrder:    "Descending",
 	})
 	if err != nil {
 		return []community.PortalRatedItem{}
 	}
+	adultParents := a.adultParentIDs(ctx)
 	candidates := make([]community.PortalRatedItem, 0, len(items))
 	fallback := make([]community.PortalRatedItem, 0, 10)
 	for _, it := range items {
 		if it.CommunityRating <= 0 || strings.TrimSpace(it.ID) == "" {
+			continue
+		}
+		if isAdultEmbyItem(it, adultParents) {
 			continue
 		}
 		entry := community.PortalRatedItem{
@@ -146,26 +243,31 @@ func (a *PortalExploreAdapter) fetchGenres(ctx context.Context) []community.Port
 		IncludeTypes: []string{"Movie", "Series"},
 		Recursive:    true,
 		Limit:        50,
-		Fields:       "Genres",
+		Fields:       "CommunityRating,OfficialRating,Genres,Path,ParentId,IsAdult",
 		SortBy:       "DateCreated",
 		SortOrder:    "Descending",
 	})
 	if err != nil {
 		return []community.PortalGenreStat{}
 	}
+	adultParents := a.adultParentIDs(ctx)
 	counts := make(map[string]int)
 	total := 0
 	for _, it := range items {
-		if len(it.Genres) == 0 {
+		if len(it.Genres) == 0 || isAdultEmbyItem(it, adultParents) {
 			continue
 		}
-		total++
+		counted := false
 		for _, g := range it.Genres {
 			g = strings.TrimSpace(g)
-			if g == "" {
+			if g == "" || isAdultGenre(g) {
 				continue
 			}
 			counts[g]++
+			counted = true
+		}
+		if counted {
+			total++
 		}
 	}
 	if total == 0 || len(counts) == 0 {
@@ -203,16 +305,32 @@ func (a *PortalExploreAdapter) TopPlayed(ctx context.Context, category string, l
 	if a == nil || a.analytics == nil {
 		return []community.PortalPlayedItem{}, nil
 	}
-	stats, err := a.analytics.TopPlayed(ctx, category, limit)
+	if limit <= 0 {
+		limit = 10
+	}
+	fetchLimit := limit * 5
+	if fetchLimit < 50 {
+		fetchLimit = 50
+	}
+	if fetchLimit > 100 {
+		fetchLimit = 100
+	}
+	stats, err := a.analytics.TopPlayed(ctx, category, fetchLimit)
 	if err != nil {
 		return nil, err
 	}
 	if len(stats) == 0 {
 		return []community.PortalPlayedItem{}, nil
 	}
+
+	candidates := make([]analytics.TopItemStat, 0, len(stats))
 	ids := make([]string, 0, len(stats))
 	seen := make(map[string]struct{}, len(stats))
 	for _, it := range stats {
+		if isAdultTitleOrCode(it.ItemName) {
+			continue
+		}
+		candidates = append(candidates, it)
 		id := strings.TrimSpace(it.ItemID)
 		if id == "" {
 			continue
@@ -223,27 +341,42 @@ func (a *PortalExploreAdapter) TopPlayed(ctx context.Context, category string, l
 		seen[id] = struct{}{}
 		ids = append(ids, id)
 	}
-	posterByID := make(map[string]string, len(ids))
-	if a.emby != nil && a.emby.Configured() && len(ids) > 0 {
+	if len(candidates) == 0 {
+		return []community.PortalPlayedItem{}, nil
+	}
+
+	adultParents := a.adultParentIDs(ctx)
+	embyByID := make(map[string]emby.MediaItem, len(ids))
+	embyActive := a.emby != nil && a.emby.Configured()
+	if embyActive && len(ids) > 0 {
 		if items, err := a.emby.GetItemsByIDs(ctx, ids); err == nil {
 			for _, it := range items {
-				posterID := strings.TrimSpace(it.ID)
-				if strings.EqualFold(it.Type, "Episode") {
-					if seriesID := strings.TrimSpace(it.SeriesID); seriesID != "" {
-						posterID = seriesID
-					}
-				}
-				if posterID != "" {
-					posterByID[it.ID] = posterID
+				if id := strings.TrimSpace(it.ID); id != "" {
+					embyByID[id] = it
 				}
 			}
 		}
 	}
-	out := make([]community.PortalPlayedItem, 0, len(stats))
-	for _, it := range stats {
-		posterID := posterByID[it.ItemID]
-		if posterID == "" {
-			posterID = it.ItemID
+
+	out := make([]community.PortalPlayedItem, 0, min(len(candidates), limit))
+	for _, it := range candidates {
+		itemID := strings.TrimSpace(it.ItemID)
+		posterID := itemID
+		if embyActive {
+			if found, ok := embyByID[itemID]; ok {
+				if isAdultEmbyItem(found, adultParents) {
+					continue
+				}
+				posterID = resolvePortalPosterID(found, itemID)
+			} else {
+				resolvedID, blocked := a.verifyLegacyTopItem(ctx, it, adultParents)
+				if blocked {
+					continue
+				}
+				if resolvedID != "" {
+					posterID = resolvedID
+				}
+			}
 		}
 		smartPoster := ""
 		if posterID != "" {
@@ -260,6 +393,99 @@ func (a *PortalExploreAdapter) TopPlayed(ctx context.Context, category string, l
 			SmartPoster: smartPoster,
 			PlayCount:   it.PlayCount,
 		})
+		if len(out) >= limit {
+			break
+		}
 	}
 	return out, nil
+}
+
+func resolvePortalPosterID(it emby.MediaItem, fallback string) string {
+	posterID := strings.TrimSpace(it.ID)
+	if strings.EqualFold(it.Type, "Episode") {
+		if seriesID := strings.TrimSpace(it.SeriesID); seriesID != "" {
+			posterID = seriesID
+		}
+	}
+	if posterID == "" {
+		return fallback
+	}
+	return posterID
+}
+
+func (a *PortalExploreAdapter) verifyLegacyTopItem(ctx context.Context, stat analytics.TopItemStat, adultParents map[string]struct{}) (posterID string, blocked bool) {
+	if a == nil || a.emby == nil || !a.emby.Configured() {
+		return "", false
+	}
+	searchTerm := strings.TrimSpace(stat.ItemName)
+	includeTypes := []string{"Movie", "Series", "Episode"}
+	switch strings.ToLower(strings.TrimSpace(stat.ItemType)) {
+	case "movie":
+		includeTypes = []string{"Movie"}
+	case "episode", "series":
+		includeTypes = []string{"Series", "Episode"}
+		if clean := smartTitleKey(searchTerm); clean != "" {
+			searchTerm = clean
+		}
+	}
+	if searchTerm == "" {
+		return "", false
+	}
+
+	cacheKey := strings.ToLower(strings.TrimSpace(stat.ItemType)) + "|" + strings.ToLower(searchTerm)
+	a.cacheMu.Lock()
+	if ent, ok := a.legacyTopCache[cacheKey]; ok && time.Now().Before(ent.expiresAt) {
+		a.cacheMu.Unlock()
+		return ent.posterID, ent.blocked
+	}
+	a.cacheMu.Unlock()
+
+	items, err := a.emby.QueryItems(ctx, emby.ItemQueryOptions{
+		SearchTerm:   searchTerm,
+		IncludeTypes: includeTypes,
+		Recursive:    true,
+		Limit:        5,
+		Fields:       "Path,ParentId,OfficialRating,Genres,IsAdult,SeriesId,SeriesName",
+	})
+	if err != nil {
+		return "", false
+	}
+
+	matched := make([]emby.MediaItem, 0, len(items))
+	for _, cand := range items {
+		if matchesPortalTitle(searchTerm, cand) {
+			matched = append(matched, cand)
+		}
+	}
+
+	if len(matched) > 0 {
+		for _, m := range matched {
+			if !isAdultEmbyItem(m, adultParents) {
+				pid := resolvePortalPosterID(m, "")
+				a.storeLegacyTopCheck(cacheKey, pid, false)
+				return pid, false
+			}
+		}
+		a.storeLegacyTopCheck(cacheKey, "", true)
+		return "", true
+	}
+
+	a.storeLegacyTopCheck(cacheKey, "", false)
+	return "", false
+}
+
+func (a *PortalExploreAdapter) storeLegacyTopCheck(key, posterID string, blocked bool) {
+	a.cacheMu.Lock()
+	defer a.cacheMu.Unlock()
+	if a.legacyTopCache == nil {
+		a.legacyTopCache = make(map[string]legacyTopCheckEntry)
+	}
+	if len(a.legacyTopCache) >= 1024 {
+		a.legacyTopCache = make(map[string]legacyTopCheckEntry)
+	}
+	a.legacyTopCache[key] = legacyTopCheckEntry{
+		posterID:  posterID,
+		blocked:   blocked,
+		expiresAt: time.Now().Add(portalLegacyCacheTTL),
+	}
 }

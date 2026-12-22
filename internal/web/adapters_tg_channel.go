@@ -200,6 +200,9 @@ func (a *TGChannelAdapter) FetchChannelMessages(ctx context.Context, channel plu
 		fetcher = a.proxyFetcher
 		a.mu.Unlock()
 	}
+	if fetcher == nil {
+		return nil, telegram.ErrInvalidProxyURL
+	}
 	target := telegram.NormalizeChannelName(channel.Name)
 	if channel.URL != "" {
 		target = telegram.NormalizeChannelName(channel.URL)

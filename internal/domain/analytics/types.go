@@ -236,8 +236,13 @@ type RecentMediaItem struct {
 	Library               string `json:"library,omitempty"`
 	ImageTag              string `json:"image_tag,omitempty"`
 	SeriesPrimaryImageTag string `json:"series_primary_image_tag,omitempty"`
-	Overview              string `json:"overview,omitempty"`
-	TmdbID                string `json:"tmdb_id,omitempty"`
+	Overview              string   `json:"overview,omitempty"`
+	TmdbID                string   `json:"tmdb_id,omitempty"`
+	IsAdult               bool     `json:"is_adult,omitempty"`
+	OfficialRating        string   `json:"official_rating,omitempty"`
+	Path                  string   `json:"path,omitempty"`
+	LibraryID             string   `json:"library_id,omitempty"`
+	Genres                []string `json:"genres,omitempty"`
 }
 
 // PlaybackTotals holds aggregated playback metrics over a time window.

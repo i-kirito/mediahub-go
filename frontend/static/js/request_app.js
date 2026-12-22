@@ -751,7 +751,8 @@ document.addEventListener('alpine:init', () => {
                 2: '已完成',
                 3: '已拒绝',
                 4: '手动接单',
-                7: '待入库'
+                7: '待入库',
+                8: '追更中'
             };
             return statusMap[status] || '未知';
         },
@@ -763,7 +764,8 @@ document.addEventListener('alpine:init', () => {
                 2: 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400',
                 3: 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400',
                 4: 'bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-400',
-                7: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400'
+                7: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400',
+                8: 'bg-cyan-100 text-cyan-700 dark:bg-cyan-500/20 dark:text-cyan-400'
             };
             return classMap[status] || 'bg-gray-100 text-gray-700';
         },

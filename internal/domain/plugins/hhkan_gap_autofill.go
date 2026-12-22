@@ -108,6 +108,9 @@ func (s *Service) TransferHHKanGap(ctx context.Context, link string) (map[string
 	// An explicit HHKan CID is already the final intake directory, as on the plugin panel.
 	if !explicit {
 		cid, _ = s.ResolveCloud115CategoryCID(ctx, cid, "tv")
+		if cid = strings.TrimSpace(cid); cid == "" || cid == "0" {
+			return nil, resources.ErrTransferNotStarted
+		}
 		if hhkanOfflineDryRun(s.hhkanConfig(ctx)) {
 			return map[string]any{"dry_run": true}, nil
 		}

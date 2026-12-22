@@ -260,6 +260,8 @@ func WithNotifyReloader(fn func(ctx context.Context, settings map[string]any, bl
 type Service struct {
 	fbzSync           fbzSyncWorker
 	transferPatrol    transferMismatchPatrol
+	ongoingFollow     ongoingFollowRuntime
+	autoStatusCache   autoStatusCacheRuntime
 	fbzOrganizer      *fbzOrganizerTrigger
 	autoDisp          autoDispatcherRuntime
 	resourceRouter    *resources.MultiSourceRouter

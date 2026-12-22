@@ -543,39 +543,21 @@ document.addEventListener('keydown', event => {
         const timeLabel = value => value ? new Date(value).toLocaleString('zh-CN') : '—';
         Alpine.data('fbzRequestSync', () => ({
             snapshot: null,
-            settings: {},
             busy: false,
             message: '',
-            openPanel: '',
-            toggles: [
-                { key: 'enabled', label: '定时同步' },
-                { key: 'auto_process_approved', label: '自动处理已批准求片' },
-                { key: 'notify_enabled', label: '企微通知' }
-            ],
-            fields: [
-                { key: 'interval_minutes', label: '同步间隔（分钟）', max: 1440 },
-                { key: 'max_requests_per_run', label: '单轮上限', max: 30 },
-                { key: 'waiting_cooldown_hours', label: '待入库冷却（小时）', max: 8760 },
-                { key: 'no_resource_backoff_hours', label: '无源冷却（小时）', max: 8760 },
-                { key: 'max_retries', label: '重试上限', max: 30 }
-            ],
             init() {
-                this.refresh(true);
-            },
-            togglePanel(name) {
-                this.openPanel = this.openPanel === name ? '' : name;
-                if (this.openPanel === 'history') this.refresh(false);
+                this.refresh();
             },
             statusState() {
                 if (!this.snapshot) return 'loading';
                 if (this.snapshot.running) return 'running';
-                return this.snapshot.config?.enabled ? 'enabled' : 'disabled';
+                return this.snapshot.webhook_ready === false ? 'disabled' : 'enabled';
             },
             statusBadgeText() {
                 const st = this.statusState();
                 if (st === 'loading') return '读取中';
-                if (st === 'running') return '同步中';
-                return st === 'enabled' ? '已开启' : '已关闭';
+                if (st === 'running') return '检验中';
+                return st === 'enabled' ? '内置自动' : '未连接';
             },
             async api(path, payload) {
                 const options = payload === undefined ? { cache: 'no-store' } : {
@@ -584,42 +566,28 @@ document.addEventListener('keydown', event => {
                 };
                 const response = await fetch(root + path, options);
                 const data = await response.json();
-                if (!response.ok) throw new Error(data.message || 'FBZ 同步请求失败');
+                if (!response.ok) throw new Error(data.message || 'FBZ 联动检验失败');
                 return data;
             },
-            async refresh(loadSettings = false) {
+            async refresh() {
                 try {
                     this.snapshot = await this.api('/status');
-                    if (loadSettings) this.settings = { ...this.snapshot.config };
                 } catch (error) {
                     this.message = error.message;
                 }
             },
             summary() {
-                if (!this.snapshot) return '正在读取同步状态...';
-                return '已同步 ' + (this.snapshot.total || 0) + ' 条 · 下次同步 ' + timeLabel(this.snapshot.next_run_at);
+                if (!this.snapshot) return '正在读取联动状态...';
+                const parts = ['已同步 ' + (this.snapshot.total || 0) + ' 条', '自动接入审批'];
+                if (this.snapshot.last_run_at) parts.push('最近联动 ' + timeLabel(this.snapshot.last_run_at));
+                return parts.join(' · ');
             },
-            describeRun(run, showTime = false) {
-                const prefix = showTime ? timeLabel(run.finished_at) + ' · ' : '';
-                if (run.dry_run) return prefix + '本地快照预演：已同步 ' + run.synced + ' 条，可处理 ' + run.eligible + ' 条';
+            describeRun(run) {
                 const tail = run.error || (run.limit ? '资源配额或限流' : '');
-                return prefix + '同步 ' + run.synced + ' 条，转存 ' + run.transferred +
-                    ' 次，完成 ' + run.fulfilled + ' 条，人工 ' + run.manual_required +
-                    ' 条，异常 ' + run.errors + ' 条' + (tail ? ' · ' + tail : '');
+                return '检验通过：已同步 ' + run.synced + ' 条，转存 ' + run.transferred +
+                    ' 次，完成 ' + run.fulfilled + ' 条，异常 ' + run.errors + ' 条' + (tail ? ' · ' + tail : '');
             },
-            async save() {
-                this.busy = true;
-                try {
-                    await this.api('/config', this.settings);
-                    this.message = '配置已保存';
-                    await this.refresh(true);
-                } catch (error) {
-                    this.message = error.message;
-                } finally {
-                    this.busy = false;
-                }
-            },
-            async run(dryRun) {
+            async run(dryRun = false) {
                 this.busy = true;
                 try {
                     const run = await this.api('/run', { dry_run: dryRun });
@@ -1233,11 +1201,14 @@ document.addEventListener('keydown', event => {
                 const pollSeq = (Number(this.autoStatusPollSeq) || 0) + 1;
                 this.autoStatusPollSeq = pollSeq;
                 automatic.forEach(item => {
-                    item.auto_status = {
-                        mp: { status: 'loading', label: 'MP 状态同步中', detail: '' },
-                        hdhive: { status: 'loading', label: '影巢检查中', detail: '' },
-                    };
+                    if (!item.auto_status) {
+                        item.auto_status = {
+                            mp: { status: 'loading', label: 'MP 自动同步中', detail: '' },
+                            hdhive: { status: 'queued', label: '影巢错峰队列中', detail: '1 小时缓存' },
+                        };
+                    }
                 });
+                let hasQueued = false;
                 try {
                     const response = await fetch('/api/manage/requests/auto-status', {
                         method: 'POST',
@@ -1264,21 +1235,28 @@ document.addEventListener('keydown', event => {
                     const byKey = body.data || {};
                     this.requests.forEach(item => {
                         const key = `${item.media_type}:${Number(item.tmdb_id || 0)}:${Number(item.season || 0)}`;
-                        if (byKey[key]) item.auto_status = byKey[key];
+                        if (byKey[key]) {
+                            item.auto_status = byKey[key];
+                            if (byKey[key]?.hdhive?.status === 'queued') hasQueued = true;
+                        }
                     });
                 } catch (error) {
                     if (pollSeq !== this.autoStatusPollSeq || loadSeq !== this.requestLoadSeq) return;
                     automatic.forEach(item => {
-                        item.auto_status = {
-                            mp: { status: 'error', label: 'MP 状态读取失败', detail: '稍后自动重试' },
-                            hdhive: { status: 'error', label: '影巢检查失败', detail: '稍后自动重试' },
-                        };
+                        if (!item.auto_status || item.auto_status?.mp?.status === 'loading') {
+                            item.auto_status = {
+                                mp: { status: 'error', label: 'MP 状态读取失败', detail: '稍后自动重试' },
+                                hdhive: { status: 'error', label: '影巢检查失败', detail: '稍后自动重试' },
+                            };
+                        }
                     });
                 } finally {
                     if (pollSeq === this.autoStatusPollSeq && loadSeq === this.requestLoadSeq) {
+                        // When staggered HDHive probes are queued, check in-memory cache every 20s;
+                        // once all items are cached, poll gently every 5 minutes (HDHive itself caches 1h).
                         this.autoStatusPollTimer = setTimeout(
                             () => this.loadAutoStatus(loadSeq),
-                            30000,
+                            hasQueued ? 20000 : 300000,
                         );
                     }
                 }
@@ -1295,7 +1273,7 @@ document.addEventListener('keydown', event => {
                 const status = String(state?.status || '').toLowerCase();
                 if (['error', 'invalid'].includes(status)) return 'text-rose-600 dark:text-rose-400';
                 if (['completed', 'available'].includes(status)) return 'text-emerald-600 dark:text-emerald-400';
-                if (['running', 'loading'].includes(status)) return 'text-sky-600 dark:text-sky-400';
+                if (['running', 'loading', 'queued'].includes(status)) return 'text-sky-600 dark:text-sky-400';
                 if (['season_mismatch', 'unverified'].includes(status)) return 'text-amber-600 dark:text-amber-400';
                 return 'text-gray-500 dark:text-gray-400';
             },

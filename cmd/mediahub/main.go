@@ -47,7 +47,7 @@ import (
 )
 
 var (
-	version   = "2.1.2"
+	version   = "2.1.3"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -821,8 +821,10 @@ func run() error {
 	communitySvc.AttachResourceRouter(resourceRouter, librarySvc.TransferAiyingResource)
 	communitySvc.AttachFBZRequestSync(embyClient, pluginsSvc.TransferHDHiveGap, pluginsSvc.IsCloud115DryRun,
 		pluginsSvc.HDHiveGapDryRun, notifySvc.SendFBZRequestSyncNotice)
+	communitySvc.AttachOngoingFollow(web.NewTMDBSeasonCounterAdapter(tmdbClient), embyClient)
 	communitySvc.AttachTransferMismatchPatrol(moviepilotClient, notifySvc.SendTransferNotice)
 	notifySvc.AttachFBZRequestLibraryAdded(communitySvc.FBZRequestLibraryAdded)
+	notifySvc.AttachFBZRequestEvent(communitySvc.FBZRequestWebhookEvent)
 	communitySvc.StartFBZRequestSync(ctx)
 	defer communitySvc.StopFBZRequestSync()
 	communitySvc.AttachAutoDispatcher(web.BuildAutoDispatchDeps(

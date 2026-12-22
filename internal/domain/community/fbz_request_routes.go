@@ -58,7 +58,17 @@ func (s *Service) handleFBZSyncConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
-		if err := decodeRequiredJSON(r, &cfg); err != nil || !cfg.valid() {
+		if err := decodeRequiredJSON(r, &cfg); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_config", "FBZ 同步配置无效")
+			return
+		}
+		// Periodic polling is retired; requests are synchronized and auto-processed automatically via FBZ webhooks.
+		cfg.Enabled = false
+		cfg.AutoProcessApproved = true
+		if cfg.IntervalMinutes <= 0 {
+			cfg.IntervalMinutes = 2
+		}
+		if !cfg.valid() {
 			writeErrorJSON(w, http.StatusBadRequest, "invalid_config", "FBZ 同步配置无效")
 			return
 		}
@@ -101,7 +111,7 @@ func (s *Service) handleFBZSyncStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.fbzSync.mu.Lock()
-	running, last, next := s.fbzSync.running, s.fbzSync.last, s.fbzSync.next
+	running, last, nextRetry := s.fbzSync.running, s.fbzSync.last, s.fbzSync.next
 	s.fbzSync.mu.Unlock()
 	if last.IsZero() {
 		for _, run := range history {
@@ -111,12 +121,23 @@ func (s *Service) handleFBZSyncStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !cfg.Enabled {
-		next = time.Time{}
+	cfg.Enabled = false
+	webhookReady := s.fbzSync.client != nil
+	if configuredCheck, ok := s.fbzSync.client.(interface{ Configured() bool }); ok {
+		webhookReady = configuredCheck.Configured()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"config": cfg, "running": running,
-		"last_run_at": formatSQLiteTime(last), "next_run_at": formatSQLiteTime(next),
-		"total": total, "items": states, "history": history})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":        cfg,
+		"mode":          "webhook",
+		"webhook_ready": webhookReady,
+		"running":       running,
+		"last_run_at":   formatSQLiteTime(last),
+		"next_run_at":   "",
+		"next_retry_at": formatSQLiteTime(nextRetry),
+		"total":         total,
+		"items":         states,
+		"history":       history,
+	})
 }
 
 func (s *Service) handleFBZSyncRun(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +243,7 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 	if s.fbzDryRun(ctx) {
 		return s.UpdateRequestStatus(ctx, rawID, input)
 	}
-	ctx, end, err := s.beginFBZOperation(ctx, false)
+	ctx, end, err := s.beginFBZOperationTimeout(ctx, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -324,6 +345,7 @@ func (s *Service) adminUpdateRequestStatus(ctx context.Context, rawID string, in
 			}
 			continue
 		}
+		s.recordFBZSelfMutation(st.FBZRequestID, target)
 		st.FBZStatus, st.LocalStatus, st.AdminIntent = target, target, ""
 		if target == "approved" {
 			st.LocalStatus = "synced"

@@ -57,6 +57,11 @@ func (s *Service) activeTGChannels(ctx context.Context) ([]TGChannelState, strin
 	}
 	names := configuredTGChannelNames(row.Config["channels"])
 	proxy, _ := row.Config["proxy"].(string)
+	if plain, ok := s.cipher.decrypt(proxy); ok {
+		proxy = plain
+	} else {
+		proxy = ""
+	}
 	channels, err := s.ListTGChannels(ctx)
 	if err != nil {
 		return nil, "", err

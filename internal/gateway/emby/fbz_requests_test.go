@@ -179,3 +179,45 @@ func TestFBZInventoryRejectsInvalidScopeBeforeHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestFBZRequestMissingSeasonsRespectsEpisodeTargets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("IncludeItemTypes") {
+		case "Series":
+			_, _ = w.Write([]byte(`{"Items":[{"Id":"tv-279405","Type":"Series","ProviderIds":{"Tmdb":"279405"}}]}`))
+		case "Episode":
+			// Only S01E01..E04 exist; S01E05..E08 are still missing!
+			_, _ = w.Write([]byte(`{"Items":[
+				{"Id":"e1","Type":"Episode","ParentIndexNumber":1,"IndexNumber":1},
+				{"Id":"e2","Type":"Episode","ParentIndexNumber":1,"IndexNumber":2},
+				{"Id":"e3","Type":"Episode","ParentIndexNumber":1,"IndexNumber":3},
+				{"Id":"e4","Type":"Episode","ParentIndexNumber":1,"IndexNumber":4}
+			]}`))
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL+"/emby", "token", time.Second)
+	ctx := context.Background()
+
+	// Requesting S01E05-E08 must report season 1 as still missing.
+	missing, err := c.FBZRequestMissingSeasons(ctx, FBZRequest{
+		MediaType:      "tv",
+		TMDBID:         279405,
+		SeasonNumbers:  []int{1},
+		EpisodeTargets: map[string][]int{"1": {5, 6, 7, 8}},
+	})
+	if err != nil || !reflect.DeepEqual(missing, []int{1}) {
+		t.Fatalf("episodeTargets S01E05-08 missing=%v err=%v, want [1]", missing, err)
+	}
+
+	// Requesting S01E01-E04 (all present) must report empty missing.
+	missing, err = c.FBZRequestMissingSeasons(ctx, FBZRequest{
+		MediaType:      "tv",
+		TMDBID:         279405,
+		SeasonNumbers:  []int{1},
+		EpisodeTargets: map[string][]int{"1": {1, 2, 3, 4}},
+	})
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("episodeTargets S01E01-04 missing=%v err=%v, want []", missing, err)
+	}
+}

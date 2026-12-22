@@ -45,6 +45,9 @@ func (s *Service) fbzConfig(ctx context.Context) (fbzSyncConfig, error) {
 	cfg := fbzSyncConfig{IntervalMinutes: 2, AutoProcessApproved: true, MaxRequestsPerRun: 5,
 		WaitingCooldownHours: 6, NoResourceBackoffHours: 12, MaxRetries: 2, NotifyEnabled: true}
 	_, err := s.getKVJSON(ctx, fbzSyncConfigKey, &cfg)
+	// Built-in automatic sync & approval: always keep auto-processing enabled.
+	cfg.Enabled = false
+	cfg.AutoProcessApproved = true
 	return cfg, err
 }
 
@@ -100,9 +103,14 @@ type fbzSyncWorker struct {
 	running         bool
 	last            time.Time
 	next            time.Time
-	arrivals        chan fbzLibraryArrival
-	arrivalsDone    chan struct{}
-	pendingArrivals map[fbzLibraryArrival]struct{}
+	arrivals         chan fbzLibraryArrival
+	arrivalsDone     chan struct{}
+	pendingArrivals  map[fbzLibraryArrival]struct{}
+	requestEvents    chan struct{}
+	requestDone      chan struct{}
+	pendingEvent     bool
+	pendingEventType string
+	recentMutations  map[string]time.Time
 }
 
 var errFBZSyncBusy = errors.New("FBZ 同步正在运行")
@@ -126,15 +134,20 @@ func (s *Service) StartFBZRequestSync(parent context.Context) {
 	w.stopped = false
 	w.arrivals, w.arrivalsDone = make(chan fbzLibraryArrival, fbzArrivalCapacity), make(chan struct{})
 	w.pendingArrivals = make(map[fbzLibraryArrival]struct{})
+	w.requestEvents, w.requestDone = make(chan struct{}, 1), make(chan struct{})
+	w.pendingEvent = false
+	w.pendingEventType = ""
+	w.recentMutations = make(map[string]time.Time)
 	go s.fbzSyncSchedule(w.ctx, w.done, w.wake)
 	go s.consumeFBZLibraryArrivals(w.ctx, w.arrivals, w.arrivalsDone)
+	go s.consumeFBZRequestEvents(w.ctx, w.requestEvents, w.requestDone)
 }
 
 func (s *Service) StopFBZRequestSync() {
 	w := &s.fbzSync
 	w.mu.Lock()
 	w.stopped = true
-	done, arrivalsDone := w.done, w.arrivalsDone
+	done, arrivalsDone, requestDone := w.done, w.arrivalsDone, w.requestDone
 	if w.cancel != nil {
 		w.cancel()
 	}
@@ -145,27 +158,31 @@ func (s *Service) StopFBZRequestSync() {
 	if arrivalsDone != nil {
 		<-arrivalsDone
 	}
+	if requestDone != nil {
+		<-requestDone
+	}
 	w.runMu.Lock()
 	w.runMu.Unlock()
 }
 
+// fbzSyncSchedule performs zero blind polling: it sleeps indefinitely unless
+// active FBZ requests have a scheduled cooldown_until timestamp, in which case
+// it arms a single exact-expiry timer for MIN(cooldown_until).
 func (s *Service) fbzSyncSchedule(ctx context.Context, done chan struct{}, wake <-chan struct{}) {
 	defer close(done)
 	for ctx.Err() == nil {
-		cfg, err := s.fbzConfig(ctx)
+		nextAt := s.nextFBZRetryAt(ctx)
 		var timer *time.Timer
 		var tick <-chan time.Time
 		w := &s.fbzSync
 		w.mu.Lock()
-		w.next = time.Time{}
-		if err != nil {
-			timer = time.NewTimer(time.Minute)
-		} else if cfg.Enabled {
-			delay := time.Duration(max(1, cfg.IntervalMinutes)) * time.Minute
+		w.next = nextAt
+		if !nextAt.IsZero() {
+			delay := nextAt.Sub(s.nowFn())
+			if delay < 2*time.Second {
+				delay = 2 * time.Second
+			}
 			timer = time.NewTimer(delay)
-			w.next = s.nowFn().Add(delay).UTC()
-		}
-		if timer != nil {
 			tick = timer.C
 		}
 		w.mu.Unlock()
@@ -173,9 +190,7 @@ func (s *Service) fbzSyncSchedule(ctx context.Context, done chan struct{}, wake 
 		case <-ctx.Done():
 		case <-wake:
 		case <-tick:
-			if err == nil {
-				_, _ = s.runFBZSync(ctx, false, "scheduled", fbzLibraryArrival{})
-			}
+			_, _ = s.runFBZSync(ctx, false, "cooldown_retry", fbzLibraryArrival{})
 		}
 		if timer != nil {
 			timer.Stop()
@@ -184,6 +199,109 @@ func (s *Service) fbzSyncSchedule(ctx context.Context, done chan struct{}, wake 
 	s.fbzSync.mu.Lock()
 	s.fbzSync.next = time.Time{}
 	s.fbzSync.mu.Unlock()
+}
+
+func (s *Service) nextFBZRetryAt(ctx context.Context) time.Time {
+	if s == nil || !s.store.hasSQL() {
+		return time.Time{}
+	}
+	var raw string
+	err := s.store.reader.QueryRowContext(ctx, `
+		SELECT COALESCE(MIN(cooldown_until), '')
+		FROM fbz_request_sync_state
+		WHERE cooldown_until != ''
+		  AND admin_intent = ''
+		  AND fbz_status IN ('approved', 'processing')
+		  AND local_status IN ('waiting_library', 'no_resource', 'synced')
+		  AND `+fbzAutomaticTicket).Scan(&raw)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return time.Time{}
+	}
+	parsed, parseErr := time.Parse(SQLiteTimeLayout, strings.TrimSpace(raw))
+	if parseErr != nil {
+		if parsedRFC, rErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw)); rErr == nil {
+			return parsedRFC.UTC()
+		}
+		return time.Time{}
+	}
+	return parsed.UTC()
+}
+
+func (s *Service) wakeFBZScheduler() {
+	if s == nil {
+		return
+	}
+	w := &s.fbzSync
+	w.mu.Lock()
+	ch := w.wake
+	w.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) recordFBZSelfMutation(reqID, status string) {
+	reqID = strings.TrimSpace(reqID)
+	status = strings.ToLower(strings.TrimSpace(status))
+	if s == nil || reqID == "" || status == "" {
+		return
+	}
+	now := s.nowFn()
+	w := &s.fbzSync
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.recentMutations == nil {
+		w.recentMutations = make(map[string]time.Time)
+	}
+	for k, ts := range w.recentMutations {
+		if now.Sub(ts) > 30*time.Second {
+			delete(w.recentMutations, k)
+		}
+	}
+	w.recentMutations[reqID+":"+status] = now
+}
+
+func (s *Service) isRecentFBZSelfMutation(reqID, status string) bool {
+	reqID = strings.TrimSpace(reqID)
+	status = strings.ToLower(strings.TrimSpace(status))
+	if s == nil || reqID == "" || status == "" {
+		return false
+	}
+	now := s.nowFn()
+	w := &s.fbzSync
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ts, ok := w.recentMutations[reqID+":"+status]
+	if !ok {
+		return false
+	}
+	if now.Sub(ts) > 30*time.Second {
+		delete(w.recentMutations, reqID+":"+status)
+		return false
+	}
+	return true
+}
+
+func (s *Service) beginFBZOperationTimeout(ctx context.Context, maxWait time.Duration) (context.Context, func(), error) {
+	deadline := time.Now().Add(maxWait)
+	for {
+		opCtx, end, err := s.beginFBZOperation(ctx, false)
+		if !errors.Is(err, errFBZSyncBusy) {
+			return opCtx, end, err
+		}
+		if time.Now().After(deadline) {
+			return ctx, nil, errFBZSyncBusy
+		}
+		select {
+		case <-ctx.Done():
+			return ctx, nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func (s *Service) fbzHDHiveOnlyDryRun(ctx context.Context) bool {
@@ -231,7 +349,7 @@ func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, arri
 			s.maybeAutoApproveNewRequest(context.WithoutCancel(ctx), &pendingAutoApprove[i])
 		}
 	}()
-	ctx, end, err := s.beginFBZOperation(ctx, trigger == "webhook")
+	ctx, end, err := s.beginFBZOperation(ctx, trigger == "webhook" || trigger == "request_webhook" || trigger == "cooldown_retry")
 	if err != nil {
 		return run, err
 	}
@@ -243,7 +361,10 @@ func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, arri
 	w := &s.fbzSync
 	dry = dry || s.fbzDryRun(ctx) || s.fbzHDHiveOnlyDryRun(ctx)
 	run = fbzSyncRun{Trigger: trigger, DryRun: dry, Started: s.nowFn().UTC()}
-	if trigger != "manual" && (!cfg.Enabled || dry) {
+	if trigger == "scheduled" && (!cfg.Enabled || dry) {
+		return run, nil
+	}
+	if (trigger == "webhook" || trigger == "request_webhook" || trigger == "cooldown_retry") && dry {
 		return run, nil
 	}
 	if !dry && (w.client == nil || !s.store.hasSQL()) {
@@ -309,6 +430,7 @@ func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, arri
 	pendingAutoApprove, err = s.syncFBZRequests(ctx, cfg, &run)
 	if !dry {
 		s.patrolWaitingLibraryTransfers(ctx)
+		s.wakeFBZScheduler()
 	}
 	return run, err
 }
@@ -405,8 +527,12 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 			}
 		}
 		previousError := st.LastError
+		wasFulfilled := known && byID[req.ID].FBZStatus == "fulfilled"
 		if err := s.saveFBZRequest(ctx, &st); err != nil {
 			return nil, err
+		}
+		if st.MediaHubRequestID != 0 && req.MediaType == "tv" && req.Status == "fulfilled" && !wasFulfilled {
+			s.maybeKeepTVRequestFollowing(ctx, req.TMDBID, st.ticketSeason, req.Title, "fbz_fulfilled")
 		}
 		run.Synced++
 		if st.MediaHubRequestID == 0 {
@@ -516,7 +642,13 @@ func (s *Service) convergeFBZTerminalState(ctx context.Context, st *fbzRequestSt
 	st.CooldownUntil = ""
 	st.LastError = ""
 	st.LastSyncedAt = formatSQLiteTime(s.nowFn())
-	return s.saveFBZResult(ctx, st)
+	if err := s.saveFBZResult(ctx, st); err != nil {
+		return err
+	}
+	if st.MediaHubRequestID != 0 && st.Request.MediaType == "tv" && liveReq.Status == "fulfilled" {
+		s.maybeKeepTVRequestFollowing(ctx, st.Request.TMDBID, st.ticketSeason, st.Request.Title, "fbz_fulfilled")
+	}
+	return nil
 }
 
 func (s *Service) fulfillFBZ(ctx context.Context, cfg fbzSyncConfig, st *fbzRequestState, run *fbzSyncRun, liveCache *map[string]emby.FBZRequest) error {
@@ -554,9 +686,13 @@ func (s *Service) fulfillFBZ(ctx context.Context, cfg fbzSyncConfig, st *fbzRequ
 		run.Errors++
 		return s.saveFBZRequest(ctx, st)
 	}
+	s.recordFBZSelfMutation(st.FBZRequestID, "fulfilled")
 	st.FBZStatus, st.LocalStatus, st.AdminIntent, st.CooldownUntil, st.LastError = "fulfilled", "fulfilled", "", "", ""
 	if err := s.saveFBZResult(ctx, st); err != nil {
 		return err
+	}
+	if st.MediaHubRequestID != 0 && st.Request.MediaType == "tv" {
+		s.maybeKeepTVRequestFollowing(ctx, st.Request.TMDBID, st.ticketSeason, st.Request.Title, "fbz_fulfilled")
 	}
 	run.Fulfilled++
 	s.notifyFBZ(ctx, cfg, run, "求片已入库：《"+st.Request.Title+"》")
@@ -576,6 +712,7 @@ func (s *Service) markFBZProcessing(ctx context.Context, st *fbzRequestState, ru
 		run.Errors++
 	} else {
 		st.FBZStatus, st.LastError = "processing", ""
+		s.recordFBZSelfMutation(st.FBZRequestID, "processing")
 	}
 	return s.saveFBZResult(ctx, st)
 }
@@ -634,6 +771,7 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 		}
 		query := resources.Query{Automatic: true, AllowPack: true,
 			TMDBID: int(req.TMDBID), MediaType: req.MediaType, Title: req.Title, Season: searchSeason,
+			Episodes: slices.Clone(req.EpisodeTargets[strconv.Itoa(searchSeason)]),
 			SeriesID: "fbz-request:" + strconv.FormatInt(req.TMDBID, 10), Limit: 1}
 		var limit resources.Code
 		allBlocked := true
@@ -760,6 +898,14 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 		st.LastError = "部分资源源暂不可用，稍后重试"
 		return s.saveFBZResult(ctx, st)
 	}
+	if !matched && unavailable {
+		if handedOff, err := s.handoffFBZToAutoDispatch(ctx, cfg, st, "影巢/爱影暂不可用，已转交多源自动接单（好好看/TG/MP）"); handedOff || err != nil {
+			return err
+		}
+		st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(fbzPartialSearchCooldown))
+		st.LastError = "部分资源源暂不可用，稍后重试"
+		return s.saveFBZResult(ctx, st)
+	}
 	if !matched && insufficientPoints {
 		cooldownHours := min(cfg.NoResourceBackoffHours, 4)
 		if cooldownHours <= 0 {
@@ -770,6 +916,9 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 		return s.saveFBZResult(ctx, st)
 	}
 	if !matched && noMatch {
+		if handedOff, err := s.handoffFBZToAutoDispatch(ctx, cfg, st, "影巢/爱影未命中，已转交多源自动接单（好好看/TG/MP）"); handedOff || err != nil {
+			return err
+		}
 		st.LocalStatus = "no_resource"
 		st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(time.Duration(cfg.NoResourceBackoffHours) * time.Hour))
 		st.LastError = "未找到可转存资源"
@@ -780,6 +929,31 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 		return s.saveFBZResult(ctx, st)
 	}
 	return nil
+}
+
+// handoffFBZToAutoDispatch delegates an FBZ-approved request to the unified
+// multi-source auto-dispatcher (HHKan / TG / MoviePilot) when wired.
+func (s *Service) handoffFBZToAutoDispatch(ctx context.Context, cfg fbzSyncConfig, st *fbzRequestState, note string) (bool, error) {
+	deps := s.autoDispatchDeps()
+	if deps.SearchAndOfflineHHKan == nil && deps.SearchAndTransferTG == nil && deps.PushMoviePilot == nil {
+		return false, nil
+	}
+	mhReq, found := s.findRequestByTMDBSeason(ctx, st.Request.TMDBID, st.ticketSeason)
+	if !found {
+		return false, nil
+	}
+	if job, hasJob := s.findLatestAutoJob(ctx, mhReq.TMDBID, mhReq.Season); hasJob &&
+		(job.Status == "queued" || job.Status == "processing" || job.Status == "waiting_library" || job.Status == "mp_subscribed" || job.Status == "completed") {
+		return false, nil
+	}
+	if _, _, enqErr := s.enqueueAutoDispatchRequest(ctx, *mhReq, "fbz_approved", "", false); enqErr != nil {
+		return false, nil
+	}
+	s.WakeAutoDispatcher()
+	st.LocalStatus = "synced"
+	st.CooldownUntil = formatSQLiteTime(s.nowFn().Add(time.Duration(cfg.WaitingCooldownHours) * time.Hour))
+	st.LastError = note
+	return true, s.saveFBZResult(ctx, st)
 }
 
 func (s *Service) transferFBZCandidate(ctx context.Context, cfg fbzSyncConfig, st *fbzRequestState,
@@ -899,6 +1073,69 @@ func (s *Service) consumeFBZLibraryArrivals(ctx context.Context, arrivals <-chan
 			s.fbzSync.mu.Unlock()
 			if err != nil && ctx.Err() == nil && !errors.Is(err, ErrServiceUnavailable) && s.logger != nil {
 				s.logger.Warn("FBZ 求片入库对账失败")
+			}
+		}
+	}
+}
+
+// FBZRequestWebhookEvent triggers an immediate event-driven FBZ request sync
+// when FBZ pushes a hosting.request.* webhook (created/approved/fulfilled/rejected),
+// suppressing self-echo callbacks and coalescing bursts via a dirty flag so no
+// trailing update is ever dropped.
+func (s *Service) FBZRequestWebhookEvent(eventType, requestID string, _ int64, _ string) {
+	evType := strings.ToLower(strings.TrimSpace(eventType))
+	var echoStatus string
+	switch evType {
+	case "hosting.request.approved":
+		echoStatus = "approved"
+	case "hosting.request.fulfilled":
+		echoStatus = "fulfilled"
+	case "hosting.request.rejected":
+		echoStatus = "rejected"
+	}
+	if echoStatus != "" && requestID != "" && s.isRecentFBZSelfMutation(requestID, echoStatus) {
+		return
+	}
+	w := &s.fbzSync
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped || w.ctx == nil || w.ctx.Err() != nil || w.requestEvents == nil {
+		return
+	}
+	w.pendingEvent = true
+	w.pendingEventType = evType
+	select {
+	case w.requestEvents <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) consumeFBZRequestEvents(ctx context.Context, events <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	defer func() {
+		s.fbzSync.mu.Lock()
+		s.fbzSync.requestEvents = nil
+		s.fbzSync.pendingEvent = false
+		s.fbzSync.mu.Unlock()
+	}()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-events:
+			for ctx.Err() == nil {
+				s.fbzSync.mu.Lock()
+				if !s.fbzSync.pendingEvent {
+					s.fbzSync.mu.Unlock()
+					break
+				}
+				evType := s.fbzSync.pendingEventType
+				s.fbzSync.pendingEvent = false
+				s.fbzSync.mu.Unlock()
+				_, err := s.runFBZSync(ctx, false, "request_webhook", fbzLibraryArrival{})
+				if err != nil && ctx.Err() == nil && !errors.Is(err, ErrServiceUnavailable) && s.logger != nil {
+					s.logger.Warn("FBZ 求片实时回调处理失败", "event", evType, "error", err.Error())
+				}
 			}
 		}
 	}

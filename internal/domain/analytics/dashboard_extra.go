@@ -28,8 +28,13 @@ type LegacyLatestMediaItem struct {
 	ImageTag     string `json:"ImageTag"`
 	SeasonIndex  *int   `json:"SeasonIndex,omitempty"`
 	EpisodeCount int    `json:"EpisodeCount,omitempty"`
-	EpisodeMin   *int   `json:"EpisodeMin,omitempty"`
-	EpisodeMax   *int   `json:"EpisodeMax,omitempty"`
+	EpisodeMin     *int     `json:"EpisodeMin,omitempty"`
+	EpisodeMax     *int     `json:"EpisodeMax,omitempty"`
+	IsAdult        bool     `json:"-"`
+	OfficialRating string   `json:"-"`
+	Path           string   `json:"-"`
+	LibraryID      string   `json:"-"`
+	Genres         []string `json:"-"`
 }
 
 // LegacyRecentActivityItem matches each entry in GET /api/stats/recent consumed by dashboard/widgets.js.
@@ -195,15 +200,20 @@ func aggregateLatestMediaItems(items []RecentMediaItem, limit int) []LegacyLates
 					continue
 				}
 				entry := LegacyLatestMediaItem{
-					ID:         cardID,
-					Name:       displayName,
-					SeriesName: displayName,
-					Year:       it.Year,
-					Type:       "Series",
-					Poster:     "",
-					Overview:   strings.TrimSpace(it.Overview),
-					TmdbID:     strings.TrimSpace(it.TmdbID),
-					ImageTag:   posterTag,
+					ID:             cardID,
+					Name:           displayName,
+					SeriesName:     displayName,
+					Year:           it.Year,
+					Type:           "Series",
+					Poster:         "",
+					Overview:       strings.TrimSpace(it.Overview),
+					TmdbID:         strings.TrimSpace(it.TmdbID),
+					ImageTag:       posterTag,
+					IsAdult:        it.IsAdult,
+					OfficialRating: strings.TrimSpace(it.OfficialRating),
+					Path:           strings.TrimSpace(it.Path),
+					LibraryID:      strings.TrimSpace(it.LibraryID),
+					Genres:         append([]string(nil), it.Genres...),
 				}
 				gs = &groupState{
 					idx:        len(out),
@@ -231,6 +241,21 @@ func aggregateLatestMediaItems(items []RecentMediaItem, limit int) []LegacyLates
 				}
 				if entry.TmdbID == "" && strings.TrimSpace(it.TmdbID) != "" {
 					entry.TmdbID = strings.TrimSpace(it.TmdbID)
+				}
+				if it.IsAdult {
+					entry.IsAdult = true
+				}
+				if entry.OfficialRating == "" && strings.TrimSpace(it.OfficialRating) != "" {
+					entry.OfficialRating = strings.TrimSpace(it.OfficialRating)
+				}
+				if entry.Path == "" && strings.TrimSpace(it.Path) != "" {
+					entry.Path = strings.TrimSpace(it.Path)
+				}
+				if entry.LibraryID == "" && strings.TrimSpace(it.LibraryID) != "" {
+					entry.LibraryID = strings.TrimSpace(it.LibraryID)
+				}
+				if len(entry.Genres) == 0 && len(it.Genres) > 0 {
+					entry.Genres = append([]string(nil), it.Genres...)
 				}
 			}
 
@@ -291,14 +316,19 @@ func aggregateLatestMediaItems(items []RecentMediaItem, limit int) []LegacyLates
 			groups[key] = &groupState{idx: len(out)}
 		}
 		out = append(out, LegacyLatestMediaItem{
-			ID:       itemID,
-			Name:     strings.TrimSpace(it.Name),
-			Year:     it.Year,
-			Type:     itemType,
-			Poster:   "",
-			Overview: strings.TrimSpace(it.Overview),
-			TmdbID:   strings.TrimSpace(it.TmdbID),
-			ImageTag: strings.TrimSpace(it.ImageTag),
+			ID:             itemID,
+			Name:           strings.TrimSpace(it.Name),
+			Year:           it.Year,
+			Type:           itemType,
+			Poster:         "",
+			Overview:       strings.TrimSpace(it.Overview),
+			TmdbID:         strings.TrimSpace(it.TmdbID),
+			ImageTag:       strings.TrimSpace(it.ImageTag),
+			IsAdult:        it.IsAdult,
+			OfficialRating: strings.TrimSpace(it.OfficialRating),
+			Path:           strings.TrimSpace(it.Path),
+			LibraryID:      strings.TrimSpace(it.LibraryID),
+			Genres:         append([]string(nil), it.Genres...),
 		})
 	}
 	return out

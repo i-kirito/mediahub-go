@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCMSClientHealthTriggerSyncAndQueryStatus(t *testing.T) {
@@ -488,6 +489,80 @@ func TestCMSHDHiveProxyDetectsInsufficientPointsEnvelopesAndLong502Body(t *testi
 		c := NewClient(srv.URL, "cms-test-token")
 		if _, err := c.HDHiveProxy(context.Background(), "unlock", map[string]any{"slug": "x"}); err == nil || errors.Is(err, ErrInsufficientPoints) {
 			t.Fatalf("unrelated title field should not trigger ErrInsufficientPoints: %v", err)
+		}
+	})
+}
+
+func TestCMSLoginFailureDoesNotDeadlockAndRedactsPassword(t *testing.T) {
+	const secretPass = "super-secret-cms-password-123"
+
+	t.Run("connection refused returns promptly without authMu deadlock", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		closedURL := srv.URL
+		srv.Close()
+
+		c, err := NewClientWithOptions(Options{
+			BaseURL:  closedURL,
+			Username: "ikirito",
+			Password: secretPass,
+			Timeout:  2 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("NewClientWithOptions: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			_, callErr := c.HDHiveInfo(context.Background())
+			done <- callErr
+		}()
+
+		select {
+		case callErr := <-done:
+			if callErr == nil {
+				t.Fatal("expected connection error when CMS server is closed")
+			}
+			if strings.Contains(callErr.Error(), secretPass) {
+				t.Fatalf("error leaked CMS password: %q", callErr.Error())
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("HDHiveInfo deadlocked on CMS login failure (re-entrant authMu lock)")
+		}
+	})
+
+	t.Run("HTTP 500 login error returns promptly and redacts password", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("login failed for password=" + secretPass))
+		}))
+		defer srv.Close()
+
+		c, err := NewClientWithOptions(Options{
+			BaseURL:  srv.URL,
+			Username: "ikirito",
+			Password: secretPass,
+			Timeout:  2 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("NewClientWithOptions: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			_, callErr := c.HDHiveInfo(context.Background())
+			done <- callErr
+		}()
+
+		select {
+		case callErr := <-done:
+			if callErr == nil {
+				t.Fatal("expected HTTP 500 login error")
+			}
+			if strings.Contains(callErr.Error(), secretPass) {
+				t.Fatalf("error leaked CMS password: %q", callErr.Error())
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("HDHiveInfo deadlocked on CMS HTTP 500 login error")
 		}
 	})
 }

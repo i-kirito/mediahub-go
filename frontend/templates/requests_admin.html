@@ -8,7 +8,7 @@
 {% block title %}资源求片与反馈大厅 - MediaHub{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-multisource-20261220-v2">
+<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261222-v1">
 <style>
     .ra-auto-cap-grid {
         display: grid;
@@ -241,17 +241,17 @@
         </button>
     </section>
 
-    <!-- 3. 紧凑型 FBZ 原生求片同步条 -->
+    <!-- 3. 紧凑型 FBZ 原生求片自动联动条（内置自动，仅提供检验按钮） -->
     {% if can_manage_requests %}
     <section x-data="fbzRequestSync" x-show="viewMode === 'request'" x-cloak class="ra-fbz-bar">
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div class="flex items-center gap-2.5 min-w-0">
                 <div class="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
                      :class="statusState() === 'enabled' || statusState() === 'running' ? 'bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400' : 'bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400'">
                     <i class="fa-solid fa-arrows-rotate text-xs" :class="statusState() === 'running' || busy ? 'animate-spin text-indigo-500' : ''"></i>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 min-w-0">
-                    <h3 class="font-bold text-xs text-gray-900 dark:text-white whitespace-nowrap">FBZ 原生求片同步</h3>
+                    <h3 class="font-bold text-xs text-gray-900 dark:text-white whitespace-nowrap">FBZ 求片自动联动</h3>
                     <span class="ra-status-pill"
                           :class="statusState() === 'running' ? 'ra-status-pill--auto' : (statusState() === 'enabled' ? 'ra-status-pill--waiting' : 'ra-status-pill--rejected')">
                         <span class="w-1.5 h-1.5 rounded-full"
@@ -262,177 +262,16 @@
                 </div>
             </div>
 
-            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-                {% if is_admin %}
-                <button type="button" @click="togglePanel('config')"
-                        class="ra-fbz-btn"
-                        :class="openPanel === 'config' ? 'is-open' : ''">
-                    <i class="fa-solid fa-sliders text-[10px]"></i>
-                    <span>同步配置</span>
-                    <i class="fa-solid fa-chevron-down text-[9px] transition-transform" :class="openPanel === 'config' ? 'rotate-180' : ''"></i>
-                </button>
-                <button type="button" @click="togglePanel('organizer')"
-                        class="ra-fbz-btn"
-                        :class="openPanel === 'organizer' ? 'is-open' : ''">
-                    <i class="fa-solid fa-folder-tree text-[10px]"></i>
-                    <span>自动整理</span>
-                    <i class="fa-solid fa-chevron-down text-[9px] transition-transform" :class="openPanel === 'organizer' ? 'rotate-180' : ''"></i>
-                </button>
-                {% endif %}
-                <button type="button" @click="togglePanel('history')"
-                        class="ra-fbz-btn"
-                        :class="openPanel === 'history' ? 'is-open' : ''">
-                    <i class="fa-solid fa-clock-rotate-left text-[10px]"></i>
-                    <span>近期记录</span>
-                    <i class="fa-solid fa-chevron-down text-[9px] transition-transform" :class="openPanel === 'history' ? 'rotate-180' : ''"></i>
-                </button>
-                <button x-show="canApproveRequests" type="button" @click="run(true)" :disabled="busy || snapshot?.running" class="ra-fbz-btn">
-                    <i class="fa-solid fa-flask text-[10px] text-amber-500"></i>
-                    <span>预演</span>
-                </button>
+            <div class="flex items-center gap-1.5 shrink-0">
                 <button x-show="canApproveRequests" type="button" @click="run(false)" :disabled="busy || snapshot?.running" class="ra-fbz-btn ra-fbz-btn--primary">
-                    <i class="fa-solid fa-play text-[9px]"></i>
-                    <span>立即同步</span>
+                    <i class="fa-solid text-[10px]" :class="busy || snapshot?.running ? 'fa-spinner fa-spin' : 'fa-shield-halved'"></i>
+                    <span x-text="busy || snapshot?.running ? '检验中...' : '检验'"></span>
                 </button>
             </div>
         </div>
 
         <p x-show="message" x-text="message" role="status"
            class="mt-2.5 px-3 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 text-xs font-medium text-indigo-700 dark:text-indigo-300"></p>
-
-        {% if is_admin %}
-        <div x-show="openPanel === 'config'" x-transition class="mt-3 pt-3 border-t border-gray-100 dark:border-white/5">
-            <form x-show="snapshot" @submit.prevent="save()" class="space-y-3 text-xs">
-                <div class="flex flex-wrap gap-2">
-                    <template x-for="toggle in toggles" :key="toggle.key">
-                        <label class="ra-channel-chip">
-                            <input type="checkbox" x-model="settings[toggle.key]" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
-                            <span x-text="toggle.label"></span>
-                        </label>
-                    </template>
-                </div>
-                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-                    <template x-for="field in fields" :key="field.key">
-                        <label class="grid gap-1">
-                            <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400" x-text="field.label"></span>
-                            <input type="number" min="1" :max="field.max" required x-model.number="settings[field.key]"
-                                   class="ra-search-input ra-input-plain font-mono font-bold">
-                        </label>
-                    </template>
-                </div>
-                <div class="flex justify-end">
-                    <button type="submit" :disabled="busy" class="ra-fbz-btn ra-fbz-btn--primary ra-btn-sm">
-                        <i class="fa-solid fa-floppy-disk text-[11px]"></i>
-                        <span>保存配置</span>
-                    </button>
-                </div>
-            </form>
-        </div>
-        {% endif %}
-
-        {% if is_admin %}
-        <div x-data="fbzOrganizer"
-             x-init="$watch(() => openPanel === 'organizer' && viewMode === 'request', open => toggleOrganizer(open))"
-             x-show="openPanel === 'organizer'"
-             x-transition
-             class="mt-3 pt-3 border-t border-gray-100 dark:border-white/5 space-y-3 text-xs">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="font-bold text-gray-900 dark:text-white">115 转存后自动触发 FBZ 整理</span>
-                <label class="ra-channel-chip" x-show="snapshot">
-                    <input type="checkbox" x-model="organizerSettings.enabled" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
-                    <span>启用自动整理</span>
-                </label>
-            </div>
-            <form x-show="snapshot" @submit.prevent="saveOrganizer()" class="space-y-3">
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <label class="grid gap-1 col-span-2">
-                        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">FBZ 整理映射</span>
-                        <select x-model="organizerSettings.mapping_id" class="ra-select w-full">
-                            <option value="">自动选择唯一已启用的 115 映射</option>
-                            <template x-if="organizerSettings.mapping_id && !mappings.some(mapping => mapping.id === organizerSettings.mapping_id)">
-                                <option :value="organizerSettings.mapping_id" :selected="true" x-text="organizerSettings.mapping_id"></option>
-                            </template>
-                            <template x-for="mapping in mappings" :key="mapping.id">
-                                <option :value="mapping.id" :selected="mapping.id === organizerSettings.mapping_id" x-text="(mapping.name || mapping.id) + ' · ' + mapping.sourceMode + (mapping.enabled ? '' : '（已停用）')"></option>
-                            </template>
-                        </select>
-                    </label>
-                    <label class="grid gap-1">
-                        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">防抖秒数（5-300）</span>
-                        <input type="number" min="5" max="300" required x-model.number="organizerSettings.debounce_seconds"
-                               class="ra-search-input ra-input-plain font-mono font-bold">
-                    </label>
-                    <label class="grid gap-1">
-                        <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">最小间隔秒数（30-3600）</span>
-                        <input type="number" min="30" max="3600" required x-model.number="organizerSettings.min_interval_seconds"
-                               class="ra-search-input ra-input-plain font-mono font-bold">
-                    </label>
-                </div>
-                <div class="flex flex-wrap items-center justify-end gap-1.5">
-                    <button type="button" @click="refreshMappings()" :disabled="organizerBusy" class="ra-fbz-btn ra-btn-sm">
-                        <i class="fa-solid fa-rotate text-[11px]"></i>
-                        <span>刷新映射</span>
-                    </button>
-                    <button type="button" @click="scanOrganizer()" :disabled="organizerBusy || organizerSettings.mapping_id !== snapshot?.config.mapping_id" class="ra-fbz-btn ra-btn-sm">
-                        <i class="fa-solid fa-bolt text-[11px] text-amber-500"></i>
-                        <span>立即触发整理</span>
-                    </button>
-                    <button type="submit" :disabled="organizerBusy" class="ra-fbz-btn ra-fbz-btn--primary ra-btn-sm">
-                        <i class="fa-solid fa-floppy-disk text-[11px]"></i>
-                        <span>保存整理配置</span>
-                    </button>
-                </div>
-            </form>
-            <dl x-show="snapshot" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
-                    <dt class="text-[11px] text-gray-400">最近入队</dt>
-                    <dd class="font-mono font-bold text-gray-800 dark:text-gray-100 mt-0.5 truncate" x-text="organizerTime(snapshot?.last_triggered_at)"></dd>
-                </div>
-                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
-                    <dt class="text-[11px] text-gray-400">最近任务 ID</dt>
-                    <dd class="font-mono font-bold text-gray-800 dark:text-gray-100 mt-0.5 break-all" x-text="snapshot?.last_job_id || '—'"></dd>
-                </div>
-                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
-                    <dt class="text-[11px] text-gray-400">最近触发来源</dt>
-                    <dd class="font-bold text-gray-800 dark:text-gray-100 mt-0.5 truncate" x-text="snapshot?.last_source || '—'"></dd>
-                </div>
-                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
-                    <dt class="text-[11px] text-gray-400">等待合并转存</dt>
-                    <dd class="font-mono font-bold text-indigo-600 dark:text-indigo-400 mt-0.5" x-text="snapshot?.pending_events ?? 0"></dd>
-                </div>
-                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
-                    <dt class="text-[11px] text-gray-400">下次触发</dt>
-                    <dd class="font-mono font-bold text-gray-800 dark:text-gray-100 mt-0.5 truncate" x-text="organizerTime(snapshot?.next_trigger_at)"></dd>
-                </div>
-                <div class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
-                    <dt class="text-[11px] text-gray-400">最近错误</dt>
-                    <dd class="font-medium text-amber-600 dark:text-amber-400 mt-0.5 truncate" :title="snapshot?.last_error || ''" x-text="snapshot?.last_error || '—'"></dd>
-                </div>
-            </dl>
-            <p x-show="organizerMessage" x-text="organizerMessage" role="status"
-               class="px-3 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 text-xs font-medium text-indigo-700 dark:text-indigo-300"></p>
-        </div>
-        {% endif %}
-
-        <div x-show="openPanel === 'history'" x-transition class="mt-3 pt-3 border-t border-gray-100 dark:border-white/5 space-y-2.5">
-            <ul class="space-y-1.5 max-h-48 overflow-auto mac-scrollbar text-xs">
-                <template x-for="(entry, idx) in snapshot?.history || []" :key="idx">
-                    <li class="px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5 text-gray-600 dark:text-gray-300 font-medium" x-text="describeRun(entry, true)"></li>
-                </template>
-                <li x-show="snapshot && !snapshot.history?.length" class="text-center py-4 text-gray-400">暂无近期同步记录</li>
-            </ul>
-            <ul x-show="snapshot?.items?.length" class="space-y-1.5 max-h-48 overflow-auto mac-scrollbar text-xs">
-                <template x-for="entry in snapshot?.items || []" :key="entry.fbz_request_id">
-                    <li class="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5">
-                        <span class="ra-tag-chip ra-tag-chip--indigo">FBZ</span>
-                        <span class="font-bold text-gray-800 dark:text-gray-100" x-text="entry.request.title"></span>
-                        <span class="text-gray-500 dark:text-gray-400" x-text="entry.request.requesterUsername"></span>
-                        <span class="ra-type-chip" x-text="fbzRequestStatusLabel(entry)"></span>
-                        <span x-show="entry.last_error" x-text="entry.last_error" class="text-amber-600 dark:text-amber-400"></span>
-                    </li>
-                </template>
-            </ul>
-        </div>
     </section>
     {% endif %}
 
@@ -461,6 +300,10 @@
                 <button type="button" @click="setRequestFilter(7)" class="ra-tab" :class="filterStatus === 7 ? 'is-active' : ''">
                     <span>待入库</span>
                     <span class="ra-tab-cnt" x-text="requestCounts['7'] || 0"></span>
+                </button>
+                <button type="button" @click="setRequestFilter(8)" class="ra-tab" :class="filterStatus === 8 ? 'is-active' : ''">
+                    <span>追更中</span>
+                    <span class="ra-tab-cnt" x-text="requestCounts['8'] || 0"></span>
                 </button>
                 <button type="button" @click="setRequestFilter(1)" class="ra-tab" :class="filterStatus === 1 ? 'is-active' : ''">
                     <span>自动下载中</span>
@@ -614,6 +457,9 @@
                                     <span x-show="item.status === 7" class="ra-status-pill ra-status-pill--waiting">
                                         <i class="fa-solid fa-box-open text-[9px]"></i>待入库
                                     </span>
+                                    <span x-show="item.status === 8" class="ra-status-pill ra-status-pill--following">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-cyan-500 animate-pulse"></span>追更中
+                                    </span>
                                     <span x-show="item.status === 1" class="ra-status-pill ra-status-pill--downloading">
                                         <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>自动下载中
                                     </span>
@@ -653,11 +499,20 @@
                                     <i class="fa-regular fa-clock text-[9px]"></i>
                                     <span x-text="item.overdue ? '超时 ' + formatWait(Math.max(0, item.wait_seconds - item.sla_hours * 3600)) : '等待 ' + formatWait(item.wait_seconds)"></span>
                                 </span>
+                                <span x-show="item.status === 8 && item.follow_info"
+                                      class="ra-tag-chip ra-tag-chip--cyan font-mono"
+                                      x-text="item.follow_info?.total_episodes ? ('已入 ' + (item.follow_info?.present_count || 0) + '/' + item.follow_info.total_episodes + ' 集') : ('已入 ' + (item.follow_info?.present_count || 0) + ' 集')"></span>
                             </div>
 
                             <!-- 紧凑状态与诊断堆栈 -->
                             <div class="ep-status-stack">
-                                <div x-show="item.auto_job && item.auto_job.status !== 'mp_subscribed' && item.status !== 2 && !(item.status === 1 && item.download_task)" class="ra-auto-box">
+                                <div x-show="item.status === 8 && item.follow_info?.last_message" class="ra-follow-box">
+                                    <div class="flex items-center gap-1.5 font-semibold min-w-0">
+                                        <i class="fa-solid fa-satellite-dish shrink-0 text-[10px]"></i>
+                                        <span x-text="item.follow_info?.last_message" class="truncate"></span>
+                                    </div>
+                                </div>
+                                <div x-show="item.auto_job && item.auto_job.status !== 'mp_subscribed' && item.status !== 2 && item.status !== 8 && !(item.status === 1 && item.download_task)" class="ra-auto-box">
                                     <div class="flex items-center gap-1.5 font-bold min-w-0">
                                         <i class="fa-solid fa-wand-magic-sparkles shrink-0 text-[10px]"></i>
                                         <span x-text="autoJobDescription(item.auto_job)" class="truncate"></span>
@@ -702,15 +557,15 @@
                     </div>
 
                     <!-- 底部工具与动作栏（单主按钮 + 轻量化辅助胶囊） -->
-                    <footer class="request-card-footer" :class="{ 'request-card-footer--compact': ![0, 1, 4, 7].includes(item.status) }">
+                    <footer class="request-card-footer" :class="{ 'request-card-footer--compact': ![0, 1, 4, 7, 8].includes(item.status) }">
                         <div class="ep-footer-left">
                             <span class="request-created-at whitespace-nowrap" x-text="formatLocalTime(item.created_at)"></span>
                             <div class="ep-footer-utils">
                                 <button type="button" @click="openTimeline(item)" class="request-action-icon" title="查看工单时间线" aria-label="查看工单时间线">
                                     <i class="fa-solid fa-clock-rotate-left text-xs"></i>
                                 </button>
-                                <template x-if="canApproveRequests && [0, 1, 4, 7].includes(item.status)">
-                                    <button type="button" @click="refreshEmbyItem(item)" title="刷新媒体库条目并检测入库情况" aria-label="刷新媒体库条目并检测入库情况" class="request-action-icon request-action-icon--sky">
+                                <template x-if="canApproveRequests && [0, 1, 4, 7, 8].includes(item.status)">
+                                    <button type="button" @click="refreshEmbyItem(item)" :title="item.status === 8 ? '立即检查连载更新并自动补缺' : '刷新媒体库条目并检测入库情况'" :aria-label="item.status === 8 ? '立即检查连载更新并自动补缺' : '刷新媒体库条目并检测入库情况'" class="request-action-icon request-action-icon--sky">
                                         <i class="fa-solid fa-arrows-rotate text-xs" :class="embyRefreshBusy[item.tmdb_id + '_' + item.season] ? 'animate-spin' : ''"></i>
                                     </button>
                                 </template>
@@ -782,6 +637,12 @@
                             <template x-if="canApproveRequests && item.status === 7">
                                 <button type="button" @click="doAction(item.tmdb_id, item.season, 'finish')" title="确认入库" aria-label="确认入库" data-action-tone="success" class="ra-act-btn ra-act-btn--solid-emerald">
                                     <i class="fa-solid fa-check text-[10px]"></i><span>确认入库</span>
+                                </button>
+                            </template>
+
+                            <template x-if="canApproveRequests && item.status === 8">
+                                <button type="button" @click="doAction(item.tmdb_id, item.season, 'finish')" title="手动结束追更并标记为已入库" aria-label="结束追更" data-action-tone="success" class="ra-act-btn ra-act-btn--emerald">
+                                    <i class="fa-solid fa-check text-[10px]"></i><span>结束追更</span>
                                 </button>
                             </template>
 
@@ -1569,6 +1430,6 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v={{ asset_version }}-multisource-20261220-v3"></script>
+<script src="/static/js/requests-admin.js?v={{ asset_version }}-20261222-v1"></script>
 <script src="/static/js/request-ai-assistant.js?v=request-ai-v1.1.2-multisource"></script>
 {% endblock %}

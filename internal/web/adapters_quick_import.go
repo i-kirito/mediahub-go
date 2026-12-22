@@ -6,6 +6,8 @@ package web
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/gateway/cloud115"
@@ -150,4 +152,55 @@ func (a *TMDBSeasonCounterAdapter) SeasonEpisodeCounts(ctx context.Context, tmdb
 		return nil, nil
 	}
 	return counts, nil
+}
+
+// TVSeasonProgress fetches TMDB series status + season episode air-date metadata
+// for ongoing-series follow tracking.
+func (a *TMDBSeasonCounterAdapter) TVSeasonProgress(ctx context.Context, tmdbID int64, season int) (*community.TVSeasonProgress, error) {
+	if a == nil || a.client == nil || !a.client.Configured() || tmdbID <= 0 {
+		return nil, nil
+	}
+	if season <= 0 {
+		season = 1
+	}
+	detail, err := a.client.GetTV(ctx, int(tmdbID))
+	if err != nil || detail == nil {
+		return nil, err
+	}
+	status := strings.TrimSpace(detail.Status)
+	isEnded := strings.EqualFold(status, "Ended") || strings.EqualFold(status, "Canceled") || strings.EqualFold(status, "Cancelled")
+	planned := 0
+	for _, s := range detail.Seasons {
+		if s.SeasonNumber == season && s.EpisodeCount > 0 {
+			planned = s.EpisodeCount
+			break
+		}
+	}
+	out := &community.TVSeasonProgress{
+		SeriesStatus:  status,
+		SeasonNumber:  season,
+		TotalEpisodes: planned,
+		IsEnded:       isEnded,
+	}
+	sd, sErr := a.client.GetTVSeason(ctx, int(tmdbID), season)
+	if sErr == nil && sd != nil && len(sd.Episodes) > 0 {
+		if len(sd.Episodes) > out.TotalEpisodes {
+			out.TotalEpisodes = len(sd.Episodes)
+		}
+		today := time.Now().Format("2006-01-02")
+		aired := make([]int, 0, len(sd.Episodes))
+		for _, ep := range sd.Episodes {
+			if ep.EpisodeNumber <= 0 {
+				continue
+			}
+			airDate := strings.TrimSpace(ep.AirDate)
+			if airDate == "" || airDate > today {
+				out.HasFutureEpisodes = true
+				continue
+			}
+			aired = append(aired, ep.EpisodeNumber)
+		}
+		out.AiredEpisodes = aired
+	}
+	return out, nil
 }

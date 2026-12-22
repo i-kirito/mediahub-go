@@ -67,6 +67,7 @@ type VirtualFolder struct {
 	CollectionType string   `json:"CollectionType"`
 	Locations      []string `json:"Locations"`
 	RefreshStatus  string   `json:"RefreshStatus"`
+	IsAdult        bool     `json:"IsAdult,omitempty"`
 }
 
 // UserPolicy holds key Emby user policy flags.
@@ -227,6 +228,8 @@ type MediaItem struct {
 	DateCreated           string            `json:"DateCreated,omitempty"`
 	RunTimeTicks          int64             `json:"RunTimeTicks,omitempty"`
 	CommunityRating       float64           `json:"CommunityRating,omitempty"`
+	OfficialRating        string            `json:"OfficialRating,omitempty"`
+	IsAdult               bool              `json:"IsAdult,omitempty"`
 	Genres                []string          `json:"Genres,omitempty"`
 	ProductionLocations   []string          `json:"ProductionLocations,omitempty"`
 	Overview              string            `json:"Overview,omitempty"`

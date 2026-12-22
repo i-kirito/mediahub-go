@@ -793,16 +793,11 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	pageReq.AddCookie(adminCookie)
 	page := httptest.NewRecorder()
 	mainHandler.ServeHTTP(page, pageReq)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "115 转存后自动触发 FBZ 整理") {
-		t.Fatalf("admin organizer settings did not render: %d", page.Code)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "FBZ 求片自动联动") {
+		t.Fatalf("admin FBZ auto-sync bar did not render: %d", page.Code)
 	}
-	for _, option := range []string{
-		`<option :value="organizerSettings.mapping_id" :selected="true"`,
-		`<option :value="mapping.id" :selected="mapping.id === organizerSettings.mapping_id"`,
-	} {
-		if !strings.Contains(page.Body.String(), option) {
-			t.Errorf("admin organizer mapping option missing selection binding: %s", option)
-		}
+	if !strings.Contains(page.Body.String(), "'检验'") {
+		t.Errorf("admin FBZ auto-sync bar missing verify button")
 	}
 
 	// ---- 3. Portal (:10308) physical isolation + user portal routes ----

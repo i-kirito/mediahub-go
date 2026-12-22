@@ -616,6 +616,11 @@ func (a *EmbyAnalyticsAdapter) GetRecentlyAdded(ctx context.Context, limit int) 
 			SeriesPrimaryImageTag: strings.TrimSpace(it.SeriesPrimaryImageTag),
 			Overview:              it.Overview,
 			TmdbID:                tmdbID,
+			IsAdult:               it.IsAdult,
+			OfficialRating:        strings.TrimSpace(it.OfficialRating),
+			Path:                  strings.TrimSpace(it.Path),
+			LibraryID:             strings.TrimSpace(it.ParentID),
+			Genres:                append([]string(nil), it.Genres...),
 		})
 	}
 	return out, nil

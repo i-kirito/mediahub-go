@@ -51,11 +51,11 @@ func (s *Service) LatestMedia(ctx context.Context, limit int) ([]LegacyLatestMed
 // TopPlayed returns all-time most-played items filtered by category ("movie" or "episode")
 // for the community portal rankings.
 func (s *Service) TopPlayed(ctx context.Context, category string, limit int) ([]TopItemStat, error) {
-	limit = clampInt(limit, 10, 1, 50)
+	limit = clampInt(limit, 10, 1, 100)
 	if s.playback == nil {
 		return []TopItemStat{}, nil
 	}
-	items, err := s.playback.GetTopMovies(ctx, 0, 200)
+	items, err := s.playback.GetTopMovies(ctx, 0, 500)
 	if err != nil {
 		return nil, err
 	}
@@ -63,6 +63,9 @@ func (s *Service) TopPlayed(ctx context.Context, category string, limit int) ([]
 	merged := make(map[string]int, len(items))
 	out := make([]TopItemStat, 0, limit)
 	for _, it := range items {
+		if IsAdultTitleOrCode(it.ItemName) {
+			continue
+		}
 		switch want {
 		case "movie":
 			if !strings.EqualFold(it.ItemType, "Movie") {

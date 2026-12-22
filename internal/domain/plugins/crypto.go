@@ -170,7 +170,12 @@ func sanitizeConfigMap(storedCfg map[string]any, c secretCipher) map[string]any 
 			continue
 		}
 		if raw, ok := v.(string); ok && strings.EqualFold(k, "proxy") {
-			out[k] = maskProxyURL(raw)
+			plain, decrypted := c.decrypt(raw)
+			if !decrypted {
+				out[k] = "****"
+			} else {
+				out[k] = maskProxyURL(plain)
+			}
 			continue
 		}
 		if isSensitiveField(k) {
@@ -234,15 +239,31 @@ func mergeAndEncryptConfigMap(existing, incoming map[string]any, c secretCipher)
 			continue
 		}
 		if raw, ok := v.(string); ok && lk == "proxy" {
-			if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.User != nil {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				merged[k] = ""
+				continue
+			}
+			previousStored, _ := merged[k].(string)
+			previousPlain, _ := c.decrypt(previousStored)
+			if u, err := url.Parse(trimmed); err == nil && u.User != nil {
 				if pass, _ := u.User.Password(); pass == "****" {
-					previous, _ := merged[k].(string)
-					if previous != "" && maskProxyURL(previous) == u.String() {
+					if previousPlain != "" && maskProxyURL(previousPlain) == u.String() {
 						continue
 					}
 					return nil, fmt.Errorf("%w: changing a proxy address requires its password", ErrInvalidArgument)
 				}
+				if _, hasPass := u.User.Password(); hasPass && c.hasKey {
+					enc, err := c.encrypt(trimmed)
+					if err != nil {
+						return nil, err
+					}
+					merged[k] = enc
+					continue
+				}
 			}
+			merged[k] = trimmed
+			continue
 		}
 		if isSensitiveField(k) {
 			if clearAll {

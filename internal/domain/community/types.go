@@ -18,6 +18,7 @@ const (
 	RequestStatusApproved  = 1
 	RequestStatusCompleted = 2
 	RequestStatusRejected  = 3
+	RequestStatusFollowing = 8
 )
 
 const (
@@ -74,6 +75,8 @@ func RequestStatusLabel(status int) string {
 		return "manual"
 	case 7:
 		return "waiting_library"
+	case RequestStatusFollowing:
+		return "following"
 	default:
 		return "unknown"
 	}
@@ -82,12 +85,12 @@ func RequestStatusLabel(status int) string {
 func parseRequestStatus(raw any) (int, bool) {
 	switch v := raw.(type) {
 	case int:
-		if v >= 0 && v <= 7 {
+		if v >= 0 && v <= RequestStatusFollowing {
 			return v, true
 		}
 	case float64:
 		iv := int(v)
-		if float64(iv) == v && iv >= 0 && iv <= 7 {
+		if float64(iv) == v && iv >= 0 && iv <= RequestStatusFollowing {
 			return iv, true
 		}
 	case string:
@@ -104,6 +107,8 @@ func parseRequestStatus(raw any) (int, bool) {
 			return 4, true
 		case "7", "waiting_library", "waiting", "hdhive_done":
 			return 7, true
+		case "8", "following", "airing", "ongoing":
+			return RequestStatusFollowing, true
 		}
 	}
 	return 0, false
@@ -193,8 +198,21 @@ type FBZRequestBadge struct {
 	RejectReason string `json:"reject_reason,omitempty"`
 }
 
+type RequestFollowInfo struct {
+	PresentCount    int    `json:"present_count"`
+	TotalEpisodes   int    `json:"total_episodes"`
+	AiredCount      int    `json:"aired_count"`
+	MissingAired    []int  `json:"missing_aired,omitempty"`
+	SeriesStatus    string `json:"series_status,omitempty"`
+	LastCheckedAt   string `json:"last_checked_at,omitempty"`
+	LastDispatched  string `json:"last_dispatched_at,omitempty"`
+	LastProvider    string `json:"last_provider,omitempty"`
+	LastMessage     string `json:"last_message,omitempty"`
+}
+
 type MediaRequest struct {
 	FBZRequests     []FBZRequestBadge   `json:"fbz_requests,omitempty"`
+	FollowInfo      *RequestFollowInfo  `json:"follow_info,omitempty"`
 	ID              int64               `json:"id"`
 	TMDBID          int64               `json:"tmdb_id"`
 	MediaType       string              `json:"media_type"`

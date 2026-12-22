@@ -50,7 +50,7 @@ func hhkanConfigInt(cfg map[string]any, key string, fallback int) int {
 func hhkanConfigBool(value any, fallback bool) bool {
 	switch v := value.(type) {
 	case nil:
-		return false
+		return fallback
 	case bool:
 		return v
 	case string:
@@ -69,7 +69,14 @@ func hhkanConfigBool(value any, fallback bool) bool {
 }
 
 func hhkanOfflineDryRun(cfg map[string]any) bool {
-	return cfg == nil || hhkanConfigBool(cfg["offline_dry_run"], true)
+	if cfg == nil {
+		return true
+	}
+	val, exists := cfg["offline_dry_run"]
+	if !exists {
+		return false
+	}
+	return hhkanConfigBool(val, true)
 }
 
 func (s *Service) hhkanDefaultLimit(ctx context.Context) int {

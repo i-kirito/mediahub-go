@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -218,5 +219,91 @@ func TestPortalDashboardAndExploreSources(t *testing.T) {
 		if it.ItemType != "Episode" {
 			t.Fatalf("episode filter leaked %+v", it)
 		}
+	}
+}
+
+type adultTopPlaybackStub struct {
+	items []TopItemStat
+}
+
+func (s adultTopPlaybackStub) GetPlaybackTotals(context.Context, time.Time) (PlaybackTotals, error) {
+	return PlaybackTotals{}, nil
+}
+func (s adultTopPlaybackStub) GetPlaybackTrend(context.Context, int) ([]TrendPoint, error) {
+	return nil, nil
+}
+func (s adultTopPlaybackStub) GetTopMovies(_ context.Context, _ int, limit int) ([]TopItemStat, error) {
+	if limit > 0 && len(s.items) > limit {
+		return s.items[:limit], nil
+	}
+	return s.items, nil
+}
+func (s adultTopPlaybackStub) GetTopUsers(context.Context, int, int) ([]TopUserStat, error) {
+	return nil, nil
+}
+func (s adultTopPlaybackStub) GetClientStats(context.Context, int, int) ([]ClientStat, error) {
+	return nil, nil
+}
+func (s adultTopPlaybackStub) GetRecentHistory(context.Context, int, int, string, string) ([]PlaybackHistoryItem, int, error) {
+	return nil, 0, nil
+}
+
+func TestIsAdultTitleOrCode(t *testing.T) {
+	blocked := []string{
+		"Jinricp 2024-02-19 01_第一季剪辑1080P60帧",
+		"SOE-988 秘密捜査官の女 巨乳スパイを呑み込む淫虐の罠",
+		"SONE-308 タイトル",
+		"MIAB-043",
+		"SSIS-001",
+		"FC2-PPV-1234567",
+		"fc2 ppv 98765",
+		"Cospuri Special",
+		"玉蒲团之偷情宝鉴",
+		"蜜桃成熟时",
+		"满清十大酷刑",
+	}
+	for _, title := range blocked {
+		if !IsAdultTitleOrCode(title) {
+			t.Errorf("expected IsAdultTitleOrCode(%q) == true", title)
+		}
+	}
+
+	allowed := []string{
+		"老江湖",
+		"F1：狂飙飞车",
+		"仙逆剧场版：弑仙之战",
+		"X2",
+		"AK-47",
+		"黑袍纠察队 - s05e07 - 第 7 集",
+		"有兽焉 - s01e35 - 第 35 集",
+		"Spider-Man",
+		"EVA-01",
+	}
+	for _, title := range allowed {
+		if IsAdultTitleOrCode(title) {
+			t.Errorf("expected IsAdultTitleOrCode(%q) == false", title)
+		}
+	}
+}
+
+func TestTopPlayedFiltersAdultTitlesAndAllowsLimit100(t *testing.T) {
+	stub := adultTopPlaybackStub{
+		items: []TopItemStat{
+			{ItemID: "2181468", ItemName: "Jinricp 2024-02-19 01_第一季剪辑1080P60帧", ItemType: "Movie", PlayCount: 40},
+			{ItemID: "1748496", ItemName: "老江湖", ItemType: "Movie", PlayCount: 24},
+			{ItemID: "547259", ItemName: "F1：狂飙飞车", ItemType: "Movie", PlayCount: 17},
+			{ItemID: "1118168", ItemName: "SOE-988 秘密捜査官の女 巨乳スパイを呑み込む淫虐の罠", ItemType: "Movie", PlayCount: 17},
+		},
+	}
+	svc := NewService(WithPlaybackReader(stub))
+	got, err := svc.TopPlayed(httptest.NewRequest(http.MethodGet, "/", nil).Context(), "movie", 100)
+	if err != nil {
+		t.Fatalf("TopPlayed: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 clean movies, got %+v", got)
+	}
+	if got[0].ItemName != "老江湖" || got[1].ItemName != "F1：狂飙飞车" {
+		t.Fatalf("unexpected clean movie order: %+v", got)
 	}
 }

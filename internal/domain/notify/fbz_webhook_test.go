@@ -411,3 +411,34 @@ func waitForFBZBatchPhoto(t *testing.T, tg *recordingTGClient) {
 	}
 	t.Fatalf("timed out waiting for flushed FBZ digest batch photo")
 }
+
+func TestFBZWebhookHostingRequestDispatchesWithoutChannelNoise(t *testing.T) {
+	body := fbZPayload(EventFBZRequestCreated, map[string]any{
+		"requestId": "3bc66b41-3392-4c3c-92a6-b1c89149a305",
+		"tmdbId":    279405,
+		"title":     "心诉",
+	})
+	svc, tg := newFBZTestService(t, 30*time.Millisecond)
+	var gotEvent, gotReqID, gotTitle string
+	var gotTMDB int64
+	svc.AttachFBZRequestEvent(func(evType, reqID string, tmdbID int64, title string) {
+		gotEvent, gotReqID, gotTMDB, gotTitle = evType, reqID, tmdbID, title
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhook", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	svc.handleWebhookHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotEvent != EventFBZRequestCreated || gotReqID != "3bc66b41-3392-4c3c-92a6-b1c89149a305" || gotTMDB != 279405 || gotTitle != "心诉" {
+		t.Fatalf("callback got (%q, %q, %d, %q)", gotEvent, gotReqID, gotTMDB, gotTitle)
+	}
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	if len(tg.messages) != 0 || len(tg.photos) != 0 {
+		t.Fatalf("expected zero TG channel spam for hosting.request webhook, got msgs=%d photos=%d", len(tg.messages), len(tg.photos))
+	}
+}

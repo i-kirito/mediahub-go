@@ -578,6 +578,10 @@ func (h *proxyPWAHandler) handleProxySmartImage(w http.ResponseWriter, r *http.R
 		imgType = "Primary"
 	}
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if isAdultTitleOrCode(name) {
+		http.NotFound(w, r)
+		return
+	}
 	render := parseImageRenderParams(r)
 	rel := fmt.Sprintf("/Items/%s/Images/%s%s", url.PathEscape(itemID), imgType, render.query)
 	if h.proxyEmbyImage(w, r, "smart:"+itemID+":"+imgType+render.cache, rel) {
@@ -603,8 +607,11 @@ const smartTitleCacheTTL = 6 * time.Hour
 // Emby queries are bounded so a ranking page with dozens of posters cannot
 // saturate the aggregator (which used to make every poster time out to a logo).
 func (h *proxyPWAHandler) trySmartImageFallback(w http.ResponseWriter, r *http.Request, itemID, imgType, name string, render imageRenderParams) bool {
+	if isAdultTitleOrCode(name) {
+		return false
+	}
 	cleanName := smartTitleKey(name)
-	if cleanName == "" {
+	if cleanName == "" || isAdultTitleOrCode(cleanName) {
 		return false
 	}
 
@@ -626,6 +633,9 @@ func (h *proxyPWAHandler) trySmartImageFallback(w http.ResponseWriter, r *http.R
 		resp, err := h.deps.TMDB.SearchMulti(ctx, cleanName, 1)
 		if err == nil && resp != nil {
 			for _, res := range resp.Results {
+				if isAdultTitleOrCode(res.DisplayTitle()) {
+					continue
+				}
 				path := strings.TrimSpace(res.PosterPath)
 				if strings.EqualFold(imgType, "Backdrop") && strings.TrimSpace(res.BackdropPath) != "" {
 					path = strings.TrimSpace(res.BackdropPath)
@@ -687,14 +697,19 @@ func (h *proxyPWAHandler) resolveSmartTarget(ctx context.Context, cleanName stri
 		return "", false
 	}
 
+	adultParents := defaultAdultParentIDs()
 	items, err := h.deps.Emby.QueryItems(ctx, emby.ItemQueryOptions{
 		SearchTerm:   cleanName,
 		IncludeTypes: []string{"Series", "Movie"},
 		Recursive:    true,
 		Limit:        3,
+		Fields:       "Path,ParentId,OfficialRating,Genres,IsAdult,SeriesId,SeriesName",
 	})
 	if err == nil {
 		for _, it := range items {
+			if isAdultEmbyItem(it, adultParents) {
+				continue
+			}
 			if id := strings.TrimSpace(it.ID); id != "" && safeEmbyIDRe.MatchString(id) {
 				return id, true
 			}
@@ -706,12 +721,15 @@ func (h *proxyPWAHandler) resolveSmartTarget(ctx context.Context, cleanName stri
 		IncludeTypes: []string{"Episode"},
 		Recursive:    true,
 		Limit:        5,
-		Fields:       "SeriesId,ParentId,Type,Name",
+		Fields:       "SeriesId,ParentId,Type,Name,SeriesName,Path,OfficialRating,Genres,IsAdult",
 	})
 	if err != nil {
 		return "", false
 	}
 	for _, it := range items {
+		if isAdultEmbyItem(it, adultParents) {
+			continue
+		}
 		targetID := strings.TrimSpace(it.SeriesID)
 		if targetID == "" {
 			targetID = strings.TrimSpace(it.ParentID)

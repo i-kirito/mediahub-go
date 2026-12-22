@@ -97,6 +97,12 @@ func TestHHKanConfigValueTypes(t *testing.T) {
 			t.Errorf("true flag rejected for %T(%v)", value, value)
 		}
 	}
+	if !hhkanOfflineDryRun(map[string]any{"offline_dry_run": nil}) {
+		t.Errorf("explicit nil offline_dry_run must fail closed")
+	}
+	if hhkanOfflineDryRun(map[string]any{}) {
+		t.Errorf("missing offline_dry_run key should default to false")
+	}
 }
 
 func TestHHKanOfflineDryRunFailsClosed(t *testing.T) {

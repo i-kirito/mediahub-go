@@ -200,6 +200,7 @@ type RuntimeBotConfigUpdate struct {
 // and chi HTTP endpoints.
 type Service struct {
 	fbzRequestLibraryAdded func(string, int64, string)
+	fbzRequestEvent        func(string, string, int64, string)
 	gapEpisodeAdded        func(context.Context, string, int, int) error
 	cfgMu                  sync.RWMutex
 	cfg                    Config
@@ -798,6 +799,22 @@ func (s *Service) handleEvent(ctx context.Context, ev *Event, arrivals map[fbzAr
 	}
 
 	switch ev.EventType {
+	case EventFBZRequestCreated, EventFBZRequestApproved, EventFBZRequestFulfilled, EventFBZRequestRejected:
+		s.cfgMu.RLock()
+		cb, dryRun := s.fbzRequestEvent, s.cfg.DryRun
+		s.cfgMu.RUnlock()
+		title := strings.TrimSpace(firstNonEmpty(ev.ItemName, ev.Title))
+		if cb != nil && !dryRun {
+			cb(ev.EventType, strings.TrimSpace(ev.ItemID), max(0, ev.TMDBID), title)
+		}
+		return DispatchResult{
+			Outcome: OutcomeSent,
+			Reason:  "fbz_request_webhook_dispatched",
+			Event:   ev.EventType,
+			Title:   title,
+			DryRun:  dryRun,
+		}
+
 	case EventLibraryNew:
 		if ev.Source == SourceEmby {
 			s.queueFBZLibraryArrival(ev, arrivals)
@@ -2060,6 +2077,14 @@ func (s *Service) AttachFBZRequestLibraryAdded(fn func(string, int64, string)) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	s.fbzRequestLibraryAdded = fn
+}
+
+// AttachFBZRequestEvent registers a real-time callback invoked when FBZ pushes
+// hosting.request.* webhooks (created/approved/fulfilled/rejected).
+func (s *Service) AttachFBZRequestEvent(fn func(string, string, int64, string)) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	s.fbzRequestEvent = fn
 }
 
 type fbzArrivalKey struct {

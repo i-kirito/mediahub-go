@@ -20,6 +20,20 @@ func (s *Service) completeRequestInLibrary(ctx context.Context, req MediaRequest
 		return false
 	}
 
+	// Keep ongoing/airing TV requests in RequestStatusFollowing (8) instead of
+	// closing to completed (2) when the current season still has unaired or missing episodes.
+	if strings.EqualFold(req.MediaType, "tv") && s.transitionRequestToFollowingIfOngoing(ctx, req, source) {
+		if s.fbzSync.client != nil && !s.fbzDryRun(ctx) && s.hasOwnedFBZRequest(ctx, &req) {
+			_, _ = s.adminUpdateRequestStatus(ctx, fmt.Sprintf("%d:%d", req.TMDBID, req.Season), UpdateRequestStatusInput{
+				Status:       RequestStatusCompleted,
+				AssigneeName: "入库检测",
+			})
+			// Re-assert following state after mirroring single-batch FBZ fulfillment.
+			s.maybeKeepTVRequestFollowing(ctx, req.TMDBID, req.Season, req.Title, source)
+		}
+		return true
+	}
+
 	nowStr := formatSQLiteTime(s.nowFn())
 	s.store.writeMu.Lock()
 	res, err := s.store.writer.ExecContext(ctx,
@@ -84,6 +98,30 @@ func (s *Service) completeRequestInLibrary(ctx context.Context, req MediaRequest
 	return true
 }
 
+// hasUnmetFBZScope prevents episode-targeted or multi-season FBZ native requests
+// from being prematurely marked completed by a season-level LookupByTMDB check.
+func (s *Service) hasUnmetFBZScope(ctx context.Context, req MediaRequest) bool {
+	if s == nil || s.fbzSync.client == nil || !s.store.hasSQL() || req.TMDBID <= 0 {
+		return false
+	}
+	states, err := s.readFBZRequests(ctx,
+		"WHERE tmdb_id=? AND ticket_season=? AND "+fbzOwnedTicket+" AND fbz_status NOT IN ('fulfilled','rejected','cancelled')",
+		req.TMDBID, req.Season)
+	if err != nil || len(states) == 0 {
+		return false
+	}
+	for _, st := range states {
+		if len(st.Request.EpisodeTargets) == 0 && len(st.Request.SeasonNumbers) <= 1 {
+			continue
+		}
+		missing, mErr := s.fbzSync.client.FBZRequestMissingSeasons(ctx, st.Request)
+		if mErr != nil || len(missing) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // reconcileLibraryArrivalRequests checks active media_requests matching an
 // incoming library.new webhook event and marks confirmed arrivals as completed.
 func (s *Service) reconcileLibraryArrivalRequests(ctx context.Context, mediaType string, tmdbID int64, title string) int {
@@ -103,7 +141,7 @@ func (s *Service) reconcileLibraryArrivalRequests(ctx context.Context, mediaType
 		SELECT tmdb_id, season, COALESCE(media_type,''), COALESCE(title,''), COALESCE(status,0),
 		       COALESCE(requested_by,''), COALESCE(requested_by_name,'')
 		FROM media_requests
-		WHERE status IN (0, 1, 4, 7)
+		WHERE status IN (0, 1, 4, 7, 8)
 		  AND (? = '' OR LOWER(COALESCE(media_type,'')) = ?)
 		  AND ((? > 0 AND tmdb_id = ?) OR (? = 0 AND LOWER(COALESCE(title,'')) = LOWER(?)))
 		LIMIT 20`, mt, mt, tmdbID, tmdbID, tmdbID, title)
@@ -124,8 +162,17 @@ func (s *Service) reconcileLibraryArrivalRequests(ctx context.Context, mediaType
 		if ctx.Err() != nil {
 			break
 		}
+		if req.Status == RequestStatusFollowing {
+			if s.processFollowingRequest(ctx, req, true) {
+				completed++
+			}
+			continue
+		}
 		link, lErr := s.emby.LookupByTMDB(ctx, req.MediaType, req.TMDBID, req.Season)
 		if lErr != nil || link == nil || !link.Exists {
+			continue
+		}
+		if s.hasUnmetFBZScope(ctx, req) {
 			continue
 		}
 		if s.completeRequestInLibrary(ctx, req, link, "library_webhook") {
@@ -171,6 +218,9 @@ func (s *Service) reconcileActiveRequestsWithLibrary(ctx context.Context) int {
 		}
 		link, lErr := s.emby.LookupByTMDB(ctx, req.MediaType, req.TMDBID, req.Season)
 		if lErr != nil || link == nil || !link.Exists {
+			continue
+		}
+		if s.hasUnmetFBZScope(ctx, req) {
 			continue
 		}
 		if s.completeRequestInLibrary(ctx, req, link, "library_sweep") {
