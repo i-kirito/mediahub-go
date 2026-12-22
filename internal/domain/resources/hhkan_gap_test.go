@@ -2,6 +2,7 @@ package resources
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -355,6 +356,56 @@ func TestHHKanSourceTypeRequiresKnownEpisodicCategory(t *testing.T) {
 		meta := HHKanCardMetadata{Title: q.Title, Year: "2025", Type: "剧集", SourceType: sourceType, Episodes: "第1集"}
 		if _, got := q.MatchCard(meta); got != HHKanCardSkippedType {
 			t.Errorf("accepted non-series source type %q: %v", sourceType, got)
+		}
+	}
+}
+
+func TestHHKanPublisherPrefixInLinkNames(t *testing.T) {
+	const publisher = "【高清剧集网发布 www.BPHDTV.com】"
+	const body = "牧神记.年番1[第76集][国语配音+中文字幕].Tales.of.Herding.Gods.S01.2024.1080p.WEB-DL.H264.AAC-BlackTV"
+	const dn = publisher + body
+	q := HHKanGapQuery{Title: "牧神记", Year: 2024, Season: 1}
+	card, match := q.MatchCard(HHKanCardMetadata{Title: "牧神记", Type: "动漫", Year: "2024"})
+	if match != HHKanCardMatched {
+		t.Fatalf("valid card rejected: %v", match)
+	}
+	release, ok := card.ParseRelease(dn)
+	if !ok || release.Season != 1 || !slices.Equal(release.Episodes, []int{76}) {
+		t.Fatalf("valid publisher prefix prevented episode match: %+v", release)
+	}
+
+	magnet := "magnet:?xt=urn:btih:" + strings.Repeat("f", 40) + "&dn="
+	for _, name := range []string{dn, "[www.example.com]" + body, "[高清影视之家发布 www.example.com]" + body,
+		"【高清影视之家发布】" + body, "【字幕库字幕组】" + body} {
+		if !release.MatchesLinkName(q, magnet+url.QueryEscape(name)) {
+			t.Errorf("valid publisher link name rejected: %q", name)
+		}
+		ed2k := "ed2k://|file|" + url.PathEscape(name) + "|512|" + strings.Repeat("a", 32) + "|/"
+		if !release.MatchesLinkName(q, ed2k) {
+			t.Errorf("valid publisher ED2K name rejected: %q", name)
+		}
+	}
+
+	for _, name := range []string{
+		strings.Replace(dn, "牧神记", "另一剧", 1),
+		strings.Replace(dn, ".S01.", ".S02.", 1),
+		dn + ".sample",
+		dn + ".样片",
+		dn + ".全10集",
+		strings.Replace(dn, "第76集", "第77集", 1),
+		publisher + "[全集] · " + body,
+		publisher + "[第75集] · " + body,
+		publisher + "S01E76.mkv",
+		"【第76集发布 www.BPHDTV.com】" + body,
+		"【全10集发布 www.BPHDTV.com】" + body,
+		"【样片发布 www.BPHDTV.com】" + body,
+		"【S02E76发布 www.BPHDTV.com】" + body,
+		"【某影视站】" + body,
+		"[【www.BPHDTV.com]" + body,
+		"另一剧" + dn,
+	} {
+		if release.MatchesLinkName(q, magnet+url.QueryEscape(name)) {
+			t.Errorf("unsafe publisher link name accepted: %q", name)
 		}
 	}
 }

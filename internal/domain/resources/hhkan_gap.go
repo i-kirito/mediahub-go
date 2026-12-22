@@ -76,11 +76,13 @@ var (
 	hhkanCardSeason     = regexp.MustCompile(`(?i)(?:[ ._\-]+S([0-9]{1,2})|[ ._\-]*Season[ ._\-]+([0-9]{1,2})|\s*第\s*([0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*季)$`)
 	hhkanYear           = regexp.MustCompile(`(?:[ ._\-]+((?:19|20)[0-9]{2})|\s*[(（\[【]((?:19|20)[0-9]{2})[)）\]】])$`)
 	hhkanEpisode        = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._\-]*E([0-9]{1,3})(?:\s*[-–—~～]\s*E?([0-9]{1,3}))?|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})(?:\s*[-–—~～]\s*(?:第\s*)?([0-9]{1,3}))?\s*集`)
-	hhkanExtra          = regexp.MustCompile(`(?i)预告|花絮|幕后|彩蛋|特辑|电影|剧场版|番外|(?:^|[^0-9a-z])(?:teaser|trailer|sample|featurette|extras?|movie|specials?)(?:$|[^0-9a-z])`)
+	hhkanExtra          = regexp.MustCompile(`(?i)预告|样片|花絮|幕后|彩蛋|特辑|电影|剧场版|番外|(?:^|[^0-9a-z])(?:teaser|trailer|sample|featurette|extras?|movie|specials?)(?:$|[^0-9a-z])`)
 	hhkanTail           = regexp.MustCompile(`(?i)^(?:$|[\s._(\[（【-])`)
 	hhkanMoreEpisodes   = regexp.MustCompile(`(?i)^\s*[-–—~～+&,，/、]|(?:^|[^0-9a-z])[SE][0-9]+(?:$|[^0-9a-z])|第\s*(?:[0-9]+|[一二三四五六七八九十]+)\s*[季集]|(?:^|[^0-9a-z])season[ ._\-]+[0-9]+(?:$|[^0-9a-z])|全\s*[0-9]*\s*集|全集|合集|(?:^|[^0-9a-z])complete(?:$|[^0-9a-z])`)
 	hhkanChineseEpisode = regexp.MustCompile(`第\s*([0-9]{1,3})(?:\s*[-–—~～]\s*(?:第\s*)?([0-9]{1,3}))?\s*集`)
 	hhkanDisplayPrefix  = regexp.MustCompile(`^\[(?:连载分集|全集|第\s*[0-9]{1,3}(?:\s*[-–—~～]\s*[0-9]{1,3})?\s*集)\]\s*·\s*`)
+	hhkanPublisherHost  = regexp.MustCompile(`(?i)^www\.(?:[a-z0-9]+(?:-[a-z0-9]+)*\.)+[a-z]{2,16}$`)
+	hhkanPublisherLabel = regexp.MustCompile(`(?i)^[\p{L}\p{N}][\p{L}\p{N}_-]*(?:发布|字幕组)(?:[\s:：]+(?:https?://)?(?:[a-z0-9]+(?:-[a-z0-9]+)*\.)+[a-z]{2,16}/?)?$`)
 	hhkanReleaseEdition = regexp.MustCompile(`(?:[ ._\-]+年番[0-9]{1,2}|\s*\[60帧率版本\])$`)
 	hhkanSeasonToken    = regexp.MustCompile(`(?i)S[0-9]+`)
 	hhkanYearToken      = regexp.MustCompile(`(?:19|20)[0-9]{2}`)
@@ -296,6 +298,7 @@ func hhkanYearsAgree(years ...int) bool {
 // ParseRelease requires explicit episode bounds, including for season packs.
 // The only inferred season comes from a VOD card already matched to the target season.
 func (c HHKanGapCard) ParseRelease(name string) (HHKanGapRelease, bool) {
+	name = stripHHKanPublisherPrefix(name)
 	prefix := hhkanDisplayPrefix.FindString(name)
 	name = strings.TrimPrefix(name, prefix)
 	// A whole-series display label conflicts with a bounded episode file.
@@ -388,6 +391,23 @@ func (c HHKanGapCard) ParseRelease(name string) (HHKanGapRelease, bool) {
 		episodes = append(episodes, ep)
 	}
 	return HHKanGapRelease{Season: season, Episodes: episodes, Year: max(c.year, releaseYear), cardSeason: c.Season}, true
+}
+
+func stripHHKanPublisherPrefix(name string) string {
+	prefix, suffix := "[", "]"
+	switch {
+	case strings.HasPrefix(name, "【"):
+		prefix, suffix = "【", "】"
+	case !strings.HasPrefix(name, "["):
+		return name
+	}
+	label, rest, ok := strings.Cut(strings.TrimPrefix(name, prefix), suffix)
+	if !ok || label == "" || len(label) > 160 || hhkanExtra.MatchString(label) ||
+		hhkanMoreEpisodes.MatchString(label) || hhkanEpisode.MatchString(label) ||
+		(!hhkanPublisherHost.MatchString(label) && !hhkanPublisherLabel.MatchString(label)) {
+		return name
+	}
+	return strings.TrimSpace(rest)
 }
 
 func (q HHKanGapQuery) matchesReleaseTitle(base string) bool {
