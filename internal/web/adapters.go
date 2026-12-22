@@ -1300,6 +1300,7 @@ func (a *EmbyLibraryAdapter) ListItems(ctx context.Context, query library.EmbyIt
 		ParentID:     query.ParentID,
 		SeriesID:     query.SeriesID,
 		IncludeTypes: query.IncludeTypes,
+		Fields:       query.Fields,
 		Recursive:    query.Recursive,
 		StartIndex:   query.StartIndex,
 		Limit:        query.Limit,

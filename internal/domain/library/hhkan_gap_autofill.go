@@ -17,17 +17,18 @@ const (
 )
 
 type hhkanGapRun struct {
-	search       resources.HHKanGapSearch
-	indexed      bool
-	titles       map[string]EmbyMediaItem
-	ambiguous    map[string]bool
-	seriesID     string
-	searchBudget time.Duration
-	catalog      resources.HHKanGapCatalog
-	catalogErr   error
-	probes       int
-	submissions  int
-	stopped      bool
+	search        resources.HHKanGapSearch
+	indexed       bool
+	titles        map[string]EmbyMediaItem
+	ambiguous     map[string]bool
+	seriesID      string
+	searchBudget  time.Duration
+	catalog       resources.HHKanGapCatalog
+	catalogSeason int
+	catalogErr    error
+	probes        int
+	submissions   int
+	stopped       bool
 }
 
 func (s *Service) AttachHHKanGapSource(source func(context.Context) (resources.HHKanGapSearch, error),
@@ -81,17 +82,21 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 	if !h.indexed {
 		h.indexed = true
 		checkCtx, cancel := context.WithTimeout(ctx, hhkanGapSearchTimeout)
-		err := s.forEachEmbyItemPage(checkCtx, EmbyItemQuery{IncludeTypes: []string{"Series"}, Recursive: true},
+		err := s.forEachEmbyItemPage(checkCtx, EmbyItemQuery{IncludeTypes: []string{"Series"}, Fields: "OriginalTitle,ProductionYear", Recursive: true},
 			func(page []EmbyMediaItem) error {
 				for _, item := range page {
 					if !strings.EqualFold(item.Type, "Series") || item.ID == "" {
 						continue
 					}
-					key := resources.HHKanTitleKey(item.Name)
-					if other, ok := h.titles[key]; ok && other.ID != item.ID {
-						h.ambiguous[key] = true
+					for _, key := range []string{resources.HHKanTitleKey(item.Name), resources.TGTitleKey(item.OriginalTitle)} {
+						if key == "" {
+							continue
+						}
+						if other, ok := h.titles[key]; ok && other.ID != item.ID {
+							h.ambiguous[key] = true
+						}
+						h.titles[key] = item
 					}
-					h.titles[key] = item
 				}
 				return nil
 			})
@@ -106,11 +111,26 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 		return resources.NoMatch, nil
 	}
 
+	originalTitle := item.OriginalTitle
+	if h.ambiguous[resources.TGTitleKey(originalTitle)] {
+		originalTitle = ""
+	}
+	query := resources.HHKanGapQuery{Title: q.Title, OriginalTitle: originalTitle, Year: item.ProductionYear, Season: q.Season}
 	if h.seriesID != q.SeriesID {
-		h.seriesID, h.probes, h.searchBudget = q.SeriesID, 0, hhkanGapSearchTimeout
+		h.seriesID, h.catalogSeason, h.probes, h.searchBudget = q.SeriesID, 0, 0, hhkanGapSearchTimeout
+	}
+	if h.catalogSeason != q.Season {
+		if h.catalog.ProbeMax > 0 && h.probes >= h.catalog.ProbeMax && h.catalogSeason != 0 {
+			return resources.NoMatch, nil
+		}
 		searchCtx, cancel := context.WithTimeout(ctx, h.searchBudget)
+		if err := searchCtx.Err(); err != nil {
+			cancel()
+			return resources.Reason(err), ctx.Err()
+		}
+		h.catalogSeason = q.Season
 		start := time.Now()
-		h.catalog, h.catalogErr = h.search(searchCtx, q.Title, item.ProductionYear)
+		h.catalog, h.catalogErr = h.search(searchCtx, query)
 		h.searchBudget -= time.Since(start)
 		cancel()
 		// Keep the source order for equally precise releases, but always try singles first.
@@ -147,8 +167,8 @@ func (s *Service) fillHHKanGap(ctx context.Context, cfg gapAutoFillConfig, run *
 		}
 		link = strings.TrimSpace(link)
 		key := resources.HHKanOfflineKey(link)
-		if key == "" || markKeys[key] || (name != "" && !release.MatchesDetail(q.Title, name)) ||
-			!release.MatchesLinkName(q.Title, link) {
+		if key == "" || markKeys[key] || (name != "" && !release.MatchesDetail(query, name)) ||
+			!release.MatchesLinkName(query, link) {
 			continue
 		}
 		held, reason, err := s.submitHHKanGap(ctx, cfg, run, q, key, link, release.Episodes, states)
