@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"mediahub-go/internal/domain/resources"
 )
 
 // RefinerSubscribeRule represents a persisted auto-upgrade subscription rule.
@@ -38,22 +39,27 @@ type RefinerSubscribeReview struct {
 // MountRefinerCompatRoutes mounts all 26 legacy Refiner routes inside library.MountRoutes.
 // Caller applies CSRF + RequireAdmin middleware.
 func (s *Service) MountRefinerCompatRoutes(r chi.Router) {
-	// Scan & Items (5)
+	// Scan, Probe & Items (9)
 	r.Get("/api/refiner/libraries", s.handleRefinerLibraries)
 	r.Get("/api/refiner/scan/status", s.handleRefinerScanStatus)
 	r.Post("/api/refiner/scan/start", s.handleRefinerScanStart)
 	r.Get("/api/refiner/scan/items", s.handleRefinerScanItems)
 	r.Post("/api/refiner/items/{item_id}/upgrade", s.handleRefinerItemUpgrade)
+	r.Post("/api/refiner/items/{item_id}/probe", s.handleRefinerProbeItem)
+	r.Post("/api/refiner/probe/start", s.handleRefinerProbeStart)
+	r.Get("/api/refiner/probe/status", s.handleRefinerProbeStatus)
+	r.Post("/api/refiner/probe/stop", s.handleRefinerProbeStop)
 
 	// Search (3)
 	r.Get("/api/refiner/search/all", s.handleRefinerSearchAll)
 	r.Get("/api/refiner/search/hdhive", s.handleRefinerSearchHDHive)
 	r.Get("/api/refiner/search/{source}", s.handleRefinerSearchSource)
 
-	// Download (3)
+	// Download (4)
 	r.Get("/api/refiner/download/plans", s.handleRefinerDownloadPlans)
 	r.Post("/api/refiner/download/moviepilot", s.handleRefinerDownloadMP)
 	r.Post("/api/refiner/download/hdhive-transfer", s.handleRefinerDownloadHDHive)
+	r.Post("/api/refiner/download/transfer", s.handleRefinerDownloadNative)
 
 	// Subscribe Rules, Run, Status & Logs (8)
 	r.Get("/api/refiner/subscribe/rules", s.handleRefinerListRules)
@@ -277,9 +283,12 @@ func (s *Service) handleRefinerLibraries(w http.ResponseWriter, r *http.Request)
 	out := make([]map[string]any, 0, len(folders))
 	for _, f := range folders {
 		out = append(out, map[string]any{
-			"id":              f.ID,
-			"name":            f.Name,
-			"collection_type": f.CollectionType,
+			"id":                  f.ID,
+			"name":                f.Name,
+			"collection_type":     f.CollectionType,
+			"is_adult":            f.IsAdult,
+			"is_cloud_library":    f.IsCloudLibrary,
+			"cloud_import_policy": f.CloudImportPolicy,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": out})
@@ -333,9 +342,13 @@ func (s *Service) handleRefinerScanItems(w http.ResponseWriter, r *http.Request)
 	for _, it := range items {
 		uiItems = append(uiItems, map[string]any{
 			"emby_id":           it.ItemID,
+			"series_id":         it.SeriesID,
+			"season_number":     it.SeasonNumber,
+			"episode_count":     it.EpisodeCount,
 			"name":              it.Title,
 			"tmdb_id":           it.TMDBID,
 			"path":              it.FilePath,
+			"dir_path":          it.DirPath,
 			"library_name":      it.LibraryName,
 			"media_type":        it.MediaType,
 			"resolution":        it.Resolution,
@@ -346,22 +359,31 @@ func (s *Service) handleRefinerScanItems(w http.ResponseWriter, r *http.Request)
 			"is_anomaly":        refinerItemIsAnomaly(it),
 			"size_bytes":        it.SizeBytes,
 			"bitrate":           it.Bitrate,
+			"storage_type":      it.StorageType,
+			"is_strm":           it.IsSTRM,
 			"target_quality":    it.TargetQuality,
 			"current_quality":   it.CurrentQuality,
 			"upgrade_candidate": it.UpgradeCandidate,
 		})
 	}
 
+	serverStyle := s.currentMediaServerStyle(r.Context())
+	fbzSelected := serverStyle == "fbz"
+	fbzNativeActive := fbzSelected && cfg.FBZNativeTakeover
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"items":  uiItems,
 		"total":  total,
 		"data": map[string]any{
-			"items":     uiItems,
-			"total":     total,
-			"page":      page,
-			"page_size": pageSize,
-			"summary":   summary,
+			"items":               uiItems,
+			"total":               total,
+			"page":                page,
+			"page_size":           pageSize,
+			"summary":             summary,
+			"media_server_style":  serverStyle,
+			"fbz_server_selected": fbzSelected,
+			"fbz_native_takeover": cfg.FBZNativeTakeover,
+			"fbz_native_active":   fbzNativeActive,
 		},
 	})
 }
@@ -417,29 +439,313 @@ func (s *Service) handleRefinerItemUpgrade(w http.ResponseWriter, r *http.Reques
 
 // ---------------- Search ----------------
 
+func normalizeRefinerMediaType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "season", "episode", "series", "tv", "show", "anime", "剧集":
+		return "tv"
+	case "movie", "film", "电影":
+		return "movie"
+	default:
+		return ""
+	}
+}
+
+func stripRefinerSeasonSuffix(title string) string {
+	t := strings.TrimSpace(title)
+	if idx := strings.LastIndex(t, " · S"); idx > 0 {
+		return strings.TrimSpace(t[:idx])
+	}
+	if idx := strings.LastIndex(t, " · 特别篇"); idx > 0 {
+		return strings.TrimSpace(t[:idx])
+	}
+	return t
+}
+
+func (s *Service) resolveRefinerQueryContext(r *http.Request) (keyword string, tmdbID int, mediaType string, title string, year string, season int) {
+	q := r.URL.Query()
+	keyword = stripRefinerSeasonSuffix(firstNonEmpty(q.Get("keyword"), q.Get("q")))
+	mediaType = normalizeRefinerMediaType(q.Get("media_type"))
+	tmdbID = parseTMDBIDFromText(q.Get("tmdb_id"))
+	year = strings.TrimSpace(q.Get("year"))
+	season = parseIntQuery(r, "season", 0)
+	embyID := strings.TrimSpace(q.Get("emby_id"))
+	if embyID != "" {
+		if it, err := s.store.GetRefinerItem(r.Context(), embyID); err == nil {
+			if tmdbID == 0 {
+				if strings.EqualFold(it.MediaType, "Season") || strings.EqualFold(it.MediaType, "Episode") {
+					tmdbID = parseTMDBIDFromText(it.FilePath)
+				}
+			}
+			if tmdbID == 0 {
+				tmdbID = parseTMDBIDFromText(it.TMDBID)
+			}
+			if tmdbID == 0 {
+				tmdbID = parseTMDBIDFromText(it.FilePath)
+			}
+			if mediaType == "" {
+				mediaType = normalizeRefinerMediaType(it.MediaType)
+			}
+			if season == 0 && it.SeasonNumber > 0 {
+				season = it.SeasonNumber
+			}
+			if year == "" {
+				year = parseYearFromText(it.FilePath)
+			}
+			title = stripRefinerSeasonSuffix(it.Title)
+		}
+	}
+	if tmdbID == 0 {
+		tmdbID = parseTMDBIDFromText(keyword)
+	}
+	if year == "" {
+		year = parseYearFromText(keyword)
+	}
+	if title == "" {
+		title = keyword
+	}
+	if tmdbID == 0 && keyword != "" && s.refinerTMDBResolver != nil {
+		if rid, rmt, rtitle, ryear, err := s.refinerTMDBResolver(r.Context(), keyword); err == nil && rid > 0 {
+			tmdbID = rid
+			if mediaType == "" {
+				mediaType = normalizeRefinerMediaType(rmt)
+			}
+			if rtitle != "" {
+				title = rtitle
+			}
+			if year == "" && ryear != "" {
+				year = ryear
+			}
+		}
+	}
+	if mediaType == "" {
+		mediaType = "movie"
+	}
+	return keyword, tmdbID, mediaType, title, year, season
+}
+
+func normalizeMultiSourceRefinerRow(row map[string]any, fallbackTMDB int, fallbackMediaType string) map[string]any {
+	provider := strings.ToLower(strings.TrimSpace(firstNonEmpty(
+		asString(row["provider"]),
+		asString(row["matched_provider"]),
+		"hdhive",
+	)))
+	title := strings.TrimSpace(firstNonEmpty(
+		asString(row["title"]),
+		asString(row["name"]),
+		asString(row["ui_title"]),
+		"未知资源",
+	))
+	slug := strings.TrimSpace(firstNonEmpty(
+		asString(row["slug"]),
+		asString(row["resource_url"]),
+		asString(row["share_url"]),
+		asString(row["magnet"]),
+	))
+	shareURL := strings.TrimSpace(firstNonEmpty(asString(row["share_url"]), asString(row["url"])))
+	magnet := strings.TrimSpace(asString(row["magnet"]))
+	magnetID := strings.TrimSpace(asString(row["magnet_id"]))
+	if magnetID == "" {
+		if raw, ok := row["_raw"].(map[string]any); ok {
+			magnetID = strings.TrimSpace(asString(raw["magnet_id"]))
+		}
+	}
+	passcode := strings.TrimSpace(firstNonEmpty(asString(row["passcode"]), asString(row["receive_code"]), asString(row["pwd"])))
+	panType := strings.ToLower(strings.TrimSpace(firstNonEmpty(
+		asString(row["pan_type"]),
+		asString(row["website"]),
+		asString(row["drive_type"]),
+		asString(row["cloud_type"]),
+	)))
+	if panType == "" {
+		switch provider {
+		case "hhkan":
+			panType = "magnet"
+		case "aiying", "hdhive":
+			panType = "115"
+		default:
+			if strings.Contains(strings.ToLower(shareURL), "quark") {
+				panType = "quark"
+			} else if strings.HasPrefix(strings.ToLower(magnet), "magnet:") || strings.HasPrefix(strings.ToLower(magnet), "ed2k:") {
+				panType = "magnet"
+			} else {
+				panType = "115"
+			}
+		}
+	}
+	shareSize := strings.TrimSpace(firstNonEmpty(asString(row["share_size"]), asString(row["ui_size"]), asString(row["size_str"])))
+	if shareSize == "" {
+		if s, ok := row["size"].(string); ok {
+			shareSize = strings.TrimSpace(s)
+		}
+	}
+	var sizeBytes int64
+	switch v := row["size"].(type) {
+	case float64:
+		sizeBytes = int64(v)
+	case int64:
+		sizeBytes = v
+	case int:
+		sizeBytes = int64(v)
+	}
+	resStr := strings.TrimSpace(firstNonEmpty(asString(row["resolution"]), asString(row["quality"])))
+	var vidRes []string
+	switch v := row["video_resolution"].(type) {
+	case []string:
+		vidRes = v
+	case []any:
+		for _, it := range v {
+			if s := strings.TrimSpace(asString(it)); s != "" {
+				vidRes = append(vidRes, s)
+			}
+		}
+	case string:
+		if strings.TrimSpace(v) != "" {
+			vidRes = []string{strings.TrimSpace(v)}
+		}
+	}
+	if resStr == "" && len(vidRes) > 0 {
+		resStr = vidRes[0]
+	}
+	var sourceTags []string
+	switch v := row["source"].(type) {
+	case []string:
+		sourceTags = v
+	case []any:
+		for _, it := range v {
+			if s := strings.TrimSpace(asString(it)); s != "" {
+				sourceTags = append(sourceTags, s)
+			}
+		}
+	case string:
+		if strings.TrimSpace(v) != "" {
+			sourceTags = []string{strings.TrimSpace(v)}
+		}
+	}
+	remark := strings.TrimSpace(firstNonEmpty(asString(row["remark"]), asString(row["channel"]), asString(row["source_group"])))
+	isUnlocked, _ := row["is_unlocked"].(bool)
+	if !isUnlocked {
+		if u, ok := row["unlocked"].(bool); ok {
+			isUnlocked = u
+		}
+	}
+	unlockPoints := 0
+	switch v := row["unlock_points"].(type) {
+	case float64:
+		unlockPoints = int(v)
+	case int:
+		unlockPoints = v
+	}
+	if unlockPoints == 0 {
+		switch v := row["points_cost"].(type) {
+		case float64:
+			unlockPoints = int(v)
+		case int:
+			unlockPoints = v
+		}
+	}
+	if provider == "hhkan" || provider == "tg_monitor" || provider == "aiying" {
+		isUnlocked = true
+		unlockPoints = 0
+	}
+	tmdbStr := strings.TrimSpace(asString(row["tmdb_id"]))
+	if tmdbStr == "" && fallbackTMDB > 0 {
+		tmdbStr = strconv.Itoa(fallbackTMDB)
+	}
+	mt := normalizeRefinerMediaType(asString(row["media_type"]))
+	if mt == "" {
+		mt = fallbackMediaType
+	}
+	return map[string]any{
+		"provider":         provider,
+		"title":            title,
+		"share_size":       shareSize,
+		"size":             sizeBytes,
+		"resolution":       resStr,
+		"video_resolution": vidRes,
+		"source":           sourceTags,
+		"remark":           remark,
+		"is_unlocked":      isUnlocked,
+		"unlock_points":    unlockPoints,
+		"pan_type":         panType,
+		"slug":             slug,
+		"resource_url":     slug,
+		"share_url":        shareURL,
+		"passcode":         passcode,
+		"magnet":           magnet,
+		"magnet_id":        magnetID,
+		"page_url":         strings.TrimSpace(firstNonEmpty(asString(row["page_url"]), asString(row["media_url"]))),
+		"media_type":       mt,
+		"tmdb_id":          tmdbStr,
+	}
+}
+
 func (s *Service) handleRefinerSearchAll(w http.ResponseWriter, r *http.Request) {
-	keyword := strings.TrimSpace(firstNonEmpty(r.URL.Query().Get("keyword"), r.URL.Query().Get("q")))
-	resources, err := s.searchRefinerResources(r.Context(), keyword)
-	errors := map[string]any{"moviepilot": "本版未接入 MoviePilot 搜索，请在影巢结果中选择"}
+	keyword, tmdbID, mediaType, title, year, season := s.resolveRefinerQueryContext(r)
+	if keyword == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "success",
+			"source":  "all",
+			"data":    []any{},
+			"results": []any{},
+			"errors":  map[string]any{"all": "请输入搜索关键词"},
+		})
+		return
+	}
+
+	// Prefer the shared 4-source MultiSourceRouter (影巢 + 爱影 + 好好看 + TG 频道).
+	if s.resourceRouter != nil {
+		res := s.resourceRouter.SearchAll(r.Context(), resources.Query{
+			AllowPack: true,
+			Mode:      "all",
+			Title:     firstNonEmpty(title, keyword),
+			MediaType: mediaType,
+			TMDBID:    tmdbID,
+			Season:    season,
+			Limit:     40,
+		})
+		items := make([]map[string]any, 0, len(res.Items))
+		for _, row := range res.Items {
+			items = append(items, normalizeMultiSourceRefinerRow(row, tmdbID, mediaType))
+		}
+		reasons := make(map[string]any, len(res.Reasons))
+		for k, v := range res.Reasons {
+			reasons[k] = string(v)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":           "success",
+			"source":           "all",
+			"tmdb_id":          tmdbID,
+			"media_type":       mediaType,
+			"season":           season,
+			"year":             year,
+			"provider_counts":  res.ProviderCounts,
+			"provider_reasons": reasons,
+			"errors":           reasons,
+			"data":             items,
+			"items":            items,
+			"results":          items,
+		})
+		return
+	}
+
+	resourcesOut, err := s.searchRefinerResources(r.Context(), keyword)
+	errs := map[string]any{}
 	if err != nil {
-		errors["hdhive"] = err.Error()
+		errs["hdhive"] = err.Error()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"source": "all",
-		"data": map[string]any{
-			"moviepilot": []any{},
-			"hdhive":     resources,
-			"errors":     errors,
-		},
-		"items":   resources,
-		"results": resources,
+		"status":  "success",
+		"source":  "all",
+		"data":    resourcesOut,
+		"items":   resourcesOut,
+		"results": resourcesOut,
+		"errors":  errs,
 	})
 }
 
 func (s *Service) handleRefinerSearchHDHive(w http.ResponseWriter, r *http.Request) {
 	keyword := strings.TrimSpace(firstNonEmpty(r.URL.Query().Get("keyword"), r.URL.Query().Get("q")))
-	resources, err := s.searchRefinerResources(r.Context(), keyword)
+	resourcesOut, err := s.searchRefinerResources(r.Context(), keyword)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "success",
@@ -450,20 +756,27 @@ func (s *Service) handleRefinerSearchHDHive(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
+	for i := range resourcesOut {
+		resourcesOut[i]["provider"] = "hdhive"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"source":  "hdhive",
-		"data":    resources,
-		"results": resources,
+		"data":    resourcesOut,
+		"results": resourcesOut,
 	})
 }
 
 func (s *Service) handleRefinerSearchSource(w http.ResponseWriter, r *http.Request) {
 	source := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "source")))
 	switch source {
-	case "all", "hdhive", "moviepilot", "mp", "115", "quark":
+	case "all", "hdhive", "aiying", "hhkan", "tg_monitor", "moviepilot", "mp", "115", "quark":
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "不支持的搜索来源"})
+		return
+	}
+	if source == "all" {
+		s.handleRefinerSearchAll(w, r)
 		return
 	}
 	if source == "moviepilot" || source == "mp" {
@@ -476,8 +789,39 @@ func (s *Service) handleRefinerSearchSource(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
+	if s.resourceRouter != nil && (source == "aiying" || source == "hhkan" || source == "tg_monitor" || source == "hdhive") {
+		keyword, tmdbID, mediaType, title, _, season := s.resolveRefinerQueryContext(r)
+		res := s.resourceRouter.SearchAll(r.Context(), resources.Query{
+			AllowPack: true,
+			Mode:      "all",
+			Providers: []string{source},
+			Title:     firstNonEmpty(title, keyword),
+			MediaType: mediaType,
+			TMDBID:    tmdbID,
+			Season:    season,
+			Limit:     40,
+		})
+		items := make([]map[string]any, 0, len(res.Items))
+		for _, row := range res.Items {
+			items = append(items, normalizeMultiSourceRefinerRow(row, tmdbID, mediaType))
+		}
+		reasons := make(map[string]any, len(res.Reasons))
+		for k, v := range res.Reasons {
+			reasons[k] = string(v)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":           "success",
+			"source":           source,
+			"data":             items,
+			"results":          items,
+			"provider_counts":  res.ProviderCounts,
+			"provider_reasons": reasons,
+			"errors":           reasons,
+		})
+		return
+	}
 	keyword := strings.TrimSpace(firstNonEmpty(r.URL.Query().Get("keyword"), r.URL.Query().Get("q")))
-	resources, err := s.searchRefinerResources(r.Context(), keyword)
+	resourcesOut, err := s.searchRefinerResources(r.Context(), keyword)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "success",
@@ -491,8 +835,8 @@ func (s *Service) handleRefinerSearchSource(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"source":  source,
-		"data":    resources,
-		"results": resources,
+		"data":    resourcesOut,
+		"results": resourcesOut,
 	})
 }
 
@@ -622,6 +966,100 @@ func (s *Service) handleRefinerDownloadHDHive(w http.ResponseWriter, r *http.Req
 			"strm_rebuilt": res.StrmRebuilt,
 		},
 	})
+}
+
+// handleRefinerDownloadNative performs native 115 categorized + TMDB-anchored
+// transfer/offline submission for any of the 4 wash providers (hdhive / aiying / hhkan / tg_monitor).
+func (s *Service) handleRefinerDownloadNative(w http.ResponseWriter, r *http.Request) {
+	body, _ := parseRefinerTransferBody(r)
+	q := r.URL.Query()
+	req := RefinerNativeTransferRequest{
+		Provider:   strings.ToLower(strings.TrimSpace(firstNonEmpty(asString(body["provider"]), q.Get("provider"), "hdhive"))),
+		ResourceID: strings.TrimSpace(firstNonEmpty(asString(body["resource_id"]), asString(body["slug"]), q.Get("resource_id"), q.Get("slug"))),
+		Slug:       strings.TrimSpace(firstNonEmpty(asString(body["slug"]), asString(body["resource_id"]), q.Get("slug"))),
+		Title:      stripRefinerSeasonSuffix(firstNonEmpty(asString(body["title"]), q.Get("title"))),
+		Year:       strings.TrimSpace(firstNonEmpty(asString(body["year"]), q.Get("year"))),
+		MediaType:  normalizeRefinerMediaType(firstNonEmpty(asString(body["media_type"]), q.Get("media_type"))),
+		ShareURL:   strings.TrimSpace(firstNonEmpty(asString(body["share_url"]), q.Get("share_url"))),
+		Passcode:   strings.TrimSpace(firstNonEmpty(asString(body["passcode"]), q.Get("passcode"))),
+		Magnet:     strings.TrimSpace(firstNonEmpty(asString(body["magnet"]), q.Get("magnet"))),
+		MagnetID:   strings.TrimSpace(firstNonEmpty(asString(body["magnet_id"]), q.Get("magnet_id"))),
+		TargetCID:  strings.TrimSpace(firstNonEmpty(asString(body["target_cid"]), q.Get("target_cid"))),
+		PanType:    strings.ToLower(strings.TrimSpace(firstNonEmpty(asString(body["pan_type"]), q.Get("pan_type")))),
+		DryRun:     s.dryRun,
+	}
+	if dr, ok := body["dry_run"].(bool); ok && dr {
+		req.DryRun = true
+	}
+	if n := parseTMDBIDFromText(firstNonEmpty(asString(body["tmdb_id"]), q.Get("tmdb_id"))); n > 0 {
+		req.TMDBID = int64(n)
+	}
+	// Enrich missing TMDB / mediaType / year from refiner_items when emby_id is supplied,
+	// and decide whether FBZ native mode (skip STRM rebuild) applies to this item.
+	fbzNativeActive := s.isFBZNativeTakeoverActive(r.Context())
+	itemIsSTRM := false
+	if embyID := strings.TrimSpace(firstNonEmpty(asString(body["emby_id"]), q.Get("emby_id"))); embyID != "" {
+		if it, err := s.store.GetRefinerItem(r.Context(), embyID); err == nil {
+			itemIsSTRM = it.IsSTRM || isSTRMPath(it.FilePath) || strings.EqualFold(it.StorageType, StorageCloud115STRM)
+			if req.TMDBID == 0 {
+				if n := parseTMDBIDFromText(firstNonEmpty(it.TMDBID, it.FilePath)); n > 0 {
+					req.TMDBID = int64(n)
+				}
+			}
+			if req.MediaType == "" {
+				req.MediaType = normalizeRefinerMediaType(it.MediaType)
+			}
+			if req.Year == "" {
+				req.Year = parseYearFromText(it.FilePath)
+			}
+			if req.Title == "" {
+				req.Title = strings.TrimSpace(it.Title)
+			}
+		}
+	}
+	// Only skip STRM rebuild when BOTH server_type == "fbz" AND fbz_native_takeover == true
+	// AND the target item is not a .strm entry. Otherwise fall back to STRM rebuild.
+	req.SkipSTRMRebuild = fbzNativeActive && !itemIsSTRM
+	// Respect refiner custom target_115_cid if configured and request did not override it.
+	if req.TargetCID == "" {
+		if cfg, err := s.GetRefinerConfig(r.Context()); err == nil && strings.TrimSpace(cfg.Target115CID) != "" {
+			req.TargetCID = strings.TrimSpace(cfg.Target115CID)
+		}
+	}
+	if req.ResourceID == "" && req.ShareURL == "" && req.Magnet == "" && req.MagnetID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "缺少资源标识或转存链接"})
+		return
+	}
+
+	if s.refinerTransfer115 != nil {
+		res, err := s.refinerTransfer115(r.Context(), req)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"status": "error", "message": err.Error()})
+			return
+		}
+		_, _ = s.store.AppendRefinerHistory(r.Context(), RefinerHistoryEntry{
+			ItemID:  strings.TrimSpace(firstNonEmpty(asString(body["emby_id"]), q.Get("emby_id"))),
+			Title:   firstNonEmpty(req.Title, req.ResourceID),
+			Action:  "native_115_transfer_" + req.Provider,
+			Status:  "completed",
+			DryRun:  res.DryRun,
+			Message: firstNonEmpty(res.Message, "已通过 115 原生接口提交转存"),
+		})
+		status := "success"
+		if res.AlreadyOwned {
+			status = "already_owned"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  status,
+			"dry_run": res.DryRun,
+			"message": firstNonEmpty(res.Message, "已提交 115 原生转存"),
+			"data":    res,
+		})
+		return
+	}
+
+	// Fallback to legacy HDHive-only transferer when native transferer is not wired.
+	s.handleRefinerDownloadHDHive(w, r)
 }
 
 // ---------------- Subscribe Rules, Run, Status & Logs ----------------

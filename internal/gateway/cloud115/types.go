@@ -49,15 +49,31 @@ type Folder struct {
 
 // FileEntry represents a file or directory entry returned by 115 ListFiles or SearchFiles.
 type FileEntry struct {
-	FileID    string `json:"file_id,omitempty"`
-	CID       string `json:"cid,omitempty"`
-	ParentCID string `json:"pid,omitempty"`
-	Name      string `json:"name"`
-	PickCode  string `json:"pick_code,omitempty"`
-	Size      int64  `json:"size,omitempty"`
-	Sha1      string `json:"sha1,omitempty"`
-	IsDir     bool   `json:"is_dir"`
-	UpdatedAt string `json:"updated_at,omitempty"`
+	FileID          string  `json:"file_id,omitempty"`
+	CID             string  `json:"cid,omitempty"`
+	ParentCID       string  `json:"pid,omitempty"`
+	Name            string  `json:"name"`
+	PickCode        string  `json:"pick_code,omitempty"`
+	Size            int64   `json:"size,omitempty"`
+	Sha1            string  `json:"sha1,omitempty"`
+	IsDir           bool    `json:"is_dir"`
+	VideoDefinition int     `json:"vdi,omitempty"`
+	PlayLong        float64 `json:"play_long,omitempty"`
+	UpdatedAt       string  `json:"updated_at,omitempty"`
+}
+
+// VideoPlayInfo holds native 115 video metadata returned by /files/video.
+type VideoPlayInfo struct {
+	PickCode        string  `json:"pick_code,omitempty"`
+	FileName        string  `json:"file_name,omitempty"`
+	FileSize        int64   `json:"file_size,omitempty"`
+	Width           int     `json:"width,omitempty"`
+	Height          int     `json:"height,omitempty"`
+	PlayLong        float64 `json:"play_long,omitempty"`
+	VideoDefinition int     `json:"vdi,omitempty"`
+	VideoCodec      string  `json:"video_codec,omitempty"`
+	HasHDR          bool    `json:"has_hdr,omitempty"`
+	HasDoVi         bool    `json:"has_dovi,omitempty"`
 }
 
 // QuotaInfo represents 115 account storage quota metrics.

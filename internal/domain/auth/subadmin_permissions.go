@@ -45,6 +45,7 @@ var subAdminRouteRules = []routePermissionRule{
 	// Release notes, frontend telemetry and the shared notification inbox are
 	// available to every authenticated sub-admin.
 	{prefix: "/api/release-notes", methods: []string{"GET"}, anySubAdmin: true},
+	{prefix: "/api/library/open/", methods: []string{"GET"}, anySubAdmin: true},
 	{prefix: "/api/operations/frontend-events", anySubAdmin: true},
 	{prefix: "/api/notifications", anySubAdmin: true},
 	{prefix: "/api/system/version_check", methods: []string{"GET"}, anySubAdmin: true},

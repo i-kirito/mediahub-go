@@ -282,11 +282,23 @@ function badgeHdr(range) {
           </div>
           <div class="rf-modal-subcard">
             <div class="flex items-center justify-between gap-2 text-[12px] font-bold text-gray-800 dark:text-gray-100">
-              <span><i class="fa-solid fa-server text-emerald-500 mr-1.5"></i>CMS / 影巢片源</span>
+              <span><i class="fa-solid fa-server text-emerald-500 mr-1.5"></i><span id="refineModalCmsTitle">入库通道 / CMS</span></span>
               <span id="refineModalCmsBadge" class="rf-badge rf-badge--neutral">读取中</span>
             </div>
             <p id="refineModalCmsStatus" class="text-[11px] text-gray-500 dark:text-gray-400 mt-1.5">正在检测服务配置...</p>
           </div>
+        </div>
+        <div id="refineFbzTakeoverRow" class="rf-modal-subcard flex items-start justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-[12px] font-bold text-gray-800 dark:text-gray-100"><i class="fa-solid fa-bolt text-cyan-500 mr-1"></i>FBZ 原生接管洗版（免 STRM）</span>
+              <span id="refineFbzTakeoverBadge" class="rf-badge rf-badge--neutral">STRM 兜底</span>
+            </div>
+            <p id="refineFbzTakeoverHint" class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">仅当系统设置选择 FBZ 媒体服务器且开启本开关时，云媒体库条目直转 115 跳过 STRM 重建；否则（及 .strm 条目）自动走 STRM 兜底</p>
+          </div>
+          <label class="inline-flex items-center shrink-0 pt-0.5 cursor-pointer">
+            <input type="checkbox" id="cfgFbzNativeTakeover" onchange="updateFbzTakeoverBadge()" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
+          </label>
         </div>
         <div class="flex flex-wrap items-center gap-2 pt-0.5">
           <a href="/plugins" class="h-8 px-3 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 inline-flex items-center gap-1.5 transition">
@@ -376,6 +388,37 @@ function badgeHdr(range) {
   let refineConfigLoading = false;
   let refineLibrariesCache = [];
   let refineExcludedSet = new Set();
+  let refineFbzServerSelected = false;
+
+  window.updateFbzTakeoverBadge = function() {
+    const cb = document.getElementById('cfgFbzNativeTakeover');
+    const badge = document.getElementById('refineFbzTakeoverBadge');
+    const hint = document.getElementById('refineFbzTakeoverHint');
+    if (!cb || !badge) return;
+    if (!refineFbzServerSelected) {
+      cb.disabled = true;
+      badge.textContent = '需先选择 FBZ · STRM 兜底';
+      badge.className = 'rf-badge rf-badge--neutral';
+      if (hint) {
+        hint.textContent = '当前媒体服务器非 FBZ（请在系统设置选择 FBZ 后再开启），洗版将自动使用 STRM 兜底（CMS 重建）';
+      }
+      return;
+    }
+    cb.disabled = false;
+    if (cb.checked) {
+      badge.textContent = '已开启 · 免 STRM';
+      badge.className = 'rf-badge rf-badge--emerald';
+      if (hint) {
+        hint.textContent = '已启用 FBZ 原生接管：FBZ 115 云媒体库直转 115 并刷新 FBZ（免 STRM）；.strm 条目仍自动回退 STRM 兜底';
+      }
+    } else {
+      badge.textContent = '未开启 · STRM 兜底';
+      badge.className = 'rf-badge rf-badge--amber';
+      if (hint) {
+        hint.textContent = '已检测到 FBZ 媒体服务器，但未开启原生接管，当前洗版将使用 STRM 兜底（CMS 重建）';
+      }
+    }
+  };
 
   function configToast(type, message) {
     if (typeof showToast === 'function') {
@@ -505,6 +548,8 @@ function badgeHdr(range) {
       setChk('cfgPreferHdr', c.prefer_hdr !== false);
       setChk('cfgPreferDovi', c.prefer_dovi !== false);
       setChk('cfgDefaultDryRun', c.default_dry_run === true);
+      setChk('cfgFbzNativeTakeover', c.fbz_native_takeover === true);
+      if (typeof window.updateFbzTakeoverBadge === 'function') window.updateFbzTakeoverBadge();
 
       const codecs = Array.isArray(c.preferred_video_codecs) ? c.preferred_video_codecs.map(s => String(s).toLowerCase()) : ['hevc', 'av1'];
       document.querySelectorAll('#refineConfigForm input[name="preferred_codec"]').forEach(cb => {
@@ -563,14 +608,31 @@ function badgeHdr(range) {
         }
       }
 
-      const cmsReady = Boolean(cms.enabled || health.cms_configured);
+      const embyReady = Boolean(health.emby_configured);
       const tmdbReady = Boolean(health.tmdb_configured);
-      setStatusBadge(cmsBadge, cmsReady && tmdbReady, (cmsReady && tmdbReady) ? '已就绪' : '部分未就绪');
-      if (cmsText) {
-        const parts = [];
-        parts.push(cmsReady ? 'CMS 已连接' : 'CMS 未配置');
-        parts.push(tmdbReady ? 'TMDB 已就绪' : 'TMDB 未配置');
-        cmsText.textContent = parts.join(' · ') + '（片源搜索复用影巢）';
+      const cmsReady = Boolean(cms.enabled || cms.configured || health.cms_configured);
+      refineFbzServerSelected = Boolean(health.fbz_server_selected);
+      const fbzNativeActive = Boolean(health.fbz_native_active);
+      if (typeof window.updateFbzTakeoverBadge === 'function') window.updateFbzTakeoverBadge();
+
+      const cmsTitle = document.getElementById('refineModalCmsTitle');
+      if (cmsTitle) {
+        cmsTitle.textContent = fbzNativeActive ? 'FBZ 原生接管 / TMDB' : 'CMS / STRM 兜底通道';
+      }
+      if (fbzNativeActive) {
+        setStatusBadge(cmsBadge, embyReady && tmdbReady, (embyReady && tmdbReady) ? '已就绪' : '部分未就绪');
+        if (cmsText) {
+          const parts = [];
+          parts.push(embyReady ? 'FBZ 云媒体库直连（免 STRM）' : 'FBZ 未配置');
+          parts.push(tmdbReady ? 'TMDB 已就绪' : 'TMDB 未配置');
+          cmsText.textContent = parts.join(' · ') + (cmsReady ? ' · .strm 条目支持 CMS 兜底' : '');
+        }
+      } else {
+        setStatusBadge(cmsBadge, cmsReady, cmsReady ? 'STRM 已就绪' : 'CMS 未配置');
+        if (cmsText) {
+          const modeLabel = refineFbzServerSelected ? 'FBZ 未开启原生接管' : ('当前为 ' + String(health.media_server_style || 'emby').toUpperCase() + ' 模式');
+          cmsText.textContent = `${modeLabel} · ${cmsReady ? '转存后自动触发 CMS STRM 重建' : '请配置 CMS 以支持 STRM 兜底重建'}`;
+        }
       }
     } catch (e) {
       setStatusBadge(cloudBadge, false, '状态未知');
@@ -590,6 +652,7 @@ function badgeHdr(range) {
       min_score_threshold: Math.max(0, parseInt(document.getElementById('cfgMinScore')?.value || '110', 10) || 0),
       batch_size_115: Math.max(1, parseInt(document.getElementById('cfgBatchSize115')?.value || '5', 10) || 5),
       default_dry_run: Boolean(document.getElementById('cfgDefaultDryRun')?.checked),
+      fbz_native_takeover: Boolean(document.getElementById('cfgFbzNativeTakeover')?.checked),
       target_115_cid: (document.getElementById('cfgTarget115Cid')?.value || '').trim(),
       excluded_libraries: Array.from(refineExcludedSet),
     };
@@ -602,7 +665,7 @@ function badgeHdr(range) {
       const json = await resp.json();
       if (resp.ok && json.status === 'success') {
         configToast('success', '洗版策略与屏蔽库已保存并生效');
-        await loadRefineConfigModal();
+        await Promise.all([loadRefineConfigModal(), loadRefineTransferStatus()]);
         renderRefineExcludedGrid();
         window.dispatchEvent(new CustomEvent('refine-config-saved', { detail: payload }));
       } else {

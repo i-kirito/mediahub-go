@@ -3409,6 +3409,9 @@ document.addEventListener('alpine:init', () => {
         },
 
         seriesEmbyUrl(series) {
+            const title = String(series?.series_name || series?.Name || '').trim();
+            const tmdbId = String(series?.tmdb_id || '').trim();
+            const serverId = this.resolveEmbyServerId();
             // A collection-level movie-franchise row does not identify one Emby
             // item. Do not fabricate a broken detail link from its synthetic ID.
             if (this.isMovieFranchise(series)) {
@@ -3419,18 +3422,22 @@ document.addEventListener('alpine:init', () => {
                     || series?.boxset_id
                     || ''
                 ).trim();
-                const serverId = this.resolveEmbyServerId();
-                return itemId
-                    && window.EmbyLinks
-                    && typeof window.EmbyLinks.item === 'function'
-                    ? window.EmbyLinks.item(itemId, serverId)
+                if (!itemId) return '#';
+                if (window.EmbyLinks && typeof window.EmbyLinks.openPath === 'function') {
+                    return window.EmbyLinks.openPath(itemId, { name: title, tmdbId, mediaType: 'BoxSet', serverId });
+                }
+                return window.EmbyLinks && typeof window.EmbyLinks.item === 'function'
+                    ? window.EmbyLinks.item(itemId, serverId, 'BoxSet')
                     : '#';
             }
 
-            const base = this.resolveEmbyBase();
             const id = String(series?.series_id || series?.Id || '').trim();
-            if (!base || !id) return '#';
-            const serverId = this.resolveEmbyServerId();
+            if (!id) return '#';
+            if (window.EmbyLinks && typeof window.EmbyLinks.openPath === 'function') {
+                return window.EmbyLinks.openPath(id, { name: title, tmdbId, mediaType: 'Series', serverId });
+            }
+            const base = this.resolveEmbyBase();
+            if (!base) return '#';
             return window.EmbyLinks.item(id, serverId, 'Series');
         },
 

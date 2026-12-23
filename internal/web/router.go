@@ -284,6 +284,7 @@ func authUnavailableMiddleware(next http.Handler) http.Handler {
 func mountPortalRoutes(r chi.Router, deps Dependencies) {
 	mountPublicCompatRoutes(r)
 	proxyPWA := newProxyPWAHandler(deps)
+	proxyPWA.portalOnly = true
 	proxyPWA.mountPublicRoutes(r)
 	if deps.Auth != nil {
 		deps.Auth.MountPublicSettingsRoute(r)

@@ -18,9 +18,10 @@ const (
 
 // Storage types for media files.
 const (
-	StorageCloud115STRM = "cloud115_strm"
-	StorageLocal        = "local"
-	StorageUnknown      = "unknown"
+	StorageCloud115Direct = "cloud115_direct"
+	StorageCloud115STRM   = "cloud115_strm"
+	StorageLocal          = "local"
+	StorageUnknown        = "unknown"
 )
 
 // Dedupe group & item classifications.
@@ -475,19 +476,23 @@ type RefinerConfig struct {
 	PreferDoVi           bool     `json:"prefer_dovi"`
 	MinScoreThreshold    int      `json:"min_score_threshold"`
 	DefaultDryRun        bool     `json:"default_dry_run"`
+	FBZNativeTakeover    bool     `json:"fbz_native_takeover"`
 	BatchSize115         int      `json:"batch_size_115"`
 	Target115CID         string   `json:"target_115_cid,omitempty"`
 	ExcludedLibraries    []string `json:"excluded_libraries,omitempty"`
 	UpdatedAt            string   `json:"updated_at,omitempty"`
 }
 
-// RefinerItem represents a library item tracked for quality upgrading.
+// RefinerItem represents a library item (Movie or whole-Season TV) tracked for quality upgrading.
 type RefinerItem struct {
 	ItemID           string `json:"item_id"`
 	Title            string `json:"title"`
 	MediaType        string `json:"media_type"`
 	LibraryID        string `json:"library_id,omitempty"`
 	LibraryName      string `json:"library_name,omitempty"`
+	SeriesID         string `json:"series_id,omitempty"`
+	SeasonNumber     int    `json:"season_number,omitempty"`
+	EpisodeCount     int    `json:"episode_count,omitempty"`
 	TMDBID           string `json:"tmdb_id,omitempty"`
 	FilePath         string `json:"file_path"`
 	DirPath          string `json:"dir_path"`
@@ -637,6 +642,10 @@ type RefinerHealth struct {
 	CMSConfigured      bool           `json:"cms_configured"`
 	TMDBConfigured     bool           `json:"tmdb_configured"`
 	DefaultDryRun      bool           `json:"default_dry_run"`
+	MediaServerStyle   string         `json:"media_server_style"`
+	FBZServerSelected  bool           `json:"fbz_server_selected"`
+	FBZNativeTakeover  bool           `json:"fbz_native_takeover"`
+	FBZNativeActive    bool           `json:"fbz_native_active"`
 	ItemsIndexed       int            `json:"items_indexed"`
 	UpgradeCandidates  int            `json:"upgrade_candidates"`
 	PlansByStatus      map[string]int `json:"plans_by_status"`

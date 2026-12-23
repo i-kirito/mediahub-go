@@ -2,12 +2,15 @@ package library
 
 import "context"
 
-// EmbyLibrary describes an Emby virtual folder / media library.
+// EmbyLibrary describes an Emby/FBZ virtual folder / media library.
 type EmbyLibrary struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	CollectionType string   `json:"collection_type"`
-	Locations      []string `json:"locations,omitempty"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	CollectionType    string   `json:"collection_type"`
+	Locations         []string `json:"locations,omitempty"`
+	IsAdult           bool     `json:"is_adult,omitempty"`
+	IsCloudLibrary    bool     `json:"is_cloud_library,omitempty"`
+	CloudImportPolicy string   `json:"cloud_import_policy,omitempty"`
 }
 
 // EmbyItemQuery filters items queried from Emby.
@@ -34,15 +37,18 @@ type EmbyMediaStream struct {
 	VideoRange   string `json:"video_range,omitempty"`
 }
 
-// EmbyMediaSource describes a media source attached to an Emby item.
+// EmbyMediaSource describes a media source attached to an Emby/FBZ item.
 type EmbyMediaSource struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name,omitempty"`
-	Path      string            `json:"path"`
-	Container string            `json:"container,omitempty"`
-	Size      int64             `json:"size,omitempty"`
-	Bitrate   int64             `json:"bitrate,omitempty"`
-	Streams   []EmbyMediaStream `json:"streams,omitempty"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name,omitempty"`
+	Path            string            `json:"path"`
+	Container       string            `json:"container,omitempty"`
+	Size            int64             `json:"size,omitempty"`
+	Bitrate         int64             `json:"bitrate,omitempty"`
+	IsRemote        bool              `json:"is_remote,omitempty"`
+	StorageProvider string            `json:"storage_provider,omitempty"`
+	ProbeStatus     string            `json:"probe_status,omitempty"`
+	Streams         []EmbyMediaStream `json:"streams,omitempty"`
 }
 
 // EmbyMediaItem represents a Movie, Series, or Episode fetched from Emby.
@@ -139,16 +145,38 @@ type Cloud115Folder struct {
 
 // Cloud115File describes a file entry in 115 Cloud Drive.
 type Cloud115File struct {
-	FileID     string `json:"file_id"`
-	CID        string `json:"cid"`
-	ParentCID  string `json:"parent_cid,omitempty"`
-	Name       string `json:"name"`
-	Path       string `json:"path,omitempty"`
-	SizeBytes  int64  `json:"size_bytes,omitempty"`
-	PickCode   string `json:"pick_code,omitempty"`
-	Sha1       string `json:"sha1,omitempty"`
-	IsDir      bool   `json:"is_dir,omitempty"`
-	Resolution string `json:"resolution,omitempty"`
+	FileID          string  `json:"file_id"`
+	CID             string  `json:"cid"`
+	ParentCID       string  `json:"parent_cid,omitempty"`
+	Name            string  `json:"name"`
+	Path            string  `json:"path,omitempty"`
+	SizeBytes       int64   `json:"size_bytes,omitempty"`
+	PickCode        string  `json:"pick_code,omitempty"`
+	Sha1            string  `json:"sha1,omitempty"`
+	IsDir           bool    `json:"is_dir,omitempty"`
+	Resolution      string  `json:"resolution,omitempty"`
+	VideoDefinition int     `json:"vdi,omitempty"`
+	PlayLong        float64 `json:"play_long,omitempty"`
+}
+
+// Cloud115VideoInfo holds native 115 video stream metadata from /files/video.
+type Cloud115VideoInfo struct {
+	PickCode        string
+	FileName        string
+	FileSize        int64
+	Width           int
+	Height          int
+	PlayLong        float64
+	VideoDefinition int
+	VideoCodec      string
+	HasHDR          bool
+	HasDoVi         bool
+}
+
+// Cloud115VideoProber is an optional capability on Cloud115Client for querying
+// native 115 video metadata by pick_code.
+type Cloud115VideoProber interface {
+	GetVideoPlayInfo(ctx context.Context, pickCode string) (*Cloud115VideoInfo, error)
 }
 
 // Cloud115UploadRequest describes a throttled upload of a local media file to 115 Cloud Drive.

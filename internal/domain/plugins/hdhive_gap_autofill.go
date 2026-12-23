@@ -306,6 +306,15 @@ func (s *Service) TransferHDHiveManual(ctx context.Context, slug, title, targetC
 }
 
 func (s *Service) TransferHDHiveManualWithMediaType(ctx context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error) {
+	return s.TransferHDHiveManualAnchored(ctx, slug, title, "", targetCID, mediaType, 0, true, dryRun)
+}
+
+// TransferHDHiveManualAnchored unlocks an HDHive resource and transfers it to
+// 115 (or Quark) with automatic category ("电影"/"剧集") and optional TMDB
+// anchor folder ("{Title} ({Year}) {tmdbid=X}") creation.
+// rebuildSTRM controls whether CMS .strm rebuild is triggered after 115 transfer
+// (false only when FBZ native cloud115 takeover is active on a non-STRM target).
+func (s *Service) TransferHDHiveManualAnchored(ctx context.Context, slug, title, year, targetCID, mediaType string, tmdbID int64, rebuildSTRM, dryRun bool) (map[string]any, error) {
 	s.gapUnlockMu.Lock()
 	defer s.gapUnlockMu.Unlock()
 
@@ -361,41 +370,68 @@ func (s *Service) TransferHDHiveManualWithMediaType(ctx context.Context, slug, t
 		}
 		cid := strings.TrimSpace(targetCID)
 		categoryLeaf := ""
+		tmdbFolder := ""
 		if cid == "" || cid == "0" {
 			resolved, _, err := s.cloud115Target(ctx, false)
 			if err != nil || resolved == "" || resolved == "0" {
 				return nil, errors.New("未配置 115 默认转存目录（target_cid）")
 			}
 			cid = resolved
-			if mediaType != "" {
-				cid, categoryLeaf = s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
-			}
+		}
+		if mediaType != "" && cid != "" && cid != "0" {
+			cid, categoryLeaf = s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
+		}
+		if tmdbID > 0 && title != "" && cid != "" && cid != "0" {
+			cid, tmdbFolder = s.ResolveCloud115TMDBFolderCID(ctx, cid, title, year, tmdbID)
 		}
 		tr, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{
-			ShareURL:  u.String(),
-			TargetCID: cid,
-			DryRun:    &effectiveDryRun,
+			ShareURL:    u.String(),
+			TargetCID:   cid,
+			RebuildSTRM: &rebuildSTRM,
+			DryRun:      &effectiveDryRun,
 		})
 		if err != nil {
 			return nil, err
 		}
-		msg := "影巢资源已解锁并转存至 115，等待媒体入库"
-		if categoryLeaf != "" {
-			msg = "影巢资源已解锁并转存至 115（" + categoryLeaf + "），等待媒体入库"
+		pathDesc := categoryLeaf
+		if tmdbFolder != "" {
+			if pathDesc != "" {
+				pathDesc += " / " + tmdbFolder
+			} else {
+				pathDesc = tmdbFolder
+			}
+		}
+		strmRebuilt, _ := tr["strm_rebuilt"].(bool)
+		var msg string
+		if !rebuildSTRM {
+			msg = "影巢资源已解锁并直转 115，等待 FBZ 媒体库整理入库"
+			if pathDesc != "" {
+				msg = "影巢资源已解锁并直转 115（" + pathDesc + "），等待 FBZ 媒体库整理入库"
+			}
+		} else {
+			msg = "影巢资源已解锁并转存至 115，等待 STRM 兜底重建入库"
+			if pathDesc != "" {
+				msg = "影巢资源已解锁并转存至 115（" + pathDesc + "），等待 STRM 兜底重建入库"
+			}
 		}
 		return map[string]any{
-			"status":      "success",
-			"provider":    "hdhive",
-			"pan_type":    "115",
-			"slug":        slug,
-			"transferred": true,
-			"target_cid":  cid,
-			"category":    categoryLeaf,
+			"status":       "success",
+			"provider":     "hdhive",
+			"pan_type":     "115",
+			"slug":         slug,
+			"transferred":  true,
+			"target_cid":   cid,
+			"category":     categoryLeaf,
+			"tmdb_folder":  tmdbFolder,
+			"share_url":    u.String(),
+			"strm_rebuilt": strmRebuilt,
 			"data": map[string]any{
-				"status":     "transferred",
-				"target_cid": cid,
-				"category":   categoryLeaf,
-				"transfer":   tr,
+				"status":       "transferred",
+				"target_cid":   cid,
+				"category":     categoryLeaf,
+				"tmdb_folder":  tmdbFolder,
+				"strm_rebuilt": strmRebuilt,
+				"transfer":     tr,
 			},
 			"message": msg,
 		}, nil

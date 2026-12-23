@@ -19,18 +19,24 @@
         <div class="flex items-center gap-2.5 flex-wrap">
           <h1 class="text-lg md:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">洗版管理</h1>
           <span id="headerTotalBadge" class="ra-status-pill ra-status-pill--auto font-mono">已索引 - 部</span>
+          <span id="headerModeBadge" class="ra-status-pill font-mono">STRM 兜底</span>
         </div>
-        <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">全景评估媒体画质规格 · 一键检索高清片源并转存升级</p>
+        <p id="refineHeaderSubtitle" class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">全景评估媒体画质规格 · 四源搜片与 115 原生洗版升级（STRM 兜底）</p>
       </div>
     </div>
 
     <div class="rf-header-actions">
       {% set refine_tab = 'items' %}
       {% include 'refine_tabs.html' %}
+      <button id="btnNativeProbe" type="button" onclick="toggleNativeProbe()"
+              class="ra-head-btn" title="通过 115 原生视频接口与媒体库详情补全未探测条目的真实分辨率/编码/体积">
+        <i id="btnNativeProbeIcon" class="fa-solid fa-satellite-dish text-emerald-500 text-xs"></i>
+        <span id="btnNativeProbeLabel">115 原生探测</span>
+      </button>
       <button id="btnReScan" type="button" onclick="ScanManager.start()"
-              class="ra-head-btn ra-head-btn--primary">
+              class="ra-head-btn ra-head-btn--primary" title="从媒体服务器全量同步最新条目与真实画质">
         <i class="fa-solid fa-rotate text-xs"></i>
-        <span>重新扫描</span>
+        <span id="btnReScanLabel">重新扫描</span>
       </button>
     </div>
   </header>
@@ -38,6 +44,28 @@
 
   <!-- 扫描进度条容器（由 ScanManager 控制显隐） -->
   <div id="scan-progress" class="hidden"></div>
+
+  <!-- 115 原生探测进度条 -->
+  <div id="probe-progress" class="hidden apple-card px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div class="flex items-center gap-2.5 min-w-0 flex-1">
+      <span class="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+        <i class="fa-solid fa-satellite-dish fa-pulse text-xs"></i>
+      </span>
+      <div class="min-w-0 flex-1">
+        <div class="flex items-center gap-2 text-xs font-extrabold text-gray-900 dark:text-white">
+          <span id="probe-progress-title">正在通过 115 原生接口补全画质...</span>
+          <span id="probe-progress-count" class="font-mono text-emerald-600 dark:text-emerald-400">0/0</span>
+        </div>
+        <div class="mt-1.5 h-1.5 w-full rounded-full bg-gray-100 dark:bg-white/10 overflow-hidden">
+          <div id="probe-progress-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-300" style="width:0%"></div>
+        </div>
+        <p id="probe-progress-detail" class="text-[11px] text-gray-500 dark:text-gray-400 mt-1 truncate"></p>
+      </div>
+    </div>
+    <button type="button" onclick="stopNativeProbe()" class="ra-act-btn ra-act-btn--slate shrink-0">
+      <i class="fa-solid fa-stop text-[10px]"></i><span>停止探测</span>
+    </button>
+  </div>
 
   <!-- 2. 5 列可点击 Bento 指标速览卡（基于独立容器自适应） -->
   <div class="rf-kpi-shell">
@@ -261,6 +289,26 @@
   let _lastRefineViewportW = 0;
   let _lastRefineViewportH = 0;
   let embyServerId = '';
+  let _fbzNativeActive = false;
+
+  function syncRefinerModeUI(active) {
+    _fbzNativeActive = Boolean(active);
+    const modeBadge = document.getElementById('headerModeBadge');
+    const subtitle = document.getElementById('refineHeaderSubtitle');
+    const scanLabel = document.getElementById('btnReScanLabel');
+    if (modeBadge) {
+      modeBadge.textContent = _fbzNativeActive ? 'FBZ 原生接管' : 'STRM 兜底';
+      modeBadge.className = _fbzNativeActive ? 'ra-status-pill ra-status-pill--auto font-mono' : 'ra-status-pill font-mono';
+    }
+    if (subtitle) {
+      subtitle.textContent = _fbzNativeActive
+        ? '直连 FBZ 115 云媒体库评估画质 · 四源搜片与 115 原生洗版（免 STRM，.strm 条目自动兜底）'
+        : '全景评估媒体画质规格 · 四源搜片与 115 原生洗版（STRM 兜底）';
+    }
+    if (scanLabel) {
+      scanLabel.textContent = _fbzNativeActive ? '同步 FBZ 媒体库' : '重新扫描';
+    }
+  }
 
   function getEffectivePageZoom() {
     if (typeof window.epGetPageZoom === 'function') return window.epGetPageZoom();
@@ -289,7 +337,12 @@
   let _searchTimer = null;
   let _allResults = [];
   let _currentEmbyId = '';
-  let _panFilter = 'all'; // 'all' | '115' | 'other'
+  let _currentItem = null;
+  let _providerFilter = 'all'; // 'all' | 'hdhive' | 'aiying' | 'hhkan' | 'tg_monitor'
+  let _providerCounts = {};
+  let _providerReasons = {};
+  let _probePollTimer = null;
+  let _isProbing = false;
   let _viewMode = (function() {
     try { return localStorage.getItem('mh_refine_view') === 'list' ? 'list' : 'card'; } catch (e) { return 'card'; }
   })();
@@ -354,6 +407,7 @@
     _lastRefineViewportH = window.innerHeight || 0;
     pageSize = computeRefinePageSize();
     loadItems();
+    pollNativeProbeStatus(true);
 
     function scheduleRefinePageResize(force) {
       const vw = window.innerWidth || 0;
@@ -496,19 +550,24 @@
     if (barEl) barEl.style.width = `${clamped}%`;
   }
 
-  // 从路径提取剧集主片名及 {tmdbid=...}，兼容含独立集名的 Episode（如 "日韩剧/全领域异常解决室 (2024) {tmdbid=261792}/Season 1/..."）
+  // 从路径提取剧集主片名及 {tmdbid=...}，支持整季（Season）与兼容旧单集（Episode）条目
   function extractPathMeta(item) {
     const rawName = String(item?.name || '').trim();
-    const rawPath = String(item?.path || '').replace(/\\/g, '/').trim();
-    const isEpisode = String(item?.media_type || '').toLowerCase() === 'episode';
+    const rawPath = String(item?.path || item?.dir_path || '').replace(/\\/g, '/').trim();
+    const mt = String(item?.media_type || '').toLowerCase();
+    const isSeason = mt === 'season';
+    const isEpisode = mt === 'episode';
+    const isTV = isSeason || isEpisode || mt === 'series' || mt === 'tv';
     const looksLikeEpisode = /^(?:第\s*\d+\s*[集话期]|S\d{1,2}E\d{1,3}|E(?:p|pisode)?\s*\d+|\d+)$/i.test(rawName);
-    let tmdbId = String(item?.tmdb_id || '').trim();
-    if (!tmdbId && rawPath) {
+    let pathTmdbId = '';
+    if (rawPath) {
       const m = rawPath.match(/[\{\[\(]?\s*tmdb(?:id)?\s*[=:-]\s*(\d+)\s*[\}\]\)]?/i);
-      if (m && m[1]) tmdbId = m[1];
+      if (m && m[1]) pathTmdbId = m[1];
     }
-    let keyword = rawName;
-    if ((isEpisode || looksLikeEpisode || !rawName) && rawPath) {
+    // 剧集优先使用路径中的剧集级 {tmdbid=...}，避免旧单集 TMDB ID 干扰匹配。
+    let tmdbId = (isTV && pathTmdbId) ? pathTmdbId : (String(item?.tmdb_id || '').trim() || pathTmdbId);
+    let keyword = rawName.replace(/\s*·\s*(?:S\d{1,2}|特别篇)$/i, '').trim();
+    if ((isEpisode || looksLikeEpisode || !keyword) && rawPath) {
       const parts = rawPath.split('/').filter(Boolean);
       const stopIdx = parts.length >= 3 ? 1 : 0;
       for (let i = parts.length - 2; i >= stopIdx; i--) {
@@ -567,18 +626,32 @@
     const score = Number(item.quality_score || 0);
     const sm = scoreInfo(score);
     const safeName = escapeHtml(item.name || '未命名');
-    const rawPath = String(item.path || '');
+    const mt = String(item.media_type || '').toLowerCase();
+    const isSeason = mt === 'season';
+    const isTV = isSeason || mt === 'episode' || mt === 'series';
+    const rawPath = String((isSeason && item.dir_path) ? item.dir_path : (item.path || ''));
     const libLabel = String(item.library_name || (rawPath.includes('/') ? rawPath.split('/')[0] : '')).trim();
     const safePath = escapeHtml(rawPath || libLabel);
-    const mediaTypeLabel = String(item.media_type || '').toLowerCase() === 'episode' ? 'TV' : 'MOVIE';
+    const seasonNum = Number(item.season_number || 0);
+    const epCount = Number(item.episode_count || 0);
+    const mediaTypeLabel = isSeason
+      ? (seasonNum > 0 ? `整季 S${String(seasonNum).padStart(2, '0')}` : '整季 特别篇')
+      : (isTV ? 'TV' : 'MOVIE');
+    const epCountChip = (isSeason && epCount > 0) ? `<span class="ra-tag-chip">${epCount} 集</span>` : '';
     const pathMeta = extractPathMeta(item);
+    const coverId = String((isTV && item.series_id) ? item.series_id : (item.emby_id || '')).trim();
     const posterParams = new URLSearchParams({ w: '240', q: '78' });
     if (pathMeta.keyword) posterParams.set('name', pathMeta.keyword);
     if (pathMeta.tmdbId) posterParams.set('tmdb_id', pathMeta.tmdbId);
-    if (item.media_type) posterParams.set('media_type', String(item.media_type).trim());
-    const posterUrl = item.emby_id ? `/api/library/image/${encodeURIComponent(item.emby_id)}?${posterParams.toString()}` : '/static/img/logo-app-320.png';
-    const embyUrl = (window.EmbyLinks && window.EmbyLinks.base && item.emby_id)
-      ? window.EmbyLinks.item(item.emby_id, embyServerId, item.media_type)
+    if (item.media_type) posterParams.set('media_type', isTV ? 'Series' : String(item.media_type).trim());
+    const posterUrl = coverId ? `/api/library/image/${encodeURIComponent(coverId)}?${posterParams.toString()}` : '/static/img/logo-app-320.png';
+    const openParams = new URLSearchParams();
+    if (pathMeta.keyword) openParams.set('name', pathMeta.keyword);
+    if (pathMeta.tmdbId) openParams.set('tmdb_id', pathMeta.tmdbId);
+    if (item.media_type) openParams.set('media_type', isTV ? 'Series' : String(item.media_type).trim());
+    if (embyServerId) openParams.set('server_id', embyServerId);
+    const embyUrl = coverId
+      ? `/api/library/open/${encodeURIComponent(coverId)}${openParams.toString() ? ('?' + openParams.toString()) : ''}`
       : '';
     const br = formatBitrate(item.bitrate);
     const specs = [
@@ -589,7 +662,7 @@
       item.size_bytes > 0 ? `<span class="rf-badge rf-badge--neutral font-mono">${formatBytes(item.size_bytes)}</span>` : '',
       br ? `<span class="rf-badge rf-badge--neutral font-mono">${br}</span>` : '',
     ].filter(Boolean).join('');
-    return { score, sm, safeName, libLabel, safePath, mediaTypeLabel, posterUrl, embyUrl, specs };
+    return { score, sm, safeName, libLabel, safePath, mediaTypeLabel, epCountChip, isSeason, posterUrl, embyUrl, specs };
   }
 
   function renderBentoCard(item, idx) {
@@ -614,7 +687,9 @@
 
             <div class="ep-meta-ribbon">
               <span class="ra-type-chip">${m.mediaTypeLabel}</span>
+              ${m.epCountChip}
               ${m.libLabel ? `<span class="ra-tag-chip ra-tag-chip--indigo">${escapeHtml(m.libLabel)}</span>` : ''}
+              ${(_fbzNativeActive && item.storage_type === 'cloud115_direct' && !item.is_strm) ? '<span class="ra-tag-chip ra-tag-chip--cyan">FBZ 115直连</span>' : (item.is_strm ? '<span class="ra-tag-chip">STRM</span>' : '')}
               ${item.is_anomaly ? '<span class="ra-tag-chip ra-tag-chip--amber"><i class="fa-solid fa-triangle-exclamation text-[9px]"></i>待探测</span>' : ''}
             </div>
 
@@ -635,8 +710,9 @@
             </div>
           </div>
           <div class="request-footer-actions">
+            ${item.is_anomaly ? `<button type="button" id="probe-btn-${idx}" onclick="probeItemByIndex(${idx})" class="ra-act-btn ra-act-btn--emerald" title="调用 115 原生接口补全真实分辨率/编码/体积"><i class="fa-solid fa-satellite-dish text-[10px]"></i><span>115 探测</span></button>` : ''}
             <button type="button" onclick="openUpgradeByIndex(${idx})" class="ra-act-btn ra-act-btn--solid-indigo">
-              <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>洗版搜片
+              <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>${m.isSeason ? '整季洗版' : '洗版搜片'}
             </button>
           </div>
         </div>
@@ -654,7 +730,9 @@
             <div class="flex items-center gap-2 flex-wrap">
               <span class="font-extrabold text-[14px] text-gray-900 dark:text-white truncate max-w-full">${m.safeName}</span>
               <span class="ra-type-chip">${m.mediaTypeLabel}</span>
+              ${m.epCountChip}
               ${m.libLabel ? `<span class="ra-tag-chip ra-tag-chip--indigo">${escapeHtml(m.libLabel)}</span>` : ''}
+              ${(_fbzNativeActive && item.storage_type === 'cloud115_direct' && !item.is_strm) ? '<span class="ra-tag-chip ra-tag-chip--cyan">FBZ 115直连</span>' : (item.is_strm ? '<span class="ra-tag-chip">STRM</span>' : '')}
               ${item.is_anomaly ? '<span class="ra-tag-chip ra-tag-chip--amber"><i class="fa-solid fa-triangle-exclamation text-[9px]"></i>待探测</span>' : ''}
               ${m.embyUrl ? `<a href="${m.embyUrl}" target="_blank" rel="noopener" class="ra-micro-link ra-micro-link--tmdb" title="在媒体库中打开"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>` : ''}
             </div>
@@ -663,8 +741,9 @@
           </div>
         </div>
 
-        <div class="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-14 sm:pl-0">
+        <div class="flex items-center justify-between sm:justify-end gap-2 shrink-0 pl-14 sm:pl-0">
           <span class="rf-score-pill ${m.sm.pill}">${m.score} 分 · ${m.sm.label}</span>
+          ${item.is_anomaly ? `<button type="button" id="probe-btn-${idx}" onclick="probeItemByIndex(${idx})" class="ra-act-btn ra-act-btn--emerald" title="调用 115 原生接口补全画质"><i class="fa-solid fa-satellite-dish text-[10px]"></i><span>115 探测</span></button>` : ''}
           <button type="button" onclick="openUpgradeByIndex(${idx})" class="ra-act-btn ra-act-btn--solid-indigo">
             <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>洗版搜片
           </button>
@@ -698,6 +777,7 @@
       const data = json.data || {};
       const items = data.items || [];
       const summary = data.summary || {};
+      syncRefinerModeUI(Boolean(data.fbz_native_active));
       totalItems = Number(data.total || 0);
       loading.classList.add('hidden');
 
@@ -740,6 +820,121 @@
     document.getElementById('itemsList')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  async function probeItemByIndex(idx) {
+    const item = window._rowItems[idx];
+    if (!item || !item.emby_id) return;
+    const btn = document.getElementById(`probe-btn-${idx}`);
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin text-[10px]"></i><span>探测中</span>';
+    }
+    try {
+      const resp = await fetch(`/api/refiner/items/${encodeURIComponent(item.emby_id)}/probe`, { method: 'POST' });
+      const json = await parseJsonResp(resp);
+      if (resp.ok && json.status === 'success') {
+        const d = json.data || {};
+        if (d.cache_hit) {
+          showToast('info', '已命中持久探测缓存', json.message || 'Webhook 未变更该条目，沿用已缓存探测记录');
+          if (d.probed) loadItems();
+        } else if (d.probed) {
+          showToast('success', '115 原生探测完成（已持久缓存）', json.message || `${d.resolution || ''} · ${d.quality_score || 0} 分`);
+          loadItems();
+        } else {
+          showToast('info', '已记录探测缓存', json.message || '当前未获取到更详细画质，Webhook 变更前不会重复探测');
+        }
+      } else {
+        showToast('error', '探测失败', json.message || resp.statusText);
+      }
+    } catch (e) {
+      showToast('error', '探测请求失败', e.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
+    }
+  }
+
+  function updateProbeUI(st) {
+    const box = document.getElementById('probe-progress');
+    const label = document.getElementById('btnNativeProbeLabel');
+    const icon = document.getElementById('btnNativeProbeIcon');
+    const running = Boolean(st && st.is_probing);
+    _isProbing = running;
+    if (label) label.textContent = running ? `探测中 ${st.processed || 0}/${st.total || 0}` : '115 原生探测';
+    if (icon) icon.className = running ? 'fa-solid fa-circle-notch fa-spin text-emerald-500 text-xs' : 'fa-solid fa-satellite-dish text-emerald-500 text-xs';
+    if (!box) return;
+    if (!running) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    const pct = Math.max(2, Math.min(100, Number(st.progress || 0)));
+    const bar = document.getElementById('probe-progress-bar');
+    if (bar) bar.style.width = pct + '%';
+    const cnt = document.getElementById('probe-progress-count');
+    if (cnt) cnt.textContent = `${st.processed || 0}/${st.total || 0}（已更新 ${st.updated || 0}）`;
+    const detail = document.getElementById('probe-progress-detail');
+    if (detail) {
+      detail.textContent = st.last_item ? `当前探测：${st.last_item}` : '正在按 115 防风控节奏逐条补全画质...';
+    }
+  }
+
+  async function pollNativeProbeStatus(silentInit) {
+    try {
+      const resp = await fetch('/api/refiner/probe/status?_t=' + Date.now(), { cache: 'no-store' });
+      if (!resp.ok) return;
+      const json = await parseJsonResp(resp);
+      const st = json.data || {};
+      const wasRunning = _isProbing;
+      updateProbeUI(st);
+      if (st.is_probing) {
+        clearTimeout(_probePollTimer);
+        _probePollTimer = setTimeout(() => pollNativeProbeStatus(false), 2000);
+      } else if (wasRunning && !silentInit) {
+        const msg = st.last_error
+          ? `本批结束（更新 ${st.updated || 0} / 失败 ${st.failed || 0}）：${st.last_error}`
+          : `本批探测完成：共处理 ${st.processed || 0} 条，成功补全 ${st.updated || 0} 条`;
+        showToast(st.last_error ? 'warning' : 'success', '115 原生探测结束', msg);
+        loadItems();
+      }
+    } catch (e) {}
+  }
+
+  async function toggleNativeProbe() {
+    if (_isProbing) {
+      await stopNativeProbe();
+      return;
+    }
+    try {
+      const resp = await fetch('/api/refiner/probe/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit: 100 }),
+      });
+      const json = await parseJsonResp(resp);
+      if (resp.ok && json.status === 'success') {
+        showToast('success', '已启动 115 原生探测', json.message || '正在后台补全异常未探测条目的画质信息');
+        if (json.data?.is_probing) {
+          _isProbing = true;
+          pollNativeProbeStatus(false);
+        }
+      } else {
+        showToast('warning', '无法启动探测', json.message || resp.statusText);
+      }
+    } catch (e) {
+      showToast('error', '启动探测失败', e.message);
+    }
+  }
+
+  async function stopNativeProbe() {
+    try {
+      await fetch('/api/refiner/probe/stop', { method: 'POST' });
+      showToast('info', '已发送停止探测信号');
+    } catch (e) {}
+  }
+
   function openUpgradeByIndex(idx) {
     const item = window._rowItems[idx];
     if (!item) return;
@@ -751,10 +946,18 @@
     const rawName = String(item.name || '');
     const suggestedKeyword = inferSearchKeyword(item);
     _currentEmbyId = itemId;
-    _panFilter = 'all';
+    _currentItem = item;
+    _providerFilter = 'all';
+    _providerCounts = {};
+    _providerReasons = {};
 
-    document.getElementById('search-modal-title').textContent = `洗版搜片 · ${suggestedKeyword || rawName}`;
-    document.getElementById('search-modal-subtitle').textContent = item.path || rawName;
+    const itemUsesFBZDirect = _fbzNativeActive && !item.is_strm;
+    const isSeasonItem = String(item.media_type || '').toLowerCase() === 'season';
+    const seasonSuffix = isSeasonItem && Number(item.season_number || 0) > 0 ? ` S${String(item.season_number).padStart(2, '0')}` : '';
+    document.getElementById('search-modal-title').textContent = `${isSeasonItem ? '整季洗版搜片' : '洗版搜片'} · ${suggestedKeyword || rawName}${seasonSuffix}`;
+    document.getElementById('search-modal-subtitle').textContent = (item.dir_path || item.path || rawName) + (itemUsesFBZDirect
+      ? ' · 四源并发 · 115 原生分类+TMDB锚点直转（FBZ 原生接管 · 免 STRM）'
+      : ' · 四源并发 · 115 原生分类+TMDB锚点转存（STRM 兜底重建）');
 
     const cached = _searchCache.get(itemId);
     const now = Date.now();
@@ -774,19 +977,19 @@
             <option value="size">按体积降序</option>
           </select>
           <button type="button" onclick="doSearch('${escapeHtml(itemId)}', true)"
-                  class="ra-act-btn ra-act-btn--solid-indigo !h-[36px] !px-4">
-            <i class="fa-solid fa-magnifying-glass text-[11px]"></i>搜索
+                  class="ra-act-btn ra-act-btn--solid-indigo h-9 px-4">
+            <i class="fa-solid fa-magnifying-glass text-[11px]"></i>四源搜索
           </button>
         </div>
       </div>
 
       ${useCache ? `<div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/60 dark:border-emerald-500/20 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-        <span><i class="fa-solid fa-bolt mr-1.5"></i>已命中缓存结果（${Math.max(1, Math.round((now - cached.timestamp) / 60000))} 分钟前）</span>
+        <span><i class="fa-solid fa-bolt mr-1.5"></i>已命中四源缓存结果（${Math.max(1, Math.round((now - cached.timestamp) / 60000))} 分钟前）</span>
         <button type="button" onclick="doSearch('${escapeHtml(itemId)}', true)" class="underline hover:opacity-80">强制刷新</button>
       </div>` : ''}
 
       <div id="searchResults" class="${useCache ? '' : 'text-center py-10 text-gray-400'}">
-        ${useCache ? '' : '<i class="fa-solid fa-circle-notch fa-spin text-2xl mb-2.5 text-indigo-500"></i><p class="text-xs font-bold">正在从影巢检索高清片源...</p>'}
+        ${useCache ? '' : '<i class="fa-solid fa-circle-notch fa-spin text-2xl mb-2.5 text-indigo-500"></i><p class="text-xs font-bold">正在并发检索 影巢 / 爱影 / 好好看 / TG 高清片源...</p>'}
       </div>
     `;
 
@@ -798,6 +1001,8 @@
 
     if (useCache) {
       _allResults = cached.results;
+      _providerCounts = cached.providerCounts || {};
+      _providerReasons = cached.providerReasons || {};
       renderSearchResults();
     } else {
       setTimeout(() => doSearch(itemId, false), 150);
@@ -817,27 +1022,42 @@
     if (!keyword) { showToast('warning', '请输入搜索关键词'); return; }
     if (forceRefresh && embyId) _searchCache.delete(embyId);
 
-    resultsDiv.innerHTML = '<div class="py-10 text-center text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-2xl mb-2.5 text-indigo-500"></i><p class="text-xs font-bold">正在检索影巢片源...</p></div>';
+    resultsDiv.innerHTML = '<div class="py-10 text-center text-gray-400"><i class="fa-solid fa-circle-notch fa-spin text-2xl mb-2.5 text-indigo-500"></i><p class="text-xs font-bold">正在并发检索 影巢 / 爱影 / 好好看 / TG 高清片源...</p></div>';
 
     try {
-      const embyParam = embyId ? `&emby_id=${encodeURIComponent(embyId)}` : '';
-      const resp = await fetch(`/api/refiner/search/hdhive?keyword=${encodeURIComponent(keyword)}${embyParam}`);
+      const qs = new URLSearchParams({ keyword });
+      if (embyId) qs.set('emby_id', embyId);
+      if (_currentItem?.tmdb_id) qs.set('tmdb_id', String(_currentItem.tmdb_id));
+      if (_currentItem?.media_type) qs.set('media_type', String(_currentItem.media_type));
+      if (_currentItem?.season_number > 0) qs.set('season', String(_currentItem.season_number));
+      const resp = await fetch(`/api/refiner/search/all?${qs.toString()}`);
       const json = await parseJsonResp(resp);
       const list = Array.isArray(json.data) ? json.data : (Array.isArray(json.results) ? json.results : []);
-      const hdhiveErr = json?.errors?.hdhive || (json.status === 'error' ? json.message : '');
+      _providerCounts = json.provider_counts || {};
+      _providerReasons = json.provider_reasons || json.errors || {};
 
       if (!list.length) {
+        const reasonText = Object.entries(_providerReasons)
+          .filter(([, v]) => v)
+          .map(([k, v]) => `${providerMeta(k).label}: ${v}`)
+          .join(' · ');
         resultsDiv.innerHTML = `
           <div class="py-10 text-center">
-            ${hdhiveErr ? `<div class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200/70 dark:border-amber-500/20 text-xs font-bold text-amber-700 dark:text-amber-300 mb-4"><i class="fa-solid fa-circle-info"></i>${escapeHtml(hdhiveErr)}</div>` : ''}
-            <p class="text-sm font-bold text-gray-500 dark:text-gray-400">未找到匹配的高清片源</p>
+            ${reasonText ? `<div class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200/70 dark:border-amber-500/20 text-xs font-bold text-amber-700 dark:text-amber-300 mb-4"><i class="fa-solid fa-circle-info"></i>${escapeHtml(reasonText)}</div>` : ''}
+            <p class="text-sm font-bold text-gray-500 dark:text-gray-400">四源均未找到匹配的高清片源</p>
             <p class="text-xs text-gray-400 mt-1">可尝试修改上方关键词为标准中文/英文片名后再点搜索</p>
           </div>`;
         return;
       }
 
       if (embyId) {
-        _searchCache.set(embyId, { results: list, timestamp: Date.now(), keyword });
+        _searchCache.set(embyId, {
+          results: list,
+          providerCounts: _providerCounts,
+          providerReasons: _providerReasons,
+          timestamp: Date.now(),
+          keyword,
+        });
       }
       _allResults = list;
       renderSearchResults();
@@ -847,8 +1067,8 @@
   }
 
   function getResWeight(r) {
-    const raw = [r.resolution || '', r.quality || '', ...(Array.isArray(r.video_resolution) ? r.video_resolution : [])].join(' ').toLowerCase();
-    if (raw.includes('2160') || raw.includes('4k')) return 4;
+    const raw = [r.resolution || '', r.quality || '', r.title || '', ...(Array.isArray(r.video_resolution) ? r.video_resolution : [])].join(' ').toLowerCase();
+    if (raw.includes('2160') || raw.includes('4k') || raw.includes('uhd')) return 4;
     if (raw.includes('1080')) return 3;
     if (raw.includes('720')) return 2;
     if (raw.includes('480')) return 1;
@@ -867,19 +1087,28 @@
     return Number(r.size || 0);
   }
 
-  function panMeta(item) {
-    const p = String(item?.pan_type || '').trim().toLowerCase();
-    const u = String(item?.resource_url || item?.page_url || item?.slug || '').toLowerCase();
-    if (p === '115' || p.includes('115')) return { key: '115', label: '115 网盘', cls: 'ra-source-badge--hdhive', is115: true };
-    if (p === 'ed2k' || u.includes('/resource/ed2k/')) return { key: 'ed2k', label: 'ED2K', cls: 'ra-source-badge--hhkan', is115: false };
-    if (p === 'quark') return { key: 'quark', label: '夸克', cls: 'ra-source-badge--tg', is115: false };
-    if (p === 'baidu') return { key: 'baidu', label: '百度网盘', cls: 'ra-source-badge--aiying', is115: false };
-    if (p) return { key: p, label: p.toUpperCase(), cls: 'rf-badge--neutral', is115: false };
-    return { key: '115', label: '影巢', cls: 'ra-source-badge--hdhive', is115: true };
+  function providerMeta(prov) {
+    const p = String(prov || '').trim().toLowerCase();
+    switch (p) {
+      case 'hdhive':     return { key: 'hdhive',     label: '影巢',   cls: 'ra-source-badge--hdhive', action: '115 原生转存' };
+      case 'aiying':     return { key: 'aiying',     label: '爱影',   cls: 'ra-source-badge--aiying', action: '115 原生转存' };
+      case 'hhkan':      return { key: 'hhkan',      label: '好好看', cls: 'ra-source-badge--hhkan',  action: '115 原生离线' };
+      case 'tg_monitor': return { key: 'tg_monitor', label: 'TG 频道', cls: 'ra-source-badge--tg',    action: '115 原生转存' };
+      default:           return { key: p || 'hdhive', label: p ? p.toUpperCase() : '影巢', cls: 'ra-source-badge--hdhive', action: '115 原生转存' };
+    }
   }
 
-  function setPanFilter(f) {
-    _panFilter = f;
+  function panMeta(item) {
+    const p = String(item?.pan_type || '').trim().toLowerCase();
+    if (p === '115' || p.includes('115')) return { key: '115', label: '115', is115: true };
+    if (p === 'magnet' || p === 'ed2k') return { key: p, label: p.toUpperCase(), is115: true };
+    if (p === 'quark') return { key: 'quark', label: '夸克', is115: false };
+    if (p === 'baidu') return { key: 'baidu', label: '百度', is115: false };
+    return { key: p || '115', label: p ? p.toUpperCase() : '115', is115: true };
+  }
+
+  function setProviderFilter(f) {
+    _providerFilter = f;
     renderSearchResults();
   }
 
@@ -896,34 +1125,55 @@
       return getSizeBytes(b) - getSizeBytes(a);
     });
 
-    const cnt115 = sorted.filter(r => panMeta(r).is115).length;
-    const cntOther = sorted.length - cnt115;
-    const shown = _panFilter === '115'
-      ? sorted.filter(r => panMeta(r).is115)
-      : _panFilter === 'other'
-        ? sorted.filter(r => !panMeta(r).is115)
-        : sorted;
+    const provKeys = ['hdhive', 'aiying', 'hhkan', 'tg_monitor'];
+    const counts = {};
+    provKeys.forEach(k => { counts[k] = sorted.filter(r => String(r.provider || 'hdhive').toLowerCase() === k).length; });
+    const shown = _providerFilter === 'all'
+      ? sorted
+      : sorted.filter(r => String(r.provider || 'hdhive').toLowerCase() === _providerFilter);
 
+    const tabsHtml = provKeys.map(k => {
+      const pm = providerMeta(k);
+      const cnt = counts[k] || 0;
+      const active = _providerFilter === k ? 'is-active-request' : '';
+      return `<button type="button" onclick="setProviderFilter('${k}')" class="ra-mode-btn h-7 px-2.5 text-[11px] ${active}">${pm.label} (${cnt})</button>`;
+    }).join('');
+
+    const itemUsesFBZDirect = _fbzNativeActive && !(_currentItem && _currentItem.is_strm);
     const filterBar = `
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div class="ra-mode-seg">
-          <button type="button" onclick="setPanFilter('all')" class="ra-mode-btn !h-7 !px-3 !text-[11px] ${_panFilter==='all' ? 'is-active-request' : ''}">全部 (${sorted.length})</button>
-          <button type="button" onclick="setPanFilter('115')" class="ra-mode-btn !h-7 !px-3 !text-[11px] ${_panFilter==='115' ? 'is-active-request' : ''}">115 直转 (${cnt115})</button>
-          ${cntOther > 0 ? `<button type="button" onclick="setPanFilter('other')" class="ra-mode-btn !h-7 !px-3 !text-[11px] ${_panFilter==='other' ? 'is-active-request' : ''}">其他网盘 (${cntOther})</button>` : ''}
+        <div class="ra-mode-seg flex-wrap">
+          <button type="button" onclick="setProviderFilter('all')" class="ra-mode-btn h-7 px-3 text-[11px] ${_providerFilter==='all' ? 'is-active-request' : ''}">全部 (${sorted.length})</button>
+          ${tabsHtml}
         </div>
-        <span class="text-[11px] text-gray-400">支持 115 分享一键解锁转存</span>
+        <span class="text-[11px] text-gray-400">${itemUsesFBZDirect ? 'FBZ 原生接管：按 电影/剧集 + TMDB 锚点直转 115（免 STRM）' : 'STRM 兜底：按 电影/剧集 + TMDB 锚点转存 115 并触发重建'}</span>
       </div>`;
 
     if (!shown.length) {
-      resultsDiv.innerHTML = filterBar + '<div class="py-8 text-center text-xs text-gray-400 font-bold">该网盘分类下暂无资源，可切换「全部」查看</div>';
+      resultsDiv.innerHTML = filterBar + '<div class="py-8 text-center text-xs text-gray-400 font-bold">该来源下暂无资源，可切换「全部」查看</div>';
       return;
     }
 
     const cards = shown.map(r => {
+      const prov = providerMeta(r.provider);
       const pm = panMeta(r);
-      const resourceUrl = r.resource_url || r.slug || '';
+      const resourceUrl = r.resource_url || r.slug || r.share_url || r.magnet || '';
       const ridx = window._resultData.length;
-      window._resultData.push({ resourceUrl, title: r.title || '未知', is115: pm.is115, pageUrl: r.page_url || '' });
+      window._resultData.push({
+        provider: prov.key,
+        resourceUrl,
+        slug: r.slug || resourceUrl,
+        shareUrl: r.share_url || '',
+        passcode: r.passcode || '',
+        magnet: r.magnet || '',
+        magnetId: r.magnet_id || '',
+        panType: pm.key,
+        mediaType: r.media_type || _currentItem?.media_type || '',
+        tmdbId: r.tmdb_id || _currentItem?.tmdb_id || '',
+        title: r.title || _currentItem?.name || '未知',
+        is115: pm.is115,
+        pageUrl: r.page_url || '',
+      });
 
       const resBadges = (Array.isArray(r.video_resolution) && r.video_resolution.length ? r.video_resolution : (r.resolution ? [r.resolution] : []))
         .map(v => badgeRes(v)).join('');
@@ -932,7 +1182,7 @@
         .slice(0, 3)
         .map(s => `<span class="rf-badge rf-badge--neutral">${escapeHtml(s)}</span>`).join('');
       const unlockBadge = r.is_unlocked
-        ? '<span class="text-emerald-600 dark:text-emerald-400 font-bold"><i class="fa-solid fa-unlock mr-1"></i>已解锁</span>'
+        ? '<span class="text-emerald-600 dark:text-emerald-400 font-bold"><i class="fa-solid fa-unlock mr-1"></i>免解锁</span>'
         : (Number(r.unlock_points || 0) === 0
           ? '<span class="text-indigo-500 dark:text-indigo-300 font-bold">免费</span>'
           : `<span class="text-amber-600 dark:text-amber-300 font-bold">${r.unlock_points} 积分</span>`);
@@ -942,7 +1192,8 @@
         <div class="rf-search-card">
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="ra-source-badge ${pm.cls}">${pm.label}</span>
+              <span class="ra-source-badge ${prov.cls}">${prov.label}</span>
+              <span class="rf-badge rf-badge--neutral">${pm.label}</span>
               <span class="font-bold text-[13px] text-gray-900 dark:text-white truncate max-w-full">${escapeHtml(r.title || '未知')}</span>
               ${resBadges}${sourceTags}
             </div>
@@ -956,7 +1207,7 @@
             ${r.page_url ? `<a href="${escapeHtml(r.page_url)}" target="_blank" rel="noopener" class="ra-act-btn ra-act-btn--slate" title="查看原页面"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>详情</a>` : ''}
             <button type="button" id="transfer-btn-${ridx}" onclick="startTransferByIndex(${ridx})"
                     class="ra-act-btn ${pm.is115 ? 'ra-act-btn--solid-indigo' : 'ra-act-btn--slate'}">
-              <i class="fa-solid fa-cloud-arrow-up text-[11px]"></i>${pm.is115 ? '转存 115' : '尝试转存'}
+              <i class="fa-solid fa-cloud-arrow-up text-[11px]"></i>${prov.action}
             </button>
           </div>
         </div>`;
@@ -967,19 +1218,36 @@
 
   async function startTransferByIndex(idx) {
     const d = window._resultData[idx];
-    if (!d || !d.resourceUrl) { showToast('error', '缺少资源标识'); return; }
+    if (!d) { showToast('error', '缺少资源标识'); return; }
     const btn = document.getElementById(`transfer-btn-${idx}`);
     const origHtml = btn ? btn.innerHTML : '';
     if (btn) {
       btn.disabled = true;
-      btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin text-[11px]"></i>转存中...';
+      btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin text-[11px]"></i>提交中...';
     }
     try {
-      const q = new URLSearchParams({ resource_id: d.resourceUrl });
-      const resp = await fetch('/api/refiner/download/hdhive-transfer?' + q.toString(), { method: 'POST' });
+      const payload = {
+        emby_id: _currentEmbyId || '',
+        provider: d.provider,
+        resource_id: d.resourceUrl,
+        slug: d.slug,
+        share_url: d.shareUrl,
+        passcode: d.passcode,
+        magnet: d.magnet,
+        magnet_id: d.magnetId,
+        pan_type: d.panType,
+        media_type: d.mediaType,
+        tmdb_id: d.tmdbId,
+        title: inferSearchKeyword(_currentItem) || d.title,
+      };
+      const resp = await fetch('/api/refiner/download/transfer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
       const json = await parseJsonResp(resp);
       if (resp.ok && json.status === 'success') {
-        showToast('success', '转存请求已提交', json.message || '请稍后在媒体库查看入库结果');
+        showToast('success', '115 原生洗版任务已提交', json.message || '请稍后在媒体库查看入库结果');
         closeSearchModal();
       } else if (json.status === 'already_owned') {
         showToast('info', json.message || '该资源已在 115 中，跳过');

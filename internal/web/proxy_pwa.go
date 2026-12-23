@@ -163,6 +163,7 @@ type pwaIconInfo struct {
 
 type proxyPWAHandler struct {
 	deps         Dependencies
+	portalOnly   bool
 	cache        *imageProxyCache
 	httpClient   *http.Client
 	remoteImages *http.Client
@@ -304,6 +305,7 @@ func (h *proxyPWAHandler) mountPublicRoutes(r chi.Router) {
 }
 
 func (h *proxyPWAHandler) mountAdminRoutes(admin chi.Router) {
+	admin.Get("/api/library/open/{item_id}", h.handleLibraryOpen)
 	admin.Post("/api/proxy/clear_cache", h.handleClearProxyCache)
 	admin.Post("/api/pwa/set_default_icon", h.handlePWASetDefaultIcon)
 	admin.Post("/api/pwa/set_app_name", h.handlePWASetAppName)
@@ -349,6 +351,9 @@ func (h *proxyPWAHandler) proxyEmbyImageStatus(w http.ResponseWriter, r *http.Re
 	if strings.TrimSpace(r.URL.Query().Get("v")) == "" && !versionedGap {
 		cacheTTL, cacheControl = unversionedImageCacheTTL, "public, max-age=300"
 		key = "unversioned:" + key
+	}
+	if strings.Contains(key, ":admin:") {
+		cacheControl = "private, max-age=300"
 	}
 	h.imageMu.Lock()
 	if img, ok := h.cache.get(key); ok {
@@ -571,10 +576,275 @@ func (h *proxyPWAHandler) handleLibraryImage(w http.ResponseWriter, r *http.Requ
 	tmdbID := strings.TrimSpace(r.URL.Query().Get("tmdb_id"))
 	mediaType := strings.TrimSpace(r.URL.Query().Get("media_type"))
 	if status == http.StatusNotFound && r.Context().Err() == nil && (name != "" || tmdbID != "") &&
-		h.trySmartImageFallbackWithHint(w, r, itemID, "Primary", name, tmdbID, mediaType, render) {
+		h.trySmartImageFallbackWithOptions(w, r, itemID, "Primary", name, tmdbID, mediaType, render, h.isAdminViewer(r)) {
 		return
 	}
 	http.Redirect(w, r, "/static/img/logo-app-320.png", http.StatusFound)
+}
+
+func (h *proxyPWAHandler) isAdminViewer(r *http.Request) bool {
+	if h == nil || h.portalOnly || h.deps.Auth == nil || r == nil {
+		return false
+	}
+	p, err := h.deps.Auth.AuthenticateRequest(r)
+	if err != nil || p == nil {
+		return false
+	}
+	return p.IsAdmin() || strings.EqualFold(strings.TrimSpace(p.Role), "subadmin") || len(p.Permissions) > 0
+}
+
+// handleLibraryOpen resolves an item ID (which may be an Episode UUID or a
+// stale pre-migration UUID) against the live Emby/FBZ server and redirects to
+// the exact web UI detail page (or FBZ search when the item no longer exists).
+func (h *proxyPWAHandler) handleLibraryOpen(w http.ResponseWriter, r *http.Request) {
+	itemID := strings.TrimSpace(chi.URLParam(r, "item_id"))
+	if !safeEmbyIDRe.MatchString(itemID) {
+		http.Error(w, "invalid item_id", http.StatusBadRequest)
+		return
+	}
+
+	style := EmbyLinkStyleEmby
+	if h.deps.Templates != nil {
+		style = h.deps.Templates.EmbyLinkStyleValue()
+	}
+	if h.deps.DB != nil && h.deps.DB.MediaHub != nil && h.deps.DB.MediaHub.Reader != nil {
+		if st := StoredMediaServerType(r.Context(), h.deps.DB.MediaHub.Reader); st != "" {
+			if st == "fbz" {
+				style = EmbyLinkStyleFBZ
+			} else {
+				style = EmbyLinkStyleEmby
+			}
+		}
+	}
+
+	rawBase := ""
+	if h.deps.Templates != nil {
+		rawBase = h.deps.Templates.EmbyLinkBase()
+	}
+	if rawBase == "" && h.deps.Config != nil {
+		rawBase = NormalizeEmbyLinkBase(strings.TrimSpace(h.deps.Config.EmbyPublicURL))
+		if rawBase == "" {
+			rawBase = NormalizeEmbyLinkBase(strings.TrimSpace(h.deps.Config.EmbyHost))
+		}
+	}
+	base := resolveRequestHostAwareFBZBase(r, rawBase, style)
+	if base == "" {
+		http.NotFound(w, r)
+		return
+	}
+
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	tmdbID := strings.TrimSpace(r.URL.Query().Get("tmdb_id"))
+	mediaType := strings.TrimSpace(r.URL.Query().Get("media_type"))
+	serverID := strings.TrimSpace(r.URL.Query().Get("server_id"))
+	if serverID != "" && !safeEmbyIDRe.MatchString(serverID) {
+		serverID = ""
+	}
+
+	buildDest := func(id, itemType string) string {
+		dest := BuildEmbyItemURL(style, base, id, itemType)
+		if dest != "" && style != EmbyLinkStyleFBZ && serverID != "" {
+			dest += "&serverId=" + url.QueryEscape(serverID)
+		}
+		return dest
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	// 1. Live lookup by item_id: for FBZ Episode/Season items, jump to the parent
+	// Series page (/tv/{seriesId}) so the SPA renders full series/season context
+	// rather than failing on an episode UUID.
+	if h.deps.Emby != nil && h.deps.Emby.Configured() {
+		if detail, err := h.deps.Emby.GetItemDetail(ctx, itemID); err == nil && detail != nil && strings.TrimSpace(detail.ID) != "" {
+			targetID := strings.TrimSpace(detail.ID)
+			targetType := strings.TrimSpace(detail.Type)
+			if style == EmbyLinkStyleFBZ {
+				switch strings.ToLower(targetType) {
+				case "episode":
+					if sid := strings.TrimSpace(detail.SeriesID); sid != "" && safeEmbyIDRe.MatchString(sid) {
+						targetID = sid
+						targetType = "Series"
+					}
+				case "season":
+					if sid := strings.TrimSpace(detail.SeriesID); sid != "" && safeEmbyIDRe.MatchString(sid) {
+						targetID = sid
+						targetType = "Series"
+					} else if pid := strings.TrimSpace(detail.ParentID); pid != "" && safeEmbyIDRe.MatchString(pid) {
+						targetID = pid
+						targetType = "Series"
+					}
+				}
+			}
+			if dest := buildDest(targetID, targetType); dest != "" {
+				http.Redirect(w, r, dest, http.StatusFound)
+				return
+			}
+		}
+
+		// 2. Stale UUID fallback (e.g. pre-cloud115 migration refiner_items):
+		// resolve live FBZ/Emby item by TMDB ID + title.
+		cleanName := smartTitleKey(name)
+		if cleanName != "" || tmdbID != "" {
+			if liveID, liveType, ok := h.resolveOpenTarget(ctx, cleanName, tmdbID, mediaType); ok {
+				if dest := buildDest(liveID, liveType); dest != "" {
+					http.Redirect(w, r, dest, http.StatusFound)
+					return
+				}
+			}
+			// 3. Item not found by ID or title: redirect to media-server search
+			// instead of a dead 404 detail page.
+			if cleanName != "" {
+				if style == EmbyLinkStyleFBZ {
+					http.Redirect(w, r, strings.TrimRight(base, "/")+"/search?q="+url.QueryEscape(cleanName), http.StatusFound)
+					return
+				}
+				http.Redirect(w, r, strings.TrimRight(base, "/")+"/web/index.html#!/search?query="+url.QueryEscape(cleanName), http.StatusFound)
+				return
+			}
+		}
+	}
+
+	if dest := buildDest(itemID, mediaType); dest != "" {
+		http.Redirect(w, r, dest, http.StatusFound)
+		return
+	}
+	http.NotFound(w, r)
+}
+
+// resolveOpenTarget finds a live Emby/FBZ item ID + Type matching title/TMDB ID
+// for admin jump links (no adult title block since caller is authenticated admin).
+func (h *proxyPWAHandler) resolveOpenTarget(ctx context.Context, cleanName, tmdbID, preferredType string) (string, string, bool) {
+	if h.deps.Emby == nil || !h.deps.Emby.Configured() || cleanName == "" {
+		return "", "", false
+	}
+	pref := strings.ToLower(strings.TrimSpace(preferredType))
+	wantSeries := pref == "series" || pref == "episode" || pref == "tv" || pref == "season"
+	wantMovie := pref == "movie"
+	wantBoxSet := pref == "boxset" || pref == "collection"
+
+	includeTypes := []string{"Series", "Movie"}
+	if wantBoxSet {
+		includeTypes = []string{"BoxSet", "Movie", "Series"}
+	}
+
+	searchTerms := []string{cleanName}
+	asciiName := strings.NewReplacer("：", ":", "；", ";", "（", "(", "）", ")").Replace(cleanName)
+	if asciiName != cleanName {
+		searchTerms = append(searchTerms, asciiName)
+	}
+
+	lowerClean := strings.ToLower(strings.TrimSpace(cleanName))
+	lowerASCII := strings.ToLower(strings.TrimSpace(asciiName))
+
+	for _, term := range searchTerms {
+		items, err := h.deps.Emby.QueryItems(ctx, emby.ItemQueryOptions{
+			SearchTerm:   term,
+			IncludeTypes: includeTypes,
+			Recursive:    true,
+			Limit:        10,
+			Fields:       "Path,ParentId,SeriesId,SeriesName,ProviderIds",
+		})
+		if err != nil || len(items) == 0 {
+			continue
+		}
+		bestID := ""
+		bestType := ""
+		bestScore := -1
+		for _, it := range items {
+			id := strings.TrimSpace(it.ID)
+			if id == "" || !safeEmbyIDRe.MatchString(id) {
+				continue
+			}
+			itemType := strings.TrimSpace(it.Type)
+			lowerType := strings.ToLower(itemType)
+			score := 0
+			if tmdbID != "" && strings.EqualFold(strings.TrimSpace(embyItemTMDB(it)), tmdbID) {
+				score += 100
+			}
+			itNameLower := strings.ToLower(strings.TrimSpace(it.Name))
+			if itNameLower == lowerClean || itNameLower == lowerASCII {
+				score += 40
+			} else if strings.HasPrefix(itNameLower, lowerClean) || strings.HasPrefix(itNameLower, lowerASCII) {
+				score += 10
+			}
+			if wantSeries && lowerType == "series" {
+				score += 25
+			} else if wantMovie && lowerType == "movie" {
+				score += 25
+			} else if wantBoxSet && lowerType == "boxset" {
+				score += 25
+			}
+			if score > bestScore {
+				bestScore = score
+				bestID = id
+				bestType = itemType
+			}
+		}
+		if bestID != "" {
+			return bestID, bestType, true
+		}
+	}
+	return "", "", false
+}
+
+// resolveRequestHostAwareFBZBase mirrors frontend emby-links.js host-aware apex
+// rewriting so server-side redirects match the browser's current domain.
+func resolveRequestHostAwareFBZBase(r *http.Request, rawBase string, style EmbyLinkStyle) string {
+	normalized := NormalizeEmbyLinkBase(rawBase)
+	if normalized == "" {
+		return ""
+	}
+	parsed, err := url.Parse(normalized)
+	if err != nil || parsed.Hostname() == "" {
+		return normalized
+	}
+	targetHost := strings.ToLower(parsed.Hostname())
+	isFBZTarget := style == EmbyLinkStyleFBZ || strings.Contains(targetHost, "fbz")
+	if !isFBZTarget || r == nil {
+		return normalized
+	}
+	reqHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if reqHost == "" {
+		reqHost = strings.TrimSpace(r.Host)
+	}
+	if comma := strings.IndexByte(reqHost, ','); comma > 0 {
+		reqHost = strings.TrimSpace(reqHost[:comma])
+	}
+	if u, err := url.Parse("https://" + reqHost); err == nil && u.Hostname() != "" {
+		reqHost = strings.ToLower(u.Hostname())
+	} else {
+		reqHost = strings.ToLower(reqHost)
+	}
+	if reqHost == "" {
+		return normalized
+	}
+	isPrivate := func(host string) bool {
+		return host == "localhost" ||
+			strings.HasPrefix(host, "127.") ||
+			strings.HasPrefix(host, "10.") ||
+			strings.HasPrefix(host, "192.168.") ||
+			strings.HasPrefix(host, "172.16.") || strings.HasPrefix(host, "172.17.") ||
+			strings.HasPrefix(host, "172.18.") || strings.HasPrefix(host, "172.19.") ||
+			strings.HasPrefix(host, "172.2") || strings.HasPrefix(host, "172.30.") || strings.HasPrefix(host, "172.31.")
+	}
+	apexOf := func(host string) string {
+		parts := strings.Split(host, ".")
+		if len(parts) < 2 {
+			return ""
+		}
+		return parts[len(parts)-2] + "." + parts[len(parts)-1]
+	}
+	if isPrivate(reqHost) {
+		return normalized
+	}
+	pageApex := apexOf(reqHost)
+	targetApex := apexOf(targetHost)
+	if pageApex != "" && (isPrivate(targetHost) || (targetApex != "" && targetApex != pageApex && strings.HasPrefix(targetHost, "fbz."))) {
+		return "https://fbz." + pageApex
+	}
+	return normalized
 }
 
 func (h *proxyPWAHandler) handleProxySmartImage(w http.ResponseWriter, r *http.Request) {
@@ -622,28 +892,40 @@ func (h *proxyPWAHandler) trySmartImageFallback(w http.ResponseWriter, r *http.R
 }
 
 func (h *proxyPWAHandler) trySmartImageFallbackWithHint(w http.ResponseWriter, r *http.Request, itemID, imgType, name, tmdbID, preferredType string, render imageRenderParams) bool {
-	if isAdultTitleOrCode(name) {
+	return h.trySmartImageFallbackWithOptions(w, r, itemID, imgType, name, tmdbID, preferredType, render, false)
+}
+
+func (h *proxyPWAHandler) trySmartImageFallbackWithOptions(w http.ResponseWriter, r *http.Request, itemID, imgType, name, tmdbID, preferredType string, render imageRenderParams, allowAdminItems bool) bool {
+	if !allowAdminItems && isAdultTitleOrCode(name) {
 		return false
 	}
 	cleanName := smartTitleKey(name)
-	if cleanName == "" || isAdultTitleOrCode(cleanName) {
+	if cleanName == "" || (!allowAdminItems && isAdultTitleOrCode(cleanName)) {
 		return false
 	}
 	cleanTMDB := strings.TrimSpace(tmdbID)
 	pref := strings.ToLower(strings.TrimSpace(preferredType))
-	cacheKey := cleanName
+	cachePrefix := ""
+	if allowAdminItems {
+		cachePrefix = "admin:"
+	}
+	cacheKey := cachePrefix + cleanName
 	if pref != "" {
-		cacheKey = pref + "|" + cacheKey
+		cacheKey = cachePrefix + pref + "|" + cleanName
 	}
 	if cleanTMDB != "" {
 		cacheKey = cacheKey + "|tmdb:" + cleanTMDB
 	}
 
-	if id, ok := h.cachedSmartTarget(cacheKey); ok && h.serveSmartTarget(w, r, itemID, id, imgType, render) {
+	serveKeyItem := itemID
+	if allowAdminItems {
+		serveKeyItem = "admin:" + itemID
+	}
+	if id, ok := h.cachedSmartTarget(cacheKey); ok && h.serveSmartTarget(w, r, serveKeyItem, id, imgType, render) {
 		return true
 	}
-	if cacheKey != cleanName {
-		if id, ok := h.cachedSmartTarget(cleanName); ok && h.serveSmartTarget(w, r, itemID, id, imgType, render) {
+	if cacheKey != cachePrefix+cleanName {
+		if id, ok := h.cachedSmartTarget(cachePrefix + cleanName); ok && h.serveSmartTarget(w, r, serveKeyItem, id, imgType, render) {
 			return true
 		}
 	}
@@ -651,9 +933,9 @@ func (h *proxyPWAHandler) trySmartImageFallbackWithHint(w http.ResponseWriter, r
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 
-	if id, ok := h.resolveSmartTargetWithHint(ctx, cleanName, cleanTMDB, pref); ok {
+	if id, ok := h.resolveSmartTargetWithOptions(ctx, cleanName, cleanTMDB, pref, allowAdminItems); ok {
 		h.storeSmartTarget(cacheKey, id)
-		if h.serveSmartTarget(w, r, itemID, id, imgType, render) {
+		if h.serveSmartTarget(w, r, serveKeyItem, id, imgType, render) {
 			return true
 		}
 	}
@@ -662,7 +944,7 @@ func (h *proxyPWAHandler) trySmartImageFallbackWithHint(w http.ResponseWriter, r
 		resp, err := h.deps.TMDB.SearchMulti(ctx, cleanName, 1)
 		if err == nil && resp != nil {
 			for _, res := range resp.Results {
-				if isAdultTitleOrCode(res.DisplayTitle()) {
+				if !allowAdminItems && isAdultTitleOrCode(res.DisplayTitle()) {
 					continue
 				}
 				path := strings.TrimSpace(res.PosterPath)
@@ -673,7 +955,7 @@ func (h *proxyPWAHandler) trySmartImageFallbackWithHint(w http.ResponseWriter, r
 					continue
 				}
 				imgURL := h.deps.TMDB.PosterURL(path, "w500")
-				if h.proxyRemoteImage(w, r, "smart:"+itemID+":"+imgType+render.cache, imgURL) {
+				if h.proxyRemoteImage(w, r, "smart:"+serveKeyItem+":"+imgType+render.cache, imgURL) {
 					return true
 				}
 			}
@@ -720,6 +1002,10 @@ func (h *proxyPWAHandler) resolveSmartTarget(ctx context.Context, cleanName stri
 }
 
 func (h *proxyPWAHandler) resolveSmartTargetWithHint(ctx context.Context, cleanName, tmdbID, preferredType string) (string, bool) {
+	return h.resolveSmartTargetWithOptions(ctx, cleanName, tmdbID, preferredType, false)
+}
+
+func (h *proxyPWAHandler) resolveSmartTargetWithOptions(ctx context.Context, cleanName, tmdbID, preferredType string, allowAdminItems bool) (string, bool) {
 	if h.deps.Emby == nil || !h.deps.Emby.Configured() {
 		return "", false
 	}
@@ -749,7 +1035,7 @@ func (h *proxyPWAHandler) resolveSmartTargetWithHint(ctx context.Context, cleanN
 		bestScore := -1
 		lowerClean := strings.ToLower(strings.TrimSpace(cleanName))
 		for _, it := range items {
-			if isAdultEmbyItem(it, adultParents) {
+			if !allowAdminItems && isAdultEmbyItem(it, adultParents) {
 				continue
 			}
 			id := strings.TrimSpace(it.ID)
@@ -792,7 +1078,7 @@ func (h *proxyPWAHandler) resolveSmartTargetWithHint(ctx context.Context, cleanN
 		return "", false
 	}
 	for _, it := range items {
-		if isAdultEmbyItem(it, adultParents) {
+		if !allowAdminItems && isAdultEmbyItem(it, adultParents) {
 			continue
 		}
 		targetID := strings.TrimSpace(it.SeriesID)

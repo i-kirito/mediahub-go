@@ -5,12 +5,94 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+var (
+	refinerSeasonDirRe = regexp.MustCompile(`(?i)(?:^|/)(?:season\s*(\d+)|s(\d{1,2})|第\s*(\d+)\s*季)(?:/|$)`)
+	refinerSeasonEpRe  = regexp.MustCompile(`(?i)\bS(\d{1,2})E\d{1,3}\b`)
+)
+
+func parseSeasonNumberFromItem(it EmbyMediaItem, filePath string) int {
+	if it.ParentIndexNumber > 0 {
+		return it.ParentIndexNumber
+	}
+	norm := normalizeSlashPath(filePath)
+	if m := refinerSeasonDirRe.FindStringSubmatch(norm); len(m) >= 4 {
+		for _, g := range m[1:4] {
+			if g != "" {
+				if n, err := strconv.Atoi(g); err == nil && n >= 0 {
+					return n
+				}
+			}
+		}
+	}
+	if m := refinerSeasonEpRe.FindStringSubmatch(norm + " " + it.Name); len(m) >= 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n >= 0 {
+			return n
+		}
+	}
+	if strings.Contains(strings.ToLower(norm), "/specials/") || strings.Contains(strings.ToLower(norm), "/season 0/") {
+		return 0
+	}
+	return 1
+}
+
+func extractSeriesTitleFromPath(filePath, fallback string) string {
+	norm := normalizeSlashPath(filePath)
+	if norm != "" {
+		parts := strings.Split(strings.Trim(norm, "/"), "/")
+		stopIdx := 0
+		if len(parts) >= 3 {
+			stopIdx = 1
+		}
+		for i := len(parts) - 2; i >= stopIdx; i-- {
+			seg := strings.TrimSpace(parts[i])
+			low := strings.ToLower(seg)
+			if seg == "" ||
+				strings.HasPrefix(low, "season") ||
+				(strings.HasPrefix(seg, "第") && strings.HasSuffix(seg, "季")) ||
+				low == "specials" || low == "sp" || low == "ova" || low == "extras" {
+				continue
+			}
+			// Strip {tmdbid=...} and (2024) suffixes.
+			cleaned := regexp.MustCompile(`\{[^}]*\}`).ReplaceAllString(seg, "")
+			cleaned = regexp.MustCompile(`\(\d{4}\)`).ReplaceAllString(cleaned, "")
+			cleaned = regexp.MustCompile(`\[\d{4}\]`).ReplaceAllString(cleaned, "")
+			cleaned = strings.TrimSpace(cleaned)
+			if cleaned != "" {
+				return cleaned
+			}
+		}
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func formatSeasonDisplayTitle(seriesName string, seasonNum int) string {
+	base := strings.TrimSpace(seriesName)
+	if base == "" {
+		base = "未命名剧集"
+	}
+	if seasonNum <= 0 {
+		return base + " · 特别篇"
+	}
+	return fmt.Sprintf("%s · S%02d", base, seasonNum)
+}
+
+func buildSeasonItemID(seriesID, seriesKey string, seasonNum int) string {
+	if id := strings.TrimSpace(seriesID); id != "" && safeGapIDRe.MatchString(id) {
+		return fmt.Sprintf("%s_s%d", id, seasonNum)
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(seriesKey))))
+	return fmt.Sprintf("season_%08x_s%d", h.Sum32(), seasonNum)
+}
 
 // DefaultRefinerConfig returns safe default quality refinement settings.
 func DefaultRefinerConfig() RefinerConfig {
@@ -72,6 +154,9 @@ func (s *Service) GetRefinerHealth(ctx context.Context) (RefinerHealth, error) {
 	if !dbHealthy {
 		status = "degraded"
 	}
+	serverStyle := s.currentMediaServerStyle(ctx)
+	fbzSelected := serverStyle == "fbz"
+	fbzNativeActive := fbzSelected && cfg.FBZNativeTakeover
 
 	return RefinerHealth{
 		Status:             status,
@@ -81,6 +166,10 @@ func (s *Service) GetRefinerHealth(ctx context.Context) (RefinerHealth, error) {
 		CMSConfigured:      cmsConfigured,
 		TMDBConfigured:     tmdbConfigured,
 		DefaultDryRun:      cfg.DefaultDryRun,
+		MediaServerStyle:   serverStyle,
+		FBZServerSelected:  fbzSelected,
+		FBZNativeTakeover:  cfg.FBZNativeTakeover,
+		FBZNativeActive:    fbzNativeActive,
 		ItemsIndexed:       itemsIndexed,
 		UpgradeCandidates:  upgradeCandidates,
 		PlansByStatus:      plansByStatus,
@@ -264,7 +353,10 @@ func (s *Service) syncRefinerItemsFromEmbyEx(ctx context.Context, excludedOverri
 	// immediately so raw Emby payloads are never accumulated whole (see
 	// emby_paging.go). Excluded libraries are skipped before any fetch.
 	targetTier := resolutionTier(cfg.TargetQuality)
+	fbzNativeActive := s.isFBZServer(ctx) && cfg.FBZNativeTakeover
 	var out []RefinerItem
+	seasonAgg := make(map[string]*RefinerItem)
+	seasonOrder := make([]string, 0)
 	scanned := 0
 	scanErr := s.scanEmbyLibraries(ctx, excluded, nil, []string{"Movie", "Episode"}, func(lib EmbyLibrary, q EmbyItemQuery) error {
 		return s.forEachEmbyItemPage(ctx, q, func(page []EmbyMediaItem) error {
@@ -283,12 +375,107 @@ func (s *Service) syncRefinerItemsFromEmbyEx(ctx context.Context, excludedOverri
 				}
 				scanned++
 				qa := analyzeMediaQuality(it, nil)
+				storageType := qa.Storage
+				if fbzNativeActive && !qa.IsSTRM && (lib.IsCloudLibrary || strings.EqualFold(storageType, StorageCloud115Direct)) {
+					storageType = StorageCloud115Direct
+				} else if !fbzNativeActive && strings.EqualFold(storageType, StorageCloud115Direct) {
+					if qa.IsSTRM {
+						storageType = StorageCloud115STRM
+					} else if qa.FilePath != "" {
+						storageType = StorageLocal
+					} else {
+						storageType = StorageUnknown
+					}
+				}
+				upgradeCand := qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold
+
+				// TV Episodes are ALWAYS aggregated into whole-season (MediaType="Season") entries
+				// so washing operates strictly at the season level rather than per individual episode.
+				if strings.EqualFold(it.Type, "Episode") {
+					seasonNum := parseSeasonNumberFromItem(it, qa.FilePath)
+					seriesID := strings.TrimSpace(it.SeriesID)
+					seriesName := fallbackString(strings.TrimSpace(it.SeriesName), extractSeriesTitleFromPath(qa.FilePath, it.Name))
+					seriesKey := seriesID
+					if seriesKey == "" {
+						seriesKey = strings.ToLower(libName + "|" + seriesName)
+					}
+					aggKey := fmt.Sprintf("%s::s%d", seriesKey, seasonNum)
+					// Prefer series-level {tmdbid=...} from folder path over episode-level ProviderIds.
+					tmdbStr := ""
+					if n := parseTMDBIDFromText(qa.FilePath); n > 0 {
+						tmdbStr = strconv.Itoa(n)
+					} else if n := extractTMDBID(it.ProviderIDs); n > 0 {
+						tmdbStr = strconv.Itoa(n)
+					}
+					if existing, ok := seasonAgg[aggKey]; ok {
+						existing.EpisodeCount++
+						if qa.SizeBytes > 0 {
+							existing.SizeBytes += qa.SizeBytes
+						}
+						if existing.TMDBID == "" && tmdbStr != "" {
+							existing.TMDBID = tmdbStr
+						}
+						if existing.SeriesID == "" && seriesID != "" {
+							existing.SeriesID = seriesID
+						}
+						existingUnknown := existing.Resolution == "" || strings.EqualFold(existing.Resolution, "unknown")
+						candUnknown := qa.Resolution == "" || strings.EqualFold(qa.Resolution, "unknown")
+						// Adopt a known-quality episode over unknown, or a lower-scoring known episode
+						// as the season's quality bottleneck for whole-season upgrading.
+						if (existingUnknown && !candUnknown) || (!existingUnknown && !candUnknown && qa.Score < existing.Score) {
+							existing.FilePath = qa.FilePath
+							existing.DirPath = qa.DirPath
+							existing.IsSTRM = qa.IsSTRM
+							existing.StorageType = storageType
+							existing.Resolution = qa.Resolution
+							existing.VideoCodec = qa.VideoCodec
+							existing.AudioCodec = qa.AudioCodec
+							existing.Bitrate = qa.Bitrate
+							existing.HasHDR = qa.HasHDR
+							existing.HasDoVi = qa.HasDoVi
+							existing.CurrentQuality = qa.Resolution
+							existing.Score = qa.Score
+							existing.UpgradeCandidate = upgradeCand
+						}
+					} else {
+						rec := &RefinerItem{
+							ItemID:           buildSeasonItemID(seriesID, seriesKey, seasonNum),
+							Title:            formatSeasonDisplayTitle(seriesName, seasonNum),
+							MediaType:        "Season",
+							LibraryID:        libID,
+							LibraryName:      libName,
+							SeriesID:         seriesID,
+							SeasonNumber:     seasonNum,
+							EpisodeCount:     1,
+							TMDBID:           tmdbStr,
+							FilePath:         qa.FilePath,
+							DirPath:          qa.DirPath,
+							IsSTRM:           qa.IsSTRM,
+							StorageType:      storageType,
+							Resolution:       qa.Resolution,
+							VideoCodec:       qa.VideoCodec,
+							AudioCodec:       qa.AudioCodec,
+							Bitrate:          qa.Bitrate,
+							SizeBytes:        qa.SizeBytes,
+							HasHDR:           qa.HasHDR,
+							HasDoVi:          qa.HasDoVi,
+							CurrentQuality:   qa.Resolution,
+							TargetQuality:    cfg.TargetQuality,
+							Score:            qa.Score,
+							UpgradeCandidate: upgradeCand,
+							Status:           "indexed",
+						}
+						seasonAgg[aggKey] = rec
+						seasonOrder = append(seasonOrder, aggKey)
+					}
+					continue
+				}
+
 				tmdbID := extractTMDBID(it.ProviderIDs)
 				tmdbStr := ""
 				if tmdbID > 0 {
 					tmdbStr = strconv.Itoa(tmdbID)
 				}
-				upgradeCand := qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold
 				out = append(out, RefinerItem{
 					ItemID:           it.ID,
 					Title:            it.Name,
@@ -299,7 +486,7 @@ func (s *Service) syncRefinerItemsFromEmbyEx(ctx context.Context, excludedOverri
 					FilePath:         qa.FilePath,
 					DirPath:          qa.DirPath,
 					IsSTRM:           qa.IsSTRM,
-					StorageType:      qa.Storage,
+					StorageType:      storageType,
 					Resolution:       qa.Resolution,
 					VideoCodec:       qa.VideoCodec,
 					AudioCodec:       qa.AudioCodec,
@@ -322,6 +509,11 @@ func (s *Service) syncRefinerItemsFromEmbyEx(ctx context.Context, excludedOverri
 	})
 	if scanErr != nil {
 		return fmt.Errorf("list emby items for refiner: %w", scanErr)
+	}
+	for _, k := range seasonOrder {
+		if rec := seasonAgg[k]; rec != nil {
+			out = append(out, *rec)
+		}
 	}
 	if err := s.store.ReplaceRefinerItems(ctx, out); err != nil {
 		return err
@@ -398,7 +590,17 @@ func (s *Service) CreateRefinerPlan(ctx context.Context, req CreateRefinerPlanRe
 	cloud115CID := fallbackString(req.Cloud115CID, fallbackString(item.Cloud115CID, cfg.Target115CID))
 
 	var steps []string
-	if isSTRM {
+	fbzNativeActive := s.isFBZServer(ctx) && cfg.FBZNativeTakeover
+	isDirectCloud115 := fbzNativeActive && !isSTRM && strings.EqualFold(storageType, StorageCloud115Direct)
+	useSTRMFallback := isSTRM || (!fbzNativeActive && strings.EqualFold(storageType, StorageCloud115Direct))
+	if isDirectCloud115 {
+		steps = []string{
+			"cloud115.AcquireBatchSlot",
+			"cloud115.PlaceReplacementSource",
+			"cloud115.DeleteOldSource",
+			"fbz.RefreshLibraryItem",
+		}
+	} else if useSTRMFallback {
 		steps = []string{
 			"cloud115.AcquireBatchSlot",
 			"cloud115.PlaceReplacementSource",
@@ -488,8 +690,11 @@ func (s *Service) ExecuteRefinerPlan(ctx context.Context, planID string, req Ref
 		}
 	}
 
+	fbzNativeActive := s.isFBZNativeTakeoverActive(ctx)
 	isSTRM := plan.IsSTRM || isSTRMPath(plan.SourcePath) || strings.EqualFold(plan.StorageType, StorageCloud115STRM)
-	if isSTRM && (req.DeleteLocalOnly || req.Skip115) {
+	isDirectCloud115 := fbzNativeActive && !isSTRM && strings.EqualFold(plan.StorageType, StorageCloud115Direct)
+	useSTRMFallback := isSTRM || (!fbzNativeActive && strings.EqualFold(plan.StorageType, StorageCloud115Direct))
+	if (useSTRMFallback || isDirectCloud115) && (req.DeleteLocalOnly || req.Skip115) {
 		return RefinerExecuteResult{}, ErrSTRMDirectDeleteForbidden
 	}
 
@@ -540,7 +745,43 @@ func (s *Service) ExecuteRefinerPlan(ctx context.Context, planID string, req Ref
 		return RefinerExecuteResult{}, execErr
 	}
 
-	if isSTRM {
+	if isDirectCloud115 {
+		// FBZ native cloud115 library upgrade: operate directly on 115 + refresh FBZ (zero CMS / STRM dependency).
+		if s.cloud115 == nil || !s.cloud115.Configured() {
+			return failPlan(fmt.Errorf("%w: cloud115 client is required for FBZ cloud115 upgrade", ErrDependencyNotConfigured))
+		}
+		if plan.Candidate == nil {
+			_ = s.transitionPlan(ctx, &plan, PlanStatusWaitingSource, "waiting for replacement candidate")
+			return RefinerExecuteResult{}, fmt.Errorf("%w: candidate source is required to execute 115 upgrade", ErrInvalidArgument)
+		}
+		if err := s.transitionPlan(ctx, &plan, PlanStatusReplacing, ""); err != nil {
+			return failPlan(err)
+		}
+		targetCID := fallbackString(plan.Candidate.TargetCID, plan.Cloud115CID)
+		var replacementVerified bool
+		if strings.TrimSpace(plan.Candidate.Cloud115FileID) != "" {
+			if targetCID == "" {
+				return failPlan(fmt.Errorf("%w: target_cid is required for 115 replacement move", ErrInvalidArgument))
+			}
+			if err := s.cloud115.MoveFile(ctx, plan.Candidate.Cloud115FileID, targetCID); err != nil {
+				return failPlan(fmt.Errorf("move replacement 115 source: %w", err))
+			}
+			executedSteps = append(executedSteps, "cloud115.MoveFile:"+plan.Candidate.Cloud115FileID)
+			replacementVerified = true
+		} else {
+			return failPlan(fmt.Errorf("%w: candidate must provide cloud115_file_id for FBZ cloud115 upgrade", ErrInvalidArgument))
+		}
+		if replacementVerified && strings.TrimSpace(plan.Cloud115FileID) != "" && strings.TrimSpace(plan.Cloud115FileID) != strings.TrimSpace(plan.Candidate.Cloud115FileID) {
+			if err := s.cloud115.DeleteFile(ctx, plan.Cloud115FileID); err != nil {
+				return failPlan(fmt.Errorf("delete old 115 source %s: %w", plan.Cloud115FileID, err))
+			}
+			executedSteps = append(executedSteps, "cloud115.DeleteFile:"+plan.Cloud115FileID)
+		}
+		if s.emby != nil && s.emby.Configured() {
+			_ = s.emby.RefreshItem(ctx, plan.ItemID)
+			executedSteps = append(executedSteps, "fbz.RefreshItem")
+		}
+	} else if useSTRMFallback {
 		if s.cloud115 == nil || !s.cloud115.Configured() {
 			return failPlan(fmt.Errorf("%w: cloud115 client is required for 115 .strm upgrade", ErrDependencyNotConfigured))
 		}

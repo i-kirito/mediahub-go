@@ -46,12 +46,17 @@
     function isFbzBase() {
         return linkStyle === 'fbz' || /fbz/i.test(base);
     }
-    function build(route, key, id, sid) {
+    function build(route, key, id, sid, mediaType) {
         if (!base || !text(id)) return '#';
-        // FBZ 模式：history 路由。库页面在 /library/:id；条目页面类型自适应
-        // （/movie/:id 会把 series/episode 重定向到 /tv/:id 等），统一走 /movie/ 即可。
         if (isFbzBase()) {
             if (route === 'videos') return base + '/library/' + encodeURIComponent(text(id));
+            const mt = text(mediaType).toLowerCase();
+            if (mt === 'series' || mt === 'tv' || mt === 'season' || mt === 'episode') {
+                return base + '/tv/' + encodeURIComponent(text(id));
+            }
+            if (mt === 'boxset' || mt === 'collection') {
+                return base + '/collection/' + encodeURIComponent(text(id));
+            }
             return base + '/movie/' + encodeURIComponent(text(id));
         }
         const params = new URLSearchParams({[key]: text(id)});
@@ -59,7 +64,20 @@
         if (resolvedServer) params.set('serverId', resolvedServer);
         return base + '/web/index.html#!/' + route + '?' + params.toString();
     }
-    function item(id, sid) { return build('item', 'id', id, sid); }
+    function item(id, sid, mediaType) { return build('item', 'id', id, sid, mediaType); }
+    function openPath(id, opts) {
+        const cleanId = text(id);
+        if (!cleanId) return '#';
+        const o = opts && typeof opts === 'object' ? opts : {};
+        const params = new URLSearchParams();
+        if (text(o.name)) params.set('name', text(o.name));
+        if (text(o.tmdbId || o.tmdb_id)) params.set('tmdb_id', text(o.tmdbId || o.tmdb_id));
+        if (text(o.mediaType || o.media_type)) params.set('media_type', text(o.mediaType || o.media_type));
+        const resolvedServer = text(o.serverId || o.sid) || serverId;
+        if (resolvedServer) params.set('server_id', resolvedServer);
+        const qs = params.toString();
+        return '/api/library/open/' + encodeURIComponent(cleanId) + (qs ? ('?' + qs) : '');
+    }
     function library(id, sid) { return build('videos', 'parentId', id, sid); }
     function search(query) {
         const q = text(query);
@@ -95,8 +113,8 @@
         return true;
     }
     root.EmbyLinks = Object.freeze({
-        configure, normalizeBase, item, library, search, fromUrl,
-        openItem: (id, sid) => open(item(id, sid)),
+        configure, normalizeBase, item, openPath, library, search, fromUrl,
+        openItem: (id, sid, mediaType) => open(item(id, sid, mediaType)),
         openLibrary: (id, sid) => open(library(id, sid)),
         get base() { return base; },
         get serverId() { return serverId; }

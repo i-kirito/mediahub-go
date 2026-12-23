@@ -72,6 +72,7 @@ type Client interface {
 	CreateOfflineTask(ctx context.Context, req OfflineTaskRequest) (*OfflineTaskResult, error)
 	GetShareSnap(ctx context.Context, req ShareSnapRequest) (*ShareSnapResult, error)
 	CreateFolder(ctx context.Context, name, parentCID string) (string, error)
+	GetVideoPlayInfo(ctx context.Context, pickCode string) (*VideoPlayInfo, error)
 }
 
 // Options configures a 115 HTTPClient with anti-risk BatchThrottle and optional DryRun mode.
@@ -374,6 +375,8 @@ func (c *HTTPClient) decodeFileEntries(path string, body []byte) ([]FileEntry, e
 			Size     json.RawMessage `json:"size"`
 			Sha      string          `json:"sha"`
 			Sha1     string          `json:"sha1"`
+			VDI      json.RawMessage `json:"vdi"`
+			PlayLong json.RawMessage `json:"play_long"`
 			T        string          `json:"t"`
 			Te       string          `json:"te"`
 		}
@@ -392,15 +395,17 @@ func (c *HTTPClient) decodeFileEntries(path string, body []byte) ([]FileEntry, e
 			size = rawJSONInt64(item.Size)
 		}
 		entries = append(entries, FileEntry{
-			FileID:    fid,
-			CID:       cid,
-			ParentCID: pid,
-			Name:      name,
-			PickCode:  firstNonEmpty(item.PC, item.PickCode),
-			Size:      size,
-			Sha1:      firstNonEmpty(item.Sha1, item.Sha),
-			IsDir:     fid == "",
-			UpdatedAt: firstNonEmpty(item.Te, item.T),
+			FileID:          fid,
+			CID:             cid,
+			ParentCID:       pid,
+			Name:            name,
+			PickCode:        firstNonEmpty(item.PC, item.PickCode),
+			Size:            size,
+			Sha1:            firstNonEmpty(item.Sha1, item.Sha),
+			IsDir:           fid == "",
+			VideoDefinition: int(rawJSONInt64(item.VDI)),
+			PlayLong:        rawJSONFloat64(item.PlayLong),
+			UpdatedAt:       firstNonEmpty(item.Te, item.T),
 		})
 	}
 	return entries, nil
@@ -1376,4 +1381,140 @@ func (c *HTTPClient) CreateFolder(ctx context.Context, name, parentCID string) (
 		}
 	}
 	return "", &APIError{StatusCode: http.StatusOK, Method: "POST", Path: "/files/add", Message: "115 目录创建响应缺少目录标识"}
+}
+
+// GetVideoPlayInfo queries 115's native video metadata endpoint (/files/video?pickcode=...)
+// to obtain true video dimensions, duration, definition tier, and file size without
+// downloading video bytes.
+func (c *HTTPClient) GetVideoPlayInfo(ctx context.Context, pickCode string) (*VideoPlayInfo, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	pc := strings.TrimSpace(pickCode)
+	if pc == "" {
+		return nil, fmt.Errorf("%w: pick_code is required", ErrInvalidArgument)
+	}
+
+	q := url.Values{}
+	q.Set("pickcode", pc)
+	q.Set("share_id", "0")
+	q.Set("local", "1")
+	body, err := c.doHTTP(ctx, http.MethodGet, "/files/video", q, nil, false)
+	if err != nil {
+		return nil, err
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode /files/video response: %w", err))
+	}
+	errNo := int(rawAnyInt64(raw["errNo"]))
+	if errNo == 0 {
+		errNo = int(rawAnyInt64(raw["errno"]))
+	}
+	if err := c.checkAPIState(http.MethodGet, "/files/video", http.StatusOK, nil, raw["state"], errNo, firstNonEmpty(rawStringValue(raw["error"]), rawStringValue(raw["msg"]), rawStringValue(raw["message"])), false); err != nil {
+		return nil, err
+	}
+
+	info := &VideoPlayInfo{
+		PickCode:        pc,
+		FileName:        strings.TrimSpace(rawStringValue(raw["file_name"])),
+		FileSize:        rawAnyInt64(raw["file_size"]),
+		Width:           int(rawAnyInt64(raw["width"])),
+		Height:          int(rawAnyInt64(raw["height"])),
+		PlayLong:        rawAnyFloat64(raw["play_long"]),
+		VideoDefinition: int(rawAnyInt64(raw["definition"])),
+	}
+	if info.VideoDefinition == 0 {
+		info.VideoDefinition = int(rawAnyInt64(raw["vdi"]))
+	}
+	if vList, ok := raw["video_url"].([]any); ok {
+		for _, entry := range vList {
+			m, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			w := int(rawAnyInt64(m["width"]))
+			h := int(rawAnyInt64(m["height"]))
+			if w > info.Width {
+				info.Width = w
+			}
+			if h > info.Height {
+				info.Height = h
+			}
+			if def := int(rawAnyInt64(m["definition"])); def > info.VideoDefinition {
+				info.VideoDefinition = def
+			}
+		}
+	}
+	// Some 115 payloads expose codec / HDR hints via title or definition_list.
+	lowerName := strings.ToLower(info.FileName)
+	if strings.Contains(lowerName, "dovi") || strings.Contains(lowerName, ".dv.") || strings.Contains(lowerName, "dolby.vision") {
+		info.HasDoVi = true
+		info.HasHDR = true
+	} else if strings.Contains(lowerName, "hdr") {
+		info.HasHDR = true
+	}
+	switch {
+	case strings.Contains(lowerName, "av1"):
+		info.VideoCodec = "av1"
+	case strings.Contains(lowerName, "hevc") || strings.Contains(lowerName, "x265") || strings.Contains(lowerName, "h265") || strings.Contains(lowerName, "h.265"):
+		info.VideoCodec = "hevc"
+	case strings.Contains(lowerName, "h264") || strings.Contains(lowerName, "x264") || strings.Contains(lowerName, "h.264") || strings.Contains(lowerName, "avc"):
+		info.VideoCodec = "h264"
+	}
+	return info, nil
+}
+
+func rawJSONFloat64(raw json.RawMessage) float64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err == nil {
+		return f
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		if parsed, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func rawAnyInt64(v any) int64 {
+	switch t := v.(type) {
+	case float64:
+		return int64(t)
+	case int64:
+		return t
+	case int:
+		return int64(t)
+	case json.Number:
+		n, _ := t.Int64()
+		return n
+	case string:
+		n, _ := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
+		return n
+	}
+	return 0
+}
+
+func rawAnyFloat64(v any) float64 {
+	switch t := v.(type) {
+	case float64:
+		return t
+	case int64:
+		return float64(t)
+	case int:
+		return float64(t)
+	case json.Number:
+		f, _ := t.Float64()
+		return f
+	case string:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(t), 64)
+		return f
+	}
+	return 0
 }

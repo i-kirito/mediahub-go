@@ -148,7 +148,7 @@ func (a *RefinerResourceAdapter) TransferRefinerResource(ctx context.Context, re
 	res := library.RefinerTransferResult{
 		ShareURL:  unlocked.ShareURL,
 		TargetCID: targetCID,
-		Message:   "已转存到 115，请在缺失管理/缺口页触发 STRM 重建入库",
+		Message:   "已通过 115 原生转存，等待媒体库入库",
 	}
 	if transferred != nil {
 		if strings.TrimSpace(transferred.FileID) != "" {
@@ -220,4 +220,239 @@ func hdhiveRawStrings(raw map[string]any, keys ...string) []string {
 		}
 	}
 	return out
+}
+
+// NewRefinerTMDBResolver returns a keyword -> TMDB resolver using the existing
+// HDHive/TMDB query resolver so 4-source refiner search can query TMDB-indexed
+// providers (影巢 / 爱影 / 好好看 / TG) accurately.
+func NewRefinerTMDBResolver(resolver plugins.HDHiveQueryResolver) func(ctx context.Context, keyword string) (int, string, string, string, error) {
+	return func(ctx context.Context, keyword string) (int, string, string, string, error) {
+		if resolver == nil {
+			return 0, "", "", "", fmt.Errorf("tmdb resolver not configured")
+		}
+		cands, err := resolver.ResolveQuery(ctx, strings.TrimSpace(keyword))
+		if err != nil || len(cands) == 0 {
+			return 0, "", "", "", err
+		}
+		best := pickRefinerCandidate(keyword, cands)
+		return best.ID, best.Type, best.Title, best.Year, nil
+	}
+}
+
+// NewRefinerNativeTransferer builds the unified native-115 wash transfer handler
+// supporting all 4 providers (hdhive / aiying / hhkan / tg_monitor) with automatic
+// "电影"/"剧集" categorization and "{Title} ({Year}) {tmdbid=X}" TMDB anchor folders.
+func NewRefinerNativeTransferer(
+	pluginsSvc *plugins.Service,
+	librarySvc *library.Service,
+	hhkanMagnetResolver func(ctx context.Context, magnetID string) (string, error),
+) func(ctx context.Context, req library.RefinerNativeTransferRequest) (library.RefinerTransferResult, error) {
+	return func(ctx context.Context, req library.RefinerNativeTransferRequest) (library.RefinerTransferResult, error) {
+		if pluginsSvc == nil {
+			return library.RefinerTransferResult{}, fmt.Errorf("插件服务未就绪")
+		}
+		provider := strings.ToLower(strings.TrimSpace(req.Provider))
+		slug := strings.TrimSpace(firstNonEmptyStr(req.Slug, req.ResourceID))
+		if provider == "" {
+			switch {
+			case strings.HasPrefix(slug, "aiying:"):
+				provider = "aiying"
+			case strings.HasPrefix(slug, "hhkan:") || strings.TrimSpace(req.Magnet) != "" || strings.TrimSpace(req.MagnetID) != "":
+				provider = "hhkan"
+			case strings.HasPrefix(slug, "tg:") || strings.TrimSpace(req.ShareURL) != "":
+				provider = "tg_monitor"
+			default:
+				provider = "hdhive"
+			}
+		}
+
+		// Helper to resolve base target CID + category ("电影"/"剧集") + TMDB anchor folder.
+		resolveTarget := func(offline bool) (string, string, string, error) {
+			cid := strings.TrimSpace(req.TargetCID)
+			if cid == "" || cid == "0" {
+				var err error
+				cid, _, err = pluginsSvc.Cloud115CallbackTarget(ctx, offline)
+				if err != nil || strings.TrimSpace(cid) == "" || cid == "0" {
+					// Fall back to transfer target_cid if offline target is unset.
+					if cfg, cErr := pluginsSvc.GetPluginConfig(ctx, "cloud115"); cErr == nil {
+						if v, ok := cfg.Config["target_cid"].(string); ok && strings.TrimSpace(v) != "" {
+							cid = strings.TrimSpace(v)
+						}
+					}
+				}
+			}
+			if cid == "" || cid == "0" {
+				return "", "", "", fmt.Errorf("未配置有效的 115 默认转存目录（target_cid）")
+			}
+			catLeaf := ""
+			tmdbFolder := ""
+			if req.MediaType != "" {
+				cid, catLeaf = pluginsSvc.ResolveCloud115CategoryCID(ctx, cid, req.MediaType)
+			}
+			if req.TMDBID > 0 && strings.TrimSpace(req.Title) != "" {
+				cid, tmdbFolder = pluginsSvc.ResolveCloud115TMDBFolderCID(ctx, cid, req.Title, req.Year, req.TMDBID)
+			}
+			return cid, catLeaf, tmdbFolder, nil
+		}
+
+		formatPathHint := func(catLeaf, tmdbFolder string) string {
+			if catLeaf != "" && tmdbFolder != "" {
+				return catLeaf + " / " + tmdbFolder
+			}
+			if tmdbFolder != "" {
+				return tmdbFolder
+			}
+			return catLeaf
+		}
+
+		switch provider {
+		case "aiying":
+			if librarySvc == nil {
+				return library.RefinerTransferResult{}, fmt.Errorf("爱影转存服务未就绪")
+			}
+			out, err := librarySvc.TransferAiyingResource(ctx, slug, req.DryRun)
+			if err != nil {
+				return library.RefinerTransferResult{}, err
+			}
+			msg, _ := out["message"].(string)
+			dry, _ := out["dry_run"].(bool)
+			return library.RefinerTransferResult{
+				Provider: "aiying",
+				DryRun:   dry,
+				Message:  firstNonEmptyStr(msg, "爱影资源已提交 115 原生转存"),
+			}, nil
+
+		case "hhkan":
+			link := strings.TrimSpace(req.Magnet)
+			if link == "" && strings.TrimSpace(req.MagnetID) != "" && hhkanMagnetResolver != nil {
+				resolved, err := hhkanMagnetResolver(ctx, strings.TrimSpace(req.MagnetID))
+				if err != nil {
+					return library.RefinerTransferResult{}, fmt.Errorf("解析好好看离线链接失败: %w", err)
+				}
+				link = strings.TrimSpace(resolved)
+			}
+			if link == "" && (strings.HasPrefix(strings.ToLower(slug), "magnet:") || strings.HasPrefix(strings.ToLower(slug), "ed2k:")) {
+				link = slug
+			}
+			if link == "" {
+				return library.RefinerTransferResult{}, fmt.Errorf("缺少好好看磁力/电驴链接")
+			}
+			cid, catLeaf, tmdbFolder, err := resolveTarget(true)
+			if err != nil {
+				return library.RefinerTransferResult{}, err
+			}
+			dryFlag := req.DryRun
+			out, err := pluginsSvc.TransferCloud115Offline(ctx, plugins.Cloud115OfflineRequest{
+				URL:       link,
+				TargetCID: cid,
+				MediaType: req.MediaType,
+				Title:     req.Title,
+				Year:      req.Year,
+				TMDBID:    req.TMDBID,
+				DryRun:    &dryFlag,
+			})
+			if err != nil {
+				return library.RefinerTransferResult{}, err
+			}
+			dry, _ := out["dry_run"].(bool)
+			hint := formatPathHint(catLeaf, tmdbFolder)
+			tail := "完成后按 STRM 规则入库"
+			if req.SkipSTRMRebuild {
+				tail = "等待 FBZ 媒体库整理入库"
+			}
+			msg := "好好看资源已提交 115 原生离线下载，" + tail
+			if hint != "" {
+				msg = "好好看资源已提交 115 原生离线下载（" + hint + "），" + tail
+			}
+			return library.RefinerTransferResult{
+				Provider:     "hhkan",
+				TargetCID:    cid,
+				CategoryLeaf: catLeaf,
+				TMDBFolder:   tmdbFolder,
+				DryRun:       dry,
+				Message:      msg,
+			}, nil
+
+		case "tg_monitor", "tg":
+			shareURL := strings.TrimSpace(firstNonEmptyStr(req.ShareURL, req.ResourceID))
+			if shareURL == "" {
+				return library.RefinerTransferResult{}, fmt.Errorf("缺少 TG 分享链接")
+			}
+			cid, catLeaf, tmdbFolder, err := resolveTarget(false)
+			if err != nil {
+				return library.RefinerTransferResult{}, err
+			}
+			dryFlag := req.DryRun
+			rebuildSTRM := !req.SkipSTRMRebuild
+			out, err := pluginsSvc.TransferCloud115Link(ctx, plugins.Cloud115TransferRequest{
+				ShareURL:    shareURL,
+				Passcode:    strings.TrimSpace(req.Passcode),
+				TargetCID:   cid,
+				MediaType:   req.MediaType,
+				Title:       req.Title,
+				Year:        req.Year,
+				TMDBID:      req.TMDBID,
+				RebuildSTRM: &rebuildSTRM,
+				DryRun:      &dryFlag,
+			})
+			if err != nil {
+				return library.RefinerTransferResult{}, err
+			}
+			dry, _ := out["dry_run"].(bool)
+			strmRebuilt, _ := out["strm_rebuilt"].(bool)
+			hint := formatPathHint(catLeaf, tmdbFolder)
+			tail := "等待 STRM 兜底重建入库"
+			if !rebuildSTRM {
+				tail = "等待 FBZ 媒体库整理入库"
+			}
+			msg := "TG 频道资源已通过 115 原生接口转存，" + tail
+			if hint != "" {
+				msg = "TG 频道资源已转存至 115（" + hint + "），" + tail
+			}
+			return library.RefinerTransferResult{
+				Provider:     "tg_monitor",
+				ShareURL:     shareURL,
+				TargetCID:    cid,
+				CategoryLeaf: catLeaf,
+				TMDBFolder:   tmdbFolder,
+				StrmRebuilt:  strmRebuilt,
+				DryRun:       dry,
+				Message:      msg,
+			}, nil
+
+		default: // hdhive
+			rebuildSTRM := !req.SkipSTRMRebuild
+			out, err := pluginsSvc.TransferHDHiveManualAnchored(
+				ctx,
+				slug,
+				req.Title,
+				req.Year,
+				req.TargetCID,
+				req.MediaType,
+				req.TMDBID,
+				rebuildSTRM,
+				req.DryRun,
+			)
+			if err != nil {
+				return library.RefinerTransferResult{}, err
+			}
+			msg, _ := out["message"].(string)
+			dry, _ := out["dry_run"].(bool)
+			cid, _ := out["target_cid"].(string)
+			catLeaf, _ := out["category"].(string)
+			tmdbFolder, _ := out["tmdb_folder"].(string)
+			shareURL, _ := out["share_url"].(string)
+			strmRebuilt, _ := out["strm_rebuilt"].(bool)
+			return library.RefinerTransferResult{
+				Provider:     "hdhive",
+				ShareURL:     shareURL,
+				TargetCID:    cid,
+				CategoryLeaf: catLeaf,
+				TMDBFolder:   tmdbFolder,
+				StrmRebuilt:  strmRebuilt,
+				DryRun:       dry,
+				Message:      firstNonEmptyStr(msg, "影巢资源已解锁并转存至 115"),
+			}, nil
+		}
+	}
 }

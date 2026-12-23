@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,6 +86,18 @@ func WithLogger(logger *logx.Logger) Option {
 // WithDryRun forces all destructive deduplication and refiner operations into non-mutating DryRun mode.
 func WithDryRun(dryRun bool) Option {
 	return func(s *Service) { s.dryRun = dryRun }
+}
+
+// WithMediaServerStyle pins the detected/configured media server flavour ("fbz", "emby", "jellyfin").
+// FBZ native cloud115 refiner mode is only allowed when this resolves to "fbz" AND fbz_native_takeover is enabled.
+func WithMediaServerStyle(style string) Option {
+	return func(s *Service) { s.mediaServerStyle = strings.ToLower(strings.TrimSpace(style)) }
+}
+
+// WithMediaServerStyleProvider supplies a dynamic media-server flavour lookup (e.g. from persisted settings)
+// so switching between Emby / Jellyfin / FBZ in system settings takes effect immediately without restart.
+func WithMediaServerStyleProvider(fn func(context.Context) string) Option {
+	return func(s *Service) { s.mediaServerStyleFn = fn }
 }
 
 // GapResourceSearcher is an external resource provider used by the gaps page
@@ -203,6 +216,8 @@ type Service struct {
 	logger             *logx.Logger
 	nowFn              func() time.Time
 	dryRun             bool
+	mediaServerStyle   string
+	mediaServerStyleFn func(context.Context) string
 
 	dbReader *sql.DB
 	dbWriter *sql.DB
@@ -214,6 +229,17 @@ type Service struct {
 	// refinerScan tracks the in-flight quality scan started by
 	// POST /api/refiner/scan/start (legacy refiner_engine "Start Scan").
 	refinerScan refinerScanState
+
+	// refinerProbe tracks the in-flight 115 native quality probe batch.
+	refinerProbeMu sync.Mutex
+	refinerProbe   refinerProbeState
+
+	// refinerTMDBResolver resolves a keyword to TMDB ID + media type for 4-source wash search.
+	refinerTMDBResolver func(ctx context.Context, keyword string) (tmdbID int, mediaType, title, year string, err error)
+
+	// refinerTransfer115 resolves category + TMDB anchor folder under target_cid and
+	// runs native 115 share transfer or offline download for wash upgrades.
+	refinerTransfer115 func(ctx context.Context, req RefinerNativeTransferRequest) (RefinerTransferResult, error)
 
 	// virtualFoldersCache caches Emby/FBZ GetVirtualFolders responses for
 	// resolveExcludedLibraryTokens so /api/refiner/scan/items avoids a live
@@ -261,4 +287,38 @@ func (s *Service) EnsureSchema(ctx context.Context) error {
 // DryRun reports whether service-wide forced DryRun mode is enabled.
 func (s *Service) DryRun() bool {
 	return s != nil && s.dryRun
+}
+
+// currentMediaServerStyle returns the effective media-server flavour ("fbz", "emby", "jellyfin").
+func (s *Service) currentMediaServerStyle(ctx context.Context) string {
+	if s == nil {
+		return "emby"
+	}
+	if s.mediaServerStyleFn != nil {
+		if st := strings.ToLower(strings.TrimSpace(s.mediaServerStyleFn(ctx))); st != "" {
+			return st
+		}
+	}
+	if st := strings.ToLower(strings.TrimSpace(s.mediaServerStyle)); st != "" {
+		return st
+	}
+	return "emby"
+}
+
+// isFBZServer reports whether the configured media server is FBZ.
+func (s *Service) isFBZServer(ctx context.Context) bool {
+	return s.currentMediaServerStyle(ctx) == "fbz"
+}
+
+// isFBZNativeTakeoverActive reports whether FBZ native cloud115 wash mode (no STRM)
+// is active: requires BOTH server_type == "fbz" AND refiner_config.fbz_native_takeover == true.
+func (s *Service) isFBZNativeTakeoverActive(ctx context.Context) bool {
+	if !s.isFBZServer(ctx) {
+		return false
+	}
+	cfg, err := s.GetRefinerConfig(ctx)
+	if err != nil {
+		return false
+	}
+	return cfg.FBZNativeTakeover
 }

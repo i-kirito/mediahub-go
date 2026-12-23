@@ -156,12 +156,17 @@ type AdminUser struct {
 }
 
 // AdminLibrary is one row of FBZ's GET /api/admin/libraries response, carrying
-// the authoritative library name and isAdult flag.
+// the authoritative library name, adult classification, and cloud115 mount info.
 type AdminLibrary struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	CollectionType string `json:"collectionType,omitempty"`
-	IsAdult        bool   `json:"isAdult"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	LibraryType       string `json:"libraryType,omitempty"`
+	CollectionType    string `json:"collectionType,omitempty"`
+	IsAdult           bool   `json:"isAdult"`
+	IsCloudLibrary    bool   `json:"isCloudLibrary"`
+	HasCloudMounts    bool   `json:"hasCloudMounts"`
+	CloudImportPolicy string `json:"cloudImportPolicy,omitempty"`
+	ItemCount         int    `json:"itemCount,omitempty"`
 }
 
 // AuthResult mirrors POST /Users/AuthenticateByName.
@@ -274,6 +279,9 @@ type MediaSource struct {
 	Bitrate             int64         `json:"Bitrate"`
 	RunTimeTicks        int64         `json:"RunTimeTicks"`
 	Protocol            string        `json:"Protocol"`
+	IsRemote            bool          `json:"IsRemote,omitempty"`
+	StorageProvider     string        `json:"StorageProvider,omitempty"`
+	ProbeStatus         string        `json:"ProbeStatus,omitempty"`
 	SupportsDirectPlay  bool          `json:"SupportsDirectPlay"`
 	SupportsTranscoding bool          `json:"SupportsTranscoding"`
 	MediaStreams        []MediaStream `json:"MediaStreams,omitempty"`

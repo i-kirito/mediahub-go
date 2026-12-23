@@ -48,7 +48,7 @@ import (
 )
 
 var (
-	version   = "2.1.5"
+	version   = "2.1.6"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -529,6 +529,13 @@ func run() error {
 		library.WithLocalFileOps(web.NewSafeLocalFileOps(stage2DryRun)),
 		library.WithRefinerSearcher(refinerAdapter),
 		library.WithRefinerTransferer(refinerAdapter),
+		library.WithMediaServerStyle(string(mediaLinkStyle)),
+		library.WithMediaServerStyleProvider(func(c context.Context) string {
+			if st := web.StoredMediaServerType(c, dbMgr.MediaHub.Reader); st != "" {
+				return st
+			}
+			return string(mediaLinkStyle)
+		}),
 		library.WithDryRun(stage2DryRun),
 		library.WithLogger(logger),
 	)
@@ -858,6 +865,15 @@ func run() error {
 	communitySvc.AttachTransferMismatchPatrol(moviepilotClient, notifySvc.SendTransferNotice)
 	notifySvc.AttachFBZRequestLibraryAdded(communitySvc.FBZRequestLibraryAdded)
 	notifySvc.AttachFBZRequestEvent(communitySvc.FBZRequestWebhookEvent)
+	notifySvc.AttachRefinerWebhookHook(func(hCtx context.Context, eventType, itemID, filePath string, oldFiles []string, isWash bool) {
+		librarySvc.HandleRefinerWebhookEvent(hCtx, library.RefinerWebhookEvent{
+			EventType: eventType,
+			ItemID:    itemID,
+			Path:      filePath,
+			OldFiles:  oldFiles,
+			IsWash:    isWash,
+		})
+	})
 	communitySvc.StartFBZRequestSync(ctx)
 	defer communitySvc.StopFBZRequestSync()
 	communitySvc.AttachAutoDispatcher(web.BuildAutoDispatchDeps(
@@ -871,7 +887,7 @@ func run() error {
 	communitySvc.StartAutoDispatcher(ctx)
 	defer communitySvc.StopAutoDispatcher()
 
-	// 洗版转存目标目录复用 cloud115 插件的 target_cid（插件服务建好后才能读到）。
+	// 洗版转存目标目录复用 cloud115 插件的 target_cid，并接入 4 源搜片 + 115 原生分类/TMDB 锚点转存。
 	refinerAdapter.SetTargetCIDProvider(func() string {
 		cfg, err := pluginsSvc.GetPluginConfig(context.Background(), "cloud115")
 		if err != nil {
@@ -882,6 +898,12 @@ func run() error {
 		}
 		return ""
 	})
+	librarySvc.AttachRefinerTMDBResolver(web.NewRefinerTMDBResolver(refinerHDHive))
+	librarySvc.AttachRefinerNativeTransfer(web.NewRefinerNativeTransferer(
+		pluginsSvc,
+		librarySvc,
+		web.NewHHKanMagnetByIDResolver(pluginsSvc),
+	))
 
 	// Wire the hhkan resource-search plugin into the gaps page (缺集管理 → 搜索资源 / 预览 / 下载).
 	librarySvc.AttachGapResources(web.NewHHKanGapsAdapter(pluginsSvc))

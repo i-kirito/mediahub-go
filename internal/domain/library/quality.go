@@ -28,6 +28,7 @@ func analyzeMediaQuality(item EmbyMediaItem, src *EmbyMediaSource) mediaQualityA
 	filePath := strings.TrimSpace(item.Path)
 	var sizeBytes, bitrate int64
 	var streams []EmbyMediaStream
+	var storageProvider string
 	if src != nil {
 		if strings.TrimSpace(src.Path) != "" {
 			filePath = strings.TrimSpace(src.Path)
@@ -35,6 +36,7 @@ func analyzeMediaQuality(item EmbyMediaItem, src *EmbyMediaSource) mediaQualityA
 		sizeBytes = src.Size
 		bitrate = src.Bitrate
 		streams = src.Streams
+		storageProvider = strings.ToLower(strings.TrimSpace(src.StorageProvider))
 	} else if len(item.MediaSources) > 0 {
 		s0 := item.MediaSources[0]
 		if filePath == "" {
@@ -43,6 +45,7 @@ func analyzeMediaQuality(item EmbyMediaItem, src *EmbyMediaSource) mediaQualityA
 		sizeBytes = s0.Size
 		bitrate = s0.Bitrate
 		streams = s0.Streams
+		storageProvider = strings.ToLower(strings.TrimSpace(s0.StorageProvider))
 	}
 
 	normPath := normalizeSlashPath(filePath)
@@ -53,9 +56,12 @@ func analyzeMediaQuality(item EmbyMediaItem, src *EmbyMediaSource) mediaQualityA
 	dirPath := normalizeDirPath(normPath)
 	isSTRM := isSTRMPath(normPath)
 	storage := StorageLocal
-	if isSTRM {
+	switch {
+	case isSTRM:
 		storage = StorageCloud115STRM
-	} else if normPath == "" {
+	case strings.Contains(storageProvider, "115"):
+		storage = StorageCloud115Direct
+	case normPath == "":
 		storage = StorageUnknown
 	}
 
@@ -101,6 +107,9 @@ func analyzeMediaQuality(item EmbyMediaItem, src *EmbyMediaSource) mediaQualityA
 	}
 
 	res, tier := detectResolution(width, height, normPath+" "+item.Name)
+	if res == "蓝光目录" && sizeBytes > 0 && sizeBytes < 25_000_000_000 {
+		tier = 3
+	}
 	lowerName := strings.ToLower(normPath + " " + item.Name)
 	if !hasDoVi && (strings.Contains(lowerName, "dovi") || strings.Contains(lowerName, ".dv.")) {
 		hasDoVi = true
@@ -154,12 +163,16 @@ func detectResolution(width, height int, hint string) (string, int) {
 	}
 	lower := strings.ToLower(hint)
 	switch {
+	case strings.Contains(lower, ".iso") || strings.Contains(lower, "/bdmv/") || strings.Contains(lower, "bdmv"):
+		return "蓝光目录", 4
 	case strings.Contains(lower, "2160p") || strings.Contains(lower, "4k") || strings.Contains(lower, "uhd"):
 		return "2160p", 4
 	case strings.Contains(lower, "1080p") || strings.Contains(lower, "1080i") || strings.Contains(lower, "fhd"):
 		return "1080p", 3
 	case strings.Contains(lower, "720p") || strings.Contains(lower, "hd"):
 		return "720p", 2
+	case strings.Contains(lower, "576p") || strings.Contains(lower, "540p") || strings.Contains(lower, "480p") || strings.Contains(lower, "dvd"):
+		return "480p", 1
 	default:
 		if width > 0 || height > 0 {
 			return "480p", 1
@@ -170,13 +183,13 @@ func detectResolution(width, height int, hint string) (string, int) {
 
 func resolutionTier(q string) int {
 	switch strings.ToLower(strings.TrimSpace(q)) {
-	case "2160p", "4k", "uhd":
+	case "2160p", "4k", "uhd", "蓝光目录":
 		return 4
 	case "1080p", "fhd":
 		return 3
 	case "720p", "hd":
 		return 2
-	case "480p", "sd":
+	case "480p", "540p", "576p", "sd":
 		return 1
 	default:
 		return 0

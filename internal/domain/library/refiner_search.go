@@ -29,13 +29,48 @@ type RefinerSearcher interface {
 	SearchRefinerResources(ctx context.Context, keyword string) ([]RefinerResource, error)
 }
 
+// RefinerNativeTransferRequest carries full context for native 115 categorized
+// + TMDB-anchored wash transfers across all 4 providers (hdhive / aiying / hhkan / tg_monitor).
+type RefinerNativeTransferRequest struct {
+	Provider        string `json:"provider"`
+	ResourceID      string `json:"resource_id"`
+	Slug            string `json:"slug"`
+	Title           string `json:"title"`
+	Year            string `json:"year"`
+	MediaType       string `json:"media_type"`
+	TMDBID          int64  `json:"tmdb_id"`
+	ShareURL        string `json:"share_url"`
+	Passcode        string `json:"passcode"`
+	Magnet          string `json:"magnet"`
+	MagnetID        string `json:"magnet_id"`
+	TargetCID       string `json:"target_cid"`
+	PanType         string `json:"pan_type"`
+	SkipSTRMRebuild bool   `json:"skip_strm_rebuild"`
+	DryRun          bool   `json:"dry_run"`
+}
+
 // RefinerTransferResult summarises an executed upgrade transfer.
 type RefinerTransferResult struct {
-	ShareURL    string   `json:"share_url,omitempty"`
-	TargetCID   string   `json:"target_cid,omitempty"`
-	FileIDs     []string `json:"file_ids,omitempty"`
-	StrmRebuilt bool     `json:"strm_rebuilt,omitempty"`
-	Message     string   `json:"message,omitempty"`
+	ShareURL      string   `json:"share_url,omitempty"`
+	TargetCID     string   `json:"target_cid,omitempty"`
+	CategoryLeaf  string   `json:"category_leaf,omitempty"`
+	TMDBFolder    string   `json:"tmdb_folder,omitempty"`
+	Provider      string   `json:"provider,omitempty"`
+	FileIDs       []string `json:"file_ids,omitempty"`
+	StrmRebuilt   bool     `json:"strm_rebuilt,omitempty"`
+	AlreadyOwned  bool     `json:"already_owned,omitempty"`
+	DryRun        bool     `json:"dry_run,omitempty"`
+	Message       string   `json:"message,omitempty"`
+}
+
+// AttachRefinerTMDBResolver wires keyword -> TMDB resolution for multi-source refiner search.
+func (s *Service) AttachRefinerTMDBResolver(fn func(ctx context.Context, keyword string) (tmdbID int, mediaType, title, year string, err error)) {
+	s.refinerTMDBResolver = fn
+}
+
+// AttachRefinerNativeTransfer wires native 115 categorized + TMDB-anchored transfer across all 4 providers.
+func (s *Service) AttachRefinerNativeTransfer(fn func(ctx context.Context, req RefinerNativeTransferRequest) (RefinerTransferResult, error)) {
+	s.refinerTransfer115 = fn
 }
 
 // RefinerTransferer unlocks a resource and transfers it into the 115 library.

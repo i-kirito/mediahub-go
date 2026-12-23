@@ -202,6 +202,7 @@ type Service struct {
 	fbzRequestLibraryAdded func(string, int64, string)
 	fbzRequestEvent        func(string, string, int64, string)
 	gapEpisodeAdded        func(context.Context, string, int, int) error
+	refinerWebhookHook     func(context.Context, string, string, string, []string, bool)
 	cfgMu                  sync.RWMutex
 	cfg                    Config
 	tg                     telegram.Client
@@ -819,6 +820,7 @@ func (s *Service) handleEvent(ctx context.Context, ev *Event, arrivals map[fbzAr
 		if ev.Source == SourceEmby {
 			s.queueFBZLibraryArrival(ev, arrivals)
 		}
+		s.invokeRefinerWebhookHook(ctx, ev)
 		if s.gapEpisodeAdded != nil && ev.SeriesID != "" && ev.EpisodeNumber > 0 &&
 			(ev.SeasonNumber > 0 || ev.SeasonKnown) {
 			if err := s.gapEpisodeAdded(ctx, ev.SeriesID, ev.SeasonNumber, ev.EpisodeNumber); err != nil {
@@ -904,6 +906,7 @@ func (s *Service) handleEvent(ctx context.Context, ev *Event, arrivals map[fbzAr
 		return s.dispatchMessage(ctx, ev.Source, ev.EventType, ev.Title, msg, "", false)
 
 	case EventItemDeleted:
+		s.invokeRefinerWebhookHook(ctx, ev)
 		if ev.IsWash {
 			msg := s.formatWashDeletedMessage(ctx, ev)
 			return s.dispatchMessageWithMode(ctx, ev.Source, "media.washed", ev.Title, msg, "", "HTML", false)
@@ -2071,6 +2074,32 @@ func truncateStr(s string, maxRunes int) string {
 // AttachGapEpisodeAdded registers the reconciliation callback before serving webhooks.
 func (s *Service) AttachGapEpisodeAdded(fn func(context.Context, string, int, int) error) {
 	s.gapEpisodeAdded = fn
+}
+
+// AttachRefinerWebhookHook registers a callback invoked on library.new and
+// item.deleted webhooks so the refiner probe cache invalidates ONLY changed items.
+func (s *Service) AttachRefinerWebhookHook(fn func(ctx context.Context, eventType, itemID, path string, oldFiles []string, isWash bool)) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	s.refinerWebhookHook = fn
+}
+
+func (s *Service) invokeRefinerWebhookHook(ctx context.Context, ev *Event) {
+	if s == nil || ev == nil {
+		return
+	}
+	s.cfgMu.RLock()
+	hook := s.refinerWebhookHook
+	s.cfgMu.RUnlock()
+	if hook == nil {
+		return
+	}
+	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Second)
+	oldFiles := append([]string(nil), ev.OldFiles...)
+	go func(eventType, itemID, p string, olds []string, isWash bool) {
+		defer cancel()
+		hook(hookCtx, eventType, itemID, p, olds, isWash)
+	}(ev.EventType, ev.ItemID, ev.Path, oldFiles, ev.IsWash)
 }
 
 func (s *Service) AttachFBZRequestLibraryAdded(fn func(string, int64, string)) {

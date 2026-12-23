@@ -1395,14 +1395,43 @@ func (a *EmbyLibraryAdapter) GetVirtualFolders(ctx context.Context) ([]library.E
 			return nil, err
 		}
 	}
+	// Overlay authoritative FBZ /api/admin/libraries flags (isAdult, isCloudLibrary,
+	// cloudImportPolicy) while preserving the owner's configured folder order.
+	adminByID := make(map[string]emby.AdminLibrary)
+	adminByName := make(map[string]emby.AdminLibrary)
+	if adminClient, ok := a.client.(interface {
+		GetAdminLibraries(ctx context.Context) ([]emby.AdminLibrary, error)
+	}); ok {
+		if libs, err := adminClient.GetAdminLibraries(ctx); err == nil {
+			for _, l := range libs {
+				if id := strings.ToLower(strings.TrimSpace(l.ID)); id != "" {
+					adminByID[id] = l
+				}
+				if name := strings.ToLower(strings.TrimSpace(l.Name)); name != "" {
+					adminByName[name] = l
+				}
+			}
+		}
+	}
 	out := make([]library.EmbyLibrary, 0, len(folders))
 	for _, vf := range folders {
-		out = append(out, library.EmbyLibrary{
+		lib := library.EmbyLibrary{
 			ID:             vf.ItemID,
 			Name:           vf.Name,
 			CollectionType: vf.CollectionType,
 			Locations:      vf.Locations,
-		})
+			IsAdult:        vf.IsAdult,
+		}
+		if al, ok := adminByID[strings.ToLower(strings.TrimSpace(vf.ItemID))]; ok {
+			lib.IsAdult = al.IsAdult
+			lib.IsCloudLibrary = al.IsCloudLibrary || al.HasCloudMounts
+			lib.CloudImportPolicy = strings.TrimSpace(al.CloudImportPolicy)
+		} else if al, ok := adminByName[strings.ToLower(strings.TrimSpace(vf.Name))]; ok {
+			lib.IsAdult = al.IsAdult
+			lib.IsCloudLibrary = al.IsCloudLibrary || al.HasCloudMounts
+			lib.CloudImportPolicy = strings.TrimSpace(al.CloudImportPolicy)
+		}
+		out = append(out, lib)
 	}
 	return out, nil
 }
@@ -1469,13 +1498,16 @@ func mapEmbyMediaItem(it emby.MediaItem) library.EmbyMediaItem {
 			})
 		}
 		sources = append(sources, library.EmbyMediaSource{
-			ID:        ms.ID,
-			Name:      ms.Name,
-			Path:      ms.Path,
-			Container: ms.Container,
-			Size:      ms.Size,
-			Bitrate:   ms.Bitrate,
-			Streams:   streams,
+			ID:              ms.ID,
+			Name:            ms.Name,
+			Path:            ms.Path,
+			Container:       ms.Container,
+			Size:            ms.Size,
+			Bitrate:         ms.Bitrate,
+			IsRemote:        ms.IsRemote,
+			StorageProvider: strings.TrimSpace(ms.StorageProvider),
+			ProbeStatus:     strings.TrimSpace(ms.ProbeStatus),
+			Streams:         streams,
 		})
 	}
 	return library.EmbyMediaItem{
@@ -1716,17 +1748,42 @@ func (a *Cloud115LibraryAdapter) SearchFiles(ctx context.Context, query string, 
 	out := make([]library.Cloud115File, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, library.Cloud115File{
-			FileID:    e.FileID,
-			CID:       e.CID,
-			ParentCID: e.ParentCID,
-			Name:      e.Name,
-			SizeBytes: e.Size,
-			PickCode:  e.PickCode,
-			Sha1:      e.Sha1,
-			IsDir:     e.IsDir,
+			FileID:          e.FileID,
+			CID:             e.CID,
+			ParentCID:       e.ParentCID,
+			Name:            e.Name,
+			SizeBytes:       e.Size,
+			PickCode:        e.PickCode,
+			Sha1:            e.Sha1,
+			IsDir:           e.IsDir,
+			VideoDefinition: e.VideoDefinition,
+			PlayLong:        e.PlayLong,
 		})
 	}
 	return out, nil
+}
+
+// GetVideoPlayInfo implements library.Cloud115VideoProber via native 115 /files/video.
+func (a *Cloud115LibraryAdapter) GetVideoPlayInfo(ctx context.Context, pickCode string) (*library.Cloud115VideoInfo, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	info, err := a.client.GetVideoPlayInfo(ctx, pickCode)
+	if err != nil || info == nil {
+		return nil, err
+	}
+	return &library.Cloud115VideoInfo{
+		PickCode:        info.PickCode,
+		FileName:        info.FileName,
+		FileSize:        info.FileSize,
+		Width:           info.Width,
+		Height:          info.Height,
+		PlayLong:        info.PlayLong,
+		VideoDefinition: info.VideoDefinition,
+		VideoCodec:      info.VideoCodec,
+		HasHDR:          info.HasHDR,
+		HasDoVi:         info.HasDoVi,
+	}, nil
 }
 
 // SafeLocalFileOps wraps local filesystem operations with a mandatory DryRun guard

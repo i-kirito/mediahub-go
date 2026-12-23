@@ -36,6 +36,7 @@ type Store struct {
 	memRefinerItems  map[string]RefinerItem
 	memRefinerPlans  map[string]RefinerPlan
 	memRefinerHist   []RefinerHistoryEntry
+	memProbeCache    map[string]RefinerProbeCacheEntry
 	memHistNextID    int64
 
 	refinerCacheMu      sync.RWMutex
@@ -74,6 +75,7 @@ func NewStore(reader, writer *sql.DB, nowFn func() time.Time) *Store {
 		memDedupePlans:      make(map[string]DedupePlan),
 		memRefinerItems:     make(map[string]RefinerItem),
 		memRefinerPlans:     make(map[string]RefinerPlan),
+		memProbeCache:       make(map[string]RefinerProbeCacheEntry),
 		refinerSummaryCache: make(map[string]refinerSummaryCacheEntry),
 		refinerCountCache:   make(map[string]refinerCountCacheEntry),
 	}
@@ -261,6 +263,9 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			media_type TEXT NOT NULL DEFAULT 'Movie',
 			library_id TEXT NOT NULL DEFAULT '',
 			library_name TEXT NOT NULL DEFAULT '',
+			series_id TEXT NOT NULL DEFAULT '',
+			season_number INTEGER NOT NULL DEFAULT 0,
+			episode_count INTEGER NOT NULL DEFAULT 0,
 			tmdb_id TEXT NOT NULL DEFAULT '',
 			file_path TEXT NOT NULL DEFAULT '',
 			dir_path TEXT NOT NULL DEFAULT '',
@@ -314,6 +319,27 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			details_json TEXT NOT NULL DEFAULT '{}',
 			created_at TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS refiner_probe_cache (
+			cache_key TEXT PRIMARY KEY,
+			item_id TEXT NOT NULL DEFAULT '',
+			file_path TEXT NOT NULL DEFAULT '',
+			path_key TEXT NOT NULL DEFAULT '',
+			cloud115_file_id TEXT NOT NULL DEFAULT '',
+			cloud115_cid TEXT NOT NULL DEFAULT '',
+			pick_code TEXT NOT NULL DEFAULT '',
+			resolution TEXT NOT NULL DEFAULT '',
+			video_codec TEXT NOT NULL DEFAULT '',
+			audio_codec TEXT NOT NULL DEFAULT '',
+			bitrate INTEGER NOT NULL DEFAULT 0,
+			size_bytes INTEGER NOT NULL DEFAULT 0,
+			has_hdr INTEGER NOT NULL DEFAULT 0,
+			has_dovi INTEGER NOT NULL DEFAULT 0,
+			score INTEGER NOT NULL DEFAULT 0,
+			probe_source TEXT NOT NULL DEFAULT '',
+			probed_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_refiner_probe_cache_item_id ON refiner_probe_cache(item_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_refiner_probe_cache_path_key ON refiner_probe_cache(path_key)`,
 	}, gapAutoFillSchema...)
 
 	for _, stmt := range stmts {
@@ -346,6 +372,9 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		{"dedupe_results", "action_hint", "TEXT NOT NULL DEFAULT ''"},
 		{"dedupe_results", "library_name", "TEXT NOT NULL DEFAULT ''"},
 		{"dedupe_results", "updated_at", "TEXT NOT NULL DEFAULT ''"},
+		{"refiner_items", "series_id", "TEXT NOT NULL DEFAULT ''"},
+		{"refiner_items", "season_number", "INTEGER NOT NULL DEFAULT 0"},
+		{"refiner_items", "episode_count", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, m := range colMigrations {
 		if err := s.ensureColumn(ctx, m.table, m.col, m.def); err != nil {
@@ -1188,17 +1217,20 @@ func (s *Store) UpsertRefinerItems(ctx context.Context, items []RefinerItem) err
 
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO refiner_items (
-			item_id, title, media_type, library_id, library_name, tmdb_id,
+			item_id, title, media_type, library_id, library_name, series_id, season_number, episode_count, tmdb_id,
 			file_path, dir_path, is_strm, storage_type, cloud115_file_id, cloud115_cid,
 			resolution, video_codec, audio_codec, bitrate, size_bytes,
 			has_hdr, has_dovi, current_quality, target_quality, score,
 			upgrade_candidate, status, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(item_id) DO UPDATE SET
 			title = excluded.title,
 			media_type = excluded.media_type,
 			library_id = excluded.library_id,
 			library_name = excluded.library_name,
+			series_id = excluded.series_id,
+			season_number = excluded.season_number,
+			episode_count = excluded.episode_count,
 			tmdb_id = excluded.tmdb_id,
 			file_path = excluded.file_path,
 			dir_path = excluded.dir_path,
@@ -1227,7 +1259,7 @@ func (s *Store) UpsertRefinerItems(ctx context.Context, items []RefinerItem) err
 
 	for _, it := range items {
 		if _, err := stmt.ExecContext(ctx,
-			it.ItemID, it.Title, it.MediaType, it.LibraryID, it.LibraryName, it.TMDBID,
+			it.ItemID, it.Title, it.MediaType, it.LibraryID, it.LibraryName, it.SeriesID, it.SeasonNumber, it.EpisodeCount, it.TMDBID,
 			it.FilePath, it.DirPath, boolToInt(it.IsSTRM), it.StorageType, it.Cloud115FileID, it.Cloud115CID,
 			it.Resolution, it.VideoCodec, it.AudioCodec, it.Bitrate, it.SizeBytes,
 			boolToInt(it.HasHDR), boolToInt(it.HasDoVi), it.CurrentQuality, it.TargetQuality, it.Score,
@@ -1244,11 +1276,29 @@ func (s *Store) UpsertRefinerItems(ctx context.Context, items []RefinerItem) err
 }
 
 // ReplaceRefinerItems replaces the full refiner index in one transaction while
-// preserving existing cloud115_file_id / cloud115_cid bindings on retained items.
+// preserving existing cloud115_file_id / cloud115_cid bindings AND persisted
+// probe cache records (refiner_probe_cache) for unchanged items.
 // Stale items (deleted from Emby or belonging to newly excluded libraries) are pruned.
 func (s *Store) ReplaceRefinerItems(ctx context.Context, items []RefinerItem) error {
 	if err := s.EnsureSchema(ctx); err != nil {
 		return err
+	}
+	cacheByID, cacheByPath, _ := s.LoadRefinerProbeCacheMap(ctx)
+	if len(cacheByID) > 0 || len(cacheByPath) > 0 {
+		cfg, found, _ := s.GetRefinerConfig(ctx)
+		if !found {
+			cfg = DefaultRefinerConfig()
+		}
+		targetTier := resolutionTier(cfg.TargetQuality)
+		for i := range items {
+			if cached, ok := cacheByID[strings.TrimSpace(items[i].ItemID)]; ok {
+				mergeProbeCacheIntoItem(&items[i], cached, targetTier, cfg.MinScoreThreshold)
+			} else if pk := normalizeProbePathKey(items[i].FilePath); pk != "" {
+				if cached, ok := cacheByPath[pk]; ok {
+					mergeProbeCacheIntoItem(&items[i], cached, targetTier, cfg.MinScoreThreshold)
+				}
+			}
+		}
 	}
 	nowStr := formatSQLiteTime(s.nowFn())
 	if !s.hasSQL() {
@@ -1291,17 +1341,20 @@ func (s *Store) ReplaceRefinerItems(ctx context.Context, items []RefinerItem) er
 
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO refiner_items (
-			item_id, title, media_type, library_id, library_name, tmdb_id,
+			item_id, title, media_type, library_id, library_name, series_id, season_number, episode_count, tmdb_id,
 			file_path, dir_path, is_strm, storage_type, cloud115_file_id, cloud115_cid,
 			resolution, video_codec, audio_codec, bitrate, size_bytes,
 			has_hdr, has_dovi, current_quality, target_quality, score,
 			upgrade_candidate, status, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(item_id) DO UPDATE SET
 			title = excluded.title,
 			media_type = excluded.media_type,
 			library_id = excluded.library_id,
 			library_name = excluded.library_name,
+			series_id = excluded.series_id,
+			season_number = excluded.season_number,
+			episode_count = excluded.episode_count,
 			tmdb_id = excluded.tmdb_id,
 			file_path = excluded.file_path,
 			dir_path = excluded.dir_path,
@@ -1330,7 +1383,7 @@ func (s *Store) ReplaceRefinerItems(ctx context.Context, items []RefinerItem) er
 
 	for _, it := range items {
 		if _, err := stmt.ExecContext(ctx,
-			it.ItemID, it.Title, it.MediaType, it.LibraryID, it.LibraryName, it.TMDBID,
+			it.ItemID, it.Title, it.MediaType, it.LibraryID, it.LibraryName, it.SeriesID, it.SeasonNumber, it.EpisodeCount, it.TMDBID,
 			it.FilePath, it.DirPath, boolToInt(it.IsSTRM), it.StorageType, it.Cloud115FileID, it.Cloud115CID,
 			it.Resolution, it.VideoCodec, it.AudioCodec, it.Bitrate, it.SizeBytes,
 			boolToInt(it.HasHDR), boolToInt(it.HasDoVi), it.CurrentQuality, it.TargetQuality, it.Score,
@@ -1365,14 +1418,14 @@ func (s *Store) GetRefinerItem(ctx context.Context, itemID string) (RefinerItem,
 	var it RefinerItem
 	var isSTRM, hdr, dovi, cand int
 	err := s.reader.QueryRowContext(ctx, `
-		SELECT item_id, title, media_type, library_id, library_name, tmdb_id,
+		SELECT item_id, title, media_type, library_id, library_name, series_id, season_number, episode_count, tmdb_id,
 		       file_path, dir_path, is_strm, storage_type, cloud115_file_id, cloud115_cid,
 		       resolution, video_codec, audio_codec, bitrate, size_bytes,
 		       has_hdr, has_dovi, current_quality, target_quality, score,
 		       upgrade_candidate, status, updated_at
 		FROM refiner_items WHERE item_id = ?
 	`, itemID).Scan(
-		&it.ItemID, &it.Title, &it.MediaType, &it.LibraryID, &it.LibraryName, &it.TMDBID,
+		&it.ItemID, &it.Title, &it.MediaType, &it.LibraryID, &it.LibraryName, &it.SeriesID, &it.SeasonNumber, &it.EpisodeCount, &it.TMDBID,
 		&it.FilePath, &it.DirPath, &isSTRM, &it.StorageType, &it.Cloud115FileID, &it.Cloud115CID,
 		&it.Resolution, &it.VideoCodec, &it.AudioCodec, &it.Bitrate, &it.SizeBytes,
 		&hdr, &dovi, &it.CurrentQuality, &it.TargetQuality, &it.Score,
@@ -1484,8 +1537,10 @@ type RefinerScanSummary struct {
 	AnomalyCount   int            `json:"anomaly_count"`
 }
 
-// refinerAnomalySQL marks rows whose stored quality metadata is unusable.
-const refinerAnomalySQL = "(LOWER(TRIM(COALESCE(resolution, ''))) IN ('', 'unknown', '0x0') OR TRIM(COALESCE(video_codec, '')) = '')"
+// refinerAnomalySQL marks rows whose resolution is genuinely unknown/unprobed.
+// Once resolution is probed (including 115 vdi/width/height or 蓝光目录 .iso),
+// missing video_codec alone no longer keeps the item stuck as "待探测".
+const refinerAnomalySQL = "(LOWER(TRIM(COALESCE(resolution, ''))) IN ('', 'unknown', '0x0'))"
 
 func refinerResolutionGroup(res string) string {
 	v := strings.ToLower(strings.TrimSpace(res))
@@ -1527,7 +1582,7 @@ func refinerHdrGroup(hasHDR, hasDoVi bool) string {
 
 func refinerItemIsAnomaly(it RefinerItem) bool {
 	res := strings.ToLower(strings.TrimSpace(it.Resolution))
-	return res == "" || res == "unknown" || res == "0x0" || strings.TrimSpace(it.VideoCodec) == ""
+	return res == "" || res == "unknown" || res == "0x0"
 }
 
 // ListRefinerScanItems returns the filtered/paginated rows for the quality-wash page.
@@ -1708,7 +1763,7 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 	}
 	qArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := s.reader.QueryContext(ctx, `
-		SELECT item_id, title, media_type, library_id, library_name, tmdb_id,
+		SELECT item_id, title, media_type, library_id, library_name, series_id, season_number, episode_count, tmdb_id,
 		       file_path, dir_path, is_strm, storage_type, cloud115_file_id, cloud115_cid,
 		       resolution, video_codec, audio_codec, bitrate, size_bytes,
 		       has_hdr, has_dovi, current_quality, target_quality, score,
@@ -1726,7 +1781,7 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 		var it RefinerItem
 		var isSTRM, hdr, dovi, cand int
 		if err := rows.Scan(
-			&it.ItemID, &it.Title, &it.MediaType, &it.LibraryID, &it.LibraryName, &it.TMDBID,
+			&it.ItemID, &it.Title, &it.MediaType, &it.LibraryID, &it.LibraryName, &it.SeriesID, &it.SeasonNumber, &it.EpisodeCount, &it.TMDBID,
 			&it.FilePath, &it.DirPath, &isSTRM, &it.StorageType, &it.Cloud115FileID, &it.Cloud115CID,
 			&it.Resolution, &it.VideoCodec, &it.AudioCodec, &it.Bitrate, &it.SizeBytes,
 			&hdr, &dovi, &it.CurrentQuality, &it.TargetQuality, &it.Score,
@@ -1926,7 +1981,7 @@ func (s *Store) ListRefinerItems(ctx context.Context, f RefinerItemFilter) ([]Re
 
 	qArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := s.reader.QueryContext(ctx, `
-		SELECT item_id, title, media_type, library_id, library_name, tmdb_id,
+		SELECT item_id, title, media_type, library_id, library_name, series_id, season_number, episode_count, tmdb_id,
 		       file_path, dir_path, is_strm, storage_type, cloud115_file_id, cloud115_cid,
 		       resolution, video_codec, audio_codec, bitrate, size_bytes,
 		       has_hdr, has_dovi, current_quality, target_quality, score,
@@ -1944,7 +1999,7 @@ func (s *Store) ListRefinerItems(ctx context.Context, f RefinerItemFilter) ([]Re
 		var it RefinerItem
 		var isSTRM, hdr, dovi, cand int
 		if err := rows.Scan(
-			&it.ItemID, &it.Title, &it.MediaType, &it.LibraryID, &it.LibraryName, &it.TMDBID,
+			&it.ItemID, &it.Title, &it.MediaType, &it.LibraryID, &it.LibraryName, &it.SeriesID, &it.SeasonNumber, &it.EpisodeCount, &it.TMDBID,
 			&it.FilePath, &it.DirPath, &isSTRM, &it.StorageType, &it.Cloud115FileID, &it.Cloud115CID,
 			&it.Resolution, &it.VideoCodec, &it.AudioCodec, &it.Bitrate, &it.SizeBytes,
 			&hdr, &dovi, &it.CurrentQuality, &it.TargetQuality, &it.Score,
