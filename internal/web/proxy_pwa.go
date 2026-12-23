@@ -545,8 +545,10 @@ func (h *proxyPWAHandler) handleGapPoster(w http.ResponseWriter, r *http.Request
 		return
 	}
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	tmdbID := strings.TrimSpace(r.URL.Query().Get("tmdb_id"))
 	fallback := imageRenderParams{query: "?maxWidth=300&quality=78", cache: ":w300q78"}
-	if status == http.StatusNotFound && r.Context().Err() == nil && name != "" && h.trySmartImageFallback(w, r, itemID, "Primary", name, fallback) {
+	if status == http.StatusNotFound && r.Context().Err() == nil && (name != "" || tmdbID != "") &&
+		h.trySmartImageFallbackWithHint(w, r, itemID, "Primary", name, tmdbID, "Series", fallback) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -561,9 +563,18 @@ func (h *proxyPWAHandler) handleLibraryImage(w http.ResponseWriter, r *http.Requ
 	}
 	render := parseImageRenderParams(r)
 	rel := fmt.Sprintf("/Items/%s/Images/Primary%s", url.PathEscape(itemID), render.query)
-	if !h.proxyEmbyImage(w, r, "item:"+itemID+":Primary:"+render.cache, rel) {
-		http.Redirect(w, r, "/static/img/logo-app-320.png", http.StatusFound)
+	status := h.proxyEmbyImageStatus(w, r, "item:"+itemID+":Primary:"+render.cache, rel)
+	if status == http.StatusOK {
+		return
 	}
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	tmdbID := strings.TrimSpace(r.URL.Query().Get("tmdb_id"))
+	mediaType := strings.TrimSpace(r.URL.Query().Get("media_type"))
+	if status == http.StatusNotFound && r.Context().Err() == nil && (name != "" || tmdbID != "") &&
+		h.trySmartImageFallbackWithHint(w, r, itemID, "Primary", name, tmdbID, mediaType, render) {
+		return
+	}
+	http.Redirect(w, r, "/static/img/logo-app-320.png", http.StatusFound)
 }
 
 func (h *proxyPWAHandler) handleProxySmartImage(w http.ResponseWriter, r *http.Request) {
@@ -607,6 +618,10 @@ const smartTitleCacheTTL = 6 * time.Hour
 // Emby queries are bounded so a ranking page with dozens of posters cannot
 // saturate the aggregator (which used to make every poster time out to a logo).
 func (h *proxyPWAHandler) trySmartImageFallback(w http.ResponseWriter, r *http.Request, itemID, imgType, name string, render imageRenderParams) bool {
+	return h.trySmartImageFallbackWithHint(w, r, itemID, imgType, name, "", "", render)
+}
+
+func (h *proxyPWAHandler) trySmartImageFallbackWithHint(w http.ResponseWriter, r *http.Request, itemID, imgType, name, tmdbID, preferredType string, render imageRenderParams) bool {
 	if isAdultTitleOrCode(name) {
 		return false
 	}
@@ -614,16 +629,30 @@ func (h *proxyPWAHandler) trySmartImageFallback(w http.ResponseWriter, r *http.R
 	if cleanName == "" || isAdultTitleOrCode(cleanName) {
 		return false
 	}
+	cleanTMDB := strings.TrimSpace(tmdbID)
+	pref := strings.ToLower(strings.TrimSpace(preferredType))
+	cacheKey := cleanName
+	if pref != "" {
+		cacheKey = pref + "|" + cacheKey
+	}
+	if cleanTMDB != "" {
+		cacheKey = cacheKey + "|tmdb:" + cleanTMDB
+	}
 
-	if id, ok := h.cachedSmartTarget(cleanName); ok && h.serveSmartTarget(w, r, itemID, id, imgType, render) {
+	if id, ok := h.cachedSmartTarget(cacheKey); ok && h.serveSmartTarget(w, r, itemID, id, imgType, render) {
 		return true
+	}
+	if cacheKey != cleanName {
+		if id, ok := h.cachedSmartTarget(cleanName); ok && h.serveSmartTarget(w, r, itemID, id, imgType, render) {
+			return true
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 
-	if id, ok := h.resolveSmartTarget(ctx, cleanName); ok {
-		h.storeSmartTarget(cleanName, id)
+	if id, ok := h.resolveSmartTargetWithHint(ctx, cleanName, cleanTMDB, pref); ok {
+		h.storeSmartTarget(cacheKey, id)
 		if h.serveSmartTarget(w, r, itemID, id, imgType, render) {
 			return true
 		}
@@ -687,6 +716,10 @@ func (h *proxyPWAHandler) storeSmartTarget(cleanName, id string) {
 // resolveSmartTarget asks Emby for the item matching cleanName. Series and movies
 // are searched first (fast on FBZ); episodes are only searched when that misses.
 func (h *proxyPWAHandler) resolveSmartTarget(ctx context.Context, cleanName string) (string, bool) {
+	return h.resolveSmartTargetWithHint(ctx, cleanName, "", "")
+}
+
+func (h *proxyPWAHandler) resolveSmartTargetWithHint(ctx context.Context, cleanName, tmdbID, preferredType string) (string, bool) {
 	if h.deps.Emby == nil || !h.deps.Emby.Configured() {
 		return "", false
 	}
@@ -698,21 +731,53 @@ func (h *proxyPWAHandler) resolveSmartTarget(ctx context.Context, cleanName stri
 	}
 
 	adultParents := defaultAdultParentIDs()
+	includeTypes := []string{"Series", "Movie"}
+	wantSeries := preferredType == "series" || preferredType == "episode" || preferredType == "tv"
+	wantMovie := preferredType == "movie"
+	if wantSeries {
+		includeTypes = []string{"Series", "Movie"}
+	}
 	items, err := h.deps.Emby.QueryItems(ctx, emby.ItemQueryOptions{
 		SearchTerm:   cleanName,
-		IncludeTypes: []string{"Series", "Movie"},
+		IncludeTypes: includeTypes,
 		Recursive:    true,
-		Limit:        3,
-		Fields:       "Path,ParentId,OfficialRating,Genres,IsAdult,SeriesId,SeriesName",
+		Limit:        10,
+		Fields:       "Path,ParentId,OfficialRating,Genres,IsAdult,SeriesId,SeriesName,ProviderIds",
 	})
-	if err == nil {
+	if err == nil && len(items) > 0 {
+		bestID := ""
+		bestScore := -1
+		lowerClean := strings.ToLower(strings.TrimSpace(cleanName))
 		for _, it := range items {
 			if isAdultEmbyItem(it, adultParents) {
 				continue
 			}
-			if id := strings.TrimSpace(it.ID); id != "" && safeEmbyIDRe.MatchString(id) {
-				return id, true
+			id := strings.TrimSpace(it.ID)
+			if id == "" || !safeEmbyIDRe.MatchString(id) {
+				continue
 			}
+			score := 0
+			itemType := strings.ToLower(strings.TrimSpace(it.Type))
+			if tmdbID != "" && strings.EqualFold(strings.TrimSpace(embyItemTMDB(it)), tmdbID) {
+				score += 100
+			}
+			if strings.EqualFold(strings.TrimSpace(it.Name), cleanName) {
+				score += 40
+			} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(it.Name)), lowerClean) {
+				score += 10
+			}
+			if wantSeries && itemType == "series" {
+				score += 25
+			} else if wantMovie && itemType == "movie" {
+				score += 25
+			}
+			if score > bestScore {
+				bestScore = score
+				bestID = id
+			}
+		}
+		if bestID != "" {
+			return bestID, true
 		}
 	}
 
@@ -739,6 +804,15 @@ func (h *proxyPWAHandler) resolveSmartTarget(ctx context.Context, cleanName stri
 		}
 	}
 	return "", false
+}
+
+func embyItemTMDB(it emby.MediaItem) string {
+	for k, v := range it.ProviderIDs {
+		if strings.EqualFold(strings.TrimSpace(k), "tmdb") && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func (h *proxyPWAHandler) serveSmartTarget(w http.ResponseWriter, r *http.Request, itemID, targetID, imgType string, render imageRenderParams) bool {

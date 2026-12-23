@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,7 +57,15 @@ type EmbyAnalyticsAdapter struct {
 	legacyMu       sync.Mutex
 	legacyItems    map[string]legacyItemCacheEntry
 	legacyTitleHit map[string]legacyTitleCacheEntry
+
+	// short-lived user directory cache so paginated playback queries don't
+	// hammer /Users on every page.
+	usersCacheMu sync.Mutex
+	usersCache   []analytics.EmbyUserBrief
+	usersCacheAt time.Time
 }
+
+const embyUsersCacheTTL = 60 * time.Second
 
 type legacyItemCacheEntry struct {
 	res       analytics.LegacyItemResolution
@@ -508,8 +517,25 @@ func (a *EmbyAnalyticsAdapter) GetUsers(ctx context.Context) ([]analytics.EmbyUs
 	if a == nil || a.client == nil || !a.client.Configured() {
 		return []analytics.EmbyUserBrief{}, emby.ErrNotConfigured
 	}
+	a.usersCacheMu.Lock()
+	if a.usersCache != nil && time.Since(a.usersCacheAt) < embyUsersCacheTTL {
+		cp := make([]analytics.EmbyUserBrief, len(a.usersCache))
+		copy(cp, a.usersCache)
+		a.usersCacheMu.Unlock()
+		return cp, nil
+	}
+	a.usersCacheMu.Unlock()
+
 	users, err := a.client.GetUsers(ctx)
 	if err != nil {
+		a.usersCacheMu.Lock()
+		if len(a.usersCache) > 0 {
+			cp := make([]analytics.EmbyUserBrief, len(a.usersCache))
+			copy(cp, a.usersCache)
+			a.usersCacheMu.Unlock()
+			return cp, nil
+		}
+		a.usersCacheMu.Unlock()
 		return nil, err
 	}
 	out := make([]analytics.EmbyUserBrief, 0, len(users))
@@ -539,6 +565,11 @@ func (a *EmbyAnalyticsAdapter) GetUsers(ctx context.Context) ([]analytics.EmbyUs
 			out = append(out, analytics.EmbyUserBrief{ID: id, Name: name})
 		}
 	}
+	a.usersCacheMu.Lock()
+	a.usersCache = make([]analytics.EmbyUserBrief, len(out))
+	copy(a.usersCache, out)
+	a.usersCacheAt = time.Now()
+	a.usersCacheMu.Unlock()
 	return out, nil
 }
 
@@ -982,10 +1013,13 @@ func isLegacyTitleSeparator(r rune) bool {
 	return false
 }
 
-// PlaybackAnalyticsAdapter adapts *playback.PlaybackReader to analytics.PlaybackReader.
+// PlaybackAnalyticsAdapter adapts *playback.PlaybackReader to analytics.PlaybackReader,
+// optionally merging live FBZ playback activity logs when an FBZ source is wired.
 type PlaybackAnalyticsAdapter struct {
-	reader *playback.PlaybackReader
-	nowFn  func() time.Time
+	reader         *playback.PlaybackReader
+	fbz            *FBZPlaybackSource
+	userNameLookup func(context.Context, string) string
+	nowFn          func() time.Time
 }
 
 var _ analytics.PlaybackReader = (*PlaybackAnalyticsAdapter)(nil)
@@ -1008,50 +1042,120 @@ func playbackUnavailable(err error) bool {
 }
 
 func (a *PlaybackAnalyticsAdapter) GetPlaybackTotals(ctx context.Context, since time.Time) (analytics.PlaybackTotals, error) {
-	if a == nil || a.reader == nil {
+	if a == nil || (a.reader == nil && a.fbz == nil) {
 		return analytics.PlaybackTotals{}, nil
 	}
-	hours := a.nowFn().UTC().Sub(since.UTC()).Hours()
-	days := int(math.Ceil(hours / 24.0))
-	if days < 1 {
-		days = 1
-	}
-	sum, err := a.reader.GetSummary(ctx, days)
-	if err != nil {
-		if playbackUnavailable(err) {
-			return analytics.PlaybackTotals{}, nil
+	var out analytics.PlaybackTotals
+	userSet := make(map[string]struct{})
+	if a.reader != nil {
+		hours := a.nowFn().UTC().Sub(since.UTC()).Hours()
+		days := int(math.Ceil(hours / 24.0))
+		if days < 1 {
+			days = 1
 		}
-		return analytics.PlaybackTotals{}, err
+		sum, err := a.reader.GetSummary(ctx, days)
+		if err != nil && !playbackUnavailable(err) {
+			return analytics.PlaybackTotals{}, err
+		}
+		if sum != nil {
+			out.PlayCount = int(sum.TotalPlays)
+			out.DurationSeconds = sum.TotalDurationSeconds
+			out.UniqueUsers = int(sum.UniqueUsers)
+		}
 	}
-	return analytics.PlaybackTotals{
-		PlayCount:       int(sum.TotalPlays),
-		DurationSeconds: sum.TotalDurationSeconds,
-		DurationHours:   roundHours2(sum.TotalDurationSeconds),
-		UniqueUsers:     int(sum.UniqueUsers),
-	}, nil
+	if fbzRows := a.fbzRecords(ctx); len(fbzRows) > 0 {
+		loc := a.nowFn().Location()
+		sinceLocal := since.In(loc)
+		fbzUsers := 0
+		for _, row := range fbzRows {
+			ts, ok := parseHistoryTimestamp(row.DateCreated, loc)
+			if !ok || ts.Before(sinceLocal) {
+				continue
+			}
+			out.PlayCount++
+			out.DurationSeconds += row.PlayDuration
+			key := strings.ToLower(strings.TrimSpace(row.UserName))
+			if key == "" {
+				key = strings.ToLower(strings.TrimSpace(row.UserID))
+			}
+			if key != "" {
+				if _, seen := userSet[key]; !seen {
+					userSet[key] = struct{}{}
+					fbzUsers++
+				}
+			}
+		}
+		if fbzUsers > out.UniqueUsers {
+			out.UniqueUsers = fbzUsers
+		}
+	}
+	out.DurationHours = roundHours2(out.DurationSeconds)
+	return out, nil
 }
 
 func (a *PlaybackAnalyticsAdapter) GetPlaybackTrend(ctx context.Context, days int) ([]analytics.TrendPoint, error) {
-	if a == nil || a.reader == nil {
+	if a == nil || (a.reader == nil && a.fbz == nil) {
 		return []analytics.TrendPoint{}, nil
 	}
-	pts, err := a.reader.GetDailyTrend(ctx, days)
-	if err != nil {
-		if playbackUnavailable(err) {
-			return []analytics.TrendPoint{}, nil
+	byDay := make(map[string]*analytics.TrendPoint)
+	if a.reader != nil {
+		pts, err := a.reader.GetDailyTrend(ctx, days)
+		if err != nil && !playbackUnavailable(err) {
+			return nil, err
 		}
-		return nil, err
+		for _, pt := range pts {
+			cp := analytics.TrendPoint{
+				Date:            pt.Date,
+				PlayCount:       int(pt.PlayCount),
+				DurationSeconds: pt.TotalDurationSeconds,
+				UniqueUsers:     int(pt.UniqueUsers),
+			}
+			byDay[pt.Date] = &cp
+		}
 	}
-	out := make([]analytics.TrendPoint, 0, len(pts))
-	for _, pt := range pts {
-		out = append(out, analytics.TrendPoint{
-			Date:            pt.Date,
-			PlayCount:       int(pt.PlayCount),
-			DurationSeconds: pt.TotalDurationSeconds,
-			DurationHours:   roundHours2(pt.TotalDurationSeconds),
-			UniqueUsers:     int(pt.UniqueUsers),
-		})
+	if fbzRows := a.fbzRecords(ctx); len(fbzRows) > 0 {
+		loc := a.nowFn().Location()
+		cutoff := time.Time{}
+		if days > 0 {
+			cutoff = a.nowFn().In(loc).AddDate(0, 0, -days)
+		}
+		dayUsers := make(map[string]map[string]struct{})
+		for _, row := range fbzRows {
+			ts, ok := parseHistoryTimestamp(row.DateCreated, loc)
+			if !ok || (!cutoff.IsZero() && ts.Before(cutoff)) {
+				continue
+			}
+			day := ts.Format("2006-01-02")
+			pt, exists := byDay[day]
+			if !exists {
+				pt = &analytics.TrendPoint{Date: day}
+				byDay[day] = pt
+			}
+			pt.PlayCount++
+			pt.DurationSeconds += row.PlayDuration
+			if dayUsers[day] == nil {
+				dayUsers[day] = make(map[string]struct{})
+			}
+			uk := strings.ToLower(strings.TrimSpace(row.UserName))
+			if uk == "" {
+				uk = strings.ToLower(strings.TrimSpace(row.UserID))
+			}
+			if uk != "" {
+				dayUsers[day][uk] = struct{}{}
+			}
+		}
+		for day, uset := range dayUsers {
+			if len(uset) > byDay[day].UniqueUsers {
+				byDay[day].UniqueUsers = len(uset)
+			}
+		}
 	}
+	out := make([]analytics.TrendPoint, 0, len(byDay))
+	for _, pt := range byDay {
+		pt.DurationHours = roundHours2(pt.DurationSeconds)
+		out = append(out, *pt)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
 	return out, nil
 }
 
@@ -1165,7 +1269,13 @@ func (a *PlaybackAnalyticsAdapter) GetClientStats(ctx context.Context, days int,
 }
 
 func (a *PlaybackAnalyticsAdapter) GetRecentHistory(ctx context.Context, limit int, offset int, userID string, search string) ([]analytics.PlaybackHistoryItem, int, error) {
-	if a == nil || a.reader == nil {
+	if a == nil || (a.reader == nil && a.fbz == nil) {
+		return []analytics.PlaybackHistoryItem{}, 0, nil
+	}
+	if merged, total, usedFBZ, err := a.mergedRecentHistory(ctx, limit, offset, userID, search); usedFBZ {
+		return merged, total, err
+	}
+	if a.reader == nil {
 		return []analytics.PlaybackHistoryItem{}, 0, nil
 	}
 
@@ -3371,6 +3481,83 @@ type EmbySysOpsAdapter struct {
 }
 
 var _ sysops.EmbyProvider = (*EmbySysOpsAdapter)(nil)
+var _ sysops.EmbyLibraryCatalogProvider = (*EmbySysOpsAdapter)(nil)
+
+var adultJAVTokenRe = regexp.MustCompile(`(?i)(?:^|[^a-z])jav(?:$|[^a-z])`)
+
+func isAdultLibraryNameHeuristic(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	for _, kw := range []string{"adult", "nsfw", "18+", "r18", "hentai", "porn", "里番", "成人", "涩", "麻豆", "小姐姐", "cospuri"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return adultJAVTokenRe.MatchString(lower)
+}
+
+// ListLibraries returns configured media libraries with adult classification,
+// preferring FBZ's /api/admin/libraries (authoritative isAdult) and falling
+// back to standard Emby /Library/VirtualFolders.
+func (a *EmbySysOpsAdapter) ListLibraries(ctx context.Context) ([]sysops.EmbyLibraryInfo, error) {
+	if !a.Configured() {
+		return nil, nil
+	}
+	if adminClient, ok := a.client.(interface {
+		GetAdminLibraries(ctx context.Context) ([]emby.AdminLibrary, error)
+	}); ok {
+		if libs, err := adminClient.GetAdminLibraries(ctx); err == nil && len(libs) > 0 {
+			out := make([]sysops.EmbyLibraryInfo, 0, len(libs))
+			for _, l := range libs {
+				id := strings.TrimSpace(l.ID)
+				name := strings.TrimSpace(l.Name)
+				if id == "" && name == "" {
+					continue
+				}
+				if id == "" {
+					id = name
+				}
+				if name == "" {
+					name = id
+				}
+				out = append(out, sysops.EmbyLibraryInfo{
+					ID:             id,
+					Name:           name,
+					CollectionType: strings.ToLower(strings.TrimSpace(l.CollectionType)),
+					IsAdult:        l.IsAdult,
+				})
+			}
+			return out, nil
+		}
+	}
+	folders, err := a.client.GetVirtualFolders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sysops.EmbyLibraryInfo, 0, len(folders))
+	for _, f := range folders {
+		id := strings.TrimSpace(f.ItemID)
+		name := strings.TrimSpace(f.Name)
+		if id == "" && name == "" {
+			continue
+		}
+		if id == "" {
+			id = name
+		}
+		if name == "" {
+			name = id
+		}
+		out = append(out, sysops.EmbyLibraryInfo{
+			ID:             id,
+			Name:           name,
+			CollectionType: strings.ToLower(strings.TrimSpace(f.CollectionType)),
+			IsAdult:        f.IsAdult || isAdultLibraryNameHeuristic(name),
+		})
+	}
+	return out, nil
+}
 
 // NewEmbySysOpsAdapter constructs an EmbySysOpsAdapter.
 func NewEmbySysOpsAdapter(client emby.Client, dryRun bool) *EmbySysOpsAdapter {

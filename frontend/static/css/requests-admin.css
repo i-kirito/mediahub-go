@@ -54,7 +54,7 @@ html.dark {
     box-shadow: var(--ra-shadow);
     transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
 }
-.ra-page-shell { max-width: 1640px; }
+.ra-page-shell { max-width: none; width: 100%; }
 .ra-pager-card { padding: 14px 16px; }
 .ra-pager-menu { border-radius: 12px; min-width: 98px; }
 .ra-btn-sm { height: 32px !important; padding: 0 12px !important; font-size: 12px !important; }
@@ -817,20 +817,37 @@ html.dark .ep-batch-selectall.is-checked {
 /* ==========================================================================
    5. Responsive 3-Column Bento Card Grid & Request Card (.pulse-list-row)
    ========================================================================== */
+.ra-cards-shell {
+    container-type: inline-size;
+    container-name: ra-grid;
+    min-width: 0;
+}
 .ra-cards-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
 }
-@media (min-width: 900px) {
+@container ra-grid (min-width: 780px) {
     .ra-cards-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 16px;
     }
 }
-@media (min-width: 1440px) {
+@container ra-grid (min-width: 1180px) {
     .ra-cards-grid {
         grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+    }
+}
+@container ra-grid (min-width: 1580px) {
+    .ra-cards-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 16px;
+    }
+}
+@container ra-grid (min-width: 2000px) {
+    .ra-cards-grid {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
         gap: 16px;
     }
 }

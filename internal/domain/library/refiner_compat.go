@@ -270,6 +270,10 @@ func (s *Service) handleRefinerLibraries(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": []any{}, "message": err.Error()})
 		return
 	}
+	s.virtualFoldersMu.Lock()
+	s.virtualFoldersCache = append([]EmbyLibrary(nil), folders...)
+	s.virtualFoldersExpiresAt = s.nowFn().Add(virtualFoldersCacheTTL)
+	s.virtualFoldersMu.Unlock()
 	out := make([]map[string]any, 0, len(folders))
 	for _, f := range folders {
 		out = append(out, map[string]any{
@@ -330,6 +334,7 @@ func (s *Service) handleRefinerScanItems(w http.ResponseWriter, r *http.Request)
 		uiItems = append(uiItems, map[string]any{
 			"emby_id":           it.ItemID,
 			"name":              it.Title,
+			"tmdb_id":           it.TMDBID,
 			"path":              it.FilePath,
 			"library_name":      it.LibraryName,
 			"media_type":        it.MediaType,

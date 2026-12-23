@@ -123,8 +123,15 @@
             const label = document.getElementById('ep-page-zoom-label');
             if (label) label.textContent = Math.round(z * 100) + '%';
             resizeAllCharts();
+            try {
+                window.dispatchEvent(new CustomEvent('ep-zoom-change', { detail: { zoom: z } }));
+            } catch (_) {}
             return z;
         }
+        window.epGetPageZoom = function () {
+            const z = parseFloat(document.documentElement.getAttribute('data-ep-zoom') || '1');
+            return Number.isFinite(z) && z > 0 ? z : 1;
+        };
         window.epPatchChartZoom = patchChartZoom;
         window.epAdjustPageZoom = function (delta) { return applyZoom(getSaved() + delta, true); };
         window.epResetPageZoom = function () { return applyZoom(1, true); };

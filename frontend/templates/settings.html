@@ -668,58 +668,6 @@
                 <div id="hidden-users-container" class="flex flex-wrap gap-2 empty:hidden"></div>
             </div>
         </div>
-
-        <!-- 🤖 AI 助手 / LLM 统一配置（工单助手 & 缺集补全共用） -->
-        <div id="ai-llm-settings-card" class="apple-card flex flex-col h-full p-5 md:p-6">
-            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-6 flex items-center shrink-0">
-                <div class="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-wand-magic-sparkles text-sm"></i></div>
-                AI 助手 / LLM 配置
-                <span id="ai-llm-status-badge" class="ml-auto text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400">加载中</span>
-            </h3>
-            <div class="flex-1 flex flex-col justify-between space-y-5">
-                <p class="text-[12px] leading-relaxed text-gray-500 dark:text-gray-400">
-                    工单 AI 助手与缺集补全「AI 整理入库助手」共用此主通道配置，保存后实时写入
-                    <code class="px-1.5 py-0.5 rounded-md bg-gray-100 dark:bg-white/10 text-[11px] font-mono text-gray-600 dark:text-gray-300">gaps-ai-llm.json</code>
-                    并立即生效（主通道不可达时自动回退至内置规则引擎）。
-                </p>
-                <div class="space-y-4">
-                    <div>
-                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">通道名称</label>
-                        <input type="text" id="ai_llm_name" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all placeholder-gray-400" placeholder="如：openai / 自定义通道名">
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">API Base URL</label>
-                        <input type="text" id="ai_llm_base_url" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all placeholder-gray-400" placeholder="https://api.openai.com/v1">
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">Model 模型标识</label>
-                        <input type="text" id="ai_llm_model" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all placeholder-gray-400" placeholder="如：gpt-4o-mini">
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">API Key（留空保存保留原密钥）</label>
-                        <div class="relative">
-                            <input type="password" id="ai_llm_api_key" autocomplete="new-password" class="w-full px-4 pr-10 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-indigo-500/50 outline-none transition-all placeholder-gray-400" placeholder="留空保存将保留原密钥">
-                            <button type="button" onclick="toggleShow('ai_llm_api_key')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-indigo-500 transition-colors flex items-center justify-center">
-                                <i id="icon-ai_llm_api_key" class="fa-solid fa-eye text-sm"></i>
-                            </button>
-                        </div>
-                        <p id="ai-llm-key-hint" class="text-[11px] text-gray-400 dark:text-gray-500 mt-1.5 pl-1"></p>
-                    </div>
-                </div>
-                <div class="space-y-2.5 pt-1">
-                    <div id="ai-llm-candidates-info" class="text-[11px] font-mono text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-black/20 border border-gray-100 dark:border-white/5 rounded-xl px-3 py-2 break-all"></div>
-                    <div id="ai-llm-test-result" class="hidden text-[12px] font-medium px-3 py-2 rounded-xl border border-gray-100 dark:border-white/5"></div>
-                    <div class="flex gap-2.5">
-                        <button type="button" id="ai-llm-test-btn" onclick="testAiLlmSettings()" class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-[12px] font-bold bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-700 dark:text-gray-200 transition-all active:scale-95">
-                            <i class="fa-solid fa-plug-circle-check"></i>测试连接
-                        </button>
-                        <button type="button" id="ai-llm-save-btn" onclick="saveAiLlmSettings()" class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-[12px] font-bold bg-brand-500 hover:bg-brand-600 text-white shadow-md shadow-brand-500/20 transition-all active:scale-95">
-                            <i class="fa-solid fa-floppy-disk"></i>保存 AI 配置
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
         </div>
 
     </div>
@@ -1318,5 +1266,4 @@
 
 <script src="/static/js/settings-transfer-v41.js?v={{ asset_version }}"></script>
 <script src="/static/js/settings-extra.js?v={{ asset_version }}"></script>
-<script src="/static/js/settings-ai-llm.js?v=ai-llm-v3-20261218"></script>
 {% endblock %}

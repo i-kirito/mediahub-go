@@ -279,11 +279,36 @@ func isLegacyPlaybackUserID(id string) bool {
 	return true
 }
 
+// WithOriginalPlaybackUserID preserves the caller's original media-server user
+// ID (e.g. an FBZ UUID) on ctx before playbackUserID maps it to a legacy Emby
+// 32-hex ID, so hybrid playback adapters can match both IDs even if user lookup
+// temporarily fails.
+type originalPlaybackUserIDKey struct{}
+
+func WithOriginalPlaybackUserID(ctx context.Context, userID string) context.Context {
+	id := strings.TrimSpace(userID)
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, originalPlaybackUserIDKey{}, id)
+}
+
+// OriginalPlaybackUserID extracts the pre-mapping user ID attached by
+// WithOriginalPlaybackUserID, or "" when unset.
+func OriginalPlaybackUserID(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(originalPlaybackUserIDKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
 // fetchHistoryWindow paginates through s.playback.GetRecentHistory up to maxRows records.
 func (s *Service) fetchHistoryWindow(ctx context.Context, userID string, maxRows int) []PlaybackHistoryItem {
 	if s.playback == nil || maxRows <= 0 {
 		return nil
 	}
+	ctx = WithOriginalPlaybackUserID(ctx, userID)
 	userID = s.playbackUserID(ctx, userID)
 	const pageSize = 500
 	var out []PlaybackHistoryItem
@@ -326,8 +351,8 @@ func (s *Service) fetchHistoryWindow(ctx context.Context, userID string, maxRows
 // handleHistoryStats serves GET /api/history/stats.
 func (s *Service) handleHistoryStats(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	now := s.now().UTC()
-	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	now := s.now().In(time.Local)
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 
 	stats := HistoryStatsData{
 		TodayDuration: "0分钟",
@@ -436,7 +461,7 @@ func (s *Service) handleUserDetails(w http.ResponseWriter, r *http.Request) {
 	var earliest time.Time
 	hasEarliest := false
 
-	const maxLogs = 50
+	const maxLogs = 100
 	logs := make([]UserDetailsLogItem, 0, minInt(len(rows), maxLogs))
 
 	for _, row := range rows {

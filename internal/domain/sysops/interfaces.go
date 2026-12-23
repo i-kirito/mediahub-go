@@ -80,6 +80,20 @@ type EmbyProvider interface {
 	SearchMediaItems(ctx context.Context, query string, limit int) ([]EmbyMediaItem, error)
 }
 
+// EmbyLibraryInfo describes one configured library on the media server.
+type EmbyLibraryInfo struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	CollectionType string `json:"collection_type,omitempty"`
+	IsAdult        bool   `json:"is_adult"`
+}
+
+// EmbyLibraryCatalogProvider is an optional capability on EmbyProvider for
+// returning authoritative media libraries (including FBZ isAdult flags).
+type EmbyLibraryCatalogProvider interface {
+	ListLibraries(ctx context.Context) ([]EmbyLibraryInfo, error)
+}
+
 // PlaybackSummary represents minimal playback context sysops may inspect without coupling to platform/playback.
 type PlaybackSummary struct {
 	TotalPlays           int64 `json:"total_plays"`

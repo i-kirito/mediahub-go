@@ -1123,6 +1123,98 @@ func (s *Service) handleManageInvitesBatch(w http.ResponseWriter, r *http.Reques
 
 // ---------------- Manage Libraries, Tags, Default Template (6 endpoints) ----------------
 
+const libraryCatalogCacheTTL = 5 * time.Minute
+
+func (s *Service) loadLibraryCatalog(ctx context.Context) []EmbyLibraryInfo {
+	if s == nil || s.emby == nil || !s.emby.Configured() {
+		return nil
+	}
+	catalogProvider, ok := s.emby.(EmbyLibraryCatalogProvider)
+	if !ok {
+		return nil
+	}
+	now := s.nowFn()
+	s.libCatalogMu.Lock()
+	if len(s.libCatalogCache) > 0 && now.Before(s.libCatalogExpiresAt) {
+		out := append([]EmbyLibraryInfo(nil), s.libCatalogCache...)
+		s.libCatalogMu.Unlock()
+		return out
+	}
+	s.libCatalogMu.Unlock()
+
+	libs, err := catalogProvider.ListLibraries(ctx)
+	if err != nil || len(libs) == 0 {
+		return nil
+	}
+	s.libCatalogMu.Lock()
+	s.libCatalogCache = append([]EmbyLibraryInfo(nil), libs...)
+	s.libCatalogExpiresAt = s.nowFn().Add(libraryCatalogCacheTTL)
+	s.libCatalogMu.Unlock()
+	return libs
+}
+
+// classifyUserLibraryTemplate classifies a user's open-server template from
+// their enabled library set:
+//   - "all_vip": EnableAllFolders == true (or covers both normal and adult libraries)
+//   - "normal":  only non-adult libraries enabled
+//   - "adult":   only adult libraries enabled
+//   - "custom":  partial mix or empty library set
+func classifyUserLibraryTemplate(u ManagedUser, libs []EmbyLibraryInfo) string {
+	if u.EnableAllFolders {
+		return "all_vip"
+	}
+	if len(u.EnabledFolders) == 0 {
+		return "custom"
+	}
+	if len(libs) == 0 {
+		return "normal"
+	}
+	adultSet := make(map[string]struct{}, len(libs))
+	normalSet := make(map[string]struct{}, len(libs))
+	for _, l := range libs {
+		id := strings.ToLower(strings.TrimSpace(l.ID))
+		if id == "" {
+			continue
+		}
+		if l.IsAdult {
+			adultSet[id] = struct{}{}
+		} else {
+			normalSet[id] = struct{}{}
+		}
+	}
+	hasAdult := false
+	hasNormal := false
+	matchedTotal := 0
+	seen := make(map[string]struct{}, len(u.EnabledFolders))
+	for _, rawID := range u.EnabledFolders {
+		id := strings.ToLower(strings.TrimSpace(rawID))
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if _, ok := adultSet[id]; ok {
+			hasAdult = true
+			matchedTotal++
+		} else if _, ok := normalSet[id]; ok {
+			hasNormal = true
+			matchedTotal++
+		}
+	}
+	switch {
+	case hasAdult && hasNormal && matchedTotal >= len(adultSet)+len(normalSet):
+		return "all_vip"
+	case hasNormal && !hasAdult:
+		return "normal"
+	case hasAdult && !hasNormal:
+		return "adult"
+	default:
+		return "custom"
+	}
+}
+
 func (s *Service) handleManageLibraries(w http.ResponseWriter, r *http.Request) {
 	type libInfo struct {
 		ID             string `json:"Id"`
@@ -1130,11 +1222,25 @@ func (s *Service) handleManageLibraries(w http.ResponseWriter, r *http.Request) 
 		Name           string `json:"Name"`
 		Title          string `json:"name"`
 		CollectionType string `json:"CollectionType"`
+		IsAdult        bool   `json:"is_adult"`
 		ItemCount      int    `json:"item_count"`
 	}
 	libMap := make(map[string]*libInfo)
 
-	if s.store != nil && s.store.hasMediaHubSQL() {
+	if catalog := s.loadLibraryCatalog(r.Context()); len(catalog) > 0 {
+		for _, l := range catalog {
+			libMap[l.ID] = &libInfo{
+				ID:             l.ID,
+				LibID:          l.ID,
+				Name:           l.Name,
+				Title:          l.Name,
+				CollectionType: firstNonEmpty(l.CollectionType, "mixed"),
+				IsAdult:        l.IsAdult,
+			}
+		}
+	}
+
+	if len(libMap) == 0 && s.store != nil && s.store.hasMediaHubSQL() {
 		rows, err := s.store.mhReader.QueryContext(r.Context(),
 			`SELECT COALESCE(library_id, ''), COALESCE(library_name, ''), COUNT(1)
 			 FROM refiner_items
@@ -1164,7 +1270,7 @@ func (s *Service) handleManageLibraries(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	if s.emby != nil && s.emby.Configured() {
+	if len(libMap) == 0 && s.emby != nil && s.emby.Configured() {
 		if items, err := s.emby.ListMediaItems(r.Context(), 200); err == nil {
 			for _, it := range items {
 				name := strings.TrimSpace(it.LibraryName)
@@ -1437,6 +1543,7 @@ func (s *Service) handleManageUsersList(w http.ResponseWriter, r *http.Request) 
 	deletedSet := s.loadDeletedUsersSet(r.Context())
 	extrasMap := s.loadUserExtrasMap(r.Context())
 	tgByUserID, tgByUsername := s.loadTelegramBindings(r.Context())
+	libCatalog := s.loadLibraryCatalog(r.Context())
 
 	items := make([]map[string]any, 0, len(managed))
 	for _, u := range managed {
@@ -1447,7 +1554,11 @@ func (s *Service) handleManageUsersList(w http.ResponseWriter, r *http.Request) 
 		if tgUserID == "" {
 			tgUserID = tgByUsername[strings.ToLower(strings.TrimSpace(firstNonEmpty(u.Username, u.UserID)))]
 		}
-		items = append(items, formatManagedUserCompat(u, pinnedSet[u.UserID], extrasMap[u.UserID], tgUserID))
+		row := formatManagedUserCompat(u, pinnedSet[u.UserID], extrasMap[u.UserID], tgUserID)
+		tpl := classifyUserLibraryTemplate(u, libCatalog)
+		row["LibraryTemplate"] = tpl
+		row["library_template"] = tpl
+		items = append(items, row)
 	}
 	// Sort pinned users first, then by name.
 	sort.Slice(items, func(i, j int) bool {

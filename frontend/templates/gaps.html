@@ -10,8 +10,8 @@
 <script defer src="/static/js/alpine.min.js?v=3.14.9"></script>
 <script src="/static/js/gap-episode-groups.js?v={{ asset_version }}-tmdb-group-safe-json-v594"></script>
 
-<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261222-v4">
-<link rel="stylesheet" href="/static/css/gaps-bento.css?v={{ asset_version }}-20261222-v4">
+<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
+<link rel="stylesheet" href="/static/css/gaps-bento.css?v={{ asset_version }}-20261223-full">
 {% endblock %}
 
 {% block content %}
@@ -352,7 +352,7 @@
 
                         <!-- 一致性待同步提示条 -->
                         <div x-show="series.pipeline_pending_count" x-cloak class="mt-2 rounded-lg border border-sky-200/80 bg-sky-50/70 px-2.5 py-1.5 text-sky-800 dark:border-sky-500/25 dark:bg-sky-500/10 dark:text-sky-200">
-                            <div class="flex items-center justify-between gap-2 text-[10.5px] font-bold">
+                            <div class="flex items-center justify-between gap-2 text-[11px] font-bold">
                                 <span><i class="fa-solid fa-database mr-1"></i><span x-text="series.pipeline_pending_count"></span> 项待同步</span>
                                 <button type="button" @click.stop="refreshSeries(series)" :disabled="refreshingIds.length > 0"
                                         class="underline hover:opacity-80 disabled:opacity-50">刷新 Emby</button>
@@ -421,7 +421,7 @@
                                                         class="gaps-ep-chip"
                                                         :class="ep.status === 2 ? 'gaps-ep-chip--active' : ''">
                                                     <span class="relative z-10" x-text="isSeasonMissingGap(ep) ? '整季缺失' : `E${ep.episode}`"></span>
-                                                    <span x-show="aiyingReceiptForEpisode(series, ep)" class="relative z-10 text-emerald-600 dark:text-emerald-400 text-[9.5px]"
+                                                    <span x-show="aiyingReceiptForEpisode(series, ep)" class="relative z-10 text-emerald-600 dark:text-emerald-400 text-[10px]"
                                                           x-text="aiyingReceiptForEpisode(series, ep)?.status === 'submitted' ? '已离线' : '已转存'"></span>
                                                 </button>
                                             </template>
@@ -1567,7 +1567,7 @@ document.addEventListener('alpine:init', () => {
         gapData: [],
         searchQuery: '',
         debouncedSearchQuery: '',
-        displayLimit: 16,
+        displayLimit: 9,
         gapPage: 0,
         episodeRenderLimit: 12,
         expandedSeasonKeys: [],
@@ -1632,11 +1632,36 @@ document.addEventListener('alpine:init', () => {
             });
             this.$nextTick(() => {
                 this._setupLibraryOverflowObserver();
+                this._lastGapsViewportW = window.innerWidth || 0;
+                this._lastGapsViewportH = window.innerHeight || 0;
                 this.autoFillViewport();
+                const shell = document.querySelector('.gaps-cards-shell');
+                if (shell && typeof ResizeObserver === 'function') {
+                    let lastW = shell.clientWidth;
+                    new ResizeObserver(() => {
+                        const curW = shell.clientWidth;
+                        if (Math.abs(curW - lastW) >= 24) {
+                            lastW = curW;
+                            clearTimeout(this._autoFillResizeTimer);
+                            this._autoFillResizeTimer = setTimeout(() => this.autoFillViewport(), 120);
+                        }
+                    }).observe(shell);
+                }
             });
             window.addEventListener('resize', () => {
+                const vw = window.innerWidth || 0;
+                const vh = window.innerHeight || 0;
+                if (vw === this._lastGapsViewportW && Math.abs(vh - this._lastGapsViewportH) < 80) return;
                 clearTimeout(this._autoFillResizeTimer);
-                this._autoFillResizeTimer = setTimeout(() => this.autoFillViewport(), 250);
+                this._autoFillResizeTimer = setTimeout(() => {
+                    this._lastGapsViewportW = window.innerWidth || 0;
+                    this._lastGapsViewportH = window.innerHeight || 0;
+                    this.autoFillViewport();
+                }, 250);
+            });
+            window.addEventListener('ep-zoom-change', () => {
+                clearTimeout(this._autoFillResizeTimer);
+                this._autoFillResizeTimer = setTimeout(() => this.autoFillViewport(), 120);
             });
 
             document.addEventListener('visibilitychange', () => {
@@ -1996,7 +2021,21 @@ document.addEventListener('alpine:init', () => {
             if (this.isMovieFranchise(series)) {
                 return String(series?.poster || '').trim() || this.movieCollectionPoster(series);
             }
-            return String(series?.poster || '').trim();
+            const raw = String(series?.poster || '').trim();
+            if (!raw) return '';
+            if (raw.startsWith('/api/gaps/poster/')) {
+                try {
+                    const u = new URL(raw, window.location.origin);
+                    if (!u.searchParams.get('name') && series?.series_name) {
+                        u.searchParams.set('name', String(series.series_name).trim());
+                    }
+                    if (!u.searchParams.get('tmdb_id') && series?.tmdb_id) {
+                        u.searchParams.set('tmdb_id', String(series.tmdb_id).trim());
+                    }
+                    return u.pathname + u.search;
+                } catch (e) {}
+            }
+            return raw;
         },
 
         movieBatchTargets(series) {
@@ -2846,6 +2885,27 @@ document.addEventListener('alpine:init', () => {
         },
 
         async autoFillViewport() {
+            const z = typeof window.epGetPageZoom === 'function'
+                ? window.epGetPageZoom()
+                : (parseFloat(document.documentElement.getAttribute('data-ep-zoom') || '1') || 1);
+            const shell = document.querySelector('.gaps-cards-shell') || document.querySelector('.gaps-page');
+            const zoomShell = document.getElementById('ep-zoom-shell');
+            const w = (shell && shell.clientWidth > 0) ? shell.clientWidth : Math.max(320, Math.round((window.innerWidth || 1440) / z) - 280);
+            const cols = w >= 2000 ? 5 : w >= 1580 ? 4 : w >= 1180 ? 3 : w >= 780 ? 2 : 1;
+            const vh = (zoomShell && zoomShell.clientHeight > 0) ? zoomShell.clientHeight : Math.round((window.innerHeight || 900) / z);
+            const scrollHost = shell ? shell.closest('.overflow-y-auto') : null;
+            const scrollTop = scrollHost ? scrollHost.scrollTop : (window.scrollY || window.pageYOffset || 0);
+            const rawDocTop = shell ? Math.round(shell.getBoundingClientRect().top / z + scrollTop) : 0;
+            const headerBudget = (rawDocTop >= 180 && rawDocTop <= 540) ? rawDocTop : 340;
+            const availH = Math.max(260, vh - headerBudget - 72);
+            const rowH = 258;
+            const rows = cols === 1 ? 6 : Math.max(2, Math.min(7, Math.floor((availH + 16) / rowH)));
+            const nextLimit = cols * rows;
+            if (nextLimit !== this.displayLimit) {
+                const firstIdx = Math.max(0, (this.gapPage || 0) * (this.displayLimit || nextLimit));
+                this.displayLimit = nextLimit;
+                this.gapPage = Math.floor(firstIdx / nextLimit);
+            }
             this._clampGapPage();
         },
 
@@ -3371,7 +3431,7 @@ document.addEventListener('alpine:init', () => {
             const id = String(series?.series_id || series?.Id || '').trim();
             if (!base || !id) return '#';
             const serverId = this.resolveEmbyServerId();
-            return window.EmbyLinks.item(id, serverId);
+            return window.EmbyLinks.item(id, serverId, 'Series');
         },
 
         hydrateEmbyUrls() {
@@ -3441,7 +3501,7 @@ document.addEventListener('alpine:init', () => {
             if (this.activeLibrary && !this.visibleLibraryStats.some(l => l.name === this.activeLibrary)) this.activeLibrary = '';
             this.$nextTick(() => {
                 this.refreshLibraryOverflow();
-                this.autoFillViewport();
+                if (!silent) this.autoFillViewport();
             });
 
             // 🔥 保存到 localStorage 缓存

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/robfig/cron/v3"
 
@@ -47,7 +48,7 @@ import (
 )
 
 var (
-	version   = "2.1.4"
+	version   = "2.1.5"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -423,7 +424,15 @@ func run() error {
 		embyAnalyticsAdapter.SetLegacyUserDirectory(legacyUserDir)
 		embyProv = embyAnalyticsAdapter
 	}
-	// Optional FBZ live-session source for the dashboard "now playing" widget.
+	// Optional FBZ live-session & playback activity-log source.
+	fbzPlaybackBase := strings.TrimSpace(cfg.FBZHost)
+	fbzPlaybackKey := strings.TrimSpace(cfg.FBZAPIKey)
+	if fbzPlaybackBase == "" && mediaLinkStyle == emby.EmbyLinkStyleFBZ {
+		fbzPlaybackBase = strings.TrimSpace(cfg.EmbyHost)
+		if fbzPlaybackKey == "" {
+			fbzPlaybackKey = strings.TrimSpace(cfg.EmbyAPIKey)
+		}
+	}
 	if fbzHost := strings.TrimSpace(cfg.FBZHost); fbzHost != "" && strings.TrimSpace(cfg.FBZAPIKey) != "" {
 		fbzProv := web.NewFBZLiveAdapter(fbzHost, strings.TrimSpace(cfg.FBZAPIKey))
 		if embyProv != nil {
@@ -432,9 +441,29 @@ func run() error {
 			embyProv = fbzProv
 		}
 	}
+	playbackAnalytics := web.NewPlaybackAnalyticsAdapter(playbackReader)
+	if fbzPlaybackBase != "" && fbzPlaybackKey != "" {
+		playbackAnalytics.SetFBZPlaybackSource(web.NewFBZPlaybackSource(fbzPlaybackBase, fbzPlaybackKey))
+	}
+	if embyProv != nil {
+		if userProv, ok := embyProv.(analytics.EmbyUsersProvider); ok {
+			playbackAnalytics.SetUserNameLookup(func(lookupCtx context.Context, uid string) string {
+				users, err := userProv.GetUsers(lookupCtx)
+				if err != nil {
+					return ""
+				}
+				for _, u := range users {
+					if strings.EqualFold(strings.TrimSpace(u.ID), uid) {
+						return strings.TrimSpace(u.Name)
+					}
+				}
+				return ""
+			})
+		}
+	}
 	analyticsSvc := analytics.NewService(
 		analytics.WithEmbyProvider(embyProv),
-		analytics.WithPlaybackReader(web.NewPlaybackAnalyticsAdapter(playbackReader)),
+		analytics.WithPlaybackReader(playbackAnalytics),
 		analytics.WithLayoutStore(analytics.NewSQLiteLayoutStore(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer)),
 		analytics.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		analytics.WithVersion(version),

@@ -214,6 +214,13 @@ type Service struct {
 	// refinerScan tracks the in-flight quality scan started by
 	// POST /api/refiner/scan/start (legacy refiner_engine "Start Scan").
 	refinerScan refinerScanState
+
+	// virtualFoldersCache caches Emby/FBZ GetVirtualFolders responses for
+	// resolveExcludedLibraryTokens so /api/refiner/scan/items avoids a live
+	// HTTP round-trip on every page/filter refresh.
+	virtualFoldersMu        sync.Mutex
+	virtualFoldersCache     []EmbyLibrary
+	virtualFoldersExpiresAt time.Time
 }
 
 // refinerScanState is the in-memory single-flight state of the refiner

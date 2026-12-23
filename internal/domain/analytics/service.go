@@ -884,7 +884,9 @@ func (s *Service) GetRecentHistory(ctx context.Context, limit int, offset int, u
 	items := []PlaybackHistoryItem{}
 	total := 0
 	if s.playback != nil {
-		res, count, err := s.playback.GetRecentHistory(ctx, limit, offset, userID, search)
+		histCtx := WithOriginalPlaybackUserID(ctx, userID)
+		mappedUID := s.playbackUserID(ctx, userID)
+		res, count, err := s.playback.GetRecentHistory(histCtx, limit, offset, mappedUID, search)
 		if err != nil {
 			return HistoryResponse{}, err
 		}

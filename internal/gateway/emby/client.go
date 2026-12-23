@@ -627,6 +627,38 @@ func (c *HTTPClient) GetAdminUsers(ctx context.Context) ([]AdminUser, error) {
 	return out, nil
 }
 
+// GetAdminLibraries lists configured libraries from FBZ's admin API, including
+// each library's authoritative isAdult classification.
+func (c *HTTPClient) GetAdminLibraries(ctx context.Context) ([]AdminLibrary, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	raw, err := c.doRaw(ctx, http.MethodGet, "/api/admin/libraries", nil, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	var list []AdminLibrary
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list, nil
+	}
+	var env struct {
+		Items     []AdminLibrary `json:"items"`
+		Libraries []AdminLibrary `json:"libraries"`
+		Data      []AdminLibrary `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	switch {
+	case len(env.Items) > 0:
+		return env.Items, nil
+	case len(env.Libraries) > 0:
+		return env.Libraries, nil
+	default:
+		return env.Data, nil
+	}
+}
+
 // usersCacheWindow bounds how long GetUsersCached reuses the user list. Bot
 // commands hit the media server several times per reply, so a short cache
 // removes most of the round trips without hiding account changes for long.

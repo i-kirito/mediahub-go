@@ -723,8 +723,11 @@ document.addEventListener('keydown', event => {
             selectedKeys: [],
             selectedFeedbacks: [],
 
-            // 🔥 分页相关变量
+            // 🔥 分页相关变量（默认按全屏视口自动计算 cols × rows 铺满，多余项放到下一页）
+            autoPageSize: true,
             pageSize: 9,
+            _resizePageTimer: null,
+            _resizeHandler: null,
             currentPage: 1,
             requestTotal: 0,
             requestCounts: { all: 0, new: 0, update: 0, overdue: 0, '0': 0, '1': 0, '2': 0, '3': 0, '4': 0, '7': 0 },
@@ -779,6 +782,45 @@ document.addEventListener('keydown', event => {
                 if (['all', 'new', 'update', 'overdue', '0', '1', '2', '3', '4', '7'].includes(initFilter)) {
                     this.filterStatus = initFilter;
                 }
+                this._lastAutoViewportW = window.innerWidth || 0;
+                this._lastAutoViewportH = window.innerHeight || 0;
+                this.pageSize = this.computeAutoPageSize();
+                const scheduleAutoPageSize = (force) => {
+                    if (!this.autoPageSize) return;
+                    const vw = window.innerWidth || 0;
+                    const vh = window.innerHeight || 0;
+                    if (!force && vw === this._lastAutoViewportW && Math.abs(vh - this._lastAutoViewportH) < 80) return;
+                    clearTimeout(this._resizePageTimer);
+                    this._resizePageTimer = setTimeout(() => {
+                        this._lastAutoViewportW = window.innerWidth || 0;
+                        this._lastAutoViewportH = window.innerHeight || 0;
+                        const next = this.computeAutoPageSize();
+                        if (next !== this.pageSize) {
+                            const firstIdx = Math.max(0, (this.currentPage - 1) * this.pageSize);
+                            this.pageSize = next;
+                            this.currentPage = Math.max(1, Math.floor(firstIdx / next) + 1);
+                            if (this.viewMode === 'request') this.loadData({ preferCache: true });
+                        }
+                    }, force ? 120 : 240);
+                };
+                this._resizeHandler = () => scheduleAutoPageSize(false);
+                this._zoomHandler = () => scheduleAutoPageSize(true);
+                window.addEventListener('resize', this._resizeHandler);
+                window.addEventListener('ep-zoom-change', this._zoomHandler);
+                this.$nextTick(() => {
+                    const shell = document.querySelector('.ra-page-shell');
+                    if (shell && typeof ResizeObserver === 'function') {
+                        let lastW = shell.clientWidth;
+                        this._pageShellObserver = new ResizeObserver(() => {
+                            const curW = shell.clientWidth;
+                            if (Math.abs(curW - lastW) >= 24) {
+                                lastW = curW;
+                                scheduleAutoPageSize(true);
+                            }
+                        });
+                        this._pageShellObserver.observe(shell);
+                    }
+                });
                 // 首屏只请求当前标签的数据，避免求片与报错接口同时争用资源。
                 if (this.viewMode === 'request') this.loadData();
                 else this.loadFeedback();
@@ -828,6 +870,8 @@ document.addEventListener('keydown', event => {
                 clearTimeout(this.searchTimer);
                 window.AppRuntime?.stopPoll('requests-admin.current-view');
                 if (this._visibilityHandler) document.removeEventListener('visibilitychange', this._visibilityHandler);
+                if (this._resizeHandler) window.removeEventListener('resize', this._resizeHandler);
+                clearTimeout(this._resizePageTimer);
                 if (this._showToastHandler) window.removeEventListener('show-toast', this._showToastHandler);
                 if (this._autoReloadHandler) window.removeEventListener('request-auto-reload', this._autoReloadHandler);
                 if (this._autoSettingsHandler) window.removeEventListener('request-auto-settings-changed', this._autoSettingsHandler);
@@ -943,9 +987,40 @@ document.addEventListener('keydown', event => {
                 this.loadData({ preferCache: true });
             },
 
+            computeAutoPageSize() {
+                const z = typeof window.epGetPageZoom === 'function'
+                    ? window.epGetPageZoom()
+                    : (parseFloat(document.documentElement.getAttribute('data-ep-zoom') || '1') || 1);
+                const grid = document.querySelector('.ra-cards-grid');
+                const zoomShell = document.getElementById('ep-zoom-shell');
+                const gridW = (grid && grid.clientWidth > 0)
+                    ? grid.clientWidth
+                    : Math.max(320, Math.round((window.innerWidth || 1440) / z) - 280);
+                const cols = gridW >= 2000 ? 5 : gridW >= 1580 ? 4 : gridW >= 1180 ? 3 : gridW >= 780 ? 2 : 1;
+                const vh = (zoomShell && zoomShell.clientHeight > 0)
+                    ? zoomShell.clientHeight
+                    : Math.round((window.innerHeight || 900) / z);
+                const scrollHost = grid ? grid.closest('.overflow-y-auto') : null;
+                const scrollTop = scrollHost ? scrollHost.scrollTop : (window.scrollY || window.pageYOffset || 0);
+                const rawDocTop = grid ? Math.round(grid.getBoundingClientRect().top / z + scrollTop) : 0;
+                const headerBudget = (rawDocTop >= 220 && rawDocTop <= 560) ? rawDocTop : 360;
+                const availH = Math.max(260, vh - headerBudget - 72);
+                const rowH = 218;
+                const rows = cols === 1 ? 6 : Math.max(2, Math.min(8, Math.floor((availH + 16) / rowH)));
+                return cols * rows;
+            },
+
             changePageSize(size) {
-                if (this.pageSize === size) return;
-                this.pageSize = size;
+                if (size === 'auto') {
+                    this.autoPageSize = true;
+                    const next = this.computeAutoPageSize();
+                    if (this.pageSize === next) return;
+                    this.pageSize = next;
+                } else {
+                    this.autoPageSize = false;
+                    if (this.pageSize === size) return;
+                    this.pageSize = size;
+                }
                 this.currentPage = 1;
                 this.selectedKeys = [];
                 this.loadData({ preferCache: true });

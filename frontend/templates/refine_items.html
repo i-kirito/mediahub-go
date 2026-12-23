@@ -1,8 +1,8 @@
 {% extends "layout.html" %}
 {% block title %}洗版管理 - MediaHub{% endblock %}
 {% block head %}
-<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261222-v4">
-<link rel="stylesheet" href="/static/css/refine-bento.css?v={{ asset_version }}-20261222-v4">
+<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
+<link rel="stylesheet" href="/static/css/refine-bento.css?v={{ asset_version }}-20261223-full">
 {% endblock %}
 
 {% block content %}
@@ -140,12 +140,12 @@
       </div>
 
       <div class="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
-        <span id="pageInfoTop" class="text-[11.5px] font-bold text-gray-400 font-mono whitespace-nowrap">加载中...</span>
+        <span id="pageInfoTop" class="text-[11px] font-bold text-gray-400 tabular-nums whitespace-nowrap">加载中...</span>
         <div class="ra-mode-seg" role="group" aria-label="视图切换">
-          <button id="btnViewCard" type="button" onclick="setRefineViewMode('card')" class="ra-mode-btn is-active-request !h-7 !px-2.5 !text-[11.5px]">
+          <button id="btnViewCard" type="button" onclick="setRefineViewMode('card')" class="ra-mode-btn is-active-request h-7 px-2.5 text-[11px]">
             <i class="fa-solid fa-grip text-[11px]"></i><span>卡片</span>
           </button>
-          <button id="btnViewList" type="button" onclick="setRefineViewMode('list')" class="ra-mode-btn !h-7 !px-2.5 !text-[11.5px]">
+          <button id="btnViewList" type="button" onclick="setRefineViewMode('list')" class="ra-mode-btn h-7 px-2.5 text-[11px]">
             <i class="fa-solid fa-list text-[11px]"></i><span>列表</span>
           </button>
         </div>
@@ -159,8 +159,8 @@
         <span class="rf-filter-label">分辨率</span>
         <button type="button" class="refine-pill active" data-group="resolution" data-value="" onclick="setTagFilter(this)">全部</button>
         <button type="button" class="refine-pill" data-group="resolution" data-value="4k" onclick="setTagFilter(this)">4K</button>
-        <button type="button" class="refine-pill" data-group="resolution" data-value="1080" onclick="setTagFilter(this)">1080p</button>
-        <button type="button" class="refine-pill" data-group="resolution" data-value="720" onclick="setTagFilter(this)">720p</button>
+        <button type="button" class="refine-pill" data-group="resolution" data-value="1080p" onclick="setTagFilter(this)">1080p</button>
+        <button type="button" class="refine-pill" data-group="resolution" data-value="720p" onclick="setTagFilter(this)">720p</button>
         <button type="button" class="refine-pill" data-group="resolution" data-value="other" onclick="setTagFilter(this)">其他</button>
       </div>
 
@@ -256,8 +256,36 @@
 <script>
   let currentPage = 1;
   let totalItems = 0;
-  const pageSize = 30;
+  let pageSize = 9;
+  let _refineResizeTimer = null;
+  let _lastRefineViewportW = 0;
+  let _lastRefineViewportH = 0;
   let embyServerId = '';
+
+  function getEffectivePageZoom() {
+    if (typeof window.epGetPageZoom === 'function') return window.epGetPageZoom();
+    const z = parseFloat(document.documentElement.getAttribute('data-ep-zoom') || '1');
+    return Number.isFinite(z) && z > 0 ? z : 1;
+  }
+
+  function computeRefinePageSize() {
+    const z = getEffectivePageZoom();
+    const shell = document.getElementById('itemsList') || document.querySelector('.rf-cards-shell') || document.querySelector('.rf-page');
+    const zoomShell = document.getElementById('ep-zoom-shell');
+    const w = (shell && shell.clientWidth > 0) ? shell.clientWidth : Math.max(320, Math.round((window.innerWidth || 1440) / z) - 280);
+    const vh = (zoomShell && zoomShell.clientHeight > 0) ? zoomShell.clientHeight : Math.round((window.innerHeight || 900) / z);
+    const scrollHost = shell ? shell.closest('.overflow-y-auto') : null;
+    const scrollTop = scrollHost ? scrollHost.scrollTop : (window.scrollY || window.pageYOffset || 0);
+    const rawDocTop = shell ? Math.round(shell.getBoundingClientRect().top / z + scrollTop) : 0;
+    const headerBudget = (rawDocTop >= 180 && rawDocTop <= 540) ? rawDocTop : 340;
+    const availH = Math.max(260, vh - headerBudget - 72);
+    if (_viewMode === 'list') {
+      return Math.max(6, Math.min(24, Math.floor(availH / 88)));
+    }
+    const cols = w >= 2000 ? 5 : w >= 1580 ? 4 : w >= 1180 ? 3 : w >= 780 ? 2 : 1;
+    const rows = cols === 1 ? 6 : Math.max(2, Math.min(8, Math.floor((availH + 16) / 212)));
+    return cols * rows;
+  }
   let _searchTimer = null;
   let _allResults = [];
   let _currentEmbyId = '';
@@ -283,6 +311,13 @@
     _viewMode = mode === 'list' ? 'list' : 'card';
     try { localStorage.setItem('mh_refine_view', _viewMode); } catch (e) {}
     syncViewButtons();
+    const nextSize = computeRefinePageSize();
+    if (nextSize !== pageSize) {
+      pageSize = nextSize;
+      currentPage = 1;
+      loadItems();
+      return;
+    }
     renderCurrentItems();
   }
 
@@ -315,7 +350,41 @@
     }
     syncViewButtons();
     syncFilterUI();
+    _lastRefineViewportW = window.innerWidth || 0;
+    _lastRefineViewportH = window.innerHeight || 0;
+    pageSize = computeRefinePageSize();
     loadItems();
+
+    function scheduleRefinePageResize(force) {
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      if (!force && vw === _lastRefineViewportW && Math.abs(vh - _lastRefineViewportH) < 80) return;
+      clearTimeout(_refineResizeTimer);
+      _refineResizeTimer = setTimeout(() => {
+        _lastRefineViewportW = window.innerWidth || 0;
+        _lastRefineViewportH = window.innerHeight || 0;
+        const nextSize = computeRefinePageSize();
+        if (nextSize !== pageSize) {
+          const firstIdx = Math.max(0, (currentPage - 1) * pageSize);
+          pageSize = nextSize;
+          currentPage = Math.max(1, Math.floor(firstIdx / pageSize) + 1);
+          loadItems();
+        }
+      }, force ? 120 : 240);
+    }
+    window.addEventListener('resize', () => scheduleRefinePageResize(false));
+    window.addEventListener('ep-zoom-change', () => scheduleRefinePageResize(true));
+    const cardsShellEl = document.querySelector('.rf-cards-shell');
+    if (cardsShellEl && typeof ResizeObserver === 'function') {
+      let lastShellW = cardsShellEl.clientWidth;
+      new ResizeObserver(() => {
+        const curW = cardsShellEl.clientWidth;
+        if (Math.abs(curW - lastShellW) >= 24) {
+          lastShellW = curW;
+          scheduleRefinePageResize(true);
+        }
+      }).observe(cardsShellEl);
+    }
   });
 
   function onRefineSearchInput(val) {
@@ -427,25 +496,41 @@
     if (barEl) barEl.style.width = `${clamped}%`;
   }
 
-  // 智能从剧集路径提取真实片名（例如 "第 4 集" + "少儿/小小世界 (2021) {tmdbid=328757}/Season 2/..." -> "小小世界"）
-  function inferSearchKeyword(item) {
+  // 从路径提取剧集主片名及 {tmdbid=...}，兼容含独立集名的 Episode（如 "日韩剧/全领域异常解决室 (2024) {tmdbid=261792}/Season 1/..."）
+  function extractPathMeta(item) {
     const rawName = String(item?.name || '').trim();
-    const rawPath = String(item?.path || '').trim();
+    const rawPath = String(item?.path || '').replace(/\\/g, '/').trim();
+    const isEpisode = String(item?.media_type || '').toLowerCase() === 'episode';
     const looksLikeEpisode = /^(?:第\s*\d+\s*[集话期]|S\d{1,2}E\d{1,3}|E(?:p|pisode)?\s*\d+|\d+)$/i.test(rawName);
-    if ((looksLikeEpisode || !rawName) && rawPath) {
+    let tmdbId = String(item?.tmdb_id || '').trim();
+    if (!tmdbId && rawPath) {
+      const m = rawPath.match(/[\{\[\(]?\s*tmdb(?:id)?\s*[=:-]\s*(\d+)\s*[\}\]\)]?/i);
+      if (m && m[1]) tmdbId = m[1];
+    }
+    let keyword = rawName;
+    if ((isEpisode || looksLikeEpisode || !rawName) && rawPath) {
       const parts = rawPath.split('/').filter(Boolean);
-      for (let i = parts.length - 2; i >= 0; i--) {
+      const stopIdx = parts.length >= 3 ? 1 : 0;
+      for (let i = parts.length - 2; i >= stopIdx; i--) {
         const seg = parts[i].trim();
-        if (!seg || /^season\s*\d+$/i.test(seg) || /^第.+季$/.test(seg) || /^specials?$/i.test(seg)) continue;
+        if (!seg || /^season\s*\d+$/i.test(seg) || /^第.+季$/.test(seg) || /^(?:specials?|sp|ova|extras?)$/i.test(seg)) continue;
         const cleaned = seg
           .replace(/\{[^}]*\}/g, '')
+          .replace(/\[[^\]]*tmdb[^\]]*\]/ig, '')
           .replace(/\(\d{4}\)/g, '')
           .replace(/\[\d{4}\]/g, '')
           .trim();
-        if (cleaned) return cleaned;
+        if (cleaned) {
+          keyword = cleaned;
+          break;
+        }
       }
     }
-    return rawName;
+    return { keyword, tmdbId };
+  }
+
+  function inferSearchKeyword(item) {
+    return extractPathMeta(item).keyword;
   }
 
   function scoreInfo(score) {
@@ -486,9 +571,14 @@
     const libLabel = String(item.library_name || (rawPath.includes('/') ? rawPath.split('/')[0] : '')).trim();
     const safePath = escapeHtml(rawPath || libLabel);
     const mediaTypeLabel = String(item.media_type || '').toLowerCase() === 'episode' ? 'TV' : 'MOVIE';
-    const posterUrl = item.emby_id ? `/api/library/image/${encodeURIComponent(item.emby_id)}?w=240&q=78` : '/static/img/logo-app-320.png';
+    const pathMeta = extractPathMeta(item);
+    const posterParams = new URLSearchParams({ w: '240', q: '78' });
+    if (pathMeta.keyword) posterParams.set('name', pathMeta.keyword);
+    if (pathMeta.tmdbId) posterParams.set('tmdb_id', pathMeta.tmdbId);
+    if (item.media_type) posterParams.set('media_type', String(item.media_type).trim());
+    const posterUrl = item.emby_id ? `/api/library/image/${encodeURIComponent(item.emby_id)}?${posterParams.toString()}` : '/static/img/logo-app-320.png';
     const embyUrl = (window.EmbyLinks && window.EmbyLinks.base && item.emby_id)
-      ? window.EmbyLinks.item(item.emby_id, embyServerId)
+      ? window.EmbyLinks.item(item.emby_id, embyServerId, item.media_type)
       : '';
     const br = formatBitrate(item.bitrate);
     const specs = [
@@ -529,8 +619,8 @@
             </div>
 
             <div class="ep-status-stack">
-              <div class="ra-pipeline-box !gap-1.5">${m.specs}</div>
-              ${m.safePath ? `<div class="text-[10.5px] text-gray-400 dark:text-gray-500 font-mono truncate" title="${m.safePath}">${m.safePath}</div>` : ''}
+              <div class="ra-pipeline-box gap-1.5">${m.specs}</div>
+              ${m.safePath ? `<div class="rf-card-path" title="${m.safePath}">${m.safePath}</div>` : ''}
             </div>
           </div>
         </div>
@@ -569,7 +659,7 @@
               ${m.embyUrl ? `<a href="${m.embyUrl}" target="_blank" rel="noopener" class="ra-micro-link ra-micro-link--tmdb" title="在媒体库中打开"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>` : ''}
             </div>
             <div class="flex items-center gap-1.5 mt-1.5 flex-wrap">${m.specs}</div>
-            ${m.safePath ? `<div class="text-[10.5px] text-gray-400 dark:text-gray-500 mt-1 truncate font-mono" title="${m.safePath}">${m.safePath}</div>` : ''}
+            ${m.safePath ? `<div class="rf-card-path mt-1" title="${m.safePath}">${m.safePath}</div>` : ''}
           </div>
         </div>
 

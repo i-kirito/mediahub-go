@@ -1,277 +1,231 @@
 {% extends "layout.html" %}
 {% block title %}用户管理 - MediaHub{% endblock %}
 {% block head %}
-<link rel="stylesheet" href="/static/css/users.css?v=20261220-ui">
+<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261222-v4">
+<link rel="stylesheet" href="/static/css/users.css?v={{ asset_version }}-20261223-bento3">
 {% endblock %}
 
 {% block content %}
-<div class="w-full max-w-[1600px] mx-auto py-4 pb-40 px-4 sm:px-6 md:px-8 space-y-5">
-    
-    <div class="apple-card users-toolbar-card w-full mb-2">
-        <!-- 宽屏：标题左、按钮右 -->
-        <div class="users-toolbar-wide items-center justify-between gap-4">
-            <div class="flex items-center gap-4 pl-1 shrink-0">
-                <div class="w-12 h-12 rounded-[14px] bg-gradient-to-br from-indigo-500 to-purple-600 text-white flex items-center justify-center text-xl shadow-lg shadow-indigo-500/30 shrink-0">
+<div class="users-page w-full mx-auto py-4 pb-40 px-3 sm:px-5 md:px-7 space-y-4">
+
+    <!-- 1. Apple Bento 顶栏（单份语义化结构 + 容器自适应，彻底消除重复 DOM） -->
+    <div class="users-header-shell">
+        <div class="users-header">
+            <div class="flex items-center gap-3.5 min-w-0">
+                <div class="ra-brand-badge users-brand-badge">
                     <i class="fa-solid fa-users"></i>
                 </div>
                 <div class="min-w-0">
-                    <h2 class="text-xl md:text-[22px] font-bold tracking-tight text-gray-900 dark:text-white">用户管理</h2>
-                    <div class="text-[12px] text-gray-500 mt-1 font-medium flex items-center gap-1.5">
-                        <i class="fa-solid fa-sliders opacity-70"></i> <span>统筹全站账号与权限生命周期</span>
+                    <div class="flex items-center gap-2.5 flex-wrap">
+                        <h1 class="text-lg md:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">用户管理</h1>
+                        <span class="ra-status-pill ra-status-pill--auto">
+                            <i class="fa-solid fa-shield-halved text-[10px]"></i>全站账号
+                        </span>
                     </div>
+                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">统筹全站账号、媒体库权限、115 绑定与邀请码生命周期</p>
                 </div>
             </div>
-            
-            <!-- 宽屏按钮区：单行 -->
-            <div class="flex gap-2 shrink-0">
-                <button onclick="openAuditLogsModal()" class="flex items-center justify-center gap-1 px-3 py-2 bg-purple-50 dark:bg-purple-500/10 hover:bg-purple-100 dark:hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 rounded-xl text-[13px] font-bold transition border border-purple-100 dark:border-purple-500/20 shrink-0">
+
+            <div class="users-header-actions">
+                <button type="button" onclick="openAuditLogsModal()" class="ra-head-btn users-head-btn--purple">
                     <i class="fa-solid fa-clipboard-list text-[11px]"></i>
                     <span>审计日志</span>
                 </button>
-                <button onclick="openNotifySettingModal()" class="flex items-center justify-center gap-1 px-3 py-2 bg-amber-50 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl text-[13px] font-bold transition border border-amber-100 dark:border-amber-500/20 shrink-0">
+                <button type="button" onclick="openNotifySettingModal()" class="ra-head-btn users-head-btn--amber">
                     <i class="fa-solid fa-bell text-[11px]"></i>
                     <span>通知设置</span>
                 </button>
-                <button onclick="openDefaultTemplateModal()" class="flex items-center justify-center gap-1 px-3 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-700 dark:text-gray-200 rounded-xl transition-colors shadow-sm font-bold text-[13px] shrink-0" title="设置默认权限模板">
-                    <i class="fa-solid fa-gear text-gray-500 dark:text-gray-400 text-[11px]"></i>
+                <button type="button" onclick="openDefaultTemplateModal()" class="ra-head-btn" title="设置默认权限模板">
+                    <i class="fa-solid fa-gear text-[11px]"></i>
                     <span>默认模板</span>
-                    <span id="default-template-badge" class="hidden ml-1 text-[9px] bg-brand-100 dark:bg-brand-500/30 text-brand-600 dark:text-brand-400 px-1 rounded shrink-0"></span>
+                    <span id="default-template-badge" class="hidden ml-0.5 text-[10px] bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 px-1.5 py-0.5 rounded-full font-extrabold"></span>
                 </button>
-                <button onclick="openInviteManageModal()" class="flex items-center justify-center gap-1 px-3 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-700 dark:text-gray-200 rounded-xl transition-colors shadow-sm font-bold text-[13px] shrink-0">
+                <button type="button" onclick="openInviteManageModal()" class="ra-head-btn">
                     <i class="fa-solid fa-list-check text-[11px]"></i>
                     <span>码管理</span>
                 </button>
-                <button onclick="openInviteModal()" class="flex items-center justify-center gap-1 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-xl transition-colors shadow-sm font-bold text-[13px] border border-emerald-200/50 dark:border-emerald-500/20 shrink-0">
+                <button type="button" onclick="openInviteModal()" class="ra-head-btn users-head-btn--emerald">
                     <i class="fa-solid fa-link text-[11px]"></i>
                     <span>生成码</span>
                 </button>
-                <button onclick="openNewUserModal()" class="flex items-center justify-center gap-1.5 bg-brand-500 hover:bg-brand-600 text-white px-4 py-2 rounded-xl transition-colors shadow-md shadow-brand-500/20 font-bold text-[13px] active:scale-95 shrink-0">
-                    <i class="fa-solid fa-user-plus"></i>
+                <button type="button" onclick="openNewUserModal()" class="ra-head-btn ra-head-btn--primary users-create-btn">
+                    <i class="fa-solid fa-user-plus text-[11px]"></i>
                     <span>创建用户</span>
                 </button>
-            </div>
-        </div>
-        
-        <!-- 中等屏幕：标题上、按钮下（自动换行） -->
-        <div class="users-toolbar-medium">
-            <div class="flex items-center gap-4 pl-1 mb-4">
-                <div class="w-12 h-12 rounded-[14px] bg-gradient-to-br from-indigo-500 to-purple-600 text-white flex items-center justify-center text-xl shadow-lg shadow-indigo-500/30 shrink-0">
-                    <i class="fa-solid fa-users"></i>
-                </div>
-                <div class="min-w-0">
-                    <h2 class="text-xl font-bold tracking-tight text-gray-900 dark:text-white">用户管理</h2>
-                    <div class="text-[12px] text-gray-500 mt-1 font-medium flex items-center gap-1.5">
-                        <i class="fa-solid fa-sliders opacity-70"></i> <span>统筹全站账号与权限生命周期</span>
-                    </div>
-                </div>
-            </div>
-            
-            <!-- 中等屏幕按钮区：自动换行 -->
-            <div class="flex gap-2 flex-wrap">
-                <button onclick="openAuditLogsModal()" class="flex items-center justify-center gap-1 px-3 py-2 bg-purple-50 dark:bg-purple-500/10 hover:bg-purple-100 dark:hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 rounded-xl text-[13px] font-bold transition border border-purple-100 dark:border-purple-500/20 shrink-0">
-                    <i class="fa-solid fa-clipboard-list text-[11px]"></i>
-                    <span>审计日志</span>
-                </button>
-                <button onclick="openNotifySettingModal()" class="flex items-center justify-center gap-1 px-3 py-2 bg-amber-50 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl text-[13px] font-bold transition border border-amber-100 dark:border-amber-500/20 shrink-0">
-                    <i class="fa-solid fa-bell text-[11px]"></i>
-                    <span>通知设置</span>
-                </button>
-                <button onclick="openDefaultTemplateModal()" class="flex items-center justify-center gap-1 px-3 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-700 dark:text-gray-200 rounded-xl transition-colors shadow-sm font-bold text-[13px] shrink-0">
-                    <i class="fa-solid fa-gear text-gray-500 dark:text-gray-400 text-[11px]"></i>
-                    <span>默认模板</span>
-                </button>
-                <button onclick="openInviteManageModal()" class="flex items-center justify-center gap-1 px-3 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-gray-700 dark:text-gray-200 rounded-xl transition-colors shadow-sm font-bold text-[13px] shrink-0">
-                    <i class="fa-solid fa-list-check text-[11px]"></i>
-                    <span>码管理</span>
-                </button>
-                <button onclick="openInviteModal()" class="flex items-center justify-center gap-1 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-xl transition-colors shadow-sm font-bold text-[13px] border border-emerald-200/50 dark:border-emerald-500/20 shrink-0">
-                    <i class="fa-solid fa-link text-[11px]"></i>
-                    <span>生成码</span>
-                </button>
-                <button onclick="openNewUserModal()" class="flex items-center justify-center gap-1.5 bg-brand-500 hover:bg-brand-600 text-white px-4 py-2 rounded-xl transition-colors shadow-md shadow-brand-500/20 font-bold text-[13px] active:scale-95 shrink-0">
-                    <i class="fa-solid fa-user-plus"></i>
-                    <span>创建用户</span>
-                </button>
-            </div>
-        </div>
-        
-        <!-- 手机端单独布局：标题 + 3+2+1按钮 -->
-        <div class="flex md:hidden flex-col gap-4">
-            <!-- 标题区域 -->
-            <div class="flex items-center gap-4 pl-1">
-                <div class="w-12 h-12 rounded-[14px] bg-gradient-to-br from-indigo-500 to-purple-600 text-white flex items-center justify-center text-xl shadow-lg shadow-indigo-500/30 shrink-0">
-                    <i class="fa-solid fa-users"></i>
-                </div>
-                <div class="min-w-0">
-                    <h2 class="text-xl font-bold tracking-tight text-gray-900 dark:text-white">用户管理</h2>
-                    <div class="text-[12px] text-gray-500 mt-1 font-medium flex items-center gap-1.5">
-                        <i class="fa-solid fa-sliders opacity-70"></i> <span>统筹全站账号与权限生命周期</span>
-                    </div>
-                </div>
-            </div>
-            
-            <!-- 按钮区域：3+2+1 -->
-            <div class="flex flex-col gap-2">
-                <!-- 第一排：3个按钮 -->
-            <div class="flex gap-2">
-                <button onclick="openAuditLogsModal()" class="flex-1 flex items-center justify-center gap-1 py-2 bg-purple-50 dark:bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-xl text-[12px] font-bold border border-purple-100 dark:border-purple-500/20">
-                    <i class="fa-solid fa-clipboard-list text-[11px]"></i>
-                    <span>审计日志</span>
-                </button>
-                <button onclick="openNotifySettingModal()" class="flex-1 flex items-center justify-center gap-1 py-2 bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-xl text-[12px] font-bold border border-amber-100 dark:border-amber-500/20">
-                    <i class="fa-solid fa-bell text-[11px]"></i>
-                    <span>通知设置</span>
-                </button>
-                <button onclick="openDefaultTemplateModal()" class="flex-1 flex items-center justify-center gap-1 py-2 bg-gray-100 dark:bg-[#2C2C2E] text-gray-700 dark:text-gray-200 rounded-xl text-[12px] font-bold shadow-sm">
-                    <i class="fa-solid fa-gear text-gray-500 dark:text-gray-400 text-[11px]"></i>
-                    <span>默认模板</span>
-                </button>
-            </div>
-            <!-- 第二排：2个按钮 -->
-            <div class="flex gap-2">
-                <button onclick="openInviteManageModal()" class="flex-1 flex items-center justify-center gap-1 py-2 bg-gray-100 dark:bg-[#2C2C2E] text-gray-700 dark:text-gray-200 rounded-xl text-[12px] font-bold shadow-sm">
-                    <i class="fa-solid fa-list-check text-[11px]"></i>
-                    <span>码管理</span>
-                </button>
-                <button onclick="openInviteModal()" class="flex-1 flex items-center justify-center gap-1 py-2 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-xl text-[12px] font-bold shadow-sm border border-emerald-200/50 dark:border-emerald-500/20">
-                    <i class="fa-solid fa-link text-[11px]"></i>
-                    <span>生成码</span>
-                </button>
-            </div>
-            <!-- 第三排：1个按钮 -->
-            <div class="flex">
-                <button onclick="openNewUserModal()" class="flex-1 flex items-center justify-center gap-1.5 py-2.5 bg-brand-500 hover:bg-brand-600 text-white rounded-xl text-[13px] font-bold shadow-md shadow-brand-500/20 active:scale-95 transition-all">
-                    <i class="fa-solid fa-user-plus text-[12px]"></i>
-                    <span>创建用户</span>
-                </button>
-            </div>
             </div>
         </div>
     </div>
 
-    <div class="users-stats-grid grid grid-cols-2 md:grid-cols-3 gap-4">
-        <div onclick="setFilter('all')" class="apple-card p-5 !rounded-2xl cursor-pointer hover:border-gray-300 dark:hover:border-gray-500 group">
-            <div class="text-gray-500 dark:text-gray-400 text-[11px] font-bold mb-1.5 uppercase tracking-widest"><i class="fa-solid fa-users mr-1"></i>总用户数</div>
-            <div class="text-2xl md:text-3xl font-black text-gray-900 dark:text-white font-mono" id="stat-total">0</div>
-        </div>
-        <div onclick="setFilter('full_access')" class="apple-card p-5 !rounded-2xl cursor-pointer hover:border-emerald-300 dark:hover:border-emerald-500 group" title="Emby 权限为全部媒体库的用户">
-            <div class="text-emerald-500 text-[11px] font-bold mb-1.5 uppercase tracking-widest"><i class="fa-solid fa-layer-group mr-1"></i>全部访问权限</div>
-            <div class="text-2xl md:text-3xl font-black text-emerald-600 dark:text-emerald-400 font-mono" id="stat-full-access">0</div>
-        </div>
-        <div onclick="setFilter('partial_access')" class="apple-card p-5 !rounded-2xl cursor-pointer hover:border-amber-300 dark:hover:border-amber-500 group" title="Emby 权限仅开放部分媒体库的用户">
-            <div class="text-amber-500 text-[11px] font-bold mb-1.5 uppercase tracking-widest"><i class="fa-solid fa-lock mr-1"></i>部分访问权限</div>
-            <div class="text-2xl md:text-3xl font-black text-amber-600 dark:text-amber-400 font-mono" id="stat-partial-access">0</div>
-        </div>
-        <div onclick="setFilter('vip')" class="apple-card p-5 !rounded-2xl cursor-pointer hover:border-purple-300 dark:hover:border-purple-500 group">
-            <div class="text-purple-500 text-[11px] font-bold mb-1.5 uppercase tracking-widest"><i class="fa-solid fa-crown mr-1"></i>VIP 会员</div>
-            <div class="text-2xl md:text-3xl font-black text-purple-600 dark:text-purple-400 font-mono" id="stat-vip">0</div>
-        </div>
-        <div onclick="setFilter('free_request')" class="apple-card p-5 !rounded-2xl cursor-pointer hover:border-teal-300 dark:hover:border-teal-500 group" title="已开通免费求片权限的用户">
-            <div class="text-teal-500 text-[11px] font-bold mb-1.5 uppercase tracking-widest"><i class="fa-solid fa-gift mr-1"></i>免费求片</div>
-            <div class="text-2xl md:text-3xl font-black text-teal-600 dark:text-teal-400 font-mono" id="stat-free-request">0</div>
-        </div>
-        <div onclick="setFilter('tg')" class="apple-card p-5 !rounded-2xl cursor-pointer hover:border-blue-300 dark:hover:border-blue-500 group">
-            <div class="text-blue-500 text-[11px] font-bold mb-1.5 uppercase tracking-widest"><i class="fa-brands fa-telegram mr-1"></i>TG 注册</div>
-            <div class="text-2xl md:text-3xl font-black text-blue-600 dark:text-blue-400 font-mono" id="stat-tg">0</div>
-        </div>
-        <div onclick="setFilter('active')" class="apple-card p-5 !rounded-2xl cursor-pointer hover:border-green-300 dark:hover:border-green-500 group">
-            <div class="text-green-500 text-[11px] font-bold mb-1.5 uppercase tracking-widest"><i class="fa-solid fa-circle-check mr-1"></i>活跃正常</div>
-            <div class="text-2xl md:text-3xl font-black text-green-600 dark:text-green-400 font-mono" id="stat-active">0</div>
-        </div>
-        <div onclick="setFilter('expiring')" class="apple-card p-5 !rounded-2xl cursor-pointer hover:border-amber-300 dark:hover:border-amber-500 group">
-            <div class="text-amber-500 text-[11px] font-bold mb-1.5 uppercase tracking-widest"><i class="fa-solid fa-clock mr-1"></i>7天内到期</div>
-            <div class="text-2xl md:text-3xl font-black text-amber-600 dark:text-amber-400 font-mono" id="stat-expiring">0</div>
-        </div>
-        <div onclick="setFilter('unbound115')" class="apple-card p-5 !rounded-2xl cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-500 group" title="只显示尚未绑定 115 的用户">
-            <div class="text-indigo-500 text-[11px] font-bold mb-1.5 uppercase tracking-widest"><i class="fa-solid fa-cloud-arrow-up mr-1"></i>未绑定 115</div>
-            <div class="text-2xl md:text-3xl font-black text-indigo-600 dark:text-indigo-400 font-mono" id="stat-unbound115" title="正在读取 115 绑定状态">--</div>
-        </div>
-        <div onclick="setFilter('error')" class="apple-card p-5 !rounded-2xl cursor-pointer hover:border-red-300 dark:hover:border-red-500 group">
-            <div class="text-red-500 text-[11px] font-bold mb-1.5 uppercase tracking-widest"><i class="fa-solid fa-ban mr-1"></i>已封禁/过期</div>
-            <div class="text-2xl md:text-3xl font-black text-red-600 dark:text-red-400 font-mono" id="stat-error">0</div>
+    <!-- 2. 10 列可点击 Apple Bento KPI 指标卡（容器查询 2 / 3 / 5 列自适应 + 选中高亮） -->
+    <div class="users-kpi-shell">
+        <div class="users-stats-grid" id="users-kpi-grid">
+            <button type="button" data-user-filter="all" onclick="setFilter('all')" class="ra-kpi-card is-active">
+                <div class="ra-kpi-top">
+                    <span class="ra-kpi-label">总用户数</span>
+                    <span class="ra-kpi-icon ra-kpi-icon--indigo"><i class="fa-solid fa-users"></i></span>
+                </div>
+                <div class="ra-kpi-bottom">
+                    <span class="ra-kpi-val" id="stat-total">0</span>
+                    <span class="ra-kpi-sub">全站成员</span>
+                </div>
+            </button>
+            <button type="button" data-user-filter="tpl_all_vip" onclick="setFilter('tpl_all_vip')" class="ra-kpi-card ra-kpi-card--purple" title="全部媒体库权限（VIP 开服模板，含正经与涩涩全库）">
+                <div class="ra-kpi-top">
+                    <span class="ra-kpi-label">全部库 · VIP</span>
+                    <span class="ra-kpi-icon ra-kpi-icon--purple"><i class="fa-solid fa-crown"></i></span>
+                </div>
+                <div class="ra-kpi-bottom">
+                    <span class="ra-kpi-val" id="stat-tpl-all-vip">0</span>
+                    <span class="ra-kpi-sub">VIP 全库模板</span>
+                </div>
+            </button>
+            <button type="button" data-user-filter="tpl_normal" onclick="setFilter('tpl_normal')" class="ra-kpi-card" title="仅开放常规正经媒体库的用户">
+                <div class="ra-kpi-top">
+                    <span class="ra-kpi-label">正经库</span>
+                    <span class="ra-kpi-icon ra-kpi-icon--emerald"><i class="fa-solid fa-film"></i></span>
+                </div>
+                <div class="ra-kpi-bottom">
+                    <span class="ra-kpi-val" id="stat-tpl-normal">0</span>
+                    <span class="ra-kpi-sub">正经开服模板</span>
+                </div>
+            </button>
+            <button type="button" data-user-filter="tpl_adult" onclick="setFilter('tpl_adult')" class="ra-kpi-card ra-kpi-card--pink" title="仅开放成人涩涩媒体库的用户">
+                <div class="ra-kpi-top">
+                    <span class="ra-kpi-label">涩涩库</span>
+                    <span class="ra-kpi-icon ra-kpi-icon--pink"><i class="fa-solid fa-fire"></i></span>
+                </div>
+                <div class="ra-kpi-bottom">
+                    <span class="ra-kpi-val" id="stat-tpl-adult">0</span>
+                    <span class="ra-kpi-sub">涩涩开服模板</span>
+                </div>
+            </button>
+            <button type="button" data-user-filter="free_request" onclick="setFilter('free_request')" class="ra-kpi-card ra-kpi-card--teal" title="已开通免费求片权限的用户">
+                <div class="ra-kpi-top">
+                    <span class="ra-kpi-label">免费求片</span>
+                    <span class="ra-kpi-icon ra-kpi-icon--teal"><i class="fa-solid fa-gift"></i></span>
+                </div>
+                <div class="ra-kpi-bottom">
+                    <span class="ra-kpi-val" id="stat-free-request">0</span>
+                    <span class="ra-kpi-sub">免积分特权</span>
+                </div>
+            </button>
+            <button type="button" data-user-filter="tg" onclick="setFilter('tg')" class="ra-kpi-card ra-kpi-card--blue">
+                <div class="ra-kpi-top">
+                    <span class="ra-kpi-label">TG 注册</span>
+                    <span class="ra-kpi-icon ra-kpi-icon--blue"><i class="fa-brands fa-telegram"></i></span>
+                </div>
+                <div class="ra-kpi-bottom">
+                    <span class="ra-kpi-val" id="stat-tg">0</span>
+                    <span class="ra-kpi-sub">已绑机器人</span>
+                </div>
+            </button>
+            <button type="button" data-user-filter="active" onclick="setFilter('active')" class="ra-kpi-card">
+                <div class="ra-kpi-top">
+                    <span class="ra-kpi-label">活跃正常</span>
+                    <span class="ra-kpi-icon ra-kpi-icon--emerald"><i class="fa-solid fa-circle-check"></i></span>
+                </div>
+                <div class="ra-kpi-bottom">
+                    <span class="ra-kpi-val" id="stat-active">0</span>
+                    <span class="ra-kpi-sub">正常服役</span>
+                </div>
+            </button>
+            <button type="button" data-user-filter="expiring" onclick="setFilter('expiring')" class="ra-kpi-card">
+                <div class="ra-kpi-top">
+                    <span class="ra-kpi-label">7天内到期</span>
+                    <span class="ra-kpi-icon ra-kpi-icon--amber"><i class="fa-solid fa-clock"></i></span>
+                </div>
+                <div class="ra-kpi-bottom">
+                    <span class="ra-kpi-val" id="stat-expiring">0</span>
+                    <span class="ra-kpi-sub">临期提醒</span>
+                </div>
+            </button>
+            <button type="button" data-user-filter="unbound115" onclick="setFilter('unbound115')" class="ra-kpi-card ra-kpi-card--indigo" title="只显示尚未绑定 115 的用户">
+                <div class="ra-kpi-top">
+                    <span class="ra-kpi-label">未绑定 115</span>
+                    <span class="ra-kpi-icon ra-kpi-icon--indigo"><i class="fa-solid fa-cloud-arrow-up"></i></span>
+                </div>
+                <div class="ra-kpi-bottom">
+                    <span class="ra-kpi-val" id="stat-unbound115" title="正在读取 115 绑定状态">--</span>
+                    <span class="ra-kpi-sub">115 专享态</span>
+                </div>
+            </button>
+            <button type="button" data-user-filter="error" onclick="setFilter('error')" class="ra-kpi-card ra-kpi-card--danger">
+                <div class="ra-kpi-top">
+                    <span class="ra-kpi-label">已封禁/过期</span>
+                    <span class="ra-kpi-icon ra-kpi-icon--rose"><i class="fa-solid fa-ban"></i></span>
+                </div>
+                <div class="ra-kpi-bottom">
+                    <span class="ra-kpi-val ra-kpi-val--rose" id="stat-error">0</span>
+                    <span class="ra-kpi-sub text-rose-500">需核查处置</span>
+                </div>
+            </button>
         </div>
     </div>
-    
-    <!-- 🔥 标签筛选器 -->
-    <div id="tag-filter-section" class="mt-3 hidden">
-        <div class="bg-white dark:bg-[#1C1C1E] rounded-xl border border-gray-200/80 dark:border-white/10 p-3 shadow-sm">
-            <div class="flex items-center gap-2 mb-2">
-                <i class="fa-solid fa-tags text-indigo-500 text-[12px]"></i>
-                <span class="text-[12px] font-bold text-gray-700 dark:text-gray-300">按标签筛选</span>
-                <button onclick="filterByTag('')" class="text-[10px] bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-600 dark:text-gray-300 px-2 py-0.5 rounded-full ml-auto transition-colors">
+
+    <!-- 3. 吸顶毛玻璃检索、排序与标签工具栏 -->
+    <div class="users-toolbar-shell">
+        <div class="ra-toolbar users-filter-toolbar">
+            <div class="users-filter-row">
+                <div class="relative flex-1 min-w-0">
+                    <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none"></i>
+                    <input type="text" id="search-input" name="fake_search_789" autocomplete="off" readonly onfocus="this.removeAttribute('readonly')" oninput="queueUserSearch()" placeholder="搜索用户名、备注或 TG ID..." class="ra-search-input">
+                </div>
+                <div class="users-filter-controls">
+                    <button type="button" onclick="refreshUsers()" id="refresh-btn" class="ra-head-btn shrink-0">
+                        <i class="fa-solid fa-arrows-rotate text-[12px]" id="refresh-icon"></i>
+                        <span>刷新</span>
+                    </button>
+                    <button type="button" onclick="refreshUsers()" id="refresh-btn-mobile" class="hidden" aria-hidden="true" tabindex="-1">
+                        <i class="fa-solid fa-arrows-rotate" id="refresh-icon-mobile"></i>
+                    </button>
+                    <div class="sort-dropdown" id="sort-dropdown">
+                        <button type="button" onclick="toggleSortDropdown()" class="sort-trigger">
+                            <i class="fa-solid fa-arrow-up-arrow-down sort-menu-item-icon text-indigo-500"></i>
+                            <span class="flex-1 text-left text-[13px] font-bold truncate" id="sort-display">智能推荐 (管理员&gt;VIP&gt;备注)</span>
+                            <i class="fa-solid fa-chevron-down sort-trigger-icon"></i>
+                        </button>
+                        <div class="sort-menu" id="sort-menu">
+                            <div class="sort-menu-item active" data-value="default" onclick="selectSort('default', '智能推荐 (管理员>VIP>备注)')">
+                                <i class="fa-solid fa-wand-magic-sparkles sort-menu-item-icon"></i>
+                                <span>智能推荐 (管理员&gt;VIP&gt;备注)</span>
+                            </div>
+                            <div class="sort-menu-item" data-value="name" onclick="selectSort('name', '按名称 A-Z')">
+                                <i class="fa-solid fa-arrow-down-a-z sort-menu-item-icon"></i>
+                                <span>按名称 A-Z</span>
+                            </div>
+                            <div class="sort-menu-item" data-value="login" onclick="selectSort('login', '最近登录时间')">
+                                <i class="fa-solid fa-clock sort-menu-item-icon"></i>
+                                <span>最近登录时间</span>
+                            </div>
+                            <div class="sort-menu-item" data-value="expire_asc" onclick="selectSort('expire_asc', '到期时间 (先到期优先)')">
+                                <i class="fa-solid fa-hourglass-start sort-menu-item-icon"></i>
+                                <span>到期时间 (先到期优先)</span>
+                            </div>
+                            <div class="sort-menu-item" data-value="route" onclick="selectSort('route', '线路 (有限制优先)')">
+                                <i class="fa-solid fa-route sort-menu-item-icon"></i>
+                                <span>线路 (有限制优先)</span>
+                            </div>
+                            <div class="sort-menu-item" data-value="stream" onclick="selectSort('stream', '并发限制 (少优先)')">
+                                <i class="fa-solid fa-gauge-high sort-menu-item-icon"></i>
+                                <span>并发限制 (少优先)</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 标签筛选胶囊条（有标签时自然融入工具栏下半区） -->
+            <div id="tag-filter-section" class="users-tag-row hidden">
+                <div class="flex items-center gap-2 shrink-0">
+                    <i class="fa-solid fa-tags text-indigo-500 text-[11px]"></i>
+                    <span class="text-[12px] font-bold text-gray-500 dark:text-gray-400">标签</span>
+                </div>
+                <div id="tag-filter-list" class="flex flex-wrap gap-1.5 flex-1 min-w-0">
+                    <span class="text-[11px] text-gray-400">加载中...</span>
+                </div>
+                <button type="button" onclick="clearAllTagFilters()" class="text-[11px] font-bold bg-gray-100 hover:bg-gray-200 dark:bg-white/10 dark:hover:bg-white/15 text-gray-600 dark:text-gray-300 px-2.5 py-1 rounded-full shrink-0 transition-colors">
                     <i class="fa-solid fa-xmark mr-0.5"></i>清除
                 </button>
-            </div>
-            <div id="tag-filter-list" class="flex flex-wrap gap-2">
-                <span class="text-[11px] text-gray-400">加载中...</span>
-            </div>
-        </div>
-    </div>
-
-    <div class="flex flex-col md:flex-row gap-3 mt-2">
-        <div class="relative flex-1">
-            <i class="fa-solid fa-search absolute left-4 top-3.5 text-gray-400"></i>
-            <input type="text" id="search-input" name="fake_search_789" autocomplete="off" readonly onfocus="this.removeAttribute('readonly')" oninput="queueUserSearch()" placeholder="搜索用户名、备注或 TG ID..." class="w-full bg-white dark:bg-[#1C1C1E] border border-gray-200/80 dark:border-white/10 rounded-xl pl-11 pr-4 py-3 focus:ring-2 focus:ring-brand-500 outline-none text-[13px] font-medium dark:text-white transition-all shadow-sm">
-        </div>
-        <!-- 手机端：刷新+排序并排 -->
-        <div class="flex md:hidden gap-2">
-            <button onclick="refreshUsers()" id="refresh-btn-mobile" class="flex-1 flex items-center justify-center gap-1.5 px-4 py-3 bg-white dark:bg-[#1C1C1E] border border-gray-200/80 dark:border-white/10 rounded-xl text-[13px] font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2C2C2E] transition-all shadow-sm active:scale-95">
-                <i class="fa-solid fa-arrows-rotate text-[12px]" id="refresh-icon-mobile"></i>
-                <span>刷新</span>
-            </button>
-            <div class="sort-dropdown flex-1" id="sort-dropdown-mobile">
-                <button onclick="toggleSortDropdown()" class="sort-trigger w-full">
-                    <i class="fa-solid fa-arrow-up-arrow-down sort-menu-item-icon text-indigo-500"></i>
-                    <span class="flex-1 text-left text-[13px] font-medium text-gray-700 dark:text-gray-200" id="sort-display-mobile">排序</span>
-                    <i class="fa-solid fa-chevron-down sort-trigger-icon"></i>
-                </button>
-                <div class="sort-menu" id="sort-menu-mobile">
-                    <div class="sort-menu-item active" data-value="default" onclick="selectSort('default', '智能推荐')">智能推荐</div>
-                    <div class="sort-menu-item" data-value="name" onclick="selectSort('name', '名称 A-Z')">名称 A-Z</div>
-                    <div class="sort-menu-item" data-value="login" onclick="selectSort('login', '最近登录')">最近登录</div>
-                    <div class="sort-menu-item" data-value="expire_asc" onclick="selectSort('expire_asc', '到期时间')">到期时间</div>
-                    <div class="sort-menu-item" data-value="route" onclick="selectSort('route', '线路')">线路</div>
-                    <div class="sort-menu-item" data-value="stream" onclick="selectSort('stream', '并发限制')">并发限制</div>
-                </div>
-            </div>
-        </div>
-        <!-- 桌面端：刷新+排序 -->
-        <button onclick="refreshUsers()" id="refresh-btn" class="hidden md:flex items-center justify-center gap-1.5 px-4 py-3 bg-white dark:bg-[#1C1C1E] border border-gray-200/80 dark:border-white/10 rounded-xl text-[13px] font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2C2C2E] transition-all shadow-sm active:scale-95">
-            <i class="fa-solid fa-arrows-rotate text-[12px]" id="refresh-icon"></i>
-            <span>刷新</span>
-        </button>
-        <!-- 🔥 排序下拉框（桌面端） -->
-        <div class="sort-dropdown hidden md:block" id="sort-dropdown">
-            <button onclick="toggleSortDropdown()" class="sort-trigger">
-                <i class="fa-solid fa-arrow-up-arrow-down sort-menu-item-icon text-indigo-500"></i>
-                <span class="flex-1 text-left text-[13px] font-medium text-gray-700 dark:text-gray-200" id="sort-display">智能推荐 (管理员>VIP>备注)</span>
-                <i class="fa-solid fa-chevron-down sort-trigger-icon"></i>
-            </button>
-            <div class="sort-menu" id="sort-menu">
-                <div class="sort-menu-item active" data-value="default" onclick="selectSort('default', '智能推荐 (管理员>VIP>备注)')">
-                    <i class="fa-solid fa-wand-magic-sparkles sort-menu-item-icon"></i>
-                    <span>智能推荐 (管理员>VIP>备注)</span>
-                </div>
-                <div class="sort-menu-item" data-value="name" onclick="selectSort('name', '按名称 A-Z')">
-                    <i class="fa-solid fa-arrow-down-a-z sort-menu-item-icon"></i>
-                    <span>按名称 A-Z</span>
-                </div>
-                <div class="sort-menu-item" data-value="login" onclick="selectSort('login', '最近登录时间')">
-                    <i class="fa-solid fa-clock sort-menu-item-icon"></i>
-                    <span>最近登录时间</span>
-                </div>
-                <div class="sort-menu-item" data-value="expire_asc" onclick="selectSort('expire_asc', '到期时间 (先到期优先)')">
-                    <i class="fa-solid fa-hourglass-start sort-menu-item-icon"></i>
-                    <span>到期时间 (先到期优先)</span>
-                </div>
-                <div class="sort-menu-item" data-value="route" onclick="selectSort('route', '线路 (有限制优先)')">
-                    <i class="fa-solid fa-route sort-menu-item-icon"></i>
-                    <span>线路 (有限制优先)</span>
-                </div>
-                <div class="sort-menu-item" data-value="stream" onclick="selectSort('stream', '并发限制 (少优先)')">
-                    <i class="fa-solid fa-gauge-high sort-menu-item-icon"></i>
-                    <span>并发限制 (少优先)</span>
-                </div>
             </div>
         </div>
     </div>
@@ -294,7 +248,7 @@
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-50 dark:divide-white/5" id="user-list-body-desktop">
-                    <tr><td colspan="9" class="px-6 py-12 text-center"><div class="inline-flex items-center gap-3 text-gray-400"><i class="fa-solid fa-spinner fa-spin text-brand-500 text-lg"></i><span class="text-[13px] font-medium">加载用户数据中...</span></div></td></tr>
+                    <tr><td colspan="8" class="px-6 py-12 text-center"><div class="inline-flex items-center gap-3 text-gray-400"><i class="fa-solid fa-spinner fa-spin text-brand-500 text-lg"></i><span class="text-[13px] font-medium">加载用户数据中...</span></div></td></tr>
                 </tbody>
             </table>
         </div>
@@ -1450,7 +1404,7 @@
 </div>
 
 
-<script src="/static/js/users.js?v=20261219-115fbz"></script>
+<script src="/static/js/users.js?v={{ asset_version }}-20261223-bento3"></script>
 
 <!-- 🔔 Toast 通知容器 -->
 <div id="users-toast-container" class="users-toast-container"></div>

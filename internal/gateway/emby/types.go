@@ -155,6 +155,15 @@ type AdminUser struct {
 	MaxConcurrentStreams         int     `json:"maxConcurrentStreams"`
 }
 
+// AdminLibrary is one row of FBZ's GET /api/admin/libraries response, carrying
+// the authoritative library name and isAdult flag.
+type AdminLibrary struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	CollectionType string `json:"collectionType,omitempty"`
+	IsAdult        bool   `json:"isAdult"`
+}
+
 // AuthResult mirrors POST /Users/AuthenticateByName.
 // AccessToken must never be logged.
 type AuthResult struct {

@@ -1157,3 +1157,68 @@ func TestAILLMConfigDirFallbackAndFrontendContract(t *testing.T) {
 		t.Errorf("maskAILLMKeyDisplay(long) = %q, want sk-••••abcd", got)
 	}
 }
+
+type fakeEmbyWithCatalog struct {
+	*fakeEmbyProvider
+	libs []EmbyLibraryInfo
+}
+
+func (f *fakeEmbyWithCatalog) ListLibraries(_ context.Context) ([]EmbyLibraryInfo, error) {
+	return f.libs, nil
+}
+
+func TestManageUsersLibraryTemplateClassification(t *testing.T) {
+	base := newFakeEmby()
+	base.users["u-vip"] = EmbyUser{
+		ID:   "u-vip",
+		Name: "vip_all",
+		Policy: EmbyUserPolicy{
+			EnableAllFolders: true,
+			EnabledFolders:   []string{"lib-n1", "lib-n2", "lib-a1"},
+		},
+	}
+	base.users["u-norm"] = EmbyUser{
+		ID:   "u-norm",
+		Name: "normal_user",
+		Policy: EmbyUserPolicy{
+			EnableAllFolders: false,
+			EnabledFolders:   []string{"lib-n1", "lib-n2"},
+		},
+	}
+	base.users["u-adult"] = EmbyUser{
+		ID:   "u-adult",
+		Name: "adult_user",
+		Policy: EmbyUserPolicy{
+			EnableAllFolders: false,
+			EnabledFolders:   []string{"lib-a1"},
+		},
+	}
+	catalog := &fakeEmbyWithCatalog{
+		fakeEmbyProvider: base,
+		libs: []EmbyLibraryInfo{
+			{ID: "lib-n1", Name: "华语电影", CollectionType: "movies", IsAdult: false},
+			{ID: "lib-n2", Name: "国产剧", CollectionType: "tvshows", IsAdult: false},
+			{ID: "lib-a1", Name: "里番", CollectionType: "movies", IsAdult: true},
+		},
+	}
+	svc := NewService(WithEmbyProvider(catalog))
+	r := chi.NewRouter()
+	svc.MountRoutes(r)
+
+	rrLibs := doReq(t, r, http.MethodGet, "/api/manage/libraries", nil)
+	mLibs := assertStatusSuccess(t, rrLibs, "manage-libraries")
+	if int(mLibs["total"].(float64)) != 3 {
+		t.Fatalf("expected 3 libraries from catalog, got %v", mLibs["total"])
+	}
+
+	rrUsers := doReq(t, r, http.MethodGet, "/api/manage/users", nil)
+	mUsers := assertStatusSuccess(t, rrUsers, "manage-users")
+	got := map[string]string{}
+	for _, raw := range mUsers["data"].([]any) {
+		row := raw.(map[string]any)
+		got[row["Name"].(string)] = row["LibraryTemplate"].(string)
+	}
+	if got["vip_all"] != "all_vip" || got["normal_user"] != "normal" || got["adult_user"] != "adult" {
+		t.Fatalf("unexpected LibraryTemplate classification: %+v", got)
+	}
+}

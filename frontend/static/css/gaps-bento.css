@@ -22,7 +22,7 @@ input[type="search"]::-webkit-search-results-decoration {
 
 .gaps-page {
     width: 100%;
-    max-width: min(1640px, 100%);
+    max-width: none;
     min-width: 0;
     box-sizing: border-box;
 }
@@ -308,6 +308,18 @@ html.dark .gaps-lib-chip.is-active {
 @container gaps-grid (min-width: 1180px) {
     .gaps-cards-grid {
         grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+    }
+}
+@container gaps-grid (min-width: 1580px) {
+    .gaps-cards-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 16px;
+    }
+}
+@container gaps-grid (min-width: 2000px) {
+    .gaps-cards-grid {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
         gap: 16px;
     }
 }

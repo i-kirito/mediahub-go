@@ -737,7 +737,8 @@ function buildUsersRenderSignature(pageUsers, filteredTotal, totalPages) {
             user.remark,
             user.Remark,
             user.EnableAllFolders,
-            user.EnabledFolders
+            user.EnabledFolders,
+            user.LibraryTemplate || user.library_template
         ])
     });
 }
@@ -871,7 +872,7 @@ function renderUsersLoadError(message) {
     const mobile = document.getElementById('user-list-body-mobile');
     lastUsersRenderSignature = '';
     if (desktop) desktop.dataset.renderError = '1';
-    if (desktop) desktop.innerHTML = '<tr><td colspan="9" class="px-6 py-16 text-center"><i class="fa-solid fa-triangle-exclamation text-3xl text-red-400 mb-3 block"></i><p class="text-[13px] font-bold text-gray-600 dark:text-gray-300" data-users-error></p><button type="button" data-users-retry class="mt-4 px-5 py-2.5 rounded-xl bg-brand-500 text-white text-[12px] font-bold">重新加载</button></td></tr>';
+    if (desktop) desktop.innerHTML = '<tr><td colspan="8" class="px-6 py-16 text-center"><i class="fa-solid fa-triangle-exclamation text-3xl text-red-400 mb-3 block"></i><p class="text-[13px] font-bold text-gray-600 dark:text-gray-300" data-users-error></p><button type="button" data-users-retry class="mt-4 px-5 py-2.5 rounded-xl bg-brand-500 text-white text-[12px] font-bold">重新加载</button></td></tr>';
     if (mobile) mobile.innerHTML = '<div class="apple-card text-center py-12"><i class="fa-solid fa-triangle-exclamation text-3xl text-red-400 mb-3 block"></i><p class="text-[13px] font-bold text-gray-600 dark:text-gray-300" data-users-error></p><button type="button" data-users-retry class="mt-4 px-5 py-2.5 rounded-xl bg-brand-500 text-white text-[12px] font-bold">重新加载</button></div>';
     document.querySelectorAll('[data-users-error]').forEach(el => { el.textContent = message; });
     document.querySelectorAll('[data-users-retry]').forEach(button => button.addEventListener('click', () => loadUsers(true), { once: true }));
@@ -923,10 +924,15 @@ let currentTagFilters = new Set();  // 🔥 当前标签筛选（多选）
 
 // 🔥 按标签筛选（支持多选）
 function filterByTag(tagName) {
-    if (currentTagFilters.has(tagName)) {
-        currentTagFilters.delete(tagName);  // 取消选中
+    const clean = String(tagName || '').trim();
+    if (!clean) {
+        clearAllTagFilters();
+        return;
+    }
+    if (currentTagFilters.has(clean)) {
+        currentTagFilters.delete(clean);  // 取消选中
     } else {
-        currentTagFilters.add(tagName);  // 添加选中
+        currentTagFilters.add(clean);  // 添加选中
     }
     renderTagFilter();
     currentPage = 1;
@@ -999,8 +1005,23 @@ function showToast(type = 'info', title = '提示', message = '') {
     }, 2000);
 }
 
+function syncUserFilterHighlight() {
+    document.querySelectorAll('[data-user-filter]').forEach(el => {
+        el.classList.toggle('is-active', el.dataset.userFilter === currentFilter);
+    });
+}
+
+function resetUsersFilterState() {
+    const input = document.getElementById('search-input');
+    if (input) input.value = '';
+    currentTagFilters.clear();
+    renderTagFilter();
+    setFilter('all');
+}
+
 function setFilter(filter) {
     currentFilter = filter;
+    syncUserFilterHighlight();
     selectedUsers.clear();
     currentPage = 1;
     loadUsers();
@@ -1064,6 +1085,30 @@ function hasFullLibraryAccess(user) {
     return !!user && user.EnableAllFolders === true;
 }
 
+// 开服模板分类：VIP 就是全部库（all_vip）、仅常规库（normal）、仅成人库（adult）、混合自定义（custom）
+function getUserLibraryTemplate(user) {
+    if (!user) return 'normal';
+    const raw = String(user.LibraryTemplate || user.library_template || '').trim().toLowerCase();
+    if (raw === 'all_vip' || raw === 'normal' || raw === 'adult' || raw === 'custom') {
+        return raw;
+    }
+    return hasFullLibraryAccess(user) ? 'all_vip' : 'normal';
+}
+
+function renderLibraryTemplateBadge(user) {
+    const tpl = getUserLibraryTemplate(user);
+    if (tpl === 'all_vip') {
+        return '<span class="text-[9px] font-bold bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-300 px-1.5 py-0.5 rounded ml-1" title="开服模板：全部媒体库（VIP）"><i class="fa-solid fa-crown mr-0.5"></i>VIP全库</span>';
+    }
+    if (tpl === 'adult') {
+        return '<span class="text-[9px] font-bold bg-pink-100 text-pink-700 dark:bg-pink-500/20 dark:text-pink-300 px-1.5 py-0.5 rounded ml-1" title="开服模板：涩涩专享媒体库"><i class="fa-solid fa-fire mr-0.5"></i>涩涩库</span>';
+    }
+    if (tpl === 'normal') {
+        return '<span class="text-[9px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400 px-1.5 py-0.5 rounded ml-1" title="开服模板：正经媒体库"><i class="fa-solid fa-film mr-0.5"></i>正经库</span>';
+    }
+    return '<span class="text-[9px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 px-1.5 py-0.5 rounded ml-1" title="自定义部分媒体库"><i class="fa-solid fa-sliders mr-0.5"></i>自定义</span>';
+}
+
 function hasFreeRequest(user) {
     if (!user) return false;
     if (typeof user.req_free === 'boolean') return user.req_free;
@@ -1124,24 +1169,25 @@ function renderUsers() {
 
     const summary = usersServerManaged ? usersStats : {
         total: users.length,
-        full_access: users.filter(hasFullLibraryAccess).length,
-        partial_access: users.filter(u => !hasFullLibraryAccess(u)).length,
-        vip: users.filter(u => u.IsVIP).length,
+        tpl_all_vip: users.filter(u => getUserLibraryTemplate(u) === 'all_vip').length,
+        tpl_normal: users.filter(u => getUserLibraryTemplate(u) === 'normal').length,
+        tpl_adult: users.filter(u => getUserLibraryTemplate(u) === 'adult').length,
         free_request: users.filter(hasFreeRequest).length,
         tg: users.filter(u => u.TgUserId).length,
         active: users.filter(u => u.StatusCat === 'normal' || u.StatusCat === 'expiring').length,
         expiring: users.filter(u => u.StatusCat === 'expiring').length,
         error: users.filter(u => u.StatusCat === 'admin_disabled' || u.StatusCat === 'disabled' || u.StatusCat === 'expired_disabled' || u.StatusCat === 'expired').length
     };
-    document.getElementById('stat-total').innerText = summary.total ?? 0;
-    document.getElementById('stat-full-access').innerText = summary.full_access ?? '--';
-    document.getElementById('stat-partial-access').innerText = summary.partial_access ?? '--';
-    document.getElementById('stat-vip').innerText = summary.vip ?? 0;
-    document.getElementById('stat-free-request').innerText = summary.free_request ?? 0;
-    document.getElementById('stat-tg').innerText = summary.tg ?? 0;
-    document.getElementById('stat-active').innerText = summary.active ?? 0;
-    document.getElementById('stat-expiring').innerText = summary.expiring ?? 0;
-    document.getElementById('stat-error').innerText = summary.error ?? 0;
+    const setStatText = (id, val) => { const el = document.getElementById(id); if (el) el.innerText = val; };
+    setStatText('stat-total', summary.total ?? 0);
+    setStatText('stat-tpl-all-vip', summary.tpl_all_vip ?? summary.full_access ?? 0);
+    setStatText('stat-tpl-normal', summary.tpl_normal ?? 0);
+    setStatText('stat-tpl-adult', summary.tpl_adult ?? 0);
+    setStatText('stat-free-request', summary.free_request ?? 0);
+    setStatText('stat-tg', summary.tg ?? 0);
+    setStatText('stat-active', summary.active ?? 0);
+    setStatText('stat-expiring', summary.expiring ?? 0);
+    setStatText('stat-error', summary.error ?? 0);
     updateUnbound115Stat();
 
     let filtered = users.slice();
@@ -1154,14 +1200,16 @@ function renderUsers() {
         const matchTgId = tgId.includes(searchQ);
 
         if (searchQ && !(matchName || matchRemark || matchTgId)) return false;
-        if (currentFilter === 'vip' && !u.IsVIP) return false;
+        const tpl = getUserLibraryTemplate(u);
+        if ((currentFilter === 'tpl_all_vip' || currentFilter === 'full_access' || currentFilter === 'vip') && tpl !== 'all_vip') return false;
+        if (currentFilter === 'tpl_normal' && tpl !== 'normal') return false;
+        if (currentFilter === 'tpl_adult' && tpl !== 'adult') return false;
+        if (currentFilter === 'partial_access' && tpl === 'all_vip') return false;
         if (currentFilter === 'free_request' && !hasFreeRequest(u)) return false;
         if (currentFilter === 'tg' && !u.TgUserId) return false;
         if (currentFilter === 'active' && !(u.StatusCat === 'normal' || u.StatusCat === 'expiring')) return false;
         if (currentFilter === 'expiring' && u.StatusCat !== 'expiring') return false;
         if (currentFilter === 'unbound115' && !isUserUnbound115(u)) return false;
-        if (currentFilter === 'full_access' && !hasFullLibraryAccess(u)) return false;
-        if (currentFilter === 'partial_access' && hasFullLibraryAccess(u)) return false;
         // 🔥 标签筛选（支持多选，或关系）
         if (currentTagFilters.size > 0) {
             const userTags = (u.tags || '').split(',').filter(t => t.trim());
@@ -1180,7 +1228,9 @@ function renderUsers() {
             const bPinned = b.Pinned || b.pinned ? 1 : 0;
             if (aPinned !== bPinned) return bPinned - aPinned;
             if (a.IsAdmin !== b.IsAdmin) return a.IsAdmin ? -1 : 1;
-            if (a.IsVIP !== b.IsVIP) return a.IsVIP ? -1 : 1;
+            const aVip = a.IsVIP || getUserLibraryTemplate(a) === 'all_vip';
+            const bVip = b.IsVIP || getUserLibraryTemplate(b) === 'all_vip';
+            if (aVip !== bVip) return aVip ? -1 : 1;
             const aHasRemark = (a.remark || a.Remark) ? 1 : 0;
             const bHasRemark = (b.remark || b.Remark) ? 1 : 0;
             if (aHasRemark !== bHasRemark) return bHasRemark - aHasRemark;
@@ -1292,11 +1342,9 @@ function renderUsers() {
         const isChecked = selectedUsers.has(u.Id) ? 'checked' : '';
         const isPinned = u.Pinned || u.pinned;
         const pinBadge = isPinned ? '<span class="text-[9px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 px-1.5 py-0.5 rounded ml-1"><i class="fa-solid fa-thumbtack mr-0.5"></i>置顶</span>' : '';
-        const vipBadge = u.IsVIP ? '<span class="text-[9px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-500/20 dark:text-purple-400 px-1.5 py-0.5 rounded ml-1"><i class="fa-solid fa-crown mr-0.5"></i>VIP</span>' : '';
+        const vipBadge = (u.IsVIP && getUserLibraryTemplate(u) !== 'all_vip') ? '<span class="text-[9px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-500/20 dark:text-purple-400 px-1.5 py-0.5 rounded ml-1"><i class="fa-solid fa-crown mr-0.5"></i>VIP</span>' : '';
         const tgBadge = u.TgUserId ? '<span class="text-[9px] font-bold bg-blue-50 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400 px-1.5 py-0.5 rounded ml-1 cursor-pointer hover:bg-blue-100 dark:hover:bg-blue-500/30" onclick="event.stopPropagation(); copyTgId(\'' + u.TgUserId + '\')" title="点击复制 TG ID"><i class="fa-brands fa-telegram mr-0.5"></i>TG</span>' : '';
-        const accessBadge = hasFullLibraryAccess(u)
-            ? '<span class="text-[9px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400 px-1.5 py-0.5 rounded ml-1" title="Emby 权限为全部媒体库"><i class="fa-solid fa-layer-group mr-0.5"></i>全库</span>'
-            : '<span class="text-[9px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 px-1.5 py-0.5 rounded ml-1" title="Emby 权限仅开放部分媒体库"><i class="fa-solid fa-lock mr-0.5"></i>部分</span>';
+        const accessBadge = renderLibraryTemplateBadge(u);
 
         // 🔥 求片权限标签
         let reqBadge = '';
@@ -1410,10 +1458,15 @@ function renderUsers() {
     const emptyMessage = currentFilter === 'unbound115' && !is115BindingOverviewReady()
         ? '正在读取 115 绑定状态...'
         : '无符合条件的用户';
+    const hasActiveCondition = currentFilter !== 'all' || Boolean(searchQ) || currentTagFilters.size > 0;
+    const emptyResetBtn = hasActiveCondition
+        ? `<button type="button" onclick="resetUsersFilterState()" class="mt-3 ra-act-btn ra-act-btn--slate"><i class="fa-solid fa-rotate-left text-[10px]"></i>显示全部用户</button>`
+        : '';
+    const emptyInner = `<div class="py-12 flex flex-col items-center justify-center text-gray-400"><i class="fa-solid fa-users-slash text-2xl opacity-45 mb-2.5"></i><p class="text-[13px] font-bold text-gray-500 dark:text-gray-400">${emptyMessage}</p>${emptyResetBtn}</div>`;
     const renderSignature = buildUsersRenderSignature(pageUsers, filteredTotal, totalPages);
     if (renderSignature !== lastUsersRenderSignature || desktopBody.dataset.renderError === '1') {
-        desktopBody.innerHTML = desktopHtml || `<tr><td colspan="9" class="text-center py-8 text-gray-400 text-[13px]">${emptyMessage}</td></tr>`;
-        mobileBody.innerHTML = mobileHtml || `<div class="text-center py-8 text-gray-400 text-[13px]">${emptyMessage}</div>`;
+        desktopBody.innerHTML = desktopHtml || `<tr><td colspan="8" class="px-6 text-center">${emptyInner}</td></tr>`;
+        mobileBody.innerHTML = mobileHtml || `<div class="apple-card text-center">${emptyInner}</div>`;
         lastUsersRenderSignature = renderSignature;
         lastRenderedPageUsers = pageUsers;
         lastRenderedFilteredTotal = filteredTotal;
@@ -3343,7 +3396,8 @@ function selectSort(value, label) {
     if (dropdownMobile) dropdownMobile.classList.remove('open');
 
     currentPage = 1;
-    renderUsers();
+    if (usersServerManaged) loadUsers();
+    else renderUsers();
 }
 
 // 🔥 确认对话框

@@ -228,3 +228,113 @@ func TestRefinerExcludedLibrariesQueryAndPrune(t *testing.T) {
 		t.Fatalf("expected ReplaceRefinerItems to prune stale rows to 1, got %d", rawCount)
 	}
 }
+
+type countingFoldersEmby struct {
+	fakeEmby
+	calls int
+}
+
+func (c *countingFoldersEmby) GetVirtualFolders(_ context.Context) ([]EmbyLibrary, error) {
+	c.calls++
+	return []EmbyLibrary{
+		{ID: "lib-adult", Name: "小姐姐", CollectionType: "movies"},
+	}, nil
+}
+
+func TestRefinerScanItemsCacheIndexAndSDRSummary(t *testing.T) {
+	mgr := openTestDB(t)
+	ctx := context.Background()
+	emby := &countingFoldersEmby{fakeEmby: fakeEmby{configured: true}}
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithEmbyClient(emby))
+
+	// Seed rows including a DV+HDR item (both flags set), an SDR 1080p item, and a Windows-backslash excluded item.
+	if err := svc.store.UpsertRefinerItems(ctx, []RefinerItem{
+		{ItemID: "dv-1", Title: "杜比大片", MediaType: "Movie", FilePath: "华语电影/杜比大片.strm", Resolution: "2160p", VideoCodec: "hevc", HasHDR: true, HasDoVi: true, Score: 112},
+		{ItemID: "sdr-1", Title: "普通1080", MediaType: "Movie", FilePath: "华语电影/普通1080.strm", Resolution: "1080p", VideoCodec: "h264", HasHDR: false, HasDoVi: false, Score: 45},
+		{ItemID: "win-ex", Title: "屏蔽目录", MediaType: "Movie", FilePath: `小姐姐\WIN-001.strm`, Resolution: "1080p", VideoCodec: "h264", Score: 20},
+	}); err != nil {
+		t.Fatalf("seed refiner_items: %v", err)
+	}
+	if _, err := svc.SaveRefinerConfig(ctx, RefinerConfig{
+		TargetQuality:     "2160p",
+		MinScoreThreshold: 110,
+		ExcludedLibraries: []string{"lib-adult"},
+	}); err != nil {
+		t.Fatalf("SaveRefinerConfig: %v", err)
+	}
+
+	// Verify idx_refiner_items_score_id exists.
+	var idxName string
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='index' AND name='idx_refiner_items_score_id'`).Scan(&idxName); err != nil {
+		t.Fatalf("expected idx_refiner_items_score_id index: %v", err)
+	}
+
+	router := chi.NewRouter()
+	svc.MountRoutes(router)
+
+	// Two requests should only call GetVirtualFolders once thanks to the TTL cache.
+	rec1 := doJSONReq(t, router, http.MethodGet, "/api/refiner/scan/items?page=1&page_size=20&sort_order=desc", nil)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first scan/items status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	rec2 := doJSONReq(t, router, http.MethodGet, "/api/refiner/scan/items?page=1&page_size=20&resolution=1080", nil)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("second scan/items status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	if emby.calls != 1 {
+		t.Fatalf("expected GetVirtualFolders to be cached (1 call), got %d", emby.calls)
+	}
+
+	var resp1 struct {
+		Total int `json:"total"`
+		Data  struct {
+			Items   []map[string]any   `json:"items"`
+			Summary RefinerScanSummary `json:"summary"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &resp1); err != nil {
+		t.Fatal(err)
+	}
+	if resp1.Total != 2 || resp1.Data.Summary.TotalCount != 2 {
+		t.Fatalf("expected 2 visible items (Windows backslash path excluded), got total=%d summary=%+v", resp1.Total, resp1.Data.Summary)
+	}
+	if resp1.Data.Summary.HdrDist["sdr"] != 1 {
+		t.Fatalf("expected accurate sdr=1 (DV+HDR must not double-subtract), got %+v", resp1.Data.Summary.HdrDist)
+	}
+	if len(resp1.Data.Items) != 2 || resp1.Data.Items[0]["emby_id"] != "dv-1" {
+		t.Fatalf("expected descending score order starting with dv-1, got %+v", resp1.Data.Items)
+	}
+
+	var resp2 struct {
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if resp2.Total != 1 {
+		t.Fatalf("expected resolution=1080 alias to match 1 item, got %d", resp2.Total)
+	}
+
+	// Upsert must invalidate summary & count caches.
+	if err := svc.store.UpsertRefinerItems(ctx, []RefinerItem{
+		{ItemID: "sdr-2", Title: "新增1080", MediaType: "Movie", FilePath: "华语电影/新增1080.strm", Resolution: "1080p", VideoCodec: "hevc", Score: 65},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec3 := doJSONReq(t, router, http.MethodGet, "/api/refiner/scan/items?page=1&page_size=20&resolution=1080p", nil)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("third scan/items status=%d body=%s", rec3.Code, rec3.Body.String())
+	}
+	var resp3 struct {
+		Total int `json:"total"`
+		Data  struct {
+			Summary RefinerScanSummary `json:"summary"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec3.Body.Bytes(), &resp3); err != nil {
+		t.Fatal(err)
+	}
+	if resp3.Total != 2 || resp3.Data.Summary.TotalCount != 3 {
+		t.Fatalf("expected cache invalidation after upsert (total=2, summary=3), got total=%d summary=%+v", resp3.Total, resp3.Data.Summary)
+	}
+}

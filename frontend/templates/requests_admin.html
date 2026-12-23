@@ -8,7 +8,7 @@
 {% block title %}资源求片与反馈大厅 - MediaHub{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261222-v1">
+<link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
 <style>
     .ra-auto-cap-grid {
         display: grid;
@@ -87,18 +87,6 @@
 
             <!-- 统一工具按钮组 -->
             <div class="flex items-center gap-2 w-full sm:w-auto overflow-x-auto no-scrollbar">
-                <button x-show="canApproveRequests"
-                        x-data="{ pending: 0 }"
-                        x-on:request-ai-pending-count.window="pending = $event.detail.count || 0"
-                        @click="$dispatch('open-request-ai-approvals')"
-                        type="button"
-                        class="ra-head-btn flex-1 sm:flex-none"
-                        :class="pending > 0 ? 'ra-head-btn--alert' : ''">
-                    <i class="fa-solid fa-shield-halved text-xs" :class="pending > 0 ? '' : 'text-rose-500'"></i>
-                    <span>待人工审核</span>
-                    <span x-show="pending > 0" x-text="pending" class="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none"></span>
-                </button>
-
                 <button x-show="canManageRequests"
                         type="button"
                         onclick="openRequestAutoModal()"
@@ -401,7 +389,8 @@
             <button type="button" @click="loadData()" class="font-bold underline">重试</button>
         </div>
 
-        <!-- 响应式 3 列工单卡片网格 -->
+        <!-- 响应式自适应工单卡片网格 -->
+        <div class="ra-cards-shell">
         <div class="ra-cards-grid">
             <template x-for="item in paginatedRequests" :key="(item.quick_submission_id ? 'quick:' + item.quick_submission_id + ':' + item.tmdb_id + ':' + item.season : item.tmdb_id + '_' + item.season)">
                 <article @click="canApproveRequests && document.body.classList.contains('selection-mode') && (selectedKeys.includes((item.quick_submission_id ? 'quick:' + item.quick_submission_id + ':' + item.tmdb_id + ':' + item.season : item.tmdb_id + '_' + item.season)) ? selectedKeys = selectedKeys.filter(k => k !== (item.quick_submission_id ? 'quick:' + item.quick_submission_id + ':' + item.tmdb_id + ':' + item.season : item.tmdb_id + '_' + item.season)) : selectedKeys.push((item.quick_submission_id ? 'quick:' + item.quick_submission_id + ':' + item.tmdb_id + ':' + item.season : item.tmdb_id + '_' + item.season)))"
@@ -591,12 +580,6 @@
                                 <i class="fa-solid fa-magnifying-glass text-[10px]"></i><span>资源搜索</span>
                             </button>
 
-                            <template x-if="canApproveRequests">
-                                <button type="button" @click.stop="$dispatch('open-request-ai', { ticket_type: 'request', item })" title="打开 AI 工单助手（诊断 / 一键转存 / TMDB 修正 / 删除人工审核）" aria-label="AI 助手" class="ra-act-btn ra-act-btn--violet">
-                                    <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i><span>AI 助手</span>
-                                </button>
-                            </template>
-
                             <template x-if="canManageRequests && [0, 1, 4].includes(item.status) && !item.is_quick_import && item.auto_job?.status === 'manual_required'">
                                 <button type="button" @click="retryAutoRequest(item)" title="重试自动接单" aria-label="重试自动接单" class="ra-act-btn ra-act-btn--violet">
                                     <i class="fa-solid fa-rotate-right text-[10px]"></i><span>重试自动</span>
@@ -656,6 +639,7 @@
                 </article>
             </template>
         </div>
+        </div>
 
         <!-- 空态 / 加载 / 报错状态 -->
         <div x-show="loadError && !isLoading && requests.length === 0" class="text-center py-20 apple-card" style="display: none;">
@@ -679,14 +663,20 @@
                 <div class="flex items-center gap-3 w-full sm:w-auto">
                     <div class="relative" x-data="{ open: false }">
                         <button type="button" @click="open = !open" class="ra-head-btn ra-btn-sm">
-                            <span>每页 <span x-text="pageSize" class="font-mono"></span> 条</span>
+                            <span x-show="autoPageSize">自适应 (<span x-text="pageSize" class="font-mono"></span> 条)</span>
+                            <span x-show="!autoPageSize" x-cloak>每页 <span x-text="pageSize" class="font-mono"></span> 条</span>
                             <i class="fa-solid fa-chevron-down text-[9px] opacity-60 transition-transform" :class="open ? 'rotate-180' : ''"></i>
                         </button>
                         <div x-show="open" @click.away="open = false" x-transition
                              class="absolute bottom-full left-0 mb-2 ra-modal-panel ra-pager-menu py-1 z-50">
-                            <template x-for="size in [9, 18, 27, 36, 45, 60]" :key="size">
+                            <button type="button" @click="changePageSize('auto'); open = false"
+                                    :class="autoPageSize ? 'bg-blue-600 text-white' : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-white/5'"
+                                    class="w-full px-3 py-1.5 text-xs font-bold text-left transition-colors">
+                                自适应铺满
+                            </button>
+                            <template x-for="size in [9, 12, 16, 18, 24, 36]" :key="size">
                                 <button type="button" @click="changePageSize(size); open = false"
-                                        :class="pageSize === size ? 'bg-blue-600 text-white' : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-white/5'"
+                                        :class="!autoPageSize && pageSize === size ? 'bg-blue-600 text-white' : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-white/5'"
                                         class="w-full px-3 py-1.5 text-xs font-bold text-left transition-colors">
                                     <span x-text="size"></span> 条/页
                                 </button>
@@ -758,6 +748,7 @@
             </div>
         </div>
 
+        <div class="ra-cards-shell">
         <div class="ra-cards-grid">
             <template x-for="item in filteredFeedbacks" :key="item.id">
                 <article class="pulse-list-row" :class="selectedFeedbacks.includes(item.id) ? 'is-selected' : ''">
@@ -791,9 +782,6 @@
                     <footer class="request-card-footer">
                         <span class="request-created-at" x-text="formatLocalTime(item.created_at)"></span>
                         <div class="request-footer-actions">
-                            <button x-show="canApproveRequests" type="button" @click.stop="$dispatch('open-request-ai', { ticket_type: 'feedback', item })" class="ra-act-btn ra-act-btn--violet">
-                                <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i><span>AI 助手</span>
-                            </button>
                             <button x-show="item.status === 0 || item.status === 3" type="button" @click="feedAction(item.id, 'fix')" class="ra-act-btn ra-act-btn--slate">
                                 <i class="fa-solid fa-screwdriver-wrench text-[10px]"></i><span>标记修复中</span>
                             </button>
@@ -810,6 +798,7 @@
                     </footer>
                 </article>
             </template>
+        </div>
         </div>
 
         <div x-show="filteredFeedbacks.length === 0" class="text-center py-24 apple-card" x-cloak>
@@ -1144,9 +1133,8 @@
         </div>
     </div>
 
-    <!-- 用户快速入库分享文件浏览器 & AI 工单助手侧滑抽屉 -->
+    <!-- 用户快速入库分享文件浏览器 -->
     {% include 'request/quick_link_files_modal.html' %}
-    {% include 'request/ai_assistant_drawer.html' %}
 
     <!-- 14. 工单生命周期时间线 -->
     <div x-show="timelineModal.open" class="fixed inset-0 z-[120] flex items-end md:items-center justify-center p-0 md:p-4" x-cloak>
@@ -1430,6 +1418,5 @@
 
 {% block scripts %}
 <script src="/static/js/alpine.min.js?v=3.14.9" defer></script>
-<script src="/static/js/requests-admin.js?v={{ asset_version }}-20261222-v1"></script>
-<script src="/static/js/request-ai-assistant.js?v=request-ai-v1.1.2-multisource"></script>
+<script src="/static/js/requests-admin.js?v={{ asset_version }}-20261223-full"></script>
 {% endblock %}

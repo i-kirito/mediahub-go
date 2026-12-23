@@ -480,7 +480,7 @@ func normaliseGapCacheResults(items []map[string]any) []map[string]any {
 	out := make([]map[string]any, 0, len(order))
 	for _, key := range order {
 		item := gapReconcilePositiveCoverage(grouped[key])
-		item["poster"] = gapPosterWithSeriesName(gapCacheString(item["poster"]), gapCacheString(item["series_name"]))
+		item["poster"] = gapPosterWithHints(gapCacheString(item["poster"]), gapCacheString(item["series_name"]), gapCacheString(item["tmdb_id"]))
 		if gapHasVisibleCard(item) {
 			out = append(out, item)
 		}
@@ -492,17 +492,33 @@ func normaliseGapCacheResults(items []map[string]any) []map[string]any {
 // /api/gaps/poster can fall back to a title lookup when FBZ no longer knows the
 // cached series id. Older cache snapshots only stored the bare id.
 func gapPosterWithSeriesName(poster, seriesName string) string {
+	return gapPosterWithHints(poster, seriesName, "")
+}
+
+func gapPosterWithHints(poster, seriesName, tmdbID string) string {
 	poster = strings.TrimSpace(poster)
 	seriesName = strings.TrimSpace(seriesName)
-	if poster == "" || seriesName == "" || strings.Contains(poster, "name=") {
+	tmdbID = strings.TrimSpace(tmdbID)
+	if poster == "" || !strings.HasPrefix(poster, "/api/gaps/poster/") {
 		return poster
 	}
-	if !strings.HasPrefix(poster, "/api/gaps/poster/") {
+	u, err := url.Parse(poster)
+	if err != nil {
 		return poster
 	}
-	sep := "?"
-	if strings.Contains(poster, "?") {
-		sep = "&"
+	q := u.Query()
+	changed := false
+	if seriesName != "" && q.Get("name") == "" {
+		q.Set("name", seriesName)
+		changed = true
 	}
-	return poster + sep + "name=" + url.QueryEscape(seriesName)
+	if tmdbID != "" && q.Get("tmdb_id") == "" {
+		q.Set("tmdb_id", tmdbID)
+		changed = true
+	}
+	if !changed {
+		return poster
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }

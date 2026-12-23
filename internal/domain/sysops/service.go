@@ -170,6 +170,10 @@ type Service struct {
 	updateCheckResult      map[string]any
 	updateCheckAt          time.Time
 
+	libCatalogMu        sync.Mutex
+	libCatalogCache     []EmbyLibraryInfo
+	libCatalogExpiresAt time.Time
+
 	store       *Store
 	compatState *compatState
 }

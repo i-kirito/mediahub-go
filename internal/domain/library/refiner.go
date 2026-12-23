@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // DefaultRefinerConfig returns safe default quality refinement settings.
@@ -159,6 +160,32 @@ func (s *Service) ListRefinerItems(ctx context.Context, filter RefinerItemFilter
 	}, nil
 }
 
+const virtualFoldersCacheTTL = 5 * time.Minute
+
+func (s *Service) getCachedVirtualFolders(ctx context.Context) ([]EmbyLibrary, error) {
+	if s.emby == nil || !s.emby.Configured() {
+		return nil, nil
+	}
+	now := s.nowFn()
+	s.virtualFoldersMu.Lock()
+	if len(s.virtualFoldersCache) > 0 && now.Before(s.virtualFoldersExpiresAt) {
+		out := append([]EmbyLibrary(nil), s.virtualFoldersCache...)
+		s.virtualFoldersMu.Unlock()
+		return out, nil
+	}
+	s.virtualFoldersMu.Unlock()
+
+	folders, err := s.emby.GetVirtualFolders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.virtualFoldersMu.Lock()
+	s.virtualFoldersCache = append([]EmbyLibrary(nil), folders...)
+	s.virtualFoldersExpiresAt = s.nowFn().Add(virtualFoldersCacheTTL)
+	s.virtualFoldersMu.Unlock()
+	return folders, nil
+}
+
 // resolveExcludedLibraryTokens expands configured excluded library entries (IDs or names)
 // with both their virtual-folder ID and Name so query-time filtering works even on legacy
 // rows where library_name was blank and only file_path carries the library prefix.
@@ -170,7 +197,7 @@ func (s *Service) resolveExcludedLibraryTokens(ctx context.Context, excluded []s
 	if s.emby == nil || !s.emby.Configured() {
 		return tokens
 	}
-	folders, err := s.emby.GetVirtualFolders(ctx)
+	folders, err := s.getCachedVirtualFolders(ctx)
 	if err != nil || len(folders) == 0 {
 		return tokens
 	}

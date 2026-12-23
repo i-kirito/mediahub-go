@@ -37,6 +37,23 @@ type Store struct {
 	memRefinerPlans  map[string]RefinerPlan
 	memRefinerHist   []RefinerHistoryEntry
 	memHistNextID    int64
+
+	refinerCacheMu      sync.RWMutex
+	refinerCacheGen     uint64
+	refinerSummaryCache map[string]refinerSummaryCacheEntry
+	refinerCountCache   map[string]refinerCountCacheEntry
+}
+
+const refinerCacheTTL = 5 * time.Minute
+
+type refinerSummaryCacheEntry struct {
+	summary RefinerScanSummary
+	at      time.Time
+}
+
+type refinerCountCacheEntry struct {
+	count int
+	at    time.Time
 }
 
 // NewStore creates a Store backed by SQLite reader/writer handles (or in-memory if writer is nil).
@@ -48,16 +65,58 @@ func NewStore(reader, writer *sql.DB, nowFn func() time.Time) *Store {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 	return &Store{
-		reader:           reader,
-		writer:           writer,
-		nowFn:            nowFn,
-		memGapRecords:    make(map[string]GapRecord),
-		memTransferMarks: make(map[string]GapTransferMark),
-		memWhitelist:     make(map[string]string),
-		memDedupePlans:   make(map[string]DedupePlan),
-		memRefinerItems:  make(map[string]RefinerItem),
-		memRefinerPlans:  make(map[string]RefinerPlan),
+		reader:              reader,
+		writer:              writer,
+		nowFn:               nowFn,
+		memGapRecords:       make(map[string]GapRecord),
+		memTransferMarks:    make(map[string]GapTransferMark),
+		memWhitelist:        make(map[string]string),
+		memDedupePlans:      make(map[string]DedupePlan),
+		memRefinerItems:     make(map[string]RefinerItem),
+		memRefinerPlans:     make(map[string]RefinerPlan),
+		refinerSummaryCache: make(map[string]refinerSummaryCacheEntry),
+		refinerCountCache:   make(map[string]refinerCountCacheEntry),
 	}
+}
+
+func (s *Store) invalidateRefinerCache() {
+	if s == nil {
+		return
+	}
+	s.refinerCacheMu.Lock()
+	s.refinerCacheGen++
+	s.refinerSummaryCache = make(map[string]refinerSummaryCacheEntry)
+	s.refinerCountCache = make(map[string]refinerCountCacheEntry)
+	s.refinerCacheMu.Unlock()
+}
+
+func cloneRefinerSummary(in RefinerScanSummary) RefinerScanSummary {
+	out := RefinerScanSummary{
+		TotalCount:     in.TotalCount,
+		ResolutionDist: make(map[string]int, len(in.ResolutionDist)),
+		CodecDist:      make(map[string]int, len(in.CodecDist)),
+		HdrDist:        make(map[string]int, len(in.HdrDist)),
+		AnomalyCount:   in.AnomalyCount,
+	}
+	for k, v := range in.ResolutionDist {
+		out.ResolutionDist[k] = v
+	}
+	for k, v := range in.CodecDist {
+		out.CodecDist[k] = v
+	}
+	for k, v := range in.HdrDist {
+		out.HdrDist[k] = v
+	}
+	return out
+}
+
+func refinerTokensCacheKey(tokens []string) string {
+	if len(tokens) == 0 {
+		return ""
+	}
+	cp := append([]string(nil), tokens...)
+	sort.Strings(cp)
+	return strings.Join(cp, "\x00")
 }
 
 func (s *Store) hasSQL() bool {
@@ -300,6 +359,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_dedupe_results_group ON dedupe_results(group_key)`,
 		`CREATE INDEX IF NOT EXISTS idx_dedupe_results_class ON dedupe_results(classification)`,
 		`CREATE INDEX IF NOT EXISTS idx_refiner_items_candidate ON refiner_items(upgrade_candidate, score)`,
+		`CREATE INDEX IF NOT EXISTS idx_refiner_items_score_id ON refiner_items(score, item_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_refiner_plans_status ON refiner_plans(status, updated_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_refiner_history_plan ON refiner_history(plan_id, id DESC)`,
 	}
@@ -1116,6 +1176,7 @@ func (s *Store) UpsertRefinerItems(ctx context.Context, items []RefinerItem) err
 			s.memRefinerItems[it.ItemID] = it
 		}
 		s.memMu.Unlock()
+		s.invalidateRefinerCache()
 		return nil
 	}
 
@@ -1175,7 +1236,11 @@ func (s *Store) UpsertRefinerItems(ctx context.Context, items []RefinerItem) err
 			return fmt.Errorf("upsert refiner_item %s: %w", it.ItemID, err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.invalidateRefinerCache()
+	return nil
 }
 
 // ReplaceRefinerItems replaces the full refiner index in one transaction while
@@ -1203,6 +1268,7 @@ func (s *Store) ReplaceRefinerItems(ctx context.Context, items []RefinerItem) er
 		}
 		s.memRefinerItems = next
 		s.memMu.Unlock()
+		s.invalidateRefinerCache()
 		return nil
 	}
 
@@ -1216,7 +1282,11 @@ func (s *Store) ReplaceRefinerItems(ctx context.Context, items []RefinerItem) er
 		if _, err := tx.ExecContext(ctx, `DELETE FROM refiner_items`); err != nil {
 			return fmt.Errorf("clear refiner_items: %w", err)
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		s.invalidateRefinerCache()
+		return nil
 	}
 
 	stmt, err := tx.PrepareContext(ctx, `
@@ -1272,7 +1342,11 @@ func (s *Store) ReplaceRefinerItems(ctx context.Context, items []RefinerItem) er
 	if _, err := tx.ExecContext(ctx, `DELETE FROM refiner_items WHERE updated_at <> ?`, nowStr); err != nil {
 		return fmt.Errorf("prune stale refiner_items: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.invalidateRefinerCache()
+	return nil
 }
 
 func (s *Store) GetRefinerItem(ctx context.Context, itemID string) (RefinerItem, error) {
@@ -1376,11 +1450,28 @@ func refinerItemExcluded(it RefinerItem, tokens []string) bool {
 }
 
 func appendRefinerExclusionSQL(tokens []string, where *[]string, args *[]any) {
+	if len(tokens) == 0 {
+		return
+	}
+	placeholders := strings.Repeat("?,", len(tokens))
+	placeholders = placeholders[:len(placeholders)-1]
+	*where = append(*where,
+		"LOWER(COALESCE(library_id,'')) NOT IN ("+placeholders+")",
+		"LOWER(COALESCE(library_name,'')) NOT IN ("+placeholders+")",
+	)
 	for _, t := range tokens {
-		*where = append(*where,
-			"(LOWER(COALESCE(library_id,'')) <> ? AND LOWER(COALESCE(library_name,'')) <> ? AND LOWER(REPLACE(COALESCE(file_path,''), '\\', '/')) NOT LIKE ? AND LOWER(REPLACE(COALESCE(file_path,''), '\\', '/')) NOT LIKE ?)",
-		)
-		*args = append(*args, t, t, t+"/%", "%/"+t+"/%")
+		*args = append(*args, t)
+	}
+	for _, t := range tokens {
+		*args = append(*args, t)
+	}
+	// Prepending '/' collapses both leading-segment ("lib/...") and mid-segment
+	// (".../lib/...") path matches into a single ASCII case-insensitive LIKE,
+	// while avoiding REPLACE allocations on standard Unix paths.
+	const normPathExpr = "'/' || CASE WHEN INSTR(COALESCE(file_path,''), '\\') > 0 THEN REPLACE(file_path, '\\', '/') ELSE COALESCE(file_path,'') END"
+	for _, t := range tokens {
+		*where = append(*where, "("+normPathExpr+") NOT LIKE ?")
+		*args = append(*args, "%/"+t+"/%")
 	}
 }
 
@@ -1458,6 +1549,13 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 		maxScore = 100
 	}
 
+	switch q.Resolution {
+	case "1080":
+		q.Resolution = "1080p"
+	case "720":
+		q.Resolution = "720p"
+	}
+
 	excludedTokens := normalizeExcludedTokens(q.ExcludedLibraries)
 
 	if !s.hasSQL() {
@@ -1512,8 +1610,16 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 		return matched[offset:end], total, nil
 	}
 
-	where := []string{"score >= ?", "score <= ?"}
-	args := []any{minScore, maxScore}
+	var where []string
+	var args []any
+	if minScore > 0 {
+		where = append(where, "score >= ?")
+		args = append(args, minScore)
+	}
+	if maxScore < (1 << 29) {
+		where = append(where, "score <= ?")
+		args = append(args, maxScore)
+	}
 	switch q.Resolution {
 	case "4k":
 		where = append(where, "(LOWER(COALESCE(resolution,'')) LIKE '%2160%' OR LOWER(COALESCE(resolution,'')) LIKE '%4k%' OR LOWER(COALESCE(resolution,'')) LIKE '%uhd%')")
@@ -1548,17 +1654,49 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 	case "no":
 		where = append(where, "NOT "+refinerAnomalySQL)
 	}
-	if search := strings.TrimSpace(q.Search); search != "" {
+	searchTrimmed := strings.TrimSpace(q.Search)
+	if searchTrimmed != "" {
 		where = append(where, "(title LIKE ? OR file_path LIKE ?)")
-		pat := "%" + search + "%"
+		pat := "%" + searchTrimmed + "%"
 		args = append(args, pat, pat)
 	}
 	appendRefinerExclusionSQL(excludedTokens, &where, &args)
-	clause := " WHERE " + strings.Join(where, " AND ")
+	clause := ""
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
 
+	unfiltered := minScore == 0 && maxScore >= (1<<29) && q.Resolution == "" && q.VideoCodec == "" && q.VideoRange == "" && q.Anomaly == "" && searchTrimmed == ""
 	var total int
-	if err := s.reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM refiner_items`+clause, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count refiner_scan_items: %w", err)
+	if unfiltered {
+		summary, err := s.RefinerScanSummaryFiltered(ctx, excludedTokens)
+		if err != nil {
+			return nil, 0, fmt.Errorf("count refiner_scan_items: %w", err)
+		}
+		total = summary.TotalCount
+	} else {
+		countKey := fmt.Sprintf("%d|%d|%s|%s|%s|%s|%s|%s",
+			minScore, maxScore, q.Resolution, q.VideoCodec, q.VideoRange, q.Anomaly, searchTrimmed, refinerTokensCacheKey(excludedTokens))
+		now := s.nowFn()
+		s.refinerCacheMu.RLock()
+		gen := s.refinerCacheGen
+		cachedEntry, ok := s.refinerCountCache[countKey]
+		s.refinerCacheMu.RUnlock()
+		if ok && now.Sub(cachedEntry.at) < refinerCacheTTL {
+			total = cachedEntry.count
+		} else {
+			if err := s.reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM refiner_items`+clause, args...).Scan(&total); err != nil {
+				return nil, 0, fmt.Errorf("count refiner_scan_items: %w", err)
+			}
+			s.refinerCacheMu.Lock()
+			if s.refinerCacheGen == gen {
+				if s.refinerCountCache == nil || len(s.refinerCountCache) >= 64 {
+					s.refinerCountCache = make(map[string]refinerCountCacheEntry)
+				}
+				s.refinerCountCache[countKey] = refinerCountCacheEntry{count: total, at: s.nowFn()}
+			}
+			s.refinerCacheMu.Unlock()
+		}
 	}
 	if total == 0 {
 		return []RefinerItem{}, 0, nil
@@ -1576,7 +1714,7 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 		       has_hdr, has_dovi, current_quality, target_quality, score,
 		       upgrade_candidate, status, updated_at
 		FROM refiner_items`+clause+`
-		ORDER BY score `+order+`, item_id ASC
+		ORDER BY score `+order+`, item_id `+order+`
 		LIMIT ? OFFSET ?`, qArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query refiner_scan_items: %w", err)
@@ -1621,9 +1759,18 @@ func (s *Store) RefinerScanSummaryFiltered(ctx context.Context, excluded []strin
 		return out, err
 	}
 	excludedTokens := normalizeExcludedTokens(excluded)
+	cacheKey := refinerTokensCacheKey(excludedTokens)
+	now := s.nowFn()
+	s.refinerCacheMu.RLock()
+	gen := s.refinerCacheGen
+	cachedEntry, ok := s.refinerSummaryCache[cacheKey]
+	s.refinerCacheMu.RUnlock()
+	if ok && now.Sub(cachedEntry.at) < refinerCacheTTL {
+		return cloneRefinerSummary(cachedEntry.summary), nil
+	}
+
 	if !s.hasSQL() {
 		s.memMu.RLock()
-		defer s.memMu.RUnlock()
 		for _, it := range s.memRefinerItems {
 			if refinerItemExcluded(it, excludedTokens) {
 				continue
@@ -1638,6 +1785,15 @@ func (s *Store) RefinerScanSummaryFiltered(ctx context.Context, excluded []strin
 				out.AnomalyCount++
 			}
 		}
+		s.memMu.RUnlock()
+		s.refinerCacheMu.Lock()
+		if s.refinerCacheGen == gen {
+			if s.refinerSummaryCache == nil || len(s.refinerSummaryCache) >= 32 {
+				s.refinerSummaryCache = make(map[string]refinerSummaryCacheEntry)
+			}
+			s.refinerSummaryCache[cacheKey] = refinerSummaryCacheEntry{summary: cloneRefinerSummary(out), at: s.nowFn()}
+		}
+		s.refinerCacheMu.Unlock()
 		return out, nil
 	}
 	var where []string
@@ -1647,17 +1803,18 @@ func (s *Store) RefinerScanSummaryFiltered(ctx context.Context, excluded []strin
 	if len(where) > 0 {
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
-	var total, c4k, c1080, c720, chevc, chdr, cdv, canomaly int
+	var total, c4k, c1080, c720, chevc, csdr, chdr, cdv, canomaly int
 	err := s.reader.QueryRowContext(ctx, `
 		SELECT COUNT(1),
 		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) LIKE '%2160%' OR LOWER(COALESCE(resolution,'')) LIKE '%4k%' OR LOWER(COALESCE(resolution,'')) LIKE '%uhd%' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) LIKE '%1080%' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) LIKE '%720%' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(video_codec,'')) LIKE '%hevc%' OR LOWER(COALESCE(video_codec,'')) LIKE '%265%' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN has_hdr = 0 AND has_dovi = 0 THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN has_hdr = 1 THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN has_dovi = 1 THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN `+refinerAnomalySQL+` THEN 1 ELSE 0 END), 0)
-		FROM refiner_items`+clause, args...).Scan(&total, &c4k, &c1080, &c720, &chevc, &chdr, &cdv, &canomaly)
+		FROM refiner_items`+clause, args...).Scan(&total, &c4k, &c1080, &c720, &chevc, &csdr, &chdr, &cdv, &canomaly)
 	if err != nil {
 		return out, fmt.Errorf("summarise refiner_items: %w", err)
 	}
@@ -1667,14 +1824,18 @@ func (s *Store) RefinerScanSummaryFiltered(ctx context.Context, excluded []strin
 	out.ResolutionDist["720p"] = c720
 	out.ResolutionDist["other"] = total - c4k - c1080 - c720
 	out.CodecDist["hevc"] = chevc
-	nonDV := total - cdv
-	if nonDV < 0 {
-		nonDV = 0
-	}
-	out.HdrDist["sdr"] = nonDV - chdr
+	out.HdrDist["sdr"] = csdr
 	out.HdrDist["hdr"] = chdr
 	out.HdrDist["dolby_vision"] = cdv
 	out.AnomalyCount = canomaly
+	s.refinerCacheMu.Lock()
+	if s.refinerCacheGen == gen {
+		if s.refinerSummaryCache == nil || len(s.refinerSummaryCache) >= 32 {
+			s.refinerSummaryCache = make(map[string]refinerSummaryCacheEntry)
+		}
+		s.refinerSummaryCache[cacheKey] = refinerSummaryCacheEntry{summary: cloneRefinerSummary(out), at: s.nowFn()}
+	}
+	s.refinerCacheMu.Unlock()
 	return out, nil
 }
 
