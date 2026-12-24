@@ -41,7 +41,13 @@ func parseSeasonNumberFromItem(it EmbyMediaItem, filePath string) int {
 			return n
 		}
 	}
-	if strings.Contains(strings.ToLower(norm), "/specials/") || strings.Contains(strings.ToLower(norm), "/season 0/") {
+	low := strings.ToLower(norm)
+	if strings.Contains(low, "/specials/") ||
+		strings.Contains(low, "/season 0/") ||
+		strings.Contains(low, "/特别篇/") ||
+		strings.Contains(low, "/sp/") ||
+		strings.Contains(low, "/ova/") ||
+		strings.Contains(low, "/extras/") {
 		return 0
 	}
 	return 1

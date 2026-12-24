@@ -28,7 +28,7 @@ const (
 	defaultRelayShareSettleWait       = 3 * time.Second
 	defaultRelayReceiveVerifyInterval = 3 * time.Second
 	defaultRelayReceiveVerifyTimeout  = 45 * time.Second
-	relayReceiveVerifyListLimit       = 200
+	relayReceiveVerifyListLimit       = 1150
 	errnoShareSnapshotPending         = 4100021
 	relayPendingMessage               = "中转小号离线下载进行中，暂未完成，未清理临时目录"
 	relaySuccessMessage               = "主号离线配额不足，已通过备用中转小号完成离线并转存至主号目标目录"
@@ -772,6 +772,7 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 	}
 
 	shareIDs := make([]string, 0, len(entries))
+	expectedNames := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		id := strings.TrimSpace(entry.FileID)
 		if id == "" {
@@ -779,10 +780,16 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		}
 		if id != "" && id != "0" {
 			shareIDs = append(shareIDs, id)
+			if n := strings.TrimSpace(entry.Name); n != "" {
+				expectedNames = append(expectedNames, n)
+			}
 		}
 	}
 	if len(shareIDs) == 0 {
 		shareIDs = []string{taskFolderCID}
+		if taskFolderName != "" {
+			expectedNames = []string{taskFolderName}
+		}
 	}
 
 	// 6. Create temporary encrypted share link on relay client.
@@ -899,7 +906,7 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 			}
 			return nil, fmt.Errorf("%w: target_cid=%s pre-receive snapshot failed (%v); share and relay temp folder preserved", ErrRelayReceiveUnverified, primaryTargetCID, preSnapErr)
 		}
-		verified, vErr := waitPrimaryReceiveMaterialized(ctx, req.PrimaryClient, primaryTargetCID, preCount, preKeys, verifyInterval, verifyTimeout)
+		verified, vErr := waitPrimaryReceiveMaterialized(ctx, req.PrimaryClient, primaryTargetCID, preCount, preKeys, expectedNames, verifyInterval, verifyTimeout)
 		if !verified {
 			keepShareOnExit = true
 			if req.Logger != nil {
@@ -968,19 +975,63 @@ func snapshotPrimaryTargetEntries(ctx context.Context, client RelayPrimaryClient
 	return len(entries), keys, nil
 }
 
-func hasMaterializedPrimaryEntry(entries []FileEntry, preCount int, preKeys map[string]struct{}) bool {
-	if len(entries) == 0 {
+var relayCollisionSuffixRe = regexp.MustCompile(`^\(\d+\)$|^_\d+$`)
+
+func splitRelayEntryStemExt(name string) (string, string) {
+	if idx := strings.LastIndexByte(name, '.'); idx > 0 && idx < len(name)-1 {
+		return name[:idx], name[idx:]
+	}
+	return name, ""
+}
+
+func matchesExpectedRelayEntryName(actual string, expectedNames []string) bool {
+	act := strings.ToLower(strings.TrimSpace(actual))
+	if act == "" {
 		return false
 	}
-	if len(entries) > preCount {
+	if len(expectedNames) == 0 {
 		return true
 	}
-	for _, e := range entries {
-		if k := relayEntrySnapshotKey(e); k != "" {
-			if _, existed := preKeys[k]; !existed {
+	actStem, actExt := splitRelayEntryStemExt(act)
+	for _, rawExp := range expectedNames {
+		exp := strings.ToLower(strings.TrimSpace(rawExp))
+		if exp == "" {
+			continue
+		}
+		if act == exp {
+			return true
+		}
+		expStem, expExt := splitRelayEntryStemExt(exp)
+		if actExt == expExt && expStem != "" && strings.HasPrefix(actStem, expStem) {
+			suffix := strings.TrimSpace(actStem[len(expStem):])
+			if relayCollisionSuffixRe.MatchString(suffix) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+func hasMaterializedPrimaryEntry(entries []FileEntry, preCount int, preKeys map[string]struct{}, expectedNames []string) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	// When pre-snapshot hit the single-page ceiling, an external deletion/move in
+	// primaryTargetCID can shift a pre-existing tail entry into view. Require
+	// expected shared name (or 115 duplicate suffix) to avoid premature cleanup.
+	preTruncated := preCount >= relayReceiveVerifyListLimit
+	for _, e := range entries {
+		k := relayEntrySnapshotKey(e)
+		if k == "" {
+			continue
+		}
+		if _, existed := preKeys[k]; existed {
+			continue
+		}
+		if preTruncated && !matchesExpectedRelayEntryName(e.Name, expectedNames) {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -991,6 +1042,7 @@ func waitPrimaryReceiveMaterialized(
 	targetCID string,
 	preCount int,
 	preKeys map[string]struct{},
+	expectedNames []string,
 	interval time.Duration,
 	timeout time.Duration,
 ) (bool, error) {
@@ -1000,7 +1052,7 @@ func waitPrimaryReceiveMaterialized(
 			return false, err
 		}
 		entries, err := client.ListFiles(ctx, targetCID, relayReceiveVerifyListLimit)
-		if err == nil && hasMaterializedPrimaryEntry(entries, preCount, preKeys) {
+		if err == nil && hasMaterializedPrimaryEntry(entries, preCount, preKeys, expectedNames) {
 			return true, nil
 		}
 		remaining := time.Until(deadline)

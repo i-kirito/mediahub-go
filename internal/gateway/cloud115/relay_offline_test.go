@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -883,5 +884,77 @@ func TestRelayOfflineToPrimary_PreSnapshotFailurePreservesShareAndTempFolder(t *
 	}
 	if relay.shareCanceled {
 		t.Fatalf("relay temporary share MUST NOT be revoked when pre-snapshot failed")
+	}
+}
+
+func TestRelayOfflineToPrimary_TruncatedPreSnapshotRejectsShiftedOldEntry(t *testing.T) {
+	// Populate primaryTargetCID with relayReceiveVerifyListLimit + 1 pre-existing folders
+	// so pre-receive snapshot is truncated at relayReceiveVerifyListLimit (1150).
+	preExisting := make([]FileEntry, relayReceiveVerifyListLimit+1)
+	for i := range preExisting {
+		preExisting[i] = FileEntry{
+			CID:   fmt.Sprintf("old-dir-%d", i),
+			Name:  fmt.Sprintf("Existing_Folder_%04d", i),
+			IsDir: true,
+		}
+	}
+
+	var received atomic.Bool
+	var postPolls atomic.Int32
+	relay := &fakeRelayWorker{configured: true, waitCompleted: true} // shares "movie.mkv"
+
+	primary := &fakeRelayPrimary{
+		configured: true,
+		listFn: func(_ context.Context, cid string, limit int) ([]FileEntry, error) {
+			if limit < relayReceiveVerifyListLimit {
+				t.Errorf("expected verify limit >= %d, got %d", relayReceiveVerifyListLimit, limit)
+			}
+			if !received.Load() {
+				// Pre-snapshot sees first 1150 items [0..1149]; item #1150 is truncated.
+				return append([]FileEntry(nil), preExisting[:limit]...), nil
+			}
+			poll := postPolls.Add(1)
+			if relay.shareCanceled || relay.deleted {
+				t.Errorf("cleanup ran prematurely on poll #%d", poll)
+			}
+			if poll <= 2 {
+				// Simulate MoviePilot moving item #0 out while async /share/receive is still running:
+				// old tail item #1150 shifts into view, MUST NOT be mistaken for newly received file!
+				return append([]FileEntry(nil), preExisting[1:limit+1]...), nil
+			}
+			// On poll #3, actual shared file (with 115 duplicate suffix "movie(1).mkv") materializes.
+			out := make([]FileEntry, 0, limit)
+			out = append(out, FileEntry{FileID: "new-fid-999", CID: cid, Name: "movie(1).mkv"})
+			out = append(out, preExisting[1:limit]...)
+			return out, nil
+		},
+	}
+	wrappedPrimary := &relayVerifyTrackingPrimary{
+		fakeRelayPrimary: primary,
+		onTransfer:       func() { received.Store(true) },
+	}
+
+	res, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:         wrappedPrimary,
+		RelayClient:           relay,
+		MagnetURL:             "magnet:?xt=urn:btih:aa001122334455667788aabbccddeeff00112233",
+		PrimaryTargetCID:      "9904",
+		PollTimeout:           2 * time.Second,
+		SettleDelay:           -1,
+		ShareSettleDelay:      -1,
+		ReceiveVerifyInterval: time.Millisecond,
+		ReceiveVerifyTimeout:  250 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected relay success after poll #3 materialized movie(1).mkv, got %v", err)
+	}
+	if !res.OK || !res.Relayed {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if got := postPolls.Load(); got != 3 {
+		t.Fatalf("expected shifted old entries on polls #1-#2 to be ignored until poll #3, got %d polls", got)
+	}
+	if !relay.shareCanceled || !relay.deleted {
+		t.Fatalf("expected cleanup after poll #3 verified movie(1).mkv")
 	}
 }

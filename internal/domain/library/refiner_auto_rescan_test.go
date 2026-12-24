@@ -56,7 +56,7 @@ func (e *autoRescanStubEmby) ListItems(ctx context.Context, q EmbyItemQuery) ([]
 	defer e.mu.Unlock()
 	var out []EmbyMediaItem
 	for _, it := range e.items {
-		if q.ParentID != "" && it.LibraryID != q.ParentID {
+		if q.ParentID != "" && it.LibraryID != q.ParentID && it.SeriesID != q.ParentID {
 			continue
 		}
 		if q.SeriesID != "" && it.SeriesID != q.SeriesID {
@@ -100,6 +100,12 @@ func (e *autoRescanStubEmby) GetItemDetail(ctx context.Context, itemID string) (
 }
 
 func (e *autoRescanStubEmby) RefreshItem(context.Context, string) error { return nil }
+
+func isRefinerScanning(svc *Service) bool {
+	svc.refinerScan.mu.Lock()
+	defer svc.refinerScan.mu.Unlock()
+	return svc.refinerScan.scanning
+}
 
 func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
 	t.Helper()
@@ -227,9 +233,10 @@ func TestRefinerAutoRescanBurstCoalescesToSingleScan(t *testing.T) {
 		t.Fatalf("expected auto_rescan_on_ingest=true and auto_rescan_pending=true, got %+v", statusResp.Data)
 	}
 
-	// Wait for the coalesced scan to complete.
+	// Wait for the coalesced scan to complete and record last_auto_rescan metadata.
 	waitUntil(t, 2*time.Second, func() bool {
-		return emby.listCalls.Load() == 1 && !svc.AutoRescanStatusSnapshot().Pending
+		snap := svc.AutoRescanStatusSnapshot()
+		return emby.listCalls.Load() == 1 && !snap.Pending && snap.LastAt != ""
 	}, "coalesced single scan")
 
 	// Wait an extra debounce period to verify no stray duplicate scans fire.
@@ -287,7 +294,7 @@ func TestRefinerAutoRescanMinIntervalPreventsBackToBackScans(t *testing.T) {
 
 	// Once min_interval elapses, the coalesced follow-up scan executes once.
 	waitUntil(t, 2*time.Second, func() bool {
-		return emby.listCalls.Load() == 2 && !svc.AutoRescanStatusSnapshot().Pending
+		return emby.listCalls.Load() == 2 && !svc.AutoRescanStatusSnapshot().Pending && !isRefinerScanning(svc)
 	}, "second auto-rescan after cooldown")
 
 	time.Sleep(80 * time.Millisecond)
@@ -520,7 +527,8 @@ func TestRefinerAutoRescanReschedulesWhenManualScanRunningAndStopsCleanly(t *tes
 	// Release manual scan; rescheduled auto-rescan should then execute as scan #2.
 	close(listGate)
 	waitUntil(t, 2*time.Second, func() bool {
-		return emby.listCalls.Load() == 2 && !svc.AutoRescanStatusSnapshot().Pending
+		snap := svc.AutoRescanStatusSnapshot()
+		return emby.listCalls.Load() == 2 && !snap.Pending && snap.LastAt != ""
 	}, "rescheduled auto-rescan after manual scan")
 
 	// Schedule another scan, then stop before debounce fires -> 0 extra scans.
@@ -645,15 +653,16 @@ func TestRefinerAutoRescanWebhookNonBlockingTrigger(t *testing.T) {
 	}
 	close(detailGate)
 
-	// Fast path upserts item and debounced full scan runs.
+	// Fast path upserts item and debounced full scan runs to completion.
 	waitUntil(t, 2*time.Second, func() bool {
 		it, err := libSvc.store.GetRefinerItem(ctx, "fbz-mv-1")
-		return err == nil && it.Resolution == "2160p" && emby.listCalls.Load() == 1
+		snap := libSvc.AutoRescanStatusSnapshot()
+		return err == nil && it.Resolution == "2160p" && emby.listCalls.Load() == 1 && !snap.Pending && snap.LastReason == "webhook:library.new"
 	}, "webhook fast-path upsert and debounced rescan")
 
 	snap := libSvc.AutoRescanStatusSnapshot()
-	if snap.LastReason != "webhook:library.new" {
-		t.Fatalf("expected last_auto_rescan_reason=webhook:library.new, got %+v", snap)
+	if snap.LastReason != "webhook:library.new" || snap.LastAt == "" {
+		t.Fatalf("expected last_auto_rescan_reason=webhook:library.new with non-empty LastAt, got %+v", snap)
 	}
 }
 

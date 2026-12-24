@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -559,7 +560,7 @@ func (s *stubEmbySeasonScan) ListItems(_ context.Context, q EmbyItemQuery) ([]Em
 	}
 	var out []EmbyMediaItem
 	for _, it := range s.items {
-		if q.ParentID != "" && it.LibraryID != q.ParentID {
+		if q.ParentID != "" && it.LibraryID != q.ParentID && it.SeriesID != q.ParentID {
 			continue
 		}
 		if q.SeriesID != "" && it.SeriesID != q.SeriesID {
@@ -1379,5 +1380,100 @@ func TestRefinerProbeBug5FullBatchRateLimitPauseAndSafeCacheClean(t *testing.T) 
 	fmAfter, _ := svcForce.store.GetRefinerItem(ctx, "fm-1")
 	if fmAfter.Resolution != "2160p" || fmAfter.Score != 100 {
 		t.Fatalf("expected ForceMovie refreshed to 2160p (score 100), got %+v", fmAfter)
+	}
+}
+
+func TestRefinerProbeSeasonSkipsSpecialsAndReachesBeyond30Episodes(t *testing.T) {
+	mgr := openTestDB(t)
+	ctx := context.Background()
+
+	// Build a multi-season series with:
+	// - S00E01 special (ParentIndexNumber=0, 480p in /Specials/) returned FIRST
+	// - 35 episodes in Season 1 (1080p)
+	// - S02E01 at index 36 (2160p HDR, past the old 30-item cap)
+	// - 1 cross-series rogue episode that must be ignored
+	items := make([]EmbyMediaItem, 0, 38)
+	items = append(items,
+		EmbyMediaItem{
+			ID: "ep-rogue", Name: "Rogue S01E01", Type: "Episode", LibraryID: "lib-tv", LibraryName: "国产剧",
+			SeriesID: "other-series", ParentIndexNumber: 1, IndexNumber: 1,
+			Path: "国产剧/Other Show/Season 1/S01E01.720p.mkv",
+			MediaSources: []EmbyMediaSource{{
+				Streams: []EmbyMediaStream{{Type: "Video", Codec: "h264", Width: 1280, Height: 720}},
+			}},
+		},
+		EmbyMediaItem{
+			ID: "ep-s00e01", Name: "OVA 特别篇", Type: "Episode", LibraryID: "lib-tv", LibraryName: "国产剧",
+			SeriesID: "series-long", SeriesName: "庆余年", ParentIndexNumber: 0, IndexNumber: 1,
+			Path: "国产剧/庆余年 (2019)/Specials/S00E01.480p.mkv",
+			MediaSources: []EmbyMediaSource{{
+				Streams: []EmbyMediaStream{{Type: "Video", Codec: "h264", Width: 854, Height: 480}},
+			}},
+		},
+	)
+	for i := 1; i <= 35; i++ {
+		items = append(items, EmbyMediaItem{
+			ID: fmt.Sprintf("ep-s01e%02d", i), Name: fmt.Sprintf("第 %d 集", i), Type: "Episode",
+			LibraryID: "lib-tv", LibraryName: "国产剧", SeriesID: "series-long", SeriesName: "庆余年",
+			ParentIndexNumber: 1, IndexNumber: i,
+			Path: fmt.Sprintf("国产剧/庆余年 (2019)/Season 1/S01E%02d.1080p.mkv", i),
+			MediaSources: []EmbyMediaSource{{
+				Streams: []EmbyMediaStream{{Type: "Video", Codec: "hevc", Width: 1920, Height: 1080}},
+			}},
+		})
+	}
+	items = append(items, EmbyMediaItem{
+		ID: "ep-s02e01", Name: "第 1 集", Type: "Episode", LibraryID: "lib-tv", LibraryName: "国产剧",
+		SeriesID: "series-long", SeriesName: "庆余年", ParentIndexNumber: 2, IndexNumber: 1,
+		Path: "国产剧/庆余年 (2019)/Season 2/S02E01.2160p.DV.mkv",
+		MediaSources: []EmbyMediaSource{{
+			Streams: []EmbyMediaStream{{Type: "Video", Codec: "hevc", Width: 3840, Height: 2160, VideoRange: "DolbyVision"}},
+		}},
+	})
+
+	embyStub := &stubEmbySeasonScan{
+		folders: []EmbyLibrary{{ID: "lib-tv", Name: "国产剧", IsCloudLibrary: true}},
+		items:   items,
+	}
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithEmbyClient(embyStub),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	cfg := DefaultRefinerConfig()
+	itemS0 := RefinerItem{ItemID: "season-s0", Title: "庆余年 · 特别篇", MediaType: "Season", SeriesID: "series-long", SeasonNumber: 0, Resolution: "unknown", SizeBytes: 500_000_000}
+	itemS1 := RefinerItem{ItemID: "season-s1", Title: "庆余年 · S01", MediaType: "Season", SeriesID: "series-long", SeasonNumber: 1, Resolution: "unknown", SizeBytes: 35_000_000_000}
+	itemS2 := RefinerItem{ItemID: "season-s2", Title: "庆余年 · S02", MediaType: "Season", SeriesID: "series-long", SeasonNumber: 2, Resolution: "unknown", SizeBytes: 60_000_000_000}
+	if err := svc.store.UpsertRefinerItems(ctx, []RefinerItem{itemS0, itemS1, itemS2}); err != nil {
+		t.Fatalf("UpsertRefinerItems: %v", err)
+	}
+
+	// 1. Season 1 must NOT be polluted by S00E01 (ParentIndexNumber=0).
+	resS1, err := svc.probeSingleRefinerItem(ctx, itemS1, cfg)
+	if err != nil {
+		t.Fatalf("probeSingleRefinerItem S01: %v", err)
+	}
+	if resS1.Item.Resolution != "1080p" || !strings.Contains(resS1.Item.DirPath, "Season 1") {
+		t.Fatalf("expected S01=1080p in Season 1 dir (not polluted by Specials), got res=%q dir=%q", resS1.Item.Resolution, resS1.Item.DirPath)
+	}
+
+	// 2. Season 2 (after 35 episodes of Season 1) must be reached via paging and resolved to 2160p DoVi.
+	resS2, err := svc.probeSingleRefinerItem(ctx, itemS2, cfg)
+	if err != nil {
+		t.Fatalf("probeSingleRefinerItem S02: %v", err)
+	}
+	if resS2.Item.Resolution != "2160p" || !resS2.Item.HasDoVi || !strings.Contains(resS2.Item.DirPath, "Season 2") {
+		t.Fatalf("expected S02=2160p DoVi in Season 2 dir, got %+v", resS2.Item)
+	}
+
+	// 3. Season 0 (Specials) must match S00E01 (480p), never S01E01.
+	resS0, err := svc.probeSingleRefinerItem(ctx, itemS0, cfg)
+	if err != nil {
+		t.Fatalf("probeSingleRefinerItem S00: %v", err)
+	}
+	if resS0.Item.Resolution != "480p" || !strings.Contains(resS0.Item.DirPath, "Specials") {
+		t.Fatalf("expected S00=480p in Specials dir, got %+v", resS0.Item)
 	}
 }
