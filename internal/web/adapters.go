@@ -63,6 +63,13 @@ type EmbyAnalyticsAdapter struct {
 	usersCacheMu sync.Mutex
 	usersCache   []analytics.EmbyUserBrief
 	usersCacheAt time.Time
+
+	// short-lived R18 library metadata snapshot cache (IDs + directory roots)
+	// used by FilterAdultItems.
+	adultLibMu       sync.Mutex
+	adultLibCached   *adultLibrarySnapshot
+	adultLibCachedAt time.Time
+	adultNowFn       func() time.Time
 }
 
 const embyUsersCacheTTL = 60 * time.Second

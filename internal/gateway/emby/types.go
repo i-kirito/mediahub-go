@@ -62,8 +62,10 @@ type ItemCounts struct {
 
 // VirtualFolder mirrors an entry in GET /Library/VirtualFolders.
 type VirtualFolder struct {
+	ID             string   `json:"Id,omitempty"`
 	Name           string   `json:"Name"`
 	ItemID         string   `json:"ItemId"`
+	GUID           string   `json:"Guid,omitempty"`
 	CollectionType string   `json:"CollectionType"`
 	Locations      []string `json:"Locations"`
 	RefreshStatus  string   `json:"RefreshStatus"`
@@ -230,6 +232,7 @@ type MediaItem struct {
 	Type                  string            `json:"Type"`
 	MediaType             string            `json:"MediaType,omitempty"`
 	ParentID              string            `json:"ParentId,omitempty"`
+	LibraryID             string            `json:"LibraryId,omitempty"`
 	PrimaryImageItemID    string            `json:"PrimaryImageItemId,omitempty"`
 	SeriesID              string            `json:"SeriesId,omitempty"`
 	SeriesName            string            `json:"SeriesName,omitempty"`
@@ -245,6 +248,7 @@ type MediaItem struct {
 	OfficialRating        string            `json:"OfficialRating,omitempty"`
 	IsAdult               bool              `json:"IsAdult,omitempty"`
 	Genres                []string          `json:"Genres,omitempty"`
+	Tags                  []string          `json:"Tags,omitempty"`
 	ProductionLocations   []string          `json:"ProductionLocations,omitempty"`
 	Overview              string            `json:"Overview,omitempty"`
 	Path                  string            `json:"Path,omitempty"`
