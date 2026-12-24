@@ -189,13 +189,13 @@ func (osLocalFileOps) RemoveFile(_ context.Context, path string) error {
 
 // Service implements Core Media Library Ops (gaps, dedupe, and refiner).
 type Service struct {
-	emby               EmbyClient
-	tmdb               TMDBClient
-	cms                CMSClient
-	cloud115           Cloud115Client
-	gapResources       []GapResourceSearcher
-	resourceRouter       *resources.MultiSourceRouter
-	aiyingTransfers      AiyingTransfers
+	emby                   EmbyClient
+	tmdb                   TMDBClient
+	cms                    CMSClient
+	cloud115               Cloud115Client
+	gapResources           []GapResourceSearcher
+	resourceRouter         *resources.MultiSourceRouter
+	aiyingTransfers        AiyingTransfers
 	manualHDHiveTransfer   func(ctx context.Context, slug, title, targetCID, mediaType string, dryRun bool) (map[string]any, error)
 	hhkanMagnetByID        func(ctx context.Context, magnetID string) (string, error)
 	manualShareTransfer    func(ctx context.Context, shareURL, passcode, targetCID, mediaType, title string, dryRun bool) (map[string]any, error)
@@ -203,21 +203,21 @@ type Service struct {
 	transferButtonNotifier func(ctx context.Context, message string, buttons []map[string]string) error
 	adminBaseURL           string
 	markRequestPending     func(context.Context, int64, int) error
-	aiyingTransferMu   sync.Mutex
-	fbz                FBZMissingClient
-	fbzCache           fbzGapCache
-	fbzTMDBMu          sync.Mutex
-	fbzTMDB            map[string]fbzSeriesTMDBEntry
-	autoFill           gapAutoFillWorker
-	gapOffline         GapOfflineSubmitter
-	refinerSearcher    RefinerSearcher
-	refinerTransferer  RefinerTransferer
-	localFiles         LocalFileOps
-	logger             *logx.Logger
-	nowFn              func() time.Time
-	dryRun             bool
-	mediaServerStyle   string
-	mediaServerStyleFn func(context.Context) string
+	aiyingTransferMu       sync.Mutex
+	fbz                    FBZMissingClient
+	fbzCache               fbzGapCache
+	fbzTMDBMu              sync.Mutex
+	fbzTMDB                map[string]fbzSeriesTMDBEntry
+	autoFill               gapAutoFillWorker
+	gapOffline             GapOfflineSubmitter
+	refinerSearcher        RefinerSearcher
+	refinerTransferer      RefinerTransferer
+	localFiles             LocalFileOps
+	logger                 *logx.Logger
+	nowFn                  func() time.Time
+	dryRun                 bool
+	mediaServerStyle       string
+	mediaServerStyleFn     func(context.Context) string
 
 	dbReader *sql.DB
 	dbWriter *sql.DB
@@ -235,8 +235,9 @@ type Service struct {
 	autoRescan refinerAutoRescanState
 
 	// refinerProbe tracks the in-flight 115 native quality probe batch.
-	refinerProbeMu sync.Mutex
-	refinerProbe   refinerProbeState
+	refinerProbeMu    sync.Mutex
+	refinerProbe      refinerProbeState
+	refinerProbeDelay time.Duration // optional override for tests; defaults to 450ms
 
 	// refinerTMDBResolver resolves a keyword to TMDB ID + media type for 4-source wash search.
 	refinerTMDBResolver func(ctx context.Context, keyword string) (tmdbID int, mediaType, title, year string, err error)

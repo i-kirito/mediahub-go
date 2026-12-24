@@ -634,7 +634,7 @@ func buildMovieRefinerItem(detail EmbyMediaItem, cfg RefinerConfig, targetTier i
 		CurrentQuality:   qa.Resolution,
 		TargetQuality:    cfg.TargetQuality,
 		Score:            qa.Score,
-		UpgradeCandidate: qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold,
+		UpgradeCandidate: isRefinerUpgradeCandidate(qa.ResTier, targetTier, qa.Score, cfg.MinScoreThreshold),
 		Status:           "indexed",
 	}
 }
@@ -726,7 +726,7 @@ func (s *Service) buildEpisodeSeasonRefinerItem(ctx context.Context, detail Emby
 		CurrentQuality:   qa.Resolution,
 		TargetQuality:    cfg.TargetQuality,
 		Score:            qa.Score,
-		UpgradeCandidate: qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold,
+		UpgradeCandidate: isRefinerUpgradeCandidate(qa.ResTier, targetTier, qa.Score, cfg.MinScoreThreshold),
 		Status:           "indexed",
 	}
 }
@@ -772,7 +772,7 @@ func aggregateSeasonEpisodes(eps []EmbyMediaItem, seriesID, seriesName, libID, l
 	for _, ep := range eps {
 		qa := analyzeMediaQuality(ep, nil)
 		storageType := resolveRefinerStorageType(qa, fbzNativeActive, isCloudLib)
-		upgradeCand := qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold
+		upgradeCand := isRefinerUpgradeCandidate(qa.ResTier, targetTier, qa.Score, cfg.MinScoreThreshold)
 		tmdbStr := ""
 		if n := parseTMDBIDFromText(qa.FilePath); n > 0 {
 			tmdbStr = strconv.Itoa(n)

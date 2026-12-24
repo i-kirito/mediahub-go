@@ -58,10 +58,46 @@ func probeCacheKeyFor(itemID, filePath string) string {
 	return ""
 }
 
+// RefinerProbeCacheCleanRequest describes a safe, scoped probe cache cleanup action.
+type RefinerProbeCacheCleanRequest struct {
+	Scope   string   `json:"scope"`    // "invalid" (default), "anomaly", "items"
+	ItemIDs []string `json:"item_ids"` // used when scope == "items"
+}
+
+// RefinerProbeCacheCleanResult reports counts of cleaned dirty/cross-matched cache records.
+type RefinerProbeCacheCleanResult struct {
+	Scope                  string `json:"scope"`
+	RemovedInvalid         int64  `json:"removed_invalid"`
+	RemovedCrossMatched    int64  `json:"removed_cross_matched"`
+	RemovedAnomalyCache    int64  `json:"removed_anomaly_cache"`
+	RemovedItems           int64  `json:"removed_items"`
+	RemovedTotal           int64  `json:"removed_total"`
+	ClampedItemScores      int64  `json:"clamped_item_scores"`
+	ResetCrossMatchedItems int64  `json:"reset_cross_matched_items"`
+	RemainingCache         int    `json:"remaining_cache"`
+}
+
+func isUnknownResolution(res string) bool {
+	v := strings.ToLower(strings.TrimSpace(res))
+	return v == "" || v == "unknown" || v == "0x0"
+}
+
+// isValidRefinerProbeCacheEntry returns true only when a persisted probe cache
+// record contains a resolved (non-unknown) resolution and a valid [0, 100] score.
+func isValidRefinerProbeCacheEntry(e RefinerProbeCacheEntry) bool {
+	if isUnknownResolution(e.Resolution) {
+		return false
+	}
+	if e.Score < 0 || e.Score > 100 {
+		return false
+	}
+	return true
+}
+
 // mergeProbeCacheIntoItem fills missing or unknown quality fields on item from a
 // persisted probe cache entry without overriding already-rich Emby/FBZ metadata.
 func mergeProbeCacheIntoItem(item *RefinerItem, cached RefinerProbeCacheEntry, targetTier, minScore int) bool {
-	if item == nil {
+	if item == nil || !isValidRefinerProbeCacheEntry(cached) {
 		return false
 	}
 	origRes := item.Resolution
@@ -75,8 +111,7 @@ func mergeProbeCacheIntoItem(item *RefinerItem, cached RefinerProbeCacheEntry, t
 	origFID := item.Cloud115FileID
 	origCID := item.Cloud115CID
 
-	if (item.Resolution == "" || strings.EqualFold(item.Resolution, "unknown")) &&
-		cached.Resolution != "" && !strings.EqualFold(cached.Resolution, "unknown") {
+	if isUnknownResolution(item.Resolution) && !isUnknownResolution(cached.Resolution) {
 		item.Resolution = cached.Resolution
 		item.CurrentQuality = cached.Resolution
 	}
@@ -86,6 +121,7 @@ func mergeProbeCacheIntoItem(item *RefinerItem, cached RefinerProbeCacheEntry, t
 	if item.AudioCodec == "" && cached.AudioCodec != "" {
 		item.AudioCodec = cached.AudioCodec
 	}
+	// Preserve whole-season SizeBytes whenever already populated.
 	if item.SizeBytes <= 0 && cached.SizeBytes > 0 {
 		item.SizeBytes = cached.SizeBytes
 	}
@@ -106,24 +142,22 @@ func mergeProbeCacheIntoItem(item *RefinerItem, cached RefinerProbeCacheEntry, t
 		item.Cloud115CID = cached.Cloud115CID
 	}
 
-	if item.Score < cached.Score && cached.Score > 0 {
-		item.Score = cached.Score
-	} else {
-		tier := resolutionTier(item.Resolution)
-		if tier == 0 {
-			tier = 1
-		}
-		recomputed := scoreMediaQuality(tier, item.VideoCodec, item.AudioCodec, item.HasHDR, item.HasDoVi, false, false, item.Bitrate)
-		if recomputed > item.Score {
-			item.Score = recomputed
-		}
+	tier := resolutionTier(item.Resolution)
+	if tier == 0 {
+		tier = 1
 	}
+	recomputed := scoreMediaQuality(tier, item.VideoCodec, item.AudioCodec, item.HasHDR, item.HasDoVi, false, false, item.Bitrate)
+	nextScore := clampQualityScore(item.Score)
+	if cachedScore := clampQualityScore(cached.Score); cachedScore > nextScore {
+		nextScore = cachedScore
+	}
+	if recomputed > nextScore {
+		nextScore = recomputed
+	}
+	item.Score = clampQualityScore(nextScore)
+
 	if targetTier > 0 {
-		tier := resolutionTier(item.Resolution)
-		if tier == 0 {
-			tier = 1
-		}
-		item.UpgradeCandidate = tier < targetTier || item.Score < minScore
+		item.UpgradeCandidate = isRefinerUpgradeCandidate(tier, targetTier, item.Score, minScore)
 	}
 
 	return item.Resolution != origRes ||
@@ -209,13 +243,19 @@ func (s *Store) GetRefinerProbeCache(ctx context.Context, itemID, filePath strin
 
 // SaveRefinerProbeCache upserts a persistent probe record so subsequent probes
 // and full-library rescans reuse it until a webhook invalidates the item.
+// Unresolved ("unknown" / empty) entries are never persisted so failed probes
+// cannot permanently lock out future retries.
 func (s *Store) SaveRefinerProbeCache(ctx context.Context, entry RefinerProbeCacheEntry) error {
 	if err := s.EnsureSchema(ctx); err != nil {
 		return err
 	}
+	if isUnknownResolution(entry.Resolution) {
+		return nil
+	}
 	entry.ItemID = strings.TrimSpace(entry.ItemID)
 	entry.FilePath = normalizeSlashPath(entry.FilePath)
 	entry.PathKey = normalizeProbePathKey(entry.FilePath)
+	entry.Score = clampQualityScore(entry.Score)
 	if entry.CacheKey == "" {
 		entry.CacheKey = probeCacheKeyFor(entry.ItemID, entry.FilePath)
 	}
@@ -255,7 +295,7 @@ func (s *Store) SaveRefinerProbeCache(ctx context.Context, entry RefinerProbeCac
 			size_bytes = CASE WHEN excluded.size_bytes > 0 THEN excluded.size_bytes ELSE refiner_probe_cache.size_bytes END,
 			has_hdr = CASE WHEN excluded.has_hdr = 1 THEN 1 ELSE refiner_probe_cache.has_hdr END,
 			has_dovi = CASE WHEN excluded.has_dovi = 1 THEN 1 ELSE refiner_probe_cache.has_dovi END,
-			score = CASE WHEN excluded.score > refiner_probe_cache.score THEN excluded.score ELSE refiner_probe_cache.score END,
+			score = excluded.score,
 			probe_source = CASE WHEN excluded.probe_source <> '' THEN excluded.probe_source ELSE refiner_probe_cache.probe_source END,
 			probed_at = excluded.probed_at
 	`,
@@ -363,8 +403,9 @@ func (s *Store) DeleteRefinerItem(ctx context.Context, itemID string) error {
 	return nil
 }
 
-// LoadRefinerProbeCacheMap loads all persisted probe cache entries indexed by
-// item_id and path_key so ReplaceRefinerItems can preserve probed metadata in O(1).
+// LoadRefinerProbeCacheMap loads all valid persisted probe cache entries indexed by
+// item_id and path_key so ReplaceRefinerItems and batch probe skip dirty rows
+// (unknown resolution or out-of-range score) automatically.
 func (s *Store) LoadRefinerProbeCacheMap(ctx context.Context) (map[string]RefinerProbeCacheEntry, map[string]RefinerProbeCacheEntry, error) {
 	if err := s.EnsureSchema(ctx); err != nil {
 		return nil, nil, err
@@ -375,6 +416,9 @@ func (s *Store) LoadRefinerProbeCacheMap(ctx context.Context) (map[string]Refine
 		s.memMu.RLock()
 		defer s.memMu.RUnlock()
 		for _, e := range s.memProbeCache {
+			if !isValidRefinerProbeCacheEntry(e) {
+				continue
+			}
 			if e.ItemID != "" {
 				byID[e.ItemID] = e
 			}
@@ -411,6 +455,9 @@ func (s *Store) LoadRefinerProbeCacheMap(ctx context.Context) (map[string]Refine
 		}
 		e.HasHDR = hdr == 1
 		e.HasDoVi = dovi == 1
+		if !isValidRefinerProbeCacheEntry(e) {
+			continue
+		}
 		if e.ItemID != "" {
 			byID[e.ItemID] = e
 		}
@@ -421,7 +468,7 @@ func (s *Store) LoadRefinerProbeCacheMap(ctx context.Context) (map[string]Refine
 	return byID, byPath, rows.Err()
 }
 
-// CountRefinerProbeCache returns the total number of cached probe entries.
+// CountRefinerProbeCache returns the number of valid cached probe entries.
 func (s *Store) CountRefinerProbeCache(ctx context.Context) int {
 	if err := s.EnsureSchema(ctx); err != nil {
 		return 0
@@ -429,11 +476,438 @@ func (s *Store) CountRefinerProbeCache(ctx context.Context) int {
 	if !s.hasSQL() {
 		s.memMu.RLock()
 		defer s.memMu.RUnlock()
-		return len(s.memProbeCache)
+		cnt := 0
+		for _, e := range s.memProbeCache {
+			if isValidRefinerProbeCacheEntry(e) {
+				cnt++
+			}
+		}
+		return cnt
 	}
 	var cnt int
-	_ = s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM refiner_probe_cache`).Scan(&cnt)
+	_ = s.reader.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM refiner_probe_cache
+		WHERE LOWER(TRIM(COALESCE(resolution, ''))) NOT IN ('', 'unknown', '0x0')
+		  AND score >= 0 AND score <= 100
+	`).Scan(&cnt)
 	return cnt
+}
+
+// findCrossMatchedCacheKeys identifies cache keys sharing the same non-empty
+// cloud115_file_id or pick_code across >=2 distinct media targets (path_key or cache_key),
+// which indicates historical Bug 1 cross-item mismatch pollution.
+func findCrossMatchedCacheKeys(entries []RefinerProbeCacheEntry) map[string]struct{} {
+	fidTargets := make(map[string]map[string]struct{})
+	pcTargets := make(map[string]map[string]struct{})
+	for _, e := range entries {
+		target := strings.TrimSpace(e.PathKey)
+		if target == "" {
+			target = strings.TrimSpace(e.CacheKey)
+		}
+		if fid := strings.TrimSpace(e.Cloud115FileID); fid != "" {
+			if fidTargets[fid] == nil {
+				fidTargets[fid] = make(map[string]struct{})
+			}
+			fidTargets[fid][target] = struct{}{}
+		}
+		if pc := strings.TrimSpace(e.PickCode); pc != "" {
+			if pcTargets[pc] == nil {
+				pcTargets[pc] = make(map[string]struct{})
+			}
+			pcTargets[pc][target] = struct{}{}
+		}
+	}
+	bad := make(map[string]struct{})
+	for _, e := range entries {
+		if fid := strings.TrimSpace(e.Cloud115FileID); fid != "" && len(fidTargets[fid]) >= 2 {
+			bad[e.CacheKey] = struct{}{}
+			continue
+		}
+		if pc := strings.TrimSpace(e.PickCode); pc != "" && len(pcTargets[pc]) >= 2 {
+			bad[e.CacheKey] = struct{}{}
+		}
+	}
+	return bad
+}
+
+// CountDirtyRefinerProbeCache returns counts of invalid (unknown resolution / out-of-range score)
+// and suspected cross-matched (duplicate 115 file_id/pick_code) cache entries.
+func (s *Store) CountDirtyRefinerProbeCache(ctx context.Context) (invalid int, crossMatched int) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return 0, 0
+	}
+	all, err := s.listAllRefinerProbeCache(ctx)
+	if err != nil {
+		return 0, 0
+	}
+	validEntries := make([]RefinerProbeCacheEntry, 0, len(all))
+	for _, e := range all {
+		if !isValidRefinerProbeCacheEntry(e) {
+			invalid++
+		} else {
+			validEntries = append(validEntries, e)
+		}
+	}
+	crossMatched = len(findCrossMatchedCacheKeys(validEntries))
+	return invalid, crossMatched
+}
+
+func (s *Store) listAllRefinerProbeCache(ctx context.Context) ([]RefinerProbeCacheEntry, error) {
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		out := make([]RefinerProbeCacheEntry, 0, len(s.memProbeCache))
+		for _, e := range s.memProbeCache {
+			out = append(out, e)
+		}
+		return out, nil
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT cache_key, item_id, file_path, path_key,
+		       cloud115_file_id, cloud115_cid, pick_code,
+		       resolution, video_codec, audio_codec,
+		       bitrate, size_bytes, has_hdr, has_dovi, score,
+		       probe_source, probed_at
+		FROM refiner_probe_cache
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RefinerProbeCacheEntry
+	for rows.Next() {
+		var e RefinerProbeCacheEntry
+		var hdr, dovi int
+		if err := rows.Scan(
+			&e.CacheKey, &e.ItemID, &e.FilePath, &e.PathKey,
+			&e.Cloud115FileID, &e.Cloud115CID, &e.PickCode,
+			&e.Resolution, &e.VideoCodec, &e.AudioCodec,
+			&e.Bitrate, &e.SizeBytes, &hdr, &dovi, &e.Score,
+			&e.ProbeSource, &e.ProbedAt,
+		); err != nil {
+			continue
+		}
+		e.HasHDR = hdr == 1
+		e.HasDoVi = dovi == 1
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// PurgeInvalidRefinerProbeCache removes dirty (unknown/illegal-score) and cross-matched
+// probe cache entries and clamps illegal scores in refiner_items without disturbing
+// valid verified records.
+func (s *Store) PurgeInvalidRefinerProbeCache(ctx context.Context) (RefinerProbeCacheCleanResult, error) {
+	return s.CleanRefinerProbeCache(ctx, RefinerProbeCacheCleanRequest{Scope: "invalid"})
+}
+
+// CleanRefinerProbeCache safely removes dirty, cross-matched, or scoped probe cache
+// records without deleting normal verified probe data.
+func (s *Store) CleanRefinerProbeCache(ctx context.Context, req RefinerProbeCacheCleanRequest) (RefinerProbeCacheCleanResult, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return RefinerProbeCacheCleanResult{}, err
+	}
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" {
+		scope = "invalid"
+	}
+	res := RefinerProbeCacheCleanResult{Scope: scope}
+
+	switch scope {
+	case "items":
+		for _, id := range req.ItemIDs {
+			trimmed := strings.TrimSpace(id)
+			if trimmed == "" {
+				continue
+			}
+			n, err := s.InvalidateRefinerProbeCache(ctx, trimmed)
+			if err != nil {
+				return res, err
+			}
+			res.RemovedItems += n
+		}
+		res.RemovedTotal = res.RemovedItems
+		res.RemainingCache = s.CountRefinerProbeCache(ctx)
+		return res, nil
+	case "invalid", "anomaly":
+	default:
+		return res, fmt.Errorf("%w: unsupported cache clean scope %q", ErrInvalidArgument, scope)
+	}
+
+	allCache, err := s.listAllRefinerProbeCache(ctx)
+	if err != nil {
+		return res, err
+	}
+	invalidKeys := make([]string, 0)
+	validCache := make([]RefinerProbeCacheEntry, 0, len(allCache))
+	for _, e := range allCache {
+		if !isValidRefinerProbeCacheEntry(e) {
+			invalidKeys = append(invalidKeys, e.CacheKey)
+		} else {
+			validCache = append(validCache, e)
+		}
+	}
+	crossKeySet := findCrossMatchedCacheKeys(validCache)
+	crossKeys := make([]string, 0, len(crossKeySet))
+	for k := range crossKeySet {
+		crossKeys = append(crossKeys, k)
+	}
+
+	deleteCacheKeys := func(keys []string) (int64, error) {
+		if len(keys) == 0 {
+			return 0, nil
+		}
+		if !s.hasSQL() {
+			s.memMu.Lock()
+			defer s.memMu.Unlock()
+			var removed int64
+			for _, k := range keys {
+				if _, ok := s.memProbeCache[k]; ok {
+					delete(s.memProbeCache, k)
+					removed++
+				}
+			}
+			return removed, nil
+		}
+		var removed int64
+		const chunkSize = 200
+		for start := 0; start < len(keys); start += chunkSize {
+			end := start + chunkSize
+			if end > len(keys) {
+				end = len(keys)
+			}
+			chunk := keys[start:end]
+			ph := strings.Repeat("?,", len(chunk))
+			ph = ph[:len(ph)-1]
+			args := make([]any, len(chunk))
+			for i, k := range chunk {
+				args[i] = k
+			}
+			execRes, err := s.writer.ExecContext(ctx, `DELETE FROM refiner_probe_cache WHERE cache_key IN (`+ph+`)`, args...)
+			if err != nil {
+				return removed, fmt.Errorf("delete dirty refiner_probe_cache: %w", err)
+			}
+			if n, err := execRes.RowsAffected(); err == nil {
+				removed += n
+			}
+		}
+		return removed, nil
+	}
+
+	if n, err := deleteCacheKeys(invalidKeys); err != nil {
+		return res, err
+	} else {
+		res.RemovedInvalid = n
+	}
+	if n, err := deleteCacheKeys(crossKeys); err != nil {
+		return res, err
+	} else {
+		res.RemovedCrossMatched = n
+	}
+
+	// Clamp legacy out-of-range item scores (>100 or <0) and reset cross-matched
+	// refiner_items sharing the same non-empty cloud115_file_id across distinct items.
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		fidToTargets := make(map[string]map[string]struct{})
+		for _, it := range s.memRefinerItems {
+			if fid := strings.TrimSpace(it.Cloud115FileID); fid != "" {
+				pk := firstNonEmpty(normalizeProbePathKey(it.FilePath), it.ItemID)
+				if fidToTargets[fid] == nil {
+					fidToTargets[fid] = make(map[string]struct{})
+				}
+				fidToTargets[fid][pk] = struct{}{}
+			}
+		}
+		var crossItemIDs []string
+		for id, it := range s.memRefinerItems {
+			modified := false
+			if clamped := clampQualityScore(it.Score); clamped != it.Score {
+				it.Score = clamped
+				res.ClampedItemScores++
+				modified = true
+			}
+			if fid := strings.TrimSpace(it.Cloud115FileID); fid != "" && len(fidToTargets[fid]) >= 2 {
+				it.Cloud115FileID = ""
+				it.Cloud115CID = ""
+				it.Resolution = "unknown"
+				it.CurrentQuality = "unknown"
+				it.VideoCodec = ""
+				it.Bitrate = 0
+				it.HasHDR = false
+				it.HasDoVi = false
+				if !strings.EqualFold(it.MediaType, "Season") {
+					it.SizeBytes = 0
+				}
+				it.Score = 25
+				it.UpgradeCandidate = true
+				res.ResetCrossMatchedItems++
+				crossItemIDs = append(crossItemIDs, id)
+				modified = true
+			}
+			if modified {
+				s.memRefinerItems[id] = it
+			}
+		}
+		if scope == "anomaly" {
+			anomalyIDs := make(map[string]struct{})
+			anomalyPKs := make(map[string]struct{})
+			for _, it := range s.memRefinerItems {
+				if refinerItemIsAnomaly(it) {
+					anomalyIDs[strings.TrimSpace(it.ItemID)] = struct{}{}
+					if pk := normalizeProbePathKey(it.FilePath); pk != "" {
+						anomalyPKs[pk] = struct{}{}
+					}
+				}
+			}
+			for k, e := range s.memProbeCache {
+				_, idHit := anomalyIDs[strings.TrimSpace(e.ItemID)]
+				_, pkHit := anomalyPKs[strings.TrimSpace(e.PathKey)]
+				if idHit || pkHit {
+					delete(s.memProbeCache, k)
+					res.RemovedAnomalyCache++
+				}
+			}
+		}
+		s.memMu.Unlock()
+		for _, id := range crossItemIDs {
+			_, _ = s.InvalidateRefinerProbeCache(ctx, id)
+		}
+		if res.ClampedItemScores > 0 || res.ResetCrossMatchedItems > 0 {
+			s.invalidateRefinerCache()
+		}
+	} else {
+		if r1, err := s.writer.ExecContext(ctx, `UPDATE refiner_items SET score = 100 WHERE score > 100`); err == nil {
+			if n, _ := r1.RowsAffected(); n > 0 {
+				res.ClampedItemScores += n
+			}
+		}
+		if r2, err := s.writer.ExecContext(ctx, `UPDATE refiner_items SET score = 0 WHERE score < 0`); err == nil {
+			if n, _ := r2.RowsAffected(); n > 0 {
+				res.ClampedItemScores += n
+			}
+		}
+
+		// Find distinct refiner_items polluted by the exact same cloud115_file_id.
+		dupRows, err := s.reader.QueryContext(ctx, `
+			SELECT item_id, media_type, file_path, cloud115_file_id
+			FROM refiner_items
+			WHERE TRIM(COALESCE(cloud115_file_id, '')) <> ''
+			  AND cloud115_file_id IN (
+				SELECT cloud115_file_id FROM refiner_items
+				WHERE TRIM(COALESCE(cloud115_file_id, '')) <> ''
+				GROUP BY cloud115_file_id
+				HAVING COUNT(DISTINCT item_id) >= 2
+			  )
+		`)
+		if err == nil {
+			type dupRow struct {
+				itemID    string
+				mediaType string
+				filePath  string
+				fileID    string
+			}
+			var candidates []dupRow
+			fidTargets := make(map[string]map[string]struct{})
+			for dupRows.Next() {
+				var dr dupRow
+				if scanErr := dupRows.Scan(&dr.itemID, &dr.mediaType, &dr.filePath, &dr.fileID); scanErr == nil {
+					candidates = append(candidates, dr)
+					pk := firstNonEmpty(normalizeProbePathKey(dr.filePath), dr.itemID)
+					if fidTargets[dr.fileID] == nil {
+						fidTargets[dr.fileID] = make(map[string]struct{})
+					}
+					fidTargets[dr.fileID][pk] = struct{}{}
+				}
+			}
+			dupRows.Close()
+			for _, dr := range candidates {
+				if len(fidTargets[dr.fileID]) < 2 {
+					continue
+				}
+				var updErr error
+				if strings.EqualFold(dr.mediaType, "Season") {
+					_, updErr = s.writer.ExecContext(ctx, `
+						UPDATE refiner_items
+						SET cloud115_file_id = '', cloud115_cid = '',
+						    resolution = 'unknown', current_quality = 'unknown',
+						    video_codec = '', bitrate = 0, has_hdr = 0, has_dovi = 0,
+						    score = 25, upgrade_candidate = 1
+						WHERE item_id = ?
+					`, dr.itemID)
+				} else {
+					_, updErr = s.writer.ExecContext(ctx, `
+						UPDATE refiner_items
+						SET cloud115_file_id = '', cloud115_cid = '',
+						    resolution = 'unknown', current_quality = 'unknown',
+						    video_codec = '', bitrate = 0, size_bytes = 0, has_hdr = 0, has_dovi = 0,
+						    score = 25, upgrade_candidate = 1
+						WHERE item_id = ?
+					`, dr.itemID)
+				}
+				if updErr == nil {
+					res.ResetCrossMatchedItems++
+					_, _ = s.InvalidateRefinerProbeCache(ctx, dr.itemID, dr.filePath)
+				}
+			}
+		}
+
+		if scope == "anomaly" {
+			anomRes, err := s.writer.ExecContext(ctx, `
+				DELETE FROM refiner_probe_cache
+				WHERE item_id IN (SELECT item_id FROM refiner_items WHERE `+refinerAnomalySQL+`)
+			`)
+			if err == nil {
+				if n, _ := anomRes.RowsAffected(); n > 0 {
+					res.RemovedAnomalyCache += n
+				}
+			}
+			// Also remove cache entries keyed by normalized path_key for anomaly items
+			// (e.g. items whose Emby/FBZ item_id changed after .strm -> .mkv migration).
+			if fpRows, fErr := s.reader.QueryContext(ctx, `SELECT file_path FROM refiner_items WHERE `+refinerAnomalySQL); fErr == nil {
+				var pks []string
+				seenPK := make(map[string]struct{})
+				for fpRows.Next() {
+					var fp string
+					if fpRows.Scan(&fp) == nil {
+						if pk := normalizeProbePathKey(fp); pk != "" {
+							if _, dup := seenPK[pk]; !dup {
+								seenPK[pk] = struct{}{}
+								pks = append(pks, pk)
+							}
+						}
+					}
+				}
+				fpRows.Close()
+				const chunkSize = 200
+				for start := 0; start < len(pks); start += chunkSize {
+					end := start + chunkSize
+					if end > len(pks) {
+						end = len(pks)
+					}
+					chunk := pks[start:end]
+					ph := strings.Repeat("?,", len(chunk))
+					ph = ph[:len(ph)-1]
+					args := make([]any, len(chunk))
+					for i, pk := range chunk {
+						args[i] = pk
+					}
+					if pkRes, pkErr := s.writer.ExecContext(ctx, `DELETE FROM refiner_probe_cache WHERE path_key IN (`+ph+`)`, args...); pkErr == nil {
+						if n, _ := pkRes.RowsAffected(); n > 0 {
+							res.RemovedAnomalyCache += n
+						}
+					}
+				}
+			}
+		}
+		if res.ClampedItemScores > 0 || res.ResetCrossMatchedItems > 0 {
+			s.invalidateRefinerCache()
+		}
+	}
+
+	res.RemovedTotal = res.RemovedInvalid + res.RemovedCrossMatched + res.RemovedAnomalyCache + res.RemovedItems
+	res.RemainingCache = s.CountRefinerProbeCache(ctx)
+	return res, nil
 }
 
 // HandleRefinerWebhookEvent invalidates persisted probe cache records when a

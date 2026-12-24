@@ -29,9 +29,15 @@
       {% set refine_tab = 'items' %}
       {% include 'refine_tabs.html' %}
       <button id="btnNativeProbe" type="button" onclick="toggleNativeProbe()"
-              class="ra-head-btn" title="通过 115 原生视频接口与媒体库详情补全未探测条目的真实分辨率/编码/体积">
+              class="ra-head-btn" title="通过 115 原生视频接口与媒体库详情全量补全未探测异常条目的真实分辨率/编码/体积">
         <i id="btnNativeProbeIcon" class="fa-solid fa-satellite-dish text-emerald-500 text-xs"></i>
         <span id="btnNativeProbeLabel">115 原生探测</span>
+      </button>
+      <button id="btnProbeMaintenance" type="button" onclick="openProbeMaintenanceModal()"
+              class="ra-head-btn" title="安全清理无效/越界/串片探测缓存，或强制重探全部异常条目">
+        <i class="fa-solid fa-broom text-amber-500 text-xs"></i>
+        <span class="hidden sm:inline">探测维护</span>
+        <span id="btnProbeDirtyBadge" class="hidden ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300">0</span>
       </button>
       <button id="btnReScan" type="button" onclick="ScanManager.start()"
               class="ra-head-btn ra-head-btn--primary" title="从媒体服务器全量同步最新条目与真实画质">
@@ -45,14 +51,14 @@
   <!-- 扫描进度条容器（由 ScanManager 控制显隐） -->
   <div id="scan-progress" class="hidden"></div>
 
-  <!-- 115 原生探测进度条 -->
+  <!-- 115 原生探测进度条（支持全量进度展示与限流自动暂停恢复） -->
   <div id="probe-progress" class="hidden apple-card px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
     <div class="flex items-center gap-2.5 min-w-0 flex-1">
-      <span class="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-        <i class="fa-solid fa-satellite-dish fa-pulse text-xs"></i>
+      <span id="probe-progress-icon-wrap" class="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+        <i id="probe-progress-icon" class="fa-solid fa-satellite-dish fa-pulse text-xs"></i>
       </span>
       <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-2 text-xs font-extrabold text-gray-900 dark:text-white">
+        <div class="flex items-center gap-2 text-xs font-extrabold text-gray-900 dark:text-white flex-wrap">
           <span id="probe-progress-title">正在通过 115 原生接口补全画质...</span>
           <span id="probe-progress-count" class="font-mono text-emerald-600 dark:text-emerald-400">0/0</span>
         </div>
@@ -62,9 +68,17 @@
         <p id="probe-progress-detail" class="text-[11px] text-gray-500 dark:text-gray-400 mt-1 truncate"></p>
       </div>
     </div>
-    <button type="button" onclick="stopNativeProbe()" class="ra-act-btn ra-act-btn--slate shrink-0">
-      <i class="fa-solid fa-stop text-[10px]"></i><span>停止探测</span>
-    </button>
+    <div class="flex items-center gap-2 shrink-0">
+      <button id="btnProbeResume" type="button" onclick="startNativeProbe({ all: true, only_anomaly: true, clean_dirty_cache: true })" class="hidden ra-act-btn ra-act-btn--emerald shrink-0">
+        <i class="fa-solid fa-play text-[10px]"></i><span>继续探测剩余</span>
+      </button>
+      <button id="btnProbeStop" type="button" onclick="stopNativeProbe()" class="ra-act-btn ra-act-btn--slate shrink-0">
+        <i class="fa-solid fa-stop text-[10px]"></i><span>停止探测</span>
+      </button>
+      <button id="btnProbeDismiss" type="button" onclick="dismissProbeBanner()" class="hidden ra-act-btn ra-act-btn--slate shrink-0" title="关闭提示">
+        <i class="fa-solid fa-xmark text-[10px]"></i>
+      </button>
+    </div>
   </div>
 
   <!-- 2. 5 列可点击 Bento 指标速览卡（基于独立容器自适应） -->
@@ -343,6 +357,8 @@
   let _providerReasons = {};
   let _probePollTimer = null;
   let _isProbing = false;
+  let _probeBannerDismissed = false;
+  let _lastProbeStatus = null;
   let _viewMode = (function() {
     try { return localStorage.getItem('mh_refine_view') === 'list' ? 'list' : 'card'; } catch (e) { return 'card'; }
   })();
@@ -623,7 +639,7 @@
   }
 
   function extractItemMeta(item) {
-    const score = Number(item.quality_score || 0);
+    const score = Math.min(100, Math.max(0, Number(item.quality_score || 0)));
     const sm = scoreInfo(score);
     const safeName = escapeHtml(item.name || '未命名');
     const mt = String(item.media_type || '').toLowerCase();
@@ -830,7 +846,11 @@
       btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin text-[10px]"></i><span>探测中</span>';
     }
     try {
-      const resp = await fetch(`/api/refiner/items/${encodeURIComponent(item.emby_id)}/probe`, { method: 'POST' });
+      const resp = await fetch(`/api/refiner/items/${encodeURIComponent(item.emby_id)}/probe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: Boolean(item.is_anomaly) }),
+      });
       const json = await parseJsonResp(resp);
       if (resp.ok && json.status === 'success') {
         const d = json.data || {};
@@ -841,7 +861,7 @@
           showToast('success', '115 原生探测完成（已持久缓存）', json.message || `${d.resolution || ''} · ${d.quality_score || 0} 分`);
           loadItems();
         } else {
-          showToast('info', '已记录探测缓存', json.message || '当前未获取到更详细画质，Webhook 变更前不会重复探测');
+          showToast('info', '暂未获取到更详细画质', json.message || '未命中有效画质，未写入永久缓存，稍后可重试探测');
         }
       } else {
         showToast('error', '探测失败', json.message || resp.statusText);
@@ -856,29 +876,86 @@
     }
   }
 
+  function dismissProbeBanner() {
+    _probeBannerDismissed = true;
+    document.getElementById('probe-progress')?.classList.add('hidden');
+  }
+
   function updateProbeUI(st) {
+    _lastProbeStatus = st || null;
     const box = document.getElementById('probe-progress');
     const label = document.getElementById('btnNativeProbeLabel');
     const icon = document.getElementById('btnNativeProbeIcon');
+    const dirtyBadge = document.getElementById('btnProbeDirtyBadge');
+    const dirtyCount = Number(st?.dirty_cache_count || 0);
+    if (dirtyBadge) {
+      dirtyBadge.textContent = formatCount(dirtyCount);
+      dirtyBadge.classList.toggle('hidden', dirtyCount <= 0);
+    }
+
     const running = Boolean(st && st.is_probing);
+    const paused = Boolean(st && !running && st.paused);
     _isProbing = running;
+    if (running) _probeBannerDismissed = false;
     if (label) label.textContent = running ? `探测中 ${st.processed || 0}/${st.total || 0}` : '115 原生探测';
     if (icon) icon.className = running ? 'fa-solid fa-circle-notch fa-spin text-emerald-500 text-xs' : 'fa-solid fa-satellite-dish text-emerald-500 text-xs';
     if (!box) return;
-    if (!running) {
+
+    const iconWrap = document.getElementById('probe-progress-icon-wrap');
+    const progIcon = document.getElementById('probe-progress-icon');
+    const titleEl = document.getElementById('probe-progress-title');
+    const cnt = document.getElementById('probe-progress-count');
+    const bar = document.getElementById('probe-progress-bar');
+    const detail = document.getElementById('probe-progress-detail');
+    const btnResume = document.getElementById('btnProbeResume');
+    const btnStop = document.getElementById('btnProbeStop');
+    const btnDismiss = document.getElementById('btnProbeDismiss');
+
+    if (!running && (!paused || _probeBannerDismissed)) {
       box.classList.add('hidden');
       return;
     }
     box.classList.remove('hidden');
+
     const pct = Math.max(2, Math.min(100, Number(st.progress || 0)));
-    const bar = document.getElementById('probe-progress-bar');
-    if (bar) bar.style.width = pct + '%';
-    const cnt = document.getElementById('probe-progress-count');
-    if (cnt) cnt.textContent = `${st.processed || 0}/${st.total || 0}（已更新 ${st.updated || 0}）`;
-    const detail = document.getElementById('probe-progress-detail');
-    if (detail) {
-      detail.textContent = st.last_item ? `当前探测：${st.last_item}` : '正在按 115 防风控节奏逐条补全画质...';
+    if (bar) {
+      bar.style.width = pct + '%';
+      bar.className = paused
+        ? 'h-full bg-amber-500 rounded-full transition-all duration-300'
+        : 'h-full bg-emerald-500 rounded-full transition-all duration-300';
     }
+    if (iconWrap) {
+      iconWrap.className = paused
+        ? 'w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0'
+        : 'w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0';
+    }
+    if (progIcon) {
+      progIcon.className = paused
+        ? 'fa-solid fa-circle-pause text-xs'
+        : 'fa-solid fa-satellite-dish fa-pulse text-xs';
+    }
+    if (titleEl) {
+      titleEl.textContent = paused
+        ? '115 防风控保护已自动暂停探测'
+        : (st.force_reprobe ? '正在强制重探异常条目画质...' : '正在通过 115 原生接口全量补全异常画质...');
+    }
+    if (cnt) {
+      cnt.className = paused
+        ? 'font-mono text-amber-600 dark:text-amber-400'
+        : 'font-mono text-emerald-600 dark:text-emerald-400';
+      const extra = `已更新 ${st.updated || 0} · 跳过 ${st.skipped || 0}${st.failed ? ` · 失败 ${st.failed}` : ''}`;
+      cnt.textContent = `${st.processed || 0}/${st.total || 0}（${extra}）`;
+    }
+    if (detail) {
+      if (paused) {
+        detail.textContent = st.pause_reason || st.last_error || `已自动暂停，剩余 ${st.remaining || 0} 条可稍后点击继续`;
+      } else {
+        detail.textContent = st.last_item ? `当前探测：${st.last_item}` : '正在按 115 防风控节奏逐条补全画质...';
+      }
+    }
+    btnResume?.classList.toggle('hidden', !paused);
+    btnStop?.classList.toggle('hidden', !running);
+    btnDismiss?.classList.toggle('hidden', !paused);
   }
 
   async function pollNativeProbeStatus(silentInit) {
@@ -893,13 +970,51 @@
         clearTimeout(_probePollTimer);
         _probePollTimer = setTimeout(() => pollNativeProbeStatus(false), 2000);
       } else if (wasRunning && !silentInit) {
-        const msg = st.last_error
-          ? `本批结束（更新 ${st.updated || 0} / 失败 ${st.failed || 0}）：${st.last_error}`
-          : `本批探测完成：共处理 ${st.processed || 0} 条，成功补全 ${st.updated || 0} 条`;
-        showToast(st.last_error ? 'warning' : 'success', '115 原生探测结束', msg);
+        const msg = st.paused
+          ? (st.pause_reason || st.last_error || `已触发防风控暂停（已处理 ${st.processed || 0}/${st.total || 0}，更新 ${st.updated || 0}）`)
+          : (st.last_error
+            ? `本批结束（更新 ${st.updated || 0} / 失败 ${st.failed || 0}）：${st.last_error}`
+            : `全量探测完成：共处理 ${st.processed || 0} 条，成功补全 ${st.updated || 0} 条`);
+        showToast(st.paused || st.last_error ? 'warning' : 'success', st.paused ? '115 探测已自动暂停' : '115 原生探测结束', msg);
         loadItems();
       }
     } catch (e) {}
+  }
+
+  async function startNativeProbe(options = {}) {
+    try {
+      const payload = {
+        all: options.all !== false,
+        only_anomaly: options.only_anomaly !== false,
+        force_reprobe: Boolean(options.force_reprobe),
+        clean_dirty_cache: options.clean_dirty_cache !== false,
+      };
+      if (Number(options.limit || 0) > 0) {
+        payload.limit = Number(options.limit);
+        payload.all = false;
+      }
+      const resp = await fetch('/api/refiner/probe/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await parseJsonResp(resp);
+      if (resp.ok && json.status === 'success') {
+        _probeBannerDismissed = false;
+        showToast('success', '已启动 115 原生探测', json.message || '正在后台全量补全异常未探测条目的画质信息');
+        if (json.data?.is_probing) {
+          _isProbing = true;
+          pollNativeProbeStatus(false);
+        } else {
+          pollNativeProbeStatus(true);
+          loadItems();
+        }
+      } else {
+        showToast('warning', '无法启动探测', json.message || resp.statusText);
+      }
+    } catch (e) {
+      showToast('error', '启动探测失败', e.message);
+    }
   }
 
   async function toggleNativeProbe() {
@@ -907,24 +1022,101 @@
       await stopNativeProbe();
       return;
     }
+    await startNativeProbe({ all: true, only_anomaly: true, clean_dirty_cache: true });
+  }
+
+  async function openProbeMaintenanceModal() {
+    let st = _lastProbeStatus || {};
     try {
-      const resp = await fetch('/api/refiner/probe/start', {
+      const resp = await fetch('/api/refiner/probe/status?_t=' + Date.now(), { cache: 'no-store' });
+      if (resp.ok) {
+        const json = await parseJsonResp(resp);
+        st = json.data || st;
+        updateProbeUI(st);
+      }
+    } catch (e) {}
+
+    const cachedCount = Number(st.cached_count || 0);
+    const invalidCount = Number(st.invalid_cache_count || 0);
+    const crossCount = Number(st.cross_matched_count || 0);
+
+    const bodyHtml = `
+      <div class="space-y-4">
+        <div class="grid grid-cols-3 gap-2.5">
+          <div class="rf-modal-subcard text-center">
+            <div class="text-[11px] font-bold text-gray-500 dark:text-gray-400">有效持久缓存</div>
+            <div class="text-lg font-black font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">${formatCount(cachedCount)}</div>
+          </div>
+          <div class="rf-modal-subcard text-center">
+            <div class="text-[11px] font-bold text-gray-500 dark:text-gray-400">无效/越界缓存</div>
+            <div class="text-lg font-black font-mono text-amber-600 dark:text-amber-400 mt-0.5">${formatCount(invalidCount)}</div>
+          </div>
+          <div class="rf-modal-subcard text-center">
+            <div class="text-[11px] font-bold text-gray-500 dark:text-gray-400">疑似串片缓存</div>
+            <div class="text-lg font-black font-mono text-rose-600 dark:text-rose-400 mt-0.5">${formatCount(crossCount)}</div>
+          </div>
+        </div>
+
+        <div class="rf-modal-section space-y-2.5">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <div class="text-xs font-extrabold text-gray-900 dark:text-white">安全清理历史脏缓存与疑似串片记录</div>
+              <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">仅清理无分辨率（unknown）、评分越界（&gt;100）及多个条目重复绑定同一 115 文件 ID 的错配记录，同时修正越界评分，绝不删除正常已验证缓存。</p>
+            </div>
+            <button type="button" id="btnRunCleanInvalidCache" onclick="runProbeCacheClean('invalid')" class="ra-act-btn ra-act-btn--amber shrink-0">
+              <i class="fa-solid fa-broom text-[10px]"></i><span>安全清理</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="rf-modal-section space-y-3">
+          <div>
+            <div class="text-xs font-extrabold text-gray-900 dark:text-white">全量异常探测与强制重探</div>
+            <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">自动分页覆盖全部未探测异常条目，严格遵守 115 防风控限速与熔断保护，遇限流自动暂停并保留续探入口。</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="closeUniversalModal(); startNativeProbe({ all: true, only_anomaly: true, clean_dirty_cache: true })" class="ra-act-btn ra-act-btn--emerald">
+              <i class="fa-solid fa-satellite-dish text-[10px]"></i><span>一键探测全部异常</span>
+            </button>
+            <button type="button" onclick="closeUniversalModal(); startNativeProbe({ all: true, only_anomaly: true, force_reprobe: true, clean_dirty_cache: true })" class="ra-act-btn ra-act-btn--violet">
+              <i class="fa-solid fa-rotate text-[10px]"></i><span>忽略缓存强制重探异常</span>
+            </button>
+          </div>
+        </div>
+      </div>`;
+
+    openUniversalModal('<i class="fa-solid fa-broom text-amber-500"></i><span>115 探测缓存维护与批量重探</span>', bodyHtml, '');
+  }
+
+  async function runProbeCacheClean(scope) {
+    const btn = document.getElementById('btnRunCleanInvalidCache');
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin text-[10px]"></i><span>清理中</span>';
+    }
+    try {
+      const resp = await fetch('/api/refiner/probe/cache/clean', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ limit: 100 }),
+        body: JSON.stringify({ scope: scope || 'invalid' }),
       });
       const json = await parseJsonResp(resp);
       if (resp.ok && json.status === 'success') {
-        showToast('success', '已启动 115 原生探测', json.message || '正在后台补全异常未探测条目的画质信息');
-        if (json.data?.is_probing) {
-          _isProbing = true;
-          pollNativeProbeStatus(false);
-        }
+        showToast('success', '探测缓存已安全清理', json.message || '清理完成');
+        closeUniversalModal();
+        pollNativeProbeStatus(true);
+        loadItems();
       } else {
-        showToast('warning', '无法启动探测', json.message || resp.statusText);
+        showToast('warning', '清理失败', json.message || resp.statusText);
       }
     } catch (e) {
-      showToast('error', '启动探测失败', e.message);
+      showToast('error', '清理请求失败', e.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = orig;
+      }
     }
   }
 

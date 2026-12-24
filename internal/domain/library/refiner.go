@@ -419,7 +419,7 @@ func (s *Service) syncRefinerItemsFromEmbyEx(ctx context.Context, excludedOverri
 						storageType = StorageUnknown
 					}
 				}
-				upgradeCand := qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold
+				upgradeCand := isRefinerUpgradeCandidate(qa.ResTier, targetTier, qa.Score, cfg.MinScoreThreshold)
 
 				// TV Episodes are ALWAYS aggregated into whole-season (MediaType="Season") entries
 				// so washing operates strictly at the season level rather than per individual episode.
