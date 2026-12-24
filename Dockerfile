@@ -35,6 +35,9 @@ COPY frontend/templates/ /app/templates/
 COPY frontend/static/ /app/static/
 COPY frontend/CHANGELOG.md /app/CHANGELOG.md
 
+ARG VERSION=2.1.8
+ARG CHANGELOG_B64=""
+
 LABEL io.mediahub.version="${VERSION}" \
       io.mediahub.changelog_b64="${CHANGELOG_B64}"
 
