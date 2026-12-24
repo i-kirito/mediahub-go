@@ -796,3 +796,66 @@ func TestBotPasswordChangeCleansUpEphemeralSessionAfterTokenUse(t *testing.T) {
 		t.Fatalf("unexpected call order on failure: got %v want %v", tracked.events, want)
 	}
 }
+
+func TestBotWebhookFailsClosedWhenTokenEmpty(t *testing.T) {
+	svc, _, _, _, _ := newBotTestEnv(t, map[string]any{"webhook_token": ""})
+	body, _ := json.Marshal(botTestUpdate(1, 40001, 40001, "private", "carol", "/help"))
+	req := httptest.NewRequest(http.MethodPost, "/api/bot/webhook", strings.NewReader(string(body)))
+	rec := httptest.NewRecorder()
+	svc.HandleBotWebhook(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when webhook_token is empty, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBotUpdateLockKeyAndLockCleanupAndStateTTL(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	svc := NewService(WithClock(func() time.Time { return now }))
+
+	// CallbackQuery with nil From must not panic.
+	if got := botUpdateLockKey(telegram.Update{CallbackQuery: &telegram.CallbackQuery{ID: "cb1"}}); got != "default" {
+		t.Fatalf("expected default key for nil callback From, got %q", got)
+	}
+	// CallbackQuery and Message from same user must share identical lock key.
+	cbKey := botUpdateLockKey(telegram.Update{CallbackQuery: &telegram.CallbackQuery{From: &telegram.IncomingUser{ID: 777}}})
+	msgKey := botUpdateLockKey(telegram.Update{Message: &telegram.IncomingMessage{From: &telegram.IncomingUser{ID: 777}}})
+	if cbKey != "u:777" || cbKey != msgKey {
+		t.Fatalf("expected unified u:777 key, got cb=%q msg=%q", cbKey, msgKey)
+	}
+
+	// Ref-counted per-user locks must clean up completely after all holders unlock.
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			unlock := svc.lockBotUser(fmt.Sprintf("u:%d", id%4))
+			defer unlock()
+			unlock() // idempotent double-unlock must be safe
+		}(i)
+	}
+	wg.Wait()
+	svc.botUserLocksMu.Lock()
+	remainingLocks := len(svc.botUserLocks)
+	svc.botUserLocksMu.Unlock()
+	if remainingLocks != 0 {
+		t.Fatalf("expected 0 leaked botUserLocks entries, got %d", remainingLocks)
+	}
+
+	// getBotState must return a copy and respect botStateTTL.
+	svc.setBotState("u-1", "register_name", map[string]any{"code": "ABC"})
+	st, data := svc.getBotState("u-1")
+	if st != "register_name" || data["code"] != "ABC" {
+		t.Fatalf("unexpected state: %q %+v", st, data)
+	}
+	data["code"] = "MUTATED"
+	_, data2 := svc.getBotState("u-1")
+	if data2["code"] != "ABC" {
+		t.Fatalf("getBotState leaked internal map reference")
+	}
+
+	now = now.Add(botStateTTL + time.Minute)
+	if stExpired, _ := svc.getBotState("u-1"); stExpired != "" {
+		t.Fatalf("expected expired state to be pruned, got %q", stExpired)
+	}
+}

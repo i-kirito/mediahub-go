@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const state = { status: null, files: [], series: [], selected: '', jobs: [], timer: null, qr: { token: '', timer: null } };
+  const state = { status: null, files: [], series: [], selected: '', jobs: [], timer: null, qr: { token: '', timer: null, objectUrl: '', gen: 0 } };
 
   const esc = value => String(value ?? '').replace(/[&<>'"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
   const fmt = bytes => {
@@ -277,7 +277,12 @@
   };
 
   function q115QrStop() {
+    state.qr.gen += 1;
     if (state.qr.timer) { clearInterval(state.qr.timer); state.qr.timer = null; }
+    if (state.qr.objectUrl) {
+      URL.revokeObjectURL(state.qr.objectUrl);
+      state.qr.objectUrl = '';
+    }
     state.qr.token = '';
   }
 
@@ -306,6 +311,7 @@
 
   window.q115QrStart = async function () {
     q115QrStop();
+    const runGen = state.qr.gen;
     const imageBox = document.getElementById('q115-qr-image-box');
     const refresh = document.getElementById('q115-qr-refresh');
     imageBox.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-sky-500 text-2xl"></i>';
@@ -313,14 +319,20 @@
     q115QrStatus('正在获取二维码…');
     try {
       const data = await api('/qr', { method: 'POST' });
+      if (runGen !== state.qr.gen) return;
       state.qr.token = data.token;
       const response = await fetch(`/api/plugins/quark115/qr/${encodeURIComponent(data.token)}/image`, { credentials: 'same-origin' });
+      if (runGen !== state.qr.gen) return;
       if (!response.ok) throw new Error(`二维码加载失败 HTTP ${response.status}`);
       const blob = await response.blob();
-      imageBox.innerHTML = `<img alt="夸克登录二维码" class="w-full h-full object-contain" src="${URL.createObjectURL(blob)}">`;
+      if (runGen !== state.qr.gen) return;
+      const objectUrl = URL.createObjectURL(blob);
+      state.qr.objectUrl = objectUrl;
+      imageBox.innerHTML = `<img alt="夸克登录二维码" class="w-full h-full object-contain" src="${objectUrl}">`;
       q115QrStatus('等待扫码', 'active');
       state.qr.timer = setInterval(q115QrPoll, 2000);
     } catch (error) {
+      if (runGen !== state.qr.gen) return;
       imageBox.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-amber-500 text-2xl"></i>';
       q115QrStatus(error.message, 'error');
       refresh.classList.remove('hidden');

@@ -144,7 +144,7 @@ func (s *Service) SystemVersionCheck(ctx context.Context, refresh bool) (map[str
 		return nil, fmt.Errorf("sysops service unavailable")
 	}
 	s.updateCheckMu.Lock()
-	if !refresh && s.updateCheckResult != nil && time.Since(s.updateCheckAt) < updateCheckCacheTTL {
+	if !refresh && s.updateCheckResult != nil && s.nowFn().Sub(s.updateCheckAt) < updateCheckCacheTTL {
 		cached := s.updateCheckResult
 		s.updateCheckMu.Unlock()
 		out := cloneAnyMap(cached)
@@ -200,6 +200,7 @@ func (s *Service) SystemVersionCheck(ctx context.Context, refresh bool) (map[str
 
 func (s *Service) fetchLatestDockerHubVersion(ctx context.Context, image string) (string, error) {
 	client := s.updateCheckHTTPClient()
+	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, updateCheckHTTPTimeout)
 	defer cancel()
 
@@ -249,6 +250,7 @@ func (s *Service) fetchGitHubChangelogEntry(ctx context.Context, repo, version s
 		return nil
 	}
 	client := s.updateCheckHTTPClient()
+	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, updateCheckHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/CHANGELOG.md", repo, version), nil)
@@ -298,6 +300,7 @@ func (s *Service) fetchDockerHubChangelogLabel(ctx context.Context, image, versi
 		return nil
 	}
 	client := s.updateCheckHTTPClient()
+	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, updateCheckHTTPTimeout)
 	defer cancel()
 	token, err := s.dockerHubToken(ctx, client, image)

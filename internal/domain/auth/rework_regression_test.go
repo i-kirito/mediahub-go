@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -159,5 +161,208 @@ func TestJWTSecretAndSessionsSurviveRestartWhenPersistedInDB(t *testing.T) {
 	p2, err := svc2.AuthenticateRequest(jwtReq)
 	if err != nil || p2 == nil || p2.Username != "admin" {
 		t.Fatalf("expected JWT to survive restart, got principal=%+v err=%v", p2, err)
+	}
+}
+
+func TestPortalLoginEnforcesTOTPAndPrevents2FABypass(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		DataDir:             tmp,
+		MediaHubDBPath:      filepath.Join(tmp, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(tmp, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer mgr.Close()
+
+	fixedNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	enabled := true
+	svc, err := NewService(ctx, ServiceConfig{
+		DB:                 mgr.MediaHub,
+		JWTSecret:          "0123456789abcdef0123456789abcdef",
+		LocalAuthEnabled:   &enabled,
+		LocalAdminUsername: "admin",
+		LocalAdminPassword: "admin-strong-password",
+		NowFunc:            func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	setup, err := svc.SetupTOTP(ctx, localAdminUserID, "admin")
+	if err != nil {
+		t.Fatalf("SetupTOTP: %v", err)
+	}
+	validCode, err := GenerateTOTPCode(setup.Secret, fixedNow)
+	if err != nil {
+		t.Fatalf("GenerateTOTPCode: %v", err)
+	}
+	if err := svc.VerifyAndEnableTOTP(ctx, localAdminUserID, validCode); err != nil {
+		t.Fatalf("VerifyAndEnableTOTP: %v", err)
+	}
+
+	r := chi.NewRouter()
+	svc.MountPublicSettingsRoute(r)
+
+	// 1. Portal login without totp_code must be rejected with 403 and emit no session cookie or JWT.
+	req := httptest.NewRequest(http.MethodPost, "/api/requests/auth", strings.NewReader(`{"username":"admin","password":"admin-strong-password"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when TOTP-enabled account hits /api/requests/auth without code, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("expected no session cookie on TOTP rejection, got %+v", rec.Result().Cookies())
+	}
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["totp_required"] != true || body["token"] != nil {
+		t.Fatalf("expected totp_required=true and no token, got %+v", body)
+	}
+
+	// 2. Portal login with invalid totp_code must be rejected with 401.
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/requests/auth", strings.NewReader(`{"username":"admin","password":"admin-strong-password","totp_code":"000000"}`))
+	reqBad.Header.Set("Content-Type", "application/json")
+	recBad := httptest.NewRecorder()
+	r.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong TOTP code, got %d body=%s", recBad.Code, recBad.Body.String())
+	}
+
+	// 3. Portal login with valid totp_code succeeds.
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/requests/auth", strings.NewReader(`{"username":"admin","password":"admin-strong-password","totp_code":"`+validCode+`"}`))
+	reqOK.Header.Set("Content-Type", "application/json")
+	recOK := httptest.NewRecorder()
+	r.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid TOTP code, got %d body=%s", recOK.Code, recOK.Body.String())
+	}
+}
+
+func TestCompleteTOTPLoginSyncsLocalPermissionsAndRejectsDisabledUser(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		DataDir:             tmp,
+		MediaHubDBPath:      filepath.Join(tmp, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(tmp, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer mgr.Close()
+
+	fixedNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	enabled := true
+	svc, err := NewService(ctx, ServiceConfig{
+		DB:               mgr.MediaHub,
+		JWTSecret:        "0123456789abcdef0123456789abcdef",
+		LocalAuthEnabled: &enabled,
+		NowFunc:          func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	uidNum, err := svc.CreateLocalUser(ctx, "subops", "subops-pass-123", "sub_admin", true)
+	if err != nil {
+		t.Fatalf("CreateLocalUser: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE local_users SET permissions = '["gaps","refine"]' WHERE id = ?`, uidNum); err != nil {
+		t.Fatalf("set permissions: %v", err)
+	}
+	uid := "local:1"
+	setup, err := svc.SetupTOTP(ctx, uid, "subops")
+	if err != nil {
+		t.Fatalf("SetupTOTP: %v", err)
+	}
+	code, err := GenerateTOTPCode(setup.Secret, fixedNow)
+	if err != nil {
+		t.Fatalf("GenerateTOTPCode: %v", err)
+	}
+	if err := svc.VerifyAndEnableTOTP(ctx, uid, code); err != nil {
+		t.Fatalf("VerifyAndEnableTOTP: %v", err)
+	}
+
+	step1, err := svc.Login(ctx, LoginRequest{Username: "subops", Password: "subops-pass-123"})
+	if err != nil || !step1.TOTPRequired || step1.PendingToken == "" {
+		t.Fatalf("expected TOTP pending step, got res=%+v err=%v", step1, err)
+	}
+
+	// Completing 2FA must populate persisted sub_admin permissions.
+	step2, err := svc.CompleteTOTPLogin(ctx, step1.PendingToken, code)
+	if err != nil {
+		t.Fatalf("CompleteTOTPLogin: %v", err)
+	}
+	if !HasPermission(step2.Principal.Permissions, "gaps") || !HasPermission(step2.Session.Data.Permissions, "refine") {
+		t.Fatalf("expected sub_admin permissions populated on TOTP completion, got principal=%+v session=%+v", step2.Principal.Permissions, step2.Session.Data.Permissions)
+	}
+
+	// Disable account while pending_token is still valid -> CompleteTOTPLogin must reject.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE local_users SET is_enabled = 0 WHERE id = ?`, uidNum); err != nil {
+		t.Fatalf("disable user: %v", err)
+	}
+	if _, err := svc.CompleteTOTPLogin(ctx, step1.PendingToken, code); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for disabled local user completing TOTP, got %v", err)
+	}
+}
+
+func TestGetAvatarBlocksSVGAndSetsSecurityHeaders(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		DataDir:             tmp,
+		MediaHubDBPath:      filepath.Join(tmp, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(tmp, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer mgr.Close()
+
+	svc, err := NewService(ctx, ServiceConfig{
+		DB:        mgr.MediaHub,
+		JWTSecret: "0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	svgData := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(`<svg onload="alert(1)"></svg>`))
+	rawSVG, _ := json.Marshal(svgData)
+	_, _ = mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO kv_state (key, value_json, updated_at) VALUES ('avatar:u-svg', ?, '2026-06-01T00:00:00Z')`, string(rawSVG))
+
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	pngData := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	rawPNG, _ := json.Marshal(pngData)
+	_, _ = mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO kv_state (key, value_json, updated_at) VALUES ('avatar:u-png', ?, '2026-06-01T00:00:00Z')`, string(rawPNG))
+
+	r := chi.NewRouter()
+	svc.MountPublicSettingsRoute(r)
+
+	// SVG stored in DB must NOT be served as image/svg+xml; must redirect to default avatar.
+	recSVG := httptest.NewRecorder()
+	r.ServeHTTP(recSVG, httptest.NewRequest(http.MethodGet, "/api/auth/avatar/u-svg", nil))
+	if recSVG.Code != http.StatusFound {
+		t.Fatalf("expected 302 fallback for stored SVG avatar, got %d content-type=%q", recSVG.Code, recSVG.Header().Get("Content-Type"))
+	}
+
+	// Valid PNG is served with nosniff + sandbox CSP.
+	recPNG := httptest.NewRecorder()
+	r.ServeHTTP(recPNG, httptest.NewRequest(http.MethodGet, "/api/auth/avatar/u-png", nil))
+	if recPNG.Code != http.StatusOK || recPNG.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("expected 200 image/png, got %d ct=%q", recPNG.Code, recPNG.Header().Get("Content-Type"))
+	}
+	if recPNG.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(recPNG.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("expected nosniff + sandbox CSP headers, got %+v", recPNG.Header())
 	}
 }

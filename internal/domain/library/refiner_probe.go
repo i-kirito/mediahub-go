@@ -18,6 +18,8 @@ import (
 
 var (
 	strmPickCodeRe = regexp.MustCompile(`(?i)(?:/d/|pick_?code=|pc=)([a-z0-9]{10,32})`)
+	tmdbIDInTextRe = regexp.MustCompile(`(?i)tmdbid\s*=\s*(\d+)`)
+	yearInTextRe   = regexp.MustCompile(`[\(（]((?:19|20)\d{2})[\)）]`)
 	probeMediaExts = map[string]bool{
 		".mkv": true, ".mp4": true, ".ts": true, ".m2ts": true,
 		".avi": true, ".mov": true, ".wmv": true, ".flv": true,
@@ -686,6 +688,21 @@ func (s *Service) handleRefinerProbeStart(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
+	// Mark running before releasing the mutex so concurrent start requests are
+	// rejected while status/stop endpoints never block on Emby/SQLite I/O.
+	s.refinerProbe = refinerProbeState{
+		running:   true,
+		startedAt: s.nowFn().UTC(),
+	}
+	s.refinerProbeMu.Unlock()
+
+	resetProbeState := func() {
+		s.refinerProbeMu.Lock()
+		s.refinerProbe.running = false
+		s.refinerProbe.finishedAt = s.nowFn().UTC()
+		s.refinerProbe.cancel = nil
+		s.refinerProbeMu.Unlock()
+	}
 
 	cfg, _ := s.GetRefinerConfig(r.Context())
 	excludedTokens := s.resolveExcludedLibraryTokens(r.Context(), cfg.ExcludedLibraries)
@@ -706,7 +723,7 @@ func (s *Service) handleRefinerProbeStart(w http.ResponseWriter, r *http.Request
 			ExcludedLibraries: excludedTokens,
 		})
 		if err != nil {
-			s.refinerProbeMu.Unlock()
+			resetProbeState()
 			writeDomainError(w, err)
 			return
 		}
@@ -734,7 +751,7 @@ func (s *Service) handleRefinerProbeStart(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if len(items) == 0 {
-		s.refinerProbeMu.Unlock()
+		resetProbeState()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "success",
 			"message": "所有异常条目均已命中持久探测缓存（等待 Webhook 变更后再重新探测）",
@@ -743,18 +760,16 @@ func (s *Service) handleRefinerProbeStart(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	probeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	s.refinerProbe = refinerProbeState{
-		running:   true,
-		startedAt: s.nowFn().UTC(),
-		total:     len(items),
-		cancel:    cancel,
-	}
+	probeCtx, cancel := context.WithTimeout(s.autoRescanBaseContext(), 20*time.Minute)
+	s.refinerProbeMu.Lock()
+	s.refinerProbe.total = len(items)
+	s.refinerProbe.cancel = cancel
 	s.refinerProbeMu.Unlock()
 
 	go func(batch []RefinerItem, batchCfg RefinerConfig, forceBatch bool) {
 		defer cancel()
 		delay := 450 * time.Millisecond
+	probeLoop:
 		for idx, it := range batch {
 			if probeCtx.Err() != nil {
 				break
@@ -783,18 +798,16 @@ func (s *Service) handleRefinerProbeStart(w http.ResponseWriter, r *http.Request
 
 			// Gentle pacing between 115 native probes to avoid rate limits.
 			if idx+1 < len(batch) && (out.Source == "115_video" || out.Source == "115_search") {
+				timer := time.NewTimer(delay)
 				select {
-				case <-time.After(delay):
+				case <-timer.C:
 				case <-probeCtx.Done():
-					break
+					timer.Stop()
+					break probeLoop
 				}
 			}
 		}
-		s.refinerProbeMu.Lock()
-		s.refinerProbe.running = false
-		s.refinerProbe.finishedAt = s.nowFn().UTC()
-		s.refinerProbe.cancel = nil
-		s.refinerProbeMu.Unlock()
+		resetProbeState()
 	}(items, cfg, body.Force)
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -811,8 +824,7 @@ func parseTMDBIDFromText(raw string) int {
 	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
 		return n
 	}
-	re := regexp.MustCompile(`(?i)tmdbid\s*=\s*(\d+)`)
-	if m := re.FindStringSubmatch(raw); len(m) >= 2 {
+	if m := tmdbIDInTextRe.FindStringSubmatch(raw); len(m) >= 2 {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
 			return n
 		}
@@ -821,8 +833,7 @@ func parseTMDBIDFromText(raw string) int {
 }
 
 func parseYearFromText(raw string) string {
-	re := regexp.MustCompile(`[\(（]((?:19|20)\d{2})[\)）]`)
-	if m := re.FindStringSubmatch(raw); len(m) >= 2 {
+	if m := yearInTextRe.FindStringSubmatch(raw); len(m) >= 2 {
 		return m[1]
 	}
 	return ""

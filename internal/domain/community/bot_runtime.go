@@ -500,9 +500,17 @@ func (s *Service) dispatchBotUpdateAsync(ctx context.Context, api BotTelegramAPI
 }
 
 // botUpdateLockKey identifies the chat/person an update belongs to.
+// Both callback queries and text messages from the same user share the "u:<id>"
+// key so multi-step conversation state transitions serialize cleanly.
 func botUpdateLockKey(u telegram.Update) string {
 	if u.CallbackQuery != nil {
-		return "cb:" + strconv.FormatInt(u.CallbackQuery.From.ID, 10)
+		if u.CallbackQuery.From != nil {
+			return "u:" + strconv.FormatInt(u.CallbackQuery.From.ID, 10)
+		}
+		if u.CallbackQuery.Message != nil {
+			return "c:" + strconv.FormatInt(u.CallbackQuery.Message.Chat.ID, 10)
+		}
+		return "default"
 	}
 	if u.Message != nil {
 		if u.Message.From != nil {
@@ -513,19 +521,37 @@ func botUpdateLockKey(u telegram.Update) string {
 	return "default"
 }
 
+type botUserLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 func (s *Service) lockBotUser(key string) func() {
 	s.botUserLocksMu.Lock()
 	if s.botUserLocks == nil {
-		s.botUserLocks = make(map[string]*sync.Mutex)
+		s.botUserLocks = make(map[string]*botUserLockEntry)
 	}
-	mu := s.botUserLocks[key]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		s.botUserLocks[key] = mu
+	entry := s.botUserLocks[key]
+	if entry == nil {
+		entry = &botUserLockEntry{}
+		s.botUserLocks[key] = entry
 	}
+	entry.refs++
 	s.botUserLocksMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			s.botUserLocksMu.Lock()
+			entry.refs--
+			if entry.refs == 0 && s.botUserLocks[key] == entry {
+				delete(s.botUserLocks, key)
+			}
+			s.botUserLocksMu.Unlock()
+		})
+	}
 }
 
 // waitBotReload waits for d, the bot reload signal, or ctx cancellation.
@@ -766,28 +792,72 @@ func (s *Service) botReplyToMessage(ctx context.Context, api BotTelegramAPI, msg
 
 // ---------------- Per-User Conversation State ----------------
 
+const (
+	botStateTTL  = 30 * time.Minute
+	maxBotStates = 4096
+)
+
+type botStateEntry struct {
+	data      map[string]any
+	updatedAt time.Time
+}
+
 func (s *Service) setBotState(tgUserID, state string, data map[string]any) {
+	now := s.nowFn().UTC()
 	s.botStateMu.Lock()
 	defer s.botStateMu.Unlock()
 	if s.botStates == nil {
-		s.botStates = make(map[string]map[string]any)
+		s.botStates = make(map[string]botStateEntry)
 	}
-	entry := map[string]any{"state": state}
+	if len(s.botStates) >= maxBotStates {
+		cutoff := now.Add(-botStateTTL)
+		for k, v := range s.botStates {
+			if v.updatedAt.Before(cutoff) {
+				delete(s.botStates, k)
+			}
+		}
+		if len(s.botStates) >= maxBotStates {
+			var oldestKey string
+			var oldestAt time.Time
+			first := true
+			for k, v := range s.botStates {
+				if first || v.updatedAt.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = v.updatedAt
+					first = false
+				}
+			}
+			if !first {
+				delete(s.botStates, oldestKey)
+			}
+		}
+	}
+	entry := make(map[string]any, len(data)+1)
+	entry["state"] = state
 	for k, v := range data {
 		entry[k] = v
 	}
-	s.botStates[tgUserID] = entry
+	s.botStates[tgUserID] = botStateEntry{data: entry, updatedAt: now}
 }
 
 func (s *Service) getBotState(tgUserID string) (string, map[string]any) {
+	now := s.nowFn().UTC()
 	s.botStateMu.Lock()
 	defer s.botStateMu.Unlock()
 	entry, ok := s.botStates[tgUserID]
-	if !ok || len(entry) == 0 {
+	if !ok || len(entry.data) == 0 {
 		return "", nil
 	}
-	state, _ := entry["state"].(string)
-	return state, entry
+	if !entry.updatedAt.IsZero() && now.Sub(entry.updatedAt) > botStateTTL {
+		delete(s.botStates, tgUserID)
+		return "", nil
+	}
+	copied := make(map[string]any, len(entry.data))
+	for k, v := range entry.data {
+		copied[k] = v
+	}
+	state, _ := copied["state"].(string)
+	return state, copied
 }
 
 func (s *Service) clearBotState(tgUserID string) {

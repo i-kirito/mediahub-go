@@ -90,6 +90,13 @@ func (s *Service) handleListLocalUsers(w http.ResponseWriter, r *http.Request) {
 			rec.Permissions = perms
 			items = append(items, rec)
 		}
+		if err := rows.Err(); err != nil {
+			writeAuthJSON(w, http.StatusInternalServerError, map[string]any{
+				"status":  "error",
+				"message": "读取本地用户列表失败",
+			})
+			return
+		}
 	}
 	writeAuthJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
@@ -560,13 +567,21 @@ func (s *Service) handleGetAvatar(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(avatar, "data:image/") {
 		if comma := strings.IndexByte(avatar, ','); comma > 0 {
 			meta := avatar[len("data:"):comma]
-			mimeType := strings.SplitN(meta, ";", 2)[0]
-			if decoded, err := base64.StdEncoding.DecodeString(avatar[comma+1:]); err == nil && len(decoded) > 0 {
-				w.Header().Set("Content-Type", mimeType)
-				w.Header().Set("Cache-Control", "public, max-age=3600")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(decoded)
-				return
+			mimeType := strings.ToLower(strings.TrimSpace(strings.SplitN(meta, ";", 2)[0]))
+			switch mimeType {
+			case "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp":
+				if mimeType == "image/jpg" {
+					mimeType = "image/jpeg"
+				}
+				if decoded, err := base64.StdEncoding.DecodeString(avatar[comma+1:]); err == nil && len(decoded) > 0 {
+					w.Header().Set("Content-Type", mimeType)
+					w.Header().Set("Cache-Control", "public, max-age=3600")
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+					w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(decoded)
+					return
+				}
 			}
 		}
 	}
