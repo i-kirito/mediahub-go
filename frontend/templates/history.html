@@ -62,16 +62,19 @@
     }
     .custom-select-trigger-icon { font-size: 10px; color: #9ca3af; transition: transform 0.2s; }
     .custom-select.open .custom-select-trigger-icon { transform: rotate(180deg); }
+    .custom-select-trigger { white-space: nowrap; }
     
     .custom-select-menu {
         position: absolute;
         top: auto;
         bottom: 100%;
         left: 0;
-        right: 0;
+        right: auto;
+        min-width: max(100%, 116px);
         margin-bottom: 6px;
-        max-height: 200px;
+        max-height: 260px;
         overflow-y: auto;
+        white-space: nowrap;
         background: white;
         border: 1px solid #e5e7eb;
         border-radius: 12px;
@@ -108,8 +111,61 @@
         color: white;
     }
 
-    /* 统一字体 */
-    .history-table { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+    /* 统一字体与固定列宽表格布局（兼容 admin-table.js 显隐列与密度档位） */
+    .table-fixed { table-layout: fixed; }
+    .history-table {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        table-layout: fixed;
+        width: 100%;
+    }
+    .history-table th.history-col-time { width: 112px; }
+    .history-table th.history-col-user { width: 136px; }
+    .history-table th.history-col-media { width: auto; }
+    .history-table th.history-col-duration { width: 96px; }
+    .history-table th.history-col-network { width: 160px; }
+    .history-table th.history-col-device { width: 160px; }
+
+    @media (min-width: 960px) and (max-width: 1199px) {
+        .history-table th.history-col-time { width: 96px; }
+        .history-table th.history-col-user { width: 112px; }
+        .history-table th.history-col-duration { width: 76px; }
+        .history-table th.history-col-network { width: 128px; }
+        .history-table th.history-col-device { width: 128px; }
+    }
+
+    @media (min-width: 768px) and (max-width: 959px) {
+        .history-table th,
+        .history-table td {
+            padding-left: 0.5rem;
+            padding-right: 0.5rem;
+        }
+        .history-table th.history-col-time { width: 78px; }
+        .history-table th.history-col-user { width: 86px; }
+        .history-table th.history-col-duration { width: 60px; }
+        .history-table th.history-col-network { width: 92px; }
+        .history-table th.history-col-device { width: 92px; }
+    }
+
+    .history-poster-thumb {
+        width: 30px;
+        height: 45px;
+    }
+    .history-table[data-app-density="compact"] .history-poster-thumb {
+        width: 26px;
+        height: 38px;
+    }
+
+    @media (min-width: 768px) {
+        .history-main-card:hover { transform: none; }
+        .history-main-card > .app-table-toolbar { margin: 10px 12px 6px; }
+    }
+    @media (max-width: 767px) {
+        .history-main-card > .app-table-toolbar { display: none !important; }
+    }
+    .history-pager-footer {
+        border-bottom-left-radius: 24px;
+        border-bottom-right-radius: 24px;
+    }
 
     /* 用户头像 */
     .user-avatar {
@@ -270,11 +326,13 @@
         border-radius: 16px;
         padding: 16px;
         border: 1px solid rgba(0,0,0,0.05);
-        margin-left: 16px;
-        width: 100%;
+        margin-left: 18px;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
         box-sizing: border-box;
     }
-    .timeline-card img {
+    .timeline-card .timeline-poster-img {
         width: 64px;
         min-width: 64px;
         height: 96px;
@@ -378,7 +436,7 @@
 {% endblock %}
 
 {% block content %}
-<div class="w-full max-w-[1600px] mx-auto py-4 pb-32 px-4 sm:px-6 md:px-8 space-y-4 md:space-y-6">
+<div id="history-page-shell" class="w-full py-4 pb-2 px-4 sm:px-6 md:px-8 space-y-4">
 
     <!-- 统计卡片区域 (Dashboard 风格 - 与页面统一) -->
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4" id="stats-cards">
@@ -511,18 +569,18 @@
         </div>
     </div>
 
-    <div class="apple-card p-0 overflow-hidden flex flex-col min-h-[500px]">
+    <div class="apple-card history-main-card p-0 flex flex-col" id="history-main-card">
 
-        <div class="hidden md:block overflow-x-auto mac-scrollbar flex-1 relative bg-gray-50/30 dark:bg-black/10">
-            <table class="w-full text-left text-[13px] text-gray-600 dark:text-gray-300 history-table">
-                <thead class="bg-gray-50/80 dark:bg-black/20 text-gray-500 dark:text-gray-400 font-semibold border-b border-gray-100 dark:border-white/5 uppercase tracking-wider text-[11px] sticky top-0 z-[1] backdrop-blur-md">
+        <div class="hidden md:block overflow-x-auto mac-scrollbar flex-1 relative bg-gray-50/30 dark:bg-black/10" id="history-table-wrap" data-app-table-page>
+            <table id="history-table" class="table-fixed w-full text-left text-[13px] text-gray-600 dark:text-gray-300 history-table">
+                <thead id="history-table-head" class="bg-gray-50/80 dark:bg-black/20 text-gray-500 dark:text-gray-400 font-semibold border-b border-gray-100 dark:border-white/5 uppercase tracking-wider text-[11px] sticky top-0 z-[1] backdrop-blur-md">
                     <tr>
-                        <th class="px-3 py-2.5 whitespace-nowrap">时间</th>
-                        <th class="px-3 py-2.5 whitespace-nowrap">用户</th>
-                        <th class="px-3 py-2.5 min-w-[120px]">媒体内容</th>
-                        <th class="px-3 py-2.5 whitespace-nowrap">时长</th>
-                        <th class="px-3 py-2.5 min-w-[100px]">网络信息</th>
-                        <th class="px-3 py-2.5 min-w-[80px]">播放设备</th>
+                        <th class="history-col-time w-[112px] px-3 py-2.5 whitespace-nowrap">时间</th>
+                        <th class="history-col-user w-[136px] px-3 py-2.5 whitespace-nowrap">用户</th>
+                        <th class="history-col-media px-3 py-2.5">媒体内容</th>
+                        <th class="history-col-duration w-[96px] px-3 py-2.5 whitespace-nowrap">时长</th>
+                        <th class="history-col-network w-[160px] px-3 py-2.5 whitespace-nowrap">网络信息</th>
+                        <th class="history-col-device w-[160px] px-3 py-2.5 whitespace-nowrap">播放设备</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100/50 dark:divide-white/5" id="history-table-body">
@@ -533,27 +591,28 @@
         <div class="md:hidden flex-1 p-0 bg-white dark:bg-transparent" id="history-mobile-list">
             </div>
 
-        <div class="border-t border-gray-100 dark:border-white/5 p-4 md:px-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-gray-50/50 dark:bg-[#1C1C1E] shrink-0 rounded-b-2xl">
+        <div id="history-pager-footer" class="history-pager-footer border-t border-gray-100 dark:border-white/5 p-4 md:px-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-gray-50/50 dark:bg-[#1C1C1E] shrink-0 rounded-b-2xl">
             <div class="flex items-center gap-2 flex-wrap">
                 <div class="text-[12px] text-gray-500 dark:text-gray-400 font-medium whitespace-nowrap">
                     共 <span id="total-count">0</span> 条，第 <span id="current-page">1</span>/<span id="total-pages">1</span> 页
                 </div>
                 <div class="hidden sm:flex items-center gap-1.5">
                     <span class="text-[12px] text-gray-500 dark:text-gray-400">每页</span>
-                    <div class="custom-select" id="page-size-select-dropdown" style="min-width: 60px;">
-                        <div class="custom-select-trigger" onclick="toggleCustomSelect('page-size-select')" style="padding: 4px 8px; font-size: 12px;">
-                            <span id="page-size-select-display">20</span>
+                    <div class="custom-select" id="page-size-select-dropdown" style="min-width: 96px;">
+                        <div class="custom-select-trigger" onclick="toggleCustomSelect('page-size-select')" style="padding: 4px 10px; font-size: 12px;">
+                            <span id="page-size-select-display">自适应 (20)</span>
                             <i class="fa-solid fa-chevron-down custom-select-trigger-icon"></i>
                         </div>
                         <div class="custom-select-menu" id="page-size-select-menu">
-                            <div class="custom-select-option active" data-value="20" onclick="selectCustomOption('page-size-select', '20', '20'); changePageSize('20')"><span>20</span></div>
-                            <div class="custom-select-option" data-value="40" onclick="selectCustomOption('page-size-select', '40', '40'); changePageSize('40')"><span>40</span></div>
-                            <div class="custom-select-option" data-value="60" onclick="selectCustomOption('page-size-select', '60', '60'); changePageSize('60')"><span>60</span></div>
-                            <div class="custom-select-option" data-value="80" onclick="selectCustomOption('page-size-select', '80', '80'); changePageSize('80')"><span>80</span></div>
-                            <div class="custom-select-option" data-value="100" onclick="selectCustomOption('page-size-select', '100', '100'); changePageSize('100')"><span>100</span></div>
+                            <div class="custom-select-option active" data-value="auto" onclick="changePageSize('auto')"><span>自适应</span></div>
+                            <div class="custom-select-option" data-value="20" onclick="changePageSize('20')"><span>20</span></div>
+                            <div class="custom-select-option" data-value="40" onclick="changePageSize('40')"><span>40</span></div>
+                            <div class="custom-select-option" data-value="60" onclick="changePageSize('60')"><span>60</span></div>
+                            <div class="custom-select-option" data-value="80" onclick="changePageSize('80')"><span>80</span></div>
+                            <div class="custom-select-option" data-value="100" onclick="changePageSize('100')"><span>100</span></div>
                         </div>
                     </div>
-                    <input type="hidden" id="page-size-select" value="20">
+                    <input type="hidden" id="page-size-select" value="auto">
                 </div>
             </div>
             <div class="flex items-center gap-1 w-full sm:w-auto justify-between sm:justify-end">
@@ -570,25 +629,202 @@
 <script>
     let currentPage = 1;
     let totalPages = 1;
+    let autoPageSize = true;
     let pageSize = 20;
     let totalCount = 0;
     let lastData = null; // 缓存最近一次数据，用于窗口大小切换时重渲染
     let sessionGrouping = false;
     let displayedData = [];
+    let historyLoadSeq = 0;
+    let historyInitialized = false;
+    let _historyResizeTimer = null;
+    let _lastAutoViewportW = 0;
+    let _lastAutoViewportH = 0;
+    let _lastIsDesktop = false;
     const HISTORY_FILTER_KEY = 'embypulse.history-filter.v1';
+    const HISTORY_PAGE_SIZE_KEY = 'embypulse.history-page-size.v1';
+    const HISTORY_FIXED_PAGE_SIZES = [20, 40, 60, 80, 100];
+    const HISTORY_PAGE_SIZE_MIN = 8;
+    const HISTORY_PAGE_SIZE_MAX = 50;
+    const HISTORY_MOBILE_AUTO_PAGE_SIZE = 12;
+    const HISTORY_DENSITY_ROW_HEIGHTS = {
+        compact: 52,
+        comfortable: 66,
+        relaxed: 78
+    };
 
     // 头像状态缓存
     const loadedAvatars = new Set();
     const failedAvatars = new Set();
 
     // 当前是否桌面视图
-    function isDesktop() { return window.innerWidth >= 768; }
+    function isDesktop() { return (window.innerWidth || 0) >= 768; }
+
+    function getEffectivePageZoom() {
+        if (typeof window.epGetPageZoom === 'function') {
+            const z = Number(window.epGetPageZoom());
+            if (Number.isFinite(z) && z > 0) return z;
+        }
+        const attr = parseFloat(document.documentElement?.getAttribute?.('data-ep-zoom') || '1');
+        return Number.isFinite(attr) && attr > 0 ? attr : 1;
+    }
+
+    function resolveHistoryRowHeight(density, measuredRowHeight) {
+        const mapped = HISTORY_DENSITY_ROW_HEIGHTS[density] || HISTORY_DENSITY_ROW_HEIGHTS.comfortable;
+        const measured = Number(measuredRowHeight);
+        if (Number.isFinite(measured) && measured >= 40 && measured <= 110) {
+            return Math.round(measured);
+        }
+        return mapped;
+    }
+
+    // 采集静态文档坐标度量（严禁直接使用随页面滚动变小的裸 rect.top）
+    function measureHistoryViewportMetrics() {
+        const zoom = getEffectivePageZoom();
+        const vw = Math.round((window.innerWidth || 1440) / zoom);
+        const zoomShell = document.getElementById('ep-zoom-shell');
+        const vh = (zoomShell && zoomShell.clientHeight > 0)
+            ? zoomShell.clientHeight
+            : Math.round((window.innerHeight || 900) / zoom);
+
+        const tableEl = document.getElementById('history-table');
+        const theadEl = document.getElementById('history-table-head');
+        const pagerEl = document.getElementById('history-pager-footer');
+        const scrollHost = tableEl?.closest ? tableEl.closest('.overflow-y-auto') : null;
+
+        const hostScrollTop = (scrollHost && Number(scrollHost.scrollTop) > 0) ? Number(scrollHost.scrollTop) : 0;
+        const winScrollY = Number(window.scrollY ?? window.pageYOffset ?? 0) || 0;
+        const scrollOffset = hostScrollTop + winScrollY;
+
+        let tableDocTop = 0;
+        if (tableEl && typeof tableEl.getBoundingClientRect === 'function') {
+            tableDocTop = Math.round(tableEl.getBoundingClientRect().top / zoom + scrollOffset);
+        }
+
+        let density = tableEl?.dataset?.appDensity || '';
+        if (!HISTORY_DENSITY_ROW_HEIGHTS[density]) {
+            density = 'comfortable';
+        }
+
+        let measuredRowHeight = 0;
+        const firstRow = document.querySelector('#history-table-body tr.history-row');
+        if (firstRow && !firstRow.dataset?.densityChanging) {
+            if (typeof firstRow.getBoundingClientRect === 'function') {
+                const rectH = firstRow.getBoundingClientRect().height / zoom;
+                if (Number.isFinite(rectH) && rectH > 0) measuredRowHeight = rectH;
+            } else if (Number(firstRow.offsetHeight) > 0) {
+                measuredRowHeight = Number(firstRow.offsetHeight);
+            }
+        }
+
+        const theadHeight = (theadEl && Number(theadEl.offsetHeight) > 0) ? Math.round(theadEl.offsetHeight) : 38;
+        const pagerHeight = (pagerEl && Number(pagerEl.offsetHeight) > 0) ? Math.round(pagerEl.offsetHeight) : 64;
+
+        return {
+            viewportWidth: vw,
+            viewportHeight: vh,
+            tableDocTop,
+            theadHeight,
+            pagerHeight,
+            bottomMargin: 24,
+            density,
+            measuredRowHeight
+        };
+    }
+
+    // 纯函数：计算恰好铺满一屏且不腰斩的整数行数，钳制在 [8, 50]
+    function computeHistoryAutoPageSize(metricsOverride) {
+        const m = metricsOverride || measureHistoryViewportMetrics();
+        const rawVw = Number(m.viewportWidth ?? (window.innerWidth || 1440));
+        if (rawVw > 0 && rawVw < 768) {
+            return HISTORY_MOBILE_AUTO_PAGE_SIZE;
+        }
+        const vh = Math.max(320, Number(m.viewportHeight) || 900);
+        const rawDocTop = Number(m.tableDocTop);
+        const headerBudget = (Number.isFinite(rawDocTop) && rawDocTop >= 140 && rawDocTop <= 640)
+            ? rawDocTop
+            : 372;
+        const theadH = (Number.isFinite(Number(m.theadHeight)) && Number(m.theadHeight) > 0) ? Number(m.theadHeight) : 38;
+        const pagerH = (Number.isFinite(Number(m.pagerHeight)) && Number(m.pagerHeight) > 0) ? Number(m.pagerHeight) : 64;
+        const bottomMargin = Number.isFinite(Number(m.bottomMargin)) ? Number(m.bottomMargin) : 24;
+        const availBodyH = Math.max(160, vh - headerBudget - theadH - pagerH - bottomMargin);
+        const rowH = resolveHistoryRowHeight(m.density || 'comfortable', m.measuredRowHeight);
+        const rows = Math.floor(availBodyH / rowH);
+        return Math.max(HISTORY_PAGE_SIZE_MIN, Math.min(HISTORY_PAGE_SIZE_MAX, rows));
+    }
+
+    // 纯函数：按当前页首条记录全局偏移折算新页码，避免滚动/缩放/调整窗口时重置回第 1 页
+    function convertHistoryPageForSizeChange(oldPage, oldPageSize, newPageSize, totalRecords) {
+        const safeOldPage = Math.max(1, Math.floor(Number(oldPage) || 1));
+        const safeOldSize = Math.max(1, Math.floor(Number(oldPageSize) || 20));
+        const safeNewSize = Math.max(1, Math.floor(Number(newPageSize) || 20));
+        const firstItemIndex = Math.max(0, (safeOldPage - 1) * safeOldSize);
+        let nextPage = Math.floor(firstItemIndex / safeNewSize) + 1;
+        const total = Number(totalRecords);
+        if (Number.isFinite(total) && total > 0) {
+            const maxPage = Math.max(1, Math.ceil(total / safeNewSize));
+            nextPage = Math.min(nextPage, maxPage);
+        }
+        return Math.max(1, nextPage);
+    }
+
+    function syncPageSizeSelectUI() {
+        const selectValue = autoPageSize ? 'auto' : String(pageSize);
+        const displayLabel = autoPageSize ? `自适应 (${pageSize})` : String(pageSize);
+        const hiddenInput = document.getElementById('page-size-select');
+        const displayEl = document.getElementById('page-size-select-display');
+        const menuEl = document.getElementById('page-size-select-menu');
+        if (hiddenInput) hiddenInput.value = selectValue;
+        if (displayEl) displayEl.textContent = displayLabel;
+        if (menuEl) {
+            menuEl.classList?.remove('open');
+            const options = menuEl.querySelectorAll?.('.custom-select-option') || [];
+            options.forEach(opt => {
+                opt.classList?.toggle('active', opt.dataset?.value === selectValue);
+            });
+        }
+    }
+
+    function persistPageSizePreference() {
+        try {
+            localStorage.setItem(HISTORY_PAGE_SIZE_KEY, JSON.stringify({
+                autoPageSize: Boolean(autoPageSize),
+                pageSize: Number(pageSize)
+            }));
+            const existingFilter = JSON.parse(localStorage.getItem(HISTORY_FILTER_KEY) || 'null');
+            if (existingFilter && typeof existingFilter === 'object') {
+                existingFilter.autoPageSize = Boolean(autoPageSize);
+                existingFilter.pageSize = Number(pageSize);
+                localStorage.setItem(HISTORY_FILTER_KEY, JSON.stringify(existingFilter));
+            }
+        } catch (_) {}
+    }
 
     // debounce 工具
     function debounce(fn, ms) { let t; return function(...a) { clearTimeout(t); t = setTimeout(() => fn.apply(this, a), ms); }; }
 
+    function onAvatarImageLoad(imgEl) {
+        const uid = imgEl?.dataset?.uid || '';
+        if (imgEl.naturalWidth === imgEl.naturalHeight && imgEl.naturalWidth > 0) {
+            if (uid) loadedAvatars.add(uid);
+            imgEl.style.opacity = '1';
+            if (imgEl.previousElementSibling) imgEl.previousElementSibling.style.display = 'none';
+        } else {
+            if (uid) failedAvatars.add(uid);
+            imgEl.style.display = 'none';
+        }
+    }
+
+    function onAvatarImageError(imgEl) {
+        const uid = imgEl?.dataset?.uid || '';
+        if (uid) failedAvatars.add(uid);
+        if (imgEl) imgEl.style.display = 'none';
+    }
+
     // 只显示方形的真实头像；Emby 默认占位图回退为统一图标。
     function getUserAvatarHTML(userId, userName, className) {
+        const safeUidAttr = escapeHtml(userId || '');
+        const encodedUid = encodeURIComponent(userId || '');
         const small = className.includes('w-5');
         const sizeClass = small ? 'small' : '';
         const defClass = small ? 'default-avatar default-avatar-small' : 'default-avatar';
@@ -596,22 +832,98 @@
         const isLoaded = loadedAvatars.has(userId);
         const imgStyle = isFailed ? 'display:none' : (isLoaded ? '' : 'opacity:0');
         const defStyle = isLoaded ? 'display:none' : '';
-        return `<div class="avatar-container ${sizeClass}">
+        return `<div class="avatar-container shrink-0 ${sizeClass}">
             <div class="${defClass}" style="position:absolute;top:0;left:0;${defStyle}"><i class="fa-regular fa-user" aria-hidden="true"></i></div>
-            <img src="/api/proxy/user_image/${userId}" alt="${escapeHtml(userName)}" class="${className}" style="${imgStyle}" onload="if(this.naturalWidth===this.naturalHeight){loadedAvatars.add('${userId}');this.style.opacity='1';this.previousElementSibling.style.display='none'}else{failedAvatars.add('${userId}');this.style.display='none'}" onerror="failedAvatars.add('${userId}');this.style.display='none'">
+            <img src="/api/proxy/user_image/${encodedUid}" data-uid="${safeUidAttr}" alt="${escapeHtml(userName)}" class="${className}" style="${imgStyle}" onload="onAvatarImageLoad(this)" onerror="onAvatarImageError(this)">
         </div>`;
+    }
+
+    function handleHistoryAdaptiveResize(options = {}) {
+        const force = Boolean(options.force);
+        const densityChange = Boolean(options.densityChange);
+        const nowDesktop = isDesktop();
+        const desktopChanged = nowDesktop !== _lastIsDesktop;
+        const vw = window.innerWidth || 0;
+        const vh = window.innerHeight || 0;
+
+        // 移动端卡片视图下忽略地址栏伸缩引起的高度微抖动
+        if (!force && !desktopChanged && !nowDesktop) {
+            return;
+        }
+        // 桌面端忽略小幅高度微抖动（< 36px 不足以改变整数行预算）
+        if (!force && !desktopChanged && vw === _lastAutoViewportW && Math.abs(vh - _lastAutoViewportH) < 36) {
+            return;
+        }
+
+        _lastIsDesktop = nowDesktop;
+        _lastAutoViewportW = vw;
+        _lastAutoViewportH = vh;
+
+        if (!autoPageSize) {
+            if (desktopChanged && lastData) {
+                renderRows(lastData);
+            }
+            return;
+        }
+
+        // 切换密度时优先按目标密度档位预算行高，避免读取旧密度残留行高
+        let metrics = null;
+        if (densityChange) {
+            metrics = measureHistoryViewportMetrics();
+            metrics.measuredRowHeight = 0;
+        }
+        const nextSize = computeHistoryAutoPageSize(metrics);
+        if (nextSize !== pageSize) {
+            const nextPage = historyInitialized
+                ? convertHistoryPageForSizeChange(currentPage, pageSize, nextSize, totalCount)
+                : 1;
+            pageSize = nextSize;
+            currentPage = nextPage;
+            syncPageSizeSelectUI();
+            if (historyInitialized) {
+                loadHistory(currentPage);
+            }
+            return;
+        }
+
+        syncPageSizeSelectUI();
+        if (desktopChanged && lastData) {
+            renderRows(lastData);
+        }
+    }
+
+    function scheduleHistoryAdaptiveResize(options = {}) {
+        const force = Boolean(options.force);
+        clearTimeout(_historyResizeTimer);
+        _historyResizeTimer = setTimeout(() => handleHistoryAdaptiveResize(options), force ? 80 : 200);
     }
 
     document.addEventListener('DOMContentLoaded', init);
 
     async function init() {
+        _lastIsDesktop = isDesktop();
+        _lastAutoViewportW = window.innerWidth || 0;
+        _lastAutoViewportH = window.innerHeight || 0;
+
         restoreHistoryFilter();
         applyHistoryLinkFilter();
+        if (autoPageSize) {
+            pageSize = computeHistoryAutoPageSize();
+        }
+        syncPageSizeSelectUI();
+
         // 并行加载用户和统计数据，同时开始加载历史记录
         loadUsers();
         loadStats();
-        // 延迟加载历史记录，确保页面先渲染
-        setTimeout(() => loadHistory(1), 100);
+        // 延迟一帧等待 admin-table.js 插入工具栏并应用密度配置后精确计算首屏行数
+        setTimeout(() => {
+            if (autoPageSize) {
+                pageSize = computeHistoryAutoPageSize();
+                syncPageSizeSelectUI();
+            }
+            historyInitialized = true;
+            loadHistory(1);
+        }, 60);
 
         // 关键词输入 debounce 自动搜索（500ms）
         const kwInput = document.getElementById('filter-keyword');
@@ -619,15 +931,23 @@
             kwInput.addEventListener('input', debounce(() => loadHistory(1), 500));
         }
 
-        // 窗口大小变化时，如果数据已加载，重渲染当前视图
-        let lastIsDesktop = isDesktop();
-        window.addEventListener('resize', debounce(() => {
-            const now = isDesktop();
-            if (now !== lastIsDesktop && lastData) {
-                lastIsDesktop = now;
-                renderRows(lastData);
-            }
-        }, 200));
+        // 监听窗口尺寸变化与页面缩放变化
+        window.addEventListener('resize', () => scheduleHistoryAdaptiveResize({ force: false }));
+        window.addEventListener('ep-zoom-change', () => scheduleHistoryAdaptiveResize({ force: true }));
+
+        // 监听 admin-table.js 表格密度（紧凑 / 标准 / 宽松）切换，自动重算自适应行数
+        const tableEl = document.getElementById('history-table');
+        if (tableEl && typeof MutationObserver === 'function') {
+            let lastDensity = tableEl.dataset?.appDensity || 'comfortable';
+            const densityObserver = new MutationObserver(() => {
+                const curDensity = tableEl.dataset?.appDensity || 'comfortable';
+                if (curDensity !== lastDensity) {
+                    lastDensity = curDensity;
+                    scheduleHistoryAdaptiveResize({ force: true, densityChange: true });
+                }
+            });
+            densityObserver.observe(tableEl, { attributes: true, attributeFilter: ['data-app-density'] });
+        }
     }
 
     function applyHistoryLinkFilter() {
@@ -640,27 +960,61 @@
     }
 
     function restoreHistoryFilter() {
+        autoPageSize = true;
         try {
-            const saved = JSON.parse(localStorage.getItem(HISTORY_FILTER_KEY) || 'null');
-            if (!saved) return;
-            pageSize = Number(saved.pageSize || 20);
-            sessionGrouping = saved.sessionGrouping === true;
-            document.getElementById('filter-keyword').value = saved.keyword || '';
-            document.getElementById('filter-user').value = saved.userId || 'all';
-            document.getElementById('user-select-label').textContent = saved.userName || '所有用户大盘';
-            document.getElementById('page-size-select').value = String(pageSize);
-            document.getElementById('page-size-select-display').textContent = String(pageSize);
-            updateSessionGroupingButton();
+            const savedFilter = JSON.parse(localStorage.getItem(HISTORY_FILTER_KEY) || 'null');
+            if (savedFilter && typeof savedFilter === 'object') {
+                sessionGrouping = savedFilter.sessionGrouping === true;
+                const kwEl = document.getElementById('filter-keyword');
+                const userEl = document.getElementById('filter-user');
+                const labelEl = document.getElementById('user-select-label');
+                if (kwEl) kwEl.value = savedFilter.keyword || '';
+                if (userEl) userEl.value = savedFilter.userId || 'all';
+                if (labelEl) labelEl.textContent = savedFilter.userName || '所有用户大盘';
+                updateSessionGroupingButton();
+
+                if (typeof savedFilter.autoPageSize === 'boolean') {
+                    autoPageSize = savedFilter.autoPageSize;
+                    if (!autoPageSize && HISTORY_FIXED_PAGE_SIZES.includes(Number(savedFilter.pageSize))) {
+                        pageSize = Number(savedFilter.pageSize);
+                    }
+                } else if (HISTORY_FIXED_PAGE_SIZES.includes(Number(savedFilter.pageSize)) && Number(savedFilter.pageSize) !== 20) {
+                    autoPageSize = false;
+                    pageSize = Number(savedFilter.pageSize);
+                }
+            }
         } catch (_) {}
+
+        try {
+            const savedPagePref = JSON.parse(localStorage.getItem(HISTORY_PAGE_SIZE_KEY) || 'null');
+            if (savedPagePref && typeof savedPagePref === 'object') {
+                if (savedPagePref.autoPageSize === false && HISTORY_FIXED_PAGE_SIZES.includes(Number(savedPagePref.pageSize))) {
+                    autoPageSize = false;
+                    pageSize = Number(savedPagePref.pageSize);
+                } else if (savedPagePref.autoPageSize === true) {
+                    autoPageSize = true;
+                }
+            }
+        } catch (_) {}
+
+        if (autoPageSize) {
+            pageSize = computeHistoryAutoPageSize();
+        }
+        syncPageSizeSelectUI();
     }
 
     function saveHistoryFilter() {
-        localStorage.setItem(HISTORY_FILTER_KEY, JSON.stringify({
-            userId: document.getElementById('filter-user').value,
-            userName: document.getElementById('user-select-label').textContent,
-            keyword: document.getElementById('filter-keyword').value,
-            pageSize, sessionGrouping
-        }));
+        try {
+            localStorage.setItem(HISTORY_FILTER_KEY, JSON.stringify({
+                userId: document.getElementById('filter-user').value,
+                userName: document.getElementById('user-select-label').textContent,
+                keyword: document.getElementById('filter-keyword').value,
+                autoPageSize: Boolean(autoPageSize),
+                pageSize: Number(pageSize),
+                sessionGrouping
+            }));
+            persistPageSizePreference();
+        } catch (_) {}
         if (window.showToast) showToast('success', '筛选已保存', '下次进入会自动恢复');
     }
 
@@ -841,6 +1195,8 @@
     }
 
     async function loadHistory(page) {
+        const reqSeq = ++historyLoadSeq;
+        const targetPage = Math.max(1, Math.floor(Number(page) || 1));
         const userId = document.getElementById('filter-user').value;
         const keyword = document.getElementById('filter-keyword').value;
         const tbody = document.getElementById('history-table-body');
@@ -854,26 +1210,33 @@
         mobileList.innerHTML = mobileLoading;
 
         try {
-            let url = `/api/history/list?page=${page}&limit=${pageSize}&user_id=${userId}&keyword=${encodeURIComponent(keyword)}`;
+            let url = `/api/history/list?page=${targetPage}&limit=${pageSize}&user_id=${encodeURIComponent(userId)}&keyword=${encodeURIComponent(keyword)}`;
             
             const res = await fetch(url);
             const json = await res.json();
+            if (reqSeq !== historyLoadSeq) return;
             
             if(json.status === 'success') {
-                const data = json.data;
-                const pagination = json.pagination;
+                const data = Array.isArray(json.data) ? json.data : [];
+                const pagination = json.pagination || {};
                 
-                currentPage = pagination.page;
-                totalPages = pagination.total_pages;
-                totalCount = pagination.total || 0;
+                currentPage = Number(pagination.page) || targetPage;
+                totalPages = Math.max(1, Number(pagination.total_pages) || 1);
+                totalCount = Number(pagination.total) || 0;
+
+                if (data.length === 0 && totalCount > 0 && currentPage > totalPages) {
+                    return loadHistory(totalPages);
+                }
                 
                 updatePagination();
+                syncPageSizeSelectUI();
 
                 if(data.length === 0) {
                     const emptyHTML = '<tr><td colspan="6" class="text-center py-24 text-gray-400 text-[13px] font-bold tracking-widest"><i class="fa-solid fa-ghost mr-2 opacity-50"></i> 当前维度下暂无记录</td></tr>';
                     tbody.innerHTML = emptyHTML;
                     mobileList.innerHTML = '<div class="text-center py-24 text-gray-400 text-[13px] font-bold tracking-widest"><i class="fa-solid fa-ghost mr-2 opacity-50"></i> 当前维度下暂无记录</div>';
                     lastData = null;
+                    displayedData = [];
                     return;
                 }
 
@@ -886,6 +1249,7 @@
                 mobileList.innerHTML = `<div class="p-6 flex justify-center">${errHtml.replace('<tr><td colspan="6" class="text-center py-20">', '').replace('</td></tr>', '')}</div>`;
             }
         } catch(e) {
+            if (reqSeq !== historyLoadSeq) return;
             console.error(e);
             const errHtml = `<tr><td colspan="6" class="text-center py-20"><div class="inline-flex items-center gap-2 bg-red-50 dark:bg-red-900/20 text-red-500 px-4 py-2 rounded-xl text-xs font-bold border border-red-100 dark:border-red-800/50"><i class="fa-solid fa-wifi"></i> 服务器连接中断，请检查网络链路</div></td></tr>`;
             tbody.innerHTML = errHtml;
@@ -901,92 +1265,138 @@
         displayedData = data;
 
         if (isDesktop()) {
-            // 桌面端：渲染表格
-            tbody.innerHTML = data.map(item => `
+            // 桌面端：渲染固定布局表格（table-fixed + min-w-0 + truncate + title）
+            tbody.innerHTML = data.map(item => {
+                const rawDateStr = String(item.DateStr || '');
+                const [datePart = '', timePart = ''] = rawDateStr.split(' ');
+                const safeDateStr = escapeHtml(rawDateStr);
+                const safeDatePart = escapeHtml(datePart);
+                const safeTimePart = escapeHtml(timePart);
+
+                const rawUserName = String(item.UserName || '未知用户');
+                const safeUserName = escapeHtml(rawUserName);
+
+                const rawItemName = String(item.ItemName || '');
+                const safeItemName = escapeHtml(rawItemName);
+                const rawMediaMeta = `${item.ItemType || ''}${item.SessionCount > 1 ? ` · ${item.SessionCount} 条记录` : ''}`;
+                const safeMediaMeta = escapeHtml(rawMediaMeta);
+
+                const safeDuration = escapeHtml(item.DurationStr || '-');
+
+                const rawIP = String(item.IP || '-');
+                const safeIP = escapeHtml(rawIP);
+                const hasLocation = Boolean(item.LocationStr && item.LocationStr !== '-');
+                const safeLocation = hasLocation ? escapeHtml(item.LocationStr) : '';
+                const safeLocationTitle = escapeHtml(hasLocation ? item.LocationStr : '-');
+
+                const rawDevice = String(item.DeviceName || '未知');
+                const safeDevice = escapeHtml(rawDevice);
+                const rawClient = String(item.ClientName || '');
+                const safeClient = escapeHtml(rawClient);
+
+                return `
                 <tr class="history-row group cursor-default">
-                    <td class="px-3 py-2.5 whitespace-nowrap">
-                        <div class="text-[12px] text-gray-700 dark:text-gray-300 font-medium">${escapeHtml(item.DateStr.split(' ')[0])}</div>
-                        <div class="text-[10px] text-gray-400 font-mono mt-0.5">${escapeHtml(item.DateStr.split(' ')[1])}</div>
+                    <td class="px-3 py-2.5 whitespace-nowrap overflow-hidden">
+                        <div class="text-[12px] text-gray-700 dark:text-gray-300 font-medium truncate" title="${safeDateStr}">${safeDatePart}</div>
+                        <div class="text-[10px] text-gray-400 font-mono mt-0.5 truncate" title="${safeDateStr}">${safeTimePart}</div>
                     </td>
-                    <td class="px-3 py-2.5 whitespace-nowrap">
-                        <div class="flex items-center gap-2">
-                            ${getUserAvatarHTML(item.UserId, item.UserName, 'w-6 h-6 rounded-full object-cover border border-gray-200 dark:border-white/10')}
-                            <span class="font-medium text-gray-900 dark:text-white text-[12px]">${escapeHtml(item.UserName)}</span>
+                    <td class="px-3 py-2.5 overflow-hidden">
+                        <div class="flex items-center gap-2 min-w-0 overflow-hidden">
+                            ${getUserAvatarHTML(item.UserId, rawUserName, 'w-6 h-6 rounded-full object-cover border border-gray-200 dark:border-white/10')}
+                            <span class="min-w-0 flex-1 font-medium text-gray-900 dark:text-white text-[12px] truncate" title="${safeUserName}">${safeUserName}</span>
                         </div>
                     </td>
-                    <td class="px-3 py-2.5">
-                        <div class="flex items-center gap-2">
-                            <img src="/api/proxy/smart_image?item_id=${item.ItemId}&type=Primary&name=${encodeURIComponent(item.ItemName)}" alt="${escapeHtml(item.ItemName)}" class="w-8 h-12 rounded object-cover shrink-0 shadow-sm" loading="lazy" onerror="this.style.display='none'">
-                            <div class="min-w-0 flex-1">
-                                <div class="font-medium text-[12px] text-gray-800 dark:text-gray-200 leading-tight truncate" title="${escapeHtml(item.ItemName)}">${escapeHtml(item.ItemName)}</div>
-                                <div class="text-[10px] text-gray-400 mt-0.5">${escapeHtml(item.ItemType) || ''}${item.SessionCount > 1 ? ` · ${item.SessionCount} 条记录` : ''}</div>
-                                ${isAbnormalSession(item) ? `<span class="inline-flex mt-1 text-[9px] font-bold text-rose-500"><i class="fa-solid fa-triangle-exclamation mr-1"></i>异常短会话</span>` : ''}
+                    <td class="px-3 py-2.5 overflow-hidden">
+                        <div class="flex items-center gap-2 min-w-0 overflow-hidden">
+                            <img src="/api/proxy/smart_image?item_id=${encodeURIComponent(item.ItemId || '')}&type=Primary&name=${encodeURIComponent(rawItemName)}" alt="${safeItemName}" class="history-poster-thumb rounded object-cover shrink-0 shadow-sm" loading="lazy" onerror="this.style.display='none'">
+                            <div class="min-w-0 flex-1 overflow-hidden">
+                                <div class="font-medium text-[12px] text-gray-800 dark:text-gray-200 leading-tight truncate" title="${safeItemName}">${safeItemName}</div>
+                                <div class="flex items-center gap-1.5 mt-0.5 min-w-0 overflow-hidden text-[10px] text-gray-400">
+                                    <span class="min-w-0 truncate" title="${safeMediaMeta}">${safeMediaMeta}</span>
+                                    ${isAbnormalSession(item) ? `<span class="inline-flex items-center shrink-0 text-[9px] font-bold text-rose-500"><i class="fa-solid fa-triangle-exclamation mr-0.5"></i>异常短会话</span>` : ''}
+                                </div>
                             </div>
                         </div>
                     </td>
-                    <td class="px-3 py-2.5 whitespace-nowrap">
-                        <span class="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">${escapeHtml(item.DurationStr)}</span>
+                    <td class="px-3 py-2.5 whitespace-nowrap overflow-hidden">
+                        <span class="block text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 truncate" title="${safeDuration}">${safeDuration}</span>
                     </td>
-                    <td class="px-3 py-2.5">
-                        <div class="space-y-0.5">
-                            <div class="text-[11px] text-gray-600 dark:text-gray-400 font-mono truncate">${escapeHtml(item.IP) || '-'}</div>
-                            <div class="text-[10px] text-emerald-600 dark:text-emerald-400 truncate" title="${escapeHtml(item.LocationStr)}">${item.LocationStr !== '-' ? escapeHtml(item.LocationStr) : ''}</div>
+                    <td class="px-3 py-2.5 overflow-hidden">
+                        <div class="space-y-0.5 min-w-0 overflow-hidden">
+                            <div class="text-[11px] text-gray-600 dark:text-gray-400 font-mono truncate" title="${safeIP}">${safeIP}</div>
+                            <div class="text-[10px] text-emerald-600 dark:text-emerald-400 truncate" title="${safeLocationTitle}">${safeLocation}</div>
                         </div>
                     </td>
-                    <td class="px-3 py-2.5">
-                        <div class="space-y-0.5">
-                            <div class="text-[11px] text-gray-600 dark:text-gray-400 truncate" title="${escapeHtml(item.DeviceName) || '未知'}">${escapeHtml(item.DeviceName) || '未知'}</div>
-                            <div class="text-[10px] text-gray-400 truncate" title="${escapeHtml(item.ClientName)}">${escapeHtml(item.ClientName)}</div>
+                    <td class="px-3 py-2.5 overflow-hidden">
+                        <div class="space-y-0.5 min-w-0 overflow-hidden">
+                            <div class="text-[11px] text-gray-600 dark:text-gray-400 truncate" title="${safeDevice}">${safeDevice}</div>
+                            <div class="text-[10px] text-gray-400 truncate" title="${safeClient}">${safeClient}</div>
                         </div>
                     </td>
-                </tr>
-            `).join('');
+                </tr>`;
+            }).join('');
             mobileList.innerHTML = '';
+            const tableEl = document.getElementById('history-table');
+            if (tableEl && tableEl.hasAttribute?.('data-app-table') && window.AppTableTools?.apply) {
+                window.AppTableTools.apply(tableEl);
+            }
         } else {
-            // 移动端：渲染时间线
-            mobileList.innerHTML = `<div class="timeline-container p-4">${data.map(item => `
-                <div class="timeline-item">
+            // 移动端：渲染时间线卡片（防超长无空格标题/设备名/归属地横向溢出）
+            mobileList.innerHTML = `<div class="timeline-container p-4">${data.map(item => {
+                const rawItemName = String(item.ItemName || '');
+                const safeItemName = escapeHtml(rawItemName);
+                const rawUserName = String(item.UserName || '未知用户');
+                const safeUserName = escapeHtml(rawUserName);
+                const safeDuration = escapeHtml(item.DurationStr || '-');
+                const safeDateStr = escapeHtml(item.DateStr || '');
+                const safeClient = escapeHtml(item.ClientName || '未知播放器');
+                const safeDevice = item.DeviceName ? escapeHtml(item.DeviceName) : '';
+                const hasLocation = Boolean(item.LocationStr && item.LocationStr !== '-');
+                const safeLocation = hasLocation ? escapeHtml(item.LocationStr) : '';
+
+                return `
+                <div class="timeline-item min-w-0">
                     <div class="timeline-dot" style="top: 20px;"></div>
-                    <div class="timeline-card ml-2">
-                        <div class="flex gap-3">
-                            <img src="/api/proxy/smart_image?item_id=${item.ItemId}&type=Primary&name=${encodeURIComponent(item.ItemName)}" alt="${escapeHtml(item.ItemName)}" class="w-16 h-24 rounded-lg object-cover shrink-0 shadow-md" loading="lazy" onerror="this.style.display='none'">
-                            <div class="flex-1 min-w-0">
-                                <div class="poster-title font-semibold text-gray-900 dark:text-white leading-snug line-clamp-2 mb-1">${escapeHtml(item.ItemName)}</div>
-                                <div class="flex items-center gap-2 mb-2">
-                                    ${getUserAvatarHTML(item.UserId, item.UserName, 'w-5 h-5 rounded-full object-cover border border-gray-200 dark:border-white/10')}
-                                    <span class="poster-meta text-gray-600 dark:text-gray-400 font-medium">${escapeHtml(item.UserName)}</span>
+                    <div class="timeline-card">
+                        <div class="flex gap-3 min-w-0">
+                            <img src="/api/proxy/smart_image?item_id=${encodeURIComponent(item.ItemId || '')}&type=Primary&name=${encodeURIComponent(rawItemName)}" alt="${safeItemName}" class="timeline-poster-img w-16 h-24 rounded-lg object-cover shrink-0 shadow-md" loading="lazy" onerror="this.style.display='none'">
+                            <div class="flex-1 min-w-0 overflow-hidden">
+                                <div class="poster-title font-semibold text-gray-900 dark:text-white leading-snug line-clamp-2 break-words mb-1" title="${safeItemName}">${safeItemName}</div>
+                                <div class="flex items-center gap-2 mb-2 min-w-0">
+                                    ${getUserAvatarHTML(item.UserId, rawUserName, 'w-5 h-5 rounded-full object-cover border border-gray-200 dark:border-white/10')}
+                                    <span class="poster-meta min-w-0 flex-1 text-gray-600 dark:text-gray-400 font-medium truncate" title="${safeUserName}">${safeUserName}</span>
                                 </div>
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                    <span class="poster-badge px-2 py-0.5 bg-indigo-50 dark:bg-indigo-500/10 rounded-md font-semibold text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-500/20">${escapeHtml(item.DurationStr)}</span>
-                                    ${item.IP ? `<span class="poster-badge px-2 py-0.5 bg-violet-50 dark:bg-violet-500/10 rounded-md font-semibold text-violet-600 dark:text-violet-400 border border-violet-100 dark:border-violet-500/20">${escapeHtml(item.IP)}</span>` : ''}
-                                    ${item.SessionCount > 1 ? `<span class="poster-badge px-2 py-0.5 bg-slate-100 dark:bg-white/10 rounded-md font-semibold">${item.SessionCount} 条记录</span>` : ''}
+                                <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                                    <span class="poster-badge px-2 py-0.5 bg-indigo-50 dark:bg-indigo-500/10 rounded-md font-semibold text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-500/20 shrink-0">${safeDuration}</span>
+                                    ${item.IP ? `<span class="poster-badge max-w-full truncate px-2 py-0.5 bg-violet-50 dark:bg-violet-500/10 rounded-md font-semibold text-violet-600 dark:text-violet-400 border border-violet-100 dark:border-violet-500/20" title="${escapeHtml(item.IP)}">${escapeHtml(item.IP)}</span>` : ''}
+                                    ${item.SessionCount > 1 ? `<span class="poster-badge px-2 py-0.5 bg-slate-100 dark:bg-white/10 rounded-md font-semibold shrink-0">${item.SessionCount} 条记录</span>` : ''}
                                 </div>
                                 ${isAbnormalSession(item) ? `<span class="inline-flex mt-2 text-[10px] font-bold text-rose-500"><i class="fa-solid fa-triangle-exclamation mr-1"></i>异常短会话</span>` : ''}
                             </div>
                         </div>
-                        <div class="flex items-center justify-between mt-3 pt-3 border-t border-gray-100 dark:border-white/5">
-                            <div class="poster-info flex items-center gap-2 text-gray-500 dark:text-gray-400">
+                        <div class="flex items-center justify-between gap-2 mt-3 pt-3 border-t border-gray-100 dark:border-white/5 min-w-0">
+                            <div class="poster-info flex items-center gap-2 text-gray-500 dark:text-gray-400 shrink-0">
                                 <i class="fa-regular fa-clock"></i>
-                                <span>${escapeHtml(item.DateStr)}</span>
+                                <span>${safeDateStr}</span>
                             </div>
-                            <div class="flex flex-col items-end gap-0.5 text-gray-400">
-                                <div class="poster-info flex items-center gap-1" title="${escapeHtml(item.ClientName) || '未知播放器'}">
-                                    <i class="fa-solid fa-play" style="font-size:9px"></i>
-                                    <span class="truncate max-w-[100px]">${escapeHtml(item.ClientName) || '未知播放器'}</span>
+                            <div class="flex flex-col items-end gap-0.5 text-gray-400 min-w-0 overflow-hidden">
+                                <div class="poster-info flex items-center gap-1 min-w-0 max-w-full" title="${safeClient}">
+                                    <i class="fa-solid fa-play shrink-0" style="font-size:9px"></i>
+                                    <span class="truncate max-w-[120px]">${safeClient}</span>
                                 </div>
-                                ${item.DeviceName ? `<div class="poster-info flex items-center gap-1 text-gray-400" title="${escapeHtml(item.DeviceName)}">
-                                    <i class="fa-solid fa-mobile-screen" style="font-size:9px"></i>
-                                    <span class="truncate max-w-[100px]">${escapeHtml(item.DeviceName)}</span>
+                                ${safeDevice ? `<div class="poster-info flex items-center gap-1 text-gray-400 min-w-0 max-w-full" title="${safeDevice}">
+                                    <i class="fa-solid fa-mobile-screen shrink-0" style="font-size:9px"></i>
+                                    <span class="truncate max-w-[120px]">${safeDevice}</span>
                                 </div>` : ''}
                             </div>
                         </div>
-                        ${item.LocationStr !== '-' ? `<div class="poster-info mt-2 flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
-                            <i class="fa-solid fa-map-pin"></i>
-                            <span>${escapeHtml(item.LocationStr)}</span>
+                        ${hasLocation ? `<div class="poster-info mt-2 flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 min-w-0">
+                            <i class="fa-solid fa-map-pin shrink-0"></i>
+                            <span class="min-w-0 flex-1 truncate" title="${safeLocation}">${safeLocation}</span>
                         </div>` : ''}
                     </div>
-                </div>
-            `).join('')}</div>`;
+                </div>`;
+            }).join('')}</div>`;
             tbody.innerHTML = '';
         }
     }
@@ -1005,7 +1415,17 @@
     }
 
     function changePageSize(size) {
-        pageSize = parseInt(size);
+        if (size === 'auto') {
+            autoPageSize = true;
+            pageSize = computeHistoryAutoPageSize();
+        } else {
+            const parsed = parseInt(size, 10);
+            if (!Number.isFinite(parsed) || parsed < 1) return;
+            autoPageSize = false;
+            pageSize = parsed;
+        }
+        persistPageSizePreference();
+        syncPageSizeSelectUI();
         currentPage = 1;
         loadHistory(1);
     }
