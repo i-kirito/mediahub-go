@@ -1437,26 +1437,53 @@ func (a *EmbyLibraryAdapter) GetVirtualFolders(ctx context.Context) ([]library.E
 }
 
 func (a *EmbyLibraryAdapter) ListItems(ctx context.Context, query library.EmbyItemQuery) ([]library.EmbyMediaItem, error) {
+	items, _, err := a.ListItemsPage(ctx, query)
+	return items, err
+}
+
+func (a *EmbyLibraryAdapter) ListItemsPage(ctx context.Context, query library.EmbyItemQuery) ([]library.EmbyMediaItem, int, error) {
 	if !a.Configured() {
-		return nil, emby.ErrNotConfigured
+		return nil, 0, emby.ErrNotConfigured
 	}
-	items, err := a.client.QueryItems(ctx, emby.ItemQueryOptions{
-		ParentID:     query.ParentID,
-		SeriesID:     query.SeriesID,
-		IncludeTypes: query.IncludeTypes,
-		Fields:       query.Fields,
-		Recursive:    query.Recursive,
-		StartIndex:   query.StartIndex,
-		Limit:        query.Limit,
-	})
-	if err != nil {
-		return nil, err
+	opts := emby.ItemQueryOptions{
+		ParentID:               query.ParentID,
+		SeriesID:               query.SeriesID,
+		IncludeTypes:           query.IncludeTypes,
+		Fields:                 query.Fields,
+		Recursive:              query.Recursive,
+		StartIndex:             query.StartIndex,
+		Limit:                  query.Limit,
+		EnableTotalRecordCount: true,
+	}
+	type itemPageQuerier interface {
+		QueryItemsPage(ctx context.Context, opts emby.ItemQueryOptions) (*emby.ItemQueryPage, error)
+	}
+	var (
+		items []emby.MediaItem
+		total int
+		err   error
+	)
+	if pq, ok := a.client.(itemPageQuerier); ok {
+		var page *emby.ItemQueryPage
+		page, err = pq.QueryItemsPage(ctx, opts)
+		if err != nil {
+			return nil, 0, err
+		}
+		if page != nil {
+			items = page.Items
+			total = page.TotalRecordCount
+		}
+	} else {
+		items, err = a.client.QueryItems(ctx, opts)
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 	out := make([]library.EmbyMediaItem, 0, len(items))
 	for _, it := range items {
 		out = append(out, mapEmbyMediaItem(it))
 	}
-	return out, nil
+	return out, total, nil
 }
 
 func (a *EmbyLibraryAdapter) GetItemDetail(ctx context.Context, itemID string) (*library.EmbyMediaItem, error) {
@@ -3310,6 +3337,13 @@ func (a *Cloud115PluginAdapter) ListFolders(ctx context.Context, parentCID strin
 		})
 	}
 	return out, nil
+}
+
+func (a *Cloud115PluginAdapter) ListFiles(ctx context.Context, cid string, limit int) ([]cloud115.FileEntry, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	return a.client.ListFiles(ctx, cid, limit)
 }
 
 func (a *Cloud115PluginAdapter) CreateFolder(ctx context.Context, name, parentCID string) (string, error) {

@@ -29,6 +29,14 @@ const (
 	defaultDeviceID             = "mediahub-go-server"
 	defaultClientVersion        = "2.1.0"
 	ephemeralCleanupTimeout     = 3 * time.Second
+
+	// DefaultQueryPageSize is the default page size for paginated GET /Items scans.
+	DefaultQueryPageSize = 500
+	// MinQueryPageSize is the lower bound for adaptive page-size shrinking when a
+	// single Emby response exceeds defaultMaxResponseBodyBytes.
+	MinQueryPageSize = 25
+	// MaxQueryPages is the hard safety guard on page fetches in ForEachItemPage.
+	MaxQueryPages = 1000
 )
 
 var (
@@ -41,6 +49,9 @@ var (
 	// ErrClientBlocked indicates the media server rejected the request through its
 	// client-admission rules (e.g. FBZ 403 CLIENT_BLOCKED).
 	ErrClientBlocked = errors.New("emby: client blocked by media server")
+	// ErrResponseBodyTooLarge is returned when a single HTTP response exceeds the
+	// client's per-response body cap.
+	ErrResponseBodyTooLarge = errors.New("emby: response body too large")
 )
 
 type itemTypeContextKey struct{}
@@ -73,20 +84,28 @@ func IsNonPlayableContainerType(itemType string) bool {
 
 // ItemQueryOptions filters Emby GET /Items queries.
 type ItemQueryOptions struct {
-	IDs             []string
-	ParentID        string
-	SeriesID        string
-	IncludeTypes    []string
-	Recursive       bool
-	StartIndex      int
-	Limit           int
-	SearchTerm          string
-	AnyProviderIdEquals string
-	MinPremiereDate     string
-	MaxPremiereDate string
-	Fields          string
-	SortBy          string
-	SortOrder       string
+	IDs                    []string
+	ParentID               string
+	SeriesID               string
+	IncludeTypes           []string
+	Recursive              bool
+	StartIndex             int
+	Limit                  int
+	EnableTotalRecordCount bool
+	SearchTerm             string
+	AnyProviderIdEquals    string
+	MinPremiereDate        string
+	MaxPremiereDate        string
+	Fields                 string
+	SortBy                 string
+	SortOrder              string
+}
+
+// ItemQueryPage represents a single page returned by Emby GET /Items.
+type ItemQueryPage struct {
+	Items            []MediaItem `json:"Items"`
+	TotalRecordCount int         `json:"TotalRecordCount"`
+	StartIndex       int         `json:"StartIndex"`
 }
 
 // Client defines the unified Emby Media Server gateway interface.
@@ -960,11 +979,7 @@ func (c *HTTPClient) GetLatestItems(ctx context.Context, userID, libraryID strin
 	return items, nil
 }
 
-// QueryItems queries Emby items via GET /Items with optional filters.
-func (c *HTTPClient) QueryItems(ctx context.Context, opts ItemQueryOptions) ([]MediaItem, error) {
-	if !c.Configured() {
-		return nil, ErrNotConfigured
-	}
+func buildItemQueryValues(opts ItemQueryOptions) url.Values {
 	fields := strings.TrimSpace(opts.Fields)
 	if fields == "" {
 		fields = "ProviderIds,Path,MediaSources,MediaStreams,ParentId,Overview,ProductionYear,PremiereDate,DateCreated"
@@ -977,10 +992,17 @@ func (c *HTTPClient) QueryItems(ctx context.Context, opts ItemQueryOptions) ([]M
 	if opts.Recursive {
 		q.Set("Recursive", "true")
 	}
-	if pid := strings.TrimSpace(opts.ParentID); pid != "" {
+	pid := strings.TrimSpace(opts.ParentID)
+	sid := strings.TrimSpace(opts.SeriesID)
+	if pid == "" && sid != "" {
+		// FBZ /emby/Items ignores SeriesId unless ParentId is also supplied,
+		// falling back to returning episodes from unrelated series across the server.
+		pid = sid
+	}
+	if pid != "" {
 		q.Set("ParentId", pid)
 	}
-	if sid := strings.TrimSpace(opts.SeriesID); sid != "" {
+	if sid != "" {
 		q.Set("SeriesId", sid)
 	}
 	if len(opts.IncludeTypes) > 0 {
@@ -991,6 +1013,9 @@ func (c *HTTPClient) QueryItems(ctx context.Context, opts ItemQueryOptions) ([]M
 	}
 	if opts.Limit > 0 {
 		q.Set("Limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.EnableTotalRecordCount {
+		q.Set("EnableTotalRecordCount", "true")
 	}
 	if term := strings.TrimSpace(opts.SearchTerm); term != "" {
 		q.Set("SearchTerm", term)
@@ -1010,10 +1035,17 @@ func (c *HTTPClient) QueryItems(ctx context.Context, opts ItemQueryOptions) ([]M
 	if sortOrder := strings.TrimSpace(opts.SortOrder); sortOrder != "" {
 		q.Set("SortOrder", sortOrder)
 	}
+	return q
+}
 
-	var wrapped struct {
-		Items []MediaItem `json:"Items"`
+// QueryItemsPage queries a single page of Emby items via GET /Items and returns
+// both the items and server-reported TotalRecordCount.
+func (c *HTTPClient) QueryItemsPage(ctx context.Context, opts ItemQueryOptions) (*ItemQueryPage, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
 	}
+	q := buildItemQueryValues(opts)
+	var wrapped ItemQueryPage
 	if err := c.doJSON(ctx, http.MethodGet, "/Items", q, nil, true, &wrapped); err != nil {
 		return nil, err
 	}
@@ -1023,9 +1055,102 @@ func (c *HTTPClient) QueryItems(ctx context.Context, opts ItemQueryOptions) ([]M
 		}
 	}
 	if wrapped.Items == nil {
+		wrapped.Items = []MediaItem{}
+	}
+	if wrapped.StartIndex == 0 && opts.StartIndex > 0 {
+		wrapped.StartIndex = opts.StartIndex
+	}
+	return &wrapped, nil
+}
+
+// QueryItems queries Emby items via GET /Items with optional filters.
+func (c *HTTPClient) QueryItems(ctx context.Context, opts ItemQueryOptions) ([]MediaItem, error) {
+	page, err := c.QueryItemsPage(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return page.Items, nil
+}
+
+// ForEachItemPage paginates GET /Items in bounded pages (defaulting to
+// DefaultQueryPageSize) and invokes fn for each non-empty page. If a single
+// page response exceeds the client's body cap (ErrResponseBodyTooLarge), the
+// page size is adaptively halved down to MinQueryPageSize and the same
+// StartIndex is retried.
+func (c *HTTPClient) ForEachItemPage(ctx context.Context, opts ItemQueryOptions, fn func(page *ItemQueryPage) error) error {
+	return c.forEachItemPageWithMaxPages(ctx, opts, MaxQueryPages, fn)
+}
+
+func (c *HTTPClient) forEachItemPageWithMaxPages(ctx context.Context, opts ItemQueryOptions, maxPages int, fn func(page *ItemQueryPage) error) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	if maxPages <= 0 {
+		maxPages = MaxQueryPages
+	}
+	startIndex := opts.StartIndex
+	if startIndex < 0 {
+		startIndex = 0
+	}
+	initialStart := startIndex
+	pageSize := opts.Limit
+	if pageSize <= 0 {
+		pageSize = DefaultQueryPageSize
+	}
+
+	for reqCount := 0; reqCount < maxPages; reqCount++ {
+		pageOpts := opts
+		pageOpts.StartIndex = startIndex
+		pageOpts.Limit = pageSize
+		pageOpts.EnableTotalRecordCount = true
+
+		page, err := c.QueryItemsPage(ctx, pageOpts)
+		if err != nil {
+			if errors.Is(err, ErrResponseBodyTooLarge) && pageSize > MinQueryPageSize {
+				nextSize := pageSize / 2
+				if nextSize < MinQueryPageSize {
+					nextSize = MinQueryPageSize
+				}
+				pageSize = nextSize
+				continue
+			}
+			return err
+		}
+		if len(page.Items) == 0 {
+			return nil
+		}
+		if fn != nil {
+			if err := fn(page); err != nil {
+				return err
+			}
+		}
+		startIndex += len(page.Items)
+		if len(page.Items) < pageSize {
+			return nil
+		}
+		if page.TotalRecordCount > 0 && startIndex >= page.TotalRecordCount {
+			return nil
+		}
+	}
+	return fmt.Errorf("emby: item pagination exceeded safety limit (%d pages, %d items fetched)", maxPages, startIndex-initialStart)
+}
+
+// QueryItemsPaginated fetches all matching items across bounded pages using
+// ForEachItemPage. For large full-library scans, prefer ForEachItemPage so raw
+// pages can be transformed and discarded incrementally.
+func (c *HTTPClient) QueryItemsPaginated(ctx context.Context, opts ItemQueryOptions) ([]MediaItem, error) {
+	var all []MediaItem
+	err := c.ForEachItemPage(ctx, opts, func(page *ItemQueryPage) error {
+		all = append(all, page.Items...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if all == nil {
 		return []MediaItem{}, nil
 	}
-	return wrapped.Items, nil
+	return all, nil
 }
 
 // GetItemDetail retrieves full metadata for a single item via GET /Items?Ids={itemID}.
@@ -1593,7 +1718,7 @@ func (c *HTTPClient) doRawLimited(ctx context.Context, method, path string, quer
 		return nil, fmt.Errorf("emby: read response body: %w", err)
 	}
 	if len(data) > limit {
-		return nil, errors.New("emby: response body too large")
+		return nil, ErrResponseBodyTooLarge
 	}
 	return data, nil
 }

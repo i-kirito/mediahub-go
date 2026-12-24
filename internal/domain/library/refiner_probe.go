@@ -886,12 +886,17 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 	if s.emby != nil && s.emby.Configured() {
 		if strings.EqualFold(item.MediaType, "Season") && strings.TrimSpace(item.SeriesID) != "" {
 			if eps, err := s.emby.ListItems(ctx, EmbyItemQuery{
+				ParentID:     item.SeriesID,
 				SeriesID:     item.SeriesID,
 				IncludeTypes: []string{"Episode"},
 				Recursive:    true,
 				Limit:        30,
 			}); err == nil && len(eps) > 0 {
+				wantSeriesID := strings.TrimSpace(item.SeriesID)
 				for _, ep := range eps {
+					if epSeries := strings.TrimSpace(ep.SeriesID); epSeries != "" && !strings.EqualFold(epSeries, wantSeriesID) {
+						continue
+					}
 					if item.SeasonNumber > 0 && ep.ParentIndexNumber > 0 && ep.ParentIndexNumber != item.SeasonNumber {
 						continue
 					}

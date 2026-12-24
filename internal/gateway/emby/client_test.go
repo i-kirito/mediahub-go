@@ -777,3 +777,289 @@ func TestAuthenticateSessionKeepsTokenUntilExplicitCleanup(t *testing.T) {
 		t.Fatalf("expected pwChanged=%v logoutCalled=%v deviceDel=%v all true", pwChanged, logoutCalled, deviceDel)
 	}
 }
+
+func TestQueryItemsPaginatedMultiPageAndTotalRecordCount(t *testing.T) {
+	// Case 1: 12 items with Limit=5 => 3 pages (5, 5, 2), stops on final partial page.
+	// Case 2: 10 items with Limit=5 => 2 pages (5, 5), stops on TotalRecordCount==10 without a 3rd request.
+	for _, tc := range []struct {
+		name      string
+		total     int
+		limit     int
+		wantPages int
+		wantStart []string
+	}{
+		{name: "partial_final_page", total: 12, limit: 5, wantPages: 3, wantStart: []string{"", "5", "10"}},
+		{name: "exact_multiple_stops_on_total", total: 10, limit: 5, wantPages: 2, wantStart: []string{"", "5"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mu     sync.Mutex
+				starts []string
+				limits []string
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/Items" {
+					http.NotFound(w, r)
+					return
+				}
+				q := r.URL.Query()
+				if q.Get("Recursive") != "true" ||
+					q.Get("IncludeItemTypes") != "Movie,Episode" ||
+					q.Get("ParentId") != "lib-eu" ||
+					q.Get("Fields") != "Path,MediaSources" ||
+					q.Get("EnableTotalRecordCount") != "true" {
+					http.Error(w, "missing expected query params: "+r.URL.RawQuery, http.StatusBadRequest)
+					return
+				}
+				start := 0
+				if raw := q.Get("StartIndex"); raw != "" {
+					for _, ch := range raw {
+						start = start*10 + int(ch-'0')
+					}
+				}
+				lim := tc.limit
+				if raw := q.Get("Limit"); raw != "" {
+					lim = 0
+					for _, ch := range raw {
+						lim = lim*10 + int(ch-'0')
+					}
+				}
+				mu.Lock()
+				starts = append(starts, q.Get("StartIndex"))
+				limits = append(limits, q.Get("Limit"))
+				mu.Unlock()
+
+				end := start + lim
+				if end > tc.total {
+					end = tc.total
+				}
+				items := make([]MediaItem, 0, max(0, end-start))
+				for i := start; i < end; i++ {
+					items = append(items, MediaItem{
+						ID:   "item-" + string(rune('a'+i)),
+						Name: "Item",
+						Type: "Episode",
+					})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Items":            items,
+					"TotalRecordCount": tc.total,
+					"StartIndex":       start,
+				})
+			}))
+			defer srv.Close()
+
+			client := NewClient(srv.URL, "test-key", 5*time.Second)
+			got, err := client.QueryItemsPaginated(context.Background(), ItemQueryOptions{
+				ParentID:     "lib-eu",
+				IncludeTypes: []string{"Movie", "Episode"},
+				Fields:       "Path,MediaSources",
+				Recursive:    true,
+				Limit:        tc.limit,
+			})
+			if err != nil {
+				t.Fatalf("QueryItemsPaginated: %v", err)
+			}
+			if len(got) != tc.total {
+				t.Fatalf("got %d items, want %d", len(got), tc.total)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(starts) != tc.wantPages {
+				t.Fatalf("got %d requests (starts=%v), want %d", len(starts), starts, tc.wantPages)
+			}
+			for i, want := range tc.wantStart {
+				if starts[i] != want {
+					t.Fatalf("request[%d] StartIndex=%q, want %q", i, starts[i], want)
+				}
+			}
+		})
+	}
+}
+
+func TestForEachItemPageEmptyPageAndSafetyGuard(t *testing.T) {
+	t.Run("empty_page_terminates_cleanly", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items":            []MediaItem{},
+				"TotalRecordCount": 0,
+			})
+		}))
+		defer srv.Close()
+
+		client := NewClient(srv.URL, "test-key", 5*time.Second)
+		got, err := client.QueryItemsPaginated(context.Background(), ItemQueryOptions{Limit: 50})
+		if err != nil {
+			t.Fatalf("QueryItemsPaginated: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("expected 0 items, got %d", len(got))
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("expected 1 request, got %d", calls.Load())
+		}
+	})
+
+	t.Run("malformed_infinite_server_hits_safety_guard", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			// Malformed server: ignores StartIndex and always returns a full page
+			// with TotalRecordCount=999999.
+			items := []MediaItem{
+				{ID: "x-1", Type: "Movie"},
+				{ID: "x-2", Type: "Movie"},
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items":            items,
+				"TotalRecordCount": 999999,
+			})
+		}))
+		defer srv.Close()
+
+		client := NewClient(srv.URL, "test-key", 5*time.Second)
+		err := client.forEachItemPageWithMaxPages(context.Background(), ItemQueryOptions{Limit: 2}, 4, func(*ItemQueryPage) error {
+			return nil
+		})
+		if err == nil {
+			t.Fatal("expected safety limit error for malformed infinite server")
+		}
+		if !strings.Contains(err.Error(), "safety limit") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if calls.Load() != 4 {
+			t.Fatalf("expected exactly 4 calls before guard tripped, got %d", calls.Load())
+		}
+	})
+}
+
+func TestQueryItemsSingleOversizedResponseRejectedByBodyCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// Emit slightly more than defaultMaxResponseBodyBytes (16 MiB).
+		_, _ = w.Write([]byte(`{"Items":[{"Id":"big","Name":"`))
+		chunk := bytes.Repeat([]byte("A"), 64*1024)
+		written := 0
+		for written <= defaultMaxResponseBodyBytes {
+			n, _ := w.Write(chunk)
+			written += n
+		}
+		_, _ = w.Write([]byte(`"}]}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "test-key", 5*time.Second)
+	_, err := client.QueryItems(context.Background(), ItemQueryOptions{Limit: 100})
+	if !errors.Is(err, ErrResponseBodyTooLarge) {
+		t.Fatalf("expected ErrResponseBodyTooLarge, got %v", err)
+	}
+}
+
+func TestForEachItemPageAdaptiveHalvingOnBodyTooLarge(t *testing.T) {
+	const total = 120
+	var (
+		mu       sync.Mutex
+		reqPairs []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		start := 0
+		if raw := q.Get("StartIndex"); raw != "" {
+			for _, ch := range raw {
+				start = start*10 + int(ch-'0')
+			}
+		}
+		lim := 0
+		if raw := q.Get("Limit"); raw != "" {
+			for _, ch := range raw {
+				lim = lim*10 + int(ch-'0')
+			}
+		}
+		mu.Lock()
+		reqPairs = append(reqPairs, q.Get("StartIndex")+"/"+q.Get("Limit"))
+		mu.Unlock()
+
+		// Simulate a dense slice at StartIndex>=50 where Limit>50 blows the 16 MiB cap.
+		if start >= 50 && lim > 50 {
+			chunk := bytes.Repeat([]byte("B"), 64*1024)
+			for written := 0; written <= defaultMaxResponseBodyBytes; written += len(chunk) {
+				_, _ = w.Write(chunk)
+			}
+			return
+		}
+		end := start + lim
+		if end > total {
+			end = total
+		}
+		items := make([]MediaItem, 0, max(0, end-start))
+		for i := start; i < end; i++ {
+			items = append(items, MediaItem{ID: "ep-" + string(rune('0'+i/100)) + string(rune('0'+(i/10)%10)) + string(rune('0'+i%10)), Type: "Episode"})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Items":            items,
+			"TotalRecordCount": total,
+		})
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "test-key", 5*time.Second)
+	got, err := client.QueryItemsPaginated(context.Background(), ItemQueryOptions{
+		ParentID:     "lib-eu",
+		IncludeTypes: []string{"Episode"},
+		Recursive:    true,
+		Limit:        100,
+	})
+	if err != nil {
+		t.Fatalf("QueryItemsPaginated with adaptive halving failed: %v", err)
+	}
+	if len(got) != total {
+		t.Fatalf("expected %d items, got %d", total, len(got))
+	}
+	seen := make(map[string]bool, len(got))
+	for _, it := range got {
+		if seen[it.ID] {
+			t.Fatalf("duplicate item %q after adaptive halving", it.ID)
+		}
+		seen[it.ID] = true
+	}
+	// Expected request sequence:
+	// ""/100 -> 100 items (0..99)
+	// "100"/100 -> >16MiB error -> halve to 50
+	// "100"/50 -> 20 items (100..119) -> done!
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"/100", "100/100", "100/50"}
+	if len(reqPairs) != len(want) {
+		t.Fatalf("request sequence = %v, want %v", reqPairs, want)
+	}
+	for i := range want {
+		if reqPairs[i] != want[i] {
+			t.Fatalf("request[%d] = %q, want %q (all=%v)", i, reqPairs[i], want[i], reqPairs)
+		}
+	}
+}
+
+func TestBuildItemQueryValuesPopulatesParentIDFromSeriesID(t *testing.T) {
+	q := buildItemQueryValues(ItemQueryOptions{
+		SeriesID:     "series-fbz-1",
+		IncludeTypes: []string{"Episode"},
+		Recursive:    true,
+	})
+	if got := q.Get("SeriesId"); got != "series-fbz-1" {
+		t.Fatalf("SeriesId = %q, want series-fbz-1", got)
+	}
+	if got := q.Get("ParentId"); got != "series-fbz-1" {
+		t.Fatalf("ParentId = %q, want series-fbz-1 (FBZ ignores SeriesId without ParentId)", got)
+	}
+
+	// Explicit ParentID must not be overwritten by SeriesID.
+	q2 := buildItemQueryValues(ItemQueryOptions{
+		ParentID: "season-1",
+		SeriesID: "series-fbz-1",
+	})
+	if got := q2.Get("ParentId"); got != "season-1" {
+		t.Fatalf("explicit ParentId = %q, want season-1", got)
+	}
+}

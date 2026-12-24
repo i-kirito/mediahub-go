@@ -17,6 +17,8 @@ import (
 
 type relayFallbackTestPrimary struct {
 	stubCategoryCloud115
+	mu             sync.Mutex
+	filesByCID     map[string][]cloud115.FileEntry
 	offlineErr     error
 	transferErr    error
 	offlineCalls   atomic.Int32
@@ -24,6 +26,12 @@ type relayFallbackTestPrimary struct {
 	lastTransferTo string
 	lastShareURL   string
 	lastPasscode   string
+}
+
+func (p *relayFallbackTestPrimary) ListFiles(_ context.Context, cid string, _ int) ([]cloud115.FileEntry, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]cloud115.FileEntry(nil), p.filesByCID[cid]...), nil
 }
 
 func (p *relayFallbackTestPrimary) CreateOfflineTask(_ context.Context, offlineURL, targetCID string) (map[string]any, error) {
@@ -35,13 +43,23 @@ func (p *relayFallbackTestPrimary) CreateOfflineTask(_ context.Context, offlineU
 }
 
 func (p *relayFallbackTestPrimary) TransferShare(_ context.Context, shareURL, passcode, targetCID string) (*Cloud115TransferResult, error) {
-	p.transferCalls.Add(1)
+	n := p.transferCalls.Add(1)
 	p.lastShareURL = shareURL
 	p.lastPasscode = passcode
 	p.lastTransferTo = targetCID
 	if p.transferErr != nil {
 		return nil, p.transferErr
 	}
+	p.mu.Lock()
+	if p.filesByCID == nil {
+		p.filesByCID = make(map[string][]cloud115.FileEntry)
+	}
+	p.filesByCID[targetCID] = append(p.filesByCID[targetCID], cloud115.FileEntry{
+		FileID: fmt.Sprintf("received-%d", n),
+		CID:    targetCID,
+		Name:   fmt.Sprintf("Movie_%d.mkv", n),
+	})
+	p.mu.Unlock()
 	return &Cloud115TransferResult{Success: true, SavePath: targetCID, Message: "ok"}, nil
 }
 

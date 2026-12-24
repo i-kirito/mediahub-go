@@ -180,6 +180,17 @@ func TestRelayOfflineToPrimary_FullSuccessFlow(t *testing.T) {
 	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		switch r.URL.Path {
+		case "/files":
+			if !primaryReceiveCalled.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "data": []any{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": true,
+				"data": []map[string]any{
+					{"fid": "888001", "cid": primaryReceiveCID, "pid": primaryReceiveCID, "n": "Movie.2024.2160p.mkv", "s": 10737418240},
+				},
+			})
 		case "/share/receive":
 			primaryReceiveCalled.Store(true)
 			primaryReceiveCID = r.Form.Get("cid")
@@ -267,16 +278,18 @@ func TestRelayOfflineToPrimary_FullSuccessFlow(t *testing.T) {
 	})
 
 	res, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
-		PrimaryClient:    primaryClient,
-		RelayClient:      relayClient,
-		MagnetURL:        magnet,
-		PrimaryTargetCID: "3048255074643880964",
-		TaskLabel:        "Interstellar 2014",
-		TempDirName:      "/临时离线中转",
-		PollTimeout:      5 * time.Second,
-		SettleDelay:      -1,
-		ShareSettleDelay: -1,
-		NowFunc:          func() time.Time { return time.Unix(1735000123, 0) },
+		PrimaryClient:         primaryClient,
+		RelayClient:           relayClient,
+		MagnetURL:             magnet,
+		PrimaryTargetCID:      "3048255074643880964",
+		TaskLabel:             "Interstellar 2014",
+		TempDirName:           "/临时离线中转",
+		PollTimeout:           5 * time.Second,
+		SettleDelay:           -1,
+		ShareSettleDelay:      -1,
+		ReceiveVerifyInterval: time.Millisecond,
+		ReceiveVerifyTimeout:  500 * time.Millisecond,
+		NowFunc:               func() time.Time { return time.Unix(1735000123, 0) },
 	})
 	if err != nil {
 		t.Fatalf("RelayOfflineToPrimary failed: %v", err)
@@ -315,7 +328,11 @@ func TestRelayOfflineToPrimary_PrimaryReceiveFails_RevokesSharePreservesTempFold
 	magnet := "magnet:?xt=urn:btih:" + hash
 
 	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/share/receive" {
+		switch r.URL.Path {
+		case "/files":
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "data": []any{}})
+			return
+		case "/share/receive":
 			_ = json.NewEncoder(w).Encode(map[string]any{"state": false, "errno": 4100020, "error": "primary receive error"})
 			return
 		}
@@ -436,10 +453,18 @@ type fakeRelayPrimary struct {
 	configured bool
 	dryRun     bool
 	calls      int
+	listFn     func(ctx context.Context, cid string, limit int) ([]FileEntry, error)
 }
 
 func (f *fakeRelayPrimary) Configured() bool { return f.configured }
 func (f *fakeRelayPrimary) DryRun() bool     { return f.dryRun }
+func (f *fakeRelayPrimary) ListFiles(ctx context.Context, cid string, limit int) ([]FileEntry, error) {
+	f.calls++
+	if f.listFn != nil {
+		return f.listFn(ctx, cid, limit)
+	}
+	return nil, nil
+}
 func (f *fakeRelayPrimary) TransferShare(_ context.Context, req TransferShareRequest) (*TransferShareResult, error) {
 	f.calls++
 	return &TransferShareResult{OK: true, Confirmed: true, ShareCode: req.ShareCode, TargetCID: req.TargetCID}, nil
@@ -502,7 +527,18 @@ func TestRelayOfflineToPrimary_Snapshot4100021RetriesThenSucceeds_NoRiskTrip(t *
 
 	var receiveAttempts atomic.Int32
 	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/share/receive" {
+		switch r.URL.Path {
+		case "/files":
+			if receiveAttempts.Load() < 3 {
+				_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "data": []any{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": true,
+				"data":  []map[string]any{{"fid": "888010", "cid": "3001", "pid": "3001", "n": "SeoulStation.mkv"}},
+			})
+			return
+		case "/share/receive":
 			n := receiveAttempts.Add(1)
 			if n <= 2 {
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -569,6 +605,8 @@ func TestRelayOfflineToPrimary_Snapshot4100021RetriesThenSucceeds_NoRiskTrip(t *
 		SettleDelay:                -1,
 		ShareSettleDelay:           time.Millisecond,
 		ReceiveSnapshotRetryDelays: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond},
+		ReceiveVerifyInterval:      time.Millisecond,
+		ReceiveVerifyTimeout:       500 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("expected relay to succeed on 3rd ReceiveShare attempt, got %v", err)
@@ -597,7 +635,11 @@ func TestRelayOfflineToPrimary_Snapshot4100021Exhausted_RevokesSharePreservesTem
 
 	var receiveAttempts atomic.Int32
 	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/share/receive" {
+		switch r.URL.Path {
+		case "/files":
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "data": []any{}})
+			return
+		case "/share/receive":
 			receiveAttempts.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"state": false,
@@ -680,4 +722,119 @@ func TestRelayOfflineToPrimary_Snapshot4100021Exhausted_RevokesSharePreservesTem
 	if stats.State == throttle.StateCircuitOpen || stats.TotalTrips != 0 || stats.ConsecutiveRateLimits != 0 {
 		t.Fatalf("errno=4100021 MUST NOT trip risk circuit breaker: stats=%+v", stats)
 	}
+}
+
+func TestRelayOfflineToPrimary_VerifyMaterializedAfterDelayedPolls(t *testing.T) {
+	var postReceivePolls atomic.Int32
+	var received atomic.Bool
+	relay := &fakeRelayWorker{configured: true, waitCompleted: true}
+
+	primary := &fakeRelayPrimary{
+		configured: true,
+		listFn: func(_ context.Context, cid string, _ int) ([]FileEntry, error) {
+			if !received.Load() {
+				// Pre-receive snapshot: target folder is empty.
+				return nil, nil
+			}
+			poll := postReceivePolls.Add(1)
+			if relay.shareCanceled || relay.deleted {
+				t.Errorf("cleanup ran prematurely on post-receive poll #%d (shareCanceled=%v deleted=%v)", poll, relay.shareCanceled, relay.deleted)
+			}
+			// Return empty on first 2 post-receive polls, then materialize new file on 3rd poll.
+			if poll < 3 {
+				return nil, nil
+			}
+			return []FileEntry{{FileID: "primary-fid-1", CID: cid, Name: "Upgraded.2160p.mkv"}}, nil
+		},
+	}
+
+	// Wrap primary to flip `received` flag when TransferShare runs.
+	wrappedPrimary := &relayVerifyTrackingPrimary{
+		fakeRelayPrimary: primary,
+		onTransfer:       func() { received.Store(true) },
+	}
+
+	res, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:         wrappedPrimary,
+		RelayClient:           relay,
+		MagnetURL:             "magnet:?xt=urn:btih:77889900112233445566aabbccddeeff00112233",
+		PrimaryTargetCID:      "9901",
+		PollTimeout:           2 * time.Second,
+		SettleDelay:           -1,
+		ShareSettleDelay:      -1,
+		ReceiveVerifyInterval: time.Millisecond,
+		ReceiveVerifyTimeout:  200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected success after 3rd verification poll, got %v", err)
+	}
+	if !res.OK || !res.Relayed || res.Pending {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if got := postReceivePolls.Load(); got != 3 {
+		t.Fatalf("post-receive polls = %d, want 3", got)
+	}
+	if !relay.shareCanceled || !relay.deleted {
+		t.Fatalf("expected share revoked and relay temp folder deleted after materialization, got shareCanceled=%v deleted=%v", relay.shareCanceled, relay.deleted)
+	}
+}
+
+func TestRelayOfflineToPrimary_VerifyTimeoutPreservesShareAndTempFolder(t *testing.T) {
+	var postReceivePolls atomic.Int32
+	var received atomic.Bool
+	relay := &fakeRelayWorker{configured: true, waitCompleted: true}
+
+	primary := &fakeRelayPrimary{
+		configured: true,
+		listFn: func(_ context.Context, _ string, _ int) ([]FileEntry, error) {
+			if received.Load() {
+				postReceivePolls.Add(1)
+			}
+			// Always empty -> simulates slow/stalled async copy past verification timeout.
+			return nil, nil
+		},
+	}
+	wrappedPrimary := &relayVerifyTrackingPrimary{
+		fakeRelayPrimary: primary,
+		onTransfer:       func() { received.Store(true) },
+	}
+
+	_, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:         wrappedPrimary,
+		RelayClient:           relay,
+		MagnetURL:             "magnet:?xt=urn:btih:88990011223344556677aabbccddeeff00112233",
+		PrimaryTargetCID:      "9902",
+		PollTimeout:           2 * time.Second,
+		SettleDelay:           -1,
+		ShareSettleDelay:      -1,
+		ReceiveVerifyInterval: time.Millisecond,
+		ReceiveVerifyTimeout:  25 * time.Millisecond,
+	})
+	if err == nil {
+		t.Fatalf("expected relay_receive_unverified error on verification timeout")
+	}
+	if !errors.Is(err, ErrRelayReceiveUnverified) || !strings.Contains(err.Error(), "relay_receive_unverified") {
+		t.Fatalf("expected ErrRelayReceiveUnverified, got %v", err)
+	}
+	if postReceivePolls.Load() < 2 {
+		t.Fatalf("expected multiple verification polls before timeout, got %d", postReceivePolls.Load())
+	}
+	if relay.deleted {
+		t.Fatalf("relay temp folder MUST NOT be deleted when primary target remains empty after timeout")
+	}
+	if relay.shareCanceled {
+		t.Fatalf("relay temporary share MUST NOT be revoked when async copy is still unverified")
+	}
+}
+
+type relayVerifyTrackingPrimary struct {
+	*fakeRelayPrimary
+	onTransfer func()
+}
+
+func (p *relayVerifyTrackingPrimary) TransferShare(ctx context.Context, req TransferShareRequest) (*TransferShareResult, error) {
+	if p.onTransfer != nil {
+		p.onTransfer()
+	}
+	return p.fakeRelayPrimary.TransferShare(ctx, req)
 }

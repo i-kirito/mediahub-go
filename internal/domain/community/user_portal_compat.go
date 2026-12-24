@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -50,6 +51,7 @@ func (s *Service) mountPortalCompatRoutes(r chi.Router) {
 	r.Get("/api/user/bot/menu", s.handleMiniAppBotMenu)
 	r.Post("/api/user/bot/exec", s.handleMiniAppBotExec)
 	r.Post("/api/user/bot/guest", s.handleMiniAppBotGuest)
+	r.Get("/api/user/bot/fbz-public-stats", s.handleMiniAppBotFBZPublicStats)
 	r.Get("/api/user/bot/dashboard", s.handleMiniAppBotDashboard)
 	r.Get("/api/user/bot/history", s.handleMiniAppBotHistory)
 	r.Get("/api/user/bot/leaderboard", s.handleMiniAppBotLeaderboard)
@@ -1686,6 +1688,66 @@ func (s *Service) redeemCodeAtomicCompat(ctx context.Context, code, userID, user
 }
 
 // ---------------- Portal Ping ----------------
+
+var fbzPublicStatsUpstreamURL = "http://127.0.0.1:1879/api/public/stats"
+
+func writeFBZPublicStatsUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusBadGateway)
+	_, _ = w.Write([]byte(`{"error":"upstream_unavailable","message":"FBZ 实时统计暂不可用"}`))
+}
+
+func (s *Service) handleMiniAppBotFBZPublicStats(w http.ResponseWriter, r *http.Request) {
+	targetURL := strings.TrimSpace(fbzPublicStatsUpstreamURL)
+	if targetURL == "" {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+	if strings.TrimSpace(r.URL.Query().Get("refresh")) == "1" {
+		if strings.Contains(targetURL, "?") {
+			targetURL += "&refresh=1"
+		} else {
+			targetURL += "?refresh=1"
+		}
+	}
+
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
+	if err != nil {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+	req.Header.Set("Accept", "application/json")
+
+	client := &http.Client{Timeout: 6 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil || parsed == nil {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+	if summary, ok := parsed["summary"]; !ok || summary == nil {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
 
 func (s *Service) handlePortalPing(w http.ResponseWriter, r *http.Request) {
 	var body struct {

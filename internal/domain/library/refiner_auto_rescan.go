@@ -652,11 +652,10 @@ func (s *Service) buildEpisodeSeasonRefinerItem(ctx context.Context, detail Emby
 
 	// Try to aggregate across all episodes in this season for accurate whole-season bottleneck.
 	if seriesID != "" {
-		if eps, err := s.emby.ListItems(ctx, EmbyItemQuery{
+		if eps, err := s.listAllEmbyItems(ctx, EmbyItemQuery{
 			SeriesID:     seriesID,
 			IncludeTypes: []string{"Episode"},
 			Recursive:    true,
-			Limit:        embyScanPageSize,
 		}); err == nil && len(eps) > 0 {
 			seasonEps := make([]EmbyMediaItem, 0, len(eps)+1)
 			replaced := false
@@ -740,11 +739,10 @@ func (s *Service) buildSeasonRefinerItemFromSeasonDetail(ctx context.Context, de
 	if seasonNum <= 0 {
 		seasonNum = parseSeasonNumberFromItem(detail, detail.Path)
 	}
-	eps, err := s.emby.ListItems(ctx, EmbyItemQuery{
+	eps, err := s.listAllEmbyItems(ctx, EmbyItemQuery{
 		SeriesID:     seriesID,
 		IncludeTypes: []string{"Episode"},
 		Recursive:    true,
-		Limit:        embyScanPageSize,
 	})
 	if err != nil || len(eps) == 0 {
 		return nil
