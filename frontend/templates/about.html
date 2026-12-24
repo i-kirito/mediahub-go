@@ -32,6 +32,421 @@
     html.dark .feature-card:hover {
         box-shadow: 0 4px 12px rgba(0,0,0,0.3);
     }
+
+    /* Apple Bento / Material Design 3 — 版本更新概括紧凑时间轴 */
+    .about-cl-card {
+        position: relative;
+    }
+    .about-cl-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 16px 20px 14px;
+        border-bottom: 1px solid rgba(229, 231, 235, 0.75);
+    }
+    html.dark .about-cl-header {
+        border-bottom-color: rgba(55, 65, 81, 0.6);
+    }
+    .about-cl-icon-box {
+        width: 30px;
+        height: 30px;
+        border-radius: 9px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.12) 0%, rgba(139, 92, 246, 0.12) 100%);
+        color: #4f46e5;
+        border: 1px solid rgba(99, 102, 241, 0.18);
+        flex-shrink: 0;
+    }
+    html.dark .about-cl-icon-box {
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.22) 0%, rgba(139, 92, 246, 0.18) 100%);
+        color: #a5b4fc;
+        border-color: rgba(129, 140, 248, 0.25);
+    }
+    .about-cl-count-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 9999px;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 1.4;
+        color: #6366f1;
+        background-color: #eef2ff;
+        border: 1px solid rgba(99, 102, 241, 0.18);
+    }
+    html.dark .about-cl-count-pill {
+        color: #a5b4fc;
+        background-color: rgba(99, 102, 241, 0.16);
+        border-color: rgba(129, 140, 248, 0.24);
+    }
+    .about-cl-gh-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 11px;
+        border-radius: 10px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #374151;
+        background-color: #f9fafb;
+        border: 1px solid #e5e7eb;
+        text-decoration: none;
+        transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+    .about-cl-gh-btn:hover {
+        color: #4f46e5;
+        background-color: #eef2ff;
+        border-color: rgba(99, 102, 241, 0.3);
+    }
+    html.dark .about-cl-gh-btn {
+        color: #d1d5db;
+        background-color: rgba(17, 24, 39, 0.45);
+        border-color: rgba(75, 85, 99, 0.65);
+    }
+    html.dark .about-cl-gh-btn:hover {
+        color: #a5b4fc;
+        background-color: rgba(99, 102, 241, 0.16);
+        border-color: rgba(129, 140, 248, 0.35);
+    }
+
+    /* 受控滚动视窗：严格锁定 380px 上限，一屏纵览 3~4 个版本概括 */
+    .about-cl-scroll {
+        max-height: 380px;
+        padding: 14px 20px 16px;
+    }
+    .about-cl-timeline {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+    .about-cl-node {
+        position: relative;
+        padding-left: 20px;
+    }
+    .about-cl-node::before {
+        content: "";
+        position: absolute;
+        left: 5px;
+        top: 18px;
+        bottom: -14px;
+        width: 1.5px;
+        background: linear-gradient(180deg, rgba(199, 210, 254, 0.9) 0%, rgba(229, 231, 235, 0.65) 100%);
+    }
+    html.dark .about-cl-node::before {
+        background: linear-gradient(180deg, rgba(99, 102, 241, 0.35) 0%, rgba(55, 65, 81, 0.55) 100%);
+    }
+    .about-cl-node:last-child::before {
+        display: none;
+    }
+    .about-cl-dot {
+        position: absolute;
+        left: 0;
+        top: 6px;
+        width: 11px;
+        height: 11px;
+        border-radius: 9999px;
+        background-color: #ffffff;
+        border: 2px solid #cbd5e1;
+        box-sizing: border-box;
+    }
+    html.dark .about-cl-dot {
+        background-color: #1f2937;
+        border-color: #4b5563;
+    }
+    .about-cl-node.is-latest .about-cl-dot,
+    .about-cl-node.is-current .about-cl-dot {
+        border-color: #6366f1;
+        background-color: #6366f1;
+        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.16);
+    }
+    html.dark .about-cl-node.is-latest .about-cl-dot,
+    html.dark .about-cl-node.is-current .about-cl-dot {
+        border-color: #818cf8;
+        background-color: #818cf8;
+        box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.2);
+    }
+
+    .about-cl-node-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+    }
+    .about-cl-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+    }
+    .about-cl-ver {
+        display: inline-flex;
+        align-items: center;
+        padding: 1.5px 8px;
+        border-radius: 7px;
+        font-size: 11px;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+        color: #111827;
+        background-color: #f3f4f6;
+        border: 1px solid #e5e7eb;
+    }
+    html.dark .about-cl-ver {
+        color: #f9fafb;
+        background-color: rgba(17, 24, 39, 0.65);
+        border-color: rgba(75, 85, 99, 0.65);
+    }
+    .about-cl-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6.5px;
+        border-radius: 9999px;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 1.45;
+    }
+    .about-cl-pill--latest {
+        color: #4f46e5;
+        background-color: #eef2ff;
+        border: 1px solid rgba(99, 102, 241, 0.22);
+    }
+    html.dark .about-cl-pill--latest {
+        color: #a5b4fc;
+        background-color: rgba(99, 102, 241, 0.18);
+        border-color: rgba(129, 140, 248, 0.3);
+    }
+    .about-cl-pill--current {
+        color: #059669;
+        background-color: #ecfdf5;
+        border: 1px solid rgba(16, 185, 129, 0.24);
+    }
+    html.dark .about-cl-pill--current {
+        color: #6ee7b7;
+        background-color: rgba(16, 185, 129, 0.16);
+        border-color: rgba(52, 211, 153, 0.28);
+    }
+    .about-cl-date {
+        font-size: 11px;
+        font-weight: 600;
+        color: #9ca3af;
+        font-variant-numeric: tabular-nums;
+    }
+    html.dark .about-cl-date {
+        color: #9ca3af;
+    }
+
+    .about-cl-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2.5px 9px;
+        border-radius: 8px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #6b7280;
+        background-color: #f9fafb;
+        border: 1px solid #e5e7eb;
+        cursor: pointer;
+        transition: all 0.16s ease;
+    }
+    .about-cl-toggle:hover,
+    .about-cl-toggle[aria-expanded="true"] {
+        color: #4f46e5;
+        background-color: #eef2ff;
+        border-color: rgba(99, 102, 241, 0.28);
+    }
+    html.dark .about-cl-toggle {
+        color: #9ca3af;
+        background-color: rgba(17, 24, 39, 0.45);
+        border-color: rgba(75, 85, 99, 0.55);
+    }
+    html.dark .about-cl-toggle:hover,
+    html.dark .about-cl-toggle[aria-expanded="true"] {
+        color: #a5b4fc;
+        background-color: rgba(99, 102, 241, 0.16);
+        border-color: rgba(129, 140, 248, 0.32);
+    }
+    .about-cl-chevron {
+        font-size: 9px;
+        transition: transform 0.18s ease;
+    }
+    .about-cl-toggle[aria-expanded="true"] .about-cl-chevron {
+        transform: rotate(180deg);
+    }
+
+    /* 核心概括左竖线引用卡片（3px 品牌靛蓝/紫渐变左边框 + 浅深双主题微色差底色） */
+    .about-cl-summary {
+        position: relative;
+        padding: 8px 12px 8px 13px;
+        border-radius: 10px;
+        background-color: #f7f8fc;
+        border: 1px solid rgba(226, 232, 240, 0.85);
+        font-size: 12px;
+        line-height: 1.62;
+        color: #374151;
+        overflow: hidden;
+        word-break: break-word;
+    }
+    .about-cl-summary::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        width: 3px;
+        background: linear-gradient(180deg, #6366f1 0%, #8b5cf6 100%);
+    }
+    html.dark .about-cl-summary {
+        background-color: rgba(17, 24, 39, 0.48);
+        border-color: rgba(75, 85, 99, 0.48);
+        color: #d1d5db;
+    }
+
+    /* 展开明细列表 */
+    .about-cl-items {
+        margin-top: 8px;
+        padding: 8px 10px;
+        border-radius: 11px;
+        background-color: #fafafa;
+        border: 1px solid #f1f5f9;
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+    }
+    .about-cl-items.hidden {
+        display: none;
+    }
+    html.dark .about-cl-items {
+        background-color: rgba(17, 24, 39, 0.34);
+        border-color: rgba(55, 65, 81, 0.45);
+    }
+    .about-cl-item {
+        font-size: 11.5px;
+        line-height: 1.6;
+        color: #4b5563;
+        word-break: break-word;
+    }
+    html.dark .about-cl-item {
+        color: #9ca3af;
+    }
+    .about-cl-item-title {
+        font-weight: 700;
+        color: #111827;
+        margin-right: 4px;
+    }
+    html.dark .about-cl-item-title {
+        color: #f3f4f6;
+    }
+
+    /* M3 语义分类微胶囊 */
+    .about-cl-cat {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6.5px;
+        margin-right: 6px;
+        border-radius: 6px;
+        font-size: 10px;
+        font-weight: 800;
+        line-height: 1.45;
+        vertical-align: baseline;
+        border: 1px solid transparent;
+    }
+    .about-cl-cat--emerald {
+        color: #059669;
+        background-color: #ecfdf5;
+        border-color: #a7f3d0;
+    }
+    html.dark .about-cl-cat--emerald {
+        color: #34d399;
+        background-color: rgba(6, 78, 59, 0.36);
+        border-color: rgba(16, 185, 129, 0.3);
+    }
+    .about-cl-cat--amber {
+        color: #d97706;
+        background-color: #fffbeb;
+        border-color: #fde68a;
+    }
+    html.dark .about-cl-cat--amber {
+        color: #fbbf24;
+        background-color: rgba(120, 53, 15, 0.36);
+        border-color: rgba(245, 158, 11, 0.3);
+    }
+    .about-cl-cat--indigo {
+        color: #4f46e5;
+        background-color: #eef2ff;
+        border-color: #c7d2fe;
+    }
+    html.dark .about-cl-cat--indigo {
+        color: #818cf8;
+        background-color: rgba(49, 46, 129, 0.38);
+        border-color: rgba(99, 102, 241, 0.32);
+    }
+    .about-cl-cat--violet {
+        color: #7c3aed;
+        background-color: #f5f3ff;
+        border-color: #ddd6fe;
+    }
+    html.dark .about-cl-cat--violet {
+        color: #a78bfa;
+        background-color: rgba(76, 29, 149, 0.36);
+        border-color: rgba(139, 92, 246, 0.32);
+    }
+    .about-cl-cat--rose {
+        color: #e11d48;
+        background-color: #fff1f2;
+        border-color: #fecdd3;
+    }
+    html.dark .about-cl-cat--rose {
+        color: #fb7185;
+        background-color: rgba(136, 19, 55, 0.36);
+        border-color: rgba(244, 63, 94, 0.3);
+    }
+    .about-cl-cat--neutral {
+        color: #4b5563;
+        background-color: #f3f4f6;
+        border-color: #e5e7eb;
+    }
+    html.dark .about-cl-cat--neutral {
+        color: #d1d5db;
+        background-color: rgba(55, 65, 81, 0.45);
+        border-color: rgba(107, 114, 128, 0.35);
+    }
+
+    /* 行内代码与安全链接 */
+    .about-cl-code {
+        background-color: rgba(99, 102, 241, 0.08);
+        color: #4338ca;
+        border: 1px solid rgba(99, 102, 241, 0.16);
+        word-break: break-all;
+    }
+    html.dark .about-cl-code {
+        background-color: rgba(129, 140, 248, 0.14);
+        color: #c7d2fe;
+        border-color: rgba(129, 140, 248, 0.24);
+    }
+    .about-cl-link {
+        color: #4f46e5;
+        font-weight: 600;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+    }
+    .about-cl-link:hover {
+        color: #4338ca;
+    }
+    html.dark .about-cl-link {
+        color: #818cf8;
+    }
+    html.dark .about-cl-link:hover {
+        color: #a5b4fc;
+    }
 </style>
 {% endblock %}
 
@@ -66,7 +481,7 @@
         <span class="text-[10px] font-bold text-gray-400">Community</span>
     </div>
     <div class="grid grid-cols-1 md:grid-cols-3 gap-5 mb-10">
-        <a href="https://github.com/i-kirito/mediahub-go" target="_blank" class="group relative overflow-hidden rounded-2xl border border-gray-100 dark:border-gray-700/60 bg-white/90 dark:bg-gray-800/90 shadow-sm hover:shadow-lg transition-all">
+        <a href="https://github.com/i-kirito/mediahub-go" target="_blank" rel="noopener noreferrer" class="group relative overflow-hidden rounded-2xl border border-gray-100 dark:border-gray-700/60 bg-white/90 dark:bg-gray-800/90 shadow-sm hover:shadow-lg transition-all">
             <div class="absolute inset-0 bg-gradient-to-br from-transparent via-transparent to-indigo-50/60 dark:to-indigo-900/20"></div>
             <div class="relative p-6 flex flex-col gap-3">
                 <div class="w-12 h-12 rounded-2xl bg-gray-100 dark:bg-gray-700 flex items-center justify-center text-gray-800 dark:text-gray-200 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
@@ -80,7 +495,7 @@
             </div>
         </a>
 
-        <a href="https://t.me/c/2083717355" target="_blank" class="group relative overflow-hidden rounded-2xl border border-gray-100 dark:border-gray-700/60 bg-white/90 dark:bg-gray-800/90 shadow-sm hover:shadow-lg transition-all">
+        <a href="https://t.me/c/2083717355" target="_blank" rel="noopener noreferrer" class="group relative overflow-hidden rounded-2xl border border-gray-100 dark:border-gray-700/60 bg-white/90 dark:bg-gray-800/90 shadow-sm hover:shadow-lg transition-all">
             <div class="absolute inset-0 bg-gradient-to-br from-transparent via-transparent to-blue-50/70 dark:to-blue-900/20"></div>
             <div class="relative p-6 flex flex-col gap-3">
                 <div class="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-900/30 flex items-center justify-center text-blue-500 group-hover:scale-105 transition-transform">
@@ -94,7 +509,7 @@
             </div>
         </a>
 
-        <a href="https://t.me/c/2719071228" target="_blank" class="group relative overflow-hidden rounded-2xl border border-gray-100 dark:border-gray-700/60 bg-white/90 dark:bg-gray-800/90 shadow-sm hover:shadow-lg transition-all">
+        <a href="https://t.me/c/2719071228" target="_blank" rel="noopener noreferrer" class="group relative overflow-hidden rounded-2xl border border-gray-100 dark:border-gray-700/60 bg-white/90 dark:bg-gray-800/90 shadow-sm hover:shadow-lg transition-all">
             <div class="absolute inset-0 bg-gradient-to-br from-transparent via-transparent to-sky-50/70 dark:to-sky-900/20"></div>
             <div class="relative p-6 flex flex-col gap-3">
                 <div class="w-12 h-12 rounded-2xl bg-sky-50 dark:bg-sky-900/30 flex items-center justify-center text-sky-500 group-hover:scale-105 transition-transform">
@@ -109,7 +524,7 @@
         </a>
     </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-8">
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-5">
         <div class="rounded-2xl border border-gray-100 dark:border-gray-700/60 bg-white dark:bg-gray-800 shadow-sm p-5">
             <div class="flex items-center justify-between mb-4">
                 <h3 class="text-sm font-black text-gray-900 dark:text-white">功能矩阵</h3>
@@ -166,7 +581,449 @@
         </div>
     </div>
 
-    </div>
-</div>
+    <!-- 版本更新概括 Bento 时间轴卡片 -->
+    <section id="about-changelog-section" data-current-version="{{ version }}" class="about-cl-card rounded-2xl border border-gray-100 dark:border-gray-700/60 bg-white dark:bg-gray-800 shadow-sm overflow-hidden">
+        <div class="about-cl-header">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <span class="about-cl-icon-box" aria-hidden="true">
+                    <i class="fa-solid fa-clock-rotate-left text-xs"></i>
+                </span>
+                <h3 class="text-sm font-black text-gray-900 dark:text-white">版本更新概括</h3>
+                <span id="about-changelog-count" class="about-cl-count-pill">共 {{ changelog_entries|length }} 个版本</span>
+            </div>
+            <a href="https://github.com/i-kirito/mediahub-go/releases" target="_blank" rel="noopener noreferrer" class="about-cl-gh-btn">
+                <i class="fa-brands fa-github text-xs" aria-hidden="true"></i>
+                <span>GitHub Releases</span>
+                <span aria-hidden="true">↗</span>
+            </a>
+        </div>
 
+        <div id="about-changelog-data" class="hidden" hidden aria-hidden="true">{{ changelog_entries | tojson | safe }}</div>
+
+        {% if changelog_entries %}
+        <div id="about-changelog-scroll" class="about-cl-scroll max-h-[380px] overflow-y-auto mac-scrollbar">
+            <div id="about-changelog-list" class="about-cl-timeline">
+                {% for entry in changelog_entries %}
+                <article class="about-cl-node">
+                    <span class="about-cl-dot" aria-hidden="true"></span>
+                    <div class="about-cl-node-head">
+                        <div class="about-cl-meta">
+                            <span class="about-cl-ver font-mono">v{{ entry.Version }}</span>
+                            {% if entry.Date %}<time class="about-cl-date tabular-nums" datetime="{{ entry.Date }}">{{ entry.Date }}</time>{% endif %}
+                        </div>
+                    </div>
+                    <div class="about-cl-summary">{% if entry.Summary %}{{ entry.Summary }}{% elif entry.Title %}{{ entry.Title }}{% else %}包含 {{ entry.Items|length }} 项版本更新{% endif %}</div>
+                </article>
+                {% endfor %}
+            </div>
+        </div>
+        {% else %}
+        <div id="about-changelog-empty" class="py-10 px-6 text-center">
+            <div class="w-10 h-10 mx-auto mb-3 rounded-xl bg-gray-100 dark:bg-gray-900/50 text-gray-400 flex items-center justify-center">
+                <i class="fa-solid fa-box-archive text-sm" aria-hidden="true"></i>
+            </div>
+            <p class="text-xs font-bold text-gray-600 dark:text-gray-300">暂无本地版本更新记录</p>
+            <p class="text-[11px] text-gray-400 mt-1">可前往 GitHub Releases 查看完整版本演进与发行说明</p>
+            <a href="https://github.com/i-kirito/mediahub-go/releases" target="_blank" rel="noopener noreferrer" class="about-cl-gh-btn mt-3">
+                <i class="fa-brands fa-github text-xs" aria-hidden="true"></i>
+                <span>前往 GitHub Releases ↗</span>
+            </a>
+        </div>
+        {% endif %}
+    </section>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function (root) {
+    'use strict';
+
+    var CATEGORY_TONES = {
+        '新增': 'emerald',
+        '合入': 'emerald',
+        '修复': 'amber',
+        '修复与增强': 'amber',
+        '兼容': 'amber',
+        '校验': 'amber',
+        '验证': 'amber',
+        '优化': 'indigo',
+        '适配': 'indigo',
+        '迁移': 'indigo',
+        '文档': 'indigo',
+        '说明': 'indigo',
+        '加固': 'violet',
+        '安全': 'violet',
+        '重绘': 'rose',
+        '重构': 'rose',
+        '架构': 'rose',
+        '存储': 'rose',
+        '下线': 'neutral',
+        '移除': 'neutral',
+        '维护': 'neutral'
+    };
+
+    var TONE_CLASSES = {
+        emerald: 'about-cl-cat about-cl-cat--emerald bg-emerald-50 text-emerald-600 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-400 dark:border-emerald-500/30',
+        amber: 'about-cl-cat about-cl-cat--amber bg-amber-50 text-amber-600 border-amber-200 dark:bg-amber-900/30 dark:text-amber-400 dark:border-amber-500/30',
+        indigo: 'about-cl-cat about-cl-cat--indigo bg-indigo-50 text-indigo-600 border-indigo-200 dark:bg-indigo-900/30 dark:text-indigo-400 dark:border-indigo-500/30',
+        violet: 'about-cl-cat about-cl-cat--violet bg-violet-50 text-violet-600 border-violet-200 dark:bg-violet-900/30 dark:text-violet-400 dark:border-violet-500/30',
+        rose: 'about-cl-cat about-cl-cat--rose bg-rose-50 text-rose-600 border-rose-200 dark:bg-rose-900/30 dark:text-rose-400 dark:border-rose-500/30',
+        neutral: 'about-cl-cat about-cl-cat--neutral'
+    };
+
+    function escapeHtml(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+            switch (ch) {
+                case '&': return '&amp;';
+                case '<': return '&lt;';
+                case '>': return '&gt;';
+                case '"': return '&quot;';
+                case "'": return '&#39;';
+                default: return ch;
+            }
+        });
+    }
+
+    // 严格白名单 URL 校验（接收已 escapeHtml 的 URL 字符串）：
+    // 必须以 https:// 或 http:// 开头，且严禁包含空白、控制字符、引号、实体引号、尖括号或反引号。
+    function isSafeHttpUrl(escapedUrl) {
+        if (typeof escapedUrl !== 'string' || !escapedUrl) return false;
+        if (!/^https?:\/\/[^\s<>"'`\u0000-\u001f]+$/.test(escapedUrl)) return false;
+        if (/(&quot;|&#39;|&#x27;|&#x22;|&lt;|&gt;)/i.test(escapedUrl)) return false;
+        return true;
+    }
+
+    function applyBoldOnEscaped(escapedText) {
+        return escapedText.replace(/\*\*([^*\n]+?)\*\*/g, function (_, inner) {
+            return '<strong class="font-semibold text-gray-900 dark:text-white">' + inner + '</strong>';
+        });
+    }
+
+    // 100% 防 XSS 轻量行内 Markdown 格式化：
+    // 1) 抽取 `行内代码` 并单独 escapeHtml 暂存，防止代码内 * 或 _ 被误解析；
+    // 2) 对其余文本完整 escapeHtml；
+    // 3) 校验并暂存安全 http(s) 链接（伪协议/属性注入一律退化为纯文本）；
+    // 4) 转换 **加粗**；
+    // 5) 还原暂存槽位。
+    function formatInlineMarkdown(raw) {
+        var source = String(raw == null ? '' : raw).replace(/\u0000/g, '');
+        if (!source) return '';
+
+        var slots = [];
+        function putSlot(html) {
+            var idx = slots.length;
+            slots.push(html);
+            return '\u0000' + idx + '\u0000';
+        }
+
+        // Step 1: 抽取 `inline code`
+        var withCodeSlots = source.replace(/`([^`\n]+)`/g, function (_, codeText) {
+            return putSlot(
+                '<code class="about-cl-code font-mono text-[11px] px-1.5 py-0.5 rounded-md">' +
+                escapeHtml(codeText) +
+                '</code>'
+            );
+        });
+
+        // Step 2: 对普通文本执行严格 HTML 实体转义
+        var escaped = escapeHtml(withCodeSlots);
+
+        // Step 3: 解析并严格白名单校验 [文本](URL)
+        var withLinkSlots = escaped.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, function (full, labelEscaped, urlEscaped) {
+            var cleanUrl = urlEscaped.trim();
+            if (!isSafeHttpUrl(cleanUrl)) {
+                return '[' + applyBoldOnEscaped(labelEscaped) + '](' + urlEscaped + ')';
+            }
+            var formattedLabel = applyBoldOnEscaped(labelEscaped);
+            return putSlot(
+                '<a href="' + cleanUrl + '" target="_blank" rel="noopener noreferrer" class="about-cl-link">' +
+                formattedLabel +
+                '</a>'
+            );
+        });
+
+        // Step 4: 转换 **加粗**
+        var formatted = applyBoldOnEscaped(withLinkSlots);
+
+        // Step 5: 还原槽位（两轮以支持链接文本内嵌套行内代码 [`code`](https://...)）
+        for (var pass = 0; pass < 2; pass++) {
+            if (formatted.indexOf('\u0000') === -1) break;
+            formatted = formatted.replace(/\u0000(\d+)\u0000/g, function (m, idxStr) {
+                var idx = Number(idxStr);
+                return idx >= 0 && idx < slots.length ? slots[idx] : '';
+            });
+        }
+        return formatted;
+    }
+
+    function resolveCategoryTone(category) {
+        var key = String(category || '').trim();
+        if (Object.prototype.hasOwnProperty.call(CATEGORY_TONES, key)) {
+            return CATEGORY_TONES[key];
+        }
+        if (key.indexOf('新增') !== -1) return 'emerald';
+        if (key.indexOf('修复') !== -1) return 'amber';
+        if (key.indexOf('加固') !== -1 || key.indexOf('安全') !== -1) return 'violet';
+        if (key.indexOf('重绘') !== -1 || key.indexOf('重构') !== -1) return 'rose';
+        if (key.indexOf('优化') !== -1) return 'indigo';
+        return 'neutral';
+    }
+
+    // 解析条目分类前缀，例如：
+    // "- **新增 · 标题**：正文" / "**修复与增强 · 标题** 正文"
+    function parseCategoryItem(rawItem) {
+        var text = String(rawItem == null ? '' : rawItem).trim().replace(/^[-*]\s+/, '');
+        var boldMatch = text.match(/^\*\*((?:`[^`\n]*`|[^*\n])+?)\*\*\s*(?:[：:]\s*)?([\s\S]*)$/);
+        if (!boldMatch) {
+            return { category: '', tone: '', title: '', body: text };
+        }
+        var header = boldMatch[1].trim();
+        var rest = boldMatch[2].trim();
+        var sepMatch = header.match(/\s*[·•]\s*/);
+        if (sepMatch && sepMatch.index > 0) {
+            var cat = header.slice(0, sepMatch.index).trim();
+            var subTitle = header.slice(sepMatch.index + sepMatch[0].length).trim();
+            if (cat && subTitle) {
+                return {
+                    category: cat,
+                    tone: resolveCategoryTone(cat),
+                    title: subTitle,
+                    body: rest
+                };
+            }
+        }
+        if (Object.prototype.hasOwnProperty.call(CATEGORY_TONES, header)) {
+            return {
+                category: header,
+                tone: CATEGORY_TONES[header],
+                title: '',
+                body: rest
+            };
+        }
+        return {
+            category: '',
+            tone: '',
+            title: header,
+            body: rest
+        };
+    }
+
+    function formatChangelogItem(rawItem) {
+        var parsed = parseCategoryItem(rawItem);
+        var parts = [];
+        if (parsed.category) {
+            var pillClass = TONE_CLASSES[parsed.tone] || TONE_CLASSES.neutral;
+            parts.push('<span class="' + pillClass + '">' + escapeHtml(parsed.category) + '</span>');
+        }
+        if (parsed.title) {
+            parts.push('<strong class="about-cl-item-title font-semibold">' + formatInlineMarkdown(parsed.title) + '</strong>');
+        }
+        if (parsed.body) {
+            parts.push('<span class="about-cl-item-body">' + formatInlineMarkdown(parsed.body) + '</span>');
+        }
+        return parts.join('');
+    }
+
+    function normalizeVersion(ver) {
+        return String(ver == null ? '' : ver).trim().replace(/^[vV]/, '');
+    }
+
+    function cleanSummaryPrefix(summary, version) {
+        var text = String(summary == null ? '' : summary).trim();
+        if (!text) return '';
+        // 剥离重复的 "2.1.8 版本：" / "**v2.1.8 版本**：" 前缀，避免在版本号胶囊下方重复啰嗦
+        var stripped = text.replace(/^(?:\*\*)?[vV]?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\s*版本(?:\*\*)?\s*[：:]\s*/, '');
+        if (stripped) return stripped;
+        if (version) {
+            var norm = normalizeVersion(version).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            var dynamicRe = new RegExp('^(?:\\*\\*)?[vV]?' + norm + '\\s*(?:版本)?(?:\\*\\*)?\\s*[：:]\\s*');
+            stripped = text.replace(dynamicRe, '');
+        }
+        return stripped || text;
+    }
+
+    function resolveEntrySummary(entry) {
+        if (!entry || typeof entry !== 'object') return '版本常规优化与稳定性维护。';
+        var ver = entry.version || entry.Version || '';
+        var rawSummary = entry.summary || entry.Summary || '';
+        if (String(rawSummary).trim()) {
+            return cleanSummaryPrefix(rawSummary, ver);
+        }
+        var rawTitle = entry.title || entry.Title || '';
+        if (String(rawTitle).trim()) {
+            return String(rawTitle).trim();
+        }
+        var items = Array.isArray(entry.items) ? entry.items : (Array.isArray(entry.Items) ? entry.Items : []);
+        if (!items.length) {
+            return '版本常规优化与维护更新。';
+        }
+        // 老版本无 `> ` 引用段时，优先提取前 2 条核心子标题或摘要回退展示
+        var highlights = [];
+        var plainLines = [];
+        for (var i = 0; i < items.length; i++) {
+            var raw = String(items[i] || '').trim();
+            if (!raw) continue;
+            var parsed = parseCategoryItem(raw);
+            if (parsed.title) {
+                highlights.push('**' + parsed.title + '**');
+            } else if (parsed.body && !/^[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(parsed.body)) {
+                plainLines.push(parsed.body);
+            }
+            if (highlights.length >= 2) break;
+        }
+        if (highlights.length > 0) {
+            var suffix = items.length > highlights.length ? ' 等 ' + items.length + ' 项更新。' : '。';
+            return '涵盖 ' + highlights.join('、') + suffix;
+        }
+        var fallbackSlice = plainLines.slice(0, 2);
+        if (fallbackSlice.length > 0) {
+            return fallbackSlice.join('；');
+        }
+        return String(items[0] || '').trim();
+    }
+
+    function renderTimelineHtml(entries, currentVersion) {
+        var list = Array.isArray(entries) ? entries : [];
+        if (!list.length) return '';
+        var normCurrent = normalizeVersion(currentVersion);
+        var htmlParts = [];
+
+        for (var i = 0; i < list.length; i++) {
+            var entry = list[i] || {};
+            var rawVer = entry.version || entry.Version || '';
+            var normVer = normalizeVersion(rawVer);
+            var displayVer = normVer ? ('v' + normVer) : 'v-';
+            var dateStr = String(entry.date || entry.Date || '').trim();
+            var items = Array.isArray(entry.items) ? entry.items : (Array.isArray(entry.Items) ? entry.Items : []);
+            var isLatest = i === 0;
+            var isCurrent = Boolean(normCurrent && normVer && normVer === normCurrent);
+
+            var nodeClasses = 'about-cl-node' +
+                (isLatest ? ' is-latest' : '') +
+                (isCurrent ? ' is-current' : '');
+
+            var badgesHtml = '<span class="about-cl-ver font-mono">' + escapeHtml(displayVer) + '</span>';
+            if (isLatest) {
+                badgesHtml += '<span class="about-cl-pill about-cl-pill--latest">最新</span>';
+            }
+            if (isCurrent) {
+                badgesHtml += '<span class="about-cl-pill about-cl-pill--current">当前</span>';
+            }
+            if (dateStr) {
+                badgesHtml += '<time class="about-cl-date tabular-nums" datetime="' + escapeHtml(dateStr) + '">' + escapeHtml(dateStr) + '</time>';
+            }
+
+            var toggleHtml = '';
+            var panelId = 'about-cl-panel-' + i;
+            if (items.length > 0) {
+                toggleHtml =
+                    '<button type="button" class="about-cl-toggle" data-cl-toggle="' + i + '" aria-expanded="false" aria-controls="' + panelId + '">' +
+                        '<span class="about-cl-toggle-label">详情 · ' + items.length + ' 项</span>' +
+                        '<i class="fa-solid fa-chevron-down about-cl-chevron" aria-hidden="true"></i>' +
+                    '</button>';
+            }
+
+            var summaryHtml = formatInlineMarkdown(resolveEntrySummary(entry));
+
+            var itemsHtml = '';
+            if (items.length > 0) {
+                var liParts = [];
+                for (var j = 0; j < items.length; j++) {
+                    liParts.push('<li class="about-cl-item">' + formatChangelogItem(items[j]) + '</li>');
+                }
+                itemsHtml = '<ul id="' + panelId + '" class="about-cl-items hidden">' + liParts.join('') + '</ul>';
+            }
+
+            htmlParts.push(
+                '<article class="' + nodeClasses + '" data-version="' + escapeHtml(normVer) + '">' +
+                    '<span class="about-cl-dot" aria-hidden="true"></span>' +
+                    '<div class="about-cl-node-head">' +
+                        '<div class="about-cl-meta">' + badgesHtml + '</div>' +
+                        toggleHtml +
+                    '</div>' +
+                    '<div class="about-cl-summary">' + summaryHtml + '</div>' +
+                    itemsHtml +
+                '</article>'
+            );
+        }
+        return htmlParts.join('');
+    }
+
+    function mountAboutChangelog(doc) {
+        var d = doc || (typeof document !== 'undefined' ? document : null);
+        if (!d || typeof d.getElementById !== 'function') return;
+
+        var section = d.getElementById('about-changelog-section');
+        var listEl = d.getElementById('about-changelog-list');
+        var dataEl = d.getElementById('about-changelog-data');
+        if (!section || !listEl || !dataEl) return;
+
+        var entries = [];
+        try {
+            entries = JSON.parse(dataEl.textContent || '[]');
+        } catch (_) {
+            return;
+        }
+        if (!Array.isArray(entries) || !entries.length) return;
+
+        var currentVersion =
+            (section.dataset && section.dataset.currentVersion) ||
+            (d.body && d.body.dataset && d.body.dataset.appVersion) ||
+            '';
+
+        var countEl = d.getElementById('about-changelog-count');
+        if (countEl) {
+            countEl.textContent = '共 ' + entries.length + ' 个版本';
+        }
+
+        listEl.innerHTML = renderTimelineHtml(entries, currentVersion);
+
+        if (!listEl.__aboutClBound) {
+            listEl.addEventListener('click', function (ev) {
+                var target = ev.target;
+                var btn = target && typeof target.closest === 'function'
+                    ? target.closest('[data-cl-toggle]')
+                    : null;
+                if (!btn) return;
+                var panelId = btn.getAttribute('aria-controls');
+                var panel = panelId ? d.getElementById(panelId) : null;
+                if (!panel) return;
+                var expanded = btn.getAttribute('aria-expanded') === 'true';
+                var nextExpanded = !expanded;
+                btn.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
+                if (nextExpanded) {
+                    panel.classList.remove('hidden');
+                } else {
+                    panel.classList.add('hidden');
+                }
+            });
+            listEl.__aboutClBound = true;
+        }
+    }
+
+    root.AboutChangelog = {
+        escapeHtml: escapeHtml,
+        isSafeHttpUrl: isSafeHttpUrl,
+        formatInlineMarkdown: formatInlineMarkdown,
+        parseCategoryItem: parseCategoryItem,
+        formatChangelogItem: formatChangelogItem,
+        cleanSummaryPrefix: cleanSummaryPrefix,
+        resolveEntrySummary: resolveEntrySummary,
+        renderTimelineHtml: renderTimelineHtml,
+        mount: mountAboutChangelog
+    };
+
+    if (typeof document !== 'undefined') {
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function () {
+                mountAboutChangelog(document);
+            });
+        } else {
+            mountAboutChangelog(document);
+        }
+    }
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
 {% endblock %}
