@@ -676,6 +676,7 @@ async function fetchLatest() {
 
 /* ---- 最近播放(缓存优先 + 后台刷新) ---- */
 const RECENT_CACHE_KEY = 'ep_recent_play_cache';
+const RECENT_CACHE_VERSION = 5;
 const RECENT_CACHE_TTL = 300000; // 5分钟(播放变化比入库频繁)
 
 function recentPosterLoaded(image) {
@@ -712,87 +713,230 @@ function retryRecentPoster(image) {
 }
 
 function recentInteger(value) {
-    if (value === null || value === undefined || value === '') return null;
+    if (value === null || value === undefined || typeof value === 'boolean') return null;
+    if (typeof value === 'string' && value.trim() === '') return null;
     const number = Number(value);
     return Number.isInteger(number) && number >= 0 ? number : null;
 }
 
+function recentFormatSeasonEpisode(season, episode) {
+    return `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
+}
+
+function recentCompareEpisodeTuple(a, b) {
+    if (a.season !== b.season) return a.season - b.season;
+    return a.episode - b.episode;
+}
+
 function recentEpisodeIdentity(item) {
+    if (!item || typeof item !== 'object') return null;
     let season = recentInteger(item.SeasonIndex ?? item.ParentIndexNumber);
     let episode = recentInteger(item.EpisodeIndex ?? item.IndexNumber);
-    if (episode === null) {
+    if (season === null || episode === null) {
         const text = `${item.ItemName || ''} ${item.DisplayName || ''}`;
-        const match = text.match(/\bS(\d{1,4})E(\d{1,4})\b/i);
+        const match = text.match(/(?:^|[^A-Za-z0-9])S(\d{1,4})E(\d{1,4})(?![A-Za-z0-9])/i);
         if (match) {
-            season = Number(match[1]);
-            episode = Number(match[2]);
+            if (season === null) season = Number(match[1]);
+            if (episode === null) episode = Number(match[2]);
         }
     }
     return season !== null && episode !== null ? { season, episode } : null;
 }
 
-function recentSeriesTitle(item) {
+function recentConfidentSeriesTitle(item) {
+    if (!item || typeof item !== 'object') return '';
     const explicit = String(item.SeriesName || '').trim();
     if (explicit) return explicit;
     const raw = String(item.DisplayName || item.ItemName || '').trim();
-    const marker = raw.search(/\s*[-·]\s*S\d{1,4}E\d{1,4}\b/i);
-    return marker > 0 ? raw.slice(0, marker).trim() : raw;
+    const seMarker = raw.search(/\s*(?:[-·]\s*)?S\d{1,4}E\d{1,4}(?![A-Za-z0-9])/i);
+    if (seMarker > 0) return raw.slice(0, seMarker).trim();
+    const epMarker = raw.search(/\s*[-·]\s*第\s*\d+\s*[集话期]\b/);
+    if (epMarker > 0) return raw.slice(0, epMarker).trim();
+    return '';
 }
 
-function recentSeriesKey(item) {
+function recentSeriesTitle(item) {
+    if (!item || typeof item !== 'object') return '';
+    const confident = recentConfidentSeriesTitle(item);
+    if (confident) return confident;
+    return String(item.DisplayName || item.ItemName || '').trim();
+}
+
+function recentIsSeriesEntry(item, episode = recentEpisodeIdentity(item)) {
+    if (!item || typeof item !== 'object') return false;
+    if (episode !== null) return true;
+    if (String(item.SeriesId || item.SeriesItemId || '').trim()) return true;
+    if (String(item.SeriesName || '').trim()) return true;
+    const itemType = String(item.ItemType || item.Type || '').trim().toLowerCase();
+    return itemType === 'episode' || itemType === 'series' || itemType === 'season';
+}
+
+function recentSeriesKey(item, episode = recentEpisodeIdentity(item)) {
+    if (!item || typeof item !== 'object') return '';
     const seriesId = String(item.SeriesId || item.SeriesItemId || '').trim();
     if (seriesId) return `id:${seriesId}`;
+    if (!recentIsSeriesEntry(item, episode)) return '';
+    const itemType = String(item.ItemType || item.Type || '').trim().toLowerCase();
+    const itemId = String(item.ItemId || item.Id || '').trim();
+    const posterId = String(item.PosterItemId || '').trim();
+    if ((itemType === 'episode' || episode !== null) && posterId && posterId !== itemId) {
+        return `id:${posterId}`;
+    }
     const title = recentSeriesTitle(item).toLocaleLowerCase();
     return title ? `name:${title}` : '';
 }
 
 function recentDisplayName(item) {
-    const season = recentInteger(item._recentSeasonIndex);
-    const first = recentInteger(item._recentMinEpisode);
-    const last = recentInteger(item._recentMaxEpisode);
-    if (season === null || first === null || last === null || first === last) {
+    if (!item || typeof item !== 'object') return '';
+    const distinct = recentInteger(item._recentDistinctEpisodeCount);
+    if (distinct !== null && distinct <= 1) {
         return String(item.DisplayName || item.ItemName || '');
     }
+    const minSeason = recentInteger(item._recentMinSeason ?? item._recentSeasonIndex);
+    const maxSeason = recentInteger(item._recentMaxSeason ?? item._recentSeasonIndex);
+    const first = recentInteger(item._recentMinEpisode);
+    const last = recentInteger(item._recentMaxEpisode);
     const series = recentSeriesTitle(item);
-    const range = first === last
-        ? `S${String(season).padStart(2, '0')}E${String(first).padStart(2, '0')}`
-        : `S${String(season).padStart(2, '0')}E${String(first).padStart(2, '0')}-E${String(last).padStart(2, '0')}`;
+    if (minSeason === null || maxSeason === null || first === null || last === null) {
+        if (distinct !== null && distinct > 1 && series) return series;
+        return String(item.DisplayName || item.ItemName || '');
+    }
+    if (minSeason === maxSeason && first === last) {
+        if (distinct !== null && distinct > 1 && series) return series;
+        return String(item.DisplayName || item.ItemName || '');
+    }
+    const range = minSeason === maxSeason
+        ? `${recentFormatSeasonEpisode(minSeason, first)}-E${String(last).padStart(2, '0')}`
+        : `${recentFormatSeasonEpisode(minSeason, first)}-${recentFormatSeasonEpisode(maxSeason, last)}`;
     return series ? `${series} · ${range}` : range;
 }
 
 function collapseRecentConsecutive(data) {
     const collapsed = [];
+    const seriesGroups = new Map();
+    const exactGroups = new Map();
+
+    const syncSeriesCard = (state) => {
+        const card = state.card;
+        card._recentDistinctEpisodeCount = state.episodeTokens.size;
+        card._recentMinSeason = state.minEp ? state.minEp.season : null;
+        card._recentMinEpisode = state.minEp ? state.minEp.episode : null;
+        card._recentMaxSeason = state.maxEp ? state.maxEp.season : null;
+        card._recentMaxEpisode = state.maxEp ? state.maxEp.episode : null;
+        card._recentSeasonIndex = (state.minEp && state.maxEp && state.minEp.season === state.maxEp.season)
+            ? state.minEp.season
+            : (state.minEp ? state.minEp.season : null);
+    };
+
     (Array.isArray(data) ? data : []).forEach(item => {
+        if (!item || typeof item !== 'object') return;
         const identity = String(item.ItemId || item.Id || '').trim();
         const title = String(item.DisplayName || item.ItemName || '').trim();
-        const user = String(item.UserName || '').trim();
+        const user = String(item.UserName || item.User || item.UserId || '').trim();
         const exactKey = `${identity || title}\u001f${user}`;
-        const seriesKey = recentSeriesKey(item);
         const episode = recentEpisodeIdentity(item);
-        const previous = collapsed[collapsed.length - 1];
-        const sameUser = previous && previous._recentUser === user;
+        const isSeries = recentIsSeriesEntry(item, episode);
+        const seriesKey = isSeries ? recentSeriesKey(item, episode) : '';
 
-        if (sameUser && previous._recentExactKey === exactKey) {
-            previous._recentRepeatCount += 1;
-            previous._recentMergedCount += 1;
+        if (isSeries && seriesKey) {
+            const idKey = seriesKey.startsWith('id:') ? seriesKey : '';
+            const confidentTitle = recentConfidentSeriesTitle(item).toLocaleLowerCase();
+            const nameKey = confidentTitle ? `name:${confidentTitle}` : (seriesKey.startsWith('name:') ? seriesKey : '');
+            const userPrefix = `${user}\u001f`;
+
+            let state = seriesGroups.get(userPrefix + seriesKey);
+            if (!state && idKey && nameKey) {
+                const byName = seriesGroups.get(userPrefix + nameKey);
+                if (byName && !byName.idKey) {
+                    state = byName;
+                    state.idKey = idKey;
+                    state.card._recentSeriesKey = idKey;
+                    seriesGroups.set(userPrefix + idKey, state);
+                }
+            }
+
+            const epToken = episode
+                ? recentFormatSeasonEpisode(episode.season, episode.episode)
+                : (identity ? `id:${identity}` : `title:${title.toLocaleLowerCase()}`);
+
+            if (state) {
+                state.card._recentRepeatCount += 1;
+                state.card._recentMergedCount += 1;
+                if (!state.card.SeriesId && item.SeriesId) state.card.SeriesId = item.SeriesId;
+                if (!state.card.SeriesName && item.SeriesName) state.card.SeriesName = item.SeriesName;
+                if (!state.card.PosterItemId && item.PosterItemId) {
+                    state.card.PosterItemId = item.PosterItemId;
+                    if (!state.card.ImageTag && item.ImageTag) state.card.ImageTag = item.ImageTag;
+                } else if (
+                    !state.card.ImageTag
+                    && item.ImageTag
+                    && (state.card.PosterItemId || state.card.ItemId || state.card.Id || '') === (item.PosterItemId || item.ItemId || item.Id || '')
+                ) {
+                    state.card.ImageTag = item.ImageTag;
+                }
+                if (!state.card.ItemUrl && item.ItemUrl) state.card.ItemUrl = item.ItemUrl;
+                state.episodeTokens.add(epToken);
+                if (episode) {
+                    if (!state.minEp || recentCompareEpisodeTuple(episode, state.minEp) < 0) {
+                        state.minEp = { season: episode.season, episode: episode.episode };
+                    }
+                    if (!state.maxEp || recentCompareEpisodeTuple(episode, state.maxEp) > 0) {
+                        state.maxEp = { season: episode.season, episode: episode.episode };
+                    }
+                }
+                if (nameKey && !seriesGroups.has(userPrefix + nameKey)) {
+                    seriesGroups.set(userPrefix + nameKey, state);
+                }
+                syncSeriesCard(state);
+                return;
+            }
+
+            const copy = {
+                ...item,
+                _recentRepeatCount: 1,
+                _recentMergedCount: 1,
+                _recentExactKey: exactKey,
+                _recentSeriesKey: seriesKey,
+                _recentUser: user,
+                _recentSeasonIndex: episode ? episode.season : null,
+                _recentMinSeason: episode ? episode.season : null,
+                _recentMinEpisode: episode ? episode.episode : null,
+                _recentMaxSeason: episode ? episode.season : null,
+                _recentMaxEpisode: episode ? episode.episode : null,
+                _recentDistinctEpisodeCount: 1,
+            };
+            state = {
+                card: copy,
+                idKey,
+                episodeTokens: new Set([epToken]),
+                minEp: episode ? { season: episode.season, episode: episode.episode } : null,
+                maxEp: episode ? { season: episode.season, episode: episode.episode } : null,
+            };
+            seriesGroups.set(userPrefix + seriesKey, state);
+            if (nameKey && !seriesGroups.has(userPrefix + nameKey)) {
+                seriesGroups.set(userPrefix + nameKey, state);
+            }
+            syncSeriesCard(state);
+            collapsed.push(copy);
             return;
         }
 
-        const continuesEpisodeRange = (
-            sameUser
-            && seriesKey
-            && previous._recentSeriesKey === seriesKey
-            && episode
-            && previous._recentSeasonIndex === episode.season
-            && previous._recentMinEpisode !== null
-            && previous._recentMaxEpisode !== null
-            && (episode.episode === previous._recentMinEpisode - 1 || episode.episode === previous._recentMaxEpisode + 1)
-        );
-        if (continuesEpisodeRange) {
-            previous._recentMinEpisode = Math.min(previous._recentMinEpisode, episode.episode);
-            previous._recentMaxEpisode = Math.max(previous._recentMaxEpisode, episode.episode);
-            previous._recentDistinctEpisodeCount += 1;
-            previous._recentMergedCount += 1;
+        const canDedupeExact = Boolean(identity || title);
+        const existingCard = canDedupeExact ? exactGroups.get(exactKey) : null;
+        if (existingCard) {
+            existingCard._recentRepeatCount += 1;
+            existingCard._recentMergedCount += 1;
+            if (!existingCard.PosterItemId && item.PosterItemId) {
+                existingCard.PosterItemId = item.PosterItemId;
+                if (!existingCard.ImageTag && item.ImageTag) existingCard.ImageTag = item.ImageTag;
+            } else if (
+                !existingCard.ImageTag
+                && item.ImageTag
+                && (existingCard.PosterItemId || existingCard.ItemId || existingCard.Id || '') === (item.PosterItemId || item.ItemId || item.Id || '')
+            ) {
+                existingCard.ImageTag = item.ImageTag;
+            }
+            if (!existingCard.ItemUrl && item.ItemUrl) existingCard.ItemUrl = item.ItemUrl;
             return;
         }
 
@@ -801,13 +945,18 @@ function collapseRecentConsecutive(data) {
             _recentRepeatCount: 1,
             _recentMergedCount: 1,
             _recentExactKey: exactKey,
-            _recentSeriesKey: seriesKey,
+            _recentSeriesKey: '',
             _recentUser: user,
-            _recentSeasonIndex: episode ? episode.season : null,
-            _recentMinEpisode: episode ? episode.episode : null,
-            _recentMaxEpisode: episode ? episode.episode : null,
-            _recentDistinctEpisodeCount: episode ? 1 : 0,
+            _recentSeasonIndex: null,
+            _recentMinSeason: null,
+            _recentMinEpisode: null,
+            _recentMaxSeason: null,
+            _recentMaxEpisode: null,
+            _recentDistinctEpisodeCount: 0,
         };
+        if (canDedupeExact) {
+            exactGroups.set(exactKey, copy);
+        }
         collapsed.push(copy);
     });
     return collapsed;
@@ -838,13 +987,14 @@ function buildRecentHtml(data) {
 
 async function fetchRecentActivity(userId) {
     const container = document.getElementById('recent-container');
-    const cacheKey = RECENT_CACHE_KEY + '_' + userId;
+    const safeUserId = (userId === null || userId === undefined || String(userId).trim() === '') ? 'all' : String(userId).trim();
+    const cacheKey = RECENT_CACHE_KEY + '_' + safeUserId;
 
     // 🔥 先从缓存渲染(秒出)
     let cachedHtml = '';
     try {
         const cached = JSON.parse(localStorage.getItem(cacheKey));
-        if (cached && cached.html && cached.version === 4) {
+        if (cached && cached.html && cached.version === RECENT_CACHE_VERSION) {
             cachedHtml = cached.html;
             container.innerHTML = cachedHtml;
             requestAnimationFrame(() => autoFitPosterGrid('widget-recent-play', 'recent-container', 2));
@@ -858,11 +1008,11 @@ async function fetchRecentActivity(userId) {
     }
 
     // 🔥 不 await,让请求异步进行(不阻塞)
-    fetchAndRender(`/api/stats/recent?user_id=${userId}`, container, (json) => {
+    fetchAndRender(`/api/stats/recent?user_id=${encodeURIComponent(safeUserId)}&limit=100`, container, (json) => {
         const html = buildRecentHtml(json.data);
         if (html !== cachedHtml) {
             container.innerHTML = html;
-            localStorage.setItem(cacheKey, JSON.stringify({ html, ts: Date.now(), version: 4 }));
+            localStorage.setItem(cacheKey, JSON.stringify({ html, ts: Date.now(), version: RECENT_CACHE_VERSION }));
             requestAnimationFrame(() => autoFitPosterGrid('widget-recent-play', 'recent-container', 2));
         }
     }, { checkFn: j => j.status === 'success' && j.data && j.data.length > 0, ...options });
@@ -1396,6 +1546,10 @@ window.fetchLibraries = fetchLibraries;
 window.refreshLibraries = refreshLibraries;
 window.fetchLatest = fetchLatest;
 window.fetchRecentActivity = fetchRecentActivity;
+window.collapseRecentConsecutive = collapseRecentConsecutive;
+window.recentDisplayName = recentDisplayName;
+window.recentSeriesKey = recentSeriesKey;
+window.buildRecentHtml = buildRecentHtml;
 window.switchTopUsers = switchTopUsers;
 window.fetchTopUsers = fetchTopUsers;
 window.fetchTodayCalendar = fetchTodayCalendar;
