@@ -196,6 +196,26 @@ func resolutionTier(q string) int {
 	}
 }
 
+func clampQualityScore(score int) int {
+	if score < 0 {
+		return 0
+	}
+	if score > 100 {
+		return 100
+	}
+	return score
+}
+
+func isRefinerUpgradeCandidate(resTier, targetTier, score, minScore int) bool {
+	if targetTier > 0 && resTier < targetTier {
+		return true
+	}
+	if minScore > 100 {
+		minScore = 100
+	}
+	return clampQualityScore(score) < minScore
+}
+
 func scoreMediaQuality(resTier int, videoCodec, audioCodec string, hasHDR, hasDoVi, hasChi, hasASS bool, bitrate int64) int {
 	score := resTier * 25 // 2160p=100, 1080p=75, 720p=50, SD=25
 	switch strings.ToLower(videoCodec) {
@@ -230,5 +250,5 @@ func scoreMediaQuality(resTier int, videoCodec, audioCodec string, hasHDR, hasDo
 		}
 		score += mbps
 	}
-	return score
+	return clampQualityScore(score)
 }

@@ -49,6 +49,7 @@ func (s *Service) MountRefinerCompatRoutes(r chi.Router) {
 	r.Post("/api/refiner/probe/start", s.handleRefinerProbeStart)
 	r.Get("/api/refiner/probe/status", s.handleRefinerProbeStatus)
 	r.Post("/api/refiner/probe/stop", s.handleRefinerProbeStop)
+	r.Post("/api/refiner/probe/cache/clean", s.handleRefinerProbeCacheClean)
 
 	// Search (3)
 	r.Get("/api/refiner/search/all", s.handleRefinerSearchAll)
@@ -341,7 +342,7 @@ func (s *Service) handleRefinerScanItems(w http.ResponseWriter, r *http.Request)
 			"video_codec":       it.VideoCodec,
 			"audio_codec":       it.AudioCodec,
 			"video_range":       refinerVideoRangeLabel(it),
-			"quality_score":     it.Score,
+			"quality_score":     clampQualityScore(it.Score),
 			"is_anomaly":        refinerItemIsAnomaly(it),
 			"size_bytes":        it.SizeBytes,
 			"bitrate":           it.Bitrate,
