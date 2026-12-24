@@ -653,6 +653,7 @@ func (s *Service) buildEpisodeSeasonRefinerItem(ctx context.Context, detail Emby
 	// Try to aggregate across all episodes in this season for accurate whole-season bottleneck.
 	if seriesID != "" {
 		if eps, err := s.listAllEmbyItems(ctx, EmbyItemQuery{
+			ParentID:     seriesID,
 			SeriesID:     seriesID,
 			IncludeTypes: []string{"Episode"},
 			Recursive:    true,
@@ -660,6 +661,9 @@ func (s *Service) buildEpisodeSeasonRefinerItem(ctx context.Context, detail Emby
 			seasonEps := make([]EmbyMediaItem, 0, len(eps)+1)
 			replaced := false
 			for _, ep := range eps {
+				if epSeries := strings.TrimSpace(ep.SeriesID); epSeries != "" && !strings.EqualFold(epSeries, seriesID) {
+					continue
+				}
 				epQA := analyzeMediaQuality(ep, nil)
 				if parseSeasonNumberFromItem(ep, epQA.FilePath) != seasonNum {
 					continue
@@ -740,6 +744,7 @@ func (s *Service) buildSeasonRefinerItemFromSeasonDetail(ctx context.Context, de
 		seasonNum = parseSeasonNumberFromItem(detail, detail.Path)
 	}
 	eps, err := s.listAllEmbyItems(ctx, EmbyItemQuery{
+		ParentID:     seriesID,
 		SeriesID:     seriesID,
 		IncludeTypes: []string{"Episode"},
 		Recursive:    true,
@@ -749,6 +754,9 @@ func (s *Service) buildSeasonRefinerItemFromSeasonDetail(ctx context.Context, de
 	}
 	var seasonEps []EmbyMediaItem
 	for _, ep := range eps {
+		if epSeries := strings.TrimSpace(ep.SeriesID); epSeries != "" && !strings.EqualFold(epSeries, seriesID) {
+			continue
+		}
 		epQA := analyzeMediaQuality(ep, nil)
 		if parseSeasonNumberFromItem(ep, epQA.FilePath) == seasonNum {
 			seasonEps = append(seasonEps, ep)

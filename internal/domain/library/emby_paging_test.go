@@ -489,3 +489,21 @@ func TestForEachEmbyItemPagePropagatesBodyTooLargeAtFloor(t *testing.T) {
 		t.Fatalf("expected ErrResponseBodyTooLarge at page-size floor, got %v", err)
 	}
 }
+
+func TestForEachEmbyItemPageContextCanceledAndFloorCapacity(t *testing.T) {
+	if maxEmbyScanRequests < maxEmbyScanItems/minEmbyScanPageSize {
+		t.Fatalf("maxEmbyScanRequests (%d) must cover maxEmbyScanItems/minEmbyScanPageSize (%d)",
+			maxEmbyScanRequests, maxEmbyScanItems/minEmbyScanPageSize)
+	}
+	client := &adaptivePagedEmby{items: makeItems(100, "c")}
+	svc := NewService(WithEmbyClient(client))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := svc.listAllEmbyItems(ctx, EmbyItemQuery{IncludeTypes: []string{"Movie"}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if len(client.requests) != 0 {
+		t.Fatalf("expected 0 requests when context is already canceled, got %d", len(client.requests))
+	}
+}

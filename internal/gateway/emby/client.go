@@ -36,7 +36,9 @@ const (
 	// single Emby response exceeds defaultMaxResponseBodyBytes.
 	MinQueryPageSize = 25
 	// MaxQueryPages is the hard safety guard on page fetches in ForEachItemPage.
-	MaxQueryPages = 1000
+	// Sized so even an 80k-100k library that shrinks to MinQueryPageSize (25)
+	// can complete without tripping the loop guard prematurely.
+	MaxQueryPages = 4000
 )
 
 var (
@@ -1099,6 +1101,9 @@ func (c *HTTPClient) forEachItemPageWithMaxPages(ctx context.Context, opts ItemQ
 	}
 
 	for reqCount := 0; reqCount < maxPages; reqCount++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		pageOpts := opts
 		pageOpts.StartIndex = startIndex
 		pageOpts.Limit = pageSize

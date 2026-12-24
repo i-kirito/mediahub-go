@@ -828,9 +828,25 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		}
 	}
 
-	// 7b. Best-effort pre-receive snapshot of primaryTargetCID so we can verify
-	// 115's asynchronous /share/receive copy has materialized before cleanup.
-	preCount, preKeys := snapshotPrimaryTargetEntries(ctx, req.PrimaryClient, primaryTargetCID)
+	verifyInterval := req.ReceiveVerifyInterval
+	if verifyInterval == 0 {
+		verifyInterval = defaultRelayReceiveVerifyInterval
+	}
+	verifyTimeout := req.ReceiveVerifyTimeout
+	if verifyTimeout <= 0 {
+		verifyTimeout = defaultRelayReceiveVerifyTimeout
+	}
+
+	// 7b. Pre-receive snapshot of primaryTargetCID so we can verify 115's
+	// asynchronous /share/receive copy has materialized before cleanup.
+	var (
+		preCount   int
+		preKeys    map[string]struct{}
+		preSnapErr error
+	)
+	if verifyInterval > 0 {
+		preCount, preKeys, preSnapErr = snapshotPrimaryTargetEntries(ctx, req.PrimaryClient, primaryTargetCID)
+	}
 
 	// 8. Receive temporary share into primary account's primaryTargetCID with bounded retry
 	// for transient 115 share-snapshot generation errors (errno=4100021 / 正在生成文件快照).
@@ -872,15 +888,17 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 	// Poll primaryTargetCID until at least one new entry materializes BEFORE revoking
 	// the share link or deleting the relay temp folder, otherwise 115 aborts the copy
 	// and leaves an empty folder on the primary account.
-	verifyInterval := req.ReceiveVerifyInterval
-	if verifyInterval == 0 {
-		verifyInterval = defaultRelayReceiveVerifyInterval
-	}
-	verifyTimeout := req.ReceiveVerifyTimeout
-	if verifyTimeout <= 0 {
-		verifyTimeout = defaultRelayReceiveVerifyTimeout
-	}
 	if verifyInterval > 0 {
+		if preSnapErr != nil {
+			keepShareOnExit = true
+			if req.Logger != nil {
+				req.Logger.Warn("cloud115 relay: pre-receive snapshot failed; preserving share and relay temp folder to avoid false-positive cleanup",
+					"target_cid", primaryTargetCID,
+					"error", preSnapErr.Error(),
+				)
+			}
+			return nil, fmt.Errorf("%w: target_cid=%s pre-receive snapshot failed (%v); share and relay temp folder preserved", ErrRelayReceiveUnverified, primaryTargetCID, preSnapErr)
+		}
 		verified, vErr := waitPrimaryReceiveMaterialized(ctx, req.PrimaryClient, primaryTargetCID, preCount, preKeys, verifyInterval, verifyTimeout)
 		if !verified {
 			keepShareOnExit = true
@@ -929,21 +947,25 @@ func relayEntrySnapshotKey(e FileEntry) string {
 	return ""
 }
 
-func snapshotPrimaryTargetEntries(ctx context.Context, client RelayPrimaryClient, targetCID string) (int, map[string]struct{}) {
+func snapshotPrimaryTargetEntries(ctx context.Context, client RelayPrimaryClient, targetCID string) (int, map[string]struct{}, error) {
 	keys := make(map[string]struct{})
 	if client == nil || !client.Configured() {
-		return 0, keys
+		return 0, keys, ErrNotConfigured
 	}
 	entries, err := client.ListFiles(ctx, targetCID, relayReceiveVerifyListLimit)
-	if err != nil || len(entries) == 0 {
-		return 0, keys
+	if err != nil && ctx.Err() == nil {
+		// One immediate retry for transient primary /files hiccups.
+		entries, err = client.ListFiles(ctx, targetCID, relayReceiveVerifyListLimit)
+	}
+	if err != nil {
+		return 0, keys, err
 	}
 	for _, e := range entries {
 		if k := relayEntrySnapshotKey(e); k != "" {
 			keys[k] = struct{}{}
 		}
 	}
-	return len(entries), keys
+	return len(entries), keys, nil
 }
 
 func hasMaterializedPrimaryEntry(entries []FileEntry, preCount int, preKeys map[string]struct{}) bool {

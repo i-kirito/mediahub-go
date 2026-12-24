@@ -8,7 +8,8 @@ package library
 // ~209k items / ~150MB of raw JSON — far beyond the 256MB container budget if
 // accumulated. The helpers below therefore:
 //
-//   - page with a large page size (1000 — no N+1 small pages),
+//   - page with a bounded page size (500, adaptively halved down to 25 if a
+//     single dense page exceeds the 16 MiB body cap — no N+1 small pages),
 //   - hand each page to a callback so callers convert raw items (heavy
 //     MediaStreams/MediaSources payloads) into compact domain structs and drop
 //     the raw page immediately,
@@ -48,8 +49,9 @@ const (
 
 	// maxEmbyScanRequests is the hard safety bound on total HTTP requests per
 	// query (including adaptive page-size retries) to prevent infinite loops on
-	// malformed server responses.
-	maxEmbyScanRequests = maxEmbyScanPages * 5
+	// malformed server responses. Sized to cover maxEmbyScanItems even if
+	// adaptive halving drops to minEmbyScanPageSize (200k / 25 = 8000 + headroom).
+	maxEmbyScanRequests = (maxEmbyScanItems / minEmbyScanPageSize) + 64
 )
 
 func isEmbyResponseBodyTooLarge(err error) bool {
@@ -85,6 +87,9 @@ func (s *Service) forEachEmbyItemPage(ctx context.Context, q EmbyItemQuery, fn f
 	fetched := 0
 
 	for reqCount := 0; reqCount < maxEmbyScanRequests; reqCount++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		qp := q
 		qp.StartIndex = startIndex
 		qp.Limit = pageSize

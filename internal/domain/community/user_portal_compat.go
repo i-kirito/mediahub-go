@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -1689,7 +1690,27 @@ func (s *Service) redeemCodeAtomicCompat(ctx context.Context, code, userID, user
 
 // ---------------- Portal Ping ----------------
 
-var fbzPublicStatsUpstreamURL = "http://127.0.0.1:1879/api/public/stats"
+const defaultFBZPublicStatsUpstreamURL = "http://127.0.0.1:1879/api/public/stats"
+
+var fbzPublicStatsUpstreamURL = defaultFBZPublicStatsUpstreamURL
+
+var fbzPublicStatsHTTPClient = &http.Client{
+	Timeout: 6 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+func resolveFBZPublicStatsUpstreamURL() string {
+	configured := strings.TrimSpace(fbzPublicStatsUpstreamURL)
+	if configured != defaultFBZPublicStatsUpstreamURL {
+		return configured
+	}
+	if envURL := strings.TrimSpace(os.Getenv("MH_FBZ_PUBLIC_STATS_URL")); envURL != "" {
+		return envURL
+	}
+	return configured
+}
 
 func writeFBZPublicStatsUnavailable(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1699,7 +1720,7 @@ func writeFBZPublicStatsUnavailable(w http.ResponseWriter) {
 }
 
 func (s *Service) handleMiniAppBotFBZPublicStats(w http.ResponseWriter, r *http.Request) {
-	targetURL := strings.TrimSpace(fbzPublicStatsUpstreamURL)
+	targetURL := resolveFBZPublicStatsUpstreamURL()
 	if targetURL == "" {
 		writeFBZPublicStatsUnavailable(w)
 		return
@@ -1719,16 +1740,16 @@ func (s *Service) handleMiniAppBotFBZPublicStats(w http.ResponseWriter, r *http.
 	}
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 6 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := fbzPublicStatsHTTPClient.Do(req)
 	if err != nil {
 		writeFBZPublicStatsUnavailable(w)
 		return
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
-	if err != nil || resp.StatusCode != http.StatusOK {
+	const maxStatsBodyBytes = 512 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStatsBodyBytes+1))
+	if err != nil || resp.StatusCode != http.StatusOK || len(body) > maxStatsBodyBytes {
 		writeFBZPublicStatsUnavailable(w)
 		return
 	}

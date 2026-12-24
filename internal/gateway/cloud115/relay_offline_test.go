@@ -838,3 +838,50 @@ func (p *relayVerifyTrackingPrimary) TransferShare(ctx context.Context, req Tran
 	}
 	return p.fakeRelayPrimary.TransferShare(ctx, req)
 }
+
+func TestRelayOfflineToPrimary_PreSnapshotFailurePreservesShareAndTempFolder(t *testing.T) {
+	var listCalls atomic.Int32
+	var received atomic.Bool
+	relay := &fakeRelayWorker{configured: true, waitCompleted: true}
+
+	primary := &fakeRelayPrimary{
+		configured: true,
+		listFn: func(_ context.Context, cid string, _ int) ([]FileEntry, error) {
+			listCalls.Add(1)
+			if !received.Load() {
+				// Simulate transient error during pre-receive snapshot (both initial and retry).
+				return nil, errors.New("temporary 115 list error")
+			}
+			// Target folder already has a pre-existing file; must NOT be misclassified as newly received.
+			return []FileEntry{{FileID: "existing-fid-1", CID: cid, Name: "PreExisting.mkv"}}, nil
+		},
+	}
+	wrappedPrimary := &relayVerifyTrackingPrimary{
+		fakeRelayPrimary: primary,
+		onTransfer:       func() { received.Store(true) },
+	}
+
+	_, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:         wrappedPrimary,
+		RelayClient:           relay,
+		MagnetURL:             "magnet:?xt=urn:btih:99001122334455667788aabbccddeeff00112233",
+		PrimaryTargetCID:      "9903",
+		PollTimeout:           2 * time.Second,
+		SettleDelay:           -1,
+		ShareSettleDelay:      -1,
+		ReceiveVerifyInterval: time.Millisecond,
+		ReceiveVerifyTimeout:  50 * time.Millisecond,
+	})
+	if !errors.Is(err, ErrRelayReceiveUnverified) {
+		t.Fatalf("expected ErrRelayReceiveUnverified when pre-snapshot fails, got %v", err)
+	}
+	if listCalls.Load() != 2 {
+		t.Fatalf("expected 2 pre-snapshot attempts (initial + 1 retry), got %d", listCalls.Load())
+	}
+	if relay.deleted {
+		t.Fatalf("relay temp folder MUST NOT be deleted when pre-snapshot failed")
+	}
+	if relay.shareCanceled {
+		t.Fatalf("relay temporary share MUST NOT be revoked when pre-snapshot failed")
+	}
+}

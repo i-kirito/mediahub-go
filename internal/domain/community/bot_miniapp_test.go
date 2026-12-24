@@ -1326,4 +1326,34 @@ func TestMiniAppFBZPublicStatsProxy(t *testing.T) {
 	if errPayload["error"] != "upstream_unavailable" || errPayload["message"] != "FBZ 实时统计暂不可用" {
 		t.Fatalf("unexpected 502 JSON payload: %+v", errPayload)
 	}
+
+	// 4. 上游返回 302 重定向时不跟随跳转，返回干净 JSON 502
+	redirectTargetHit := false
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectTargetHit = true
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"summary":{"publicItems":1}}`))
+	}))
+	defer redirectTarget.Close()
+	redirectUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget.URL, http.StatusFound)
+	}))
+	defer redirectUpstream.Close()
+	fbzPublicStatsUpstreamURL = redirectUpstream.URL + "/api/public/stats"
+
+	recRedir := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/fbz-public-stats", nil, nil)
+	if recRedir.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on upstream redirect, got %d body=%s", recRedir.Code, recRedir.Body.String())
+	}
+	if redirectTargetHit {
+		t.Fatal("fbz-public-stats proxy must not follow upstream redirects")
+	}
+
+	// 5. 默认地址下支持 MH_FBZ_PUBLIC_STATS_URL 环境变量覆盖
+	fbzPublicStatsUpstreamURL = defaultFBZPublicStatsUpstreamURL
+	t.Setenv("MH_FBZ_PUBLIC_STATS_URL", upstream.URL+"/api/public/stats")
+	recEnv := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/fbz-public-stats", nil, nil)
+	if recEnv.Code != http.StatusOK {
+		t.Fatalf("expected 200 via MH_FBZ_PUBLIC_STATS_URL, got %d body=%s", recEnv.Code, recEnv.Body.String())
+	}
 }
