@@ -114,6 +114,25 @@ func TestRequestEventsTimelineContract(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown events status=%d want 404", rec.Code)
 	}
+
+	// Status 7 (waiting for media server import) reflects active server_type (Emby vs FBZ).
+	seedQuickRequest(t, mgr, 5003, 4, 7, created)
+	rec = doJSONReq(t, router, http.MethodGet, "/api/manage/requests/5003/4/events", nil, adm)
+	m = assertSuccessStatus(t, "events status7 emby", rec)
+	if msg := m["data"].([]any)[0].(map[string]any)["message"].(string); msg != "已转存，等待 Emby 入库" {
+		t.Fatalf("default server_type message=%q want Emby", msg)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS kv_state (key TEXT PRIMARY KEY, value_json TEXT, updated_at TEXT);
+		INSERT OR REPLACE INTO kv_state (key, value_json, updated_at) VALUES ('legacy_settings_v1', '{"server_type":"fbz"}', '2026-12-24 00:00:00');
+	`); err != nil {
+		t.Fatalf("seed kv_state: %v", err)
+	}
+	rec = doJSONReq(t, router, http.MethodGet, "/api/manage/requests/5003/4/events", nil, adm)
+	m = assertSuccessStatus(t, "events status7 fbz", rec)
+	if msg := m["data"].([]any)[0].(map[string]any)["message"].(string); msg != "已转存，等待 FBZ 入库" {
+		t.Fatalf("fbz server_type message=%q want FBZ", msg)
+	}
 }
 
 // TestQuickApprovalStatusContract verifies the polling endpoint degrades to a

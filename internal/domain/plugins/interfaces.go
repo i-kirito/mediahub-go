@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"mediahub-go/internal/gateway/cloud115"
 )
 
 // EmbyRestarter decouples emby_restart from the Emby gateway implementation.
@@ -36,6 +38,14 @@ type Cloud115Client interface {
 	ListFolders(ctx context.Context, parentCID string) ([]Cloud115Folder, error)
 	TransferShare(ctx context.Context, shareURL, passcode, targetCID string) (*Cloud115TransferResult, error)
 	UploadFile(ctx context.Context, targetCID, fileName string, size int64) (*Cloud115TransferResult, error)
+}
+
+// Cloud115ShareSelector is an optional extension implemented by 115 clients
+// that support reading share directory snapshots (/share/snap) and saving
+// specific file_ids (/share/receive with file_id=...) for per-episode gap autofill.
+type Cloud115ShareSelector interface {
+	GetShareSnap(ctx context.Context, req cloud115.ShareSnapRequest) (*cloud115.ShareSnapResult, error)
+	TransferShareFiles(ctx context.Context, shareURL, passcode, targetCID string, fileIDs []string) (*Cloud115TransferResult, error)
 }
 
 // QuarkShareInfo represents parsed files inside a Quark share link.

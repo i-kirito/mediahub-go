@@ -420,7 +420,17 @@ func (s *Service) TransferAiying(ctx context.Context, c resources.TransferCandid
 		}
 		result, err = s.TransferCloud115Offline(ctx, Cloud115OfflineRequest{URL: c.URL, TargetCID: cid})
 	} else {
-		result, err = s.TransferCloud115Link(ctx, Cloud115TransferRequest{ShareURL: c.URL, Passcode: c.Password, TargetCID: cid})
+		trReq := Cloud115TransferRequest{
+			ShareURL:  c.URL,
+			Passcode:  c.Password,
+			TargetCID: cid,
+			MediaType: c.Query.MediaType,
+		}
+		if c.Query.Automatic && strings.EqualFold(strings.TrimSpace(c.Query.MediaType), "tv") && c.Season > 0 && len(c.Query.Episodes) > 0 {
+			trReq.TargetSeason = c.Season
+			trReq.TargetEpisodes = c.Query.Episodes
+		}
+		result, err = s.TransferCloud115Link(ctx, trReq)
 	}
 	if errors.Is(err, ErrPluginDisabled) || errors.Is(err, ErrDependencyNotConfigured) || errors.Is(err, ErrInvalidArgument) {
 		return nil, resources.ErrTransferNotStarted

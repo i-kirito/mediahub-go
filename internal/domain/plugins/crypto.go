@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 
+	"mediahub-go/internal/platform/legacycrypto"
 	"mediahub-go/internal/platform/logx"
 )
 
@@ -184,6 +185,10 @@ func sanitizeConfigMap(storedCfg map[string]any, c secretCipher) map[string]any 
 			out["has_"+k] = hasVal
 			if !hasVal {
 				out[k] = ""
+				continue
+			}
+			if legacycrypto.IsEncrypted(rawStr) {
+				out[k] = "****"
 				continue
 			}
 			plain, ok := c.decrypt(rawStr)

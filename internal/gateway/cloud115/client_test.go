@@ -878,3 +878,31 @@ func TestCloud115OfflineRequiresExplicitReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestSafeMove_AcceptsEmptyStringErrno(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/files/move" {
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"state":true,"error":"","errno":""}`))
+	}))
+	defer srv.Close()
+
+	c, err := NewClientWithOptions(Options{
+		Cookie:  "UID=fixture; CID=fixture",
+		BaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.SafeMove(context.Background(), MoveRequest{
+		FileIDs:   []string{"123456"},
+		TargetCID: "999999",
+	})
+	if err != nil {
+		t.Fatalf("SafeMove failed on empty-string errno: %v", err)
+	}
+	if res == nil || !res.OK || res.MovedCount != 1 {
+		t.Fatalf("unexpected MoveResult: %+v", res)
+	}
+}

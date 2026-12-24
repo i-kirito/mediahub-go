@@ -277,7 +277,11 @@ func coverageEpisodes(item map[string]any, season int) map[int]struct{} {
 }
 
 // moviePilotStatus mirrors legacy _moviepilot_status().
-func moviePilotStatus(sub map[string]any) map[string]any {
+func moviePilotStatus(sub map[string]any, serverName ...string) map[string]any {
+	srv := "Emby"
+	if len(serverName) > 0 && strings.TrimSpace(serverName[0]) != "" {
+		srv = strings.TrimSpace(serverName[0])
+	}
 	if sub == nil {
 		return map[string]any{
 			"status": "missing",
@@ -300,7 +304,7 @@ func moviePilotStatus(sub map[string]any) map[string]any {
 		return map[string]any{
 			"status":    "completed",
 			"label":     "MP 已完成",
-			"detail":    "等待 Emby 入库",
+			"detail":    "等待 " + srv + " 入库",
 			"completed": completed,
 			"total":     total,
 			"lack":      lack,

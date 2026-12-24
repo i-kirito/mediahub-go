@@ -304,7 +304,8 @@ func (s *Service) handleMiniAppBotPassword(w http.ResponseWriter, r *http.Reques
 	}
 	ctx := r.Context()
 	ident := s.resolveMiniAppBindingInfo(ctx, p)
-	authRes, err := s.botEmby.AuthenticateByName(ctx, ident.EmbyUsername, body.CurrentPassword)
+	authRes, cleanupSession, err := authenticateForTokenUse(ctx, s.botEmby, s.botEmby.AuthenticateByName, ident.EmbyUsername, body.CurrentPassword)
+	defer cleanupSession()
 	if err != nil || authRes == nil || strings.TrimSpace(authRes.User.ID) == "" {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "当前密码错误，请检查后重试。")
 		return

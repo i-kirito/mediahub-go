@@ -230,6 +230,10 @@ type Service struct {
 	// POST /api/refiner/scan/start (legacy refiner_engine "Start Scan").
 	refinerScan refinerScanState
 
+	// autoRescan coordinates debounced, cooldown-protected automatic refiner
+	// rescans triggered by Emby/FBZ ingest webhooks and wash actions.
+	autoRescan refinerAutoRescanState
+
 	// refinerProbe tracks the in-flight 115 native quality probe batch.
 	refinerProbeMu sync.Mutex
 	refinerProbe   refinerProbeState

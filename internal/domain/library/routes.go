@@ -32,6 +32,10 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Post("/api/dedupe/plan", s.handleDedupePlan)
 	r.Post("/api/dedupe/execute", s.handleDedupeExecute)
 
+	// Movie Dual-Slot Wash (Scheme 1: 1080p + 4K dual-slot coexistence & per-tier wash)
+	r.Get("/api/library/movie-dual-wash/preview", s.handleMovieDualWashPreview)
+	r.Post("/api/library/movie-dual-wash/execute", s.handleMovieDualWashExecute)
+
 	// Refiner
 	r.Get("/api/refiner/health", s.handleRefinerHealth)
 	r.Get("/api/refiner/config", s.handleGetRefinerConfig)

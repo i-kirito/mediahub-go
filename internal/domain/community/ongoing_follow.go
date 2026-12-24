@@ -622,7 +622,7 @@ func (s *Service) processFollowingRequest(ctx context.Context, req MediaRequest,
 
 	// Case 2: newly aired episodes are missing from library -> cloud-first dispatch!
 	if len(ev.MissingAired) > 0 && !s.dryRun {
-		provider, slug, msg, dispatched := s.dispatchFollowingMissingEpisodes(ctx, req, ev.MissingAired, prev.LastDispatchedSlug)
+		provider, slug, msg, dispatched := s.dispatchFollowingMissingEpisodes(ctx, req, ev.MissingAired, prev.LastDispatchedSlug, prev.LastDispatchedEpisodes)
 		nextAt := now.Add(followNoMatchRetryDelay)
 		dispatchedAt := ""
 		dispatchedEps := ""
@@ -682,7 +682,7 @@ func (s *Service) processFollowingRequest(ctx context.Context, req MediaRequest,
 	return true
 }
 
-func (s *Service) dispatchFollowingMissingEpisodes(ctx context.Context, req MediaRequest, missingAired []int, lastSlug string) (provider, slug, message string, dispatched bool) {
+func (s *Service) dispatchFollowingMissingEpisodes(ctx context.Context, req MediaRequest, missingAired []int, lastSlug, lastEpisodes string) (provider, slug, message string, dispatched bool) {
 	ctx = cloud115.WithTransferSource(ctx, "ongoing_follow")
 	searchSeason := req.Season
 	if searchSeason <= 0 {
@@ -716,7 +716,10 @@ func (s *Service) dispatchFollowingMissingEpisodes(ctx context.Context, req Medi
 			res := router.SearchProvider(ctx, query, prov)
 			for _, item := range res.Items {
 				candSlug := strings.TrimSpace(anyToString(item["slug"]))
-				if candSlug != "" && candSlug == lastSlug {
+				// Only suppress lastSlug when the exact same missing episode batch is still pending
+				// (or legacy rows had empty lastEpisodes); once newly-aired episodes advance epSummary,
+				// allow the same ongoing share slug so per-episode filtering can fetch just the new episodes.
+				if candSlug != "" && candSlug == lastSlug && (lastEpisodes == "" || lastEpisodes == epSummary) {
 					continue
 				}
 				var receipt map[string]any
@@ -727,12 +730,20 @@ func (s *Service) dispatchFollowingMissingEpisodes(ctx context.Context, req Medi
 						receipt, tErr = s.transferAiying(ctx, candSlug, false)
 					}
 				case resources.HDHive:
-					row := make(map[string]any, len(item)+2)
+					row := make(map[string]any, len(item)+6)
 					for k, v := range item {
 						row[k] = v
 					}
 					row["media_type"] = "tv"
 					row["tmdb_id"] = req.TMDBID
+					if req.Title != "" && row["media_title"] == nil {
+						row["media_title"] = req.Title
+					}
+					if req.Year != "" && row["year"] == nil {
+						row["year"] = req.Year
+					}
+					row["target_season"] = searchSeason
+					row["target_episodes"] = slices.Clone(missingAired)
 					if deps.TransferHDHive != nil {
 						receipt, tErr = deps.TransferHDHive(ctx, row, "tv", false)
 					} else if s.fbzSync.transfer != nil {

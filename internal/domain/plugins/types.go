@@ -466,13 +466,16 @@ type ViewReportPayload struct {
 
 // Cloud115TransferRequest transfers a 115 share link to a destination CID.
 type Cloud115TransferRequest struct {
-	ShareURL    string `json:"share_url"`
-	Passcode    string `json:"passcode,omitempty"`
-	TargetCID   string `json:"target_cid"`
-	MediaType   string `json:"media_type,omitempty"` // optional "movie"/"tv" -> auto-route to 电影/剧集 subfolder when target_cid is default
-	TMDBID      int64  `json:"tmdb_id,omitempty"`    // optional TMDB ID -> auto-create "{Title} ({Year}) {tmdbid=X}" anchor subfolder
-	Title       string `json:"title,omitempty"`
-	Year        string `json:"year,omitempty"`
-	RebuildSTRM *bool  `json:"rebuild_strm,omitempty"`
-	DryRun      *bool  `json:"dry_run,omitempty"`
+	ShareURL       string   `json:"share_url"`
+	Passcode       string   `json:"passcode,omitempty"`
+	TargetCID      string   `json:"target_cid"`
+	FileIDs        []string `json:"file_ids,omitempty"`        // optional explicit 115 share file_ids for selective /share/receive
+	TargetSeason   int      `json:"target_season,omitempty"`   // optional TV gap-autofill target season (>= 1)
+	TargetEpisodes []int    `json:"target_episodes,omitempty"` // optional TV gap-autofill missing episodes; filters share to matching file_ids
+	MediaType      string   `json:"media_type,omitempty"`      // optional "movie"/"tv" -> auto-route to 电影/剧集 subfolder when target_cid is default
+	TMDBID         int64    `json:"tmdb_id,omitempty"`         // optional TMDB ID -> auto-create "{Title} ({Year}) {tmdbid=X}" anchor subfolder
+	Title          string   `json:"title,omitempty"`
+	Year           string   `json:"year,omitempty"`
+	RebuildSTRM    *bool    `json:"rebuild_strm,omitempty"`
+	DryRun         *bool    `json:"dry_run,omitempty"`
 }

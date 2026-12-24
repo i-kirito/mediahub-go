@@ -54,11 +54,14 @@ type refinerProbeItemResult struct {
 // RefinerWebhookEvent carries media-server webhook change signals that
 // invalidate cached probe metadata and keep refiner_items in sync.
 type RefinerWebhookEvent struct {
-	EventType string
-	ItemID    string
-	Path      string
-	OldFiles  []string
-	IsWash    bool
+	EventType   string
+	ItemID      string
+	ItemType    string
+	LibraryID   string
+	LibraryName string
+	Path        string
+	OldFiles    []string
+	IsWash      bool
 }
 
 // vdiToResolution maps 115's native video definition index (vdi / definition)

@@ -468,19 +468,82 @@ type DedupeExecutionResult struct {
 
 // ---------------- Refiner DTOs ----------------
 
+// Auto-rescan defaults and bounds for RefinerConfig.
+const (
+	DefaultAutoRescanDebounceSec    = 90
+	MinAutoRescanDebounceSec        = 15
+	MaxAutoRescanDebounceSec        = 600
+	DefaultAutoRescanMinIntervalSec = 300
+	MinAutoRescanMinIntervalSec     = 60
+	MaxAutoRescanMinIntervalSec     = 3600
+)
+
 // RefinerConfig configures media quality refinement & upgrade policies.
 type RefinerConfig struct {
-	TargetQuality        string   `json:"target_quality"` // e.g. "2160p", "1080p"
-	PreferredVideoCodecs []string `json:"preferred_video_codecs"`
-	PreferHDR            bool     `json:"prefer_hdr"`
-	PreferDoVi           bool     `json:"prefer_dovi"`
-	MinScoreThreshold    int      `json:"min_score_threshold"`
-	DefaultDryRun        bool     `json:"default_dry_run"`
-	FBZNativeTakeover    bool     `json:"fbz_native_takeover"`
-	BatchSize115         int      `json:"batch_size_115"`
-	Target115CID         string   `json:"target_115_cid,omitempty"`
-	ExcludedLibraries    []string `json:"excluded_libraries,omitempty"`
-	UpdatedAt            string   `json:"updated_at,omitempty"`
+	TargetQuality            string   `json:"target_quality"` // e.g. "2160p", "1080p"
+	PreferredVideoCodecs     []string `json:"preferred_video_codecs"`
+	PreferHDR                bool     `json:"prefer_hdr"`
+	PreferDoVi               bool     `json:"prefer_dovi"`
+	MinScoreThreshold        int      `json:"min_score_threshold"`
+	DefaultDryRun            bool     `json:"default_dry_run"`
+	FBZNativeTakeover        bool     `json:"fbz_native_takeover"`
+	BatchSize115             int      `json:"batch_size_115"`
+	Target115CID             string   `json:"target_115_cid,omitempty"`
+	ExcludedLibraries        []string `json:"excluded_libraries,omitempty"`
+	AutoRescanOnIngest       *bool    `json:"auto_rescan_on_ingest,omitempty"`
+	AutoRescanDebounceSec    int      `json:"auto_rescan_debounce_sec,omitempty"`
+	AutoRescanMinIntervalSec int      `json:"auto_rescan_min_interval_sec,omitempty"`
+	UpdatedAt                string   `json:"updated_at,omitempty"`
+}
+
+// AutoRescanEnabled reports whether automatic refiner rescanning on ingest/wash
+// is enabled (defaults to true when missing from persisted legacy configs).
+func (c RefinerConfig) AutoRescanEnabled() bool {
+	return boolPtrVal(c.AutoRescanOnIngest, true)
+}
+
+func clampRange(v, minV, maxV int) int {
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func normalizeAutoRescanConfig(cfg *RefinerConfig, existing *RefinerConfig) {
+	if cfg == nil {
+		return
+	}
+	if cfg.AutoRescanOnIngest == nil {
+		enabled := true
+		if existing != nil && existing.AutoRescanOnIngest != nil {
+			enabled = *existing.AutoRescanOnIngest
+		}
+		cfg.AutoRescanOnIngest = &enabled
+	} else {
+		enabled := *cfg.AutoRescanOnIngest
+		cfg.AutoRescanOnIngest = &enabled
+	}
+
+	if cfg.AutoRescanDebounceSec <= 0 {
+		if existing != nil && existing.AutoRescanDebounceSec > 0 {
+			cfg.AutoRescanDebounceSec = existing.AutoRescanDebounceSec
+		} else {
+			cfg.AutoRescanDebounceSec = DefaultAutoRescanDebounceSec
+		}
+	}
+	cfg.AutoRescanDebounceSec = clampRange(cfg.AutoRescanDebounceSec, MinAutoRescanDebounceSec, MaxAutoRescanDebounceSec)
+
+	if cfg.AutoRescanMinIntervalSec <= 0 {
+		if existing != nil && existing.AutoRescanMinIntervalSec > 0 {
+			cfg.AutoRescanMinIntervalSec = existing.AutoRescanMinIntervalSec
+		} else {
+			cfg.AutoRescanMinIntervalSec = DefaultAutoRescanMinIntervalSec
+		}
+	}
+	cfg.AutoRescanMinIntervalSec = clampRange(cfg.AutoRescanMinIntervalSec, MinAutoRescanMinIntervalSec, MaxAutoRescanMinIntervalSec)
 }
 
 // RefinerItem represents a library item (Movie or whole-Season TV) tracked for quality upgrading.
@@ -593,11 +656,12 @@ type RefinerPlanFilter struct {
 
 // RefinerExecuteRequest configures POST /api/refiner/plans/{id}/execute.
 type RefinerExecuteRequest struct {
-	DryRun          *bool             `json:"dry_run,omitempty"`
-	Confirm         bool              `json:"confirm,omitempty"`
-	DeleteLocalOnly bool              `json:"delete_local_only,omitempty"`
-	Skip115         bool              `json:"skip_115,omitempty"`
-	Candidate       *RefinerCandidate `json:"candidate,omitempty"`
+	DryRun              *bool             `json:"dry_run,omitempty"`
+	Confirm             bool              `json:"confirm,omitempty"`
+	DeleteLocalOnly     bool              `json:"delete_local_only,omitempty"`
+	Skip115             bool              `json:"skip_115,omitempty"`
+	PreserveDualVersion bool              `json:"preserve_dual_version,omitempty"`
+	Candidate           *RefinerCandidate `json:"candidate,omitempty"`
 }
 
 // RefinerExecuteResult reports the execution or preview result of a RefinerPlan.

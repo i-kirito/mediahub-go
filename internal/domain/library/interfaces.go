@@ -179,6 +179,12 @@ type Cloud115VideoProber interface {
 	GetVideoPlayInfo(ctx context.Context, pickCode string) (*Cloud115VideoInfo, error)
 }
 
+// Cloud115FolderCreator is an optional capability on Cloud115Client for creating
+// target recycle/archive directories on 115 Cloud Drive.
+type Cloud115FolderCreator interface {
+	CreateFolder(ctx context.Context, name, parentCID string) (string, error)
+}
+
 // Cloud115UploadRequest describes a throttled upload of a local media file to 115 Cloud Drive.
 type Cloud115UploadRequest struct {
 	LocalPath string `json:"local_path"`

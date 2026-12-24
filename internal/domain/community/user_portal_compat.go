@@ -55,6 +55,21 @@ func (s *Service) mountPortalCompatRoutes(r chi.Router) {
 	r.Get("/api/user/bot/leaderboard", s.handleMiniAppBotLeaderboard)
 	r.Post("/api/user/bot/password", s.handleMiniAppBotPassword)
 	r.Post("/api/user/bot/renew", s.handleMiniAppBotRenew)
+	r.Get("/api/user/bot/cloud115/status", s.handleMiniAppBotCloud115Status)
+	r.Post("/api/user/bot/cloud115/status", s.handleMiniAppBotCloud115Status)
+	r.Post("/api/user/bot/cloud115/login", s.handleMiniAppBotCloud115Login)
+	r.Post("/api/user/bot/cloud115/poll", s.handleMiniAppBotCloud115Poll)
+	r.Post("/api/user/bot/cloud115/import-cookie", s.handleMiniAppBotCloud115ImportCookie)
+	r.Post("/api/user/bot/cloud115/clear-cache", s.handleMiniAppBotCloud115ClearCache)
+	r.Post("/api/user/bot/cloud115/disconnect", s.handleMiniAppBotCloud115Disconnect)
+	r.Get("/api/user/bot/fbz-requests/policy", s.handleMiniAppBotFBZRequestsPolicy)
+	r.Post("/api/user/bot/fbz-requests/policy", s.handleMiniAppBotFBZRequestsPolicy)
+	r.Get("/api/user/bot/fbz-requests/search", s.handleMiniAppBotFBZRequestsSearch)
+	r.Post("/api/user/bot/fbz-requests/search", s.handleMiniAppBotFBZRequestsSearch)
+	r.Get("/api/user/bot/fbz-requests", s.handleMiniAppBotFBZRequestsList)
+	r.Post("/api/user/bot/fbz-requests", s.handleMiniAppBotFBZRequestsSubmit)
+	r.Post("/api/user/bot/fbz-requests/{id}/vote", s.handleMiniAppBotFBZRequestsVote)
+	r.Post("/api/user/bot/fbz-requests/{id}/cancel", s.handleMiniAppBotFBZRequestsCancel)
 	r.Get("/api/user/bot/admin/panel", s.handleMiniAppBotAdminPanel)
 	r.Get("/api/user/bot/admin/search", s.handleMiniAppBotAdminSearch)
 	r.Get("/api/user/bot/admin/whois", s.handleMiniAppBotAdminWhois)
@@ -1374,7 +1389,8 @@ func (s *Service) handlePortalUserPasswordChange(w http.ResponseWriter, r *http.
 			writeErrorJSON(w, http.StatusBadRequest, "invalid_password", "原密码不正确")
 			return
 		}
-		authRes, authErr := s.embyAdmin.AuthenticateByName(r.Context(), p.Username, oldPassword)
+		authRes, cleanupSession, authErr := authenticateForTokenUse(r.Context(), s.embyAdmin, s.embyAdmin.AuthenticateByName, p.Username, oldPassword)
+		defer cleanupSession()
 		if authErr != nil || authRes == nil || strings.TrimSpace(authRes.AccessToken) == "" {
 			writeErrorJSON(w, http.StatusBadRequest, "invalid_password", "原密码不正确")
 			return

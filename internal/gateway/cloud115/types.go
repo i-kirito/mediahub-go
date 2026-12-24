@@ -146,14 +146,35 @@ type OfflineTaskRequest struct {
 	DryRun      bool          `json:"dry_run,omitempty"`
 }
 
-// OfflineTaskResult summarizes the outcome of CreateOfflineTask.
+// OfflineTaskResult summarizes the outcome of CreateOfflineTask or RelayOfflineToPrimary.
 type OfflineTaskResult struct {
 	OK        bool            `json:"ok"`
 	DryRun    bool            `json:"dry_run"`
+	Relayed   bool            `json:"relayed,omitempty"`
+	Pending   bool            `json:"pending,omitempty"`
 	URL       string          `json:"url"` // 归一化后的提交链接（ed2k 为标准化形式）
 	TargetCID string          `json:"target_cid"`
 	Message   string          `json:"message,omitempty"`
 	Raw       json.RawMessage `json:"raw,omitempty"` // 115 原始响应
+}
+
+// OfflineTask represents one entry from 115 /web/lixian/?ct=lixian&ac=task_lists.
+type OfflineTask struct {
+	InfoHash    string  `json:"info_hash"`
+	Name        string  `json:"name"`
+	URL         string  `json:"url"`
+	Status      int     `json:"status"`       // 2=done, 1=downloading, 0=waiting, -1=failed
+	PercentDone float64 `json:"percent_done"` // 0..100
+	FileID      string  `json:"file_id,omitempty"`
+	TargetCID   string  `json:"wp_path_id,omitempty"`
+	Size        int64   `json:"size,omitempty"`
+}
+
+// ShareLinkResult represents a temporary encrypted 115 share created by /share/send.
+type ShareLinkResult struct {
+	ShareCode   string `json:"share_code"`
+	ReceiveCode string `json:"receive_code"`
+	ShareURL    string `json:"share_url"`
 }
 
 var _ = logx.RedactedValue

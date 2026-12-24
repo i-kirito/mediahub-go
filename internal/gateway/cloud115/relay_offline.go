@@ -1,0 +1,862 @@
+package cloud115
+
+import (
+	"context"
+	"encoding/base32"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"mediahub-go/internal/platform/logx"
+)
+
+const (
+	offlineTaskListsPath        = "/web/lixian/?ct=lixian&ac=task_lists"
+	shareSendPath               = "/share/send"
+	shareUpdatePath             = "/share/updateshare"
+	defaultRelayTempDir         = "/临时离线中转"
+	defaultRelayPollTimeout     = 90 * time.Second
+	defaultRelayPollInterval    = 3 * time.Second
+	defaultRelaySettleWait      = 1500 * time.Millisecond
+	defaultRelayShareSettleWait = 3 * time.Second
+	errnoShareSnapshotPending   = 4100021
+	relayPendingMessage         = "中转小号离线下载进行中，暂未完成，未清理临时目录"
+	relaySuccessMessage         = "主号离线配额不足，已通过备用中转小号完成离线并转存至主号目标目录"
+)
+
+var defaultReceiveSnapshotRetryDelays = []time.Duration{
+	3 * time.Second,
+	5 * time.Second,
+	8 * time.Second,
+	10 * time.Second,
+	15 * time.Second,
+	15 * time.Second,
+}
+
+var (
+	reMagnetBTIH = regexp.MustCompile(`(?i)xt=urn:btih:([0-9a-zA-Z]{32,40})`)
+	reHex40      = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+	reUIDCookie  = regexp.MustCompile(`(?i)(?:^|;\s*)UID=([^;\s]+)`)
+)
+
+// RelayPrimaryClient is the minimal primary-account surface required by RelayOfflineToPrimary.
+// Intentionally omits DeleteFiles so the relay flow can never delete files on the primary account.
+type RelayPrimaryClient interface {
+	Configured() bool
+	DryRun() bool
+	TransferShare(ctx context.Context, req TransferShareRequest) (*TransferShareResult, error)
+}
+
+// RelayWorkerClient is the relay-account surface required by RelayOfflineToPrimary.
+type RelayWorkerClient interface {
+	Configured() bool
+	DryRun() bool
+	ListFolders(ctx context.Context, cid string) ([]Folder, error)
+	ListFiles(ctx context.Context, cid string, limit int) ([]FileEntry, error)
+	CreateFolder(ctx context.Context, name, parentCID string) (string, error)
+	CreateOfflineTask(ctx context.Context, req OfflineTaskRequest) (*OfflineTaskResult, error)
+	WaitOfflineTask(ctx context.Context, infoHashOrURL string, timeout time.Duration) (*OfflineTask, bool, error)
+	CreateShareLink(ctx context.Context, fileIDs []string, shareDurationDays int) (*ShareLinkResult, error)
+	CancelShareLink(ctx context.Context, shareCode string) error
+	DeleteFiles(ctx context.Context, parentCID string, fileIDs []string) error
+}
+
+var (
+	_ RelayPrimaryClient = (*HTTPClient)(nil)
+	_ RelayWorkerClient  = (*HTTPClient)(nil)
+)
+
+// RelayOfflineRequest configures RelayOfflineToPrimary.
+type RelayOfflineRequest struct {
+	PrimaryClient              RelayPrimaryClient
+	RelayClient                RelayWorkerClient
+	MagnetURL                  string
+	PrimaryTargetCID           string
+	TaskLabel                  string
+	TempDirName                string
+	PollTimeout                time.Duration
+	SettleDelay                time.Duration   // Optional delay before retrying empty taskFolder listing (defaults to 1.5s when zero; <0 disables).
+	ShareSettleDelay           time.Duration   // Optional delay right after CreateShareLink before primary ReceiveShare (defaults to 3s when zero; <0 disables).
+	ReceiveSnapshotRetryDelays []time.Duration // Optional backoff delays for transient errno=4100021 retries (defaults to 3s, 5s, 8s, 10s, 15s, 15s).
+	DryRun                     bool
+	NowFunc                    func() time.Time
+	Logger                     *logx.Logger
+}
+
+func isShareSnapshotGenerating(errno int, msg string) bool {
+	if errno == errnoShareSnapshotPending {
+		return true
+	}
+	return isShareSnapshotGeneratingMessage(msg)
+}
+
+func isShareSnapshotGeneratingMessage(msg string) bool {
+	if strings.TrimSpace(msg) == "" {
+		return false
+	}
+	return strings.Contains(msg, "正在生成文件快照") || strings.Contains(msg, "快照生成中")
+}
+
+func isShareSnapshotGeneratingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		if isShareSnapshotGenerating(apiErr.ErrNo, apiErr.Message) {
+			return true
+		}
+	}
+	msg := err.Error()
+	return isShareSnapshotGeneratingMessage(msg) || strings.Contains(msg, "errno=4100021")
+}
+
+func waitWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// ExtractInfoHash extracts a normalized 40-char lowercase hex BitTorrent info_hash
+// from a magnet link (supporting both 40-char hex and 32-char base32 btih) or raw 40-char hex hash.
+func ExtractInfoHash(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if reHex40.MatchString(trimmed) {
+		return strings.ToLower(trimmed)
+	}
+	m := reMagnetBTIH.FindStringSubmatch(trimmed)
+	if len(m) < 2 {
+		return ""
+	}
+	token := strings.TrimSpace(m[1])
+	if len(token) == 40 && reHex40.MatchString(token) {
+		return strings.ToLower(token)
+	}
+	if len(token) == 32 {
+		decoded, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(token))
+		if err == nil && len(decoded) == 20 {
+			return hex.EncodeToString(decoded)
+		}
+	}
+	return strings.ToLower(token)
+}
+
+func extractUserIDFromCookie(cookie string) string {
+	m := reUIDCookie.FindStringSubmatch(cookie)
+	if len(m) < 2 {
+		return ""
+	}
+	val := strings.TrimSpace(m[1])
+	if idx := strings.IndexByte(val, '_'); idx > 0 {
+		val = val[:idx]
+	}
+	return strings.TrimSpace(val)
+}
+
+// ListOfflineTasks lists 115 offline download tasks via /web/lixian/?ct=lixian&ac=task_lists.
+func (c *HTTPClient) ListOfflineTasks(ctx context.Context, page int) ([]OfflineTask, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	if c.dryRun {
+		return nil, ErrDryRun
+	}
+	if page <= 0 {
+		page = 1
+	}
+
+	form := url.Values{}
+	form.Set("page", strconv.Itoa(page))
+	if uid := extractUserIDFromCookie(c.cookie); uid != "" {
+		form.Set("uid", uid)
+	}
+
+	spaceURL := c.offlineBaseURL + offlineSpacePath
+	headers := map[string]string{
+		"Accept":           "application/json, text/plain, */*",
+		"X-Requested-With": "XMLHttpRequest",
+	}
+	body, err := c.doRequest(ctx, http.MethodPost, offlineTaskListsPath, c.offlineBaseURL+offlineTaskListsPath, nil, form, spaceURL, headers, false)
+	if err != nil {
+		return nil, err
+	}
+
+	var raw struct {
+		State    any               `json:"state"`
+		ErrNo    int               `json:"errNo"`
+		Errno    int               `json:"errno"`
+		ErrCode  int               `json:"errcode"`
+		Error    string            `json:"error"`
+		ErrorMsg string            `json:"error_msg"`
+		Message  string            `json:"message"`
+		Tasks    []json.RawMessage `json:"tasks"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode offline task_lists response: %w", err))
+	}
+	msg := firstNonEmpty(raw.ErrorMsg, raw.Error, raw.Message)
+	if err := c.checkAPIState(http.MethodPost, offlineTaskListsPath, http.StatusOK, nil, raw.State, firstNonZero(raw.ErrNo, raw.Errno, raw.ErrCode), msg, false); err != nil {
+		return nil, err
+	}
+
+	tasks := make([]OfflineTask, 0, len(raw.Tasks))
+	for _, entry := range raw.Tasks {
+		var item struct {
+			InfoHash    string          `json:"info_hash"`
+			Name        string          `json:"name"`
+			URL         string          `json:"url"`
+			Status      json.RawMessage `json:"status"`
+			PercentDone json.RawMessage `json:"percentDone"`
+			PercentAlt  json.RawMessage `json:"percent_done"`
+			FileID      json.RawMessage `json:"file_id"`
+			TargetCID   json.RawMessage `json:"wp_path_id"`
+			Size        json.RawMessage `json:"size"`
+		}
+		if err := json.Unmarshal(entry, &item); err != nil {
+			continue
+		}
+		pct := rawJSONFloat64(item.PercentDone)
+		if pct == 0 {
+			pct = rawJSONFloat64(item.PercentAlt)
+		}
+		tasks = append(tasks, OfflineTask{
+			InfoHash:    strings.ToLower(strings.TrimSpace(item.InfoHash)),
+			Name:        strings.TrimSpace(item.Name),
+			URL:         strings.TrimSpace(item.URL),
+			Status:      int(rawJSONInt64(item.Status)),
+			PercentDone: pct,
+			FileID:      rawJSONString(item.FileID),
+			TargetCID:   rawJSONString(item.TargetCID),
+			Size:        rawJSONInt64(item.Size),
+		})
+	}
+	return tasks, nil
+}
+
+// WaitOfflineTask polls ListOfflineTasks until the task matching infoHashOrURL completes (status==2 or percentDone>=100),
+// fails (status==-1), or timeout elapses. When timeout elapses while still downloading, returns (lastTask, false, nil).
+func (c *HTTPClient) WaitOfflineTask(ctx context.Context, infoHashOrURL string, timeout time.Duration) (*OfflineTask, bool, error) {
+	return c.waitOfflineTaskWithInterval(ctx, infoHashOrURL, timeout, defaultRelayPollInterval)
+}
+
+func (c *HTTPClient) waitOfflineTaskWithInterval(ctx context.Context, infoHashOrURL string, timeout, interval time.Duration) (*OfflineTask, bool, error) {
+	if !c.Configured() {
+		return nil, false, ErrNotConfigured
+	}
+	if c.dryRun {
+		return nil, false, ErrDryRun
+	}
+	if timeout <= 0 {
+		timeout = defaultRelayPollTimeout
+	}
+	if interval <= 0 {
+		interval = defaultRelayPollInterval
+	}
+
+	targetHash := ExtractInfoHash(infoHashOrURL)
+	targetURL := strings.TrimSpace(infoHashOrURL)
+	if strings.HasPrefix(strings.ToLower(targetURL), "ed2k://") {
+		if norm := NormalizeED2KURL(targetURL); norm != "" {
+			targetURL = norm
+		}
+	}
+
+	deadline := time.Now().Add(timeout)
+	var lastMatched *OfflineTask
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return lastMatched, false, err
+		}
+		tasks, err := c.ListOfflineTasks(ctx, 1)
+		if err != nil {
+			if errors.Is(err, ErrRiskControl) || errors.Is(err, ErrNotConfigured) || errors.Is(err, ErrDryRun) {
+				return lastMatched, false, err
+			}
+			// Transient error: continue waiting until deadline unless ctx is done.
+		} else {
+			for i := range tasks {
+				t := tasks[i]
+				if !matchOfflineTask(t, targetHash, targetURL) {
+					continue
+				}
+				cp := t
+				lastMatched = &cp
+				if t.Status == 2 || t.PercentDone >= 100 {
+					return &cp, true, nil
+				}
+				if t.Status == -1 {
+					return &cp, false, fmt.Errorf("cloud115: relay offline task failed (status=-1, name=%s)", t.Name)
+				}
+				break
+			}
+		}
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return lastMatched, false, nil
+		}
+		wait := interval
+		if remaining < wait {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return lastMatched, false, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func matchOfflineTask(task OfflineTask, targetHash, targetURL string) bool {
+	if targetHash != "" {
+		if strings.EqualFold(strings.TrimSpace(task.InfoHash), targetHash) {
+			return true
+		}
+		if taskHash := ExtractInfoHash(task.URL); taskHash != "" && strings.EqualFold(taskHash, targetHash) {
+			return true
+		}
+	}
+	if targetURL != "" && strings.EqualFold(strings.TrimSpace(task.URL), targetURL) {
+		return true
+	}
+	return false
+}
+
+// CreateShareLink creates a temporary encrypted 115 share link via POST /share/send.
+func (c *HTTPClient) CreateShareLink(ctx context.Context, fileIDs []string, shareDurationDays int) (*ShareLinkResult, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	if c.dryRun {
+		return nil, ErrDryRun
+	}
+	ids := cleanIDs(fileIDs)
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("%w: file_ids are required", ErrInvalidArgument)
+	}
+	if shareDurationDays <= 0 {
+		shareDurationDays = 1
+	}
+
+	if err := c.throttle.Acquire(ctx); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: throttle acquire: %w", err))
+	}
+
+	form := url.Values{}
+	if uid := extractUserIDFromCookie(c.cookie); uid != "" {
+		form.Set("uid", uid)
+		form.Set("user_id", uid)
+	}
+	form.Set("file_ids", strings.Join(ids, ","))
+	form.Set("ignore_warn", "1")
+	form.Set("is_asc", "0")
+	form.Set("order", "user_ptime")
+	form.Set("share_duration", strconv.Itoa(shareDurationDays))
+
+	body, err := c.doHTTP(ctx, http.MethodPost, shareSendPath, nil, form, true)
+	if err != nil {
+		return nil, err
+	}
+
+	var raw struct {
+		State    any    `json:"state"`
+		ErrNo    any    `json:"errNo"`
+		Errno    any    `json:"errno"`
+		Error    string `json:"error"`
+		ErrorMsg string `json:"error_msg"`
+		Message  string `json:"message"`
+		Data     struct {
+			ShareCode   string `json:"share_code"`
+			ReceiveCode string `json:"receive_code"`
+			ShareURL    string `json:"share_url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode /share/send response: %w", err))
+	}
+	errNo, _ := strconv.Atoi(strings.TrimSpace(rawStringValue(raw.ErrNo)))
+	errno, _ := strconv.Atoi(strings.TrimSpace(rawStringValue(raw.Errno)))
+	msg := firstNonEmpty(raw.ErrorMsg, raw.Error, raw.Message)
+	if err := c.checkAPIState(http.MethodPost, shareSendPath, http.StatusOK, nil, raw.State, firstNonZero(errNo, errno), msg, true); err != nil {
+		return nil, err
+	}
+
+	shareCode := strings.TrimSpace(raw.Data.ShareCode)
+	receiveCode := strings.TrimSpace(raw.Data.ReceiveCode)
+	if shareCode == "" && strings.TrimSpace(raw.Data.ShareURL) != "" {
+		parsedCode, parsedPwd := parseShareURL(raw.Data.ShareURL)
+		shareCode = parsedCode
+		if receiveCode == "" {
+			receiveCode = parsedPwd
+		}
+	}
+	if shareCode == "" {
+		return nil, &APIError{
+			StatusCode: http.StatusOK,
+			Method:     http.MethodPost,
+			Path:       shareSendPath,
+			Message:    "share/send response missing share_code",
+			cookie:     c.cookie,
+			proxyURL:   c.proxyURL,
+		}
+	}
+
+	shareURL := "https://115cdn.com/s/" + shareCode
+	if receiveCode != "" {
+		shareURL += "?password=" + receiveCode
+	}
+	c.throttle.RecordSuccess()
+
+	return &ShareLinkResult{
+		ShareCode:   shareCode,
+		ReceiveCode: receiveCode,
+		ShareURL:    shareURL,
+	}, nil
+}
+
+// CancelShareLink revokes a temporary 115 share link via POST /share/updateshare.
+func (c *HTTPClient) CancelShareLink(ctx context.Context, shareCode string) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	if c.dryRun {
+		return ErrDryRun
+	}
+	code := strings.TrimSpace(shareCode)
+	if code == "" {
+		return fmt.Errorf("%w: share_code is required", ErrInvalidArgument)
+	}
+
+	if err := c.throttle.Acquire(ctx); err != nil {
+		return c.sanitizeError(fmt.Errorf("cloud115: throttle acquire: %w", err))
+	}
+
+	form := url.Values{}
+	form.Set("share_code", code)
+	form.Set("action", "cancel")
+	form.Set("share_state", "0")
+
+	body, err := c.doHTTP(ctx, http.MethodPost, shareUpdatePath, nil, form, true)
+	if err != nil {
+		return err
+	}
+	if _, _, err := c.parseMutateResponse(http.MethodPost, shareUpdatePath, body); err != nil {
+		return err
+	}
+	c.throttle.RecordSuccess()
+	return nil
+}
+
+// DeleteFiles moves files/folders on this client to recycle bin via POST /rb/delete (with ignore_warn=1).
+// Guardrail: rejects empty fileIDs and root CID "0". Must ONLY be called on the relay account for its temp folder.
+func (c *HTTPClient) DeleteFiles(ctx context.Context, parentCID string, fileIDs []string) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	if c.dryRun {
+		return ErrDryRun
+	}
+	ids := cleanIDs(fileIDs)
+	if len(ids) == 0 {
+		return fmt.Errorf("%w: file_ids are required", ErrInvalidArgument)
+	}
+	for _, id := range ids {
+		if id == "0" {
+			return fmt.Errorf("%w: refusing to delete root folder cid=0", ErrInvalidArgument)
+		}
+	}
+	pid := strings.TrimSpace(parentCID)
+
+	if err := c.throttle.Acquire(ctx); err != nil {
+		return c.sanitizeError(fmt.Errorf("cloud115: throttle acquire: %w", err))
+	}
+
+	form := url.Values{}
+	if pid != "" {
+		form.Set("pid", pid)
+	}
+	for i, id := range ids {
+		form.Set(fmt.Sprintf("fid[%d]", i), id)
+	}
+	form.Set("ignore_warn", "1")
+
+	body, err := c.doHTTP(ctx, http.MethodPost, "/rb/delete", nil, form, true)
+	if err != nil {
+		return err
+	}
+	if _, _, err := c.parseMutateResponse(http.MethodPost, "/rb/delete", body); err != nil {
+		return err
+	}
+	c.throttle.RecordSuccess()
+	return nil
+}
+
+// EnsureFolderPath walks and creates nested folders on a relay client starting from root "0".
+// Returns the leaf folder's CID (guaranteed non-empty and != "0").
+func EnsureFolderPath(ctx context.Context, client RelayWorkerClient, rawPath string) (string, error) {
+	if client == nil || !client.Configured() {
+		return "", ErrNotConfigured
+	}
+	if client.DryRun() {
+		return "", ErrDryRun
+	}
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" {
+		rawPath = defaultRelayTempDir
+	}
+	segments := make([]string, 0, 4)
+	for _, seg := range strings.Split(rawPath, "/") {
+		clean := sanitizeRelayFolderName(seg)
+		if clean != "" {
+			segments = append(segments, clean)
+		}
+	}
+	if len(segments) == 0 {
+		segments = []string{"临时离线中转"}
+	}
+
+	parentCID := "0"
+	for _, seg := range segments {
+		cid, err := findOrCreateRelayFolder(ctx, client, parentCID, seg)
+		if err != nil {
+			return "", err
+		}
+		parentCID = cid
+	}
+	if parentCID == "" || parentCID == "0" {
+		return "", errors.New("cloud115 relay: failed to resolve non-root temp directory")
+	}
+	return parentCID, nil
+}
+
+func findOrCreateRelayFolder(ctx context.Context, client RelayWorkerClient, parentCID, name string) (string, error) {
+	if folders, err := client.ListFolders(ctx, parentCID); err == nil {
+		for _, f := range folders {
+			if strings.EqualFold(strings.TrimSpace(f.Name), name) && strings.TrimSpace(f.CID) != "" && strings.TrimSpace(f.CID) != "0" {
+				return strings.TrimSpace(f.CID), nil
+			}
+		}
+	}
+	cid, err := client.CreateFolder(ctx, name, parentCID)
+	if err == nil && strings.TrimSpace(cid) != "" && strings.TrimSpace(cid) != "0" {
+		return strings.TrimSpace(cid), nil
+	}
+	// Concurrent creation tolerance: re-list once.
+	if folders, lErr := client.ListFolders(ctx, parentCID); lErr == nil {
+		for _, f := range folders {
+			if strings.EqualFold(strings.TrimSpace(f.Name), name) && strings.TrimSpace(f.CID) != "" && strings.TrimSpace(f.CID) != "0" {
+				return strings.TrimSpace(f.CID), nil
+			}
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("cloud115 relay: folder %q creation returned empty cid", name)
+}
+
+func sanitizeRelayFolderName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	lastUnderscore := false
+	for _, r := range s {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '\r', '\n', '\t', ' ':
+			if !lastUnderscore {
+				b.WriteByte('_')
+				lastUnderscore = true
+			}
+		default:
+			b.WriteRune(r)
+			lastUnderscore = false
+		}
+	}
+	out := strings.Trim(b.String(), "._")
+	runes := []rune(out)
+	if len(runes) > 48 {
+		out = strings.Trim(string(runes[:48]), "._")
+	}
+	return out
+}
+
+// RelayOfflineToPrimary offloads a magnet/ed2k download onto a backup 115 VIP relay account,
+// creates a temporary encrypted share to transfer the completed files into primaryTargetCID on the
+// primary account, revokes the share on exit, and deletes ONLY the per-task temp folder on the
+// relay account AFTER primary ReceiveShare is confirmed successful.
+func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*OfflineTaskResult, error) {
+	if req.PrimaryClient == nil || !req.PrimaryClient.Configured() {
+		return nil, fmt.Errorf("%w: primary 115 client not configured", ErrNotConfigured)
+	}
+	if req.RelayClient == nil || !req.RelayClient.Configured() {
+		return nil, fmt.Errorf("%w: relay 115 client not configured", ErrNotConfigured)
+	}
+	magnetURL := strings.TrimSpace(req.MagnetURL)
+	if magnetURL == "" {
+		return nil, fmt.Errorf("%w: magnet url is required", ErrInvalidArgument)
+	}
+	if strings.HasPrefix(strings.ToLower(magnetURL), "ed2k://") {
+		normalized := NormalizeED2KURL(magnetURL)
+		if normalized == "" {
+			return nil, fmt.Errorf("%w: invalid ed2k url", ErrInvalidArgument)
+		}
+		magnetURL = normalized
+	}
+	primaryTargetCID := strings.TrimSpace(req.PrimaryTargetCID)
+	if primaryTargetCID == "" {
+		primaryTargetCID = "0"
+	}
+
+	// 1. Strict Dry-Run guardrail: zero outbound 115 HTTP requests.
+	if req.DryRun || req.PrimaryClient.DryRun() || req.RelayClient.DryRun() {
+		return &OfflineTaskResult{
+			OK:        true,
+			DryRun:    true,
+			Relayed:   true,
+			URL:       magnetURL,
+			TargetCID: primaryTargetCID,
+			Message:   "dry-run: relay offline fallback preview (zero outbound requests sent)",
+		}, nil
+	}
+
+	nowFn := req.NowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	tempDirName := strings.TrimSpace(req.TempDirName)
+	if tempDirName == "" {
+		tempDirName = defaultRelayTempDir
+	}
+	pollTimeout := req.PollTimeout
+	if pollTimeout <= 0 {
+		pollTimeout = defaultRelayPollTimeout
+	}
+
+	// 2. Create unique per-task subfolder on relay client under <tempDirName>/<label>_<unix_ts>.
+	tempRootCID, err := EnsureFolderPath(ctx, req.RelayClient, tempDirName)
+	if err != nil {
+		return nil, fmt.Errorf("cloud115 relay: ensure temp root folder: %w", err)
+	}
+	label := sanitizeRelayFolderName(req.TaskLabel)
+	if label == "" {
+		if h := ExtractInfoHash(magnetURL); len(h) >= 8 {
+			label = "task_" + h[:8]
+		} else {
+			label = "relay"
+		}
+	}
+	taskFolderName := fmt.Sprintf("%s_%d", label, nowFn().Unix())
+	taskFolderCID, err := req.RelayClient.CreateFolder(ctx, taskFolderName, tempRootCID)
+	if err != nil {
+		return nil, fmt.Errorf("cloud115 relay: create task temp folder: %w", err)
+	}
+	taskFolderCID = strings.TrimSpace(taskFolderCID)
+	if taskFolderCID == "" || taskFolderCID == "0" || taskFolderCID == tempRootCID {
+		return nil, errors.New("cloud115 relay: invalid task temp folder cid")
+	}
+
+	deleteRelayTempFolder := func(reason string) {
+		if taskFolderCID == "" || taskFolderCID == "0" || tempRootCID == "" || tempRootCID == "0" || taskFolderCID == tempRootCID {
+			return
+		}
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if dErr := req.RelayClient.DeleteFiles(cleanCtx, tempRootCID, []string{taskFolderCID}); dErr != nil && req.Logger != nil {
+			req.Logger.Warn("cloud115 relay: delete temp folder failed",
+				"reason", reason,
+				"temp_root_cid", tempRootCID,
+				"task_folder_cid", taskFolderCID,
+				"error", dErr.Error(),
+			)
+		}
+	}
+
+	// 3. Submit offline task on relay client into taskFolderCID.
+	addRes, err := req.RelayClient.CreateOfflineTask(ctx, OfflineTaskRequest{
+		URL:       magnetURL,
+		TargetCID: taskFolderCID,
+	})
+	if err != nil {
+		deleteRelayTempFolder("offline_submit_failed")
+		return nil, fmt.Errorf("cloud115 relay: submit offline task: %w", err)
+	}
+	if addRes != nil && addRes.URL != "" {
+		magnetURL = addRes.URL
+	}
+
+	// 4. Poll relay offline task up to pollTimeout.
+	task, completed, err := req.RelayClient.WaitOfflineTask(ctx, magnetURL, pollTimeout)
+	if err != nil {
+		if task != nil && task.Status == -1 {
+			// Task explicitly failed on 115; clean up empty temp folder if nothing landed.
+			if entries, lErr := req.RelayClient.ListFiles(context.WithoutCancel(ctx), taskFolderCID, 5); lErr == nil && len(entries) == 0 {
+				deleteRelayTempFolder("offline_task_failed_empty")
+			}
+		}
+		return nil, fmt.Errorf("cloud115 relay: wait offline task: %w", err)
+	}
+	if !completed {
+		// Still downloading after pollTimeout: return structured Pending result and do NOT delete temp folder.
+		return &OfflineTaskResult{
+			OK:        true,
+			DryRun:    false,
+			Relayed:   true,
+			Pending:   true,
+			URL:       magnetURL,
+			TargetCID: primaryTargetCID,
+			Message:   relayPendingMessage,
+		}, nil
+	}
+
+	// 5. List completed entries inside taskFolderCID on relay client.
+	entries, err := req.RelayClient.ListFiles(ctx, taskFolderCID, 200)
+	if err != nil {
+		return nil, fmt.Errorf("cloud115 relay: list completed files: %w", err)
+	}
+	if len(entries) == 0 {
+		settle := req.SettleDelay
+		if settle == 0 {
+			settle = defaultRelaySettleWait
+		}
+		if settle > 0 {
+			timer := time.NewTimer(settle)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+			if retryEntries, rErr := req.RelayClient.ListFiles(ctx, taskFolderCID, 200); rErr == nil {
+				entries = retryEntries
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return nil, errors.New("cloud115 relay: offline task reported done but temp folder has no entries")
+	}
+
+	shareIDs := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		id := strings.TrimSpace(entry.FileID)
+		if id == "" {
+			id = strings.TrimSpace(entry.CID)
+		}
+		if id != "" && id != "0" {
+			shareIDs = append(shareIDs, id)
+		}
+	}
+	if len(shareIDs) == 0 {
+		shareIDs = []string{taskFolderCID}
+	}
+
+	// 6. Create temporary encrypted share link on relay client.
+	share, err := req.RelayClient.CreateShareLink(ctx, shareIDs, 1)
+	if err != nil {
+		return nil, fmt.Errorf("cloud115 relay: create temporary share: %w", err)
+	}
+	if share == nil || strings.TrimSpace(share.ShareCode) == "" {
+		return nil, errors.New("cloud115 relay: create temporary share returned empty share_code")
+	}
+
+	// 7. Always revoke temporary share link on exit once created.
+	shareRevoked := false
+	revokeShare := func() {
+		if shareRevoked {
+			return
+		}
+		shareRevoked = true
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if cErr := req.RelayClient.CancelShareLink(cleanCtx, share.ShareCode); cErr != nil && req.Logger != nil {
+			req.Logger.Warn("cloud115 relay: revoke temporary share failed", "share_code", share.ShareCode, "error", cErr.Error())
+		}
+	}
+	defer revokeShare()
+
+	// Give 115 a brief settle window after /share/send to generate the share file snapshot
+	// before the primary account calls /share/receive.
+	shareSettle := req.ShareSettleDelay
+	if shareSettle == 0 {
+		shareSettle = defaultRelayShareSettleWait
+	}
+	if shareSettle > 0 {
+		if err := waitWithContext(ctx, shareSettle); err != nil {
+			return nil, fmt.Errorf("cloud115 relay: wait share snapshot settle: %w", err)
+		}
+	}
+
+	// 8. Receive temporary share into primary account's primaryTargetCID with bounded retry
+	// for transient 115 share-snapshot generation errors (errno=4100021 / 正在生成文件快照).
+	retryDelays := req.ReceiveSnapshotRetryDelays
+	if retryDelays == nil {
+		retryDelays = defaultReceiveSnapshotRetryDelays
+	}
+	var recvRes *TransferShareResult
+	for attempt := 0; ; attempt++ {
+		recvRes, err = req.PrimaryClient.TransferShare(ctx, TransferShareRequest{
+			ShareCode:   share.ShareCode,
+			ShareURL:    share.ShareURL,
+			ReceiveCode: share.ReceiveCode,
+			TargetCID:   primaryTargetCID,
+		})
+		if err == nil {
+			break
+		}
+		if !isShareSnapshotGeneratingError(err) || attempt >= len(retryDelays) {
+			return nil, fmt.Errorf("cloud115 relay: primary receive share failed: %w", err)
+		}
+		delay := retryDelays[attempt]
+		if req.Logger != nil {
+			req.Logger.Info("cloud115 relay: primary receive waiting for share snapshot generation",
+				"attempt", attempt+1,
+				"max_retries", len(retryDelays),
+				"retry_in", delay.String(),
+			)
+		}
+		if wErr := waitWithContext(ctx, delay); wErr != nil {
+			return nil, fmt.Errorf("cloud115 relay: primary receive retry cancelled: %w", wErr)
+		}
+	}
+	if recvRes == nil || !recvRes.OK {
+		return nil, errors.New("cloud115 relay: primary receive share not confirmed")
+	}
+
+	// 9. ONLY AFTER primary ReceiveShare succeeded: revoke share & delete relay temp task folder.
+	revokeShare()
+	deleteRelayTempFolder("relay_completed")
+
+	// 10. Return clean receipt (zero cookies/passwords/share_codes).
+	return &OfflineTaskResult{
+		OK:        true,
+		DryRun:    false,
+		Relayed:   true,
+		Pending:   false,
+		URL:       magnetURL,
+		TargetCID: primaryTargetCID,
+		Message:   relaySuccessMessage,
+	}, nil
+}

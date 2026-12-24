@@ -202,7 +202,7 @@ type Service struct {
 	fbzRequestLibraryAdded func(string, int64, string)
 	fbzRequestEvent        func(string, string, int64, string)
 	gapEpisodeAdded        func(context.Context, string, int, int) error
-	refinerWebhookHook     func(context.Context, string, string, string, []string, bool)
+	refinerWebhookHook     func(context.Context, RefinerWebhookSignal)
 	cfgMu                  sync.RWMutex
 	cfg                    Config
 	tg                     telegram.Client
@@ -941,6 +941,10 @@ func (s *Service) handleEvent(ctx context.Context, ev *Event, arrivals map[fbzAr
 		return s.dispatchMessage(ctx, ev.Source, ev.EventType, ev.Title, msg, ev.PosterURL, false)
 
 	default:
+		switch strings.ToLower(strings.TrimSpace(ev.EventType)) {
+		case "item.updated", "media.washed":
+			s.invokeRefinerWebhookHook(ctx, ev)
+		}
 		msg := formatGenericMessage(ev)
 		return s.dispatchMessage(ctx, ev.Source, ev.EventType, ev.Title, msg, ev.PosterURL, false)
 	}
@@ -2076,16 +2080,61 @@ func (s *Service) AttachGapEpisodeAdded(fn func(context.Context, string, int, in
 	s.gapEpisodeAdded = fn
 }
 
-// AttachRefinerWebhookHook registers a callback invoked on library.new and
-// item.deleted webhooks so the refiner probe cache invalidates ONLY changed items.
-func (s *Service) AttachRefinerWebhookHook(fn func(ctx context.Context, eventType, itemID, path string, oldFiles []string, isWash bool)) {
+// RefinerWebhookSignal carries normalized media-change fields from incoming
+// Emby/FBZ webhooks for refiner cache invalidation and auto-rescan.
+type RefinerWebhookSignal struct {
+	EventType   string
+	ItemID      string
+	ItemType    string
+	LibraryID   string
+	LibraryName string
+	Path        string
+	OldFiles    []string
+	IsWash      bool
+}
+
+// AttachRefinerWebhookSignalHook registers a full-signal callback invoked
+// non-blockingly on library.new / item.added / item.updated / item.deleted /
+// wash webhooks.
+func (s *Service) AttachRefinerWebhookSignalHook(fn func(ctx context.Context, sig RefinerWebhookSignal)) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	s.refinerWebhookHook = fn
 }
 
+// AttachRefinerWebhookHook registers a callback invoked on library.new and
+// item.deleted webhooks so the refiner probe cache invalidates ONLY changed items.
+func (s *Service) AttachRefinerWebhookHook(fn func(ctx context.Context, eventType, itemID, path string, oldFiles []string, isWash bool)) {
+	if fn == nil {
+		s.AttachRefinerWebhookSignalHook(nil)
+		return
+	}
+	s.AttachRefinerWebhookSignalHook(func(ctx context.Context, sig RefinerWebhookSignal) {
+		fn(ctx, sig.EventType, sig.ItemID, sig.Path, sig.OldFiles, sig.IsWash)
+	})
+}
+
+var refinerAdultLibraryNames = []string{"cospuri", "合集", "小姐姐", "里番", "麻豆"}
+
+func isRefinerEligibleWebhookEvent(ev *Event) bool {
+	if ev == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(ev.ItemType)) {
+	case "", "movie", "episode", "season", "series":
+	default:
+		return false
+	}
+	for _, adult := range refinerAdultLibraryNames {
+		if matchesLibraryTarget(ev, adult) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) invokeRefinerWebhookHook(ctx context.Context, ev *Event) {
-	if s == nil || ev == nil {
+	if s == nil || ev == nil || !isRefinerEligibleWebhookEvent(ev) {
 		return
 	}
 	s.cfgMu.RLock()
@@ -2094,12 +2143,21 @@ func (s *Service) invokeRefinerWebhookHook(ctx context.Context, ev *Event) {
 	if hook == nil {
 		return
 	}
+	sig := RefinerWebhookSignal{
+		EventType:   ev.EventType,
+		ItemID:      ev.ItemID,
+		ItemType:    ev.ItemType,
+		LibraryID:   ev.LibraryID,
+		LibraryName: ev.LibraryName,
+		Path:        ev.Path,
+		OldFiles:    append([]string(nil), ev.OldFiles...),
+		IsWash:      ev.IsWash,
+	}
 	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Second)
-	oldFiles := append([]string(nil), ev.OldFiles...)
-	go func(eventType, itemID, p string, olds []string, isWash bool) {
+	go func() {
 		defer cancel()
-		hook(hookCtx, eventType, itemID, p, olds, isWash)
-	}(ev.EventType, ev.ItemID, ev.Path, oldFiles, ev.IsWash)
+		hook(hookCtx, sig)
+	}()
 }
 
 func (s *Service) AttachFBZRequestLibraryAdded(fn func(string, int64, string)) {

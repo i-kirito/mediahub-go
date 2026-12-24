@@ -2,7 +2,7 @@
 {% block title %}洗版管理 - MediaHub{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/refine-bento.css?v={{ asset_version }}-20261223-full">
+<link rel="stylesheet" href="/static/css/refine-bento.css?v={{ asset_version }}-20261223-popup">
 {% endblock %}
 
 {% block content %}
@@ -271,10 +271,10 @@
 <script>
 (function(){
   const _orig = window.showToast;
-  window.showToast = function(type, title, message){
+  window.showToast = function(type, title, message, durationOrOptions){
     if (typeof _orig === 'function') {
-      if (message === undefined) return _orig(type, title || '', '');
-      return _orig(type, title || '', message || '');
+      if (message === undefined) return _orig(type, title || '', '', durationOrOptions);
+      return _orig(type, title || '', message || '', durationOrOptions);
     }
     console.log('[toast]', type, title, message || '');
   };
@@ -954,16 +954,45 @@
     const itemUsesFBZDirect = _fbzNativeActive && !item.is_strm;
     const isSeasonItem = String(item.media_type || '').toLowerCase() === 'season';
     const seasonSuffix = isSeasonItem && Number(item.season_number || 0) > 0 ? ` S${String(item.season_number).padStart(2, '0')}` : '';
+    const itemMeta = extractItemMeta(item);
     document.getElementById('search-modal-title').textContent = `${isSeasonItem ? '整季洗版搜片' : '洗版搜片'} · ${suggestedKeyword || rawName}${seasonSuffix}`;
-    document.getElementById('search-modal-subtitle').textContent = (item.dir_path || item.path || rawName) + (itemUsesFBZDirect
-      ? ' · 四源并发 · 115 原生分类+TMDB锚点直转（FBZ 原生接管 · 免 STRM）'
-      : ' · 四源并发 · 115 原生分类+TMDB锚点转存（STRM 兜底重建）');
+    document.getElementById('search-modal-subtitle').textContent = itemUsesFBZDirect
+      ? '四源并发检索 · 115 原生分类 + TMDB 锚点直转（FBZ 原生接管 · 免 STRM）'
+      : '四源并发检索 · 115 原生分类 + TMDB 锚点转存（STRM 兜底重建）';
 
     const cached = _searchCache.get(itemId);
     const now = Date.now();
     const useCache = Boolean(cached && (now - cached.timestamp < SEARCH_CACHE_TTL) && cached.keyword === suggestedKeyword);
 
+    const targetBannerHtml = `
+      <div class="rf-modal-target">
+        <img src="${itemMeta.posterUrl}" alt="" class="rf-modal-target-poster"
+             onerror="this.onerror=null;this.src='/static/img/logo-app-320.png';">
+        <div class="flex-1 min-w-0 space-y-1.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+              <span class="font-extrabold text-[13.5px] text-gray-900 dark:text-white truncate max-w-[260px]">${itemMeta.safeName}</span>
+              <span class="ra-type-chip">${itemMeta.mediaTypeLabel}</span>
+              ${itemMeta.epCountChip}
+              ${itemMeta.libLabel ? `<span class="ra-tag-chip ra-tag-chip--indigo">${escapeHtml(itemMeta.libLabel)}</span>` : ''}
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span class="rf-score-pill ${itemMeta.sm.pill}">${itemMeta.score} 分 · ${itemMeta.sm.label}</span>
+              <span class="rf-modal-mode-chip ${itemUsesFBZDirect ? 'rf-modal-mode-chip--fbz' : 'rf-modal-mode-chip--strm'}">
+                <i class="fa-solid ${itemUsesFBZDirect ? 'fa-bolt' : 'fa-layer-group'} text-[9px]"></i>${itemUsesFBZDirect ? 'FBZ 原生 · 免STRM' : 'STRM 兜底'}
+              </span>
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="text-[11px] font-bold text-gray-400 mr-0.5">当前画质:</span>
+            ${itemMeta.specs}
+          </div>
+          ${itemMeta.safePath ? `<div class="rf-card-path flex items-center gap-1.5" title="${itemMeta.safePath}"><i class="fa-regular fa-folder-open text-[10px] opacity-60 shrink-0"></i><span class="truncate">${itemMeta.safePath}</span></div>` : ''}
+        </div>
+      </div>`;
+
     document.getElementById('search-modal-body').innerHTML = `
+      ${targetBannerHtml}
       <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
         <div class="relative flex-1">
           <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none"></i>
@@ -1116,6 +1145,7 @@
     window._resultData = [];
     const resultsDiv = document.getElementById('searchResults');
     if (!resultsDiv || !_allResults.length) return;
+    resultsDiv.className = 'text-left';
 
     const sortMode = document.getElementById('searchSort')?.value || 'quality';
     const sorted = [..._allResults].sort((a, b) => {
@@ -1182,35 +1212,37 @@
         .slice(0, 3)
         .map(s => `<span class="rf-badge rf-badge--neutral">${escapeHtml(s)}</span>`).join('');
       const unlockBadge = r.is_unlocked
-        ? '<span class="text-emerald-600 dark:text-emerald-400 font-bold"><i class="fa-solid fa-unlock mr-1"></i>免解锁</span>'
+        ? '<span class="rf-search-unlock rf-search-unlock--unlocked"><i class="fa-solid fa-unlock text-[9.5px]"></i>免解锁</span>'
         : (Number(r.unlock_points || 0) === 0
-          ? '<span class="text-indigo-500 dark:text-indigo-300 font-bold">免费</span>'
-          : `<span class="text-amber-600 dark:text-amber-300 font-bold">${r.unlock_points} 积分</span>`);
+          ? '<span class="rf-search-unlock rf-search-unlock--free"><i class="fa-solid fa-sparkles text-[9.5px]"></i>免费</span>'
+          : `<span class="rf-search-unlock rf-search-unlock--points"><i class="fa-solid fa-coins text-[9.5px]"></i>${r.unlock_points} 积分</span>`);
       const sizeText = r.share_size || (r.size ? formatBytes(r.size) : '');
 
       return `
-        <div class="rf-search-card">
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-1.5 flex-wrap">
+        <article class="rf-search-card">
+          <div class="rf-search-top">
+            <div class="rf-search-badges">
               <span class="ra-source-badge ${prov.cls}">${prov.label}</span>
               <span class="rf-badge rf-badge--neutral">${pm.label}</span>
-              <span class="font-bold text-[13px] text-gray-900 dark:text-white truncate max-w-full">${escapeHtml(r.title || '未知')}</span>
               ${resBadges}${sourceTags}
             </div>
-            <div class="flex items-center gap-3 mt-1.5 text-[11px] text-gray-500 dark:text-gray-400 flex-wrap">
-              ${sizeText ? `<span class="font-mono"><i class="fa-solid fa-hard-drive mr-1 opacity-60"></i>${escapeHtml(sizeText)}</span>` : ''}
-              ${unlockBadge}
-              ${r.remark ? `<span class="truncate max-w-[260px]" title="${escapeHtml(r.remark)}">${escapeHtml(r.remark)}</span>` : ''}
+            ${unlockBadge}
+          </div>
+          <div class="rf-search-title" title="${escapeHtml(r.title || '未知')}">${escapeHtml(r.title || '未知')}</div>
+          <div class="rf-search-foot">
+            <div class="rf-search-meta">
+              ${sizeText ? `<span class="rf-search-size"><i class="fa-solid fa-hard-drive text-[10px] opacity-70"></i>${escapeHtml(sizeText)}</span>` : ''}
+              ${r.remark ? `<span class="truncate max-w-[320px]" title="${escapeHtml(r.remark)}"><i class="fa-regular fa-note-sticky mr-1 opacity-60"></i>${escapeHtml(r.remark)}</span>` : '<span class="text-gray-400">命中片源，可直接提交 115 原生洗版</span>'}
+            </div>
+            <div class="flex items-center gap-2 shrink-0 justify-end">
+              ${r.page_url ? `<a href="${escapeHtml(r.page_url)}" target="_blank" rel="noopener" class="ra-act-btn ra-act-btn--slate" title="查看原页面"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>详情</a>` : ''}
+              <button type="button" id="transfer-btn-${ridx}" onclick="startTransferByIndex(${ridx})"
+                      class="ra-act-btn ${pm.is115 ? 'ra-act-btn--solid-indigo' : 'ra-act-btn--slate'}">
+                <i class="fa-solid fa-cloud-arrow-up text-[11px]"></i>${prov.action}
+              </button>
             </div>
           </div>
-          <div class="flex items-center gap-2 shrink-0">
-            ${r.page_url ? `<a href="${escapeHtml(r.page_url)}" target="_blank" rel="noopener" class="ra-act-btn ra-act-btn--slate" title="查看原页面"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>详情</a>` : ''}
-            <button type="button" id="transfer-btn-${ridx}" onclick="startTransferByIndex(${ridx})"
-                    class="ra-act-btn ${pm.is115 ? 'ra-act-btn--solid-indigo' : 'ra-act-btn--slate'}">
-              <i class="fa-solid fa-cloud-arrow-up text-[11px]"></i>${prov.action}
-            </button>
-          </div>
-        </div>`;
+        </article>`;
     }).join('');
 
     resultsDiv.innerHTML = filterBar + `<div class="space-y-2.5">${cards}</div>`;
@@ -1247,7 +1279,23 @@
       });
       const json = await parseJsonResp(resp);
       if (resp.ok && json.status === 'success') {
-        showToast('success', '115 原生洗版任务已提交', json.message || '请稍后在媒体库查看入库结果');
+        const rd = json.data || {};
+        const provLabel = providerMeta(rd.provider || d.provider).label;
+        const folderPath = [rd.category_leaf, rd.tmdb_folder].filter(Boolean).join(' / ');
+        const isDirectMode = _fbzNativeActive && !(_currentItem && _currentItem.is_strm);
+        const toastChips = [
+          { text: `${provLabel} → 115 原生`, icon: 'fa-solid fa-cloud-arrow-up' },
+          isDirectMode
+            ? { text: 'FBZ 自动同步 · 免 STRM', icon: 'fa-solid fa-bolt' }
+            : { text: 'STRM 兜底重建', icon: 'fa-solid fa-layer-group' },
+        ];
+        if (folderPath) {
+          toastChips.push({ text: folderPath, kind: 'path', icon: 'fa-solid fa-folder-tree' });
+        }
+        const cleanBody = isDirectMode
+          ? '片源已解锁并直转至 115 转存目录，等待整理移入媒体库并同步至 FBZ。'
+          : (json.message || '片源已转存至 115，等待 STRM 兜底重建入库。');
+        showToast('success', '115 原生洗版任务已提交', cleanBody, { duration: 6500, chips: toastChips });
         closeSearchModal();
       } else if (json.status === 'already_owned') {
         showToast('info', json.message || '该资源已在 115 中，跳过');

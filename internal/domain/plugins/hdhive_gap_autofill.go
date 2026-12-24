@@ -127,6 +127,16 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 	if err != nil || !def.Enabled {
 		return nil, resources.ErrTransferNotStarted
 	}
+	targetSeason, targetEpisodes := parseGapTargetEpisodes(row)
+	if targetSeason > 0 && len(targetEpisodes) > 0 && !strings.EqualFold(mediaType, "movie") {
+		remaining, lErr := s.store.filterUntransferredHDHiveGapEpisodes(ctx, slug, targetSeason, targetEpisodes)
+		if lErr == nil {
+			if len(remaining) == 0 {
+				return nil, resources.ErrTransferNotStarted
+			}
+			targetEpisodes = remaining
+		}
+	}
 	share := symediaHDHive115Share(row)
 	var passcode string
 	if share != nil && strings.TrimSpace(share.Query().Get("password")) == "" {
@@ -138,7 +148,13 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 			return nil, resources.ErrTransferNotStarted
 		}
 		if share == nil {
-			return s.ingestSymediaGap(ctx, row, slug, title, cid)
+			res, ingErr := s.ingestSymediaGap(ctx, row, slug, title, cid)
+			if ingErr == nil && res["transferred"] == true && targetSeason > 0 && len(targetEpisodes) > 0 && !strings.EqualFold(mediaType, "movie") {
+				writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				_ = s.store.recordHDHiveGapEpisodes(writeCtx, slug, targetSeason, targetEpisodes)
+				cancel()
+			}
+			return res, ingErr
 		}
 	} else if share == nil {
 		points, known := symediaHDHiveUnlockCost(row)
@@ -184,15 +200,58 @@ func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (ma
 		anchorYear, _ := row["year"].(string)
 		cid, _ = s.ResolveCloud115TMDBFolderCID(ctx, cid, anchorTitle, anchorYear, int64(tmdbID))
 	}
-	res, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{ShareURL: share.String(), Passcode: passcode, TargetCID: cid})
+	res, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:       share.String(),
+		Passcode:       passcode,
+		TargetCID:      cid,
+		MediaType:      mediaType,
+		TargetSeason:   targetSeason,
+		TargetEpisodes: targetEpisodes,
+	})
 	if err != nil {
 		return nil, err
+	}
+	if res != nil && res["transferred"] == true && res["dry_run"] != true && targetSeason > 0 && len(targetEpisodes) > 0 && !strings.EqualFold(mediaType, "movie") {
+		recorded := targetEpisodes
+		if matched, ok := res["matched_episodes"].([]int); ok && len(matched) > 0 {
+			recorded = matched
+		}
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.store.recordHDHiveGapEpisodes(writeCtx, slug, targetSeason, recorded)
+		cancel()
 	}
 	if res != nil && categoryLeaf != "" {
 		res["category"] = categoryLeaf
 		res["message"] = "影巢资源已解锁并转存至 115（" + categoryLeaf + "），等待媒体入库"
 	}
 	return res, nil
+}
+
+func parseGapTargetEpisodes(row map[string]any) (int, []int) {
+	if len(row) == 0 {
+		return 0, nil
+	}
+	seasonNum, _ := hdhiveNumber(row["target_season"])
+	season := int(seasonNum)
+	if season <= 0 {
+		return 0, nil
+	}
+	var eps []int
+	switch raw := row["target_episodes"].(type) {
+	case []int:
+		for _, ep := range raw {
+			if ep > 0 {
+				eps = append(eps, ep)
+			}
+		}
+	case []any:
+		for _, item := range raw {
+			if n, ok := hdhiveNumber(item); ok && int(n) > 0 {
+				eps = append(eps, int(n))
+			}
+		}
+	}
+	return season, compactSortedInts(eps)
 }
 
 // The caller holds gapUnlockMu across the quota check, reservation and submission.

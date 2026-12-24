@@ -35,6 +35,7 @@ type Store struct {
 	memUnlocks    []HDHiveUnlockRecord
 	memCheckins   []HDHiveCheckinRecord
 	memRestarts   []EmbyRestartRecord
+	memGapLedger  map[string]struct{}
 	memNextHistID int64
 }
 
@@ -71,6 +72,7 @@ func NewStore(reader, writer *sql.DB, nowFn func() time.Time) *Store {
 		memTGMatches:  make(map[string]TGMatchRecord),
 		memTGChannels: make(map[string]TGChannelState),
 		memRules:      make(map[int64]SmartCollectionRule),
+		memGapLedger:  make(map[string]struct{}),
 	}
 	nowStr := formatSQLiteTime(nowFn())
 	for _, def := range builtinRegistry() {
@@ -219,6 +221,13 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			dry_run INTEGER NOT NULL DEFAULT 1,
 			detail TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS hdhive_gap_episode_ledger (
+			slug TEXT NOT NULL,
+			season INTEGER NOT NULL,
+			episode INTEGER NOT NULL,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (slug, season, episode)
 		)`,
 	}
 
@@ -1423,4 +1432,108 @@ func (s *Store) listEmbyRestarts(ctx context.Context, limit int) ([]EmbyRestartR
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func gapLedgerMemKey(slug string, season, episode int) string {
+	return fmt.Sprintf("%s\x00%d\x00%d", strings.TrimSpace(slug), season, episode)
+}
+
+// filterUntransferredHDHiveGapEpisodes returns the subset of episodes that have
+// not yet been unlocked/transferred for (slug, season), preventing repeat-unlock
+// loops on ongoing cumulative shares while still allowing newly-aired episodes.
+func (s *Store) filterUntransferredHDHiveGapEpisodes(ctx context.Context, slug string, season int, episodes []int) ([]int, error) {
+	slug = strings.TrimSpace(slug)
+	if s == nil || slug == "" || season <= 0 || len(episodes) == 0 {
+		return episodes, nil
+	}
+	if err := s.ensureReady(ctx); err != nil {
+		return nil, err
+	}
+	cleanEps := compactSortedInts(episodes)
+	if s.reader == nil {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		var remaining []int
+		for _, ep := range cleanEps {
+			if ep <= 0 {
+				continue
+			}
+			if _, done := s.memGapLedger[gapLedgerMemKey(slug, season, ep)]; !done {
+				remaining = append(remaining, ep)
+			}
+		}
+		return remaining, nil
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT episode FROM hdhive_gap_episode_ledger
+		WHERE slug = ? AND season = ?
+	`, slug, season)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	done := make(map[int]struct{})
+	for rows.Next() {
+		var ep int
+		if err := rows.Scan(&ep); err != nil {
+			return nil, err
+		}
+		done[ep] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var remaining []int
+	for _, ep := range cleanEps {
+		if ep <= 0 {
+			continue
+		}
+		if _, ok := done[ep]; !ok {
+			remaining = append(remaining, ep)
+		}
+	}
+	return remaining, nil
+}
+
+func (s *Store) recordHDHiveGapEpisodes(ctx context.Context, slug string, season int, episodes []int) error {
+	slug = strings.TrimSpace(slug)
+	if s == nil || slug == "" || season <= 0 || len(episodes) == 0 {
+		return nil
+	}
+	if err := s.ensureReady(ctx); err != nil {
+		return err
+	}
+	nowStr := formatSQLiteTime(s.nowFn())
+	cleanEps := compactSortedInts(episodes)
+	if s.writer == nil {
+		s.memMu.Lock()
+		defer s.memMu.Unlock()
+		if s.memGapLedger == nil {
+			s.memGapLedger = make(map[string]struct{})
+		}
+		for _, ep := range cleanEps {
+			if ep > 0 {
+				s.memGapLedger[gapLedgerMemKey(slug, season, ep)] = struct{}{}
+			}
+		}
+		return nil
+	}
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, ep := range cleanEps {
+		if ep <= 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO hdhive_gap_episode_ledger (slug, season, episode, updated_at)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(slug, season, episode) DO UPDATE SET updated_at = excluded.updated_at
+		`, slug, season, ep, nowStr); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

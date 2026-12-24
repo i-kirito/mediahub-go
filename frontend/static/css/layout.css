@@ -121,3 +121,258 @@
         min-height: 0;
     }
 }
+
+/* ==========================================================================
+   Global Floating Toast Card (M3 / Apple Bento Tonal Surface)
+   ========================================================================== */
+#global-toast.app-toast-card {
+    --toast-accent: #4f46e5;
+    --toast-accent-soft: rgba(99, 102, 241, 0.12);
+    --toast-border: rgba(99, 102, 241, 0.22);
+    --toast-chip-bg: rgba(99, 102, 241, 0.08);
+    --toast-chip-text: #4338ca;
+    position: fixed;
+    top: 20px;
+    left: 50%;
+    z-index: 220;
+    width: max-content;
+    min-width: 240px;
+    max-width: min(520px, calc(100vw - 1.5rem));
+    padding: 12px 14px 12px 14px;
+    border-radius: 18px;
+    border: 1px solid var(--toast-border);
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(22px) saturate(160%);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    box-shadow: 0 12px 32px -10px rgba(15, 23, 42, 0.16), 0 2px 8px -2px rgba(15, 23, 42, 0.06);
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    overflow: hidden;
+    transform: translate(-50%, -24px) scale(0.97);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.32s cubic-bezier(0.2, 0, 0, 1), opacity 0.24s ease;
+}
+html.dark #global-toast.app-toast-card {
+    background: rgba(28, 30, 36, 0.96);
+    box-shadow: 0 16px 38px -10px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+#global-toast.app-toast-card.is-compact {
+    align-items: center;
+    padding: 9px 12px 9px 11px;
+    border-radius: 9999px;
+    min-width: 0;
+}
+#global-toast.app-toast-card.is-visible {
+    transform: translate(-50%, 0) scale(1);
+    opacity: 1;
+    pointer-events: auto;
+}
+#global-toast.app-toast-card::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 10px;
+    bottom: 10px;
+    width: 3px;
+    border-radius: 0 9999px 9999px 0;
+    background: var(--toast-accent);
+    opacity: 0.9;
+}
+#global-toast.app-toast-card.is-compact::before {
+    display: none;
+}
+
+/* Semantic Palettes */
+#global-toast.app-toast-card.tone-success {
+    --toast-accent: #10b981;
+    --toast-accent-soft: rgba(16, 185, 129, 0.13);
+    --toast-border: rgba(16, 185, 129, 0.28);
+    --toast-chip-bg: rgba(16, 185, 129, 0.10);
+    --toast-chip-text: #047857;
+}
+html.dark #global-toast.app-toast-card.tone-success {
+    --toast-accent: #34d399;
+    --toast-accent-soft: rgba(16, 185, 129, 0.18);
+    --toast-border: rgba(52, 211, 153, 0.28);
+    --toast-chip-bg: rgba(16, 185, 129, 0.16);
+    --toast-chip-text: #6ee7b7;
+}
+#global-toast.app-toast-card.tone-error {
+    --toast-accent: #f43f5e;
+    --toast-accent-soft: rgba(244, 63, 94, 0.12);
+    --toast-border: rgba(244, 63, 94, 0.28);
+    --toast-chip-bg: rgba(244, 63, 94, 0.10);
+    --toast-chip-text: #be123c;
+}
+html.dark #global-toast.app-toast-card.tone-error {
+    --toast-accent: #fb7185;
+    --toast-accent-soft: rgba(244, 63, 94, 0.18);
+    --toast-border: rgba(251, 113, 133, 0.28);
+    --toast-chip-bg: rgba(244, 63, 94, 0.16);
+    --toast-chip-text: #fda4af;
+}
+#global-toast.app-toast-card.tone-warning {
+    --toast-accent: #f59e0b;
+    --toast-accent-soft: rgba(245, 158, 11, 0.13);
+    --toast-border: rgba(245, 158, 11, 0.30);
+    --toast-chip-bg: rgba(245, 158, 11, 0.11);
+    --toast-chip-text: #b45309;
+}
+html.dark #global-toast.app-toast-card.tone-warning {
+    --toast-accent: #fbbf24;
+    --toast-accent-soft: rgba(245, 158, 11, 0.18);
+    --toast-border: rgba(251, 191, 36, 0.28);
+    --toast-chip-bg: rgba(245, 158, 11, 0.16);
+    --toast-chip-text: #fcd34d;
+}
+#global-toast.app-toast-card.tone-info {
+    --toast-accent: #4f46e5;
+    --toast-accent-soft: rgba(99, 102, 241, 0.12);
+    --toast-border: rgba(99, 102, 241, 0.26);
+    --toast-chip-bg: rgba(99, 102, 241, 0.10);
+    --toast-chip-text: #4338ca;
+}
+html.dark #global-toast.app-toast-card.tone-info {
+    --toast-accent: #818cf8;
+    --toast-accent-soft: rgba(99, 102, 241, 0.20);
+    --toast-border: rgba(129, 140, 248, 0.30);
+    --toast-chip-bg: rgba(99, 102, 241, 0.18);
+    --toast-chip-text: #c7d2fe;
+}
+
+.app-toast-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 11px;
+    background: var(--toast-accent-soft);
+    color: var(--toast-accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    flex-shrink: 0;
+    margin-top: 1px;
+}
+#global-toast.app-toast-card.is-compact .app-toast-icon {
+    width: 24px;
+    height: 24px;
+    border-radius: 9999px;
+    font-size: 12px;
+    margin-top: 0;
+}
+
+.app-toast-content {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.app-toast-title {
+    font-size: 13.5px;
+    font-weight: 800;
+    line-height: 1.35;
+    color: #111827;
+    letter-spacing: -0.01em;
+    word-break: break-word;
+}
+html.dark .app-toast-title {
+    color: #f9fafb;
+}
+#global-toast.app-toast-card.is-compact .app-toast-title {
+    font-size: 13px;
+    font-weight: 700;
+}
+.app-toast-body {
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.5;
+    color: #4b5563;
+    word-break: break-word;
+}
+html.dark .app-toast-body {
+    color: #9ca3af;
+}
+.app-toast-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 4px;
+}
+.app-toast-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.4;
+    background: var(--toast-chip-bg);
+    color: var(--toast-chip-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.app-toast-chip--path {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10.5px;
+    background: rgba(15, 23, 42, 0.05);
+    color: #334155;
+}
+html.dark .app-toast-chip--path {
+    background: rgba(255, 255, 255, 0.08);
+    color: #d1d5db;
+}
+.app-toast-close {
+    width: 26px;
+    height: 26px;
+    margin: -2px -4px 0 0;
+    border-radius: 9999px;
+    border: none;
+    background: transparent;
+    color: #9ca3af;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+.app-toast-close:hover {
+    background: rgba(15, 23, 42, 0.06);
+    color: #374151;
+}
+html.dark .app-toast-close:hover {
+    background: rgba(255, 255, 255, 0.10);
+    color: #f3f4f6;
+}
+#global-toast.app-toast-card.is-compact .app-toast-close {
+    margin: 0 -4px 0 0;
+}
+.app-toast-progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2.5px;
+    background: var(--toast-accent);
+    opacity: 0.35;
+    transform-origin: left center;
+    transform: scaleX(0);
+}
+#global-toast.app-toast-card.is-compact .app-toast-progress {
+    display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+    #global-toast.app-toast-card {
+        transition: opacity 0.12s ease;
+        transform: translate(-50%, 0);
+    }
+    .app-toast-progress {
+        display: none;
+    }
+}

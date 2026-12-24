@@ -28,6 +28,7 @@ const (
 	defaultDeviceName           = "MediaHub-Server"
 	defaultDeviceID             = "mediahub-go-server"
 	defaultClientVersion        = "2.1.0"
+	ephemeralCleanupTimeout     = 3 * time.Second
 )
 
 var (
@@ -710,9 +711,13 @@ func (c *HTTPClient) GetUserByID(ctx context.Context, userID string) (*User, err
 	return &out, nil
 }
 
-// AuthenticateByName authenticates an Emby user via POST /Users/AuthenticateByName.
+// AuthenticateSession authenticates an Emby/FBZ user via POST /Users/AuthenticateByName
+// and returns the live AuthResult (including AccessToken) without revoking it.
+// Callers that only verify credentials should use AuthenticateByName instead;
+// callers using AuthenticateSession (e.g. SetUserPasswordWithToken) MUST defer
+// CleanupEphemeralSession so the temporary server session/device does not linger.
 // Neither password nor returned AccessToken is ever written to logs or error messages.
-func (c *HTTPClient) AuthenticateByName(ctx context.Context, username, password string) (*AuthResult, error) {
+func (c *HTTPClient) AuthenticateSession(ctx context.Context, username, password string) (*AuthResult, error) {
 	if c.baseURL == "" {
 		return nil, ErrNotConfigured
 	}
@@ -742,6 +747,144 @@ func (c *HTTPClient) AuthenticateByName(ctx context.Context, username, password 
 		return nil, errors.New("emby: authenticate by name request failed")
 	}
 	return &out, nil
+}
+
+// AuthenticateByName authenticates an Emby/FBZ user via POST /Users/AuthenticateByName
+// and immediately performs best-effort cleanup of the ephemeral server session and
+// device entry (POST /Sessions/Logout + FBZ hosting device delete for this client's
+// DeviceId only). Cleanup failures never fail authentication, and out.AccessToken is
+// cleared before returning so callers cannot reuse a revoked token.
+// Neither password nor returned AccessToken is ever written to logs or error messages.
+func (c *HTTPClient) AuthenticateByName(ctx context.Context, username, password string) (*AuthResult, error) {
+	out, err := c.AuthenticateSession(ctx, username, password)
+	if err != nil {
+		return nil, err
+	}
+	_ = c.CleanupEphemeralSession(ctx, out.User.ID, out.AccessToken)
+	out.AccessToken = ""
+	return out, nil
+}
+
+// LogoutSession revokes a user session via POST /Sessions/Logout using the issued
+// AccessToken. Bounded by ephemeralCleanupTimeout and never leaks the token in
+// error messages or logs.
+func (c *HTTPClient) LogoutSession(ctx context.Context, accessToken string) error {
+	if c.baseURL == "" {
+		return ErrNotConfigured
+	}
+	token := strings.TrimSpace(accessToken)
+	if token == "" {
+		return nil
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	logoutCtx, cancel := context.WithTimeout(baseCtx, ephemeralCleanupTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(logoutCtx, http.MethodPost, c.baseURL+"/Sessions/Logout", nil)
+	if err != nil {
+		return errors.New("emby: build logout session request failed")
+	}
+	authHeader := c.authHeaderValueWithToken(token)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.userAgentValue())
+	req.Header.Set("X-Emby-Authorization", authHeader)
+	req.Header.Set("Authorization", authHeader)
+	req.Header.Set("X-Emby-Token", token)
+
+	resp, err := c.fbzNoRedirect(c.baseURL).httpClient.Do(req)
+	if err != nil {
+		return errors.New("emby: logout session request failed")
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, defaultMaxErrorBodyBytes))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &APIError{
+			StatusCode: resp.StatusCode,
+			Method:     http.MethodPost,
+			Path:       "/Sessions/Logout",
+			Message:    "session logout failed",
+		}
+	}
+	return nil
+}
+
+// CleanupEphemeralSession performs best-effort cleanup for a short-lived MediaHub-Go
+// authentication session: first revoking the token via POST /Sessions/Logout, then
+// deleting ONLY this client's ephemeral device (matching c.deviceID, e.g.
+// "mediahub-go-server") for userID via FBZ's admin hosting device endpoint when
+// supported. Real user devices are never touched, and tokens/keys are never leaked.
+func (c *HTTPClient) CleanupEphemeralSession(ctx context.Context, userID, accessToken string) error {
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	cleanupCtx, cancel := context.WithTimeout(baseCtx, ephemeralCleanupTimeout)
+	defer cancel()
+
+	var firstErr error
+	if strings.TrimSpace(accessToken) != "" {
+		if err := c.LogoutSession(cleanupCtx, accessToken); err != nil {
+			firstErr = err
+		}
+	}
+	if err := c.deleteEphemeralHostingDevice(cleanupCtx, userID); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
+}
+
+func (c *HTTPClient) deleteEphemeralHostingDevice(ctx context.Context, userID string) error {
+	if !c.Configured() {
+		return nil
+	}
+	uid := normalizeFBZUUID(userID)
+	targetDeviceID := strings.TrimSpace(c.deviceID)
+	if uid == "" || targetDeviceID == "" {
+		return nil
+	}
+	root := c.fbzNoRedirect(strings.TrimSuffix(c.baseURL, "/emby"))
+	listPath := "/api/admin/hosting/users/" + url.PathEscape(uid) + "/devices"
+	raw, err := root.doRaw(ctx, http.MethodGet, listPath, nil, nil, true)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusMethodNotAllowed) {
+			return nil
+		}
+		return errors.New("emby: list hosting devices failed")
+	}
+	var resp struct {
+		Devices []struct {
+			ID       string `json:"id"`
+			DeviceID string `json:"deviceId"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil
+	}
+	var firstErr error
+	for _, dev := range resp.Devices {
+		if strings.TrimSpace(dev.DeviceID) != targetDeviceID {
+			continue
+		}
+		devPublicID := strings.TrimSpace(dev.ID)
+		if devPublicID == "" {
+			continue
+		}
+		delPath := listPath + "/" + url.PathEscape(devPublicID)
+		if _, err := root.doRaw(ctx, http.MethodDelete, delPath, nil, nil, true); err != nil {
+			var apiErr *APIError
+			if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusMethodNotAllowed) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = errors.New("emby: delete ephemeral hosting device failed")
+			}
+		}
+	}
+	return firstErr
 }
 
 // GetActiveSessions retrieves active Emby sessions via GET /Sessions.
@@ -1379,6 +1522,14 @@ func (c *HTTPClient) authHeaderValue() string {
 		c.deviceID,
 		c.clientVersion,
 	)
+}
+
+func (c *HTTPClient) authHeaderValueWithToken(token string) string {
+	t := strings.NewReplacer("\r", "", "\n", "", `"`, "").Replace(strings.TrimSpace(token))
+	if t == "" {
+		return c.authHeaderValue()
+	}
+	return fmt.Sprintf(`%s, Token="%s"`, c.authHeaderValue(), t)
 }
 
 func (c *HTTPClient) newRequest(ctx context.Context, method, path string, query url.Values, body any, withAPIKey bool) (*http.Request, error) {

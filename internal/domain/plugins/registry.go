@@ -15,8 +15,9 @@ func builtinRegistry() []PluginDefinition {
 			Enabled:     true,
 			Retired:     false,
 			HasPanel:    true,
-			SecretKeys:  []string{"cookie"},
+			SecretKeys:  []string{"cookie", "relay_offline_cookie"},
 			Routes: []string{
+				"GET /api/plugins/cloud115/status",
 				"GET /api/plugins/cloud115/folders",
 				"POST /api/plugins/cloud115/transfer",
 				"POST /api/plugins/cloud115/transfer_link",
@@ -233,14 +234,18 @@ func defaultPluginConfig(pluginID string) map[string]any {
 	switch pluginID {
 	case "cloud115":
 		return map[string]any{
-			"dry_run":         true,
-			"target_cid":      "0",
-			"rebuild_strm":    true,
-			"cookie":          "",
-			"folders":         "",
-			"offline_folders": "",
-			"auto_offline":    false,
-			"notify_enabled":  true,
+			"dry_run":                        true,
+			"target_cid":                     "0",
+			"rebuild_strm":                   true,
+			"cookie":                         "",
+			"folders":                        "",
+			"offline_folders":                "",
+			"auto_offline":                   false,
+			"notify_enabled":                 true,
+			"relay_offline_enabled":          true,
+			"relay_offline_cookie":           "",
+			"relay_offline_temp_dir":         "/临时离线中转",
+			"relay_offline_poll_timeout_sec": 90,
 		}
 	case "emby_restart":
 		return map[string]any{

@@ -666,3 +666,26 @@ func TestRefinerAggregatesTVByWholeSeasonAndFixesFalseAnomaly(t *testing.T) {
 		t.Fatalf("expected Blu-ray ISO recognized as 蓝光目录 non-anomaly cloud115_direct, got %+v", mv)
 	}
 }
+
+func TestRefinerScanItemsRanksProbedBeforeUnknown(t *testing.T) {
+	svc := NewService()
+	ctx := context.Background()
+	if err := svc.store.UpsertRefinerItems(ctx, []RefinerItem{
+		{ItemID: "0001-unknown", Title: "未探测片", MediaType: "Movie", Resolution: "unknown", Score: 25},
+		{ItemID: "0002-720p", Title: "低清片", MediaType: "Movie", Resolution: "720p", Score: 50},
+		{ItemID: "0003-480p", Title: "标清片", MediaType: "Movie", Resolution: "480p", Score: 25},
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	items, total, err := svc.store.ListRefinerScanItems(ctx, RefinerScanQuery{MinScore: 0, MaxScore: 1 << 30, Limit: 10})
+	if err != nil {
+		t.Fatalf("ListRefinerScanItems: %v", err)
+	}
+	if total != 3 || len(items) != 3 {
+		t.Fatalf("expected 3 items, got total=%d len=%d", total, len(items))
+	}
+	if items[0].ItemID != "0003-480p" || items[1].ItemID != "0002-720p" || items[2].ItemID != "0001-unknown" {
+		t.Fatalf("expected probed items ranked before unknown, got order: %s, %s, %s", items[0].ItemID, items[1].ItemID, items[2].ItemID)
+	}
+}

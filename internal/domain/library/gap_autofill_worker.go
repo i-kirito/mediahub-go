@@ -379,7 +379,15 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 		return err
 	}
 	markKeys := make(map[string]bool, len(marks))
+	hdhiveMarks := make(map[string]GapTransferMark)
 	for _, mark := range marks {
+		if strings.HasPrefix(mark.ResourceKey, "autofill:hdhive:") {
+			hdhiveMarks[mark.ResourceKey] = mark
+			if len(mark.EpisodeNumbers) == 0 {
+				markKeys[mark.ResourceKey] = true
+			}
+			continue
+		}
 		markKeys[mark.ResourceKey] = true
 		if run.hhkan != nil && mark.Status != "failed" {
 			if key := resources.HHKanOfflineKey(strings.TrimPrefix(mark.ResourceKey, "hhkan:mag:")); key != "" {
@@ -496,7 +504,7 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 			}
 		}
 		for _, season := range seasons {
-			if err := s.fillGapSeason(ctx, cfg, run, show.seasons[season], native, present, states, marks, markKeys); err != nil {
+			if err := s.fillGapSeason(ctx, cfg, run, show.seasons[season], native, present, states, marks, markKeys, hdhiveMarks); err != nil {
 				return err
 			}
 		}
@@ -533,7 +541,8 @@ func gapManualMark(marks []GapTransferMark, row GapRecord) bool {
 }
 
 func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, rows []GapRecord, native bool,
-	present map[gapEpisodeKey]bool, states map[gapEpisodeKey]gapAutoFillState, marks []GapTransferMark, markKeys map[string]bool) error {
+	present map[gapEpisodeKey]bool, states map[gapEpisodeKey]gapAutoFillState, marks []GapTransferMark, markKeys map[string]bool,
+	hdhiveMarks map[string]GapTransferMark) error {
 	now := s.nowFn()
 	ready := map[int]GapRecord{}
 	updates := map[gapEpisodeKey]gapAutoFillState{}
@@ -633,14 +642,21 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 			}
 			return covers
 		}
-		if markKeys[hdhiveGapKey(slug)] {
+		hKey := hdhiveGapKey(slug)
+		if markKeys[hKey] {
 			return nil
 		}
 		explicit, ok := s.autoFill.hdhiveCoverage(query, item)
 		if !ok {
 			return nil
 		}
-		return gapCoverage(explicit, ready, query.Episodes, present, query, blockPack)
+		covers := gapCoverage(explicit, ready, query.Episodes, present, query, blockPack)
+		if prevMark, exists := hdhiveMarks[hKey]; exists && len(prevMark.EpisodeNumbers) > 0 {
+			covers = slices.DeleteFunc(slices.Clone(covers), func(ep int) bool {
+				return slices.Contains(prevMark.EpisodeNumbers, ep)
+			})
+		}
+		return covers
 	}
 	accept := router.AcceptHDHive
 	router.AcceptHDHive = func(query resources.Query, item map[string]any) bool {
@@ -689,7 +705,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 				skippedPaid = true
 				continue
 			}
-			held, issue, err := s.submitGapAutoFill(ctx, cfg, run, q, provider, item, covers, ready, states, markKeys)
+			held, issue, err := s.submitGapAutoFill(ctx, cfg, run, q, provider, item, covers, ready, states, markKeys, hdhiveMarks)
 			if err != nil {
 				return err
 			}
@@ -835,7 +851,7 @@ func gapCoverage(explicit []int, ready map[int]GapRecord, episodes []int, presen
 
 func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, q resources.Query,
 	provider string, item map[string]any, coverage []int, ready map[int]GapRecord, states map[gapEpisodeKey]gapAutoFillState,
-	markKeys map[string]bool) (bool, resources.Code, error) {
+	markKeys map[string]bool, hdhiveMarks map[string]GapTransferMark) (bool, resources.Code, error) {
 	if len(coverage) == 0 {
 		return false, "", errors.New("无法确认转存覆盖范围")
 	}
@@ -856,6 +872,8 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	var receipt map[string]any
 	var err error
 	var tgMark CreateTransferMarkRequest
+	var prevHDHiveMark GapTransferMark
+	var hadPrevHDHiveMark bool
 	if !run.fromTGMonitor {
 		ctx = cloud115.WithTransferSource(ctx, "gap_autofill")
 	}
@@ -867,12 +885,35 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 		receipt, err = s.transferAiyingResource(ctx, slug, false, true)
 	case resources.HDHive:
 		key := hdhiveGapKey(slug)
-		markKeys[key] = true
-		// A durable resource mark also prevents the same paid unlock after a cooldown.
-		_, err = s.CreateTransferMark(ctx, CreateTransferMarkRequest{ResourceKey: key, ResourceTitle: "影巢自动补集",
-			SeriesID: q.SeriesID, SeriesName: q.Title, SeasonNumber: q.Season, EpisodeNumbers: coverage, Status: "autofill_pending"})
+		if hdhiveMarks != nil {
+			prevHDHiveMark, hadPrevHDHiveMark = hdhiveMarks[key]
+		}
+		mergedEps := mergeGapEpisodeNumbers(prevHDHiveMark.EpisodeNumbers, coverage)
+		markReq := CreateTransferMarkRequest{ResourceKey: key, ResourceTitle: "影巢自动补集",
+			SeriesID: q.SeriesID, SeriesName: q.Title, SeasonNumber: q.Season, EpisodeNumbers: mergedEps, Status: "autofill_pending"}
+		// A durable resource mark prevents re-unlocking the same episodes while still allowing newly-aired episodes later.
+		savedMark, mErr := s.CreateTransferMark(ctx, markReq)
+		err = mErr
 		if err == nil {
-			receipt, err = s.autoFill.transferHDHive(ctx, item)
+			if hdhiveMarks != nil {
+				hdhiveMarks[key] = savedMark
+			}
+			reqItem := make(map[string]any, len(item)+5)
+			for k, v := range item {
+				reqItem[k] = v
+			}
+			reqItem["media_type"] = "tv"
+			if q.TMDBID > 0 && reqItem["tmdb_id"] == nil {
+				reqItem["tmdb_id"] = q.TMDBID
+			}
+			if q.Title != "" && reqItem["media_title"] == nil {
+				reqItem["media_title"] = q.Title
+			}
+			if q.Season > 0 {
+				reqItem["target_season"] = q.Season
+			}
+			reqItem["target_episodes"] = slices.Clone(coverage)
+			receipt, err = s.autoFill.transferHDHive(ctx, reqItem)
 		}
 	case resources.TG:
 		release := item["tg_release"].(resources.TGRelease)
@@ -892,8 +933,27 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	insufficientPoints := provider == resources.HDHive && reason == resources.InsufficientPoints
 	if errors.Is(err, resources.ErrTransferNotStarted) || reason == resources.PointsExceeded || insufficientPoints || reason.IsThrottle() || receipt["dry_run"] == true {
 		if provider == resources.HDHive {
-			if err := s.DeleteTransferMark(writeCtx, hdhiveGapKey(slug)); err != nil {
-				return false, "", err
+			key := hdhiveGapKey(slug)
+			if hadPrevHDHiveMark {
+				restored, rErr := s.CreateTransferMark(writeCtx, CreateTransferMarkRequest{
+					ResourceKey: prevHDHiveMark.ResourceKey, ResourceTitle: prevHDHiveMark.ResourceTitle,
+					SeriesID: prevHDHiveMark.SeriesID, SeriesName: prevHDHiveMark.SeriesName,
+					SeasonNumber: prevHDHiveMark.SeasonNumber, EpisodeNumbers: prevHDHiveMark.EpisodeNumbers,
+					Status: prevHDHiveMark.Status,
+				})
+				if rErr != nil {
+					return false, "", rErr
+				}
+				if hdhiveMarks != nil {
+					hdhiveMarks[key] = restored
+				}
+			} else {
+				if err := s.DeleteTransferMark(writeCtx, key); err != nil {
+					return false, "", err
+				}
+				if hdhiveMarks != nil {
+					delete(hdhiveMarks, key)
+				}
 			}
 		}
 		if provider == resources.TG {
@@ -948,4 +1008,23 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 
 func hdhiveGapKey(slug string) string {
 	return fmt.Sprintf("autofill:hdhive:%x", sha256.Sum256([]byte(slug)))
+}
+
+func mergeGapEpisodeNumbers(a, b []int) []int {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	merged := make([]int, 0, len(a)+len(b))
+	for _, ep := range a {
+		if ep > 0 {
+			merged = append(merged, ep)
+		}
+	}
+	for _, ep := range b {
+		if ep > 0 {
+			merged = append(merged, ep)
+		}
+	}
+	slices.Sort(merged)
+	return slices.Compact(merged)
 }

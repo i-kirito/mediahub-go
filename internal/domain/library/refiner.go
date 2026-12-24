@@ -96,14 +96,18 @@ func buildSeasonItemID(seriesID, seriesKey string, seasonNum int) string {
 
 // DefaultRefinerConfig returns safe default quality refinement settings.
 func DefaultRefinerConfig() RefinerConfig {
+	autoRescan := true
 	return RefinerConfig{
-		TargetQuality:        "2160p",
-		PreferredVideoCodecs: []string{"hevc", "av1"},
-		PreferHDR:            true,
-		PreferDoVi:           true,
-		MinScoreThreshold:    110,
-		DefaultDryRun:        true,
-		BatchSize115:         5,
+		TargetQuality:            "2160p",
+		PreferredVideoCodecs:     []string{"hevc", "av1"},
+		PreferHDR:                true,
+		PreferDoVi:               true,
+		MinScoreThreshold:        110,
+		DefaultDryRun:            true,
+		BatchSize115:             5,
+		AutoRescanOnIngest:       &autoRescan,
+		AutoRescanDebounceSec:    DefaultAutoRescanDebounceSec,
+		AutoRescanMinIntervalSec: DefaultAutoRescanMinIntervalSec,
 	}
 }
 
@@ -196,6 +200,7 @@ func (s *Service) GetRefinerConfig(ctx context.Context) (RefinerConfig, error) {
 	if len(cfg.PreferredVideoCodecs) == 0 {
 		cfg.PreferredVideoCodecs = []string{"hevc", "av1"}
 	}
+	normalizeAutoRescanConfig(&cfg, nil)
 	return cfg, nil
 }
 
@@ -217,7 +222,19 @@ func (s *Service) SaveRefinerConfig(ctx context.Context, cfg RefinerConfig) (Ref
 	if len(cfg.PreferredVideoCodecs) == 0 {
 		cfg.PreferredVideoCodecs = []string{"hevc", "av1"}
 	}
-	return s.store.SaveRefinerConfig(ctx, cfg)
+	var existingPtr *RefinerConfig
+	if existing, found, err := s.store.GetRefinerConfig(ctx); err == nil && found {
+		existingPtr = &existing
+	}
+	normalizeAutoRescanConfig(&cfg, existingPtr)
+	saved, err := s.store.SaveRefinerConfig(ctx, cfg)
+	if err != nil {
+		return RefinerConfig{}, err
+	}
+	if !saved.AutoRescanEnabled() {
+		s.cancelPendingAutoRescan()
+	}
+	return saved, nil
 }
 
 // ListRefinerItems returns indexed library items for quality refinement, optionally refreshing from Emby.
@@ -375,6 +392,18 @@ func (s *Service) syncRefinerItemsFromEmbyEx(ctx context.Context, excludedOverri
 				}
 				scanned++
 				qa := analyzeMediaQuality(it, nil)
+				// For multi-version Movies (e.g. legal 1080p + 4K coexistence), evaluate all
+				// MediaSources and pick the highest resolution/quality source so a movie that
+				// already has a 4K slot is not falsely flagged for upgrade just because
+				// MediaSources[0] happened to be the 1080p slot.
+				if strings.EqualFold(it.Type, "Movie") && len(it.MediaSources) > 1 {
+					for srcIdx := range it.MediaSources {
+						candQA := analyzeMediaQuality(it, &it.MediaSources[srcIdx])
+						if candQA.ResTier > qa.ResTier || (candQA.ResTier == qa.ResTier && candQA.Score > qa.Score) {
+							qa = candQA
+						}
+					}
+				}
 				storageType := qa.Storage
 				if fbzNativeActive && !qa.IsSTRM && (lib.IsCloudLibrary || strings.EqualFold(storageType, StorageCloud115Direct)) {
 					storageType = StorageCloud115Direct
@@ -771,7 +800,7 @@ func (s *Service) ExecuteRefinerPlan(ctx context.Context, planID string, req Ref
 		} else {
 			return failPlan(fmt.Errorf("%w: candidate must provide cloud115_file_id for FBZ cloud115 upgrade", ErrInvalidArgument))
 		}
-		if replacementVerified && strings.TrimSpace(plan.Cloud115FileID) != "" && strings.TrimSpace(plan.Cloud115FileID) != strings.TrimSpace(plan.Candidate.Cloud115FileID) {
+		if !req.PreserveDualVersion && replacementVerified && strings.TrimSpace(plan.Cloud115FileID) != "" && strings.TrimSpace(plan.Cloud115FileID) != strings.TrimSpace(plan.Candidate.Cloud115FileID) {
 			if err := s.cloud115.DeleteFile(ctx, plan.Cloud115FileID); err != nil {
 				return failPlan(fmt.Errorf("delete old 115 source %s: %w", plan.Cloud115FileID, err))
 			}
@@ -830,7 +859,7 @@ func (s *Service) ExecuteRefinerPlan(ctx context.Context, planID string, req Ref
 		}
 
 		// Delete old 115 source file ONLY after replacement is confirmed in place and distinct from source.
-		if replacementVerified && strings.TrimSpace(plan.Cloud115FileID) != "" && strings.TrimSpace(plan.Cloud115FileID) != strings.TrimSpace(plan.Candidate.Cloud115FileID) {
+		if !req.PreserveDualVersion && replacementVerified && strings.TrimSpace(plan.Cloud115FileID) != "" && strings.TrimSpace(plan.Cloud115FileID) != strings.TrimSpace(plan.Candidate.Cloud115FileID) {
 			if err := s.cloud115.DeleteFile(ctx, plan.Cloud115FileID); err != nil {
 				return failPlan(fmt.Errorf("delete old 115 source %s: %w", plan.Cloud115FileID, err))
 			}
@@ -965,6 +994,8 @@ func (s *Service) ExecuteRefinerPlan(ctx context.Context, planID string, req Ref
 		Message:     fmt.Sprintf("upgrade %s -> %s completed", plan.CurrentQuality, plan.TargetQuality),
 		DetailsJSON: string(detailsBytes),
 	})
+
+	s.NotifyMediaIngest(context.WithoutCancel(ctx), "refiner_plan", plan.ItemID)
 
 	return RefinerExecuteResult{
 		Status:      "success",

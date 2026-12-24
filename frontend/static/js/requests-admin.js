@@ -1379,12 +1379,13 @@ document.addEventListener('keydown', event => {
                             }),
                         },
                     );
+                    const srvLabel = (window.EmbyLinks && window.EmbyLinks.serverLabel) || '媒体库';
                     const body = await response.json();
                     if (!response.ok || body.status !== 'success') {
-                        throw new Error(body.message || 'Emby 刷新失败');
+                        throw new Error(body.message || `${srvLabel} 刷新失败`);
                     }
                     const data = body.data || {};
-                    let message = body.message || '已刷新 Emby 条目';
+                    let message = body.message || `已刷新 ${srvLabel} 条目`;
                     if (!data.complete && data.found && Number(data.expected_count) > 0) {
                         const missing = Array.isArray(data.missing_episodes) && data.missing_episodes.length
                             ? `，缺 E${data.missing_episodes.slice(0, 8).join('/E')}${data.missing_count > 8 ? '…' : ''}`
@@ -1394,7 +1395,8 @@ document.addEventListener('keydown', event => {
                     this.showToast(message, data.complete ? 'success' : 'info');
                     await this.loadData({ force: true });
                 } catch (error) {
-                    this.showToast(error?.message || 'Emby 刷新失败', 'error');
+                    const srvLabel = (window.EmbyLinks && window.EmbyLinks.serverLabel) || '媒体库';
+                    this.showToast(error?.message || `${srvLabel} 刷新失败`, 'error');
                 } finally {
                     this.embyRefreshBusy[key] = false;
                 }
@@ -1958,9 +1960,10 @@ document.addEventListener('keydown', event => {
             },
 
             timelineSourceLabel(source) {
+                const srvLabel = (window.EmbyLinks && window.EmbyLinks.serverLabel) || 'Emby';
                 const labels = {
                     user_web: '用户社区', user_tg_bot: 'TG 机器人', web_admin: '网页后台',
-                    admin_tg_bot: 'TG 机器人', emby_webhook: 'Emby Webhook',
+                    admin_tg_bot: 'TG 机器人', emby_webhook: `${srvLabel} Webhook`,
                     library_periodic_sync: '媒体库同步', auto_dispatcher: '自动接单', legacy: '历史数据'
                 };
                 return labels[source] || '系统';

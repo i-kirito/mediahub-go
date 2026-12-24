@@ -436,9 +436,10 @@ func (s *Store) CountRefinerProbeCache(ctx context.Context) int {
 	return cnt
 }
 
-// HandleRefinerWebhookEvent invalidates persisted probe cache records ONLY when
-// a media-server webhook reports a real change (library.new / item.deleted / wash)
-// and incrementally refreshes or removes the affected item in refiner_items.
+// HandleRefinerWebhookEvent invalidates persisted probe cache records when a
+// media-server webhook reports a real change (library.new / item.deleted / wash)
+// and triggers fast-path single-item refresh + debounced auto-rescan via
+// NotifyMediaIngest for non-adult Movie/Episode/Season ingest or wash events.
 func (s *Service) HandleRefinerWebhookEvent(ctx context.Context, ev RefinerWebhookEvent) {
 	if s == nil || s.store == nil {
 		return
@@ -458,133 +459,46 @@ func (s *Service) HandleRefinerWebhookEvent(ctx context.Context, ev RefinerWebho
 	switch eventType {
 	case "item.deleted", "library.deleted":
 		_, _ = s.store.InvalidateRefinerProbeCache(ctx, itemID, paths...)
-		if itemID != "" && !ev.IsWash {
-			_ = s.store.DeleteRefinerItem(ctx, itemID)
-		}
-	case "library.new", "item.added", "item.updated":
-		_, _ = s.store.InvalidateRefinerProbeCache(ctx, itemID, paths...)
-		if itemID == "" || s.emby == nil || !s.emby.Configured() {
+		if !ev.IsWash {
+			if itemID != "" {
+				_ = s.store.DeleteRefinerItem(ctx, itemID)
+			}
 			return
 		}
-		detail, err := s.emby.GetItemDetail(ctx, itemID)
-		if err != nil || detail == nil || strings.TrimSpace(detail.ID) == "" {
-			return
-		}
-		if !strings.EqualFold(detail.Type, "Movie") && !strings.EqualFold(detail.Type, "Episode") {
+		if !isRefinerWebhookMediaType(ev.ItemType) {
 			return
 		}
 		cfg, _ := s.GetRefinerConfig(ctx)
-		qa := analyzeMediaQuality(*detail, nil)
-		storageType := qa.Storage
-		fbzNativeActive := s.isFBZServer(ctx) && cfg.FBZNativeTakeover
-		if !fbzNativeActive && strings.EqualFold(storageType, StorageCloud115Direct) {
-			if qa.IsSTRM {
-				storageType = StorageCloud115STRM
-			} else if qa.FilePath != "" {
-				storageType = StorageLocal
-			} else {
-				storageType = StorageUnknown
-			}
+		if s.isWebhookEventExcludedOrAdult(ctx, cfg, ev) {
+			return
 		}
-		tmdbStr := ""
-		if n := extractTMDBID(detail.ProviderIDs); n > 0 {
-			tmdbStr = fmt.Sprintf("%d", n)
-		}
-		targetTier := resolutionTier(cfg.TargetQuality)
-		var refItem RefinerItem
-		if strings.EqualFold(detail.Type, "Episode") {
-			seasonNum := parseSeasonNumberFromItem(*detail, qa.FilePath)
-			seriesID := strings.TrimSpace(detail.SeriesID)
-			seriesName := fallbackString(strings.TrimSpace(detail.SeriesName), extractSeriesTitleFromPath(qa.FilePath, detail.Name))
-			seriesKey := seriesID
-			if seriesKey == "" {
-				seriesKey = strings.ToLower(detail.LibraryName + "|" + seriesName)
-			}
-			seasonID := buildSeasonItemID(seriesID, seriesKey, seasonNum)
-			// Also invalidate the whole-season probe cache key!
-			_, _ = s.store.InvalidateRefinerProbeCache(ctx, seasonID, qa.FilePath)
-			epCount := 1
-			totalSize := qa.SizeBytes
-			if prev, pErr := s.store.GetRefinerItem(ctx, seasonID); pErr == nil {
-				if prev.EpisodeCount > 0 {
-					epCount = prev.EpisodeCount
-				}
-				if prev.SizeBytes > totalSize {
-					totalSize = prev.SizeBytes
-				}
-			}
-			if n := parseTMDBIDFromText(qa.FilePath); n > 0 {
-				tmdbStr = fmt.Sprintf("%d", n)
-			}
-			refItem = RefinerItem{
-				ItemID:           seasonID,
-				Title:            formatSeasonDisplayTitle(seriesName, seasonNum),
-				MediaType:        "Season",
-				LibraryID:        detail.LibraryID,
-				LibraryName:      detail.LibraryName,
-				SeriesID:         seriesID,
-				SeasonNumber:     seasonNum,
-				EpisodeCount:     epCount,
-				TMDBID:           tmdbStr,
-				FilePath:         qa.FilePath,
-				DirPath:          qa.DirPath,
-				IsSTRM:           qa.IsSTRM,
-				StorageType:      storageType,
-				Resolution:       qa.Resolution,
-				VideoCodec:       qa.VideoCodec,
-				AudioCodec:       qa.AudioCodec,
-				Bitrate:          qa.Bitrate,
-				SizeBytes:        totalSize,
-				HasHDR:           qa.HasHDR,
-				HasDoVi:          qa.HasDoVi,
-				CurrentQuality:   qa.Resolution,
-				TargetQuality:    cfg.TargetQuality,
-				Score:            qa.Score,
-				UpgradeCandidate: qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold,
-				Status:           "indexed",
-			}
+		if itemID != "" {
+			s.NotifyMediaIngest(ctx, "webhook:"+eventType, itemID)
 		} else {
-			refItem = RefinerItem{
-				ItemID:           detail.ID,
-				Title:            detail.Name,
-				MediaType:        fallbackString(detail.Type, "Movie"),
-				LibraryID:        detail.LibraryID,
-				LibraryName:      detail.LibraryName,
-				TMDBID:           tmdbStr,
-				FilePath:         qa.FilePath,
-				DirPath:          qa.DirPath,
-				IsSTRM:           qa.IsSTRM,
-				StorageType:      storageType,
-				Resolution:       qa.Resolution,
-				VideoCodec:       qa.VideoCodec,
-				AudioCodec:       qa.AudioCodec,
-				Bitrate:          qa.Bitrate,
-				SizeBytes:        qa.SizeBytes,
-				HasHDR:           qa.HasHDR,
-				HasDoVi:          qa.HasDoVi,
-				CurrentQuality:   qa.Resolution,
-				TargetQuality:    cfg.TargetQuality,
-				Score:            qa.Score,
-				UpgradeCandidate: qa.ResTier < targetTier || qa.Score < cfg.MinScoreThreshold,
-				Status:           "indexed",
-			}
+			s.NotifyMediaIngest(ctx, "webhook:"+eventType)
 		}
-		_ = s.store.UpsertRefinerItems(ctx, []RefinerItem{refItem})
-		// If the refreshed item already has valid quality metadata, seed the probe cache.
-		if !refinerItemIsAnomaly(refItem) {
-			_ = s.store.SaveRefinerProbeCache(ctx, RefinerProbeCacheEntry{
-				ItemID:      refItem.ItemID,
-				FilePath:    refItem.FilePath,
-				Resolution:  refItem.Resolution,
-				VideoCodec:  refItem.VideoCodec,
-				AudioCodec:  refItem.AudioCodec,
-				Bitrate:     refItem.Bitrate,
-				SizeBytes:   refItem.SizeBytes,
-				HasHDR:      refItem.HasHDR,
-				HasDoVi:     refItem.HasDoVi,
-				Score:       refItem.Score,
-				ProbeSource: "webhook_detail",
-			})
+	case "library.new", "item.added", "item.updated", "media.washed":
+		_, _ = s.store.InvalidateRefinerProbeCache(ctx, itemID, paths...)
+		if !isRefinerWebhookMediaType(ev.ItemType) {
+			return
 		}
+		cfg, _ := s.GetRefinerConfig(ctx)
+		if s.isWebhookEventExcludedOrAdult(ctx, cfg, ev) {
+			return
+		}
+		if itemID != "" {
+			s.NotifyMediaIngest(ctx, "webhook:"+eventType, itemID)
+		} else {
+			s.NotifyMediaIngest(ctx, "webhook:"+eventType)
+		}
+	}
+}
+
+func isRefinerWebhookMediaType(itemType string) bool {
+	switch strings.ToLower(strings.TrimSpace(itemType)) {
+	case "", "movie", "episode", "season", "series":
+		return true
+	default:
+		return false
 	}
 }

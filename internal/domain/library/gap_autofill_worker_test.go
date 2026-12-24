@@ -935,3 +935,79 @@ func TestGapAutoFillHaltReconcilesWaitingWithoutAdvancingCursorOrQuota(t *testin
 	requireGapState(t, s, s2, "")
 	requireGapState(t, s, s3, gapCompleted)
 }
+
+func TestGapAutoFillHDHivePassesTargetEpisodesAndReusesOngoingSlugForNewEpisodes(t *testing.T) {
+	ctx := context.Background()
+	e13 := gapFixtureRecord("xinsu", 13, "2026-12-18")
+	e14 := gapFixtureRecord("xinsu", 14, "2026-12-18")
+	s, emby, now := gapWorkerFixture(t, e13, e14)
+
+	// S01E01..E12 are already present in Emby.
+	for ep := 1; ep <= 12; ep++ {
+		emby.items = append(emby.items, EmbyMediaItem{
+			ID: fmt.Sprintf("ep-%d", ep), SeriesID: "xinsu", LibraryID: "xinsu",
+			Type: "Episode", ParentIndexNumber: 1, IndexNumber: ep,
+		})
+	}
+
+	availableMaxEp := 14
+	var receivedTargets [][]int
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "hdhive_only" },
+		HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+			eps := make([]int, availableMaxEp)
+			for i := range eps {
+				eps[i] = i + 1
+			}
+			return []map[string]any{{"slug": "ongoing-xinsu-slug", "eps": eps}}, nil
+		},
+	}, nil)
+	s.AttachGapAutoFill(func(_ context.Context, item map[string]any) (map[string]any, error) {
+		season, _ := item["target_season"].(int)
+		eps, _ := item["target_episodes"].([]int)
+		if season != 1 {
+			t.Fatalf("expected target_season=1, got %v", item["target_season"])
+		}
+		receivedTargets = append(receivedTargets, slices.Clone(eps))
+		return map[string]any{"transferred": true}, nil
+	}, func(_ resources.Query, item map[string]any) ([]int, bool) {
+		return item["eps"].([]int), true
+	}, nil, nil, nil)
+
+	// Run 1: transfers [13, 14] from cumulative 1..14 share.
+	run1 := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+	if run1.HDHive != 1 || len(receivedTargets) != 1 || !slices.Equal(receivedTargets[0], []int{13, 14}) {
+		t.Fatalf("run1=%+v targets=%v", run1, receivedTargets)
+	}
+
+	// After cooldown expires before E13/E14 arrive, the same slug MUST NOT be re-transferred for [13, 14].
+	*now = now.Add(7 * time.Hour)
+	run2 := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+	if run2.HDHive != 0 || len(receivedTargets) != 1 {
+		t.Fatalf("same slug should not re-transfer [13,14]: run2=%+v targets=%v", run2, receivedTargets)
+	}
+
+	// Now E13 & E14 arrive in library, E15 & E16 air, and uploader updates the same slug to 1..16.
+	for _, ep := range []int{13, 14} {
+		emby.items = append(emby.items, EmbyMediaItem{
+			ID: fmt.Sprintf("ep-%d", ep), SeriesID: "xinsu", LibraryID: "xinsu",
+			Type: "Episode", ParentIndexNumber: 1, IndexNumber: ep,
+		})
+	}
+	e15 := gapFixtureRecord("xinsu", 15, "2026-12-19")
+	e16 := gapFixtureRecord("xinsu", 16, "2026-12-19")
+	if err := s.store.ReplaceGapRecords(ctx, []GapRecord{e13, e14, e15, e16}); err != nil {
+		t.Fatal(err)
+	}
+	availableMaxEp = 16
+	*now = now.Add(time.Hour)
+
+	run3 := s.executeGapAutoFill(ctx, defaultGapAutoFillConfig(), false)
+	if run3.HDHive != 1 || len(receivedTargets) != 2 || !slices.Equal(receivedTargets[1], []int{15, 16}) {
+		t.Fatalf("expected updated ongoing slug to transfer [15,16]: run3=%+v targets=%v", run3, receivedTargets)
+	}
+	marks, err := s.ListTransferMarks(ctx)
+	if err != nil || len(marks) != 1 || !slices.Equal(marks[0].EpisodeNumbers, []int{13, 14, 15, 16}) {
+		t.Fatalf("expected single merged mark [13 14 15 16], got marks=%+v err=%v", marks, err)
+	}
+}

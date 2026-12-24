@@ -138,6 +138,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Delete("/api/plugins/view_report/logs", s.handleNamedLogsClear("view_report"))
 
 	// cloud115
+	r.Get("/api/plugins/cloud115/status", s.handleCloud115Status)
 	r.Get("/api/plugins/cloud115/folders", s.handleCloud115Folders)
 	r.Post("/api/plugins/cloud115/transfer", s.handleCloud115Transfer)
 	r.Post("/api/plugins/cloud115/transfer_link", s.handleCloud115Transfer)
@@ -1325,6 +1326,15 @@ func (s *Service) handleViewReportSend(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------- cloud115 Handlers ----------------
+
+func (s *Service) handleCloud115Status(w http.ResponseWriter, r *http.Request) {
+	status, err := s.GetCloud115Status(r.Context())
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
 
 func (s *Service) handleCloud115Folders(w http.ResponseWriter, r *http.Request) {
 	folders, err := s.ListCloud115Folders(r.Context(), r.URL.Query().Get("cid"))

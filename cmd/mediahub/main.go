@@ -48,7 +48,7 @@ import (
 )
 
 var (
-	version   = "2.1.6"
+	version   = "2.1.7"
 	commit    = "dev"
 	buildTime = "unknown"
 )
@@ -844,6 +844,8 @@ func run() error {
 	notifySvc.AttachGapEpisodeAdded(librarySvc.GapEpisodeAdded)
 	librarySvc.StartGapAutoFillWorker(ctx)
 	defer librarySvc.StopGapAutoFillWorker()
+	librarySvc.StartRefinerAutoRescan(ctx)
+	defer librarySvc.StopRefinerAutoRescan()
 	pluginsSvc.SetTGGapProcessor(librarySvc.ProcessTGMonitorGap)
 	pluginsSvc.StartTGChannelMonitor(ctx)
 	defer pluginsSvc.StopTGChannelMonitor()
@@ -865,13 +867,16 @@ func run() error {
 	communitySvc.AttachTransferMismatchPatrol(moviepilotClient, notifySvc.SendTransferNotice)
 	notifySvc.AttachFBZRequestLibraryAdded(communitySvc.FBZRequestLibraryAdded)
 	notifySvc.AttachFBZRequestEvent(communitySvc.FBZRequestWebhookEvent)
-	notifySvc.AttachRefinerWebhookHook(func(hCtx context.Context, eventType, itemID, filePath string, oldFiles []string, isWash bool) {
+	notifySvc.AttachRefinerWebhookSignalHook(func(hCtx context.Context, sig notify.RefinerWebhookSignal) {
 		librarySvc.HandleRefinerWebhookEvent(hCtx, library.RefinerWebhookEvent{
-			EventType: eventType,
-			ItemID:    itemID,
-			Path:      filePath,
-			OldFiles:  oldFiles,
-			IsWash:    isWash,
+			EventType:   sig.EventType,
+			ItemID:      sig.ItemID,
+			ItemType:    sig.ItemType,
+			LibraryID:   sig.LibraryID,
+			LibraryName: sig.LibraryName,
+			Path:        sig.Path,
+			OldFiles:    sig.OldFiles,
+			IsWash:      sig.IsWash,
 		})
 	})
 	communitySvc.StartFBZRequestSync(ctx)
@@ -1001,6 +1006,7 @@ func run() error {
 		cancelRun()
 		pluginsSvc.StopTGChannelMonitor()
 		communitySvc.StopFBZOrganizer()
+		librarySvc.StopRefinerAutoRescan()
 		librarySvc.StopGapAutoFillWorker()
 		pluginsSvc.StopHDHiveAutoCheckin()
 		communitySvc.StopFBZRequestSync()
@@ -1110,6 +1116,7 @@ func run() error {
 	cancelRun()
 	pluginsSvc.StopTGChannelMonitor()
 	communitySvc.StopFBZOrganizer()
+	librarySvc.StopRefinerAutoRescan()
 	librarySvc.StopGapAutoFillWorker()
 	pluginsSvc.StopHDHiveAutoCheckin()
 	communitySvc.StopFBZRequestSync()

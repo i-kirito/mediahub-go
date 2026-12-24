@@ -119,7 +119,7 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 	run := gapAutoFillRun{fromTGMonitor: true}
 	q := resources.Query{Title: match.SeriesName, SeriesID: match.SeriesID, Season: match.SeasonNumber}
 	_, issue, err := s.submitGapAutoFill(ctx, cfg, &run, q, resources.TG, map[string]any{"tg_release": release}, []int{match.EpisodeNumber},
-		map[int]GapRecord{match.EpisodeNumber: match}, states, map[string]bool{})
+		map[int]GapRecord{match.EpisodeNumber: match}, states, map[string]bool{}, nil)
 	if err != nil {
 		return "", err
 	}

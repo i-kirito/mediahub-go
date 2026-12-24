@@ -108,6 +108,19 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 		}
 	}
 	res, err := s.createCloud115OfflineTask(ctx, offlineURL, targetCID, req.httpTimeout)
+	if err != nil && errors.Is(err, cloud115.ErrOfflineQuotaExhausted) {
+		relayCfg := s.Cloud115RelaySettings(ctx)
+		if relayCfg.Enabled && relayCfg.Cookie != "" {
+			s.store.appendLog(ctx, "cloud115", "warn", fmt.Sprintf("primary offline quota exhausted; falling back to relay offline cid=%s", targetCID))
+			relayRes, relayErr := s.runCloud115RelayOffline(ctx, relayCfg, offlineURL, targetCID, req, dryRun)
+			if relayErr != nil {
+				s.store.appendLog(ctx, "cloud115", "error", fmt.Sprintf("relay offline fallback failed cid=%s: %v", targetCID, relayErr))
+				return nil, relayErr
+			}
+			res = relayRes
+			err = nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -117,15 +130,33 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 	if res["ok"] != true {
 		return nil, errors.New("115 未确认离线任务")
 	}
-	s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("offline task submitted cid=%s", targetCID))
-	return map[string]any{
+	relayed, _ := res["relayed"].(bool)
+	pending, _ := res["pending"].(bool)
+	if relayed {
+		if pending {
+			s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("relay offline task pending (still downloading) cid=%s", targetCID))
+		} else {
+			s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("relay offline task transferred to primary cid=%s", targetCID))
+		}
+	} else {
+		s.store.appendLog(ctx, "cloud115", "info", fmt.Sprintf("offline task submitted cid=%s", targetCID))
+	}
+	out := map[string]any{
 		"status":      "success",
 		"dry_run":     false,
 		"submitted":   true,
 		"target_cid":  targetCID,
 		"result":      res,
 		"executed_at": nowStr,
-	}, nil
+	}
+	if relayed {
+		out["relayed"] = true
+		out["pending"] = pending
+		if msg, ok := res["message"].(string); ok && strings.TrimSpace(msg) != "" {
+			out["message"] = msg
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) createCloud115OfflineTask(ctx context.Context, offlineURL, targetCID string, httpTimeout time.Duration) (map[string]any, error) {

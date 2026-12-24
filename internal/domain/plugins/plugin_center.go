@@ -214,6 +214,40 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 				"type":  "toggle",
 				"hint":  "开启后，插件运行状态会发送到全局通知",
 			},
+			{
+				"key":     "relay_offline_enabled",
+				"label":   "启用备用离线中转（主号配额耗尽兜底）",
+				"type":    "toggle",
+				"default": true,
+				"group":   "备用离线中转",
+				"hint":    "主账号 115 离线配额用尽时，自动使用下方备用小号离线下载、加密分享给主号接收后清理临时目录",
+			},
+			{
+				"key":         "relay_offline_cookie",
+				"label":       "备用离线中转小号 Cookie",
+				"type":        "password",
+				"group":       "备用离线中转",
+				"placeholder": "留空则保留当前已加密保存的值；填入备用 115 VIP 小号 Cookie",
+				"hint":        "仅在主号离线额度不足时自动触发；AES-GCM 加密落盘，页面仅显示脱敏掩码",
+			},
+			{
+				"key":         "relay_offline_temp_dir",
+				"label":       "中转小号临时目录",
+				"type":        "text",
+				"default":     "/临时离线中转",
+				"group":       "备用离线中转",
+				"placeholder": "/临时离线中转",
+				"hint":        "中转小号网盘中的临时根目录，仅在主号确认接收分享后清理本次任务子目录",
+			},
+			{
+				"key":         "relay_offline_poll_timeout_sec",
+				"label":       "离线完成轮询上限（秒）",
+				"type":        "number",
+				"default":     "90",
+				"group":       "备用离线中转",
+				"placeholder": "90",
+				"hint":        "等待中转小号离线完成的最长秒数（15–300，默认 90）；超时后安全返回进行中，不删除临时目录",
+			},
 		}
 
 	case "emby_restart", "hdhive", "user_backup", aiyingID:

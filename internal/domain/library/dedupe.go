@@ -328,19 +328,79 @@ func (s *Service) classifyDedupeGroup(ctx context.Context, members []DedupeItem,
 	}
 
 	// Rule 2: Movie same-directory dual version vs cross-directory duplicate.
+	// Scheme 1: Same-directory movies allow 1080p + 4K dual-slot coexistence.
+	// Best 4K AND best 1080p are BOTH marked DedupeHintKeep (IsRecommendedDel = false);
+	// only extra same-slot duplicates or <=720p alongside 1080p/4K are marked for cleanup.
 	if isMovie {
 		if len(uniqueDirs) <= 1 {
 			groupClass = DedupeClassSameDirDualVersion
+			candidates := make([]MovieWashCandidate, len(members))
+			for i, m := range members {
+				cand := MovieWashCandidate{
+					ItemID:         m.ItemID,
+					Title:          m.Title,
+					TMDBID:         m.TMDBID,
+					LibraryName:    m.LibraryName,
+					FileName:       m.FileName,
+					FilePath:       m.FilePath,
+					DirPath:        m.DirPath,
+					IsSTRM:         m.IsSTRM,
+					StorageType:    m.StorageType,
+					Cloud115FileID: m.Cloud115FileID,
+					Cloud115CID:    m.Cloud115CID,
+					Resolution:     m.Resolution,
+					VideoCodec:     m.VideoCodec,
+					AudioCodec:     m.AudioCodec,
+					Bitrate:        m.Bitrate,
+					SizeBytes:      int64(m.SizeBytes),
+					HasHDR:         m.HasHDR,
+					HasDoVi:        m.HasDoVi,
+					HasChiSub:      m.HasChiSub,
+					HasASSSub:      m.HasASSSub,
+				}
+				ScoreMovieWashCandidate(&cand, nil)
+				candidates[i] = cand
+			}
+
+			eval := EvaluateMovieDualSlotWash(members[0].GroupKey, candidates, DefaultMovieWashConfig())
+			keptIDs := make(map[string]struct{}, len(eval.Kept))
+			for _, w := range eval.Kept {
+				keptIDs[w.ItemID] = struct{}{}
+			}
+			scoreByID := make(map[string]int, len(candidates))
+			for _, c := range candidates {
+				scoreByID[c.ItemID] = c.Score
+			}
+
 			for i := range members {
 				members[i].Classification = DedupeClassSameDirDualVersion
-				if i == 0 {
+				if sc, ok := scoreByID[members[i].ItemID]; ok {
+					members[i].Score = sc
+				}
+				if _, keep := keptIDs[members[i].ItemID]; keep {
 					members[i].ActionHint = DedupeHintKeep
 					members[i].IsRecommendedDel = false
 				} else {
-					members[i].ActionHint = DedupeHintMergeSameDir
+					if members[i].IsSTRM {
+						members[i].ActionHint = DedupeHintDelete115RebuildSTRM
+					} else {
+						members[i].ActionHint = DedupeHintMergeSameDir
+					}
 					members[i].IsRecommendedDel = !isExempt
 				}
 			}
+			// Keep winners ordered before evicted duplicates for predictable UI & test output.
+			sort.SliceStable(members, func(i, j int) bool {
+				iKeep := members[i].ActionHint == DedupeHintKeep
+				jKeep := members[j].ActionHint == DedupeHintKeep
+				if iKeep != jKeep {
+					return iKeep
+				}
+				if resolutionTier(members[i].Resolution) != resolutionTier(members[j].Resolution) {
+					return resolutionTier(members[i].Resolution) > resolutionTier(members[j].Resolution)
+				}
+				return members[i].Score > members[j].Score
+			})
 			return members, groupClass
 		}
 

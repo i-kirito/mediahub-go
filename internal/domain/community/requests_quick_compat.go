@@ -90,6 +90,47 @@ func (s *Service) findRequestByTMDBSeason(ctx context.Context, tmdbID int64, sea
 	return &r, true
 }
 
+// mediaServerDisplayName returns the active media server's display name
+// ("FBZ", "Jellyfin", or "Emby") based on persisted settings, startup style,
+// or config file fallback.
+func (s *Service) mediaServerDisplayName(ctx context.Context) string {
+	style := ""
+	if s != nil && s.store != nil && s.store.hasSQL() {
+		var raw string
+		if err := s.store.reader.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = 'legacy_settings_v1'`).Scan(&raw); err == nil && strings.TrimSpace(raw) != "" {
+			var m map[string]any
+			if json.Unmarshal([]byte(raw), &m) == nil && m != nil {
+				if v := strings.ToLower(strings.TrimSpace(anyToString(m["server_type"]))); v != "" {
+					style = v
+				} else if v := strings.ToLower(strings.TrimSpace(anyToString(m["emby_link_style"]))); v != "" {
+					style = v
+				}
+			}
+		}
+	}
+	if style == "" && s != nil {
+		style = strings.ToLower(strings.TrimSpace(s.botMediaStyle))
+	}
+	if style == "" && s != nil {
+		cfgFile := s.loadConfigFileMap()
+		if v := strings.ToLower(strings.TrimSpace(anyToString(cfgFile["server_type"]))); v != "" {
+			style = v
+		} else if v := strings.ToLower(strings.TrimSpace(anyToString(cfgFile["emby_link_style"]))); v != "" {
+			style = v
+		} else if strings.TrimSpace(anyToString(cfgFile["fbz_host"])) != "" {
+			style = "fbz"
+		}
+	}
+	switch style {
+	case "fbz", "fzb":
+		return "FBZ"
+	case "jellyfin":
+		return "Jellyfin"
+	default:
+		return "Emby"
+	}
+}
+
 type quickTimelineEvent struct {
 	ID         int64          `json:"id"`
 	EventType  string         `json:"event_type"`
@@ -169,6 +210,7 @@ func (s *Service) handleAdminRequestEvents(w http.ResponseWriter, r *http.Reques
 	}
 	add(submitType, "提交工单", req.Title, firstNonEmptyStr(req.RequestedByName, req.RequestedBy), req.CreatedAt)
 
+	serverName := s.mediaServerDisplayName(r.Context())
 	switch req.Status {
 	case RequestStatusApproved:
 		add("approve", "审核通过", firstNonEmptyStr(req.AssigneeName, "管理员")+" 已接单", firstNonEmptyStr(req.AssigneeName, "管理员"), firstNonEmptyStr(req.AcceptedAt, req.UpdatedAt))
@@ -179,7 +221,9 @@ func (s *Service) handleAdminRequestEvents(w http.ResponseWriter, r *http.Reques
 	case 4:
 		add("manual", "人工处理", "工单转人工处理", "系统", firstNonEmptyStr(req.UpdatedAt, req.AcceptedAt))
 	case 7:
-		add("download_started", "审核转存完成", "已转存，等待 Emby 入库", "系统", firstNonEmptyStr(req.UpdatedAt, req.AcceptedAt))
+		add("download_started", "审核转存完成", "已转存，等待 "+serverName+" 入库", "系统", firstNonEmptyStr(req.UpdatedAt, req.AcceptedAt))
+	case RequestStatusFollowing:
+		add("follow", "连载追更中", serverName+" 已有部分集数，持续追踪新集入库", "系统", firstNonEmptyStr(req.UpdatedAt, req.AcceptedAt))
 	}
 
 	// SLA breach marker (same clock basis as the list/count overdue logic).

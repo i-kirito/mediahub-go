@@ -743,3 +743,56 @@ func TestBotMainKeyboardUsesActiveMediaServerLink(t *testing.T) {
 		t.Fatalf("expected fallback main FBZ line button, got %s", fallbackRaw)
 	}
 }
+
+type trackingSessionBotEmby struct {
+	*fakeBotEmby
+	events  []string
+	failSet bool
+}
+
+func (t *trackingSessionBotEmby) AuthenticateSession(ctx context.Context, username, password string) (*emby.AuthResult, error) {
+	t.events = append(t.events, "auth_session")
+	return t.fakeBotEmby.AuthenticateByName(ctx, username, password)
+}
+
+func (t *trackingSessionBotEmby) SetUserPasswordWithToken(ctx context.Context, userID, currentPw, newPw, token string) error {
+	t.events = append(t.events, "set_password:"+token)
+	if t.failSet {
+		return errors.New("boom")
+	}
+	return t.fakeBotEmby.SetUserPasswordWithToken(ctx, userID, currentPw, newPw, token)
+}
+
+func (t *trackingSessionBotEmby) CleanupEphemeralSession(_ context.Context, userID, token string) error {
+	t.events = append(t.events, "cleanup:"+userID+":"+token)
+	return nil
+}
+
+func TestBotPasswordChangeCleansUpEphemeralSessionAfterTokenUse(t *testing.T) {
+	svc, tg, baseEmby, _, _ := newBotTestEnv(t, nil)
+	baseEmby.passwords = map[string]string{"legacy-ikirito": "oldpass123"}
+	tracked := &trackingSessionBotEmby{fakeBotEmby: baseEmby}
+	svc.botEmby = tracked
+
+	ctx := context.Background()
+	if err := svc.botUpsertBinding(ctx, TGBinding{
+		TGUserID: "10001", EmbyUserID: "legacy-ikirito", EmbyUsername: "ikirito",
+	}); err != nil {
+		t.Fatalf("upsert binding: %v", err)
+	}
+	msg := &telegram.IncomingMessage{MessageID: 99, Chat: telegram.IncomingChat{ID: 10001, Type: "private"}}
+
+	svc.completeBotPasswordChange(ctx, tg, map[string]any{}, msg, "10001", "oldpass123", "newpass456")
+	want := []string{"auth_session", "set_password:token", "cleanup:legacy-ikirito:token"}
+	if len(tracked.events) != len(want) || strings.Join(tracked.events, ",") != strings.Join(want, ",") {
+		t.Fatalf("unexpected call order on success: got %v want %v", tracked.events, want)
+	}
+
+	// Verify cleanup also runs if SetUserPasswordWithToken fails.
+	tracked.events = nil
+	tracked.failSet = true
+	svc.completeBotPasswordChange(ctx, tg, map[string]any{}, msg, "10001", "newpass456", "anotherpass789")
+	if len(tracked.events) != len(want) || strings.Join(tracked.events, ",") != strings.Join(want, ",") {
+		t.Fatalf("unexpected call order on failure: got %v want %v", tracked.events, want)
+	}
+}

@@ -355,14 +355,27 @@ func NewRefinerNativeTransferer(
 				return library.RefinerTransferResult{}, err
 			}
 			dry, _ := out["dry_run"].(bool)
+			relayed, _ := out["relayed"].(bool)
+			pending, _ := out["pending"].(bool)
 			hint := formatPathHint(catLeaf, tmdbFolder)
 			tail := "完成后按 STRM 规则入库"
 			if req.SkipSTRMRebuild {
 				tail = "等待 FBZ 媒体库整理入库"
 			}
-			msg := "好好看资源已提交 115 原生离线下载，" + tail
-			if hint != "" {
-				msg = "好好看资源已提交 115 原生离线下载（" + hint + "），" + tail
+			var msg string
+			switch {
+			case relayed && pending:
+				msg = "主号离线配额不足，已提交至备用中转小号离线下载（进行中，暂未清理临时目录）"
+			case relayed:
+				msg = "主号离线配额不足，已通过备用中转小号离线并转存至 115，" + tail
+				if hint != "" {
+					msg = "主号离线配额不足，已通过备用中转小号离线并转存至 115（" + hint + "），" + tail
+				}
+			default:
+				msg = "好好看资源已提交 115 原生离线下载，" + tail
+				if hint != "" {
+					msg = "好好看资源已提交 115 原生离线下载（" + hint + "），" + tail
+				}
 			}
 			return library.RefinerTransferResult{
 				Provider:     "hhkan",

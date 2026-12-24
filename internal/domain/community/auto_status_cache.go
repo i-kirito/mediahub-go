@@ -221,8 +221,9 @@ func (s *Service) resolveAutoStatusItems(ctx context.Context, items []AutoStatus
 	data := make(map[string]any, len(items))
 	probedSync := false
 
+	serverName := s.mediaServerDisplayName(ctx)
 	for _, item := range items {
-		mp := moviePilotStatus(mpByKey[item.Key])
+		mp := moviePilotStatus(mpByKey[item.Key], serverName)
 		if mpErr {
 			mp = moviePilotStatusError()
 		}

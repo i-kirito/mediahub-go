@@ -656,8 +656,8 @@ func (c *HTTPClient) TransferShare(ctx context.Context, req TransferShareRequest
 func (c *HTTPClient) parseMutateResponse(method, path string, body []byte) (string, bool, error) {
 	var raw struct {
 		State   any    `json:"state"`
-		ErrNo   int    `json:"errNo"`
-		Errno   int    `json:"errno"`
+		ErrNo   any    `json:"errNo"`
+		Errno   any    `json:"errno"`
 		Error   string `json:"error"`
 		Message string `json:"message"`
 	}
@@ -667,8 +667,10 @@ func (c *HTTPClient) parseMutateResponse(method, path string, body []byte) (stri
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return "", false, c.sanitizeError(fmt.Errorf("cloud115: decode %s response: %w", path, err))
 	}
+	errNo, _ := strconv.Atoi(strings.TrimSpace(rawStringValue(raw.ErrNo)))
+	errno, _ := strconv.Atoi(strings.TrimSpace(rawStringValue(raw.Errno)))
 	msg := firstNonEmpty(raw.Error, raw.Message)
-	if err := c.checkAPIState(method, path, http.StatusOK, nil, raw.State, firstNonZero(raw.ErrNo, raw.Errno), msg, true); err != nil {
+	if err := c.checkAPIState(method, path, http.StatusOK, nil, raw.State, firstNonZero(errNo, errno), msg, true); err != nil {
 		return "", false, err
 	}
 	confirmed := raw.State == true || raw.State == float64(1) || raw.State == "1"
@@ -957,7 +959,8 @@ func offlineQuotaExhausted(message string) bool {
 	}
 	if strings.Contains(m, "额度") || strings.Contains(m, "配额") || strings.Contains(m, "次数") || strings.Contains(m, "任务数") {
 		return strings.Contains(m, "不足") || strings.Contains(m, "用完") || strings.Contains(m, "用尽") ||
-			strings.Contains(m, "上限") || strings.Contains(m, "超出") || strings.Contains(m, "超过")
+			strings.Contains(m, "上限") || strings.Contains(m, "超出") || strings.Contains(m, "超过") ||
+			strings.Contains(m, "已满") || strings.Contains(m, "已达")
 	}
 	return false
 }
@@ -984,7 +987,9 @@ func (c *HTTPClient) checkAPIState(method, path string, httpStatus int, headers 
 		return nil
 	}
 
-	if isRiskErrno(errno) || looksLikeRiskMessage(msg) {
+	// Transient 115 share-snapshot generation (errno=4100021 / 正在生成文件快照) is not
+	// a risk-control error and must never trip the circuit breaker.
+	if !isShareSnapshotGenerating(errno, msg) && (isRiskErrno(errno) || looksLikeRiskMessage(msg)) {
 		var retryAfter time.Duration
 		if headers != nil {
 			retryAfter = parseRetryAfter(headers.Get("Retry-After"))

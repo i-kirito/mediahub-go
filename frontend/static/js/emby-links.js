@@ -112,11 +112,17 @@
         root.open(url, '_blank', 'noopener,noreferrer');
         return true;
     }
+    function serverLabel() {
+        if (isFbzBase()) return 'FBZ';
+        return linkStyle === 'jellyfin' ? 'Jellyfin' : 'Emby';
+    }
     root.EmbyLinks = Object.freeze({
         configure, normalizeBase, item, openPath, library, search, fromUrl,
         openItem: (id, sid, mediaType) => open(item(id, sid, mediaType)),
         openLibrary: (id, sid) => open(library(id, sid)),
         get base() { return base; },
-        get serverId() { return serverId; }
+        get serverId() { return serverId; },
+        get style() { return isFbzBase() ? 'fbz' : linkStyle; },
+        get serverLabel() { return serverLabel(); }
     });
 })(window);

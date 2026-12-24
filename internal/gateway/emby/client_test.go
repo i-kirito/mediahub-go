@@ -212,44 +212,58 @@ func TestAuthenticateByNameDoesNotLeakSecrets(t *testing.T) {
 	const (
 		secretPass  = "SuperSecretPass!@#42"
 		returnToken = "emby-access-token-very-secret-xyz"
+		adminAPIKey = "admin-api-key-super-secret"
 	)
 
 	var logBuf bytes.Buffer
 	logger := logx.New(logx.Options{Writer: &logBuf, Format: "json", Level: "debug"})
 
+	var (
+		mu          sync.Mutex
+		logoutCount int
+		logoutToken string
+	)
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/Users/AuthenticateByName" || r.Method != http.MethodPost {
+		switch {
+		case r.URL.Path == "/Users/AuthenticateByName" && r.Method == http.MethodPost:
+			if r.Header.Get("X-Emby-Token") != "" {
+				http.Error(w, "AuthenticateByName must not send admin X-Emby-Token", http.StatusBadRequest)
+				return
+			}
+			if !strings.Contains(r.Header.Get("X-Emby-Authorization"), "MediaBrowser") {
+				http.Error(w, "missing X-Emby-Authorization", http.StatusBadRequest)
+				return
+			}
+			var body struct {
+				Username string `json:"Username"`
+				Pw       string `json:"Pw"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Username == "alice" && body.Pw == secretPass {
+				_ = json.NewEncoder(w).Encode(AuthResult{
+					User:        User{ID: "u-alice", Name: "alice", Policy: UserPolicy{IsAdministrator: true}},
+					AccessToken: returnToken,
+					ServerID:    "srv-1",
+				})
+				return
+			}
+			http.Error(w, "invalid password="+body.Pw+" token="+returnToken, http.StatusUnauthorized)
+		case r.URL.Path == "/Sessions/Logout" && r.Method == http.MethodPost:
+			mu.Lock()
+			logoutCount++
+			logoutToken = r.Header.Get("X-Emby-Token")
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		if r.Header.Get("X-Emby-Token") != "" {
-			http.Error(w, "AuthenticateByName must not send admin X-Emby-Token", http.StatusBadRequest)
-			return
-		}
-		if !strings.Contains(r.Header.Get("X-Emby-Authorization"), "MediaBrowser") {
-			http.Error(w, "missing X-Emby-Authorization", http.StatusBadRequest)
-			return
-		}
-		var body struct {
-			Username string `json:"Username"`
-			Pw       string `json:"Pw"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body.Username == "alice" && body.Pw == secretPass {
-			_ = json.NewEncoder(w).Encode(AuthResult{
-				User:        User{ID: "u-alice", Name: "alice", Policy: UserPolicy{IsAdministrator: true}},
-				AccessToken: returnToken,
-				ServerID:    "srv-1",
-			})
-			return
-		}
-		http.Error(w, "invalid password="+body.Pw+" token="+returnToken, http.StatusUnauthorized)
 	}))
 	defer srv.Close()
 
 	client, err := NewClientWithOptions(Options{
 		BaseURL: srv.URL,
-		APIKey:  "admin-api-key",
+		APIKey:  adminAPIKey,
 		Logger:  logger,
 	})
 	if err != nil {
@@ -260,18 +274,27 @@ func TestAuthenticateByNameDoesNotLeakSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AuthenticateByName success case failed: %v", err)
 	}
-	if res.User.ID != "u-alice" || res.AccessToken != returnToken {
-		t.Fatalf("unexpected auth result: %+v", res)
+	if res.User.ID != "u-alice" {
+		t.Fatalf("unexpected auth result user: %+v", res)
+	}
+	if res.AccessToken != "" {
+		t.Fatalf("AuthenticateByName must clear revoked AccessToken, got non-empty token")
+	}
+	mu.Lock()
+	gotLogoutCount, gotLogoutToken := logoutCount, logoutToken
+	mu.Unlock()
+	if gotLogoutCount != 1 || gotLogoutToken != returnToken {
+		t.Fatalf("expected 1 POST /Sessions/Logout with issued token, got count=%d matched=%v", gotLogoutCount, gotLogoutToken == returnToken)
 	}
 
 	_, err = client.AuthenticateByName(context.Background(), "alice", secretPass+"-wrong")
 	if err == nil {
 		t.Fatal("expected authentication error for wrong password")
 	}
-	if strings.Contains(err.Error(), secretPass) || strings.Contains(err.Error(), returnToken) {
+	if strings.Contains(err.Error(), secretPass) || strings.Contains(err.Error(), returnToken) || strings.Contains(err.Error(), adminAPIKey) {
 		t.Fatalf("error leaked secret: %s", err.Error())
 	}
-	if strings.Contains(logBuf.String(), secretPass) || strings.Contains(logBuf.String(), returnToken) {
+	if strings.Contains(logBuf.String(), secretPass) || strings.Contains(logBuf.String(), returnToken) || strings.Contains(logBuf.String(), adminAPIKey) {
 		t.Fatalf("logs leaked secret: %s", logBuf.String())
 	}
 }
@@ -513,5 +536,244 @@ func TestAuthenticateByNameClientBlockedAndUserAgent(t *testing.T) {
 	_, err = client.AuthenticateByName(context.Background(), "alice", "pw")
 	if !errors.Is(err, ErrClientBlocked) {
 		t.Fatalf("expected ErrClientBlocked, got %v", err)
+	}
+}
+
+func TestAuthenticateByNameLogsOutAndDeletesOnlyEphemeralDevice(t *testing.T) {
+	const (
+		userID      = "user-uuid-alice"
+		issuedToken = "ephemeral-user-token-987654"
+		adminKey    = "fbz-admin-key-123456"
+	)
+
+	var (
+		mu            sync.Mutex
+		calls         []string
+		deletedDevIDs []string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/emby/Users/AuthenticateByName":
+			_ = json.NewEncoder(w).Encode(AuthResult{
+				User:        User{ID: userID, Name: "alice"},
+				AccessToken: issuedToken,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/emby/Sessions/Logout":
+			if r.Header.Get("X-Emby-Token") != issuedToken {
+				t.Errorf("logout X-Emby-Token mismatch: got %q", r.Header.Get("X-Emby-Token"))
+			}
+			if !strings.Contains(r.Header.Get("Authorization"), `Token="`+issuedToken+`"`) {
+				t.Errorf("logout Authorization missing Token param: %q", r.Header.Get("Authorization"))
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/admin/hosting/users/"+userID+"/devices":
+			if r.Header.Get("X-Emby-Token") != adminKey {
+				t.Errorf("hosting devices list must use admin key")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"devices": []map[string]any{
+					{"id": "dev-real-senplayer", "deviceId": "senplayer-ios-001", "deviceName": "iPhone", "clientName": "SenPlayer"},
+					{"id": "dev-ephemeral-uuid", "deviceId": "mediahub-go-server", "deviceName": "MediaHub-Server", "clientName": "MediaHub-Go"},
+					{"id": "dev-real-hills", "deviceId": "hills-win-002", "deviceName": "PC", "clientName": "Hills Windows"},
+				},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/admin/hosting/users/"+userID+"/devices/"):
+			if r.Header.Get("X-Emby-Token") != adminKey {
+				t.Errorf("hosting device delete must use admin key")
+			}
+			devID := strings.TrimPrefix(r.URL.Path, "/api/admin/hosting/users/"+userID+"/devices/")
+			mu.Lock()
+			deletedDevIDs = append(deletedDevIDs, devID)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "sessionsRevoked": 0})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClientWithOptions(Options{
+		BaseURL: srv.URL + "/emby",
+		APIKey:  adminKey,
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	res, err := client.AuthenticateByName(context.Background(), "alice", "correct-pw")
+	if err != nil {
+		t.Fatalf("AuthenticateByName failed: %v", err)
+	}
+	if res.User.ID != userID || res.AccessToken != "" {
+		t.Fatalf("unexpected auth result: id=%q tokenEmpty=%v", res.User.ID, res.AccessToken == "")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(deletedDevIDs) != 1 || deletedDevIDs[0] != "dev-ephemeral-uuid" {
+		t.Fatalf("expected ONLY ephemeral device deleted, got: %v", deletedDevIDs)
+	}
+	wantOrder := []string{
+		"POST /emby/Users/AuthenticateByName",
+		"POST /emby/Sessions/Logout",
+		"GET /api/admin/hosting/users/" + userID + "/devices",
+		"DELETE /api/admin/hosting/users/" + userID + "/devices/dev-ephemeral-uuid",
+	}
+	if len(calls) != len(wantOrder) {
+		t.Fatalf("unexpected call sequence: got %v want %v", calls, wantOrder)
+	}
+	for i := range wantOrder {
+		if calls[i] != wantOrder[i] {
+			t.Fatalf("call[%d] = %q, want %q (all=%v)", i, calls[i], wantOrder[i], calls)
+		}
+	}
+}
+
+func TestAuthenticateByNameCleanupFailureDoesNotFailLoginOrLeakToken(t *testing.T) {
+	const (
+		secretPass  = "MySecretPassword#99"
+		issuedToken = "secret-session-tok-abc123"
+		adminKey    = "secret-admin-key-xyz789"
+	)
+
+	var logBuf bytes.Buffer
+	logger := logx.New(logx.Options{Writer: &logBuf, Format: "json", Level: "debug"})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users/AuthenticateByName":
+			_ = json.NewEncoder(w).Encode(AuthResult{
+				User:        User{ID: "u-bob", Name: "bob"},
+				AccessToken: issuedToken,
+			})
+		case "/Sessions/Logout":
+			http.Error(w, "upstream failure echoing "+issuedToken+" and "+secretPass, http.StatusInternalServerError)
+		default:
+			http.Error(w, "hosting failure echoing "+adminKey, http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClientWithOptions(Options{
+		BaseURL: srv.URL,
+		APIKey:  adminKey,
+		Logger:  logger,
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	// Best-effort cleanup failure must never fail AuthenticateByName.
+	res, err := client.AuthenticateByName(context.Background(), "bob", secretPass)
+	if err != nil {
+		t.Fatalf("AuthenticateByName should succeed even when logout/cleanup fails: %v", err)
+	}
+	if res.User.ID != "u-bob" || res.AccessToken != "" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+
+	// Direct LogoutSession and CleanupEphemeralSession errors must never leak secrets.
+	logoutErr := client.LogoutSession(context.Background(), issuedToken)
+	if logoutErr == nil {
+		t.Fatal("expected LogoutSession to report 500 error")
+	}
+	if strings.Contains(logoutErr.Error(), issuedToken) || strings.Contains(logoutErr.Error(), secretPass) || strings.Contains(logoutErr.Error(), adminKey) {
+		t.Fatalf("LogoutSession error leaked secret: %s", logoutErr.Error())
+	}
+
+	cleanupErr := client.CleanupEphemeralSession(context.Background(), "u-bob", issuedToken)
+	if cleanupErr == nil {
+		t.Fatal("expected CleanupEphemeralSession to report error on 500")
+	}
+	if strings.Contains(cleanupErr.Error(), issuedToken) || strings.Contains(cleanupErr.Error(), secretPass) || strings.Contains(cleanupErr.Error(), adminKey) {
+		t.Fatalf("CleanupEphemeralSession error leaked secret: %s", cleanupErr.Error())
+	}
+	if strings.Contains(logBuf.String(), issuedToken) || strings.Contains(logBuf.String(), secretPass) || strings.Contains(logBuf.String(), adminKey) {
+		t.Fatalf("logs leaked secret: %s", logBuf.String())
+	}
+}
+
+func TestAuthenticateSessionKeepsTokenUntilExplicitCleanup(t *testing.T) {
+	const (
+		userID      = "u-carol"
+		issuedToken = "live-session-tok-for-pw-change"
+		adminKey    = "admin-k"
+	)
+
+	var (
+		mu           sync.Mutex
+		logoutCalled bool
+		deviceDel    bool
+		pwChanged    bool
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/Users/AuthenticateByName":
+			_ = json.NewEncoder(w).Encode(AuthResult{
+				User:        User{ID: userID, Name: "carol"},
+				AccessToken: issuedToken,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/Users/"+userID+"/Password":
+			if logoutCalled {
+				http.Error(w, "token already revoked before password change!", http.StatusUnauthorized)
+				return
+			}
+			if r.Header.Get("X-Emby-Token") != issuedToken {
+				http.Error(w, "wrong token", http.StatusUnauthorized)
+				return
+			}
+			pwChanged = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/Sessions/Logout":
+			if r.Header.Get("X-Emby-Token") == issuedToken {
+				logoutCalled = true
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/admin/hosting/users/"+userID+"/devices":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"devices": []map[string]any{
+					{"id": "ephem-1", "deviceId": "mediahub-go-server"},
+				},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/admin/hosting/users/"+userID+"/devices/ephem-1":
+			deviceDel = true
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClientWithOptions(Options{BaseURL: srv.URL, APIKey: adminKey})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	res, err := client.AuthenticateSession(context.Background(), "carol", "old-pw")
+	if err != nil {
+		t.Fatalf("AuthenticateSession: %v", err)
+	}
+	if res.AccessToken != issuedToken {
+		t.Fatalf("AuthenticateSession must return live AccessToken")
+	}
+	if err := client.SetUserPasswordWithToken(context.Background(), userID, "old-pw", "new-pw-123", res.AccessToken); err != nil {
+		t.Fatalf("SetUserPasswordWithToken: %v", err)
+	}
+	if err := client.CleanupEphemeralSession(context.Background(), userID, res.AccessToken); err != nil {
+		t.Fatalf("CleanupEphemeralSession: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !pwChanged || !logoutCalled || !deviceDel {
+		t.Fatalf("expected pwChanged=%v logoutCalled=%v deviceDel=%v all true", pwChanged, logoutCalled, deviceDel)
 	}
 }

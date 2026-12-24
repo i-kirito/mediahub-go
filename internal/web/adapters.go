@@ -1707,6 +1707,17 @@ func (a *Cloud115LibraryAdapter) DeleteFile(ctx context.Context, fileID string) 
 	return err
 }
 
+// CreateFolder implements library.Cloud115FolderCreator with DryRun protection.
+func (a *Cloud115LibraryAdapter) CreateFolder(ctx context.Context, name, parentCID string) (string, error) {
+	if !a.Configured() {
+		return "", cloud115.ErrNotConfigured
+	}
+	if a.dryRun || a.client.DryRun() {
+		return "dry-run-folder-" + strings.TrimSpace(name), nil
+	}
+	return a.client.CreateFolder(ctx, name, parentCID)
+}
+
 func (a *Cloud115LibraryAdapter) SupportsUpload() bool {
 	return false
 }
@@ -3333,6 +3344,20 @@ func (a *Cloud115PluginAdapter) SearchFolder(ctx context.Context, name, parentCI
 }
 
 func (a *Cloud115PluginAdapter) TransferShare(ctx context.Context, shareURL, passcode, targetCID string) (*plugins.Cloud115TransferResult, error) {
+	return a.TransferShareFiles(ctx, shareURL, passcode, targetCID, nil)
+}
+
+func (a *Cloud115PluginAdapter) GetShareSnap(ctx context.Context, req cloud115.ShareSnapRequest) (*cloud115.ShareSnapResult, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	if a.dryRun || a.client.DryRun() {
+		return nil, cloud115.ErrDryRun
+	}
+	return a.client.GetShareSnap(ctx, req)
+}
+
+func (a *Cloud115PluginAdapter) TransferShareFiles(ctx context.Context, shareURL, passcode, targetCID string, fileIDs []string) (*plugins.Cloud115TransferResult, error) {
 	if !a.Configured() {
 		return nil, cloud115.ErrNotConfigured
 	}
@@ -3344,11 +3369,12 @@ func (a *Cloud115PluginAdapter) TransferShare(ctx context.Context, shareURL, pas
 		}, nil
 	}
 	// Live transfer: POST /share/receive through the cloud115 gateway (share code +
-	// receive code parsed from the share URL, saved into targetCID).
+	// receive code parsed from the share URL, saved into targetCID, optionally filtered to fileIDs).
 	received, err := a.client.TransferShare(ctx, cloud115.TransferShareRequest{
 		ShareURL:    shareURL,
 		ReceiveCode: passcode,
 		TargetCID:   targetCID,
+		FileIDs:     fileIDs,
 	})
 	if err != nil {
 		return nil, err

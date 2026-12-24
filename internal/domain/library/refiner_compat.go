@@ -174,15 +174,27 @@ func (s *Service) handleRefinerScanStatus(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
+	cfg, cfgErr := s.GetRefinerConfig(r.Context())
+	if cfgErr != nil {
+		cfg = DefaultRefinerConfig()
+	}
+	autoSnap := s.AutoRescanStatusSnapshot()
+
 	data := map[string]any{
-		"is_scanning":     scanning,
-		"progress":        progress,
-		"scanned_count":   scanned,
-		"total_count":     total,
-		"elapsed_seconds": elapsed,
-		"total":           itemsResp.Total,
-		"upgradable":      itemsResp.Total,
-		"dry_run":         s.dryRun,
+		"is_scanning":                  scanning,
+		"progress":                     progress,
+		"scanned_count":                scanned,
+		"total_count":                  total,
+		"elapsed_seconds":              elapsed,
+		"total":                        itemsResp.Total,
+		"upgradable":                   itemsResp.Total,
+		"dry_run":                      s.dryRun,
+		"auto_rescan_on_ingest":        cfg.AutoRescanEnabled(),
+		"auto_rescan_debounce_sec":     cfg.AutoRescanDebounceSec,
+		"auto_rescan_min_interval_sec": cfg.AutoRescanMinIntervalSec,
+		"auto_rescan_pending":          autoSnap.Pending,
+		"last_auto_rescan_reason":      autoSnap.LastReason,
+		"last_auto_rescan_at":          autoSnap.LastAt,
 	}
 	if lastError != "" {
 		data["last_error"] = lastError
@@ -201,7 +213,13 @@ func (s *Service) handleRefinerScanStatus(w http.ResponseWriter, r *http.Request
 // cases that string as a warning). The scan runs detached from the request
 // with a bounded timeout.
 func (s *Service) handleRefinerScanStart(w http.ResponseWriter, r *http.Request) {
-	if s.emby == nil || !s.emby.Configured() {
+	var body struct {
+		ExcludedLibraries []string `json:"excluded_libraries"`
+	}
+	_ = decodeOptionalJSON(r, &body)
+
+	err := s.StartRefinerScan(body.ExcludedLibraries)
+	if errors.Is(err, ErrDependencyNotConfigured) {
 		// FE reads json.detail || json.message; mirror both plus error/code.
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"status": "error", "code": "emby_not_configured",
@@ -209,15 +227,7 @@ func (s *Service) handleRefinerScanStart(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	var body struct {
-		ExcludedLibraries []string `json:"excluded_libraries"`
-	}
-	_ = decodeOptionalJSON(r, &body)
-
-	st := &s.refinerScan
-	st.mu.Lock()
-	if st.scanning {
-		st.mu.Unlock()
+	if errors.Is(err, ErrScanInProgress) {
 		// FE special-cases 400 + message containing 进行中 as a warning toast.
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"status": "error", "code": "scan_in_progress",
@@ -225,34 +235,10 @@ func (s *Service) handleRefinerScanStart(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	st.scanning = true
-	st.startedAt = s.nowFn().UTC()
-	st.finishedAt = time.Time{}
-	st.scannedCount = 0
-	st.totalCount = 0
-	st.lastError = ""
-	st.mu.Unlock()
-
-	scanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	go func() {
-		defer cancel()
-		err := s.syncRefinerItemsFromEmbyEx(scanCtx, body.ExcludedLibraries, func(scanned, total int) {
-			st.mu.Lock()
-			st.scannedCount = scanned
-			st.totalCount = total
-			st.mu.Unlock()
-		})
-		st.mu.Lock()
-		st.scanning = false
-		st.finishedAt = s.nowFn().UTC()
-		if err != nil {
-			st.lastError = err.Error()
-			if s.logger != nil {
-				s.logger.WarnRateLimited(context.Background(), "refiner_scan", "refiner quality scan failed", "error", err.Error())
-			}
-		}
-		st.mu.Unlock()
-	}()
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",

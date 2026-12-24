@@ -903,13 +903,41 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 	if req.TMDBID > 0 && targetCID != "" && targetCID != "0" {
 		targetCID, _ = s.ResolveCloud115TMDBFolderCID(ctx, targetCID, req.Title, req.Year, req.TMDBID)
 	}
+	fileIDs := cleanShareFileIDs(req.FileIDs)
+	var matchedEpisodes []int
+	selector, hasSelector := s.cloud115.(Cloud115ShareSelector)
+	if len(fileIDs) == 0 && hasSelector && req.TargetSeason > 0 && len(req.TargetEpisodes) > 0 && !strings.EqualFold(strings.TrimSpace(req.MediaType), "movie") {
+		sel, selErr := SelectShareEpisodeFileIDs(ctx, selector, shareURL, strings.TrimSpace(req.Passcode), req.TargetSeason, req.TargetEpisodes)
+		if selErr != nil {
+			return nil, selErr
+		}
+		if sel != nil {
+			if sel.EmptyMatch {
+				return nil, ErrShareMissingTargetEpisodes
+			}
+			if len(sel.FileIDs) > 0 {
+				fileIDs = sel.FileIDs
+				matchedEpisodes = sel.MatchedEpisodes
+				if sel.NeedsSeasonFolder && targetCID != "" && targetCID != "0" {
+					if seasonCID, seasonName := s.lookupOrCreateCategoryFolder(ctx, targetCID, fmt.Sprintf("Season %d", req.TargetSeason)); seasonName != "" && seasonCID != "" {
+						targetCID = seasonCID
+					}
+				}
+			}
+		}
+	}
 	if err := s.throttle.Acquire(ctx); err != nil {
 		return nil, err
 	}
 	if req.DryRun != nil && !*req.DryRun && s.IsCloud115DryRun(ctx) {
 		ctx = cloud115.WithoutTransferNotification(ctx)
 	}
-	res, err := s.cloud115.TransferShare(ctx, shareURL, strings.TrimSpace(req.Passcode), targetCID)
+	var res *Cloud115TransferResult
+	if len(fileIDs) > 0 && hasSelector {
+		res, err = selector.TransferShareFiles(ctx, shareURL, strings.TrimSpace(req.Passcode), targetCID, fileIDs)
+	} else {
+		res, err = s.cloud115.TransferShare(ctx, shareURL, strings.TrimSpace(req.Passcode), targetCID)
+	}
 	if err != nil {
 		if isRateLimitErr(err) {
 			s.throttle.RecordRateLimit(0, err.Error())
@@ -926,7 +954,7 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 			strmRebuilt = true
 		}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"status":       "success",
 		"dry_run":      false,
 		"transferred":  true,
@@ -934,7 +962,34 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 		"result":       res,
 		"strm_rebuilt": strmRebuilt,
 		"executed_at":  nowStr,
-	}, nil
+	}
+	if len(fileIDs) > 0 {
+		out["selected_file_ids"] = fileIDs
+	}
+	if len(matchedEpisodes) > 0 {
+		out["matched_episodes"] = matchedEpisodes
+	}
+	return out, nil
+}
+
+func cleanShareFileIDs(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, id := range in {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; exists {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
 }
 
 // ---------------- helpers ----------------

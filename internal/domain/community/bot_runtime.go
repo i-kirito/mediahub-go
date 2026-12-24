@@ -29,6 +29,36 @@ func (s *Service) botUsers(ctx context.Context) ([]emby.User, error) {
 	return s.botEmby.GetUsers(ctx)
 }
 
+type ephemeralSessionAuth interface {
+	AuthenticateSession(ctx context.Context, username, password string) (*emby.AuthResult, error)
+	CleanupEphemeralSession(ctx context.Context, userID, accessToken string) error
+}
+
+// authenticateForTokenUse obtains a short-lived media-server session token for
+// token-gated operations (such as SetUserPasswordWithToken) and returns a
+// cleanup closure that MUST be deferred to revoke the session and remove the
+// ephemeral server device once the operation completes.
+func authenticateForTokenUse(
+	ctx context.Context,
+	client any,
+	fallback func(context.Context, string, string) (*emby.AuthResult, error),
+	username, password string,
+) (*emby.AuthResult, func(), error) {
+	if sc, ok := client.(ephemeralSessionAuth); ok {
+		res, err := sc.AuthenticateSession(ctx, username, password)
+		if err != nil || res == nil {
+			return res, func() {}, err
+		}
+		uid := strings.TrimSpace(res.User.ID)
+		tok := strings.TrimSpace(res.AccessToken)
+		return res, func() {
+			_ = sc.CleanupEphemeralSession(ctx, uid, tok)
+		}, nil
+	}
+	res, err := fallback(ctx, username, password)
+	return res, func() {}, err
+}
+
 // BotMediaServer is the narrow subset of the Emby/FBZ client needed by the
 // interactive Telegram bot runtime.
 type BotMediaServer interface {

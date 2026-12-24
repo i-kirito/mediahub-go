@@ -799,7 +799,7 @@ func (s *Service) searchAndTransferFBZ(ctx context.Context, cfg fbzSyncConfig, s
 						continue
 					}
 					isFreeHDHive := provider == resources.HDHive && resources.HDHiveCandidateFreeOrDirect(item)
-					confirmed, err := s.transferFBZCandidate(ctx, cfg, st, provider, item, attempts, run)
+					confirmed, err := s.transferFBZCandidate(ctx, cfg, st, provider, item, query.Season, query.Episodes, attempts, run)
 					if st.LocalStatus == "manual_required" {
 						return err
 					}
@@ -957,7 +957,7 @@ func (s *Service) handoffFBZToAutoDispatch(ctx context.Context, cfg fbzSyncConfi
 }
 
 func (s *Service) transferFBZCandidate(ctx context.Context, cfg fbzSyncConfig, st *fbzRequestState,
-	provider string, item map[string]any, attempts int, run *fbzSyncRun) (bool, error) {
+	provider string, item map[string]any, targetSeason int, targetEpisodes []int, attempts int, run *fbzSyncRun) (bool, error) {
 	ctx = cloud115.WithTransferSource(ctx, "fbz_request")
 	var transfer func() (map[string]any, error)
 	switch provider {
@@ -968,12 +968,22 @@ func (s *Service) transferFBZCandidate(ctx context.Context, cfg fbzSyncConfig, s
 		}
 	case resources.HDHive:
 		if s.fbzSync.transfer != nil && (s.fbzSync.hiveDryRun == nil || !s.fbzSync.hiveDryRun(ctx)) {
-			row := make(map[string]any, len(item)+1)
+			row := make(map[string]any, len(item)+5)
 			for k, v := range item {
 				row[k] = v
 			}
 			if st.Request.MediaType != "" {
 				row["media_type"] = st.Request.MediaType
+			}
+			if strings.EqualFold(st.Request.MediaType, "tv") && targetSeason > 0 && len(targetEpisodes) > 0 {
+				if st.Request.TMDBID > 0 && row["tmdb_id"] == nil {
+					row["tmdb_id"] = st.Request.TMDBID
+				}
+				if st.Request.Title != "" && row["media_title"] == nil {
+					row["media_title"] = st.Request.Title
+				}
+				row["target_season"] = targetSeason
+				row["target_episodes"] = slices.Clone(targetEpisodes)
 			}
 			transfer = func() (map[string]any, error) { return s.fbzSync.transfer(ctx, row) }
 		}

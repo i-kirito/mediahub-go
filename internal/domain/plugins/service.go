@@ -12,6 +12,7 @@ import (
 
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/aiying"
+	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/hhkan"
 	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/throttle"
@@ -199,6 +200,11 @@ type Service struct {
 	hdhiveAutoWG      sync.WaitGroup
 	hdhiveAutoLastDay string
 	hdhiveAutoRunning bool
+
+	cloud115RelayMu      sync.Mutex
+	cloud115RelayDigest  string
+	cloud115RelayClient  cloud115.RelayWorkerClient
+	cloud115RelayFactory func(cookie string) cloud115.RelayWorkerClient
 }
 
 // NewService constructs a plugins Service. Zero-argument NewService() works in memory with safe DryRun defaults.
@@ -430,9 +436,17 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 	if err != nil {
 		return PluginConfigView{}, err
 	}
+	if def.ID == "cloud115" {
+		if rawTimeout, exists := merged["relay_offline_poll_timeout_sec"]; exists && rawTimeout != nil {
+			merged["relay_offline_poll_timeout_sec"] = clampCloud115RelayPollTimeoutSec(rawTimeout)
+		}
+	}
 	saved, err := s.store.saveRawConfig(ctx, def.ID, merged, strings.TrimSpace(actor))
 	if err != nil {
 		return PluginConfigView{}, err
+	}
+	if def.ID == "cloud115" {
+		s.invalidateCloud115RelayClient()
 	}
 	if def.ID == "hdhive" {
 		s.clearHDHiveInsufficientPoints()

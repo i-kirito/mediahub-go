@@ -123,7 +123,7 @@ window.gapsQuickImport = function () {
                 await this.cancelMovieBatch(false);
             }
             if (q.busy || a.busy) {
-                this.showToast('info', '后台继续处理', '任务会继续执行；完成后自动更新 Emby 入库与缺集标记');
+                this.showToast('info', '后台继续处理', '任务会继续执行；完成后自动更新媒体库入库与缺集标记');
             }
         },
 

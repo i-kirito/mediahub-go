@@ -499,7 +499,8 @@ func (s *Service) completeBotPasswordChange(ctx context.Context, api BotTelegram
 		s.botReply(ctx, api, msg, "❌ 媒体服务器尚未配置。", nil)
 		return
 	}
-	auth, err := s.botEmby.AuthenticateByName(ctx, b.EmbyUsername, currentPwd)
+	auth, cleanupSession, err := authenticateForTokenUse(ctx, s.botEmby, s.botEmby.AuthenticateByName, b.EmbyUsername, currentPwd)
+	defer cleanupSession()
 	if err != nil || auth == nil || strings.TrimSpace(auth.User.ID) == "" {
 		s.botReply(ctx, api, msg, "❌ 当前密码错误，请检查后重试。", nil)
 		return

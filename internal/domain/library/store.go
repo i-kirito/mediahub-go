@@ -1649,10 +1649,21 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 			matched = append(matched, it)
 		}
 		sort.Slice(matched, func(i, j int) bool {
-			if q.SortDesc {
-				return matched[i].Score > matched[j].Score
+			ai := refinerItemIsAnomaly(matched[i])
+			aj := refinerItemIsAnomaly(matched[j])
+			if ai != aj {
+				return !ai
 			}
-			return matched[i].Score < matched[j].Score
+			if matched[i].Score != matched[j].Score {
+				if q.SortDesc {
+					return matched[i].Score > matched[j].Score
+				}
+				return matched[i].Score < matched[j].Score
+			}
+			if q.SortDesc {
+				return matched[i].ItemID > matched[j].ItemID
+			}
+			return matched[i].ItemID < matched[j].ItemID
 		})
 		total := len(matched)
 		if offset >= total {
@@ -1769,7 +1780,7 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 		       has_hdr, has_dovi, current_quality, target_quality, score,
 		       upgrade_candidate, status, updated_at
 		FROM refiner_items`+clause+`
-		ORDER BY score `+order+`, item_id `+order+`
+		ORDER BY CASE WHEN `+refinerAnomalySQL+` THEN 1 ELSE 0 END ASC, score `+order+`, item_id `+order+`
 		LIMIT ? OFFSET ?`, qArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query refiner_scan_items: %w", err)
