@@ -72,8 +72,12 @@ func (s *Service) initDeleteQueue() {
 // restorePendingDeletes reschedules rows persisted by a previous process instance.
 // Overdue rows are fired asynchronously with a small stagger to avoid Telegram rate limits.
 func (s *Service) restorePendingDeletes() {
+	queryDB := s.mediahub.Reader
+	if queryDB == nil {
+		queryDB = s.mediahub.Writer
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), deleteQueueTimeout)
-	rows, err := s.mediahub.Writer.QueryContext(ctx, `
+	rows, err := queryDB.QueryContext(ctx, `
 		SELECT chat_id, message_id, delete_at, attempts, created_at
 		FROM tg_pending_deletes
 		ORDER BY delete_at ASC
@@ -86,35 +90,41 @@ func (s *Service) restorePendingDeletes() {
 		return
 	}
 
-	now := s.nowFn().UTC()
-	overdue := 0
+	type restoredDelete struct {
+		chatID    string
+		messageID int64
+		deleteAt  int64
+		attempts  int64
+		createdAt int64
+	}
+	var pending []restoredDelete
 	for rows.Next() {
-		var (
-			chatID    string
-			messageID int64
-			deleteAt  int64
-			attempts  int64
-			createdAt int64
-		)
-		if err := rows.Scan(&chatID, &messageID, &deleteAt, &attempts, &createdAt); err != nil {
+		var item restoredDelete
+		if err := rows.Scan(&item.chatID, &item.messageID, &item.deleteAt, &item.attempts, &item.createdAt); err != nil {
 			if s.logger != nil {
 				s.logger.Warn("notify auto-delete queue restore scan failed", "error", err.Error())
 			}
 			continue
 		}
-		delAt := time.UnixMilli(deleteAt).UTC()
-		delay := delAt.Sub(now)
-		if delay < 0 {
-			delay = time.Duration(overdue) * overdueDeleteStagger
-			overdue++
-		}
-		s.schedulePendingDelete(chatID, messageID, delAt, time.UnixMilli(createdAt).UTC(), int(attempts), delay)
+		pending = append(pending, item)
 	}
 	if err := rows.Err(); err != nil && s.logger != nil {
 		s.logger.Warn("notify auto-delete queue restore iteration failed", "error", err.Error())
 	}
 	_ = rows.Close()
 	cancel()
+
+	now := s.nowFn().UTC()
+	overdue := 0
+	for _, item := range pending {
+		delAt := time.UnixMilli(item.deleteAt).UTC()
+		delay := delAt.Sub(now)
+		if delay < 0 {
+			delay = time.Duration(overdue) * overdueDeleteStagger
+			overdue++
+		}
+		s.schedulePendingDelete(item.chatID, item.messageID, delAt, time.UnixMilli(item.createdAt).UTC(), int(item.attempts), delay)
+	}
 }
 
 // persistPendingDelete upserts a scheduled delete so it survives process restarts.

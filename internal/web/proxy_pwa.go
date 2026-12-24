@@ -590,7 +590,7 @@ func (h *proxyPWAHandler) isAdminViewer(r *http.Request) bool {
 	if err != nil || p == nil {
 		return false
 	}
-	return p.IsAdmin() || strings.EqualFold(strings.TrimSpace(p.Role), "subadmin") || len(p.Permissions) > 0
+	return p.IsAdmin() || strings.EqualFold(strings.TrimSpace(p.Role), "sub_admin") || strings.EqualFold(strings.TrimSpace(p.Role), "subadmin") || len(p.Permissions) > 0
 }
 
 // handleLibraryOpen resolves an item ID (which may be an Episode UUID or a

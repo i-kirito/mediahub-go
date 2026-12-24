@@ -77,6 +77,10 @@
         return body;
     }
 
+    function escHtml(value) {
+        return String(value ?? '').replace(/[&<>'"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
+    }
+
     function syncConfigChips() {
         const enabledChip = document.getElementById('aiying-cfg-enabled-chip');
         const botChip = document.getElementById('aiying-cfg-bot-chip');
@@ -87,11 +91,11 @@
         }
         if (botChip) {
             const botName = (configForm?.elements?.bot_username?.value || 'ayclub_bot').replace(/^@/, '');
-            botChip.innerHTML = `<i class="fa-solid fa-robot"></i>@${botName}`;
+            botChip.innerHTML = `<i class="fa-solid fa-robot"></i>@${escHtml(botName)}`;
         }
         if (intervalChip) {
             const sec = configForm?.elements?.min_interval_seconds?.value || 5;
-            intervalChip.innerHTML = `<i class="fa-solid fa-clock"></i>间隔 ${sec}s`;
+            intervalChip.innerHTML = `<i class="fa-solid fa-clock"></i>间隔 ${escHtml(sec)}s`;
         }
     }
 
@@ -149,7 +153,7 @@
             const timeout = configForm?.elements?.timeout_seconds?.value || 45;
             const maxPages = configForm?.elements?.max_pages?.value || 3;
             const interval = configForm?.elements?.min_interval_seconds?.value || 5;
-            overviewParams.innerHTML = `目标机器人：<strong>@${botName}</strong> · 超时 ${timeout}s · 最多 ${maxPages} 页 · 间隔 ${interval}s`;
+            overviewParams.innerHTML = `目标机器人：<strong>@${escHtml(botName)}</strong> · 超时 ${escHtml(timeout)}s · 最多 ${escHtml(maxPages)} 页 · 间隔 ${escHtml(interval)}s`;
         }
         syncConfigChips();
     }

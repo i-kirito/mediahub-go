@@ -15,8 +15,11 @@ import (
 )
 
 var (
-	refinerSeasonDirRe = regexp.MustCompile(`(?i)(?:^|/)(?:season\s*(\d+)|s(\d{1,2})|第\s*(\d+)\s*季)(?:/|$)`)
-	refinerSeasonEpRe  = regexp.MustCompile(`(?i)\bS(\d{1,2})E\d{1,3}\b`)
+	refinerSeasonDirRe   = regexp.MustCompile(`(?i)(?:^|/)(?:season\s*(\d+)|s(\d{1,2})|第\s*(\d+)\s*季)(?:/|$)`)
+	refinerSeasonEpRe    = regexp.MustCompile(`(?i)\bS(\d{1,2})E\d{1,3}\b`)
+	refinerBraceTagRe    = regexp.MustCompile(`\{[^}]*\}`)
+	refinerParenYearRe   = regexp.MustCompile(`\(\d{4}\)`)
+	refinerBracketYearRe = regexp.MustCompile(`\[\d{4}\]`)
 )
 
 func parseSeasonNumberFromItem(it EmbyMediaItem, filePath string) int {
@@ -62,9 +65,9 @@ func extractSeriesTitleFromPath(filePath, fallback string) string {
 				continue
 			}
 			// Strip {tmdbid=...} and (2024) suffixes.
-			cleaned := regexp.MustCompile(`\{[^}]*\}`).ReplaceAllString(seg, "")
-			cleaned = regexp.MustCompile(`\(\d{4}\)`).ReplaceAllString(cleaned, "")
-			cleaned = regexp.MustCompile(`\[\d{4}\]`).ReplaceAllString(cleaned, "")
+			cleaned := refinerBraceTagRe.ReplaceAllString(seg, "")
+			cleaned = refinerParenYearRe.ReplaceAllString(cleaned, "")
+			cleaned = refinerBracketYearRe.ReplaceAllString(cleaned, "")
 			cleaned = strings.TrimSpace(cleaned)
 			if cleaned != "" {
 				return cleaned

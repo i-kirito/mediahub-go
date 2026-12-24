@@ -1,5 +1,6 @@
-FROM alpine:latest
-RUN addgroup -g 999 mediahub 2>/dev/null || true \
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata \
+    && addgroup -g 999 mediahub 2>/dev/null || true \
     && adduser -D -u 999 -G mediahub -h /app mediahub 2>/dev/null || true \
     && mkdir -p /app/config /app/data \
     && chown -R 999:999 /app

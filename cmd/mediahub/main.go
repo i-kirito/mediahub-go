@@ -479,7 +479,7 @@ func run() error {
 	// Warm the dashboard first-screen cache in the background; each aggregation is
 	// an upstream round-trip, so a cold start otherwise blocks the first visit.
 	go func() {
-		warmCtx, warmCancel := context.WithTimeout(context.Background(), 90*time.Second)
+		warmCtx, warmCancel := context.WithTimeout(ctx, 90*time.Second)
 		defer warmCancel()
 		analyticsSvc.WarmDashboard(warmCtx)
 	}()

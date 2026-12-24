@@ -192,6 +192,7 @@ func (s *Service) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		TOTPCode string `json:"totp_code,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeAuthJSON(w, http.StatusBadRequest, map[string]any{
@@ -202,23 +203,37 @@ func (s *Service) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.LoginPortal(r.Context(), req.Username, req.Password)
+	res, err := s.LoginPortalWithTOTP(r.Context(), req.Username, req.Password, req.TOTPCode)
 	if err != nil {
 		s.rateLimiter.RecordFailure(clientIP)
 		status := http.StatusUnauthorized
 		msg := "用户名或密码错误"
+		extra := map[string]any{}
 		switch {
 		case errors.Is(err, ErrUserDisabled):
 			status = http.StatusForbidden
 			msg = "您的账号已被禁用，如需启用请联系管理员"
+		case errors.Is(err, ErrTOTPRequired):
+			status = http.StatusForbidden
+			msg = "该账号已开启两步验证，请提供验证码或使用支持 2FA 的登录入口"
+			extra["error"] = "totp_required"
+			extra["totp_required"] = true
+		case errors.Is(err, ErrInvalidTOTP):
+			status = http.StatusUnauthorized
+			msg = "验证码错误或已过期"
+			extra["error"] = "invalid_totp"
 		case errors.Is(err, ErrEmbyUnavailable):
 			status = http.StatusServiceUnavailable
 			msg = "未配置媒体服务器"
 		}
-		writeAuthJSON(w, status, map[string]any{
+		payload := map[string]any{
 			"status":  "error",
 			"message": msg,
-		})
+		}
+		for k, v := range extra {
+			payload[k] = v
+		}
+		writeAuthJSON(w, status, payload)
 		return
 	}
 

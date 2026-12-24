@@ -309,7 +309,7 @@ type Service struct {
 	botMediaStyle    string
 	watchCancel      context.CancelFunc
 	botUserLocksMu   sync.Mutex
-	botUserLocks     map[string]*sync.Mutex
+	botUserLocks     map[string]*botUserLockEntry
 	botAnalytics     BotAnalyticsProvider
 	botCalendar      BotCalendarProvider
 	botProxyURL      string
@@ -321,7 +321,7 @@ type Service struct {
 	botWG            sync.WaitGroup
 	botReloadCh      chan struct{}
 	botStateMu       sync.Mutex
-	botStates        map[string]map[string]any
+	botStates        map[string]botStateEntry
 	botRestrictMu    sync.Mutex
 	botRestrictCache map[string]time.Time
 }

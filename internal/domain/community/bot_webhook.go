@@ -2,6 +2,7 @@ package community
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -26,18 +27,20 @@ func (s *Service) HandleBotWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expected := strings.TrimSpace(anyToString(cfg["webhook_token"]))
-	if expected != "" {
-		provided := strings.TrimSpace(r.Header.Get("X-Telegram-Bot-Api-Secret-Token"))
-		if provided == "" {
-			provided = strings.TrimSpace(r.Header.Get("X-Webhook-Token"))
-		}
-		if provided == "" {
-			provided = strings.TrimSpace(r.URL.Query().Get("token"))
-		}
-		if provided != expected {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
+	if expected == "" {
+		http.Error(w, "webhook token not configured", http.StatusServiceUnavailable)
+		return
+	}
+	provided := strings.TrimSpace(r.Header.Get("X-Telegram-Bot-Api-Secret-Token"))
+	if provided == "" {
+		provided = strings.TrimSpace(r.Header.Get("X-Webhook-Token"))
+	}
+	if provided == "" {
+		provided = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
 	}
 	if r.Body == nil {
 		http.Error(w, "empty body", http.StatusBadRequest)
@@ -65,6 +68,8 @@ func (s *Service) HandleBotWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	unlock := s.lockBotUser(botUpdateLockKey(update))
+	defer unlock()
 	s.processBotUpdate(ctx, api, cfg, update)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

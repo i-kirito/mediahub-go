@@ -47,6 +47,7 @@ var (
 	ErrLocalAuthDisabled  = errors.New("auth: local authentication is disabled")
 	ErrEmbyAuthDisabled   = errors.New("auth: emby authentication is disabled")
 	ErrUserDisabled       = errors.New("auth: user account is disabled")
+	ErrTOTPRequired       = errors.New("auth: totp verification required")
 	ErrInvalidTOTP        = errors.New("auth: invalid totp code")
 	ErrTOTPNotConfigured  = errors.New("auth: totp not configured")
 	ErrEmbyUnavailable    = errors.New("auth: emby authenticator not configured")
@@ -710,26 +711,34 @@ func (s *Service) CompleteTOTPLogin(ctx context.Context, pendingToken, code stri
 		source = "local"
 	}
 
-	sess, err := s.CreateSession(ctx, SessionData{
+	principal := &Principal{
 		UserID:     claims.Subject,
 		Username:   claims.Username,
 		Role:       role,
 		AuthSource: source,
-		TOTPPassed: true,
+	}
+	// Re-validate local_users status, role, and current permissions before minting
+	// a session so a disabled/deleted/demoted account cannot finish a pending 2FA login.
+	if err := s.syncLocalPrincipal(ctx, principal); err != nil {
+		return nil, err
+	}
+
+	sess, err := s.CreateSession(ctx, SessionData{
+		UserID:      principal.UserID,
+		Username:    principal.Username,
+		Role:        principal.Role,
+		AuthSource:  principal.AuthSource,
+		Permissions: principal.Permissions,
+		TOTPPassed:  true,
 	})
 	if err != nil {
 		return nil, err
 	}
+	principal.SessionID = sess.ID
 
 	return &LoginResult{
-		Session: sess,
-		Principal: &Principal{
-			UserID:     claims.Subject,
-			Username:   claims.Username,
-			Role:       role,
-			AuthSource: source,
-			SessionID:  sess.ID,
-		},
+		Session:   sess,
+		Principal: principal,
 	}, nil
 }
 
@@ -863,6 +872,12 @@ func (s *Service) LocalAuthStats(ctx context.Context) (localUsersCount int, hasL
 // LoginPortal authenticates a user for the community portal (/api/requests/auth),
 // preferring Emby credentials and falling back to local accounts when configured.
 func (s *Service) LoginPortal(ctx context.Context, username, password string) (*LoginResult, error) {
+	return s.LoginPortalWithTOTP(ctx, username, password, "")
+}
+
+// LoginPortalWithTOTP authenticates a portal user while enforcing TOTP 2FA if
+// enabled on the matched account, preventing 2FA bypass through /api/requests/auth.
+func (s *Service) LoginPortalWithTOTP(ctx context.Context, username, password, totpCode string) (*LoginResult, error) {
 	u := strings.TrimSpace(username)
 	if u == "" {
 		return nil, ErrInvalidCredentials
@@ -892,12 +907,29 @@ func (s *Service) LoginPortal(ctx context.Context, username, password string) (*
 		}
 		return nil, err
 	}
+
+	// Enforce TOTP 2FA if enabled on this account so /api/requests/auth cannot
+	// be abused to bypass 2FA and mint a privileged session cookie or JWT.
+	totpSecret, totpEnabled, tErr := s.getTOTPRecord(ctx, principal.UserID)
+	if tErr != nil {
+		return nil, tErr
+	}
+	if totpEnabled && totpSecret != "" {
+		if strings.TrimSpace(totpCode) == "" {
+			return nil, ErrTOTPRequired
+		}
+		if !VerifyTOTPCode(totpSecret, totpCode, s.now()) {
+			return nil, ErrInvalidTOTP
+		}
+	}
+
 	sess, err := s.CreateSession(ctx, SessionData{
 		UserID:      principal.UserID,
 		Username:    principal.Username,
 		Role:        principal.Role,
 		AuthSource:  principal.AuthSource,
 		Permissions: principal.Permissions,
+		TOTPPassed:  totpEnabled,
 	})
 	if err != nil {
 		return nil, err

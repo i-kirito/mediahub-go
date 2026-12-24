@@ -251,8 +251,10 @@ var (
 	mwCNSubRe    = regexp.MustCompile(`(?i)(?:cnsub|中字|中文字幕|简繁|中英|双字|内封中字|内嵌中字)`)
 	mwCNDubRe    = regexp.MustCompile(`(?i)(?:国配|国语|官配|普通话|国粤|国英|\bmandarin\b)`)
 	mwHKDubRe    = regexp.MustCompile(`(?i)(?:粤配|粤语|国粤|\bcantonese\b)`)
-	mwRepackRe   = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:repack|proper)(?:[\s._\-\]\)]|$)`)
+	mwRepackRe    = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:repack|proper)(?:[\s._\-\]\)]|$)`)
 	mwSpecialEdRe = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:imax|extended|unrated|director'?s[\s._-]*cut|dc|导剪|加长版?|未删减)(?:[\s._\-\]\)]|$)`)
+	mwYearTagRe   = regexp.MustCompile(`\((?:19|20)\d{2}\)`)
+	mwTokenSepRe  = regexp.MustCompile(`[\s._\-\[\]\(\)@+]+`)
 )
 
 var movieWashBlockedKeywords = []string{
@@ -350,7 +352,7 @@ func matchTierSReleaseGroup(fileName string) string {
 	tagPart := stem
 	if idx := strings.LastIndex(stem, " - "); idx >= 0 {
 		tagPart = stem[idx+3:]
-	} else if loc := regexp.MustCompile(`\((?:19|20)\d{2}\)`).FindStringIndex(stem); loc != nil && loc[1] < len(stem) {
+	} else if loc := mwYearTagRe.FindStringIndex(stem); loc != nil && loc[1] < len(stem) {
 		tagPart = stem[loc[1]:]
 	}
 
@@ -363,7 +365,7 @@ func matchTierSReleaseGroup(fileName string) string {
 	}
 
 	// Tokenize tagPart by delimiters and inspect candidate group tokens.
-	tokens := regexp.MustCompile(`[\s._\-\[\]\(\)@+]+`).Split(tagPart, -1)
+	tokens := mwTokenSepRe.Split(tagPart, -1)
 	for i := len(tokens) - 1; i >= 0; i-- {
 		tok := strings.TrimSpace(tokens[i])
 		if tok == "" {

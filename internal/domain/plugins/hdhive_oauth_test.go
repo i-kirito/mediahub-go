@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -276,5 +277,57 @@ func TestHDHiveRelayOAuthAutoDiscoveryCallbackAndRefresh(t *testing.T) {
 	fresh, err := svc.RefreshHDHiveDirectToken(ctx)
 	if err != nil || fresh != "relay-access-2" {
 		t.Fatalf("RefreshHDHiveDirectToken via relay: fresh=%q err=%v", fresh, err)
+	}
+}
+
+func TestConsumeHDHiveOAuthStateIsSingleUseUnderConcurrency(t *testing.T) {
+	mgr := openTestDB(t)
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithSecretKey([]byte("unit-test-hdhive-oauth-atomic-key")),
+	)
+	ctx := context.Background()
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	if _, err := svc.SavePluginConfig(ctx, "hdhive", map[string]any{
+		"account_source":   "direct",
+		"direct_client_id": "cid-atomic",
+		"direct_api_key":   "key-atomic",
+	}, "test"); err != nil {
+		t.Fatalf("SavePluginConfig: %v", err)
+	}
+
+	authRec := doJSONReq(t, svc.Routes(), http.MethodGet, "/api/plugins/hdhive/oauth/authorize", nil)
+	if authRec.Code != http.StatusOK {
+		t.Fatalf("authorize failed: %d %s", authRec.Code, authRec.Body.String())
+	}
+	var out map[string]any
+	_ = json.Unmarshal(authRec.Body.Bytes(), &out)
+	parsed, err := url.Parse(out["authorize_url"].(string))
+	if err != nil {
+		t.Fatalf("parse authorize_url: %v", err)
+	}
+	state := parsed.Query().Get("state")
+
+	const workers = 12
+	var successes atomic.Int32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := svc.consumeHDHiveOAuthState(ctx, state); err == nil {
+				successes.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got := successes.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 concurrent OAuth state consumption to succeed, got %d", got)
 	}
 }

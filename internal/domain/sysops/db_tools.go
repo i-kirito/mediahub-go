@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -298,7 +299,7 @@ func checkSQLiteQuickCheck(ctx context.Context, dbPath string) (string, error) {
 func (s *Service) ListBackups(_ context.Context) ([]DBBackupInfo, error) {
 	resolvedDir, err := s.resolveBackupRoot(false)
 	if err != nil {
-		if err == ErrNotFound || strings.Contains(err.Error(), "does not exist") {
+		if errors.Is(err, ErrNotFound) || strings.Contains(err.Error(), "does not exist") {
 			return []DBBackupInfo{}, nil
 		}
 		return nil, err

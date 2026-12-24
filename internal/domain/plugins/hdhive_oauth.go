@@ -58,6 +58,7 @@ func (s *Service) fetchHDHiveRelayInfo(ctx context.Context, cfg DirectHDHiveSett
 		if err != nil {
 			return "", "", err
 		}
+		defer client.CloseIdleConnections()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, relayURL+"/re0/info", nil)
 	if err != nil {
@@ -282,8 +283,14 @@ func (s *Service) consumeHDHiveOAuthState(ctx context.Context, state string) err
 		return nil
 	}
 
+	tx, err := s.compat.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("读取授权状态失败: %w", err)
+	}
+	defer tx.Rollback()
+
 	var expiresUnix float64
-	err := s.compat.reader.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT expires_at FROM hdhive_oauth_states WHERE state_hash = ?
 	`, stateHash).Scan(&expiresUnix)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -292,8 +299,17 @@ func (s *Service) consumeHDHiveOAuthState(ctx context.Context, state string) err
 	if err != nil {
 		return fmt.Errorf("读取授权状态失败: %w", err)
 	}
-	_, _ = s.compat.writer.ExecContext(ctx, `DELETE FROM hdhive_oauth_states WHERE state_hash = ?`, stateHash)
-	_, _ = s.compat.writer.ExecContext(ctx, `DELETE FROM hdhive_oauth_states WHERE expires_at < ?`, float64(now.Unix()))
+	res, err := tx.ExecContext(ctx, `DELETE FROM hdhive_oauth_states WHERE state_hash = ?`, stateHash)
+	if err != nil {
+		return fmt.Errorf("核销授权状态失败: %w", err)
+	}
+	if affected, _ := res.RowsAffected(); affected != 1 {
+		return errors.New("state 校验失败或已使用，请重新发起授权")
+	}
+	_, _ = tx.ExecContext(ctx, `DELETE FROM hdhive_oauth_states WHERE expires_at < ?`, float64(now.Unix()))
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("核销授权状态失败: %w", err)
+	}
 	if float64(now.Unix()) > expiresUnix {
 		return errors.New("授权链接已过期（10 分钟），请重新发起授权")
 	}
@@ -369,6 +385,7 @@ func (s *Service) hdhiveOAuthRequest(ctx context.Context, cfg DirectHDHiveSettin
 		if err != nil {
 			return hdhiveOAuthTokenResult{}, err
 		}
+		defer client.CloseIdleConnections()
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
