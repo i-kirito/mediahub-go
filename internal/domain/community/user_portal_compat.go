@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +52,7 @@ func (s *Service) mountPortalCompatRoutes(r chi.Router) {
 	r.Get("/api/user/bot/menu", s.handleMiniAppBotMenu)
 	r.Post("/api/user/bot/exec", s.handleMiniAppBotExec)
 	r.Post("/api/user/bot/guest", s.handleMiniAppBotGuest)
+	r.Get("/api/user/bot/fbz-public-stats", s.handleMiniAppBotFBZPublicStats)
 	r.Get("/api/user/bot/dashboard", s.handleMiniAppBotDashboard)
 	r.Get("/api/user/bot/history", s.handleMiniAppBotHistory)
 	r.Get("/api/user/bot/leaderboard", s.handleMiniAppBotLeaderboard)
@@ -1686,6 +1689,86 @@ func (s *Service) redeemCodeAtomicCompat(ctx context.Context, code, userID, user
 }
 
 // ---------------- Portal Ping ----------------
+
+const defaultFBZPublicStatsUpstreamURL = "http://127.0.0.1:1879/api/public/stats"
+
+var fbzPublicStatsUpstreamURL = defaultFBZPublicStatsUpstreamURL
+
+var fbzPublicStatsHTTPClient = &http.Client{
+	Timeout: 6 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+func resolveFBZPublicStatsUpstreamURL() string {
+	configured := strings.TrimSpace(fbzPublicStatsUpstreamURL)
+	if configured != defaultFBZPublicStatsUpstreamURL {
+		return configured
+	}
+	if envURL := strings.TrimSpace(os.Getenv("MH_FBZ_PUBLIC_STATS_URL")); envURL != "" {
+		return envURL
+	}
+	return configured
+}
+
+func writeFBZPublicStatsUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusBadGateway)
+	_, _ = w.Write([]byte(`{"error":"upstream_unavailable","message":"FBZ 实时统计暂不可用"}`))
+}
+
+func (s *Service) handleMiniAppBotFBZPublicStats(w http.ResponseWriter, r *http.Request) {
+	targetURL := resolveFBZPublicStatsUpstreamURL()
+	if targetURL == "" {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+	if strings.TrimSpace(r.URL.Query().Get("refresh")) == "1" {
+		if strings.Contains(targetURL, "?") {
+			targetURL += "&refresh=1"
+		} else {
+			targetURL += "?refresh=1"
+		}
+	}
+
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
+	if err != nil {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := fbzPublicStatsHTTPClient.Do(req)
+	if err != nil {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+	defer resp.Body.Close()
+
+	const maxStatsBodyBytes = 512 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStatsBodyBytes+1))
+	if err != nil || resp.StatusCode != http.StatusOK || len(body) > maxStatsBodyBytes {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil || parsed == nil {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+	if summary, ok := parsed["summary"]; !ok || summary == nil {
+		writeFBZPublicStatsUnavailable(w)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
 
 func (s *Service) handlePortalPing(w http.ResponseWriter, r *http.Request) {
 	var body struct {

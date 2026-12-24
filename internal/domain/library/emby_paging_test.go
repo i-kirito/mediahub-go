@@ -6,8 +6,11 @@ package library
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
+
+	"mediahub-go/internal/gateway/emby"
 )
 
 // pagingEmby is a ListItems fake that honours StartIndex/Limit like the real
@@ -95,7 +98,8 @@ func itoaLocal(v int) string {
 }
 
 func TestListAllEmbyItemsPagesThroughLargeLibrary(t *testing.T) {
-	emby := &pagingEmby{items: makeItems(2500, "m")}
+	total := embyScanPageSize*2 + embyScanPageSize/2
+	emby := &pagingEmby{items: makeItems(total, "m")}
 	svc := NewService(WithEmbyClient(emby))
 	items, err := svc.listAllEmbyItems(context.Background(), EmbyItemQuery{
 		IncludeTypes: []string{"Movie"},
@@ -104,10 +108,10 @@ func TestListAllEmbyItemsPagesThroughLargeLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listAllEmbyItems: %v", err)
 	}
-	if len(items) != 2500 {
-		t.Fatalf("expected all 2500 items, got %d", len(items))
+	if len(items) != total {
+		t.Fatalf("expected all %d items, got %d", total, len(items))
 	}
-	// 2500 items => pages of 1000/1000/500 => 3 requests, last one short.
+	// 2.5 pages => 3 requests, last one short.
 	if got := emby.pageCount(); got != 3 {
 		t.Fatalf("expected 3 page requests, got %d", got)
 	}
@@ -117,7 +121,7 @@ func TestListAllEmbyItemsPagesThroughLargeLibrary(t *testing.T) {
 	// StartIndex must advance by full pages.
 	emby.mu.Lock()
 	defer emby.mu.Unlock()
-	if emby.requests[0].StartIndex != 0 || emby.requests[1].StartIndex != 1000 || emby.requests[2].StartIndex != 2000 {
+	if emby.requests[0].StartIndex != 0 || emby.requests[1].StartIndex != embyScanPageSize || emby.requests[2].StartIndex != embyScanPageSize*2 {
 		t.Fatalf("unexpected StartIndex sequence: %d/%d/%d",
 			emby.requests[0].StartIndex, emby.requests[1].StartIndex, emby.requests[2].StartIndex)
 	}
@@ -150,10 +154,11 @@ func TestListAllEmbyItemsFailsLoudlyBeyondCap(t *testing.T) {
 }
 
 func TestDedupeScanSeesItemsBeyondDefaultCap(t *testing.T) {
-	// 1500 items: prove the dedupe scan consumes every page instead of
+	// 1.5 pages: prove the dedupe scan consumes every page instead of
 	// stopping at Emby's default single-page cap.
+	total := embyScanPageSize + embyScanPageSize/2
 	mgr := openTestDB(t)
-	emby := &pagingEmby{items: makeItems(1500, "m")}
+	emby := &pagingEmby{items: makeItems(total, "m")}
 	svc := NewService(
 		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
 		WithEmbyClient(emby),
@@ -165,11 +170,11 @@ func TestDedupeScanSeesItemsBeyondDefaultCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanDedupe: %v", err)
 	}
-	if res.TotalItemsScanned != 1500 {
-		t.Fatalf("expected dedupe scan to see all 1500 items, got %d (pages=%d)", res.TotalItemsScanned, emby.pageCount())
+	if res.TotalItemsScanned != total {
+		t.Fatalf("expected dedupe scan to see all %d items, got %d (pages=%d)", total, res.TotalItemsScanned, emby.pageCount())
 	}
 	if got := emby.pageCount(); got != 2 {
-		t.Fatalf("expected 2 page requests for 1500 items, got %d", got)
+		t.Fatalf("expected 2 page requests for %d items, got %d", total, got)
 	}
 }
 
@@ -273,16 +278,17 @@ func (f *libPagingEmby) requestCount() int {
 
 func TestRefinerSyncPerLibraryPagingAndExclusion(t *testing.T) {
 	mgr := openTestDB(t)
-	// Two libraries: 2500 items each. One excluded by name => only the other
-	// is fetched, in 3 pages of 1000/1000/500.
+	// Two libraries: 2.5 pages each. One excluded by name => only the other
+	// is fetched, in 3 pages.
+	total := embyScanPageSize*2 + embyScanPageSize/2
 	emby := &libPagingEmby{
 		libraries: []EmbyLibrary{
 			{ID: "lib-keep", Name: "Movies", CollectionType: "movies"},
 			{ID: "lib-skip", Name: "Excluded", CollectionType: "movies"},
 		},
 		byLib: map[string][]EmbyMediaItem{
-			"lib-keep": makeItems(2500, "k"),
-			"lib-skip": makeItems(2500, "s"),
+			"lib-keep": makeItems(total, "k"),
+			"lib-skip": makeItems(total, "s"),
 		},
 	}
 	svc := NewService(
@@ -319,21 +325,22 @@ func TestRefinerSyncPerLibraryPagingAndExclusion(t *testing.T) {
 	if rows.Next() {
 		_ = rows.Scan(&n)
 	}
-	if n != 2500 {
-		t.Fatalf("expected 2500 stored refiner items, got %d", n)
+	if n != total {
+		t.Fatalf("expected %d stored refiner items, got %d", total, n)
 	}
 }
 
 func TestDedupeScanPerLibraryFilterAndPaging(t *testing.T) {
 	mgr := openTestDB(t)
+	totalA := embyScanPageSize + embyScanPageSize/2
 	emby := &libPagingEmby{
 		libraries: []EmbyLibrary{
 			{ID: "lib-a", Name: "A", CollectionType: "movies"},
 			{ID: "lib-b", Name: "B", CollectionType: "movies"},
 		},
 		byLib: map[string][]EmbyMediaItem{
-			"lib-a": makeItems(1500, "a"),
-			"lib-b": makeItems(800, "b"),
+			"lib-a": makeItems(totalA, "a"),
+			"lib-b": makeItems(embyScanPageSize, "b"),
 		},
 	}
 	svc := NewService(
@@ -343,13 +350,13 @@ func TestDedupeScanPerLibraryFilterAndPaging(t *testing.T) {
 	if err := svc.EnsureSchema(context.Background()); err != nil {
 		t.Fatalf("EnsureSchema: %v", err)
 	}
-	// Library filter limits the scan to lib-a (2 pages: 1000 + 500).
+	// Library filter limits the scan to lib-a (2 pages).
 	res, err := svc.ScanDedupe(context.Background(), DedupeScanRequest{LibraryIDs: []string{"lib-a"}})
 	if err != nil {
 		t.Fatalf("ScanDedupe: %v", err)
 	}
-	if res.TotalItemsScanned != 1500 {
-		t.Fatalf("expected 1500 scanned items from lib-a, got %d", res.TotalItemsScanned)
+	if res.TotalItemsScanned != totalA {
+		t.Fatalf("expected %d scanned items from lib-a, got %d", totalA, res.TotalItemsScanned)
 	}
 	if got := emby.requestCount(); got != 2 {
 		t.Fatalf("expected 2 paged requests for lib-a, got %d", got)
@@ -360,5 +367,143 @@ func TestDedupeScanPerLibraryFilterAndPaging(t *testing.T) {
 		if q.ParentID != "lib-a" {
 			t.Fatalf("non-selected library queried: %+v", q)
 		}
+	}
+}
+
+// adaptivePagedEmby implements EmbyPagedClient and simulates dense pages whose
+// JSON payload exceeds the HTTP body cap when Limit > maxSafeLimit.
+type adaptivePagedEmby struct {
+	mu           sync.Mutex
+	items        []EmbyMediaItem
+	maxSafeLimit int
+	denseStart   int
+	requests     []EmbyItemQuery
+}
+
+func (f *adaptivePagedEmby) Configured() bool          { return true }
+func (f *adaptivePagedEmby) Ping(context.Context) error { return nil }
+func (f *adaptivePagedEmby) GetVirtualFolders(context.Context) ([]EmbyLibrary, error) {
+	return nil, nil
+}
+func (f *adaptivePagedEmby) ListItems(ctx context.Context, q EmbyItemQuery) ([]EmbyMediaItem, error) {
+	items, _, err := f.ListItemsPage(ctx, q)
+	return items, err
+}
+func (f *adaptivePagedEmby) ListItemsPage(_ context.Context, q EmbyItemQuery) ([]EmbyMediaItem, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, q)
+	if f.maxSafeLimit > 0 && q.StartIndex >= f.denseStart && q.Limit > f.maxSafeLimit {
+		return nil, 0, emby.ErrResponseBodyTooLarge
+	}
+	start := q.StartIndex
+	if start < 0 {
+		start = 0
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = len(f.items)
+	}
+	if start >= len(f.items) {
+		return []EmbyMediaItem{}, len(f.items), nil
+	}
+	end := start + limit
+	if end > len(f.items) {
+		end = len(f.items)
+	}
+	out := make([]EmbyMediaItem, end-start)
+	copy(out, f.items[start:end])
+	return out, len(f.items), nil
+}
+func (f *adaptivePagedEmby) GetItemDetail(context.Context, string) (*EmbyMediaItem, error) {
+	return nil, ErrNotFound
+}
+func (f *adaptivePagedEmby) RefreshItem(context.Context, string) error { return nil }
+
+func TestForEachEmbyItemPageStopsOnTotalRecordCount(t *testing.T) {
+	// Exact multiple of embyScanPageSize with EmbyPagedClient: stops on
+	// TotalRecordCount without issuing a wasted trailing empty request.
+	total := embyScanPageSize * 2
+	client := &adaptivePagedEmby{items: makeItems(total, "t")}
+	svc := NewService(WithEmbyClient(client))
+	items, err := svc.listAllEmbyItems(context.Background(), EmbyItemQuery{IncludeTypes: []string{"Movie"}, Recursive: true})
+	if err != nil {
+		t.Fatalf("listAllEmbyItems: %v", err)
+	}
+	if len(items) != total {
+		t.Fatalf("got %d items, want %d", len(items), total)
+	}
+	if len(client.requests) != 2 {
+		t.Fatalf("expected 2 requests (stopped via TotalRecordCount), got %d", len(client.requests))
+	}
+}
+
+func TestRefinerSyncAdaptivePageHalvingOnBodyTooLarge(t *testing.T) {
+	mgr := openTestDB(t)
+	total := embyScanPageSize*2 + 120
+	client := &adaptivePagedEmby{
+		items:        makeItems(total, "eu"),
+		denseStart:   embyScanPageSize,
+		maxSafeLimit: 250,
+	}
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithEmbyClient(client),
+	)
+	if err := svc.EnsureSchema(context.Background()); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	if err := svc.syncRefinerItemsFromEmby(context.Background()); err != nil {
+		t.Fatalf("syncRefinerItemsFromEmby should recover via adaptive halving: %v", err)
+	}
+	var stored int
+	if err := mgr.MediaHub.Reader.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM refiner_items`).Scan(&stored); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if stored != total {
+		t.Fatalf("expected all %d items stored after adaptive halving, got %d", total, stored)
+	}
+	// Verify StartIndex=embyScanPageSize failed at 500 and retried at 250.
+	sawRetry := false
+	for i := 1; i < len(client.requests); i++ {
+		prev, cur := client.requests[i-1], client.requests[i]
+		if prev.StartIndex == embyScanPageSize && cur.StartIndex == embyScanPageSize && cur.Limit < prev.Limit {
+			sawRetry = true
+			break
+		}
+	}
+	if !sawRetry {
+		t.Fatalf("expected adaptive retry with smaller Limit at StartIndex=%d; requests=%+v", embyScanPageSize, client.requests)
+	}
+}
+
+func TestForEachEmbyItemPagePropagatesBodyTooLargeAtFloor(t *testing.T) {
+	client := &adaptivePagedEmby{
+		items:        makeItems(100, "huge"),
+		denseStart:   0,
+		maxSafeLimit: 1, // even minEmbyScanPageSize exceeds cap
+	}
+	svc := NewService(WithEmbyClient(client))
+	_, err := svc.listAllEmbyItems(context.Background(), EmbyItemQuery{IncludeTypes: []string{"Movie"}})
+	if !errors.Is(err, emby.ErrResponseBodyTooLarge) {
+		t.Fatalf("expected ErrResponseBodyTooLarge at page-size floor, got %v", err)
+	}
+}
+
+func TestForEachEmbyItemPageContextCanceledAndFloorCapacity(t *testing.T) {
+	if maxEmbyScanRequests < maxEmbyScanItems/minEmbyScanPageSize {
+		t.Fatalf("maxEmbyScanRequests (%d) must cover maxEmbyScanItems/minEmbyScanPageSize (%d)",
+			maxEmbyScanRequests, maxEmbyScanItems/minEmbyScanPageSize)
+	}
+	client := &adaptivePagedEmby{items: makeItems(100, "c")}
+	svc := NewService(WithEmbyClient(client))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := svc.listAllEmbyItems(ctx, EmbyItemQuery{IncludeTypes: []string{"Movie"}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if len(client.requests) != 0 {
+		t.Fatalf("expected 0 requests when context is already canceled, got %d", len(client.requests))
 	}
 }

@@ -18,18 +18,27 @@ import (
 )
 
 const (
-	offlineTaskListsPath        = "/web/lixian/?ct=lixian&ac=task_lists"
-	shareSendPath               = "/share/send"
-	shareUpdatePath             = "/share/updateshare"
-	defaultRelayTempDir         = "/临时离线中转"
-	defaultRelayPollTimeout     = 90 * time.Second
-	defaultRelayPollInterval    = 3 * time.Second
-	defaultRelaySettleWait      = 1500 * time.Millisecond
-	defaultRelayShareSettleWait = 3 * time.Second
-	errnoShareSnapshotPending   = 4100021
-	relayPendingMessage         = "中转小号离线下载进行中，暂未完成，未清理临时目录"
-	relaySuccessMessage         = "主号离线配额不足，已通过备用中转小号完成离线并转存至主号目标目录"
+	offlineTaskListsPath              = "/web/lixian/?ct=lixian&ac=task_lists"
+	shareSendPath                     = "/share/send"
+	shareUpdatePath                   = "/share/updateshare"
+	defaultRelayTempDir               = "/临时离线中转"
+	defaultRelayPollTimeout           = 90 * time.Second
+	defaultRelayPollInterval          = 3 * time.Second
+	defaultRelaySettleWait            = 1500 * time.Millisecond
+	defaultRelayShareSettleWait       = 3 * time.Second
+	defaultRelayReceiveVerifyInterval = 3 * time.Second
+	defaultRelayReceiveVerifyTimeout  = 45 * time.Second
+	relayReceiveVerifyListLimit       = 1150
+	errnoShareSnapshotPending         = 4100021
+	relayPendingMessage               = "中转小号离线下载进行中，暂未完成，未清理临时目录"
+	relaySuccessMessage               = "主号离线配额不足，已通过备用中转小号完成离线并转存至主号目标目录"
 )
+
+// ErrRelayReceiveUnverified indicates primary /share/receive returned HTTP 200
+// asynchronously, but no new entries materialized in primaryTargetCID before
+// the verification timeout elapsed. The share link and relay temp folder are
+// preserved so 115's async copy is never aborted prematurely.
+var ErrRelayReceiveUnverified = errors.New("cloud115 relay: relay_receive_unverified")
 
 var defaultReceiveSnapshotRetryDelays = []time.Duration{
 	3 * time.Second,
@@ -51,6 +60,7 @@ var (
 type RelayPrimaryClient interface {
 	Configured() bool
 	DryRun() bool
+	ListFiles(ctx context.Context, cid string, limit int) ([]FileEntry, error)
 	TransferShare(ctx context.Context, req TransferShareRequest) (*TransferShareResult, error)
 }
 
@@ -85,6 +95,8 @@ type RelayOfflineRequest struct {
 	SettleDelay                time.Duration   // Optional delay before retrying empty taskFolder listing (defaults to 1.5s when zero; <0 disables).
 	ShareSettleDelay           time.Duration   // Optional delay right after CreateShareLink before primary ReceiveShare (defaults to 3s when zero; <0 disables).
 	ReceiveSnapshotRetryDelays []time.Duration // Optional backoff delays for transient errno=4100021 retries (defaults to 3s, 5s, 8s, 10s, 15s, 15s).
+	ReceiveVerifyInterval      time.Duration   // Optional poll interval to confirm copied entries materialized in PrimaryTargetCID (defaults to 3s when zero; <0 disables).
+	ReceiveVerifyTimeout       time.Duration   // Optional max wait for entries to materialize in PrimaryTargetCID after ReceiveShare (defaults to 45s when zero).
 	DryRun                     bool
 	NowFunc                    func() time.Time
 	Logger                     *logx.Logger
@@ -760,6 +772,7 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 	}
 
 	shareIDs := make([]string, 0, len(entries))
+	expectedNames := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		id := strings.TrimSpace(entry.FileID)
 		if id == "" {
@@ -767,10 +780,16 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		}
 		if id != "" && id != "0" {
 			shareIDs = append(shareIDs, id)
+			if n := strings.TrimSpace(entry.Name); n != "" {
+				expectedNames = append(expectedNames, n)
+			}
 		}
 	}
 	if len(shareIDs) == 0 {
 		shareIDs = []string{taskFolderCID}
+		if taskFolderName != "" {
+			expectedNames = []string{taskFolderName}
+		}
 	}
 
 	// 6. Create temporary encrypted share link on relay client.
@@ -782,8 +801,11 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		return nil, errors.New("cloud115 relay: create temporary share returned empty share_code")
 	}
 
-	// 7. Always revoke temporary share link on exit once created.
+	// 7. Always revoke temporary share link on exit once created, UNLESS primary
+	// ReceiveShare succeeded asynchronously and materialization could not be confirmed
+	// before timeout (in which case revoking would abort 115's in-flight async copy).
 	shareRevoked := false
+	keepShareOnExit := false
 	revokeShare := func() {
 		if shareRevoked {
 			return
@@ -795,7 +817,11 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 			req.Logger.Warn("cloud115 relay: revoke temporary share failed", "share_code", share.ShareCode, "error", cErr.Error())
 		}
 	}
-	defer revokeShare()
+	defer func() {
+		if !keepShareOnExit {
+			revokeShare()
+		}
+	}()
 
 	// Give 115 a brief settle window after /share/send to generate the share file snapshot
 	// before the primary account calls /share/receive.
@@ -807,6 +833,26 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		if err := waitWithContext(ctx, shareSettle); err != nil {
 			return nil, fmt.Errorf("cloud115 relay: wait share snapshot settle: %w", err)
 		}
+	}
+
+	verifyInterval := req.ReceiveVerifyInterval
+	if verifyInterval == 0 {
+		verifyInterval = defaultRelayReceiveVerifyInterval
+	}
+	verifyTimeout := req.ReceiveVerifyTimeout
+	if verifyTimeout <= 0 {
+		verifyTimeout = defaultRelayReceiveVerifyTimeout
+	}
+
+	// 7b. Pre-receive snapshot of primaryTargetCID so we can verify 115's
+	// asynchronous /share/receive copy has materialized before cleanup.
+	var (
+		preCount   int
+		preKeys    map[string]struct{}
+		preSnapErr error
+	)
+	if verifyInterval > 0 {
+		preCount, preKeys, preSnapErr = snapshotPrimaryTargetEntries(ctx, req.PrimaryClient, primaryTargetCID)
 	}
 
 	// 8. Receive temporary share into primary account's primaryTargetCID with bounded retry
@@ -845,7 +891,41 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		return nil, errors.New("cloud115 relay: primary receive share not confirmed")
 	}
 
-	// 9. ONLY AFTER primary ReceiveShare succeeded: revoke share & delete relay temp task folder.
+	// 8b. 115 POST /share/receive completes asynchronously after returning HTTP 200.
+	// Poll primaryTargetCID until at least one new entry materializes BEFORE revoking
+	// the share link or deleting the relay temp folder, otherwise 115 aborts the copy
+	// and leaves an empty folder on the primary account.
+	if verifyInterval > 0 {
+		if preSnapErr != nil {
+			keepShareOnExit = true
+			if req.Logger != nil {
+				req.Logger.Warn("cloud115 relay: pre-receive snapshot failed; preserving share and relay temp folder to avoid false-positive cleanup",
+					"target_cid", primaryTargetCID,
+					"error", preSnapErr.Error(),
+				)
+			}
+			return nil, fmt.Errorf("%w: target_cid=%s pre-receive snapshot failed (%v); share and relay temp folder preserved", ErrRelayReceiveUnverified, primaryTargetCID, preSnapErr)
+		}
+		verified, vErr := waitPrimaryReceiveMaterialized(ctx, req.PrimaryClient, primaryTargetCID, preCount, preKeys, expectedNames, verifyInterval, verifyTimeout)
+		if !verified {
+			keepShareOnExit = true
+			if req.Logger != nil {
+				req.Logger.Warn("cloud115 relay: primary receive not yet materialized before timeout; preserving share and relay temp folder",
+					"target_cid", primaryTargetCID,
+					"pre_count", preCount,
+					"timeout", verifyTimeout.String(),
+					"error", errStringOrEmpty(vErr),
+				)
+			}
+			if vErr != nil {
+				return nil, fmt.Errorf("%w: target_cid=%s verify interrupted (%v); share and relay temp folder preserved", ErrRelayReceiveUnverified, primaryTargetCID, vErr)
+			}
+			return nil, fmt.Errorf("%w: target_cid=%s remained without new entries after %s; share and relay temp folder preserved", ErrRelayReceiveUnverified, primaryTargetCID, verifyTimeout)
+		}
+	}
+
+	// 9. ONLY AFTER files are confirmed materialized in primaryTargetCID:
+	// revoke temporary share & delete relay temp task folder.
 	revokeShare()
 	deleteRelayTempFolder("relay_completed")
 
@@ -859,4 +939,139 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		TargetCID: primaryTargetCID,
 		Message:   relaySuccessMessage,
 	}, nil
+}
+
+func relayEntrySnapshotKey(e FileEntry) string {
+	if id := strings.TrimSpace(e.FileID); id != "" && id != "0" {
+		return "fid:" + id
+	}
+	if cid := strings.TrimSpace(e.CID); cid != "" && cid != "0" {
+		return "cid:" + cid
+	}
+	if name := strings.ToLower(strings.TrimSpace(e.Name)); name != "" {
+		return "name:" + name
+	}
+	return ""
+}
+
+func snapshotPrimaryTargetEntries(ctx context.Context, client RelayPrimaryClient, targetCID string) (int, map[string]struct{}, error) {
+	keys := make(map[string]struct{})
+	if client == nil || !client.Configured() {
+		return 0, keys, ErrNotConfigured
+	}
+	entries, err := client.ListFiles(ctx, targetCID, relayReceiveVerifyListLimit)
+	if err != nil && ctx.Err() == nil {
+		// One immediate retry for transient primary /files hiccups.
+		entries, err = client.ListFiles(ctx, targetCID, relayReceiveVerifyListLimit)
+	}
+	if err != nil {
+		return 0, keys, err
+	}
+	for _, e := range entries {
+		if k := relayEntrySnapshotKey(e); k != "" {
+			keys[k] = struct{}{}
+		}
+	}
+	return len(entries), keys, nil
+}
+
+var relayCollisionSuffixRe = regexp.MustCompile(`^\(\d+\)$|^_\d+$`)
+
+func splitRelayEntryStemExt(name string) (string, string) {
+	if idx := strings.LastIndexByte(name, '.'); idx > 0 && idx < len(name)-1 {
+		return name[:idx], name[idx:]
+	}
+	return name, ""
+}
+
+func matchesExpectedRelayEntryName(actual string, expectedNames []string) bool {
+	act := strings.ToLower(strings.TrimSpace(actual))
+	if act == "" {
+		return false
+	}
+	if len(expectedNames) == 0 {
+		return true
+	}
+	actStem, actExt := splitRelayEntryStemExt(act)
+	for _, rawExp := range expectedNames {
+		exp := strings.ToLower(strings.TrimSpace(rawExp))
+		if exp == "" {
+			continue
+		}
+		if act == exp {
+			return true
+		}
+		expStem, expExt := splitRelayEntryStemExt(exp)
+		if actExt == expExt && expStem != "" && strings.HasPrefix(actStem, expStem) {
+			suffix := strings.TrimSpace(actStem[len(expStem):])
+			if relayCollisionSuffixRe.MatchString(suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasMaterializedPrimaryEntry(entries []FileEntry, preCount int, preKeys map[string]struct{}, expectedNames []string) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	// When pre-snapshot hit the single-page ceiling, an external deletion/move in
+	// primaryTargetCID can shift a pre-existing tail entry into view. Require
+	// expected shared name (or 115 duplicate suffix) to avoid premature cleanup.
+	preTruncated := preCount >= relayReceiveVerifyListLimit
+	for _, e := range entries {
+		k := relayEntrySnapshotKey(e)
+		if k == "" {
+			continue
+		}
+		if _, existed := preKeys[k]; existed {
+			continue
+		}
+		if preTruncated && !matchesExpectedRelayEntryName(e.Name, expectedNames) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func waitPrimaryReceiveMaterialized(
+	ctx context.Context,
+	client RelayPrimaryClient,
+	targetCID string,
+	preCount int,
+	preKeys map[string]struct{},
+	expectedNames []string,
+	interval time.Duration,
+	timeout time.Duration,
+) (bool, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		entries, err := client.ListFiles(ctx, targetCID, relayReceiveVerifyListLimit)
+		if err == nil && hasMaterializedPrimaryEntry(entries, preCount, preKeys, expectedNames) {
+			return true, nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false, nil
+		}
+		wait := interval
+		if remaining < wait {
+			wait = remaining
+		}
+		if wErr := waitWithContext(ctx, wait); wErr != nil {
+			return false, wErr
+		}
+	}
+}
+
+func errStringOrEmpty(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

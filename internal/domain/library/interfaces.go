@@ -81,6 +81,12 @@ type EmbyClient interface {
 	RefreshItem(ctx context.Context, itemID string) error
 }
 
+// EmbyPagedClient is an optional capability implemented by Emby clients that
+// return TotalRecordCount alongside each page of items.
+type EmbyPagedClient interface {
+	ListItemsPage(ctx context.Context, query EmbyItemQuery) (items []EmbyMediaItem, totalRecordCount int, err error)
+}
+
 // TMDBSeasonSummary summarizes a season in TMDB series metadata.
 type TMDBSeasonSummary struct {
 	SeasonNumber int    `json:"season_number"`

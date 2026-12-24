@@ -8,7 +8,8 @@ package library
 // ~209k items / ~150MB of raw JSON — far beyond the 256MB container budget if
 // accumulated. The helpers below therefore:
 //
-//   - page with a large page size (1000 — no N+1 small pages),
+//   - page with a bounded page size (500, adaptively halved down to 25 if a
+//     single dense page exceeds the 16 MiB body cap — no N+1 small pages),
 //   - hand each page to a callback so callers convert raw items (heavy
 //     MediaStreams/MediaSources payloads) into compact domain structs and drop
 //     the raw page immediately,
@@ -19,47 +20,122 @@ package library
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+
+	"mediahub-go/internal/gateway/emby"
 )
 
 const (
 	// embyScanPageSize is the per-request page size for full-library scans.
-	embyScanPageSize = 1000
+	// Kept at 500 (down from 1000) so metadata-dense libraries (e.g. multi-sub
+	// TV episodes returning ~15–23 KB/item with duplicated MediaSources +
+	// MediaStreams) stay comfortably under the 16 MiB Emby client body cap.
+	embyScanPageSize = 500
 
-	// maxEmbyScanPages bounds each paging loop (100 × 1000 = 100k items per
-	// query). Production's largest single library (国产剧, 69,370) fits with
-	// headroom; exceeding it fails the scan instead of truncating silently.
-	maxEmbyScanPages = 100
+	// minEmbyScanPageSize is the adaptive halving floor if an unusually dense
+	// page still exceeds the Emby client's per-response body cap.
+	minEmbyScanPageSize = 25
+
+	// maxEmbyScanPages bounds each paging loop at the nominal page size
+	// (400 × 500 = 200k items per query). Production's largest single library
+	// (国产剧, ~66k–69k) fits with 3× headroom; exceeding it fails loudly
+	// instead of silently truncating.
+	maxEmbyScanPages = 400
+
+	// maxEmbyScanItems is the hard per-query item ceiling.
+	maxEmbyScanItems = maxEmbyScanPages * embyScanPageSize
+
+	// maxEmbyScanRequests is the hard safety bound on total HTTP requests per
+	// query (including adaptive page-size retries) to prevent infinite loops on
+	// malformed server responses. Sized to cover maxEmbyScanItems even if
+	// adaptive halving drops to minEmbyScanPageSize (200k / 25 = 8000 + headroom).
+	maxEmbyScanRequests = (maxEmbyScanItems / minEmbyScanPageSize) + 64
 )
+
+func isEmbyResponseBodyTooLarge(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, emby.ErrResponseBodyTooLarge) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "response body too large")
+}
 
 // forEachEmbyItemPage pages through every item matching q and hands each page
 // to fn immediately. Raw pages are the caller's to transform and discard; this
 // keeps peak memory at one page plus whatever compact domain structs the
-// caller accumulates.
+// caller accumulates. If any page triggers emby.ErrResponseBodyTooLarge, the
+// page size is adaptively halved (down to minEmbyScanPageSize) and retried at
+// the same StartIndex.
 func (s *Service) forEachEmbyItemPage(ctx context.Context, q EmbyItemQuery, fn func(page []EmbyMediaItem) error) error {
 	if s.emby == nil || !s.emby.Configured() {
 		return ErrDependencyNotConfigured
 	}
-	for page := 0; page < maxEmbyScanPages; page++ {
-		qp := q
-		qp.StartIndex = page * embyScanPageSize
-		qp.Limit = embyScanPageSize
-		items, err := s.emby.ListItems(ctx, qp)
-		if err != nil {
+	pagedClient, hasPaged := s.emby.(EmbyPagedClient)
+
+	startIndex := q.StartIndex
+	if startIndex < 0 {
+		startIndex = 0
+	}
+	pageSize := embyScanPageSize
+	if q.Limit > 0 && q.Limit < pageSize {
+		pageSize = q.Limit
+	}
+	fetched := 0
+
+	for reqCount := 0; reqCount < maxEmbyScanRequests; reqCount++ {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if len(items) > 0 {
-			if err := fn(items); err != nil {
-				return err
-			}
+		qp := q
+		qp.StartIndex = startIndex
+		qp.Limit = pageSize
+
+		var (
+			items []EmbyMediaItem
+			total int
+			err   error
+		)
+		if hasPaged {
+			items, total, err = pagedClient.ListItemsPage(ctx, qp)
+		} else {
+			items, err = s.emby.ListItems(ctx, qp)
 		}
-		if len(items) < embyScanPageSize {
+		if err != nil {
+			if isEmbyResponseBodyTooLarge(err) && pageSize > minEmbyScanPageSize {
+				nextSize := pageSize / 2
+				if nextSize < minEmbyScanPageSize {
+					nextSize = minEmbyScanPageSize
+				}
+				pageSize = nextSize
+				continue
+			}
+			return err
+		}
+		if len(items) == 0 {
+			return nil
+		}
+		fetched += len(items)
+		if fetched > maxEmbyScanItems {
+			return fmt.Errorf("emby 扫描超过上限（%d 页 × %d 条 = %d 条），请缩小媒体库范围后重试",
+				maxEmbyScanPages, embyScanPageSize, maxEmbyScanItems)
+		}
+		if err := fn(items); err != nil {
+			return err
+		}
+		startIndex += len(items)
+		if len(items) < pageSize {
+			return nil
+		}
+		if total > 0 && startIndex >= total {
 			return nil
 		}
 	}
-	return fmt.Errorf("emby 扫描超过上限（%d 页 × %d 条 = %d 条），请缩小媒体库范围后重试",
-		maxEmbyScanPages, embyScanPageSize, maxEmbyScanPages*embyScanPageSize)
+	return fmt.Errorf("emby 扫描超过上限（请求 %d 次，上限 %d 条），请缩小媒体库范围后重试",
+		maxEmbyScanRequests, maxEmbyScanItems)
 }
 
 // listAllEmbyItems pages through every item matching q and accumulates the

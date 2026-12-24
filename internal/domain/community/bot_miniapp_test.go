@@ -1249,3 +1249,111 @@ func TestMiniAppStructuredAdminEndpoints(t *testing.T) {
 		t.Fatal("restart with confirm must call RestartServer")
 	}
 }
+
+func TestMiniAppFBZPublicStatsProxy(t *testing.T) {
+	svc, _, _, _, _ := newBotTestEnv(t, nil)
+	router := chi.NewRouter()
+	svc.MountPortalRoutes(router)
+
+	var seenQueries []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenQueries = append(seenQueries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"online":true,"version":"0.2.44","summary":{"publicItems":224567,"movies":12000}}`))
+	}))
+	defer upstream.Close()
+
+	origURL := fbzPublicStatsUpstreamURL
+	fbzPublicStatsUpstreamURL = upstream.URL + "/api/public/stats"
+	t.Cleanup(func() { fbzPublicStatsUpstreamURL = origURL })
+
+	// 1. 免登录 GET /api/user/bot/fbz-public-stats
+	rec := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/fbz-public-stats", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("unexpected Content-Type: %q", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("unexpected Cache-Control: %q", cc)
+	}
+	var statsResp struct {
+		Online  bool   `json:"online"`
+		Version string `json:"version"`
+		Summary struct {
+			PublicItems int `json:"publicItems"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &statsResp); err != nil {
+		t.Fatalf("decode stats response: %v body=%s", err, rec.Body.String())
+	}
+	if !statsResp.Online || statsResp.Version != "0.2.44" || statsResp.Summary.PublicItems != 224567 {
+		t.Fatalf("unexpected stats payload: %+v", statsResp)
+	}
+
+	// 2. 透传 ?refresh=1
+	recRefresh := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/fbz-public-stats?refresh=1", nil, nil)
+	if recRefresh.Code != http.StatusOK {
+		t.Fatalf("expected 200 for refresh=1, got %d body=%s", recRefresh.Code, recRefresh.Body.String())
+	}
+	if len(seenQueries) != 2 || seenQueries[0] != "" || seenQueries[1] != "refresh=1" {
+		t.Fatalf("unexpected upstream queries: %+v", seenQueries)
+	}
+
+	// 3. 上游返回 502 HTML 时返回干净 JSON 502 且不含 <html
+	htmlUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`<html><body><h1>502 Bad Gateway</h1></body></html>`))
+	}))
+	defer htmlUpstream.Close()
+	fbzPublicStatsUpstreamURL = htmlUpstream.URL + "/api/public/stats"
+
+	recErr := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/fbz-public-stats", nil, nil)
+	if recErr.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on upstream html error, got %d body=%s", recErr.Code, recErr.Body.String())
+	}
+	bodyLower := strings.ToLower(recErr.Body.String())
+	if strings.Contains(bodyLower, "<html") {
+		t.Fatalf("error response leaked HTML: %s", recErr.Body.String())
+	}
+	var errPayload map[string]string
+	if err := json.Unmarshal(recErr.Body.Bytes(), &errPayload); err != nil {
+		t.Fatalf("error response is not valid JSON: %v body=%s", err, recErr.Body.String())
+	}
+	if errPayload["error"] != "upstream_unavailable" || errPayload["message"] != "FBZ 实时统计暂不可用" {
+		t.Fatalf("unexpected 502 JSON payload: %+v", errPayload)
+	}
+
+	// 4. 上游返回 302 重定向时不跟随跳转，返回干净 JSON 502
+	redirectTargetHit := false
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectTargetHit = true
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"summary":{"publicItems":1}}`))
+	}))
+	defer redirectTarget.Close()
+	redirectUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget.URL, http.StatusFound)
+	}))
+	defer redirectUpstream.Close()
+	fbzPublicStatsUpstreamURL = redirectUpstream.URL + "/api/public/stats"
+
+	recRedir := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/fbz-public-stats", nil, nil)
+	if recRedir.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on upstream redirect, got %d body=%s", recRedir.Code, recRedir.Body.String())
+	}
+	if redirectTargetHit {
+		t.Fatal("fbz-public-stats proxy must not follow upstream redirects")
+	}
+
+	// 5. 默认地址下支持 MH_FBZ_PUBLIC_STATS_URL 环境变量覆盖
+	fbzPublicStatsUpstreamURL = defaultFBZPublicStatsUpstreamURL
+	t.Setenv("MH_FBZ_PUBLIC_STATS_URL", upstream.URL+"/api/public/stats")
+	recEnv := miniAppDoJSON(t, router, http.MethodGet, "/api/user/bot/fbz-public-stats", nil, nil)
+	if recEnv.Code != http.StatusOK {
+		t.Fatalf("expected 200 via MH_FBZ_PUBLIC_STATS_URL, got %d body=%s", recEnv.Code, recEnv.Body.String())
+	}
+}

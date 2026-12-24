@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -22,7 +23,8 @@ var (
 	tmdbIDInTextRe        = regexp.MustCompile(`(?i)tmdbid\s*=\s*(\d+)`)
 	yearInTextRe          = regexp.MustCompile(`[\(（]((?:19|20)\d{2})[\)）]`)
 	yearTokenRe           = regexp.MustCompile(`(?:^|[^0-9])((?:19|20)\d{2})(?:[^0-9]|$)`)
-	seasonDisplaySuffixRe = regexp.MustCompile(`(?i)\s*[·•\-–—]\s*(?:S\d{1,2}|第\s*\d+\s*季|特别篇|Specials?)\s*$`)
+	seasonDisplaySuffixRe  = regexp.MustCompile(`(?i)\s*[·•\-–—]\s*(?:S\d{1,2}|第\s*\d+\s*季|特别篇|Specials?)\s*$`)
+	errStopRefinerEmbyPage = errors.New("stop refiner emby page")
 	probeSeasonEpRe       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})\s*[.\-_ ]?\s*e(\d{1,4})(?:[^0-9]|$)`)
 	probeSeasonOnlyRe     = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:season\s*(\d{1,2})|s(\d{1,2}))(?:[^a-z0-9]|$))|(?:第\s*(\d{1,2})\s*季)`)
 	probeEpOnlyRe         = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])ep?\.?\s*(\d{1,4})(?:[^0-9]|$))|(?:第\s*(\d{1,4})\s*[集话期])`)
@@ -885,17 +887,21 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 	// Step 1: Try live FBZ/Emby metadata first (zero 115 QPS cost, instant real MediaStreams).
 	if s.emby != nil && s.emby.Configured() {
 		if strings.EqualFold(item.MediaType, "Season") && strings.TrimSpace(item.SeriesID) != "" {
-			if eps, err := s.emby.ListItems(ctx, EmbyItemQuery{
-				SeriesID:     item.SeriesID,
+			wantSeriesID := strings.TrimSpace(item.SeriesID)
+			_ = s.forEachEmbyItemPage(ctx, EmbyItemQuery{
+				ParentID:     wantSeriesID,
+				SeriesID:     wantSeriesID,
 				IncludeTypes: []string{"Episode"},
 				Recursive:    true,
-				Limit:        30,
-			}); err == nil && len(eps) > 0 {
+			}, func(eps []EmbyMediaItem) error {
 				for _, ep := range eps {
-					if item.SeasonNumber > 0 && ep.ParentIndexNumber > 0 && ep.ParentIndexNumber != item.SeasonNumber {
+					if epSeries := strings.TrimSpace(ep.SeriesID); epSeries != "" && !strings.EqualFold(epSeries, wantSeriesID) {
 						continue
 					}
 					qa := analyzeMediaQuality(ep, nil)
+					if parseSeasonNumberFromItem(ep, qa.FilePath) != item.SeasonNumber {
+						continue
+					}
 					if qa.Resolution != "" && qa.Resolution != "unknown" {
 						item.Resolution = qa.Resolution
 						item.CurrentQuality = qa.Resolution
@@ -921,10 +927,11 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 							item.IsSTRM = qa.IsSTRM
 						}
 						res.Source = "emby_detail"
-						break
+						return errStopRefinerEmbyPage
 					}
 				}
-			}
+				return nil
+			})
 		} else if strings.TrimSpace(item.ItemID) != "" {
 			if detail, err := s.emby.GetItemDetail(ctx, item.ItemID); err == nil && detail != nil {
 				qa := analyzeMediaQuality(*detail, nil)

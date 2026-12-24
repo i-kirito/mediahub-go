@@ -220,6 +220,10 @@ func (s *Service) getOrBuildCloud115RelayClient(cookie string) (cloud115.RelayWo
 	return client, nil
 }
 
+type cloud115FileLister interface {
+	ListFiles(ctx context.Context, cid string, limit int) ([]cloud115.FileEntry, error)
+}
+
 type primaryPluginRelayAdapter struct {
 	client Cloud115Client
 	dryRun bool
@@ -231,6 +235,29 @@ func (a *primaryPluginRelayAdapter) Configured() bool {
 
 func (a *primaryPluginRelayAdapter) DryRun() bool {
 	return a != nil && a.dryRun
+}
+
+func (a *primaryPluginRelayAdapter) ListFiles(ctx context.Context, cid string, limit int) ([]cloud115.FileEntry, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	if lister, ok := a.client.(cloud115FileLister); ok {
+		return lister.ListFiles(ctx, cid, limit)
+	}
+	folders, err := a.client.ListFolders(ctx, cid)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]cloud115.FileEntry, 0, len(folders))
+	for _, f := range folders {
+		out = append(out, cloud115.FileEntry{
+			CID:       f.CID,
+			ParentCID: f.ParentCID,
+			Name:      f.Name,
+			IsDir:     true,
+		})
+	}
+	return out, nil
 }
 
 func (a *primaryPluginRelayAdapter) TransferShare(ctx context.Context, req cloud115.TransferShareRequest) (*cloud115.TransferShareResult, error) {
