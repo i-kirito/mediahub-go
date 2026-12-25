@@ -3,6 +3,7 @@ package library
 import (
 	"path"
 	"strings"
+	"unicode"
 )
 
 type mediaQualityAnalysis struct {
@@ -169,7 +170,7 @@ func detectResolution(width, height int, hint string) (string, int) {
 		return "2160p", 4
 	case strings.Contains(lower, "1080p") || strings.Contains(lower, "1080i") || strings.Contains(lower, "fhd"):
 		return "1080p", 3
-	case strings.Contains(lower, "720p") || strings.Contains(lower, "hd"):
+	case strings.Contains(lower, "720p") || strings.Contains(lower, "720i") || hasStandaloneHDHint(lower):
 		return "720p", 2
 	case strings.Contains(lower, "576p") || strings.Contains(lower, "540p") || strings.Contains(lower, "480p") || strings.Contains(lower, "dvd"):
 		return "480p", 1
@@ -179,6 +180,28 @@ func detectResolution(width, height int, hint string) (string, int) {
 		}
 		return "unknown", 1
 	}
+}
+
+func hasStandaloneHDHint(lower string) bool {
+	tokens := strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for i, tok := range tokens {
+		if tok != "hd" {
+			continue
+		}
+		if i > 0 && tokens[i-1] == "dts" {
+			continue
+		}
+		if i+1 < len(tokens) {
+			switch tokens[i+1] {
+			case "ma", "hra", "audio", "remaster", "dvd":
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func resolutionTier(q string) int {
