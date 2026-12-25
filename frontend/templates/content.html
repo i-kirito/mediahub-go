@@ -357,6 +357,52 @@
         box-shadow: 0 4px 12px -7px rgba(15,23,42,.45);
     }
     .dark .cat-btn.active, .dark .sort-btn.active { color: #a5b4fc; background: #374151; }
+    .ranking-segment-divider {
+        width: 1px;
+        height: 16px;
+        margin: 0 2px;
+        flex: 0 0 1px;
+        border-radius: 999px;
+        background: rgba(203, 213, 225, 0.85);
+    }
+    .dark .ranking-segment-divider { background: rgba(75, 85, 99, 0.85); }
+    .r18-toggle-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 32px;
+        padding: 0 11px;
+        border-radius: 9px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: #64748b;
+        font-size: 12px;
+        font-weight: 800;
+        transition: all .18s ease;
+        white-space: nowrap;
+        cursor: pointer;
+    }
+    .dark .r18-toggle-btn { color: #94a3b8; }
+    .r18-toggle-btn:hover {
+        color: #e11d48;
+        background: rgba(244, 63, 94, 0.07);
+    }
+    .dark .r18-toggle-btn:hover {
+        color: #fda4af;
+        background: rgba(244, 63, 94, 0.14);
+    }
+    .r18-toggle-btn.active {
+        color: #be123c;
+        background: rgba(255, 228, 230, 0.92);
+        border-color: rgba(244, 63, 94, 0.34);
+        box-shadow: 0 2px 8px -4px rgba(225, 29, 72, 0.25);
+    }
+    .dark .r18-toggle-btn.active {
+        color: #fecdd3;
+        background: rgba(225, 29, 72, 0.22);
+        border-color: rgba(251, 113, 133, 0.38);
+        box-shadow: none;
+    }
     .ranking-filter-trigger {
         min-height: 40px;
         padding: 0 13px;
@@ -382,6 +428,21 @@
     }
     .dark .ranking-summary-strip { border-color: #293244; color: #94a3b8; }
     .ranking-summary-dot { width: 6px; height: 6px; border-radius: 999px; background: #6366f1; box-shadow: 0 0 0 4px rgba(99,102,241,.1); }
+    .ranking-reset-btn {
+        color: #6b7280;
+        background: transparent;
+    }
+    .dark .ranking-reset-btn {
+        color: #9ca3af;
+    }
+    .ranking-reset-btn:hover {
+        color: #4f46e5;
+        background: #f9fafb;
+    }
+    .dark .ranking-reset-btn:hover {
+        color: #818cf8;
+        background: rgba(55, 65, 81, 0.6);
+    }
 
     @media (max-width: 767px) {
         .ranking-header-card { padding: 15px !important; border-radius: 20px !important; }
@@ -394,9 +455,10 @@
         .period-btn-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
         .period-btn { width: 100%; padding: 8px 4px; }
         .ranking-secondary-controls { display: grid !important; grid-template-columns: 1fr; width: 100%; }
-        .ranking-control-unit { width: 100%; justify-content: space-between; }
-        .ranking-segment { flex: 1; }
-        .ranking-segment .cat-btn, .ranking-segment .sort-btn { flex: 1; text-align: center; padding: 0 8px; }
+        .ranking-control-unit { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+        .ranking-segment { flex: 1; min-width: 0; flex-wrap: wrap; }
+        .ranking-segment .cat-btn, .ranking-segment .sort-btn { flex: 1 1 auto; text-align: center; padding: 0 7px; }
+        .ranking-segment .r18-toggle-btn { flex: 0 0 auto; padding: 0 10px; }
         #filter-dropdown { width: 100%; }
         .ranking-filter-trigger { width: 100%; justify-content: center; }
         #filter-menu {
@@ -460,9 +522,11 @@
                 <div class="ranking-control-unit flex items-center gap-2">
                     <div class="ranking-filter-label"><i class="fa-solid fa-clapperboard text-violet-500"></i>内容</div>
                     <div class="ranking-segment">
-                        <button onclick="setCategory('all')" class="cat-btn active" data-cat="all">全局</button>
-                        <button onclick="setCategory('Movie')" class="cat-btn" data-cat="Movie">电影</button>
-                        <button onclick="setCategory('Episode')" class="cat-btn" data-cat="Episode">剧集</button>
+                        <button type="button" onclick="setCategory('all')" class="cat-btn active" data-cat="all">全局</button>
+                        <button type="button" onclick="setCategory('Movie')" class="cat-btn" data-cat="Movie">电影</button>
+                        <button type="button" onclick="setCategory('Episode')" class="cat-btn" data-cat="Episode">剧集</button>
+                        <span class="ranking-segment-divider" aria-hidden="true"></span>
+                        <button type="button" id="exclude-r18-toggle" onclick="toggleExcludeR18()" class="r18-toggle-btn" aria-pressed="false" title="屏蔽 R18 媒体库及成人排行条目"><i class="fa-solid fa-ban mr-1 text-[11px]"></i>禁 R18</button>
                     </div>
                 </div>
 
@@ -532,6 +596,11 @@
                             </div>
                         </div>
                     </div>
+                    <div class="h-px bg-gray-100 dark:bg-gray-700 my-2"></div>
+                    <button type="button" onclick="resetRankingFilter()" class="ranking-reset-btn w-full py-1.5 px-2 rounded-lg text-[11px] font-bold transition flex items-center justify-center gap-1.5">
+                        <i class="fa-solid fa-rotate-left text-[10px]"></i>
+                        <span>重置筛选条件</span>
+                    </button>
                 </div>
                 </div>
             </div>
@@ -607,9 +676,11 @@
         } catch (_) {}
     }
 
-    let state = { user: 'all', category: 'all', sortBy: 'count', period: 'all', excludeTypes: [] };
+    let state = { user: 'all', category: 'all', sortBy: 'count', period: 'all', excludeTypes: [], excludeR18: false };
     let currentData = [];
     let currentUserLabel = '全服';
+    let loadContentSeq = 0;
+    let loadContentAbort = null;
     const RANKING_FILTER_KEY = 'embypulse.content-ranking-filter.v1';
 
     async function init() {
@@ -628,17 +699,32 @@
     }
 
     function saveRankingFilter() {
-        localStorage.setItem(RANKING_FILTER_KEY, JSON.stringify(state));
+        localStorage.setItem(RANKING_FILTER_KEY, JSON.stringify({
+            ...state,
+            excludeTypes: Array.isArray(state.excludeTypes) ? state.excludeTypes : [],
+            excludeR18: Boolean(state.excludeR18),
+        }));
         if (window.showToast) showToast('success', '已保存', '下次打开将自动恢复当前排行筛选');
     }
 
     function restoreRankingFilter() {
         try {
             const saved = JSON.parse(localStorage.getItem(RANKING_FILTER_KEY) || 'null');
-            if (!saved) return;
-            state = {...state, ...saved, excludeTypes: Array.isArray(saved.excludeTypes) ? saved.excludeTypes : []};
+            if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+                setExcludeR18Ui(false);
+                return;
+            }
+            state = {
+                ...state,
+                ...saved,
+                excludeTypes: Array.isArray(saved.excludeTypes) ? saved.excludeTypes : [],
+                excludeR18: Boolean(saved.excludeR18),
+            };
             document.querySelectorAll('.period-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.period === state.period));
-            setCategoryUi(state.category); setSortUi(state.sortBy); updateExcludeUI();
+            setCategoryUi(state.category);
+            setSortUi(state.sortBy);
+            setExcludeR18Ui(state.excludeR18);
+            updateExcludeUI();
             document.querySelectorAll('.user-menu-item').forEach(item => item.classList.toggle('active', item.dataset.value === state.user));
             const selectedUserItem = Array.from(document.querySelectorAll('.user-menu-item')).find(item => item.dataset.value === String(state.user));
             const selectedUser = selectedUserItem?.querySelector('span');
@@ -647,12 +733,42 @@
         } catch (_) {}
     }
 
+    function resetRankingFilter() {
+        state = { user: 'all', category: 'all', sortBy: 'count', period: 'all', excludeTypes: [], excludeR18: false };
+        currentUserLabel = '全服';
+        localStorage.removeItem(RANKING_FILTER_KEY);
+        document.querySelectorAll('.period-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.period === 'all'));
+        setCategoryUi('all');
+        setSortUi('count');
+        setExcludeR18Ui(false);
+        document.querySelectorAll('.user-menu-item').forEach(item => item.classList.toggle('active', item.dataset.value === 'all'));
+        updateExcludeUI();
+        document.getElementById('filter-dropdown')?.classList.remove('open');
+        loadContent();
+    }
+
     function setCategoryUi(cat) {
         document.querySelectorAll('.cat-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.cat === cat));
     }
 
     function setSortUi(sortType) {
         document.querySelectorAll('.sort-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.sort === sortType));
+    }
+
+    function setExcludeR18Ui(enabled) {
+        const active = Boolean(enabled);
+        const btn = document.getElementById('exclude-r18-toggle');
+        if (btn) {
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+    }
+
+    function toggleExcludeR18() {
+        state.excludeR18 = !state.excludeR18;
+        setExcludeR18Ui(state.excludeR18);
+        updateRankingContext();
+        loadContent();
     }
 
     function updateRankingContext() {
@@ -665,8 +781,9 @@
         if (badge) badge.textContent = periodLabel;
         if (summary) {
             const userPart = state.user === 'all' ? '全服用户' : currentUserLabel;
+            const r18Part = state.excludeR18 ? ' · 已屏蔽 R18' : '';
             const excludePart = state.excludeTypes.length ? ` · 已排除 ${state.excludeTypes.length} 类内容` : '';
-            summary.textContent = `${periodLabel} · ${userPart} · ${categoryLabels[state.category] || '全局内容'} · ${sortLabels[state.sortBy] || '按播放量排序'}${excludePart}`;
+            summary.textContent = `${periodLabel} · ${userPart} · ${categoryLabels[state.category] || '全局内容'} · ${sortLabels[state.sortBy] || '按播放量排序'}${r18Part}${excludePart}`;
         }
     }
 
@@ -785,24 +902,45 @@
         } catch (e) { console.error("用户加载失败", e); }
     }
 
+    function buildTopMoviesUrl(periodValue) {
+        let url = `/api/stats/top_movies?user_id=${encodeURIComponent(state.user)}&category=${encodeURIComponent(state.category)}&period=${encodeURIComponent(periodValue)}&sort_by=${encodeURIComponent(state.sortBy)}`;
+        if (state.excludeTypes.length > 0) {
+            url += `&exclude_types=${state.excludeTypes.join(',')}`;
+        }
+        if (state.excludeR18) {
+            url += '&exclude_r18=1';
+        }
+        return url;
+    }
+
     async function loadContent() {
+        const seq = ++loadContentSeq;
+        if (loadContentAbort) {
+            try { loadContentAbort.abort(); } catch (_) {}
+        }
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        loadContentAbort = controller;
+        const fetchOpts = controller ? { signal: controller.signal } : undefined;
+
         const loading = document.getElementById('loading');
         const content = document.getElementById('content-area');
+        loading.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin text-4xl mb-3"></i><p class="text-sm font-bold tracking-widest animate-pulse">正在生成影视战报...</p>`;
         loading.classList.remove('hidden'); 
         content.classList.add('hidden');
 
         try {
-            // 构建请求 URL，包含排除类型参数
-            let url = `/api/stats/top_movies?user_id=${state.user}&category=${state.category}&period=${state.period}&sort_by=${state.sortBy}`;
-            if (state.excludeTypes.length > 0) {
-                url += `&exclude_types=${state.excludeTypes.join(',')}`;
-            }
-            
+            // 构建请求 URL，包含排除类型与禁 R18 参数（主榜单与环比请求同步）
+            const url = buildTopMoviesUrl(state.period);
             const previousPeriod = state.period === 'all' ? null : `previous_${state.period}`;
-            let previousUrl = previousPeriod ? url.replace(`period=${state.period}`, `period=${previousPeriod}`) : null;
-            const [res, previousRes] = await Promise.all([fetch(url), previousUrl ? fetch(previousUrl) : Promise.resolve(null)]);
+            const previousUrl = previousPeriod ? buildTopMoviesUrl(previousPeriod) : null;
+            const [res, previousRes] = await Promise.all([
+                fetch(url, fetchOpts),
+                previousUrl ? fetch(previousUrl, fetchOpts) : Promise.resolve(null),
+            ]);
+            if (seq !== loadContentSeq) return;
             const json = await res.json();
             const previousJson = previousRes ? await previousRes.json() : {data: []};
+            if (seq !== loadContentSeq) return;
             
             if(json.status === 'success' && json.data && json.data.length > 0) {
                 const previousMap = new Map((previousJson.data || []).map(item => [item.ItemName, item]));
@@ -827,11 +965,17 @@
                 loading.classList.add('hidden'); 
                 content.classList.remove('hidden');
             } else {
+                currentData = [];
                 loading.innerHTML = `<div class="py-10"><i class="fa-solid fa-ghost text-5xl text-gray-300 dark:text-gray-700 mb-4"></i><p class="text-sm font-bold text-gray-400">该维度下暂无播放记录</p></div>`;
             }
         } catch (e) { 
+            if (e?.name === 'AbortError' || seq !== loadContentSeq) return;
             console.error(e); 
             loading.innerText = "数据加载异常"; 
+        } finally {
+            if (loadContentAbort === controller) {
+                loadContentAbort = null;
+            }
         }
     }
 
@@ -1098,12 +1242,14 @@
     // ==================== 🔥 导出海报 ====================
     function exportRankingCsv() {
         if (!currentData.length) return;
-        const rows = [['排名','内容','播放次数','播放时长(分钟)','上一周期','环比(%)']];
-        currentData.forEach((item, index) => rows.push([index + 1, item.ItemName, item.PlayCount, Math.round(item.TotalTime / 60), item.PreviousValue, item.TrendPercent ?? '新上榜']));
+        const scopeLabel = state.excludeR18 ? '已屏蔽 R18' : '全部媒体库';
+        const rows = [['排名','内容','播放次数','播放时长(分钟)','上一周期','环比(%)','筛选范围']];
+        currentData.forEach((item, index) => rows.push([index + 1, item.ItemName, item.PlayCount, Math.round(item.TotalTime / 60), item.PreviousValue, item.TrendPercent ?? '新上榜', scopeLabel]));
         const csv = '\ufeff' + rows.map(row => row.map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
         const link = document.createElement('a');
         link.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8'}));
-        link.download = `内容排行-${state.period}-${new Date().toISOString().slice(0,10)}.csv`;
+        const r18Suffix = state.excludeR18 ? '-已屏蔽R18' : '';
+        link.download = `内容排行-${state.period}${r18Suffix}-${new Date().toISOString().slice(0,10)}.csv`;
         link.click(); URL.revokeObjectURL(link.href);
     }
 
@@ -1298,7 +1444,8 @@
             ctx.fillText('影视风云榜', PAD + 98, 118);
             ctx.fillStyle = 'rgba(226,232,240,.58)';
             ctx.font = `600 18px ${SANS}`;
-            ctx.fillText(`${periodLabel} · ${categoryLabel} · 按${sortLabel}排序`, PAD + 100, 150);
+            const posterR18Note = state.excludeR18 ? ' · 已屏蔽 R18' : '';
+            ctx.fillText(`${periodLabel} · ${categoryLabel} · 按${sortLabel}排序${posterR18Note}`, PAD + 100, 150);
 
             fillRoundRect(W - PAD - 230, 59, 230, 42, 21, 'rgba(255,255,255,.065)');
             roundRect(W - PAD - 229.5, 59.5, 229, 41, 20.5);
@@ -1502,7 +1649,8 @@
             ctx.fillText('GENERATED FROM MEDIAHUB PLAYBACK DATA', W - PAD, footerY);
 
             const link = document.createElement('a');
-            link.download = `MediaHub_内容排行_${periodLabel}_${new Date().toISOString().slice(0, 10)}.png`;
+            const posterR18Tag = state.excludeR18 ? '_已屏蔽R18' : '';
+            link.download = `MediaHub_内容排行_${periodLabel}${posterR18Tag}_${new Date().toISOString().slice(0, 10)}.png`;
             link.href = canvas.toDataURL('image/png');
             link.style.display = 'none';
             document.body.appendChild(link);

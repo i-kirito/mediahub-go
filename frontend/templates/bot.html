@@ -3,7 +3,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261222-v4">
-<link rel="stylesheet" href="/static/css/bot-bento.css?v={{ asset_version }}-20261223-bento">
+<link rel="stylesheet" href="/static/css/bot-bento.css?v={{ asset_version }}-20261224-bento-v2">
 {% endblock %}
 
 {% block content %}
@@ -44,13 +44,13 @@
         </header>
     </div>
 
-    <!-- 2. 均衡 2 列 Apple Bento 工作区（自然高度堆叠，彻底消除卡片大块空白） -->
+    <!-- 2. 均衡 2 列 Apple Bento 工作区（桌面端动态双列配平，移动端恢复自然单列顺序） -->
     <div class="bot-grid-shell space-y-4">
-        <div id="bot-sec-core" class="bot-columns">
+        <div id="bot-bento-columns" class="bot-columns">
 
-            <!-- 左列：推送场景总控 + 群聊设置 -->
-            <div class="bot-col">
-                <section class="bot-card">
+            <!-- 左列（桌面端初始）：推送场景总控 + 风控与黑名单 -->
+            <div id="bot-col-left" class="bot-col">
+                <section id="bot-sec-core" class="bot-card" data-bento-order="1">
                     <div class="bot-card-head">
                         <div class="bot-card-title-wrap">
                             <span class="bot-card-icon bot-card-icon--purple"><i class="fa-solid fa-toggle-on"></i></span>
@@ -116,7 +116,7 @@
                                         <i class="fa-regular fa-copy mr-1"></i>复制
                                     </button>
                                 </div>
-                                <input type="text" id="webhook-url" readonly onclick="this.select()" class="bot-input bot-input--sm font-mono !text-indigo-600 dark:!text-indigo-400 cursor-pointer">
+                                <input type="text" id="webhook-url" readonly onclick="this.select()" class="bot-input bot-input--sm font-mono bot-webhook-input">
                             </div>
 
                             <div id="library-notify-filter-section" class="bot-filter-summary-card bot-filter-summary-card-indigo">
@@ -130,7 +130,7 @@
                                         <span>选择媒体库</span>
                                     </button>
                                 </div>
-                                <p class="mt-2 text-[11px] leading-relaxed text-indigo-700/80 dark:text-indigo-300/80">选中的媒体库仍会发送 Telegram 入库通知，但海报会显示为可点击揭示的马赛克。</p>
+                                <p class="bot-filter-note bot-filter-note--indigo">选中的媒体库仍会发送 Telegram 入库通知，但海报会显示为可点击揭示的马赛克。</p>
                             </div>
 
                             <div id="library-block-notify-section" class="bot-filter-summary-card bot-filter-summary-card-rose">
@@ -144,14 +144,242 @@
                                         <span>选择媒体库</span>
                                     </button>
                                 </div>
-                                <p class="mt-2 text-[11px] leading-relaxed text-rose-700/80 dark:text-rose-300/80">选中的媒体库将完全不发送 Telegram 入库通知。</p>
+                                <p class="bot-filter-note bot-filter-note--rose">选中的媒体库将完全不发送 Telegram 入库通知。</p>
                             </div>
                         </div>
                     </div>
                 </section>
 
-                <!-- 群聊设置（消除重复标题，启用开关直接收进顶栏） -->
-                <section id="bot-sec-group" class="bot-card">
+                <!-- 风控与黑名单（纳入双列均衡 Bento，内部紧凑上下分区） -->
+                <section id="bot-sec-risk" class="bot-card" data-bento-order="6">
+                    <div class="bot-card-head">
+                        <div class="bot-card-title-wrap">
+                            <span class="bot-card-icon bot-card-icon--teal"><i class="fa-solid fa-shield-halved"></i></span>
+                            <div class="min-w-0">
+                                <h2 class="bot-card-title">风控与黑名单</h2>
+                                <p class="bot-card-sub">强制关注频道 / 入群校验，以及 TG 用户拉黑管理</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="bot-risk-grid">
+                        <!-- 使用限制 -->
+                        <div class="bot-target-card bot-risk-limit-card">
+                            <div class="flex items-center justify-between gap-3">
+                                <div class="min-w-0">
+                                    <div class="text-[13px] font-extrabold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                                        <i class="fa-solid fa-lock text-xs"></i>
+                                        <span>使用限制（关注频道 / 加入群聊）</span>
+                                    </div>
+                                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">启用后，用户使用机器人前需满足下方条件</p>
+                                </div>
+                                <label class="bot-toggle gap-2" aria-label="启用使用限制">
+                                    <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">启用</span>
+                                    <input type="checkbox" id="user_bot_restriction_enabled">
+                                    <span class="bot-toggle-track bot-toggle-track-green"></span>
+                                </label>
+                            </div>
+
+                            <div class="bot-inline-setting-box">
+                                <div>
+                                    <div class="text-[12px] font-bold text-gray-700 dark:text-gray-200"><i class="fa-regular fa-clock text-emerald-500 mr-1"></i>检查结果缓存时间</div>
+                                    <p class="text-[11px] text-gray-400 mt-0.5">建议 60–120 秒；设为 0 每次严格实时校验</p>
+                                </div>
+                                <div class="flex items-center gap-1.5">
+                                    <input type="number" id="user_bot_restriction_cache_ttl" min="0" max="3600" class="bot-input bot-input--sm w-20 text-center font-mono">
+                                    <span class="text-[11px] font-bold text-gray-400">秒</span>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label class="bot-field-label">必须关注的频道 <span class="font-normal opacity-75">（一行一个，支持 @用户名 或频道 ID）</span></label>
+                                <textarea id="user_bot_required_channels" rows="2" class="bot-textarea bot-textarea--compact font-mono" placeholder="@MediaHub_News&#10;-1001234567890"></textarea>
+                            </div>
+
+                            <div>
+                                <div class="flex items-center justify-between gap-2 mb-2">
+                                    <label class="bot-field-label bot-field-label--inline">必须加入的群聊</label>
+                                    <button type="button" onclick="addRequiredGroup()" class="ra-act-btn ra-act-btn--emerald">
+                                        <i class="fa-solid fa-plus text-[10px]"></i>添加群聊
+                                    </button>
+                                </div>
+                                <div id="required-groups-list" class="space-y-2"></div>
+                                <input type="hidden" id="user_bot_required_groups" value="">
+                                <p class="bot-hint"><i class="fa-solid fa-circle-info text-emerald-500"></i><span>机器人需被添加为对应频道与群组的管理员方可校验成员状态。</span></p>
+                            </div>
+                        </div>
+
+                        <!-- TG 用户黑名单 -->
+                        <div class="space-y-3">
+                            <div class="flex items-center justify-between gap-2 flex-wrap">
+                                <span class="bot-sub-title">
+                                    <i class="fa-solid fa-ban text-rose-500"></i>
+                                    <span>TG 用户黑名单</span>
+                                </span>
+                                <span class="text-[11px] text-gray-400">被拉黑用户无法使用开放注册</span>
+                            </div>
+
+                            <div class="bot-blacklist-form">
+                                <input type="text" id="blacklist-tg-id" placeholder="输入 TG 用户 ID" class="bot-input bot-input--sm font-mono">
+                                <input type="text" id="blacklist-reason" placeholder="原因（可选）" class="bot-input bot-input--sm">
+                                <button type="button" onclick="addToBlacklist()" class="ra-act-btn ra-btn-solid-rose bot-btn--input-sm shrink-0">
+                                    <i class="fa-solid fa-plus text-[10px]"></i>拉黑
+                                </button>
+                            </div>
+
+                            <div class="bot-table-shell">
+                                <div class="overflow-x-auto">
+                                    <table class="bot-blacklist-table">
+                                        <thead class="bot-table-head">
+                                            <tr>
+                                                <th class="px-3.5 py-2.5 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">TG 用户 ID</th>
+                                                <th class="px-3.5 py-2.5 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">原因</th>
+                                                <th class="px-3.5 py-2.5 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">拉黑时间</th>
+                                                <th class="px-3.5 py-2.5 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider text-right">操作</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="blacklist-tbody" class="divide-y divide-gray-100 dark:divide-white/5 text-[12px]">
+                                            <tr>
+                                                <td colspan="4" class="px-4 py-8 text-center text-gray-400 text-[13px]">
+                                                    <i class="fa-solid fa-circle-notch fa-spin mr-2"></i>加载中...
+                                                </td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <!-- 右列（桌面端初始）：Telegram 通道 & 基础设置 + 通知设置 + 群聊交互设置 + 开放注册 -->
+            <div id="bot-col-right" class="bot-col">
+                <section class="bot-card" data-bento-order="2">
+                    <div class="bot-card-head">
+                        <div class="bot-card-title-wrap">
+                            <span class="bot-card-icon bot-card-icon--blue"><i class="fa-brands fa-telegram"></i></span>
+                            <div class="min-w-0">
+                                <h2 class="bot-card-title">Telegram 通道与基础设置</h2>
+                                <p class="bot-card-sub">机器人凭证、管理员权限与默认用户服务入口</p>
+                            </div>
+                        </div>
+                        <button type="button" onclick="testConnection()" id="test-btn" class="ra-act-btn ra-act-btn--blue shrink-0">
+                            <i class="fa-solid fa-paper-plane text-[10px]"></i>
+                            <span>发送测试</span>
+                        </button>
+                    </div>
+
+                    <div class="space-y-4">
+                        <div class="bot-pair-grid">
+                            <div>
+                                <label class="bot-field-label">BOT TOKEN</label>
+                                <div class="relative">
+                                    <input type="password" id="tg_bot_token" class="bot-input pr-10" placeholder="从 @BotFather 获取">
+                                    <button type="button" onclick="toggleShow('tg_bot_token')" class="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg text-gray-400 hover:text-indigo-500 transition-colors flex items-center justify-center" aria-label="显示或隐藏 Token">
+                                        <i id="icon-tg_bot_token" class="fa-solid fa-eye text-xs"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            <div>
+                                <label class="bot-field-label">ADMIN CHAT ID</label>
+                                <input type="text" id="tg_chat_id" class="bot-input font-mono" placeholder="多个以英文逗号分隔">
+                            </div>
+                        </div>
+
+                        <div class="bot-sub-section">
+                            <div class="bot-sub-head">
+                                <span class="bot-sub-title">
+                                    <i class="fa-solid fa-key text-amber-500"></i>
+                                    <span>用户服务基础设置</span>
+                                </span>
+                            </div>
+                            <div class="bot-pair-grid">
+                                <div>
+                                    <label class="bot-field-label">模板用户</label>
+                                    <select id="user_bot_template_user" class="bot-select">
+                                        <option value="">不套用模板(使用默认权限)</option>
+                                    </select>
+                                    <p class="bot-hint"><i class="fa-solid fa-user-shield"></i><span>新注册用户将自动套用此用户权限</span></p>
+                                </div>
+                                <div>
+                                    <label class="bot-field-label">用户中心网页链接</label>
+                                    <input type="text" id="user_bot_portal_url" class="bot-input font-mono" placeholder="如 https://your-domain">
+                                    <p class="bot-hint"><i class="fa-solid fa-link"></i><span>用于 115 绑定失效提醒与自助服务跳转</span></p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 通知设置 -->
+                <section id="bot-sec-notify" class="bot-card" data-bento-order="3">
+                    <div class="bot-card-head">
+                        <div class="bot-card-title-wrap">
+                            <span class="bot-card-icon bot-card-icon--indigo"><i class="fa-solid fa-bell"></i></span>
+                            <div class="min-w-0">
+                                <h2 class="bot-card-title">通知渠道与目标</h2>
+                                <p class="bot-card-sub">管理入库通知分发渠道、频道与群组推送目标</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="bot-field-label">入库通知渠道</label>
+                        <div class="flex flex-wrap gap-2">
+                            <label class="bot-chip-check">
+                                <input type="checkbox" id="notify_channel_tg_bot">
+                                <i class="fa-brands fa-telegram text-blue-500 text-xs"></i>
+                                <span>TG 机器人</span>
+                            </label>
+                            <label class="bot-chip-check">
+                                <input type="checkbox" id="notify_channel_tg_channel">
+                                <i class="fa-solid fa-bullhorn text-purple-500 text-xs"></i>
+                                <span>TG 频道</span>
+                            </label>
+                            <label class="bot-chip-check">
+                                <input type="checkbox" id="notify_channel_tg_group">
+                                <i class="fa-solid fa-users text-amber-500 text-xs"></i>
+                                <span>TG 群聊</span>
+                            </label>
+                        </div>
+                        <p class="bot-hint"><i class="fa-solid fa-circle-info text-indigo-500"></i><span>未选择任何渠道时，默认同步发送到全部已启用渠道。</span></p>
+                    </div>
+
+                    <!-- 频道入库通知 -->
+                    <div class="bot-sub-section">
+                        <div class="bot-sub-head">
+                            <div class="bot-sub-title">
+                                <i class="fa-solid fa-bullhorn text-amber-500"></i>
+                                <span>频道入库通知</span>
+                                <span class="ra-tag-chip ra-tag-chip--amber">管理机器人</span>
+                            </div>
+                            <button type="button" onclick="addNotifyChannel()" class="ra-act-btn ra-act-btn--amber">
+                                <i class="fa-solid fa-plus text-[10px]"></i>添加频道
+                            </button>
+                        </div>
+                        <div id="notify-channels-list" class="space-y-2.5"></div>
+                        <p class="bot-hint"><i class="fa-solid fa-circle-info text-amber-500"></i><span>需将管理机器人设为频道管理员；公开频道可填 @用户名，私有频道需填数字 ID。</span></p>
+                    </div>
+
+                    <!-- 群聊通知 -->
+                    <div class="bot-sub-section">
+                        <div class="bot-sub-head">
+                            <div class="bot-sub-title">
+                                <i class="fa-solid fa-users text-emerald-500"></i>
+                                <span>群聊通知</span>
+                            </div>
+                            <button type="button" onclick="addNotifyGroup()" class="ra-act-btn ra-act-btn--emerald">
+                                <i class="fa-solid fa-plus text-[10px]"></i>添加群聊
+                            </button>
+                        </div>
+                        <div id="notify-groups-list" class="space-y-2.5"></div>
+                        <p class="bot-hint"><i class="fa-solid fa-circle-info text-emerald-500"></i><span>将机器人拉入群并设为管理员，填入负数群 ID，支持入库通知与观影报告推送。</span></p>
+                    </div>
+                </section>
+
+                <!-- 群聊设置（消除重复标题，启用开关与折叠控制收进顶栏） -->
+                <section id="bot-sec-group" class="bot-card" data-bento-order="4">
                     <div class="bot-card-head">
                         <div class="bot-card-title-wrap">
                             <span class="bot-card-icon bot-card-icon--emerald"><i class="fa-solid fa-users"></i></span>
@@ -160,19 +388,24 @@
                                 <p class="bot-card-sub">控制白名单群组、群内指令权限与消息自动清理</p>
                             </div>
                         </div>
-                        <label class="bot-toggle gap-2" aria-label="启用群聊交互">
-                            <span class="text-[12px] font-bold text-gray-500 dark:text-gray-400">启用</span>
-                            <input type="checkbox" id="user_bot_group_enabled">
-                            <span class="bot-toggle-track bot-toggle-track-amber"></span>
-                        </label>
+                        <div class="bot-card-head-actions">
+                            <label class="bot-toggle gap-2" aria-label="启用群聊交互">
+                                <span class="text-[12px] font-bold text-gray-500 dark:text-gray-400">启用</span>
+                                <input type="checkbox" id="user_bot_group_enabled" onchange="onGroupEnabledToggle(this)">
+                                <span class="bot-toggle-track bot-toggle-track-amber"></span>
+                            </label>
+                            <button type="button" id="bot-group-collapse-btn" onclick="toggleGroupSectionCollapse()" class="bot-collapse-btn" aria-expanded="true" aria-controls="bot-group-body" title="收起或展开群聊设置">
+                                <i class="fa-solid fa-chevron-down"></i>
+                            </button>
+                        </div>
                     </div>
 
-                    <div class="space-y-4">
+                    <div id="bot-group-body" class="space-y-4">
                         <div>
-                            <label class="bot-field-label">
+                            <label class="bot-field-label" for="user_bot_allowed_groups">
                                 允许的群 ID <span class="font-normal opacity-75">（一行一个，留空则所有群都允许）</span>
                             </label>
-                            <textarea id="user_bot_allowed_groups" rows="3" class="bot-textarea font-mono"
+                            <textarea id="user_bot_allowed_groups" rows="2" class="bot-textarea bot-textarea--compact font-mono"
                                 placeholder="-100123456789&#10;-100987654321"></textarea>
                             <p class="bot-hint"><i class="fa-solid fa-circle-info text-blue-500"></i><span>将机器人拉入群后，转发群消息给 @userinfobot 即可获取群 ID。</span></p>
                         </div>
@@ -243,13 +476,13 @@
                             </div>
                         </div>
 
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            <div class="sm:col-span-2">
-                                <label class="bot-field-label">群欢迎消息</label>
-                                <textarea id="user_bot_welcome_msg" rows="2" class="bot-textarea" placeholder="欢迎加入！"></textarea>
+                        <div class="bot-welcome-delay-grid">
+                            <div>
+                                <label class="bot-field-label" for="user_bot_welcome_msg">群欢迎消息</label>
+                                <textarea id="user_bot_welcome_msg" rows="2" class="bot-textarea bot-textarea--compact" placeholder="欢迎加入！"></textarea>
                             </div>
                             <div>
-                                <label class="bot-field-label">自动删消息延迟（秒）</label>
+                                <label class="bot-field-label" for="user_bot_group_delete_delay">自动删消息延迟（秒）</label>
                                 <input type="number" id="user_bot_group_delete_delay" min="5" max="300" class="bot-input font-mono" placeholder="30" value="30">
                                 <p class="bot-hint"><i class="fa-regular fa-clock"></i><span>5–300 秒</span></p>
                             </div>
@@ -276,329 +509,102 @@
                         </div>
                     </div>
                 </section>
-            </div>
 
-            <!-- 右列：Telegram 通道 & 基础设置 + 通知设置 -->
-            <div class="bot-col">
-                <section class="bot-card">
+                <!-- 开放注册（私有商店模式专用，保留完整原 ID） -->
+                <section class="bot-card private-store-only" data-bento-order="5">
                     <div class="bot-card-head">
                         <div class="bot-card-title-wrap">
-                            <span class="bot-card-icon bot-card-icon--blue"><i class="fa-brands fa-telegram"></i></span>
+                            <span class="bot-card-icon bot-card-icon--blue"><i class="fa-solid fa-user-plus"></i></span>
                             <div class="min-w-0">
-                                <h2 class="bot-card-title">Telegram 通道与基础设置</h2>
-                                <p class="bot-card-sub">机器人凭证、管理员权限与默认用户服务入口</p>
+                                <h2 class="bot-card-title">开放注册</h2>
+                                <p class="bot-card-sub">控制自助开号有效期、名额模式与默认线路权限</p>
                             </div>
                         </div>
-                        <button type="button" onclick="testConnection()" id="test-btn" class="ra-act-btn ra-act-btn--blue shrink-0">
-                            <i class="fa-solid fa-paper-plane text-[10px]"></i>
-                            <span>发送测试</span>
-                        </button>
+                        <label class="bot-toggle gap-2" aria-label="启用开放注册">
+                            <span class="text-[12px] font-bold text-gray-500 dark:text-gray-400">启用</span>
+                            <input type="checkbox" id="user_bot_open_reg" onchange="onOpenRegChange()">
+                            <span class="bot-toggle-track bot-toggle-track-amber"></span>
+                        </label>
                     </div>
 
                     <div class="space-y-4">
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                        <div class="bot-pair-grid">
                             <div>
-                                <label class="bot-field-label">BOT TOKEN</label>
-                                <div class="relative">
-                                    <input type="password" id="tg_bot_token" class="bot-input pr-10" placeholder="从 @BotFather 获取">
-                                    <button type="button" onclick="toggleShow('tg_bot_token')" class="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg text-gray-400 hover:text-indigo-500 transition-colors flex items-center justify-center" aria-label="显示或隐藏 Token">
-                                        <i id="icon-tg_bot_token" class="fa-solid fa-eye text-xs"></i>
-                                    </button>
-                                </div>
+                                <label class="bot-field-label">注册有效期（天）</label>
+                                <input type="number" id="user_bot_reg_days" class="bot-input font-mono" value="30">
                             </div>
                             <div>
-                                <label class="bot-field-label">ADMIN CHAT ID</label>
-                                <input type="text" id="tg_chat_id" class="bot-input font-mono" placeholder="多个以英文逗号分隔">
+                                <label class="bot-field-label">名额上限（0=不限）</label>
+                                <input type="number" id="user_bot_reg_quota" class="bot-input font-mono" value="0">
                             </div>
                         </div>
 
-                        <div class="bot-sub-section">
-                            <div class="bot-sub-head">
-                                <span class="bot-sub-title">
-                                    <i class="fa-solid fa-key text-amber-500"></i>
-                                    <span>用户服务基础设置</span>
-                                </span>
+                        <div>
+                            <label class="bot-field-label">名额模式</label>
+                            <div class="bot-quota-mode-row">
+                                <label class="bot-chip-check">
+                                    <input type="radio" name="reg_quota_mode" value="batch">
+                                    <span>批次模式</span>
+                                </label>
+                                <label class="bot-chip-check">
+                                    <input type="radio" name="reg_quota_mode" value="total">
+                                    <span>总人数模式</span>
+                                </label>
                             </div>
-                            <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                                <div>
-                                    <label class="bot-field-label">模板用户</label>
-                                    <select id="user_bot_template_user" class="bot-select">
-                                        <option value="">不套用模板(使用默认权限)</option>
-                                    </select>
-                                    <p class="bot-hint"><i class="fa-solid fa-user-shield"></i><span>新注册用户将自动套用此用户权限</span></p>
+                            <p id="quota-hint" class="bot-hint"></p>
+                        </div>
+
+                        <div class="flex flex-wrap items-center justify-between gap-3 bot-target-card">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="text-[12px] font-bold text-amber-600 dark:text-amber-400 mr-1"><i class="fa-solid fa-bell mr-1"></i>注册通知</span>
+                                <label class="bot-chip-check bot-chip-check--sm">
+                                    <input type="checkbox" id="user_bot_open_reg_notify_user">
+                                    <span>通知用户私聊</span>
+                                </label>
+                                <label class="bot-chip-check bot-chip-check--sm">
+                                    <input type="checkbox" id="user_bot_open_reg_notify_group">
+                                    <span>通知群聊</span>
+                                </label>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button type="button" onclick="resetBatchCount()" class="ra-act-btn ra-act-btn--slate">
+                                    <i class="fa-solid fa-rotate-left text-[10px]"></i>重置批次
+                                </button>
+                                <button type="button" onclick="showRegLogs()" class="ra-act-btn ra-act-btn--blue">
+                                    <i class="fa-solid fa-chart-line text-[10px]"></i>注册日志
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="quota-status" class="bot-target-card hidden">
+                            <div class="flex items-center justify-between text-[12px]">
+                                <span class="text-gray-500 dark:text-gray-400 font-bold">当前名额状态</span>
+                                <span id="quota-status-text" class="font-mono font-bold text-gray-800 dark:text-gray-200">-</span>
+                            </div>
+                        </div>
+
+                        <div class="bot-target-card space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <span class="text-[13px] font-extrabold text-blue-700 dark:text-blue-400"><i class="fa-solid fa-network-wired mr-1.5"></i>开放注册线路设置（可选）</span>
+                                <label class="bot-chip-check bot-chip-check--sm">
+                                    <input type="checkbox" id="user_bot_route_mode_allow" onchange="updateRouteModeDesc()">
+                                    <span>专属允许模式</span>
+                                </label>
+                            </div>
+                            <p id="user-bot-route-mode-desc" class="text-[11px] text-gray-500 dark:text-gray-400">取消勾选:屏蔽指定线路。勾选:只允许访问指定线路。</p>
+                            <div class="flex items-center gap-2">
+                                <span class="text-[11px] font-bold text-gray-500 shrink-0">选择线路：</span>
+                                <div id="user-bot-routes-list" class="flex flex-wrap gap-2 flex-1">
+                                    <span class="text-[11px] text-gray-400">加载中...</span>
                                 </div>
-                                <div>
-                                    <label class="bot-field-label">用户中心网页链接</label>
-                                    <input type="text" id="user_bot_portal_url" class="bot-input font-mono" placeholder="如 https://your-domain">
-                                    <p class="bot-hint"><i class="fa-solid fa-link"></i><span>用于 115 绑定失效提醒与自助服务跳转</span></p>
-                                </div>
                             </div>
+                            <input type="hidden" id="user_bot_allow_routes" value="">
+                            <input type="hidden" id="user_bot_block_routes" value="">
                         </div>
-                    </div>
-                </section>
-
-                <!-- 通知设置 -->
-                <section id="bot-sec-notify" class="bot-card">
-                    <div class="bot-card-head">
-                        <div class="bot-card-title-wrap">
-                            <span class="bot-card-icon bot-card-icon--indigo"><i class="fa-solid fa-bell"></i></span>
-                            <div class="min-w-0">
-                                <h2 class="bot-card-title">通知渠道与目标</h2>
-                                <p class="bot-card-sub">管理入库通知分发渠道、频道与群组推送目标</p>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div>
-                        <label class="bot-field-label">入库通知渠道</label>
-                        <div class="flex flex-wrap gap-2">
-                            <label class="bot-chip-check">
-                                <input type="checkbox" id="notify_channel_tg_bot">
-                                <i class="fa-brands fa-telegram text-blue-500 text-xs"></i>
-                                <span>TG 机器人</span>
-                            </label>
-                            <label class="bot-chip-check">
-                                <input type="checkbox" id="notify_channel_tg_channel">
-                                <i class="fa-solid fa-bullhorn text-purple-500 text-xs"></i>
-                                <span>TG 频道</span>
-                            </label>
-                            <label class="bot-chip-check">
-                                <input type="checkbox" id="notify_channel_tg_group">
-                                <i class="fa-solid fa-users text-amber-500 text-xs"></i>
-                                <span>TG 群聊</span>
-                            </label>
-                        </div>
-                        <p class="bot-hint"><i class="fa-solid fa-circle-info text-indigo-500"></i><span>未选择任何渠道时，默认同步发送到全部已启用渠道。</span></p>
-                    </div>
-
-                    <!-- 频道入库通知 -->
-                    <div class="bot-sub-section">
-                        <div class="bot-sub-head">
-                            <div class="bot-sub-title">
-                                <i class="fa-solid fa-bullhorn text-amber-500"></i>
-                                <span>频道入库通知</span>
-                                <span class="ra-tag-chip ra-tag-chip--amber">管理机器人</span>
-                            </div>
-                            <button type="button" onclick="addNotifyChannel()" class="ra-act-btn ra-act-btn--amber">
-                                <i class="fa-solid fa-plus text-[10px]"></i>添加频道
-                            </button>
-                        </div>
-                        <div id="notify-channels-list" class="space-y-2.5"></div>
-                        <p class="bot-hint"><i class="fa-solid fa-circle-info text-amber-500"></i><span>需将管理机器人设为频道管理员；公开频道可填 @用户名，私有频道需填数字 ID。</span></p>
-                    </div>
-
-                    <!-- 群聊通知 -->
-                    <div class="bot-sub-section">
-                        <div class="bot-sub-head">
-                            <div class="bot-sub-title">
-                                <i class="fa-solid fa-users text-emerald-500"></i>
-                                <span>群聊通知</span>
-                            </div>
-                            <button type="button" onclick="addNotifyGroup()" class="ra-act-btn ra-act-btn--emerald">
-                                <i class="fa-solid fa-plus text-[10px]"></i>添加群聊
-                            </button>
-                        </div>
-                        <div id="notify-groups-list" class="space-y-2.5"></div>
-                        <p class="bot-hint"><i class="fa-solid fa-circle-info text-emerald-500"></i><span>将机器人拉入群并设为管理员，填入负数群 ID，支持入库通知与观影报告推送。</span></p>
                     </div>
                 </section>
             </div>
         </div>
-
-        <!-- 开放注册（私有商店模式专用，保留完整原 ID） -->
-        <section class="bot-card private-store-only">
-            <div class="bot-card-head">
-                <div class="bot-card-title-wrap">
-                    <span class="bot-card-icon bot-card-icon--blue"><i class="fa-solid fa-user-plus"></i></span>
-                    <div class="min-w-0">
-                        <h2 class="bot-card-title">开放注册</h2>
-                        <p class="bot-card-sub">控制自助开号有效期、名额模式与默认线路权限</p>
-                    </div>
-                </div>
-                <label class="bot-toggle gap-2" aria-label="启用开放注册">
-                    <span class="text-[12px] font-bold text-gray-500 dark:text-gray-400">启用</span>
-                    <input type="checkbox" id="user_bot_open_reg" onchange="onOpenRegChange()">
-                    <span class="bot-toggle-track bot-toggle-track-amber"></span>
-                </label>
-            </div>
-
-            <div class="space-y-4">
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                        <label class="bot-field-label">注册有效期（天）</label>
-                        <input type="number" id="user_bot_reg_days" class="bot-input font-mono" value="30">
-                    </div>
-                    <div>
-                        <label class="bot-field-label">名额模式</label>
-                        <div class="flex items-center gap-3 h-[42px]">
-                            <label class="bot-chip-check">
-                                <input type="radio" name="reg_quota_mode" value="batch" class="accent-indigo-500">
-                                <span>批次模式</span>
-                            </label>
-                            <label class="bot-chip-check">
-                                <input type="radio" name="reg_quota_mode" value="total" class="accent-indigo-500">
-                                <span>总人数模式</span>
-                            </label>
-                        </div>
-                    </div>
-                    <div>
-                        <label class="bot-field-label">名额上限（0=不限）</label>
-                        <input type="number" id="user_bot_reg_quota" class="bot-input font-mono" value="0">
-                        <p id="quota-hint" class="bot-hint"></p>
-                    </div>
-                </div>
-
-                <div class="flex flex-wrap items-center justify-between gap-3 bot-target-card">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span class="text-[12px] font-bold text-amber-600 dark:text-amber-400 mr-1"><i class="fa-solid fa-bell mr-1"></i>注册通知</span>
-                        <label class="bot-chip-check bot-chip-check--sm">
-                            <input type="checkbox" id="user_bot_open_reg_notify_user">
-                            <span>通知用户私聊</span>
-                        </label>
-                        <label class="bot-chip-check bot-chip-check--sm">
-                            <input type="checkbox" id="user_bot_open_reg_notify_group">
-                            <span>通知群聊</span>
-                        </label>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <button type="button" onclick="resetBatchCount()" class="ra-act-btn ra-act-btn--slate">
-                            <i class="fa-solid fa-rotate-left text-[10px]"></i>重置批次
-                        </button>
-                        <button type="button" onclick="showRegLogs()" class="ra-act-btn ra-act-btn--blue">
-                            <i class="fa-solid fa-chart-line text-[10px]"></i>注册日志
-                        </button>
-                    </div>
-                </div>
-
-                <div id="quota-status" class="bot-target-card hidden">
-                    <div class="flex items-center justify-between text-[12px]">
-                        <span class="text-gray-500 dark:text-gray-400 font-bold">当前名额状态</span>
-                        <span id="quota-status-text" class="font-mono font-bold text-gray-800 dark:text-gray-200">-</span>
-                    </div>
-                </div>
-
-                <div class="bot-target-card space-y-3">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                        <span class="text-[13px] font-extrabold text-blue-700 dark:text-blue-400"><i class="fa-solid fa-network-wired mr-1.5"></i>开放注册线路设置（可选）</span>
-                        <label class="bot-chip-check bot-chip-check--sm">
-                            <input type="checkbox" id="user_bot_route_mode_allow" onchange="updateRouteModeDesc()">
-                            <span>专属允许模式</span>
-                        </label>
-                    </div>
-                    <p id="user-bot-route-mode-desc" class="text-[11px] text-gray-500 dark:text-gray-400">取消勾选:屏蔽指定线路。勾选:只允许访问指定线路。</p>
-                    <div class="flex items-center gap-2">
-                        <span class="text-[11px] font-bold text-gray-500 shrink-0">选择线路：</span>
-                        <div id="user-bot-routes-list" class="flex flex-wrap gap-2 flex-1">
-                            <span class="text-[11px] text-gray-400">加载中...</span>
-                        </div>
-                    </div>
-                    <input type="hidden" id="user_bot_allow_routes" value="">
-                    <input type="hidden" id="user_bot_block_routes" value="">
-                </div>
-            </div>
-        </section>
-
-        <!-- 3. 风控与黑名单（宽屏左右分栏：左侧使用限制 + 右侧黑名单表） -->
-        <section id="bot-sec-risk" class="bot-card">
-            <div class="bot-card-head">
-                <div class="bot-card-title-wrap">
-                    <span class="bot-card-icon bot-card-icon--teal"><i class="fa-solid fa-shield-halved"></i></span>
-                    <div class="min-w-0">
-                        <h2 class="bot-card-title">风控与黑名单</h2>
-                        <p class="bot-card-sub">强制关注频道 / 入群校验，以及 TG 用户拉黑管理</p>
-                    </div>
-                </div>
-            </div>
-
-            <div class="bot-risk-grid">
-                <!-- 左：使用限制 -->
-                <div class="bot-target-card space-y-3.5">
-                    <div class="flex items-center justify-between gap-3">
-                        <div class="min-w-0">
-                            <div class="text-[13px] font-extrabold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                                <i class="fa-solid fa-lock text-xs"></i>
-                                <span>使用限制（关注频道 / 加入群聊）</span>
-                            </div>
-                            <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">启用后，用户使用机器人前需满足下方条件</p>
-                        </div>
-                        <label class="bot-toggle gap-2" aria-label="启用使用限制">
-                            <span class="text-[11px] font-bold text-gray-500 dark:text-gray-400">启用</span>
-                            <input type="checkbox" id="user_bot_restriction_enabled">
-                            <span class="bot-toggle-track bot-toggle-track-green"></span>
-                        </label>
-                    </div>
-
-                    <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-white dark:bg-white/[0.04] border border-gray-200/70 dark:border-white/5">
-                        <div>
-                            <div class="text-[12px] font-bold text-gray-700 dark:text-gray-200"><i class="fa-regular fa-clock text-emerald-500 mr-1"></i>检查结果缓存时间</div>
-                            <p class="text-[11px] text-gray-400 mt-0.5">建议 60–120 秒；设为 0 每次严格实时校验</p>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                            <input type="number" id="user_bot_restriction_cache_ttl" min="0" max="3600" class="bot-input bot-input--sm w-20 text-center font-mono">
-                            <span class="text-[11px] font-bold text-gray-400">秒</span>
-                        </div>
-                    </div>
-
-                    <div>
-                        <label class="bot-field-label">必须关注的频道 <span class="font-normal opacity-75">（一行一个，支持 @用户名 或频道 ID）</span></label>
-                        <textarea id="user_bot_required_channels" rows="2" class="bot-textarea font-mono" placeholder="@MediaHub_News&#10;-1001234567890"></textarea>
-                    </div>
-
-                    <div>
-                        <div class="flex items-center justify-between gap-2 mb-2">
-                            <label class="bot-field-label !mb-0">必须加入的群聊</label>
-                            <button type="button" onclick="addRequiredGroup()" class="ra-act-btn ra-act-btn--emerald">
-                                <i class="fa-solid fa-plus text-[10px]"></i>添加群聊
-                            </button>
-                        </div>
-                        <div id="required-groups-list" class="space-y-2"></div>
-                        <input type="hidden" id="user_bot_required_groups" value="">
-                        <p class="bot-hint"><i class="fa-solid fa-circle-info text-emerald-500"></i><span>机器人需被添加为对应频道与群组的管理员方可校验成员状态。</span></p>
-                    </div>
-                </div>
-
-                <!-- 右：TG 用户黑名单 -->
-                <div class="space-y-3">
-                    <div class="flex items-center justify-between gap-2">
-                        <span class="bot-sub-title">
-                            <i class="fa-solid fa-ban text-rose-500"></i>
-                            <span>TG 用户黑名单</span>
-                        </span>
-                        <span class="text-[11px] text-gray-400">被拉黑用户无法使用开放注册</span>
-                    </div>
-
-                    <div class="flex flex-col sm:flex-row gap-2">
-                        <input type="text" id="blacklist-tg-id" placeholder="输入 TG 用户 ID" class="bot-input bot-input--sm font-mono flex-1">
-                        <input type="text" id="blacklist-reason" placeholder="原因（可选）" class="bot-input bot-input--sm flex-1">
-                        <button type="button" onclick="addToBlacklist()" class="ra-act-btn ra-btn-solid-rose !h-[36px] !px-4 shrink-0">
-                            <i class="fa-solid fa-plus text-[10px]"></i>拉黑
-                        </button>
-                    </div>
-
-                    <div class="rounded-xl border border-gray-200/70 dark:border-white/5 overflow-hidden bg-white dark:bg-white/[0.02]">
-                        <div class="overflow-x-auto">
-                            <table class="w-full text-left min-w-[440px]">
-                                <thead class="bg-gray-50 dark:bg-white/[0.04]">
-                                    <tr>
-                                        <th class="px-3.5 py-2.5 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">TG 用户 ID</th>
-                                        <th class="px-3.5 py-2.5 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">原因</th>
-                                        <th class="px-3.5 py-2.5 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">拉黑时间</th>
-                                        <th class="px-3.5 py-2.5 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider text-right">操作</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="blacklist-tbody" class="divide-y divide-gray-100 dark:divide-white/5 text-[12px]">
-                                    <tr>
-                                        <td colspan="4" class="px-4 py-8 text-center text-gray-400 text-[13px]">
-                                            <i class="fa-solid fa-circle-notch fa-spin mr-2"></i>加载中...
-                                        </td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </section>
 
         <!-- 4. 内置指令速查 -->
         <section id="bot-sec-cmds" class="bot-card">
@@ -619,15 +625,15 @@
                         <span class="text-[11px] text-gray-400">私聊可用</span>
                     </div>
                     <div class="space-y-1">
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/start · /menu</span><span class="text-[12px] text-gray-600 dark:text-gray-300">打开主菜单</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/help</span><span class="text-[12px] text-gray-600 dark:text-gray-300">查看全部命令说明</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/bind</span><span class="text-[12px] text-gray-600 dark:text-gray-300">绑定媒体账号</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/unbind</span><span class="text-[12px] text-gray-600 dark:text-gray-300">解除当前绑定</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/profile</span><span class="text-[12px] text-gray-600 dark:text-gray-300">个人中心与有效期</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/password</span><span class="text-[12px] text-gray-600 dark:text-gray-300">修改媒体账号密码</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/register</span><span class="text-[12px] text-gray-600 dark:text-gray-300">自助注册新账号</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/code</span><span class="text-[12px] text-gray-600 dark:text-gray-300">使用注册码开号</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/renew</span><span class="text-[12px] text-gray-600 dark:text-gray-300">使用续期码续期</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/start · /menu</span><span class="text-[12px] text-gray-600 dark:text-gray-300">打开主菜单</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/help</span><span class="text-[12px] text-gray-600 dark:text-gray-300">查看全部命令说明</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/bind</span><span class="text-[12px] text-gray-600 dark:text-gray-300">绑定媒体账号</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/unbind</span><span class="text-[12px] text-gray-600 dark:text-gray-300">解除当前绑定</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/profile</span><span class="text-[12px] text-gray-600 dark:text-gray-300">个人中心与有效期</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/password</span><span class="text-[12px] text-gray-600 dark:text-gray-300">修改媒体账号密码</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/register</span><span class="text-[12px] text-gray-600 dark:text-gray-300">自助注册新账号</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/code</span><span class="text-[12px] text-gray-600 dark:text-gray-300">使用注册码开号</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-indigo-600 dark:text-indigo-400 text-[11px] font-bold shrink-0" style="min-width:108px">/renew</span><span class="text-[12px] text-gray-600 dark:text-gray-300">使用续期码续期</span></div>
                     </div>
                 </div>
                 <!-- 观看与求片 -->
@@ -637,13 +643,13 @@
                         <span class="text-[11px] text-gray-400">私聊可用</span>
                     </div>
                     <div class="space-y-1">
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/history</span><span class="text-[12px] text-gray-600 dark:text-gray-300">最近观看记录（支持翻页）</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/stats</span><span class="text-[12px] text-gray-600 dark:text-gray-300">个人观看统计</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/library</span><span class="text-[12px] text-gray-600 dark:text-gray-300">媒体库片量统计</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/server</span><span class="text-[12px] text-gray-600 dark:text-gray-300">服务器线路与运行状态</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/bind115</span><span class="text-[12px] text-gray-600 dark:text-gray-300">查看 115 网盘绑定状态</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/request</span><span class="text-[12px] text-gray-600 dark:text-gray-300">提交求片（支持多个剧名）</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/myrequests</span><span class="text-[12px] text-gray-600 dark:text-gray-300">查看我的求片进度</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/history</span><span class="text-[12px] text-gray-600 dark:text-gray-300">最近观看记录（支持翻页）</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/stats</span><span class="text-[12px] text-gray-600 dark:text-gray-300">个人观看统计</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/library</span><span class="text-[12px] text-gray-600 dark:text-gray-300">媒体库片量统计</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/server</span><span class="text-[12px] text-gray-600 dark:text-gray-300">服务器线路与运行状态</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/bind115</span><span class="text-[12px] text-gray-600 dark:text-gray-300">查看 115 网盘绑定状态</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/request</span><span class="text-[12px] text-gray-600 dark:text-gray-300">提交求片（支持多个剧名）</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0" style="min-width:108px">/myrequests</span><span class="text-[12px] text-gray-600 dark:text-gray-300">查看我的求片进度</span></div>
                     </div>
                 </div>
                 <!-- 管理员运维 -->
@@ -653,15 +659,15 @@
                         <span class="text-[11px] text-gray-400">私聊 / 频道可用</span>
                     </div>
                     <div class="space-y-1">
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/check</span><span class="text-[12px] text-gray-600 dark:text-gray-300">服务器连通性检查</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/search</span><span class="text-[12px] text-gray-600 dark:text-gray-300">搜索库内影视</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/now</span><span class="text-[12px] text-gray-600 dark:text-gray-300">查看正在播放会话</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/latest · /recent</span><span class="text-[12px] text-gray-600 dark:text-gray-300">最近入库 / 最近播放</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/calendar</span><span class="text-[12px] text-gray-600 dark:text-gray-300">今日追剧更新</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/weekly /monthly /yearly</span><span class="text-[12px] text-gray-600 dark:text-gray-300">周期播放统计</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/whois</span><span class="text-[12px] text-gray-600 dark:text-gray-300">查询指定用户信息</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/emby_restart</span><span class="text-[12px] text-gray-600 dark:text-gray-300">重启媒体服务器</span></div>
-                        <div class="flex items-center gap-3 px-2 py-1.5 rounded-lg hover:bg-white dark:hover:bg-white/[0.04] transition-colors"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/bind_channel</span><span class="text-[12px] text-gray-600 dark:text-gray-300">绑定 / 解绑推送频道</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/check</span><span class="text-[12px] text-gray-600 dark:text-gray-300">服务器连通性检查</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/search</span><span class="text-[12px] text-gray-600 dark:text-gray-300">搜索库内影视</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/now</span><span class="text-[12px] text-gray-600 dark:text-gray-300">查看正在播放会话</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/latest · /recent</span><span class="text-[12px] text-gray-600 dark:text-gray-300">最近入库 / 最近播放</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/calendar</span><span class="text-[12px] text-gray-600 dark:text-gray-300">今日追剧更新</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/weekly /monthly /yearly</span><span class="text-[12px] text-gray-600 dark:text-gray-300">周期播放统计</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/whois</span><span class="text-[12px] text-gray-600 dark:text-gray-300">查询指定用户信息</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/emby_restart</span><span class="text-[12px] text-gray-600 dark:text-gray-300">重启媒体服务器</span></div>
+                        <div class="bot-cmd-row flex items-center gap-3 px-2 py-1.5 rounded-lg"><span class="font-mono text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0" style="min-width:118px">/bind_channel</span><span class="text-[12px] text-gray-600 dark:text-gray-300">绑定 / 解绑推送频道</span></div>
                     </div>
                 </div>
             </div>
@@ -1552,6 +1558,28 @@
         } else {
             infoBox.classList.add('hidden');
         }
+        scheduleBotBentoBalance();
+    }
+
+    function setGroupSectionCollapsed(collapsed) {
+        const card = document.getElementById('bot-sec-group');
+        const body = document.getElementById('bot-group-body');
+        const btn = document.getElementById('bot-group-collapse-btn');
+        if (!card || !body || !btn) return;
+        body.classList.toggle('hidden', collapsed);
+        card.classList.toggle('is-collapsed', collapsed);
+        btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        scheduleBotBentoBalance();
+    }
+
+    function toggleGroupSectionCollapse() {
+        const body = document.getElementById('bot-group-body');
+        if (!body) return;
+        setGroupSectionCollapsed(!body.classList.contains('hidden'));
+    }
+
+    function onGroupEnabledToggle(checkbox) {
+        setGroupSectionCollapsed(!checkbox.checked);
     }
 
     // 同步 TG 用户名
@@ -1945,6 +1973,8 @@
                     </td>
                 </tr>
             `;
+        } finally {
+            scheduleBotBentoBalance();
         }
     }
 
@@ -2085,6 +2115,7 @@
 
         if (quota <= 0) {
             statusDiv.classList.add('hidden');
+            scheduleBotBentoBalance();
             return;
         }
 
@@ -2105,6 +2136,8 @@
             }
         } catch(e) {
             console.error('加载名额状态失败', e);
+        } finally {
+            scheduleBotBentoBalance();
         }
     }
 
@@ -2335,7 +2368,9 @@
                     <div>暂无群聊限制,点击上方按钮添加</div>
                 </div>
             `;
-            document.getElementById('user_bot_required_groups').value = ''; return;
+            document.getElementById('user_bot_required_groups').value = '';
+            scheduleBotBentoBalance();
+            return;
         }
 
         container.innerHTML = requiredGroups.map((grp, idx) => `
@@ -2346,30 +2381,31 @@
                         <input type="text" value="${escapeHtml(grp.id || '')}"
                             onchange="updateRequiredGroup(${idx}, 'id', this.value)"
                             placeholder="-1001234567890"
-                            class="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-[#1C1C1E] border border-emerald-200 dark:border-emerald-500/30 text-[12px] font-mono text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-emerald-500/30 outline-none sm:py-1.5 sm:text-[11px]">
+                            class="bot-input bot-input--sm font-mono">
                     </div>
                     <div class="bot-required-group-name flex w-full flex-col gap-0.5">
                         <span class="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">群名称</span>
                         <input type="text" value="${escapeHtml(grp.name || '')}"
                             onchange="updateRequiredGroup(${idx}, 'name', this.value)"
                             placeholder="用户群"
-                            class="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-[#1C1C1E] border border-emerald-200 dark:border-emerald-500/30 text-[12px] text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-emerald-500/30 outline-none sm:py-1.5 sm:text-[11px]">
+                            class="bot-input bot-input--sm">
                     </div>
                     <div class="bot-required-group-link flex w-full flex-col gap-0.5">
                         <span class="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">邀请链接</span>
                         <input type="text" value="${escapeHtml(grp.link || '')}"
                             onchange="updateRequiredGroup(${idx}, 'link', this.value)"
                             placeholder="https://t.me/+xxxxx"
-                            class="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-[#1C1C1E] border border-emerald-200 dark:border-emerald-500/30 text-[12px] text-gray-700 dark:text-gray-300 focus:ring-2 focus:ring-emerald-500/30 outline-none sm:py-1.5 sm:text-[11px]">
+                            class="bot-input bot-input--sm">
                     </div>
-                    <button onclick="removeRequiredGroup(${idx})" class="bot-required-group-remove h-10 w-full rounded-lg bg-rose-50 px-3 py-2 text-[12px] font-medium text-rose-600 transition-all hover:bg-rose-100 dark:bg-rose-500/10 dark:text-rose-400 dark:hover:bg-rose-500/20">
-                        <i class="fa-solid fa-times mr-1"></i>删除群聊
+                    <button type="button" onclick="removeRequiredGroup(${idx})" class="bot-required-group-remove ra-act-btn ra-act-btn--rose">
+                        <i class="fa-solid fa-times"></i><span>删除</span>
                     </button>
                 </div>
             </div>
         `).join('');
 
         document.getElementById('user_bot_required_groups').value = JSON.stringify(requiredGroups);
+        scheduleBotBentoBalance();
     }
 
     function addRequiredGroup() {
@@ -2412,6 +2448,7 @@
                     <div>暂无频道配置,点击上方按钮添加</div>
                 </div>
             `;
+            scheduleBotBentoBalance();
             return;
         }
 
@@ -2421,20 +2458,20 @@
                     <input type="text" value="${escapeHtml(ch.chat_id || '')}"
                         onchange="updateChannel(${idx}, 'chat_id', this.value)"
                         placeholder="频道 ID 或 @用户名"
-                        class="bot-notify-target-id bot-input bot-input--sm font-mono !bg-white dark:!bg-[#1b1c21]">
+                        class="bot-notify-target-id bot-input bot-input--sm font-mono">
                     <input type="text" value="${escapeHtml(ch.name || '')}"
                         onchange="updateChannel(${idx}, 'name', this.value)"
                         placeholder="频道名称"
-                        class="bot-notify-target-name bot-input bot-input--sm !bg-white dark:!bg-[#1b1c21]">
-                    <label class="bot-notify-target-control bot-chip-check bot-chip-check--sm !h-9">
+                        class="bot-notify-target-name bot-input bot-input--sm">
+                    <label class="bot-notify-target-control bot-chip-check bot-chip-check--sm">
                         <input type="checkbox" ${ch.enabled !== false ? 'checked' : ''}
                             onchange="updateChannel(${idx}, 'enabled', this.checked)">
                         <span>启用</span>
                     </label>
-                    <button type="button" onclick="testChannel(${idx})" class="bot-notify-target-control ra-act-btn ra-act-btn--blue !h-9">
+                    <button type="button" onclick="testChannel(${idx})" class="bot-notify-target-control ra-act-btn ra-act-btn--blue">
                         <i class="fa-solid fa-paper-plane text-[10px]"></i>测试
                     </button>
-                    <button type="button" onclick="removeChannel(${idx})" class="bot-notify-target-control ra-act-btn ra-act-btn--rose !h-9">
+                    <button type="button" onclick="removeChannel(${idx})" class="bot-notify-target-control ra-act-btn ra-act-btn--rose">
                         <i class="fa-solid fa-trash text-[10px]"></i>删除
                     </button>
                 </div>
@@ -2461,6 +2498,7 @@
                 </div>
             </div>
         `).join('');
+        scheduleBotBentoBalance();
     }
 
     function addNotifyChannel() {
@@ -2553,6 +2591,7 @@
                     <div>暂无群聊配置,点击上方按钮添加</div>
                 </div>
             `;
+            scheduleBotBentoBalance();
             return;
         }
 
@@ -2562,22 +2601,23 @@
                     <input type="text" value="${escapeHtml(g.chat_id || '')}"
                         onchange="updateNotifyGroup(${idx}, 'chat_id', this.value)"
                         placeholder="群 ID (如 -100123456)"
-                        class="bot-notify-target-id bot-input bot-input--sm font-mono !bg-white dark:!bg-[#1b1c21]">
+                        class="bot-notify-target-id bot-input bot-input--sm font-mono">
                     <input type="text" value="${escapeHtml(g.name || '')}"
                         onchange="updateNotifyGroup(${idx}, 'name', this.value)"
                         placeholder="群名称"
-                        class="bot-notify-target-name bot-input bot-input--sm !bg-white dark:!bg-[#1b1c21]">
-                    <label class="bot-notify-target-control bot-chip-check bot-chip-check--sm !h-9">
+                        class="bot-notify-target-name bot-input bot-input--sm">
+                    <label class="bot-notify-target-control bot-chip-check bot-chip-check--sm">
                         <input type="checkbox" ${g.enabled !== false ? 'checked' : ''}
                             onchange="updateNotifyGroup(${idx}, 'enabled', this.checked)">
                         <span>启用</span>
                     </label>
-                    <button type="button" onclick="removeNotifyGroup(${idx})" class="bot-notify-target-control ra-act-btn ra-act-btn--rose !h-9">
+                    <button type="button" onclick="removeNotifyGroup(${idx})" class="bot-notify-target-control ra-act-btn ra-act-btn--rose">
                         <i class="fa-solid fa-trash text-[10px]"></i>删除
                     </button>
                 </div>
             </div>
         `).join('');
+        scheduleBotBentoBalance();
     }
 
     function addNotifyGroup() {
@@ -2608,7 +2648,218 @@
         }
     }
 
-    Promise.all([init(), loadBlacklist()]);
+    // ========== 自适应双列均衡 Bento 分列器（零依赖、无损焦点） ==========
+    const botBentoLeftCol = document.getElementById('bot-col-left');
+    const botBentoRightCol = document.getElementById('bot-col-right');
+    const botBentoCards = Array.from(document.querySelectorAll('#bot-bento-columns .bot-card[data-bento-order]'))
+        .sort((a, b) => Number(a.dataset.bentoOrder) - Number(b.dataset.bentoOrder));
+    const botDesktopMq = window.matchMedia('(min-width: 1024px)');
+    let botBentoRaf = 0;
+    let botPointerDown = false;
+    let botDeferredAfterPointer = false;
+
+    function getBotCardNaturalHeight(card) {
+        const cs = window.getComputedStyle(card);
+        if (cs.display === 'none') return 0;
+        let lastVisible = null;
+        for (let i = card.children.length - 1; i >= 0; i--) {
+            if (window.getComputedStyle(card.children[i]).display !== 'none') {
+                lastVisible = card.children[i];
+                break;
+            }
+        }
+        if (!lastVisible || lastVisible.offsetParent !== card) return card.offsetHeight;
+        const lastMb = parseFloat(window.getComputedStyle(lastVisible).marginBottom) || 0;
+        const chrome = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+        return Math.max(1, Math.round(lastVisible.offsetTop + lastVisible.offsetHeight + lastMb + chrome));
+    }
+
+    function setBotTailCards(tailCards) {
+        for (const card of botBentoCards) {
+            const wantTail = tailCards.has(card);
+            if (card.classList.contains('is-col-tail') !== wantTail) {
+                card.classList.toggle('is-col-tail', wantTail);
+            }
+        }
+    }
+
+    function syncBotColumnOrder(col, desired) {
+        let nextNode = null;
+        for (let i = desired.length - 1; i >= 0; i--) {
+            const card = desired[i];
+            if (card.parentElement !== col || card.nextElementSibling !== nextNode) {
+                const active = document.activeElement;
+                const preserve = active && active !== document.body && card.contains(active) ? active : null;
+                const selStart = preserve && typeof preserve.selectionStart === 'number' ? preserve.selectionStart : null;
+                const selEnd = preserve && typeof preserve.selectionEnd === 'number' ? preserve.selectionEnd : null;
+                const selDir = preserve && preserve.selectionDirection ? preserve.selectionDirection : 'none';
+                col.insertBefore(card, nextNode);
+                if (preserve && document.activeElement !== preserve) {
+                    preserve.focus({ preventScroll: true });
+                    if (selStart !== null && selEnd !== null && typeof preserve.setSelectionRange === 'function') {
+                        try { preserve.setSelectionRange(selStart, selEnd, selDir); } catch (_) {}
+                    }
+                }
+            }
+            nextNode = card;
+        }
+    }
+
+    function balanceBotBentoColumns() {
+        botBentoRaf = 0;
+        if (!botBentoLeftCol || !botBentoRightCol || !botBentoCards.length) return;
+        if (botPointerDown) {
+            botDeferredAfterPointer = true;
+            return;
+        }
+        if (!botDesktopMq.matches) {
+            setBotTailCards(new Set());
+            syncBotColumnOrder(botBentoLeftCol, botBentoCards);
+            return;
+        }
+
+        const active = document.activeElement;
+        const hasEditableFocus = active && active !== document.body &&
+            (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable);
+        const pinnedCard = hasEditableFocus ? botBentoCards.find((c) => c.contains(active)) : null;
+
+        const GAP = 18;
+        const visible = [], leftHidden = [], rightHidden = [];
+        for (const card of botBentoCards) {
+            const h = getBotCardNaturalHeight(card);
+            if (h <= 0) {
+                (card.parentElement === botBentoLeftCol ? leftHidden : rightHidden).push(card);
+            } else {
+                visible.push({ card, h, order: Number(card.dataset.bentoOrder) });
+            }
+        }
+
+        const n = visible.length;
+        if (n <= 1) {
+            setBotTailCards(new Set());
+            syncBotColumnOrder(botBentoLeftCol, visible.map((v) => v.card).concat(leftHidden));
+            syncBotColumnOrder(botBentoRightCol, rightHidden);
+            return;
+        }
+
+        function solveMask(respectPinned) {
+            let bestMask = -1, bestScore = Infinity, bestDelta = Infinity;
+            const totalMasks = 1 << n;
+            for (let mask = 0; mask < totalMasks; mask++) {
+                let valid = true, lH = 0, rH = 0, lCount = 0, rCount = 0, penalty = 0;
+                for (let i = 0; i < n; i++) {
+                    const item = visible[i];
+                    const toRight = ((mask >> i) & 1) === 1;
+                    if (item.order === 1 && toRight) { valid = false; break; }
+                    if (item.order === 2 && !toRight) { valid = false; break; }
+                    if (item.order === 3 && !toRight) { penalty += 60; }
+                    if (respectPinned && item.card === pinnedCard &&
+                        (item.card.parentElement === botBentoLeftCol || item.card.parentElement === botBentoRightCol)) {
+                        if (toRight !== (item.card.parentElement === botBentoRightCol)) { valid = false; break; }
+                    }
+                    if (toRight) {
+                        rH += (rCount > 0 ? GAP : 0) + item.h;
+                        rCount++;
+                    } else {
+                        lH += (lCount > 0 ? GAP : 0) + item.h;
+                        lCount++;
+                    }
+                }
+                if (!valid || lCount === 0 || rCount === 0) continue;
+                const delta = Math.abs(lH - rH);
+                const score = delta + penalty;
+                if (score < bestScore || (score === bestScore && delta < bestDelta)) {
+                    bestScore = score;
+                    bestDelta = delta;
+                    bestMask = mask;
+                }
+            }
+            return { bestMask, bestDelta };
+        }
+
+        let result = solveMask(true);
+        if (result.bestMask < 0) {
+            result = solveMask(false);
+        }
+        const bestMask = result.bestMask >= 0 ? result.bestMask : 0;
+        const bestDelta = result.bestDelta;
+
+        const leftVisible = [], rightVisible = [];
+        for (let i = 0; i < n; i++) {
+            (((bestMask >> i) & 1) ? rightVisible : leftVisible).push(visible[i].card);
+        }
+
+        const tailCards = new Set();
+        if (bestDelta <= 180) {
+            if (leftVisible.length) tailCards.add(leftVisible[leftVisible.length - 1]);
+            if (rightVisible.length) tailCards.add(rightVisible[rightVisible.length - 1]);
+        }
+        setBotTailCards(tailCards);
+
+        syncBotColumnOrder(botBentoLeftCol, leftVisible.concat(leftHidden));
+        syncBotColumnOrder(botBentoRightCol, rightVisible.concat(rightHidden));
+    }
+
+    function scheduleBotBentoBalance() {
+        if (botBentoRaf) return;
+        botBentoRaf = requestAnimationFrame(balanceBotBentoColumns);
+    }
+
+    (function initBotBentoBalancer() {
+        const gridEl = document.getElementById('bot-bento-columns');
+        if (gridEl) {
+            gridEl.addEventListener('pointerdown', () => { botPointerDown = true; }, { passive: true });
+        }
+        const releasePointer = () => {
+            if (!botPointerDown) return;
+            botPointerDown = false;
+            if (botDeferredAfterPointer) {
+                botDeferredAfterPointer = false;
+                scheduleBotBentoBalance();
+            }
+        };
+        window.addEventListener('pointerup', releasePointer, { passive: true });
+        window.addEventListener('pointercancel', releasePointer, { passive: true });
+
+        if (typeof botDesktopMq.addEventListener === 'function') {
+            botDesktopMq.addEventListener('change', scheduleBotBentoBalance);
+        } else if (typeof botDesktopMq.addListener === 'function') {
+            botDesktopMq.addListener(scheduleBotBentoBalance);
+        }
+        window.addEventListener('ep-zoom-change', scheduleBotBentoBalance);
+
+        if (typeof ResizeObserver === 'function') {
+            const ro = new ResizeObserver(scheduleBotBentoBalance);
+            botBentoCards.forEach((card) => {
+                ro.observe(card);
+                Array.from(card.children).forEach((child) => ro.observe(child));
+            });
+        }
+        if (typeof MutationObserver === 'function') {
+            const mo = new MutationObserver(scheduleBotBentoBalance);
+            const privateStyle = document.getElementById('private-admin-ui');
+            if (privateStyle) mo.observe(privateStyle, { childList: true, characterData: true, subtree: true, attributes: true });
+            mo.observe(document.head, { childList: true });
+            botBentoCards.forEach((card) => mo.observe(card, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] }));
+        }
+
+        document.querySelectorAll('.bot-anchor-nav a[href^="#"]').forEach((link) => {
+            link.addEventListener('click', (e) => {
+                const targetId = link.getAttribute('href')?.slice(1);
+                const target = targetId ? document.getElementById(targetId) : null;
+                if (!target) return;
+                e.preventDefault();
+                target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                if (history.replaceState) {
+                    history.replaceState(null, '', `#${targetId}`);
+                }
+            });
+        });
+
+        balanceBotBentoColumns();
+    })();
+
+    Promise.all([init(), loadBlacklist()]).finally(scheduleBotBentoBalance);
 
     // ========== 开放注册开关变化 ==========
     async function onOpenRegChange() {

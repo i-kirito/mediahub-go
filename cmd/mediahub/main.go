@@ -461,8 +461,13 @@ func run() error {
 			})
 		}
 	}
+	var adultItemFilter analytics.AdultItemFilter
+	if af, ok := embyProv.(analytics.AdultItemFilter); ok {
+		adultItemFilter = af
+	}
 	analyticsSvc := analytics.NewService(
 		analytics.WithEmbyProvider(embyProv),
+		analytics.WithAdultItemFilter(adultItemFilter),
 		analytics.WithPlaybackReader(playbackAnalytics),
 		analytics.WithLayoutStore(analytics.NewSQLiteLayoutStore(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer)),
 		analytics.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),

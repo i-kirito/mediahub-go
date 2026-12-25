@@ -431,9 +431,33 @@ func (s *Service) handleRecentActivity(w http.ResponseWriter, r *http.Request) {
 			userName = "未知用户"
 		}
 		poster := posters[rowEffective[i]]
+		if rowSeriesID[i] == "" {
+			rowSeriesID[i] = strings.TrimSpace(poster.SeriesID)
+		}
+		if rowSeriesName[i] == "" {
+			rowSeriesName[i] = strings.TrimSpace(poster.SeriesName)
+		}
+		if posterType := strings.TrimSpace(poster.ItemType); posterType != "" {
+			if rowItemType[i] == "" || (strings.EqualFold(posterType, "Episode") && !strings.EqualFold(rowItemType[i], "Episode")) {
+				rowItemType[i] = posterType
+			}
+			if rowLinkType[i] == "" || (strings.EqualFold(posterType, "Episode") && !strings.EqualFold(rowLinkType[i], "Series")) {
+				rowLinkType[i] = posterType
+			}
+		}
+		posterItemID := strings.TrimSpace(poster.PosterItemID)
+		if posterItemID == "" && strings.EqualFold(rowItemType[i], "Episode") && rowSeriesID[i] != "" {
+			posterItemID = rowSeriesID[i]
+		}
+		linkID := rowEffective[i]
+		linkType := rowLinkType[i]
+		if strings.EqualFold(linkType, "Episode") && rowSeriesID[i] != "" && isCurrentServerItemID(rowSeriesID[i]) {
+			linkID = rowSeriesID[i]
+			linkType = "Series"
+		}
 		itemURL := ""
-		if rowEffective[i] != "" && isCurrentServerItemID(rowEffective[i]) && s.itemLinker != nil {
-			itemURL = s.itemLinker.BuildItemURL(rowEffective[i], rowLinkType[i])
+		if linkID != "" && isCurrentServerItemID(linkID) && s.itemLinker != nil {
+			itemURL = s.itemLinker.BuildItemURL(linkID, linkType)
 		}
 		out = append(out, LegacyRecentActivityItem{
 			DateCreated:  it.DateCreated,
@@ -441,7 +465,7 @@ func (s *Service) handleRecentActivity(w http.ResponseWriter, r *http.Request) {
 			User:         userName,
 			UserName:     userName,
 			ItemID:       rowEffective[i],
-			PosterItemID: poster.PosterItemID,
+			PosterItemID: posterItemID,
 			ItemName:     name,
 			DisplayName:  name,
 			ItemType:     rowItemType[i],
