@@ -239,6 +239,8 @@
     .users-table-card {
         display: block;
         position: relative;
+        isolation: isolate;
+        z-index: 1;
         overflow: visible !important;
         background: transparent !important;
         border: 0 !important;
@@ -461,6 +463,9 @@
     .users-table td:not([colspan]):nth-child(2) > div > div {
         min-width: 0;
     }
+    .users-table td:not([colspan]):nth-child(n+2):nth-child(-n+7) {
+        overflow: hidden;
+    }
 
     /* Row Surface, Dividers, Hover & Selected Tonal Highlight */
     .users-table tbody td {
@@ -526,8 +531,14 @@
         margin: 0 3px;
         opacity: 0.5;
     }
-    .u-page-size-select {
+    .u-page-size-select,
+    .custom-select.u-page-size-select {
         min-width: 74px;
+        z-index: 22;
+    }
+    .u-page-size-select.open,
+    .custom-select.u-page-size-select.open {
+        z-index: 25;
     }
     .u-page-size-trigger {
         height: 30px !important;
@@ -543,12 +554,14 @@
         background-color: rgba(255, 255, 255, 0.05) !important;
         border-color: rgba(255, 255, 255, 0.11) !important;
     }
-    .u-page-size-menu {
+    .u-page-size-menu,
+    .custom-select-menu.u-page-size-menu {
         top: auto !important;
         bottom: calc(100% + 8px) !important;
         margin-top: 0 !important;
         min-width: 96px;
         border-radius: 14px !important;
+        z-index: 25;
     }
     .u-page-btn {
         min-width: 32px;
@@ -1020,6 +1033,8 @@
         flex-wrap: wrap;
         align-items: center;
         gap: 4px;
+        min-width: 0;
+        max-width: 100%;
     }
     .u-route-pill {
         display: inline-flex;
@@ -1033,9 +1048,18 @@
         line-height: 1;
         white-space: nowrap;
         max-width: 100%;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
-    .u-route-pill i {
+    .u-route-pill > i {
         font-size: 9px;
+        flex-shrink: 0;
+    }
+    .u-route-pill > span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
     }
     .u-route-pill--allow {
         background-color: #ecfeff;

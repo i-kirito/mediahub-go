@@ -665,7 +665,7 @@ function renderRouteBadge(allowRoutes, blockRoutes) {
     if (allowList.length > 0) {
         allowList.slice(0, 2).forEach(r => {
             const { fullName, shortName } = resolveRouteLabel(r);
-            html += `<span class="u-route-pill u-route-pill--allow" title="专属允许线路: ${escapeHtml(fullName)}">${escapeHtml(shortName)}</span>`;
+            html += `<span class="u-route-pill u-route-pill--allow" title="专属允许线路: ${escapeHtml(fullName)}"><span>${escapeHtml(shortName)}</span></span>`;
         });
         if (allowList.length > 2) {
             const restTitle = allowList.slice(2).map(r => resolveRouteLabel(r).fullName).join(', ');
@@ -751,7 +751,7 @@ function _preprocessUsers(list) {
     const today = new Date(); today.setHours(0,0,0,0);
     list.forEach(u => {
         let diffDays = Infinity;
-        if (u.ExpireDate) {
+        if (u.ExpireDate && normalizeUserDateOnly(u.ExpireDate)) {
             diffDays = (new Date(u.ExpireDate) - today) / 86400000;
         }
         const isExpired = Number.isFinite(diffDays) && diffDays < 0;
@@ -1209,12 +1209,32 @@ function renderUserConcurrentPill(user) {
     return '<span class="u-pill u-pill--neutral rounded-full" title="未单独限制，跟随全局默认并发策略">默认</span>';
 }
 
+function normalizeUserDateOnly(rawDate) {
+    const trimmed = String(rawDate || '').trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('0001-01-01')) return '';
+    const leadingMatch = /^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/.exec(trimmed);
+    if (leadingMatch) {
+        const year = Number.parseInt(leadingMatch[1].slice(0, 4), 10);
+        return year > 1900 ? leadingMatch[1] : '';
+    }
+    const dt = new Date(trimmed);
+    if (!Number.isNaN(dt.getTime())) {
+        if (dt.getUTCFullYear() <= 1900 || dt.getFullYear() <= 1900) return '';
+        const pad = n => String(n).padStart(2, '0');
+        return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+    }
+    return trimmed;
+}
+
 function renderUserExpireDisplay(user) {
     const rawExpire = String((user && user.ExpireDate) || '').trim();
-    if (!rawExpire) {
+    const shortExpire = normalizeUserDateOnly(rawExpire);
+    if (!shortExpire) {
         return '<span class="u-pill u-pill--permanent rounded-full" title="账号永久有效"><span class="u-pill-sym" aria-hidden="true">∞</span><span>永久有效</span></span>';
     }
-    const safeExpire = escapeHtml(rawExpire);
+    const safeShort = escapeHtml(shortExpire);
+    const safeFull = escapeHtml(rawExpire);
     const cat = user ? user.StatusCat : '';
     let toneCls = 'u-date';
     if (cat === 'expired' || cat === 'expired_disabled') {
@@ -1222,13 +1242,13 @@ function renderUserExpireDisplay(user) {
     } else if (cat === 'expiring') {
         toneCls = 'u-date u-date--expiring';
     }
-    return `<span class="${toneCls} tabular-nums" title="有效期至 ${safeExpire}">${safeExpire}</span>`;
+    return `<span class="${toneCls} tabular-nums" title="有效期至 ${safeFull}">${safeShort}</span>`;
 }
 
 function formatUserLoginParts(rawLogin) {
     if (!rawLogin) return null;
     const dt = new Date(rawLogin);
-    if (Number.isNaN(dt.getTime())) return null;
+    if (Number.isNaN(dt.getTime()) || dt.getUTCFullYear() <= 1900) return null;
     const pad = n => String(n).padStart(2, '0');
     const y = dt.getFullYear();
     const m = pad(dt.getMonth() + 1);
@@ -2763,8 +2783,8 @@ function toggleCustomSelect(id) {
     const isOpen = select.classList.toggle('open');
     menu.style.display = isOpen ? 'block' : 'none';
 
-    // 设置父卡片的 z-index
-    const parentCard = select.closest('.apple-card');
+    // 设置父卡片的 z-index（排除列表主容器 .users-table-card，避免提升后覆盖吸顶工具栏/顶栏/批量操作栏）
+    const parentCard = select.closest('.apple-card:not(.users-table-card)');
     if (parentCard) {
         parentCard.style.zIndex = isOpen ? '100' : '';
     }
@@ -2774,7 +2794,7 @@ function selectCustomOption(id, value, label) {
     const input = document.getElementById(id);
     const display = document.getElementById(id + '-display');
     const menu = document.getElementById(id + '-menu');
-    const dropdown = document.getElementById(id + '-dropdown');
+    const dropdown = document.getElementById(id + '-dropdown') || document.getElementById(id + '-select');
 
     if (input) input.value = value;
     // 修复：颜色选择使用 innerHTML，其他使用 textContent
@@ -2793,8 +2813,10 @@ function selectCustomOption(id, value, label) {
         });
     }
 
-    // 关闭下拉框
+    // 关闭下拉框并清理父卡片 z-index
     if (dropdown) dropdown.classList.remove('open');
+    const parentCard = dropdown ? dropdown.closest('.apple-card') : null;
+    if (parentCard) parentCard.style.zIndex = '';
     if (menu) menu.style.display = 'none';
 }
 
@@ -2892,7 +2914,7 @@ async function openEditUserModal(uid) {
     // 更新自定义下拉菜单显示
     selectCustomOption('edit-disabled', String(user.IsDisabled), user.IsDisabled ? '🚫 禁止访问' : '✅ 活跃正常');
     // 设置到期日期，并标记是否有日期（用于判断永久有效）
-    const expireDate = user.ExpireDate || '';
+    const expireDate = normalizeUserDateOnly(user.ExpireDate);
     document.getElementById('edit-expire').value = expireDate;
     document.getElementById('edit-expire').dataset.hasDate = expireDate ? 'true' : '';
     document.getElementById('edit-password').value = '';
