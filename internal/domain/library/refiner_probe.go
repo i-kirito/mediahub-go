@@ -23,20 +23,24 @@ var (
 	tmdbIDInTextRe        = regexp.MustCompile(`(?i)tmdbid\s*=\s*(\d+)`)
 	yearInTextRe          = regexp.MustCompile(`[\(（]((?:19|20)\d{2})[\)）]`)
 	yearTokenRe           = regexp.MustCompile(`(?:^|[^0-9])((?:19|20)\d{2})(?:[^0-9]|$)`)
-	seasonDisplaySuffixRe  = regexp.MustCompile(`(?i)\s*[·•\-–—]\s*(?:S\d{1,2}|第\s*\d+\s*季|特别篇|Specials?)\s*$`)
+	seasonDisplaySuffixRe  = regexp.MustCompile(`(?i)\s*[·•\-–—]\s*(?:S\d{1,2}|第\s*(?:\d+|[零〇一二两三四五六七八九十]{1,3})\s*季|特别篇|Specials?)\s*$`)
 	errStopRefinerEmbyPage = errors.New("stop refiner emby page")
-	probeSeasonEpRe       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})\s*[.\-_ ]?\s*e(\d{1,4})(?:[^0-9]|$)`)
-	probeSeasonOnlyRe     = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:season\s*(\d{1,2})|s(\d{1,2}))(?:[^a-z0-9]|$))|(?:第\s*(\d{1,2})\s*季)`)
-	probeEpOnlyRe         = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])ep?\.?\s*(\d{1,4})(?:[^0-9]|$))|(?:第\s*(\d{1,4})\s*[集话期])`)
-	probeSpecialRe        = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:s00e\d{1,4}|sp\d{1,3}|ova\d{0,3}|specials?)(?:[^a-z0-9]|$)|特别篇`)
-	probeGenericStripRe   = regexp.MustCompile(`(?i)(?:s\d{1,2}\s*[.\-_ ]?\s*e\d{1,4}|season\s*\d{1,2}|ep?\.?\s*\d{1,4}|第\s*\d{1,4}\s*[集话期季]|2160p|1080[pi]|720p|576p|540p|480p|4k|uhd|fhd|hd|hevc|x265|h\.?265|h\.?264|x264|avc|av1|web[\-.\s]?dl|webrip|bluray|blu[\-.\s]?ray|remux|hdr10\+?|hdr|dovi|dv|aac|ac3|eac3|dts|truehd|flac|atmos|10bit|8bit|sp\d*|ova\d*)`)
-	probeStemBeforeEpRe   = regexp.MustCompile(`(?i)^(.*?)(?:[\s.\-_]+)?(?:s\d{1,2}\s*[.\-_ ]?\s*e\d{1,4}|第\s*\d{1,4}\s*[集话期])`)
-	probeMediaExts        = map[string]bool{
-		".mkv": true, ".mp4": true, ".ts": true, ".m2ts": true,
+	probeSeasonEpRe        = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})\s*[.\-_ ]?\s*ep?\.?\s*(\d{1,4})(?:[^0-9]|$)`)
+	probeSeasonOnlyRe      = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:season\s*(\d{1,2})|s(\d{1,2})|(\d{1,2})\s*(?:st|nd|rd|th)\s+season)(?:[^a-z0-9]|$))|(?:第\s*(\d{1,2})\s*季)`)
+	probeChineseSeasonRe   = regexp.MustCompile(`第\s*([零〇一二两三四五六七八九十]{1,3})\s*季`)
+	probeEpOnlyRe          = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:episode|ep?)\.?\s*(\d{1,4})(?:[^0-9]|$))|(?:第\s*(\d{1,4})\s*[集话期])`)
+	probeSpecialRe         = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:s00e\d{1,4}|sp\d{1,3}|ova\d{0,3}|oad\d{0,3}|specials?)(?:[^a-z0-9]|$)|特别篇|特典映像|番外篇`)
+	probeGenericStripRe    = regexp.MustCompile(`(?i)(?:\{[^}]*\}|\[\s*(?:tmdb(?:id)?|imdb(?:id)?|tvdb(?:id)?)\s*[=:\-]\s*[^\]]*\]|[\(（\[【]\s*(?:19|20)\d{2}\s*[\)）\]】]|s\d{1,2}\s*[.\-_ ]?\s*ep?\.?\s*\d{1,4}|season\s*\d{1,2}|\d{1,2}\s*(?:st|nd|rd|th)\s+season|(?:episode|ep?)\.?\s*\d{1,4}|第\s*(?:\d{1,4}|[零〇一二两三四五六七八九十]{1,3})\s*[集话期季]|(?:cd|disc|disk|dvd|part|pt)\.?\s*\d{1,2}|2160[pi]|1080[pi]|720p|576p|540p|480p|360p|4k|uhd|fhd|hd|sd|hevc|x265|h\.?265|h\.?264|x264|avc|av1|vp9|web[\-.\s]?dl|webrip|bluray|blu[\-.\s]?ray|remux|hdtv|hdr10\+?|hdr|dovi|dv|aac|ac3|eac3|ddp|dts(?:\-hd)?|truehd|flac|atmos|10bit|8bit|\d{2,3}\s*fps|(?:2\.0|5\.1|7\.1)(?:ch)?|sp\d*|ova\d*|oad\d*)`)
+	probeStemBeforeEpRe    = regexp.MustCompile(`(?i)^(.*?)(?:[\s.\-_]+)?(?:s\d{1,2}\s*[.\-_ ]?\s*ep?\.?\s*\d{1,4}|第\s*\d{1,4}\s*[集话期])`)
+	probeTrailingYearRe    = regexp.MustCompile(`(?:[\s.\-_]+)((?:19|20)\d{2})\s*$`)
+	probeContiguousDigitRe = regexp.MustCompile(`\d+`)
+	probeMediaExts         = map[string]bool{
+		".mkv": true, ".mp4": true, ".m4v": true, ".ts": true, ".m2ts": true,
 		".avi": true, ".mov": true, ".wmv": true, ".flv": true,
 		".rmvb": true, ".webm": true, ".iso": true, ".mpg": true, ".mpeg": true,
 	}
-	probeSearchRoots = []string{"/media", "/media/115/115影视", "/volume1/media", "/volume1/media/115/115影视"}
+	probeSearchRoots     = []string{"/media", "/media/115/115影视", "/volume1/media", "/volume1/media/115/115影视"}
+	defaultLocalMountDir = []string{"/cloud115", "/media", "/media/115", "/media/115/115影视", "/volume1/media", "/volume1/media/115/115影视"}
 )
 
 const (
@@ -68,7 +72,7 @@ type refinerProbeItemResult struct {
 	Item         RefinerItem `json:"item"`
 	Probed       bool        `json:"probed"`
 	CacheHit     bool        `json:"cache_hit,omitempty"`
-	Source       string      `json:"source"` // "cache" | "115_video" | "115_search" | "emby_detail" | "filename"
+	Source       string      `json:"source"` // "cache" | "115_video" | "115_header" | "local_header" | "115_search" | "emby_detail" | "filename"
 	PickCode     string      `json:"pick_code,omitempty"`
 	FileID       string      `json:"file_id,omitempty"`
 	Message      string      `json:"message,omitempty"`
@@ -91,12 +95,14 @@ type RefinerWebhookEvent struct {
 
 // vdiToResolution maps 115's native video definition index (vdi / definition)
 // to standard resolution strings and tiers.
-// 115 vdi codes: 1=480p, 2=720p, 3=1080p, 4=1080p(orig), 5=2160p/4K, >=100=original/4K.
+// 115 explicit transcode vdi codes: 1=480p, 2=720p, 3=1080p, 4=1080p(high), 5=2160p/4K.
+// Note: vdi >= 100 means untranscoded "原画" (original stream of unknown dimensions)
+// and must NOT be assumed to be 2160p/1080p; container header probing resolves exact pixels.
 func vdiToResolution(vdi int) (string, int) {
 	switch {
-	case vdi >= 5:
+	case vdi >= 5 && vdi < 100:
 		return "2160p", 4
-	case vdi >= 3:
+	case vdi >= 3 && vdi < 5:
 		return "1080p", 3
 	case vdi == 2:
 		return "720p", 2
@@ -175,10 +181,47 @@ func stripSeasonDisplaySuffix(title string) string {
 
 func cleanMediaTitleText(raw string) string {
 	s := stripSeasonDisplaySuffix(raw)
-	s = refinerBraceTagRe.ReplaceAllString(s, "")
-	s = refinerParenYearRe.ReplaceAllString(s, "")
-	s = refinerBracketYearRe.ReplaceAllString(s, "")
+	s = stripMediaDirectoryMetaTags(s)
 	return strings.TrimSpace(s)
+}
+
+// stripMediaTitlePunctuation replaces punctuation (!, ?, :, ·, etc.) with spaces
+// and collapses runs of whitespace so punctuated titles (e.g. "NEW GAME!") produce
+// 115-search-friendly keywords (e.g. "NEW GAME").
+func stripMediaTitlePunctuation(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	lastSpace := true
+	for _, r := range strings.TrimSpace(raw) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			lastSpace = false
+		} else if !lastSpace {
+			b.WriteByte(' ')
+			lastSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func isAllDigitsString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPlausibleReleaseYear4(digits string) bool {
+	if len(digits) != 4 || !isAllDigitsString(digits) {
+		return false
+	}
+	n, err := strconv.Atoi(digits)
+	return err == nil && n >= 1900 && n <= 2099
 }
 
 func normalizeProbeMatchText(raw string) string {
@@ -236,7 +279,12 @@ func matchesTitleAlias(candNorm, candCompact, alias string) bool {
 		}
 		return strings.Contains(candCompact, aliasCompact)
 	}
-	// Pure Latin/numeric alias: enforce word-boundary token sequence match so short
+	// Pure numeric alias (e.g. "940920"): require exact token boundary match so it
+	// never substring-matches inside an unrelated multi-digit hash/ID.
+	if isAllDigitsString(aliasCompact) {
+		return tokenSequenceMatch(candNorm, aliasNorm)
+	}
+	// Pure Latin/alphanumeric alias: enforce word-boundary token sequence match so short
 	// titles (e.g. "Her", "Up", "Saw") cannot match inside unrelated words.
 	if tokenSequenceMatch(candNorm, aliasNorm) {
 		return true
@@ -247,26 +295,81 @@ func matchesTitleAlias(candNorm, candCompact, alias string) bool {
 	return false
 }
 
+func parseChineseSeasonNumeral(raw string) (int, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	digitMap := map[rune]int{
+		'零': 0, '〇': 0,
+		'一': 1,
+		'二': 2, '两': 2,
+		'三': 3,
+		'四': 4,
+		'五': 5,
+		'六': 6,
+		'七': 7,
+		'八': 8,
+		'九': 9,
+	}
+	runes := []rune(s)
+	if len(runes) == 1 {
+		if runes[0] == '十' {
+			return 10, true
+		}
+		v, ok := digitMap[runes[0]]
+		return v, ok
+	}
+	if len(runes) == 2 {
+		if runes[0] == '十' {
+			if ones, ok := digitMap[runes[1]]; ok {
+				return 10 + ones, true
+			}
+		}
+		if runes[1] == '十' {
+			if tens, ok := digitMap[runes[0]]; ok && tens > 0 {
+				return tens * 10, true
+			}
+		}
+	}
+	if len(runes) == 3 && runes[1] == '十' {
+		tens, ok1 := digitMap[runes[0]]
+		ones, ok2 := digitMap[runes[2]]
+		if ok1 && ok2 && tens > 0 {
+			return tens*10 + ones, true
+		}
+	}
+	return 0, false
+}
+
 func parseSeasonEpisodeFromText(raw string) (season int, episode int, hasSeason bool, hasEpisode bool) {
 	if m := probeSeasonEpRe.FindStringSubmatch(raw); len(m) >= 3 {
 		if s, err := strconv.Atoi(m[1]); err == nil {
 			season = s
 			hasSeason = true
 		}
-		if e, err := strconv.Atoi(m[2]); err == nil && e > 0 {
+		if e, err := strconv.Atoi(m[2]); err == nil && e >= 0 {
 			episode = e
 			hasEpisode = true
 		}
 		return
 	}
-	if m := probeSeasonOnlyRe.FindStringSubmatch(raw); len(m) >= 4 {
-		for _, g := range m[1:4] {
+	if m := probeSeasonOnlyRe.FindStringSubmatch(raw); len(m) >= 5 {
+		for _, g := range m[1:5] {
 			if g != "" {
 				if s, err := strconv.Atoi(g); err == nil {
 					season = s
 					hasSeason = true
 					break
 				}
+			}
+		}
+	}
+	if !hasSeason {
+		if cm := probeChineseSeasonRe.FindStringSubmatch(raw); len(cm) >= 2 {
+			if s, ok := parseChineseSeasonNumeral(cm[1]); ok {
+				season = s
+				hasSeason = true
 			}
 		}
 	}
@@ -295,6 +398,23 @@ func extractYearFromMediaText(raw string) string {
 }
 
 func isGenericEpisodeStem(stem string) bool {
+	return isGenericEpisodeStemWithHints(stem)
+}
+
+func isGenericEpisodeStemForItem(stem string, item RefinerItem) bool {
+	var hints []string
+	if t := cleanMediaTitleText(item.Title); t != "" {
+		hints = append(hints, t)
+	}
+	for _, p := range []string{item.FilePath, item.DirPath} {
+		if wt := extractWorkTitleFromPath(p); wt != "" {
+			hints = append(hints, wt)
+		}
+	}
+	return isGenericEpisodeStemWithHints(stem, hints...)
+}
+
+func isGenericEpisodeStemWithHints(stem string, validTitleHints ...string) bool {
 	s := strings.TrimSpace(stem)
 	if s == "" {
 		return true
@@ -306,15 +426,61 @@ func isGenericEpisodeStem(stem string) bool {
 			letterRunes++
 		}
 	}
-	return letterRunes < 2
+	if letterRunes >= 2 {
+		return false
+	}
+
+	hintSet := make(map[string]struct{}, len(validTitleHints))
+	for _, h := range validTitleHints {
+		if hc := compactProbeMatchText(h); len(hc) >= 4 && isAllDigitsString(hc) {
+			hintSet[hc] = struct{}{}
+		}
+	}
+
+	// Preserve pure-numeric titles >= 4 digits (e.g. "940920", or confirmed numeric title "1917")
+	// while rejecting bare episode numbers ("01", "10", "105", "E10", "S01E10", "Episode 10", "CD1").
+	for _, tok := range probeContiguousDigitRe.FindAllString(stripped, -1) {
+		if len(tok) < 4 {
+			continue
+		}
+		if !isPlausibleReleaseYear4(tok) {
+			return false
+		}
+		if _, confirmed := hintSet[tok]; confirmed {
+			return false
+		}
+	}
+	return true
+}
+
+func isConfirmedNumericWorkTitle(digits string, item RefinerItem) bool {
+	if len(digits) < 4 || !isAllDigitsString(digits) {
+		return false
+	}
+	if !isPlausibleReleaseYear4(digits) {
+		return true
+	}
+	// A 4-digit year-like title (e.g. "1917", "2012") is confirmed when both the cleaned
+	// item title and work folder title agree on it after stripping "(YYYY)" release tags.
+	tComp := compactProbeMatchText(cleanMediaTitleText(item.Title))
+	if tComp != digits {
+		return false
+	}
+	for _, p := range []string{item.FilePath, item.DirPath} {
+		if fComp := compactProbeMatchText(extractWorkTitleFromPath(p)); fComp == digits {
+			return true
+		}
+	}
+	return false
 }
 
 func extractItemTitleAliases(item RefinerItem) []string {
-	seen := make(map[string]struct{})
-	out := make([]string, 0, 4)
+	seenExact := make(map[string]struct{})
+	out := make([]string, 0, 6)
 	libCompact := compactProbeMatchText(item.LibraryName)
-	add := func(raw string) {
-		cleaned := cleanMediaTitleText(raw)
+
+	addRaw := func(candidate string) {
+		cleaned := strings.TrimSpace(candidate)
 		if cleaned == "" {
 			return
 		}
@@ -322,58 +488,51 @@ func extractItemTitleAliases(item RefinerItem) []string {
 		if comp == "" || comp == libCompact {
 			return
 		}
-		// Avoid pure numbers or 1-char Latin noise as standalone title aliases.
 		if !containsCJK(comp) && len([]rune(comp)) < 2 {
 			return
 		}
-		allDigits := true
-		for _, r := range comp {
-			if !unicode.IsDigit(r) {
-				allDigits = false
-				break
-			}
-		}
-		if allDigits {
+		if isAllDigitsString(comp) && !isConfirmedNumericWorkTitle(comp, item) {
 			return
 		}
-		if _, dup := seen[comp]; dup {
+		key := strings.ToLower(cleaned)
+		if _, dup := seenExact[key]; dup {
 			return
 		}
-		seen[comp] = struct{}{}
+		seenExact[key] = struct{}{}
 		out = append(out, cleaned)
 	}
 
-	add(item.Title)
-
-	// Extract show/movie folder name from FilePath or DirPath (handles Chinese title vs English folder).
-	for _, p := range []string{item.FilePath, item.DirPath} {
-		norm := normalizeSlashPath(p)
-		if norm == "" {
-			continue
+	addWithPunctClean := func(raw string) {
+		cleaned := cleanMediaTitleText(raw)
+		if cleaned == "" {
+			return
 		}
-		isTV := strings.EqualFold(item.MediaType, "Season") || strings.EqualFold(item.MediaType, "Episode")
-		if isTV {
-			if folderTitle := extractSeriesTitleFromPath(norm, ""); folderTitle != "" {
-				add(folderTitle)
-			}
-		} else {
-			parts := strings.Split(strings.Trim(norm, "/"), "/")
-			if len(parts) >= 2 {
-				parent := strings.TrimSpace(parts[len(parts)-2])
-				if parent != "" {
-					add(parent)
-				}
-			}
+		addRaw(cleaned)
+		if punctFree := stripMediaTitlePunctuation(cleaned); punctFree != "" && !strings.EqualFold(punctFree, cleaned) {
+			addRaw(punctFree)
 		}
 	}
 
-	// If stem has a title prefix before SxxExx (e.g. "One.Punch.Man.S01E01"), add that prefix too.
+	addWithPunctClean(item.Title)
+
+	// Extract work folder title from FilePath / DirPath (skipping Season X, Specials, BDMV, etc.).
+	for _, p := range []string{item.FilePath, item.DirPath} {
+		if folderTitle := extractWorkTitleFromPath(p); folderTitle != "" {
+			addWithPunctClean(folderTitle)
+		}
+	}
+
+	// If stem has a title prefix before SxxExx (e.g. "NEW GAME!.2016.S01E05" or "940920 - S01E10"),
+	// extract both the prefix and year-stripped prefix.
 	wantStem := stemFromMediaPath(item.FilePath)
-	if wantStem != "" && !isGenericEpisodeStem(wantStem) {
+	if wantStem != "" && !isGenericEpisodeStemForItem(wantStem, item) {
 		if m := probeStemBeforeEpRe.FindStringSubmatch(wantStem); len(m) >= 2 {
-			prefix := strings.TrimSpace(m[1])
-			if prefix != "" && !isGenericEpisodeStem(prefix) {
-				add(prefix)
+			prefix := strings.TrimRight(strings.TrimSpace(m[1]), ".-_ ")
+			if prefix != "" && !isGenericEpisodeStemForItem(prefix, item) {
+				if strippedYear := strings.TrimSpace(probeTrailingYearRe.ReplaceAllString(prefix, "")); strippedYear != "" && !isGenericEpisodeStemForItem(strippedYear, item) {
+					addWithPunctClean(strippedYear)
+				}
+				addWithPunctClean(prefix)
 			}
 		}
 	}
@@ -396,7 +555,15 @@ func resolveWantSeasonAndEpisode(item RefinerItem) (season int, episode int, has
 		hasSeason = true
 		return
 	}
-	if strings.Contains(item.Title, "特别篇") || strings.Contains(strings.ToLower(item.FilePath), "/specials/") || strings.Contains(strings.ToLower(item.FilePath), "/season 0/") {
+	lowPath := strings.ToLower(normalizeSlashPath(item.FilePath + " " + item.DirPath))
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(item.ItemID)), "_s0") ||
+		strings.Contains(item.Title, "特别篇") ||
+		probeSpecialRe.MatchString(item.Title) ||
+		strings.Contains(lowPath, "/specials/") ||
+		strings.Contains(lowPath, "/season 0/") ||
+		strings.Contains(lowPath, "/特别篇/") ||
+		strings.Contains(lowPath, "/ova/") ||
+		strings.Contains(lowPath, "/sp/") {
 		season = 0
 		hasSeason = true
 		return
@@ -406,7 +573,7 @@ func resolveWantSeasonAndEpisode(item RefinerItem) (season int, episode int, has
 		hasSeason = true
 		return
 	}
-	sPath, _, hasSPath, _ := parseSeasonEpisodeFromText(item.FilePath + " " + item.DirPath)
+	sPath, _, hasSPath, _ := parseSeasonEpisodeFromText(item.FilePath + " " + item.DirPath + " " + item.Title)
 	if hasSPath {
 		season = sPath
 		hasSeason = true
@@ -414,11 +581,47 @@ func resolveWantSeasonAndEpisode(item RefinerItem) (season int, episode int, has
 	return
 }
 
+type probeDirMatchMode int
+
+const (
+	probeDirMatchNone           probeDirMatchMode = iota // Global search result
+	probeDirMatchShowRoot                                // Verified show/movie folder (may have multiple seasons)
+	probeDirMatchVerifiedSeason                          // Verified target season subfolder (e.g. Season 2 / Specials)
+)
+
+func hasExplicitSeasonConflict(item RefinerItem, e Cloud115File) bool {
+	isTV := strings.EqualFold(item.MediaType, "Season") || strings.EqualFold(item.MediaType, "Episode")
+	if !isTV {
+		return false
+	}
+	wantSeason, _, wantHasSeason, _ := resolveWantSeasonAndEpisode(item)
+	if !wantHasSeason {
+		return false
+	}
+	candStem := stemFromMediaPath(e.Name)
+	candSeason, _, candHasSeason, _ := parseSeasonEpisodeFromText(e.Name + " " + e.Path)
+	if candHasSeason && candSeason != wantSeason {
+		return true
+	}
+	if wantSeason > 0 && !candHasSeason && probeSpecialRe.MatchString(candStem) {
+		return true
+	}
+	return false
+}
+
 func scoreCloud115VideoCandidate(item RefinerItem, e Cloud115File, inVerifiedDir bool) (nameScore int, qualityBonus int) {
+	mode := probeDirMatchNone
+	if inVerifiedDir {
+		mode = probeDirMatchVerifiedSeason
+	}
+	return scoreCloud115VideoCandidateWithMode(item, e, mode)
+}
+
+func scoreCloud115VideoCandidateWithMode(item RefinerItem, e Cloud115File, dirMode probeDirMatchMode) (nameScore int, qualityBonus int) {
 	if !isVideoFileEntry(e) {
 		return 0, 0
 	}
-	if e.VideoDefinition > 0 {
+	if e.VideoDefinition > 0 && e.VideoDefinition < 100 {
 		vdi := e.VideoDefinition
 		if vdi > 10 {
 			vdi = 10
@@ -442,13 +645,14 @@ func scoreCloud115VideoCandidate(item RefinerItem, e Cloud115File, inVerifiedDir
 	wantStem := stemFromMediaPath(item.FilePath)
 	wantStemNorm := normalizeProbeMatchText(wantStem)
 	wantStemCompact := compactProbeMatchText(wantStem)
-	wantGenericStem := isGenericEpisodeStem(wantStem)
+	wantGenericStem := isGenericEpisodeStemForItem(wantStem, item)
 	aliases := extractItemTitleAliases(item)
 	isTV := strings.EqualFold(item.MediaType, "Season") || strings.EqualFold(item.MediaType, "Episode")
 	wantSeason, wantEp, wantHasSeason, wantHasEp := resolveWantSeasonAndEpisode(item)
 	wantYear := extractYearFromMediaText(item.FilePath + " " + item.Title)
 
 	candSeason, candEp, candHasSeason, candHasEp := parseSeasonEpisodeFromText(e.Name + " " + e.Path)
+	candIsSpecial := probeSpecialRe.MatchString(candStem)
 	candYear := extractYearFromMediaText(candStem)
 
 	exactStem := false
@@ -470,29 +674,29 @@ func scoreCloud115VideoCandidate(item RefinerItem, e Cloud115File, inVerifiedDir
 	}
 
 	if isTV {
-		// Hard season conflict rejection: never cross-match different seasons.
+		// Hard season conflict rejection: never cross-match different seasons or Specials vs main seasons.
 		if wantHasSeason {
-			if wantSeason > 0 && candHasSeason && candSeason != wantSeason {
+			if candHasSeason && candSeason != wantSeason {
 				return 0, 0
 			}
-			if wantSeason == 0 && candHasSeason && candSeason > 0 {
+			if wantSeason > 0 && !candHasSeason && candIsSpecial {
 				return 0, 0
 			}
 		}
 
-		if !inVerifiedDir {
+		switch dirMode {
+		case probeDirMatchNone:
 			if !exactStem && !prefixStem && !titleHit {
 				return 0, 0
 			}
-			// Without an exact/prefix filename stem match, require season/episode evidence so a
-			// same-named Movie or unrelated clip cannot hijack a Season item.
 			if !exactStem && !prefixStem {
 				if wantHasSeason && wantSeason > 1 {
 					if !candHasSeason || candSeason != wantSeason {
 						return 0, 0
 					}
 				} else if wantHasSeason && wantSeason == 0 {
-					if !(candHasSeason && candSeason == 0) && !probeSpecialRe.MatchString(candStem) && !candHasEp {
+					// Specials (Season 0) outside a Specials directory must carry an explicit S00 / SP / OVA / Special marker.
+					if !(candHasSeason && candSeason == 0) && !candIsSpecial {
 						return 0, 0
 					}
 				} else {
@@ -501,7 +705,22 @@ func scoreCloud115VideoCandidate(item RefinerItem, e Cloud115File, inVerifiedDir
 					}
 				}
 			}
-		} else {
+		case probeDirMatchShowRoot:
+			// Inside a show root directory (not a verified season subfolder): prevent S02+ or S00
+			// from hijacking un-seasoned Season 1 files or stray root trailers.
+			if wantHasSeason && wantSeason > 1 {
+				if !candHasSeason || candSeason != wantSeason {
+					return 0, 0
+				}
+			} else if wantHasSeason && wantSeason == 0 {
+				if !(candHasSeason && candSeason == 0) && !candIsSpecial {
+					return 0, 0
+				}
+			} else if !(candHasSeason && candSeason == 1) && !candHasEp && !exactStem && !prefixStem {
+				return 0, 0
+			}
+			nameScore += 25
+		case probeDirMatchVerifiedSeason:
 			nameScore += 30
 		}
 
@@ -513,7 +732,7 @@ func scoreCloud115VideoCandidate(item RefinerItem, e Cloud115File, inVerifiedDir
 		if titleHit {
 			nameScore += 50
 		}
-		if wantHasSeason && candHasSeason && candSeason == wantSeason {
+		if wantHasSeason && ((candHasSeason && candSeason == wantSeason) || (wantSeason == 0 && candIsSpecial)) {
 			nameScore += 30
 		}
 		if wantHasEp && candHasEp && candEp == wantEp {
@@ -525,11 +744,11 @@ func scoreCloud115VideoCandidate(item RefinerItem, e Cloud115File, inVerifiedDir
 			nameScore += 10
 		}
 	} else {
-		// Movie validation: reject TV episodes unless exact filename stem matched.
-		if !exactStem && candHasSeason && candHasEp {
+		// Movie validation: reject TV episodes/seasons unless exact filename stem matched.
+		if !exactStem && (candHasSeason || (candHasEp && candIsSpecial)) {
 			return 0, 0
 		}
-		if !inVerifiedDir {
+		if dirMode == probeDirMatchNone {
 			if !exactStem && !prefixStem && !titleHit {
 				return 0, 0
 			}
@@ -568,10 +787,18 @@ func scoreCloud115VideoCandidate(item RefinerItem, e Cloud115File, inVerifiedDir
 }
 
 func pickBestCloud115FileMatch(item RefinerItem, entries []Cloud115File) *Cloud115File {
-	return pickBestCloud115FileMatchWithDirContext(item, entries, false)
+	return pickBestCloud115FileMatchWithMode(item, entries, probeDirMatchNone)
 }
 
 func pickBestCloud115FileMatchWithDirContext(item RefinerItem, entries []Cloud115File, inVerifiedDir bool) *Cloud115File {
+	mode := probeDirMatchNone
+	if inVerifiedDir {
+		mode = probeDirMatchVerifiedSeason
+	}
+	return pickBestCloud115FileMatchWithMode(item, entries, mode)
+}
+
+func pickBestCloud115FileMatchWithMode(item RefinerItem, entries []Cloud115File, dirMode probeDirMatchMode) *Cloud115File {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -580,7 +807,7 @@ func pickBestCloud115FileMatchWithDirContext(item RefinerItem, entries []Cloud11
 	bestQualityBonus := -1
 	for i := range entries {
 		e := entries[i]
-		nameScore, qualityBonus := scoreCloud115VideoCandidate(item, e, inVerifiedDir)
+		nameScore, qualityBonus := scoreCloud115VideoCandidateWithMode(item, e, dirMode)
 		if nameScore <= 0 {
 			continue
 		}
@@ -684,7 +911,7 @@ func pickMatchingSeasonSubdir(entries []Cloud115File, wantSeason int) *Cloud115F
 		}
 		low := strings.ToLower(strings.TrimSpace(e.Name))
 		if wantSeason == 0 {
-			if low == "specials" || low == "season 0" || low == "season 00" || low == "s00" || strings.Contains(e.Name, "特别篇") {
+			if low == "specials" || low == "special" || low == "season 0" || low == "season 00" || low == "s00" || low == "sp" || low == "ova" || strings.Contains(e.Name, "特别篇") || strings.Contains(e.Name, "第零季") {
 				cp := e
 				return &cp
 			}
@@ -699,10 +926,36 @@ func pickMatchingSeasonSubdir(entries []Cloud115File, wantSeason int) *Cloud115F
 	return nil
 }
 
+func dirHasSeasonSubdirsOrConflictingSeasonFiles(entries []Cloud115File, wantSeason int) bool {
+	for _, e := range entries {
+		if e.IsDir {
+			low := strings.ToLower(strings.TrimSpace(e.Name))
+			if low == "specials" || low == "season 0" || low == "season 00" || low == "s00" || strings.Contains(e.Name, "特别篇") {
+				return true
+			}
+			if _, _, hasS, _ := parseSeasonEpisodeFromText(" " + e.Name + " "); hasS {
+				return true
+			}
+			continue
+		}
+		if !isVideoFileEntry(e) {
+			continue
+		}
+		if s, _, hasS, _ := parseSeasonEpisodeFromText(e.Name); hasS && s != wantSeason {
+			return true
+		}
+	}
+	return false
+}
+
 func buildCloud115ProbeSearchQueries(item RefinerItem) []string {
+	const maxQueries = 6
 	seen := make(map[string]struct{})
-	out := make([]string, 0, 3)
+	out := make([]string, 0, maxQueries)
 	add := func(q string) {
+		if len(out) >= maxQueries {
+			return
+		}
 		trimmed := strings.TrimSpace(q)
 		if trimmed == "" {
 			return
@@ -718,42 +971,92 @@ func buildCloud115ProbeSearchQueries(item RefinerItem) []string {
 	stem := stemFromMediaPath(item.FilePath)
 	isTV := strings.EqualFold(item.MediaType, "Season") || strings.EqualFold(item.MediaType, "Episode")
 	aliases := extractItemTitleAliases(item)
-	coreTitle := ""
-	if len(aliases) > 0 {
-		coreTitle = aliases[0]
-	}
 	wantSeason, wantEp, wantHasSeason, wantHasEp := resolveWantSeasonAndEpisode(item)
 	wantYear := extractYearFromMediaText(item.FilePath + " " + item.Title)
 
-	// Primary query: exact stem when it carries a real title (preserves single-call fast path).
-	if stem != "" && !isGenericEpisodeStem(stem) {
+	// 1. Primary query: exact stem when it carries a real title (preserves single-call fast path).
+	stemValid := stem != "" && !isGenericEpisodeStemForItem(stem, item)
+	if stemValid {
 		add(stem)
 	}
 
-	// Fallback query 1: cleaned title + season/episode (for TV) or cleaned stem/title+year (for Movie).
-	if isTV && coreTitle != "" {
-		if wantHasSeason && wantSeason > 0 && wantHasEp && wantEp > 0 {
-			add(fmt.Sprintf("%s S%02dE%02d", coreTitle, wantSeason, wantEp))
-		} else if wantHasSeason && wantSeason > 0 {
-			add(fmt.Sprintf("%s S%02d", coreTitle, wantSeason))
-		}
-		add(coreTitle)
-	} else {
-		if stem != "" && !isGenericEpisodeStem(stem) {
-			cleanedStem := normalizeProbeMatchText(stem)
-			if cleanedStem != "" && !strings.EqualFold(cleanedStem, stem) {
-				add(cleanedStem)
-			}
-		}
-		if coreTitle != "" && wantYear != "" {
-			add(coreTitle + " " + wantYear)
-		}
-		if coreTitle != "" {
-			add(coreTitle)
+	// 2. Prioritize work-directory aliases (especially foreign folder titles like "NEW GAME!" / "NEW GAME"
+	// when item.Title is Chinese "新游戏") as well as item.Title aliases.
+	coreTitle := cleanMediaTitleText(item.Title)
+	coreTitleComp := compactProbeMatchText(coreTitle)
+
+	folderTitles := make([]string, 0, 2)
+	for _, p := range []string{item.FilePath, item.DirPath} {
+		if ft := extractWorkTitleFromPath(p); ft != "" {
+			folderTitles = append(folderTitles, ft)
 		}
 	}
-	if len(out) > 3 {
-		out = out[:3]
+
+	addTitleVariants := func(title string, primaryOnly bool) {
+		t := strings.TrimSpace(title)
+		if t == "" {
+			return
+		}
+		comp := compactProbeMatchText(t)
+		if comp == "" {
+			return
+		}
+		if isAllDigitsString(comp) && !isConfirmedNumericWorkTitle(comp, item) {
+			return
+		}
+		punctClean := stripMediaTitlePunctuation(t)
+		// Prefer punctuation-cleaned keyword first for 115 search tokenization (e.g. "NEW GAME" before "NEW GAME!").
+		candidates := make([]string, 0, 2)
+		if punctClean != "" && !strings.EqualFold(punctClean, t) {
+			if primaryOnly {
+				candidates = append(candidates, punctClean)
+			} else {
+				candidates = append(candidates, punctClean, t)
+			}
+		} else {
+			candidates = append(candidates, t)
+		}
+		for _, cand := range candidates {
+			if isTV {
+				if wantHasSeason && wantSeason > 0 && wantHasEp && wantEp > 0 {
+					add(fmt.Sprintf("%s S%02dE%02d", cand, wantSeason, wantEp))
+				} else if wantHasSeason && wantSeason > 0 {
+					add(fmt.Sprintf("%s S%02d", cand, wantSeason))
+				}
+				add(cand)
+			} else {
+				if wantYear != "" {
+					add(cand + " " + wantYear)
+				}
+				add(cand)
+			}
+		}
+	}
+
+	// If the work folder carries a distinct foreign/original title (e.g. "NEW GAME!" vs "新游戏"),
+	// include its punctuation-cleaned search terms right after the primary stem, while preserving
+	// room for the Chinese/core item title before adding secondary raw punctuated variants.
+	for _, ft := range folderTitles {
+		if ftComp := compactProbeMatchText(ft); ftComp != "" && ftComp != coreTitleComp {
+			addTitleVariants(ft, true)
+		}
+	}
+	if coreTitle != "" {
+		addTitleVariants(coreTitle, true)
+	}
+	for _, ft := range folderTitles {
+		addTitleVariants(ft, false)
+	}
+	if coreTitle != "" {
+		addTitleVariants(coreTitle, false)
+	}
+	if stemValid {
+		if cleanedStem := stripMediaTitlePunctuation(stem); cleanedStem != "" && !strings.EqualFold(cleanedStem, stem) {
+			add(cleanedStem)
+		}
+	}
+	for _, alias := range aliases {
+		addTitleVariants(alias, false)
 	}
 	return out
 }
@@ -774,8 +1077,34 @@ func (s *Service) findCloud115FileForItem(ctx context.Context, item RefinerItem)
 			if isCloud115RiskErr(err) {
 				return nil, used115, err
 			}
-		} else if m := pickBestCloud115FileMatchWithDirContext(item, entries, true); m != nil {
-			return m, used115, nil
+		} else {
+			if fid := strings.TrimSpace(item.Cloud115FileID); fid != "" {
+				for i := range entries {
+					if entries[i].FileID == fid && isVideoFileEntry(entries[i]) && !hasExplicitSeasonConflict(item, entries[i]) {
+						cp := entries[i]
+						return &cp, used115, nil
+					}
+				}
+			}
+			if isTV && wantHasSeason {
+				if seasonSub := pickMatchingSeasonSubdir(entries, wantSeason); seasonSub != nil {
+					subEntries, subErr := s.cloud115.SearchFiles(ctx, "", seasonSub.CID)
+					if subErr != nil {
+						if isCloud115RiskErr(subErr) {
+							return nil, used115, subErr
+						}
+					} else if m := pickBestCloud115FileMatchWithMode(item, subEntries, probeDirMatchVerifiedSeason); m != nil {
+						return m, used115, nil
+					}
+				}
+			}
+			mode := probeDirMatchVerifiedSeason
+			if isTV && wantHasSeason && dirHasSeasonSubdirsOrConflictingSeasonFiles(entries, wantSeason) {
+				mode = probeDirMatchShowRoot
+			}
+			if m := pickBestCloud115FileMatchWithMode(item, entries, mode); m != nil {
+				return m, used115, nil
+			}
 		}
 	}
 
@@ -815,12 +1144,16 @@ func (s *Service) findCloud115FileForItem(ctx context.Context, item RefinerItem)
 					if isCloud115RiskErr(subErr) {
 						return nil, used115, subErr
 					}
-				} else if m := pickBestCloud115FileMatchWithDirContext(item, subEntries, true); m != nil {
+				} else if m := pickBestCloud115FileMatchWithMode(item, subEntries, probeDirMatchVerifiedSeason); m != nil {
 					return m, used115, nil
 				}
 			}
 		}
-		if m := pickBestCloud115FileMatchWithDirContext(item, dirEntries, true); m != nil {
+		rootMode := probeDirMatchVerifiedSeason
+		if isTV {
+			rootMode = probeDirMatchShowRoot
+		}
+		if m := pickBestCloud115FileMatchWithMode(item, dirEntries, rootMode); m != nil {
 			return m, used115, nil
 		}
 	}
@@ -869,11 +1202,13 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 	origScore := item.Score
 	origRes := item.Resolution
 	origCodec := item.VideoCodec
+	origAudioCodec := item.AudioCodec
 	origSize := item.SizeBytes
 	origBitrate := item.Bitrate
 	origHDR := item.HasHDR
 	origDoVi := item.HasDoVi
 	origFID := item.Cloud115FileID
+	origCID := item.Cloud115CID
 
 	// Sanitize legacy rows where an audio codec (e.g. aac/eac3/ac3) was previously stored in video_codec.
 	switch strings.ToLower(strings.TrimSpace(item.VideoCodec)) {
@@ -988,16 +1323,78 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 		}
 	}
 
+	// Step 1c: Zero-QPS local mount container header fast path when the media file is
+	// mounted inside the container (e.g. /cloud115 or configured MH_CLOUD115_MOUNT_DIR).
+	if (refinerItemIsAnomaly(item) || strings.TrimSpace(item.VideoCodec) == "") && item.Resolution != "蓝光目录" {
+		if localHdr, localSize, ok := s.tryProbeLocalContainerHeader(ctx, item.FilePath); ok && localHdr != nil {
+			applyContainerHeaderToItem(&item, localHdr, localSize, isSeason)
+			res.Source = "local_header"
+		}
+	}
+
 	// Step 2: Native 115 probe when still missing resolution/codec/size/file_id.
-	need115 := refinerItemIsAnomaly(item) || item.SizeBytes <= 0 || item.Cloud115FileID == ""
+	needHeaderCodec := strings.TrimSpace(item.VideoCodec) == "" && item.Resolution != "蓝光目录" && IsHeaderProbeSupportedFileName(item.FilePath)
+	need115 := refinerItemIsAnomaly(item) ||
+		(needHeaderCodec && res.Source != "local_header") ||
+		item.SizeBytes <= 0 ||
+		(item.Cloud115FileID == "" && res.Source != "local_header")
 	if need115 && s.cloud115 != nil && s.cloud115.Configured() {
 		pickCode := ""
 		if item.IsSTRM || isSTRMPath(item.FilePath) {
 			pickCode = s.readPickCodeFromLocalSTRM(item.FilePath)
 		}
 		var matchedFile *Cloud115File
+		var knownPlayLong float64
 
-		// Search 115 with strict name matching + cleaned-title / directory fallback.
+		// Step 2a-0: If item already has cloud115_file_id without pick_code, try direct
+		// 115 file info lookup first before falling back to directory/search queries.
+		if pickCode == "" && strings.TrimSpace(item.Cloud115FileID) != "" {
+			if fg, ok := s.cloud115.(Cloud115FileInfoGetter); ok {
+				res.UsedCloud115 = true
+				fInfo, fErr := fg.GetFileInfo(ctx, item.Cloud115FileID)
+				if fErr != nil {
+					if isCloud115RiskErr(fErr) {
+						res.RateLimit = true
+						res.Message = "触发 115 防风控冷却，请稍后重试"
+						return res, fErr
+					}
+				} else if fInfo != nil && !fInfo.IsDir && isVideoFileEntry(*fInfo) {
+					if hasExplicitSeasonConflict(item, *fInfo) {
+						// Clear historically cross-season-polluted file_id so search finds the right season.
+						item.Cloud115FileID = ""
+					} else {
+						matchedFile = fInfo
+						res.FileID = fInfo.FileID
+						if fInfo.ParentCID != "" {
+							item.Cloud115CID = fInfo.ParentCID
+						} else if fInfo.CID != "" {
+							item.Cloud115CID = fInfo.CID
+						}
+						if fInfo.PickCode != "" {
+							pickCode = fInfo.PickCode
+						}
+						if fInfo.SizeBytes > 0 && (!isSeason || item.SizeBytes <= 0) && item.SizeBytes <= 0 {
+							item.SizeBytes = fInfo.SizeBytes
+						}
+						if fInfo.PlayLong > 0 {
+							knownPlayLong = fInfo.PlayLong
+							if item.Bitrate <= 0 && fInfo.SizeBytes > 0 {
+								item.Bitrate = int64(float64(fInfo.SizeBytes*8) / fInfo.PlayLong)
+							}
+						}
+						applyMediaHintsFromText(&item, fInfo.Name)
+						if isUnknownResolution(item.Resolution) {
+							if rStr, _ := vdiToResolution(fInfo.VideoDefinition); rStr != "" {
+								item.Resolution = rStr
+								item.CurrentQuality = rStr
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// Step 2a: Search 115 with strict name matching + cleaned-title / directory fallback.
 		if pickCode == "" || item.Cloud115FileID == "" || (!isSeason && item.SizeBytes <= 0) {
 			m, used115, err := s.findCloud115FileForItem(ctx, item)
 			if used115 {
@@ -1029,13 +1426,16 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 				}
 				// For Season items, always compute single-episode bitrate from the probed episode's size,
 				// never from whole-season aggregate SizeBytes.
-				if m.PlayLong > 0 && item.Bitrate <= 0 {
-					bitrateSize := m.SizeBytes
-					if bitrateSize <= 0 && !isSeason {
-						bitrateSize = item.SizeBytes
-					}
-					if bitrateSize > 0 {
-						item.Bitrate = int64(float64(bitrateSize*8) / m.PlayLong)
+				if m.PlayLong > 0 {
+					knownPlayLong = m.PlayLong
+					if item.Bitrate <= 0 {
+						bitrateSize := m.SizeBytes
+						if bitrateSize <= 0 && !isSeason {
+							bitrateSize = item.SizeBytes
+						}
+						if bitrateSize > 0 {
+							item.Bitrate = int64(float64(bitrateSize*8) / m.PlayLong)
+						}
 					}
 				}
 				applyMediaHintsFromText(&item, m.Name)
@@ -1052,6 +1452,7 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 		}
 
 		// Step 2b: Call native 115 /files/video?pickcode=... for authoritative width/height/duration/vdi.
+		var vinfoFileName string
 		if pickCode != "" {
 			res.PickCode = pickCode
 			if prober, ok := s.cloud115.(Cloud115VideoProber); ok {
@@ -1063,6 +1464,7 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 						return res, err
 					}
 				} else if vinfo != nil {
+					vinfoFileName = vinfo.FileName
 					// Preserve whole-season total SizeBytes when Season already has positive aggregate size.
 					if vinfo.FileSize > 0 && (!isSeason || item.SizeBytes <= 0) {
 						item.SizeBytes = vinfo.FileSize
@@ -1091,6 +1493,7 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 						applyMediaHintsFromText(&item, vinfo.FileName)
 					}
 					if vinfo.PlayLong > 0 {
+						knownPlayLong = vinfo.PlayLong
 						// Always compute bitrate from single-episode FileSize for Season items.
 						bitrateSize := vinfo.FileSize
 						if bitrateSize <= 0 && matchedFile != nil {
@@ -1103,7 +1506,51 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 							item.Bitrate = int64(float64(bitrateSize*8) / vinfo.PlayLong)
 						}
 					}
-					res.Source = "115_video"
+					if res.Source != "local_header" {
+						res.Source = "115_video"
+					}
+				}
+			}
+
+			// Step 2c: Pure-Go MKV/MP4 container header probe over bounded 115 HTTP Range
+			// whenever /files/video returned untranscoded 0x0 ("原画") or missing video_codec.
+			matchedName := ""
+			if matchedFile != nil {
+				matchedName = matchedFile.Name
+			}
+			headerHintName := firstNonEmpty(vinfoFileName, matchedName, item.FilePath)
+			if (refinerItemIsAnomaly(item) || strings.TrimSpace(item.VideoCodec) == "") &&
+				item.Resolution != "蓝光目录" &&
+				res.Source != "local_header" &&
+				IsHeaderProbeSupportedFileName(headerHintName) {
+				if rp, ok := s.cloud115.(Cloud115RangeProber); ok {
+					res.UsedCloud115 = true
+					sess, rErr := rp.OpenRangeSession(ctx, pickCode)
+					if rErr != nil {
+						if isCloud115RiskErr(rErr) {
+							res.RateLimit = true
+							res.Message = "触发 115 防风控冷却，请稍后重试"
+							return res, rErr
+						}
+					} else if sess != nil {
+						hdr, hErr := ProbeContainerHeader(ctx, sess, firstNonEmpty(sess.FileName(), headerHintName))
+						if hErr != nil {
+							if isCloud115RiskErr(hErr) {
+								res.RateLimit = true
+								res.Message = "触发 115 防风控冷却，请稍后重试"
+								return res, hErr
+							}
+						} else if hdr != nil && (hdr.Width > 0 || hdr.Height > 0 || hdr.VideoCodec != "") {
+							applyContainerHeaderToItem(&item, hdr, sess.FileSize(), isSeason)
+							if item.Bitrate <= 0 && knownPlayLong > 0 && sess.FileSize() > 0 {
+								item.Bitrate = int64(float64(sess.FileSize()*8) / knownPlayLong)
+							}
+							if sess.FileName() != "" {
+								applyMediaHintsFromText(&item, sess.FileName())
+							}
+							res.Source = "115_header"
+						}
+					}
 				}
 			}
 		} else if matchedFile == nil && res.Source == "" {
@@ -1129,11 +1576,13 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 	changed := item.Score != origScore ||
 		item.Resolution != origRes ||
 		item.VideoCodec != origCodec ||
+		item.AudioCodec != origAudioCodec ||
 		item.SizeBytes != origSize ||
 		item.Bitrate != origBitrate ||
 		item.HasHDR != origHDR ||
 		item.HasDoVi != origDoVi ||
-		item.Cloud115FileID != origFID
+		item.Cloud115FileID != origFID ||
+		item.Cloud115CID != origCID
 
 	if changed {
 		if err := s.store.UpsertRefinerItems(ctx, []RefinerItem{item}); err != nil {
@@ -1206,12 +1655,153 @@ func isCloud115RiskErr(err error) bool {
 	return strings.Contains(low, "risk") || strings.Contains(low, "429") || strings.Contains(low, "风控") || strings.Contains(low, "cooldown") || strings.Contains(low, "rate")
 }
 
+func applyContainerHeaderToItem(item *RefinerItem, hdr *ContainerHeaderInfo, singleFileSize int64, isSeason bool) {
+	if item == nil || hdr == nil {
+		return
+	}
+	if singleFileSize > 0 && (!isSeason || item.SizeBytes <= 0) && item.SizeBytes <= 0 {
+		item.SizeBytes = singleFileSize
+	}
+	if hdr.Width > 0 || hdr.Height > 0 {
+		if rStr, _ := detectResolution(hdr.Width, hdr.Height, ""); rStr != "" && rStr != "unknown" {
+			item.Resolution = rStr
+			item.CurrentQuality = rStr
+		}
+	}
+	if hdr.VideoCodec != "" {
+		item.VideoCodec = hdr.VideoCodec
+	}
+	if hdr.AudioCodec != "" && item.AudioCodec == "" {
+		item.AudioCodec = hdr.AudioCodec
+	}
+	if hdr.HasDoVi {
+		item.HasDoVi = true
+		item.HasHDR = true
+	} else if hdr.HasHDR {
+		item.HasHDR = true
+	}
+}
+
+func (s *Service) effectiveLocalProbeRoots() []string {
+	if s != nil && len(s.localProbeRoots) > 0 {
+		return s.localProbeRoots
+	}
+	roots := make([]string, 0, len(defaultLocalMountDir)+4)
+	for _, envKey := range []string{"MH_CLOUD115_MOUNT_DIR", "MH_LOCAL_MEDIA_ROOTS"} {
+		if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" {
+			for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ':' || r == ',' }) {
+				if p := strings.TrimSpace(part); p != "" {
+					roots = append(roots, p)
+				}
+			}
+		}
+	}
+	roots = append(roots, defaultLocalMountDir...)
+	return roots
+}
+
+// resolveSafeLocalProbeFile safely maps filePath onto an existing mounted local
+// directory, enforcing filepath.Clean + symlink-resolved prefix containment,
+// exact base filename equality, regular-file verification, and zero path traversal.
+func (s *Service) resolveSafeLocalProbeFile(filePath string) string {
+	raw := strings.TrimSpace(filePath)
+	if raw == "" || isSTRMPath(raw) {
+		return ""
+	}
+	norm := normalizeSlashPath(raw)
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return ""
+		}
+	}
+	wantBase := strings.TrimSpace(path.Base(norm))
+	if wantBase == "" || wantBase == "." || wantBase == ".." || wantBase == "/" {
+		return ""
+	}
+	ext := strings.ToLower(path.Ext(wantBase))
+	if !headerProbeContainerExts[ext] {
+		return ""
+	}
+	rel := strings.TrimLeft(norm, "/")
+
+	for _, root := range s.effectiveLocalProbeRoots() {
+		trimmedRoot := strings.TrimSpace(root)
+		if trimmedRoot == "" || !filepath.IsAbs(trimmedRoot) {
+			continue
+		}
+		cleanRoot := filepath.Clean(trimmedRoot)
+		rootInfo, err := os.Stat(cleanRoot)
+		if err != nil || !rootInfo.IsDir() {
+			continue
+		}
+		realRoot, err := filepath.EvalSymlinks(cleanRoot)
+		if err != nil {
+			continue
+		}
+		realRoot = filepath.Clean(realRoot)
+
+		candidates := make([]string, 0, 2)
+		if rel != "" {
+			candidates = append(candidates, filepath.Join(cleanRoot, filepath.FromSlash(rel)))
+		}
+		if strings.HasPrefix(norm, "/") {
+			candidates = append(candidates, filepath.Clean(filepath.FromSlash(norm)))
+		}
+
+		rootPrefix := cleanRoot
+		if !strings.HasSuffix(rootPrefix, string(filepath.Separator)) {
+			rootPrefix += string(filepath.Separator)
+		}
+		realRootPrefix := realRoot
+		if !strings.HasSuffix(realRootPrefix, string(filepath.Separator)) {
+			realRootPrefix += string(filepath.Separator)
+		}
+
+		for _, cand := range candidates {
+			cleanCand := filepath.Clean(cand)
+			if !strings.HasPrefix(cleanCand, rootPrefix) || filepath.Base(cleanCand) != wantBase {
+				continue
+			}
+			realCand, err := filepath.EvalSymlinks(cleanCand)
+			if err != nil {
+				continue
+			}
+			realCand = filepath.Clean(realCand)
+			if !strings.HasPrefix(realCand, realRootPrefix) || filepath.Base(realCand) != wantBase {
+				continue
+			}
+			fi, err := os.Stat(realCand)
+			if err != nil || !fi.Mode().IsRegular() || fi.Size() < 16 {
+				continue
+			}
+			return realCand
+		}
+	}
+	return ""
+}
+
+func (s *Service) tryProbeLocalContainerHeader(ctx context.Context, filePath string) (*ContainerHeaderInfo, int64, bool) {
+	safePath := s.resolveSafeLocalProbeFile(filePath)
+	if safePath == "" {
+		return nil, 0, false
+	}
+	hdr, size, err := ProbeLocalMediaContainerHeader(ctx, safePath)
+	if err != nil || hdr == nil || (hdr.Width <= 0 && hdr.Height <= 0 && hdr.VideoCodec == "") {
+		return nil, 0, false
+	}
+	return hdr, size, true
+}
+
 func probeSourceLabel(src string) string {
 	switch src {
 	case "cache":
 		return "持久探测缓存"
 	case "115_video":
 		return "115 原生视频接口"
+	case "115_header":
+		return "115 容器头精准探测"
+	case "local_header":
+		return "本地挂载容器头探测"
 	case "115_search":
 		return "115 原生文件检索"
 	case "emby_detail":
@@ -1594,7 +2184,7 @@ func (s *Service) handleRefinerProbeStart(w http.ResponseWriter, r *http.Request
 			s.refinerProbeMu.Unlock()
 
 			// Gentle pacing after every 115 request (both hits and misses) to respect anti-risk limits.
-			if idx+1 < len(batch) && (out.UsedCloud115 || out.Source == "115_video" || out.Source == "115_search") {
+			if idx+1 < len(batch) && (out.UsedCloud115 || out.Source == "115_video" || out.Source == "115_header" || out.Source == "115_search") {
 				timer := time.NewTimer(delay)
 				select {
 				case <-timer.C:

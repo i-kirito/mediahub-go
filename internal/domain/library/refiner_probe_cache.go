@@ -268,6 +268,23 @@ func (s *Store) SaveRefinerProbeCache(ctx context.Context, entry RefinerProbeCac
 
 	if !s.hasSQL() {
 		s.memMu.Lock()
+		if entry.ItemID != "" {
+			if _, liveExists := s.memRefinerItems[entry.ItemID]; liveExists {
+				for k, old := range s.memProbeCache {
+					if k == entry.CacheKey || old.ItemID == "" || old.ItemID == entry.ItemID {
+						continue
+					}
+					if _, stillLive := s.memRefinerItems[old.ItemID]; stillLive {
+						continue
+					}
+					sameFID := entry.Cloud115FileID != "" && old.Cloud115FileID == entry.Cloud115FileID
+					samePC := entry.PickCode != "" && old.PickCode == entry.PickCode
+					if sameFID || samePC {
+						delete(s.memProbeCache, k)
+					}
+				}
+			}
+		}
 		s.memProbeCache[entry.CacheKey] = entry
 		s.memMu.Unlock()
 		return nil
@@ -307,6 +324,28 @@ func (s *Store) SaveRefinerProbeCache(ctx context.Context, entry RefinerProbeCac
 	)
 	if err != nil {
 		return fmt.Errorf("save refiner_probe_cache: %w", err)
+	}
+	// Prune stale orphan cache rows (from renamed/re-ID'd items no longer in refiner_items)
+	// that carried the exact same 115 file_id or pick_code so they cannot trigger false cross_matched_count.
+	if entry.ItemID != "" && (entry.Cloud115FileID != "" || entry.PickCode != "") {
+		_, _ = s.writer.ExecContext(ctx, `
+			DELETE FROM refiner_probe_cache
+			WHERE cache_key <> ?
+			  AND TRIM(COALESCE(item_id, '')) <> ''
+			  AND item_id <> ?
+			  AND (
+				(? <> '' AND cloud115_file_id = ?)
+				OR (? <> '' AND pick_code = ?)
+			  )
+			  AND EXISTS (SELECT 1 FROM refiner_items WHERE item_id = ?)
+			  AND NOT EXISTS (SELECT 1 FROM refiner_items WHERE item_id = refiner_probe_cache.item_id)
+		`,
+			entry.CacheKey,
+			entry.ItemID,
+			entry.Cloud115FileID, entry.Cloud115FileID,
+			entry.PickCode, entry.PickCode,
+			entry.ItemID,
+		)
 	}
 	return nil
 }
@@ -497,37 +536,127 @@ func (s *Store) CountRefinerProbeCache(ctx context.Context) int {
 // cloud115_file_id or pick_code across >=2 distinct media targets (path_key or cache_key),
 // which indicates historical Bug 1 cross-item mismatch pollution.
 func findCrossMatchedCacheKeys(entries []RefinerProbeCacheEntry) map[string]struct{} {
+	bad, _ := classifyCrossMatchedCacheEntries(entries, nil)
+	return bad
+}
+
+func classifyCrossMatchedCacheEntries(entries []RefinerProbeCacheEntry, liveItems map[string]string) (badCacheKeys map[string]struct{}, badLiveItemIDs map[string]struct{}) {
 	fidTargets := make(map[string]map[string]struct{})
 	pcTargets := make(map[string]map[string]struct{})
+	fidLiveTargets := make(map[string]map[string]struct{})
+	pcLiveTargets := make(map[string]map[string]struct{})
+
+	isEntryLive := func(e RefinerProbeCacheEntry) bool {
+		if len(liveItems) == 0 {
+			return true
+		}
+		id := strings.TrimSpace(e.ItemID)
+		if id == "" {
+			return true
+		}
+		_, ok := liveItems[id]
+		return ok
+	}
+
 	for _, e := range entries {
 		target := strings.TrimSpace(e.PathKey)
 		if target == "" {
 			target = strings.TrimSpace(e.CacheKey)
 		}
+		live := isEntryLive(e)
 		if fid := strings.TrimSpace(e.Cloud115FileID); fid != "" {
 			if fidTargets[fid] == nil {
 				fidTargets[fid] = make(map[string]struct{})
 			}
 			fidTargets[fid][target] = struct{}{}
+			if live {
+				if fidLiveTargets[fid] == nil {
+					fidLiveTargets[fid] = make(map[string]struct{})
+				}
+				fidLiveTargets[fid][target] = struct{}{}
+			}
 		}
 		if pc := strings.TrimSpace(e.PickCode); pc != "" {
 			if pcTargets[pc] == nil {
 				pcTargets[pc] = make(map[string]struct{})
 			}
 			pcTargets[pc][target] = struct{}{}
+			if live {
+				if pcLiveTargets[pc] == nil {
+					pcLiveTargets[pc] = make(map[string]struct{})
+				}
+				pcLiveTargets[pc][target] = struct{}{}
+			}
 		}
 	}
-	bad := make(map[string]struct{})
+
+	badCacheKeys = make(map[string]struct{})
+	badLiveItemIDs = make(map[string]struct{})
 	for _, e := range entries {
-		if fid := strings.TrimSpace(e.Cloud115FileID); fid != "" && len(fidTargets[fid]) >= 2 {
-			bad[e.CacheKey] = struct{}{}
-			continue
+		live := isEntryLive(e)
+		fid := strings.TrimSpace(e.Cloud115FileID)
+		pc := strings.TrimSpace(e.PickCode)
+
+		if fid != "" && len(fidTargets[fid]) >= 2 {
+			liveCnt := len(fidLiveTargets[fid])
+			if len(liveItems) > 0 && liveCnt == 1 {
+				// Only 1 live item owns this file_id; only dead orphan cache rows are dirty.
+				if !live {
+					badCacheKeys[e.CacheKey] = struct{}{}
+				}
+			} else {
+				badCacheKeys[e.CacheKey] = struct{}{}
+				if live && strings.TrimSpace(e.ItemID) != "" {
+					badLiveItemIDs[strings.TrimSpace(e.ItemID)] = struct{}{}
+				}
+			}
 		}
-		if pc := strings.TrimSpace(e.PickCode); pc != "" && len(pcTargets[pc]) >= 2 {
-			bad[e.CacheKey] = struct{}{}
+		if pc != "" && len(pcTargets[pc]) >= 2 {
+			liveCnt := len(pcLiveTargets[pc])
+			if len(liveItems) > 0 && liveCnt == 1 {
+				if !live {
+					badCacheKeys[e.CacheKey] = struct{}{}
+				}
+			} else {
+				badCacheKeys[e.CacheKey] = struct{}{}
+				if live && strings.TrimSpace(e.ItemID) != "" {
+					badLiveItemIDs[strings.TrimSpace(e.ItemID)] = struct{}{}
+				}
+			}
 		}
 	}
-	return bad
+	return badCacheKeys, badLiveItemIDs
+}
+
+func (s *Store) loadLiveRefinerItemMediaTypes(ctx context.Context) map[string]string {
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		if len(s.memRefinerItems) == 0 {
+			return nil
+		}
+		out := make(map[string]string, len(s.memRefinerItems))
+		for id, it := range s.memRefinerItems {
+			out[strings.TrimSpace(id)] = it.MediaType
+		}
+		return out
+	}
+	rows, err := s.reader.QueryContext(ctx, `SELECT item_id, media_type FROM refiner_items`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var id, mt string
+		if rows.Scan(&id, &mt) == nil && strings.TrimSpace(id) != "" {
+			out[strings.TrimSpace(id)] = mt
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // CountDirtyRefinerProbeCache returns counts of invalid (unknown resolution / out-of-range score)
@@ -548,7 +677,9 @@ func (s *Store) CountDirtyRefinerProbeCache(ctx context.Context) (invalid int, c
 			validEntries = append(validEntries, e)
 		}
 	}
-	crossMatched = len(findCrossMatchedCacheKeys(validEntries))
+	liveItems := s.loadLiveRefinerItemMediaTypes(ctx)
+	badKeys, _ := classifyCrossMatchedCacheEntries(validEntries, liveItems)
+	crossMatched = len(badKeys)
 	return invalid, crossMatched
 }
 
@@ -647,7 +778,8 @@ func (s *Store) CleanRefinerProbeCache(ctx context.Context, req RefinerProbeCach
 			validCache = append(validCache, e)
 		}
 	}
-	crossKeySet := findCrossMatchedCacheKeys(validCache)
+	liveItems := s.loadLiveRefinerItemMediaTypes(ctx)
+	crossKeySet, crossLiveItemIDs := classifyCrossMatchedCacheEntries(validCache, liveItems)
 	crossKeys := make([]string, 0, len(crossKeySet))
 	for k := range crossKeySet {
 		crossKeys = append(crossKeys, k)
@@ -727,7 +859,9 @@ func (s *Store) CleanRefinerProbeCache(ctx context.Context, req RefinerProbeCach
 				res.ClampedItemScores++
 				modified = true
 			}
-			if fid := strings.TrimSpace(it.Cloud115FileID); fid != "" && len(fidToTargets[fid]) >= 2 {
+			fid := strings.TrimSpace(it.Cloud115FileID)
+			_, isCrossLiveFromCache := crossLiveItemIDs[strings.TrimSpace(id)]
+			if (fid != "" && len(fidToTargets[fid]) >= 2) || isCrossLiveFromCache {
 				it.Cloud115FileID = ""
 				it.Cloud115CID = ""
 				it.Resolution = "unknown"
@@ -788,6 +922,46 @@ func (s *Store) CleanRefinerProbeCache(ctx context.Context, req RefinerProbeCach
 			}
 		}
 
+		resetAlready := make(map[string]struct{})
+		resetOneSQLItem := func(itemID, mediaType, filePath string) {
+			id := strings.TrimSpace(itemID)
+			if id == "" {
+				return
+			}
+			if _, done := resetAlready[id]; done {
+				return
+			}
+			var updErr error
+			if strings.EqualFold(mediaType, "Season") {
+				_, updErr = s.writer.ExecContext(ctx, `
+					UPDATE refiner_items
+					SET cloud115_file_id = '', cloud115_cid = '',
+					    resolution = 'unknown', current_quality = 'unknown',
+					    video_codec = '', bitrate = 0, has_hdr = 0, has_dovi = 0,
+					    score = 25, upgrade_candidate = 1
+					WHERE item_id = ?
+				`, id)
+			} else {
+				_, updErr = s.writer.ExecContext(ctx, `
+					UPDATE refiner_items
+					SET cloud115_file_id = '', cloud115_cid = '',
+					    resolution = 'unknown', current_quality = 'unknown',
+					    video_codec = '', bitrate = 0, size_bytes = 0, has_hdr = 0, has_dovi = 0,
+					    score = 25, upgrade_candidate = 1
+					WHERE item_id = ?
+				`, id)
+			}
+			if updErr == nil {
+				resetAlready[id] = struct{}{}
+				res.ResetCrossMatchedItems++
+				if filePath != "" {
+					_, _ = s.InvalidateRefinerProbeCache(ctx, id, filePath)
+				} else {
+					_, _ = s.InvalidateRefinerProbeCache(ctx, id)
+				}
+			}
+		}
+
 		// Find distinct refiner_items polluted by the exact same cloud115_file_id.
 		dupRows, err := s.reader.QueryContext(ctx, `
 			SELECT item_id, media_type, file_path, cloud115_file_id
@@ -825,31 +999,12 @@ func (s *Store) CleanRefinerProbeCache(ctx context.Context, req RefinerProbeCach
 				if len(fidTargets[dr.fileID]) < 2 {
 					continue
 				}
-				var updErr error
-				if strings.EqualFold(dr.mediaType, "Season") {
-					_, updErr = s.writer.ExecContext(ctx, `
-						UPDATE refiner_items
-						SET cloud115_file_id = '', cloud115_cid = '',
-						    resolution = 'unknown', current_quality = 'unknown',
-						    video_codec = '', bitrate = 0, has_hdr = 0, has_dovi = 0,
-						    score = 25, upgrade_candidate = 1
-						WHERE item_id = ?
-					`, dr.itemID)
-				} else {
-					_, updErr = s.writer.ExecContext(ctx, `
-						UPDATE refiner_items
-						SET cloud115_file_id = '', cloud115_cid = '',
-						    resolution = 'unknown', current_quality = 'unknown',
-						    video_codec = '', bitrate = 0, size_bytes = 0, has_hdr = 0, has_dovi = 0,
-						    score = 25, upgrade_candidate = 1
-						WHERE item_id = ?
-					`, dr.itemID)
-				}
-				if updErr == nil {
-					res.ResetCrossMatchedItems++
-					_, _ = s.InvalidateRefinerProbeCache(ctx, dr.itemID, dr.filePath)
-				}
+				resetOneSQLItem(dr.itemID, dr.mediaType, dr.filePath)
 			}
+		}
+		// Also reset any live items cross-matched via pick_code in refiner_probe_cache.
+		for crossID := range crossLiveItemIDs {
+			resetOneSQLItem(crossID, liveItems[crossID], "")
 		}
 
 		if scope == "anomaly" {

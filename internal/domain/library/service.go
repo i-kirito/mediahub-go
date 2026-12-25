@@ -100,6 +100,14 @@ func WithMediaServerStyleProvider(fn func(context.Context) string) Option {
 	return func(s *Service) { s.mediaServerStyleFn = fn }
 }
 
+// WithLocalProbeRoots overrides local mount directories searched for zero-QPS
+// container header probing before falling back to 115 HTTP Range requests.
+func WithLocalProbeRoots(roots ...string) Option {
+	return func(s *Service) {
+		s.localProbeRoots = append([]string(nil), roots...)
+	}
+}
+
 // GapResourceSearcher is an external resource provider used by the gaps page
 // (缺集管理 → 搜索资源). hhkan plugin implements it.
 type GapResourceSearcher interface {
@@ -218,6 +226,7 @@ type Service struct {
 	dryRun                 bool
 	mediaServerStyle       string
 	mediaServerStyleFn     func(context.Context) string
+	localProbeRoots        []string
 
 	dbReader *sql.DB
 	dbWriter *sql.DB

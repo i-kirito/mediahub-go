@@ -80,6 +80,8 @@ type Options struct {
 	Cookie   string
 	Throttle *throttle.BatchThrottle
 	BaseURL  string
+	// ProBaseURL is the base URL for 115 proapi endpoints such as /app/chrome/downurl (default https://proapi.115.com).
+	ProBaseURL string
 	// OfflineBaseURL is the base URL for the 115 Web offline endpoints (default https://115.com).
 	OfflineBaseURL string
 	ProxyURL       string
@@ -96,13 +98,22 @@ type HTTPClient struct {
 	cookie            string
 	throttle          *throttle.BatchThrottle
 	baseURL           string
+	proBaseURL        string
 	offlineBaseURL    string
 	proxyURL          string
 	httpClient        *http.Client
 	dryRun            bool
 	userAgent         string
 	logger            *logx.Logger
+	m115RSAOverride   *m115RSAParams
 	onTransferSuccess func(source string)
+}
+
+func (c *HTTPClient) m115RSAParams() m115RSAParams {
+	if c != nil && c.m115RSAOverride != nil {
+		return *c.m115RSAOverride
+	}
+	return defaultM115RSA
 }
 
 var _ Client = (*HTTPClient)(nil)
@@ -125,6 +136,14 @@ func NewClientWithOptions(opts Options) (*HTTPClient, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
+	}
+	proBaseURL := strings.TrimRight(strings.TrimSpace(opts.ProBaseURL), "/")
+	if proBaseURL == "" {
+		if opts.BaseURL != "" && baseURL != DefaultBaseURL {
+			proBaseURL = baseURL
+		} else {
+			proBaseURL = DefaultProBaseURL
+		}
 	}
 	offlineBaseURL := strings.TrimRight(strings.TrimSpace(opts.OfflineBaseURL), "/")
 	if offlineBaseURL == "" {
@@ -160,6 +179,7 @@ func NewClientWithOptions(opts Options) (*HTTPClient, error) {
 		cookie:         strings.TrimSpace(opts.Cookie),
 		throttle:       bt,
 		baseURL:        baseURL,
+		proBaseURL:     proBaseURL,
 		offlineBaseURL: offlineBaseURL,
 		proxyURL:       proxyURL,
 		httpClient:     httpClient,
@@ -363,36 +383,53 @@ func (c *HTTPClient) decodeFileEntries(path string, body []byte) ([]FileEntry, e
 	entries := make([]FileEntry, 0, len(raw.Data))
 	for _, entry := range raw.Data {
 		var item struct {
-			FID      json.RawMessage `json:"fid"`
-			FileID   json.RawMessage `json:"file_id"`
-			CID      json.RawMessage `json:"cid"`
-			PID      json.RawMessage `json:"pid"`
-			N        string          `json:"n"`
-			Nam      string          `json:"name"`
-			PC       string          `json:"pc"`
-			PickCode string          `json:"pick_code"`
-			S        json.RawMessage `json:"s"`
-			Size     json.RawMessage `json:"size"`
-			Sha      string          `json:"sha"`
-			Sha1     string          `json:"sha1"`
-			VDI      json.RawMessage `json:"vdi"`
-			PlayLong json.RawMessage `json:"play_long"`
-			T        string          `json:"t"`
-			Te       string          `json:"te"`
+			FID          json.RawMessage `json:"fid"`
+			FileID       json.RawMessage `json:"file_id"`
+			CID          json.RawMessage `json:"cid"`
+			PID          json.RawMessage `json:"pid"`
+			ParentID     json.RawMessage `json:"parent_id"`
+			N            string          `json:"n"`
+			Nam          string          `json:"name"`
+			FileName     string          `json:"file_name"`
+			PC           string          `json:"pc"`
+			PickCode     string          `json:"pick_code"`
+			S            json.RawMessage `json:"s"`
+			Size         json.RawMessage `json:"size"`
+			FileSize     json.RawMessage `json:"file_size"`
+			SizeByte     json.RawMessage `json:"size_byte"`
+			Sha          string          `json:"sha"`
+			Sha1         string          `json:"sha1"`
+			FileCategory json.RawMessage `json:"file_category"`
+			VDI          json.RawMessage `json:"vdi"`
+			PlayLong     json.RawMessage `json:"play_long"`
+			T            string          `json:"t"`
+			Te           string          `json:"te"`
 		}
 		if err := json.Unmarshal(entry, &item); err != nil {
 			continue
 		}
 		fid := firstNonEmpty(rawJSONString(item.FID), rawJSONString(item.FileID))
 		cid := rawJSONString(item.CID)
-		pid := rawJSONString(item.PID)
-		name := firstNonEmpty(item.N, item.Nam)
+		pid := firstNonEmpty(rawJSONString(item.PID), rawJSONString(item.ParentID))
+		name := firstNonEmpty(item.N, item.Nam, item.FileName)
 		if name == "" && fid == "" && cid == "" {
 			continue
 		}
 		size := rawJSONInt64(item.S)
 		if size == 0 {
 			size = rawJSONInt64(item.Size)
+		}
+		if size == 0 {
+			size = rawJSONInt64(item.FileSize)
+		}
+		if size == 0 {
+			size = rawJSONInt64(item.SizeByte)
+		}
+		isDir := fid == ""
+		if fc := rawJSONString(item.FileCategory); fc == "0" {
+			isDir = true
+		} else if fc == "1" {
+			isDir = false
 		}
 		entries = append(entries, FileEntry{
 			FileID:          fid,
@@ -402,7 +439,7 @@ func (c *HTTPClient) decodeFileEntries(path string, body []byte) ([]FileEntry, e
 			PickCode:        firstNonEmpty(item.PC, item.PickCode),
 			Size:            size,
 			Sha1:            firstNonEmpty(item.Sha1, item.Sha),
-			IsDir:           fid == "",
+			IsDir:           isDir,
 			VideoDefinition: int(rawJSONInt64(item.VDI)),
 			PlayLong:        rawJSONFloat64(item.PlayLong),
 			UpdatedAt:       firstNonEmpty(item.Te, item.T),
@@ -1421,54 +1458,288 @@ func (c *HTTPClient) GetVideoPlayInfo(ctx context.Context, pickCode string) (*Vi
 		return nil, err
 	}
 
-	info := &VideoPlayInfo{
-		PickCode:        pc,
-		FileName:        strings.TrimSpace(rawStringValue(raw["file_name"])),
-		FileSize:        rawAnyInt64(raw["file_size"]),
-		Width:           int(rawAnyInt64(raw["width"])),
-		Height:          int(rawAnyInt64(raw["height"])),
-		PlayLong:        rawAnyFloat64(raw["play_long"]),
-		VideoDefinition: int(rawAnyInt64(raw["definition"])),
-	}
-	if info.VideoDefinition == 0 {
-		info.VideoDefinition = int(rawAnyInt64(raw["vdi"]))
-	}
-	if vList, ok := raw["video_url"].([]any); ok {
-		for _, entry := range vList {
-			m, ok := entry.(map[string]any)
-			if !ok {
-				continue
-			}
-			w := int(rawAnyInt64(m["width"]))
-			h := int(rawAnyInt64(m["height"]))
-			if w > info.Width {
-				info.Width = w
-			}
-			if h > info.Height {
-				info.Height = h
-			}
-			if def := int(rawAnyInt64(m["definition"])); def > info.VideoDefinition {
-				info.VideoDefinition = def
-			}
+	payload := raw
+	if dataMap, ok := raw["data"].(map[string]any); ok && len(dataMap) > 0 {
+		if raw["file_name"] == nil && raw["video_url"] == nil && raw["play_long"] == nil {
+			payload = dataMap
 		}
 	}
+
+	info := &VideoPlayInfo{
+		PickCode:        pc,
+		FileName:        strings.TrimSpace(rawStringValue(payload["file_name"])),
+		FileSize:        rawAnyInt64(payload["file_size"]),
+		Width:           int(rawAnyInt64(payload["width"])),
+		Height:          int(rawAnyInt64(payload["height"])),
+		PlayLong:        rawAnyFloat64(payload["play_long"]),
+		VideoDefinition: sanitizeExplicit115VDI(int(rawAnyInt64(payload["definition"]))),
+	}
+	if info.VideoDefinition == 0 {
+		info.VideoDefinition = sanitizeExplicit115VDI(int(rawAnyInt64(payload["vdi"])))
+	}
+
+	// Parse video_url across []any and map[string]any (single object or keyed dictionary).
+	absorbVideoURLPayload(info, payload["video_url"])
+
+	// Parse definition_list and definition_list_new (only explicit pixel/VDI tiers;
+	// pure "原画" / "original" / vdi>=100 without dimensions MUST keep Width/Height=0).
+	absorbDefinitionListPayload(info, payload["definition_list"])
+	absorbDefinitionListPayload(info, payload["definition_list_new"])
+
+	if info.Width == 0 && info.Height == 0 && info.VideoDefinition > 0 {
+		w, h := nominalDimensionsForVDI(info.VideoDefinition)
+		info.Width = w
+		info.Height = h
+	}
+
+	if explicitCodec := normalizeExplicitVideoCodec(firstNonEmpty(rawStringValue(payload["video_codec"]), rawStringValue(payload["codec"]))); explicitCodec != "" {
+		info.VideoCodec = explicitCodec
+	}
+
 	// Some 115 payloads expose codec / HDR hints via title or definition_list.
 	lowerName := strings.ToLower(info.FileName)
-	if strings.Contains(lowerName, "dovi") || strings.Contains(lowerName, ".dv.") || strings.Contains(lowerName, "dolby.vision") {
+	if strings.Contains(lowerName, "dovi") || strings.Contains(lowerName, ".dv.") || strings.Contains(lowerName, "dolby.vision") || strings.Contains(lowerName, "dolby vision") {
 		info.HasDoVi = true
 		info.HasHDR = true
 	} else if strings.Contains(lowerName, "hdr") {
 		info.HasHDR = true
 	}
-	switch {
-	case strings.Contains(lowerName, "av1"):
-		info.VideoCodec = "av1"
-	case strings.Contains(lowerName, "hevc") || strings.Contains(lowerName, "x265") || strings.Contains(lowerName, "h265") || strings.Contains(lowerName, "h.265"):
-		info.VideoCodec = "hevc"
-	case strings.Contains(lowerName, "h264") || strings.Contains(lowerName, "x264") || strings.Contains(lowerName, "h.264") || strings.Contains(lowerName, "avc"):
-		info.VideoCodec = "h264"
+	if info.VideoCodec == "" {
+		switch {
+		case strings.Contains(lowerName, "av1"):
+			info.VideoCodec = "av1"
+		case strings.Contains(lowerName, "hevc") || strings.Contains(lowerName, "x265") || strings.Contains(lowerName, "h265") || strings.Contains(lowerName, "h.265"):
+			info.VideoCodec = "hevc"
+		case strings.Contains(lowerName, "h264") || strings.Contains(lowerName, "x264") || strings.Contains(lowerName, "h.264") || strings.Contains(lowerName, "avc"):
+			info.VideoCodec = "h264"
+		}
 	}
 	return info, nil
+}
+
+// sanitizeExplicit115VDI keeps explicit 115 transcode resolution tiers (1..5) and
+// discards 100+ ("原画" untranscoded sentinel, which carries no resolution guarantee).
+func sanitizeExplicit115VDI(vdi int) int {
+	if vdi >= 1 && vdi <= 5 {
+		return vdi
+	}
+	return 0
+}
+
+func nominalDimensionsForVDI(vdi int) (int, int) {
+	switch vdi {
+	case 5:
+		return 3840, 2160
+	case 3, 4:
+		return 1920, 1080
+	case 2:
+		return 1280, 720
+	case 1:
+		return 854, 480
+	default:
+		return 0, 0
+	}
+}
+
+func isPureOriginalLabel(label string) bool {
+	switch strings.ToUpper(strings.TrimSpace(label)) {
+	case "原画", "原片", "源文件", "ORIGINAL", "ORIGIN", "RAW", "SOURCE":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseDefinitionLabelVDI(label string) int {
+	s := strings.ToUpper(strings.TrimSpace(label))
+	if s == "" || isPureOriginalLabel(s) || s == "100" {
+		return 0
+	}
+	// If it's a numeric VDI key ("1".."5"), use sanitizeExplicit115VDI.
+	if n, err := strconv.Atoi(s); err == nil {
+		return sanitizeExplicit115VDI(n)
+	}
+	switch {
+	case strings.Contains(s, "2160P") || strings.Contains(s, "2160I") || strings.Contains(s, "4K") || strings.Contains(s, "UHD") || strings.Contains(s, "超高清"):
+		return 5
+	case strings.Contains(s, "1080P") || strings.Contains(s, "1080I") || strings.Contains(s, "FHD") || strings.Contains(s, "FULLHD") || strings.Contains(s, "FULL HD"):
+		return 4
+	case strings.Contains(s, "超清"):
+		return 3
+	case strings.Contains(s, "720P") || strings.Contains(s, "高清") || hasStandaloneToken(s, "HD"):
+		return 2
+	case strings.Contains(s, "576P") || strings.Contains(s, "540P") || strings.Contains(s, "480P") || strings.Contains(s, "360P") || strings.Contains(s, "标清") || hasStandaloneToken(s, "SD"):
+		return 1
+	default:
+		return 0
+	}
+}
+
+func hasStandaloneToken(upperText, token string) bool {
+	if upperText == token {
+		return true
+	}
+	fields := strings.FieldsFunc(upperText, func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < '0' || r > '9')
+	})
+	for _, f := range fields {
+		if f == token {
+			return true
+		}
+	}
+	return false
+}
+
+func absorbVideoEntryMap(info *VideoPlayInfo, keyHint string, m map[string]any) {
+	if info == nil || len(m) == 0 {
+		return
+	}
+	w := int(rawAnyInt64(m["width"]))
+	h := int(rawAnyInt64(m["height"]))
+	if w > info.Width {
+		info.Width = w
+	}
+	if h > info.Height {
+		info.Height = h
+	}
+	var entryLabel string
+	for _, k := range []string{"title", "name", "label"} {
+		if v := strings.TrimSpace(rawStringValue(m[k])); v != "" {
+			entryLabel = v
+			break
+		}
+	}
+	pureOrig := isPureOriginalLabel(entryLabel)
+	if !pureOrig {
+		for _, k := range []string{"definition", "definition_n", "vdi"} {
+			if def := sanitizeExplicit115VDI(int(rawAnyInt64(m[k]))); def > info.VideoDefinition {
+				info.VideoDefinition = def
+			}
+		}
+	}
+	for _, k := range []string{"title", "name", "label", "definition", "definition_n"} {
+		if pureOrig && (k == "definition" || k == "definition_n") {
+			continue
+		}
+		if vdi := parseDefinitionLabelVDI(rawStringValue(m[k])); vdi > info.VideoDefinition {
+			info.VideoDefinition = vdi
+		}
+	}
+	if keyHint != "" && !pureOrig {
+		if vdi := parseDefinitionLabelVDI(keyHint); vdi > info.VideoDefinition {
+			info.VideoDefinition = vdi
+		}
+	}
+	if c := normalizeExplicitVideoCodec(firstNonEmpty(rawStringValue(m["video_codec"]), rawStringValue(m["codec"]))); c != "" && info.VideoCodec == "" {
+		info.VideoCodec = c
+	}
+}
+
+func isSingleVideoEntryMap(m map[string]any) bool {
+	if len(m) == 0 {
+		return false
+	}
+	if _, hasURL := m["url"]; hasURL {
+		if _, ok := m["url"].(string); ok {
+			return true
+		}
+	}
+	if m["width"] != nil || m["height"] != nil {
+		return true
+	}
+	return false
+}
+
+func absorbVideoURLPayload(info *VideoPlayInfo, rawVideoURL any) {
+	if info == nil || rawVideoURL == nil {
+		return
+	}
+	switch v := rawVideoURL.(type) {
+	case []any:
+		for _, entry := range v {
+			if m, ok := entry.(map[string]any); ok {
+				absorbVideoEntryMap(info, "", m)
+			}
+		}
+	case map[string]any:
+		if isSingleVideoEntryMap(v) {
+			absorbVideoEntryMap(info, "", v)
+			return
+		}
+		for k, entry := range v {
+			switch ev := entry.(type) {
+			case map[string]any:
+				absorbVideoEntryMap(info, k, ev)
+			case string:
+				if strings.TrimSpace(ev) != "" {
+					if vdi := parseDefinitionLabelVDI(k); vdi > info.VideoDefinition {
+						info.VideoDefinition = vdi
+					}
+				}
+			}
+		}
+	}
+}
+
+func absorbDefinitionListPayload(info *VideoPlayInfo, rawDefList any) {
+	if info == nil || rawDefList == nil {
+		return
+	}
+	switch v := rawDefList.(type) {
+	case map[string]any:
+		for k, entry := range v {
+			switch ev := entry.(type) {
+			case map[string]any:
+				absorbVideoEntryMap(info, k, ev)
+			default:
+				label := strings.TrimSpace(rawStringValue(ev))
+				if isPureOriginalLabel(label) {
+					continue
+				}
+				labelVDI := parseDefinitionLabelVDI(label)
+				keyVDI := parseDefinitionLabelVDI(k)
+				if labelVDI > info.VideoDefinition {
+					info.VideoDefinition = labelVDI
+				}
+				if keyVDI > info.VideoDefinition {
+					info.VideoDefinition = keyVDI
+				}
+			}
+		}
+	case []any:
+		for _, entry := range v {
+			switch ev := entry.(type) {
+			case map[string]any:
+				absorbVideoEntryMap(info, "", ev)
+			default:
+				if vdi := parseDefinitionLabelVDI(rawStringValue(ev)); vdi > info.VideoDefinition {
+					info.VideoDefinition = vdi
+				}
+			}
+		}
+	}
+}
+
+func normalizeExplicitVideoCodec(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "h264", "avc", "avc1", "x264", "h.264":
+		return "h264"
+	case "hevc", "h265", "hvc1", "hev1", "x265", "h.265":
+		return "hevc"
+	case "av1", "av01":
+		return "av1"
+	case "vp9", "vp09":
+		return "vp9"
+	case "vp8", "vp08":
+		return "vp8"
+	case "mpeg4", "mp4v", "xvid", "divx":
+		return "mpeg4"
+	case "mpeg2", "mpeg2video":
+		return "mpeg2video"
+	default:
+		return ""
+	}
 }
 
 func rawJSONFloat64(raw json.RawMessage) float64 {
