@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"mediahub-go/internal/gateway/cloud115"
 )
@@ -30,10 +31,13 @@ type TGRelease struct {
 }
 
 var (
-	tgEpisode      = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._-]*E([0-9]{1,3})\b|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})\s*集`)
-	tgTitleLabel   = regexp.MustCompile(`^(?:名称|标题|剧名|资源名称)\s*[:：]\s*`)
-	tgPack         = regexp.MustCompile(`(?i)^\s*(?:[-–—~～+&,，/、]|E[0-9]|第\s*[0-9]+\s*集|全[0-9]*集|合集|全集)`)
-	tgOtherEpisode = regexp.MustCompile(`(?i)\b[SE][0-9]+\b|第\s*[0-9]+\s*[季集]`)
+	tgEpisode        = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._-]*E([0-9]{1,3})(?:\b|_)|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})\s*集`)
+	tgTitleLabel     = regexp.MustCompile(`^(?:名称|标题|剧名|资源名称)\s*[:：]\s*`)
+	tgPack           = regexp.MustCompile(`(?i)^\s*[-–—~～+&,，/、]|全\s*[0-9]*\s*[季集话期]|合集|(?:^|[^a-z0-9])complete(?:$|[^a-z0-9])`)
+	tgRange          = regexp.MustCompile(`第\s*[0-9]+\s*[集话期]?\s*(?:[-－–—~～〜+&,，/、]|至|到)\s*(?:第\s*)?[0-9]+|[0-9]+\s*(?:[-－–—~～〜+&,，/、]|至|到)\s*[0-9]+\s*[集话期]`)
+	tgOtherEpisode   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:S|EP?)[0-9]+(?:$|[^a-z0-9])|第\s*[0-9]+\s*季`)
+	tgChineseEpisode = regexp.MustCompile(`第\s*([0-9]+)\s*[集话期]`)
+	tgExtra          = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:sample|trailer|pv|specials?|sp|ova)[0-9]*(?:$|[^a-z0-9])|样片|预告|花絮|片花|番外|特典`)
 )
 
 // TG115ShareCode validates the entire URL before it reaches a transfer client.
@@ -65,21 +69,45 @@ func ParseTGRelease(text string, links []string) (TGRelease, bool) {
 		return TGRelease{}, false
 	}
 	m := matches[0]
-	if tgPack.MatchString(text[m[1]:]) || tgOtherEpisode.MatchString(text[:m[0]]+" "+text[m[1]:]) {
-		return TGRelease{}, false
-	}
 	prefix := strings.TrimSpace(text[:m[0]])
-	if strings.Contains(prefix, "\n") {
+	if strings.Contains(prefix, "\n") || tgOtherEpisode.MatchString(prefix) || tgChineseEpisode.MatchString(prefix) {
 		return TGRelease{}, false
 	}
 	release.Title = strings.Trim(tgTitleLabel.ReplaceAllString(prefix, ""), " #._-:：()（）【】")
 	season, episode := m[2:4], m[4:6]
+	end := m[5]
 	if season[0] < 0 {
 		season, episode = m[6:8], m[8:10]
+		end = m[1]
 	}
 	release.Season, _ = strconv.Atoi(text[season[0]:season[1]])
 	release.Episode, _ = strconv.Atoi(text[episode[0]:episode[1]])
+	if !tgSingleEpisodeSuffix(text[end:], release.Episode) {
+		return TGRelease{}, false
+	}
 	return release, TGTitleKey(release.Title) != "" && release.Episode > 0
+}
+
+func tgSingleEpisodeSuffix(suffix string, episode int) bool {
+	if tgPack.MatchString(suffix) || tgRange.MatchString(suffix) ||
+		tgOtherEpisode.MatchString(suffix) || tgExtra.MatchString(suffix) {
+		return false
+	}
+	// Validate each label in place so ranges and adjoining markers stay visible.
+	for _, m := range tgChineseEpisode.FindAllStringSubmatchIndex(suffix, -1) {
+		before, _ := utf8.DecodeLastRuneInString(suffix[:m[0]])
+		after, _ := utf8.DecodeRuneInString(suffix[m[1]:])
+		n, err := strconv.Atoi(suffix[m[2]:m[3]])
+		if err != nil || n != episode || m[0] == 0 || !tgLabelSeparator(before) ||
+			(m[1] < len(suffix) && !tgLabelSeparator(after)) {
+			return false
+		}
+	}
+	return true
+}
+
+func tgLabelSeparator(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
 }
 
 func (r TGRelease) Matches(title string, season, episode int) bool {

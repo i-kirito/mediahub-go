@@ -105,6 +105,9 @@ type TelegramClient interface {
 	FetchChannelMessages(ctx context.Context, channel TGChannelConfig, sinceMessageID int64, limit int) ([]TGChannelMessage, error)
 }
 
+// TGTransferTarget resolves the destination after a 115 share passes preflight.
+type TGTransferTarget func(context.Context) string
+
 // GapMatchTarget represents a missing gap, pending user request, or new-ingest decision.
 type GapMatchTarget struct {
 	MatchKind  string `json:"match_kind"` // gap, request, new, or skip

@@ -21,11 +21,80 @@ type tgIngestDrive struct {
 	*stubCategoryCloud115
 	wholeURL, wholeCID string
 	wholeErr           error
+	verifiedErr        error
+	verifiedRelease    resources.TGRelease
 }
 
-func (d *tgIngestDrive) TransferTGWholeShare(_ context.Context, shareURL, cid string) error {
-	d.wholeURL, d.wholeCID = shareURL, cid
-	return d.wholeErr
+func (d *tgIngestDrive) TransferTGWholeShare(ctx context.Context, shareURL string, target TGTransferTarget) (string, error) {
+	d.wholeURL = shareURL
+	if d.wholeErr != nil {
+		return "", d.wholeErr
+	}
+	d.wholeCID = target(ctx)
+	return d.wholeCID, nil
+}
+
+func (d *tgIngestDrive) TransferVerifiedTGShare(ctx context.Context, release resources.TGRelease, target TGTransferTarget) (string, error) {
+	d.verifiedRelease = release
+	if d.verifiedErr != nil {
+		return "", d.verifiedErr
+	}
+	d.lastTransfer = target(ctx)
+	return d.lastTransfer, nil
+}
+
+func TestTGIngestResolvesTMDBFolderOnlyAfterSharePreflight(t *testing.T) {
+	const anchor = "心诉 (2026) {tmdbid=279405}"
+	for _, tc := range []struct {
+		name, wantStatus string
+		reason           resources.Code
+		dryRun           bool
+	}{
+		{name: "matched", wantStatus: "transferred"},
+		{name: "wrong_episode", wantStatus: "transfer_failed", reason: resources.NoMatch},
+		{name: "expired_share", wantStatus: "transfer_failed", reason: resources.TGShareInvalid},
+		{name: "dry_run", wantStatus: "dry_run_matched", dryRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			drive := &tgIngestDrive{stubCategoryCloud115: &stubCategoryCloud115{folders: map[string][]Cloud115Folder{
+				"800": {{CID: "801", Name: "剧集"}},
+			}}}
+			if tc.reason != "" {
+				drive.verifiedErr = errors.Join(resources.ErrTransferNotStarted, tc.reason)
+			}
+			s := NewService(WithDryRun(false), WithCloud115Client(drive), WithGapMatcher(tgMatchFunc(
+				func(context.Context, TGChannelMessage) (*GapMatchTarget, error) {
+					return &GapMatchTarget{MatchKind: "new", MediaType: "tv", Title: "心诉", Year: "2026", TMDBID: "279405", Season: 1, Episode: 16}, nil
+				})))
+			defer s.CloseAiying()
+			setTGTestDriveLive(t, s)
+			saveTGTestConfig(t, s, map[string]any{"target_cid": "800"})
+			rec, err := s.processTGScanPost(ctx, "QukanMovie", TGChannelMessage{
+				MessageID: 1, Text: "心诉.S01E16.第16集", ShareURLs: []string{"https://115.com/s/fixture"},
+			}, TGMatchRecord{}, tc.dryRun, false)
+			if err != nil || rec.Status != tc.wantStatus {
+				t.Fatalf("status = %q, err = %v, want %q", rec.Status, err, tc.wantStatus)
+			}
+			var wantEpisode int
+			if !tc.dryRun {
+				wantEpisode = 16
+			}
+			if drive.verifiedRelease.Episode != wantEpisode || drive.wholeURL != "" {
+				t.Fatalf("unexpected transfer path: %+v, whole share %q", drive.verifiedRelease, drive.wholeURL)
+			}
+			if tc.wantStatus == "transferred" {
+				wantCID := "created-" + anchor
+				if drive.createCalls.Load() != 1 || len(drive.created) != 1 || drive.created[0] != "801/"+anchor ||
+					drive.lastTransfer != wantCID || rec.Detail["target_cid"] != wantCID {
+					t.Fatalf("created %v, received to %q, detail %v", drive.created, drive.lastTransfer, rec.Detail)
+				}
+			} else if drive.listCalls.Load() != 0 || drive.createCalls.Load() != 0 || drive.lastTransfer != "" {
+				t.Fatalf("resolved destination before preflight passed: listed %d, created %v, received to %q",
+					drive.listCalls.Load(), drive.created, drive.lastTransfer)
+			}
+		})
+	}
 }
 
 func TestTGMonitorMergesUpstreamIntakeAndVerifiedGapPath(t *testing.T) {
@@ -121,6 +190,9 @@ func TestTGIngestManualPreflightPreservesReplayState(t *testing.T) {
 	saved, _, err := s.store.getTGMatch(ctx, prior.DedupeKey)
 	if err != nil || saved.Status != prior.Status || saved.Detail["defer_attempts"] != 2 {
 		t.Fatalf("retry corrupted the replay state: %+v %v", saved, err)
+	}
+	if drive.listCalls.Load() != 0 || drive.createCalls.Load() != 0 {
+		t.Fatalf("failed whole-share preflight resolved a directory: %v", drive.created)
 	}
 }
 

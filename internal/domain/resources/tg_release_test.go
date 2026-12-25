@@ -1,6 +1,60 @@
 package resources
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestTGReleaseAcceptsMatchingChineseEpisodeLabels(t *testing.T) {
+	const share = "https://115.com/s/fixture"
+	for _, tc := range []struct {
+		title   string
+		episode int
+		file    string
+	}{
+		{"心诉", 16, "心诉.S01E16.第16集.2160p.WEB-DL.H265.DDP 5.1.mkv"},
+		{"广州风云", 20, "广州风云.S01E20.第20集.2160p.WEB-DL.H265.DDP 5.1.mkv"},
+		{"新聊斋", 24, "新聊斋.S01E24.第24集.2160p.WEB-DL.H265.DDP 5.1.mkv"},
+		{"隐瞒之事", 13, "隐瞒之事.S01E13.第13集.2160p.WEB-DL.H265.AAC 2.0.mkv"},
+		{"心诉", 6, "心诉.S01E06.第06集.mkv"},
+		{"心诉", 6, "心诉.S01E06.第6集.mkv"},
+		{"心诉", 16, "心诉.S01E16[第16集].mkv"},
+		{"心诉", 16, "心诉.S01E16 第16集 2160p.mkv"},
+		{"心诉", 16, "心诉.S01E16_第016集.[第16话]（第16期）.mkv"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			want := TGRelease{Title: tc.title, Season: 1, Episode: tc.episode, ShareURL: share}
+			if got, ok := ParseTGRelease(strings.TrimSuffix(tc.file, ".mkv"), []string{share}); !ok || got != want {
+				t.Fatalf("ParseTGRelease = %+v, %t, want %+v", got, ok, want)
+			}
+			if !want.MatchesVideo(tc.file) {
+				t.Fatal("verified video did not match")
+			}
+		})
+	}
+}
+
+func TestTGReleaseRejectsConflictingEpisodeLabelsAndExtras(t *testing.T) {
+	release := TGRelease{Title: "心诉", Season: 1, Episode: 16, ShareURL: "https://115.com/s/fixture"}
+	for _, suffix := range []string{
+		".第17集", ".第15集", ".第17话", ".第17期", ".E17", ".S01E17",
+		".第16-17集", ".[第15-16集]", " 第16~18集", ".16-17集", ".E16-E17", ".第16集-17集",
+		".全16集", ".全集", ".合集", ".Complete", ".EP01-16",
+		".第16集.sample", ".Trailer2", ".special", ".SP01", ".OVA", ".番外", ".特典", ".预告",
+		".第16集.E17", ".第16集.第17集", "[第17集][第16集]", ".第16集.[第16-17集]", ".第16集.合集",
+		"第16集", ".x第16集", ".第16集x", ".第16集预览", ".第16集第16集",
+	} {
+		t.Run(suffix, func(t *testing.T) {
+			title := "心诉.S01E16" + suffix
+			if _, ok := ParseTGRelease(title, []string{release.ShareURL}); ok {
+				t.Fatal("accepted ambiguous post")
+			}
+			if release.MatchesVideo(title + ".mkv") {
+				t.Fatal("accepted ambiguous video")
+			}
+		})
+	}
+}
 
 func TestTGReleaseExactEpisodeAndSafeShare(t *testing.T) {
 	valid := "https://115.com/s/sw123?password=fixture"

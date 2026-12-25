@@ -303,21 +303,28 @@ func (s *Service) TransferTGGap(ctx context.Context, release resources.TGRelease
 		return nil, errors.Join(resources.ErrTransferNotStarted, resources.TGShareInvalid)
 	}
 	verified, ok := s.cloud115.(interface {
-		TransferVerifiedTGShare(context.Context, resources.TGRelease, string) error
+		TransferVerifiedTGShare(context.Context, resources.TGRelease, TGTransferTarget) (string, error)
 	})
 	if !ok {
 		return nil, resources.ErrTransferNotStarted
 	}
 	cid := strings.TrimSpace(s.configString(ctx, tgMonitorID, "target_cid", ""))
-	if cid == "" || cid == "0" {
+	useCategory := cid == "" || cid == "0"
+	if useCategory {
 		var err error
 		cid, _, err = s.cloud115Target(ctx, false)
 		if err != nil || cid == "" || cid == "0" {
 			return nil, resources.ErrTransferNotStarted
 		}
-		cid, _ = s.ResolveCloud115CategoryCID(ctx, cid, "tv")
 	}
-	if err := verified.TransferVerifiedTGShare(ctx, release, cid); err != nil {
+	_, err = verified.TransferVerifiedTGShare(ctx, release, func(ctx context.Context) string {
+		if useCategory {
+			categoryCID, _ := s.ResolveCloud115CategoryCID(ctx, cid, "tv")
+			return categoryCID
+		}
+		return cid
+	})
+	if err != nil {
 		if errors.Is(err, resources.ErrTransferNotStarted) {
 			switch reason := resources.Reason(err); reason {
 			case resources.NoMatch, resources.TGShareInvalid, resources.RateLimited:
