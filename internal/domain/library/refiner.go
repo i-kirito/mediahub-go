@@ -75,10 +75,57 @@ func extractSeriesTitleFromPath(filePath, fallback string) string {
 	return strings.TrimSpace(fallback)
 }
 
+var knownLibraryOrMountRootSegments = map[string]bool{
+	"media":    true,
+	"mnt":      true,
+	"volumes":  true,
+	"volume1":  true,
+	"volume2":  true,
+	"cloud115": true,
+	"115":      true,
+	"115影视":    true,
+	"data":     true,
+	"video":    true,
+	"videos":   true,
+	"movies":   true,
+	"movie":    true,
+	"tv":       true,
+	"tvshows":  true,
+	"shows":    true,
+	"series":   true,
+	"anime":    true,
+	"music":    true,
+	"电影":       true,
+	"电视剧":      true,
+	"剧集":       true,
+	"动漫":       true,
+	"动画":       true,
+	"番剧":       true,
+	"国产剧":      true,
+	"日韩剧":      true,
+	"日剧":       true,
+	"韩剧":       true,
+	"欧美剧":      true,
+	"美剧":       true,
+	"英剧":       true,
+	"港台剧":      true,
+	"外语电影":     true,
+	"华语电影":     true,
+	"国产电影":     true,
+	"动画电影":     true,
+	"纪录片":      true,
+	"综艺":       true,
+	"演唱会":      true,
+}
+
+func isKnownLibraryOrMountRootSegment(seg string) bool {
+	return knownLibraryOrMountRootSegments[strings.ToLower(strings.TrimSpace(seg))]
+}
+
 // extractWorkTitleFromPath walks upward from a media file or directory path,
 // skipping intermediate non-work layers (Season X, Specials, BDMV, STREAM, CD1, etc.)
-// and stopping before the top-level library root when depth >= 3, returning the
-// work folder title stripped of {tmdbid=...}, [tmdbid=...], and (YYYY) tags.
+// and preferring nested work folders beneath category/mount prefixes before falling back
+// to parts[0] when it is not a known library or mount root segment.
 func extractWorkTitleFromPath(filePath string) string {
 	norm := normalizeSlashPath(filePath)
 	if norm == "" {
@@ -97,13 +144,7 @@ func extractWorkTitleFromPath(filePath string) string {
 	if startIdx < 0 {
 		return ""
 	}
-	stopIdx := 0
-	if startIdx >= 1 {
-		// When the path begins with a library category prefix (e.g. "动漫/NEW GAME! (2016) {tmdbid=67012}/..."),
-		// do not climb all the way up into the library root category segment.
-		stopIdx = 1
-	}
-	for i := startIdx; i >= stopIdx; i-- {
+	for i := startIdx; i >= 1; i-- {
 		seg := strings.TrimSpace(parts[i])
 		if isNonWorkContainerSubdir(seg) {
 			continue
@@ -111,6 +152,10 @@ func extractWorkTitleFromPath(filePath string) string {
 		if cleaned := stripMediaDirectoryMetaTags(seg); cleaned != "" {
 			return cleaned
 		}
+	}
+	seg0 := strings.TrimSpace(parts[0])
+	if !isNonWorkContainerSubdir(seg0) && !isKnownLibraryOrMountRootSegment(seg0) {
+		return stripMediaDirectoryMetaTags(seg0)
 	}
 	return ""
 }

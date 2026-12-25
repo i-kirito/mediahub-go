@@ -1314,27 +1314,39 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 		}
 	}
 
-	// Step 1b: Recognize Blu-ray ISO / BDMV / explicit filename resolution hints (e.g. 480p / .iso) immediately.
-	if refinerItemIsAnomaly(item) {
-		beforeRes := item.Resolution
-		applyMediaHintsFromText(&item, item.FilePath+" "+item.Title)
-		if item.Resolution != beforeRes && !refinerItemIsAnomaly(item) && res.Source == "" {
+	// Record whether an authoritative resolution (from existing metadata or Step 1 Emby) is already known
+	// before consulting Blu-ray disc markers, local container headers, or 115 probes.
+	hasAuthRes := !refinerItemIsAnomaly(item)
+
+	// Step 1b: Recognize Blu-ray ISO / BDMV discs immediately (general filename hints are deferred
+	// until after authoritative local_header / 115_video / 115_header probes).
+	if !hasAuthRes && isBlurayDiscHint(item.FilePath+" "+item.Title) {
+		item.Resolution = "蓝光目录"
+		item.CurrentQuality = "蓝光目录"
+		hasAuthRes = true
+		if res.Source == "" {
 			res.Source = "filename"
 		}
 	}
 
 	// Step 1c: Zero-QPS local mount container header fast path when the media file is
 	// mounted inside the container (e.g. /cloud115 or configured MH_CLOUD115_MOUNT_DIR).
-	if (refinerItemIsAnomaly(item) || strings.TrimSpace(item.VideoCodec) == "") && item.Resolution != "蓝光目录" {
+	if (!hasAuthRes || strings.TrimSpace(item.VideoCodec) == "") && item.Resolution != "蓝光目录" {
 		if localHdr, localSize, ok := s.tryProbeLocalContainerHeader(ctx, item.FilePath); ok && localHdr != nil {
 			applyContainerHeaderToItem(&item, localHdr, localSize, isSeason)
+			if (localHdr.Width > 0 || localHdr.Height > 0) && !refinerItemIsAnomaly(item) {
+				hasAuthRes = true
+			}
 			res.Source = "local_header"
 		}
 	}
 
-	// Step 2: Native 115 probe when still missing resolution/codec/size/file_id.
+	var vinfoFileName, matchedFileName, sessFileName string
+
+	// Step 2: Native 115 probe when still missing authoritative resolution/codec/size/file_id.
 	needHeaderCodec := strings.TrimSpace(item.VideoCodec) == "" && item.Resolution != "蓝光目录" && IsHeaderProbeSupportedFileName(item.FilePath)
-	need115 := refinerItemIsAnomaly(item) ||
+	need115 := !hasAuthRes ||
+		refinerItemIsAnomaly(item) ||
 		(needHeaderCodec && res.Source != "local_header") ||
 		item.SizeBytes <= 0 ||
 		(item.Cloud115FileID == "" && res.Source != "local_header")
@@ -1364,6 +1376,7 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 						item.Cloud115FileID = ""
 					} else {
 						matchedFile = fInfo
+						matchedFileName = fInfo.Name
 						res.FileID = fInfo.FileID
 						if fInfo.ParentCID != "" {
 							item.Cloud115CID = fInfo.ParentCID
@@ -1382,11 +1395,11 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 								item.Bitrate = int64(float64(fInfo.SizeBytes*8) / fInfo.PlayLong)
 							}
 						}
-						applyMediaHintsFromText(&item, fInfo.Name)
-						if isUnknownResolution(item.Resolution) {
+						if !hasAuthRes {
 							if rStr, _ := vdiToResolution(fInfo.VideoDefinition); rStr != "" {
 								item.Resolution = rStr
 								item.CurrentQuality = rStr
+								hasAuthRes = true
 							}
 						}
 					}
@@ -1408,6 +1421,7 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 				}
 			} else if m != nil {
 				matchedFile = m
+				matchedFileName = m.Name
 				if m.FileID != "" {
 					item.Cloud115FileID = m.FileID
 					res.FileID = m.FileID
@@ -1438,11 +1452,11 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 						}
 					}
 				}
-				applyMediaHintsFromText(&item, m.Name)
-				if isUnknownResolution(item.Resolution) {
+				if !hasAuthRes {
 					if rStr, _ := vdiToResolution(m.VideoDefinition); rStr != "" {
 						item.Resolution = rStr
 						item.CurrentQuality = rStr
+						hasAuthRes = true
 					}
 				}
 				if res.Source == "" {
@@ -1452,7 +1466,6 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 		}
 
 		// Step 2b: Call native 115 /files/video?pickcode=... for authoritative width/height/duration/vdi.
-		var vinfoFileName string
 		if pickCode != "" {
 			res.PickCode = pickCode
 			if prober, ok := s.cloud115.(Cloud115VideoProber); ok {
@@ -1470,14 +1483,16 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 						item.SizeBytes = vinfo.FileSize
 					}
 					if vinfo.Width > 0 || vinfo.Height > 0 {
-						if rStr, _ := detectResolution(vinfo.Width, vinfo.Height, vinfo.FileName); rStr != "" && rStr != "unknown" {
+						if rStr, _ := detectResolution(vinfo.Width, vinfo.Height, ""); rStr != "" && rStr != "unknown" {
 							item.Resolution = rStr
 							item.CurrentQuality = rStr
+							hasAuthRes = true
 						}
-					} else if isUnknownResolution(item.Resolution) {
+					} else if !hasAuthRes {
 						if rStr, _ := vdiToResolution(vinfo.VideoDefinition); rStr != "" {
 							item.Resolution = rStr
 							item.CurrentQuality = rStr
+							hasAuthRes = true
 						}
 					}
 					if vinfo.VideoCodec != "" && item.VideoCodec == "" {
@@ -1488,9 +1503,6 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 						item.HasHDR = true
 					} else if vinfo.HasHDR {
 						item.HasHDR = true
-					}
-					if vinfo.FileName != "" {
-						applyMediaHintsFromText(&item, vinfo.FileName)
 					}
 					if vinfo.PlayLong > 0 {
 						knownPlayLong = vinfo.PlayLong
@@ -1514,12 +1526,8 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 
 			// Step 2c: Pure-Go MKV/MP4 container header probe over bounded 115 HTTP Range
 			// whenever /files/video returned untranscoded 0x0 ("原画") or missing video_codec.
-			matchedName := ""
-			if matchedFile != nil {
-				matchedName = matchedFile.Name
-			}
-			headerHintName := firstNonEmpty(vinfoFileName, matchedName, item.FilePath)
-			if (refinerItemIsAnomaly(item) || strings.TrimSpace(item.VideoCodec) == "") &&
+			headerHintName := firstNonEmpty(vinfoFileName, matchedFileName, item.FilePath)
+			if (!hasAuthRes || refinerItemIsAnomaly(item) || strings.TrimSpace(item.VideoCodec) == "") &&
 				item.Resolution != "蓝光目录" &&
 				res.Source != "local_header" &&
 				IsHeaderProbeSupportedFileName(headerHintName) {
@@ -1533,7 +1541,8 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 							return res, rErr
 						}
 					} else if sess != nil {
-						hdr, hErr := ProbeContainerHeader(ctx, sess, firstNonEmpty(sess.FileName(), headerHintName))
+						sessFileName = sess.FileName()
+						hdr, hErr := ProbeContainerHeader(ctx, sess, firstNonEmpty(sessFileName, headerHintName))
 						if hErr != nil {
 							if isCloud115RiskErr(hErr) {
 								res.RateLimit = true
@@ -1542,24 +1551,32 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 							}
 						} else if hdr != nil && (hdr.Width > 0 || hdr.Height > 0 || hdr.VideoCodec != "") {
 							applyContainerHeaderToItem(&item, hdr, sess.FileSize(), isSeason)
+							if (hdr.Width > 0 || hdr.Height > 0) && !refinerItemIsAnomaly(item) {
+								hasAuthRes = true
+							}
 							if item.Bitrate <= 0 && knownPlayLong > 0 && sess.FileSize() > 0 {
 								item.Bitrate = int64(float64(sess.FileSize()*8) / knownPlayLong)
-							}
-							if sess.FileName() != "" {
-								applyMediaHintsFromText(&item, sess.FileName())
 							}
 							res.Source = "115_header"
 						}
 					}
 				}
 			}
-		} else if matchedFile == nil && res.Source == "" {
-			// Fallback: extract any resolution/codec hints embedded in path/title.
-			applyMediaHintsFromText(&item, item.FilePath+" "+item.Title)
-			if item.Resolution != origRes || item.VideoCodec != origCodec {
-				res.Source = "filename"
-			}
 		}
+	}
+
+	// Final fallback: apply filename hints only after all authoritative channels
+	// (Emby / local_header / 115_video / 115_header) have run.
+	beforeFallbackRes := item.Resolution
+	for _, hintText := range []string{vinfoFileName, matchedFileName, sessFileName, item.FilePath + " " + item.Title} {
+		if strings.TrimSpace(hintText) != "" {
+			applyMediaHintsFromText(&item, hintText)
+		}
+	}
+	if res.Source == "" && item.Resolution != beforeFallbackRes && !refinerItemIsAnomaly(item) {
+		res.Source = "filename"
+	} else if res.Source == "" && (item.Resolution != origRes || item.VideoCodec != origCodec) {
+		res.Source = "filename"
 	}
 
 	// Recompute quality score (clamped to [0, 100]) & upgrade_candidate flag.
@@ -1615,6 +1632,11 @@ func (s *Service) probeSingleRefinerItemWithOptions(ctx context.Context, item Re
 	}
 	res.Item = item
 	return res, nil
+}
+
+func isBlurayDiscHint(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, ".iso") || strings.Contains(lower, "/bdmv/") || strings.Contains(lower, "bdmv")
 }
 
 func applyMediaHintsFromText(item *RefinerItem, text string) {

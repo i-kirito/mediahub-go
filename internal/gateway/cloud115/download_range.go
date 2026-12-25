@@ -63,16 +63,17 @@ var (
 // RangeSession holds a resolved 115 direct download URL and its bound headers
 // (User-Agent + merged CDN cookies) for performing bounded HTTP Range reads.
 type RangeSession struct {
-	pickCode     string
-	fileID       string
-	fileName     string
-	fileSize     int64
-	cdnURL       string
-	userAgent    string
-	cookie       string
-	proxyURL     string
-	httpClient   *http.Client
-	rangeTimeout time.Duration
+	pickCode            string
+	fileID              string
+	fileName            string
+	fileSize            int64
+	cdnURL              string
+	userAgent           string
+	cookie              string
+	allowLoopbackCookie bool
+	proxyURL            string
+	httpClient          *http.Client
+	rangeTimeout        time.Duration
 }
 
 func (s *RangeSession) PickCode() string {
@@ -202,6 +203,8 @@ func (c *HTTPClient) OpenRangeSession(ctx context.Context, pickCode string) (*Ra
 		rangeTimeout = c.httpClient.Timeout
 	}
 
+	allowLoopbackCookie := isLoopbackBaseURL(c.proBaseURL) || isLoopbackBaseURL(c.baseURL)
+
 	var baseTransport http.RoundTripper
 	if c.httpClient != nil {
 		baseTransport = c.httpClient.Transport
@@ -212,6 +215,7 @@ func (c *HTTPClient) OpenRangeSession(ctx context.Context, pickCode string) (*Ra
 			if len(via) > maxRangeRedirects {
 				return errors.New("too many cdn redirects")
 			}
+			var origCookie string
 			if len(via) > 0 {
 				orig := via[0]
 				if ua := orig.Header.Get("User-Agent"); ua != "" {
@@ -220,43 +224,65 @@ func (c *HTTPClient) OpenRangeSession(ctx context.Context, pickCode string) (*Ra
 				if rng := orig.Header.Get("Range"); rng != "" {
 					req.Header.Set("Range", rng)
 				}
-				if ck := orig.Header.Get("Cookie"); ck != "" && shouldForwardCDNCookie(orig.URL, req.URL) {
-					req.Header.Set("Cookie", ck)
-				}
+				origCookie = orig.Header.Get("Cookie")
+			}
+			ck := ticket.cookie
+			if ck == "" {
+				ck = origCookie
+			}
+			if ck != "" && isTrusted115CookieURL(req.URL, allowLoopbackCookie) {
+				req.Header.Set("Cookie", ck)
+			} else {
+				req.Header.Del("Cookie")
 			}
 			return nil
 		},
 	}
 
 	return &RangeSession{
-		pickCode:     pc,
-		fileID:       ticket.fileID,
-		fileName:     ticket.fileName,
-		fileSize:     ticket.fileSize,
-		cdnURL:       ticket.cdnURL,
-		userAgent:    ticket.userAgent,
-		cookie:       ticket.cookie,
-		proxyURL:     c.proxyURL,
-		httpClient:   rangeClient,
-		rangeTimeout: rangeTimeout,
+		pickCode:            pc,
+		fileID:              ticket.fileID,
+		fileName:            ticket.fileName,
+		fileSize:            ticket.fileSize,
+		cdnURL:              ticket.cdnURL,
+		userAgent:           ticket.userAgent,
+		cookie:              ticket.cookie,
+		allowLoopbackCookie: allowLoopbackCookie,
+		proxyURL:            c.proxyURL,
+		httpClient:          rangeClient,
+		rangeTimeout:        rangeTimeout,
 	}, nil
 }
 
-func shouldForwardCDNCookie(origURL, nextURL *url.URL) bool {
-	if origURL == nil || nextURL == nil {
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func isLoopbackBaseURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
 		return false
 	}
-	h1 := strings.ToLower(origURL.Hostname())
-	h2 := strings.ToLower(nextURL.Hostname())
-	if h1 == h2 {
-		return true
+	return isLoopbackHost(u.Hostname())
+}
+
+func isTrusted115CookieURL(target *url.URL, allowLoopback bool) bool {
+	if target == nil {
+		return false
 	}
-	if (h1 == "127.0.0.1" || h1 == "localhost" || h1 == "::1") &&
-		(h2 == "127.0.0.1" || h2 == "localhost" || h2 == "::1") {
-		return true
+	host := strings.ToLower(strings.TrimSpace(target.Hostname()))
+	if host == "" {
+		return false
 	}
-	for _, suffix := range []string{".115.com", ".115cdn.com", ".115cdn.net", ".anxia.com"} {
-		if strings.HasSuffix(h2, suffix) || h2 == strings.TrimPrefix(suffix, ".") {
+	if isLoopbackHost(host) {
+		return allowLoopback && (strings.EqualFold(target.Scheme, "http") || strings.EqualFold(target.Scheme, "https"))
+	}
+	if !strings.EqualFold(target.Scheme, "https") {
+		return false
+	}
+	for _, domain := range []string{"115.com", "115cdn.com", "115cdn.net", "anxia.com"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
 			return true
 		}
 	}
@@ -625,7 +651,7 @@ func (s *RangeSession) ReadRange(ctx context.Context, offset int64, length int) 
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, endByte))
 	req.Header.Set("User-Agent", s.userAgent)
 	req.Header.Set("Accept", "*/*")
-	if s.cookie != "" {
+	if s.cookie != "" && isTrusted115CookieURL(req.URL, s.allowLoopbackCookie) {
 		req.Header.Set("Cookie", s.cookie)
 	}
 

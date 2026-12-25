@@ -650,3 +650,231 @@ func TestRefinerMatchingNumericTitleForeignPunctuatedFolderAndCrossSeasonGuard(t
 		}
 	})
 }
+
+func TestDetectResolutionHDHintAndHeaderProbePriority(t *testing.T) {
+	// 1. Substring "hd" inside TrueHD / DTS-HD / HD-MA / HD.Remaster / Watchdogs must NOT fake 720p.
+	for _, name := range []string{
+		"Untranscoded.Movie.2024.HEVC.TrueHD.7.1.DTS-HD.MA.mkv",
+		"Watchdogs.2014.HEVC.mkv",
+		"Show.HD.Remaster.S01E01.mkv",
+		"Movie.DTS-HD.HRA.mkv",
+		"Movie.HD.Audio.mkv",
+	} {
+		if got, _ := detectResolution(0, 0, name); got != "unknown" {
+			t.Fatalf("detectResolution(%q) = %q, want unknown", name, got)
+		}
+	}
+	if got, _ := detectResolution(0, 0, "Movie.2024.HD.mkv"); got != "720p" {
+		t.Fatalf("standalone HD tag must still map to 720p, got %q", got)
+	}
+
+	// Build a real 3840x2160 HEVC MKV payload for container header verification.
+	var mkvBuf bytes.Buffer
+	mkvBuf.Write(buildSynthMKVHeader())
+	mkvBuf.Write(ebmlElem(mkvIDSegment, ebmlElem(mkvIDTracks, buildSynthMKVTrackEntry(synthMKVTrackSpec{
+		trackType: 1,
+		codecID:   "V_MPEGH/ISO/HEVC",
+		pixelW:    3840,
+		pixelH:    2160,
+	}))))
+	mkvBuf.Write(make([]byte, 16*1024))
+	mkvBytes := mkvBuf.Bytes()
+
+	ctx := context.Background()
+
+	// 2. Even when the filename contains TrueHD/DTS-HD OR a mislabeled "1080p.HEVC" tag,
+	// untranscoded 0x0 ("原画") from /files/video must NOT be short-circuited by filename hints;
+	// it must run 115_header and resolve the real 2160p container resolution!
+	for _, tc := range []struct {
+		name     string
+		fileName string
+	}{
+		{
+			name:     "truehd_dtshd_untranscoded_uses_115_header",
+			fileName: "Untranscoded.Movie.2024.HEVC.TrueHD.7.1.DTS-HD.MA.mkv",
+		},
+		{
+			name:     "mislabeled_1080p_hevc_filename_overridden_by_115_header",
+			fileName: "Untranscoded.Movie.2024.1080p.HEVC.mkv",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cdnRangeHits atomic.Int32
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/files/get_info":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"state": true,
+						"data": []map[string]any{{
+							"fid":       "fid_priority_1",
+							"pid":       "cid_priority_1",
+							"n":         tc.fileName,
+							"pc":        "synthetic_pc_prio",
+							"s":         len(mkvBytes),
+							"play_long": 5400,
+						}},
+					})
+				case "/files/video":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"state":           true,
+						"file_name":       tc.fileName,
+						"file_size":       len(mkvBytes),
+						"play_long":       5400,
+						"width":           0,
+						"height":          0,
+						"definition":      100,
+						"definition_list": map[string]any{"100": "原画"},
+					})
+				case "/app/chrome/downurl":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"state": true,
+						"data": map[string]any{
+							"fid_priority_1": map[string]any{
+								"file_name": tc.fileName,
+								"file_size": fmt.Sprintf("%d", len(mkvBytes)),
+								"pick_code": "synthetic_pc_prio",
+								"url":       map[string]any{"url": srv.URL + "/cdn/movie.mkv"},
+							},
+						},
+					})
+				case "/cdn/movie.mkv":
+					cdnRangeHits.Add(1)
+					var start, end int
+					_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end)
+					if end >= len(mkvBytes) {
+						end = len(mkvBytes) - 1
+					}
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(mkvBytes)))
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write(mkvBytes[start : end+1])
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			c115Client, err := cloud115.NewClientWithOptions(cloud115.Options{
+				Cookie:  "UID=synthetic_u; CID=synthetic_c; SEID=synthetic_s",
+				BaseURL: srv.URL,
+			})
+			if err != nil {
+				t.Fatalf("NewClientWithOptions: %v", err)
+			}
+
+			svc := NewService(
+				WithCloud115Client(&realGatewayProbeAdapter{c: c115Client}),
+				WithLocalProbeRoots(filepath.Join(t.TempDir(), "unmounted")),
+			)
+			item := RefinerItem{
+				ItemID:         "prio-item-" + tc.name,
+				Title:          "Untranscoded Movie",
+				MediaType:      "Movie",
+				FilePath:       "外语电影/Untranscoded Movie (2024)/" + tc.fileName,
+				Cloud115FileID: "fid_priority_1",
+				Resolution:     "unknown",
+				CurrentQuality: "unknown",
+				Score:          25,
+			}
+			_ = svc.store.UpsertRefinerItems(ctx, []RefinerItem{item})
+
+			out, err := svc.probeSingleRefinerItem(ctx, item, DefaultRefinerConfig())
+			if err != nil {
+				t.Fatalf("probeSingleRefinerItem: %v", err)
+			}
+			if out.Source != "115_header" || out.Item.Resolution != "2160p" || out.Item.VideoCodec != "hevc" || cdnRangeHits.Load() == 0 {
+				t.Fatalf("expected 115_header 2160p hevc, got source=%q res=%q codec=%q rangeHits=%d",
+					out.Source, out.Item.Resolution, out.Item.VideoCodec, cdnRangeHits.Load())
+			}
+		})
+	}
+
+	// 3. When mounted locally, local_header MUST also run before filename guessing (even on "1080p.HEVC" mislabeled name).
+	t.Run("local_header_overrides_mislabeled_1080p_hevc_filename_with_zero_115_qps", func(t *testing.T) {
+		mountRoot := t.TempDir()
+		relPath := "外语电影/Untranscoded Movie (2024)/Untranscoded.Movie.2024.1080p.HEVC.TrueHD.mkv"
+		fullPath := filepath.Join(mountRoot, filepath.FromSlash(relPath))
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(fullPath, mkvBytes, 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		c115MustNotRun := &dynamicCloud115Stub{
+			searchFn: func(context.Context, string, string) ([]Cloud115File, error) {
+				t.Fatal("local_header must not call 115 SearchFiles")
+				return nil, nil
+			},
+			videoFn: func(context.Context, string) (*Cloud115VideoInfo, error) {
+				t.Fatal("local_header must not call 115 GetVideoPlayInfo")
+				return nil, nil
+			},
+		}
+		svc := NewService(WithCloud115Client(c115MustNotRun), WithLocalProbeRoots(mountRoot))
+		item := RefinerItem{
+			ItemID:         "local-prio-1",
+			Title:          "Untranscoded Movie",
+			MediaType:      "Movie",
+			FilePath:       relPath,
+			Resolution:     "unknown",
+			CurrentQuality: "unknown",
+			Score:          25,
+		}
+		_ = svc.store.UpsertRefinerItems(ctx, []RefinerItem{item})
+
+		out, err := svc.probeSingleRefinerItem(ctx, item, DefaultRefinerConfig())
+		if err != nil {
+			t.Fatalf("probeSingleRefinerItem local_header: %v", err)
+		}
+		if out.Source != "local_header" || out.UsedCloud115 || out.Item.Resolution != "2160p" || out.Item.VideoCodec != "hevc" {
+			t.Fatalf("expected zero-QPS local_header 2160p hevc, got %+v", out)
+		}
+	})
+}
+
+func TestExtractWorkTitleFromPathRootlessAndCategoryGuards(t *testing.T) {
+	cases := []struct {
+		path string
+		want string
+	}{
+		{
+			path: "NEW GAME! (2016) {tmdbid=67012}/Season 1/NEW GAME!.2016.S01E05.mkv",
+			want: "NEW GAME!",
+		},
+		{
+			path: "NEW GAME! (2016) {tmdbid=67012}/Season 1",
+			want: "NEW GAME!",
+		},
+		{
+			path: "Ghost in the Shell! (1995) [tmdbid=9323]/BDMV/STREAM/00001.m2ts",
+			want: "Ghost in the Shell!",
+		},
+		{
+			path: "1917 (2019)/CD1/1917.CD1.mkv",
+			want: "1917",
+		},
+		{
+			path: "动漫/NEW GAME! (2016) {tmdbid=67012}/Season 1/NEW GAME!.2016.S01E05.mkv",
+			want: "NEW GAME!",
+		},
+		{
+			path: "/media/115/动漫/NEW GAME! (2016)/Season 1/01.mkv",
+			want: "NEW GAME!",
+		},
+		{
+			path: "动漫/Season 1/01.mkv",
+			want: "",
+		},
+		{
+			path: "/media/Season 1/01.mkv",
+			want: "",
+		},
+	}
+
+	for _, tc := range cases {
+		if got := extractWorkTitleFromPath(tc.path); got != tc.want {
+			t.Fatalf("extractWorkTitleFromPath(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}

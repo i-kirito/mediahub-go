@@ -1,6 +1,7 @@
 package cloud115
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,11 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -475,6 +479,229 @@ func TestGetFileInfoReal115FileNameAndFileSizeFields(t *testing.T) {
 				got.Size != 2147483648 ||
 				got.IsDir {
 				t.Fatalf("unexpected GetFileInfo entry: %+v", got)
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestRangeSessionCookieScopeAndRedirectStripping(t *testing.T) {
+	const (
+		baseCookie = "UID=synthetic_uid_sec; CID=synthetic_cid_sec; SEID=synthetic_seid_sec"
+		customUA   = "MediaHub-Synthetic-SecUA/1.0"
+	)
+
+	// Direct helper unit assertions.
+	mustParse := func(raw string) *url.URL {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", raw, err)
+		}
+		return u
+	}
+	if isTrusted115CookieURL(nil, true) {
+		t.Fatal("nil URL must never be trusted")
+	}
+	if isTrusted115CookieURL(mustParse("http://127.0.0.1:8080/a"), false) {
+		t.Fatal("loopback URL must be rejected when allowLoopback=false")
+	}
+	if !isTrusted115CookieURL(mustParse("http://127.0.0.1:8080/a"), true) {
+		t.Fatal("loopback URL must be allowed when allowLoopback=true")
+	}
+	if isTrusted115CookieURL(mustParse("http://cdn.115cdn.net/a"), false) {
+		t.Fatal("plaintext http 115cdn.net must be rejected")
+	}
+	if isTrusted115CookieURL(mustParse("https://evil115.com/a"), false) {
+		t.Fatal("lookalike domain evil115.com must be rejected")
+	}
+	for _, okURL := range []string{
+		"https://115.com/a",
+		"https://webapi.115.com/a",
+		"https://cdn.115cdn.com/a",
+		"https://edge.115cdn.net/a",
+		"https://dl.anxia.com/a",
+	} {
+		if !isTrusted115CookieURL(mustParse(okURL), false) {
+			t.Fatalf("expected trusted 115 HTTPS URL: %s", okURL)
+		}
+	}
+
+	type observedReq struct {
+		URL    string
+		Cookie string
+		UA     string
+		Range  string
+	}
+
+	cases := []struct {
+		name               string
+		initialCDNURL      string
+		redirectTo         string
+		wantFirstHasCookie bool
+		wantFinalHasCookie bool
+	}{
+		{
+			name:               "initial_untrusted_domain_never_receives_cookie",
+			initialCDNURL:      "https://thirdparty.example.invalid/media/sample.mkv",
+			wantFirstHasCookie: false,
+			wantFinalHasCookie: false,
+		},
+		{
+			name:               "initial_plaintext_http_115_cdn_never_receives_cookie",
+			initialCDNURL:      "http://cdn.115cdn.net/media/sample.mkv",
+			wantFirstHasCookie: false,
+			wantFinalHasCookie: false,
+		},
+		{
+			name:               "trusted_115_redirect_to_untrusted_host_strips_cookie",
+			initialCDNURL:      "https://gate.115cdn.com/media/sample.mkv",
+			redirectTo:         "https://untrusted.example.invalid/edge/sample.mkv",
+			wantFirstHasCookie: true,
+			wantFinalHasCookie: false,
+		},
+		{
+			name:               "trusted_115_redirect_same_host_https_to_http_downgrade_strips_cookie",
+			initialCDNURL:      "https://gate.115cdn.com/media/sample.mkv",
+			redirectTo:         "http://gate.115cdn.com/edge/sample.mkv",
+			wantFirstHasCookie: true,
+			wantFinalHasCookie: false,
+		},
+		{
+			name:               "trusted_115_redirect_to_trusted_https_115cdn_net_keeps_merged_cookie",
+			initialCDNURL:      "https://gate.115cdn.com/media/sample.mkv",
+			redirectTo:         "https://edge.115cdn.net/edge/sample.mkv",
+			wantFirstHasCookie: true,
+			wantFinalHasCookie: true,
+		},
+	}
+
+	payload := bytes.Repeat([]byte("A"), 2048)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var cdnReqs []observedReq
+
+			tr := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "proapi.115.com" && req.URL.Path == chromeDownurlPath {
+					body, _ := json.Marshal(map[string]any{
+						"state": true,
+						"data": map[string]any{
+							"fid_sec_1": map[string]any{
+								"file_name": "Sample.mkv",
+								"file_size": fmt.Sprintf("%d", len(payload)),
+								"pick_code": "synthetic_pc_sec",
+								"url":       map[string]any{"url": tc.initialCDNURL},
+							},
+						},
+					})
+					hdr := make(http.Header)
+					hdr.Set("Content-Type", "application/json")
+					hdr.Add("Set-Cookie", "cdn_auth=synthetic_cdn_tok; Path=/")
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     hdr,
+						Body:       io.NopCloser(bytes.NewReader(body)),
+						Request:    req,
+					}, nil
+				}
+
+				mu.Lock()
+				cdnReqs = append(cdnReqs, observedReq{
+					URL:    req.URL.String(),
+					Cookie: req.Header.Get("Cookie"),
+					UA:     req.Header.Get("User-Agent"),
+					Range:  req.Header.Get("Range"),
+				})
+				reqIdx := len(cdnReqs)
+				mu.Unlock()
+
+				if reqIdx == 1 && tc.redirectTo != "" {
+					hdr := make(http.Header)
+					hdr.Set("Location", tc.redirectTo)
+					return &http.Response{
+						StatusCode: http.StatusFound,
+						Header:     hdr,
+						Body:       io.NopCloser(strings.NewReader("")),
+						Request:    req,
+					}, nil
+				}
+
+				hdr := make(http.Header)
+				hdr.Set("Content-Range", fmt.Sprintf("bytes 0-1023/%d", len(payload)))
+				return &http.Response{
+					StatusCode: http.StatusPartialContent,
+					Header:     hdr,
+					Body:       io.NopCloser(bytes.NewReader(payload[:1024])),
+					Request:    req,
+				}, nil
+			})
+
+			client, err := NewClientWithOptions(Options{
+				Cookie:     baseCookie,
+				BaseURL:    DefaultBaseURL,
+				ProBaseURL: DefaultProBaseURL,
+				UserAgent:  customUA,
+				HTTPClient: &http.Client{Transport: tr},
+			})
+			if err != nil {
+				t.Fatalf("NewClientWithOptions: %v", err)
+			}
+
+			sess, err := client.OpenRangeSession(context.Background(), "synthetic_pc_sec")
+			if err != nil {
+				t.Fatalf("OpenRangeSession: %v", err)
+			}
+			if sess.allowLoopbackCookie {
+				t.Fatal("non-loopback production BaseURL must set allowLoopbackCookie=false")
+			}
+
+			got, err := sess.ReadRange(context.Background(), 0, 1024)
+			if err != nil {
+				t.Fatalf("ReadRange: %v", err)
+			}
+			if len(got) != 1024 {
+				t.Fatalf("ReadRange len=%d, want 1024", len(got))
+			}
+
+			wantCount := 1
+			if tc.redirectTo != "" {
+				wantCount = 2
+			}
+			if len(cdnReqs) != wantCount {
+				t.Fatalf("observed %d CDN requests, want %d: %+v", len(cdnReqs), wantCount, cdnReqs)
+			}
+
+			for i, obs := range cdnReqs {
+				if obs.UA != customUA {
+					t.Fatalf("req[%d] User-Agent=%q, want %q", i, obs.UA, customUA)
+				}
+				if obs.Range != "bytes=0-1023" {
+					t.Fatalf("req[%d] Range=%q, want bytes=0-1023", i, obs.Range)
+				}
+			}
+
+			first := cdnReqs[0]
+			if tc.wantFirstHasCookie {
+				if !strings.Contains(first.Cookie, "UID=synthetic_uid_sec") || !strings.Contains(first.Cookie, "cdn_auth=synthetic_cdn_tok") {
+					t.Fatalf("first req expected merged cookie, got %q", first.Cookie)
+				}
+			} else if first.Cookie != "" {
+				t.Fatalf("first req leaked Cookie to %s: %q", first.URL, first.Cookie)
+			}
+
+			final := cdnReqs[len(cdnReqs)-1]
+			if tc.wantFinalHasCookie {
+				if !strings.Contains(final.Cookie, "UID=synthetic_uid_sec") || !strings.Contains(final.Cookie, "cdn_auth=synthetic_cdn_tok") {
+					t.Fatalf("final req expected merged cookie, got %q", final.Cookie)
+				}
+			} else if final.Cookie != "" {
+				t.Fatalf("final req leaked Cookie to %s: %q", final.URL, final.Cookie)
 			}
 		})
 	}

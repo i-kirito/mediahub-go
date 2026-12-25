@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"math"
 	"strings"
 )
@@ -59,6 +60,11 @@ func parseMP4BoxHeader(b []byte) (boxType string, hdrLen int, boxSize int64, unb
 	}
 	size32 := binary.BigEndian.Uint32(b[0:4])
 	for i := 4; i < 8; i++ {
+		// Allow MacRoman copyright symbol (0xA9) as the leading byte of QuickTime
+		// international metadata atoms (e.g. ©too, ©nam, ©xyz, ©swr).
+		if i == 4 && b[i] == 0xA9 {
+			continue
+		}
 		if b[i] < 0x20 || b[i] > 0x7E {
 			return "", 0, 0, false, false
 		}
@@ -108,6 +114,22 @@ func (w *mp4WindowReader) totalSize() int64 {
 		return 0
 	}
 	return w.src.FileSize()
+}
+
+func (w *mp4WindowReader) covers(offset int64, n int) bool {
+	if w == nil || offset < 0 || n <= 0 || len(w.winBuf) == 0 || offset < w.winOffset {
+		return false
+	}
+	if total := w.totalSize(); total > 0 {
+		if offset >= total {
+			return false
+		}
+		if rem := total - offset; int64(n) > rem {
+			n = int(rem)
+		}
+	}
+	rel := offset - w.winOffset
+	return rel >= 0 && rel+int64(n) <= int64(len(w.winBuf))
 }
 
 func (w *mp4WindowReader) readAt(ctx context.Context, offset int64, n int) ([]byte, error) {
@@ -307,10 +329,24 @@ func parseMP4Moov(ctx context.Context, win *mp4WindowReader, moovDataStart, moov
 	var bestVideo *mp4ParsedTrack
 	var bestAudioCodec string
 
+	hasCompleteVideoAndAudio := func() bool {
+		return bestVideo != nil &&
+			bestVideo.codec != "" &&
+			bestVideo.codec != "mjpeg" &&
+			(bestVideo.width > 0 || bestVideo.height > 0) &&
+			bestAudioCodec != ""
+	}
+
 	pos := moovDataStart
 	for idx := 0; idx < mp4MaxChildBoxes && pos+8 <= moovEnd; idx++ {
+		if hasCompleteVideoAndAudio() && !win.covers(pos, 16) {
+			break
+		}
 		hdr, err := win.readAt(ctx, pos, 16)
 		if err != nil {
+			if bestVideo != nil && errors.Is(err, ErrNoVideoTrackFound) && ctx.Err() == nil {
+				break
+			}
 			return nil, err
 		}
 		if len(hdr) < 8 {
@@ -329,6 +365,9 @@ func parseMP4Moov(ctx context.Context, win *mp4WindowReader, moovDataStart, moov
 		if boxType == "trak" {
 			tr, tErr := parseMP4Trak(ctx, win, childStart, childEnd)
 			if tErr != nil {
+				if bestVideo != nil && errors.Is(tErr, ErrNoVideoTrackFound) && ctx.Err() == nil {
+					break
+				}
 				return nil, tErr
 			}
 			switch tr.handlerType {

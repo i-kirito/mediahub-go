@@ -558,4 +558,88 @@ func TestPureGoMP4ParserFaststartTailMoovLargeSizeOversizedMoovAndDoViHDR(t *tes
 			}
 		}
 	})
+
+	t.Run("multi_subtitle_oversized_5mb_moov_short_circuits_and_preserves_video_on_budget_cap", func(t *testing.T) {
+		vStsd := buildSynthVisualStsd("hvc1", 3840, 2160)
+		vTrak := mp4Box("trak", append(buildSynthTkhdBox(0, 3840, 2160), mp4Box("mdia", append(buildSynthHdlrBox("vide"), mp4Box("minf", mp4Box("stbl", vStsd))...))...))
+		aTrak := mp4Box("trak", mp4Box("mdia", append(buildSynthHdlrBox("soun"), mp4Box("minf", mp4Box("stbl", buildSynthAudioStsd("ec-3")))...)))
+
+		// Build 25 subtitle tracks each carrying a 220 KiB stsz box (> 5.5 MiB total moov across >20 windows).
+		subStsz := mp4Box("stsz", make([]byte, 220*1024))
+		subTrak := mp4Box("trak", mp4Box("mdia", append(buildSynthHdlrBox("sbtl"), mp4Box("minf", mp4Box("stbl", subStsz))...)))
+
+		var moovBody bytes.Buffer
+		moovBody.Write(mp4Box("mvhd", make([]byte, 100)))
+		moovBody.Write(vTrak)
+		moovBody.Write(aTrak)
+		for i := 0; i < 25; i++ {
+			moovBody.Write(subTrak)
+		}
+
+		var file bytes.Buffer
+		file.Write(buildSynthFtypBox())
+		file.Write(mp4Box("moov", moovBody.Bytes()))
+		file.Write(mp4Box("mdat", make([]byte, 1024)))
+
+		src := newCountingRangeReader(file.Bytes())
+		got, err := ProbeContainerHeader(ctx, src, "multi_sub_webdl.mp4")
+		if err != nil {
+			t.Fatalf("ProbeContainerHeader multi-subtitle moov: %v", err)
+		}
+		if got.Width != 3840 || got.Height != 2160 || got.VideoCodec != "hevc" || got.AudioCodec != "eac3" {
+			t.Fatalf("unexpected multi-subtitle MP4 result: %+v", got)
+		}
+		if len(src.readOffsets) > 4 {
+			t.Fatalf("expected <=4 Range reads for multi-subtitle 5.5 MiB moov, got %d", len(src.readOffsets))
+		}
+
+		// Video-only (no audio track) + 25 huge subtitle tracks hits mp4MaxRangeReads:
+		// must STILL return bestVideo cleanly instead of failing with ErrNoVideoTrackFound.
+		var silentMoovBody bytes.Buffer
+		silentMoovBody.Write(mp4Box("mvhd", make([]byte, 100)))
+		silentMoovBody.Write(vTrak)
+		for i := 0; i < 25; i++ {
+			silentMoovBody.Write(subTrak)
+		}
+		var silentFile bytes.Buffer
+		silentFile.Write(buildSynthFtypBox())
+		silentFile.Write(mp4Box("moov", silentMoovBody.Bytes()))
+
+		gotSilent, err := ProbeContainerHeader(ctx, newCountingRangeReader(silentFile.Bytes()), "silent_multi_sub.mp4")
+		if err != nil {
+			t.Fatalf("ProbeContainerHeader silent multi-subtitle moov: %v", err)
+		}
+		if gotSilent.Width != 3840 || gotSilent.Height != 2160 || gotSilent.VideoCodec != "hevc" {
+			t.Fatalf("unexpected silent multi-subtitle MP4 result: %+v", gotSilent)
+		}
+	})
+
+	t.Run("quicktime_0xa9_metadata_atoms_in_moov_and_visual_sample_entry", func(t *testing.T) {
+		qtTooAtom := mp4Box("\xa9too", []byte("Lavf60.16.100"))
+		qtXyzAtom := mp4Box("\xa9xyz", []byte("+35.6895+139.6917/"))
+		qtNamAtom := mp4Box("\xa9nam", []byte("QuickTimeHDR"))
+
+		// Insert ©nam BEFORE colr inside VisualSampleEntry, and ©xyz / ©too BEFORE trak inside moov!
+		stsd := buildSynthVisualStsd("hvc1", 3840, 2160, qtNamAtom, buildSynthNclxColrBox(16))
+		mdia := mp4Box("mdia", append(buildSynthHdlrBox("vide"), mp4Box("minf", mp4Box("stbl", stsd))...))
+		trak := mp4Box("trak", append(buildSynthTkhdBox(0, 3840, 2160), mdia...))
+
+		var moovBody bytes.Buffer
+		moovBody.Write(mp4Box("mvhd", make([]byte, 100)))
+		moovBody.Write(qtXyzAtom)
+		moovBody.Write(qtTooAtom)
+		moovBody.Write(trak)
+
+		var file bytes.Buffer
+		file.Write(buildSynthFtypBox())
+		file.Write(mp4Box("moov", moovBody.Bytes()))
+
+		got, err := ProbeContainerHeader(ctx, newCountingRangeReader(file.Bytes()), "apple_qt.mov")
+		if err != nil {
+			t.Fatalf("ProbeContainerHeader QuickTime 0xA9 atoms: %v", err)
+		}
+		if got.Width != 3840 || got.Height != 2160 || got.VideoCodec != "hevc" || !got.HasHDR {
+			t.Fatalf("expected 3840x2160 hevc HDR despite 0xA9 atoms, got %+v", got)
+		}
+	})
 }
