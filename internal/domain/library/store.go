@@ -966,8 +966,19 @@ func (s *Store) AddDedupeWhitelist(ctx context.Context, entries []DedupeWhitelis
 		defer s.memMu.Unlock()
 		exemptSet := make(map[string]struct{}, len(cleaned))
 		for _, e := range cleaned {
-			s.memWhitelist[e.GroupKey] = e.Title
-			s.memWhitelistAt[e.GroupKey] = e.CreatedAt
+			if existingTitle, exists := s.memWhitelist[e.GroupKey]; exists {
+				if e.Title != "" {
+					s.memWhitelist[e.GroupKey] = e.Title
+				} else {
+					s.memWhitelist[e.GroupKey] = existingTitle
+				}
+				if s.memWhitelistAt[e.GroupKey] == "" {
+					s.memWhitelistAt[e.GroupKey] = e.CreatedAt
+				}
+			} else {
+				s.memWhitelist[e.GroupKey] = e.Title
+				s.memWhitelistAt[e.GroupKey] = e.CreatedAt
+			}
 			exemptSet[e.GroupKey] = struct{}{}
 		}
 		for i := range s.memDedupeItems {
@@ -987,7 +998,8 @@ func (s *Store) AddDedupeWhitelist(ctx context.Context, entries []DedupeWhitelis
 
 	for _, e := range cleaned {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT OR REPLACE INTO dedupe_whitelist (group_key, title, created_at) VALUES (?, ?, ?)`,
+			`INSERT INTO dedupe_whitelist (group_key, title, created_at) VALUES (?, ?, ?)
+			 ON CONFLICT(group_key) DO UPDATE SET title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE dedupe_whitelist.title END`,
 			e.GroupKey, e.Title, e.CreatedAt,
 		); err != nil {
 			return fmt.Errorf("upsert dedupe_whitelist %s: %w", e.GroupKey, err)
@@ -1091,6 +1103,15 @@ func (s *Store) ReplaceDedupeResults(ctx context.Context, items []DedupeItem) er
 		for i, it := range items {
 			s.memDedupeNextID++
 			it.ID = s.memDedupeNextID
+			if _, exempt := s.memWhitelist[it.GroupKey]; exempt {
+				it.IsExempt = true
+				it.IsRecommendedDel = false
+			} else {
+				it.IsExempt = false
+				if isRecommendedDelActionHint(it.ActionHint) {
+					it.IsRecommendedDel = true
+				}
+			}
 			if it.CreatedAt == "" {
 				it.CreatedAt = nowStr
 			}
@@ -1106,6 +1127,25 @@ func (s *Store) ReplaceDedupeResults(ctx context.Context, items []DedupeItem) er
 		return fmt.Errorf("begin replace dedupe_results: %w", err)
 	}
 	defer tx.Rollback()
+
+	wlRows, err := tx.QueryContext(ctx, `SELECT group_key FROM dedupe_whitelist`)
+	if err != nil {
+		return fmt.Errorf("query dedupe_whitelist in replace tx: %w", err)
+	}
+	wlSet := make(map[string]struct{})
+	for wlRows.Next() {
+		var gk string
+		if err := wlRows.Scan(&gk); err != nil {
+			wlRows.Close()
+			return fmt.Errorf("scan dedupe_whitelist in replace tx: %w", err)
+		}
+		wlSet[gk] = struct{}{}
+	}
+	if err := wlRows.Err(); err != nil {
+		wlRows.Close()
+		return fmt.Errorf("iterate dedupe_whitelist in replace tx: %w", err)
+	}
+	wlRows.Close()
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM dedupe_results`); err != nil {
 		return fmt.Errorf("clear dedupe_results: %w", err)
@@ -1127,6 +1167,15 @@ func (s *Store) ReplaceDedupeResults(ctx context.Context, items []DedupeItem) er
 	defer stmt.Close()
 
 	for _, it := range items {
+		if _, exempt := wlSet[it.GroupKey]; exempt {
+			it.IsExempt = true
+			it.IsRecommendedDel = false
+		} else {
+			it.IsExempt = false
+			if isRecommendedDelActionHint(it.ActionHint) {
+				it.IsRecommendedDel = true
+			}
+		}
 		created := it.CreatedAt
 		if created == "" {
 			created = nowStr

@@ -272,6 +272,7 @@ type refinerScanState struct {
 // dedupeScanState tracks single-flight dedupe scan execution and real-time progress.
 type dedupeScanState struct {
 	mu           sync.Mutex
+	stopped      bool
 	scanning     bool
 	hasRun       bool
 	scanID       string
@@ -283,7 +284,7 @@ type dedupeScanState struct {
 	startedAt    time.Time
 	updatedAt    time.Time
 	cancelFn     context.CancelFunc
-	wg           sync.WaitGroup
+	done         chan struct{}
 }
 
 // NewService constructs a library domain Service.

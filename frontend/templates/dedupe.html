@@ -647,6 +647,7 @@
             try { data = await res.json(); } catch (_) {}
 
             if (data && data.is_scanning === true) {
+                if (res.status !== 409) dedupePage = 1;
                 const msg = String(data.msg || (res.status === 409 ? '去重扫描正在进行中' : '智能全库扫描已启动'));
                 dedupeToast(res.status === 409 || !data.success ? 'warning' : 'success', msg);
                 startStatusPolling();
@@ -656,6 +657,7 @@
             if (res.ok && data && data.success) {
                 stopStatusPolling();
                 setScanRunningUI(false);
+                dedupePage = 1;
                 const doneMsg = String(data.msg || '✅ 扫描完成');
                 document.getElementById('summary-text').innerText = doneMsg;
                 document.getElementById('result-summary').classList.remove('hidden');
@@ -683,10 +685,13 @@
                 container.innerHTML = data.data.map(lib => {
                     const hasCount = lib.item_count !== null && lib.item_count !== undefined && lib.item_count !== '' && Number.isFinite(Number(lib.item_count));
                     const countHtml = hasCount ? `<div class="text-[10px] text-gray-400">${Number(lib.item_count)} 个项目</div>` : '';
-                    const isChecked = excludedLibraries.includes(lib.id) || excludedLibraries.includes(lib.name);
+                    const libId = String(lib.id || '').trim();
+                    const libName = String(lib.name || '').trim();
+                    const libVal = String(lib.id || lib.name || '').trim();
+                    const isChecked = (libId !== '' && excludedLibraries.includes(libId)) || (libName !== '' && excludedLibraries.includes(libName));
                     return `
                     <label class="flex items-center gap-3 p-2 rounded-lg hover:bg-white dark:hover:bg-white/5 transition-colors cursor-pointer">
-                        <input type="checkbox" value="${escapeHtml(lib.id)}" class="library-checkbox w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500"
+                        <input type="checkbox" value="${escapeHtml(libVal)}" class="library-checkbox w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500"
                             ${isChecked ? 'checked' : ''}>
                         <div class="flex-1 min-w-0">
                             <div class="text-[13px] font-medium text-gray-800 dark:text-gray-200 truncate">${escapeHtml(lib.name)}</div>
@@ -774,6 +779,7 @@
                 document.getElementById('result-summary').classList.remove('hidden');
                 dedupeToast('success', doneText);
             }
+            dedupePage = 1;
             await loadResults(true);
         } catch(e) {
             if (isInitial) {
@@ -873,6 +879,13 @@
             if (data.success) {
                 dedupeLibraries = Array.isArray(data.libraries) ? data.libraries : [];
                 dedupeTypeCounts = data.type_counts || null;
+                if (selectedLibrary && !dedupeLibraries.some(lib => lib && lib.name === selectedLibrary)) {
+                    selectedLibrary = '';
+                    dedupePage = 1;
+                    if ((data.total_all_groups || 0) > 0) {
+                        return loadResults(true);
+                    }
+                }
                 renderLibraryFilterBar(dedupeLibraries, data.total_all_groups || 0);
                 // 若当前 Tab 在所选媒体库下为 0 但另一 Tab 有结果，自动切换 Tab
                 if (dedupeTypeCounts) {
@@ -881,12 +894,22 @@
                     const otherCnt = otherTab === 'movies' ? (dedupeTypeCounts.Movie || 0) : (dedupeTypeCounts.Episode || 0);
                     if (curCnt === 0 && otherCnt > 0) {
                         currentTab = otherTab;
+                        dedupePage = 1;
                         return loadResults(true);
                     }
                 }
+                const totalPages = Math.max(1, Number(data.pagination?.total_pages) || 1);
+                const totalGroups = Number(data.pagination?.total) || 0;
+                if (dedupePage > totalPages && totalGroups > 0) {
+                    dedupePage = totalPages;
+                    return loadResults(true);
+                }
+                if (dedupePage > 1 && totalGroups === 0) {
+                    dedupePage = 1;
+                }
                 allGroups = data.data;
                 dedupePagination = data.pagination || {page: 1, total_pages: 1, total: Object.keys(allGroups).length};
-                dedupePage = dedupePagination.page || 1;
+                dedupePage = totalGroups > 0 ? Math.min(dedupePagination.page || 1, totalPages) : 1;
                 _lastEmbyUrl = data.emby_url || '';
                 _lastServerId = data.server_id || '';
                 if (dedupePage === 1 && !debouncedSearchQuery && !selectedLibrary) _saveDedupeCache(allGroups, _lastEmbyUrl, _lastServerId);

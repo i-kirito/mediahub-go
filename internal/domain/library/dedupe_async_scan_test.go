@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -491,5 +493,515 @@ func TestDedupeSyncCompatStrategyWhitelistClosedLoopAndErrorRedaction(t *testing
 		if strings.Contains(failStatus.Message, secret) || strings.Contains(failStatus.LastError, secret) {
 			t.Fatalf("status leaked sensitive detail %q: %+v", secret, failStatus)
 		}
+	}
+}
+
+func TestDedupeScanLifecycle_StopRaceSyncWaitAndRestart(t *testing.T) {
+	// 1. Sync scan blocked in ListItems must be cancelled and waited on by StopDedupeScan.
+	mgr := openTestDB(t)
+	syncEntered := make(chan struct{}, 1)
+	syncUnblock := make(chan struct{})
+	syncEmby := &blockingDedupeEmby{
+		entered: syncEntered,
+		release: syncUnblock,
+		fakeEmby: fakeEmby{
+			configured: true,
+			items: []EmbyMediaItem{
+				{ID: "s-1", Name: "Sync Movie", Type: "Movie", Path: "/media/s1.strm", ProviderIDs: map[string]string{"Tmdb": "700001"}},
+			},
+		},
+	}
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithEmbyClient(syncEmby),
+	)
+
+	syncErrCh := make(chan error, 1)
+	go func() {
+		_, err := svc.ScanDedupe(context.Background(), DedupeScanRequest{Async: false})
+		syncErrCh <- err
+	}()
+
+	select {
+	case <-syncEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for sync scan to enter ListItems")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		svc.StopDedupeScan()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("StopDedupeScan did not cancel and finish blocked sync scan")
+	}
+
+	syncErr := <-syncErrCh
+	if !errors.Is(syncErr, context.Canceled) {
+		t.Fatalf("expected cancelled sync scan error, got %v", syncErr)
+	}
+
+	// 2. After StopDedupeScan, both sync and async scans must be rejected without calling ListItems.
+	callsBefore := syncEmby.listCalls.Load()
+	for _, async := range []bool{false, true} {
+		_, err := svc.ScanDedupe(context.Background(), DedupeScanRequest{Async: async})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled after StopDedupeScan (async=%v), got %v", async, err)
+		}
+	}
+	if syncEmby.listCalls.Load() != callsBefore {
+		t.Fatalf("expected no ListItems calls after StopDedupeScan, before=%d after=%d", callsBefore, syncEmby.listCalls.Load())
+	}
+
+	// 3. Restarting lifecycle via StartRefinerAutoRescan resets stopped and allows scanning again.
+	close(syncUnblock)
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
+	defer lifecycleCancel()
+	svc.StartRefinerAutoRescan(lifecycleCtx)
+	t.Cleanup(svc.StopRefinerAutoRescan)
+
+	res, err := svc.ScanDedupe(context.Background(), DedupeScanRequest{Async: false})
+	if err != nil || !res.Success {
+		t.Fatalf("expected scan to succeed after StartRefinerAutoRescan, res=%+v err=%v", res, err)
+	}
+
+	// 4. Stress concurrent ScanDedupe(Async: true) + StopDedupeScan + StartRefinerAutoRescan under -race
+	// to verify there is no WaitGroup misuse / Add-vs-Wait panic.
+	for i := 0; i < 20; i++ {
+		iterCtx, iterCancel := context.WithCancel(context.Background())
+		svc.StartRefinerAutoRescan(iterCtx)
+
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			_, _ = svc.ScanDedupe(context.Background(), DedupeScanRequest{Async: true})
+		}()
+		go func() {
+			defer wg.Done()
+			svc.StopDedupeScan()
+		}()
+		go func() {
+			defer wg.Done()
+			svc.StopDedupeScan()
+		}()
+		wg.Wait()
+		iterCancel()
+	}
+}
+
+func TestDedupeAsyncScan_ConcurrentWhitelistConsistencyAndTitlePreservation(t *testing.T) {
+	mgr := openTestDB(t)
+	const (
+		groupA = "movie:tmdb:910001"
+		groupB = "movie:tmdb:910002"
+	)
+
+	emby := &blockingDedupeEmby{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		fakeEmby: fakeEmby{
+			configured: true,
+			libraries: []EmbyLibrary{
+				{ID: "lib-m", Name: "Movies", CollectionType: "movies"},
+			},
+			items: []EmbyMediaItem{
+				// Group A: initially NOT whitelisted, ignored concurrently during async scan.
+				{
+					ID: "ga-1", Name: "Alpha Movie", Type: "Movie", LibraryID: "lib-m", LibraryName: "Movies",
+					Path: "/media/movies/AlphaA/Alpha.2160p.strm", ProviderIDs: map[string]string{"Tmdb": "910001"},
+					MediaSources: []EmbyMediaSource{{Path: "/media/movies/AlphaA/Alpha.2160p.strm", Streams: []EmbyMediaStream{{Type: "Video", Codec: "hevc", Width: 3840, Height: 2160}}}},
+				},
+				{
+					ID: "ga-2", Name: "Alpha Movie", Type: "Movie", LibraryID: "lib-m", LibraryName: "Movies",
+					Path: "/media/movies/AlphaB/Alpha.1080p.strm", ProviderIDs: map[string]string{"Tmdb": "910001"},
+					MediaSources: []EmbyMediaSource{{Path: "/media/movies/AlphaB/Alpha.1080p.strm", Streams: []EmbyMediaStream{{Type: "Video", Codec: "h264", Width: 1920, Height: 1080}}}},
+				},
+				// Group B: initially whitelisted, removed concurrently during async scan.
+				{
+					ID: "gb-1", Name: "Beta Movie", Type: "Movie", LibraryID: "lib-m", LibraryName: "Movies",
+					Path: "/media/movies/BetaA/Beta.2160p.strm", ProviderIDs: map[string]string{"Tmdb": "910002"},
+					MediaSources: []EmbyMediaSource{{Path: "/media/movies/BetaA/Beta.2160p.strm", Streams: []EmbyMediaStream{{Type: "Video", Codec: "hevc", Width: 3840, Height: 2160}}}},
+				},
+				{
+					ID: "gb-2", Name: "Beta Movie", Type: "Movie", LibraryID: "lib-m", LibraryName: "Movies",
+					Path: "/media/movies/BetaB/Beta.1080p.strm", ProviderIDs: map[string]string{"Tmdb": "910002"},
+					MediaSources: []EmbyMediaSource{{Path: "/media/movies/BetaB/Beta.1080p.strm", Streams: []EmbyMediaStream{{Type: "Video", Codec: "h264", Width: 1920, Height: 1080}}}},
+				},
+			},
+		},
+	}
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithEmbyClient(emby),
+	)
+	t.Cleanup(svc.StopDedupeScan)
+
+	router := chi.NewRouter()
+	svc.MountRoutes(router)
+
+	// Pre-whitelist Group B before scan starts.
+	preRR := doJSONReq(t, router, http.MethodPost, "/api/dedupe/ignore", map[string]any{
+		"items": []map[string]string{{"group_key": groupB, "title": "Beta Movie"}},
+	})
+	if preRR.Code != http.StatusOK {
+		t.Fatalf("pre-whitelist Group B failed: %d body=%s", preRR.Code, preRR.Body.String())
+	}
+
+	// Start async scan; it blocks inside ListItems.
+	startRR := doJSONReq(t, router, http.MethodPost, "/api/dedupe/scan", map[string]any{"async": true})
+	if startRR.Code != http.StatusOK {
+		t.Fatalf("start async scan failed: %d body=%s", startRR.Code, startRR.Body.String())
+	}
+	select {
+	case <-emby.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for async scan to block in ListItems")
+	}
+
+	// Concurrently ignore Group A and remove Group B from whitelist while scan is in-flight.
+	ignoreRR := doJSONReq(t, router, http.MethodPost, "/api/dedupe/ignore", map[string]any{
+		"items": []map[string]string{{"group_key": groupA, "title": "Alpha Movie Kept Title"}},
+	})
+	if ignoreRR.Code != http.StatusOK {
+		t.Fatalf("concurrent ignore Group A failed: %d body=%s", ignoreRR.Code, ignoreRR.Body.String())
+	}
+	rmRR := doJSONReq(t, router, http.MethodPost, "/api/dedupe/whitelist/remove", map[string]any{
+		"group_keys": []string{groupB},
+	})
+	if rmRR.Code != http.StatusOK {
+		t.Fatalf("concurrent remove Group B failed: %d body=%s", rmRR.Code, rmRR.Body.String())
+	}
+
+	// Release scan and wait for completion.
+	close(emby.release)
+	doneStatus := waitDedupeScanComplete(t, router)
+	if doneStatus.LastError != "" || doneStatus.GroupsFound != 1 {
+		t.Fatalf("expected 1 active group after concurrent whitelist mutations, got %+v", doneStatus)
+	}
+
+	// Visible results must contain ONLY Group B, with IsRecommendedDel restored on lower-quality copy.
+	visibleRes, err := svc.GetDedupeResults(context.Background(), DedupeFilter{})
+	if err != nil {
+		t.Fatalf("GetDedupeResults: %v", err)
+	}
+	if visibleRes.Total != 1 || len(visibleRes.Groups) != 1 || visibleRes.Groups[0].GroupKey != groupB {
+		t.Fatalf("expected only Group B visible, got %+v", visibleRes.Groups)
+	}
+	hasRecDel := false
+	for _, it := range visibleRes.Groups[0].Items {
+		if it.IsExempt {
+			t.Fatalf("Group B item should not be exempt: %+v", it)
+		}
+		if it.IsRecommendedDel {
+			hasRecDel = true
+		}
+	}
+	if !hasRecDel {
+		t.Fatalf("expected Group B lower-quality item to have IsRecommendedDel=true, got %+v", visibleRes.Groups[0].Items)
+	}
+
+	// Group A must be persisted as exempt with IsRecommendedDel=false.
+	allRes, err := svc.GetDedupeResults(context.Background(), DedupeFilter{IncludeExempt: true})
+	if err != nil {
+		t.Fatalf("GetDedupeResults(IncludeExempt): %v", err)
+	}
+	foundA := false
+	for _, g := range allRes.Groups {
+		if g.GroupKey == groupA {
+			foundA = true
+			for _, it := range g.Items {
+				if !it.IsExempt || it.IsRecommendedDel {
+					t.Fatalf("Group A item must be exempt and not recommended for delete: %+v", it)
+				}
+			}
+		}
+	}
+	if !foundA {
+		t.Fatalf("expected Group A persisted as exempt in dedupe_results")
+	}
+
+	// Direct transaction-level reconciliation test in Store.ReplaceDedupeResults (SQLite & memory):
+	// Pass stale flags (Group A marked non-exempt/rec-del, Group B marked exempt/non-rec-del).
+	staleItems := []DedupeItem{
+		{
+			ScanID: "stale-tx", GroupKey: groupA, ItemID: "ga-2", Title: "Alpha Movie",
+			ActionHint: DedupeHintDelete115RebuildSTRM, IsExempt: false, IsRecommendedDel: true,
+		},
+		{
+			ScanID: "stale-tx", GroupKey: groupB, ItemID: "gb-2", Title: "Beta Movie",
+			ActionHint: DedupeHintDelete115RebuildSTRM, IsExempt: true, IsRecommendedDel: false,
+		},
+	}
+	if err := svc.store.ReplaceDedupeResults(context.Background(), staleItems); err != nil {
+		t.Fatalf("ReplaceDedupeResults(SQLite): %v", err)
+	}
+	afterTxItems, err := svc.store.ListDedupeResults(context.Background(), DedupeFilter{IncludeExempt: true})
+	if err != nil || len(afterTxItems) != 2 {
+		t.Fatalf("ListDedupeResults after tx: len=%d err=%v", len(afterTxItems), err)
+	}
+	for _, it := range afterTxItems {
+		if it.GroupKey == groupA && (!it.IsExempt || it.IsRecommendedDel) {
+			t.Fatalf("SQLite ReplaceDedupeResults failed to enforce whitelist on Group A: %+v", it)
+		}
+		if it.GroupKey == groupB && (it.IsExempt || !it.IsRecommendedDel) {
+			t.Fatalf("SQLite ReplaceDedupeResults failed to restore Group B: %+v", it)
+		}
+	}
+
+	// Duplicate ignore without title must preserve existing non-empty title & created_at (SQLite + memory).
+	wlBefore, err := svc.store.ListDedupeWhitelistEntries(context.Background())
+	if err != nil || len(wlBefore) != 1 {
+		t.Fatalf("ListDedupeWhitelistEntries before: %+v err=%v", wlBefore, err)
+	}
+	origCreatedAt := wlBefore[0].CreatedAt
+
+	dupIgnoreRR := doJSONReq(t, router, http.MethodPost, "/api/dedupe/ignore", map[string]any{
+		"group_keys": []string{groupA},
+	})
+	if dupIgnoreRR.Code != http.StatusOK {
+		t.Fatalf("duplicate ignore without title failed: %d body=%s", dupIgnoreRR.Code, dupIgnoreRR.Body.String())
+	}
+	wlAfter, err := svc.store.ListDedupeWhitelistEntries(context.Background())
+	if err != nil || len(wlAfter) != 1 {
+		t.Fatalf("ListDedupeWhitelistEntries after: %+v err=%v", wlAfter, err)
+	}
+	if wlAfter[0].Title != "Alpha Movie Kept Title" {
+		t.Fatalf("expected existing whitelist title preserved, got %q", wlAfter[0].Title)
+	}
+	if wlAfter[0].CreatedAt != origCreatedAt {
+		t.Fatalf("expected existing created_at preserved (%q), got %q", origCreatedAt, wlAfter[0].CreatedAt)
+	}
+
+	// Memory store parity check for AddDedupeWhitelist title preservation and ReplaceDedupeResults alignment.
+	memStore := NewStore(nil, nil, func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) })
+	if err := memStore.AddDedupeWhitelist(context.Background(), []DedupeWhitelistEntry{{GroupKey: groupA, Title: "Mem Title"}}); err != nil {
+		t.Fatalf("mem AddDedupeWhitelist initial: %v", err)
+	}
+	if err := memStore.AddDedupeWhitelist(context.Background(), []DedupeWhitelistEntry{{GroupKey: groupA, Title: ""}}); err != nil {
+		t.Fatalf("mem AddDedupeWhitelist empty title: %v", err)
+	}
+	memWL, err := memStore.ListDedupeWhitelistEntries(context.Background())
+	if err != nil || len(memWL) != 1 || memWL[0].Title != "Mem Title" {
+		t.Fatalf("mem store failed to preserve title: %+v err=%v", memWL, err)
+	}
+	if err := memStore.ReplaceDedupeResults(context.Background(), staleItems); err != nil {
+		t.Fatalf("mem ReplaceDedupeResults: %v", err)
+	}
+	memItems, err := memStore.ListDedupeResults(context.Background(), DedupeFilter{IncludeExempt: true})
+	if err != nil || len(memItems) != 2 {
+		t.Fatalf("mem ListDedupeResults: %+v err=%v", memItems, err)
+	}
+	for _, it := range memItems {
+		if it.GroupKey == groupA && (!it.IsExempt || it.IsRecommendedDel) {
+			t.Fatalf("mem ReplaceDedupeResults failed to enforce whitelist on Group A: %+v", it)
+		}
+		if it.GroupKey == groupB && (it.IsExempt || !it.IsRecommendedDel) {
+			t.Fatalf("mem ReplaceDedupeResults failed to restore Group B: %+v", it)
+		}
+	}
+}
+
+type pagingDedupeEmby struct {
+	fakeEmby
+	mu           sync.Mutex
+	queries      []EmbyItemQuery
+	pagesByStart map[int][]EmbyMediaItem
+	totalCount   int
+}
+
+func (p *pagingDedupeEmby) ListItems(ctx context.Context, q EmbyItemQuery) ([]EmbyMediaItem, error) {
+	items, _, err := p.ListItemsPage(ctx, q)
+	return items, err
+}
+
+func (p *pagingDedupeEmby) ListItemsPage(ctx context.Context, q EmbyItemQuery) ([]EmbyMediaItem, int, error) {
+	p.mu.Lock()
+	p.queries = append(p.queries, q)
+	p.mu.Unlock()
+	if p.pagesByStart != nil {
+		page := p.pagesByStart[q.StartIndex]
+		return page, p.totalCount, nil
+	}
+	items, err := p.fakeEmby.ListItems(ctx, q)
+	return items, len(items), err
+}
+
+func TestDedupeScan_DuplicateItemIDNoSelfGroupAndEmptyOrExcludedLibraries(t *testing.T) {
+	t.Run("duplicate ItemID across pages does not self-group", func(t *testing.T) {
+		mgr := openTestDB(t)
+		dupItem := EmbyMediaItem{
+			ID:          "item-overlap-1",
+			Name:        "Unique Film",
+			Type:        "Movie",
+			LibraryID:   "lib-1",
+			LibraryName: "Movies",
+			Path:        "/media/movies/Unique/Unique.2160p.strm",
+			ProviderIDs: map[string]string{"Tmdb": "950001"},
+		}
+		multiSrcItem := EmbyMediaItem{
+			ID:          "item-multi-1",
+			Name:        "MultiSrc Film",
+			Type:        "Movie",
+			LibraryID:   "lib-1",
+			LibraryName: "Movies",
+			Path:        "/media/movies/Multi/Multi.2160p.strm",
+			ProviderIDs: map[string]string{"Tmdb": "950002"},
+			MediaSources: []EmbyMediaSource{
+				{ID: "src-a", Path: "/media/movies/Multi/Multi.2160p.strm"},
+			},
+		}
+		emby := &pagingDedupeEmby{
+			fakeEmby: fakeEmby{
+				configured: true,
+				libraries:  []EmbyLibrary{{ID: "lib-1", Name: "Movies", CollectionType: "movies"}},
+			},
+			// Simulate page drift: StartIndex=0 returns 2 items, next StartIndex=2 repeats dupItem and multiSrcItem.
+			pagesByStart: map[int][]EmbyMediaItem{
+				0: {dupItem, multiSrcItem},
+				2: {dupItem, multiSrcItem},
+			},
+			totalCount: 4,
+		}
+		svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithEmbyClient(emby))
+		t.Cleanup(svc.StopDedupeScan)
+
+		res, err := svc.ScanDedupe(context.Background(), DedupeScanRequest{Async: false})
+		if err != nil {
+			t.Fatalf("ScanDedupe: %v", err)
+		}
+		if res.TotalItemsScanned != 2 {
+			t.Fatalf("expected 2 unique items scanned after ItemID dedupe, got %d", res.TotalItemsScanned)
+		}
+		if res.DuplicateGroups != 0 || len(res.Groups) != 0 {
+			t.Fatalf("duplicate ItemID must not self-group into duplicate pair, got %+v", res.Groups)
+		}
+	})
+
+	t.Run("excluding all libraries does not fall back to global scan", func(t *testing.T) {
+		mgr := openTestDB(t)
+		emby := &pagingDedupeEmby{
+			fakeEmby: fakeEmby{
+				configured: true,
+				libraries: []EmbyLibrary{
+					{ID: "lib-a", Name: "Movies"},
+					{ID: "lib-b", Name: "Series"},
+				},
+				items: []EmbyMediaItem{
+					{ID: "m1", Name: "A", Type: "Movie", LibraryID: "lib-a", LibraryName: "Movies", ProviderIDs: map[string]string{"Tmdb": "960001"}},
+					{ID: "m2", Name: "A", Type: "Movie", LibraryID: "lib-a", LibraryName: "Movies", ProviderIDs: map[string]string{"Tmdb": "960001"}},
+				},
+			},
+		}
+		svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithEmbyClient(emby))
+		t.Cleanup(svc.StopDedupeScan)
+
+		res, err := svc.ScanDedupe(context.Background(), DedupeScanRequest{
+			ExcludedLibraries: []string{"lib-a", "Series"},
+		})
+		if err != nil {
+			t.Fatalf("ScanDedupe all excluded: %v", err)
+		}
+		if res.TotalItemsScanned != 0 || res.DuplicateGroups != 0 {
+			t.Fatalf("expected 0 scanned items when all libraries excluded, got %+v", res)
+		}
+		if len(emby.queries) != 0 {
+			t.Fatalf("expected 0 ListItems queries when all libraries excluded, got %+v", emby.queries)
+		}
+	})
+
+	t.Run("empty VirtualFolder ID alongside valid ID does not trigger global ParentID empty scan", func(t *testing.T) {
+		mgr := openTestDB(t)
+		emby := &pagingDedupeEmby{
+			fakeEmby: fakeEmby{
+				configured: true,
+				libraries: []EmbyLibrary{
+					{ID: "lib-valid", Name: "ValidLib"},
+					{ID: "", Name: "EmptyIDLib"},
+				},
+				items: []EmbyMediaItem{
+					{ID: "v1", Name: "Valid Film", Type: "Movie", LibraryID: "lib-valid", LibraryName: "ValidLib", Path: "/media/v1.strm", ProviderIDs: map[string]string{"Tmdb": "970001"}},
+					{ID: "v2", Name: "Valid Film", Type: "Movie", LibraryID: "lib-valid", LibraryName: "ValidLib", Path: "/media/v2.strm", ProviderIDs: map[string]string{"Tmdb": "970001"}},
+				},
+			},
+		}
+		svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithEmbyClient(emby))
+		t.Cleanup(svc.StopDedupeScan)
+
+		res, err := svc.ScanDedupe(context.Background(), DedupeScanRequest{})
+		if err != nil {
+			t.Fatalf("ScanDedupe mixed IDs: %v", err)
+		}
+		if len(emby.queries) != 1 || emby.queries[0].ParentID != "lib-valid" {
+			t.Fatalf("expected exactly 1 query with ParentID=lib-valid (no global ParentID='' query), got %+v", emby.queries)
+		}
+		if res.DuplicateGroups != 1 {
+			t.Fatalf("expected 1 duplicate group from valid library, got %+v", res)
+		}
+	})
+
+	t.Run("all candidate VirtualFolders empty ID performs single global fallback filtered by LibraryName", func(t *testing.T) {
+		mgr := openTestDB(t)
+		emby := &pagingDedupeEmby{
+			fakeEmby: fakeEmby{
+				configured: true,
+				libraries: []EmbyLibrary{
+					{ID: "", Name: "KeepByName"},
+					{ID: "", Name: "SkipByName"},
+				},
+				items: []EmbyMediaItem{
+					{ID: "k1", Name: "Kept", Type: "Movie", LibraryName: "KeepByName", Path: "/media/k1.strm", ProviderIDs: map[string]string{"Tmdb": "980001"}},
+					{ID: "k2", Name: "Kept", Type: "Movie", LibraryName: "KeepByName", Path: "/media/k2.strm", ProviderIDs: map[string]string{"Tmdb": "980001"}},
+					{ID: "s1", Name: "Skipped", Type: "Movie", LibraryName: "SkipByName", Path: "/media/s1.strm", ProviderIDs: map[string]string{"Tmdb": "980002"}},
+					{ID: "s2", Name: "Skipped", Type: "Movie", LibraryName: "SkipByName", Path: "/media/s2.strm", ProviderIDs: map[string]string{"Tmdb": "980002"}},
+				},
+			},
+		}
+		svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer), WithEmbyClient(emby))
+		t.Cleanup(svc.StopDedupeScan)
+
+		res, err := svc.ScanDedupe(context.Background(), DedupeScanRequest{
+			ExcludedLibraries: []string{"SkipByName"},
+		})
+		if err != nil {
+			t.Fatalf("ScanDedupe all empty IDs: %v", err)
+		}
+		if len(emby.queries) != 1 || emby.queries[0].ParentID != "" {
+			t.Fatalf("expected 1 global fallback query with ParentID='', got %+v", emby.queries)
+		}
+		if res.DuplicateGroups != 1 || res.Groups[0].GroupKey != "movie:tmdb:980001" {
+			t.Fatalf("expected only KeepByName group, got %+v", res.Groups)
+		}
+	})
+}
+
+func TestSanitizeDedupeScanError_BearerAndUTF8Truncation(t *testing.T) {
+	rawErr := errors.New(`auth failed: Authorization: Bearer synthetic_jwt_token_abc123; bearer another_token_xyz from http://198.51.100.42:8096/Items?api_key=synth_key`)
+	sanitized := sanitizeDedupeScanError(rawErr)
+	for _, forbidden := range []string{"synthetic_jwt_token_abc123", "another_token_xyz", "198.51.100.42", "synth_key"} {
+		if strings.Contains(sanitized, forbidden) {
+			t.Fatalf("sanitized error leaked %q: %q", forbidden, sanitized)
+		}
+	}
+	if !strings.Contains(sanitized, "Bearer <redacted>") {
+		t.Fatalf("expected Bearer token redaction marker, got %q", sanitized)
+	}
+
+	// Chinese error longer than 240 runes must truncate cleanly without invalid UTF-8 bytes.
+	longCN := strings.Repeat("媒体库分页超限错误提示信息", 30) // 360 runes > 240
+	got := sanitizeDedupeScanError(errors.New(longCN))
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated Chinese error is invalid UTF-8: %q", got)
+	}
+	if !strings.HasSuffix(got, "...") {
+		t.Fatalf("expected ellipsis suffix on truncated error, got %q", got)
+	}
+	if runeLen := utf8.RuneCountInString(got); runeLen != 243 {
+		t.Fatalf("expected 240 runes + 3 ellipsis runes = 243, got %d (%q)", runeLen, got)
 	}
 }

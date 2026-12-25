@@ -56,3 +56,46 @@ func TestEmbyAnalyticsAdapterPopulatesLibraryCounts(t *testing.T) {
 		t.Fatalf("library counts not populated: %+v", byID)
 	}
 }
+
+type fakeAdminLibrariesEmbyClient struct {
+	emby.Client
+	folders []emby.VirtualFolder
+	admins  []emby.AdminLibrary
+}
+
+func (f *fakeAdminLibrariesEmbyClient) Configured() bool { return true }
+
+func (f *fakeAdminLibrariesEmbyClient) GetVirtualFolders(ctx context.Context) ([]emby.VirtualFolder, error) {
+	return f.folders, nil
+}
+
+func (f *fakeAdminLibrariesEmbyClient) GetAdminLibraries(ctx context.Context) ([]emby.AdminLibrary, error) {
+	return f.admins, nil
+}
+
+func TestEmbyLibraryAdapterBackfillsEmptyIDFromAdminByName(t *testing.T) {
+	adapter := NewEmbyLibraryAdapter(&fakeAdminLibrariesEmbyClient{
+		folders: []emby.VirtualFolder{
+			{Name: "电影", ItemID: "", CollectionType: "movies"},
+			{Name: "动漫", ItemID: "existing-id", CollectionType: "tvshows"},
+		},
+		admins: []emby.AdminLibrary{
+			{ID: "admin-movie-id", Name: "电影", ItemCount: 120},
+			{ID: "admin-anime-id", Name: "动漫", ItemCount: 35},
+		},
+	})
+
+	libs, err := adapter.GetVirtualFolders(context.Background())
+	if err != nil {
+		t.Fatalf("GetVirtualFolders: %v", err)
+	}
+	if len(libs) != 2 {
+		t.Fatalf("expected 2 libraries, got %+v", libs)
+	}
+	if libs[0].ID != "admin-movie-id" || libs[0].ItemCount != 120 {
+		t.Fatalf("expected empty virtual folder ID backfilled from adminByName, got %+v", libs[0])
+	}
+	if libs[1].ID != "existing-id" || libs[1].ItemCount != 35 {
+		t.Fatalf("expected existing virtual folder ID preserved, got %+v", libs[1])
+	}
+}

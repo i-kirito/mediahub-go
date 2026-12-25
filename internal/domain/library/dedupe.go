@@ -19,6 +19,7 @@ const dedupeAsyncScanTimeout = 30 * time.Minute
 
 var (
 	dedupeURLRedactRe    = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+	dedupeBearerRedactRe = regexp.MustCompile(`(?i)\bbearer\s+[^\s,;"'<>]+`)
 	dedupeSecretRedactRe = regexp.MustCompile(`(?i)\b(api[_-]?key|token|cookie|password|secret|seid|uid|cid)\s*[:=]\s*[^\s&;,"']+`)
 	dedupeIPv4RedactRe   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b`)
 )
@@ -32,10 +33,11 @@ func sanitizeDedupeScanError(err error) string {
 		return "未知错误"
 	}
 	msg = dedupeURLRedactRe.ReplaceAllString(msg, "<redacted-url>")
+	msg = dedupeBearerRedactRe.ReplaceAllString(msg, "Bearer <redacted>")
 	msg = dedupeSecretRedactRe.ReplaceAllString(msg, "$1=<redacted>")
 	msg = dedupeIPv4RedactRe.ReplaceAllString(msg, "<redacted-host>")
-	if len(msg) > 240 {
-		msg = msg[:240] + "..."
+	if runes := []rune(msg); len(runes) > 240 {
+		msg = string(runes[:240]) + "..."
 	}
 	return msg
 }
@@ -225,20 +227,25 @@ func (s *Service) GetDedupeResultsWithFacets(ctx context.Context, filter DedupeF
 	}, nil
 }
 
-// StopDedupeScan cancels any in-flight asynchronous dedupe scan and waits for it
-// to exit cleanly so database handles and temporary directories can close safely.
+// StopDedupeScan cancels any in-flight dedupe scan (sync or async), prevents
+// new scans from starting after shutdown, and waits for the active scan to exit
+// cleanly so database handles and temporary directories can close safely.
 func (s *Service) StopDedupeScan() {
 	if s == nil {
 		return
 	}
 	st := &s.dedupeScan
 	st.mu.Lock()
+	st.stopped = true
 	cancel := st.cancelFn
+	done := st.done
 	st.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	st.wg.Wait()
+	if done != nil {
+		<-done
+	}
 }
 
 // GetDedupeScanStatus returns a concurrency-safe snapshot of the current or latest
@@ -335,6 +342,8 @@ func (s *Service) finishDedupeScanState(scannedItems, groupsFound int, scanErr e
 	st.mu.Lock()
 	st.scanning = false
 	st.cancelFn = nil
+	done := st.done
+	st.done = nil
 	st.scannedItems = scannedItems
 	st.groupsFound = groupsFound
 	st.updatedAt = now
@@ -348,6 +357,9 @@ func (s *Service) finishDedupeScanState(scannedItems, groupsFound int, scanErr e
 		st.message = fmt.Sprintf("✅ 扫描完成，共扫描 %d 项，发现 %d 组重复", scannedItems, groupsFound)
 	}
 	s.dedupeScanActive.Store(false)
+	if done != nil {
+		close(done)
+	}
 	st.mu.Unlock()
 }
 
@@ -540,9 +552,23 @@ func (s *Service) ScanDedupe(ctx context.Context, req DedupeScanRequest) (Dedupe
 
 	st := &s.dedupeScan
 	st.mu.Lock()
+	if st.stopped {
+		st.mu.Unlock()
+		return DedupeScanResult{}, context.Canceled
+	}
 	if st.scanning {
 		st.mu.Unlock()
 		return DedupeScanResult{}, ErrScanInProgress
+	}
+	done := make(chan struct{})
+	var (
+		scanCtx context.Context
+		cancel  context.CancelFunc
+	)
+	if req.Async {
+		scanCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), dedupeAsyncScanTimeout)
+	} else {
+		scanCtx, cancel = context.WithCancel(ctx)
 	}
 	st.scanning = true
 	st.hasRun = true
@@ -554,20 +580,16 @@ func (s *Service) ScanDedupe(ctx context.Context, req DedupeScanRequest) (Dedupe
 	st.lastError = ""
 	st.startedAt = now
 	st.updatedAt = now
+	st.cancelFn = cancel
+	st.done = done
 	s.dedupeScanActive.Store(true)
+	st.mu.Unlock()
 
+	lifecycleCtx := s.autoRescanBaseContext()
 	if req.Async {
 		reqCopy := cloneDedupeScanRequest(req)
 		reqCopy.Async = false
-		detachedCtx := context.WithoutCancel(ctx)
-		scanCtx, cancel := context.WithTimeout(detachedCtx, dedupeAsyncScanTimeout)
-		st.cancelFn = cancel
-		st.wg.Add(1)
-		st.mu.Unlock()
-
-		lifecycleCtx := s.autoRescanBaseContext()
 		go func() {
-			defer st.wg.Done()
 			defer cancel()
 			if lifecycleCtx.Done() != nil {
 				stopAfter := context.AfterFunc(lifecycleCtx, cancel)
@@ -584,9 +606,13 @@ func (s *Service) ScanDedupe(ctx context.Context, req DedupeScanRequest) (Dedupe
 			ScanID:     scanID,
 		}, nil
 	}
-	st.mu.Unlock()
 
-	return s.executeLockedDedupeScan(ctx, scanID, req)
+	defer cancel()
+	if lifecycleCtx.Done() != nil {
+		stopAfter := context.AfterFunc(lifecycleCtx, cancel)
+		defer stopAfter()
+	}
+	return s.executeLockedDedupeScan(scanCtx, scanID, req)
 }
 
 func (s *Service) executeLockedDedupeScan(ctx context.Context, scanID string, req DedupeScanRequest) (res DedupeScanResult, retErr error) {
@@ -608,12 +634,7 @@ func (s *Service) executeLockedDedupeScan(ctx context.Context, scanID string, re
 		}
 	}
 
-	s.updateDedupeScanProgress(5, 0, 0, "正在读取白名单与媒体库列表...")
-
-	whitelist, err := s.store.ListDedupeWhitelist(ctx)
-	if err != nil {
-		return DedupeScanResult{}, err
-	}
+	s.updateDedupeScanProgress(5, 0, 0, "正在读取媒体库列表...")
 
 	// Build case-insensitive excluded library set matching both IDs and Names.
 	excludedSet := make(map[string]struct{}, len(req.ExcludedLibraries)*2)
@@ -643,6 +664,7 @@ func (s *Service) executeLockedDedupeScan(ctx context.Context, scanID string, re
 
 	policy := buildDedupeScoringPolicy(req)
 	grouped := make(map[string][]DedupeItem)
+	seenItemIDs := make(map[string]struct{})
 
 	isItemExcluded := func(it EmbyMediaItem, lib EmbyLibrary) bool {
 		if len(excludedSet) == 0 {
@@ -656,6 +678,17 @@ func (s *Service) executeLockedDedupeScan(ctx context.Context, scanID string, re
 			}
 		}
 		return false
+	}
+
+	addItem := func(groupKey string, di DedupeItem) {
+		if idKey := strings.TrimSpace(di.ItemID); idKey != "" {
+			if _, dup := seenItemIDs[idKey]; dup {
+				return
+			}
+			seenItemIDs[idKey] = struct{}{}
+		}
+		grouped[groupKey] = append(grouped[groupKey], di)
+		totalScanned++
 	}
 
 	consumePage := func(lib EmbyLibrary, page []EmbyMediaItem) {
@@ -692,8 +725,7 @@ func (s *Service) executeLockedDedupeScan(ctx context.Context, scanID string, re
 				}
 				di := buildDedupeItem(scanID, groupKey, it, srcPtr)
 				di.Score = policy.scoreItem(di)
-				grouped[groupKey] = append(grouped[groupKey], di)
-				totalScanned++
+				addItem(groupKey, di)
 			} else {
 				for idx := range sources {
 					src := sources[idx]
@@ -704,8 +736,7 @@ func (s *Service) executeLockedDedupeScan(ctx context.Context, scanID string, re
 					} else {
 						di.ItemID = fmt.Sprintf("%s#src%d", it.ID, idx)
 					}
-					grouped[groupKey] = append(grouped[groupKey], di)
-					totalScanned++
+					addItem(groupKey, di)
 				}
 			}
 		}
@@ -714,10 +745,10 @@ func (s *Service) executeLockedDedupeScan(ctx context.Context, scanID string, re
 	// Full-library scan: iterate included virtual folders and page each library with
 	// Limit/StartIndex, converting every page into compact DedupeItems immediately.
 	var scanErr error
-	if foldersErr != nil || len(folders) == 0 {
+	runGlobalFallback := func() error {
 		pagesDone := 0
 		s.updateDedupeScanProgress(10, 0, 0, "正在扫描媒体库条目...")
-		scanErr = s.forEachEmbyItemPage(ctx, EmbyItemQuery{
+		return s.forEachEmbyItemPage(ctx, EmbyItemQuery{
 			IncludeTypes: includeTypes,
 			Recursive:    true,
 		}, func(page []EmbyMediaItem) error {
@@ -727,65 +758,93 @@ func (s *Service) executeLockedDedupeScan(ctx context.Context, scanID string, re
 			s.updateDedupeScanProgress(pct, totalScanned, -1, fmt.Sprintf("正在扫描媒体库条目，已读取 %d 项...", totalScanned))
 			return nil
 		})
+	}
+	if foldersErr != nil || len(folders) == 0 {
+		scanErr = runGlobalFallback()
 	} else {
-		includedLibs := make([]EmbyLibrary, 0, len(folders))
+		candidateLibs := make([]EmbyLibrary, 0, len(folders))
 		for _, lib := range folders {
+			libID := strings.TrimSpace(lib.ID)
+			libName := strings.TrimSpace(lib.Name)
 			if len(libFilter) > 0 {
-				if _, ok := libFilter[lib.ID]; !ok {
+				if _, ok := libFilter[libID]; !ok {
 					continue
 				}
 			}
-			if _, skip := excludedSet[strings.ToLower(strings.TrimSpace(lib.Name))]; skip {
-				continue
+			if libName != "" {
+				if _, skip := excludedSet[strings.ToLower(libName)]; skip {
+					continue
+				}
 			}
-			if _, skip := excludedSet[strings.ToLower(strings.TrimSpace(lib.ID))]; skip {
-				continue
+			if libID != "" {
+				if _, skip := excludedSet[strings.ToLower(libID)]; skip {
+					continue
+				}
 			}
-			includedLibs = append(includedLibs, lib)
+			candidateLibs = append(candidateLibs, lib)
 		}
 
-		totalLibs := len(includedLibs)
-		for libIdx, lib := range includedLibs {
-			basePct := 5 + (libIdx*75)/totalLibs
-			nextPct := 5 + ((libIdx+1)*75)/totalLibs
-			libLabel := fallbackString(lib.Name, lib.ID)
-			s.updateDedupeScanProgress(
-				basePct,
-				totalScanned,
-				-1,
-				fmt.Sprintf("正在扫描媒体库 %s (%d/%d)，已读取 %d 项...", libLabel, libIdx+1, totalLibs, totalScanned),
-			)
-			pagesInLib := 0
-			q := EmbyItemQuery{
-				ParentID:     lib.ID,
-				IncludeTypes: includeTypes,
-				Recursive:    true,
+		if len(candidateLibs) > 0 {
+			includedLibs := make([]EmbyLibrary, 0, len(candidateLibs))
+			for _, lib := range candidateLibs {
+				if strings.TrimSpace(lib.ID) != "" {
+					includedLibs = append(includedLibs, lib)
+				}
 			}
-			if err := s.forEachEmbyItemPage(ctx, q, func(page []EmbyMediaItem) error {
-				consumePage(lib, page)
-				pagesInLib++
-				pct := basePct + pagesInLib*2
-				if pct >= nextPct {
-					pct = nextPct - 1
+			if len(includedLibs) == 0 {
+				// All non-excluded virtual folders lack an ID: perform a single
+				// global fallback scan filtered by LibraryName inside consumePage.
+				scanErr = runGlobalFallback()
+			} else {
+				totalLibs := len(includedLibs)
+				for libIdx, lib := range includedLibs {
+					basePct := 5 + (libIdx*75)/totalLibs
+					nextPct := 5 + ((libIdx+1)*75)/totalLibs
+					libLabel := fallbackString(lib.Name, lib.ID)
+					s.updateDedupeScanProgress(
+						basePct,
+						totalScanned,
+						-1,
+						fmt.Sprintf("正在扫描媒体库 %s (%d/%d)，已读取 %d 项...", libLabel, libIdx+1, totalLibs, totalScanned),
+					)
+					pagesInLib := 0
+					q := EmbyItemQuery{
+						ParentID:     strings.TrimSpace(lib.ID),
+						IncludeTypes: includeTypes,
+						Recursive:    true,
+					}
+					if err := s.forEachEmbyItemPage(ctx, q, func(page []EmbyMediaItem) error {
+						consumePage(lib, page)
+						pagesInLib++
+						pct := basePct + pagesInLib*2
+						if pct >= nextPct {
+							pct = nextPct - 1
+						}
+						if pct < basePct {
+							pct = basePct
+						}
+						s.updateDedupeScanProgress(
+							pct,
+							totalScanned,
+							-1,
+							fmt.Sprintf("正在扫描媒体库 %s (%d/%d)，已读取 %d 项...", libLabel, libIdx+1, totalLibs, totalScanned),
+						)
+						return nil
+					}); err != nil {
+						scanErr = err
+						break
+					}
 				}
-				if pct < basePct {
-					pct = basePct
-				}
-				s.updateDedupeScanProgress(
-					pct,
-					totalScanned,
-					-1,
-					fmt.Sprintf("正在扫描媒体库 %s (%d/%d)，已读取 %d 项...", libLabel, libIdx+1, totalLibs, totalScanned),
-				)
-				return nil
-			}); err != nil {
-				scanErr = err
-				break
 			}
 		}
 	}
 	if scanErr != nil {
 		return DedupeScanResult{}, fmt.Errorf("list emby items for dedupe: %w", scanErr)
+	}
+
+	whitelist, err := s.store.ListDedupeWhitelist(ctx)
+	if err != nil {
+		return DedupeScanResult{}, err
 	}
 
 	var allPersisted []DedupeItem
@@ -850,6 +909,28 @@ func (s *Service) executeLockedDedupeScan(ctx context.Context, scanID string, re
 
 	if err := s.store.ReplaceDedupeResults(ctx, allPersisted); err != nil {
 		return DedupeScanResult{}, err
+	}
+
+	if latestWhitelist, wlErr := s.store.ListDedupeWhitelist(ctx); wlErr == nil {
+		activeGroupCount = 0
+		for gi := range resultGroups {
+			_, isExempt := latestWhitelist[resultGroups[gi].GroupKey]
+			resultGroups[gi].IsExempt = isExempt
+			for ii := range resultGroups[gi].Items {
+				if isExempt {
+					resultGroups[gi].Items[ii].IsExempt = true
+					resultGroups[gi].Items[ii].IsRecommendedDel = false
+				} else {
+					resultGroups[gi].Items[ii].IsExempt = false
+					if isRecommendedDelActionHint(resultGroups[gi].Items[ii].ActionHint) {
+						resultGroups[gi].Items[ii].IsRecommendedDel = true
+					}
+				}
+			}
+			if !isExempt {
+				activeGroupCount++
+			}
+		}
 	}
 
 	doneMsg := fmt.Sprintf("✅ 扫描完成，共扫描 %d 项，发现 %d 组重复", totalScanned, activeGroupCount)
