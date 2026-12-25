@@ -739,9 +739,14 @@ func (a *EmbyAnalyticsAdapter) ResolveRecentPosters(ctx context.Context, itemIDs
 // dashboard refreshes do not hammer FBZ. Unmappable rows return Mapped=false so
 // the caller can degrade safely instead of emitting dead links.
 func (a *EmbyAnalyticsAdapter) ResolveLegacyItems(ctx context.Context, rows []analytics.LegacyItemRow) (map[string]analytics.LegacyItemResolution, error) {
+	out, _, err := a.resolveLegacyItems(ctx, rows)
+	return out, err
+}
+
+func (a *EmbyAnalyticsAdapter) resolveLegacyItems(ctx context.Context, rows []analytics.LegacyItemRow) (map[string]analytics.LegacyItemResolution, bool, error) {
 	out := make(map[string]analytics.LegacyItemResolution, len(rows))
 	if a == nil || a.client == nil || !a.client.Configured() || len(rows) == 0 {
-		return out, nil
+		return out, false, nil
 	}
 	now := time.Now()
 	pending := make([]analytics.LegacyItemRow, 0, len(rows))
@@ -765,22 +770,38 @@ func (a *EmbyAnalyticsAdapter) ResolveLegacyItems(ctx context.Context, rows []an
 	}
 	a.legacyMu.Unlock()
 
+	anyErr := false
 	for _, row := range pending {
-		id := strings.TrimSpace(row.ItemID)
-		res := a.resolveOneLegacyItem(ctx, row, now)
-		ttl := legacyMissCacheTTL
-		if res.Mapped {
-			ttl = legacyItemCacheTTL
+		if err := ctx.Err(); err != nil {
+			return out, true, err
 		}
-		a.legacyMu.Lock()
-		a.legacyItems[id] = legacyItemCacheEntry{res: res, expiresAt: now.Add(ttl)}
-		a.legacyMu.Unlock()
+		id := strings.TrimSpace(row.ItemID)
+		res, hadErr := a.resolveOneLegacyItem(ctx, row, now)
+		if hadErr {
+			anyErr = true
+		}
+		// Never write a 10-minute negative cache entry when resolution missed
+		// due to a transient upstream error or context cancellation.
+		if res.Mapped || !hadErr {
+			ttl := legacyMissCacheTTL
+			if res.Mapped {
+				ttl = legacyItemCacheTTL
+			}
+			a.legacyMu.Lock()
+			a.legacyItems[id] = legacyItemCacheEntry{res: res, expiresAt: now.Add(ttl)}
+			a.legacyMu.Unlock()
+		}
 		out[id] = res
 	}
-	return out, nil
+	if anyErr {
+		if err := ctx.Err(); err != nil {
+			return out, true, err
+		}
+	}
+	return out, anyErr, nil
 }
 
-func (a *EmbyAnalyticsAdapter) resolveOneLegacyItem(ctx context.Context, row analytics.LegacyItemRow, now time.Time) analytics.LegacyItemResolution {
+func (a *EmbyAnalyticsAdapter) resolveOneLegacyItem(ctx context.Context, row analytics.LegacyItemRow, now time.Time) (analytics.LegacyItemResolution, bool) {
 	legacyID := strings.TrimSpace(row.ItemID)
 	res := analytics.LegacyItemResolution{LegacyID: legacyID}
 	title := legacyTitleFromItemName(row.ItemName)
@@ -788,7 +809,7 @@ func (a *EmbyAnalyticsAdapter) resolveOneLegacyItem(ctx context.Context, row ana
 		title = strings.TrimSpace(row.ItemName)
 	}
 	if title == "" {
-		return res
+		return res, false
 	}
 	includeTypes := []string{"Movie", "Series"}
 	rowType := strings.TrimSpace(row.ItemType)
@@ -798,19 +819,33 @@ func (a *EmbyAnalyticsAdapter) resolveOneLegacyItem(ctx context.Context, row ana
 		includeTypes = []string{"Movie"}
 	}
 
-	hit := a.searchLegacyTitle(ctx, title, includeTypes, now)
+	if ctx.Err() != nil {
+		return res, true
+	}
+	hit, hadErr := a.searchLegacyTitle(ctx, title, includeTypes, now)
 	if hit == nil {
 		// Fallback ladder for noisy legacy titles (e.g. "Jinricp 2024-02-19
 		// 01_第一季剪辑1080P60帧"): retry with progressively shorter prefixes.
 		for _, alt := range legacyTitleAlternatives(title) {
-			hit = a.searchLegacyTitle(ctx, alt, includeTypes, now)
-			if hit != nil {
+			if ctx.Err() != nil {
+				hadErr = true
+				break
+			}
+			altHit, altErr := a.searchLegacyTitle(ctx, alt, includeTypes, now)
+			if altErr {
+				hadErr = true
+			}
+			if altHit != nil {
+				hit = altHit
 				break
 			}
 		}
 	}
 	if hit == nil {
-		return res
+		if ctx.Err() != nil {
+			hadErr = true
+		}
+		return res, hadErr
 	}
 	res.Mapped = true
 	res.ItemID = strings.TrimSpace(hit.ID)
@@ -819,23 +854,26 @@ func (a *EmbyAnalyticsAdapter) resolveOneLegacyItem(ctx context.Context, row ana
 		res.SeriesID = res.ItemID
 		res.SeriesName = strings.TrimSpace(hit.Name)
 	}
-	return res
+	return res, false
 }
 
-func (a *EmbyAnalyticsAdapter) searchLegacyTitle(ctx context.Context, title string, includeTypes []string, now time.Time) *emby.MediaItem {
+func (a *EmbyAnalyticsAdapter) searchLegacyTitle(ctx context.Context, title string, includeTypes []string, now time.Time) (*emby.MediaItem, bool) {
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return nil
+		return nil, false
 	}
 	key := strings.ToLower(title) + "|" + strings.Join(includeTypes, ",")
 	a.legacyMu.Lock()
 	if ent, ok := a.legacyTitleHit[key]; ok && now.Before(ent.expiresAt) {
 		hit := ent.hit
 		a.legacyMu.Unlock()
-		return hit
+		return hit, false
 	}
 	a.legacyMu.Unlock()
 
+	if ctx.Err() != nil {
+		return nil, true
+	}
 	queryCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	items, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
@@ -846,9 +884,9 @@ func (a *EmbyAnalyticsAdapter) searchLegacyTitle(ctx context.Context, title stri
 		Fields:       "ProviderIds,Path,ProductionYear,DateCreated",
 	})
 	if err != nil {
-		// Transport errors are not cached: a transient FBZ outage must not
+		// Transport/context errors are not cached: a transient FBZ outage must not
 		// poison the miss cache for its full TTL.
-		return nil
+		return nil, true
 	}
 	hit := pickBestLegacyMatch(items, title)
 	ttl := legacyMissCacheTTL
@@ -858,7 +896,7 @@ func (a *EmbyAnalyticsAdapter) searchLegacyTitle(ctx context.Context, title stri
 	a.legacyMu.Lock()
 	a.legacyTitleHit[key] = legacyTitleCacheEntry{hit: hit, expiresAt: now.Add(ttl)}
 	a.legacyMu.Unlock()
-	return hit
+	return hit, false
 }
 
 // legacyTitleCutRe matches the episode markers embedded in legacy ItemName

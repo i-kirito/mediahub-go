@@ -340,6 +340,7 @@ type TopMoviesResponse struct {
 	Items       []TopItemStat        `json:"items"`
 	Cached      bool                 `json:"cached"`
 	GeneratedAt string               `json:"generated_at"`
+	skipCache   bool
 }
 
 // LegacyTopMovieItem matches one row of the legacy content-ranking payload.

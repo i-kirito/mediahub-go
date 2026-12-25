@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -12,10 +13,12 @@ import (
 const (
 	adultLibraryCacheTTL = 5 * time.Minute
 	adultItemsBatchSize  = 50
-	adultItemFields      = "ProviderIds,Path,ParentId,SeriesId,SeriesName,SeasonId,OfficialRating,Genres,Tags,IsAdult"
+	adultItemFields      = "ProviderIds,Path,ParentId,OriginalTitle,SeriesId,SeriesName,SeasonId,OfficialRating,Genres,Tags,IsAdult"
 )
 
 var (
+	errAdultFilterDegraded = errors.New("adult item filter degraded due to upstream error")
+
 	_ analytics.AdultItemFilter = (*EmbyAnalyticsAdapter)(nil)
 	_ analytics.AdultItemFilter = (*MultiEmbyAnalyticsAdapter)(nil)
 )
@@ -55,19 +58,21 @@ func virtualFolderIDs(vf emby.VirtualFolder) []string {
 }
 
 // loadAdultLibrarySnapshot returns a cached snapshot of top-level library IDs,
-// R18 library IDs, and normalized R18 library directory roots. Transient
-// upstream GetVirtualFolders failures are never cached for the 5-minute TTL so
-// temporary outages degrade gracefully without poisoning future requests.
-func (a *EmbyAnalyticsAdapter) loadAdultLibrarySnapshot(ctx context.Context) adultLibrarySnapshot {
+// R18 library IDs, and normalized R18 library directory roots, plus whether the
+// lookup degraded (GetVirtualFolders failed with no cached fallback snapshot).
+// Transient upstream GetVirtualFolders failures are never cached for the
+// 5-minute TTL so temporary outages degrade gracefully without poisoning future
+// requests.
+func (a *EmbyAnalyticsAdapter) loadAdultLibrarySnapshot(ctx context.Context) (adultLibrarySnapshot, bool) {
 	if a == nil || a.client == nil || !a.client.Configured() {
-		return adultLibrarySnapshot{adultIDs: defaultAdultParentIDs()}
+		return adultLibrarySnapshot{adultIDs: defaultAdultParentIDs()}, false
 	}
 	now := a.adultNow()
 	a.adultLibMu.Lock()
 	if a.adultLibCached != nil && now.Sub(a.adultLibCachedAt) < adultLibraryCacheTTL {
 		snap := *a.adultLibCached
 		a.adultLibMu.Unlock()
-		return snap
+		return snap, false
 	}
 	a.adultLibMu.Unlock()
 
@@ -77,10 +82,10 @@ func (a *EmbyAnalyticsAdapter) loadAdultLibrarySnapshot(ctx context.Context) adu
 		if a.adultLibCached != nil {
 			snap := *a.adultLibCached
 			a.adultLibMu.Unlock()
-			return snap
+			return snap, false
 		}
 		a.adultLibMu.Unlock()
-		return adultLibrarySnapshot{adultIDs: defaultAdultParentIDs()}
+		return adultLibrarySnapshot{adultIDs: defaultAdultParentIDs()}, true
 	}
 
 	allIDs := make(map[string]struct{}, len(folders)*2)
@@ -120,12 +125,12 @@ func (a *EmbyAnalyticsAdapter) loadAdultLibrarySnapshot(ctx context.Context) adu
 	a.adultLibCached = &snap
 	a.adultLibCachedAt = now
 	a.adultLibMu.Unlock()
-	return snap
+	return snap, false
 }
 
-func (a *EmbyAnalyticsAdapter) batchGetItemsByIDs(ctx context.Context, ids []string) []emby.MediaItem {
+func (a *EmbyAnalyticsAdapter) batchGetItemsByIDs(ctx context.Context, ids []string) ([]emby.MediaItem, bool) {
 	if a == nil || a.client == nil || !a.client.Configured() || len(ids) == 0 {
-		return nil
+		return nil, false
 	}
 	deduped := make([]string, 0, len(ids))
 	seen := make(map[string]struct{}, len(ids))
@@ -142,11 +147,12 @@ func (a *EmbyAnalyticsAdapter) batchGetItemsByIDs(ctx context.Context, ids []str
 		deduped = append(deduped, trimmed)
 	}
 	if len(deduped) == 0 {
-		return nil
+		return nil, false
 	}
 
 	batchGetter, hasBatchGetter := a.client.(embyBatchItemGetter)
 	out := make([]emby.MediaItem, 0, len(deduped))
+	degraded := false
 	for start := 0; start < len(deduped); start += adultItemsBatchSize {
 		end := start + adultItemsBatchSize
 		if end > len(deduped) {
@@ -154,19 +160,25 @@ func (a *EmbyAnalyticsAdapter) batchGetItemsByIDs(ctx context.Context, ids []str
 		}
 		chunk := deduped[start:end]
 		if hasBatchGetter {
-			if items, err := batchGetter.GetItemsByIDs(ctx, chunk); err == nil {
-				out = append(out, items...)
+			items, err := batchGetter.GetItemsByIDs(ctx, chunk)
+			if err != nil {
+				degraded = true
+				continue
 			}
+			out = append(out, items...)
 			continue
 		}
-		if items, err := a.client.QueryItems(ctx, emby.ItemQueryOptions{
+		items, err := a.client.QueryItems(ctx, emby.ItemQueryOptions{
 			IDs:    chunk,
 			Fields: adultItemFields,
-		}); err == nil {
-			out = append(out, items...)
+		})
+		if err != nil {
+			degraded = true
+			continue
 		}
+		out = append(out, items...)
 	}
-	return out
+	return out, degraded
 }
 
 func isLegacyNumericItemID(id string) bool {
@@ -242,14 +254,19 @@ func (a *EmbyAnalyticsAdapter) FilterAdultItems(ctx context.Context, items []ana
 		return blocked, nil
 	}
 
-	snap := a.loadAdultLibrarySnapshot(ctx)
+	snap, snapDegraded := a.loadAdultLibrarySnapshot(ctx)
+	degraded := snapDegraded
 
 	itemsByID := make(map[string]emby.MediaItem, len(candidateIDs)*2)
 	queriedIDs := make(map[string]struct{}, len(candidateIDs)*2)
 	for _, cid := range candidateIDs {
 		queriedIDs[strings.ToLower(cid)] = struct{}{}
 	}
-	for _, it := range a.batchGetItemsByIDs(ctx, candidateIDs) {
+	fetchedItems, batchDegraded := a.batchGetItemsByIDs(ctx, candidateIDs)
+	if batchDegraded {
+		degraded = true
+	}
+	for _, it := range fetchedItems {
 		if k := strings.ToLower(strings.TrimSpace(it.ID)); k != "" {
 			itemsByID[k] = it
 		}
@@ -276,7 +293,11 @@ func (a *EmbyAnalyticsAdapter) FilterAdultItems(ctx context.Context, items []ana
 	}
 
 	if len(legacyRows) > 0 {
-		if resolutions, err := a.ResolveLegacyItems(ctx, legacyRows); err == nil && len(resolutions) > 0 {
+		resolutions, legacyErr, err := a.resolveLegacyItems(ctx, legacyRows)
+		if err != nil || legacyErr || ctx.Err() != nil {
+			degraded = true
+		}
+		if len(resolutions) > 0 {
 			var newlyResolved []string
 			for _, row := range legacyRows {
 				lk := strings.ToLower(strings.TrimSpace(row.ItemID))
@@ -302,7 +323,11 @@ func (a *EmbyAnalyticsAdapter) FilterAdultItems(ctx context.Context, items []ana
 					newlyResolved = append(newlyResolved, target)
 				}
 			}
-			for _, it := range a.batchGetItemsByIDs(ctx, newlyResolved) {
+			resolvedItems, resolvedDegraded := a.batchGetItemsByIDs(ctx, newlyResolved)
+			if resolvedDegraded {
+				degraded = true
+			}
+			for _, it := range resolvedItems {
 				if k := strings.ToLower(strings.TrimSpace(it.ID)); k != "" {
 					itemsByID[k] = it
 				}
@@ -389,50 +414,51 @@ func (a *EmbyAnalyticsAdapter) FilterAdultItems(ctx context.Context, items []ana
 		for _, fID := range batchFrontier {
 			queriedIDs[strings.ToLower(fID)] = struct{}{}
 		}
-		for _, it := range a.batchGetItemsByIDs(ctx, batchFrontier) {
+		hopItems, hopDegraded := a.batchGetItemsByIDs(ctx, batchFrontier)
+		if hopDegraded {
+			degraded = true
+		}
+		for _, it := range hopItems {
 			if k := strings.ToLower(strings.TrimSpace(it.ID)); k != "" {
 				itemsByID[k] = it
 			}
 		}
 	}
 
+	if degraded || ctx.Err() != nil {
+		return blocked, errAdultFilterDegraded
+	}
 	return blocked, nil
 }
 
 // FilterAdultItems implements analytics.AdultItemFilter on MultiEmbyAnalyticsAdapter
-// by merging adult classifications across primary and extra providers.
+// by merging adult classifications across primary and extra providers. Partial
+// blocked maps are preserved even when a sub-provider returns a degradation error,
+// and the error is propagated so callers know not to cache degraded snapshots.
 func (a *MultiEmbyAnalyticsAdapter) FilterAdultItems(ctx context.Context, items []analytics.TopItemStat) (map[string]bool, error) {
 	out := make(map[string]bool)
 	if a == nil || len(items) == 0 {
 		return out, nil
 	}
 	var firstErr error
-	called := 0
 	apply := func(p analytics.EmbyProvider) {
 		af, ok := p.(analytics.AdultItemFilter)
 		if !ok || af == nil {
 			return
 		}
-		called++
 		res, err := af.FilterAdultItems(ctx, items)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			return
-		}
 		for k, v := range res {
 			if v {
 				out[k] = true
 			}
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 	apply(a.primary)
 	for _, ex := range a.extra {
 		apply(ex)
 	}
-	if len(out) == 0 && firstErr != nil && called > 0 {
-		return out, firstErr
-	}
-	return out, nil
+	return out, firstErr
 }

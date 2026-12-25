@@ -428,6 +428,21 @@
     }
     .dark .ranking-summary-strip { border-color: #293244; color: #94a3b8; }
     .ranking-summary-dot { width: 6px; height: 6px; border-radius: 999px; background: #6366f1; box-shadow: 0 0 0 4px rgba(99,102,241,.1); }
+    .ranking-reset-btn {
+        color: #6b7280;
+        background: transparent;
+    }
+    .dark .ranking-reset-btn {
+        color: #9ca3af;
+    }
+    .ranking-reset-btn:hover {
+        color: #4f46e5;
+        background: #f9fafb;
+    }
+    .dark .ranking-reset-btn:hover {
+        color: #818cf8;
+        background: rgba(55, 65, 81, 0.6);
+    }
 
     @media (max-width: 767px) {
         .ranking-header-card { padding: 15px !important; border-radius: 20px !important; }
@@ -582,7 +597,7 @@
                         </div>
                     </div>
                     <div class="h-px bg-gray-100 dark:bg-gray-700 my-2"></div>
-                    <button type="button" onclick="resetRankingFilter()" class="w-full py-1.5 px-2 rounded-lg text-[11px] font-bold text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-50 dark:hover:bg-gray-700/60 transition flex items-center justify-center gap-1.5">
+                    <button type="button" onclick="resetRankingFilter()" class="ranking-reset-btn w-full py-1.5 px-2 rounded-lg text-[11px] font-bold transition flex items-center justify-center gap-1.5">
                         <i class="fa-solid fa-rotate-left text-[10px]"></i>
                         <span>重置筛选条件</span>
                     </button>
@@ -664,6 +679,8 @@
     let state = { user: 'all', category: 'all', sortBy: 'count', period: 'all', excludeTypes: [], excludeR18: false };
     let currentData = [];
     let currentUserLabel = '全服';
+    let loadContentSeq = 0;
+    let loadContentAbort = null;
     const RANKING_FILTER_KEY = 'embypulse.content-ranking-filter.v1';
 
     async function init() {
@@ -693,7 +710,7 @@
     function restoreRankingFilter() {
         try {
             const saved = JSON.parse(localStorage.getItem(RANKING_FILTER_KEY) || 'null');
-            if (!saved) {
+            if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
                 setExcludeR18Ui(false);
                 return;
             }
@@ -897,6 +914,14 @@
     }
 
     async function loadContent() {
+        const seq = ++loadContentSeq;
+        if (loadContentAbort) {
+            try { loadContentAbort.abort(); } catch (_) {}
+        }
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        loadContentAbort = controller;
+        const fetchOpts = controller ? { signal: controller.signal } : undefined;
+
         const loading = document.getElementById('loading');
         const content = document.getElementById('content-area');
         loading.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin text-4xl mb-3"></i><p class="text-sm font-bold tracking-widest animate-pulse">正在生成影视战报...</p>`;
@@ -908,9 +933,14 @@
             const url = buildTopMoviesUrl(state.period);
             const previousPeriod = state.period === 'all' ? null : `previous_${state.period}`;
             const previousUrl = previousPeriod ? buildTopMoviesUrl(previousPeriod) : null;
-            const [res, previousRes] = await Promise.all([fetch(url), previousUrl ? fetch(previousUrl) : Promise.resolve(null)]);
+            const [res, previousRes] = await Promise.all([
+                fetch(url, fetchOpts),
+                previousUrl ? fetch(previousUrl, fetchOpts) : Promise.resolve(null),
+            ]);
+            if (seq !== loadContentSeq) return;
             const json = await res.json();
             const previousJson = previousRes ? await previousRes.json() : {data: []};
+            if (seq !== loadContentSeq) return;
             
             if(json.status === 'success' && json.data && json.data.length > 0) {
                 const previousMap = new Map((previousJson.data || []).map(item => [item.ItemName, item]));
@@ -939,8 +969,13 @@
                 loading.innerHTML = `<div class="py-10"><i class="fa-solid fa-ghost text-5xl text-gray-300 dark:text-gray-700 mb-4"></i><p class="text-sm font-bold text-gray-400">该维度下暂无播放记录</p></div>`;
             }
         } catch (e) { 
+            if (e?.name === 'AbortError' || seq !== loadContentSeq) return;
             console.error(e); 
             loading.innerText = "数据加载异常"; 
+        } finally {
+            if (loadContentAbort === controller) {
+                loadContentAbort = null;
+            }
         }
     }
 

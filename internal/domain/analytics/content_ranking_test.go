@@ -3,6 +3,7 @@ package analytics
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -296,14 +297,14 @@ type fakeAdultItemFilter struct {
 
 func (f *fakeAdultItemFilter) FilterAdultItems(_ context.Context, items []TopItemStat) (map[string]bool, error) {
 	f.calls++
-	if f.err != nil {
-		return nil, f.err
-	}
 	out := make(map[string]bool, len(items))
 	for _, it := range items {
 		if f.blocked[it.ItemID] {
 			out[it.ItemID] = true
 		}
+	}
+	if f.err != nil {
+		return out, f.err
 	}
 	return out, nil
 }
@@ -553,5 +554,89 @@ func TestHandleTopMoviesExcludeR18TitleFallbackAndEmptySliceSafety(t *testing.T)
 	}
 	if len(resp.Data) != 1 || resp.Data[0].ItemID != "normal-keep-1" {
 		t.Fatalf("expected only normal-keep-1 after SetAdultItemFilter + title fallback, got %+v", resp.Data)
+	}
+}
+
+func TestHandleTopMoviesExcludeR18PartialDegradedResultBlockedAndNotCached(t *testing.T) {
+	pb := &fakeFilteredPlayback{
+		fakePlaybackReader: fakePlaybackReader{
+			movies: []TopItemStat{
+				{ItemID: "item-flag-r18", ItemName: "Synthetic Flagged Item", ItemType: "Movie", PlayCount: 50, DurationSeconds: 3600},
+				{ItemID: "item-code-r18", ItemName: "SSIS-555 Synthetic Code Title", ItemType: "Movie", PlayCount: 40, DurationSeconds: 3000},
+				{ItemID: "item-parent-r18", ItemName: "Synthetic Vault Parent Item", ItemType: "Movie", PlayCount: 30, DurationSeconds: 2400},
+				{ItemID: "item-clean", ItemName: "Synthetic Clean Feature", ItemType: "Movie", PlayCount: 20, DurationSeconds: 1800},
+			},
+		},
+	}
+	// Simulate partial degradation: item-flag-r18 was classified via /Items IsAdult=true,
+	// while VirtualFolders lookup failed (so err != nil and item-parent-r18 is not yet in blocked).
+	adultFilter := &fakeAdultItemFilter{
+		blocked: map[string]bool{
+			"item-flag-r18": true,
+		},
+		err: errors.New("virtual folders upstream degraded"),
+	}
+	svc := NewService(
+		WithPlaybackReader(pb),
+		WithAdultItemFilter(adultFilter),
+		WithClock(func() time.Time { return time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC) }),
+	)
+	r := chi.NewRouter()
+	svc.MountRoutes(r)
+
+	// 1) Degraded call: must return 200 OK, still block partial blocked map (item-flag-r18)
+	// AND title-code fallback (item-code-r18), and must NOT store the degraded result in TTL cache.
+	w1 := httptest.NewRecorder()
+	r.ServeHTTP(w1, httptest.NewRequest(http.MethodGet, "/api/stats/top_movies?period=week&exclude_r18=1", nil))
+	if w1.Code != http.StatusOK {
+		t.Fatalf("degraded status=%d body=%s", w1.Code, w1.Body.String())
+	}
+	var resp1 TopMoviesResponse
+	if err := json.Unmarshal(w1.Body.Bytes(), &resp1); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp1.Data) != 2 || resp1.Data[0].ItemID != "item-parent-r18" || resp1.Data[1].ItemID != "item-clean" {
+		t.Fatalf("expected partial blocked + title fallback applied during degradation, got %+v", resp1.Data)
+	}
+	if adultFilter.calls != 1 {
+		t.Fatalf("expected 1 filter call, got %d", adultFilter.calls)
+	}
+
+	// 2) Upstream recovers: next normal request (no refresh=1) must bypass cache,
+	// invoke FilterAdultItems again, and return only item-clean.
+	adultFilter.err = nil
+	adultFilter.blocked["item-parent-r18"] = true
+
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/api/stats/top_movies?period=week&exclude_r18=1", nil))
+	if w2.Code != http.StatusOK {
+		t.Fatalf("recovered status=%d body=%s", w2.Code, w2.Body.String())
+	}
+	var resp2 TopMoviesResponse
+	if err := json.Unmarshal(w2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if resp2.Cached {
+		t.Fatalf("degraded response must not be cached")
+	}
+	if adultFilter.calls != 2 {
+		t.Fatalf("expected filter to run again after degraded response, calls=%d", adultFilter.calls)
+	}
+	if len(resp2.Data) != 1 || resp2.Data[0].ItemID != "item-clean" {
+		t.Fatalf("expected only item-clean after recovery, got %+v", resp2.Data)
+	}
+
+	// 3) Subsequent normal request after clean response hits TTL cache.
+	w3 := httptest.NewRecorder()
+	r.ServeHTTP(w3, httptest.NewRequest(http.MethodGet, "/api/stats/top_movies?period=week&exclude_r18=1", nil))
+	if w3.Code != http.StatusOK {
+		t.Fatalf("cached status=%d body=%s", w3.Code, w3.Body.String())
+	}
+	var resp3 TopMoviesResponse
+	if err := json.Unmarshal(w3.Body.Bytes(), &resp3); err != nil {
+		t.Fatal(err)
+	}
+	if !resp3.Cached || adultFilter.calls != 2 || len(resp3.Data) != 1 || resp3.Data[0].ItemID != "item-clean" {
+		t.Fatalf("expected clean cache hit on 3rd request, cached=%v calls=%d data=%+v", resp3.Cached, adultFilter.calls, resp3.Data)
 	}
 }

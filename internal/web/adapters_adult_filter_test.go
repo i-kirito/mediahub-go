@@ -3,8 +3,11 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -418,19 +421,29 @@ func TestEmbyAnalyticsAdapterTransientVirtualFolderFailureNotCached(t *testing.T
 	router := chi.NewRouter()
 	svc.MountRoutes(router)
 
-	// 1) While VirtualFolders fails transiently, endpoint still returns 200 OK (no 500)
-	// and still blocks item-level IsAdult == true.
+	// 1) While VirtualFolders fails transiently, endpoint still returns 200 OK (no 500),
+	// still blocks item-level IsAdult == true (partial blocked map is preserved),
+	// and does NOT cache the degraded response.
 	w1 := httptest.NewRecorder()
 	router.ServeHTTP(w1, httptest.NewRequest(http.MethodGet, "/api/stats/top_movies?period=week&exclude_r18=1", nil))
 	if w1.Code != http.StatusOK {
 		t.Fatalf("degraded status=%d body=%s", w1.Code, w1.Body.String())
 	}
+	var resp1 analytics.TopMoviesResponse
+	if err := json.Unmarshal(w1.Body.Bytes(), &resp1); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range resp1.Data {
+		if it.ItemID == "item-r18-flag" {
+			t.Fatalf("expected item-r18-flag (IsAdult=true) to remain blocked during VirtualFolders degradation, got %+v", resp1.Data)
+		}
+	}
 
-	// 2) Upstream recovers: because the transient VirtualFolders error was NOT cached
-	// for 5 minutes, the next refresh immediately loads AdultVault and blocks item-r18-parent.
+	// 2) Upstream recovers: without passing &refresh=1, a normal request must NOT
+	// receive a cached degraded snapshot; it immediately loads AdultVault and blocks item-r18-parent.
 	failVF.Store(false)
 	w2 := httptest.NewRecorder()
-	router.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/api/stats/top_movies?period=week&exclude_r18=1&refresh=1", nil))
+	router.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/api/stats/top_movies?period=week&exclude_r18=1", nil))
 	if w2.Code != http.StatusOK {
 		t.Fatalf("recovered status=%d body=%s", w2.Code, w2.Body.String())
 	}
@@ -438,11 +451,28 @@ func TestEmbyAnalyticsAdapterTransientVirtualFolderFailureNotCached(t *testing.T
 	if err := json.Unmarshal(w2.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
+	if resp.Cached {
+		t.Fatalf("degraded response must not be cached for subsequent normal requests")
+	}
 	if len(resp.Data) != 1 || resp.Data[0].ItemID != "item-clean" {
-		t.Fatalf("expected item-r18-parent blocked immediately after VirtualFolders recovery, got %+v", resp.Data)
+		t.Fatalf("expected item-r18-parent blocked immediately after VirtualFolders recovery without refresh=1, got %+v", resp.Data)
 	}
 	if vfCalls.Load() < 2 {
 		t.Fatalf("expected VirtualFolders to be retried after transient failure, calls=%d", vfCalls.Load())
+	}
+
+	// 3) Now that upstream succeeded, the next normal request hits the clean cache.
+	w3 := httptest.NewRecorder()
+	router.ServeHTTP(w3, httptest.NewRequest(http.MethodGet, "/api/stats/top_movies?period=week&exclude_r18=1", nil))
+	if w3.Code != http.StatusOK {
+		t.Fatalf("cached status=%d body=%s", w3.Code, w3.Body.String())
+	}
+	var resp3 analytics.TopMoviesResponse
+	if err := json.Unmarshal(w3.Body.Bytes(), &resp3); err != nil {
+		t.Fatal(err)
+	}
+	if !resp3.Cached || len(resp3.Data) != 1 || resp3.Data[0].ItemID != "item-clean" {
+		t.Fatalf("expected clean cached response after recovery, got cached=%v data=%+v", resp3.Cached, resp3.Data)
 	}
 }
 
@@ -507,6 +537,236 @@ func TestEmbyAnalyticsAdapterFilterAdultItemsBridgesLegacyNumericIDs(t *testing.
 	}
 	if blocked["1002002"] {
 		t.Fatalf("expected legacy numeric clean episode 1002002 NOT to be blocked: %v", blocked)
+	}
+}
+
+func TestEmbyAnalyticsAdapterLegacyTransientFailureAndCancelNoNegativeCachePoisoning(t *testing.T) {
+	var failSearch atomic.Bool
+	failSearch.Store(true)
+	var searchCalls atomic.Int64
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/Library/VirtualFolders":
+			_ = json.NewEncoder(w).Encode([]emby.VirtualFolder{
+				{Name: "AdultVault", ItemID: "lib-r18-vault", IsAdult: true},
+				{Name: "NormalShows", ItemID: "lib-normal-tv", IsAdult: false},
+			})
+		case "/Items":
+			q := r.URL.Query()
+			if term := strings.TrimSpace(q.Get("SearchTerm")); term != "" {
+				searchCalls.Add(1)
+				if failSearch.Load() {
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = w.Write([]byte(`{"error":"search backend unavailable"}`))
+					return
+				}
+				switch strings.ToLower(term) {
+				case "synthetic vault transient":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"Items": []emby.MediaItem{
+							{ID: "fbz-r18-transient", Name: "Synthetic Vault Transient", Type: "Series", ParentID: "lib-r18-vault"},
+						},
+					})
+				case "synthetic vault canceled":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"Items": []emby.MediaItem{
+							{ID: "fbz-r18-canceled", Name: "Synthetic Vault Canceled", Type: "Series", ParentID: "lib-r18-vault"},
+						},
+					})
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{"Items": []emby.MediaItem{}})
+				}
+				return
+			}
+			ids := strings.Split(q.Get("Ids"), ",")
+			byID := map[string]emby.MediaItem{
+				"fbz-r18-transient": {ID: "fbz-r18-transient", Name: "Synthetic Vault Transient", Type: "Series", ParentID: "lib-r18-vault"},
+				"fbz-r18-canceled":  {ID: "fbz-r18-canceled", Name: "Synthetic Vault Canceled", Type: "Series", ParentID: "lib-r18-vault"},
+			}
+			var found []emby.MediaItem
+			for _, id := range ids {
+				if it, ok := byID[strings.TrimSpace(id)]; ok {
+					found = append(found, it)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"Items": found})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewEmbyAnalyticsAdapter(newLegacyTestClient(t, srv))
+
+	// Case 1: Transient 502 during legacy search must report degradation and must NOT
+	// poison a.legacyItems with a 10-minute Mapped=false negative cache entry.
+	transientRow := []analytics.TopItemStat{
+		{ItemID: "1002099", ItemName: "Synthetic Vault Transient - S01E03 - Part 3", ItemType: "Episode"},
+	}
+	blocked1, err1 := adapter.FilterAdultItems(context.Background(), transientRow)
+	if !errors.Is(err1, errAdultFilterDegraded) {
+		t.Fatalf("expected errAdultFilterDegraded on transient legacy search 502, got %v", err1)
+	}
+	if blocked1["1002099"] {
+		t.Fatalf("unexpected block during 502 failure: %v", blocked1)
+	}
+	adapter.legacyMu.Lock()
+	_, poisoned := adapter.legacyItems["1002099"]
+	adapter.legacyMu.Unlock()
+	if poisoned {
+		t.Fatalf("transient 502 must not poison legacyItems negative cache for 1002099")
+	}
+
+	// Upstream recovers: next call immediately resolves 1002099 and blocks the R18 series.
+	failSearch.Store(false)
+	blocked2, err2 := adapter.FilterAdultItems(context.Background(), transientRow)
+	if err2 != nil {
+		t.Fatalf("FilterAdultItems after recovery: %v", err2)
+	}
+	if !blocked2["1002099"] {
+		t.Fatalf("expected legacy R18 episode 1002099 to be blocked immediately after recovery, got %v", blocked2)
+	}
+
+	// Case 2: Request cancellation during ResolveLegacyItems must return early with
+	// context error and must NOT poison legacyItems negative cache.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	beforeCalls := searchCalls.Load()
+	_, cancelErr := adapter.ResolveLegacyItems(canceledCtx, []analytics.LegacyItemRow{
+		{ItemID: "1002100", ItemName: "Synthetic Vault Canceled - S01E01 - Pilot", ItemType: "Episode"},
+	})
+	if !errors.Is(cancelErr, context.Canceled) {
+		t.Fatalf("expected context.Canceled from ResolveLegacyItems, got %v", cancelErr)
+	}
+	if searchCalls.Load() != beforeCalls {
+		t.Fatalf("canceled ResolveLegacyItems should stop before issuing search requests")
+	}
+	adapter.legacyMu.Lock()
+	_, poisonedCancel := adapter.legacyItems["1002100"]
+	adapter.legacyMu.Unlock()
+	if poisonedCancel {
+		t.Fatalf("canceled request must not poison legacyItems negative cache for 1002100")
+	}
+
+	blocked3, err3 := adapter.FilterAdultItems(context.Background(), []analytics.TopItemStat{
+		{ItemID: "1002100", ItemName: "Synthetic Vault Canceled - S01E01 - Pilot", ItemType: "Episode"},
+	})
+	if err3 != nil {
+		t.Fatalf("FilterAdultItems after canceled call: %v", err3)
+	}
+	if !blocked3["1002100"] {
+		t.Fatalf("expected legacy R18 episode 1002100 to be blocked once context is active, got %v", blocked3)
+	}
+}
+
+func TestEmbyAnalyticsAdapterFilterAdultItemsOriginalTitleAndFields(t *testing.T) {
+	var sawOriginalTitleField atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/Library/VirtualFolders":
+			_ = json.NewEncoder(w).Encode([]emby.VirtualFolder{
+				{Name: "NormalMovies", ItemID: "lib-normal-movies", IsAdult: false},
+			})
+		case "/Items":
+			fields := r.URL.Query().Get("Fields")
+			for _, f := range strings.Split(fields, ",") {
+				if strings.TrimSpace(f) == "OriginalTitle" {
+					sawOriginalTitleField.Store(true)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []emby.MediaItem{
+					{
+						ID:            "movie-orig-r18",
+						Name:          "Synthetic Translated Drama",
+						OriginalTitle: "SSIS-777 Synthetic Original Feature",
+						Type:          "Movie",
+						ParentID:      "lib-normal-movies",
+					},
+					{
+						ID:            "movie-orig-clean",
+						Name:          "Synthetic Clean Drama",
+						OriginalTitle: "Synthetic Clean Original",
+						Type:          "Movie",
+						ParentID:      "lib-normal-movies",
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewEmbyAnalyticsAdapter(newLegacyTestClient(t, srv))
+	blocked, err := adapter.FilterAdultItems(context.Background(), []analytics.TopItemStat{
+		{ItemID: "movie-orig-r18", ItemName: "Synthetic Translated Drama", ItemType: "Movie"},
+		{ItemID: "movie-orig-clean", ItemName: "Synthetic Clean Drama", ItemType: "Movie"},
+	})
+	if err != nil {
+		t.Fatalf("FilterAdultItems: %v", err)
+	}
+	if !sawOriginalTitleField.Load() {
+		t.Fatalf("GetItemsByIDs request must include OriginalTitle in Fields query parameter")
+	}
+	if !blocked["movie-orig-r18"] {
+		t.Fatalf("expected item with AV code in OriginalTitle to be blocked, got %v", blocked)
+	}
+	if blocked["movie-orig-clean"] {
+		t.Fatalf("expected clean item NOT to be blocked, got %v", blocked)
+	}
+}
+
+func TestContentTemplateDarkResetCSSAndFetchRaceGuard(t *testing.T) {
+	templateBytes, err := os.ReadFile(filepath.Join("..", "..", "frontend", "templates", "content.html"))
+	if err != nil {
+		t.Fatalf("read content.html: %v", err)
+	}
+	cssBytes, err := os.ReadFile(filepath.Join("..", "..", "frontend", "static", "css", "tailwind.min.css"))
+	if err != nil {
+		t.Fatalf("read tailwind.min.css: %v", err)
+	}
+	tpl := string(templateBytes)
+	css := string(cssBytes)
+
+	// P1-1: precompiled tailwind.min.css does not contain dark:hover:text-indigo-400 or
+	// dark:hover:bg-gray-700/60; content.html must use dedicated .ranking-reset-btn CSS instead.
+	for _, forbidden := range []string{"dark:hover:text-indigo-400", "dark:hover:bg-gray-700/60"} {
+		if strings.Contains(tpl, forbidden) {
+			t.Errorf("content.html must not use uncompiled Tailwind class %q", forbidden)
+		}
+		if strings.Contains(css, forbidden) {
+			t.Logf("note: %q exists in tailwind.min.css", forbidden)
+		}
+	}
+	for _, requiredCSS := range []string{".ranking-reset-btn", ".dark .ranking-reset-btn:hover"} {
+		if !strings.Contains(tpl, requiredCSS) {
+			t.Errorf("content.html missing required style rule %q", requiredCSS)
+		}
+	}
+	// Verify every utility class kept on the reset button is present in precompiled tailwind.min.css.
+	for _, cls := range []string{"w-full", "py-1\\.5", "px-2", "rounded-lg", "font-bold", "transition", "flex", "items-center", "justify-center", "gap-1\\.5", "text-\\[11px\\]"} {
+		if !strings.Contains(css, "."+cls) {
+			t.Errorf("expected utility class selector .%s to exist in tailwind.min.css", cls)
+		}
+	}
+
+	// P1-2: fetch race guard + restoreRankingFilter object guard.
+	for _, requiredJS := range []string{
+		"let loadContentSeq = 0;",
+		"let loadContentAbort = null;",
+		"new AbortController()",
+		"if (seq !== loadContentSeq) return;",
+		"e?.name === 'AbortError' || seq !== loadContentSeq",
+		"Array.isArray(saved)",
+	} {
+		if !strings.Contains(tpl, requiredJS) {
+			t.Errorf("content.html missing required JS guard %q", requiredJS)
+		}
 	}
 }
 

@@ -671,7 +671,12 @@ func (s *Service) GetTopMoviesFiltered(ctx context.Context, f TopItemsFilter, fo
 	key := fmt.Sprintf("top_movies_filtered:%s:%s:%s:%s:%s:%s:%d:%s:r18=%s",
 		f.UserID, strings.Join(f.ItemTypes, ","), excludeCSV, sortBy,
 		f.Start.UTC().Format(time.RFC3339), f.End.UTC().Format(time.RFC3339), f.Limit, strconv.Itoa(f.Days), excludeR18Flag)
-	raw, hit, err := s.cache.GetOrLoad(ctx, key, forceRefresh, func(loadCtx context.Context) (any, error) {
+	raw, hit, err := s.cache.GetOrLoadDynamic(ctx, key, forceRefresh, func(v any) time.Duration {
+		if r, ok := v.(TopMoviesResponse); ok && r.skipCache {
+			return -1
+		}
+		return 0
+	}, func(loadCtx context.Context) (any, error) {
 		items := []TopItemStat{}
 		fetchLimit := f.Limit
 		if f.ExcludeR18 {
@@ -709,8 +714,9 @@ func (s *Service) GetTopMoviesFiltered(ctx context.Context, f TopItemsFilter, fo
 				})
 			}
 		}
+		degraded := false
 		if f.ExcludeR18 {
-			items = s.excludeAdultTopItems(loadCtx, items)
+			items, degraded = s.excludeAdultTopItems(loadCtx, items)
 		}
 		if items == nil {
 			items = []TopItemStat{}
@@ -728,6 +734,7 @@ func (s *Service) GetTopMoviesFiltered(ctx context.Context, f TopItemsFilter, fo
 			Days:        f.Days,
 			Items:       items,
 			GeneratedAt: s.now().UTC().Format(time.RFC3339),
+			skipCache:   degraded,
 		}, nil
 	})
 	if err != nil {
@@ -738,14 +745,19 @@ func (s *Service) GetTopMoviesFiltered(ctx context.Context, f TopItemsFilter, fo
 	return resp, nil
 }
 
-func (s *Service) excludeAdultTopItems(ctx context.Context, items []TopItemStat) []TopItemStat {
+func (s *Service) excludeAdultTopItems(ctx context.Context, items []TopItemStat) ([]TopItemStat, bool) {
 	if len(items) == 0 {
-		return []TopItemStat{}
+		return []TopItemStat{}, false
 	}
 	var blocked map[string]bool
+	degraded := false
 	if af := s.resolveAdultItemFilter(); af != nil {
-		if res, err := af.FilterAdultItems(ctx, items); err == nil {
+		res, err := af.FilterAdultItems(ctx, items)
+		if len(res) > 0 {
 			blocked = res
+		}
+		if err != nil {
+			degraded = true
 		}
 	}
 	out := make([]TopItemStat, 0, len(items))
@@ -759,7 +771,7 @@ func (s *Service) excludeAdultTopItems(ctx context.Context, items []TopItemStat)
 		}
 		out = append(out, it)
 	}
-	return out
+	return out, degraded
 }
 
 // filterTopItemsDegraded applies the category/exclusion filters in Go for
