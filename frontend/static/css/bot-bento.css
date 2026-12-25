@@ -113,26 +113,51 @@ html.dark .bot-anchor-link:hover {
     min-width: 0;
 }
 .bot-columns {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
-    align-items: start;
-}
-.bot-col {
     display: flex;
     flex-direction: column;
     gap: 16px;
     min-width: 0;
 }
-@container bot-grid (min-width: 980px) {
+.bot-col {
+    display: contents;
+}
+.bot-col:empty {
+    display: none;
+}
+.bot-card[data-bento-order="1"] { order: 1; }
+.bot-card[data-bento-order="2"] { order: 2; }
+.bot-card[data-bento-order="3"] { order: 3; }
+.bot-card[data-bento-order="4"] { order: 4; }
+.bot-card[data-bento-order="5"] { order: 5; }
+.bot-card[data-bento-order="6"] { order: 6; }
+
+@media (min-width: 1024px) {
     .bot-columns {
+        display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 18px;
+        align-items: stretch;
+    }
+    .bot-col {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        min-width: 0;
+    }
+    .bot-col:empty {
+        display: flex;
+    }
+    .bot-col > .bot-card[data-bento-order] {
+        order: 0;
+    }
+    .bot-col > .bot-card.is-col-tail {
+        flex-grow: 1;
     }
 }
 
 /* Unified Bento Section Card */
 .bot-card {
+    position: relative;
     background-color: var(--ra-card);
     border: 1px solid var(--ra-border);
     border-radius: 20px;
@@ -140,6 +165,10 @@ html.dark .bot-anchor-link:hover {
     box-shadow: var(--ra-shadow);
     min-width: 0;
     transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.bot-card[id],
+#bot-sec-core {
+    scroll-margin-top: 88px;
 }
 .bot-card:hover {
     border-color: var(--ra-border-strong);
@@ -289,10 +318,14 @@ html.dark .ra-tag-chip--emerald {
     letter-spacing: 0.02em;
     margin-bottom: 6px;
 }
+.bot-field-label--inline {
+    margin-bottom: 0;
+}
 .bot-input,
 .bot-select,
 .bot-textarea {
     width: 100%;
+    box-sizing: border-box;
     border-radius: 12px;
     border: 1px solid var(--ra-border);
     background-color: var(--ra-subtle);
@@ -303,15 +336,35 @@ html.dark .ra-tag-chip--emerald {
     outline: none;
     transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
+html.dark .bot-input,
+html.dark .bot-select,
+html.dark .bot-textarea {
+    background-color: var(--ra-subtle);
+}
 .bot-input,
 .bot-select {
     height: 42px;
+}
+.bot-textarea {
+    display: block;
+    resize: vertical;
+    line-height: 1.48;
+}
+.bot-textarea--compact {
+    min-height: 68px;
+    padding-top: 9px;
+    padding-bottom: 9px;
 }
 .bot-input:hover,
 .bot-select:hover,
 .bot-textarea:hover {
     background-color: var(--ra-subtle-hover);
     border-color: var(--ra-border-strong);
+}
+html.dark .bot-input:hover,
+html.dark .bot-select:hover,
+html.dark .bot-textarea:hover {
+    background-color: var(--ra-subtle-hover);
 }
 .bot-input:focus,
 .bot-select:focus,
@@ -320,10 +373,27 @@ html.dark .ra-tag-chip--emerald {
     border-color: rgba(99, 102, 241, 0.55);
     box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.14);
 }
+html.dark .bot-input:focus,
+html.dark .bot-select:focus,
+html.dark .bot-textarea:focus {
+    background-color: var(--ra-card);
+}
 .bot-input--sm {
     height: 36px;
     padding: 0 11px;
     font-size: 12px;
+    border-radius: 10px;
+}
+.bot-webhook-input {
+    color: #4f46e5;
+    cursor: pointer;
+}
+html.dark .bot-webhook-input {
+    color: #818cf8;
+}
+.bot-btn--input-sm {
+    height: 36px;
+    padding: 0 15px;
     border-radius: 10px;
 }
 .bot-select {
@@ -372,13 +442,17 @@ html.dark .ra-tag-chip--emerald {
     border-color: var(--ra-border-strong);
     color: var(--ra-text-1);
 }
-.bot-chip-check input[type="checkbox"] {
+.bot-chip-check input[type="checkbox"],
+.bot-chip-check input[type="radio"] {
     width: 14px;
     height: 14px;
     border-radius: 4px;
     accent-color: #4f46e5;
     cursor: pointer;
     margin: 0;
+}
+.bot-chip-check input[type="radio"] {
+    border-radius: 9999px;
 }
 .bot-chip-check:has(input:checked) {
     background-color: rgba(99, 102, 241, 0.11);
@@ -421,6 +495,23 @@ html.dark .bot-filter-summary-card-rose {
     background-color: rgba(244, 63, 94, 0.11);
     border-color: rgba(251, 113, 133, 0.22);
 }
+.bot-filter-note {
+    margin-top: 8px;
+    font-size: 11px;
+    line-height: 1.55;
+}
+.bot-filter-note--indigo {
+    color: rgba(67, 56, 202, 0.82);
+}
+html.dark .bot-filter-note--indigo {
+    color: rgba(165, 180, 252, 0.85);
+}
+.bot-filter-note--rose {
+    color: rgba(190, 18, 60, 0.82);
+}
+html.dark .bot-filter-note--rose {
+    color: rgba(253, 164, 175, 0.85);
+}
 
 /* Dynamic Target Card (Notify Channels / Notify Groups / Required Groups) */
 .bot-target-card {
@@ -433,19 +524,122 @@ html.dark .bot-filter-summary-card-rose {
 .bot-target-card:hover {
     border-color: var(--ra-border-strong);
 }
+.bot-target-card .bot-input,
+.bot-target-card .bot-select,
+.bot-target-card .bot-textarea {
+    background-color: var(--ra-card);
+}
+html.dark .bot-target-card .bot-input,
+html.dark .bot-target-card .bot-select,
+html.dark .bot-target-card .bot-textarea {
+    background-color: var(--ra-card);
+}
 
-/* Risk & Blacklist internal 2-column split on wide screens */
+/* Explicit Responsive Form Grids (zero dependency on missing Tailwind col-span) */
+.bot-pair-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+}
+.bot-welcome-delay-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+.bot-blacklist-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+}
+.bot-quota-mode-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    min-height: 34px;
+}
+
+/* Card Collapse Button (Group Settings) */
+.bot-card-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+.bot-collapse-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    color: var(--ra-text-3);
+    font-size: 11px;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.18s ease;
+}
+.bot-collapse-btn:hover {
+    background-color: var(--ra-subtle-hover);
+    border-color: var(--ra-border-strong);
+    color: var(--ra-text-1);
+}
+.bot-collapse-btn[aria-expanded="false"] i {
+    transform: rotate(-90deg);
+}
+.bot-card.is-collapsed .bot-card-head {
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom-color: transparent;
+}
+
+/* Risk & Blacklist internal layout (clean vertical stack inside Bento column) */
 .bot-risk-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 18px;
+    gap: 16px;
     align-items: start;
 }
-@container bot-grid (min-width: 1020px) {
-    .bot-risk-grid {
-        grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-        gap: 20px;
-    }
+.bot-risk-limit-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+.bot-inline-setting-box {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background-color: var(--ra-card);
+    border: 1px solid var(--ra-border);
+}
+.bot-table-shell {
+    border-radius: 12px;
+    border: 1px solid var(--ra-border);
+    background-color: var(--ra-card);
+    overflow: hidden;
+}
+.bot-blacklist-table {
+    width: 100%;
+    min-width: 340px;
+    text-align: left;
+    border-collapse: collapse;
+}
+.bot-table-head {
+    background-color: var(--ra-subtle);
+}
+.bot-cmd-row {
+    transition: background-color 0.14s ease;
+}
+.bot-cmd-row:hover {
+    background-color: var(--ra-card);
+}
+html.dark .bot-cmd-row:hover {
+    background-color: rgba(255, 255, 255, 0.05);
 }
 
 /* Unified Toggle Switch (consistent across all cards) */
@@ -565,6 +759,18 @@ html.dark .bot-toggle-track {
 }
 
 @media (min-width: 640px) {
+    .bot-welcome-delay-grid {
+        grid-template-columns: minmax(0, 1fr) 180px;
+        gap: 12px;
+        align-items: end;
+    }
+    .bot-pair-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .bot-blacklist-form {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+        align-items: center;
+    }
     #playback-library-filter-footer,
     #library-notify-filter-footer,
     #library-block-notify-footer {
@@ -582,20 +788,59 @@ html.dark .bot-toggle-track {
     .library-block-notify-footer-hint {
         display: inline;
     }
-    .bot-required-group-row,
     .bot-notify-target-row {
         flex-direction: row;
         flex-wrap: wrap;
         align-items: center;
     }
-    .bot-required-group-row {
-        align-items: flex-end;
+    .bot-notify-target-id {
+        flex: 1.35 1 8.5rem;
+        min-width: 7.5rem;
+        width: auto;
     }
-    .bot-required-group-id { width: 9rem; }
-    .bot-required-group-name { width: 7rem; }
-    .bot-required-group-link { flex: 1 1 11rem; width: auto; }
-    .bot-required-group-remove,
-    .bot-notify-target-control { width: auto; }
-    .bot-notify-target-id { flex: 1 1 11rem; width: auto; }
-    .bot-notify-target-name { width: 7.5rem; }
+    .bot-notify-target-name {
+        flex: 1 1 5.75rem;
+        min-width: 5.25rem;
+        width: auto;
+    }
+    .bot-notify-target-control {
+        width: auto;
+        height: 36px;
+        padding: 0 11px;
+        border-radius: 10px;
+        flex-shrink: 0;
+    }
+    .bot-required-group-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: end;
+    }
+    .bot-required-group-id {
+        grid-column: 1 / 2;
+        width: auto;
+    }
+    .bot-required-group-name {
+        grid-column: 2 / 4;
+        width: auto;
+    }
+    .bot-required-group-link {
+        grid-column: 1 / 3;
+        width: auto;
+    }
+    .bot-required-group-remove {
+        grid-column: 3 / 4;
+        width: auto;
+        height: 36px;
+        padding: 0 12px;
+        white-space: nowrap;
+    }
+}
+
+@media (min-width: 1024px) {
+    @container bot-grid (max-width: 859px) {
+        .bot-pair-grid {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
 }
