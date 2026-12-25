@@ -746,9 +746,40 @@ func calendarEntryKey(e CalendarEntry) string {
 		series = strings.TrimSpace(e.TMDBID)
 	}
 	if series == "" {
-		series = strings.ToLower(strings.TrimSpace(e.SeriesName))
+		series = normalizeCalendarSeriesNameKey(e.SeriesName)
 	}
 	return fmt.Sprintf("%s|%d|%d|%s", series, e.Season, e.Episode, strings.TrimSpace(e.AirDate))
+}
+
+func normalizeCalendarSeriesNameKey(name string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(name)), " "))
+}
+
+func calendarEntryNameKey(e CalendarEntry) string {
+	name := normalizeCalendarSeriesNameKey(e.SeriesName)
+	if name == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s|%d|%d|%s", name, e.Season, e.Episode, strings.TrimSpace(e.AirDate))
+}
+
+func isCalendarUUID(id string) bool {
+	s := strings.TrimSpace(id)
+	if len(s) != 36 {
+		return false
+	}
+	return s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-'
+}
+
+func calendarSeriesIDsCompatible(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" || a == b {
+		return true
+	}
+	// Legacy Emby numeric IDs and FBZ dashed UUIDs belong to different ID spaces;
+	// allow cross-space matching by normalized series name.
+	return isCalendarUUID(a) != isCalendarUUID(b)
 }
 
 func calendarEntryScore(e CalendarEntry) int {
@@ -886,6 +917,7 @@ func (s *Service) buildWeeklyCalendar(ctx context.Context, weekStart, weekEnd st
 
 	metaBySeries := make(map[string]CalendarEntry)
 	metaByTMDB := make(map[string]CalendarEntry)
+	metaByName := make(map[string]CalendarEntry)
 	for _, e := range cachedEntries {
 		if sid := strings.TrimSpace(e.SeriesID); sid != "" {
 			if prev, ok := metaBySeries[sid]; !ok || calendarEntryScore(e) > calendarEntryScore(prev) {
@@ -897,10 +929,16 @@ func (s *Service) buildWeeklyCalendar(ctx context.Context, weekStart, weekEnd st
 				metaByTMDB[tid] = e
 			}
 		}
+		if nameKey := normalizeCalendarSeriesNameKey(e.SeriesName); nameKey != "" {
+			if prev, ok := metaByName[nameKey]; !ok || calendarEntryScore(e) > calendarEntryScore(prev) {
+				metaByName[nameKey] = e
+			}
+		}
 	}
 
 	merged := make([]CalendarEntry, 0, len(cachedEntries)+len(providerEntries))
 	byKey := make(map[string]int, len(cachedEntries)+len(providerEntries))
+	byNameKey := make(map[string]int, len(cachedEntries)+len(providerEntries))
 	addEntry := func(e CalendarEntry, preferScore bool) {
 		if strings.TrimSpace(e.AirDate) == "" || e.AirDate < weekStart || e.AirDate > weekEnd {
 			return
@@ -922,7 +960,13 @@ func (s *Service) buildWeeklyCalendar(ctx context.Context, weekStart, weekEnd st
 			}
 			return
 		}
-		byKey[key] = len(merged)
+		idx := len(merged)
+		byKey[key] = idx
+		if nk := calendarEntryNameKey(e); nk != "" {
+			if _, exists := byNameKey[nk]; !exists {
+				byNameKey[nk] = idx
+			}
+		}
 		merged = append(merged, e)
 	}
 
@@ -930,16 +974,34 @@ func (s *Service) buildWeeklyCalendar(ctx context.Context, weekStart, weekEnd st
 		addEntry(e, true)
 	}
 	for _, e := range providerEntries {
-		if strings.TrimSpace(e.SeriesName) == "" || strings.TrimSpace(e.PosterPath) == "" || strings.TrimSpace(e.SeriesOverview) == "" {
+		if strings.TrimSpace(e.SeriesName) == "" || strings.TrimSpace(e.PosterPath) == "" || strings.TrimSpace(e.SeriesOverview) == "" || strings.TrimSpace(e.TMDBID) == "" {
 			if meta, ok := metaBySeries[strings.TrimSpace(e.SeriesID)]; ok {
 				mergeCalendarEntryFields(&e, meta)
 			} else if meta, ok := metaByTMDB[strings.TrimSpace(e.TMDBID)]; ok {
 				mergeCalendarEntryFields(&e, meta)
+			} else if meta, ok := metaByName[normalizeCalendarSeriesNameKey(e.SeriesName)]; ok && calendarSeriesIDsCompatible(e.SeriesID, meta.SeriesID) {
+				mergeCalendarEntryFields(&e, meta)
 			}
 		}
+		matchIdx := -1
 		if idx, ok := byKey[calendarEntryKey(e)]; ok {
-			cur := &merged[idx]
+			matchIdx = idx
+		} else if nk := calendarEntryNameKey(e); nk != "" {
+			if idx, ok := byNameKey[nk]; ok && calendarSeriesIDsCompatible(merged[idx].SeriesID, e.SeriesID) {
+				curTMDB := strings.TrimSpace(merged[idx].TMDBID)
+				inTMDB := strings.TrimSpace(e.TMDBID)
+				if curTMDB == "" || inTMDB == "" || curTMDB == inTMDB {
+					matchIdx = idx
+				}
+			}
+		}
+		if matchIdx >= 0 {
+			cur := &merged[matchIdx]
 			cur.InLibrary = cur.InLibrary || e.InLibrary
+			if isCalendarUUID(e.SeriesID) && !isCalendarUUID(cur.SeriesID) {
+				cur.SeriesID = strings.TrimSpace(e.SeriesID)
+				byKey[calendarEntryKey(*cur)] = matchIdx
+			}
 			mergeCalendarEntryFields(cur, e)
 			if e.InLibrary {
 				cur.Status = "ready"

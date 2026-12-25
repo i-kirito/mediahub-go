@@ -1067,20 +1067,51 @@ function calendarItemEpisodeNumbers(item) {
 
 const CALENDAR_POSTER_FALLBACK = '/static/img/logo-app.png';
 
+function isCalendarUUID(value) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text);
+}
+
 function hasValidCalendarPosterPath(value) {
     const path = typeof value === 'string' ? value.trim() : '';
     return /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/.test(path);
 }
 
-function safeCalendarPosterUrl(value) {
-    const path = typeof value === 'string' ? value.trim() : '';
-    return hasValidCalendarPosterPath(path)
-        ? `${imgBase}${path}`
-        : CALENDAR_POSTER_FALLBACK;
+function calendarProxyPosterUrl(item) {
+    const sid = normalizeCalendarSeriesId(item?.emby_series_id) || normalizeCalendarSeriesId(item?.series_id);
+    return sid ? `/api/proxy/image/${encodeURIComponent(sid)}/primary` : '';
+}
+
+function resolveCalendarPoster(itemOrPath) {
+    const isObj = itemOrPath && typeof itemOrPath === 'object';
+    const rawPath = isObj ? itemOrPath.poster_path : itemOrPath;
+    const path = typeof rawPath === 'string' ? rawPath.trim() : '';
+    const proxyUrl = isObj ? calendarProxyPosterUrl(itemOrPath) : '';
+
+    if (hasValidCalendarPosterPath(path)) {
+        if (path.startsWith('/api/proxy/')) {
+            return { primary: path, fallback: '', hasPoster: true };
+        }
+        return { primary: `${imgBase}${path}`, fallback: proxyUrl, hasPoster: true };
+    }
+    if (proxyUrl) {
+        return { primary: proxyUrl, fallback: '', hasPoster: true };
+    }
+    return { primary: CALENDAR_POSTER_FALLBACK, fallback: '', hasPoster: false };
+}
+
+function safeCalendarPosterUrl(itemOrPath) {
+    return resolveCalendarPoster(itemOrPath).primary;
 }
 
 function handleCalendarPosterError(imgEl) {
     if (!imgEl) return;
+    const fallback = (imgEl.dataset && imgEl.dataset.fallbackPoster) ? imgEl.dataset.fallbackPoster.trim() : '';
+    if (fallback && imgEl.dataset.fallbackTried !== '1') {
+        imgEl.dataset.fallbackTried = '1';
+        imgEl.src = fallback;
+        return;
+    }
     imgEl.onerror = null;
     imgEl.src = CALENDAR_POSTER_FALLBACK;
     imgEl.classList.add('is-placeholder');
@@ -1157,7 +1188,9 @@ function canMergeIntoCalendarGroup(group, candidates) {
     const baseTmdb = normalizeCalendarSeriesId(group.base.tmdb_id);
     const baseEmby = normalizeCalendarSeriesId(group.base.emby_series_id) || normalizeCalendarSeriesId(group.base.series_id);
     if (baseTmdb && candidates.tmdbId && baseTmdb !== candidates.tmdbId) return false;
-    if (baseEmby && candidates.embySeriesId && baseEmby !== candidates.embySeriesId) return false;
+    if (baseEmby && candidates.embySeriesId && baseEmby !== candidates.embySeriesId) {
+        if (isCalendarUUID(baseEmby) === isCalendarUUID(candidates.embySeriesId)) return false;
+    }
     return true;
 }
 
@@ -1223,6 +1256,8 @@ function mergeCalendarDayItems(items) {
                 base.emby_series_id = raw.emby_series_id;
             }
             if (!normalizeCalendarSeriesId(base.series_id) && normalizeCalendarSeriesId(raw.series_id)) {
+                base.series_id = raw.series_id;
+            } else if (isCalendarUUID(raw.series_id) && !isCalendarUUID(base.series_id)) {
                 base.series_id = raw.series_id;
             }
             if (!isValidCalendarAirDate(base.air_date) && isValidCalendarAirDate(raw.air_date)) {
@@ -1660,8 +1695,10 @@ function getCalendarStatusMeta(status) {
 function generateCardHtml(item, isDayToday = false, itemIndex = 0) {
     const normStatus = normalizeCalendarStatus(item.status, item.in_library);
     const s = getCalendarStatusMeta(normStatus);
-    const hasPoster = hasValidCalendarPosterPath(item.poster_path);
-    const poster = escapeHtml(safeCalendarPosterUrl(item.poster_path));
+    const posterInfo = resolveCalendarPoster(item);
+    const hasPoster = posterInfo.hasPoster;
+    const poster = escapeHtml(posterInfo.primary);
+    const fallbackPosterAttr = posterInfo.fallback ? ` data-fallback-poster="${escapeHtml(posterInfo.fallback)}"` : '';
     const mergedEpisodes = Array.isArray(item.merged_episodes) ? item.merged_episodes : [];
     const totalEpisodes = Math.max(
         Number.isInteger(item.total_episodes) ? item.total_episodes : 0,
@@ -1725,7 +1762,7 @@ function generateCardHtml(item, isDayToday = false, itemIndex = 0) {
          aria-label="${safeAriaLabel}"
          class="cal-card group flex flex-row md:flex-col rounded-2xl overflow-hidden cursor-pointer ${cardClass}">
         <div class="cal-poster-wrap w-16 sm:w-20 md:w-full shrink-0">
-            <img src="${poster}"
+            <img src="${poster}"${fallbackPosterAttr}
                  alt="${safeName}"
                  onerror="handleCalendarPosterError(this)"
                  class="cal-poster-img w-full object-cover transition-transform duration-500${hasPoster ? '' : ' is-placeholder'}"
@@ -1926,8 +1963,16 @@ function showDetails(item) {
         { maxSegments: 6 }
     );
     const modalPoster = document.getElementById('m-poster');
-    const hasPoster = hasValidCalendarPosterPath(item.poster_path);
+    const modalPosterInfo = resolveCalendarPoster(item);
+    const hasPoster = modalPosterInfo.hasPoster;
+    delete modalPoster.dataset.fallbackTried;
+    modalPoster.dataset.fallbackPoster = modalPosterInfo.fallback || '';
     modalPoster.onerror = function () {
+        if (this.dataset.fallbackPoster && this.dataset.fallbackTried !== '1') {
+            this.dataset.fallbackTried = '1';
+            this.src = this.dataset.fallbackPoster;
+            return;
+        }
         this.onerror = null;
         this.src = CALENDAR_POSTER_FALLBACK;
         this.classList.remove('object-cover');
@@ -1937,7 +1982,7 @@ function showDetails(item) {
     modalPoster.classList.toggle('object-contain', !hasPoster);
     modalPoster.classList.toggle('p-6', !hasPoster);
     modalPoster.classList.toggle('opacity-30', !hasPoster);
-    modalPoster.src = safeCalendarPosterUrl(item.poster_path);
+    modalPoster.src = modalPosterInfo.primary;
     
     const formattedAirDate = isValidCalendarAirDate(item.air_date)
         ? item.air_date.trim().replace(/-/g, '.')

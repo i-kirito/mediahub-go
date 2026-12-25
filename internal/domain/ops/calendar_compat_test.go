@@ -189,3 +189,90 @@ func TestCalendarStatusMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestWeeklyCalendarMergesLegacyCacheWithFBZLiveBySeriesName(t *testing.T) {
+	mgr := openTestDB(t)
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+
+	fbzUUID1 := "11111111-2222-3333-4444-555555555555"
+	fbzUUID2 := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	cal := &fakeCalendarProvider{
+		entries: []CalendarEntry{
+			// Same show & episode from live FBZ (UUID series_id, no TMDB ID, no poster_path).
+			{
+				ID:         "ep-fbz-1",
+				SeriesID:   fbzUUID1,
+				SeriesName: "Demo Show",
+				Season:     1,
+				Episode:    5,
+				AirDate:    "2026-12-16",
+				Status:     "in_library",
+				InLibrary:  true,
+			},
+			// Same show, new episode not in cache (should still inherit poster_path from metaByName).
+			{
+				ID:         "ep-fbz-2",
+				SeriesID:   fbzUUID1,
+				SeriesName: "Demo Show",
+				Season:     1,
+				Episode:    6,
+				AirDate:    "2026-12-17",
+				Status:     "in_library",
+				InLibrary:  true,
+			},
+			// Brand-new FBZ show absent from cache (retains UUID for proxy fallback).
+			{
+				ID:         "ep-fbz-3",
+				SeriesID:   fbzUUID2,
+				SeriesName: "Brand New FBZ Show",
+				Season:     1,
+				Episode:    1,
+				AirDate:    "2026-12-16",
+				Status:     "in_library",
+				InLibrary:  true,
+			},
+		},
+	}
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithClock(func() time.Time { return now }),
+		WithCalendarProvider(cal),
+	)
+	if err := svc.EnsureSchema(t.Context()); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	// Legacy Emby numeric series_id row in tv_calendar_cache with TMDB poster_path & overview.
+	if _, err := mgr.MediaHub.Writer.ExecContext(t.Context(), `INSERT INTO tv_calendar_cache (id, series_id, season, episode, air_date, status, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		"1767258_1_5", "1767258", 1, 5, "2026-12-16", "upcoming",
+		`{"series_name":"Demo Show","series_id":"1767258","tmdb_id":"300001","ep_name":"Ep 5","season":1,"episode":5,"air_date":"2026-12-16","status":"upcoming","poster_path":"/demo_poster.jpg","series_overview":"Demo overview"}`,
+	); err != nil {
+		t.Fatalf("seed legacy cache: %v", err)
+	}
+
+	resp, err := svc.GetWeeklyCalendar(t.Context(), "2026-12-14", true)
+	if err != nil {
+		t.Fatalf("GetWeeklyCalendar: %v", err)
+	}
+	if resp.Total != 3 {
+		t.Fatalf("expected 3 merged entries (no duplicate for Demo Show S01E05), got %d: %+v", resp.Total, resp.Items)
+	}
+
+	byEp := make(map[string]CalendarEntry, len(resp.Items))
+	for _, it := range resp.Items {
+		byEp[it.SeriesName+"#"+it.AirDate] = it
+	}
+	ep5 := byEp["Demo Show#2026-12-16"]
+	if ep5.Status != "ready" || !ep5.InLibrary || ep5.PosterPath != "/demo_poster.jpg" || ep5.TMDBID != "300001" || ep5.SeriesID != fbzUUID1 {
+		t.Fatalf("unexpected merged ep5: %+v", ep5)
+	}
+	ep6 := byEp["Demo Show#2026-12-17"]
+	if ep6.Status != "ready" || ep6.PosterPath != "/demo_poster.jpg" || ep6.TMDBID != "300001" || ep6.SeriesOverview != "Demo overview" {
+		t.Fatalf("expected ep6 to inherit metadata by series name: %+v", ep6)
+	}
+	brandNew := byEp["Brand New FBZ Show#2026-12-16"]
+	if brandNew.Status != "ready" || brandNew.SeriesID != fbzUUID2 || brandNew.PosterPath != "" {
+		t.Fatalf("unexpected brand new FBZ entry: %+v", brandNew)
+	}
+}
