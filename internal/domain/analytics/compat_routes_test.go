@@ -542,3 +542,51 @@ func TestCompatRoutesNilDBFallback(t *testing.T) {
 	// Suppress unused context import check if needed
 	_ = context.Background()
 }
+
+func TestInsightQualityCompactAndIgnoreHook(t *testing.T) {
+	svc, r, _ := newTestCompatRouter(t, true, nil)
+	hookCalls := 0
+	svc.SetOnInsightIgnoreChanged(func() { hookCalls++ })
+
+	// Dashboard widget contract: GET /api/insight/quality?compact=1
+	rec := doJSONReq(t, r, http.MethodGet, "/api/insight/quality?compact=1", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/insight/quality?compact=1 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var compactResp struct {
+		Status string `json:"status"`
+		Data   struct {
+			TotalCount  int            `json:"total_count"`
+			ScanTimeStr string         `json:"scan_time_str"`
+			Counts      map[string]int `json:"counts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &compactResp); err != nil {
+		t.Fatalf("decode compact quality response: %v", err)
+	}
+	if compactResp.Status != "success" || compactResp.Data.TotalCount != 3 || compactResp.Data.ScanTimeStr == "" {
+		t.Fatalf("unexpected compact quality envelope: %+v", compactResp)
+	}
+	if compactResp.Data.Counts["4k"] != 1 || compactResp.Data.Counts["1080p"] != 1 || compactResp.Data.Counts["sd"] != 1 ||
+		compactResp.Data.Counts["hevc"] != 1 || compactResp.Data.Counts["h264"] != 1 || compactResp.Data.Counts["av1"] != 1 {
+		t.Fatalf("unexpected compact counts: %+v", compactResp.Data.Counts)
+	}
+
+	// Mutating ignores via /api/insight/* must trigger the refiner cache invalidation hook.
+	if rec := doJSONReq(t, r, http.MethodPost, "/api/insight/ignore_batch", map[string]any{
+		"items": []map[string]string{{"item_id": "m2", "item_name": "Old Classic"}},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("ignore_batch status=%d", rec.Code)
+	}
+	if hookCalls != 1 {
+		t.Fatalf("expected hook called once on ignore_batch, got %d", hookCalls)
+	}
+	if rec := doJSONReq(t, r, http.MethodPost, "/api/insight/unignore_batch", map[string]any{
+		"item_ids": []string{"m2"},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("unignore_batch status=%d", rec.Code)
+	}
+	if hookCalls != 2 {
+		t.Fatalf("expected hook called twice after unignore_batch, got %d", hookCalls)
+	}
+}

@@ -37,6 +37,7 @@ type Store struct {
 	memRefinerPlans  map[string]RefinerPlan
 	memRefinerHist   []RefinerHistoryEntry
 	memProbeCache    map[string]RefinerProbeCacheEntry
+	memIgnores       map[string]RefinerIgnoreItem
 	memHistNextID    int64
 
 	refinerCacheMu      sync.RWMutex
@@ -76,9 +77,15 @@ func NewStore(reader, writer *sql.DB, nowFn func() time.Time) *Store {
 		memRefinerItems:     make(map[string]RefinerItem),
 		memRefinerPlans:     make(map[string]RefinerPlan),
 		memProbeCache:       make(map[string]RefinerProbeCacheEntry),
+		memIgnores:          make(map[string]RefinerIgnoreItem),
 		refinerSummaryCache: make(map[string]refinerSummaryCacheEntry),
 		refinerCountCache:   make(map[string]refinerCountCacheEntry),
 	}
+}
+
+// InvalidateRefinerCache clears cached summary and count entries and advances the generation counter.
+func (s *Store) InvalidateRefinerCache() {
+	s.invalidateRefinerCache()
 }
 
 func (s *Store) invalidateRefinerCache() {
@@ -94,11 +101,24 @@ func (s *Store) invalidateRefinerCache() {
 
 func cloneRefinerSummary(in RefinerScanSummary) RefinerScanSummary {
 	out := RefinerScanSummary{
+		Total:          in.Total,
 		TotalCount:     in.TotalCount,
+		Res4K:          in.Res4K,
+		Res1080P:       in.Res1080P,
+		Res720P:        in.Res720P,
+		ResOther:       in.ResOther,
+		HdrDV:          in.HdrDV,
+		HdrHDR10:       in.HdrHDR10,
+		HdrSDR:         in.HdrSDR,
+		CodecHEVC:      in.CodecHEVC,
+		CodecH264:      in.CodecH264,
+		CodecAV1:       in.CodecAV1,
+		CodecOther:     in.CodecOther,
 		ResolutionDist: make(map[string]int, len(in.ResolutionDist)),
 		CodecDist:      make(map[string]int, len(in.CodecDist)),
 		HdrDist:        make(map[string]int, len(in.HdrDist)),
 		AnomalyCount:   in.AnomalyCount,
+		IgnoredCount:   in.IgnoredCount,
 	}
 	for k, v := range in.ResolutionDist {
 		out.ResolutionDist[k] = v
@@ -340,6 +360,11 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_refiner_probe_cache_item_id ON refiner_probe_cache(item_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_refiner_probe_cache_path_key ON refiner_probe_cache(path_key)`,
+		`CREATE TABLE IF NOT EXISTS insight_ignores (
+			item_id TEXT PRIMARY KEY,
+			item_name TEXT NOT NULL DEFAULT '',
+			ignored_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
 	}, gapAutoFillSchema...)
 
 	for _, stmt := range stmts {
@@ -1528,13 +1553,40 @@ func appendRefinerExclusionSQL(tokens []string, where *[]string, args *[]any) {
 	}
 }
 
-// RefinerScanSummary feeds the quality-wash stat cards.
+// RefinerIgnoreItem represents a muted/ignored media entry in insight_ignores
+// enriched with optional refiner_items metadata for the unified recycle bin UI.
+type RefinerIgnoreItem struct {
+	ItemID       string `json:"item_id"`
+	ItemName     string `json:"item_name"`
+	IgnoredAt    string `json:"ignored_at"`
+	MediaType    string `json:"media_type,omitempty"`
+	Resolution   string `json:"resolution,omitempty"`
+	VideoCodec   string `json:"video_codec,omitempty"`
+	LibraryName  string `json:"library_name,omitempty"`
+	SeasonNumber int    `json:"season_number,omitempty"`
+	Score        int    `json:"score,omitempty"`
+}
+
+// RefinerScanSummary feeds both the quality-wash KPI cards and the unified quality matrix.
 type RefinerScanSummary struct {
+	Total          int            `json:"total"`
 	TotalCount     int            `json:"total_count"`
+	Res4K          int            `json:"res_4k"`
+	Res1080P       int            `json:"res_1080p"`
+	Res720P        int            `json:"res_720p"`
+	ResOther       int            `json:"res_other"`
+	HdrDV          int            `json:"hdr_dv"`
+	HdrHDR10       int            `json:"hdr_hdr10"`
+	HdrSDR         int            `json:"hdr_sdr"`
+	CodecHEVC      int            `json:"codec_hevc"`
+	CodecH264      int            `json:"codec_h264"`
+	CodecAV1       int            `json:"codec_av1"`
+	CodecOther     int            `json:"codec_other"`
 	ResolutionDist map[string]int `json:"resolution_dist"`
 	CodecDist      map[string]int `json:"codec_dist"`
 	HdrDist        map[string]int `json:"hdr_dist"`
 	AnomalyCount   int            `json:"anomaly_count"`
+	IgnoredCount   int            `json:"ignored_count"`
 }
 
 // refinerAnomalySQL marks rows whose resolution is genuinely unknown/unprobed.
@@ -1542,9 +1594,58 @@ type RefinerScanSummary struct {
 // missing video_codec alone no longer keeps the item stuck as "待探测".
 const refinerAnomalySQL = "(LOWER(TRIM(COALESCE(resolution, ''))) IN ('', 'unknown', '0x0'))"
 
+const refinerNotIgnoredSQL = "NOT EXISTS (SELECT 1 FROM insight_ignores ig WHERE ig.item_id = refiner_items.item_id)"
+
+func normalizeRefinerResolutionFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "4k", "2160", "2160p", "uhd":
+		return "4k"
+	case "1080", "1080p":
+		return "1080p"
+	case "720", "720p":
+		return "720p"
+	case "sd", "other":
+		return "other"
+	default:
+		return ""
+	}
+}
+
+func normalizeRefinerCodecFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "hevc", "h265", "x265", "265":
+		return "hevc"
+	case "h264", "avc", "x264", "264":
+		return "h264"
+	case "av1":
+		return "av1"
+	case "other":
+		return "other"
+	default:
+		return ""
+	}
+}
+
+func normalizeRefinerHdrFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "dv", "dovi", "dolby_vision", "dolby":
+		return "dolby_vision"
+	case "hdr10":
+		return "hdr10"
+	case "hdr":
+		return "hdr"
+	case "sdr":
+		return "sdr"
+	default:
+		return ""
+	}
+}
+
 func refinerResolutionGroup(res string) string {
 	v := strings.ToLower(strings.TrimSpace(res))
 	switch {
+	case v == "", v == "unknown", v == "0x0":
+		return "unknown"
 	case strings.Contains(v, "2160"), strings.Contains(v, "4k"), strings.Contains(v, "uhd"):
 		return "4k"
 	case strings.Contains(v, "1080"):
@@ -1559,14 +1660,16 @@ func refinerResolutionGroup(res string) string {
 func refinerCodecGroup(codec string) string {
 	v := strings.ToLower(strings.TrimSpace(codec))
 	switch {
+	case v == "", v == "unknown":
+		return ""
 	case strings.Contains(v, "hevc"), strings.Contains(v, "265"):
 		return "hevc"
 	case strings.Contains(v, "264"), strings.Contains(v, "avc"):
-		return "avc"
+		return "h264"
 	case strings.Contains(v, "av1"):
 		return "av1"
 	default:
-		return ""
+		return "other"
 	}
 }
 
@@ -1575,7 +1678,7 @@ func refinerHdrGroup(hasHDR, hasDoVi bool) string {
 		return "dolby_vision"
 	}
 	if hasHDR {
-		return "hdr"
+		return "hdr10"
 	}
 	return "sdr"
 }
@@ -1604,12 +1707,9 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 		maxScore = 100
 	}
 
-	switch q.Resolution {
-	case "1080":
-		q.Resolution = "1080p"
-	case "720":
-		q.Resolution = "720p"
-	}
+	q.Resolution = normalizeRefinerResolutionFilter(q.Resolution)
+	q.VideoCodec = normalizeRefinerCodecFilter(q.VideoCodec)
+	q.VideoRange = normalizeRefinerHdrFilter(q.VideoRange)
 
 	excludedTokens := normalizeExcludedTokens(q.ExcludedLibraries)
 
@@ -1619,6 +1719,9 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 		searchLower := strings.ToLower(strings.TrimSpace(q.Search))
 		matched := make([]RefinerItem, 0)
 		for _, it := range s.memRefinerItems {
+			if _, ignored := s.memIgnores[it.ItemID]; ignored {
+				continue
+			}
 			if refinerItemExcluded(it, excludedTokens) {
 				continue
 			}
@@ -1633,7 +1736,11 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 			}
 			if q.VideoRange != "" {
 				group := refinerHdrGroup(it.HasHDR, it.HasDoVi)
-				if group != q.VideoRange && !(q.VideoRange == "hdr10" && group == "hdr") {
+				if q.VideoRange == "hdr" {
+					if group != "hdr10" && group != "dolby_vision" {
+						continue
+					}
+				} else if group != q.VideoRange {
 					continue
 				}
 			}
@@ -1678,6 +1785,7 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 
 	var where []string
 	var args []any
+	where = append(where, refinerNotIgnoredSQL)
 	if minScore > 0 {
 		where = append(where, "score >= ?")
 		args = append(args, minScore)
@@ -1690,25 +1798,27 @@ func (s *Store) ListRefinerScanItems(ctx context.Context, q RefinerScanQuery) ([
 	case "4k":
 		where = append(where, "(LOWER(COALESCE(resolution,'')) LIKE '%2160%' OR LOWER(COALESCE(resolution,'')) LIKE '%4k%' OR LOWER(COALESCE(resolution,'')) LIKE '%uhd%')")
 	case "1080p":
-		where = append(where, "LOWER(COALESCE(resolution,'')) LIKE '%1080%'")
+		where = append(where, "(LOWER(COALESCE(resolution,'')) NOT LIKE '%2160%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%4k%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%uhd%' AND LOWER(COALESCE(resolution,'')) LIKE '%1080%')")
 	case "720p":
-		where = append(where, "LOWER(COALESCE(resolution,'')) LIKE '%720%'")
+		where = append(where, "(LOWER(COALESCE(resolution,'')) NOT LIKE '%2160%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%4k%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%uhd%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%1080%' AND LOWER(COALESCE(resolution,'')) LIKE '%720%')")
 	case "other":
-		where = append(where, "(LOWER(COALESCE(resolution,'')) NOT LIKE '%2160%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%4k%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%uhd%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%1080%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%720%')")
+		where = append(where, "(LOWER(COALESCE(resolution,'')) NOT LIKE '%2160%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%4k%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%uhd%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%1080%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%720%' AND NOT "+refinerAnomalySQL+")")
 	}
 	switch q.VideoCodec {
 	case "hevc":
 		where = append(where, "(LOWER(COALESCE(video_codec,'')) LIKE '%hevc%' OR LOWER(COALESCE(video_codec,'')) LIKE '%265%')")
-	case "avc":
-		where = append(where, "(LOWER(COALESCE(video_codec,'')) LIKE '%264%' OR LOWER(COALESCE(video_codec,'')) LIKE '%avc%')")
+	case "h264":
+		where = append(where, "(LOWER(COALESCE(video_codec,'')) NOT LIKE '%hevc%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%265%' AND (LOWER(COALESCE(video_codec,'')) LIKE '%264%' OR LOWER(COALESCE(video_codec,'')) LIKE '%avc%'))")
 	case "av1":
-		where = append(where, "LOWER(COALESCE(video_codec,'')) LIKE '%av1%'")
+		where = append(where, "(LOWER(COALESCE(video_codec,'')) NOT LIKE '%hevc%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%265%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%264%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%avc%' AND LOWER(COALESCE(video_codec,'')) LIKE '%av1%')")
+	case "other":
+		where = append(where, "(TRIM(COALESCE(video_codec,'')) <> '' AND LOWER(TRIM(COALESCE(video_codec,''))) <> 'unknown' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%hevc%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%265%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%264%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%avc%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%av1%')")
 	}
 	switch q.VideoRange {
 	case "sdr":
 		where = append(where, "has_hdr = 0 AND has_dovi = 0")
 	case "hdr":
-		where = append(where, "has_hdr = 1")
+		where = append(where, "(has_hdr = 1 OR has_dovi = 1)")
 	case "hdr10":
 		where = append(where, "has_hdr = 1 AND has_dovi = 0")
 	case "dolby_vision":
@@ -1814,7 +1924,8 @@ func (s *Store) RefinerScanSummary(ctx context.Context) (RefinerScanSummary, err
 	return s.RefinerScanSummaryFiltered(ctx, nil)
 }
 
-// RefinerScanSummaryFiltered aggregates stat cards while excluding configured libraries.
+// RefinerScanSummaryFiltered aggregates stat cards and the unified quality matrix
+// while excluding configured libraries and ignored items.
 func (s *Store) RefinerScanSummaryFiltered(ctx context.Context, excluded []string) (RefinerScanSummary, error) {
 	out := RefinerScanSummary{
 		ResolutionDist: map[string]int{},
@@ -1837,21 +1948,61 @@ func (s *Store) RefinerScanSummaryFiltered(ctx context.Context, excluded []strin
 
 	if !s.hasSQL() {
 		s.memMu.RLock()
+		out.IgnoredCount = len(s.memIgnores)
 		for _, it := range s.memRefinerItems {
+			if _, ignored := s.memIgnores[it.ItemID]; ignored {
+				continue
+			}
 			if refinerItemExcluded(it, excludedTokens) {
 				continue
 			}
 			out.TotalCount++
-			out.ResolutionDist[refinerResolutionGroup(it.Resolution)]++
-			if g := refinerCodecGroup(it.VideoCodec); g != "" {
-				out.CodecDist[g]++
-			}
-			out.HdrDist[refinerHdrGroup(it.HasHDR, it.HasDoVi)]++
-			if refinerItemIsAnomaly(it) {
+			switch refinerResolutionGroup(it.Resolution) {
+			case "4k":
+				out.Res4K++
+			case "1080p":
+				out.Res1080P++
+			case "720p":
+				out.Res720P++
+			case "other":
+				out.ResOther++
+			case "unknown":
 				out.AnomalyCount++
+			}
+			switch refinerCodecGroup(it.VideoCodec) {
+			case "hevc":
+				out.CodecHEVC++
+			case "h264":
+				out.CodecH264++
+			case "av1":
+				out.CodecAV1++
+			case "other":
+				out.CodecOther++
+			}
+			switch refinerHdrGroup(it.HasHDR, it.HasDoVi) {
+			case "dolby_vision":
+				out.HdrDV++
+			case "hdr10":
+				out.HdrHDR10++
+			default:
+				out.HdrSDR++
 			}
 		}
 		s.memMu.RUnlock()
+		out.Total = out.TotalCount
+		out.ResolutionDist["4k"] = out.Res4K
+		out.ResolutionDist["1080p"] = out.Res1080P
+		out.ResolutionDist["720p"] = out.Res720P
+		out.ResolutionDist["other"] = out.ResOther
+		out.CodecDist["hevc"] = out.CodecHEVC
+		out.CodecDist["h264"] = out.CodecH264
+		out.CodecDist["avc"] = out.CodecH264
+		out.CodecDist["av1"] = out.CodecAV1
+		out.CodecDist["other"] = out.CodecOther
+		out.HdrDist["dolby_vision"] = out.HdrDV
+		out.HdrDist["hdr10"] = out.HdrHDR10
+		out.HdrDist["hdr"] = out.HdrDV + out.HdrHDR10
+		out.HdrDist["sdr"] = out.HdrSDR
 		s.refinerCacheMu.Lock()
 		if s.refinerCacheGen == gen {
 			if s.refinerSummaryCache == nil || len(s.refinerSummaryCache) >= 32 {
@@ -1862,38 +2013,74 @@ func (s *Store) RefinerScanSummaryFiltered(ctx context.Context, excluded []strin
 		s.refinerCacheMu.Unlock()
 		return out, nil
 	}
+
 	var where []string
 	var args []any
+	where = append(where, refinerNotIgnoredSQL)
 	appendRefinerExclusionSQL(excludedTokens, &where, &args)
-	clause := ""
-	if len(where) > 0 {
-		clause = " WHERE " + strings.Join(where, " AND ")
-	}
-	var total, c4k, c1080, c720, chevc, csdr, chdr, cdv, canomaly int
+	clause := " WHERE " + strings.Join(where, " AND ")
+
+	var total, c4k, c1080, c720, chevc, ch264, cav1, ccodecOther, csdr, chdr10, cdv, canomaly int
 	err := s.reader.QueryRowContext(ctx, `
 		SELECT COUNT(1),
 		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) LIKE '%2160%' OR LOWER(COALESCE(resolution,'')) LIKE '%4k%' OR LOWER(COALESCE(resolution,'')) LIKE '%uhd%' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) LIKE '%1080%' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) LIKE '%720%' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) NOT LIKE '%2160%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%4k%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%uhd%' AND LOWER(COALESCE(resolution,'')) LIKE '%1080%' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(resolution,'')) NOT LIKE '%2160%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%4k%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%uhd%' AND LOWER(COALESCE(resolution,'')) NOT LIKE '%1080%' AND LOWER(COALESCE(resolution,'')) LIKE '%720%' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(video_codec,'')) LIKE '%hevc%' OR LOWER(COALESCE(video_codec,'')) LIKE '%265%' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(video_codec,'')) NOT LIKE '%hevc%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%265%' AND (LOWER(COALESCE(video_codec,'')) LIKE '%264%' OR LOWER(COALESCE(video_codec,'')) LIKE '%avc%') THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN LOWER(COALESCE(video_codec,'')) NOT LIKE '%hevc%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%265%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%264%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%avc%' AND LOWER(COALESCE(video_codec,'')) LIKE '%av1%' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN TRIM(COALESCE(video_codec,'')) <> '' AND LOWER(TRIM(COALESCE(video_codec,''))) <> 'unknown' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%hevc%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%265%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%264%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%avc%' AND LOWER(COALESCE(video_codec,'')) NOT LIKE '%av1%' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN has_hdr = 0 AND has_dovi = 0 THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN has_hdr = 1 THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN has_hdr = 1 AND has_dovi = 0 THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN has_dovi = 1 THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN `+refinerAnomalySQL+` THEN 1 ELSE 0 END), 0)
-		FROM refiner_items`+clause, args...).Scan(&total, &c4k, &c1080, &c720, &chevc, &csdr, &chdr, &cdv, &canomaly)
+		FROM refiner_items`+clause, args...).Scan(
+		&total, &c4k, &c1080, &c720,
+		&chevc, &ch264, &cav1, &ccodecOther,
+		&csdr, &chdr10, &cdv, &canomaly,
+	)
 	if err != nil {
 		return out, fmt.Errorf("summarise refiner_items: %w", err)
 	}
+	var ignoredCount int
+	if err := s.reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM insight_ignores`).Scan(&ignoredCount); err != nil {
+		return out, fmt.Errorf("count insight_ignores: %w", err)
+	}
+	cother := total - c4k - c1080 - c720 - canomaly
+	if cother < 0 {
+		cother = 0
+	}
+
+	out.Total = total
 	out.TotalCount = total
+	out.Res4K = c4k
+	out.Res1080P = c1080
+	out.Res720P = c720
+	out.ResOther = cother
+	out.HdrDV = cdv
+	out.HdrHDR10 = chdr10
+	out.HdrSDR = csdr
+	out.CodecHEVC = chevc
+	out.CodecH264 = ch264
+	out.CodecAV1 = cav1
+	out.CodecOther = ccodecOther
+	out.AnomalyCount = canomaly
+	out.IgnoredCount = ignoredCount
+
 	out.ResolutionDist["4k"] = c4k
 	out.ResolutionDist["1080p"] = c1080
 	out.ResolutionDist["720p"] = c720
-	out.ResolutionDist["other"] = total - c4k - c1080 - c720
+	out.ResolutionDist["other"] = cother
 	out.CodecDist["hevc"] = chevc
-	out.HdrDist["sdr"] = csdr
-	out.HdrDist["hdr"] = chdr
+	out.CodecDist["h264"] = ch264
+	out.CodecDist["avc"] = ch264
+	out.CodecDist["av1"] = cav1
+	out.CodecDist["other"] = ccodecOther
 	out.HdrDist["dolby_vision"] = cdv
-	out.AnomalyCount = canomaly
+	out.HdrDist["hdr10"] = chdr10
+	out.HdrDist["hdr"] = cdv + chdr10
+	out.HdrDist["sdr"] = csdr
+
 	s.refinerCacheMu.Lock()
 	if s.refinerCacheGen == gen {
 		if s.refinerSummaryCache == nil || len(s.refinerSummaryCache) >= 32 {
@@ -1903,6 +2090,210 @@ func (s *Store) RefinerScanSummaryFiltered(ctx context.Context, excluded []strin
 	}
 	s.refinerCacheMu.Unlock()
 	return out, nil
+}
+
+// ListRefinerIgnores returns all muted/ignored entries from insight_ignores enriched with refiner_items metadata.
+func (s *Store) ListRefinerIgnores(ctx context.Context) ([]RefinerIgnoreItem, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		out := make([]RefinerIgnoreItem, 0, len(s.memIgnores))
+		for _, ig := range s.memIgnores {
+			if it, ok := s.memRefinerItems[ig.ItemID]; ok {
+				if ig.ItemName == "" {
+					ig.ItemName = it.Title
+				}
+				ig.MediaType = it.MediaType
+				ig.Resolution = it.Resolution
+				ig.VideoCodec = it.VideoCodec
+				ig.LibraryName = it.LibraryName
+				ig.SeasonNumber = it.SeasonNumber
+				ig.Score = it.Score
+			}
+			out = append(out, ig)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].IgnoredAt != out[j].IgnoredAt {
+				return out[i].IgnoredAt > out[j].IgnoredAt
+			}
+			return out[i].ItemID < out[j].ItemID
+		})
+		return out, nil
+	}
+
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT ig.item_id,
+		       CASE WHEN TRIM(COALESCE(ig.item_name,'')) <> '' THEN ig.item_name ELSE COALESCE(ri.title,'') END,
+		       COALESCE(ig.ignored_at,''),
+		       COALESCE(ri.media_type,''),
+		       COALESCE(ri.resolution,''),
+		       COALESCE(ri.video_codec,''),
+		       COALESCE(ri.library_name,''),
+		       COALESCE(ri.season_number,0),
+		       COALESCE(ri.score,0)
+		FROM insight_ignores ig
+		LEFT JOIN refiner_items ri ON ri.item_id = ig.item_id
+		ORDER BY ig.ignored_at DESC, ig.item_id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query insight_ignores: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]RefinerIgnoreItem, 0)
+	for rows.Next() {
+		var it RefinerIgnoreItem
+		if err := rows.Scan(
+			&it.ItemID, &it.ItemName, &it.IgnoredAt,
+			&it.MediaType, &it.Resolution, &it.VideoCodec,
+			&it.LibraryName, &it.SeasonNumber, &it.Score,
+		); err != nil {
+			return nil, fmt.Errorf("scan insight_ignore: %w", err)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// IgnoreRefinerItems inserts or replaces entries in insight_ignores and immediately invalidates the refiner cache.
+func (s *Store) IgnoreRefinerItems(ctx context.Context, items []RefinerIgnoreItem) (int, int, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return 0, 0, err
+	}
+	ts := s.nowFn().UTC().Format(time.RFC3339)
+	valid := make([]RefinerIgnoreItem, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		id := strings.TrimSpace(it.ItemID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		valid = append(valid, RefinerIgnoreItem{
+			ItemID:    id,
+			ItemName:  strings.TrimSpace(it.ItemName),
+			IgnoredAt: ts,
+		})
+	}
+	if len(valid) == 0 {
+		cnt, err := s.CountRefinerIgnores(ctx)
+		return 0, cnt, err
+	}
+
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		for _, it := range valid {
+			if it.ItemName == "" {
+				if existing, ok := s.memRefinerItems[it.ItemID]; ok {
+					it.ItemName = existing.Title
+				}
+			}
+			s.memIgnores[it.ItemID] = it
+		}
+		total := len(s.memIgnores)
+		s.memMu.Unlock()
+		s.invalidateRefinerCache()
+		return len(valid), total, nil
+	}
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("begin ignore refiner items: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, it := range valid {
+		name := it.ItemName
+		if name == "" {
+			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(title,'') FROM refiner_items WHERE item_id = ?`, it.ItemID).Scan(&name)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO insight_ignores (item_id, item_name, ignored_at) VALUES (?, ?, ?)`, it.ItemID, name, it.IgnoredAt); err != nil {
+			return 0, 0, fmt.Errorf("upsert insight_ignore %s: %w", it.ItemID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	s.invalidateRefinerCache()
+	total, _ := s.CountRefinerIgnores(ctx)
+	return len(valid), total, nil
+}
+
+// UnignoreRefinerItems removes entries from insight_ignores and immediately invalidates the refiner cache.
+func (s *Store) UnignoreRefinerItems(ctx context.Context, itemIDs []string) (int, int, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return 0, 0, err
+	}
+	clean := make([]string, 0, len(itemIDs))
+	seen := make(map[string]struct{}, len(itemIDs))
+	for _, id := range itemIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		clean = append(clean, id)
+	}
+	if len(clean) == 0 {
+		cnt, err := s.CountRefinerIgnores(ctx)
+		return 0, cnt, err
+	}
+
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		deleted := 0
+		for _, id := range clean {
+			if _, ok := s.memIgnores[id]; ok {
+				delete(s.memIgnores, id)
+				deleted++
+			}
+		}
+		total := len(s.memIgnores)
+		s.memMu.Unlock()
+		s.invalidateRefinerCache()
+		return deleted, total, nil
+	}
+
+	placeholders := make([]string, len(clean))
+	args := make([]any, len(clean))
+	for i, id := range clean {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	res, err := s.writer.ExecContext(ctx, `DELETE FROM insight_ignores WHERE item_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return 0, 0, fmt.Errorf("delete insight_ignores: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	s.invalidateRefinerCache()
+	total, _ := s.CountRefinerIgnores(ctx)
+	return int(n), total, nil
+}
+
+// CountRefinerIgnores returns the number of ignored entries in insight_ignores.
+func (s *Store) CountRefinerIgnores(ctx context.Context) (int, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return 0, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		return len(s.memIgnores), nil
+	}
+	var count int
+	if err := s.reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM insight_ignores`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count insight_ignores: %w", err)
+	}
+	return count, nil
 }
 
 func (s *Store) ListRefinerItems(ctx context.Context, f RefinerItemFilter) ([]RefinerItem, int, error) {

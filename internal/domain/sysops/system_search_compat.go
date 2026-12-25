@@ -350,9 +350,10 @@ func (s *Service) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type navPage struct {
-		Title string `json:"title"`
-		Path  string `json:"path"`
-		Type  string `json:"type"`
+		Title    string `json:"title"`
+		Path     string `json:"path"`
+		Type     string `json:"type"`
+		Keywords string `json:"-"`
 	}
 	allPages := []navPage{
 		{Title: "仪表盘 / 概览", Path: "/", Type: "page"},
@@ -361,16 +362,15 @@ func (s *Service) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 		{Title: "审计日志", Path: "/audit", Type: "page"},
 		{Title: "运维中心", Path: "/operations", Type: "page"},
 		{Title: "系统设置", Path: "/settings", Type: "page"},
-		{Title: "媒体库画质洞察", Path: "/insight", Type: "page"},
 		{Title: "缺集管理", Path: "/gaps", Type: "page"},
 		{Title: "重复媒体去重", Path: "/dedupe", Type: "page"},
-		{Title: "洗版中心", Path: "/refiner", Type: "page"},
+		{Title: "画质与洗版", Path: "/refine", Type: "page", Keywords: "媒体库画质洞察 质量盘点 画质盘点 洗版管理 洗版中心 /refiner /insight"},
 		{Title: "插件中心", Path: "/plugins", Type: "page"},
 	}
 	pagesOut := make([]navPage, 0)
 	qLower := strings.ToLower(q)
 	for _, p := range allPages {
-		if qLower == "" || strings.Contains(strings.ToLower(p.Title+" "+p.Path), qLower) {
+		if qLower == "" || strings.Contains(strings.ToLower(p.Title+" "+p.Path+" "+p.Keywords), qLower) {
 			pagesOut = append(pagesOut, p)
 		}
 	}

@@ -63,9 +63,26 @@ func TestSubAdminPagePermissionEnforcement(t *testing.T) {
 	}
 	admin := &auth.Principal{UserID: "local-admin", Username: "admin", Role: "admin", AuthSource: "local"}
 
-	for _, path := range []string{"/", "/content", "/insight", "/gaps", "/refine", "/refiner", "/requests_admin", "/about"} {
+	for _, path := range []string{"/", "/content", "/gaps", "/refine", "/refiner", "/requests_admin", "/about"} {
 		if rec := doPageRequest(r, http.MethodGet, path, mediahub); rec.Code != http.StatusOK {
 			t.Fatalf("mediahub GET %s = %d want 200", path, rec.Code)
+		}
+	}
+	// Legacy /insight redirects 302 Found to /refine (including safe query pass-through and open-redirect defense).
+	if rec := doPageRequest(r, http.MethodGet, "/insight", mediahub); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/refine" {
+		t.Fatalf("mediahub GET /insight = %d Location=%q, want 302 /refine", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := doPageRequest(r, http.MethodGet, "/insight?search=Dune", mediahub); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/refine?search=Dune" {
+		t.Fatalf("mediahub GET /insight?search=Dune = %d Location=%q, want 302 /refine?search=Dune", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := doPageRequest(r, http.MethodGet, "/insight?//evil.example=1&next=https://evil.example", mediahub); rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/refine?") {
+		t.Fatalf("open-redirect defense failed: %d Location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	// A legacy sub-admin holding ONLY "insight" can still open /refine and /refiner.
+	legacyInsightSub := &auth.Principal{UserID: "local:9", Username: "legacy_insight", Role: "sub_admin", AuthSource: "local", Permissions: []string{"insight"}}
+	for _, path := range []string{"/refine", "/refiner"} {
+		if rec := doPageRequest(r, http.MethodGet, path, legacyInsightSub); rec.Code != http.StatusOK {
+			t.Fatalf("legacy insight sub_admin GET %s = %d want 200", path, rec.Code)
 		}
 	}
 	for _, path := range []string{"/settings", "/system", "/users", "/users_manage", "/plugins", "/audit", "/operations", "/bot", "/points", "/clients", "/calendar", "/downloads", "/dedupe", "/details", "/history"} {
@@ -137,6 +154,12 @@ func TestRealLayoutNavPermissionsForMediahub(t *testing.T) {
 	if strings.Contains(linkClass("/gaps"), "hidden") {
 		t.Fatalf("gaps nav unexpectedly hidden for mediahub: %s", linkClass("/gaps"))
 	}
+	if strings.Contains(linkClass("/refine"), "hidden") {
+		t.Fatalf("refine nav unexpectedly hidden for mediahub: %s", linkClass("/refine"))
+	}
+	if strings.Contains(body, `href="/insight"`) {
+		t.Fatalf("retired /insight nav link must not appear in layout.html")
+	}
 }
 
 func TestRealTemplatesRenderForAllPages(t *testing.T) {
@@ -175,6 +198,14 @@ func TestRealTemplatesRenderForAllPages(t *testing.T) {
 		rec = doPageRequest(r, http.MethodGet, rt.Path, mediahub)
 		if rec.Code != want {
 			t.Fatalf("mediahub render %s = %d want %d: %s", rt.Path, rec.Code, want, rec.Body.String())
+		}
+		if rt.Path == "/refine" {
+			body := rec.Body.String()
+			for _, needle := range []string{"画质与洗版", "qualityMatrixPanel", "btnQualityMatrixToggle", "refineRecycleModal", "refineIgnoredCountBadge"} {
+				if !strings.Contains(body, needle) {
+					t.Fatalf("unified /refine template missing %q", needle)
+				}
+			}
 		}
 	}
 }

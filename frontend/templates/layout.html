@@ -214,7 +214,6 @@
             'dashboard': 'a[href="/"]',
             'content': 'a[href="/content"]',
             'details': 'a[href="/details"]',
-            'insight': 'a[href="/insight"]',
             'gaps': 'a[href="/gaps"]',
             'refine': 'a[href="/refine"]',
             'dedupe': 'a[href="/dedupe"]',
@@ -234,10 +233,13 @@
         // 从模板变量获取权限
         var userPermissions = {{ user_permissions | tojson | safe }};
         var isAdmin = {{ is_admin | tojson | safe }};
-        // 菜单可见性：requests_approve 同时可见工单大厅；settings 同时可见运行事件中心。
+        // 菜单可见性：requests_approve 同时可见工单大厅；settings 同时可见运行事件中心；历史 insight 兼容可见画质与洗版。
         var effectivePermissions = Array.isArray(userPermissions) ? userPermissions.slice() : [];
         if (effectivePermissions.includes('requests_approve')) effectivePermissions.push('requests_admin');
         if (effectivePermissions.includes('settings')) effectivePermissions.push('operations');
+        if (effectivePermissions.some(function(p) { return p === 'insight' || p.indexOf('insight:') === 0 || p.indexOf('refine:') === 0; }) && !effectivePermissions.includes('refine')) {
+            effectivePermissions.push('refine');
+        }
         // 供移动端快捷导航脚本复用同一份服务端权限快照。
         window.__EP_NAV_PERMISSIONS = Array.isArray(userPermissions) ? userPermissions.slice() : [];
         window.__EP_NAV_IS_ADMIN = !!isAdmin;
@@ -322,9 +324,8 @@
                     <a href="/" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'dashboard' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %}{{ nav_permission_class('dashboard') }}"><i class="fa-solid fa-chart-line w-7 text-center text-[16px]"></i> 仪表盘</a>
                     <a href="/content" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'content' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %}{{ nav_permission_class('content') }}"><i class="fa-solid fa-film w-7 text-center text-[16px]"></i> 内容排行</a>
                     <a href="/details" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'details' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %}{{ nav_permission_class('details') }}"><i class="fa-solid fa-magnifying-glass-chart w-7 text-center text-[16px]"></i> 数据洞察</a>
-                    <a href="/insight" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'insight' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %}{{ nav_permission_class('insight') }}"><i class="fa-solid fa-chart-pie w-7 text-center text-[16px]"></i> 质量盘点</a>
                     <a href="/gaps" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'gaps' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %}{{ nav_permission_class('gaps') }}"><i class="fa-solid fa-puzzle-piece w-7 text-center text-[16px]"></i> 缺失管理</a>
-                    <a href="/refine" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'refine' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %}{{ nav_permission_class('refine') }}"><i class="fa-solid fa-wand-magic-sparkles w-7 text-center text-[16px]"></i> 洗版管理</a>
+                    <a href="/refine" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'refine' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %}{{ nav_permission_class_any('refine', 'insight', 'refine:view', 'refine:edit', 'refine:delete', 'insight:view', 'insight:edit', 'insight:delete') }}"><i class="fa-solid fa-wand-magic-sparkles w-7 text-center text-[16px]"></i> 画质与洗版</a>
                     <a href="/dedupe" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'dedupe' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %}{{ nav_permission_class('dedupe') }}"><i class="fa-solid fa-clone w-7 text-center text-[16px]"></i> 去重管理</a>
                     <a href="/history" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'history' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %}{{ nav_permission_class('history') }}"><i class="fa-solid fa-clock-rotate-left w-7 text-center text-[16px]"></i> 播放历史</a>
 {% if is_admin %}
@@ -559,9 +560,8 @@
             <div class="mobile-menu-group bg-white/60 dark:bg-apple-cardDark/60 backdrop-blur-md rounded-2xl overflow-hidden shadow-sm border border-white/50 dark:border-white/5">
                 <a href="/content" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5{{ nav_permission_class('content') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-purple-500 text-white flex justify-center items-center"><i class="fa-solid fa-film"></i></div><span class="text-[15px] font-medium">内容排行</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
                 <a href="/details" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5{{ nav_permission_class('details') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-blue-500 text-white flex justify-center items-center"><i class="fa-solid fa-magnifying-glass-chart"></i></div><span class="text-[15px] font-medium">数据洞察</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
-                <a href="/insight" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5{{ nav_permission_class('insight') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-green-500 text-white flex justify-center items-center"><i class="fa-solid fa-chart-pie"></i></div><span class="text-[15px] font-medium">质量盘点</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
                 <a href="/gaps" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5{{ nav_permission_class('gaps') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-orange-500 text-white flex justify-center items-center"><i class="fa-solid fa-puzzle-piece"></i></div><span class="text-[15px] font-medium">缺失管理</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
-                <a href="/refine" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5{{ nav_permission_class('refine') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-emerald-500 text-white flex justify-center items-center"><i class="fa-solid fa-wand-magic-sparkles"></i></div><span class="text-[15px] font-medium">洗版管理</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
+                <a href="/refine" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5{{ nav_permission_class_any('refine', 'insight', 'refine:view', 'refine:edit', 'refine:delete', 'insight:view', 'insight:edit', 'insight:delete') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-emerald-500 text-white flex justify-center items-center"><i class="fa-solid fa-wand-magic-sparkles"></i></div><span class="text-[15px] font-medium">画质与洗版</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
                 <a href="/dedupe" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5{{ nav_permission_class('dedupe') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-violet-500 text-white flex justify-center items-center"><i class="fa-solid fa-clone"></i></div><span class="text-[15px] font-medium">去重管理</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
                 <a href="/history" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50{{ nav_permission_class('history') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-gray-500 text-white flex justify-center items-center"><i class="fa-solid fa-clock-rotate-left"></i></div><span class="text-[15px] font-medium">播放历史</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
 {% if is_admin %}
@@ -2126,10 +2126,22 @@
             }
         }
 
-        const NAV_MAP = { 'requests_admin': { icon: 'fa-clapperboard', text: '工单', url: '/requests_admin' }, 'users': { icon: 'fa-users-gear', text: '用户', url: '/users_manage' }, 'messages': { icon: 'fa-comments', text: '消息', url: '/messages' }, 'details': { icon: 'fa-magnifying-glass-chart', text: '洞察', url: '/details' }, 'insight': { icon: 'fa-chart-pie', text: '全景', url: '/insight' }, 'gaps': { icon: 'fa-puzzle-piece', text: '缺集', url: '/gaps' }, 'refine': { icon: 'fa-wand-magic-sparkles', text: '洗版', url: '/refine' }, 'dedupe': { icon: 'fa-clone', text: '去重', url: '/dedupe' }, 'content': { icon: 'fa-film', text: '排行', url: '/content' }, 'history': { icon: 'fa-clock-rotate-left', text: '历史', url: '/history' }, 'calendar': { icon: 'fa-calendar-days', text: '日历', url: '/calendar' }, 'bot': { icon: 'fa-robot', text: '机器', url: '/bot' }, 'clients': { icon: 'fa-desktop', text: '管控', url: '/clients' }, 'risk': { icon: 'fa-shield-halved', text: '风控', url: '/risk' }, 'operations': { icon: 'fa-tower-broadcast', text: '事件', url: '/operations' }, 'settings': { icon: 'fa-gear', text: '设置', url: '/settings' }, 'about': { icon: 'fa-circle-info', text: '关于', url: '/about' } };
+        const NAV_MAP = { 'requests_admin': { icon: 'fa-clapperboard', text: '工单', url: '/requests_admin' }, 'users': { icon: 'fa-users-gear', text: '用户', url: '/users_manage' }, 'messages': { icon: 'fa-comments', text: '消息', url: '/messages' }, 'details': { icon: 'fa-magnifying-glass-chart', text: '洞察', url: '/details' }, 'gaps': { icon: 'fa-puzzle-piece', text: '缺集', url: '/gaps' }, 'refine': { icon: 'fa-wand-magic-sparkles', text: '画质', label: '画质与洗版', url: '/refine' }, 'dedupe': { icon: 'fa-clone', text: '去重', url: '/dedupe' }, 'content': { icon: 'fa-film', text: '排行', url: '/content' }, 'history': { icon: 'fa-clock-rotate-left', text: '历史', url: '/history' }, 'calendar': { icon: 'fa-calendar-days', text: '日历', url: '/calendar' }, 'bot': { icon: 'fa-robot', text: '机器', url: '/bot' }, 'clients': { icon: 'fa-desktop', text: '管控', url: '/clients' }, 'risk': { icon: 'fa-shield-halved', text: '风控', url: '/risk' }, 'operations': { icon: 'fa-tower-broadcast', text: '事件', url: '/operations' }, 'settings': { icon: 'fa-gear', text: '设置', url: '/settings' }, 'about': { icon: 'fa-circle-info', text: '关于', url: '/about' } };
+        function normalizeSavedNavKeys(rawList) {
+            if (!Array.isArray(rawList)) return [];
+            const seen = new Set();
+            const out = [];
+            rawList.forEach(k => {
+                const mapped = k === 'insight' ? 'refine' : k;
+                if (mapped && !seen.has(mapped)) { seen.add(mapped); out.push(mapped); }
+            });
+            return out;
+        }
         function navKeyAllowed(key) {
             const permissions = Array.isArray(window.__EP_NAV_PERMISSIONS) ? window.__EP_NAV_PERMISSIONS : [];
             if (window.__EP_NAV_IS_ADMIN === true || permissions.includes('all') || permissions.includes(key)) return true;
+            if (permissions.some(p => p.startsWith(key + ':'))) return true;
+            if (key === 'refine' && permissions.some(p => p === 'insight' || p.startsWith('insight:'))) return true;
             if (key === 'requests_admin' && permissions.includes('requests_approve')) return true;
             if (key === 'operations' && permissions.includes('settings')) return true;
             return false;
@@ -2142,11 +2154,11 @@
                 if(typeof fetchRequestBadge === 'function') fetchRequestBadge();
                 return;
             }
-            const savedNavs = JSON.parse(saved).filter(key => Boolean(NAV_MAP[key]) && navKeyAllowed(key));
+            const savedNavs = normalizeSavedNavKeys(JSON.parse(saved)).filter(key => Boolean(NAV_MAP[key]) && navKeyAllowed(key));
             const container = document.getElementById('mobile-dynamic-nav-container');
             if(!container) return;
             const activePath = window.location.pathname; let html = '';
-            savedNavs.forEach(key => { const item = NAV_MAP[key] || NAV_MAP['requests_admin']; const isActive = activePath.includes(item.url) ? 'text-brand-500' : 'text-gray-500 dark:text-gray-400'; const badgeHtml = key === 'requests_admin' ? `<span id="requests-badge-mobile" class="hidden absolute -top-0.5 -right-0.5 h-2 w-2 bg-red-500 rounded-full border border-white dark:border-apple-cardDark animate-pulse"></span>` : ''; html += `<a href="${item.url}" class="mobile-dock-item flex flex-col items-center justify-center flex-1 py-1 transition-colors relative ${isActive}"><span class="mobile-dock-icon relative"><i class="fa-solid ${item.icon}"></i>${badgeHtml}</span><span class="text-[10px] font-medium">${item.text}</span></a>`; });
+            savedNavs.forEach(key => { const item = NAV_MAP[key] || NAV_MAP['requests_admin']; const isActive = (activePath.includes(item.url) || (item.url === '/refine' && activePath === '/refiner')) ? 'text-brand-500' : 'text-gray-500 dark:text-gray-400'; const badgeHtml = key === 'requests_admin' ? `<span id="requests-badge-mobile" class="hidden absolute -top-0.5 -right-0.5 h-2 w-2 bg-red-500 rounded-full border border-white dark:border-apple-cardDark animate-pulse"></span>` : ''; html += `<a href="${item.url}" class="mobile-dock-item flex flex-col items-center justify-center flex-1 py-1 transition-colors relative ${isActive}"><span class="mobile-dock-icon relative"><i class="fa-solid ${item.icon}"></i>${badgeHtml}</span><span class="text-[10px] font-medium">${item.text}</span></a>`; });
             container.innerHTML = html;
             if(savedNavs.includes('requests_admin') && typeof fetchRequestBadge === 'function') fetchRequestBadge();
         }
@@ -2155,7 +2167,7 @@
             const currentPath = window.location.pathname.replace(/\/$/, '') || '/';
             document.querySelectorAll('#bottom-sheet .mobile-menu-group .nav-item[href]').forEach(link => {
                 const targetPath = new URL(link.href, window.location.origin).pathname.replace(/\/$/, '') || '/';
-                const isActive = currentPath === targetPath || (targetPath !== '/' && currentPath.startsWith(targetPath + '/'));
+                const isActive = currentPath === targetPath || (targetPath !== '/' && currentPath.startsWith(targetPath + '/')) || (targetPath === '/refine' && currentPath === '/refiner');
                 link.classList.toggle('mobile-menu-active', isActive);
                 if (isActive) link.setAttribute('aria-current', 'page');
                 else link.removeAttribute('aria-current');
@@ -2201,7 +2213,7 @@
             }
         });
 
-        function openNavConfigModal() { toggleBottomSheet(); const modal = document.getElementById('nav-config-modal'); const s1 = document.getElementById('nav-select-1'); const s2 = document.getElementById('nav-select-2'); let options = ''; for(let key in NAV_MAP) { if(navKeyAllowed(key)) options += `<option value="${key}">${NAV_MAP[key].text}</option>`; } s1.innerHTML = options; s2.innerHTML = options; const savedNavs = JSON.parse(localStorage.getItem('ep_mobile_nav') || '["requests_admin", "users"]').filter(key => navKeyAllowed(key)); s1.value = savedNavs[0] || s1.options[0]?.value || ''; s2.value = savedNavs[1] || s2.options[1]?.value || s2.options[0]?.value || ''; modal.classList.remove('hidden'); void modal.offsetWidth; modal.classList.remove('opacity-0'); modal.querySelector('div').classList.remove('scale-95'); }
+        function openNavConfigModal() { toggleBottomSheet(); const modal = document.getElementById('nav-config-modal'); const s1 = document.getElementById('nav-select-1'); const s2 = document.getElementById('nav-select-2'); let options = ''; for(let key in NAV_MAP) { if(navKeyAllowed(key)) options += `<option value="${key}">${NAV_MAP[key].label || NAV_MAP[key].text}</option>`; } s1.innerHTML = options; s2.innerHTML = options; const savedNavs = normalizeSavedNavKeys(JSON.parse(localStorage.getItem('ep_mobile_nav') || '["requests_admin", "users"]')).filter(key => navKeyAllowed(key)); s1.value = savedNavs[0] || s1.options[0]?.value || ''; s2.value = savedNavs[1] || s2.options[1]?.value || s2.options[0]?.value || ''; modal.classList.remove('hidden'); void modal.offsetWidth; modal.classList.remove('opacity-0'); modal.querySelector('div').classList.remove('scale-95'); }
         function closeNavConfigModal() { const modal = document.getElementById('nav-config-modal'); modal.classList.add('opacity-0'); modal.querySelector('div').classList.add('scale-95'); setTimeout(() => modal.classList.add('hidden'), 300); }
         function saveNavConfig() { localStorage.setItem('ep_mobile_nav', JSON.stringify([document.getElementById('nav-select-1').value, document.getElementById('nav-select-2').value])); renderMobileDynamicNav(); closeNavConfigModal(); }
 

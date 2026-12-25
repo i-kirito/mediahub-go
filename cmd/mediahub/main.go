@@ -542,6 +542,7 @@ func run() error {
 	if err := librarySvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure library schema: %w", err)
 	}
+	analyticsSvc.SetOnInsightIgnoreChanged(librarySvc.InvalidateRefinerCache)
 
 	ingestionSecretKey := authSvc.DeriveKey("ingestion-transfer-settings")
 	ingestionSvc := ingestion.NewService(

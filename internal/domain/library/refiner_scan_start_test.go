@@ -338,3 +338,156 @@ func TestRefinerScanItemsCacheIndexAndSDRSummary(t *testing.T) {
 		t.Fatalf("expected cache invalidation after upsert (total=2, summary=3), got total=%d summary=%+v", resp3.Total, resp3.Data.Summary)
 	}
 }
+
+func TestRefinerUnifiedSummaryFiltersAndIgnores(t *testing.T) {
+	runCase := func(t *testing.T, withSQL bool) {
+		ctx := context.Background()
+		var svc *Service
+		if withSQL {
+			mgr := openTestDB(t)
+			svc = NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+		} else {
+			svc = NewService()
+		}
+
+		seed := []RefinerItem{
+			{ItemID: "m-4k-dv", Title: "Blade 4K", MediaType: "Movie", LibraryName: "Movies", FilePath: "Movies/Blade.mkv", Resolution: "2160p", VideoCodec: "hevc", HasHDR: true, HasDoVi: true, Score: 100},
+			{ItemID: "m-1080-hdr10", Title: "Arrival HDR10", MediaType: "Movie", LibraryName: "Movies", FilePath: "Movies/Arrival.mkv", Resolution: "1080p", VideoCodec: "h264", HasHDR: true, HasDoVi: false, Score: 75},
+			{ItemID: "series-9_s1", Title: "Cosmos · S01", MediaType: "Season", SeriesID: "series-9", SeasonNumber: 1, EpisodeCount: 8, LibraryName: "TV", FilePath: "TV/Cosmos/Season 1", Resolution: "720p", VideoCodec: "av1", HasHDR: false, HasDoVi: false, Score: 55},
+			{ItemID: "m-sd-other", Title: "Old Tape", MediaType: "Movie", LibraryName: "Movies", FilePath: "Movies/OldTape.avi", Resolution: "480p", VideoCodec: "mpeg4", HasHDR: false, HasDoVi: false, Score: 20},
+			{ItemID: "m-unknown", Title: "Pending Probe", MediaType: "Movie", LibraryName: "Movies", FilePath: "Movies/Pending.strm", Resolution: "unknown", VideoCodec: "", HasHDR: false, HasDoVi: false, Score: 0},
+		}
+		if err := svc.store.UpsertRefinerItems(ctx, seed); err != nil {
+			t.Fatalf("seed refiner_items: %v", err)
+		}
+
+		router := chi.NewRouter()
+		svc.MountRoutes(router)
+
+		fetchScan := func(qs string) (int, []map[string]any, RefinerScanSummary) {
+			t.Helper()
+			rec := doJSONReq(t, router, http.MethodGet, "/api/refiner/scan/items?"+qs, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /api/refiner/scan/items?%s status=%d body=%s", qs, rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Status string `json:"status"`
+				Total  int    `json:"total"`
+				Data   struct {
+					Items   []map[string]any   `json:"items"`
+					Summary RefinerScanSummary `json:"summary"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode scan/items: %v", err)
+			}
+			return resp.Total, resp.Data.Items, resp.Data.Summary
+		}
+
+		// 1. Full summary verification
+		total, _, sum := fetchScan("page=1&page_size=20")
+		if total != 5 || sum.Total != 5 || sum.TotalCount != 5 {
+			t.Fatalf("total mismatch: total=%d sum=%+v", total, sum)
+		}
+		if sum.Res4K != 1 || sum.Res1080P != 1 || sum.Res720P != 1 || sum.ResOther != 1 || sum.AnomalyCount != 1 {
+			t.Fatalf("resolution/anomaly breakdown mismatch (SD must not mix with unknown): %+v", sum)
+		}
+		if sum.HdrDV != 1 || sum.HdrHDR10 != 1 || sum.HdrSDR != 3 || (sum.HdrDV+sum.HdrHDR10+sum.HdrSDR) != sum.Total {
+			t.Fatalf("hdr breakdown must be mutually exclusive and sum to total: %+v", sum)
+		}
+		if sum.CodecHEVC != 1 || sum.CodecH264 != 1 || sum.CodecAV1 != 1 || sum.CodecOther != 1 {
+			t.Fatalf("codec breakdown mismatch: %+v", sum)
+		}
+		if sum.IgnoredCount != 0 {
+			t.Fatalf("expected ignored_count=0, got %d", sum.IgnoredCount)
+		}
+
+		// 2. Multi-dimensional filter accuracy & cache isolation (hdr, codec, resolution)
+		for _, tc := range []struct {
+			qs      string
+			wantLen int
+			wantID  string
+		}{
+			{"hdr=dv", 1, "m-4k-dv"},
+			{"hdr=dolby_vision", 1, "m-4k-dv"},
+			{"hdr=hdr10", 1, "m-1080-hdr10"},
+			{"hdr=hdr", 2, ""},
+			{"hdr=sdr", 3, ""},
+			{"codec=hevc", 1, "m-4k-dv"},
+			{"codec=h264", 1, "m-1080-hdr10"},
+			{"codec=avc", 1, "m-1080-hdr10"},
+			{"codec=av1", 1, "series-9_s1"},
+			{"codec=other", 1, "m-sd-other"},
+			{"resolution=sd", 1, "m-sd-other"},
+			{"resolution=other", 1, "m-sd-other"},
+			{"anomaly=yes", 1, "m-unknown"},
+			{"hdr=dv&codec=hevc", 1, "m-4k-dv"},
+			{"hdr=dv&codec=h264", 0, ""},
+		} {
+			gotTotal, gotItems, _ := fetchScan("page=1&page_size=20&" + tc.qs)
+			if gotTotal != tc.wantLen || len(gotItems) != tc.wantLen {
+				t.Fatalf("filter %q: got total=%d len=%d want %d", tc.qs, gotTotal, len(gotItems), tc.wantLen)
+			}
+			if tc.wantID != "" && gotItems[0]["emby_id"] != tc.wantID {
+				t.Fatalf("filter %q: got item %v want %s", tc.qs, gotItems[0]["emby_id"], tc.wantID)
+			}
+		}
+
+		// 3. Ignore both an anomaly Movie and a Season item via /api/refiner/ignore_batch
+		rec := doJSONReq(t, router, http.MethodPost, "/api/refiner/ignore_batch", map[string]any{
+			"items": []map[string]string{
+				{"item_id": "m-unknown", "item_name": "Pending Probe"},
+				{"item_id": "series-9_s1", "item_name": "Cosmos · S01"},
+			},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("ignore_batch status=%d body=%s", rec.Code, rec.Body.String())
+		}
+
+		// Cache must be invalidated immediately; ignored items excluded from list & anomaly_count.
+		totalAfter, itemsAfter, sumAfter := fetchScan("page=1&page_size=20")
+		if totalAfter != 3 || len(itemsAfter) != 3 || sumAfter.Total != 3 || sumAfter.AnomalyCount != 0 || sumAfter.Res720P != 0 || sumAfter.IgnoredCount != 2 {
+			t.Fatalf("post-ignore state mismatch: total=%d len=%d sum=%+v", totalAfter, len(itemsAfter), sumAfter)
+		}
+
+		// Verify GET /api/refiner/ignores returns enriched metadata for movie + season.
+		igRec := doJSONReq(t, router, http.MethodGet, "/api/refiner/ignores", nil)
+		if igRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/refiner/ignores status=%d body=%s", igRec.Code, igRec.Body.String())
+		}
+		var igResp struct {
+			Status string              `json:"status"`
+			Data   []RefinerIgnoreItem `json:"data"`
+		}
+		if err := json.Unmarshal(igRec.Body.Bytes(), &igResp); err != nil {
+			t.Fatal(err)
+		}
+		if len(igResp.Data) != 2 {
+			t.Fatalf("expected 2 ignored items, got %+v", igResp.Data)
+		}
+		foundSeason := false
+		for _, it := range igResp.Data {
+			if it.ItemID == "series-9_s1" && it.MediaType == "Season" && it.SeasonNumber == 1 && it.Resolution == "720p" {
+				foundSeason = true
+			}
+		}
+		if !foundSeason {
+			t.Fatalf("expected enriched season metadata in /api/refiner/ignores, got %+v", igResp.Data)
+		}
+
+		// 4. Unignore restores items and invalidates cache immediately.
+		unRec := doJSONReq(t, router, http.MethodPost, "/api/refiner/unignore_batch", map[string]any{
+			"item_ids": []string{"m-unknown", "series-9_s1"},
+		})
+		if unRec.Code != http.StatusOK {
+			t.Fatalf("unignore_batch status=%d body=%s", unRec.Code, unRec.Body.String())
+		}
+		totalRestored, _, sumRestored := fetchScan("page=1&page_size=20")
+		if totalRestored != 5 || sumRestored.Total != 5 || sumRestored.AnomalyCount != 1 || sumRestored.Res720P != 1 || sumRestored.IgnoredCount != 0 {
+			t.Fatalf("post-unignore state mismatch: total=%d sum=%+v", totalRestored, sumRestored)
+		}
+	}
+
+	t.Run("sqlite", func(t *testing.T) { runCase(t, true) })
+	t.Run("memory", func(t *testing.T) { runCase(t, false) })
+}

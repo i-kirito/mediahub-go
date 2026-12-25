@@ -289,6 +289,15 @@ func (s *Service) EnsureSchema(ctx context.Context) error {
 	return s.store.EnsureSchema(ctx)
 }
 
+// InvalidateRefinerCache clears cached refiner summary and count queries.
+// Called whenever external domains (e.g. /api/insight/ignore_batch) mutate shared insight_ignores state.
+func (s *Service) InvalidateRefinerCache() {
+	if s == nil || s.store == nil {
+		return
+	}
+	s.store.InvalidateRefinerCache()
+}
+
 // DryRun reports whether service-wide forced DryRun mode is enabled.
 func (s *Service) DryRun() bool {
 	return s != nil && s.dryRun

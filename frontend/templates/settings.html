@@ -955,16 +955,12 @@
                                 <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">数据洞察</span>
                             </label>
                             <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
-                                <input type="checkbox" name="perm" value="insight" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
-                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">质量盘点</span>
-                            </label>
-                            <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
                                 <input type="checkbox" name="perm" value="gaps" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
                                 <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">缺失管理</span>
                             </label>
                             <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
                                 <input type="checkbox" name="perm" value="refine" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
-                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">洗版管理</span>
+                                <span class="text-[11px] font-medium text-gray-700 dark:text-gray-300">画质与洗版</span>
                             </label>
                             <label class="flex items-center gap-2 p-2 rounded-lg bg-white dark:bg-[#3A3A3C] border border-gray-100 dark:border-white/5 cursor-pointer hover:border-brand-300 dark:hover:border-brand-600 transition">
                                 <input type="checkbox" name="perm" value="dedupe" class="w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500">
@@ -1027,7 +1023,7 @@
                         {% for page, label in [('users', '用户管理（仅查看）'), ('history', '播放历史（仅查看）')] %}
                         <label class="flex items-center gap-2 rounded-lg bg-white dark:bg-[#3A3A3C] p-2 text-xs text-gray-700 dark:text-gray-200"><input type="checkbox" name="perm" value="{{ page }}:view" class="rounded text-brand-500">{{ label }}</label>
                         {% endfor %}
-                        {% for page, label in [('gaps', '缺集管理'), ('insight', '质量盘点'), ('dedupe', '去重管理'), ('calendar', '追剧日历')] %}
+                        {% for page, label in [('gaps', '缺集管理'), ('refine', '画质与洗版'), ('dedupe', '去重管理'), ('calendar', '追剧日历')] %}
                         <div class="rounded-lg bg-white dark:bg-[#3A3A3C] p-2">
                             <span class="text-xs font-bold text-gray-700 dark:text-gray-200">{{ label }}</span>
                             <div class="mt-2 flex flex-wrap gap-3">

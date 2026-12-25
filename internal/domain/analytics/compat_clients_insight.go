@@ -1059,6 +1059,7 @@ func (s *Service) handleIgnoreInsightBatch(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
+	s.notifyInsightIgnoreChanged()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"success": true,
@@ -1086,6 +1087,7 @@ func (s *Service) handleUnignoreInsightBatch(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
+	s.notifyInsightIgnoreChanged()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"success": true,

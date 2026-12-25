@@ -126,6 +126,38 @@ func WithItemLinkBuilder(b ItemLinkBuilder) Option {
 	}
 }
 
+// WithOnInsightIgnoreChanged registers a callback invoked immediately after
+// /api/insight/ignore_batch or /api/insight/unignore_batch mutates insight_ignores,
+// allowing the unified /refine cache to invalidate with zero delay.
+func WithOnInsightIgnoreChanged(fn func()) Option {
+	return func(s *Service) {
+		s.onInsightIgnoreChanged = fn
+	}
+}
+
+// SetOnInsightIgnoreChanged installs or replaces the callback invoked when
+// insight_ignores is mutated via /api/insight/* endpoints.
+func (s *Service) SetOnInsightIgnoreChanged(fn func()) {
+	if s == nil {
+		return
+	}
+	s.ignoreHookMu.Lock()
+	s.onInsightIgnoreChanged = fn
+	s.ignoreHookMu.Unlock()
+}
+
+func (s *Service) notifyInsightIgnoreChanged() {
+	if s == nil {
+		return
+	}
+	s.ignoreHookMu.RLock()
+	fn := s.onInsightIgnoreChanged
+	s.ignoreHookMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // Service implements dashboard overview aggregation, playback insights,
 // layout persistence, and singleflight-protected TTL caching.
 type Service struct {
@@ -143,6 +175,9 @@ type Service struct {
 	userIDResolver    func(*http.Request) string
 	principalResolver func(*http.Request) (string, bool)
 	itemLinker        ItemLinkBuilder
+
+	ignoreHookMu           sync.RWMutex
+	onInsightIgnoreChanged func()
 
 	initMu          sync.RWMutex
 	initPayload     *DashboardInitPayload

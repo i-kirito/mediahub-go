@@ -544,3 +544,354 @@ html.dark .rf-search-unlock--points {
     font-weight: 700;
     color: var(--ra-text-2);
 }
+
+/* ==========================================================================
+   5. Unified Quality Inventory Matrix (Collapsible M3 / Apple Bento Panel)
+   ========================================================================== */
+.rf-matrix-toggle-btn.is-open {
+    background-color: rgba(99, 102, 241, 0.11) !important;
+    border-color: rgba(99, 102, 241, 0.34) !important;
+    color: #4f46e5 !important;
+}
+html.dark .rf-matrix-toggle-btn.is-open {
+    background-color: rgba(99, 102, 241, 0.2) !important;
+    border-color: rgba(129, 140, 248, 0.38) !important;
+    color: #c7d2fe !important;
+}
+.rf-matrix-chevron {
+    font-size: 10px;
+    opacity: 0.7;
+    transition: transform 0.2s ease;
+}
+.rf-matrix-toggle-btn.is-open .rf-matrix-chevron {
+    transform: rotate(180deg);
+}
+
+.rf-matrix-shell {
+    container-type: inline-size;
+    container-name: rf-mx;
+    min-width: 0;
+}
+.rf-matrix-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+@container rf-mx (min-width: 880px) {
+    .rf-matrix-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+    }
+}
+.rf-matrix-card {
+    background-color: var(--ra-card);
+    border: 1px solid var(--ra-border);
+    border-radius: 20px;
+    padding: 16px 18px;
+    box-shadow: var(--ra-shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+.rf-matrix-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+.rf-matrix-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--ra-text-1);
+    letter-spacing: 0.01em;
+}
+.rf-matrix-hint {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ra-text-3);
+}
+.rf-matrix-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+}
+@container rf-mx (min-width: 480px) {
+    .rf-matrix-list--2col {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+.rf-matrix-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+@container rf-mx (min-width: 520px) {
+    .rf-matrix-split {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+    }
+}
+.rf-matrix-subcol {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+}
+.rf-matrix-subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--ra-text-3);
+    padding: 0 2px;
+}
+.rf-matrix-row {
+    width: 100%;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    cursor: pointer;
+    transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+.rf-matrix-row:hover {
+    background-color: var(--ra-subtle-hover);
+    border-color: var(--ra-border-strong);
+    transform: translateY(-1px);
+}
+.rf-matrix-row:active {
+    transform: scale(0.99);
+}
+.rf-matrix-row.is-active {
+    background-color: rgba(99, 102, 241, 0.1) !important;
+    border-color: rgba(99, 102, 241, 0.45) !important;
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.14);
+}
+html.dark .rf-matrix-row.is-active {
+    background-color: rgba(99, 102, 241, 0.18) !important;
+    border-color: rgba(129, 140, 248, 0.5) !important;
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22);
+}
+.rf-matrix-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+.rf-matrix-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--ra-text-1);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.rf-matrix-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+}
+.rf-matrix-nums {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.rf-matrix-count {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--ra-text-1);
+}
+.rf-matrix-pct {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--ra-text-3);
+}
+.rf-matrix-bar-track {
+    width: 100%;
+    height: 5px;
+    border-radius: 9999px;
+    background-color: rgba(148, 163, 184, 0.2);
+    overflow: hidden;
+}
+html.dark .rf-matrix-bar-track {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+.rf-matrix-bar-fill {
+    height: 100%;
+    border-radius: 9999px;
+    transition: width 0.35s ease;
+    width: 0%;
+}
+
+/* Semantic accent palette for matrix bars & dots */
+.rf-tone-purple  { background-color: #9333ea; }
+.rf-tone-blue    { background-color: #2563eb; }
+.rf-tone-cyan    { background-color: #0891b2; }
+.rf-tone-rose    { background-color: #e11d48; }
+.rf-tone-indigo  { background-color: #6366f1; }
+.rf-tone-sky     { background-color: #0284c7; }
+.rf-tone-slate   { background-color: #64748b; }
+.rf-tone-emerald { background-color: #059669; }
+.rf-tone-amber   { background-color: #d97706; }
+.rf-tone-teal    { background-color: #0d9488; }
+
+/* Active Filter Capsule Strip inside Sticky Toolbar */
+.rf-active-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-top: 2px;
+}
+.rf-active-filters-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ra-text-3);
+    margin-right: 2px;
+}
+.rf-active-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px 0 10px;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(99, 102, 241, 0.11);
+    border: 1px solid rgba(99, 102, 241, 0.25);
+    color: #4f46e5;
+}
+html.dark .rf-active-chip {
+    background: rgba(99, 102, 241, 0.2);
+    border-color: rgba(129, 140, 248, 0.32);
+    color: #c7d2fe;
+}
+.rf-active-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 9999px;
+    color: inherit;
+    opacity: 0.72;
+    cursor: pointer;
+    transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+.rf-active-chip-remove:hover {
+    opacity: 1;
+    background-color: rgba(99, 102, 241, 0.18);
+}
+.rf-active-clear-btn {
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ra-text-3);
+    background: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.rf-active-clear-btn:hover {
+    color: var(--ra-text-1);
+    border-color: var(--ra-border-strong);
+}
+
+/* ==========================================================================
+   6. Recycle Bin Modal (M3 / Apple Bento Tonal)
+   ========================================================================== */
+.rf-recycle-panel {
+    max-height: 85vh;
+    width: 95%;
+    max-width: 720px;
+}
+.rf-recycle-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--ra-divider);
+    background-color: var(--ra-card);
+    flex-shrink: 0;
+}
+.rf-recycle-search-wrap {
+    position: relative;
+    flex: 1 1 200px;
+    min-width: 160px;
+}
+.rf-recycle-list {
+    flex: 1 1 auto;
+    min-height: 180px;
+    overflow-y: auto;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background-color: var(--ra-subtle);
+}
+.rf-recycle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 14px;
+    border-radius: 14px;
+    background-color: var(--ra-card);
+    border: 1px solid var(--ra-border);
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.rf-recycle-row:hover {
+    border-color: var(--ra-border-strong);
+}
+.rf-recycle-row-main {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.rf-recycle-title {
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--ra-text-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.rf-recycle-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--ra-text-3);
+}
+.rf-recycle-empty {
+    padding: 44px 16px;
+    text-align: center;
+    color: var(--ra-text-3);
+}

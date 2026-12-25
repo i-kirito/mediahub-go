@@ -292,3 +292,144 @@ func TestFull500FrontendContractWiringAndPortalIsolation(t *testing.T) {
 		t.Fatalf("Portal POST /api/ping failed: %d %s", pingRec.Code, pingRec.Body.String())
 	}
 }
+
+func TestUnifiedInsightIgnoreInvalidatesRefinerCache(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	logger := logx.New(logx.Options{Writer: io.Discard})
+
+	cfg, err := config.LoadWithLookup(func(k string) (string, bool) {
+		switch k {
+		case "MH_DATA_DIR":
+			return filepath.Join(tmp, "data"), true
+		case "MH_CONFIG_DIR":
+			return filepath.Join(tmp, "config"), true
+		case "MH_LEGACY_UPSTREAM":
+			return "none", true
+		case "LOCAL_AUTH_ENABLED":
+			return "true", true
+		case "LOCAL_ADMIN_USERNAME":
+			return "admin", true
+		case "LOCAL_ADMIN_PASSWORD":
+			return "test-pass-123", true
+		case "JWT_SECRET":
+			return "0123456789abcdef0123456789abcdef", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("config.LoadWithLookup: %v", err)
+	}
+	dbMgr, err := db.Open(ctx, db.Options{
+		DataDir:             cfg.DataDir,
+		MediaHubDBPath:      cfg.MediaHubDBPath(),
+		TelemetryDBPath:     cfg.TelemetryDBPath(),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer dbMgr.Close()
+
+	localAuth := true
+	authSvc, err := auth.NewService(ctx, auth.ServiceConfig{
+		DB:                 dbMgr.MediaHub,
+		JWTSecret:          cfg.JWTSecret,
+		LocalAuthEnabled:   &localAuth,
+		LocalAdminUsername: cfg.LocalAdminUsername,
+		LocalAdminPassword: cfg.LocalAdminPassword,
+		Logger:             logger,
+	})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	analyticsSvc := analytics.NewService(analytics.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer))
+	libSvc := library.NewService(library.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer), library.WithDryRun(true), library.WithLogger(logger))
+	if err := libSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("libSvc.EnsureSchema: %v", err)
+	}
+	if err := library.NewStore(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer, nil).UpsertRefinerItems(ctx, []library.RefinerItem{
+		{ItemID: "mv-1", Title: "Movie Alpha", MediaType: "Movie", Resolution: "2160p", VideoCodec: "hevc", HasHDR: true, HasDoVi: true, Score: 100},
+		{ItemID: "tv-2_s1", Title: "Series Beta · S01", MediaType: "Season", SeriesID: "tv-2", SeasonNumber: 1, Resolution: "unknown", Score: 0},
+	}); err != nil {
+		t.Fatalf("seed refiner_items: %v", err)
+	}
+
+	handler := NewMainHandler(Dependencies{
+		Config:    cfg,
+		DB:        dbMgr,
+		Logger:    logger,
+		Auth:      authSvc,
+		Analytics: analyticsSvc,
+		Library:   libSvc,
+	})
+
+	// Sign in as local admin to get session cookie.
+	loginReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:10307/api/auth/login", strings.NewReader(`{"username":"admin","password":"test-pass-123"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("Origin", "http://127.0.0.1:10307")
+	loginRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK || len(loginRec.Result().Cookies()) == 0 {
+		t.Fatalf("admin login failed: %d body=%s", loginRec.Code, loginRec.Body.String())
+	}
+	cookies := loginRec.Result().Cookies()
+
+	doAuth := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, "http://127.0.0.1:10307"+path, rdr)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://127.0.0.1:10307")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	readSummary := func() (int, int, int) {
+		t.Helper()
+		rec := doAuth(http.MethodGet, "/api/refiner/scan/items?page=1&page_size=20", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/refiner/scan/items = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Total int `json:"total"`
+			Data  struct {
+				Summary library.RefinerScanSummary `json:"summary"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Total, out.Data.Summary.AnomalyCount, out.Data.Summary.IgnoredCount
+	}
+
+	// 1. Prime refiner summary cache (total=2, anomaly=1, ignored=0).
+	if total, anom, ign := readSummary(); total != 2 || anom != 1 || ign != 0 {
+		t.Fatalf("initial summary = (%d,%d,%d) want (2,1,0)", total, anom, ign)
+	}
+
+	// 2. Ignore via legacy /api/insight/ignore_batch -> MUST invalidate refiner cache immediately.
+	if rec := doAuth(http.MethodPost, "/api/insight/ignore_batch", `{"items":[{"item_id":"tv-2_s1","item_name":"Series Beta · S01"}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/insight/ignore_batch = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if total, anom, ign := readSummary(); total != 1 || anom != 0 || ign != 1 {
+		t.Fatalf("after /api/insight/ignore_batch summary = (%d,%d,%d) want (1,0,1)", total, anom, ign)
+	}
+
+	// 3. Unignore via legacy /api/insight/unignore_batch -> MUST invalidate refiner cache immediately.
+	if rec := doAuth(http.MethodPost, "/api/insight/unignore_batch", `{"item_ids":["tv-2_s1"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/insight/unignore_batch = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if total, anom, ign := readSummary(); total != 2 || anom != 1 || ign != 0 {
+		t.Fatalf("after /api/insight/unignore_batch summary = (%d,%d,%d) want (2,1,0)", total, anom, ign)
+	}
+}
