@@ -8,34 +8,198 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const dedupeAsyncScanTimeout = 30 * time.Minute
+
+var (
+	dedupeURLRedactRe    = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+	dedupeBearerRedactRe = regexp.MustCompile(`(?i)\bbearer\s+[^\s,;"'<>]+`)
+	dedupeSecretRedactRe = regexp.MustCompile(`(?i)\b(api[_-]?key|token|cookie|password|secret|seid|uid|cid)\s*[:=]\s*[^\s&;,"']+`)
+	dedupeIPv4RedactRe   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b`)
+)
+
+func sanitizeDedupeScanError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		return "未知错误"
+	}
+	msg = dedupeURLRedactRe.ReplaceAllString(msg, "<redacted-url>")
+	msg = dedupeBearerRedactRe.ReplaceAllString(msg, "Bearer <redacted>")
+	msg = dedupeSecretRedactRe.ReplaceAllString(msg, "$1=<redacted>")
+	msg = dedupeIPv4RedactRe.ReplaceAllString(msg, "<redacted-host>")
+	if runes := []rune(msg); len(runes) > 240 {
+		msg = string(runes[:240]) + "..."
+	}
+	return msg
+}
+
+// DedupeLibraryFacet reports duplicate group count per library for GET /api/dedupe/results.
+type DedupeLibraryFacet struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// DedupeResultsFacets carries cross-library and cross-media-type group counts for dedupe.html.
+type DedupeResultsFacets struct {
+	Response       DedupeResultsResponse
+	Libraries      []DedupeLibraryFacet
+	TotalAllGroups int
+	TypeCounts     map[string]int
+}
 
 // GetDedupeResults queries persisted duplicate items and groups them by group_key.
 func (s *Service) GetDedupeResults(ctx context.Context, filter DedupeFilter) (DedupeResultsResponse, error) {
+	facets, err := s.GetDedupeResultsWithFacets(ctx, filter)
+	if err != nil {
+		return DedupeResultsResponse{}, err
+	}
+	return facets.Response, nil
+}
+
+// GetDedupeResultsWithFacets queries persisted duplicate groups while preserving complete
+// multi-version groups under library/search filters and computing library & media-type counts.
+func (s *Service) GetDedupeResultsWithFacets(ctx context.Context, filter DedupeFilter) (DedupeResultsFacets, error) {
 	limit := clampLimit(filter.Limit, defaultPageLimit, maxPageLimit)
 	offset := filter.Offset
 	if offset < 0 {
 		offset = 0
 	}
 
-	allItems, err := s.store.ListDedupeResults(ctx, filter)
+	// Load all items matching IncludeExempt so cross-library / single-file-match groups
+	// stay intact with all duplicate versions attached.
+	rawItems, err := s.store.ListDedupeResults(ctx, DedupeFilter{
+		IncludeExempt: filter.IncludeExempt,
+	})
 	if err != nil {
-		return DedupeResultsResponse{}, err
+		return DedupeResultsFacets{}, err
 	}
 
-	groups := groupDedupeItems(allItems)
+	allGroups := groupDedupeItems(rawItems)
+	classFilter := strings.TrimSpace(filter.Classification)
+	searchLower := strings.ToLower(strings.TrimSpace(filter.Search))
+
+	baseGroups := make([]DedupeGroup, 0, len(allGroups))
+	for _, g := range allGroups {
+		if classFilter != "" {
+			matchedClass := g.Classification == classFilter
+			if !matchedClass {
+				for _, it := range g.Items {
+					if it.Classification == classFilter {
+						matchedClass = true
+						break
+					}
+				}
+			}
+			if !matchedClass {
+				continue
+			}
+		}
+		if searchLower != "" {
+			matchedSearch := false
+			for _, it := range g.Items {
+				if strings.Contains(strings.ToLower(it.Title), searchLower) ||
+					strings.Contains(strings.ToLower(it.FileName), searchLower) ||
+					strings.Contains(strings.ToLower(it.FilePath), searchLower) {
+					matchedSearch = true
+					break
+				}
+			}
+			if !matchedSearch {
+				continue
+			}
+		}
+		baseGroups = append(baseGroups, g)
+	}
+
+	libCounts := make(map[string]int)
+	for _, g := range baseGroups {
+		seenLibs := make(map[string]struct{}, 2)
+		for _, it := range g.Items {
+			ln := strings.TrimSpace(it.LibraryName)
+			if ln == "" {
+				continue
+			}
+			if _, dup := seenLibs[ln]; dup {
+				continue
+			}
+			seenLibs[ln] = struct{}{}
+			libCounts[ln]++
+		}
+	}
+	libraries := make([]DedupeLibraryFacet, 0, len(libCounts))
+	for name, cnt := range libCounts {
+		libraries = append(libraries, DedupeLibraryFacet{Name: name, Count: cnt})
+	}
+	sort.Slice(libraries, func(i, j int) bool {
+		if libraries[i].Count != libraries[j].Count {
+			return libraries[i].Count > libraries[j].Count
+		}
+		return libraries[i].Name < libraries[j].Name
+	})
+
+	libFilter := strings.TrimSpace(filter.LibraryName)
+	libGroups := make([]DedupeGroup, 0, len(baseGroups))
+	for _, g := range baseGroups {
+		if libFilter == "" {
+			libGroups = append(libGroups, g)
+			continue
+		}
+		matchedLib := false
+		for _, it := range g.Items {
+			if strings.EqualFold(strings.TrimSpace(it.LibraryName), libFilter) {
+				matchedLib = true
+				break
+			}
+		}
+		if matchedLib {
+			libGroups = append(libGroups, g)
+		}
+	}
+
+	typeCounts := map[string]int{
+		"Movie":   0,
+		"Episode": 0,
+	}
+	for _, g := range libGroups {
+		if strings.EqualFold(g.MediaType, "Episode") {
+			typeCounts["Episode"]++
+		} else {
+			typeCounts["Movie"]++
+		}
+	}
+
+	typeFilter := strings.TrimSpace(filter.MediaType)
+	groups := make([]DedupeGroup, 0, len(libGroups))
+	for _, g := range libGroups {
+		if typeFilter != "" && !strings.EqualFold(g.MediaType, typeFilter) {
+			continue
+		}
+		groups = append(groups, g)
+	}
+
 	total := len(groups)
 	if offset >= total {
-		return DedupeResultsResponse{
-			Status: "success",
-			Groups: []DedupeGroup{},
-			Items:  []DedupeItem{},
-			Total:  total,
-			Limit:  limit,
-			Offset: offset,
+		return DedupeResultsFacets{
+			Response: DedupeResultsResponse{
+				Status: "success",
+				Groups: []DedupeGroup{},
+				Items:  []DedupeItem{},
+				Total:  total,
+				Limit:  limit,
+				Offset: offset,
+			},
+			Libraries:      libraries,
+			TotalAllGroups: len(baseGroups),
+			TypeCounts:     typeCounts,
 		}, nil
 	}
 	end := offset + limit
@@ -48,26 +212,415 @@ func (s *Service) GetDedupeResults(ctx context.Context, filter DedupeFilter) (De
 		pagedItems = append(pagedItems, g.Items...)
 	}
 
-	return DedupeResultsResponse{
-		Status: "success",
-		Groups: pagedGroups,
-		Items:  pagedItems,
-		Total:  total,
-		Limit:  limit,
-		Offset: offset,
+	return DedupeResultsFacets{
+		Response: DedupeResultsResponse{
+			Status: "success",
+			Groups: pagedGroups,
+			Items:  pagedItems,
+			Total:  total,
+			Limit:  limit,
+			Offset: offset,
+		},
+		Libraries:      libraries,
+		TotalAllGroups: len(baseGroups),
+		TypeCounts:     typeCounts,
 	}, nil
 }
 
+// StopDedupeScan cancels any in-flight dedupe scan (sync or async), prevents
+// new scans from starting after shutdown, and waits for the active scan to exit
+// cleanly so database handles and temporary directories can close safely.
+func (s *Service) StopDedupeScan() {
+	if s == nil {
+		return
+	}
+	st := &s.dedupeScan
+	st.mu.Lock()
+	st.stopped = true
+	cancel := st.cancelFn
+	done := st.done
+	st.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+// GetDedupeScanStatus returns a concurrency-safe snapshot of the current or latest
+// dedupe scan state, guaranteeing a non-empty message string.
+func (s *Service) GetDedupeScanStatus(ctx context.Context) DedupeScanStatus {
+	st := &s.dedupeScan
+	st.mu.Lock()
+	scanning := st.scanning
+	hasRun := st.hasRun
+	progress := st.progress
+	msg := st.message
+	scannedItems := st.scannedItems
+	groupsFound := st.groupsFound
+	lastErr := st.lastError
+	startedAt := st.startedAt
+	updatedAt := st.updatedAt
+	st.mu.Unlock()
+
+	if progress < 0 {
+		progress = 0
+	} else if progress > 100 {
+		progress = 100
+	}
+
+	if !scanning {
+		if res, err := s.GetDedupeResults(ctx, DedupeFilter{Limit: 1}); err == nil {
+			if !hasRun || lastErr == "" {
+				groupsFound = res.Total
+			}
+		}
+		if !hasRun {
+			progress = 100
+			if strings.TrimSpace(msg) == "" {
+				msg = "准备就绪"
+			}
+		} else if strings.TrimSpace(msg) == "" {
+			if lastErr != "" {
+				msg = "❌ 扫描失败: " + lastErr
+			} else {
+				progress = 100
+				msg = fmt.Sprintf("✅ 扫描完成，共扫描 %d 项，发现 %d 组重复", scannedItems, groupsFound)
+			}
+		}
+	} else if strings.TrimSpace(msg) == "" {
+		msg = "正在执行智能全库扫描..."
+	}
+
+	startedStr := ""
+	if !startedAt.IsZero() {
+		startedStr = formatSQLiteTime(startedAt)
+	}
+	updatedStr := ""
+	if !updatedAt.IsZero() {
+		updatedStr = formatSQLiteTime(updatedAt)
+	}
+
+	return DedupeScanStatus{
+		IsScanning:   scanning,
+		Progress:     progress,
+		Message:      msg,
+		ScannedItems: scannedItems,
+		GroupsFound:  groupsFound,
+		LastError:    lastErr,
+		StartedAt:    startedStr,
+		UpdatedAt:    updatedStr,
+		DryRun:       s.dryRun,
+	}
+}
+
+func (s *Service) updateDedupeScanProgress(progress, scannedItems, groupsFound int, message string) {
+	if progress < 0 {
+		progress = 0
+	} else if progress > 99 {
+		progress = 99
+	}
+	now := s.nowFn().UTC()
+	st := &s.dedupeScan
+	st.mu.Lock()
+	st.progress = progress
+	st.scannedItems = scannedItems
+	if groupsFound >= 0 {
+		st.groupsFound = groupsFound
+	}
+	if strings.TrimSpace(message) != "" {
+		st.message = message
+	}
+	st.updatedAt = now
+	st.mu.Unlock()
+}
+
+func (s *Service) finishDedupeScanState(scannedItems, groupsFound int, scanErr error) {
+	now := s.nowFn().UTC()
+	st := &s.dedupeScan
+	st.mu.Lock()
+	st.scanning = false
+	st.cancelFn = nil
+	done := st.done
+	st.done = nil
+	st.scannedItems = scannedItems
+	st.groupsFound = groupsFound
+	st.updatedAt = now
+	if scanErr != nil {
+		safeErr := sanitizeDedupeScanError(scanErr)
+		st.lastError = safeErr
+		st.message = "❌ 扫描失败: " + safeErr
+	} else {
+		st.progress = 100
+		st.lastError = ""
+		st.message = fmt.Sprintf("✅ 扫描完成，共扫描 %d 项，发现 %d 组重复", scannedItems, groupsFound)
+	}
+	s.dedupeScanActive.Store(false)
+	if done != nil {
+		close(done)
+	}
+	st.mu.Unlock()
+}
+
+type dedupeScoringPolicy struct {
+	strategy      string
+	hasCustom     bool
+	weightRes     int
+	weightCodec   int
+	weightHDR     int
+	weightChiSub  int
+	weightASSSub  int
+}
+
+func buildDedupeScoringPolicy(req DedupeScanRequest) dedupeScoringPolicy {
+	strat := strings.ToLower(strings.TrimSpace(req.Strategy))
+	p := dedupeScoringPolicy{
+		strategy:     strat,
+		weightRes:    40,
+		weightCodec:  5,
+		weightHDR:    15,
+		weightChiSub: 15,
+		weightASSSub: 25,
+	}
+	if len(req.CustomWeights) > 0 {
+		p.hasCustom = true
+		if v, ok := req.CustomWeights["res"]; ok {
+			p.weightRes = clampRange(v, 0, 100)
+		}
+		if v, ok := req.CustomWeights["codec"]; ok {
+			p.weightCodec = clampRange(v, 0, 100)
+		}
+		if v, ok := req.CustomWeights["hdr"]; ok {
+			p.weightHDR = clampRange(v, 0, 100)
+		}
+		if v, ok := req.CustomWeights["sub"]; ok {
+			clamped := clampRange(v, 0, 100)
+			p.weightASSSub = clamped
+			p.weightChiSub = clampRange(clamped-10, 0, 100)
+		}
+		if v, ok := req.CustomWeights["chi"]; ok {
+			p.weightChiSub = clampRange(v, 0, 100)
+		}
+		if v, ok := req.CustomWeights["ass"]; ok {
+			p.weightASSSub = clampRange(v, 0, 100)
+		}
+	}
+	return p
+}
+
+func (p dedupeScoringPolicy) isCustomOrNonDefault() bool {
+	if p.strategy == "custom" || p.hasCustom {
+		return true
+	}
+	return p.strategy == "subs" || p.strategy == "size"
+}
+
+func (p dedupeScoringPolicy) scoreItem(di DedupeItem) int {
+	if !p.isCustomOrNonDefault() {
+		return di.Score
+	}
+	tier := itemResolutionTier(di.Resolution, di.FilePath, di.Title)
+	if tier <= 0 {
+		tier = 1
+	}
+	vcodec := strings.ToLower(strings.TrimSpace(di.VideoCodec))
+	acodec := strings.ToLower(strings.TrimSpace(di.AudioCodec))
+	mbps := 0
+	if di.Bitrate > 0 {
+		mbps = clampRange(int(di.Bitrate/1_000_000), 0, 40)
+	}
+
+	if p.strategy == "custom" || p.hasCustom {
+		resScore := (p.weightRes * tier) / 4
+		if mbps > 0 && p.weightRes > 0 {
+			resScore += (mbps * p.weightRes) / 80
+		}
+		codecScore := 0
+		switch vcodec {
+		case "av1":
+			codecScore = p.weightCodec
+		case "hevc", "h265":
+			codecScore = (p.weightCodec * 9) / 10
+		case "h264", "avc":
+			codecScore = (p.weightCodec * 4) / 10
+		}
+		hdrScore := 0
+		if di.HasDoVi {
+			hdrScore = p.weightHDR
+		} else if di.HasHDR {
+			hdrScore = (p.weightHDR * 7) / 10
+		}
+		subScore := 0
+		if di.HasChiSub {
+			subScore += p.weightChiSub
+		}
+		if di.HasASSSub {
+			subScore += p.weightASSSub
+		}
+		return clampRange(resScore+codecScore+hdrScore+subScore, 0, 500)
+	}
+
+	switch p.strategy {
+	case "subs":
+		score := tier * 18
+		switch vcodec {
+		case "av1", "hevc", "h265":
+			score += 12
+		case "h264", "avc":
+			score += 6
+		}
+		switch acodec {
+		case "truehd", "dts-hd", "atmos", "mlp":
+			score += 8
+		case "eac3", "dts", "flac":
+			score += 5
+		}
+		if di.HasDoVi {
+			score += 10
+		} else if di.HasHDR {
+			score += 6
+		}
+		if di.HasChiSub {
+			score += 45
+		}
+		if di.HasASSSub {
+			score += 65
+		}
+		score += clampRange(mbps/2, 0, 10)
+		return clampRange(score, 0, 500)
+
+	case "size":
+		score := tier*15 + 80
+		switch vcodec {
+		case "av1":
+			score += 38
+		case "hevc", "h265":
+			score += 30
+		case "h264", "avc":
+			score += 6
+		}
+		if di.HasChiSub {
+			score += 8
+		}
+		if di.HasASSSub {
+			score += 6
+		}
+		if di.SizeBytes > 0 {
+			sizeGiB := int(di.SizeBytes / (1024 * 1024 * 1024))
+			penalty := clampRange(sizeGiB*4, 0, 100)
+			score -= penalty
+		}
+		return clampRange(score, 0, 500)
+
+	default:
+		return di.Score
+	}
+}
+
+func cloneDedupeScanRequest(req DedupeScanRequest) DedupeScanRequest {
+	cp := req
+	if len(req.LibraryIDs) > 0 {
+		cp.LibraryIDs = append([]string(nil), req.LibraryIDs...)
+	}
+	if len(req.ExcludedLibraries) > 0 {
+		cp.ExcludedLibraries = append([]string(nil), req.ExcludedLibraries...)
+	}
+	if len(req.CustomWeights) > 0 {
+		cp.CustomWeights = make(map[string]int, len(req.CustomWeights))
+		for k, v := range req.CustomWeights {
+			cp.CustomWeights[k] = v
+		}
+	}
+	return cp
+}
+
 // ScanDedupe scans Emby items, detects duplicates, scores quality, and classifies them
-// strictly according to 115 media library iron rules.
+// strictly according to 115 media library iron rules. When req.Async is true, it
+// atomically claims the single-flight scan lock, launches the scan in a managed
+// background goroutine, and returns immediately with IsScanning=true.
 func (s *Service) ScanDedupe(ctx context.Context, req DedupeScanRequest) (DedupeScanResult, error) {
 	if s.emby == nil || !s.emby.Configured() {
 		return DedupeScanResult{}, fmt.Errorf("%w: emby client is required for dedupe scan", ErrDependencyNotConfigured)
 	}
-	if !s.dedupeScanActive.CompareAndSwap(false, true) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	now := s.nowFn().UTC()
+	scanID := fmt.Sprintf("dedupe-%d", now.UnixNano())
+
+	st := &s.dedupeScan
+	st.mu.Lock()
+	if st.stopped {
+		st.mu.Unlock()
+		return DedupeScanResult{}, context.Canceled
+	}
+	if st.scanning {
+		st.mu.Unlock()
 		return DedupeScanResult{}, ErrScanInProgress
 	}
-	defer s.dedupeScanActive.Store(false)
+	done := make(chan struct{})
+	var (
+		scanCtx context.Context
+		cancel  context.CancelFunc
+	)
+	if req.Async {
+		scanCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), dedupeAsyncScanTimeout)
+	} else {
+		scanCtx, cancel = context.WithCancel(ctx)
+	}
+	st.scanning = true
+	st.hasRun = true
+	st.scanID = scanID
+	st.progress = 1
+	st.message = "正在启动智能全库扫描..."
+	st.scannedItems = 0
+	st.groupsFound = 0
+	st.lastError = ""
+	st.startedAt = now
+	st.updatedAt = now
+	st.cancelFn = cancel
+	st.done = done
+	s.dedupeScanActive.Store(true)
+	st.mu.Unlock()
+
+	lifecycleCtx := s.autoRescanBaseContext()
+	if req.Async {
+		reqCopy := cloneDedupeScanRequest(req)
+		reqCopy.Async = false
+		go func() {
+			defer cancel()
+			if lifecycleCtx.Done() != nil {
+				stopAfter := context.AfterFunc(lifecycleCtx, cancel)
+				defer stopAfter()
+			}
+			_, _ = s.executeLockedDedupeScan(scanCtx, scanID, reqCopy)
+		}()
+
+		return DedupeScanResult{
+			Success:    true,
+			Status:     "success",
+			IsScanning: true,
+			Msg:        "智能全库扫描已启动",
+			ScanID:     scanID,
+		}, nil
+	}
+
+	defer cancel()
+	if lifecycleCtx.Done() != nil {
+		stopAfter := context.AfterFunc(lifecycleCtx, cancel)
+		defer stopAfter()
+	}
+	return s.executeLockedDedupeScan(scanCtx, scanID, req)
+}
+
+func (s *Service) executeLockedDedupeScan(ctx context.Context, scanID string, req DedupeScanRequest) (res DedupeScanResult, retErr error) {
+	totalScanned := 0
+	activeGroupCount := 0
+	defer func() {
+		s.finishDedupeScanState(totalScanned, activeGroupCount, retErr)
+	}()
 
 	includeTypes := []string{"Movie", "Episode"}
 	if mt := strings.TrimSpace(req.MediaType); mt != "" {
@@ -81,65 +634,217 @@ func (s *Service) ScanDedupe(ctx context.Context, req DedupeScanRequest) (Dedupe
 		}
 	}
 
-	whitelist, err := s.store.ListDedupeWhitelist(ctx)
-	if err != nil {
-		return DedupeScanResult{}, err
+	s.updateDedupeScanProgress(5, 0, 0, "正在读取媒体库列表...")
+
+	// Build case-insensitive excluded library set matching both IDs and Names.
+	excludedSet := make(map[string]struct{}, len(req.ExcludedLibraries)*2)
+	for _, raw := range req.ExcludedLibraries {
+		if norm := strings.ToLower(strings.TrimSpace(raw)); norm != "" {
+			excludedSet[norm] = struct{}{}
+		}
 	}
 
-	scanID := fmt.Sprintf("dedupe-%d", s.nowFn().UTC().UnixNano())
+	folders, foldersErr := s.emby.GetVirtualFolders(ctx)
+	if foldersErr == nil && len(folders) > 0 {
+		for _, vf := range folders {
+			lowID := strings.ToLower(strings.TrimSpace(vf.ID))
+			lowName := strings.ToLower(strings.TrimSpace(vf.Name))
+			_, idHit := excludedSet[lowID]
+			_, nameHit := excludedSet[lowName]
+			if idHit || nameHit {
+				if lowID != "" {
+					excludedSet[lowID] = struct{}{}
+				}
+				if lowName != "" {
+					excludedSet[lowName] = struct{}{}
+				}
+			}
+		}
+	}
+
+	policy := buildDedupeScoringPolicy(req)
 	grouped := make(map[string][]DedupeItem)
-	totalScanned := 0
+	seenItemIDs := make(map[string]struct{})
 
-	// Full-library scan: iterate virtual folders and page each library with
-	// Limit/StartIndex, converting every page into compact DedupeItems
-	// immediately so raw Emby payloads (heavy MediaStreams/MediaSources) are
-	// never accumulated for the whole library (see emby_paging.go).
-	scanErr := s.scanEmbyLibraries(ctx, nil, req.LibraryIDs, includeTypes, func(_ EmbyLibrary, q EmbyItemQuery) error {
-		return s.forEachEmbyItemPage(ctx, q, func(page []EmbyMediaItem) error {
-			for i := range page {
-				it := page[i]
-				if len(libFilter) > 0 {
-					if _, ok := libFilter[it.LibraryID]; !ok {
-						continue
-					}
+	isItemExcluded := func(it EmbyMediaItem, lib EmbyLibrary) bool {
+		if len(excludedSet) == 0 {
+			return false
+		}
+		for _, candidate := range []string{it.LibraryID, it.LibraryName, lib.ID, lib.Name} {
+			if low := strings.ToLower(strings.TrimSpace(candidate)); low != "" {
+				if _, skip := excludedSet[low]; skip {
+					return true
 				}
-				if strings.EqualFold(it.Type, "Series") {
+			}
+		}
+		return false
+	}
+
+	addItem := func(groupKey string, di DedupeItem) {
+		if idKey := strings.TrimSpace(di.ItemID); idKey != "" {
+			if _, dup := seenItemIDs[idKey]; dup {
+				return
+			}
+			seenItemIDs[idKey] = struct{}{}
+		}
+		grouped[groupKey] = append(grouped[groupKey], di)
+		totalScanned++
+	}
+
+	consumePage := func(lib EmbyLibrary, page []EmbyMediaItem) {
+		for i := range page {
+			it := page[i]
+			if it.LibraryID == "" {
+				it.LibraryID = lib.ID
+			}
+			if it.LibraryName == "" {
+				it.LibraryName = lib.Name
+			}
+			if len(libFilter) > 0 {
+				if _, ok := libFilter[it.LibraryID]; !ok {
 					continue
 				}
+			}
+			if isItemExcluded(it, lib) {
+				continue
+			}
+			if strings.EqualFold(it.Type, "Series") {
+				continue
+			}
 
-				groupKey := buildDedupeGroupKey(it)
-				if groupKey == "" {
+			groupKey := buildDedupeGroupKey(it)
+			if groupKey == "" {
+				continue
+			}
+
+			sources := it.MediaSources
+			if len(sources) <= 1 {
+				var srcPtr *EmbyMediaSource
+				if len(sources) == 1 {
+					srcPtr = &sources[0]
+				}
+				di := buildDedupeItem(scanID, groupKey, it, srcPtr)
+				di.Score = policy.scoreItem(di)
+				addItem(groupKey, di)
+			} else {
+				for idx := range sources {
+					src := sources[idx]
+					di := buildDedupeItem(scanID, groupKey, it, &src)
+					di.Score = policy.scoreItem(di)
+					if src.ID != "" {
+						di.ItemID = it.ID + "#" + src.ID
+					} else {
+						di.ItemID = fmt.Sprintf("%s#src%d", it.ID, idx)
+					}
+					addItem(groupKey, di)
+				}
+			}
+		}
+	}
+
+	// Full-library scan: iterate included virtual folders and page each library with
+	// Limit/StartIndex, converting every page into compact DedupeItems immediately.
+	var scanErr error
+	runGlobalFallback := func() error {
+		pagesDone := 0
+		s.updateDedupeScanProgress(10, 0, 0, "正在扫描媒体库条目...")
+		return s.forEachEmbyItemPage(ctx, EmbyItemQuery{
+			IncludeTypes: includeTypes,
+			Recursive:    true,
+		}, func(page []EmbyMediaItem) error {
+			consumePage(EmbyLibrary{}, page)
+			pagesDone++
+			pct := clampRange(10+pagesDone*8, 10, 80)
+			s.updateDedupeScanProgress(pct, totalScanned, -1, fmt.Sprintf("正在扫描媒体库条目，已读取 %d 项...", totalScanned))
+			return nil
+		})
+	}
+	if foldersErr != nil || len(folders) == 0 {
+		scanErr = runGlobalFallback()
+	} else {
+		candidateLibs := make([]EmbyLibrary, 0, len(folders))
+		for _, lib := range folders {
+			libID := strings.TrimSpace(lib.ID)
+			libName := strings.TrimSpace(lib.Name)
+			if len(libFilter) > 0 {
+				if _, ok := libFilter[libID]; !ok {
 					continue
 				}
+			}
+			if libName != "" {
+				if _, skip := excludedSet[strings.ToLower(libName)]; skip {
+					continue
+				}
+			}
+			if libID != "" {
+				if _, skip := excludedSet[strings.ToLower(libID)]; skip {
+					continue
+				}
+			}
+			candidateLibs = append(candidateLibs, lib)
+		}
 
-				sources := it.MediaSources
-				if len(sources) <= 1 {
-					var srcPtr *EmbyMediaSource
-					if len(sources) == 1 {
-						srcPtr = &sources[0]
+		if len(candidateLibs) > 0 {
+			includedLibs := make([]EmbyLibrary, 0, len(candidateLibs))
+			for _, lib := range candidateLibs {
+				if strings.TrimSpace(lib.ID) != "" {
+					includedLibs = append(includedLibs, lib)
+				}
+			}
+			if len(includedLibs) == 0 {
+				// All non-excluded virtual folders lack an ID: perform a single
+				// global fallback scan filtered by LibraryName inside consumePage.
+				scanErr = runGlobalFallback()
+			} else {
+				totalLibs := len(includedLibs)
+				for libIdx, lib := range includedLibs {
+					basePct := 5 + (libIdx*75)/totalLibs
+					nextPct := 5 + ((libIdx+1)*75)/totalLibs
+					libLabel := fallbackString(lib.Name, lib.ID)
+					s.updateDedupeScanProgress(
+						basePct,
+						totalScanned,
+						-1,
+						fmt.Sprintf("正在扫描媒体库 %s (%d/%d)，已读取 %d 项...", libLabel, libIdx+1, totalLibs, totalScanned),
+					)
+					pagesInLib := 0
+					q := EmbyItemQuery{
+						ParentID:     strings.TrimSpace(lib.ID),
+						IncludeTypes: includeTypes,
+						Recursive:    true,
 					}
-					di := buildDedupeItem(scanID, groupKey, it, srcPtr)
-					grouped[groupKey] = append(grouped[groupKey], di)
-					totalScanned++
-				} else {
-					for idx := range sources {
-						src := sources[idx]
-						di := buildDedupeItem(scanID, groupKey, it, &src)
-						if src.ID != "" {
-							di.ItemID = it.ID + "#" + src.ID
-						} else {
-							di.ItemID = fmt.Sprintf("%s#src%d", it.ID, idx)
+					if err := s.forEachEmbyItemPage(ctx, q, func(page []EmbyMediaItem) error {
+						consumePage(lib, page)
+						pagesInLib++
+						pct := basePct + pagesInLib*2
+						if pct >= nextPct {
+							pct = nextPct - 1
 						}
-						grouped[groupKey] = append(grouped[groupKey], di)
-						totalScanned++
+						if pct < basePct {
+							pct = basePct
+						}
+						s.updateDedupeScanProgress(
+							pct,
+							totalScanned,
+							-1,
+							fmt.Sprintf("正在扫描媒体库 %s (%d/%d)，已读取 %d 项...", libLabel, libIdx+1, totalLibs, totalScanned),
+						)
+						return nil
+					}); err != nil {
+						scanErr = err
+						break
 					}
 				}
 			}
-			return nil
-		})
-	})
+		}
+	}
 	if scanErr != nil {
 		return DedupeScanResult{}, fmt.Errorf("list emby items for dedupe: %w", scanErr)
+	}
+
+	whitelist, err := s.store.ListDedupeWhitelist(ctx)
+	if err != nil {
+		return DedupeScanResult{}, err
 	}
 
 	var allPersisted []DedupeItem
@@ -154,10 +859,19 @@ func (s *Service) ScanDedupe(ctx context.Context, req DedupeScanRequest) (Dedupe
 	}
 	sort.Strings(keys)
 
-	for _, gk := range keys {
+	totalCandidateGroups := len(keys)
+	s.updateDedupeScanProgress(82, totalScanned, 0, fmt.Sprintf("正在分析重复媒体组 (0/%d)...", totalCandidateGroups))
+
+	for idx, gk := range keys {
+		if err := ctx.Err(); err != nil {
+			return DedupeScanResult{}, err
+		}
 		members := grouped[gk]
 		_, isExempt := whitelist[gk]
-		classified, groupClass := s.classifyDedupeGroup(ctx, members, isExempt, req.Check115Cloud)
+		classified, groupClass := s.classifyDedupeGroupWithPolicy(ctx, members, isExempt, req.Check115Cloud, policy)
+		if !isExempt {
+			activeGroupCount++
+		}
 
 		switch groupClass {
 		case DedupeClassSameDirDualVersion:
@@ -184,14 +898,47 @@ func (s *Service) ScanDedupe(ctx context.Context, req DedupeScanRequest) (Dedupe
 			IsExempt:       isExempt,
 			Items:          classified,
 		})
+
+		if totalCandidateGroups > 0 && ((idx+1)%10 == 0 || idx+1 == totalCandidateGroups) {
+			pct := 82 + ((idx+1)*10)/totalCandidateGroups
+			s.updateDedupeScanProgress(pct, totalScanned, activeGroupCount, fmt.Sprintf("正在分析重复媒体组 (%d/%d)...", idx+1, totalCandidateGroups))
+		}
 	}
+
+	s.updateDedupeScanProgress(95, totalScanned, activeGroupCount, fmt.Sprintf("正在保存 %d 组去重分析结果...", activeGroupCount))
 
 	if err := s.store.ReplaceDedupeResults(ctx, allPersisted); err != nil {
 		return DedupeScanResult{}, err
 	}
 
+	if latestWhitelist, wlErr := s.store.ListDedupeWhitelist(ctx); wlErr == nil {
+		activeGroupCount = 0
+		for gi := range resultGroups {
+			_, isExempt := latestWhitelist[resultGroups[gi].GroupKey]
+			resultGroups[gi].IsExempt = isExempt
+			for ii := range resultGroups[gi].Items {
+				if isExempt {
+					resultGroups[gi].Items[ii].IsExempt = true
+					resultGroups[gi].Items[ii].IsRecommendedDel = false
+				} else {
+					resultGroups[gi].Items[ii].IsExempt = false
+					if isRecommendedDelActionHint(resultGroups[gi].Items[ii].ActionHint) {
+						resultGroups[gi].Items[ii].IsRecommendedDel = true
+					}
+				}
+			}
+			if !isExempt {
+				activeGroupCount++
+			}
+		}
+	}
+
+	doneMsg := fmt.Sprintf("✅ 扫描完成，共扫描 %d 项，发现 %d 组重复", totalScanned, activeGroupCount)
 	return DedupeScanResult{
+		Success:             true,
 		Status:              "success",
+		IsScanning:          false,
+		Msg:                 doneMsg,
 		ScanID:              scanID,
 		TotalItemsScanned:   totalScanned,
 		DuplicateGroups:     len(resultGroups),
@@ -205,6 +952,10 @@ func (s *Service) ScanDedupe(ctx context.Context, req DedupeScanRequest) (Dedupe
 }
 
 func (s *Service) classifyDedupeGroup(ctx context.Context, members []DedupeItem, isExempt bool, check115Cloud bool) ([]DedupeItem, string) {
+	return s.classifyDedupeGroupWithPolicy(ctx, members, isExempt, check115Cloud, dedupeScoringPolicy{})
+}
+
+func (s *Service) classifyDedupeGroupWithPolicy(ctx context.Context, members []DedupeItem, isExempt bool, check115Cloud bool, policy dedupeScoringPolicy) ([]DedupeItem, string) {
 	// Sort highest quality score first, preferring 115 .strm on tie so cloud copy is kept.
 	sort.SliceStable(members, func(i, j int) bool {
 		if members[i].Score != members[j].Score {
@@ -359,6 +1110,9 @@ func (s *Service) classifyDedupeGroup(ctx context.Context, members []DedupeItem,
 					HasASSSub:      m.HasASSSub,
 				}
 				ScoreMovieWashCandidate(&cand, nil)
+				if policy.isCustomOrNonDefault() && !cand.HardGateRejected {
+					cand.Score = policy.scoreItem(m)
+				}
 				candidates[i] = cand
 			}
 

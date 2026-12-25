@@ -371,14 +371,21 @@ type DedupeResultsResponse struct {
 
 // DedupeScanRequest configures POST /api/dedupe/scan.
 type DedupeScanRequest struct {
-	LibraryIDs    []string `json:"library_ids,omitempty"`
-	MediaType     string   `json:"media_type,omitempty"` // Movie, Episode, or empty for both
-	Check115Cloud bool     `json:"check_115_cloud,omitempty"`
+	LibraryIDs        []string       `json:"library_ids,omitempty"`
+	ExcludedLibraries []string       `json:"excluded_libraries,omitempty"`
+	MediaType         string         `json:"media_type,omitempty"` // Movie, Episode, or empty for both
+	Check115Cloud     bool           `json:"check_115_cloud,omitempty"`
+	Async             bool           `json:"async,omitempty"`
+	Strategy          string         `json:"strategy,omitempty"`
+	CustomWeights     map[string]int `json:"custom_weights,omitempty"`
 }
 
-// DedupeScanResult summarizes a completed duplicate scan.
+// DedupeScanResult summarizes a completed or asynchronously started duplicate scan.
 type DedupeScanResult struct {
+	Success             bool          `json:"success"`
 	Status              string        `json:"status"`
+	IsScanning          bool          `json:"is_scanning,omitempty"`
+	Msg                 string        `json:"msg,omitempty"`
 	ScanID              string        `json:"scan_id"`
 	TotalItemsScanned   int           `json:"total_items_scanned"`
 	DuplicateGroups     int           `json:"duplicate_groups"`
@@ -388,6 +395,26 @@ type DedupeScanResult struct {
 	CleanableLocalCount int           `json:"cleanable_local_count"`
 	NeedUpload115Count  int           `json:"need_upload_115_count"`
 	Groups              []DedupeGroup `json:"groups"`
+}
+
+// DedupeScanStatus reports live or most-recent dedupe scan state for GET /api/dedupe/status.
+type DedupeScanStatus struct {
+	IsScanning   bool   `json:"is_scanning"`
+	Progress     int    `json:"progress"`
+	Message      string `json:"message"`
+	ScannedItems int    `json:"scanned_items"`
+	GroupsFound  int    `json:"groups_found"`
+	LastError    string `json:"last_error"`
+	StartedAt    string `json:"started_at"`
+	UpdatedAt    string `json:"updated_at"`
+	DryRun       bool   `json:"dry_run"`
+}
+
+// DedupeWhitelistEntry represents an exempted duplicate group stored in dedupe_whitelist.
+type DedupeWhitelistEntry struct {
+	GroupKey  string `json:"group_key"`
+	Title     string `json:"title"`
+	CreatedAt string `json:"created_at"`
 }
 
 // DedupePlanAction describes a single planned remediation action obeying 115 iron rules.

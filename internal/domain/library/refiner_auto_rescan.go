@@ -72,6 +72,10 @@ func (s *Service) StartRefinerAutoRescan(ctx context.Context) {
 	}
 	ar.mu.Unlock()
 
+	s.dedupeScan.mu.Lock()
+	s.dedupeScan.stopped = false
+	s.dedupeScan.mu.Unlock()
+
 	if stopWatch != nil {
 		go func() {
 			select {
@@ -109,6 +113,7 @@ func (s *Service) StopRefinerAutoRescan() {
 	}
 	ar.mu.Unlock()
 	ar.wg.Wait()
+	s.StopDedupeScan()
 }
 
 func (s *Service) cancelPendingAutoRescan() {
