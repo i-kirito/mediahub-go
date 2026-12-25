@@ -1426,10 +1426,16 @@ func (a *EmbyLibraryAdapter) GetVirtualFolders(ctx context.Context) ([]library.E
 			lib.IsAdult = al.IsAdult
 			lib.IsCloudLibrary = al.IsCloudLibrary || al.HasCloudMounts
 			lib.CloudImportPolicy = strings.TrimSpace(al.CloudImportPolicy)
+			if al.ItemCount > 0 {
+				lib.ItemCount = al.ItemCount
+			}
 		} else if al, ok := adminByName[strings.ToLower(strings.TrimSpace(vf.Name))]; ok {
 			lib.IsAdult = al.IsAdult
 			lib.IsCloudLibrary = al.IsCloudLibrary || al.HasCloudMounts
 			lib.CloudImportPolicy = strings.TrimSpace(al.CloudImportPolicy)
+			if al.ItemCount > 0 {
+				lib.ItemCount = al.ItemCount
+			}
 		}
 		out = append(out, lib)
 	}

@@ -57,11 +57,40 @@ func (s *Service) handleDedupeLibraries(w http.ResponseWriter, r *http.Request) 
 	libs := []map[string]any{}
 	if s.emby != nil && s.emby.Configured() {
 		if vfs, err := s.emby.GetVirtualFolders(r.Context()); err == nil {
+			pagedClient, hasPaged := s.emby.(EmbyPagedClient)
+			totalCountCtx, totalCancel := context.WithTimeout(r.Context(), 6*time.Second)
+			defer totalCancel()
 			for _, vf := range vfs {
+				itemCount := vf.ItemCount
+				if itemCount < 0 {
+					itemCount = 0
+				}
+				if itemCount == 0 && strings.TrimSpace(vf.ID) != "" && totalCountCtx.Err() == nil {
+					countCtx, cancel := context.WithTimeout(totalCountCtx, 2*time.Second)
+					q := EmbyItemQuery{
+						ParentID:     vf.ID,
+						IncludeTypes: []string{"Movie", "Episode"},
+						Recursive:    true,
+						Limit:        1,
+					}
+					if hasPaged {
+						if items, total, cErr := pagedClient.ListItemsPage(countCtx, q); cErr == nil {
+							if total > 0 {
+								itemCount = total
+							} else if len(items) > 0 {
+								itemCount = len(items)
+							}
+						}
+					} else if items, cErr := s.emby.ListItems(countCtx, q); cErr == nil {
+						itemCount = len(items)
+					}
+					cancel()
+				}
 				libs = append(libs, map[string]any{
 					"id":              vf.ID,
 					"name":            vf.Name,
 					"collection_type": vf.CollectionType,
+					"item_count":      itemCount,
 				})
 			}
 		}
@@ -74,40 +103,26 @@ func (s *Service) handleDedupeLibraries(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Service) handleDedupeStatus(w http.ResponseWriter, r *http.Request) {
-	groupsCount := 0
-	if res, err := s.GetDedupeResults(r.Context(), DedupeFilter{Limit: 1}); err == nil {
-		groupsCount = res.Total
-	}
+	st := s.GetDedupeScanStatus(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"status":  "success",
-		"data": map[string]any{
-			"is_scanning":  s.dedupeScanActive.Load(),
-			"progress":     100,
-			"groups_found": groupsCount,
-			"dry_run":      s.dryRun,
-		},
+		"data":    st,
 	})
 }
 
 func (s *Service) handleDedupeWhitelist(w http.ResponseWriter, r *http.Request) {
-	items := []map[string]any{}
-	if s.dbReader != nil {
-		_ = s.ensureDedupeCompatSchema(r.Context())
-		rows, err := s.dbReader.QueryContext(r.Context(), `SELECT group_key, COALESCE(title, ''), COALESCE(created_at, '') FROM dedupe_whitelist ORDER BY created_at DESC`)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var gk, title, createdAt string
-				if rows.Scan(&gk, &title, &createdAt) == nil {
-					items = append(items, map[string]any{
-						"group_key":  gk,
-						"title":      title,
-						"created_at": createdAt,
-					})
-				}
-			}
-		}
+	entries, err := s.store.ListDedupeWhitelistEntries(r.Context())
+	if err != nil {
+		entries = []DedupeWhitelistEntry{}
+	}
+	items := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		items = append(items, map[string]any{
+			"group_key":  e.GroupKey,
+			"title":      e.Title,
+			"created_at": e.CreatedAt,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
@@ -118,33 +133,49 @@ func (s *Service) handleDedupeWhitelist(w http.ResponseWriter, r *http.Request) 
 
 func (s *Service) handleDedupeIgnore(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		Items []struct {
+			GroupKey string `json:"group_key"`
+			Title    string `json:"title"`
+		} `json:"items"`
 		GroupKey  string   `json:"group_key"`
 		Title     string   `json:"title"`
 		GroupKeys []string `json:"group_keys"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeRequiredJSON(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "status": "error", "msg": "请求参数格式错误"})
 		return
 	}
-	keys := body.GroupKeys
-	if gk := strings.TrimSpace(body.GroupKey); gk != "" {
-		keys = append(keys, gk)
+
+	entries := make([]DedupeWhitelistEntry, 0, len(body.Items)+len(body.GroupKeys)+1)
+	for _, it := range body.Items {
+		if gk := strings.TrimSpace(it.GroupKey); gk != "" {
+			entries = append(entries, DedupeWhitelistEntry{
+				GroupKey: gk,
+				Title:    strings.TrimSpace(fallbackString(it.Title, body.Title)),
+			})
+		}
 	}
-	if len(keys) == 0 {
+	for _, k := range body.GroupKeys {
+		if gk := strings.TrimSpace(k); gk != "" {
+			entries = append(entries, DedupeWhitelistEntry{
+				GroupKey: gk,
+				Title:    strings.TrimSpace(body.Title),
+			})
+		}
+	}
+	if gk := strings.TrimSpace(body.GroupKey); gk != "" {
+		entries = append(entries, DedupeWhitelistEntry{
+			GroupKey: gk,
+			Title:    strings.TrimSpace(body.Title),
+		})
+	}
+	if len(entries) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "status": "error", "msg": "缺少 group_key 参数"})
 		return
 	}
-	if s.dbWriter != nil {
-		_ = s.ensureDedupeCompatSchema(r.Context())
-		nowStr := s.nowFn().UTC().Format(time.RFC3339)
-		for _, k := range keys {
-			k = strings.TrimSpace(k)
-			if k == "" {
-				continue
-			}
-			_, _ = s.dbWriter.ExecContext(r.Context(), `INSERT OR REPLACE INTO dedupe_whitelist (group_key, title, created_at) VALUES (?, ?, ?)`, k, strings.TrimSpace(body.Title), nowStr)
-			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM dedupe_results WHERE group_key = ?`, k)
-		}
+	if err := s.store.AddDedupeWhitelist(r.Context(), entries); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "status": "error", "msg": "保存白名单失败"})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
@@ -155,15 +186,37 @@ func (s *Service) handleDedupeIgnore(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleDedupeWhitelistRemove(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		GroupKey string `json:"group_key"`
+		GroupKey  string   `json:"group_key"`
+		GroupKeys []string `json:"group_keys"`
+		Items     []struct {
+			GroupKey string `json:"group_key"`
+		} `json:"items"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.GroupKey) == "" {
+	if err := decodeRequiredJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "status": "error", "msg": "请求参数格式错误"})
+		return
+	}
+	keys := make([]string, 0, len(body.GroupKeys)+len(body.Items)+1)
+	if gk := strings.TrimSpace(body.GroupKey); gk != "" {
+		keys = append(keys, gk)
+	}
+	for _, k := range body.GroupKeys {
+		if gk := strings.TrimSpace(k); gk != "" {
+			keys = append(keys, gk)
+		}
+	}
+	for _, it := range body.Items {
+		if gk := strings.TrimSpace(it.GroupKey); gk != "" {
+			keys = append(keys, gk)
+		}
+	}
+	if len(keys) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "status": "error", "msg": "缺少 group_key 参数"})
 		return
 	}
-	if s.dbWriter != nil {
-		_ = s.ensureDedupeCompatSchema(r.Context())
-		_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM dedupe_whitelist WHERE group_key = ?`, strings.TrimSpace(body.GroupKey))
+	if err := s.store.RemoveDedupeWhitelist(r.Context(), keys); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "status": "error", "msg": "移出白名单失败"})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,

@@ -11,6 +11,7 @@ type EmbyLibrary struct {
 	IsAdult           bool     `json:"is_adult,omitempty"`
 	IsCloudLibrary    bool     `json:"is_cloud_library,omitempty"`
 	CloudImportPolicy string   `json:"cloud_import_policy,omitempty"`
+	ItemCount         int      `json:"item_count,omitempty"`
 }
 
 // EmbyItemQuery filters items queried from Emby.

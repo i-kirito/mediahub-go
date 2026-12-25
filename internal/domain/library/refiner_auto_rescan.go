@@ -109,6 +109,7 @@ func (s *Service) StopRefinerAutoRescan() {
 	}
 	ar.mu.Unlock()
 	ar.wg.Wait()
+	s.StopDedupeScan()
 }
 
 func (s *Service) cancelPendingAutoRescan() {

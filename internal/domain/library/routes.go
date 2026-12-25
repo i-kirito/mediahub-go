@@ -226,17 +226,18 @@ func (s *Service) handleDedupeResults(w http.ResponseWriter, r *http.Request) {
 	f := DedupeFilter{
 		MediaType:      strings.TrimSpace(q.Get("media_type")),
 		Classification: strings.TrimSpace(q.Get("classification")),
-		LibraryName:    strings.TrimSpace(q.Get("library_name")),
+		LibraryName:    firstNonEmpty(q.Get("library_name"), q.Get("library")),
 		Search:         firstNonEmpty(q.Get("q"), q.Get("search")),
 		IncludeExempt:  parseBoolQuery(q.Get("include_exempt")),
 		Limit:          pageSize,
 		Offset:         offset,
 	}
-	res, err := s.GetDedupeResults(r.Context(), f)
+	facets, err := s.GetDedupeResultsWithFacets(r.Context(), f)
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
+	res := facets.Response
 
 	// Legacy envelope consumed by dedupe.html: {success, data: {groupKey: [items]},
 	// pagination, emby_url, server_id}. Items carry 0/1 numeric flags and
@@ -264,14 +265,17 @@ func (s *Service) handleDedupeResults(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "success",
-		"success": true,
-		"data":    data,
-		"groups":  res.Groups,
-		"items":   res.Items,
-		"total":   res.Total,
-		"limit":   res.Limit,
-		"offset":  res.Offset,
+		"status":           "success",
+		"success":          true,
+		"data":             data,
+		"groups":           res.Groups,
+		"items":            res.Items,
+		"total":            res.Total,
+		"limit":            res.Limit,
+		"offset":           res.Offset,
+		"libraries":        facets.Libraries,
+		"total_all_groups": facets.TotalAllGroups,
+		"type_counts":      facets.TypeCounts,
 		"pagination": map[string]any{
 			"page":        respPage,
 			"page_size":   res.Limit,
@@ -327,12 +331,45 @@ func dedupeCompatResolution(res string) string {
 func (s *Service) handleDedupeScan(w http.ResponseWriter, r *http.Request) {
 	var req DedupeScanRequest
 	if err := decodeOptionalJSON(r, &req); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"success": false,
+			"status":  "error",
+			"code":    "invalid_json",
+			"error":   err.Error(),
+			"msg":     "扫描参数格式错误",
+		})
 		return
 	}
 	res, err := s.ScanDedupe(r.Context(), req)
 	if err != nil {
-		writeDomainError(w, err)
+		if errors.Is(err, ErrScanInProgress) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"success":     false,
+				"status":      "conflict",
+				"code":        "scan_in_progress",
+				"error":       err.Error(),
+				"is_scanning": true,
+				"msg":         "去重扫描正在进行中",
+			})
+			return
+		}
+		if errors.Is(err, ErrDependencyNotConfigured) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"success": false,
+				"status":  "error",
+				"code":    "dependency_not_configured",
+				"error":   err.Error(),
+				"msg":     "媒体服务器未配置，无法启动去重扫描",
+			})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"success": false,
+			"status":  "error",
+			"code":    "internal_error",
+			"error":   sanitizeDedupeScanError(err),
+			"msg":     "去重扫描失败: " + sanitizeDedupeScanError(err),
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
