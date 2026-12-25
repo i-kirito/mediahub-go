@@ -22,7 +22,7 @@
 
 **MediaHub** 是一款纯 Go 编写、零 CGO 依赖、单二进制四合一的高性能媒体库管理与自动化控制台。围绕 **Emby / FBZ / Jellyfin + 115 网盘 + MoviePilot** 生态，将**播放数据分析、剧集缺集补齐、画质智能洗版、双槽位电影去重、求片工单流转、Telegram / 企业微信 / 小程序交互**整合在同一个轻量容器内，常态内存占用低至 `<= 120 MiB`。
 
-> 当前最新版本：**`v2.1.9`** — 查看完整版本演进请访问 [CHANGELOG.md](CHANGELOG.md) 或 [GitHub Releases](https://github.com/i-kirito/mediahub-go/releases)。
+> 当前最新版本：**`v2.1.10`** — 查看完整版本演进请访问 [CHANGELOG.md](CHANGELOG.md) 或 [GitHub Releases](https://github.com/i-kirito/mediahub-go/releases)。
 
 ---
 
@@ -94,7 +94,7 @@ migrations/              内嵌 mediahub.db 与 telemetry.db SQL 迁移脚本
 
 ## 快速部署
 
-预构建镜像已发布至 Docker Hub：**`ikirito/mediahub:latest`**（指定版本如 `ikirito/mediahub:2.1.9`），已内置后端二进制、前端模板、静态资源与 `CHANGELOG.md`。
+预构建镜像已发布至 Docker Hub：**`ikirito/mediahub:latest`**（指定版本如 `ikirito/mediahub:2.1.10`），已内置后端二进制、前端模板、静态资源与 `CHANGELOG.md`。
 
 ### 方式一：Docker Run（最快上手）
 
