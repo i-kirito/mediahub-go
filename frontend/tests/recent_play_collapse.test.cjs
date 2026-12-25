@@ -5,6 +5,10 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 function loadWidgetsContext(overrides = {}) {
+  const embyLinksCode = fs.readFileSync(
+    path.join(__dirname, '../static/js/emby-links.js'),
+    'utf8'
+  );
   const utilsCode = fs.readFileSync(
     path.join(__dirname, '../static/js/dashboard/utils.js'),
     'utf8'
@@ -15,7 +19,7 @@ function loadWidgetsContext(overrides = {}) {
   );
 
   const storage = new Map();
-  const localStorage = {
+  const localStorage = overrides.localStorage || {
     getItem: key => (storage.has(key) ? storage.get(key) : null),
     setItem: (key, val) => storage.set(key, String(val)),
     removeItem: key => storage.delete(key),
@@ -24,6 +28,14 @@ function loadWidgetsContext(overrides = {}) {
 
   const elements = overrides.elements || {};
   const fetchCalls = [];
+  const openedUrls = [];
+  const toasts = [];
+  const linkStyle = overrides.linkStyle || 'fbz';
+  const baseUrl = overrides.baseUrl !== undefined
+    ? overrides.baseUrl
+    : (linkStyle === 'fbz' ? 'https://fbz.example.com' : 'https://emby.example.com');
+  const serverId = overrides.serverId !== undefined ? overrides.serverId : 'srv-1';
+
   const ctx = {
     console,
     URL,
@@ -32,7 +44,7 @@ function loadWidgetsContext(overrides = {}) {
     clearTimeout: () => {},
     requestAnimationFrame: fn => fn(),
     localStorage,
-    location: { origin: 'https://hub.example.com', pathname: '/', search: '' },
+    location: { origin: 'https://hub.example.com', hostname: 'hub.example.com', pathname: '/', search: '' },
     document: {
       hidden: false,
       getElementById: id => elements[id] || null,
@@ -40,27 +52,60 @@ function loadWidgetsContext(overrides = {}) {
       createTextNode: text => ({ text }),
       body: { appendChild() {} },
     },
-    EmbyLinks: {
-      base: 'https://fbz.example.com',
-      serverId: 'srv-1',
-      style: 'fbz',
-      openItem() {},
-      openLibrary() {},
+    open: (url, target, features) => {
+      openedUrls.push({ url, target, features });
     },
     autoFitPosterGrid() {},
     autoFitLibraryHeight() {},
-    showToast() {},
+    showToast: (...args) => {
+      toasts.push(args);
+    },
     async fetch(url) {
       fetchCalls.push(url);
       const payload = overrides.onFetch ? await overrides.onFetch(url) : { status: 'success', data: [] };
       return { ok: true, status: 200, json: async () => payload };
     },
     _fetchCalls: fetchCalls,
+    _openedUrls: openedUrls,
+    _toasts: toasts,
   };
   ctx.window = ctx;
-  vm.runInNewContext(utilsCode, ctx);
-  vm.runInNewContext(widgetsCode, ctx);
+  vm.createContext(ctx);
+  vm.runInContext(embyLinksCode, ctx);
+  vm.runInContext(utilsCode, ctx);
+  vm.runInContext(widgetsCode, ctx);
+  ctx.EmbyLinks.configure(baseUrl, serverId, linkStyle);
+  ctx.setEmbyConfig(ctx.EmbyLinks.base, ctx.EmbyLinks.serverId);
   return ctx;
+}
+
+function decodeHtmlEntities(str) {
+  return String(str)
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function clickRenderedCard(ctx, html, index = 0) {
+  const cards = [...html.matchAll(/<div\s+([^>]*class="poster-card[^"]*"[^>]*)>/g)];
+  assert.ok(cards[index], `expected poster-card at index ${index}`);
+  const attrs = cards[index][1];
+  const getAttr = name => {
+    const m = attrs.match(new RegExp(`${name}="([^"]*)"`));
+    return m ? decodeHtmlEntities(m[1]) : undefined;
+  };
+  const onclick = getAttr('onclick');
+  if (!onclick) return { clicked: false, attrs };
+  const dataset = {
+    jumpId: getAttr('data-jump-id') || '',
+    jumpType: getAttr('data-jump-type') || '',
+    jumpUrl: getAttr('data-jump-url') || '',
+  };
+  const handler = vm.runInContext(`(function () { ${onclick} })`, ctx);
+  handler.call({ dataset });
+  return { clicked: true, attrs, dataset };
 }
 
 test('1. in-range duplicate episode (E10, E09, E09, E08) collapses into 1 card with 3 episodes and newest ItemId E10', () => {
@@ -118,7 +163,13 @@ test('1. in-range duplicate episode (E10, E09, E09, E08) collapses into 1 card w
   const html = ctx.buildRecentHtml(rows);
   assert.match(html, /3 集/);
   assert.match(html, /Demo Show · S01E08-E10/);
-  assert.match(html, /jumpToEmby\('ep-uuid-10'\)/);
+  assert.match(html, /data-jump-id="series-uuid-1"/);
+  assert.match(html, /data-jump-type="Series"/);
+  assert.match(html, /onclick="jumpToEmby\(this\.dataset\.jumpId, this\.dataset\.jumpType, this\.dataset\.jumpUrl\)"/);
+  const clickRes = clickRenderedCard(ctx, html);
+  assert.equal(clickRes.clicked, true);
+  assert.equal(ctx._openedUrls.length, 1);
+  assert.equal(ctx._openedUrls[0].url, 'https://fbz.example.com/tv/series-uuid-1');
 });
 
 test('2. multi-user interleaved playback keeps newest position per group and merges across gaps', () => {
@@ -314,19 +365,21 @@ test('8. collapsed output survives JSON.stringify / JSON.parse round-trip and ha
   assert.equal(display, 'Demo Show');
   assert.doesNotMatch(display, /NaN|undefined/);
 
-  // Verify cache version upgrade (v4 ignored, v5 written) and limit=100 request URL.
-  ctx.localStorage.setItem('ep_recent_play_cache_all', JSON.stringify({ html: '<div>stale-v4</div>', ts: Date.now(), version: 4 }));
+  // Verify cache version upgrade (v6 ignored, v7 written) and limit=100 request URL.
+  ctx.localStorage.setItem('ep_recent_play_cache_all', JSON.stringify({ html: '<div>stale-v6</div>', ts: Date.now(), version: 6 }));
   await ctx.fetchRecentActivity('all');
   await new Promise(resolve => setImmediate(resolve));
 
   assert.deepEqual(ctx._fetchCalls, ['/api/stats/recent?user_id=all&limit=100']);
-  assert.doesNotMatch(recentContainer.innerHTML, /stale-v4/);
+  assert.doesNotMatch(recentContainer.innerHTML, /stale-v6/);
   assert.match(recentContainer.innerHTML, /2 集/);
   const savedCache = JSON.parse(ctx.localStorage.getItem('ep_recent_play_cache_all'));
-  assert.equal(savedCache.version, 5);
+  assert.equal(savedCache.version, 7);
 
   const indexTpl = fs.readFileSync(path.join(__dirname, '../templates/index.html'), 'utf8');
-  assert.match(indexTpl, /dashboard\/widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261224-recentv5/);
+  assert.match(indexTpl, /dashboard\/widgets\.js\?v=\{\{\s*asset_version\s*\}\}-20261225-recentv7/);
+  const layoutTpl = fs.readFileSync(path.join(__dirname, '../templates/layout.html'), 'utf8');
+  assert.match(layoutTpl, /static\/js\/emby-links\.js\?v=20261225-fbzfromurl/);
 });
 
 test('9. Chinese episode markers extract series titles, bridge across wash-replaced records, and do not misclassify movies', () => {
@@ -465,4 +518,426 @@ test('10. series-mapped legacy rows (ItemId === SeriesId) and legacy S5, Ep6 / s
   const specialHtml = ctx.buildRecentHtml(specialRows);
   assert.match(specialHtml, /2 集/);
   assert.doesNotMatch(specialHtml, /×2/);
+});
+
+test('11. FBZ native episode cards open /tv/{seriesId} with or without ItemUrl, and episode-only UUIDs use /api/library/open', () => {
+  const ctx = loadWidgetsContext({ linkStyle: 'fbz' });
+
+  // Without ItemUrl: uses SeriesId and type Series -> /tv/{seriesId}.
+  const rowsNoUrl = [
+    {
+      ItemId: 'ep-uuid-10',
+      PosterItemId: 'series-uuid-1',
+      SeriesId: 'series-uuid-1',
+      SeriesName: 'Demo Show',
+      ItemName: 'Demo Show - S01E10',
+      DisplayName: 'Demo Show - S01E10',
+      ItemType: 'Episode',
+      UserName: 'alice',
+    },
+    {
+      ItemId: 'ep-uuid-09',
+      PosterItemId: 'series-uuid-1',
+      SeriesId: 'series-uuid-1',
+      SeriesName: 'Demo Show',
+      ItemName: 'Demo Show - S01E09',
+      DisplayName: 'Demo Show - S01E09',
+      ItemType: 'Episode',
+      UserName: 'alice',
+    },
+  ];
+  const htmlNoUrl = ctx.buildRecentHtml(rowsNoUrl);
+  clickRenderedCard(ctx, htmlNoUrl);
+  assert.equal(ctx._openedUrls[0].url, 'https://fbz.example.com/tv/series-uuid-1');
+  assert.doesNotMatch(ctx._openedUrls[0].url, /\/movie\/ep-uuid-10/);
+
+  // With ItemUrl (different host): rewrites host while keeping /tv/{seriesId}.
+  const rowsWithUrl = [
+    {
+      ItemId: 'ep-uuid-10',
+      PosterItemId: 'series-uuid-1',
+      SeriesId: 'series-uuid-1',
+      SeriesName: 'Demo Show',
+      ItemName: 'Demo Show - S01E10',
+      DisplayName: 'Demo Show - S01E10',
+      ItemType: 'Episode',
+      ItemUrl: 'https://fbz.other.example/tv/series-uuid-1',
+      UserName: 'alice',
+    },
+  ];
+  const htmlWithUrl = ctx.buildRecentHtml(rowsWithUrl);
+  clickRenderedCard(ctx, htmlWithUrl);
+  assert.equal(ctx._openedUrls[1].url, 'https://fbz.example.com/tv/series-uuid-1');
+
+  // Episode UUID only (no SeriesId, no distinct PosterItemId, no ItemUrl): falls back to /api/library/open/{epId}.
+  const epOnlyRows = [
+    {
+      ItemId: 'ep-uuid-only',
+      ItemName: 'Demo Show - S01E01',
+      DisplayName: 'Demo Show - S01E01',
+      ItemType: 'Episode',
+      UserName: 'alice',
+    },
+  ];
+  const htmlEpOnly = ctx.buildRecentHtml(epOnlyRows);
+  clickRenderedCard(ctx, htmlEpOnly);
+  assert.equal(
+    ctx._openedUrls[2].url,
+    '/api/library/open/ep-uuid-only?name=Demo+Show&media_type=Episode&server_id=srv-1'
+  );
+});
+
+test('12. EmbyLinks.fromUrl preserves FBZ route types, rewrites host, and rejects dangerous schemes', () => {
+  const ctx = loadWidgetsContext({ linkStyle: 'fbz' });
+
+  assert.equal(
+    ctx.EmbyLinks.fromUrl('https://fbz.other.example/tv/series-uuid-1'),
+    'https://fbz.example.com/tv/series-uuid-1'
+  );
+  assert.equal(
+    ctx.EmbyLinks.fromUrl('https://fbz.other.example/collection/col-uuid-1'),
+    'https://fbz.example.com/collection/col-uuid-1'
+  );
+  assert.equal(
+    ctx.EmbyLinks.fromUrl('https://fbz.other.example/album/album-uuid-1'),
+    'https://fbz.example.com/album/album-uuid-1'
+  );
+  assert.equal(
+    ctx.EmbyLinks.fromUrl('https://fbz.other.example/book/book-uuid-1'),
+    'https://fbz.example.com/book/book-uuid-1'
+  );
+  assert.equal(
+    ctx.EmbyLinks.fromUrl('https://fbz.other.example/library/lib-uuid-1'),
+    'https://fbz.example.com/library/lib-uuid-1'
+  );
+  assert.equal(
+    ctx.EmbyLinks.fromUrl('https://fbz.other.example/movie/mov-uuid-1'),
+    'https://fbz.example.com/movie/mov-uuid-1'
+  );
+  assert.equal(
+    ctx.EmbyLinks.fromUrl('https://fbz.other.example/unknown/path', 'series-uuid-2', 'Series'),
+    'https://fbz.example.com/tv/series-uuid-2'
+  );
+  assert.equal(ctx.EmbyLinks.fromUrl('javascript:alert(1)'), '#');
+  assert.equal(ctx.EmbyLinks.fromUrl('javascript:alert(1)', 'series-uuid-2', 'Series'), '#');
+  assert.equal(ctx.EmbyLinks.item('album-1', '', 'MusicAlbum'), 'https://fbz.example.com/album/album-1');
+  assert.equal(ctx.EmbyLinks.item('book-1', '', 'AudioBook'), 'https://fbz.example.com/book/book-1');
+});
+
+test('13. cross-wash bridged card uses backfilled SeriesId/ItemUrl instead of unmapped legacy numeric ItemId', () => {
+  const ctx = loadWidgetsContext({ linkStyle: 'fbz' });
+  const rows = [
+    {
+      ItemId: '2188663',
+      ItemName: '沧元图 - 第95集',
+      DisplayName: '沧元图 - 第95集',
+      ItemType: 'Movie',
+      UserName: 'alice',
+    },
+    {
+      ItemId: 'ep-cyt-94',
+      SeriesId: 'series-cyt',
+      SeriesName: '沧元图',
+      ItemName: '沧元图 - 第94集',
+      DisplayName: '沧元图 - 第94集',
+      ItemType: 'Episode',
+      ItemUrl: 'https://fbz.example.com/tv/series-cyt',
+      UserName: 'alice',
+    },
+  ];
+
+  const html = ctx.buildRecentHtml(rows);
+  const res = clickRenderedCard(ctx, html);
+  assert.equal(res.clicked, true);
+  assert.equal(ctx._openedUrls.length, 1);
+  assert.equal(ctx._openedUrls[0].url, 'https://fbz.example.com/tv/series-cyt');
+});
+
+test('14. unmapped legacy numeric rows degrade cleanly in FBZ mode while staying clickable in Emby mode', () => {
+  const fbzCtx = loadWidgetsContext({ linkStyle: 'fbz' });
+  const numericRows = [
+    {
+      ItemId: '9999999',
+      ItemName: 'Legacy Movie',
+      DisplayName: 'Legacy Movie',
+      ItemType: 'Movie',
+      UserName: 'alice',
+    },
+    {
+      ItemId: '8888888',
+      ItemName: '沧元图 - 第90集',
+      DisplayName: '沧元图 - 第90集',
+      ItemType: 'Episode',
+      UserName: 'alice',
+    },
+  ];
+
+  assert.equal(fbzCtx.recentJumpTarget(numericRows[0]), null);
+  assert.equal(fbzCtx.recentJumpTarget(numericRows[1]), null);
+
+  const fbzHtml = fbzCtx.buildRecentHtml(numericRows);
+  assert.match(fbzHtml, /class="poster-card cursor-default"/);
+  assert.doesNotMatch(fbzHtml, /onclick=/);
+  assert.equal(clickRenderedCard(fbzCtx, fbzHtml, 0).clicked, false);
+  assert.equal(clickRenderedCard(fbzCtx, fbzHtml, 1).clicked, false);
+  assert.equal(fbzCtx._openedUrls.length, 0);
+
+  // In Emby mode, legacy numeric IDs remain directly clickable via Emby hash router.
+  const embyCtx = loadWidgetsContext({ linkStyle: 'emby' });
+  const embyHtml = embyCtx.buildRecentHtml([numericRows[0]]);
+  const embyRes = clickRenderedCard(embyCtx, embyHtml, 0);
+  assert.equal(embyRes.clicked, true);
+  assert.equal(embyCtx._openedUrls.length, 1);
+  assert.equal(embyCtx._openedUrls[0].url, 'https://emby.example.com/web/index.html#!/item?id=9999999&serverId=srv-1');
+});
+
+test('15. inline onclick uses dataset only so quotes and backslashes in ItemId cannot break JS syntax, and storage errors do not crash fetchRecentActivity', async () => {
+  const ctx = loadWidgetsContext({ linkStyle: 'fbz' });
+  const trickyRows = [
+    {
+      ItemId: "ep-'1\\x",
+      ItemName: 'Tricky Movie',
+      DisplayName: 'Tricky Movie',
+      ItemType: 'Movie',
+      UserName: 'alice',
+    },
+  ];
+  const html = ctx.buildRecentHtml(trickyRows);
+  assert.match(html, /onclick="jumpToEmby\(this\.dataset\.jumpId, this\.dataset\.jumpType, this\.dataset\.jumpUrl\)"/);
+  assert.doesNotMatch(html, /jumpToEmby\('/);
+  const res = clickRenderedCard(ctx, html);
+  assert.equal(res.clicked, true);
+  assert.equal(ctx._openedUrls.length, 1);
+  assert.equal(ctx._openedUrls[0].url, "https://fbz.example.com/movie/ep-'1%5Cx");
+
+  // Unconfigured baseUrl displays dynamic serverLabel in toast warning.
+  const emptyCtx = loadWidgetsContext({ linkStyle: 'fbz', baseUrl: '' });
+  emptyCtx.jumpToEmby('mov-1');
+  assert.equal(emptyCtx._toasts.length, 1);
+  assert.equal(emptyCtx._toasts[0][0], 'warning');
+  assert.match(emptyCtx._toasts[0][1], /FBZ/);
+
+  // localStorage.setItem throwing QuotaExceededError must not turn container into error state.
+  const recentContainer = { innerHTML: '' };
+  const quotaCtx = loadWidgetsContext({
+    elements: { 'recent-container': recentContainer },
+    localStorage: {
+      getItem: () => null,
+      setItem: () => { throw new Error('QuotaExceededError'); },
+      removeItem: () => {},
+    },
+    onFetch: async () => ({
+      status: 'success',
+      data: [{ ItemId: 'mov-uuid-1', ItemName: 'Quota Safe', ItemType: 'Movie', UserName: 'alice' }],
+    }),
+  });
+  await quotaCtx.fetchRecentActivity('all');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(recentContainer.innerHTML, /Quota Safe/);
+  assert.doesNotMatch(recentContainer.innerHTML, /加载失败/);
+});
+
+test('16. real backend episode-level ItemUrl (tv/ep or misclassified movie/ep) falls back to /api/library/open instead of 404', () => {
+  const ctx = loadWidgetsContext({ linkStyle: 'fbz' });
+  const rows = [
+    {
+      ItemId: 'ep-uuid-only',
+      ItemName: 'Demo Show - S01E01',
+      DisplayName: 'Demo Show - S01E01',
+      ItemType: 'Episode',
+      ItemUrl: 'https://fbz.example.com/tv/ep-uuid-only',
+      UserName: 'alice',
+    },
+    {
+      ItemId: 'ep-uuid-cn',
+      ItemName: '沧元图 - 第95集',
+      DisplayName: '沧元图 - 第95集',
+      ItemType: 'Movie',
+      ItemUrl: 'https://fbz.example.com/movie/ep-uuid-cn',
+      UserName: 'bob',
+    },
+  ];
+
+  const html = ctx.buildRecentHtml(rows);
+  const res0 = clickRenderedCard(ctx, html, 0);
+  assert.equal(res0.clicked, true);
+  assert.equal(
+    ctx._openedUrls[0].url,
+    '/api/library/open/ep-uuid-only?name=Demo+Show&media_type=Episode&server_id=srv-1'
+  );
+
+  const res1 = clickRenderedCard(ctx, html, 1);
+  assert.equal(res1.clicked, true);
+  assert.equal(
+    ctx._openedUrls[1].url,
+    `/api/library/open/ep-uuid-cn?name=${encodeURIComponent('沧元图')}&media_type=Episode&server_id=srv-1`
+  );
+});
+
+test('17. cross-wash bridged card replaces stale episode ItemUrl with backfilled SeriesId/ItemUrl', () => {
+  const ctx = loadWidgetsContext({ linkStyle: 'fbz' });
+  const rows = [
+    {
+      ItemId: 'ep-stale-95',
+      SeriesId: '',
+      ItemName: '沧元图 - 第95集',
+      DisplayName: '沧元图 - 第95集',
+      ItemType: 'Episode',
+      ItemUrl: 'https://fbz.example.com/tv/ep-stale-95',
+      UserName: 'alice',
+    },
+    {
+      ItemId: 'ep-live-94',
+      SeriesId: 'series-cyt',
+      SeriesName: '沧元图',
+      ItemName: '沧元图 - 第94集',
+      DisplayName: '沧元图 - 第94集',
+      ItemType: 'Episode',
+      ItemUrl: 'https://fbz.example.com/tv/series-cyt',
+      UserName: 'alice',
+    },
+  ];
+
+  const html = ctx.buildRecentHtml(rows);
+  const res = clickRenderedCard(ctx, html, 0);
+  assert.equal(res.clicked, true);
+  assert.equal(ctx._openedUrls.length, 1);
+  assert.equal(ctx._openedUrls[0].url, 'https://fbz.example.com/tv/series-cyt');
+  assert.doesNotMatch(ctx._openedUrls[0].url, /ep-stale-95/);
+
+  // Also verify when earlier row only backfills SeriesId without ItemUrl: stale episode ItemUrl is still rejected.
+  const rowsNoBackfillUrl = [
+    {
+      ItemId: 'ep-stale-96',
+      SeriesId: '',
+      ItemName: '凡人修仙传 - 第10集',
+      DisplayName: '凡人修仙传 - 第10集',
+      ItemType: 'Episode',
+      ItemUrl: 'https://fbz.example.com/tv/ep-stale-96',
+      UserName: 'bob',
+    },
+    {
+      ItemId: 'ep-live-95',
+      SeriesId: 'series-frxxz',
+      SeriesName: '凡人修仙传',
+      ItemName: '凡人修仙传 - 第9集',
+      DisplayName: '凡人修仙传 - 第9集',
+      ItemType: 'Episode',
+      UserName: 'bob',
+    },
+  ];
+  const html2 = ctx.buildRecentHtml(rowsNoBackfillUrl);
+  const res2 = clickRenderedCard(ctx, html2, 0);
+  assert.equal(res2.clicked, true);
+  assert.equal(ctx._openedUrls.length, 2);
+  assert.equal(ctx._openedUrls[1].url, 'https://fbz.example.com/tv/series-frxxz');
+});
+
+test('18. Season entries use distinct PosterItemId for /tv/{posterId} and fall back to /api/library/open with media_type=Season', () => {
+  const ctx = loadWidgetsContext({ linkStyle: 'fbz' });
+  const rows = [
+    {
+      ItemId: 'season-uuid-1',
+      PosterItemId: 'series-uuid-s1',
+      ItemName: 'Demo Show - Season 1',
+      DisplayName: 'Demo Show - Season 1',
+      ItemType: 'Season',
+      ItemUrl: 'https://fbz.example.com/tv/season-uuid-1',
+      UserName: 'alice',
+    },
+    {
+      ItemId: 'season-uuid-only',
+      ItemName: 'Orphan Show',
+      DisplayName: 'Orphan Show',
+      ItemType: 'Season',
+      ItemUrl: 'https://fbz.example.com/tv/season-uuid-only',
+      UserName: 'bob',
+    },
+  ];
+
+  const html = ctx.buildRecentHtml(rows);
+  const res0 = clickRenderedCard(ctx, html, 0);
+  assert.equal(res0.clicked, true);
+  assert.equal(ctx._openedUrls[0].url, 'https://fbz.example.com/tv/series-uuid-s1');
+
+  const res1 = clickRenderedCard(ctx, html, 1);
+  assert.equal(res1.clicked, true);
+  assert.equal(
+    ctx._openedUrls[1].url,
+    '/api/library/open/season-uuid-only?name=Orphan+Show&media_type=Season&server_id=srv-1'
+  );
+});
+
+test('19. episode titles with asterisk (*) and special characters open /api/library/open via jumpToEmby', () => {
+  const ctx = loadWidgetsContext({ linkStyle: 'fbz' });
+  const rows = [
+    {
+      ItemId: 'ep-uuid-lucky',
+      ItemName: 'Lucky*Star - S01E01',
+      DisplayName: 'Lucky*Star - S01E01',
+      ItemType: 'Episode',
+      ItemUrl: 'https://fbz.example.com/tv/ep-uuid-lucky',
+      UserName: 'alice',
+    },
+    {
+      ItemId: "ep-uuid-(jojo)'!*1",
+      ItemName: "JoJo's Bizarre Adventure! (2012) *Part 1* - S01E01",
+      DisplayName: "JoJo's Bizarre Adventure! (2012) *Part 1* - S01E01",
+      ItemType: 'Episode',
+      UserName: 'bob',
+    },
+  ];
+
+  const html = ctx.buildRecentHtml(rows);
+  const res0 = clickRenderedCard(ctx, html, 0);
+  assert.equal(res0.clicked, true);
+  assert.equal(
+    ctx._openedUrls[0].url,
+    '/api/library/open/ep-uuid-lucky?name=Lucky*Star&media_type=Episode&server_id=srv-1'
+  );
+
+  const res1 = clickRenderedCard(ctx, html, 1);
+  assert.equal(res1.clicked, true);
+  assert.equal(
+    ctx._openedUrls[1].url,
+    "/api/library/open/ep-uuid-(jojo)'!*1?name=JoJo%27s+Bizarre+Adventure%21+%282012%29+*Part+1*&media_type=Episode&server_id=srv-1"
+  );
+
+  // Path traversal segments in /api/library/open/ must still be rejected.
+  const openedBefore = ctx._openedUrls.length;
+  ctx.jumpToEmby('', 'Episode', '/api/library/open/..?name=bad');
+  ctx.jumpToEmby('', 'Episode', '/api/library/open/.?name=bad');
+  assert.equal(ctx._openedUrls.length, openedBefore);
+});
+
+test('20. unmapped legacy numeric IDs with dangerous or numeric ItemUrl degrade to null and cursor-default in FBZ mode', () => {
+  const ctx = loadWidgetsContext({ linkStyle: 'fbz' });
+  const rows = [
+    {
+      ItemId: '9999999',
+      ItemName: 'Legacy Dangerous',
+      DisplayName: 'Legacy Dangerous',
+      ItemType: 'Movie',
+      ItemUrl: 'javascript:alert(1)',
+      UserName: 'alice',
+    },
+    {
+      ItemId: '9999999',
+      ItemName: 'Legacy Numeric URL',
+      DisplayName: 'Legacy Numeric URL',
+      ItemType: 'Movie',
+      ItemUrl: 'https://fbz.example.com/movie/9999999',
+      UserName: 'bob',
+    },
+  ];
+
+  assert.equal(ctx.recentJumpTarget(rows[0]), null);
+  assert.equal(ctx.recentJumpTarget(rows[1]), null);
+
+  const html = ctx.buildRecentHtml(rows);
+  assert.match(html, /class="poster-card cursor-default"/);
+  assert.doesNotMatch(html, /onclick=/);
+  assert.equal(clickRenderedCard(ctx, html, 0).clicked, false);
+  assert.equal(clickRenderedCard(ctx, html, 1).clicked, false);
+  assert.equal(ctx._openedUrls.length, 0);
 });

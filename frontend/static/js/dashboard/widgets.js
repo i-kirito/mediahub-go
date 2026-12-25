@@ -84,9 +84,53 @@ function showDashInputDialog(options) {
 }
 
 /* ---- 导航跳转 ---- */
-function jumpToEmby(itemId) {
-    if (!embyBaseUrl) { showToast('warning', '无法打开 Emby', '请先在系统设置中配置 Emby 地址'); return; }
-    window.EmbyLinks.openItem(itemId, embyServerId);
+function isSafeLibraryOpenUrl(urlValue) {
+    const raw = String(urlValue || '').trim();
+    if (!raw || /^\/api\/library\/open\/\.\.?(?:$|\?)/.test(raw)) return false;
+    return /^\/api\/library\/open\/[A-Za-z0-9._~%!$'()*+-]+(?:\?[A-Za-z0-9._~+*%&=-]*)?$/.test(raw);
+}
+
+function extractFbzUrlRoute(urlValue) {
+    const raw = String(urlValue || '').trim();
+    if (!raw) return null;
+    try {
+        const baseOrigin = (window.EmbyLinks && window.EmbyLinks.base)
+            || (typeof location !== 'undefined' && location && location.origin)
+            || 'https://localhost';
+        const parsed = new URL(raw, baseOrigin + '/');
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
+        const m = parsed.pathname.match(/^\/(movie|tv|collection|album|book|library)\/([^/?#]+)\/?$/i);
+        if (!m) return null;
+        return { kind: m[1].toLowerCase(), id: decodeURIComponent(m[2]) };
+    } catch (_) {
+        return null;
+    }
+}
+
+function jumpToEmby(itemId, mediaType, itemUrl) {
+    if (!embyBaseUrl) {
+        const label = (window.EmbyLinks && window.EmbyLinks.serverLabel) || 'Emby';
+        showToast('warning', `无法打开 ${label}`, `请先在系统设置中配置 ${label} 地址`);
+        return;
+    }
+    const rawUrl = String(itemUrl || '').trim();
+    if (rawUrl) {
+        if (isSafeLibraryOpenUrl(rawUrl)) {
+            window.open(rawUrl, '_blank', 'noopener,noreferrer');
+            return;
+        }
+        if (window.EmbyLinks && typeof window.EmbyLinks.fromUrl === 'function') {
+            const resolved = window.EmbyLinks.fromUrl(rawUrl, itemId, mediaType);
+            if (resolved && resolved !== '#') {
+                window.open(resolved, '_blank', 'noopener,noreferrer');
+                return;
+            }
+        }
+    }
+    const cleanId = String(itemId || '').trim();
+    if (cleanId) {
+        window.EmbyLinks.openItem(cleanId, embyServerId, mediaType);
+    }
 }
 function jumpToLibrary(libraryId) {
     if (!embyBaseUrl) return;
@@ -676,7 +720,7 @@ async function fetchLatest() {
 
 /* ---- 最近播放(缓存优先 + 后台刷新) ---- */
 const RECENT_CACHE_KEY = 'ep_recent_play_cache';
-const RECENT_CACHE_VERSION = 5;
+const RECENT_CACHE_VERSION = 7;
 const RECENT_CACHE_TTL = 300000; // 5分钟(播放变化比入库频繁)
 
 function recentPosterLoaded(image) {
@@ -878,9 +922,11 @@ function collapseRecentConsecutive(data) {
                         : (title ? `title:${title.toLocaleLowerCase()}` : (identity ? `id:${identity}` : 'unknown'))));
 
             if (state) {
+                const prevHadSeriesId = Boolean(String(state.card.SeriesId || state.card.SeriesItemId || '').trim());
                 state.card._recentRepeatCount += 1;
                 state.card._recentMergedCount += 1;
                 if (!state.card.SeriesId && item.SeriesId) state.card.SeriesId = item.SeriesId;
+                if (!state.card.SeriesItemId && item.SeriesItemId) state.card.SeriesItemId = item.SeriesItemId;
                 if (!state.card.SeriesName && item.SeriesName) state.card.SeriesName = item.SeriesName;
                 if (!state.card.PosterItemId && item.PosterItemId) {
                     state.card.PosterItemId = item.PosterItemId;
@@ -892,7 +938,10 @@ function collapseRecentConsecutive(data) {
                 ) {
                     state.card.ImageTag = item.ImageTag;
                 }
-                if (!state.card.ItemUrl && item.ItemUrl) state.card.ItemUrl = item.ItemUrl;
+                const itemHasSeriesId = Boolean(String(item.SeriesId || item.SeriesItemId || '').trim());
+                if ((!state.card.ItemUrl || (!prevHadSeriesId && itemHasSeriesId)) && item.ItemUrl) {
+                    state.card.ItemUrl = item.ItemUrl;
+                }
                 state.episodeTokens.add(epToken);
                 if (episode) {
                     if (!state.minEp || recentCompareEpisodeTuple(episode, state.minEp) < 0) {
@@ -980,6 +1029,66 @@ function collapseRecentConsecutive(data) {
     return collapsed;
 }
 
+function recentJumpTarget(item) {
+    if (!item || typeof item !== 'object') return null;
+    const isFbz = Boolean(window.EmbyLinks && window.EmbyLinks.style === 'fbz');
+    const isFbzRoutableId = (id) => Boolean(id) && !/^\d+$/.test(id);
+    const itemId = String(item.ItemId || item.Id || '').trim();
+    const seriesId = String(item.SeriesId || item.SeriesItemId || '').trim();
+    const posterId = String(item.PosterItemId || '').trim();
+    const rawType = String(item.ItemType || item.Type || '').trim();
+    const lowerType = rawType.toLowerCase();
+    const rawUrl = String(item.ItemUrl || '').trim();
+    const episode = recentEpisodeIdentity(item);
+
+    if (isFbz) {
+        if (recentIsSeriesEntry(item, episode)) {
+            const seriesTarget = isFbzRoutableId(seriesId)
+                ? seriesId
+                : (((lowerType === 'episode' || lowerType === 'season' || episode !== null) && posterId && posterId !== itemId && isFbzRoutableId(posterId))
+                    ? posterId
+                    : ((lowerType === 'series' && isFbzRoutableId(itemId)) ? itemId : ''));
+            const urlRoute = extractFbzUrlRoute(rawUrl);
+            const trustedSeriesUrl = isSafeLibraryOpenUrl(rawUrl)
+                ? rawUrl
+                : ((urlRoute
+                    && urlRoute.kind === 'tv'
+                    && isFbzRoutableId(urlRoute.id)
+                    && (seriesTarget ? urlRoute.id === seriesTarget : (lowerType === 'series' || urlRoute.id !== itemId)))
+                    ? rawUrl
+                    : '');
+            const resolvedSeriesId = seriesTarget || (!isSafeLibraryOpenUrl(trustedSeriesUrl) && trustedSeriesUrl && urlRoute ? urlRoute.id : '');
+            if (resolvedSeriesId || trustedSeriesUrl) {
+                return { id: resolvedSeriesId, type: 'Series', url: trustedSeriesUrl };
+            }
+            if (isFbzRoutableId(itemId)) {
+                const fallbackType = lowerType === 'season' ? 'Season' : 'Episode';
+                if (window.EmbyLinks && typeof window.EmbyLinks.openPath === 'function') {
+                    return {
+                        id: '',
+                        type: fallbackType,
+                        url: window.EmbyLinks.openPath(itemId, { mediaType: fallbackType, name: recentSeriesTitle(item) }),
+                    };
+                }
+                return { id: itemId, type: 'Series', url: '' };
+            }
+            return null;
+        }
+        const urlRoute = extractFbzUrlRoute(rawUrl);
+        const trustedItemUrl = (isSafeLibraryOpenUrl(rawUrl) || (urlRoute && isFbzRoutableId(urlRoute.id))) ? rawUrl : '';
+        if (trustedItemUrl || isFbzRoutableId(itemId)) {
+            return { id: isFbzRoutableId(itemId) ? itemId : '', type: rawType || 'Movie', url: trustedItemUrl };
+        }
+        return null;
+    }
+
+    const targetId = itemId || seriesId;
+    if (targetId || rawUrl) {
+        return { id: targetId, type: rawType, url: targetId ? '' : rawUrl };
+    }
+    return null;
+}
+
 function buildRecentHtml(data) {
     let html = '';
     collapseRecentConsecutive(data).slice(0, 60).forEach(item => {
@@ -992,7 +1101,11 @@ function buildRecentHtml(data) {
         const repeatBadge = item._recentDistinctEpisodeCount > 1
             ? `<span class="absolute top-1.5 right-1.5 bg-black/60 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md z-10">${item._recentDistinctEpisodeCount} 集</span>`
             : (item._recentRepeatCount > 1 ? `<span class="absolute top-1.5 right-1.5 bg-black/60 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md z-10">×${item._recentRepeatCount}</span>` : '');
-        html += `<div onclick="jumpToEmby('${escapeHtml(itemId)}')" class="poster-card cursor-pointer">
+        const jump = recentJumpTarget(item);
+        const cardAttrs = jump
+            ? `data-jump-id="${escapeHtml(jump.id)}" data-jump-type="${escapeHtml(jump.type)}" data-jump-url="${escapeHtml(jump.url)}" onclick="jumpToEmby(this.dataset.jumpId, this.dataset.jumpType, this.dataset.jumpUrl)" class="poster-card cursor-pointer"`
+            : 'class="poster-card cursor-default"';
+        html += `<div ${cardAttrs}>
             <div class="poster-img-wrap bg-gray-100 dark:bg-apple-hoverDark border border-gray-100 dark:border-white/5">
                 ${repeatBadge}<img src="${escapeHtml(imgUrl)}" data-recent-src="${escapeHtml(imgUrl)}" data-recent-retry="0" data-recent-poster-state="loading" loading="lazy" decoding="async" class="transition-all duration-300 opacity-0" onload="recentPosterLoaded(this)" onerror="retryRecentPoster(this)">
                 <div class="absolute bottom-0 left-0 right-0 p-2 bg-gradient-to-t from-black/60 to-transparent flex items-end"><p class="text-[10px] text-white font-medium truncate flex items-center w-full drop-shadow-md"><i class="fa-solid fa-play text-[8px] mr-1.5 opacity-80"></i>${escapeHtml(item.UserName)}</p></div>
@@ -1030,7 +1143,9 @@ async function fetchRecentActivity(userId) {
         const html = buildRecentHtml(json.data);
         if (html !== cachedHtml) {
             container.innerHTML = html;
-            localStorage.setItem(cacheKey, JSON.stringify({ html, ts: Date.now(), version: RECENT_CACHE_VERSION }));
+            try {
+                localStorage.setItem(cacheKey, JSON.stringify({ html, ts: Date.now(), version: RECENT_CACHE_VERSION }));
+            } catch (_) {}
             requestAnimationFrame(() => autoFitPosterGrid('widget-recent-play', 'recent-container', 2));
         }
     }, { checkFn: j => j.status === 'success' && j.data && j.data.length > 0, ...options });
@@ -1567,6 +1682,7 @@ window.fetchRecentActivity = fetchRecentActivity;
 window.collapseRecentConsecutive = collapseRecentConsecutive;
 window.recentDisplayName = recentDisplayName;
 window.recentSeriesKey = recentSeriesKey;
+window.recentJumpTarget = recentJumpTarget;
 window.buildRecentHtml = buildRecentHtml;
 window.switchTopUsers = switchTopUsers;
 window.fetchTopUsers = fetchTopUsers;

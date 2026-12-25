@@ -57,6 +57,12 @@
             if (mt === 'boxset' || mt === 'collection') {
                 return base + '/collection/' + encodeURIComponent(text(id));
             }
+            if (mt === 'musicalbum' || mt === 'audio' || mt === 'album') {
+                return base + '/album/' + encodeURIComponent(text(id));
+            }
+            if (mt === 'book' || mt === 'audiobook') {
+                return base + '/book/' + encodeURIComponent(text(id));
+            }
             return base + '/movie/' + encodeURIComponent(text(id));
         }
         const params = new URLSearchParams({[key]: text(id)});
@@ -87,7 +93,7 @@
         }
         return base + '/web/index.html#!/search?' + new URLSearchParams({query: q}).toString();
     }
-    function fromUrl(value, fallbackId) {
+    function fromUrl(value, fallbackId, fallbackMediaType) {
         if (!base) return '#';
         try {
             const original = new URL(text(value), base + '/');
@@ -97,15 +103,16 @@
                 const p = new URLSearchParams(match[2]);
                 return match[1] === 'videos'
                     ? library(p.get('parentId'), p.get('serverId'))
-                    : item(p.get('id'), p.get('serverId'));
+                    : item(p.get('id'), p.get('serverId'), fallbackMediaType);
             }
-            const fbzMatch = original.pathname.match(/^\/(movie|tv|library)\/([^/?#]+)\/?$/i);
+            const fbzMatch = original.pathname.match(/^\/(movie|tv|collection|album|book|library)\/([^/?#]+)\/?$/i);
             if (fbzMatch) {
+                const kind = fbzMatch[1].toLowerCase();
                 const decodedId = decodeURIComponent(fbzMatch[2]);
-                return fbzMatch[1].toLowerCase() === 'library' ? library(decodedId) : item(decodedId);
+                return kind === 'library' ? library(decodedId) : item(decodedId, undefined, kind);
             }
         } catch (_) { /* An explicit item ID is the only safe fallback. */ }
-        return fallbackId ? item(fallbackId) : '#';
+        return fallbackId ? item(fallbackId, undefined, fallbackMediaType) : '#';
     }
     function open(url) {
         if (url === '#') return false;
