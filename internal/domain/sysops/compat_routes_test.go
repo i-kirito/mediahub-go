@@ -1222,3 +1222,45 @@ func TestManageUsersLibraryTemplateClassification(t *testing.T) {
 		t.Fatalf("unexpected LibraryTemplate classification: %+v", got)
 	}
 }
+
+func TestParseChangelogMarkdownFormatsAndReleaseNotesParity(t *testing.T) {
+	md := `# MediaHub 更新日志
+
+## v2.1.8 (2026-12-24)
+
+> 2.1.8 版本：围绕生产稳定性全面收敛，
+> 并修复大库分页与安全防线。
+
+- **修复与增强 · 探测匹配** 条目一
+- **修复 · 分页拉取** 条目二
+- **加固 · 中转校验** 条目三
+- **加固 · 安全收敛** 条目四
+- **优化 · 门户兼容** 条目五
+
+## [2.0.1] - 2026-01-01 历史副标题
+- 历史条目甲
+
+## v1.9.0 - 2025-12-31
+- 无概括段版本
+
+## 升级建议
+
+- 非版本章节不应出现在 releases 列表
+`
+	entries := parseChangelogMarkdown(md)
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 parsed release entries (excluding non-version H2), got %d: %+v", len(entries), entries)
+	}
+	if entries[0].Version != "v2.1.8" || entries[0].Date != "2026-12-24" || len(entries[0].Items) != 5 {
+		t.Fatalf("entries[0] mismatch: %+v", entries[0])
+	}
+	if entries[0].Summary != "2.1.8 版本：围绕生产稳定性全面收敛， 并修复大库分页与安全防线。" {
+		t.Fatalf("entries[0] summary mismatch: %q", entries[0].Summary)
+	}
+	if entries[1].Version != "v2.0.1" || entries[1].Date != "2026-01-01" || entries[1].Title != "历史副标题" || entries[1].Summary != "历史副标题" {
+		t.Fatalf("entries[1] legacy bracket format mismatch: %+v", entries[1])
+	}
+	if entries[2].Version != "v1.9.0" || entries[2].Date != "2025-12-31" || len(entries[2].Items) != 1 {
+		t.Fatalf("entries[2] hyphen date format mismatch: %+v", entries[2])
+	}
+}

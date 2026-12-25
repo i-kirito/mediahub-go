@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -466,4 +467,185 @@ func TestRenderPageInjectsAuthenticatedPrincipalContext(t *testing.T) {
 	if !strings.Contains(bodyAnon, `var isAdmin = false;`) {
 		t.Errorf("anon HTML expected var isAdmin = false, got:\n%s", bodyAnon)
 	}
+}
+
+func TestParseChangelogFormatsSummariesAndBackwardCompat(t *testing.T) {
+	md := `# MediaHub 更新日志
+
+## v2.1.8 (2026-12-24)
+
+> 2.1.8 版本：围绕生产稳定性与安全防线全面收敛，
+> 合入 15 项全仓安全/并发/前端稳定性修复。
+
+- **修复与增强 · 洗版探测精准匹配** 杜绝串片误匹配
+- **修复 · 大库分页拉取（` + "`emby_paging`" + `）** 自适应完整分页
+- **加固 · 115 中转落盘校验** 轮询确认真实落盘
+- **加固 · 全项目安全加固** TOTP 与 Webhook 常量时间比较
+- **优化 · 门户兼容与文档** 完善接口与架构图
+
+## [v2.1.7] (2026-12-23)
+
+> 单行概括说明
+>
+> >= 97% 内存降幅补充说明
+
+- **新增 · 双槽位洗版** 4K 与 1080p 共存
+
+## v2.1.6 - 2026-12-22
+- **重构 · 整季聚合** 剧集按季聚合
+
+## [2.0.1] - 2026-01-01 历史版本标题
+- 兼容无引用段的历史格式 A
+- 兼容无引用段的历史格式 B
+
+## v1.0.0
+* 初始无日期版本
+
+## 升级建议
+
+` + "```nginx\n- proxy_cache off;\n```" + `
+- 非版本章节条目不应混入上一版本
+`
+
+	entries := ParseChangelog(md)
+	if len(entries) != 5 {
+		t.Fatalf("expected 5 version entries (excluding non-version H2), got %d: %+v", len(entries), entries)
+	}
+
+	e0 := entries[0]
+	if e0.Version != "2.1.8" || e0.Date != "2026-12-24" || e0.Title != "" {
+		t.Fatalf("entry[0] header mismatch: %+v", e0)
+	}
+	wantSummary0 := "2.1.8 版本：围绕生产稳定性与安全防线全面收敛， 合入 15 项全仓安全/并发/前端稳定性修复。"
+	if e0.Summary != wantSummary0 {
+		t.Fatalf("entry[0] summary = %q, want %q", e0.Summary, wantSummary0)
+	}
+	if len(e0.Items) != 5 {
+		t.Fatalf("entry[0] expected 5 items, got %d: %+v", len(e0.Items), e0.Items)
+	}
+
+	e1 := entries[1]
+	if e1.Version != "2.1.7" || e1.Date != "2026-12-23" {
+		t.Fatalf("entry[1] header mismatch: %+v", e1)
+	}
+	if e1.Summary != "单行概括说明 >= 97% 内存降幅补充说明" {
+		t.Fatalf("entry[1] multiline summary preserved '>=' improperly: %q", e1.Summary)
+	}
+
+	e2 := entries[2]
+	if e2.Version != "2.1.6" || e2.Date != "2026-12-22" || e2.Title != "" || e2.Summary != "" {
+		t.Fatalf("entry[2] mismatch: %+v", e2)
+	}
+
+	e3 := entries[3]
+	if e3.Version != "2.0.1" || e3.Date != "2026-01-01" || e3.Title != "历史版本标题" || e3.Summary != "" || len(e3.Items) != 2 {
+		t.Fatalf("entry[3] legacy bracket-hyphen-title format mismatch: %+v", e3)
+	}
+
+	e4 := entries[4]
+	if e4.Version != "1.0.0" || e4.Date != "" || len(e4.Items) != 1 || e4.Items[0] != "初始无日期版本" {
+		t.Fatalf("entry[4] dateless version or trailing non-version H2 leaked: %+v", e4)
+	}
+
+	// Verify real frontend/CHANGELOG.md parses cleanly with dates & summaries.
+	realPath := filepath.Join("..", "..", "frontend", "CHANGELOG.md")
+	rawReal, err := os.ReadFile(realPath)
+	if err != nil {
+		t.Fatalf("read real CHANGELOG.md: %v", err)
+	}
+	realEntries := ParseChangelog(string(rawReal))
+	if len(realEntries) < 10 {
+		t.Fatalf("expected >= 10 entries in real CHANGELOG.md, got %d", len(realEntries))
+	}
+	if realEntries[0].Version == "" || realEntries[0].Date == "" || realEntries[0].Summary == "" {
+		t.Fatalf("top real CHANGELOG.md entry missing version/date/summary: %+v", realEntries[0])
+	}
+	if strings.Contains(realEntries[0].Title, realEntries[0].Date) {
+		t.Fatalf("date was stuffed into Title on real CHANGELOG.md: %+v", realEntries[0])
+	}
+}
+
+func countBalancedDivTags(t *testing.T, label, htmlStr string) {
+	t.Helper()
+	scriptRe := regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
+	styleRe := regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
+	stripped := scriptRe.ReplaceAllString(htmlStr, "")
+	stripped = styleRe.ReplaceAllString(stripped, "")
+
+	divTagRe := regexp.MustCompile(`(?i)</?div\b[^>]*>`)
+	depth := 0
+	opens := 0
+	closes := 0
+	for _, tag := range divTagRe.FindAllString(stripped, -1) {
+		if strings.HasPrefix(strings.ToLower(tag), "</div") {
+			closes++
+			depth--
+			if depth < 0 {
+				t.Fatalf("%s: encountered orphan closing </div> (opens=%d closes=%d)", label, opens, closes)
+			}
+		} else {
+			opens++
+			depth++
+		}
+	}
+	if opens != closes || depth != 0 {
+		t.Fatalf("%s: unbalanced <div> tags: opens=%d closes=%d depth=%d", label, opens, closes, depth)
+	}
+}
+
+func TestAboutPageTemplateRendersHTTP200AndBalancedDOM(t *testing.T) {
+	tplDir := filepath.Join("..", "..", "frontend", "templates")
+	changelogPath := filepath.Join("..", "..", "frontend", "CHANGELOG.md")
+
+	rawAbout, err := os.ReadFile(filepath.Join(tplDir, "about.html"))
+	if err != nil {
+		t.Fatalf("read about.html: %v", err)
+	}
+	countBalancedDivTags(t, "raw about.html", string(rawAbout))
+
+	// 1. Render /about with full CHANGELOG.md
+	eng := NewTemplateEngine(TemplateEngineOptions{
+		TemplateDirs:     []string{tplDir},
+		FallbackTemplate: "-",
+		ChangelogPaths:   []string{changelogPath},
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/about", nil)
+	eng.RenderPage(rec, req, "about.html", map[string]any{
+		"active_page": "about",
+		"page_title":  "关于",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /about status = %d, want 200; body:\n%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"版本更新概括",
+		"https://github.com/i-kirito/mediahub-go/releases",
+		"max-h-[380px] overflow-y-auto mac-scrollbar",
+		`id="about-changelog-section"`,
+		`id="about-changelog-data"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rendered /about missing %q", want)
+		}
+	}
+	countBalancedDivTags(t, "rendered /about with changelog", body)
+
+	// 2. Render /about with empty changelog_entries fallback
+	engEmpty := NewTemplateEngine(TemplateEngineOptions{
+		TemplateDirs:     []string{tplDir},
+		FallbackTemplate: "-",
+		AppVersion:       "2.1.8",
+	})
+	recEmpty := httptest.NewRecorder()
+	engEmpty.RenderPage(recEmpty, httptest.NewRequest(http.MethodGet, "/about", nil), "about.html", nil)
+	if recEmpty.Code != http.StatusOK {
+		t.Fatalf("GET /about (empty changelog) status = %d, want 200; body:\n%s", recEmpty.Code, recEmpty.Body.String())
+	}
+	emptyBody := recEmpty.Body.String()
+	if !strings.Contains(emptyBody, "暂无本地版本更新记录") {
+		t.Errorf("expected empty changelog fallback copy in /about, got:\n%s", emptyBody)
+	}
+	countBalancedDivTags(t, "rendered /about empty state", emptyBody)
 }

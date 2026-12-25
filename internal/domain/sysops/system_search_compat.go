@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -167,9 +168,12 @@ const (
 type ReleaseNoteEntry struct {
 	Version string   `json:"version"`
 	Date    string   `json:"date,omitempty"`
+	Title   string   `json:"title,omitempty"`
 	Summary string   `json:"summary,omitempty"`
 	Items   []string `json:"items"`
 }
+
+var releaseNoteHeadingRe = regexp.MustCompile(`^##\s+(?:\[)?[vV]?([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][0-9A-Za-z.-]+)?)(?:\])?(?:\s*(?:[-–—|]\s*)?[\(（]\s*(\d{4}-\d{2}-\d{2})\s*[\)）]|\s*[-–—|]\s*(\d{4}-\d{2}-\d{2}))?(?:\s*[-–—:|]?\s*(.*))?$`)
 
 // LibrarySearchBadge is a small pill rendered next to a local search hit.
 type LibrarySearchBadge struct {
@@ -488,11 +492,15 @@ func parseChangelogMarkdown(raw string) []ReleaseNoteEntry {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	entries := make([]ReleaseNoteEntry, 0)
 	var cur *ReleaseNoteEntry
+	inCodeFence := false
 
 	flush := func() {
 		if cur != nil {
 			if cur.Items == nil {
 				cur.Items = []string{}
+			}
+			if cur.Summary == "" && cur.Title != "" {
+				cur.Summary = cur.Title
 			}
 			entries = append(entries, *cur)
 			cur = nil
@@ -501,37 +509,57 @@ func parseChangelogMarkdown(raw string) []ReleaseNoteEntry {
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "## ") {
+		if trimmed == "" {
+			continue
+		}
+		if matches := releaseNoteHeadingRe.FindStringSubmatch(trimmed); matches != nil {
 			flush()
-			header := strings.TrimSpace(strings.TrimPrefix(trimmed, "## "))
-			ver := header
-			date := ""
-			if idx := strings.IndexByte(header, '('); idx > 0 {
-				ver = strings.TrimSpace(header[:idx])
-				rest := strings.TrimSpace(header[idx+1:])
-				date = strings.TrimSuffix(rest, ")")
+			inCodeFence = false
+			date := strings.TrimSpace(matches[2])
+			if date == "" {
+				date = strings.TrimSpace(matches[3])
 			}
 			cur = &ReleaseNoteEntry{
-				Version: ver,
-				Date:    strings.TrimSpace(date),
+				Version: normalizeVersionLabel(strings.TrimSpace(matches[1])),
+				Date:    date,
+				Title:   strings.TrimSpace(matches[4]),
 				Items:   []string{},
 			}
 			continue
 		}
-		if cur == nil || trimmed == "" {
+		if strings.HasPrefix(trimmed, "## ") && !strings.HasPrefix(trimmed, "###") {
+			flush()
+			inCodeFence = false
+			continue
+		}
+		if strings.HasPrefix(trimmed, "```") {
+			inCodeFence = !inCodeFence
+			continue
+		}
+		if cur == nil || inCodeFence {
 			continue
 		}
 		if strings.HasPrefix(trimmed, ">") {
 			sum := strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
-			if cur.Summary == "" {
-				cur.Summary = sum
-			} else {
-				cur.Summary += " " + sum
+			if sum != "" {
+				if cur.Summary == "" {
+					cur.Summary = sum
+				} else {
+					cur.Summary += " " + sum
+				}
 			}
 			continue
 		}
 		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
-			cur.Items = append(cur.Items, strings.TrimSpace(trimmed[2:]))
+			item := strings.TrimSpace(trimmed[2:])
+			if item != "" {
+				cur.Items = append(cur.Items, item)
+			}
+		} else if strings.HasPrefix(trimmed, "### ") {
+			sub := strings.TrimSpace(trimmed[4:])
+			if sub != "" {
+				cur.Items = append(cur.Items, sub)
+			}
 		}
 	}
 	flush()

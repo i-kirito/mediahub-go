@@ -26,7 +26,7 @@ import (
 
 var (
 	registerFiltersOnce sync.Once
-	changelogHeadingRe  = regexp.MustCompile(`^##\s+(?:\[)?v?([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)(?:\])?(?:\s*[-–—|]\s*(\d{4}-\d{2}-\d{2}))?(?:\s*[-–—:]?\s*(.*))?$`)
+	changelogHeadingRe  = regexp.MustCompile(`^##\s+(?:\[)?[vV]?([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][0-9A-Za-z.-]+)?)(?:\])?(?:\s*(?:[-–—|]\s*)?[\(（]\s*(\d{4}-\d{2}-\d{2})\s*[\)）]|\s*[-–—|]\s*(\d{4}-\d{2}-\d{2}))?(?:\s*[-–—:|]?\s*(.*))?$`)
 )
 
 // Stage1PageRoute maps an HTTP path to its Jinja2 template and default active_page identifier.
@@ -90,6 +90,7 @@ type ChangelogEntry struct {
 	Version string   `json:"version"`
 	Date    string   `json:"date"`
 	Title   string   `json:"title,omitempty"`
+	Summary string   `json:"summary,omitempty"`
 	Items   []string `json:"items"`
 }
 
@@ -601,6 +602,7 @@ func ParseChangelog(markdown string) []ChangelogEntry {
 	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
 	entries := make([]ChangelogEntry, 0, 8)
 	var current *ChangelogEntry
+	inCodeFence := false
 
 	flush := func() {
 		if current != nil {
@@ -619,15 +621,40 @@ func ParseChangelog(markdown string) []ChangelogEntry {
 		}
 		if matches := changelogHeadingRe.FindStringSubmatch(line); matches != nil {
 			flush()
+			inCodeFence = false
+			date := strings.TrimSpace(matches[2])
+			if date == "" {
+				date = strings.TrimSpace(matches[3])
+			}
 			current = &ChangelogEntry{
 				Version: strings.TrimSpace(matches[1]),
-				Date:    strings.TrimSpace(matches[2]),
-				Title:   strings.TrimSpace(matches[3]),
+				Date:    date,
+				Title:   strings.TrimSpace(matches[4]),
 				Items:   []string{},
 			}
 			continue
 		}
-		if current == nil {
+		if strings.HasPrefix(line, "## ") && !strings.HasPrefix(line, "###") {
+			flush()
+			inCodeFence = false
+			continue
+		}
+		if strings.HasPrefix(line, "```") {
+			inCodeFence = !inCodeFence
+			continue
+		}
+		if current == nil || inCodeFence {
+			continue
+		}
+		if strings.HasPrefix(line, ">") {
+			quote := strings.TrimSpace(strings.TrimPrefix(line, ">"))
+			if quote != "" {
+				if current.Summary == "" {
+					current.Summary = quote
+				} else {
+					current.Summary += " " + quote
+				}
+			}
 			continue
 		}
 		if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") {
