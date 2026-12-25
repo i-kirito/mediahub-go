@@ -135,6 +135,9 @@ func (h *settingsCompatHandler) handleGetSettings(w http.ResponseWriter, r *http
 	}
 
 	if cfg := h.deps.Config; cfg != nil {
+		if strings.TrimSpace(cfg.EmbyLinkStyle) != "" {
+			data["server_type"] = normalizedServerType(cfg.EmbyLinkStyle)
+		}
 		data["emby_host"] = cfg.EmbyHost
 		data["emby_api_key"] = maskSecretField(cfg.EmbyAPIKey)
 		data["tmdb_api_key"] = maskSecretField(cfg.TMDBAPIKey)
@@ -144,6 +147,11 @@ func (h *settingsCompatHandler) handleGetSettings(w http.ResponseWriter, r *http
 		data["moviepilot_token"] = maskSecretField(cfg.MoviePilotToken)
 		data["pulse_url"] = cfg.PulseURL
 		data["webhook_token"] = maskSecretField(cfg.WebhookToken)
+	}
+	if h.deps.Templates != nil && data["server_type"] == "emby" {
+		if h.deps.Templates.EmbyLinkStyleValue() == EmbyLinkStyleFBZ {
+			data["server_type"] = "fbz"
+		}
 	}
 
 	h.mu.RLock()

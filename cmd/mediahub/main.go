@@ -396,6 +396,7 @@ func run() error {
 		embyAuth = embyClient
 	}
 	localAuthEnabled := cfg.LocalAuthEnabled
+	defaultServerType := string(mediaLinkStyle)
 	authSvc, err := auth.NewService(ctx, auth.ServiceConfig{
 		DB:                 dbMgr.MediaHub,
 		Emby:               embyAuth,
@@ -403,7 +404,17 @@ func run() error {
 		LocalAuthEnabled:   &localAuthEnabled,
 		LocalAdminUsername: cfg.LocalAdminUsername,
 		LocalAdminPassword: cfg.LocalAdminPassword,
-		Logger:             logger,
+		ServerTypeProvider: func() string {
+			if dbMgr != nil && dbMgr.MediaHub != nil && dbMgr.MediaHub.Reader != nil {
+				readCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if st := web.StoredMediaServerType(readCtx, dbMgr.MediaHub.Reader); st != "" {
+					return st
+				}
+			}
+			return defaultServerType
+		},
+		Logger: logger,
 	})
 	if err != nil {
 		return fmt.Errorf("init auth service: %w", err)

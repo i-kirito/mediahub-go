@@ -575,10 +575,10 @@
                             启用本地认证
                             <span class="setting-tip">
                                 <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
-                                <span class="setting-tooltip">开启后可创建独立管理员账号，不依赖 Emby/Jellyfin 登录，支持子账号权限控制</span>
+                                <span class="setting-tooltip">开启后可创建独立管理员账号，不依赖媒体服务器（FBZ / Emby / Jellyfin）登录，支持子账号权限控制</span>
                             </span>
                         </div>
-                        <div class="text-[10px] text-gray-500 mt-1">开启后可创建独立管理员账号</div>
+                        <div class="text-[10px] text-gray-500 mt-1 leading-relaxed">开启后可创建独立管理员账号，不依赖媒体服务器（FBZ / Emby / Jellyfin）登录，支持子账号权限控制</div>
                     </div>
                     <div class="relative shrink-0 ml-3">
                         <input type="checkbox" id="enable_local_auth" class="sr-only peer" onchange="toggleLocalAuth()">
@@ -586,18 +586,18 @@
                     </div>
                 </label>
                 
-                <!-- 禁用 Emby 认证开关 -->
+                <!-- 禁用媒体服务器管理员登录开关 -->
                 <label id="disable-emby-auth-row" class="hidden flex items-center justify-between p-3.5 border border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-[#2C2C2E] rounded-xl cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-all shadow-sm group">
                     <div>
                         <div class="text-[13px] font-bold text-gray-800 dark:text-gray-100 flex items-center gap-1.5">
                             <i class="fa-solid fa-ban text-gray-400 group-hover:text-red-500 transition-colors"></i> 
-                            禁用 Emby 登录
+                            <span id="disable-emby-auth-label">禁用 Emby 登录</span>
                             <span class="setting-tip">
                                 <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
-                                <span class="setting-tooltip">开启后只能使用本地账号登录，Emby 管理员账号将无法登录后台</span>
+                                <span id="disable-emby-auth-tooltip" class="setting-tooltip">开启后只能使用本地账号登录，Emby 管理员账号将无法登录后台</span>
                             </span>
                         </div>
-                        <div class="text-[10px] text-gray-500 mt-1">仅允许本地账号登录后台</div>
+                        <div id="disable-emby-auth-desc" class="text-[10px] text-gray-500 mt-1">仅允许本地账号登录，Emby 管理员账号将无法登录后台</div>
                     </div>
                     <div class="relative shrink-0 ml-3">
                         <input type="checkbox" id="disable_emby_auth" class="sr-only peer" onchange="toggleDisableEmbyAuth()">
@@ -1266,4 +1266,40 @@
 
 <script src="/static/js/settings-transfer-v41.js?v={{ asset_version }}"></script>
 <script src="/static/js/settings-extra.js?v={{ asset_version }}"></script>
+<script>
+(function () {
+    function normalizeLabel(raw) {
+        const v = String(raw || '').trim().toLowerCase();
+        if (v === 'fbz' || v === 'fzb') return 'FBZ';
+        if (v === 'jellyfin') return 'Jellyfin';
+        return 'Emby';
+    }
+
+    function applyDisableMediaAuthCopy(rawTypeOrLabel) {
+        if (typeof window.syncMediaServerAuthLabels === 'function') {
+            window.syncMediaServerAuthLabels(rawTypeOrLabel);
+            return;
+        }
+        const checked = document.querySelector('input[name="server_type"]:checked');
+        const label = normalizeLabel(rawTypeOrLabel || (checked && checked.value) || 'Emby');
+        const labelEl = document.getElementById('disable-emby-auth-label');
+        const tipEl = document.getElementById('disable-emby-auth-tooltip');
+        const descEl = document.getElementById('disable-emby-auth-desc');
+        if (labelEl) labelEl.textContent = `禁用 ${label} 登录`;
+        if (tipEl) tipEl.textContent = `开启后只能使用本地账号登录，${label} 管理员账号将无法登录后台`;
+        if (descEl) descEl.textContent = `仅允许本地账号登录，${label} 管理员账号将无法登录后台`;
+    }
+
+    document.querySelectorAll('input[name="server_type"]').forEach((radio) => {
+        if (radio.dataset.authLabelBound === '1') return;
+        radio.dataset.authLabelBound = '1';
+        radio.addEventListener('change', () => {
+            if (radio.checked) {
+                window.__settingsServerTypeLoaded = true;
+                applyDisableMediaAuthCopy(radio.value);
+            }
+        });
+    });
+})();
+</script>
 {% endblock %}

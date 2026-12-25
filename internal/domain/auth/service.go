@@ -43,6 +43,7 @@ const (
 
 var (
 	ErrUnauthorized       = errors.New("auth: unauthorized")
+	ErrAdminRequired      = errors.New("auth: administrator privileges required")
 	ErrInvalidCredentials = errors.New("auth: invalid username or password")
 	ErrLocalAuthDisabled  = errors.New("auth: local authentication is disabled")
 	ErrEmbyAuthDisabled   = errors.New("auth: emby authentication is disabled")
@@ -253,6 +254,7 @@ type ServiceConfig struct {
 	LoginRateLimitMax    int
 	LoginRateLimitWindow time.Duration
 	CSRFExemptPaths      []string
+	ServerTypeProvider   func() string
 	Logger               *logx.Logger
 	NowFunc              func() time.Time
 	EnvLookup            func(string) (string, bool)
@@ -263,7 +265,7 @@ type LoginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	TOTPCode string `json:"totp_code,omitempty"`
-	AuthType string `json:"auth_type,omitempty"` // "", "local", "emby"
+	AuthType string `json:"auth_type,omitempty"` // "", "local", "emby", "fbz", "jellyfin", "media_server"
 }
 
 // LoginResult is returned by Service.Login.
@@ -600,13 +602,13 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (*LoginResult, er
 		err       error
 	)
 
-	switch authType {
-	case "local":
+	switch {
+	case authType == "local":
 		if !s.GetSettings().LocalAuthEnabled {
 			return nil, ErrLocalAuthDisabled
 		}
 		principal, _, err = s.authenticateLocal(ctx, username, req.Password)
-	case "emby":
+	case isMediaServerAuthType(authType):
 		if s.GetSettings().DisableEmbyAuth {
 			return nil, ErrEmbyAuthDisabled
 		}
@@ -716,6 +718,9 @@ func (s *Service) CompleteTOTPLogin(ctx context.Context, pendingToken, code stri
 		Username:   claims.Username,
 		Role:       role,
 		AuthSource: source,
+	}
+	if isMediaServerAuthType(source) && !principal.IsAdmin() {
+		return nil, ErrAdminRequired
 	}
 	// Re-validate local_users status, role, and current permissions before minting
 	// a session so a disabled/deleted/demoted account cannot finish a pending 2FA login.
@@ -957,7 +962,7 @@ func (s *Service) UpdateSettings(ctx context.Context, upd AuthSettingsUpdate) (A
 	}
 	if st.DisableEmbyAuth && !st.LocalAuthEnabled {
 		s.settingsMu.Unlock()
-		return AuthSettings{}, errors.New("禁用 Emby 认证前必须先开启本地认证")
+		return AuthSettings{}, fmt.Errorf("禁用 %s 认证前必须先开启本地认证", s.serverLabel())
 	}
 	if upd.SessionMaxAgeSeconds != nil {
 		secs := *upd.SessionMaxAgeSeconds
@@ -1123,9 +1128,87 @@ func (s *Service) authenticateLocal(ctx context.Context, username, password stri
 	return nil, false, ErrInvalidCredentials
 }
 
+func isMediaServerAuthType(authType string) bool {
+	switch strings.ToLower(strings.TrimSpace(authType)) {
+	case "emby", "fbz", "jellyfin", "media_server":
+		return true
+	default:
+		return false
+	}
+}
+
+// serverType returns the closed-whitelist normalized media server type ("fbz", "jellyfin", or "emby").
+func (s *Service) serverType() string {
+	if s == nil || s.cfg.ServerTypeProvider == nil {
+		return "emby"
+	}
+	switch strings.ToLower(strings.TrimSpace(s.cfg.ServerTypeProvider())) {
+	case "fbz", "fzb":
+		return "fbz"
+	case "jellyfin":
+		return "jellyfin"
+	default:
+		return "emby"
+	}
+}
+
+// serverLabel returns the closed-whitelist display label ("FBZ", "Jellyfin", or "Emby").
+func (s *Service) serverLabel() string {
+	switch s.serverType() {
+	case "fbz":
+		return "FBZ"
+	case "jellyfin":
+		return "Jellyfin"
+	default:
+		return "Emby"
+	}
+}
+
+type embyEphemeralCleaner interface {
+	CleanupEphemeralSession(ctx context.Context, userID, accessToken string) error
+}
+
+type embySessionLogouter interface {
+	LogoutSession(ctx context.Context, accessToken string) error
+}
+
+func (s *Service) cleanupEmbyEphemeralSession(ctx context.Context, userID, accessToken string) {
+	tok := strings.TrimSpace(accessToken)
+	if s == nil || s.emby == nil || tok == "" {
+		return
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	cleanupCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+	defer cancel()
+
+	if cleaner, ok := s.emby.(embyEphemeralCleaner); ok {
+		_ = cleaner.CleanupEphemeralSession(cleanupCtx, strings.TrimSpace(userID), tok)
+		return
+	}
+	if logouter, ok := s.emby.(embySessionLogouter); ok {
+		_ = logouter.LogoutSession(cleanupCtx, tok)
+	}
+}
+
 func (s *Service) authenticateEmby(ctx context.Context, username, password string) (*Principal, error) {
-	p, _, err := s.authenticateEmbyWithToken(ctx, username, password)
-	return p, err
+	p, tok, err := s.authenticateEmbyWithToken(ctx, username, password)
+	if tok != "" {
+		uid := ""
+		if p != nil {
+			uid = p.UserID
+		}
+		s.cleanupEmbyEphemeralSession(ctx, uid, tok)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if p == nil || !p.IsAdmin() {
+		return nil, ErrAdminRequired
+	}
+	return p, nil
 }
 
 func (s *Service) authenticateEmbyWithToken(ctx context.Context, username, password string) (*Principal, string, error) {
@@ -1146,6 +1229,7 @@ func (s *Service) authenticateEmbyWithToken(ctx context.Context, username, passw
 		return nil, "", ErrInvalidCredentials
 	}
 	if res.User.Policy.IsDisabled {
+		s.cleanupEmbyEphemeralSession(ctx, res.User.ID, res.AccessToken)
 		return nil, "", ErrUserDisabled
 	}
 	role := "user"
