@@ -34,7 +34,8 @@
 }
 .rf-header-brand {
     min-width: 0;
-    flex: 1 1 280px;
+    width: 100%;
+    flex: 0 0 auto;
 }
 .rf-header-actions {
     display: flex;
@@ -60,6 +61,7 @@
         gap: 14px 20px;
     }
     .rf-header-brand {
+        width: auto;
         flex: 1 1 300px;
         min-width: 280px;
     }
