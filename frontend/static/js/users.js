@@ -220,6 +220,7 @@ document.addEventListener('DOMContentLoaded', function() {
             }
         });
     }
+    initUsersStickyHeaderObserver();
     // 用户列表属于首屏关键数据；表单选项和默认模板放到浏览器空闲阶段加载。
     const usersReady = loadUsers();
     // 115 绑定统计来自媒体服务器，和用户列表并行拉取。
@@ -642,41 +643,44 @@ async function loadRoutes() {
     } catch (err) {}
 }
 
-// 渲染线路徽章
+// 渲染线路徽章（M3 微胶囊 + 严格 HTML 属性/文本转义）
 function renderRouteBadge(allowRoutes, blockRoutes) {
-    const allowList = allowRoutes ? allowRoutes.split(',').filter(r => r.trim()) : [];
-    const blockList = blockRoutes ? blockRoutes.split(',').filter(r => r.trim()) : [];
+    const allowList = allowRoutes ? String(allowRoutes).split(',').map(r => r.trim()).filter(Boolean) : [];
+    const blockList = blockRoutes ? String(blockRoutes).split(',').map(r => r.trim()).filter(Boolean) : [];
 
     if (allowList.length === 0 && blockList.length === 0) {
-        return '<span class="text-[11px] text-gray-400">默认</span>';
+        return '<span class="u-pill u-pill--neutral" title="使用系统全局默认线路">默认</span>';
     }
 
-    // 获取线路显示名称（截断过长的名称）
-    const getRouteDisplayName = (name) => {
-        const route = allRoutes.find(r => r.name === name);
-        const displayName = route ? route.name : name;
-        return displayName.length > 8 ? displayName.slice(0, 8) + '...' : displayName;
+    const resolveRouteLabel = (rawName) => {
+        const route = allRoutes.find(r => r && r.name === rawName);
+        const fullName = String((route && route.name) ? route.name : rawName);
+        const chars = Array.from(fullName);
+        const shortName = chars.length > 8 ? chars.slice(0, 8).join('') + '…' : fullName;
+        return { fullName, shortName };
     };
 
-    let html = '<div class="flex flex-wrap gap-1">';
+    let html = '<div class="u-route-list">';
 
-    // 显示允许的线路（最多显示3个）
     if (allowList.length > 0) {
-        allowList.slice(0, 3).forEach(r => {
-            html += `<span class="px-1.5 py-0.5 text-[8px] font-bold bg-emerald-50 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded">${getRouteDisplayName(r)}</span>`;
+        allowList.slice(0, 2).forEach(r => {
+            const { fullName, shortName } = resolveRouteLabel(r);
+            html += `<span class="u-route-pill u-route-pill--allow" title="专属允许线路: ${escapeHtml(fullName)}">${escapeHtml(shortName)}</span>`;
         });
-        if (allowList.length > 3) {
-            html += `<span class="px-1.5 py-0.5 text-[8px] font-bold bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 rounded">+${allowList.length - 3}</span>`;
+        if (allowList.length > 2) {
+            const restTitle = allowList.slice(2).map(r => resolveRouteLabel(r).fullName).join(', ');
+            html += `<span class="u-route-pill u-route-pill--more u-tabular" title="${escapeHtml(restTitle)}">+${allowList.length - 2}</span>`;
         }
     }
 
-    // 显示屏蔽的线路（最多显示3个）
     if (blockList.length > 0) {
-        blockList.slice(0, 3).forEach(r => {
-            html += `<span class="px-1.5 py-0.5 text-[8px] font-bold bg-red-50 dark:bg-red-500/20 text-red-500 dark:text-red-400 rounded">🚫${getRouteDisplayName(r)}</span>`;
+        blockList.slice(0, 2).forEach(r => {
+            const { fullName, shortName } = resolveRouteLabel(r);
+            html += `<span class="u-route-pill u-route-pill--block" title="已屏蔽线路: ${escapeHtml(fullName)}"><i class="fa-solid fa-ban text-[9px]"></i><span>${escapeHtml(shortName)}</span></span>`;
         });
-        if (blockList.length > 3) {
-            html += `<span class="px-1.5 py-0.5 text-[8px] font-bold bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 rounded">+${blockList.length - 3}</span>`;
+        if (blockList.length > 2) {
+            const restTitle = blockList.slice(2).map(r => resolveRouteLabel(r).fullName).join(', ');
+            html += `<span class="u-route-pill u-route-pill--more u-tabular" title="${escapeHtml(restTitle)}">+${blockList.length - 2}</span>`;
         }
     }
 
@@ -902,6 +906,7 @@ function renderTagFilter() {
     if (allTags.length === 0) {
         section.classList.add('hidden');
         container.innerHTML = '<span class="text-[11px] text-gray-400">暂无标签</span>';
+        syncUsersStickyOffset();
         return;
     }
 
@@ -911,13 +916,10 @@ function renderTagFilter() {
         const color = tag.color || 'blue';
         const colorClass = TAG_COLOR_CLASSES[color] || TAG_COLOR_CLASSES['blue'];
         const isActive = currentTagFilters.has(tag.name);
-        const tagArgument = JSON.stringify(String(tag.name || ''))
-            .replace(/&/g, '&amp;')
-            .replace(/"/g, '&quot;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;');
-        return `<button onclick="filterByTag(${tagArgument})" class="text-[10px] font-bold bg-white dark:bg-gray-800 ${colorClass.text} px-2 py-1 rounded-full border border-gray-200 dark:border-gray-700 transition-all ${isActive ? 'ring-2 ring-offset-1 ring-brand-500' : 'opacity-80 hover:opacity-100'}">${escapeHtml(tag.name)}</button>`;
+        const tagArgument = escapeJsArg(tag.name || '');
+        return `<button type="button" onclick="filterByTag(${tagArgument})" class="text-[10px] font-bold bg-white dark:bg-gray-800 ${colorClass.text} px-2.5 py-1 rounded-full border border-gray-200 dark:border-gray-700 transition-all ${isActive ? 'ring-2 ring-offset-1 ring-brand-500' : 'opacity-80 hover:opacity-100'}">${escapeHtml(tag.name)}</button>`;
     }).join('');
+    syncUsersStickyOffset();
 }
 
 let currentTagFilters = new Set();  // 🔥 当前标签筛选（多选）
@@ -1028,12 +1030,74 @@ function setFilter(filter) {
     updateStickyBar();
 }
 
-// 🔒 XSS 防护：HTML 转义函数（全局）
+// 🔒 XSS 防护：严格 HTML 文本与属性转义（同时转义 & < > " '，兼容浏览器与无 DOM 校验环境）
 function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    if (text === null || text === undefined) return '';
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+// 🔒 XSS 防护：用于双引号 HTML 事件属性（如 onclick="..."）中的安全 JS 字符串字面量转义
+function escapeJsArg(value) {
+    const literal = JSON.stringify(String(value ?? ''))
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+    return escapeHtml(literal);
+}
+
+// 6 组 M3 柔和低饱和动态头像色板（按用户名稳定 FNV-1a 哈希分配）
+const USER_AVATAR_TONES = ['indigo', 'violet', 'cyan', 'emerald', 'amber', 'rose'];
+
+function getUserAvatarTone(seed) {
+    const str = String(seed || '').trim();
+    if (!str) return USER_AVATAR_TONES[0];
+    let hash = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+        hash ^= str.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return USER_AVATAR_TONES[(hash >>> 0) % USER_AVATAR_TONES.length];
+}
+
+function getUserAvatarInitial(name) {
+    const trimmed = String(name || '').trim();
+    if (!trimmed) return '?';
+    const chars = Array.from(trimmed);
+    return chars[0] || '?';
+}
+
+// 动态同步吸顶表头 top 偏移量（精确紧贴顶部导航栏 + 吸顶检索/标签栏正下方）
+function syncUsersStickyOffset() {
+    if (typeof document === 'undefined') return;
+    const pageEl = document.querySelector('.users-page');
+    if (!pageEl) return;
+    const headerEl = document.querySelector('#ep-zoom-shell > div > header') || document.querySelector('header');
+    const toolbarEl = document.querySelector('.users-toolbar-shell');
+    const headerH = headerEl && headerEl.offsetHeight ? headerEl.offsetHeight : 72;
+    const toolbarH = toolbarEl && toolbarEl.offsetHeight ? toolbarEl.offsetHeight : 64;
+    const computedTop = (toolbarEl && typeof getComputedStyle === 'function')
+        ? parseFloat(getComputedStyle(toolbarEl).top)
+        : NaN;
+    const toolbarTop = Number.isFinite(computedTop) ? computedTop : headerH;
+    pageEl.style.setProperty('--users-sticky-thead-top', `${Math.round(toolbarTop + toolbarH)}px`);
+}
+
+function initUsersStickyHeaderObserver() {
+    syncUsersStickyOffset();
+    if (typeof window !== 'undefined') {
+        window.addEventListener('resize', syncUsersStickyOffset, { passive: true });
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(() => syncUsersStickyOffset());
+        const headerEl = document.querySelector('#ep-zoom-shell > div > header') || document.querySelector('header');
+        const toolbarEl = document.querySelector('.users-toolbar-shell');
+        if (headerEl) ro.observe(headerEl);
+        if (toolbarEl) ro.observe(toolbarEl);
+    }
 }
 
 // 115 绑定状态以媒体服务器（FBZ /api/admin/users 的 preferredCloud115AccountId）为准，
@@ -1098,15 +1162,92 @@ function getUserLibraryTemplate(user) {
 function renderLibraryTemplateBadge(user) {
     const tpl = getUserLibraryTemplate(user);
     if (tpl === 'all_vip') {
-        return '<span class="text-[9px] font-bold bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-300 px-1.5 py-0.5 rounded ml-1" title="开服模板：全部媒体库（VIP）"><i class="fa-solid fa-crown mr-0.5"></i>VIP全库</span>';
+        return '<span class="u-badge u-badge--violet rounded-full" title="开服模板：全部媒体库（VIP）"><i class="fa-solid fa-crown"></i><span>VIP全库</span></span>';
     }
     if (tpl === 'adult') {
-        return '<span class="text-[9px] font-bold bg-pink-100 text-pink-700 dark:bg-pink-500/20 dark:text-pink-300 px-1.5 py-0.5 rounded ml-1" title="开服模板：涩涩专享媒体库"><i class="fa-solid fa-fire mr-0.5"></i>涩涩库</span>';
+        return '<span class="u-badge u-badge--pink rounded-full" title="开服模板：涩涩专享媒体库"><i class="fa-solid fa-fire"></i><span>涩涩库</span></span>';
     }
     if (tpl === 'normal') {
-        return '<span class="text-[9px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400 px-1.5 py-0.5 rounded ml-1" title="开服模板：正经媒体库"><i class="fa-solid fa-film mr-0.5"></i>正经库</span>';
+        return '<span class="u-badge u-badge--emerald rounded-full" title="开服模板：正经媒体库"><i class="fa-solid fa-film"></i><span>正经库</span></span>';
     }
-    return '<span class="text-[9px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 px-1.5 py-0.5 rounded ml-1" title="自定义部分媒体库"><i class="fa-solid fa-sliders mr-0.5"></i>自定义</span>';
+    return '<span class="u-badge u-badge--amber rounded-full" title="自定义部分媒体库"><i class="fa-solid fa-sliders"></i><span>自定义</span></span>';
+}
+
+function renderUserStatusBadge(statusCat) {
+    if (statusCat === 'admin_disabled') {
+        return '<span data-user-status-badge data-status-category="admin_disabled" class="u-status-pill u-status-pill--rose rounded-full px-2.5 py-1 text-xs font-medium inline-flex items-center gap-1.5" title="管理员手动禁用"><span class="u-status-dot" aria-hidden="true"></span><span>已封禁</span></span>';
+    }
+    if (statusCat === 'disabled') {
+        return '<span data-user-status-badge data-status-category="disabled" class="u-status-pill u-status-pill--rose rounded-full px-2.5 py-1 text-xs font-medium inline-flex items-center gap-1.5" title="账号已被系统禁用，非到期状态"><span class="u-status-dot" aria-hidden="true"></span><span>已禁用</span></span>';
+    }
+    if (statusCat === 'expired_disabled') {
+        return '<span data-user-status-badge data-status-category="expired_disabled" class="u-status-pill u-status-pill--slate rounded-full px-2.5 py-1 text-xs font-medium inline-flex items-center gap-1.5" title="账号到期自动禁用"><span class="u-status-dot" aria-hidden="true"></span><span>已过期</span></span>';
+    }
+    if (statusCat === 'expired') {
+        return '<span data-user-status-badge data-status-category="expired" class="u-status-pill u-status-pill--slate rounded-full px-2.5 py-1 text-xs font-medium inline-flex items-center gap-1.5" title="账号已超过有效期"><span class="u-status-dot" aria-hidden="true"></span><span>已过期</span></span>';
+    }
+    if (statusCat === 'expiring') {
+        return '<span data-user-status-badge data-status-category="expiring" class="u-status-pill u-status-pill--amber rounded-full px-2.5 py-1 text-xs font-medium inline-flex items-center gap-1.5" title="账号将在 7 天内到期"><span class="u-status-dot" aria-hidden="true"></span><span>将到期</span></span>';
+    }
+    return '<span data-user-status-badge data-status-category="normal" class="u-status-pill u-status-pill--emerald rounded-full px-2.5 py-1 text-xs font-medium inline-flex items-center gap-1.5" title="账号状态正常"><span class="u-status-dot" aria-hidden="true"></span><span>活跃</span></span>';
+}
+
+function parseUserMaxConcurrent(rawVal) {
+    if (rawVal === null || rawVal === undefined || rawVal === '') return 0;
+    const n = Number.parseInt(rawVal, 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function renderUserConcurrentPill(user) {
+    if (user && user.IsVIP) {
+        return '<span class="u-pill u-pill--violet rounded-full" title="VIP 账号不限并发"><span class="u-pill-sym" aria-hidden="true">∞</span><span>无限</span></span>';
+    }
+    const maxConc = parseUserMaxConcurrent(user ? user.MaxConcurrent : 0);
+    if (maxConc > 0) {
+        return `<span class="u-pill u-pill--indigo u-tabular tabular-nums rounded-full" title="专属并发限制 ${maxConc} 台设备"><i class="fa-solid fa-tv u-pill-icon" aria-hidden="true"></i><span>${maxConc} 台</span></span>`;
+    }
+    return '<span class="u-pill u-pill--neutral rounded-full" title="未单独限制，跟随全局默认并发策略">默认</span>';
+}
+
+function renderUserExpireDisplay(user) {
+    const rawExpire = String((user && user.ExpireDate) || '').trim();
+    if (!rawExpire) {
+        return '<span class="u-pill u-pill--permanent rounded-full" title="账号永久有效"><span class="u-pill-sym" aria-hidden="true">∞</span><span>永久有效</span></span>';
+    }
+    const safeExpire = escapeHtml(rawExpire);
+    const cat = user ? user.StatusCat : '';
+    let toneCls = 'u-date';
+    if (cat === 'expired' || cat === 'expired_disabled') {
+        toneCls = 'u-date u-date--expired';
+    } else if (cat === 'expiring') {
+        toneCls = 'u-date u-date--expiring';
+    }
+    return `<span class="${toneCls} tabular-nums" title="有效期至 ${safeExpire}">${safeExpire}</span>`;
+}
+
+function formatUserLoginParts(rawLogin) {
+    if (!rawLogin) return null;
+    const dt = new Date(rawLogin);
+    if (Number.isNaN(dt.getTime())) return null;
+    const pad = n => String(n).padStart(2, '0');
+    const y = dt.getFullYear();
+    const m = pad(dt.getMonth() + 1);
+    const d = pad(dt.getDate());
+    const hh = pad(dt.getHours());
+    const mm = pad(dt.getMinutes());
+    const ss = pad(dt.getSeconds());
+    return {
+        shortText: `${y}-${m}-${d}`,
+        fullText: `${y}-${m}-${d} ${hh}:${mm}:${ss}`
+    };
+}
+
+function renderUserLoginDisplay(rawLogin) {
+    const parts = formatUserLoginParts(rawLogin);
+    if (!parts) {
+        return '<span class="u-pill u-pill--muted rounded-full">从未</span>';
+    }
+    return `<span class="u-login-date tabular-nums" title="最后登录: ${escapeHtml(parts.fullText)}">${escapeHtml(parts.shortText)}</span>`;
 }
 
 function hasFreeRequest(user) {
@@ -1286,19 +1427,17 @@ function renderUsers() {
             const bVIP = b.IsVIP ? 1 : 0;
             if (aVIP !== bVIP) return bVIP - aVIP;
 
-            const aStream = a.MaxConcurrent;
-            const bStream = b.MaxConcurrent;
+            const aNum = parseUserMaxConcurrent(a.MaxConcurrent);
+            const bNum = parseUserMaxConcurrent(b.MaxConcurrent);
 
-            // 未配置 (null/undefined/"") 排最后
-            const aNotSet = aStream === null || aStream === undefined || aStream === "";
-            const bNotSet = bStream === null || bStream === undefined || bStream === "";
+            // 未单独配置 (<= 0 / null / undefined / "") 排最后
+            const aNotSet = aNum <= 0;
+            const bNotSet = bNum <= 0;
             if (aNotSet && bNotSet) return 0;
             if (aNotSet) return 1;
             if (bNotSet) return -1;
 
             // 都有限制时，按数量倒序（限制多的排前面）
-            const aNum = parseInt(aStream) || 0;
-            const bNum = parseInt(bStream) || 0;
             return bNum - aNum;
         });
         }
@@ -1326,130 +1465,156 @@ function renderUsers() {
     let mobileHtml = "";
 
     pageUsers.forEach(u => {
-        const avatarUrl = "/api/user/image/" + u.Id + "?v=" + (u.PrimaryImageTag || Date.now());
+        const rawId = String(u.Id ?? '');
+        const safeIdAttr = escapeHtml(rawId);
+        const safeIdJs = escapeJsArg(rawId);
+        const rawName = String(u.Name ?? '');
+        const safeName = escapeHtml(rawName);
+        const avatarTone = getUserAvatarTone(rawName || rawId);
+        const avatarInitial = escapeHtml(getUserAvatarInitial(rawName));
+        const avatarUrl = '/api/user/image/' + encodeURIComponent(rawId) + '?v=' + encodeURIComponent(String(u.PrimaryImageTag || Date.now()));
         const avatarTag = u.PrimaryImageTag
-            ? `<div class="relative w-10 h-10 shrink-0"><img src="${avatarUrl}" loading="lazy" decoding="async" class="w-full h-full rounded-full object-cover absolute inset-0 shadow-sm" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27%236366f1%27%3E%3Cpath d=%27M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z%27/%3E%3C/svg%3E';"><div class="w-full h-full rounded-full bg-brand-50 flex items-center justify-center text-brand-500 font-bold hidden uppercase text-sm">${u.Name[0]}</div></div>`
-            : `<div class="w-10 h-10 rounded-full bg-brand-50 dark:bg-[#2C2C2E] flex items-center justify-center text-brand-500 font-bold uppercase text-[15px] shadow-sm shrink-0 border border-gray-100 dark:border-white/5">${u.Name[0]}</div>`;
+            ? `<div class="u-avatar u-avatar--${avatarTone} ring-1 ring-inset"><img src="${escapeHtml(avatarUrl)}" alt="" loading="lazy" decoding="async" class="u-avatar-img" onerror="this.onerror=null;this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';"><span class="u-avatar-fallback" style="display:none;">${avatarInitial}</span></div>`
+            : `<div class="u-avatar u-avatar--${avatarTone} ring-1 ring-inset">${avatarInitial}</div>`;
 
-        let badge = "";
-        if (u.StatusCat === 'admin_disabled') badge = '<span data-user-status-badge data-status-category="admin_disabled" class="px-2 py-1 rounded bg-red-100 text-red-600 dark:bg-red-500/20 dark:text-red-400 text-[11px] font-bold border border-red-200 dark:border-red-500/30" title="管理员手动禁用">🔒 已封禁</span>';
-        else if (u.StatusCat === 'disabled') badge = '<span data-user-status-badge data-status-category="disabled" class="px-2 py-1 rounded bg-orange-50 text-orange-500 dark:bg-orange-500/10 dark:text-orange-400 text-[11px] font-bold" title="账号已被系统禁用，非到期状态">⏸ 已禁用</span>';
-        else if (u.StatusCat === 'expired_disabled') badge = '<span data-user-status-badge data-status-category="expired_disabled" class="px-2 py-1 rounded bg-orange-50 text-orange-500 dark:bg-orange-500/10 dark:text-orange-400 text-[11px] font-bold" title="账号到期自动禁用">⏰ 已过期</span>';
-        else if (u.StatusCat === 'expired') badge = '<span data-user-status-badge data-status-category="expired" class="px-2 py-1 rounded bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400 text-[11px] font-bold">已过期</span>';
-        else if (u.StatusCat === 'expiring') badge = '<span data-user-status-badge data-status-category="expiring" class="px-2 py-1 rounded bg-amber-50 text-amber-500 dark:bg-amber-500/10 dark:text-amber-400 text-[11px] font-bold">将到期</span>';
-        else badge = '<span data-user-status-badge data-status-category="normal" class="px-2 py-1 rounded bg-green-50 text-green-600 dark:bg-green-500/10 dark:text-green-400 text-[11px] font-bold">活跃</span>';
+        const badge = renderUserStatusBadge(u.StatusCat);
+        const isSelected = selectedUsers.has(rawId) || selectedUsers.has(u.Id);
+        const isChecked = isSelected ? 'checked' : '';
+        const selectedCls = isSelected ? ' is-selected' : '';
+        const isPinned = Boolean(u.Pinned || u.pinned);
 
-        const isChecked = selectedUsers.has(u.Id) ? 'checked' : '';
-        const isPinned = u.Pinned || u.pinned;
-        const pinBadge = isPinned ? '<span class="text-[9px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 px-1.5 py-0.5 rounded ml-1"><i class="fa-solid fa-thumbtack mr-0.5"></i>置顶</span>' : '';
-        const vipBadge = (u.IsVIP && getUserLibraryTemplate(u) !== 'all_vip') ? '<span class="text-[9px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-500/20 dark:text-purple-400 px-1.5 py-0.5 rounded ml-1"><i class="fa-solid fa-crown mr-0.5"></i>VIP</span>' : '';
-        const tgBadge = u.TgUserId ? '<span class="text-[9px] font-bold bg-blue-50 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400 px-1.5 py-0.5 rounded ml-1 cursor-pointer hover:bg-blue-100 dark:hover:bg-blue-500/30" onclick="event.stopPropagation(); copyTgId(\'' + u.TgUserId + '\')" title="点击复制 TG ID"><i class="fa-brands fa-telegram mr-0.5"></i>TG</span>' : '';
+        const adminBadge = u.IsAdmin
+            ? '<span class="u-badge u-badge--admin rounded-full" title="系统管理员"><i class="fa-solid fa-shield-halved"></i><span>ADMIN</span></span>'
+            : '';
+        const pinBadge = isPinned
+            ? '<span class="u-badge u-badge--pin rounded-full" title="已置顶用户"><i class="fa-solid fa-thumbtack"></i><span>置顶</span></span>'
+            : '';
+        const vipBadge = (u.IsVIP && getUserLibraryTemplate(u) !== 'all_vip')
+            ? '<span class="u-badge u-badge--violet rounded-full" title="VIP 账号"><i class="fa-solid fa-crown"></i><span>VIP</span></span>'
+            : '';
         const accessBadge = renderLibraryTemplateBadge(u);
 
-        // 🔥 求片权限标签
+        // 🔥 求片权限胶囊
         let reqBadge = '';
-        const reqFree = u.req_free || 0;
-        const reqFreeCount = u.req_free_count;
-        if (reqFree === 1) {
-            // 免费求片
+        const reqFree = Number(u.req_free) === 1 || u.req_free === true;
+        const rawReqCount = u.req_free_count;
+        const reqFreeCount = (rawReqCount === null || rawReqCount === undefined || rawReqCount === '')
+            ? null
+            : Number.parseInt(rawReqCount, 10);
+        if (reqFree) {
             if (reqFreeCount === -1 || reqFreeCount === null) {
-                reqBadge = '<span class="text-[9px] font-bold bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400 px-1.5 py-0.5 rounded ml-1" title="免费求片"><i class="fa-solid fa-gift mr-0.5"></i>免费∞</span>';
-            } else if (reqFreeCount > 0) {
-                reqBadge = `<span class="text-[9px] font-bold bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400 px-1.5 py-0.5 rounded ml-1" title="免费求片剩余${reqFreeCount}次"><i class="fa-solid fa-gift mr-0.5"></i>免费${reqFreeCount}次</span>`;
+                reqBadge = '<span class="u-badge u-badge--teal rounded-full" title="免费求片无限次"><i class="fa-solid fa-gift"></i><span>免费∞</span></span>';
+            } else if (Number.isFinite(reqFreeCount) && reqFreeCount > 0) {
+                reqBadge = `<span class="u-badge u-badge--teal u-tabular rounded-full" title="免费求片剩余 ${reqFreeCount} 次"><i class="fa-solid fa-gift"></i><span>免费${reqFreeCount}次</span></span>`;
             } else {
-                reqBadge = '<span class="text-[9px] font-bold bg-gray-100 text-gray-500 dark:bg-gray-500/20 dark:text-gray-400 px-1.5 py-0.5 rounded ml-1" title="免费次数已用完"><i class="fa-solid fa-gift mr-0.5"></i>已用完</span>';
+                reqBadge = '<span class="u-badge u-badge--neutral rounded-full" title="免费求片次数已用完"><i class="fa-solid fa-gift"></i><span>已用完</span></span>';
             }
         }
 
-        // 🔥 用户标签
+        // 🔥 自定义用户标签胶囊
         let userTagsHtml = '';
-        const userTags = (u.tags || '').split(',').filter(t => t.trim());
+        const userTags = String(u.tags || '').split(',').map(t => t.trim()).filter(Boolean);
         if (userTags.length > 0) {
             userTagsHtml = userTags.map(tagName => {
-                const tagInfo = allTags.find(t => t.name === tagName);
+                const tagInfo = allTags.find(t => t && t.name === tagName);
                 const color = tagInfo?.color || 'blue';
                 const colorClass = TAG_COLOR_CLASSES[color] || TAG_COLOR_CLASSES['blue'];
-                return `<span class="text-[9px] font-bold ${colorClass.bg} ${colorClass.text} ${colorClass.dark_bg} ${colorClass.dark_text} px-1.5 py-0.5 rounded ml-1">${escapeHtml(tagName)}</span>`;
+                const safeTag = escapeHtml(tagName);
+                return `<span class="u-badge rounded-full ${colorClass.bg} ${colorClass.text} ${colorClass.dark_bg} ${colorClass.dark_text}" title="标签: ${safeTag}">${safeTag}</span>`;
             }).join('');
         }
 
-        const tgIdHtml = u.TgUserId ? '<div class="text-[10px] text-blue-500 dark:text-blue-400 flex items-center gap-1 mt-0.5 cursor-pointer hover:text-blue-600 dark:hover:text-blue-300" onclick="event.stopPropagation(); copyTgId(\'' + u.TgUserId + '\')" title="点击复制"><i class="fa-brands fa-telegram text-[10px]"></i> <span class="font-mono">' + u.TgUserId + '</span></div>' : '';
-        const remarkVal = u.remark || u.Remark || "";
-        const remarkHtml = remarkVal ? `<span class="text-[12px] font-normal text-gray-400 dark:text-gray-500 ml-1.5 truncate max-w-[120px] inline-block align-bottom" title="${escapeHtml(remarkVal)}">(${escapeHtml(remarkVal)})</span>` : '';
+        // 第 2 行紧凑副信息（仅当存在 TG ID 或备注时渲染，消除第 1 行重复 TG 徽章）
+        const rawTgId = String(u.TgUserId ?? '').trim();
+        const rawRemark = String(u.remark || u.Remark || '').trim();
+        const safeTgId = escapeHtml(rawTgId);
+        const safeTgIdJs = escapeJsArg(rawTgId);
+        const safeRemark = escapeHtml(rawRemark);
+        const tgChipHtml = rawTgId
+            ? `<button type="button" class="u-tg-chip" onclick="event.stopPropagation(); copyTgId(${safeTgIdJs})" title="点击复制 TG ID: ${safeTgId}"><i class="fa-brands fa-telegram"></i><span class="font-mono u-tabular">${safeTgId}</span></button>`
+            : '';
+        const remarkChipHtml = rawRemark
+            ? `<span class="u-user-remark truncate" title="${safeRemark}">${safeRemark}</span>`
+            : '';
+        const secondaryRowHtml = (tgChipHtml || remarkChipHtml)
+            ? `<div class="u-user-secondary">${tgChipHtml}${remarkChipHtml}</div>`
+            : '';
 
-        let concurrentText = "";
-        let concurrentTextMob = "";
-        if (u.IsVIP) {
-            concurrentText = '<span class="text-purple-500 font-bold"><i class="fa-solid fa-infinity text-[10px] mr-1"></i> 无限</span>';
-            concurrentTextMob = '<span class="text-purple-500 font-bold">无限</span>';
-        } else if (u.MaxConcurrent !== null && u.MaxConcurrent !== undefined && u.MaxConcurrent !== "") {
-            concurrentText = `<span class="text-brand-500 font-bold">${u.MaxConcurrent} 台</span>`;
-            concurrentTextMob = `<span class="text-brand-500 font-bold">${u.MaxConcurrent}台</span>`;
-        } else {
-            concurrentText = '<span class="text-gray-400 font-medium">未配置</span>';
-            concurrentTextMob = '<span class="text-gray-400 font-medium">未配置</span>';
-        }
+        const concurrentPill = renderUserConcurrentPill(u);
+        const expireDisplay = renderUserExpireDisplay(u);
+        const loginDisplay = renderUserLoginDisplay(u.LastLoginDate);
+        const routeBadgesHtml = renderRouteBadge(u.AllowRoutes, u.BlockRoutes);
 
         desktopHtml += `
-            <tr class="hover:bg-gray-50/50 dark:hover:bg-white/5 transition-all border-b border-gray-50 dark:border-white/5">
-                <td class="px-5 py-4 text-center whitespace-nowrap">
-                    <input type="checkbox" value="${u.Id}" onchange="toggleSelectUser('${u.Id}', this.checked)" class="user-checkbox w-4 h-4 rounded text-brand-500 cursor-pointer" ${isChecked}>
+            <tr class="users-row${selectedCls}" data-user-id="${safeIdAttr}">
+                <td class="text-center whitespace-nowrap">
+                    <input type="checkbox" value="${safeIdAttr}" onchange="toggleSelectUser(${safeIdJs}, this.checked)" class="user-checkbox w-4 h-4 rounded text-brand-500 cursor-pointer" ${isChecked} aria-label="选择用户 ${safeName}">
                 </td>
-                <td class="px-2 py-4 whitespace-nowrap">
-                    <div class="flex items-center gap-3">
+                <td>
+                    <div class="u-user-cell">
                         ${avatarTag}
-                        <div>
-                            <div class="font-bold text-gray-900 dark:text-white text-[13px] flex items-center flex-wrap gap-1">${escapeHtml(u.Name)} ${pinBadge} ${vipBadge} ${accessBadge} ${tgBadge} ${reqBadge} ${userTagsHtml} ${remarkHtml}</div>
-                            ${u.IsAdmin ? '<span class="text-[9px] font-bold bg-yellow-100 text-yellow-800 dark:bg-yellow-500/20 dark:text-yellow-400 px-1.5 py-0.5 rounded mt-0.5 block w-fit">ADMIN</span>' : ''}
-                            ${tgIdHtml}
+                        <div class="u-user-meta">
+                            <div class="u-user-primary">
+                                <span class="u-user-name truncate" title="${safeName}">${safeName}</span>
+                                ${adminBadge}${pinBadge}${vipBadge}${accessBadge}${reqBadge}${userTagsHtml}
+                            </div>
+                            ${secondaryRowHtml}
                         </div>
                     </div>
                 </td>
-                <td class="px-6 py-4 text-[13px] whitespace-nowrap">${concurrentText}</td>
-                <td class="px-6 py-4 whitespace-nowrap">${badge}</td>
-                <td class="px-6 py-4 text-[13px] font-medium text-gray-500 dark:text-gray-400 whitespace-nowrap">${u.ExpireDate || '永久有效'}</td>
-                <td class="px-6 py-4 whitespace-nowrap" data-user-route-cell="${u.Id}">
-                    ${renderRouteBadge(u.AllowRoutes, u.BlockRoutes)}
-                </td>
-                <td class="px-6 py-4 text-[13px] text-gray-500 whitespace-nowrap">${u.LastLoginDate ? new Date(u.LastLoginDate).toLocaleDateString() : '从未'}</td>
-                <td class="px-6 py-4 text-right whitespace-nowrap">
-                    <button onclick="togglePinUser('${u.Id}', ${isPinned ? 'false' : 'true'})" class="text-amber-500 font-medium transition-all px-2 py-1.5 ${isPinned ? 'bg-amber-50 dark:bg-amber-500/10' : 'opacity-50 hover:opacity-100'} rounded-lg hover:bg-amber-100 dark:hover:bg-amber-500/20" title="${isPinned ? '取消置顶' : '置顶用户'}">
-                        <i class="fa-solid fa-thumbtack text-[11px]"></i>
-                    </button>
-                    <button onclick="openEditUserModal('${u.Id}')" class="text-brand-500 font-bold transition-all px-3 py-1.5 bg-brand-50 dark:bg-brand-500/10 rounded-lg hover:bg-brand-100">配置</button>
-                    <button onclick="deleteUser('${u.Id}')" class="text-red-500 font-medium opacity-60 hover:opacity-100 transition-all ml-2 px-2 py-1.5">注销</button>
+                <td class="whitespace-nowrap">${concurrentPill}</td>
+                <td class="whitespace-nowrap">${badge}</td>
+                <td class="whitespace-nowrap">${expireDisplay}</td>
+                <td class="whitespace-nowrap" data-user-route-cell="${safeIdAttr}">${routeBadgesHtml}</td>
+                <td class="whitespace-nowrap">${loginDisplay}</td>
+                <td class="text-right whitespace-nowrap">
+                    <div class="u-action-group inline-flex items-center justify-end gap-1.5">
+                        <button type="button" onclick="togglePinUser(${safeIdJs}, ${isPinned ? 'false' : 'true'})" class="u-act-pin w-8 h-8 rounded-full${isPinned ? ' is-pinned' : ''}" title="${isPinned ? '取消置顶' : '置顶用户'}" aria-label="${isPinned ? '取消置顶' : '置顶用户'}">
+                            <i class="fa-solid fa-thumbtack"></i>
+                        </button>
+                        <button type="button" onclick="openEditUserModal(${safeIdJs})" class="u-act-btn u-act-btn--config rounded-full px-3 py-1.5">
+                            <i class="fa-solid fa-sliders"></i><span>配置</span>
+                        </button>
+                        <button type="button" onclick="deleteUser(${safeIdJs})" class="u-act-btn u-act-btn--delete rounded-full px-3 py-1.5 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:text-rose-400 dark:hover:bg-rose-500/20">
+                            <span>注销</span>
+                        </button>
+                    </div>
                 </td>
             </tr>`;
 
         mobileHtml += `
-            <div class="user-mobile-card apple-card p-4 !rounded-2xl flex items-start gap-3 shadow-sm border border-gray-100 dark:border-white/5">
-                <input type="checkbox" value="${u.Id}" onchange="toggleSelectUser('${u.Id}', this.checked)" class="user-checkbox mt-1.5 w-4 h-4 rounded text-brand-500" ${isChecked}>
+            <div class="user-mobile-card apple-card p-4 !rounded-2xl flex items-start gap-3${selectedCls}" data-user-id="${safeIdAttr}">
+                <input type="checkbox" value="${safeIdAttr}" onchange="toggleSelectUser(${safeIdJs}, this.checked)" class="user-checkbox mt-2.5 w-4 h-4 rounded text-brand-500 cursor-pointer shrink-0" ${isChecked} aria-label="选择用户 ${safeName}">
                 <div class="flex-1 min-w-0">
-                    <div class="flex justify-between items-start mb-3">
-                        <div class="flex items-center gap-3">
+                    <div class="flex justify-between items-start gap-2.5">
+                        <div class="u-user-cell flex-1 min-w-0">
                             ${avatarTag}
-                            <div>
-                                <div class="font-bold text-gray-900 dark:text-white text-[13px] flex items-center flex-wrap gap-1 max-w-full">${escapeHtml(u.Name)} ${pinBadge} ${vipBadge} ${accessBadge} ${tgBadge} ${reqBadge} ${userTagsHtml}</div>
-                                ${remarkVal ? `<div class="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5 truncate max-w-[180px]" title="${escapeHtml(remarkVal)}"><i class="fa-solid fa-comment-dots text-[9px] mr-1"></i>${escapeHtml(remarkVal)}</div>` : ''}
-                                <div class="text-[11px] text-gray-400 mt-0.5 flex gap-2">
-                                    <span>到期: ${u.ExpireDate||'永久'}</span>
-                                    <span class="text-gray-300 dark:text-gray-600">|</span>
-                                    <span>并发: ${concurrentTextMob}</span>
+                            <div class="u-user-meta">
+                                <div class="u-user-primary">
+                                    <span class="u-user-name truncate" title="${safeName}">${safeName}</span>
+                                    ${adminBadge}${pinBadge}${vipBadge}${accessBadge}${reqBadge}${userTagsHtml}
                                 </div>
-                                ${u.TgUserId ? '<div class="text-[11px] text-blue-500 dark:text-blue-400 flex items-center gap-1 mt-1 cursor-pointer hover:text-blue-600 dark:hover:text-blue-300" onclick="event.stopPropagation(); copyTgId(\'' + u.TgUserId + '\')"><i class="fa-brands fa-telegram"></i> <span class="font-mono">' + u.TgUserId + '</span> <span class="text-[9px] text-gray-400">(点击复制)</span></div>' : ''}
-                                <div class="mt-1.5 flex flex-wrap gap-1" data-user-route-cell="${u.Id}">
-                                    ${renderRouteBadge(u.AllowRoutes, u.BlockRoutes)}
-                                </div>
+                                ${secondaryRowHtml}
                             </div>
                         </div>
-                        ${badge}
+                        <div class="shrink-0">${badge}</div>
                     </div>
-                    <div class="grid grid-cols-3 gap-3 mt-3 pt-3 border-t border-gray-100 dark:border-white/5">
-                        <button onclick="togglePinUser('${u.Id}', ${isPinned ? 'false' : 'true'})" class="w-full py-2 text-[12px] font-bold ${isPinned ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400' : 'bg-gray-100 dark:bg-[#2C2C2E] text-gray-500 dark:text-gray-400'} rounded-xl active:scale-95 transition-all">
-                            <i class="fa-solid fa-thumbtack mr-1"></i>${isPinned ? '取消置顶' : '置顶'}
+                    <div class="u-mob-meta-row">
+                        ${concurrentPill}
+                        ${expireDisplay}
+                        ${loginDisplay}
+                    </div>
+                    <div class="mt-2 flex flex-wrap gap-1" data-user-route-cell="${safeIdAttr}">${routeBadgesHtml}</div>
+                    <div class="u-mob-actions">
+                        <button type="button" onclick="togglePinUser(${safeIdJs}, ${isPinned ? 'false' : 'true'})" class="u-act-btn u-act-btn--pin-mob rounded-full${isPinned ? ' is-pinned' : ''}">
+                            <i class="fa-solid fa-thumbtack"></i><span>${isPinned ? '取消置顶' : '置顶'}</span>
                         </button>
-                        <button onclick="openEditUserModal('${u.Id}')" class="w-full py-2 text-[12px] font-bold bg-gray-100 dark:bg-[#2C2C2E] text-gray-700 dark:text-gray-200 rounded-xl active:scale-95 transition-all">配置</button>
-                        <button onclick="deleteUser('${u.Id}')" class="w-full py-2 text-[12px] font-bold bg-red-50 dark:bg-red-500/10 text-red-500 rounded-xl active:scale-95 transition-all">注销</button>
+                        <button type="button" onclick="openEditUserModal(${safeIdJs})" class="u-act-btn u-act-btn--config rounded-full">
+                            <i class="fa-solid fa-sliders"></i><span>配置</span>
+                        </button>
+                        <button type="button" onclick="deleteUser(${safeIdJs})" class="u-act-btn u-act-btn--delete rounded-full bg-rose-50 text-rose-600 hover:bg-rose-100 dark:text-rose-400 dark:hover:bg-rose-500/20">
+                            <span>注销</span>
+                        </button>
                     </div>
                 </div>
             </div>`;
@@ -1476,12 +1641,21 @@ function renderUsers() {
 
     const allBoxD = document.getElementById('selectAll-desktop');
     const allBoxM = document.getElementById('selectAll-mobile');
-    const renderedIds = pageUsers.map(u => u.Id);
-    const allSelected = renderedIds.length > 0 && renderedIds.every(id => selectedUsers.has(id));
+    const renderedIds = pageUsers.map(u => String(u.Id ?? ''));
+    const selectedOnPage = renderedIds.filter(id => selectedUsers.has(id)).length;
+    const allSelected = renderedIds.length > 0 && selectedOnPage === renderedIds.length;
+    const someSelected = selectedOnPage > 0 && !allSelected;
 
-    if(allBoxD) allBoxD.checked = allSelected;
-    if(allBoxM) allBoxM.checked = allSelected;
+    if (allBoxD) {
+        allBoxD.checked = allSelected;
+        allBoxD.indeterminate = someSelected;
+    }
+    if (allBoxM) {
+        allBoxM.checked = allSelected;
+        allBoxM.indeterminate = someSelected;
+    }
 
+    syncUsersStickyOffset();
     updateStickyBar();
 }
 
@@ -1490,7 +1664,13 @@ function goToPage(p) {
     currentPage = p;
     if (usersServerManaged) loadUsers();
     else renderUsers();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    const scroller = typeof document !== 'undefined' ? document.querySelector('main')?.parentElement : null;
+    if (scroller && typeof scroller.scrollTo === 'function') {
+        scroller.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
 }
 
 function renderPagination(total, pages) {
@@ -1504,19 +1684,24 @@ function renderPagination(total, pages) {
     document.getElementById('page-total-pages').textContent = pages;
 
     // 前进/后退按钮状态
-    document.getElementById('page-first-btn').disabled = currentPage === 1;
-    document.getElementById('page-prev-btn').disabled = currentPage === 1;
-    document.getElementById('page-last-btn').disabled = currentPage === pages;
-    document.getElementById('page-next-btn').disabled = currentPage === pages;
-    [document.getElementById('page-first-btn'), document.getElementById('page-prev-btn')].forEach(b => {
-        b.style.opacity = currentPage === 1 ? '0.4' : '1';
+    const firstBtn = document.getElementById('page-first-btn');
+    const prevBtn = document.getElementById('page-prev-btn');
+    const nextBtn = document.getElementById('page-next-btn');
+    const lastBtn = document.getElementById('page-last-btn');
+    if (firstBtn) firstBtn.disabled = currentPage === 1;
+    if (prevBtn) prevBtn.disabled = currentPage === 1;
+    if (lastBtn) lastBtn.disabled = currentPage === pages;
+    if (nextBtn) nextBtn.disabled = currentPage === pages;
+    [firstBtn, prevBtn].forEach(b => {
+        if (b) b.style.opacity = currentPage === 1 ? '0.38' : '1';
     });
-    [document.getElementById('page-last-btn'), document.getElementById('page-next-btn')].forEach(b => {
-        b.style.opacity = currentPage === pages ? '0.4' : '1';
+    [lastBtn, nextBtn].forEach(b => {
+        if (b) b.style.opacity = currentPage === pages ? '0.38' : '1';
     });
 
-    // 页码按钮（最多显示 7 个）
+    // 胶囊页码按钮（最多显示 7 个）
     const numDiv = document.getElementById('page-numbers');
+    if (!numDiv) return;
     let html = '';
     const radius = window.matchMedia?.('(max-width: 640px)').matches ? 1 : 3;
     let start = Math.max(1, currentPage - radius);
@@ -1524,26 +1709,55 @@ function renderPagination(total, pages) {
     if (end - start < radius * 2) { if (start === 1) end = Math.min(pages, radius * 2 + 1); else start = Math.max(1, pages - radius * 2); }
     for (let i = start; i <= end; i++) {
         const active = i === currentPage;
-        const cls = active
-            ? 'bg-brand-500 text-white border-brand-500'
-            : 'bg-white dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-white/10 hover:bg-gray-100 dark:hover:bg-[#3A3A3C]';
-        html += `<button onclick="goToPage(${i})" class="w-8 h-8 rounded-lg border text-[12px] font-bold transition-colors ${cls}">${i}</button>`;
+        html += `<button type="button" onclick="goToPage(${i})" aria-current="${active ? 'page' : 'false'}" class="u-page-btn rounded-full${active ? ' is-active' : ''}">${i}</button>`;
     }
     numDiv.innerHTML = html;
 }
 
+function syncSelectedUserRows() {
+    document.querySelectorAll('.user-checkbox').forEach(cb => {
+        const checked = selectedUsers.has(cb.value);
+        cb.checked = checked;
+        const row = cb.closest('tr.users-row, .user-mobile-card');
+        if (row) row.classList.toggle('is-selected', checked);
+    });
+    const renderedIds = lastRenderedPageUsers.map(u => String(u.Id ?? ''));
+    const selectedOnPage = renderedIds.filter(id => selectedUsers.has(id)).length;
+    const allSelected = renderedIds.length > 0 && selectedOnPage === renderedIds.length;
+    const someSelected = selectedOnPage > 0 && !allSelected;
+    const allBoxD = document.getElementById('selectAll-desktop');
+    const allBoxM = document.getElementById('selectAll-mobile');
+    if (allBoxD) {
+        allBoxD.checked = allSelected;
+        allBoxD.indeterminate = someSelected;
+    }
+    if (allBoxM) {
+        allBoxM.checked = allSelected;
+        allBoxM.indeterminate = someSelected;
+    }
+    lastUsersRenderSignature = buildUsersRenderSignature(
+        lastRenderedPageUsers,
+        lastRenderedFilteredTotal,
+        lastRenderedTotalPages
+    );
+}
+
 function toggleSelectUser(uid, isChecked) {
-    if (isChecked) selectedUsers.add(uid);
-    else selectedUsers.delete(uid);
+    const key = String(uid ?? '');
+    if (!key) return;
+    if (isChecked) selectedUsers.add(key);
+    else selectedUsers.delete(key);
+    syncSelectedUserRows();
     updateStickyBar();
 }
 
 function toggleSelectAll(checkbox) {
+    const shouldCheck = Boolean(checkbox && checkbox.checked);
     document.querySelectorAll('.user-checkbox').forEach(b => {
-        b.checked = checkbox.checked;
-        if (checkbox.checked) selectedUsers.add(b.value);
+        if (shouldCheck) selectedUsers.add(b.value);
         else selectedUsers.delete(b.value);
     });
+    syncSelectedUserRows();
     updateStickyBar();
 }
 
@@ -3477,9 +3691,10 @@ function renderEditUserTags() {
             const tagInfo = allTags.find(t => t.name === tagName);
             const color = tagInfo?.color || 'blue';
             const colorClass = TAG_COLOR_CLASSES[color] || TAG_COLOR_CLASSES['blue'];
+            const safeTagJs = escapeJsArg(tagName);
             return `<span class="text-[10px] font-bold ${colorClass.bg} ${colorClass.text} ${colorClass.dark_bg} ${colorClass.dark_text} px-2 py-1 rounded-full flex items-center gap-1">
                 ${escapeHtml(tagName)}
-                <button onclick="removeTagFromUser('${escapeHtml(tagName)}')" class="hover:opacity-70"><i class="fa-solid fa-times text-[8px]"></i></button>
+                <button type="button" onclick="removeTagFromUser(${safeTagJs})" class="hover:opacity-70"><i class="fa-solid fa-times text-[8px]"></i></button>
             </span>`;
         }).join('');
     }
@@ -3492,9 +3707,10 @@ function renderEditUserTags() {
         availableContainer.innerHTML = availableTags.map(tag => {
             const color = tag.color || 'blue';
             const colorClass = TAG_COLOR_CLASSES[color] || TAG_COLOR_CLASSES['blue'];
+            const safeTagJs = escapeJsArg(tag.name);
             return `<span class="text-[10px] font-bold ${colorClass.bg} ${colorClass.text} ${colorClass.dark_bg} ${colorClass.dark_text} px-2 py-1 rounded-full flex items-center gap-1">
-                <span class="cursor-pointer" onclick="addTagToUser('${escapeHtml(tag.name)}')">${escapeHtml(tag.name)}</span>
-                <button onclick="deleteTagFromSystem('${escapeHtml(tag.name)}')" class="hover:opacity-70 ml-0.5" title="删除标签"><i class="fa-solid fa-times text-[8px]"></i></button>
+                <span class="cursor-pointer" onclick="addTagToUser(${safeTagJs})">${escapeHtml(tag.name)}</span>
+                <button type="button" onclick="deleteTagFromSystem(${safeTagJs})" class="hover:opacity-70 ml-0.5" title="删除标签"><i class="fa-solid fa-times text-[8px]"></i></button>
             </span>`;
         }).join('');
     }

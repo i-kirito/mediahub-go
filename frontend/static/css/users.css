@@ -1,7 +1,31 @@
     /* ======================================================================
-       MediaHub Users Manager — Apple Bento Extension (paired with requests-admin.css)
+       MediaHub Users Manager — M3 / Apple Bento Surface & Tonal Tokens
        ====================================================================== */
+    :root {
+        --users-surface-low: #f6f8fc;
+        --users-thead-bg: rgba(246, 248, 252, 0.96);
+        --users-thead-border: rgba(15, 23, 42, 0.085);
+        --users-footer-bg: #f8fafc;
+        --users-row-divider: rgba(15, 23, 42, 0.055);
+        --users-row-hover: rgba(99, 102, 241, 0.042);
+        --users-row-selected: rgba(99, 102, 241, 0.078);
+        --users-row-selected-hover: rgba(99, 102, 241, 0.115);
+        --users-sticky-mask: rgba(245, 245, 247, 0.86);
+    }
+    html.dark {
+        --users-surface-low: #21232b;
+        --users-thead-bg: rgba(33, 35, 43, 0.96);
+        --users-thead-border: rgba(255, 255, 255, 0.08);
+        --users-footer-bg: #1e2027;
+        --users-row-divider: rgba(255, 255, 255, 0.055);
+        --users-row-hover: rgba(129, 140, 248, 0.072);
+        --users-row-selected: rgba(99, 102, 241, 0.155);
+        --users-row-selected-hover: rgba(99, 102, 241, 0.21);
+        --users-sticky-mask: rgba(15, 16, 20, 0.88);
+    }
+
     .users-page {
+        --users-sticky-thead-top: 136px;
         width: 100%;
         max-width: min(1640px, 100%);
         min-width: 0;
@@ -155,6 +179,17 @@
         container-name: users-tb;
         min-width: 0;
     }
+    .users-toolbar-shell::before {
+        content: "";
+        position: absolute;
+        inset: -8px -4px 0 -4px;
+        background: var(--users-sticky-mask);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        z-index: -1;
+        pointer-events: none;
+        border-radius: 0 0 20px 20px;
+    }
     .users-filter-toolbar {
         position: static !important;
         top: auto !important;
@@ -198,78 +233,29 @@
     .users-tag-row.hidden {
         display: none !important;
     }
+    /* ======================================================================
+       4. Stable Users Table Card, True Sticky Header & Integrated Footer
+       ====================================================================== */
     .users-table-card {
+        display: block;
+        position: relative;
+        overflow: visible !important;
+        background: transparent !important;
+        border: 0 !important;
+        box-shadow: none !important;
+        padding: 0 !important;
+        border-radius: 0;
+    }
+    /* Disable Apple Card hover bounce/float on the large users data table */
+    .users-table-card.apple-card:hover {
+        transform: none !important;
+    }
+    .users-table-card > .users-table-scroll,
+    .users-table-card > .app-table-toolbar,
+    .users-table-scroll > .app-table-toolbar {
         display: none;
-        border-radius: 20px;
     }
-    .users-table thead {
-        background-color: var(--ra-subtle);
-    }
-    .users-table tbody tr {
-        transition: background-color 0.15s ease;
-    }
-    .users-table tbody tr:hover {
-        background-color: rgba(99, 102, 241, 0.045);
-    }
-    html.dark .users-table tbody tr:hover {
-        background-color: rgba(129, 140, 248, 0.08);
-    }
-    .users-table-scroll {
-        overflow-x: auto;
-        scrollbar-gutter: stable;
-    }
-    .users-table {
-        width: 100%;
-        min-width: 980px;
-        table-layout: fixed;
-    }
-    .users-table th,
-    .users-table td {
-        padding-left: 0.75rem;
-        padding-right: 0.75rem;
-    }
-    .users-table th:nth-child(1),
-    .users-table td:not([colspan]):nth-child(1) {
-        width: 48px;
-        padding-left: 1rem;
-        padding-right: 0.25rem;
-    }
-    .users-table th:nth-child(2),
-    .users-table td:not([colspan]):nth-child(2) {
-        width: auto;
-    }
-    .users-table th:nth-child(3),
-    .users-table td:not([colspan]):nth-child(3) {
-        width: 100px;
-    }
-    .users-table th:nth-child(4),
-    .users-table td:not([colspan]):nth-child(4) {
-        width: 106px;
-    }
-    .users-table th:nth-child(5),
-    .users-table td:not([colspan]):nth-child(5) {
-        width: 120px;
-    }
-    .users-table th:nth-child(6),
-    .users-table td:not([colspan]):nth-child(6) {
-        width: 100px;
-    }
-    .users-table th:nth-child(7),
-    .users-table td:not([colspan]):nth-child(7) {
-        width: 116px;
-    }
-    .users-table th:nth-child(8),
-    .users-table td:not([colspan]):nth-child(8) {
-        width: 188px;
-    }
-    .users-table td[colspan] {
-        width: 100%;
-        text-align: center;
-    }
-    .users-table td:not([colspan]):nth-child(2) > div,
-    .users-table td:not([colspan]):nth-child(2) > div > div {
-        min-width: 0;
-    }
+
     .users-mobile-select {
         display: flex;
     }
@@ -278,25 +264,960 @@
         grid-template-columns: minmax(0, 1fr);
         gap: 0.75rem;
     }
-    /* Desktop keeps the classic table (same as the legacy page); cards are mobile-only. */
+
     @media (min-width: 768px) {
-        .users-table-card {
+        .apple-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.08);
+        }
+        html.dark .apple-card:hover {
+            box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.6);
+        }
+        .users-table-card,
+        .users-table-card.apple-card {
             display: block;
+            background-color: var(--ra-card) !important;
+            border: 1px solid var(--ra-border) !important;
+            border-radius: 20px;
+            box-shadow: var(--ra-shadow) !important;
+            overflow: visible !important;
+        }
+        .users-table-card.apple-card:hover,
+        html.dark .users-table-card.apple-card:hover {
+            transform: none !important;
+            box-shadow: var(--ra-shadow) !important;
+            border-color: var(--ra-border) !important;
+        }
+        .users-table-card > .users-table-scroll {
+            display: block;
+        }
+        .users-table-card > .app-table-toolbar,
+        .users-table-scroll > .app-table-toolbar {
+            display: flex;
+            position: sticky;
+            left: 0;
+            margin: 0 !important;
+            min-height: 36px;
+            padding: 4px 16px;
+            border: 0 !important;
+            border-bottom: 1px solid var(--ra-divider) !important;
+            border-radius: 19px 19px 0 0 !important;
+            background: var(--users-surface-low) !important;
+            backdrop-filter: none;
         }
         .users-mobile-select,
         .users-mobile-list {
-            display: none;
+            display: none !important;
         }
     }
 
+    /* Narrow tablet / compact laptop with expanded sidebar: keep horizontal scroll safety;
+       Desktop (>=1180px, or >=1024px when sidebar collapsed): overflow: visible so thead th page sticky works 100%! */
+    .users-table-scroll {
+        overflow-x: auto;
+        scrollbar-gutter: stable;
+    }
+    @media (min-width: 1180px) {
+        .users-page .users-table-card .users-table-scroll,
+        .users-page .users-table-card .users-table-scroll[data-app-table-page] {
+            overflow: visible !important;
+        }
+    }
+    @media (min-width: 1024px) {
+        html.sidebar-collapsed .users-page .users-table-card .users-table-scroll,
+        html.sidebar-collapsed .users-page .users-table-card .users-table-scroll[data-app-table-page] {
+            overflow: visible !important;
+        }
+    }
+
+    .users-table {
+        width: 100%;
+        min-width: 900px;
+        table-layout: fixed;
+        border-collapse: separate;
+        border-spacing: 0;
+    }
+    @media (min-width: 1180px) {
+        .users-table {
+            min-width: 0;
+        }
+    }
+    @media (min-width: 1024px) {
+        html.sidebar-collapsed .users-table {
+            min-width: 0;
+        }
+    }
+
+    /* True Sticky Table Header positioned cleanly under the sticky filter toolbar */
+    .users-page .users-table-card table.users-table thead th,
+    .users-page .users-table-card table.users-table[data-app-table] thead th {
+        position: sticky;
+        top: var(--users-sticky-thead-top, 136px);
+        z-index: 20;
+        background-color: var(--users-thead-bg) !important;
+        backdrop-filter: blur(16px) saturate(150%);
+        -webkit-backdrop-filter: blur(16px) saturate(150%);
+        box-shadow: inset 0 -1px 0 var(--users-thead-border);
+        color: var(--ra-text-3);
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        white-space: nowrap;
+        vertical-align: middle;
+    }
+    .users-table-scroll > table.users-table:first-child thead th:first-child {
+        border-top-left-radius: 19px;
+    }
+    .users-table-scroll > table.users-table:first-child thead th:last-child {
+        border-top-right-radius: 19px;
+    }
+
+    .users-table th,
+    .users-table td {
+        padding-left: 0.6rem;
+        padding-right: 0.6rem;
+    }
+    /* Balanced desktop column widths (keeps User Info >= 240px even at 1180-1359px with 240px sidebar) */
+    .users-table th:nth-child(1),
+    .users-table td:not([colspan]):nth-child(1) {
+        width: 42px;
+        padding-left: 0.85rem;
+        padding-right: 0.25rem;
+    }
+    .users-table th:nth-child(2),
+    .users-table td:not([colspan]):nth-child(2) {
+        width: auto;
+    }
+    .users-table th:nth-child(3),
+    .users-table td:not([colspan]):nth-child(3) {
+        width: 78px;
+    }
+    .users-table th:nth-child(4),
+    .users-table td:not([colspan]):nth-child(4) {
+        width: 88px;
+    }
+    .users-table th:nth-child(5),
+    .users-table td:not([colspan]):nth-child(5) {
+        width: 104px;
+    }
+    .users-table th:nth-child(6),
+    .users-table td:not([colspan]):nth-child(6) {
+        width: 88px;
+    }
+    .users-table th:nth-child(7),
+    .users-table td:not([colspan]):nth-child(7) {
+        width: 94px;
+    }
+    .users-table th:nth-child(8),
+    .users-table td:not([colspan]):nth-child(8) {
+        width: 174px;
+        padding-right: 1rem;
+    }
+    /* Spacious desktop column widths (>= 1360px) */
+    @media (min-width: 1360px) {
+        .users-table th,
+        .users-table td {
+            padding-left: 0.75rem;
+            padding-right: 0.75rem;
+        }
+        .users-table th:nth-child(1),
+        .users-table td:not([colspan]):nth-child(1) {
+            width: 46px;
+            padding-left: 1.1rem;
+            padding-right: 0.35rem;
+        }
+        .users-table th:nth-child(3),
+        .users-table td:not([colspan]):nth-child(3) {
+            width: 92px;
+        }
+        .users-table th:nth-child(4),
+        .users-table td:not([colspan]):nth-child(4) {
+            width: 102px;
+        }
+        .users-table th:nth-child(5),
+        .users-table td:not([colspan]):nth-child(5) {
+            width: 116px;
+        }
+        .users-table th:nth-child(6),
+        .users-table td:not([colspan]):nth-child(6) {
+            width: 108px;
+        }
+        .users-table th:nth-child(7),
+        .users-table td:not([colspan]):nth-child(7) {
+            width: 108px;
+        }
+        .users-table th:nth-child(8),
+        .users-table td:not([colspan]):nth-child(8) {
+            width: 190px;
+            padding-right: 1.25rem;
+        }
+    }
+
+    .users-table td[colspan] {
+        width: 100%;
+        text-align: center;
+    }
+    .users-table td:not([colspan]):nth-child(2) > div,
+    .users-table td:not([colspan]):nth-child(2) > div > div {
+        min-width: 0;
+    }
+
+    /* Row Surface, Dividers, Hover & Selected Tonal Highlight */
+    .users-table tbody td {
+        padding-top: 12px;
+        padding-bottom: 12px;
+        vertical-align: middle;
+        border-bottom: 1px solid var(--users-row-divider);
+        transition: background-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .users-table tbody tr:last-child td {
+        border-bottom: none;
+    }
+    .users-table tbody tr:hover td {
+        background-color: var(--users-row-hover);
+    }
+    .users-table tbody tr.users-row.is-selected td {
+        background-color: var(--users-row-selected);
+    }
+    .users-table tbody tr.users-row.is-selected:hover td {
+        background-color: var(--users-row-selected-hover);
+    }
+    .users-table tbody tr.users-row.is-selected td:first-child {
+        box-shadow: inset 3px 0 0 #6366f1;
+    }
+    html.dark .users-table tbody tr.users-row.is-selected td:first-child {
+        box-shadow: inset 3px 0 0 #818cf8;
+    }
+
+    /* ======================================================================
+       5. Integrated Card Footer Pagination (Desktop Footer + Mobile Card)
+       ====================================================================== */
+    .users-pagination-footer {
+        margin-top: 12px;
+        padding: 12px 14px;
+        border-radius: 18px;
+        background-color: var(--ra-card);
+        border: 1px solid var(--ra-border);
+        box-shadow: var(--ra-shadow);
+    }
     @media (min-width: 768px) {
-        .apple-card:hover { transform: translateY(-2px); box-shadow: 0 12px 32px -8px rgba(0,0,0,0.08); }
-        html.dark .apple-card:hover { box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.6); }
+        .users-pagination-footer {
+            margin-top: 0;
+            padding: 13px 20px;
+            border-radius: 0 0 19px 19px;
+            background-color: var(--users-footer-bg);
+            border: 0;
+            border-top: 1px solid var(--users-thead-border);
+            box-shadow: none;
+        }
+    }
+    .u-page-summary {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        line-height: 1.4;
+    }
+    .u-page-stat-num {
+        font-weight: 700;
+        color: var(--ra-text-1);
+        font-variant-numeric: tabular-nums;
+    }
+    .u-page-sep {
+        margin: 0 3px;
+        opacity: 0.5;
+    }
+    .u-page-size-select {
+        min-width: 74px;
+    }
+    .u-page-size-trigger {
+        height: 30px !important;
+        padding: 0 11px !important;
+        border-radius: 9999px !important;
+        font-size: 12px !important;
+        font-weight: 700 !important;
+        background-color: var(--ra-card) !important;
+        border: 1px solid var(--ra-border-strong) !important;
+        color: var(--ra-text-1) !important;
+    }
+    html.dark .u-page-size-trigger {
+        background-color: rgba(255, 255, 255, 0.05) !important;
+        border-color: rgba(255, 255, 255, 0.11) !important;
+    }
+    .u-page-size-menu {
+        top: auto !important;
+        bottom: calc(100% + 8px) !important;
+        margin-top: 0 !important;
+        min-width: 96px;
+        border-radius: 14px !important;
+    }
+    .u-page-btn {
+        min-width: 32px;
+        height: 32px;
+        padding: 0 10px;
+        border-radius: 9999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 12px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        color: var(--ra-text-2);
+        background-color: var(--ra-card);
+        border: 1px solid var(--ra-border);
+        cursor: pointer;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+    }
+    html.dark .u-page-btn {
+        background-color: rgba(255, 255, 255, 0.045);
+        border-color: rgba(255, 255, 255, 0.09);
+        color: var(--ra-text-2);
+    }
+    .u-page-btn--nav {
+        width: 32px;
+        padding: 0;
+        font-size: 11px;
+        color: var(--ra-text-3);
+    }
+    .u-page-btn:hover:not(:disabled):not(.is-active) {
+        background-color: rgba(99, 102, 241, 0.08);
+        border-color: rgba(99, 102, 241, 0.28);
+        color: #4f46e5;
+    }
+    html.dark .u-page-btn:hover:not(:disabled):not(.is-active) {
+        background-color: rgba(129, 140, 248, 0.14);
+        border-color: rgba(129, 140, 248, 0.32);
+        color: #c7d2fe;
+    }
+    .u-page-btn.is-active {
+        background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%) !important;
+        border-color: transparent !important;
+        color: #ffffff !important;
+        box-shadow: 0 3px 10px -2px rgba(79, 70, 229, 0.42);
+    }
+    .u-page-btn:disabled {
+        opacity: 0.38 !important;
+        cursor: not-allowed;
+    }
+
+    /* ======================================================================
+       6. 6-Color M3 Tonal Dynamic Avatars & Two-Line User Info Hierarchy
+       ====================================================================== */
+    .u-tabular {
+        font-variant-numeric: tabular-nums;
+    }
+    .u-avatar {
+        --u-avatar-bg: #eef2ff;
+        --u-avatar-fg: #4338ca;
+        --u-avatar-ring: rgba(79, 70, 229, 0.18);
+        position: relative;
+        width: 40px;
+        height: 40px;
+        border-radius: 9999px;
+        flex: 0 0 40px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background-color: var(--u-avatar-bg);
+        color: var(--u-avatar-fg);
+        box-shadow: inset 0 0 0 1px var(--u-avatar-ring);
+        font-size: 14.5px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.01em;
+        overflow: hidden;
+        user-select: none;
+    }
+    .u-avatar-img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        border-radius: 9999px;
+        display: block;
+    }
+    .u-avatar-fallback {
+        width: 100%;
+        height: 100%;
+        align-items: center;
+        justify-content: center;
+    }
+    /* Tone 0: Indigo (靛蓝) */
+    .u-avatar--indigo { --u-avatar-bg: #eef2ff; --u-avatar-fg: #4338ca; --u-avatar-ring: rgba(79, 70, 229, 0.18); }
+    html.dark .u-avatar--indigo { --u-avatar-bg: rgba(99, 102, 241, 0.18); --u-avatar-fg: #c7d2fe; --u-avatar-ring: rgba(129, 140, 248, 0.28); }
+    /* Tone 1: Violet (紫罗兰) */
+    .u-avatar--violet { --u-avatar-bg: #f3e8ff; --u-avatar-fg: #6d28d9; --u-avatar-ring: rgba(124, 58, 237, 0.18); }
+    html.dark .u-avatar--violet { --u-avatar-bg: rgba(139, 92, 246, 0.18); --u-avatar-fg: #ddd6fe; --u-avatar-ring: rgba(167, 139, 250, 0.28); }
+    /* Tone 2: Cyan (天青) */
+    .u-avatar--cyan { --u-avatar-bg: #ecfeff; --u-avatar-fg: #0e7490; --u-avatar-ring: rgba(6, 182, 212, 0.22); }
+    html.dark .u-avatar--cyan { --u-avatar-bg: rgba(6, 182, 212, 0.17); --u-avatar-fg: #a5f3fc; --u-avatar-ring: rgba(34, 211, 238, 0.26); }
+    /* Tone 3: Emerald (翠绿) */
+    .u-avatar--emerald { --u-avatar-bg: #ecfdf5; --u-avatar-fg: #047857; --u-avatar-ring: rgba(16, 185, 129, 0.20); }
+    html.dark .u-avatar--emerald { --u-avatar-bg: rgba(16, 185, 129, 0.17); --u-avatar-fg: #a7f3d0; --u-avatar-ring: rgba(52, 211, 153, 0.26); }
+    /* Tone 4: Amber (琥珀) */
+    .u-avatar--amber { --u-avatar-bg: #fffbeb; --u-avatar-fg: #b45309; --u-avatar-ring: rgba(245, 158, 11, 0.22); }
+    html.dark .u-avatar--amber { --u-avatar-bg: rgba(245, 158, 11, 0.17); --u-avatar-fg: #fde68a; --u-avatar-ring: rgba(251, 191, 36, 0.26); }
+    /* Tone 5: Rose (玫瑰) */
+    .u-avatar--rose { --u-avatar-bg: #fff1f2; --u-avatar-fg: #be123c; --u-avatar-ring: rgba(244, 63, 94, 0.18); }
+    html.dark .u-avatar--rose { --u-avatar-bg: rgba(244, 63, 94, 0.17); --u-avatar-fg: #fecdd3; --u-avatar-ring: rgba(251, 113, 133, 0.26); }
+
+    .u-user-cell {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-width: 0;
+    }
+    .u-user-meta {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 3px;
+        min-width: 0;
+        flex: 1 1 auto;
+    }
+    .u-user-primary {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 5px;
+        min-width: 0;
+    }
+    .u-user-name {
+        font-size: 14px;
+        font-weight: 700;
+        line-height: 1.35;
+        color: var(--ra-text-1);
+        max-width: 165px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        flex: 0 1 auto;
+    }
+    @media (min-width: 1360px) {
+        .u-user-name {
+            max-width: 240px;
+        }
+    }
+    .u-user-secondary {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+        margin-top: 1px;
+    }
+    .u-tg-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 20px;
+        padding: 0 7.5px;
+        border-radius: 9999px;
+        font-size: 10.5px;
+        font-weight: 600;
+        background-color: rgba(14, 165, 233, 0.10);
+        color: #0284c7;
+        box-shadow: inset 0 0 0 1px rgba(14, 165, 233, 0.18);
+        border: 0;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background-color 0.14s ease, color 0.14s ease;
+    }
+    .u-tg-chip:hover {
+        background-color: rgba(14, 165, 233, 0.18);
+        color: #0369a1;
+    }
+    html.dark .u-tg-chip {
+        background-color: rgba(56, 189, 248, 0.14);
+        color: #7dd3fc;
+        box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.22);
+    }
+    html.dark .u-tg-chip:hover {
+        background-color: rgba(56, 189, 248, 0.22);
+        color: #bae6fd;
+    }
+    .u-user-remark {
+        font-size: 11.5px;
+        font-weight: 500;
+        line-height: 1.35;
+        color: var(--ra-text-3);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+        flex: 0 1 auto;
+    }
+
+    /* Inline Micro Badges (Line 1: ADMIN / Pin / Template / Free Req / Tags) */
+    .u-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 3.5px;
+        height: 20px;
+        padding: 0 7.5px;
+        border-radius: 9999px;
+        font-size: 10.5px;
+        font-weight: 700;
+        line-height: 1;
+        white-space: nowrap;
+        flex-shrink: 0;
+    }
+    .u-badge i {
+        font-size: 9.5px;
+    }
+    .u-badge--admin {
+        background-color: #fef3c7;
+        color: #92400e;
+        box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.22);
+    }
+    html.dark .u-badge--admin {
+        background-color: rgba(245, 158, 11, 0.18);
+        color: #fcd34d;
+        box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.26);
+    }
+    .u-badge--pin {
+        background-color: #fffbeb;
+        color: #b45309;
+        box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.20);
+    }
+    html.dark .u-badge--pin {
+        background-color: rgba(245, 158, 11, 0.14);
+        color: #fbbf24;
+        box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.22);
+    }
+    .u-badge--violet {
+        background-color: #f3e8ff;
+        color: #6d28d9;
+        box-shadow: inset 0 0 0 1px rgba(124, 58, 237, 0.16);
+    }
+    html.dark .u-badge--violet {
+        background-color: rgba(139, 92, 246, 0.18);
+        color: #d8b4fe;
+        box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.24);
+    }
+    .u-badge--emerald {
+        background-color: #ecfdf5;
+        color: #047857;
+        box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.18);
+    }
+    html.dark .u-badge--emerald {
+        background-color: rgba(16, 185, 129, 0.16);
+        color: #6ee7b7;
+        box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.24);
+    }
+    .u-badge--pink {
+        background-color: #fdf2f8;
+        color: #be185d;
+        box-shadow: inset 0 0 0 1px rgba(236, 72, 153, 0.18);
+    }
+    html.dark .u-badge--pink {
+        background-color: rgba(236, 72, 153, 0.17);
+        color: #f9a8d4;
+        box-shadow: inset 0 0 0 1px rgba(244, 114, 182, 0.25);
+    }
+    .u-badge--amber {
+        background-color: #fffbeb;
+        color: #b45309;
+        box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.20);
+    }
+    html.dark .u-badge--amber {
+        background-color: rgba(245, 158, 11, 0.16);
+        color: #fcd34d;
+        box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.24);
+    }
+    .u-badge--teal {
+        background-color: #f0fdfa;
+        color: #0f766e;
+        box-shadow: inset 0 0 0 1px rgba(20, 184, 166, 0.20);
+    }
+    html.dark .u-badge--teal {
+        background-color: rgba(20, 184, 166, 0.16);
+        color: #5eead4;
+        box-shadow: inset 0 0 0 1px rgba(45, 212, 191, 0.24);
+    }
+    .u-badge--neutral {
+        background-color: #f1f5f9;
+        color: #64748b;
+        box-shadow: inset 0 0 0 1px rgba(100, 116, 139, 0.16);
+    }
+    html.dark .u-badge--neutral {
+        background-color: rgba(148, 163, 184, 0.12);
+        color: #94a3b8;
+        box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.2);
+    }
+
+    /* ======================================================================
+       7. Data Column M3 Capsules (Concurrency / Status / Expiry / Route / Login)
+       ====================================================================== */
+    .u-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 24px;
+        padding: 0 9px;
+        border-radius: 9999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        line-height: 1;
+        white-space: nowrap;
+    }
+    .u-pill-icon {
+        font-size: 10px;
+        opacity: 0.85;
+    }
+    .u-pill-sym {
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1;
+    }
+    .u-pill--indigo {
+        background-color: #eef2ff;
+        color: #4338ca;
+        box-shadow: inset 0 0 0 1px rgba(99, 102, 241, 0.18);
+    }
+    html.dark .u-pill--indigo {
+        background-color: rgba(99, 102, 241, 0.16);
+        color: #c7d2fe;
+        box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.25);
+    }
+    .u-pill--violet {
+        background-color: #f5f3ff;
+        color: #6d28d9;
+        box-shadow: inset 0 0 0 1px rgba(139, 92, 246, 0.20);
+    }
+    html.dark .u-pill--violet {
+        background-color: rgba(139, 92, 246, 0.18);
+        color: #ddd6fe;
+        box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.26);
+    }
+    .u-pill--neutral {
+        background-color: #f1f5f9;
+        color: #64748b;
+        box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.06);
+    }
+    html.dark .u-pill--neutral {
+        background-color: rgba(148, 163, 184, 0.11);
+        color: #94a3b8;
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+    }
+    .u-pill--muted {
+        background-color: rgba(148, 163, 184, 0.10);
+        color: #94a3b8;
+    }
+    html.dark .u-pill--muted {
+        background-color: rgba(148, 163, 184, 0.08);
+        color: #64748b;
+    }
+    .u-pill--permanent {
+        background-color: rgba(16, 185, 129, 0.08);
+        color: #047857;
+        box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.18);
+    }
+    html.dark .u-pill--permanent {
+        background-color: rgba(16, 185, 129, 0.13);
+        color: #6ee7b7;
+        box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.22);
+    }
+
+    /* Account Status Semantic Capsule + Leading Dot */
+    .u-status-pill {
+        border-radius: 9999px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.2;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+    }
+    .u-status-dot {
+        width: 6.5px;
+        height: 6.5px;
+        border-radius: 9999px;
+        flex-shrink: 0;
+    }
+    .u-status-pill--emerald {
+        background-color: #ecfdf5;
+        color: #047857;
+        box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.20);
+    }
+    .u-status-pill--emerald .u-status-dot { background-color: #10b981; }
+    html.dark .u-status-pill--emerald {
+        background-color: rgba(16, 185, 129, 0.15);
+        color: #6ee7b7;
+        box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.24);
+    }
+    html.dark .u-status-pill--emerald .u-status-dot { background-color: #34d399; }
+
+    .u-status-pill--amber {
+        background-color: #fffbeb;
+        color: #b45309;
+        box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.24);
+    }
+    .u-status-pill--amber .u-status-dot { background-color: #f59e0b; }
+    html.dark .u-status-pill--amber {
+        background-color: rgba(245, 158, 11, 0.16);
+        color: #fcd34d;
+        box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.25);
+    }
+    html.dark .u-status-pill--amber .u-status-dot { background-color: #fbbf24; }
+
+    .u-status-pill--rose {
+        background-color: #fff1f2;
+        color: #be123c;
+        box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.22);
+    }
+    .u-status-pill--rose .u-status-dot { background-color: #f43f5e; }
+    html.dark .u-status-pill--rose {
+        background-color: rgba(244, 63, 94, 0.15);
+        color: #fda4af;
+        box-shadow: inset 0 0 0 1px rgba(251, 113, 133, 0.25);
+    }
+    html.dark .u-status-pill--rose .u-status-dot { background-color: #fb7185; }
+
+    .u-status-pill--slate {
+        background-color: #f1f5f9;
+        color: #475569;
+        box-shadow: inset 0 0 0 1px rgba(100, 116, 139, 0.18);
+    }
+    .u-status-pill--slate .u-status-dot { background-color: #94a3b8; }
+    html.dark .u-status-pill--slate {
+        background-color: rgba(148, 163, 184, 0.12);
+        color: #94a3b8;
+        box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.20);
+    }
+    html.dark .u-status-pill--slate .u-status-dot { background-color: #64748b; }
+
+    /* Expiry & Login Dates */
+    .u-date {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ra-text-2);
+        font-variant-numeric: tabular-nums;
+    }
+    .u-date--expiring {
+        color: #d97706;
+        font-weight: 700;
+    }
+    html.dark .u-date--expiring {
+        color: #fbbf24;
+    }
+    .u-date--expired {
+        color: #e11d48;
+        font-weight: 700;
+    }
+    html.dark .u-date--expired {
+        color: #fb7185;
+    }
+    .u-login-date {
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--ra-text-3);
+        font-variant-numeric: tabular-nums;
+    }
+
+    /* Route Micro-Capsules */
+    .u-route-list {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+    }
+    .u-route-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        height: 21px;
+        padding: 0 7.5px;
+        border-radius: 9999px;
+        font-size: 10.5px;
+        font-weight: 600;
+        line-height: 1;
+        white-space: nowrap;
+        max-width: 100%;
+    }
+    .u-route-pill i {
+        font-size: 9px;
+    }
+    .u-route-pill--allow {
+        background-color: #ecfeff;
+        color: #0e7490;
+        box-shadow: inset 0 0 0 1px rgba(6, 182, 212, 0.22);
+    }
+    html.dark .u-route-pill--allow {
+        background-color: rgba(6, 182, 212, 0.16);
+        color: #67e8f9;
+        box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.25);
+    }
+    .u-route-pill--block {
+        background-color: #fff1f2;
+        color: #be123c;
+        box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.20);
+    }
+    html.dark .u-route-pill--block {
+        background-color: rgba(244, 63, 94, 0.15);
+        color: #fda4af;
+        box-shadow: inset 0 0 0 1px rgba(251, 113, 133, 0.24);
+    }
+    .u-route-pill--more {
+        background-color: #f1f5f9;
+        color: #64748b;
+    }
+    html.dark .u-route-pill--more {
+        background-color: rgba(148, 163, 184, 0.14);
+        color: #94a3b8;
+    }
+
+    /* ======================================================================
+       8. Unified Capsule Action Group (Pin / Configure / Delete)
+       ====================================================================== */
+    .u-action-group {
+        display: inline-flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+    }
+    .u-act-pin {
+        width: 32px;
+        height: 32px;
+        border-radius: 9999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11.5px;
+        color: var(--ra-text-muted);
+        background-color: transparent;
+        border: 0;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+    }
+    .u-act-pin:hover {
+        background-color: #fffbeb;
+        color: #d97706;
+        box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.24);
+    }
+    html.dark .u-act-pin:hover {
+        background-color: rgba(245, 158, 11, 0.16);
+        color: #fbbf24;
+        box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.26);
+    }
+    .u-act-pin.is-pinned {
+        background-color: #fef3c7;
+        color: #d97706;
+        box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.26);
+    }
+    html.dark .u-act-pin.is-pinned {
+        background-color: rgba(245, 158, 11, 0.18);
+        color: #fbbf24;
+        box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.30);
+    }
+    .u-act-pin:active,
+    .u-act-btn:active {
+        transform: scale(0.96);
+    }
+
+    .u-act-btn {
+        height: 32px;
+        padding: 0 12px;
+        border-radius: 9999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1;
+        white-space: nowrap;
+        border: 0;
+        cursor: pointer;
+        transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+    }
+    .u-act-btn i {
+        font-size: 11px;
+    }
+    .u-act-btn--config {
+        background-color: #eef2ff;
+        color: #4f46e5;
+        box-shadow: inset 0 0 0 1px rgba(99, 102, 241, 0.18);
+    }
+    .u-act-btn--config:hover {
+        background-color: #e0e7ff;
+        color: #4338ca;
+    }
+    html.dark .u-act-btn--config {
+        background-color: rgba(99, 102, 241, 0.16);
+        color: #a5b4fc;
+        box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.24);
+    }
+    html.dark .u-act-btn--config:hover {
+        background-color: rgba(99, 102, 241, 0.25);
+        color: #c7d2fe;
+    }
+    .u-act-btn--delete {
+        background-color: #fff1f2;
+        color: #e11d48;
+        box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.15);
+    }
+    .u-act-btn--delete:hover {
+        background-color: #ffe4e6;
+        color: #be123c;
+    }
+    html.dark .u-act-btn--delete {
+        background-color: rgba(244, 63, 94, 0.12);
+        color: #fb7185;
+        box-shadow: inset 0 0 0 1px rgba(251, 113, 133, 0.20);
+    }
+    html.dark .u-act-btn--delete:hover {
+        background-color: rgba(244, 63, 94, 0.20);
+        color: #fda4af;
+    }
+
+    .u-act-btn--pin-mob {
+        background-color: #f1f5f9;
+        color: #64748b;
+        box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.06);
+    }
+    .u-act-btn--pin-mob:hover {
+        background-color: #fffbeb;
+        color: #d97706;
+    }
+    html.dark .u-act-btn--pin-mob {
+        background-color: rgba(255, 255, 255, 0.06);
+        color: #94a3b8;
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    }
+    .u-act-btn--pin-mob.is-pinned {
+        background-color: #fef3c7;
+        color: #b45309;
+        box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.25);
+    }
+    html.dark .u-act-btn--pin-mob.is-pinned {
+        background-color: rgba(245, 158, 11, 0.18);
+        color: #fcd34d;
+        box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.28);
     }
 
     .user-mobile-card {
         content-visibility: auto;
         contain-intrinsic-size: auto 220px;
+    }
+    .u-mob-meta-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-top: 8px;
+    }
+    .u-mob-actions {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid var(--ra-divider);
+    }
+    .u-mob-actions .u-act-btn {
+        width: 100%;
+        height: 34px;
     }
 
     input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus, input:-webkit-autofill:active{ -webkit-box-shadow: 0 0 0 30px white inset !important; }
@@ -552,10 +1473,20 @@
     .users-confirm-btn.primary { background: linear-gradient(135deg, #6366f1, #4f46e5); color: white; border: none; box-shadow: 0 4px 12px -2px rgba(99,102,241,0.4); }
     .users-confirm-btn.primary:hover { box-shadow: 0 6px 16px -2px rgba(99,102,241,0.5); transform: translateY(-1px); }
 
-    /* Keep mobile card styling aligned with Apple Bento tokens */
+    /* Keep mobile card styling aligned with M3 / Apple Bento tokens */
     .user-mobile-card {
         background-color: var(--ra-card) !important;
-        border-color: var(--ra-border) !important;
+        border: 1px solid var(--ra-border) !important;
         border-radius: 18px !important;
         box-shadow: var(--ra-shadow) !important;
+        transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .user-mobile-card.is-selected {
+        background-color: var(--users-row-selected) !important;
+        border-color: rgba(99, 102, 241, 0.45) !important;
+        box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.22), var(--ra-shadow) !important;
+    }
+    html.dark .user-mobile-card.is-selected {
+        border-color: rgba(129, 140, 248, 0.50) !important;
+        box-shadow: 0 0 0 1px rgba(129, 140, 248, 0.25), var(--ra-shadow) !important;
     }
