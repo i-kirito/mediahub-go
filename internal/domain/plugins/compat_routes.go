@@ -1605,7 +1605,7 @@ func (s *Service) handleViewReportPreviewPoster(w http.ResponseWriter, r *http.R
 	}
 	theme := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("theme")))
 	switch theme {
-	case "cinema", "neon", "sunset", "ocean", "forest", "waterfall":
+	case "aurora", "editorial", "theater", "ticket", "cinema", "waterfall", "grid", "list", "poster", "neon", "sunset", "ocean", "forest":
 	default:
 		theme = "cinema"
 	}
@@ -1628,6 +1628,22 @@ func renderReportPosterPNG(reportType, theme string) ([]byte, error) {
 
 	var topC, botC, accent color.RGBA
 	switch theme {
+	case "aurora":
+		topC = color.RGBA{R: 76, G: 29, B: 149, A: 255}
+		botC = color.RGBA{R: 13, G: 148, B: 136, A: 255}
+		accent = color.RGBA{R: 94, G: 234, B: 212, A: 255}
+	case "editorial":
+		topC = color.RGBA{R: 245, G: 242, B: 235, A: 255}
+		botC = color.RGBA{R: 254, G: 226, B: 226, A: 255}
+		accent = color.RGBA{R: 220, G: 38, B: 38, A: 255}
+	case "theater":
+		topC = color.RGBA{R: 15, G: 15, B: 18, A: 255}
+		botC = color.RGBA{R: 68, G: 47, B: 20, A: 255}
+		accent = color.RGBA{R: 251, G: 191, B: 36, A: 255}
+	case "ticket":
+		topC = color.RGBA{R: 254, G: 243, B: 199, A: 255}
+		botC = color.RGBA{R: 253, G: 164, B: 175, A: 255}
+		accent = color.RGBA{R: 225, G: 29, B: 72, A: 255}
 	case "neon":
 		topC = color.RGBA{R: 26, G: 11, B: 46, A: 255}
 		botC = color.RGBA{R: 74, G: 20, B: 140, A: 255}
@@ -1644,6 +1660,10 @@ func renderReportPosterPNG(reportType, theme string) ([]byte, error) {
 		topC = color.RGBA{R: 14, G: 47, B: 32, A: 255}
 		botC = color.RGBA{R: 22, G: 101, B: 52, A: 255}
 		accent = color.RGBA{R: 134, G: 239, B: 172, A: 255}
+	case "waterfall", "grid", "list", "poster":
+		topC = color.RGBA{R: 30, G: 41, B: 59, A: 255}
+		botC = color.RGBA{R: 51, G: 65, B: 85, A: 255}
+		accent = color.RGBA{R: 56, G: 189, B: 248, A: 255}
 	default: // cinema
 		topC = color.RGBA{R: 18, G: 20, B: 30, A: 255}
 		botC = color.RGBA{R: 42, G: 46, B: 68, A: 255}

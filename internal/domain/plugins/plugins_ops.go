@@ -375,23 +375,29 @@ func (s *Service) GetEmbyRestartStatus(ctx context.Context) (map[string]any, err
 	}
 	dryRun := s.resolveDryRun(nil) || s.configBool(ctx, "emby_restart", "dry_run", true)
 	cronExpr := s.configString(ctx, "emby_restart", "cron", "0 4 * * *")
+	serverType := s.mediaServerType(ctx)
+	serverSupported := serverType != "fbz"
 	return map[string]any{
-		"status":          "success",
-		"success":         true,
-		"plugin_id":       def.ID,
-		"enabled":         def.Enabled,
-		"dry_run":         dryRun,
-		"cron":            cronExpr,
-		"auto_cron":       s.configBool(ctx, "emby_restart", "auto_cron", false),
-		"emby_configured": s.embyRestarter != nil && s.embyRestarter.Configured(),
-		"server_status":   serverStatus,
-		"recent_history":  history,
+		"status":           "success",
+		"success":          true,
+		"plugin_id":        def.ID,
+		"enabled":          def.Enabled,
+		"dry_run":          dryRun,
+		"cron":             cronExpr,
+		"auto_cron":        s.configBool(ctx, "emby_restart", "auto_cron", false),
+		"emby_configured":  s.embyRestarter != nil && s.embyRestarter.Configured(),
+		"server_type":      serverType,
+		"server_supported": serverSupported,
+		"server_status":    serverStatus,
+		"recent_history":   history,
 		"data": map[string]any{
-			"last_restart":    lastRestart,
-			"enabled":         def.Enabled,
-			"dry_run":         dryRun,
-			"cron":            cronExpr,
-			"emby_configured": s.embyRestarter != nil && s.embyRestarter.Configured(),
+			"last_restart":     lastRestart,
+			"enabled":          def.Enabled,
+			"dry_run":          dryRun,
+			"cron":             cronExpr,
+			"emby_configured":  s.embyRestarter != nil && s.embyRestarter.Configured(),
+			"server_type":      serverType,
+			"server_supported": serverSupported,
 		},
 	}, nil
 }
@@ -439,6 +445,9 @@ func (s *Service) TriggerEmbyRestart(ctx context.Context, req EmbyRestartTrigger
 		}, nil
 	}
 
+	if !dryRun && s.mediaServerType(ctx) == "fbz" && strings.EqualFold(serverID, "default") {
+		return nil, fmt.Errorf("%w: 当前媒体服务器为飞牛影视 (FBZ)，不支持 Emby /System/Restart 远程重启接口", ErrInvalidArgument)
+	}
 	if s.embyRestarter == nil || !s.embyRestarter.Configured() {
 		return nil, ErrDependencyNotConfigured
 	}
@@ -650,6 +659,59 @@ func (s *Service) PreviewNotifyTemplate(ctx context.Context, req NotifyTemplateP
 		Rendered:    rendered,
 		Preview:     rendered,
 		Variables:   used,
+	}, nil
+}
+
+// SendTestNotifyTemplate renders a notification template and optionally delivers a test message
+// via the configured Notifier while respecting DryRun protection.
+func (s *Service) SendTestNotifyTemplate(ctx context.Context, req NotifyTemplatePreviewRequest, target string, reqDryRun *bool) (map[string]any, error) {
+	def, err := s.GetPlugin(ctx, "notify_template")
+	if err != nil {
+		return nil, err
+	}
+	if !def.Enabled {
+		return nil, ErrPluginDisabled
+	}
+	preview, err := s.PreviewNotifyTemplate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	dryRun := s.resolveDryRun(reqDryRun)
+	dest := strings.TrimSpace(target)
+	if dest == "" {
+		dest = "admin"
+	}
+	sent := false
+	msg := "已完成通知模板测试预览（Dry-Run 模式，未实际发送）"
+	if !dryRun {
+		if s.notifier != nil && s.notifier.Configured() {
+			if nErr := s.notifier.Send(ctx, NotifyMessage{
+				PluginID: "notify_template",
+				Target:   dest,
+				Title:    fmt.Sprintf("模板测试 (%s)", preview.TemplateKey),
+				Body:     preview.Rendered,
+				Metadata: map[string]any{"template_key": preview.TemplateKey, "test": true},
+			}); nErr != nil {
+				return nil, nErr
+			}
+			sent = true
+			msg = "测试通知已发送"
+		} else {
+			msg = "模板渲染成功，但当前未配置全局通知渠道，未实际发送"
+		}
+	}
+	s.store.appendLog(ctx, "notify_template", "info",
+		fmt.Sprintf("template test %s (dry_run=%v sent=%v)", preview.TemplateKey, dryRun, sent))
+	return map[string]any{
+		"status":       "success",
+		"success":      true,
+		"template_key": preview.TemplateKey,
+		"preview":      preview.Rendered,
+		"rendered":     preview.Rendered,
+		"dry_run":      dryRun,
+		"sent":         sent,
+		"target":       dest,
+		"message":      msg,
 	}, nil
 }
 
@@ -1027,7 +1089,7 @@ func (s *Service) RestoreUserBackup(ctx context.Context, req BackupRestoreReques
 		return BackupRestoreResult{}, err
 	}
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
-	if mode == "" {
+	if mode == "" || mode == "increment" {
 		mode = "incremental"
 	}
 	if mode != "incremental" && mode != "overwrite" {

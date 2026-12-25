@@ -553,3 +553,45 @@ body.hdhive-panel-open .mobile-dock {
     .hdhive-settings-actions .hdhive-primary-btn { width: 100%; }
     .hdhive-settings-hero { padding: 14px; }
 }
+
+/* Explicit rules for classes absent from compiled tailwind.min.css */
+.hdhive-checkin-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 640px) {
+    .hdhive-checkin-grid {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+}
+.hdhive-cms-card {
+    border-color: rgba(16, 185, 129, 0.35);
+}
+.dark .hdhive-cms-card {
+    border-color: rgba(16, 185, 129, 0.25);
+}
+.hdhive-error-banner {
+    background: rgba(254, 242, 242, 0.85);
+}
+.dark .hdhive-error-banner {
+    background: rgba(239, 68, 68, 0.12);
+}
+.hdhive-input-inline {
+    margin-top: 0 !important;
+}
+.hdhive-type-select {
+    width: 100%;
+}
+@media (min-width: 640px) {
+    .hdhive-type-select {
+        width: 8rem;
+    }
+}
+.hdhive-candidate-btn:hover {
+    border-color: rgba(16, 185, 129, 0.7);
+}
+.hdhive-transfer-btn {
+    padding: 0.375rem 0.75rem !important;
+    font-size: 11px !important;
+    min-height: 32px !important;
+}

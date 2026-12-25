@@ -29,7 +29,7 @@
             const listEl = document.getElementById('smart-collections-list');
             const countEl = document.getElementById('smart-collections-count');
 
-            if (collectionsData.status === 'success') {
+            if (collectionsRes.ok && (collectionsData.status === 'success' || collectionsData.success)) {
                 const collections = collectionsData.data || [];
                 countEl.textContent = `共 ${collections.length} 个`;
 
@@ -50,28 +50,29 @@
                         };
                         const statusClass = c.is_enabled ? 'bg-green-100 dark:bg-green-500/20 text-green-600' : 'bg-gray-100 dark:bg-gray-700 text-gray-500';
                         const statusText = c.is_enabled ? '已启用' : '已禁用';
+                        const safeIcon = /^fa-[a-z0-9-]+$/.test(c.icon || '') ? c.icon : 'fa-layer-group';
 
                         return `<div class="flex items-center justify-between p-3 border-b border-gray-100 dark:border-white/5 last:border-0 hover:bg-gray-50 dark:hover:bg-white/5 transition-colors">
                             <div class="flex items-center gap-3">
-                                <div class="w-9 h-9 rounded-lg bg-gradient-to-br ${c.icon_color || 'from-purple-500 to-pink-500'} flex items-center justify-center shrink-0">
-                                    <i class="fa-solid ${c.icon || 'fa-layer-group'} text-white text-[13px]"></i>
+                                <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center shrink-0">
+                                    <i class="fa-solid ${safeIcon} text-white text-[13px]"></i>
                                 </div>
                                 <div>
                                     <div class="text-[13px] font-bold text-gray-800 dark:text-gray-200">${escapeHtml(c.name)}</div>
                                     <div class="text-[11px] text-gray-500 flex items-center gap-2">
-                                        <span>${sourceLabels[c.source_type] || c.source_type}</span>
+                                        <span>${escapeHtml(sourceLabels[c.source_type] || c.source_type || '')}</span>
                                         <span>·</span>
-                                        <span>${c.item_count || 0} 个项目</span>
+                                        <span>${Number(c.item_count || 0)} 个项目</span>
                                         <span>·</span>
-                                        <span>评分 ≥ ${c.min_rating}</span>
+                                        <span>评分 ≥ ${escapeHtml(String(c.min_rating ?? 0))}</span>
                                     </div>
                                 </div>
                             </div>
                             <div class="flex items-center gap-2">
                                 <span class="text-[10px] px-2 py-1 rounded-full ${statusClass}">${statusText}</span>
-                                <button onclick="smartCollectionSync(${c.id})" class="text-[11px] font-bold text-brand-500 hover:text-brand-600 px-2 py-1 rounded-lg hover:bg-brand-50 dark:hover:bg-brand-500/10 transition-colors"><i class="fa-solid fa-sync"></i></button>
-                                <button onclick="smartCollectionEdit(${c.id})" class="text-[11px] font-bold text-gray-500 hover:text-brand-500 px-2 py-1 rounded-lg hover:bg-gray-100 dark:hover:bg-white/5 transition-colors"><i class="fa-solid fa-pen"></i></button>
-                                <button data-id="${c.id}" data-name="${escapeHtml(c.name)}" onclick="smartCollectionDelete(+this.dataset.id, this.dataset.name)" class="text-[11px] font-bold text-gray-500 hover:text-red-500 px-2 py-1 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"><i class="fa-solid fa-trash"></i></button>
+                                <button onclick="smartCollectionSync(${Number(c.id)})" class="text-[11px] font-bold text-brand-500 hover:text-brand-600 px-2 py-1 rounded-lg hover:bg-brand-50 dark:hover:bg-brand-500/10 transition-colors"><i class="fa-solid fa-sync"></i></button>
+                                <button onclick="smartCollectionEdit(${Number(c.id)})" class="text-[11px] font-bold text-gray-500 hover:text-brand-500 px-2 py-1 rounded-lg hover:bg-gray-100 dark:hover:bg-white/5 transition-colors"><i class="fa-solid fa-pen"></i></button>
+                                <button data-id="${Number(c.id)}" data-name="${escapeHtml(c.name)}" onclick="smartCollectionDelete(+this.dataset.id, this.dataset.name)" class="text-[11px] font-bold text-gray-500 hover:text-red-500 px-2 py-1 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"><i class="fa-solid fa-trash"></i></button>
                             </div>
                         </div>`;
                     }).join('');
@@ -80,7 +81,7 @@
 
             // 渲染日志
             const logsEl = document.getElementById('smart-collections-logs');
-            if (logsData.status === 'success' && logsData.data && logsData.data.length > 0) {
+            if (logsRes.ok && (logsData.status === 'success' || logsData.success) && logsData.data && logsData.data.length > 0) {
                 logsEl.innerHTML = logsData.data.map(log => {
                     const statusClass = log.status === 'success' ? 'text-green-500' : (log.status === 'error' ? 'text-red-500' : 'text-amber-500');
                     const icon = log.status === 'success' ? '✓' : (log.status === 'error' ? '✗' : '⚠');
@@ -92,7 +93,7 @@
                                 <div class="text-[10px] text-gray-400">${escapeHtml(log.message)}</div>
                             </div>
                         </div>
-                        <div class="text-[10px] text-gray-400">${log.created_at}</div>
+                        <div class="text-[10px] text-gray-400">${escapeHtml(log.created_at || '')}</div>
                     </div>`;
                 }).join('');
 
@@ -246,10 +247,10 @@
             const res = await fetch(`/api/plugins/smart_collections/collection/${collectionId}/sync`, { method: 'POST' });
             const result = await res.json();
 
-            if (result.status === 'success') {
+            if (res.ok && (result.status === 'success' || result.success)) {
                 smartCollectionsRefreshList();
             } else {
-                showToast('error', '同步失败', result.message || '请稍后重试');
+                showToast('error', '同步失败', result.message || result.msg || result.error || '智能合集已归档停用');
             }
         } catch (e) {
             console.error('同步合集失败:', e);
@@ -266,7 +267,7 @@
             const res = await fetch('/api/plugins/smart_collections/sync_all', { method: 'POST' });
             const result = await res.json();
 
-            if (result.status === 'success') {
+            if (res.ok && (result.status === 'success' || result.success)) {
                 btn.innerHTML = '<i class="fa-solid fa-check"></i> 同步完成';
                 setTimeout(() => {
                     btn.innerHTML = originalHtml;
@@ -274,7 +275,7 @@
                 }, 2000);
                 smartCollectionsRefreshList();
             } else {
-                showToast('error', '同步失败', result.message || '请稍后重试');
+                showToast('error', '同步失败', result.message || result.msg || result.error || '智能合集已归档停用');
                 btn.innerHTML = originalHtml;
                 btn.disabled = false;
             }

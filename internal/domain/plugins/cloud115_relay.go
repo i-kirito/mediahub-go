@@ -15,6 +15,7 @@ import (
 
 	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/platform/legacycrypto"
+	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/throttle"
 )
 
@@ -155,12 +156,20 @@ func (s *Service) GetCloud115Status(ctx context.Context) (map[string]any, error)
 	}
 	relayCfg := s.Cloud115RelaySettings(ctx)
 	relayConfigured := relayCfg.Cookie != ""
+	hasPrimaryCookie := false
+	if row, rErr := s.store.getRawConfig(ctx, "cloud115"); rErr == nil && row.Config != nil {
+		if rawC, _ := row.Config["cookie"].(string); strings.TrimSpace(rawC) != "" {
+			hasPrimaryCookie = s.decryptCloud115Secret(rawC) != ""
+		}
+	}
 	return map[string]any{
 		"status":                         "success",
+		"success":                        true,
 		"ok":                             def.Enabled && primaryConfigured,
 		"plugin_id":                      "cloud115",
 		"enabled":                        def.Enabled,
 		"configured":                     primaryConfigured,
+		"has_cookie":                     hasPrimaryCookie,
 		"dry_run":                        dryRun,
 		"target_cid":                     targetCID,
 		"relay_offline_configured":       relayConfigured,
@@ -169,6 +178,222 @@ func (s *Service) GetCloud115Status(ctx context.Context) (map[string]any, error)
 		"relay_offline_temp_dir":         relayCfg.TempDir,
 		"relay_offline_poll_timeout_sec": relayCfg.PollTimeoutSec,
 	}, nil
+}
+
+// Cloud115ConnectivityRequest tests primary 115 and/or backup relay 115 connectivity without persisting secrets.
+type Cloud115ConnectivityRequest struct {
+	Target             string `json:"target,omitempty"` // "all" (default), "primary", or "relay"
+	Cookie             string `json:"cookie,omitempty"`
+	RelayOfflineCookie string `json:"relay_offline_cookie,omitempty"`
+}
+
+func parseCloud115NamedFolders(raw string) ([]map[string]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return []map[string]string{}, nil
+	}
+	out := make([]map[string]string, 0)
+	for _, entry := range strings.Split(trimmed, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		name, cid, ok := strings.Cut(entry, ":")
+		name = strings.TrimSpace(name)
+		cid = strings.TrimSpace(cid)
+		if !ok || name == "" || cid == "" {
+			return out, fmt.Errorf("目录项 %q 格式应为 名称:文件夹ID", entry)
+		}
+		out = append(out, map[string]string{"name": name, "cid": cid})
+	}
+	return out, nil
+}
+
+func (s *Service) buildTransientCloud115Client(cookie string) (cloud115.RelayWorkerClient, error) {
+	cookie = strings.TrimSpace(cookie)
+	if cookie == "" {
+		return nil, cloud115.ErrNotConfigured
+	}
+	if s.cloud115RelayFactory != nil {
+		client := s.cloud115RelayFactory(cookie)
+		if client == nil {
+			return nil, cloud115.ErrNotConfigured
+		}
+		return client, nil
+	}
+	probeThrottle := throttle.NewBatchThrottle(throttle.Config{
+		BatchSize:     5,
+		ItemDelay:     200 * time.Millisecond,
+		BatchCooldown: 10 * time.Second,
+		NowFunc:       s.nowFn,
+	})
+	return cloud115.NewClientWithOptions(cloud115.Options{
+		Cookie:   cookie,
+		Throttle: probeThrottle,
+		DryRun:   s.dryRun,
+		Logger:   s.logger,
+	})
+}
+
+// TestCloud115Connectivity probes primary 115 folder listing and/or backup VIP relay worker connectivity.
+// Secrets are never logged, persisted, or echoed in responses.
+func (s *Service) TestCloud115Connectivity(ctx context.Context, req Cloud115ConnectivityRequest) (map[string]any, error) {
+	target := strings.ToLower(strings.TrimSpace(req.Target))
+	if target == "" {
+		target = "all"
+	}
+	if target != "all" && target != "primary" && target != "relay" {
+		return nil, fmt.Errorf("%w: target must be all, primary, or relay", ErrInvalidArgument)
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	row, _ := s.store.getRawConfig(ctx, "cloud115")
+	rawFolders, _ := row.Config["folders"].(string)
+	rawOfflineFolders, _ := row.Config["offline_folders"].(string)
+	parsedFolders, foldersErr := parseCloud115NamedFolders(rawFolders)
+	parsedOfflineFolders, offlineFoldersErr := parseCloud115NamedFolders(rawOfflineFolders)
+
+	out := map[string]any{
+		"status":  "success",
+		"success": true,
+		"target":  target,
+	}
+
+	if target == "all" || target == "primary" {
+		var storedPrimaryPlain string
+		if rawC, _ := row.Config["cookie"].(string); strings.TrimSpace(rawC) != "" {
+			storedPrimaryPlain = s.decryptCloud115Secret(rawC)
+		}
+		incomingPrimary := strings.TrimSpace(req.Cookie)
+		useTransientPrimary := incomingPrimary != "" && !isPlaceholderValue(incomingPrimary, storedPrimaryPlain)
+
+		primaryRes := map[string]any{
+			"configured":             (s.cloud115 != nil && s.cloud115.Configured()) || storedPrimaryPlain != "" || useTransientPrimary,
+			"parsed_folders":         parsedFolders,
+			"parsed_offline_folders": parsedOfflineFolders,
+		}
+		if foldersErr != nil {
+			primaryRes["folders_warning"] = foldersErr.Error()
+		}
+		if offlineFoldersErr != nil {
+			primaryRes["offline_folders_warning"] = offlineFoldersErr.Error()
+		}
+
+		var rootFolders []map[string]string
+		var probeErr error
+		if useTransientPrimary {
+			transient, cErr := s.buildTransientCloud115Client(incomingPrimary)
+			if cErr != nil {
+				probeErr = cErr
+			} else {
+				list, lErr := transient.ListFolders(probeCtx, "0")
+				probeErr = lErr
+				for i := 0; i < len(list) && i < 20; i++ {
+					rootFolders = append(rootFolders, map[string]string{"cid": list[i].CID, "name": list[i].Name})
+				}
+			}
+		} else if s.cloud115 != nil && s.cloud115.Configured() {
+			list, lErr := s.cloud115.ListFolders(probeCtx, "0")
+			probeErr = lErr
+			for i := 0; i < len(list) && i < 20; i++ {
+				rootFolders = append(rootFolders, map[string]string{"cid": list[i].CID, "name": list[i].Name})
+			}
+		} else if storedPrimaryPlain != "" {
+			transient, cErr := s.buildTransientCloud115Client(storedPrimaryPlain)
+			if cErr != nil {
+				probeErr = cErr
+			} else {
+				list, lErr := transient.ListFolders(probeCtx, "0")
+				probeErr = lErr
+				for i := 0; i < len(list) && i < 20; i++ {
+					rootFolders = append(rootFolders, map[string]string{"cid": list[i].CID, "name": list[i].Name})
+				}
+			}
+		} else {
+			probeErr = cloud115.ErrNotConfigured
+		}
+
+		if rootFolders == nil {
+			rootFolders = []map[string]string{}
+		}
+		primaryRes["root_folders"] = rootFolders
+		primaryRes["folder_count"] = len(rootFolders)
+		if probeErr != nil {
+			primaryRes["ok"] = false
+			if errors.Is(probeErr, cloud115.ErrNotConfigured) {
+				primaryRes["message"] = "主账号 115 Cookie 尚未配置"
+			} else {
+				primaryRes["message"] = "主账号连通校验失败：" + logx.RedactInlineSecrets(probeErr.Error())
+			}
+		} else {
+			primaryRes["ok"] = true
+			primaryRes["message"] = fmt.Sprintf("主账号 115 连通正常（根目录读取到 %d 个文件夹）", len(rootFolders))
+		}
+		out["primary"] = primaryRes
+	}
+
+	if target == "all" || target == "relay" {
+		relayCfg := s.Cloud115RelaySettings(ctx)
+		incomingRelay := strings.TrimSpace(req.RelayOfflineCookie)
+		useTransientRelay := incomingRelay != "" && !isPlaceholderValue(incomingRelay, relayCfg.Cookie)
+		effectiveCookie := relayCfg.Cookie
+		if useTransientRelay {
+			effectiveCookie = incomingRelay
+		}
+
+		relayRes := map[string]any{
+			"enabled":          relayCfg.Enabled,
+			"configured":       effectiveCookie != "",
+			"active":           relayCfg.Enabled && effectiveCookie != "",
+			"temp_dir":         relayCfg.TempDir,
+			"poll_timeout_sec": relayCfg.PollTimeoutSec,
+		}
+		if effectiveCookie == "" {
+			relayRes["ok"] = false
+			relayRes["message"] = "尚未配置备用离线中转小号 Cookie"
+		} else {
+			var worker cloud115.RelayWorkerClient
+			var initErr error
+			if useTransientRelay {
+				worker, initErr = s.buildTransientCloud115Client(effectiveCookie)
+			} else {
+				worker, initErr = s.getOrBuildCloud115RelayClient(effectiveCookie)
+			}
+			if initErr != nil {
+				relayRes["ok"] = false
+				relayRes["message"] = "备用小号客户端初始化失败：" + logx.RedactInlineSecrets(initErr.Error())
+			} else {
+				folders, lErr := worker.ListFolders(probeCtx, "0")
+				if lErr != nil {
+					relayRes["ok"] = false
+					relayRes["message"] = "备用小号连通校验失败：" + logx.RedactInlineSecrets(lErr.Error())
+				} else {
+					cleanTemp := strings.Trim(strings.TrimSpace(relayCfg.TempDir), "/")
+					tempExists := false
+					for _, f := range folders {
+						if cleanTemp != "" && strings.EqualFold(strings.TrimSpace(f.Name), cleanTemp) {
+							tempExists = true
+							break
+						}
+					}
+					relayRes["ok"] = true
+					relayRes["dry_run"] = worker.DryRun()
+					relayRes["folder_count"] = len(folders)
+					relayRes["temp_dir_exists"] = tempExists
+					if tempExists {
+						relayRes["message"] = fmt.Sprintf("备用 115 VIP 小号连通正常（根目录 %d 个文件夹，临时目录 %s 已就绪）", len(folders), relayCfg.TempDir)
+					} else {
+						relayRes["message"] = fmt.Sprintf("备用 115 VIP 小号连通正常（根目录 %d 个文件夹，临时目录 %s 将在触发兜底时自动创建）", len(folders), relayCfg.TempDir)
+					}
+				}
+			}
+		}
+		out["relay"] = relayRes
+	}
+
+	return out, nil
 }
 
 func (s *Service) invalidateCloud115RelayClient() {

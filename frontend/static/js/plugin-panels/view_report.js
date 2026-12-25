@@ -63,8 +63,9 @@
             const res = await fetch(`/api/plugins/view_report/report_config/${type}?t=${Date.now()}`);
             const data = await res.json();
 
-            if (data.status !== 'success') {
-                console.error('加载配置失败:', data.message);
+            if (!res.ok || !(data.status === 'success' || data.success)) {
+                console.error('加载配置失败:', data.message || data.error);
+                showToast('error', '加载失败', data.message || data.error || '无法读取观影报告配置');
                 return;
             }
 
@@ -199,20 +200,18 @@
             config[`${type}_show_avg_daily`] = document.getElementById('view-report-show-avg').checked;
         }
 
-        try {
-            const res = await fetch(`/api/plugins/view_report/report_config/${type}`, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(config)
-            });
-            const data = await res.json();
-            if (data.status === 'success') {
-                // 保存成功后更新本地缓存
-                viewReportConfigCache[type] = {...viewReportConfigCache[type], ...config};
-            }
-        } catch (e) {
-            console.error('保存配置失败:', e);
+        const res = await fetch(`/api/plugins/view_report/report_config/${encodeURIComponent(type)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(config)
+        });
+        const data = await res.json();
+        if (!res.ok || !(data.status === 'success' || data.success)) {
+            const errMsg = data.message || data.msg || data.error || '保存失败';
+            showToast('error', '保存失败', errMsg);
+            throw new Error(errMsg);
         }
+        viewReportConfigCache[type] = { ...viewReportConfigCache[type], ...config };
     }
 
     async function viewReportRefreshPreview() {
@@ -231,14 +230,14 @@
             ]);
 
             const textData = await textRes.json();
-            if (textData.success && textData.data) {
+            if (textRes.ok && (textData.success || textData.status === 'success') && textData.data) {
                 textEl.innerHTML = `<div class="whitespace-pre-wrap">${escapeHtml(textData.data.text) || '暂无数据'}</div>`;
             } else {
-                textEl.innerHTML = `<div class="text-center text-gray-400 py-8">${escapeHtml(textData.message) || '暂无数据'}</div>`;
+                textEl.innerHTML = `<div class="text-center text-gray-400 py-8">${escapeHtml(textData.message || textData.error) || '暂无数据'}</div>`;
             }
 
             // 海报预览（添加主题参数）
-            posterEl.innerHTML = `<img loading="lazy" decoding="async" src="/api/plugins/view_report/preview/${type}/poster?theme=${theme}&t=${Date.now()}" class="max-w-full max-h-[300px] rounded-xl shadow-lg" onerror="this.parentElement.innerHTML='<div class=\\'text-center text-gray-400 py-8\\'>海报生成失败</div>'">`;
+            posterEl.innerHTML = `<img loading="lazy" decoding="async" src="/api/plugins/view_report/preview/${encodeURIComponent(type)}/poster?theme=${encodeURIComponent(theme)}&t=${Date.now()}" class="max-w-full max-h-[300px] rounded-xl shadow-lg" onerror="this.parentElement.innerHTML='<div class=\\'text-center text-gray-400 py-8\\'>海报生成失败</div>'">`;
 
         } catch (e) {
             textEl.innerHTML = `<div class="text-center text-red-500 py-8">加载失败: ${escapeHtml(e.message)}</div>`;
@@ -286,13 +285,18 @@
         btn.disabled = true;
 
         try {
-            const res = await fetch(`/api/plugins/view_report/send/${type}`, {method: 'POST'});
+            const res = await fetch(`/api/plugins/view_report/send/${encodeURIComponent(type)}`, { method: 'POST' });
             const data = await res.json();
 
-            if (data.success) {
-                btn.innerHTML = '<i class="fa-solid fa-check"></i> 发送成功';
+            if (res.ok && (data.success || data.status === 'success')) {
+                btn.innerHTML = data.dry_run
+                    ? '<i class="fa-solid fa-eye"></i> 演练完成'
+                    : '<i class="fa-solid fa-check"></i> 发送成功';
                 btn.classList.remove('from-brand-500', 'to-purple-500');
                 btn.classList.add('from-emerald-500', 'to-green-500');
+                if (data.dry_run) {
+                    showToast('info', 'Dry-Run 演练预览', '当前为演练模式，已生成报告但未实际推送');
+                }
                 setTimeout(() => {
                     btn.innerHTML = originalHtml;
                     btn.classList.remove('from-emerald-500', 'to-green-500');
@@ -300,7 +304,7 @@
                     btn.disabled = false;
                 }, 2000);
             } else {
-                showToast('error', '发送失败', data.message || '请稍后重试');
+                showToast('error', '发送失败', data.message || data.msg || data.error || '请稍后重试');
                 btn.innerHTML = originalHtml;
                 btn.disabled = false;
             }
@@ -310,5 +314,12 @@
             btn.disabled = false;
         }
     }
+
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+            const modal = document.getElementById('view-report-panel-modal');
+            if (modal && !modal.classList.contains('hidden')) closeViewReportPanel();
+        }
+    });
 
 window.PluginPanelLoader.register('view_report', { open: window.openViewReportPanel });

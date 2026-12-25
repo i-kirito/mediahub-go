@@ -19,6 +19,7 @@ func builtinRegistry() []PluginDefinition {
 			Routes: []string{
 				"GET /api/plugins/cloud115/status",
 				"GET /api/plugins/cloud115/folders",
+				"POST /api/plugins/cloud115/test",
 				"POST /api/plugins/cloud115/transfer",
 				"POST /api/plugins/cloud115/transfer_link",
 				"POST /api/plugins/cloud115/offline",
@@ -79,6 +80,7 @@ func builtinRegistry() []PluginDefinition {
 				"POST /api/plugins/aiying/import_telethon",
 				"POST /api/plugins/aiying/logout",
 				"POST /api/plugins/aiying/search",
+				"POST /api/plugins/aiying/transfer",
 			},
 		},
 		{
@@ -114,6 +116,7 @@ func builtinRegistry() []PluginDefinition {
 				"GET /api/plugins/notify_template/config",
 				"POST /api/plugins/notify_template/config",
 				"POST /api/plugins/notify_template/preview",
+				"POST /api/plugins/notify_template/test",
 			},
 		},
 		{

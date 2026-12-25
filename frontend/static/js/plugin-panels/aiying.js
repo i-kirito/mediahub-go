@@ -63,16 +63,18 @@
         }
         const response = await fetch('/api/plugins/aiying/' + action, options);
         const body = await response.json();
-        if (!response.ok || body.status !== 'success') {
+        if (!response.ok || !(body.status === 'success' || body.success === true)) {
             const reasons = {
                 disabled: '爱影插件未启用',
                 unauthorized: '请先登录爱影 Telegram 会话',
                 quota_exhausted: '爱影搜索额度暂不可用',
                 monthly_quota_exhausted: '爱影本月额度已耗尽，下月 1 日 00:05（北京时间）恢复',
                 rate_limited: '爱影搜索限流退避中',
-                timeout: '搜索请求超时'
+                timeout: '搜索请求超时',
+                candidate_expired: '搜索结果已过期，请重新搜索后再转存',
+                transfer_unavailable: '115 网盘未启用或未配置默认转存目录'
             };
-            throw new Error(reasons[body.code] || body.message || body.detail || body.error || '操作失败');
+            throw new Error(reasons[body.code] || body.message || body.msg || body.detail || body.error || '操作失败');
         }
         return body;
     }
@@ -141,8 +143,8 @@
         const overviewSession = document.getElementById('aiying-overview-session');
         if (overviewSession) {
             const lines = [
-                `当前授权：<strong>${authLabel}</strong>${data.connected ? '（长连接活跃）' : ''}`,
-                quota.backoff_until ? `风控退避：至 ${new Date(quota.backoff_until).toLocaleString('zh-CN')}` : '风控状态：正常，无退避限制'
+                `当前授权：<strong>${escHtml(authLabel)}</strong>${data.connected ? '（长连接活跃）' : ''}`,
+                quota.backoff_until ? `风控退避：至 ${escHtml(new Date(quota.backoff_until).toLocaleString('zh-CN'))}` : '风控状态：正常，无退避限制'
             ];
             overviewSession.innerHTML = lines.join('<br>');
         }
@@ -163,6 +165,11 @@
         for (const field of configForm.elements) {
             if (field.type === 'checkbox') field.checked = Boolean(values[field.name]);
             else if (field.name) field.value = field.name === 'api_hash' ? '' : (values[field.name] ?? '');
+        }
+        if (configForm.elements.api_hash) {
+            configForm.elements.api_hash.placeholder = values.has_api_hash
+                ? '已加密保存（留空保留原值）'
+                : '输入 Telegram API Hash';
         }
         syncConfigChips();
     }
@@ -267,14 +274,33 @@
                     const top = document.createElement('div');
                     top.className = 'flex items-center justify-between gap-2';
                     const title = document.createElement('span');
-                    title.className = 'text-[13px] font-bold text-gray-900 dark:text-white break-all';
+                    title.className = 'text-[13px] font-bold text-gray-900 dark:text-white break-all flex-1 min-w-0';
                     title.textContent = item.title || '未命名资源';
+                    const actionsWrap = document.createElement('div');
+                    actionsWrap.className = 'flex items-center gap-1.5 shrink-0';
                     const badge = document.createElement('span');
                     badge.className = isEd2k
                         ? 'px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400'
                         : 'px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400';
                     badge.textContent = isEd2k ? 'ED2K' : '115 分享';
-                    top.append(title, badge);
+                    actionsWrap.append(badge);
+                    if (item.slug && String(item.slug).startsWith('aiying:')) {
+                        const trBtn = document.createElement('button');
+                        trBtn.type = 'button';
+                        trBtn.className = 'aiying-secondary-btn aiying-transfer-btn';
+                        trBtn.innerHTML = isEd2k
+                            ? '<i class="fa-solid fa-cloud-arrow-down"></i><span>115 离线</span>'
+                            : '<i class="fa-solid fa-share-from-square"></i><span>转存 115</span>';
+                        trBtn.addEventListener('click', () => {
+                            run(async () => {
+                                const trRes = await request('transfer', { slug: item.slug });
+                                trBtn.innerHTML = '<i class="fa-solid fa-check"></i><span>已提交</span>';
+                                return trRes.message || (isEd2k ? '已提交 115 离线下载' : '已提交 115 转存');
+                            }, isEd2k ? '离线任务已提交' : '转存任务已提交');
+                        });
+                        actionsWrap.append(trBtn);
+                    }
+                    top.append(title, actionsWrap);
                     li.append(top);
                     const metaText = [item.share_size, item.remark].filter(Boolean).join(' · ');
                     if (metaText) {

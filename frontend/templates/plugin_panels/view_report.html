@@ -8,7 +8,12 @@
                 </div>
                 观影报告管理
             </h3>
-            <button onclick="closeViewReportPanel()" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-200 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors"><i class="fa-solid fa-xmark"></i></button>
+            <div class="flex items-center gap-2">
+                <button type="button" onclick="closeViewReportPanel(); openPluginConfig('view_report');" class="px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-white/5 hover:bg-brand-50 dark:hover:bg-brand-500/10 text-[11px] font-bold text-gray-600 dark:text-gray-300 hover:text-brand-500 transition-colors">
+                    <i class="fa-solid fa-filter mr-1"></i>排除类型 / 媒体库
+                </button>
+                <button onclick="closeViewReportPanel()" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-200 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors"><i class="fa-solid fa-xmark"></i></button>
+            </div>
         </div>
 
         <!-- Tab 切换 -->

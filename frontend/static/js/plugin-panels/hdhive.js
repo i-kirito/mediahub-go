@@ -132,7 +132,14 @@
     });
 
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') closeAllCustomSelects();
+        if (event.key !== 'Escape') return;
+        const openSelect = document.querySelector('#hdhive-panel-modal .hdhive-select.open');
+        if (openSelect) {
+            closeAllCustomSelects();
+            return;
+        }
+        const modal = document.getElementById('hdhive-panel-modal');
+        if (modal && !modal.classList.contains('hidden')) closeHDHivePanel();
     });
 
     function hdhiveHideNotice() {
@@ -164,11 +171,17 @@
         if (typeof window.showToast === 'function') window.showToast(type, title, message);
     }
 
+    function isOk(body) {
+        return Boolean(body && (body.status === 'success' || body.success === true));
+    }
+
     async function request(url, options = {}) {
         const response = await fetch(url, options);
         let body;
         try { body = await response.json(); } catch (_) { body = {}; }
-        if (!response.ok) throw new Error(errorMessage(body) || `HTTP ${response.status}`);
+        if (!response.ok || body.status === 'error' || body.success === false) {
+            throw new Error(errorMessage(body) || `HTTP ${response.status}`);
+        }
         return body;
     }
 
@@ -418,7 +431,7 @@
             ['账号状态', cms.is_blocked === true ? '已封禁' : null],
             ['VIP 到期时间', cms.vip_expiration_date]
         ].filter(([, value]) => value != null).map(row => `<div class="flex items-center justify-between gap-3 rounded-xl bg-gray-50 dark:bg-black/20 px-3 py-2.5"><span class="text-[10px] font-bold text-gray-400">${row[0]}</span><span class="text-[11px] font-black text-gray-700 dark:text-gray-200">${esc(row[1])}</span></div>`).join('');
-        return `<article class="lg:col-span-2 bg-white dark:bg-[#2C2C2E] rounded-2xl border border-emerald-200/70 dark:border-emerald-500/25 p-4 sm:p-5">
+        return `<article class="lg:col-span-2 bg-white dark:bg-[#2C2C2E] rounded-2xl border hdhive-cms-card p-4 sm:p-5">
             <div class="flex flex-wrap items-start gap-3">
                 <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-500 text-white flex items-center justify-center text-[18px] font-black shrink-0 shadow-md shadow-emerald-500/20">${esc(String(cmsAccountName(cms)).slice(0, 1).toUpperCase())}</div>
                 <div class="min-w-0 flex-1">
@@ -464,7 +477,7 @@
             return;
         }
         if (cmsError) {
-            html += `<div class="lg:col-span-2 rounded-2xl border border-red-100 dark:border-red-500/20 bg-red-50/70 dark:bg-red-500/10 p-4 text-[11px] font-bold text-red-600 dark:text-red-400"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i>${esc(hdhiveSourceLabel(data))}账号信息获取失败：${esc(cmsError)}</div>`;
+            html += `<div class="lg:col-span-2 rounded-2xl border border-red-100 dark:border-red-500/20 hdhive-error-banner p-4 text-[11px] font-bold text-red-600 dark:text-red-400"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i>${esc(hdhiveSourceLabel(data))}账号信息获取失败：${esc(cmsError)}</div>`;
         }
         if (direct) {
             list.innerHTML = html || '<p class="text-[11px] text-gray-500">请在“设置”中配置原生影巢凭据。</p>';
@@ -658,7 +671,7 @@
         if (!modal || !content) return;
         state.activeTab = window.AppRuntime?.uiState?.tab(
             'hdhive-panel',
-            ['overview', 'accounts', 'settings', 'checkins', 'jobs'],
+            ['overview', 'accounts', 'settings', 'checkins', 'jobs', 'search'],
             state.activeTab
         ) || state.activeTab;
         syncHDHiveVisibleViewport();
@@ -885,11 +898,128 @@
         if (event.target?.closest?.('[data-hdhive-section="settings"]')) updateSettingsChips();
     });
 
+    async function hdhiveTestConnection(btn) {
+        const orig = btn ? btn.innerHTML : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>检测中…';
+        }
+        try {
+            const body = await request('/api/plugins/hdhive/status', { cache: 'no-store' });
+            const src = hdhiveSourceLabel(body);
+            const msg = body.authorized
+                ? `${src} 账号已授权就绪${body.dry_run ? '（当前 Dry-Run 演练模式）' : ''}`
+                : (body.configured ? `${src} 已配置但尚未授权，请检查凭据或完成 OAuth 授权` : `${src} 尚未配置可用凭据`);
+            toast(body.authorized ? 'success' : 'warning', '连通测试结果', msg);
+        } catch (error) {
+            toast('error', '连通测试失败', error.message);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = orig;
+            }
+        }
+    }
+
+    async function hdhiveSearchPreview(overridePayload = null) {
+        const resultsEl = document.getElementById('hdhive-search-results');
+        const btn = document.getElementById('hdhive-search-btn');
+        const rawQuery = (document.getElementById('hdhive-search-query')?.value || '').trim();
+        const mediaType = (document.getElementById('hdhive-search-type')?.value || '').trim();
+        const payload = overridePayload || (/^\d+$/.test(rawQuery)
+            ? { tmdb_id: rawQuery, media_type: mediaType }
+            : { query: rawQuery, media_type: mediaType });
+        if (!payload.query && !payload.tmdb_id) {
+            toast('warning', '请输入关键词', '请输入片名、剧名或 TMDB ID');
+            return;
+        }
+        const orig = btn ? btn.innerHTML : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>搜索中';
+        }
+        if (resultsEl) {
+            resultsEl.innerHTML = '<div class="py-8 text-center text-[12px] text-gray-400"><i class="fa-solid fa-spinner fa-spin mr-1.5"></i>正在搜索影巢资源…</div>';
+        }
+        try {
+            const body = await request('/api/plugins/hdhive/search', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (body.status === 'multiple_tmdb' && Array.isArray(body.tmdb_list)) {
+                resultsEl.innerHTML = `<div class="text-[11px] font-bold text-gray-500 mb-2">匹配到多部作品，请选择一部精确搜索：</div>` +
+                    body.tmdb_list.slice(0, 8).map(c => `
+                    <button type="button" data-tmdb-id="${esc(c.id)}" data-media-type="${esc(c.type || '')}" onclick="hdhiveSearchPreview({tmdb_id:this.dataset.tmdbId,media_type:this.dataset.mediaType})" class="hdhive-candidate-btn w-full text-left bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 flex items-center justify-between gap-3 transition-colors">
+                        <div class="min-w-0">
+                            <div class="text-[12px] font-bold text-gray-800 dark:text-gray-100 truncate">${esc(c.title || '未命名')} ${c.year ? `(${esc(c.year)})` : ''}</div>
+                            <div class="text-[10px] text-gray-400 truncate mt-0.5">${esc(c.overview || `TMDB #${c.id}`)}</div>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold shrink-0">${esc(c.type === 'tv' ? '剧集' : '电影')}</span>
+                    </button>`).join('');
+                return;
+            }
+            const items = Array.isArray(body.items) ? body.items : [];
+            if (!items.length) {
+                resultsEl.innerHTML = `<div class="py-10 text-center text-[12px] text-gray-400">${esc(body.message || '未找到可用影巢资源')}</div>`;
+                return;
+            }
+            resultsEl.innerHTML = items.slice(0, 20).map(item => {
+                const raw = item.raw || {};
+                const title = item.title || raw.title || item.slug || '未命名资源';
+                const quality = item.quality || raw.video_resolution || '';
+                const size = item.size || raw.share_size || '';
+                const pts = item.points_cost ?? raw.unlock_points ?? 0;
+                const meta = [quality, size, `${pts} 积分`, item.source_group || raw.remark].filter(Boolean).join(' · ');
+                return `<div class="bg-white dark:bg-[#2C2C2E] rounded-xl border border-gray-100 dark:border-white/5 p-3 flex items-center justify-between gap-3">
+                    <div class="min-w-0 flex-1">
+                        <div class="text-[12px] font-bold text-gray-800 dark:text-gray-100 break-all">${esc(title)}</div>
+                        <div class="text-[10px] text-gray-400 mt-0.5 truncate">${esc(meta)}</div>
+                    </div>
+                    <button type="button" data-slug="${esc(item.slug || '')}" data-title="${esc(title)}" onclick="hdhiveTransferPreview(this)" class="hdhive-secondary-btn hdhive-transfer-btn shrink-0">
+                        <i class="fa-solid fa-cloud-arrow-down"></i>解锁转存
+                    </button>
+                </div>`;
+            }).join('');
+        } catch (error) {
+            if (resultsEl) resultsEl.innerHTML = `<div class="py-6 text-center text-[12px] text-red-500 font-bold">${esc(error.message)}</div>`;
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = orig;
+            }
+        }
+    }
+
+    async function hdhiveTransferPreview(btn) {
+        const slug = btn?.dataset?.slug || '';
+        const title = btn?.dataset?.title || '';
+        if (!slug) return;
+        const orig = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>处理中';
+        try {
+            const body = await request('/api/plugins/hdhive/transfer', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ slug, title })
+            });
+            toast('success', body.dry_run ? '演练预览完成' : '转存已受理', body.message || '已完成解锁与转存处理');
+            btn.innerHTML = '<i class="fa-solid fa-check"></i>已处理';
+            await hdhiveLoadDashboard(false, true);
+        } catch (error) {
+            toast('error', '解锁转存失败', error.message);
+            btn.disabled = false;
+            btn.innerHTML = orig;
+        }
+    }
+
     Object.assign(window, {
         openHDHivePanel, closeHDHivePanel, hdhiveSwitchTab, hdhiveAuthorize,
         hdhiveSetPrimary, hdhiveSaveAccountOptions, hdhiveCheckinAccount,
         hdhiveDeleteAccount, hdhiveUseOfficialRate, hdhiveSaveSettings,
-        hdhiveRefreshAll, hdhiveLoadDashboard, hdhiveHideNotice, hdhiveToggleSymediaFields, hdhiveRunAutoCheckin
+        hdhiveRefreshAll, hdhiveLoadDashboard, hdhiveHideNotice, hdhiveToggleSymediaFields,
+        hdhiveRunAutoCheckin, hdhiveTestConnection, hdhiveSearchPreview, hdhiveTransferPreview
     });
 })();
 

@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -95,6 +97,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Get("/api/plugins/notify_template/config", s.handleNamedConfigGet("notify_template"))
 	r.Post("/api/plugins/notify_template/config", s.handleNamedConfigSave("notify_template"))
 	r.Post("/api/plugins/notify_template/preview", s.handleNotifyTemplatePreview)
+	r.Post("/api/plugins/notify_template/test", s.handleNotifyTemplateTest)
 	r.Get("/api/plugins/notify_template/template/{template_key}", s.handleNotifyTemplateGetKey)
 
 	// smart_collections
@@ -140,6 +143,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	// cloud115
 	r.Get("/api/plugins/cloud115/status", s.handleCloud115Status)
 	r.Get("/api/plugins/cloud115/folders", s.handleCloud115Folders)
+	r.Post("/api/plugins/cloud115/test", s.handleCloud115Test)
 	r.Post("/api/plugins/cloud115/transfer", s.handleCloud115Transfer)
 	r.Post("/api/plugins/cloud115/transfer_link", s.handleCloud115Transfer)
 	r.Post("/api/plugins/cloud115/offline", s.handleCloud115Offline)
@@ -165,6 +169,7 @@ func (s *Service) handleListPlugins(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
+		"success": true,
 		"plugins": items,
 		"data":    items,
 		"total":   len(items),
@@ -179,8 +184,9 @@ func (s *Service) handleGetPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"plugin": item,
+		"status":  "success",
+		"success": true,
+		"plugin":  item,
 	})
 }
 
@@ -192,8 +198,9 @@ func (s *Service) handleEnablePlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"plugin": item,
+		"status":  "success",
+		"success": true,
+		"plugin":  item,
 	})
 }
 
@@ -205,8 +212,9 @@ func (s *Service) handleDisablePlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"plugin": item,
+		"status":  "success",
+		"success": true,
+		"plugin":  item,
 	})
 }
 
@@ -222,8 +230,9 @@ func (s *Service) handleTogglePlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"plugin": item,
+		"status":  "success",
+		"success": true,
+		"plugin":  item,
 	})
 }
 
@@ -254,12 +263,33 @@ func (s *Service) serveConfigGet(w http.ResponseWriter, r *http.Request, pluginI
 		return
 	}
 	def, _ := s.GetPlugin(r.Context(), pluginID)
+	schemaValues := view.Config
+	if def.ID == "view_report" && s.libraryLister != nil {
+		if _, hasLibs := view.Config["available_libraries"]; !hasLibs {
+			lCtx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+			libs, lErr := s.libraryLister(lCtx)
+			cancel()
+			if lErr == nil && len(libs) > 0 {
+				rawLibs := make([]any, 0, len(libs))
+				for _, m := range libs {
+					rawLibs = append(rawLibs, m)
+				}
+				copied := cloneMap(view.Config)
+				if copied == nil {
+					copied = make(map[string]any)
+				}
+				copied["available_libraries"] = rawLibs
+				schemaValues = copied
+			}
+		}
+	}
 	data := map[string]any{
-		"schema": pluginConfigSchema(def, view.Config),
+		"schema": pluginConfigSchema(def, schemaValues),
 		"values": view.Config,
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":     "success",
+		"success":    true,
 		"plugin_id":  view.PluginID,
 		"enabled":    view.Enabled,
 		"retired":    view.Retired,
@@ -295,6 +325,7 @@ func (s *Service) serveConfigSave(w http.ResponseWriter, r *http.Request, plugin
 	def, _ := s.GetPlugin(r.Context(), pluginID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":    "success",
+		"success":   true,
 		"plugin_id": view.PluginID,
 		"config":    view.Config,
 		"data": map[string]any{
@@ -847,6 +878,32 @@ func (s *Service) handleNotifyTemplatePreview(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Service) handleNotifyTemplateTest(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TemplateKey  string            `json:"template_key"`
+		Template     string            `json:"template,omitempty"`
+		TemplateText string            `json:"template_text,omitempty"`
+		Variables    map[string]string `json:"variables,omitempty"`
+		Target       string            `json:"target,omitempty"`
+		DryRun       *bool             `json:"dry_run,omitempty"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	res, err := s.SendTestNotifyTemplate(r.Context(), NotifyTemplatePreviewRequest{
+		TemplateKey:  req.TemplateKey,
+		Template:     req.Template,
+		TemplateText: req.TemplateText,
+		Variables:    req.Variables,
+	}, req.Target, req.DryRun)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Service) handleNotifyTemplateGetKey(w http.ResponseWriter, r *http.Request) {
 	key := chi.URLParam(r, "template_key")
 	tpl := s.configString(r.Context(), "notify_template", key, "")
@@ -1344,9 +1401,24 @@ func (s *Service) handleCloud115Folders(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
+		"success": true,
 		"folders": folders,
 		"total":   len(folders),
 	})
+}
+
+func (s *Service) handleCloud115Test(w http.ResponseWriter, r *http.Request) {
+	var req Cloud115ConnectivityRequest
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	res, err := s.TestCloud115Connectivity(r.Context(), req)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Service) handleCloud115Transfer(w http.ResponseWriter, r *http.Request) {

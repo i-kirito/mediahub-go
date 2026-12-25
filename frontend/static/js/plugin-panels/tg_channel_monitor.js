@@ -2,7 +2,8 @@
   'use strict';
 
   const API = '/api/plugins/tg_channel_monitor';
-  const state = { status: null, channels: [], records: [], tab: 'overview', timer: null, busy: false, sortOrder: 'desc', query: '', _chSig: '' };
+  const PAGE_SIZE = 25;
+  const state = { status: null, channels: [], records: [], tab: 'overview', timer: null, busy: false, sortOrder: 'desc', query: '', page: 1, _chSig: '' };
   const esc = value => String(value ?? '').replace(/[&<>'"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
   const timeMillis = value => {
     if (value == null || String(value).trim() === '') return NaN;
@@ -78,7 +79,9 @@
       ...options,
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.detail || data.message || `HTTP ${response.status}`);
+    if (!response.ok || data.status === 'error' || data.success === false) {
+      throw new Error(data.message || data.msg || data.detail || data.error || `HTTP ${response.status}`);
+    }
     return data;
   }
 
@@ -176,7 +179,7 @@
     const summary = state.status?.summary || {};
     const by = summary.by_status || {};
     const card = (label, value, icon, color, statusFilter) => `
-      <button type="button" onclick="tgmQuickFilter('', '${statusFilter}')" class="text-left rounded-2xl bg-white dark:bg-[#1C1C1E] border border-gray-200/80 dark:border-white/5 hover:border-teal-400/60 dark:hover:border-teal-400/40 transition p-3.5 cursor-pointer">
+      <button type="button" onclick="tgmQuickFilter('', '${statusFilter}')" class="tgm-summary-card text-left rounded-2xl bg-white dark:bg-[#1C1C1E] border border-gray-200/80 dark:border-white/5 transition p-3.5 cursor-pointer">
         <div class="flex items-center justify-between text-[10px] text-gray-400"><span>${label}</span><i class="fa-solid ${icon} text-${color}-500"></i></div>
         <div class="text-xl font-black text-gray-800 dark:text-gray-100 mt-1">${esc(value)}</div>
       </button>`;
@@ -202,7 +205,7 @@
       const ch = chMap.get(row.channel) || {};
       const cursor = row.cursor || ch.last_message_id || 0;
       const total = ch.scanned_total || 0;
-      return `<button type="button" onclick="tgmQuickFilter('${esc(row.channel)}', undefined, true)" class="w-full text-left flex flex-wrap items-center justify-between gap-2 rounded-lg bg-gray-50 dark:bg-black/20 hover:bg-teal-50/70 dark:hover:bg-teal-500/10 px-2.5 py-1.5 transition cursor-pointer">
+      return `<button type="button" onclick="tgmQuickFilter('${esc(row.channel)}', undefined, true)" class="tgm-scan-row w-full text-left flex flex-wrap items-center justify-between gap-2 rounded-lg bg-gray-50 dark:bg-black/20 px-2.5 py-1.5 transition cursor-pointer">
         <span class="font-bold text-gray-700 dark:text-gray-200">@${esc(row.channel)} <span class="text-[10px] font-normal text-gray-400">游标 #${esc(cursor)}</span></span>
         <span class="text-gray-400">本轮 读取 ${esc(row.scanned || 0)} · 解析 ${esc(row.parsed || 0)} · 命中 ${esc(row.matched || 0)} <span class="hidden sm:inline">· 累计 ${esc(total)}</span></span>
         <span class="${row.ok ? 'text-emerald-500 font-bold' : 'text-rose-500 font-bold'}">${row.ok ? '正常' : esc(row.error || '失败')}</span>
@@ -288,7 +291,10 @@
       message('至少需要保留一个监控频道，请先添加其他频道后再移除', 'error');
       return;
     }
-    if (!confirm(`确认从监控列表移除频道 @${target}？\n（历史处理记录会保留，不再继续巡检该频道）`)) return;
+    const ok = typeof window.showConfirm === 'function'
+      ? await window.showConfirm({ type: 'warning', title: '移除监控频道', message: `确认从监控列表移除频道 @${target}？（历史处理记录会保留，不再继续巡检该频道）`, confirmText: '移除' })
+      : confirm(`确认从监控列表移除频道 @${target}？`);
+    if (!ok) return;
     try {
       await saveConfiguredChannels(current.filter(n => n !== target));
       message(`已移除频道 @${target}`, 'success');
@@ -325,13 +331,13 @@
               : `<span class="text-rose-500 font-bold">${esc(row.last_status || '未巡检')}</span>`;
       const actionHtml = active
         ? `<div class="inline-flex items-center gap-1.5">
-            <button type="button" onclick="tgmQuickFilter('${esc(name)}', '')" class="rounded-lg border border-gray-200 dark:border-white/10 px-2 py-1 text-[10px] font-bold text-gray-600 dark:text-gray-300 hover:border-teal-400 hover:text-teal-600 dark:hover:text-teal-300">记录</button>
-            <button type="button" onclick="tgmRemoveChannel('${esc(name)}')" class="rounded-lg border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 px-2 py-1 text-[10px] font-bold text-rose-600 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20" ${configured.length <= 1 ? 'title="至少保留一个频道"' : ''}><i class="fa-solid fa-trash-can mr-1"></i>移除</button>
+            <button type="button" onclick="tgmQuickFilter('${esc(name)}', '')" class="tgm-btn-soft-teal rounded-lg border border-gray-200 dark:border-white/10 px-2 py-1 text-[10px] font-bold text-gray-600 dark:text-gray-300">记录</button>
+            <button type="button" onclick="tgmRemoveChannel('${esc(name)}')" class="tgm-btn-rose rounded-lg border border-rose-200 dark:border-rose-500/30 px-2 py-1 text-[10px] font-bold text-rose-600 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20" ${configured.length <= 1 ? 'title="至少保留一个频道"' : ''}><i class="fa-solid fa-trash-can mr-1"></i>移除</button>
           </div>`
-        : `<button type="button" onclick="tgmAddChannel('${esc(name)}')" class="rounded-lg border border-teal-200 dark:border-teal-500/30 bg-teal-50 dark:bg-teal-500/10 px-2 py-1 text-[10px] font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-500/20"><i class="fa-solid fa-rotate-left mr-1"></i>恢复监控</button>`;
+        : `<button type="button" onclick="tgmAddChannel('${esc(name)}')" class="tgm-btn-soft-teal rounded-lg border border-teal-200 dark:border-teal-500/30 bg-teal-50 dark:bg-teal-500/10 px-2 py-1 text-[10px] font-bold text-teal-700 dark:text-teal-300"><i class="fa-solid fa-rotate-left mr-1"></i>恢复监控</button>`;
       return `<tr class="border-t border-gray-50 dark:border-white/5 ${active ? '' : 'opacity-60'}">
         <td class="p-3 font-bold text-gray-700 dark:text-gray-200 whitespace-nowrap">
-          <a href="https://t.me/s/${esc(name)}" target="_blank" rel="noopener" class="hover:text-teal-600 dark:hover:text-teal-400 hover:underline">@${esc(name)}</a>
+          <a href="https://t.me/s/${esc(name)}" target="_blank" rel="noopener" class="tgm-link hover:underline">@${esc(name)}</a>
         </td>
         <td class="p-3 text-gray-500 whitespace-nowrap">
           ${row ? `<div>观察 #${esc(row.last_seen_message_id || row.last_message_id || 0)}</div><div class="text-[10px] text-gray-400">已处理 #${esc(row.last_message_id || 0)}</div>` : '<span class="text-gray-400">—</span>'}
@@ -363,11 +369,13 @@
 
   window.tgmSearchChange = function (val) {
     state.query = String(val || '').trim().toLowerCase();
+    state.page = 1;
     tgmRenderRecords();
   };
 
   window.tgmToggleSort = function () {
     state.sortOrder = state.sortOrder === 'desc' ? 'asc' : 'desc';
+    state.page = 1;
     const btn = document.getElementById('tgm-sort-btn');
     if (btn) {
       btn.innerHTML = state.sortOrder === 'desc'
@@ -385,10 +393,12 @@
     if (stSel) stSel.value = '';
     if (qInput) qInput.value = '';
     state.query = '';
+    state.page = 1;
     tgmRenderRecords();
   };
 
   window.tgmFilterChange = function () {
+    state.page = 1;
     tgmRenderRecords();
   };
 
@@ -397,7 +407,13 @@
     const stSel = document.getElementById('tgm-filter');
     if (chSel && channel !== undefined) chSel.value = channel;
     if (stSel && status !== undefined) stSel.value = status;
+    state.page = 1;
     if (!keepTab) tgmTab('records');
+    tgmRenderRecords();
+  };
+
+  window.tgmSetPage = function (nextPage) {
+    state.page = Math.max(1, Number(nextPage) || 1);
     tgmRenderRecords();
   };
 
@@ -497,17 +513,36 @@
             <div class="flex items-center gap-2 shrink-0">
               <span class="text-[10px] text-gray-400 max-w-[180px] truncate hidden sm:inline" title="${esc(reasonRaw || reason)}">${esc(reason)}</span>
               <span class="inline-flex rounded-full border px-2 py-0.5 text-[10px] font-black ${badge[1]}">${esc(badge[0])}</span>
-              <span class="text-[10px] text-gray-400 tabular-nums w-[76px] text-right">${esc(ts)}</span>
+              <span class="text-[10px] text-gray-400 tabular-nums tgm-time-col text-right">${esc(ts)}</span>
             </div>
           </div>`;
         }).join('');
       }
     }
+    const pager = document.getElementById('tgm-records-pagination');
     if (!rows.length) {
-      body.innerHTML = '<tr><td colspan="5" class="p-6 text-center text-gray-400">暂无记录</td></tr>';
+      body.innerHTML = '<tr><td colspan="5" class="p-6 text-center text-gray-400">暂无命中或处理记录</td></tr>';
+      if (pager) { pager.classList.add('hidden'); pager.innerHTML = ''; }
       return;
     }
-    body.innerHTML = rows.map(row => {
+    const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    if (state.page > totalPages) state.page = totalPages;
+    const startIdx = (state.page - 1) * PAGE_SIZE;
+    const pageRows = rows.slice(startIdx, startIdx + PAGE_SIZE);
+    if (pager) {
+      if (totalPages > 1) {
+        pager.classList.remove('hidden');
+        pager.innerHTML = `<span>第 ${state.page} / ${totalPages} 页 · 共 ${rows.length} 条</span>
+          <div class="inline-flex items-center gap-1.5">
+            <button type="button" onclick="tgmSetPage(${state.page - 1})" ${state.page <= 1 ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg border border-gray-200 dark:border-white/10 disabled:opacity-40 font-bold">上一页</button>
+            <button type="button" onclick="tgmSetPage(${state.page + 1})" ${state.page >= totalPages ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg border border-gray-200 dark:border-white/10 disabled:opacity-40 font-bold">下一页</button>
+          </div>`;
+      } else {
+        pager.classList.add('hidden');
+        pager.innerHTML = '';
+      }
+    }
+    body.innerHTML = pageRows.map(row => {
       const badge = STATUS[row.status] || [row.status || '—', 'bg-gray-100 text-gray-500 border-gray-200'];
       const reasonCode = row.reason_code || row.detail?.reason_code || '';
       const reasonRaw = row.reason || row.detail?.reason || row.detail?.error || '';
@@ -518,24 +553,24 @@
         || reasonCode === 'dry_run_match'
         || row.status === 'dry_run_matched'
         || row.status === 'dry_run');
-      return `<tr class="border-t border-gray-50 dark:border-white/5 align-top">
+      return `<tr class="border-t border-gray-50 dark:border-white/5 tgm-row-top">
         <td class="p-3 whitespace-nowrap">
           <a href="https://t.me/${esc(row.channel)}/${esc(row.message_id)}" target="_blank" rel="noopener" class="font-bold text-teal-600 dark:text-teal-400 hover:underline">@${esc(row.channel)}</a>
           <div class="text-[10px] text-gray-400">#${esc(row.message_id)} · ${esc(row.link_type || '')}</div>
           <div class="text-[10px] text-gray-400 tabular-nums">${esc(fmtShortTime(row.updated_at || row.created_at))}</div>
         </td>
-        <td class="p-3 min-w-[220px]">
+        <td class="p-3 tgm-col-title">
           <div class="font-bold text-gray-700 dark:text-gray-200">${esc(row.title || '—')}${kind}</div>
           <div class="text-[10px] text-gray-400">${esc(row.target_label || '')}</div>
           <div class="text-[10px] text-gray-400">TMDB ${esc(row.tmdb_id || '—')} · ${esc((row.seasons || (row.season ? [row.season] : [])).map(s => 'S' + String(s).padStart(2, '0')).join(','))}</div>
         </td>
         <td class="p-3 text-center whitespace-nowrap"><span class="inline-flex rounded-full border px-2 py-0.5 text-[10px] font-black ${badge[1]}">${esc(badge[0])}</span></td>
-        <td class="p-3 max-w-[260px] text-gray-500 dark:text-gray-400">
+        <td class="p-3 tgm-col-reason text-gray-500 dark:text-gray-400">
           <div class="font-bold ${reasonCode === 'missing_s01' ? 'text-rose-500' : ''}">${esc(reason)}</div>
           ${reasonRaw && reasonRaw !== reason ? `<div class="text-[10px] text-gray-400 mt-0.5">${esc(reasonRaw)}</div>` : ''}
         </td>
         <td class="p-3 text-right whitespace-nowrap">
-          ${canRetry ? `<button data-record-key="${esc(retryKey)}" onclick="tgmRetry(this.dataset.recordKey)" class="rounded-lg border border-teal-200 px-2 py-1 text-[10px] font-bold text-teal-600 hover:bg-teal-50 dark:border-teal-500/30 dark:text-teal-300 dark:hover:bg-teal-500/10"><i class="fa-solid fa-rotate-right mr-1"></i>重试</button>` : '<span class="text-[10px] text-gray-300">—</span>'}
+          ${canRetry ? `<button type="button" data-record-key="${esc(retryKey)}" onclick="tgmRetry(this.dataset.recordKey)" class="tgm-btn-soft-teal rounded-lg border border-teal-200 px-2 py-1 text-[10px] font-bold text-teal-600 dark:border-teal-500/30 dark:text-teal-300"><i class="fa-solid fa-rotate-right mr-1"></i>重试</button>` : '<span class="text-[10px] text-gray-300">—</span>'}
         </td>
       </tr>`;
     }).join('');
@@ -548,6 +583,9 @@
     if (button) { button.disabled = true; button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>巡检中</span>'; }
     try {
       const result = await api('/scan', { method: 'POST', body: JSON.stringify({}) });
+      if (!(result.status === 'success' || result.success === true)) {
+        throw new Error(result.message || result.msg || result.error || '巡检失败');
+      }
       message((result.message || '已开始巡检') + (result.dry_run ? '（dry-run，不转存）' : ''), 'success');
       setTimeout(() => tgmReload(true).catch(() => {}), 2500);
       setTimeout(() => tgmReload(true).catch(() => {}), 9000);
@@ -559,7 +597,10 @@
   };
 
   window.tgmRetry = async function (id) {
-    if (!confirm('确认重新发起该条记录的转存？')) return;
+    const ok = typeof window.showConfirm === 'function'
+      ? await window.showConfirm({ type: 'warning', title: '重试转存', message: '确认重新发起该条记录的转存？', confirmText: '重试' })
+      : confirm('确认重新发起该条记录的转存？');
+    if (!ok) return;
     try {
       const result = await api(`/records/${encodeURIComponent(id)}/retry`, { method: 'POST', body: '{}' });
       const status = result.record?.status;
@@ -569,6 +610,19 @@
       message(error.message, 'error');
     }
   };
+
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const logModal = document.getElementById('tgm-log-modal');
+    if (logModal && !logModal.classList.contains('hidden')) {
+      tgmCloseLogs();
+      return;
+    }
+    const panelModal = document.getElementById('tgm-panel-modal');
+    if (panelModal && !panelModal.classList.contains('hidden')) {
+      closeTgChannelMonitorPanel();
+    }
+  });
 
   window.tgmOpenLogs = async function () {
     const modal = document.getElementById('tgm-log-modal');

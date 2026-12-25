@@ -124,6 +124,18 @@ func WithReportProvider(p ReportProvider) Option {
 	return func(s *Service) { s.reports = p }
 }
 
+// WithLibraryLister injects an optional media-library lister used to populate
+// view_report's exclude_libraries multiselect options dynamically.
+func WithLibraryLister(fn func(ctx context.Context) ([]map[string]any, error)) Option {
+	return func(s *Service) { s.libraryLister = fn }
+}
+
+// WithServerTypeProvider injects an optional provider returning the configured
+// media server type ("emby", "jellyfin", or "fbz") for server-aware plugin UX.
+func WithServerTypeProvider(fn func(ctx context.Context) string) Option {
+	return func(s *Service) { s.serverTypeProvider = fn }
+}
+
 // WithClock overrides the clock for deterministic testing.
 func WithClock(now func() time.Time) Option {
 	return func(s *Service) {
@@ -181,6 +193,8 @@ type Service struct {
 	users                  UserDirectory
 	collections            CollectionSyncer
 	reports                ReportProvider
+	libraryLister          func(ctx context.Context) ([]map[string]any, error)
+	serverTypeProvider     func(ctx context.Context) string
 
 	onHDHiveIngestSuccess func(string)
 
@@ -256,6 +270,20 @@ func (s *Service) EnsureSchema(ctx context.Context) error {
 // DryRun reports whether service-wide forced DryRun mode is enabled.
 func (s *Service) DryRun() bool {
 	return s != nil && s.dryRun
+}
+
+func (s *Service) mediaServerType(ctx context.Context) string {
+	if s != nil && s.serverTypeProvider != nil {
+		switch strings.ToLower(strings.TrimSpace(s.serverTypeProvider(ctx))) {
+		case "fbz":
+			return "fbz"
+		case "jellyfin":
+			return "jellyfin"
+		case "emby":
+			return "emby"
+		}
+	}
+	return "emby"
 }
 
 func (s *Service) resolveDryRun(reqDryRun *bool) bool {
@@ -439,6 +467,19 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 	if def.ID == "cloud115" {
 		if rawTimeout, exists := merged["relay_offline_poll_timeout_sec"]; exists && rawTimeout != nil {
 			merged["relay_offline_poll_timeout_sec"] = clampCloud115RelayPollTimeoutSec(rawTimeout)
+		}
+	}
+	if def.ID == "view_report" {
+		for _, multiKey := range []string{"exclude_types", "exclude_libraries"} {
+			if rawCSV, ok := merged[multiKey].(string); ok {
+				parts := make([]any, 0)
+				for _, seg := range strings.Split(rawCSV, ",") {
+					if trimmed := strings.TrimSpace(seg); trimmed != "" {
+						parts = append(parts, trimmed)
+					}
+				}
+				merged[multiKey] = parts
+			}
 		}
 	}
 	saved, err := s.store.saveRawConfig(ctx, def.ID, merged, strings.TrimSpace(actor))

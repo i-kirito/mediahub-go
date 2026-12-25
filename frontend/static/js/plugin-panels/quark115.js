@@ -21,7 +21,9 @@
       ...options,
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.detail || data.message || `HTTP ${response.status}`);
+    if (!response.ok || data.status === 'error' || data.success === false) {
+      throw new Error(data.message || data.msg || data.detail || data.error || `HTTP ${response.status}`);
+    }
     return data;
   }
 
@@ -118,7 +120,7 @@
     document.getElementById('q115-files-count').textContent = state.files.length ? `共 ${state.files.length} 个` : '';
     body.innerHTML = state.files.map((file, index) => `
       <tr class="border-t border-gray-50 dark:border-white/5">
-        <td class="p-2 align-middle"><input type="checkbox" data-q115-file="${index}" checked class="w-3.5 h-3.5 accent-sky-500"></td>
+        <td class="p-2 align-middle"><input type="checkbox" data-q115-file="${index}" checked class="w-3.5 h-3.5 q115-checkbox"></td>
         <td class="p-2">
           <div class="font-bold text-gray-700 dark:text-gray-200 break-all">${esc(file.name)}</div>
           <div class="text-[10px] text-gray-400 break-all">${esc(file.path)}</div>
@@ -247,9 +249,9 @@
       const percent = total ? Math.round(finished * 100 / total) : 0;
       const running = job.status === 'running';
       const cancel = running || job.status === 'queued'
-        ? `<button onclick="q115Cancel('${job.id}')" class="text-[10px] text-red-500 font-bold">取消</button>` : '';
+        ? `<button type="button" data-job-id="${esc(job.id)}" onclick="q115Cancel(this.dataset.jobId)" class="text-[10px] text-red-500 font-bold">取消</button>` : '';
       const retry = job.status === 'partial' || job.status === 'failed' || job.status === 'canceled'
-        ? `<button onclick="q115Retry('${job.id}')" class="text-[10px] text-sky-500 font-bold">重试</button>` : '';
+        ? `<button type="button" data-job-id="${esc(job.id)}" onclick="q115Retry(this.dataset.jobId)" class="text-[10px] text-sky-500 font-bold">重试</button>` : '';
       return `<div class="rounded-xl border border-gray-100 dark:border-white/5 p-3">
         <div class="flex items-center gap-2">
           <span class="text-[11px] font-black text-gray-800 dark:text-gray-100 truncate">${esc(job.series_name)}</span>
@@ -341,9 +343,11 @@
 
   async function q115QrPoll() {
     const token = state.qr.token;
+    const runGen = state.qr.gen;
     if (!token) return;
     try {
       const data = await api(`/qr/${encodeURIComponent(token)}`);
+      if (runGen !== state.qr.gen) return;
       if (data.status === 'confirmed') {
         q115QrStop();
         q115QrStatus(`登录成功：${data.nickname || '夸克账号'}`, 'success');
@@ -356,11 +360,29 @@
         q115QrStatus('已扫码，请在手机上确认', 'active');
       }
     } catch (error) {
+      if (runGen !== state.qr.gen) return;
       q115QrStop();
       q115QrStatus(error.message, 'error');
-      document.getElementById('q115-qr-refresh').classList.remove('hidden');
+      document.getElementById('q115-qr-refresh')?.classList.remove('hidden');
     }
   }
+
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const qrModal = document.getElementById('q115-qr-modal');
+    if (qrModal && !qrModal.classList.contains('hidden')) {
+      q115QrClose();
+      return;
+    }
+    const panelModal = document.getElementById('quark115-panel-modal');
+    if (panelModal && !panelModal.classList.contains('hidden')) {
+      closeQuark115Panel();
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    q115QrStop();
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+  });
 
   window.PluginPanelLoader.register('quark115', { open: window.openQuark115Panel });
 })();

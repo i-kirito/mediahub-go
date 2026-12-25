@@ -788,6 +788,29 @@ func run() error {
 		plugins.WithAiyingProxy(cfg.ProxyURL),
 		plugins.WithAiyingDataDir(cfg.DataDir),
 		plugins.WithReportProvider(web.NewPlaybackReportAdapter(playbackReader)),
+		plugins.WithLibraryLister(func(lCtx context.Context) ([]map[string]any, error) {
+			if embyClient == nil || !embyClient.Configured() {
+				return nil, nil
+			}
+			folders, lErr := embyClient.GetOrderedVirtualFolders(lCtx)
+			if lErr != nil {
+				return nil, lErr
+			}
+			libs := make([]map[string]any, 0, len(folders))
+			for _, f := range folders {
+				libs = append(libs, map[string]any{
+					"id":    f.ItemID,
+					"value": f.ItemID,
+					"name":  f.Name,
+					"label": f.Name,
+				})
+			}
+			return libs, nil
+		}),
+		plugins.WithServerTypeProvider(func(sCtx context.Context) string {
+			return web.StoredMediaServerType(sCtx, dbMgr.MediaHub.Reader)
+		}),
+		plugins.WithNotifier(pluginNotifyAdapter{notifySvc: notifySvc}),
 		plugins.WithLogger(logger),
 	)
 	// Wire the admin request "自动接单状态" card provider (MoviePilot + HDHive)
@@ -1444,4 +1467,27 @@ func decryptLegacyCredential(v string, cfg *config.Config, logger *logx.Logger, 
 		return ""
 	}
 	return pt
+}
+
+type pluginNotifyAdapter struct {
+	notifySvc *notify.Service
+}
+
+func (a pluginNotifyAdapter) Configured() bool {
+	return a.notifySvc != nil
+}
+
+func (a pluginNotifyAdapter) Send(ctx context.Context, msg plugins.NotifyMessage) error {
+	if a.notifySvc == nil {
+		return nil
+	}
+	text := strings.TrimSpace(msg.Body)
+	if title := strings.TrimSpace(msg.Title); title != "" && !strings.HasPrefix(text, title) {
+		if text != "" {
+			text = title + "\n" + text
+		} else {
+			text = title
+		}
+	}
+	return a.notifySvc.SendTransferNotice(ctx, text)
 }

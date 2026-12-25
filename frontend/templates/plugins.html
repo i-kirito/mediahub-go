@@ -7,6 +7,72 @@
         content-visibility: auto;
         contain-intrinsic-size: auto 250px;
     }
+    .plugin-modal-wide {
+        max-width: 44rem;
+    }
+    .plugin-modal-xl {
+        max-width: 64rem;
+    }
+    .plugin-bento-card {
+        border-radius: 1rem;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        background: rgba(248, 250, 252, 0.85);
+        padding: 1rem;
+    }
+    .dark .plugin-bento-card {
+        border-color: rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.03);
+    }
+    .plugin-helper-box {
+        border-radius: 0.75rem;
+        border: 1px solid rgba(99, 102, 241, 0.22);
+        background: linear-gradient(135deg, rgba(238, 242, 255, 0.9), rgba(240, 249, 255, 0.7));
+        padding: 0.75rem;
+    }
+    .dark .plugin-helper-box {
+        border-color: rgba(99, 102, 241, 0.28);
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.12), rgba(14, 165, 233, 0.06));
+    }
+    .plugin-preview-intro {
+        border-radius: 0.75rem;
+        border: 1px solid rgba(99, 102, 241, 0.2);
+        background: rgba(238, 242, 255, 0.65);
+    }
+    .dark .plugin-preview-intro {
+        border-color: rgba(99, 102, 241, 0.25);
+        background: rgba(99, 102, 241, 0.08);
+    }
+    .plugin-chip-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        border-radius: 0.5rem;
+        border: 1px solid rgba(148, 163, 184, 0.3);
+        background: rgba(255, 255, 255, 0.92);
+        padding: 0.25rem 0.5rem;
+        font-size: 10px;
+        font-weight: 700;
+        color: #475569;
+        transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+    }
+    .plugin-chip-btn:hover {
+        border-color: rgba(99, 102, 241, 0.55);
+        background: rgba(238, 242, 255, 0.95);
+        color: #4f46e5;
+    }
+    .dark .plugin-chip-btn {
+        border-color: rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.05);
+        color: #cbd5e1;
+    }
+    .dark .plugin-chip-btn:hover {
+        border-color: rgba(129, 140, 248, 0.5);
+        background: rgba(99, 102, 241, 0.16);
+        color: #a5b4fc;
+    }
+    .plugin-archive-card {
+        opacity: 0.78;
+    }
 </style>
 {% endblock %}
 {% block content %}
@@ -50,5 +116,5 @@
 
 {% block scripts %}
 <script>window.EMBYPULSE_PLUGIN_CONFIG = { version: {{ asset_version | tojson }} };</script>
-<script src="/static/js/plugin-center.js?v={{ asset_version }}-tg-v3-re0-relay"></script>
+<script src="/static/js/plugin-center.js?v={{ asset_version }}-plugins-audit-v1"></script>
 {% endblock %}

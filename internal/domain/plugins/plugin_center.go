@@ -38,7 +38,7 @@ var pluginCenterCatalog = map[string]pluginCenterMeta{
 	"tg_channel_monitor": {icon: "fa-tower-broadcast", iconColor: "from-teal-500 to-blue-600", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
 	"user_backup":        {icon: "fa-database", iconColor: "from-blue-500 to-cyan-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "用户备份", hideConfig: true},
 	"view_report":        {icon: "fa-chart-line", iconColor: "from-blue-500 to-purple-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "观影报告"},
-	"re0_to_fcloudpan":   {icon: "fa-ban", iconColor: "from-gray-500 to-slate-600", author: "EmbyPulse", permissions: []string{"已下线"}},
+	"re0_to_fcloudpan":   {icon: "fa-ban", iconColor: "from-slate-400 to-slate-600", author: "EmbyPulse", permissions: []string{"已下线"}},
 }
 
 // enrichPlugin fills the legacy plugin-center display and runtime fields while
@@ -66,7 +66,7 @@ func (s *Service) enrichPlugin(ctx context.Context, def PluginDefinition) Plugin
 	} else {
 		def.Permissions = append([]string(nil), meta.permissions...)
 	}
-	if meta.panel {
+	if meta.panel && !def.Retired {
 		buttonText := meta.panelButton
 		if buttonText == "" {
 			buttonText = "面板"
@@ -132,6 +132,84 @@ func (s *Service) pluginRuntime(ctx context.Context, def PluginDefinition, meta 
 
 func opt(value, label string) map[string]any {
 	return map[string]any{"value": value, "label": label}
+}
+
+func notifyPlaybackVariableGroups() []map[string]any {
+	return []map[string]any{
+		{
+			"label":       "播放与用户变量",
+			"description": "开始播放 / 停止播放事件常用变量",
+			"items": []map[string]any{
+				{"key": "username", "label": "用户名"},
+				{"key": "title", "label": "标题"},
+				{"key": "year", "label": "年份"},
+				{"key": "ep_info", "label": "季集简写"},
+				{"key": "type_cn", "label": "类型"},
+				{"key": "progress", "label": "播放进度"},
+				{"key": "rating", "label": "评分"},
+			},
+		},
+		{
+			"label":       "终端与环境",
+			"description": "客户端、设备、位置与时间",
+			"items": []map[string]any{
+				{"key": "client", "label": "客户端"},
+				{"key": "device", "label": "设备名"},
+				{"key": "location", "label": "归属地"},
+				{"key": "ip", "label": "IP 地址"},
+				{"key": "time", "label": "时间"},
+				{"key": "overview", "label": "简介"},
+			},
+		},
+	}
+}
+
+func notifyLibraryVariableGroups(isEpisode bool) []map[string]any {
+	basic := []map[string]any{
+		{"key": "card_title", "label": "卡片标题"},
+		{"key": "divider_line", "label": "分隔线"},
+	}
+	if isEpisode {
+		basic = append(basic,
+			map[string]any{"key": "series_name", "label": "剧名"},
+			map[string]any{"key": "episode_info", "label": "集信息"},
+			map[string]any{"key": "episode_line", "label": "剧集汇总行"},
+		)
+	} else {
+		basic = append(basic,
+			map[string]any{"key": "title", "label": "片名"},
+			map[string]any{"key": "library", "label": "媒体库"},
+		)
+	}
+	basic = append(basic,
+		map[string]any{"key": "year", "label": "年份"},
+		map[string]any{"key": "rating", "label": "评分"},
+		map[string]any{"key": "quality", "label": "画质"},
+	)
+	return []map[string]any{
+		{
+			"label":       "常用变量",
+			"description": "入库通知核心字段",
+			"items":       basic,
+		},
+		{
+			"label":       "结构化卡片行",
+			"description": "预设排版行与折叠简介块",
+			"items": []map[string]any{
+				{"key": "rating_line", "label": "评分行"},
+				{"key": "genre_line", "label": "类型行"},
+				{"key": "region_line", "label": "地区行"},
+				{"key": "meta_line", "label": "媒体库行"},
+				{"key": "quality_line", "label": "规格行"},
+				{"key": "file_line", "label": "文件数量行"},
+				{"key": "tags_line", "label": "标签行"},
+				{"key": "overview_block", "label": "折叠简介块"},
+				{"key": "overview", "label": "纯文本简介"},
+				{"key": "video_codec", "label": "视频编码"},
+				{"key": "time", "label": "时间"},
+			},
+		},
+	}
 }
 
 func notifyTransferVariableGroups() []map[string]any {
@@ -306,9 +384,17 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 				"placeholder": "留空使用内置协议直连（推荐）",
 				"hint":        "已内置好好看协议，无需单独部署 sidecar；仅在需要转发到自定义服务时填写",
 			},
+			{
+				"key":         "token",
+				"label":       "外部后端访问令牌（可选）",
+				"type":        "password",
+				"placeholder": "未启用外部后端鉴权可留空",
+				"hint":        "仅在配置了自定义外部后端地址且启用了 Bearer 令牌鉴权时填写，AES-GCM 加密存储",
+			},
 		}
 
 	case "notify_template":
+		defaults := defaultPluginConfig("notify_template")
 		raw = []map[string]any{
 			{
 				"key":   "style",
@@ -325,35 +411,44 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 				"default": "default",
 			},
 			{
-				"key":         "playback_start",
-				"label":       "✏️ 自定义·开始播放",
-				"type":        "textarea",
-				"placeholder": "选择「自定义」风格后生效。可用变量：{username} {title} {year} {ep_info} {type_cn} {rating} {progress} {ip} {location} {client} {device} {time} {overview}",
+				"key":              "playback_start",
+				"label":            "✏️ 自定义·开始播放",
+				"type":             "textarea",
+				"default_template": defaults["playback_start"],
+				"placeholder":      "选择「自定义」风格后生效。可用变量：{username} {title} {year} {ep_info} {type_cn} {rating} {progress} {ip} {location} {client} {device} {time} {overview}",
+				"variable_groups":  notifyPlaybackVariableGroups(),
 			},
 			{
-				"key":         "playback_stop",
-				"label":       "✏️ 自定义·停止播放",
-				"type":        "textarea",
-				"placeholder": "选择「自定义」风格后生效",
+				"key":              "playback_stop",
+				"label":            "✏️ 自定义·停止播放",
+				"type":             "textarea",
+				"default_template": defaults["playback_stop"],
+				"placeholder":      "选择「自定义」风格后生效。可用变量：{username} {title} {year} {ep_info} {type_cn} {progress} {client} {device} {time}",
+				"variable_groups":  notifyPlaybackVariableGroups(),
 			},
 			{
-				"key":         "library_new_episode",
-				"label":       "✏️ 自定义·剧集入库",
-				"type":        "textarea",
-				"placeholder": "选择「自定义」风格后生效。可用变量：{card_title} {divider_line} {episode_line} {rating_line} {genre_line} {region_line} {meta_line} {quality_line} {file_line} {tags_line} {overview_block} {overview} {series_name} {episode_info} {year} {rating} {time} {quality} {video_codec}",
+				"key":              "library_new_episode",
+				"label":            "✏️ 自定义·剧集入库",
+				"type":             "textarea",
+				"default_template": defaults["library_new_episode"],
+				"placeholder":      "选择「自定义」风格后生效。可用变量：{card_title} {divider_line} {episode_line} {rating_line} {genre_line} {region_line} {meta_line} {quality_line} {file_line} {tags_line} {overview_block} {overview} {series_name} {episode_info} {year} {rating} {time} {quality} {video_codec}",
+				"variable_groups":  notifyLibraryVariableGroups(true),
 			},
 			{
-				"key":         "library_new_item",
-				"label":       "✏️ 自定义·电影入库",
-				"type":        "textarea",
-				"placeholder": "选择「自定义」风格后生效。可用变量：{card_title} {divider_line} {rating_line} {genre_line} {region_line} {meta_line} {quality_line} {file_line} {tags_line} {overview_block} {overview} {title} {year} {rating} {library}",
+				"key":              "library_new_item",
+				"label":            "✏️ 自定义·电影入库",
+				"type":             "textarea",
+				"default_template": defaults["library_new_item"],
+				"placeholder":      "选择「自定义」风格后生效。可用变量：{card_title} {divider_line} {rating_line} {genre_line} {region_line} {meta_line} {quality_line} {file_line} {tags_line} {overview_block} {overview} {title} {year} {rating} {library}",
+				"variable_groups":  notifyLibraryVariableGroups(false),
 			},
 			{
-				"key":             "transfer_complete",
-				"label":           "✏️ 自定义·转存入库",
-				"type":            "textarea",
-				"placeholder":     "选择「自定义」风格后生效。可用变量：{media_icon} {title} {year} {rating} {quality} {source} {folder} {time} {overview}",
-				"variable_groups": notifyTransferVariableGroups(),
+				"key":              "transfer_complete",
+				"label":            "✏️ 自定义·转存入库",
+				"type":             "textarea",
+				"default_template": defaults["transfer_complete"],
+				"placeholder":      "选择「自定义」风格后生效。可用变量：{media_icon} {title} {year} {rating} {quality} {source} {folder} {time} {overview}",
+				"variable_groups":  notifyTransferVariableGroups(),
 			},
 			{
 				"key":   "notify_enabled",
