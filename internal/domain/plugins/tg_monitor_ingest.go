@@ -63,6 +63,9 @@ func tgShareLinks(msg TGChannelMessage) []string {
 }
 
 func (s *Service) processTGIngestTarget(ctx context.Context, rec *TGMatchRecord, msg TGChannelMessage, release resources.TGRelease, strict bool) (resources.TGGapStatus, error) {
+	if strict {
+		msg.Title = release.Title
+	}
 	target, err := s.gapMatcher.FindMatchingTarget(ctx, msg)
 	if err != nil {
 		return "", err
@@ -137,7 +140,17 @@ func (s *Service) transferTGIngestTarget(ctx context.Context, rec *TGMatchRecord
 		rec.Detail["reason_code"], rec.Detail["reason"] = "no_match", "单集分享缺少可核验的剧名及季集号"
 		return "", nil
 	}
-	if s.IsCloud115DryRun(ctx) || (use115 && (s.cloud115 == nil || !s.cloud115.Configured())) {
+	if use115 && strict {
+		if titleKey := resources.TGTitleKey(target.Title); titleKey != "" {
+			if resources.TGTitleKey(release.Title) != titleKey {
+				rec.Status = "skip"
+				rec.Detail["reason_code"], rec.Detail["reason"] = "no_match", "分享剧名与已核验剧名不符"
+				return "", nil
+			}
+			release.Title = target.Title
+		}
+	}
+	if rec.DryRun || s.IsCloud115DryRun(ctx) || (use115 && (s.cloud115 == nil || !s.cloud115.Configured())) {
 		return resources.TGGapDeferred, nil
 	}
 	cid := strings.TrimSpace(s.configString(ctx, tgMonitorID, "target_cid", ""))
@@ -152,10 +165,6 @@ func (s *Service) transferTGIngestTarget(ctx context.Context, rec *TGMatchRecord
 		drive, err := s.GetPlugin(ctx, "cloud115")
 		if err != nil || !drive.Enabled {
 			return resources.TGGapDeferred, nil
-		}
-		cid, _ = s.ResolveCloud115CategoryCID(ctx, cid, target.MediaType)
-		if tmdbID, err := strconv.ParseInt(rec.TMDBID, 10, 64); err == nil && tmdbID > 0 {
-			cid, _ = s.ResolveCloud115TMDBFolderCID(ctx, cid, rec.Title, target.Year, tmdbID)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -194,22 +203,30 @@ func (s *Service) transferTGIngestTarget(ctx context.Context, rec *TGMatchRecord
 		}
 		return resources.TGGapFailed, nil
 	}
+	resolveTarget := func(ctx context.Context) string {
+		categoryCID, _ := s.ResolveCloud115CategoryCID(ctx, cid, target.MediaType)
+		if tmdbID, err := strconv.ParseInt(rec.TMDBID, 10, 64); err == nil && tmdbID > 0 && ctx.Err() == nil {
+			categoryCID, _ = s.ResolveCloud115TMDBFolderCID(ctx, categoryCID, rec.Title, target.Year, tmdbID)
+		}
+		return categoryCID
+	}
+	var receivedCID string
 	if strict {
 		drive, ok := s.cloud115.(interface {
-			TransferVerifiedTGShare(context.Context, resources.TGRelease, string) error
+			TransferVerifiedTGShare(context.Context, resources.TGRelease, TGTransferTarget) (string, error)
 		})
 		if !ok {
 			return resources.TGGapDeferred, nil
 		}
-		err = drive.TransferVerifiedTGShare(ctx, release, cid)
+		receivedCID, err = drive.TransferVerifiedTGShare(ctx, release, resolveTarget)
 	} else {
 		drive, ok := s.cloud115.(interface {
-			TransferTGWholeShare(context.Context, string, string) error
+			TransferTGWholeShare(context.Context, string, TGTransferTarget) (string, error)
 		})
 		if !ok {
 			return resources.TGGapDeferred, nil
 		}
-		err = drive.TransferTGWholeShare(ctx, rec.ShareURL, cid)
+		receivedCID, err = drive.TransferTGWholeShare(ctx, rec.ShareURL, resolveTarget)
 	}
 	if errors.Is(err, resources.ErrTransferNotStarted) {
 		if errors.Is(err, resources.TGShareInvalid) || errors.Is(err, resources.NoMatch) {
@@ -220,6 +237,6 @@ func (s *Service) transferTGIngestTarget(ctx context.Context, rec *TGMatchRecord
 	if err != nil {
 		return resources.TGGapPending, nil
 	}
-	rec.Detail["target_cid"] = cid
+	rec.Detail["target_cid"] = receivedCID
 	return resources.TGGapTransferred, nil
 }

@@ -1423,15 +1423,14 @@ func (c *HTTPClient) CreateFolder(ctx context.Context, name, parentCID string) (
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return "", c.sanitizeError(fmt.Errorf("cloud115: decode /files/add response: %w", err))
 	}
-	if state, ok := raw["state"]; ok {
-		stateOK := state == true || state == float64(1) || strings.EqualFold(strings.TrimSpace(fmt.Sprint(state)), "1")
-		if !stateOK {
-			msg := firstNonEmpty(rawStringValue(raw["error"]), rawStringValue(raw["message"]))
-			if msg == "" {
-				msg = "115 目录创建失败"
-			}
-			return "", &APIError{StatusCode: http.StatusOK, Method: "POST", Path: "/files/add", Message: msg}
-		}
+	errNo, _ := strconv.Atoi(strings.TrimSpace(rawStringValue(raw["errNo"])))
+	errno, _ := strconv.Atoi(strings.TrimSpace(rawStringValue(raw["errno"])))
+	msg := firstNonEmpty(rawStringValue(raw["error"]), rawStringValue(raw["message"]))
+	if msg == "" {
+		msg = "115 目录创建失败"
+	}
+	if err := c.checkAPIState(http.MethodPost, "/files/add", http.StatusOK, nil, raw["state"], firstNonZero(errNo, errno), msg, true); err != nil {
+		return "", err
 	}
 	candidates := []map[string]any{raw}
 	if data, ok := raw["data"].(map[string]any); ok {

@@ -31,12 +31,16 @@ type gapTGDrive struct {
 }
 
 func (d *gapTGDrive) Configured() bool { return true }
-func (d *gapTGDrive) TransferVerifiedTGShare(_ context.Context, release resources.TGRelease, cid string) error {
-	if cid != "654" {
-		return errors.New("unexpected target")
-	}
+func (d *gapTGDrive) TransferVerifiedTGShare(ctx context.Context, release resources.TGRelease, target plugins.TGTransferTarget) (string, error) {
 	d.episodes = append(d.episodes, release.Episode)
-	return d.err
+	if d.err != nil {
+		return "", d.err
+	}
+	cid := target(ctx)
+	if cid != "654" {
+		return "", errors.New("unexpected target")
+	}
+	return cid, nil
 }
 
 func setupGapTG(t *testing.T, s *Service, feed *gapTGFeed, drive *gapTGDrive) *plugins.Service {
@@ -68,7 +72,7 @@ func TestTGGapFallbackAfterQuotaPointsAndAcrossSeries(t *testing.T) {
 	second.SeriesName = "其他剧"
 	s, _, _ := gapWorkerFixture(t, first, second)
 	feed := &gapTGFeed{posts: []plugins.TGChannelMessage{
-		tgGapPost(1, "剧名 S01E01", "https://115.com/s/first"), tgGapPost(2, "其他剧 S01E02", "https://115.com/s/second"),
+		tgGapPost(1, "剧名 S01E01[第01集]", "https://115.com/s/first"), tgGapPost(2, "其他剧 S01E02", "https://115.com/s/second"),
 		tgGapPost(3, "剧名 S02E01", "https://115.com/s/wrongseason"), tgGapPost(4, "剧名 S01E03", "https://115.com/s/wrongep"),
 		tgGapPost(5, "假剧名 S01E01", "https://115.com/s/wrongtitle"), tgGapPost(6, "剧名 S01E01", "https://pan.quark.cn/s/quark"),
 	}}

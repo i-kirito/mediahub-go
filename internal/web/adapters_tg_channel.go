@@ -34,55 +34,93 @@ type TGChannelAdapter struct {
 
 // TransferVerifiedTGShare checks the actual file names before saving a single
 // matching episode. A channel caption cannot authorize receiving a whole share.
-func (a *Cloud115PluginAdapter) TransferVerifiedTGShare(ctx context.Context, release resources.TGRelease, cid string) error {
-	_, code, passcode := cloud115.ParsePublicShareURL(release.ShareURL)
-	if !a.Configured() || a.dryRun || a.client.DryRun() {
-		return resources.ErrTransferNotStarted
+func (a *Cloud115PluginAdapter) TransferVerifiedTGShare(ctx context.Context, release resources.TGRelease, target plugins.TGTransferTarget) (string, error) {
+	if !a.Configured() || a.dryRun || a.client.DryRun() || ctx.Err() != nil {
+		return "", resources.ErrTransferNotStarted
 	}
+	_, code, passcode := cloud115.ParsePublicShareURL(release.ShareURL)
 	if code == "" {
-		return errors.Join(resources.ErrTransferNotStarted, resources.TGShareInvalid)
+		return "", errors.Join(resources.ErrTransferNotStarted, resources.TGShareInvalid)
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	fileID, err := a.tgShareEpisodeFile(lookupCtx, release, code, passcode)
 	cancel()
 	if err != nil {
-		return errors.Join(resources.ErrTransferNotStarted, err)
+		return "", errors.Join(resources.ErrTransferNotStarted, err)
 	}
 	if ctx.Err() != nil {
-		return resources.ErrTransferNotStarted
+		return "", resources.ErrTransferNotStarted
 	}
 	if fileID == "" {
-		return errors.Join(resources.ErrTransferNotStarted, resources.NoMatch)
+		return "", errors.Join(resources.ErrTransferNotStarted, resources.NoMatch)
 	}
 	return a.receiveTGShare(ctx, cloud115.TransferShareRequest{
-		ShareCode: code, ReceiveCode: passcode, TargetCID: cid, FileIDs: []string{fileID},
-	})
+		ShareCode: code, ReceiveCode: passcode, FileIDs: []string{fileID},
+	}, target)
 }
 
 // TransferTGWholeShare handles an admitted movie or season-pack import.
-func (a *Cloud115PluginAdapter) TransferTGWholeShare(ctx context.Context, shareURL, cid string) error {
+func (a *Cloud115PluginAdapter) TransferTGWholeShare(ctx context.Context, shareURL string, target plugins.TGTransferTarget) (string, error) {
 	if !a.Configured() || a.dryRun || a.client.DryRun() || ctx.Err() != nil {
-		return resources.ErrTransferNotStarted
+		return "", resources.ErrTransferNotStarted
 	}
 	_, code, passcode := cloud115.ParsePublicShareURL(shareURL)
 	if code == "" {
-		return errors.Join(resources.ErrTransferNotStarted, resources.TGShareInvalid)
+		return "", errors.Join(resources.ErrTransferNotStarted, resources.TGShareInvalid)
 	}
-	return a.receiveTGShare(ctx, cloud115.TransferShareRequest{ShareCode: code, ReceiveCode: passcode, TargetCID: cid})
+	lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	snapshot, err := a.tgShareSnapshot(lookupCtx, cloud115.ShareSnapRequest{
+		ShareCode: code, ReceiveCode: passcode, CID: "0", Limit: 1,
+	})
+	cancel()
+	if err != nil {
+		return "", errors.Join(resources.ErrTransferNotStarted, err)
+	}
+	if len(snapshot.Items) == 0 {
+		return "", errors.Join(resources.ErrTransferNotStarted, resources.NoMatch)
+	}
+	return a.receiveTGShare(ctx, cloud115.TransferShareRequest{ShareCode: code, ReceiveCode: passcode}, target)
 }
 
-func (a *Cloud115PluginAdapter) receiveTGShare(ctx context.Context, req cloud115.TransferShareRequest) error {
+func (a *Cloud115PluginAdapter) receiveTGShare(ctx context.Context, req cloud115.TransferShareRequest, target plugins.TGTransferTarget) (string, error) {
+	if ctx.Err() != nil || target == nil {
+		return "", resources.ErrTransferNotStarted
+	}
+	if a.client.ThrottleStats().State == throttle.StateCircuitOpen {
+		return "", errors.Join(resources.ErrTransferNotStarted, resources.RateLimited)
+	}
+	req.TargetCID = strings.TrimSpace(target(ctx))
+	if a.client.ThrottleStats().State == throttle.StateCircuitOpen {
+		return "", errors.Join(resources.ErrTransferNotStarted, resources.RateLimited)
+	}
+	if ctx.Err() != nil || req.TargetCID == "" || req.TargetCID == "0" {
+		return "", resources.ErrTransferNotStarted
+	}
 	result, err := a.client.TransferShare(ctx, req)
 	if errors.Is(err, cloud115.ErrShareReceiveNotStarted) {
-		return errors.Join(resources.ErrTransferNotStarted, resources.RateLimited)
+		return "", errors.Join(resources.ErrTransferNotStarted, resources.RateLimited)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if result == nil || !result.OK || !result.Confirmed || result.DryRun {
-		return errors.New("TG 115 transfer receipt unconfirmed")
+		return "", errors.New("TG 115 transfer receipt unconfirmed")
 	}
-	return nil
+	return req.TargetCID, nil
+}
+
+func (a *Cloud115PluginAdapter) tgShareSnapshot(ctx context.Context, req cloud115.ShareSnapRequest) (*cloud115.ShareSnapResult, error) {
+	if a.client.ThrottleStats().State == throttle.StateCircuitOpen {
+		return nil, resources.RateLimited
+	}
+	if err := a.tgSnapshotThrottle.Acquire(ctx); err != nil {
+		return nil, resources.Failed
+	}
+	snapshot, err := a.client.GetShareSnap(ctx, req)
+	if err != nil || snapshot == nil {
+		return nil, classifyTGShareSnapshot(err)
+	}
+	return snapshot, nil
 }
 
 func (a *Cloud115PluginAdapter) tgShareEpisodeFile(ctx context.Context, release resources.TGRelease, code, passcode string) (string, error) {
@@ -98,17 +136,11 @@ func (a *Cloud115PluginAdapter) tgShareEpisodeFile(ctx context.Context, release 
 	for requests := 0; requests < 8 && len(queue) != 0 && ctx.Err() == nil; requests++ {
 		next := queue[0]
 		queue = queue[1:]
-		if a.client.ThrottleStats().State == throttle.StateCircuitOpen {
-			return "", resources.RateLimited
-		}
-		if err := a.tgSnapshotThrottle.Acquire(ctx); err != nil {
-			return "", resources.Failed
-		}
-		result, err := a.client.GetShareSnap(ctx, cloud115.ShareSnapRequest{
+		result, err := a.tgShareSnapshot(ctx, cloud115.ShareSnapRequest{
 			ShareCode: code, ReceiveCode: passcode, CID: next.cid, Offset: next.offset, Limit: pageSize,
 		})
-		if err != nil || result == nil {
-			return "", classifyTGShareSnapshot(err)
+		if err != nil {
+			return "", err
 		}
 		for _, item := range result.Items {
 			if tgSampleName.MatchString(strings.ReplaceAll(item.Name, "_", " ")) {
@@ -134,7 +166,7 @@ func (a *Cloud115PluginAdapter) tgShareEpisodeFile(ctx context.Context, release 
 			queue = append(queue, page{cid: next.cid, offset: next.offset + pageSize, depth: next.depth})
 		}
 	}
-	if len(queue) != 0 {
+	if ctx.Err() != nil || len(queue) != 0 {
 		return "", resources.Failed
 	}
 	if tied {

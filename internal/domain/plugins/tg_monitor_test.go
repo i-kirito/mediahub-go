@@ -318,9 +318,9 @@ func TestTGGapSourceDedupesShareAcrossLiveAndStoredPosts(t *testing.T) {
 
 type tgCategoryDrive struct{ *stubCategoryCloud115 }
 
-func (s tgCategoryDrive) TransferVerifiedTGShare(_ context.Context, _ resources.TGRelease, cid string) error {
-	s.lastTransfer = cid
-	return nil
+func (s tgCategoryDrive) TransferVerifiedTGShare(ctx context.Context, _ resources.TGRelease, target TGTransferTarget) (string, error) {
+	s.lastTransfer = target(ctx)
+	return s.lastTransfer, nil
 }
 
 func TestTGTransferUsesConfiguredFolderAndTVDefault(t *testing.T) {

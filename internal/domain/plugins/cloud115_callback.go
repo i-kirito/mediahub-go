@@ -2,9 +2,12 @@ package plugins
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"mediahub-go/internal/gateway/cloud115"
 )
 
 // Cloud115FolderCreator is an optional capability interface on Cloud115Client
@@ -46,6 +49,26 @@ func Cloud115CategoryLeaf(mediaType string) string {
 	}
 }
 
+func (s *Service) isCloud115CircuitOpen() bool {
+	if s == nil || s.cloud115 == nil {
+		return false
+	}
+	if obs, ok := s.cloud115.(interface{ CircuitOpen() bool }); ok {
+		return obs.CircuitOpen()
+	}
+	return false
+}
+
+func (s *Service) shouldAbortCloud115FolderOp(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || s.isCloud115CircuitOpen() {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, cloud115.ErrRiskControl) || isRateLimitErr(err)
+}
+
 // ResolveCloud115CategoryCID resolves (and creates if missing) the "电影" or "剧集"
 // subfolder under baseCID using per-key singleflight coalescing so concurrent
 // transfers never race to create duplicate folders. Falls back safely to baseCID
@@ -58,6 +81,17 @@ func (s *Service) ResolveCloud115CategoryCID(ctx context.Context, baseCID, media
 	}
 	now := s.nowFn()
 	cacheKey := baseCID + "|" + leaf
+
+	s.catFolderMu.Lock()
+	if entry, ok := s.catFolders[cacheKey]; ok && entry.cid != "" && now.Before(entry.expiresAt) {
+		s.catFolderMu.Unlock()
+		return entry.cid, leaf
+	}
+	s.catFolderMu.Unlock()
+
+	if ctx.Err() != nil || s.isCloud115CircuitOpen() {
+		return baseCID, ""
+	}
 
 	s.catFolderMu.Lock()
 	if entry, ok := s.catFolders[cacheKey]; ok && entry.cid != "" && now.Before(entry.expiresAt) {
@@ -104,32 +138,59 @@ func (s *Service) ResolveCloud115CategoryCID(ctx context.Context, baseCID, media
 	return baseCID, ""
 }
 
-func (s *Service) findCategoryFolder(ctx context.Context, baseCID, leaf string) string {
-	if folders, err := s.cloud115.ListFolders(ctx, baseCID); err == nil {
+func (s *Service) findCategoryFolder(ctx context.Context, baseCID, leaf string) (string, bool) {
+	if ctx.Err() != nil || s.isCloud115CircuitOpen() {
+		return "", true
+	}
+	folders, err := s.cloud115.ListFolders(ctx, baseCID)
+	if err != nil {
+		if s.shouldAbortCloud115FolderOp(ctx, err) {
+			return "", true
+		}
+	} else {
 		for _, f := range folders {
 			if strings.EqualFold(strings.TrimSpace(f.Name), leaf) && strings.TrimSpace(f.CID) != "" {
-				return strings.TrimSpace(f.CID)
+				return strings.TrimSpace(f.CID), false
 			}
 		}
 	}
+	if ctx.Err() != nil || s.isCloud115CircuitOpen() {
+		return "", true
+	}
 	if searcher, ok := s.cloud115.(Cloud115FolderSearcher); ok {
-		if found, err := searcher.SearchFolder(ctx, leaf, baseCID); err == nil && strings.TrimSpace(found) != "" {
-			return strings.TrimSpace(found)
+		found, sErr := searcher.SearchFolder(ctx, leaf, baseCID)
+		if sErr != nil {
+			if s.shouldAbortCloud115FolderOp(ctx, sErr) {
+				return "", true
+			}
+		} else if strings.TrimSpace(found) != "" {
+			return strings.TrimSpace(found), false
 		}
 	}
-	return ""
+	return "", false
 }
 
 func (s *Service) lookupOrCreateCategoryFolder(ctx context.Context, baseCID, leaf string) (string, string) {
-	if cid := s.findCategoryFolder(ctx, baseCID, leaf); cid != "" {
+	cid, abort := s.findCategoryFolder(ctx, baseCID, leaf)
+	if cid != "" {
 		return cid, leaf
 	}
+	if abort {
+		return baseCID, ""
+	}
 	if creator, ok := s.cloud115.(Cloud115FolderCreator); ok {
-		if createdCID, cErr := creator.CreateFolder(ctx, leaf, baseCID); cErr == nil && strings.TrimSpace(createdCID) != "" {
+		if ctx.Err() != nil || s.isCloud115CircuitOpen() {
+			return baseCID, ""
+		}
+		createdCID, cErr := creator.CreateFolder(ctx, leaf, baseCID)
+		if cErr == nil && strings.TrimSpace(createdCID) != "" {
 			return strings.TrimSpace(createdCID), leaf
 		}
+		if s.shouldAbortCloud115FolderOp(ctx, cErr) {
+			return baseCID, ""
+		}
 		// Re-check in case another process/client created the folder concurrently.
-		if cid := s.findCategoryFolder(ctx, baseCID, leaf); cid != "" {
+		if cid, _ := s.findCategoryFolder(ctx, baseCID, leaf); cid != "" {
 			return cid, leaf
 		}
 	}
@@ -203,7 +264,8 @@ func sanitizeCloud115FolderName(raw string) string {
 func (s *Service) ResolveCloud115TMDBFolderCID(ctx context.Context, parentCID, title, year string, tmdbID int64) (string, string) {
 	parentCID = strings.TrimSpace(parentCID)
 	folderName := FormatCloud115TMDBFolderName(title, year, tmdbID)
-	if parentCID == "" || parentCID == "0" || folderName == "" || s.cloud115 == nil || !s.cloud115.Configured() {
+	if parentCID == "" || parentCID == "0" || folderName == "" || s.cloud115 == nil || !s.cloud115.Configured() ||
+		ctx.Err() != nil || s.isCloud115CircuitOpen() {
 		return parentCID, ""
 	}
 	resolvedCID, resolvedName := s.lookupOrCreateCategoryFolder(ctx, parentCID, folderName)
