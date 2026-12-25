@@ -77,6 +77,25 @@ func WithQuarkClient(c QuarkClient) Option {
 	return func(s *Service) { s.quark = c }
 }
 
+// WithCloud115CookieObserver registers a callback invoked when the 115 cookie is hydrated or updated.
+func WithCloud115CookieObserver(fn func(cookie string)) Option {
+	return func(s *Service) { s.cloud115CookieObserver = fn }
+}
+
+// WithQuarkCookieObserver registers a callback invoked when the Quark cookie is hydrated or updated.
+func WithQuarkCookieObserver(fn func(cookie string)) Option {
+	return func(s *Service) { s.quarkCookieObserver = fn }
+}
+
+// WithEmbyRestartHTTPClient injects an optional HTTP client used for custom emby_restart server calls.
+func WithEmbyRestartHTTPClient(c *http.Client) Option {
+	return func(s *Service) {
+		if c != nil {
+			s.embyRestartHTTPClient = c
+		}
+	}
+}
+
 // WithCMSClient injects the CMS .strm rebuild callback client.
 func WithCMSClient(c CMSClient) Option {
 	return func(s *Service) { s.cms = c }
@@ -172,8 +191,11 @@ type Service struct {
 	logger   *logx.Logger
 
 	embyRestarter          EmbyRestarter
+	embyRestartHTTPClient  *http.Client
 	cloud115               Cloud115Client
 	quark                  QuarkClient
+	cloud115CookieObserver func(cookie string)
+	quarkCookieObserver    func(cookie string)
 	cms                    CMSClient
 	telegram               TelegramClient
 	gapMatcher             GapMatcher
@@ -224,9 +246,10 @@ type Service struct {
 // NewService constructs a plugins Service. Zero-argument NewService() works in memory with safe DryRun defaults.
 func NewService(opts ...Option) *Service {
 	s := &Service{
-		nowFn:       func() time.Time { return time.Now().UTC() },
-		registryMap: make(map[string]PluginDefinition),
-		hhkanNative: hhkan.NewNative(30 * time.Second),
+		nowFn:                 func() time.Time { return time.Now().UTC() },
+		registryMap:           make(map[string]PluginDefinition),
+		hhkanNative:           hhkan.NewNative(30 * time.Second),
+		embyRestartHTTPClient: &http.Client{Timeout: 10 * time.Second},
 	}
 	s.aiying.lifetime, s.aiying.stop = context.WithCancel(context.Background())
 	s.aiying.engine = aiying.NewEngine(s.aiying.connections.Open)
@@ -265,6 +288,54 @@ func (s *Service) EnsureSchema(ctx context.Context) error {
 		return s.compat.ensureSchema(ctx)
 	}
 	return nil
+}
+
+// HydrateRuntimeCookies decrypts persisted cloud115/quark115 cookies (supporting enc:v1: and ENC2:)
+// and pushes non-empty values to registered runtime observers without overwriting startup env values
+// when the stored row is still an empty seed.
+func (s *Service) HydrateRuntimeCookies(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if s.cloud115CookieObserver != nil {
+		if row, err := s.store.getRawConfig(ctx, "cloud115"); err == nil {
+			for _, key := range []string{"cookie", "cloud115_cookie", "115_cookie"} {
+				if raw, ok := row.Config[key].(string); ok && strings.TrimSpace(raw) != "" {
+					if plain := s.decryptCloud115Secret(raw); plain != "" {
+						s.cloud115CookieObserver(plain)
+						break
+					}
+				}
+			}
+		}
+	}
+	if s.quarkCookieObserver != nil {
+		if row, err := s.store.getRawConfig(ctx, "quark115"); err == nil {
+			for _, key := range []string{"quark_cookie", "cookie"} {
+				if raw, ok := row.Config[key].(string); ok && strings.TrimSpace(raw) != "" {
+					if plain := s.decryptCloud115Secret(raw); plain != "" {
+						s.quarkCookieObserver(plain)
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+func incomingTouchesAnyKey(incoming map[string]any, keys ...string) bool {
+	if len(incoming) == 0 {
+		return false
+	}
+	for k := range incoming {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		for _, target := range keys {
+			if lk == target {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // DryRun reports whether service-wide forced DryRun mode is enabled.
@@ -488,6 +559,16 @@ func (s *Service) SavePluginConfig(ctx context.Context, id string, incoming map[
 	}
 	if def.ID == "cloud115" {
 		s.invalidateCloud115RelayClient()
+		if s.cloud115CookieObserver != nil && incomingTouchesAnyKey(incoming, "cookie", "clear_cookie", "clear_secrets") {
+			rawCookie, _ := saved.Config["cookie"].(string)
+			s.cloud115CookieObserver(s.decryptCloud115Secret(rawCookie))
+		}
+	}
+	if def.ID == "quark115" {
+		if s.quarkCookieObserver != nil && incomingTouchesAnyKey(incoming, "quark_cookie", "clear_quark_cookie", "clear_secrets") {
+			rawCookie, _ := saved.Config["quark_cookie"].(string)
+			s.quarkCookieObserver(s.decryptCloud115Secret(rawCookie))
+		}
 	}
 	if def.ID == "hdhive" {
 		s.clearHDHiveInsufficientPoints()

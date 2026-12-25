@@ -563,6 +563,8 @@
         if (autoCheckin) autoCheckin.checked = !!settings.auto_checkin;
         const autoCheckinMode = document.getElementById('hdhive-auto-checkin-mode');
         if (autoCheckinMode) autoCheckinMode.value = settings.checkin_mode === 'gambler' ? 'gambler' : 'normal';
+        const dryRunInput = document.getElementById('hdhive-dry-run');
+        if (dryRunInput) dryRunInput.checked = settings.dry_run !== false;
         updateSettingsChips(settings);
     }
 
@@ -858,6 +860,7 @@
                 symedia_password: document.getElementById('hdhive-symedia-password')?.value || '',
                 auto_checkin: !!document.getElementById('hdhive-auto-checkin')?.checked,
                 checkin_mode: document.getElementById('hdhive-auto-checkin-mode')?.value === 'gambler' ? 'gambler' : 'normal',
+                dry_run: !!document.getElementById('hdhive-dry-run')?.checked,
                 unlock_rate_count: Number(document.getElementById('hdhive-rate-count').value || 3),
                 unlock_rate_window_seconds: Number(document.getElementById('hdhive-rate-window').value || 60),
                 expiry_reminder_enabled: document.getElementById('hdhive-expiry-enabled').checked,
@@ -1002,7 +1005,7 @@
             const body = await request('/api/plugins/hdhive/transfer', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ slug, title })
+                body: JSON.stringify({ slug, title, require_transfer: true })
             });
             toast('success', body.dry_run ? '演练预览完成' : '转存已受理', body.message || '已完成解锁与转存处理');
             btn.innerHTML = '<i class="fa-solid fa-check"></i>已处理';

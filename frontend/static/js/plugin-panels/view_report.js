@@ -285,7 +285,11 @@
         btn.disabled = true;
 
         try {
-            const res = await fetch(`/api/plugins/view_report/send/${encodeURIComponent(type)}`, { method: 'POST' });
+            const res = await fetch(`/api/plugins/view_report/send/${encodeURIComponent(type)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ dry_run: false })
+            });
             const data = await res.json();
 
             if (res.ok && (data.success || data.status === 'success')) {

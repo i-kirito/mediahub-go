@@ -763,6 +763,8 @@ func run() error {
 		plugins.WithEmbyRestarter(web.NewEmbyRestarterAdapter(embyClient, stage3DryRun)),
 		plugins.WithQuarkClient(web.NewQuarkPluginAdapter(quarkClient, stage3DryRun)),
 		plugins.WithCloud115Client(web.NewCloud115PluginAdapter(cloud115Client, stage3DryRun)),
+		plugins.WithCloud115CookieObserver(cloud115Client.SetCookie),
+		plugins.WithQuarkCookieObserver(quarkClient.SetCookie),
 		plugins.WithCMSClient(web.NewCMSPluginAdapter(cmsClient, stage3DryRun)),
 		plugins.WithHDHiveClient(refinerHDHive),
 		plugins.WithUserDirectory(web.NewEmbyUserDirAdapter(embyClient, stage3DryRun)),
@@ -841,6 +843,7 @@ func run() error {
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}
+	pluginsSvc.HydrateRuntimeCookies(ctx)
 	communitySvc.StartFBZOrganizer(ctx, embyClient, pluginsSvc.IsCloud115DryRun)
 	defer communitySvc.StopFBZOrganizer()
 	cloud115Client.SetTransferSuccessObserver(communitySvc.NotifyCloud115TransferSuccess)
@@ -1423,24 +1426,32 @@ func hydrateLegacyPluginCredentials(ctx context.Context, mhDB *db.SQLiteDB, cfg 
 	}
 	if cfg.Cloud115Cookie == "" {
 		if c := readPluginKey("cloud115", "cookie", "cloud115_cookie", "115_cookie"); c != "" {
-			cfg.Cloud115Cookie = decryptLegacyCredential(c, cfg, logger, "cloud115.cookie")
-			logger.Info("hydrated cloud115 cookie from legacy plugin_state")
+			if plain := decryptLegacyCredential(c, cfg, logger, "cloud115.cookie"); plain != "" {
+				cfg.Cloud115Cookie = plain
+				logger.Info("hydrated cloud115 cookie from legacy plugin_state")
+			}
 		}
 	}
 	if cfg.QuarkCookie == "" {
 		if c := readPluginKey("quark115", "quark_cookie", "cookie"); c != "" {
-			cfg.QuarkCookie = decryptLegacyCredential(c, cfg, logger, "quark115.quark_cookie")
-			logger.Info("hydrated quark cookie from legacy plugin_state")
+			if plain := decryptLegacyCredential(c, cfg, logger, "quark115.quark_cookie"); plain != "" {
+				cfg.QuarkCookie = plain
+				logger.Info("hydrated quark cookie from legacy plugin_state")
+			}
 		}
 	}
 }
 
 // decryptLegacyCredential unwraps legacy Python ENC2: values. The legacy stack stores plugin secrets
 // AES-256-GCM sealed under PBKDF2(SECRET_KEY); that key lives in <legacy config>/.secret_key and is
-// exposed to us as MH_LEGACY_SECRET_KEY (or MH_LEGACY_CONFIG_DIR/.secret_key). Plaintext values are
-// returned unchanged.
+// exposed to us as MH_LEGACY_SECRET_KEY (or MH_LEGACY_CONFIG_DIR/.secret_key). Go-side enc:v1:
+// ciphertexts are skipped here (returning "") so pluginsSvc.HydrateRuntimeCookies decrypts them
+// after authSvc derives the plugins-config key. Plaintext values are returned unchanged.
 func decryptLegacyCredential(v string, cfg *config.Config, logger *logx.Logger, label string) string {
 	v = strings.TrimSpace(v)
+	if strings.HasPrefix(v, "enc:v1:") {
+		return ""
+	}
 	if !legacycrypto.IsEncrypted(v) {
 		return v
 	}
@@ -1474,7 +1485,11 @@ type pluginNotifyAdapter struct {
 }
 
 func (a pluginNotifyAdapter) Configured() bool {
-	return a.notifySvc != nil
+	return a.notifySvc != nil && a.notifySvc.HasActiveChannel()
+}
+
+func (a pluginNotifyAdapter) DryRun() bool {
+	return a.notifySvc != nil && a.notifySvc.IsDryRun()
 }
 
 func (a pluginNotifyAdapter) Send(ctx context.Context, msg plugins.NotifyMessage) error {

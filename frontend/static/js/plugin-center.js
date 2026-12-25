@@ -4,7 +4,7 @@
     let _currentConfigValues = {};
     const _pendingSecretClears = new Set();
 
-    const PLUGIN_ASSET_VERSION = String(window.EMBYPULSE_PLUGIN_CONFIG?.version || 'dev') + '-plugins-audit-v1';
+    const PLUGIN_ASSET_VERSION = String(window.EMBYPULSE_PLUGIN_CONFIG?.version || 'dev') + '-plugins-audit-v2';
 
     // Explicit allowlist keeps server metadata from becoming arbitrary CSS classes and
     // also makes every dynamic hover class visible to Tailwind's build-time scanner.
@@ -827,7 +827,7 @@
                         html += `<textarea data-key="${safeKey}" rows="5" placeholder="${escapeHtml(field.placeholder || '')}" class="w-full bg-gray-100 dark:bg-black/20 border border-transparent dark:border-white/5 rounded-xl px-4 py-2.5 text-[12px] font-mono text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-brand-500 resize-y">${escapeHtml(val)}</textarea>`;
                     } else if (field.type === 'password') {
                         const hasSecret = Boolean(values['has_' + field.key]);
-                        const mask = values[field.key + '_mask'] || '';
+                        const mask = values[field.key + '_mask'] || (hasSecret && typeof values[field.key] === 'string' ? values[field.key] : '');
                         const ph = hasSecret
                             ? `已加密保存${mask ? ' (' + mask + ')' : ''}，留空保留原值`
                             : (field.placeholder || '');
@@ -1251,7 +1251,11 @@
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 发送中...';
         btn.disabled = true;
         try {
-            const response = await fetch(`/api/plugins/${encodeURIComponent(pluginId)}/send/${encodeURIComponent(reportType)}`, { method: 'POST' });
+            const response = await fetch(`/api/plugins/${encodeURIComponent(pluginId)}/send/${encodeURIComponent(reportType)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ dry_run: false })
+            });
             let res;
             try {
                 res = await response.json();

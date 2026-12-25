@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mediahub-go/internal/platform/logx"
@@ -93,6 +94,7 @@ type Options struct {
 // HTTPClient wraps 115 Cloud access with mandatory anti-risk batch throttling,
 // DryRun zero-outbound mode, and strict Cookie redaction.
 type HTTPClient struct {
+	cookieMu          sync.RWMutex
 	cookie            string
 	throttle          *throttle.BatchThrottle
 	baseURL           string
@@ -169,8 +171,27 @@ func NewClientWithOptions(opts Options) (*HTTPClient, error) {
 	}, nil
 }
 
+func (c *HTTPClient) currentCookie() string {
+	if c == nil {
+		return ""
+	}
+	c.cookieMu.RLock()
+	defer c.cookieMu.RUnlock()
+	return c.cookie
+}
+
+// SetCookie updates the active 115 cookie at runtime in a concurrency-safe manner.
+func (c *HTTPClient) SetCookie(cookie string) {
+	if c == nil {
+		return
+	}
+	c.cookieMu.Lock()
+	c.cookie = strings.TrimSpace(cookie)
+	c.cookieMu.Unlock()
+}
+
 func (c *HTTPClient) Configured() bool {
-	return c != nil && c.cookie != ""
+	return c != nil && c.currentCookie() != ""
 }
 
 func (c *HTTPClient) DryRun() bool {
@@ -196,7 +217,7 @@ func (c *HTTPClient) RecordRiskError(retryAfter time.Duration, reason string) ti
 	if c == nil || c.throttle == nil {
 		return 0
 	}
-	return c.throttle.RecordRateLimit(retryAfter, redactCookieSecrets(reason, c.cookie, c.proxyURL))
+	return c.throttle.RecordRateLimit(retryAfter, redactCookieSecrets(reason, c.currentCookie(), c.proxyURL))
 }
 
 // ListFolders lists child directories under cid (defaults to "0" root).
@@ -711,8 +732,9 @@ func (c *HTTPClient) doRequest(ctx context.Context, method, path, target string,
 		}
 		return nil, clean
 	}
+	cookie := c.currentCookie()
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Cookie", c.cookie)
+	req.Header.Set("Cookie", cookie)
 	req.Header.Set("User-Agent", c.userAgent)
 	if referer == "" {
 		referer = c.baseURL + "/"
@@ -761,7 +783,7 @@ func (c *HTTPClient) doRequest(ctx context.Context, method, path, target string,
 					Path:        path,
 					Message:     snippet,
 					RiskControl: true,
-					cookie:      c.cookie,
+					cookie:      cookie,
 					proxyURL:    c.proxyURL,
 				},
 			)
@@ -771,7 +793,7 @@ func (c *HTTPClient) doRequest(ctx context.Context, method, path, target string,
 			Method:     method,
 			Path:       path,
 			Message:    snippet,
-			cookie:     c.cookie,
+			cookie:     cookie,
 			proxyURL:   c.proxyURL,
 		}
 	}
@@ -1007,7 +1029,7 @@ func (c *HTTPClient) checkAPIState(method, path string, httpStatus int, headers 
 				Path:        path,
 				Message:     msg,
 				RiskControl: true,
-				cookie:      c.cookie,
+				cookie:      c.currentCookie(),
 				proxyURL:    c.proxyURL,
 			},
 		)
@@ -1019,7 +1041,7 @@ func (c *HTTPClient) checkAPIState(method, path string, httpStatus int, headers 
 		Method:     method,
 		Path:       path,
 		Message:    msg,
-		cookie:     c.cookie,
+		cookie:     c.currentCookie(),
 		proxyURL:   c.proxyURL,
 	}
 }
@@ -1148,7 +1170,7 @@ func (c *HTTPClient) sanitizeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	clean := redactCookieSecrets(err.Error(), c.cookie, c.proxyURL)
+	clean := redactCookieSecrets(err.Error(), c.currentCookie(), c.proxyURL)
 	for _, sentinel := range []error{ErrNotConfigured, ErrInvalidArgument, ErrInvalidProxyURL, ErrRiskControl, throttle.ErrRateLimited, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, sentinel) {
 			return fmt.Errorf("%w: %s", sentinel, strings.TrimPrefix(clean, sentinel.Error()+": "))

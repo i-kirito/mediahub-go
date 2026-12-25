@@ -293,6 +293,13 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 				"hint":  "开启后，插件运行状态会发送到全局通知",
 			},
 			{
+				"key":     "dry_run",
+				"label":   "Dry-Run 演练模式",
+				"type":    "toggle",
+				"default": true,
+				"hint":    "关闭后执行真实 115 转存与离线下载；开启时仅演练不写入网盘",
+			},
+			{
 				"key":     "relay_offline_enabled",
 				"label":   "启用备用离线中转（主号配额耗尽兜底）",
 				"type":    "toggle",

@@ -50,7 +50,7 @@ func TestAuthenticPluginConfigSchemasAndHideConfig(t *testing.T) {
 
 	// Verify exact authentic legacy schema field keys for all 11 plugins.
 	expectedKeys := map[string][]string{
-		"cloud115":           {"cookie", "folders", "offline_folders", "auto_offline", "notify_enabled", "relay_offline_enabled", "relay_offline_cookie", "relay_offline_temp_dir", "relay_offline_poll_timeout_sec"},
+		"cloud115":           {"cookie", "folders", "offline_folders", "auto_offline", "notify_enabled", "dry_run", "relay_offline_enabled", "relay_offline_cookie", "relay_offline_temp_dir", "relay_offline_poll_timeout_sec"},
 		"emby_restart":       {},
 		"hdhive":             {},
 		"notify_template":    {"style", "playback_start", "playback_stop", "library_new_episode", "library_new_item", "transfer_complete", "notify_enabled"},

@@ -804,26 +804,19 @@ func (s *Service) handleEmbyRestartTrigger(w http.ResponseWriter, r *http.Reques
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	serverID := strings.TrimSpace(raw.ServerID)
-	if serverID == "" && raw.Index != nil {
-		if idx, ok := asInt(raw.Index); ok && idx >= 0 {
-			if row, err := s.store.getRawConfig(r.Context(), "emby_restart"); err == nil {
-				if servers, ok := row.Config["servers"].([]any); ok && idx < len(servers) {
-					if srv, ok := servers[idx].(map[string]any); ok {
-						if name, ok := srv["name"].(string); ok && strings.TrimSpace(name) != "" {
-							serverID = strings.TrimSpace(name)
-						}
-					}
-				}
-			}
-			if serverID == "" {
-				serverID = "server-" + strconv.Itoa(idx)
-			}
+	var idxPtr *int
+	if raw.Index != nil {
+		idx, ok := asInt(raw.Index)
+		if !ok {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "index must be an integer")
+			return
 		}
+		idxPtr = &idx
 	}
 	res, err := s.TriggerEmbyRestart(r.Context(), EmbyRestartTriggerRequest{
-		ServerID: serverID,
+		ServerID: strings.TrimSpace(raw.ServerID),
 		Mode:     raw.Mode,
+		Index:    idxPtr,
 		DryRun:   raw.DryRun,
 	})
 	if err != nil {

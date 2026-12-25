@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/robfig/cron/v3"
 
@@ -402,8 +405,117 @@ func (s *Service) GetEmbyRestartStatus(ctx context.Context) (map[string]any, err
 	}, nil
 }
 
+type embyCustomServer struct {
+	Name   string
+	Host   string
+	APIKey string
+}
+
+func (s *Service) embyRestartCustomServers(ctx context.Context) []embyCustomServer {
+	row, err := s.store.getRawConfig(ctx, "emby_restart")
+	if err != nil {
+		return nil
+	}
+	rawList, ok := row.Config["servers"].([]any)
+	if !ok || len(rawList) == 0 {
+		return nil
+	}
+	out := make([]embyCustomServer, 0, len(rawList))
+	for _, elem := range rawList {
+		m, ok := elem.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		host, _ := m["host"].(string)
+		apiKey, _ := m["api_key"].(string)
+		out = append(out, embyCustomServer{
+			Name:   strings.TrimSpace(name),
+			Host:   strings.TrimSpace(host),
+			APIKey: strings.TrimSpace(apiKey),
+		})
+	}
+	return out
+}
+
+func redactEmbyRestartError(msg, apiKey string) string {
+	out := strings.TrimSpace(msg)
+	if apiKey != "" {
+		out = strings.ReplaceAll(out, apiKey, logx.RedactedValue)
+		out = strings.ReplaceAll(out, url.QueryEscape(apiKey), logx.RedactedValue)
+	}
+	return logx.RedactInlineSecrets(out)
+}
+
+func (s *Service) restartCustomEmbyServer(ctx context.Context, srv embyCustomServer, serverID, mode string) (EmbyRestartRecord, error) {
+	host := strings.TrimRight(strings.TrimSpace(srv.Host), "/")
+	parsed, err := url.Parse(host)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
+		return EmbyRestartRecord{}, fmt.Errorf("%w: 服务器 [%s] 地址无效，请填写 http:// 或 https:// 地址", ErrInvalidArgument, serverID)
+	}
+	apiKey := s.decryptCloud115Secret(srv.APIKey)
+	if apiKey == "" {
+		return EmbyRestartRecord{}, fmt.Errorf("%w: 服务器 [%s] 未配置有效的 API Key", ErrInvalidArgument, serverID)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, host+"/System/Restart", nil)
+	if err != nil {
+		return EmbyRestartRecord{}, fmt.Errorf("%w: 构造重启请求失败: %s", ErrInvalidArgument, redactEmbyRestartError(err.Error(), apiKey))
+	}
+	httpReq.Header.Set("X-Emby-Token", apiKey)
+
+	httpClient := s.embyRestartHTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 10 * time.Second}
+	}
+	resp, err := httpClient.Do(httpReq)
+	if err != nil {
+		safeErr := redactEmbyRestartError(err.Error(), apiKey)
+		_, _ = s.store.addEmbyRestart(ctx, EmbyRestartRecord{
+			ServerID: serverID,
+			Mode:     mode,
+			Success:  false,
+			DryRun:   false,
+			Detail:   safeErr,
+		})
+		return EmbyRestartRecord{}, fmt.Errorf("重启服务器 [%s] 失败: %s", serverID, safeErr)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		detail := fmt.Sprintf("HTTP %d", resp.StatusCode)
+		if snippet := redactEmbyRestartError(string(rawBody), apiKey); snippet != "" {
+			detail += ": " + snippet
+		}
+		_, _ = s.store.addEmbyRestart(ctx, EmbyRestartRecord{
+			ServerID: serverID,
+			Mode:     mode,
+			Success:  false,
+			DryRun:   false,
+			Detail:   detail,
+		})
+		return EmbyRestartRecord{}, fmt.Errorf("重启服务器 [%s] 失败 (%s)", serverID, detail)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	rec, err := s.store.addEmbyRestart(ctx, EmbyRestartRecord{
+		ServerID: serverID,
+		Mode:     mode,
+		Success:  true,
+		DryRun:   false,
+		Detail:   "restarted successfully",
+	})
+	if err != nil {
+		return EmbyRestartRecord{}, err
+	}
+	s.store.appendLog(ctx, "emby_restart", "info", fmt.Sprintf("restarted custom emby server %s (mode=%s)", serverID, mode))
+	return rec, nil
+}
+
 // TriggerEmbyRestart triggers or dry-run intercepts an Emby server restart.
-// When DryRun is active (default or forced via WithDryRun(true)), it NEVER invokes EmbyRestarter.RestartServer.
+// When DryRun is active (default or forced via WithDryRun(true)), it NEVER invokes EmbyRestarter.RestartServer
+// or any external /System/Restart HTTP endpoint.
 func (s *Service) TriggerEmbyRestart(ctx context.Context, req EmbyRestartTriggerRequest) (map[string]any, error) {
 	def, err := s.GetPlugin(ctx, "emby_restart")
 	if err != nil {
@@ -412,15 +524,172 @@ func (s *Service) TriggerEmbyRestart(ctx context.Context, req EmbyRestartTrigger
 	if !def.Enabled {
 		return nil, ErrPluginDisabled
 	}
-	serverID := strings.TrimSpace(req.ServerID)
-	if serverID == "" {
-		serverID = s.configString(ctx, "emby_restart", "server_id", "default")
-	}
 	mode := strings.TrimSpace(req.Mode)
 	if mode == "" {
 		mode = "manual"
 	}
 	dryRun := s.resolveDryRun(req.DryRun)
+	servers := s.embyRestartCustomServers(ctx)
+
+	// 1. Targeted single custom server restart via index (/restart_single).
+	if req.Index != nil {
+		idx := *req.Index
+		if idx < 0 {
+			return nil, fmt.Errorf("%w: 服务器索引 %d 无效", ErrInvalidArgument, idx)
+		}
+		if idx >= len(servers) {
+			if !dryRun || len(servers) > 0 {
+				return nil, fmt.Errorf("%w: 服务器索引 %d 超出范围", ErrInvalidArgument, idx)
+			}
+			// Preserve legacy dry-run compat when no custom servers are configured yet.
+			serverID := "server-" + strconv.Itoa(idx)
+			rec, err := s.store.addEmbyRestart(ctx, EmbyRestartRecord{
+				ServerID: serverID,
+				Mode:     mode,
+				Success:  true,
+				DryRun:   true,
+				Detail:   "dry_run intercepted: production Emby restart blocked",
+			})
+			if err != nil {
+				return nil, err
+			}
+			s.store.appendLog(ctx, "emby_restart", "info", fmt.Sprintf("dry_run intercepted restart for server %s", serverID))
+			return map[string]any{
+				"status":             "success",
+				"success":            true,
+				"dry_run":            true,
+				"restarted":          false,
+				"blocked_by_dry_run": true,
+				"server_id":          serverID,
+				"record":             rec,
+				"message":            "dry_run 模式：已拦截生产 Emby 重启",
+			}, nil
+		}
+		srv := servers[idx]
+		serverID := srv.Name
+		if serverID == "" {
+			serverID = "server-" + strconv.Itoa(idx)
+		}
+		if dryRun {
+			rec, err := s.store.addEmbyRestart(ctx, EmbyRestartRecord{
+				ServerID: serverID,
+				Mode:     mode,
+				Success:  true,
+				DryRun:   true,
+				Detail:   "dry_run intercepted: production Emby restart blocked",
+			})
+			if err != nil {
+				return nil, err
+			}
+			s.store.appendLog(ctx, "emby_restart", "info", fmt.Sprintf("dry_run intercepted restart for server %s", serverID))
+			return map[string]any{
+				"status":             "success",
+				"success":            true,
+				"dry_run":            true,
+				"restarted":          false,
+				"blocked_by_dry_run": true,
+				"server_id":          serverID,
+				"record":             rec,
+				"message":            "dry_run 模式：已拦截生产 Emby 重启",
+			}, nil
+		}
+		rec, err := s.restartCustomEmbyServer(ctx, srv, serverID, mode)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"status":             "success",
+			"success":            true,
+			"dry_run":            false,
+			"restarted":          true,
+			"blocked_by_dry_run": false,
+			"server_id":          serverID,
+			"record":             rec,
+			"message":            fmt.Sprintf("服务器 [%s] 重启命令已发送", serverID),
+		}, nil
+	}
+
+	// 2. Batch restart all configured custom servers when no explicit server_id was requested.
+	if strings.TrimSpace(req.ServerID) == "" && len(servers) > 0 {
+		if dryRun {
+			records := make([]EmbyRestartRecord, 0, len(servers))
+			for idx, srv := range servers {
+				serverID := srv.Name
+				if serverID == "" {
+					serverID = "server-" + strconv.Itoa(idx)
+				}
+				rec, err := s.store.addEmbyRestart(ctx, EmbyRestartRecord{
+					ServerID: serverID,
+					Mode:     mode,
+					Success:  true,
+					DryRun:   true,
+					Detail:   "dry_run intercepted: production Emby restart blocked",
+				})
+				if err != nil {
+					return nil, err
+				}
+				records = append(records, rec)
+			}
+			s.store.appendLog(ctx, "emby_restart", "info", fmt.Sprintf("dry_run intercepted batch restart for %d servers", len(servers)))
+			lastRec := records[len(records)-1]
+			return map[string]any{
+				"status":             "success",
+				"success":            true,
+				"dry_run":            true,
+				"restarted":          false,
+				"blocked_by_dry_run": true,
+				"server_id":          lastRec.ServerID,
+				"record":             lastRec,
+				"records":            records,
+				"message":            fmt.Sprintf("dry_run 模式：已拦截 %d 台生产 Emby 重启", len(servers)),
+			}, nil
+		}
+
+		records := make([]EmbyRestartRecord, 0, len(servers))
+		var failMsgs []string
+		allInvalidArg := true
+		for idx, srv := range servers {
+			serverID := srv.Name
+			if serverID == "" {
+				serverID = "server-" + strconv.Itoa(idx)
+			}
+			rec, err := s.restartCustomEmbyServer(ctx, srv, serverID, mode)
+			if err != nil {
+				if !errors.Is(err, ErrInvalidArgument) {
+					allInvalidArg = false
+				}
+				failMsgs = append(failMsgs, err.Error())
+				continue
+			}
+			records = append(records, rec)
+		}
+		if len(failMsgs) > 0 {
+			joined := strings.Join(failMsgs, "; ")
+			if allInvalidArg {
+				return nil, fmt.Errorf("%w: %s", ErrInvalidArgument, joined)
+			}
+			return nil, errors.New(joined)
+		}
+		lastRec := records[len(records)-1]
+		return map[string]any{
+			"status":             "success",
+			"success":            true,
+			"dry_run":            false,
+			"restarted":          true,
+			"blocked_by_dry_run": false,
+			"restarted_count":    len(records),
+			"server_id":          lastRec.ServerID,
+			"record":             lastRec,
+			"records":            records,
+			"message":            fmt.Sprintf("已向 %d 台服务器发送重启命令", len(records)),
+		}, nil
+	}
+
+	// 3. Default / explicit server_id restart via wired EmbyRestarter.
+	serverID := strings.TrimSpace(req.ServerID)
+	if serverID == "" {
+		serverID = s.configString(ctx, "emby_restart", "server_id", "default")
+	}
 	if dryRun {
 		rec, err := s.store.addEmbyRestart(ctx, EmbyRestartRecord{
 			ServerID: serverID,
@@ -662,6 +931,16 @@ func (s *Service) PreviewNotifyTemplate(ctx context.Context, req NotifyTemplateP
 	}, nil
 }
 
+func (s *Service) notifierDryRun() bool {
+	if s == nil || s.notifier == nil {
+		return false
+	}
+	if dr, ok := s.notifier.(interface{ DryRun() bool }); ok {
+		return dr.DryRun()
+	}
+	return false
+}
+
 // SendTestNotifyTemplate renders a notification template and optionally delivers a test message
 // via the configured Notifier while respecting DryRun protection.
 func (s *Service) SendTestNotifyTemplate(ctx context.Context, req NotifyTemplatePreviewRequest, target string, reqDryRun *bool) (map[string]any, error) {
@@ -676,7 +955,7 @@ func (s *Service) SendTestNotifyTemplate(ctx context.Context, req NotifyTemplate
 	if err != nil {
 		return nil, err
 	}
-	dryRun := s.resolveDryRun(reqDryRun)
+	dryRun := s.resolveDryRun(reqDryRun) || s.notifierDryRun()
 	dest := strings.TrimSpace(target)
 	if dest == "" {
 		dest = "admin"
@@ -1252,14 +1531,17 @@ func (s *Service) SendViewReport(ctx context.Context, req ViewReportSendRequest)
 	if err != nil {
 		return nil, err
 	}
-	dryRun := s.resolveDryRun(req.DryRun)
+	dryRun := s.resolveDryRun(req.DryRun) || s.notifierDryRun()
 	target := strings.TrimSpace(req.Target)
 	if target == "" {
 		target = s.configString(ctx, "view_report", "target", "admin")
 	}
 
 	sent := false
-	if !dryRun && s.notifier != nil && s.notifier.Configured() {
+	msg := "报告已处理"
+	if dryRun {
+		msg = "Dry-Run 演练模式：已生成观影报告预览，未实际发送"
+	} else if s.notifier != nil && s.notifier.Configured() {
 		if nErr := s.notifier.Send(ctx, NotifyMessage{
 			PluginID: "view_report",
 			Target:   target,
@@ -1280,6 +1562,6 @@ func (s *Service) SendViewReport(ctx context.Context, req ViewReportSendRequest)
 		"sent":    sent,
 		"target":  target,
 		"report":  report,
-		"message": "报告已处理",
+		"message": msg,
 	}, nil
 }

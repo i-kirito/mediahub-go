@@ -197,7 +197,7 @@ func (c *HTTPClient) ListOfflineTasks(ctx context.Context, page int) ([]OfflineT
 
 	form := url.Values{}
 	form.Set("page", strconv.Itoa(page))
-	if uid := extractUserIDFromCookie(c.cookie); uid != "" {
+	if uid := extractUserIDFromCookie(c.currentCookie()); uid != "" {
 		form.Set("uid", uid)
 	}
 
@@ -376,7 +376,7 @@ func (c *HTTPClient) CreateShareLink(ctx context.Context, fileIDs []string, shar
 	}
 
 	form := url.Values{}
-	if uid := extractUserIDFromCookie(c.cookie); uid != "" {
+	if uid := extractUserIDFromCookie(c.currentCookie()); uid != "" {
 		form.Set("uid", uid)
 		form.Set("user_id", uid)
 	}
@@ -429,7 +429,7 @@ func (c *HTTPClient) CreateShareLink(ctx context.Context, fileIDs []string, shar
 			Method:     http.MethodPost,
 			Path:       shareSendPath,
 			Message:    "share/send response missing share_code",
-			cookie:     c.cookie,
+			cookie:     c.currentCookie(),
 			proxyURL:   c.proxyURL,
 		}
 	}

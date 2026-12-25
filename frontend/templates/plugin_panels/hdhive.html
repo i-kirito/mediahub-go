@@ -138,6 +138,17 @@
                         <p class="hdhive-setting-note hidden" data-hdhive-symedia-field><i class="fa-solid fa-circle-info mr-1"></i>可选：填写 Symedia 登录账密后，可同步影巢账号名、今日签到状态、签到历史并支持触发签到。总积分与 VIP 仍受 Symedia 代理接口限制，需原生直连获取。</p>
                     </div>
 
+                    <div class="hdhive-setting-card lg:col-span-2">
+                        <div class="hdhive-setting-head">
+                            <div class="hdhive-setting-icon is-amber"><i class="fa-solid fa-flask"></i></div>
+                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">运行模式</h5><p class="hdhive-setting-sub">控制影巢签到、解锁与转存是否执行真实外部请求。</p></div>
+                        </div>
+                        <label class="hdhive-toggle-row">
+                            <span><strong>Dry-Run 演练模式</strong><small>关闭后执行真实影巢签到、解锁扣分与网盘转存；开启时仅演练预览</small></span>
+                            <input id="hdhive-dry-run" type="checkbox" class="ep-checkbox">
+                        </label>
+                    </div>
+
                     <div class="hdhive-setting-card">
                         <div class="hdhive-setting-head">
                             <div class="hdhive-setting-icon is-teal"><i class="fa-regular fa-calendar-check"></i></div>

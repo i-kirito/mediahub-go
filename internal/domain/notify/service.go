@@ -588,6 +588,25 @@ func (s *Service) isNotifyDisabled() bool {
 	return s.cfg.EnableNotify != nil && !*s.cfg.EnableNotify
 }
 
+// HasActiveChannel reports whether notifications are globally enabled and at least
+// one downstream channel (Telegram or WeCom) is configured.
+func (s *Service) HasActiveChannel() bool {
+	if s == nil || s.isNotifyDisabled() {
+		return false
+	}
+	return (s.tg != nil && s.tg.Configured()) || (s.wecom != nil && s.wecom.Configured())
+}
+
+// IsDryRun reports whether the notification engine is running in DryRun shadow mode.
+func (s *Service) IsDryRun() bool {
+	if s == nil {
+		return false
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg.DryRun
+}
+
 func (s *Service) isItemDeletedNotifyDisabled() bool {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
