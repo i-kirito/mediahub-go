@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"mediahub-go/internal/platform/logx"
@@ -65,6 +66,7 @@ type Options struct {
 // HTTPClient wraps Quark Drive HTTP operations with DryRun-by-default mutation protection
 // and strict Cookie redaction in all returned errors.
 type HTTPClient struct {
+	cookieMu   sync.RWMutex
 	cookie     string
 	baseURL    string
 	proxyURL   string
@@ -133,9 +135,28 @@ func NewClientWithOptions(opts Options) (*HTTPClient, error) {
 	}, nil
 }
 
+func (c *HTTPClient) currentCookie() string {
+	if c == nil {
+		return ""
+	}
+	c.cookieMu.RLock()
+	defer c.cookieMu.RUnlock()
+	return c.cookie
+}
+
+// SetCookie updates the active Quark cookie at runtime in a concurrency-safe manner.
+func (c *HTTPClient) SetCookie(cookie string) {
+	if c == nil {
+		return
+	}
+	c.cookieMu.Lock()
+	c.cookie = strings.TrimSpace(cookie)
+	c.cookieMu.Unlock()
+}
+
 // Configured reports whether a non-empty Quark cookie is configured.
 func (c *HTTPClient) Configured() bool {
-	return c != nil && c.cookie != ""
+	return c != nil && c.currentCookie() != ""
 }
 
 // DryRun reports whether client-wide DryRun mode is active.
@@ -241,7 +262,7 @@ func (c *HTTPClient) GetShareFiles(ctx context.Context, pwdID, passcode string) 
 	if err := json.Unmarshal(tokenBody, &tokenResp); err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("quark: decode token response: %w", err))
 	}
-	if err := checkAPIStatus(http.MethodPost, "/1/clouddrive/share/sharepage/token", tokenResp.Status, tokenResp.Code, tokenResp.Message, c.cookie, c.proxyURL); err != nil {
+	if err := checkAPIStatus(http.MethodPost, "/1/clouddrive/share/sharepage/token", tokenResp.Status, tokenResp.Code, tokenResp.Message, c.currentCookie(), c.proxyURL); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(tokenResp.Data.Stoken) == "" {
@@ -288,7 +309,7 @@ func (c *HTTPClient) GetShareFiles(ctx context.Context, pwdID, passcode string) 
 	if err := json.Unmarshal(detailBody, &detailResp); err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("quark: decode share detail response: %w", err))
 	}
-	if err := checkAPIStatus(http.MethodGet, "/1/clouddrive/share/sharepage/detail", detailResp.Status, detailResp.Code, detailResp.Message, c.cookie, c.proxyURL); err != nil {
+	if err := checkAPIStatus(http.MethodGet, "/1/clouddrive/share/sharepage/detail", detailResp.Status, detailResp.Code, detailResp.Message, c.currentCookie(), c.proxyURL); err != nil {
 		return nil, err
 	}
 
@@ -346,7 +367,7 @@ func (c *HTTPClient) CheckQuota(ctx context.Context) (*QuotaInfo, error) {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("quark: decode quota response: %w", err))
 	}
-	if err := checkAPIStatus(http.MethodGet, "/1/clouddrive/member", resp.Status, resp.Code, resp.Message, c.cookie, c.proxyURL); err != nil {
+	if err := checkAPIStatus(http.MethodGet, "/1/clouddrive/member", resp.Status, resp.Code, resp.Message, c.currentCookie(), c.proxyURL); err != nil {
 		return nil, err
 	}
 
@@ -471,7 +492,7 @@ func (c *HTTPClient) SaveShare(ctx context.Context, req SaveShareRequest) (*Save
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("quark: decode save response: %w", err))
 	}
-	if err := checkAPIStatus(http.MethodPost, "/1/clouddrive/share/sharepage/save", resp.Status, resp.Code, resp.Message, c.cookie, c.proxyURL); err != nil {
+	if err := checkAPIStatus(http.MethodPost, "/1/clouddrive/share/sharepage/save", resp.Status, resp.Code, resp.Message, c.currentCookie(), c.proxyURL); err != nil {
 		return nil, err
 	}
 
@@ -506,7 +527,8 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, path string, query url.
 	if err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("quark: build request: %w", err))
 	}
-	req.Header.Set("Cookie", c.cookie)
+	cookie := c.currentCookie()
+	req.Header.Set("Cookie", cookie)
 	req.Header.Set("User-Agent", c.userAgent)
 	req.Header.Set("Referer", DefaultReferer)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
@@ -535,7 +557,7 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, path string, query url.
 			Method:     method,
 			Path:       path,
 			Message:    snippet,
-			cookie:     c.cookie,
+			cookie:     cookie,
 			proxyURL:   c.proxyURL,
 		}
 	}
@@ -561,7 +583,7 @@ func (c *HTTPClient) sanitizeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	clean := redactCookieSecrets(err.Error(), c.cookie, c.proxyURL)
+	clean := redactCookieSecrets(err.Error(), c.currentCookie(), c.proxyURL)
 	for _, sentinel := range []error{ErrNotConfigured, ErrInvalidArgument, ErrInvalidProxyURL, ErrInvalidShareURL, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, sentinel) {
 			return fmt.Errorf("%w: %s", sentinel, strings.TrimPrefix(clean, sentinel.Error()+": "))

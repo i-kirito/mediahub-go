@@ -6,12 +6,16 @@
                 <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-orange-500 to-red-500 flex items-center justify-center">
                     <i class="fa-solid fa-rotate text-white text-[11px]"></i>
                 </div>
-                Emby 自动重启
-
+                <span id="embyrestart-panel-title">Emby 自动重启</span>
             </h3>
             <button onclick="closeEmbyRestartPanel()" class="w-8 h-8 flex items-center justify-center rounded-full bg-gray-200 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div class="p-5 overflow-y-auto mac-scrollbar flex-1 space-y-5">
+            <!-- FBZ 环境不支持提醒 -->
+            <div id="embyrestart-fbz-banner" class="hidden rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-4 py-3 text-[12px] text-amber-700 dark:text-amber-300 leading-relaxed">
+                <div class="font-bold flex items-center gap-1.5 mb-1"><i class="fa-solid fa-triangle-exclamation"></i>当前媒体服务器为飞牛影视 (FBZ)</div>
+                <div class="text-[11px] opacity-90">飞牛影视原生不提供 Emby <code>/System/Restart</code> 远程重启接口。如需对其他独立的 Emby / Jellyfin 服务器进行定时或手动重启，仍可在下方手动添加服务器。</div>
+            </div>
             <!-- 手动重启 -->
             <div class="relative overflow-hidden rounded-xl bg-gradient-to-br from-orange-500 via-red-500 to-pink-500 p-5 text-white shadow-lg">
                 <div class="absolute -right-6 -top-6 h-24 w-24 rounded-full bg-white/10 blur-2xl"></div>
@@ -37,7 +41,7 @@
                 <div class="flex items-center justify-between mb-3">
                     <h4 class="text-[13px] font-bold text-gray-700 dark:text-gray-300 flex items-center gap-2">
                         <i class="fa-solid fa-server text-green-500"></i>
-                        Emby 服务器
+                        <span id="embyrestart-servers-title">Emby 服务器</span>
                     </h4>
                     <button onclick="addEmbyRestartServer()" class="text-[11px] font-bold text-green-500 hover:text-green-600 px-2 py-1 rounded bg-green-50 dark:bg-green-900/20 hover:bg-green-100 dark:hover:bg-green-900/30 transition-colors">
                         <i class="fa-solid fa-plus mr-1"></i>添加
@@ -135,16 +139,17 @@
                 <input type="text" id="embyrestart-add-name" placeholder="如：主服务器" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[13px] text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-orange-500/50">
             </div>
             <div>
-                <label class="text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-2 block">Emby 地址</label>
-                <input type="text" id="embyrestart-add-host" placeholder="http://192.168.1.100:8096" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[13px] text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-orange-500/50">
+                <label id="embyrestart-host-label" class="text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-2 block">服务器地址</label>
+                <input type="text" id="embyrestart-add-host" placeholder="http://emby.example.com:8096" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[13px] text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-orange-500/50">
             </div>
             <div>
                 <label class="text-[12px] font-bold text-gray-600 dark:text-gray-400 mb-2 block">API Key</label>
-                <input type="text" id="embyrestart-add-key" placeholder="Emby API Key" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[13px] text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-orange-500/50">
+                <input type="password" autocomplete="new-password" id="embyrestart-add-key" placeholder="输入媒体服务器 API Key" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[13px] text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-orange-500/50">
+                <p id="embyrestart-add-key-hint" class="hidden text-[10px] text-emerald-600 dark:text-emerald-400 mt-1"><i class="fa-solid fa-lock mr-1"></i>已加密保存，留空将保留当前已保存的 API Key</p>
             </div>
             <div class="flex items-center gap-2 text-[11px] text-gray-500">
                 <input type="checkbox" id="embyrestart-add-use-default" class="w-4 h-4 rounded border-gray-300 text-orange-500 focus:ring-orange-500">
-                <span>使用系统设置的 Emby 地址和 API Key</span>
+                <span id="embyrestart-use-default-label">使用系统设置的媒体服务器地址和 API Key</span>
             </div>
         </div>
         <div class="px-5 py-4 border-t border-gray-100 dark:border-white/5 flex gap-3">

@@ -337,6 +337,7 @@ type HDHiveCheckinRecord struct {
 type EmbyRestartTriggerRequest struct {
 	ServerID string `json:"server_id,omitempty"`
 	Mode     string `json:"mode,omitempty"`
+	Index    *int   `json:"index,omitempty"`
 	DryRun   *bool  `json:"dry_run,omitempty"`
 }
 

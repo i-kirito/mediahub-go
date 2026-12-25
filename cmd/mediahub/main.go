@@ -782,6 +782,8 @@ func run() error {
 		plugins.WithEmbyRestarter(web.NewEmbyRestarterAdapter(embyClient, stage3DryRun)),
 		plugins.WithQuarkClient(web.NewQuarkPluginAdapter(quarkClient, stage3DryRun)),
 		plugins.WithCloud115Client(web.NewCloud115PluginAdapter(cloud115Client, stage3DryRun)),
+		plugins.WithCloud115CookieObserver(cloud115Client.SetCookie),
+		plugins.WithQuarkCookieObserver(quarkClient.SetCookie),
 		plugins.WithCMSClient(web.NewCMSPluginAdapter(cmsClient, stage3DryRun)),
 		plugins.WithHDHiveClient(refinerHDHive),
 		plugins.WithUserDirectory(web.NewEmbyUserDirAdapter(embyClient, stage3DryRun)),
@@ -807,6 +809,29 @@ func run() error {
 		plugins.WithAiyingProxy(cfg.ProxyURL),
 		plugins.WithAiyingDataDir(cfg.DataDir),
 		plugins.WithReportProvider(web.NewPlaybackReportAdapter(playbackReader)),
+		plugins.WithLibraryLister(func(lCtx context.Context) ([]map[string]any, error) {
+			if embyClient == nil || !embyClient.Configured() {
+				return nil, nil
+			}
+			folders, lErr := embyClient.GetOrderedVirtualFolders(lCtx)
+			if lErr != nil {
+				return nil, lErr
+			}
+			libs := make([]map[string]any, 0, len(folders))
+			for _, f := range folders {
+				libs = append(libs, map[string]any{
+					"id":    f.ItemID,
+					"value": f.ItemID,
+					"name":  f.Name,
+					"label": f.Name,
+				})
+			}
+			return libs, nil
+		}),
+		plugins.WithServerTypeProvider(func(sCtx context.Context) string {
+			return web.StoredMediaServerType(sCtx, dbMgr.MediaHub.Reader)
+		}),
+		plugins.WithNotifier(pluginNotifyAdapter{notifySvc: notifySvc}),
 		plugins.WithLogger(logger),
 	)
 	// Wire the admin request "自动接单状态" card provider (MoviePilot + HDHive)
@@ -837,6 +862,7 @@ func run() error {
 	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure plugins schema: %w", err)
 	}
+	pluginsSvc.HydrateRuntimeCookies(ctx)
 	communitySvc.StartFBZOrganizer(ctx, embyClient, pluginsSvc.IsCloud115DryRun)
 	defer communitySvc.StopFBZOrganizer()
 	cloud115Client.SetTransferSuccessObserver(communitySvc.NotifyCloud115TransferSuccess)
@@ -1432,24 +1458,32 @@ func hydrateLegacyPluginCredentials(ctx context.Context, mhDB *db.SQLiteDB, cfg 
 	}
 	if cfg.Cloud115Cookie == "" {
 		if c := readPluginKey("cloud115", "cookie", "cloud115_cookie", "115_cookie"); c != "" {
-			cfg.Cloud115Cookie = decryptLegacyCredential(c, cfg, logger, "cloud115.cookie")
-			logger.Info("hydrated cloud115 cookie from legacy plugin_state")
+			if plain := decryptLegacyCredential(c, cfg, logger, "cloud115.cookie"); plain != "" {
+				cfg.Cloud115Cookie = plain
+				logger.Info("hydrated cloud115 cookie from legacy plugin_state")
+			}
 		}
 	}
 	if cfg.QuarkCookie == "" {
 		if c := readPluginKey("quark115", "quark_cookie", "cookie"); c != "" {
-			cfg.QuarkCookie = decryptLegacyCredential(c, cfg, logger, "quark115.quark_cookie")
-			logger.Info("hydrated quark cookie from legacy plugin_state")
+			if plain := decryptLegacyCredential(c, cfg, logger, "quark115.quark_cookie"); plain != "" {
+				cfg.QuarkCookie = plain
+				logger.Info("hydrated quark cookie from legacy plugin_state")
+			}
 		}
 	}
 }
 
 // decryptLegacyCredential unwraps legacy Python ENC2: values. The legacy stack stores plugin secrets
 // AES-256-GCM sealed under PBKDF2(SECRET_KEY); that key lives in <legacy config>/.secret_key and is
-// exposed to us as MH_LEGACY_SECRET_KEY (or MH_LEGACY_CONFIG_DIR/.secret_key). Plaintext values are
-// returned unchanged.
+// exposed to us as MH_LEGACY_SECRET_KEY (or MH_LEGACY_CONFIG_DIR/.secret_key). Go-side enc:v1:
+// ciphertexts are skipped here (returning "") so pluginsSvc.HydrateRuntimeCookies decrypts them
+// after authSvc derives the plugins-config key. Plaintext values are returned unchanged.
 func decryptLegacyCredential(v string, cfg *config.Config, logger *logx.Logger, label string) string {
 	v = strings.TrimSpace(v)
+	if strings.HasPrefix(v, "enc:v1:") {
+		return ""
+	}
 	if !legacycrypto.IsEncrypted(v) {
 		return v
 	}
@@ -1476,4 +1510,31 @@ func decryptLegacyCredential(v string, cfg *config.Config, logger *logx.Logger, 
 		return ""
 	}
 	return pt
+}
+
+type pluginNotifyAdapter struct {
+	notifySvc *notify.Service
+}
+
+func (a pluginNotifyAdapter) Configured() bool {
+	return a.notifySvc != nil && a.notifySvc.HasActiveChannel()
+}
+
+func (a pluginNotifyAdapter) DryRun() bool {
+	return a.notifySvc != nil && a.notifySvc.IsDryRun()
+}
+
+func (a pluginNotifyAdapter) Send(ctx context.Context, msg plugins.NotifyMessage) error {
+	if a.notifySvc == nil {
+		return nil
+	}
+	text := strings.TrimSpace(msg.Body)
+	if title := strings.TrimSpace(msg.Title); title != "" && !strings.HasPrefix(text, title) {
+		if text != "" {
+			text = title + "\n" + text
+		} else {
+			text = title
+		}
+	}
+	return a.notifySvc.SendTransferNotice(ctx, text)
 }

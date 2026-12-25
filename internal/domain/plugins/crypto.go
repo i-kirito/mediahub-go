@@ -170,6 +170,18 @@ func sanitizeConfigMap(storedCfg map[string]any, c secretCipher) map[string]any 
 			out[k] = sanitizeConfigMap(sub, c)
 			continue
 		}
+		if sl, ok := v.([]any); ok {
+			sanitizedSlice := make([]any, len(sl))
+			for idx, elem := range sl {
+				if subMap, isMap := elem.(map[string]any); isMap {
+					sanitizedSlice[idx] = sanitizeConfigMap(subMap, c)
+				} else {
+					sanitizedSlice[idx] = elem
+				}
+			}
+			out[k] = sanitizedSlice
+			continue
+		}
 		if raw, ok := v.(string); ok && isProxyField(k) {
 			plain, decrypted := c.decrypt(raw)
 			if !decrypted {
@@ -246,6 +258,18 @@ func mergeAndEncryptConfigMap(existing, incoming map[string]any, c secretCipher)
 				return nil, err
 			}
 			merged[k] = nextSub
+			continue
+		}
+		if slIn, ok := v.([]any); ok {
+			var slExisting []any
+			if cur, exists := merged[k].([]any); exists {
+				slExisting = cur
+			}
+			nextSlice, err := mergeAndEncryptSlice(slExisting, slIn, c)
+			if err != nil {
+				return nil, err
+			}
+			merged[k] = nextSlice
 			continue
 		}
 		if raw, ok := v.(string); ok && isProxyField(lk) {
@@ -327,6 +351,74 @@ func mergeAndEncryptConfigMap(existing, incoming map[string]any, c secretCipher)
 	return merged, nil
 }
 
+func mergeAndEncryptSlice(existing, incoming []any, c secretCipher) ([]any, error) {
+	out := make([]any, len(incoming))
+	for i, elem := range incoming {
+		subIn, isMap := elem.(map[string]any)
+		if !isMap {
+			out[i] = elem
+			continue
+		}
+		subExisting := matchExistingMapInSlice(existing, subIn, i)
+		mergedSub, err := mergeAndEncryptConfigMap(subExisting, subIn, c)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = mergedSub
+	}
+	return out, nil
+}
+
+func matchExistingMapInSlice(existing []any, target map[string]any, fallbackIdx int) map[string]any {
+	if len(existing) == 0 {
+		return nil
+	}
+	strField := func(m map[string]any, key string) string {
+		if m == nil {
+			return ""
+		}
+		s, _ := m[key].(string)
+		return strings.TrimSpace(s)
+	}
+	tID := strField(target, "id")
+	tHost := strField(target, "host")
+	tName := strField(target, "name")
+	if tID != "" {
+		for _, item := range existing {
+			if m, ok := item.(map[string]any); ok && strField(m, "id") == tID {
+				return m
+			}
+		}
+	}
+	if tHost != "" && tName != "" {
+		for _, item := range existing {
+			if m, ok := item.(map[string]any); ok && strings.EqualFold(strField(m, "host"), tHost) && strField(m, "name") == tName {
+				return m
+			}
+		}
+	}
+	if tHost != "" {
+		for _, item := range existing {
+			if m, ok := item.(map[string]any); ok && strings.EqualFold(strField(m, "host"), tHost) {
+				return m
+			}
+		}
+	}
+	if tName != "" {
+		for _, item := range existing {
+			if m, ok := item.(map[string]any); ok && strField(m, "name") == tName {
+				return m
+			}
+		}
+	}
+	if fallbackIdx >= 0 && fallbackIdx < len(existing) {
+		if m, ok := existing[fallbackIdx].(map[string]any); ok {
+			return m
+		}
+	}
+	return nil
+}
+
 func cloneMap(src map[string]any) map[string]any {
 	if src == nil {
 		return nil
@@ -337,7 +429,13 @@ func cloneMap(src map[string]any) map[string]any {
 			out[k] = cloneMap(sub)
 		} else if sl, ok := v.([]any); ok {
 			cp := make([]any, len(sl))
-			copy(cp, sl)
+			for idx, elem := range sl {
+				if subMap, isMap := elem.(map[string]any); isMap {
+					cp[idx] = cloneMap(subMap)
+				} else {
+					cp[idx] = elem
+				}
+			}
 			out[k] = cp
 		} else {
 			out[k] = v

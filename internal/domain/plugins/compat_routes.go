@@ -772,15 +772,46 @@ func (s *Service) handleHDHiveGetUnlockJob(w http.ResponseWriter, r *http.Reques
 	writeDomainError(w, ErrNotFound)
 }
 
+func classifyHDHiveShareTarget(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	candidate := trimmed
+	if !strings.Contains(candidate, "://") {
+		candidate = "https://" + candidate
+	}
+	if u, err := url.Parse(candidate); err == nil {
+		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+		if host == "quark.cn" || strings.HasSuffix(host, ".quark.cn") {
+			return "quark"
+		}
+		if host == "115.com" || strings.HasSuffix(host, ".115.com") ||
+			host == "115cdn.com" || strings.HasSuffix(host, ".115cdn.com") ||
+			host == "anxia.com" || strings.HasSuffix(host, ".anxia.com") {
+			return "cloud115"
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "pan.quark.cn/") || strings.Contains(lower, "quark.cn/s/") {
+		return "quark"
+	}
+	if strings.Contains(lower, "115.com/s/") || strings.Contains(lower, "115cdn.com/s/") || strings.Contains(lower, "anxia.com/s/") {
+		return "cloud115"
+	}
+	return ""
+}
+
 // POST /api/plugins/hdhive/transfer
 func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Slug       string `json:"slug"`
-		ResourceID string `json:"resource_id"`
-		Title      string `json:"title"`
-		FolderID   string `json:"folder_id"`
-		TargetCID  string `json:"target_cid"`
-		DryRun     *bool  `json:"dry_run"`
+		Slug            string `json:"slug"`
+		ResourceID      string `json:"resource_id"`
+		Title           string `json:"title"`
+		FolderID        string `json:"folder_id"`
+		TargetCID       string `json:"target_cid"`
+		DryRun          *bool  `json:"dry_run"`
+		RequireTransfer bool   `json:"require_transfer,omitempty"`
 	}
 	if err := decodeRequiredJSON(r, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
@@ -791,6 +822,31 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "slug is required")
 		return
 	}
+	if def, err := s.GetPlugin(r.Context(), "hdhive"); err != nil {
+		writeDomainError(w, err)
+		return
+	} else if !def.Enabled {
+		writeDomainError(w, ErrPluginDisabled)
+		return
+	}
+
+	effectiveDryRun := s.dryRun
+	if req.DryRun != nil {
+		effectiveDryRun = s.dryRun || *req.DryRun
+	} else {
+		effectiveDryRun = s.dryRun || s.configBool(r.Context(), "hdhive", "dry_run", true)
+	}
+	if !effectiveDryRun && req.RequireTransfer {
+		cloud115Def, _ := s.GetPlugin(r.Context(), "cloud115")
+		quarkDef, _ := s.GetPlugin(r.Context(), "quark115")
+		cloud115Ready := cloud115Def.Enabled && s.cloud115 != nil && s.cloud115.Configured()
+		quarkReady := quarkDef.Enabled && s.quark != nil && s.quark.Configured()
+		if !cloud115Ready && !quarkReady {
+			writeDomainError(w, fmt.Errorf("%w: 请先启用并配置 115 或夸克网盘后再执行解锁转存", ErrDependencyNotConfigured))
+			return
+		}
+	}
+
 	folderID := firstNonEmpty(req.FolderID, req.TargetCID, s.configString(r.Context(), "hdhive", "default_folder_id", "0"))
 
 	unlockRec, shareURL, err := s.unlockHDHive(r.Context(), HDHiveUnlockRequest{
@@ -809,18 +865,65 @@ func (s *Service) handleHDHiveTransfer(w http.ResponseWriter, r *http.Request) {
 	msg := "dry_run 模式：已预览解锁与转存"
 	if !dryRun {
 		msg = "已解锁资源"
-		if shareURL != "" && s.cloud115 != nil && s.cloud115.Configured() {
-			tr, trErr := s.TransferCloud115Link(r.Context(), Cloud115TransferRequest{
-				ShareURL:  shareURL,
-				TargetCID: folderID,
-				DryRun:    req.DryRun,
-			})
-			if trErr != nil {
-				writeDomainError(w, trErr)
-				return
+		if shareURL != "" {
+			switch classifyHDHiveShareTarget(shareURL) {
+			case "quark":
+				if s.quark != nil && s.quark.Configured() {
+					quarkDryRun := req.DryRun
+					if quarkDryRun == nil {
+						live := false
+						quarkDryRun = &live
+					}
+					job, trErr := s.SubmitQuark115Job(r.Context(), QuarkSubmitRequest{
+						ShareURL:  shareURL,
+						TargetCID: folderID,
+						DryRun:    quarkDryRun,
+					})
+					if trErr != nil {
+						writeDomainError(w, trErr)
+						return
+					}
+					transferRes = map[string]any{
+						"backend": "quark115",
+						"job":     job,
+					}
+					msg = "已解锁并提交夸克转存任务"
+				} else if req.RequireTransfer {
+					writeDomainError(w, fmt.Errorf("%w: 解锁链接为夸克网盘，但当前未配置夸克 Cookie", ErrDependencyNotConfigured))
+					return
+				}
+			case "cloud115":
+				if s.cloud115 != nil && s.cloud115.Configured() {
+					tr, trErr := s.TransferCloud115Link(r.Context(), Cloud115TransferRequest{
+						ShareURL:  shareURL,
+						TargetCID: folderID,
+						DryRun:    req.DryRun,
+					})
+					if trErr != nil {
+						writeDomainError(w, trErr)
+						return
+					}
+					transferRes = tr
+					msg = "已解锁并转存到指定文件夹"
+				} else if req.RequireTransfer {
+					writeDomainError(w, fmt.Errorf("%w: 解锁链接为 115 网盘，但当前未配置 115 Cookie", ErrDependencyNotConfigured))
+					return
+				}
+			default:
+				if s.cloud115 != nil && s.cloud115.Configured() {
+					tr, trErr := s.TransferCloud115Link(r.Context(), Cloud115TransferRequest{
+						ShareURL:  shareURL,
+						TargetCID: folderID,
+						DryRun:    req.DryRun,
+					})
+					if trErr != nil {
+						writeDomainError(w, trErr)
+						return
+					}
+					transferRes = tr
+					msg = "已解锁并转存到指定文件夹"
+				}
 			}
-			transferRes = tr
-			msg = "已解锁并转存到指定文件夹"
 		}
 	}
 
@@ -1605,7 +1708,7 @@ func (s *Service) handleViewReportPreviewPoster(w http.ResponseWriter, r *http.R
 	}
 	theme := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("theme")))
 	switch theme {
-	case "cinema", "neon", "sunset", "ocean", "forest", "waterfall":
+	case "aurora", "editorial", "theater", "ticket", "cinema", "waterfall", "grid", "list", "poster", "neon", "sunset", "ocean", "forest":
 	default:
 		theme = "cinema"
 	}
@@ -1628,6 +1731,22 @@ func renderReportPosterPNG(reportType, theme string) ([]byte, error) {
 
 	var topC, botC, accent color.RGBA
 	switch theme {
+	case "aurora":
+		topC = color.RGBA{R: 76, G: 29, B: 149, A: 255}
+		botC = color.RGBA{R: 13, G: 148, B: 136, A: 255}
+		accent = color.RGBA{R: 94, G: 234, B: 212, A: 255}
+	case "editorial":
+		topC = color.RGBA{R: 245, G: 242, B: 235, A: 255}
+		botC = color.RGBA{R: 254, G: 226, B: 226, A: 255}
+		accent = color.RGBA{R: 220, G: 38, B: 38, A: 255}
+	case "theater":
+		topC = color.RGBA{R: 15, G: 15, B: 18, A: 255}
+		botC = color.RGBA{R: 68, G: 47, B: 20, A: 255}
+		accent = color.RGBA{R: 251, G: 191, B: 36, A: 255}
+	case "ticket":
+		topC = color.RGBA{R: 254, G: 243, B: 199, A: 255}
+		botC = color.RGBA{R: 253, G: 164, B: 175, A: 255}
+		accent = color.RGBA{R: 225, G: 29, B: 72, A: 255}
 	case "neon":
 		topC = color.RGBA{R: 26, G: 11, B: 46, A: 255}
 		botC = color.RGBA{R: 74, G: 20, B: 140, A: 255}
@@ -1644,6 +1763,10 @@ func renderReportPosterPNG(reportType, theme string) ([]byte, error) {
 		topC = color.RGBA{R: 14, G: 47, B: 32, A: 255}
 		botC = color.RGBA{R: 22, G: 101, B: 52, A: 255}
 		accent = color.RGBA{R: 134, G: 239, B: 172, A: 255}
+	case "waterfall", "grid", "list", "poster":
+		topC = color.RGBA{R: 30, G: 41, B: 59, A: 255}
+		botC = color.RGBA{R: 51, G: 65, B: 85, A: 255}
+		accent = color.RGBA{R: 56, G: 189, B: 248, A: 255}
 	default: // cinema
 		topC = color.RGBA{R: 18, G: 20, B: 30, A: 255}
 		botC = color.RGBA{R: 42, G: 46, B: 68, A: 255}

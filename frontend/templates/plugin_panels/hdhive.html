@@ -29,6 +29,7 @@
                 <button data-hdhive-tab="settings" onclick="hdhiveSwitchTab('settings')" class="hdhive-tab px-4 py-2.5 rounded-t-xl text-[12px] font-bold transition-colors"><i class="fa-solid fa-sliders mr-1.5"></i>解锁设置</button>
                 <button data-hdhive-tab="checkins" onclick="hdhiveSwitchTab('checkins')" class="hdhive-tab px-4 py-2.5 rounded-t-xl text-[12px] font-bold transition-colors"><i class="fa-solid fa-calendar-check mr-1.5"></i>签到记录</button>
                 <button data-hdhive-tab="jobs" onclick="hdhiveSwitchTab('jobs')" class="hdhive-tab px-4 py-2.5 rounded-t-xl text-[12px] font-bold transition-colors"><i class="fa-solid fa-list-check mr-1.5"></i>解锁队列</button>
+                <button data-hdhive-tab="search" onclick="hdhiveSwitchTab('search')" class="hdhive-tab px-4 py-2.5 rounded-t-xl text-[12px] font-bold transition-colors"><i class="fa-solid fa-magnifying-glass mr-1.5"></i>搜索预览</button>
             </div>
         </div>
 
@@ -137,6 +138,17 @@
                         <p class="hdhive-setting-note hidden" data-hdhive-symedia-field><i class="fa-solid fa-circle-info mr-1"></i>可选：填写 Symedia 登录账密后，可同步影巢账号名、今日签到状态、签到历史并支持触发签到。总积分与 VIP 仍受 Symedia 代理接口限制，需原生直连获取。</p>
                     </div>
 
+                    <div class="hdhive-setting-card lg:col-span-2">
+                        <div class="hdhive-setting-head">
+                            <div class="hdhive-setting-icon is-amber"><i class="fa-solid fa-flask"></i></div>
+                            <div class="min-w-0 flex-1"><h5 class="hdhive-setting-title">运行模式</h5><p class="hdhive-setting-sub">控制影巢签到、解锁与转存是否执行真实外部请求。</p></div>
+                        </div>
+                        <label class="hdhive-toggle-row">
+                            <span><strong>Dry-Run 演练模式</strong><small>关闭后执行真实影巢签到、解锁扣分与网盘转存；开启时仅演练预览</small></span>
+                            <input id="hdhive-dry-run" type="checkbox" class="ep-checkbox">
+                        </label>
+                    </div>
+
                     <div class="hdhive-setting-card">
                         <div class="hdhive-setting-head">
                             <div class="hdhive-setting-icon is-teal"><i class="fa-regular fa-calendar-check"></i></div>
@@ -146,7 +158,7 @@
                             <span><strong>启用自动签到</strong><small>错过窗口当天也会在启动后补执行</small></span>
                             <input id="hdhive-auto-checkin" type="checkbox" class="ep-checkbox">
                         </label>
-                        <div class="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3 items-end mt-3">
+                        <div class="hdhive-checkin-grid gap-3 items-end mt-3">
                             <label class="hdhive-field"><span class="hdhive-field-label">签到模式</span>
                                 <select id="hdhive-auto-checkin-mode" class="hdhive-input">
                                     <option value="normal">普通签到</option>
@@ -228,7 +240,10 @@
 
                 <div class="hdhive-settings-actions">
                     <p class="text-[10px] text-gray-400"><i class="fa-solid fa-circle-info mr-1"></i>修改后点击保存生效，不会影响正在执行的解锁任务。</p>
-                    <button onclick="hdhiveSaveSettings()" id="hdhive-save-settings-btn" class="hdhive-primary-btn"><i class="fa-solid fa-check"></i>保存设置</button>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" onclick="hdhiveTestConnection(this)" class="hdhive-secondary-btn"><i class="fa-solid fa-plug"></i>连通测试</button>
+                        <button onclick="hdhiveSaveSettings()" id="hdhive-save-settings-btn" class="hdhive-primary-btn"><i class="fa-solid fa-check"></i>保存设置</button>
+                    </div>
                 </div>
             </section>
 
@@ -240,6 +255,28 @@
             <section data-hdhive-section="jobs" class="hidden space-y-3">
                 <div class="flex items-center justify-between"><div><h4 class="text-[14px] font-black text-gray-800 dark:text-gray-200">解锁队列</h4><p class="text-[10px] text-gray-400 mt-1">查看排队、限速等待、成功和失败任务。</p></div><span id="hdhive-job-count" class="text-[10px] text-gray-400"></span></div>
                 <div id="hdhive-job-list" class="space-y-2"></div>
+            </section>
+
+            <section data-hdhive-section="search" class="hidden space-y-4">
+                <div class="hdhive-setting-card space-y-3">
+                    <div class="hdhive-setting-head">
+                        <div class="hdhive-setting-icon is-emerald"><i class="fa-solid fa-magnifying-glass"></i></div>
+                        <div class="min-w-0 flex-1">
+                            <h5 class="hdhive-setting-title">资源搜索与解锁转存预览</h5>
+                            <p class="hdhive-setting-sub">按关键词或 TMDB ID 实时搜索影巢资源，支持一键触发解锁并转存至 115。</p>
+                        </div>
+                    </div>
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <input id="hdhive-search-query" type="text" placeholder="输入片名、剧名或 TMDB ID…" onkeydown="if(event.key==='Enter'){event.preventDefault();hdhiveSearchPreview();}" class="hdhive-input hdhive-input-inline flex-1">
+                        <select id="hdhive-search-type" class="hdhive-input hdhive-input-inline hdhive-type-select">
+                            <option value="">全部类型</option>
+                            <option value="movie">电影</option>
+                            <option value="tv">剧集</option>
+                        </select>
+                        <button type="button" id="hdhive-search-btn" onclick="hdhiveSearchPreview()" class="hdhive-primary-btn shrink-0"><i class="fa-solid fa-magnifying-glass"></i>搜索</button>
+                    </div>
+                </div>
+                <div id="hdhive-search-results" class="space-y-2"></div>
             </section>
         </div>
     </div>

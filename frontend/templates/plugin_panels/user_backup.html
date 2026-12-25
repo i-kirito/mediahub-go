@@ -57,7 +57,7 @@
                         <i class="fa-solid fa-file-export"></i>
                         立即备份
                     </button>
-                    <p class="text-[11px] text-gray-500 mt-2 text-center">导出所有用户信息到 Excel 文件</p>
+                    <p class="text-[11px] text-gray-500 mt-2 text-center">导出所有用户信息到 JSON / CSV 备份文件</p>
                 </div>
 
                 <!-- WebDAV 配置 -->
@@ -119,9 +119,9 @@
                 <!-- 本地上传区域 -->
                 <div id="user-backup-local-zone">
                     <div id="user-backup-upload-zone" class="border-2 border-dashed border-amber-200 dark:border-amber-500/30 rounded-xl p-6 text-center cursor-pointer hover:border-amber-400 dark:hover:border-amber-400 transition-colors">
-                        <input type="file" id="user-backup-file-input" accept=".xlsx" class="hidden">
+                        <input type="file" id="user-backup-file-input" accept=".json,.csv,.xlsx,.zip,.bak" class="hidden">
                         <i class="fa-solid fa-cloud-arrow-up text-3xl text-amber-300 dark:text-amber-500/50 mb-2"></i>
-                        <p class="text-[12px] text-gray-500 dark:text-gray-400">拖拽 Excel 文件到这里，或<span class="text-amber-500 font-bold">点击选择</span></p>
+                        <p class="text-[12px] text-gray-500 dark:text-gray-400">拖拽备份文件（JSON / CSV / XLSX）到这里，或<span class="text-amber-500 font-bold">点击选择</span></p>
                     </div>
                 </div>
 
@@ -164,7 +164,7 @@
                         <!-- 恢复模式 -->
                         <div class="flex items-center gap-4 mb-3">
                             <label class="flex items-center gap-2 cursor-pointer">
-                                <input type="radio" name="user-backup-mode" value="increment" checked class="w-4 h-4 text-brand-500 focus:ring-brand-500">
+                                <input type="radio" name="user-backup-mode" value="incremental" checked class="w-4 h-4 text-brand-500 focus:ring-brand-500">
                                 <span class="text-[12px] text-gray-600 dark:text-gray-400">增量恢复（保留本地新增）</span>
                             </label>
                             <label class="flex items-center gap-2 cursor-pointer">

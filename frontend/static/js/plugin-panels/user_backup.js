@@ -40,7 +40,9 @@
                 document.getElementById('user-backup-webdav-enabled').checked = config.webdav_enabled === true;
                 document.getElementById('user-backup-webdav-url').value = config.webdav_url || '';
                 document.getElementById('user-backup-webdav-user').value = config.webdav_user || '';
-                document.getElementById('user-backup-webdav-password').value = config.webdav_password || '';
+                const pwdInput = document.getElementById('user-backup-webdav-password');
+                pwdInput.value = '';
+                pwdInput.placeholder = config.has_webdav_password ? '已加密保存（留空保留原值）' : '密码';
                 document.getElementById('user-backup-webdav-path').value = config.webdav_path || '/backups/embypulse/';
             }
         } catch (e) {
@@ -55,16 +57,17 @@
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
 
         try {
+            const pwdVal = document.getElementById('user-backup-webdav-password').value;
             const config = {
                 backup_interval: document.getElementById('user-backup-interval').value,
                 backup_time: document.getElementById('user-backup-time').value,
-                keep_count: parseInt(document.getElementById('user-backup-keep').value) || 5,
+                keep_count: parseInt(document.getElementById('user-backup-keep').value, 10) || 5,
                 webdav_enabled: document.getElementById('user-backup-webdav-enabled').checked,
                 webdav_url: document.getElementById('user-backup-webdav-url').value,
                 webdav_user: document.getElementById('user-backup-webdav-user').value,
-                webdav_password: document.getElementById('user-backup-webdav-password').value,
                 webdav_path: document.getElementById('user-backup-webdav-path').value,
             };
+            if (pwdVal.trim() !== '') config.webdav_password = pwdVal;
 
             const res = await fetch('/api/plugins/user_backup/config', {
                 method: 'POST',
@@ -73,10 +76,10 @@
             });
             const data = await res.json();
 
-            if (data.status === 'success') {
+            if (res.ok && (data.status === 'success' || data.success)) {
                 showToast('success', '保存成功', '定时备份设置已保存');
             } else {
-                showToast('error', '保存失败', data.message || '未知错误');
+                showToast('error', '保存失败', data.message || data.msg || data.error || '未知错误');
             }
         } catch (e) {
             showToast('error', '保存失败', e.message);
@@ -114,7 +117,7 @@
                             </div>
                             <div>
                                 <div class="text-[13px] font-bold text-gray-800 dark:text-gray-200">${escapeHtml(b.filename)}</div>
-                                <div class="text-[11px] text-gray-500">${b.created_at} · ${sizeText}</div>
+                                <div class="text-[11px] text-gray-500">${escapeHtml(b.created_at || '')} · ${escapeHtml(sizeText)}</div>
                             </div>
                         </div>
                         <div class="flex items-center gap-2">
@@ -161,21 +164,21 @@
     }
 
     function userBackupDownload(filename) {
-        window.open(`/api/plugins/user_backup/download/${filename}`, '_blank');
+        window.open(`/api/plugins/user_backup/download/${encodeURIComponent(filename)}`, '_blank');
     }
 
     async function userBackupDelete(filename) {
-        const confirmed = await showConfirm({type: 'warning', title: '删除备份', message: `确定要删除备份文件 "${filename}" 吗？`, confirmText: '删除'}); if (!confirmed) return;
+        const confirmed = await showConfirm({ type: 'warning', title: '删除备份', message: `确定要删除备份文件 "${filename}" 吗？`, confirmText: '删除' }); if (!confirmed) return;
 
         try {
-            const res = await fetch(`/api/plugins/user_backup/delete/${filename}`, { method: 'DELETE' });
+            const res = await fetch(`/api/plugins/user_backup/delete/${encodeURIComponent(filename)}`, { method: 'DELETE' });
             const data = await res.json();
 
-            if (data.status === 'success') {
+            if (res.ok && (data.status === 'success' || data.success)) {
                 showToast('success', '删除成功', '');
                 userBackupRefreshList();
             } else {
-                showToast('error', '删除失败', data.message || '未知错误');
+                showToast('error', '删除失败', data.message || data.msg || data.error || '未知错误');
             }
         } catch (e) {
             showToast('error', '删除失败', e.message);
@@ -233,7 +236,7 @@
                             </div>
                             <div>
                                 <div class="text-[13px] font-bold text-gray-800 dark:text-gray-200">${escapeHtml(b.filename)}</div>
-                                <div class="text-[11px] text-gray-500">${b.modified || ''} · ${sizeText}</div>
+                                <div class="text-[11px] text-gray-500">${escapeHtml(b.modified || '')} · ${escapeHtml(sizeText)}</div>
                             </div>
                         </div>
                         <button class="text-[11px] font-bold text-purple-500 hover:text-purple-600 px-2 py-1 rounded-lg">
@@ -285,7 +288,7 @@
 
         try {
             // 使用本地文件路径读取
-            const res = await fetch(`/api/plugins/user_backup/download/${filename}`);
+            const res = await fetch(`/api/plugins/user_backup/download/${encodeURIComponent(filename)}`);
             const blob = await res.blob();
 
             // 上传解析
@@ -298,7 +301,7 @@
             });
             const uploadData = await uploadRes.json();
 
-            if (uploadData.status === 'success') {
+            if (uploadRes.ok && (uploadData.status === 'success' || uploadData.success)) {
                 userBackupTempFilename = uploadData.data.temp_filename;
                 userBackupPreviewData = uploadData.data;
                 userBackupAllUsers = uploadData.data.users || [];
@@ -312,8 +315,8 @@
                 const restoreFields = uploadData.data.restore_fields || [];
                 fieldsSelect.innerHTML = restoreFields.map(f => `
                     <label class="flex items-center gap-1.5 cursor-pointer bg-white dark:bg-gray-800/50 rounded-full px-3 py-1.5 border border-gray-100 dark:border-white/5 hover:bg-brand-50 dark:hover:bg-brand-500/10 transition-colors text-[11px]">
-                        <input type="checkbox" data-field="${f.key}" checked class="w-3.5 h-3.5 rounded border-gray-300 text-brand-500 focus:ring-brand-500" onchange="userBackupLoadPreviewDiffList()">
-                        <span class="text-gray-700 dark:text-gray-300">${f.label}</span>
+                        <input type="checkbox" data-field="${escapeHtml(f.key)}" checked class="w-3.5 h-3.5 rounded border-gray-300 text-brand-500 focus:ring-brand-500" onchange="userBackupLoadPreviewDiffList()">
+                        <span class="text-gray-700 dark:text-gray-300">${escapeHtml(f.label)}</span>
                     </label>
                 `).join('');
 
@@ -366,16 +369,17 @@
 
         try {
             // 保存所有配置，保留定时备份设置
+            const pwdVal = document.getElementById('user-backup-webdav-password').value;
             const config = {
                 backup_interval: document.getElementById('user-backup-interval').value,
                 backup_time: document.getElementById('user-backup-time').value,
-                keep_count: parseInt(document.getElementById('user-backup-keep').value) || 5,
+                keep_count: parseInt(document.getElementById('user-backup-keep').value, 10) || 5,
                 webdav_enabled: document.getElementById('user-backup-webdav-enabled').checked,
                 webdav_url: document.getElementById('user-backup-webdav-url').value,
                 webdav_user: document.getElementById('user-backup-webdav-user').value,
-                webdav_password: document.getElementById('user-backup-webdav-password').value,
                 webdav_path: document.getElementById('user-backup-webdav-path').value,
             };
+            if (pwdVal.trim() !== '') config.webdav_password = pwdVal;
 
             const res = await fetch('/api/plugins/user_backup/config', {
                 method: 'POST',
@@ -384,10 +388,11 @@
             });
             const data = await res.json();
 
-            if (data.status === 'success') {
+            if (res.ok && (data.status === 'success' || data.success)) {
                 showToast('success', '保存成功', 'WebDAV 配置已保存');
+                await userBackupLoadConfig();
             } else {
-                showToast('error', '保存失败', data.message || '未知错误');
+                showToast('error', '保存失败', data.message || data.msg || data.error || '未知错误');
             }
         } catch (e) {
             showToast('error', '保存失败', e.message);
@@ -397,38 +402,49 @@
         }
     }
 
+    function userBackupIsAllowedFile(filename) {
+        return /\.(json|csv|xlsx|zip|bak)$/i.test(String(filename || '').trim());
+    }
+
     function userBackupSetupUpload() {
         const dropzone = document.getElementById('user-backup-upload-zone');
         const fileInput = document.getElementById('user-backup-file-input');
 
         if (!dropzone || !fileInput) return;
 
-        dropzone.onclick = () => fileInput.click();
+        dropzone.onclick = () => {
+            const currentInput = document.getElementById('user-backup-file-input');
+            if (currentInput) currentInput.click();
+        };
 
-        dropzone.addEventListener('dragover', (e) => {
-            e.preventDefault();
-            dropzone.classList.add('border-amber-400', 'bg-amber-50/50');
-        });
+        if (dropzone.dataset.uploadBound !== '1') {
+            dropzone.dataset.uploadBound = '1';
+            dropzone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                dropzone.classList.add('border-amber-400', 'bg-amber-50/50');
+            });
 
-        dropzone.addEventListener('dragleave', (e) => {
-            e.preventDefault();
-            dropzone.classList.remove('border-amber-400', 'bg-amber-50/50');
-        });
+            dropzone.addEventListener('dragleave', (e) => {
+                e.preventDefault();
+                dropzone.classList.remove('border-amber-400', 'bg-amber-50/50');
+            });
 
-        dropzone.addEventListener('drop', (e) => {
-            e.preventDefault();
-            dropzone.classList.remove('border-amber-400', 'bg-amber-50/50');
-            const files = e.dataTransfer.files;
-            if (files.length > 0 && files[0].name.endsWith('.xlsx')) {
-                userBackupUploadFile(files[0]);
-            } else {
-                showToast('error', '文件格式错误', '请上传 .xlsx 格式的备份文件');
-            }
-        });
+            dropzone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                dropzone.classList.remove('border-amber-400', 'bg-amber-50/50');
+                const files = e.dataTransfer.files;
+                if (files.length > 0 && userBackupIsAllowedFile(files[0].name)) {
+                    userBackupUploadFile(files[0]);
+                } else {
+                    showToast('error', '文件格式错误', '仅支持 .json / .csv / .xlsx / .zip / .bak 格式的备份文件');
+                }
+            });
+        }
 
         fileInput.onchange = (e) => {
             if (e.target.files.length > 0) {
                 userBackupUploadFile(e.target.files[0]);
+                e.target.value = '';
             }
         };
     }
@@ -467,8 +483,8 @@
                 const restoreFields = data.data.restore_fields || [];
                 fieldsSelect.innerHTML = restoreFields.map(f => `
                     <label class="flex items-center gap-1.5 cursor-pointer bg-white dark:bg-gray-800/50 rounded-full px-3 py-1.5 border border-gray-100 dark:border-white/5 hover:bg-brand-50 dark:hover:bg-brand-500/10 transition-colors text-[11px]">
-                        <input type="checkbox" data-field="${f.key}" checked class="w-3.5 h-3.5 rounded border-gray-300 text-brand-500 focus:ring-brand-500" onchange="userBackupLoadPreviewDiffList()">
-                        <span class="text-gray-700 dark:text-gray-300">${f.label}</span>
+                        <input type="checkbox" data-field="${escapeHtml(f.key)}" checked class="w-3.5 h-3.5 rounded border-gray-300 text-brand-500 focus:ring-brand-500" onchange="userBackupLoadPreviewDiffList()">
+                        <span class="text-gray-700 dark:text-gray-300">${escapeHtml(f.label)}</span>
                     </label>
                 `).join('');
 
@@ -498,10 +514,10 @@
         localZone.classList.remove('hidden');
         webdavZone.classList.add('hidden');
         uploadZone.classList.remove('hidden');
-        uploadZone.innerHTML = `<div class="border-2 border-dashed border-amber-200 dark:border-amber-500/30 rounded-xl p-6 text-center cursor-pointer hover:border-amber-400 transition-colors">
-            <i class="fa-solid fa-cloud-arrow-up text-3xl text-amber-300 mb-2"></i>
-            <p class="text-[12px] text-gray-500">拖拽 Excel 文件到这里，或<span class="text-amber-500 font-bold">点击选择</span></p>
-        </div>`;
+        uploadZone.innerHTML = `<input type="file" id="user-backup-file-input" accept=".json,.csv,.xlsx,.zip,.bak" class="hidden">
+            <i class="fa-solid fa-cloud-arrow-up text-3xl text-amber-300 dark:text-amber-500/50 mb-2"></i>
+            <p class="text-[12px] text-gray-500 dark:text-gray-400">拖拽备份文件（JSON / CSV / XLSX）到这里，或<span class="text-amber-500 font-bold">点击选择</span></p>`;
+        userBackupSetupUpload();
 
         // 重置 Tab 切换
         userBackupSwitchRestoreTab('local');
@@ -527,25 +543,23 @@
         }
 
         usersSelect.innerHTML = filteredUsers.map(u => {
-            const userId = u['用户ID'];
-            const userName = u['用户名'] || userId.substring(0, 8);
+            const userId = String(u['用户ID'] || u.user_id || '');
+            const userName = String(u['用户名'] || u.username || userId.substring(0, 8));
 
-            // 检查是否已删除
             const diffInfo = userBackupAllDiffs.find(d => d.user_id === userId);
             const isDeleted = diffInfo && diffInfo.is_deleted;
             const hasDiff = userBackupDiffUsers.includes(userId) && !isDeleted;
 
-            // 已删除用户显示红色"已删除"标签，有差异显示橙色"差异"标签
             const deletedBadge = isDeleted ? `<span class="text-[8px] px-1 py-0.5 rounded bg-red-100 dark:bg-red-500/20 text-red-600 font-bold ml-1">已删除</span>` : '';
-            const diffBadge = hasDiff ? `<span class="text-[8px] px-1 py-0.5 rounded bg-orange-100 dark:bg-orange-500/20 text-orange-600 font-bold ml-1 cursor-pointer hover:bg-orange-200" onclick="event.stopPropagation();event.preventDefault();userBackupShowDiffDetail('${userId}')">差异</span>` : '';
+            const diffBadge = hasDiff ? `<span data-diff-uid="${escapeHtml(userId)}" class="text-[8px] px-1 py-0.5 rounded bg-orange-100 dark:bg-orange-500/20 text-orange-600 font-bold ml-1 cursor-pointer hover:bg-orange-200" onclick="event.stopPropagation();event.preventDefault();userBackupShowDiffDetail(this.dataset.diffUid)">差异</span>` : '';
 
             const borderClass = isDeleted ? 'border-red-200 dark:border-red-500/30' : (hasDiff ? 'border-orange-200 dark:border-orange-500/30' : '');
 
             return `
                 <div class="flex items-center gap-1.5 bg-white dark:bg-gray-800/50 rounded-lg px-2 py-1 border border-gray-100 dark:border-white/5 hover:bg-gray-50 dark:hover:bg-white/5 transition-colors ${borderClass}">
-                    <label class="flex items-center gap-1.5 cursor-pointer flex-1">
-                        <input type="checkbox" data-user-id="${userId}" ${hasDiff ? 'checked' : ''} class="w-3.5 h-3.5 rounded border-gray-300 text-brand-500 focus:ring-brand-500" onchange="userBackupUpdateSelectedCount()">
-                        <span class="text-[11px] text-gray-700 dark:text-gray-300 truncate flex-1 ${isDeleted ? 'text-red-500' : ''}">${userName}</span>
+                    <label class="flex items-center gap-1.5 cursor-pointer flex-1 min-w-0">
+                        <input type="checkbox" data-user-id="${escapeHtml(userId)}" ${hasDiff ? 'checked' : ''} class="w-3.5 h-3.5 rounded border-gray-300 text-brand-500 focus:ring-brand-500" onchange="userBackupUpdateSelectedCount()">
+                        <span class="text-[11px] text-gray-700 dark:text-gray-300 truncate flex-1 ${isDeleted ? 'text-red-500' : ''}">${escapeHtml(userName)}</span>
                     </label>
                     ${deletedBadge}
                     ${diffBadge}
@@ -746,23 +760,25 @@
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 恢复中...';
 
         try {
+            const normalizedMode = mode === 'increment' ? 'incremental' : mode;
             const res = await fetch('/api/plugins/user_backup/restore', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     filename: userBackupTempFilename,
-                    mode,
+                    mode: normalizedMode,
+                    confirm: true,
                     fields,
                     user_ids: userIds
                 })
             });
             const data = await res.json();
 
-            if (data.status === 'success') {
-                showToast('success', '恢复成功', data.message || `成功恢复 ${data.data.success_count} 个用户`);
+            if (res.ok && (data.status === 'success' || data.success)) {
+                showToast('success', data.dry_run ? '恢复演练完成' : '恢复成功', data.message || `成功恢复 ${data.data?.success_count ?? data.restored ?? 0} 个用户`);
                 userBackupCancelUpload();
             } else {
-                showToast('error', '恢复失败', data.message || '未知错误');
+                showToast('error', '恢复失败', data.message || data.msg || data.error || '未知错误');
             }
         } catch (e) {
             showToast('error', '恢复失败', e.message);
@@ -771,6 +787,19 @@
             btn.innerHTML = originalHtml;
         }
     }
+
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        const diffModal = document.getElementById('user-backup-diff-modal');
+        if (diffModal && !diffModal.classList.contains('hidden')) {
+            closeUserBackupDiffModal();
+            return;
+        }
+        const panelModal = document.getElementById('user-backup-panel-modal');
+        if (panelModal && !panelModal.classList.contains('hidden')) {
+            closeUserBackupPanel();
+        }
+    });
 
     // ==========================================
 

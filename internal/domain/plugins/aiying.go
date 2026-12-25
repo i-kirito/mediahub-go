@@ -445,6 +445,7 @@ func (s *Service) mountAiyingRoutes(r chi.Router) {
 	r.Post("/api/plugins/aiying/import_telethon", s.handleAiyingLogin("import_telethon"))
 	r.Post("/api/plugins/aiying/logout", s.handleAiyingLogin("logout"))
 	r.Post("/api/plugins/aiying/search", s.handleAiyingSearch)
+	r.Post("/api/plugins/aiying/transfer", s.handleAiyingTransfer)
 }
 
 func (s *Service) handleAiyingStatus(w http.ResponseWriter, r *http.Request) {
@@ -573,7 +574,81 @@ func (s *Service) handleAiyingSearch(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []map[string]any{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "data": items, "matched_provider": aiyingID, "total": len(items)})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "success": true, "data": items, "matched_provider": aiyingID, "total": len(items)})
+}
+
+func (s *Service) handleAiyingTransfer(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Slug      string `json:"slug"`
+		TargetCID string `json:"target_cid,omitempty"`
+		MediaType string `json:"media_type,omitempty"`
+		DryRun    *bool  `json:"dry_run,omitempty"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	if err := decodeRequiredJSON(r, &req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", "请求参数格式错误")
+		return
+	}
+	slug := strings.TrimSpace(req.Slug)
+	if !strings.HasPrefix(slug, "aiying:") {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "无效的爱影资源标识")
+		return
+	}
+	candidate, ok := s.AiyingCandidate(slug)
+	if !ok {
+		writeErrorJSON(w, http.StatusNotFound, "candidate_expired", "搜索结果已过期，请重新搜索后再转存")
+		return
+	}
+	if strings.TrimSpace(req.MediaType) != "" && strings.TrimSpace(candidate.Query.MediaType) == "" {
+		candidate.Query.MediaType = strings.TrimSpace(req.MediaType)
+	}
+	targetCID := strings.TrimSpace(req.TargetCID)
+	var result map[string]any
+	var err error
+	if targetCID != "" || req.DryRun != nil {
+		if candidate.Kind == "ed2k" {
+			result, err = s.TransferCloud115Offline(r.Context(), Cloud115OfflineRequest{
+				URL:       candidate.URL,
+				TargetCID: targetCID,
+				MediaType: candidate.Query.MediaType,
+				DryRun:    req.DryRun,
+			})
+		} else {
+			result, err = s.TransferCloud115Link(r.Context(), Cloud115TransferRequest{
+				ShareURL:  candidate.URL,
+				Passcode:  candidate.Password,
+				TargetCID: targetCID,
+				MediaType: candidate.Query.MediaType,
+				DryRun:    req.DryRun,
+			})
+		}
+	} else {
+		result, err = s.TransferAiying(r.Context(), candidate)
+	}
+	if err != nil {
+		if errors.Is(err, resources.ErrTransferNotStarted) || errors.Is(err, ErrDependencyNotConfigured) {
+			writeErrorJSON(w, http.StatusServiceUnavailable, "transfer_unavailable", "115 网盘未启用或未配置默认转存目录，请先在「115 网盘转存」插件中完成配置")
+			return
+		}
+		writeDomainError(w, err)
+		return
+	}
+	isDry, _ := result["dry_run"].(bool)
+	msg := "已提交 115 转存任务"
+	if candidate.Kind == "ed2k" {
+		msg = "已提交 115 离线下载任务"
+	}
+	if isDry {
+		msg += "（Dry-Run 演练预览，未实际写入）"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"success": true,
+		"kind":    candidate.Kind,
+		"dry_run": isDry,
+		"data":    result,
+		"message": msg,
+	})
 }
 
 func (s *Service) loadAiyingQuota(ctx context.Context) error {

@@ -121,6 +121,8 @@ func (s *Service) HHKanStatus(ctx context.Context) map[string]any {
 	effectiveDry := s.dryRun || hhkanDry || s.configBool(ctx, "cloud115", "dry_run", true)
 
 	out := map[string]any{
+		"status":                  "success",
+		"success":                 true,
 		"plugin_id":               "hhkan",
 		"enabled":                 enabled,
 		"configured":              configuredBt,
@@ -341,7 +343,8 @@ func (s *Service) HHKanMagnetByID(ctx context.Context, magnetID string) (map[str
 func (s *Service) hhkanSidecar(ctx context.Context) *hhkan.Client {
 	cfg := s.hhkanConfig(ctx)
 	baseURL, _ := cfg["base_url"].(string)
-	token, _ := cfg["token"].(string)
+	rawToken, _ := cfg["token"].(string)
+	token := s.decryptCloud115Secret(rawToken)
 	return hhkan.NewWithNative(baseURL, token, hhkanTimeout(cfg), s.hhkanNative)
 }
 

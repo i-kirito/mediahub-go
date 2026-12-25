@@ -3,27 +3,49 @@
   #tgm-log-modal { z-index: 242 !important; }
   #tgm-panel-modal .tgm-tab-active { background: rgba(20,184,166,.12); color: #0d9488; }
   .dark #tgm-panel-modal .tgm-tab-active { background: rgba(45,212,191,.14); color: #5eead4; }
+  #tgm-panel-modal .tgm-header-meta { flex-basis: 10rem; }
+  #tgm-panel-modal .tgm-scan-btn { padding-left: 0.75rem; padding-right: 0.75rem; }
+  .dark #tgm-panel-modal .tgm-scan-btn:hover { background: rgba(20, 184, 166, 0.22); }
+  #tgm-panel-modal .tgm-icon-btn:hover { background: rgba(20, 184, 166, 0.1); color: #14b8a6; }
+  #tgm-panel-modal .tgm-input-box { min-width: 220px; }
+  #tgm-panel-modal .tgm-input-box:focus-within { border-color: rgba(45, 212, 191, 0.7); }
+  #tgm-panel-modal input::placeholder { color: #9ca3af; }
+  #tgm-panel-modal .tgm-table-channels { min-width: 640px; }
+  #tgm-panel-modal .tgm-table-records { min-width: 760px; }
+  #tgm-panel-modal .tgm-col-title { min-width: 220px; }
+  #tgm-panel-modal .tgm-col-reason { max-width: 260px; }
+  #tgm-panel-modal .tgm-row-top { vertical-align: top; }
+  #tgm-panel-modal .tgm-time-col { width: 76px; }
+  #tgm-panel-modal .tgm-summary-card:hover { border-color: rgba(45, 212, 191, 0.55); }
+  #tgm-panel-modal .tgm-scan-row:hover { background: rgba(20, 184, 166, 0.08); }
+  #tgm-panel-modal .tgm-btn-soft-teal:hover { border-color: #2dd4bf; color: #0d9488; background: rgba(20, 184, 166, 0.08); }
+  .dark #tgm-panel-modal .tgm-btn-soft-teal:hover { color: #5eead4; background: rgba(20, 184, 166, 0.16); }
+  #tgm-panel-modal .tgm-btn-rose { background: rgba(255, 241, 242, 0.8); }
+  .dark #tgm-panel-modal .tgm-btn-rose { background: rgba(244, 63, 94, 0.12); }
+  #tgm-panel-modal .tgm-link:hover { color: #0d9488; }
+  .dark #tgm-panel-modal .tgm-link:hover { color: #2dd4bf; }
+  #tgm-log-modal .tgm-log-card { max-height: 86vh; }
 </style>
 <div id="tgm-panel-modal" data-app-modal role="dialog" aria-modal="true"
-     class="fixed inset-0 z-[232] hidden items-center justify-center p-2 sm:p-4 bg-black/50 backdrop-blur-sm"
+     class="fixed inset-0 hidden items-center justify-center p-2 sm:p-4 bg-black/50 backdrop-blur-sm"
      onclick="if(event.target===this) closeTgChannelMonitorPanel()">
   <div class="relative bg-white dark:bg-[#1C1C1E] w-full max-w-6xl max-h-[92vh] rounded-2xl shadow-2xl border border-gray-100 dark:border-white/10 flex flex-col overflow-hidden">
     <div class="px-4 sm:px-6 py-3.5 border-b border-gray-100 dark:border-white/5 flex flex-wrap items-center gap-3 bg-gray-50/80 dark:bg-black/20 shrink-0">
       <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 to-blue-600 flex items-center justify-center shadow-md shrink-0" style="background:linear-gradient(135deg,#14b8a6,#0284c7)">
         <i class="fa-solid fa-satellite-dish text-white text-[13px]"></i>
       </div>
-      <div class="min-w-0 flex-1 basis-40">
+      <div class="min-w-0 flex-1 tgm-header-meta">
         <h3 class="text-[16px] font-black text-gray-800 dark:text-gray-100 truncate">TG 频道监控补缺</h3>
         <p class="text-[10px] text-gray-400 truncate">公开频道 · TMDB 精准匹配 · 115 直转 / 夸克兜底</p>
       </div>
       <div id="tgm-status-pills" class="hidden md:flex flex-wrap items-center gap-2 min-w-0"></div>
       <div class="flex items-center gap-1.5 ml-auto shrink-0">
-        <button onclick="tgmScan()" id="tgm-scan-btn" class="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-2.5 sm:px-3 h-9 text-[11px] font-black text-teal-700 hover:bg-teal-100 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-300 dark:hover:bg-teal-500/20">
+        <button type="button" onclick="tgmScan()" id="tgm-scan-btn" class="tgm-scan-btn inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 h-9 text-[11px] font-black text-teal-700 hover:bg-teal-100 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-300 transition-colors">
           <i class="fa-solid fa-satellite-dish"></i><span>立即巡检</span>
         </button>
-        <button onclick="tgmOpenLogs()" class="w-9 h-9 rounded-xl text-gray-400 hover:text-teal-500 hover:bg-teal-50 dark:hover:bg-teal-500/10" title="日志"><i class="fa-solid fa-file-lines"></i></button>
-        <button onclick="tgmReload()" class="w-9 h-9 rounded-xl text-gray-400 hover:text-teal-500 hover:bg-teal-50 dark:hover:bg-teal-500/10" title="刷新"><i class="fa-solid fa-rotate"></i></button>
-        <button onclick="closeTgChannelMonitorPanel()" class="w-9 h-9 rounded-xl bg-gray-200/70 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
+        <button type="button" onclick="tgmOpenLogs()" class="tgm-icon-btn w-9 h-9 rounded-xl text-gray-400 transition-colors" title="日志"><i class="fa-solid fa-file-lines"></i></button>
+        <button type="button" onclick="tgmReload()" class="tgm-icon-btn w-9 h-9 rounded-xl text-gray-400 transition-colors" title="刷新"><i class="fa-solid fa-rotate"></i></button>
+        <button type="button" onclick="closeTgChannelMonitorPanel()" class="w-9 h-9 rounded-xl bg-gray-200/70 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-white transition-colors" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
       </div>
     </div>
 
@@ -87,9 +109,9 @@
       <section id="tgm-tab-channels" class="hidden space-y-3">
         <div class="rounded-2xl border border-gray-200/80 dark:border-white/5 bg-white dark:bg-[#1C1C1E] p-3.5 space-y-2">
           <div class="flex flex-wrap items-center gap-2">
-            <label class="flex items-center gap-2 flex-1 min-w-[220px] rounded-xl bg-gray-100 dark:bg-black/30 border border-gray-200/80 dark:border-white/10 focus-within:border-teal-400/70 px-3 h-9 transition">
+            <label class="tgm-input-box flex items-center gap-2 flex-1 rounded-xl bg-gray-100 dark:bg-black/30 border border-gray-200/80 dark:border-white/10 px-3 h-9 transition">
               <i class="fa-brands fa-telegram text-teal-500 text-[13px] shrink-0"></i>
-              <input id="tgm-add-channel-input" type="text" onkeydown="if(event.key==='Enter'){event.preventDefault();tgmAddChannel();}" placeholder="输入公开频道号，如 @Lsp115 或 https://t.me/QukanMovie（支持空格/逗号批量添加）" class="w-full min-w-0 bg-transparent border-0 outline-none focus:outline-none text-[11px] font-bold text-gray-700 dark:text-gray-200 placeholder:text-gray-400" style="padding:0;box-shadow:none;" />
+              <input id="tgm-add-channel-input" type="text" onkeydown="if(event.key==='Enter'){event.preventDefault();tgmAddChannel();}" placeholder="输入公开频道号，如 @Lsp115 或 https://t.me/QukanMovie（支持空格/逗号批量添加）" class="w-full min-w-0 bg-transparent border-0 outline-none focus:outline-none text-[11px] font-bold text-gray-700 dark:text-gray-200" style="padding:0;box-shadow:none;" />
             </label>
             <button type="button" id="tgm-add-channel-btn" onclick="tgmAddChannel()" class="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white px-3.5 py-2 text-[11px] font-black shadow-sm transition shrink-0">
               <i class="fa-solid fa-plus"></i><span>添加频道</span>
@@ -98,7 +120,7 @@
           <p class="text-[10px] text-gray-400">仅支持 Telegram 公开频道（不支持私密邀请链接）；新增频道首次巡检仅建立游标，不会回溯历史消息。增减后自动生效。</p>
         </div>
         <div class="rounded-2xl border border-gray-200/80 dark:border-white/5 bg-white dark:bg-[#1C1C1E] overflow-x-auto">
-          <table class="w-full min-w-[640px] text-[11px]">
+          <table class="w-full tgm-table-channels text-[11px]">
             <thead class="bg-gray-50 dark:bg-black/40 text-gray-400">
               <tr><th class="text-left p-3">频道</th><th class="text-left p-3">游标</th><th class="text-left p-3">最近巡检</th><th class="text-left p-3">状态</th><th class="text-left p-3">累计</th><th class="text-right p-3">操作</th></tr>
             </thead>
@@ -113,11 +135,11 @@
             <span class="text-[10px] font-black text-gray-400 shrink-0">频道</span>
             <div id="tgm-rec-channel-pills" class="flex flex-wrap items-center gap-1.5"></div>
             <div class="ml-auto flex flex-wrap items-center gap-1.5">
-              <label class="inline-flex items-center gap-1.5 rounded-lg bg-gray-100 dark:bg-black/30 border border-gray-200/80 dark:border-white/10 focus-within:border-teal-400/70 px-2.5 h-7 w-44 sm:w-52 transition">
+              <label class="tgm-input-box inline-flex items-center gap-1.5 rounded-lg bg-gray-100 dark:bg-black/30 border border-gray-200/80 dark:border-white/10 px-2.5 h-7 w-44 sm:w-52 transition" style="min-width:11rem;">
                 <i class="fa-solid fa-magnifying-glass text-[10px] text-gray-400 shrink-0"></i>
-                <input id="tgm-search-input" type="text" oninput="tgmSearchChange(this.value)" placeholder="搜片名 / TMDB / #帖号" class="w-full min-w-0 bg-transparent border-0 outline-none focus:outline-none text-[11px] font-bold text-gray-700 dark:text-gray-200 placeholder:text-gray-400" style="padding:0;box-shadow:none;" />
+                <input id="tgm-search-input" type="text" oninput="tgmSearchChange(this.value)" placeholder="搜片名 / TMDB / #帖号" class="w-full min-w-0 bg-transparent border-0 outline-none focus:outline-none text-[11px] font-bold text-gray-700 dark:text-gray-200" style="padding:0;box-shadow:none;" />
               </label>
-              <button type="button" id="tgm-sort-btn" onclick="tgmToggleSort()" class="inline-flex items-center gap-1 rounded-lg border border-teal-200 dark:border-teal-500/30 bg-teal-50 dark:bg-teal-500/10 px-2.5 py-1 text-[11px] font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-500/20">
+              <button type="button" id="tgm-sort-btn" onclick="tgmToggleSort()" class="tgm-btn-soft-teal inline-flex items-center gap-1 rounded-lg border border-teal-200 dark:border-teal-500/30 bg-teal-50 dark:bg-teal-500/10 px-2.5 py-1 text-[11px] font-bold text-teal-700 dark:text-teal-300">
                 <i class="fa-solid fa-arrow-down-wide-short"></i><span>最新优先</span>
               </button>
               <button type="button" id="tgm-reset-btn" onclick="tgmResetFilters()" class="hidden rounded-lg bg-gray-100 dark:bg-white/5 px-2 py-1 text-[11px] font-bold text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200">重置</button>
@@ -129,21 +151,22 @@
           </div>
         </div>
         <div class="rounded-2xl border border-gray-200/80 dark:border-white/5 bg-white dark:bg-[#1C1C1E] overflow-x-auto">
-          <table class="w-full min-w-[760px] text-[11px]">
+          <table class="w-full tgm-table-records text-[11px]">
             <thead class="bg-gray-50 dark:bg-black/40 text-gray-400">
               <tr><th class="text-left p-3">消息</th><th class="text-left p-3">标题 / 目标</th><th class="text-center p-3">状态</th><th class="text-left p-3">原因</th><th class="text-right p-3">操作</th></tr>
             </thead>
             <tbody id="tgm-records-body"></tbody>
           </table>
         </div>
+        <div id="tgm-records-pagination" class="hidden flex items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400 px-1"></div>
         <p class="text-[10px] text-gray-400">单条重试仅在「自动入库总开关」开启后可用；转存结果未确认的记录禁止重试。</p>
       </section>
     </div>
   </div>
 
-  <div id="tgm-log-modal" class="fixed inset-0 z-[242] hidden items-center justify-center p-3 bg-black/60 backdrop-blur-sm"
+  <div id="tgm-log-modal" class="fixed inset-0 hidden items-center justify-center p-3 bg-black/60 backdrop-blur-sm"
        onclick="if(event.target===this) tgmCloseLogs()">
-    <div class="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl bg-white dark:bg-[#1C1C1E] border border-gray-100 dark:border-white/10 shadow-2xl overflow-hidden">
+    <div class="tgm-log-card w-full max-w-3xl flex flex-col rounded-2xl bg-white dark:bg-[#1C1C1E] border border-gray-100 dark:border-white/10 shadow-2xl overflow-hidden">
       <div class="flex items-center gap-2 px-4 py-3 border-b border-gray-100 dark:border-white/5 shrink-0">
         <i class="fa-solid fa-file-lines text-teal-500"></i>
         <h4 class="text-[14px] font-black text-gray-800 dark:text-gray-100">监控日志</h4>
