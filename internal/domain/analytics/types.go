@@ -343,6 +343,7 @@ type TopMoviesResponse struct {
 	Items       []TopItemStat        `json:"items"`
 	Cached      bool                 `json:"cached"`
 	GeneratedAt string               `json:"generated_at"`
+	skipCache   bool
 }
 
 // LegacyTopMovieItem matches one row of the legacy content-ranking payload.
@@ -368,6 +369,7 @@ type TopItemsFilter struct {
 	ItemTypes    []string
 	ExcludeTypes []string
 	SortByTime   bool
+	ExcludeR18   bool
 	Limit        int
 	Days         int // legacy rolling-window fallback when no provider supports filters
 }
@@ -376,6 +378,13 @@ type TopItemsFilter struct {
 // content-ranking filters. Services without it degrade to the days-based path.
 type FilteredTopItemsProvider interface {
 	GetTopItemsFiltered(ctx context.Context, f TopItemsFilter) ([]TopItemStat, error)
+}
+
+// AdultItemFilter classifies candidate ranking items as adult/R18 content in bulk.
+// Returned map keys are candidate ItemIDs mapped to true when an item belongs to
+// an R18 media library or matches adult metadata rules.
+type AdultItemFilter interface {
+	FilterAdultItems(ctx context.Context, items []TopItemStat) (map[string]bool, error)
 }
 
 // TopUserStat represents a ranked Emby user by playback activity.

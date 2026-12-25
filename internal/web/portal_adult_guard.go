@@ -106,12 +106,55 @@ func isAdultGenre(genre string) bool {
 	return ok
 }
 
+func normalizeAdultDirPath(p string) string {
+	s := strings.TrimSpace(p)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	for strings.Contains(s, "//") {
+		s = strings.ReplaceAll(s, "//", "/")
+	}
+	s = strings.TrimRight(s, "/")
+	s = strings.ToLower(s)
+	if s == "" || s == "/" {
+		return ""
+	}
+	// Guard against bare Windows drive roots such as "c:".
+	if len(s) == 2 && s[1] == ':' && s[0] >= 'a' && s[0] <= 'z' {
+		return ""
+	}
+	return s
+}
+
+func hasAdultDirPrefix(itemPath string, adultDirs []string) bool {
+	if len(adultDirs) == 0 {
+		return false
+	}
+	norm := normalizeAdultDirPath(itemPath)
+	if norm == "" {
+		return false
+	}
+	for _, dir := range adultDirs {
+		if dir == "" {
+			continue
+		}
+		if norm == dir || strings.HasPrefix(norm, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func isAdultVirtualFolder(vf emby.VirtualFolder) bool {
 	if vf.IsAdult {
 		return true
 	}
 	name := strings.ToLower(strings.TrimSpace(vf.Name))
 	if _, ok := adultLibraryNames[name]; ok {
+		return true
+	}
+	if isAdultGenre(name) || isAdultRating(name) {
 		return true
 	}
 	if isAdultTitleOrCode(vf.Name) {
@@ -135,18 +178,47 @@ func isAdultEmbyItem(it emby.MediaItem, adultParentIDs map[string]struct{}) bool
 	if isAdultPath(it.Path) {
 		return true
 	}
-	if pid := strings.ToLower(strings.TrimSpace(it.ParentID)); pid != "" && len(adultParentIDs) > 0 {
-		if _, ok := adultParentIDs[pid]; ok {
+	for _, ms := range it.MediaSources {
+		if isAdultPath(ms.Path) {
 			return true
 		}
 	}
+	if len(adultParentIDs) > 0 {
+		for _, candidate := range []string{it.ParentID, it.LibraryID, it.SeriesID, it.SeasonID} {
+			if pid := strings.ToLower(strings.TrimSpace(candidate)); pid != "" {
+				if _, ok := adultParentIDs[pid]; ok {
+					return true
+				}
+			}
+		}
+	}
 	for _, g := range it.Genres {
-		if isAdultGenre(g) {
+		if isAdultGenre(g) || isAdultRating(g) {
+			return true
+		}
+	}
+	for _, tag := range it.Tags {
+		if isAdultGenre(tag) || isAdultRating(tag) {
 			return true
 		}
 	}
 	if isAdultTitleOrCode(it.Name) || isAdultTitleOrCode(it.SeriesName) || isAdultTitleOrCode(it.OriginalTitle) {
 		return true
+	}
+	return false
+}
+
+func isAdultEmbyItemWithLocations(it emby.MediaItem, adultParentIDs map[string]struct{}, adultLocations []string) bool {
+	if isAdultEmbyItem(it, adultParentIDs) {
+		return true
+	}
+	if hasAdultDirPrefix(it.Path, adultLocations) {
+		return true
+	}
+	for _, ms := range it.MediaSources {
+		if hasAdultDirPrefix(ms.Path, adultLocations) {
+			return true
+		}
 	}
 	return false
 }

@@ -50,9 +50,11 @@ func (c *ttlCache) GetOrLoad(ctx context.Context, key string, forceRefresh bool,
 	return c.GetOrLoadDynamic(ctx, key, forceRefresh, nil, loader)
 }
 
-// GetOrLoadDynamic is GetOrLoad with a per-result TTL override. When ttlFor returns
-// a positive duration, it replaces the cache default for that stored value (used to
-// avoid caching degraded snapshots for the full TTL).
+// GetOrLoadDynamic is GetOrLoad with a per-result TTL override:
+//   - ttlFor returning a positive duration replaces the cache default TTL;
+//   - ttlFor returning 0 uses the cache default TTL;
+//   - ttlFor returning a negative duration skips storing the value in the cache
+//     (used to avoid caching degraded snapshots while still serving them).
 func (c *ttlCache) GetOrLoadDynamic(ctx context.Context, key string, forceRefresh bool, ttlFor func(any) time.Duration, loader func(context.Context) (any, error)) (any, bool, error) {
 	now := c.now()
 
@@ -91,14 +93,20 @@ func (c *ttlCache) GetOrLoadDynamic(ctx context.Context, key string, forceRefres
 	call.err = err
 	if err == nil {
 		ttl := c.ttl
+		store := true
 		if ttlFor != nil {
-			if custom := ttlFor(val); custom > 0 {
+			custom := ttlFor(val)
+			if custom < 0 {
+				store = false
+			} else if custom > 0 {
 				ttl = custom
 			}
 		}
-		c.entries[key] = cacheEntry{
-			value:     val,
-			expiresAt: c.now().Add(ttl),
+		if store {
+			c.entries[key] = cacheEntry{
+				value:     val,
+				expiresAt: c.now().Add(ttl),
+			}
 		}
 	}
 	delete(c.inflight, key)

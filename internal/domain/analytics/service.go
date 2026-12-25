@@ -126,6 +126,15 @@ func WithItemLinkBuilder(b ItemLinkBuilder) Option {
 	}
 }
 
+// WithAdultItemFilter injects a bulk adult/R18 classifier for content rankings.
+// When omitted, Service automatically detects AdultItemFilter on the configured
+// EmbyProvider or PlaybackReader, and always falls back to IsAdultTitleOrCode.
+func WithAdultItemFilter(f AdultItemFilter) Option {
+	return func(s *Service) {
+		s.adultFilter = f
+	}
+}
+
 // Service implements dashboard overview aggregation, playback insights,
 // layout persistence, and singleflight-protected TTL caching.
 type Service struct {
@@ -143,6 +152,9 @@ type Service struct {
 	userIDResolver    func(*http.Request) string
 	principalResolver func(*http.Request) (string, bool)
 	itemLinker        ItemLinkBuilder
+
+	adultFilterMu sync.RWMutex
+	adultFilter   AdultItemFilter
 
 	initMu          sync.RWMutex
 	initPayload     *DashboardInitPayload
@@ -177,6 +189,35 @@ func NewService(opts ...Option) *Service {
 	s.startedAt = s.now()
 	s.cache = newTTLCache(s.cacheTTL, s.now)
 	return s
+}
+
+// SetAdultItemFilter attaches or replaces the bulk adult/R18 item filter at runtime.
+func (s *Service) SetAdultItemFilter(f AdultItemFilter) {
+	if s == nil {
+		return
+	}
+	s.adultFilterMu.Lock()
+	s.adultFilter = f
+	s.adultFilterMu.Unlock()
+}
+
+func (s *Service) resolveAdultItemFilter() AdultItemFilter {
+	if s == nil {
+		return nil
+	}
+	s.adultFilterMu.RLock()
+	explicit := s.adultFilter
+	s.adultFilterMu.RUnlock()
+	if explicit != nil {
+		return explicit
+	}
+	if af, ok := s.emby.(AdultItemFilter); ok && af != nil {
+		return af
+	}
+	if af, ok := s.playback.(AdultItemFilter); ok && af != nil {
+		return af
+	}
+	return nil
 }
 
 // cachedRecentlyAdded shares one Emby recently-added query across dashboard widgets.
@@ -622,18 +663,35 @@ func (s *Service) GetTopMoviesFiltered(ctx context.Context, f TopItemsFilter, fo
 	if f.SortByTime {
 		sortBy = "time"
 	}
+	excludeR18Flag := "0"
+	if f.ExcludeR18 {
+		excludeR18Flag = "1"
+	}
 	excludeCSV := strings.Join(f.ExcludeTypes, ",")
-	key := fmt.Sprintf("top_movies_filtered:%s:%s:%s:%s:%s:%s:%d:%s",
+	key := fmt.Sprintf("top_movies_filtered:%s:%s:%s:%s:%s:%s:%d:%s:r18=%s",
 		f.UserID, strings.Join(f.ItemTypes, ","), excludeCSV, sortBy,
-		f.Start.UTC().Format(time.RFC3339), f.End.UTC().Format(time.RFC3339), f.Limit, strconv.Itoa(f.Days))
-	raw, hit, err := s.cache.GetOrLoad(ctx, key, forceRefresh, func(loadCtx context.Context) (any, error) {
+		f.Start.UTC().Format(time.RFC3339), f.End.UTC().Format(time.RFC3339), f.Limit, strconv.Itoa(f.Days), excludeR18Flag)
+	raw, hit, err := s.cache.GetOrLoadDynamic(ctx, key, forceRefresh, func(v any) time.Duration {
+		if r, ok := v.(TopMoviesResponse); ok && r.skipCache {
+			return -1
+		}
+		return 0
+	}, func(loadCtx context.Context) (any, error) {
 		items := []TopItemStat{}
+		fetchLimit := f.Limit
+		if f.ExcludeR18 {
+			fetchLimit = max(f.Limit, clampInt(f.Limit*4, 200, 100, 500))
+		}
 		if provider, ok := s.playback.(FilteredTopItemsProvider); ok && provider != nil {
-			res, err := provider.GetTopItemsFiltered(loadCtx, f)
+			providerFilter := f
+			providerFilter.Limit = fetchLimit
+			res, err := provider.GetTopItemsFiltered(loadCtx, providerFilter)
 			if err != nil {
 				return nil, err
 			}
-			items = res
+			if res != nil {
+				items = res
+			}
 		} else if s.playback != nil {
 			// Degraded path: rolling window only.
 			days := f.Days
@@ -641,7 +699,8 @@ func (s *Service) GetTopMoviesFiltered(ctx context.Context, f TopItemsFilter, fo
 				days = 30
 			}
 			days = clampInt(days, 30, 1, maxTrendDays)
-			res, err := s.playback.GetTopMovies(loadCtx, days, f.Limit*4)
+			degradedFetch := max(f.Limit*4, fetchLimit)
+			res, err := s.playback.GetTopMovies(loadCtx, days, degradedFetch)
 			if err != nil {
 				return nil, err
 			}
@@ -654,9 +713,15 @@ func (s *Service) GetTopMoviesFiltered(ctx context.Context, f TopItemsFilter, fo
 					return items[i].PlayCount > items[j].PlayCount
 				})
 			}
-			if len(items) > f.Limit {
-				items = items[:f.Limit]
-			}
+		}
+		degraded := false
+		if f.ExcludeR18 {
+			items, degraded = s.excludeAdultTopItems(loadCtx, items)
+		}
+		if items == nil {
+			items = []TopItemStat{}
+		} else if len(items) > f.Limit {
+			items = items[:f.Limit]
 		}
 		for i := range items {
 			if items[i].DurationHours == 0 && items[i].DurationSeconds > 0 {
@@ -669,6 +734,7 @@ func (s *Service) GetTopMoviesFiltered(ctx context.Context, f TopItemsFilter, fo
 			Days:        f.Days,
 			Items:       items,
 			GeneratedAt: s.now().UTC().Format(time.RFC3339),
+			skipCache:   degraded,
 		}, nil
 	})
 	if err != nil {
@@ -677,6 +743,35 @@ func (s *Service) GetTopMoviesFiltered(ctx context.Context, f TopItemsFilter, fo
 	resp := raw.(TopMoviesResponse)
 	resp.Cached = hit
 	return resp, nil
+}
+
+func (s *Service) excludeAdultTopItems(ctx context.Context, items []TopItemStat) ([]TopItemStat, bool) {
+	if len(items) == 0 {
+		return []TopItemStat{}, false
+	}
+	var blocked map[string]bool
+	degraded := false
+	if af := s.resolveAdultItemFilter(); af != nil {
+		res, err := af.FilterAdultItems(ctx, items)
+		if len(res) > 0 {
+			blocked = res
+		}
+		if err != nil {
+			degraded = true
+		}
+	}
+	out := make([]TopItemStat, 0, len(items))
+	for _, it := range items {
+		id := strings.TrimSpace(it.ItemID)
+		if id != "" && (blocked[id] || blocked[it.ItemID]) {
+			continue
+		}
+		if IsAdultTitleOrCode(it.ItemName) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, degraded
 }
 
 // filterTopItemsDegraded applies the category/exclusion filters in Go for
@@ -1334,16 +1429,32 @@ func (s *Service) handleTopMovies(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	period := strings.TrimSpace(q.Get("period"))
 	force := parseRefreshParam(r)
+	excludeR18 := parseBoolQueryParam(q.Get("exclude_r18"))
 
 	// Content-ranking contract (templates/content.html): user_id, category,
 	// period (today/week/month/quarter/year[/all] and previous_* variants),
-	// sort_by (count|time) and exclude_types (CSV of Emby item types).
-	if period != "" {
-		f := TopItemsFilter{Limit: contentRankingLimit}
-		if start, end, days, ok := resolveRankingPeriod(period, s.now()); ok {
-			f.Start, f.End, f.Days = start, end, days
+	// sort_by (count|time), exclude_types (CSV of Emby item types), and exclude_r18.
+	if period != "" || excludeR18 {
+		defaultLim := contentRankingLimit
+		if period == "" {
+			defaultLim = defaultRankingLimit
+		}
+		f := TopItemsFilter{
+			Limit:      defaultLim,
+			ExcludeR18: excludeR18,
+		}
+		if period != "" {
+			if start, end, days, ok := resolveRankingPeriod(period, s.now()); ok {
+				f.Start, f.End, f.Days = start, end, days
+			} else {
+				f.Days = parseIntParam(r, "days", 30)
+			}
+		} else if strings.TrimSpace(q.Get("days")) != "" {
+			d := clampInt(parseIntParam(r, "days", 30), 30, 1, maxTrendDays)
+			f.Days = d
+			f.Start = s.now().UTC().AddDate(0, 0, -d)
 		} else {
-			f.Days = parseIntParam(r, "days", 30)
+			f.Days = 30
 		}
 		if uid := strings.TrimSpace(q.Get("user_id")); uid != "" && !strings.EqualFold(uid, "all") {
 			f.UserID = uid
@@ -1367,7 +1478,9 @@ func (s *Service) handleTopMovies(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error()})
 			return
 		}
-		resp.Period = period
+		if period != "" {
+			resp.Period = period
+		}
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -1683,8 +1796,16 @@ func normalizePlaybackTotals(t PlaybackTotals) PlaybackTotals {
 }
 
 func parseRefreshParam(r *http.Request) bool {
-	v := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("refresh")))
-	return v == "1" || v == "true" || v == "yes"
+	return parseBoolQueryParam(r.URL.Query().Get("refresh"))
+}
+
+func parseBoolQueryParam(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseIntParam(r *http.Request, name string, fallback int) int {
