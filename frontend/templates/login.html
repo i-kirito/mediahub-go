@@ -100,8 +100,8 @@
                                     <i class="fa-solid fa-server"></i>
                                 </div>
                                 <div class="text-left">
-                                    <div class="text-[13px] font-semibold text-gray-900 dark:text-white">Emby 账号</div>
-                                    <div class="text-[11px] text-gray-500 dark:text-gray-400">使用 Emby 管理员账号登录</div>
+                                    <div id="select-auth-emby-title" class="text-[13px] font-semibold text-gray-900 dark:text-white">Emby 账号</div>
+                                    <div id="select-auth-emby-desc" class="text-[11px] text-gray-500 dark:text-gray-400">使用 Emby 管理员账号登录</div>
                                 </div>
                             </button>
                             <button type="button" id="select-auth-local" class="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-50 dark:hover:bg-white/5 transition-colors">
@@ -177,19 +177,53 @@
     </script>
 
     <script>
-        // 认证类型
+        // 认证类型与媒体服务器展示标签
         let currentAuthType = 'emby';
+        let currentServerLabel = 'Emby';
+
+        function normalizeServerLabel(raw) {
+            const v = String(raw || '').trim().toLowerCase();
+            if (v === 'fbz' || v === 'fzb') return 'FBZ';
+            if (v === 'jellyfin') return 'Jellyfin';
+            return 'Emby';
+        }
+
+        function applyServerLabel(rawLabel) {
+            currentServerLabel = normalizeServerLabel(rawLabel);
+            const embyOptionTitle = document.getElementById('select-auth-emby-title');
+            const embyOptionDesc = document.getElementById('select-auth-emby-desc');
+            if (embyOptionTitle) embyOptionTitle.textContent = `${currentServerLabel} 账号`;
+            if (embyOptionDesc) embyOptionDesc.textContent = `使用 ${currentServerLabel} 管理员账号登录`;
+
+            if (currentAuthType === 'emby') {
+                const label = document.getElementById('auth-type-label');
+                if (label) label.textContent = `${currentServerLabel} 账号`;
+                const usernameInput = document.getElementById('username');
+                if (usernameInput) usernameInput.placeholder = '请输入管理员账号';
+            }
+        }
+
+        function closeAuthDropdown() {
+            const dropdown = document.getElementById('auth-dropdown');
+            const arrow = document.getElementById('auth-dropdown-arrow');
+            if (!dropdown || !arrow) return;
+            dropdown.classList.add('opacity-0', 'scale-95', 'pointer-events-none');
+            dropdown.classList.remove('opacity-100', 'scale-100');
+            arrow.classList.remove('rotate-180');
+        }
         
-        // 页面加载时检查是否启用本地认证
+        // 页面加载时检查是否启用本地认证并同步媒体服务器标签
         async function checkAuthSettings() {
             try {
                 const res = await fetch('/api/auth/settings');
                 const data = await res.json();
                 if (data.status === 'success') {
                     const authContainer = document.getElementById('auth-type-container');
-                    const d = data.data;
+                    const d = data.data || {};
+                    const serverLabel = data?.data?.server_label || data?.server_label || 'Emby';
+                    applyServerLabel(serverLabel);
                     
-                    // 如果禁用了 Emby 登录，强制使用本地账号并隐藏选择器
+                    // 如果禁用了媒体服务器登录，强制使用本地账号并隐藏选择器
                     if (d.disable_emby_auth) {
                         selectAuthType('local');
                         authContainer.classList.add('hidden');
@@ -200,7 +234,7 @@
                     if (d.enable_local_auth && d.has_local_admin) {
                         authContainer.classList.remove('hidden');
                         
-                        // 如果 Emby 未配置，自动切换到本地账号并隐藏选择器
+                        // 如果媒体服务器未配置，自动切换到本地账号并隐藏选择器
                         if (!d.emby_configured) {
                             selectAuthType('local');
                             authContainer.classList.add('hidden');
@@ -218,9 +252,7 @@
             const isOpen = !dropdown.classList.contains('pointer-events-none');
             
             if (isOpen) {
-                dropdown.classList.add('opacity-0', 'scale-95', 'pointer-events-none');
-                dropdown.classList.remove('opacity-100', 'scale-100');
-                arrow.classList.remove('rotate-180');
+                closeAuthDropdown();
             } else {
                 dropdown.classList.remove('opacity-0', 'scale-95', 'pointer-events-none');
                 dropdown.classList.add('opacity-100', 'scale-100');
@@ -235,29 +267,25 @@
             const usernameInput = document.getElementById('username');
             
             if (type === 'emby') {
-                label.textContent = 'Emby 账号';
+                label.textContent = `${currentServerLabel} 账号`;
                 icon.className = 'w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-purple-500 flex items-center justify-center text-white text-xs';
                 icon.innerHTML = '<i class="fa-solid fa-server"></i>';
-                usernameInput.placeholder = '请输入 Emby 管理员账号';
+                usernameInput.placeholder = '请输入管理员账号';
             } else {
                 label.textContent = '本地账号';
                 icon.className = 'w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-500 flex items-center justify-center text-white text-xs';
                 icon.innerHTML = '<i class="fa-solid fa-user-shield"></i>';
-                usernameInput.placeholder = '请输入本地管理员账号';
+                usernameInput.placeholder = '请输入管理员账号';
             }
             
-            toggleAuthDropdown();
+            closeAuthDropdown();
         }
         
         // 点击外部关闭下拉菜单
         document.addEventListener('click', (e) => {
             const container = document.getElementById('auth-type-container');
             if (container && !container.contains(e.target)) {
-                const dropdown = document.getElementById('auth-dropdown');
-                const arrow = document.getElementById('auth-dropdown-arrow');
-                dropdown.classList.add('opacity-0', 'scale-95', 'pointer-events-none');
-                dropdown.classList.remove('opacity-100', 'scale-100');
-                arrow.classList.remove('rotate-180');
+                closeAuthDropdown();
             }
         });
 
@@ -335,9 +363,12 @@
                         totp_code: totpCode
                     })
                 });
-                const json = await res.json();
+                let json = {};
+                try {
+                    json = await res.json();
+                } catch (_) {}
 
-                if(json.status === 'success') {
+                if (res.ok && json.status === 'success') {
                     btnText.innerText = "登录成功";
                     btnIcon.className = "fa-solid fa-check text-[14px]";
                     btn.classList.replace('bg-brand-600', 'bg-emerald-500');
@@ -350,7 +381,7 @@
                     window.location.replace('/');
                 } else {
                     // 如果需要 TOTP 验证码，显示输入框
-                    if (json.message === '需要验证器验证码') {
+                    if (json.totp_required || json.message === '需要验证器验证码') {
                         btnText.innerText = "登录大盘";
                         btnIcon.className = "fa-solid fa-arrow-right-to-bracket text-[14px] opacity-80";
                         btn.disabled = false;
@@ -360,7 +391,7 @@
                         document.getElementById('totp_code').focus();
                         return;  // 不显示错误提示，等待用户输入验证码
                     }
-                    throw new Error(json.message);
+                    throw new Error(json.message || json.msg || json.error || '登录失败');
                 }
             } catch (err) {
                 btnText.innerText = "登录大盘";
