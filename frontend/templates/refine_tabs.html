@@ -1,5 +1,17 @@
 {# Unified MediaHub Bento action buttons for Refine pages (paired with requests-admin.css) #}
-<div class="flex flex-wrap items-center gap-2" role="group" aria-label="洗版功能">
+<div class="flex flex-wrap items-center gap-2" role="group" aria-label="画质与洗版功能">
+  <button id="btnQualityMatrixToggle" type="button" aria-expanded="false" aria-controls="qualityMatrixPanel"
+          onclick="toggleQualityMatrix()" class="ra-head-btn rf-matrix-toggle-btn" title="展开或收起全景画质盘点矩阵">
+    <i class="fa-solid fa-chart-pie text-xs text-indigo-500" aria-hidden="true"></i>
+    <span>画质盘点</span>
+    <i class="fa-solid fa-chevron-down rf-matrix-chevron" aria-hidden="true"></i>
+  </button>
+  <button id="btnRecycleBin" type="button" aria-label="忽略回收站" onclick="openRefineRecycleModal()"
+          class="ra-head-btn" title="管理已忽略不参与洗版与盘点的媒体条目">
+    <i class="fa-solid fa-trash-can-arrow-up text-xs text-slate-500" aria-hidden="true"></i>
+    <span>回收站</span>
+    <span id="refineIgnoredCountBadge" class="hidden ra-mode-count">0</span>
+  </button>
   <button type="button" aria-label="屏蔽媒体库" onclick="openRefineConfigModal('excluded')"
           class="ra-head-btn">
     <i class="fa-solid fa-ban text-xs text-rose-500" aria-hidden="true"></i>

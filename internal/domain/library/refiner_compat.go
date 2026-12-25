@@ -51,6 +51,11 @@ func (s *Service) MountRefinerCompatRoutes(r chi.Router) {
 	r.Post("/api/refiner/probe/stop", s.handleRefinerProbeStop)
 	r.Post("/api/refiner/probe/cache/clean", s.handleRefinerProbeCacheClean)
 
+	// Ignores / Recycle Bin (unified with legacy insight_ignores table)
+	r.Get("/api/refiner/ignores", s.handleRefinerListIgnores)
+	r.Post("/api/refiner/ignore_batch", s.handleRefinerIgnoreBatch)
+	r.Post("/api/refiner/unignore_batch", s.handleRefinerUnignoreBatch)
+
 	// Search (3)
 	r.Get("/api/refiner/search/all", s.handleRefinerSearchAll)
 	r.Get("/api/refiner/search/hdhive", s.handleRefinerSearchHDHive)
@@ -303,9 +308,9 @@ func (s *Service) handleRefinerScanItems(w http.ResponseWriter, r *http.Request)
 	query := RefinerScanQuery{
 		MinScore:          parseIntQuery(r, "min_score", 0),
 		MaxScore:          refinerScanMaxScore(r),
-		Resolution:        strings.ToLower(strings.TrimSpace(q.Get("resolution"))),
-		VideoCodec:        strings.ToLower(strings.TrimSpace(q.Get("video_codec"))),
-		VideoRange:        strings.ToLower(strings.TrimSpace(q.Get("video_range"))),
+		Resolution:        normalizeRefinerResolutionFilter(q.Get("resolution")),
+		VideoCodec:        normalizeRefinerCodecFilter(firstNonEmpty(q.Get("codec"), q.Get("video_codec"))),
+		VideoRange:        normalizeRefinerHdrFilter(firstNonEmpty(q.Get("hdr"), q.Get("video_range"))),
 		Anomaly:           strings.ToLower(strings.TrimSpace(q.Get("anomaly"))),
 		Search:            firstNonEmpty(q.Get("search"), q.Get("q")),
 		SortDesc:          strings.EqualFold(strings.TrimSpace(q.Get("sort_order")), "desc"),
@@ -1487,5 +1492,84 @@ func (s *Service) handleRefinerRedownloadSubscribeHistory(w http.ResponseWriter,
 		"item_id": itemID,
 		"dry_run": s.dryRun,
 		"message": "已重新提交下载",
+	})
+}
+
+// ---------------- Ignores / Recycle Bin ----------------
+
+func (s *Service) handleRefinerListIgnores(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListRefinerIgnores(r.Context())
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   items,
+		"items":  items,
+		"total":  len(items),
+	})
+}
+
+func (s *Service) handleRefinerIgnoreBatch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Items    []RefinerIgnoreItem `json:"items"`
+		ItemID   string              `json:"item_id"`
+		ItemName string              `json:"item_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"status":  "error",
+			"message": "请求参数格式错误",
+		})
+		return
+	}
+	items := body.Items
+	if len(items) == 0 && strings.TrimSpace(body.ItemID) != "" {
+		items = []RefinerIgnoreItem{{ItemID: body.ItemID, ItemName: body.ItemName}}
+	}
+	count, ignoredCount, err := s.store.IgnoreRefinerItems(r.Context(), items)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	s.notifyRefinerIgnoreChanged()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":        "success",
+		"success":       true,
+		"count":         count,
+		"ignored_count": ignoredCount,
+		"message":       "已移入忽略回收站",
+	})
+}
+
+func (s *Service) handleRefinerUnignoreBatch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ItemIDs []string `json:"item_ids"`
+		ItemID  string   `json:"item_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"status":  "error",
+			"message": "请求参数格式错误",
+		})
+		return
+	}
+	ids := body.ItemIDs
+	if len(ids) == 0 && strings.TrimSpace(body.ItemID) != "" {
+		ids = []string{body.ItemID}
+	}
+	count, ignoredCount, err := s.store.UnignoreRefinerItems(r.Context(), ids)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	s.notifyRefinerIgnoreChanged()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":        "success",
+		"success":       true,
+		"count":         count,
+		"ignored_count": ignoredCount,
+		"message":       "已从回收站恢复",
 	})
 }

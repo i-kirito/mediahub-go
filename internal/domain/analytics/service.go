@@ -126,6 +126,38 @@ func WithItemLinkBuilder(b ItemLinkBuilder) Option {
 	}
 }
 
+// WithOnInsightIgnoreChanged registers a callback invoked immediately after
+// /api/insight/ignore_batch or /api/insight/unignore_batch mutates insight_ignores,
+// allowing the unified /refine cache to invalidate with zero delay.
+func WithOnInsightIgnoreChanged(fn func()) Option {
+	return func(s *Service) {
+		s.onInsightIgnoreChanged = fn
+	}
+}
+
+// SetOnInsightIgnoreChanged installs or replaces the callback invoked when
+// insight_ignores is mutated via /api/insight/* endpoints.
+func (s *Service) SetOnInsightIgnoreChanged(fn func()) {
+	if s == nil {
+		return
+	}
+	s.ignoreHookMu.Lock()
+	s.onInsightIgnoreChanged = fn
+	s.ignoreHookMu.Unlock()
+}
+
+func (s *Service) notifyInsightIgnoreChanged() {
+	if s == nil {
+		return
+	}
+	s.ignoreHookMu.RLock()
+	fn := s.onInsightIgnoreChanged
+	s.ignoreHookMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // WithAdultItemFilter injects a bulk adult/R18 classifier for content rankings.
 // When omitted, Service automatically detects AdultItemFilter on the configured
 // EmbyProvider or PlaybackReader, and always falls back to IsAdultTitleOrCode.
@@ -152,6 +184,9 @@ type Service struct {
 	userIDResolver    func(*http.Request) string
 	principalResolver func(*http.Request) (string, bool)
 	itemLinker        ItemLinkBuilder
+
+	ignoreHookMu           sync.RWMutex
+	onInsightIgnoreChanged func()
 
 	adultFilterMu sync.RWMutex
 	adultFilter   AdultItemFilter

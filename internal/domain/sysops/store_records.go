@@ -32,7 +32,9 @@ func (s *Store) LoadRefinerItems(ctx context.Context, mediaType, libraryName str
 	if err := s.EnsureSchema(ctx); err != nil {
 		return nil, err
 	}
-	var clauses []string
+	clauses := []string{
+		`NOT EXISTS (SELECT 1 FROM insight_ignores ig WHERE ig.item_id = refiner_items.item_id)`,
+	}
 	var args []any
 	if mt := strings.TrimSpace(mediaType); mt != "" {
 		clauses = append(clauses, `LOWER(media_type) = LOWER(?)`)
@@ -42,10 +44,7 @@ func (s *Store) LoadRefinerItems(ctx context.Context, mediaType, libraryName str
 		clauses = append(clauses, `LOWER(library_name) = LOWER(?)`)
 		args = append(args, ln)
 	}
-	where := ""
-	if len(clauses) > 0 {
-		where = " WHERE " + strings.Join(clauses, " AND ")
-	}
+	where := " WHERE " + strings.Join(clauses, " AND ")
 	rows, err := s.mhReader.QueryContext(ctx, `
 		SELECT item_id, COALESCE(title,''), COALESCE(media_type,''), COALESCE(library_name,''),
 			COALESCE(resolution,''), COALESCE(video_codec,''), COALESCE(audio_codec,''),
@@ -73,6 +72,49 @@ func (s *Store) LoadRefinerItems(ctx context.Context, mediaType, libraryName str
 		r.HasDoVi = doviInt != 0
 		r.UpgradeCandidate = upgInt != 0
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// HasRefinerItems reports whether refiner_items contains at least one indexed row
+// (regardless of insight_ignores or active filters).
+func (s *Store) HasRefinerItems(ctx context.Context) (bool, error) {
+	if !s.hasMediaHubSQL() {
+		return false, nil
+	}
+	if err := s.EnsureSchema(ctx); err != nil {
+		return false, err
+	}
+	var count int
+	if err := s.mhReader.QueryRowContext(ctx, `SELECT COUNT(1) FROM refiner_items`).Scan(&count); err != nil {
+		return false, fmt.Errorf("count refiner_items: %w", err)
+	}
+	return count > 0, nil
+}
+
+// LoadIgnoredItemIDs returns the set of item IDs recorded in insight_ignores.
+func (s *Store) LoadIgnoredItemIDs(ctx context.Context) (map[string]struct{}, error) {
+	if !s.hasMediaHubSQL() {
+		return nil, nil
+	}
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.mhReader.QueryContext(ctx, `SELECT item_id FROM insight_ignores`)
+	if err != nil {
+		return nil, fmt.Errorf("query insight_ignores: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan insight_ignores: %w", err)
+		}
+		if id = strings.TrimSpace(id); id != "" {
+			out[id] = struct{}{}
+		}
 	}
 	return out, rows.Err()
 }

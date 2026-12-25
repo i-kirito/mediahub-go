@@ -262,6 +262,9 @@ type Service struct {
 	virtualFoldersMu        sync.Mutex
 	virtualFoldersCache     []EmbyLibrary
 	virtualFoldersExpiresAt time.Time
+
+	refinerIgnoreHookMu    sync.RWMutex
+	onRefinerIgnoreChanged func()
 }
 
 // refinerScanState is the in-memory single-flight state of the refiner
@@ -315,6 +318,39 @@ func NewService(opts ...Option) *Service {
 // EnsureSchema idempotently ensures all library SQLite tables and indexes exist.
 func (s *Service) EnsureSchema(ctx context.Context) error {
 	return s.store.EnsureSchema(ctx)
+}
+
+// InvalidateRefinerCache clears cached refiner summary and count queries.
+// Called whenever external domains (e.g. /api/insight/ignore_batch) mutate shared insight_ignores state.
+func (s *Service) InvalidateRefinerCache() {
+	if s == nil || s.store == nil {
+		return
+	}
+	s.store.InvalidateRefinerCache()
+}
+
+// SetOnRefinerIgnoreChanged registers a callback invoked immediately after
+// /api/refiner/ignore_batch or /api/refiner/unignore_batch mutates insight_ignores,
+// allowing external domain caches (e.g. sysops insight cache) to invalidate with zero delay.
+func (s *Service) SetOnRefinerIgnoreChanged(fn func()) {
+	if s == nil {
+		return
+	}
+	s.refinerIgnoreHookMu.Lock()
+	s.onRefinerIgnoreChanged = fn
+	s.refinerIgnoreHookMu.Unlock()
+}
+
+func (s *Service) notifyRefinerIgnoreChanged() {
+	if s == nil {
+		return
+	}
+	s.refinerIgnoreHookMu.RLock()
+	fn := s.onRefinerIgnoreChanged
+	s.refinerIgnoreHookMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // DryRun reports whether service-wide forced DryRun mode is enabled.

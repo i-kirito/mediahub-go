@@ -1,8 +1,8 @@
 {% extends "layout.html" %}
-{% block title %}洗版管理 - MediaHub{% endblock %}
+{% block title %}画质与洗版 - MediaHub{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/refine-bento.css?v={{ asset_version }}-20261223-popup">
+<link rel="stylesheet" href="/static/css/refine-bento.css?v={{ asset_version }}-20261225-merge">
 {% endblock %}
 
 {% block content %}
@@ -17,11 +17,11 @@
       </div>
       <div class="min-w-0">
         <div class="flex items-center gap-2.5 flex-wrap">
-          <h1 class="text-lg md:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">洗版管理</h1>
+          <h1 class="text-lg md:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">画质与洗版</h1>
           <span id="headerTotalBadge" class="ra-status-pill ra-status-pill--auto font-mono">已索引 - 部</span>
           <span id="headerModeBadge" class="ra-status-pill font-mono">STRM 兜底</span>
         </div>
-        <p id="refineHeaderSubtitle" class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">全景评估媒体画质规格 · 四源搜片与 115 原生洗版升级（STRM 兜底）</p>
+        <p id="refineHeaderSubtitle" class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">全景画质盘点矩阵 · 四源搜片与 115 原生洗版升级（STRM 兜底）</p>
       </div>
     </div>
 
@@ -156,6 +156,123 @@
   </section>
   </div>
 
+  <!-- 2.5 可折叠「全景画质盘点矩阵」面板（默认收起，点击维度一键联动筛选） -->
+  <section id="qualityMatrixPanel" class="rf-matrix-shell hidden" aria-label="全景画质盘点矩阵">
+    <div class="rf-matrix-grid">
+      <!-- 卡片 1：分辨率矩阵 -->
+      <div class="rf-matrix-card">
+        <div class="rf-matrix-head">
+          <span class="rf-matrix-title"><i class="fa-solid fa-expand text-indigo-500"></i>分辨率矩阵</span>
+          <span class="rf-matrix-hint">点击维度筛选，再次点击取消</span>
+        </div>
+        <div class="rf-matrix-list rf-matrix-list--2col">
+          <button type="button" class="rf-matrix-row" data-mx-group="resolution" data-mx-value="4k" onclick="toggleMatrixFilter('resolution', '4k')">
+            <div class="rf-matrix-row-top">
+              <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-purple"></span>4K Ultra HD</span>
+              <span class="rf-matrix-nums"><span id="mx-res-4k-val" class="rf-matrix-count">0</span><span id="mx-res-4k-pct" class="rf-matrix-pct">0%</span></span>
+            </div>
+            <div class="rf-matrix-bar-track"><div id="mx-res-4k-bar" class="rf-matrix-bar-fill rf-tone-purple"></div></div>
+          </button>
+
+          <button type="button" class="rf-matrix-row" data-mx-group="resolution" data-mx-value="1080p" onclick="toggleMatrixFilter('resolution', '1080p')">
+            <div class="rf-matrix-row-top">
+              <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-blue"></span>1080p Full HD</span>
+              <span class="rf-matrix-nums"><span id="mx-res-1080p-val" class="rf-matrix-count">0</span><span id="mx-res-1080p-pct" class="rf-matrix-pct">0%</span></span>
+            </div>
+            <div class="rf-matrix-bar-track"><div id="mx-res-1080p-bar" class="rf-matrix-bar-fill rf-tone-blue"></div></div>
+          </button>
+
+          <button type="button" class="rf-matrix-row" data-mx-group="resolution" data-mx-value="720p" onclick="toggleMatrixFilter('resolution', '720p')">
+            <div class="rf-matrix-row-top">
+              <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-cyan"></span>720p HD</span>
+              <span class="rf-matrix-nums"><span id="mx-res-720p-val" class="rf-matrix-count">0</span><span id="mx-res-720p-pct" class="rf-matrix-pct">0%</span></span>
+            </div>
+            <div class="rf-matrix-bar-track"><div id="mx-res-720p-bar" class="rf-matrix-bar-fill rf-tone-cyan"></div></div>
+          </button>
+
+          <button type="button" class="rf-matrix-row" data-mx-group="resolution" data-mx-value="other" onclick="toggleMatrixFilter('resolution', 'other')">
+            <div class="rf-matrix-row-top">
+              <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-rose"></span>低画质 SD</span>
+              <span class="rf-matrix-nums"><span id="mx-res-other-val" class="rf-matrix-count">0</span><span id="mx-res-other-pct" class="rf-matrix-pct">0%</span></span>
+            </div>
+            <div class="rf-matrix-bar-track"><div id="mx-res-other-bar" class="rf-matrix-bar-fill rf-tone-rose"></div></div>
+          </button>
+        </div>
+      </div>
+
+      <!-- 卡片 2：光影与编码矩阵 -->
+      <div class="rf-matrix-card">
+        <div class="rf-matrix-head">
+          <span class="rf-matrix-title"><i class="fa-solid fa-wand-sparkles text-purple-500"></i>光影与编码矩阵</span>
+          <span id="mx-ignored-hint" class="rf-matrix-hint">动态范围互斥汇总</span>
+        </div>
+        <div class="rf-matrix-split">
+          <div class="rf-matrix-subcol">
+            <div class="rf-matrix-subhead"><span>动态范围</span><span class="font-mono">DV / HDR10 / SDR</span></div>
+            <button type="button" class="rf-matrix-row" data-mx-group="hdr" data-mx-value="dolby_vision" onclick="toggleMatrixFilter('hdr', 'dolby_vision')">
+              <div class="rf-matrix-row-top">
+                <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-indigo"></span>Dolby Vision</span>
+                <span class="rf-matrix-nums"><span id="mx-hdr-dv-val" class="rf-matrix-count">0</span><span id="mx-hdr-dv-pct" class="rf-matrix-pct">0%</span></span>
+              </div>
+              <div class="rf-matrix-bar-track"><div id="mx-hdr-dv-bar" class="rf-matrix-bar-fill rf-tone-indigo"></div></div>
+            </button>
+
+            <button type="button" class="rf-matrix-row" data-mx-group="hdr" data-mx-value="hdr10" onclick="toggleMatrixFilter('hdr', 'hdr10')">
+              <div class="rf-matrix-row-top">
+                <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-sky"></span>HDR10 / HDR</span>
+                <span class="rf-matrix-nums"><span id="mx-hdr-hdr10-val" class="rf-matrix-count">0</span><span id="mx-hdr-hdr10-pct" class="rf-matrix-pct">0%</span></span>
+              </div>
+              <div class="rf-matrix-bar-track"><div id="mx-hdr-hdr10-bar" class="rf-matrix-bar-fill rf-tone-sky"></div></div>
+            </button>
+
+            <button type="button" class="rf-matrix-row" data-mx-group="hdr" data-mx-value="sdr" onclick="toggleMatrixFilter('hdr', 'sdr')">
+              <div class="rf-matrix-row-top">
+                <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-slate"></span>SDR</span>
+                <span class="rf-matrix-nums"><span id="mx-hdr-sdr-val" class="rf-matrix-count">0</span><span id="mx-hdr-sdr-pct" class="rf-matrix-pct">0%</span></span>
+              </div>
+              <div class="rf-matrix-bar-track"><div id="mx-hdr-sdr-bar" class="rf-matrix-bar-fill rf-tone-slate"></div></div>
+            </button>
+          </div>
+
+          <div class="rf-matrix-subcol">
+            <div class="rf-matrix-subhead"><span>视频编码</span><span class="font-mono">HEVC / H.264 / AV1 / 其他</span></div>
+            <button type="button" class="rf-matrix-row" data-mx-group="codec" data-mx-value="hevc" onclick="toggleMatrixFilter('codec', 'hevc')">
+              <div class="rf-matrix-row-top">
+                <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-emerald"></span>HEVC</span>
+                <span class="rf-matrix-nums"><span id="mx-codec-hevc-val" class="rf-matrix-count">0</span><span id="mx-codec-hevc-pct" class="rf-matrix-pct">0%</span></span>
+              </div>
+              <div class="rf-matrix-bar-track"><div id="mx-codec-hevc-bar" class="rf-matrix-bar-fill rf-tone-emerald"></div></div>
+            </button>
+
+            <button type="button" class="rf-matrix-row" data-mx-group="codec" data-mx-value="h264" onclick="toggleMatrixFilter('codec', 'h264')">
+              <div class="rf-matrix-row-top">
+                <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-amber"></span>H.264</span>
+                <span class="rf-matrix-nums"><span id="mx-codec-h264-val" class="rf-matrix-count">0</span><span id="mx-codec-h264-pct" class="rf-matrix-pct">0%</span></span>
+              </div>
+              <div class="rf-matrix-bar-track"><div id="mx-codec-h264-bar" class="rf-matrix-bar-fill rf-tone-amber"></div></div>
+            </button>
+
+            <button type="button" class="rf-matrix-row" data-mx-group="codec" data-mx-value="av1" onclick="toggleMatrixFilter('codec', 'av1')">
+              <div class="rf-matrix-row-top">
+                <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-teal"></span>AV1</span>
+                <span class="rf-matrix-nums"><span id="mx-codec-av1-val" class="rf-matrix-count">0</span><span id="mx-codec-av1-pct" class="rf-matrix-pct">0%</span></span>
+              </div>
+              <div class="rf-matrix-bar-track"><div id="mx-codec-av1-bar" class="rf-matrix-bar-fill rf-tone-teal"></div></div>
+            </button>
+
+            <button type="button" class="rf-matrix-row" data-mx-group="codec" data-mx-value="other" onclick="toggleMatrixFilter('codec', 'other')">
+              <div class="rf-matrix-row-top">
+                <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-slate"></span>其他编码</span>
+                <span class="rf-matrix-nums"><span id="mx-codec-other-val" class="rf-matrix-count">0</span><span id="mx-codec-other-pct" class="rf-matrix-pct">0%</span></span>
+              </div>
+              <div class="rf-matrix-bar-track"><div id="mx-codec-other-bar" class="rf-matrix-bar-fill rf-tone-slate"></div></div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- 3. 吸顶检索与规格筛选工具栏（基于容器宽度自适应） -->
   <div class="rf-toolbar">
     <div class="rf-toolbar-top">
@@ -203,15 +320,16 @@
         <button type="button" class="refine-pill" data-group="resolution" data-value="4k" onclick="setTagFilter(this)">4K</button>
         <button type="button" class="refine-pill" data-group="resolution" data-value="1080p" onclick="setTagFilter(this)">1080p</button>
         <button type="button" class="refine-pill" data-group="resolution" data-value="720p" onclick="setTagFilter(this)">720p</button>
-        <button type="button" class="refine-pill" data-group="resolution" data-value="other" onclick="setTagFilter(this)">其他</button>
+        <button type="button" class="refine-pill" data-group="resolution" data-value="other" onclick="setTagFilter(this)">低画质 SD</button>
       </div>
 
       <div class="rf-filter-group">
         <span class="rf-filter-label">编码</span>
         <button type="button" class="refine-pill active" data-group="codec" data-value="" onclick="setTagFilter(this)">全部</button>
         <button type="button" class="refine-pill" data-group="codec" data-value="hevc" onclick="setTagFilter(this)">HEVC</button>
-        <button type="button" class="refine-pill" data-group="codec" data-value="avc" onclick="setTagFilter(this)">H.264</button>
+        <button type="button" class="refine-pill" data-group="codec" data-value="h264" onclick="setTagFilter(this)">H.264</button>
         <button type="button" class="refine-pill" data-group="codec" data-value="av1" onclick="setTagFilter(this)">AV1</button>
+        <button type="button" class="refine-pill" data-group="codec" data-value="other" onclick="setTagFilter(this)">其他</button>
       </div>
 
       <div class="rf-filter-group">
@@ -232,6 +350,8 @@
         </button>
       </div>
     </div>
+
+    <div id="activeFilterBar" class="rf-active-filters hidden"></div>
   </div>
 
   <!-- 4. 加载态 + Bento 3 列卡片 / 列表主容器 -->
@@ -275,6 +395,45 @@
       </button>
     </div>
     <div id="search-modal-body" class="p-5 overflow-y-auto mac-scrollbar flex-1 space-y-4"></div>
+  </div>
+</div>
+
+<!-- 忽略 / 回收站 Modal（M3 / Apple Bento 风格） -->
+<div id="refineRecycleModal" class="fixed inset-0 hidden opacity-0 transition-opacity duration-200" style="z-index: 125;">
+  <div class="rf-modal-backdrop" onclick="closeRefineRecycleModal()"></div>
+  <div id="refineRecycleShell" class="rf-modal-shell rf-recycle-panel absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-[22px] overflow-hidden flex flex-col transform scale-95 transition-transform duration-200">
+    <div class="rf-modal-header px-5 py-4 border-b flex justify-between items-center gap-3 shrink-0">
+      <div class="min-w-0">
+        <h3 class="font-extrabold text-[15px] text-gray-900 dark:text-white flex items-center gap-2">
+          <i class="fa-solid fa-trash-can-arrow-up text-indigo-500"></i>
+          <span>忽略回收站</span>
+          <span id="recycleModalCountPill" class="rf-badge rf-badge--indigo font-mono">0 条</span>
+        </h3>
+        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">已忽略的影片或整季不参与画质统计与待洗版列表，可随时单条或批量恢复</p>
+      </div>
+      <button type="button" onclick="closeRefineRecycleModal()" class="ra-modal-close shrink-0" aria-label="关闭">
+        <i class="fa-solid fa-xmark text-sm"></i>
+      </button>
+    </div>
+
+    <div class="rf-recycle-controls">
+      <label class="inline-flex items-center gap-2 text-xs font-bold text-gray-700 dark:text-gray-200 cursor-pointer shrink-0">
+        <input id="recycleSelectAll" type="checkbox" onchange="toggleAllRecycleItems(this)" class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
+        <span>全选</span>
+      </label>
+      <div class="rf-recycle-search-wrap">
+        <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none"></i>
+        <input id="recycleSearchInput" type="text" placeholder="筛选已忽略片名、分辨率或媒体库..."
+               class="ra-search-input" oninput="renderRecycleList()">
+      </div>
+      <button id="btnBatchRestoreIgnored" type="button" onclick="batchRestoreIgnored()" disabled
+              class="ra-act-btn ra-act-btn--solid-indigo shrink-0">
+        <i class="fa-solid fa-rotate-left text-[10px]"></i>
+        <span id="btnBatchRestoreLabel">批量恢复</span>
+      </button>
+    </div>
+
+    <div id="recycleListBody" class="rf-recycle-list mac-scrollbar"></div>
   </div>
 </div>
 {% endblock %}
@@ -339,7 +498,10 @@
     const scrollHost = shell ? shell.closest('.overflow-y-auto') : null;
     const scrollTop = scrollHost ? scrollHost.scrollTop : (window.scrollY || window.pageYOffset || 0);
     const rawDocTop = shell ? Math.round(shell.getBoundingClientRect().top / z + scrollTop) : 0;
-    const headerBudget = (rawDocTop >= 180 && rawDocTop <= 540) ? rawDocTop : 340;
+    const matrixEl = document.getElementById('qualityMatrixPanel');
+    const matrixH = (matrixEl && !matrixEl.classList.contains('hidden')) ? (matrixEl.offsetHeight + 16) : 0;
+    const stableTop = Math.max(0, rawDocTop - matrixH);
+    const headerBudget = (stableTop >= 180 && stableTop <= 540) ? stableTop : 340;
     const availH = Math.max(260, vh - headerBudget - 72);
     if (_viewMode === 'list') {
       return Math.max(6, Math.min(24, Math.floor(availH / 88)));
@@ -362,12 +524,64 @@
   let _viewMode = (function() {
     try { return localStorage.getItem('mh_refine_view') === 'list' ? 'list' : 'card'; } catch (e) { return 'card'; }
   })();
+  let _matrixOpen = (function() {
+    try { return localStorage.getItem('mh_refine_matrix_open') === '1'; } catch (e) { return false; }
+  })();
+  let _recycleItems = [];
+  let _recycleSelected = new Set();
+  let _recycleRestoring = false;
   const _searchCache = new Map();
   const SEARCH_CACHE_TTL = 60 * 60 * 1000;
   window._resultData = [];
   window._rowItems = [];
 
   const filterState = { resolution: '', codec: '', hdr: '', anomaly: '', search: '' };
+
+  function syncQualityMatrixToggle() {
+    const panel = document.getElementById('qualityMatrixPanel');
+    const btn = document.getElementById('btnQualityMatrixToggle');
+    if (panel) panel.classList.toggle('hidden', !_matrixOpen);
+    if (btn) {
+      btn.classList.toggle('is-open', _matrixOpen);
+      btn.setAttribute('aria-expanded', _matrixOpen ? 'true' : 'false');
+    }
+  }
+
+  function toggleQualityMatrix(forceState) {
+    _matrixOpen = typeof forceState === 'boolean' ? forceState : !_matrixOpen;
+    try { localStorage.setItem('mh_refine_matrix_open', _matrixOpen ? '1' : '0'); } catch (e) {}
+    syncQualityMatrixToggle();
+  }
+
+  function normalizeInitialFilterParam(group, raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    if (!v) return '';
+    if (group === 'resolution') {
+      if (v === '4k' || v === '2160' || v === '2160p' || v === 'uhd') return '4k';
+      if (v === '1080' || v === '1080p') return '1080p';
+      if (v === '720' || v === '720p') return '720p';
+      if (v === 'sd' || v === 'other') return 'other';
+      return '';
+    }
+    if (group === 'codec') {
+      if (v === 'hevc' || v === 'h265' || v === 'x265') return 'hevc';
+      if (v === 'h264' || v === 'avc' || v === 'x264') return 'h264';
+      if (v === 'av1') return 'av1';
+      if (v === 'other') return 'other';
+      return '';
+    }
+    if (group === 'hdr') {
+      if (v === 'dv' || v === 'dovi' || v === 'dolby_vision') return 'dolby_vision';
+      if (v === 'hdr10') return 'hdr10';
+      if (v === 'hdr') return 'hdr';
+      if (v === 'sdr') return 'sdr';
+      return '';
+    }
+    if (group === 'anomaly') {
+      return (v === 'yes' || v === 'no') ? v : '';
+    }
+    return '';
+  }
 
   async function parseJsonResp(resp) {
     const text = await resp.text();
@@ -410,13 +624,19 @@
     window.addEventListener('scan-complete', () => loadItems());
 
     const params = new URLSearchParams(window.location.search);
-    const searchName = (params.get('search') || '').trim();
+    const searchName = (params.get('search') || params.get('q') || '').trim();
     if (searchName) {
       filterState.search = searchName;
       const input = document.getElementById('refineSearchInput');
       if (input) input.value = searchName;
       document.getElementById('refineSearchClear')?.classList.remove('hidden');
     }
+    filterState.resolution = normalizeInitialFilterParam('resolution', params.get('resolution'));
+    filterState.codec = normalizeInitialFilterParam('codec', params.get('codec') || params.get('video_codec'));
+    filterState.hdr = normalizeInitialFilterParam('hdr', params.get('hdr') || params.get('video_range'));
+    filterState.anomaly = normalizeInitialFilterParam('anomaly', params.get('anomaly'));
+
+    syncQualityMatrixToggle();
     syncViewButtons();
     syncFilterUI();
     _lastRefineViewportW = window.innerWidth || 0;
@@ -492,6 +712,58 @@
     loadItems();
   }
 
+  function toggleMatrixFilter(group, value) {
+    filterState[group] = filterState[group] === value ? '' : value;
+    currentPage = 1;
+    syncFilterUI();
+    loadItems();
+  }
+
+  function clearSingleFilter(group) {
+    if (group === 'search') {
+      clearRefineSearch();
+      return;
+    }
+    if (group in filterState) {
+      filterState[group] = '';
+      currentPage = 1;
+      syncFilterUI();
+      loadItems();
+    }
+  }
+
+  function renderActiveFilterChips() {
+    const bar = document.getElementById('activeFilterBar');
+    if (!bar) return;
+    const resLabels = { '4k': '4K Ultra HD', '1080p': '1080p Full HD', '720p': '720p HD', 'other': '低画质 SD' };
+    const codecLabels = { 'hevc': 'HEVC', 'h264': 'H.264', 'av1': 'AV1', 'other': '其他编码' };
+    const hdrLabels = { 'dolby_vision': 'Dolby Vision', 'hdr10': 'HDR10', 'hdr': 'HDR', 'sdr': 'SDR' };
+    const anomalyLabels = { 'yes': '仅看异常/待探测', 'no': '正常已探测' };
+    const chips = [];
+    if (filterState.resolution) chips.push({ group: 'resolution', label: `分辨率: ${resLabels[filterState.resolution] || filterState.resolution}` });
+    if (filterState.hdr) chips.push({ group: 'hdr', label: `动态范围: ${hdrLabels[filterState.hdr] || filterState.hdr}` });
+    if (filterState.codec) chips.push({ group: 'codec', label: `编码: ${codecLabels[filterState.codec] || filterState.codec}` });
+    if (filterState.anomaly) chips.push({ group: 'anomaly', label: `状态: ${anomalyLabels[filterState.anomaly] || filterState.anomaly}` });
+    if (filterState.search) chips.push({ group: 'search', label: `关键词: ${filterState.search}` });
+
+    if (!chips.length) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    bar.classList.remove('hidden');
+    bar.innerHTML = `
+      <span class="rf-active-filters-label"><i class="fa-solid fa-filter text-[10px] mr-1"></i>当前筛选</span>
+      ${chips.map(c => `
+        <span class="rf-active-chip">
+          <span>${escapeHtml(c.label)}</span>
+          <button type="button" class="rf-active-chip-remove" onclick="clearSingleFilter('${c.group}')" aria-label="移除筛选"><i class="fa-solid fa-xmark text-[9px]"></i></button>
+        </span>
+      `).join('')}
+      <button type="button" class="rf-active-clear-btn" onclick="resetAllFilters()">清除全部</button>
+    `;
+  }
+
   function applyKpiFilter(kind) {
     if (kind === 'reset') {
       resetAllFilters();
@@ -525,9 +797,13 @@
       document.querySelectorAll(`.refine-pill[data-group="${group}"]`).forEach(btn => {
         btn.classList.toggle('active', (btn.dataset.value || '') === (filterState[group] || ''));
       });
+      document.querySelectorAll(`.rf-matrix-row[data-mx-group="${group}"]`).forEach(btn => {
+        btn.classList.toggle('is-active', Boolean(filterState[group]) && btn.dataset.mxValue === filterState[group]);
+      });
     });
     const hasFilter = Boolean(filterState.resolution || filterState.codec || filterState.hdr || filterState.anomaly || filterState.search);
     document.getElementById('btnResetFilters')?.classList.toggle('hidden', !hasFilter);
+    renderActiveFilterChips();
 
     const setKpi = (id, on) => {
       const el = document.getElementById(id);
@@ -540,6 +816,72 @@
     setKpi('kpi-hevc', filterState.codec === 'hevc');
     setKpi('kpi-sdr', filterState.hdr === 'sdr');
     setKpi('kpi-anomaly', filterState.anomaly === 'yes');
+  }
+
+  function updateMatrixRow(prefix, value, base) {
+    const n = Number(value || 0);
+    const denom = Number(base || 0);
+    const pct = denom > 0 ? Math.min(100, Math.max(0, Math.round((n / denom) * 100))) : 0;
+    const valEl = document.getElementById(`${prefix}-val`);
+    const pctEl = document.getElementById(`${prefix}-pct`);
+    const barEl = document.getElementById(`${prefix}-bar`);
+    if (valEl) valEl.textContent = formatCount(n);
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (barEl) barEl.style.width = `${pct}%`;
+  }
+
+  function renderQualityMatrix(summary) {
+    const s = summary || {};
+    const rd = s.resolution_dist || {};
+    const cd = s.codec_dist || {};
+    const hd = s.hdr_dist || {};
+    const total = Number(s.total ?? s.total_count ?? 0);
+
+    const res4k = Number(s.res_4k ?? rd['4k'] ?? 0);
+    const res1080 = Number(s.res_1080p ?? rd['1080p'] ?? 0);
+    const res720 = Number(s.res_720p ?? rd['720p'] ?? 0);
+    const resOther = Number(s.res_other ?? rd['other'] ?? 0);
+    updateMatrixRow('mx-res-4k', res4k, total);
+    updateMatrixRow('mx-res-1080p', res1080, total);
+    updateMatrixRow('mx-res-720p', res720, total);
+    updateMatrixRow('mx-res-other', resOther, total);
+
+    const hdrDv = Number(s.hdr_dv ?? hd['dolby_vision'] ?? 0);
+    const hdr10 = Number(s.hdr_hdr10 ?? hd['hdr10'] ?? 0);
+    const hdrSdr = Number(s.hdr_sdr ?? hd['sdr'] ?? 0);
+    const hdrBase = Math.max(hdrDv + hdr10 + hdrSdr, total);
+    updateMatrixRow('mx-hdr-dv', hdrDv, hdrBase);
+    updateMatrixRow('mx-hdr-hdr10', hdr10, hdrBase);
+    updateMatrixRow('mx-hdr-sdr', hdrSdr, hdrBase);
+
+    const cHevc = Number(s.codec_hevc ?? cd['hevc'] ?? 0);
+    const cH264 = Number(s.codec_h264 ?? cd['h264'] ?? cd['avc'] ?? 0);
+    const cAv1 = Number(s.codec_av1 ?? cd['av1'] ?? 0);
+    const cOther = Number(s.codec_other ?? cd['other'] ?? 0);
+    updateMatrixRow('mx-codec-hevc', cHevc, total);
+    updateMatrixRow('mx-codec-h264', cH264, total);
+    updateMatrixRow('mx-codec-av1', cAv1, total);
+    updateMatrixRow('mx-codec-other', cOther, total);
+
+    const ignoredCount = Number(s.ignored_count || 0);
+    updateIgnoredCountBadge(ignoredCount);
+    const hintEl = document.getElementById('mx-ignored-hint');
+    if (hintEl) {
+      hintEl.textContent = ignoredCount > 0 ? `已排除回收站 ${formatCount(ignoredCount)} 条` : '动态范围互斥汇总';
+    }
+  }
+
+  function updateIgnoredCountBadge(count) {
+    const n = Math.max(0, Number(count || 0));
+    const badge = document.getElementById('refineIgnoredCountBadge');
+    if (badge) {
+      badge.textContent = formatCount(n);
+      badge.classList.toggle('hidden', n <= 0);
+    }
+    const pill = document.getElementById('recycleModalCountPill');
+    if (pill) {
+      pill.textContent = `${formatCount(n)} 条`;
+    }
   }
 
   function formatCount(value) {
@@ -727,6 +1069,9 @@
           </div>
           <div class="request-footer-actions">
             ${item.is_anomaly ? `<button type="button" id="probe-btn-${idx}" onclick="probeItemByIndex(${idx})" class="ra-act-btn ra-act-btn--emerald" title="调用 115 原生接口补全真实分辨率/编码/体积"><i class="fa-solid fa-satellite-dish text-[10px]"></i><span>115 探测</span></button>` : ''}
+            <button type="button" id="ignore-btn-${idx}" onclick="ignoreRefineItemByIndex(${idx})" class="ra-act-btn ra-act-btn--slate" title="忽略此条目（移入回收站，不再参与洗版与盘点）">
+              <i class="fa-solid fa-eye-slash text-[10px]"></i><span>忽略</span>
+            </button>
             <button type="button" onclick="openUpgradeByIndex(${idx})" class="ra-act-btn ra-act-btn--solid-indigo">
               <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>${m.isSeason ? '整季洗版' : '洗版搜片'}
             </button>
@@ -760,8 +1105,11 @@
         <div class="flex items-center justify-between sm:justify-end gap-2 shrink-0 pl-14 sm:pl-0">
           <span class="rf-score-pill ${m.sm.pill}">${m.score} 分 · ${m.sm.label}</span>
           ${item.is_anomaly ? `<button type="button" id="probe-btn-${idx}" onclick="probeItemByIndex(${idx})" class="ra-act-btn ra-act-btn--emerald" title="调用 115 原生接口补全画质"><i class="fa-solid fa-satellite-dish text-[10px]"></i><span>115 探测</span></button>` : ''}
+          <button type="button" id="ignore-btn-${idx}" onclick="ignoreRefineItemByIndex(${idx})" class="ra-act-btn ra-act-btn--slate" title="忽略此条目（移入回收站，不再参与洗版与盘点）">
+            <i class="fa-solid fa-eye-slash text-[10px]"></i><span>忽略</span>
+          </button>
           <button type="button" onclick="openUpgradeByIndex(${idx})" class="ra-act-btn ra-act-btn--solid-indigo">
-            <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>洗版搜片
+            <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>${m.isSeason ? '整季洗版' : '洗版搜片'}
           </button>
         </div>
       </div>`;
@@ -781,8 +1129,8 @@
         page_size: pageSize, sort_order: sortOrder,
       });
       if (filterState.resolution) params.set('resolution', filterState.resolution);
-      if (filterState.codec) params.set('video_codec', filterState.codec);
-      if (filterState.hdr) params.set('video_range', filterState.hdr);
+      if (filterState.codec) params.set('codec', filterState.codec);
+      if (filterState.hdr) params.set('hdr', filterState.hdr);
       if (filterState.anomaly) params.set('anomaly', filterState.anomaly);
       if (filterState.search) params.set('search', filterState.search);
 
@@ -797,7 +1145,7 @@
       totalItems = Number(data.total || 0);
       loading.classList.add('hidden');
 
-      const totalCount = Number(summary.total_count || 0);
+      const totalCount = Number(summary.total ?? summary.total_count ?? 0);
       const rd = summary.resolution_dist || {};
       const cd = summary.codec_dist || {};
       const hd = summary.hdr_dist || {};
@@ -807,12 +1155,17 @@
       if (badge) badge.textContent = `已索引 ${formatCount(totalCount)} 部`;
 
       updateStatCard('totalCount', totalCount, totalCount, { full: true });
-      updateStatCard('res4k', rd['4k'] || 0, totalCount);
-      updateStatCard('codecHevc', cd['hevc'] || 0, totalCount);
-      updateStatCard('hdrSdr', hd['sdr'] || 0, totalCount);
+      updateStatCard('res4k', summary.res_4k ?? rd['4k'] ?? 0, totalCount);
+      updateStatCard('codecHevc', summary.codec_hevc ?? cd['hevc'] ?? 0, totalCount);
+      updateStatCard('hdrSdr', summary.hdr_sdr ?? hd['sdr'] ?? 0, totalCount);
       updateStatCard('totalAnomaly', anomalyCount, totalCount);
+      renderQualityMatrix(summary);
 
       const maxPage = Math.max(1, Math.ceil(totalItems / pageSize));
+      if (totalItems > 0 && currentPage > maxPage) {
+        currentPage = maxPage;
+        return loadItems();
+      }
       const pageSummary = `第 ${currentPage} / ${maxPage} 页 · 共 ${formatCount(totalItems)} 条`;
       document.getElementById('pageInfo2').textContent = pageSummary;
       document.getElementById('pageInfoTop').textContent = pageSummary;
@@ -1509,5 +1862,248 @@
     currentPage = 1;
     loadItems();
   });
+
+  /* ---- 忽略（不洗版）与回收站闭环 ---- */
+  async function ignoreRefineItemByIndex(idx) {
+    const item = window._rowItems[idx];
+    if (!item || !item.emby_id) return;
+    const btn = document.getElementById(`ignore-btn-${idx}`);
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin text-[10px]"></i><span>处理中</span>';
+    }
+    try {
+      const resp = await fetch('/api/refiner/ignore_batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [{ item_id: String(item.emby_id), item_name: String(item.name || '') }],
+        }),
+      });
+      const json = await parseJsonResp(resp);
+      if (resp.ok && json.status === 'success') {
+        if (typeof json.ignored_count === 'number') {
+          updateIgnoredCountBadge(json.ignored_count);
+        }
+        showToast('success', '已忽略（移入回收站）', `${item.name || item.emby_id} 将不再出现在画质盘点与洗版列表`);
+        await loadItems();
+      } else {
+        showToast('error', '忽略失败', json.message || json.error || resp.statusText);
+      }
+    } catch (e) {
+      showToast('error', '忽略请求失败', e.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
+    }
+  }
+
+  async function openRefineRecycleModal() {
+    const modal = document.getElementById('refineRecycleModal');
+    const shell = document.getElementById('refineRecycleShell');
+    if (!modal || !shell) return;
+    _recycleSelected.clear();
+    const searchEl = document.getElementById('recycleSearchInput');
+    if (searchEl) searchEl.value = '';
+    const selectAllEl = document.getElementById('recycleSelectAll');
+    if (selectAllEl) selectAllEl.checked = false;
+    syncRecycleBatchButton();
+
+    modal.classList.remove('hidden');
+    void modal.offsetWidth;
+    modal.classList.remove('opacity-0');
+    shell.classList.remove('scale-95');
+    await loadRecycleItems();
+  }
+
+  function closeRefineRecycleModal() {
+    const modal = document.getElementById('refineRecycleModal');
+    const shell = document.getElementById('refineRecycleShell');
+    if (!modal || !shell) return;
+    modal.classList.add('opacity-0');
+    shell.classList.add('scale-95');
+    setTimeout(() => modal.classList.add('hidden'), 200);
+  }
+
+  function formatIgnoredTime(raw) {
+    if (!raw) return '未知时间';
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) return String(raw).replace('T', ' ').slice(0, 19);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function formatRecycleMediaType(item) {
+    const mt = String(item?.media_type || '').toLowerCase();
+    if (!mt) return '';
+    if (mt === 'season') {
+      const sn = Number(item?.season_number || 0);
+      return sn > 0 ? `整季 S${String(sn).padStart(2, '0')}` : '整季';
+    }
+    if (mt === 'episode' || mt === 'series' || mt === 'tv') return '剧集';
+    if (mt === 'movie') return '电影';
+    return item.media_type;
+  }
+
+  async function loadRecycleItems() {
+    const body = document.getElementById('recycleListBody');
+    if (body) {
+      body.innerHTML = '<div class="rf-recycle-empty"><i class="fa-solid fa-circle-notch fa-spin text-xl text-indigo-500 mb-2"></i><p class="text-xs font-bold">正在加载回收站...</p></div>';
+    }
+    try {
+      const resp = await fetch('/api/refiner/ignores?_t=' + Date.now(), { cache: 'no-store' });
+      const json = await parseJsonResp(resp);
+      if (!resp.ok || json.status !== 'success') {
+        throw new Error(json.message || json.error || resp.statusText);
+      }
+      _recycleItems = Array.isArray(json.data) ? json.data : (Array.isArray(json.items) ? json.items : []);
+      const validIds = new Set(_recycleItems.map(it => String(it.item_id || '')));
+      Array.from(_recycleSelected).forEach(id => {
+        if (!validIds.has(id)) _recycleSelected.delete(id);
+      });
+      updateIgnoredCountBadge(_recycleItems.length);
+      renderRecycleList();
+    } catch (e) {
+      if (body) {
+        body.innerHTML = `<div class="rf-recycle-empty text-rose-500"><i class="fa-solid fa-circle-exclamation text-xl mb-2"></i><p class="text-xs font-bold">加载失败: ${escapeHtml(e.message)}</p></div>`;
+      }
+    }
+  }
+
+  function getFilteredRecycleItems() {
+    const q = String(document.getElementById('recycleSearchInput')?.value || '').trim().toLowerCase();
+    if (!q) return _recycleItems;
+    return _recycleItems.filter(it => {
+      const hay = [it.item_name, it.item_id, it.library_name, it.resolution, it.media_type].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  function syncRecycleBatchButton() {
+    const btn = document.getElementById('btnBatchRestoreIgnored');
+    const lbl = document.getElementById('btnBatchRestoreLabel');
+    const selectAll = document.getElementById('recycleSelectAll');
+    const filtered = getFilteredRecycleItems();
+    const count = _recycleSelected.size;
+    if (btn) btn.disabled = _recycleRestoring || count === 0;
+    if (lbl) lbl.textContent = count > 0 ? `批量恢复 (${count})` : '批量恢复';
+    if (selectAll) {
+      selectAll.checked = filtered.length > 0 && filtered.every(it => _recycleSelected.has(String(it.item_id || '')));
+    }
+  }
+
+  function setRecycleRestoringState(busy) {
+    _recycleRestoring = Boolean(busy);
+    const batchBtn = document.getElementById('btnBatchRestoreIgnored');
+    if (batchBtn) batchBtn.disabled = _recycleRestoring || _recycleSelected.size === 0;
+    document.querySelectorAll('#recycleListBody button[data-recycle-restore-btn]').forEach(btn => {
+      btn.disabled = _recycleRestoring;
+    });
+  }
+
+  function toggleAllRecycleItems(cb) {
+    const filtered = getFilteredRecycleItems();
+    if (cb && cb.checked) {
+      filtered.forEach(it => { if (it.item_id) _recycleSelected.add(String(it.item_id)); });
+    } else {
+      filtered.forEach(it => { if (it.item_id) _recycleSelected.delete(String(it.item_id)); });
+    }
+    renderRecycleList();
+  }
+
+  function toggleRecycleItemByIndex(filteredIdx, checked) {
+    const filtered = getFilteredRecycleItems();
+    const it = filtered[filteredIdx];
+    if (!it || !it.item_id) return;
+    if (checked) _recycleSelected.add(String(it.item_id));
+    else _recycleSelected.delete(String(it.item_id));
+    syncRecycleBatchButton();
+  }
+
+  function renderRecycleList() {
+    const body = document.getElementById('recycleListBody');
+    if (!body) return;
+    const filtered = getFilteredRecycleItems();
+    if (!filtered.length) {
+      body.innerHTML = _recycleItems.length === 0
+        ? '<div class="rf-recycle-empty"><i class="fa-regular fa-circle-check text-2xl text-emerald-500 mb-2"></i><p class="text-sm font-extrabold text-gray-700 dark:text-gray-200">回收站为空</p><p class="text-xs mt-1">暂无已忽略的媒体条目</p></div>'
+        : '<div class="rf-recycle-empty"><i class="fa-solid fa-magnifying-glass text-xl opacity-50 mb-2"></i><p class="text-xs font-bold">没有匹配当前关键词的已忽略条目</p></div>';
+      syncRecycleBatchButton();
+      return;
+    }
+
+    body.innerHTML = filtered.map((it, idx) => {
+      const id = String(it.item_id || '');
+      const title = escapeHtml(it.item_name || id || '未命名条目');
+      const checked = _recycleSelected.has(id) ? 'checked' : '';
+      const mtLabel = formatRecycleMediaType(it);
+      const resHtml = it.resolution ? badgeRes(it.resolution) : '';
+      const libHtml = it.library_name ? `<span class="ra-tag-chip ra-tag-chip--indigo">${escapeHtml(it.library_name)}</span>` : '';
+      const timeStr = escapeHtml(formatIgnoredTime(it.ignored_at));
+      return `
+        <div class="rf-recycle-row">
+          <div class="rf-recycle-row-main">
+            <input type="checkbox" ${checked} onchange="toggleRecycleItemByIndex(${idx}, this.checked)"
+                   class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 shrink-0 cursor-pointer">
+            <div class="min-w-0 flex-1">
+              <div class="rf-recycle-title" title="${title}">${title}</div>
+              <div class="rf-recycle-meta">
+                ${mtLabel ? `<span class="ra-type-chip">${escapeHtml(mtLabel)}</span>` : ''}
+                ${resHtml}
+                ${libHtml}
+                <span class="font-mono"><i class="fa-regular fa-clock mr-1 opacity-60"></i>${timeStr}</span>
+              </div>
+            </div>
+          </div>
+          <button type="button" data-recycle-restore-btn onclick="restoreIgnoredByIndex(${idx})" ${_recycleRestoring ? 'disabled' : ''} class="ra-act-btn ra-act-btn--emerald shrink-0">
+            <i class="fa-solid fa-rotate-left text-[10px]"></i><span>恢复</span>
+          </button>
+        </div>`;
+    }).join('');
+    syncRecycleBatchButton();
+  }
+
+  async function restoreIgnoredIDs(ids) {
+    if (_recycleRestoring || !Array.isArray(ids) || !ids.length) return;
+    setRecycleRestoringState(true);
+    try {
+      const resp = await fetch('/api/refiner/unignore_batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item_ids: ids }),
+      });
+      const json = await parseJsonResp(resp);
+      if (resp.ok && json.status === 'success') {
+        ids.forEach(id => _recycleSelected.delete(String(id)));
+        showToast('success', '已从回收站恢复', `已恢复 ${ids.length} 条记录至画质盘点与洗版列表`);
+        await Promise.all([loadRecycleItems(), loadItems()]);
+      } else {
+        showToast('error', '恢复失败', json.message || json.error || resp.statusText);
+      }
+    } catch (e) {
+      showToast('error', '恢复请求失败', e.message);
+    } finally {
+      setRecycleRestoringState(false);
+      syncRecycleBatchButton();
+    }
+  }
+
+  async function restoreIgnoredByIndex(filteredIdx) {
+    if (_recycleRestoring) return;
+    const filtered = getFilteredRecycleItems();
+    const it = filtered[filteredIdx];
+    if (!it || !it.item_id) return;
+    await restoreIgnoredIDs([String(it.item_id)]);
+  }
+
+  async function batchRestoreIgnored() {
+    if (_recycleRestoring) return;
+    const ids = Array.from(_recycleSelected);
+    if (!ids.length) return;
+    await restoreIgnoredIDs(ids);
+  }
 </script>
 {% endblock %}

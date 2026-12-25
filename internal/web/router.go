@@ -200,6 +200,24 @@ func NewMainHandler(deps Dependencies) http.Handler {
 	r.Handle("/api/go/assets/*", http.StripPrefix("/api/go/assets/", fileServer))
 
 	// Stage 1, Stage 2 & Stage 3 domain routes & SSR pages + static assets (only reached when enabled in TakeoverPolicy).
+	if deps.Analytics != nil && (deps.Library != nil || deps.SysOps != nil) {
+		libSvc := deps.Library
+		sysSvc := deps.SysOps
+		deps.Analytics.SetOnInsightIgnoreChanged(func() {
+			if libSvc != nil {
+				libSvc.InvalidateRefinerCache()
+			}
+			if sysSvc != nil {
+				sysSvc.InvalidateInsightCache()
+			}
+		})
+	}
+	if deps.Library != nil && deps.SysOps != nil {
+		sysSvc := deps.SysOps
+		deps.Library.SetOnRefinerIgnoreChanged(func() {
+			sysSvc.InvalidateInsightCache()
+		})
+	}
 	mountStage1Routes(r, deps)
 	mountStage2Routes(r, deps)
 	mountStage3Routes(r, deps)

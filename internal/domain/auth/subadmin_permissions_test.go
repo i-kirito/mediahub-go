@@ -28,7 +28,7 @@ func TestSubAdminRoutePermissionMapping(t *testing.T) {
 		{http.MethodGet, "/api/system/network_check", false, nil, ""},
 		{http.MethodPost, "/api/system/restart", false, nil, ""},
 		{http.MethodGet, "/api/system/version_check", true, []string{"*"}, "view"},
-		{http.MethodGet, "/api/system/transfer-settings", true, []string{"refine", "settings"}, "view"},
+		{http.MethodGet, "/api/system/transfer-settings", true, []string{"refine", "insight", "settings"}, "view"},
 		{http.MethodPost, "/api/system/transfer-settings", false, nil, ""},
 
 		// Settings / users: only the owning page permission is delegated.
@@ -50,7 +50,11 @@ func TestSubAdminRoutePermissionMapping(t *testing.T) {
 		{http.MethodPost, "/api/gaps/ignore", true, []string{"gaps"}, "edit"},
 		{http.MethodPost, "/api/gaps/download_hdhive", true, []string{"gaps", "requests_admin", "requests_approve"}, "edit"},
 		{http.MethodGet, "/api/gaps/auto-fill/config", true, []string{"gaps"}, "view"},
-		{http.MethodGet, "/api/refiner/search/hdhive", true, []string{"refine", "requests_admin", "requests_approve"}, "view"},
+		{http.MethodGet, "/api/refiner/search/hdhive", true, []string{"refine", "insight", "requests_admin", "requests_approve"}, "view"},
+		{http.MethodGet, "/api/refiner/scan/items", true, []string{"refine", "insight"}, "view"},
+		{http.MethodPost, "/api/refiner/config", true, []string{"refine"}, "edit"},
+		{http.MethodGet, "/api/insight/quality", true, []string{"refine", "insight", "dashboard"}, "view"},
+		{http.MethodPost, "/api/insight/ignore_batch", true, []string{"refine", "insight"}, "edit"},
 		{http.MethodGet, "/api/manage/requests", true, []string{"requests_admin", "requests_approve"}, "view"},
 		{http.MethodPost, "/api/manage/requests/resources/search", true, []string{"requests_admin", "requests_approve"}, "edit"},
 		{http.MethodPost, "/api/manage/requests/ai/approvals/1/approve", true, []string{"requests_approve"}, "edit"},
@@ -140,6 +144,61 @@ func TestSubAdminPermissionEvaluation(t *testing.T) {
 	for _, tc := range cases {
 		if got := subAdminAllows(tc.perms, tc.pages, tc.action); got != tc.want {
 			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+	// Verify bidirectional compatibility between legacy "insight" and unified "refine" grants:
+	// 1. Legacy sub-admin holding ONLY "insight" keeps read-only access on /api/refiner/* and /api/insight/*,
+	//    and MUST NOT escalate to /api/refiner/* or /api/plugins/* write/delete endpoints.
+	insightOnly := []string{"insight"}
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		{http.MethodGet, "/api/refiner/scan/items", true},
+		{http.MethodGet, "/api/refiner/scan/status", true},
+		{http.MethodGet, "/api/refiner/config", true},
+		{http.MethodGet, "/api/refiner/ignores", true},
+		{http.MethodGet, "/api/insight/quality", true},
+		{http.MethodGet, "/api/insight/ignores", true},
+		{http.MethodGet, "/api/insight/summary", true},
+		{http.MethodPost, "/api/refiner/config", false},
+		{http.MethodPost, "/api/refiner/scan/start", false},
+		{http.MethodPost, "/api/refiner/download/transfer", false},
+		{http.MethodPost, "/api/refiner/plans/1/execute", false},
+		{http.MethodPost, "/api/refiner/ignore_batch", false},
+		{http.MethodDelete, "/api/refiner/subscribe/rules/1", false},
+		{http.MethodPost, "/api/plugins/hdhive/transfer", false},
+		{http.MethodPost, "/api/plugins/hhkan/offline", false},
+	} {
+		pages, action, ok := subAdminRoutePermission(tc.method, tc.path)
+		got := ok && subAdminAllows(insightOnly, pages, action)
+		if got != tc.want {
+			t.Fatalf("insight-only %s %s: allowed=%v want %v (pages=%v action=%q)", tc.method, tc.path, got, tc.want, pages, action)
+		}
+	}
+
+	// 2. Unified "refine" sub-admin accesses both /api/refiner/* and /api/insight/* (while DELETE still requires refine:delete).
+	refineOnly := []string{"refine"}
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		{http.MethodGet, "/api/refiner/scan/items", true},
+		{http.MethodPost, "/api/refiner/ignore_batch", true},
+		{http.MethodPost, "/api/refiner/unignore_batch", true},
+		{http.MethodGet, "/api/insight/quality", true},
+		{http.MethodGet, "/api/insight/ignores", true},
+		{http.MethodGet, "/api/insight/summary", true},
+		{http.MethodPost, "/api/insight/ignore_batch", true},
+		{http.MethodPost, "/api/insight/unignore_batch", true},
+		{http.MethodDelete, "/api/refiner/subscribe/rules/1", false},
+	} {
+		pages, action, ok := subAdminRoutePermission(tc.method, tc.path)
+		got := ok && subAdminAllows(refineOnly, pages, action)
+		if got != tc.want {
+			t.Fatalf("refine-only %s %s: allowed=%v want %v (pages=%v action=%q)", tc.method, tc.path, got, tc.want, pages, action)
 		}
 	}
 }

@@ -1903,10 +1903,15 @@ function getSelectedPermissions() {
 function setPermissions(permissions) {
     clearAllPermissions();
     if (permissions && Array.isArray(permissions)) {
+        const hasFullRefine = permissions.some(p => p === 'refine' || p === 'refine:edit' || p === 'refine:delete');
         permissions.forEach(p => {
+            // Smoothly migrate legacy insight-only grants to read-only refine:view without escalating to write/delete.
+            const target = (!hasFullRefine && (p === 'insight' || p === 'insight:view' || p === 'insight:edit' || p === 'insight:delete'))
+                ? 'refine:view'
+                : p;
             // Legacy "all" retains view/edit, never silently checks delete grants.
             document.querySelectorAll('input[name="perm"]').forEach(cb => {
-                if (cb.value === p || (p === 'all' && !cb.value.endsWith(':delete'))) cb.checked = true;
+                if (cb.value === target || (target === 'all' && !cb.value.endsWith(':delete'))) cb.checked = true;
             });
         });
     }

@@ -646,7 +646,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		{"/gaps", http.StatusOK},
 		{"/requests_admin", http.StatusOK},
 		{"/content", http.StatusOK},
-		{"/insight", http.StatusOK},
+		{"/insight", http.StatusFound},
 		{"/refine", http.StatusOK},
 		{"/settings", http.StatusForbidden},
 		{"/users_manage", http.StatusForbidden},

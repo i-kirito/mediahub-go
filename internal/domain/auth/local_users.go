@@ -34,9 +34,8 @@ var defaultPermissionCatalog = []map[string]string{
 	{"key": "dashboard", "label": "仪表盘", "path": "/"},
 	{"key": "content", "label": "内容排行", "path": "/content"},
 	{"key": "details", "label": "数据洞察", "path": "/details"},
-	{"key": "insight", "label": "质量盘点", "path": "/insight"},
 	{"key": "gaps", "label": "缺失管理", "path": "/gaps"},
-	{"key": "refine", "label": "洗版管理", "path": "/refine"},
+	{"key": "refine", "label": "画质与洗版", "path": "/refine"},
 	{"key": "dedupe", "label": "去重管理", "path": "/dedupe"},
 	{"key": "history", "label": "播放历史", "path": "/history"},
 	{"key": "requests_admin", "label": "工单大厅", "path": "/requests_admin"},
@@ -589,10 +588,12 @@ func (s *Service) handleGetAvatar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleGetPermissions(w http.ResponseWriter, r *http.Request) {
-	pageMap := make(map[string]string, len(defaultPermissionCatalog))
+	pageMap := make(map[string]string, len(defaultPermissionCatalog)+1)
 	for _, p := range defaultPermissionCatalog {
 		pageMap[p["key"]] = p["path"]
 	}
+	// Legacy sub-admins holding "insight" redirect cleanly to the unified /refine page.
+	pageMap["insight"] = "/refine"
 	writeAuthJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"data": map[string]any{

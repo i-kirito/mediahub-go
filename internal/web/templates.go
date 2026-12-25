@@ -48,7 +48,6 @@ var Stage1PageRoutes = []Stage1PageRoute{
 	{Path: "/", Template: "index.html", ActivePage: "dashboard", Permissions: []string{"dashboard"}, Title: "仪表盘"},
 	{Path: "/login", Template: "login.html", ActivePage: "login", Title: "登录"},
 	{Path: "/details", Template: "details.html", ActivePage: "details", Permissions: []string{"details"}, Title: "媒体详情"},
-	{Path: "/insight", Template: "insight.html", ActivePage: "insight", Permissions: []string{"insight"}, Title: "质量洞察"},
 	{Path: "/history", Template: "history.html", ActivePage: "history", Permissions: []string{"history"}, Title: "观看历史"},
 	// /about is informational (changelog/support) and open to every signed-in user.
 	{Path: "/about", Template: "about.html", ActivePage: "about", Title: "关于"},
@@ -67,8 +66,8 @@ var PortalPageRoutes = []Stage1PageRoute{
 var Stage23PageRoutes = []Stage1PageRoute{
 	{Path: "/gaps", Template: "gaps.html", ActivePage: "gaps", Permissions: []string{"gaps"}, Title: "缺集管理"},
 	{Path: "/dedupe", Template: "dedupe.html", ActivePage: "dedupe", Permissions: []string{"dedupe"}, Title: "去重治理"},
-	{Path: "/refine", Template: "refine_items.html", ActivePage: "refine", Permissions: []string{"refine"}, Title: "洗版升级"},
-	{Path: "/refiner", Template: "refine_items.html", ActivePage: "refine", Permissions: []string{"refine"}, Title: "洗版升级"},
+	{Path: "/refine", Template: "refine_items.html", ActivePage: "refine", Permissions: []string{"refine", "insight"}, Title: "画质与洗版"},
+	{Path: "/refiner", Template: "refine_items.html", ActivePage: "refine", Permissions: []string{"refine", "insight"}, Title: "画质与洗版"},
 	{Path: "/downloads", Template: "downloads.html", ActivePage: "downloads", Permissions: []string{"downloads"}, Title: "下载中心"},
 	{Path: "/calendar", Template: "calendar.html", ActivePage: "calendar", Permissions: []string{"calendar"}, Title: "追剧日历"},
 	{Path: "/plugins", Template: "plugins.html", ActivePage: "plugins", Permissions: []string{"plugins"}, Title: "插件中心", AdminOnly: true},
@@ -436,6 +435,7 @@ func (e *TemplateEngine) MountStage1PagesWithAuth(
 	r.Get("/dashboard", func(w http.ResponseWriter, req *http.Request) {
 		http.Redirect(w, req, "/", http.StatusTemporaryRedirect)
 	})
+	r.Get("/insight", redirectInsightToRefine)
 
 	mountOne := func(target chi.Router, rt Stage1PageRoute, requireLogin bool) {
 		target.Get(rt.Path, func(w http.ResponseWriter, req *http.Request) {
@@ -1240,11 +1240,36 @@ func isTemplateNotFound(err error) bool {
 	return strings.Contains(msg, "unable to resolve template") || strings.Contains(msg, "no such file")
 }
 
+// redirectInsightToRefine issues a safe in-site 302 redirect from the retired
+// /insight page to the unified /refine workbench, preserving parsed query parameters
+// while strictly anchoring the destination path to "/refine" to prevent open redirects.
+func redirectInsightToRefine(w http.ResponseWriter, req *http.Request) {
+	u := url.URL{Path: "/refine"}
+	if req != nil && req.URL != nil && req.URL.RawQuery != "" {
+		if q, err := url.ParseQuery(req.URL.RawQuery); err == nil && len(q) > 0 {
+			u.RawQuery = q.Encode()
+		}
+	}
+	target := u.RequestURI()
+	if !strings.HasPrefix(target, "/refine") || strings.HasPrefix(target, "//") {
+		target = "/refine"
+	}
+	http.Redirect(w, req, target, http.StatusFound)
+}
+
 func inferActivePage(reqPath, templateName string) string {
 	for _, rt := range Stage1PageRoutes {
 		if rt.Path == reqPath || rt.Template == templateName {
 			return rt.ActivePage
 		}
+	}
+	for _, rt := range Stage23PageRoutes {
+		if rt.Path == reqPath || rt.Template == templateName {
+			return rt.ActivePage
+		}
+	}
+	if reqPath == "/insight" {
+		return "refine"
 	}
 	base := strings.TrimSuffix(path.Base(templateName), path.Ext(templateName))
 	if base == "index" {
