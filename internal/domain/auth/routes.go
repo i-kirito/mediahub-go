@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -135,7 +136,11 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrEmbyAuthDisabled):
 			status = http.StatusForbidden
 			code = "emby_auth_disabled"
-			msg = "Emby 管理员登录已禁用，请使用本地账号登录"
+			msg = fmt.Sprintf("%s 管理员登录已禁用，请使用本地账号登录", s.serverLabel())
+		case errors.Is(err, ErrAdminRequired):
+			status = http.StatusForbidden
+			code = "admin_required"
+			msg = fmt.Sprintf("仅 %s 管理员账号可登录管理后台", s.serverLabel())
 		case errors.Is(err, ErrEmbyClientBlocked):
 			status = http.StatusForbidden
 			code = "emby_client_blocked"
@@ -157,6 +162,7 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 			"status":  "error",
 			"error":   code,
 			"message": msg,
+			"msg":     msg,
 		})
 		return
 	}
@@ -371,6 +377,8 @@ func (s *Service) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	if p, ok := PrincipalFromContext(r.Context()); ok {
 		totpEnabled, _ = s.IsTOTPEnabled(r.Context(), p.UserID)
 	}
+	srvType := s.serverType()
+	srvLabel := s.serverLabel()
 	writeAuthJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"data": map[string]any{
@@ -379,6 +387,8 @@ func (s *Service) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 			"local_users_count": localUsersCount,
 			"has_local_admin":   hasLocalAdmin,
 			"emby_configured":   st.EmbyConfigured,
+			"server_type":       srvType,
+			"server_label":      srvLabel,
 		},
 		"local_auth_enabled":      st.LocalAuthEnabled,
 		"disable_emby_auth":       st.DisableEmbyAuth,
@@ -386,6 +396,8 @@ func (s *Service) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"totp_issuer":             st.TOTPIssuer,
 		"emby_configured":         st.EmbyConfigured,
 		"totp_enabled":            totpEnabled,
+		"server_type":             srvType,
+		"server_label":            srvLabel,
 	})
 }
 
@@ -462,6 +474,16 @@ func (s *Service) handleTOTPVerify(w http.ResponseWriter, r *http.Request) {
 		res, err := s.CompleteTOTPLogin(r.Context(), body.PendingToken, code)
 		if err != nil {
 			s.rateLimiter.RecordFailure(clientIP)
+			if errors.Is(err, ErrAdminRequired) {
+				msg := fmt.Sprintf("仅 %s 管理员账号可登录管理后台", s.serverLabel())
+				writeAuthJSON(w, http.StatusForbidden, map[string]any{
+					"status":  "error",
+					"error":   "admin_required",
+					"message": msg,
+					"msg":     msg,
+				})
+				return
+			}
 			writeAuthJSON(w, http.StatusUnauthorized, map[string]any{
 				"error":   "invalid_totp",
 				"message": "invalid or expired TOTP verification",

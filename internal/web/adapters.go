@@ -1478,10 +1478,19 @@ func (a *EmbyLibraryAdapter) GetVirtualFolders(ctx context.Context) ([]library.E
 			lib.IsAdult = al.IsAdult
 			lib.IsCloudLibrary = al.IsCloudLibrary || al.HasCloudMounts
 			lib.CloudImportPolicy = strings.TrimSpace(al.CloudImportPolicy)
+			if al.ItemCount > 0 {
+				lib.ItemCount = al.ItemCount
+			}
 		} else if al, ok := adminByName[strings.ToLower(strings.TrimSpace(vf.Name))]; ok {
+			if strings.TrimSpace(lib.ID) == "" && strings.TrimSpace(al.ID) != "" {
+				lib.ID = strings.TrimSpace(al.ID)
+			}
 			lib.IsAdult = al.IsAdult
 			lib.IsCloudLibrary = al.IsCloudLibrary || al.HasCloudMounts
 			lib.CloudImportPolicy = strings.TrimSpace(al.CloudImportPolicy)
+			if al.ItemCount > 0 {
+				lib.ItemCount = al.ItemCount
+			}
 		}
 		out = append(out, lib)
 	}
@@ -1726,7 +1735,13 @@ type Cloud115LibraryAdapter struct {
 	dryRun bool
 }
 
-var _ library.Cloud115Client = (*Cloud115LibraryAdapter)(nil)
+var (
+	_ library.Cloud115Client         = (*Cloud115LibraryAdapter)(nil)
+	_ library.Cloud115VideoProber    = (*Cloud115LibraryAdapter)(nil)
+	_ library.Cloud115FileInfoGetter = (*Cloud115LibraryAdapter)(nil)
+	_ library.Cloud115RangeProber    = (*Cloud115LibraryAdapter)(nil)
+	_ library.Cloud115FolderCreator  = (*Cloud115LibraryAdapter)(nil)
+)
 
 // NewCloud115LibraryAdapter constructs a Cloud115LibraryAdapter.
 func NewCloud115LibraryAdapter(client cloud115.Client, dryRun bool) *Cloud115LibraryAdapter {
@@ -1874,6 +1889,51 @@ func (a *Cloud115LibraryAdapter) GetVideoPlayInfo(ctx context.Context, pickCode 
 		HasHDR:          info.HasHDR,
 		HasDoVi:         info.HasDoVi,
 	}, nil
+}
+
+// GetFileInfo implements library.Cloud115FileInfoGetter when the underlying 115
+// client supports direct file metadata lookup by file_id.
+func (a *Cloud115LibraryAdapter) GetFileInfo(ctx context.Context, fileID string) (*library.Cloud115File, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	getter, ok := a.client.(cloud115.FileInfoGetter)
+	if !ok {
+		return nil, nil
+	}
+	e, err := getter.GetFileInfo(ctx, fileID)
+	if err != nil || e == nil {
+		return nil, err
+	}
+	return &library.Cloud115File{
+		FileID:          e.FileID,
+		CID:             e.CID,
+		ParentCID:       e.ParentCID,
+		Name:            e.Name,
+		SizeBytes:       e.Size,
+		PickCode:        e.PickCode,
+		Sha1:            e.Sha1,
+		IsDir:           e.IsDir,
+		VideoDefinition: e.VideoDefinition,
+		PlayLong:        e.PlayLong,
+	}, nil
+}
+
+// OpenRangeSession implements library.Cloud115RangeProber when the underlying 115
+// client supports direct download ticket resolution and bounded HTTP Range reads.
+func (a *Cloud115LibraryAdapter) OpenRangeSession(ctx context.Context, pickCode string) (library.Cloud115RangeSession, error) {
+	if !a.Configured() {
+		return nil, cloud115.ErrNotConfigured
+	}
+	opener, ok := a.client.(cloud115.RangeSessionOpener)
+	if !ok {
+		return nil, cloud115.ErrDownloadURLUnavailable
+	}
+	sess, err := opener.OpenRangeSession(ctx, pickCode)
+	if err != nil || sess == nil {
+		return nil, err
+	}
+	return sess, nil
 }
 
 // SafeLocalFileOps wraps local filesystem operations with a mandatory DryRun guard

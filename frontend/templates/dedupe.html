@@ -570,21 +570,109 @@
     // 🔥 加载勾选模式（默认手动挑选）
     selectMode = localStorage.getItem('dedupe_select_mode') || 'manual';
 
+    function clampProgress(val) {
+        const num = Number(val);
+        if (!Number.isFinite(num)) return 0;
+        return Math.max(0, Math.min(100, Math.round(num)));
+    }
+
+    function stopStatusPolling() {
+        if (!pollInterval) return;
+        if (typeof pollInterval === 'function') {
+            pollInterval();
+        } else {
+            clearInterval(pollInterval);
+        }
+        pollInterval = null;
+    }
+
+    function startStatusPolling() {
+        stopStatusPolling();
+        if (window.AppRuntime && typeof window.AppRuntime.every === 'function') {
+            pollInterval = window.AppRuntime.every('dedupe.scan-status', () => checkStatus(), 1000, { silent: true, backoff: false });
+        } else {
+            pollInterval = setInterval(() => checkStatus(), 1000);
+        }
+    }
+
+    function setScanRunningUI(scanning, progress, message) {
+        const btn = document.getElementById('btn-scan');
+        const box = document.getElementById('scan-progress-container');
+        const bar = document.getElementById('scan-progress-bar');
+        const txt = document.getElementById('scan-status-text');
+        if (scanning) {
+            if (btn) {
+                btn.disabled = true;
+                btn.classList.add('opacity-50', 'cursor-not-allowed');
+                btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> 扫描中...';
+            }
+            if (box) box.classList.remove('hidden');
+            if (bar) bar.style.width = `${clampProgress(progress)}%`;
+            if (txt) txt.innerText = String(message || '正在分析文件结构...');
+        } else {
+            if (btn) {
+                btn.disabled = false;
+                btn.classList.remove('opacity-50', 'cursor-not-allowed');
+                btn.innerHTML = '<i class="fa-solid fa-radar"></i> 智能全库扫描';
+            }
+            if (box) box.classList.add('hidden');
+        }
+    }
+
     async function startScan() {
-        const payload = { strategy: currentStrategy, excluded_libraries: excludedLibraries };
+        const btn = document.getElementById('btn-scan');
+        if (btn && btn.disabled) return;
+
+        document.getElementById('result-summary')?.classList.add('hidden');
+        setScanRunningUI(true, 1, '正在启动智能全库扫描...');
+
+        const payload = { async: true, strategy: currentStrategy, excluded_libraries: excludedLibraries };
         if (currentStrategy === 'custom') {
-            payload.custom_weights = { res: parseInt(document.getElementById('slider-res').value), codec: parseInt(document.getElementById('slider-codec').value), hdr: parseInt(document.getElementById('slider-hdr').value), chi: parseInt(document.getElementById('slider-sub').value) - 10, ass: parseInt(document.getElementById('slider-sub').value) };
+            const subVal = parseInt(document.getElementById('slider-sub').value, 10) || 0;
+            payload.custom_weights = {
+                res: parseInt(document.getElementById('slider-res').value, 10) || 0,
+                codec: parseInt(document.getElementById('slider-codec').value, 10) || 0,
+                hdr: parseInt(document.getElementById('slider-hdr').value, 10) || 0,
+                chi: Math.max(0, subVal - 10),
+                ass: subVal
+            };
         }
         try {
-            const res = await fetch('/api/dedupe/scan', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload) });
-            const data = await res.json();
-            if (data.success) {
-                document.getElementById('scan-progress-container').classList.remove('hidden');
-                document.getElementById('btn-scan').disabled = true; document.getElementById('btn-scan').classList.add('opacity-50');
-                if (pollInterval) pollInterval();
-                pollInterval = window.AppRuntime.every('dedupe.scan-status', checkStatus, 1000, { silent: true, backoff: false });
-            } else { dedupeToast('error', data.msg); }
-        } catch(e) { dedupeToast('error', '扫描请求失败，请检查网络'); }
+            const res = await fetch('/api/dedupe/scan', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(payload)
+            });
+            let data = {};
+            try { data = await res.json(); } catch (_) {}
+
+            if (data && data.is_scanning === true) {
+                if (res.status !== 409) dedupePage = 1;
+                const msg = String(data.msg || (res.status === 409 ? '去重扫描正在进行中' : '智能全库扫描已启动'));
+                dedupeToast(res.status === 409 || !data.success ? 'warning' : 'success', msg);
+                startStatusPolling();
+                checkStatus();
+                return;
+            }
+            if (res.ok && data && data.success) {
+                stopStatusPolling();
+                setScanRunningUI(false);
+                dedupePage = 1;
+                const doneMsg = String(data.msg || '✅ 扫描完成');
+                document.getElementById('summary-text').innerText = doneMsg;
+                document.getElementById('result-summary').classList.remove('hidden');
+                dedupeToast('success', doneMsg);
+                await loadResults(true);
+                return;
+            }
+            stopStatusPolling();
+            setScanRunningUI(false);
+            dedupeToast('error', data?.msg || data?.error || '启动扫描失败');
+        } catch(e) {
+            stopStatusPolling();
+            setScanRunningUI(false);
+            dedupeToast('error', '扫描请求失败，请检查网络');
+        }
     }
 
     // 加载媒体库列表
@@ -593,17 +681,24 @@
             const res = await fetch('/api/dedupe/libraries');
             const data = await res.json();
             const container = document.getElementById('library-list-container');
-            if (data.success && data.data.length > 0) {
-                container.innerHTML = data.data.map(lib => `
+            if (data.success && Array.isArray(data.data) && data.data.length > 0) {
+                container.innerHTML = data.data.map(lib => {
+                    const hasCount = lib.item_count !== null && lib.item_count !== undefined && lib.item_count !== '' && Number.isFinite(Number(lib.item_count));
+                    const countHtml = hasCount ? `<div class="text-[10px] text-gray-400">${Number(lib.item_count)} 个项目</div>` : '';
+                    const libId = String(lib.id || '').trim();
+                    const libName = String(lib.name || '').trim();
+                    const libVal = String(lib.id || lib.name || '').trim();
+                    const isChecked = (libId !== '' && excludedLibraries.includes(libId)) || (libName !== '' && excludedLibraries.includes(libName));
+                    return `
                     <label class="flex items-center gap-3 p-2 rounded-lg hover:bg-white dark:hover:bg-white/5 transition-colors cursor-pointer">
-                        <input type="checkbox" value="${lib.id}" class="library-checkbox w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500"
-                            ${excludedLibraries.includes(lib.id) ? 'checked' : ''}>
+                        <input type="checkbox" value="${escapeHtml(libVal)}" class="library-checkbox w-4 h-4 rounded border-gray-300 text-brand-500 focus:ring-brand-500"
+                            ${isChecked ? 'checked' : ''}>
                         <div class="flex-1 min-w-0">
                             <div class="text-[13px] font-medium text-gray-800 dark:text-gray-200 truncate">${escapeHtml(lib.name)}</div>
-                            <div class="text-[10px] text-gray-400">${lib.item_count} 个项目</div>
+                            ${countHtml}
                         </div>
-                    </label>
-                `).join('');
+                    </label>`;
+                }).join('');
             } else {
                 container.innerHTML = '<div class="text-[12px] text-gray-400 text-center py-2">暂无媒体库</div>';
             }
@@ -639,26 +734,62 @@
         if (modeRadio) modeRadio.checked = true;
     }
 
-    async function checkStatus() {
+    let statusCheckInFlight = false;
+
+    async function checkStatus(opts) {
+        const isInitial = Boolean(opts && opts.initial === true);
+        if (!isInitial && statusCheckInFlight) return;
+        statusCheckInFlight = true;
         try {
-            const res = await fetch('/api/dedupe/status'); const data = await res.json();
-            if (data.success) {
-                const state = data.data;
-                document.getElementById('scan-progress-bar').style.width = `${state.progress}%`;
-                document.getElementById('scan-status-text').innerText = state.message;
-                if (!state.is_scanning) {
-                    if (pollInterval) pollInterval();
-                    pollInterval = null;
-                    document.getElementById('scan-progress-container').classList.add('hidden');
-                    document.getElementById('btn-scan').disabled = false; document.getElementById('btn-scan').classList.remove('opacity-50');
-                    if(state.message.includes('✅')) {
-                        document.getElementById('summary-text').innerText = state.message;
-                        document.getElementById('result-summary').classList.remove('hidden');
-                    }
-                    loadResults(true); 
-                }
+            const res = await fetch('/api/dedupe/status');
+            const data = await res.json();
+            if (!data || !data.success) {
+                if (isInitial) loadResults(false);
+                return;
             }
-        } catch(e) { dedupeToast('error', '获取扫描状态失败'); }
+            const state = data.data || {};
+            const msg = String(state?.message || '');
+            const pct = clampProgress(state?.progress);
+            const lastErr = String(state?.last_error || '');
+            const isScanning = Boolean(state?.is_scanning);
+
+            if (isScanning) {
+                setScanRunningUI(true, pct, msg || '正在执行智能全库扫描...');
+                if (!pollInterval) startStatusPolling();
+                if (isInitial) loadResults(true);
+                return;
+            }
+
+            stopStatusPolling();
+            setScanRunningUI(false);
+
+            if (isInitial) {
+                loadResults(false);
+                return;
+            }
+
+            const failed = Boolean(lastErr) || msg.includes('❌');
+            if (failed) {
+                const errText = msg || (lastErr ? `❌ 扫描失败: ${lastErr}` : '❌ 扫描失败');
+                dedupeToast('error', errText);
+            } else {
+                const groupsFound = Number.isFinite(Number(state?.groups_found)) ? Number(state.groups_found) : 0;
+                const doneText = msg || `✅ 扫描完成，发现 ${groupsFound} 组重复`;
+                document.getElementById('summary-text').innerText = doneText;
+                document.getElementById('result-summary').classList.remove('hidden');
+                dedupeToast('success', doneText);
+            }
+            dedupePage = 1;
+            await loadResults(true);
+        } catch(e) {
+            if (isInitial) {
+                loadResults(false);
+            } else {
+                dedupeToast('error', '获取扫描状态失败');
+            }
+        } finally {
+            statusCheckInFlight = false;
+        }
     }
 
     function onDedupeSearch(val) {
@@ -748,6 +879,13 @@
             if (data.success) {
                 dedupeLibraries = Array.isArray(data.libraries) ? data.libraries : [];
                 dedupeTypeCounts = data.type_counts || null;
+                if (selectedLibrary && !dedupeLibraries.some(lib => lib && lib.name === selectedLibrary)) {
+                    selectedLibrary = '';
+                    dedupePage = 1;
+                    if ((data.total_all_groups || 0) > 0) {
+                        return loadResults(true);
+                    }
+                }
                 renderLibraryFilterBar(dedupeLibraries, data.total_all_groups || 0);
                 // 若当前 Tab 在所选媒体库下为 0 但另一 Tab 有结果，自动切换 Tab
                 if (dedupeTypeCounts) {
@@ -756,12 +894,22 @@
                     const otherCnt = otherTab === 'movies' ? (dedupeTypeCounts.Movie || 0) : (dedupeTypeCounts.Episode || 0);
                     if (curCnt === 0 && otherCnt > 0) {
                         currentTab = otherTab;
+                        dedupePage = 1;
                         return loadResults(true);
                     }
                 }
+                const totalPages = Math.max(1, Number(data.pagination?.total_pages) || 1);
+                const totalGroups = Number(data.pagination?.total) || 0;
+                if (dedupePage > totalPages && totalGroups > 0) {
+                    dedupePage = totalPages;
+                    return loadResults(true);
+                }
+                if (dedupePage > 1 && totalGroups === 0) {
+                    dedupePage = 1;
+                }
                 allGroups = data.data;
                 dedupePagination = data.pagination || {page: 1, total_pages: 1, total: Object.keys(allGroups).length};
-                dedupePage = dedupePagination.page || 1;
+                dedupePage = totalGroups > 0 ? Math.min(dedupePagination.page || 1, totalPages) : 1;
                 _lastEmbyUrl = data.emby_url || '';
                 _lastServerId = data.server_id || '';
                 if (dedupePage === 1 && !debouncedSearchQuery && !selectedLibrary) _saveDedupeCache(allGroups, _lastEmbyUrl, _lastServerId);
@@ -987,10 +1135,11 @@
             document.getElementById('wl-total-count').innerText = `共 ${whitelistData.length} 项`;
             let html = '';
             data.data.forEach(item => {
+                const createdStr = String(item.created_at || '').substring(0, 16) || '-';
                 html += `
                 <label class="flex items-center gap-3 p-2.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/5 cursor-pointer transition-colors border border-transparent">
                     <input type="checkbox" class="ep-checkbox brand-cb wl-cb" value="${escapeHtml(item.group_key)}" data-group-key="${escapeHtml(item.group_key)}">
-                    <div class="flex flex-col min-w-0"><span class="text-[13px] font-bold text-gray-800 dark:text-gray-200 truncate">${escapeHtml(item.title || item.group_key)}</span><span class="text-[10px] text-gray-400 font-mono mt-0.5">添加于: ${item.created_at.substring(0,16)}</span></div>
+                    <div class="flex flex-col min-w-0"><span class="text-[13px] font-bold text-gray-800 dark:text-gray-200 truncate">${escapeHtml(item.title || item.group_key)}</span><span class="text-[10px] text-gray-400 font-mono mt-0.5">添加于: ${escapeHtml(createdStr)}</span></div>
                 </label>`;
             });
             c.innerHTML = html;
@@ -1037,7 +1186,9 @@
             const res = await fetch('/api/dedupe/whitelist/remove', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({group_keys: Array.from(whitelistSelected)}) });
             const data = await res.json();
             if(data.success) {
+                dedupeToast('success', data.msg || '已移出白名单');
                 fetchWhitelist();
+                loadResults(true);
             } else {
                 dedupeToast('error', data.msg || '移出失败');
             }
@@ -1058,7 +1209,9 @@
                 }
             });
             const res = await fetch('/api/dedupe/ignore', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({items: itemsToIgnore}) });
-            const data = await res.json(); dedupeToast(data.success ? 'success' : 'error', data.msg); if(data.success) { loadResults(true); clearSelection(); }
+            const data = await res.json();
+            dedupeToast(data.success ? 'success' : 'error', data.msg || (data.success ? '已加入永久白名单' : '加入白名单失败'));
+            if(data.success) { loadResults(true); clearSelection(); }
         } catch(e) { dedupeToast('error', '加入白名单失败'); }
     }
 
@@ -1142,9 +1295,10 @@
         const toast = document.createElement('div');
         toast.className = `dedupe-toast-item ${type}`;
         const iconName = type === 'success' ? 'fa-check' : type === 'error' ? 'fa-xmark' : 'fa-exclamation';
+        const safeText = escapeHtml(String(title || (type === 'error' ? '操作失败' : '操作成功')));
         toast.innerHTML = `
             <div class="dedupe-toast-icon ${type}"><i class="fa-solid ${iconName}"></i></div>
-            <span>${escapeHtml(title)}</span>
+            <span>${safeText}</span>
         `;
         container.appendChild(toast);
         setTimeout(() => {
@@ -1191,6 +1345,6 @@
         if (dedupeConfirmResolve) { dedupeConfirmResolve(false); dedupeConfirmResolve = null; }
     }
 
-    document.addEventListener('DOMContentLoaded', () => { loadResults(false); });
+    document.addEventListener('DOMContentLoaded', () => { checkStatus({ initial: true }); });
 </script>
 {% endblock %}

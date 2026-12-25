@@ -31,6 +31,7 @@ type Store struct {
 	memDedupeItems   []DedupeItem
 	memDedupeNextID  int64
 	memWhitelist     map[string]string
+	memWhitelistAt   map[string]string
 	memDedupePlans   map[string]DedupePlan
 	memRefinerConfig *RefinerConfig
 	memRefinerItems  map[string]RefinerItem
@@ -73,6 +74,7 @@ func NewStore(reader, writer *sql.DB, nowFn func() time.Time) *Store {
 		memGapRecords:       make(map[string]GapRecord),
 		memTransferMarks:    make(map[string]GapTransferMark),
 		memWhitelist:        make(map[string]string),
+		memWhitelistAt:      make(map[string]string),
 		memDedupePlans:      make(map[string]DedupePlan),
 		memRefinerItems:     make(map[string]RefinerItem),
 		memRefinerPlans:     make(map[string]RefinerPlan),
@@ -911,6 +913,209 @@ func (s *Store) ListDedupeWhitelist(ctx context.Context) (map[string]string, err
 	return out, rows.Err()
 }
 
+func (s *Store) ListDedupeWhitelistEntries(ctx context.Context) ([]DedupeWhitelistEntry, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, err
+	}
+	if !s.hasSQL() {
+		s.memMu.RLock()
+		defer s.memMu.RUnlock()
+		out := make([]DedupeWhitelistEntry, 0, len(s.memWhitelist))
+		for k, title := range s.memWhitelist {
+			out = append(out, DedupeWhitelistEntry{
+				GroupKey:  k,
+				Title:     title,
+				CreatedAt: s.memWhitelistAt[k],
+			})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].CreatedAt != out[j].CreatedAt {
+				return out[i].CreatedAt > out[j].CreatedAt
+			}
+			return out[i].GroupKey < out[j].GroupKey
+		})
+		return out, nil
+	}
+	rows, err := s.reader.QueryContext(ctx, `SELECT group_key, COALESCE(title, ''), COALESCE(created_at, '') FROM dedupe_whitelist ORDER BY created_at DESC, group_key ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("query dedupe_whitelist entries: %w", err)
+	}
+	defer rows.Close()
+	out := make([]DedupeWhitelistEntry, 0)
+	for rows.Next() {
+		var e DedupeWhitelistEntry
+		if err := rows.Scan(&e.GroupKey, &e.Title, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AddDedupeWhitelist(ctx context.Context, entries []DedupeWhitelistEntry) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	nowStr := s.nowFn().UTC().Format(time.RFC3339)
+	cleaned := make([]DedupeWhitelistEntry, 0, len(entries))
+	seen := make(map[string]int, len(entries))
+	for _, e := range entries {
+		gk := strings.TrimSpace(e.GroupKey)
+		if gk == "" {
+			continue
+		}
+		title := strings.TrimSpace(e.Title)
+		createdAt := strings.TrimSpace(e.CreatedAt)
+		if createdAt == "" {
+			createdAt = nowStr
+		}
+		if idx, ok := seen[gk]; ok {
+			if title != "" {
+				cleaned[idx].Title = title
+			}
+			continue
+		}
+		seen[gk] = len(cleaned)
+		cleaned = append(cleaned, DedupeWhitelistEntry{
+			GroupKey:  gk,
+			Title:     title,
+			CreatedAt: createdAt,
+		})
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		defer s.memMu.Unlock()
+		exemptSet := make(map[string]struct{}, len(cleaned))
+		for _, e := range cleaned {
+			if existingTitle, exists := s.memWhitelist[e.GroupKey]; exists {
+				if e.Title != "" {
+					s.memWhitelist[e.GroupKey] = e.Title
+				} else {
+					s.memWhitelist[e.GroupKey] = existingTitle
+				}
+				if s.memWhitelistAt[e.GroupKey] == "" {
+					s.memWhitelistAt[e.GroupKey] = e.CreatedAt
+				}
+			} else {
+				s.memWhitelist[e.GroupKey] = e.Title
+				s.memWhitelistAt[e.GroupKey] = e.CreatedAt
+			}
+			exemptSet[e.GroupKey] = struct{}{}
+		}
+		for i := range s.memDedupeItems {
+			if _, ok := exemptSet[s.memDedupeItems[i].GroupKey]; ok {
+				s.memDedupeItems[i].IsExempt = true
+				s.memDedupeItems[i].IsRecommendedDel = false
+			}
+		}
+		return nil
+	}
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin add dedupe_whitelist: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, e := range cleaned {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO dedupe_whitelist (group_key, title, created_at) VALUES (?, ?, ?)
+			 ON CONFLICT(group_key) DO UPDATE SET title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE dedupe_whitelist.title END`,
+			e.GroupKey, e.Title, e.CreatedAt,
+		); err != nil {
+			return fmt.Errorf("upsert dedupe_whitelist %s: %w", e.GroupKey, err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE dedupe_results SET is_exempt = 1, is_recommended_del = 0 WHERE group_key = ?`,
+			e.GroupKey,
+		); err != nil {
+			return fmt.Errorf("mark dedupe_results exempt %s: %w", e.GroupKey, err)
+		}
+	}
+	return tx.Commit()
+}
+
+func isRecommendedDelActionHint(hint string) bool {
+	switch strings.TrimSpace(hint) {
+	case DedupeHintCleanableLocal,
+		DedupeHintDelete115RebuildSTRM,
+		DedupeHintMergeSameDir,
+		DedupeHintMove115ThenMerge:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Store) RemoveDedupeWhitelist(ctx context.Context, groupKeys []string) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	cleaned := make([]string, 0, len(groupKeys))
+	seen := make(map[string]struct{}, len(groupKeys))
+	for _, raw := range groupKeys {
+		gk := strings.TrimSpace(raw)
+		if gk == "" {
+			continue
+		}
+		if _, dup := seen[gk]; dup {
+			continue
+		}
+		seen[gk] = struct{}{}
+		cleaned = append(cleaned, gk)
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+
+	if !s.hasSQL() {
+		s.memMu.Lock()
+		defer s.memMu.Unlock()
+		unexemptSet := make(map[string]struct{}, len(cleaned))
+		for _, gk := range cleaned {
+			delete(s.memWhitelist, gk)
+			delete(s.memWhitelistAt, gk)
+			unexemptSet[gk] = struct{}{}
+		}
+		for i := range s.memDedupeItems {
+			if _, ok := unexemptSet[s.memDedupeItems[i].GroupKey]; ok {
+				s.memDedupeItems[i].IsExempt = false
+				if isRecommendedDelActionHint(s.memDedupeItems[i].ActionHint) {
+					s.memDedupeItems[i].IsRecommendedDel = true
+				}
+			}
+		}
+		return nil
+	}
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin remove dedupe_whitelist: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, gk := range cleaned {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM dedupe_whitelist WHERE group_key = ?`, gk); err != nil {
+			return fmt.Errorf("delete dedupe_whitelist %s: %w", gk, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE dedupe_results
+			SET is_exempt = 0,
+			    is_recommended_del = CASE
+			        WHEN action_hint IN ('cleanable_local', 'delete_115_and_rebuild_strm', 'merge_same_dir', 'move_115_source_then_merge') THEN 1
+			        ELSE is_recommended_del
+			    END
+			WHERE group_key = ?`, gk); err != nil {
+			return fmt.Errorf("restore dedupe_results exempt=0 %s: %w", gk, err)
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) ReplaceDedupeResults(ctx context.Context, items []DedupeItem) error {
 	if err := s.EnsureSchema(ctx); err != nil {
 		return err
@@ -923,6 +1128,15 @@ func (s *Store) ReplaceDedupeResults(ctx context.Context, items []DedupeItem) er
 		for i, it := range items {
 			s.memDedupeNextID++
 			it.ID = s.memDedupeNextID
+			if _, exempt := s.memWhitelist[it.GroupKey]; exempt {
+				it.IsExempt = true
+				it.IsRecommendedDel = false
+			} else {
+				it.IsExempt = false
+				if isRecommendedDelActionHint(it.ActionHint) {
+					it.IsRecommendedDel = true
+				}
+			}
 			if it.CreatedAt == "" {
 				it.CreatedAt = nowStr
 			}
@@ -938,6 +1152,25 @@ func (s *Store) ReplaceDedupeResults(ctx context.Context, items []DedupeItem) er
 		return fmt.Errorf("begin replace dedupe_results: %w", err)
 	}
 	defer tx.Rollback()
+
+	wlRows, err := tx.QueryContext(ctx, `SELECT group_key FROM dedupe_whitelist`)
+	if err != nil {
+		return fmt.Errorf("query dedupe_whitelist in replace tx: %w", err)
+	}
+	wlSet := make(map[string]struct{})
+	for wlRows.Next() {
+		var gk string
+		if err := wlRows.Scan(&gk); err != nil {
+			wlRows.Close()
+			return fmt.Errorf("scan dedupe_whitelist in replace tx: %w", err)
+		}
+		wlSet[gk] = struct{}{}
+	}
+	if err := wlRows.Err(); err != nil {
+		wlRows.Close()
+		return fmt.Errorf("iterate dedupe_whitelist in replace tx: %w", err)
+	}
+	wlRows.Close()
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM dedupe_results`); err != nil {
 		return fmt.Errorf("clear dedupe_results: %w", err)
@@ -959,6 +1192,15 @@ func (s *Store) ReplaceDedupeResults(ctx context.Context, items []DedupeItem) er
 	defer stmt.Close()
 
 	for _, it := range items {
+		if _, exempt := wlSet[it.GroupKey]; exempt {
+			it.IsExempt = true
+			it.IsRecommendedDel = false
+		} else {
+			it.IsExempt = false
+			if isRecommendedDelActionHint(it.ActionHint) {
+				it.IsRecommendedDel = true
+			}
+		}
 		created := it.CreatedAt
 		if created == "" {
 			created = nowStr
@@ -999,7 +1241,10 @@ func (s *Store) ListDedupeResults(ctx context.Context, f DedupeFilter) ([]Dedupe
 			if f.LibraryName != "" && !strings.EqualFold(it.LibraryName, f.LibraryName) {
 				continue
 			}
-			if searchLower != "" && !strings.Contains(strings.ToLower(it.Title), searchLower) && !strings.Contains(strings.ToLower(it.FilePath), searchLower) {
+			if searchLower != "" &&
+				!strings.Contains(strings.ToLower(it.Title), searchLower) &&
+				!strings.Contains(strings.ToLower(it.FileName), searchLower) &&
+				!strings.Contains(strings.ToLower(it.FilePath), searchLower) {
 				continue
 			}
 			out = append(out, it)
@@ -1025,9 +1270,9 @@ func (s *Store) ListDedupeResults(ctx context.Context, f DedupeFilter) ([]Dedupe
 		args = append(args, v)
 	}
 	if q := strings.TrimSpace(f.Search); q != "" {
-		where = append(where, `(title LIKE ? OR file_path LIKE ?)`)
+		where = append(where, `(title LIKE ? OR file_name LIKE ? OR file_path LIKE ?)`)
 		pat := "%" + q + "%"
-		args = append(args, pat, pat)
+		args = append(args, pat, pat, pat)
 	}
 	clause := ""
 	if len(where) > 0 {

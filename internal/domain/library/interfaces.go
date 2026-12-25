@@ -11,6 +11,7 @@ type EmbyLibrary struct {
 	IsAdult           bool     `json:"is_adult,omitempty"`
 	IsCloudLibrary    bool     `json:"is_cloud_library,omitempty"`
 	CloudImportPolicy string   `json:"cloud_import_policy,omitempty"`
+	ItemCount         int      `json:"item_count,omitempty"`
 }
 
 // EmbyItemQuery filters items queried from Emby.
@@ -183,6 +184,26 @@ type Cloud115VideoInfo struct {
 // native 115 video metadata by pick_code.
 type Cloud115VideoProber interface {
 	GetVideoPlayInfo(ctx context.Context, pickCode string) (*Cloud115VideoInfo, error)
+}
+
+// Cloud115FileInfoGetter is an optional capability on Cloud115Client for looking
+// up file metadata (including pick_code) directly by 115 file_id.
+type Cloud115FileInfoGetter interface {
+	GetFileInfo(ctx context.Context, fileID string) (*Cloud115File, error)
+}
+
+// Cloud115RangeSession performs bounded byte-range reads against a resolved 115
+// direct download URL without streaming the full media file.
+type Cloud115RangeSession interface {
+	FileName() string
+	FileSize() int64
+	ReadRange(ctx context.Context, offset int64, length int) ([]byte, error)
+}
+
+// Cloud115RangeProber is an optional capability on Cloud115Client for resolving
+// a file's direct download ticket and performing bounded HTTP Range header probes.
+type Cloud115RangeProber interface {
+	OpenRangeSession(ctx context.Context, pickCode string) (Cloud115RangeSession, error)
 }
 
 // Cloud115FolderCreator is an optional capability on Cloud115Client for creating

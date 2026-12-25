@@ -68,8 +68,9 @@ func TestArgon2idAndBcryptPasswordVerify(t *testing.T) {
 }
 
 type mockEmbyAuth struct {
-	mu    sync.Mutex
-	users map[string]struct {
+	mu            sync.Mutex
+	cleanedTokens []string
+	users         map[string]struct {
 		password string
 		result   *emby.AuthResult
 	}
@@ -82,7 +83,21 @@ func (m *mockEmbyAuth) AuthenticateByName(_ context.Context, username, password 
 	if !ok || entry.password != password {
 		return nil, errors.New("unauthorized")
 	}
-	return entry.result, nil
+	cp := *entry.result
+	return &cp, nil
+}
+
+func (m *mockEmbyAuth) CleanupEphemeralSession(_ context.Context, userID, accessToken string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cleanedTokens = append(m.cleanedTokens, userID+":"+accessToken)
+	return nil
+}
+
+func (m *mockEmbyAuth) cleanedCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.cleanedTokens)
 }
 
 type testClock struct {
@@ -256,17 +271,30 @@ func TestDualAuthEmbyMockLoginAndSettings(t *testing.T) {
 		LocalAdminPassword: "localpass",
 	})
 
-	// Emby normal user login
-	recBob := doJSONReq(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+	// Emby normal user login to admin backend must be rejected with 403 admin_required and no cookie.
+	recBobAdmin := doJSONReq(t, r, http.MethodPost, "/api/auth/login", map[string]string{
 		"username": "bob",
 		"password": "emby-password-2",
 	}, nil)
-	if recBob.Code != http.StatusOK {
-		t.Fatalf("expected 200 for Emby user bob, got %d: %s", recBob.Code, recBob.Body.String())
+	if recBobAdmin.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin Emby user bob on admin login, got %d: %s", recBobAdmin.Code, recBobAdmin.Body.String())
 	}
-	bobCookie := findCookie(recBob.Result(), DefaultSessionCookieName)
+	if findCookie(recBobAdmin.Result(), DefaultSessionCookieName) != nil {
+		t.Fatal("must not set backend session cookie when rejecting non-admin media server user")
+	}
+
+	// Emby normal user bob CAN still log in via community portal (/api/requests/auth),
+	// and still cannot update admin /api/auth/settings.
+	recBobPortal := doJSONReq(t, r, http.MethodPost, "/api/requests/auth", map[string]string{
+		"username": "bob",
+		"password": "emby-password-2",
+	}, nil)
+	if recBobPortal.Code != http.StatusOK {
+		t.Fatalf("expected 200 for Emby user bob on portal login, got %d: %s", recBobPortal.Code, recBobPortal.Body.String())
+	}
+	bobCookie := findCookie(recBobPortal.Result(), DefaultSessionCookieName)
 	if bobCookie == nil {
-		t.Fatal("missing bob session cookie")
+		t.Fatal("missing bob portal session cookie")
 	}
 
 	// Non-admin bob cannot update /api/auth/settings
@@ -669,4 +697,590 @@ func TestLoginRateLimiter429AndResetAndConcurrentRace(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestAdminOnlyMediaServerLoginAndDynamicServerTypeLabels(t *testing.T) {
+	embyMock := &mockEmbyAuth{
+		users: map[string]struct {
+			password string
+			result   *emby.AuthResult
+		}{
+			"fbz_admin": {
+				password: "synth-admin-pass-01",
+				result: &emby.AuthResult{
+					User:        emby.User{ID: "fbz-admin-uuid-1", Name: "fbz_admin", Policy: emby.UserPolicy{IsAdministrator: true}},
+					AccessToken: "ephemeral-admin-tok",
+				},
+			},
+			"fbz_member": {
+				password: "synth-member-pass-01",
+				result: &emby.AuthResult{
+					User:        emby.User{ID: "fbz-member-uuid-2", Name: "fbz_member", Policy: emby.UserPolicy{IsAdministrator: false}},
+					AccessToken: "ephemeral-member-tok",
+				},
+			},
+			"fbz_demoted_totp": {
+				password: "synth-demoted-pass-01",
+				result: &emby.AuthResult{
+					User:        emby.User{ID: "fbz-demoted-uuid-3", Name: "fbz_demoted_totp", Policy: emby.UserPolicy{IsAdministrator: false}},
+					AccessToken: "ephemeral-demoted-tok",
+				},
+			},
+		},
+	}
+
+	var srvMu sync.RWMutex
+	activeServerType := "emby"
+	setServerType := func(v string) {
+		srvMu.Lock()
+		activeServerType = v
+		srvMu.Unlock()
+	}
+	getServerType := func() string {
+		srvMu.RLock()
+		defer srvMu.RUnlock()
+		return activeServerType
+	}
+
+	svc, r, mgr, clk := newTestAuthEnv(t, ServiceConfig{
+		Emby:               embyMock,
+		LocalAdminUsername: "root_local",
+		LocalAdminPassword: "RootLocalPassword#1",
+		LoginRateLimitMax:  100,
+		ServerTypeProvider: getServerType,
+	})
+	ctx := context.Background()
+
+	// Seed TOTP on fbz_demoted_totp to verify non-admin rejection happens BEFORE TOTP pending state.
+	demotedSetup, err := svc.SetupTOTP(ctx, "fbz-demoted-uuid-3", "fbz_demoted_totp")
+	if err != nil {
+		t.Fatalf("SetupTOTP demoted: %v", err)
+	}
+	demotedCode, _ := GenerateTOTPCode(demotedSetup.Secret, clk.Now())
+	if err := svc.VerifyAndEnableTOTP(ctx, "fbz-demoted-uuid-3", demotedCode); err != nil {
+		t.Fatalf("VerifyAndEnableTOTP demoted: %v", err)
+	}
+
+	// 1. Closed-whitelist normalization on GET /api/auth/settings (never reflects arbitrary strings).
+	checkSettings := func(rawType, wantType, wantLabel string) {
+		t.Helper()
+		setServerType(rawType)
+		rec := doJSONReq(t, r, http.MethodGet, "/api/auth/settings", nil, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/auth/settings (%q): status=%d body=%s", rawType, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Status      string `json:"status"`
+			ServerType  string `json:"server_type"`
+			ServerLabel string `json:"server_label"`
+			Data        struct {
+				EnableLocalAuth bool   `json:"enable_local_auth"`
+				DisableEmbyAuth bool   `json:"disable_emby_auth"`
+				EmbyConfigured  bool   `json:"emby_configured"`
+				ServerType      string `json:"server_type"`
+				ServerLabel     string `json:"server_label"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal /api/auth/settings: %v", err)
+		}
+		if body.ServerType != wantType || body.ServerLabel != wantLabel ||
+			body.Data.ServerType != wantType || body.Data.ServerLabel != wantLabel {
+			t.Fatalf("server type/label mismatch for %q: got top=(%q,%q) data=(%q,%q), want (%q,%q)",
+				rawType, body.ServerType, body.ServerLabel, body.Data.ServerType, body.Data.ServerLabel, wantType, wantLabel)
+		}
+		if !body.Data.EmbyConfigured || !body.Data.EnableLocalAuth {
+			t.Fatalf("expected existing fields preserved: %+v", body.Data)
+		}
+	}
+	checkSettings("", "emby", "Emby")
+	checkSettings("<script>alert(1)</script>", "emby", "Emby")
+	checkSettings("jellyfin", "jellyfin", "Jellyfin")
+	checkSettings("FBZ", "fbz", "FBZ")
+
+	// 2. Non-admin media-server users calling /api/login or /api/auth/login with "", "emby", "fbz", "jellyfin", "media_server"
+	// must get 403 admin_required with dynamic FBZ message, NO cookie, NO totp_required/pending_token, and ephemeral session cleaned up.
+	beforeClean := embyMock.cleanedCount()
+	expectedClean := beforeClean
+	for _, endpoint := range []string{"/api/login", "/api/auth/login"} {
+		for _, authType := range []string{"", "emby", "fbz", "jellyfin", "media_server"} {
+			for _, user := range []struct{ u, p string }{
+				{"fbz_member", "synth-member-pass-01"},
+				{"fbz_demoted_totp", "synth-demoted-pass-01"},
+			} {
+				payload := map[string]string{
+					"username": user.u,
+					"password": user.p,
+				}
+				if authType != "" {
+					payload["auth_type"] = authType
+				}
+				rec := doJSONReq(t, r, http.MethodPost, endpoint, payload, nil)
+				expectedClean++
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("POST %s (user=%s auth_type=%q): expected 403, got %d body=%s",
+						endpoint, user.u, authType, rec.Code, rec.Body.String())
+				}
+				if findCookie(rec.Result(), DefaultSessionCookieName) != nil {
+					t.Fatalf("POST %s (user=%s auth_type=%q): must NOT issue session cookie", endpoint, user.u, authType)
+				}
+				var errResp map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+					t.Fatalf("unmarshal 403 response: %v", err)
+				}
+				if errResp["error"] != "admin_required" {
+					t.Fatalf("expected error=admin_required, got %v", errResp["error"])
+				}
+				wantMsg := "仅 FBZ 管理员账号可登录管理后台"
+				if errResp["message"] != wantMsg || errResp["msg"] != wantMsg {
+					t.Fatalf("expected message/msg %q, got message=%q msg=%q", wantMsg, errResp["message"], errResp["msg"])
+				}
+				if errResp["totp_required"] != nil || errResp["pending_token"] != nil {
+					t.Fatalf("non-admin must never enter TOTP pending state: %+v", errResp)
+				}
+			}
+		}
+	}
+	if got := embyMock.cleanedCount(); got != expectedClean {
+		t.Fatalf("expected ephemeral session cleanup on every rejected non-admin attempt: got=%d want=%d", got, expectedClean)
+	}
+
+	// 3. Boundary A: The exact same non-admin user can still log into the user portal (/api/requests/auth) with 200 OK.
+	portalRec := doJSONReq(t, r, http.MethodPost, "/api/requests/auth", map[string]string{
+		"username": "fbz_member",
+		"password": "synth-member-pass-01",
+	}, nil)
+	if portalRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on portal login /api/requests/auth for fbz_member, got %d: %s", portalRec.Code, portalRec.Body.String())
+	}
+	if findCookie(portalRec.Result(), DefaultSessionCookieName) == nil {
+		t.Fatal("expected portal session cookie on /api/requests/auth")
+	}
+
+	// 4. Media-server administrator (IsAdministrator: true) succeeds via "emby" and "fbz", including 2FA TOTP flow.
+	for _, authType := range []string{"emby", "fbz"} {
+		rec := doJSONReq(t, r, http.MethodPost, "/api/login", map[string]string{
+			"username":  "fbz_admin",
+			"password":  "synth-admin-pass-01",
+			"auth_type": authType,
+		}, nil)
+		if rec.Code != http.StatusOK || findCookie(rec.Result(), DefaultSessionCookieName) == nil {
+			t.Fatalf("expected 200 + cookie for fbz_admin with auth_type=%q, got %d: %s", authType, rec.Code, rec.Body.String())
+		}
+	}
+
+	adminSetup, err := svc.SetupTOTP(ctx, "fbz-admin-uuid-1", "fbz_admin")
+	if err != nil {
+		t.Fatalf("SetupTOTP fbz_admin: %v", err)
+	}
+	adminCode, _ := GenerateTOTPCode(adminSetup.Secret, clk.Now())
+	if err := svc.VerifyAndEnableTOTP(ctx, "fbz-admin-uuid-1", adminCode); err != nil {
+		t.Fatalf("VerifyAndEnableTOTP fbz_admin: %v", err)
+	}
+	step1Rec := doJSONReq(t, r, http.MethodPost, "/api/login", map[string]string{
+		"username":  "fbz_admin",
+		"password":  "synth-admin-pass-01",
+		"auth_type": "fbz",
+	}, nil)
+	if step1Rec.Code != http.StatusOK || findCookie(step1Rec.Result(), DefaultSessionCookieName) != nil {
+		t.Fatalf("expected 200 totp_required without cookie for fbz_admin, got %d: %s", step1Rec.Code, step1Rec.Body.String())
+	}
+	var step1Body struct {
+		TOTPRequired bool   `json:"totp_required"`
+		PendingToken string `json:"pending_token"`
+	}
+	_ = json.Unmarshal(step1Rec.Body.Bytes(), &step1Body)
+	if !step1Body.TOTPRequired || step1Body.PendingToken == "" {
+		t.Fatalf("expected totp_required + pending_token for fbz_admin, got %+v", step1Body)
+	}
+	step2Rec := doJSONReq(t, r, http.MethodPost, "/api/auth/totp/verify", map[string]string{
+		"pending_token": step1Body.PendingToken,
+		"code":          adminCode,
+	}, nil)
+	if step2Rec.Code != http.StatusOK || findCookie(step2Rec.Result(), DefaultSessionCookieName) == nil {
+		t.Fatalf("expected 200 + cookie on TOTP completion for fbz_admin, got %d: %s", step2Rec.Code, step2Rec.Body.String())
+	}
+
+	// 5. Boundary B: Local sub_admin (auth_type: "local" and "") logs into backend without being blocked by ErrAdminRequired.
+	subID, err := svc.CreateLocalUser(ctx, "sub_operator", "SubOperator#2026", "sub_admin", true)
+	if err != nil {
+		t.Fatalf("CreateLocalUser sub_operator: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE local_users SET permissions = '["dashboard","gaps"]' WHERE id = ?`, subID); err != nil {
+		t.Fatalf("update sub_operator permissions: %v", err)
+	}
+	for _, authType := range []string{"local", ""} {
+		rec := doJSONReq(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+			"username":  "sub_operator",
+			"password":  "SubOperator#2026",
+			"auth_type": authType,
+		}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for local sub_admin (auth_type=%q), got %d: %s", authType, rec.Code, rec.Body.String())
+		}
+		subCookie := findCookie(rec.Result(), DefaultSessionCookieName)
+		if subCookie == nil {
+			t.Fatalf("missing session cookie for local sub_admin (auth_type=%q)", authType)
+		}
+		meRec := doJSONReq(t, r, http.MethodGet, "/api/auth/me", nil, nil, subCookie)
+		if meRec.Code != http.StatusOK || !strings.Contains(meRec.Body.String(), `"role":"sub_admin"`) {
+			t.Fatalf("unexpected /api/auth/me for local sub_admin: %d %s", meRec.Code, meRec.Body.String())
+		}
+	}
+
+	// 6. Dynamic ServerTypeProvider switch updates both ErrAdminRequired and ErrEmbyAuthDisabled messages in real time.
+	setServerType("jellyfin")
+	jfDeny := doJSONReq(t, r, http.MethodPost, "/api/login", map[string]string{
+		"username":  "fbz_member",
+		"password":  "synth-member-pass-01",
+		"auth_type": "jellyfin",
+	}, nil)
+	if jfDeny.Code != http.StatusForbidden || !strings.Contains(jfDeny.Body.String(), "仅 Jellyfin 管理员账号可登录管理后台") {
+		t.Fatalf("expected Jellyfin admin_required message, got %d: %s", jfDeny.Code, jfDeny.Body.String())
+	}
+
+	disableTrue := true
+	enableTrue := true
+	if _, err := svc.UpdateSettings(ctx, AuthSettingsUpdate{
+		EnableLocalAuth: &enableTrue,
+		DisableEmbyAuth: &disableTrue,
+	}); err != nil {
+		t.Fatalf("UpdateSettings DisableEmbyAuth: %v", err)
+	}
+
+	for _, tc := range []struct {
+		srvType  string
+		authType string
+		wantMsg  string
+	}{
+		{"fbz", "fbz", "FBZ 管理员登录已禁用，请使用本地账号登录"},
+		{"jellyfin", "jellyfin", "Jellyfin 管理员登录已禁用，请使用本地账号登录"},
+		{"emby", "emby", "Emby 管理员登录已禁用，请使用本地账号登录"},
+	} {
+		setServerType(tc.srvType)
+		rec := doJSONReq(t, r, http.MethodPost, "/api/login", map[string]string{
+			"username":  "fbz_admin",
+			"password":  "synth-admin-pass-01",
+			"auth_type": tc.authType,
+		}, nil)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"emby_auth_disabled"`) || !strings.Contains(rec.Body.String(), tc.wantMsg) {
+			t.Fatalf("expected 403 %q for server_type=%s, got %d: %s", tc.wantMsg, tc.srvType, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestNonAdminFBZLoginRejectCleansUpRealHTTPClientGhostDevice(t *testing.T) {
+	const (
+		synthAdminKey = "synth-fbz-admin-api-key"
+		synthToken    = "synth-ephemeral-user-token"
+		synthUserUUID = "11111111-2222-3333-4444-555555555555"
+	)
+
+	var (
+		mu             sync.Mutex
+		logoutCount    int
+		deletedDevices []string
+	)
+
+	fbzSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/emby/Users/AuthenticateByName":
+			_ = json.NewEncoder(w).Encode(emby.AuthResult{
+				User: emby.User{
+					ID:     synthUserUUID,
+					Name:   "regular_viewer",
+					Policy: emby.UserPolicy{IsAdministrator: false},
+				},
+				AccessToken: synthToken,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/emby/Sessions/Logout":
+			if r.Header.Get("X-Emby-Token") == synthToken {
+				mu.Lock()
+				logoutCount++
+				mu.Unlock()
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/admin/hosting/users/"+synthUserUUID+"/devices":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"devices": []map[string]any{
+					{"id": "dev-keep-player", "deviceId": "player-device-01", "deviceName": "Apple TV", "clientName": "SenPlayer"},
+					{"id": "dev-ghost-ephemeral", "deviceId": "mediahub-go-server", "deviceName": "MediaHub-Server", "clientName": "MediaHub-Go"},
+				},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/admin/hosting/users/"+synthUserUUID+"/devices/"):
+			devID := strings.TrimPrefix(r.URL.Path, "/api/admin/hosting/users/"+synthUserUUID+"/devices/")
+			mu.Lock()
+			deletedDevices = append(deletedDevices, devID)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fbzSrv.Close()
+
+	realClient, err := emby.NewClientWithOptions(emby.Options{
+		BaseURL: fbzSrv.URL + "/emby",
+		APIKey:  synthAdminKey,
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	_, r, _, _ := newTestAuthEnv(t, ServiceConfig{
+		Emby:               realClient,
+		ServerTypeProvider: func() string { return "fbz" },
+	})
+
+	rec := doJSONReq(t, r, http.MethodPost, "/api/login", map[string]string{
+		"username":  "regular_viewer",
+		"password":  "synth-viewer-pass",
+		"auth_type": "fbz",
+	}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin FBZ login, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if findCookie(rec.Result(), DefaultSessionCookieName) != nil {
+		t.Fatal("must not issue backend cookie on 403 admin_required")
+	}
+	if !strings.Contains(rec.Body.String(), `"admin_required"`) || !strings.Contains(rec.Body.String(), "仅 FBZ 管理员账号可登录管理后台") {
+		t.Fatalf("unexpected 403 response body: %s", rec.Body.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if logoutCount != 1 {
+		t.Fatalf("expected /Sessions/Logout called once, got %d", logoutCount)
+	}
+	if len(deletedDevices) != 1 || deletedDevices[0] != "dev-ghost-ephemeral" {
+		t.Fatalf("expected only ephemeral hosting device deleted, got %v", deletedDevices)
+	}
+}
+
+func TestUpdateSettingsRejectsDisableEmbyAuthWithoutLocalAdmin(t *testing.T) {
+	embyMock := &mockEmbyAuth{
+		users: map[string]struct {
+			password string
+			result   *emby.AuthResult
+		}{
+			"fbz_admin": {
+				password: "synth-admin-pass-02",
+				result: &emby.AuthResult{
+					User:        emby.User{ID: "fbz-admin-lockout-1", Name: "fbz_admin", Policy: emby.UserPolicy{IsAdministrator: true}},
+					AccessToken: "ephemeral-admin-lockout-tok",
+				},
+			},
+		},
+	}
+
+	var srvMu sync.RWMutex
+	activeServerType := "fbz"
+	setServerType := func(v string) {
+		srvMu.Lock()
+		activeServerType = v
+		srvMu.Unlock()
+	}
+	getServerType := func() string {
+		srvMu.RLock()
+		defer srvMu.RUnlock()
+		return activeServerType
+	}
+
+	// No LocalAdminUsername configured and empty local_users table.
+	svc, r, mgr, _ := newTestAuthEnv(t, ServiceConfig{
+		Emby:               embyMock,
+		LoginRateLimitMax:  50,
+		ServerTypeProvider: getServerType,
+	})
+	ctx := context.Background()
+
+	// Media-server admin logs in.
+	loginRec := doJSONReq(t, r, http.MethodPost, "/api/login", map[string]string{
+		"username":  "fbz_admin",
+		"password":  "synth-admin-pass-02",
+		"auth_type": "fbz",
+	}, nil)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("fbz_admin login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	adminCookie := findCookie(loginRec.Result(), DefaultSessionCookieName)
+	if adminCookie == nil {
+		t.Fatal("missing admin session cookie")
+	}
+
+	// Subcase A: Empty local_users -> enabling disable_emby_auth must be rejected with 400 + dynamic server label.
+	badEmpty := doJSONReq(t, r, http.MethodPost, "/api/auth/settings", map[string]any{
+		"enable_local_auth": true,
+		"disable_emby_auth": true,
+	}, map[string]string{"Origin": "http://mediahub.local"}, adminCookie)
+	if badEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when disabling media server auth with no local admin, got %d: %s", badEmpty.Code, badEmpty.Body.String())
+	}
+	if !strings.Contains(badEmpty.Body.String(), "禁用 FBZ 登录前必须至少保留一个启用的本地管理员账号") {
+		t.Fatalf("expected dynamic FBZ lockout guard message, got: %s", badEmpty.Body.String())
+	}
+
+	// Verify media server admin is NOT locked out after rejected update.
+	relogin1 := doJSONReq(t, r, http.MethodPost, "/api/login", map[string]string{
+		"username":  "fbz_admin",
+		"password":  "synth-admin-pass-02",
+		"auth_type": "fbz",
+	}, nil)
+	if relogin1.Code != http.StatusOK {
+		t.Fatalf("fbz_admin must not be locked out after rejected settings update, got %d: %s", relogin1.Code, relogin1.Body.String())
+	}
+
+	// Subcase B: Only a local sub_admin and a disabled local admin -> still rejected with 400 (and dynamic Jellyfin label).
+	if _, err := svc.CreateLocalUser(ctx, "only_sub", "SubPass#2026!", "sub_admin", true); err != nil {
+		t.Fatalf("CreateLocalUser sub_admin: %v", err)
+	}
+	disabledAdminID, err := svc.CreateLocalUser(ctx, "disabled_admin", "DisPass#2026!", "admin", true)
+	if err != nil {
+		t.Fatalf("CreateLocalUser disabled admin: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE local_users SET is_enabled = 0 WHERE id = ?`, disabledAdminID); err != nil {
+		t.Fatalf("disable local admin: %v", err)
+	}
+	setServerType("jellyfin")
+	badSubOnly := doJSONReq(t, r, http.MethodPost, "/api/auth/settings", map[string]any{
+		"enable_local_auth": true,
+		"disable_emby_auth": true,
+	}, map[string]string{"Origin": "http://mediahub.local"}, adminCookie)
+	if badSubOnly.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when only sub_admin / disabled admin exist, got %d: %s", badSubOnly.Code, badSubOnly.Body.String())
+	}
+	if !strings.Contains(badSubOnly.Body.String(), "禁用 Jellyfin 登录前必须至少保留一个启用的本地管理员账号") {
+		t.Fatalf("expected dynamic Jellyfin lockout guard message, got: %s", badSubOnly.Body.String())
+	}
+
+	// Subcase C: Creating an enabled local admin in DB allows enabling disable_emby_auth.
+	if _, err := svc.CreateLocalUser(ctx, "real_local_admin", "AdminPass#2026!", "admin", true); err != nil {
+		t.Fatalf("CreateLocalUser admin: %v", err)
+	}
+	okWithDBAdmin := doJSONReq(t, r, http.MethodPost, "/api/auth/settings", map[string]any{
+		"enable_local_auth": true,
+		"disable_emby_auth": true,
+	}, map[string]string{"Origin": "http://mediahub.local"}, adminCookie)
+	if okWithDBAdmin.Code != http.StatusOK {
+		t.Fatalf("expected 200 after enabling DB local admin, got %d: %s", okWithDBAdmin.Code, okWithDBAdmin.Body.String())
+	}
+
+	// Subcase D: Env/config LocalAdminUsername without DB rows also allows enabling disable_emby_auth.
+	_, rEnv, _, _ := newTestAuthEnv(t, ServiceConfig{
+		Emby:               embyMock,
+		LocalAdminUsername: "env_root_admin",
+		LocalAdminPassword: "EnvRootPass#2026!",
+		ServerTypeProvider: func() string { return "fbz" },
+	})
+	envLogin := doJSONReq(t, rEnv, http.MethodPost, "/api/login", map[string]string{
+		"username":  "env_root_admin",
+		"password":  "EnvRootPass#2026!",
+		"auth_type": "local",
+	}, nil)
+	if envLogin.Code != http.StatusOK {
+		t.Fatalf("env_root_admin login failed: %d", envLogin.Code)
+	}
+	envCookie := findCookie(envLogin.Result(), DefaultSessionCookieName)
+	okWithEnvAdmin := doJSONReq(t, rEnv, http.MethodPost, "/api/auth/settings", map[string]any{
+		"enable_local_auth": true,
+		"disable_emby_auth": true,
+	}, map[string]string{"Origin": "http://mediahub.local"}, envCookie)
+	if okWithEnvAdmin.Code != http.StatusOK {
+		t.Fatalf("expected 200 with configured LocalAdminUsername, got %d: %s", okWithEnvAdmin.Code, okWithEnvAdmin.Body.String())
+	}
+}
+
+func TestPortalLoginTOTPCleansUpEphemeralSessionOnRejection(t *testing.T) {
+	embyMock := &mockEmbyAuth{
+		users: map[string]struct {
+			password string
+			result   *emby.AuthResult
+		}{
+			"portal_totp_user": {
+				password: "synth-portal-totp-pass",
+				result: &emby.AuthResult{
+					User:        emby.User{ID: "fbz-portal-totp-1", Name: "portal_totp_user", Policy: emby.UserPolicy{IsAdministrator: false}},
+					AccessToken: "synth-portal-ephemeral-tok",
+				},
+			},
+			"malformed_user": {
+				password: "synth-malformed-pass",
+				result: &emby.AuthResult{
+					User:        emby.User{ID: "", Name: "malformed_user"},
+					AccessToken: "synth-malformed-tok",
+				},
+			},
+		},
+	}
+
+	svc, r, _, clk := newTestAuthEnv(t, ServiceConfig{
+		Emby:              embyMock,
+		LoginRateLimitMax: 50,
+	})
+	ctx := context.Background()
+
+	setup, err := svc.SetupTOTP(ctx, "fbz-portal-totp-1", "portal_totp_user")
+	if err != nil {
+		t.Fatalf("SetupTOTP: %v", err)
+	}
+	validCode, err := GenerateTOTPCode(setup.Secret, clk.Now())
+	if err != nil {
+		t.Fatalf("GenerateTOTPCode: %v", err)
+	}
+	if err := svc.VerifyAndEnableTOTP(ctx, "fbz-portal-totp-1", validCode); err != nil {
+		t.Fatalf("VerifyAndEnableTOTP: %v", err)
+	}
+
+	// (a) Missing totp_code -> 403 totp_required, ephemeral session cleaned up (+1).
+	before := embyMock.cleanedCount()
+	recMissing := doJSONReq(t, r, http.MethodPost, "/api/requests/auth", map[string]string{
+		"username": "portal_totp_user",
+		"password": "synth-portal-totp-pass",
+	}, nil)
+	if recMissing.Code != http.StatusForbidden || !strings.Contains(recMissing.Body.String(), `"totp_required"`) {
+		t.Fatalf("expected 403 totp_required, got %d: %s", recMissing.Code, recMissing.Body.String())
+	}
+	if got := embyMock.cleanedCount(); got != before+1 {
+		t.Fatalf("expected cleanup count +1 on missing TOTP, got %d (before=%d)", got, before)
+	}
+
+	// (b) Invalid totp_code -> 401 invalid_totp, ephemeral session cleaned up (+1).
+	before = embyMock.cleanedCount()
+	recInvalid := doJSONReq(t, r, http.MethodPost, "/api/requests/auth", map[string]string{
+		"username":  "portal_totp_user",
+		"password":  "synth-portal-totp-pass",
+		"totp_code": "000000",
+	}, nil)
+	if recInvalid.Code != http.StatusUnauthorized || !strings.Contains(recInvalid.Body.String(), `"invalid_totp"`) {
+		t.Fatalf("expected 401 invalid_totp, got %d: %s", recInvalid.Code, recInvalid.Body.String())
+	}
+	if got := embyMock.cleanedCount(); got != before+1 {
+		t.Fatalf("expected cleanup count +1 on invalid TOTP, got %d (before=%d)", got, before)
+	}
+
+	// (c) Valid totp_code -> 200 OK, preserves fbz_token without premature cleanup (+0).
+	before = embyMock.cleanedCount()
+	recOK := doJSONReq(t, r, http.MethodPost, "/api/requests/auth", map[string]string{
+		"username":  "portal_totp_user",
+		"password":  "synth-portal-totp-pass",
+		"totp_code": validCode,
+	}, nil)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 on valid portal TOTP login, got %d: %s", recOK.Code, recOK.Body.String())
+	}
+	if !strings.Contains(recOK.Body.String(), `"fbz_token":"synth-portal-ephemeral-tok"`) {
+		t.Fatalf("expected fbz_token preserved on successful portal login, got: %s", recOK.Body.String())
+	}
+	if got := embyMock.cleanedCount(); got != before {
+		t.Fatalf("must not clean up fbz_token on successful portal login: got=%d want=%d", got, before)
+	}
+
+	// (d) Abnormal upstream response with empty User.ID and non-empty AccessToken cleans up ephemeral session.
+	before = embyMock.cleanedCount()
+	if _, _, err := svc.authenticateEmbyWithToken(ctx, "malformed_user", "synth-malformed-pass"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials for empty User.ID, got %v", err)
+	}
+	if got := embyMock.cleanedCount(); got != before+1 {
+		t.Fatalf("expected cleanup count +1 on empty User.ID with AccessToken, got %d (before=%d)", got, before)
+	}
 }

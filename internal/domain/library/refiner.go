@@ -15,12 +15,27 @@ import (
 )
 
 var (
-	refinerSeasonDirRe   = regexp.MustCompile(`(?i)(?:^|/)(?:season\s*(\d+)|s(\d{1,2})|第\s*(\d+)\s*季)(?:/|$)`)
-	refinerSeasonEpRe    = regexp.MustCompile(`(?i)\bS(\d{1,2})E\d{1,3}\b`)
-	refinerBraceTagRe    = regexp.MustCompile(`\{[^}]*\}`)
-	refinerParenYearRe   = regexp.MustCompile(`\(\d{4}\)`)
-	refinerBracketYearRe = regexp.MustCompile(`\[\d{4}\]`)
+	refinerSeasonDirRe       = regexp.MustCompile(`(?i)(?:^|/)(?:season\s*(\d+)|s(\d{1,2})|第\s*(\d+)\s*季)(?:/|$)`)
+	refinerSeasonEpRe        = regexp.MustCompile(`(?i)\bS(\d{1,2})E\d{1,3}\b`)
+	refinerBraceTagRe        = regexp.MustCompile(`\{[^}]*\}`)
+	refinerBracketMetaTagRe  = regexp.MustCompile(`(?i)\[\s*(?:tmdb(?:id)?|imdb(?:id)?|tvdb(?:id)?)\s*[=:\-]\s*[^\]]*\]`)
+	refinerParenYearRe       = regexp.MustCompile(`[\(（]\s*\d{4}\s*[\)）]`)
+	refinerBracketYearRe     = regexp.MustCompile(`[\[【]\s*\d{4}\s*[\]】]`)
+	refinerNonWorkSubdirRe   = regexp.MustCompile(`(?i)^(?:season\s*\d+|s\d{1,2}|第\s*(?:\d+|[零〇一二两三四五六七八九十]{1,3})\s*季|\d{1,2}(?:st|nd|rd|th)\s+season|specials?|sp|ova|oad|extras?|featurettes?|bdmv|stream|backup|clipinf|playlist|certificate|video_ts|audio_ts|(?:cd|disc|disk|dvd)\s*\d+)$`)
 )
+
+func isNonWorkContainerSubdir(seg string) bool {
+	s := strings.TrimSpace(seg)
+	return s == "" || refinerNonWorkSubdirRe.MatchString(s)
+}
+
+func stripMediaDirectoryMetaTags(raw string) string {
+	s := refinerBraceTagRe.ReplaceAllString(raw, "")
+	s = refinerBracketMetaTagRe.ReplaceAllString(s, "")
+	s = refinerParenYearRe.ReplaceAllString(s, "")
+	s = refinerBracketYearRe.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
 
 func parseSeasonNumberFromItem(it EmbyMediaItem, filePath string) int {
 	if it.ParentIndexNumber > 0 {
@@ -54,33 +69,95 @@ func parseSeasonNumberFromItem(it EmbyMediaItem, filePath string) int {
 }
 
 func extractSeriesTitleFromPath(filePath, fallback string) string {
-	norm := normalizeSlashPath(filePath)
-	if norm != "" {
-		parts := strings.Split(strings.Trim(norm, "/"), "/")
-		stopIdx := 0
-		if len(parts) >= 3 {
-			stopIdx = 1
-		}
-		for i := len(parts) - 2; i >= stopIdx; i-- {
-			seg := strings.TrimSpace(parts[i])
-			low := strings.ToLower(seg)
-			if seg == "" ||
-				strings.HasPrefix(low, "season") ||
-				(strings.HasPrefix(seg, "第") && strings.HasSuffix(seg, "季")) ||
-				low == "specials" || low == "sp" || low == "ova" || low == "extras" {
-				continue
-			}
-			// Strip {tmdbid=...} and (2024) suffixes.
-			cleaned := refinerBraceTagRe.ReplaceAllString(seg, "")
-			cleaned = refinerParenYearRe.ReplaceAllString(cleaned, "")
-			cleaned = refinerBracketYearRe.ReplaceAllString(cleaned, "")
-			cleaned = strings.TrimSpace(cleaned)
-			if cleaned != "" {
-				return cleaned
-			}
-		}
+	if cleaned := extractWorkTitleFromPath(filePath); cleaned != "" {
+		return cleaned
 	}
 	return strings.TrimSpace(fallback)
+}
+
+var knownLibraryOrMountRootSegments = map[string]bool{
+	"media":    true,
+	"mnt":      true,
+	"volumes":  true,
+	"volume1":  true,
+	"volume2":  true,
+	"cloud115": true,
+	"115":      true,
+	"115影视":    true,
+	"data":     true,
+	"video":    true,
+	"videos":   true,
+	"movies":   true,
+	"movie":    true,
+	"tv":       true,
+	"tvshows":  true,
+	"shows":    true,
+	"series":   true,
+	"anime":    true,
+	"music":    true,
+	"电影":       true,
+	"电视剧":      true,
+	"剧集":       true,
+	"动漫":       true,
+	"动画":       true,
+	"番剧":       true,
+	"国产剧":      true,
+	"日韩剧":      true,
+	"日剧":       true,
+	"韩剧":       true,
+	"欧美剧":      true,
+	"美剧":       true,
+	"英剧":       true,
+	"港台剧":      true,
+	"外语电影":     true,
+	"华语电影":     true,
+	"国产电影":     true,
+	"动画电影":     true,
+	"纪录片":      true,
+	"综艺":       true,
+	"演唱会":      true,
+}
+
+func isKnownLibraryOrMountRootSegment(seg string) bool {
+	return knownLibraryOrMountRootSegments[strings.ToLower(strings.TrimSpace(seg))]
+}
+
+// extractWorkTitleFromPath walks upward from a media file or directory path,
+// skipping intermediate non-work layers (Season X, Specials, BDMV, STREAM, CD1, etc.)
+// and preferring nested work folders beneath category/mount prefixes before falling back
+// to parts[0] when it is not a known library or mount root segment.
+func extractWorkTitleFromPath(filePath string) string {
+	norm := normalizeSlashPath(filePath)
+	if norm == "" {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(norm, "/"), "/")
+	if len(parts) == 0 {
+		return ""
+	}
+	// Determine whether the last segment is a media/strm file or a directory segment.
+	startIdx := len(parts) - 1
+	lastExt := strings.ToLower(path.Ext(strings.TrimSpace(parts[startIdx])))
+	if lastExt == ".strm" || probeMediaExts[lastExt] {
+		startIdx--
+	}
+	if startIdx < 0 {
+		return ""
+	}
+	for i := startIdx; i >= 1; i-- {
+		seg := strings.TrimSpace(parts[i])
+		if isNonWorkContainerSubdir(seg) {
+			continue
+		}
+		if cleaned := stripMediaDirectoryMetaTags(seg); cleaned != "" {
+			return cleaned
+		}
+	}
+	seg0 := strings.TrimSpace(parts[0])
+	if !isNonWorkContainerSubdir(seg0) && !isKnownLibraryOrMountRootSegment(seg0) {
+		return stripMediaDirectoryMetaTags(seg0)
+	}
+	return ""
 }
 
 func formatSeasonDisplayTitle(seriesName string, seasonNum int) string {

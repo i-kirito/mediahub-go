@@ -182,6 +182,8 @@ function applySettings(d) {
     const srvType = d.server_type || 'emby';
     const srvRadio = document.querySelector(`input[name="server_type"][value="${srvType}"]`);
     if (srvRadio) srvRadio.checked = true;
+    window.__settingsServerTypeLoaded = true;
+    syncMediaServerAuthLabels(srvType);
 
     const mode = d.playback_data_mode || 'sqlite';
     const radio = document.querySelector(`input[name="playback_data_mode"][value="${mode}"]`);
@@ -695,6 +697,8 @@ async function saveSettings() {
             btnBtn.classList.replace('hover:bg-brand-600', 'hover:bg-emerald-600');
             showSettingsToast('设置保存成功', 'success');
             ApiCache.invalidate('/api/settings');
+            ApiCache.invalidate('/api/auth/settings');
+            syncMediaServerAuthLabels(data.server_type);
             // 浮动按钮反馈
             const fb = document.getElementById('floating-save-btn');
             if (fb) { fb.querySelector('i').className = 'fa-solid fa-check text-[15px]'; fb.classList.replace('bg-brand-500', 'bg-emerald-500'); fb.classList.replace('hover:bg-brand-600', 'hover:bg-emerald-600'); }
@@ -1601,12 +1605,65 @@ function initWelcomeQuill() {
 let localUsers = [];
 let currentLoginType = 'emby';  // 当前登录类型（emby 或 local）
 
+function resolveMediaServerLabel(raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    if (v === 'fbz' || v === 'fzb') return 'FBZ';
+    if (v === 'jellyfin') return 'Jellyfin';
+    return 'Emby';
+}
+
+function currentMediaServerLabel() {
+    const checked = document.querySelector('input[name="server_type"]:checked');
+    if (window.__settingsServerTypeLoaded && checked && checked.value) {
+        return resolveMediaServerLabel(checked.value);
+    }
+    if (window.__authServerLabel) {
+        return resolveMediaServerLabel(window.__authServerLabel);
+    }
+    if (checked && checked.value) {
+        return resolveMediaServerLabel(checked.value);
+    }
+    return 'Emby';
+}
+
+function syncMediaServerAuthLabels(overrideRaw) {
+    const label = overrideRaw ? resolveMediaServerLabel(overrideRaw) : currentMediaServerLabel();
+    const labelEl = document.getElementById('disable-emby-auth-label');
+    const tipEl = document.getElementById('disable-emby-auth-tooltip');
+    const descEl = document.getElementById('disable-emby-auth-desc');
+    if (labelEl) labelEl.textContent = `禁用 ${label} 登录`;
+    if (tipEl) tipEl.textContent = `开启后只能使用本地账号登录，${label} 管理员账号将无法登录后台`;
+    if (descEl) descEl.textContent = `仅允许本地账号登录，${label} 管理员账号将无法登录后台`;
+}
+window.syncMediaServerAuthLabels = syncMediaServerAuthLabels;
+
+document.addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll('input[name="server_type"]').forEach((radio) => {
+        if (radio.dataset.authLabelBound === '1') return;
+        radio.dataset.authLabelBound = '1';
+        radio.addEventListener('change', () => {
+            if (radio.checked) {
+                window.__settingsServerTypeLoaded = true;
+                syncMediaServerAuthLabels(radio.value);
+            }
+        });
+    });
+});
+
 async function loadLocalAuthSettings() {
     try {
         const res = await ApiCache.fetch('/api/auth/settings');
         const data = await res.json();
         if (data.status === 'success') {
-            const d = data.data;
+            const d = data.data || {};
+            window.__authHasLocalAdmin = Boolean(d.has_local_admin);
+            const serverRaw = d.server_label || data.server_label || d.server_type || data.server_type || '';
+            if (serverRaw) {
+                window.__authServerLabel = resolveMediaServerLabel(serverRaw);
+                if (!window.__settingsServerTypeLoaded) {
+                    syncMediaServerAuthLabels(window.__authServerLabel);
+                }
+            }
             document.getElementById('enable_local_auth').checked = d.enable_local_auth || false;
             document.getElementById('disable_emby_auth').checked = d.disable_emby_auth || false;
             updateLocalAuthUI(d.enable_local_auth, d.local_users_count > 0);
@@ -1616,6 +1673,20 @@ async function loadLocalAuthSettings() {
         showSettingsToast('加载认证设置失败', 'error');
         const container = document.getElementById('local-users-container');
         if (container) container.innerHTML = '<div class="text-center py-4 text-red-400 text-[12px]">加载失败</div>';
+    }
+}
+
+async function refreshLocalAuthAdminStatus() {
+    try {
+        ApiCache.invalidate('/api/auth/settings');
+        const res = await ApiCache.fetch('/api/auth/settings');
+        const data = await res.json();
+        if (data.status === 'success') {
+            const d = data.data || {};
+            window.__authHasLocalAdmin = Boolean(d.has_local_admin);
+        }
+    } catch (e) {
+        console.warn('刷新本地管理员状态失败', e);
     }
 }
 
@@ -1714,14 +1785,14 @@ async function toggleLocalAuth() {
     const enabled = document.getElementById('enable_local_auth').checked;
     const disableEmbyAuth = document.getElementById('disable_emby_auth').checked;
 
-    // 如果要关闭本地认证，检查是否已禁用 Emby 登录
+    // 如果要关闭本地认证，检查是否已禁用媒体服务器管理员登录
     if (!enabled && disableEmbyAuth) {
-        showSettingsToast('已禁用 Emby 登录，本地认证必须保持开启！两种登录模式至少保留一种。', 'error');
+        showSettingsToast(`已禁用 ${currentMediaServerLabel()} 登录，本地认证必须保持开启！两种登录模式至少保留一种。`, 'error');
         document.getElementById('enable_local_auth').checked = true;  // 恢复开关状态
         return;
     }
 
-    // 如果关闭本地认证，自动关闭禁用 Emby 认证
+    // 如果关闭本地认证，自动关闭禁用媒体服务器认证
     const payload = {
         enable_local_auth: enabled,
         disable_emby_auth: enabled ? disableEmbyAuth : false
@@ -1736,6 +1807,7 @@ async function toggleLocalAuth() {
         const data = await res.json();
 
         if (data.status === 'success') {
+            ApiCache.invalidate('/api/auth/settings');
             showSettingsToast(enabled ? '本地认证已启用' : '本地认证已禁用', 'success');
             updateLocalAuthUI(enabled, localUsers.length > 0);
         } else {
@@ -1752,8 +1824,8 @@ async function toggleDisableEmbyAuth() {
     const enabled = document.getElementById('disable_emby_auth').checked;
     const localAuthEnabled = document.getElementById('enable_local_auth').checked;
 
-    // 检查是否有本地管理员
-    const hasAdmin = localUsers.some(u => u.role === 'admin' && u.is_enabled);
+    // 检查是否有本地管理员（含数据库账号及环境变量内置根管理员）
+    const hasAdmin = localUsers.some(u => u.role === 'admin' && u.is_enabled) || Boolean(window.__authHasLocalAdmin);
     if (enabled && !hasAdmin) {
         showSettingsToast('请先创建本地管理员账号', 'error');
         document.getElementById('disable_emby_auth').checked = false;
@@ -1772,7 +1844,9 @@ async function toggleDisableEmbyAuth() {
         const data = await res.json();
 
         if (data.status === 'success') {
-            showSettingsToast(enabled ? 'Emby 管理员登录已禁用' : 'Emby 管理员登录已恢复', 'success');
+            ApiCache.invalidate('/api/auth/settings');
+            const label = currentMediaServerLabel();
+            showSettingsToast(enabled ? `${label} 管理员登录已禁用` : `${label} 管理员登录已恢复`, 'success');
         } else {
             showSettingsToast(data.message || '操作失败', 'error');
             document.getElementById('disable_emby_auth').checked = !enabled;
@@ -1892,6 +1966,7 @@ async function saveLocalUser() {
                 showSettingsToast('修改成功', 'success');
                 closeLocalUserModal();
                 loadLocalUsers();
+                refreshLocalAuthAdminStatus();
             } else {
                 showSettingsToast(data.message || '修改失败', 'error');
             }
@@ -1911,6 +1986,7 @@ async function saveLocalUser() {
                 showSettingsToast('创建成功', 'success');
                 closeLocalUserModal();
                 loadLocalUsers();
+                refreshLocalAuthAdminStatus();
             } else {
                 showSettingsToast(data.message || '创建失败', 'error');
             }
@@ -1957,6 +2033,7 @@ async function deleteLocalUser(userId, username) {
             if (data.status === 'success') {
                 showSettingsToast('账号已删除', 'success');
                 loadLocalUsers();
+                refreshLocalAuthAdminStatus();
             } else {
                 showSettingsToast(data.message || '删除失败', 'error');
             }

@@ -1,6 +1,9 @@
 package web
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +16,8 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"mediahub-go/internal/domain/auth"
+	"mediahub-go/internal/gateway/emby"
+	"mediahub-go/internal/platform/db"
 )
 
 func newPagePermissionEngine(t *testing.T) *TemplateEngine {
@@ -27,6 +32,9 @@ func newPagePermissionEngine(t *testing.T) *TemplateEngine {
 		write(rt.Template)
 	}
 	for _, rt := range Stage23PageRoutes {
+		write(rt.Template)
+	}
+	for _, rt := range PortalPageRoutes {
 		write(rt.Template)
 	}
 	return NewTemplateEngine(TemplateEngineOptions{
@@ -206,6 +214,173 @@ func TestRealTemplatesRenderForAllPages(t *testing.T) {
 					t.Fatalf("unified /refine template missing %q", needle)
 				}
 			}
+		}
+	}
+}
+
+func TestPortalUserBlockedFromAllBackendSSRPages(t *testing.T) {
+	eng := newPagePermissionEngine(t)
+	r := chi.NewRouter()
+	authMW := func(next http.Handler) http.Handler { return next }
+	isAuthed := func(req *http.Request) bool {
+		_, ok := auth.PrincipalFromContext(req.Context())
+		return ok
+	}
+	eng.MountStage1PagesWithAuth(r, authMW, isAuthed)
+	r.Group(func(portal chi.Router) {
+		portal.Use(authMW)
+		eng.MountPortalPages(portal)
+	})
+	eng.MountStage23PagesWithAuth(r, authMW, isAuthed)
+
+	portalViewer := &auth.Principal{
+		UserID:     "fbz-member-1",
+		Username:   "viewer",
+		Role:       "user",
+		AuthSource: "emby",
+	}
+	nonLocalSubAdmin := &auth.Principal{
+		UserID:     "emby-sub-1",
+		Username:   "emby_sub",
+		Role:       "sub_admin",
+		AuthSource: "emby",
+	}
+
+	allBackendRoutes := append(append([]Stage1PageRoute{}, Stage1PageRoutes...), Stage23PageRoutes...)
+	for _, rt := range allBackendRoutes {
+		if rt.Path == "/login" {
+			continue
+		}
+		for _, principal := range []*auth.Principal{portalViewer, nonLocalSubAdmin} {
+			rec := doPageRequest(r, http.MethodGet, rt.Path, principal)
+			if rec.Code != http.StatusTemporaryRedirect {
+				t.Fatalf("role=%s source=%s GET %s = %d want 307 (body=%q)", principal.Role, principal.AuthSource, rt.Path, rec.Code, rec.Body.String())
+			}
+			if loc := rec.Header().Get("Location"); loc != "/login" {
+				t.Fatalf("role=%s source=%s GET %s Location = %q want /login", principal.Role, principal.AuthSource, rt.Path, loc)
+			}
+			if strings.Contains(rec.Body.String(), "data-template=") {
+				t.Fatalf("role=%s source=%s GET %s leaked backend template HTML: %s", principal.Role, principal.AuthSource, rt.Path, rec.Body.String())
+			}
+		}
+	}
+
+	// Portal user can still open /login to switch to an admin account, and /request portal page.
+	if rec := doPageRequest(r, http.MethodGet, "/login", portalViewer); rec.Code != http.StatusOK {
+		t.Fatalf("portal user GET /login = %d want 200", rec.Code)
+	}
+	if rec := doPageRequest(r, http.MethodGet, "/request", portalViewer); rec.Code != http.StatusOK {
+		t.Fatalf("portal user GET /request = %d want 200", rec.Code)
+	}
+
+	// Direct unit check: subAdminPageAllowed fails closed for unknown non-admin roles.
+	req := httptest.NewRequest(http.MethodGet, "http://mediahub.local/settings", nil)
+	req = req.WithContext(auth.WithPrincipal(req.Context(), portalViewer))
+	if subAdminPageAllowed(req, Stage1PageRoute{Path: "/settings", Permissions: []string{"settings"}}) {
+		t.Fatal("expected subAdminPageAllowed to return false for portal role=user")
+	}
+}
+
+type portalSSRStubEmbyAuth struct {
+	users map[string]struct {
+		password string
+		res      *emby.AuthResult
+	}
+}
+
+func (m *portalSSRStubEmbyAuth) AuthenticateByName(_ context.Context, username, password string) (*emby.AuthResult, error) {
+	u, ok := m.users[username]
+	if !ok || u.password != password {
+		return nil, fmt.Errorf("invalid credentials")
+	}
+	cp := *u.res
+	return &cp, nil
+}
+
+func TestMainHandlerPortalCookieBlockedFromAdminSSRPagesEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := db.Open(context.Background(), db.Options{
+		MediaHubDBPath:  filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath: filepath.Join(dir, "telemetry.db"),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	authSvc, err := auth.NewService(context.Background(), auth.ServiceConfig{
+		DB: mgr.MediaHub,
+		Emby: &portalSSRStubEmbyAuth{
+			users: map[string]struct {
+				password string
+				res      *emby.AuthResult
+			}{
+				"viewer": {
+					password: "synth-viewer-pass",
+					res: &emby.AuthResult{
+						User:        emby.User{ID: "fbz-member-1", Name: "viewer", Policy: emby.UserPolicy{IsAdministrator: false}},
+						AccessToken: "synth-portal-token",
+					},
+				},
+			},
+		},
+		JWTSecret: "e2e-portal-ssr-test-secret-0123456789",
+	})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+
+	h := NewMainHandler(Dependencies{
+		DB:        mgr,
+		Auth:      authSvc,
+		Templates: newPagePermissionEngine(t),
+	})
+
+	// 1. Portal login via /api/requests/auth mints a Role="user" session_id cookie.
+	bodyBytes, _ := json.Marshal(map[string]string{"username": "viewer", "password": "synth-viewer-pass"})
+	loginReq := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/requests/auth", bytes.NewReader(bodyBytes))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/requests/auth = %d: %s", loginRec.Code, loginRec.Body.String())
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == auth.DefaultSessionCookieName {
+			sessionCookie = c
+			break
+		}
+	}
+	if sessionCookie == nil || sessionCookie.Value == "" {
+		t.Fatal("expected session_id cookie from /api/requests/auth")
+	}
+
+	// 2. Using that portal cookie against admin SSR pages MUST redirect 307 to /login without rendering backend HTML.
+	for _, path := range []string{"/", "/about", "/settings", "/history", "/users_manage", "/refine", "/plugins"} {
+		req := httptest.NewRequest(http.MethodGet, "http://mediahub.local"+path, nil)
+		req.AddCookie(sessionCookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("portal cookie GET %s = %d want 307 (body=%q)", path, rec.Code, rec.Body.String())
+		}
+		if loc := rec.Header().Get("Location"); loc != "/login" {
+			t.Fatalf("portal cookie GET %s Location = %q want /login", path, loc)
+		}
+		if strings.Contains(rec.Body.String(), "data-template=") {
+			t.Fatalf("portal cookie GET %s leaked backend HTML: %s", path, rec.Body.String())
+		}
+	}
+
+	// 3. Portal page /request and /login remain 200 OK with the portal cookie.
+	for _, path := range []string{"/request", "/login"} {
+		req := httptest.NewRequest(http.MethodGet, "http://mediahub.local"+path, nil)
+		req.AddCookie(sessionCookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("portal cookie GET %s = %d want 200", path, rec.Code)
 		}
 	}
 }

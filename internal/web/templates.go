@@ -117,6 +117,9 @@ type TemplateEngineOptions struct {
 	// Emby /System/Info). It is exposed to templates as media_server_name so
 	// portal copy never hardcodes a server nickname.
 	MediaServerName string
+	// MediaProductName is the product name reported by the media server
+	// (/System/Info ProductName, e.g. "Jellyfin Server" / "Emby Server").
+	MediaProductName string
 	// AppVersion is the fallback version when CHANGELOG.md is absent or unversioned.
 	AppVersion string
 	// AssetVersion is appended to static asset URLs for cache busting (defaults to resolved AppVersion).
@@ -135,6 +138,7 @@ type TemplateEngine struct {
 	embyLinkBase     string
 	embyLinkStyle    EmbyLinkStyle
 	mediaServerName  string
+	mediaProductName string
 	baseAppVersion   string
 	assetVersion     string
 	changelogPaths   []string
@@ -188,6 +192,7 @@ func NewTemplateEngine(opts TemplateEngineOptions) *TemplateEngine {
 		embyLinkBase:     embyBase,
 		embyLinkStyle:    NormalizeEmbyLinkStyle(opts.EmbyLinkStyle),
 		mediaServerName:  strings.TrimSpace(opts.MediaServerName),
+		mediaProductName: strings.TrimSpace(opts.MediaProductName),
 		baseAppVersion:   baseVersion,
 		assetVersion:     strings.TrimSpace(opts.AssetVersion),
 		changelogPaths:   append([]string(nil), opts.ChangelogPaths...),
@@ -228,6 +233,14 @@ func (e *TemplateEngine) MediaServerName() string {
 		return "媒体服务器"
 	}
 	return strings.TrimSpace(e.mediaServerName)
+}
+
+// MediaProductName returns the detected media server product name (if any).
+func (e *TemplateEngine) MediaProductName() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.mediaProductName)
 }
 
 // EmbyLinkStyleValue returns the resolved media-server link style.
@@ -385,16 +398,23 @@ func isLocalSubAdmin(p *auth.Principal) bool {
 		strings.EqualFold(strings.TrimSpace(p.AuthSource), "local")
 }
 
+func isBackendPrincipal(p *auth.Principal) bool {
+	return p != nil && (p.IsAdmin() || isLocalSubAdmin(p))
+}
+
 // subAdminPageAllowed blocks direct URL access to pages outside a local
-// sub-admin's persisted page permissions. Administrators, other roles and
-// routes without permission metadata keep their previous behaviour.
+// sub-admin's persisted page permissions and fails closed for unknown
+// non-administrator roles.
 func subAdminPageAllowed(req *http.Request, rt Stage1PageRoute) bool {
 	if len(rt.Permissions) == 0 {
 		return true
 	}
 	p, ok := auth.PrincipalFromContext(req.Context())
-	if !ok || p == nil || p.IsAdmin() || !isLocalSubAdmin(p) {
+	if !ok || p == nil || p.IsAdmin() {
 		return true
+	}
+	if !isLocalSubAdmin(p) {
+		return false
 	}
 	return auth.SubAdminHasPage(p, rt.Permissions...)
 }
@@ -419,9 +439,15 @@ func (e *TemplateEngine) MountStage1PagesWithAuth(
 
 	mountOne := func(target chi.Router, rt Stage1PageRoute, requireLogin bool) {
 		target.Get(rt.Path, func(w http.ResponseWriter, req *http.Request) {
-			if requireLogin && isAuthed != nil && !isAuthed(req) {
-				http.Redirect(w, req, "/login", http.StatusTemporaryRedirect)
-				return
+			if requireLogin {
+				if isAuthed != nil && !isAuthed(req) {
+					http.Redirect(w, req, "/login", http.StatusTemporaryRedirect)
+					return
+				}
+				if p, ok := auth.PrincipalFromContext(req.Context()); ok && !isBackendPrincipal(p) {
+					http.Redirect(w, req, "/login", http.StatusTemporaryRedirect)
+					return
+				}
 			}
 			if !subAdminPageAllowed(req, rt) {
 				http.Error(w, "无此页面权限", http.StatusForbidden)
@@ -485,9 +511,15 @@ func (e *TemplateEngine) MountStage23PagesWithAuth(
 		for _, route := range Stage23PageRoutes {
 			rt := route
 			target.Get(rt.Path, func(w http.ResponseWriter, req *http.Request) {
-				if requireLogin && isAuthed != nil && !isAuthed(req) {
-					http.Redirect(w, req, "/login", http.StatusTemporaryRedirect)
-					return
+				if requireLogin {
+					if isAuthed != nil && !isAuthed(req) {
+						http.Redirect(w, req, "/login", http.StatusTemporaryRedirect)
+						return
+					}
+					if p, ok := auth.PrincipalFromContext(req.Context()); ok && !isBackendPrincipal(p) {
+						http.Redirect(w, req, "/login", http.StatusTemporaryRedirect)
+						return
+					}
 				}
 				if rt.AdminOnly {
 					p, ok := auth.PrincipalFromContext(req.Context())
