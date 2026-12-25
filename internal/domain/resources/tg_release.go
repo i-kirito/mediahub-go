@@ -29,29 +29,51 @@ type TGRelease struct {
 	Season, Episode int
 }
 
+const (
+	tgCNNumPattern   = `[零〇一二两三四五六七八九十百]{1,6}`
+	tgNumOrCNPattern = `(?:[0-9]+|` + tgCNNumPattern + `)`
+	tgShortNumOrCN   = `(?:[0-9]{1,4}|` + tgCNNumPattern + `)`
+)
+
 var (
-	// tgEpisode matches explicit full season+episode labels: S01E05 or 第01季第05集 / 第01季.第05集 / 第01季第05话.
+	tgChineseDigits = map[rune]int{
+		'零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+		'五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
+	}
+	tgNoiseURL      = regexp.MustCompile(`(?i)(?:https?://|ed2k://|magnet:\?)[^\s]+`)
+	tgNoisePasscode = regexp.MustCompile(`(?i)(?:提取码|访问码|密码|receive[_-]?code|pwd|password)[ \t]*[:：=][ \t]*[A-Za-z0-9_-]{1,32}`)
+	tgNoiseCRC32    = regexp.MustCompile(`\[[0-9a-fA-F]{8}\]`)
+
+	// tgEpisode matches explicit full season+episode labels: S01E05 / S01EP05 / S2025E01 / S01E1005
+	// or 第01季第05集 / 第一季第五集 / 第01季.第05集 / 第01季第05话 / 第01季第05期.
 	// Surrounding ASCII alphanumeric boundaries for SxxEyy are checked explicitly so separators are never consumed.
-	tgEpisode        = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._-]*E([0-9]{1,3})|第\s*([0-9]{1,2})\s*季[ \t._-]*第\s*([0-9]{1,3})\s*[集话話]`)
+	tgEpisode        = regexp.MustCompile(`(?i)S([0-9]{1,4})[ ._-]*(?:EP|E)([0-9]{1,4})|第\s*([0-9]{1,4}|[零〇一二两三四五六七八九十百]{1,5})\s*季[ \t._-]*第\s*([0-9]{1,4}|[零〇一二两三四五六七八九十百]{1,6})\s*[集话話期]`)
 	tgTitleLabel     = regexp.MustCompile(`^(?:名称|标题|剧名|资源名称)\s*[:：]\s*`)
 	tgPackAfterMatch = regexp.MustCompile(`^\s*[-–—~～+&,，/、]`)
 	tgPackOrRange    = regexp.MustCompile(`(?i)` + strings.Join([]string{
 		`合集`,
 		`全集`,
-		`(?:全|共)\s*[0-9]+\s*[集话話期]`,
-		`(?:更新至|更至|更新到|更到)\s*(?:第\s*)?(?:EP|E)?\s*[0-9]+(?:\s*[集话話期])?`,
-		`(?:^|[^A-Za-z0-9])(?:S[0-9]{1,2}[ ._-]*)?(?:EP|E)[0-9]{1,3}\s*[-–—~～+&,，/、至到]\s*(?:S[0-9]{1,2}[ ._-]*)?(?:EP|E)?[0-9]{1,3}(?:$|[^A-Za-z0-9])`,
-		`(?:^|[^A-Za-z0-9])(?:S[0-9]{1,2}[ ._-]*)?(?:EP|E)[0-9]{1,3}(?:S[0-9]{1,2}|(?:EP|E)[0-9]{1,3})(?:$|[^A-Za-z0-9])`,
-		`(?:^|[^A-Za-z0-9])S[0-9]{1,2}\s*[-–—~～+&,，/、至到]\s*S?[0-9]{1,2}(?:$|[^A-Za-z0-9])`,
-		`第\s*[0-9]{1,3}(?:\s*[-–—~～+&,，/、至到]\s*(?:第\s*)?[0-9]{1,3})+\s*[集话話期]`,
-		`第\s*[0-9]{1,3}\s*[集话話期]\s*[-–—~～+&,，/、至到]\s*(?:第\s*)?[0-9]{1,3}\s*[集话話期]?`,
-		`(?:^|[^0-9])[0-9]{1,3}\s*[-–—~～+&,，/、至到]\s*[0-9]{1,3}\s*[集话話期]`,
-		`第\s*[0-9]{1,2}(?:\s*[-–—~～+&,，/、至到]\s*(?:第\s*)?[0-9]{1,2})+\s*季`,
-		`第\s*[0-9]{1,2}\s*季\s*[-–—~～+&,，/、至到]\s*(?:第\s*)?[0-9]{1,2}\s*季`,
+		`(?:全|共)\s*` + tgNumOrCNPattern + `\s*[集话話期]`,
+		`(?:更新至|更至|更新到|更到)\s*(?:第\s*)?(?:(?:EP|E)\s*[0-9]+|` + tgNumOrCNPattern + `)(?:\s*[集话話期])?`,
+		`(?:^|[^A-Za-z0-9])(?:S[0-9]{1,4}[ ._-]*)?(?:EP|E)[0-9]{1,4}(?:\s*[-–—~～+&,，/、至到]\s*(?:S[0-9]{1,4}[ ._-]*)?(?:EP|E)?[0-9]{1,4})+(?:$|[^A-Za-z0-9])`,
+		`(?:^|[^A-Za-z0-9])(?:S[0-9]{1,4}[ ._-]*)?(?:EP|E)[0-9]{1,4}(?:S[0-9]{1,4}[ ._-]*(?:EP|E)[0-9]{1,4}|(?:EP|E)[0-9]{1,4}|S[0-9]{1,4})+(?:$|[^A-Za-z0-9])`,
+		`(?:^|[^A-Za-z0-9])S[0-9]{1,4}(?:\s*[-–—~～+&,，/、至到]\s*S?[0-9]{1,4})+(?:$|[^A-Za-z0-9])`,
+		`第\s*` + tgShortNumOrCN + `(?:\s*[-–—~～+&,，/、至到]\s*(?:第\s*)?` + tgShortNumOrCN + `)+\s*[集话話期]`,
+		`第\s*` + tgShortNumOrCN + `\s*[集话話期]\s*[-–—~～+&,，/、至到]\s*(?:第\s*)?` + tgShortNumOrCN + `(?:\s*[集话話期])?`,
+		`(?:^|[^0-9])[0-9]{1,4}(?:\s*[-–—~～+&,，/、至到]\s*[0-9]{1,4})+\s*[集话話期]`,
+		`第\s*` + tgShortNumOrCN + `(?:\s*[-–—~～+&,，/、至到]\s*(?:第\s*)?` + tgShortNumOrCN + `)+\s*季`,
+		`第\s*` + tgShortNumOrCN + `\s*季\s*[-–—~～+&,，/、至到]\s*(?:第\s*)?` + tgShortNumOrCN + `(?:\s*季)?`,
 	}, "|"))
-	tgSecondarySeason   = regexp.MustCompile(`(?i)(?:S|Season[ ._-]*)([0-9]+)|第\s*([0-9]+)\s*季`)
-	tgSecondaryEpisode  = regexp.MustCompile(`(?i)(?:EP|E)([0-9]+)|第\s*([0-9]+)\s*[集话話期]|([0-9]+)\s*[集话話期]`)
-	tgTrailingPrefixTag = regexp.MustCompile(`(?i)(?:[\s._\-:：]*[\(（\[【]\s*(?:第\s*[0-9]+\s*季|第?\s*[0-9]+\s*[集话話期]|(?:EP|E)[0-9]+|(?:S|Season[ ._-]*)[0-9]+)\s*[\)）\]】]|(?:^|[\s._\-:：]+)(?:(?:EP|E)[0-9]+|(?:S|Season[ ._-]*)[0-9]+|[0-9]+\s*[集话話期])|[\s._\-:：]*第\s*[0-9]+\s*(?:季|[集话話期]))[\s._\-:：]*$`)
+	tgSecondaryComposite = regexp.MustCompile(`(?i)S([0-9]+)[ ._-]*(?:EP|E)([0-9]+)`)
+	tgSecondarySeason    = regexp.MustCompile(`(?i)(?:S|Season[ ._-]*)([0-9]+)|第\s*(` + tgNumOrCNPattern + `)\s*季`)
+	tgSecondaryEpisode   = regexp.MustCompile(`(?i)(?:EP|E)([0-9]+)|第\s*(` + tgNumOrCNPattern + `)\s*[集话話期]|([0-9]+)\s*[集话話期]`)
+	tgTrailingPrefixTag  = regexp.MustCompile(
+		`(?i)(?:` +
+			`[\s._\-:：]*[\(（\[【]\s*(?:第\s*` + tgNumOrCNPattern + `\s*季(?:[\s._\-:：]*(?:第\s*` + tgNumOrCNPattern + `\s*[集话話期]|[0-9]+\s*[集话話期]|(?:EP|E)[0-9]+))?|第\s*` + tgNumOrCNPattern + `\s*[集话話期]|[0-9]+\s*[集话話期]|(?:EP|E)[0-9]+|(?:S|Season[ ._-]*)[0-9]+)\s*[\)）\]】]` +
+			`|(?:^|[\s._\-:：]+|(季))(?:(?:EP|E)[0-9]+|(?:S|Season[ ._-]*)[0-9]+|[0-9]+\s*[集话話期])` +
+			`|[\s._\-:：]*第\s*` + tgNumOrCNPattern + `\s*(?:季|[集话話期])` +
+			`)[\s._\-:：]*$`,
+	)
 )
 
 func isTGASCIIAlnum(b byte) bool {
@@ -60,6 +82,59 @@ func isTGASCIIAlnum(b byte) bool {
 
 func isTGASCIIDigit(b byte) bool {
 	return b >= '0' && b <= '9'
+}
+
+func parseTGNumber(raw string) (int, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, false
+	}
+	allDigits := true
+	for i := 0; i < len(raw); i++ {
+		if !isTGASCIIDigit(raw[i]) {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	}
+	total := 0
+	current := 0
+	for _, r := range raw {
+		switch r {
+		case '百':
+			if current == 0 {
+				current = 1
+			}
+			total += current * 100
+			current = 0
+		case '十':
+			if current == 0 {
+				current = 1
+			}
+			total += current * 10
+			current = 0
+		default:
+			d, ok := tgChineseDigits[r]
+			if !ok {
+				return 0, false
+			}
+			current = current*10 + d
+		}
+	}
+	return total + current, true
+}
+
+func maskTGNoise(text string) string {
+	text = tgNoiseURL.ReplaceAllString(text, ".")
+	text = tgNoisePasscode.ReplaceAllString(text, ".")
+	text = tgNoiseCRC32.ReplaceAllString(text, ".")
+	return text
 }
 
 type tgEpisodeMatch struct {
@@ -85,9 +160,9 @@ func findTGEpisodeMatches(text string) ([]tgEpisodeMatch, bool) {
 			seasonStr = text[loc[6]:loc[7]]
 			episodeStr = text[loc[8]:loc[9]]
 		}
-		season, errS := strconv.Atoi(seasonStr)
-		episode, errE := strconv.Atoi(episodeStr)
-		if errS != nil || errE != nil || episode <= 0 {
+		season, okS := parseTGNumber(seasonStr)
+		episode, okE := parseTGNumber(episodeStr)
+		if !okS || !okE || episode <= 0 {
 			return nil, false
 		}
 		out = append(out, tgEpisodeMatch{
@@ -118,6 +193,16 @@ func maskTGMatchSpans(text string, matches []tgEpisodeMatch) string {
 }
 
 func validateTGSecondaryTags(remainder string, season, episode int) bool {
+	for _, loc := range tgSecondaryComposite.FindAllStringSubmatchIndex(remainder, -1) {
+		if (loc[0] > 0 && isTGASCIIAlnum(remainder[loc[0]-1])) || (loc[1] < len(remainder) && isTGASCIIAlnum(remainder[loc[1]])) {
+			continue
+		}
+		s, okS := parseTGNumber(remainder[loc[2]:loc[3]])
+		e, okE := parseTGNumber(remainder[loc[4]:loc[5]])
+		if !okS || !okE || s != season || e != episode {
+			return false
+		}
+	}
 	for _, loc := range tgSecondarySeason.FindAllStringSubmatchIndex(remainder, -1) {
 		var raw string
 		if loc[2] >= 0 {
@@ -128,8 +213,8 @@ func validateTGSecondaryTags(remainder string, season, episode int) bool {
 		} else {
 			raw = remainder[loc[4]:loc[5]]
 		}
-		n, err := strconv.Atoi(raw)
-		if err != nil || n != season {
+		n, ok := parseTGNumber(raw)
+		if !ok || n != season {
 			return false
 		}
 	}
@@ -149,17 +234,44 @@ func validateTGSecondaryTags(remainder string, season, episode int) bool {
 			}
 			raw = remainder[loc[6]:loc[7]]
 		}
-		n, err := strconv.Atoi(raw)
-		if err != nil || n != episode {
+		n, ok := parseTGNumber(raw)
+		if !ok || n != episode {
 			return false
 		}
 	}
 	return true
 }
 
+func stripMatchingOpenBracket(prefix, suffix string) string {
+	trimmedSuffix := strings.TrimLeftFunc(suffix, unicode.IsSpace)
+	if prefix == "" || trimmedSuffix == "" {
+		return prefix
+	}
+	pairs := [][2]string{
+		{"(", ")"},
+		{"（", "）"},
+		{"[", "]"},
+		{"【", "】"},
+	}
+	for {
+		stripped := false
+		for _, pair := range pairs {
+			if strings.HasSuffix(prefix, pair[0]) && strings.HasPrefix(trimmedSuffix, pair[1]) {
+				prefix = strings.TrimSpace(strings.TrimSuffix(prefix, pair[0]))
+				trimmedSuffix = strings.TrimLeftFunc(strings.TrimPrefix(trimmedSuffix, pair[1]), unicode.IsSpace)
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
+			return prefix
+		}
+	}
+}
+
 func stripTrailingTGPrefixTags(prefix string) string {
 	for {
-		next := tgTrailingPrefixTag.ReplaceAllString(prefix, "")
+		next := tgTrailingPrefixTag.ReplaceAllString(prefix, "$1")
 		if next == prefix {
 			return prefix
 		}
@@ -191,6 +303,7 @@ func ParseTGRelease(text string, links []string) (TGRelease, bool) {
 	if release.ShareURL == "" {
 		return TGRelease{}, false
 	}
+	text = maskTGNoise(text)
 	if tgPackOrRange.MatchString(text) {
 		return TGRelease{}, false
 	}
@@ -213,6 +326,7 @@ func ParseTGRelease(text string, links []string) (TGRelease, bool) {
 		return TGRelease{}, false
 	}
 	prefix := strings.TrimSpace(text[:first.start])
+	prefix = stripMatchingOpenBracket(prefix, text[first.end:])
 	if strings.Contains(prefix, "\n") {
 		return TGRelease{}, false
 	}
