@@ -84,6 +84,29 @@ function showDashInputDialog(options) {
 }
 
 /* ---- 导航跳转 ---- */
+function isSafeLibraryOpenUrl(urlValue) {
+    const raw = String(urlValue || '').trim();
+    if (!raw || /^\/api\/library\/open\/\.\.?(?:$|\?)/.test(raw)) return false;
+    return /^\/api\/library\/open\/[A-Za-z0-9._~%!$'()*+-]+(?:\?[A-Za-z0-9._~+*%&=-]*)?$/.test(raw);
+}
+
+function extractFbzUrlRoute(urlValue) {
+    const raw = String(urlValue || '').trim();
+    if (!raw) return null;
+    try {
+        const baseOrigin = (window.EmbyLinks && window.EmbyLinks.base)
+            || (typeof location !== 'undefined' && location && location.origin)
+            || 'https://localhost';
+        const parsed = new URL(raw, baseOrigin + '/');
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
+        const m = parsed.pathname.match(/^\/(movie|tv|collection|album|book|library)\/([^/?#]+)\/?$/i);
+        if (!m) return null;
+        return { kind: m[1].toLowerCase(), id: decodeURIComponent(m[2]) };
+    } catch (_) {
+        return null;
+    }
+}
+
 function jumpToEmby(itemId, mediaType, itemUrl) {
     if (!embyBaseUrl) {
         const label = (window.EmbyLinks && window.EmbyLinks.serverLabel) || 'Emby';
@@ -92,7 +115,7 @@ function jumpToEmby(itemId, mediaType, itemUrl) {
     }
     const rawUrl = String(itemUrl || '').trim();
     if (rawUrl) {
-        if (/^\/api\/library\/open\/[A-Za-z0-9_-]+(?:\?[A-Za-z0-9._~+%&=-]*)?$/.test(rawUrl)) {
+        if (isSafeLibraryOpenUrl(rawUrl)) {
             window.open(rawUrl, '_blank', 'noopener,noreferrer');
             return;
         }
@@ -697,7 +720,7 @@ async function fetchLatest() {
 
 /* ---- 最近播放(缓存优先 + 后台刷新) ---- */
 const RECENT_CACHE_KEY = 'ep_recent_play_cache';
-const RECENT_CACHE_VERSION = 6;
+const RECENT_CACHE_VERSION = 7;
 const RECENT_CACHE_TTL = 300000; // 5分钟(播放变化比入库频繁)
 
 function recentPosterLoaded(image) {
@@ -899,9 +922,11 @@ function collapseRecentConsecutive(data) {
                         : (title ? `title:${title.toLocaleLowerCase()}` : (identity ? `id:${identity}` : 'unknown'))));
 
             if (state) {
+                const prevHadSeriesId = Boolean(String(state.card.SeriesId || state.card.SeriesItemId || '').trim());
                 state.card._recentRepeatCount += 1;
                 state.card._recentMergedCount += 1;
                 if (!state.card.SeriesId && item.SeriesId) state.card.SeriesId = item.SeriesId;
+                if (!state.card.SeriesItemId && item.SeriesItemId) state.card.SeriesItemId = item.SeriesItemId;
                 if (!state.card.SeriesName && item.SeriesName) state.card.SeriesName = item.SeriesName;
                 if (!state.card.PosterItemId && item.PosterItemId) {
                     state.card.PosterItemId = item.PosterItemId;
@@ -913,7 +938,10 @@ function collapseRecentConsecutive(data) {
                 ) {
                     state.card.ImageTag = item.ImageTag;
                 }
-                if (!state.card.ItemUrl && item.ItemUrl) state.card.ItemUrl = item.ItemUrl;
+                const itemHasSeriesId = Boolean(String(item.SeriesId || item.SeriesItemId || '').trim());
+                if ((!state.card.ItemUrl || (!prevHadSeriesId && itemHasSeriesId)) && item.ItemUrl) {
+                    state.card.ItemUrl = item.ItemUrl;
+                }
                 state.episodeTokens.add(epToken);
                 if (episode) {
                     if (!state.minEp || recentCompareEpisodeTuple(episode, state.minEp) < 0) {
@@ -1017,26 +1045,39 @@ function recentJumpTarget(item) {
         if (recentIsSeriesEntry(item, episode)) {
             const seriesTarget = isFbzRoutableId(seriesId)
                 ? seriesId
-                : (((lowerType === 'episode' || episode !== null) && posterId && posterId !== itemId && isFbzRoutableId(posterId))
+                : (((lowerType === 'episode' || lowerType === 'season' || episode !== null) && posterId && posterId !== itemId && isFbzRoutableId(posterId))
                     ? posterId
                     : ((lowerType === 'series' && isFbzRoutableId(itemId)) ? itemId : ''));
-            if (rawUrl || seriesTarget) {
-                return { id: seriesTarget, type: 'Series', url: rawUrl };
+            const urlRoute = extractFbzUrlRoute(rawUrl);
+            const trustedSeriesUrl = isSafeLibraryOpenUrl(rawUrl)
+                ? rawUrl
+                : ((urlRoute
+                    && urlRoute.kind === 'tv'
+                    && isFbzRoutableId(urlRoute.id)
+                    && (seriesTarget ? urlRoute.id === seriesTarget : (lowerType === 'series' || urlRoute.id !== itemId)))
+                    ? rawUrl
+                    : '');
+            const resolvedSeriesId = seriesTarget || (!isSafeLibraryOpenUrl(trustedSeriesUrl) && trustedSeriesUrl && urlRoute ? urlRoute.id : '');
+            if (resolvedSeriesId || trustedSeriesUrl) {
+                return { id: resolvedSeriesId, type: 'Series', url: trustedSeriesUrl };
             }
             if (isFbzRoutableId(itemId)) {
+                const fallbackType = lowerType === 'season' ? 'Season' : 'Episode';
                 if (window.EmbyLinks && typeof window.EmbyLinks.openPath === 'function') {
                     return {
                         id: '',
-                        type: 'Episode',
-                        url: window.EmbyLinks.openPath(itemId, { mediaType: 'Episode', name: recentSeriesTitle(item) }),
+                        type: fallbackType,
+                        url: window.EmbyLinks.openPath(itemId, { mediaType: fallbackType, name: recentSeriesTitle(item) }),
                     };
                 }
                 return { id: itemId, type: 'Series', url: '' };
             }
             return null;
         }
-        if (rawUrl || isFbzRoutableId(itemId)) {
-            return { id: isFbzRoutableId(itemId) ? itemId : '', type: rawType || 'Movie', url: rawUrl };
+        const urlRoute = extractFbzUrlRoute(rawUrl);
+        const trustedItemUrl = (isSafeLibraryOpenUrl(rawUrl) || (urlRoute && isFbzRoutableId(urlRoute.id))) ? rawUrl : '';
+        if (trustedItemUrl || isFbzRoutableId(itemId)) {
+            return { id: isFbzRoutableId(itemId) ? itemId : '', type: rawType || 'Movie', url: trustedItemUrl };
         }
         return null;
     }
