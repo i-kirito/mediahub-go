@@ -23,6 +23,7 @@ type tgIngestDrive struct {
 	wholeErr           error
 	verifiedErr        error
 	verifiedRelease    resources.TGRelease
+	verifiedFile       string
 }
 
 func (d *tgIngestDrive) TransferTGWholeShare(ctx context.Context, shareURL string, target TGTransferTarget) (string, error) {
@@ -39,8 +40,71 @@ func (d *tgIngestDrive) TransferVerifiedTGShare(ctx context.Context, release res
 	if d.verifiedErr != nil {
 		return "", d.verifiedErr
 	}
-	d.lastTransfer = target(ctx)
-	return d.lastTransfer, nil
+	if d.verifiedFile != "" && !release.MatchesVideo(d.verifiedFile) {
+		return "", errors.Join(resources.ErrTransferNotStarted, resources.NoMatch)
+	}
+	cid := target(ctx)
+	_, err := d.TransferShare(ctx, release.ShareURL, "", cid)
+	return cid, err
+}
+
+func TestRetryTGMatchUsesVerifiedTitleWithProductionExcerpt(t *testing.T) {
+	const (
+		excerpt = "📺    心诉 (2026) S01E16   ✨  4K WEB-DL DDP 5 1 \n\n  🌟    评分：  9.5\n  📽    类型：  剧情, 悬疑"
+		file    = "心诉.S01E16.第16集.2160p.WEB-DL.H265.DDP 5.1.mkv"
+		wrong   = "广州风云.S01E16.第16集.2160p.mkv"
+		anchor  = "心诉 (2026) {tmdbid=279405}"
+	)
+	for _, tc := range []struct {
+		name, excerpt, filename, wantStatus string
+	}{
+		{"production", excerpt, file, "transferred"},
+		{"channel_tags", "【新剧更新】 #国剧 " + excerpt, file, "transferred"},
+		{"other_series_in_share", excerpt, wrong, "transfer_failed"},
+		{"other_series_in_caption_and_share", strings.Replace(excerpt, "心诉", "广州风云", 1), wrong, "skip"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			drive := &tgIngestDrive{verifiedFile: tc.filename, stubCategoryCloud115: &stubCategoryCloud115{
+				folders: map[string][]Cloud115Folder{"800": {{CID: "801", Name: "剧集"}}},
+			}}
+			var matchedTitle string
+			s := NewService(WithDryRun(false), WithCloud115Client(drive), WithGapMatcher(tgMatchFunc(
+				func(_ context.Context, msg TGChannelMessage) (*GapMatchTarget, error) {
+					matchedTitle = msg.Title
+					return &GapMatchTarget{MatchKind: "new", MediaType: "tv", Title: "心诉", Year: "2026", TMDBID: "279405", Season: 1, Episode: 16}, nil
+				})))
+			defer s.CloseAiying()
+			setTGTestDriveLive(t, s)
+			saveTGTestConfig(t, s, map[string]any{"target_cid": "800"})
+			prior := TGMatchRecord{DedupeKey: "QukanMovie:13388", Channel: "QukanMovie", MessageID: 13388,
+				Title: "心诉", TMDBID: "279405", Season: 1, Episode: 16, ShareURL: "https://115.com/s/fixture",
+				Status: "transfer_failed", MatchKind: "new",
+				Detail: map[string]any{"raw_excerpt": tc.excerpt, "year": "2026", "media_type": "tv"}}
+			if err := s.store.saveTGMatch(ctx, prior); err != nil {
+				t.Fatal(err)
+			}
+			retried, err := s.RetryTGMatch(ctx, prior.DedupeKey, nil)
+			if err != nil || retried.Status != tc.wantStatus {
+				t.Fatalf("retry = %+v, err = %v, verified release = %+v", retried, err, drive.verifiedRelease)
+			}
+			saved, ok, err := s.store.getTGMatch(ctx, prior.DedupeKey)
+			if err != nil || !ok || saved.Status != tc.wantStatus {
+				t.Fatalf("persisted retry = %+v, found = %t, err = %v", saved, ok, err)
+			}
+			if tc.wantStatus == "transferred" {
+				wantCID := "created-" + anchor
+				if matchedTitle != "心诉" || !drive.verifiedRelease.Matches("心诉", 1, 16) ||
+					len(drive.created) != 1 || drive.created[0] != "801/"+anchor ||
+					drive.lastTransfer != wantCID || saved.Detail["target_cid"] != wantCID {
+					t.Fatalf("matcher title = %q, release = %+v, created = %v, received to = %q, detail = %v",
+						matchedTitle, drive.verifiedRelease, drive.created, drive.lastTransfer, saved.Detail)
+				}
+			} else if drive.createCalls.Load() != 0 || drive.lastTransfer != "" {
+				t.Fatalf("wrong series created %v and transferred to %q", drive.created, drive.lastTransfer)
+			}
+		})
+	}
 }
 
 func TestTGIngestResolvesTMDBFolderOnlyAfterSharePreflight(t *testing.T) {

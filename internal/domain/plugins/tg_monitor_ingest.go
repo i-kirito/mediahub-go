@@ -63,6 +63,9 @@ func tgShareLinks(msg TGChannelMessage) []string {
 }
 
 func (s *Service) processTGIngestTarget(ctx context.Context, rec *TGMatchRecord, msg TGChannelMessage, release resources.TGRelease, strict bool) (resources.TGGapStatus, error) {
+	if strict {
+		msg.Title = release.Title
+	}
 	target, err := s.gapMatcher.FindMatchingTarget(ctx, msg)
 	if err != nil {
 		return "", err
@@ -136,6 +139,16 @@ func (s *Service) transferTGIngestTarget(ctx context.Context, rec *TGMatchRecord
 		rec.Status = "skip"
 		rec.Detail["reason_code"], rec.Detail["reason"] = "no_match", "单集分享缺少可核验的剧名及季集号"
 		return "", nil
+	}
+	if use115 && strict {
+		if titleKey := resources.TGTitleKey(target.Title); titleKey != "" {
+			if resources.TGTitleKey(release.Title) != titleKey {
+				rec.Status = "skip"
+				rec.Detail["reason_code"], rec.Detail["reason"] = "no_match", "分享剧名与已核验剧名不符"
+				return "", nil
+			}
+			release.Title = target.Title
+		}
 	}
 	if rec.DryRun || s.IsCloud115DryRun(ctx) || (use115 && (s.cloud115 == nil || !s.cloud115.Configured())) {
 		return resources.TGGapDeferred, nil

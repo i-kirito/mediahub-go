@@ -35,12 +35,16 @@ const (
 	tgRangeWords   = `[至到和与及]`
 	tgRangeJoin    = `(?:` + tgRangePunct + `|` + tgRangeWords + `)`
 	tgEpisodeCount = `[0-9]+\s*[集话期]`
+	tgTitleYear    = `\s*(?:18|19|20)[0-9]{2}\s*`
 )
 
 var (
-	tgEpisode    = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._-]*E([0-9]{1,3})(?:\b|_)|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})\s*集`)
-	tgTitleLabel = regexp.MustCompile(`^(?:名称|标题|剧名|资源名称)\s*[:：]\s*`)
-	tgPack       = regexp.MustCompile(`(?i)^\s*(?:` + tgRangePunct + `|` + tgRangeWords + `\s*(?:第\s*)?[0-9])|` +
+	tgEpisode     = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._-]*E([0-9]{1,3})(?:\b|_)|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})\s*集`)
+	tgTitlePrefix = regexp.MustCompile(`^(?:[\s\p{Z}\p{S}\x{FE0E}\x{FE0F}\x{200D}._:：-]+|` +
+		`(?:名称|标题|剧名|片名|资源名称)\s*[:：]|【新剧更新】|#国剧(?:[\s\p{Z}._-]+|$)|#)+`)
+	tgTitleYearSuffix = regexp.MustCompile(`(?:\(` + tgTitleYear + `\)|（` + tgTitleYear + `）|\[` + tgTitleYear + `\]|【` + tgTitleYear +
+		`】|[\s\p{Z}._]+` + tgTitleYear + `)$`)
+	tgPack = regexp.MustCompile(`(?i)^\s*(?:` + tgRangePunct + `|` + tgRangeWords + `\s*(?:第\s*)?[0-9])|` +
 		`全\s*[0-9]*\s*[季集话期]|共\s*` + tgEpisodeCount + `|` + tgEpisodeCount + `\s*全|更新至\s*第?\s*[0-9]+|合集|(?:^|[^a-z0-9])complete(?:$|[^a-z0-9])`)
 	tgRange = regexp.MustCompile(`第\s*[0-9]+\s*[集话期]?\s*` + tgRangeJoin + `\s*(?:第\s*)?[0-9]+|` +
 		`[0-9]+\s*` + tgRangeJoin + `\s*(?:第\s*)?` + tgEpisodeCount)
@@ -80,10 +84,10 @@ func ParseTGRelease(text string, links []string) (TGRelease, bool) {
 	}
 	m := matches[0]
 	prefix := strings.TrimSpace(text[:m[0]])
-	if strings.Contains(prefix, "\n") || tgOtherEpisode.MatchString(prefix) || tgChineseEpisode.MatchString(prefix) {
+	release.Title = tgCleanReleaseTitle(prefix)
+	if strings.Contains(release.Title, "\n") || tgOtherEpisode.MatchString(prefix) || tgChineseEpisode.MatchString(prefix) {
 		return TGRelease{}, false
 	}
-	release.Title = strings.Trim(tgTitleLabel.ReplaceAllString(prefix, ""), " #._-:：()（）【】")
 	season, episode := m[2:4], m[4:6]
 	end := m[5]
 	if season[0] < 0 {
@@ -96,6 +100,31 @@ func ParseTGRelease(text string, links []string) (TGRelease, bool) {
 		return TGRelease{}, false
 	}
 	return release, TGTitleKey(release.Title) != "" && release.Episode > 0
+}
+
+func tgCleanReleaseTitle(prefix string) string {
+	trimSuffix := func(title string) string {
+		return strings.TrimRightFunc(title, func(r rune) bool {
+			return unicode.IsSpace(r) || strings.ContainsRune("#._-:：", r)
+		})
+	}
+	title := trimSuffix(tgTitlePrefix.ReplaceAllString(prefix, ""))
+	if year := tgTitleYearSuffix.FindStringIndex(title); year != nil {
+		// A numeric title can itself look like a year.
+		base := trimSuffix(title[:year[0]])
+		last, _ := utf8.DecodeLastRuneInString(base)
+		if base != "" && !unicode.Is(unicode.Ps, last) {
+			title = base
+		}
+	}
+	for _, pair := range [...]struct{ open, close string }{{"(", ")"}, {"（", "）"}, {"【", "】"}, {"[", "]"}} {
+		if rest, ok := strings.CutPrefix(title, pair.open); ok {
+			if inner, ok := strings.CutSuffix(rest, pair.close); ok && !strings.ContainsAny(inner, pair.open+pair.close) {
+				return strings.TrimSpace(inner)
+			}
+		}
+	}
+	return title
 }
 
 func tgSingleEpisodeSuffix(suffix string, episode int) bool {

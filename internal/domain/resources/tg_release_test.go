@@ -5,6 +5,43 @@ import (
 	"testing"
 )
 
+func TestParseTGReleaseCleansProductionCaptionTitles(t *testing.T) {
+	const share = "https://115.com/s/fixture"
+	for _, tc := range []struct {
+		title, caption string
+		episode        int
+	}{
+		{"心诉", "📺    心诉 (2026) S01E16   ✨  4K WEB-DL DDP 5 1 \n\n  🌟    评分：  9.5\n  📽    类型：  剧情, 悬疑", 16},
+		{"广州风云", "📺    广州风云 (2026) S01E20   ✨  4K WEB-DL DDP 5 1 \n...", 20},
+		{"1923", "1923.S01E01.1080p.mkv", 1},
+		{"1923", "1923 (2022) S01E01.mkv", 1},
+		{"2012", "🎬 名称：2012 S01E01", 1},
+		{"1899", "🎞️ 剧名：1899.S01E01.mkv", 1},
+		{"心诉", "🎬 片名：心诉（2026） S01E16", 16},
+		{"心诉", "🎥 心诉 [2026] S01E16", 16},
+		{"心诉", "🔥 心诉【2026】 S01E16", 16},
+		{"心诉", "✨ 心诉 2026 S01E16", 16},
+		{"心诉", "心诉 .2026.S01E16.mkv", 16},
+		{"心诉", "【新剧更新】 #国剧 📺 心诉 (2026) S01E16", 16},
+		{"心诉", "【新剧更新】\n#国剧\n📺 心诉 (2026) S01E16", 16},
+		{"心诉 (特别篇)", "🎬 【心诉 (特别篇)】 (2026) S01E16", 16},
+		{"心诉 (2026]", "心诉 (2026] S01E16", 16},
+		{"心诉 ( 2026", "心诉 ( 2026 S01E16", 16},
+	} {
+		t.Run(tc.caption, func(t *testing.T) {
+			want := TGRelease{Title: tc.title, Season: 1, Episode: tc.episode, ShareURL: share}
+			if got, ok := ParseTGRelease(tc.caption, []string{share}); !ok || got != want {
+				t.Fatalf("ParseTGRelease = %+v, %t, want %+v", got, ok, want)
+			}
+		})
+	}
+	release, ok := ParseTGRelease("📺    心诉 (2026) S01E16", []string{share})
+	if !ok || !release.MatchesVideo("心诉.S01E16.第16集.2160p.WEB-DL.H265.DDP 5.1.mkv") ||
+		release.MatchesVideo("广州风云.S01E16.第16集.2160p.mkv") {
+		t.Fatalf("unexpected video match for %+v", release)
+	}
+}
+
 func TestTGReleaseAcceptsMatchingChineseEpisodeLabels(t *testing.T) {
 	const share = "https://115.com/s/fixture"
 	for _, tc := range []struct {
