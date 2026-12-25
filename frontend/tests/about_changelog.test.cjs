@@ -215,3 +215,44 @@ test('AboutChangelog renders inline code, bold, safe links, semantic category pi
     assert.equal(attrs['aria-expanded'], 'false');
     assert.equal(classSet.has('hidden'), true);
 });
+
+test('AboutChangelog parseCategoryItem resists ReDoS and supports single asterisk and inline-code bold headers', () => {
+    const cl = loadAboutChangelogModule();
+
+    const redosPayload = '**' + '`a`'.repeat(40) + ' unclosed bold without closing stars';
+    const t0 = performance.now();
+    const res = cl.parseCategoryItem(redosPayload);
+    const elapsed = performance.now() - t0;
+
+    assert.ok(elapsed < 50, `expected linear-time parse (<50ms), took ${elapsed.toFixed(2)}ms`);
+    assert.equal(res.category, '');
+    assert.equal(res.title, '');
+    assert.equal(res.body, redosPayload);
+
+    const formatted = cl.formatChangelogItem(redosPayload);
+    assert.ok(formatted.includes('<code class="about-cl-code'), 'expected inline code rendered safely');
+    assert.doesNotMatch(formatted, /<script\b/i);
+
+    const parsed = cl.parseCategoryItem('- **优化 · 5*2 Bento 网格（`**grid**`）**：桌面端升级');
+    assert.equal(parsed.category, '优化');
+    assert.equal(parsed.tone, 'indigo');
+    assert.equal(parsed.title, '5*2 Bento 网格（`**grid**`）');
+    assert.equal(parsed.body, '桌面端升级');
+});
+
+test('AboutChangelog cleanSummaryPrefix reaches dynamic version branch and preserves paired bold delimiters', () => {
+    const cl = loadAboutChangelogModule();
+
+    assert.equal(cl.cleanSummaryPrefix('v2.1.8：精简前缀说明', '2.1.8'), '精简前缀说明');
+    assert.equal(cl.cleanSummaryPrefix('**v2.1.8**：加粗版本号前缀', '2.1.8'), '加粗版本号前缀');
+    assert.equal(cl.cleanSummaryPrefix('**2.1.8 版本**：加粗版本前缀', '2.1.8'), '加粗版本前缀');
+    assert.equal(cl.cleanSummaryPrefix('**2.1.8 版本：** 冒号在加粗内前缀', '2.1.8'), '冒号在加粗内前缀');
+
+    const fullBoldSummary = '**2.1.8 版本：整句加粗核心重构** 补充说明';
+    const cleaned = cl.cleanSummaryPrefix(fullBoldSummary, '2.1.8');
+    assert.equal(cleaned, fullBoldSummary);
+
+    const rendered = cl.formatInlineMarkdown(cleaned);
+    assert.ok(rendered.includes('<strong'), `expected <strong in rendered output: ${rendered}`);
+    assert.ok(!rendered.includes('**'), `expected no stray ** in rendered output: ${rendered}`);
+});

@@ -771,16 +771,44 @@
         return 'neutral';
     }
 
+    function extractLeadingBold(text) {
+        if (typeof text !== 'string' || text.slice(0, 2) !== '**') return null;
+        var i = 2;
+        var len = text.length;
+        var nlIdx = text.indexOf('\n', 2);
+        var crIdx = text.indexOf('\r', 2);
+        var lineEnd = nlIdx === -1 ? crIdx : (crIdx === -1 ? nlIdx : Math.min(nlIdx, crIdx));
+        while (i < len) {
+            var ch = text.charAt(i);
+            if (ch === '\n' || ch === '\r') return null;
+            if (ch === '`') {
+                var closeTick = text.indexOf('`', i + 1);
+                if (closeTick !== -1 && (lineEnd === -1 || closeTick < lineEnd)) {
+                    i = closeTick + 1;
+                    continue;
+                }
+            }
+            if (ch === '*' && text.charAt(i + 1) === '*') {
+                var header = text.slice(2, i).trim();
+                if (!header) return null;
+                var rest = text.slice(i + 2).replace(/^\s*(?:[：:]\s*)?/, '').trim();
+                return { header: header, rest: rest };
+            }
+            i++;
+        }
+        return null;
+    }
+
     // 解析条目分类前缀，例如：
     // "- **新增 · 标题**：正文" / "**修复与增强 · 标题** 正文"
     function parseCategoryItem(rawItem) {
         var text = String(rawItem == null ? '' : rawItem).trim().replace(/^[-*]\s+/, '');
-        var boldMatch = text.match(/^\*\*((?:`[^`\n]*`|[^*\n])+?)\*\*\s*(?:[：:]\s*)?([\s\S]*)$/);
-        if (!boldMatch) {
+        var boldLead = extractLeadingBold(text);
+        if (!boldLead) {
             return { category: '', tone: '', title: '', body: text };
         }
-        var header = boldMatch[1].trim();
-        var rest = boldMatch[2].trim();
+        var header = boldLead.header;
+        var rest = boldLead.rest;
         var sepMatch = header.match(/\s*[·•]\s*/);
         if (sepMatch && sepMatch.index > 0) {
             var cat = header.slice(0, sepMatch.index).trim();
@@ -833,15 +861,24 @@
     function cleanSummaryPrefix(summary, version) {
         var text = String(summary == null ? '' : summary).trim();
         if (!text) return '';
-        // 剥离重复的 "2.1.8 版本：" / "**v2.1.8 版本**：" 前缀，避免在版本号胶囊下方重复啰嗦
-        var stripped = text.replace(/^(?:\*\*)?[vV]?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\s*版本(?:\*\*)?\s*[：:]\s*/, '');
-        if (stripped) return stripped;
+        // 剥离重复的 "2.1.8 版本：" / "**v2.1.8 版本**：" / "**v2.1.8 版本：**" 前缀（严格要求 ** 成对，不破坏整句加粗）
+        var verPattern = '[vV]?\\d+\\.\\d+(?:\\.\\d+)?(?:[-+][0-9A-Za-z.-]+)?';
+        var staticRe = new RegExp(
+            '^(?:\\*\\*' + verPattern + '\\s*版本\\*\\*\\s*[：:]|\\*\\*' + verPattern + '\\s*版本\\s*[：:]\\*\\*|' + verPattern + '\\s*版本\\s*[：:])\\s*'
+        );
+        var stripped = text.replace(staticRe, '');
+        if (stripped && stripped !== text) return stripped;
         if (version) {
             var norm = normalizeVersion(version).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            var dynamicRe = new RegExp('^(?:\\*\\*)?[vV]?' + norm + '\\s*(?:版本)?(?:\\*\\*)?\\s*[：:]\\s*');
-            stripped = text.replace(dynamicRe, '');
+            if (norm) {
+                var dynamicRe = new RegExp(
+                    '^(?:\\*\\*[vV]?' + norm + '\\s*(?:版本)?\\*\\*\\s*[：:]|\\*\\*[vV]?' + norm + '\\s*(?:版本)?\\s*[：:]\\*\\*|[vV]?' + norm + '\\s*(?:版本)?\\s*[：:])\\s*'
+                );
+                var dynStripped = text.replace(dynamicRe, '');
+                if (dynStripped && dynStripped !== text) return dynStripped;
+            }
         }
-        return stripped || text;
+        return text;
     }
 
     function resolveEntrySummary(entry) {
