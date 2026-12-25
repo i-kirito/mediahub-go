@@ -110,17 +110,250 @@
     }
     .ttl-menu-item-icon { font-size: 12px; width: 14px; text-align: center; }
     
-    /* 🔥 今日更新剧集卡片 */
+    /* 🔥 今日更新剧集卡片：克制 1.5px 品牌色/琥珀色描边 + 轻柔 Tonal 微底色 */
     .today-item-card {
         position: relative;
-        background: linear-gradient(135deg, rgba(219, 234, 254, 0.95) 0%, rgba(191, 219, 254, 0.95) 100%) !important;
-        border: 2px solid rgba(59, 130, 246, 0.5) !important;
-        box-shadow: 0 4px 20px rgba(59, 130, 246, 0.2), 0 0 0 4px rgba(59, 130, 246, 0.08) !important;
+        background: linear-gradient(180deg, rgba(240, 247, 255, 0.96) 0%, rgba(232, 243, 255, 0.92) 100%) !important;
+        border: 1.5px solid rgba(0, 122, 255, 0.38) !important;
+        box-shadow: 0 4px 12px -4px rgba(0, 122, 255, 0.12) !important;
     }
+    html.dark .today-item-card,
     .dark .today-item-card {
-        background: linear-gradient(135deg, rgba(245, 158, 11, 0.15) 0%, rgba(234, 88, 12, 0.1) 100%) !important;
-        border: 2px solid rgba(245, 158, 11, 0.5) !important;
-        box-shadow: 0 4px 20px rgba(245, 158, 11, 0.2), 0 0 0 4px rgba(245, 158, 11, 0.1) !important;
+        background: linear-gradient(180deg, rgba(44, 36, 24, 0.94) 0%, rgba(33, 29, 26, 0.94) 100%) !important;
+        border: 1.5px solid rgba(245, 158, 11, 0.42) !important;
+        box-shadow: 0 4px 14px -4px rgba(245, 158, 11, 0.14) !important;
+    }
+    @media (min-width: 768px) {
+        .today-item-card:hover {
+            border-color: rgba(0, 122, 255, 0.58) !important;
+            box-shadow: 0 8px 20px -6px rgba(0, 122, 255, 0.2) !important;
+        }
+        html.dark .today-item-card:hover,
+        .dark .today-item-card:hover {
+            border-color: rgba(245, 158, 11, 0.62) !important;
+            box-shadow: 0 10px 22px -6px rgba(0, 0, 0, 0.48), 0 4px 14px -4px rgba(245, 158, 11, 0.22) !important;
+        }
+    }
+
+    /* === 紧凑 Bento 日历网格、列头与海报叠层微胶囊 === */
+    #calendar-grid.cal-week-grid {
+        row-gap: 1.25rem;
+    }
+    @media (min-width: 768px) {
+        #calendar-grid.cal-week-grid {
+            column-gap: 0.625rem; /* md:gap-x-2.5 */
+            row-gap: 1rem;
+        }
+    }
+    @media (min-width: 1024px) {
+        #calendar-grid.cal-week-grid {
+            column-gap: 0.75rem; /* lg:gap-x-3 */
+        }
+    }
+
+    .cal-col-header {
+        padding: 6px 10px;
+        border-radius: 12px;
+        background-color: rgba(242, 242, 247, 0.88);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        border: 1px solid rgba(15, 23, 42, 0.05);
+    }
+    html.dark .cal-col-header,
+    .dark .cal-col-header {
+        background-color: rgba(22, 22, 24, 0.86);
+        border-color: rgba(255, 255, 255, 0.06);
+    }
+    .cal-col-header.is-today {
+        background-color: rgba(0, 122, 255, 0.08);
+        border-color: rgba(0, 122, 255, 0.22);
+    }
+    html.dark .cal-col-header.is-today,
+    .dark .cal-col-header.is-today {
+        background-color: rgba(245, 158, 11, 0.12);
+        border-color: rgba(245, 158, 11, 0.28);
+    }
+    .cal-day-num {
+        min-width: 22px;
+        height: 22px;
+        padding: 0 5px;
+        border-radius: 9999px;
+        font-size: 12px;
+        font-weight: 800;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+    .cal-count-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 2px 6px;
+        border-radius: 9999px;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 1.2;
+        letter-spacing: 0.01em;
+        flex-shrink: 0;
+    }
+    .cal-count-badge.has-items {
+        background-color: rgba(15, 23, 42, 0.06);
+        color: #4b5563;
+    }
+    html.dark .cal-count-badge.has-items,
+    .dark .cal-count-badge.has-items {
+        background-color: rgba(255, 255, 255, 0.08);
+        color: #d1d5db;
+    }
+    .cal-count-badge.is-today {
+        background-color: rgba(0, 122, 255, 0.14);
+        color: #0066dc;
+    }
+    html.dark .cal-count-badge.is-today,
+    .dark .cal-count-badge.is-today {
+        background-color: rgba(245, 158, 11, 0.2);
+        color: #fbbf24;
+    }
+    .cal-count-badge.is-zero {
+        background-color: transparent;
+        color: #9ca3af;
+        opacity: 0.6;
+    }
+    html.dark .cal-count-badge.is-zero,
+    .dark .cal-count-badge.is-zero {
+        color: #6b7280;
+        opacity: 0.55;
+    }
+
+    .cal-card {
+        border-radius: 16px;
+        border: 1px solid rgba(15, 23, 42, 0.07);
+        background-color: #ffffff;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+                    box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+                    border-color 0.2s ease;
+    }
+    html.dark .cal-card,
+    .dark .cal-card {
+        background-color: #1C1C1E;
+        border-color: rgba(255, 255, 255, 0.07);
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+    }
+    @media (min-width: 768px) {
+        .cal-card:hover {
+            transform: translateY(-2px);
+            border-color: rgba(0, 122, 255, 0.28);
+            box-shadow: 0 8px 20px -6px rgba(15, 23, 42, 0.12);
+        }
+        html.dark .cal-card:hover,
+        .dark .cal-card:hover {
+            border-color: rgba(255, 255, 255, 0.16);
+            box-shadow: 0 10px 22px -6px rgba(0, 0, 0, 0.55);
+        }
+    }
+
+    .cal-poster-wrap {
+        position: relative;
+        aspect-ratio: 2 / 3;
+        overflow: hidden;
+        background-color: #f3f4f6;
+        border-right: 1px solid rgba(15, 23, 42, 0.05);
+    }
+    html.dark .cal-poster-wrap,
+    .dark .cal-poster-wrap {
+        background-color: #2C2C2E;
+        border-right-color: rgba(255, 255, 255, 0.05);
+    }
+    @media (min-width: 768px) {
+        .cal-poster-wrap {
+            width: 100%;
+            aspect-ratio: 4 / 5;
+            max-height: 176px;
+            border-right: 0;
+            border-bottom: 1px solid rgba(15, 23, 42, 0.05);
+        }
+        html.dark .cal-poster-wrap,
+        .dark .cal-poster-wrap {
+            border-bottom-color: rgba(255, 255, 255, 0.05);
+        }
+    }
+
+    .cal-poster-img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: center top;
+    }
+    .cal-poster-img.is-placeholder {
+        object-fit: contain;
+        object-position: center center;
+        padding: 14px;
+        opacity: 0.36;
+    }
+    @media (min-width: 768px) {
+        .cal-poster-img.is-placeholder {
+            padding: 24px;
+        }
+    }
+
+    .cal-poster-scrim {
+        background: linear-gradient(to top, rgba(0, 0, 0, 0.76) 0%, rgba(0, 0, 0, 0.22) 55%, rgba(0, 0, 0, 0) 100%);
+    }
+    .cal-status-glass {
+        backdrop-filter: blur(10px) saturate(1.35);
+        -webkit-backdrop-filter: blur(10px) saturate(1.35);
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        color: #ffffff;
+    }
+    .cal-status-glass--ready {
+        background-color: rgba(6, 78, 59, 0.82);
+        border-color: rgba(52, 211, 153, 0.45);
+        color: #ecfdf5;
+    }
+    .cal-status-glass--missing {
+        background-color: rgba(127, 29, 29, 0.84);
+        border-color: rgba(248, 113, 113, 0.48);
+        color: #fef2f2;
+    }
+    .cal-status-glass--today {
+        background-color: rgba(0, 88, 190, 0.84);
+        border-color: rgba(96, 165, 250, 0.48);
+        color: #eff6ff;
+    }
+    .cal-status-glass--upcoming {
+        background-color: rgba(30, 58, 138, 0.82);
+        border-color: rgba(147, 197, 253, 0.42);
+        color: #eff6ff;
+    }
+    .cal-status-glass--unknown {
+        background-color: rgba(17, 24, 39, 0.80);
+        border-color: rgba(255, 255, 255, 0.22);
+        color: #f3f4f6;
+    }
+    .cal-ep-glass {
+        max-width: calc(100% - 16px);
+        background-color: rgba(12, 14, 18, 0.64);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    }
+
+    @media (max-width: 767.98px) {
+        .cal-card-body {
+            padding: 8px 12px;
+            gap: 4px;
+            justify-content: center;
+        }
+        .cal-card-title {
+            font-size: 13px;
+        }
     }
     
     @keyframes dropdownFadeIn {
@@ -141,7 +374,7 @@
             <div>
                 <h2 class="text-xl md:text-[22px] font-bold tracking-tight text-gray-900 dark:text-white">追剧排期</h2>
                 <div class="text-[12px] text-gray-500 mt-1 font-medium flex items-center gap-1.5">
-                    <i class="fa-solid fa-satellite-dish opacity-70"></i> <span>智能联动 Emby 媒体库状态</span>
+                    <i class="fa-solid fa-satellite-dish opacity-70"></i> <span id="calendar-server-subtitle">智能联动媒体库状态</span>
                 </div>
             </div>
         </div>
@@ -206,7 +439,7 @@
         <button onclick="fetchCalendar(true)" class="px-6 py-2.5 bg-red-500 hover:bg-red-600 text-white rounded-xl text-[13px] font-bold shadow-md transition-all active:scale-95">重新加载</button>
     </div>
 
-    <div id="calendar-grid" class="hidden grid grid-cols-1 md:grid-cols-7 gap-y-6 md:gap-x-3 lg:gap-x-4 items-start relative pb-10">
+    <div id="calendar-grid" class="cal-week-grid hidden grid grid-cols-1 md:grid-cols-7 md:gap-x-2.5 lg:gap-x-3 items-start relative pb-10">
     </div>
 </div>
 
@@ -360,13 +593,26 @@
 </div>
 
 <script>
-// HTML转义，防止XSS
+// HTML转义（含属性双引号/单引号转义），防止元素及 title/alt 等属性注入 XSS
 function escapeHtml(text) {
     if (text === null || text === undefined) return '';
-    const div = document.createElement('div');
-    div.textContent = String(text);
-    return div.innerHTML;
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
+
+(function syncCalendarServerSubtitle() {
+    const subtitleEl = document.getElementById('calendar-server-subtitle');
+    const serverLabel = window.EmbyLinks && window.EmbyLinks.base
+        ? String(window.EmbyLinks.serverLabel || '').trim()
+        : '';
+    if (subtitleEl && serverLabel) {
+        subtitleEl.textContent = `智能联动 ${serverLabel} 媒体库状态`;
+    }
+})();
 
 const MAX_CALENDAR_EPISODE = 1000000;
 const MAX_CALENDAR_RANGE_SIZE = 1000;
@@ -425,11 +671,25 @@ function calendarItemEpisodeNumbers(item) {
     return expandCalendarEpisodeNumbers(calendarItemEpisodeValue(item));
 }
 
+const CALENDAR_POSTER_FALLBACK = '/static/img/logo-app.png';
+
+function hasValidCalendarPosterPath(value) {
+    const path = typeof value === 'string' ? value.trim() : '';
+    return /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/.test(path);
+}
+
 function safeCalendarPosterUrl(value) {
     const path = typeof value === 'string' ? value.trim() : '';
-    return /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/.test(path)
+    return hasValidCalendarPosterPath(path)
         ? `${imgBase}${path}`
-        : '/static/img/logo-app.png';
+        : CALENDAR_POSTER_FALLBACK;
+}
+
+function handleCalendarPosterError(imgEl) {
+    if (!imgEl) return;
+    imgEl.onerror = null;
+    imgEl.src = CALENDAR_POSTER_FALLBACK;
+    imgEl.classList.add('is-placeholder');
 }
 
 function normalizeCalendarDays(days) {
@@ -656,28 +916,34 @@ function renderCalendar(days) {
         const isToday = day.is_today && currentOffset === 0;
         const dayNum = escapeHtml(day.date.split('-')[2] || '--');
         const range = dayItemRanges[index];
+        const itemCount = day.items.length;
+        const countBadgeState = itemCount === 0
+            ? 'is-zero'
+            : (isToday ? 'is-today' : 'has-items');
+        const countText = itemCount === 0 ? '0' : `${itemCount} 部`;
 
-        const itemsHtml = day.items.length === 0
-            ? `<div class="py-10 text-center bg-gray-50/50 dark:bg-black/10 rounded-[20px] border border-dashed border-gray-200/80 dark:border-white/5">
+        const itemsHtml = itemCount === 0
+            ? `<div class="py-8 text-center bg-gray-50/50 dark:bg-black/10 rounded-2xl border border-dashed border-gray-200/80 dark:border-white/5">
                    <p class="text-[11px] text-gray-400 font-bold tracking-widest">${_calendarUpdating ? '排期后台查询中' : _calendarIncomplete ? '排期未能完整查询' : '暂无已公布排期'}</p>
                </div>`
             : day.items.map((item, i) => generateCardHtml(item, isToday, range.startIdx + i)).join('');
 
         return `
-            <div id="day-section-${index}" class="day-section flex flex-col gap-3 md:gap-4 pt-4 relative">
-                
-                <div class="hidden md:flex flex-col items-center justify-center pb-2 pt-3 mb-1 sticky top-[72px] z-30 bg-apple-bgLight/90 dark:bg-apple-bgDark/90 backdrop-blur-md">
-                    <span class="text-[10px] font-bold uppercase tracking-widest mb-1 ${isToday ? 'text-brand-500' : 'text-gray-400 dark:text-gray-500'}">${escapeHtml(day.weekday_cn)}</span>
-                    <div class="w-8 h-8 rounded-full flex items-center justify-center text-[15px] font-black ${isToday ? 'bg-brand-500 text-white shadow-md shadow-brand-500/30' : 'text-gray-800 dark:text-gray-200'}">
-                        ${dayNum}
+            <div id="day-section-${index}" class="day-section flex flex-col gap-2.5 pt-1 relative min-w-0">
+                <div class="cal-col-header ${isToday ? 'is-today' : ''} hidden md:flex items-center justify-between gap-1.5 sticky top-[72px] z-30">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="text-[11px] font-bold tracking-wide truncate ${isToday ? 'text-brand-600 dark:text-amber-400' : 'text-gray-500 dark:text-gray-400'}">${escapeHtml(day.weekday_cn)}</span>
+                        <span class="cal-day-num ${isToday ? 'bg-brand-500 text-white shadow-sm shadow-brand-500/30' : 'text-gray-800 dark:text-gray-100'}">${dayNum}</span>
                     </div>
+                    <span class="cal-count-badge ${countBadgeState}">${countText}</span>
                 </div>
-                
-                <div class="md:hidden flex items-center gap-3 pb-1 relative z-10">
-                    <span class="font-black text-lg ${isToday ? 'text-brand-500' : 'text-gray-800 dark:text-white'}">${isToday ? '今天' : escapeHtml(day.weekday_cn)}</span>
-                    <span class="text-[11px] font-mono font-bold text-gray-400 mt-1">${escapeHtml(day.date.slice(5))}</span>
-                    ${isToday ? '<span class="px-2 py-0.5 bg-brand-500 text-white rounded-md text-[9px] font-bold shadow-sm">今 日 更新</span>' : ''}
+
+                <div class="md:hidden flex items-center gap-2.5 pb-0.5 relative z-10">
+                    <span class="font-black text-base ${isToday ? 'text-brand-500' : 'text-gray-800 dark:text-white'}">${isToday ? '今天' : escapeHtml(day.weekday_cn)}</span>
+                    <span class="text-[11px] font-mono font-bold text-gray-400">${escapeHtml(day.date.slice(5))}</span>
+                    ${isToday ? '<span class="px-1.5 py-0.5 bg-brand-500 text-white rounded-md text-[9px] font-bold shadow-sm">今日更新</span>' : ''}
                     <div class="flex-1 h-px bg-gray-200 dark:bg-white/5"></div>
+                    <span class="cal-count-badge ${countBadgeState}">${itemCount} 部</span>
                 </div>
 
                 ${itemsHtml}
@@ -688,54 +954,86 @@ function renderCalendar(days) {
 
 function generateCardHtml(item, isDayToday = false, itemIndex = 0) {
     const statusMap = {
-        'ready': { color: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400 border border-emerald-200/50 dark:border-emerald-500/20', text: '已入库', dot: 'bg-emerald-500' },
-        'missing': { color: 'bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-400 border border-red-200/50 dark:border-red-500/20', text: '待补货', dot: 'bg-red-500 animate-pulse' },
-        'today': { color: 'bg-brand-50 text-brand-600 dark:bg-brand-500/10 dark:text-brand-400 border border-brand-200/50 dark:border-brand-500/20', text: '今日更新', dot: 'bg-brand-500 animate-pulse' },
-        'upcoming': { color: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400 border border-blue-200/50 dark:border-blue-500/20', text: '待播出', dot: 'bg-blue-500' }
+        'ready': {
+            mobileColor: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400 border border-emerald-200/50 dark:border-emerald-500/20',
+            glassClass: 'cal-status-glass--ready',
+            glassDot: 'bg-emerald-400',
+            text: '已入库',
+            dot: 'bg-emerald-500'
+        },
+        'missing': {
+            mobileColor: 'bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-400 border border-red-200/50 dark:border-red-500/20',
+            glassClass: 'cal-status-glass--missing',
+            glassDot: 'bg-red-400 animate-pulse',
+            text: '待补货',
+            dot: 'bg-red-500 animate-pulse'
+        },
+        'today': {
+            mobileColor: 'bg-brand-50 text-brand-600 dark:bg-brand-500/10 dark:text-brand-400 border border-brand-200/50 dark:border-brand-500/20',
+            glassClass: 'cal-status-glass--today',
+            glassDot: 'bg-blue-400 animate-pulse',
+            text: '今日更新',
+            dot: 'bg-brand-500 animate-pulse'
+        },
+        'upcoming': {
+            mobileColor: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400 border border-blue-200/50 dark:border-blue-500/20',
+            glassClass: 'cal-status-glass--upcoming',
+            glassDot: 'bg-blue-400',
+            text: '待播出',
+            dot: 'bg-blue-500'
+        }
     };
-    const s = statusMap[item.status] || { color: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400 border-transparent', text: '未知', dot: 'bg-gray-500' };
+    const s = statusMap[item.status] || {
+        mobileColor: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400 border border-transparent',
+        glassClass: 'cal-status-glass--unknown',
+        glassDot: 'bg-gray-400',
+        text: '未知',
+        dot: 'bg-gray-500'
+    };
+    const hasPoster = hasValidCalendarPosterPath(item.poster_path);
     const poster = escapeHtml(safeCalendarPosterUrl(item.poster_path));
     const desc = escapeHtml(item.series_overview || item.overview || "暂无剧情简介，静待更新...");
     const safeName = escapeHtml(item.series_name || '未知剧集');
-    const formattedAirDate = escapeHtml(
-        typeof item.air_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.air_date)
-            ? item.air_date.replace(/-/g, '.')
-            : '未知'
-    );
     const episodeLabel = escapeHtml(formatCalendarEpisodeLabel(
         item.season,
         calendarItemEpisodeValue(item)
     ));
-    
-    // 🔥 今日播出的剧集添加特殊样式（不管是否已入库）
-    const isToday = isDayToday;
-    const cardClass = isToday ? 'today-item-card' : '';
+
+    // 今日播出的剧集卡片采用克制 1.5px 描边与轻柔 Tonal 微底色
+    const cardClass = isDayToday ? 'today-item-card' : '';
+    const safeIndex = Number.isSafeInteger(Number(itemIndex)) && Number(itemIndex) >= 0 ? Number(itemIndex) : 0;
 
     return `
-    <div onclick="showDetailsByIndex(${itemIndex})"
-         class="group flex flex-row md:flex-col bg-white dark:bg-[#1C1C1E] rounded-[20px] overflow-hidden shadow-sm border border-gray-100 dark:border-white/5 cursor-pointer hover:-translate-y-1 transition-all duration-300 hover:shadow-lg h-full ${cardClass}">
-        <div class="relative w-28 sm:w-36 md:w-full shrink-0 aspect-[2/3] bg-gray-100 dark:bg-[#2C2C2E] overflow-hidden border-r md:border-r-0 md:border-b border-gray-100 dark:border-white/5">
-            <img src="${poster}" class="absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-105" loading="lazy">
+    <div onclick="showDetailsByIndex(${safeIndex})"
+         title="${safeName}"
+         class="cal-card group flex flex-row md:flex-col rounded-2xl overflow-hidden cursor-pointer ${cardClass}">
+        <div class="cal-poster-wrap w-16 sm:w-20 md:w-full shrink-0 aspect-[2/3] md:aspect-[4/5] md:max-h-[176px]">
+            <img src="${poster}"
+                 alt="${safeName}"
+                 onerror="handleCalendarPosterError(this)"
+                 class="cal-poster-img w-full object-cover object-top transition-transform duration-500 group-hover:scale-105${hasPoster ? '' : ' is-placeholder'}"
+                 loading="lazy">
+            <div class="cal-poster-scrim hidden md:block absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/75 via-black/20 to-transparent pointer-events-none"></div>
+            <div class="cal-status-glass ${s.glassClass} hidden md:flex items-center gap-1 absolute top-2 right-2 px-2 py-0.5 rounded-full">
+                <span class="w-1.5 h-1.5 rounded-full shrink-0 ${s.glassDot}"></span>
+                <span class="text-[10px] font-bold leading-none tracking-wide">${s.text}</span>
+            </div>
+            <span class="cal-ep-glass hidden md:block absolute bottom-2 left-2 px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold leading-none text-white truncate">${episodeLabel}</span>
         </div>
 
-        <div class="p-3 sm:p-4 flex-1 flex flex-col justify-start min-w-0">
-            <h3 class="text-[13px] md:text-[14px] font-bold text-gray-900 dark:text-white leading-tight line-clamp-2 mb-1.5 transition-colors group-hover:text-brand-500">${safeName}</h3>
-            
-            <div class="flex items-center justify-between mb-2">
-                <span class="shrink-0 text-[10px] font-mono font-bold text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-black/30 px-1.5 py-[1px] rounded">
-                    ${episodeLabel}
-                </span>
-                <span class="text-[10px] font-mono font-medium text-gray-400 truncate ml-2">${formattedAirDate}</span>
-            </div>
-            
-            <p class="text-[11px] text-gray-500 dark:text-gray-400 line-clamp-2 md:line-clamp-3 leading-relaxed mb-3 flex-1">
-                ${desc}
-            </p>
+        <div class="cal-card-body flex-1 min-w-0 px-2.5 py-2 flex flex-col justify-start">
+            <h3 title="${safeName}"
+                class="cal-card-title text-[12px] font-bold text-gray-900 dark:text-gray-100 leading-snug line-clamp-1 transition-colors group-hover:text-brand-500">${safeName}</h3>
 
-            <div class="flex items-center w-max px-2 py-0.5 rounded-md ${s.color} mt-auto shadow-sm">
-                <span class="w-1.5 h-1.5 rounded-full ${s.dot} mr-1.5"></span>
-                <span class="text-[9px] font-bold uppercase tracking-wider">${s.text}</span>
+            <div class="md:hidden flex items-center flex-wrap gap-1.5">
+                <span class="inline-flex items-center shrink-0 font-mono text-[10px] font-bold text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-white/10 px-1.5 py-0.5 rounded-md">${episodeLabel}</span>
+                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md ${s.mobileColor}">
+                    <span class="w-1.5 h-1.5 rounded-full shrink-0 ${s.dot}"></span>
+                    <span class="text-[10px] font-bold leading-none">${s.text}</span>
+                </span>
             </div>
+
+            <p class="md:hidden text-xs text-gray-500 dark:text-gray-400 line-clamp-1 leading-snug">${desc}</p>
         </div>
     </div>
     `;
@@ -841,7 +1139,19 @@ function showDetails(item) {
         item.season,
         calendarItemEpisodeValue(item)
     );
-    document.getElementById('m-poster').src = safeCalendarPosterUrl(item.poster_path);
+    const modalPoster = document.getElementById('m-poster');
+    const hasPoster = hasValidCalendarPosterPath(item.poster_path);
+    modalPoster.onerror = function () {
+        this.onerror = null;
+        this.src = CALENDAR_POSTER_FALLBACK;
+        this.classList.remove('object-cover');
+        this.classList.add('object-contain', 'p-6', 'opacity-30');
+    };
+    modalPoster.classList.toggle('object-cover', hasPoster);
+    modalPoster.classList.toggle('object-contain', !hasPoster);
+    modalPoster.classList.toggle('p-6', !hasPoster);
+    modalPoster.classList.toggle('opacity-30', !hasPoster);
+    modalPoster.src = safeCalendarPosterUrl(item.poster_path);
     
     const formattedAirDate = typeof item.air_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.air_date)
         ? item.air_date.replace(/-/g, '.')
