@@ -30,13 +30,23 @@ type TGRelease struct {
 	Season, Episode int
 }
 
+const (
+	tgRangePunct   = `[-－–—~～〜+&,，/、]`
+	tgRangeWords   = `[至到和与及]`
+	tgRangeJoin    = `(?:` + tgRangePunct + `|` + tgRangeWords + `)`
+	tgEpisodeCount = `[0-9]+\s*[集话期]`
+)
+
 var (
-	tgEpisode        = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._-]*E([0-9]{1,3})(?:\b|_)|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})\s*集`)
-	tgTitleLabel     = regexp.MustCompile(`^(?:名称|标题|剧名|资源名称)\s*[:：]\s*`)
-	tgPack           = regexp.MustCompile(`(?i)^\s*[-–—~～+&,，/、]|全\s*[0-9]*\s*[季集话期]|合集|(?:^|[^a-z0-9])complete(?:$|[^a-z0-9])`)
-	tgRange          = regexp.MustCompile(`第\s*[0-9]+\s*[集话期]?\s*(?:[-－–—~～〜+&,，/、]|至|到)\s*(?:第\s*)?[0-9]+|[0-9]+\s*(?:[-－–—~～〜+&,，/、]|至|到)\s*[0-9]+\s*[集话期]`)
+	tgEpisode    = regexp.MustCompile(`(?i)S([0-9]{1,2})[ ._-]*E([0-9]{1,3})(?:\b|_)|第\s*([0-9]{1,2})\s*季\s*第\s*([0-9]{1,3})\s*集`)
+	tgTitleLabel = regexp.MustCompile(`^(?:名称|标题|剧名|资源名称)\s*[:：]\s*`)
+	tgPack       = regexp.MustCompile(`(?i)^\s*(?:` + tgRangePunct + `|` + tgRangeWords + `\s*(?:第\s*)?[0-9])|` +
+		`全\s*[0-9]*\s*[季集话期]|共\s*` + tgEpisodeCount + `|` + tgEpisodeCount + `\s*全|更新至\s*第?\s*[0-9]+|合集|(?:^|[^a-z0-9])complete(?:$|[^a-z0-9])`)
+	tgRange = regexp.MustCompile(`第\s*[0-9]+\s*[集话期]?\s*` + tgRangeJoin + `\s*(?:第\s*)?[0-9]+|` +
+		`[0-9]+\s*` + tgRangeJoin + `\s*(?:第\s*)?` + tgEpisodeCount)
 	tgOtherEpisode   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:S|EP?)[0-9]+(?:$|[^a-z0-9])|第\s*[0-9]+\s*季`)
 	tgChineseEpisode = regexp.MustCompile(`第\s*([0-9]+)\s*[集话期]`)
+	tgBareEpisode    = regexp.MustCompile(tgEpisodeCount)
 	tgExtra          = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:sample|trailer|pv|specials?|sp|ova)[0-9]*(?:$|[^a-z0-9])|样片|预告|花絮|片花|番外|特典`)
 )
 
@@ -94,7 +104,11 @@ func tgSingleEpisodeSuffix(suffix string, episode int) bool {
 		return false
 	}
 	// Validate each label in place so ranges and adjoining markers stay visible.
+	labelEnd := 0
 	for _, m := range tgChineseEpisode.FindAllStringSubmatchIndex(suffix, -1) {
+		if tgBareEpisode.MatchString(suffix[labelEnd:m[0]]) {
+			return false
+		}
 		before, _ := utf8.DecodeLastRuneInString(suffix[:m[0]])
 		after, _ := utf8.DecodeRuneInString(suffix[m[1]:])
 		n, err := strconv.Atoi(suffix[m[2]:m[3]])
@@ -102,8 +116,9 @@ func tgSingleEpisodeSuffix(suffix string, episode int) bool {
 			(m[1] < len(suffix) && !tgLabelSeparator(after)) {
 			return false
 		}
+		labelEnd = m[1]
 	}
-	return true
+	return !tgBareEpisode.MatchString(suffix[labelEnd:])
 }
 
 func tgLabelSeparator(r rune) bool {

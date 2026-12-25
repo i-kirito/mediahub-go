@@ -56,9 +56,42 @@ func TestTGReleaseRejectsConflictingEpisodeLabelsAndExtras(t *testing.T) {
 	}
 }
 
+func TestTGReleaseRejectsEpisodeRangesPacksAndBareLabels(t *testing.T) {
+	for _, tc := range []struct {
+		episode int
+		labels  []string
+	}{
+		{16, []string{
+			"S01E16.第16和17集", "S01E16.16和17集", "S01E16.第16与17集", "S01E16.16及17集",
+			"S01E16.16与第16集", "S01E16.第16集及第16集",
+			"S01E16至17集", "S01E16到17集", "S01E16和17", "S01E16与17", "S01E16及17",
+			"S01E16－17", "S01E16〜17", "S01E16～17", "S01E16.16－17集", "S01E16.第16〜17集", "第1季第16集至17集",
+			"S01E16.共16集", "S01E16.17集", "S01E16.16话", "S01E16.第16集.[16期]",
+			"S01E16.16集.[第16集]",
+		}},
+		{1, []string{
+			"S01E01.共16集", "S01E01.16集全", "S01E01.更新至16集", "S01E01.更新至第01集",
+			"S01E01.第01集全", "S01E01.共 01 期",
+		}},
+	} {
+		release := TGRelease{Title: "心诉", Season: 1, Episode: tc.episode, ShareURL: "https://115.com/s/fixture"}
+		for _, label := range tc.labels {
+			t.Run(label, func(t *testing.T) {
+				title := "心诉." + label
+				if _, ok := ParseTGRelease(title, []string{release.ShareURL}); ok {
+					t.Error("accepted ambiguous post")
+				}
+				if release.MatchesVideo(title + ".mkv") {
+					t.Error("accepted ambiguous video")
+				}
+			})
+		}
+	}
+}
+
 func TestTGReleaseExactEpisodeAndSafeShare(t *testing.T) {
 	valid := "https://115.com/s/sw123?password=fixture"
-	for _, title := range []string{"名称：剧名 S02E03 4K", "#剧名\nS02E03", "剧名 第2季第3集"} {
+	for _, title := range []string{"名称：剧名 S02E03 4K", "#剧名\nS02E03", "剧名 第2季第3集", "剧名 S02E03\n和朋友一起看"} {
 		release, ok := ParseTGRelease(title, []string{valid, "https://pan.quark.cn/s/q"})
 		if !ok || !release.Matches("剧名", 2, 3) || release.Matches("另一部剧名", 2, 3) ||
 			release.Matches("剧名", 1, 3) || release.Matches("剧名", 2, 4) {

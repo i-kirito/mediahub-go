@@ -18,6 +18,7 @@ import (
 	"mediahub-go/internal/domain/plugins"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/platform/throttle"
 )
 
 func TestTGChannelAdapterUsesConfiguredProxyWithoutSession(t *testing.T) {
@@ -251,6 +252,52 @@ func TestTG115SharePreflightDefersTMDBFolderCreation(t *testing.T) {
 			}
 			if got := snaps.Load(); got != wantSnaps {
 				t.Fatalf("got %d snapshots, want %d", got, wantSnaps)
+			}
+		})
+	}
+}
+
+type tgReceiveSpy struct {
+	cloud115.Client
+	transfers int
+}
+
+func (s *tgReceiveSpy) TransferShare(context.Context, cloud115.TransferShareRequest) (*cloud115.TransferShareResult, error) {
+	s.transfers++
+	return &cloud115.TransferShareResult{OK: true, Confirmed: true}, nil
+}
+
+func TestTG115ReceiveRevalidatesResolvedDestination(t *testing.T) {
+	for _, tc := range []struct {
+		name, targetCID string
+		tripCircuit     bool
+	}{
+		{name: "circuit_opens_during_resolution", targetCID: "802", tripCircuit: true},
+		{name: "root_cid", targetCID: "0"},
+		{name: "root_cid_with_whitespace", targetCID: " 0 "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := cloud115.NewClientWithOptions(cloud115.Options{Cookie: "UID=fixture-test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			spy := &tgReceiveSpy{Client: client}
+			adapter := NewCloud115PluginAdapter(spy, false)
+			resolves := 0
+			target := func(context.Context) string {
+				resolves++
+				if tc.tripCircuit {
+					client.RecordRiskError(0, "fixture folder lookup rate limit")
+					if state := client.ThrottleStats().State; state != throttle.StateCircuitOpen {
+						t.Fatalf("expected the target resolver to trip the circuit, got %s", state)
+					}
+				}
+				return tc.targetCID
+			}
+			cid, err := adapter.receiveTGShare(context.Background(), cloud115.TransferShareRequest{ShareCode: "fixture"}, target)
+			if cid != "" || !errors.Is(err, resources.ErrTransferNotStarted) ||
+				errors.Is(err, resources.RateLimited) != tc.tripCircuit || resolves != 1 || spy.transfers != 0 {
+				t.Fatalf("cid = %q, err = %v, resolves = %d, transfers = %d", cid, err, resolves, spy.transfers)
 			}
 		})
 	}

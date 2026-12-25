@@ -89,8 +89,11 @@ func (a *Cloud115PluginAdapter) receiveTGShare(ctx context.Context, req cloud115
 	if a.client.ThrottleStats().State == throttle.StateCircuitOpen {
 		return "", errors.Join(resources.ErrTransferNotStarted, resources.RateLimited)
 	}
-	req.TargetCID = target(ctx)
-	if ctx.Err() != nil || strings.TrimSpace(req.TargetCID) == "" {
+	req.TargetCID = strings.TrimSpace(target(ctx))
+	if a.client.ThrottleStats().State == throttle.StateCircuitOpen {
+		return "", errors.Join(resources.ErrTransferNotStarted, resources.RateLimited)
+	}
+	if ctx.Err() != nil || req.TargetCID == "" || req.TargetCID == "0" {
 		return "", resources.ErrTransferNotStarted
 	}
 	result, err := a.client.TransferShare(ctx, req)
