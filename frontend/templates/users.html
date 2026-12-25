@@ -2,7 +2,7 @@
 {% block title %}用户管理 - MediaHub{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261222-v4">
-<link rel="stylesheet" href="/static/css/users.css?v={{ asset_version }}-20261223-bento3">
+<link rel="stylesheet" href="/static/css/users.css?v={{ asset_version }}-20261225-bento5">
 {% endblock %}
 
 {% block content %}
@@ -230,67 +230,69 @@
         </div>
     </div>
 
-    <div class="users-table-card apple-card p-0 overflow-hidden mt-4">
+    <div class="users-table-card apple-card p-0 mt-4">
         <div class="users-table-scroll mac-scrollbar" data-app-table-page>
             <table class="users-table w-full text-left text-[13px] text-gray-600 dark:text-gray-300">
-                <thead class="bg-gray-50/50 dark:bg-black/10 text-gray-500 dark:text-gray-400 font-bold border-b border-gray-100 dark:border-white/5 uppercase tracking-wider text-[11px]">
+                <thead class="users-thead text-gray-500 dark:text-gray-400 font-bold text-[11px] tracking-wider">
                     <tr>
-                        <th class="px-5 py-4 w-12 text-center">
-                            <input type="checkbox" id="selectAll-desktop" onchange="toggleSelectAll(this)" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500 cursor-pointer">
+                        <th class="px-4 py-3.5 w-12 text-center">
+                            <input type="checkbox" id="selectAll-desktop" onchange="toggleSelectAll(this)" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500 cursor-pointer" aria-label="全选当前页用户">
                         </th>
-                        <th class="px-2 py-4">用户信息</th>
-                        <th class="px-6 py-4">并发限制</th>
-                        <th class="px-6 py-4">账号状态</th>
-                        <th class="px-6 py-4">有效期至</th>
-                        <th class="px-6 py-4">线路</th>
-                        <th class="px-6 py-4">最后登录</th>
-                        <th class="px-6 py-4 text-right">操作管理</th>
+                        <th class="px-3 py-3.5">用户信息</th>
+                        <th class="px-3 py-3.5">并发限制</th>
+                        <th class="px-3 py-3.5">账号状态</th>
+                        <th class="px-3 py-3.5">有效期至</th>
+                        <th class="px-3 py-3.5">线路</th>
+                        <th class="px-3 py-3.5">最后登录</th>
+                        <th class="px-5 py-3.5 text-right">操作管理</th>
                     </tr>
                 </thead>
-                <tbody class="divide-y divide-gray-50 dark:divide-white/5" id="user-list-body-desktop">
-                    <tr><td colspan="8" class="px-6 py-12 text-center"><div class="inline-flex items-center gap-3 text-gray-400"><i class="fa-solid fa-spinner fa-spin text-brand-500 text-lg"></i><span class="text-[13px] font-medium">加载用户数据中...</span></div></td></tr>
+                <tbody id="user-list-body-desktop">
+                    <tr><td colspan="8" class="px-6 py-14 text-center"><div class="inline-flex items-center gap-3 text-gray-400"><i class="fa-solid fa-spinner fa-spin text-brand-500 text-lg"></i><span class="text-[13px] font-medium">加载用户数据中...</span></div></td></tr>
                 </tbody>
             </table>
         </div>
-    </div>
 
-    <div class="users-mobile-select items-center gap-2 mt-4 mb-2 px-2">
-        <input type="checkbox" id="selectAll-mobile" onchange="toggleSelectAll(this)" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500 cursor-pointer">
-        <span class="text-[13px] font-bold text-gray-700 dark:text-gray-300">全选当前列表</span>
-    </div>
-    <div class="users-mobile-list" id="user-list-body-mobile">
-    </div>
+        <div class="users-mobile-select items-center gap-2.5 mb-2.5 px-1">
+            <input type="checkbox" id="selectAll-mobile" onchange="toggleSelectAll(this)" class="w-4 h-4 rounded text-brand-500 focus:ring-brand-500 cursor-pointer">
+            <span class="text-[13px] font-bold text-gray-700 dark:text-gray-300">全选当前列表</span>
+        </div>
+        <div class="users-mobile-list" id="user-list-body-mobile">
+        </div>
 
-    <!-- 分页控件 -->
-    <div id="pagination-bar" class="flex flex-wrap items-center justify-between gap-3 mt-4 px-1" style="display: none;" aria-label="用户列表分页">
-        <div class="flex flex-wrap items-center gap-3">
-            <div class="text-[12px] text-gray-500 dark:text-gray-400 font-medium">
-                共 <span id="page-total-count">0</span> 位用户，第 <span id="page-current">1</span>/<span id="page-total-pages">1</span> 页
+        <!-- 一体式卡片底部 Footer 分页栏（桌面端融入表格卡片底部，移动端承接于卡片列表下方） -->
+        <div id="pagination-bar" class="users-pagination-footer flex flex-wrap items-center justify-between gap-3" style="display: none;" aria-label="用户列表分页">
+            <div class="flex flex-wrap items-center gap-3">
+                <div class="u-page-summary text-[12px] text-gray-500 dark:text-gray-400 font-medium">
+                    共 <span id="page-total-count" class="u-page-stat-num tabular-nums">0</span> 位用户
+                    <span class="u-page-sep" aria-hidden="true">·</span>
+                    第 <span id="page-current" class="u-page-stat-num tabular-nums">1</span> / <span id="page-total-pages" class="u-page-stat-num tabular-nums">1</span> 页
+                </div>
+                <div class="flex items-center gap-1.5">
+                    <span class="text-[12px] text-gray-500 dark:text-gray-400 font-medium">每页</span>
+                    <div class="custom-select u-page-size-select" id="page-size-select-dropdown">
+                        <div class="custom-select-trigger u-page-size-trigger" onclick="toggleCustomSelect('page-size-select')">
+                            <span id="page-size-select-display" class="tabular-nums">20</span>
+                            <i class="fa-solid fa-chevron-down custom-select-trigger-icon"></i>
+                        </div>
+                        <div class="custom-select-menu u-page-size-menu" id="page-size-select-menu">
+                            <div class="custom-select-option active" data-value="20" onclick="selectCustomOption('page-size-select', '20', '20'); changePageSize('20')"><span>20 条</span></div>
+                            <div class="custom-select-option" data-value="40" onclick="selectCustomOption('page-size-select', '40', '40'); changePageSize('40')"><span>40 条</span></div>
+                            <div class="custom-select-option" data-value="60" onclick="selectCustomOption('page-size-select', '60', '60'); changePageSize('60')"><span>60 条</span></div>
+                            <div class="custom-select-option" data-value="80" onclick="selectCustomOption('page-size-select', '80', '80'); changePageSize('80')"><span>80 条</span></div>
+                            <div class="custom-select-option" data-value="100" onclick="selectCustomOption('page-size-select', '100', '100'); changePageSize('100')"><span>100 条</span></div>
+                        </div>
+                    </div>
+                    <input type="hidden" id="page-size-select" value="20">
+                </div>
             </div>
             <div class="flex items-center gap-1.5">
-                <span class="text-[12px] text-gray-500 dark:text-gray-400">每页</span>
-                <div class="custom-select" id="page-size-select-dropdown" style="min-width: 70px;">
-                    <div class="custom-select-trigger" onclick="toggleCustomSelect('page-size-select')" style="padding: 4px 10px; font-size: 12px;">
-                        <span id="page-size-select-display">20</span>
-                        <i class="fa-solid fa-chevron-down custom-select-trigger-icon"></i>
-                    </div>
-                    <div class="custom-select-menu" id="page-size-select-menu">
-                        <div class="custom-select-option active" data-value="20" onclick="selectCustomOption('page-size-select', '20', '20'); changePageSize('20')"><span>20</span></div>
-                        <div class="custom-select-option" data-value="40" onclick="selectCustomOption('page-size-select', '40', '40'); changePageSize('40')"><span>40</span></div>
-                        <div class="custom-select-option" data-value="60" onclick="selectCustomOption('page-size-select', '60', '60'); changePageSize('60')"><span>60</span></div>
-                        <div class="custom-select-option" data-value="80" onclick="selectCustomOption('page-size-select', '80', '80'); changePageSize('80')"><span>80</span></div>
-                        <div class="custom-select-option" data-value="100" onclick="selectCustomOption('page-size-select', '100', '100'); changePageSize('100')"><span>100</span></div>
-                    </div>
-                </div>
-                <input type="hidden" id="page-size-select" value="20">
+                <button type="button" onclick="goToPage(1)" aria-label="第一页" title="第一页" class="u-page-btn u-page-btn--nav rounded-full" id="page-first-btn"><i class="fa-solid fa-angles-left"></i></button>
+                <button type="button" onclick="goToPage(currentPage - 1)" aria-label="上一页" title="上一页" class="u-page-btn u-page-btn--nav rounded-full" id="page-prev-btn"><i class="fa-solid fa-angle-left"></i></button>
+                <div id="page-numbers" class="flex items-center gap-1"></div>
+                <button type="button" onclick="goToPage(currentPage + 1)" aria-label="下一页" title="下一页" class="u-page-btn u-page-btn--nav rounded-full" id="page-next-btn"><i class="fa-solid fa-angle-right"></i></button>
+                <button type="button" onclick="goToPage(window._totalPages)" aria-label="最后一页" title="最后一页" class="u-page-btn u-page-btn--nav rounded-full" id="page-last-btn"><i class="fa-solid fa-angles-right"></i></button>
             </div>
-        </div>
-        <div class="flex items-center gap-1.5">
-            <button onclick="goToPage(1)" aria-label="第一页" class="w-8 h-8 rounded-lg bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 flex items-center justify-center text-[12px] text-gray-500 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors" id="page-first-btn"><i class="fa-solid fa-angles-left"></i></button>
-            <button onclick="goToPage(currentPage - 1)" class="w-8 h-8 rounded-lg bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 flex items-center justify-center text-[12px] text-gray-500 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors" id="page-prev-btn"><i class="fa-solid fa-angle-left"></i></button>
-            <div id="page-numbers" class="flex items-center gap-1.5"></div>
-            <button onclick="goToPage(currentPage + 1)" class="w-8 h-8 rounded-lg bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 flex items-center justify-center text-[12px] text-gray-500 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors" id="page-next-btn"><i class="fa-solid fa-angle-right"></i></button>
-            <button onclick="goToPage(window._totalPages)" class="w-8 h-8 rounded-lg bg-white dark:bg-[#2C2C2E] border border-gray-200 dark:border-white/10 flex items-center justify-center text-[12px] text-gray-500 hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors" id="page-last-btn"><i class="fa-solid fa-angles-right"></i></button>
         </div>
     </div>
 </div>
@@ -1404,7 +1406,7 @@
 </div>
 
 
-<script src="/static/js/users.js?v={{ asset_version }}-20261223-bento3"></script>
+<script src="/static/js/users.js?v={{ asset_version }}-20261225-bento5"></script>
 
 <!-- 🔔 Toast 通知容器 -->
 <div id="users-toast-container" class="users-toast-container"></div>
