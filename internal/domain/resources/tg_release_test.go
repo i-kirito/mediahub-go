@@ -335,3 +335,132 @@ func TestTGReleaseRound1ReviewRegressions(t *testing.T) {
 		}
 	}
 }
+
+func TestTGReleaseRound2ReviewRegressions(t *testing.T) {
+	share := "https://115cdn.com/s/swdemo001?password=abcd"
+	baseS1E5 := TGRelease{Title: "剧名", Season: 1, Episode: 5, ShareURL: share}
+	subBaseS1E5 := TGRelease{Title: "[SubGroup] 剧名", Season: 1, Episode: 5, ShareURL: share}
+
+	// P1-1 positive cases: ParseTGRelease + MatchesVideo
+	p1Positive := []string{
+		"剧名 S01E05 第05集，4K HDR",
+		"剧名 S01E05 第05集 / 2160p",
+		"剧名 S01E05 第05集，2025",
+		"剧名 S01E05 第05集 - 5.1",
+		"剧名 S01E05 第05集，一刀未剪",
+		"剧名 S01E05 第5集，第1季",
+		"剧名.S01E05.第05集-2160p.mkv",
+		"剧名.S01E05.第05集-1080p.mkv",
+		"剧名.S01E05.第05集-4K.mkv",
+		"剧名.S01E05.第05集-10bit.mkv",
+		"剧名.S01E05.第05集-60fps.mkv",
+		"剧名.第01季-第05集.mkv",
+		"剧名.S01E05.第01季-第05集.mkv",
+		"剧名 S01E05 第1季，第5集",
+		"剧名 S01E05 第1季，4K",
+		"剧名 S01E05 第1季 / 2160p",
+	}
+	for _, text := range p1Positive {
+		got, ok := ParseTGRelease(text, []string{share})
+		if !ok || !got.Matches("剧名", 1, 5) || got.Title != "剧名" {
+			t.Fatalf("P1-1 ParseTGRelease(%q): got ok=%v release=%+v, want (剧名, S01E05)", text, ok, got)
+		}
+		videoName := text
+		if len(videoName) < 4 || videoName[len(videoName)-4:] != ".mkv" {
+			videoName += ".mkv"
+		}
+		if !baseS1E5.MatchesVideo(videoName) {
+			t.Fatalf("P1-1 MatchesVideo(%q) returned false", videoName)
+		}
+	}
+
+	// P1-2 positive cases
+	p2Positive := []string{
+		"名称：剧名 S01E05 第05集\nmagnet:?xt=urn:btih:e06123456789abcdef0123456789abcdef012345&dn=剧名.S01E05.mkv",
+		"名称：剧名 S01E05\ned2k://|file|剧名.S01E05.mkv|2147483648|e0612345678901234567890123456789|/",
+		"名称：剧名 S01E05 第05集\n链接：https://115.com/s/s12345?password=e123，复制链接",
+	}
+	for _, text := range p2Positive {
+		got, ok := ParseTGRelease(text, []string{share})
+		if !ok || !got.Matches("剧名", 1, 5) || got.Title != "剧名" {
+			t.Fatalf("P1-2 ParseTGRelease(%q): got ok=%v release=%+v, want (剧名, S01E05)", text, ok, got)
+		}
+	}
+
+	// P1-3 positive cases: exact Title + MatchesVideo
+	p3Positive := []struct {
+		text      string
+		wantTitle string
+		base      TGRelease
+	}{
+		{text: "剧名.[S01E05.第05集].2160p.mkv", wantTitle: "剧名", base: baseS1E5},
+		{text: "剧名 [S01E05 第05集] 4K", wantTitle: "剧名", base: baseS1E5},
+		{text: "[SubGroup] 剧名 [S01E05 第05集] 1080p", wantTitle: "[SubGroup] 剧名", base: subBaseS1E5},
+		{text: "[SubGroup] 剧名.[第05集.S01E05].2160p.mkv", wantTitle: "[SubGroup] 剧名", base: subBaseS1E5},
+		{text: "剧名.[第05集.S01E05].2160p.mkv", wantTitle: "剧名", base: baseS1E5},
+		{text: "剧名.[第01季.第05集.S01E05].mkv", wantTitle: "剧名", base: baseS1E5},
+		{text: "剧名.(第05集.S01E05).mkv", wantTitle: "剧名", base: baseS1E5},
+		{text: "剧名.【S01E05.第01季第05集】.mkv", wantTitle: "剧名", base: baseS1E5},
+		{text: "剧名.[E05.S01E05].mkv", wantTitle: "剧名", base: baseS1E5},
+	}
+	for _, tc := range p3Positive {
+		got, ok := ParseTGRelease(tc.text, []string{share})
+		if !ok || !got.Matches(tc.wantTitle, 1, 5) || got.Title != tc.wantTitle {
+			t.Fatalf("P1-3 ParseTGRelease(%q): got ok=%v release=%+v, want title=%q S01E05",
+				tc.text, ok, got, tc.wantTitle)
+		}
+		videoName := tc.text
+		if len(videoName) < 4 || videoName[len(videoName)-4:] != ".mkv" {
+			videoName += ".mkv"
+		}
+		if !tc.base.MatchesVideo(videoName) {
+			t.Fatalf("P1-3 MatchesVideo(%q) returned false for base %+v", videoName, tc.base)
+		}
+	}
+
+	// Ensure ASCII non-episode tags like E-AC3 are never swallowed by leading suffix tag stripper
+	if got, ok := ParseTGRelease("剧名.[S01E05.E-AC3].mkv", []string{share}); ok && got.Title == "剧名" {
+		t.Fatalf("expected non-episode token E-AC3 inside bracket not to strip open bracket, got %+v", got)
+	}
+
+	// P1-1, P1-2, P1-3 rejected cases
+	rejected := []string{
+		// P1-1
+		"剧名 S01E05 第05集-第06集",
+		"剧名 S01E05 第05集-06集",
+		"剧名 S01E05 第05集-06",
+		"剧名.S01E05.第05集~06.mkv",
+		"剧名 S01E05 第1季-第2季",
+		"剧名 S01E05 第1季-2季",
+		"剧名 S01E05 第一季至第二季",
+		// P1-2
+		"剧名 S01E05 链接：https://115.com/s/s12345，全16集",
+		"剧名 S01E05 https://115.com/s/s12345?pwd=e123（合集）",
+		"剧名 S01E05 https://115.com/s/s12345?receive_code=e123更新至16集",
+		"剧名 S01E05 https://115.com/s/s12345，第06集",
+		"剧名 S01E05 (https://115.com/s/s12345)(S01E06)",
+		"剧名 S01E05\ned2k://|file|剧名.S01E06.mkv|2147483648|0123456789abcdef0123456789abcdef|/",
+		"剧名 S01E05\nmagnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=剧名.S01E06.mkv",
+		// P1-3
+		"[S01E05.第05集].2160p.mkv",
+		"[第05集.S01E05].2160p.mkv",
+		"剧名.[S01E05.第06集].2160p.mkv",
+	}
+	for _, text := range rejected {
+		if got, ok := ParseTGRelease(text, []string{share}); ok {
+			t.Fatalf("expected ParseTGRelease(%q) to reject, but got %+v", text, got)
+		}
+	}
+
+	for _, name := range []string{
+		"剧名.S01E05.第05集~06.mkv",
+		"剧名.S01E05.第05集-06.mkv",
+		"[S01E05.第05集].2160p.mkv",
+		"[第05集.S01E05].2160p.mkv",
+		"剧名.[S01E05.第06集].2160p.mkv",
+	} {
+		if baseS1E5.MatchesVideo(name) {
+			t.Fatalf("expected MatchesVideo(%q) to reject", name)
+		}
+	}
+}
