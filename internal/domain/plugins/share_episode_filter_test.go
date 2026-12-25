@@ -425,3 +425,32 @@ func TestHDHiveGapRepeatUnlockPreventionAllowsFutureNewlyAiredEpisodes(t *testin
 		t.Fatalf("step 3 transferred %v, want [fid_15 fid_16]", drive.lastFileIDs)
 	}
 }
+
+func TestShareEpisodeFilterDuplicateEpisodeLabels(t *testing.T) {
+	ctx := context.Background()
+	snaps := map[string][]cloud115.ShareSnapItem{
+		"swdemodup:0": {
+			{Name: "测试剧集.S01E04.第04集.2160p.mkv", FileID: "fid_04", Size: 2_000_000_000},
+			{Name: "测试剧集.S01E05.第05集.2160p.mkv", FileID: "fid_05", Size: 2_100_000_000},
+			{Name: "测试剧集.S01E05.第05集.2160p.zh-CN.srt", FileID: "fid_05_sub", Size: 42_000},
+			{Name: "测试剧集.S01E06.(第06集).2160p.mkv", FileID: "fid_06", Size: 2_200_000_000},
+			{Name: "测试剧集.S01E07.第01季第07集.2160p.mkv", FileID: "fid_07", Size: 2_300_000_000},
+			{Name: "测试剧集.S01E08.第08话.2160p.mkv", FileID: "fid_08", Size: 2_400_000_000},
+		},
+	}
+	drive := &fakeSelectiveCloud115{snaps: snaps}
+	sel, err := SelectShareEpisodeFileIDs(ctx, drive, "https://115cdn.com/s/swdemodup?password=abcd", "", 1, []int{5, 7, 8})
+	if err != nil {
+		t.Fatalf("SelectShareEpisodeFileIDs failed: %v", err)
+	}
+	if sel.FallbackWholeShare || sel.EmptyMatch {
+		t.Fatalf("expected selective match, got %+v", sel)
+	}
+	wantIDs := []string{"fid_05", "fid_07", "fid_08", "fid_05_sub"}
+	if !slices.Equal(sel.FileIDs, wantIDs) {
+		t.Fatalf("FileIDs = %v, want %v", sel.FileIDs, wantIDs)
+	}
+	if !slices.Equal(sel.MatchedEpisodes, []int{5, 7, 8}) {
+		t.Fatalf("MatchedEpisodes = %v, want [5 7 8]", sel.MatchedEpisodes)
+	}
+}

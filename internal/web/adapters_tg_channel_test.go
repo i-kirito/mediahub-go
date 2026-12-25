@@ -143,3 +143,70 @@ func TestVerifiedTGTransferSelectsOneEpisodeAndQueuesFBZDebounce(t *testing.T) {
 		t.Fatalf("wrong organizer debounce state: %s", rec.Body.String())
 	}
 }
+
+func TestVerifiedTGTransferDuplicateEpisodeLabelVerification(t *testing.T) {
+	var receivedFileIDs []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/share/snap":
+			switch r.URL.Query().Get("share_code") {
+			case "swdemo001":
+				fmt.Fprint(w, `{"state":true,"data":{"count":3,"list":[
+{"n":"测试剧集.S01E04.第04集.2160p.mkv","fid":"504","fc":"1","s":2000},
+{"n":"测试剧集.S01E05.第05集.2160p.mkv","fid":"505","fc":"1","s":3000},
+{"n":"测试剧集.S01E05.第05集.1080p.mkv","fid":"502","fc":"1","s":1000}]}}`)
+			case "swconflict":
+				fmt.Fprint(w, `{"state":true,"data":{"count":3,"list":[
+{"n":"测试剧集.S01E05.第06集.2160p.mkv","fid":"601","fc":"1","s":3000},
+{"n":"测试剧集.S01E05.第05-06集.2160p.mkv","fid":"602","fc":"1","s":4000},
+{"n":"测试剧集.S01E05-E06.2160p.mkv","fid":"603","fc":"1","s":5000}]}}`)
+			default:
+				fmt.Fprint(w, `{"state":true,"data":{"count":0,"list":[]}}`)
+			}
+		case "/share/receive":
+			if err := r.ParseForm(); err != nil {
+				t.Fatalf("parse receive form: %v", err)
+			}
+			receivedFileIDs = append(receivedFileIDs, r.Form.Get("file_id"))
+			fmt.Fprint(w, `{"state":true}`)
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client, err := cloud115.NewClientWithOptions(cloud115.Options{BaseURL: server.URL, Cookie: "UID=fixture-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := NewCloud115PluginAdapter(client, false)
+	ctx := context.Background()
+
+	// Positive: same-episode duplicate label in post & 115 snapshot selects highest-size matching FileID.
+	release, ok := resources.ParseTGRelease("测试剧集 S01E05 第5集 4K", []string{"https://115cdn.com/s/swdemo001?password=abcd"})
+	if !ok {
+		t.Fatal("ParseTGRelease rejected valid duplicate-label post")
+	}
+	if err := adapter.TransferVerifiedTGShare(ctx, release, "777"); err != nil {
+		t.Fatalf("TransferVerifiedTGShare failed for duplicate-label file: %v", err)
+	}
+	if len(receivedFileIDs) != 1 || receivedFileIDs[0] != "505" {
+		t.Fatalf("expected file_id 505, got %v", receivedFileIDs)
+	}
+
+	// Negative: snapshot containing conflicting duplicate label or multi-episode pack must be rejected with NoMatch.
+	conflictRelease := resources.TGRelease{
+		Title:    "测试剧集",
+		Season:   1,
+		Episode:  5,
+		ShareURL: "https://115cdn.com/s/swconflict?password=abcd",
+	}
+	err = adapter.TransferVerifiedTGShare(ctx, conflictRelease, "777")
+	if !errors.Is(err, resources.ErrTransferNotStarted) || resources.Reason(err) != resources.NoMatch {
+		t.Fatalf("expected ErrTransferNotStarted+NoMatch for conflicting snapshot, got %v", err)
+	}
+	if len(receivedFileIDs) != 1 {
+		t.Fatalf("conflicting snapshot unexpectedly called /share/receive: %v", receivedFileIDs)
+	}
+}
