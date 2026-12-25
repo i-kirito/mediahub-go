@@ -1169,7 +1169,7 @@ func (c *HTTPClient) GetItemDetail(ctx context.Context, itemID string) (*MediaIt
 	}
 	q := url.Values{}
 	q.Set("Ids", id)
-	q.Set("Fields", "ProviderIds,Path,MediaSources,MediaStreams,ParentId,Overview,ProductionYear,PremiereDate,DateCreated,CommunityRating,OfficialRating,Genres,ProductionLocations,IsAdult")
+	q.Set("Fields", "ProviderIds,Path,MediaSources,MediaStreams,ParentId,Overview,ProductionYear,PremiereDate,DateCreated,SeriesId,SeriesName,SeriesPrimaryImageTag,CommunityRating,OfficialRating,Genres,ProductionLocations,IsAdult")
 	var wrapped struct {
 		Items []MediaItem `json:"Items"`
 	}

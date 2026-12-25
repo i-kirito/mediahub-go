@@ -700,16 +700,23 @@ func (a *EmbyAnalyticsAdapter) ResolveRecentPosters(ctx context.Context, itemIDs
 		}
 	}
 	for _, item := range items {
-		info := analytics.ItemPosterInfo{}
+		seriesID := strings.TrimSpace(item.SeriesID)
+		seriesName := strings.TrimSpace(item.SeriesName)
+		info := analytics.ItemPosterInfo{
+			SeriesID:   seriesID,
+			SeriesName: seriesName,
+			ItemType:   strings.TrimSpace(item.Type),
+		}
 		primaryTag := ""
 		if item.ImageTags != nil {
 			primaryTag = strings.TrimSpace(item.ImageTags["Primary"])
 		}
-		seriesID := strings.TrimSpace(item.SeriesID)
 		seriesTag := strings.TrimSpace(item.SeriesPrimaryImageTag)
 		if strings.EqualFold(item.Type, "Episode") && seriesID != "" && seriesTag != "" {
 			info.PosterItemID = seriesID
 			info.ImageTag = seriesTag
+		} else if strings.EqualFold(item.Type, "Episode") && seriesID != "" && primaryTag == "" {
+			info.PosterItemID = seriesID
 		} else if primaryTag != "" {
 			info.PosterItemID = item.ID
 			info.ImageTag = primaryTag

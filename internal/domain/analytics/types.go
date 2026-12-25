@@ -46,10 +46,13 @@ type EmbyUsersProvider interface {
 	GetUsers(ctx context.Context) ([]EmbyUserBrief, error)
 }
 
-// ItemPosterInfo describes the best poster source for a recent playback item.
+// ItemPosterInfo describes the best poster source and series identity for a recent playback item.
 type ItemPosterInfo struct {
 	PosterItemID string
 	ImageTag     string
+	SeriesID     string
+	SeriesName   string
+	ItemType     string
 }
 
 // RecentPosterResolver is an optional EmbyProvider capability that maps recent
