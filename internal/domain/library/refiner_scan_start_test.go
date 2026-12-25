@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -450,6 +451,35 @@ func TestRefinerUnifiedSummaryFiltersAndIgnores(t *testing.T) {
 			t.Fatalf("post-ignore state mismatch: total=%d len=%d sum=%+v", totalAfter, len(itemsAfter), sumAfter)
 		}
 
+		// ListRefinerItems & /api/refiner/items & /api/refiner/scan/status must also exclude ignored entries.
+		listedAfter, err := svc.ListRefinerItems(ctx, RefinerItemFilter{Limit: 20})
+		if err != nil {
+			t.Fatalf("ListRefinerItems post-ignore: %v", err)
+		}
+		if listedAfter.Total != 3 || len(listedAfter.Items) != 3 {
+			t.Fatalf("ListRefinerItems post-ignore expected 3 items, got total=%d len=%d", listedAfter.Total, len(listedAfter.Items))
+		}
+		for _, it := range listedAfter.Items {
+			if it.ItemID == "m-unknown" || it.ItemID == "series-9_s1" {
+				t.Fatalf("ignored item %q leaked into ListRefinerItems", it.ItemID)
+			}
+		}
+		stRec := doJSONReq(t, router, http.MethodGet, "/api/refiner/scan/status", nil)
+		if stRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/refiner/scan/status = %d body=%s", stRec.Code, stRec.Body.String())
+		}
+		var stResp struct {
+			Data struct {
+				Total int `json:"total"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(stRec.Body.Bytes(), &stResp); err != nil {
+			t.Fatal(err)
+		}
+		if stResp.Data.Total != 3 {
+			t.Fatalf("scan/status total post-ignore = %d want 3", stResp.Data.Total)
+		}
+
 		// Verify GET /api/refiner/ignores returns enriched metadata for movie + season.
 		igRec := doJSONReq(t, router, http.MethodGet, "/api/refiner/ignores", nil)
 		if igRec.Code != http.StatusOK {
@@ -485,6 +515,54 @@ func TestRefinerUnifiedSummaryFiltersAndIgnores(t *testing.T) {
 		totalRestored, _, sumRestored := fetchScan("page=1&page_size=20")
 		if totalRestored != 5 || sumRestored.Total != 5 || sumRestored.AnomalyCount != 1 || sumRestored.Res720P != 1 || sumRestored.IgnoredCount != 0 {
 			t.Fatalf("post-unignore state mismatch: total=%d sum=%+v", totalRestored, sumRestored)
+		}
+		listedRestored, err := svc.ListRefinerItems(ctx, RefinerItemFilter{Limit: 20})
+		if err != nil {
+			t.Fatalf("ListRefinerItems post-unignore: %v", err)
+		}
+		if listedRestored.Total != 5 || len(listedRestored.Items) != 5 {
+			t.Fatalf("ListRefinerItems post-unignore expected 5 items, got total=%d len=%d", listedRestored.Total, len(listedRestored.Items))
+		}
+	}
+
+	t.Run("sqlite", func(t *testing.T) { runCase(t, true) })
+	t.Run("memory", func(t *testing.T) { runCase(t, false) })
+}
+
+func TestRefinerUnignoreLargeBatchChunked(t *testing.T) {
+	runCase := func(t *testing.T, withSQL bool) {
+		ctx := context.Background()
+		var svc *Service
+		if withSQL {
+			mgr := openTestDB(t)
+			svc = NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+		} else {
+			svc = NewService()
+		}
+
+		const batchSize = 1150
+		ignores := make([]RefinerIgnoreItem, batchSize)
+		ids := make([]string, batchSize)
+		for i := 0; i < batchSize; i++ {
+			id := fmt.Sprintf("bulk-item-%04d", i)
+			ignores[i] = RefinerIgnoreItem{ItemID: id, ItemName: fmt.Sprintf("Bulk Movie %04d", i)}
+			ids[i] = id
+		}
+
+		added, totalAfterAdd, err := svc.store.IgnoreRefinerItems(ctx, ignores)
+		if err != nil {
+			t.Fatalf("IgnoreRefinerItems(%d): %v", batchSize, err)
+		}
+		if added != batchSize || totalAfterAdd != batchSize {
+			t.Fatalf("IgnoreRefinerItems got (%d,%d) want (%d,%d)", added, totalAfterAdd, batchSize, batchSize)
+		}
+
+		deleted, remaining, err := svc.store.UnignoreRefinerItems(ctx, ids)
+		if err != nil {
+			t.Fatalf("UnignoreRefinerItems(%d): %v", batchSize, err)
+		}
+		if deleted != batchSize || remaining != 0 {
+			t.Fatalf("UnignoreRefinerItems got (%d,%d) want (%d,0)", deleted, remaining, batchSize)
 		}
 	}
 

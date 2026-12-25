@@ -262,6 +262,9 @@ type Service struct {
 	virtualFoldersMu        sync.Mutex
 	virtualFoldersCache     []EmbyLibrary
 	virtualFoldersExpiresAt time.Time
+
+	refinerIgnoreHookMu    sync.RWMutex
+	onRefinerIgnoreChanged func()
 }
 
 // refinerScanState is the in-memory single-flight state of the refiner
@@ -324,6 +327,30 @@ func (s *Service) InvalidateRefinerCache() {
 		return
 	}
 	s.store.InvalidateRefinerCache()
+}
+
+// SetOnRefinerIgnoreChanged registers a callback invoked immediately after
+// /api/refiner/ignore_batch or /api/refiner/unignore_batch mutates insight_ignores,
+// allowing external domain caches (e.g. sysops insight cache) to invalidate with zero delay.
+func (s *Service) SetOnRefinerIgnoreChanged(fn func()) {
+	if s == nil {
+		return
+	}
+	s.refinerIgnoreHookMu.Lock()
+	s.onRefinerIgnoreChanged = fn
+	s.refinerIgnoreHookMu.Unlock()
+}
+
+func (s *Service) notifyRefinerIgnoreChanged() {
+	if s == nil {
+		return
+	}
+	s.refinerIgnoreHookMu.RLock()
+	fn := s.onRefinerIgnoreChanged
+	s.refinerIgnoreHookMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // DryRun reports whether service-wide forced DryRun mode is enabled.

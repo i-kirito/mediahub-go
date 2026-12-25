@@ -293,6 +293,31 @@ func TestFull500FrontendContractWiringAndPortalIsolation(t *testing.T) {
 	}
 }
 
+type stubSysOpsEmbyProvider struct {
+	items []sysops.EmbyMediaItem
+}
+
+func (s *stubSysOpsEmbyProvider) Configured() bool { return true }
+func (s *stubSysOpsEmbyProvider) GetActiveSessions(context.Context) ([]sysops.EmbySession, error) {
+	return nil, nil
+}
+func (s *stubSysOpsEmbyProvider) ListUsers(context.Context) ([]sysops.EmbyUser, error) {
+	return nil, nil
+}
+func (s *stubSysOpsEmbyProvider) GetUserByID(context.Context, string) (*sysops.EmbyUser, error) {
+	return nil, nil
+}
+func (s *stubSysOpsEmbyProvider) SetUserDisabled(context.Context, string, bool) error { return nil }
+func (s *stubSysOpsEmbyProvider) UpdateUserPolicy(context.Context, string, sysops.EmbyUserPolicy) error {
+	return nil
+}
+func (s *stubSysOpsEmbyProvider) ListMediaItems(context.Context, int) ([]sysops.EmbyMediaItem, error) {
+	return append([]sysops.EmbyMediaItem(nil), s.items...), nil
+}
+func (s *stubSysOpsEmbyProvider) SearchMediaItems(context.Context, string, int) ([]sysops.EmbyMediaItem, error) {
+	return nil, nil
+}
+
 func TestUnifiedInsightIgnoreInvalidatesRefinerCache(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -350,6 +375,22 @@ func TestUnifiedInsightIgnoreInvalidatesRefinerCache(t *testing.T) {
 	if err := libSvc.EnsureSchema(ctx); err != nil {
 		t.Fatalf("libSvc.EnsureSchema: %v", err)
 	}
+	stubEmby := &stubSysOpsEmbyProvider{
+		items: []sysops.EmbyMediaItem{
+			{ID: "mv-1", Name: "Movie Alpha", Type: "Movie", LibraryName: "Movies", Streams: []sysops.EmbyMediaStream{{Type: "Video", Codec: "hevc", Width: 3840, Height: 2160}}},
+			{ID: "tv-2_s1", Name: "Series Beta · S01", Type: "Season", LibraryName: "TV", Streams: []sysops.EmbyMediaStream{{Type: "Video", Codec: "h264", Width: 1280, Height: 720}}},
+		},
+	}
+	sysopsSvc := sysops.NewService(
+		sysops.WithDBManager(NewDBManagerSysOpsAdapter(dbMgr)),
+		sysops.WithEmbyProvider(stubEmby),
+		sysops.WithBackupDir(cfg.BackupDir),
+		sysops.WithDryRun(true),
+		sysops.WithLogger(logger),
+	)
+	if err := sysopsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("sysopsSvc.EnsureSchema: %v", err)
+	}
 	if err := library.NewStore(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer, nil).UpsertRefinerItems(ctx, []library.RefinerItem{
 		{ItemID: "mv-1", Title: "Movie Alpha", MediaType: "Movie", Resolution: "2160p", VideoCodec: "hevc", HasHDR: true, HasDoVi: true, Score: 100},
 		{ItemID: "tv-2_s1", Title: "Series Beta · S01", MediaType: "Season", SeriesID: "tv-2", SeasonNumber: 1, Resolution: "unknown", Score: 0},
@@ -364,6 +405,7 @@ func TestUnifiedInsightIgnoreInvalidatesRefinerCache(t *testing.T) {
 		Auth:      authSvc,
 		Analytics: analyticsSvc,
 		Library:   libSvc,
+		SysOps:    sysopsSvc,
 	})
 
 	// Sign in as local admin to get session cookie.
@@ -394,42 +436,139 @@ func TestUnifiedInsightIgnoreInvalidatesRefinerCache(t *testing.T) {
 		return rec
 	}
 
-	readSummary := func() (int, int, int) {
+	assertAllViews := func(step string, wantTotal, wantAnom, wantIgn, wantLowQuality int) {
 		t.Helper()
-		rec := doAuth(http.MethodGet, "/api/refiner/scan/items?page=1&page_size=20", "")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /api/refiner/scan/items = %d body=%s", rec.Code, rec.Body.String())
+
+		// 1. /api/refiner/scan/items
+		recScan := doAuth(http.MethodGet, "/api/refiner/scan/items?page=1&page_size=20", "")
+		if recScan.Code != http.StatusOK {
+			t.Fatalf("%s: GET /api/refiner/scan/items = %d body=%s", step, recScan.Code, recScan.Body.String())
 		}
-		var out struct {
+		var scanOut struct {
 			Total int `json:"total"`
 			Data  struct {
 				Summary library.RefinerScanSummary `json:"summary"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		if err := json.Unmarshal(recScan.Body.Bytes(), &scanOut); err != nil {
 			t.Fatal(err)
 		}
-		return out.Total, out.Data.Summary.AnomalyCount, out.Data.Summary.IgnoredCount
+		if scanOut.Total != wantTotal || scanOut.Data.Summary.AnomalyCount != wantAnom || scanOut.Data.Summary.IgnoredCount != wantIgn {
+			t.Fatalf("%s: /api/refiner/scan/items = (%d,%d,%d) want (%d,%d,%d)",
+				step, scanOut.Total, scanOut.Data.Summary.AnomalyCount, scanOut.Data.Summary.IgnoredCount,
+				wantTotal, wantAnom, wantIgn)
+		}
+
+		// 2. /api/refiner/items
+		recItems := doAuth(http.MethodGet, "/api/refiner/items?limit=20", "")
+		if recItems.Code != http.StatusOK {
+			t.Fatalf("%s: GET /api/refiner/items = %d body=%s", step, recItems.Code, recItems.Body.String())
+		}
+		var itemsOut library.RefinerItemsResponse
+		if err := json.Unmarshal(recItems.Body.Bytes(), &itemsOut); err != nil {
+			t.Fatal(err)
+		}
+		if itemsOut.Total != wantTotal || len(itemsOut.Items) != wantTotal {
+			t.Fatalf("%s: /api/refiner/items total=%d len=%d want %d", step, itemsOut.Total, len(itemsOut.Items), wantTotal)
+		}
+
+		// 3. /api/refiner/scan/status
+		recStatus := doAuth(http.MethodGet, "/api/refiner/scan/status", "")
+		if recStatus.Code != http.StatusOK {
+			t.Fatalf("%s: GET /api/refiner/scan/status = %d body=%s", step, recStatus.Code, recStatus.Body.String())
+		}
+		var statusOut struct {
+			Data struct {
+				Total      int `json:"total"`
+				Upgradable int `json:"upgradable"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(recStatus.Body.Bytes(), &statusOut); err != nil {
+			t.Fatal(err)
+		}
+		if statusOut.Data.Total != wantTotal || statusOut.Data.Upgradable != wantTotal {
+			t.Fatalf("%s: /api/refiner/scan/status = (%d,%d) want (%d,%d)",
+				step, statusOut.Data.Total, statusOut.Data.Upgradable, wantTotal, wantTotal)
+		}
+
+		// 4. /api/insight/summary (sysops, cached)
+		recInsight := doAuth(http.MethodGet, "/api/insight/summary", "")
+		if recInsight.Code != http.StatusOK {
+			t.Fatalf("%s: GET /api/insight/summary = %d body=%s", step, recInsight.Code, recInsight.Body.String())
+		}
+		var insightOut sysops.InsightSummaryResponse
+		if err := json.Unmarshal(recInsight.Body.Bytes(), &insightOut); err != nil {
+			t.Fatal(err)
+		}
+		if insightOut.TotalItems != wantTotal || insightOut.LowQualityCount != wantLowQuality || insightOut.Source != "refiner_items" {
+			t.Fatalf("%s: /api/insight/summary total=%d low_quality=%d source=%q want (%d,%d,refiner_items)",
+				step, insightOut.TotalItems, insightOut.LowQualityCount, insightOut.Source, wantTotal, wantLowQuality)
+		}
+
+		// 5. /api/insight/low-quality (sysops, cached)
+		recLQ := doAuth(http.MethodGet, "/api/insight/low-quality", "")
+		if recLQ.Code != http.StatusOK {
+			t.Fatalf("%s: GET /api/insight/low-quality = %d body=%s", step, recLQ.Code, recLQ.Body.String())
+		}
+		var lqOut sysops.InsightLowQualityResponse
+		if err := json.Unmarshal(recLQ.Body.Bytes(), &lqOut); err != nil {
+			t.Fatal(err)
+		}
+		if lqOut.Total != wantLowQuality || len(lqOut.Items) != wantLowQuality {
+			t.Fatalf("%s: /api/insight/low-quality total=%d len=%d want %d", step, lqOut.Total, len(lqOut.Items), wantLowQuality)
+		}
 	}
 
-	// 1. Prime refiner summary cache (total=2, anomaly=1, ignored=0).
-	if total, anom, ign := readSummary(); total != 2 || anom != 1 || ign != 0 {
-		t.Fatalf("initial summary = (%d,%d,%d) want (2,1,0)", total, anom, ign)
-	}
+	// 1. Prime both refiner & sysops insight caches (total=2, anomaly=1, ignored=0, lowQuality=1).
+	assertAllViews("initial", 2, 1, 0, 1)
 
-	// 2. Ignore via legacy /api/insight/ignore_batch -> MUST invalidate refiner cache immediately.
+	// 2. Ignore via /api/refiner/ignore_batch -> MUST invalidate sysops insight cache immediately.
+	if rec := doAuth(http.MethodPost, "/api/refiner/ignore_batch", `{"items":[{"item_id":"tv-2_s1","item_name":"Series Beta · S01"}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/refiner/ignore_batch = %d body=%s", rec.Code, rec.Body.String())
+	}
+	assertAllViews("after /api/refiner/ignore_batch", 1, 0, 1, 0)
+
+	// 3. Unignore via /api/refiner/unignore_batch -> MUST invalidate sysops insight cache immediately.
+	if rec := doAuth(http.MethodPost, "/api/refiner/unignore_batch", `{"item_ids":["tv-2_s1"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/refiner/unignore_batch = %d body=%s", rec.Code, rec.Body.String())
+	}
+	assertAllViews("after /api/refiner/unignore_batch", 2, 1, 0, 1)
+
+	// 4. Ignore via legacy /api/insight/ignore_batch -> MUST invalidate both refiner & sysops caches immediately.
 	if rec := doAuth(http.MethodPost, "/api/insight/ignore_batch", `{"items":[{"item_id":"tv-2_s1","item_name":"Series Beta · S01"}]}`); rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/insight/ignore_batch = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if total, anom, ign := readSummary(); total != 1 || anom != 0 || ign != 1 {
-		t.Fatalf("after /api/insight/ignore_batch summary = (%d,%d,%d) want (1,0,1)", total, anom, ign)
-	}
+	assertAllViews("after /api/insight/ignore_batch", 1, 0, 1, 0)
 
-	// 3. Unignore via legacy /api/insight/unignore_batch -> MUST invalidate refiner cache immediately.
-	if rec := doAuth(http.MethodPost, "/api/insight/unignore_batch", `{"item_ids":["tv-2_s1"]}`); rec.Code != http.StatusOK {
+	// 5. Ignore ALL remaining refiner_items -> /api/insight/summary MUST return total_items=0
+	//    and MUST NOT fall back to Emby dirty data.
+	if rec := doAuth(http.MethodPost, "/api/refiner/ignore_batch", `{"items":[{"item_id":"mv-1","item_name":"Movie Alpha"}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/refiner/ignore_batch (all) = %d body=%s", rec.Code, rec.Body.String())
+	}
+	assertAllViews("after ignoring all refiner_items", 0, 0, 2, 0)
+
+	// 6. Unignore all via legacy /api/insight/unignore_batch -> MUST restore all endpoints immediately.
+	if rec := doAuth(http.MethodPost, "/api/insight/unignore_batch", `{"item_ids":["tv-2_s1","mv-1"]}`); rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/insight/unignore_batch = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if total, anom, ign := readSummary(); total != 2 || anom != 1 || ign != 0 {
-		t.Fatalf("after /api/insight/unignore_batch summary = (%d,%d,%d) want (2,1,0)", total, anom, ign)
+	assertAllViews("after /api/insight/unignore_batch all", 2, 1, 0, 1)
+
+	// 7. When refiner_items is genuinely empty, Emby fallback MUST still skip insight_ignores.
+	if _, err := dbMgr.MediaHub.Writer.ExecContext(ctx, `DELETE FROM refiner_items`); err != nil {
+		t.Fatalf("clear refiner_items: %v", err)
+	}
+	if rec := doAuth(http.MethodPost, "/api/insight/ignore_batch", `{"items":[{"item_id":"tv-2_s1","item_name":"Series Beta · S01"}]}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/insight/ignore_batch (fallback) = %d body=%s", rec.Code, rec.Body.String())
+	}
+	recFallback := doAuth(http.MethodGet, "/api/insight/summary", "")
+	if recFallback.Code != http.StatusOK {
+		t.Fatalf("GET /api/insight/summary fallback = %d body=%s", recFallback.Code, recFallback.Body.String())
+	}
+	var fbOut sysops.InsightSummaryResponse
+	if err := json.Unmarshal(recFallback.Body.Bytes(), &fbOut); err != nil {
+		t.Fatal(err)
+	}
+	if fbOut.Source != "emby" || fbOut.TotalItems != 1 || fbOut.LowQualityCount != 0 {
+		t.Fatalf("emby fallback must filter ignored items: got source=%q total=%d low_quality=%d", fbOut.Source, fbOut.TotalItems, fbOut.LowQualityCount)
 	}
 }

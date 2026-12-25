@@ -78,30 +78,43 @@ func (s *Service) buildInsightSnapshot(ctx context.Context, mediaType, libraryNa
 	}
 
 	if len(items) == 0 && s.emby != nil && s.emby.Configured() {
-		embyItems, eErr := s.emby.ListMediaItems(ctx, 2000)
-		if eErr != nil {
-			// Emby unreachable: degrade to the (possibly empty) refiner_items
-			// snapshot instead of failing the whole insight page with a 500.
-			// The frontend renders zeros/empty states; a forced refresh
-			// re-attempts the Emby build once the upstream recovers.
-			embyItems = nil
-		} else {
-			source = "emby"
+		hasIndexed, hErr := s.store.HasRefinerItems(ctx)
+		if hErr != nil {
+			return insightSnapshot{}, hErr
 		}
-		mtFilter := strings.ToLower(strings.TrimSpace(mediaType))
-		lnFilter := strings.ToLower(strings.TrimSpace(libraryName))
-		for _, ei := range embyItems {
-			if mtFilter != "" && strings.ToLower(ei.Type) != mtFilter {
-				continue
+		if !hasIndexed {
+			ignoredIDs, igErr := s.store.LoadIgnoredItemIDs(ctx)
+			if igErr != nil {
+				return insightSnapshot{}, igErr
 			}
-			if lnFilter != "" && strings.ToLower(ei.LibraryName) != lnFilter {
-				continue
+			embyItems, eErr := s.emby.ListMediaItems(ctx, 2000)
+			if eErr != nil {
+				// Emby unreachable: degrade to the (possibly empty) refiner_items
+				// snapshot instead of failing the whole insight page with a 500.
+				// The frontend renders zeros/empty states; a forced refresh
+				// re-attempts the Emby build once the upstream recovers.
+				embyItems = nil
+			} else {
+				source = "emby"
 			}
-			parsed := summarizeEmbyMediaItem(ei)
-			if parsed.Score < defaultLowQualityMaxScore {
-				upgradeCount++
+			mtFilter := strings.ToLower(strings.TrimSpace(mediaType))
+			lnFilter := strings.ToLower(strings.TrimSpace(libraryName))
+			for _, ei := range embyItems {
+				if _, ignored := ignoredIDs[strings.TrimSpace(ei.ID)]; ignored {
+					continue
+				}
+				if mtFilter != "" && strings.ToLower(ei.Type) != mtFilter {
+					continue
+				}
+				if lnFilter != "" && strings.ToLower(ei.LibraryName) != lnFilter {
+					continue
+				}
+				parsed := summarizeEmbyMediaItem(ei)
+				if parsed.Score < defaultLowQualityMaxScore {
+					upgradeCount++
+				}
+				items = append(items, parsed)
 			}
-			items = append(items, parsed)
 		}
 	}
 

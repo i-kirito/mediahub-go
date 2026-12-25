@@ -235,7 +235,7 @@
           </div>
 
           <div class="rf-matrix-subcol">
-            <div class="rf-matrix-subhead"><span>视频编码</span><span class="font-mono">HEVC / H.264 / AV1</span></div>
+            <div class="rf-matrix-subhead"><span>视频编码</span><span class="font-mono">HEVC / H.264 / AV1 / 其他</span></div>
             <button type="button" class="rf-matrix-row" data-mx-group="codec" data-mx-value="hevc" onclick="toggleMatrixFilter('codec', 'hevc')">
               <div class="rf-matrix-row-top">
                 <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-emerald"></span>HEVC</span>
@@ -258,6 +258,14 @@
                 <span class="rf-matrix-nums"><span id="mx-codec-av1-val" class="rf-matrix-count">0</span><span id="mx-codec-av1-pct" class="rf-matrix-pct">0%</span></span>
               </div>
               <div class="rf-matrix-bar-track"><div id="mx-codec-av1-bar" class="rf-matrix-bar-fill rf-tone-teal"></div></div>
+            </button>
+
+            <button type="button" class="rf-matrix-row" data-mx-group="codec" data-mx-value="other" onclick="toggleMatrixFilter('codec', 'other')">
+              <div class="rf-matrix-row-top">
+                <span class="rf-matrix-label"><span class="rf-matrix-dot rf-tone-slate"></span>其他编码</span>
+                <span class="rf-matrix-nums"><span id="mx-codec-other-val" class="rf-matrix-count">0</span><span id="mx-codec-other-pct" class="rf-matrix-pct">0%</span></span>
+              </div>
+              <div class="rf-matrix-bar-track"><div id="mx-codec-other-bar" class="rf-matrix-bar-fill rf-tone-slate"></div></div>
             </button>
           </div>
         </div>
@@ -321,6 +329,7 @@
         <button type="button" class="refine-pill" data-group="codec" data-value="hevc" onclick="setTagFilter(this)">HEVC</button>
         <button type="button" class="refine-pill" data-group="codec" data-value="h264" onclick="setTagFilter(this)">H.264</button>
         <button type="button" class="refine-pill" data-group="codec" data-value="av1" onclick="setTagFilter(this)">AV1</button>
+        <button type="button" class="refine-pill" data-group="codec" data-value="other" onclick="setTagFilter(this)">其他</button>
       </div>
 
       <div class="rf-filter-group">
@@ -520,6 +529,7 @@
   })();
   let _recycleItems = [];
   let _recycleSelected = new Set();
+  let _recycleRestoring = false;
   const _searchCache = new Map();
   const SEARCH_CACHE_TTL = 60 * 60 * 1000;
   window._resultData = [];
@@ -557,6 +567,7 @@
       if (v === 'hevc' || v === 'h265' || v === 'x265') return 'hevc';
       if (v === 'h264' || v === 'avc' || v === 'x264') return 'h264';
       if (v === 'av1') return 'av1';
+      if (v === 'other') return 'other';
       return '';
     }
     if (group === 'hdr') {
@@ -725,7 +736,7 @@
     const bar = document.getElementById('activeFilterBar');
     if (!bar) return;
     const resLabels = { '4k': '4K Ultra HD', '1080p': '1080p Full HD', '720p': '720p HD', 'other': '低画质 SD' };
-    const codecLabels = { 'hevc': 'HEVC', 'h264': 'H.264', 'av1': 'AV1' };
+    const codecLabels = { 'hevc': 'HEVC', 'h264': 'H.264', 'av1': 'AV1', 'other': '其他编码' };
     const hdrLabels = { 'dolby_vision': 'Dolby Vision', 'hdr10': 'HDR10', 'hdr': 'HDR', 'sdr': 'SDR' };
     const anomalyLabels = { 'yes': '仅看异常/待探测', 'no': '正常已探测' };
     const chips = [];
@@ -846,9 +857,11 @@
     const cHevc = Number(s.codec_hevc ?? cd['hevc'] ?? 0);
     const cH264 = Number(s.codec_h264 ?? cd['h264'] ?? cd['avc'] ?? 0);
     const cAv1 = Number(s.codec_av1 ?? cd['av1'] ?? 0);
+    const cOther = Number(s.codec_other ?? cd['other'] ?? 0);
     updateMatrixRow('mx-codec-hevc', cHevc, total);
     updateMatrixRow('mx-codec-h264', cH264, total);
     updateMatrixRow('mx-codec-av1', cAv1, total);
+    updateMatrixRow('mx-codec-other', cOther, total);
 
     const ignoredCount = Number(s.ignored_count || 0);
     updateIgnoredCountBadge(ignoredCount);
@@ -1096,7 +1109,7 @@
             <i class="fa-solid fa-eye-slash text-[10px]"></i><span>忽略</span>
           </button>
           <button type="button" onclick="openUpgradeByIndex(${idx})" class="ra-act-btn ra-act-btn--solid-indigo">
-            <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>洗版搜片
+            <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>${m.isSeason ? '整季洗版' : '洗版搜片'}
           </button>
         </div>
       </div>`;
@@ -1149,6 +1162,10 @@
       renderQualityMatrix(summary);
 
       const maxPage = Math.max(1, Math.ceil(totalItems / pageSize));
+      if (totalItems > 0 && currentPage > maxPage) {
+        currentPage = maxPage;
+        return loadItems();
+      }
       const pageSummary = `第 ${currentPage} / ${maxPage} 页 · 共 ${formatCount(totalItems)} 条`;
       document.getElementById('pageInfo2').textContent = pageSummary;
       document.getElementById('pageInfoTop').textContent = pageSummary;
@@ -1971,11 +1988,20 @@
     const selectAll = document.getElementById('recycleSelectAll');
     const filtered = getFilteredRecycleItems();
     const count = _recycleSelected.size;
-    if (btn) btn.disabled = count === 0;
+    if (btn) btn.disabled = _recycleRestoring || count === 0;
     if (lbl) lbl.textContent = count > 0 ? `批量恢复 (${count})` : '批量恢复';
     if (selectAll) {
       selectAll.checked = filtered.length > 0 && filtered.every(it => _recycleSelected.has(String(it.item_id || '')));
     }
+  }
+
+  function setRecycleRestoringState(busy) {
+    _recycleRestoring = Boolean(busy);
+    const batchBtn = document.getElementById('btnBatchRestoreIgnored');
+    if (batchBtn) batchBtn.disabled = _recycleRestoring || _recycleSelected.size === 0;
+    document.querySelectorAll('#recycleListBody button[data-recycle-restore-btn]').forEach(btn => {
+      btn.disabled = _recycleRestoring;
+    });
   }
 
   function toggleAllRecycleItems(cb) {
@@ -2032,7 +2058,7 @@
               </div>
             </div>
           </div>
-          <button type="button" onclick="restoreIgnoredByIndex(${idx})" class="ra-act-btn ra-act-btn--emerald shrink-0">
+          <button type="button" data-recycle-restore-btn onclick="restoreIgnoredByIndex(${idx})" ${_recycleRestoring ? 'disabled' : ''} class="ra-act-btn ra-act-btn--emerald shrink-0">
             <i class="fa-solid fa-rotate-left text-[10px]"></i><span>恢复</span>
           </button>
         </div>`;
@@ -2041,7 +2067,8 @@
   }
 
   async function restoreIgnoredIDs(ids) {
-    if (!Array.isArray(ids) || !ids.length) return;
+    if (_recycleRestoring || !Array.isArray(ids) || !ids.length) return;
+    setRecycleRestoringState(true);
     try {
       const resp = await fetch('/api/refiner/unignore_batch', {
         method: 'POST',
@@ -2058,10 +2085,14 @@
       }
     } catch (e) {
       showToast('error', '恢复请求失败', e.message);
+    } finally {
+      setRecycleRestoringState(false);
+      syncRecycleBatchButton();
     }
   }
 
   async function restoreIgnoredByIndex(filteredIdx) {
+    if (_recycleRestoring) return;
     const filtered = getFilteredRecycleItems();
     const it = filtered[filteredIdx];
     if (!it || !it.item_id) return;
@@ -2069,6 +2100,7 @@
   }
 
   async function batchRestoreIgnored() {
+    if (_recycleRestoring) return;
     const ids = Array.from(_recycleSelected);
     if (!ids.length) return;
     await restoreIgnoredIDs(ids);

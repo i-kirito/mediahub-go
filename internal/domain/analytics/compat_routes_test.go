@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -588,5 +589,32 @@ func TestInsightQualityCompactAndIgnoreHook(t *testing.T) {
 	}
 	if hookCalls != 2 {
 		t.Fatalf("expected hook called twice after unignore_batch, got %d", hookCalls)
+	}
+
+	// Chunked SQLite batch restore must handle >1100 IDs without hitting SQLite variable limits.
+	const bulkCount = 1150
+	bulkItems := make([]map[string]string, bulkCount)
+	bulkIDs := make([]string, bulkCount)
+	for i := 0; i < bulkCount; i++ {
+		id := fmt.Sprintf("bulk-ig-%04d", i)
+		bulkItems[i] = map[string]string{"item_id": id, "item_name": "Bulk " + id}
+		bulkIDs[i] = id
+	}
+	if rec := doJSONReq(t, r, http.MethodPost, "/api/insight/ignore_batch", map[string]any{"items": bulkItems}); rec.Code != http.StatusOK {
+		t.Fatalf("bulk ignore_batch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	recBulkUn := doJSONReq(t, r, http.MethodPost, "/api/insight/unignore_batch", map[string]any{"item_ids": bulkIDs})
+	if recBulkUn.Code != http.StatusOK {
+		t.Fatalf("bulk unignore_batch status=%d body=%s", recBulkUn.Code, recBulkUn.Body.String())
+	}
+	var bulkResp struct {
+		Status string `json:"status"`
+		Count  int    `json:"count"`
+	}
+	if err := json.Unmarshal(recBulkUn.Body.Bytes(), &bulkResp); err != nil {
+		t.Fatalf("decode bulk unignore response: %v", err)
+	}
+	if bulkResp.Status != "success" || bulkResp.Count != bulkCount {
+		t.Fatalf("bulk unignore got %+v want count=%d", bulkResp, bulkCount)
 	}
 }

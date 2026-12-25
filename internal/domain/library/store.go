@@ -2508,20 +2508,40 @@ func (s *Store) UnignoreRefinerItems(ctx context.Context, itemIDs []string) (int
 		return deleted, total, nil
 	}
 
-	placeholders := make([]string, len(clean))
-	args := make([]any, len(clean))
-	for i, id := range clean {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	res, err := s.writer.ExecContext(ctx, `DELETE FROM insight_ignores WHERE item_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	const maxSQLiteBatch = 500
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, fmt.Errorf("delete insight_ignores: %w", err)
+		return 0, 0, fmt.Errorf("begin delete insight_ignores: %w", err)
 	}
-	n, _ := res.RowsAffected()
+	defer tx.Rollback()
+
+	var totalDeleted int64
+	for start := 0; start < len(clean); start += maxSQLiteBatch {
+		end := start + maxSQLiteBatch
+		if end > len(clean) {
+			end = len(clean)
+		}
+		chunk := clean[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM insight_ignores WHERE item_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+		if err != nil {
+			return 0, 0, fmt.Errorf("delete insight_ignores: %w", err)
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			totalDeleted += n
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("commit delete insight_ignores: %w", err)
+	}
 	s.invalidateRefinerCache()
 	total, _ := s.CountRefinerIgnores(ctx)
-	return int(n), total, nil
+	return int(totalDeleted), total, nil
 }
 
 // CountRefinerIgnores returns the number of ignored entries in insight_ignores.
@@ -2557,6 +2577,9 @@ func (s *Store) ListRefinerItems(ctx context.Context, f RefinerItemFilter) ([]Re
 		searchLower := strings.ToLower(strings.TrimSpace(f.Search))
 		var out []RefinerItem
 		for _, it := range s.memRefinerItems {
+			if _, ignored := s.memIgnores[it.ItemID]; ignored {
+				continue
+			}
 			if f.UpgradeOnly && !it.UpgradeCandidate {
 				continue
 			}
@@ -2591,7 +2614,7 @@ func (s *Store) ListRefinerItems(ctx context.Context, f RefinerItemFilter) ([]Re
 		return out[offset:end], total, nil
 	}
 
-	var where []string
+	where := []string{refinerNotIgnoredSQL}
 	var args []any
 	if f.UpgradeOnly {
 		where = append(where, `upgrade_candidate = 1`)

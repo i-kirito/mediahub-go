@@ -197,6 +197,11 @@ func (s *Store) ensureMediaHubSchema(ctx context.Context) error {
 			updated_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_refiner_items_candidate ON refiner_items (upgrade_candidate, score)`,
+		`CREATE TABLE IF NOT EXISTS insight_ignores (
+			item_id TEXT PRIMARY KEY,
+			item_name TEXT NOT NULL DEFAULT '',
+			ignored_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
 		`CREATE TABLE IF NOT EXISTS user_expiries (
 			user_id TEXT PRIMARY KEY,
 			username TEXT NOT NULL DEFAULT '',

@@ -1533,6 +1533,7 @@ func (s *Service) handleRefinerIgnoreBatch(w http.ResponseWriter, r *http.Reques
 		writeDomainError(w, err)
 		return
 	}
+	s.notifyRefinerIgnoreChanged()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "success",
 		"success":       true,
@@ -1563,6 +1564,7 @@ func (s *Service) handleRefinerUnignoreBatch(w http.ResponseWriter, r *http.Requ
 		writeDomainError(w, err)
 		return
 	}
+	s.notifyRefinerIgnoreChanged()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "success",
 		"success":       true,

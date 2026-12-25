@@ -170,6 +170,67 @@ func TestRealLayoutNavPermissionsForMediahub(t *testing.T) {
 	}
 }
 
+func TestRealLayoutNavPermissionsHiddenClassTokenSeparation(t *testing.T) {
+	eng := NewTemplateEngine(TemplateEngineOptions{
+		TemplateDirs: []string{filepath.Join("..", "..", "frontend", "templates")},
+		HotReload:    false,
+		AppVersion:   "2.0.15",
+	})
+	approver := &auth.Principal{
+		UserID:      "local:3",
+		Username:    "approver",
+		Role:        "sub_admin",
+		AuthSource:  "local",
+		Permissions: []string{"requests_approve"},
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://mediahub.local/requests_admin", nil)
+	req = req.WithContext(auth.WithPrincipal(req.Context(), approver))
+	rec := httptest.NewRecorder()
+	eng.RenderPage(rec, req, "index.html", map[string]any{"active_page": "requests_admin", "page_title": "工单大厅"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("index render = %d: %s", rec.Code, rec.Body.String()[:min(500, rec.Body.Len())])
+	}
+	body := rec.Body.String()
+
+	hasExactToken := func(tokens []string, want string) bool {
+		for _, tok := range tokens {
+			if tok == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Both desktop sidebar and mobile drawer /refine links must contain standalone "hidden" token without class gluing.
+	reRefine := regexp.MustCompile(`<a href="/refine" class="([^"]*)"`)
+	matches := reRefine.FindAllStringSubmatch(body, -1)
+	if len(matches) != 2 {
+		t.Fatalf("expected 2 /refine nav links (desktop + mobile), found %d", len(matches))
+	}
+	for i, m := range matches {
+		classAttr := m[1]
+		tokens := strings.Fields(classAttr)
+		if !hasExactToken(tokens, "hidden") {
+			t.Fatalf("/refine link #%d missing standalone hidden class token: %q", i, classAttr)
+		}
+		for _, tok := range tokens {
+			if tok != "hidden" && strings.HasSuffix(tok, "hidden") {
+				t.Fatalf("/refine link #%d has glued hidden class token %q in %q", i, tok, classAttr)
+			}
+		}
+	}
+
+	// Ensure no nav link in layout.html has glued "...hidden" class tokens.
+	reNavLink := regexp.MustCompile(`<a href="[^"]*" class="([^"]*nav-item[^"]*)"`)
+	for _, m := range reNavLink.FindAllStringSubmatch(body, -1) {
+		for _, tok := range strings.Fields(m[1]) {
+			if tok != "hidden" && strings.HasSuffix(tok, "hidden") && !strings.HasPrefix(tok, "md:") && !strings.HasPrefix(tok, "sm:") && !strings.HasPrefix(tok, "lg:") && !strings.HasPrefix(tok, "overflow-") {
+				t.Fatalf("nav link has glued hidden token %q in class=%q", tok, m[1])
+			}
+		}
+	}
+}
+
 func TestRealTemplatesRenderForAllPages(t *testing.T) {
 	eng := NewTemplateEngine(TemplateEngineOptions{
 		TemplateDirs: []string{filepath.Join("..", "..", "frontend", "templates")},

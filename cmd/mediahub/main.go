@@ -561,7 +561,6 @@ func run() error {
 	if err := librarySvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure library schema: %w", err)
 	}
-	analyticsSvc.SetOnInsightIgnoreChanged(librarySvc.InvalidateRefinerCache)
 
 	ingestionSecretKey := authSvc.DeriveKey("ingestion-transfer-settings")
 	ingestionSvc := ingestion.NewService(
@@ -950,6 +949,19 @@ func run() error {
 	if err := sysopsSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure sysops schema: %w", err)
 	}
+	analyticsSvc.SetOnInsightIgnoreChanged(func() {
+		if librarySvc != nil {
+			librarySvc.InvalidateRefinerCache()
+		}
+		if sysopsSvc != nil {
+			sysopsSvc.InvalidateInsightCache()
+		}
+	})
+	librarySvc.SetOnRefinerIgnoreChanged(func() {
+		if sysopsSvc != nil {
+			sysopsSvc.InvalidateInsightCache()
+		}
+	})
 
 	// Wire the hhkan plugin into 全局搜索 as an extra "resources" group.
 	sysopsSvc.AttachResourceSearchers(web.NewHHKanGlobalSearchAdapter(pluginsSvc))

@@ -528,19 +528,39 @@ func (c *compatStore) unignoreBatch(ctx context.Context, itemIDs []string) (int,
 	if err := c.ensureSchema(ctx); err != nil {
 		return 0, err
 	}
-	placeholders := make([]string, len(clean))
-	args := make([]any, len(clean))
-	for i, id := range clean {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	query := `DELETE FROM insight_ignores WHERE item_id IN (` + strings.Join(placeholders, ",") + `)`
-	res, err := c.writer.ExecContext(ctx, query, args...)
+	const maxSQLiteBatch = 500
+	tx, err := c.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
-	return int(n), nil
+	defer tx.Rollback()
+
+	var totalDeleted int64
+	for start := 0; start < len(clean); start += maxSQLiteBatch {
+		end := start + maxSQLiteBatch
+		if end > len(clean) {
+			end = len(clean)
+		}
+		chunk := clean[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		query := `DELETE FROM insight_ignores WHERE item_id IN (` + strings.Join(placeholders, ",") + `)`
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return 0, err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			totalDeleted += n
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int(totalDeleted), nil
 }
 
 // mountCompatRoutes registers Phase 2B-2 + P2 analytics, clients, and insight compatibility endpoints.
