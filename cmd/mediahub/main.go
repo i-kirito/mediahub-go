@@ -217,6 +217,7 @@ func run() error {
 	mediaLinkBase = web.NormalizeEmbyLinkBase(mediaLinkBase)
 	mediaLinkStyle := web.EmbyLinkStyleEmby
 	mediaServerName := ""
+	mediaProductName := ""
 	detected := false
 	if embyClient.Configured() {
 		infoStyleCtx, infoStyleCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -225,6 +226,7 @@ func run() error {
 		if infoErr == nil && info != nil {
 			mediaLinkStyle = web.ResolveEmbyLinkStyle(cfg.EmbyLinkStyle, info.ServerName, info.ProductName)
 			mediaServerName = strings.TrimSpace(info.ServerName)
+			mediaProductName = strings.TrimSpace(info.ProductName)
 			detected = true
 		}
 	}
@@ -396,7 +398,7 @@ func run() error {
 		embyAuth = embyClient
 	}
 	localAuthEnabled := cfg.LocalAuthEnabled
-	defaultServerType := string(mediaLinkStyle)
+	defaultServerType := web.ResolveDefaultMediaServerType(cfg.EmbyLinkStyle, mediaServerName, mediaProductName, mediaLinkStyle)
 	authSvc, err := auth.NewService(ctx, auth.ServiceConfig{
 		DB:                 dbMgr.MediaHub,
 		Emby:               embyAuth,
@@ -511,14 +513,15 @@ func run() error {
 		assetVer = cfg.AppVersion + "-" + c
 	}
 	templateEngine := web.NewTemplateEngine(web.TemplateEngineOptions{
-		TemplateDirs:    templateDirs,
-		EmbyLinkBase:    cfg.EmbyPublicURL,
-		EmbyHost:        cfg.EmbyHost,
-		EmbyLinkStyle:   string(mediaLinkStyle),
-		MediaServerName: mediaServerName,
-		AppVersion:      cfg.AppVersion,
-		AssetVersion:    assetVer,
-		ChangelogPaths:  changelogPaths,
+		TemplateDirs:     templateDirs,
+		EmbyLinkBase:     cfg.EmbyPublicURL,
+		EmbyHost:         cfg.EmbyHost,
+		EmbyLinkStyle:    string(mediaLinkStyle),
+		MediaServerName:  mediaServerName,
+		MediaProductName: mediaProductName,
+		AppVersion:       cfg.AppVersion,
+		AssetVersion:     assetVer,
+		ChangelogPaths:   changelogPaths,
 	})
 
 	// 5b. Initialize Stage 2 domain services: library, ingestion, and ops (strictly enforcing stage2DryRun).

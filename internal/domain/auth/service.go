@@ -888,10 +888,20 @@ func (s *Service) LoginPortalWithTOTP(ctx context.Context, username, password, t
 		return nil, ErrInvalidCredentials
 	}
 	var (
-		principal *Principal
-		fbzToken  string
-		err       error
+		principal    *Principal
+		fbzToken     string
+		err          error
+		cleanupToken = true
 	)
+	defer func() {
+		if cleanupToken && fbzToken != "" {
+			uid := ""
+			if principal != nil {
+				uid = principal.UserID
+			}
+			s.cleanupEmbyEphemeralSession(ctx, uid, fbzToken)
+		}
+	}()
 	if s.emby != nil {
 		principal, fbzToken, err = s.authenticateEmbyWithToken(ctx, u, password)
 	} else {
@@ -940,6 +950,7 @@ func (s *Service) LoginPortalWithTOTP(ctx context.Context, username, password, t
 		return nil, err
 	}
 	principal.SessionID = sess.ID
+	cleanupToken = false
 	return &LoginResult{
 		Session:        sess,
 		Principal:      principal,
@@ -949,6 +960,15 @@ func (s *Service) LoginPortalWithTOTP(ctx context.Context, username, password, t
 
 // UpdateSettings updates and persists authentication settings in kv_state.
 func (s *Service) UpdateSettings(ctx context.Context, upd AuthSettingsUpdate) (AuthSettings, error) {
+	s.settingsMu.RLock()
+	checkLocalAdmin := s.settings.DisableEmbyAuth || (upd.DisableEmbyAuth != nil && *upd.DisableEmbyAuth)
+	s.settingsMu.RUnlock()
+
+	hasLocalAdmin := false
+	if checkLocalAdmin {
+		_, hasLocalAdmin = s.LocalAuthStats(ctx)
+	}
+
 	s.settingsMu.Lock()
 	st := s.settings
 	if upd.EnableLocalAuth != nil {
@@ -963,6 +983,15 @@ func (s *Service) UpdateSettings(ctx context.Context, upd AuthSettingsUpdate) (A
 	if st.DisableEmbyAuth && !st.LocalAuthEnabled {
 		s.settingsMu.Unlock()
 		return AuthSettings{}, fmt.Errorf("禁用 %s 认证前必须先开启本地认证", s.serverLabel())
+	}
+	if st.DisableEmbyAuth {
+		if !checkLocalAdmin {
+			_, hasLocalAdmin = s.LocalAuthStats(ctx)
+		}
+		if !hasLocalAdmin {
+			s.settingsMu.Unlock()
+			return AuthSettings{}, fmt.Errorf("禁用 %s 登录前必须至少保留一个启用的本地管理员账号", s.serverLabel())
+		}
 	}
 	if upd.SessionMaxAgeSeconds != nil {
 		secs := *upd.SessionMaxAgeSeconds
@@ -1226,6 +1255,9 @@ func (s *Service) authenticateEmbyWithToken(ctx context.Context, username, passw
 		return nil, "", ErrInvalidCredentials
 	}
 	if res == nil || res.User.ID == "" {
+		if res != nil && strings.TrimSpace(res.AccessToken) != "" {
+			s.cleanupEmbyEphemeralSession(ctx, res.User.ID, res.AccessToken)
+		}
 		return nil, "", ErrInvalidCredentials
 	}
 	if res.User.Policy.IsDisabled {

@@ -134,10 +134,9 @@ func (h *settingsCompatHandler) handleGetSettings(w http.ResponseWriter, r *http
 		"emby_routes":                    []any{},
 	}
 
+	configuredStyle := ""
 	if cfg := h.deps.Config; cfg != nil {
-		if strings.TrimSpace(cfg.EmbyLinkStyle) != "" {
-			data["server_type"] = normalizedServerType(cfg.EmbyLinkStyle)
-		}
+		configuredStyle = cfg.EmbyLinkStyle
 		data["emby_host"] = cfg.EmbyHost
 		data["emby_api_key"] = maskSecretField(cfg.EmbyAPIKey)
 		data["tmdb_api_key"] = maskSecretField(cfg.TMDBAPIKey)
@@ -148,11 +147,17 @@ func (h *settingsCompatHandler) handleGetSettings(w http.ResponseWriter, r *http
 		data["pulse_url"] = cfg.PulseURL
 		data["webhook_token"] = maskSecretField(cfg.WebhookToken)
 	}
-	if h.deps.Templates != nil && data["server_type"] == "emby" {
-		if h.deps.Templates.EmbyLinkStyleValue() == EmbyLinkStyleFBZ {
-			data["server_type"] = "fbz"
-		}
+	var (
+		serverName  string
+		productName string
+		linkStyle   EmbyLinkStyle
+	)
+	if h.deps.Templates != nil {
+		serverName = h.deps.Templates.MediaServerName()
+		productName = h.deps.Templates.MediaProductName()
+		linkStyle = h.deps.Templates.EmbyLinkStyleValue()
 	}
+	data["server_type"] = ResolveDefaultMediaServerType(configuredStyle, serverName, productName, linkStyle)
 
 	h.mu.RLock()
 	for k, v := range h.overrides {
@@ -296,6 +301,30 @@ func (h *settingsCompatHandler) handleUpdateSettings(w http.ResponseWriter, r *h
 		"status":  "success",
 		"message": "设置保存成功",
 	})
+}
+
+// ResolveDefaultMediaServerType resolves the default media-server type
+// ("fbz", "jellyfin", or "emby") before any kv_state override is saved.
+func ResolveDefaultMediaServerType(configuredStyle, serverName, productName string, linkStyle EmbyLinkStyle) string {
+	switch strings.ToLower(strings.TrimSpace(configuredStyle)) {
+	case "fbz", "fzb":
+		return "fbz"
+	case "jellyfin":
+		return "jellyfin"
+	case "emby":
+		return "emby"
+	}
+	haystack := strings.ToLower(strings.TrimSpace(serverName) + " " + strings.TrimSpace(productName))
+	if strings.Contains(haystack, "fbz") {
+		return "fbz"
+	}
+	if strings.Contains(haystack, "jellyfin") {
+		return "jellyfin"
+	}
+	if linkStyle == EmbyLinkStyleFBZ {
+		return "fbz"
+	}
+	return "emby"
 }
 
 // normalizedServerType maps the settings radio value onto the supported

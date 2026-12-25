@@ -1656,6 +1656,7 @@ async function loadLocalAuthSettings() {
         const data = await res.json();
         if (data.status === 'success') {
             const d = data.data || {};
+            window.__authHasLocalAdmin = Boolean(d.has_local_admin);
             const serverRaw = d.server_label || data.server_label || d.server_type || data.server_type || '';
             if (serverRaw) {
                 window.__authServerLabel = resolveMediaServerLabel(serverRaw);
@@ -1672,6 +1673,20 @@ async function loadLocalAuthSettings() {
         showSettingsToast('加载认证设置失败', 'error');
         const container = document.getElementById('local-users-container');
         if (container) container.innerHTML = '<div class="text-center py-4 text-red-400 text-[12px]">加载失败</div>';
+    }
+}
+
+async function refreshLocalAuthAdminStatus() {
+    try {
+        ApiCache.invalidate('/api/auth/settings');
+        const res = await ApiCache.fetch('/api/auth/settings');
+        const data = await res.json();
+        if (data.status === 'success') {
+            const d = data.data || {};
+            window.__authHasLocalAdmin = Boolean(d.has_local_admin);
+        }
+    } catch (e) {
+        console.warn('刷新本地管理员状态失败', e);
     }
 }
 
@@ -1809,8 +1824,8 @@ async function toggleDisableEmbyAuth() {
     const enabled = document.getElementById('disable_emby_auth').checked;
     const localAuthEnabled = document.getElementById('enable_local_auth').checked;
 
-    // 检查是否有本地管理员
-    const hasAdmin = localUsers.some(u => u.role === 'admin' && u.is_enabled);
+    // 检查是否有本地管理员（含数据库账号及环境变量内置根管理员）
+    const hasAdmin = localUsers.some(u => u.role === 'admin' && u.is_enabled) || Boolean(window.__authHasLocalAdmin);
     if (enabled && !hasAdmin) {
         showSettingsToast('请先创建本地管理员账号', 'error');
         document.getElementById('disable_emby_auth').checked = false;
@@ -1946,6 +1961,7 @@ async function saveLocalUser() {
                 showSettingsToast('修改成功', 'success');
                 closeLocalUserModal();
                 loadLocalUsers();
+                refreshLocalAuthAdminStatus();
             } else {
                 showSettingsToast(data.message || '修改失败', 'error');
             }
@@ -1965,6 +1981,7 @@ async function saveLocalUser() {
                 showSettingsToast('创建成功', 'success');
                 closeLocalUserModal();
                 loadLocalUsers();
+                refreshLocalAuthAdminStatus();
             } else {
                 showSettingsToast(data.message || '创建失败', 'error');
             }
@@ -2011,6 +2028,7 @@ async function deleteLocalUser(userId, username) {
             if (data.status === 'success') {
                 showSettingsToast('账号已删除', 'success');
                 loadLocalUsers();
+                refreshLocalAuthAdminStatus();
             } else {
                 showSettingsToast(data.message || '删除失败', 'error');
             }

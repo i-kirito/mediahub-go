@@ -1,11 +1,15 @@
 package web
 
 import (
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mediahub-go/internal/platform/config"
 )
 
 func TestTemplateEngineEmbyLinkStyleGlobal(t *testing.T) {
@@ -79,5 +83,77 @@ func TestItemURLBuilder(t *testing.T) {
 	var nilB *ItemURLBuilder
 	if nilB.BuildItemURL("x", "Movie") != "" || nilB.BuildLibraryURL("x") != "" {
 		t.Fatal("nil builder must yield empty urls")
+	}
+}
+
+func TestResolveDefaultMediaServerType(t *testing.T) {
+	cases := []struct {
+		name        string
+		configured  string
+		serverName  string
+		productName string
+		linkStyle   EmbyLinkStyle
+		want        string
+	}{
+		{name: "explicit fbz", configured: "fbz", serverName: "Jellyfin", productName: "Jellyfin Server", linkStyle: EmbyLinkStyleEmby, want: "fbz"},
+		{name: "explicit fzb typo alias", configured: " FZB ", serverName: "", productName: "", linkStyle: EmbyLinkStyleEmby, want: "fbz"},
+		{name: "explicit jellyfin", configured: "jellyfin", serverName: "FBZ", productName: "FBZ", linkStyle: EmbyLinkStyleFBZ, want: "jellyfin"},
+		{name: "explicit emby", configured: "EMBY", serverName: "FBZ", productName: "Jellyfin Server", linkStyle: EmbyLinkStyleFBZ, want: "emby"},
+		{name: "auto detect fbz serverName", configured: "", serverName: "FBZ Media", productName: "Emby Server", linkStyle: EmbyLinkStyleEmby, want: "fbz"},
+		{name: "auto detect jellyfin productName", configured: "auto", serverName: "Home NAS", productName: "Jellyfin Server", linkStyle: EmbyLinkStyleEmby, want: "jellyfin"},
+		{name: "auto detect emby productName", configured: "", serverName: "Home NAS", productName: "Emby Server", linkStyle: EmbyLinkStyleEmby, want: "emby"},
+		{name: "linkStyle fbz fallback", configured: "", serverName: "Home NAS", productName: "", linkStyle: EmbyLinkStyleFBZ, want: "fbz"},
+		{name: "invalid string falls back to emby", configured: "<script>alert(1)</script>", serverName: "", productName: "", linkStyle: EmbyLinkStyleEmby, want: "emby"},
+		{name: "invalid string still honors linkStyle fbz", configured: "invalid-flavor", serverName: "", productName: "", linkStyle: EmbyLinkStyleFBZ, want: "fbz"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResolveDefaultMediaServerType(tc.configured, tc.serverName, tc.productName, tc.linkStyle); got != tc.want {
+				t.Fatalf("ResolveDefaultMediaServerType(%q, %q, %q, %q) = %q, want %q",
+					tc.configured, tc.serverName, tc.productName, tc.linkStyle, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHandleGetSettingsDefaultServerTypeConsistency(t *testing.T) {
+	// Case 1: Explicit jellyfin in Config.EmbyLinkStyle without kv_state override.
+	h1 := newSettingsCompatHandler(Dependencies{
+		Config:    &config.Config{EmbyLinkStyle: "jellyfin"},
+		Templates: NewTemplateEngine(TemplateEngineOptions{EmbyLinkStyle: "emby"}),
+	})
+	rec1 := httptest.NewRecorder()
+	h1.handleGetSettings(rec1, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	var resp1 struct {
+		Status string         `json:"status"`
+		Data   map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &resp1); err != nil {
+		t.Fatalf("unmarshal resp1: %v", err)
+	}
+	if resp1.Data["server_type"] != "jellyfin" {
+		t.Fatalf("case 1 server_type = %v, want jellyfin", resp1.Data["server_type"])
+	}
+
+	// Case 2: Detected Jellyfin Server via ProductName without explicit config or kv_state override.
+	h2 := newSettingsCompatHandler(Dependencies{
+		Config: &config.Config{},
+		Templates: NewTemplateEngine(TemplateEngineOptions{
+			EmbyLinkStyle:    "emby",
+			MediaServerName:  "My Home Server",
+			MediaProductName: "Jellyfin Server",
+		}),
+	})
+	rec2 := httptest.NewRecorder()
+	h2.handleGetSettings(rec2, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	var resp2 struct {
+		Status string         `json:"status"`
+		Data   map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
+		t.Fatalf("unmarshal resp2: %v", err)
+	}
+	if resp2.Data["server_type"] != "jellyfin" {
+		t.Fatalf("case 2 server_type = %v, want jellyfin", resp2.Data["server_type"])
 	}
 }
