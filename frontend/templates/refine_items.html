@@ -2,7 +2,7 @@
 {% block title %}画质与洗版 - MediaHub{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/refine-bento.css?v={{ asset_version }}-20261225-merge">
+<link rel="stylesheet" href="/static/css/refine-bento.css?v={{ asset_version }}-20261225-hdrfix">
 {% endblock %}
 
 {% block content %}
@@ -11,13 +11,13 @@
   <!-- 1. 顶部工作区头部卡（基于独立容器自适应） -->
   <div class="rf-header-shell">
   <header class="rf-header">
-    <div class="flex items-center gap-3.5 min-w-0">
+    <div class="rf-header-brand flex items-center gap-3.5 min-w-0">
       <div class="ra-brand-badge ra-brand-badge--refine">
         <i class="fa-solid fa-wand-magic-sparkles"></i>
       </div>
-      <div class="min-w-0">
+      <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2.5 flex-wrap">
-          <h1 class="text-lg md:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">画质与洗版</h1>
+          <h1 class="text-lg md:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white whitespace-nowrap">画质与洗版</h1>
           <span id="headerTotalBadge" class="ra-status-pill ra-status-pill--auto font-mono">已索引 - 部</span>
           <span id="headerModeBadge" class="ra-status-pill font-mono">STRM 兜底</span>
         </div>
