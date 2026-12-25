@@ -728,13 +728,18 @@ function recentCompareEpisodeTuple(a, b) {
     return a.episode - b.episode;
 }
 
+const RECENT_SE_REGEX = /(?:^|[^A-Za-z0-9])S(\d{1,4})(?:\s*E|\s*,\s*Ep?\.?\s*)(\d{1,4})(?![A-Za-z0-9])/i;
+const RECENT_SE_TITLE_CUT_REGEX = /\s*(?:[-·–—]\s*)?S\d{1,4}(?:\s*E|\s*,\s*Ep?\.?\s*)\d{1,4}(?![A-Za-z0-9])/i;
+const RECENT_CN_TITLE_CUT_REGEX = /\s*(?:[-·–—]\s*|\s+)第\s*\d{1,5}\s*[集话期]/;
+const RECENT_CN_EP_REGEX = /第\s*(\d{1,5})\s*[集话期]/;
+
 function recentEpisodeIdentity(item) {
     if (!item || typeof item !== 'object') return null;
     let season = recentInteger(item.SeasonIndex ?? item.ParentIndexNumber);
     let episode = recentInteger(item.EpisodeIndex ?? item.IndexNumber);
     if (season === null || episode === null) {
         const text = `${item.ItemName || ''} ${item.DisplayName || ''}`;
-        const match = text.match(/(?:^|[^A-Za-z0-9])S(\d{1,4})E(\d{1,4})(?![A-Za-z0-9])/i);
+        const match = text.match(RECENT_SE_REGEX);
         if (match) {
             if (season === null) season = Number(match[1]);
             if (episode === null) episode = Number(match[2]);
@@ -748,9 +753,9 @@ function recentConfidentSeriesTitle(item) {
     const explicit = String(item.SeriesName || '').trim();
     if (explicit) return explicit;
     const raw = String(item.DisplayName || item.ItemName || '').trim();
-    const seMarker = raw.search(/\s*(?:[-·]\s*)?S\d{1,4}E\d{1,4}(?![A-Za-z0-9])/i);
+    const seMarker = raw.search(RECENT_SE_TITLE_CUT_REGEX);
     if (seMarker > 0) return raw.slice(0, seMarker).trim();
-    const epMarker = raw.search(/\s*[-·]\s*第\s*\d+\s*[集话期]\b/);
+    const epMarker = raw.search(RECENT_CN_TITLE_CUT_REGEX);
     if (epMarker > 0) return raw.slice(0, epMarker).trim();
     return '';
 }
@@ -768,7 +773,12 @@ function recentIsSeriesEntry(item, episode = recentEpisodeIdentity(item)) {
     if (String(item.SeriesId || item.SeriesItemId || '').trim()) return true;
     if (String(item.SeriesName || '').trim()) return true;
     const itemType = String(item.ItemType || item.Type || '').trim().toLowerCase();
-    return itemType === 'episode' || itemType === 'series' || itemType === 'season';
+    if (itemType === 'episode' || itemType === 'series' || itemType === 'season') return true;
+    if (itemType !== 'audio') {
+        const raw = String(item.DisplayName || item.ItemName || '').trim();
+        if (raw.search(RECENT_CN_TITLE_CUT_REGEX) > 0) return true;
+    }
+    return false;
 }
 
 function recentSeriesKey(item, episode = recentEpisodeIdentity(item)) {
@@ -855,9 +865,17 @@ function collapseRecentConsecutive(data) {
                 }
             }
 
+            const rawSeriesId = String(item.SeriesId || item.SeriesItemId || '').trim();
+            const rawItemType = String(item.ItemType || item.Type || '').trim().toLowerCase();
+            const hasDistinctEpisodeId = Boolean(identity) && identity !== rawSeriesId && rawItemType !== 'series';
+            const cnEpMatch = !episode ? `${item.ItemName || ''} ${item.DisplayName || ''}`.match(RECENT_CN_EP_REGEX) : null;
             const epToken = episode
                 ? recentFormatSeasonEpisode(episode.season, episode.episode)
-                : (identity ? `id:${identity}` : `title:${title.toLocaleLowerCase()}`);
+                : (hasDistinctEpisodeId
+                    ? `id:${identity}`
+                    : (cnEpMatch
+                        ? `cn-ep:${Number(cnEpMatch[1])}`
+                        : (title ? `title:${title.toLocaleLowerCase()}` : (identity ? `id:${identity}` : 'unknown'))));
 
             if (state) {
                 state.card._recentRepeatCount += 1;
