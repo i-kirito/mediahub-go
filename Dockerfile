@@ -9,7 +9,7 @@ RUN go mod download
 
 COPY . .
 
-ARG VERSION=2.1.8
+ARG VERSION=2.1.9
 ARG CHANGELOG_B64=""
 ARG COMMIT=local
 ARG BUILD_TIME=unknown
@@ -35,7 +35,7 @@ COPY frontend/templates/ /app/templates/
 COPY frontend/static/ /app/static/
 COPY frontend/CHANGELOG.md /app/CHANGELOG.md
 
-ARG VERSION=2.1.8
+ARG VERSION=2.1.9
 ARG CHANGELOG_B64=""
 
 LABEL io.mediahub.version="${VERSION}" \
