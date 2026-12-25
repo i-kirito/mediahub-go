@@ -1420,7 +1420,10 @@ func (s *Service) handleClients(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleRecentHistory(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	limit := parseIntParam(r, "limit", defaultHistoryLimit)
+	limit := parseIntParam(r, "limit", 0)
+	if strings.TrimSpace(q.Get("limit")) == "" {
+		limit = parseIntParam(r, "page_size", defaultHistoryLimit)
+	}
 	if limit < 1 {
 		limit = defaultHistoryLimit
 	}
