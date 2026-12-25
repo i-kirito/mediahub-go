@@ -189,3 +189,89 @@ func TestTGReleaseNormalizesVisibleShareAndPrefersCleanHref(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTGReleaseIsolatesMultilineSynopsisAndNaturalChineseWords(t *testing.T) {
+	const (
+		share     = "https://115.com/s/sw9a8b7s1e2?password=s123"
+		shareSP   = "https://115.com/s/sw9a8b7s1e2?password=sp01"
+		sharePass = "https://115.com/s/fixture"
+	)
+
+	multilineCases := []struct {
+		name  string
+		text  string
+		links []string
+		want  TGRelease
+	}{
+		{
+			name: "synopsis_with_pack_extra_and_short_code",
+			text: "📺 心诉 (2026) S01E16 ✨ 4K WEB-DL\n" +
+				"- 简介：共24集，承接第1季与第15集剧情，主角度过安全期，下集预告高能，含花絮讨论\n" +
+				"和 3 位好友一起看\n" +
+				"提取码：e456\n" +
+				"链接：https://115.com/s/sw9a8b7s1e2?password=s123",
+			links: []string{share},
+			want:  TGRelease{Title: "心诉", Season: 1, Episode: 16, ShareURL: share},
+		},
+		{
+			name: "crlf_synopsis_with_password_sp_and_quark_shortcode",
+			text: "心诉 S01E16 2160p\r\n" +
+				"~ 分隔线\r\n" +
+				"，说明：第1季热播，含special与sample讨论\r\n" +
+				"夸克：https://pan.quark.cn/s/8f0c9cs01e2\r\n" +
+				"115：https://115.com/s/sw9a8b7s1e2?password=sp01",
+			links: []string{shareSP, "https://pan.quark.cn/s/8f0c9cs01e2"},
+			want:  TGRelease{Title: "心诉", Season: 1, Episode: 16, ShareURL: shareSP},
+		},
+	}
+	for _, tc := range multilineCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := ParseTGRelease(tc.text, tc.links)
+			if !ok || got != tc.want {
+				t.Fatalf("ParseTGRelease = %+v, %t, want %+v", got, ok, tc.want)
+			}
+		})
+	}
+
+	naturalTitleCases := []string{
+		"心诉.S01E16.第16集.安全期.2160p.WEB-DL.mkv",
+		"心诉.S01E16.第16集.完全话语.2160p.WEB-DL.mkv",
+	}
+	wantSingle := TGRelease{Title: "心诉", Season: 1, Episode: 16, ShareURL: sharePass}
+	for _, file := range naturalTitleCases {
+		t.Run(file, func(t *testing.T) {
+			if got, ok := ParseTGRelease(strings.TrimSuffix(file, ".mkv"), []string{sharePass}); !ok || got != wantSingle {
+				t.Fatalf("ParseTGRelease = %+v, %t, want %+v", got, ok, wantSingle)
+			}
+			if !wantSingle.MatchesVideo(file) {
+				t.Fatalf("MatchesVideo(%q) = false, want true", file)
+			}
+		})
+	}
+	if got, ok := ParseTGRelease("心诉S01E16", []string{sharePass}); !ok || got != wantSingle {
+		t.Fatalf("ParseTGRelease(attached CJK title) = %+v, %t, want %+v", got, ok, wantSingle)
+	}
+
+	rejectCases := []struct {
+		text       string
+		checkVideo bool
+	}{
+		{text: "心诉 S01E01\nS01E02"},
+		{text: "心诉 S01E01\n第1季第2集"},
+		{text: "心诉.S01E01.全12期", checkVideo: true},
+		{text: "心诉.S01E01.全16话", checkVideo: true},
+		{text: "心诉.S01E01.全季", checkVideo: true},
+		{text: "心诉.S01E01.全集", checkVideo: true},
+	}
+	wantEp1 := TGRelease{Title: "心诉", Season: 1, Episode: 1, ShareURL: sharePass}
+	for _, tc := range rejectCases {
+		t.Run("reject_"+tc.text, func(t *testing.T) {
+			if got, ok := ParseTGRelease(tc.text, []string{sharePass}); ok {
+				t.Fatalf("ParseTGRelease(%q) accepted %+v, want false", tc.text, got)
+			}
+			if tc.checkVideo && wantEp1.MatchesVideo(tc.text+".mkv") {
+				t.Fatalf("MatchesVideo(%q) = true, want false", tc.text+".mkv")
+			}
+		})
+	}
+}

@@ -3372,6 +3372,10 @@ func (a *Cloud115PluginAdapter) Configured() bool {
 	return a != nil && a.client != nil && a.client.Configured()
 }
 
+func (a *Cloud115PluginAdapter) CircuitOpen() bool {
+	return a != nil && a.client != nil && a.client.ThrottleStats().State == throttle.StateCircuitOpen
+}
+
 func (a *Cloud115PluginAdapter) ListFolders(ctx context.Context, parentCID string) ([]plugins.Cloud115Folder, error) {
 	if !a.Configured() {
 		return nil, cloud115.ErrNotConfigured

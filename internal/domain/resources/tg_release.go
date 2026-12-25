@@ -45,7 +45,7 @@ var (
 	tgTitleYearSuffix = regexp.MustCompile(`(?:\(` + tgTitleYear + `\)|（` + tgTitleYear + `）|\[` + tgTitleYear + `\]|【` + tgTitleYear +
 		`】|[\s\p{Z}._]+` + tgTitleYear + `)$`)
 	tgPack = regexp.MustCompile(`(?i)^\s*(?:` + tgRangePunct + `|` + tgRangeWords + `\s*(?:第\s*)?[0-9])|` +
-		`全\s*[0-9]*\s*[季集话期]|共\s*` + tgEpisodeCount + `|` + tgEpisodeCount + `\s*全|更新至\s*第?\s*[0-9]+|合集|(?:^|[^a-z0-9])complete(?:$|[^a-z0-9])`)
+		`全\s*(?:[0-9]+\s*[季集话期]|[季集])|共\s*` + tgEpisodeCount + `|` + tgEpisodeCount + `\s*全|更新至\s*第?\s*[0-9]+|合集|(?:^|[^a-z0-9])complete(?:$|[^a-z0-9])`)
 	tgRange = regexp.MustCompile(`第\s*[0-9]+\s*[集话期]?\s*` + tgRangeJoin + `\s*(?:第\s*)?[0-9]+|` +
 		`[0-9]+\s*` + tgRangeJoin + `\s*(?:第\s*)?` + tgEpisodeCount)
 	tgOtherEpisode   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:S|EP?)[0-9]+(?:$|[^a-z0-9])|第\s*[0-9]+\s*季`)
@@ -78,7 +78,13 @@ func ParseTGRelease(text string, links []string) (TGRelease, bool) {
 	if release.ShareURL == "" {
 		return TGRelease{}, false
 	}
-	matches := tgEpisode.FindAllStringSubmatchIndex(text, 2)
+	var matches [][]int
+	for _, m := range tgEpisode.FindAllStringSubmatchIndex(text, -1) {
+		if m[2] >= 0 && m[0] > 0 && isTGASCIIAlnum(text[m[0]-1]) {
+			continue
+		}
+		matches = append(matches, m)
+	}
 	if len(matches) != 1 {
 		return TGRelease{}, false
 	}
@@ -96,10 +102,18 @@ func ParseTGRelease(text string, links []string) (TGRelease, bool) {
 	}
 	release.Season, _ = strconv.Atoi(text[season[0]:season[1]])
 	release.Episode, _ = strconv.Atoi(text[episode[0]:episode[1]])
-	if !tgSingleEpisodeSuffix(text[end:], release.Episode) {
+	lineSuffix := text[end:]
+	if nl := strings.IndexAny(lineSuffix, "\r\n"); nl >= 0 {
+		lineSuffix = lineSuffix[:nl]
+	}
+	if !tgSingleEpisodeSuffix(lineSuffix, release.Episode) {
 		return TGRelease{}, false
 	}
 	return release, TGTitleKey(release.Title) != "" && release.Episode > 0
+}
+
+func isTGASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
 func tgCleanReleaseTitle(prefix string) string {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -298,6 +299,106 @@ func TestTG115ReceiveRevalidatesResolvedDestination(t *testing.T) {
 			if cid != "" || !errors.Is(err, resources.ErrTransferNotStarted) ||
 				errors.Is(err, resources.RateLimited) != tc.tripCircuit || resolves != 1 || spy.transfers != 0 {
 				t.Fatalf("cid = %q, err = %v, resolves = %d, transfers = %d", cid, err, resolves, spy.transfers)
+			}
+		})
+	}
+}
+
+func TestTG115FolderResolutionShortCircuitsOnRiskControl(t *testing.T) {
+	const (
+		share    = "https://115.com/s/fixture?password=fixture-secret"
+		matched  = `{"state":true,"data":{"count":1,"list":[{"n":"心诉.S01E16.第16集.2160p.WEB-DL.H265.DDP 5.1.mkv","fid":"44","fc":"1"}]}}`
+		riskResp = `{"state":false,"errno":990001,"error":"操作频繁"}`
+	)
+
+	for _, tc := range []struct {
+		name           string
+		riskOnList     bool
+		wantSearches   int32
+		wantCreates    int32
+		wantReceives   int32
+	}{
+		{
+			name:         "list_folders_risk_control_skips_search_create_and_receive",
+			riskOnList:   true,
+			wantSearches: 0,
+			wantCreates:  0,
+			wantReceives: 0,
+		},
+		{
+			name:         "create_category_folder_risk_control_skips_tmdb_and_receive",
+			riskOnList:   false,
+			wantSearches: 1,
+			wantCreates:  1,
+			wantReceives: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var lists, searches, creates, receives atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/share/snap":
+					fmt.Fprint(w, matched)
+				case "/files":
+					lists.Add(1)
+					if tc.riskOnList {
+						fmt.Fprint(w, riskResp)
+						return
+					}
+					fmt.Fprint(w, `{"state":true,"data":[]}`)
+				case "/files/search":
+					searches.Add(1)
+					fmt.Fprint(w, `{"state":true,"data":[]}`)
+				case "/files/add":
+					creates.Add(1)
+					fmt.Fprint(w, riskResp)
+				case "/share/receive":
+					receives.Add(1)
+					fmt.Fprint(w, `{"state":true}`)
+				default:
+					t.Errorf("unexpected path %q", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			// Default BatchThrottle configuration uses a 10-minute circuit open duration.
+			client, err := cloud115.NewClientWithOptions(cloud115.Options{BaseURL: server.URL, Cookie: "UID=fixture-test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter := NewCloud115PluginAdapter(client, false)
+			svc := plugins.NewService(plugins.WithCloud115Client(adapter))
+			defer svc.CloseAiying()
+
+			release := resources.TGRelease{Title: "心诉", Season: 1, Episode: 16, ShareURL: share}
+			target := func(ctx context.Context) string {
+				catCID, _ := svc.ResolveCloud115CategoryCID(ctx, "800", "tv")
+				tmdbCID, _ := svc.ResolveCloud115TMDBFolderCID(ctx, catCID, "心诉", "2026", 279405)
+				return tmdbCID
+			}
+
+			start := time.Now()
+			cid, err := adapter.TransferVerifiedTGShare(context.Background(), release, target)
+			elapsed := time.Since(start)
+
+			if elapsed >= time.Second {
+				t.Fatalf("expected fast fail under 1s on circuit open, took %v", elapsed)
+			}
+			if cid != "" || !errors.Is(err, resources.ErrTransferNotStarted) || !errors.Is(err, resources.RateLimited) {
+				t.Fatalf("cid = %q, err = %v, want empty cid + ErrTransferNotStarted + RateLimited", cid, err)
+			}
+			if got := lists.Load(); got != 1 {
+				t.Fatalf("list calls = %d, want 1", got)
+			}
+			if got := searches.Load(); got != tc.wantSearches {
+				t.Fatalf("search calls = %d, want %d", got, tc.wantSearches)
+			}
+			if got := creates.Load(); got != tc.wantCreates {
+				t.Fatalf("create calls = %d, want %d", got, tc.wantCreates)
+			}
+			if got := receives.Load(); got != tc.wantReceives {
+				t.Fatalf("receive calls = %d, want %d", got, tc.wantReceives)
 			}
 		})
 	}
