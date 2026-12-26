@@ -664,6 +664,10 @@ func TestAdminRoutesWorkflow(t *testing.T) {
 	if libGet.Code != http.StatusOK || !strings.Contains(libGet.Body.String(), "emby-3003") {
 		t.Fatalf("get library links: %d %s", libGet.Code, libGet.Body.String())
 	}
+	libItemsGet := doJSONReq(t, admin, http.MethodGet, `/api/manage/requests/library-links?items=%5B%7B%22tmdb_id%22%3A3003%2C%22media_type%22%3A%22movie%22%2C%22title%22%3A%22Demo%22%7D%5D`, nil, adm)
+	if libItemsGet.Code != http.StatusOK || !strings.Contains(libItemsGet.Body.String(), `"movie:3003":"emby-3003"`) {
+		t.Fatalf("get library links via items query: %d %s", libItemsGet.Code, libItemsGet.Body.String())
+	}
 
 	stUpd := doJSONReq(t, admin, http.MethodPost, fmt.Sprintf("/api/manage/requests/%d/status", reqResp.Item.ID), map[string]any{
 		"status": community.RequestStatusCompleted,

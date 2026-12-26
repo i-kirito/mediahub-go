@@ -653,37 +653,41 @@ func (h *proxyPWAHandler) handleLibraryOpen(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
+	isResolveOnly := strings.EqualFold(itemID, "resolve") || strings.EqualFold(itemID, "lookup")
+
 	// 1. Live lookup by item_id: for FBZ Episode/Season items, jump to the parent
 	// Series page (/tv/{seriesId}) so the SPA renders full series/season context
 	// rather than failing on an episode UUID.
 	if h.deps.Emby != nil && h.deps.Emby.Configured() {
-		if detail, err := h.deps.Emby.GetItemDetail(ctx, itemID); err == nil && detail != nil && strings.TrimSpace(detail.ID) != "" {
-			targetID := strings.TrimSpace(detail.ID)
-			targetType := strings.TrimSpace(detail.Type)
-			if style == EmbyLinkStyleFBZ {
-				switch strings.ToLower(targetType) {
-				case "episode":
-					if sid := strings.TrimSpace(detail.SeriesID); sid != "" && safeEmbyIDRe.MatchString(sid) {
-						targetID = sid
-						targetType = "Series"
-					}
-				case "season":
-					if sid := strings.TrimSpace(detail.SeriesID); sid != "" && safeEmbyIDRe.MatchString(sid) {
-						targetID = sid
-						targetType = "Series"
-					} else if pid := strings.TrimSpace(detail.ParentID); pid != "" && safeEmbyIDRe.MatchString(pid) {
-						targetID = pid
-						targetType = "Series"
+		if !isResolveOnly {
+			if detail, err := h.deps.Emby.GetItemDetail(ctx, itemID); err == nil && detail != nil && strings.TrimSpace(detail.ID) != "" {
+				targetID := strings.TrimSpace(detail.ID)
+				targetType := strings.TrimSpace(detail.Type)
+				if style == EmbyLinkStyleFBZ {
+					switch strings.ToLower(targetType) {
+					case "episode":
+						if sid := strings.TrimSpace(detail.SeriesID); sid != "" && safeEmbyIDRe.MatchString(sid) {
+							targetID = sid
+							targetType = "Series"
+						}
+					case "season":
+						if sid := strings.TrimSpace(detail.SeriesID); sid != "" && safeEmbyIDRe.MatchString(sid) {
+							targetID = sid
+							targetType = "Series"
+						} else if pid := strings.TrimSpace(detail.ParentID); pid != "" && safeEmbyIDRe.MatchString(pid) {
+							targetID = pid
+							targetType = "Series"
+						}
 					}
 				}
-			}
-			if dest := buildDest(targetID, targetType); dest != "" {
-				http.Redirect(w, r, dest, http.StatusFound)
-				return
+				if dest := buildDest(targetID, targetType); dest != "" {
+					http.Redirect(w, r, dest, http.StatusFound)
+					return
+				}
 			}
 		}
 
-		// 2. Stale UUID fallback (e.g. pre-cloud115 migration refiner_items):
+		// 2. Stale UUID / resolve-by-metadata fallback:
 		// resolve live FBZ/Emby item by TMDB ID + title.
 		cleanName := smartTitleKey(name)
 		if cleanName != "" || tmdbID != "" {
@@ -704,6 +708,19 @@ func (h *proxyPWAHandler) handleLibraryOpen(w http.ResponseWriter, r *http.Reque
 				return
 			}
 		}
+	}
+
+	if isResolveOnly {
+		if cleanName := smartTitleKey(name); cleanName != "" {
+			if style == EmbyLinkStyleFBZ {
+				http.Redirect(w, r, strings.TrimRight(base, "/")+"/search?q="+url.QueryEscape(cleanName), http.StatusFound)
+				return
+			}
+			http.Redirect(w, r, strings.TrimRight(base, "/")+"/web/index.html#!/search?query="+url.QueryEscape(cleanName), http.StatusFound)
+			return
+		}
+		http.NotFound(w, r)
+		return
 	}
 
 	if dest := buildDest(itemID, mediaType); dest != "" {

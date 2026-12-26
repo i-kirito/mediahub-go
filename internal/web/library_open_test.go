@@ -126,6 +126,20 @@ func TestHandleLibraryOpenFBZResolvesEpisodeAndStaleID(t *testing.T) {
 		}
 	})
 
+	t.Run("resolve sentinel jumps directly to live series detail without GetItemDetail", func(t *testing.T) {
+		u := "/api/library/open/resolve?name=" + url.QueryEscape("火影忍者") + "&tmdb_id=46260&media_type=tv"
+		req := httptest.NewRequest(http.MethodGet, u, nil)
+		req.Host = "mh.example.org"
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusFound {
+			t.Fatalf("status=%d", rec.Code)
+		}
+		if got, want := rec.Header().Get("Location"), "https://fbz.example.org/tv/live-naruto-series"; got != want {
+			t.Fatalf("Location=%q want %q", got, want)
+		}
+	})
+
 	t.Run("admin jump does not false-block movie titles", func(t *testing.T) {
 		u := "/api/library/open/stale-old-movie?name=" + url.QueryEscape("聊斋艳谭之月宫宝盒") + "&tmdb_id=1551947&media_type=Movie"
 		req := httptest.NewRequest(http.MethodGet, u, nil)

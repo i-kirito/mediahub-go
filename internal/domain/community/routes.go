@@ -557,15 +557,38 @@ func (s *Service) handleAdminListLibraryLinks(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var tmdbIDs []int64
+	seenReqID := make(map[int64]bool)
+	reqMediaTypes := make(map[int64][]string)
+	addTMDB := func(id int64) {
+		if id > 0 && !seenReqID[id] {
+			seenReqID[id] = true
+			tmdbIDs = append(tmdbIDs, id)
+		}
+	}
+	if rawItems := strings.TrimSpace(r.URL.Query().Get("items")); rawItems != "" {
+		var reqItems []struct {
+			TMDBID    int64  `json:"tmdb_id"`
+			MediaType string `json:"media_type"`
+			Title     string `json:"title"`
+		}
+		if err := json.Unmarshal([]byte(rawItems), &reqItems); err == nil {
+			for _, it := range reqItems {
+				addTMDB(it.TMDBID)
+				if mt := strings.ToLower(strings.TrimSpace(it.MediaType)); it.TMDBID > 0 && mt != "" {
+					reqMediaTypes[it.TMDBID] = append(reqMediaTypes[it.TMDBID], mt)
+				}
+			}
+		}
+	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("tmdb_ids")); raw != "" {
 		for _, part := range strings.Split(raw, ",") {
-			if id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64); err == nil && id > 0 {
-				tmdbIDs = append(tmdbIDs, id)
+			if id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64); err == nil {
+				addTMDB(id)
 			}
 		}
 	} else if raw := strings.TrimSpace(r.URL.Query().Get("tmdb_id")); raw != "" {
-		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
-			tmdbIDs = append(tmdbIDs, id)
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			addTMDB(id)
 		}
 	}
 	items, err := s.ListLibraryLinks(r.Context(), tmdbIDs)
@@ -573,8 +596,31 @@ func (s *Service) handleAdminListLibraryLinks(w http.ResponseWriter, r *http.Req
 		writeDomainError(w, err)
 		return
 	}
+	dataMap := make(map[string]string, len(items))
+	for _, link := range items {
+		itemID := strings.TrimSpace(link.ItemID)
+		if link.TMDBID <= 0 || itemID == "" {
+			continue
+		}
+		mt := strings.ToLower(strings.TrimSpace(link.MediaType))
+		switch mt {
+		case "series", "tv", "season", "episode":
+			mt = "tv"
+		case "movie":
+			mt = "movie"
+		}
+		idStr := strconv.FormatInt(link.TMDBID, 10)
+		if mt != "" {
+			dataMap[mt+":"+idStr] = itemID
+		} else {
+			for _, reqMT := range reqMediaTypes[link.TMDBID] {
+				dataMap[reqMT+":"+idStr] = itemID
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
+		"data":   dataMap,
 		"items":  items,
 		"total":  len(items),
 	})

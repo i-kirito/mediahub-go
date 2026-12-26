@@ -1205,14 +1205,26 @@ document.addEventListener('keydown', event => {
 
             requestEmbyLink(item) {
                 const embyId = String(this.libraryItemIds[this.requestLibraryKey(item)] || '').trim();
+                const mediaType = String(item?.media_type || '').trim();
                 if (
                     /^[A-Za-z0-9_-]{1,128}$/.test(embyId)
                     && window.EmbyLinks
                     && typeof window.EmbyLinks.item === 'function'
                     && window.EmbyLinks.base
-                ) return window.EmbyLinks.item(embyId, window.EmbyLinks.serverId);
+                ) return window.EmbyLinks.item(embyId, window.EmbyLinks.serverId, mediaType);
                 const title = String(item?.title || '').trim();
-                if (!title || !window.EmbyLinks || !window.EmbyLinks.base) return '';
+                const tmdbId = Number(item?.tmdb_id);
+                const rawSeriesId = String(item?.series_id || '').trim();
+                const openId = /^[A-Za-z0-9_-]{1,128}$/.test(rawSeriesId) ? rawSeriesId : 'resolve';
+                if (!window.EmbyLinks || !window.EmbyLinks.base) return '';
+                if ((openId !== 'resolve' || title || (Number.isSafeInteger(tmdbId) && tmdbId > 0)) && typeof window.EmbyLinks.openPath === 'function') {
+                    return window.EmbyLinks.openPath(openId, {
+                        name: title,
+                        tmdb_id: Number.isSafeInteger(tmdbId) && tmdbId > 0 ? String(tmdbId) : '',
+                        media_type: mediaType,
+                    });
+                }
+                if (!title) return '';
                 if (typeof window.EmbyLinks.search === 'function') {
                     return window.EmbyLinks.search(title);
                 }
@@ -1239,7 +1251,7 @@ document.addEventListener('keydown', event => {
                 const linkable = this.requests.filter(item =>
                     (item?.media_type === 'movie' || item?.media_type === 'tv') &&
                     Number.isSafeInteger(Number(item?.tmdb_id)) && Number(item.tmdb_id) > 0 &&
-                    !(this.requestLibraryKey(item) in this.libraryItemIds),
+                    !this.libraryItemIds[this.requestLibraryKey(item)],
                 );
                 if (!linkable.length) return;
                 const items = linkable.map(item => ({
@@ -1252,11 +1264,16 @@ document.addEventListener('keydown', event => {
                     const data = await res.json();
                     if (loadSeq === this.requestLoadSeq && data.status === 'success' && data.data && typeof data.data === 'object') {
                         const next = { ...this.libraryItemIds };
+                        let changed = false;
                         linkable.forEach(item => {
                             const key = this.requestLibraryKey(item);
-                            next[key] = data.data[key] || '';
+                            const resolved = String(data.data[key] || '').trim();
+                            if (resolved && next[key] !== resolved) {
+                                next[key] = resolved;
+                                changed = true;
+                            }
                         });
-                        this.libraryItemIds = next;
+                        if (changed) this.libraryItemIds = next;
                     }
                 } catch (e) {
                     // TMDB remains the safe fallback when Emby is temporarily unavailable.
