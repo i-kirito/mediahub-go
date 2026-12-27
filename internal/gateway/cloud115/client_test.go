@@ -906,3 +906,82 @@ func TestSafeMove_AcceptsEmptyStringErrno(t *testing.T) {
 		t.Fatalf("unexpected MoveResult: %+v", res)
 	}
 }
+
+func TestCreateOfflineTask_ErrOfflineTaskAlreadyExistsSentinelAndErrno10008(t *testing.T) {
+	const testCookie = "UID=123456_A1_1700000000; CID=secretcid_ae; SEID=secretseid_ae"
+
+	cases := []struct {
+		name       string
+		statusCode int
+		body       string
+	}{
+		{
+			name: "chinese_message",
+			body: `{"state":false,"error":"任务已存在"}`,
+		},
+		{
+			name: "numeric_errcode_10008_without_message",
+			body: `{"state":false,"errcode":10008,"error_msg":""}`,
+		},
+		{
+			name: "string_errcode_10008_with_empty_errno",
+			body: `{"state":false,"errno":"","errcode":"10008","error":""}`,
+		},
+		{
+			name: "english_already_added",
+			body: `{"state":false,"error_msg":"task already added"}`,
+		},
+		{
+			name:       "http_400_already_exists_redacts_cookie",
+			statusCode: http.StatusBadRequest,
+			body:       `{"state":false,"error":"offline task already exists cookie=` + testCookie + `"}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/" && r.URL.Query().Get("ac") == "space" {
+					_, _ = w.Write([]byte(`{"state":true,"errno":"","sign":"sig10008","time":1700000000}`))
+					return
+				}
+				if tc.statusCode != 0 {
+					w.WriteHeader(tc.statusCode)
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			c, err := NewClientWithOptions(Options{
+				Cookie:         testCookie,
+				OfflineBaseURL: srv.URL,
+				Throttle:       throttle.NewBatchThrottle(throttle.Config{BatchSize: 100, BatchCooldown: time.Millisecond}),
+			})
+			if err != nil {
+				t.Fatalf("NewClientWithOptions: %v", err)
+			}
+
+			res, err := c.CreateOfflineTask(context.Background(), OfflineTaskRequest{
+				URL:       "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+				TargetCID: "42",
+			})
+			if res != nil {
+				t.Fatalf("expected nil result on already-exists, got %+v", res)
+			}
+			if !errors.Is(err, ErrOfflineTaskAlreadyExists) {
+				t.Fatalf("expected errors.Is(err, ErrOfflineTaskAlreadyExists), got %v", err)
+			}
+			if !strings.Contains(err.Error(), "cloud115: offline task already exists") {
+				t.Fatalf("error text %q must preserve legacy compatibility string", err.Error())
+			}
+			if errors.Is(err, ErrOfflineNotSubmitted) {
+				t.Fatalf("already-exists error must not be wrapped as ErrOfflineNotSubmitted: %v", err)
+			}
+			for _, secret := range []string{testCookie, "secretcid_ae", "secretseid_ae"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Fatalf("error leaked cookie secret %q: %v", secret, err)
+				}
+			}
+		})
+	}
+}

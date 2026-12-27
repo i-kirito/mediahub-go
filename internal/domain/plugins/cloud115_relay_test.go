@@ -101,6 +101,12 @@ func (w *relayFallbackTestWorker) CreateOfflineTask(_ context.Context, req cloud
 	w.calls++
 	return &cloud115.OfflineTaskResult{OK: true, URL: req.URL, TargetCID: req.TargetCID}, nil
 }
+func (w *relayFallbackTestWorker) ListOfflineTasks(_ context.Context, _ int) ([]cloud115.OfflineTask, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.calls++
+	return nil, nil
+}
 func (w *relayFallbackTestWorker) WaitOfflineTask(_ context.Context, _ string, _ time.Duration) (*cloud115.OfflineTask, bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

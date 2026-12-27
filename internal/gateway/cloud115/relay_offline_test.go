@@ -402,20 +402,22 @@ func TestRelayOfflineToPrimary_PrimaryReceiveFails_RevokesSharePreservesTempFold
 }
 
 type fakeRelayWorker struct {
-	configured    bool
-	dryRun        bool
-	waitCompleted bool
-	waitTask      *OfflineTask
-	waitErr       error
-	createErr     error
-	foldersFn     func(cid string) ([]Folder, error)
-	filesFn       func(cid string, limit int) ([]FileEntry, error)
-	sharedFileIDs []string
-	deletedIDs    []string
-	deleted       bool
-	shareCreated  bool
-	shareCanceled bool
-	calls         int
+	configured         bool
+	dryRun             bool
+	waitCompleted      bool
+	waitTask           *OfflineTask
+	waitErr            error
+	createErr          error
+	listOfflineTasksFn func(ctx context.Context, page int) ([]OfflineTask, error)
+	foldersFn          func(cid string) ([]Folder, error)
+	filesFn            func(cid string, limit int) ([]FileEntry, error)
+	sharedFileIDs      []string
+	deletedIDs         []string
+	deleted            bool
+	shareCreated       bool
+	shareCanceled      bool
+	waitCalls          int
+	calls              int
 }
 
 func (f *fakeRelayWorker) Configured() bool { return f.configured }
@@ -445,8 +447,19 @@ func (f *fakeRelayWorker) CreateOfflineTask(_ context.Context, req OfflineTaskRe
 	}
 	return &OfflineTaskResult{OK: true, URL: req.URL, TargetCID: req.TargetCID}, nil
 }
+func (f *fakeRelayWorker) ListOfflineTasks(ctx context.Context, page int) ([]OfflineTask, error) {
+	f.calls++
+	if f.listOfflineTasksFn != nil {
+		return f.listOfflineTasksFn(ctx, page)
+	}
+	if page == 1 && f.waitTask != nil {
+		return []OfflineTask{*f.waitTask}, nil
+	}
+	return nil, nil
+}
 func (f *fakeRelayWorker) WaitOfflineTask(_ context.Context, _ string, _ time.Duration) (*OfflineTask, bool, error) {
 	f.calls++
+	f.waitCalls++
 	if f.waitTask != nil {
 		return f.waitTask, f.waitCompleted, f.waitErr
 	}
@@ -986,6 +999,7 @@ func TestRelayOfflineToPrimary_ReusesExistingCompletedTaskInRelayTempSubfolder(t
 		createErr:     ErrOfflineTaskAlreadyExists,
 		waitCompleted: true,
 		waitTask: &OfflineTask{
+			InfoHash:    "bb001122334455667788aabbccddeeff00112233",
 			Status:      2,
 			PercentDone: 100,
 			Name:        "Episode.155.mkv",
@@ -1057,6 +1071,7 @@ func TestRelayOfflineToPrimary_ReusesExistingTaskOutsideTempRootNeverDeletesFold
 		createErr:     ErrOfflineTaskAlreadyExists,
 		waitCompleted: true,
 		waitTask: &OfflineTask{
+			InfoHash:    "cc001122334455667788aabbccddeeff00112233",
 			Status:      2,
 			PercentDone: 100,
 			Name:        "Episode.155.mkv",
@@ -1127,7 +1142,13 @@ func TestRelayOfflineToPrimary_ReusesExistingPendingTaskReturnsPending(t *testin
 		configured:    true,
 		createErr:     ErrOfflineTaskAlreadyExists,
 		waitCompleted: false,
-		waitTask:      &OfflineTask{Status: 1, PercentDone: 60, TargetCID: "9056", Name: "Episode.155.mkv"},
+		waitTask: &OfflineTask{
+			InfoHash:    "dd001122334455667788aabbccddeeff00112233",
+			Status:      1,
+			PercentDone: 60,
+			TargetCID:   "9056",
+			Name:        "Episode.155.mkv",
+		},
 	}
 
 	res, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
@@ -1144,6 +1165,9 @@ func TestRelayOfflineToPrimary_ReusesExistingPendingTaskReturnsPending(t *testin
 	if !res.OK || !res.Relayed || !res.Pending {
 		t.Fatalf("expected pending result, got %+v", res)
 	}
+	if relay.waitCalls != 1 {
+		t.Fatalf("expected WaitOfflineTask called once for in-progress task, got %d", relay.waitCalls)
+	}
 	if relay.shareCreated || primary.calls > 0 {
 		t.Fatalf("must not share or call primary when reused task is still pending")
 	}
@@ -1158,8 +1182,13 @@ func TestRelayOfflineToPrimary_ReusesExistingFailedTaskReturnsError(t *testing.T
 		configured:    true,
 		createErr:     ErrOfflineTaskAlreadyExists,
 		waitCompleted: false,
-		waitTask:      &OfflineTask{Status: -1, Name: "Episode.155.mkv", TargetCID: "9057"},
-		waitErr:       errors.New("cloud115: relay offline task failed (status=-1, name=Episode.155.mkv)"),
+		waitTask: &OfflineTask{
+			InfoHash:  "ee001122334455667788aabbccddeeff00112233",
+			Status:    -1,
+			Name:      "Episode.155.mkv",
+			TargetCID: "9057",
+		},
+		waitErr: errors.New("cloud115: relay offline task failed (status=-1, name=Episode.155.mkv)"),
 	}
 
 	_, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
@@ -1170,8 +1199,8 @@ func TestRelayOfflineToPrimary_ReusesExistingFailedTaskReturnsError(t *testing.T
 		PollTimeout:      50 * time.Millisecond,
 		SettleDelay:      -1,
 	})
-	if err == nil || !strings.Contains(err.Error(), "wait existing offline task") {
-		t.Fatalf("expected wait existing offline task error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "status=-1") {
+		t.Fatalf("expected clear failed existing task error with status=-1, got %v", err)
 	}
 	if len(relay.deletedIDs) != 1 || relay.deletedIDs[0] != "9002" {
 		t.Fatalf("must not delete pre-existing folder 9057 on failure; got deletedIDs=%v", relay.deletedIDs)
@@ -1185,6 +1214,7 @@ func TestRelayOfflineToPrimary_ReusesExistingTaskMissingFilesReturnsError(t *tes
 		createErr:     ErrOfflineTaskAlreadyExists,
 		waitCompleted: true,
 		waitTask: &OfflineTask{
+			InfoHash:    "ff001122334455667788aabbccddeeff00112233",
 			Status:      2,
 			PercentDone: 100,
 			Name:        "Deleted.Episode.155.mkv",
@@ -1315,5 +1345,491 @@ func TestWaitOfflineTask_FindsTaskOnPage2(t *testing.T) {
 		if pg != want {
 			t.Fatalf("repeatPages[%d] = %q, want %q (all=%v)", i, pg, want, gotPages)
 		}
+	}
+}
+
+func TestRelayOfflineToPrimary_ReusesExistingTaskInTempSubfolderWithSiblingsNeverDeletes(t *testing.T) {
+	var received atomic.Bool
+	const hash = "1111222233334444555566667777888899990001"
+	relay := &fakeRelayWorker{
+		configured:    true,
+		createErr:     ErrOfflineTaskAlreadyExists,
+		waitCompleted: true,
+		waitTask: &OfflineTask{
+			InfoHash:    strings.ToUpper(hash),
+			Status:      2,
+			PercentDone: 100,
+			Name:        "Synthetic.Show.S01E01.mkv",
+			TargetCID:   "9055",
+			FileID:      "fid-target-01",
+		},
+		foldersFn: func(cid string) ([]Folder, error) {
+			switch cid {
+			case "0":
+				return []Folder{{CID: "9001", ParentCID: "0", Name: "临时离线中转"}}, nil
+			case "9001":
+				return []Folder{{CID: "9055", ParentCID: "9001", Name: "shared_temp_bucket"}}, nil
+			default:
+				return nil, nil
+			}
+		},
+		filesFn: func(cid string, _ int) ([]FileEntry, error) {
+			if cid == "9055" {
+				return []FileEntry{
+					{FileID: "fid-sibling-file", CID: "9055", Name: "Keep.Sibling.mkv"},
+					{CID: "cid-sibling-dir", ParentCID: "9055", Name: "KeepSiblingDir", IsDir: true},
+					{FileID: "fid-target-01", CID: "9055", Name: "Synthetic.Show.S01E01.mkv"},
+				}, nil
+			}
+			return nil, nil
+		},
+	}
+	primary := &fakeRelayPrimary{
+		configured: true,
+		listFn: func(_ context.Context, cid string, _ int) ([]FileEntry, error) {
+			if !received.Load() {
+				return nil, nil
+			}
+			return []FileEntry{{FileID: "prim-01", CID: cid, Name: "Synthetic.Show.S01E01.mkv"}}, nil
+		},
+	}
+	wrappedPrimary := &relayVerifyTrackingPrimary{
+		fakeRelayPrimary: primary,
+		onTransfer:       func() { received.Store(true) },
+	}
+
+	res, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:         wrappedPrimary,
+		RelayClient:           relay,
+		MagnetURL:             "magnet:?xt=urn:btih:" + hash,
+		PrimaryTargetCID:      "9920",
+		PollTimeout:           2 * time.Second,
+		SettleDelay:           -1,
+		ShareSettleDelay:      -1,
+		ReceiveVerifyInterval: time.Millisecond,
+		ReceiveVerifyTimeout:  200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected transfer to succeed without deleting mixed temp subfolder, got %v", err)
+	}
+	if !res.OK || !res.Relayed || res.Pending {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if len(relay.sharedFileIDs) != 1 || relay.sharedFileIDs[0] != "fid-target-01" {
+		t.Fatalf("MUST only share matched entry fid-target-01, never siblings; got %v", relay.sharedFileIDs)
+	}
+	if len(relay.deletedIDs) != 1 || relay.deletedIDs[0] != "9002" {
+		t.Fatalf("MUST only delete newly created empty folder 9002, never mixed subfolder 9055 or siblings; got %v", relay.deletedIDs)
+	}
+}
+
+func TestRelayOfflineToPrimary_ReusesExistingTaskInTempSubfolderMissingTargetNeverDeletesSiblings(t *testing.T) {
+	const hash = "1111222233334444555566667777888899990002"
+	primary := &fakeRelayPrimary{configured: true}
+	relay := &fakeRelayWorker{
+		configured: true,
+		createErr:  ErrOfflineTaskAlreadyExists,
+		waitTask: &OfflineTask{
+			InfoHash:    hash,
+			Status:      2,
+			PercentDone: 100,
+			Name:        "Missing.Show.S01E02.mkv",
+			TargetCID:   "9055",
+			FileID:      "fid-deleted-02",
+		},
+		foldersFn: func(cid string) ([]Folder, error) {
+			switch cid {
+			case "0":
+				return []Folder{{CID: "9001", ParentCID: "0", Name: "临时离线中转"}}, nil
+			case "9001":
+				return []Folder{{CID: "9055", ParentCID: "9001", Name: "shared_temp_bucket"}}, nil
+			default:
+				return nil, nil
+			}
+		},
+		filesFn: func(cid string, _ int) ([]FileEntry, error) {
+			if cid == "9055" {
+				return []FileEntry{
+					{FileID: "fid-unrelated", CID: "9055", Name: "Unrelated.KeepMe.mkv"},
+				}, nil
+			}
+			return nil, nil
+		},
+	}
+
+	_, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:    primary,
+		RelayClient:      relay,
+		MagnetURL:        "magnet:?xt=urn:btih:" + hash,
+		PrimaryTargetCID: "9921",
+		PollTimeout:      50 * time.Millisecond,
+		SettleDelay:      -1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "files not found") {
+		t.Fatalf("expected files not found error, got %v", err)
+	}
+	if relay.shareCreated || primary.calls > 0 {
+		t.Fatalf("must not share unrelated sibling or call primary when target file is missing")
+	}
+	if len(relay.deletedIDs) != 1 || relay.deletedIDs[0] != "9002" {
+		t.Fatalf("MUST only delete newly created folder 9002, never 9055 or siblings; got %v", relay.deletedIDs)
+	}
+}
+
+func TestRelayOfflineToPrimary_ReusesExistingTaskTargetCIDBoundarySafety(t *testing.T) {
+	cases := []struct {
+		name           string
+		targetCID      string
+		fileID         string
+		taskName       string
+		entries        []FileEntry
+		wantSharedID   string
+		wantDeletedIDs []string
+	}{
+		{
+			name:         "target_cid_equals_temp_root_never_deletes_temp_root",
+			targetCID:    "9001",
+			fileID:       "",
+			taskName:     "Synthetic.Boundary.01.mkv",
+			entries:      []FileEntry{{FileID: "fid-b1", CID: "9001", Name: "Synthetic.Boundary.01.mkv"}, {FileID: "fid-other", CID: "9001", Name: "Other.mkv"}},
+			wantSharedID: "fid-b1",
+		},
+		{
+			name:         "target_cid_empty_uses_file_id_directly",
+			targetCID:    "",
+			fileID:       "fid-b2",
+			taskName:     "Synthetic.Boundary.02.mkv",
+			wantSharedID: "fid-b2",
+		},
+		{
+			name:         "target_cid_root_zero_uses_file_id_directly",
+			targetCID:    "0",
+			fileID:       "fid-b3",
+			taskName:     "Synthetic.Boundary.03.mkv",
+			wantSharedID: "fid-b3",
+		},
+		{
+			name:      "file_id_prioritized_over_same_name_entry",
+			targetCID: "7777",
+			fileID:    "fid-exact",
+			taskName:  "Synthetic.Boundary.04.mkv",
+			entries: []FileEntry{
+				{FileID: "fid-wrong", CID: "7777", Name: "Synthetic.Boundary.04.mkv"},
+				{FileID: "fid-exact", CID: "7777", Name: "Synthetic.Boundary.04.Renamed.mkv"},
+			},
+			wantSharedID: "fid-exact",
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var received atomic.Bool
+			hash := fmt.Sprintf("222233334444555566667777888899990000000%d", i)
+			relay := &fakeRelayWorker{
+				configured: true,
+				createErr:  ErrOfflineTaskAlreadyExists,
+				waitTask: &OfflineTask{
+					InfoHash:    hash,
+					Status:      2,
+					PercentDone: 100,
+					Name:        tc.taskName,
+					TargetCID:   tc.targetCID,
+					FileID:      tc.fileID,
+				},
+				foldersFn: func(cid string) ([]Folder, error) {
+					if cid == "0" {
+						return []Folder{{CID: "9001", ParentCID: "0", Name: "临时离线中转"}}, nil
+					}
+					return nil, nil
+				},
+				filesFn: func(cid string, _ int) ([]FileEntry, error) {
+					if cid == tc.targetCID {
+						return tc.entries, nil
+					}
+					return nil, nil
+				},
+			}
+			primary := &fakeRelayPrimary{
+				configured: true,
+				listFn: func(_ context.Context, cid string, _ int) ([]FileEntry, error) {
+					if !received.Load() {
+						return nil, nil
+					}
+					return []FileEntry{{FileID: "prim-b", CID: cid, Name: tc.taskName}}, nil
+				},
+			}
+			wrappedPrimary := &relayVerifyTrackingPrimary{
+				fakeRelayPrimary: primary,
+				onTransfer:       func() { received.Store(true) },
+			}
+
+			res, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+				PrimaryClient:         wrappedPrimary,
+				RelayClient:           relay,
+				MagnetURL:             "magnet:?xt=urn:btih:" + hash,
+				PrimaryTargetCID:      "9930",
+				PollTimeout:           2 * time.Second,
+				SettleDelay:           -1,
+				ShareSettleDelay:      -1,
+				ReceiveVerifyInterval: time.Millisecond,
+				ReceiveVerifyTimeout:  200 * time.Millisecond,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !res.OK || !res.Relayed || res.Pending {
+				t.Fatalf("unexpected result: %+v", res)
+			}
+			if len(relay.sharedFileIDs) != 1 || relay.sharedFileIDs[0] != tc.wantSharedID {
+				t.Fatalf("sharedFileIDs = %v, want [%s]", relay.sharedFileIDs, tc.wantSharedID)
+			}
+			if len(relay.deletedIDs) != 1 || relay.deletedIDs[0] != "9002" {
+				t.Fatalf("MUST only delete newly created folder 9002, never %q or tempRoot; got %v", tc.targetCID, relay.deletedIDs)
+			}
+		})
+	}
+}
+
+func TestRelayOfflineToPrimary_ReusesExistingTaskStaleFileIDNotMatchedByParentCID(t *testing.T) {
+	const hash = "3333444455556666777788889999000011112222"
+	primary := &fakeRelayPrimary{configured: true}
+	relay := &fakeRelayWorker{
+		configured: true,
+		createErr:  ErrOfflineTaskAlreadyExists,
+		waitTask: &OfflineTask{
+			InfoHash:    hash,
+			Status:      2,
+			PercentDone: 100,
+			Name:        "Deleted.Item.mkv",
+			TargetCID:   "7779",
+			// FileID equals parent TargetCID (or stale deleted ID); must NOT match unrelated file via entry.CID!
+			FileID: "7779",
+		},
+		foldersFn: func(cid string) ([]Folder, error) {
+			if cid == "0" {
+				return []Folder{{CID: "9001", ParentCID: "0", Name: "临时离线中转"}}, nil
+			}
+			return nil, nil
+		},
+		filesFn: func(cid string, _ int) ([]FileEntry, error) {
+			if cid == "7779" {
+				return []FileEntry{
+					{FileID: "fid-unrelated", CID: "7779", Name: "Unrelated.File.mkv"},
+				}, nil
+			}
+			return nil, nil
+		},
+	}
+
+	_, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:    primary,
+		RelayClient:      relay,
+		MagnetURL:        "magnet:?xt=urn:btih:" + hash,
+		PrimaryTargetCID: "9931",
+		PollTimeout:      50 * time.Millisecond,
+		SettleDelay:      -1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "files not found") {
+		t.Fatalf("expected files not found error for stale FileID, got %v", err)
+	}
+	if relay.shareCreated || primary.calls > 0 {
+		t.Fatalf("must not share unrelated file or stale FileID")
+	}
+	if len(relay.deletedIDs) != 1 || relay.deletedIDs[0] != "9002" {
+		t.Fatalf("must only delete newly created folder 9002, got %v", relay.deletedIDs)
+	}
+}
+
+func TestRelayOfflineToPrimary_ReusesExistingTaskNotFoundInFirst3PagesReturnsErrorAndCleansEmptyFolder(t *testing.T) {
+	const hash = "4444555566667777888899990000111122223333"
+	var pagesQueried []int
+	primary := &fakeRelayPrimary{configured: true}
+	relay := &fakeRelayWorker{
+		configured: true,
+		createErr:  ErrOfflineTaskAlreadyExists,
+		listOfflineTasksFn: func(_ context.Context, page int) ([]OfflineTask, error) {
+			pagesQueried = append(pagesQueried, page)
+			return []OfflineTask{
+				{InfoHash: fmt.Sprintf("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa000%d", page), Name: fmt.Sprintf("Other_%d.mkv", page), Status: 2},
+			}, nil
+		},
+	}
+
+	start := time.Now()
+	res, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:    primary,
+		RelayClient:      relay,
+		MagnetURL:        "magnet:?xt=urn:btih:" + hash,
+		PrimaryTargetCID: "9932",
+		PollTimeout:      5 * time.Second,
+		SettleDelay:      -1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "not found in first 3 pages") {
+		t.Fatalf("expected clear not-found error, got res=%+v err=%v", res, err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("lookup should fail fast after 3 pages without waiting full PollTimeout")
+	}
+	if len(pagesQueried) != 3 || pagesQueried[0] != 1 || pagesQueried[1] != 2 || pagesQueried[2] != 3 {
+		t.Fatalf("pagesQueried = %v, want [1 2 3]", pagesQueried)
+	}
+	if relay.waitCalls != 0 {
+		t.Fatalf("WaitOfflineTask should not be called when existing task is missing from first 3 pages")
+	}
+	if len(relay.deletedIDs) != 1 || relay.deletedIDs[0] != "9002" {
+		t.Fatalf("expected newly created empty folder 9002 to be cleaned up, got %v", relay.deletedIDs)
+	}
+}
+
+func TestRelayOfflineToPrimary_ReusesExistingTaskListAPIErrorCleansEmptyFolderNoSecretLeak(t *testing.T) {
+	const relayCookie = "UID=555555_A1_1; CID=relaysecretcid; SEID=relaysecretseid"
+	const hash = "5555666677778888999900001111222233334444"
+	magnet := "magnet:?xt=urn:btih:" + hash
+
+	var deletedPID, deletedFID string
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch {
+		case r.URL.Path == "/files" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": true,
+				"data":  []map[string]any{{"cid": "9001", "pid": "0", "n": "临时离线中转"}},
+			})
+		case r.URL.Path == "/files/add":
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "cid": "9002"})
+		case r.URL.Path == "/" && r.URL.Query().Get("ac") == "space":
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "sign": "s", "time": "1"})
+		case r.URL.Path == "/web/lixian/" && r.URL.Query().Get("ac") == "add_task_url":
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": false, "errcode": 10008, "error_msg": "任务已存在"})
+		case r.URL.Path == "/web/lixian/" && r.URL.Query().Get("ac") == "task_lists":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("upstream error cookie=" + relayCookie))
+		case r.URL.Path == "/rb/delete":
+			deletedPID = r.Form.Get("pid")
+			deletedFID = r.Form.Get("fid[0]")
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer relaySrv.Close()
+
+	relayClient, err := NewClientWithOptions(Options{
+		Cookie:         relayCookie,
+		BaseURL:        relaySrv.URL,
+		OfflineBaseURL: relaySrv.URL,
+		Throttle:       fastTestThrottle(),
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+	primary := &fakeRelayPrimary{configured: true}
+
+	_, err = RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:    primary,
+		RelayClient:      relayClient,
+		MagnetURL:        magnet,
+		PrimaryTargetCID: "9933",
+		PollTimeout:      5 * time.Second,
+		SettleDelay:      -1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "list existing offline tasks") {
+		t.Fatalf("expected list existing offline tasks error, got %v", err)
+	}
+	if deletedPID != "9001" || deletedFID != "9002" {
+		t.Fatalf("expected newly created empty folder 9002 under 9001 cleaned up, got pid=%q fid=%q", deletedPID, deletedFID)
+	}
+	for _, secret := range []string{relayCookie, "relaysecretcid", "relaysecretseid"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("error leaked relay cookie secret %q: %v", secret, err)
+		}
+	}
+}
+
+func TestRelayOfflineToPrimary_ReusesExistingInProgressTaskOnPage2WaitsAndTransfers(t *testing.T) {
+	const hash = "6666777788889999000011112222333344445555"
+	var received atomic.Bool
+	var pagesQueried []int
+	relay := &fakeRelayWorker{
+		configured:    true,
+		createErr:     ErrOfflineTaskAlreadyExists,
+		waitCompleted: true,
+		waitTask: &OfflineTask{
+			InfoHash:    hash,
+			Status:      2,
+			PercentDone: 100,
+			Name:        "Synthetic.InProgress.mkv",
+			TargetCID:   "9058",
+			FileID:      "fid-ip-58",
+		},
+		listOfflineTasksFn: func(_ context.Context, page int) ([]OfflineTask, error) {
+			pagesQueried = append(pagesQueried, page)
+			if page == 1 {
+				return []OfflineTask{{InfoHash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Name: "Other.mkv", Status: 2}}, nil
+			}
+			if page == 2 {
+				return []OfflineTask{{InfoHash: strings.ToUpper(hash), Name: "Synthetic.InProgress.mkv", Status: 1, PercentDone: 55, TargetCID: "9058"}}, nil
+			}
+			return nil, nil
+		},
+		foldersFn: func(cid string) ([]Folder, error) {
+			switch cid {
+			case "0":
+				return []Folder{{CID: "9001", ParentCID: "0", Name: "临时离线中转"}}, nil
+			case "9001":
+				return []Folder{{CID: "9058", ParentCID: "9001", Name: "orphan_ip_58"}}, nil
+			default:
+				return nil, nil
+			}
+		},
+		filesFn: func(cid string, _ int) ([]FileEntry, error) {
+			if cid == "9058" {
+				return []FileEntry{{FileID: "fid-ip-58", CID: "9058", Name: "Synthetic.InProgress.mkv"}}, nil
+			}
+			return nil, nil
+		},
+	}
+	primary := &fakeRelayPrimary{
+		configured: true,
+		listFn: func(_ context.Context, cid string, _ int) ([]FileEntry, error) {
+			if !received.Load() {
+				return nil, nil
+			}
+			return []FileEntry{{FileID: "prim-ip-58", CID: cid, Name: "Synthetic.InProgress.mkv"}}, nil
+		},
+	}
+	wrappedPrimary := &relayVerifyTrackingPrimary{
+		fakeRelayPrimary: primary,
+		onTransfer:       func() { received.Store(true) },
+	}
+
+	res, err := RelayOfflineToPrimary(context.Background(), RelayOfflineRequest{
+		PrimaryClient:         wrappedPrimary,
+		RelayClient:           relay,
+		MagnetURL:             "magnet:?xt=urn:btih:" + hash,
+		PrimaryTargetCID:      "9934",
+		PollTimeout:           2 * time.Second,
+		SettleDelay:           -1,
+		ShareSettleDelay:      -1,
+		ReceiveVerifyInterval: time.Millisecond,
+		ReceiveVerifyTimeout:  200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected page-2 in-progress task to wait and transfer, got %v", err)
+	}
+	if !res.OK || !res.Relayed || res.Pending {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if len(pagesQueried) != 2 || pagesQueried[0] != 1 || pagesQueried[1] != 2 {
+		t.Fatalf("pagesQueried = %v, want [1 2]", pagesQueried)
+	}
+	if relay.waitCalls != 1 {
+		t.Fatalf("expected WaitOfflineTask called once after finding in-progress task, got %d", relay.waitCalls)
+	}
+	if len(relay.sharedFileIDs) != 1 || relay.sharedFileIDs[0] != "fid-ip-58" {
+		t.Fatalf("sharedFileIDs = %v, want [fid-ip-58]", relay.sharedFileIDs)
+	}
+	if len(relay.deletedIDs) != 2 || relay.deletedIDs[0] != "9002" || relay.deletedIDs[1] != "9058" {
+		t.Fatalf("expected [9002 9058] deleted (new empty folder then exclusive temp subfolder), got %v", relay.deletedIDs)
 	}
 }
