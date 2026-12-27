@@ -932,9 +932,18 @@ func TestCreateOfflineTask_ErrOfflineTaskAlreadyExistsSentinelAndErrno10008(t *t
 			body: `{"state":false,"error_msg":"task already added"}`,
 		},
 		{
+			name: "non_zero_errno_with_errcode_10008",
+			body: `{"state":false,"errno":1,"errcode":10008,"error_msg":""}`,
+		},
+		{
 			name:       "http_400_already_exists_redacts_cookie",
 			statusCode: http.StatusBadRequest,
 			body:       `{"state":false,"error":"offline task already exists cookie=` + testCookie + `"}`,
+		},
+		{
+			name:       "http_400_json_errcode_10008_without_message",
+			statusCode: http.StatusBadRequest,
+			body:       `{"state":false,"errcode":"10008","error_msg":"","debug":"cookie=` + testCookie + `"}`,
 		},
 	}
 

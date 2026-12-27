@@ -329,11 +329,11 @@ func (c *HTTPClient) waitOfflineTaskWithInterval(ctx context.Context, infoHashOr
 				}
 				cp := t
 				lastMatched = &cp
-				if t.Status == 2 || t.PercentDone >= 100 {
-					return &cp, true, nil
-				}
 				if t.Status == -1 {
 					return &cp, false, fmt.Errorf("cloud115: relay offline task failed (status=-1, name=%s)", t.Name)
+				}
+				if t.Status == 2 || t.PercentDone >= 100 {
+					return &cp, true, nil
 				}
 				matched = true
 				break
@@ -917,7 +917,7 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		if lErr != nil {
 			return nil, lErr
 		}
-		shareIDs, expectedNames = collectRelayShareTargets(entries)
+		shareIDs, expectedNames = collectRelayShareTargets(entries, taskFolderCID)
 		if len(shareIDs) == 0 {
 			shareIDs = []string{taskFolderCID}
 			if taskFolderName != "" {
@@ -958,6 +958,7 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 		// this task's matched entries (zero unrelated sibling files/subdirectories).
 		ownsTaskFolder = false
 		taskFolderCID = ""
+		canFallbackToExistingFileID := existingFileID != "" && existingFileID != "0" && existingFileID != existingTargetCID && existingFileID != tempRootCID
 
 		if isTempRootChild {
 			entries, lErr := listOwnedTaskFolderEntries(existingTargetCID)
@@ -966,21 +967,29 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 			}
 			hasIdentity := (existingFileID != "" && existingFileID != "0") || existingName != ""
 			if hasIdentity {
-				matchedIDs, matchedNames := matchExistingRelayEntries(entries, existingFileID, existingName)
+				matchedIDs, matchedNames := matchExistingRelayEntries(entries, existingTargetCID, existingFileID, existingName)
 				if len(matchedIDs) == 0 {
-					// Never share or delete unrelated files in existingTargetCID when target files are missing.
-					return nil, errors.New("cloud115 relay: existing offline task completed but files not found on relay account")
-				}
-				shareIDs = matchedIDs
-				expectedNames = matchedNames
-				if len(matchedIDs) == len(entries) && len(entries) < relayExistingListLimit {
-					// Exclusive per-task temp folder under tempRootCID with zero unrelated siblings.
-					taskFolderCID = existingTargetCID
-					ownsTaskFolder = true
+					if len(entries) >= relayExistingListLimit && canFallbackToExistingFileID {
+						shareIDs = []string{existingFileID}
+						if existingName != "" {
+							expectedNames = []string{existingName}
+						}
+					} else {
+						// Never share or delete unrelated files in existingTargetCID when target files are missing.
+						return nil, errors.New("cloud115 relay: existing offline task completed but files not found on relay account")
+					}
+				} else {
+					shareIDs = matchedIDs
+					expectedNames = matchedNames
+					if len(matchedIDs) == len(entries) && len(entries) < relayExistingListLimit {
+						// Exclusive per-task temp folder under tempRootCID with zero unrelated siblings.
+						taskFolderCID = existingTargetCID
+						ownsTaskFolder = true
+					}
 				}
 			} else {
 				// Without FileID or Name we cannot prove no unrelated siblings exist; share without deleting folder.
-				shareIDs, expectedNames = collectRelayShareTargets(entries)
+				shareIDs, expectedNames = collectRelayShareTargets(entries, existingTargetCID)
 				if len(shareIDs) == 0 {
 					return nil, errors.New("cloud115 relay: existing offline task completed but files not found on relay account")
 				}
@@ -994,13 +1003,14 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 				if entries, lErr := req.RelayClient.ListFiles(ctx, existingTargetCID, relayExistingListLimit); lErr == nil {
 					listedTarget = true
 					listTruncated = len(entries) >= relayExistingListLimit
-					shareIDs, expectedNames = matchExistingRelayEntries(entries, existingFileID, existingName)
+					shareIDs, expectedNames = matchExistingRelayEntries(entries, existingTargetCID, existingFileID, existingName)
 				}
 			}
 			// Use task.FileID directly when TargetCID was not listed (empty/"0"/ListFiles error)
-			// or listing was truncated at the page limit. When a complete listing of TargetCID
-			// succeeded and did not contain task.FileID or task.Name, treat the file as missing.
-			if len(shareIDs) == 0 && existingFileID != "" && existingFileID != "0" && (!listedTarget || listTruncated) {
+			// or listing was truncated at the page limit. Never fall back to existingTargetCID
+			// or tempRootCID. When a complete listing of TargetCID succeeded and did not contain
+			// task.FileID or task.Name, treat the file as missing.
+			if len(shareIDs) == 0 && canFallbackToExistingFileID && (!listedTarget || listTruncated) {
 				shareIDs = []string{existingFileID}
 				if existingName != "" {
 					expectedNames = []string{existingName}
@@ -1163,21 +1173,22 @@ func RelayOfflineToPrimary(ctx context.Context, req RelayOfflineRequest) (*Offli
 	}, nil
 }
 
-func relayEntryOwnID(entry FileEntry) string {
-	if fid := strings.TrimSpace(entry.FileID); fid != "" && fid != "0" {
+func relayEntryOwnID(entry FileEntry, parentCID string) string {
+	parent := strings.TrimSpace(parentCID)
+	if fid := strings.TrimSpace(entry.FileID); fid != "" && fid != "0" && fid != parent {
 		return fid
 	}
-	if cid := strings.TrimSpace(entry.CID); cid != "" && cid != "0" {
+	if cid := strings.TrimSpace(entry.CID); cid != "" && cid != "0" && cid != parent {
 		return cid
 	}
 	return ""
 }
 
-func collectRelayShareTargets(entries []FileEntry) ([]string, []string) {
+func collectRelayShareTargets(entries []FileEntry, parentCID string) ([]string, []string) {
 	shareIDs := make([]string, 0, len(entries))
 	expectedNames := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if id := relayEntryOwnID(entry); id != "" {
+		if id := relayEntryOwnID(entry, parentCID); id != "" {
 			shareIDs = append(shareIDs, id)
 			if n := strings.TrimSpace(entry.Name); n != "" {
 				expectedNames = append(expectedNames, n)
@@ -1187,10 +1198,10 @@ func collectRelayShareTargets(entries []FileEntry) ([]string, []string) {
 	return shareIDs, expectedNames
 }
 
-func matchExistingRelayEntries(entries []FileEntry, existingFileID, existingName string) ([]string, []string) {
+func matchExistingRelayEntries(entries []FileEntry, parentCID, existingFileID, existingName string) ([]string, []string) {
 	if existingFileID != "" && existingFileID != "0" {
 		for _, entry := range entries {
-			if id := relayEntryOwnID(entry); id == existingFileID {
+			if id := relayEntryOwnID(entry, parentCID); id == existingFileID {
 				var names []string
 				if n := strings.TrimSpace(entry.Name); n != "" {
 					names = []string{n}
@@ -1206,7 +1217,7 @@ func matchExistingRelayEntries(entries []FileEntry, existingFileID, existingName
 			if !strings.EqualFold(name, existingName) {
 				continue
 			}
-			if id := relayEntryOwnID(entry); id != "" {
+			if id := relayEntryOwnID(entry, parentCID); id != "" {
 				shareIDs = append(shareIDs, id)
 				expectedNames = append(expectedNames, name)
 			}

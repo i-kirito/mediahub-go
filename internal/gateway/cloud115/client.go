@@ -949,7 +949,7 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 	if err != nil {
 		var api *APIError
 		if errors.As(err, &api) {
-			if isOfflineTaskAlreadyExists(api.ErrNo, api.Message) {
+			if isOfflineTaskAlreadyExists(api.ErrNo, api.Message) || apiErrorMessageHasOfflineAlreadyExistsCode(api.Message) {
 				return nil, fmt.Errorf("%w: %w", ErrOfflineTaskAlreadyExists, err)
 			}
 			switch api.StatusCode {
@@ -972,13 +972,15 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 	if err := json.Unmarshal(addBody, &added); err != nil {
 		return nil, c.sanitizeError(fmt.Errorf("cloud115: decode offline add response: %w", err))
 	}
+	addRawErrNo := int(rawJSONInt64(added.ErrNo))
+	addRawErrno := int(rawJSONInt64(added.Errno))
 	addErrCode := int(rawJSONInt64(added.ErrCode))
-	addErrNo := firstNonZero(int(rawJSONInt64(added.ErrNo)), int(rawJSONInt64(added.Errno)), addErrCode)
+	addErrNo := firstNonZero(addRawErrNo, addRawErrno, addErrCode)
 	msg := firstNonEmpty(added.ErrorMsg, added.Error, added.Message)
 	if addErrCode != 0 && msg != "" {
 		msg = fmt.Sprintf("[%d] %s", addErrCode, msg)
 	}
-	if isOfflineTaskAlreadyExists(addErrNo, msg) {
+	if hasOfflineTaskAlreadyExistsCode(addRawErrNo, addRawErrno, addErrCode) || existingOfflineTask(msg) {
 		// An existing task might be ours. Keep the caller's reservation.
 		return nil, ErrOfflineTaskAlreadyExists
 	}
@@ -1009,6 +1011,35 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 }
 
 const errnoOfflineTaskAlreadyExists = 10008
+
+func hasOfflineTaskAlreadyExistsCode(errNos ...int) bool {
+	for _, code := range errNos {
+		if code == errnoOfflineTaskAlreadyExists {
+			return true
+		}
+	}
+	return false
+}
+
+func apiErrorMessageHasOfflineAlreadyExistsCode(message string) bool {
+	trimmed := strings.TrimSpace(message)
+	if !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	var payload struct {
+		ErrNo   json.RawMessage `json:"errNo"`
+		Errno   json.RawMessage `json:"errno"`
+		ErrCode json.RawMessage `json:"errcode"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+		return false
+	}
+	return hasOfflineTaskAlreadyExistsCode(
+		int(rawJSONInt64(payload.ErrNo)),
+		int(rawJSONInt64(payload.Errno)),
+		int(rawJSONInt64(payload.ErrCode)),
+	)
+}
 
 func isOfflineTaskAlreadyExists(errno int, message string) bool {
 	if errno == errnoOfflineTaskAlreadyExists {
