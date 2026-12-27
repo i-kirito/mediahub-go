@@ -776,3 +776,299 @@ func TestOngoingFollowDedupePartialAiyingLiveTGAndHDHiveSubtractedTargets(t *tes
 		t.Fatalf("HDHive target_episodes = %v, want [24] (E23 subtracted via normalized autofill:hdhive mark)", hdhiveTargetEps)
 	}
 }
+
+func TestOngoingFollowHDHiveRejectsAmbiguousPartialAndDowngradePacks(t *testing.T) {
+	s, _, now := newFBZSyncFixture(t)
+	ctx := context.Background()
+
+	present22 := make([]int, 22)
+	heights22 := make(map[int]int, 22)
+	for i := range present22 {
+		present22[i] = i + 1
+		heights22[i+1] = 2160
+	}
+	aired24 := make([]int, 24)
+	for i := range aired24 {
+		aired24[i] = i + 1
+	}
+	s.AttachOngoingFollow(
+		&stubOngoingTV{progress: map[int64]*TVSeasonProgress{
+			279405: {SeriesStatus: "Returning Series", SeasonNumber: 1, TotalEpisodes: 30, AiredEpisodes: aired24, HasFutureEpisodes: true},
+		}},
+		&stubOngoingEpisodesWithHeights{
+			present: map[int64][]int{279405: present22},
+			heights: map[int64]map[int]int{279405: heights22},
+		},
+	)
+
+	var hdhiveItems []map[string]any
+	var transferredSlugs []string
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "hdhive_only" },
+		HDHive: func(_ context.Context, _ resources.Query) ([]map[string]any, error) {
+			return hdhiveItems, nil
+		},
+	}, nil)
+	s.AttachAutoDispatcher(AutoDispatchDeps{
+		TransferHDHive: func(_ context.Context, row map[string]any, _ string, _ bool) (map[string]any, error) {
+			transferredSlugs = append(transferredSlugs, anyToString(row["slug"]))
+			return map[string]any{"transferred": true, "matched_episodes": []int{23, 24}}, nil
+		},
+	})
+
+	nowStr := formatSQLiteTime(*now)
+	s.store.writeMu.Lock()
+	_, err := s.store.writer.ExecContext(ctx, `
+		INSERT INTO media_requests (tmdb_id, media_type, title, year, status, season, request_type, created_at, updated_at)
+		VALUES (279405, 'tv', '心诉', '2026', 8, 1, 'new', ?, ?)`, nowStr, nowStr)
+	s.store.writeMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Ambiguous partial pack, unmarked pack, and 1080p full-pack downgrade MUST all be blocked before TransferHDHive.
+	hdhiveItems = []map[string]any{
+		{"slug": "hd-ambig-partial", "title": "[连载分集] · 心诉 S01 2026 1080p", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+		{"slug": "hd-unmarked", "title": "心诉 S01 2026 1080p", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+		{"slug": "hd-downgrade-1080", "title": "心诉 全24集 1080p", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+	}
+	s.patrolFollowingRequests(ctx)
+	if len(transferredSlugs) != 0 {
+		t.Fatalf("ambiguous/unmarked/downgrade HDHive packs must be blocked before transfer, got %v", transferredSlugs)
+	}
+
+	// 2. 2160p updated-to-24 pack passes both coverage and downgrade gates.
+	hdhiveItems = []map[string]any{
+		{"slug": "hd-4k-24", "title": "心诉 更新至24集 2160p", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+	}
+	*now = now.Add(5 * time.Hour)
+	s.patrolFollowingRequests(ctx)
+	if !slices.Equal(transferredSlugs, []string{"hd-4k-24"}) {
+		t.Fatalf("expected 2160p updated-to-24 transferred, got %v", transferredSlugs)
+	}
+
+	// 3. Targeted 1080p E23-24 (zero overlap with 4K E01-E22) also passes!
+	hdhiveItems = []map[string]any{
+		{"slug": "hd-targeted-1080", "title": "心诉 第23-24集 1080p", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+	}
+	*now = now.Add(7 * time.Hour)
+	s.patrolFollowingRequests(ctx)
+	if !slices.Equal(transferredSlugs, []string{"hd-4k-24", "hd-targeted-1080"}) {
+		t.Fatalf("expected targeted 1080p E23-24 accepted, got %v", transferredSlugs)
+	}
+}
+
+func TestOngoingFollowEndedSeriesKeepsFollowingWhenMissingOrFutureEpisodes(t *testing.T) {
+	s, _, now := newFBZSyncFixture(t)
+	ctx := context.Background()
+
+	ep1to23 := make([]int, 23)
+	for i := range ep1to23 {
+		ep1to23[i] = i + 1
+	}
+	ep1to24 := append(slices.Clone(ep1to23), 24)
+	ep1to16 := make([]int, 16)
+	for i := range ep1to16 {
+		ep1to16[i] = i + 1
+	}
+
+	tvStub := &stubOngoingTV{progress: map[int64]*TVSeasonProgress{
+		// Case A: Ended series with undated E24 included in AiredEpisodes -> missing [24] -> must STAY Following.
+		301001: {
+			SeriesStatus:      "Ended",
+			SeasonNumber:      1,
+			TotalEpisodes:     24,
+			AiredEpisodes:     ep1to24,
+			HasFutureEpisodes: false,
+			IsEnded:           true,
+		},
+		// Case B: Ended series with HasFutureEpisodes=true and no missingAired -> must STAY Following.
+		301002: {
+			SeriesStatus:      "Ended",
+			SeasonNumber:      1,
+			TotalEpisodes:     24,
+			AiredEpisodes:     ep1to23,
+			HasFutureEpisodes: true,
+			IsEnded:           true,
+		},
+		// Case C: Canceled series with planned=24 but only 16 aired & all 16 present, HasFutureEpisodes=false -> MUST close to Completed.
+		301003: {
+			SeriesStatus:      "Canceled",
+			SeasonNumber:      1,
+			TotalEpisodes:     24,
+			AiredEpisodes:     ep1to16,
+			HasFutureEpisodes: false,
+			IsEnded:           true,
+		},
+	}}
+	epStub := &stubOngoingEpisodes{present: map[int64][]int{
+		301001: ep1to23,
+		301002: ep1to23,
+		301003: ep1to16,
+	}}
+	s.AttachOngoingFollow(tvStub, epStub)
+	s.AttachAutoDispatcher(AutoDispatchDeps{})
+
+	nowStr := formatSQLiteTime(*now)
+	s.store.writeMu.Lock()
+	_, err := s.store.writer.ExecContext(ctx, `
+		INSERT INTO media_requests (tmdb_id, media_type, title, year, status, season, request_type, created_at, updated_at) VALUES
+		(301001, 'tv', '完结缺无日期集', '2025', 8, 1, 'new', ?, ?),
+		(301002, 'tv', '完结含未播集', '2025', 8, 1, 'new', ?, ?),
+		(301003, 'tv', '被砍短季', '2025', 8, 1, 'new', ?, ?)`,
+		nowStr, nowStr, nowStr, nowStr, nowStr, nowStr)
+	s.store.writeMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if checked := s.patrolFollowingRequests(ctx); checked != 3 {
+		t.Fatalf("patrolFollowingRequests checked=%d, want 3", checked)
+	}
+
+	reqA, _ := s.findRequestByTMDBSeason(ctx, 301001, 1)
+	if reqA == nil || reqA.Status != RequestStatusFollowing {
+		t.Fatalf("ended series missing undated E24 must stay RequestStatusFollowing (8), got %+v", reqA)
+	}
+	reqB, _ := s.findRequestByTMDBSeason(ctx, 301002, 1)
+	if reqB == nil || reqB.Status != RequestStatusFollowing {
+		t.Fatalf("ended series with HasFutureEpisodes=true must stay RequestStatusFollowing (8), got %+v", reqB)
+	}
+	reqC, _ := s.findRequestByTMDBSeason(ctx, 301003, 1)
+	if reqC == nil || reqC.Status != RequestStatusCompleted {
+		t.Fatalf("canceled series with all 16 aired episodes present must close to RequestStatusCompleted (2), got %+v", reqC)
+	}
+}
+
+func TestOngoingFollowTGCrossTableAltSlugDedupeAndUpdate(t *testing.T) {
+	s, _, now := newFBZSyncFixture(t)
+	ctx := context.Background()
+
+	s.store.writeMu.Lock()
+	_, err := s.store.writer.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS gap_transfer_marks (
+			resource_key TEXT PRIMARY KEY,
+			resource_title TEXT NOT NULL DEFAULT '',
+			series_id TEXT NOT NULL DEFAULT '',
+			series_name TEXT NOT NULL DEFAULT '',
+			season_number INTEGER NOT NULL DEFAULT 0,
+			episode_numbers_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT '',
+			response_json TEXT NOT NULL DEFAULT '{}',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`)
+	s.store.writeMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	present22 := make([]int, 22)
+	for i := range present22 {
+		present22[i] = i + 1
+	}
+	aired24 := make([]int, 24)
+	for i := range aired24 {
+		aired24[i] = i + 1
+	}
+	s.AttachOngoingFollow(
+		&stubOngoingTV{progress: map[int64]*TVSeasonProgress{
+			279405: {SeriesStatus: "Returning Series", SeasonNumber: 1, TotalEpisodes: 30, AiredEpisodes: aired24, HasFutureEpisodes: true},
+		}},
+		&stubOngoingEpisodes{present: map[int64][]int{279405: present22}},
+	)
+
+	tgCalls := 0
+	var lastCapturedOpts FollowDispatchOptions
+	shareAvailableEps := []int{23}
+	s.AttachAutoDispatcher(AutoDispatchDeps{
+		SearchAndTransferTGFollow: func(_ context.Context, _ int64, _, _ string, _ int, opts FollowDispatchOptions, _ bool) (*AutoDispatchCloudHit, error) {
+			lastCapturedOpts = opts
+			altKey := "tg:115:/s/swcross1"
+			if _, skip := opts.SkipSlugs[altKey]; skip {
+				return nil, nil
+			}
+			rem := subtractEpisodeSet(shareAvailableEps, opts.SkipSlugEpisodes[altKey])
+			if len(rem) == 0 {
+				return nil, nil
+			}
+			tgCalls++
+			// Patrol 1 comes from tg_channel_monitor_state (mon-key-1), patrol 3 from studio_tg_items (studio-key-2), both sharing AltSlug.
+			slug := "tg:mon-key-1"
+			if tgCalls > 1 {
+				slug = "tg:studio-key-2"
+			}
+			return &AutoDispatchCloudHit{
+				Provider:        resources.TGMonitor,
+				Slug:            slug,
+				AltSlug:         altKey,
+				Title:           "心诉 活分享 2160p",
+				MatchedEpisodes: rem,
+			}, nil
+		},
+	})
+
+	nowStr := formatSQLiteTime(*now)
+	s.store.writeMu.Lock()
+	_, err = s.store.writer.ExecContext(ctx, `
+		INSERT INTO media_requests (tmdb_id, media_type, title, year, status, season, request_type, created_at, updated_at)
+		VALUES (279405, 'tv', '心诉', '2026', 8, 1, 'new', ?, ?)`, nowStr, nowStr)
+	s.store.writeMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Patrol 1: dispatches E23 via mon-key-1 + alt_slug tg:115:/s/swcross1.
+	s.patrolFollowingRequests(ctx)
+	if tgCalls != 1 {
+		t.Fatalf("patrol 1 tgCalls = %d, want 1", tgCalls)
+	}
+	var altMarkRaw string
+	if err := s.store.reader.QueryRowContext(ctx, `SELECT episode_numbers_json FROM gap_transfer_marks WHERE resource_key = 'tg:115:/s/swcross1'`).Scan(&altMarkRaw); err != nil || altMarkRaw != "[23]" {
+		t.Fatalf("expected alt_slug mark [23], got %q err=%v", altMarkRaw, err)
+	}
+	var evDetRaw string
+	if err := s.store.reader.QueryRowContext(ctx, `
+		SELECT details FROM media_request_events
+		WHERE tmdb_id = 279405 AND season = 1 AND event_type = 'follow_dispatched'
+		ORDER BY id DESC LIMIT 1`).Scan(&evDetRaw); err != nil {
+		t.Fatal(err)
+	}
+	var evDet map[string]any
+	if err := json.Unmarshal([]byte(evDetRaw), &evDet); err != nil || evDet["alt_slug"] != "tg:115:/s/swcross1" {
+		t.Fatalf("expected event details alt_slug=tg:115:/s/swcross1, got %+v err=%v", evDet, err)
+	}
+
+	// Verify event-only alt_slug recovery (even without gap_transfer_marks row).
+	s.store.writeMu.Lock()
+	_, _ = s.store.writer.ExecContext(ctx, `DELETE FROM gap_transfer_marks WHERE resource_key = 'tg:115:/s/swcross1'`)
+	s.store.writeMu.Unlock()
+	skipSlugs, skipSlugEps := s.loadFollowSkipSlugs(ctx, 279405, 1, "tg:mon-key-1", "E23", "E23,E24")
+	if _, perm := skipSlugs["tg:115:/s/swcross1"]; perm {
+		t.Fatalf("mutable tg alt_slug must not be permanently blacklisted in skipSlugs: %+v", skipSlugs)
+	}
+	if _, ok := skipSlugEps["tg:115:/s/swcross1"][23]; !ok {
+		t.Fatalf("expected event alt_slug episode 23 in skipSlugEps, got %+v", skipSlugEps)
+	}
+
+	// Restore mark for patrol 2 & 3 atomic merge check.
+	s.recordFollowTransferMark(ctx, "tg:115:/s/swcross1", "心诉 活分享 2160p", MediaRequest{TMDBID: 279405, Title: "心诉"}, 1, []int{23})
+
+	// Patrol 2 (after 6h cooldown, share still only has E23): MUST NOT re-dispatch across tables!
+	*now = now.Add(7 * time.Hour)
+	s.patrolFollowingRequests(ctx)
+	if tgCalls != 1 {
+		t.Fatalf("patrol 2 must not re-dispatch already-sent E23 across tables, got tgCalls=%d opts=%+v", tgCalls, lastCapturedOpts)
+	}
+
+	// Patrol 3: live share updates to [23, 24] -> dispatches E24 only and merges [23,24] in gap_transfer_marks!
+	shareAvailableEps = []int{23, 24}
+	*now = now.Add(5 * time.Hour)
+	s.patrolFollowingRequests(ctx)
+	if tgCalls != 2 {
+		t.Fatalf("patrol 3 must dispatch newly added E24, got tgCalls=%d", tgCalls)
+	}
+	if err := s.store.reader.QueryRowContext(ctx, `SELECT episode_numbers_json FROM gap_transfer_marks WHERE resource_key = 'tg:115:/s/swcross1'`).Scan(&altMarkRaw); err != nil || altMarkRaw != "[23,24]" {
+		t.Fatalf("expected merged alt_slug mark [23,24], got %q err=%v", altMarkRaw, err)
+	}
+}

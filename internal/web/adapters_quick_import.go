@@ -214,6 +214,10 @@ func (a *TMDBSeasonCounterAdapter) TVSeasonProgress(ctx context.Context, tmdbID 
 				continue
 			}
 			airDate := strings.TrimSpace(ep.AirDate)
+			if airDate == "" && out.IsEnded {
+				aired = append(aired, ep.EpisodeNumber)
+				continue
+			}
 			if !community.EpisodeAirDateEligible(airDate, now, loc) {
 				out.HasFutureEpisodes = true
 				continue

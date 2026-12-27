@@ -290,12 +290,12 @@ func (s *Service) evaluateOngoingTVSeason(ctx context.Context, tmdbID int64, sea
 	missingAired = slices.Compact(missingAired)
 
 	seasonFull := prog.TotalEpisodes > 0 && len(presentSet) >= prog.TotalEpisodes && !prog.HasFutureEpisodes
-	endedComplete := prog.IsEnded && len(missingAired) == 0 && (prog.TotalEpisodes == 0 || len(presentSet) >= prog.TotalEpisodes)
+	endedComplete := prog.IsEnded && !prog.HasFutureEpisodes && len(missingAired) == 0 && (prog.TotalEpisodes == 0 || len(presentSet) >= prog.TotalEpisodes)
 	ongoing := false
 	if !seasonFull && !endedComplete {
 		if !prog.IsEnded && (prog.HasFutureEpisodes || (prog.TotalEpisodes > 0 && len(presentSet) < prog.TotalEpisodes) || len(missingAired) > 0) {
 			ongoing = true
-		} else if prog.IsEnded && len(missingAired) > 0 {
+		} else if prog.IsEnded && (len(missingAired) > 0 || prog.HasFutureEpisodes) {
 			ongoing = true
 		}
 	}
@@ -942,8 +942,13 @@ func (s *Service) loadFollowSkipSlugs(ctx context.Context, tmdbID int64, season 
 				}
 				sl := strings.TrimSpace(anyToString(det["slug"]))
 				altSl := strings.TrimSpace(anyToString(det["alt_slug"]))
-				if strings.HasPrefix(altSl, "hhkan:") {
-					addSkip(altSl)
+				eps := parseEventDetailsEpisodes(det["episodes"])
+				if altSl != "" && altSl != "hhkan:0:0" {
+					if strings.HasPrefix(altSl, "hhkan:") {
+						addSkip(altSl)
+					} else if len(eps) > 0 {
+						addSkipEps(altSl, eps)
+					}
 				}
 				if sl == "" || sl == "hhkan:0:0" {
 					continue
@@ -952,7 +957,7 @@ func (s *Service) loadFollowSkipSlugs(ctx context.Context, tmdbID int64, season 
 					addSkip(sl)
 					continue
 				}
-				if eps := parseEventDetailsEpisodes(det["episodes"]); len(eps) > 0 {
+				if len(eps) > 0 {
 					addSkipEps(sl, eps)
 				}
 			}
@@ -967,9 +972,13 @@ func (s *Service) recordFollowTransferMark(ctx context.Context, resourceKey, tit
 	if s == nil || !s.store.hasSQL() || key == "" || key == "hhkan:0:0" {
 		return
 	}
-	merged := compactPositiveFollowEpisodes(episodes)
+	newEps := compactPositiveFollowEpisodes(episodes)
+	nowStr := formatSQLiteTime(s.nowFn())
+	s.store.writeMu.Lock()
+	defer s.store.writeMu.Unlock()
+	merged := newEps
 	var prevRaw string
-	if err := s.store.reader.QueryRowContext(ctx, `
+	if err := s.store.writer.QueryRowContext(ctx, `
 		SELECT COALESCE(episode_numbers_json, '[]')
 		FROM gap_transfer_marks
 		WHERE resource_key = ? AND LOWER(COALESCE(status, '')) != 'failed'`, key).Scan(&prevRaw); err == nil && prevRaw != "" {
@@ -982,8 +991,6 @@ func (s *Service) recordFollowTransferMark(ctx context.Context, resourceKey, tit
 	if len(merged) == 0 {
 		epsJSON = []byte("[]")
 	}
-	nowStr := formatSQLiteTime(s.nowFn())
-	s.store.writeMu.Lock()
 	_, _ = s.store.writer.ExecContext(ctx, `
 		INSERT INTO gap_transfer_marks (
 			resource_key, resource_title, series_id, series_name, season_number,
@@ -996,7 +1003,6 @@ func (s *Service) recordFollowTransferMark(ctx context.Context, resourceKey, tit
 		key, firstNonEmptyStr(title, req.Title), "ongoing-follow:"+strconv.FormatInt(req.TMDBID, 10),
 		req.Title, season, string(epsJSON), nowStr, nowStr,
 	)
-	s.store.writeMu.Unlock()
 }
 
 func extractReceiptMatchedEpisodes(receipt map[string]any, missingAired []int) []int {
@@ -1119,19 +1125,20 @@ func (s *Service) dispatchFollowingMissingEpisodes(ctx context.Context, req Medi
 					}
 				} else {
 					// For HDHive, subtract episodes already dispatched for this share slug and
-					// skip candidates whose explicit episode coverage proves no remaining target episode.
+					// enforce strict episode-coverage and resolution-downgrade gates before
+					// unlocking/transferring to reject ambiguous packs and downgrades.
 					if candSlug != "" {
 						targetEps = subtractEpisodeSet(missingAired, skipSlugEps[candSlug])
 						if len(targetEps) == 0 {
 							continue
 						}
 					}
-					if len(candCov.Episodes) > 0 {
-						preMatched = candCov.MatchedEpisodes(targetEps)
-						if len(preMatched) == 0 {
-							continue
-						}
-					} else if candCov.HasOtherSeasonOnly {
+					var ok bool
+					preMatched, ok = candCov.EvaluateFollowCoverage(targetEps, presentCount, seriesEnded)
+					if !ok {
+						continue
+					}
+					if resources.WouldDowngradePresentEpisodes(candCov, resources.ParseResolutionHeight(candText), ev.Present, ev.PresentHeights) {
 						continue
 					}
 				}
@@ -1260,8 +1267,15 @@ func (s *Service) dispatchFollowingMissingEpisodes(ctx context.Context, req Medi
 				}
 			}
 			if len(coveredEps) > 0 {
+				alt := strings.TrimSpace(hit.AltSlug)
+				if alt == slug {
+					alt = ""
+				}
 				if slug != "" {
 					s.recordFollowTransferMark(ctx, slug, hit.Title, req, searchSeason, coveredEps)
+				}
+				if alt != "" {
+					s.recordFollowTransferMark(ctx, alt, hit.Title, req, searchSeason, coveredEps)
 				}
 				coveredSummary := formatEpisodeListCompact(coveredEps)
 				msg := fmt.Sprintf("自动追更已通过 TG 频道转存新集（S%02d %s），等待入库", searchSeason, coveredSummary)
@@ -1271,6 +1285,7 @@ func (s *Service) dispatchFollowingMissingEpisodes(ctx context.Context, req Medi
 				return followDispatchResult{
 					Provider:        resources.TGMonitor,
 					Slug:            slug,
+					AltSlug:         alt,
 					MatchedEpisodes: coveredEps,
 					Message:         msg,
 					Dispatched:      true,

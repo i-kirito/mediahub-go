@@ -901,3 +901,197 @@ func TestSearchAndTransferTGFollowFallbackAndSeasonNormalization(t *testing.T) {
 		t.Fatalf("expected selective transfer of f23,f24 (requires season normalized to 1), got %v", fake115.transferredIDs)
 	}
 }
+
+func TestTMDBSeasonCounterAdapterUndatedEpisodesEndedVsOngoing(t *testing.T) {
+	cst := time.FixedZone("Asia/Shanghai", 8*3600)
+	now := time.Date(2026, 12, 28, 21, 0, 0, 0, cst)
+	eps := []tmdb.Episode{
+		{EpisodeNumber: 1, AirDate: "2025-01-01"},
+		{EpisodeNumber: 2, AirDate: "2025-01-02"},
+		{EpisodeNumber: 3, AirDate: "2025-01-03"},
+		{EpisodeNumber: 4, AirDate: ""},
+	}
+
+	// 1. Ended series: undated episode 4 stays in AiredEpisodes and HasFutureEpisodes=false.
+	endedStub := &stubTMDBProgressClient{
+		tv: &tmdb.TVDetail{
+			ID:      500001,
+			Name:    "完结剧",
+			Status:  "Ended",
+			Seasons: []tmdb.SeasonSummary{{SeasonNumber: 1, EpisodeCount: 4}},
+		},
+		season: &tmdb.TVSeasonDetail{SeasonNumber: 1, Episodes: eps},
+	}
+	endedAdapter := NewTMDBSeasonCounterAdapter(endedStub)
+	endedAdapter.nowFn = func() time.Time { return now }
+	endedAdapter.loc = cst
+
+	pEnded, err := endedAdapter.TVSeasonProgress(context.Background(), 500001, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pEnded.IsEnded || pEnded.HasFutureEpisodes || !slices.Equal(pEnded.AiredEpisodes, []int{1, 2, 3, 4}) {
+		t.Fatalf("ended series undated episode mismatch: %+v", pEnded)
+	}
+
+	// 2. Ongoing series: undated episode 4 still sets HasFutureEpisodes=true and is excluded from AiredEpisodes.
+	ongoingStub := &stubTMDBProgressClient{
+		tv: &tmdb.TVDetail{
+			ID:      500002,
+			Name:    "连载剧",
+			Status:  "Returning Series",
+			Seasons: []tmdb.SeasonSummary{{SeasonNumber: 1, EpisodeCount: 4}},
+		},
+		season: &tmdb.TVSeasonDetail{SeasonNumber: 1, Episodes: eps},
+	}
+	ongoingAdapter := NewTMDBSeasonCounterAdapter(ongoingStub)
+	ongoingAdapter.nowFn = func() time.Time { return now }
+	ongoingAdapter.loc = cst
+
+	pOngoing, err := ongoingAdapter.TVSeasonProgress(context.Background(), 500002, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pOngoing.IsEnded || !pOngoing.HasFutureEpisodes || !slices.Equal(pOngoing.AiredEpisodes, []int{1, 2, 3}) {
+		t.Fatalf("ongoing series undated episode mismatch: %+v", pOngoing)
+	}
+}
+
+func TestSelectHHKanFollowCandidatesNoCardEpisodesFallback(t *testing.T) {
+	probed := []map[string]any{
+		{
+			"i":        0,
+			"vodId":    "vod-279405",
+			"title":    "心诉",
+			"year":     "2026",
+			"type":     "国产剧",
+			"episodes": "更新至24集",
+			"has_bt":   true,
+			"bt_items": []plugins.HHKanBTItem{
+				{J: 0, MagnetID: "m-generic-full", Name: "[全集] · 心诉.Sentencing.S01.2026.2160p"},
+			},
+		},
+	}
+	present22 := make([]int, 22)
+	for i := range present22 {
+		present22[i] = i + 1
+	}
+
+	// 1. Ongoing (SeriesEnded=false) with present episodes -> MUST reject generic [全集] despite card saying 更新至24集!
+	candsOngoing := selectHHKanFollowCandidates(probed, normalizeBaseTitleKey("心诉"), "2026", 1, nil, community.FollowDispatchOptions{
+		TargetEpisodes:  []int{23, 24},
+		PresentEpisodes: present22,
+		SeriesEnded:     false,
+	})
+	if len(candsOngoing) != 0 {
+		t.Fatalf("generic [全集] torrent must NOT inherit card 更新至24集 when ongoing with present episodes, got %+v", candsOngoing)
+	}
+
+	// 2. SeriesEnded=true -> allowed.
+	candsEnded := selectHHKanFollowCandidates(probed, normalizeBaseTitleKey("心诉"), "2026", 1, nil, community.FollowDispatchOptions{
+		TargetEpisodes:  []int{23, 24},
+		PresentEpisodes: present22,
+		SeriesEnded:     true,
+	})
+	if len(candsEnded) != 1 || candsEnded[0].bt.MagnetID != "m-generic-full" {
+		t.Fatalf("generic [全集] torrent should be accepted when SeriesEnded=true, got %+v", candsEnded)
+	}
+
+	// 3. PresentEpisodes empty -> allowed.
+	candsEmpty := selectHHKanFollowCandidates(probed, normalizeBaseTitleKey("心诉"), "2026", 1, nil, community.FollowDispatchOptions{
+		TargetEpisodes:  []int{23, 24},
+		PresentEpisodes: nil,
+		SeriesEnded:     false,
+	})
+	if len(candsEmpty) != 1 || candsEmpty[0].bt.MagnetID != "m-generic-full" {
+		t.Fatalf("generic [全集] torrent should be accepted when PresentEpisodes is empty, got %+v", candsEmpty)
+	}
+}
+
+func TestSearchAndTransferTGCrossTableAltSlugDedupe(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`
+		CREATE TABLE tg_channel_monitor_state (
+			dedupe_key TEXT PRIMARY KEY,
+			channel TEXT NOT NULL,
+			message_id INTEGER NOT NULL DEFAULT 0,
+			title TEXT NOT NULL DEFAULT '',
+			tmdb_id TEXT NOT NULL DEFAULT '',
+			season INTEGER NOT NULL DEFAULT 0,
+			episode INTEGER NOT NULL DEFAULT 0,
+			share_url TEXT NOT NULL DEFAULT '',
+			match_kind TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE studio_tg_items (
+			id TEXT PRIMARY KEY,
+			channel TEXT NOT NULL,
+			share_key TEXT,
+			payload TEXT NOT NULL,
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO tg_channel_monitor_state (dedupe_key, channel, title, tmdb_id, season, episode, share_url, match_kind, updated_at) VALUES
+		('mon-key-1', 'ch1', '心诉 更新至23集 2160p', '279405', 1, 0, 'https://115.com/s/swsame99?password=aaaa', 'request', '2026-12-28 20:05:00');
+		INSERT INTO studio_tg_items (id, channel, share_key, payload, created_at, updated_at) VALUES
+		('st-same', 'ch2', 'studio-key-2', '{"title":"心诉 更新至23集 2160p","share_url":"https://115cdn.com/s/swsame99?password=aaaa","access_code":"aaaa","media":{"media_type":"tv","tmdb_id":279405,"title":"心诉","year":"2026"}}', '2026-12-28 20:06:00', '2026-12-28 20:06:00');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake115 := &fakeTG115SelectorClient{
+		snaps: map[string]*cloud115.ShareSnapResult{
+			"swsame99": {
+				Count: 2,
+				Items: []cloud115.ShareSnapItem{
+					{Name: "心诉.S01E23.2160p.mkv", FileID: "f23"},
+					{Name: "心诉.S01E24.2160p.mkv", FileID: "f24"},
+				},
+			},
+		},
+	}
+	pluginsSvc := plugins.NewService(plugins.WithCloud115Client(fake115))
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "cid-root"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. First transfer populates AltSlug = "tg:115:/s/swsame99".
+	opts := community.FollowDispatchOptions{
+		TargetEpisodes:  []int{23, 24},
+		PresentEpisodes: []int{1, 2},
+	}
+	hit, err := searchAndTransferTG(ctx, db, pluginsSvc, 279405, "tv", "心诉", "2026", 1, &opts, false)
+	if err != nil || hit == nil {
+		t.Fatalf("expected first TG hit, got hit=%+v err=%v", hit, err)
+	}
+	if hit.AltSlug != "tg:115:/s/swsame99" {
+		t.Fatalf("hit.AltSlug = %q, want tg:115:/s/swsame99 (slug=%q)", hit.AltSlug, hit.Slug)
+	}
+
+	// 2. Feeding AltSlug into SkipSlugEpisodes suppresses BOTH tg_channel_monitor_state (115.com) and studio_tg_items (115cdn.com)!
+	opts.SkipSlugEpisodes = map[string]map[int]struct{}{
+		hit.AltSlug: {23: {}},
+	}
+	if cands := selectTGFollowCandidates(ctx, db, 279405, "心诉", "2026", 1, opts); len(cands) != 0 {
+		t.Fatalf("expected 0 candidates across both TG tables after E23 dispatched via AltSlug, got %+v", cands)
+	}
+
+	// 3. When studio_tg_items share updates to 更新至24集, E24 becomes eligible without re-dispatching E23!
+	_, err = db.Exec(`UPDATE studio_tg_items SET payload = '{"title":"心诉 更新至24集 2160p","share_url":"https://115cdn.com/s/swsame99?password=aaaa","access_code":"aaaa","media":{"media_type":"tv","tmdb_id":279405,"title":"心诉","year":"2026"}}' WHERE id = 'st-same'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cands2 := selectTGFollowCandidates(ctx, db, 279405, "心诉", "2026", 1, opts)
+	if len(cands2) != 1 || !slices.Equal(cands2[0].matchedEpisodes, []int{24}) {
+		t.Fatalf("expected updated live share to dispatch only [24], got %+v", cands2)
+	}
+}

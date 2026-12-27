@@ -202,22 +202,11 @@ type hhkanFollowCandidate struct {
 	overlapCount int
 }
 
-// effectiveHHKanCoverage determines episode coverage for an HHKan torrent row.
-// Explicit torrent bounds or partial indicators ([连载分集]) on btName always take
-// precedence so VOD card status text (e.g. "更新至24集") can never rescue an old
-// partial torrent like "[连载分集] · 心诉[第 01-04 集]...".
-func effectiveHHKanCoverage(btName, cardEpisodes string, season int) resources.EpisodeCoverage {
-	btCov := resources.ParseEpisodeCoverage(btName, season)
-	if len(btCov.Episodes) > 0 || btCov.IsPartialIndicator || btCov.HasOtherSeasonOnly {
-		return btCov
-	}
-	if btCov.IsFullSeason && strings.TrimSpace(cardEpisodes) != "" {
-		cardCov := resources.ParseEpisodeCoverage(cardEpisodes, season)
-		if len(cardCov.Episodes) > 0 {
-			return cardCov
-		}
-	}
-	return btCov
+// effectiveHHKanCoverage determines episode coverage for an HHKan torrent row
+// strictly from the torrent's own title (btName), never inferring episode ranges
+// from VOD card status text (e.g. "更新至24集").
+func effectiveHHKanCoverage(btName string, season int) resources.EpisodeCoverage {
+	return resources.ParseEpisodeCoverage(btName, season)
 }
 
 func selectHHKanFollowCandidates(probed []map[string]any, wantNorm, year string, season int, blocked []string, opts community.FollowDispatchOptions) []hhkanFollowCandidate {
@@ -233,7 +222,6 @@ func selectHHKanFollowCandidates(probed []map[string]any, wantNorm, year string,
 		rowTitle, _ := row["title"].(string)
 		rowYear, _ := row["year"].(string)
 		rowType, _ := row["type"].(string)
-		rowEpisodes, _ := row["episodes"].(string)
 		if !hhkanTypeMatches("tv", rowType) {
 			continue
 		}
@@ -264,7 +252,7 @@ func selectHHKanFollowCandidates(probed []map[string]any, wantNorm, year string,
 			} else if season > 1 && !(cardKnown && cardSeason == season) {
 				continue
 			}
-			effCov := effectiveHHKanCoverage(bt.Name, rowEpisodes, season)
+			effCov := effectiveHHKanCoverage(bt.Name, season)
 			matched, ok := effCov.EvaluateFollowCoverage(opts.TargetEpisodes, presentCount, opts.SeriesEnded)
 			if !ok {
 				continue
@@ -630,10 +618,19 @@ func searchAndTransferTG(ctx context.Context, dbReader *sql.DB, pluginsSvc *plug
 			if m, ok := tr["matched_episodes"].([]int); ok && len(m) > 0 {
 				matched = m
 			}
-			slugKey := firstNonEmptyWeb(cand.key, shareDedupeKey("115", cand.shareURL))
+			urlKey := shareDedupeKey("115", cand.shareURL)
+			slugKey := firstNonEmptyWeb(cand.key, urlKey)
+			slug := "tg:" + slugKey
+			altSlug := ""
+			if urlKey != "" {
+				if uSlug := "tg:" + urlKey; uSlug != slug {
+					altSlug = uSlug
+				}
+			}
 			return &community.AutoDispatchCloudHit{
 				Provider:        "tg_monitor",
-				Slug:            "tg:" + slugKey,
+				Slug:            slug,
+				AltSlug:         altSlug,
 				Title:           firstNonEmptyWeb(cand.title, title),
 				TargetCID:       targetCID,
 				Category:        cat,
