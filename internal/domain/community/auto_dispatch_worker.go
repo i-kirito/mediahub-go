@@ -50,6 +50,7 @@ type FollowDispatchOptions struct {
 	PresentEpisodeHeights map[int]int
 	SeriesEnded           bool
 	SkipSlugs             map[string]struct{}
+	SkipSlugEpisodes      map[string]map[int]struct{}
 }
 
 // AutoDispatchDeps injects the external capabilities consumed by the unified

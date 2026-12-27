@@ -23,9 +23,12 @@ import (
 var (
 	// Strictly stop query matching at ASCII URL-safe query characters so adjacent
 	// Chinese punctuation (e.g. "，" / "（提取码）") is never swallowed into passcode.
-	tg115URLRe      = regexp.MustCompile(`https?://(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[A-Za-z0-9_=&%-]+)?`)
-	tgSeasonRe      = regexp.MustCompile(`(?i)(?:S0?(\d{1,2})|第\s*(\d{1,2})\s*季)`)
-	titleSuffixRe   = regexp.MustCompile(`(?i)(?:[\(\[（【]\s*(?:19|20)\d{2}\s*[\)\]）】]|\s+(?:19|20)\d{2}$|\s*(?:S0?\d{1,2}|第\s*\d{1,2}\s*季)\s*$)`)
+	tg115URLRe        = regexp.MustCompile(`https?://(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[A-Za-z0-9_=&%-]+)?`)
+	tgSeasonSRe       = regexp.MustCompile(`(?i)s0?(\d{1,2})`)
+	tgSeasonWordRe    = regexp.MustCompile(`(?i)season[ ._-]*0?(\d{1,2})`)
+	tgSeasonCNDigitRe = regexp.MustCompile(`第\s*0?(\d{1,2})\s*季`)
+	tgSeasonCNWordRe  = regexp.MustCompile(`第\s*([一二三四五六七八九十]{1,3})\s*季`)
+	titleSuffixRe     = regexp.MustCompile(`(?i)(?:[\(\[（【]\s*(?:19|20)\d{2}\s*[\)\]）】]|\s+(?:19|20)\d{2}$|\s*(?:S0?\d{1,2}|第\s*\d{1,2}\s*季)\s*$)`)
 	singleEpRe      = regexp.MustCompile(`(?i)(?:S\d{1,2}E\d{1,3}|\bEP?\d{1,3}\b|第\s*\d{1,3}\s*集)`)
 	packRangeHintRe = regexp.MustCompile(`(?i)(?:全\s*\d*\s*集|全集|合集|complete|pack|E\d{1,3}\s*[-~～]\s*E?\d{1,3}|第\s*\d+\s*[-~～]\s*\d+\s*集)`)
 )
@@ -240,6 +243,10 @@ func selectHHKanFollowCandidates(probed []map[string]any, wantNorm, year string,
 		if year != "" && rowYear != "" && year != rowYear {
 			continue
 		}
+		cardSeason, cardKnown := extractSeasonFromText(rowTitle)
+		if cardKnown && cardSeason != season {
+			continue
+		}
 		btItems, _ := row["bt_items"].([]plugins.HHKanBTItem)
 		if len(btItems) == 0 {
 			continue
@@ -250,9 +257,11 @@ func selectHHKanFollowCandidates(probed []map[string]any, wantNorm, year string,
 			if containsBlockedKeyword(bt.Name, blocked) {
 				continue
 			}
-			if sNum, known := extractSeasonFromText(bt.Name); known && sNum != season {
-				continue
-			} else if !known && season > 1 {
+			if sNum, known := extractSeasonFromText(bt.Name); known {
+				if sNum != season {
+					continue
+				}
+			} else if season > 1 && !(cardKnown && cardSeason == season) {
 				continue
 			}
 			effCov := effectiveHHKanCoverage(bt.Name, rowEpisodes, season)
@@ -345,16 +354,29 @@ func searchAndOfflineHHKan(ctx context.Context, pluginsSvc *plugins.Service, med
 			}
 			matched := cand.matched
 			if magName, _ := magRes["name"].(string); strings.TrimSpace(magName) != "" {
+				if containsBlockedKeyword(magName, blocked) {
+					continue
+				}
 				detailCov := resources.ParseEpisodeCoverage(magName, season)
+				if detailCov.HasOtherSeasonOnly {
+					continue
+				}
+				effCov := cand.cov
 				if len(detailCov.Episodes) > 0 {
 					detailMatched := detailCov.MatchedEpisodes(followOpts.TargetEpisodes)
 					if len(detailMatched) == 0 {
 						continue
 					}
 					matched = detailMatched
+					effCov = detailCov
+				} else if detailCov.IsPartialIndicator && len(cand.cov.Episodes) == 0 {
+					continue
 				}
-				if detailHeight := resources.ParseResolutionHeight(magName); detailHeight > 0 &&
-					resources.WouldDowngradePresentEpisodes(cand.cov, detailHeight, followOpts.PresentEpisodes, followOpts.PresentEpisodeHeights) {
+				effHeight := resources.ParseResolutionHeight(magName)
+				if effHeight == 0 {
+					effHeight = cand.candHeight
+				}
+				if resources.WouldDowngradePresentEpisodes(effCov, effHeight, followOpts.PresentEpisodes, followOpts.PresentEpisodeHeights) {
 					continue
 				}
 			}
@@ -561,18 +583,69 @@ type tgCloudCandidate struct {
 	matchedEpisodes []int
 	candHeight      int
 	overlapCount    int
+	exactTMDB       bool
 }
 
 func searchAndTransferTG(ctx context.Context, dbReader *sql.DB, pluginsSvc *plugins.Service, tmdbID int64, mediaType, title, year string, season int, followOpts *community.FollowDispatchOptions, dryRun bool) (*community.AutoDispatchCloudHit, error) {
 	if dbReader == nil || pluginsSvc == nil {
 		return nil, nil
 	}
-	var cand *tgCloudCandidate
 	if followOpts != nil {
-		cand = findTGFollowCandidate(ctx, dbReader, tmdbID, title, year, season, *followOpts)
-	} else {
-		cand = findTGCloudCandidate(ctx, dbReader, tmdbID, mediaType, title, year, season)
+		if season <= 0 {
+			season = 1
+		}
+		candidates := selectTGFollowCandidates(ctx, dbReader, tmdbID, title, year, season, *followOpts)
+		var lastErr error
+		for _, cand := range candidates {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			dr := dryRun
+			trReq := plugins.Cloud115TransferRequest{
+				ShareURL:       cand.shareURL,
+				Passcode:       cand.passcode,
+				MediaType:      mediaType,
+				TMDBID:         tmdbID,
+				Title:          title,
+				Year:           year,
+				TargetSeason:   season,
+				TargetEpisodes: slices.Clone(cand.matchedEpisodes),
+				DryRun:         &dr,
+			}
+			tr, err := pluginsSvc.TransferCloud115Link(ctx, trReq)
+			if err != nil {
+				lastErr = err
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				continue
+			}
+			if !dryRun && tr["transferred"] != true {
+				lastErr = fmt.Errorf("TG 115 分享未确认转存")
+				continue
+			}
+			cat := plugins.Cloud115CategoryLeaf(mediaType)
+			targetCID, _ := tr["target_cid"].(string)
+			matched := cand.matchedEpisodes
+			if m, ok := tr["matched_episodes"].([]int); ok && len(m) > 0 {
+				matched = m
+			}
+			slugKey := firstNonEmptyWeb(cand.key, shareDedupeKey("115", cand.shareURL))
+			return &community.AutoDispatchCloudHit{
+				Provider:        "tg_monitor",
+				Slug:            "tg:" + slugKey,
+				Title:           firstNonEmptyWeb(cand.title, title),
+				TargetCID:       targetCID,
+				Category:        cat,
+				Score:           85,
+				MatchedEpisodes: matched,
+				Detail:          fmt.Sprintf("TG 频道（%s）115 分享已转存%s，等待媒体入库", firstNonEmptyWeb(cand.channel, "监控"), categoryParen(cat)),
+			}, nil
+		}
+		return nil, lastErr
 	}
+
+	cand := findTGCloudCandidate(ctx, dbReader, tmdbID, mediaType, title, year, season)
 	if cand == nil {
 		return nil, nil
 	}
@@ -586,10 +659,6 @@ func searchAndTransferTG(ctx context.Context, dbReader *sql.DB, pluginsSvc *plug
 		Year:      year,
 		DryRun:    &dr,
 	}
-	if followOpts != nil {
-		trReq.TargetSeason = season
-		trReq.TargetEpisodes = slices.Clone(cand.matchedEpisodes)
-	}
 	tr, err := pluginsSvc.TransferCloud115Link(ctx, trReq)
 	if err != nil {
 		return nil, err
@@ -599,24 +668,27 @@ func searchAndTransferTG(ctx context.Context, dbReader *sql.DB, pluginsSvc *plug
 	}
 	cat := plugins.Cloud115CategoryLeaf(mediaType)
 	targetCID, _ := tr["target_cid"].(string)
-	matched := cand.matchedEpisodes
-	if m, ok := tr["matched_episodes"].([]int); ok && len(m) > 0 {
-		matched = m
-	}
 	slugKey := firstNonEmptyWeb(cand.key, shareDedupeKey("115", cand.shareURL))
 	return &community.AutoDispatchCloudHit{
-		Provider:        "tg_monitor",
-		Slug:            "tg:" + slugKey,
-		Title:           firstNonEmptyWeb(cand.title, title),
-		TargetCID:       targetCID,
-		Category:        cat,
-		Score:           85,
-		MatchedEpisodes: matched,
-		Detail:          fmt.Sprintf("TG 频道（%s）115 分享已转存%s，等待媒体入库", firstNonEmptyWeb(cand.channel, "监控"), categoryParen(cat)),
+		Provider:  "tg_monitor",
+		Slug:      "tg:" + slugKey,
+		Title:     firstNonEmptyWeb(cand.title, title),
+		TargetCID: targetCID,
+		Category:  cat,
+		Score:     85,
+		Detail:    fmt.Sprintf("TG 频道（%s）115 分享已转存%s，等待媒体入库", firstNonEmptyWeb(cand.channel, "监控"), categoryParen(cat)),
 	}, nil
 }
 
 func findTGFollowCandidate(ctx context.Context, dbReader *sql.DB, tmdbID int64, title, year string, season int, opts community.FollowDispatchOptions) *tgCloudCandidate {
+	cands := selectTGFollowCandidates(ctx, dbReader, tmdbID, title, year, season, opts)
+	if len(cands) == 0 {
+		return nil
+	}
+	return cands[0]
+}
+
+func selectTGFollowCandidates(ctx context.Context, dbReader *sql.DB, tmdbID int64, title, year string, season int, opts community.FollowDispatchOptions) []*tgCloudCandidate {
 	wantNorm := normalizeBaseTitleKey(title)
 	tmdbStr := strconv.FormatInt(tmdbID, 10)
 	if season <= 0 {
@@ -624,33 +696,49 @@ func findTGFollowCandidate(ctx context.Context, dbReader *sql.DB, tmdbID int64, 
 	}
 	presentCount := len(opts.PresentEpisodes)
 
-	var bestExact *tgCloudCandidate
-	var bestFallback *tgCloudCandidate
+	candidates := make([]*tgCloudCandidate, 0, 8)
 	consider := func(exact bool, cand *tgCloudCandidate) {
-		target := &bestFallback
-		if exact {
-			target = &bestExact
-		}
-		if *target == nil ||
-			len(cand.matchedEpisodes) > len((*target).matchedEpisodes) ||
-			(len(cand.matchedEpisodes) == len((*target).matchedEpisodes) && cand.candHeight > (*target).candHeight) ||
-			(len(cand.matchedEpisodes) == len((*target).matchedEpisodes) && cand.candHeight == (*target).candHeight && cand.overlapCount < (*target).overlapCount) {
-			*target = cand
-		}
+		cand.exactTMDB = exact
+		candidates = append(candidates, cand)
 	}
 
 	skipCandidate := func(key, u115 string) bool {
 		if len(opts.SkipSlugs) == 0 {
 			return false
 		}
-		slugKey := firstNonEmptyWeb(key, shareDedupeKey("115", u115))
+		urlKey := shareDedupeKey("115", u115)
+		slugKey := firstNonEmptyWeb(key, urlKey)
 		if _, skip := opts.SkipSlugs["tg:"+slugKey]; skip {
 			return true
 		}
-		if _, skip := opts.SkipSlugs["tg:"+shareDedupeKey("115", u115)]; skip {
+		if _, skip := opts.SkipSlugs["tg:"+urlKey]; skip {
 			return true
 		}
 		return false
+	}
+
+	filterRemainingEpisodes := func(key, u115 string, matched []int) []int {
+		if len(matched) == 0 || len(opts.SkipSlugEpisodes) == 0 {
+			return matched
+		}
+		urlKey := shareDedupeKey("115", u115)
+		slugKey := firstNonEmptyWeb(key, urlKey)
+		skipBySlug := opts.SkipSlugEpisodes["tg:"+slugKey]
+		skipByURL := opts.SkipSlugEpisodes["tg:"+urlKey]
+		if len(skipBySlug) == 0 && len(skipByURL) == 0 {
+			return matched
+		}
+		out := make([]int, 0, len(matched))
+		for _, ep := range matched {
+			if _, ok := skipBySlug[ep]; ok {
+				continue
+			}
+			if _, ok := skipByURL[ep]; ok {
+				continue
+			}
+			out = append(out, ep)
+		}
+		return out
 	}
 
 	// 1. Check tg_channel_monitor_state (allowing single-episode AND covered packs).
@@ -686,6 +774,10 @@ func findTGFollowCandidate(ctx context.Context, dbReader *sql.DB, tmdbID int64, 
 			}
 			matched, ok := cov.EvaluateFollowCoverage(opts.TargetEpisodes, presentCount, opts.SeriesEnded)
 			if !ok {
+				continue
+			}
+			matched = filterRemainingEpisodes(key, u115, matched)
+			if len(matched) == 0 {
 				continue
 			}
 			candHeight := resources.ParseResolutionHeight(rTitle)
@@ -764,6 +856,10 @@ func findTGFollowCandidate(ctx context.Context, dbReader *sql.DB, tmdbID int64, 
 			if !ok {
 				continue
 			}
+			matched = filterRemainingEpisodes(shareKey, u115, matched)
+			if len(matched) == 0 {
+				continue
+			}
 			candHeight := resources.ParseResolutionHeight(pTitle + " " + nestedStr(p, "parsed", "quality") + " " + strVal(p["remark"]))
 			if resources.WouldDowngradePresentEpisodes(cov, candHeight, opts.PresentEpisodes, opts.PresentEpisodeHeights) {
 				continue
@@ -807,17 +903,44 @@ func findTGFollowCandidate(ctx context.Context, dbReader *sql.DB, tmdbID int64, 
 			WHERE payload != '' AND payload LIKE ?
 			ORDER BY updated_at DESC, created_at DESC LIMIT 100`, []any{"%" + tmdbStr + "%"}, true)
 	}
-	if bestExact == nil {
-		scanStudioFollow(`
-			SELECT channel, COALESCE(share_key, id, ''), payload
-			FROM studio_tg_items
-			WHERE payload != ''
-			ORDER BY updated_at DESC, created_at DESC LIMIT 500`, nil, false)
+	scanStudioFollow(`
+		SELECT channel, COALESCE(share_key, id, ''), payload
+		FROM studio_tg_items
+		WHERE payload != ''
+		ORDER BY updated_at DESC, created_at DESC LIMIT 500`, nil, false)
+
+	slices.SortStableFunc(candidates, func(a, b *tgCloudCandidate) int {
+		if a.exactTMDB != b.exactTMDB {
+			if a.exactTMDB {
+				return -1
+			}
+			return 1
+		}
+		if len(a.matchedEpisodes) != len(b.matchedEpisodes) {
+			return len(b.matchedEpisodes) - len(a.matchedEpisodes)
+		}
+		if a.candHeight != b.candHeight {
+			return b.candHeight - a.candHeight
+		}
+		if a.overlapCount != b.overlapCount {
+			return a.overlapCount - b.overlapCount
+		}
+		return 0
+	})
+
+	deduped := make([]*tgCloudCandidate, 0, len(candidates))
+	seen := make(map[string]struct{}, len(candidates))
+	for _, cand := range candidates {
+		shareKey := firstNonEmptyWeb(shareDedupeKey("115", cand.shareURL), cand.key)
+		if shareKey != "" {
+			if _, exists := seen[shareKey]; exists {
+				continue
+			}
+			seen[shareKey] = struct{}{}
+		}
+		deduped = append(deduped, cand)
 	}
-	if bestExact != nil {
-		return bestExact
-	}
-	return bestFallback
+	return deduped
 }
 
 func findTGCloudCandidate(ctx context.Context, dbReader *sql.DB, tmdbID int64, mediaType, title, year string, season int) *tgCloudCandidate {
@@ -1018,17 +1141,58 @@ func titlesMatchAuto(want, got string) bool {
 	return want != "" && got != "" && want == got
 }
 
+func isASCIIAlphaNumWeb(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func parseChineseSeasonNumWeb(value string) int {
+	for i, name := range []string{
+		"一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+		"十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+	} {
+		if value == name {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 func extractSeasonFromText(s string) (int, bool) {
-	m := tgSeasonRe.FindStringSubmatch(s)
-	if len(m) < 3 {
-		return 0, false
+	for _, loc := range tgSeasonSRe.FindAllStringSubmatchIndex(s, -1) {
+		if loc[0] > 0 && isASCIIAlphaNumWeb(s[loc[0]-1]) {
+			continue
+		}
+		if loc[1] < len(s) && isASCIIAlphaNumWeb(s[loc[1]]) {
+			if !((s[loc[1]] == 'E' || s[loc[1]] == 'e') && loc[1]+1 < len(s) && s[loc[1]+1] >= '0' && s[loc[1]+1] <= '9') {
+				continue
+			}
+		}
+		if n, err := strconv.Atoi(s[loc[2]:loc[3]]); err == nil && n > 0 {
+			return n, true
+		}
 	}
-	raw := firstNonEmptyWeb(m[1], m[2])
-	n, err := strconv.Atoi(raw)
-	if err != nil || n <= 0 {
-		return 0, false
+	for _, loc := range tgSeasonWordRe.FindAllStringSubmatchIndex(s, -1) {
+		if loc[0] > 0 && isASCIIAlphaNumWeb(s[loc[0]-1]) {
+			continue
+		}
+		if loc[1] < len(s) && isASCIIAlphaNumWeb(s[loc[1]]) {
+			continue
+		}
+		if n, err := strconv.Atoi(s[loc[2]:loc[3]]); err == nil && n > 0 {
+			return n, true
+		}
 	}
-	return n, true
+	if m := tgSeasonCNDigitRe.FindStringSubmatch(s); len(m) >= 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			return n, true
+		}
+	}
+	if m := tgSeasonCNWordRe.FindStringSubmatch(s); len(m) >= 2 {
+		if n := parseChineseSeasonNumWeb(m[1]); n > 0 {
+			return n, true
+		}
+	}
+	return 0, false
 }
 
 func categoryParen(cat string) string {

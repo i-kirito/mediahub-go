@@ -221,3 +221,53 @@ func TestFBZRequestMissingSeasonsRespectsEpisodeTargets(t *testing.T) {
 		t.Fatalf("episodeTargets S01E01-04 missing=%v err=%v, want []", missing, err)
 	}
 }
+
+func TestPresentSeasonEpisodeHeights(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch q.Get("IncludeItemTypes") {
+		case "Series":
+			_, _ = w.Write([]byte(`{"Items":[
+				{"Id":"tv-wrong","Type":"Series","ProviderIds":{"Tmdb":"999999"}},
+				{"Id":"tv-279405","Type":"Series","ProviderIds":{"Tmdb":"279405"}}
+			]}`))
+		case "Episode":
+			if !strings.Contains(q.Get("Fields"), "MediaStreams") || !strings.Contains(q.Get("Fields"), "MediaSources") || !strings.Contains(q.Get("Fields"), "Path") {
+				t.Errorf("expected MediaStreams,MediaSources,Path fields, got %q", q.Get("Fields"))
+			}
+			_, _ = w.Write([]byte(`{"Items":[
+				{"Id":"e1-stream","Type":"Episode","SeriesId":"tv-279405","ParentIndexNumber":1,"IndexNumber":1,"MediaStreams":[{"Type":"Audio","Height":0},{"Type":"Video","Width":3840,"Height":2160}]},
+				{"Id":"e2-sources","Type":"Episode","SeriesId":"tv-279405","ParentIndexNumber":1,"IndexNumber":2,"MediaSources":[
+					{"MediaStreams":[{"Type":"Video","Width":1920,"Height":1080}]},
+					{"MediaStreams":[{"Type":"Video","Width":3840,"Height":2160}]}
+				]},
+				{"Id":"e3-path-4k","Type":"Episode","SeriesId":"tv-279405","ParentIndexNumber":1,"IndexNumber":3,"Path":"/strm/Show (2026) 4K/S01E03.strm"},
+				{"Id":"e4-path-1080","Type":"Episode","SeriesId":"tv-279405","ParentIndexNumber":1,"IndexNumber":4,"Path":"/strm/sw34k9abc/Show.S01E04.1080p.strm"},
+				{"Id":"e5-path-false-4k","Type":"Episode","SeriesId":"tv-279405","ParentIndexNumber":1,"IndexNumber":5,"Path":"/strm/sw34k9abc/S01E05.strm"},
+				{"Id":"e6-virtual","Type":"Episode","SeriesId":"tv-279405","ParentIndexNumber":1,"IndexNumber":6,"LocationType":"Virtual","Path":"/strm/Show.4K/S01E06.strm"},
+				{"Id":"e7-missing","Type":"Episode","SeriesId":"tv-279405","ParentIndexNumber":1,"IndexNumber":7,"IsMissing":true,"Path":"/strm/Show.4K/S01E07.strm"},
+				{"Id":"e8-s2","Type":"Episode","SeriesId":"tv-279405","ParentIndexNumber":2,"IndexNumber":8,"Path":"/strm/Show.4K/S02E08.strm"},
+				{"Id":"e9-wrong-series","Type":"Episode","SeriesId":"tv-wrong","ParentIndexNumber":1,"IndexNumber":9,"Path":"/strm/Show.4K/S01E09.strm"}
+			]}`))
+		default:
+			t.Errorf("unexpected query: %s", r.URL)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL+"/emby", "token", time.Second)
+	heights, err := c.PresentSeasonEpisodeHeights(context.Background(), 279405, 1)
+	if err != nil {
+		t.Fatalf("PresentSeasonEpisodeHeights error: %v", err)
+	}
+	want := map[int]int{
+		1: 2160, // MediaStreams
+		2: 2160, // MediaSources multi-version max
+		3: 2160, // Path bounded 4K
+		4: 1080, // Path bounded 1080p while ignoring non-boundary sw34k9abc
+		5: 0,    // Path non-boundary sw34k9abc must NOT misclassify as 2160
+	}
+	if !reflect.DeepEqual(heights, want) {
+		t.Fatalf("heights = %v, want %v", heights, want)
+	}
+}

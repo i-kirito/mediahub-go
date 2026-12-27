@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/plugins"
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/tmdb"
 )
 
@@ -516,5 +519,385 @@ func TestSearchAndOfflineHHKanFollowEndToEnd(t *testing.T) {
 	}
 	if len(fake115.offlineURLs) != 1 {
 		t.Fatalf("duplicate slug must not submit second offline task, got %v", fake115.offlineURLs)
+	}
+}
+
+func TestExtractSeasonFromTextBoundaryAndFormats(t *testing.T) {
+	tests := []struct {
+		text   string
+		wantS  int
+		wantOK bool
+	}{
+		{"心诉.2026.1080p.DTS5.1.Atmos7.1.DDPlus5.1.FPS60", 0, false},
+		{"心诉 DTS7.1 Atmos5.1 第23-24集 2160p", 0, false},
+		{"Sentencing.S01E23.2026.2160p.DTS5.1", 1, true},
+		{"Sentencing.S02e01.2026.1080p", 2, true},
+		{"Sentencing.S02.2026.EP23-24.2160p", 2, true},
+		{"Sentencing Season 2 EP23-24 2160p", 2, true},
+		{"Sentencing.Season.03.Complete.2160p", 3, true},
+		{"心诉 第2季 更新至24集", 2, true},
+		{"心诉 第二季 全24集", 2, true},
+		{"心诉 第十二季 第01集", 12, true},
+	}
+	for _, tc := range tests {
+		gotS, gotOK := extractSeasonFromText(tc.text)
+		if gotS != tc.wantS || gotOK != tc.wantOK {
+			t.Errorf("extractSeasonFromText(%q) = (%d, %v), want (%d, %v)", tc.text, gotS, gotOK, tc.wantS, tc.wantOK)
+		}
+	}
+}
+
+func TestSelectHHKanFollowCandidatesCardSeasonIsolation(t *testing.T) {
+	probed := []map[string]any{
+		{
+			"i":        0,
+			"vodId":    "vod-s2",
+			"title":    "心诉 第2季",
+			"year":     "2026",
+			"type":     "国产剧",
+			"episodes": "更新至24集",
+			"has_bt":   true,
+			"bt_items": []plugins.HHKanBTItem{
+				// Unmarked torrent under S02 card must NOT leak into S01, and SHOULD inherit S02 for season=2.
+				{J: 0, MagnetID: "m-s2-unmarked", Name: "心诉[第 23-24 集] 2160p DTS5.1 Atmos7.1 FPS60"},
+			},
+		},
+		{
+			"i":        1,
+			"vodId":    "vod-s1",
+			"title":    "心诉",
+			"year":     "2026",
+			"type":     "国产剧",
+			"episodes": "更新至24集",
+			"has_bt":   true,
+			"bt_items": []plugins.HHKanBTItem{
+				// Audio/FPS tokens must not cause S01 torrent to be misclassified as S05/S07/S60.
+				{J: 0, MagnetID: "m-s1-audio", Name: "心诉[第 23-24 集] 2160p DTS5.1 Atmos7.1 DDPlus5.1 FPS60"},
+			},
+		},
+	}
+	opts := community.FollowDispatchOptions{
+		TargetEpisodes:  []int{23, 24},
+		PresentEpisodes: []int{1, 2, 3, 4},
+	}
+
+	s1Cands := selectHHKanFollowCandidates(probed, normalizeBaseTitleKey("心诉"), "2026", 1, nil, opts)
+	if len(s1Cands) != 1 || s1Cands[0].bt.MagnetID != "m-s1-audio" {
+		t.Fatalf("season=1 candidates = %+v, want only m-s1-audio (must exclude S02 card)", s1Cands)
+	}
+
+	s2Cands := selectHHKanFollowCandidates(probed, normalizeBaseTitleKey("心诉"), "2026", 2, nil, opts)
+	if len(s2Cands) != 1 || s2Cands[0].bt.MagnetID != "m-s2-unmarked" {
+		t.Fatalf("season=2 candidates = %+v, want m-s2-unmarked inheriting S02 card season", s2Cands)
+	}
+}
+
+func TestSearchAndOfflineHHKanMagnetDetailRecheck(t *testing.T) {
+	ctx := context.Background()
+	magGood := "magnet:?xt=urn:btih:5555555555555555555555555555555555555555"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{"i": 0, "vodId": "vod-1", "title": "心诉", "year": "2026", "type": "国产剧", "episodes": ""},
+				},
+			})
+		case "/bt":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"title":  "心诉",
+				"has_bt": true,
+				"count":  5,
+				"bt_items": []map[string]any{
+					// All 5 pass initial list selection; first 4 MUST be rejected by /magnet detail recheck!
+					{"j": 0, "magnetId": "m-blocked", "name": "心诉[第 23-24 集] 2160p"},
+					{"j": 1, "magnetId": "m-other-season", "name": "心诉[第 23-24 集] 2160p"},
+					{"j": 2, "magnetId": "m-partial", "name": "心诉 S01 全集 2160p"},
+					{"j": 3, "magnetId": "m-downgrade-no-res", "name": "心诉[第 23-24 集] 1080p"},
+					{"j": 4, "magnetId": "m-good", "name": "心诉[第 23-24 集] 1080p"},
+				},
+			})
+		case "/magnet":
+			switch r.URL.Query().Get("magnetId") {
+			case "m-blocked":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name":   "心诉[第 23-24 集] 2160p BDMV",
+					"magnet": "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
+				})
+			case "m-other-season":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name":   "心诉 S02 第23-24集 2160p",
+					"magnet": "magnet:?xt=urn:btih:2222222222222222222222222222222222222222",
+				})
+			case "m-partial":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name":   "[连载分集] 心诉 S01 2160p",
+					"magnet": "magnet:?xt=urn:btih:3333333333333333333333333333333333333333",
+				})
+			case "m-downgrade-no-res":
+				// Expanded coverage [1..24] with NO resolution in magName -> must fall back to candHeight=1080 and block downgrade!
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name":   "心诉[全24集].Sentencing.S01",
+					"magnet": "magnet:?xt=urn:btih:4444444444444444444444444444444444444444",
+				})
+			case "m-good":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name":   "心诉[第 23-24 集].Sentencing.S01",
+					"magnet": magGood,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	fake115 := &fakeHHKan115Client{}
+	pluginsSvc := plugins.NewService(plugins.WithCloud115Client(fake115))
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "cid-root"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginsSvc.EnablePlugin(ctx, "hhkan"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "hhkan", map[string]any{
+		"base_url":           srv.URL,
+		"offline_target_cid": "cid-hhkan",
+		"offline_dry_run":    false,
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	present22 := make([]int, 22)
+	heights22 := make(map[int]int, 22)
+	for i := range present22 {
+		present22[i] = i + 1
+		heights22[i+1] = 2160
+	}
+	opts := community.FollowDispatchOptions{
+		TargetEpisodes:        []int{23, 24},
+		PresentEpisodes:       present22,
+		PresentEpisodeHeights: heights22,
+		SeriesEnded:           true,
+	}
+
+	hit, err := searchAndOfflineHHKan(ctx, pluginsSvc, "tv", "心诉", "2026", 1, []string{"bdmv"}, &opts, false)
+	if err != nil || hit == nil {
+		t.Fatalf("expected fallback to m-good after rejecting 4 invalid magnet details, got hit=%+v err=%v", hit, err)
+	}
+	if hit.Slug != "hhkan:5555555555555555555555555555555555555555" {
+		t.Fatalf("unexpected hit slug: %q", hit.Slug)
+	}
+	if len(fake115.offlineURLs) != 1 || fake115.offlineURLs[0] != magGood {
+		t.Fatalf("offlineURLs = %v, want [%s]", fake115.offlineURLs, magGood)
+	}
+}
+
+type fakeTG115SelectorClient struct {
+	snaps          map[string]*cloud115.ShareSnapResult
+	snapErrs       map[string]error
+	transferErrs   map[string]error
+	transferred    []string
+	transferredIDs [][]string
+}
+
+func (f *fakeTG115SelectorClient) Configured() bool { return true }
+func (f *fakeTG115SelectorClient) ListFolders(context.Context, string) ([]plugins.Cloud115Folder, error) {
+	return nil, nil
+}
+func (f *fakeTG115SelectorClient) TransferShare(_ context.Context, shareURL, _, _ string) (*plugins.Cloud115TransferResult, error) {
+	for code, err := range f.transferErrs {
+		if strings.Contains(shareURL, code) {
+			return nil, err
+		}
+	}
+	f.transferred = append(f.transferred, shareURL)
+	return &plugins.Cloud115TransferResult{Success: true}, nil
+}
+func (f *fakeTG115SelectorClient) UploadFile(context.Context, string, string, int64) (*plugins.Cloud115TransferResult, error) {
+	return &plugins.Cloud115TransferResult{Success: true}, nil
+}
+func (f *fakeTG115SelectorClient) CreateOfflineTask(context.Context, string, string) (map[string]any, error) {
+	return map[string]any{"ok": true}, nil
+}
+func (f *fakeTG115SelectorClient) GetShareSnap(_ context.Context, req cloud115.ShareSnapRequest) (*cloud115.ShareSnapResult, error) {
+	if err := f.snapErrs[req.ShareCode]; err != nil {
+		return nil, err
+	}
+	if snap, ok := f.snaps[req.ShareCode]; ok {
+		return snap, nil
+	}
+	return &cloud115.ShareSnapResult{}, nil
+}
+func (f *fakeTG115SelectorClient) TransferShareFiles(_ context.Context, shareURL, _, _ string, fileIDs []string) (*plugins.Cloud115TransferResult, error) {
+	for code, err := range f.transferErrs {
+		if strings.Contains(shareURL, code) {
+			return nil, err
+		}
+	}
+	f.transferred = append(f.transferred, shareURL)
+	f.transferredIDs = append(f.transferredIDs, slices.Clone(fileIDs))
+	return &plugins.Cloud115TransferResult{Success: true}, nil
+}
+
+func TestSelectTGFollowCandidatesOrderingDedupeAndSkipEpisodes(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`
+		CREATE TABLE tg_channel_monitor_state (
+			dedupe_key TEXT PRIMARY KEY,
+			channel TEXT NOT NULL,
+			message_id INTEGER NOT NULL DEFAULT 0,
+			title TEXT NOT NULL DEFAULT '',
+			tmdb_id TEXT NOT NULL DEFAULT '',
+			season INTEGER NOT NULL DEFAULT 0,
+			episode INTEGER NOT NULL DEFAULT 0,
+			share_url TEXT NOT NULL DEFAULT '',
+			match_kind TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE studio_tg_items (
+			id TEXT PRIMARY KEY,
+			channel TEXT NOT NULL,
+			share_key TEXT,
+			payload TEXT NOT NULL,
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO tg_channel_monitor_state (dedupe_key, channel, title, tmdb_id, season, episode, share_url, match_kind, updated_at) VALUES
+		('k-dup-low', 'ch1', '心诉 第23集 1080p', '', 1, 0, 'https://115.com/s/sharedA', 'request', '2026-12-28 20:00:00'),
+		('k-skip-all', 'ch1', '心诉 第23集 2160p', '279405', 1, 23, 'https://115.com/s/skip23', 'gap', '2026-12-28 20:01:00'),
+		('k-partial-skip', 'ch1', '心诉 更新至24集 2160p', '279405', 1, 0, 'https://115.com/s/live24', 'request', '2026-12-28 20:02:00');
+		INSERT INTO studio_tg_items (id, channel, share_key, payload, created_at, updated_at) VALUES
+		('st-1', 'ch2', 'sk-sharedA', '{"title":"心诉 第23-24集 2160p","share_url":"https://115cdn.com/s/sharedA?password=abcd","access_code":"abcd","media":{"media_type":"tv","tmdb_id":279405,"title":"心诉","year":"2026"}}', '2026-12-28 20:05:00', '2026-12-28 20:05:00');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	opts := community.FollowDispatchOptions{
+		TargetEpisodes:  []int{23, 24},
+		PresentEpisodes: []int{1, 2, 3, 4},
+		SkipSlugEpisodes: map[string]map[int]struct{}{
+			"tg:k-skip-all":     {23: {}},
+			"tg:k-partial-skip": {23: {}},
+		},
+	}
+
+	cands := selectTGFollowCandidates(context.Background(), db, 279405, "心诉", "2026", 1, opts)
+	if len(cands) != 2 {
+		t.Fatalf("expected 2 deduped candidates (sk-sharedA + k-partial-skip), got %d: %+v", len(cands), cands)
+	}
+	// First: exactTMDB sk-sharedA matching [23, 24] (deduped over k-dup-low).
+	if cands[0].key != "sk-sharedA" || !slices.Equal(cands[0].matchedEpisodes, []int{23, 24}) {
+		t.Fatalf("cands[0] = %+v, want sk-sharedA [23 24]", cands[0])
+	}
+	// Second: k-partial-skip with E23 subtracted -> only [24] remains.
+	if cands[1].key != "k-partial-skip" || !slices.Equal(cands[1].matchedEpisodes, []int{24}) {
+		t.Fatalf("cands[1] = %+v, want k-partial-skip [24]", cands[1])
+	}
+}
+
+func TestSearchAndTransferTGFollowFallbackAndSeasonNormalization(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`
+		CREATE TABLE tg_channel_monitor_state (
+			dedupe_key TEXT PRIMARY KEY,
+			channel TEXT NOT NULL,
+			message_id INTEGER NOT NULL DEFAULT 0,
+			title TEXT NOT NULL DEFAULT '',
+			tmdb_id TEXT NOT NULL DEFAULT '',
+			season INTEGER NOT NULL DEFAULT 0,
+			episode INTEGER NOT NULL DEFAULT 0,
+			share_url TEXT NOT NULL DEFAULT '',
+			match_kind TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE studio_tg_items (
+			id TEXT PRIMARY KEY,
+			channel TEXT NOT NULL,
+			share_key TEXT,
+			payload TEXT NOT NULL,
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO tg_channel_monitor_state (dedupe_key, channel, title, tmdb_id, season, episode, share_url, match_kind, updated_at) VALUES
+		('cand-stale', 'ch1', '心诉 更新至24集 2160p', '279405', 1, 0, 'https://115.com/s/swstale24', 'request', '2026-12-28 20:03:00'),
+		('cand-dead', 'ch1', '心诉 第23-24集 2160p', '279405', 1, 0, 'https://115.com/s/swdeadlink', 'request', '2026-12-28 20:02:00'),
+		('cand-good', 'ch2', '心诉 第23-24集 1080p', '279405', 1, 0, 'https://115.com/s/swgood2324', 'request', '2026-12-28 20:01:00');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake115 := &fakeTG115SelectorClient{
+		snaps: map[string]*cloud115.ShareSnapResult{
+			// Stale share claims 24 in title, but only contains S01E01..E02 -> triggers ErrShareMissingTargetEpisodes!
+			"swstale24": {
+				Count: 2,
+				Items: []cloud115.ShareSnapItem{
+					{Name: "心诉.S01E01.2160p.mkv", FileID: "f1"},
+					{Name: "心诉.S01E02.2160p.mkv", FileID: "f2"},
+				},
+			},
+			// Good share contains S01E23 and S01E24!
+			"swgood2324": {
+				Count: 2,
+				Items: []cloud115.ShareSnapItem{
+					{Name: "心诉.S01E23.1080p.mkv", FileID: "f23"},
+					{Name: "心诉.S01E24.1080p.mkv", FileID: "f24"},
+				},
+			},
+		},
+		snapErrs: map[string]error{
+			"swdeadlink": errors.New("share link expired"),
+		},
+		transferErrs: map[string]error{
+			"swdeadlink": errors.New("share link expired"),
+		},
+	}
+	pluginsSvc := plugins.NewService(plugins.WithCloud115Client(fake115))
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{
+		"dry_run":    false,
+		"target_cid": "cid-root",
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := community.FollowDispatchOptions{
+		TargetEpisodes:  []int{23, 24},
+		PresentEpisodes: []int{1, 2},
+	}
+	// Pass season=0 to verify normalization to season=1 enables SelectShareEpisodeFileIDs!
+	hit, err := searchAndTransferTG(ctx, db, pluginsSvc, 279405, "tv", "心诉", "2026", 0, &opts, false)
+	if err != nil || hit == nil {
+		t.Fatalf("expected fallback to cand-good, got hit=%+v err=%v", hit, err)
+	}
+	if hit.Slug != "tg:cand-good" || !slices.Equal(hit.MatchedEpisodes, []int{23, 24}) {
+		t.Fatalf("unexpected hit: %+v", hit)
+	}
+	if len(fake115.transferred) != 1 || fake115.transferred[0] != "https://115.com/s/swgood2324" {
+		t.Fatalf("expected only swgood2324 transferred, got %v", fake115.transferred)
+	}
+	if len(fake115.transferredIDs) != 1 || !slices.Equal(fake115.transferredIDs[0], []string{"f23", "f24"}) {
+		t.Fatalf("expected selective transfer of f23,f24 (requires season normalized to 1), got %v", fake115.transferredIDs)
 	}
 }

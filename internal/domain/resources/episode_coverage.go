@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // EpisodeCoverage summarizes parsed episode coverage and pack indicators from
@@ -31,19 +33,32 @@ var (
 	// Chained single E tokens inside S01E23E24
 	covChainedERe = regexp.MustCompile(`(?i)e0*(\d{1,3})`)
 
+	// Standalone season expressions (checked before season-less episode/full-season parsing):
+	// S01, S01-S02, S01-02, Season 2, Season 1-2, 第2季, 第1-2季, 第一季..第二十季
+	covSeasonRangeSRe       = regexp.MustCompile(`(?i)s0?(\d{1,2})\s*[-–—~～]\s*s?0?(\d{1,2})`)
+	covSeasonSingleSRe      = regexp.MustCompile(`(?i)s0?(\d{1,2})`)
+	covSeasonWordRangeRe    = regexp.MustCompile(`(?i)season[ ._-]*0?(\d{1,2})\s*(?:[-–—~～]|to)\s*(?:season[ ._-]*)?0?(\d{1,2})`)
+	covSeasonWordSingleRe   = regexp.MustCompile(`(?i)season[ ._-]*0?(\d{1,2})`)
+	covCNSeasonRangeRe      = regexp.MustCompile(`第\s*0?(\d{1,2})\s*(?:[-–—~～]|至|到)\s*(?:第\s*)?0?(\d{1,2})\s*季`)
+	covCNSeasonSingleRe     = regexp.MustCompile(`第\s*0?(\d{1,2})\s*季`)
+	covCNSeasonWordRangeRe  = regexp.MustCompile(`第\s*([一二三四五六七八九十]{1,3})\s*(?:[-–—~～]|至|到)\s*(?:第\s*)?([一二三四五六七八九十]{1,3})\s*季`)
+	covCNSeasonWordSingleRe = regexp.MustCompile(`第\s*([一二三四五六七八九十]{1,3})\s*季`)
+
 	// Up-to / total-count expressions implying episodes 1..N:
 	// 全24集, 共24集, 总共24集, 24集全, 24集完结
 	covTotalPrefixRe = regexp.MustCompile(`(?:全|共|总共)\s*0*(\d{1,3})\s*[集期话話]`)
 	covTotalSuffixRe = regexp.MustCompile(`0*(\d{1,3})\s*[集期话話]\s*(?:全|完结|全集)`)
-	// 更至第24集, 更新至24集, 更新到第24集, 连载至24集, 更24集, 至第24集, 更至E24, 更新至EP24
-	covUpdatedToCNRe  = regexp.MustCompile(`(?:(?:已)?更新(?:至|到)?|更至|连载至|连载到|至)\s*(?:第\s*)?0*(\d{1,3})\s*[集期话話]`)
-	covUpdatedShortRe = regexp.MustCompile(`更\s*0*(\d{1,3})\s*[集期话話]`)
-	covUpdatedToENRe  = regexp.MustCompile(`(?i)(?:(?:已)?更新(?:至|到)?|更至|连载至)\s*(?:ep\.?|e)\s*0*(\d{1,3})`)
+	// 更至第24集, 更新至24集, 更新到第24集, 连载至24集, 更至E24, 更新至EP24
+	covUpdatedToCNRe   = regexp.MustCompile(`(?:(?:已)?更新(?:至|到)|更至|连载至|连载到)\s*(?:第\s*)?0*(\d{1,3})\s*[集期话話]`)
+	covUpdatedNoToCNRe = regexp.MustCompile(`(?:已)?更新\s*(?:第\s*)?0*(\d{1,3})\s*[集期话話]`)
+	covUpdatedShortRe  = regexp.MustCompile(`更\s*0*(\d{1,3})\s*[集期话話]`)
+	covBareToCNRe      = regexp.MustCompile(`至\s*(?:第\s*)?0*(\d{1,3})\s*[集期话話]`)
+	covUpdatedToENRe   = regexp.MustCompile(`(?i)(?:(?:已)?更新(?:至|到)?|更至|连载至)\s*(?:ep\.?|e)\s*0*(\d{1,3})`)
 
 	// Chinese episode ranges:
-	// 第 01-04 集, 第01-第04集, 第1~4集, 01-04集, 01~04 集, 1至4集
-	covCNRangePrefixRe = regexp.MustCompile(`第\s*0*(\d{1,3})\s*(?:[-–—~～]|至|到)\s*(?:第\s*)?0*(\d{1,3})\s*[集期话話]`)
-	covCNRangeBareRe   = regexp.MustCompile(`0*(\d{1,3})\s*(?:[-–—~～]|至|到)\s*(?:第\s*)?0*(\d{1,3})\s*[集期话話]`)
+	// 第 01-04 集, 第01-第04集, 第23集至第24集, 第23集-第24集, 第 05至10 集, 01-04集, 23集-24集, 05至10集
+	covCNRangePrefixRe = regexp.MustCompile(`第\s*0*(\d{1,3})\s*[集期话話]?\s*(?:[-–—~～]|至|到)\s*(?:第\s*)?0*(\d{1,3})\s*[集期话話]`)
+	covCNRangeBareRe   = regexp.MustCompile(`0*(\d{1,3})\s*[集期话話]?\s*(?:[-–—~～]|至|到)\s*(?:第\s*)?0*(\d{1,3})\s*[集期话話]`)
 	// Chinese discrete list: 第23、24集, 第23, 24集, 第23/24集, 第23和24集, 第23&24集
 	covCNListRe = regexp.MustCompile(`第\s*0*(\d{1,3})(?:\s*[,，、/&+和]\s*(?:第\s*)?0*(\d{1,3}))+\s*[集期话話]`)
 	covDigitsRe = regexp.MustCompile(`\d{1,3}`)
@@ -164,6 +179,120 @@ func ParseEpisodeCoverage(text string, targetSeason int) EpisodeCoverage {
 		}
 	}
 
+	// 2.5. Scan standalone explicit season markers before season-less parsing so
+	// titles like "Sentencing.S02.2026.EP23-24" or "心诉 第二季 全24集" never leak
+	// into a different targetSeason.
+	if targetSeason > 0 {
+		seasonMasked := slices.Clone(masked)
+		blankSeasonSpan := func(start, end int) {
+			for i := start; i < end && i < len(seasonMasked); i++ {
+				seasonMasked[i] = ' '
+			}
+		}
+		recordSeason := func(s int) {
+			if s <= 0 {
+				return
+			}
+			if s == targetSeason {
+				matchedTargetSeason = true
+			} else {
+				matchedOtherSeason = true
+			}
+		}
+		recordSeasonRange := func(s1, s2 int) {
+			if s1 <= 0 || s2 < s1 || s2 > 99 {
+				return
+			}
+			for s := s1; s <= s2; s++ {
+				recordSeason(s)
+			}
+		}
+
+		sWork := string(seasonMasked)
+		for _, loc := range covSeasonWordRangeRe.FindAllStringSubmatchIndex(sWork, -1) {
+			if !hasAlphaNumBoundaries(sWork, loc[0], loc[1]) {
+				continue
+			}
+			s1 := submatchInt(sWork, loc[2], loc[3])
+			s2 := submatchInt(sWork, loc[4], loc[5])
+			if s1 >= 1 && s2 >= s1 {
+				recordSeasonRange(s1, s2)
+				blankSeasonSpan(loc[0], loc[1])
+			}
+		}
+		sWork = string(seasonMasked)
+		for _, loc := range covSeasonWordSingleRe.FindAllStringSubmatchIndex(sWork, -1) {
+			if !hasAlphaNumBoundaries(sWork, loc[0], loc[1]) {
+				continue
+			}
+			if s := submatchInt(sWork, loc[2], loc[3]); s >= 1 {
+				recordSeason(s)
+				blankSeasonSpan(loc[0], loc[1])
+			}
+		}
+		sWork = string(seasonMasked)
+		for _, loc := range covSeasonRangeSRe.FindAllStringSubmatchIndex(sWork, -1) {
+			if !hasAlphaNumBoundaries(sWork, loc[0], loc[1]) {
+				continue
+			}
+			s1 := submatchInt(sWork, loc[2], loc[3])
+			s2 := submatchInt(sWork, loc[4], loc[5])
+			if s1 >= 1 && s2 >= s1 {
+				recordSeasonRange(s1, s2)
+				blankSeasonSpan(loc[0], loc[1])
+			}
+		}
+		sWork = string(seasonMasked)
+		for _, loc := range covSeasonSingleSRe.FindAllStringSubmatchIndex(sWork, -1) {
+			if !hasAlphaNumBoundaries(sWork, loc[0], loc[1]) {
+				continue
+			}
+			if s := submatchInt(sWork, loc[2], loc[3]); s >= 1 {
+				recordSeason(s)
+				blankSeasonSpan(loc[0], loc[1])
+			}
+		}
+		sWork = string(seasonMasked)
+		for _, loc := range covCNSeasonRangeRe.FindAllStringSubmatchIndex(sWork, -1) {
+			s1 := submatchInt(sWork, loc[2], loc[3])
+			s2 := submatchInt(sWork, loc[4], loc[5])
+			if s1 >= 1 && s2 >= s1 {
+				recordSeasonRange(s1, s2)
+				blankSeasonSpan(loc[0], loc[1])
+			}
+		}
+		sWork = string(seasonMasked)
+		for _, loc := range covCNSeasonSingleRe.FindAllStringSubmatchIndex(sWork, -1) {
+			if s := submatchInt(sWork, loc[2], loc[3]); s >= 1 {
+				recordSeason(s)
+				blankSeasonSpan(loc[0], loc[1])
+			}
+		}
+		sWork = string(seasonMasked)
+		for _, loc := range covCNSeasonWordRangeRe.FindAllStringSubmatchIndex(sWork, -1) {
+			s1 := hhkanChineseSeason(submatchStr(sWork, loc[2], loc[3]))
+			s2 := hhkanChineseSeason(submatchStr(sWork, loc[4], loc[5]))
+			if s1 >= 1 && s2 >= s1 {
+				recordSeasonRange(s1, s2)
+				blankSeasonSpan(loc[0], loc[1])
+			}
+		}
+		sWork = string(seasonMasked)
+		for _, loc := range covCNSeasonWordSingleRe.FindAllStringSubmatchIndex(sWork, -1) {
+			if s := hhkanChineseSeason(submatchStr(sWork, loc[2], loc[3])); s >= 1 {
+				recordSeason(s)
+				blankSeasonSpan(loc[0], loc[1])
+			}
+		}
+
+		if matchedOtherSeason && !matchedTargetSeason {
+			return EpisodeCoverage{
+				IsPartialIndicator: cov.IsPartialIndicator,
+				HasOtherSeasonOnly: true,
+			}
+		}
+	}
+
 	// 3. Total-count / updated-to expressions (1..N).
 	work = string(masked)
 	for _, loc := range covTotalPrefixRe.FindAllStringSubmatchIndex(work, -1) {
@@ -193,8 +322,24 @@ func ParseEpisodeCoverage(text string, targetSeason int) EpisodeCoverage {
 		}
 	}
 	work = string(masked)
-	for _, re := range []*regexp.Regexp{covUpdatedToCNRe, covUpdatedShortRe} {
+	for _, loc := range covUpdatedToCNRe.FindAllStringSubmatchIndex(work, -1) {
+		n := submatchInt(work, loc[2], loc[3])
+		if n >= 1 && n <= maxParsedEpisode {
+			addRange(1, n)
+			if n > cov.ExplicitCount {
+				cov.ExplicitCount = n
+			}
+			blankSpan(loc[0], loc[1])
+		}
+	}
+	work = string(masked)
+	for _, re := range []*regexp.Regexp{covUpdatedNoToCNRe, covUpdatedShortRe} {
 		for _, loc := range re.FindAllStringSubmatchIndex(work, -1) {
+			if loc[0] > 0 {
+				if prev, _ := utf8.DecodeLastRuneInString(work[:loc[0]]); isCadenceUpdatePrefixRune(prev) {
+					continue
+				}
+			}
 			n := submatchInt(work, loc[2], loc[3])
 			if n >= 1 && n <= maxParsedEpisode {
 				addRange(1, n)
@@ -220,7 +365,7 @@ func ParseEpisodeCoverage(text string, targetSeason int) EpisodeCoverage {
 		}
 	}
 
-	// 4. Chinese ranges (第 01-04 集 / 01-04集), discrete lists (第23、24集), singles (第23集).
+	// 4. Chinese ranges (第 01-04 集 / 01-04集), bare 至N集, discrete lists (第23、24集), singles (第23集).
 	work = string(masked)
 	for _, loc := range covCNRangePrefixRe.FindAllStringSubmatchIndex(work, -1) {
 		e1 := submatchInt(work, loc[2], loc[3])
@@ -239,6 +384,23 @@ func ParseEpisodeCoverage(text string, targetSeason int) EpisodeCoverage {
 		e2 := submatchInt(work, loc[4], loc[5])
 		if e1 >= 1 && e2 >= e1 && e2 <= maxParsedEpisode {
 			addRange(e1, e2)
+			blankSpan(loc[0], loc[1])
+		}
+	}
+	work = string(masked)
+	for _, loc := range covBareToCNRe.FindAllStringSubmatchIndex(work, -1) {
+		if loc[0] > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(work[:loc[0]])
+			if !isBareToAllowedPrevRune(prev) {
+				continue
+			}
+		}
+		n := submatchInt(work, loc[2], loc[3])
+		if n >= 1 && n <= maxParsedEpisode {
+			addRange(1, n)
+			if n > cov.ExplicitCount {
+				cov.ExplicitCount = n
+			}
 			blankSpan(loc[0], loc[1])
 		}
 	}
@@ -454,6 +616,22 @@ func hasBoundedMatch(s string, re *regexp.Regexp) bool {
 
 func isASCIIDigit(b byte) bool {
 	return b >= '0' && b <= '9'
+}
+
+func isCadenceUpdatePrefixRune(r rune) bool {
+	switch r {
+	case '日', '周', '天', '晚', '次', '连', '首', '加', '多', '单', '双', '每', '再', '今', '明', '停', '断', '追':
+		return true
+	default:
+		return false
+	}
+}
+
+func isBareToAllowedPrevRune(r rune) bool {
+	if (r >= '0' && r <= '9') || r == '集' || r == '期' || r == '话' || r == '話' || r == '第' {
+		return false
+	}
+	return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
 }
 
 func submatchStr(s string, start, end int) string {

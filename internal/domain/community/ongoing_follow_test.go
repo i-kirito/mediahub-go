@@ -612,3 +612,167 @@ func TestOngoingFollowRejectsUnmatchedHHKanHitAndAiyingPartialPack(t *testing.T)
 		t.Fatalf("expected no-match follow state, got %+v", st)
 	}
 }
+
+func TestOngoingFollowDedupePartialAiyingLiveTGAndHDHiveSubtractedTargets(t *testing.T) {
+	s, _, now := newFBZSyncFixture(t)
+	ctx := context.Background()
+
+	s.store.writeMu.Lock()
+	_, err := s.store.writer.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS gap_transfer_marks (
+			resource_key TEXT PRIMARY KEY,
+			resource_title TEXT NOT NULL DEFAULT '',
+			series_id TEXT NOT NULL DEFAULT '',
+			series_name TEXT NOT NULL DEFAULT '',
+			season_number INTEGER NOT NULL DEFAULT 0,
+			episode_numbers_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT '',
+			response_json TEXT NOT NULL DEFAULT '{}',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`)
+	if err != nil {
+		s.store.writeMu.Unlock()
+		t.Fatal(err)
+	}
+	// Pre-populate:
+	// - live TG share with E23,E24 dispatched (must NOT be permanently in SkipSlugs, only in SkipSlugEpisodes!)
+	// - whole-share TG mark with empty episodes (MUST be in SkipSlugs)
+	// - autofill:hdhive:hd-live-1 with E23 dispatched (MUST normalize to bare "hd-live-1" in SkipSlugEpisodes!)
+	_, err = s.store.writer.ExecContext(ctx, `
+		INSERT INTO gap_transfer_marks (resource_key, resource_title, series_name, season_number, episode_numbers_json, status) VALUES
+		('tg:live-share', '心诉 活分享', '心诉', 1, '[23,24]', 'follow_dispatched'),
+		('tg:whole-share', '心诉 全集', '心诉', 1, '[]', 'follow_dispatched'),
+		('autofill:hdhive:hd-live-1', '心诉 4K', '心诉', 1, '[23]', 'autofill_transferred')`)
+	s.store.writeMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Verify loadFollowSkipSlugs classification & normalization directly, including alt_slug from events.
+	s.RecordRequestEvent(ctx, RequestEvent{
+		TMDBID:    279405,
+		Season:    1,
+		EventType: "follow_dispatched",
+		Source:    "ongoing_follow",
+		Details: map[string]any{
+			"provider": resources.HHKan,
+			"slug":     "hhkan:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"alt_slug": "hhkan:mid:m-alt-99",
+			"episodes": []int{23},
+		},
+	})
+	skipSlugs, skipSlugEps := s.loadFollowSkipSlugs(ctx, 279405, 1, "", "", "E25,E26")
+	if _, ok := skipSlugs["tg:live-share"]; ok {
+		t.Fatalf("live TG share with explicit episodes must NOT be permanently in skipSlugs: %+v", skipSlugs)
+	}
+	if _, ok := skipSlugEps["tg:live-share"][23]; !ok {
+		t.Fatalf("expected tg:live-share episode 23 in skipSlugEps, got %+v", skipSlugEps)
+	}
+	if _, ok := skipSlugEps["tg:live-share"][24]; !ok {
+		t.Fatalf("expected tg:live-share episode 24 in skipSlugEps, got %+v", skipSlugEps)
+	}
+	if _, ok := skipSlugs["tg:whole-share"]; !ok {
+		t.Fatalf("empty-episode TG mark must be in skipSlugs: %+v", skipSlugs)
+	}
+	if _, ok := skipSlugEps["hd-live-1"][23]; !ok {
+		t.Fatalf("autofill:hdhive:hd-live-1 must normalize to bare hd-live-1 in skipSlugEps, got %+v", skipSlugEps)
+	}
+	if _, ok := skipSlugs["hhkan:mid:m-alt-99"]; !ok {
+		t.Fatalf("hhkan alt_slug from event must be in skipSlugs: %+v", skipSlugs)
+	}
+
+	// 2. Verify Aiying partial-match does NOT loop every 6h when missing=[23,24] and Aiying only covers E23,
+	//    persists mark in gap_transfer_marks, and DOES dispatch E24 once Aiying updates to E23-24.
+	present22 := make([]int, 22)
+	for i := range present22 {
+		present22[i] = i + 1
+	}
+	aired24 := make([]int, 24)
+	for i := range aired24 {
+		aired24[i] = i + 1
+	}
+	s.AttachOngoingFollow(
+		&stubOngoingTV{progress: map[int64]*TVSeasonProgress{
+			279405: {SeriesStatus: "Returning Series", SeasonNumber: 1, TotalEpisodes: 30, AiredEpisodes: aired24, HasFutureEpisodes: true},
+		}},
+		&stubOngoingEpisodes{present: map[int64][]int{279405: present22}},
+	)
+
+	aiyingTitle := "心诉 第23集 2160p"
+	aiyingCalls := 0
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "aiying_only" },
+		Aiying: func(_ context.Context, _ resources.Query) ([]map[string]any, error) {
+			return []map[string]any{
+				{"slug": "aiying:live-1", "title": aiyingTitle},
+			}, nil
+		},
+	}, func(_ context.Context, _ string, _ bool) (map[string]any, error) {
+		aiyingCalls++
+		return map[string]any{"transferred": true}, nil
+	})
+	s.AttachAutoDispatcher(AutoDispatchDeps{})
+
+	nowStr := formatSQLiteTime(*now)
+	s.store.writeMu.Lock()
+	_, err = s.store.writer.ExecContext(ctx, `
+		INSERT INTO media_requests (tmdb_id, media_type, title, year, status, season, request_type, created_at, updated_at)
+		VALUES (279405, 'tv', '心诉', '2026', 8, 1, 'new', ?, ?)`, nowStr, nowStr)
+	s.store.writeMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Patrol 1: dispatches E23.
+	s.patrolFollowingRequests(ctx)
+	if aiyingCalls != 1 {
+		t.Fatalf("patrol 1 aiyingCalls = %d, want 1", aiyingCalls)
+	}
+	var markEpsRaw string
+	if err := s.store.reader.QueryRowContext(ctx, `SELECT episode_numbers_json FROM gap_transfer_marks WHERE resource_key = 'aiying:live-1'`).Scan(&markEpsRaw); err != nil || markEpsRaw != "[23]" {
+		t.Fatalf("expected aiying:live-1 persisted in gap_transfer_marks with [23], got %q err=%v", markEpsRaw, err)
+	}
+
+	// Patrol 2 (after 6h cooldown, still missing [23,24], Aiying still only has E23): MUST NOT re-dispatch!
+	*now = now.Add(7 * time.Hour)
+	s.patrolFollowingRequests(ctx)
+	if aiyingCalls != 1 {
+		t.Fatalf("patrol 2 must NOT re-dispatch already-sent E23, got aiyingCalls=%d", aiyingCalls)
+	}
+
+	// Patrol 3: Aiying share updates to 第23-24集 -> dispatches E24!
+	aiyingTitle = "心诉 第23-24集 2160p"
+	*now = now.Add(5 * time.Hour)
+	s.patrolFollowingRequests(ctx)
+	if aiyingCalls != 2 {
+		t.Fatalf("patrol 3 must dispatch updated E24, got aiyingCalls=%d", aiyingCalls)
+	}
+
+	// 3. Verify HDHive subtracts already-dispatched E23 (from autofill:hdhive:hd-live-1) and passes target_episodes=[24].
+	var hdhiveTargetEps []int
+	s.AttachResourceRouter(&resources.MultiSourceRouter{
+		Order: func(context.Context) string { return "hdhive_only" },
+		HDHive: func(_ context.Context, _ resources.Query) ([]map[string]any, error) {
+			return []map[string]any{
+				// Explicit E23-only must be skipped after subtracting {23}!
+				{"slug": "hd-live-1", "title": "心诉 第23集 2160p", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+				// Updated share covering E23-24 must pass target_episodes=[24]!
+				{"slug": "hd-live-1", "title": "心诉 更新至24集 2160p", "pan_type": "115", "unlock_points": 0, "unlock_points_known": true},
+			}, nil
+		},
+	}, nil)
+	s.AttachAutoDispatcher(AutoDispatchDeps{
+		TransferHDHive: func(_ context.Context, row map[string]any, _ string, _ bool) (map[string]any, error) {
+			if eps, ok := row["target_episodes"].([]int); ok {
+				hdhiveTargetEps = slices.Clone(eps)
+			}
+			return map[string]any{"transferred": true, "matched_episodes": hdhiveTargetEps}, nil
+		},
+	})
+	*now = now.Add(7 * time.Hour)
+	s.patrolFollowingRequests(ctx)
+	if !slices.Equal(hdhiveTargetEps, []int{24}) {
+		t.Fatalf("HDHive target_episodes = %v, want [24] (E23 subtracted via normalized autofill:hdhive mark)", hdhiveTargetEps)
+	}
+}

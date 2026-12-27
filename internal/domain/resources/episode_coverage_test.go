@@ -163,6 +163,213 @@ func TestParseEpisodeCoveragePatterns(t *testing.T) {
 			text:   "心诉.Sentencing.S01.2026.1080p.WEB-DL.H264.AAC",
 			season: 1,
 		},
+		// P1-1: Chinese range with 至 / optional start unit must NOT be expanded to 1..N.
+		{
+			name:         "cn_range_zhi_no_start_unit",
+			text:         "心诉 第05至10集 1080p",
+			season:       1,
+			wantEpisodes: []int{5, 6, 7, 8, 9, 10},
+		},
+		{
+			name:         "cn_range_zhi_spaced",
+			text:         "心诉 第 05至10 集 1080p",
+			season:       1,
+			wantEpisodes: []int{5, 6, 7, 8, 9, 10},
+		},
+		{
+			name:         "cn_range_zhi_23_24_no_downgrade_false_expand",
+			text:         "心诉 第23至24集 1080p",
+			season:       1,
+			wantEpisodes: []int{23, 24},
+		},
+		{
+			name:         "cn_range_start_unit_zhi_second_di",
+			text:         "心诉 第23集至第24集 1080p",
+			season:       1,
+			wantEpisodes: []int{23, 24},
+		},
+		{
+			name:         "cn_range_start_unit_hyphen_second_di",
+			text:         "心诉 第23集-第24集 2160p",
+			season:       1,
+			wantEpisodes: []int{23, 24},
+		},
+		{
+			name:         "bare_cn_range_zhi",
+			text:         "心诉 05至10集 1080p",
+			season:       1,
+			wantEpisodes: []int{5, 6, 7, 8, 9, 10},
+		},
+		{
+			name:         "bare_cn_range_start_unit_hyphen",
+			text:         "心诉 23集-24集 1080p",
+			season:       1,
+			wantEpisodes: []int{23, 24},
+		},
+		{
+			name:         "bare_zhi_after_space",
+			text:         "心诉 至第24集 2160p",
+			season:       1,
+			wantEpisodes: seqInts(1, 24),
+		},
+		{
+			name:         "bare_zhi_after_bracket",
+			text:         "心诉[至24集] 2160p",
+			season:       1,
+			wantEpisodes: seqInts(1, 24),
+		},
+		{
+			name:         "bare_zhi_at_start",
+			text:         "至24集 2160p",
+			season:       1,
+			wantEpisodes: seqInts(1, 24),
+		},
+		{
+			name:         "bare_zhi_blocked_after_digit_invalid_range",
+			text:         "心诉 25至10集 1080p",
+			season:       1,
+			wantEpisodes: nil,
+		},
+		// P1-1: Cadence / incremental update notes must NOT parse as 1..N.
+		{
+			name:   "cadence_daily_short",
+			text:   "心诉 日更2集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_weekly_short",
+			text:   "心诉 周更2集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_everyday_short",
+			text:   "心诉 每日更2集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_everynight_short",
+			text:   "心诉 每晚更2集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_consecutive_short",
+			text:   "心诉 连更4集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_extra_short",
+			text:   "心诉 加更2集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_premiere_short",
+			text:   "心诉 首更4集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_single_double_short",
+			text:   "心诉 单更1集 双更2集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_today_update_no_to",
+			text:   "心诉 今日更新2集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_weekly_update_no_to",
+			text:   "心诉 每周更新2集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_eachtime_update_no_to",
+			text:   "心诉 每次更新2集 4K",
+			season: 1,
+		},
+		{
+			name:   "cadence_daily_update_no_to",
+			text:   "心诉 每天更新2集 4K",
+			season: 1,
+		},
+		{
+			name:         "standalone_update_without_to_still_parses",
+			text:         "心诉 更新24集 4K",
+			season:       1,
+			wantEpisodes: seqInts(1, 24),
+		},
+		{
+			name:         "standalone_short_geng_still_parses",
+			text:         "心诉 更24集 4K",
+			season:       1,
+			wantEpisodes: seqInts(1, 24),
+		},
+		{
+			name:         "cadence_plus_explicit_updated_to",
+			text:         "心诉 每日更2集 更新至24集 4K",
+			season:       1,
+			wantEpisodes: seqInts(1, 24),
+		},
+		// P1-2: Cross-season isolation for standalone season markers.
+		{
+			name:          "cross_season_s02_separated_ep_range",
+			text:          "Sentencing.S02.2026.EP23-24.2160p",
+			season:        1,
+			wantOtherOnly: true,
+		},
+		{
+			name:          "cross_season_s02_cn_range",
+			text:          "心诉 S02 第23-24集 2160p",
+			season:        1,
+			wantOtherOnly: true,
+		},
+		{
+			name:          "cross_season_cn_digit_updated_to",
+			text:          "心诉 第2季 更新至24集",
+			season:        1,
+			wantOtherOnly: true,
+		},
+		{
+			name:          "cross_season_cn_word_full_count",
+			text:          "心诉 第二季 全24集",
+			season:        1,
+			wantOtherOnly: true,
+		},
+		{
+			name:          "cross_season_s02_complete",
+			text:          "Sentencing.S02.Complete.2026.2160p",
+			season:        1,
+			wantOtherOnly: true,
+		},
+		{
+			name:          "cross_season_word_season_2",
+			text:          "Sentencing Season 2 EP23-24 2160p",
+			season:        1,
+			wantOtherOnly: true,
+		},
+		{
+			name:           "multi_season_range_includes_target",
+			text:           "Sentencing.S01-S02.Complete.2026.2160p",
+			season:         1,
+			wantFullSeason: true,
+		},
+		{
+			name:          "multi_season_range_excludes_target",
+			text:          "Sentencing.S02-S03.Complete.2026.2160p",
+			season:        1,
+			wantOtherOnly: true,
+		},
+		{
+			name:         "audio_and_fps_tokens_do_not_trigger_other_season",
+			text:         "心诉 第23-24集 2160p DTS5.1 Atmos7.1 DDPlus5.1 FPS60",
+			season:       1,
+			wantEpisodes: []int{23, 24},
+		},
+		{
+			name:         "cn_word_target_season_matches",
+			text:         "心诉 第一季 第23-24集 2160p",
+			season:       1,
+			wantEpisodes: []int{23, 24},
+		},
 	}
 
 	for _, tc := range tests {

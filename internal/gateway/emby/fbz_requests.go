@@ -16,7 +16,12 @@ import (
 
 const fbzRequestsPath = "/api/admin/requests"
 
-var fbzRequestID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
+var (
+	fbzRequestID  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
+	pathRes2160Re = regexp.MustCompile(`(?i)(?:2160p|4k|uhd)`)
+	pathRes1080Re = regexp.MustCompile(`(?i)(?:1080[pi]|fhd)`)
+	pathRes720Re  = regexp.MustCompile(`(?i)720p`)
+)
 
 type FBZRequest struct {
 	ID                   string  `json:"id"`
@@ -405,17 +410,30 @@ func inventoryItemVideoHeight(item MediaItem) int {
 		checkStreams(src.MediaStreams)
 	}
 	if best == 0 && item.Path != "" {
-		upper := strings.ToUpper(item.Path)
 		switch {
-		case strings.Contains(upper, "2160P") || strings.Contains(upper, "4K") || strings.Contains(upper, "UHD"):
+		case hasBoundedPathMatch(item.Path, pathRes2160Re):
 			best = 2160
-		case strings.Contains(upper, "1080P") || strings.Contains(upper, "1080I") || strings.Contains(upper, "FHD"):
+		case hasBoundedPathMatch(item.Path, pathRes1080Re):
 			best = 1080
-		case strings.Contains(upper, "720P"):
+		case hasBoundedPathMatch(item.Path, pathRes720Re):
 			best = 720
 		}
 	}
 	return best
+}
+
+func hasBoundedPathMatch(s string, re *regexp.Regexp) bool {
+	for _, loc := range re.FindAllStringIndex(s, -1) {
+		if (loc[0] == 0 || !isASCIIAlphaNumByte(s[loc[0]-1])) &&
+			(loc[1] == len(s) || !isASCIIAlphaNumByte(s[loc[1]])) {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIIAlphaNumByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 func normalizeVideoHeight(width, height int) int {
