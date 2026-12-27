@@ -302,6 +302,25 @@ func (c *HTTPClient) FBZRequestMissingSeasons(ctx context.Context, req FBZReques
 // PresentSeasonEpisodes returns sorted, deduplicated non-virtual episode numbers
 // currently present in Emby/FBZ for the given TV series TMDB ID and season.
 func (c *HTTPClient) PresentSeasonEpisodes(ctx context.Context, tmdbID int64, season int) ([]int, error) {
+	heights, err := c.presentSeasonEpisodesWithHeights(ctx, tmdbID, season, false)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]int, 0, len(heights))
+	for ep := range heights {
+		out = append(out, ep)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// PresentSeasonEpisodeHeights returns a map of present episode number -> max video
+// height (e.g. 2160, 1080, 720, or 0 when unknown) for the given TV series season.
+func (c *HTTPClient) PresentSeasonEpisodeHeights(ctx context.Context, tmdbID int64, season int) (map[int]int, error) {
+	return c.presentSeasonEpisodesWithHeights(ctx, tmdbID, season, true)
+}
+
+func (c *HTTPClient) presentSeasonEpisodesWithHeights(ctx context.Context, tmdbID int64, season int, includeStreams bool) (map[int]int, error) {
 	if !c.Configured() {
 		return nil, ErrNotConfigured
 	}
@@ -322,7 +341,7 @@ func (c *HTTPClient) PresentSeasonEpisodes(ctx context.Context, tmdbID int64, se
 	if err != nil {
 		return nil, err
 	}
-	present := make(map[int]struct{})
+	present := make(map[int]int)
 	for _, item := range items {
 		if item.ID == "" || !strings.EqualFold(item.Type, "Series") || item.Missing || strings.EqualFold(item.LocationType, "Virtual") {
 			continue
@@ -337,9 +356,13 @@ func (c *HTTPClient) PresentSeasonEpisodes(ctx context.Context, tmdbID int64, se
 		if !matched {
 			continue
 		}
-		episodes, err := client.fbzInventory(ctx, url.Values{
+		epQuery := url.Values{
 			"Recursive": {"true"}, "ParentId": {item.ID}, "IncludeItemTypes": {"Episode"}, "IsMissing": {"false"},
-		})
+		}
+		if includeStreams {
+			epQuery.Set("Fields", "MediaStreams,MediaSources,Path")
+		}
+		episodes, err := client.fbzInventory(ctx, epQuery)
 		if err != nil {
 			return nil, err
 		}
@@ -353,13 +376,59 @@ func (c *HTTPClient) PresentSeasonEpisodes(ctx context.Context, tmdbID int64, se
 			if ep.Season == nil || *ep.Season != season || ep.Episode == nil || *ep.Episode <= 0 {
 				continue
 			}
-			present[*ep.Episode] = struct{}{}
+			h := 0
+			if includeStreams {
+				h = inventoryItemVideoHeight(ep.MediaItem)
+			}
+			if prev, exists := present[*ep.Episode]; !exists || h > prev {
+				present[*ep.Episode] = h
+			}
 		}
 	}
-	out := make([]int, 0, len(present))
-	for ep := range present {
-		out = append(out, ep)
+	return present, nil
+}
+
+func inventoryItemVideoHeight(item MediaItem) int {
+	best := 0
+	checkStreams := func(streams []MediaStream) {
+		for _, st := range streams {
+			if !strings.EqualFold(st.Type, "Video") {
+				continue
+			}
+			if h := normalizeVideoHeight(st.Width, st.Height); h > best {
+				best = h
+			}
+		}
 	}
-	slices.Sort(out)
-	return out, nil
+	checkStreams(item.MediaStreams)
+	for _, src := range item.MediaSources {
+		checkStreams(src.MediaStreams)
+	}
+	if best == 0 && item.Path != "" {
+		upper := strings.ToUpper(item.Path)
+		switch {
+		case strings.Contains(upper, "2160P") || strings.Contains(upper, "4K") || strings.Contains(upper, "UHD"):
+			best = 2160
+		case strings.Contains(upper, "1080P") || strings.Contains(upper, "1080I") || strings.Contains(upper, "FHD"):
+			best = 1080
+		case strings.Contains(upper, "720P"):
+			best = 720
+		}
+	}
+	return best
+}
+
+func normalizeVideoHeight(width, height int) int {
+	switch {
+	case height >= 2000 || width >= 3800:
+		return 2160
+	case height >= 1000 || width >= 1900:
+		return 1080
+	case height >= 700 || width >= 1200:
+		return 720
+	case height > 0:
+		return height
+	default:
+		return 0
+	}
 }

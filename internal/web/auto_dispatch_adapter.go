@@ -8,6 +8,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/moviepilot"
 )
 
@@ -47,10 +49,16 @@ func BuildAutoDispatchDeps(
 			return pluginsSvc.TransferHDHiveAuto(ctx, row, mediaType, dryRun)
 		},
 		SearchAndOfflineHHKan: func(ctx context.Context, mediaType, title, year string, season int, blocked []string, dryRun bool) (*community.AutoDispatchCloudHit, error) {
-			return searchAndOfflineHHKan(ctx, pluginsSvc, mediaType, title, year, season, blocked, dryRun)
+			return searchAndOfflineHHKan(ctx, pluginsSvc, mediaType, title, year, season, blocked, nil, dryRun)
+		},
+		SearchAndOfflineHHKanFollow: func(ctx context.Context, title, year string, season int, blocked []string, opts community.FollowDispatchOptions, dryRun bool) (*community.AutoDispatchCloudHit, error) {
+			return searchAndOfflineHHKan(ctx, pluginsSvc, "tv", title, year, season, blocked, &opts, dryRun)
 		},
 		SearchAndTransferTG: func(ctx context.Context, tmdbID int64, mediaType, title, year string, season int, dryRun bool) (*community.AutoDispatchCloudHit, error) {
-			return searchAndTransferTG(ctx, dbReader, pluginsSvc, tmdbID, mediaType, title, year, season, dryRun)
+			return searchAndTransferTG(ctx, dbReader, pluginsSvc, tmdbID, mediaType, title, year, season, nil, dryRun)
+		},
+		SearchAndTransferTGFollow: func(ctx context.Context, tmdbID int64, title, year string, season int, opts community.FollowDispatchOptions, dryRun bool) (*community.AutoDispatchCloudHit, error) {
+			return searchAndTransferTG(ctx, dbReader, pluginsSvc, tmdbID, "tv", title, year, season, &opts, dryRun)
 		},
 		PushMoviePilot: func(ctx context.Context, mediaType string, tmdbID int64, title, year string, season int) (string, error) {
 			return pushMoviePilotIdempotent(ctx, mpClient, mediaType, tmdbID, title, year, season)
@@ -180,7 +188,122 @@ func sendAutoTransferNoticeAsync(
 	}()
 }
 
-func searchAndOfflineHHKan(ctx context.Context, pluginsSvc *plugins.Service, mediaType, title, year string, season int, blocked []string, dryRun bool) (*community.AutoDispatchCloudHit, error) {
+type hhkanFollowCandidate struct {
+	idx          int
+	vodID        string
+	rowTitle     string
+	bt           plugins.HHKanBTItem
+	cov          resources.EpisodeCoverage
+	matched      []int
+	candHeight   int
+	overlapCount int
+}
+
+// effectiveHHKanCoverage determines episode coverage for an HHKan torrent row.
+// Explicit torrent bounds or partial indicators ([连载分集]) on btName always take
+// precedence so VOD card status text (e.g. "更新至24集") can never rescue an old
+// partial torrent like "[连载分集] · 心诉[第 01-04 集]...".
+func effectiveHHKanCoverage(btName, cardEpisodes string, season int) resources.EpisodeCoverage {
+	btCov := resources.ParseEpisodeCoverage(btName, season)
+	if len(btCov.Episodes) > 0 || btCov.IsPartialIndicator || btCov.HasOtherSeasonOnly {
+		return btCov
+	}
+	if btCov.IsFullSeason && strings.TrimSpace(cardEpisodes) != "" {
+		cardCov := resources.ParseEpisodeCoverage(cardEpisodes, season)
+		if len(cardCov.Episodes) > 0 {
+			return cardCov
+		}
+	}
+	return btCov
+}
+
+func selectHHKanFollowCandidates(probed []map[string]any, wantNorm, year string, season int, blocked []string, opts community.FollowDispatchOptions) []hhkanFollowCandidate {
+	if season <= 0 {
+		season = 1
+	}
+	presentCount := len(opts.PresentEpisodes)
+	candidates := make([]hhkanFollowCandidate, 0, 8)
+	for _, row := range probed {
+		if row["has_bt"] != true {
+			continue
+		}
+		rowTitle, _ := row["title"].(string)
+		rowYear, _ := row["year"].(string)
+		rowType, _ := row["type"].(string)
+		rowEpisodes, _ := row["episodes"].(string)
+		if !hhkanTypeMatches("tv", rowType) {
+			continue
+		}
+		if !titlesMatchAuto(wantNorm, normalizeBaseTitleKey(rowTitle)) {
+			continue
+		}
+		if year != "" && rowYear != "" && year != rowYear {
+			continue
+		}
+		btItems, _ := row["bt_items"].([]plugins.HHKanBTItem)
+		if len(btItems) == 0 {
+			continue
+		}
+		idx, _ := row["i"].(int)
+		vodID, _ := row["vodId"].(string)
+		for _, bt := range btItems {
+			if containsBlockedKeyword(bt.Name, blocked) {
+				continue
+			}
+			if sNum, known := extractSeasonFromText(bt.Name); known && sNum != season {
+				continue
+			} else if !known && season > 1 {
+				continue
+			}
+			effCov := effectiveHHKanCoverage(bt.Name, rowEpisodes, season)
+			matched, ok := effCov.EvaluateFollowCoverage(opts.TargetEpisodes, presentCount, opts.SeriesEnded)
+			if !ok {
+				continue
+			}
+			candHeight := resources.ParseResolutionHeight(bt.Name)
+			if resources.WouldDowngradePresentEpisodes(effCov, candHeight, opts.PresentEpisodes, opts.PresentEpisodeHeights) {
+				continue
+			}
+			if len(opts.SkipSlugs) > 0 {
+				if mid := strings.TrimSpace(bt.MagnetID); mid != "" && mid != "0" {
+					if _, skip := opts.SkipSlugs["hhkan:mid:"+mid]; skip {
+						continue
+					}
+				}
+				preSlug := resources.HHKanStableSlug(vodID, bt.MagnetID, "", rowTitle, bt.Name)
+				if _, skip := opts.SkipSlugs[preSlug]; skip {
+					continue
+				}
+			}
+			overlap := effCov.OverlappingEpisodes(opts.PresentEpisodes)
+			candidates = append(candidates, hhkanFollowCandidate{
+				idx:          idx,
+				vodID:        vodID,
+				rowTitle:     rowTitle,
+				bt:           bt,
+				cov:          effCov,
+				matched:      matched,
+				candHeight:   candHeight,
+				overlapCount: len(overlap),
+			})
+		}
+	}
+	slices.SortStableFunc(candidates, func(a, b hhkanFollowCandidate) int {
+		if len(a.matched) != len(b.matched) {
+			return len(b.matched) - len(a.matched)
+		}
+		if a.candHeight != b.candHeight {
+			return b.candHeight - a.candHeight
+		}
+		if a.overlapCount != b.overlapCount {
+			return a.overlapCount - b.overlapCount
+		}
+		return 0
+	})
+	return candidates
+}
+
+func searchAndOfflineHHKan(ctx context.Context, pluginsSvc *plugins.Service, mediaType, title, year string, season int, blocked []string, followOpts *community.FollowDispatchOptions, dryRun bool) (*community.AutoDispatchCloudHit, error) {
 	if pluginsSvc == nil || strings.TrimSpace(title) == "" {
 		return nil, nil
 	}
@@ -197,6 +320,90 @@ func searchAndOfflineHHKan(ctx context.Context, pluginsSvc *plugins.Service, med
 	if wantNorm == "" {
 		return nil, nil
 	}
+
+	if followOpts != nil {
+		if season <= 0 {
+			season = 1
+		}
+		candidates := selectHHKanFollowCandidates(probed, wantNorm, year, season, blocked, *followOpts)
+		var lastErr error
+		for _, cand := range candidates {
+			var magRes map[string]any
+			if strings.TrimSpace(cand.bt.MagnetID) != "" {
+				magRes, err = pluginsSvc.HHKanMagnetByID(ctx, cand.bt.MagnetID)
+			} else {
+				magRes, err = pluginsSvc.HHKanMagnet(ctx, cand.idx, cand.bt.J)
+			}
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			magnet, _ := magRes["magnet"].(string)
+			magnet = strings.TrimSpace(magnet)
+			if magnet == "" {
+				continue
+			}
+			matched := cand.matched
+			if magName, _ := magRes["name"].(string); strings.TrimSpace(magName) != "" {
+				detailCov := resources.ParseEpisodeCoverage(magName, season)
+				if len(detailCov.Episodes) > 0 {
+					detailMatched := detailCov.MatchedEpisodes(followOpts.TargetEpisodes)
+					if len(detailMatched) == 0 {
+						continue
+					}
+					matched = detailMatched
+				}
+				if detailHeight := resources.ParseResolutionHeight(magName); detailHeight > 0 &&
+					resources.WouldDowngradePresentEpisodes(cand.cov, detailHeight, followOpts.PresentEpisodes, followOpts.PresentEpisodeHeights) {
+					continue
+				}
+			}
+			slug := resources.HHKanStableSlug(cand.vodID, cand.bt.MagnetID, magnet, cand.rowTitle, cand.bt.Name)
+			altSlug := ""
+			if mid := strings.TrimSpace(cand.bt.MagnetID); mid != "" && mid != "0" {
+				if mKey := "hhkan:mid:" + mid; mKey != slug {
+					altSlug = mKey
+				}
+			}
+			if len(followOpts.SkipSlugs) > 0 {
+				if _, skip := followOpts.SkipSlugs[slug]; skip {
+					continue
+				}
+				if altSlug != "" {
+					if _, skip := followOpts.SkipSlugs[altSlug]; skip {
+						continue
+					}
+				}
+			}
+			dr := dryRun
+			offRes, err := pluginsSvc.TransferCloud115Offline(ctx, plugins.Cloud115OfflineRequest{
+				URL:       magnet,
+				MediaType: "tv",
+				DryRun:    &dr,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if !dryRun && offRes["submitted"] != true {
+				return nil, fmt.Errorf("115 未确认离线任务")
+			}
+			cat := plugins.Cloud115CategoryLeaf("tv")
+			targetCID, _ := offRes["target_cid"].(string)
+			return &community.AutoDispatchCloudHit{
+				Provider:        "hhkan",
+				Slug:            slug,
+				AltSlug:         altSlug,
+				Title:           firstNonEmptyWeb(cand.bt.Name, cand.rowTitle, title),
+				TargetCID:       targetCID,
+				Category:        cat,
+				Score:           80,
+				MatchedEpisodes: matched,
+				Detail:          fmt.Sprintf("好好看磁力已提交 115 离线下载%s，等待媒体入库", categoryParen(cat)),
+			}, nil
+		}
+		return nil, lastErr
+	}
+
 	for _, row := range probed {
 		if row["has_bt"] != true {
 			continue
@@ -222,6 +429,7 @@ func searchAndOfflineHHKan(ctx context.Context, pluginsSvc *plugins.Service, med
 			continue
 		}
 		idx, _ := row["i"].(int)
+		vodID, _ := row["vodId"].(string)
 		var magRes map[string]any
 		if strings.TrimSpace(bestBT.MagnetID) != "" {
 			magRes, err = pluginsSvc.HHKanMagnetByID(ctx, bestBT.MagnetID)
@@ -250,9 +458,17 @@ func searchAndOfflineHHKan(ctx context.Context, pluginsSvc *plugins.Service, med
 		}
 		cat := plugins.Cloud115CategoryLeaf(mediaType)
 		targetCID, _ := offRes["target_cid"].(string)
+		slug := resources.HHKanStableSlug(vodID, bestBT.MagnetID, magnet, rowTitle, bestBT.Name)
+		altSlug := ""
+		if mid := strings.TrimSpace(bestBT.MagnetID); mid != "" && mid != "0" {
+			if mKey := "hhkan:mid:" + mid; mKey != slug {
+				altSlug = mKey
+			}
+		}
 		return &community.AutoDispatchCloudHit{
 			Provider:  "hhkan",
-			Slug:      fmt.Sprintf("hhkan:%d:%d", idx, bestBT.J),
+			Slug:      slug,
+			AltSlug:   altSlug,
 			Title:     firstNonEmptyWeb(bestBT.Name, rowTitle, title),
 			TargetCID: targetCID,
 			Category:  cat,
@@ -337,23 +553,31 @@ func pickHHKanBTItem(items []plugins.HHKanBTItem, mediaType string, season int, 
 }
 
 type tgCloudCandidate struct {
-	shareURL string
-	passcode string
-	title    string
-	channel  string
-	key      string
+	shareURL        string
+	passcode        string
+	title           string
+	channel         string
+	key             string
+	matchedEpisodes []int
+	candHeight      int
+	overlapCount    int
 }
 
-func searchAndTransferTG(ctx context.Context, dbReader *sql.DB, pluginsSvc *plugins.Service, tmdbID int64, mediaType, title, year string, season int, dryRun bool) (*community.AutoDispatchCloudHit, error) {
+func searchAndTransferTG(ctx context.Context, dbReader *sql.DB, pluginsSvc *plugins.Service, tmdbID int64, mediaType, title, year string, season int, followOpts *community.FollowDispatchOptions, dryRun bool) (*community.AutoDispatchCloudHit, error) {
 	if dbReader == nil || pluginsSvc == nil {
 		return nil, nil
 	}
-	cand := findTGCloudCandidate(ctx, dbReader, tmdbID, mediaType, title, year, season)
+	var cand *tgCloudCandidate
+	if followOpts != nil {
+		cand = findTGFollowCandidate(ctx, dbReader, tmdbID, title, year, season, *followOpts)
+	} else {
+		cand = findTGCloudCandidate(ctx, dbReader, tmdbID, mediaType, title, year, season)
+	}
 	if cand == nil {
 		return nil, nil
 	}
 	dr := dryRun
-	tr, err := pluginsSvc.TransferCloud115Link(ctx, plugins.Cloud115TransferRequest{
+	trReq := plugins.Cloud115TransferRequest{
 		ShareURL:  cand.shareURL,
 		Passcode:  cand.passcode,
 		MediaType: mediaType,
@@ -361,7 +585,12 @@ func searchAndTransferTG(ctx context.Context, dbReader *sql.DB, pluginsSvc *plug
 		Title:     title,
 		Year:      year,
 		DryRun:    &dr,
-	})
+	}
+	if followOpts != nil {
+		trReq.TargetSeason = season
+		trReq.TargetEpisodes = slices.Clone(cand.matchedEpisodes)
+	}
+	tr, err := pluginsSvc.TransferCloud115Link(ctx, trReq)
 	if err != nil {
 		return nil, err
 	}
@@ -370,15 +599,225 @@ func searchAndTransferTG(ctx context.Context, dbReader *sql.DB, pluginsSvc *plug
 	}
 	cat := plugins.Cloud115CategoryLeaf(mediaType)
 	targetCID, _ := tr["target_cid"].(string)
+	matched := cand.matchedEpisodes
+	if m, ok := tr["matched_episodes"].([]int); ok && len(m) > 0 {
+		matched = m
+	}
+	slugKey := firstNonEmptyWeb(cand.key, shareDedupeKey("115", cand.shareURL))
 	return &community.AutoDispatchCloudHit{
-		Provider:  "tg_monitor",
-		Slug:      "tg:" + cand.key,
-		Title:     firstNonEmptyWeb(cand.title, title),
-		TargetCID: targetCID,
-		Category:  cat,
-		Score:     85,
-		Detail:    fmt.Sprintf("TG 频道（%s）115 分享已转存%s，等待媒体入库", firstNonEmptyWeb(cand.channel, "监控"), categoryParen(cat)),
+		Provider:        "tg_monitor",
+		Slug:            "tg:" + slugKey,
+		Title:           firstNonEmptyWeb(cand.title, title),
+		TargetCID:       targetCID,
+		Category:        cat,
+		Score:           85,
+		MatchedEpisodes: matched,
+		Detail:          fmt.Sprintf("TG 频道（%s）115 分享已转存%s，等待媒体入库", firstNonEmptyWeb(cand.channel, "监控"), categoryParen(cat)),
 	}, nil
+}
+
+func findTGFollowCandidate(ctx context.Context, dbReader *sql.DB, tmdbID int64, title, year string, season int, opts community.FollowDispatchOptions) *tgCloudCandidate {
+	wantNorm := normalizeBaseTitleKey(title)
+	tmdbStr := strconv.FormatInt(tmdbID, 10)
+	if season <= 0 {
+		season = 1
+	}
+	presentCount := len(opts.PresentEpisodes)
+
+	var bestExact *tgCloudCandidate
+	var bestFallback *tgCloudCandidate
+	consider := func(exact bool, cand *tgCloudCandidate) {
+		target := &bestFallback
+		if exact {
+			target = &bestExact
+		}
+		if *target == nil ||
+			len(cand.matchedEpisodes) > len((*target).matchedEpisodes) ||
+			(len(cand.matchedEpisodes) == len((*target).matchedEpisodes) && cand.candHeight > (*target).candHeight) ||
+			(len(cand.matchedEpisodes) == len((*target).matchedEpisodes) && cand.candHeight == (*target).candHeight && cand.overlapCount < (*target).overlapCount) {
+			*target = cand
+		}
+	}
+
+	skipCandidate := func(key, u115 string) bool {
+		if len(opts.SkipSlugs) == 0 {
+			return false
+		}
+		slugKey := firstNonEmptyWeb(key, shareDedupeKey("115", u115))
+		if _, skip := opts.SkipSlugs["tg:"+slugKey]; skip {
+			return true
+		}
+		if _, skip := opts.SkipSlugs["tg:"+shareDedupeKey("115", u115)]; skip {
+			return true
+		}
+		return false
+	}
+
+	// 1. Check tg_channel_monitor_state (allowing single-episode AND covered packs).
+	if rows, err := dbReader.QueryContext(ctx, `
+		SELECT dedupe_key, channel, COALESCE(title,''), COALESCE(tmdb_id,''), COALESCE(season,0), COALESCE(episode,0), COALESCE(match_kind,''), COALESCE(share_url,'')
+		FROM tg_channel_monitor_state
+		WHERE share_url != ''
+		ORDER BY updated_at DESC, rowid DESC LIMIT 300`); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var key, channel, rTitle, rTMDB, rMatchKind, shareURL string
+			var rSeason, rEpisode int
+			if rows.Scan(&key, &channel, &rTitle, &rTMDB, &rSeason, &rEpisode, &rMatchKind, &shareURL) != nil {
+				continue
+			}
+			u115 := tg115URLRe.FindString(shareURL)
+			if u115 == "" || skipCandidate(key, u115) {
+				continue
+			}
+			if rSeason == 0 {
+				if parsed, ok := extractSeasonFromText(rTitle); ok {
+					rSeason = parsed
+				}
+			}
+			if (season > 1 && rSeason != season) || (rSeason > 0 && rSeason != season) {
+				continue
+			}
+			var cov resources.EpisodeCoverage
+			if rEpisode > 0 {
+				cov = resources.EpisodeCoverage{Episodes: []int{rEpisode}, MaxEpisode: rEpisode}
+			} else {
+				cov = resources.ParseEpisodeCoverage(rTitle, season)
+			}
+			matched, ok := cov.EvaluateFollowCoverage(opts.TargetEpisodes, presentCount, opts.SeriesEnded)
+			if !ok {
+				continue
+			}
+			candHeight := resources.ParseResolutionHeight(rTitle)
+			if resources.WouldDowngradePresentEpisodes(cov, candHeight, opts.PresentEpisodes, opts.PresentEpisodeHeights) {
+				continue
+			}
+			cand := &tgCloudCandidate{
+				shareURL:        u115,
+				title:           rTitle,
+				channel:         channel,
+				key:             key,
+				matchedEpisodes: matched,
+				candHeight:      candHeight,
+				overlapCount:    len(cov.OverlappingEpisodes(opts.PresentEpisodes)),
+			}
+			rTMDB = strings.TrimSpace(rTMDB)
+			if tmdbID > 0 && rTMDB != "" && rTMDB != "0" {
+				if rTMDB == tmdbStr {
+					consider(true, cand)
+				}
+				continue
+			}
+			if wantNorm != "" && titlesMatchAuto(wantNorm, normalizeBaseTitleKey(rTitle)) {
+				consider(false, cand)
+			}
+		}
+	}
+
+	// 2. Check studio_tg_items.
+	scanStudioFollow := func(query string, args []any, tmdbOnly bool) {
+		rows, err := dbReader.QueryContext(ctx, query, args...)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var channel, shareKey, payloadRaw string
+			if rows.Scan(&channel, &shareKey, &payloadRaw) != nil {
+				continue
+			}
+			var p map[string]any
+			if json.Unmarshal([]byte(payloadRaw), &p) != nil {
+				continue
+			}
+			rawURL := firstNonEmptyWeb(nestedStr(p, "transfer", "full_url"), strVal(p["share_url"]))
+			u115 := tg115URLRe.FindString(rawURL)
+			if u115 == "" || skipCandidate(shareKey, u115) {
+				continue
+			}
+			passcode := firstNonEmptyWeb(nestedStr(p, "transfer", "access_code"), strVal(p["access_code"]))
+			pTitle := firstNonEmptyWeb(strVal(p["resource_name"]), strVal(p["title"]), nestedStr(p, "media", "title"))
+			mediaTitle := firstNonEmptyWeb(nestedStr(p, "media", "title"), nestedStr(p, "tmdb_match", "matched_title"), pTitle)
+			pType := strings.ToLower(firstNonEmptyWeb(nestedStr(p, "media", "media_type"), nestedStr(p, "tmdb_match", "type"), nestedStr(p, "parsed", "media_type")))
+			if pType != "" && pType != "tv" {
+				continue
+			}
+			pSeason := int(int64Val(nestedAny(p, "tmdb_match", "season")))
+			if pSeason <= 0 {
+				pSeason = int(int64Val(nestedAny(p, "parsed", "season")))
+			}
+			if pSeason <= 0 {
+				if s2, ok := extractSeasonFromText(pTitle); ok {
+					pSeason = s2
+				}
+			}
+			if (season > 1 && pSeason != season) || (pSeason > 0 && pSeason != season) {
+				continue
+			}
+			var cov resources.EpisodeCoverage
+			if epNum := int(int64Val(nestedAny(p, "parsed", "episode"))); epNum > 0 {
+				cov = resources.EpisodeCoverage{Episodes: []int{epNum}, MaxEpisode: epNum}
+			} else {
+				cov = resources.ParseEpisodeCoverage(pTitle+" "+strVal(p["remark"]), season)
+			}
+			matched, ok := cov.EvaluateFollowCoverage(opts.TargetEpisodes, presentCount, opts.SeriesEnded)
+			if !ok {
+				continue
+			}
+			candHeight := resources.ParseResolutionHeight(pTitle + " " + nestedStr(p, "parsed", "quality") + " " + strVal(p["remark"]))
+			if resources.WouldDowngradePresentEpisodes(cov, candHeight, opts.PresentEpisodes, opts.PresentEpisodeHeights) {
+				continue
+			}
+			cand := &tgCloudCandidate{
+				shareURL:        u115,
+				passcode:        passcode,
+				title:           pTitle,
+				channel:         channel,
+				key:             shareKey,
+				matchedEpisodes: matched,
+				candHeight:      candHeight,
+				overlapCount:    len(cov.OverlappingEpisodes(opts.PresentEpisodes)),
+			}
+			pTMDB := int64Val(nestedAny(p, "media", "tmdb_id"))
+			if pTMDB <= 0 {
+				pTMDB = int64Val(nestedAny(p, "tmdb_match", "id"))
+			}
+			if tmdbID > 0 && pTMDB > 0 {
+				if pTMDB == tmdbID {
+					consider(true, cand)
+				}
+				continue
+			}
+			if tmdbOnly {
+				continue
+			}
+			if wantNorm != "" && titlesMatchAuto(wantNorm, normalizeBaseTitleKey(mediaTitle)) {
+				pYear := firstNonEmptyWeb(nestedStr(p, "media", "year"), nestedStr(p, "parsed", "year"))
+				if year == "" || pYear == "" || year == pYear {
+					consider(false, cand)
+				}
+			}
+		}
+	}
+
+	if tmdbID > 0 {
+		scanStudioFollow(`
+			SELECT channel, COALESCE(share_key, id, ''), payload
+			FROM studio_tg_items
+			WHERE payload != '' AND payload LIKE ?
+			ORDER BY updated_at DESC, created_at DESC LIMIT 100`, []any{"%" + tmdbStr + "%"}, true)
+	}
+	if bestExact == nil {
+		scanStudioFollow(`
+			SELECT channel, COALESCE(share_key, id, ''), payload
+			FROM studio_tg_items
+			WHERE payload != ''
+			ORDER BY updated_at DESC, created_at DESC LIMIT 500`, nil, false)
+	}
+	if bestExact != nil {
+		return bestExact
+	}
+	return bestFallback
 }
 
 func findTGCloudCandidate(ctx context.Context, dbReader *sql.DB, tmdbID int64, mediaType, title, year string, season int) *tgCloudCandidate {

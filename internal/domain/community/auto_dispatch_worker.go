@@ -30,13 +30,26 @@ var shareSizeRe = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(tb|t|gb|g|mb|m)\b`)
 
 // AutoDispatchCloudHit describes a confirmed cloud/netdisk transfer or offline submission.
 type AutoDispatchCloudHit struct {
-	Provider  string // "hdhive" | "aiying" | "hhkan" | "tg_monitor"
-	Slug      string
-	Title     string
-	TargetCID string
-	Category  string // "电影" | "剧集"
-	Score     float64
-	Detail    string
+	Provider        string // "hdhive" | "aiying" | "hhkan" | "tg_monitor"
+	Slug            string
+	AltSlug         string // optional secondary dedupe key (e.g. "hhkan:mid:<id>")
+	Title           string
+	TargetCID       string
+	Category        string // "电影" | "剧集"
+	Score           float64
+	Detail          string
+	MatchedEpisodes []int
+}
+
+// FollowDispatchOptions constrains cloud fallback selection during ongoing_follow
+// so only resources proven to cover missing episodes (without re-dispatching prior
+// slugs or downgrading already-present higher-resolution episodes) are selected.
+type FollowDispatchOptions struct {
+	TargetEpisodes        []int
+	PresentEpisodes       []int
+	PresentEpisodeHeights map[int]int
+	SeriesEnded           bool
+	SkipSlugs             map[string]struct{}
 }
 
 // AutoDispatchDeps injects the external capabilities consumed by the unified
@@ -44,11 +57,13 @@ type AutoDispatchCloudHit struct {
 type AutoDispatchDeps struct {
 	// TransferHDHive unlocks & transfers a vetted HDHive candidate row into a categorized 115 folder,
 	// enforcing configured points and unlock rate limits.
-	TransferHDHive        func(ctx context.Context, row map[string]any, mediaType string, dryRun bool) (map[string]any, error)
-	SearchAndOfflineHHKan func(ctx context.Context, mediaType, title, year string, season int, blocked []string, dryRun bool) (*AutoDispatchCloudHit, error)
-	SearchAndTransferTG   func(ctx context.Context, tmdbID int64, mediaType, title, year string, season int, dryRun bool) (*AutoDispatchCloudHit, error)
-	PushMoviePilot        func(ctx context.Context, mediaType string, tmdbID int64, title, year string, season int) (string, error)
-	SendTransferNotice    func(ctx context.Context, providerLabel, displayTitle, searchTitle string, season int, ok bool, detail string)
+	TransferHDHive              func(ctx context.Context, row map[string]any, mediaType string, dryRun bool) (map[string]any, error)
+	SearchAndOfflineHHKan       func(ctx context.Context, mediaType, title, year string, season int, blocked []string, dryRun bool) (*AutoDispatchCloudHit, error)
+	SearchAndOfflineHHKanFollow func(ctx context.Context, title, year string, season int, blocked []string, opts FollowDispatchOptions, dryRun bool) (*AutoDispatchCloudHit, error)
+	SearchAndTransferTG         func(ctx context.Context, tmdbID int64, mediaType, title, year string, season int, dryRun bool) (*AutoDispatchCloudHit, error)
+	SearchAndTransferTGFollow   func(ctx context.Context, tmdbID int64, title, year string, season int, opts FollowDispatchOptions, dryRun bool) (*AutoDispatchCloudHit, error)
+	PushMoviePilot              func(ctx context.Context, mediaType string, tmdbID int64, title, year string, season int) (string, error)
+	SendTransferNotice          func(ctx context.Context, providerLabel, displayTitle, searchTitle string, season int, ok bool, detail string)
 }
 
 type autoDispatcherRuntime struct {

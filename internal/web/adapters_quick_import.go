@@ -125,13 +125,26 @@ func (a *QuickImportDriveAdapter) TransferShare(ctx context.Context, req communi
 // get_tv_details seasons[].episode_count) for quick-import completeness checks.
 type TMDBSeasonCounterAdapter struct {
 	client tmdb.Client
+	nowFn  func() time.Time
+	loc    *time.Location
 }
 
 var _ community.TMDBSeasonCounter = (*TMDBSeasonCounterAdapter)(nil)
 
 // NewTMDBSeasonCounterAdapter constructs a TMDBSeasonCounterAdapter.
 func NewTMDBSeasonCounterAdapter(client tmdb.Client) *TMDBSeasonCounterAdapter {
-	return &TMDBSeasonCounterAdapter{client: client}
+	return &TMDBSeasonCounterAdapter{
+		client: client,
+		nowFn:  time.Now,
+		loc:    shanghaiLocation(),
+	}
+}
+
+func shanghaiLocation() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil && loc != nil {
+		return loc
+	}
+	return time.FixedZone("Asia/Shanghai", 8*3600)
 }
 
 func (a *TMDBSeasonCounterAdapter) SeasonEpisodeCounts(ctx context.Context, tmdbID int64) (map[int]int, error) {
@@ -187,14 +200,21 @@ func (a *TMDBSeasonCounterAdapter) TVSeasonProgress(ctx context.Context, tmdbID 
 		if len(sd.Episodes) > out.TotalEpisodes {
 			out.TotalEpisodes = len(sd.Episodes)
 		}
-		today := time.Now().Format("2006-01-02")
+		now := time.Now()
+		if a.nowFn != nil {
+			now = a.nowFn()
+		}
+		loc := a.loc
+		if loc == nil {
+			loc = shanghaiLocation()
+		}
 		aired := make([]int, 0, len(sd.Episodes))
 		for _, ep := range sd.Episodes {
 			if ep.EpisodeNumber <= 0 {
 				continue
 			}
 			airDate := strings.TrimSpace(ep.AirDate)
-			if airDate == "" || airDate > today {
+			if !community.EpisodeAirDateEligible(airDate, now, loc) {
 				out.HasFutureEpisodes = true
 				continue
 			}

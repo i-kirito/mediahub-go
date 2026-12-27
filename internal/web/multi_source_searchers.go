@@ -78,7 +78,7 @@ func NewHHKanMultiSearcher(svc *plugins.Service) resources.Searcher {
 						continue
 					}
 				}
-				slug := fmt.Sprintf("hhkan:%d:%d", idx, b.J)
+				slug := resources.HHKanStableSlug(vodID, b.MagnetID, "", rowTitle, b.Name)
 				if _, dup := seenSlug[slug]; dup {
 					continue
 				}
