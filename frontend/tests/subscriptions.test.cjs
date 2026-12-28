@@ -45,6 +45,17 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
     'sc-mp-target-template', 'sc-mp-raw-json', 'sc-mp-preview-section', 'sc-mp-preview-stats',
     'sc-mp-preview-tbody', 'sc-mp-import-enabled', 'sc-mp-execute-result',
     'sc-search-drawer', 'sc-drawer-title', 'sc-drawer-subtitle', 'sc-drawer-body',
+    'sc-panel-pt', 'sc-pt-rss-enabled', 'sc-pt-dry-default', 'sc-pt-prefer-free', 'sc-pt-skip-lib',
+    'sc-pt-rss-interval', 'sc-pt-default-client', 'sc-pt-save-path', 'sc-pt-category', 'sc-pt-max-push',
+    'sc-pt-rss-result', 'sc-pt-sites-tbody', 'sc-pt-search-site-chips', 'sc-pt-search-sub',
+    'sc-pt-search-keyword', 'sc-pt-search-free-only', 'sc-pt-search-status', 'sc-pt-search-tbody',
+    'sc-pt-history-tbody', 'sc-pt-hist-status', 'sc-pt-hist-dryrun',
+    'sc-pt-snapshot-meta', 'sc-pt-snapshot-tbody',
+    'sc-pt-site-modal', 'sc-pt-site-modal-title', 'sc-pt-f-id', 'sc-pt-f-name', 'sc-pt-f-adapter',
+    'sc-pt-f-site-url', 'sc-pt-f-domain', 'sc-pt-f-rss-url', 'sc-pt-f-cookie', 'sc-pt-f-api-key',
+    'sc-pt-f-rss-hint', 'sc-pt-f-cookie-hint', 'sc-pt-f-apikey-hint', 'sc-pt-f-ua', 'sc-pt-f-priority',
+    'sc-pt-f-enabled', 'sc-pt-f-rss-enabled', 'sc-pt-f-search-enabled', 'sc-pt-f-proxy-enabled',
+    'sc-pt-mp-raw-json', 'sc-pt-mp-import-result',
   ];
   const elements = {};
   ids.forEach(id => { elements[id] = makeElement(id); });
@@ -147,6 +158,100 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
           json: async () => ({ status: 'success', data: { added: 1, skipped: 0, failed: 0 } }),
         };
       }
+      if (url.endsWith('/pt/config')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              rss_enabled: false,
+              rss_interval_minutes: 15,
+              dry_run_default: true,
+              default_save_path: '/media/待上传/',
+              default_category: '115',
+              prefer_free_only: false,
+              max_push_per_tick: 10,
+              skip_in_library: true,
+              download_clients: [{ id: 1, name: '115-qB', client_type: 'qbittorrent', is_default: true }],
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/pt/sites')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [{
+              id: 3,
+              name: 'M-Team',
+              domain: 'm-team.cc',
+              site_url: 'https://kp.m-team.cc',
+              adapter_type: 'mteam_v2',
+              has_rss_url: true,
+              has_cookie: false,
+              has_api_key: true,
+              rss_url_masked: 'https://rss.m-team.cc/feed?passkey=****',
+              api_key_masked: 'mt****99',
+              enabled: true,
+              rss_enabled: true,
+              search_enabled: true,
+              priority: 10,
+              last_rss_status: 'ok',
+              last_rss_count: 25,
+            }],
+          }),
+        };
+      }
+      if (url.endsWith('/pt/mp-snapshot')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              synced_at: '2026-12-28T10:00:00Z',
+              total: 1,
+              items: [{ name: 'M-Team', domain: 'm-team.cc', username: 'u1', user_level: 'PU', upload_bytes: 1099511627776, download_bytes: 10737418240, ratio: 102.4, bonus: 5000, seeding: 20, seeding_size_bytes: 53687091200, synced_at: '2026-12-28T10:00:00Z' }],
+            },
+          }),
+        };
+      }
+      if (url.includes('/pt/history?')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              total: 1,
+              items: [{ id: 9, site_name: 'M-Team', torrent_title: 'Dune.2024.2160p.iso', size_bytes: 68000000000, rule_score: 82, target_save_path: '/media/待上传/', dry_run: true, status: 'would_push', message: 'Dry-Run 演练命中', created_at: '2026-12-28T10:05:00Z' }],
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/pt/search')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              site_statuses: [{ site_id: 3, site_name: 'M-Team', count: 1 }],
+              candidates: [{ site_id: 3, site_name: 'M-Team', torrent_id: '9988', title: 'Dune.2024.2160p.REMUX.mkv', size_bytes: 64000000000, seeders: 99, leechers: 2, is_free: true, is_2x_free: true, rule_matched: true, rule_score: 90, matched_tags: ['2160p', 'REMUX'] }],
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/pt/push')) {
+        return {
+          ok: true,
+          json: async () => ({ status: 'success', data: { status: 'pushed', message: '已推送至 115-qB' } }),
+        };
+      }
+      if (url.endsWith('/pt/rss/run')) {
+        return {
+          ok: true,
+          json: async () => ({ status: 'success', data: { dry_run: true, sites_polled: 1, fetched_total: 10, matched_total: 1, would_push_count: 1, pushed_count: 0, skipped_duplicate: 0, matches: [] } }),
+        };
+      }
       return { ok: true, json: async () => ({ status: 'success', data: {} }) };
     },
   };
@@ -184,6 +289,32 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
   await sc.executeMPImport();
   assert.match(elements['sc-mp-execute-result'].innerHTML, /新增 1/);
   assert.ok(calls.some(c => c.url.endsWith('/mp-import/execute') && c.method === 'POST'));
+
+  // PT tab: config, sites (redacted credentials, empty edit inputs), RSS dry-run, search, push, history
+  await sc.loadPTTab();
+  assert.equal(elements['sc-pt-save-path'].value, '/media/待上传/');
+  assert.equal(elements['sc-pt-category'].value, '115');
+  assert.equal(elements['sc-pt-rss-enabled'].checked, false);
+  assert.equal(elements['sc-pt-dry-default'].checked, true);
+  assert.match(elements['sc-pt-sites-tbody'].innerHTML, /M-Team/);
+  assert.match(elements['sc-pt-sites-tbody'].innerHTML, /API Key 已配置/);
+  assert.match(elements['sc-pt-history-tbody'].innerHTML, /演练 would_push/);
+  assert.match(elements['sc-pt-snapshot-tbody'].innerHTML, /tester01|u1/);
+
+  // Editing site MUST keep credential inputs blank (never backfill plaintext)
+  sc.openPTSiteModal(sc.state.ptSites[0]);
+  assert.equal(elements['sc-pt-f-rss-url'].value, '');
+  assert.equal(elements['sc-pt-f-cookie'].value, '');
+  assert.equal(elements['sc-pt-f-api-key'].value, '');
+
+  // RSS dry-run + cross-site search + push
+  await sc.runPTRSS(true);
+  assert.match(elements['sc-pt-rss-result'].innerHTML, /演练 Dry-Run/);
+  elements['sc-pt-search-keyword'].value = 'Dune';
+  await sc.runPTSearch();
+  assert.match(elements['sc-pt-search-tbody'].innerHTML, /2xFree/);
+  await sc.pushPTSearchCandidate(0, false);
+  assert.ok(calls.some(c => c.url.endsWith('/pt/push') && c.method === 'POST'));
 });
 
 test('P2-1 regression: editing an imported TV subscription in modal preserves episode progress fields', async () => {
@@ -326,6 +457,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist without a
   assert.match(tpl, /data-sc-tab="templates"/);
   assert.match(tpl, /data-sc-tab="popular"/);
   assert.match(tpl, /data-sc-tab="mp-import"/);
+  assert.match(tpl, /data-sc-tab="pt"/);
   assert.match(tpl, /subscriptions\.js/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /--sc-surface-low/);

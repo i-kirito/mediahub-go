@@ -4,7 +4,7 @@
 {% block title %}订阅中心 - MediaHub{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-p1a">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-p1b">
 {% endblock %}
 
 {% block content %}
@@ -32,6 +32,9 @@
             </button>
             <button type="button" class="sc-tab-btn" data-sc-tab="mp-import" role="tab" aria-selected="false">
                 <i class="fa-solid fa-file-import"></i><span>MP 订阅导入</span>
+            </button>
+            <button type="button" class="sc-tab-btn" data-sc-tab="pt" role="tab" aria-selected="false">
+                <i class="fa-solid fa-magnet"></i><span>PT 订阅与站点</span>
             </button>
         </div>
     </section>
@@ -398,6 +401,255 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
             </div>
         </div>
     </section>
+
+    <!-- ==================== TAB 5: PT 订阅与站点 ==================== -->
+    <section id="sc-panel-pt" class="hidden space-y-4">
+        <!-- Engine Configuration Bar -->
+        <div class="sc-surface-card p-4 sm:p-5 space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-[16px] font-black flex items-center gap-2">
+                        <i class="fa-solid fa-satellite-dish"></i><span>原生 PT 订阅引擎</span>
+                    </h2>
+                    <p class="text-[12px] sc-muted">站点凭据 AES-256-GCM 加密落库、RSS/跨站搜种自动匹配内容订阅规则并推送 qBittorrent（默认安全关闭 RSS 且启用 Dry-Run）</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="sc-btn-pt-save-config" class="sc-btn sc-btn-tonal sc-btn-sm">
+                        <i class="fa-solid fa-floppy-disk"></i><span>保存引擎配置</span>
+                    </button>
+                    <button type="button" id="sc-btn-pt-rss-dryrun" class="sc-btn sc-btn-outlined sc-btn-sm">
+                        <i class="fa-solid fa-vial"></i><span>试运行 RSS</span>
+                    </button>
+                    <button type="button" id="sc-btn-pt-rss-run" class="sc-btn sc-btn-primary sc-btn-sm">
+                        <i class="fa-solid fa-bolt"></i><span>立即执行 RSS</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                <label class="sc-surface-tonal p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                        <div class="text-[13px] font-bold">启用后台 RSS 轮询</div>
+                        <div class="text-[11px] sc-muted">默认关闭，避免与旧系统冲突</div>
+                    </div>
+                    <input id="sc-pt-rss-enabled" type="checkbox" class="w-4 h-4">
+                </label>
+                <label class="sc-surface-tonal p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                        <div class="text-[13px] font-bold">默认 Dry-Run 演练</div>
+                        <div class="text-[11px] sc-muted">只记录命中演练，不向 qB 推送</div>
+                    </div>
+                    <input id="sc-pt-dry-default" type="checkbox" class="w-4 h-4" checked>
+                </label>
+                <label class="sc-surface-tonal p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                        <div class="text-[13px] font-bold">仅放行 Free / 2xFree</div>
+                        <div class="text-[11px] sc-muted">自动过滤非免费促销种</div>
+                    </div>
+                    <input id="sc-pt-prefer-free" type="checkbox" class="w-4 h-4">
+                </label>
+                <label class="sc-surface-tonal p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                        <div class="text-[13px] font-bold">跳过媒体库已有</div>
+                        <div class="text-[11px] sc-muted">复用 FBZ / Emby 库内查重</div>
+                    </div>
+                    <input id="sc-pt-skip-lib" type="checkbox" class="w-4 h-4" checked>
+                </label>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">轮询间隔 (分钟)</label>
+                    <input id="sc-pt-rss-interval" type="number" min="1" max="1440" class="sc-input" value="15">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">目标 qBittorrent 下载器</label>
+                    <select id="sc-pt-default-client" class="sc-select"></select>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">保存路径 (savepath)</label>
+                    <input id="sc-pt-save-path" type="text" class="sc-input font-mono text-[12px]" value="/media/待上传/">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">qB 分类 (category)</label>
+                    <input id="sc-pt-category" type="text" class="sc-input" value="115">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">单次最大推送上限</label>
+                    <input id="sc-pt-max-push" type="number" min="1" max="200" class="sc-input" value="10">
+                </div>
+            </div>
+
+            <div id="sc-pt-rss-result" class="hidden sc-surface-tonal p-3.5 text-[12px] space-y-2"></div>
+        </div>
+
+        <!-- PT Sites Management -->
+        <div class="sc-surface-card p-4 sm:p-5 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                    <h3 class="text-[15px] font-black">PT 站点管理</h3>
+                    <p class="text-[12px] sc-muted">支持 NexusPHP、M-Team v2 API、通用 RSS/Atom 与 Torznab；所有明文凭据绝不回显</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="sc-btn-pt-refresh-sites" class="sc-btn sc-btn-outlined sc-btn-sm">
+                        <i class="fa-solid fa-rotate"></i><span>刷新</span>
+                    </button>
+                    <button type="button" id="sc-btn-pt-open-mp-import" class="sc-btn sc-btn-tonal sc-btn-sm">
+                        <i class="fa-solid fa-file-import"></i><span>从 MP 导入站点</span>
+                    </button>
+                    <button type="button" id="sc-btn-pt-add-site" class="sc-btn sc-btn-primary sc-btn-sm">
+                        <i class="fa-solid fa-plus"></i><span>新增站点</span>
+                    </button>
+                </div>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="sc-table">
+                    <thead>
+                        <tr>
+                            <th>站点 / 域名 / 适配器</th>
+                            <th>凭据配置状态（脱敏）</th>
+                            <th>开关与优先级</th>
+                            <th>最近 RSS 状态</th>
+                            <th class="text-right">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sc-pt-sites-tbody">
+                        <tr><td colspan="5" class="text-center py-8 sc-muted">暂无 PT 站点，可手动新增或从 MoviePilot 导入</td></tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Read-only MoviePilot Snapshot Collapsible -->
+            <details id="sc-pt-mp-snapshot-details" class="sc-pt-details">
+                <summary class="sc-pt-details-summary">
+                    <span class="font-bold text-[13px] flex items-center gap-2">
+                        <i class="fa-solid fa-chart-line"></i><span>MP 只读数据快照</span>
+                        <span id="sc-pt-snapshot-meta" class="sc-chip sc-chip-neutral">未同步</span>
+                    </span>
+                    <span class="text-[11px] sc-muted">点击展开/收起</span>
+                </summary>
+                <div class="pt-3 space-y-3">
+                    <div class="flex flex-wrap items-end gap-2.5">
+                        <div class="flex-1 min-w-[200px]">
+                            <label class="block text-[11px] font-bold sc-muted mb-1">MoviePilot 地址（留空复用已配置）</label>
+                            <input id="sc-pt-snap-base-url" type="url" class="sc-input !py-1.5 !text-[12px]" placeholder="http://192.168.1.10:3000">
+                        </div>
+                        <div class="flex-1 min-w-[200px]">
+                            <label class="block text-[11px] font-bold sc-muted mb-1">临时 API Token（仅内存只读，不落盘）</label>
+                            <input id="sc-pt-snap-token" type="password" autocomplete="off" class="sc-input !py-1.5 !text-[12px]" placeholder="留空复用系统配置">
+                        </div>
+                        <button type="button" id="sc-btn-pt-sync-snapshot" class="sc-btn sc-btn-tonal sc-btn-sm">
+                            <i class="fa-solid fa-cloud-arrow-down"></i><span>只读同步快照</span>
+                        </button>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="sc-table">
+                            <thead>
+                                <tr>
+                                    <th>站点</th>
+                                    <th>用户 / 等级</th>
+                                    <th>上传 / 下载 / 分享率</th>
+                                    <th>魔力值 / 做种</th>
+                                    <th>同步时间</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sc-pt-snapshot-tbody">
+                                <tr><td colspan="5" class="text-center py-6 sc-muted">暂无快照数据</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </details>
+        </div>
+
+        <!-- Cross-Site Manual PT Search Panel -->
+        <div class="sc-surface-card p-4 sm:p-5 space-y-3">
+            <div>
+                <h3 class="text-[15px] font-black flex items-center gap-2">
+                    <i class="fa-solid fa-magnifying-glass"></i><span>手动跨站搜种</span>
+                </h3>
+                <p class="text-[12px] sc-muted">并发检索已启用搜索的 PT 站点，可选绑定内容订阅自动套用过滤规则评分并一键推送至 qBittorrent</p>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                <div class="md:col-span-4">
+                    <label class="block text-[11px] font-bold sc-muted mb-1">绑定内容订阅（可选，自动套用规则）</label>
+                    <select id="sc-pt-search-sub" class="sc-select"></select>
+                </div>
+                <div class="md:col-span-4">
+                    <label class="block text-[11px] font-bold sc-muted mb-1">搜索关键词</label>
+                    <input id="sc-pt-search-keyword" type="search" class="sc-input sc-input-pill" placeholder="输入片名、剧名或英文标题...">
+                </div>
+                <div class="md:col-span-4 flex flex-wrap items-center gap-2">
+                    <label class="inline-flex items-center gap-1.5 text-[12px] font-bold cursor-pointer">
+                        <input id="sc-pt-search-free-only" type="checkbox"> 仅看免费
+                    </label>
+                    <button type="button" id="sc-btn-pt-search" class="sc-btn sc-btn-primary sc-btn-sm ml-auto">
+                        <i class="fa-solid fa-search"></i><span>跨站搜种</span>
+                    </button>
+                </div>
+            </div>
+            <div id="sc-pt-search-site-chips" class="flex flex-wrap gap-2 text-[12px]"></div>
+            <div id="sc-pt-search-status" class="hidden flex flex-wrap gap-2 text-[12px]"></div>
+            <div class="overflow-x-auto">
+                <table class="sc-table">
+                    <thead>
+                        <tr>
+                            <th>站点 / 种子标题</th>
+                            <th>促销 / 体积 / 做种</th>
+                            <th>规则评分与判定</th>
+                            <th class="text-right">推送操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sc-pt-search-tbody">
+                        <tr><td colspan="4" class="text-center py-6 sc-muted">输入关键词或选择订阅后点击「跨站搜种」</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Dispatch & Dry-Run Audit History -->
+        <div class="sc-surface-card p-4 sm:p-5 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                    <h3 class="text-[15px] font-black">推送与演练历史</h3>
+                    <p class="text-[12px] sc-muted">全链路记录演练命中、真实推送、防重拦截、已入库跳过与失败明细</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <select id="sc-pt-hist-status" class="sc-select !py-1.5 !text-[12px] !w-auto min-w-[140px]">
+                        <option value="">全部状态</option>
+                        <option value="would_push">演练 would_push</option>
+                        <option value="pushed">已推送 pushed</option>
+                        <option value="skipped_duplicate">已跳过 duplicate</option>
+                        <option value="skipped_in_library">已入库跳过</option>
+                        <option value="failed">失败 failed</option>
+                    </select>
+                    <select id="sc-pt-hist-dryrun" class="sc-select !py-1.5 !text-[12px] !w-auto min-w-[120px]">
+                        <option value="">全部模式</option>
+                        <option value="true">仅演练</option>
+                        <option value="false">仅真实推送</option>
+                    </select>
+                    <button type="button" id="sc-btn-pt-refresh-history" class="sc-btn sc-btn-outlined sc-btn-sm">
+                        <i class="fa-solid fa-rotate"></i><span>刷新</span>
+                    </button>
+                </div>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="sc-table">
+                    <thead>
+                        <tr>
+                            <th>时间 / 站点</th>
+                            <th>种子标题 / 季集 / 体积</th>
+                            <th>状态与模式</th>
+                            <th>目标路径 / 说明</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sc-pt-history-tbody">
+                        <tr><td colspan="4" class="text-center py-8 sc-muted">暂无推送或演练记录</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
 </div>
 
 <!-- ==================== MODAL: 添加 / 编辑内容订阅 ==================== -->
@@ -660,8 +912,152 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
         <div id="sc-drawer-body" class="p-5 overflow-y-auto flex-1 space-y-3"></div>
     </div>
 </div>
+
+<!-- ==================== MODAL: 新增 / 编辑 PT 站点 ==================== -->
+<div id="sc-pt-site-modal" class="sc-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sc-pt-site-modal-title">
+    <div class="sc-modal-dialog">
+        <div class="px-6 py-4 border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between">
+            <h3 id="sc-pt-site-modal-title" class="text-[17px] font-black">新增 PT 站点</h3>
+            <button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-close-modal="sc-pt-site-modal"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-6 overflow-y-auto space-y-3">
+            <input type="hidden" id="sc-pt-f-id">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">站点名称 *</label>
+                    <input id="sc-pt-f-name" type="text" class="sc-input" placeholder="如：M-Team / HDHome">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">适配器类型</label>
+                    <select id="sc-pt-f-adapter" class="sc-select">
+                        <option value="nexusphp">NexusPHP (Cookie 搜索 + RSS)</option>
+                        <option value="mteam_v2">M-Team v2 API (x-api-key)</option>
+                        <option value="rss_generic">通用 RSS / Atom</option>
+                        <option value="torznab">Torznab API</option>
+                    </select>
+                </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">站点主地址 (site_url) *</label>
+                    <input id="sc-pt-f-site-url" type="url" class="sc-input" placeholder="https://example.org">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">归一化域名（留空自动提取）</label>
+                    <input id="sc-pt-f-domain" type="text" class="sc-input font-mono text-[12px]" placeholder="example.org">
+                </div>
+            </div>
+            <div class="sc-surface-tonal p-3.5 space-y-3">
+                <div class="text-[12px] font-bold flex items-center gap-1.5">
+                    <i class="fa-solid fa-lock"></i><span>加密凭据（编辑时留空表示保持不变，绝不回填明文）</span>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">RSS 订阅地址（含 passkey，加密存储）</label>
+                    <input id="sc-pt-f-rss-url" type="password" autocomplete="off" class="sc-input font-mono text-[12px]" placeholder="留空表示不修改">
+                    <div id="sc-pt-f-rss-hint" class="text-[11px] sc-muted mt-1"></div>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">站点 Cookie（加密存储）</label>
+                    <input id="sc-pt-f-cookie" type="password" autocomplete="off" class="sc-input font-mono text-[12px]" placeholder="留空表示不修改">
+                    <div id="sc-pt-f-cookie-hint" class="text-[11px] sc-muted mt-1"></div>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">API Key / x-api-key（加密存储）</label>
+                    <input id="sc-pt-f-api-key" type="password" autocomplete="off" class="sc-input font-mono text-[12px]" placeholder="留空表示不修改">
+                    <div id="sc-pt-f-apikey-hint" class="text-[11px] sc-muted mt-1"></div>
+                </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">User-Agent（可选）</label>
+                    <input id="sc-pt-f-ua" type="text" class="sc-input text-[12px]" placeholder="留空使用内置桌面浏览器 UA">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">优先级（越小越优先）</label>
+                    <input id="sc-pt-f-priority" type="number" min="1" max="999" class="sc-input" value="100">
+                </div>
+            </div>
+            <div class="flex flex-wrap gap-4 pt-1">
+                <label class="inline-flex items-center gap-2 text-[13px] font-bold cursor-pointer">
+                    <input id="sc-pt-f-enabled" type="checkbox" checked> 启用站点
+                </label>
+                <label class="inline-flex items-center gap-2 text-[13px] font-bold cursor-pointer">
+                    <input id="sc-pt-f-rss-enabled" type="checkbox" checked> 参与 RSS 轮询
+                </label>
+                <label class="inline-flex items-center gap-2 text-[13px] font-bold cursor-pointer">
+                    <input id="sc-pt-f-search-enabled" type="checkbox" checked> 参与跨站搜种
+                </label>
+                <label class="inline-flex items-center gap-2 text-[13px] font-bold cursor-pointer">
+                    <input id="sc-pt-f-proxy-enabled" type="checkbox"> 走全局代理
+                </label>
+            </div>
+        </div>
+        <div class="px-6 py-3.5 border-t border-gray-200/70 dark:border-white/10 flex justify-end gap-2">
+            <button type="button" class="sc-btn sc-btn-outlined" data-sc-close-modal="sc-pt-site-modal">取消</button>
+            <button type="button" id="sc-btn-pt-save-site" class="sc-btn sc-btn-primary">保存站点</button>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== MODAL: 从 MoviePilot 导入 PT 站点 ==================== -->
+<div id="sc-pt-mp-import-modal" class="sc-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sc-modal-dialog">
+        <div class="px-6 py-4 border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between">
+            <h3 class="text-[17px] font-black">从 MoviePilot 导入 PT 站点</h3>
+            <button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-close-modal="sc-pt-mp-import-modal"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-6 overflow-y-auto space-y-4">
+            <div class="sc-tabs-rail">
+                <button type="button" class="sc-tab-btn is-active" data-sc-pt-mp-mode="json">粘贴 / 上传 JSON</button>
+                <button type="button" class="sc-tab-btn" data-sc-pt-mp-mode="api">MoviePilot 只读 API</button>
+            </div>
+            <div id="sc-pt-mp-mode-json" class="space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                    <label class="text-[12px] font-bold sc-muted">粘贴 MoviePilot 站点 JSON 数组（导入后凭据自动加密落库）</label>
+                    <label class="sc-btn sc-btn-outlined sc-btn-sm cursor-pointer">
+                        <i class="fa-solid fa-folder-open"></i><span>读取 JSON</span>
+                        <input id="sc-pt-mp-json-file" type="file" accept=".json,application/json" class="hidden">
+                    </label>
+                </div>
+                <textarea id="sc-pt-mp-raw-json" rows="6" class="sc-textarea font-mono text-[12px]" placeholder='[{"id":1,"name":"M-Team","domain":"m-team.cc","url":"https://kp.m-team.cc","apikey":"...","rss":"...","is_active":true}]'></textarea>
+            </div>
+            <div id="sc-pt-mp-mode-api" class="hidden space-y-3">
+                <div class="sc-surface-tonal p-3 text-[12px] sc-muted flex items-center gap-2">
+                    <i class="fa-solid fa-shield-halved"></i>
+                    <span>仅内存只读请求 GET /api/v1/site/，临时 Token 绝不落盘、绝不写入日志或响应回显。</span>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">MoviePilot Base URL（留空复用已配置）</label>
+                        <input id="sc-pt-mp-base-url" type="url" class="sc-input" placeholder="http://192.168.1.10:3000">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">临时 API Token（留空复用系统配置）</label>
+                        <input id="sc-pt-mp-token" type="password" autocomplete="off" class="sc-input" placeholder="仅内存只读，不落盘">
+                    </div>
+                </div>
+            </div>
+            <div id="sc-pt-mp-import-result" class="hidden sc-surface-tonal p-3 text-[12px]"></div>
+        </div>
+        <div class="px-6 py-3.5 border-t border-gray-200/70 dark:border-white/10 flex justify-end gap-2">
+            <button type="button" class="sc-btn sc-btn-outlined" data-sc-close-modal="sc-pt-mp-import-modal">关闭</button>
+            <button type="button" id="sc-btn-pt-mp-import-run" class="sc-btn sc-btn-primary">开始导入站点</button>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== MODAL: PT 站点测试结果 ==================== -->
+<div id="sc-pt-test-modal" class="sc-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sc-modal-dialog">
+        <div class="px-6 py-4 border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between">
+            <h3 id="sc-pt-test-modal-title" class="text-[17px] font-black">站点连通性测试</h3>
+            <button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-close-modal="sc-pt-test-modal"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div id="sc-pt-test-modal-body" class="p-5 overflow-y-auto space-y-3 text-[13px]"></div>
+    </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-p1a"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-p1b"></script>
 {% endblock %}

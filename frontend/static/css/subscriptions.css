@@ -377,6 +377,46 @@
     background: color-mix(in srgb, var(--sc-on-surface) 4%, transparent);
 }
 
+.sc-pt-details {
+    background: var(--sc-surface-low);
+    border: 1px solid var(--sc-outline-variant);
+    border-radius: 16px;
+    padding: 12px 14px;
+}
+
+.dark .sc-pt-details {
+    background: var(--sc-surface-container);
+}
+
+.sc-pt-details-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    list-style: none;
+}
+
+.sc-pt-details-summary::-webkit-details-marker {
+    display: none;
+}
+
+.sc-site-chip-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 9999px;
+    border: 1px solid var(--sc-outline-variant);
+    background: var(--sc-surface-low);
+    cursor: pointer;
+    font-weight: 700;
+}
+
+.dark .sc-site-chip-check {
+    background: var(--sc-surface-container);
+}
+
 @media (max-width: 767px) {
     .sc-tabs-rail {
         width: 100%;

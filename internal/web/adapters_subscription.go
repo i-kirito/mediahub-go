@@ -7,8 +7,10 @@ import (
 	"strconv"
 	"strings"
 
+	"mediahub-go/internal/domain/ingestion"
 	"mediahub-go/internal/domain/library"
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/ptsub"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/tmdb"
@@ -254,4 +256,40 @@ func isQuarkCandidate(panType, rawURL string) bool {
 	}
 	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
 	return host == "pan.quark.cn" || host == "quark.cn"
+}
+
+// PTDownloadClientAdapter bridges ingestion.Service download_clients to ptsub.DownloadClientProvider.
+type PTDownloadClientAdapter struct {
+	ingestion *ingestion.Service
+}
+
+// NewPTDownloadClientAdapter wraps ingestion.Service so ptsub reuses download_clients decryption & defaults.
+func NewPTDownloadClientAdapter(ing *ingestion.Service) *PTDownloadClientAdapter {
+	return &PTDownloadClientAdapter{ingestion: ing}
+}
+
+func (a *PTDownloadClientAdapter) ListDownloadClients(ctx context.Context, enabledOnly bool) ([]ptsub.DownloadClientInfo, error) {
+	if a == nil || a.ingestion == nil {
+		return []ptsub.DownloadClientInfo{}, nil
+	}
+	raw, err := a.ingestion.ListClientsForDispatch(ctx, enabledOnly)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ptsub.DownloadClientInfo, 0, len(raw))
+	for _, c := range raw {
+		out = append(out, ptsub.DownloadClientInfo{
+			ID:              c.ID,
+			Name:            c.Name,
+			ClientType:      c.ClientType,
+			BaseURL:         c.BaseURL,
+			Username:        c.Username,
+			Password:        c.Password,
+			Enabled:         c.Enabled,
+			IsDefault:       c.IsDefault,
+			VerifyTLS:       c.VerifyTLS,
+			DefaultCategory: c.DefaultCategory,
+		})
+	}
+	return out, nil
 }

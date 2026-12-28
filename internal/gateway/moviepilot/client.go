@@ -397,6 +397,23 @@ func (c *HTTPClient) ListTransferHistory(ctx context.Context, page, count int) (
 	return pageData.List, nil
 }
 
+// DoReadOnlyGet executes a strictly read-only GET request against a MoviePilot API path
+// (e.g. /api/v1/site/ or /api/v1/site/userdata/latest) with automatic token redaction.
+func (c *HTTPClient) DoReadOnlyGet(ctx context.Context, apiPath string) ([]byte, error) {
+	if !c.Configured() {
+		return nil, ErrNotConfigured
+	}
+	p := strings.TrimSpace(apiPath)
+	if p == "" || !strings.HasPrefix(p, "/") {
+		return nil, fmt.Errorf("%w: api path must start with /", ErrInvalidArgument)
+	}
+	data, _, err := c.doRaw(ctx, http.MethodGet, p, nil)
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 func (c *HTTPClient) doRaw(ctx context.Context, method, path string, body any) ([]byte, int, error) {
 	fullURL := c.baseURL + path
 

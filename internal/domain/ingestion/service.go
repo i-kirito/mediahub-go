@@ -1022,6 +1022,15 @@ func (s *Service) handleTestTransferSettings(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// ListClientsForDispatch returns configured download clients with decrypted passwords
+// for internal dispatchers (such as the PT subscription engine). Never serialize Password in HTTP responses.
+func (s *Service) ListClientsForDispatch(ctx context.Context, enabledOnly bool) ([]DownloadClientConfig, error) {
+	if s == nil {
+		return nil, nil
+	}
+	return s.resolveClients(ctx, enabledOnly)
+}
+
 // Internal helpers
 
 func (s *Service) resolveClients(ctx context.Context, enabledOnly bool) ([]DownloadClientConfig, error) {

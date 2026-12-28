@@ -24,6 +24,7 @@ import (
 	"mediahub-go/internal/domain/notify"
 	"mediahub-go/internal/domain/ops"
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/ptsub"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/domain/sysops"
@@ -1014,6 +1015,23 @@ func run() error {
 	subscriptionSvc.StartScheduler(ctx)
 	defer subscriptionSvc.StopScheduler()
 
+	// Initialize native PT Subscription Engine (sites, RSS/search matching, MP site import/snapshot, qBittorrent dispatch).
+	ptsubSecretKey := authSvc.DeriveKey("ptsub-site-credentials")
+	ptsubSvc := ptsub.NewService(
+		ptsub.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer, ptsubSecretKey),
+		ptsub.WithSubscriptionService(subscriptionSvc),
+		ptsub.WithLibraryChecker(web.NewSubscriptionLibraryAdapter(embyCommunityChecker)),
+		ptsub.WithDownloadClientProvider(web.NewPTDownloadClientAdapter(ingestionSvc)),
+		ptsub.WithMoviePilotClient(moviepilotClient),
+		ptsub.WithProxyURL(cfg.ProxyURL),
+		ptsub.WithLogger(logger),
+	)
+	if err := ptsubSvc.EnsureSchema(ctx); err != nil {
+		return fmt.Errorf("ensure ptsub schema: %w", err)
+	}
+	ptsubSvc.StartScheduler(ctx)
+	defer ptsubSvc.StopScheduler()
+
 	// 6. Schedule daily telemetry.db TTL cleanup + PRAGMA incremental_vacuum (03:30 daily).
 	scheduler := cron.New()
 	if _, err := scheduler.AddFunc("30 3 * * *", func() {
@@ -1081,10 +1099,12 @@ func run() error {
 		Plugins:        pluginsSvc,
 		SysOps:         sysopsSvc,
 		Subscription:   subscriptionSvc,
+		PTSub:          ptsubSvc,
 	}
 
 	cleanupBackground := func() {
 		cancelRun()
+		ptsubSvc.StopScheduler()
 		subscriptionSvc.StopScheduler()
 		pluginsSvc.StopTGChannelMonitor()
 		communitySvc.StopFBZOrganizer()
@@ -1196,6 +1216,7 @@ func run() error {
 	}
 
 	cancelRun()
+	ptsubSvc.StopScheduler()
 	subscriptionSvc.StopScheduler()
 	pluginsSvc.StopTGChannelMonitor()
 	communitySvc.StopFBZOrganizer()

@@ -456,8 +456,8 @@ func TestStage2EndToEndWiringAuthPortalAndDryRunIntegration(t *testing.T) {
 	if err := json.Unmarshal([]byte(statusBody), &statusPayload); err != nil {
 		t.Fatalf("unmarshal /api/go/status: %v", err)
 	}
-	if statusPayload.Databases.MediaHub.SchemaVersion != "0005" || statusPayload.Databases.Telemetry.SchemaVersion != "0002" {
-		t.Fatalf("expected mh=0005 tel=0002, got %+v", statusPayload.Databases)
+	if statusPayload.Databases.MediaHub.SchemaVersion != "0006" || statusPayload.Databases.Telemetry.SchemaVersion != "0002" {
+		t.Fatalf("expected mh=0006 tel=0002, got %+v", statusPayload.Databases)
 	}
 	if statusPayload.Stage1.AppVersion != "2.0.0-stage2" || statusPayload.Build.Version != "2.0.0-stage2" {
 		t.Fatalf("expected aligned stage1.app_version and build.version = 2.0.0-stage2, got stage1=%q build=%q", statusPayload.Stage1.AppVersion, statusPayload.Build.Version)

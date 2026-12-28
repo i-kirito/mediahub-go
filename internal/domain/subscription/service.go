@@ -282,6 +282,32 @@ func (s *Service) ListContents(ctx context.Context, f ContentFilter) (*ContentLi
 	return s.store.ListContents(ctx, f)
 }
 
+// ListActiveContents returns all enabled subscriptions whose status is 'active'.
+func (s *Service) ListActiveContents(ctx context.Context) ([]ContentSubscription, error) {
+	if s == nil || s.store == nil {
+		return nil, nil
+	}
+	all, err := s.store.ListAllContents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ContentSubscription, 0, len(all))
+	for _, sub := range all {
+		if sub.Enabled && strings.EqualFold(strings.TrimSpace(sub.Status), "active") {
+			out = append(out, sub)
+		}
+	}
+	return out, nil
+}
+
+// RecordMatchOutcome updates a subscription's check/match counters and last_error.
+func (s *Service) RecordMatchOutcome(ctx context.Context, id int64, matchedCount int, lastErr string) error {
+	if s == nil || s.store == nil || id <= 0 {
+		return nil
+	}
+	return s.store.RecordSearchOutcome(ctx, id, matchedCount, lastErr)
+}
+
 func (s *Service) GetContent(ctx context.Context, id int64) (*ContentSubscription, error) {
 	return s.store.GetContent(ctx, id)
 }

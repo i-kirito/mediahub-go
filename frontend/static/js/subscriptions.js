@@ -30,6 +30,14 @@
         activeSearchSubID: 0,
         transferringSlug: '',
         editingContent: null,
+        ptLoaded: false,
+        ptConfig: null,
+        ptClients: [],
+        ptSites: [],
+        ptSnapshots: [],
+        ptSearchCandidates: [],
+        ptHistory: [],
+        ptMPMode: 'json',
     };
 
     function escapeHTML(val) {
@@ -104,7 +112,7 @@
 
     function switchTab(tab) {
         state.activeTab = tab;
-        const panels = ['contents', 'templates', 'popular', 'mp-import'];
+        const panels = ['contents', 'templates', 'popular', 'mp-import', 'pt'];
         panels.forEach(name => {
             const p = byId('sc-panel-' + name);
             if (p) p.classList.toggle('hidden', name !== tab);
@@ -118,6 +126,12 @@
         }
         if (tab === 'popular' && !state.popularConfig) {
             loadPopularTab();
+        }
+        if (tab === 'pt') {
+            populatePTSearchSubscriptions();
+            if (!state.ptLoaded) {
+                loadPTTab();
+            }
         }
     }
 
@@ -170,6 +184,7 @@
             state.total = Number(data.total || 0);
             renderContentStats(data.stats || {});
             renderContentsTable();
+            populatePTSearchSubscriptions();
         } catch (err) {
             notify('error', '加载订阅失败', err.message);
         }
@@ -981,6 +996,38 @@
                 return;
             }
 
+            const ptMPModeBtn = ev.target.closest ? ev.target.closest('[data-sc-pt-mp-mode]') : null;
+            if (ptMPModeBtn) {
+                switchPTMPMode(ptMPModeBtn.getAttribute('data-sc-pt-mp-mode'));
+                return;
+            }
+
+            const ptSiteAct = ev.target.closest ? ev.target.closest('[data-sc-pt-site-action]') : null;
+            if (ptSiteAct) {
+                const action = ptSiteAct.getAttribute('data-sc-pt-site-action');
+                const id = Number(ptSiteAct.getAttribute('data-sc-id'));
+                const site = state.ptSites.find(s => s.id === id);
+                if (action === 'edit' && site) openPTSiteModal(site);
+                if (action === 'test' && site) testPTSite(site);
+                if (action === 'toggle' && site) togglePTSiteEnabled(site);
+                if (action === 'delete' && site) {
+                    if (typeof global.confirm !== 'function' || global.confirm('确认删除 PT 站点「' + site.name + '」吗？')) {
+                        apiFetch('/pt/sites/' + id, { method: 'DELETE' })
+                            .then(() => { notify('success', 'PT 站点已删除', ''); loadPTSites(); })
+                            .catch(err => notify('error', '删除站点失败', err.message));
+                    }
+                }
+                return;
+            }
+
+            const ptPushBtn = ev.target.closest ? ev.target.closest('[data-sc-pt-push-idx]') : null;
+            if (ptPushBtn) {
+                const idx = Number(ptPushBtn.getAttribute('data-sc-pt-push-idx'));
+                const dry = ptPushBtn.getAttribute('data-sc-pt-push-dry') === 'true';
+                pushPTSearchCandidate(idx, dry);
+                return;
+            }
+
             const tmdbPick = ev.target.closest ? ev.target.closest('[data-sc-tmdb-pick]') : null;
             if (tmdbPick) {
                 const box = byId('sc-tmdb-search-results');
@@ -1038,15 +1085,29 @@
                 loadContents();
                 return;
             }
-            if (t.id === 'sc-backup-file' || t.id === 'sc-mp-json-file') {
+            if (t.id === 'sc-backup-file' || t.id === 'sc-mp-json-file' || t.id === 'sc-pt-mp-json-file') {
                 const file = t.files && t.files[0];
                 if (!file) return;
                 const reader = new global.FileReader();
                 reader.onload = () => {
-                    const targetId = t.id === 'sc-backup-file' ? 'sc-backup-json-input' : 'sc-mp-raw-json';
+                    const targetId = t.id === 'sc-backup-file'
+                        ? 'sc-backup-json-input'
+                        : (t.id === 'sc-pt-mp-json-file' ? 'sc-pt-mp-raw-json' : 'sc-mp-raw-json');
                     if (byId(targetId)) byId(targetId).value = String(reader.result || '');
                 };
                 reader.readAsText(file);
+            }
+            if (t.id === 'sc-pt-hist-status' || t.id === 'sc-pt-hist-dryrun') {
+                loadPTHistory();
+                return;
+            }
+            if (t.id === 'sc-pt-search-sub') {
+                const subId = Number(t.value || 0);
+                const sub = state.contents.find(c => c.id === subId);
+                if (sub && byId('sc-pt-search-keyword') && !byId('sc-pt-search-keyword').value.trim()) {
+                    byId('sc-pt-search-keyword').value = sub.title || '';
+                }
+                return;
             }
         });
 
@@ -1079,6 +1140,21 @@
             });
         });
         onClick('sc-btn-mp-execute', executeMPImport);
+        onClick('sc-btn-pt-save-config', savePTConfig);
+        onClick('sc-btn-pt-rss-dryrun', () => runPTRSS(true));
+        onClick('sc-btn-pt-rss-run', () => runPTRSS(false));
+        onClick('sc-btn-pt-refresh-sites', loadPTSites);
+        onClick('sc-btn-pt-add-site', () => openPTSiteModal(null));
+        onClick('sc-btn-pt-save-site', savePTSiteFromModal);
+        onClick('sc-btn-pt-open-mp-import', () => {
+            const box = byId('sc-pt-mp-import-result');
+            if (box) box.classList.add('hidden');
+            openModal('sc-pt-mp-import-modal');
+        });
+        onClick('sc-btn-pt-mp-import-run', importMPSites);
+        onClick('sc-btn-pt-sync-snapshot', syncPTSnapshot);
+        onClick('sc-btn-pt-search', runPTSearch);
+        onClick('sc-btn-pt-refresh-history', loadPTHistory);
 
         const contentForm = byId('sc-content-form');
         if (contentForm) {
@@ -1098,6 +1174,570 @@
         }
     }
 
+    // ==================== Tab 5: PT Subscription Engine & Sites ====================
+
+    function formatBytesHuman(bytes) {
+        const n = Number(bytes || 0);
+        if (!Number.isFinite(n) || n <= 0) return '-';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+        let v = n;
+        let idx = 0;
+        while (v >= 1024 && idx < units.length - 1) {
+            v /= 1024;
+            idx++;
+        }
+        return v.toFixed(v >= 100 ? 0 : (v >= 10 ? 1 : 2)) + ' ' + units[idx];
+    }
+
+    function populatePTSearchSubscriptions() {
+        const sel = byId('sc-pt-search-sub');
+        if (!sel) return;
+        const prev = sel.value;
+        let html = '<option value="">不绑定订阅（按默认高质量模板评分）</option>';
+        state.contents.forEach(sub => {
+            const seasonTag = sub.media_type === 'tv' && sub.season > 0 ? (' S' + String(sub.season).padStart(2, '0')) : '';
+            html += '<option value="' + escapeHTML(sub.id) + '">' + escapeHTML(sub.title + seasonTag + (sub.year ? ' (' + sub.year + ')' : '')) + '</option>';
+        });
+        sel.innerHTML = html;
+        if (prev) sel.value = prev;
+    }
+
+    async function loadPTTab() {
+        state.ptLoaded = true;
+        await Promise.all([
+            loadPTConfig(),
+            loadPTSites(),
+            loadPTSnapshots(),
+            loadPTHistory(),
+        ]);
+    }
+
+    async function loadPTConfig() {
+        try {
+            const res = await apiFetch('/pt/config');
+            const cfg = res.data || {};
+            state.ptConfig = cfg;
+            state.ptClients = Array.isArray(cfg.download_clients) ? cfg.download_clients : [];
+            renderPTConfig(cfg);
+        } catch (err) {
+            notify('error', '加载 PT 引擎配置失败', err.message);
+        }
+    }
+
+    function renderPTConfig(cfg) {
+        const setChecked = (id, v) => { const el = byId(id); if (el) el.checked = Boolean(v); };
+        const setVal = (id, v) => { const el = byId(id); if (el) el.value = v == null ? '' : String(v); };
+        setChecked('sc-pt-rss-enabled', cfg.rss_enabled);
+        setChecked('sc-pt-dry-default', cfg.dry_run_default !== false);
+        setChecked('sc-pt-prefer-free', cfg.prefer_free_only);
+        setChecked('sc-pt-skip-lib', cfg.skip_in_library !== false);
+        setVal('sc-pt-rss-interval', cfg.rss_interval_minutes || 15);
+        setVal('sc-pt-save-path', cfg.default_save_path || '/media/待上传/');
+        setVal('sc-pt-category', cfg.default_category || '115');
+        setVal('sc-pt-max-push', cfg.max_push_per_tick || 10);
+
+        const sel = byId('sc-pt-default-client');
+        if (sel) {
+            let html = '<option value="">自动选择默认 qBittorrent</option>';
+            state.ptClients.forEach(c => {
+                const tag = c.is_default ? ' [默认]' : '';
+                html += '<option value="' + escapeHTML(c.id) + '">' + escapeHTML(c.name + ' (' + c.client_type + ')' + tag) + '</option>';
+            });
+            sel.innerHTML = html;
+            sel.value = cfg.default_client_id ? String(cfg.default_client_id) : '';
+        }
+    }
+
+    async function savePTConfig() {
+        const clientRaw = byId('sc-pt-default-client') ? byId('sc-pt-default-client').value : '';
+        const payload = {
+            rss_enabled: Boolean(byId('sc-pt-rss-enabled') && byId('sc-pt-rss-enabled').checked),
+            rss_interval_minutes: Number((byId('sc-pt-rss-interval') && byId('sc-pt-rss-interval').value) || 15),
+            dry_run_default: Boolean(byId('sc-pt-dry-default') && byId('sc-pt-dry-default').checked),
+            default_client_id: clientRaw ? Number(clientRaw) : null,
+            default_save_path: (byId('sc-pt-save-path') && byId('sc-pt-save-path').value.trim()) || '/media/待上传/',
+            default_category: (byId('sc-pt-category') && byId('sc-pt-category').value.trim()) || '115',
+            prefer_free_only: Boolean(byId('sc-pt-prefer-free') && byId('sc-pt-prefer-free').checked),
+            max_push_per_tick: Number((byId('sc-pt-max-push') && byId('sc-pt-max-push').value) || 10),
+            skip_in_library: Boolean(byId('sc-pt-skip-lib') && byId('sc-pt-skip-lib').checked),
+        };
+        try {
+            const res = await apiFetch('/pt/config', { method: 'PUT', body: payload });
+            state.ptConfig = res.data || payload;
+            renderPTConfig(state.ptConfig);
+            notify('success', 'PT 引擎配置已保存', '');
+        } catch (err) {
+            notify('error', '保存配置失败', err.message);
+        }
+    }
+
+    async function runPTRSS(dryRun) {
+        const box = byId('sc-pt-rss-result');
+        if (box) {
+            box.classList.remove('hidden');
+            box.innerHTML = '<div class="sc-muted">正在拉取站点 RSS 并匹配内容订阅...</div>';
+        }
+        try {
+            const res = await apiFetch('/pt/rss/run', {
+                method: 'POST',
+                body: { dry_run: Boolean(dryRun) },
+            });
+            const d = res.data || {};
+            if (box) {
+                const modeChip = d.dry_run
+                    ? '<span class="sc-chip sc-chip-warning">演练 Dry-Run</span>'
+                    : '<span class="sc-chip sc-chip-primary">真实推送</span>';
+                const matchesHTML = (d.matches || []).slice(0, 10).map(m => (
+                    '<div class="flex flex-wrap items-center justify-between gap-2 py-1 border-t border-gray-200/50 dark:border-white/10">'
+                    + '<div class="min-w-0 truncate"><b>' + escapeHTML(m.site_name) + '</b> · ' + escapeHTML(m.torrent_title) + '</div>'
+                    + '<div class="flex items-center gap-1.5">' + renderPTStatusBadge(m.status, m.dry_run) + '<span class="sc-muted">' + escapeHTML(m.message || '') + '</span></div>'
+                    + '</div>'
+                )).join('');
+                box.innerHTML = '<div class="flex flex-wrap items-center gap-2">'
+                    + modeChip
+                    + '<span class="sc-chip sc-chip-neutral">轮询站点 ' + escapeHTML(d.sites_polled || 0) + '</span>'
+                    + '<span class="sc-chip sc-chip-neutral">解析种子 ' + escapeHTML(d.fetched_total || 0) + '</span>'
+                    + '<span class="sc-chip sc-chip-primary">命中订阅 ' + escapeHTML(d.matched_total || 0) + '</span>'
+                    + '<span class="sc-chip sc-chip-success">已推送 ' + escapeHTML(d.pushed_count || 0) + '</span>'
+                    + '<span class="sc-chip sc-chip-warning">演练命中 ' + escapeHTML(d.would_push_count || 0) + '</span>'
+                    + '<span class="sc-chip sc-chip-neutral">防重跳过 ' + escapeHTML(d.skipped_duplicate || 0) + '</span>'
+                    + (d.failed_count ? '<span class="sc-chip sc-chip-danger">失败 ' + escapeHTML(d.failed_count) + '</span>' : '')
+                    + '</div>' + matchesHTML;
+            }
+            notify('success', dryRun ? 'RSS 试运行完成' : 'RSS 执行完成', '命中 ' + (d.matched_total || 0) + ' 条');
+            loadPTSites();
+            loadPTHistory();
+        } catch (err) {
+            if (box) box.innerHTML = '<div class="text-red-500 font-bold">' + escapeHTML(err.message) + '</div>';
+            notify('error', 'RSS 执行失败', err.message);
+        }
+    }
+
+    async function loadPTSites() {
+        try {
+            const res = await apiFetch('/pt/sites');
+            state.ptSites = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
+            renderPTSitesTable();
+            renderPTSearchSiteChips();
+        } catch (err) {
+            notify('error', '加载 PT 站点失败', err.message);
+        }
+    }
+
+    function renderPTSitesTable() {
+        const tbody = byId('sc-pt-sites-tbody');
+        if (!tbody) return;
+        if (!state.ptSites.length) {
+            tbody.innerHTML = '<tr><td colspan="5" class="text-center py-8 sc-muted">暂无 PT 站点，可点击「新增站点」或「从 MP 导入站点」</td></tr>';
+            return;
+        }
+        tbody.innerHTML = state.ptSites.map(site => {
+            const credBadges = [
+                site.has_rss_url ? '<span class="sc-chip sc-chip-success" title="' + escapeHTML(site.rss_url_masked || '') + '">RSS 已配置</span>' : '<span class="sc-chip sc-chip-neutral">无 RSS</span>',
+                site.has_cookie ? '<span class="sc-chip sc-chip-primary">Cookie 已配置</span>' : '',
+                site.has_api_key ? '<span class="sc-chip sc-chip-primary">API Key 已配置</span>' : '',
+            ].filter(Boolean).join(' ');
+            const rssStatus = site.last_rss_status === 'ok'
+                ? '<span class="sc-chip sc-chip-success">成功 · ' + escapeHTML(site.last_rss_count || 0) + ' 条</span>'
+                : (site.last_rss_status === 'error'
+                    ? '<span class="sc-chip sc-chip-danger" title="' + escapeHTML(site.last_rss_error || '') + '">失败</span><div class="text-[11px] text-red-500 mt-1 truncate max-w-[220px]">' + escapeHTML(site.last_rss_error || '') + '</div>'
+                    : '<span class="sc-chip sc-chip-neutral">未运行</span>');
+            return '<tr>'
+                + '<td><div class="font-black">' + escapeHTML(site.name) + '</div>'
+                + '<div class="text-[11px] sc-muted font-mono">' + escapeHTML(site.domain) + ' · ' + escapeHTML(site.adapter_type) + '</div></td>'
+                + '<td><div class="flex flex-wrap gap-1">' + credBadges + '</div>'
+                + (site.rss_url_masked ? '<div class="text-[11px] sc-muted font-mono truncate max-w-[260px] mt-1">' + escapeHTML(site.rss_url_masked) + '</div>' : '')
+                + '</td>'
+                + '<td><div class="flex flex-wrap gap-1">'
+                + (site.enabled ? '<span class="sc-chip sc-chip-success">已启用</span>' : '<span class="sc-chip sc-chip-neutral">已停用</span>')
+                + (site.rss_enabled ? '<span class="sc-chip sc-chip-neutral">RSS</span>' : '')
+                + (site.search_enabled ? '<span class="sc-chip sc-chip-neutral">搜索</span>' : '')
+                + (site.proxy_enabled ? '<span class="sc-chip sc-chip-warning">代理</span>' : '')
+                + '<span class="sc-chip sc-chip-neutral">P' + escapeHTML(site.priority || 100) + '</span>'
+                + '</div></td>'
+                + '<td>' + rssStatus + '</td>'
+                + '<td class="text-right"><div class="inline-flex flex-wrap justify-end gap-1.5">'
+                + '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-pt-site-action="test" data-sc-id="' + escapeHTML(site.id) + '">测试</button>'
+                + '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-pt-site-action="edit" data-sc-id="' + escapeHTML(site.id) + '">编辑</button>'
+                + '<button type="button" class="sc-btn sc-btn-tonal sc-btn-sm" data-sc-pt-site-action="toggle" data-sc-id="' + escapeHTML(site.id) + '">' + (site.enabled ? '停用' : '启用') + '</button>'
+                + '<button type="button" class="sc-btn sc-btn-danger sc-btn-sm" data-sc-pt-site-action="delete" data-sc-id="' + escapeHTML(site.id) + '">删除</button>'
+                + '</div></td>'
+                + '</tr>';
+        }).join('');
+    }
+
+    function renderPTSearchSiteChips() {
+        const box = byId('sc-pt-search-site-chips');
+        if (!box) return;
+        const searchable = state.ptSites.filter(s => s.enabled && s.search_enabled);
+        if (!searchable.length) {
+            box.innerHTML = '<span class="sc-muted">暂无启用搜索的 PT 站点</span>';
+            return;
+        }
+        box.innerHTML = searchable.map(s => (
+            '<label class="sc-site-chip-check">'
+            + '<input type="checkbox" data-sc-pt-search-site="' + escapeHTML(s.id) + '" checked> '
+            + '<span>' + escapeHTML(s.name) + '</span>'
+            + '</label>'
+        )).join('');
+    }
+
+    function openPTSiteModal(site) {
+        const isEdit = Boolean(site && site.id);
+        const setVal = (id, v) => { const el = byId(id); if (el) el.value = v == null ? '' : String(v); };
+        const setChk = (id, v) => { const el = byId(id); if (el) el.checked = Boolean(v); };
+        const setText = (id, v) => { const el = byId(id); if (el) el.textContent = v || ''; };
+
+        setText('sc-pt-site-modal-title', isEdit ? ('编辑 PT 站点 · ' + site.name) : '新增 PT 站点');
+        setVal('sc-pt-f-id', isEdit ? site.id : '');
+        setVal('sc-pt-f-name', isEdit ? site.name : '');
+        setVal('sc-pt-f-adapter', isEdit ? site.adapter_type : 'nexusphp');
+        setVal('sc-pt-f-site-url', isEdit ? site.site_url : '');
+        setVal('sc-pt-f-domain', isEdit ? site.domain : '');
+        // NEVER backfill plaintext credentials into inputs!
+        setVal('sc-pt-f-rss-url', '');
+        setVal('sc-pt-f-cookie', '');
+        setVal('sc-pt-f-api-key', '');
+        setText('sc-pt-f-rss-hint', isEdit && site.has_rss_url ? ('当前已配置（脱敏）：' + (site.rss_url_masked || '已加密')) : '当前未配置');
+        setText('sc-pt-f-cookie-hint', isEdit && site.has_cookie ? ('当前已配置（脱敏）：' + (site.cookie_masked || '****')) : '当前未配置');
+        setText('sc-pt-f-apikey-hint', isEdit && site.has_api_key ? ('当前已配置（脱敏）：' + (site.api_key_masked || '****')) : '当前未配置');
+        setVal('sc-pt-f-ua', isEdit ? (site.user_agent || '') : '');
+        setVal('sc-pt-f-priority', isEdit ? (site.priority || 100) : 100);
+        setChk('sc-pt-f-enabled', isEdit ? site.enabled : true);
+        setChk('sc-pt-f-rss-enabled', isEdit ? site.rss_enabled : true);
+        setChk('sc-pt-f-search-enabled', isEdit ? site.search_enabled : true);
+        setChk('sc-pt-f-proxy-enabled', isEdit ? site.proxy_enabled : false);
+        openModal('sc-pt-site-modal');
+    }
+
+    async function savePTSiteFromModal() {
+        const id = Number((byId('sc-pt-f-id') && byId('sc-pt-f-id').value) || 0);
+        const payload = {
+            name: (byId('sc-pt-f-name') && byId('sc-pt-f-name').value.trim()) || '',
+            adapter_type: (byId('sc-pt-f-adapter') && byId('sc-pt-f-adapter').value) || 'nexusphp',
+            site_url: (byId('sc-pt-f-site-url') && byId('sc-pt-f-site-url').value.trim()) || '',
+            domain: (byId('sc-pt-f-domain') && byId('sc-pt-f-domain').value.trim()) || '',
+            rss_url: (byId('sc-pt-f-rss-url') && byId('sc-pt-f-rss-url').value.trim()) || '',
+            cookie: (byId('sc-pt-f-cookie') && byId('sc-pt-f-cookie').value.trim()) || '',
+            api_key: (byId('sc-pt-f-api-key') && byId('sc-pt-f-api-key').value.trim()) || '',
+            user_agent: (byId('sc-pt-f-ua') && byId('sc-pt-f-ua').value.trim()) || '',
+            priority: Number((byId('sc-pt-f-priority') && byId('sc-pt-f-priority').value) || 100),
+            enabled: Boolean(byId('sc-pt-f-enabled') && byId('sc-pt-f-enabled').checked),
+            rss_enabled: Boolean(byId('sc-pt-f-rss-enabled') && byId('sc-pt-f-rss-enabled').checked),
+            search_enabled: Boolean(byId('sc-pt-f-search-enabled') && byId('sc-pt-f-search-enabled').checked),
+            proxy_enabled: Boolean(byId('sc-pt-f-proxy-enabled') && byId('sc-pt-f-proxy-enabled').checked),
+        };
+        try {
+            if (id > 0) {
+                await apiFetch('/pt/sites/' + id, { method: 'PUT', body: payload });
+                notify('success', 'PT 站点已更新', '');
+            } else {
+                await apiFetch('/pt/sites', { method: 'POST', body: payload });
+                notify('success', 'PT 站点已创建', '');
+            }
+            closeModal('sc-pt-site-modal');
+            loadPTSites();
+        } catch (err) {
+            notify('error', '保存站点失败', err.message);
+        }
+    }
+
+    async function togglePTSiteEnabled(site) {
+        try {
+            await apiFetch('/pt/sites/' + site.id, {
+                method: 'PUT',
+                body: { enabled: !site.enabled },
+            });
+            notify('success', site.enabled ? '已停用站点' : '已启用站点', site.name);
+            loadPTSites();
+        } catch (err) {
+            notify('error', '切换站点状态失败', err.message);
+        }
+    }
+
+    async function testPTSite(site) {
+        const title = byId('sc-pt-test-modal-title');
+        const body = byId('sc-pt-test-modal-body');
+        if (title) title.textContent = '站点测试 · ' + site.name;
+        if (body) body.innerHTML = '<div class="sc-muted">正在测试连通性与解析...</div>';
+        openModal('sc-pt-test-modal');
+        try {
+            const res = await apiFetch('/pt/sites/' + site.id + '/test', { method: 'POST' });
+            const d = res.data || {};
+            const samplesHTML = (d.samples || []).map(sp => (
+                '<div class="sc-surface-tonal p-2.5">'
+                + '<div class="font-bold text-[12px]">' + escapeHTML(sp.title) + '</div>'
+                + '<div class="text-[11px] sc-muted mt-0.5">'
+                + (sp.discount ? '<span class="sc-chip sc-chip-success mr-1">' + escapeHTML(sp.discount) + '</span>' : '')
+                + escapeHTML(formatBytesHuman(sp.size_bytes))
+                + (sp.season > 0 ? (' · S' + String(sp.season).padStart(2, '0') + (sp.episode > 0 ? 'E' + String(sp.episode).padStart(2, '0') : '')) : '')
+                + '</div></div>'
+            )).join('');
+            if (body) {
+                body.innerHTML = '<div class="flex flex-wrap items-center gap-2">'
+                    + (d.ok ? '<span class="sc-chip sc-chip-success">测试通过</span>' : '<span class="sc-chip sc-chip-danger">测试失败</span>')
+                    + '<span class="sc-chip sc-chip-neutral">模式: ' + escapeHTML(d.mode || '-') + '</span>'
+                    + '<span class="sc-chip sc-chip-neutral">条目: ' + escapeHTML(d.item_count || 0) + '</span>'
+                    + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(d.latency_ms || 0) + ' ms</span>'
+                    + '</div>'
+                    + '<div class="text-[12px] ' + (d.ok ? 'sc-muted' : 'text-red-500 font-bold') + '">' + escapeHTML(d.message || '') + '</div>'
+                    + (samplesHTML ? '<div class="space-y-2">' + samplesHTML + '</div>' : '');
+            }
+            loadPTSites();
+        } catch (err) {
+            if (body) body.innerHTML = '<div class="text-red-500 font-bold">' + escapeHTML(err.message) + '</div>';
+        }
+    }
+
+    function switchPTMPMode(mode) {
+        state.ptMPMode = mode === 'api' ? 'api' : 'json';
+        if (byId('sc-pt-mp-mode-json')) byId('sc-pt-mp-mode-json').classList.toggle('hidden', state.ptMPMode !== 'json');
+        if (byId('sc-pt-mp-mode-api')) byId('sc-pt-mp-mode-api').classList.toggle('hidden', state.ptMPMode !== 'api');
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            global.document.querySelectorAll('[data-sc-pt-mp-mode]').forEach(btn => {
+                btn.classList.toggle('is-active', btn.getAttribute('data-sc-pt-mp-mode') === state.ptMPMode);
+            });
+        }
+    }
+
+    async function importMPSites() {
+        const payload = state.ptMPMode === 'api'
+            ? {
+                mode: 'api',
+                base_url: (byId('sc-pt-mp-base-url') && byId('sc-pt-mp-base-url').value.trim()) || '',
+                token: (byId('sc-pt-mp-token') && byId('sc-pt-mp-token').value.trim()) || '',
+            }
+            : {
+                mode: 'json',
+                raw_json: (byId('sc-pt-mp-raw-json') && byId('sc-pt-mp-raw-json').value) || '',
+            };
+        try {
+            const res = await apiFetch('/pt/import-mp-sites', { method: 'POST', body: payload });
+            const d = res.data || {};
+            const box = byId('sc-pt-mp-import-result');
+            if (box) {
+                box.classList.remove('hidden');
+                box.innerHTML = '<div class="font-bold">导入完成：新增 ' + escapeHTML(d.added || 0)
+                    + ' · 更新 ' + escapeHTML(d.updated || 0)
+                    + ' · 跳过 ' + escapeHTML(d.skipped || 0) + '</div>';
+            }
+            if (byId('sc-pt-mp-token')) byId('sc-pt-mp-token').value = '';
+            notify('success', 'MP PT 站点导入完成', '新增 ' + (d.added || 0) + '，更新 ' + (d.updated || 0));
+            loadPTSites();
+        } catch (err) {
+            notify('error', '导入 PT 站点失败', err.message);
+        }
+    }
+
+    async function loadPTSnapshots() {
+        try {
+            const res = await apiFetch('/pt/mp-snapshot');
+            const d = res.data || {};
+            state.ptSnapshots = Array.isArray(d.items) ? d.items : [];
+            renderPTSnapshots(d);
+        } catch (_) {}
+    }
+
+    async function syncPTSnapshot() {
+        const payload = {
+            base_url: (byId('sc-pt-snap-base-url') && byId('sc-pt-snap-base-url').value.trim()) || '',
+            token: (byId('sc-pt-snap-token') && byId('sc-pt-snap-token').value.trim()) || '',
+        };
+        try {
+            const res = await apiFetch('/pt/mp-snapshot/sync', { method: 'POST', body: payload });
+            const d = res.data || {};
+            state.ptSnapshots = Array.isArray(d.items) ? d.items : [];
+            if (byId('sc-pt-snap-token')) byId('sc-pt-snap-token').value = '';
+            renderPTSnapshots(d);
+            notify('success', 'MP 站点快照已同步', '共 ' + state.ptSnapshots.length + ' 个站点');
+        } catch (err) {
+            notify('error', '同步 MP 快照失败', err.message);
+        }
+    }
+
+    function renderPTSnapshots(data) {
+        const meta = byId('sc-pt-snapshot-meta');
+        if (meta) {
+            meta.textContent = state.ptSnapshots.length
+                ? (state.ptSnapshots.length + ' 站点 · ' + (data.synced_at ? data.synced_at.slice(0, 19).replace('T', ' ') : '已缓存'))
+                : '未同步';
+        }
+        const tbody = byId('sc-pt-snapshot-tbody');
+        if (!tbody) return;
+        if (!state.ptSnapshots.length) {
+            tbody.innerHTML = '<tr><td colspan="5" class="text-center py-6 sc-muted">暂无快照数据</td></tr>';
+            return;
+        }
+        tbody.innerHTML = state.ptSnapshots.map(sn => {
+            const ratioTxt = sn.ratio_infinite ? '∞' : Number(sn.ratio || 0).toFixed(2);
+            return '<tr>'
+                + '<td><div class="font-bold">' + escapeHTML(sn.name) + '</div><div class="text-[11px] sc-muted font-mono">' + escapeHTML(sn.domain) + '</div></td>'
+                + '<td>' + escapeHTML(sn.username || '-') + '<div class="text-[11px] sc-muted">' + escapeHTML(sn.user_level || '') + '</div></td>'
+                + '<td><div class="font-mono text-[12px]">↑ ' + escapeHTML(formatBytesHuman(sn.upload_bytes)) + ' / ↓ ' + escapeHTML(formatBytesHuman(sn.download_bytes)) + '</div>'
+                + '<div class="text-[11px] sc-muted">分享率 ' + escapeHTML(ratioTxt) + '</div></td>'
+                + '<td><div>魔力 ' + escapeHTML(Math.round(sn.bonus || 0)) + '</div><div class="text-[11px] sc-muted">做种 ' + escapeHTML(sn.seeding || 0) + ' (' + escapeHTML(formatBytesHuman(sn.seeding_size_bytes)) + ')</div></td>'
+                + '<td class="text-[11px] sc-muted">' + escapeHTML((sn.synced_at || '').slice(0, 19).replace('T', ' ')) + '</td>'
+                + '</tr>';
+        }).join('');
+    }
+
+    async function runPTSearch() {
+        const subID = Number((byId('sc-pt-search-sub') && byId('sc-pt-search-sub').value) || 0);
+        const keyword = (byId('sc-pt-search-keyword') && byId('sc-pt-search-keyword').value.trim()) || '';
+        const freeOnly = Boolean(byId('sc-pt-search-free-only') && byId('sc-pt-search-free-only').checked);
+        const siteIDs = [];
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            global.document.querySelectorAll('[data-sc-pt-search-site]').forEach(cb => {
+                if (cb.checked) siteIDs.push(Number(cb.getAttribute('data-sc-pt-search-site')));
+            });
+        }
+        const tbody = byId('sc-pt-search-tbody');
+        if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 sc-muted">正在并发跨站搜种中...</td></tr>';
+        try {
+            const res = await apiFetch('/pt/search', {
+                method: 'POST',
+                body: {
+                    keyword,
+                    subscription_id: subID || undefined,
+                    site_ids: siteIDs,
+                    free_only: freeOnly,
+                },
+            });
+            const d = res.data || {};
+            state.ptSearchCandidates = Array.isArray(d.candidates) ? d.candidates : [];
+            renderPTSearchResults(d);
+        } catch (err) {
+            if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 text-red-500 font-bold">' + escapeHTML(err.message) + '</td></tr>';
+            notify('error', '跨站搜种失败', err.message);
+        }
+    }
+
+    function renderPTSearchResults(data) {
+        const statusBox = byId('sc-pt-search-status');
+        if (statusBox) {
+            const list = Array.isArray(data.site_statuses) ? data.site_statuses : [];
+            statusBox.classList.toggle('hidden', list.length === 0);
+            statusBox.innerHTML = list.map(st => (
+                st.error
+                    ? '<span class="sc-chip sc-chip-danger" title="' + escapeHTML(st.error) + '">' + escapeHTML(st.site_name) + ': ' + escapeHTML(st.error) + '</span>'
+                    : '<span class="sc-chip sc-chip-success">' + escapeHTML(st.site_name) + ': ' + escapeHTML(st.count || 0) + ' 条</span>'
+            )).join('');
+        }
+        const tbody = byId('sc-pt-search-tbody');
+        if (!tbody) return;
+        if (!state.ptSearchCandidates.length) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 sc-muted">未检索到匹配的 PT 种子</td></tr>';
+            return;
+        }
+        tbody.innerHTML = state.ptSearchCandidates.map((c, idx) => {
+            const promo = c.is_2x_free
+                ? '<span class="sc-chip sc-chip-success">2xFree</span>'
+                : (c.is_free ? '<span class="sc-chip sc-chip-success">Free</span>' : (c.discount ? '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.discount) + '</span>' : ''));
+            const evalHTML = c.rule_matched
+                ? '<span class="sc-chip sc-chip-primary">评分 ' + escapeHTML(c.rule_score || 0) + '</span> '
+                    + (c.matched_tags || []).slice(0, 4).map(t => '<span class="sc-chip sc-chip-neutral">' + escapeHTML(t) + '</span>').join(' ')
+                : '<span class="sc-chip sc-chip-danger">规则淘汰</span><div class="text-[11px] text-red-500 mt-1">' + escapeHTML(c.reject_reason || '') + '</div>';
+            return '<tr>'
+                + '<td><div class="flex items-center gap-1.5"><span class="sc-chip sc-chip-neutral">' + escapeHTML(c.site_name) + '</span>'
+                + '<span class="font-bold">' + escapeHTML(c.title) + '</span></div>'
+                + (c.subtitle ? '<div class="text-[11px] sc-muted mt-1">' + escapeHTML(c.subtitle) + '</div>' : '')
+                + '</td>'
+                + '<td><div class="flex flex-wrap items-center gap-1">' + promo + '<span class="font-mono text-[12px]">' + escapeHTML(formatBytesHuman(c.size_bytes)) + '</span></div>'
+                + '<div class="text-[11px] sc-muted mt-0.5">做种 ' + escapeHTML(c.seeders || 0) + ' · 吸血 ' + escapeHTML(c.leechers || 0) + '</div></td>'
+                + '<td>' + evalHTML + '</td>'
+                + '<td class="text-right"><div class="inline-flex flex-wrap justify-end gap-1.5">'
+                + '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-pt-push-idx="' + idx + '" data-sc-pt-push-dry="true">演练</button>'
+                + '<button type="button" class="sc-btn sc-btn-primary sc-btn-sm" data-sc-pt-push-idx="' + idx + '" data-sc-pt-push-dry="false">推送 qB</button>'
+                + '</div></td>'
+                + '</tr>';
+        }).join('');
+    }
+
+    async function pushPTSearchCandidate(idx, dryRun) {
+        const c = state.ptSearchCandidates[idx];
+        if (!c) return;
+        const payload = {
+            site_id: c.site_id,
+            subscription_id: c.matched_subscription_id || undefined,
+            torrent_id: c.torrent_id || '',
+            title: c.title,
+            download_url: c.download_url || '',
+            magnet_url: c.magnet_url || '',
+            guid: c.guid || '',
+            info_hash: c.info_hash || '',
+            size_bytes: c.size_bytes || 0,
+            season: c.season || 0,
+            episode: c.episode || 0,
+            rule_score: c.rule_score || 0,
+            dry_run: Boolean(dryRun),
+        };
+        try {
+            const res = await apiFetch('/pt/push', { method: 'POST', body: payload });
+            const d = res.data || {};
+            const ok = d.status === 'pushed' || d.status === 'would_push';
+            notify(ok ? 'success' : 'warning', d.status === 'pushed' ? '已推送至 qBittorrent' : (d.status === 'would_push' ? 'Dry-Run 演练成功' : '推送未执行'), d.message || '');
+            loadPTHistory();
+        } catch (err) {
+            notify('error', '推送失败', err.message);
+        }
+    }
+
+    function renderPTStatusBadge(status, dryRun) {
+        switch (status) {
+            case 'would_push':
+                return '<span class="sc-chip sc-chip-warning">演练 would_push</span>';
+            case 'pushed':
+                return '<span class="sc-chip sc-chip-success">已推送 pushed</span>';
+            case 'skipped_duplicate':
+                return '<span class="sc-chip sc-chip-neutral">已跳过 duplicate</span>';
+            case 'skipped_in_library':
+                return '<span class="sc-chip sc-chip-primary">已入库跳过</span>';
+            case 'failed':
+                return '<span class="sc-chip sc-chip-danger">失败 failed</span>';
+            default:
+                return '<span class="sc-chip sc-chip-neutral">' + escapeHTML(status || (dryRun ? 'dry_run' : '-')) + '</span>';
+        }
+    }
+
+    async function loadPTHistory() {
+        const status = byId('sc-pt-hist-status') ? byId('sc-pt-hist-status').value : '';
+        const dryRun = byId('sc-pt-hist-dryrun') ? byId('sc-pt-hist-dryrun').value : '';
+        const params = new URLSearchParams();
+        params.set('page', '1');
+        params.set('page_size', '50');
+        if (status) params.set('status', status);
+        if (dryRun) params.set('dry_run', dryRun);
+        try {
+            const res = await apiFetch('/pt/history?' + params.toString());
+            const d = res.data || res;
+            state.ptHistory = Array.isArray(d.items) ? d.items : [];
+            renderPTHistoryTable();
+        } catch (err) {
+            notify('error', '加载推送历史失败', err.message);
+        }
+    }
+
+    function renderPTHistoryTable() {
+        const tbody = byId('sc-pt-history-tbody');
+        if (!tbody) return;
+        if (!state.ptHistory.length) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无推送或演练记录</td></tr>';
+            return;
+        }
+        tbody.innerHTML = state.ptHistory.map(h => {
+            const epTxt = h.season > 0 ? ('S' + String(h.season).padStart(2, '0') + (h.episode > 0 ? 'E' + String(h.episode).padStart(2, '0') : '')) : '';
+            return '<tr>'
+                + '<td><div class="text-[12px] font-mono">' + escapeHTML((h.created_at || '').slice(0, 19).replace('T', ' ')) + '</div>'
+                + '<div class="text-[11px] sc-muted">' + escapeHTML(h.site_name || '-') + '</div></td>'
+                + '<td><div class="font-bold text-[12px]">' + escapeHTML(h.torrent_title) + '</div>'
+                + '<div class="text-[11px] sc-muted">' + escapeHTML([epTxt, formatBytesHuman(h.size_bytes), h.rule_score ? ('评分 ' + h.rule_score) : ''].filter(Boolean).join(' · ')) + '</div></td>'
+                + '<td>' + renderPTStatusBadge(h.status, h.dry_run) + '</td>'
+                + '<td><div class="text-[11px] font-mono sc-muted">' + escapeHTML(h.target_save_path || '-') + '</div>'
+                + '<div class="text-[12px] mt-0.5">' + escapeHTML(h.message || '') + '</div></td>'
+                + '</tr>';
+        }).join('');
+    }
+
     async function init() {
         bindEvents();
         await loadTemplates();
@@ -1111,6 +1751,7 @@
         parseSandboxLines,
         switchTab,
         switchMPMode,
+        switchPTMPMode,
         loadTemplates,
         loadContents,
         openContentModal,
@@ -1123,6 +1764,18 @@
         previewMPImport,
         executeMPImport,
         openSearchDrawer,
+        loadPTTab,
+        loadPTConfig,
+        savePTConfig,
+        loadPTSites,
+        openPTSiteModal,
+        runPTRSS,
+        runPTSearch,
+        pushPTSearchCandidate,
+        loadPTHistory,
+        importMPSites,
+        syncPTSnapshot,
+        formatBytesHuman,
         init,
     };
 
