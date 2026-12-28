@@ -73,13 +73,23 @@ jobs:
         run: |
           set -euo pipefail
 
+          if [[ "${INPUT_VERSION}" == *$'\n'* ]]; then
+            echo "::error::Invalid VERSION input: multiline value is not allowed"
+            exit 1
+          fi
+          if [[ "${INPUT_PLATFORMS}" == *$'\n'* ]]; then
+            echo "::error::Invalid platforms input: multiline value is not allowed"
+            exit 1
+          fi
+
+          CLEAN_INPUT_VERSION="$(printf '%s' "${INPUT_VERSION}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
           RAW_VERSION=""
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_VERSION}" ]; then
-            RAW_VERSION="${INPUT_VERSION}"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${CLEAN_INPUT_VERSION}" ]; then
+            RAW_VERSION="${CLEAN_INPUT_VERSION}"
           elif [[ "${GITHUB_REF_VAL}" == refs/tags/v* ]]; then
             RAW_VERSION="${GITHUB_REF_NAME_VAL}"
           else
-            RAW_VERSION="$(grep -m1 '^ARG VERSION=' Dockerfile | cut -d'=' -f2- | tr -d '[:space:]"')"
+            RAW_VERSION="$(grep -m1 '^ARG VERSION=' Dockerfile | cut -d'=' -f2- | tr -d "[:space:]\"'")"
           fi
 
           VERSION="${RAW_VERSION#v}"
@@ -88,8 +98,8 @@ jobs:
             echo "::error::Failed to resolve release VERSION"
             exit 1
           fi
-          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([-+][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Invalid VERSION format: ${VERSION}"
+          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid VERSION format (must be Docker-tag-safe SemVer without '+'): ${VERSION}"
             exit 1
           fi
 
@@ -98,20 +108,26 @@ jobs:
           BUILD_TIME="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           GHCR_REPO="$(printf '%s' "${GITHUB_REPO_VAL}" | tr '[:upper:]' '[:lower:]')"
 
+          CLEAN_INPUT_PLATFORMS="$(printf '%s' "${INPUT_PLATFORMS}" | tr -d '\r' | sed -e 's/[[:space:]]*,[[:space:]]*/,/g' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
           PLATFORMS="linux/amd64,linux/arm64"
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_PLATFORMS}" ]; then
-            PLATFORMS="${INPUT_PLATFORMS}"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${CLEAN_INPUT_PLATFORMS}" ]; then
+            PLATFORMS="${CLEAN_INPUT_PLATFORMS}"
+          fi
+          if ! [[ "${PLATFORMS}" =~ ^[a-z0-9_-]+/[a-z0-9/_-]+(,[a-z0-9_-]+/[a-z0-9/_-]+)*$ ]]; then
+            echo "::error::Invalid platforms format: ${PLATFORMS}"
+            exit 1
           fi
 
           PUSH_LATEST="false"
-          if [[ "${GITHUB_REF_VAL}" == refs/tags/v* && "${VERSION}" != *-* ]]; then
+          if [ "${EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF_VAL}" == refs/tags/v* && "${VERSION}" != *-* ]]; then
             PUSH_LATEST="true"
-          elif [ "${INPUT_PUSH_LATEST}" = "true" ]; then
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_PUSH_LATEST}" = "true" ]; then
             PUSH_LATEST="true"
           fi
 
+          RELEASE_NOTES_PATH="${RUNNER_TEMP:-/tmp}/release_notes.md"
           CHANGELOG_B64="$(
-            TARGET_VERSION="${VERSION}" python3 - <<'PY'
+            TARGET_VERSION="${VERSION}" RELEASE_NOTES_PATH="${RELEASE_NOTES_PATH}" python3 - <<'PY'
           import base64
           import os
           import pathlib
@@ -168,7 +184,7 @@ jobs:
           if selected is None:
               selected = sections[0][1]
 
-          pathlib.Path("release_notes.md").write_text(selected, encoding="utf-8")
+          pathlib.Path(os.environ["RELEASE_NOTES_PATH"]).write_text(selected, encoding="utf-8")
           first_line = selected.splitlines()[0] if selected.splitlines() else ""
           mode = "exact" if matched_exact else "fallback-top"
           print(f"Extracted changelog section ({mode}): {first_line}", file=sys.stderr)
@@ -282,6 +298,7 @@ jobs:
           file: ./Dockerfile
           platforms: ${{ steps.meta.outputs.platforms }}
           push: true
+          provenance: false
           tags: ${{ steps.docker_tags.outputs.tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -306,37 +323,41 @@ jobs:
           BUILD_TIME: ${{ steps.meta.outputs.build_time }}
         run: |
           set -euo pipefail
-          mkdir -p dist
+          DIST_DIR="${RUNNER_TEMP}/dist"
+          mkdir -p "${DIST_DIR}"
           LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}"
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/mediahub-linux-amd64 ./cmd/mediahub
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/mediahub-linux-arm64 ./cmd/mediahub
-          (cd dist && sha256sum mediahub-linux-amd64 mediahub-linux-arm64 > SHA256SUMS.txt)
-          cat dist/SHA256SUMS.txt
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o "${DIST_DIR}/mediahub-linux-amd64" ./cmd/mediahub
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o "${DIST_DIR}/mediahub-linux-arm64" ./cmd/mediahub
+          (cd "${DIST_DIR}" && sha256sum mediahub-linux-amd64 mediahub-linux-arm64 > SHA256SUMS.txt)
+          cat "${DIST_DIR}/SHA256SUMS.txt"
 
       - name: Upload release binaries artifact
         uses: actions/upload-artifact@v4
         with:
           name: mediahub-${{ steps.meta.outputs.tag_version }}-linux-binaries
           path: |
-            dist/mediahub-linux-amd64
-            dist/mediahub-linux-arm64
-            dist/SHA256SUMS.txt
+            ${{ runner.temp }}/dist/mediahub-linux-amd64
+            ${{ runner.temp }}/dist/mediahub-linux-arm64
+            ${{ runner.temp }}/dist/SHA256SUMS.txt
+            ${{ runner.temp }}/release_notes.md
           retention-days: 14
           if-no-files-found: error
 
       - name: Create or update GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_VERSION: ${{ steps.meta.outputs.tag_version }}
         run: |
           set -euo pipefail
+          DIST_DIR="${RUNNER_TEMP}/dist"
+          NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
           if gh release view "${TAG_VERSION}" >/dev/null 2>&1; then
-            gh release edit "${TAG_VERSION}" --notes-file release_notes.md
+            gh release edit "${TAG_VERSION}" --notes-file "${NOTES_FILE}"
             gh release upload "${TAG_VERSION}" \
-              dist/mediahub-linux-amd64 \
-              dist/mediahub-linux-arm64 \
-              dist/SHA256SUMS.txt \
+              "${DIST_DIR}/mediahub-linux-amd64" \
+              "${DIST_DIR}/mediahub-linux-arm64" \
+              "${DIST_DIR}/SHA256SUMS.txt" \
               --clobber
           else
             PRERELEASE_FLAG=()
@@ -344,10 +365,10 @@ jobs:
               PRERELEASE_FLAG+=(--prerelease)
             fi
             gh release create "${TAG_VERSION}" \
-              dist/mediahub-linux-amd64 \
-              dist/mediahub-linux-arm64 \
-              dist/SHA256SUMS.txt \
+              "${DIST_DIR}/mediahub-linux-amd64" \
+              "${DIST_DIR}/mediahub-linux-arm64" \
+              "${DIST_DIR}/SHA256SUMS.txt" \
               --title "MediaHub ${TAG_VERSION}" \
-              --notes-file release_notes.md \
+              --notes-file "${NOTES_FILE}" \
               "${PRERELEASE_FLAG[@]}"
           fi
