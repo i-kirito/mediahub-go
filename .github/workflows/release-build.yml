@@ -1,0 +1,353 @@
+name: Release Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without or with leading v (leave blank to read ARG VERSION from Dockerfile)'
+        required: false
+        default: ''
+        type: string
+      push_latest:
+        description: 'Also publish :latest tag on workflow_dispatch'
+        required: false
+        default: false
+        type: boolean
+      platforms:
+        description: 'Target Docker build platforms (comma-separated)'
+        required: false
+        default: 'linux/amd64,linux/arm64'
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  verify:
+    name: Pre-Release Go Verification
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go race tests
+        run: go test -race -count=1 ./...
+
+  release:
+    name: Build & Publish Images and Binaries
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare version metadata and changelog
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUSH_LATEST: ${{ inputs.push_latest }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
+          GITHUB_REF_VAL: ${{ github.ref }}
+          GITHUB_REPO_VAL: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          RAW_VERSION=""
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_VERSION}" ]; then
+            RAW_VERSION="${INPUT_VERSION}"
+          elif [[ "${GITHUB_REF_VAL}" == refs/tags/v* ]]; then
+            RAW_VERSION="${GITHUB_REF_NAME_VAL}"
+          else
+            RAW_VERSION="$(grep -m1 '^ARG VERSION=' Dockerfile | cut -d'=' -f2- | tr -d '[:space:]"')"
+          fi
+
+          VERSION="${RAW_VERSION#v}"
+          VERSION="${VERSION#V}"
+          if [ -z "${VERSION}" ]; then
+            echo "::error::Failed to resolve release VERSION"
+            exit 1
+          fi
+          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid VERSION format: ${VERSION}"
+            exit 1
+          fi
+
+          TAG_VERSION="v${VERSION}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_TIME="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          GHCR_REPO="$(printf '%s' "${GITHUB_REPO_VAL}" | tr '[:upper:]' '[:lower:]')"
+
+          PLATFORMS="linux/amd64,linux/arm64"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_PLATFORMS}" ]; then
+            PLATFORMS="${INPUT_PLATFORMS}"
+          fi
+
+          PUSH_LATEST="false"
+          if [[ "${GITHUB_REF_VAL}" == refs/tags/v* && "${VERSION}" != *-* ]]; then
+            PUSH_LATEST="true"
+          elif [ "${INPUT_PUSH_LATEST}" = "true" ]; then
+            PUSH_LATEST="true"
+          fi
+
+          CHANGELOG_B64="$(
+            TARGET_VERSION="${VERSION}" python3 - <<'PY'
+          import base64
+          import os
+          import pathlib
+          import re
+          import sys
+
+          target = os.environ["TARGET_VERSION"].strip().lstrip("vV").lower()
+          raw = pathlib.Path("frontend/CHANGELOG.md").read_text(encoding="utf-8")
+          lines = raw.replace("\r\n", "\n").split("\n")
+
+          heading_re = re.compile(
+              r"^##\s+(?:\[)?[vV]?([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][0-9A-Za-z.-]+)?)(?:\])?(?:\s|$|[-–—:|(（])"
+          )
+
+          sections = []
+          cur_ver = None
+          cur_lines = []
+
+          def flush():
+              global cur_ver, cur_lines
+              if cur_ver is not None:
+                  while cur_lines and cur_lines[-1].strip() == "":
+                      cur_lines.pop()
+                  if cur_lines:
+                      sections.append((cur_ver, "\n".join(cur_lines) + "\n"))
+              cur_ver = None
+              cur_lines = []
+
+          for line in lines:
+              m = heading_re.match(line.strip())
+              if m:
+                  flush()
+                  cur_ver = m.group(1).strip().lower()
+                  cur_lines = [line]
+                  continue
+              if line.startswith("## ") and not line.startswith("###"):
+                  flush()
+                  continue
+              if cur_ver is not None:
+                  cur_lines.append(line)
+          flush()
+
+          if not sections:
+              print("ERROR: no version sections found in frontend/CHANGELOG.md", file=sys.stderr)
+              sys.exit(1)
+
+          selected = None
+          matched_exact = False
+          for ver, text in sections:
+              if ver == target:
+                  selected = text
+                  matched_exact = True
+                  break
+          if selected is None:
+              selected = sections[0][1]
+
+          pathlib.Path("release_notes.md").write_text(selected, encoding="utf-8")
+          first_line = selected.splitlines()[0] if selected.splitlines() else ""
+          mode = "exact" if matched_exact else "fallback-top"
+          print(f"Extracted changelog section ({mode}): {first_line}", file=sys.stderr)
+          sys.stdout.write(base64.b64encode(selected.encode("utf-8")).decode("ascii"))
+          PY
+          )"
+
+          if [ -z "${CHANGELOG_B64}" ]; then
+            echo "::error::Generated CHANGELOG_B64 is empty"
+            exit 1
+          fi
+          if [[ "${CHANGELOG_B64}" == *$'\n'* ]]; then
+            echo "::error::CHANGELOG_B64 must be a single line without newlines"
+            exit 1
+          fi
+
+          DECODED_LINES="$(printf '%s' "${CHANGELOG_B64}" | base64 -d | wc -l | tr -d '[:space:]')"
+          echo "Resolved VERSION=${VERSION} TAG_VERSION=${TAG_VERSION} COMMIT=${COMMIT} BUILD_TIME=${BUILD_TIME}"
+          echo "Platforms=${PLATFORMS} PushLatest=${PUSH_LATEST} GHCR=ghcr.io/${GHCR_REPO}"
+          echo "Verified CHANGELOG_B64 decoded line count: ${DECODED_LINES}"
+          test "${DECODED_LINES}" -gt 0
+
+          {
+            echo "version=${VERSION}"
+            echo "tag_version=${TAG_VERSION}"
+            echo "commit=${COMMIT}"
+            echo "build_time=${BUILD_TIME}"
+            echo "ghcr_repo=${GHCR_REPO}"
+            echo "platforms=${PLATFORMS}"
+            echo "push_latest=${PUSH_LATEST}"
+            echo "changelog_b64=${CHANGELOG_B64}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check Docker Hub credentials
+        id: dockerhub_check
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            echo "has_dockerhub=true" >> "$GITHUB_OUTPUT"
+            echo "Docker Hub secrets detected; pushing to GHCR and Docker Hub."
+          else
+            echo "has_dockerhub=false" >> "$GITHUB_OUTPUT"
+            echo "Docker Hub secrets not configured; pushing to GHCR only."
+          fi
+
+      - name: Compute Docker image tags
+        id: docker_tags
+        env:
+          GHCR_REPO: ${{ steps.meta.outputs.ghcr_repo }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG_VERSION: ${{ steps.meta.outputs.tag_version }}
+          PUSH_LATEST: ${{ steps.meta.outputs.push_latest }}
+          HAS_DOCKERHUB: ${{ steps.dockerhub_check.outputs.has_dockerhub }}
+        run: |
+          set -euo pipefail
+          TAGS=(
+            "ghcr.io/${GHCR_REPO}:${VERSION}"
+            "ghcr.io/${GHCR_REPO}:${TAG_VERSION}"
+          )
+          if [ "${PUSH_LATEST}" = "true" ]; then
+            TAGS+=("ghcr.io/${GHCR_REPO}:latest")
+          fi
+          if [ "${HAS_DOCKERHUB}" = "true" ]; then
+            TAGS+=(
+              "docker.io/ikirito/mediahub:${VERSION}"
+              "docker.io/ikirito/mediahub:${TAG_VERSION}"
+            )
+            if [ "${PUSH_LATEST}" = "true" ]; then
+              TAGS+=("docker.io/ikirito/mediahub:latest")
+            fi
+          fi
+
+          {
+            echo "tags<<EOF"
+            for t in "${TAGS[@]}"; do
+              echo "${t}"
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Configured image tags:"
+          printf '  - %s\n' "${TAGS[@]}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.dockerhub_check.outputs.has_dockerhub == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ steps.meta.outputs.platforms }}
+          push: true
+          tags: ${{ steps.docker_tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ steps.meta.outputs.commit }}
+            BUILD_TIME=${{ steps.meta.outputs.build_time }}
+            CHANGELOG_B64=${{ steps.meta.outputs.changelog_b64 }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Set up Go for static binaries
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Linux static binaries and SHA256SUMS
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          BUILD_TIME: ${{ steps.meta.outputs.build_time }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/mediahub-linux-amd64 ./cmd/mediahub
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/mediahub-linux-arm64 ./cmd/mediahub
+          (cd dist && sha256sum mediahub-linux-amd64 mediahub-linux-arm64 > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload release binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mediahub-${{ steps.meta.outputs.tag_version }}-linux-binaries
+          path: |
+            dist/mediahub-linux-amd64
+            dist/mediahub-linux-arm64
+            dist/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_VERSION: ${{ steps.meta.outputs.tag_version }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG_VERSION}" >/dev/null 2>&1; then
+            gh release edit "${TAG_VERSION}" --notes-file release_notes.md
+            gh release upload "${TAG_VERSION}" \
+              dist/mediahub-linux-amd64 \
+              dist/mediahub-linux-arm64 \
+              dist/SHA256SUMS.txt \
+              --clobber
+          else
+            PRERELEASE_FLAG=()
+            if [[ "${TAG_VERSION}" == *-* ]]; then
+              PRERELEASE_FLAG+=(--prerelease)
+            fi
+            gh release create "${TAG_VERSION}" \
+              dist/mediahub-linux-amd64 \
+              dist/mediahub-linux-arm64 \
+              dist/SHA256SUMS.txt \
+              --title "MediaHub ${TAG_VERSION}" \
+              --notes-file release_notes.md \
+              "${PRERELEASE_FLAG[@]}"
+          fi

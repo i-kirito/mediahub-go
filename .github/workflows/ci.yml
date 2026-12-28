@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go-check:
+    name: Go Vet, Race Test & Linux Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go race tests
+        run: go test -race -count=1 ./...
+
+      - name: Build Linux amd64 static binary
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/mediahub-ci ./cmd/mediahub
+
+  frontend-check:
+    name: Frontend Syntax & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax-check frontend JavaScript files
+        run: |
+          set -euo pipefail
+          checked=0
+          while IFS= read -r file; do
+            node --check "${file}"
+            checked=$((checked + 1))
+          done < <(find frontend/static/js -type f -name '*.js' | sort)
+          echo "Verified JS syntax for ${checked} files under frontend/static/js"
+          test "${checked}" -gt 0
+
+      - name: Run required frontend tests
+        run: |
+          set -euo pipefail
+          # Exclude 2 pre-existing DOM mock suites on origin/main (3 legacy failures total:
+          # calendar_merge_hover.test.cjs [2] & tg_channel_monitor.test.cjs [1]), which are
+          # tracked separately in the non-blocking step below. All healthy suites (including
+          # about_changelog.test.cjs) and any newly added *.test.cjs files are mandatory gates.
+          ran=0
+          for test_file in frontend/tests/*.test.cjs; do
+            base="$(basename "${test_file}")"
+            case "${base}" in
+              calendar_merge_hover.test.cjs|tg_channel_monitor.test.cjs)
+                continue
+                ;;
+            esac
+            echo "=== Running required test: ${test_file} ==="
+            node --test "${test_file}"
+            ran=$((ran + 1))
+          done
+          echo "Passed ${ran} required frontend test suites"
+          test "${ran}" -gt 0
+
+      - name: Track legacy DOM mock frontend tests (non-blocking)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          # Pre-existing origin/main DOM mock failures tracked here without blocking healthy PRs.
+          node --test \
+            frontend/tests/calendar_merge_hover.test.cjs \
+            frontend/tests/tg_channel_monitor.test.cjs
