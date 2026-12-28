@@ -231,6 +231,94 @@ html.dark .sc-tab-btn.is-active {
     min-width: 0;
 }
 
+.sc-kpi-card {
+    position: relative;
+    overflow: hidden;
+    border-radius: 18px;
+    padding: 14px 16px;
+    transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.sc-kpi-card--indigo {
+    background: linear-gradient(155deg, rgba(99, 102, 241, 0.065) 0%, var(--ra-card) 68%);
+    border-color: rgba(99, 102, 241, 0.16);
+}
+html.dark .sc-kpi-card--indigo {
+    background: linear-gradient(155deg, rgba(99, 102, 241, 0.14) 0%, var(--ra-card) 72%);
+    border-color: rgba(129, 140, 248, 0.22);
+}
+.sc-kpi-card--indigo:hover {
+    border-color: rgba(99, 102, 241, 0.34);
+}
+.sc-kpi-card--indigo.is-active {
+    border-color: rgba(99, 102, 241, 0.62);
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22), var(--ra-shadow);
+}
+html.dark .sc-kpi-card--indigo.is-active {
+    border-color: rgba(129, 140, 248, 0.68);
+    box-shadow: 0 0 0 2px rgba(129, 140, 248, 0.28), var(--ra-shadow);
+}
+
+.sc-kpi-card--emerald {
+    background: linear-gradient(155deg, rgba(16, 185, 129, 0.065) 0%, var(--ra-card) 68%);
+    border-color: rgba(16, 185, 129, 0.16);
+}
+html.dark .sc-kpi-card--emerald {
+    background: linear-gradient(155deg, rgba(16, 185, 129, 0.13) 0%, var(--ra-card) 72%);
+    border-color: rgba(52, 211, 153, 0.22);
+}
+.sc-kpi-card--emerald:hover {
+    border-color: rgba(16, 185, 129, 0.34);
+}
+.sc-kpi-card--emerald.is-active {
+    border-color: rgba(16, 185, 129, 0.62);
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22), var(--ra-shadow);
+}
+html.dark .sc-kpi-card--emerald.is-active {
+    border-color: rgba(52, 211, 153, 0.68);
+    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.28), var(--ra-shadow);
+}
+
+.sc-kpi-card--sky {
+    background: linear-gradient(155deg, rgba(14, 165, 233, 0.065) 0%, var(--ra-card) 68%);
+    border-color: rgba(14, 165, 233, 0.16);
+}
+html.dark .sc-kpi-card--sky {
+    background: linear-gradient(155deg, rgba(14, 165, 233, 0.13) 0%, var(--ra-card) 72%);
+    border-color: rgba(56, 189, 248, 0.22);
+}
+.sc-kpi-card--sky:hover {
+    border-color: rgba(14, 165, 233, 0.34);
+}
+.sc-kpi-card--sky.is-active {
+    border-color: rgba(14, 165, 233, 0.62);
+    box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.22), var(--ra-shadow);
+}
+html.dark .sc-kpi-card--sky.is-active {
+    border-color: rgba(56, 189, 248, 0.68);
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28), var(--ra-shadow);
+}
+
+.sc-kpi-card--amber {
+    background: linear-gradient(155deg, rgba(245, 158, 11, 0.07) 0%, var(--ra-card) 68%);
+    border-color: rgba(245, 158, 11, 0.17);
+}
+html.dark .sc-kpi-card--amber {
+    background: linear-gradient(155deg, rgba(245, 158, 11, 0.13) 0%, var(--ra-card) 72%);
+    border-color: rgba(251, 191, 36, 0.22);
+}
+.sc-kpi-card--amber:hover {
+    border-color: rgba(245, 158, 11, 0.36);
+}
+.sc-kpi-card--amber.is-active {
+    border-color: rgba(245, 158, 11, 0.65);
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22), var(--ra-shadow);
+}
+html.dark .sc-kpi-card--amber.is-active {
+    border-color: rgba(251, 191, 36, 0.68);
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.28), var(--ra-shadow);
+}
+
 .sc-kpi-grid .ra-kpi-bottom {
     flex-wrap: wrap;
     gap: 4px 8px;
@@ -527,6 +615,14 @@ html.dark .sc-card-icon--teal { background: rgba(20, 184, 166, 0.2); color: #5ee
     .sc-toggles-grid {
         grid-template-columns: repeat(4, minmax(0, 1fr));
     }
+    .sc-toggles-grid--3 {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+@media (min-width: 820px) {
+    .sc-toggles-grid--3 {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
 }
 
 .sc-form-grid-2 {
@@ -723,9 +819,27 @@ html.dark .sc-card-icon--teal { background: rgba(20, 184, 166, 0.2); color: #5ee
     height: 36px;
 }
 
-.sc-select {
+.sc-select,
+.sc-toolbar .ra-select {
     cursor: pointer;
-    padding-right: 28px;
+    appearance: none;
+    -webkit-appearance: none;
+    padding-right: 32px;
+    border-radius: 11px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 12px 12px;
+}
+
+html.dark .sc-select,
+html.dark .sc-toolbar .ra-select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.sc-toolbar .ra-select:hover {
+    background-color: var(--ra-subtle-hover);
+    border-color: var(--ra-border-strong);
 }
 
 .sc-textarea {
@@ -984,7 +1098,381 @@ html.dark .ra-act-btn--rose:hover:not(:disabled) {
 }
 
 /* ==========================================================================
-   8. Responsive Bento Tables (paired with [data-app-table-scroll])
+   8. Content Subscriptions Poster Wall & View Switcher
+   ========================================================================== */
+.sc-view-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--ra-divider);
+}
+
+.sc-view-header-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.sc-view-select-all {
+    font-size: 12px;
+    color: var(--ra-text-2);
+}
+
+.sc-view-seg .sc-tab-btn {
+    height: 29px;
+    padding: 0 11px;
+    font-size: 12px;
+}
+
+.sc-poster-wall-shell {
+    container-type: inline-size;
+    container-name: sc-wall;
+    min-width: 0;
+}
+
+.sc-poster-wall {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+@container sc-wall (min-width: 500px) {
+    .sc-poster-wall {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+    }
+}
+
+@container sc-wall (min-width: 740px) {
+    .sc-poster-wall {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 14px;
+    }
+}
+
+@container sc-wall (min-width: 980px) {
+    .sc-poster-wall {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 14px;
+    }
+}
+
+@container sc-wall (min-width: 1260px) {
+    .sc-poster-wall {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 16px;
+    }
+}
+
+.sc-poster-empty {
+    grid-column: 1 / -1;
+    text-align: center;
+    padding: 44px 16px;
+    font-size: 13px;
+}
+
+.sc-poster-card {
+    display: flex;
+    flex-direction: column;
+    border-radius: 18px;
+    background-color: var(--ra-card);
+    border: 1px solid var(--ra-border);
+    box-shadow: var(--ra-shadow);
+    overflow: hidden;
+    min-width: 0;
+    transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.sc-poster-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--ra-border-strong);
+    box-shadow: var(--ra-shadow-hover);
+}
+
+.sc-poster-card.is-selected {
+    border-color: rgba(99, 102, 241, 0.72);
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.24), var(--ra-shadow);
+}
+
+.sc-poster-media {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 2 / 3;
+    overflow: hidden;
+    background-color: var(--ra-subtle);
+    border-bottom: 1px solid var(--ra-divider);
+}
+
+.sc-poster-fallback {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: linear-gradient(155deg, rgba(99, 102, 241, 0.18) 0%, rgba(14, 165, 233, 0.14) 100%);
+    color: #4f46e5;
+    user-select: none;
+}
+
+html.dark .sc-poster-fallback {
+    background: linear-gradient(155deg, rgba(99, 102, 241, 0.28) 0%, rgba(14, 165, 233, 0.2) 100%);
+    color: #c7d2fe;
+}
+
+.sc-poster-fallback.is-tv {
+    background: linear-gradient(155deg, rgba(245, 158, 11, 0.18) 0%, rgba(236, 72, 153, 0.13) 100%);
+    color: #b45309;
+}
+
+html.dark .sc-poster-fallback.is-tv {
+    background: linear-gradient(155deg, rgba(245, 158, 11, 0.26) 0%, rgba(236, 72, 153, 0.18) 100%);
+    color: #fde68a;
+}
+
+.sc-poster-initial {
+    font-size: 38px;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: -0.02em;
+    opacity: 0.86;
+}
+
+.sc-poster-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.28s ease;
+}
+
+.sc-poster-card:hover .sc-poster-img {
+    transform: scale(1.03);
+}
+
+.sc-poster-scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(180deg, rgba(9, 11, 17, 0.36) 0%, transparent 32%, transparent 56%, rgba(9, 11, 17, 0.82) 100%);
+    z-index: 2;
+}
+
+.sc-poster-check-wrap {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    z-index: 4;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(15, 23, 42, 0.48);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    cursor: pointer;
+}
+
+.sc-poster-check-wrap input[type="checkbox"] {
+    width: 14px;
+    height: 14px;
+    accent-color: #6366f1;
+    cursor: pointer;
+    margin: 0;
+}
+
+.sc-poster-status {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 4;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 9999px;
+    font-size: 10px;
+    font-weight: 800;
+    color: #ffffff;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+}
+
+.sc-poster-status.is-active {
+    background: rgba(5, 150, 105, 0.86);
+}
+
+.sc-poster-status.is-paused {
+    background: rgba(217, 119, 6, 0.86);
+}
+
+.sc-poster-status.is-completed {
+    background: rgba(2, 132, 199, 0.88);
+}
+
+.sc-poster-bottom-pills {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    z-index: 4;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    pointer-events: none;
+}
+
+.sc-poster-micro-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #f8fafc;
+    background: rgba(15, 23, 42, 0.68);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    white-space: nowrap;
+}
+
+.sc-poster-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 11px 11px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.sc-poster-title {
+    font-size: 13px;
+    font-weight: 800;
+    line-height: 1.32;
+    color: var(--ra-text-1);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 34px;
+}
+
+.sc-poster-hint {
+    font-size: 11px;
+    color: var(--ra-text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sc-poster-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ra-text-3);
+}
+
+.sc-poster-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 5px;
+    margin-top: auto;
+    padding-top: 7px;
+    border-top: 1px solid var(--ra-divider);
+}
+
+.sc-poster-actions .ra-act-btn {
+    width: 100%;
+    height: 28px;
+    padding: 0 5px;
+    font-size: 11px;
+    border-radius: 8px;
+    gap: 3px;
+}
+
+/* Table View Thumbnail Cell */
+.sc-table-media-cell {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.sc-table-thumb {
+    position: relative;
+    width: 38px;
+    height: 54px;
+    border-radius: 8px;
+    overflow: hidden;
+    flex-shrink: 0;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    box-shadow: 0 3px 10px -3px rgba(15, 23, 42, 0.22);
+}
+
+.sc-table-thumb-fallback {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 800;
+    color: #4f46e5;
+    background: linear-gradient(155deg, rgba(99, 102, 241, 0.18) 0%, rgba(14, 165, 233, 0.15) 100%);
+}
+
+html.dark .sc-table-thumb-fallback {
+    color: #c7d2fe;
+    background: linear-gradient(155deg, rgba(99, 102, 241, 0.28) 0%, rgba(14, 165, 233, 0.22) 100%);
+}
+
+.sc-table-thumb-fallback.is-tv {
+    color: #b45309;
+    background: linear-gradient(155deg, rgba(245, 158, 11, 0.2) 0%, rgba(236, 72, 153, 0.14) 100%);
+}
+
+html.dark .sc-table-thumb-fallback.is-tv {
+    color: #fde68a;
+    background: linear-gradient(155deg, rgba(245, 158, 11, 0.28) 0%, rgba(236, 72, 153, 0.2) 100%);
+}
+
+.sc-table-thumb-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.sc-table-media-info {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+/* ==========================================================================
+   8b. Responsive Bento Tables (paired with [data-app-table-scroll])
    ========================================================================== */
 .sc-table-wrap {
     border-radius: 14px;
@@ -1252,6 +1740,9 @@ html.dark .sc-rh-clear-row {
 }
 
 @media (max-width: 767px) {
+    .sc-toolbar {
+        position: static;
+    }
     .sc-card {
         padding: 14px 15px;
         border-radius: 16px;
@@ -1278,6 +1769,9 @@ html.dark .sc-rh-clear-row {
 
 @media (prefers-reduced-motion: reduce) {
     .sc-tab-btn,
+    .sc-kpi-card,
+    .sc-poster-card,
+    .sc-poster-img,
     .sc-input,
     .sc-select,
     .sc-textarea,

@@ -139,7 +139,7 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			rss_enabled INTEGER NOT NULL DEFAULT 0,
 			rss_interval_minutes INTEGER NOT NULL DEFAULT 15,
-			dry_run_default INTEGER NOT NULL DEFAULT 1,
+			dry_run_default INTEGER NOT NULL DEFAULT 0,
 			default_client_id INTEGER DEFAULT NULL,
 			default_save_path TEXT NOT NULL DEFAULT '/media/待上传/',
 			default_category TEXT NOT NULL DEFAULT '115',
@@ -152,7 +152,8 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 			id, rss_enabled, rss_interval_minutes, dry_run_default,
 			default_client_id, default_save_path, default_category,
 			prefer_free_only, max_push_per_tick, skip_in_library, updated_at
-		) VALUES (1, 0, 15, 1, NULL, '/media/待上传/', '115', 0, 10, 1, '')`,
+		) VALUES (1, 0, 15, 0, NULL, '/media/待上传/', '115', 0, 10, 1, '')`,
+		`UPDATE pt_engine_config SET dry_run_default = 0 WHERE id = 1 AND dry_run_default != 0 AND updated_at = ''`,
 	}
 	for _, ddl := range ddls {
 		if _, err := st.writer.ExecContext(ctx, ddl); err != nil {
@@ -237,7 +238,7 @@ func (st *Store) GetConfig(ctx context.Context) (*EngineConfig, error) {
 		return &EngineConfig{
 			RSSEnabled:         false,
 			RSSIntervalMinutes: DefaultRSSInterval,
-			DryRunDefault:      true,
+			DryRunDefault:      false,
 			DefaultSavePath:    DefaultSavePath,
 			DefaultCategory:    DefaultCategory,
 			PreferFreeOnly:     false,

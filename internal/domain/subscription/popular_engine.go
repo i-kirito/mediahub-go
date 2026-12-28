@@ -54,7 +54,7 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 		return nil, err
 	}
 
-	dryRun := cfg.DryRunDefault
+	dryRun := false
 	if req.DryRun != nil {
 		dryRun = *req.DryRun
 	}

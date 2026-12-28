@@ -132,8 +132,8 @@ func TestMigration0006IdempotentAndSafeDefaults(t *testing.T) {
 	if cfg.RSSEnabled {
 		t.Fatal("expected safe default rss_enabled=false")
 	}
-	if !cfg.DryRunDefault {
-		t.Fatal("expected safe default dry_run_default=true")
+	if cfg.DryRunDefault {
+		t.Fatal("expected default dry_run_default=false (real execution mode)")
 	}
 	if cfg.DefaultSavePath != "/media/待上传/" {
 		t.Fatalf("unexpected default_save_path=%q", cfg.DefaultSavePath)
@@ -1963,7 +1963,7 @@ func TestP1_6_ConfigPartialPatchAndAuthError502(t *testing.T) {
 	r := chi.NewRouter()
 	svc.MountRoutes(r)
 
-	// 1. PUT /pt/config with partial body {"rss_enabled": true} MUST preserve dry_run_default=true and skip_in_library=true!
+	// 1. PUT /pt/config with partial body {"rss_enabled": true} MUST preserve dry_run_default=false and skip_in_library=true!
 	req := httptest.NewRequest(http.MethodPut, "/api/subscription-center/pt/config", strings.NewReader(`{"rss_enabled": true}`))
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -1974,7 +1974,7 @@ func TestP1_6_ConfigPartialPatchAndAuthError502(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetConfigView: %v", err)
 	}
-	if !cfg.RSSEnabled || !cfg.DryRunDefault || !cfg.SkipInLibrary || cfg.DefaultSavePath != "/media/待上传/" || cfg.DefaultCategory != "115" {
+	if !cfg.RSSEnabled || cfg.DryRunDefault || !cfg.SkipInLibrary || cfg.DefaultSavePath != "/media/待上传/" || cfg.DefaultCategory != "115" {
 		t.Fatalf("partial PUT /pt/config reset omitted defaults: %+v", cfg.EngineConfig)
 	}
 
@@ -2111,5 +2111,95 @@ func TestCodexP2_ExplicitEmptySiteIDsSearchesZeroSites(t *testing.T) {
 	}
 	if siteHits.Load() != 1 {
 		t.Fatalf("omitted site_ids expected 1 hit, got %d", siteHits.Load())
+	}
+}
+
+func TestDefaultRealExecutionAndAutoSelectDefaultQB(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	if _, err := subSvc.CreateContent(ctx, subscription.ContentUpsertRequest{
+		Title: "沙丘2", OriginalTitle: "Dune: Part Two", MediaType: "movie", TMDBID: 693134, Year: 2024,
+	}); err != nil {
+		t.Fatalf("CreateContent: %v", err)
+	}
+
+	ptServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.mkv</title>
+    <guid>guid-real-default-rss</guid>
+    <link>magnet:?xt=urn:btih:1234567890abcdef1234567890abcdef12345678</link>
+  </item>
+</channel></rss>`))
+	}))
+	defer ptServer.Close()
+
+	var defaultQBAdds atomic.Int32
+	var secondaryQBAdds atomic.Int32
+	defaultQB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/auth/login" {
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "sid-def", Path: "/"})
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		if r.URL.Path == "/api/v2/torrents/add" {
+			defaultQBAdds.Add(1)
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer defaultQB.Close()
+
+	secondaryQB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/torrents/add" {
+			secondaryQBAdds.Add(1)
+		}
+		_, _ = w.Write([]byte("Ok."))
+	}))
+	defer secondaryQB.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithSubscriptionService(subSvc),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{
+				{ID: 1, Name: "Secondary-qB", ClientType: "qbittorrent", BaseURL: secondaryQB.URL, Username: "admin", Password: "pw", Enabled: true, IsDefault: false},
+				{ID: 2, Name: "Default-qB", ClientType: "qbittorrent", BaseURL: defaultQB.URL, Username: "admin", Password: "pw", Enabled: true, IsDefault: true},
+			},
+		}),
+		WithHTTPClient(ptServer.Client()),
+		WithQBHTTPClient(defaultQB.Client()),
+	)
+	if _, err := svc.CreateSite(ctx, PTSiteUpsertRequest{
+		Name: "RealModePT", SiteURL: ptServer.URL, AdapterType: AdapterRSSGeneric, RSSURL: ptServer.URL + "/rss.xml",
+	}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	// 1. RunRSS with DryRun == nil defaults to real execution (dry_run=false) and auto-selects Default-qB.
+	rssRes, err := svc.RunRSS(ctx, RSSRunRequest{})
+	if err != nil {
+		t.Fatalf("RunRSS default nil dry_run: %v", err)
+	}
+	if rssRes.DryRun || rssRes.PushedCount != 1 || defaultQBAdds.Load() != 1 || secondaryQBAdds.Load() != 0 {
+		t.Fatalf("expected real execution pushing to default qB, got res=%+v defAdds=%d secAdds=%d", rssRes, defaultQBAdds.Load(), secondaryQBAdds.Load())
+	}
+
+	// 2. PushCandidate with DryRun == nil also defaults to real execution (dry_run=false).
+	pushRes, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID:    1,
+		Title:     "Manual.Real.2024.2160p.mkv",
+		MagnetURL: "magnet:?xt=urn:btih:abcdef1234567890abcdef1234567890abcdef12",
+		GUID:      "guid-real-default-push",
+	})
+	if err != nil {
+		t.Fatalf("PushCandidate default nil dry_run: %v", err)
+	}
+	if pushRes.DryRun || pushRes.Status != StatusPushed || pushRes.TargetClient != "Default-qB" || defaultQBAdds.Load() != 2 {
+		t.Fatalf("expected real push to Default-qB, got %+v defAdds=%d", pushRes, defaultQBAdds.Load())
 	}
 }

@@ -808,6 +808,9 @@ func TestDashboardSubscriptions_PosterAndEpisodes(t *testing.T) {
 	if len(resp.Data.Subscriptions) != 3 {
 		t.Fatalf("expected 3 subscriptions, got %d", len(resp.Data.Subscriptions))
 	}
+	if resp.Data.PTDryRun {
+		t.Fatalf("expected default pt_dry_run=false, got true")
+	}
 	first := resp.Data.Subscriptions[0]
 	if first.TMDBID != 234567 || first.PosterPath != "/xianniPoster123.jpg" || first.TotalEpisodes != 24 || first.DownloadedEpisodes != 6 {
 		t.Fatalf("unexpected first subscription item: %+v", first)

@@ -262,15 +262,9 @@ async function fetchSubscriptionsOverview() {
 
         const pill = document.getElementById('subs-pt-pill');
         if (pill) {
-            if (d.pt_rss_enabled && !d.pt_dry_run) {
+            if (d.pt_rss_enabled) {
                 pill.textContent = 'RSS 运行中';
                 pill.className = 'dash-bento-pill is-emerald';
-            } else if (d.pt_rss_enabled && d.pt_dry_run) {
-                pill.textContent = 'RSS 模拟';
-                pill.className = 'dash-bento-pill is-indigo';
-            } else if (d.pt_dry_run) {
-                pill.textContent = 'Dry-Run';
-                pill.className = 'dash-bento-pill is-neutral';
             } else {
                 pill.textContent = 'RSS 待开启';
                 pill.className = 'dash-bento-pill is-neutral';
@@ -1287,7 +1281,7 @@ async function fetchTopUsers(period) {
                     <div class="top-users-rank-num rounded-md ${rankClass} flex items-center justify-center font-bold mr-3 shrink-0 shadow-sm">${index + 1}</div>
                     <div class="top-users-avatar relative rounded-full overflow-hidden bg-gray-100 dark:bg-apple-hoverDark shrink-0 mr-3 shadow-sm ring-1 ring-black/5 dark:ring-white/10 flex items-center justify-center">
                         <i class="fa-regular fa-user text-gray-500 dark:text-gray-300 text-sm absolute z-0" aria-hidden="true"></i>
-                        <img src="/api/proxy/user_image/${encodeURIComponent(user.UserId)}" onload="this.style.opacity = this.naturalWidth === this.naturalHeight ? '1' : '0'" onerror="this.style.opacity='0'" class="absolute inset-0 w-full h-full object-cover opacity-0 transition-opacity duration-300 z-10">
+                        <img src="/api/proxy/user_image/${encodeURIComponent(user.UserId)}" onload="this.style.opacity='1'" onerror="this.style.opacity='0'" class="absolute inset-0 w-full h-full object-cover opacity-0 transition-opacity duration-300 z-10">
                     </div>
                     <div class="truncate"><p class="top-users-name font-medium text-gray-900 dark:text-white truncate">${userName}</p><p class="top-users-meta text-gray-500 mt-0.5">${user.Plays} 次播放</p></div>
                 </div>

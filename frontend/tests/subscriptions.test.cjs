@@ -38,18 +38,20 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const ids = [
     'sc-root', 'sc-stat-total', 'sc-stat-active', 'sc-stat-movies', 'sc-stat-tv',
-    'sc-contents-tbody', 'sc-contents-page-info', 'sc-batch-bar', 'sc-batch-count',
+    'sc-contents-grid-wrap', 'sc-contents-grid', 'sc-contents-table-wrap',
+    'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+    'sc-select-all-contents', 'sc-select-all-grid', 'sc-batch-bar', 'sc-batch-count',
     'sc-templates-list', 'sc-sandbox-template', 'sc-sandbox-include-regex', 'sc-sandbox-exclude-regex',
     'sc-sandbox-samples', 'sc-sandbox-summary', 'sc-sandbox-results',
     'sc-f-template-id', 'sc-batch-template-select', 'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
     'sc-mp-target-template', 'sc-mp-raw-json', 'sc-mp-preview-section', 'sc-mp-preview-stats',
     'sc-mp-preview-tbody', 'sc-mp-import-enabled', 'sc-mp-execute-result',
     'sc-search-drawer', 'sc-drawer-title', 'sc-drawer-subtitle', 'sc-drawer-body',
-    'sc-panel-pt', 'sc-pt-rss-enabled', 'sc-pt-dry-default', 'sc-pt-prefer-free', 'sc-pt-skip-lib',
+    'sc-panel-pt', 'sc-pt-rss-enabled', 'sc-pt-prefer-free', 'sc-pt-skip-lib',
     'sc-pt-rss-interval', 'sc-pt-default-client', 'sc-pt-save-path', 'sc-pt-category', 'sc-pt-max-push',
     'sc-pt-rss-result', 'sc-pt-sites-tbody', 'sc-pt-search-site-chips', 'sc-pt-search-sub',
     'sc-pt-search-keyword', 'sc-pt-search-free-only', 'sc-pt-search-status', 'sc-pt-search-tbody',
-    'sc-pt-history-tbody', 'sc-pt-hist-status', 'sc-pt-hist-dryrun',
+    'sc-pt-history-tbody', 'sc-pt-hist-status',
     'sc-pt-snapshot-meta', 'sc-pt-snapshot-tbody',
     'sc-pt-site-modal', 'sc-pt-site-modal-title', 'sc-pt-f-id', 'sc-pt-f-name', 'sc-pt-f-adapter',
     'sc-pt-f-site-url', 'sc-pt-f-domain', 'sc-pt-f-rss-url', 'sc-pt-f-cookie', 'sc-pt-f-api-key',
@@ -111,6 +113,7 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
                 media_type: 'movie',
                 tmdb_id: 693134,
                 year: 2024,
+                poster_path: '/dune2Poster.jpg',
                 source_tag: 'manual',
                 enabled: true,
                 status: 'active',
@@ -166,7 +169,7 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
             data: {
               rss_enabled: false,
               rss_interval_minutes: 15,
-              dry_run_default: true,
+              dry_run_default: false,
               default_save_path: '/media/待上传/',
               default_category: '115',
               prefer_free_only: false,
@@ -249,7 +252,7 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
       if (url.endsWith('/pt/rss/run')) {
         return {
           ok: true,
-          json: async () => ({ status: 'success', data: { dry_run: true, sites_polled: 1, fetched_total: 10, matched_total: 1, would_push_count: 1, pushed_count: 0, skipped_duplicate: 0, matches: [] } }),
+          json: async () => ({ status: 'success', data: { dry_run: false, sites_polled: 1, fetched_total: 10, matched_total: 1, would_push_count: 0, pushed_count: 1, skipped_duplicate: 0, matches: [] } }),
         };
       }
       return { ok: true, json: async () => ({ status: 'success', data: {} }) };
@@ -271,11 +274,17 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
   assert.equal(parsed.length, 2);
   assert.equal(parsed[0].size_gb, 68.4);
 
-  // XSS must be escaped in contents table
+  // XSS must be escaped in contents table and poster wall grid
   assert.equal(elements['sc-stat-total'].textContent, '1');
   assert.doesNotMatch(elements['sc-contents-tbody'].innerHTML, /<script>/);
   assert.match(elements['sc-contents-tbody'].innerHTML, /&lt;script&gt;/);
   assert.match(elements['sc-contents-tbody'].innerHTML, /\/115转存\/电影/);
+  assert.match(elements['sc-contents-tbody'].innerHTML, /\/api\/proxy\/tmdb_poster\?path=%2Fdune2Poster\.jpg&amp;size=w185/);
+  assert.doesNotMatch(elements['sc-contents-grid'].innerHTML, /<script>/);
+  assert.match(elements['sc-contents-grid'].innerHTML, /\/api\/proxy\/tmdb_poster\?path=%2Fdune2Poster\.jpg&amp;size=w342/);
+  assert.equal(sc.state.viewMode, 'grid');
+  assert.equal(elements['sc-contents-grid-wrap'].classList.contains('hidden'), false);
+  assert.equal(elements['sc-contents-table-wrap'].classList.contains('hidden'), true);
 
   // Sandbox test rendering
   await sc.runRuleSandbox(false);
@@ -290,12 +299,11 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
   assert.match(elements['sc-mp-execute-result'].innerHTML, /新增 1/);
   assert.ok(calls.some(c => c.url.endsWith('/mp-import/execute') && c.method === 'POST'));
 
-  // PT tab: config, sites (redacted credentials, empty edit inputs), RSS dry-run, search, push, history
+  // PT tab: config, sites (redacted credentials, empty edit inputs), real RSS run, search, push, history
   await sc.loadPTTab();
   assert.equal(elements['sc-pt-save-path'].value, '/media/待上传/');
   assert.equal(elements['sc-pt-category'].value, '115');
   assert.equal(elements['sc-pt-rss-enabled'].checked, false);
-  assert.equal(elements['sc-pt-dry-default'].checked, true);
   assert.match(elements['sc-pt-sites-tbody'].innerHTML, /M-Team/);
   assert.match(elements['sc-pt-sites-tbody'].innerHTML, /API Key 已配置/);
   assert.match(elements['sc-pt-history-tbody'].innerHTML, /演练 would_push/);
@@ -307,12 +315,14 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
   assert.equal(elements['sc-pt-f-cookie'].value, '');
   assert.equal(elements['sc-pt-f-api-key'].value, '');
 
-  // RSS dry-run + cross-site search + push
-  await sc.runPTRSS(true);
-  assert.match(elements['sc-pt-rss-result'].innerHTML, /演练 Dry-Run/);
+  // Real RSS run + cross-site search (no dry-run button) + push
+  await sc.runPTRSS(false);
+  assert.match(elements['sc-pt-rss-result'].innerHTML, /已推送 1/);
   elements['sc-pt-search-keyword'].value = 'Dune';
   await sc.runPTSearch();
   assert.match(elements['sc-pt-search-tbody'].innerHTML, /2xFree/);
+  assert.match(elements['sc-pt-search-tbody'].innerHTML, /推送到 qB/);
+  assert.doesNotMatch(elements['sc-pt-search-tbody'].innerHTML, /data-sc-pt-push-dry="true"/);
   await sc.pushPTSearchCandidate(0, false);
   assert.ok(calls.some(c => c.url.endsWith('/pt/push') && c.method === 'POST'));
 });
@@ -1013,12 +1023,14 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
   await sc.saveRHProviderFromModal();
   assert.equal(putBody.clear_cookie, true);
 
-  // Search renders escaped title, score, rule-gate badge, locked unlock button
+  // Search renders escaped title, score, rule-gate badge, locked unlock button, and real 115 transfer only (no dry-run button)
   await sc.runRHSearch();
   assert.doesNotMatch(elements['sc-rh-results-list'].innerHTML, /<img src=x>/);
   assert.match(elements['sc-rh-results-list'].innerHTML, /评分 140/);
   assert.match(elements['sc-rh-results-list'].innerHTML, /规则通过/);
   assert.match(elements['sc-rh-results-list'].innerHTML, /解锁 \(10 积分\)/);
+  assert.match(elements['sc-rh-results-list'].innerHTML, /转存 115/);
+  assert.doesNotMatch(elements['sc-rh-results-list'].innerHTML, /data-sc-rh-transfer-dry="true"/);
 
   // Batch 115 check updates badge to valid
   await sc.check115ForCurrentResults();
@@ -1029,9 +1041,9 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
   assert.equal(sc.state.rhCandidates[1].locked, false);
   assert.equal(sc.state.rhCandidates[1].share_url, 'https://115.com/s/swunlocked?password=uk11');
 
-  // Transfer sends candidate to /providers/transfer
-  await sc.transferRHCandidate(0, true);
-  assert.ok(transferBody && transferBody.dry_run === true);
+  // Transfer sends real dry_run: false candidate to /providers/transfer
+  await sc.transferRHCandidate(0, false);
+  assert.ok(transferBody && transferBody.dry_run === false);
   assert.equal(transferBody.candidate.share_url, 'https://115.com/s/swok1?password=abcd');
 });
 
@@ -1075,4 +1087,82 @@ test('Subscription Center 6-tab switching regression: all 6 tabs toggle cleanly 
       assert.equal(elements['sc-panel-' + other].classList.contains('hidden'), other !== tab);
     }
   }
+});
+
+test('Poster Wall view toggle persistence, poster_path normalization, and complete Dry-Run UI removal across Tabs 3/5/6', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  // Dry-Run controls removed from template
+  assert.doesNotMatch(tpl, /id="sc-pop-dry-default"/);
+  assert.doesNotMatch(tpl, /id="sc-btn-popular-dryrun"/);
+  assert.doesNotMatch(tpl, /id="sc-pt-dry-default"/);
+  assert.doesNotMatch(tpl, /id="sc-btn-pt-rss-dryrun"/);
+  assert.doesNotMatch(tpl, /id="sc-pt-hist-dryrun"/);
+  assert.doesNotMatch(tpl, /<option value="would_push">/);
+  assert.doesNotMatch(tpl, /Dry-Run/i);
+
+  const storage = {};
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-contents-grid-wrap': makeElement('sc-contents-grid-wrap'),
+    'sc-contents-table-wrap': makeElement('sc-contents-table-wrap', { classes: ['hidden'] }),
+    'sc-contents-grid': makeElement('sc-contents-grid'),
+    'sc-contents-tbody': makeElement('sc-contents-tbody'),
+    'sc-contents-page-info': makeElement('sc-contents-page-info'),
+    'sc-contents-count-pill': makeElement('sc-contents-count-pill'),
+  };
+  let popularRunBody = null;
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    localStorage: {
+      getItem: k => (Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null),
+      setItem: (k, v) => { storage[k] = String(v); },
+    },
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      if (url.endsWith('/popular/run')) {
+        popularRunBody = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', data: { id: 0, fetched_count: 1, added_count: 1 } }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+  // Default view mode is grid; toggling persists to localStorage
+  assert.equal(sc.state.viewMode, 'grid');
+  sc.setViewMode('table');
+  assert.equal(sc.state.viewMode, 'table');
+  assert.equal(storage.mh_subs_view_mode_v1, 'table');
+  assert.equal(elements['sc-contents-grid-wrap'].classList.contains('hidden'), true);
+  assert.equal(elements['sc-contents-table-wrap'].classList.contains('hidden'), false);
+  sc.setViewMode('grid');
+  assert.equal(storage.mh_subs_view_mode_v1, 'grid');
+
+  // normalizePosterPath validates safe paths & rejects unsafe paths
+  assert.equal(sc.normalizePosterPath('/AbCd_1234.JPG'), '/AbCd_1234.jpg');
+  assert.equal(sc.normalizePosterPath('AbCd_1234.png'), '/AbCd_1234.png');
+  assert.equal(sc.normalizePosterPath('https://image.tmdb.org/t/p/w500/kyeqWdyUXW608qlYkRqosgbbJyK.jpg'), '/kyeqWdyUXW608qlYkRqosgbbJyK.jpg');
+  assert.equal(sc.normalizePosterPath('https://evil.example/t/p/w500/AbCd1234.jpg'), '');
+  assert.equal(sc.normalizePosterPath('/../secret.jpg'), '');
+  assert.equal(sc.normalizePosterPath('/bad.svg'), '');
+
+  // Popular config & run always default dry_run to false
+  const popCfg = sc.collectPopularConfig();
+  assert.equal(popCfg.dry_run_default, false);
+  await sc.triggerPopularRun();
+  assert.ok(popularRunBody && popularRunBody.dry_run === false);
 });

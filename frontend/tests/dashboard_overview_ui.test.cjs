@@ -120,3 +120,73 @@ test('parseTorrentDisplay handles empty and whitespace inputs safely', () => {
     assert.equal(res.raw, '');
   }
 });
+
+test('fetchSubscriptionsOverview removes Dry-Run/RSS模拟 pill text and shows only RSS 运行中 or RSS 待开启', async () => {
+  const elements = {};
+  for (const id of [
+    'subs-overview-list', 'subs-kpi-active', 'subs-kpi-total',
+    'subs-kpi-split', 'subs-kpi-sites', 'subs-kpi-sites-tile', 'subs-pt-pill',
+  ]) {
+    elements[id] = {
+      id,
+      textContent: '',
+      innerHTML: '',
+      className: '',
+      classList: { toggle() {} },
+    };
+  }
+
+  const widgetsCode = fs.readFileSync(path.join(__dirname, '../static/js/dashboard/widgets.js'), 'utf8');
+  const utilsCode = fs.readFileSync(path.join(__dirname, '../static/js/dashboard/utils.js'), 'utf8');
+  const embyLinksCode = fs.readFileSync(path.join(__dirname, '../static/js/emby-links.js'), 'utf8');
+  const detailsCode = fs.readFileSync(path.join(__dirname, '../static/js/dashboard/details.js'), 'utf8');
+
+  assert.doesNotMatch(detailsCode, /Dry-Run 模拟模式/);
+  assert.doesNotMatch(widgetsCode, /naturalWidth === this\.naturalHeight/);
+  assert.match(widgetsCode, /\/api\/proxy\/user_image\/[^"]+" onload="this\.style\.opacity='1'"/);
+
+  let mockData = {
+    active: 2, total: 3, movies: 1, tv: 2,
+    pt_sites_enabled: 1, pt_sites_total: 2,
+    pt_rss_enabled: true, pt_dry_run: true,
+    subscriptions: [], pt_pushes: [],
+  };
+  const testCtx = {
+    console,
+    URL,
+    URLSearchParams,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { origin: 'https://hub.example.com', hostname: 'hub.example.com', pathname: '/', search: '' },
+    document: {
+      hidden: false,
+      getElementById: id => elements[id] || null,
+      createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} }),
+      createTextNode: text => ({ text }),
+      body: { appendChild() {} },
+    },
+    getDashboardSignal: () => undefined,
+    autoFitPosterGrid() {},
+    autoFitLibraryHeight() {},
+    showToast() {},
+    async fetch() {
+      return { ok: true, status: 200, json: async () => ({ status: 'success', data: mockData }) };
+    },
+  };
+  testCtx.window = testCtx;
+  vm.createContext(testCtx);
+  vm.runInContext(embyLinksCode, testCtx);
+  vm.runInContext(utilsCode, testCtx);
+  vm.runInContext(widgetsCode, testCtx);
+
+  await testCtx.fetchSubscriptionsOverview();
+  assert.equal(elements['subs-pt-pill'].textContent, 'RSS 运行中');
+  assert.equal(elements['subs-pt-pill'].className, 'dash-bento-pill is-emerald');
+
+  mockData = { ...mockData, pt_rss_enabled: false, pt_dry_run: true };
+  await testCtx.fetchSubscriptionsOverview();
+  assert.equal(elements['subs-pt-pill'].textContent, 'RSS 待开启');
+  assert.equal(elements['subs-pt-pill'].className, 'dash-bento-pill is-neutral');
+});

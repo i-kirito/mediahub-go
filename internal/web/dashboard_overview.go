@@ -231,7 +231,7 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 	ctx := r.Context()
 
 	data := dashboardSubscriptionsData{
-		PTDryRun:      true,
+		PTDryRun:      false,
 		Subscriptions: make([]dashboardSubItem, 0),
 		PTPushes:      make([]dashboardPTPush, 0),
 		UpdatedAt:     h.nowFn().UTC().Format(time.RFC3339),
@@ -325,7 +325,7 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 		// 4. PT engine config status.
 		var rssEnabled, dryRunDefault int
 		if err := reader.QueryRowContext(ctx, `
-			SELECT COALESCE(rss_enabled, 0), COALESCE(dry_run_default, 1)
+			SELECT COALESCE(rss_enabled, 0), COALESCE(dry_run_default, 0)
 			FROM pt_engine_config
 			WHERE id = 1
 		`).Scan(&rssEnabled, &dryRunDefault); err == nil {

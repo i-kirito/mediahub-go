@@ -482,7 +482,7 @@ func (s *Service) RunRSS(ctx context.Context, req RSSRunRequest) (*RSSRunResult,
 	if err != nil {
 		return nil, err
 	}
-	dryRun := cfg.DryRunDefault
+	dryRun := false
 	if req.DryRun != nil {
 		dryRun = *req.DryRun
 	}
@@ -911,7 +911,7 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 	if title == "" {
 		return nil, fmt.Errorf("%w: 种子标题不能为空", ErrInvalidArgument)
 	}
-	dryRun := cfg.DryRunDefault
+	dryRun := false
 	if req.DryRun != nil {
 		dryRun = *req.DryRun
 	}

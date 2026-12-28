@@ -100,7 +100,7 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 			enabled INTEGER NOT NULL DEFAULT 0,
 			cron_expr TEXT NOT NULL DEFAULT '0 */6 * * *',
 			interval_minutes INTEGER NOT NULL DEFAULT 360,
-			dry_run_default INTEGER NOT NULL DEFAULT 1,
+			dry_run_default INTEGER NOT NULL DEFAULT 0,
 			max_add_per_run INTEGER NOT NULL DEFAULT 10,
 			default_movie_template_id INTEGER DEFAULT NULL,
 			default_tv_template_id INTEGER DEFAULT NULL,
@@ -256,7 +256,7 @@ func (st *Store) ensurePopularConfigRow(ctx context.Context) error {
 		INSERT OR IGNORE INTO popular_subscription_configs
 			(id, enabled, cron_expr, interval_minutes, dry_run_default, max_add_per_run,
 			 default_movie_template_id, default_tv_template_id, skip_in_library, skip_existing_subscription, sources_json, updated_at)
-		VALUES (1, 0, '0 */6 * * *', 360, 1, 10, ?, ?, 1, 1, ?, ?)
+		VALUES (1, 0, '0 */6 * * *', 360, 0, 10, ?, ?, 1, 1, ?, ?)
 	`, movieTplID, tvTplID, string(sourcesBytes), now)
 	if err != nil {
 		return fmt.Errorf("seed popular config: %w", err)

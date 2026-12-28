@@ -240,7 +240,7 @@
         const sitesEnabled = finite(data.pt_sites_enabled);
         const sitesTotal = finite(data.pt_sites_total);
         const rssState = data.pt_rss_enabled ? '运行中' : '未开启';
-        const rssMode = data.pt_dry_run ? 'Dry-Run 模拟模式' : '实推模式';
+        const rssMode = '实推模式';
 
         const subSourceLabel = (src) => {
             if (src === 'popular') return '热门自动';

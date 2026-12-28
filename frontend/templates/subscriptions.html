@@ -50,7 +50,7 @@
         <!-- 4-Column Container-Aware Bento KPI Strip (Click to filter / reset) -->
         <div class="sc-kpi-shell">
             <section class="ra-kpi-grid ra-kpi-grid--4 sc-kpi-grid" aria-label="内容订阅概览">
-                <button type="button" class="ra-kpi-card is-active" data-sc-kpi="all">
+                <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--indigo is-active" data-sc-kpi="all">
                     <div class="ra-kpi-top">
                         <span class="ra-kpi-label">总订阅数</span>
                         <span class="ra-kpi-icon ra-kpi-icon--indigo"><i class="fa-solid fa-layer-group"></i></span>
@@ -60,7 +60,7 @@
                         <span class="ra-kpi-sub">点击重置筛选</span>
                     </div>
                 </button>
-                <button type="button" class="ra-kpi-card" data-sc-kpi="active">
+                <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--emerald" data-sc-kpi="active">
                     <div class="ra-kpi-top">
                         <span class="ra-kpi-label">追更启用中</span>
                         <span class="ra-kpi-icon ra-kpi-icon--emerald"><i class="fa-solid fa-bolt"></i></span>
@@ -70,7 +70,7 @@
                         <span class="ra-kpi-sub">筛选追更中</span>
                     </div>
                 </button>
-                <button type="button" class="ra-kpi-card" data-sc-kpi="movie">
+                <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--sky" data-sc-kpi="movie">
                     <div class="ra-kpi-top">
                         <span class="ra-kpi-label">电影订阅</span>
                         <span class="ra-kpi-icon ra-kpi-icon--blue"><i class="fa-solid fa-film"></i></span>
@@ -80,7 +80,7 @@
                         <span class="ra-kpi-sub">筛选电影</span>
                     </div>
                 </button>
-                <button type="button" class="ra-kpi-card" data-sc-kpi="tv">
+                <button type="button" class="ra-kpi-card sc-kpi-card sc-kpi-card--amber" data-sc-kpi="tv">
                     <div class="ra-kpi-top">
                         <span class="ra-kpi-label">剧集 / 番剧订阅</span>
                         <span class="ra-kpi-icon ra-kpi-icon--amber"><i class="fa-solid fa-tv"></i></span>
@@ -162,9 +162,33 @@
             </div>
         </div>
 
-        <!-- Subscriptions Table Card -->
+        <!-- Subscriptions Poster Wall / Table Card -->
         <div class="apple-card sc-card space-y-3">
-            <div class="sc-table-wrap" data-app-table-scroll>
+            <div class="sc-view-header">
+                <div class="sc-view-header-left">
+                    <label class="sc-check-inline sc-view-select-all">
+                        <input type="checkbox" id="sc-select-all-grid" aria-label="全选本页订阅">
+                        <span>全选本页</span>
+                    </label>
+                    <span id="sc-contents-count-pill" class="sc-chip sc-chip-neutral">共 0 条</span>
+                </div>
+                <div class="sc-sub-seg sc-view-seg" role="group" aria-label="订阅视图切换">
+                    <button type="button" class="sc-tab-btn is-active" data-sc-view="grid" aria-pressed="true">
+                        <i class="fa-solid fa-grip text-xs"></i><span>海报墙</span>
+                    </button>
+                    <button type="button" class="sc-tab-btn" data-sc-view="table" aria-pressed="false">
+                        <i class="fa-solid fa-table-list text-xs"></i><span>表格</span>
+                    </button>
+                </div>
+            </div>
+
+            <div id="sc-contents-grid-wrap" class="sc-poster-wall-shell">
+                <div id="sc-contents-grid" class="sc-poster-wall">
+                    <div class="sc-poster-empty sc-muted">正在加载订阅列表...</div>
+                </div>
+            </div>
+
+            <div id="sc-contents-table-wrap" class="sc-table-wrap hidden" data-app-table-scroll>
                 <table class="sc-table">
                     <thead>
                         <tr>
@@ -271,15 +295,12 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     <span class="sc-card-icon sc-card-icon--amber"><i class="fa-solid fa-fire"></i></span>
                     <div class="min-w-0">
                         <h2 class="sc-card-title">榜单自动订阅引擎</h2>
-                        <p class="sc-card-sub">支持 TMDB、豆瓣热门、Bangumi 放送表，自动过滤评分/年份、跳过媒体库与已有订阅（默认关闭防误刷）</p>
+                        <p class="sc-card-sub">支持 TMDB、豆瓣热门、Bangumi 放送表，自动过滤评分/年份并跳过媒体库与已有订阅（定时抓取默认关闭，可随时手动执行入库）</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">
                     <button type="button" id="sc-btn-popular-save" class="ra-act-btn ra-act-btn--violet">
                         <i class="fa-solid fa-floppy-disk"></i><span>保存配置</span>
-                    </button>
-                    <button type="button" id="sc-btn-popular-dryrun" class="ra-act-btn ra-act-btn--slate">
-                        <i class="fa-solid fa-vial"></i><span>Dry-Run 试运行</span>
                     </button>
                     <button type="button" id="sc-btn-popular-run" class="ra-act-btn ra-act-btn--solid-blue">
                         <i class="fa-solid fa-bolt"></i><span>立即执行入库</span>
@@ -287,20 +308,13 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                 </div>
             </div>
 
-            <div class="sc-toggles-grid">
+            <div class="sc-toggles-grid sc-toggles-grid--3">
                 <label class="sc-toggle-card">
                     <div>
                         <div class="text-xs font-bold">启用定时自动订阅</div>
-                        <div class="text-[11px] sc-muted mt-0.5">默认关闭，开启后按计划自动抓取</div>
+                        <div class="text-[11px] sc-muted mt-0.5">默认关闭，开启后按计划自动抓取入库</div>
                     </div>
                     <input id="sc-pop-enabled" type="checkbox">
-                </label>
-                <label class="sc-toggle-card">
-                    <div>
-                        <div class="text-xs font-bold">默认 Dry-Run 演练</div>
-                        <div class="text-[11px] sc-muted mt-0.5">只记录预演判定不写入订阅表</div>
-                    </div>
-                    <input id="sc-pop-dry-default" type="checkbox" checked>
                 </label>
                 <label class="sc-toggle-card">
                     <div>
@@ -354,7 +368,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     <span class="sc-card-icon sc-card-icon--slate"><i class="fa-solid fa-clock-rotate-left"></i></span>
                     <div class="min-w-0">
                         <h3 class="sc-card-title">历史运行记录</h3>
-                        <p class="sc-card-sub">每次 Dry-Run 与真实执行的结果汇总与逐条判定明细</p>
+                        <p class="sc-card-sub">每次榜单自动订阅执行的结果汇总与逐条判定明细</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">
@@ -482,15 +496,12 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     <span class="sc-card-icon sc-card-icon--indigo"><i class="fa-solid fa-satellite-dish"></i></span>
                     <div class="min-w-0">
                         <h2 class="sc-card-title">原生 PT 订阅引擎</h2>
-                        <p class="sc-card-sub">站点凭据 AES-256-GCM 加密落库、RSS/跨站搜种自动匹配内容订阅规则并推送 qBittorrent（默认安全关闭 RSS 且启用 Dry-Run）</p>
+                        <p class="sc-card-sub">站点凭据 AES-256-GCM 加密落库，RSS 与跨站搜种自动匹配内容订阅规则并直推 qBittorrent（定时轮询默认关闭）</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">
                     <button type="button" id="sc-btn-pt-save-config" class="ra-act-btn ra-act-btn--violet">
                         <i class="fa-solid fa-floppy-disk"></i><span>保存引擎配置</span>
-                    </button>
-                    <button type="button" id="sc-btn-pt-rss-dryrun" class="ra-act-btn ra-act-btn--slate">
-                        <i class="fa-solid fa-vial"></i><span>试运行 RSS</span>
                     </button>
                     <button type="button" id="sc-btn-pt-rss-run" class="ra-act-btn ra-act-btn--solid-blue">
                         <i class="fa-solid fa-bolt"></i><span>立即执行 RSS</span>
@@ -498,20 +509,13 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                 </div>
             </div>
 
-            <div class="sc-toggles-grid">
+            <div class="sc-toggles-grid sc-toggles-grid--3">
                 <label class="sc-toggle-card">
                     <div>
                         <div class="text-xs font-bold">启用后台 RSS 轮询</div>
-                        <div class="text-[11px] sc-muted mt-0.5">默认关闭，避免与旧系统冲突</div>
+                        <div class="text-[11px] sc-muted mt-0.5">默认关闭，开启后按间隔自动轮询推送</div>
                     </div>
                     <input id="sc-pt-rss-enabled" type="checkbox">
-                </label>
-                <label class="sc-toggle-card">
-                    <div>
-                        <div class="text-xs font-bold">默认 Dry-Run 演练</div>
-                        <div class="text-[11px] sc-muted mt-0.5">只记录命中演练，不向 qB 推送</div>
-                    </div>
-                    <input id="sc-pt-dry-default" type="checkbox" checked>
                 </label>
                 <label class="sc-toggle-card">
                     <div>
@@ -688,29 +692,23 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
             </div>
         </div>
 
-        <!-- Dispatch & Dry-Run Audit History -->
+        <!-- Dispatch Audit History -->
         <div class="apple-card sc-card space-y-3">
             <div class="sc-card-head">
                 <div class="sc-card-title-wrap">
                     <span class="sc-card-icon sc-card-icon--slate"><i class="fa-solid fa-clock-rotate-left"></i></span>
                     <div class="min-w-0">
-                        <h3 class="sc-card-title">推送与演练历史</h3>
-                        <p class="sc-card-sub">全链路记录演练命中、真实推送、防重拦截、已入库跳过与失败明细</p>
+                        <h3 class="sc-card-title">推送历史</h3>
+                        <p class="sc-card-sub">全链路记录真实推送、防重拦截、已入库跳过与失败明细</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">
                     <select id="sc-pt-hist-status" class="sc-select sc-select--inline" aria-label="按推送状态筛选">
                         <option value="">全部状态</option>
-                        <option value="would_push">演练 would_push</option>
                         <option value="pushed">已推送 pushed</option>
                         <option value="skipped_duplicate">已跳过 duplicate</option>
                         <option value="skipped_in_library">已入库跳过</option>
                         <option value="failed">失败 failed</option>
-                    </select>
-                    <select id="sc-pt-hist-dryrun" class="sc-select sc-select--inline-sm" aria-label="按演练模式筛选">
-                        <option value="">全部模式</option>
-                        <option value="true">仅演练</option>
-                        <option value="false">仅真实推送</option>
                     </select>
                     <button type="button" id="sc-btn-pt-refresh-history" class="ra-head-btn ra-btn-sm">
                         <i class="fa-solid fa-rotate text-xs"></i><span>刷新</span>
@@ -723,12 +721,12 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                         <tr>
                             <th>时间 / 站点</th>
                             <th>种子标题 / 季集 / 体积</th>
-                            <th>状态与模式</th>
+                            <th>状态</th>
                             <th>目标路径 / 说明</th>
                         </tr>
                     </thead>
                     <tbody id="sc-pt-history-tbody">
-                        <tr><td colspan="4" class="text-center py-8 sc-muted">暂无推送或演练记录</td></tr>
+                        <tr><td colspan="4" class="text-center py-8 sc-muted">暂无推送记录</td></tr>
                     </tbody>
                 </table>
             </div>

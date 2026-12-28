@@ -115,8 +115,8 @@ func TestMigrationAndSeedIdempotency(t *testing.T) {
 	if popCfg.Enabled {
 		t.Fatal("popular config must default to enabled=false")
 	}
-	if !popCfg.DryRunDefault {
-		t.Fatal("popular config must default to dry_run_default=true")
+	if popCfg.DryRunDefault {
+		t.Fatal("popular config must default to dry_run_default=false")
 	}
 }
 
@@ -489,14 +489,13 @@ func TestPopularEngineProvidersDedupeDryRunAndSingleFlightLock(t *testing.T) {
 		t.Fatalf("dry-run must not write content_subscriptions, got total=%d", listAfterDry.Total)
 	}
 
-	// 2. Real Run: inserts the 2 eligible items with source_tag=popular
-	real := false
-	runReal, err := svc.RunPopularOnce(ctx, PopularRunRequest{DryRun: &real})
+	// 2. Real Run (default when DryRun is omitted / nil): inserts the 2 eligible items with source_tag=popular
+	runReal, err := svc.RunPopularOnce(ctx, PopularRunRequest{})
 	if err != nil {
-		t.Fatalf("RunPopularOnce real: %v", err)
+		t.Fatalf("RunPopularOnce real default: %v", err)
 	}
-	if runReal.AddedCount != 2 {
-		t.Fatalf("expected added=2 on real run, got %+v", runReal)
+	if runReal.DryRun || runReal.AddedCount != 2 {
+		t.Fatalf("expected dry_run=false and added=2 on default run, got %+v", runReal)
 	}
 	listAfterReal, _ := svc.ListContents(ctx, ContentFilter{SourceTag: "popular"})
 	if listAfterReal.Total != 2 {
