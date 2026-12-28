@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -446,5 +448,284 @@ func TestDashboardDownloads_MockQBittorrentCacheAndRedaction(t *testing.T) {
 	}
 	if qbHits.Load() <= hitsAfterFirst {
 		t.Fatalf("expected ?refresh=1 to bypass cache, qbHits stayed %d", qbHits.Load())
+	}
+}
+
+type fakeDashboardDownloader struct {
+	mu      sync.Mutex
+	calls   int
+	lastCfg ingestion.DownloadClientConfig
+	err     error
+	tasks   []ingestion.DownloadTask
+}
+
+func (f *fakeDashboardDownloader) Ping(_ context.Context, _ ingestion.DownloadClientConfig) error {
+	return nil
+}
+
+func (f *fakeDashboardDownloader) ListTasks(_ context.Context, cfg ingestion.DownloadClientConfig) ([]ingestion.DownloadTask, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.lastCfg = cfg
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make([]ingestion.DownloadTask, len(f.tasks))
+	copy(out, f.tasks)
+	return out, nil
+}
+
+func (f *fakeDashboardDownloader) DeleteTasks(_ context.Context, _ ingestion.DownloadClientConfig, _ []string, _ bool) error {
+	return nil
+}
+
+func (f *fakeDashboardDownloader) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func TestDashboardDownloads_AuthFailureBackoffResetAndExpiry(t *testing.T) {
+	env := newDashboardOverviewTestEnv(t, true)
+	ctx := context.Background()
+	nowTS := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	curNow := nowTS
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curNow = curNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	// Seed a single download client via ingestion.
+	saved, err := env.ingestionSvc.EnsureSchema(ctx), error(nil)
+	if saved != nil {
+		t.Fatalf("EnsureSchema: %v", saved)
+	}
+	if _, err = env.dbMgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO download_clients (id, name, client_type, base_url, username, password_enc, enabled, is_default, verify_tls, default_category, created_at, updated_at)
+		VALUES (1, 'TestQB', 'qbittorrent', 'http://127.0.0.1:8080', 'qbuser', 'badpass-1', 1, 1, 0, 'media', ?, ?)
+	`, nowTS.Format(time.RFC3339), nowTS.Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+
+	fakeDL := &fakeDashboardDownloader{
+		err: errors.New("qbittorrent authentication forbidden or IP banned (status=403)"),
+	}
+	h := newDashboardOverviewHandler(Dependencies{
+		DB:        env.dbMgr,
+		Ingestion: env.ingestionSvc,
+		Logger:    logx.New(logx.Options{Writer: &bytes.Buffer{}}),
+	})
+	h.downloader = fakeDL
+	h.nowFn = nowFn
+	h.cacheTTL = 0 // disable short response cache to exercise backoff directly
+
+	// 1. First poll fails with auth error -> records 90s backoff.
+	d1 := h.buildDownloadsData(ctx, nowFn())
+	if fakeDL.callCount() != 1 {
+		t.Fatalf("expected 1 ListTasks call, got %d", fakeDL.callCount())
+	}
+	if len(d1.Clients) != 1 || d1.Clients[0].Online || !strings.Contains(d1.Clients[0].Error, "403") {
+		t.Fatalf("expected offline client with 403 error, got %+v", d1.Clients)
+	}
+
+	// 2. Repeated polls within 90s MUST NOT call ListTasks again.
+	advance(15 * time.Second)
+	d2 := h.buildDownloadsData(ctx, nowFn())
+	advance(30 * time.Second)
+	d3 := h.buildDownloadsData(ctx, nowFn())
+	if fakeDL.callCount() != 1 {
+		t.Fatalf("expected backoff to suppress repeated polls (calls=1), got %d", fakeDL.callCount())
+	}
+	if d2.Clients[0].Online || d2.Clients[0].Error != d1.Clients[0].Error || d3.Clients[0].Error != d1.Clients[0].Error {
+		t.Fatalf("expected cached offline auth error during backoff, got d2=%+v d3=%+v", d2.Clients, d3.Clients)
+	}
+
+	// 3. Changing credentials immediately invalidates backoff and retries.
+	if _, err := env.dbMgr.MediaHub.Writer.ExecContext(ctx, `UPDATE download_clients SET password_enc = 'goodpass-2' WHERE id = 1`); err != nil {
+		t.Fatalf("update password: %v", err)
+	}
+	fakeDL.mu.Lock()
+	fakeDL.err = nil
+	fakeDL.tasks = []ingestion.DownloadTask{{Hash: "abc", Name: "Sample.mkv", State: "seeding", Progress: 100}}
+	fakeDL.mu.Unlock()
+
+	d4 := h.buildDownloadsData(ctx, nowFn())
+	if fakeDL.callCount() != 2 {
+		t.Fatalf("expected credential change to reset backoff (calls=2), got %d", fakeDL.callCount())
+	}
+	if !d4.Clients[0].Online || d4.Clients[0].TaskCount != 1 {
+		t.Fatalf("expected client online after credential update, got %+v", d4.Clients)
+	}
+
+	// 4. Trigger auth error again, advance past 90s cooldown, and verify retry executes cleanly.
+	fakeDL.mu.Lock()
+	fakeDL.err = errors.New("qbittorrent authentication failed (status=200): Fails.")
+	fakeDL.tasks = nil
+	fakeDL.mu.Unlock()
+
+	_ = h.buildDownloadsData(ctx, nowFn())
+	if fakeDL.callCount() != 3 {
+		t.Fatalf("expected calls=3, got %d", fakeDL.callCount())
+	}
+	advance(89 * time.Second)
+	_ = h.buildDownloadsData(ctx, nowFn())
+	if fakeDL.callCount() != 3 {
+		t.Fatalf("expected backoff still active at 89s (calls=3), got %d", fakeDL.callCount())
+	}
+
+	advance(2 * time.Second) // now 91s after failure
+	fakeDL.mu.Lock()
+	fakeDL.err = nil
+	fakeDL.tasks = []ingestion.DownloadTask{{Hash: "def", Name: "Recovered.mkv", State: "downloading", Progress: 50}}
+	fakeDL.mu.Unlock()
+
+	d5 := h.buildDownloadsData(ctx, nowFn())
+	if fakeDL.callCount() != 4 {
+		t.Fatalf("expected retry after cooldown expiry (calls=4), got %d", fakeDL.callCount())
+	}
+	if !d5.Clients[0].Online || d5.Clients[0].TaskCount != 1 {
+		t.Fatalf("expected client online after cooldown expiry, got %+v", d5.Clients)
+	}
+}
+
+func TestDashboardOverview_LoadDownloadClientsDoesNotFallbackWhenIngestionErrors(t *testing.T) {
+	// Open a separate DB for the fallback reader that has a real download_clients row,
+	// while wiring h.deps.Ingestion to a closed DB so ListClientsForDispatch returns an error.
+	env := newDashboardOverviewTestEnv(t, true)
+	ctx := context.Background()
+	nowTS := time.Now().UTC().Format(time.RFC3339)
+	if _, err := env.dbMgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO download_clients (name, client_type, base_url, username, password_enc, enabled, is_default, verify_tls, default_category, created_at, updated_at)
+		VALUES ('FallbackTrapQB', 'qbittorrent', 'http://127.0.0.1:8080', 'admin', 'secret', 1, 1, 0, 'media', ?, ?)
+	`, nowTS, nowTS); err != nil {
+		t.Fatalf("seed reader db: %v", err)
+	}
+
+	closedDir := t.TempDir()
+	closedMgr, err := db.Open(ctx, db.Options{
+		MediaHubDBPath:      filepath.Join(closedDir, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(closedDir, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("open temp db: %v", err)
+	}
+	brokenIngestion := ingestion.NewService(
+		ingestion.WithDB(closedMgr.MediaHub.Reader, closedMgr.MediaHub.Writer),
+		ingestion.WithTelemetryDB(closedMgr.Telemetry.Reader, closedMgr.Telemetry.Writer),
+	)
+	if err := brokenIngestion.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema brokenIngestion: %v", err)
+	}
+	// Close DB so ListClientsForDispatch returns an error.
+	_ = closedMgr.Close()
+
+	var logBuf bytes.Buffer
+	h := newDashboardOverviewHandler(Dependencies{
+		DB:        env.dbMgr,
+		Ingestion: brokenIngestion,
+		Logger:    logx.New(logx.Options{Writer: &logBuf}),
+	})
+
+	clients := h.loadDownloadClients(ctx, env.dbMgr.MediaHub.Reader)
+	if clients != nil {
+		t.Fatalf("expected nil when h.deps.Ingestion errors (must NOT fall back to passwordless SQL), got %+v", clients)
+	}
+	if !strings.Contains(logBuf.String(), "dashboard failed to load download clients") {
+		t.Fatalf("expected safe warning log on ingestion error, got %q", logBuf.String())
+	}
+}
+
+func TestDownloaderAdapter_QBLoginReferer403AndRejectsCiphertext(t *testing.T) {
+	ctx := context.Background()
+	adapter := NewDownloaderAdapter(false)
+
+	var hits atomic.Int32
+	var gotLoginReferer string
+	var gotDeleteReferer string
+	var loginStatus atomic.Int32
+	loginStatus.Store(http.StatusOK)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			gotLoginReferer = r.Header.Get("Referer")
+			code := int(loginStatus.Load())
+			w.WriteHeader(code)
+			if code == http.StatusOK {
+				_, _ = w.Write([]byte("Ok."))
+			} else if code == http.StatusForbidden {
+				_, _ = w.Write([]byte("Your IP address has been banned after too many failed authentication attempts."))
+			}
+		case "/api/v2/torrents/delete":
+			gotDeleteReferer = r.Header.Get("Referer")
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Rejects raw ENC2: and enc:v1: ciphertext passwords WITHOUT hitting HTTP server.
+	for _, cipherPass := range []string{
+		"ENC2:syntheticCiphertextPayload==",
+		"  ENC2:paddedCiphertextPayload==  ",
+		"enc:v1:syntheticNativePayload",
+		"  enc:v1:paddedNativePayload  ",
+	} {
+		err := adapter.Ping(ctx, ingestion.DownloadClientConfig{
+			ClientType: "qbittorrent",
+			BaseURL:    srv.URL,
+			Username:   "admin",
+			Password:   cipherPass,
+		})
+		if err == nil || !strings.Contains(err.Error(), "qbittorrent password decryption failed") {
+			t.Fatalf("expected ciphertext rejection for %q, got %v", cipherPass, err)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests for ciphertext passwords, got %d", hits.Load())
+	}
+
+	// 2. HTTP 403 returns distinct forbidden / IP banned error and sets Referer: baseURL.
+	loginStatus.Store(http.StatusForbidden)
+	err := adapter.Ping(ctx, ingestion.DownloadClientConfig{
+		ClientType: "qbittorrent",
+		BaseURL:    srv.URL + "/",
+		Username:   "admin",
+		Password:   "synthetic-pass",
+	})
+	if err == nil || !strings.Contains(err.Error(), "forbidden or IP banned (status=403)") {
+		t.Fatalf("expected distinct 403 error message, got %v", err)
+	}
+	if strings.Contains(err.Error(), "synthetic-pass") {
+		t.Fatalf("password leaked in 403 error: %v", err)
+	}
+	if gotLoginReferer != srv.URL {
+		t.Fatalf("expected login Referer=%q, got %q", srv.URL, gotLoginReferer)
+	}
+
+	// 3. DeleteTasks POST also sets Referer: baseURL.
+	loginStatus.Store(http.StatusOK)
+	if err := adapter.DeleteTasks(ctx, ingestion.DownloadClientConfig{
+		ClientType: "qbittorrent",
+		BaseURL:    srv.URL,
+		Username:   "admin",
+		Password:   "synthetic-pass",
+	}, []string{"deadbeef"}, false); err != nil {
+		t.Fatalf("DeleteTasks failed: %v", err)
+	}
+	if gotDeleteReferer != srv.URL {
+		t.Fatalf("expected delete Referer=%q, got %q", srv.URL, gotDeleteReferer)
 	}
 }

@@ -2304,6 +2304,7 @@ func (a *DownloaderAdapter) DeleteTasks(ctx context.Context, client ingestion.Do
 			return err
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Referer", baseURL)
 		resp, err := hc.Do(req)
 		if err != nil {
 			return redactAdapterError(err, client.Password)
@@ -2330,6 +2331,9 @@ func (a *DownloaderAdapter) qbLogin(ctx context.Context, hc *http.Client, baseUR
 	if strings.TrimSpace(username) == "" && password == "" {
 		return nil
 	}
+	if trimmed := strings.TrimSpace(password); strings.HasPrefix(trimmed, "ENC2:") || strings.HasPrefix(trimmed, "enc:v1:") {
+		return errors.New("qbittorrent password decryption failed")
+	}
 	form := url.Values{}
 	form.Set("username", username)
 	form.Set("password", password)
@@ -2338,12 +2342,16 @@ func (a *DownloaderAdapter) qbLogin(ctx context.Context, hc *http.Client, baseUR
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Referer", baseURL)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return redactAdapterError(err, password)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	if resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("qbittorrent authentication forbidden or IP banned (status=%d)", resp.StatusCode)
+	}
 	if resp.StatusCode >= 400 || strings.EqualFold(strings.TrimSpace(string(body)), "Fails.") {
 		return fmt.Errorf("qbittorrent authentication failed (status=%d)", resp.StatusCode)
 	}

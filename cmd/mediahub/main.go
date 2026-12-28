@@ -571,6 +571,7 @@ func run() error {
 		ingestion.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		ingestion.WithTelemetryDB(dbMgr.Telemetry.Reader, dbMgr.Telemetry.Writer),
 		ingestion.WithSecretKey(ingestionSecretKey),
+		ingestion.WithLegacySecretKey(resolveLegacySecretKey()),
 		ingestion.WithDownloader(web.NewDownloaderAdapter(stage2DryRun)),
 		ingestion.WithTransferTester(web.NewTransferTesterAdapter()),
 		ingestion.WithThrottle(cloud115Throttle),
@@ -1564,6 +1565,31 @@ func hydrateLegacyPluginCredentials(ctx context.Context, mhDB *db.SQLiteDB, cfg 
 	}
 }
 
+// resolveLegacySecretKey reads the legacy Python SECRET_KEY from environment/files in order:
+// 1. MH_LEGACY_SECRET_KEY
+// 2. MH_LEGACY_SECRET_KEY_FILE
+// 3. filepath.Join(MH_LEGACY_CONFIG_DIR, ".secret_key")
+func resolveLegacySecretKey() string {
+	if sk := strings.TrimSpace(os.Getenv("MH_LEGACY_SECRET_KEY")); sk != "" {
+		return sk
+	}
+	if f := strings.TrimSpace(os.Getenv("MH_LEGACY_SECRET_KEY_FILE")); f != "" {
+		if b, err := os.ReadFile(f); err == nil {
+			if sk := strings.TrimSpace(string(b)); sk != "" {
+				return sk
+			}
+		}
+	}
+	if dir := strings.TrimSpace(os.Getenv("MH_LEGACY_CONFIG_DIR")); dir != "" {
+		if b, err := os.ReadFile(filepath.Join(dir, ".secret_key")); err == nil {
+			if sk := strings.TrimSpace(string(b)); sk != "" {
+				return sk
+			}
+		}
+	}
+	return ""
+}
+
 // decryptLegacyCredential unwraps legacy Python ENC2: values. The legacy stack stores plugin secrets
 // AES-256-GCM sealed under PBKDF2(SECRET_KEY); that key lives in <legacy config>/.secret_key and is
 // exposed to us as MH_LEGACY_SECRET_KEY (or MH_LEGACY_CONFIG_DIR/.secret_key). Go-side enc:v1:
@@ -1577,19 +1603,7 @@ func decryptLegacyCredential(v string, cfg *config.Config, logger *logx.Logger, 
 	if !legacycrypto.IsEncrypted(v) {
 		return v
 	}
-	sk := strings.TrimSpace(os.Getenv("MH_LEGACY_SECRET_KEY"))
-	if sk == "" {
-		if f := strings.TrimSpace(os.Getenv("MH_LEGACY_SECRET_KEY_FILE")); f != "" {
-			if b, err := os.ReadFile(f); err == nil {
-				sk = strings.TrimSpace(string(b))
-			}
-		}
-	}
-	if sk == "" && strings.TrimSpace(os.Getenv("MH_LEGACY_CONFIG_DIR")) != "" {
-		if b, err := os.ReadFile(filepath.Join(os.Getenv("MH_LEGACY_CONFIG_DIR"), ".secret_key")); err == nil {
-			sk = strings.TrimSpace(string(b))
-		}
-	}
+	sk := resolveLegacySecretKey()
 	if sk == "" {
 		logger.Warn("legacy credential is ENC2 encrypted but MH_LEGACY_SECRET_KEY is not set", "field", label)
 		return ""

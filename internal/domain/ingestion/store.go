@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mediahub-go/internal/platform/legacycrypto"
 )
 
 const (
@@ -27,12 +29,14 @@ const (
 // fake-seed observations, and unified transfer settings.
 // When reader/writer are nil, it degrades gracefully to thread-safe in-memory storage.
 type Store struct {
-	coreReader *sql.DB
-	coreWriter *sql.DB
-	telReader  *sql.DB
-	telWriter  *sql.DB
-	secretKey  [32]byte
-	hasKey     bool
+	coreReader      *sql.DB
+	coreWriter      *sql.DB
+	telReader       *sql.DB
+	telWriter       *sql.DB
+	secretKey       [32]byte
+	hasKey          bool
+	legacyKeyMu     sync.RWMutex
+	legacySecretKey string
 
 	schemaMu      sync.Mutex
 	schemaEnsured bool
@@ -73,6 +77,26 @@ func NewStore(coreReader, coreWriter, telReader, telWriter *sql.DB, secretKey []
 		s.hasKey = true
 	}
 	return s
+}
+
+// SetLegacySecretKey configures the legacy Python SECRET_KEY used to decrypt migrated ENC2: secrets.
+func (s *Store) SetLegacySecretKey(key string) {
+	if s == nil {
+		return
+	}
+	s.legacyKeyMu.Lock()
+	s.legacySecretKey = strings.TrimSpace(key)
+	s.legacyKeyMu.Unlock()
+}
+
+func (s *Store) getLegacySecretKey() string {
+	if s == nil {
+		return ""
+	}
+	s.legacyKeyMu.RLock()
+	k := s.legacySecretKey
+	s.legacyKeyMu.RUnlock()
+	return k
 }
 
 // EnsureSchema idempotently initializes all ingestion tables and indexes.
@@ -306,6 +330,11 @@ func (s *Store) UpsertDownloadClient(ctx context.Context, cfg DownloadClientConf
 		if err := s.coreReader.QueryRowContext(ctx, `SELECT COALESCE(password_enc, '') FROM download_clients WHERE id = ?`, cfg.ID).Scan(&existingEnc); err == nil {
 			passEnc = existingEnc
 			cfg.Password = s.decryptString(existingEnc)
+			if legacycrypto.IsEncrypted(existingEnc) && cfg.Password != "" && s.hasKey {
+				if reEnc, encErr := s.encryptString(cfg.Password); encErr == nil && reEnc != "" {
+					passEnc = reEnc
+				}
+			}
 		}
 	}
 	_, err := s.coreWriter.ExecContext(ctx,
@@ -854,30 +883,45 @@ func (s *Store) encryptString(plaintext string) (string, error) {
 }
 
 func (s *Store) decryptString(stored string) string {
-	if stored == "" || !strings.HasPrefix(stored, encPrefix) {
-		return stored
-	}
-	if !s.hasKey {
+	if stored == "" {
 		return ""
 	}
-	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(stored, encPrefix))
-	if err != nil {
-		return ""
+	trimmed := strings.TrimSpace(stored)
+	if strings.HasPrefix(trimmed, encPrefix) {
+		if !s.hasKey {
+			return ""
+		}
+		raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(trimmed, encPrefix))
+		if err != nil {
+			return ""
+		}
+		block, err := aes.NewCipher(s.secretKey[:])
+		if err != nil {
+			return ""
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil || len(raw) < gcm.NonceSize() {
+			return ""
+		}
+		nonce, ciphertext := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
+		pt, err := gcm.Open(nil, nonce, ciphertext, nil)
+		if err != nil {
+			return ""
+		}
+		return string(pt)
 	}
-	block, err := aes.NewCipher(s.secretKey[:])
-	if err != nil {
-		return ""
+	if legacycrypto.IsEncrypted(trimmed) {
+		legacyKey := s.getLegacySecretKey()
+		if legacyKey == "" {
+			return ""
+		}
+		pt, err := legacycrypto.Decrypt(trimmed, legacyKey)
+		if err != nil {
+			return ""
+		}
+		return pt
 	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil || len(raw) < gcm.NonceSize() {
-		return ""
-	}
-	nonce, ciphertext := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
-	pt, err := gcm.Open(nil, nonce, ciphertext, nil)
-	if err != nil {
-		return ""
-	}
-	return string(pt)
+	return stored
 }
 
 func boolToInt(b bool) int {

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"mediahub-go/internal/domain/notify"
@@ -23,6 +25,47 @@ func TestDecryptLegacyCredentialSkipsEncV1(t *testing.T) {
 	}
 	if got := decryptLegacyCredential("UID=synthetic_legacy_plain", cfg, logger, "cloud115.cookie"); got != "UID=synthetic_legacy_plain" {
 		t.Fatalf("expected plaintext credential unchanged, got %q", got)
+	}
+}
+
+func TestResolveLegacySecretKeyPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "explicit.key")
+	cfgDir := filepath.Join(dir, "legacy-cfg")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatalf("mkdir legacy-cfg: %v", err)
+	}
+	if err := os.WriteFile(keyFile, []byte("  key-from-file\n"), 0o600); err != nil {
+		t.Fatalf("write keyFile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, ".secret_key"), []byte("  key-from-dir\n"), 0o600); err != nil {
+		t.Fatalf("write .secret_key: %v", err)
+	}
+
+	// 1. All three set -> MH_LEGACY_SECRET_KEY wins.
+	t.Setenv("MH_LEGACY_SECRET_KEY", "  key-from-env  ")
+	t.Setenv("MH_LEGACY_SECRET_KEY_FILE", keyFile)
+	t.Setenv("MH_LEGACY_CONFIG_DIR", cfgDir)
+	if got := resolveLegacySecretKey(); got != "key-from-env" {
+		t.Fatalf("expected key-from-env, got %q", got)
+	}
+
+	// 2. Env unset -> MH_LEGACY_SECRET_KEY_FILE wins.
+	t.Setenv("MH_LEGACY_SECRET_KEY", "")
+	if got := resolveLegacySecretKey(); got != "key-from-file" {
+		t.Fatalf("expected key-from-file, got %q", got)
+	}
+
+	// 3. Env and file unset -> MH_LEGACY_CONFIG_DIR/.secret_key wins.
+	t.Setenv("MH_LEGACY_SECRET_KEY_FILE", "")
+	if got := resolveLegacySecretKey(); got != "key-from-dir" {
+		t.Fatalf("expected key-from-dir, got %q", got)
+	}
+
+	// 4. All unset -> empty string.
+	t.Setenv("MH_LEGACY_CONFIG_DIR", "")
+	if got := resolveLegacySecretKey(); got != "" {
+		t.Fatalf("expected empty key, got %q", got)
 	}
 }
 

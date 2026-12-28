@@ -66,6 +66,13 @@ func WithSecretKey(key []byte) Option {
 	}
 }
 
+// WithLegacySecretKey sets the legacy Python SECRET_KEY used to decrypt migrated ENC2: secrets.
+func WithLegacySecretKey(key string) Option {
+	return func(s *Service) {
+		s.legacySecretKey = strings.TrimSpace(key)
+	}
+}
+
 // WithDownloader injects a DownloaderClient implementation.
 func WithDownloader(client DownloaderClient) Option {
 	return func(s *Service) {
@@ -135,11 +142,12 @@ func WithDryRun(dryRun bool) Option {
 // Service implements download center aggregation, fake-seed detection, download cleanup,
 // and redacted unified transfer settings management.
 type Service struct {
-	coreReader *sql.DB
-	coreWriter *sql.DB
-	telReader  *sql.DB
-	telWriter  *sql.DB
-	secretKey  []byte
+	coreReader      *sql.DB
+	coreWriter      *sql.DB
+	telReader       *sql.DB
+	telWriter       *sql.DB
+	secretKey       []byte
+	legacySecretKey string
 
 	store           *Store
 	downloader      DownloaderClient
@@ -175,6 +183,7 @@ func NewService(opts ...Option) *Service {
 		}
 	}
 	s.store = NewStore(s.coreReader, s.coreWriter, s.telReader, s.telWriter, s.secretKey)
+	s.store.SetLegacySecretKey(s.legacySecretKey)
 	return s
 }
 

@@ -60,6 +60,9 @@ func (p *QBPusher) login(ctx context.Context, hc *http.Client, baseURL, username
 	if strings.TrimSpace(username) == "" && password == "" {
 		return nil
 	}
+	if trimmed := strings.TrimSpace(password); strings.HasPrefix(trimmed, "ENC2:") || strings.HasPrefix(trimmed, "enc:v1:") {
+		return errors.New("qBittorrent 密码解密失败，拒绝发送密文")
+	}
 	form := url.Values{}
 	form.Set("username", username)
 	form.Set("password", password)
@@ -185,6 +188,9 @@ func validateQBResponse(action string, resp *http.Response, body []byte, allowEm
 		return fmt.Errorf("qBittorrent %s返回了 HTML 页面（可能被反向代理或认证页拦截，HTTP %d）", action, resp.StatusCode)
 	}
 	if strings.EqualFold(trimmed, "Ok.") {
+		return nil
+	}
+	if resp.StatusCode == http.StatusNoContent && trimmed == "" {
 		return nil
 	}
 	if allowEmpty && trimmed == "" {

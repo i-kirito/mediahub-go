@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -20,6 +22,7 @@ import (
 const (
 	dashboardDownloadsCacheTTL      = 5 * time.Second
 	dashboardDownloaderQueryTimeout = 3 * time.Second
+	dashboardAuthBackoff            = 90 * time.Second
 	dashboardMaxDownloadTasks       = 12
 	dashboardMaxActiveSubs          = 6
 	dashboardMaxSubPTPushes         = 5
@@ -124,6 +127,12 @@ type dashboardDownloadsData struct {
 	UpdatedAt         string                      `json:"updated_at"`
 }
 
+type dashboardAuthBackoffEntry struct {
+	fingerprint string
+	until       time.Time
+	errMsg      string
+}
+
 type dashboardOverviewHandler struct {
 	deps          Dependencies
 	downloader    ingestion.DownloaderClient
@@ -134,6 +143,9 @@ type dashboardOverviewHandler struct {
 	dlCacheMu   sync.Mutex
 	dlCacheAt   time.Time
 	dlCacheData *dashboardDownloadsData
+
+	authBackoffMu sync.Mutex
+	authBackoff   map[int64]dashboardAuthBackoffEntry
 }
 
 func newDashboardOverviewHandler(deps Dependencies) *dashboardOverviewHandler {
@@ -143,6 +155,7 @@ func newDashboardOverviewHandler(deps Dependencies) *dashboardOverviewHandler {
 		nowFn:         func() time.Time { return time.Now().UTC() },
 		clientTimeout: dashboardDownloaderQueryTimeout,
 		cacheTTL:      dashboardDownloadsCacheTTL,
+		authBackoff:   make(map[int64]dashboardAuthBackoffEntry),
 	}
 }
 
@@ -345,6 +358,13 @@ func (h *dashboardOverviewHandler) buildDownloadsData(ctx context.Context, now t
 		wg.Add(1)
 		go func(index int, clientCfg ingestion.DownloadClientConfig) {
 			defer wg.Done()
+			fp := dashboardClientCredFingerprint(clientCfg)
+			if errMsg, active := h.checkAuthBackoff(clientCfg.ID, fp, now); active {
+				results[index].client.Online = false
+				results[index].client.Error = errMsg
+				return
+			}
+
 			timeout := h.clientTimeout
 			if timeout <= 0 {
 				timeout = dashboardDownloaderQueryTimeout
@@ -354,10 +374,15 @@ func (h *dashboardOverviewHandler) buildDownloadsData(ctx context.Context, now t
 
 			rawTasks, err := h.downloader.ListTasks(probeCtx, clientCfg)
 			if err != nil {
+				sanitized := sanitizeDashboardClientError(err, clientCfg)
+				if isDashboardAuthFailureError(err) {
+					h.recordAuthBackoff(clientCfg.ID, fp, now.Add(dashboardAuthBackoff), sanitized)
+				}
 				results[index].client.Online = false
-				results[index].client.Error = sanitizeDashboardClientError(err, clientCfg)
+				results[index].client.Error = sanitized
 				return
 			}
+			h.clearAuthBackoff(clientCfg.ID)
 
 			res := &results[index]
 			res.client.Online = true
@@ -453,11 +478,85 @@ func (h *dashboardOverviewHandler) buildDownloadsData(ctx context.Context, now t
 	return data
 }
 
+func (h *dashboardOverviewHandler) checkAuthBackoff(clientID int64, fp string, now time.Time) (string, bool) {
+	h.authBackoffMu.Lock()
+	defer h.authBackoffMu.Unlock()
+	if h.authBackoff == nil {
+		return "", false
+	}
+	entry, ok := h.authBackoff[clientID]
+	if !ok {
+		return "", false
+	}
+	if entry.fingerprint != fp || !now.Before(entry.until) {
+		delete(h.authBackoff, clientID)
+		return "", false
+	}
+	return entry.errMsg, true
+}
+
+func (h *dashboardOverviewHandler) recordAuthBackoff(clientID int64, fp string, until time.Time, errMsg string) {
+	h.authBackoffMu.Lock()
+	defer h.authBackoffMu.Unlock()
+	if h.authBackoff == nil {
+		h.authBackoff = make(map[int64]dashboardAuthBackoffEntry)
+	}
+	h.authBackoff[clientID] = dashboardAuthBackoffEntry{
+		fingerprint: fp,
+		until:       until,
+		errMsg:      errMsg,
+	}
+}
+
+func (h *dashboardOverviewHandler) clearAuthBackoff(clientID int64) {
+	h.authBackoffMu.Lock()
+	defer h.authBackoffMu.Unlock()
+	if h.authBackoff == nil {
+		return
+	}
+	delete(h.authBackoff, clientID)
+}
+
+func dashboardClientCredFingerprint(cfg ingestion.DownloadClientConfig) string {
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	username := strings.TrimSpace(cfg.Username)
+	sum := sha256.Sum256([]byte(baseURL + "\x00" + username + "\x00" + cfg.Password))
+	return hex.EncodeToString(sum[:])
+}
+
+func isDashboardAuthFailureError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"authentication",
+		"forbidden",
+		"ip banned",
+		"status=403",
+		"status 403",
+		"status=401",
+		"status 401",
+		"decryption failed",
+		"fails.",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *dashboardOverviewHandler) loadDownloadClients(ctx context.Context, reader *sql.DB) []ingestion.DownloadClientConfig {
 	if h.deps.Ingestion != nil {
-		if list, err := h.deps.Ingestion.ListClientsForDispatch(ctx, false); err == nil {
-			return list
+		list, err := h.deps.Ingestion.ListClientsForDispatch(ctx, false)
+		if err != nil {
+			if h.deps.Logger != nil {
+				h.deps.Logger.Warn("dashboard failed to load download clients", "error", logx.RedactInlineSecrets(err.Error()))
+			}
+			return nil
 		}
+		return list
 	}
 	if reader == nil {
 		return nil

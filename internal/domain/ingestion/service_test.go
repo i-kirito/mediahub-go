@@ -19,6 +19,7 @@ import (
 
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/platform/db"
+	"mediahub-go/internal/platform/legacycrypto"
 	"mediahub-go/internal/platform/logx"
 	"mediahub-go/internal/platform/throttle"
 	"mediahub-go/migrations"
@@ -204,15 +205,15 @@ func TestDownloadCenterStatusTasksFakeSeedsAndCleanupRun(t *testing.T) {
 					AddedAt:         now.Add(-45 * time.Minute).Format(SQLiteTimeLayout),
 				},
 				{
-					ID:              "t4",
-					Hash:            "hash-protected",
-					Name:            "Protected.Trap.exe",
-					State:           "stalled",
-					Progress:        0,
-					SizeBytes:       500,
-					DownloadSpeed:   0,
-					Category:        "keep",
-					AddedAt:         now.Add(-60 * time.Minute).Format(SQLiteTimeLayout),
+					ID:            "t4",
+					Hash:          "hash-protected",
+					Name:          "Protected.Trap.exe",
+					State:         "stalled",
+					Progress:      0,
+					SizeBytes:     500,
+					DownloadSpeed: 0,
+					Category:      "keep",
+					AddedAt:       now.Add(-60 * time.Minute).Format(SQLiteTimeLayout),
 				},
 			},
 			2: {},
@@ -658,5 +659,196 @@ func TestCleanup_ExplicitHashesRespectProtectedCategoryAndForce(t *testing.T) {
 	}
 	if len(resForce.Items) != 1 || !resForce.Items[0].Forced || !strings.Contains(resForce.Items[0].Reason, "forced:") {
 		t.Fatalf("expected forced marker in cleanup history item, got %+v", resForce.Items)
+	}
+}
+
+func TestStoreLegacyENC2DecryptionFailClosedAndReEncrypt(t *testing.T) {
+	mgr := openTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+
+	legacyKey := "synthetic-legacy-secret-key-0123456789"
+	nativeKey := []byte("synthetic-native-secret-key-0123456789")
+
+	qbPassPlain := "synthetic-qb-password-01"
+	cookiePlain := "UID=1001; CID=synthetic_cid; SEID=synthetic_seid"
+	cd2PassPlain := "synthetic-cd2-pass-02"
+	cmsTokPlain := "synthetic-cms-tok-03"
+	mpTokPlain := "synthetic-mp-tok-04"
+	quarkPlain := "synthetic-quark-cookie-05"
+
+	enc2QBPass, err := legacycrypto.Encrypt(qbPassPlain, legacyKey)
+	if err != nil {
+		t.Fatalf("legacycrypto.Encrypt qb pass: %v", err)
+	}
+	enc2Cookie, err := legacycrypto.Encrypt(cookiePlain, legacyKey)
+	if err != nil {
+		t.Fatalf("legacycrypto.Encrypt 115 cookie: %v", err)
+	}
+	enc2CD2Pass, err := legacycrypto.Encrypt(cd2PassPlain, legacyKey)
+	if err != nil {
+		t.Fatalf("legacycrypto.Encrypt cd2 pass: %v", err)
+	}
+	enc2CMSTok, err := legacycrypto.Encrypt(cmsTokPlain, legacyKey)
+	if err != nil {
+		t.Fatalf("legacycrypto.Encrypt cms token: %v", err)
+	}
+	enc2MPTok, err := legacycrypto.Encrypt(mpTokPlain, legacyKey)
+	if err != nil {
+		t.Fatalf("legacycrypto.Encrypt mp token: %v", err)
+	}
+	enc2Quark, err := legacycrypto.Encrypt(quarkPlain, legacyKey)
+	if err != nil {
+		t.Fatalf("legacycrypto.Encrypt quark cookie: %v", err)
+	}
+
+	// Seed schema via a service with both native and legacy keys.
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithTelemetryDB(mgr.Telemetry.Reader, mgr.Telemetry.Writer),
+		WithSecretKey(nativeKey),
+		WithLegacySecretKey("  "+legacyKey+"  "),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	ts := now.Format(SQLiteTimeLayout)
+	// Insert a migrated download_client row with padded ENC2: password.
+	res, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO download_clients (name, client_type, base_url, username, password_enc, enabled, is_default, verify_tls, default_category, created_at, updated_at)
+		VALUES ('LegacyQB', 'qbittorrent', 'http://127.0.0.1:8080', 'admin', ?, 1, 1, 0, 'media', ?, ?)
+	`, "  "+enc2QBPass+"  ", ts, ts)
+	if err != nil {
+		t.Fatalf("seed legacy download_client: %v", err)
+	}
+	clientID, _ := res.LastInsertId()
+
+	// Insert migrated transfer_settings JSON carrying ENC2: ciphertexts.
+	rawTransfer, err := json.Marshal(TransferSettings{
+		DefaultBackend:  "115",
+		Cloud115Enabled: true,
+		Cloud115Cookie:  " " + enc2Cookie + " ",
+		CD2Password:     enc2CD2Pass,
+		CMSAPIToken:     enc2CMSTok,
+		MoviePilotToken: enc2MPTok,
+		QuarkCookie:     enc2Quark,
+	})
+	if err != nil {
+		t.Fatalf("marshal transfer settings: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO system_settings (key, value_json, category, description, updated_by, updated_at)
+		VALUES (?, ?, 'transfer', 'migrated', 'migration', ?)
+	`, transferSettingsKey, string(rawTransfer), ts); err != nil {
+		t.Fatalf("seed transfer_settings: %v", err)
+	}
+
+	// 1. With matching legacy secret key, both download_clients and transfer_settings decrypt cleanly.
+	clients, err := svc.ListClientsForDispatch(ctx, false)
+	if err != nil {
+		t.Fatalf("ListClientsForDispatch: %v", err)
+	}
+	if len(clients) != 1 || clients[0].Password != qbPassPlain {
+		t.Fatalf("expected decrypted ENC2 password %q, got %+v", qbPassPlain, clients)
+	}
+
+	loadedTransfer, found, err := svc.store.GetTransferSettings(ctx)
+	if err != nil || !found {
+		t.Fatalf("GetTransferSettings: found=%v err=%v", found, err)
+	}
+	if loadedTransfer.Cloud115Cookie != cookiePlain ||
+		loadedTransfer.CD2Password != cd2PassPlain ||
+		loadedTransfer.CMSAPIToken != cmsTokPlain ||
+		loadedTransfer.MoviePilotToken != mpTokPlain ||
+		loadedTransfer.QuarkCookie != quarkPlain {
+		t.Fatalf("expected all ENC2 transfer secrets decrypted, got %+v", loadedTransfer)
+	}
+
+	// 2. Fail-closed: missing or wrong legacy secret key MUST return "" (never raw ENC2: ciphertext).
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{name: "missing_legacy_key", key: ""},
+		{name: "wrong_legacy_key", key: "wrong-legacy-key-999"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badSvc := NewService(
+				WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+				WithTelemetryDB(mgr.Telemetry.Reader, mgr.Telemetry.Writer),
+				WithSecretKey(nativeKey),
+				WithLegacySecretKey(tc.key),
+			)
+			badClients, err := badSvc.ListClientsForDispatch(ctx, false)
+			if err != nil {
+				t.Fatalf("ListClientsForDispatch: %v", err)
+			}
+			if len(badClients) != 1 || badClients[0].Password != "" {
+				t.Fatalf("expected fail-closed empty password, got %q", badClients[0].Password)
+			}
+			badTransfer, found, err := badSvc.store.GetTransferSettings(ctx)
+			if err != nil || !found {
+				t.Fatalf("GetTransferSettings: found=%v err=%v", found, err)
+			}
+			for field, val := range map[string]string{
+				"Cloud115Cookie":  badTransfer.Cloud115Cookie,
+				"CD2Password":     badTransfer.CD2Password,
+				"CMSAPIToken":     badTransfer.CMSAPIToken,
+				"MoviePilotToken": badTransfer.MoviePilotToken,
+				"QuarkCookie":     badTransfer.QuarkCookie,
+			} {
+				if val != "" {
+					t.Fatalf("expected fail-closed empty %s, got %q", field, val)
+				}
+			}
+			// Padded enc:v1: must also fail closed when secret key is absent.
+			noKeyStore := NewStore(nil, nil, nil, nil, nil)
+			if got := noKeyStore.decryptString("  enc:v1:not-valid-base64  "); got != "" {
+				t.Fatalf("expected padded enc:v1: to fail closed without key, got %q", got)
+			}
+		})
+	}
+
+	// 3. UpsertDownloadClient with empty password transparently upgrades valid ENC2: row to enc:v1: when hasKey is true.
+	updated, err := svc.store.UpsertDownloadClient(ctx, DownloadClientConfig{
+		ID:              clientID,
+		Name:            "LegacyQB-Renamed",
+		ClientType:      "qbittorrent",
+		BaseURL:         "http://127.0.0.1:8080",
+		Username:        "admin",
+		Password:        "",
+		Enabled:         true,
+		IsDefault:       true,
+		VerifyTLS:       false,
+		DefaultCategory: "media",
+	}, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("UpsertDownloadClient upgrade: %v", err)
+	}
+	if updated.Password != qbPassPlain {
+		t.Fatalf("expected upgraded client plaintext %q, got %q", qbPassPlain, updated.Password)
+	}
+
+	var storedPassEnc string
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT password_enc FROM download_clients WHERE id = ?`, clientID).Scan(&storedPassEnc); err != nil {
+		t.Fatalf("query upgraded password_enc: %v", err)
+	}
+	if !strings.HasPrefix(storedPassEnc, encPrefix) {
+		t.Fatalf("expected password_enc upgraded to %q prefix, got %q", encPrefix, storedPassEnc)
+	}
+	if legacycrypto.IsEncrypted(storedPassEnc) || strings.Contains(storedPassEnc, qbPassPlain) {
+		t.Fatalf("unexpected password_enc after upgrade: %q", storedPassEnc)
+	}
+
+	// Verify upgraded row decrypts even WITHOUT legacy key.
+	nativeOnlySvc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithTelemetryDB(mgr.Telemetry.Reader, mgr.Telemetry.Writer),
+		WithSecretKey(nativeKey),
+	)
+	reloaded, err := nativeOnlySvc.ListClientsForDispatch(ctx, false)
+	if err != nil || len(reloaded) != 1 || reloaded[0].Password != qbPassPlain {
+		t.Fatalf("expected native-only reload to decrypt %q, got err=%v clients=%+v", qbPassPlain, err, reloaded)
 	}
 }
