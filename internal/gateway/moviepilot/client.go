@@ -135,6 +135,47 @@ func (c *HTTPClient) Configured() bool {
 	return c != nil && c.baseURL != "" && c.token != ""
 }
 
+// HasToken reports whether this client holds a non-empty API token without exposing the secret.
+func (c *HTTPClient) HasToken() bool {
+	return c != nil && strings.TrimSpace(c.token) != ""
+}
+
+// CloneWithOverrides creates a derived HTTPClient inheriting baseURL and/or token from c
+// whenever the corresponding override argument is empty.
+func (c *HTTPClient) CloneWithOverrides(baseURL, token string, httpClient *http.Client) (*HTTPClient, error) {
+	effBase := strings.TrimSpace(baseURL)
+	effToken := strings.TrimSpace(token)
+	var proxyURL string
+	var logger *logx.Logger
+	var healthPath string
+	var nowFn func() time.Time
+	if c != nil {
+		if effBase == "" {
+			effBase = c.baseURL
+		}
+		if effToken == "" {
+			effToken = c.token
+		}
+		proxyURL = c.proxyURL
+		logger = c.logger
+		healthPath = c.healthPath
+		nowFn = c.nowFn
+		if httpClient == nil {
+			httpClient = c.httpClient
+		}
+	}
+	return NewClientWithOptions(Options{
+		BaseURL:    effBase,
+		Token:      effToken,
+		ProxyURL:   proxyURL,
+		Timeout:    DefaultTimeout,
+		HTTPClient: httpClient,
+		Logger:     logger,
+		HealthPath: healthPath,
+		NowFunc:    nowFn,
+	})
+}
+
 // Health checks MoviePilot connectivity and health endpoint status.
 func (c *HTTPClient) Health(ctx context.Context) (*HealthResult, error) {
 	if !c.Configured() {

@@ -122,6 +122,9 @@ func maskRSSURL(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "magnet:") {
+		return maskMagnetURL(trimmed)
+	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Host == "" {
 		return maskSecret(trimmed)
@@ -174,10 +177,44 @@ func sanitizeGUID(raw string) string {
 		return ""
 	}
 	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "magnet:") {
+		return maskMagnetURL(trimmed)
+	}
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		return maskRSSURL(trimmed)
 	}
 	return logx.RedactInlineSecrets(trimmed)
+}
+
+// maskMagnetURL redacts passkeys/tokens embedded in magnet tracker URLs (tr=, ws=, as=, xs=)
+// or sensitive magnet query parameters while preserving xt/dn metadata.
+func maskMagnetURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "magnet") {
+		return logx.RedactInlineSecrets(trimmed)
+	}
+	q := u.Query()
+	for k, vals := range q {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		switch lk {
+		case "tr", "ws", "as", "xs":
+			maskedVals := make([]string, len(vals))
+			for i, v := range vals {
+				maskedVals[i] = maskRSSURL(v)
+			}
+			q[k] = maskedVals
+		default:
+			if _, sensitive := sensitiveQueryKeys[lk]; sensitive || strings.Contains(lk, "pass") || strings.Contains(lk, "token") || strings.Contains(lk, "key") || strings.Contains(lk, "secret") {
+				q.Set(k, "****")
+			}
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func isPlaceholderSecret(incoming, existingPlain string) bool {

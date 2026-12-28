@@ -204,10 +204,13 @@ func selectQBClient(clients []DownloadClientInfo, requestedID *int64, defaultID 
 	if requestedID != nil && *requestedID > 0 {
 		for i := range qbClients {
 			if qbClients[i].ID == *requestedID {
+				if !qbClients[i].Enabled {
+					return nil, fmt.Errorf("指定的 qBittorrent 下载器 %q (#%d) 已禁用，请先启用后再推送", qbClients[i].Name, qbClients[i].ID)
+				}
 				return &qbClients[i], nil
 			}
 		}
-		return nil, fmt.Errorf("指定的 qBittorrent 下载器 #%d 不存在或未启用", *requestedID)
+		return nil, fmt.Errorf("指定的 qBittorrent 下载器 #%d 不存在", *requestedID)
 	}
 	if defaultID != nil && *defaultID > 0 {
 		for i := range qbClients {
@@ -226,5 +229,5 @@ func selectQBClient(clients []DownloadClientInfo, requestedID *int64, defaultID 
 			return &qbClients[i], nil
 		}
 	}
-	return &qbClients[0], nil
+	return nil, fmt.Errorf("所有已配置的 qBittorrent 下载器均已禁用，请先启用至少一个 qBittorrent 客户端")
 }

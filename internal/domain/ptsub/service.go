@@ -33,19 +33,21 @@ type Service struct {
 	nowFn          func() time.Time
 
 	rssRunning atomic.Bool
+	dispatchMu sync.Mutex
 	schedMu    sync.Mutex
 	schedCancel context.CancelFunc
 	schedDone  chan struct{}
 
-	// Bounded in-memory cache mapping (siteID:guid) -> raw download URL
+	// Bounded in-memory cache mapping (siteID:guid) -> raw download/magnet URLs
 	// so API search responses never leak passkeys while manual push still works.
 	dlCacheMu sync.Mutex
-	dlCache   map[string]cachedDLURL
+	dlCache   map[string]cachedCandidateURLs
 }
 
-type cachedDLURL struct {
-	url       string
-	expiresAt time.Time
+type cachedCandidateURLs struct {
+	downloadURL string
+	magnetURL   string
+	expiresAt   time.Time
 }
 
 // Option configures a ptsub Service.
@@ -108,7 +110,7 @@ func WithNowFunc(fn func() time.Time) Option {
 func NewService(opts ...Option) *Service {
 	svc := &Service{
 		nowFn:   func() time.Time { return time.Now().UTC() },
-		dlCache: make(map[string]cachedDLURL),
+		dlCache: make(map[string]cachedCandidateURLs),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -743,9 +745,9 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 			if req.FreeOnly && !cand.IsFree && !cand.Is2xFree {
 				continue
 			}
-			// Cache raw download URL server-side before redacting for API response.
-			if cand.DownloadURL != "" {
-				s.cacheDownloadURL(cand.SiteID, cand.GUID, cand.DownloadURL)
+			// Cache raw download/magnet URLs server-side before redacting for API response.
+			if cand.DownloadURL != "" || cand.MagnetURL != "" {
+				s.cacheCandidateURLs(cand.SiteID, cand.GUID, cand.DownloadURL, cand.MagnetURL)
 			}
 			if sub != nil {
 				sid := sub.ID
@@ -844,9 +846,16 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 	}
 
 	guid := sanitizeGUID(req.GUID)
-	infoHash := strings.ToLower(strings.TrimSpace(req.InfoHash))
+	infoHash := CanonicalizeInfoHash(req.InfoHash)
 	if infoHash == "" {
 		infoHash = ExtractInfoHash(req.MagnetURL, req.DownloadURL, req.GUID)
+	}
+
+	// Serialize real (non-dry-run) dispatches before checking duplicates and calling
+	// qBittorrent so overlapping manual pushes and RSS ticks cannot submit duplicate tasks.
+	if !dryRun {
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
 	}
 
 	// Deduplication check before any network call or upload.
@@ -937,10 +946,22 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 		}
 		downloadURL = ""
 	}
-	// Restore unmasked URL from server-side search cache when UI passes a masked URL.
-	if (downloadURL == "" || strings.Contains(downloadURL, "****")) && req.SiteID > 0 && req.GUID != "" {
-		if cached, ok := s.lookupDownloadURL(req.SiteID, req.GUID); ok {
-			downloadURL = cached
+	// Restore unmasked download/magnet URLs from server-side search cache when UI passes masked values.
+	if req.SiteID > 0 && req.GUID != "" {
+		if cached, ok := s.lookupCandidateURLs(req.SiteID, req.GUID); ok {
+			if cached.downloadURL != "" && (downloadURL == "" || hasMaskedSecret(downloadURL) || downloadURL == maskRSSURL(cached.downloadURL)) {
+				if strings.HasPrefix(strings.ToLower(cached.downloadURL), "magnet:") {
+					if magnetURL == "" || hasMaskedSecret(magnetURL) || magnetURL == maskMagnetURL(cached.downloadURL) {
+						magnetURL = cached.downloadURL
+					}
+					downloadURL = ""
+				} else {
+					downloadURL = cached.downloadURL
+				}
+			}
+			if cached.magnetURL != "" && (magnetURL == "" || hasMaskedSecret(magnetURL) || magnetURL == maskMagnetURL(cached.magnetURL)) {
+				magnetURL = cached.magnetURL
+			}
 		}
 	}
 	// For M-Team v2 search results (torrent_id only), obtain one-time download URL via genDlToken.
@@ -1185,10 +1206,17 @@ func (s *Service) tickRSSScheduler(ctx context.Context, now time.Time, lastRunAt
 	}
 }
 
-// ---------------- Server-Side Download URL Cache ----------------
+// ---------------- Server-Side Candidate URL Cache ----------------
 
-func (s *Service) cacheDownloadURL(siteID int64, guid, rawURL string) {
-	if siteID <= 0 || guid == "" || rawURL == "" {
+func hasMaskedSecret(raw string) bool {
+	lower := strings.ToLower(raw)
+	return strings.Contains(lower, "****") ||
+		strings.Contains(lower, "%2a%2a%2a%2a") ||
+		strings.Contains(lower, "%252a%252a%252a%252a")
+}
+
+func (s *Service) cacheCandidateURLs(siteID int64, guid, downloadURL, magnetURL string) {
+	if siteID <= 0 || guid == "" || (downloadURL == "" && magnetURL == "") {
 		return
 	}
 	key := fmt.Sprintf("%d:%s", siteID, sanitizeGUID(guid))
@@ -1202,26 +1230,27 @@ func (s *Service) cacheDownloadURL(siteID int64, guid, rawURL string) {
 			}
 		}
 		if len(s.dlCache) > 512 {
-			s.dlCache = make(map[string]cachedDLURL)
+			s.dlCache = make(map[string]cachedCandidateURLs)
 		}
 	}
-	s.dlCache[key] = cachedDLURL{
-		url:       rawURL,
-		expiresAt: now.Add(30 * time.Minute),
+	s.dlCache[key] = cachedCandidateURLs{
+		downloadURL: downloadURL,
+		magnetURL:   magnetURL,
+		expiresAt:   now.Add(30 * time.Minute),
 	}
 }
 
-func (s *Service) lookupDownloadURL(siteID int64, guid string) (string, bool) {
+func (s *Service) lookupCandidateURLs(siteID int64, guid string) (cachedCandidateURLs, bool) {
 	key := fmt.Sprintf("%d:%s", siteID, sanitizeGUID(guid))
 	s.dlCacheMu.Lock()
 	defer s.dlCacheMu.Unlock()
 	entry, ok := s.dlCache[key]
 	if !ok {
-		return "", false
+		return cachedCandidateURLs{}, false
 	}
 	if s.nowFn().After(entry.expiresAt) {
 		delete(s.dlCache, key)
-		return "", false
+		return cachedCandidateURLs{}, false
 	}
-	return entry.url, true
+	return entry, true
 }

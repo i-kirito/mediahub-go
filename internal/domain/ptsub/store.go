@@ -584,7 +584,7 @@ func (st *Store) IsDuplicatePush(ctx context.Context, subID *int64, infoHash, gu
 	if err := st.ensureSchemaIfNeeded(ctx); err != nil {
 		return false, "", err
 	}
-	ih := strings.ToLower(strings.TrimSpace(infoHash))
+	ih := CanonicalizeInfoHash(infoHash)
 	if ih != "" {
 		var id int64
 		err := st.reader.QueryRowContext(ctx, `
@@ -636,7 +636,7 @@ func (st *Store) RecordDispatch(ctx context.Context, item DispatchHistoryItem) (
 		return item, err
 	}
 	item.TorrentGUID = sanitizeGUID(item.TorrentGUID)
-	item.InfoHash = strings.ToLower(strings.TrimSpace(item.InfoHash))
+	item.InfoHash = CanonicalizeInfoHash(item.InfoHash)
 	if item.CreatedAt == "" {
 		item.CreatedAt = st.nowText()
 	}

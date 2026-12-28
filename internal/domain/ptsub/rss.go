@@ -3,6 +3,7 @@ package ptsub
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
@@ -173,7 +174,7 @@ func parseRSS2(data []byte, site PTSite) ([]TorrentCandidate, error) {
 				}
 			case "infohash":
 				if val != "" {
-					cand.InfoHash = strings.ToLower(val)
+					cand.InfoHash = CanonicalizeInfoHash(val)
 				}
 			case "magneturl":
 				if strings.HasPrefix(strings.ToLower(val), "magnet:") && cand.MagnetURL == "" {
@@ -326,13 +327,13 @@ func enrichCandidateMetadata(cand *TorrentCandidate, extraTexts ...string) {
 
 // ComputeRSSItemKey computes a stable, credential-free deduplication key for pt_rss_seen.
 func ComputeRSSItemKey(c TorrentCandidate) string {
-	if ih := strings.ToLower(strings.TrimSpace(c.InfoHash)); ih != "" {
+	if ih := CanonicalizeInfoHash(c.InfoHash); ih != "" {
 		return "btih:" + ih
 	}
 	if g := sanitizeGUID(c.GUID); g != "" {
 		return "guid:" + g
 	}
-	raw := c.MagnetURL
+	raw := maskMagnetURL(c.MagnetURL)
 	if raw == "" {
 		raw = maskRSSURL(c.DownloadURL)
 	}
@@ -343,14 +344,30 @@ func ComputeRSSItemKey(c TorrentCandidate) string {
 	return "urlsha:" + hex.EncodeToString(sum[:16])
 }
 
-// ExtractInfoHash extracts a BitTorrent info_hash (40 hex or 32 base32 chars) from magnet/URL strings.
+// CanonicalizeInfoHash normalizes a BitTorrent v1 info_hash to 40-char lowercase hex,
+// decoding 32-char base32 BTIH encodings when present.
+func CanonicalizeInfoHash(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	if len(s) == 32 {
+		if decoded, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(s)); err == nil && len(decoded) == 20 {
+			return hex.EncodeToString(decoded)
+		}
+	}
+	return s
+}
+
+// ExtractInfoHash extracts a BitTorrent info_hash (40 hex or 32 base32 chars) from magnet/URL strings
+// and always returns the canonical 40-char lowercase hex representation.
 func ExtractInfoHash(texts ...string) string {
 	for _, t := range texts {
 		if m := btihHexRe.FindStringSubmatch(t); len(m) == 2 {
-			return strings.ToLower(m[1])
+			return CanonicalizeInfoHash(m[1])
 		}
 		if m := btihBase32Re.FindStringSubmatch(t); len(m) == 2 {
-			return strings.ToLower(m[1])
+			return CanonicalizeInfoHash(m[1])
 		}
 	}
 	return ""

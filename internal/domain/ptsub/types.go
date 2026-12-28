@@ -350,11 +350,18 @@ type TorrentCandidate struct {
 	RejectReason             string   `json:"reject_reason,omitempty"`
 }
 
-// SanitizedForAPI returns a copy with any embedded passkey/token stripped from DownloadURL/GUID.
+// SanitizedForAPI returns a copy with any embedded passkey/token stripped from DownloadURL, MagnetURL, and GUID.
 func (c TorrentCandidate) SanitizedForAPI() TorrentCandidate {
 	out := c
-	if out.DownloadURL != "" && !strings.HasPrefix(strings.ToLower(out.DownloadURL), "magnet:") {
-		out.DownloadURL = maskRSSURL(out.DownloadURL)
+	if out.DownloadURL != "" {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(out.DownloadURL)), "magnet:") {
+			out.DownloadURL = maskMagnetURL(out.DownloadURL)
+		} else {
+			out.DownloadURL = maskRSSURL(out.DownloadURL)
+		}
+	}
+	if out.MagnetURL != "" {
+		out.MagnetURL = maskMagnetURL(out.MagnetURL)
 	}
 	if out.GUID != "" {
 		out.GUID = sanitizeGUID(out.GUID)

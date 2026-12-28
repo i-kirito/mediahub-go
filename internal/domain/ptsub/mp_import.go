@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -248,17 +250,38 @@ func (s *Service) SyncMPSnapshot(ctx context.Context, req MPSnapshotSyncRequest)
 	}
 
 	userdataRaw, udErr := getter.DoReadOnlyGet(ctx, "/api/v1/site/userdata/latest")
-	userdataByDomain := make(map[string]rawMPSiteUserData)
-	userdataByID := make(map[int64]rawMPSiteUserData)
-	if udErr == nil && len(bytes.TrimSpace(userdataRaw)) > 0 {
-		if udList, dErr := decodeMPUserDataPayload(userdataRaw); dErr == nil {
-			for _, ud := range udList {
-				if d := NormalizeDomain(ud.Domain); d != "" {
-					userdataByDomain[d] = ud
-				}
-				if ud.SiteID > 0 {
-					userdataByID[int64(ud.SiteID)] = ud
-				}
+	if udErr != nil {
+		return nil, redactError(fmt.Errorf("拉取 MoviePilot 站点统计快照失败（已保留上次成功快照）: %w", udErr), tempToken)
+	}
+	if len(bytes.TrimSpace(userdataRaw)) == 0 {
+		return nil, fmt.Errorf("MoviePilot 站点统计接口返回空数据（已保留上次成功快照）")
+	}
+	udList, dErr := decodeMPUserDataPayload(userdataRaw)
+	if dErr != nil {
+		return nil, redactError(fmt.Errorf("解析 MoviePilot 站点统计快照失败（已保留上次成功快照）: %w", dErr), tempToken)
+	}
+
+	userdataByDomain := make(map[string]rawMPSiteUserData, len(udList))
+	userdataByID := make(map[int64]rawMPSiteUserData, len(udList))
+	for _, ud := range udList {
+		if d := NormalizeDomain(ud.Domain); d != "" {
+			userdataByDomain[d] = ud
+		}
+		if ud.SiteID > 0 {
+			userdataByID[int64(ud.SiteID)] = ud
+		}
+	}
+
+	// Load existing snapshots so any site missing from the latest userdata list preserves its prior good metrics.
+	prevByID := make(map[int64]PTSiteSnapshot)
+	prevByDomain := make(map[string]PTSiteSnapshot)
+	if existingSnaps, lErr := s.store.ListSiteSnapshots(ctx); lErr == nil {
+		for _, prev := range existingSnaps {
+			if prev.MPSiteID > 0 {
+				prevByID[prev.MPSiteID] = prev
+			}
+			if prev.Domain != "" {
+				prevByDomain[prev.Domain] = prev
 			}
 		}
 	}
@@ -306,8 +329,31 @@ func (s *Service) SyncMPSnapshot(ctx context.Context, req MPSnapshotSyncRequest)
 			sn.UpdatedAtRemote = strings.TrimSpace(strings.TrimSpace(ud.UpdatedDay) + " " + strings.TrimSpace(ud.UpdatedTime))
 			sn.Error = strings.TrimSpace(ud.ErrMsg)
 			sn.HasData = sn.Username != "" || sn.UploadBytes > 0 || sn.DownloadBytes > 0 || sn.Seeding > 0 || sn.Bonus > 0
-		} else if udErr != nil {
-			sn.Error = redactSecretsText(udErr.Error(), tempToken)
+		} else {
+			prev, hasPrev := prevByID[mpID]
+			if !hasPrev && domain != "" {
+				prev, hasPrev = prevByDomain[domain]
+			}
+			if hasPrev && prev.HasData {
+				sn.Username = prev.Username
+				sn.UserLevel = prev.UserLevel
+				sn.UploadBytes = prev.UploadBytes
+				sn.DownloadBytes = prev.DownloadBytes
+				sn.Ratio = prev.Ratio
+				sn.RatioInfinite = prev.RatioInfinite
+				sn.Bonus = prev.Bonus
+				sn.Seeding = prev.Seeding
+				sn.SeedingSizeBytes = prev.SeedingSizeBytes
+				sn.Leeching = prev.Leeching
+				sn.MessageUnread = prev.MessageUnread
+				sn.JoinAt = prev.JoinAt
+				sn.UpdatedAtRemote = prev.UpdatedAtRemote
+				sn.HasData = prev.HasData
+				sn.Error = prev.Error
+				if prev.SyncedAt != "" {
+					sn.SyncedAt = prev.SyncedAt
+				}
+			}
 		}
 		snaps = append(snaps, sn)
 	}
@@ -336,34 +382,119 @@ func (s *Service) ListMPSnapshots(ctx context.Context) (*MPSnapshotResponse, err
 	}, nil
 }
 
+var awsIPv6MetadataAddr = netip.MustParseAddr("fd00:ec2::254")
+
+// validateTemporaryMPBaseURL validates a user-supplied temporary MoviePilot URL:
+// only http/https schemes with non-empty host, no userinfo/query/fragment,
+// and blocks link-local / cloud metadata IPs (169.254.0.0/16, fe80::/10, fd00:ec2::254).
+func validateTemporaryMPBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("%w: MoviePilot 地址格式无效", ErrInvalidArgument)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("%w: MoviePilot 地址仅支持 http 或 https 协议", ErrInvalidArgument)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("%w: MoviePilot 地址缺少有效主机名", ErrInvalidArgument)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("%w: MoviePilot 地址禁止包含用户名/密码凭据", ErrInvalidArgument)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("%w: MoviePilot 地址禁止包含查询参数或锚点", ErrInvalidArgument)
+	}
+	lowerHost := strings.ToLower(strings.TrimSuffix(host, "."))
+	if lowerHost == "metadata.google.internal" || lowerHost == "metadata.goog" {
+		return "", fmt.Errorf("%w: MoviePilot 地址禁止指向云元数据服务", ErrInvalidArgument)
+	}
+	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+		unmapped := addr.Unmap()
+		if unmapped.IsLinkLocalUnicast() || unmapped.IsLinkLocalMulticast() || unmapped.IsUnspecified() || unmapped == awsIPv6MetadataAddr {
+			return "", fmt.Errorf("%w: MoviePilot 地址禁止指向链路本地或云元数据地址", ErrInvalidArgument)
+		}
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func noRedirectMPHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	var hc http.Client
+	if base != nil {
+		hc = *base
+	} else {
+		hc = http.Client{Timeout: timeout}
+	}
+	if hc.Timeout <= 0 {
+		hc.Timeout = timeout
+	}
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &hc
+}
+
 func (s *Service) resolveMPGetter(baseURL, token string) (mpReadOnlyGetter, string, error) {
 	b := strings.TrimSpace(baseURL)
 	t := strings.TrimSpace(token)
-	if b != "" || t != "" {
-		if b == "" || t == "" {
-			return nil, t, fmt.Errorf("%w: 使用临时 MoviePilot 拉取时必须同时提供 base_url 与 token", ErrInvalidArgument)
+
+	// No temporary overrides: use configured MoviePilot client directly.
+	if b == "" && t == "" {
+		if s.moviepilot != nil && s.moviepilot.Configured() {
+			if g, ok := s.moviepilot.(mpReadOnlyGetter); ok {
+				return g, "", nil
+			}
 		}
-		var hc *http.Client
-		if s.mpHTTPClient != nil {
-			hc = s.mpHTTPClient
+		return nil, "", fmt.Errorf("%w: 未配置 MoviePilot，请传入临时 base_url + token 或使用离线 JSON 导入", ErrInvalidArgument)
+	}
+
+	// Validate user-supplied temporary base_url before any outbound request.
+	if b != "" {
+		validated, err := validateTemporaryMPBaseURL(b)
+		if err != nil {
+			return nil, t, err
 		}
-		c, err := moviepilot.NewClientWithOptions(moviepilot.Options{
-			BaseURL:    b,
-			Token:      t,
-			Timeout:    15 * time.Second,
-			HTTPClient: hc,
-		})
+		b = validated
+	}
+
+	noRedirClient := noRedirectMPHTTPClient(s.mpHTTPClient, 15*time.Second)
+
+	// Allow base_url and token to independently fall back to the configured MoviePilot client.
+	if cfgClient, ok := s.moviepilot.(*moviepilot.HTTPClient); ok && cfgClient != nil {
+		if b == "" && strings.TrimSpace(cfgClient.BaseURL()) == "" {
+			return nil, t, fmt.Errorf("%w: 未配置系统 MoviePilot 地址，请提供临时 base_url", ErrInvalidArgument)
+		}
+		if t == "" && !cfgClient.HasToken() {
+			return nil, t, fmt.Errorf("%w: 未配置系统 MoviePilot API Token，请提供临时 token", ErrInvalidArgument)
+		}
+		c, err := cfgClient.CloneWithOverrides(b, t, noRedirClient)
 		if err != nil {
 			return nil, t, fmt.Errorf("%w: MoviePilot 连接参数无效: %v", ErrInvalidArgument, redactError(err, t))
 		}
 		return c, t, nil
 	}
-	if s.moviepilot != nil && s.moviepilot.Configured() {
-		if g, ok := s.moviepilot.(mpReadOnlyGetter); ok {
-			return g, "", nil
-		}
+
+	if b == "" && s.moviepilot != nil {
+		b = strings.TrimSpace(s.moviepilot.BaseURL())
 	}
-	return nil, "", fmt.Errorf("%w: 未配置 MoviePilot，请传入临时 base_url + token 或使用离线 JSON 导入", ErrInvalidArgument)
+	if b == "" || t == "" {
+		return nil, t, fmt.Errorf("%w: 缺少 MoviePilot 地址或 API Token，请补全临时参数或先配置系统 MoviePilot", ErrInvalidArgument)
+	}
+	c, err := moviepilot.NewClientWithOptions(moviepilot.Options{
+		BaseURL:    b,
+		Token:      t,
+		Timeout:    15 * time.Second,
+		HTTPClient: noRedirClient,
+	})
+	if err != nil {
+		return nil, t, fmt.Errorf("%w: MoviePilot 连接参数无效: %v", ErrInvalidArgument, redactError(err, t))
+	}
+	return c, t, nil
 }
 
 func parseMPSitesJSON(rawJSON string, sitesArr, itemsArr []json.RawMessage) ([]rawMPSite, error) {

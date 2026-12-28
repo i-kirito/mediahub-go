@@ -3,20 +3,26 @@ package ptsub
 import (
 	"bytes"
 	"context"
+	"encoding/base32"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"mediahub-go/internal/domain/subscription"
+	"mediahub-go/internal/gateway/moviepilot"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/migrations"
 )
@@ -880,5 +886,529 @@ func TestSubscriptionMatchingRulesAndQBPushPipeline(t *testing.T) {
 	}
 	if libDry.SkippedLibrary != 1 {
 		t.Fatalf("expected skipped_in_library=1 for Dune, got %+v", libDry)
+	}
+}
+
+func TestP2_1_MagnetTrackerPasskeyRedactedInSearchAndRestoredOnPush(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	const trackerPasskey = "SECRET_TRACKER_PASSKEY_778899"
+	const pathSecret = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+	rawMagnet := "magnet:?xt=urn:btih:1111222233334444555566667777888899990000&dn=Dune.2024.2160p&tr=" +
+		url.QueryEscape("https://tracker.private.example/announce/"+pathSecret+"?passkey="+trackerPasskey)
+
+	ptServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		xmlBody := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Dune.Part.Two.2024.2160p.REMUX.mkv</title>
+    <guid>guid-magnet-tracker-secret</guid>
+    <link>%s</link>
+    <description>沙丘2 64 GB Free</description>
+  </item>
+</channel></rss>`, strings.ReplaceAll(rawMagnet, "&", "&amp;"))
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(xmlBody))
+	}))
+	defer ptServer.Close()
+
+	var pushedMagnet string
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/auth/login" {
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "sid-p2-1", Path: "/"})
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		if r.URL.Path == "/api/v2/torrents/add" {
+			_ = r.ParseForm()
+			pushedMagnet = r.FormValue("urls")
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer qbServer.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithSubscriptionService(subSvc),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{{
+				ID: 1, Name: "115-qB", ClientType: "qbittorrent", BaseURL: qbServer.URL,
+				Username: "admin", Password: "pw", Enabled: true, IsDefault: true,
+			}},
+		}),
+		WithHTTPClient(ptServer.Client()),
+		WithQBHTTPClient(qbServer.Client()),
+	)
+	site, err := svc.CreateSite(ctx, PTSiteUpsertRequest{
+		Name:        "MagnetPT",
+		SiteURL:     ptServer.URL,
+		AdapterType: AdapterRSSGeneric,
+		RSSURL:      ptServer.URL + "/rss.xml",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	// 1. /pt/search HTTP response MUST NOT contain tracker passkey or path token.
+	r := chi.NewRouter()
+	svc.MountRoutes(r)
+	searchBody, _ := json.Marshal(SearchRequest{Keyword: "Dune"})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/subscription-center/pt/search", bytes.NewReader(searchBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /pt/search = %d: %s", rec.Code, rec.Body.String())
+	}
+	respStr := rec.Body.String()
+	for _, secret := range []string{trackerPasskey, pathSecret} {
+		if strings.Contains(respStr, secret) {
+			t.Fatalf("/pt/search leaked magnet tracker credential %q in response: %s", secret, respStr)
+		}
+	}
+
+	var parsed struct {
+		Data SearchResult `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("unmarshal search result: %v", err)
+	}
+	if len(parsed.Data.Candidates) != 1 {
+		t.Fatalf("expected 1 search candidate, got %d", len(parsed.Data.Candidates))
+	}
+	cand := parsed.Data.Candidates[0]
+
+	// 2. Pushing the masked candidate returned to the UI MUST restore the raw tracker URL from server cache.
+	dryFalse := false
+	pushRes, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID:    site.ID,
+		Title:     cand.Title,
+		MagnetURL: cand.MagnetURL,
+		GUID:      cand.GUID,
+		InfoHash:  cand.InfoHash,
+		DryRun:    &dryFalse,
+	})
+	if err != nil {
+		t.Fatalf("PushCandidate: %v", err)
+	}
+	if pushRes.Status != StatusPushed {
+		t.Fatalf("expected status=pushed, got %+v", pushRes)
+	}
+	if pushedMagnet != rawMagnet {
+		t.Fatalf("expected qBittorrent to receive original raw magnet with tracker passkey, got %q want %q", pushedMagnet, rawMagnet)
+	}
+}
+
+func TestP2_2_ConcurrentDuplicateDispatchesSerializedToSingleQBUpload(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	var qbAddCount atomic.Int32
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "sid-p2-2", Path: "/"})
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/torrents/add":
+			// Slight delay to widen the TOCTOU window if serialization were missing.
+			time.Sleep(40 * time.Millisecond)
+			qbAddCount.Add(1)
+			_, _ = w.Write([]byte("Ok."))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer qbServer.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithSubscriptionService(subSvc),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{{
+				ID: 1, Name: "115-qB", ClientType: "qbittorrent", BaseURL: qbServer.URL,
+				Username: "admin", Password: "pw", Enabled: true, IsDefault: true,
+			}},
+		}),
+		WithQBHTTPClient(qbServer.Client()),
+	)
+
+	dryFalse := false
+	req := PushRequest{
+		SiteID:    1,
+		Title:     "Dune.Part.Two.2024.2160p.REMUX.mkv",
+		MagnetURL: "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc",
+		GUID:      "guid-concurrent-dup",
+		DryRun:    &dryFalse,
+	}
+
+	var wg sync.WaitGroup
+	results := make([]*PushResult, 2)
+	errs := make([]error, 2)
+	start := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			results[idx], errs[idx] = svc.PushCandidate(ctx, req)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i := 0; i < 2; i++ {
+		if errs[i] != nil {
+			t.Fatalf("goroutine %d error: %v", i, errs[i])
+		}
+	}
+	if got := qbAddCount.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 qBittorrent add call under concurrency, got %d (results=%+v, %+v)", got, results[0], results[1])
+	}
+	pushed, skipped := 0, 0
+	for _, r := range results {
+		switch r.Status {
+		case StatusPushed:
+			pushed++
+		case StatusSkippedDuplicate:
+			skipped++
+		}
+	}
+	if pushed != 1 || skipped != 1 {
+		t.Fatalf("expected 1 pushed + 1 skipped_duplicate, got pushed=%d skipped=%d", pushed, skipped)
+	}
+}
+
+func TestP2_3_PreserveLastMPSnapshotOnUserdataFailureOrMalformedJSON(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+
+	var udMode atomic.Value
+	udMode.Store("ok")
+	const mpToken = "MP_SNAP_TEST_TOKEN"
+
+	mpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-KEY") != mpToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/site/":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"id": 10, "name": "M-Team", "domain": "m-team.cc", "url": "https://kp.m-team.cc", "is_active": true},
+			})
+		case "/api/v1/site/userdata/latest":
+			switch udMode.Load().(string) {
+			case "ok":
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{
+						"domain": "m-team.cc", "name": "M-Team", "username": "alice", "user_level": "Elite",
+						"upload": int64(2199023255552), "download": int64(107374182400), "ratio": 20.48,
+						"bonus": 123456.0, "seeding": 88, "seeding_size": int64(429496729600),
+					},
+				})
+			case "fail":
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte("upstream timeout"))
+			case "malformed":
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"data": [not valid json`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mpServer.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithMoviePilotHTTPClient(mpServer.Client()),
+	)
+
+	// 1. Initial good sync persists non-zero metrics.
+	snap1, err := svc.SyncMPSnapshot(ctx, MPSnapshotSyncRequest{BaseURL: mpServer.URL, Token: mpToken})
+	if err != nil {
+		t.Fatalf("initial SyncMPSnapshot: %v", err)
+	}
+	if len(snap1.Items) != 1 || snap1.Items[0].UploadBytes != 2199023255552 || snap1.Items[0].Seeding != 88 {
+		t.Fatalf("unexpected initial snapshot: %+v", snap1.Items)
+	}
+
+	// 2. HTTP 502 on userdata/latest MUST fail sync and preserve prior metrics untouched.
+	udMode.Store("fail")
+	if _, err := svc.SyncMPSnapshot(ctx, MPSnapshotSyncRequest{BaseURL: mpServer.URL, Token: mpToken}); err == nil {
+		t.Fatal("expected error when userdata/latest returns 502")
+	}
+	afterFail, err := svc.ListMPSnapshots(ctx)
+	if err != nil {
+		t.Fatalf("ListMPSnapshots after fail: %v", err)
+	}
+	if len(afterFail.Items) != 1 || afterFail.Items[0].UploadBytes != 2199023255552 || afterFail.Items[0].Seeding != 88 || afterFail.Items[0].Username != "alice" {
+		t.Fatalf("prior good snapshot was clobbered on HTTP failure: %+v", afterFail.Items)
+	}
+
+	// 3. Malformed JSON on userdata/latest MUST fail sync and preserve prior metrics untouched.
+	udMode.Store("malformed")
+	if _, err := svc.SyncMPSnapshot(ctx, MPSnapshotSyncRequest{BaseURL: mpServer.URL, Token: mpToken}); err == nil {
+		t.Fatal("expected error when userdata/latest returns malformed JSON")
+	}
+	afterMalformed, err := svc.ListMPSnapshots(ctx)
+	if err != nil {
+		t.Fatalf("ListMPSnapshots after malformed: %v", err)
+	}
+	if len(afterMalformed.Items) != 1 || afterMalformed.Items[0].UploadBytes != 2199023255552 || afterMalformed.Items[0].Bonus != 123456.0 {
+		t.Fatalf("prior good snapshot was clobbered on malformed JSON: %+v", afterMalformed.Items)
+	}
+}
+
+func TestP2_4_CanonicalizeBase32BTIHForDeduplication(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	rawHashBytes := []byte{
+		0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x20,
+		0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0,
+	}
+	hexHash := hex.EncodeToString(rawHashBytes)
+	base32Hash := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(rawHashBytes)
+
+	if got := ExtractInfoHash("magnet:?xt=urn:btih:" + base32Hash); got != hexHash {
+		t.Fatalf("ExtractInfoHash(base32) = %q want canonical hex %q", got, hexHash)
+	}
+
+	var qbUploads atomic.Int32
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/auth/login" {
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "sid-p2-4", Path: "/"})
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		if r.URL.Path == "/api/v2/torrents/add" {
+			qbUploads.Add(1)
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer qbServer.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithSubscriptionService(subSvc),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{{
+				ID: 1, Name: "115-qB", ClientType: "qbittorrent", BaseURL: qbServer.URL,
+				Username: "admin", Password: "pw", Enabled: true, IsDefault: true,
+			}},
+		}),
+		WithQBHTTPClient(qbServer.Client()),
+	)
+
+	dryFalse := false
+	// Push 1: base32 magnet hash.
+	res1, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID:    1,
+		Title:     "Movie.Base32.2024.2160p.mkv",
+		MagnetURL: "magnet:?xt=urn:btih:" + base32Hash,
+		GUID:      "guid-base32",
+		DryRun:    &dryFalse,
+	})
+	if err != nil || res1.Status != StatusPushed || res1.InfoHash != hexHash {
+		t.Fatalf("first push failed or non-canonical hash: res=%+v err=%v", res1, err)
+	}
+
+	// Push 2: same torrent represented as 40-char hex hash with a different GUID MUST dedupe.
+	res2, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID:    1,
+		Title:     "Movie.Hex.2024.2160p.mkv",
+		MagnetURL: "magnet:?xt=urn:btih:" + hexHash,
+		GUID:      "guid-hex-other",
+		DryRun:    &dryFalse,
+	})
+	if err != nil {
+		t.Fatalf("second push err: %v", err)
+	}
+	if res2.Status != StatusSkippedDuplicate || qbUploads.Load() != 1 {
+		t.Fatalf("expected base32 vs hex duplicate to be skipped, got res2=%+v uploads=%d", res2, qbUploads.Load())
+	}
+}
+
+func TestP2_5_RejectAllDisabledQBittorrentClientsWithoutHTTPRequest(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	var httpCalls atomic.Int32
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpCalls.Add(1)
+		_, _ = w.Write([]byte("Ok."))
+	}))
+	defer qbServer.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithSubscriptionService(subSvc),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{
+				{ID: 1, Name: "Disabled-qB-1", ClientType: "qbittorrent", BaseURL: qbServer.URL, Enabled: false, IsDefault: true},
+				{ID: 2, Name: "Disabled-qB-2", ClientType: "qbittorrent", BaseURL: qbServer.URL, Enabled: false, IsDefault: false},
+			},
+		}),
+		WithQBHTTPClient(qbServer.Client()),
+	)
+
+	dryFalse := false
+	res, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID:    1,
+		Title:     "ShouldNotPush.2024.mkv",
+		MagnetURL: "magnet:?xt=urn:btih:dddddddddddddddddddddddddddddddddddddddd",
+		GUID:      "guid-disabled-qb",
+		DryRun:    &dryFalse,
+	})
+	if err != nil {
+		t.Fatalf("unexpected hard error: %v", err)
+	}
+	if res.Status != StatusFailed || !strings.Contains(res.Message, "禁用") {
+		t.Fatalf("expected failed push citing disabled clients, got %+v", res)
+	}
+
+	// Explicit ClientID pointing at a disabled client MUST also be rejected.
+	explicitID := int64(1)
+	res2, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID:    1,
+		ClientID:  &explicitID,
+		Title:     "ShouldNotPushExplicit.2024.mkv",
+		MagnetURL: "magnet:?xt=urn:btih:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+		GUID:      "guid-disabled-qb-explicit",
+		DryRun:    &dryFalse,
+	})
+	if err != nil {
+		t.Fatalf("unexpected hard error explicit: %v", err)
+	}
+	if res2.Status != StatusFailed || !strings.Contains(res2.Message, "禁用") {
+		t.Fatalf("expected failed push for disabled explicit client, got %+v", res2)
+	}
+	if httpCalls.Load() != 0 {
+		t.Fatalf("disabled qBittorrent client MUST receive 0 HTTP calls, got %d", httpCalls.Load())
+	}
+}
+
+func TestP2_6_IndependentMoviePilotFallbackAndTemporaryURLSecurity(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+
+	const cfgToken = "CONFIGURED_MP_SECRET_TOKEN_111"
+	const tempToken = "TEMP_OVERRIDE_MP_TOKEN_222"
+
+	// Configured MP server (used when only temp token is supplied).
+	var cfgServerGotToken string
+	cfgMPServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfgServerGotToken = r.Header.Get("X-API-KEY")
+		if r.URL.Path == "/api/v1/site/" {
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"id": 1, "name": "CfgSite", "domain": "cfgsite.example", "url": "https://cfgsite.example", "is_active": true},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer cfgMPServer.Close()
+
+	// Temporary MP server (used when only temp base_url is supplied, reusing configured token).
+	var tempServerGotToken string
+	tempMPServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tempServerGotToken = r.Header.Get("X-API-KEY")
+		if r.URL.Path == "/api/v1/site/" {
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"id": 2, "name": "TempSite", "domain": "tempsite.example", "url": "https://tempsite.example", "is_active": true},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer tempMPServer.Close()
+
+	// Redirecting server to prove temporary MP requests NEVER follow 302 and leak X-API-KEY.
+	var leakTargetHits atomic.Int32
+	leakTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leakTargetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer leakTarget.Close()
+
+	redirServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, leakTarget.URL+"/steal", http.StatusFound)
+	}))
+	defer redirServer.Close()
+
+	configuredMP, err := moviepilot.NewClientWithOptions(moviepilot.Options{
+		BaseURL:    cfgMPServer.URL,
+		Token:      cfgToken,
+		HTTPClient: cfgMPServer.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithMoviePilotClient(configuredMP),
+		WithMoviePilotHTTPClient(tempMPServer.Client()),
+	)
+
+	// 1. Only temporary base_url provided -> reuses configured token.
+	res1, err := svc.ImportMPSites(ctx, MPImportSitesRequest{
+		Mode:    "api",
+		BaseURL: tempMPServer.URL,
+	})
+	if err != nil {
+		t.Fatalf("temp BaseURL + configured token failed: %v", err)
+	}
+	if res1.Added != 1 || tempServerGotToken != cfgToken {
+		t.Fatalf("expected temp server to receive configured token, got added=%d token=%q", res1.Added, tempServerGotToken)
+	}
+
+	// 2. Only temporary token provided -> reuses configured base_url.
+	res2, err := svc.ImportMPSites(ctx, MPImportSitesRequest{
+		Mode:  "api",
+		Token: tempToken,
+	})
+	if err != nil {
+		t.Fatalf("configured BaseURL + temp token failed: %v", err)
+	}
+	if res2.Added != 1 || cfgServerGotToken != tempToken {
+		t.Fatalf("expected configured server to receive temp token, got added=%d token=%q", res2.Added, cfgServerGotToken)
+	}
+
+	// 3. Invalid / SSRF / metadata temporary URLs MUST be rejected.
+	badURLs := []string{
+		"file:///etc/passwd",
+		"http://user:pass@moviepilot:3000",
+		"http://moviepilot:3000?foo=bar",
+		"http://moviepilot:3000#frag",
+		"http://169.254.169.254/latest/meta-data",
+		"http://[fe80::1]:3000",
+		"http://[fd00:ec2::254]:3000",
+		"http://metadata.google.internal",
+	}
+	for _, bad := range badURLs {
+		if _, err := svc.ImportMPSites(ctx, MPImportSitesRequest{
+			Mode:    "api",
+			BaseURL: bad,
+			Token:   tempToken,
+		}); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for unsafe temporary URL %q, got %v", bad, err)
+		}
+	}
+
+	// 4. 302 redirect MUST NOT be followed so X-API-KEY is never leaked.
+	if _, err := svc.ImportMPSites(ctx, MPImportSitesRequest{
+		Mode:    "api",
+		BaseURL: redirServer.URL,
+		Token:   tempToken,
+	}); err == nil {
+		t.Fatal("expected error on 302 redirect from temporary MP server")
+	}
+	if leakTargetHits.Load() != 0 {
+		t.Fatalf("redirect target MUST receive 0 hits (X-API-KEY leak prevention), got %d", leakTargetHits.Load())
 	}
 }
