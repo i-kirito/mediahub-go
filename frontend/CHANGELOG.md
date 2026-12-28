@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## v2.1.19 (2026-12-28)
+
+> 2.1.19 版本：精简移除系统设置页「天气服务」卡片（PR #60），同时将订阅中心海报墙升级为 6–8 列紧凑排版并完成 TMDB 海报代理全链路加速（PR #60）。
+
+- **精简 · 移除系统设置页「天气服务」卡片（PR #60）** 移除 `/settings` 页面「天气服务」配置卡片及 `settings.js` 中 `toggleQweatherHost`、回显逻辑与 `weather_*` 保存字段，防止无对应 DOM 时触发前端报错（保留后端兼容接口以维持既有契约测试）。
+- **优化 · 订阅中心紧凑海报墙与 TMDB 海报代理全链路加速（PR #60）** 海报墙 `@container` 断点加密为桌面 6–8 列紧凑卡片（移动端 2 列、`pageSize=24` 整除列数不留空位、操作按钮单行不换行）；前端海报墙切换为 `size=w185`（体积缩减约 3 倍），前 6 张首屏 `loading="eager" fetchpriority="high"`，其余 `loading="lazy"` + `content-visibility: auto` 平滑淡入。后端 `proxy_pwa.go` 新增高并发连接池（`MaxIdleConnsPerHost=24`）、`512` 条内存缓存、`7` 天原子落盘持久化磁盘缓存（`X-Proxy-Cache: DISK`）、`single-flight` 并发去重、`10` 分钟 `404` 负缓存与 `private, max-age=604800, immutable` 浏览器缓存。
+
 ## v2.1.18 (2026-12-28)
 
 > 2.1.18 版本：修复 FBZ 原生用户头像代理识别与观影榜跳转详情页 15s N+1 卡死（PR #57），同时升级订阅中心 Apple Bento 海报墙双视图并全面移除 Dry-Run 限制进入实测可用态（PR #58）。
