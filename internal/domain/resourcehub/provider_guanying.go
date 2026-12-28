@@ -31,6 +31,10 @@ const (
 	guanyingMagnetDetailConcurrency = 5
 	guanyingMagnetDetailLimit       = 16
 	guanyingDefaultPoWFloor         = 800 * time.Millisecond
+	guanyingMaxPoWHexLen            = 2048
+	guanyingMaxPoWIter              = 2_000_000
+	guanyingJSObjMaxDepth           = 128
+	guanyingJSObjMaxAttempts        = 16
 )
 
 var guanyingMagnetRe = regexp.MustCompile(`magnet:\?xt=urn:[A-Za-z0-9]+:[A-Za-z0-9]{32,64}[^\s"'<>]*`)
@@ -95,10 +99,18 @@ func (p *guanyingProvider) mirrorList(cfg ProviderConfig) ([]*url.URL, error) {
 // SolveGuanyingPoW computes y = x^(2^t) mod N via iterative squaring using math/big,
 // returning a lowercase hex string.
 func SolveGuanyingPoW(nHex, xHex string, t int) (string, error) {
+	return SolveGuanyingPoWContext(context.Background(), nHex, xHex, t)
+}
+
+// SolveGuanyingPoWContext computes y = x^(2^t) mod N with strict DoS bounds and context cancellation checks.
+func SolveGuanyingPoWContext(ctx context.Context, nHex, xHex string, t int) (string, error) {
 	nHex = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(nHex), "0x"), "0X")
 	xHex = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(xHex), "0x"), "0X")
 	if nHex == "" || xHex == "" {
 		return "", fmt.Errorf("%w: PoW 参数 N/x 不能为空", ErrInvalidArgument)
+	}
+	if len(nHex) > guanyingMaxPoWHexLen || len(xHex) > guanyingMaxPoWHexLen {
+		return "", fmt.Errorf("%w: PoW 参数长度超过安全上限 (%d)", ErrInvalidArgument, guanyingMaxPoWHexLen)
 	}
 	n, ok := new(big.Int).SetString(nHex, 16)
 	if !ok || n.Sign() <= 0 {
@@ -111,11 +123,16 @@ func SolveGuanyingPoW(nHex, xHex string, t int) (string, error) {
 	if t < 0 {
 		t = 0
 	}
-	if t > 10_000_000 {
-		return "", fmt.Errorf("%w: PoW 迭代次数超出安全上限", ErrInvalidArgument)
+	if t > guanyingMaxPoWIter {
+		return "", fmt.Errorf("%w: PoW 迭代次数超出安全上限 (%d)", ErrInvalidArgument, guanyingMaxPoWIter)
 	}
 	y.Mod(y, n)
 	for i := 0; i < t; i++ {
+		if i&1023 == 0 && ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
 		y.Mul(y, y)
 		y.Mod(y, n)
 	}
@@ -124,19 +141,33 @@ func SolveGuanyingPoW(nHex, xHex string, t int) (string, error) {
 
 // ExtractJSObject scans a JS assignment like `_obj.search = {...}` using bracket-depth
 // matching (handling single/double/template strings and backslash escapes) without a JS engine.
+// Enforces a max nesting depth and bounded byte-scan budget to prevent O(N^2) CPU DoS.
 func ExtractJSObject(body, varName string) (string, bool) {
+	if body == "" || varName == "" {
+		return "", false
+	}
+	scanBudget := 2 * len(body)
+	if scanBudget < 1024 {
+		scanBudget = 1024
+	}
+	scanned := 0
+	attempts := 0
+
 	idx := strings.Index(body, varName)
-	for idx >= 0 {
+	for idx >= 0 && attempts < guanyingJSObjMaxAttempts && scanned < scanBudget {
+		attempts++
 		rest := body[idx+len(varName):]
-		// Skip whitespace
 		pos := 0
 		for pos < len(rest) && (rest[pos] == ' ' || rest[pos] == '\t' || rest[pos] == '\r' || rest[pos] == '\n') {
 			pos++
+			scanned++
 		}
 		if pos < len(rest) && rest[pos] == '=' {
 			pos++
+			scanned++
 			for pos < len(rest) && (rest[pos] == ' ' || rest[pos] == '\t' || rest[pos] == '\r' || rest[pos] == '\n') {
 				pos++
+				scanned++
 			}
 			if pos < len(rest) && (rest[pos] == '{' || rest[pos] == '[') {
 				openCh := rest[pos]
@@ -147,7 +178,12 @@ func ExtractJSObject(body, varName string) (string, bool) {
 				depth := 0
 				inStr := byte(0)
 				escaped := false
+				aborted := false
 				for i := pos; i < len(rest); i++ {
+					scanned++
+					if scanned > scanBudget {
+						return "", false
+					}
 					ch := rest[i]
 					if inStr != 0 {
 						if escaped {
@@ -169,12 +205,19 @@ func ExtractJSObject(body, varName string) (string, bool) {
 					}
 					if ch == openCh {
 						depth++
+						if depth > guanyingJSObjMaxDepth {
+							aborted = true
+							break
+						}
 					} else if ch == closeCh {
 						depth--
 						if depth == 0 {
 							return rest[pos : i+1], true
 						}
 					}
+				}
+				if aborted {
+					return "", false
 				}
 			}
 		}
@@ -234,7 +277,7 @@ func (p *guanyingProvider) solvePoW(ctx context.Context, client *http.Client, ba
 	if err := json.Unmarshal(raw, &challenge); err != nil {
 		return fmt.Errorf("解析观影 PoW 挑战失败: %w", err)
 	}
-	yHex, err := SolveGuanyingPoW(challenge.N, challenge.X, challenge.T)
+	yHex, err := SolveGuanyingPoWContext(ctx, challenge.N, challenge.X, challenge.T)
 	if err != nil {
 		return err
 	}

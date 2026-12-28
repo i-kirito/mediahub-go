@@ -602,14 +602,21 @@ func (p *framehdrProvider) Unlock(ctx context.Context, cfg ProviderConfig, req U
 	if linkID == "" {
 		return nil, fmt.Errorf("%w: 帧影解锁缺少 link_id", ErrInvalidArgument)
 	}
+	expectedCost := req.ExpectedCost
+	if expectedCost <= 0 && req.Meta != nil {
+		expectedCost = toIntAny(req.Meta["points"])
+		if expectedCost <= 0 {
+			expectedCost = toIntAny(req.Meta["cost"])
+		}
+	}
 	maxCredit := effectiveMaxCredit(cfg, req)
-	if maxCredit > 0 && req.ExpectedCost > maxCredit {
+	if expectedCost > 0 && expectedCost > maxCredit {
 		return &UnlockResult{
 			Provider: p.Key(),
 			OK:       false,
 			Status:   "credit_exceeded",
-			Cost:     req.ExpectedCost,
-			Message:  fmt.Sprintf("%s（需要 %d 积分 > 上限 %d）", ErrCreditLimitExceeded.Error(), req.ExpectedCost, maxCredit),
+			Cost:     expectedCost,
+			Message:  fmt.Sprintf("%s（需要 %d 积分 > 上限 %d）", ErrCreditLimitExceeded.Error(), expectedCost, maxCredit),
 		}, ErrCreditLimitExceeded
 	}
 
@@ -715,7 +722,7 @@ func (p *framehdrProvider) Unlock(ctx context.Context, cfg ProviderConfig, req U
 		URL:      fullURL,
 		ShareURL: fullURL,
 		Passcode: pw,
-		Cost:     req.ExpectedCost,
+		Cost:     expectedCost,
 		Message:  firstNonEmpty(stringifyAny(parsed["message"]), "解锁成功"),
 	}, nil
 }

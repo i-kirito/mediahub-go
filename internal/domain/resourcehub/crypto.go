@@ -140,6 +140,17 @@ func redactSecretsText(msg string, secrets ...string) string {
 		if escaped := url.QueryEscape(s); escaped != "" && escaped != s {
 			out = strings.ReplaceAll(out, escaped, logx.RedactedValue)
 		}
+		if u, err := url.Parse(s); err == nil && u.User != nil {
+			if userInfo := u.User.String(); userInfo != "" {
+				out = strings.ReplaceAll(out, userInfo, logx.RedactedValue)
+			}
+			if pw, hasPW := u.User.Password(); hasPW && pw != "" {
+				out = strings.ReplaceAll(out, pw, logx.RedactedValue)
+				if escPW := url.QueryEscape(pw); escPW != "" && escPW != pw {
+					out = strings.ReplaceAll(out, escPW, logx.RedactedValue)
+				}
+			}
+		}
 		if strings.Contains(s, "=") {
 			for _, part := range strings.Split(s, ";") {
 				if idx := strings.IndexByte(part, '='); idx > 0 {

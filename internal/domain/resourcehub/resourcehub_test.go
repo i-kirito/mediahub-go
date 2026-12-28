@@ -1059,3 +1059,414 @@ func TestHTTPHandlersEndToEnd(t *testing.T) {
 		t.Fatalf("GET snapshots = %d: %s", rec3.Code, rec3.Body.String())
 	}
 }
+
+// ==================== PR #40 Blind Audit Regression Tests (4 P1 + 4 P2) ====================
+
+func TestP1_1_RedirectScrubsAppIDAndHTTPSDowngradeAndPortChange(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Cross-host redirect MUST scrub x-app-id in addition to all other sensitive headers
+	var captured http.Header
+	destSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captured = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer destSrv.Close()
+
+	origSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destSrv.URL+"/land", http.StatusFound)
+	}))
+	defer origSrv.Close()
+
+	origURL, _ := url.Parse(origSrv.URL)
+	hc, err := buildSafeHTTPClient(httpClientOptions{
+		Timeout:      5 * time.Second,
+		AllowedURLs:  []*url.URL{origURL},
+		AllowPrivate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, origSrv.URL+"/go", nil)
+	for _, h := range sensitiveRedirectHeaders {
+		req.Header.Set(h, "secret-"+h)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatalf("cross-port/host redirect failed: %v", err)
+	}
+	resp.Body.Close()
+
+	if captured.Get("x-app-id") != "" {
+		t.Fatalf("x-app-id leaked across redirect: %q", captured.Get("x-app-id"))
+	}
+	for _, h := range sensitiveRedirectHeaders {
+		if got := captured.Get(h); got != "" {
+			t.Fatalf("sensitive header %q leaked across redirect: %q", h, got)
+		}
+	}
+
+	// 2. HTTPS -> HTTP downgrade on the EXACT SAME hostname MUST strip all credential headers
+	var downgradeCaptured http.Header
+	httpDest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downgradeCaptured = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer httpDest.Close()
+
+	httpsOrig := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpDest.URL+"/downgraded", http.StatusFound)
+	}))
+	defer httpsOrig.Close()
+
+	httpsOrigURL, _ := url.Parse(httpsOrig.URL)
+	hcTLS, err := buildSafeHTTPClient(httpClientOptions{
+		Timeout:        5 * time.Second,
+		AllowedURLs:    []*url.URL{httpsOrigURL},
+		AllowPrivate:   true,
+		BaseHTTPClient: httpsOrig.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Also directly invoke CheckRedirect with same host/default-port HTTPS -> HTTP downgrade
+	viaReq, _ := http.NewRequest(http.MethodGet, "https://example.com/start", nil)
+	downReq, _ := http.NewRequest(http.MethodGet, "http://example.com/down", nil)
+	for _, h := range sensitiveRedirectHeaders {
+		downReq.Header.Set(h, "secret-"+h)
+	}
+	if err := hcTLS.CheckRedirect(downReq, []*http.Request{viaReq}); err != nil {
+		t.Fatalf("CheckRedirect returned unexpected error: %v", err)
+	}
+	for _, h := range sensitiveRedirectHeaders {
+		if got := downReq.Header.Get(h); got != "" {
+			t.Fatalf("HTTPS->HTTP downgrade leaked header %q: %q", h, got)
+		}
+	}
+
+	// End-to-end TLS -> HTTP redirect on 127.0.0.1 (different scheme & port)
+	req2, _ := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrig.URL+"/tls", nil)
+	for _, h := range sensitiveRedirectHeaders {
+		req2.Header.Set(h, "secret-"+h)
+	}
+	resp2, err := hcTLS.Do(req2)
+	if err != nil {
+		t.Fatalf("TLS->HTTP redirect failed: %v", err)
+	}
+	resp2.Body.Close()
+	for _, h := range sensitiveRedirectHeaders {
+		if got := downgradeCaptured.Get(h); got != "" {
+			t.Fatalf("TLS->HTTP redirect leaked header %q: %q", h, got)
+		}
+	}
+}
+
+func TestP1_2_MaxCreditZeroDefaultMetaFallbackAndCeilingGuard(t *testing.T) {
+	ctx := context.Background()
+	var upstreamHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"success":true,"code":1}`))
+	}))
+	defer srv.Close()
+
+	// Helper unit checks for effectiveMaxCredit
+	if got := effectiveMaxCredit(ProviderConfig{MaxCredit: 0}, UnlockRequest{MaxCredit: 100}); got != 0 {
+		t.Fatalf("cfg.MaxCredit=0 must never be raised by req.MaxCredit, got %d", got)
+	}
+	if got := effectiveMaxCredit(ProviderConfig{MaxCredit: 10}, UnlockRequest{MaxCredit: 50}); got != 10 {
+		t.Fatalf("req.MaxCredit must not exceed cfg.MaxCredit=10, got %d", got)
+	}
+	if got := effectiveMaxCredit(ProviderConfig{MaxCredit: 20}, UnlockRequest{MaxCredit: 5}); got != 5 {
+		t.Fatalf("req.MaxCredit=5 should lower cfg.MaxCredit=20 to 5, got %d", got)
+	}
+
+	svc, _, _ := newTestEnv(t, []byte("mc-key"))
+	en := true
+	base := srv.URL + "/"
+	// Leave MaxCredit at default 0 for framehdr, gimy, and quanyibao
+	for _, key := range []string{"framehdr", "gimy", "quanyibao"} {
+		_, err := svc.UpdateProvider(ctx, key, ProviderConfigUpdateRequest{
+			Enabled: &en,
+			BaseURL: &base,
+			Cookie:  "sid=ok",
+		})
+		if err != nil {
+			t.Fatalf("update %s: %v", key, err)
+		}
+	}
+
+	// 1. FrameHDR: default max_credit=0 blocks paid unlock via ExpectedCost, via Meta["points"], and ignores req.MaxCredit=999
+	for _, req := range []UnlockRequest{
+		{LinkID: "1", ExpectedCost: 5},
+		{LinkID: "1", Meta: map[string]any{"points": 8}},
+		{LinkID: "1", ExpectedCost: 5, MaxCredit: 999},
+	} {
+		res, err := svc.UnlockCandidate(ctx, "framehdr", req)
+		if !errors.Is(err, ErrCreditLimitExceeded) || res.Status != "credit_exceeded" {
+			t.Fatalf("framehdr expected ErrCreditLimitExceeded for %+v, got res=%+v err=%v", req, res, err)
+		}
+	}
+
+	// 2. Gimy: default max_credit=0 blocks paid unlock via ExpectedCost, via Meta["points"], and ignores req.MaxCredit=999
+	for _, req := range []UnlockRequest{
+		{LinkID: "1", ExpectedCost: 5},
+		{LinkID: "1", Meta: map[string]any{"points": 6}},
+		{LinkID: "1", ExpectedCost: 5, MaxCredit: 999},
+	} {
+		res, err := svc.UnlockCandidate(ctx, "gimy", req)
+		if !errors.Is(err, ErrCreditLimitExceeded) || res.Status != "credit_exceeded" {
+			t.Fatalf("gimy expected ErrCreditLimitExceeded for %+v, got res=%+v err=%v", req, res, err)
+		}
+	}
+
+	// 3. Quanyibao: default max_credit=0 blocks paid unlock even when req.MaxCredit=999
+	resQ, errQ := svc.UnlockCandidate(ctx, "quanyibao", UnlockRequest{PostID: "555", ExpectedCost: 10, MaxCredit: 999})
+	if !errors.Is(errQ, ErrCreditLimitExceeded) || resQ.Status != "credit_exceeded" {
+		t.Fatalf("quanyibao expected ErrCreditLimitExceeded, got res=%+v err=%v", resQ, errQ)
+	}
+
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("expected 0 upstream calls when max_credit guard rejects unlock, got %d", upstreamHits.Load())
+	}
+}
+
+func TestP1_3_GuanyingPoWBoundsCancellationAndJSObjectDoSGuard(t *testing.T) {
+	// 1. Oversized hex rejected
+	hugeHex := strings.Repeat("a", guanyingMaxPoWHexLen+1)
+	if _, err := SolveGuanyingPoWContext(context.Background(), hugeHex, "3", 10); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for oversized N hex, got %v", err)
+	}
+	if _, err := SolveGuanyingPoWContext(context.Background(), "64", hugeHex, 10); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for oversized x hex, got %v", err)
+	}
+
+	// 2. Excessive iteration count (> 2_000_000) rejected
+	if _, err := SolveGuanyingPoWContext(context.Background(), "64", "3", guanyingMaxPoWIter+1); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for excessive t, got %v", err)
+	}
+
+	// 3. Context cancellation honored promptly
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := SolveGuanyingPoWContext(cctx, "ffffffffffffffffffffffffffffffff", "3", 1_000_000); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	// 4. Pathological repeated `_obj.search={` body terminates rapidly (no O(N^2) hang)
+	pathological := strings.Repeat("_obj.search={", 5000)
+	start := time.Now()
+	if _, ok := ExtractJSObject(pathological, "_obj.search"); ok {
+		t.Fatal("expected unclosed pathological body to return ok=false")
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("ExtractJSObject took too long on pathological input: %v", elapsed)
+	}
+
+	// 5. Deeply nested brackets (> 128) rejected
+	deep := "_obj.search=" + strings.Repeat("{", guanyingJSObjMaxDepth+5) + strings.Repeat("}", guanyingJSObjMaxDepth+5)
+	if _, ok := ExtractJSObject(deep, "_obj.search"); ok {
+		t.Fatal("expected deeply nested JS object (>128) to be rejected")
+	}
+}
+
+func TestP1_4_NuxtPayloadExponentialDAGBounded(t *testing.T) {
+	// Construct exponential DAG: [[1,1],[2,2],...,[30,30],"x"] -> 2^30 expanded leaves if unbounded!
+	pool := make([]any, 31)
+	for i := 0; i < 30; i++ {
+		pool[i] = []int{i + 1, i + 1}
+	}
+	pool[30] = "x"
+	raw, err := json.Marshal(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, decErr := DecodeNuxtPayloadJSON(raw)
+	if decErr == nil {
+		t.Fatal("expected DecodeNuxtPayloadJSON to reject exponential DAG payload")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("DecodeNuxtPayloadJSON took too long on exponential DAG: %v", elapsed)
+	}
+}
+
+func TestP2_1_TransferCandidateInvokesVerifiersWhenNotDryRun(t *testing.T) {
+	ctx := context.Background()
+	shareLister := &stubCloudLister{
+		pages: [][]CloudFileEntry{
+			{{FileID: "fid-share-1", Name: "Dune.2.2024.2160p.REMUX.mkv", Size: 64000}},
+		},
+	}
+	offlineLister := &stubCloudLister{
+		pages: [][]CloudFileEntry{
+			{{FileID: "fid-off-1", Name: "Oppenheimer.2023.2160p.mkv", Size: 42000}},
+		},
+	}
+
+	svc, _, _ := newTestEnv(t, []byte("ver-key"),
+		WithResourceTransferer(func(_ context.Context, req subscription.TransferRequest) (*subscription.TransferOutcome, error) {
+			return &subscription.TransferOutcome{
+				Triggered:  true,
+				Success:    true,
+				DryRun:     req.DryRun,
+				Provider:   req.Candidate.Provider,
+				Candidate:  req.Candidate.Title,
+				TargetPath: req.TargetPath,
+				TargetCID:  "cid-target-99",
+				Message:    "transferred",
+				Details:    map[string]any{"selected_file_ids": []string{"fid-share-1"}},
+			}, nil
+		}),
+		WithTransferVerifiers(
+			NewShareTransferVerifier(shareLister, 2, 5*time.Millisecond),
+			NewOfflineTransferVerifier(offlineLister, nil, 2, 5*time.Millisecond),
+		),
+	)
+
+	// 1. Live 115 share transfer -> ShareTransferVerifier MUST run and populate Verified
+	res115, err := svc.TransferCandidate(ctx, ProviderTransferRequest{
+		Title:     "沙丘2",
+		MediaType: "movie",
+		DryRun:    false,
+		Candidate: Candidate{
+			ID:           "c1",
+			Provider:     "guanying",
+			Title:        "Dune.2.2024.2160p.REMUX.mkv",
+			LinkType:     "115",
+			ShareURL:     "https://115.com/s/swver01?password=abcd",
+			Transferable: true,
+		},
+	})
+	if err != nil || res115.Verified == nil || !res115.Verified.Verified || res115.Verified.Method != "selected_file_ids" {
+		t.Fatalf("expected share transfer verified via selected_file_ids, got res=%+v err=%v", res115, err)
+	}
+
+	// 2. Live offline ed2k transfer -> OfflineTransferVerifier MUST run and populate Verified
+	ed2k := "ed2k://|file|Oppenheimer.2023.2160p.mkv|42000|0123456789abcdef0123456789abcdef|/"
+	resOff, err := svc.TransferCandidate(ctx, ProviderTransferRequest{
+		Title:     "奥本海默",
+		MediaType: "movie",
+		DryRun:    false,
+		Candidate: Candidate{
+			ID:           "c2",
+			Provider:     "mikan",
+			Title:        "Oppenheimer.2023.2160p.mkv",
+			LinkType:     "ed2k",
+			ED2K:         ed2k,
+			Transferable: true,
+		},
+	})
+	if err != nil || resOff.Verified == nil || !resOff.Verified.Verified || resOff.Verified.Method != "exact_filename" {
+		t.Fatalf("expected offline transfer verified via exact_filename, got res=%+v err=%v", resOff, err)
+	}
+
+	// 3. DryRun=true MUST NOT invoke verifiers
+	resDry, err := svc.TransferCandidate(ctx, ProviderTransferRequest{
+		Title:  "DryRun",
+		DryRun: true,
+		Candidate: Candidate{
+			ID:           "c3",
+			Provider:     "guanying",
+			Title:        "DryRun.mkv",
+			LinkType:     "115",
+			ShareURL:     "https://115.com/s/swdry01",
+			Transferable: true,
+		},
+	})
+	if err != nil || resDry.Verified != nil {
+		t.Fatalf("expected DryRun transfer to skip verifier, got res=%+v err=%v", resDry, err)
+	}
+}
+
+func TestP2_2_And_P2_4_Check115TransientUncachedAndProxyRedaction(t *testing.T) {
+	ctx := context.Background()
+	var transientHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		code := r.URL.Query().Get("share_code")
+		w.Header().Set("Content-Type", "application/json")
+		if code == "busy01" {
+			transientHits.Add(1)
+			_, _ = w.Write([]byte(`{"state":false,"error":"系统繁忙，请稍后再试"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"state":false,"error":"该分享已失效"}`))
+	}))
+	defer srv.Close()
+
+	checker := NewLinkChecker115("", true, nil)
+	checker.endpoint = srv.URL
+
+	// Transient state=false error -> MUST return "unknown" and MUST NOT cache!
+	r1 := checker.CheckOne(ctx, "https://115.com/s/busy01")
+	r2 := checker.CheckOne(ctx, "https://115.com/s/busy01")
+	if r1.Status != "unknown" || r2.Status != "unknown" || r2.Cached || transientHits.Load() != 2 {
+		t.Fatalf("expected uncached unknown on transient state=false, got r1=%+v r2=%+v hits=%d", r1, r2, transientHits.Load())
+	}
+
+	// Definitive invalid error -> cached as invalid
+	d1 := checker.CheckOne(ctx, "https://115.com/s/dead99")
+	d2 := checker.CheckOne(ctx, "https://115.com/s/dead99")
+	if d1.Status != "invalid" || !d2.Cached || d2.Status != "invalid" {
+		t.Fatalf("expected definitive invalid to be cached, got d1=%+v d2=%+v", d1, d2)
+	}
+
+	// P2-4: Proxy user:pass MUST be redacted from network error messages
+	proxySecret := "http://proxyuser:SuperSecretProxyPass99@127.0.0.1:1"
+	checkerProxy := NewLinkChecker115(proxySecret, true, nil)
+	checkerProxy.endpoint = "http://127.0.0.1:1/share/snap"
+	errRes := checkerProxy.CheckOne(ctx, "https://115.com/s/neterr01")
+	if errRes.Status != "unknown" {
+		t.Fatalf("expected unknown on network error, got %+v", errRes)
+	}
+	if strings.Contains(errRes.Message, "SuperSecretProxyPass99") || strings.Contains(errRes.Message, "proxyuser:SuperSecretProxyPass99") {
+		t.Fatalf("proxy credentials leaked in check115 error message: %q", errRes.Message)
+	}
+}
+
+func TestP2_3_ExpandURLsRejectsMissingContentTypeAndCapsPageFanOut(t *testing.T) {
+	var fetchedPages atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/no-ct":
+			// Explicitly suppress Go's automatic Content-Type sniffing so header is absent
+			w.Header()["Content-Type"] = nil
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`https://115.com/s/swnoct01`))
+		case r.URL.Path == "/fanout":
+			fetchedPages.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			var b strings.Builder
+			for i := 1; i <= 40; i++ {
+				fmt.Fprintf(&b, "<a href=\"%s/leaf/%d\">leaf %d</a>\n", srv.URL, i, i)
+			}
+			_, _ = w.Write([]byte(b.String()))
+		case strings.HasPrefix(r.URL.Path, "/leaf/"):
+			fetchedPages.Add(1)
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("https://115.com/s/swleaf" + strings.TrimPrefix(r.URL.Path, "/leaf/")))
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	exp := NewLinkExpander("", true, nil)
+	exp.extraAllowedHosts = map[string]struct{}{u.Host: {}}
+
+	// 1. Missing Content-Type MUST be rejected
+	noCTLinks := exp.ExpandURLs(context.Background(), []string{srv.URL + "/no-ct"})
+	if len(noCTLinks) != 0 {
+		t.Fatalf("expected missing Content-Type page to be rejected, got %+v", noCTLinks)
+	}
+
+	// 2. Depth-2 fan-out capped at maxExpandedPages (20) total pages (1 root + 19 leaves = 20)
+	fanLinks := exp.ExpandURLs(context.Background(), []string{srv.URL + "/fanout"})
+	if got := fetchedPages.Load(); got > maxExpandedPages {
+		t.Fatalf("expected fetched pages <= %d, got %d", maxExpandedPages, got)
+	}
+	if len(fanLinks) == 0 || len(fanLinks) >= 40 {
+		t.Fatalf("expected bounded fan-out links (1..19), got %d", len(fanLinks))
+	}
+}

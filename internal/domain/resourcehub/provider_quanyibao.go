@@ -17,7 +17,10 @@ import (
 	"mediahub-go/internal/domain/subscription"
 )
 
-const defaultQuanyibaoBaseURL = "https://www.quanyibao.com"
+const (
+	defaultQuanyibaoBaseURL = "https://www.quanyibao.com"
+	maxNuxtResolveSteps     = 100_000
+)
 
 type quanyibaoProvider struct {
 	rt providerRuntime
@@ -174,6 +177,8 @@ func DecodeNuxtData(htmlBody string) (any, error) {
 }
 
 // DecodeNuxtPayloadJSON decodes a Nuxt 3 JSON reference-pool array into plain Go values.
+// Uses memoization plus a strict shared resolution & logical-expansion budget (maxNuxtResolveSteps)
+// so pathological exponential DAG payloads (e.g. [[1,1],[2,2],...,[30,30],"x"]) abort cleanly without OOM/hang.
 func DecodeNuxtPayloadJSON(raw []byte) (any, error) {
 	var pool []any
 	if err := json.Unmarshal(raw, &pool); err != nil {
@@ -183,62 +188,115 @@ func DecodeNuxtPayloadJSON(raw []byte) (any, error) {
 		return nil, fmt.Errorf("__NUXT_DATA__ 引用池为空")
 	}
 	const maxDepth = 32
+	type memoEntry struct {
+		val  any
+		size int
+	}
 	visiting := map[int]bool{}
-	var resolve func(idx int, depth int) any
-	resolve = func(idx int, depth int) any {
+	memo := make(map[int]memoEntry, len(pool))
+	steps := 0
+	var budgetErr error
+
+	var resolve func(idx int, depth int) (any, int)
+	resolve = func(idx int, depth int) (any, int) {
+		if budgetErr != nil {
+			return nil, 0
+		}
+		steps++
+		if steps > maxNuxtResolveSteps {
+			budgetErr = fmt.Errorf("__NUXT_DATA__ 引用展开步数超过安全上限 (%d)", maxNuxtResolveSteps)
+			return nil, 0
+		}
 		if idx < 0 || idx >= len(pool) || depth > maxDepth {
-			return nil
+			return nil, 1
 		}
 		if visiting[idx] {
-			return nil
+			return nil, 1
 		}
+		if cached, ok := memo[idx]; ok {
+			return cached.val, cached.size
+		}
+
 		visiting[idx] = true
 		defer delete(visiting, idx)
 
 		entry := pool[idx]
+		var (
+			val      any
+			treeSize = 1
+		)
 		switch v := entry.(type) {
 		case []any:
 			// Special Nuxt tagged wrappers like ["ShallowReactive", 1], ["Reactive", 2], ["Ref", 3], ["Set", 4]
 			if len(v) == 2 {
 				if tag, ok := v[0].(string); ok {
 					switch tag {
-					case "ShallowReactive", "Reactive", "Ref", "ShallowRef":
+					case "ShallowReactive", "Reactive", "Ref", "ShallowRef", "Set":
 						if refIdx, ok := asPoolIndex(v[1], len(pool)); ok {
-							return resolve(refIdx, depth+1)
-						}
-					case "Set":
-						if refIdx, ok := asPoolIndex(v[1], len(pool)); ok {
-							return resolve(refIdx, depth+1)
+							val, treeSize = resolve(refIdx, depth+1)
+							if budgetErr == nil {
+								memo[idx] = memoEntry{val: val, size: treeSize}
+							}
+							return val, treeSize
 						}
 					case "Null", "Undefined":
-						return nil
+						memo[idx] = memoEntry{val: nil, size: 1}
+						return nil, 1
 					}
 				}
 			}
 			out := make([]any, len(v))
 			for i, item := range v {
 				if refIdx, ok := asPoolIndex(item, len(pool)); ok {
-					out[i] = resolve(refIdx, depth+1)
+					childVal, childSize := resolve(refIdx, depth+1)
+					if budgetErr != nil {
+						return nil, 0
+					}
+					out[i] = childVal
+					treeSize += childSize
 				} else {
 					out[i] = item
+					treeSize++
+				}
+				if treeSize > maxNuxtResolveSteps {
+					budgetErr = fmt.Errorf("__NUXT_DATA__ 展开规模超过安全上限 (%d)", maxNuxtResolveSteps)
+					return nil, 0
 				}
 			}
-			return out
+			val = out
 		case map[string]any:
 			out := make(map[string]any, len(v))
 			for k, item := range v {
 				if refIdx, ok := asPoolIndex(item, len(pool)); ok {
-					out[k] = resolve(refIdx, depth+1)
+					childVal, childSize := resolve(refIdx, depth+1)
+					if budgetErr != nil {
+						return nil, 0
+					}
+					out[k] = childVal
+					treeSize += childSize
 				} else {
 					out[k] = item
+					treeSize++
+				}
+				if treeSize > maxNuxtResolveSteps {
+					budgetErr = fmt.Errorf("__NUXT_DATA__ 展开规模超过安全上限 (%d)", maxNuxtResolveSteps)
+					return nil, 0
 				}
 			}
-			return out
+			val = out
 		default:
-			return v
+			val = v
 		}
+		if budgetErr == nil {
+			memo[idx] = memoEntry{val: val, size: treeSize}
+		}
+		return val, treeSize
 	}
-	return resolve(0, 0), nil
+	res, _ := resolve(0, 0)
+	if budgetErr != nil {
+		return nil, budgetErr
+	}
+	return res, nil
 }
 
 func asPoolIndex(v any, poolLen int) (int, bool) {
@@ -255,9 +313,11 @@ func asPoolIndex(v any, poolLen int) (int, bool) {
 
 func extractPageDataArgsFromNuxt(decoded any) map[string]any {
 	var found map[string]any
+	steps := 0
 	var walk func(v any, depth int)
 	walk = func(v any, depth int) {
-		if found != nil || depth > 24 || v == nil {
+		steps++
+		if found != nil || depth > 24 || v == nil || steps > maxNuxtResolveSteps {
 			return
 		}
 		switch t := v.(type) {
@@ -749,8 +809,11 @@ func (p *quanyibaoProvider) Unlock(ctx context.Context, cfg ProviderConfig, req 
 		if roleIdx == 0 {
 			roleIdx = toIntAny(req.Meta["role_index"])
 		}
-		if expectedCost == 0 {
+		if expectedCost <= 0 {
 			expectedCost = toIntAny(req.Meta["cost"])
+			if expectedCost <= 0 {
+				expectedCost = toIntAny(req.Meta["points"])
+			}
 		}
 		if v, ok := req.Meta["already_unlocked"].(bool); ok {
 			alreadyUnlocked = v
@@ -881,7 +944,10 @@ func toIntAny(v any) int {
 }
 
 func effectiveMaxCredit(cfg ProviderConfig, req UnlockRequest) int {
-	if req.MaxCredit > 0 {
+	if cfg.MaxCredit <= 0 {
+		return 0
+	}
+	if req.MaxCredit > 0 && req.MaxCredit < cfg.MaxCredit {
 		return req.MaxCredit
 	}
 	return cfg.MaxCredit

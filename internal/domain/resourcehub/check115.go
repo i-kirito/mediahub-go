@@ -237,7 +237,7 @@ func (c *LinkChecker115) CheckOne(ctx context.Context, rawURL string) Check115Re
 			ShareCode:     code,
 			ReceiveCode:   recv,
 			Status:        "unknown",
-			Message:       "网络请求失败: " + truncateRunes(err.Error(), 120),
+			Message:       "网络请求失败: " + truncateRunes(redactSecretsText(err.Error(), c.proxyURL), 120),
 		}
 	}
 	raw, _, rErr := readBodyCapped(resp.Body, 512<<10)
@@ -280,26 +280,24 @@ func (c *LinkChecker115) CheckOne(ctx context.Context, rawURL string) Check115Re
 	if state {
 		res.Status = "valid"
 		res.Message = "链接有效"
-	} else {
-		isInvalid := false
-		for _, tok := range invalid115Tokens {
-			if strings.Contains(errText, tok) {
-				isInvalid = true
-				break
-			}
-		}
-		if isInvalid {
-			res.Status = "invalid"
-			res.Message = errText
-		} else if errText != "" {
-			res.Status = "invalid"
-			res.Message = errText
-		} else {
-			res.Status = "unknown"
-			res.Message = "115 返回 state=false 但缺少明确原因"
+		c.putCached(cacheKey, res)
+		return res
+	}
+	isInvalid := false
+	for _, tok := range invalid115Tokens {
+		if strings.Contains(errText, tok) {
+			isInvalid = true
+			break
 		}
 	}
-	c.putCached(cacheKey, res)
+	if isInvalid {
+		res.Status = "invalid"
+		res.Message = errText
+		c.putCached(cacheKey, res)
+		return res
+	}
+	res.Status = "unknown"
+	res.Message = firstNonEmpty(errText, "115 返回 state=false 但缺少明确原因")
 	return res
 }
 

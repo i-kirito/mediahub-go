@@ -716,6 +716,41 @@ func (s *Service) TransferCandidate(ctx context.Context, req ProviderTransferReq
 		Message:    outcome.Message,
 		Details:    outcome.Details,
 	}
+	if !req.DryRun && res.Success && strings.TrimSpace(res.TargetCID) != "" {
+		if lt == "115" && s.shareVerifier != nil {
+			var expectedNames []string
+			for _, n := range []string{c.Filename, c.Title} {
+				if t := strings.TrimSpace(n); t != "" {
+					expectedNames = append(expectedNames, t)
+				}
+			}
+			var selectedIDs []string
+			if outcome.Details != nil {
+				for _, k := range []string{"selected_file_ids", "file_ids"} {
+					if ids, ok := outcome.Details[k].([]string); ok && len(ids) > 0 {
+						selectedIDs = append(selectedIDs, ids...)
+						break
+					}
+				}
+			}
+			vRes := s.shareVerifier.Verify(ctx, ShareVerifyRequest{
+				TargetCID:       res.TargetCID,
+				SelectedFileIDs: selectedIDs,
+				ExpectedNames:   expectedNames,
+				Season:          sub.Season,
+				ShowTitle:       sub.Title,
+			})
+			res.Verified = &vRes
+		} else if (lt == "magnet" || lt == "ed2k") && s.offlineVerify != nil {
+			vRes := s.offlineVerify.Verify(ctx, OfflineVerifyRequest{
+				TargetCID:    res.TargetCID,
+				SourceURL:    targetLink,
+				DisplayTitle: firstNonEmpty(c.Filename, c.Title, sub.Title),
+				Season:       sub.Season,
+			})
+			res.Verified = &vRes
+		}
+	}
 	return res, nil
 }
 

@@ -432,14 +432,21 @@ func (p *gimyProvider) Unlock(ctx context.Context, cfg ProviderConfig, req Unloc
 	if nid == "" {
 		nid = "0"
 	}
+	expectedCost := req.ExpectedCost
+	if expectedCost <= 0 && req.Meta != nil {
+		expectedCost = toIntAny(req.Meta["points"])
+		if expectedCost <= 0 {
+			expectedCost = toIntAny(req.Meta["cost"])
+		}
+	}
 	maxCredit := effectiveMaxCredit(cfg, req)
-	if maxCredit > 0 && req.ExpectedCost > maxCredit {
+	if expectedCost > 0 && expectedCost > maxCredit {
 		return &UnlockResult{
 			Provider: p.Key(),
 			OK:       false,
 			Status:   "credit_exceeded",
-			Cost:     req.ExpectedCost,
-			Message:  ErrCreditLimitExceeded.Error(),
+			Cost:     expectedCost,
+			Message:  fmt.Sprintf("%s（需要 %d 积分 > 上限 %d）", ErrCreditLimitExceeded.Error(), expectedCost, maxCredit),
 		}, ErrCreditLimitExceeded
 	}
 	if strings.TrimSpace(cfg.Cookie) == "" {
@@ -498,7 +505,7 @@ func (p *gimyProvider) Unlock(ctx context.Context, cfg ProviderConfig, req Unloc
 		Status:   "ok",
 		URL:      linkURL,
 		ShareURL: linkURL,
-		Cost:     req.ExpectedCost,
+		Cost:     expectedCost,
 		Message:  firstNonEmpty(stringifyAny(parsed["msg"]), "剧迷权限已解锁"),
 	}, nil
 }

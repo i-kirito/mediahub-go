@@ -27,6 +27,7 @@ var sensitiveRedirectHeaders = []string{
 	"Cookie",
 	"Authorization",
 	"x-api-key",
+	"x-app-id",
 	"x-app-key",
 	"x-app-user-token",
 	"X-CSRFToken",
@@ -282,9 +283,7 @@ func buildSafeHTTPClient(opts httpClientOptions) (*http.Client, error) {
 				return err
 			}
 			origin := via[0].URL
-			sameAsOrigin := sameSiteHost(origin, req.URL)
-			inAllowed := len(opts.AllowedURLs) > 0 && urlBelongsToAllowedHosts(req.URL, opts.AllowedURLs)
-			if !sameAsOrigin && !inAllowed {
+			if !sameOriginURL(origin, req.URL) {
 				stripSensitiveHeaders(req.Header)
 			}
 			return nil

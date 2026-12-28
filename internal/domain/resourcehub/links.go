@@ -14,6 +14,7 @@ const (
 	whitelistExpandTimeout     = 3500 * time.Millisecond
 	whitelistExpandMaxDepth    = 2
 	whitelistExpandConcurrency = 4
+	maxExpandedPages           = 20
 )
 
 var (
@@ -124,6 +125,7 @@ type LinkExpander struct {
 	extraAllowedHosts  map[string]struct{} // test-only seam for httptest.Server
 	maxBodyBytes       int64
 	maxDepth           int
+	maxPages           int
 	timeout            time.Duration
 	concurrency        int
 }
@@ -136,6 +138,7 @@ func NewLinkExpander(proxyURL string, allowPrivate bool, baseClient *http.Client
 		proxyURL:       proxyURL,
 		maxBodyBytes:   whitelistMaxBodyBytes,
 		maxDepth:       whitelistExpandMaxDepth,
+		maxPages:       maxExpandedPages,
 		timeout:        whitelistExpandTimeout,
 		concurrency:    whitelistExpandConcurrency,
 	}
@@ -191,8 +194,15 @@ func (e *LinkExpander) ExpandURLs(ctx context.Context, seedURLs []string) []Extr
 		results []ExtractedLink
 	)
 
+	maxPages := e.maxPages
+	if maxPages <= 0 {
+		maxPages = maxExpandedPages
+	}
 	currentLayer := make([]workItem, 0, len(seedURLs))
 	for _, raw := range seedURLs {
+		if len(visited) >= maxPages {
+			break
+		}
 		u, ok := e.isAllowedURL(raw)
 		if !ok {
 			continue
@@ -260,9 +270,11 @@ func (e *LinkExpander) ExpandURLs(ctx context.Context, seedURLs []string) []Extr
 						if targetU, uErr := resolveURL(baseU, loc); uErr == nil {
 							if _, ok := e.isAllowedURL(targetU.String()); ok && wi.depth < maxDepth {
 								mu.Lock()
-								if _, dup := visited[targetU.String()]; !dup {
-									visited[targetU.String()] = struct{}{}
-									nextLayer = append(nextLayer, workItem{url: targetU.String(), depth: wi.depth + 1, root: wi.root})
+								if len(visited) < maxPages {
+									if _, dup := visited[targetU.String()]; !dup {
+										visited[targetU.String()] = struct{}{}
+										nextLayer = append(nextLayer, workItem{url: targetU.String(), depth: wi.depth + 1, root: wi.root})
+									}
 								}
 								mu.Unlock()
 							}
@@ -274,9 +286,9 @@ func (e *LinkExpander) ExpandURLs(ctx context.Context, seedURLs []string) []Extr
 					return
 				}
 
-				// Enforce text/html or text/plain ONLY.
+				// Strictly require explicit text/html or text/plain Content-Type (reject missing/empty).
 				ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
-				if ct != "" && !strings.Contains(ct, "text/html") && !strings.Contains(ct, "text/plain") {
+				if ct == "" || (!strings.Contains(ct, "text/html") && !strings.Contains(ct, "text/plain")) {
 					return
 				}
 
@@ -293,6 +305,9 @@ func (e *LinkExpander) ExpandURLs(ctx context.Context, seedURLs []string) []Extr
 				}
 				if wi.depth < maxDepth {
 					for _, rawSub := range genericHTTPRe.FindAllString(body, -1) {
+						if len(visited) >= maxPages {
+							break
+						}
 						cleaned := strings.TrimRight(strings.TrimSpace(rawSub), ".,;)]}>")
 						if subU, ok := e.isAllowedURL(cleaned); ok {
 							if _, dup := visited[subU.String()]; !dup {
