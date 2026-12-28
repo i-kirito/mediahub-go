@@ -18,7 +18,6 @@ import (
 
 	"mediahub-go/internal/domain/analytics"
 	"mediahub-go/internal/domain/auth"
-	"mediahub-go/internal/domain/automation"
 	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/ingestion"
 	"mediahub-go/internal/domain/library"
@@ -1058,22 +1057,6 @@ func run() error {
 		return fmt.Errorf("ensure resourcehub schema: %w", err)
 	}
 
-	// Initialize SubX Phase 2 Automation (TG scheduled tasks, TG keyword/threshold triggers, pure-Go WeCom IP detector).
-	automationSecretKey := authSvc.DeriveKey("subx-phase2-automation")
-	automationSvc := automation.NewService(
-		automation.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer, automationSecretKey),
-		automation.WithProxyURL(cfg.ProxyURL),
-		automation.WithLogger(logger.Logger),
-		automation.WithAlertFunc(func(aCtx context.Context, _ string, msg string) error {
-			return notifySvc.SendTransferNotice(aCtx, msg)
-		}),
-	)
-	if err := automationSvc.EnsureSchema(ctx); err != nil {
-		return fmt.Errorf("ensure automation schema: %w", err)
-	}
-	automationSvc.StartScheduler(ctx)
-	defer automationSvc.StopScheduler()
-
 	// 6. Schedule daily telemetry.db TTL cleanup + PRAGMA incremental_vacuum (03:30 daily).
 	scheduler := cron.New()
 	if _, err := scheduler.AddFunc("30 3 * * *", func() {
@@ -1143,12 +1126,10 @@ func run() error {
 		Subscription:   subscriptionSvc,
 		PTSub:          ptsubSvc,
 		ResourceHub:    resourceHubSvc,
-		Automation:     automationSvc,
 	}
 
 	cleanupBackground := func() {
 		cancelRun()
-		automationSvc.StopScheduler()
 		ptsubSvc.StopScheduler()
 		subscriptionSvc.StopScheduler()
 		pluginsSvc.StopTGChannelMonitor()

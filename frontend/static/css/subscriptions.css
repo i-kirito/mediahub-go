@@ -140,11 +140,11 @@ html.dark .sc-warn-text {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 6px;
     height: 32px;
-    padding: 0 10.5px;
+    padding: 0 12px;
     border-radius: 9px;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 700;
     color: var(--ra-text-3);
     background: transparent;
@@ -171,13 +171,13 @@ html.dark .sc-tab-btn.is-active {
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 
-@container sc-hd (min-width: 1080px) {
+@container sc-hd (min-width: 1120px) {
     .sc-header {
         flex-direction: row;
         align-items: center;
         justify-content: space-between;
-        padding: 16px 20px;
-        gap: 14px;
+        padding: 18px 22px;
+        gap: 18px;
     }
     .sc-header-brand {
         flex: 1 1 auto;
@@ -186,7 +186,7 @@ html.dark .sc-tab-btn.is-active {
         flex-shrink: 0;
     }
     .sc-header-title {
-        font-size: 19px;
+        font-size: 20px;
     }
 }
 
@@ -656,7 +656,7 @@ html.dark .sc-card-icon--teal { background: rgba(20, 184, 166, 0.2); color: #5ee
     }
 }
 
-/* Reusable Bento Grid & KV helpers (also ready for Phase 2 automation tab) */
+/* Reusable Bento Grid & KV helpers */
 .sc-bento-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -1052,105 +1052,6 @@ html.dark .ra-act-btn--rose:hover:not(:disabled) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-.sc-truncate-msg {
-    max-width: 280px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-/* ==========================================================================
-   9b. Phase 2 Automation (Apple Bento Safety Banners, Vote Pills & KPI Strip)
-   ========================================================================== */
-.sc-auto-stop-banner {
-    background-color: rgba(244, 63, 94, 0.08);
-    color: #be123c;
-    border: 1px solid rgba(244, 63, 94, 0.28);
-    border-radius: 14px;
-    padding: 12px 15px;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-}
-
-html.dark .sc-auto-stop-banner {
-    background-color: rgba(244, 63, 94, 0.14);
-    color: #fecdd3;
-    border-color: rgba(251, 113, 133, 0.34);
-}
-
-.sc-auto-vote-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 11px;
-    border-radius: 9999px;
-    font-size: 11.5px;
-    font-weight: 700;
-    background-color: var(--ra-card);
-    border: 1px solid var(--ra-border);
-    color: var(--ra-text-1);
-}
-
-.sc-auto-vote-pill.is-winner {
-    background-color: rgba(16, 185, 129, 0.12);
-    border-color: rgba(16, 185, 129, 0.3);
-    color: #059669;
-}
-
-html.dark .sc-auto-vote-pill.is-winner {
-    background-color: rgba(16, 185, 129, 0.18);
-    border-color: rgba(52, 211, 153, 0.32);
-    color: #6ee7b7;
-}
-
-.sc-auto-vote-pill.is-error {
-    background-color: rgba(244, 63, 94, 0.11);
-    border-color: rgba(244, 63, 94, 0.28);
-    color: #e11d48;
-}
-
-html.dark .sc-auto-vote-pill.is-error {
-    background-color: rgba(244, 63, 94, 0.18);
-    border-color: rgba(251, 113, 133, 0.32);
-    color: #fda4af;
-}
-
-.sc-wecom-kpi-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-}
-
-@media (min-width: 640px) {
-    .sc-wecom-kpi-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 12px;
-    }
-}
-
-.sc-kpi-card-static {
-    cursor: default;
-}
-
-.sc-kpi-card-static:hover {
-    transform: none;
-}
-
-.sc-kpi-val-ip {
-    font-size: 18px;
-    word-break: break-all;
-}
-
-.sc-kpi-val-status {
-    font-family: inherit;
-    font-size: 13px;
-    font-weight: 700;
-    line-height: 1.4;
 }
 
 .sc-pager-row {

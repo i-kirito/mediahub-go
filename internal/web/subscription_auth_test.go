@@ -12,7 +12,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"mediahub-go/internal/domain/auth"
-	"mediahub-go/internal/domain/automation"
 	"mediahub-go/internal/domain/ptsub"
 	"mediahub-go/internal/domain/resourcehub"
 	"mediahub-go/internal/domain/subscription"
@@ -84,13 +83,6 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		t.Fatalf("rhSvc.EnsureSchema: %v", err)
 	}
 
-	autoSvc := automation.NewService(
-		automation.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, authSvc.DeriveKey("subx-phase2-automation")),
-	)
-	if err := autoSvc.EnsureSchema(ctx); err != nil {
-		t.Fatalf("autoSvc.EnsureSchema: %v", err)
-	}
-
 	tplEngine := NewTemplateEngine(TemplateEngineOptions{
 		TemplateDirs: []string{filepath.Join("..", "..", "frontend", "templates")},
 		AppVersion:   "2.1.12-test",
@@ -103,7 +95,6 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		Subscription: subSvc,
 		PTSub:        ptSvc,
 		ResourceHub:  rhSvc,
-		Automation:   autoSvc,
 	}
 	mainHandler := NewMainHandler(deps)
 	portalHandler := NewPortalHandler(deps)
@@ -159,32 +150,6 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		{http.MethodPost, "/api/subscription-center/providers/transfer"},
 		{http.MethodGet, "/api/subscription-center/providers/snapshots"},
 		{http.MethodGet, "/api/subscription-center/providers/snapshots/1"},
-		// Phase 2 Automation endpoints
-		{http.MethodGet, "/api/subscription-center/automation/tg-tasks/config"},
-		{http.MethodPut, "/api/subscription-center/automation/tg-tasks/config"},
-		{http.MethodPost, "/api/subscription-center/automation/tg-tasks/discover"},
-		{http.MethodGet, "/api/subscription-center/automation/tg-tasks/history"},
-		{http.MethodGet, "/api/subscription-center/automation/tg-tasks/tasks"},
-		{http.MethodPost, "/api/subscription-center/automation/tg-tasks/tasks"},
-		{http.MethodPut, "/api/subscription-center/automation/tg-tasks/tasks/1"},
-		{http.MethodDelete, "/api/subscription-center/automation/tg-tasks/tasks/1"},
-		{http.MethodPost, "/api/subscription-center/automation/tg-tasks/tasks/1/run"},
-		{http.MethodGet, "/api/subscription-center/automation/tg-keywords/config"},
-		{http.MethodPut, "/api/subscription-center/automation/tg-keywords/config"},
-		{http.MethodPost, "/api/subscription-center/automation/tg-keywords/discover"},
-		{http.MethodGet, "/api/subscription-center/automation/tg-keywords/history"},
-		{http.MethodGet, "/api/subscription-center/automation/tg-keywords/rules"},
-		{http.MethodPost, "/api/subscription-center/automation/tg-keywords/rules"},
-		{http.MethodPut, "/api/subscription-center/automation/tg-keywords/rules/1"},
-		{http.MethodDelete, "/api/subscription-center/automation/tg-keywords/rules/1"},
-		{http.MethodPut, "/api/subscription-center/automation/tg-keywords/rules/order"},
-		{http.MethodPost, "/api/subscription-center/automation/tg-keywords/rules/1/rearm"},
-		{http.MethodGet, "/api/subscription-center/automation/wecom-ip/config"},
-		{http.MethodPut, "/api/subscription-center/automation/wecom-ip/config"},
-		{http.MethodPost, "/api/subscription-center/automation/wecom-ip/detect"},
-		{http.MethodPost, "/api/subscription-center/automation/wecom-ip/run"},
-		{http.MethodPost, "/api/subscription-center/automation/wecom-ip/cookiecloud/test"},
-		{http.MethodGet, "/api/subscription-center/automation/wecom-ip/history"},
 	}
 
 	// 1. Unauthenticated requests to every new API endpoint MUST return 401 or 403.
@@ -199,7 +164,7 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 	}
 
 	// 2. Portal listener MUST NEVER expose /api/subscription-center/* or /subscriptions (404).
-	for _, path := range []string{"/subscriptions", "/api/subscription-center/contents", "/api/subscription-center/rule-templates", "/api/subscription-center/pt/config", "/api/subscription-center/pt/sites", "/api/subscription-center/pt/history", "/api/subscription-center/providers", "/api/subscription-center/providers/snapshots", "/api/subscription-center/automation/tg-tasks/config", "/api/subscription-center/automation/tg-keywords/rules", "/api/subscription-center/automation/wecom-ip/config", "/api/subscription-center/automation/wecom-ip/cookiecloud/test"} {
+	for _, path := range []string{"/subscriptions", "/api/subscription-center/contents", "/api/subscription-center/rule-templates", "/api/subscription-center/pt/config", "/api/subscription-center/pt/sites", "/api/subscription-center/pt/history", "/api/subscription-center/providers", "/api/subscription-center/providers/snapshots"} {
 		req := httptest.NewRequest(http.MethodGet, "http://portal.local"+path, nil)
 		rec := httptest.NewRecorder()
 		portalHandler.ServeHTTP(rec, req)
@@ -260,15 +225,24 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		t.Fatalf("admin GET /api/subscription-center/providers = %d: %s", rhRec.Code, rhRec.Body.String())
 	}
 
-	autoWeComReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/api/subscription-center/automation/wecom-ip/config", nil)
-	autoWeComReq.AddCookie(cookie)
-	autoWeComRec := httptest.NewRecorder()
-	mainHandler.ServeHTTP(autoWeComRec, autoWeComReq)
-	if autoWeComRec.Code != http.StatusOK {
-		t.Fatalf("admin GET /api/subscription-center/automation/wecom-ip/config = %d: %s", autoWeComRec.Code, autoWeComRec.Body.String())
-	}
-	if cc := autoWeComRec.Header().Get("Cache-Control"); cc != "private, no-store" {
-		t.Fatalf("expected Cache-Control=private, no-store on wecom-ip/config, got %q", cc)
+	// Retired Phase 2 endpoints MUST cleanly return 404 on both main (even as admin) and portal listeners.
+	retiredPrefix := "/api/subscription-center/" + "automation"
+	for _, suffix := range []string{"/tg/config", "/tg-tasks/config", "/tg-keywords/rules", "/wecom-ip/config"} {
+		retiredPath := retiredPrefix + suffix
+		mainRetiredReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local"+retiredPath, nil)
+		mainRetiredReq.AddCookie(cookie)
+		mainRetiredRec := httptest.NewRecorder()
+		mainHandler.ServeHTTP(mainRetiredRec, mainRetiredReq)
+		if mainRetiredRec.Code != http.StatusNotFound {
+			t.Fatalf("retired admin GET %s = %d want 404", retiredPath, mainRetiredRec.Code)
+		}
+
+		portalRetiredReq := httptest.NewRequest(http.MethodGet, "http://portal.local"+retiredPath, nil)
+		portalRetiredRec := httptest.NewRecorder()
+		portalHandler.ServeHTTP(portalRetiredRec, portalRetiredReq)
+		if portalRetiredRec.Code != http.StatusNotFound {
+			t.Fatalf("retired portal GET %s = %d want 404", retiredPath, portalRetiredRec.Code)
+		}
 	}
 
 	// 4. P1-5 regression: regular portal user (role="user") MUST be rejected on /subscriptions (307) & /api/subscription-center/* (403).
