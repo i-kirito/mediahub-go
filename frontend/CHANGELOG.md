@@ -1,5 +1,13 @@
 # MediaHub 更新日志
 
+## v2.1.14 (2026-12-28)
+
+> 2.1.14 版本：合入 SubX Phase 1B 多源资源站中枢（PR #40），新增 8 站纯 Go 适配器（默认全关，不含 dian115）、115 分享链接批量验活、白名单外链展开、规则门控打分与选择快照及 M3「资源站」标签页，并完成跨站凭据/降级剥离、解锁积分上限与防 DoS 安全加固。
+
+- **新增 · 多源资源站适配器中枢与 115 批量验活（PR #40）** 迁移 `0007_resource_providers.sql` 新增 `resource_provider_configs`（全凭据 AES-256-GCM 加密，默认全关）与 `resource_selection_snapshots`；洁净室实现 `mikan`、`guanying`（含平方取模 PoW 与 JS 对象解析）、`wn4k`、`framehdr`（CSRF 签到与解锁）、`quanyibao`（RPC 与 `#__NUXT_DATA__` 纯 Go 解码）、`juying`（零内置密钥）、`sidhub`、`gimy` 共 8 站适配器（明确不含 `dian115`，零反爬绕过）；同步落地 `check_115_link` 批量免登验活与 `telegra.ph`/`graph.org`/`tgraph.xyz` 严格白名单外链展开。
+- **新增 · 规则门控打分、选择快照与入盘核验（PR #40）** 复用 Phase 1A 规则引擎（默认放行单文件 ISO、拦截 `/BDMV/`/`/VIDEO_TS/`/`.m2ts`/`.vob` 碎片与赌博词），持久化候选 `selected`/`skipped` 决策快照，接入 `ShareTransferVerifier` / `OfflineTransferVerifier` 入盘核验，并在 `/subscriptions` 新增 Material Design 3「资源站」标签页（全接口 `RequireAdmin` RBAC 保护）。
+- **加固 · 安全边界与防 DoS 保护（PR #40）** 重定向按严格同源剥离 `x-app-id` 等敏感头并防 HTTPS->HTTP 降级泄密；强制默认 `max_credit=0` 拦截付费解锁并禁止请求体抬高上限；补齐 PoW hex/迭代/`ctx` 取消、JS 扫描防二次复杂度、NUXT DAG 步数预算与记忆化、瞬时 115 错误不误缓存、代理凭据脱敏及外链 `Content-Type`/总页数上限。
+
 ## v2.1.13 (2026-12-28)
 
 > 2.1.13 版本：合入洁净室重构的统一内容订阅中心（PR #35）与原生 PT 订阅引擎（PR #37），并启用 GitHub Actions 云端 CI 与多架构镜像/静态二进制发布流水线（PR #36、PR #38）。
