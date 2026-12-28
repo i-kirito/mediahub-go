@@ -46,17 +46,17 @@ func TestOpenDualWALAndMigrationsIdempotent(t *testing.T) {
 	if status.Telemetry.AutoVacuum != 2 {
 		t.Fatalf("expected telemetry auto_vacuum=2 (INCREMENTAL), got %d", status.Telemetry.AutoVacuum)
 	}
-	if status.MediaHub.SchemaVersion != "0007" || status.Telemetry.SchemaVersion != "0002" {
-		t.Fatalf("unexpected schema versions: mh=%q tel=%q (expected mh=0007 tel=0002)", status.MediaHub.SchemaVersion, status.Telemetry.SchemaVersion)
+	if status.MediaHub.SchemaVersion != "0008" || status.Telemetry.SchemaVersion != "0002" {
+		t.Fatalf("unexpected schema versions: mh=%q tel=%q (expected mh=0008 tel=0002)", status.MediaHub.SchemaVersion, status.Telemetry.SchemaVersion)
 	}
 
-	// Verify 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006 -> 0007 applied in order on mediahub and 0001 -> 0002 on telemetry.
+	// Verify 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006 -> 0007 -> 0008 applied in order on mediahub and 0001 -> 0002 on telemetry.
 	for _, pair := range []struct {
 		name     string
 		s        *SQLiteDB
 		expected []string
 	}{
-		{"mediahub", mgr.MediaHub, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007"}},
+		{"mediahub", mgr.MediaHub, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008"}},
 		{"telemetry", mgr.Telemetry, []string{"0001", "0002"}},
 	} {
 		rows, err := pair.s.Reader.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version ASC`)
@@ -100,12 +100,30 @@ func TestOpenDualWALAndMigrationsIdempotent(t *testing.T) {
 		"content_subscriptions", "subscription_rule_templates", "popular_subscription_configs", "popular_subscription_runs", "popular_subscription_items",
 		"pt_sites", "pt_site_snapshots", "pt_rss_seen", "pt_dispatch_history", "pt_engine_config",
 		"resource_provider_configs", "resource_selection_snapshots",
+		"telegram_account_leases", "telegram_automation_config",
+		"telegram_scheduled_tasks", "telegram_scheduled_task_history",
+		"telegram_keyword_rules", "telegram_keyword_history",
+		"wecom_ip_config", "wecom_ip_history",
 	}
 	for _, tbl := range expectedMediaHubTables {
 		var count int
 		if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = ?`, tbl).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("expected mediahub table %q to exist (count=%d, err=%v)", tbl, count, err)
 		}
+	}
+	// Verify Phase 2 automation singleton rows are seeded disabled by default.
+	var tgTasksEn, tgKwEn, wecomEn int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT tasks_enabled, keywords_enabled FROM telegram_automation_config WHERE id = 1`).Scan(&tgTasksEn, &tgKwEn); err != nil {
+		t.Fatalf("query telegram_automation_config seed: %v", err)
+	}
+	if tgTasksEn != 0 || tgKwEn != 0 {
+		t.Fatalf("expected telegram_automation_config disabled by default, got tasks=%d keywords=%d", tgTasksEn, tgKwEn)
+	}
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT enabled FROM wecom_ip_config WHERE id = 1`).Scan(&wecomEn); err != nil {
+		t.Fatalf("query wecom_ip_config seed: %v", err)
+	}
+	if wecomEn != 0 {
+		t.Fatalf("expected wecom_ip_config disabled by default, got enabled=%d", wecomEn)
 	}
 	// Verify all 8 Phase 1B resource providers are seeded disabled by default.
 	var totalProviders, enabledProviders int
@@ -378,7 +396,7 @@ func TestLegacyMediaHubDBUpgradeTo0003QuickCheckOK(t *testing.T) {
 	defer mgr.Close()
 
 	st := mgr.Status(ctx)
-	if st.MediaHub.SchemaVersion != "0007" || st.Telemetry.SchemaVersion != "0002" {
+	if st.MediaHub.SchemaVersion != "0008" || st.Telemetry.SchemaVersion != "0002" {
 		t.Fatalf("unexpected schema versions after legacy upgrade: mh=%q tel=%q", st.MediaHub.SchemaVersion, st.Telemetry.SchemaVersion)
 	}
 	var qc string
@@ -433,8 +451,8 @@ func TestLegacyMediaHubDBUpgradeTo0004QuickCheckOK(t *testing.T) {
 	defer mgr.Close()
 
 	st := mgr.Status(ctx)
-	if st.MediaHub.SchemaVersion != "0007" || st.Telemetry.SchemaVersion != "0002" {
-		t.Fatalf("expected mh=0007 tel=0002 after legacy upgrade, got mh=%q tel=%q", st.MediaHub.SchemaVersion, st.Telemetry.SchemaVersion)
+	if st.MediaHub.SchemaVersion != "0008" || st.Telemetry.SchemaVersion != "0002" {
+		t.Fatalf("expected mh=0008 tel=0002 after legacy upgrade, got mh=%q tel=%q", st.MediaHub.SchemaVersion, st.Telemetry.SchemaVersion)
 	}
 	var qc string
 	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&qc); err != nil || qc != "ok" {

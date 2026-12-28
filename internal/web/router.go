@@ -14,6 +14,7 @@ import (
 
 	"mediahub-go/internal/domain/analytics"
 	"mediahub-go/internal/domain/auth"
+	"mediahub-go/internal/domain/automation"
 	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/ingestion"
 	"mediahub-go/internal/domain/library"
@@ -92,6 +93,7 @@ type Dependencies struct {
 	Subscription *subscription.Service
 	PTSub        *ptsub.Service
 	ResourceHub  *resourcehub.Service
+	Automation   *automation.Service
 }
 
 // NewMainHandler constructs the primary Admin/Full HTTP handler (10307 / 10317 shadow)
@@ -480,6 +482,21 @@ func mountStage3Routes(r chi.Router, deps Dependencies) {
 			})
 		}
 	}
+	if deps.Automation != nil {
+		if deps.Auth != nil {
+			r.Group(func(admin chi.Router) {
+				admin.Use(deps.Auth.CSRFMiddleware())
+				admin.Use(deps.Auth.AuthMiddleware())
+				admin.Use(deps.Auth.RequireAdmin())
+				deps.Automation.MountRoutes(admin)
+			})
+		} else {
+			r.Group(func(guarded chi.Router) {
+				guarded.Use(authUnavailableMiddleware)
+				deps.Automation.MountRoutes(guarded)
+			})
+		}
+	}
 }
 
 func mountStage2Routes(r chi.Router, deps Dependencies) {
@@ -862,6 +879,7 @@ func buildStage3Status(deps Dependencies) map[string]any {
 		"subscription_ready": deps.Subscription != nil,
 		"ptsub_ready":        deps.PTSub != nil,
 		"resourcehub_ready":  deps.ResourceHub != nil,
+		"automation_ready":   deps.Automation != nil,
 		"stage3_dry_run":     stage3DryRun,
 		"private_mode":       privateMode,
 		"quark_configured":   deps.Quark != nil && deps.Quark.Configured(),

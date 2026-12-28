@@ -531,11 +531,16 @@ test('Subscription Center template, CSS and layout sidebar entry exist without a
   assert.match(tpl, /data-sc-tab="mp-import"/);
   assert.match(tpl, /data-sc-tab="pt"/);
   assert.match(tpl, /data-sc-tab="providers"/);
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v1/);
+  assert.match(tpl, /data-sc-tab="automation"/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-p2/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
   assert.match(css, /\.sc-rh-provider-card/);
+  assert.match(css, /\.sc-auto-stop-banner/);
+  assert.match(css, /\.sc-auto-vote-pill/);
+  assert.match(css, /\.sc-modal-backdrop\.hidden/);
+  assert.match(css, /\.sc-drawer-backdrop\.hidden[\s\S]*display:\s*none\s*!important/);
   assert.match(css, /html\.dark\s+/);
   assert.doesNotMatch(css, /--sc-/);
   assert.doesNotMatch(css, /#FAF8FF|#395BA9/i);
@@ -633,16 +638,16 @@ function extractUsedHtmlJsClasses(content, isJs) {
   return used;
 }
 
-test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, and native MediaHub modal contracts on all 9 dialogs', () => {
+test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, and native MediaHub modal contracts on all 11 dialogs', () => {
   const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
   const js = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const subCss = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v1');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-p2');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v1 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-p2 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -667,7 +672,7 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
   // 3. Strict .hidden { display: none !important; } rule present
   assert.match(subCss, /\.sc-modal-root\.hidden[\s\S]*?display:\s*none\s*!important/);
 
-  // 4. All 9 dialogs have [data-app-modal], [data-app-modal-surface], [data-modal-actions], .ra-modal-backdrop, .ra-modal-panel, .ra-modal-head, .ra-modal-close, .ra-modal-foot
+  // 4. All 11 dialogs (9 Phase 1A/1B + 2 Phase 2) have [data-app-modal], [data-app-modal-surface], [data-modal-actions], .ra-modal-backdrop, .ra-modal-panel, .ra-modal-head, .ra-modal-close, .ra-modal-foot
   const modalIds = [
     'sc-content-modal',
     'sc-backup-import-modal',
@@ -678,6 +683,8 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
     'sc-pt-mp-import-modal',
     'sc-rh-provider-modal',
     'sc-pt-test-modal',
+    'sc-auto-task-modal',
+    'sc-auto-kw-modal',
   ];
   for (let i = 0; i < modalIds.length; i++) {
     const id = modalIds[i];
@@ -699,8 +706,19 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
   // 5. All tables wrapped with data-app-table-scroll & root container does not trap fixed modals
   const tableCount = (tpl.match(/<table\b/g) || []).length;
   const scrollWrapCount = (tpl.match(/\bdata-app-table-scroll\b/g) || []).length;
-  assert.ok(tableCount >= 8 && scrollWrapCount >= tableCount, 'Every table must be wrapped in [data-app-table-scroll]');
+  assert.ok(tableCount >= 13 && scrollWrapCount >= tableCount, 'Every table must be wrapped in [data-app-table-scroll]');
   assert.doesNotMatch(subCss, /\.sc-page\s*\{[^}]*container-type/, '#sc-root/.sc-page must never set container-type');
+
+  // 6. 64-bit integer inputs MUST remain type="text" (never type="number")
+  for (const id of ['sc-auto-task-peer-id', 'sc-auto-task-access-hash', 'sc-auto-kw-peer-id', 'sc-auto-kw-access-hash']) {
+    const m = tpl.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
+    assert.ok(m, `Missing 64-bit input #${id}`);
+    assert.match(m[0], /type="text"/, `#${id} must remain type="text" to avoid IEEE-754 precision loss`);
+  }
+
+  // 7. No raw global.confirm() calls outside confirmAction
+  const confirmMatches = js.match(/global\.confirm/g) || [];
+  assert.equal(confirmMatches.length, 2, 'global.confirm should only appear inside confirmAction helper');
 });
 
 test('Apple Bento UX regression: confirmAction uses window.showConfirm (with confirm fallback), backdrop & Escape close modals cleanly, KPI filters work', async () => {
@@ -1011,4 +1029,300 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
   await sc.transferRHCandidate(0, true);
   assert.ok(transferBody && transferBody.dry_run === true);
   assert.equal(transferBody.candidate.share_url, 'https://115.com/s/swok1?password=abcd');
+});
+
+test('Phase 2 自动化 tab: safety-stop banner, masked TG/WeCom credentials, numeric_gte Armed/Disarmed + rearm, 4-source votes & CookieCloud redacted summary', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const ids = [
+    'sc-panel-automation', 'sc-auto-tg-config-card',
+    'sc-auto-sub-tg-tasks', 'sc-auto-sub-tg-keywords', 'sc-auto-sub-wecom-ip',
+    'sc-auto-tasks-stop-banner', 'sc-auto-tasks-stop-text',
+    'sc-auto-kw-stop-banner', 'sc-auto-kw-stop-text',
+    'sc-auto-tg-tasks-enabled', 'sc-auto-tg-kw-enabled', 'sc-auto-tg-proxy',
+    'sc-auto-tg-api-id', 'sc-auto-tg-api-hash', 'sc-auto-tg-session',
+    'sc-auto-tg-clear-api-id', 'sc-auto-tg-clear-api-hash', 'sc-auto-tg-clear-session', 'sc-auto-tg-clear-proxy',
+    'sc-auto-tg-api-id-hint', 'sc-auto-tg-api-hash-hint', 'sc-auto-tg-session-hint', 'sc-auto-tg-proxy-hint',
+    'sc-auto-task-modal', 'sc-auto-task-modal-title', 'sc-auto-task-id', 'sc-auto-task-name',
+    'sc-auto-task-target-type', 'sc-auto-task-peer-id', 'sc-auto-task-access-hash', 'sc-auto-task-username',
+    'sc-auto-task-target-name', 'sc-auto-task-message', 'sc-auto-task-schedule-type', 'sc-auto-task-daily-time',
+    'sc-auto-task-interval-value', 'sc-auto-task-interval-unit', 'sc-auto-task-enabled',
+    'sc-auto-kw-modal', 'sc-auto-kw-modal-title', 'sc-auto-kw-id', 'sc-auto-kw-name',
+    'sc-auto-kw-target-type', 'sc-auto-kw-peer-id', 'sc-auto-kw-access-hash', 'sc-auto-kw-username',
+    'sc-auto-kw-target-name', 'sc-auto-kw-match-type', 'sc-auto-kw-keyword', 'sc-auto-kw-response',
+    'sc-auto-kw-cooldown', 'sc-auto-kw-threshold', 'sc-auto-kw-priority', 'sc-auto-kw-repeat', 'sc-auto-kw-enabled',
+    'sc-auto-tasks-tbody', 'sc-auto-tasks-history-tbody',
+    'sc-auto-kw-tbody', 'sc-auto-kw-history-tbody',
+    'sc-auto-wecom-current-ip', 'sc-auto-wecom-prev-ip', 'sc-auto-wecom-last-status',
+    'sc-auto-wecom-votes', 'sc-auto-wecom-votes-pills',
+    'sc-auto-wecom-enabled', 'sc-auto-wecom-alert', 'sc-auto-wecom-cron', 'sc-auto-wecom-mode',
+    'sc-auto-wecom-overwrite-box', 'sc-auto-wecom-confirm-overwrite', 'sc-auto-wecom-planned-ips',
+    'sc-auto-wecom-webhook', 'sc-auto-wecom-clear-webhook', 'sc-auto-wecom-webhook-hint',
+    'sc-auto-wecom-cc-url', 'sc-auto-wecom-cc-uuid', 'sc-auto-wecom-clear-cc-uuid', 'sc-auto-wecom-cc-uuid-hint',
+    'sc-auto-wecom-cc-pass', 'sc-auto-wecom-clear-cc-pass', 'sc-auto-wecom-cc-pass-hint',
+    'sc-auto-wecom-cc-summary', 'sc-auto-wecom-history-tbody',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+
+  let rearmCalled = false;
+  let wecomPutBody = null;
+  let tgConfigPutBody = null;
+  let taskPostBody = null;
+  let kwPostBody = null;
+  let showConfirmCalls = 0;
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    async showConfirm() {
+      showConfirmCalls++;
+      return true;
+    },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      if (url.endsWith('/automation/tg-tasks/config') && (!opts || !opts.method || opts.method === 'GET')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              tasks_enabled: false,
+              tasks_stop_state: 'flood_wait',
+              tasks_stop_message: '触发 FloodWait 300s',
+              keywords_enabled: false,
+              keywords_stop_state: 'permission_denied',
+              keywords_stop_message: '群组禁言',
+              has_api_id: true,
+              api_id_masked: '12****89',
+              has_api_hash: true,
+              api_hash_masked: 'ab****ef',
+              has_session_string: true,
+              session_string_masked: '1B****ZZ',
+              has_proxy_url: true,
+              proxy_url_masked: 'socks5://***@proxy.example.com:1080',
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/automation/tg-tasks/config') && opts && opts.method === 'PUT') {
+        tgConfigPutBody = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', data: { has_proxy_url: false, proxy_url_masked: '' } }) };
+      }
+      if (url.endsWith('/automation/tg-tasks/tasks') && opts && opts.method === 'POST') {
+        taskPostBody = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', data: { id: 99 } }) };
+      }
+      if (url.endsWith('/automation/tg-keywords/rules') && opts && opts.method === 'POST') {
+        kwPostBody = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', data: { id: 100 } }) };
+      }
+      if (url.endsWith('/automation/tg-tasks/tasks')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [{
+              id: 1,
+              name: '签到 <script>x</script>',
+              target_peer_id: 1001,
+              target_name: 'SignBot',
+              target_type: 'bot',
+              message: '/qd',
+              schedule_type: 'daily',
+              daily_time: '08:30',
+              enabled: true,
+              last_status: 'success',
+            }],
+          }),
+        };
+      }
+      if (url.includes('/automation/tg-tasks/history')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      }
+      if (url.endsWith('/automation/tg-keywords/rules')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [{
+              id: 11,
+              name: '积分阈值',
+              target_peer_id: 2002,
+              target_name: 'SignGroup',
+              target_type: 'group',
+              match_type: 'numeric_gte',
+              keyword: '当前积分',
+              response_text: '/redeem',
+              cooldown_seconds: 30,
+              numeric_threshold: 1000,
+              threshold_armed: false,
+              last_observed_value: 1200,
+              priority: 10,
+              enabled: true,
+            }],
+          }),
+        };
+      }
+      if (url.endsWith('/automation/tg-keywords/rules/11/rearm')) {
+        rearmCalled = true;
+        return { ok: true, json: async () => ({ status: 'success', data: { id: 11, threshold_armed: true } }) };
+      }
+      if (url.includes('/automation/tg-keywords/history')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      }
+      if (url.endsWith('/automation/wecom-ip/config') && (!opts || !opts.method || opts.method === 'GET')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              enabled: false,
+              cron_expr: '*/10 * * * *',
+              mode: 'rotate',
+              last_detected_ip: '203.0.113.10',
+              previous_ip: '203.0.113.5',
+              planned_ips: ['203.0.113.10'],
+              cookiecloud_url: 'https://cc.example.com',
+              has_cookiecloud_uuid: true,
+              cookiecloud_uuid_masked: 'uu****99',
+              has_cookiecloud_password: true,
+              cookiecloud_password_masked: '****',
+              has_webhook_url: true,
+              webhook_url_masked: 'ht****ok',
+              alert_on_change: true,
+              last_status: 'changed',
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/automation/wecom-ip/config') && opts && opts.method === 'PUT') {
+        wecomPutBody = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', data: { mode: 'overwrite', planned_ips: ['203.0.113.10'] } }) };
+      }
+      if (url.endsWith('/automation/wecom-ip/detect')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              consensus_ip: '203.0.113.10',
+              votes: { '203.0.113.10': 3 },
+              sources: [
+                { source: 'https://4.ipw.cn', ip: '203.0.113.10' },
+                { source: 'https://myip.ipip.net', ip: '203.0.113.10' },
+                { source: 'https://ddns.oray.com/checkip', ip: '203.0.113.10' },
+                { source: 'https://ip.3322.net', error: 'timeout' },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/automation/wecom-ip/cookiecloud/test')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              ok: true,
+              domain: 'work.weixin.qq.com',
+              cookie_count: 4,
+              latest_expiry: '2027-01-01T00:00:00Z',
+              message: 'CookieCloud 解密成功，发现 4 条有效 Cookie',
+            },
+          }),
+        };
+      }
+      if (url.includes('/automation/wecom-ip/history')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  await sc.loadAutomationTab();
+
+  // Safety stop banners visible & credentials masked (never backfilled into inputs)
+  assert.equal(elements['sc-auto-tasks-stop-banner'].classList.contains('hidden'), false);
+  assert.match(elements['sc-auto-tasks-stop-text'].textContent, /flood_wait/);
+  assert.equal(elements['sc-auto-kw-stop-banner'].classList.contains('hidden'), false);
+  assert.match(elements['sc-auto-kw-stop-text'].textContent, /permission_denied/);
+  assert.equal(elements['sc-auto-tg-api-id'].value, '');
+  assert.equal(elements['sc-auto-tg-api-hash'].value, '');
+  assert.equal(elements['sc-auto-tg-session'].value, '');
+  assert.match(elements['sc-auto-tg-api-id-hint'].textContent, /12\*\*\*\*89/);
+
+  // XSS escaped in tasks table
+  assert.doesNotMatch(elements['sc-auto-tasks-tbody'].innerHTML, /<script>/);
+  assert.match(elements['sc-auto-tasks-tbody'].innerHTML, /&lt;script&gt;/);
+
+  // Disarmed pill + manual rearm button for numeric_gte rule
+  assert.match(elements['sc-auto-kw-tbody'].innerHTML, /Disarmed/);
+  assert.match(elements['sc-auto-kw-tbody'].innerHTML, /重武装/);
+  await sc.rearmAutoKeywordRule(11);
+  assert.equal(rearmCalled, true);
+
+  // WeCom 4-source vote breakdown pills + overwrite confirmation + CookieCloud redacted summary
+  await sc.detectAutoWeComIP();
+  assert.equal(elements['sc-auto-wecom-votes'].classList.contains('hidden'), false);
+  assert.match(elements['sc-auto-wecom-votes-pills'].innerHTML, /203\.0\.113\.10/);
+  assert.match(elements['sc-auto-wecom-votes-pills'].innerHTML, /3 票/);
+
+  elements['sc-auto-wecom-mode'].value = 'overwrite';
+  elements['sc-auto-wecom-confirm-overwrite'].checked = true;
+  await sc.saveAutoWeComConfig();
+  assert.equal(wecomPutBody.mode, 'overwrite');
+  assert.equal(wecomPutBody.confirm_overwrite, true);
+
+  await sc.testAutoCookieCloud();
+  assert.match(elements['sc-auto-wecom-cc-summary'].innerHTML, /4 条有效 Cookie/);
+  assert.match(elements['sc-auto-wecom-cc-summary'].innerHTML, /2027-01-01/);
+
+  // P1-5 regression: proxy_url is never backfilled in plaintext and supports masked hint + clear_proxy_url
+  assert.equal(elements['sc-auto-tg-proxy'].value, '');
+  assert.match(elements['sc-auto-tg-proxy-hint'].textContent, /socks5:\/\/\*\*\*@proxy\.example\.com:1080/);
+  elements['sc-auto-tg-clear-proxy'].checked = true;
+  await sc.saveAutoTGConfig(false, false);
+  assert.equal(tgConfigPutBody.clear_proxy_url, true);
+
+  // P1-1 regression: 64-bit signed target_access_hash & target_peer_id preserved as exact decimal strings
+  sc.openAutoTaskModal({
+    name: 'BigIntTask',
+    target_type: 'bot',
+    target_peer_id: '9007199254740993',
+    target_access_hash: '9223372036854775807',
+    message: '/qd',
+    schedule_type: 'daily',
+    daily_time: '08:30',
+  });
+  await sc.saveAutoTaskFromModal();
+  assert.equal(taskPostBody.target_peer_id, '9007199254740993');
+  assert.equal(taskPostBody.target_access_hash, '9223372036854775807');
+
+  sc.openAutoKeywordModal({
+    name: 'BigIntKw',
+    target_type: 'group',
+    target_peer_id: '1002345678901',
+    target_access_hash: '-7319283746519283741',
+    match_type: 'contains',
+    keyword: 'hi',
+    response_text: 'yo',
+  });
+  await sc.saveAutoKeywordFromModal();
+  assert.equal(kwPostBody.target_peer_id, '1002345678901');
+  assert.equal(kwPostBody.target_access_hash, '-7319283746519283741');
+
+  // Verify delete buttons route through native showConfirm
+  await sc.deleteAutoScheduledTask(1);
+  await sc.deleteAutoKeywordRule(11);
+  assert.equal(showConfirmCalls, 2);
 });

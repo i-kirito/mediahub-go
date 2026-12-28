@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v1">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-p2">
 {% endblock %}
 
 {% block content %}
@@ -40,6 +40,9 @@
                 </button>
                 <button type="button" class="sc-tab-btn" data-sc-tab="providers" role="tab" aria-selected="false">
                     <i class="fa-solid fa-globe text-xs"></i><span>资源站</span>
+                </button>
+                <button type="button" class="sc-tab-btn" data-sc-tab="automation" role="tab" aria-selected="false">
+                    <i class="fa-solid fa-robot text-xs"></i><span>自动化</span>
                 </button>
             </div>
         </header>
@@ -848,6 +851,451 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
             </div>
         </div>
     </section>
+
+    <!-- ==================== TAB 7: 自动化 (SubX Phase 2) ==================== -->
+    <section id="sc-panel-automation" class="hidden space-y-4">
+        <!-- Sub-section Segmented Navigation Card -->
+        <div class="apple-card sc-card">
+            <div class="sc-card-head" style="border-bottom: none; padding-bottom: 0;">
+                <div class="sc-card-title-wrap">
+                    <span class="sc-card-icon sc-card-icon--indigo"><i class="fa-solid fa-robot"></i></span>
+                    <div class="min-w-0">
+                        <h2 class="sc-card-title">自动化中心（TG 任务 / 关键词触发 / 企微动态 IP）</h2>
+                        <p class="sc-card-sub">所有自动化开关默认关闭；凭据均使用 AES-256-GCM 加密落库，绝不回填明文或写入日志。</p>
+                    </div>
+                </div>
+                <div class="sc-sub-seg" role="tablist" aria-label="自动化子模块">
+                    <button type="button" class="sc-tab-btn is-active" data-sc-auto-sub="tg-tasks" role="tab" aria-selected="true">
+                        <i class="fa-solid fa-clock text-xs"></i><span>TG 定时 Bot 任务</span>
+                    </button>
+                    <button type="button" class="sc-tab-btn" data-sc-auto-sub="tg-keywords" role="tab" aria-selected="false">
+                        <i class="fa-solid fa-bolt text-xs"></i><span>TG 关键词 / 阈值触发</span>
+                    </button>
+                    <button type="button" class="sc-tab-btn" data-sc-auto-sub="wecom-ip" role="tab" aria-selected="false">
+                        <i class="fa-solid fa-network-wired text-xs"></i><span>企微动态 IP 探测告警</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Shared TG MTProto Credentials & Master Toggles (shown for tg-tasks & tg-keywords) -->
+        <div id="sc-auto-tg-config-card" class="apple-card sc-card space-y-4">
+            <div class="sc-card-head">
+                <div class="sc-card-title-wrap">
+                    <span class="sc-card-icon sc-card-icon--blue"><i class="fa-solid fa-paper-plane"></i></span>
+                    <div class="min-w-0">
+                        <h3 class="sc-card-title">Telegram 用户会话凭据与总控开关</h3>
+                        <p class="sc-card-sub">共享账号租约锁（15m TTL）防止定时任务与关键词并发操作触发风控；留空保持原密文不变。</p>
+                    </div>
+                </div>
+                <div class="sc-card-actions">
+                    <button type="button" id="sc-btn-auto-save-tg-config" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                        <i class="fa-solid fa-floppy-disk text-xs"></i><span>保存 TG 配置</span>
+                    </button>
+                </div>
+            </div>
+
+            <div id="sc-auto-tasks-stop-banner" class="hidden sc-auto-stop-banner">
+                <div class="min-w-0">
+                    <div class="text-xs font-extrabold"><i class="fa-solid fa-shield-halved mr-1.5"></i>TG 定时任务已触发安全熔断停机</div>
+                    <div id="sc-auto-tasks-stop-text" class="text-xs mt-0.5"></div>
+                </div>
+                <button type="button" id="sc-btn-auto-clear-tasks-stop" class="ra-act-btn ra-act-btn--rose shrink-0">解除定时任务停机状态</button>
+            </div>
+
+            <div id="sc-auto-kw-stop-banner" class="hidden sc-auto-stop-banner">
+                <div class="min-w-0">
+                    <div class="text-xs font-extrabold"><i class="fa-solid fa-shield-halved mr-1.5"></i>TG 关键词触发已安全停机</div>
+                    <div id="sc-auto-kw-stop-text" class="text-xs mt-0.5"></div>
+                </div>
+                <button type="button" id="sc-btn-auto-clear-kw-stop" class="ra-act-btn ra-act-btn--rose shrink-0">解除关键词停机状态</button>
+            </div>
+
+            <div class="sc-form-grid-2">
+                <label class="sc-toggle-card">
+                    <div>
+                        <div class="text-xs font-bold">启用 TG 定时 Bot 任务</div>
+                        <div class="text-[11px] sc-muted mt-0.5">Asia/Shanghai 时区，每日宽限 10 分钟，单批最多 10 条</div>
+                    </div>
+                    <input id="sc-auto-tg-tasks-enabled" type="checkbox">
+                </label>
+                <label class="sc-toggle-card">
+                    <div>
+                        <div class="text-xs font-bold">启用 TG 关键词 / 阈值实时触发</div>
+                        <div class="text-[11px] sc-muted mt-0.5">仅监听群组与 Bot，自动防重放去重与权限/风控熔断</div>
+                    </div>
+                    <input id="sc-auto-tg-kw-enabled" type="checkbox">
+                </label>
+            </div>
+
+            <div class="sc-toggles-grid">
+                <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <label class="text-[11px] font-bold sc-muted" for="sc-auto-tg-api-id">API ID（加密）</label>
+                        <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-auto-tg-clear-api-id" type="checkbox"><span>清空</span></label>
+                    </div>
+                    <input id="sc-auto-tg-api-id" type="password" autocomplete="off" class="sc-input font-mono" placeholder="留空保持不变">
+                    <div id="sc-auto-tg-api-id-hint" class="text-[11px] sc-muted mt-1"></div>
+                </div>
+                <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <label class="text-[11px] font-bold sc-muted" for="sc-auto-tg-api-hash">API Hash（加密）</label>
+                        <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-auto-tg-clear-api-hash" type="checkbox"><span>清空</span></label>
+                    </div>
+                    <input id="sc-auto-tg-api-hash" type="password" autocomplete="off" class="sc-input font-mono" placeholder="留空保持不变">
+                    <div id="sc-auto-tg-api-hash-hint" class="text-[11px] sc-muted mt-1"></div>
+                </div>
+                <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <label class="text-[11px] font-bold sc-muted" for="sc-auto-tg-session">Session String（加密）</label>
+                        <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-auto-tg-clear-session" type="checkbox"><span>清空</span></label>
+                    </div>
+                    <input id="sc-auto-tg-session" type="password" autocomplete="off" class="sc-input font-mono" placeholder="留空保持不变">
+                    <div id="sc-auto-tg-session-hint" class="text-[11px] sc-muted mt-1"></div>
+                </div>
+                <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <label class="text-[11px] font-bold sc-muted" for="sc-auto-tg-proxy">MTProto 专属代理（加密，可选）</label>
+                        <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-auto-tg-clear-proxy" type="checkbox"><span>清空</span></label>
+                    </div>
+                    <input id="sc-auto-tg-proxy" type="password" autocomplete="off" class="sc-input font-mono" placeholder="socks5://host:1080（留空保持不变）">
+                    <div id="sc-auto-tg-proxy-hint" class="text-[11px] sc-muted mt-1">留空沿用全局代理设置</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Sub-section 1: TG Scheduled Bot Tasks -->
+        <div id="sc-auto-sub-tg-tasks" class="space-y-4">
+            <div class="apple-card sc-card space-y-3">
+                <div class="sc-card-head">
+                    <div class="sc-card-title-wrap">
+                        <span class="sc-card-icon sc-card-icon--indigo"><i class="fa-solid fa-clock"></i></span>
+                        <div class="min-w-0">
+                            <h3 class="sc-card-title">TG 定时 Bot / 群组任务列表</h3>
+                            <p class="sc-card-sub">支持每日定点（Asia/Shanghai）或固定间隔发送指令（如 /qd 签到）</p>
+                        </div>
+                    </div>
+                    <div class="sc-card-actions">
+                        <button type="button" id="sc-btn-auto-discover-tasks" class="ra-head-btn ra-btn-sm">
+                            <i class="fa-solid fa-magnifying-glass text-xs"></i><span>发现目标对话</span>
+                        </button>
+                        <button type="button" id="sc-btn-auto-add-task" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                            <i class="fa-solid fa-plus text-xs"></i><span>新建定时任务</span>
+                        </button>
+                    </div>
+                </div>
+                <div id="sc-auto-tasks-discovered" class="hidden sc-surface-tonal space-y-2">
+                    <div class="text-xs font-bold">已发现可发送目标（点击快速填入新建任务表单）：</div>
+                    <div id="sc-auto-tasks-discovered-list" class="flex flex-wrap gap-1.5"></div>
+                </div>
+                <div class="sc-table-wrap" data-app-table-scroll>
+                    <table class="sc-table">
+                        <thead>
+                            <tr>
+                                <th>任务名称 / 指令</th>
+                                <th>目标对象</th>
+                                <th>调度计划</th>
+                                <th>状态与最近执行</th>
+                                <th class="text-right">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sc-auto-tasks-tbody">
+                            <tr><td colspan="5" class="text-center py-8 sc-muted">暂无定时任务</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="apple-card sc-card space-y-3">
+                <div class="sc-card-head">
+                    <div class="sc-card-title-wrap">
+                        <span class="sc-card-icon sc-card-icon--slate"><i class="fa-solid fa-clock-rotate-left"></i></span>
+                        <div class="min-w-0">
+                            <h3 class="sc-card-title">定时任务执行历史</h3>
+                            <p class="sc-card-sub">记录每次定时或手动触发的执行状态与结果说明</p>
+                        </div>
+                    </div>
+                    <div class="sc-card-actions">
+                        <button type="button" id="sc-btn-auto-refresh-task-hist" class="ra-head-btn ra-btn-sm">
+                            <i class="fa-solid fa-rotate text-xs"></i><span>刷新</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="sc-table-wrap" data-app-table-scroll>
+                    <table class="sc-table">
+                        <thead>
+                            <tr>
+                                <th>时间</th>
+                                <th>任务 / 目标</th>
+                                <th>触发方式</th>
+                                <th>状态与详情</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sc-auto-tasks-history-tbody">
+                            <tr><td colspan="4" class="text-center py-6 sc-muted">暂无执行历史</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- Sub-section 2: TG Keyword / Threshold Triggers -->
+        <div id="sc-auto-sub-tg-keywords" class="hidden space-y-4">
+            <div class="apple-card sc-card space-y-3">
+                <div class="sc-card-head">
+                    <div class="sc-card-title-wrap">
+                        <span class="sc-card-icon sc-card-icon--amber"><i class="fa-solid fa-bolt"></i></span>
+                        <div class="min-w-0">
+                            <h3 class="sc-card-title">关键词 / 数值阈值触发规则</h3>
+                            <p class="sc-card-sub">按优先级升序匹配（首条命中即止），仅限群组与 Bot；numeric_gte 支持 Armed/Disarmed 迟滞防抖</p>
+                        </div>
+                    </div>
+                    <div class="sc-card-actions">
+                        <button type="button" id="sc-btn-auto-discover-kw" class="ra-head-btn ra-btn-sm">
+                            <i class="fa-solid fa-magnifying-glass text-xs"></i><span>发现群组/Bot</span>
+                        </button>
+                        <button type="button" id="sc-btn-auto-add-kw" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                            <i class="fa-solid fa-plus text-xs"></i><span>新建规则</span>
+                        </button>
+                    </div>
+                </div>
+                <div id="sc-auto-kw-discovered" class="hidden sc-surface-tonal space-y-2">
+                    <div class="text-xs font-bold">已发现群组 / Bot（点击快速填入新建规则表单）：</div>
+                    <div id="sc-auto-kw-discovered-list" class="flex flex-wrap gap-1.5"></div>
+                </div>
+                <div class="sc-table-wrap" data-app-table-scroll>
+                    <table class="sc-table">
+                        <thead>
+                            <tr>
+                                <th>优先级 / 名称</th>
+                                <th>目标 (群组/Bot)</th>
+                                <th>匹配方式与关键词</th>
+                                <th>冷却 / 武装状态</th>
+                                <th class="text-right">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sc-auto-kw-tbody">
+                            <tr><td colspan="5" class="text-center py-8 sc-muted">暂无关键词规则</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="apple-card sc-card space-y-3">
+                <div class="sc-card-head">
+                    <div class="sc-card-title-wrap">
+                        <span class="sc-card-icon sc-card-icon--slate"><i class="fa-solid fa-clock-rotate-left"></i></span>
+                        <div class="min-w-0">
+                            <h3 class="sc-card-title">关键词触发历史</h3>
+                            <p class="sc-card-sub">回溯每次命中记录、消息 ID 及回复执行状态</p>
+                        </div>
+                    </div>
+                    <div class="sc-card-actions">
+                        <button type="button" id="sc-btn-auto-refresh-kw-hist" class="ra-head-btn ra-btn-sm">
+                            <i class="fa-solid fa-rotate text-xs"></i><span>刷新</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="sc-table-wrap" data-app-table-scroll>
+                    <table class="sc-table">
+                        <thead>
+                            <tr>
+                                <th>接收时间</th>
+                                <th>规则 / 目标</th>
+                                <th>命中值 / 消息ID</th>
+                                <th>状态与详情</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sc-auto-kw-history-tbody">
+                            <tr><td colspan="4" class="text-center py-6 sc-muted">暂无触发记录</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- Sub-section 3: Pure-Go WeCom Dynamic IP Detector & Alerter -->
+        <div id="sc-auto-sub-wecom-ip" class="hidden space-y-4">
+            <div class="apple-card sc-card space-y-4">
+                <div class="sc-card-head">
+                    <div class="sc-card-title-wrap">
+                        <span class="sc-card-icon sc-card-icon--emerald"><i class="fa-solid fa-network-wired"></i></span>
+                        <div class="min-w-0">
+                            <h3 class="sc-card-title">企微动态公网 IP 4 源多数票探测与告警</h3>
+                            <p class="sc-card-sub">纯 Go 直连 4 个公网 IPv4 源（无 Chromium 依赖），严格多数票（>=2 票且领先次高票）才采信，变化时告警并可选回调 Webhook</p>
+                        </div>
+                    </div>
+                    <div class="sc-card-actions">
+                        <button type="button" id="sc-btn-auto-wecom-detect" class="ra-act-btn ra-act-btn--slate">
+                            <i class="fa-solid fa-satellite-dish"></i><span>立即探测</span>
+                        </button>
+                        <button type="button" id="sc-btn-auto-wecom-run" class="ra-act-btn ra-act-btn--violet">
+                            <i class="fa-solid fa-play"></i><span>执行检查并告警</span>
+                        </button>
+                        <button type="button" id="sc-btn-auto-wecom-save" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                            <i class="fa-solid fa-floppy-disk text-xs"></i><span>保存配置</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Detection Result & Vote Breakdown KPI Strip -->
+                <div class="sc-wecom-kpi-grid">
+                    <div class="ra-kpi-card sc-kpi-card-static">
+                        <div class="ra-kpi-top">
+                            <span class="ra-kpi-label">当前共识公网 IP</span>
+                            <span class="ra-kpi-icon ra-kpi-icon--emerald"><i class="fa-solid fa-globe"></i></span>
+                        </div>
+                        <div class="ra-kpi-bottom">
+                            <span id="sc-auto-wecom-current-ip" class="ra-kpi-val sc-kpi-val-ip">-</span>
+                        </div>
+                    </div>
+                    <div class="ra-kpi-card sc-kpi-card-static">
+                        <div class="ra-kpi-top">
+                            <span class="ra-kpi-label">上一次记录 IP</span>
+                            <span class="ra-kpi-icon ra-kpi-icon--indigo"><i class="fa-solid fa-clock-rotate-left"></i></span>
+                        </div>
+                        <div class="ra-kpi-bottom">
+                            <span id="sc-auto-wecom-prev-ip" class="ra-kpi-val sc-kpi-val-ip">-</span>
+                        </div>
+                    </div>
+                    <div class="ra-kpi-card sc-kpi-card-static">
+                        <div class="ra-kpi-top">
+                            <span class="ra-kpi-label">最近检查状态</span>
+                            <span class="ra-kpi-icon ra-kpi-icon--blue"><i class="fa-solid fa-circle-info"></i></span>
+                        </div>
+                        <div class="ra-kpi-bottom">
+                            <span id="sc-auto-wecom-last-status" class="ra-kpi-val sc-kpi-val-status">未检测</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="sc-auto-wecom-votes" class="hidden sc-surface-tonal space-y-2">
+                    <div class="text-xs font-bold">4 源投票明细</div>
+                    <div id="sc-auto-wecom-votes-pills" class="flex flex-wrap gap-2"></div>
+                </div>
+
+                <!-- Config Form -->
+                <div class="sc-toggles-grid">
+                    <label class="sc-toggle-card">
+                        <div>
+                            <div class="text-xs font-bold">启用定时 IP 探测</div>
+                            <div class="text-[11px] sc-muted mt-0.5">默认关闭</div>
+                        </div>
+                        <input id="sc-auto-wecom-enabled" type="checkbox">
+                    </label>
+                    <label class="sc-toggle-card">
+                        <div>
+                            <div class="text-xs font-bold">IP 变更推送告警</div>
+                            <div class="text-[11px] sc-muted mt-0.5">经 MediaHub 通知通道提醒</div>
+                        </div>
+                        <input id="sc-auto-wecom-alert" type="checkbox" checked>
+                    </label>
+                    <div>
+                        <label class="sc-field-label" for="sc-auto-wecom-cron">Cron 定时表达式</label>
+                        <input id="sc-auto-wecom-cron" type="text" class="sc-input font-mono" value="*/10 * * * *">
+                    </div>
+                    <div>
+                        <label class="sc-field-label" for="sc-auto-wecom-mode">IP 列表更新策略</label>
+                        <select id="sc-auto-wecom-mode" class="sc-select">
+                            <option value="rotate">rotate（轮换替换旧 IP）</option>
+                            <option value="append">append（追加保留历史 IP）</option>
+                            <option value="overwrite">overwrite（仅保留当前新 IP）</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div id="sc-auto-wecom-overwrite-box" class="hidden sc-auto-stop-banner">
+                    <label class="sc-check-inline">
+                        <input id="sc-auto-wecom-confirm-overwrite" type="checkbox">
+                        <span>确认启用 overwrite 覆写模式（将丢弃现有列表中的其他 IP，仅保留最新公网 IP）</span>
+                    </label>
+                </div>
+
+                <div class="sc-form-grid-2">
+                    <div>
+                        <label class="sc-field-label" for="sc-auto-wecom-planned-ips">当前规划可信 IP 列表（分号或换行分隔）</label>
+                        <textarea id="sc-auto-wecom-planned-ips" rows="2" class="sc-textarea font-mono text-xs" placeholder="留空将在首次探测后自动生成"></textarea>
+                    </div>
+                    <div>
+                        <div class="flex items-center justify-between gap-2 mb-1">
+                            <label class="text-[11px] font-bold sc-muted" for="sc-auto-wecom-webhook">外部 Runner / Sidecar Webhook URL（可选，加密存储，禁止内网 SSRF）</label>
+                            <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-auto-wecom-clear-webhook" type="checkbox"><span>清空</span></label>
+                        </div>
+                        <input id="sc-auto-wecom-webhook" type="password" autocomplete="off" class="sc-input font-mono" placeholder="https://runner.example.com/hook（留空保持不变）">
+                        <div id="sc-auto-wecom-webhook-hint" class="text-[11px] sc-muted mt-1"></div>
+                    </div>
+                </div>
+
+                <!-- CookieCloud Masked Settings -->
+                <div class="sc-surface-tonal space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <div class="text-xs font-bold"><i class="fa-solid fa-cookie-bite mr-1.5"></i>CookieCloud 纯 Go 连通与解密校验（可选，绝不回显明文 Cookie）</div>
+                            <div class="text-[11px] sc-muted mt-0.5">仅校验并统计未过期的 work.weixin.qq.com Cookie 数量与有效期</div>
+                        </div>
+                        <button type="button" id="sc-btn-auto-wecom-cc-test" class="ra-act-btn ra-act-btn--slate">
+                            <i class="fa-solid fa-vial"></i><span>测试 CookieCloud 摘要</span>
+                        </button>
+                    </div>
+                    <div class="sc-form-grid-3">
+                        <div>
+                            <label class="sc-field-label" for="sc-auto-wecom-cc-url">CookieCloud 服务地址</label>
+                            <input id="sc-auto-wecom-cc-url" type="url" class="sc-input font-mono" placeholder="https://cookiecloud.example.com">
+                        </div>
+                        <div>
+                            <div class="flex items-center justify-between gap-2 mb-1">
+                                <label class="text-[11px] font-bold sc-muted" for="sc-auto-wecom-cc-uuid">UUID（加密）</label>
+                                <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-auto-wecom-clear-cc-uuid" type="checkbox"><span>清空</span></label>
+                            </div>
+                            <input id="sc-auto-wecom-cc-uuid" type="password" autocomplete="off" class="sc-input font-mono" placeholder="留空保持不变">
+                            <div id="sc-auto-wecom-cc-uuid-hint" class="text-[11px] sc-muted mt-1"></div>
+                        </div>
+                        <div>
+                            <div class="flex items-center justify-between gap-2 mb-1">
+                                <label class="text-[11px] font-bold sc-muted" for="sc-auto-wecom-cc-pass">端对端加密密码（加密）</label>
+                                <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-auto-wecom-clear-cc-pass" type="checkbox"><span>清空</span></label>
+                            </div>
+                            <input id="sc-auto-wecom-cc-pass" type="password" autocomplete="off" class="sc-input font-mono" placeholder="留空保持不变">
+                            <div id="sc-auto-wecom-cc-pass-hint" class="text-[11px] sc-muted mt-1"></div>
+                        </div>
+                    </div>
+                    <div id="sc-auto-wecom-cc-summary" class="hidden text-xs font-bold"></div>
+                </div>
+            </div>
+
+            <div class="apple-card sc-card space-y-3">
+                <div class="sc-card-head">
+                    <div class="sc-card-title-wrap">
+                        <span class="sc-card-icon sc-card-icon--slate"><i class="fa-solid fa-clock-rotate-left"></i></span>
+                        <div class="min-w-0">
+                            <h3 class="sc-card-title">IP 探测与变更历史</h3>
+                            <p class="sc-card-sub">全量记录每次探测结果、多数票分布与规划可信 IP 列表变更</p>
+                        </div>
+                    </div>
+                    <div class="sc-card-actions">
+                        <button type="button" id="sc-btn-auto-wecom-refresh-hist" class="ra-head-btn ra-btn-sm">
+                            <i class="fa-solid fa-rotate text-xs"></i><span>刷新</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="sc-table-wrap" data-app-table-scroll>
+                    <table class="sc-table">
+                        <thead>
+                            <tr>
+                                <th>时间</th>
+                                <th>探测 IP / 变更</th>
+                                <th>策略与规划列表</th>
+                                <th>状态与票数</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sc-auto-wecom-history-tbody">
+                            <tr><td colspan="4" class="text-center py-6 sc-muted">暂无探测历史</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </section>
 </div>
 
 <!-- ==================== MODAL 1: 添加 / 编辑内容订阅 ==================== -->
@@ -1387,8 +1835,189 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
         </footer>
     </div>
 </div>
+
+<!-- ==================== MODAL 10: 新建/编辑 TG 定时任务 ==================== -->
+<div id="sc-auto-task-modal" class="sc-modal-root hidden" data-app-modal role="dialog" aria-modal="true" aria-labelledby="sc-auto-task-modal-title">
+    <div class="ra-modal-backdrop" data-sc-close-modal="sc-auto-task-modal"></div>
+    <div class="ra-modal-panel sc-modal-panel" data-app-modal-surface>
+        <header class="ra-modal-head">
+            <h3 id="sc-auto-task-modal-title" class="sc-modal-title">新建 TG 定时任务</h3>
+            <button type="button" class="ra-modal-close" data-sc-close-modal="sc-auto-task-modal" data-modal-close aria-label="关闭窗口">
+                <i class="fa-solid fa-xmark text-xs"></i>
+            </button>
+        </header>
+        <div class="sc-modal-body space-y-3">
+            <input type="hidden" id="sc-auto-task-id">
+            <div class="sc-form-grid-2">
+                <div>
+                    <label class="sc-field-label" for="sc-auto-task-name">任务名称 (&lt;=80字) *</label>
+                    <input id="sc-auto-task-name" type="text" maxlength="80" class="sc-input" placeholder="例如：每日签到 Bot">
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-auto-task-target-type">目标类型 *</label>
+                    <select id="sc-auto-task-target-type" class="sc-select">
+                        <option value="bot">Bot (bot)</option>
+                        <option value="group">群组 (group)</option>
+                        <option value="channel">频道 (channel)</option>
+                    </select>
+                </div>
+            </div>
+            <div class="sc-form-grid-2">
+                <div>
+                    <label class="sc-field-label" for="sc-auto-task-peer-id">目标 Peer ID</label>
+                    <input id="sc-auto-task-peer-id" type="text" inputmode="numeric" pattern="-?[0-9]*" class="sc-input font-mono" placeholder="发现目标后自动填充">
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-auto-task-access-hash">Access Hash (64位整数)</label>
+                    <input id="sc-auto-task-access-hash" type="text" inputmode="numeric" pattern="-?[0-9]*" class="sc-input font-mono" placeholder="0">
+                </div>
+            </div>
+            <div class="sc-form-grid-2">
+                <div>
+                    <label class="sc-field-label" for="sc-auto-task-username">目标用户名 (@username)</label>
+                    <input id="sc-auto-task-username" type="text" class="sc-input font-mono" placeholder="checkin_bot">
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-auto-task-target-name">目标显示名</label>
+                    <input id="sc-auto-task-target-name" type="text" class="sc-input" placeholder="签到机器人">
+                </div>
+            </div>
+            <div>
+                <label class="sc-field-label" for="sc-auto-task-message">发送消息内容 (&lt;=4096字) *</label>
+                <textarea id="sc-auto-task-message" rows="3" maxlength="4096" class="sc-textarea font-mono text-xs" placeholder="/qd"></textarea>
+            </div>
+            <div class="sc-form-grid-3">
+                <div>
+                    <label class="sc-field-label" for="sc-auto-task-schedule-type">调度类型</label>
+                    <select id="sc-auto-task-schedule-type" class="sc-select">
+                        <option value="daily">每日定点 (daily)</option>
+                        <option value="interval">固定间隔 (interval)</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-auto-task-daily-time">每日时间 (HH:MM)</label>
+                    <input id="sc-auto-task-daily-time" type="text" class="sc-input font-mono" value="08:30" placeholder="08:30">
+                </div>
+                <div class="grid grid-cols-2 gap-1.5">
+                    <div>
+                        <label class="sc-field-label" for="sc-auto-task-interval-value">间隔值</label>
+                        <input id="sc-auto-task-interval-value" type="number" min="1" max="10080" class="sc-input" value="60">
+                    </div>
+                    <div>
+                        <label class="sc-field-label" for="sc-auto-task-interval-unit">单位</label>
+                        <select id="sc-auto-task-interval-unit" class="sc-select">
+                            <option value="minutes">分钟</option>
+                            <option value="hours">小时</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <label class="sc-check-inline pt-1">
+                <input id="sc-auto-task-enabled" type="checkbox"><span>启用该定时任务</span>
+            </label>
+        </div>
+        <footer class="ra-modal-foot sc-modal-foot" data-modal-actions>
+            <button type="button" class="ra-head-btn ra-btn-sm" data-sc-close-modal="sc-auto-task-modal">取消</button>
+            <button type="button" id="sc-btn-auto-save-task" class="ra-head-btn ra-head-btn--primary ra-btn-sm">保存任务</button>
+        </footer>
+    </div>
+</div>
+
+<!-- ==================== MODAL 11: 新建/编辑 TG 关键词/阈值规则 ==================== -->
+<div id="sc-auto-kw-modal" class="sc-modal-root hidden" data-app-modal role="dialog" aria-modal="true" aria-labelledby="sc-auto-kw-modal-title">
+    <div class="ra-modal-backdrop" data-sc-close-modal="sc-auto-kw-modal"></div>
+    <div class="ra-modal-panel sc-modal-panel" data-app-modal-surface>
+        <header class="ra-modal-head">
+            <h3 id="sc-auto-kw-modal-title" class="sc-modal-title">新建 TG 关键词 / 阈值规则</h3>
+            <button type="button" class="ra-modal-close" data-sc-close-modal="sc-auto-kw-modal" data-modal-close aria-label="关闭窗口">
+                <i class="fa-solid fa-xmark text-xs"></i>
+            </button>
+        </header>
+        <div class="sc-modal-body space-y-3">
+            <input type="hidden" id="sc-auto-kw-id">
+            <div class="sc-form-grid-2">
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-name">规则名称 (&lt;=80字) *</label>
+                    <input id="sc-auto-kw-name" type="text" maxlength="80" class="sc-input" placeholder="例如：积分达标自动兑换">
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-target-type">目标类型（仅限 group / bot）*</label>
+                    <select id="sc-auto-kw-target-type" class="sc-select">
+                        <option value="group">群组 (group)</option>
+                        <option value="bot">Bot (bot)</option>
+                    </select>
+                </div>
+            </div>
+            <div class="sc-form-grid-2">
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-peer-id">目标 Peer ID</label>
+                    <input id="sc-auto-kw-peer-id" type="text" inputmode="numeric" pattern="-?[0-9]*" class="sc-input font-mono" placeholder="发现目标后自动填充">
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-access-hash">Access Hash (64位整数)</label>
+                    <input id="sc-auto-kw-access-hash" type="text" inputmode="numeric" pattern="-?[0-9]*" class="sc-input font-mono" placeholder="0">
+                </div>
+            </div>
+            <div class="sc-form-grid-2">
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-username">目标用户名 (@username)</label>
+                    <input id="sc-auto-kw-username" type="text" class="sc-input font-mono" placeholder="group_or_bot">
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-target-name">目标显示名</label>
+                    <input id="sc-auto-kw-target-name" type="text" class="sc-input" placeholder="目标群组名">
+                </div>
+            </div>
+            <div class="sc-form-grid-2">
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-match-type">匹配方式 *</label>
+                    <select id="sc-auto-kw-match-type" class="sc-select">
+                        <option value="contains">包含关键词 (contains)</option>
+                        <option value="exact">完全相等 (exact)</option>
+                        <option value="regex">正则表达式 (regex)</option>
+                        <option value="numeric_gte">数值阈值大于等于 (numeric_gte)</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-keyword">关键词 / 正则 / 数值标签 *</label>
+                    <input id="sc-auto-kw-keyword" type="text" maxlength="200" class="sc-input" placeholder="例如：当前积分">
+                </div>
+            </div>
+            <div>
+                <label class="sc-field-label" for="sc-auto-kw-response">命中回复文本 (&lt;=4096字) *</label>
+                <textarea id="sc-auto-kw-response" rows="2" maxlength="4096" class="sc-textarea font-mono text-xs" placeholder="/redeem"></textarea>
+            </div>
+            <div class="sc-form-grid-3">
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-cooldown">冷却秒数 (0..86400)</label>
+                    <input id="sc-auto-kw-cooldown" type="number" min="0" max="86400" class="sc-input" value="30">
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-threshold">数值阈值 (numeric_gte)</label>
+                    <input id="sc-auto-kw-threshold" type="number" min="0" class="sc-input" value="100">
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-auto-kw-priority">优先级（越小越先）</label>
+                    <input id="sc-auto-kw-priority" type="number" min="1" max="9999" class="sc-input" value="100">
+                </div>
+            </div>
+            <div class="flex flex-wrap gap-4 pt-1">
+                <label class="sc-check-inline">
+                    <input id="sc-auto-kw-repeat" type="checkbox"><span>达到阈值后重复触发 (numeric_repeat)</span>
+                </label>
+                <label class="sc-check-inline">
+                    <input id="sc-auto-kw-enabled" type="checkbox"><span>启用该规则</span>
+                </label>
+            </div>
+        </div>
+        <footer class="ra-modal-foot sc-modal-foot" data-modal-actions>
+            <button type="button" class="ra-head-btn ra-btn-sm" data-sc-close-modal="sc-auto-kw-modal">取消</button>
+            <button type="button" id="sc-btn-auto-save-kw" class="ra-head-btn ra-head-btn--primary ra-btn-sm">保存规则</button>
+        </footer>
+    </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v1"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-p2"></script>
 {% endblock %}
