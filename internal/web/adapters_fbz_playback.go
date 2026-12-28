@@ -690,3 +690,122 @@ func (a *PlaybackAnalyticsAdapter) mergedRecentHistory(ctx context.Context, limi
 	copy(page, merged[offset:end])
 	return page, total, true, nil
 }
+
+func (a *PlaybackAnalyticsAdapter) mergeTopUsers(snapshotUsers []playback.TopUserStat, fbzRows []analytics.PlaybackHistoryItem, days int) []analytics.TopUserStat {
+	now := time.Now().UTC()
+	if a != nil && a.nowFn != nil {
+		now = a.nowFn()
+	}
+	loc := now.Location()
+	cutoff := time.Time{}
+	if days > 0 && days < 365 {
+		cutoff = now.In(loc).AddDate(0, 0, -days)
+	}
+
+	merged := make(map[string]*analytics.TopUserStat, len(snapshotUsers))
+	for _, u := range snapshotUsers {
+		uid := strings.TrimSpace(u.UserID)
+		key := strings.ToLower(uid)
+		dur := u.TotalDurationSeconds
+		if dur < 0 {
+			dur = 0
+		}
+		uname := strings.TrimSpace(u.UserName)
+		lastAt := strings.TrimSpace(u.LastPlayedAt)
+		if cur, ok := merged[key]; ok {
+			cur.PlayCount += int(u.PlayCount)
+			cur.DurationSeconds += dur
+			if strings.TrimSpace(cur.UserName) == "" && uname != "" {
+				cur.UserName = uname
+			}
+			cur.LastPlayedAt = newerPlayedAt(cur.LastPlayedAt, lastAt, loc)
+		} else {
+			merged[key] = &analytics.TopUserStat{
+				UserID:          uid,
+				UserName:        uname,
+				PlayCount:       int(u.PlayCount),
+				DurationSeconds: dur,
+				LastPlayedAt:    lastAt,
+			}
+		}
+	}
+
+	for _, row := range fbzRows {
+		uid := strings.TrimSpace(row.UserID)
+		if uid == "" {
+			continue
+		}
+		if !cutoff.IsZero() {
+			ts, ok := parseHistoryTimestamp(row.DateCreated, loc)
+			if !ok || ts.Before(cutoff) {
+				continue
+			}
+		}
+		key := strings.ToLower(uid)
+		dur := row.PlayDuration
+		if dur < 0 {
+			dur = 0
+		}
+		uname := strings.TrimSpace(row.UserName)
+		tsStr := strings.TrimSpace(row.DateCreated)
+		if cur, ok := merged[key]; ok {
+			cur.PlayCount++
+			cur.DurationSeconds += dur
+			curName := strings.TrimSpace(cur.UserName)
+			if uname != "" && (curName == "" || (strings.EqualFold(curName, cur.UserID) && !strings.EqualFold(uname, uid))) {
+				cur.UserName = uname
+			}
+			cur.LastPlayedAt = newerPlayedAt(cur.LastPlayedAt, tsStr, loc)
+		} else {
+			merged[key] = &analytics.TopUserStat{
+				UserID:          uid,
+				UserName:        uname,
+				PlayCount:       1,
+				DurationSeconds: dur,
+				LastPlayedAt:    tsStr,
+			}
+		}
+	}
+
+	out := make([]analytics.TopUserStat, 0, len(merged))
+	for _, u := range merged {
+		u.DurationHours = roundHours2(u.DurationSeconds)
+		out = append(out, *u)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].DurationSeconds != out[j].DurationSeconds {
+			return out[i].DurationSeconds > out[j].DurationSeconds
+		}
+		if out[i].PlayCount != out[j].PlayCount {
+			return out[i].PlayCount > out[j].PlayCount
+		}
+		if out[i].UserName != out[j].UserName {
+			return out[i].UserName < out[j].UserName
+		}
+		return out[i].UserID < out[j].UserID
+	})
+	return out
+}
+
+func newerPlayedAt(a, b string, loc *time.Location) string {
+	sa := strings.TrimSpace(a)
+	sb := strings.TrimSpace(b)
+	if sa == "" {
+		return sb
+	}
+	if sb == "" {
+		return sa
+	}
+	ta, okA := parseHistoryTimestamp(sa, loc)
+	tb, okB := parseHistoryTimestamp(sb, loc)
+	if okA && okB {
+		if tb.After(ta) {
+			return sb
+		}
+		return sa
+	}
+	if sb > sa {
+		return sb
+	}
+	return sa
+}

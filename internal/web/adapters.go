@@ -1274,28 +1274,31 @@ func (a *PlaybackAnalyticsAdapter) GetTopItemsFiltered(ctx context.Context, f an
 }
 
 func (a *PlaybackAnalyticsAdapter) GetTopUsers(ctx context.Context, days int, limit int) ([]analytics.TopUserStat, error) {
-	if a == nil || a.reader == nil {
+	if a == nil || (a.reader == nil && a.fbz == nil) {
 		return []analytics.TopUserStat{}, nil
 	}
-	users, err := a.reader.GetTopUsers(ctx, days, limit)
-	if err != nil {
-		if playbackUnavailable(err) {
-			return []analytics.TopUserStat{}, nil
+	fetchLimit := limit * 4
+	if fetchLimit < 100 {
+		fetchLimit = 100
+	}
+	if fetchLimit > 2000 {
+		fetchLimit = 2000
+	}
+
+	var snapshotUsers []playback.TopUserStat
+	if a.reader != nil {
+		users, err := a.reader.GetTopUsers(ctx, days, fetchLimit)
+		if err != nil && !playbackUnavailable(err) {
+			return nil, err
 		}
-		return nil, err
+		snapshotUsers = users
 	}
-	out := make([]analytics.TopUserStat, 0, len(users))
-	for _, u := range users {
-		out = append(out, analytics.TopUserStat{
-			UserID:          u.UserID,
-			UserName:        u.UserName,
-			PlayCount:       int(u.PlayCount),
-			DurationSeconds: u.TotalDurationSeconds,
-			DurationHours:   roundHours2(u.TotalDurationSeconds),
-			LastPlayedAt:    u.LastPlayedAt,
-		})
+
+	var fbzRows []analytics.PlaybackHistoryItem
+	if a.fbz != nil {
+		fbzRows = a.fbzRecords(ctx)
 	}
-	return out, nil
+	return a.mergeTopUsers(snapshotUsers, fbzRows, days), nil
 }
 
 func (a *PlaybackAnalyticsAdapter) GetClientStats(ctx context.Context, days int, limit int) ([]analytics.ClientStat, error) {

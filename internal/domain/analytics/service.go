@@ -909,34 +909,194 @@ func resolveRankingPeriod(period string, now time.Time) (start, end time.Time, d
 	return winStart.UTC(), winEnd.UTC(), days, true
 }
 
-// GetTopUsers returns ranked most-active Emby users.
+// isFBZCanonicalUserID reports whether id is a canonical 36-char dashed UUID
+// used by FBZ user accounts (8-4-4-4-12 ASCII hex).
+func isFBZCanonicalUserID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	if id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' {
+		return false
+	}
+	for i := 0; i < 36; i++ {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			continue
+		}
+		c := id[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func newerLastPlayedAt(a, b string) string {
+	sa := strings.TrimSpace(a)
+	sb := strings.TrimSpace(b)
+	if sa == "" {
+		return sb
+	}
+	if sb == "" {
+		return sa
+	}
+	parse := func(raw string) (time.Time, bool) {
+		for _, layout := range []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02 15:04:05.999999",
+			"2006-01-02 15:04:05",
+			"2006-01-02T15:04:05",
+		} {
+			if ts, err := time.Parse(layout, raw); err == nil {
+				return ts.UTC(), true
+			}
+		}
+		return time.Time{}, false
+	}
+	if ta, okA := parse(sa); okA {
+		if tb, okB := parse(sb); okB {
+			if tb.After(ta) {
+				return sb
+			}
+			return sa
+		}
+	}
+	if sb > sa {
+		return sb
+	}
+	return sa
+}
+
+// GetTopUsers returns ranked most-active Emby/FBZ users.
 func (s *Service) GetTopUsers(ctx context.Context, days int, limit int, forceRefresh bool) (TopUsersResponse, error) {
 	days = clampInt(days, 30, 1, maxTrendDays)
 	limit = clampInt(limit, defaultRankingLimit, 1, maxRankingLimit)
 	key := fmt.Sprintf("top_users:%d:%d", days, limit)
 	raw, hit, err := s.cache.GetOrLoad(ctx, key, forceRefresh, func(loadCtx context.Context) (any, error) {
-		users := []TopUserStat{}
+		fetchLimit := limit * 4
+		if fetchLimit < 100 {
+			fetchLimit = 100
+		}
+		rawUsers := []TopUserStat{}
 		if s.playback != nil {
-			res, err := s.playback.GetTopUsers(loadCtx, days, limit)
+			res, err := s.playback.GetTopUsers(loadCtx, days, fetchLimit)
 			if err != nil {
 				return nil, err
 			}
 			if res != nil {
-				for i := range res {
-					if res[i].DurationHours == 0 && res[i].DurationSeconds > 0 {
-						res[i].DurationHours = round2(float64(res[i].DurationSeconds) / 3600.0)
-					}
-				}
-				users = res
+				rawUsers = make([]TopUserStat, len(res))
+				copy(rawUsers, res)
 			}
 		}
+
 		// PlaybackActivity often stores only the Emby user ID (legacy 32-hex
 		// Emby IDs or FBZ UUIDs). Resolve the display name from the cached user
-		// directory (current server + legacy Emby users.db bridge) so
-		// leaderboards never show opaque IDs or 「未知用户」 when a name exists.
+		// directory (current server + legacy Emby users.db / mediahub.db bridge).
 		directory := s.embyUserDirectory(loadCtx)
+
+		// Identify current FBZ users (36-char dashed UUIDs) in deterministic order.
+		fbzIDs := make([]string, 0)
+		for id, name := range directory {
+			if isFBZCanonicalUserID(id) && strings.TrimSpace(name) != "" {
+				fbzIDs = append(fbzIDs, id)
+			}
+		}
+		sort.Strings(fbzIDs)
+		fbzByID := make(map[string]EmbyUserBrief, len(fbzIDs))
+		fbzByName := make(map[string]EmbyUserBrief, len(fbzIDs))
+		for _, id := range fbzIDs {
+			name := strings.TrimSpace(directory[id])
+			brief := EmbyUserBrief{ID: id, Name: name}
+			fbzByID[strings.ToLower(id)] = brief
+			nameKey := strings.ToLower(name)
+			if _, exists := fbzByName[nameKey]; !exists {
+				fbzByName[nameKey] = brief
+			}
+		}
+
+		// FBZ canonical mode: merge legacy Emby rows + live FBZ rows under one
+		// canonical FBZ UUID and exclude orphan/deleted legacy accounts.
+		if len(fbzByID) > 0 {
+			merged := make(map[string]*TopUserStat, len(rawUsers))
+			for _, row := range rawUsers {
+				canon, ok := fbzByID[strings.ToLower(strings.TrimSpace(row.UserID))]
+				if !ok {
+					name := displayUserName(row.UserID, row.UserName, directory, "")
+					canon, ok = fbzByName[strings.ToLower(strings.TrimSpace(name))]
+					if !ok {
+						if dirName := displayUserName(row.UserID, "", directory, ""); dirName != "" {
+							canon, ok = fbzByName[strings.ToLower(strings.TrimSpace(dirName))]
+						}
+					}
+				}
+				if !ok {
+					continue
+				}
+				canonKey := strings.ToLower(canon.ID)
+				cur, exists := merged[canonKey]
+				if !exists {
+					merged[canonKey] = &TopUserStat{
+						UserID:          canon.ID,
+						UserName:        canon.Name,
+						PlayCount:       row.PlayCount,
+						DurationSeconds: row.DurationSeconds,
+						LastPlayedAt:    strings.TrimSpace(row.LastPlayedAt),
+					}
+					continue
+				}
+				cur.PlayCount += row.PlayCount
+				cur.DurationSeconds += row.DurationSeconds
+				cur.LastPlayedAt = newerLastPlayedAt(cur.LastPlayedAt, row.LastPlayedAt)
+			}
+
+			users := make([]TopUserStat, 0, len(merged))
+			for _, u := range merged {
+				u.DurationHours = round2(float64(u.DurationSeconds) / 3600.0)
+				users = append(users, *u)
+			}
+			sort.Slice(users, func(i, j int) bool {
+				if users[i].DurationSeconds != users[j].DurationSeconds {
+					return users[i].DurationSeconds > users[j].DurationSeconds
+				}
+				if users[i].PlayCount != users[j].PlayCount {
+					return users[i].PlayCount > users[j].PlayCount
+				}
+				if users[i].UserName != users[j].UserName {
+					return users[i].UserName < users[j].UserName
+				}
+				return users[i].UserID < users[j].UserID
+			})
+			if len(users) > limit {
+				users = users[:limit]
+			}
+			legacyUsers := make([]LegacyTopUser, 0, len(users))
+			for _, u := range users {
+				legacyUsers = append(legacyUsers, LegacyTopUser{
+					UserID:    u.UserID,
+					UserName:  u.UserName,
+					Plays:     u.PlayCount,
+					TotalTime: u.DurationSeconds,
+				})
+			}
+			return TopUsersResponse{
+				Status:      "success",
+				Data:        legacyUsers,
+				Days:        days,
+				Users:       users,
+				GeneratedAt: s.now().UTC().Format(time.RFC3339),
+			}, nil
+		}
+
+		// Non-FBZ / legacy Emby mode: preserve existing behavior and cap to limit.
+		users := rawUsers
+		if len(users) > limit {
+			users = users[:limit]
+		}
 		legacyUsers := make([]LegacyTopUser, 0, len(users))
 		for i := range users {
+			if users[i].DurationHours == 0 && users[i].DurationSeconds > 0 {
+				users[i].DurationHours = round2(float64(users[i].DurationSeconds) / 3600.0)
+			}
 			users[i].UserName = displayUserName(users[i].UserID, users[i].UserName, directory, "")
 			name := strings.TrimSpace(users[i].UserName)
 			if name == "" || strings.EqualFold(name, strings.TrimSpace(users[i].UserID)) {

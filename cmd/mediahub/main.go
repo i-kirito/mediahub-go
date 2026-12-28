@@ -246,9 +246,20 @@ func run() error {
 
 	// Legacy Emby users.db bridge: playback rows written during the Emby era carry
 	// 32-hex user IDs that never match FBZ UUIDs; resolve them to display names
-	// from the local (read-only mounted) Emby users.db when available.
+	// from the local (read-only mounted) Emby users.db and mediahub.db historical
+	// binding tables when available.
 	legacyUsersDBPath := web.ResolveLegacyEmbyUsersDBPath(cfg.LegacyEmbyUsersDB, cfg.PlaybackDBSource)
 	legacyUserDir := web.NewLegacyEmbyUserDirectory(legacyUsersDBPath)
+	if dbMgr != nil && dbMgr.MediaHub != nil {
+		mhDB := dbMgr.MediaHub.Reader
+		if mhDB == nil {
+			mhDB = dbMgr.MediaHub.Writer
+		}
+		if mhDB != nil {
+			legacyUserDir.SetMediaHubDB(mhDB)
+			logger.Info("legacy Emby user directory mediahub.db fallback attached", "users_db_present", legacyUsersDBPath != "")
+		}
+	}
 	if legacyUsersDBPath != "" {
 		logger.Info("legacy Emby user directory enabled", "path", legacyUsersDBPath)
 	}

@@ -33,20 +33,37 @@ const legacyEmbyUserDirectoryTTL = 10 * time.Minute
 type LegacyEmbyUserDirectory struct {
 	path string
 
-	mu       sync.Mutex
-	loaded   bool
-	names    map[string]string
-	loadedAt time.Time
-	nowFn    func() time.Time
+	mu         sync.Mutex
+	mediahubDB *sql.DB
+	loaded     bool
+	names      map[string]string
+	loadedAt   time.Time
+	nowFn      func() time.Time
 }
 
 // NewLegacyEmbyUserDirectory constructs a directory reader for the given
-// users.db path. An empty path disables the directory (all lookups miss).
+// users.db path. An empty path disables file lookup unless SetMediaHubDB is
+// also configured.
 func NewLegacyEmbyUserDirectory(dbPath string) *LegacyEmbyUserDirectory {
 	return &LegacyEmbyUserDirectory{
 		path:  strings.TrimSpace(dbPath),
 		nowFn: time.Now,
 	}
+}
+
+// SetMediaHubDB attaches a read-only handle to mediahub.db used as a fallback
+// source for legacy 32-hex Emby user ID → username mappings when Emby users.db
+// is absent or missing an entry. Thread-safe and safe on nil receiver.
+func (d *LegacyEmbyUserDirectory) SetMediaHubDB(db *sql.DB) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.mediahubDB = db
+	d.loaded = false
+	d.names = nil
+	d.loadedAt = time.Time{}
 }
 
 // ResolveLegacyEmbyUsersDBPath picks the Emby users.db location:
@@ -87,21 +104,90 @@ func (d *LegacyEmbyUserDirectory) Path() string {
 // Directory returns the cached legacy user ID → name map. It never fails: any
 // problem (missing file, unreadable DB, malformed rows) yields an empty map so
 // callers can always fall back to their neutral label.
-func (d *LegacyEmbyUserDirectory) Directory(_ context.Context) map[string]string {
-	if d == nil || d.path == "" {
+func (d *LegacyEmbyUserDirectory) Directory(ctx context.Context) map[string]string {
+	if d == nil {
 		return map[string]string{}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.path == "" && d.mediahubDB == nil {
+		return map[string]string{}
+	}
 	now := d.nowFn()
 	if d.loaded && now.Sub(d.loadedAt) < legacyEmbyUserDirectoryTTL {
 		return d.names
 	}
-	names := loadLegacyEmbyUserNames(d.path)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	names := map[string]string{}
+	if d.path != "" {
+		for id, name := range loadLegacyEmbyUserNames(d.path) {
+			storeLegacyUserName(names, id, name)
+		}
+	}
+	if d.mediahubDB != nil {
+		fillLegacyUserNamesFromMediaHubDB(ctx, d.mediahubDB, names)
+	}
 	d.loaded = true
 	d.names = names
 	d.loadedAt = now
 	return names
+}
+
+// isLegacy32HexID reports whether s is a legacy Emby 32-character ASCII hex user ID.
+func isLegacy32HexID(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func storeLegacyUserName(dst map[string]string, rawID, rawName string) {
+	id := strings.TrimSpace(rawID)
+	name := strings.TrimSpace(rawName)
+	if !isLegacy32HexID(id) || name == "" || strings.EqualFold(name, id) {
+		return
+	}
+	key := strings.ToLower(id)
+	if _, exists := dst[key]; !exists {
+		dst[key] = name
+	}
+}
+
+var legacyMediaHubUserQueries = []string{
+	`SELECT emby_user_id, emby_username FROM tg_user_bindings WHERE emby_user_id IS NOT NULL AND emby_username IS NOT NULL ORDER BY bound_at DESC`,
+	`SELECT user_id, username FROM request_users WHERE user_id IS NOT NULL AND username IS NOT NULL ORDER BY requested_at DESC`,
+	`SELECT user_id, username FROM msg_conversations WHERE user_id IS NOT NULL AND username IS NOT NULL ORDER BY last_time DESC`,
+	`SELECT user_id, username FROM point_logs WHERE user_id IS NOT NULL AND username IS NOT NULL ORDER BY id DESC`,
+	`SELECT target_user_id, target_user_name FROM user_audit_logs WHERE target_user_id IS NOT NULL AND target_user_name IS NOT NULL ORDER BY id DESC`,
+	`SELECT emby_user_id, emby_username FROM tg_reg_logs WHERE emby_user_id IS NOT NULL AND emby_username IS NOT NULL ORDER BY id DESC`,
+}
+
+func fillLegacyUserNamesFromMediaHubDB(ctx context.Context, db *sql.DB, dst map[string]string) {
+	if db == nil {
+		return
+	}
+	for _, query := range legacyMediaHubUserQueries {
+		rows, err := db.QueryContext(ctx, query)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var rawID, rawName sql.NullString
+			if err := rows.Scan(&rawID, &rawName); err != nil {
+				continue
+			}
+			storeLegacyUserName(dst, rawID.String, rawName.String)
+		}
+		_ = rows.Close()
+	}
 }
 
 // loadLegacyEmbyUserNames parses LocalUsersv2 rows from an Emby users.db.
@@ -138,11 +224,7 @@ func loadLegacyEmbyUserNames(dbPath string) map[string]string {
 		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 			continue
 		}
-		id := strings.TrimSpace(payload.IdString)
-		name := strings.TrimSpace(payload.Name)
-		if id != "" && name != "" {
-			out[strings.ToLower(id)] = name
-		}
+		storeLegacyUserName(out, payload.IdString, payload.Name)
 	}
 	return out
 }
