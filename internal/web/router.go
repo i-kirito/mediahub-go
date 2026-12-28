@@ -920,7 +920,7 @@ func baseDomains() []DomainDescriptor {
 		{Name: notify.DomainName, Stage: "stage1", Prefixes: []string{"/api/notify", "/api/v1/webhook"}},
 		{Name: ops.DomainName, Stage: "stage2", Prefixes: []string{"/api/115-playback-guard", "/api/manage/115-binding", "/api/user/115-binding", "/api/calendar/weekly", "/api/search", "/api/tasks", "/api/ops"}},
 		{Name: plugins.DomainName, Stage: "stage3", Prefixes: []string{"/api/plugins", "/api/plugin-center"}},
-		{Name: sysops.DomainName, Stage: "stage3", Prefixes: []string{"/api/audit", "/api/risk", "/api/insight", "/api/db", "/api/users", "/api/invites", "/api/operations"}},
+		{Name: sysops.DomainName, Stage: "stage3", Prefixes: []string{"/api/audit", "/api/risk", "/api/insight", "/api/db", "/api/users", "/api/invites"}},
 		{Name: subscription.DomainName, Stage: "stage3", Prefixes: []string{"/api/subscription-center"}},
 	}
 }

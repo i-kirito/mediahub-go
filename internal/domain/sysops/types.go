@@ -484,24 +484,6 @@ type InviteFilter struct {
 	Offset int
 }
 
-// BatchRenewRequest configures POST /api/operations/batch-renew.
-type BatchRenewRequest struct {
-	UserIDs []string `json:"user_ids"`
-	Days    int      `json:"days"`
-	DryRun  *bool    `json:"dry_run,omitempty"` // defaults to true
-	Confirm bool     `json:"confirm"`
-	Note    string   `json:"note,omitempty"`
-}
-
-// BatchDisableRequest configures POST /api/operations/batch-disable.
-type BatchDisableRequest struct {
-	UserIDs []string `json:"user_ids"`
-	Disable *bool    `json:"disable,omitempty"` // defaults to true
-	Reason  string   `json:"reason,omitempty"`
-	DryRun  *bool    `json:"dry_run,omitempty"` // defaults to true
-	Confirm bool     `json:"confirm"`
-}
-
 // BatchOperationItem describes one affected user in a batch operation preview or execution.
 type BatchOperationItem struct {
 	UserID        string `json:"user_id"`
@@ -510,15 +492,4 @@ type BatchOperationItem struct {
 	NewValue      string `json:"new_value,omitempty"`
 	Status        string `json:"status"` // preview | updated | failed
 	Error         string `json:"error,omitempty"`
-}
-
-// BatchOperationResponse is returned by /api/operations/batch-renew and /api/operations/batch-disable.
-type BatchOperationResponse struct {
-	Status        string               `json:"status"`
-	Operation     string               `json:"operation"`
-	DryRun        bool                 `json:"dry_run"`
-	Executed      bool                 `json:"executed"`
-	AffectedCount int                  `json:"affected_count"`
-	FailedCount   int                  `json:"failed_count"`
-	Items         []BatchOperationItem `json:"items"`
 }

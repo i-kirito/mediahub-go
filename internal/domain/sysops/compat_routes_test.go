@@ -428,149 +428,24 @@ func TestCompatRiskEndpoints(t *testing.T) {
 	}
 }
 
-// ---------------- 4. P2:operations (17 endpoints) ----------------
-
-func TestCompatOperationsEndpoints(t *testing.T) {
+func TestCompatOperationsRemoved(t *testing.T) {
 	svc, _, _ := setupCompatTestService(t, false)
-	ctx := context.Background()
-	if err := svc.ensureCompatSchema(ctx); err != nil {
-		t.Fatalf("ensureCompatSchema: %v", err)
-	}
-	nowStr := formatTimeUTC(svc.nowFn().UTC())
-	futureStr := formatTimeUTC(svc.nowFn().UTC().Add(30 * time.Minute))
-
-	// Seed login_failures, notification_deliveries, webhook_events, webhook_dispatches, ops_task_states, proxy_url
-	_, _ = svc.store.mhWriter.ExecContext(ctx,
-		`INSERT INTO login_failures (lock_key, lock_type, failure_count, locked_until, created_at, updated_at) VALUES (?, 'user', 5, ?, ?, ?)`,
-		"user:bob", futureStr, nowStr, nowStr,
-	)
-	_, _ = svc.store.mhWriter.ExecContext(ctx,
-		`INSERT INTO login_failures (lock_key, lock_type, failure_count, locked_until, created_at, updated_at) VALUES (?, 'ip', 8, ?, ?, ?)`,
-		"ip:10.0.0.9", futureStr, nowStr, nowStr,
-	)
-	_, _ = svc.store.mhWriter.ExecContext(ctx,
-		`INSERT INTO ops_task_states (task_id, status, last_run_at, run_count, fail_count, updated_at) VALUES ('sync_playback', 'succeeded', ?, 12, 0, ?)`,
-		nowStr, nowStr,
-	)
-	_, _ = svc.store.telWriter.ExecContext(ctx,
-		`INSERT INTO notification_deliveries (channel, target_masked, message_type, status, content_preview, error, retryable, source, retry_count, created_at, updated_at)
-		 VALUES ('telegram', 'chat***12', 'text', 'failed', 'test alert', 'timeout', 1, 'system', 0, ?, ?)`,
-		nowStr, nowStr,
-	)
-	_, _ = svc.store.telWriter.ExecContext(ctx,
-		`INSERT INTO webhook_events (event_uid, event_name, status, source_ip, content_type, payload, payload_size, message, received_at, created_at)
-		 VALUES ('ev-100', 'library.new', 'failed', '127.0.0.1', 'application/json', '{}', 2, 'handler err', ?, ?)`,
-		nowStr, nowStr,
-	)
-	_, _ = svc.store.mhWriter.ExecContext(ctx,
-		`INSERT INTO webhook_dispatches (event_key, handler_key, event_type, payload, status, error, created_at, updated_at)
-		 VALUES ('ev-100', 'notify_handler', 'library.new', '{}', 'failed', 'boom', 1, 1)`,
-	)
-	_ = svc.setKVJSON(ctx, kvKeyLegacySettings, map[string]any{
-		"proxy_url": "http://proxyuser:SuperSecretProxyPwd@127.0.0.1:7890",
-	})
-
 	h := svc.Routes()
 
-	// POST & GET /api/operations/frontend-events (dedupe + secret scrub)
-	rr := doReq(t, h, http.MethodPost, "/api/operations/frontend-events", map[string]any{
-		"event_type": "unhandledrejection",
-		"message":    "boom api_key=my_secret_key_123",
-		"source":     "app.js:10",
-		"page_url":   "/users",
-	})
-	m := assertStatusSuccess(t, rr, "create-frontend-event-1")
-	if strings.Contains(rr.Body.String(), "my_secret_key_123") {
-		t.Fatalf("frontend event leaked secret: %s", rr.Body.String())
-	}
-	if int(m["event"].(map[string]any)["occurrences"].(float64)) != 1 {
-		t.Fatalf("expected occurrences=1")
-	}
-	// Duplicate increments occurrences
-	rr = doReq(t, h, http.MethodPost, "/api/operations/frontend-events", map[string]any{
-		"event_type": "unhandledrejection",
-		"message":    "boom api_key=my_secret_key_123",
-		"source":     "app.js:10",
-		"page_url":   "/users",
-	})
-	m = assertStatusSuccess(t, rr, "create-frontend-event-2")
-	if int(m["event"].(map[string]any)["occurrences"].(float64)) != 2 {
-		t.Fatalf("expected deduplicated occurrences=2")
-	}
-
-	rr = doReq(t, h, http.MethodGet, "/api/operations/frontend-events", nil)
-	m = assertStatusSuccess(t, rr, "list-frontend-events")
-	if int(m["total"].(float64)) != 1 {
-		t.Fatalf("expected 1 unique frontend event, got %v", m["total"])
-	}
-
-	// GET /api/operations, anomaly-diagnosis, diagnostics, proxy-diagnostics, task-traces
-	assertStatusSuccess(t, doReq(t, h, http.MethodGet, "/api/operations", nil), "operations-overview")
-
-	rr = doReq(t, h, http.MethodGet, "/api/operations/anomaly-diagnosis", nil)
-	m = assertStatusSuccess(t, rr, "anomaly-diagnosis")
-	if int(m["total"].(float64)) < 2 {
-		t.Fatalf("expected anomalies detected for failed notif/webhook/locks, got %v", m["total"])
-	}
-
-	assertStatusSuccess(t, doReq(t, h, http.MethodGet, "/api/operations/diagnostics", nil), "operations-diagnostics")
-
-	rr = doReq(t, h, http.MethodGet, "/api/operations/proxy-diagnostics", nil)
-	assertStatusSuccess(t, rr, "proxy-diagnostics")
-	if strings.Contains(rr.Body.String(), "SuperSecretProxyPwd") {
-		t.Fatalf("proxy-diagnostics leaked proxy password: %s", rr.Body.String())
-	}
-
-	rr = doReq(t, h, http.MethodGet, "/api/operations/task-traces", nil)
-	m = assertStatusSuccess(t, rr, "task-traces")
-	if int(m["total"].(float64)) < 1 {
-		t.Fatalf("expected >=1 task trace")
-	}
-
-	// Login locks: GET, unlock, unlock-ip
-	rr = doReq(t, h, http.MethodGet, "/api/operations/login-locks", nil)
-	m = assertStatusSuccess(t, rr, "login-locks-list")
-	if int(m["total"].(float64)) != 2 {
-		t.Fatalf("expected 2 login locks, got %v", m["total"])
-	}
-	assertStatusSuccess(t, doReq(t, h, http.MethodPost, "/api/operations/login-locks/unlock", map[string]any{"username": "bob"}), "unlock-user")
-	assertStatusSuccess(t, doReq(t, h, http.MethodPost, "/api/operations/login-locks/unlock-ip", map[string]any{"ip": "10.0.0.9"}), "unlock-ip")
-
-	rr = doReq(t, h, http.MethodGet, "/api/operations/login-locks", nil)
-	m = assertStatusSuccess(t, rr, "login-locks-after-unlock")
-	if int(m["total"].(float64)) != 0 {
-		t.Fatalf("expected 0 login locks after unlock, got %v", m["total"])
-	}
-
-	// Notifications: GET list, GET /{id}, POST /{id}/retry
-	rr = doReq(t, h, http.MethodGet, "/api/operations/notifications", nil)
-	m = assertStatusSuccess(t, rr, "list-notifications")
-	if int(m["total"].(float64)) != 1 {
-		t.Fatalf("expected 1 notification")
-	}
-	assertStatusSuccess(t, doReq(t, h, http.MethodGet, "/api/operations/notifications/1", nil), "get-notification")
-	rr = doReq(t, h, http.MethodPost, "/api/operations/notifications/1/retry", nil)
-	m = assertStatusSuccess(t, rr, "retry-notification")
-	if int(m["data"].(map[string]any)["retry_count"].(float64)) != 1 {
-		t.Fatalf("expected retry_count=1")
-	}
-
-	// Webhooks: GET list, GET /{id}, POST /{id}/handler-retry, POST /{id}/replay
-	rr = doReq(t, h, http.MethodGet, "/api/operations/webhooks", nil)
-	m = assertStatusSuccess(t, rr, "list-webhooks")
-	if int(m["total"].(float64)) != 1 {
-		t.Fatalf("expected 1 webhook")
-	}
-	rr = doReq(t, h, http.MethodGet, "/api/operations/webhooks/1", nil)
-	m = assertStatusSuccess(t, rr, "get-webhook")
-	if len(m["dispatches"].([]any)) != 1 {
-		t.Fatalf("expected 1 webhook dispatch")
-	}
-	assertStatusSuccess(t, doReq(t, h, http.MethodPost, "/api/operations/webhooks/1/handler-retry", map[string]any{"handler_key": "notify_handler"}), "webhook-handler-retry")
-	rr = doReq(t, h, http.MethodPost, "/api/operations/webhooks/1/replay", nil)
-	m = assertStatusSuccess(t, rr, "webhook-replay")
-	if int(m["replay_count"].(float64)) < 2 {
-		t.Fatalf("expected replay_count>=2, got %v", m["replay_count"])
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/operations"},
+		{http.MethodGet, "/api/operations/diagnostics"},
+		{http.MethodGet, "/api/operations/frontend-events"},
+		{http.MethodPost, "/api/operations/frontend-events"},
+		{http.MethodPost, "/api/operations/batch-renew"},
+		{http.MethodPost, "/api/operations/batch-disable"},
+	} {
+		if rr := doReq(t, h, tc.method, tc.path, nil); rr.Code != http.StatusNotFound {
+			t.Fatalf("retired %s %s = %d want 404", tc.method, tc.path, rr.Code)
+		}
 	}
 }
 
@@ -924,24 +799,6 @@ func TestCompatAllRoutesMountedAndNilDBFallback(t *testing.T) {
 		"POST /api/risk/ban",
 		"POST /api/risk/kick",
 		"POST /api/risk/unban",
-		// P2:operations (17)
-		"GET /api/operations",
-		"GET /api/operations/anomaly-diagnosis",
-		"GET /api/operations/diagnostics",
-		"GET /api/operations/frontend-events",
-		"POST /api/operations/frontend-events",
-		"GET /api/operations/login-locks",
-		"POST /api/operations/login-locks/unlock",
-		"POST /api/operations/login-locks/unlock-ip",
-		"GET /api/operations/notifications",
-		"GET /api/operations/notifications/{id}",
-		"POST /api/operations/notifications/{id}/retry",
-		"GET /api/operations/proxy-diagnostics",
-		"GET /api/operations/task-traces",
-		"GET /api/operations/webhooks",
-		"GET /api/operations/webhooks/{id}",
-		"POST /api/operations/webhooks/{id}/handler-retry",
-		"POST /api/operations/webhooks/{id}/replay",
 		// P2:other Admin subset + GET /api/users (34)
 		"GET /api/users",
 		"GET /api/routes",
@@ -986,7 +843,6 @@ func TestCompatAllRoutesMountedAndNilDBFallback(t *testing.T) {
 	}
 
 	// Quick nil-DB smoke check
-	assertStatusSuccess(t, doReq(t, r, http.MethodGet, "/api/operations", nil), "nil-db-operations")
 	assertStatusSuccess(t, doReq(t, r, http.MethodGet, "/api/manage/tags", nil), "nil-db-tags")
 	assertStatusSuccess(t, doReq(t, r, http.MethodGet, "/api/risk/config", nil), "nil-db-risk-config")
 }

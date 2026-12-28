@@ -42,11 +42,10 @@ var subAdminRouteRules = []routePermissionRule{
 	// pickers. The management API /api/users stays behind "users".
 	{prefix: "/api/users/directory", methods: []string{"GET"}, anySubAdmin: true},
 
-	// Release notes, frontend telemetry and the shared notification inbox are
-	// available to every authenticated sub-admin.
+	// Release notes and the shared notification inbox are available to every
+	// authenticated sub-admin.
 	{prefix: "/api/release-notes", methods: []string{"GET"}, anySubAdmin: true},
 	{prefix: "/api/library/open/", methods: []string{"GET"}, anySubAdmin: true},
-	{prefix: "/api/operations/frontend-events", anySubAdmin: true},
 	{prefix: "/api/notifications", anySubAdmin: true},
 	{prefix: "/api/system/version_check", methods: []string{"GET"}, anySubAdmin: true},
 
@@ -81,8 +80,8 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/insight/ignores", pages: []string{"refine", "insight", "dashboard"}},
 	{prefix: "/api/insight/", pages: []string{"refine", "insight"}},
 	{prefix: "/api/insight", pages: []string{"refine", "insight"}},
-	{prefix: "/api/tasks", methods: []string{"GET"}, pages: []string{"dashboard", "settings", "operations"}},
-	{prefix: "/api/tasks", pages: []string{"operations", "settings"}},
+	{prefix: "/api/tasks", methods: []string{"GET"}, pages: []string{"dashboard", "settings"}},
+	{prefix: "/api/tasks", pages: []string{"settings"}},
 	{prefix: "/api/calendar/weekly", methods: []string{"GET"}, pages: []string{"dashboard", "calendar"}},
 	{prefix: "/api/calendar/", pages: []string{"calendar"}},
 	{prefix: "/api/calendar", pages: []string{"calendar"}},
@@ -119,7 +118,7 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/manage/requests/auto/enqueue-pending", pages: []string{"requests_approve"}},
 	{prefix: "/api/manage/requests", pages: []string{"requests_admin", "requests_approve"}},
 	{prefix: "/api/manage/feedback", pages: []string{"requests_admin", "requests_approve"}},
-	{prefix: "/api/notify/rules", pages: []string{"settings", "operations", "requests_admin", "requests_approve", "users", "users:view"}},
+	{prefix: "/api/notify/rules", pages: []string{"settings", "requests_admin", "requests_approve", "users", "users:view"}},
 
 	// Notify mute management (settings page / tools menu).
 	{prefix: "/api/notify_rules", pages: []string{"settings"}},
@@ -151,9 +150,7 @@ var subAdminRouteRules = []routePermissionRule{
 	{prefix: "/api/download-center/", pages: []string{"downloads"}},
 	{prefix: "/api/proxy/clear_cache", pages: []string{"dashboard"}},
 
-	// Operations, audit, risk, bot.
-	{prefix: "/api/operations/", pages: []string{"operations", "settings"}},
-	{prefix: "/api/operations", pages: []string{"operations", "settings"}},
+	// Audit, risk, bot.
 	{prefix: "/api/audit", pages: []string{"audit"}},
 	{prefix: "/api/risk", pages: []string{"risk"}},
 	{prefix: "/api/bot/", pages: []string{"bot"}},

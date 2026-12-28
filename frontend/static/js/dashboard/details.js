@@ -31,7 +31,7 @@
         system: {
             title: '服务器状态', subtitle: '资源占用与本次查看期间的变化', kicker: 'Live monitor',
             icon: 'fa-microchip', accent: '#6366f1', rgb: '99, 102, 241', periods: [],
-            links: [['/operations', 'fa-wave-square', '运行事件'], ['/settings', 'fa-stethoscope', '系统诊断']]
+            links: [['/settings', 'fa-stethoscope', '系统诊断']]
         },
         added: {
             title: '本周入库汇总', subtitle: '每日增量与最近进入媒体库的内容', kicker: 'Weekly arrivals',

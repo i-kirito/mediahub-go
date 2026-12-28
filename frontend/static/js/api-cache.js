@@ -14,7 +14,7 @@ const ApiCache = (() => {
         { test: path => path === '/api/users' || path.startsWith('/api/users/directory') || path.startsWith('/api/manage/users'), ttl: 30000 },
         { test: path => path.startsWith('/api/points/users'), ttl: 30000 },
         { test: path => path === '/api/db/health' || path === '/api/stats/live', ttl: 0 },
-        { test: path => path.startsWith('/api/notifications') || path.startsWith('/api/operations'), ttl: 0 },
+        { test: path => path.startsWith('/api/notifications'), ttl: 0 },
         { test: path => path.startsWith('/api/manage/requests') || path.startsWith('/api/manage/feedback'), ttl: 0 },
     ];
 

@@ -3,7 +3,6 @@
 
     const nativeFetch = window.fetch.bind(window);
     const polls = new Map();
-    const reportWindow = [];
     const UI_STATE_PREFIX = 'embypulse.admin-ui.v1';
     const LIST_STATE_SCHEMA = 2;
     let activeDialog = null;
@@ -374,28 +373,7 @@
     }
 
     function report(type, message, context = {}) {
-        const id = String(context.diagnostic_id || diagnosticCode());
-        const now = Date.now();
-        while (reportWindow.length && reportWindow[0] < now - 60000) reportWindow.shift();
-        if (reportWindow.length >= 12) return id;
-        reportWindow.push(now);
-        const payload = JSON.stringify({
-            event_type: String(type || 'frontend_error').slice(0, 40),
-            message: String(message || '未知前端异常').slice(0, 1000),
-            source: String(context.source || '').slice(0, 300),
-            page_url: location.pathname + location.search,
-            stack: String(context.stack || '').slice(0, 4000),
-            context: { ...context, diagnostic_id: id }
-        });
-        const url = '/api/operations/frontend-events';
-        try {
-            if (navigator.sendBeacon) {
-                navigator.sendBeacon(url, new Blob([payload], { type: 'application/json' }));
-            } else {
-                nativeFetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: payload, keepalive: true }).catch(() => {});
-            }
-        } catch (_) {}
-        return id;
+        return String(context.diagnostic_id || diagnosticCode());
     }
 
     function showState(container, type, message, retry, options = {}) {

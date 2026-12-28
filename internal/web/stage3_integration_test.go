@@ -209,7 +209,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		"/api/user/messages", "/api/user/feedback",
 		"/api/plugins", "/api/plugin-center",
 		"/api/audit", "/api/risk", "/api/insight",
-		"/api/db", "/api/users", "/api/invites", "/api/operations",
+		"/api/db", "/api/users", "/api/invites",
 		"/api/settings", "/api/system", "/api/gaps", "/api/refine", "/api/refiner",
 		"/api/notify_rules", "/api/notifications", "/api/release-notes",
 		"/api/tasks", "/api/calendar", "/api/clients", "/api/history",
@@ -217,7 +217,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		"/api/manage", "/api/routes", "/api/bot", "/api/115-playback-guard",
 		"/api/download-center", "/api/points", "/api/messages",
 		"/gaps", "/requests_admin", "/content", "/insight", "/refine",
-		"/settings", "/users_manage", "/plugins", "/audit", "/operations",
+		"/settings", "/users_manage", "/plugins", "/audit",
 	}, ",")
 
 	cfg, err := config.LoadWithLookup(func(k string) (string, bool) {
@@ -616,7 +616,6 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		"/api/audit/logs",
 		"/api/risk/status",
 		"/api/db/health",
-		"/api/operations",
 		"/api/system/logs",
 		"/api/system/network_check",
 		"/api/manage/users",
@@ -652,7 +651,6 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		{"/users_manage", http.StatusForbidden},
 		{"/plugins", http.StatusForbidden},
 		{"/audit", http.StatusForbidden},
-		{"/operations", http.StatusForbidden},
 	} {
 		rr := doSub(http.MethodGet, tc.path, "")
 		if rr.Code != tc.want {
@@ -804,7 +802,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	for _, blocked := range []string{
 		"/api/plugins", "/api/plugins/emby_restart/status", "/api/audit/logs", "/api/risk/status",
 		"/api/insight/summary", "/api/db/health", "/api/db/restore",
-		"/api/users/list", "/api/invites/list", "/api/operations/batch-disable",
+		"/api/users/list", "/api/invites/list",
 		"/api/manage/requests/list", "/api/manage/announcements", "/api/manage/feedback",
 		"/api/go/status", "/healthz",
 	} {
@@ -940,7 +938,6 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		{"/api/plugins/emby_restart/trigger", `{"mode":"manual","dry_run":false}`},
 		{"/api/plugins/quark115/submit", `{"share_url":"https://pan.quark.cn/s/abc12345","target_cid":"0","dry_run":false}`},
 		{"/api/risk/check", `{"dry_run":false}`},
-		{"/api/operations/batch-disable", `{"user_ids":["u-member"],"confirm":true,"dry_run":false}`},
 	} {
 		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
 		req.Host = "127.0.0.1:10317"

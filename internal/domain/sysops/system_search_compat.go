@@ -364,7 +364,6 @@ func (s *Service) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 		{Title: "用户管理", Path: "/users", Type: "page"},
 		{Title: "并发风控中心", Path: "/risk", Type: "page"},
 		{Title: "审计日志", Path: "/audit", Type: "page"},
-		{Title: "运维中心", Path: "/operations", Type: "page"},
 		{Title: "系统设置", Path: "/settings", Type: "page"},
 		{Title: "缺集管理", Path: "/gaps", Type: "page"},
 		{Title: "重复媒体去重", Path: "/dedupe", Type: "page"},

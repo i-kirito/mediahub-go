@@ -92,8 +92,6 @@ func TestSubAdminRoutePermissionMapping(t *testing.T) {
 		{http.MethodGet, "/api/release-notes", true, []string{"*"}, "view"},
 		{http.MethodGet, "/api/notifications", true, []string{"*"}, "view"},
 		{http.MethodDelete, "/api/notifications/clear", true, []string{"*"}, "delete"},
-		{http.MethodPost, "/api/operations/frontend-events", true, []string{"*"}, "edit"},
-		{http.MethodGet, "/api/operations", true, []string{"operations", "settings"}, "view"},
 		{http.MethodGet, "/api/unknown/thing", false, nil, ""},
 	}
 	for _, tc := range cases {
@@ -256,7 +254,6 @@ func TestSubAdminMediahubPermissionMatrix(t *testing.T) {
 		{http.MethodGet, "/api/notifications", true},
 		{http.MethodDelete, "/api/notifications/1", true},
 		{http.MethodGet, "/api/release-notes", true},
-		{http.MethodGet, "/api/operations/frontend-events", true},
 
 		// Denied: settings/users/plugins/audit/risk and other admin surfaces.
 		{http.MethodGet, "/api/settings", false},
@@ -277,8 +274,6 @@ func TestSubAdminMediahubPermissionMatrix(t *testing.T) {
 		{http.MethodPost, "/api/plugins/hdhive/unlock", false},
 		{http.MethodGet, "/api/audit/logs", false},
 		{http.MethodGet, "/api/risk/status", false},
-		{http.MethodGet, "/api/operations", false},
-		{http.MethodGet, "/api/operations/diagnostics", false},
 		{http.MethodGet, "/api/db/health", false},
 		{http.MethodGet, "/api/routes", false},
 		{http.MethodGet, "/api/bot/settings", false},
@@ -374,7 +369,6 @@ func TestRequireAdminOrPermissionMiddleware(t *testing.T) {
 		{http.MethodGet, "/api/audit/logs"},
 		{http.MethodGet, "/api/risk/status"},
 		{http.MethodGet, "/api/db/health"},
-		{http.MethodGet, "/api/operations"},
 		{http.MethodGet, "/api/system/logs"},
 		{http.MethodPost, "/api/auth/local-users"},
 	} {

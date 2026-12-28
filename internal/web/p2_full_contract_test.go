@@ -197,7 +197,7 @@ func TestFull500FrontendContractWiringAndPortalIsolation(t *testing.T) {
 		"/api/insight/quality",
 		// P2:binding_115
 		"/api/manage/115-binding/overview",
-		// P1:system_search & P2:audit & P2:db_tools & P2:risk & P2:operations & P2:other
+		// P1:system_search & P2:audit & P2:db_tools & P2:risk & P2:other
 		"/api/global-search?q=test",
 		"/api/library/search?q=test",
 		"/api/release-notes",
@@ -211,10 +211,6 @@ func TestFull500FrontendContractWiringAndPortalIsolation(t *testing.T) {
 		"/api/db/migration/check",
 		"/api/risk/config",
 		"/api/risk/summary",
-		"/api/operations",
-		"/api/operations/diagnostics",
-		"/api/operations/login-locks",
-		"/api/operations/webhooks",
 		"/api/users",
 		"/api/routes",
 		"/api/settings/ai-llm",
@@ -264,7 +260,6 @@ func TestFull500FrontendContractWiringAndPortalIsolation(t *testing.T) {
 		"/api/plugins/hdhive/dashboard",
 		"/api/notify/rules",
 		"/api/risk/config",
-		"/api/operations",
 		"/api/clients/data",
 		"/api/db/deep_check",
 		"/api/settings/ai-llm",

@@ -1540,7 +1540,7 @@ async function fetchAttention() {
     const container = document.getElementById('attention-container');
     const totalEl = document.getElementById('attention-total');
     if (!container) return;
-    const destinations = {requests: '/requests_admin', automation: '/requests_admin', notifications: '/operations'};
+    const destinations = {requests: '/requests_admin', automation: '/requests_admin', notifications: '/notify'};
     const icons = {requests: 'fa-clapperboard', automation: 'fa-wand-magic-sparkles', notifications: 'fa-bell'};
     try {
         const json = await fetchJSON('/api/dashboard/attention', {noCache: true, signal: getDashboardSignal()});

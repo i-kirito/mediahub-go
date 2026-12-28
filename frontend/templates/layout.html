@@ -225,7 +225,6 @@
             'calendar': 'a[href="/calendar"]',
             'subscriptions': 'a[href="/subscriptions"]',
             'bot': 'a[href="/bot"]',
-            'operations': 'a[href="/operations"]',
             'settings': 'a[href="/settings"], a[href="/system"]',
             'about': 'a[href="/about"]',
             'plugins': 'a[href="/plugins"]'
@@ -234,10 +233,9 @@
         // 从模板变量获取权限
         var userPermissions = {{ user_permissions | tojson | safe }};
         var isAdmin = {{ is_admin | tojson | safe }};
-        // 菜单可见性：requests_approve 同时可见工单大厅；settings 同时可见运行事件中心；历史 insight 兼容可见画质与洗版。
+        // 菜单可见性：requests_approve 同时可见工单大厅；历史 insight 兼容可见画质与洗版。
         var effectivePermissions = Array.isArray(userPermissions) ? userPermissions.slice() : [];
         if (effectivePermissions.includes('requests_approve')) effectivePermissions.push('requests_admin');
-        if (effectivePermissions.includes('settings')) effectivePermissions.push('operations');
         if (effectivePermissions.some(function(p) { return p === 'insight' || p.indexOf('insight:') === 0 || p.indexOf('refine:') === 0; }) && !effectivePermissions.includes('refine')) {
             effectivePermissions.push('refine');
         }
@@ -347,7 +345,6 @@
                 <p class="px-3 text-[11px] font-black text-gray-400 dark:text-gray-500 mb-2 uppercase tracking-[0.1em] opacity-80">系统与构建</p>
                 <div class="space-y-1">
                     <a href="/bot" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'bot' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %} {{ nav_permission_class('bot') }}"><i class="fa-solid fa-robot w-7 text-center text-[16px]"></i> 机器人助手</a>
-                    <a href="/operations" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'operations' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %} {{ nav_permission_class_any('operations', 'settings') }}"><i class="fa-solid fa-tower-broadcast w-7 text-center text-[16px]"></i> 运行事件中心</a>
                     <a href="/settings" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'settings' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %} {{ nav_permission_class('settings') }}"><i class="fa-solid fa-gear w-7 text-center text-[16px]"></i> 系统设置</a>
                     <a href="/about" class="nav-item flex items-center px-3 py-2 rounded-xl text-[14px] font-bold transition-colors {% if active_page == 'about' %}bg-brand-50 dark:bg-apple-hoverDark text-brand-500{% else %}text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-apple-hoverDark/50{% endif %} {{ nav_permission_class('about') }}"><i class="fa-solid fa-circle-info w-7 text-center text-[16px]"></i> 关于与支持</a>
                 </div>
@@ -464,7 +461,6 @@
                                 <a href="/users_manage" class="flex flex-col items-center justify-center gap-1.5 min-h-[62px] rounded-xl bg-blue-50/80 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:scale-[1.02] transition"><i class="fa-solid fa-user-plus text-[13px]"></i><span class="text-[10px] font-black">用户管理</span></a>
                                 <a href="/requests_admin" class="flex flex-col items-center justify-center gap-1.5 min-h-[62px] rounded-xl bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:scale-[1.02] transition"><i class="fa-solid fa-ticket text-[13px]"></i><span class="text-[10px] font-black">处理工单</span></a>
                                 <a href="/gaps" class="flex flex-col items-center justify-center gap-1.5 min-h-[62px] rounded-xl bg-amber-50/80 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:scale-[1.02] transition"><i class="fa-solid fa-puzzle-piece text-[13px]"></i><span class="text-[10px] font-black">缺集扫描</span></a>
-                                <a href="/operations" class="flex flex-col items-center justify-center gap-1.5 min-h-[62px] rounded-xl bg-cyan-50/80 dark:bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 hover:scale-[1.02] transition"><i class="fa-solid fa-route text-[13px]"></i><span class="text-[10px] font-black">任务追踪</span></a>
                             </div>
 
                             <div class="h-px bg-gray-100 dark:bg-white/5 mx-2 my-1"></div>
@@ -580,7 +576,6 @@
 
             <div class="mobile-menu-group bg-white/60 dark:bg-apple-cardDark/60 backdrop-blur-md rounded-2xl overflow-hidden shadow-sm border border-white/50 dark:border-white/5">
                 <a href="/bot" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5 {{ nav_permission_class('bot') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-teal-500 text-white flex justify-center items-center"><i class="fa-solid fa-robot"></i></div><span class="text-[15px] font-medium">机器人助手</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
-                <a href="/operations" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5 {{ nav_permission_class_any('operations', 'settings') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-cyan-600 text-white flex justify-center items-center"><i class="fa-solid fa-tower-broadcast"></i></div><span class="text-[15px] font-medium">运行事件中心</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
                 <a href="/settings" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5 {{ nav_permission_class('settings') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-gray-700 text-white flex justify-center items-center"><i class="fa-solid fa-gear"></i></div><span class="text-[15px] font-medium">系统设置</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
                 <a href="/plugins" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 border-b border-gray-200/50 dark:border-white/5 {{ nav_permission_class('plugins') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-violet-600 text-white flex justify-center items-center"><i class="fa-solid fa-puzzle-piece"></i></div><span class="text-[15px] font-medium">插件中心</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
                 <a href="/about" class="nav-item flex items-center justify-between p-3.5 active:bg-gray-50/50 dark:active:bg-apple-hoverDark/50 {{ nav_permission_class('about') }}"><div class="flex items-center gap-3"><div class="w-7 h-7 rounded-[8px] bg-gray-400 text-white flex justify-center items-center"><i class="fa-solid fa-circle-info"></i></div><span class="text-[15px] font-medium">关于与支持</span></div><i class="fa-solid fa-chevron-right text-[12px] text-gray-400 dark:text-gray-500"></i></a>
@@ -2129,7 +2124,7 @@
             }
         }
 
-        const NAV_MAP = { 'requests_admin': { icon: 'fa-clapperboard', text: '工单', url: '/requests_admin' }, 'users': { icon: 'fa-users-gear', text: '用户', url: '/users_manage' }, 'messages': { icon: 'fa-comments', text: '消息', url: '/messages' }, 'details': { icon: 'fa-magnifying-glass-chart', text: '洞察', url: '/details' }, 'gaps': { icon: 'fa-puzzle-piece', text: '缺集', url: '/gaps' }, 'refine': { icon: 'fa-wand-magic-sparkles', text: '画质', label: '画质与洗版', url: '/refine' }, 'dedupe': { icon: 'fa-clone', text: '去重', url: '/dedupe' }, 'content': { icon: 'fa-film', text: '排行', url: '/content' }, 'history': { icon: 'fa-clock-rotate-left', text: '历史', url: '/history' }, 'calendar': { icon: 'fa-calendar-days', text: '日历', url: '/calendar' }, 'bot': { icon: 'fa-robot', text: '机器', url: '/bot' }, 'clients': { icon: 'fa-desktop', text: '管控', url: '/clients' }, 'risk': { icon: 'fa-shield-halved', text: '风控', url: '/risk' }, 'operations': { icon: 'fa-tower-broadcast', text: '事件', url: '/operations' }, 'settings': { icon: 'fa-gear', text: '设置', url: '/settings' }, 'about': { icon: 'fa-circle-info', text: '关于', url: '/about' } };
+        const NAV_MAP = { 'requests_admin': { icon: 'fa-clapperboard', text: '工单', url: '/requests_admin' }, 'users': { icon: 'fa-users-gear', text: '用户', url: '/users_manage' }, 'messages': { icon: 'fa-comments', text: '消息', url: '/messages' }, 'details': { icon: 'fa-magnifying-glass-chart', text: '洞察', url: '/details' }, 'gaps': { icon: 'fa-puzzle-piece', text: '缺集', url: '/gaps' }, 'refine': { icon: 'fa-wand-magic-sparkles', text: '画质', label: '画质与洗版', url: '/refine' }, 'dedupe': { icon: 'fa-clone', text: '去重', url: '/dedupe' }, 'content': { icon: 'fa-film', text: '排行', url: '/content' }, 'history': { icon: 'fa-clock-rotate-left', text: '历史', url: '/history' }, 'calendar': { icon: 'fa-calendar-days', text: '日历', url: '/calendar' }, 'bot': { icon: 'fa-robot', text: '机器', url: '/bot' }, 'clients': { icon: 'fa-desktop', text: '管控', url: '/clients' }, 'risk': { icon: 'fa-shield-halved', text: '风控', url: '/risk' }, 'settings': { icon: 'fa-gear', text: '设置', url: '/settings' }, 'about': { icon: 'fa-circle-info', text: '关于', url: '/about' } };
         function normalizeSavedNavKeys(rawList) {
             if (!Array.isArray(rawList)) return [];
             const seen = new Set();
@@ -2146,7 +2141,6 @@
             if (permissions.some(p => p.startsWith(key + ':'))) return true;
             if (key === 'refine' && permissions.some(p => p === 'insight' || p.startsWith('insight:'))) return true;
             if (key === 'requests_admin' && permissions.includes('requests_approve')) return true;
-            if (key === 'operations' && permissions.includes('settings')) return true;
             return false;
         }
         function renderMobileDynamicNav() {

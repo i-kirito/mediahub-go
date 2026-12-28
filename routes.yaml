@@ -49,7 +49,6 @@ takeover_prefixes:
   - /risk
   - /scrape_history
   - /users
-  - /operations
   - /notify
   # Stage 2: Library, Ingestion & Ops
   - /api/gaps
@@ -90,7 +89,6 @@ takeover_prefixes:
   - /api/db
   - /api/users
   - /api/invites
-  - /api/operations
   # Phase 2B-2 & 2C: Full Legacy Frontend Contract Takeover (500/500)
   - /api/history
   - /api/clients

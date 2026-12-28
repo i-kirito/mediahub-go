@@ -93,10 +93,13 @@ func TestSubAdminPagePermissionEnforcement(t *testing.T) {
 			t.Fatalf("legacy insight sub_admin GET %s = %d want 200", path, rec.Code)
 		}
 	}
-	for _, path := range []string{"/settings", "/system", "/users", "/users_manage", "/plugins", "/audit", "/operations", "/bot", "/points", "/clients", "/calendar", "/downloads", "/dedupe", "/details", "/history"} {
+	for _, path := range []string{"/settings", "/system", "/users", "/users_manage", "/plugins", "/audit", "/bot", "/points", "/clients", "/calendar", "/downloads", "/dedupe", "/details", "/history"} {
 		if rec := doPageRequest(r, http.MethodGet, path, mediahub); rec.Code != http.StatusForbidden {
 			t.Fatalf("mediahub GET %s = %d want 403", path, rec.Code)
 		}
+	}
+	if rec := doPageRequest(r, http.MethodGet, "/operations", admin); rec.Code != http.StatusNotFound {
+		t.Fatalf("retired GET /operations = %d want 404", rec.Code)
 	}
 	// A sub-admin with only requests_approve can still open the ticket hall.
 	approver := &auth.Principal{UserID: "local:3", Username: "approver", Role: "sub_admin", AuthSource: "local", Permissions: []string{"requests_approve"}}
@@ -153,8 +156,8 @@ func TestRealLayoutNavPermissionsForMediahub(t *testing.T) {
 	if strings.Contains(linkClass("/requests_admin"), "hidden") {
 		t.Fatalf("requests_admin nav unexpectedly hidden for mediahub: %s", linkClass("/requests_admin"))
 	}
-	if !strings.Contains(linkClass("/operations"), "hidden") {
-		t.Fatalf("operations nav should be hidden for mediahub: %s", linkClass("/operations"))
+	if strings.Contains(body, `href="/operations"`) {
+		t.Fatalf("retired /operations nav link must not appear in layout.html")
 	}
 	if !strings.Contains(linkClass("/settings"), "hidden") {
 		t.Fatalf("settings nav should be hidden for mediahub: %s", linkClass("/settings"))

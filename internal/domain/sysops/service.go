@@ -254,9 +254,6 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Post("/api/invites/create", s.handleCreateInvite)
 	r.Delete("/api/invites/{code}", s.handleDeleteInvite)
 
-	r.Post("/api/operations/batch-renew", s.handleBatchRenew)
-	r.Post("/api/operations/batch-disable", s.handleBatchDisable)
-
 	// 7. Phase 2B-2 + 2C Frontend Compatibility Routes
 	s.mountCompatRoutes(r)
 }
@@ -297,25 +294,6 @@ func (s *Service) mountCompatRoutes(r chi.Router) {
 	r.Post("/api/risk/ban", s.handleRiskBan)
 	r.Post("/api/risk/kick", s.handleRiskKick)
 	r.Post("/api/risk/unban", s.handleRiskUnban)
-
-	// P2:operations (17)
-	r.Get("/api/operations", s.handleOperationsOverview)
-	r.Get("/api/operations/anomaly-diagnosis", s.handleOperationsAnomalyDiagnosis)
-	r.Get("/api/operations/diagnostics", s.handleOperationsDiagnostics)
-	r.Get("/api/operations/frontend-events", s.handleOperationsListFrontendEvents)
-	r.Post("/api/operations/frontend-events", s.handleOperationsCreateFrontendEvent)
-	r.Get("/api/operations/login-locks", s.handleOperationsLoginLocks)
-	r.Post("/api/operations/login-locks/unlock", s.handleOperationsUnlockLoginLock)
-	r.Post("/api/operations/login-locks/unlock-ip", s.handleOperationsUnlockLoginIP)
-	r.Get("/api/operations/notifications", s.handleOperationsListNotifications)
-	r.Get("/api/operations/notifications/{id}", s.handleOperationsGetNotification)
-	r.Post("/api/operations/notifications/{id}/retry", s.handleOperationsRetryNotification)
-	r.Get("/api/operations/proxy-diagnostics", s.handleOperationsProxyDiagnostics)
-	r.Get("/api/operations/task-traces", s.handleOperationsTaskTraces)
-	r.Get("/api/operations/webhooks", s.handleOperationsListWebhooks)
-	r.Get("/api/operations/webhooks/{id}", s.handleOperationsGetWebhook)
-	r.Post("/api/operations/webhooks/{id}/handler-retry", s.handleOperationsWebhookHandlerRetry)
-	r.Post("/api/operations/webhooks/{id}/replay", s.handleOperationsWebhookReplay)
 
 	// P2:other Admin subset + GET /api/users (34)
 	r.Get("/api/users", s.handleCompatUsersList)
