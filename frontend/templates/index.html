@@ -3,7 +3,7 @@
 {% block head %}
 <script defer src="/static/vendor/chart/chart.umd.js?v=4.4.0"></script>
 <script defer src="/static/vendor/sortable/Sortable.min.js?v=1.15.0"></script>
-    <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}-b2x3">
+    <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}-b2x3-p2">
 {% endblock %}
 
 {% block content %}
@@ -21,7 +21,7 @@
             </div>
         </div>
         {# -- 订阅概览 -- #}
-        <div class="apple-card widget-item dashboard-detail-card stat-card-mobile dash-bento-card relative flex flex-col justify-between min-h-[160px] group" data-id="widget-subscriptions" data-default-size="2x3" data-dashboard-detail="subscriptions">
+        <div class="apple-card widget-item dashboard-detail-card stat-card-mobile dash-bento-card dash-bento-subs relative flex flex-col justify-between min-h-[160px] group" data-id="widget-subscriptions" data-default-size="2x3" data-dashboard-detail="subscriptions">
             <div class="widget-drag-handle absolute top-3 left-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-30 cursor-grab active:cursor-grabbing opacity-0 group-hover:opacity-100"><i class="fa-solid fa-grip-vertical text-[12px]"></i></div>
             <button onclick="toggleWidgetMenu(event, 'widget-subscriptions')" class="widget-menu-btn absolute top-3 right-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-brand-500 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-20"><i class="fa-solid fa-ellipsis text-[12px]"></i></button>
             <div class="dash-bento-head">
@@ -35,19 +35,19 @@
                 </a>
             </div>
             <div class="dash-subs-kpis">
-                <div class="dash-kpi-tile">
+                <div class="dash-kpi-tile is-indigo">
                     <span class="dash-kpi-label">追更中</span>
                     <strong id="subs-kpi-active" class="dash-kpi-val is-indigo font-mono">--</strong>
                 </div>
-                <div class="dash-kpi-tile">
+                <div class="dash-kpi-tile is-neutral">
                     <span class="dash-kpi-label">总订阅</span>
                     <strong id="subs-kpi-total" class="dash-kpi-val font-mono">--</strong>
                 </div>
-                <div class="dash-kpi-tile">
-                    <span class="dash-kpi-label">电影·剧集</span>
-                    <strong id="subs-kpi-split" class="dash-kpi-val font-mono">--</strong>
+                <div class="dash-kpi-tile is-violet">
+                    <span class="dash-kpi-label">电影 · 剧集</span>
+                    <strong id="subs-kpi-split" class="dash-kpi-val is-violet font-mono">--</strong>
                 </div>
-                <div class="dash-kpi-tile">
+                <div id="subs-kpi-sites-tile" class="dash-kpi-tile is-neutral">
                     <span class="dash-kpi-label">活跃PT站</span>
                     <strong id="subs-kpi-sites" class="dash-kpi-val font-mono">--</strong>
                 </div>
@@ -58,7 +58,7 @@
         </div>
 
         {# -- 下载概览 -- #}
-        <div class="apple-card widget-item dashboard-detail-card stat-card-mobile dash-bento-card relative flex flex-col justify-between min-h-[160px] group" data-id="widget-downloads" data-default-size="2x3" data-dashboard-detail="downloads">
+        <div class="apple-card widget-item dashboard-detail-card stat-card-mobile dash-bento-card dash-bento-dl relative flex flex-col justify-between min-h-[160px] group" data-id="widget-downloads" data-default-size="2x3" data-dashboard-detail="downloads">
             <div class="widget-drag-handle absolute top-3 left-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-30 cursor-grab active:cursor-grabbing opacity-0 group-hover:opacity-100"><i class="fa-solid fa-grip-vertical text-[12px]"></i></div>
             <button onclick="toggleWidgetMenu(event, 'widget-downloads')" class="widget-menu-btn absolute top-3 right-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-brand-500 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-20"><i class="fa-solid fa-ellipsis text-[12px]"></i></button>
             <div class="dash-bento-head">
@@ -67,20 +67,32 @@
                     <h3 class="dash-bento-title">下载概览</h3>
                     <span id="dl-client-pill" class="dash-bento-pill is-neutral">检测中</span>
                 </div>
-                <button type="button" onclick="refreshDownloadsOverview(event)" class="dash-bento-refresh-btn" title="刷新下载概览" aria-label="刷新下载概览">
-                    <i id="dl-refresh-icon" class="fa-solid fa-arrows-rotate"></i>
-                </button>
+                <div class="dash-bento-actions">
+                    <a href="/settings#downloader-clients" onclick="event.stopPropagation()" class="dash-bento-link is-sky" title="配置下载器">
+                        <span>下载器</span><i class="fa-solid fa-sliders"></i>
+                    </a>
+                    <button type="button" onclick="refreshDownloadsOverview(event)" class="dash-bento-refresh-btn" title="刷新下载概览" aria-label="刷新下载概览">
+                        <i id="dl-refresh-icon" class="fa-solid fa-arrows-rotate"></i>
+                    </button>
+                </div>
             </div>
             <div class="dash-dl-bar">
                 <div class="dash-dl-speeds">
-                    <span class="dash-speed-item is-down"><i class="fa-solid fa-arrow-down"></i><strong id="dl-speed-down" class="font-mono">0 B/s</strong></span>
-                    <span class="dash-speed-item is-up"><i class="fa-solid fa-arrow-up"></i><strong id="dl-speed-up" class="font-mono">0 B/s</strong></span>
+                    <div class="dash-speed-block is-down">
+                        <span class="dash-speed-label">下载</span>
+                        <strong class="dash-speed-val font-mono"><i class="fa-solid fa-arrow-down"></i><span id="dl-speed-down">0 B/s</span></strong>
+                    </div>
+                    <span class="dash-dl-divider" aria-hidden="true"></span>
+                    <div class="dash-speed-block is-up">
+                        <span class="dash-speed-label">上传</span>
+                        <strong class="dash-speed-val font-mono"><i class="fa-solid fa-arrow-up"></i><span id="dl-speed-up">0 B/s</span></strong>
+                    </div>
                 </div>
                 <div class="dash-dl-chips">
-                    <span class="dash-status-chip is-sky">下载中 <b id="dl-chip-downloading" class="font-mono">0</b></span>
-                    <span class="dash-status-chip is-emerald">做种 <b id="dl-chip-seeding" class="font-mono">0</b></span>
-                    <span class="dash-status-chip is-amber">暂停 <b id="dl-chip-paused" class="font-mono">0</b></span>
-                    <span class="dash-status-chip is-indigo">近期推种 <b id="dl-chip-pushes" class="font-mono">0</b></span>
+                    <span id="dl-chip-wrap-downloading" class="dash-status-chip is-sky is-zero">下载中 <b id="dl-chip-downloading" class="font-mono">0</b></span>
+                    <span id="dl-chip-wrap-seeding" class="dash-status-chip is-emerald is-zero">做种 <b id="dl-chip-seeding" class="font-mono">0</b></span>
+                    <span id="dl-chip-wrap-paused" class="dash-status-chip is-amber is-zero">暂停 <b id="dl-chip-paused" class="font-mono">0</b></span>
+                    <span id="dl-chip-wrap-pushes" class="dash-status-chip is-indigo is-zero">推种 <b id="dl-chip-pushes" class="font-mono">0</b></span>
                 </div>
             </div>
             <div id="dl-overview-list" class="dash-bento-list">
@@ -326,9 +338,9 @@
 <script src="/static/js/dashboard/state.js?v=20261228-bento-subs-dl"></script>
 <script src="/static/js/dashboard/utils.js?v={{ asset_version }}-authfix-20261218"></script>
 <script src="/static/js/dashboard/layout.js?v={{ asset_version }}-dashboard-scale-20261209"></script>
-<script src="/static/js/dashboard/widgets.js?v={{ asset_version }}-20261225-recentv7-20261228-subsdl-b2x3"></script>
+<script src="/static/js/dashboard/widgets.js?v={{ asset_version }}-20261225-recentv7-20261228-subsdl-b2x3-p2"></script>
 <script src="/static/js/dashboard/charts.js?v={{ asset_version }}-trendfix-20261216"></script>
-<script src="/static/js/dashboard/details.js?v={{ asset_version }}-20261228-subs-dl"></script>
+<script src="/static/js/dashboard/details.js?v={{ asset_version }}-20261228-subs-dl-b2x3-p2"></script>
 <script src="/static/js/dashboard/init.js?v={{ asset_version }}-20261228-subs-dl"></script>
 <script>setEmbyConfig(window.EmbyLinks.base, window.EmbyLinks.serverId);</script>
 {% endblock %}

@@ -306,11 +306,32 @@ func (h *proxyPWAHandler) mountPublicRoutes(r chi.Router) {
 
 func (h *proxyPWAHandler) mountAdminRoutes(admin chi.Router) {
 	admin.Get("/api/library/open/{item_id}", h.handleLibraryOpen)
+	admin.Get("/api/proxy/tmdb_poster", h.handleProxyTMDBPoster)
 	admin.Post("/api/proxy/clear_cache", h.handleClearProxyCache)
 	admin.Post("/api/pwa/set_default_icon", h.handlePWASetDefaultIcon)
 	admin.Post("/api/pwa/set_app_name", h.handlePWASetAppName)
 	admin.Post("/api/pwa/upload_icon", h.handlePWAUploadIcon)
 	admin.Delete("/api/pwa/delete_icon/{icon_id}", h.handlePWADeleteIcon)
+}
+
+func (h *proxyPWAHandler) handleProxyTMDBPoster(w http.ResponseWriter, r *http.Request) {
+	posterPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if !safeTMDBPosterPathRe.MatchString(posterPath) {
+		http.Error(w, "invalid poster path", http.StatusBadRequest)
+		return
+	}
+	size := strings.TrimSpace(r.URL.Query().Get("size"))
+	if size == "" {
+		size = "w185"
+	} else if size != "w185" && size != "w342" {
+		http.Error(w, "invalid poster size", http.StatusBadRequest)
+		return
+	}
+	imageURL := "https://image.tmdb.org/t/p/" + size + posterPath
+	if !h.proxyRemoteImage(w, r, "tmdb-poster:"+size+":"+posterPath, imageURL) {
+		w.Header().Set("Cache-Control", "no-store")
+		http.NotFound(w, r)
+	}
 }
 
 // ---------------- Image Proxy (strict Emby-host SSRF protection) ----------------

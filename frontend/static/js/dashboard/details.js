@@ -254,8 +254,15 @@
                 const tag = isTV
                     ? (finite(item.season) > 0 ? `剧集 · S${String(finite(item.season)).padStart(2, '0')}` : '剧集')
                     : (finite(item.year) > 0 ? `电影 · ${finite(item.year)}` : '电影');
-                const meta = `${tag} · ${subSourceLabel(item.source)}`;
-                return `<div class="detail-list-row"><span class="detail-list-icon"><i class="fa-solid ${isTV ? 'fa-tv' : 'fa-film'}"></i></span><span class="detail-list-main"><strong class="detail-list-title">${safe(item.title || '未命名订阅')}</strong><small class="detail-list-sub">${safe(meta)}</small></span><span class="detail-pill is-indigo">追更中</span></div>`;
+                const totalEps = finite(item.total_episodes);
+                const dlEps = Math.max(0, finite(item.downloaded_episodes));
+                const metaParts = [tag, subSourceLabel(item.source)];
+                if (totalEps > 0) metaParts.push(`已更 ${dlEps}/${totalEps}`);
+                const posterPath = typeof item.poster_path === 'string' ? item.poster_path.trim() : '';
+                const posterImg = posterPath
+                    ? `<img src="/api/proxy/tmdb_poster?path=${encodeURIComponent(posterPath)}&size=w185" alt="" loading="lazy" decoding="async" onerror="this.remove()">`
+                    : '';
+                return `<div class="detail-list-row"><span class="detail-sub-poster ${isTV ? 'is-tv' : 'is-movie'}"><i class="fa-solid ${isTV ? 'fa-tv' : 'fa-film'}" aria-hidden="true"></i>${posterImg}</span><span class="detail-list-main"><strong class="detail-list-title">${safe(item.title || '未命名订阅')}</strong><small class="detail-list-sub">${safe(metaParts.join(' · '))}</small></span><span class="detail-pill is-indigo">追更中</span></div>`;
             }).join('')}</div>`
             : empty('fa-rss', '暂无活跃订阅', '前往订阅中心添加电影或剧集后会自动展示');
 
@@ -294,6 +301,9 @@
         const tasksHtml = tasks.length
             ? `<div class="detail-list">${tasks.map(t => {
                 const [stateLabel, stateCls] = downloadStateMeta(t.state);
+                const parsed = typeof window.parseTorrentDisplay === 'function'
+                    ? window.parseTorrentDisplay(t.name)
+                    : { title: t.name || '未命名任务', badges: [], raw: t.name || '' };
                 const pct = Math.max(0, Math.min(100, Math.round(finite(t.progress) * 10) / 10));
                 const speedParts = [];
                 if (finite(t.dl_speed) > 0) speedParts.push(`↓ ${formatSpeedText(t.dl_speed)}`);
@@ -301,7 +311,11 @@
                 const subParts = [t.client_name || '下载器', formatBytesText(t.size)];
                 if (t.category) subParts.push(t.category);
                 if (speedParts.length) subParts.push(speedParts.join(' · '));
-                return `<article class="detail-dl-task"><div class="detail-dl-task-top"><strong class="detail-list-title">${safe(t.name || '未命名任务')}</strong><span class="detail-pill ${stateCls}">${safe(stateLabel)}</span></div><div class="detail-dl-task-meta"><span>${safe(subParts.join(' · '))}</span><b class="font-mono">${safe(pct.toFixed(pct >= 100 ? 0 : 1))}%</b></div><div class="detail-dl-progress"><i class="${stateCls}" style="width:${pct}%"></i></div></article>`;
+                const badgeTags = (parsed.badges || []).map(b => `<span class="detail-dl-spec-tag">${safe(b)}</span>`).join('');
+                const rawSub = parsed.raw && parsed.raw !== parsed.title
+                    ? `<div class="detail-dl-raw" title="${safe(parsed.raw)}">${safe(parsed.raw)}</div>`
+                    : '';
+                return `<article class="detail-dl-task" title="${safe(parsed.raw || parsed.title)}"><div class="detail-dl-task-top"><div class="detail-dl-title-line"><strong class="detail-list-title">${safe(parsed.title)}</strong>${badgeTags}</div><span class="detail-pill ${stateCls}">${safe(stateLabel)}</span></div>${rawSub}<div class="detail-dl-task-meta"><span>${safe(subParts.join(' · '))}</span><b class="font-mono">${safe(pct.toFixed(pct >= 100 ? 0 : 1))}%</b></div><div class="detail-dl-progress"><i class="${stateCls}" style="width:${pct}%"></i></div></article>`;
             }).join('')}</div>`
             : empty('fa-cloud-arrow-down', '当前暂无活动下载任务', clients.length ? '下载器当前空闲，有新任务后会实时显示' : '配置下载器或启用 PT 推种后将在这里汇总');
 

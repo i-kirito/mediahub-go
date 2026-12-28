@@ -98,6 +98,128 @@ function formatDashPushBadge(status, dryRun) {
     return { label: status || '记录', cls: 'is-neutral' };
 }
 
+/* ---- 智能解析种子标题与规格微标签 ---- */
+const TORRENT_EXT_RE = /\.(?:mkv|mp4|avi|ts|m2ts|iso|rmvb|mov|wmv)$/i;
+const TORRENT_LEADING_BRACKET_RE = /^[\s]*[\[【]([^\]】]+)[\]】][\s._-]*/;
+const TORRENT_TAG_ONLY_RE = /^(?:4k|uhd|hdr\d*\+?|dv|dovi|1080[pi]|720p|2160p|bd|bdrip|web-?dl|h\.?26[45]|x26[45]|hevc|aac|flac|中字|双语|国语|粤语|简繁|繁简|完结|全集|合集|动画|电影|剧集|无水印|高码|高码率|特效字幕|内封|外挂)$/i;
+const TORRENT_SEASON_RE = /(?:^|[\s._\-\[\(（])(S\d{1,2}(?:E\d{1,3}(?:-E?\d{1,3})?|-S\d{1,2})?)(?=$|[\s._\-\]\)）])/i;
+const TORRENT_CN_SEASON_RE = /第\s*(\d{1,2})\s*季/;
+const TORRENT_RES_RE = /(?:^|[\s._\-\[\(（])(2160p|4K|UHD|1080[pi]|720p)(?=$|[\s._\-\]\)）])/i;
+const TORRENT_DV_RE = /(?:^|[\s._\-\[\(（])(DoVi|DV|Dolby[\s._-]?Vision)(?=$|[\s._\-\]\)）])/i;
+const TORRENT_HDR_RE = /(?:^|[\s._\-\[\(（])(HDR10\+|HDR10|HDR)(?=$|[\s._\-\]\)）])/i;
+const TORRENT_YEAR_RE = /(?:^|[\s._\-\[\(（])((?:19|20)\d{2})(?=$|[\s._\-\]\)）])/;
+const TORRENT_CUTOFF_RE = /(?:^|[\s._\-\[\(（])(?:S\d{1,2}(?:E\d{1,3}(?:-E?\d{1,3})?|-S\d{1,2})?|Season[\s._-]?\d{1,2}|EP?\d{1,3}(?:-E?P?\d{1,3})?|Complete|2160p|1080[pi]|720p|4K|UHD|WEB-?DL|WEBRip|Blu-?Ray|BDRip|REMUX|HDTV|DVDRip|H\.?26[45]|x26[45]|HEVC|AV1|AAC\d*\.?\d*|DDP\d*\.?\d*|TrueHD|Atmos|DTS|FLAC|HDR10\+?|HDR|DoVi|DV|\d{2,3}FPS|10bit|8bit|friDay|DSNP|ATVP|AMZN|HMAX|NF|Baha|B-Global|MYTVSUPER|KKTV|WeTV|Youku|MGTV|IQ)(?=$|[\s._\-\]\)）])/i;
+const TORRENT_CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
+const TORRENT_ROMAN_SUFFIX_RE = /^(?:I{1,3}|IV|V|VI{0,3}|IX|X|SP|OVA|OAD|PV|MV)$/i;
+
+function parseTorrentDisplay(rawName) {
+    const raw = String(rawName == null ? '' : rawName).trim();
+    if (!raw) return { title: '未命名任务', badges: [], raw: '' };
+
+    const stripped = raw.replace(TORRENT_EXT_RE, '').trim();
+
+    let seasonBadge = '';
+    const seasonMatch = stripped.match(TORRENT_SEASON_RE);
+    if (seasonMatch) {
+        seasonBadge = seasonMatch[1].toUpperCase();
+    } else {
+        const cnSeason = stripped.match(TORRENT_CN_SEASON_RE);
+        if (cnSeason) {
+            seasonBadge = `S${String(Number(cnSeason[1])).padStart(2, '0')}`;
+        }
+    }
+
+    let resBadge = '';
+    const resMatch = stripped.match(TORRENT_RES_RE);
+    if (resMatch) {
+        const token = resMatch[1].toLowerCase();
+        if (token === '2160p' || token === '4k' || token === 'uhd') resBadge = '4K';
+        else if (token === '1080p' || token === '1080i') resBadge = '1080p';
+        else if (token === '720p') resBadge = '720p';
+    }
+
+    let rangeBadge = '';
+    if (TORRENT_DV_RE.test(stripped)) rangeBadge = 'DV';
+    else if (TORRENT_HDR_RE.test(stripped)) rangeBadge = 'HDR';
+
+    let yearBadge = '';
+    const yearMatch = stripped.match(TORRENT_YEAR_RE);
+    if (yearMatch) yearBadge = yearMatch[1];
+
+    const badges = [];
+    if (seasonBadge) {
+        badges.push(seasonBadge);
+        if (resBadge) badges.push(resBadge);
+        else if (rangeBadge) badges.push(rangeBadge);
+    } else if (resBadge) {
+        if (rangeBadge) {
+            badges.push(resBadge, rangeBadge);
+        } else if (yearBadge) {
+            badges.push(yearBadge, resBadge);
+        } else {
+            badges.push(resBadge);
+        }
+    } else {
+        if (yearBadge) badges.push(yearBadge);
+        if (rangeBadge && badges.length < 2) badges.push(rangeBadge);
+    }
+
+    let working = stripped;
+    // Unwrap leading bracketed CJK title (e.g. [我独自生活].Home.Alone...) or drop pure tag brackets.
+    for (let guard = 0; guard < 3; guard++) {
+        const bm = working.match(TORRENT_LEADING_BRACKET_RE);
+        if (!bm) break;
+        const inner = bm[1].trim();
+        const rest = working.slice(bm[0].length).trim();
+        if (!rest) {
+            working = inner;
+            break;
+        }
+        if (TORRENT_TAG_ONLY_RE.test(inner)) {
+            working = rest;
+            continue;
+        }
+        if (TORRENT_CJK_RE.test(inner)) {
+            working = `${inner} ${rest}`;
+            break;
+        }
+        break;
+    }
+
+    // Find earliest technical / year cutoff position after index 0.
+    let cutIndex = working.length;
+    const techMatch = TORRENT_CUTOFF_RE.exec(working);
+    if (techMatch && techMatch.index > 0 && techMatch.index < cutIndex) {
+        cutIndex = techMatch.index;
+    }
+    const yrExec = TORRENT_YEAR_RE.exec(working);
+    if (yrExec && yrExec.index > 0 && yrExec.index < cutIndex) {
+        cutIndex = yrExec.index;
+    }
+
+    let title = working.slice(0, cutIndex);
+    title = title.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+    title = title.replace(/[\s\-·:：(\[【]+$/, '').trim();
+
+    // Remove trailing pure-Latin English alias after a CJK title (e.g. "流星幻剑 Meteor Magic Sword" -> "流星幻剑").
+    if (TORRENT_CJK_RE.test(title)) {
+        const trailingLatin = title.match(/^(.+[\u3400-\u9fff\uf900-\ufaff\d])\s+([A-Za-z][A-Za-z0-9\s'&:!?,.-]+)$/);
+        if (trailingLatin) {
+            const cjkPrefix = trailingLatin[1].trim();
+            const latinTail = trailingLatin[2].trim();
+            const cjkCount = (cjkPrefix.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
+            const latinLetterCount = (latinTail.match(/[A-Za-z]/g) || []).length;
+            if (cjkCount >= 2 && latinLetterCount >= 3 && !TORRENT_ROMAN_SUFFIX_RE.test(latinTail)) {
+                title = cjkPrefix;
+            }
+        }
+    }
+
+    if (!title) title = raw;
+    return { title, badges: badges.slice(0, 2), raw };
+}
+window.parseTorrentDisplay = parseTorrentDisplay;
+
 /* ---- 订阅概览卡片 ---- */
 async function fetchSubscriptionsOverview() {
     const listEl = document.getElementById('subs-overview-list');
@@ -122,8 +244,21 @@ async function fetchSubscriptionsOverview() {
 
         setText('subs-kpi-active', active);
         setText('subs-kpi-total', total);
-        setText('subs-kpi-split', `${movies}/${tv}`);
-        setText('subs-kpi-sites', `${sitesEnabled}/${sitesTotal}`);
+
+        const splitEl = document.getElementById('subs-kpi-split');
+        if (splitEl) {
+            splitEl.innerHTML = `${movies}<span class="dash-kpi-sep">/</span>${tv}`;
+        }
+        const sitesEl = document.getElementById('subs-kpi-sites');
+        if (sitesEl) {
+            sitesEl.innerHTML = `${sitesEnabled}<span class="dash-kpi-sep">/</span>${sitesTotal}`;
+            sitesEl.classList.toggle('is-emerald', sitesEnabled > 0);
+        }
+        const sitesTile = document.getElementById('subs-kpi-sites-tile');
+        if (sitesTile) {
+            sitesTile.classList.toggle('is-emerald', sitesEnabled > 0);
+            sitesTile.classList.toggle('is-neutral', sitesEnabled <= 0);
+        }
 
         const pill = document.getElementById('subs-pt-pill');
         if (pill) {
@@ -146,20 +281,42 @@ async function fetchSubscriptionsOverview() {
         const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
 
         if (subs.length > 0) {
-            listEl.innerHTML = subs.slice(0, 4).map(item => {
+            const cardsHtml = subs.slice(0, 6).map(item => {
                 const isTV = String(item.media_type || '').toLowerCase() === 'tv';
                 const seasonNum = Number(item.season) || 0;
                 const yearNum = Number(item.year) || 0;
-                const typeChip = isTV
-                    ? (seasonNum > 0 ? `剧集 S${String(seasonNum).padStart(2, '0')}` : '剧集')
-                    : (yearNum > 0 ? `电影 ${yearNum}` : '电影');
-                return `<div class="dash-bento-row">
-                    <span class="dash-bento-row-dot is-indigo"></span>
-                    <span class="dash-bento-row-title">${escapeHtml(item.title || '未命名订阅')}</span>
-                    <span class="dash-bento-chip is-neutral">${escapeHtml(typeChip)}</span>
-                    <span class="dash-bento-chip is-indigo">追更中</span>
+                const totalEps = Number(item.total_episodes) || 0;
+                const dlEps = item.downloaded_episodes !== undefined && item.downloaded_episodes !== null && Number.isFinite(Number(item.downloaded_episodes))
+                    ? Math.max(0, Number(item.downloaded_episodes))
+                    : 0;
+                const metaParts = [];
+                if (isTV) {
+                    metaParts.push(seasonNum > 0 ? `剧集 S${String(seasonNum).padStart(2, '0')}` : '剧集');
+                } else {
+                    metaParts.push('电影');
+                }
+                if (yearNum > 0) metaParts.push(String(yearNum));
+                if (totalEps > 0) metaParts.push(`${dlEps}/${totalEps}`);
+
+                const posterPath = typeof item.poster_path === 'string' ? item.poster_path.trim() : '';
+                const posterImg = posterPath
+                    ? `<img src="/api/proxy/tmdb_poster?path=${encodeURIComponent(posterPath)}&size=w185" loading="lazy" decoding="async" alt="" onerror="this.remove()">`
+                    : '';
+                const titleText = item.title || '未命名订阅';
+
+                return `<div class="dash-sub-card">
+                    <div class="dash-sub-poster ${isTV ? 'is-tv' : 'is-movie'}">
+                        <i class="fa-solid ${isTV ? 'fa-tv' : 'fa-film'}" aria-hidden="true"></i>
+                        ${posterImg}
+                    </div>
+                    <div class="dash-sub-main">
+                        <div class="dash-sub-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</div>
+                        <div class="dash-sub-meta">${escapeHtml(metaParts.join(' · '))}</div>
+                    </div>
+                    <span class="dash-sub-badge"><span>追更</span></span>
                 </div>`;
             }).join('');
+            listEl.innerHTML = `<div class="dash-subs-grid">${cardsHtml}</div>`;
         } else if (pushes.length > 0) {
             listEl.innerHTML = pushes.slice(0, 4).map(hit => {
                 const badge = formatDashPushBadge(hit.status, Boolean(hit.dry_run));
@@ -187,6 +344,12 @@ async function fetchDownloadsOverview(forceRefresh = false) {
     const setText = (id, val) => {
         const el = document.getElementById(id);
         if (el) el.textContent = String(val);
+    };
+    const updateChip = (wrapId, countId, count) => {
+        const n = Math.max(0, Number(count) || 0);
+        setText(countId, n);
+        const wrap = document.getElementById(wrapId);
+        if (wrap) wrap.classList.toggle('is-zero', n === 0);
     };
     try {
         const url = forceRefresh ? '/api/dashboard/downloads?refresh=1' : '/api/dashboard/downloads';
@@ -218,36 +381,75 @@ async function fetchDownloadsOverview(forceRefresh = false) {
 
         setText('dl-speed-down', formatDashSpeed(d.dl_speed));
         setText('dl-speed-up', formatDashSpeed(d.up_speed));
-        setText('dl-chip-downloading', Number(d.downloading) || 0);
-        setText('dl-chip-seeding', Number(d.seeding) || 0);
-        setText('dl-chip-paused', Number(d.paused) || 0);
-        setText('dl-chip-pushes', pushes.length);
-
-        const activeDownloads = tasks.filter(t => {
-            const st = String(t.state || '').toLowerCase();
-            return st === 'downloading' || st === 'stalled' || st === 'queued' || Number(t.dl_speed) > 0;
-        });
+        updateChip('dl-chip-wrap-downloading', 'dl-chip-downloading', d.downloading);
+        updateChip('dl-chip-wrap-seeding', 'dl-chip-seeding', d.seeding);
+        updateChip('dl-chip-wrap-paused', 'dl-chip-paused', d.paused);
+        updateChip('dl-chip-wrap-pushes', 'dl-chip-pushes', pushes.length);
 
         const renderTaskRows = (items) => items.slice(0, 4).map(t => {
+            const parsed = parseTorrentDisplay(t.name);
             const pct = Math.max(0, Math.min(100, Math.round((Number(t.progress) || 0) * 10) / 10));
             const st = String(t.state || '').toLowerCase();
+            const dlSpeed = Number(t.dl_speed) || 0;
+            const upSpeed = Number(t.up_speed) || 0;
+            const sizeBytes = Number(t.size) || 0;
             const isSeeding = st === 'seeding' || st === 'completed';
-            const fillCls = isSeeding ? 'is-emerald' : (st === 'paused' || st === 'stalled' ? 'is-amber' : 'is-sky');
-            const speedText = Number(t.dl_speed) > 0
-                ? `↓ ${formatDashSpeed(t.dl_speed)}`
-                : (Number(t.up_speed) > 0 ? `↑ ${formatDashSpeed(t.up_speed)}` : (isSeeding ? '做种中' : '等待中'));
-            return `<div class="dash-dl-task-row">
+            const isError = st === 'error';
+            const isAmber = st === 'paused' || st === 'stalled' || st === 'queued';
+
+            let dotCls = 'is-sky';
+            if (dlSpeed > 0) dotCls = 'is-sky is-live';
+            else if (isError) dotCls = 'is-rose';
+            else if (isSeeding) dotCls = 'is-emerald';
+            else if (isAmber) dotCls = 'is-amber';
+
+            let fillCls = 'is-sky';
+            if (pct <= 0) fillCls = 'is-idle';
+            else if (isError) fillCls = 'is-rose';
+            else if (isSeeding) fillCls = 'is-emerald';
+            else if (isAmber && dlSpeed <= 0) fillCls = 'is-amber';
+
+            let speedText = '等待中';
+            let speedCls = 'is-idle';
+            if (dlSpeed > 0) {
+                speedText = `↓ ${formatDashSpeed(dlSpeed)}`;
+                speedCls = 'is-down';
+            } else if (upSpeed > 0) {
+                speedText = `↑ ${formatDashSpeed(upSpeed)}`;
+                speedCls = 'is-up';
+            } else if (isSeeding) {
+                speedText = '做种中';
+            } else if (st === 'paused') {
+                speedText = '已暂停';
+            } else if (isError) {
+                speedText = '异常';
+            }
+
+            const badgesHtml = parsed.badges.map((b, idx) =>
+                `<span class="dash-dl-spec-tag${idx === 1 || b === '4K' ? ' is-accent' : ''}">${escapeHtml(b)}</span>`
+            ).join('');
+            const sizeHtml = sizeBytes > 0
+                ? `<span class="dash-dl-size-tag font-mono">${escapeHtml(formatDashBytes(sizeBytes))}</span>`
+                : '';
+
+            return `<div class="dash-dl-task-row" title="${escapeHtml(parsed.raw || parsed.title)}">
                 <div class="dash-dl-task-head">
-                    <span class="dash-bento-row-title">${escapeHtml(t.name || '未命名任务')}</span>
-                    <span class="dash-dl-task-meta font-mono">${escapeHtml(speedText)} · ${pct.toFixed(pct >= 100 ? 0 : 1)}%</span>
+                    <div class="dash-dl-task-left">
+                        <span class="dash-dl-state-dot ${dotCls}" aria-hidden="true"></span>
+                        <span class="dash-dl-task-title" title="${escapeHtml(parsed.raw || parsed.title)}">${escapeHtml(parsed.title)}</span>
+                        ${badgesHtml}
+                    </div>
+                    <div class="dash-dl-task-telemetry font-mono">
+                        <span class="dash-dl-speed-tag ${speedCls}">${escapeHtml(speedText)}</span>
+                        ${sizeHtml}
+                        <span class="dash-dl-pct">${pct.toFixed(pct >= 100 ? 0 : 1)}%</span>
+                    </div>
                 </div>
                 <div class="dash-dl-progress-track"><div class="dash-dl-progress-fill ${fillCls}" style="width:${pct}%"></div></div>
             </div>`;
         }).join('');
 
-        if (activeDownloads.length > 0) {
-            listEl.innerHTML = renderTaskRows(activeDownloads);
-        } else if (tasks.length > 0) {
+        if (tasks.length > 0) {
             listEl.innerHTML = renderTaskRows(tasks);
         } else if (pushes.length > 0) {
             listEl.innerHTML = pushes.slice(0, 4).map(hit => {

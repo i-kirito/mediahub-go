@@ -1,0 +1,122 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+function loadWidgetsContext() {
+  const embyLinksCode = fs.readFileSync(
+    path.join(__dirname, '../static/js/emby-links.js'),
+    'utf8'
+  );
+  const utilsCode = fs.readFileSync(
+    path.join(__dirname, '../static/js/dashboard/utils.js'),
+    'utf8'
+  );
+  const widgetsCode = fs.readFileSync(
+    path.join(__dirname, '../static/js/dashboard/widgets.js'),
+    'utf8'
+  );
+
+  const ctx = {
+    console,
+    URL,
+    URLSearchParams,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { origin: 'https://hub.example.com', hostname: 'hub.example.com', pathname: '/', search: '' },
+    document: {
+      hidden: false,
+      getElementById: () => null,
+      createElement: () => ({ style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} }),
+      createTextNode: text => ({ text }),
+      body: { appendChild() {} },
+    },
+    autoFitPosterGrid() {},
+    autoFitLibraryHeight() {},
+    showToast() {},
+    async fetch() {
+      return { ok: true, status: 200, json: async () => ({ status: 'success', data: [] }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(embyLinksCode, ctx);
+  vm.runInContext(utilsCode, ctx);
+  vm.runInContext(widgetsCode, ctx);
+  return ctx;
+}
+
+const ctx = loadWidgetsContext();
+
+test('parseTorrentDisplay cleans bilingual dotted Chinese+English releases', () => {
+  const res = ctx.parseTorrentDisplay(
+    '流星幻剑.Meteor.Magic.Sword.S01.2021.1080p.WEB-DL.H264.AAC-ADWeb'
+  );
+  assert.equal(res.title, '流星幻剑');
+  assert.deepEqual(Array.from(res.badges), ['S01', '1080p']);
+  assert.equal(res.raw, '流星幻剑.Meteor.Magic.Sword.S01.2021.1080p.WEB-DL.H264.AAC-ADWeb');
+});
+
+test('parseTorrentDisplay unwraps bracketed CJK title releases', () => {
+  const res = ctx.parseTorrentDisplay(
+    '[我独自生活].Home.Alone.2013.S01.Complete.1080p.friDay.WEB-DL.H264.AAC-UBWEB'
+  );
+  assert.equal(res.title, '我独自生活');
+  assert.deepEqual(Array.from(res.badges), ['S01', '1080p']);
+});
+
+test('parseTorrentDisplay handles pure English 4K series releases', () => {
+  const res = ctx.parseTorrentDisplay(
+    'Rivals.S01.2024.2160p.DSNP.WEB-DL.H265.HDR.DDP5.1.Atmos-ADWeb'
+  );
+  assert.equal(res.title, 'Rivals');
+  assert.deepEqual(Array.from(res.badges), ['S01', '4K']);
+});
+
+test('parseTorrentDisplay handles double-dot season+resolution releases', () => {
+  const res = ctx.parseTorrentDisplay(
+    '女士的法则.Lady.of.Law.S01..2160p.WEB-DL.H265.60FPS.DDP2.0-ADWeb'
+  );
+  assert.equal(res.title, '女士的法则');
+  assert.deepEqual(Array.from(res.badges), ['S01', '4K']);
+});
+
+test('parseTorrentDisplay handles pure movie releases with year and 4K', () => {
+  const res = ctx.parseTorrentDisplay(
+    'Oppenheimer.2023.2160p.BluRay.REMUX.TrueHD.7.1.Atmos-FGT'
+  );
+  assert.equal(res.title, 'Oppenheimer');
+  assert.deepEqual(Array.from(res.badges), ['2023', '4K']);
+});
+
+test('parseTorrentDisplay handles episode SxxExx and HDR/DV movies', () => {
+  const ep = ctx.parseTorrentDisplay('Severance.S02E01.2160p.ATVP.WEB-DL.DV.H265-NTb.mkv');
+  assert.equal(ep.title, 'Severance');
+  assert.deepEqual(Array.from(ep.badges), ['S02E01', '4K']);
+
+  const dvMovie = ctx.parseTorrentDisplay('Dune.Part.Two.2024.2160p.WEB-DL.DoVi.HDR.H265');
+  assert.equal(dvMovie.title, 'Dune Part Two');
+  assert.deepEqual(Array.from(dvMovie.badges), ['4K', 'DV']);
+});
+
+test('parseTorrentDisplay preserves clean non-scene titles and CJK+Roman numerals', () => {
+  const clean = ctx.parseTorrentDisplay('流浪地球 II');
+  assert.equal(clean.title, '流浪地球 II');
+  assert.deepEqual(Array.from(clean.badges), []);
+
+  const plain = ctx.parseTorrentDisplay('三体 动画版');
+  assert.equal(plain.title, '三体 动画版');
+  assert.deepEqual(Array.from(plain.badges), []);
+});
+
+test('parseTorrentDisplay handles empty and whitespace inputs safely', () => {
+  for (const input of ['', '   ', null, undefined]) {
+    const res = ctx.parseTorrentDisplay(input);
+    assert.equal(res.title, '未命名任务');
+    assert.deepEqual(Array.from(res.badges), []);
+    assert.equal(res.raw, '');
+  }
+});

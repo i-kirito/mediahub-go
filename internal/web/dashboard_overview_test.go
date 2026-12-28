@@ -729,3 +729,95 @@ func TestDownloaderAdapter_QBLoginReferer403AndRejectsCiphertext(t *testing.T) {
 		t.Fatalf("expected delete Referer=%q, got %q", srv.URL, gotDeleteReferer)
 	}
 }
+
+func TestNormalizeDashboardTMDBPosterPath(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "raw jpg", raw: "/abcDEF_12-34.jpg", want: "/abcDEF_12-34.jpg"},
+		{name: "raw uppercase ext", raw: "/Poster99.JPG", want: "/Poster99.jpg"},
+		{name: "raw webp", raw: "/poster_2026.webp", want: "/poster_2026.webp"},
+		{name: "full tmdb w500", raw: "https://image.tmdb.org/t/p/w500/kyeqWdyUXW608qlYkRqosgbbJyK.jpg", want: "/kyeqWdyUXW608qlYkRqosgbbJyK.jpg"},
+		{name: "full tmdb 443 original png", raw: "https://image.tmdb.org:443/t/p/original/AbCd1234.PNG", want: "/AbCd1234.png"},
+		{name: "http rejected", raw: "http://image.tmdb.org/t/p/w185/AbCd1234.jpg", want: ""},
+		{name: "foreign host rejected", raw: "https://evil.example/t/p/w185/AbCd1234.jpg", want: ""},
+		{name: "userinfo rejected", raw: "https://user:pass@image.tmdb.org/t/p/w185/AbCd1234.jpg", want: ""},
+		{name: "query string rejected", raw: "https://image.tmdb.org/t/p/w185/AbCd1234.jpg?x=1", want: ""},
+		{name: "fragment rejected", raw: "https://image.tmdb.org/t/p/w185/AbCd1234.jpg#top", want: ""},
+		{name: "traversal in path", raw: "/../secret.jpg", want: ""},
+		{name: "traversal in url", raw: "https://image.tmdb.org/t/p/../AbCd1234.jpg", want: ""},
+		{name: "extra slash rejected", raw: "/nested/AbCd1234.jpg", want: ""},
+		{name: "svg rejected", raw: "/AbCd1234.svg", want: ""},
+		{name: "too short rejected", raw: "/ab.jpg", want: ""},
+		{name: "empty", raw: "   ", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeDashboardTMDBPosterPath(tc.raw); got != tc.want {
+				t.Fatalf("normalizeDashboardTMDBPosterPath(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDashboardSubscriptions_PosterAndEpisodes(t *testing.T) {
+	env := newDashboardOverviewTestEnv(t, true)
+	w := env.dbMgr.MediaHub.Writer
+
+	rows := []struct {
+		title      string
+		mediaType  string
+		tmdbID     int64
+		season     int
+		year       int
+		poster     string
+		totalEps   int
+		dlJSON     string
+		updatedAt  string
+	}{
+		{"仙逆", "tv", 234567, 1, 2023, "https://image.tmdb.org/t/p/w500/xianniPoster123.jpg", 24, "[1,2,3,4,5,6]", "2026-12-28T10:03:00Z"},
+		{"流浪地球3", "movie", 345678, 0, 2027, "/earth3Poster_99.webp", 0, "[]", "2026-12-28T10:02:00Z"},
+		{"异常JSON剧集", "tv", 456789, 2, 2026, "http://evil.example/bad.jpg", 12, "{not-valid-json", "2026-12-28T10:01:00Z"},
+	}
+	for _, row := range rows {
+		if _, err := w.Exec(`
+			INSERT INTO content_subscriptions (
+				title, media_type, tmdb_id, year, season, poster_path,
+				total_episodes, downloaded_episodes_json, source_tag, enabled, status, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', 1, 'active', ?, ?)
+		`, row.title, row.mediaType, row.tmdbID, row.year, row.season, row.poster,
+			row.totalEps, row.dlJSON, row.updatedAt, row.updatedAt); err != nil {
+			t.Fatalf("seed sub %s: %v", row.title, err)
+		}
+	}
+
+	rec := env.doAdminGet("/api/dashboard/subscriptions")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Status string                     `json:"status"`
+		Data   dashboardSubscriptionsData `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Data.Subscriptions) != 3 {
+		t.Fatalf("expected 3 subscriptions, got %d", len(resp.Data.Subscriptions))
+	}
+	first := resp.Data.Subscriptions[0]
+	if first.TMDBID != 234567 || first.PosterPath != "/xianniPoster123.jpg" || first.TotalEpisodes != 24 || first.DownloadedEpisodes != 6 {
+		t.Fatalf("unexpected first subscription item: %+v", first)
+	}
+	second := resp.Data.Subscriptions[1]
+	if second.TMDBID != 345678 || second.PosterPath != "/earth3Poster_99.webp" || second.TotalEpisodes != 0 || second.DownloadedEpisodes != 0 {
+		t.Fatalf("unexpected second subscription item: %+v", second)
+	}
+	third := resp.Data.Subscriptions[2]
+	if third.TMDBID != 456789 || third.PosterPath != "" || third.TotalEpisodes != 12 || third.DownloadedEpisodes != 0 {
+		t.Fatalf("expected invalid poster dropped and malformed json tolerated, got %+v", third)
+	}
+}

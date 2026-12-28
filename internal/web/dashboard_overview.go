@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -30,16 +31,67 @@ const (
 	dashboardMax115Transfers        = 5
 )
 
-var credentialURLPattern = regexp.MustCompile(`(?i)\b(https?://)([^/\s@]+)@`)
+var (
+	credentialURLPattern   = regexp.MustCompile(`(?i)\b(https?://)([^/\s@]+)@`)
+	safeTMDBPosterPathRe   = regexp.MustCompile(`(?i)^/[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$`)
+	safeTMDBPosterSizeRe   = regexp.MustCompile(`^[A-Za-z0-9_]{1,24}$`)
+)
+
+func normalizeDashboardTMDBPosterPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	normalizeExt := func(p string) string {
+		dot := strings.LastIndexByte(p, '.')
+		if dot < 0 {
+			return p
+		}
+		return p[:dot] + strings.ToLower(p[dot:])
+	}
+	if strings.HasPrefix(s, "/") {
+		if safeTMDBPosterPathRe.MatchString(s) {
+			return normalizeExt(s)
+		}
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	if u.Host != "image.tmdb.org" && u.Host != "image.tmdb.org:443" {
+		return ""
+	}
+	if !strings.HasPrefix(u.Path, "/t/p/") {
+		return ""
+	}
+	rest := strings.TrimPrefix(u.Path, "/t/p/")
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 {
+		return ""
+	}
+	if !safeTMDBPosterSizeRe.MatchString(rest[:slash]) {
+		return ""
+	}
+	filePath := rest[slash:]
+	if !safeTMDBPosterPathRe.MatchString(filePath) {
+		return ""
+	}
+	return normalizeExt(filePath)
+}
 
 type dashboardSubItem struct {
-	ID        int64  `json:"id"`
-	Title     string `json:"title"`
-	MediaType string `json:"media_type"`
-	Season    int    `json:"season"`
-	Year      int    `json:"year"`
-	Status    string `json:"status"`
-	Source    string `json:"source"`
+	ID                 int64  `json:"id"`
+	Title              string `json:"title"`
+	MediaType          string `json:"media_type"`
+	Season             int    `json:"season"`
+	Year               int    `json:"year"`
+	Status             string `json:"status"`
+	Source             string `json:"source"`
+	TMDBID             int64  `json:"tmdb_id,omitempty"`
+	PosterPath         string `json:"poster_path,omitempty"`
+	TotalEpisodes      int    `json:"total_episodes,omitempty"`
+	DownloadedEpisodes int    `json:"downloaded_episodes,omitempty"`
 }
 
 type dashboardPTPush struct {
@@ -217,7 +269,11 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 				COALESCE(season, 0),
 				COALESCE(year, 0),
 				COALESCE(status, 'active'),
-				COALESCE(source_tag, 'manual')
+				COALESCE(source_tag, 'manual'),
+				COALESCE(tmdb_id, 0),
+				COALESCE(poster_path, ''),
+				COALESCE(total_episodes, 0),
+				COALESCE(downloaded_episodes_json, '[]')
 			FROM content_subscriptions
 			WHERE status = 'active' AND enabled = 1
 			ORDER BY updated_at DESC, id DESC
@@ -227,6 +283,8 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 			defer rows.Close()
 			for rows.Next() {
 				var item dashboardSubItem
+				var rawPoster string
+				var downloadedJSON string
 				if scanErr := rows.Scan(
 					&item.ID,
 					&item.Title,
@@ -235,7 +293,18 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 					&item.Year,
 					&item.Status,
 					&item.Source,
+					&item.TMDBID,
+					&rawPoster,
+					&item.TotalEpisodes,
+					&downloadedJSON,
 				); scanErr == nil {
+					item.PosterPath = normalizeDashboardTMDBPosterPath(rawPoster)
+					if trimmed := strings.TrimSpace(downloadedJSON); trimmed != "" {
+						var eps []any
+						if json.Unmarshal([]byte(trimmed), &eps) == nil {
+							item.DownloadedEpisodes = len(eps)
+						}
+					}
 					data.Subscriptions = append(data.Subscriptions, item)
 				}
 			}
