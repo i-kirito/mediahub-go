@@ -197,3 +197,99 @@ func TestSubscriptionResourceTransfererSaveDirOverrideRouting(t *testing.T) {
 		t.Fatal("expected error when save_dir_override cannot be resolved on 115")
 	}
 }
+
+type stubSubQuarkClient struct {
+	parsedURLs     []string
+	transferredCID []string
+}
+
+func (q *stubSubQuarkClient) Configured() bool { return true }
+
+func (q *stubSubQuarkClient) ParseShare(_ context.Context, shareURL, _ string) (*plugins.QuarkShareInfo, error) {
+	q.parsedURLs = append(q.parsedURLs, shareURL)
+	return &plugins.QuarkShareInfo{
+		ShareCode: "qcode1",
+		Title:     "Quark Movie",
+		Items: []plugins.QuarkJobItem{
+			{FileID: "f1", FileName: "Movie.2024.2160p.mkv", Size: 1024},
+		},
+	}, nil
+}
+
+func (q *stubSubQuarkClient) TransferItem(_ context.Context, _ string, _ plugins.QuarkJobItem, targetCID string) (*plugins.Cloud115TransferResult, error) {
+	q.transferredCID = append(q.transferredCID, targetCID)
+	return &plugins.Cloud115TransferResult{Success: true, SavePath: targetCID}, nil
+}
+
+// P1-2 regression: TG Quark shares route through NewTGShareTransferer (quark115) instead of 115-only link transfer.
+func TestP1_2_SubscriptionResourceTransfererTGQuarkRouting(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	mgr, err := db.Open(ctx, db.Options{
+		MediaHubDBPath:      filepath.Join(dir, "mediahub.db"),
+		TelemetryDBPath:     filepath.Join(dir, "telemetry.db"),
+		MediaHubMigrations:  migrations.MediaHubFS(),
+		TelemetryMigrations: migrations.TelemetryFS(),
+	})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	stub115 := &stubSubCloud115Client{
+		folders: map[string][]plugins.Cloud115Folder{
+			"0": {{CID: "cid-root", Name: "115转存"}},
+		},
+	}
+	stubQuark := &stubSubQuarkClient{}
+
+	pluginsSvc := plugins.NewService(
+		plugins.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		plugins.WithSecretKey([]byte("0123456789abcdef0123456789abcdef")),
+		plugins.WithCloud115Client(stub115),
+		plugins.WithQuarkClient(stubQuark),
+		plugins.WithDryRun(false),
+	)
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("plugins EnsureSchema: %v", err)
+	}
+	enabled := true
+	if _, err := pluginsSvc.TogglePlugin(ctx, "quark115", &enabled); err != nil {
+		t.Fatalf("enable quark115: %v", err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "quark115", map[string]any{
+		"target_path": "/115转存",
+		"dry_run":     false,
+	}, "test"); err != nil {
+		t.Fatalf("save quark115 config: %v", err)
+	}
+
+	transferer := NewSubscriptionResourceTransferer(pluginsSvc, nil, nil)
+	out, err := transferer(ctx, subscription.TransferRequest{
+		Subscription: subscription.ContentSubscription{
+			Title:     "夸克测试电影",
+			MediaType: "movie",
+		},
+		Candidate: subscription.SearchCandidate{
+			Provider: "tg_monitor",
+			Slug:     "tg:q1",
+			Title:    "Quark.Movie.2024.2160p.mkv",
+			PanType:  "quark",
+			ShareURL: "https://pan.quark.cn/s/abc123def456",
+			Passcode: "1234",
+		},
+		DryRun: false,
+	})
+	if err != nil {
+		t.Fatalf("TG quark transfer failed: %v", err)
+	}
+	if !out.Success || out.Details["pan_type"] != "quark" {
+		t.Fatalf("expected successful quark transfer outcome, got %+v", out)
+	}
+	if len(stubQuark.parsedURLs) != 1 || stubQuark.parsedURLs[0] != "https://pan.quark.cn/s/abc123def456" {
+		t.Fatalf("expected quark client ParseShare called, got %v", stubQuark.parsedURLs)
+	}
+	if len(stub115.transferLinks) != 0 {
+		t.Fatalf("115 TransferShare must not be called directly for Quark URLs, got %v", stub115.transferLinks)
+	}
+}

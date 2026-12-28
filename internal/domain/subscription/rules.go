@@ -24,8 +24,9 @@ var DefaultExcludeKeywords = []string{
 const maxRegexPatternLength = 512
 
 var (
-	discFragmentExtRe = regexp.MustCompile(`(?i)\.(m2ts|vob|mpls|clpi|bdmv|ifo|bup)(\s|$|[^a-z0-9])`)
-	sizeStringRe      = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)\b`)
+	discFragmentExtRe       = regexp.MustCompile(`(?i)\.(m2ts|vob|mpls|clpi|bdmv|ifo|bup)(\s|$|[^a-z0-9])`)
+	discStreamFragmentExtRe = regexp.MustCompile(`(?i)\.(m2ts|vob|mpls|clpi|ifo|bup)(\s|$|[^a-z0-9])`)
+	sizeStringRe            = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)\b`)
 	score2160Re       = regexp.MustCompile(`(?i)(2160p|4k|uhd)`)
 	score1080Re       = regexp.MustCompile(`(?i)(1080p|1080i)`)
 	score720Re        = regexp.MustCompile(`(?i)(720p)`)
@@ -60,16 +61,16 @@ type CompiledRuleSummary struct {
 
 // CompiledRule is a validated, executable rule evaluator and scorer.
 type CompiledRule struct {
-	Summary      CompiledRuleSummary
-	includeRe    *regexp.Regexp
-	excludeRe    *regexp.Regexp
-	resPatterns  []tagPattern
-	hdrPref      []tagPattern
-	hdrExcl      []tagPattern
-	codecPref    []tagPattern
-	codecExcl    []tagPattern
-	mustInclude  []string
-	mustExclude  []string
+	Summary     CompiledRuleSummary
+	includeRes  []*regexp.Regexp
+	excludeRes  []*regexp.Regexp
+	resPatterns []tagPattern
+	hdrPref     []tagPattern
+	hdrExcl     []tagPattern
+	codecPref   []tagPattern
+	codecExcl   []tagPattern
+	mustInclude []string
+	mustExclude []string
 }
 
 type tagPattern struct {
@@ -77,8 +78,9 @@ type tagPattern struct {
 	re    *regexp.Regexp
 }
 
-// MergeRuleConfigs merges a base rule (e.g. template) with override rule (e.g. subscription).
-func MergeRuleConfigs(base RuleConfig, baseInc, baseExc string, over RuleConfig, overInc, overExc string) (RuleConfig, string, string) {
+// MergeRuleConfigs merges a base rule (e.g. template) with override rule (e.g. subscription),
+// keeping include regex patterns separate (AND semantics) and exclude regex patterns separate (OR semantics).
+func MergeRuleConfigs(base RuleConfig, baseInc, baseExc string, over RuleConfig, overInc, overExc string) (RuleConfig, []string, []string) {
 	out := base
 	if len(over.Resolutions) > 0 {
 		out.Resolutions = append([]string(nil), over.Resolutions...)
@@ -116,15 +118,25 @@ func MergeRuleConfigs(base RuleConfig, baseInc, baseExc string, over RuleConfig,
 		out.BlockDiscFragments = &v
 	}
 
-	inc := combineRegexes(baseInc, base.IncludeRegex, overInc, over.IncludeRegex)
-	exc := combineRegexes(baseExc, base.ExcludeRegex, overExc, over.ExcludeRegex)
-	out.IncludeRegex = inc
-	out.ExcludeRegex = exc
-	return out, inc, exc
+	incPatterns := collectRegexPatterns(baseInc, base.IncludeRegex, overInc, over.IncludeRegex)
+	excPatterns := collectRegexPatterns(baseExc, base.ExcludeRegex, overExc, over.ExcludeRegex)
+	out.IncludeRegex = ""
+	out.ExcludeRegex = ""
+	return out, incPatterns, excPatterns
 }
 
 // CompileRule validates and compiles structured RuleConfig + top-level regex overrides.
 func CompileRule(cfg RuleConfig, includeRegex, excludeRegex string) (*CompiledRule, error) {
+	return CompileRulePatterns(
+		cfg,
+		collectRegexPatterns(cfg.IncludeRegex, includeRegex),
+		collectRegexPatterns(cfg.ExcludeRegex, excludeRegex),
+	)
+}
+
+// CompileRulePatterns validates and compiles structured RuleConfig plus explicit lists of
+// include patterns (AND semantics: all must match) and exclude patterns (OR semantics: any match rejects).
+func CompileRulePatterns(cfg RuleConfig, includePatterns, excludePatterns []string) (*CompiledRule, error) {
 	allowISO := true
 	if cfg.AllowSingleISO != nil {
 		allowISO = *cfg.AllowSingleISO
@@ -140,16 +152,28 @@ func CompileRule(cfg RuleConfig, includeRegex, excludeRegex string) (*CompiledRu
 		return nil, fmt.Errorf("%w: 最小体积 (%.2f GB) 不能大于最大体积 (%.2f GB)", ErrInvalidRule, cfg.MinSizeGB, cfg.MaxSizeGB)
 	}
 
-	effInc := combineRegexes(cfg.IncludeRegex, includeRegex)
-	effExc := combineRegexes(cfg.ExcludeRegex, excludeRegex)
+	incList := collectRegexPatterns(append([]string{cfg.IncludeRegex}, includePatterns...)...)
+	excList := collectRegexPatterns(append([]string{cfg.ExcludeRegex}, excludePatterns...)...)
 
-	incRe, err := compileUserRegex("include_regex", effInc)
-	if err != nil {
-		return nil, err
+	incRes := make([]*regexp.Regexp, 0, len(incList))
+	for _, pat := range incList {
+		re, err := compileUserRegex("include_regex", pat)
+		if err != nil {
+			return nil, err
+		}
+		if re != nil {
+			incRes = append(incRes, re)
+		}
 	}
-	excRe, err := compileUserRegex("exclude_regex", effExc)
-	if err != nil {
-		return nil, err
+	excRes := make([]*regexp.Regexp, 0, len(excList))
+	for _, pat := range excList {
+		re, err := compileUserRegex("exclude_regex", pat)
+		if err != nil {
+			return nil, err
+		}
+		if re != nil {
+			excRes = append(excRes, re)
+		}
 	}
 
 	resolutions := cleanTokens(cfg.Resolutions)
@@ -169,16 +193,16 @@ func CompileRule(cfg RuleConfig, includeRegex, excludeRegex string) (*CompiledRu
 			CodecsExcluded:     codecExcl,
 			MustInclude:        mustInc,
 			MustExclude:        mustExc,
-			IncludeRegex:       effInc,
-			ExcludeRegex:       effExc,
+			IncludeRegex:       strings.Join(incList, " && "),
+			ExcludeRegex:       strings.Join(excList, " | "),
 			MinSizeGB:          cfg.MinSizeGB,
 			MaxSizeGB:          cfg.MaxSizeGB,
 			AllowSingleISO:     allowISO,
 			BlockDiscFragments: blockDisc,
 			Valid:              true,
 		},
-		includeRe:   incRe,
-		excludeRe:   excRe,
+		includeRes:  incRes,
+		excludeRes:  excRes,
 		resPatterns: buildTagPatterns(resolutions),
 		hdrPref:     buildTagPatterns(hdrPref),
 		hdrExcl:     buildTagPatterns(hdrExcl),
@@ -257,10 +281,12 @@ func (r *CompiledRule) Evaluate(sample RuleTestSample) RuleEvalResult {
 		}
 	}
 
-	// 4. Exclude regex.
-	if r.excludeRe != nil && r.excludeRe.MatchString(combined) {
-		res.RejectReason = "命中排除正则 (exclude_regex)"
-		return res
+	// 4. Exclude regex (OR semantics: any match rejects).
+	for _, re := range r.excludeRes {
+		if re.MatchString(combined) {
+			res.RejectReason = "命中排除正则 (exclude_regex)"
+			return res
+		}
 	}
 
 	// 5. Excluded HDR / Codec tags.
@@ -298,10 +324,12 @@ func (r *CompiledRule) Evaluate(sample RuleTestSample) RuleEvalResult {
 		res.MatchedTags = appendUniqueTag(res.MatchedTags, kw)
 	}
 
-	// 8. Include regex (required when configured).
-	if r.includeRe != nil && !r.includeRe.MatchString(combined) {
-		res.RejectReason = "未命中包含正则 (include_regex)"
-		return res
+	// 8. Include regex (AND semantics: every configured include regex must match).
+	for _, re := range r.includeRes {
+		if !re.MatchString(combined) {
+			res.RejectReason = "未命中包含正则 (include_regex)"
+			return res
+		}
 	}
 
 	// 9. Target resolutions (at least one must match when configured).
@@ -422,26 +450,34 @@ func ParseSizeToGB(raw string) float64 {
 }
 
 func isSingleISOFile(title, filename string) bool {
-	check := func(s string) bool {
+	isValidISOText := func(s string, strictFilename bool) bool {
 		s = strings.TrimSpace(strings.ReplaceAll(s, "\\", "/"))
 		if s == "" {
 			return false
 		}
 		lower := strings.ToLower(s)
-		if strings.Contains(lower, "/bdmv/") || strings.Contains(lower, "/video_ts/") {
+		if strings.Contains(lower, "/bdmv/") || strings.HasPrefix(lower, "bdmv/") || strings.HasSuffix(lower, "/bdmv") {
 			return false
 		}
-		// Match explicit .iso suffix or standalone .iso filename token
-		if strings.HasSuffix(lower, ".iso") {
-			return true
+		if strings.Contains(lower, "/video_ts/") || strings.HasPrefix(lower, "video_ts/") || strings.HasSuffix(lower, "/video_ts") {
+			return false
+		}
+		if discStreamFragmentExtRe.MatchString(lower) {
+			return false
 		}
 		base := path.Base(lower)
-		if strings.HasSuffix(base, ".iso") {
+		if strictFilename {
+			return strings.HasSuffix(base, ".iso")
+		}
+		if strings.HasSuffix(lower, ".iso") || strings.HasSuffix(base, ".iso") {
 			return true
 		}
 		return strings.Contains(lower, ".iso ") || strings.HasSuffix(strings.TrimRight(lower, ")]】）"), ".iso")
 	}
-	return check(filename) || check(title)
+	if strings.TrimSpace(filename) != "" {
+		return isValidISOText(filename, true)
+	}
+	return isValidISOText(title, false)
 }
 
 func detectDiscFragment(normPath string, singleISO bool) string {
@@ -481,7 +517,7 @@ func compileUserRegex(field, pattern string) (*regexp.Regexp, error) {
 	return re, nil
 }
 
-func combineRegexes(patterns ...string) string {
+func collectRegexPatterns(patterns ...string) []string {
 	parts := make([]string, 0, len(patterns))
 	seen := make(map[string]struct{}, len(patterns))
 	for _, p := range patterns {
@@ -495,17 +531,7 @@ func combineRegexes(patterns ...string) string {
 		seen[p] = struct{}{}
 		parts = append(parts, p)
 	}
-	if len(parts) == 0 {
-		return ""
-	}
-	if len(parts) == 1 {
-		return parts[0]
-	}
-	wrapped := make([]string, 0, len(parts))
-	for _, p := range parts {
-		wrapped = append(wrapped, "(?:"+p+")")
-	}
-	return strings.Join(wrapped, "|")
+	return parts
 }
 
 func cleanTokens(in []string) []string {

@@ -126,6 +126,7 @@ type ContentSubscription struct {
 	EffectiveSaveDir   string     `json:"effective_save_dir,omitempty"`
 	SourceTag          string     `json:"source_tag"` // manual | popular | mp_import
 	Enabled            bool       `json:"enabled"`
+	enabledSet         bool
 	Status             string     `json:"status"` // active | paused | completed
 	LastCheckedAt      string     `json:"last_checked_at"`
 	LastMatchedAt      string     `json:"last_matched_at"`
@@ -134,6 +135,28 @@ type ContentSubscription struct {
 	FailCount          int        `json:"fail_count"`
 	CreatedAt          string     `json:"created_at"`
 	UpdatedAt          string     `json:"updated_at"`
+}
+
+// UnmarshalJSON tracks whether "enabled" was explicitly supplied in JSON payloads
+// so backup imports can distinguish omitted "enabled" from explicit false.
+func (c *ContentSubscription) UnmarshalJSON(data []byte) error {
+	type alias ContentSubscription
+	var aux struct {
+		*alias
+		Enabled *bool `json:"enabled"`
+	}
+	aux.alias = (*alias)(c)
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if aux.Enabled != nil {
+		c.Enabled = *aux.Enabled
+		c.enabledSet = true
+	} else {
+		c.Enabled = false
+		c.enabledSet = false
+	}
+	return nil
 }
 
 // ContentFilter filters GET /contents queries.
@@ -302,24 +325,29 @@ type SearchContentRequest struct {
 
 // SearchCandidate represents a single scored search candidate returned for a subscription.
 type SearchCandidate struct {
-	Provider       string         `json:"provider"`
-	Slug           string         `json:"slug"`
-	Title          string         `json:"title"`
-	Remark         string         `json:"remark,omitempty"`
-	PanType        string         `json:"pan_type,omitempty"`
-	ShareURL       string         `json:"share_url,omitempty"`
-	Passcode       string         `json:"passcode,omitempty"`
-	Magnet         string         `json:"magnet,omitempty"`
-	MagnetID       string         `json:"magnet_id,omitempty"`
-	ShareSize      string         `json:"share_size,omitempty"`
-	SizeGB         float64        `json:"size_gb,omitempty"`
-	IsUnlocked     bool           `json:"is_unlocked"`
-	UnlockPoints   int            `json:"unlock_points,omitempty"`
-	Matched        bool           `json:"matched"`
-	MatchedTags    []string       `json:"matched_tags"`
-	RejectReason   string         `json:"reject_reason,omitempty"`
-	Score          int            `json:"score"`
-	Raw            map[string]any `json:"raw,omitempty"`
+	Provider         string         `json:"provider"`
+	Slug             string         `json:"slug"`
+	Title            string         `json:"title"`
+	Remark           string         `json:"remark,omitempty"`
+	Description      string         `json:"description,omitempty"`
+	VideoResolution  []string       `json:"video_resolution,omitempty"`
+	Source           []string       `json:"source,omitempty"`
+	VideoCodec       []string       `json:"video_codec,omitempty"`
+	SubtitleLanguage []string       `json:"subtitle_language,omitempty"`
+	PanType          string         `json:"pan_type,omitempty"`
+	ShareURL         string         `json:"share_url,omitempty"`
+	Passcode         string         `json:"passcode,omitempty"`
+	Magnet           string         `json:"magnet,omitempty"`
+	MagnetID         string         `json:"magnet_id,omitempty"`
+	ShareSize        string         `json:"share_size,omitempty"`
+	SizeGB           float64        `json:"size_gb,omitempty"`
+	IsUnlocked       bool           `json:"is_unlocked"`
+	UnlockPoints     int            `json:"unlock_points,omitempty"`
+	Matched          bool           `json:"matched"`
+	MatchedTags      []string       `json:"matched_tags"`
+	RejectReason     string         `json:"reject_reason,omitempty"`
+	Score            int            `json:"score"`
+	Raw              map[string]any `json:"raw,omitempty"`
 }
 
 // TransferOutcome records the result of an explicit 115 transfer/offline submission.

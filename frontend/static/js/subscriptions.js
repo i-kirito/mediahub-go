@@ -28,6 +28,7 @@
         mpPreviewItems: [],
         mpSelectedKeys: new Set(),
         activeSearchSubID: 0,
+        transferringSlug: '',
         editingContent: null,
     };
 
@@ -290,6 +291,7 @@
             if (typeof editing.start_episode === 'number') payload.start_episode = editing.start_episode;
             if (typeof editing.total_episodes === 'number') payload.total_episodes = editing.total_episodes;
             if (Array.isArray(editing.downloaded_episodes)) payload.downloaded_episodes = editing.downloaded_episodes.slice();
+            if (editing.rule_config && typeof editing.rule_config === 'object') payload.rule_config = editing.rule_config;
         }
         try {
             if (id > 0) {
@@ -317,7 +319,13 @@
         box.innerHTML = '<div class="text-[12px] sc-muted py-2">正在检索 TMDB...</div>';
         try {
             const res = await global.fetch('/api/requests/search?query=' + encodeURIComponent(query));
-            const data = await res.json();
+            let data = {};
+            try {
+                data = await res.json();
+            } catch (_) {}
+            if (!res.ok || data.status === 'error') {
+                throw new Error(data.message || data.error || ('TMDB 搜索失败 HTTP ' + res.status));
+            }
             const items = Array.isArray(data.data) ? data.data : (Array.isArray(data.results) ? data.results : []);
             if (items.length === 0) {
                 box.innerHTML = '<div class="text-[12px] sc-muted py-2">未找到匹配的 TMDB 条目</div>';
@@ -408,7 +416,10 @@
         }
     }
 
-    async function openSearchDrawer(subID, autoTransfer, candidateSlug) {
+    async function openSearchDrawer(subID, autoTransfer, candidateSlug, triggerBtn) {
+        if (autoTransfer && state.transferringSlug) {
+            return;
+        }
         state.activeSearchSubID = subID;
         const sub = state.contents.find(c => c.id === subID);
         const titleEl = byId('sc-drawer-title');
@@ -418,6 +429,13 @@
         if (subEl) subEl.textContent = autoTransfer ? '正在提交 115 转存...' : '正在并发检索可用资源源并执行规则过滤打分...';
         if (bodyEl && !autoTransfer) {
             bodyEl.innerHTML = '<div class="py-10 text-center sc-muted">正在搜索候选资源...</div>';
+        }
+        if (autoTransfer) {
+            state.transferringSlug = candidateSlug || '__auto__';
+            if (triggerBtn) {
+                triggerBtn.disabled = true;
+                triggerBtn.textContent = '转存中...';
+            }
         }
         openModal('sc-search-drawer');
         try {
@@ -436,6 +454,13 @@
         } catch (err) {
             if (bodyEl) bodyEl.innerHTML = '<div class="sc-chip sc-chip-danger">' + escapeHTML(err.message) + '</div>';
             notify('error', '搜索失败', err.message);
+        } finally {
+            if (autoTransfer) {
+                state.transferringSlug = '';
+                if (triggerBtn) {
+                    triggerBtn.disabled = false;
+                }
+            }
         }
     }
 
@@ -461,6 +486,10 @@
             const stateBadge = c.matched
                 ? '<span class="sc-chip sc-chip-success">命中 · 评分 ' + escapeHTML(c.score) + '</span>'
                 : '<span class="sc-chip sc-chip-danger">淘汰</span>';
+            const slug = String(c.slug || '').trim();
+            const transferBtnHtml = slug
+                ? '<button type="button" class="sc-btn sc-btn-primary sc-btn-sm" data-sc-transfer-slug="' + escapeHTML(slug) + '"><i class="fa-solid fa-cloud-arrow-up"></i><span>手动转存至 115</span></button>'
+                : '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" disabled title="该候选缺少资源标识，无法触发转存"><i class="fa-solid fa-ban"></i><span>缺少标识</span></button>';
             return '<div class="sc-surface-tonal p-3.5 space-y-2">'
                 + '<div class="flex items-start justify-between gap-2">'
                 + '<div class="font-bold text-[13px] break-all">' + escapeHTML(c.title) + '</div>'
@@ -471,8 +500,7 @@
                 + tags + '</div>'
                 + (c.reject_reason ? '<div class="text-[11px] text-red-500">淘汰原因：' + escapeHTML(c.reject_reason) + '</div>' : '')
                 + '<div class="flex justify-end">'
-                + '<button type="button" class="sc-btn sc-btn-primary sc-btn-sm" data-sc-transfer-slug="' + escapeHTML(c.slug) + '">'
-                + '<i class="fa-solid fa-cloud-arrow-up"></i><span>手动转存至 115</span></button></div></div>';
+                + transferBtnHtml + '</div></div>';
         }).join('');
         bodyEl.innerHTML = html;
     }
@@ -537,8 +565,8 @@
         setVal('sc-tpl-codec-excl', (cfg.codecs_excluded || []).join(', '));
         setVal('sc-tpl-must-inc', (cfg.must_include || []).join(', '));
         setVal('sc-tpl-must-exc', tpl ? (cfg.must_exclude || []).join(', ') : '/BDMV/, /VIDEO_TS/, .m2ts, .vob, 澳门新葡京, 博彩, 性感荷官');
-        setVal('sc-tpl-inc-re', tpl ? tpl.include_regex : '');
-        setVal('sc-tpl-exc-re', tpl ? tpl.exclude_regex : '');
+        setVal('sc-tpl-inc-re', tpl ? (tpl.include_regex || cfg.include_regex || '') : '');
+        setVal('sc-tpl-exc-re', tpl ? (tpl.exclude_regex || cfg.exclude_regex || '') : '');
         setVal('sc-tpl-min-gb', cfg.min_size_gb || 0);
         setVal('sc-tpl-max-gb', cfg.max_size_gb || 0);
         if (byId('sc-tpl-allow-iso')) byId('sc-tpl-allow-iso').checked = cfg.allow_single_iso !== false;
@@ -904,7 +932,14 @@
                 if (action === 'delete') {
                     if (typeof global.confirm !== 'function' || global.confirm('确认删除订阅「' + (item ? item.title : id) + '」吗？')) {
                         apiFetch('/contents/' + id, { method: 'DELETE' })
-                            .then(() => { notify('success', '已删除', ''); loadContents(); })
+                            .then(() => {
+                                state.selectedContentIDs.delete(id);
+                                const selectAll = byId('sc-select-all-contents');
+                                if (selectAll) selectAll.checked = false;
+                                syncBatchBar();
+                                notify('success', '已删除', '');
+                                loadContents();
+                            })
                             .catch(err => notify('error', '删除失败', err.message));
                     }
                 }
@@ -912,8 +947,11 @@
             }
 
             const transferBtn = ev.target.closest ? ev.target.closest('[data-sc-transfer-slug]') : null;
-            if (transferBtn && state.activeSearchSubID > 0) {
-                openSearchDrawer(state.activeSearchSubID, true, transferBtn.getAttribute('data-sc-transfer-slug'));
+            if (transferBtn && !transferBtn.disabled && state.activeSearchSubID > 0) {
+                const slug = String(transferBtn.getAttribute('data-sc-transfer-slug') || '').trim();
+                if (slug) {
+                    openSearchDrawer(state.activeSearchSubID, true, slug, transferBtn);
+                }
                 return;
             }
 
@@ -1042,6 +1080,14 @@
         });
         onClick('sc-btn-mp-execute', executeMPImport);
 
+        const contentForm = byId('sc-content-form');
+        if (contentForm) {
+            contentForm.addEventListener('submit', ev => {
+                if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+                saveContentFromModal();
+            });
+        }
+
         const qInput = byId('sc-filter-q');
         if (qInput) {
             let timer = null;
@@ -1069,6 +1115,9 @@
         loadContents,
         openContentModal,
         saveContentFromModal,
+        openTemplateModal,
+        renderSearchCandidates,
+        searchTMDBForModal,
         runRuleSandbox,
         loadPopularTab,
         previewMPImport,

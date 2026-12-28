@@ -312,18 +312,33 @@ func (st *Store) GetDefaultRuleTemplate(ctx context.Context, mediaType string) (
 	row := st.reader.QueryRowContext(ctx, `
 		SELECT id, name, description, is_default, media_type, rule_config_json, include_regex, exclude_regex, created_at, updated_at
 		FROM subscription_rule_templates
-		WHERE is_default = 1 OR media_type IN (?, 'all')
+		WHERE media_type IN (?, 'all')
 		ORDER BY is_default DESC, CASE WHEN media_type = ? THEN 0 ELSE 1 END, id ASC
 		LIMIT 1
 	`, mt, mt)
 	tpl, err := scanRuleTemplate(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+	if err == nil {
+		return &tpl, nil
 	}
-	if err != nil {
+	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	return &tpl, nil
+	// Fallback only when no media-type-compatible or 'all' template exists.
+	fallbackRow := st.reader.QueryRowContext(ctx, `
+		SELECT id, name, description, is_default, media_type, rule_config_json, include_regex, exclude_regex, created_at, updated_at
+		FROM subscription_rule_templates
+		WHERE is_default = 1
+		ORDER BY id ASC
+		LIMIT 1
+	`)
+	fallbackTpl, fErr := scanRuleTemplate(fallbackRow)
+	if errors.Is(fErr, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if fErr != nil {
+		return nil, fErr
+	}
+	return &fallbackTpl, nil
 }
 
 func (st *Store) CreateRuleTemplate(ctx context.Context, tpl RuleTemplate) (*RuleTemplate, error) {
@@ -474,13 +489,22 @@ func NormalizeTitleKey(title string) string {
 	return b.String()
 }
 
+type sqlQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 func (st *Store) FindDuplicateContent(ctx context.Context, mediaType string, tmdbID int64, season int, title string, year int, excludeID int64) (*ContentSubscription, error) {
+	return findDuplicateContentWithQueryer(ctx, st.reader, mediaType, tmdbID, season, title, year, excludeID)
+}
+
+func findDuplicateContentWithQueryer(ctx context.Context, q sqlQueryer, mediaType string, tmdbID int64, season int, title string, year int, excludeID int64) (*ContentSubscription, error) {
 	mt := normalizeMediaType(mediaType)
 	if mt == "movie" {
 		season = 0
 	}
 	if tmdbID > 0 {
-		row := st.reader.QueryRowContext(ctx, `
+		row := q.QueryRowContext(ctx, `
 			SELECT c.id, c.title, c.original_title, c.media_type, c.tmdb_id, c.imdb_id, c.year,
 				c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 				c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
@@ -505,7 +529,7 @@ func (st *Store) FindDuplicateContent(ctx context.Context, mediaType string, tmd
 	if wantNorm == "" {
 		return nil, nil
 	}
-	rows, err := st.reader.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		SELECT c.id, c.title, c.original_title, c.media_type, c.tmdb_id, c.imdb_id, c.year,
 			c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 			c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
@@ -653,7 +677,7 @@ func (st *Store) ContentStats(ctx context.Context) (ContentStats, error) {
 		SELECT
 			COUNT(1),
 			COALESCE(SUM(CASE WHEN status = 'active' AND enabled = 1 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN status = 'paused' OR enabled = 0 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'paused' OR (status = 'active' AND enabled = 0) THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN media_type = 'movie' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN media_type = 'tv' THEN 1 ELSE 0 END), 0)
@@ -684,12 +708,6 @@ func (st *Store) GetContent(ctx context.Context, id int64) (*ContentSubscription
 }
 
 func (st *Store) CreateContent(ctx context.Context, sub ContentSubscription) (*ContentSubscription, error) {
-	if dup, err := st.FindDuplicateContent(ctx, sub.MediaType, sub.TMDBID, sub.Season, sub.Title, sub.Year, 0); err != nil {
-		return nil, err
-	} else if dup != nil {
-		return nil, fmt.Errorf("%w: 订阅已存在 (id=%d, title=%s)", ErrDuplicate, dup.ID, dup.Title)
-	}
-
 	now := st.nowText()
 	dlJSON, _ := json.Marshal(nonNilIntSlice(sub.DownloadedEpisodes))
 	rcJSON, _ := json.Marshal(sub.RuleConfig)
@@ -702,7 +720,19 @@ func (st *Store) CreateContent(ctx context.Context, sub ContentSubscription) (*C
 		tplID = *sub.RuleTemplateID
 	}
 
-	res, err := st.writer.ExecContext(ctx, `
+	tx, err := st.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if dup, dErr := findDuplicateContentWithQueryer(ctx, tx, sub.MediaType, sub.TMDBID, sub.Season, sub.Title, sub.Year, 0); dErr != nil {
+		return nil, dErr
+	} else if dup != nil {
+		return nil, fmt.Errorf("%w: 订阅已存在 (id=%d, title=%s)", ErrDuplicate, dup.ID, dup.Title)
+	}
+
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO content_subscriptions (
 			title, original_title, media_type, tmdb_id, imdb_id, year, poster_path, overview,
 			season, start_episode, total_episodes, downloaded_episodes_json,
@@ -726,19 +756,13 @@ func (st *Store) CreateContent(ctx context.Context, sub ContentSubscription) (*C
 	if err != nil {
 		return nil, err
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return st.GetContent(ctx, id)
 }
 
 func (st *Store) UpdateContent(ctx context.Context, id int64, sub ContentSubscription) (*ContentSubscription, error) {
-	if _, err := st.GetContent(ctx, id); err != nil {
-		return nil, err
-	}
-	if dup, err := st.FindDuplicateContent(ctx, sub.MediaType, sub.TMDBID, sub.Season, sub.Title, sub.Year, id); err != nil {
-		return nil, err
-	} else if dup != nil {
-		return nil, fmt.Errorf("%w: 与已有订阅冲突 (id=%d, title=%s)", ErrDuplicate, dup.ID, dup.Title)
-	}
-
 	now := st.nowText()
 	dlJSON, _ := json.Marshal(nonNilIntSlice(sub.DownloadedEpisodes))
 	rcJSON, _ := json.Marshal(sub.RuleConfig)
@@ -751,7 +775,26 @@ func (st *Store) UpdateContent(ctx context.Context, id int64, sub ContentSubscri
 		tplID = *sub.RuleTemplateID
 	}
 
-	_, err := st.writer.ExecContext(ctx, `
+	tx, err := st.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM content_subscriptions WHERE id = ?`, id).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if exists == 0 {
+		return nil, ErrNotFound
+	}
+	if dup, dErr := findDuplicateContentWithQueryer(ctx, tx, sub.MediaType, sub.TMDBID, sub.Season, sub.Title, sub.Year, id); dErr != nil {
+		return nil, dErr
+	} else if dup != nil {
+		return nil, fmt.Errorf("%w: 与已有订阅冲突 (id=%d, title=%s)", ErrDuplicate, dup.ID, dup.Title)
+	}
+
+	_, err = tx.ExecContext(ctx, `
 		UPDATE content_subscriptions
 		SET title = ?, original_title = ?, media_type = ?, tmdb_id = ?, imdb_id = ?, year = ?,
 			poster_path = ?, overview = ?, season = ?, start_episode = ?, total_episodes = ?,
@@ -768,6 +811,9 @@ func (st *Store) UpdateContent(ctx context.Context, id int64, sub ContentSubscri
 		if isUniqueConstraintErr(err) {
 			return nil, fmt.Errorf("%w: 相同 TMDB ID 与季数的订阅已存在", ErrDuplicate)
 		}
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return st.GetContent(ctx, id)

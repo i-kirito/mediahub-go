@@ -255,13 +255,13 @@ func (p *DoubanChartProvider) Fetch(ctx context.Context, sourceKey string, maxIt
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("豆瓣榜单请求失败 (%s): %w", sourceKey, err)
+		return nil, fmt.Errorf("豆瓣榜单请求失败 (%s): %w", sourceKey, redactChartError(err, ""))
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxChartBodyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("豆瓣榜单读取失败 (%s): %w", sourceKey, err)
+		return nil, fmt.Errorf("豆瓣榜单读取失败 (%s): %w", sourceKey, redactChartError(err, ""))
 	}
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
 		return nil, fmt.Errorf("豆瓣榜单触发反爬/限流 HTTP %d (%s)", resp.StatusCode, sourceKey)
@@ -356,13 +356,13 @@ func (p *BangumiChartProvider) Fetch(ctx context.Context, sourceKey string, maxI
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Bangumi 放送表请求失败: %w", err)
+		return nil, fmt.Errorf("Bangumi 放送表请求失败: %w", redactChartError(err, ""))
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxChartBodyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("Bangumi 放送表读取失败: %w", err)
+		return nil, fmt.Errorf("Bangumi 放送表读取失败: %w", redactChartError(err, ""))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("Bangumi 放送表 HTTP %d", resp.StatusCode)
@@ -469,6 +469,8 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+var proxyCredsRe = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@`)
+
 func redactChartError(err error, secret string) error {
 	if err == nil {
 		return nil
@@ -478,6 +480,7 @@ func redactChartError(err error, secret string) error {
 		msg = strings.ReplaceAll(msg, s, logx.RedactedValue)
 		msg = strings.ReplaceAll(msg, url.QueryEscape(s), logx.RedactedValue)
 	}
+	msg = proxyCredsRe.ReplaceAllString(msg, "${1}"+logx.RedactedValue+"@")
 	msg = logx.RedactInlineSecrets(msg)
 	return errors.New(msg)
 }

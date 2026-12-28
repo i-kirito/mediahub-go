@@ -254,9 +254,11 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 				continue
 			}
 
-			tplID := cfg.DefaultMovieTemplateID
-			if mt == "tv" && cfg.DefaultTVTemplateID != nil {
+			var tplID *int64
+			if mt == "tv" {
 				tplID = cfg.DefaultTVTemplateID
+			} else {
+				tplID = cfg.DefaultMovieTemplateID
 			}
 			created, cErr := s.store.CreateContent(ctx, ContentSubscription{
 				Title:              strings.TrimSpace(ci.Title),
@@ -304,7 +306,7 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 	} else if len(run.Warnings) > 0 {
 		run.ErrorMessage = strings.Join(run.Warnings, "; ")
 		if enabledSources > 0 && failedSources == enabledSources && run.FetchedCount == 0 {
-			run.Status = "partial"
+			run.Status = "failed"
 		} else {
 			run.Status = "partial"
 		}
@@ -362,7 +364,7 @@ func (s *Service) StartScheduler(ctx context.Context) {
 			case <-runCtx.Done():
 				return
 			case now := <-ticker.C:
-				s.tickPopularScheduler(runCtx, now.UTC(), &lastRunAt)
+				s.tickPopularScheduler(runCtx, now.In(time.Local), &lastRunAt)
 			}
 		}
 	}()
@@ -413,9 +415,6 @@ func (s *Service) tickPopularScheduler(ctx context.Context, now time.Time, lastR
 		if lastRunAt.IsZero() || now.Sub(*lastRunAt) >= interval {
 			due = true
 		}
-	}
-	if !due && !lastRunAt.IsZero() && now.Sub(*lastRunAt) >= interval {
-		due = true
 	}
 	if !due {
 		return

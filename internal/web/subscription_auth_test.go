@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/domain/subscription"
+	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/migrations"
 )
@@ -31,7 +34,21 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 
 	localAuth := true
 	authSvc, err := auth.NewService(ctx, auth.ServiceConfig{
-		DB:                 mgr.MediaHub,
+		DB: mgr.MediaHub,
+		Emby: &portalSSRStubEmbyAuth{
+			users: map[string]struct {
+				password string
+				res      *emby.AuthResult
+			}{
+				"viewer": {
+					password: "viewer-password-123",
+					res: &emby.AuthResult{
+						User:        emby.User{ID: "portal-user-1", Name: "viewer", Policy: emby.UserPolicy{IsAdministrator: false}},
+						AccessToken: "portal-token-1",
+					},
+				},
+			},
+		},
 		JWTSecret:          "subscription-auth-test-secret-0123456789",
 		LocalAuthEnabled:   &localAuth,
 		LocalAdminUsername: "admin",
@@ -144,5 +161,90 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 	mainHandler.ServeHTTP(apiRec, apiReq)
 	if apiRec.Code != http.StatusOK {
 		t.Fatalf("admin GET /api/subscription-center/rule-templates = %d: %s", apiRec.Code, apiRec.Body.String())
+	}
+
+	// 4. P1-5 regression: regular portal user (role="user") MUST be rejected on /subscriptions (307) & /api/subscription-center/* (403).
+	userLoginBody, _ := json.Marshal(map[string]string{"username": "viewer", "password": "viewer-password-123"})
+	userLoginReq := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/requests/auth", bytes.NewReader(userLoginBody))
+	userLoginReq.Header.Set("Content-Type", "application/json")
+	userLoginRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(userLoginRec, userLoginReq)
+	if userLoginRec.Code != http.StatusOK {
+		t.Fatalf("portal viewer login = %d: %s", userLoginRec.Code, userLoginRec.Body.String())
+	}
+	var userCookie *http.Cookie
+	for _, c := range userLoginRec.Result().Cookies() {
+		if c.Name == auth.DefaultSessionCookieName {
+			userCookie = c
+			break
+		}
+	}
+	if userCookie == nil {
+		t.Fatal("missing portal user session cookie")
+	}
+
+	userPageReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/subscriptions", nil)
+	userPageReq.AddCookie(userCookie)
+	userPageRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(userPageRec, userPageReq)
+	if userPageRec.Code != http.StatusTemporaryRedirect && userPageRec.Code != http.StatusForbidden {
+		t.Fatalf("portal user GET /subscriptions = %d want 307/403", userPageRec.Code)
+	}
+	for _, ep := range endpoints {
+		req := httptest.NewRequest(ep.method, "http://mediahub.local"+ep.path, bytes.NewBufferString(`{}`))
+		req.Header.Set("Origin", "http://mediahub.local")
+		req.AddCookie(userCookie)
+		rec := httptest.NewRecorder()
+		mainHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("portal user %s %s = %d want 403", ep.method, ep.path, rec.Code)
+		}
+	}
+
+	// 5. P1-5 regression: local sub_admin (even with permissions=["all"]) MUST be denied on /subscriptions & /api/subscription-center/* (403).
+	subHash, err := bcrypt.GenerateFromPassword([]byte("subadmin-pass-123"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("bcrypt hash: %v", err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO local_users (id, username, password_hash, role, is_enabled, permissions) VALUES (7, 'allsub', ?, 'sub_admin', 1, '["all"]')`,
+		string(subHash)); err != nil {
+		t.Fatalf("seed sub_admin local_user: %v", err)
+	}
+	subLoginBody, _ := json.Marshal(map[string]string{"username": "allsub", "password": "subadmin-pass-123"})
+	subLoginReq := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/login", bytes.NewReader(subLoginBody))
+	subLoginReq.Header.Set("Content-Type", "application/json")
+	subLoginRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(subLoginRec, subLoginReq)
+	if subLoginRec.Code != http.StatusOK {
+		t.Fatalf("sub_admin login = %d: %s", subLoginRec.Code, subLoginRec.Body.String())
+	}
+	var subCookie *http.Cookie
+	for _, c := range subLoginRec.Result().Cookies() {
+		if c.Name == auth.DefaultSessionCookieName {
+			subCookie = c
+			break
+		}
+	}
+	if subCookie == nil {
+		t.Fatal("missing sub_admin session cookie")
+	}
+
+	subPageReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/subscriptions", nil)
+	subPageReq.AddCookie(subCookie)
+	subPageRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(subPageRec, subPageReq)
+	if subPageRec.Code != http.StatusForbidden {
+		t.Fatalf("sub_admin(all) GET /subscriptions = %d want 403", subPageRec.Code)
+	}
+	for _, ep := range endpoints {
+		req := httptest.NewRequest(ep.method, "http://mediahub.local"+ep.path, bytes.NewBufferString(`{}`))
+		req.Header.Set("Origin", "http://mediahub.local")
+		req.AddCookie(subCookie)
+		rec := httptest.NewRecorder()
+		mainHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("sub_admin(all) %s %s = %d want 403", ep.method, ep.path, rec.Code)
+		}
 	}
 }

@@ -36,6 +36,9 @@ type Service struct {
 	schedMu        sync.Mutex
 	schedCancel    context.CancelFunc
 	schedDone      chan struct{}
+
+	searchCacheMu sync.Mutex
+	searchCache   map[int64]searchCacheEntry
 }
 
 // Option configures a Service.
@@ -175,8 +178,10 @@ func (s *Service) CompileRuleRequest(ctx context.Context, req RuleCompileRequest
 		if req.RuleConfig != nil {
 			over = *req.RuleConfig
 		}
-		cfg, inc, exc = MergeRuleConfigs(tpl.RuleConfig, tpl.IncludeRegex, tpl.ExcludeRegex, over, inc, exc)
-	} else if req.RuleConfig != nil {
+		mergedCfg, incList, excList := MergeRuleConfigs(tpl.RuleConfig, tpl.IncludeRegex, tpl.ExcludeRegex, over, inc, exc)
+		return CompileRulePatterns(mergedCfg, incList, excList)
+	}
+	if req.RuleConfig != nil {
 		cfg = *req.RuleConfig
 	}
 	return CompileRule(cfg, inc, exc)
@@ -215,8 +220,8 @@ func (s *Service) CompileEffectiveRuleForSubscription(ctx context.Context, sub C
 		baseExc = tpl.ExcludeRegex
 	}
 
-	merged, inc, exc := MergeRuleConfigs(baseCfg, baseInc, baseExc, sub.RuleConfig, sub.IncludeRegex, sub.ExcludeRegex)
-	return CompileRule(merged, inc, exc)
+	merged, incList, excList := MergeRuleConfigs(baseCfg, baseInc, baseExc, sub.RuleConfig, sub.IncludeRegex, sub.ExcludeRegex)
+	return CompileRulePatterns(merged, incList, excList)
 }
 
 func validateRuleTemplateRequest(req RuleTemplateRequest) (RuleTemplate, error) {
@@ -237,6 +242,22 @@ func validateRuleTemplateRequest(req RuleTemplateRequest) (RuleTemplate, error) 
 	}
 	inc := strings.TrimSpace(req.IncludeRegex)
 	exc := strings.TrimSpace(req.ExcludeRegex)
+	cfgInc := strings.TrimSpace(cfg.IncludeRegex)
+	cfgExc := strings.TrimSpace(cfg.ExcludeRegex)
+	if inc == "" && cfgInc != "" {
+		inc = cfgInc
+	} else if inc != "" && cfgInc == "" {
+		cfg.IncludeRegex = inc
+	} else {
+		cfg.IncludeRegex = cfgInc
+	}
+	if exc == "" && cfgExc != "" {
+		exc = cfgExc
+	} else if exc != "" && cfgExc == "" {
+		cfg.ExcludeRegex = exc
+	} else {
+		cfg.ExcludeRegex = cfgExc
+	}
 	if _, err := CompileRule(cfg, inc, exc); err != nil {
 		return RuleTemplate{}, err
 	}
@@ -292,6 +313,11 @@ func (s *Service) UpdateContent(ctx context.Context, id int64, req ContentUpsert
 	}
 	if req.DownloadedEpisodes == nil {
 		req.DownloadedEpisodes = append([]int(nil), existing.DownloadedEpisodes...)
+	}
+	// Preserve structured rule_config when omitted by partial edit payloads.
+	if req.RuleConfig == nil {
+		rc := existing.RuleConfig
+		req.RuleConfig = &rc
 	}
 	sub, err := s.validateContentUpsert(ctx, req)
 	if err != nil {
@@ -477,7 +503,31 @@ func (s *Service) ImportBackup(ctx context.Context, req BackupImportRequest) (*B
 		}
 		status := strings.ToLower(strings.TrimSpace(raw.Status))
 		if status != "active" && status != "paused" && status != "completed" {
-			status = "active"
+			status = ""
+		}
+		enabled := raw.Enabled
+		if !raw.enabledSet && !raw.Enabled {
+			// JSON omitted "enabled" (or Go literal left default): infer from status to avoid enabled=false,status=active contradiction.
+			switch status {
+			case "paused", "completed":
+				enabled = false
+			default:
+				enabled = true
+				if status == "" {
+					status = "active"
+				}
+			}
+		} else {
+			if status == "" {
+				if enabled {
+					status = "active"
+				} else {
+					status = "paused"
+				}
+			} else if !enabled && status == "active" {
+				// Prevent contradictory enabled=false + status="active" state on import.
+				status = "paused"
+			}
 		}
 
 		cleanSub := ContentSubscription{
@@ -499,7 +549,7 @@ func (s *Service) ImportBackup(ctx context.Context, req BackupImportRequest) (*B
 			RuleConfig:         raw.RuleConfig,
 			SaveDirOverride:    strings.TrimSpace(raw.SaveDirOverride),
 			SourceTag:          srcTag,
-			Enabled:            raw.Enabled,
+			Enabled:            enabled,
 			Status:             status,
 		}
 

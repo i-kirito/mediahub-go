@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -135,6 +136,7 @@ func NewSubscriptionResourceTransferer(
 		return nil
 	}
 	native := NewRefinerNativeTransferer(pluginsSvc, librarySvc, hhkanMagnetResolver)
+	tgShareTransfer := NewTGShareTransferer(pluginsSvc)
 	return func(ctx context.Context, req subscription.TransferRequest) (*subscription.TransferOutcome, error) {
 		yearStr := ""
 		if req.Subscription.Year > 0 {
@@ -153,8 +155,8 @@ func NewSubscriptionResourceTransferer(
 		exactTargetCID := false
 		effectiveMediaType := strings.TrimSpace(req.Subscription.MediaType)
 
+		provider := strings.ToLower(strings.TrimSpace(req.Candidate.Provider))
 		if override != "" {
-			provider := strings.ToLower(strings.TrimSpace(req.Candidate.Provider))
 			if provider == "aiying" {
 				return nil, fmt.Errorf("爱影资源暂不支持自定义 115 保存目录覆盖 (%s)，请清空 save_dir_override 或选择其他搜索源", override)
 			}
@@ -166,6 +168,42 @@ func NewSubscriptionResourceTransferer(
 			targetPath = resolvedPath
 			exactTargetCID = true
 			effectiveMediaType = ""
+		}
+
+		// Route TG Quark shares through the dedicated quark115 bridge instead of 115-only native link transfer.
+		shareURL := strings.TrimSpace(firstNonEmptyStr(req.Candidate.ShareURL, req.Candidate.Slug))
+		if (provider == "tg_monitor" || provider == "tg") && isQuarkCandidate(req.Candidate.PanType, shareURL) && tgShareTransfer != nil {
+			out, err := tgShareTransfer(
+				ctx,
+				shareURL,
+				strings.TrimSpace(req.Candidate.Passcode),
+				targetCID,
+				effectiveMediaType,
+				strings.TrimSpace(req.Subscription.Title),
+				req.DryRun,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("TG 夸克转存提交失败: %w", err)
+			}
+			dry, _ := out["dry_run"].(bool)
+			msg, _ := out["message"].(string)
+			gotCID, _ := out["target_cid"].(string)
+			catLeaf, _ := out["category"].(string)
+			return &subscription.TransferOutcome{
+				Triggered:  true,
+				Success:    true,
+				DryRun:     dry,
+				Provider:   "tg_monitor",
+				Candidate:  req.Candidate.Title,
+				TargetPath: targetPath,
+				TargetCID:  firstNonEmptyStr(gotCID, targetCID),
+				Message:    firstNonEmptyStr(msg, "TG 夸克资源已提交转存"),
+				Details: map[string]any{
+					"pan_type":                  "quark",
+					"category_leaf":             catLeaf,
+					"save_dir_override_applied": exactTargetCID,
+				},
+			}, nil
 		}
 
 		res, err := native(ctx, library.RefinerNativeTransferRequest{
@@ -204,4 +242,16 @@ func NewSubscriptionResourceTransferer(
 			},
 		}, nil
 	}
+}
+
+func isQuarkCandidate(panType, rawURL string) bool {
+	if strings.EqualFold(strings.TrimSpace(panType), "quark") {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	return host == "pan.quark.cn" || host == "quark.cn"
 }

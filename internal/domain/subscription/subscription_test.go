@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -504,8 +506,9 @@ func TestPopularEngineProvidersDedupeDryRunAndSingleFlightLock(t *testing.T) {
 	// 3. Single-flight lock: concurrent execution returns ErrPopularRunInProgress
 	blockCh := make(chan struct{})
 	startedCh := make(chan struct{})
+	var startOnce sync.Once
 	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(startedCh)
+		startOnce.Do(func() { close(startedCh) })
 		<-blockCh
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
 	}))
@@ -911,5 +914,435 @@ func TestPopularRunFinalizesWithDetachedContextOnCancellation(t *testing.T) {
 	}
 	if persisted.Status != "failed" || persisted.FinishedAt == "" || persisted.ErrorMessage == "" {
 		t.Fatalf("expected persisted failed run with error_message, got %+v", persisted)
+	}
+}
+
+// P1-1 regression: multi-source include_regex uses AND semantics, exclude_regex uses OR semantics,
+// and isSingleISOFile strictly honors non-empty filename without letting .m2ts fragments slip through.
+func TestP1_1_RuleEngineANDIncludeORExcludeAndSingleISOFilename(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	ctx := context.Background()
+
+	tpl, err := svc.CreateRuleTemplate(ctx, RuleTemplateRequest{
+		Name:         "P1-1 Base Template",
+		MediaType:    "movie",
+		IncludeRegex: `(?i)2160p`,
+		ExcludeRegex: `(?i)CAM`,
+		RuleConfig: &RuleConfig{
+			AllowSingleISO:     boolPtr(true),
+			BlockDiscFragments: boolPtr(true),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateRuleTemplate: %v", err)
+	}
+
+	compiled, err := svc.CompileRuleRequest(ctx, RuleCompileRequest{
+		TemplateID:   &tpl.ID,
+		IncludeRegex: `(?i)中字`,
+		ExcludeRegex: `(?i)枪版`,
+	})
+	if err != nil {
+		t.Fatalf("CompileRuleRequest: %v", err)
+	}
+
+	// Must satisfy BOTH template include_regex (2160p) AND override include_regex (中字)
+	if r := compiled.Evaluate(RuleTestSample{Title: "Movie.2024.2160p.REMUX.mkv"}); r.Matched {
+		t.Fatalf("expected missing 中字 to be rejected under AND semantics, got %+v", r)
+	}
+	if r := compiled.Evaluate(RuleTestSample{Title: "Movie.2024.1080p.中字.mkv"}); r.Matched {
+		t.Fatalf("expected missing 2160p to be rejected under AND semantics, got %+v", r)
+	}
+	if r := compiled.Evaluate(RuleTestSample{Title: "Movie.2024.2160p.REMUX.中字.mkv"}); !r.Matched {
+		t.Fatalf("expected matching both 2160p and 中字 to pass, got %+v", r)
+	}
+	// Must reject if EITHER template exclude_regex (CAM) OR override exclude_regex (枪版) matches
+	if r := compiled.Evaluate(RuleTestSample{Title: "Movie.2024.2160p.CAM.中字.mkv"}); r.Matched {
+		t.Fatalf("expected CAM to be rejected under OR exclude semantics")
+	}
+	if r := compiled.Evaluate(RuleTestSample{Title: "Movie.2024.2160p.枪版.中字.mkv"}); r.Matched {
+		t.Fatalf("expected 枪版 to be rejected under OR exclude semantics")
+	}
+
+	// isSingleISOFile: non-empty filename must win over title; .m2ts fragment must NEVER be treated as single ISO
+	if isSingleISOFile("Movie.2024.2160p.UHD.BluRay.iso", "00001.m2ts") {
+		t.Fatal("00001.m2ts filename must never be classified as single ISO even if title ends with .iso")
+	}
+	if isSingleISOFile("Movie.2024.iso", "Movie.2024.mkv") {
+		t.Fatal("non-iso filename must not be classified as single ISO")
+	}
+	if !isSingleISOFile("Movie 2024", "Movie.2024.2160p.BDMV.iso") {
+		t.Fatal("single .iso filename with BDMV token must be classified as single ISO")
+	}
+	if r := compiled.Evaluate(RuleTestSample{
+		Title:    "Movie.2024.2160p.中字.iso",
+		Filename: "00001.m2ts",
+	}); r.Matched {
+		t.Fatalf("sample with .m2ts filename must be blocked even when title mentions .iso, got %+v", r)
+	}
+}
+
+// P1-2 regression: manual transfer with candidate_slug hits searchCache without re-searching or inflating match_count,
+// and normalizeSearchCandidate preserves quality metadata fields into rule evaluation.
+func TestP1_2_SearchCacheTransferNoResearchAndMetadataEvaluation(t *testing.T) {
+	searchCount := 0
+	var transferredSlugs []string
+
+	searcher := func(_ context.Context, q resources.Query) resources.Result {
+		searchCount++
+		// Simulate provider returning an ephemeral random slug every search call.
+		ephemeralSlug := fmt.Sprintf("rand-slug-%d", searchCount)
+		return resources.Result{
+			AttemptedProviders: []string{"hdhive"},
+			Items: []map[string]any{
+				{
+					"provider":          "hdhive",
+					"slug":              ephemeralSlug,
+					"title":             q.Title,
+					"remark":            "官方精选",
+					"description":       "特效字幕",
+					"video_resolution":  []string{"2160p"},
+					"source":            []string{"REMUX"},
+					"video_codec":       []string{"HEVC"},
+					"subtitle_language": []string{"中字"},
+					"share_size":        "58 GB",
+				},
+			},
+		}
+	}
+	transferer := func(_ context.Context, req TransferRequest) (*TransferOutcome, error) {
+		transferredSlugs = append(transferredSlugs, req.Candidate.Slug)
+		return &TransferOutcome{
+			Triggered:  true,
+			Success:    true,
+			Provider:   req.Candidate.Provider,
+			Candidate:  req.Candidate.Title,
+			TargetPath: req.TargetPath,
+		}, nil
+	}
+
+	svc, _, _ := newTestService(t, WithResourceSearcher(searcher), WithResourceTransferer(transferer))
+	ctx := context.Background()
+
+	sub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+		Title:     "奥本海默",
+		MediaType: "movie",
+		TMDBID:    872585,
+		Year:      2023,
+	})
+	if err != nil {
+		t.Fatalf("CreateContent: %v", err)
+	}
+
+	// 1. Initial search: quality tags live in metadata fields, NOT in title; rule must still match & score!
+	s1, err := svc.SearchContent(ctx, sub.ID, SearchContentRequest{AutoTransfer: false})
+	if err != nil {
+		t.Fatalf("SearchContent initial: %v", err)
+	}
+	if searchCount != 1 || s1.MatchedCount != 1 || len(s1.Candidates) != 1 {
+		t.Fatalf("expected 1 matched candidate via metadata tags, got count=%d res=%+v", searchCount, s1)
+	}
+	firstSlug := s1.Candidates[0].Slug
+	if s1.Candidates[0].Description != "特效字幕" || len(s1.Candidates[0].VideoResolution) != 1 {
+		t.Fatalf("expected candidate metadata preserved, got %+v", s1.Candidates[0])
+	}
+	afterSearch, _ := svc.GetContent(ctx, sub.ID)
+	if afterSearch.MatchCount != 1 {
+		t.Fatalf("expected match_count=1 after initial search, got %d", afterSearch.MatchCount)
+	}
+
+	// 2. Manual transfer using ephemeral slug from s1 -> MUST hit searchCache, NOT call searcher again, NOT inflate match_count!
+	s2, err := svc.SearchContent(ctx, sub.ID, SearchContentRequest{
+		AutoTransfer:  true,
+		CandidateSlug: firstSlug,
+	})
+	if err != nil {
+		t.Fatalf("SearchContent manual transfer: %v", err)
+	}
+	if searchCount != 1 {
+		t.Fatalf("expected cached transfer NOT to re-search providers, got searchCount=%d", searchCount)
+	}
+	if s2.Transfer == nil || !s2.Transfer.Success || len(transferredSlugs) != 1 || transferredSlugs[0] != firstSlug {
+		t.Fatalf("expected cached candidate %q transferred, got transfer=%+v slugs=%v", firstSlug, s2.Transfer, transferredSlugs)
+	}
+	afterTransfer, _ := svc.GetContent(ctx, sub.ID)
+	if afterTransfer.MatchCount != 1 {
+		t.Fatalf("cached manual transfer must NOT inflate match_count, got %d", afterTransfer.MatchCount)
+	}
+}
+
+type failingChartProvider struct {
+	source string
+}
+
+func (p *failingChartProvider) Name() string             { return "fail" }
+func (p *failingChartProvider) Supports(key string) bool { return key == p.source }
+func (p *failingChartProvider) Fetch(_ context.Context, _ string, _ int) ([]ChartItem, error) {
+	return nil, errors.New("upstream 503")
+}
+
+// P1-3 regression: valid cron is never overridden by shorter interval, all-sources-failed marks status=failed,
+// and TV items never inherit DefaultMovieTemplateID when DefaultTVTemplateID is nil.
+func TestP1_3_PopularSchedulerCronOnlyAllFailedStatusAndStrictTVTemplate(t *testing.T) {
+	// 1. Valid cron must NOT be triggered by shorter interval_minutes when cron is not due
+	svcCron, _, _ := newTestService(t, WithChartProviders(&TMDBChartProvider{APIKey: ""}))
+	ctx := context.Background()
+	_, err := svcCron.UpdatePopularConfig(ctx, PopularConfig{
+		Enabled:         true,
+		CronExpr:        "0 3 * * *", // daily at 03:00
+		IntervalMinutes: 15,          // much shorter than cron!
+		DryRunDefault:   true,
+		MaxAddPerRun:    5,
+		Sources:         PopularSourcesConfig{},
+	})
+	if err != nil {
+		t.Fatalf("UpdatePopularConfig: %v", err)
+	}
+	lastRun := time.Date(2026, 12, 28, 3, 0, 0, 0, time.Local)
+	tickTime := time.Date(2026, 12, 28, 4, 0, 0, 0, time.Local) // 1 hour later (> 15m interval), but next cron is tomorrow 03:00
+	svcCron.tickPopularScheduler(ctx, tickTime, &lastRun)
+	if runs, _ := svcCron.ListPopularRuns(ctx, 10); len(runs) != 0 {
+		t.Fatalf("valid cron must NOT be prematurely triggered by interval_minutes, got %d runs", len(runs))
+	}
+
+	// 2. All enabled sources failing with 0 fetched items must produce status="failed" (not "partial")
+	svcFail, _, _ := newTestService(t, WithChartProviders(&failingChartProvider{source: "tmdb_trending_movie"}))
+	_, err = svcFail.UpdatePopularConfig(ctx, PopularConfig{
+		DryRunDefault: true,
+		MaxAddPerRun:  5,
+		Sources: PopularSourcesConfig{
+			TMDBTrendingMovie: PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 5},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdatePopularConfig fail: %v", err)
+	}
+	dry := true
+	failedRun, err := svcFail.RunPopularOnce(ctx, PopularRunRequest{DryRun: &dry})
+	if err != nil {
+		t.Fatalf("RunPopularOnce all-failed: %v", err)
+	}
+	if failedRun.Status != "failed" {
+		t.Fatalf("expected status=failed when all enabled sources fail, got %q", failedRun.Status)
+	}
+
+	// 3. TV popular item must NOT inherit DefaultMovieTemplateID when DefaultTVTemplateID is nil
+	tmdbTV := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{"id": 99001, "name": "纯剧集测试", "first_air_date": "2025-03-01", "vote_average": 8.8},
+			},
+		})
+	}))
+	defer tmdbTV.Close()
+
+	svcTV, _, _ := newTestService(t, WithChartProviders(
+		&TMDBChartProvider{APIKey: "k", BaseURL: tmdbTV.URL, HTTPClient: tmdbTV.Client()},
+	))
+	movieTpl, err := svcTV.CreateRuleTemplate(ctx, RuleTemplateRequest{Name: "仅电影模板", MediaType: "movie"})
+	if err != nil {
+		t.Fatalf("create movie tpl: %v", err)
+	}
+	_, err = svcTV.UpdatePopularConfig(ctx, PopularConfig{
+		DryRunDefault:          false,
+		MaxAddPerRun:           5,
+		DefaultMovieTemplateID: &movieTpl.ID,
+		DefaultTVTemplateID:    nil,
+		Sources: PopularSourcesConfig{
+			TMDBTrendingTV: PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 5},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdatePopularConfig TV: %v", err)
+	}
+	realRun := false
+	tvRun, err := svcTV.RunPopularOnce(ctx, PopularRunRequest{DryRun: &realRun})
+	if err != nil || tvRun.AddedCount != 1 {
+		t.Fatalf("RunPopularOnce TV: err=%v run=%+v", err, tvRun)
+	}
+	subs, _ := svcTV.ListContents(ctx, ContentFilter{MediaType: "tv"})
+	if len(subs.Items) != 1 || subs.Items[0].RuleTemplateID != nil {
+		t.Fatalf("TV subscription must NOT inherit DefaultMovieTemplateID, got %+v", subs.Items)
+	}
+}
+
+// P1-4 regression: preserve RuleConfig on partial update, transactional dedupe for concurrent tmdb_id=0 writes,
+// backup import omitted enabled handling, ContentStats no double counting, and media-type-first default template lookup.
+func TestP1_4_RuleConfigPreserveConcurrentDedupeBackupEnabledStatsAndDefaultTemplate(t *testing.T) {
+	svc, r, _ := newTestService(t)
+	ctx := context.Background()
+
+	// 1. UpdateContent omitting RuleConfig must preserve existing RuleConfig
+	sub, err := svc.CreateContent(ctx, ContentUpsertRequest{
+		Title:     "规则保留测试",
+		MediaType: "movie",
+		TMDBID:    444001,
+		Year:      2024,
+		RuleConfig: &RuleConfig{
+			Resolutions: []string{"2160p"},
+			MustInclude: []string{"REMUX"},
+			MinSizeGB:   20,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateContent: %v", err)
+	}
+	updated, err := svc.UpdateContent(ctx, sub.ID, ContentUpsertRequest{
+		Title:     "规则保留测试（改名）",
+		MediaType: "movie",
+		TMDBID:    444001,
+		Year:      2024,
+	})
+	if err != nil {
+		t.Fatalf("UpdateContent: %v", err)
+	}
+	if len(updated.RuleConfig.MustInclude) != 1 || updated.RuleConfig.MustInclude[0] != "REMUX" || updated.RuleConfig.MinSizeGB != 20 {
+		t.Fatalf("expected RuleConfig preserved on omitted update, got %+v", updated.RuleConfig)
+	}
+
+	// 2. Concurrent CreateContent with tmdb_id=0 must allow only 1 insert (no TOCTOU duplicate)
+	const workers = 8
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	okCount := 0
+	dupCount := 0
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, cErr := svc.CreateContent(ctx, ContentUpsertRequest{
+				Title:     "并发去重无TMDB剧",
+				MediaType: "tv",
+				Year:      2025,
+				Season:    1,
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if cErr == nil {
+				okCount++
+			} else if errors.Is(cErr, ErrDuplicate) {
+				dupCount++
+			}
+		}()
+	}
+	wg.Wait()
+	if okCount != 1 || dupCount != workers-1 {
+		t.Fatalf("expected exactly 1 insert and %d duplicates under concurrency, got ok=%d dup=%d", workers-1, okCount, dupCount)
+	}
+
+	// 3. ImportBackup: omitted enabled defaults to enabled=true,status=active; explicit enabled=false+status=active reconciles to paused
+	impRec := doSubReq(t, r, http.MethodPost, "/api/subscription-center/contents/backup/import", map[string]any{
+		"mode": "skip_existing",
+		"subscriptions": []map[string]any{
+			{"title": "省略enabled条目", "media_type": "movie", "tmdb_id": 880001, "year": 2024},
+			{"title": "显式禁用条目", "media_type": "movie", "tmdb_id": 880002, "year": 2024, "enabled": false, "status": "active"},
+			{"title": "已完成禁启用条目", "media_type": "movie", "tmdb_id": 880003, "year": 2024, "enabled": false, "status": "completed"},
+		},
+	})
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("backup import = %d: %s", impRec.Code, impRec.Body.String())
+	}
+	allList, _ := svc.ListContents(ctx, ContentFilter{PageSize: 50})
+	byTitle := map[string]ContentSubscription{}
+	for _, it := range allList.Items {
+		byTitle[it.Title] = it
+	}
+	if !byTitle["省略enabled条目"].Enabled || byTitle["省略enabled条目"].Status != "active" {
+		t.Fatalf("omitted enabled should default to enabled=true,status=active, got %+v", byTitle["省略enabled条目"])
+	}
+	if byTitle["显式禁用条目"].Enabled || byTitle["显式禁用条目"].Status != "paused" {
+		t.Fatalf("explicit enabled=false+active should reconcile to paused, got %+v", byTitle["显式禁用条目"])
+	}
+
+	// 4. ContentStats must NOT double-count completed (enabled=false) inside Paused
+	if allList.Stats.Completed != 1 {
+		t.Fatalf("expected completed=1, got %+v", allList.Stats)
+	}
+	if allList.Stats.Paused != 1 {
+		t.Fatalf("expected paused=1 (excluding completed item with enabled=false), got %+v", allList.Stats)
+	}
+
+	// 5. GetDefaultRuleTemplate must NOT pick a movie-only is_default=1 template for a TV subscription when a TV/all template exists
+	_, err = svc.CreateRuleTemplate(ctx, RuleTemplateRequest{
+		Name:      "电影全局默认",
+		MediaType: "movie",
+		IsDefault: boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("create movie-only default: %v", err)
+	}
+	tvDefault, err := svc.store.GetDefaultRuleTemplate(ctx, "tv")
+	if err != nil {
+		t.Fatalf("GetDefaultRuleTemplate(tv): %v", err)
+	}
+	if tvDefault.MediaType == "movie" {
+		t.Fatalf("GetDefaultRuleTemplate(tv) must not return movie-only template, got %+v", tvDefault)
+	}
+}
+
+// P1-5 regression: SSRF/IMDS validation, no-redirect X-API-KEY protection, and proxy credential redaction.
+func TestP1_5_MPBaseURLValidationNoRedirectLeakAndProxyRedaction(t *testing.T) {
+	// 1. validateMPBaseURL blocks IMDS, link-local, userinfo, query/fragment, and non-http schemes
+	badURLs := []string{
+		"http://169.254.169.254/latest/meta-data",
+		"http://[::ffff:169.254.169.254]:80",
+		"http://[fe80::1]:3000",
+		"http://[fd00:ec2::254]/latest",
+		"http://metadata.google.internal",
+		"http://user:pass@moviepilot:3000",
+		"http://moviepilot:3000?a=1",
+		"http://moviepilot:3000#frag",
+		"ftp://moviepilot:3000",
+		"file:///etc/passwd",
+	}
+	for _, bad := range badURLs {
+		if _, err := validateMPBaseURL(bad); err == nil {
+			t.Fatalf("validateMPBaseURL(%q) must fail", bad)
+		}
+	}
+	if got, err := validateMPBaseURL("http://127.0.0.1:3000/"); err != nil || got != "http://127.0.0.1:3000" {
+		t.Fatalf("valid loopback URL failed: got=%q err=%v", got, err)
+	}
+
+	// 2. HTTP 302 redirect from MP server must NOT be followed and must NOT leak X-API-KEY to target
+	const secretToken = "mp-redirect-secret-token-777"
+	leakedToTarget := false
+	evilTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-KEY") != "" || strings.Contains(r.URL.RawQuery, secretToken) {
+			leakedToTarget = true
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evilTarget.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evilTarget.URL+"/steal", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	svc, _, _ := newTestService(t, WithMoviePilotHTTPClient(redirector.Client()))
+	_, err := svc.PreviewMPImport(context.Background(), MPImportPreviewRequest{
+		Mode:    "api",
+		BaseURL: redirector.URL,
+		Token:   secretToken,
+	})
+	if err == nil {
+		t.Fatal("expected error when MP server responds with 302 redirect")
+	}
+	if leakedToTarget {
+		t.Fatal("302 redirect leaked X-API-KEY to external target!")
+	}
+	if strings.Contains(err.Error(), secretToken) {
+		t.Fatalf("error message leaked secret token: %s", err.Error())
+	}
+
+	// 3. redactChartError strips proxy user:pass@ credentials
+	rawErr := errors.New(`Get "https://api.themoviedb.org/3/trending": proxyconnect tcp: dial tcp http://alice:superSecretPass@proxy.local:7890: connection refused`)
+	redacted := redactChartError(rawErr, "tmdb-api-key")
+	if strings.Contains(redacted.Error(), "alice") || strings.Contains(redacted.Error(), "superSecretPass") {
+		t.Fatalf("redactChartError failed to strip proxy credentials: %s", redacted.Error())
+	}
+	if !strings.Contains(redacted.Error(), "http://[REDACTED]@proxy.local:7890") {
+		t.Fatalf("expected redacted proxy URI, got: %s", redacted.Error())
 	}
 }

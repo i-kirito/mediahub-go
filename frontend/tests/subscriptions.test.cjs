@@ -234,6 +234,7 @@ test('P2-1 regression: editing an imported TV subscription in modal preserves ep
     start_episode: 4,
     total_episodes: 30,
     downloaded_episodes: [1, 2, 3, 4],
+    rule_config: { resolutions: ['2160p'], must_include: ['REMUX'], min_size_gb: 15 },
     status: 'active',
     enabled: true,
   });
@@ -246,6 +247,74 @@ test('P2-1 regression: editing an imported TV subscription in modal preserves ep
   assert.equal(capturedPut.start_episode, 4);
   assert.equal(capturedPut.total_episodes, 30);
   assert.deepEqual(capturedPut.downloaded_episodes, [1, 2, 3, 4]);
+  assert.deepEqual(capturedPut.rule_config, { resolutions: ['2160p'], must_include: ['REMUX'], min_size_gb: 15 });
+});
+
+test('P1-2/P1-4/P2 regression: empty slug disables transfer button, template modal falls back to rule_config regex, TMDB error handled, no LAN IP placeholder', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const tplHtml = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  assert.doesNotMatch(tplHtml, /192\.168\./, 'template must not hardcode private LAN IP literals');
+
+  const ids = [
+    'sc-drawer-body', 'sc-template-modal', 'sc-tpl-modal-title', 'sc-tpl-id', 'sc-tpl-name',
+    'sc-tpl-media-type', 'sc-tpl-desc', 'sc-tpl-resolutions', 'sc-tpl-hdr-pref', 'sc-tpl-hdr-excl',
+    'sc-tpl-codec-pref', 'sc-tpl-codec-excl', 'sc-tpl-must-inc', 'sc-tpl-must-exc',
+    'sc-tpl-inc-re', 'sc-tpl-exc-re', 'sc-tpl-min-gb', 'sc-tpl-max-gb',
+    'sc-tpl-allow-iso', 'sc-tpl-block-disc', 'sc-tpl-is-default',
+    'sc-tmdb-search-input', 'sc-tmdb-search-results',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-tmdb-search-input'].value = 'Dune';
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch() {
+      return { ok: false, status: 502, json: async () => ({ status: 'error', message: 'TMDB 上游超时' }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+
+  // 1. Empty slug candidate renders disabled button without data-sc-transfer-slug
+  sc.renderSearchCandidates({
+    candidates: [
+      { provider: 'hdhive', slug: '', title: 'Missing.Slug.2024.2160p.mkv', matched: true, score: 70, matched_tags: ['2160p'] },
+      { provider: 'hdhive', slug: 'valid-slug-1', title: 'Valid.Slug.2024.2160p.mkv', matched: true, score: 80, matched_tags: ['2160p'] },
+    ],
+  });
+  const drawerHTML = elements['sc-drawer-body'].innerHTML;
+  assert.match(drawerHTML, /disabled title="该候选缺少资源标识，无法触发转存"/);
+  assert.match(drawerHTML, /data-sc-transfer-slug="valid-slug-1"/);
+  assert.doesNotMatch(drawerHTML, /data-sc-transfer-slug=""/);
+
+  // 2. openTemplateModal falls back to rule_config.include_regex / exclude_regex when top-level strings are empty
+  sc.openTemplateModal({
+    id: 9,
+    name: 'Legacy Config Regex Tpl',
+    media_type: 'tv',
+    include_regex: '',
+    exclude_regex: '',
+    rule_config: { include_regex: '(?i)1080p', exclude_regex: '(?i)CAM' },
+  });
+  assert.equal(elements['sc-tpl-inc-re'].value, '(?i)1080p');
+  assert.equal(elements['sc-tpl-exc-re'].value, '(?i)CAM');
+
+  // 3. searchTMDBForModal surfaces HTTP/API error clearly instead of showing empty result
+  await sc.searchTMDBForModal();
+  assert.match(elements['sc-tmdb-search-results'].innerHTML, /TMDB 上游超时/);
 });
 
 test('Subscription Center template, CSS and layout sidebar entry exist without adding /downloads routes', () => {

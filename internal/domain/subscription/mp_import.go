@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -76,15 +78,25 @@ func (s *Service) PreviewMPImport(ctx context.Context, req MPImportPreviewReques
 			if baseURL == "" || token == "" {
 				return nil, fmt.Errorf("%w: 使用临时 MoviePilot 地址拉取时必须同时提供 base_url 与 token", ErrInvalidArgument)
 			}
-			var httpClient *http.Client
+			validatedURL, vErr := validateMPBaseURL(baseURL)
+			if vErr != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, vErr)
+			}
+			var clonedClient http.Client
 			if s.mpHTTPClient != nil {
-				httpClient = s.mpHTTPClient
+				clonedClient = *s.mpHTTPClient
+			} else {
+				clonedClient = http.Client{Timeout: 15 * time.Second}
+			}
+			// Never follow HTTP redirects on ad-hoc MP requests so X-API-KEY cannot leak cross-host.
+			clonedClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
 			}
 			c, err := moviepilot.NewClientWithOptions(moviepilot.Options{
-				BaseURL:    baseURL,
+				BaseURL:    validatedURL,
 				Token:      token,
 				Timeout:    15 * time.Second,
-				HTTPClient: httpClient,
+				HTTPClient: &clonedClient,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("%w: MoviePilot 连接参数无效: %v", ErrInvalidArgument, err)
@@ -350,4 +362,47 @@ func parseMPJSONInput(rawJSON string, rawItems []json.RawMessage) ([]rawMPSubscr
 	default:
 		return []rawMPSubscribeRecord{}, nil
 	}
+}
+
+var (
+	imdsV4Prefix   = netip.MustParsePrefix("169.254.0.0/16")
+	linkLocalV6Pfx = netip.MustParsePrefix("fe80::/10")
+	awsIMDSV6Addr  = netip.MustParseAddr("fd00:ec2::254")
+)
+
+func validateMPBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("MoviePilot Base URL 格式无效: %v", err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("MoviePilot Base URL 仅支持 http/https 协议")
+	}
+	if strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" {
+		return "", fmt.Errorf("MoviePilot Base URL 缺少有效主机名")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("MoviePilot Base URL 不允许携带内嵌凭据")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("MoviePilot Base URL 不允许包含查询参数或锚点")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "metadata.google.internal" || host == "metadata.goog" || host == "instance-data" {
+		return "", fmt.Errorf("禁止访问云元数据地址 (%s)", host)
+	}
+	// Strip IPv6 zone if present before parsing.
+	hostNoZone := host
+	if i := strings.IndexByte(hostNoZone, '%'); i >= 0 {
+		hostNoZone = hostNoZone[:i]
+	}
+	if addr, parseErr := netip.ParseAddr(hostNoZone); parseErr == nil {
+		addr = addr.Unmap()
+		if imdsV4Prefix.Contains(addr) || linkLocalV6Pfx.Contains(addr) || addr == awsIMDSV6Addr {
+			return "", fmt.Errorf("禁止访问链路本地或云元数据地址 (%s)", addr.String())
+		}
+	}
+	return strings.TrimRight(u.String(), "/"), nil
 }
