@@ -1,0 +1,667 @@
+{% extends "layout.html" %}
+{% set active_page = 'subscriptions' %}
+
+{% block title %}订阅中心 - MediaHub{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-p1a">
+{% endblock %}
+
+{% block content %}
+<div id="sc-root" class="sc-page w-full max-w-[1520px] mx-auto px-3 sm:px-6 md:px-8 py-4 sm:py-6 pb-28 space-y-5">
+    <!-- Top Header & 4-Tab Pill Navigation -->
+    <section class="sc-header-card p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="flex items-center gap-3.5 min-w-0">
+            <div class="sc-header-icon">
+                <i class="fa-solid fa-rss text-lg"></i>
+            </div>
+            <div class="min-w-0">
+                <h1 class="text-[20px] sm:text-[24px] font-black tracking-tight">订阅中心</h1>
+                <p class="text-[12px] sc-muted mt-0.5">内容追更订阅、规则沙盒引擎、热门榜单自动订阅与 MoviePilot 迁移导入</p>
+            </div>
+        </div>
+        <div class="sc-tabs-rail" role="tablist" aria-label="订阅中心功能页签">
+            <button type="button" class="sc-tab-btn is-active" data-sc-tab="contents" role="tab" aria-selected="true">
+                <i class="fa-solid fa-bookmark"></i><span>内容订阅</span>
+            </button>
+            <button type="button" class="sc-tab-btn" data-sc-tab="templates" role="tab" aria-selected="false">
+                <i class="fa-solid fa-sliders"></i><span>规则模板</span>
+            </button>
+            <button type="button" class="sc-tab-btn" data-sc-tab="popular" role="tab" aria-selected="false">
+                <i class="fa-solid fa-fire"></i><span>榜单自动订阅</span>
+            </button>
+            <button type="button" class="sc-tab-btn" data-sc-tab="mp-import" role="tab" aria-selected="false">
+                <i class="fa-solid fa-file-import"></i><span>MP 订阅导入</span>
+            </button>
+        </div>
+    </section>
+
+    <!-- ==================== TAB 1: 内容订阅 ==================== -->
+    <section id="sc-panel-contents" class="space-y-4">
+        <!-- KPI Summary Strip -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="sc-kpi-card">
+                <div class="text-[11px] font-bold sc-muted">总订阅数</div>
+                <div id="sc-stat-total" class="text-2xl font-black mt-1">0</div>
+            </div>
+            <div class="sc-kpi-card">
+                <div class="text-[11px] font-bold sc-muted">追更启用中</div>
+                <div id="sc-stat-active" class="text-2xl font-black mt-1">0</div>
+            </div>
+            <div class="sc-kpi-card">
+                <div class="text-[11px] font-bold sc-muted">电影订阅</div>
+                <div id="sc-stat-movies" class="text-2xl font-black mt-1">0</div>
+            </div>
+            <div class="sc-kpi-card">
+                <div class="text-[11px] font-bold sc-muted">剧集 / 番剧订阅</div>
+                <div id="sc-stat-tv" class="text-2xl font-black mt-1">0</div>
+            </div>
+        </div>
+
+        <!-- Filter & Action Toolbar -->
+        <div class="sc-surface-card p-4 space-y-3">
+            <div class="flex flex-col xl:flex-row gap-3 xl:items-center justify-between">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 flex-1">
+                    <input id="sc-filter-q" type="search" class="sc-input sc-input-pill lg:col-span-2" placeholder="搜索片名 / 原名 / TMDB ID...">
+                    <select id="sc-filter-media-type" class="sc-select">
+                        <option value="">全部类型</option>
+                        <option value="movie">电影</option>
+                        <option value="tv">剧集</option>
+                    </select>
+                    <select id="sc-filter-status" class="sc-select">
+                        <option value="">全部状态</option>
+                        <option value="active">追更中 (active)</option>
+                        <option value="paused">已暂停 (paused)</option>
+                        <option value="completed">已完成 (completed)</option>
+                    </select>
+                    <select id="sc-filter-source" class="sc-select">
+                        <option value="">全部来源</option>
+                        <option value="manual">手动添加</option>
+                        <option value="popular">榜单自动</option>
+                        <option value="mp_import">MP 导入</option>
+                    </select>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="sc-btn-refresh-contents" class="sc-btn sc-btn-outlined sc-btn-sm">
+                        <i class="fa-solid fa-rotate"></i><span>刷新</span>
+                    </button>
+                    <button type="button" id="sc-btn-export-backup" class="sc-btn sc-btn-outlined sc-btn-sm">
+                        <i class="fa-solid fa-download"></i><span>导出 JSON</span>
+                    </button>
+                    <button type="button" id="sc-btn-open-import" class="sc-btn sc-btn-tonal sc-btn-sm">
+                        <i class="fa-solid fa-upload"></i><span>导入 JSON</span>
+                    </button>
+                    <button type="button" id="sc-btn-add-content" class="sc-btn sc-btn-primary sc-btn-sm">
+                        <i class="fa-solid fa-plus"></i><span>添加订阅</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Batch Action Bar -->
+            <div id="sc-batch-bar" class="hidden sc-surface-tonal px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div class="text-[12px] font-bold">
+                    已选中 <span id="sc-batch-count" class="sc-chip sc-chip-primary mx-1">0</span> 条订阅
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" data-sc-batch="enable" class="sc-btn sc-btn-tonal sc-btn-sm"><i class="fa-solid fa-play"></i>启用</button>
+                    <button type="button" data-sc-batch="pause" class="sc-btn sc-btn-outlined sc-btn-sm"><i class="fa-solid fa-pause"></i>暂停</button>
+                    <div class="flex items-center gap-1.5">
+                        <select id="sc-batch-template-select" class="sc-select !py-1 !text-[12px] !w-auto min-w-[160px]"></select>
+                        <button type="button" data-sc-batch="apply_template" class="sc-btn sc-btn-outlined sc-btn-sm">套用模板</button>
+                    </div>
+                    <button type="button" data-sc-batch="delete" class="sc-btn sc-btn-danger sc-btn-sm"><i class="fa-solid fa-trash"></i>删除</button>
+                </div>
+            </div>
+
+            <!-- Subscriptions Table -->
+            <div class="overflow-x-auto">
+                <table class="sc-table">
+                    <thead>
+                        <tr>
+                            <th class="w-9"><input type="checkbox" id="sc-select-all-contents" aria-label="全选订阅"></th>
+                            <th>内容 / 元数据</th>
+                            <th>类型与来源</th>
+                            <th>规则模板与转存目录</th>
+                            <th>状态与统计</th>
+                            <th class="text-right">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sc-contents-tbody">
+                        <tr><td colspan="6" class="text-center py-10 sc-muted">正在加载订阅列表...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="flex items-center justify-between text-[12px] sc-muted pt-1">
+                <span id="sc-contents-page-info">共 0 条</span>
+                <div class="flex items-center gap-2">
+                    <button type="button" id="sc-page-prev" class="sc-btn sc-btn-outlined sc-btn-sm">上一页</button>
+                    <button type="button" id="sc-page-next" class="sc-btn sc-btn-outlined sc-btn-sm">下一页</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ==================== TAB 2: 规则模板 ==================== -->
+    <section id="sc-panel-templates" class="hidden space-y-4">
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+            <!-- Left: Templates List -->
+            <div class="xl:col-span-6 sc-surface-card p-4 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                    <div>
+                        <h2 class="text-[16px] font-black">规则模板管理</h2>
+                        <p class="text-[12px] sc-muted">默认放行单文件 .iso 与单文件 REMUX/BluRay MKV，拦截 /BDMV/ 碎片与赌博广告词</p>
+                    </div>
+                    <button type="button" id="sc-btn-add-template" class="sc-btn sc-btn-primary sc-btn-sm">
+                        <i class="fa-solid fa-plus"></i><span>新建模板</span>
+                    </button>
+                </div>
+                <div id="sc-templates-list" class="space-y-3">
+                    <div class="py-8 text-center sc-muted text-[13px]">加载规则模板中...</div>
+                </div>
+            </div>
+
+            <!-- Right: Interactive Rule Sandbox -->
+            <div class="xl:col-span-6 sc-surface-card p-4 space-y-3">
+                <div>
+                    <h2 class="text-[16px] font-black flex items-center gap-2">
+                        <i class="fa-solid fa-flask"></i><span>规则测试沙盒</span>
+                    </h2>
+                    <p class="text-[12px] sc-muted">每行输入一个候选标题/文件路径（可选 `| 体积GB`，例如 `Movie.mkv | 42.5`），实时校验命中、评分与淘汰原因</p>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">选择基准模板</label>
+                        <select id="sc-sandbox-template" class="sc-select"></select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">附加包含正则 (可选)</label>
+                        <input id="sc-sandbox-include-regex" type="text" class="sc-input" placeholder="如 (?i)(2160p|1080p)">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">附加排除正则 (可选)</label>
+                    <input id="sc-sandbox-exclude-regex" type="text" class="sc-input" placeholder="如 (?i)(CAM|TS|枪版)">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">测试样本列表（每行一条）</label>
+                    <textarea id="sc-sandbox-samples" rows="6" class="sc-textarea font-mono text-[12px]">Movie.2024.2160p.UHD.BluRay.DIY.BDMV.iso | 68.4
+Movie/BDMV/STREAM/00001.m2ts | 32.1
+Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
+热辣滚烫.2024.1080p.澳门新葡京.博彩.mkv | 4.8</textarea>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="sc-btn-sandbox-compile" class="sc-btn sc-btn-outlined sc-btn-sm">
+                        <i class="fa-solid fa-check-double"></i><span>校验正则编译</span>
+                    </button>
+                    <button type="button" id="sc-btn-sandbox-run" class="sc-btn sc-btn-primary sc-btn-sm">
+                        <i class="fa-solid fa-play"></i><span>运行沙盒测试</span>
+                    </button>
+                    <span id="sc-sandbox-summary" class="text-[12px] font-bold sc-muted ml-auto"></span>
+                </div>
+                <div id="sc-sandbox-results" class="space-y-2"></div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ==================== TAB 3: 榜单自动订阅 ==================== -->
+    <section id="sc-panel-popular" class="hidden space-y-4">
+        <div class="sc-surface-card p-4 sm:p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-[16px] font-black">榜单自动订阅引擎</h2>
+                    <p class="text-[12px] sc-muted">支持 TMDB、豆瓣热门、Bangumi 放送表，自动过滤评分/年份、跳过媒体库与已有订阅（默认关闭防误刷）</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="sc-btn-popular-save" class="sc-btn sc-btn-tonal sc-btn-sm">
+                        <i class="fa-solid fa-floppy-disk"></i><span>保存配置</span>
+                    </button>
+                    <button type="button" id="sc-btn-popular-dryrun" class="sc-btn sc-btn-outlined sc-btn-sm">
+                        <i class="fa-solid fa-vial"></i><span>Dry-Run 试运行</span>
+                    </button>
+                    <button type="button" id="sc-btn-popular-run" class="sc-btn sc-btn-primary sc-btn-sm">
+                        <i class="fa-solid fa-bolt"></i><span>立即执行入库</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                <label class="sc-surface-tonal p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                        <div class="text-[13px] font-bold">启用定时自动订阅</div>
+                        <div class="text-[11px] sc-muted">默认关闭，开启后按计划自动抓取</div>
+                    </div>
+                    <input id="sc-pop-enabled" type="checkbox" class="w-4 h-4">
+                </label>
+                <label class="sc-surface-tonal p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                        <div class="text-[13px] font-bold">默认 Dry-Run 演练</div>
+                        <div class="text-[11px] sc-muted">只记录预演判定不写入订阅表</div>
+                    </div>
+                    <input id="sc-pop-dry-default" type="checkbox" class="w-4 h-4" checked>
+                </label>
+                <label class="sc-surface-tonal p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                        <div class="text-[13px] font-bold">跳过媒体库已有</div>
+                        <div class="text-[11px] sc-muted">复用 FBZ / Emby 库内查重</div>
+                    </div>
+                    <input id="sc-pop-skip-lib" type="checkbox" class="w-4 h-4" checked>
+                </label>
+                <label class="sc-surface-tonal p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                        <div class="text-[13px] font-bold">跳过已有订阅</div>
+                        <div class="text-[11px] sc-muted">按 TMDB ID 与归一化标题防重</div>
+                    </div>
+                    <input id="sc-pop-skip-exist" type="checkbox" class="w-4 h-4" checked>
+                </label>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">Cron 表达式</label>
+                    <input id="sc-pop-cron" type="text" class="sc-input font-mono text-[12px]" value="0 */6 * * *">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">兜底间隔 (分钟)</label>
+                    <input id="sc-pop-interval" type="number" min="15" class="sc-input" value="360">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">单次最大新增上限</label>
+                    <input id="sc-pop-max-add" type="number" min="1" max="100" class="sc-input" value="10">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">电影默认规则模板</label>
+                    <select id="sc-pop-movie-tpl" class="sc-select"></select>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">剧集默认规则模板</label>
+                    <select id="sc-pop-tv-tpl" class="sc-select"></select>
+                </div>
+            </div>
+
+            <div>
+                <h3 class="text-[13px] font-black mb-2">榜单数据源与阈值配置</h3>
+                <div id="sc-pop-sources-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
+            </div>
+        </div>
+
+        <!-- Run History -->
+        <div class="sc-surface-card p-4 space-y-3">
+            <div class="flex items-center justify-between">
+                <h3 class="text-[15px] font-black">历史运行记录</h3>
+                <button type="button" id="sc-btn-popular-refresh-runs" class="sc-btn sc-btn-outlined sc-btn-sm">
+                    <i class="fa-solid fa-rotate"></i><span>刷新历史</span>
+                </button>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="sc-table">
+                    <thead>
+                        <tr>
+                            <th>运行 ID / 时间</th>
+                            <th>模式</th>
+                            <th>状态</th>
+                            <th>统计汇总</th>
+                            <th class="text-right">明细</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sc-pop-runs-tbody">
+                        <tr><td colspan="5" class="text-center py-8 sc-muted">暂无运行记录</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <!-- ==================== TAB 4: MP 订阅导入 ==================== -->
+    <section id="sc-panel-mp-import" class="hidden space-y-4">
+        <div class="sc-surface-card p-4 sm:p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-[16px] font-black">MoviePilot 订阅只读预览与批量导入</h2>
+                    <p class="text-[12px] sc-muted">支持纯离线 JSON 解析或临时直连 MoviePilot 只读拉取，自动标注媒体库与订阅防重状态</p>
+                </div>
+                <div class="sc-tabs-rail">
+                    <button type="button" class="sc-tab-btn is-active" data-sc-mp-mode="json">JSON 离线解析</button>
+                    <button type="button" class="sc-tab-btn" data-sc-mp-mode="api">MoviePilot 接口拉取</button>
+                </div>
+            </div>
+
+            <!-- JSON Input Mode -->
+            <div id="sc-mp-mode-json" class="space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <label class="text-[12px] font-bold sc-muted">粘贴 MoviePilot 导出的订阅 JSON 数组（或上传 `.json` 文件）</label>
+                    <label class="sc-btn sc-btn-outlined sc-btn-sm cursor-pointer">
+                        <i class="fa-solid fa-folder-open"></i><span>选择 JSON 文件</span>
+                        <input id="sc-mp-json-file" type="file" accept=".json,application/json" class="hidden">
+                    </label>
+                </div>
+                <textarea id="sc-mp-raw-json" rows="6" class="sc-textarea font-mono text-[12px]" placeholder='[{"name":"沙丘2","year":"2024","type":"电影","tmdbid":693134},{"name":"三体","year":"2023","type":"电视剧","tmdbid":136283,"season":1}]'></textarea>
+                <div>
+                    <button type="button" id="sc-btn-mp-preview-json" class="sc-btn sc-btn-primary sc-btn-sm">
+                        <i class="fa-solid fa-magnifying-glass"></i><span>解析并预览</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- API Input Mode -->
+            <div id="sc-mp-mode-api" class="hidden space-y-3">
+                <div class="sc-surface-tonal p-3 text-[12px] sc-muted flex items-center gap-2">
+                    <i class="fa-solid fa-shield-halved"></i>
+                    <span>安全说明：临时填写的 API Token 仅在内存中用于本次只读拉取，绝不写入数据库、绝不记入日志或响应回显。</span>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">MoviePilot Base URL（留空则复用已配置地址）</label>
+                        <input id="sc-mp-base-url" type="url" class="sc-input" placeholder="http://192.168.1.10:3000">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">临时 API Token（留空则复用系统配置）</label>
+                        <input id="sc-mp-token" type="password" autocomplete="off" class="sc-input" placeholder="仅内存只读，不落盘">
+                    </div>
+                </div>
+                <div>
+                    <button type="button" id="sc-btn-mp-preview-api" class="sc-btn sc-btn-primary sc-btn-sm">
+                        <i class="fa-solid fa-cloud-arrow-down"></i><span>只读拉取预览</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Preview Results Table -->
+            <div id="sc-mp-preview-section" class="hidden space-y-3 pt-2 border-t border-gray-200/60 dark:border-white/10">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div id="sc-mp-preview-stats" class="flex flex-wrap items-center gap-2 text-[12px]"></div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" id="sc-btn-mp-select-new" class="sc-btn sc-btn-outlined sc-btn-sm">全选未导入项</button>
+                        <select id="sc-mp-target-template" class="sc-select !py-1.5 !text-[12px] !w-auto min-w-[180px]"></select>
+                        <label class="inline-flex items-center gap-1.5 text-[12px] font-bold">
+                            <input id="sc-mp-import-enabled" type="checkbox" checked> 导入后立即启用
+                        </label>
+                        <button type="button" id="sc-btn-mp-execute" class="sc-btn sc-btn-primary sc-btn-sm">
+                            <i class="fa-solid fa-check"></i><span>批量导入选中项</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="sc-table">
+                        <thead>
+                            <tr>
+                                <th class="w-9"><input type="checkbox" id="sc-mp-select-all" aria-label="全选预览项"></th>
+                                <th>片名 / TMDB / 季</th>
+                                <th>类型</th>
+                                <th>查重状态</th>
+                                <th>MP 过滤规则</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sc-mp-preview-tbody"></tbody>
+                    </table>
+                </div>
+                <div id="sc-mp-execute-result" class="hidden sc-surface-tonal p-3 text-[12px]"></div>
+            </div>
+        </div>
+    </section>
+</div>
+
+<!-- ==================== MODAL: 添加 / 编辑内容订阅 ==================== -->
+<div id="sc-content-modal" class="sc-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sc-content-modal-title">
+    <div class="sc-modal-dialog">
+        <div class="px-6 py-4 border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between">
+            <h3 id="sc-content-modal-title" class="text-[17px] font-black">添加内容订阅</h3>
+            <button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-close-modal="sc-content-modal"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-6 overflow-y-auto space-y-4">
+            <!-- TMDB Live Search -->
+            <div class="sc-surface-tonal p-3.5 space-y-2.5">
+                <div class="text-[12px] font-bold">从 TMDB 快速检索并填充</div>
+                <div class="flex gap-2">
+                    <input id="sc-tmdb-search-input" type="text" class="sc-input sc-input-pill" placeholder="输入影视名称搜索 TMDB...">
+                    <button type="button" id="sc-btn-tmdb-search" class="sc-btn sc-btn-tonal sc-btn-sm shrink-0">搜索 TMDB</button>
+                </div>
+                <div id="sc-tmdb-search-results" class="hidden max-h-48 overflow-y-auto space-y-1.5"></div>
+            </div>
+
+            <form id="sc-content-form" class="space-y-3">
+                <input type="hidden" id="sc-f-id">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">标题 *</label>
+                        <input id="sc-f-title" type="text" required class="sc-input" placeholder="例如：沙丘2">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">原始标题</label>
+                        <input id="sc-f-original-title" type="text" class="sc-input" placeholder="Dune: Part Two">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">媒体类型</label>
+                        <select id="sc-f-media-type" class="sc-select">
+                            <option value="movie">电影 (movie)</option>
+                            <option value="tv">剧集 (tv)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">TMDB ID</label>
+                        <input id="sc-f-tmdb-id" type="number" min="0" class="sc-input" value="0">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">年份</label>
+                        <input id="sc-f-year" type="number" min="0" max="2100" class="sc-input" value="0">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">季数 (剧集)</label>
+                        <input id="sc-f-season" type="number" min="0" class="sc-input" value="0">
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">绑定规则模板</label>
+                        <select id="sc-f-template-id" class="sc-select"></select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">状态</label>
+                        <select id="sc-f-status" class="sc-select">
+                            <option value="active">追更中 (active)</option>
+                            <option value="paused">已暂停 (paused)</option>
+                            <option value="completed">已完成 (completed)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">115 目录覆盖 (可选)</label>
+                        <input id="sc-f-save-dir" type="text" class="sc-input" placeholder="留空按电影/剧集默认分类">
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">订阅级包含正则 (include_regex)</label>
+                        <input id="sc-f-include-regex" type="text" class="sc-input font-mono text-[12px]" placeholder="可选">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">订阅级排除正则 (exclude_regex)</label>
+                        <input id="sc-f-exclude-regex" type="text" class="sc-input font-mono text-[12px]" placeholder="可选">
+                    </div>
+                </div>
+                <input type="hidden" id="sc-f-poster-path">
+                <input type="hidden" id="sc-f-overview">
+                <label class="inline-flex items-center gap-2 text-[13px] font-bold cursor-pointer">
+                    <input id="sc-f-enabled" type="checkbox" checked> 启用该订阅
+                </label>
+            </form>
+        </div>
+        <div class="px-6 py-3.5 border-t border-gray-200/70 dark:border-white/10 flex justify-end gap-2">
+            <button type="button" class="sc-btn sc-btn-outlined" data-sc-close-modal="sc-content-modal">取消</button>
+            <button type="button" id="sc-btn-save-content" class="sc-btn sc-btn-primary">保存订阅</button>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== MODAL: JSON 备份导入 ==================== -->
+<div id="sc-backup-import-modal" class="sc-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sc-modal-dialog">
+        <div class="px-6 py-4 border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between">
+            <h3 class="text-[17px] font-black">导入订阅 JSON 备份</h3>
+            <button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-close-modal="sc-backup-import-modal"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-6 space-y-3 overflow-y-auto">
+            <div class="flex flex-wrap items-center gap-3">
+                <div class="flex-1 min-w-[180px]">
+                    <label class="block text-[11px] font-bold sc-muted mb-1">冲突处理模式</label>
+                    <select id="sc-backup-mode" class="sc-select">
+                        <option value="skip_existing">skip_existing（跳过已存在订阅）</option>
+                        <option value="upsert">upsert（存在则更新，不存在则新增）</option>
+                    </select>
+                </div>
+                <label class="sc-btn sc-btn-outlined sc-btn-sm cursor-pointer mt-4">
+                    <i class="fa-solid fa-file-arrow-up"></i><span>读取备份文件</span>
+                    <input id="sc-backup-file" type="file" accept=".json,application/json" class="hidden">
+                </label>
+            </div>
+            <textarea id="sc-backup-json-input" rows="8" class="sc-textarea font-mono text-[12px]" placeholder="粘贴导出的 JSON 备份内容..."></textarea>
+        </div>
+        <div class="px-6 py-3.5 border-t border-gray-200/70 dark:border-white/10 flex justify-end gap-2">
+            <button type="button" class="sc-btn sc-btn-outlined" data-sc-close-modal="sc-backup-import-modal">取消</button>
+            <button type="button" id="sc-btn-confirm-import" class="sc-btn sc-btn-primary">开始导入</button>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== MODAL: 新建 / 编辑规则模板 ==================== -->
+<div id="sc-template-modal" class="sc-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sc-modal-dialog">
+        <div class="px-6 py-4 border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between">
+            <h3 id="sc-tpl-modal-title" class="text-[17px] font-black">新建规则模板</h3>
+            <button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-close-modal="sc-template-modal"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-6 overflow-y-auto space-y-3">
+            <input type="hidden" id="sc-tpl-id">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div class="sm:col-span-2">
+                    <label class="block text-[11px] font-bold sc-muted mb-1">模板名称 *</label>
+                    <input id="sc-tpl-name" type="text" class="sc-input" placeholder="如：4K REMUX 极致画质">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">适用媒体类型</label>
+                    <select id="sc-tpl-media-type" class="sc-select">
+                        <option value="all">全部 (all)</option>
+                        <option value="movie">电影 (movie)</option>
+                        <option value="tv">剧集 (tv)</option>
+                    </select>
+                </div>
+            </div>
+            <div>
+                <label class="block text-[11px] font-bold sc-muted mb-1">说明</label>
+                <input id="sc-tpl-desc" type="text" class="sc-input" placeholder="模板用途描述">
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">目标分辨率（逗号分隔）</label>
+                    <input id="sc-tpl-resolutions" type="text" class="sc-input" placeholder="2160p, 4K, 1080p">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">偏好 HDR（逗号分隔）</label>
+                    <input id="sc-tpl-hdr-pref" type="text" class="sc-input" placeholder="DoVi, HDR10+, HDR">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">排除 HDR（逗号分隔）</label>
+                    <input id="sc-tpl-hdr-excl" type="text" class="sc-input" placeholder="留空表示不排除">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">偏好编码/来源（逗号分隔）</label>
+                    <input id="sc-tpl-codec-pref" type="text" class="sc-input" placeholder="HEVC, REMUX, BluRay">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">排除编码（逗号分隔）</label>
+                    <input id="sc-tpl-codec-excl" type="text" class="sc-input" placeholder="如 XviD, DivX">
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">最小体积 (GB)</label>
+                        <input id="sc-tpl-min-gb" type="number" step="0.1" min="0" class="sc-input" value="0">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold sc-muted mb-1">最大体积 (GB)</label>
+                        <input id="sc-tpl-max-gb" type="number" step="0.1" min="0" class="sc-input" value="0">
+                    </div>
+                </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">必含词（逗号分隔）</label>
+                    <input id="sc-tpl-must-inc" type="text" class="sc-input" placeholder="留空不限制">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">排除词（逗号分隔）</label>
+                    <input id="sc-tpl-must-exc" type="text" class="sc-input" value="/BDMV/, /VIDEO_TS/, .m2ts, .vob, 澳门新葡京, 博彩, 性感荷官">
+                </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">包含正则 (include_regex)</label>
+                    <input id="sc-tpl-inc-re" type="text" class="sc-input font-mono text-[12px]">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">排除正则 (exclude_regex)</label>
+                    <input id="sc-tpl-exc-re" type="text" class="sc-input font-mono text-[12px]">
+                </div>
+            </div>
+            <div class="flex flex-wrap gap-5 pt-1">
+                <label class="inline-flex items-center gap-2 text-[13px] font-bold cursor-pointer">
+                    <input id="sc-tpl-allow-iso" type="checkbox" checked> 放行单文件 .iso 原盘
+                </label>
+                <label class="inline-flex items-center gap-2 text-[13px] font-bold cursor-pointer">
+                    <input id="sc-tpl-block-disc" type="checkbox" checked> 屏蔽多文件原盘碎片 (/BDMV/、.m2ts)
+                </label>
+                <label class="inline-flex items-center gap-2 text-[13px] font-bold cursor-pointer">
+                    <input id="sc-tpl-is-default" type="checkbox"> 设为全局默认模板
+                </label>
+            </div>
+        </div>
+        <div class="px-6 py-3.5 border-t border-gray-200/70 dark:border-white/10 flex justify-end gap-2">
+            <button type="button" class="sc-btn sc-btn-outlined" data-sc-close-modal="sc-template-modal">取消</button>
+            <button type="button" id="sc-btn-save-template" class="sc-btn sc-btn-primary">保存模板</button>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== MODAL: 榜单运行明细 ==================== -->
+<div id="sc-pop-run-modal" class="sc-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sc-modal-dialog !max-w-[900px]">
+        <div class="px-6 py-4 border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between">
+            <h3 id="sc-pop-run-modal-title" class="text-[17px] font-black">榜单运行判定明细</h3>
+            <button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-close-modal="sc-pop-run-modal"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-5 overflow-y-auto space-y-3">
+            <div id="sc-pop-run-modal-meta" class="flex flex-wrap gap-2"></div>
+            <div class="overflow-x-auto">
+                <table class="sc-table">
+                    <thead>
+                        <tr>
+                            <th>来源</th>
+                            <th>片名 / 年份 / 评分</th>
+                            <th>判定结果</th>
+                            <th>说明</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sc-pop-run-items-tbody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== DRAWER: 立即搜索候选抽屉 ==================== -->
+<div id="sc-search-drawer" class="sc-drawer-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sc-drawer-panel">
+        <div class="px-6 py-4 border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+                <h3 id="sc-drawer-title" class="text-[17px] font-black truncate">搜索候选资源</h3>
+                <p id="sc-drawer-subtitle" class="text-[12px] sc-muted truncate">仅搜索打分，需点击按钮才触发 115 转存</p>
+            </div>
+            <button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-close-modal="sc-search-drawer"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div id="sc-drawer-body" class="p-5 overflow-y-auto flex-1 space-y-3"></div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-p1a"></script>
+{% endblock %}

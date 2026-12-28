@@ -39,6 +39,7 @@ takeover_prefixes:
   - /refine
   - /downloads
   - /calendar
+  - /subscriptions
   - /tasks
   - /plugins
   - /requests_admin
@@ -81,6 +82,7 @@ takeover_prefixes:
   - /api/user/feedback
   - /api/plugins
   - /api/plugin-center
+  - /api/subscription-center
   - /api/audit
   - /api/risk
   - /api/insight

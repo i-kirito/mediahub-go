@@ -1,0 +1,515 @@
+package subscription
+
+import (
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+)
+
+// DomainName identifies the subscription center domain slice.
+const DomainName = "subscription"
+
+// Default 115 categorized save paths (download-center is permanently removed).
+const (
+	DefaultMovieSaveDir = "/115转存/电影"
+	DefaultTVSaveDir    = "/115转存/剧集"
+)
+
+// Preset template names seeded idempotently when subscription_rule_templates is empty.
+const (
+	PresetTemplateDefaultHQ = "默认高质量 (4K/1080p 放行单文件ISO/防BDMV碎片)"
+	PresetTemplateTVAnime   = "追剧/番剧优先 (1080p+ 中字优先)"
+)
+
+var (
+	ErrNotFound             = errors.New("subscription: record not found")
+	ErrDuplicate            = errors.New("subscription: duplicate record")
+	ErrInvalidArgument      = errors.New("subscription: invalid argument")
+	ErrInvalidRule          = errors.New("subscription: invalid rule")
+	ErrPopularRunInProgress = errors.New("subscription: popular run already in progress")
+)
+
+// FlexInt parses either JSON numbers or numeric strings (e.g. "2024" or 2024) into an int.
+type FlexInt int
+
+func (f *FlexInt) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" || trimmed == `""` {
+		*f = 0
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			*f = 0
+			return nil
+		}
+		if len(s) >= 4 {
+			if y, err := strconv.Atoi(s[:4]); err == nil && len(s) >= 7 && (s[4] == '-' || s[4] == '/') {
+				*f = FlexInt(y)
+				return nil
+			}
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return err
+		}
+		*f = FlexInt(n)
+		return nil
+	}
+	var num float64
+	if err := json.Unmarshal(data, &num); err != nil {
+		return err
+	}
+	*f = FlexInt(int(num))
+	return nil
+}
+
+// RuleConfig holds structured matching, filtering, and quality scoring rules.
+type RuleConfig struct {
+	Resolutions        []string `json:"resolutions,omitempty"`
+	HDRPreferred       []string `json:"hdr_preferred,omitempty"`
+	HDRExcluded        []string `json:"hdr_excluded,omitempty"`
+	CodecsPreferred    []string `json:"codecs_preferred,omitempty"`
+	CodecsExcluded     []string `json:"codecs_excluded,omitempty"`
+	MustInclude        []string `json:"must_include,omitempty"`
+	MustExclude        []string `json:"must_exclude,omitempty"`
+	IncludeRegex       string   `json:"include_regex,omitempty"`
+	ExcludeRegex       string   `json:"exclude_regex,omitempty"`
+	MinSizeGB          float64  `json:"min_size_gb,omitempty"`
+	MaxSizeGB          float64  `json:"max_size_gb,omitempty"`
+	AllowSingleISO     *bool    `json:"allow_single_iso,omitempty"`
+	BlockDiscFragments *bool    `json:"block_disc_fragments,omitempty"`
+}
+
+// RuleTemplate represents a row in subscription_rule_templates.
+type RuleTemplate struct {
+	ID             int64      `json:"id"`
+	Name           string     `json:"name"`
+	Description    string     `json:"description"`
+	IsDefault      bool       `json:"is_default"`
+	MediaType      string     `json:"media_type"` // all | movie | tv
+	RuleConfig     RuleConfig `json:"rule_config"`
+	RuleConfigJSON string     `json:"rule_config_json,omitempty"`
+	IncludeRegex   string     `json:"include_regex"`
+	ExcludeRegex   string     `json:"exclude_regex"`
+	CreatedAt      string     `json:"created_at"`
+	UpdatedAt      string     `json:"updated_at"`
+}
+
+// ContentSubscription represents a row in content_subscriptions.
+type ContentSubscription struct {
+	ID                 int64      `json:"id"`
+	Title              string     `json:"title"`
+	OriginalTitle      string     `json:"original_title"`
+	MediaType          string     `json:"media_type"` // movie | tv
+	TMDBID             int64      `json:"tmdb_id"`
+	IMDBID             string     `json:"imdb_id"`
+	Year               int        `json:"year"`
+	PosterPath         string     `json:"poster_path"`
+	Overview           string     `json:"overview"`
+	Season             int        `json:"season"`
+	StartEpisode       int        `json:"start_episode"`
+	TotalEpisodes      int        `json:"total_episodes"`
+	DownloadedEpisodes []int      `json:"downloaded_episodes"`
+	RuleTemplateID     *int64     `json:"rule_template_id"`
+	RuleTemplateName   string     `json:"rule_template_name,omitempty"`
+	IncludeRegex       string     `json:"include_regex"`
+	ExcludeRegex       string     `json:"exclude_regex"`
+	RuleConfig         RuleConfig `json:"rule_config"`
+	SaveDirOverride    string     `json:"save_dir_override"`
+	EffectiveSaveDir   string     `json:"effective_save_dir,omitempty"`
+	SourceTag          string     `json:"source_tag"` // manual | popular | mp_import
+	Enabled            bool       `json:"enabled"`
+	Status             string     `json:"status"` // active | paused | completed
+	LastCheckedAt      string     `json:"last_checked_at"`
+	LastMatchedAt      string     `json:"last_matched_at"`
+	LastError          string     `json:"last_error"`
+	MatchCount         int        `json:"match_count"`
+	FailCount          int        `json:"fail_count"`
+	CreatedAt          string     `json:"created_at"`
+	UpdatedAt          string     `json:"updated_at"`
+}
+
+// ContentFilter filters GET /contents queries.
+type ContentFilter struct {
+	MediaType string
+	Status    string
+	Enabled   *bool
+	SourceTag string
+	Keyword   string
+	Page      int
+	PageSize  int
+}
+
+// ContentListResult holds paginated subscription results.
+type ContentListResult struct {
+	Items    []ContentSubscription `json:"items"`
+	Total    int                   `json:"total"`
+	Page     int                   `json:"page"`
+	PageSize int                   `json:"page_size"`
+	Stats    ContentStats          `json:"stats"`
+}
+
+// ContentStats summarizes subscription counts for dashboard chips.
+type ContentStats struct {
+	Total     int `json:"total"`
+	Active    int `json:"active"`
+	Paused    int `json:"paused"`
+	Completed int `json:"completed"`
+	Movies    int `json:"movies"`
+	TVShows   int `json:"tv_shows"`
+}
+
+// ContentUpsertRequest creates or updates a content subscription.
+type ContentUpsertRequest struct {
+	Title              string      `json:"title"`
+	OriginalTitle      string      `json:"original_title"`
+	MediaType          string      `json:"media_type"`
+	TMDBID             FlexInt     `json:"tmdb_id"`
+	IMDBID             string      `json:"imdb_id"`
+	Year               FlexInt     `json:"year"`
+	PosterPath         string      `json:"poster_path"`
+	Overview           string      `json:"overview"`
+	Season             FlexInt     `json:"season"`
+	StartEpisode       FlexInt     `json:"start_episode"`
+	TotalEpisodes      FlexInt     `json:"total_episodes"`
+	DownloadedEpisodes []int       `json:"downloaded_episodes"`
+	RuleTemplateID     *int64      `json:"rule_template_id"`
+	IncludeRegex       string      `json:"include_regex"`
+	ExcludeRegex       string      `json:"exclude_regex"`
+	RuleConfig         *RuleConfig `json:"rule_config,omitempty"`
+	SaveDirOverride    string      `json:"save_dir_override"`
+	SourceTag          string      `json:"source_tag"`
+	Enabled            *bool       `json:"enabled"`
+	Status             string      `json:"status"`
+}
+
+// BatchContentRequest operates on multiple content subscriptions at once.
+type BatchContentRequest struct {
+	Action         string  `json:"action"` // enable | pause | apply_template | delete
+	IDs            []int64 `json:"ids"`
+	RuleTemplateID *int64  `json:"rule_template_id,omitempty"`
+}
+
+// BatchContentResult summarizes a batch mutation.
+type BatchContentResult struct {
+	Action   string `json:"action"`
+	Affected int    `json:"affected"`
+}
+
+// BackupPayload is the secret-free JSON backup format for subscriptions and custom templates.
+type BackupPayload struct {
+	SchemaVersion int                   `json:"schema_version"`
+	ExportedAt    string                `json:"exported_at"`
+	Templates     []RuleTemplate        `json:"templates,omitempty"`
+	Subscriptions []ContentSubscription `json:"subscriptions"`
+}
+
+// BackupImportRequest imports subscriptions from a BackupPayload.
+type BackupImportRequest struct {
+	Mode          string                `json:"mode"` // skip_existing | upsert
+	Subscriptions []ContentSubscription `json:"subscriptions,omitempty"`
+	Items         []ContentSubscription `json:"items,omitempty"`
+	Backup        *BackupPayload        `json:"backup,omitempty"`
+}
+
+// BackupImportResult reports import counts and per-item outcomes.
+type BackupImportResult struct {
+	Mode    string             `json:"mode"`
+	Added   int                `json:"added"`
+	Updated int                `json:"updated"`
+	Skipped int                `json:"skipped"`
+	Failed  int                `json:"failed"`
+	Errors  []string           `json:"errors,omitempty"`
+	Items   []ImportItemResult `json:"items,omitempty"`
+}
+
+// ImportItemResult describes the outcome for a single imported subscription.
+type ImportItemResult struct {
+	Title          string `json:"title"`
+	MediaType      string `json:"media_type"`
+	TMDBID         int64  `json:"tmdb_id"`
+	Season         int    `json:"season"`
+	Action         string `json:"action"` // added | updated | skipped | failed
+	Reason         string `json:"reason,omitempty"`
+	SubscriptionID int64  `json:"subscription_id,omitempty"`
+}
+
+// RuleTemplateRequest creates or updates a rule template.
+type RuleTemplateRequest struct {
+	Name         string      `json:"name"`
+	Description  string      `json:"description"`
+	IsDefault    *bool       `json:"is_default,omitempty"`
+	MediaType    string      `json:"media_type"`
+	RuleConfig   *RuleConfig `json:"rule_config,omitempty"`
+	IncludeRegex string      `json:"include_regex"`
+	ExcludeRegex string      `json:"exclude_regex"`
+}
+
+// RuleCompileRequest compiles either an inline rule config or an existing template.
+type RuleCompileRequest struct {
+	TemplateID   *int64      `json:"template_id,omitempty"`
+	RuleConfig   *RuleConfig `json:"rule_config,omitempty"`
+	IncludeRegex string      `json:"include_regex,omitempty"`
+	ExcludeRegex string      `json:"exclude_regex,omitempty"`
+}
+
+// RuleTestSample is one candidate line to evaluate in the rule sandbox.
+type RuleTestSample struct {
+	Title     string  `json:"title"`
+	Filename  string  `json:"filename,omitempty"`
+	SizeBytes int64   `json:"size_bytes,omitempty"`
+	SizeGB    float64 `json:"size_gb,omitempty"`
+}
+
+// RuleTestRequest tests multiple samples against a rule config or template.
+type RuleTestRequest struct {
+	TemplateID   *int64           `json:"template_id,omitempty"`
+	RuleConfig   *RuleConfig      `json:"rule_config,omitempty"`
+	IncludeRegex string           `json:"include_regex,omitempty"`
+	ExcludeRegex string           `json:"exclude_regex,omitempty"`
+	Samples      []RuleTestSample `json:"samples"`
+}
+
+// RuleEvalResult is the evaluation outcome for a single candidate or sandbox sample.
+type RuleEvalResult struct {
+	Title        string   `json:"title"`
+	Filename     string   `json:"filename,omitempty"`
+	SizeGB       float64  `json:"size_gb,omitempty"`
+	Matched      bool     `json:"matched"`
+	MatchedTags  []string `json:"matched_tags"`
+	RejectReason string   `json:"reject_reason,omitempty"`
+	Score        int      `json:"score"`
+}
+
+// SearchContentRequest triggers a manual or auto-transfer search for a subscription.
+type SearchContentRequest struct {
+	AutoTransfer  bool     `json:"auto_transfer"`
+	DryRun        bool     `json:"dry_run"`
+	Providers     []string `json:"providers,omitempty"`
+	Limit         int      `json:"limit,omitempty"`
+	CandidateSlug string   `json:"candidate_slug,omitempty"`
+}
+
+// SearchCandidate represents a single scored search candidate returned for a subscription.
+type SearchCandidate struct {
+	Provider       string         `json:"provider"`
+	Slug           string         `json:"slug"`
+	Title          string         `json:"title"`
+	Remark         string         `json:"remark,omitempty"`
+	PanType        string         `json:"pan_type,omitempty"`
+	ShareURL       string         `json:"share_url,omitempty"`
+	Passcode       string         `json:"passcode,omitempty"`
+	Magnet         string         `json:"magnet,omitempty"`
+	MagnetID       string         `json:"magnet_id,omitempty"`
+	ShareSize      string         `json:"share_size,omitempty"`
+	SizeGB         float64        `json:"size_gb,omitempty"`
+	IsUnlocked     bool           `json:"is_unlocked"`
+	UnlockPoints   int            `json:"unlock_points,omitempty"`
+	Matched        bool           `json:"matched"`
+	MatchedTags    []string       `json:"matched_tags"`
+	RejectReason   string         `json:"reject_reason,omitempty"`
+	Score          int            `json:"score"`
+	Raw            map[string]any `json:"raw,omitempty"`
+}
+
+// TransferOutcome records the result of an explicit 115 transfer/offline submission.
+type TransferOutcome struct {
+	Triggered   bool           `json:"triggered"`
+	Success     bool           `json:"success"`
+	DryRun      bool           `json:"dry_run"`
+	Provider    string         `json:"provider,omitempty"`
+	Candidate   string         `json:"candidate,omitempty"`
+	TargetPath  string         `json:"target_path,omitempty"`
+	TargetCID   string         `json:"target_cid,omitempty"`
+	Message     string         `json:"message,omitempty"`
+	Error       string         `json:"error,omitempty"`
+	Details     map[string]any `json:"details,omitempty"`
+}
+
+// SearchContentResponse returns scored candidates and optional transfer outcome.
+type SearchContentResponse struct {
+	SubscriptionID     int64             `json:"subscription_id"`
+	Title              string            `json:"title"`
+	MediaType          string            `json:"media_type"`
+	SaveDir            string            `json:"save_dir"`
+	AutoTransfer       bool              `json:"auto_transfer"`
+	AttemptedProviders []string          `json:"attempted_providers"`
+	ProviderReasons    map[string]string `json:"provider_reasons,omitempty"`
+	TotalCandidates    int               `json:"total_candidates"`
+	MatchedCount       int               `json:"matched_count"`
+	Candidates         []SearchCandidate `json:"candidates"`
+	Transfer           *TransferOutcome  `json:"transfer,omitempty"`
+}
+
+// PopularSourceConfig defines per-chart source thresholds and enablement.
+type PopularSourceConfig struct {
+	Enabled   bool    `json:"enabled"`
+	MinRating float64 `json:"min_rating"`
+	MinYear   int     `json:"min_year"`
+	MaxItems  int     `json:"max_items"`
+}
+
+// PopularSourcesConfig holds all chart provider toggles & filters.
+type PopularSourcesConfig struct {
+	TMDBTrendingMovie PopularSourceConfig `json:"tmdb_trending_movie"`
+	TMDBTrendingTV    PopularSourceConfig `json:"tmdb_trending_tv"`
+	TMDBPopularMovie  PopularSourceConfig `json:"tmdb_popular_movie"`
+	TMDBPopularTV     PopularSourceConfig `json:"tmdb_popular_tv"`
+	TMDBOnTheAirTV    PopularSourceConfig `json:"tmdb_on_the_air_tv"`
+	DoubanMovie       PopularSourceConfig `json:"douban_movie"`
+	DoubanTV          PopularSourceConfig `json:"douban_tv"`
+	DoubanAnimation   PopularSourceConfig `json:"douban_animation"`
+	BangumiCalendar   PopularSourceConfig `json:"bangumi_calendar"`
+}
+
+// PopularConfig represents the singleton popular_subscription_configs row.
+type PopularConfig struct {
+	Enabled                  bool                 `json:"enabled"`
+	CronExpr                 string               `json:"cron_expr"`
+	IntervalMinutes          int                  `json:"interval_minutes"`
+	DryRunDefault            bool                 `json:"dry_run_default"`
+	MaxAddPerRun             int                  `json:"max_add_per_run"`
+	DefaultMovieTemplateID   *int64               `json:"default_movie_template_id"`
+	DefaultTVTemplateID      *int64               `json:"default_tv_template_id"`
+	SkipInLibrary            bool                 `json:"skip_in_library"`
+	SkipExistingSubscription bool                 `json:"skip_existing_subscription"`
+	Sources                  PopularSourcesConfig `json:"sources"`
+	UpdatedAt                string               `json:"updated_at"`
+}
+
+// PopularRunRequest triggers an immediate popular chart evaluation run.
+type PopularRunRequest struct {
+	DryRun      *bool  `json:"dry_run,omitempty"`
+	TriggerMode string `json:"trigger_mode,omitempty"`
+}
+
+// PopularRun represents one execution in popular_subscription_runs.
+type PopularRun struct {
+	ID                   int64         `json:"id"`
+	TriggerMode          string        `json:"trigger_mode"`
+	DryRun               bool          `json:"dry_run"`
+	Status               string        `json:"status"` // running | completed | partial | failed
+	FetchedCount         int           `json:"fetched_count"`
+	AddedCount           int           `json:"added_count"`
+	WouldAddCount        int           `json:"would_add_count"`
+	SkippedLibraryCount  int           `json:"skipped_library_count"`
+	SkippedExistingCount int           `json:"skipped_existing_count"`
+	FilteredCount        int           `json:"filtered_count"`
+	FailedCount          int           `json:"failed_count"`
+	ErrorMessage         string        `json:"error_message,omitempty"`
+	Warnings             []string      `json:"warnings,omitempty"`
+	StartedAt            string        `json:"started_at"`
+	FinishedAt           string        `json:"finished_at"`
+	Items                []PopularItem `json:"items,omitempty"`
+}
+
+// PopularItem represents a single chart item decision in popular_subscription_items.
+type PopularItem struct {
+	ID             int64   `json:"id"`
+	RunID          int64   `json:"run_id"`
+	Source         string  `json:"source"`
+	MediaType      string  `json:"media_type"`
+	TMDBID         int64   `json:"tmdb_id"`
+	Title          string  `json:"title"`
+	Year           int     `json:"year"`
+	Rating         float64 `json:"rating"`
+	Season         int     `json:"season"`
+	Decision       string  `json:"decision"` // added | would_add | skipped_in_library | skipped_existing | filtered | failed
+	Reason         string  `json:"reason"`
+	SubscriptionID *int64  `json:"subscription_id,omitempty"`
+	CreatedAt      string  `json:"created_at"`
+}
+
+// MPImportPreviewRequest supports offline JSON parsing or live read-only MoviePilot query.
+type MPImportPreviewRequest struct {
+	Mode          string            `json:"mode,omitempty"` // json | api
+	RawJSON       string            `json:"raw_json,omitempty"`
+	Items         []json.RawMessage `json:"items,omitempty"`
+	BaseURL       string            `json:"base_url,omitempty"`
+	Token         string            `json:"token,omitempty"`
+	UseConfigured bool              `json:"use_configured,omitempty"`
+}
+
+// MPPreviewItem is a normalized MoviePilot subscription preview row.
+type MPPreviewItem struct {
+	Key               string `json:"key"`
+	MPID              int    `json:"mp_id,omitempty"`
+	Title             string `json:"title"`
+	OriginalTitle     string `json:"original_title,omitempty"`
+	MediaType         string `json:"media_type"`
+	TMDBID            int64  `json:"tmdb_id"`
+	IMDBID            string `json:"imdb_id,omitempty"`
+	Year              int    `json:"year"`
+	Season            int    `json:"season"`
+	StartEpisode      int    `json:"start_episode"`
+	TotalEpisodes     int    `json:"total_episodes"`
+	PosterPath        string `json:"poster_path,omitempty"`
+	Overview          string `json:"overview,omitempty"`
+	IncludeRegex      string `json:"include_regex,omitempty"`
+	ExcludeRegex      string `json:"exclude_regex,omitempty"`
+	SaveDirOverride   string `json:"save_dir_override,omitempty"`
+	MPState           string `json:"mp_state,omitempty"`
+	AlreadyInMediaHub bool   `json:"already_in_mediahub"`
+	AlreadyInLibrary  bool   `json:"already_in_library"`
+}
+
+// MPImportPreviewResponse returns annotated MoviePilot preview items (never echoing tokens).
+type MPImportPreviewResponse struct {
+	Source               string          `json:"source"` // json | moviepilot_api
+	BaseURL              string          `json:"base_url,omitempty"`
+	Total                int             `json:"total"`
+	AlreadyInMediaHubNum int             `json:"already_in_mediahub_count"`
+	AlreadyInLibraryNum  int             `json:"already_in_library_count"`
+	Warnings             []string        `json:"warnings,omitempty"`
+	Items                []MPPreviewItem `json:"items"`
+}
+
+// MPImportExecuteRequest selectively imports chosen MP preview items.
+type MPImportExecuteRequest struct {
+	Items          []MPPreviewItem `json:"items"`
+	RuleTemplateID *int64          `json:"rule_template_id,omitempty"`
+	Enabled        *bool           `json:"enabled,omitempty"`
+}
+
+// MPImportExecuteResponse returns the selective batch import summary.
+type MPImportExecuteResponse struct {
+	Added   int                `json:"added"`
+	Skipped int                `json:"skipped"`
+	Failed  int                `json:"failed"`
+	Items   []ImportItemResult `json:"items"`
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// EffectiveSaveDirForMediaType returns the effective categorized 115 save directory.
+func EffectiveSaveDirForMediaType(mediaType, override string) string {
+	if s := strings.TrimSpace(override); s != "" {
+		return s
+	}
+	if strings.EqualFold(strings.TrimSpace(mediaType), "tv") {
+		return DefaultTVSaveDir
+	}
+	return DefaultMovieSaveDir
+}
+
+// DefaultPopularSourcesConfig returns sensible default chart source settings.
+func DefaultPopularSourcesConfig() PopularSourcesConfig {
+	return PopularSourcesConfig{
+		TMDBTrendingMovie: PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 10},
+		TMDBTrendingTV:    PopularSourceConfig{Enabled: true, MinRating: 7.2, MinYear: 2020, MaxItems: 10},
+		TMDBPopularMovie:  PopularSourceConfig{Enabled: false, MinRating: 7.0, MinYear: 2020, MaxItems: 10},
+		TMDBPopularTV:     PopularSourceConfig{Enabled: false, MinRating: 7.2, MinYear: 2020, MaxItems: 10},
+		TMDBOnTheAirTV:    PopularSourceConfig{Enabled: false, MinRating: 7.0, MinYear: 2022, MaxItems: 10},
+		DoubanMovie:       PopularSourceConfig{Enabled: true, MinRating: 7.2, MinYear: 2020, MaxItems: 10},
+		DoubanTV:          PopularSourceConfig{Enabled: true, MinRating: 7.5, MinYear: 2020, MaxItems: 10},
+		DoubanAnimation:   PopularSourceConfig{Enabled: false, MinRating: 7.5, MinYear: 2020, MaxItems: 10},
+		BangumiCalendar:   PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2022, MaxItems: 10},
+	}
+}

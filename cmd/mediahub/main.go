@@ -25,6 +25,7 @@ import (
 	"mediahub-go/internal/domain/ops"
 	"mediahub-go/internal/domain/plugins"
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/domain/sysops"
 	"mediahub-go/internal/edge"
 	"mediahub-go/internal/gateway/cloud115"
@@ -992,6 +993,27 @@ func run() error {
 	// Wire the hhkan plugin into 全局搜索 as an extra "resources" group.
 	sysopsSvc.AttachResourceSearchers(web.NewHHKanGlobalSearchAdapter(pluginsSvc))
 
+	// Initialize Phase 1A Subscription Center (content subscriptions, rule engine, popular charts, MP import).
+	subscriptionSvc := subscription.NewService(
+		subscription.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
+		subscription.WithLibraryChecker(web.NewSubscriptionLibraryAdapter(embyCommunityChecker)),
+		subscription.WithTMDBResolver(web.NewSubscriptionTMDBAdapter(tmdbClient)),
+		subscription.WithDefaultChartProviders(cfg.TMDBAPIKey, cfg.ProxyURL),
+		subscription.WithMoviePilotClient(moviepilotClient),
+		subscription.WithResourceSearcher(web.NewSubscriptionResourceSearcher(resourceRouter)),
+		subscription.WithResourceTransferer(web.NewSubscriptionResourceTransferer(
+			pluginsSvc,
+			librarySvc,
+			web.NewHHKanMagnetByIDResolver(pluginsSvc),
+		)),
+		subscription.WithLogger(logger),
+	)
+	if err := subscriptionSvc.EnsureSchema(ctx); err != nil {
+		return fmt.Errorf("ensure subscription schema: %w", err)
+	}
+	subscriptionSvc.StartScheduler(ctx)
+	defer subscriptionSvc.StopScheduler()
+
 	// 6. Schedule daily telemetry.db TTL cleanup + PRAGMA incremental_vacuum (03:30 daily).
 	scheduler := cron.New()
 	if _, err := scheduler.AddFunc("30 3 * * *", func() {
@@ -1058,10 +1080,12 @@ func run() error {
 		Community:      communitySvc,
 		Plugins:        pluginsSvc,
 		SysOps:         sysopsSvc,
+		Subscription:   subscriptionSvc,
 	}
 
 	cleanupBackground := func() {
 		cancelRun()
+		subscriptionSvc.StopScheduler()
 		pluginsSvc.StopTGChannelMonitor()
 		communitySvc.StopFBZOrganizer()
 		librarySvc.StopRefinerAutoRescan()
@@ -1172,6 +1196,7 @@ func run() error {
 	}
 
 	cancelRun()
+	subscriptionSvc.StopScheduler()
 	pluginsSvc.StopTGChannelMonitor()
 	communitySvc.StopFBZOrganizer()
 	librarySvc.StopRefinerAutoRescan()

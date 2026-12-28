@@ -70,6 +70,7 @@ var Stage23PageRoutes = []Stage1PageRoute{
 	{Path: "/refiner", Template: "refine_items.html", ActivePage: "refine", Permissions: []string{"refine", "insight"}, Title: "画质与洗版"},
 	{Path: "/downloads", Template: "downloads.html", ActivePage: "downloads", Permissions: []string{"downloads"}, Title: "下载中心"},
 	{Path: "/calendar", Template: "calendar.html", ActivePage: "calendar", Permissions: []string{"calendar"}, Title: "追剧日历"},
+	{Path: "/subscriptions", Template: "subscriptions.html", ActivePage: "subscriptions", Permissions: []string{"subscriptions"}, AdminOnly: true, Title: "订阅中心"},
 	{Path: "/plugins", Template: "plugins.html", ActivePage: "plugins", Permissions: []string{"plugins"}, Title: "插件中心", AdminOnly: true},
 	{Path: "/requests_admin", Template: "requests_admin.html", ActivePage: "requests_admin", Permissions: []string{"requests_admin", "requests_approve"}, Title: "求片管理"},
 	{Path: "/points", Template: "points.html", ActivePage: "points", Permissions: []string{"points"}, Title: "积分中心"},

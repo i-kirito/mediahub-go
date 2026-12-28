@@ -1,0 +1,407 @@
+/* Subscription Center — Google Material Design 3 (M3 / Material You) Tonal Surface System */
+:root {
+    --sc-primary: #395BA9;
+    --sc-on-primary: #FFFFFF;
+    --sc-primary-container: #DAE2FF;
+    --sc-on-primary-container: #001848;
+    --sc-secondary: #575E71;
+    --sc-secondary-container: #DBE2F9;
+    --sc-on-secondary-container: #141B2C;
+    --sc-tertiary: #006B5F;
+    --sc-tertiary-container: #A4F2E3;
+    --sc-on-tertiary-container: #00201C;
+    --sc-surface: #FAF8FF;
+    --sc-surface-lowest: #FFFFFF;
+    --sc-surface-low: #F3F4FB;
+    --sc-surface-container: #ECEEF6;
+    --sc-surface-high: #E5E7F0;
+    --sc-surface-highest: #DFE2EC;
+    --sc-on-surface: #1A1B21;
+    --sc-on-surface-variant: #44464F;
+    --sc-outline: #757780;
+    --sc-outline-variant: #C5C6D0;
+    --sc-error: #BA1A1A;
+    --sc-error-container: #FFDAD6;
+    --sc-on-error-container: #410002;
+    --sc-warning: #8C5000;
+    --sc-warning-container: #FFDCBE;
+    --sc-on-warning-container: #2D1600;
+    --sc-success: #006C4C;
+    --sc-success-container: #8CF8C9;
+    --sc-on-success-container: #002115;
+    --sc-motion: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.dark {
+    --sc-primary: #B1C5FF;
+    --sc-on-primary: #002C71;
+    --sc-primary-container: #1C438F;
+    --sc-on-primary-container: #DAE2FF;
+    --sc-secondary: #BFC6DC;
+    --sc-secondary-container: #404659;
+    --sc-on-secondary-container: #DBE2F9;
+    --sc-tertiary: #88D6C7;
+    --sc-tertiary-container: #005047;
+    --sc-on-tertiary-container: #A4F2E3;
+    --sc-surface: #121318;
+    --sc-surface-lowest: #0D0E13;
+    --sc-surface-low: #1A1B21;
+    --sc-surface-container: #1E1F25;
+    --sc-surface-high: #282A30;
+    --sc-surface-highest: #33353C;
+    --sc-on-surface: #E3E2E9;
+    --sc-on-surface-variant: #C5C6D0;
+    --sc-outline: #8F9099;
+    --sc-outline-variant: #44464F;
+    --sc-error: #FFB4AB;
+    --sc-error-container: #93000A;
+    --sc-on-error-container: #FFDAD6;
+    --sc-warning: #FFB870;
+    --sc-warning-container: #693C00;
+    --sc-on-warning-container: #FFDCBE;
+    --sc-success: #6FDBAE;
+    --sc-success-container: #005138;
+    --sc-on-success-container: #8CF8C9;
+}
+
+.sc-page {
+    color: var(--sc-on-surface);
+    font-variant-numeric: tabular-nums;
+}
+
+.sc-surface-card {
+    background: var(--sc-surface-lowest);
+    border: 1px solid var(--sc-outline-variant);
+    border-radius: 20px;
+}
+
+.dark .sc-surface-card {
+    background: var(--sc-surface-low);
+}
+
+.sc-surface-tonal {
+    background: var(--sc-surface-low);
+    border: 1px solid var(--sc-outline-variant);
+    border-radius: 16px;
+}
+
+.dark .sc-surface-tonal {
+    background: var(--sc-surface-container);
+}
+
+.sc-header-card {
+    background: var(--sc-surface-lowest);
+    border: 1px solid var(--sc-outline-variant);
+    border-radius: 24px;
+}
+
+.dark .sc-header-card {
+    background: var(--sc-surface-low);
+}
+
+.sc-header-icon {
+    width: 46px;
+    height: 46px;
+    border-radius: 16px;
+    display: grid;
+    place-items: center;
+    background: var(--sc-primary-container);
+    color: var(--sc-on-primary-container);
+    flex-shrink: 0;
+}
+
+/* M3 Pill Segmented Tabs */
+.sc-tabs-rail {
+    background: var(--sc-surface-container);
+    border: 1px solid var(--sc-outline-variant);
+    border-radius: 9999px;
+    padding: 4px;
+    display: inline-flex;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+.sc-tab-btn {
+    border-radius: 9999px;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--sc-on-surface-variant);
+    transition: background-color 200ms var(--sc-motion), color 200ms var(--sc-motion);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+}
+
+.sc-tab-btn:hover {
+    background: color-mix(in srgb, var(--sc-on-surface) 8%, transparent);
+    color: var(--sc-on-surface);
+}
+
+.sc-tab-btn.is-active {
+    background: var(--sc-secondary-container);
+    color: var(--sc-on-secondary-container);
+}
+
+/* M3 Pill Buttons */
+.sc-btn {
+    border-radius: 9999px;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    transition: background-color 180ms var(--sc-motion), border-color 180ms var(--sc-motion), transform 140ms var(--sc-motion);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.sc-btn:active:not(:disabled) {
+    transform: scale(0.98);
+}
+
+.sc-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.sc-btn-primary {
+    background: var(--sc-primary);
+    color: var(--sc-on-primary);
+}
+
+.sc-btn-primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--sc-primary) 92%, var(--sc-on-primary));
+}
+
+.sc-btn-tonal {
+    background: var(--sc-secondary-container);
+    color: var(--sc-on-secondary-container);
+}
+
+.sc-btn-tonal:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--sc-secondary-container) 88%, var(--sc-on-secondary-container));
+}
+
+.sc-btn-outlined {
+    background: transparent;
+    color: var(--sc-on-surface);
+    border: 1px solid var(--sc-outline-variant);
+}
+
+.sc-btn-outlined:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--sc-on-surface) 8%, transparent);
+}
+
+.sc-btn-danger {
+    background: var(--sc-error-container);
+    color: var(--sc-on-error-container);
+}
+
+.sc-btn-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--sc-error-container) 88%, var(--sc-error));
+}
+
+.sc-btn-sm {
+    padding: 5px 12px;
+    font-size: 12px;
+}
+
+/* M3 Inputs & Selects */
+.sc-input,
+.sc-select,
+.sc-textarea {
+    width: 100%;
+    background: var(--sc-surface-high);
+    color: var(--sc-on-surface);
+    border: 1px solid var(--sc-outline-variant);
+    border-radius: 14px;
+    padding: 9px 13px;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 180ms var(--sc-motion), background-color 180ms var(--sc-motion);
+}
+
+.sc-input-pill {
+    border-radius: 9999px;
+    padding-left: 16px;
+    padding-right: 16px;
+}
+
+.sc-input:focus,
+.sc-select:focus,
+.sc-textarea:focus {
+    border-color: var(--sc-primary);
+    background: var(--sc-surface-lowest);
+}
+
+.dark .sc-input:focus,
+.dark .sc-select:focus,
+.dark .sc-textarea:focus {
+    background: var(--sc-surface-highest);
+}
+
+/* M3 Chips & Badges */
+.sc-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border-radius: 9999px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+.sc-chip-neutral {
+    background: var(--sc-surface-high);
+    color: var(--sc-on-surface-variant);
+}
+
+.sc-chip-primary {
+    background: var(--sc-primary-container);
+    color: var(--sc-on-primary-container);
+}
+
+.sc-chip-success {
+    background: var(--sc-success-container);
+    color: var(--sc-on-success-container);
+}
+
+.sc-chip-warning {
+    background: var(--sc-warning-container);
+    color: var(--sc-on-warning-container);
+}
+
+.sc-chip-danger {
+    background: var(--sc-error-container);
+    color: var(--sc-on-error-container);
+}
+
+/* Metric cards */
+.sc-kpi-card {
+    background: var(--sc-surface-low);
+    border: 1px solid var(--sc-outline-variant);
+    border-radius: 18px;
+    padding: 14px 16px;
+}
+
+.dark .sc-kpi-card {
+    background: var(--sc-surface-container);
+}
+
+.sc-muted {
+    color: var(--sc-on-surface-variant);
+}
+
+/* Modal & Drawer */
+.sc-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: rgba(15, 23, 42, 0.52);
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+
+.sc-modal-dialog {
+    width: min(760px, 100%);
+    max-height: 90dvh;
+    background: var(--sc-surface-lowest);
+    border: 1px solid var(--sc-outline-variant);
+    border-radius: 28px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.dark .sc-modal-dialog {
+    background: var(--sc-surface-low);
+}
+
+.sc-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: rgba(15, 23, 42, 0.5);
+    backdrop-filter: blur(5px);
+    display: flex;
+    justify-content: flex-end;
+}
+
+.sc-drawer-panel {
+    width: min(680px, 100vw);
+    height: 100dvh;
+    background: var(--sc-surface-lowest);
+    border-left: 1px solid var(--sc-outline-variant);
+    border-radius: 28px 0 0 28px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.dark .sc-drawer-panel {
+    background: var(--sc-surface-low);
+}
+
+.sc-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.sc-table th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--sc-on-surface-variant);
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--sc-outline-variant);
+}
+
+.sc-table td {
+    padding: 12px;
+    border-bottom: 1px solid color-mix(in srgb, var(--sc-outline-variant) 55%, transparent);
+    font-size: 13px;
+    vertical-align: middle;
+}
+
+.sc-table tr:hover td {
+    background: color-mix(in srgb, var(--sc-on-surface) 4%, transparent);
+}
+
+@media (max-width: 767px) {
+    .sc-tabs-rail {
+        width: 100%;
+        border-radius: 20px;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .sc-tab-btn {
+        justify-content: center;
+        padding: 9px 10px;
+        font-size: 12px;
+    }
+    .sc-drawer-panel {
+        border-radius: 24px 24px 0 0;
+        height: 90dvh;
+        align-self: flex-end;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sc-tab-btn,
+    .sc-btn,
+    .sc-input,
+    .sc-select,
+    .sc-textarea {
+        transition: none !important;
+    }
+}

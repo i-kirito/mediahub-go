@@ -1,0 +1,178 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"mediahub-go/internal/domain/library"
+	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/domain/subscription"
+	"mediahub-go/internal/gateway/tmdb"
+)
+
+// SubscriptionLibraryAdapter bridges EmbyCommunityAdapter to subscription.LibraryChecker.
+type SubscriptionLibraryAdapter struct {
+	emby *EmbyCommunityAdapter
+}
+
+// NewSubscriptionLibraryAdapter creates an Emby/FBZ in-library checker for Subscription Center.
+func NewSubscriptionLibraryAdapter(emby *EmbyCommunityAdapter) *SubscriptionLibraryAdapter {
+	return &SubscriptionLibraryAdapter{emby: emby}
+}
+
+func (a *SubscriptionLibraryAdapter) IsInLibrary(ctx context.Context, mediaType string, tmdbID int64, season int) (bool, string, error) {
+	if a == nil || a.emby == nil || tmdbID <= 0 {
+		return false, "", nil
+	}
+	link, err := a.emby.LookupByTMDB(ctx, mediaType, tmdbID, season)
+	if err != nil {
+		return false, "", err
+	}
+	if link == nil || !link.Exists {
+		return false, "", nil
+	}
+	return true, strings.TrimSpace(link.Title), nil
+}
+
+// SubscriptionTMDBAdapter bridges tmdb.Client to subscription.TMDBResolver for Bangumi/Douban enrichment.
+type SubscriptionTMDBAdapter struct {
+	client tmdb.Client
+}
+
+// NewSubscriptionTMDBAdapter constructs a TMDB resolver adapter.
+func NewSubscriptionTMDBAdapter(client tmdb.Client) *SubscriptionTMDBAdapter {
+	return &SubscriptionTMDBAdapter{client: client}
+}
+
+func (a *SubscriptionTMDBAdapter) ResolveByTitle(ctx context.Context, title, mediaType string, year int) (*subscription.TMDBMetadataMatch, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return nil, nil
+	}
+	q := strings.TrimSpace(title)
+	if q == "" {
+		return nil, nil
+	}
+	var opts []tmdb.SearchOption
+	if year > 0 {
+		opts = append(opts, tmdb.WithYear(year))
+	}
+	var res *tmdb.SearchResponse
+	var err error
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	switch mt {
+	case "movie":
+		res, err = a.client.SearchMovie(ctx, q, 1, opts...)
+	case "tv":
+		res, err = a.client.SearchTV(ctx, q, 1, opts...)
+	default:
+		res, err = a.client.SearchMulti(ctx, q, 1, opts...)
+	}
+	if err != nil || res == nil || len(res.Results) == 0 {
+		return nil, err
+	}
+	for _, item := range res.Results {
+		if item.ID <= 0 {
+			continue
+		}
+		itemMT := strings.ToLower(strings.TrimSpace(item.MediaType))
+		if itemMT == "person" {
+			continue
+		}
+		if itemMT == "" {
+			if mt == "tv" {
+				itemMT = "tv"
+			} else {
+				itemMT = "movie"
+			}
+		}
+		y := 0
+		dateStr := strings.TrimSpace(item.ReleaseDate)
+		if dateStr == "" {
+			dateStr = strings.TrimSpace(item.FirstAirDate)
+		}
+		if len(dateStr) >= 4 {
+			y, _ = strconv.Atoi(dateStr[:4])
+		}
+		orig := strings.TrimSpace(item.OriginalTitle)
+		if orig == "" {
+			orig = strings.TrimSpace(item.OriginalName)
+		}
+		return &subscription.TMDBMetadataMatch{
+			TMDBID:        int64(item.ID),
+			MediaType:     itemMT,
+			Title:         item.DisplayTitle(),
+			OriginalTitle: orig,
+			Year:          y,
+			PosterPath:    strings.TrimSpace(item.PosterPath),
+			Overview:      strings.TrimSpace(item.Overview),
+		}, nil
+	}
+	return nil, nil
+}
+
+// NewSubscriptionResourceSearcher wraps the existing 4-source MultiSourceRouter.
+func NewSubscriptionResourceSearcher(router *resources.MultiSourceRouter) subscription.ResourceSearchFunc {
+	if router == nil {
+		return nil
+	}
+	return func(ctx context.Context, q resources.Query) resources.Result {
+		return router.SearchAll(ctx, q)
+	}
+}
+
+// NewSubscriptionResourceTransferer reuses MediaHub's existing 115 transfer/offline
+// capabilities and routes files to /115转存/电影 or /115转存/剧集 by media type.
+func NewSubscriptionResourceTransferer(
+	pluginsSvc *plugins.Service,
+	librarySvc *library.Service,
+	hhkanMagnetResolver func(ctx context.Context, magnetID string) (string, error),
+) subscription.ResourceTransferFunc {
+	if pluginsSvc == nil {
+		return nil
+	}
+	native := NewRefinerNativeTransferer(pluginsSvc, librarySvc, hhkanMagnetResolver)
+	return func(ctx context.Context, req subscription.TransferRequest) (*subscription.TransferOutcome, error) {
+		yearStr := ""
+		if req.Subscription.Year > 0 {
+			yearStr = strconv.Itoa(req.Subscription.Year)
+		}
+		targetPath := strings.TrimSpace(req.TargetPath)
+		if targetPath == "" {
+			targetPath = subscription.EffectiveSaveDirForMediaType(req.Subscription.MediaType, req.Subscription.SaveDirOverride)
+		}
+		res, err := native(ctx, library.RefinerNativeTransferRequest{
+			Provider:   strings.TrimSpace(req.Candidate.Provider),
+			ResourceID: strings.TrimSpace(req.Candidate.Slug),
+			Title:      strings.TrimSpace(req.Subscription.Title),
+			Year:       yearStr,
+			MediaType:  strings.TrimSpace(req.Subscription.MediaType),
+			TMDBID:     req.Subscription.TMDBID,
+			ShareURL:   strings.TrimSpace(req.Candidate.ShareURL),
+			Passcode:   strings.TrimSpace(req.Candidate.Passcode),
+			Magnet:     strings.TrimSpace(req.Candidate.Magnet),
+			MagnetID:   strings.TrimSpace(req.Candidate.MagnetID),
+			DryRun:     req.DryRun,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("115 转存提交失败: %w", err)
+		}
+		return &subscription.TransferOutcome{
+			Triggered:  true,
+			Success:    true,
+			DryRun:     res.DryRun,
+			Provider:   res.Provider,
+			Candidate:  req.Candidate.Title,
+			TargetPath: targetPath,
+			TargetCID:  res.TargetCID,
+			Message:    res.Message,
+			Details: map[string]any{
+				"category_leaf": res.CategoryLeaf,
+				"tmdb_folder":   res.TMDBFolder,
+				"strm_rebuilt":  res.StrmRebuilt,
+			},
+		}, nil
+	}
+}

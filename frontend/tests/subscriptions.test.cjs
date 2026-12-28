@@ -1,0 +1,203 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+function makeElement(id, initial) {
+  const classes = new Set((initial && initial.classes) || []);
+  return {
+    id,
+    value: (initial && initial.value) || '',
+    checked: Boolean(initial && initial.checked),
+    textContent: '',
+    innerHTML: '',
+    classList: {
+      add(c) { classes.add(c); },
+      remove(c) { classes.delete(c); },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (classes.has(c)) classes.delete(c);
+          else classes.add(c);
+        } else if (force) {
+          classes.add(c);
+        } else {
+          classes.delete(c);
+        }
+      },
+      contains(c) { return classes.has(c); },
+    },
+    addEventListener() {},
+    setAttribute() {},
+    getAttribute() { return ''; },
+    hasAttribute() { return false; },
+  };
+}
+
+test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents, sandbox and MP import', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const ids = [
+    'sc-root', 'sc-stat-total', 'sc-stat-active', 'sc-stat-movies', 'sc-stat-tv',
+    'sc-contents-tbody', 'sc-contents-page-info', 'sc-batch-bar', 'sc-batch-count',
+    'sc-templates-list', 'sc-sandbox-template', 'sc-sandbox-include-regex', 'sc-sandbox-exclude-regex',
+    'sc-sandbox-samples', 'sc-sandbox-summary', 'sc-sandbox-results',
+    'sc-f-template-id', 'sc-batch-template-select', 'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
+    'sc-mp-target-template', 'sc-mp-raw-json', 'sc-mp-preview-section', 'sc-mp-preview-stats',
+    'sc-mp-preview-tbody', 'sc-mp-import-enabled', 'sc-mp-execute-result',
+    'sc-search-drawer', 'sc-drawer-title', 'sc-drawer-subtitle', 'sc-drawer-body',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-sandbox-samples'].value = [
+    'Movie.2024.2160p.UHD.BluRay.DIY.BDMV.iso | 68.4',
+    'Movie/BDMV/STREAM/00001.m2ts | 30.0',
+  ].join('\n');
+  elements['sc-mp-raw-json'].value = '[{"name":"沙丘2","year":"2024","type":"电影","tmdbid":693134}]';
+  elements['sc-mp-import-enabled'].checked = true;
+
+  const calls = [];
+  const toasts = [];
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      calls.push({ url, method: (opts && opts.method) || 'GET', body: opts && opts.body });
+      if (url.endsWith('/rule-templates')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [{
+              id: 1,
+              name: '默认高质量 (4K/1080p 放行单文件ISO/防BDMV碎片)',
+              is_default: true,
+              media_type: 'all',
+              rule_config: { resolutions: ['2160p', '1080p'], allow_single_iso: true, block_disc_fragments: true },
+            }],
+          }),
+        };
+      }
+      if (url.includes('/contents?')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              total: 1,
+              stats: { total: 1, active: 1, movies: 1, tv_shows: 0 },
+              items: [{
+                id: 7,
+                title: 'Dune <script>alert(1)</script>',
+                media_type: 'movie',
+                tmdb_id: 693134,
+                year: 2024,
+                source_tag: 'manual',
+                enabled: true,
+                status: 'active',
+                effective_save_dir: '/115转存/电影',
+                match_count: 3,
+              }],
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/rule-templates/test')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              total: 2,
+              matched_count: 1,
+              results: [
+                { title: 'Movie.2024.2160p.UHD.BluRay.DIY.BDMV.iso', matched: true, score: 82, matched_tags: ['SingleISO', '2160p'] },
+                { title: 'Movie/BDMV/STREAM/00001.m2ts', matched: false, score: 0, matched_tags: [], reject_reason: '命中多文件原盘目录碎片屏蔽规则 (/BDMV/)' },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/mp-import/preview')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              source: 'json',
+              total: 1,
+              already_in_mediahub_count: 0,
+              already_in_library_count: 0,
+              items: [{ key: 'movie:693134:0:沙丘2:2024', title: '沙丘2', media_type: 'movie', tmdb_id: 693134, year: 2024, already_in_mediahub: false, already_in_library: false }],
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/mp-import/execute')) {
+        return {
+          ok: true,
+          json: async () => ({ status: 'success', data: { added: 1, skipped: 0, failed: 0 } }),
+        };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+
+  vm.runInNewContext(jsSource, ctx);
+  // Allow auto-init promises to settle
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+  assert.ok(sc, 'SubscriptionCenter must be exported on window');
+  assert.equal(sc.escapeHTML('<img onerror="x">'), '&lt;img onerror=&quot;x&quot;&gt;');
+  assert.deepEqual(Array.from(sc.splitCSV('2160p, 1080p，4K')), ['2160p', '1080p', '4K']);
+
+  const parsed = sc.parseSandboxLines(elements['sc-sandbox-samples'].value);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].size_gb, 68.4);
+
+  // XSS must be escaped in contents table
+  assert.equal(elements['sc-stat-total'].textContent, '1');
+  assert.doesNotMatch(elements['sc-contents-tbody'].innerHTML, /<script>/);
+  assert.match(elements['sc-contents-tbody'].innerHTML, /&lt;script&gt;/);
+  assert.match(elements['sc-contents-tbody'].innerHTML, /\/115转存\/电影/);
+
+  // Sandbox test rendering
+  await sc.runRuleSandbox(false);
+  assert.match(elements['sc-sandbox-summary'].textContent, /命中 1 \/ 2/);
+  assert.match(elements['sc-sandbox-results'].innerHTML, /SingleISO/);
+  assert.match(elements['sc-sandbox-results'].innerHTML, /\/BDMV\//);
+
+  // MP Import preview + execute
+  await sc.previewMPImport('json');
+  assert.match(elements['sc-mp-preview-tbody'].innerHTML, /沙丘2/);
+  await sc.executeMPImport();
+  assert.match(elements['sc-mp-execute-result'].innerHTML, /新增 1/);
+  assert.ok(calls.some(c => c.url.endsWith('/mp-import/execute') && c.method === 'POST'));
+});
+
+test('Subscription Center template, CSS and layout sidebar entry exist without adding /downloads routes', () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+  const layout = fs.readFileSync(path.join(__dirname, '../templates/layout.html'), 'utf8');
+
+  assert.match(tpl, /data-sc-tab="contents"/);
+  assert.match(tpl, /data-sc-tab="templates"/);
+  assert.match(tpl, /data-sc-tab="popular"/);
+  assert.match(tpl, /data-sc-tab="mp-import"/);
+  assert.match(tpl, /subscriptions\.js/);
+  assert.doesNotMatch(tpl, /\/api\/download-center/);
+  assert.match(css, /--sc-surface-low/);
+  assert.match(css, /\.dark\s*\{/);
+  assert.match(layout, /href="\/subscriptions"/);
+});
