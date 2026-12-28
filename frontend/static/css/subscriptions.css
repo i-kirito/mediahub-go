@@ -1,391 +1,1072 @@
-/* Subscription Center — Google Material Design 3 (M3 / Material You) Tonal Surface System */
-:root {
-    --sc-primary: #395BA9;
-    --sc-on-primary: #FFFFFF;
-    --sc-primary-container: #DAE2FF;
-    --sc-on-primary-container: #001848;
-    --sc-secondary: #575E71;
-    --sc-secondary-container: #DBE2F9;
-    --sc-on-secondary-container: #141B2C;
-    --sc-tertiary: #006B5F;
-    --sc-tertiary-container: #A4F2E3;
-    --sc-on-tertiary-container: #00201C;
-    --sc-surface: #FAF8FF;
-    --sc-surface-lowest: #FFFFFF;
-    --sc-surface-low: #F3F4FB;
-    --sc-surface-container: #ECEEF6;
-    --sc-surface-high: #E5E7F0;
-    --sc-surface-highest: #DFE2EC;
-    --sc-on-surface: #1A1B21;
-    --sc-on-surface-variant: #44464F;
-    --sc-outline: #757780;
-    --sc-outline-variant: #C5C6D0;
-    --sc-error: #BA1A1A;
-    --sc-error-container: #FFDAD6;
-    --sc-on-error-container: #410002;
-    --sc-warning: #8C5000;
-    --sc-warning-container: #FFDCBE;
-    --sc-on-warning-container: #2D1600;
-    --sc-success: #006C4C;
-    --sc-success-container: #8CF8C9;
-    --sc-on-success-container: #002115;
-    --sc-motion: cubic-bezier(0.2, 0, 0, 1);
-}
+/* ==========================================================================
+   MediaHub Subscription Center — Apple Bento Design System
+   Paired with requests-admin.css (--ra-* tokens) & admin-ux.css
+   Per-section Container Queries (never traps position:fixed modals/drawers!)
+   ========================================================================== */
 
-.dark {
-    --sc-primary: #B1C5FF;
-    --sc-on-primary: #002C71;
-    --sc-primary-container: #1C438F;
-    --sc-on-primary-container: #DAE2FF;
-    --sc-secondary: #BFC6DC;
-    --sc-secondary-container: #404659;
-    --sc-on-secondary-container: #DBE2F9;
-    --sc-tertiary: #88D6C7;
-    --sc-tertiary-container: #005047;
-    --sc-on-tertiary-container: #A4F2E3;
-    --sc-surface: #121318;
-    --sc-surface-lowest: #0D0E13;
-    --sc-surface-low: #1A1B21;
-    --sc-surface-container: #1E1F25;
-    --sc-surface-high: #282A30;
-    --sc-surface-highest: #33353C;
-    --sc-on-surface: #E3E2E9;
-    --sc-on-surface-variant: #C5C6D0;
-    --sc-outline: #8F9099;
-    --sc-outline-variant: #44464F;
-    --sc-error: #FFB4AB;
-    --sc-error-container: #93000A;
-    --sc-on-error-container: #FFDAD6;
-    --sc-warning: #FFB870;
-    --sc-warning-container: #693C00;
-    --sc-on-warning-container: #FFDCBE;
-    --sc-success: #6FDBAE;
-    --sc-success-container: #005138;
-    --sc-on-success-container: #8CF8C9;
+/* 0. Strict Hidden State Enforcement */
+.sc-modal-root.hidden,
+.sc-drawer-root.hidden,
+.sc-modal-backdrop.hidden,
+.sc-drawer-backdrop.hidden,
+.sc-page .hidden,
+[id^="sc-"].hidden {
+    display: none !important;
 }
 
 .sc-page {
-    color: var(--sc-on-surface);
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    box-sizing: border-box;
+    color: var(--ra-text-1);
     font-variant-numeric: tabular-nums;
 }
 
-.sc-surface-card {
-    background: var(--sc-surface-lowest);
-    border: 1px solid var(--sc-outline-variant);
+.sc-muted {
+    color: var(--ra-text-3);
+}
+
+.sc-danger-text {
+    color: #e11d48;
+}
+html.dark .sc-danger-text {
+    color: #fb7185;
+}
+
+.sc-warn-text {
+    color: #d97706;
+}
+html.dark .sc-warn-text {
+    color: #fcd34d;
+}
+
+.sc-divider-top {
+    border-top: 1px solid var(--ra-divider);
+}
+
+.sc-divider-bottom {
+    border-bottom: 1px solid var(--ra-divider);
+}
+
+/* ==========================================================================
+   1. Container-Aware Header & Compact Segmented Navigation
+   ========================================================================== */
+.sc-header-shell {
+    container-type: inline-size;
+    container-name: sc-hd;
+    min-width: 0;
+}
+
+.sc-header {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px 18px;
     border-radius: 20px;
+    background-color: var(--ra-card);
+    border: 1px solid var(--ra-border);
+    box-shadow: var(--ra-shadow);
+    min-width: 0;
 }
 
-.dark .sc-surface-card {
-    background: var(--sc-surface-low);
+.sc-header-brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
 }
 
-.sc-surface-tonal {
-    background: var(--sc-surface-low);
-    border: 1px solid var(--sc-outline-variant);
-    border-radius: 16px;
+.sc-brand-badge {
+    background: linear-gradient(135deg, #3b82f6 0%, #4f46e5 100%);
+    box-shadow: 0 6px 16px -4px rgba(59, 130, 246, 0.42);
 }
 
-.dark .sc-surface-tonal {
-    background: var(--sc-surface-container);
+.sc-header-title {
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+    color: var(--ra-text-1);
 }
 
-.sc-header-card {
-    background: var(--sc-surface-lowest);
-    border: 1px solid var(--sc-outline-variant);
-    border-radius: 24px;
+.sc-header-sub {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ra-text-3);
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
-.dark .sc-header-card {
-    background: var(--sc-surface-low);
-}
-
-.sc-header-icon {
-    width: 46px;
-    height: 46px;
-    border-radius: 16px;
-    display: grid;
-    place-items: center;
-    background: var(--sc-primary-container);
-    color: var(--sc-on-primary-container);
-    flex-shrink: 0;
-}
-
-/* M3 Pill Segmented Tabs */
-.sc-tabs-rail {
-    background: var(--sc-surface-container);
-    border: 1px solid var(--sc-outline-variant);
-    border-radius: 9999px;
-    padding: 4px;
+.sc-nav-seg {
     display: inline-flex;
-    gap: 4px;
-    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 12px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+.sc-nav-seg::-webkit-scrollbar {
+    display: none;
+}
+
+.sc-sub-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 11px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+.sc-sub-seg::-webkit-scrollbar {
+    display: none;
 }
 
 .sc-tab-btn {
-    border-radius: 9999px;
-    padding: 8px 16px;
-    font-size: 13px;
-    font-weight: 700;
-    color: var(--sc-on-surface-variant);
-    transition: background-color 200ms var(--sc-motion), color 200ms var(--sc-motion);
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    white-space: nowrap;
-}
-
-.sc-tab-btn:hover {
-    background: color-mix(in srgb, var(--sc-on-surface) 8%, transparent);
-    color: var(--sc-on-surface);
-}
-
-.sc-tab-btn.is-active {
-    background: var(--sc-secondary-container);
-    color: var(--sc-on-secondary-container);
-}
-
-/* M3 Pill Buttons */
-.sc-btn {
-    border-radius: 9999px;
-    padding: 8px 16px;
-    font-size: 13px;
-    font-weight: 700;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
-    transition: background-color 180ms var(--sc-motion), border-color 180ms var(--sc-motion), transform 140ms var(--sc-motion);
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--ra-text-3);
+    background: transparent;
+    border: none;
     cursor: pointer;
     white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.sc-btn:active:not(:disabled) {
-    transform: scale(0.98);
+.sc-tab-btn:hover {
+    color: var(--ra-text-1);
 }
 
-.sc-btn:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
+.sc-tab-btn.is-active {
+    background-color: var(--ra-card);
+    color: #2563eb;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
 }
 
-.sc-btn-primary {
-    background: var(--sc-primary);
-    color: var(--sc-on-primary);
+html.dark .sc-tab-btn.is-active {
+    background-color: #313440;
+    color: #60a5fa;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 
-.sc-btn-primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--sc-primary) 92%, var(--sc-on-primary));
+@container sc-hd (min-width: 1120px) {
+    .sc-header {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        padding: 18px 22px;
+        gap: 18px;
+    }
+    .sc-header-title {
+        font-size: 20px;
+    }
 }
 
-.sc-btn-tonal {
-    background: var(--sc-secondary-container);
-    color: var(--sc-on-secondary-container);
+@container sc-hd (max-width: 560px) {
+    .sc-header {
+        padding: 14px;
+        border-radius: 16px;
+        gap: 12px;
+    }
+    .sc-header-sub {
+        white-space: normal;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+    }
+    .sc-nav-seg {
+        width: 100%;
+    }
+    .sc-tab-btn {
+        height: 32px;
+        padding: 0 10px;
+        font-size: 12px;
+    }
 }
 
-.sc-btn-tonal:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--sc-secondary-container) 88%, var(--sc-on-secondary-container));
+/* ==========================================================================
+   2. Container-Aware 4-Column KPI Strip (paired with .ra-kpi-card)
+   ========================================================================== */
+.sc-kpi-shell {
+    container-type: inline-size;
+    container-name: sc-kpi;
+    min-width: 0;
 }
 
-.sc-btn-outlined {
-    background: transparent;
-    color: var(--sc-on-surface);
-    border: 1px solid var(--sc-outline-variant);
+.sc-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
 }
 
-.sc-btn-outlined:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--sc-on-surface) 8%, transparent);
+.sc-kpi-grid .ra-kpi-card {
+    min-width: 0;
 }
 
-.sc-btn-danger {
-    background: var(--sc-error-container);
-    color: var(--sc-on-error-container);
+.sc-kpi-grid .ra-kpi-bottom {
+    flex-wrap: wrap;
+    gap: 4px 8px;
 }
 
-.sc-btn-danger:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--sc-error-container) 88%, var(--sc-error));
+@container sc-kpi (min-width: 820px) {
+    .sc-kpi-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+    }
 }
 
-.sc-btn-sm {
-    padding: 5px 12px;
+@container sc-kpi (max-width: 460px) {
+    .sc-kpi-grid {
+        gap: 8px;
+    }
+    .sc-kpi-grid .ra-kpi-card {
+        padding: 11px 12px;
+        border-radius: 14px;
+    }
+    .sc-kpi-grid .ra-kpi-val {
+        font-size: 19px;
+    }
+}
+
+/* ==========================================================================
+   3. Sticky Filter & Action Toolbar (.sc-toolbar)
+   ========================================================================== */
+.sc-toolbar {
+    position: sticky;
+    top: 72px;
+    z-index: 25;
+    container-type: inline-size;
+    container-name: sc-tb;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 11px 14px;
+    border-radius: 18px;
+    background-color: var(--ra-elevated);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--ra-border);
+    box-shadow: var(--ra-shadow);
+    min-width: 0;
+}
+
+.sc-toolbar-main {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.sc-filter-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.sc-search-wrap {
+    position: relative;
+    min-width: 0;
+}
+
+.sc-search-icon {
+    position: absolute;
+    left: 11px;
+    top: 50%;
+    transform: translateY(-50%);
     font-size: 12px;
+    color: var(--ra-text-muted);
+    pointer-events: none;
 }
 
-/* M3 Inputs & Selects */
+.sc-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+@container sc-tb (min-width: 640px) {
+    .sc-filter-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .sc-filter-search-cell {
+        grid-column: 1 / -1;
+    }
+}
+
+@container sc-tb (min-width: 960px) {
+    .sc-filter-grid {
+        grid-template-columns: minmax(220px, 2fr) repeat(3, minmax(120px, 1fr));
+    }
+    .sc-filter-search-cell {
+        grid-column: auto;
+    }
+}
+
+@container sc-tb (min-width: 1280px) {
+    .sc-toolbar-main {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+    }
+}
+
+/* Batch Action Strip */
+.sc-batch-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 13px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border-strong);
+}
+
+.sc-batch-info {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ra-text-2);
+}
+
+.sc-batch-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.sc-batch-tpl-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 3px 2px 2px;
+    border-radius: 10px;
+    background-color: var(--ra-card);
+    border: 1px solid var(--ra-border);
+}
+
+/* ==========================================================================
+   4. Bento Surface Cards & Section Headers (Reusable for Phase 2 tabs)
+   ========================================================================== */
+.sc-card {
+    background-color: var(--ra-card);
+    border: 1px solid var(--ra-border);
+    border-radius: 20px;
+    padding: 18px 20px;
+    box-shadow: var(--ra-shadow);
+    min-width: 0;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.sc-surface-tonal {
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    border-radius: 14px;
+    padding: 12px 14px;
+    min-width: 0;
+}
+
+.sc-card-head {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--ra-divider);
+}
+
+@media (min-width: 768px) {
+    .sc-card-head {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+    }
+}
+
+.sc-card-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+}
+
+.sc-card-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13.5px;
+    flex-shrink: 0;
+}
+.sc-card-icon--blue { background: rgba(59, 130, 246, 0.13); color: #2563eb; }
+html.dark .sc-card-icon--blue { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+.sc-card-icon--indigo { background: rgba(99, 102, 241, 0.13); color: #4f46e5; }
+html.dark .sc-card-icon--indigo { background: rgba(99, 102, 241, 0.2); color: #a5b4fc; }
+.sc-card-icon--emerald { background: rgba(16, 185, 129, 0.13); color: #059669; }
+html.dark .sc-card-icon--emerald { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+.sc-card-icon--amber { background: rgba(245, 158, 11, 0.13); color: #d97706; }
+html.dark .sc-card-icon--amber { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+.sc-card-icon--rose { background: rgba(244, 63, 94, 0.13); color: #e11d48; }
+html.dark .sc-card-icon--rose { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
+.sc-card-icon--teal { background: rgba(20, 184, 166, 0.13); color: #0f766e; }
+html.dark .sc-card-icon--teal { background: rgba(20, 184, 166, 0.2); color: #5eead4; }
+.sc-card-icon--slate { background: var(--ra-subtle); color: var(--ra-text-2); border: 1px solid var(--ra-border); }
+
+.sc-card-title {
+    font-size: 15px;
+    font-weight: 800;
+    color: var(--ra-text-1);
+    line-height: 1.3;
+}
+
+.sc-card-sub {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ra-text-3);
+    margin-top: 2px;
+    line-height: 1.45;
+}
+
+.sc-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.sc-section-label {
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--ra-text-1);
+    margin-bottom: 8px;
+}
+
+/* ==========================================================================
+   5. Self-Contained Responsive Bento Grids (Zero Missing Tailwind Classes)
+   ========================================================================== */
+.sc-split-shell {
+    container-type: inline-size;
+    container-name: sc-split;
+    min-width: 0;
+}
+
+.sc-split-6-6 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+}
+
+.sc-split-5-7 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+}
+
+@container sc-split (min-width: 1020px) {
+    .sc-split-6-6 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .sc-split-5-7 {
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    }
+}
+
+.sc-toggles-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+}
+@media (min-width: 640px) {
+    .sc-toggles-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@media (min-width: 1120px) {
+    .sc-toggles-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+.sc-form-grid-2 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+@media (min-width: 640px) {
+    .sc-form-grid-2 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.sc-form-grid-3 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+@media (min-width: 640px) {
+    .sc-form-grid-3 {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+.sc-form-grid-2-1 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+@media (min-width: 640px) {
+    .sc-form-grid-2-1 {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    }
+}
+
+.sc-form-grid-4 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+@media (min-width: 640px) {
+    .sc-form-grid-4 {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+.sc-form-grid-5 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+@media (min-width: 640px) {
+    .sc-form-grid-5 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@media (min-width: 1080px) {
+    .sc-form-grid-5 {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+}
+
+.sc-search-bar-3col {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    align-items: end;
+}
+@media (min-width: 820px) {
+    .sc-search-bar-3col {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+    }
+}
+
+.sc-search-bar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+}
+
+.sc-sources-shell {
+    container-type: inline-size;
+    container-name: sc-src;
+    min-width: 0;
+}
+.sc-sources-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+@container sc-src (min-width: 640px) {
+    .sc-sources-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@container sc-src (min-width: 1040px) {
+    .sc-sources-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+.sc-providers-shell {
+    container-type: inline-size;
+    container-name: sc-prov;
+    min-width: 0;
+}
+.sc-providers-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+@container sc-prov (min-width: 620px) {
+    .sc-providers-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@container sc-prov (min-width: 980px) {
+    .sc-providers-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+@container sc-prov (min-width: 1320px) {
+    .sc-providers-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+/* Reusable Bento Grid & KV helpers (also ready for Phase 2 automation tab) */
+.sc-bento-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+}
+@media (min-width: 768px) {
+    .sc-bento-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@media (min-width: 1200px) {
+    .sc-bento-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+.sc-snap-inline-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px;
+}
+
+.sc-snap-field {
+    flex: 1 1 200px;
+    min-width: 0;
+}
+
+.sc-flex-field {
+    flex: 1 1 180px;
+    min-width: 0;
+}
+
+/* ==========================================================================
+   6. Unified Apple Bento Form Controls
+   ========================================================================== */
+.sc-field-label {
+    display: block;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ra-text-3);
+    margin-bottom: 5px;
+    letter-spacing: 0.01em;
+}
+
 .sc-input,
 .sc-select,
 .sc-textarea {
     width: 100%;
-    background: var(--sc-surface-high);
-    color: var(--sc-on-surface);
-    border: 1px solid var(--sc-outline-variant);
-    border-radius: 14px;
-    padding: 9px 13px;
-    font-size: 13px;
+    box-sizing: border-box;
+    border-radius: 10px;
+    border: 1px solid var(--ra-border);
+    background-color: var(--ra-subtle);
+    color: var(--ra-text-1);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 8px 11px;
     outline: none;
-    transition: border-color 180ms var(--sc-motion), background-color 180ms var(--sc-motion);
+    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.sc-input-pill {
-    border-radius: 9999px;
-    padding-left: 16px;
-    padding-right: 16px;
+.sc-input,
+.sc-select {
+    height: 36px;
+}
+
+.sc-select {
+    cursor: pointer;
+    padding-right: 28px;
+}
+
+.sc-textarea {
+    display: block;
+    resize: vertical;
+    line-height: 1.5;
+}
+
+.sc-input::placeholder,
+.sc-textarea::placeholder {
+    color: var(--ra-text-muted);
+}
+
+.sc-input:hover,
+.sc-select:hover,
+.sc-textarea:hover {
+    background-color: var(--ra-subtle-hover);
+    border-color: var(--ra-border-strong);
 }
 
 .sc-input:focus,
 .sc-select:focus,
 .sc-textarea:focus {
-    border-color: var(--sc-primary);
-    background: var(--sc-surface-lowest);
+    background-color: var(--ra-card);
+    border-color: rgba(59, 130, 246, 0.55);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.14);
 }
 
-.dark .sc-input:focus,
-.dark .sc-select:focus,
-.dark .sc-textarea:focus {
-    background: var(--sc-surface-highest);
+.sc-input--sm,
+.sc-select--sm {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+    border-radius: 9px;
 }
 
-/* M3 Chips & Badges */
+.sc-select--sm {
+    padding-right: 26px;
+}
+
+.sc-select--inline {
+    width: auto;
+    min-width: 140px;
+    max-width: 240px;
+    height: 32px;
+    padding: 0 26px 0 10px;
+    font-size: 12px;
+    border-radius: 8px;
+}
+
+.sc-select--inline-sm {
+    width: auto;
+    min-width: 120px;
+    max-width: 200px;
+    height: 32px;
+    padding: 0 26px 0 10px;
+    font-size: 12px;
+    border-radius: 8px;
+}
+
+.sc-input--search {
+    padding-left: 32px;
+}
+
+.sc-toggle-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 13px;
+    border-radius: 14px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.sc-toggle-card:hover {
+    background-color: var(--ra-subtle-hover);
+    border-color: var(--ra-border-strong);
+}
+
+.sc-toggle-card:has(input:checked) {
+    background-color: rgba(59, 130, 246, 0.07);
+    border-color: rgba(59, 130, 246, 0.3);
+}
+
+html.dark .sc-toggle-card:has(input:checked) {
+    background-color: rgba(59, 130, 246, 0.13);
+    border-color: rgba(96, 165, 250, 0.34);
+}
+
+.sc-toggle-card input[type="checkbox"],
+.sc-check-inline input[type="checkbox"],
+.sc-site-chip-check input[type="checkbox"],
+.sc-table input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    accent-color: #4f46e5;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.sc-check-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ra-text-2);
+    cursor: pointer;
+    user-select: none;
+}
+
+.sc-site-chip-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 9px;
+    border: 1px solid var(--ra-border);
+    background-color: var(--ra-subtle);
+    color: var(--ra-text-2);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.14s ease;
+}
+
+.sc-site-chip-check:hover {
+    background-color: var(--ra-subtle-hover);
+    border-color: var(--ra-border-strong);
+    color: var(--ra-text-1);
+}
+
+.sc-site-chip-check:has(input:checked) {
+    background-color: rgba(99, 102, 241, 0.11);
+    border-color: rgba(99, 102, 241, 0.34);
+    color: #4338ca;
+}
+
+html.dark .sc-site-chip-check:has(input:checked) {
+    background-color: rgba(99, 102, 241, 0.2);
+    border-color: rgba(129, 140, 248, 0.42);
+    color: #c7d2fe;
+}
+
+/* ==========================================================================
+   7. Semantic Chips & Harmonized Action Button Extensions
+   ========================================================================== */
 .sc-chip {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
     border-radius: 9999px;
-    padding: 3px 10px;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
-    line-height: 1.4;
+    line-height: 1.3;
+    white-space: nowrap;
+    border: 1px solid transparent;
 }
 
 .sc-chip-neutral {
-    background: var(--sc-surface-high);
-    color: var(--sc-on-surface-variant);
+    background-color: var(--ra-subtle);
+    border-color: var(--ra-border);
+    color: var(--ra-text-2);
 }
 
 .sc-chip-primary {
-    background: var(--sc-primary-container);
-    color: var(--sc-on-primary-container);
+    background-color: rgba(59, 130, 246, 0.11);
+    border-color: rgba(59, 130, 246, 0.22);
+    color: #2563eb;
+}
+html.dark .sc-chip-primary {
+    background-color: rgba(59, 130, 246, 0.17);
+    border-color: rgba(96, 165, 250, 0.28);
+    color: #93c5fd;
 }
 
 .sc-chip-success {
-    background: var(--sc-success-container);
-    color: var(--sc-on-success-container);
+    background-color: rgba(16, 185, 129, 0.11);
+    border-color: rgba(16, 185, 129, 0.24);
+    color: #059669;
+}
+html.dark .sc-chip-success {
+    background-color: rgba(16, 185, 129, 0.17);
+    border-color: rgba(52, 211, 153, 0.28);
+    color: #6ee7b7;
 }
 
 .sc-chip-warning {
-    background: var(--sc-warning-container);
-    color: var(--sc-on-warning-container);
+    background-color: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.25);
+    color: #d97706;
+}
+html.dark .sc-chip-warning {
+    background-color: rgba(245, 158, 11, 0.17);
+    border-color: rgba(251, 191, 36, 0.28);
+    color: #fcd34d;
 }
 
 .sc-chip-danger {
-    background: var(--sc-error-container);
-    color: var(--sc-on-error-container);
+    background-color: rgba(244, 63, 94, 0.11);
+    border-color: rgba(244, 63, 94, 0.24);
+    color: #e11d48;
+}
+html.dark .sc-chip-danger {
+    background-color: rgba(244, 63, 94, 0.17);
+    border-color: rgba(251, 113, 133, 0.28);
+    color: #fda4af;
 }
 
-/* Metric cards */
-.sc-kpi-card {
-    background: var(--sc-surface-low);
-    border: 1px solid var(--sc-outline-variant);
-    border-radius: 18px;
-    padding: 14px 16px;
+/* Additional harmonized action button tones (matching bot-bento.css) */
+.ra-act-btn--blue {
+    background-color: rgba(59, 130, 246, 0.1);
+    border-color: rgba(59, 130, 246, 0.24);
+    color: #2563eb;
+}
+.ra-act-btn--blue:hover:not(:disabled) {
+    background-color: rgba(59, 130, 246, 0.18);
+    border-color: rgba(59, 130, 246, 0.36);
+    color: #1d4ed8;
+}
+html.dark .ra-act-btn--blue {
+    background-color: rgba(59, 130, 246, 0.16);
+    border-color: rgba(96, 165, 250, 0.28);
+    color: #93c5fd;
+}
+html.dark .ra-act-btn--blue:hover:not(:disabled) {
+    background-color: rgba(59, 130, 246, 0.24);
+    color: #bfdbfe;
 }
 
-.dark .sc-kpi-card {
-    background: var(--sc-surface-container);
+.ra-act-btn--rose {
+    background-color: rgba(244, 63, 94, 0.1);
+    border-color: rgba(244, 63, 94, 0.24);
+    color: #e11d48;
+}
+.ra-act-btn--rose:hover:not(:disabled) {
+    background-color: rgba(244, 63, 94, 0.18);
+    border-color: rgba(244, 63, 94, 0.38);
+    color: #be123c;
+}
+html.dark .ra-act-btn--rose {
+    background-color: rgba(244, 63, 94, 0.16);
+    border-color: rgba(251, 113, 133, 0.28);
+    color: #fda4af;
+}
+html.dark .ra-act-btn--rose:hover:not(:disabled) {
+    background-color: rgba(244, 63, 94, 0.24);
+    color: #fecdd3;
 }
 
-.sc-muted {
-    color: var(--sc-on-surface-variant);
-}
-
-/* Modal & Drawer */
-.sc-modal-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 120;
-    background: rgba(15, 23, 42, 0.52);
-    backdrop-filter: blur(6px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-}
-
-.sc-modal-dialog {
-    width: min(760px, 100%);
-    max-height: 90dvh;
-    background: var(--sc-surface-lowest);
-    border: 1px solid var(--sc-outline-variant);
-    border-radius: 28px;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-}
-
-.dark .sc-modal-dialog {
-    background: var(--sc-surface-low);
-}
-
-.sc-drawer-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 120;
-    background: rgba(15, 23, 42, 0.5);
-    backdrop-filter: blur(5px);
-    display: flex;
-    justify-content: flex-end;
-}
-
-.sc-drawer-panel {
-    width: min(680px, 100vw);
-    height: 100dvh;
-    background: var(--sc-surface-lowest);
-    border-left: 1px solid var(--sc-outline-variant);
-    border-radius: 28px 0 0 28px;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-}
-
-.dark .sc-drawer-panel {
-    background: var(--sc-surface-low);
+/* ==========================================================================
+   8. Responsive Bento Tables (paired with [data-app-table-scroll])
+   ========================================================================== */
+.sc-table-wrap {
+    border-radius: 14px;
+    border: 1px solid var(--ra-border);
+    background-color: var(--ra-card);
+    overflow-x: auto;
+    min-width: 0;
 }
 
 .sc-table {
     width: 100%;
     border-collapse: collapse;
+    min-width: 560px;
 }
 
-.sc-table th {
+.sc-table--compact {
+    min-width: 340px;
+}
+
+.sc-table thead th {
     text-align: left;
     font-size: 11px;
     font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--sc-on-surface-variant);
+    letter-spacing: 0.03em;
+    color: var(--ra-text-3);
+    background-color: var(--ra-subtle);
     padding: 10px 12px;
-    border-bottom: 1px solid var(--sc-outline-variant);
+    border-bottom: 1px solid var(--ra-divider);
+    white-space: nowrap;
+}
+
+.sc-table thead th.text-right {
+    text-align: right;
 }
 
 .sc-table td {
-    padding: 12px;
-    border-bottom: 1px solid color-mix(in srgb, var(--sc-outline-variant) 55%, transparent);
-    font-size: 13px;
+    padding: 11px 12px;
+    border-bottom: 1px solid var(--ra-divider);
+    font-size: 12.5px;
+    color: var(--ra-text-1);
     vertical-align: middle;
 }
 
-.sc-table tr:hover td {
-    background: color-mix(in srgb, var(--sc-on-surface) 4%, transparent);
+.sc-table tbody tr:last-child td {
+    border-bottom: none;
 }
 
+.sc-table tbody tr:hover td {
+    background-color: var(--ra-subtle);
+}
+
+.sc-col-check {
+    width: 38px;
+}
+
+.sc-truncate-220 {
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sc-truncate-260 {
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sc-pager-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 4px;
+    font-size: 12px;
+    color: var(--ra-text-3);
+}
+
+/* ==========================================================================
+   9. Collapsible Details, Provider Cards, Result Cards & Snapshot Rows
+   ========================================================================== */
 .sc-pt-details {
-    background: var(--sc-surface-low);
-    border: 1px solid var(--sc-outline-variant);
-    border-radius: 16px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    border-radius: 14px;
     padding: 12px 14px;
-}
-
-.dark .sc-pt-details {
-    background: var(--sc-surface-container);
 }
 
 .sc-pt-details-summary {
@@ -395,104 +1076,211 @@
     gap: 8px;
     cursor: pointer;
     list-style: none;
+    color: var(--ra-text-1);
 }
 
 .sc-pt-details-summary::-webkit-details-marker {
     display: none;
 }
 
-.sc-site-chip-check {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 12px;
-    border-radius: 9999px;
-    border: 1px solid var(--sc-outline-variant);
-    background: var(--sc-surface-low);
-    cursor: pointer;
-    font-weight: 700;
-}
-
-.dark .sc-site-chip-check {
-    background: var(--sc-surface-container);
-}
-
-/* Phase 1B Resource Providers (M3 Tonal Cards) */
 .sc-rh-provider-card {
-    background: var(--sc-surface-low);
-    border: 1px solid var(--sc-outline-variant);
-    border-radius: 20px;
-    padding: 16px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    border-radius: 16px;
+    padding: 14px 15px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     gap: 12px;
-    transition: background-color 180ms var(--sc-motion), border-color 180ms var(--sc-motion);
+    min-width: 0;
+    transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.dark .sc-rh-provider-card {
-    background: var(--sc-surface-container);
+.sc-rh-provider-card:hover {
+    background-color: var(--ra-card-hover);
+    border-color: var(--ra-border-strong);
 }
 
 .sc-rh-provider-card.is-enabled {
-    border-color: color-mix(in srgb, var(--sc-primary) 55%, var(--sc-outline-variant));
+    background-color: var(--ra-card);
+    border-color: rgba(59, 130, 246, 0.36);
+    box-shadow: var(--ra-shadow);
+}
+
+html.dark .sc-rh-provider-card.is-enabled {
+    border-color: rgba(96, 165, 250, 0.38);
 }
 
 .sc-rh-result-card {
-    background: var(--sc-surface-low);
-    border: 1px solid var(--sc-outline-variant);
-    border-radius: 18px;
-    padding: 14px 16px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
+    border-radius: 16px;
+    padding: 13px 15px;
     display: flex;
     flex-direction: column;
     gap: 10px;
-    transition: background-color 180ms var(--sc-motion);
-}
-
-.dark .sc-rh-result-card {
-    background: var(--sc-surface-container);
+    min-width: 0;
+    transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 
 .sc-rh-result-card:hover {
-    background: color-mix(in srgb, var(--sc-on-surface) 4%, var(--sc-surface-low));
-}
-
-.dark .sc-rh-result-card:hover {
-    background: color-mix(in srgb, var(--sc-on-surface) 4%, var(--sc-surface-container));
+    background-color: var(--ra-subtle-hover);
+    border-color: var(--ra-border-strong);
 }
 
 .sc-rh-clear-row {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    color: var(--sc-error);
+    color: #e11d48;
+}
+
+html.dark .sc-rh-clear-row {
+    color: #fda4af;
+}
+
+.sc-snap-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 0;
+    font-size: 12px;
+    border-bottom: 1px solid var(--ra-divider);
+}
+.sc-snap-row:last-child {
+    border-bottom: none;
+}
+
+.sc-tmdb-pick-btn {
+    width: 100%;
+    text-align: left;
+    padding: 8px 11px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background-color: var(--ra-card);
+    border: 1px solid var(--ra-border);
+    color: var(--ra-text-1);
+    cursor: pointer;
+    transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.sc-tmdb-pick-btn:hover {
+    background-color: var(--ra-subtle-hover);
+    border-color: var(--ra-border-strong);
+}
+
+/* ==========================================================================
+   10. MediaHub Native Modals & Search Drawer (paired with [data-app-modal])
+   ========================================================================== */
+.sc-modal-root {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+
+.sc-modal-panel {
+    width: min(760px, 100%);
+    max-height: 90dvh;
+    z-index: 10;
+}
+
+.sc-modal-panel--wide {
+    width: min(900px, 100%);
+}
+
+.sc-modal-title {
+    font-size: 15.5px;
+    font-weight: 800;
+    color: var(--ra-text-1);
+    line-height: 1.3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.sc-modal-sub {
+    font-size: 12px;
+    color: var(--ra-text-3);
+    margin-top: 2px;
+}
+
+.sc-modal-body {
+    padding: 18px 20px;
+    overflow-y: auto;
+    flex: 1 1 auto;
+    min-height: 0;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+}
+
+.sc-modal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.sc-drawer-root {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    display: flex;
+    justify-content: flex-end;
+}
+
+.sc-drawer-panel {
+    width: min(680px, 100vw);
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 22px 0 0 22px;
+    z-index: 10;
 }
 
 @media (max-width: 767px) {
-    .sc-tabs-rail {
-        width: 100%;
-        border-radius: 20px;
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+    .sc-card {
+        padding: 14px 15px;
+        border-radius: 16px;
     }
-    .sc-tab-btn {
+    .sc-drawer-root {
+        align-items: flex-end;
         justify-content: center;
-        padding: 9px 10px;
-        font-size: 12px;
+        padding: 12px;
     }
     .sc-drawer-panel {
-        border-radius: 24px 24px 0 0;
-        height: 90dvh;
-        align-self: flex-end;
+        width: 100%;
+        height: auto;
+        min-height: 55dvh;
+        border-radius: 22px;
+    }
+    .sc-modal-body {
+        padding: 14px 16px;
+    }
+    .sc-select--inline,
+    .sc-select--inline-sm {
+        max-width: 100%;
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
     .sc-tab-btn,
-    .sc-btn,
     .sc-input,
     .sc-select,
-    .sc-textarea {
+    .sc-textarea,
+    .sc-card,
+    .sc-toggle-card,
+    .sc-site-chip-check,
+    .sc-rh-provider-card,
+    .sc-rh-result-card,
+    .sc-tmdb-pick-btn {
         transition: none !important;
     }
 }

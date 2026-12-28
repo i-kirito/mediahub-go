@@ -531,12 +531,295 @@ test('Subscription Center template, CSS and layout sidebar entry exist without a
   assert.match(tpl, /data-sc-tab="mp-import"/);
   assert.match(tpl, /data-sc-tab="pt"/);
   assert.match(tpl, /data-sc-tab="providers"/);
-  assert.match(tpl, /subscriptions\.js/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v1/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
-  assert.match(css, /--sc-surface-low/);
+  assert.match(css, /var\(--ra-card\)/);
+  assert.match(css, /var\(--ra-subtle\)/);
   assert.match(css, /\.sc-rh-provider-card/);
-  assert.match(css, /\.dark\s*\{/);
+  assert.match(css, /html\.dark\s+/);
+  assert.doesNotMatch(css, /--sc-/);
+  assert.doesNotMatch(css, /#FAF8FF|#395BA9/i);
+  assert.doesNotMatch(css, /(^|\n)\s*\.dark\s*[\s{]/);
   assert.match(layout, /href="\/subscriptions"/);
+});
+
+function extractDefinedCssClasses(cssText) {
+  const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const defined = new Set();
+  let i = 0;
+  const n = cleaned.length;
+  const stack = [];
+  let buf = '';
+  const selectorChunks = [];
+  while (i < n) {
+    const ch = cleaned[i];
+    if (ch === '\\') {
+      buf += ch;
+      i++;
+      if (i < n) { buf += cleaned[i]; i++; }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      buf += ch;
+      i++;
+      while (i < n) {
+        const c = cleaned[i];
+        buf += c;
+        i++;
+        if (c === '\\') { if (i < n) { buf += cleaned[i]; i++; } continue; }
+        if (c === q) break;
+      }
+      continue;
+    }
+    if (ch === '{') {
+      const header = buf.trim();
+      const inRule = stack.length > 0 && stack[stack.length - 1] === 'rule';
+      if (!inRule) {
+        if (/^@(media|supports|container|layer|document|scope|starting-style)\b/i.test(header)) stack.push('at');
+        else if (header.startsWith('@')) stack.push('rule');
+        else { selectorChunks.push(header); stack.push('rule'); }
+      } else {
+        stack.push('rule');
+      }
+      buf = '';
+      i++;
+      continue;
+    }
+    if (ch === '}') { stack.pop(); buf = ''; i++; continue; }
+    if (ch === ';' && !(stack.length > 0 && stack[stack.length - 1] === 'rule')) { buf = ''; i++; continue; }
+    buf += ch;
+    i++;
+  }
+  for (const sel of selectorChunks) {
+    let noAttr = '';
+    let inAttr = false;
+    for (let j = 0; j < sel.length; j++) {
+      const c = sel[j];
+      if (c === '\\') { noAttr += c + (sel[j + 1] || ''); j++; continue; }
+      if (c === '[') { inAttr = true; continue; }
+      if (c === ']') { inAttr = false; continue; }
+      if (!inAttr) noAttr += c;
+    }
+    const re = /\.((?:\\[0-9a-fA-F]{1,6}\s?|\\.|[a-zA-Z0-9_-])+)/g;
+    let m;
+    while ((m = re.exec(noAttr)) !== null) {
+      const raw = m[1]
+        .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+        .replace(/\\(.)/g, '$1');
+      defined.add(raw);
+    }
+  }
+  return defined;
+}
+
+function extractUsedHtmlJsClasses(content, isJs) {
+  const used = new Set();
+  const re = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m;
+  while ((m = re.exec(content)) !== null) {
+    let val = m[1] !== undefined ? m[1] : m[2];
+    if (isJs) {
+      val = val.replace(/'\s*\+[\s\S]*?\+\s*'/g, ' ').replace(/"\s*\+[\s\S]*?\+\s*"/g, ' ');
+    }
+    for (const token of val.split(/\s+/)) {
+      const t = token.trim();
+      if (!t) continue;
+      if (t.startsWith('fa-') || t === 'fa' || t === 'fas' || t === 'far' || t === 'fab') continue;
+      if (t.includes('{{') || t.includes('}}') || t.includes('${') || t.includes('+') || t.includes("'") || t.includes('"')) continue;
+      used.add(t);
+    }
+  }
+  return used;
+}
+
+test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, and native MediaHub modal contracts on all 9 dialogs', () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const subCss = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+
+  // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
+  const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v1');
+  assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v1 link must exist');
+  assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
+
+  // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
+  const cssSources = [
+    '../static/css/tailwind.min.css',
+    '../static/css/requests-admin.css',
+    '../static/css/admin-ux.css',
+    '../static/css/subscriptions.css',
+  ];
+  const defined = new Set();
+  for (const rel of cssSources) {
+    const content = fs.readFileSync(path.join(__dirname, rel), 'utf8');
+    for (const cls of extractDefinedCssClasses(content)) defined.add(cls);
+  }
+  const used = new Set([
+    ...extractUsedHtmlJsClasses(tpl, false),
+    ...extractUsedHtmlJsClasses(js, true),
+  ]);
+  const missing = [...used].filter(c => !defined.has(c)).sort();
+  assert.deepEqual(missing, [], 'Expected zero missing CSS classes, found: ' + missing.join(', '));
+
+  // 3. Strict .hidden { display: none !important; } rule present
+  assert.match(subCss, /\.sc-modal-root\.hidden[\s\S]*?display:\s*none\s*!important/);
+
+  // 4. All 9 dialogs have [data-app-modal], [data-app-modal-surface], [data-modal-actions], .ra-modal-backdrop, .ra-modal-panel, .ra-modal-head, .ra-modal-close, .ra-modal-foot
+  const modalIds = [
+    'sc-content-modal',
+    'sc-backup-import-modal',
+    'sc-template-modal',
+    'sc-pop-run-modal',
+    'sc-search-drawer',
+    'sc-pt-site-modal',
+    'sc-pt-mp-import-modal',
+    'sc-rh-provider-modal',
+    'sc-pt-test-modal',
+  ];
+  for (let i = 0; i < modalIds.length; i++) {
+    const id = modalIds[i];
+    const start = tpl.indexOf(`id="${id}"`);
+    assert.ok(start !== -1, `Missing dialog #${id}`);
+    const nextStart = i + 1 < modalIds.length ? tpl.indexOf(`id="${modalIds[i + 1]}"`) : tpl.indexOf('{% endblock %}', start);
+    const block = tpl.slice(start, nextStart);
+    assert.match(block, /\bdata-app-modal\b/, `#${id} must carry data-app-modal`);
+    assert.match(block, /\bdata-app-modal-surface\b/, `#${id} must carry data-app-modal-surface`);
+    assert.match(block, /\bdata-modal-actions\b/, `#${id} must carry data-modal-actions`);
+    assert.match(block, /\bra-modal-backdrop\b/, `#${id} must use .ra-modal-backdrop`);
+    assert.match(block, /\bra-modal-panel\b/, `#${id} must use .ra-modal-panel`);
+    assert.match(block, /\bra-modal-head\b/, `#${id} must use .ra-modal-head`);
+    assert.match(block, /\bra-modal-close\b/, `#${id} must use .ra-modal-close`);
+    assert.match(block, /\bra-modal-foot\b/, `#${id} must use .ra-modal-foot`);
+    assert.match(block, new RegExp(`data-sc-close-modal="${id}"`), `#${id} must wire close backdrop/button`);
+  }
+
+  // 5. All tables wrapped with data-app-table-scroll & root container does not trap fixed modals
+  const tableCount = (tpl.match(/<table\b/g) || []).length;
+  const scrollWrapCount = (tpl.match(/\bdata-app-table-scroll\b/g) || []).length;
+  assert.ok(tableCount >= 8 && scrollWrapCount >= tableCount, 'Every table must be wrapped in [data-app-table-scroll]');
+  assert.doesNotMatch(subCss, /\.sc-page\s*\{[^}]*container-type/, '#sc-root/.sc-page must never set container-type');
+});
+
+test('Apple Bento UX regression: confirmAction uses window.showConfirm (with confirm fallback), backdrop & Escape close modals cleanly, KPI filters work', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const listeners = {};
+  const elements = {
+    'sc-root': makeElement('sc-root'),
+    'sc-content-modal': makeElement('sc-content-modal', { classes: ['sc-modal-root', 'hidden'] }),
+    'sc-search-drawer': makeElement('sc-search-drawer', { classes: ['sc-drawer-root', 'hidden'] }),
+    'sc-filter-q': makeElement('sc-filter-q'),
+    'sc-filter-media-type': makeElement('sc-filter-media-type'),
+    'sc-filter-status': makeElement('sc-filter-status'),
+    'sc-filter-source': makeElement('sc-filter-source'),
+    'sc-contents-tbody': makeElement('sc-contents-tbody'),
+    'sc-contents-page-info': makeElement('sc-contents-page-info'),
+    'sc-batch-bar': makeElement('sc-batch-bar', { classes: ['hidden'] }),
+    'sc-batch-count': makeElement('sc-batch-count'),
+  };
+  const docElemClasses = new Set();
+  const showConfirmCalls = [];
+  let confirmFallbackCalls = 0;
+  let lastFetchUrl = '';
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    async showConfirm(opts) {
+      showConfirmCalls.push(opts);
+      return true;
+    },
+    confirm() {
+      confirmFallbackCalls++;
+      return true;
+    },
+    document: {
+      readyState: 'complete',
+      documentElement: {
+        classList: {
+          add(c) { docElemClasses.add(c); },
+          remove(c) { docElemClasses.delete(c); },
+          contains(c) { return docElemClasses.has(c); },
+        },
+      },
+      getElementById: id => elements[id] || null,
+      querySelector: sel => (sel === '.app-confirm-root' && docElemClasses.has('app-confirm-open') ? {} : null),
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        listeners[type] = listeners[type] || [];
+        listeners[type].push(fn);
+      },
+    },
+    async fetch(url) {
+      lastFetchUrl = url;
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+
+  // 1. confirmAction delegates to window.showConfirm with danger options
+  const res1 = await sc.confirmAction({ type: 'danger', title: '删除订阅', message: '确认删除？', confirmText: '确认删除' });
+  assert.equal(res1, true);
+  assert.equal(showConfirmCalls.length, 1);
+  assert.equal(showConfirmCalls[0].type, 'danger');
+  assert.equal(confirmFallbackCalls, 0);
+
+  // 2. confirmAction falls back to global.confirm when showConfirm is unavailable
+  delete ctx.showConfirm;
+  const res2 = await sc.confirmAction({ title: '删除模板', message: '确认删除模板？' });
+  assert.equal(res2, true);
+  assert.equal(confirmFallbackCalls, 1);
+
+  // 3. Open modal + Escape respects app-confirm-open, then closes topmost modal when confirm is dismissed
+  sc.openModal('sc-content-modal');
+  sc.openModal('sc-search-drawer');
+  assert.equal(elements['sc-content-modal'].classList.contains('hidden'), false);
+  assert.equal(elements['sc-search-drawer'].classList.contains('hidden'), false);
+
+  // While window.showConfirm is open, Escape must NOT close sc-search-drawer
+  docElemClasses.add('app-confirm-open');
+  (listeners.keydown || []).forEach(fn => fn({ key: 'Escape', defaultPrevented: false, preventDefault() {} }));
+  assert.equal(elements['sc-search-drawer'].classList.contains('hidden'), false);
+
+  // Once confirm closes, Escape closes topmost modal (sc-search-drawer) first, keeping sc-content-modal open
+  docElemClasses.delete('app-confirm-open');
+  let prevented = false;
+  (listeners.keydown || []).forEach(fn => fn({ key: 'Escape', defaultPrevented: false, preventDefault() { prevented = true; } }));
+  assert.equal(prevented, true);
+  assert.equal(elements['sc-search-drawer'].classList.contains('hidden'), true);
+  assert.equal(elements['sc-content-modal'].classList.contains('hidden'), false);
+
+  // 4. Backdrop click closes sc-content-modal
+  const backdropTarget = {
+    closest(sel) {
+      if (sel === '[data-sc-close-modal]') {
+        return { getAttribute: () => 'sc-content-modal' };
+      }
+      return null;
+    },
+  };
+  (listeners.click || []).forEach(fn => fn({ target: backdropTarget }));
+  assert.equal(elements['sc-content-modal'].classList.contains('hidden'), true);
+
+  // 5. KPI filter toggles media_type / status and resets cleanly
+  await sc.applyKPIFilter('movie');
+  assert.equal(elements['sc-filter-media-type'].value, 'movie');
+  assert.match(lastFetchUrl, /media_type=movie/);
+  await sc.applyKPIFilter('active');
+  assert.equal(elements['sc-filter-status'].value, 'active');
+  assert.match(lastFetchUrl, /status=active/);
+  await sc.applyKPIFilter('all');
+  assert.equal(elements['sc-filter-media-type'].value, '');
+  assert.equal(elements['sc-filter-status'].value, '');
 });
 
 test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, search/115-check/unlock/transfer, snapshots', async () => {

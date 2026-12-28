@@ -44,7 +44,20 @@
         rhCandidates: [],
         rhSnapshots: [],
         rhActiveSnapshot: null,
+        openModalStack: [],
     };
+
+    const MODAL_IDS = [
+        'sc-content-modal',
+        'sc-backup-import-modal',
+        'sc-template-modal',
+        'sc-pop-run-modal',
+        'sc-search-drawer',
+        'sc-pt-site-modal',
+        'sc-pt-mp-import-modal',
+        'sc-rh-provider-modal',
+        'sc-pt-test-modal',
+    ];
 
     function escapeHTML(val) {
         return String(val == null ? '' : val)
@@ -106,14 +119,109 @@
         return global.document ? global.document.getElementById(id) : null;
     }
 
+    async function confirmAction(options) {
+        const opts = Object.assign({
+            type: 'danger',
+            title: '确认操作',
+            message: '',
+            confirmText: '确认删除',
+            cancelText: '取消',
+        }, options || {});
+        if (typeof global.showConfirm === 'function') {
+            return Boolean(await global.showConfirm(opts));
+        }
+        if (typeof global.confirm === 'function') {
+            return Boolean(global.confirm(opts.message || opts.title));
+        }
+        return true;
+    }
+
+    function isConfirmDialogOpen() {
+        const doc = global.document;
+        if (!doc) return false;
+        if (doc.documentElement && doc.documentElement.classList && doc.documentElement.classList.contains('app-confirm-open')) {
+            return true;
+        }
+        if (typeof doc.querySelector === 'function' && doc.querySelector('.app-confirm-root')) {
+            return true;
+        }
+        return false;
+    }
+
     function openModal(id) {
         const el = byId(id);
-        if (el) el.classList.remove('hidden');
+        if (!el) return;
+        el.classList.remove('hidden');
+        state.openModalStack = state.openModalStack.filter(item => item !== id);
+        state.openModalStack.push(id);
     }
 
     function closeModal(id) {
         const el = byId(id);
         if (el) el.classList.add('hidden');
+        state.openModalStack = state.openModalStack.filter(item => item !== id);
+    }
+
+    function closeTopModal() {
+        if (isConfirmDialogOpen()) return false;
+        for (let i = state.openModalStack.length - 1; i >= 0; i--) {
+            const id = state.openModalStack[i];
+            const el = byId(id);
+            if (el && !el.classList.contains('hidden')) {
+                closeModal(id);
+                return true;
+            }
+        }
+        for (let i = MODAL_IDS.length - 1; i >= 0; i--) {
+            const id = MODAL_IDS[i];
+            const el = byId(id);
+            if (el && !el.classList.contains('hidden')) {
+                closeModal(id);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function syncKPIActiveState() {
+        const doc = global.document;
+        if (!doc || typeof doc.querySelectorAll !== 'function') return;
+        const q = byId('sc-filter-q') ? byId('sc-filter-q').value.trim() : '';
+        const mt = byId('sc-filter-media-type') ? byId('sc-filter-media-type').value : '';
+        const status = byId('sc-filter-status') ? byId('sc-filter-status').value : '';
+        const src = byId('sc-filter-source') ? byId('sc-filter-source').value : '';
+        const isAll = !q && !mt && !status && !src;
+        doc.querySelectorAll('[data-sc-kpi]').forEach(btn => {
+            const kind = btn.getAttribute('data-sc-kpi');
+            let active = false;
+            if (kind === 'all') active = isAll;
+            else if (kind === 'active') active = status === 'active';
+            else if (kind === 'movie') active = mt === 'movie';
+            else if (kind === 'tv') active = mt === 'tv';
+            btn.classList.toggle('is-active', active);
+        });
+    }
+
+    function applyKPIFilter(kind) {
+        const qEl = byId('sc-filter-q');
+        const mtEl = byId('sc-filter-media-type');
+        const stEl = byId('sc-filter-status');
+        const srcEl = byId('sc-filter-source');
+        if (kind === 'all') {
+            if (qEl) qEl.value = '';
+            if (mtEl) mtEl.value = '';
+            if (stEl) stEl.value = '';
+            if (srcEl) srcEl.value = '';
+        } else if (kind === 'active') {
+            if (stEl) stEl.value = stEl.value === 'active' ? '' : 'active';
+        } else if (kind === 'movie') {
+            if (mtEl) mtEl.value = mtEl.value === 'movie' ? '' : 'movie';
+        } else if (kind === 'tv') {
+            if (mtEl) mtEl.value = mtEl.value === 'tv' ? '' : 'tv';
+        }
+        state.page = 1;
+        syncKPIActiveState();
+        return loadContents();
     }
 
     function switchTab(tab) {
@@ -199,6 +307,7 @@
             state.contents = Array.isArray(data.items) ? data.items : [];
             state.total = Number(data.total || 0);
             renderContentStats(data.stats || {});
+            syncKPIActiveState();
             renderContentsTable();
             populatePTSearchSubscriptions();
         } catch (err) {
@@ -263,9 +372,9 @@
                 + '<div class="text-[11px] sc-muted font-mono mt-0.5">' + escapeHTML(item.effective_save_dir || (item.media_type === 'tv' ? '/115转存/剧集' : '/115转存/电影')) + '</div></td>'
                 + '<td><div class="flex items-center gap-1.5">' + statusChip + '<span class="text-[11px] sc-muted">命中 ' + escapeHTML(item.match_count || 0) + '</span></div></td>'
                 + '<td class="text-right"><div class="inline-flex flex-wrap justify-end gap-1.5">'
-                + '<button type="button" class="sc-btn sc-btn-tonal sc-btn-sm" data-sc-action="search" data-sc-id="' + escapeHTML(item.id) + '"><i class="fa-solid fa-magnifying-glass"></i><span>搜索</span></button>'
-                + '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-action="edit" data-sc-id="' + escapeHTML(item.id) + '">编辑</button>'
-                + '<button type="button" class="sc-btn sc-btn-danger sc-btn-sm" data-sc-action="delete" data-sc-id="' + escapeHTML(item.id) + '">删除</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-action="search" data-sc-id="' + escapeHTML(item.id) + '"><i class="fa-solid fa-magnifying-glass"></i><span>搜索</span></button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-action="edit" data-sc-id="' + escapeHTML(item.id) + '">编辑</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-action-tone="danger" data-sc-action="delete" data-sc-id="' + escapeHTML(item.id) + '">删除</button>'
                 + '</div></td></tr>';
         }).join('');
         syncBatchBar();
@@ -365,22 +474,28 @@
             box.innerHTML = items.slice(0, 8).map((m, idx) => {
                 const mt = (m.media_type === 'tv' || m.type === 'tv') ? 'tv' : 'movie';
                 const yr = m.year || (m.release_date || m.first_air_date || '').slice(0, 4);
-                return '<button type="button" data-sc-tmdb-pick="' + idx + '" class="w-full text-left px-3 py-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 flex items-center justify-between gap-2">'
-                    + '<span class="text-[12px] font-bold truncate">' + escapeHTML(m.title || m.name) + ' <span class="sc-muted">(' + escapeHTML(yr || '-') + ')</span></span>'
+                return '<button type="button" data-sc-tmdb-pick="' + idx + '" class="sc-tmdb-pick-btn">'
+                    + '<span class="text-xs font-bold truncate">' + escapeHTML(m.title || m.name) + ' <span class="sc-muted">(' + escapeHTML(yr || '-') + ')</span></span>'
                     + '<span class="sc-chip sc-chip-primary shrink-0">' + (mt === 'tv' ? '剧集' : '电影') + ' #' + escapeHTML(m.tmdb_id || m.id) + '</span>'
                     + '</button>';
             }).join('');
             box._items = items.slice(0, 8);
         } catch (err) {
-            box.innerHTML = '<div class="text-[12px] text-red-500 py-2">' + escapeHTML(err.message) + '</div>';
+            box.innerHTML = '<div class="text-xs sc-danger-text py-2">' + escapeHTML(err.message) + '</div>';
         }
     }
 
     async function runBatchContents(action) {
         const ids = Array.from(state.selectedContentIDs);
         if (ids.length === 0) return;
-        if (action === 'delete' && typeof global.confirm === 'function' && !global.confirm('确认删除选中的 ' + ids.length + ' 条订阅吗？')) {
-            return;
+        if (action === 'delete') {
+            const ok = await confirmAction({
+                type: 'danger',
+                title: '批量删除订阅',
+                message: '确认删除选中的 ' + ids.length + ' 条订阅吗？',
+                confirmText: '确认删除',
+            });
+            if (!ok) return;
         }
         const body = { action, ids };
         if (action === 'apply_template') {
@@ -519,9 +634,9 @@
                 : '<span class="sc-chip sc-chip-danger">淘汰</span>';
             const slug = String(c.slug || '').trim();
             const transferBtnHtml = slug
-                ? '<button type="button" class="sc-btn sc-btn-primary sc-btn-sm" data-sc-transfer-slug="' + escapeHTML(slug) + '"><i class="fa-solid fa-cloud-arrow-up"></i><span>手动转存至 115</span></button>'
-                : '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" disabled title="该候选缺少资源标识，无法触发转存"><i class="fa-solid fa-ban"></i><span>缺少标识</span></button>';
-            return '<div class="sc-surface-tonal p-3.5 space-y-2">'
+                ? '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-transfer-slug="' + escapeHTML(slug) + '"><i class="fa-solid fa-cloud-arrow-up"></i><span>手动转存至 115</span></button>'
+                : '<button type="button" class="ra-act-btn ra-act-btn--slate" disabled title="该候选缺少资源标识，无法触发转存"><i class="fa-solid fa-ban"></i><span>缺少标识</span></button>';
+            return '<div class="sc-surface-tonal space-y-2">'
                 + '<div class="flex items-start justify-between gap-2">'
                 + '<div class="font-bold text-[13px] break-all">' + escapeHTML(c.title) + '</div>'
                 + '<div class="shrink-0">' + stateBadge + '</div></div>'
@@ -529,7 +644,7 @@
                 + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.provider || 'source') + '</span>'
                 + (c.share_size ? '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.share_size) + '</span>' : '')
                 + tags + '</div>'
-                + (c.reject_reason ? '<div class="text-[11px] text-red-500">淘汰原因：' + escapeHTML(c.reject_reason) + '</div>' : '')
+                + (c.reject_reason ? '<div class="text-[11px] sc-danger-text">淘汰原因：' + escapeHTML(c.reject_reason) + '</div>' : '')
                 + '<div class="flex justify-end">'
                 + transferBtnHtml + '</div></div>';
         }).join('');
@@ -569,9 +684,9 @@
                 + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(tpl.media_type) + '</span>'
                 + '</div><p class="text-[12px] sc-muted mt-1">' + escapeHTML(tpl.description || '') + '</p></div>'
                 + '<div class="flex gap-1.5 shrink-0">'
-                + '<button type="button" class="sc-btn sc-btn-tonal sc-btn-sm" data-sc-tpl-action="sandbox" data-sc-id="' + escapeHTML(tpl.id) + '">沙盒</button>'
-                + '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-tpl-action="edit" data-sc-id="' + escapeHTML(tpl.id) + '">编辑</button>'
-                + '<button type="button" class="sc-btn sc-btn-danger sc-btn-sm" data-sc-tpl-action="delete" data-sc-id="' + escapeHTML(tpl.id) + '">删除</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-tpl-action="sandbox" data-sc-id="' + escapeHTML(tpl.id) + '">沙盒</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-tpl-action="edit" data-sc-id="' + escapeHTML(tpl.id) + '">编辑</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-action-tone="danger" data-sc-tpl-action="delete" data-sc-id="' + escapeHTML(tpl.id) + '">删除</button>'
                 + '</div></div>'
                 + '<div class="flex flex-wrap gap-1.5">'
                 + (isoOn ? '<span class="sc-chip sc-chip-success">放行单文件 ISO</span>' : '<span class="sc-chip sc-chip-warning">禁止 ISO</span>')
@@ -675,7 +790,7 @@
                         + '<span class="font-mono text-[12px] font-bold break-all">' + escapeHTML(r.title) + '</span>'
                         + '<span class="shrink-0">' + badge + '</span></div>'
                         + (tags ? '<div class="flex flex-wrap gap-1">' + tags + '</div>' : '')
-                        + (r.reject_reason ? '<div class="text-[11px] text-red-500">' + escapeHTML(r.reject_reason) + '</div>' : '')
+                        + (r.reject_reason ? '<div class="text-[11px] sc-danger-text">' + escapeHTML(r.reject_reason) + '</div>' : '')
                         + '</div>';
                 }).join('');
             }
@@ -724,9 +839,9 @@
                 + '<span class="text-[13px] font-bold">' + escapeHTML(meta.label) + ' <span class="sc-chip sc-chip-neutral ml-1">' + escapeHTML(meta.group) + '</span></span>'
                 + '<input type="checkbox" data-sc-src-field="enabled" ' + (sc.enabled ? 'checked' : '') + '></label>'
                 + '<div class="grid grid-cols-3 gap-2">'
-                + '<div><label class="block text-[10px] sc-muted">最低评分</label><input type="number" step="0.1" min="0" max="10" data-sc-src-field="min_rating" class="sc-input !py-1 !text-[12px]" value="' + escapeHTML(sc.min_rating || 0) + '"></div>'
-                + '<div><label class="block text-[10px] sc-muted">最早年份</label><input type="number" min="0" max="2100" data-sc-src-field="min_year" class="sc-input !py-1 !text-[12px]" value="' + escapeHTML(sc.min_year || 0) + '"></div>'
-                + '<div><label class="block text-[10px] sc-muted">最大抓取</label><input type="number" min="1" max="50" data-sc-src-field="max_items" class="sc-input !py-1 !text-[12px]" value="' + escapeHTML(sc.max_items || 10) + '"></div>'
+                + '<div><label class="block text-[10px] sc-muted mb-1">最低评分</label><input type="number" step="0.1" min="0" max="10" data-sc-src-field="min_rating" class="sc-input sc-input--sm" value="' + escapeHTML(sc.min_rating || 0) + '"></div>'
+                + '<div><label class="block text-[10px] sc-muted mb-1">最早年份</label><input type="number" min="0" max="2100" data-sc-src-field="min_year" class="sc-input sc-input--sm" value="' + escapeHTML(sc.min_year || 0) + '"></div>'
+                + '<div><label class="block text-[10px] sc-muted mb-1">最大抓取</label><input type="number" min="1" max="50" data-sc-src-field="max_items" class="sc-input sc-input--sm" value="' + escapeHTML(sc.max_items || 10) + '"></div>'
                 + '</div></div>';
         }).join('');
     }
@@ -797,7 +912,7 @@
                 + '<td><span class="sc-chip ' + (run.dry_run ? 'sc-chip-neutral' : 'sc-chip-primary') + '">' + (run.dry_run ? 'Dry-Run' : '真实入库') + '</span></td>'
                 + '<td><span class="sc-chip ' + statusCls + '">' + escapeHTML(run.status) + '</span></td>'
                 + '<td class="text-[12px]">抓取 ' + escapeHTML(run.fetched_count) + ' · 新增 ' + escapeHTML(run.added_count) + ' · 预演 ' + escapeHTML(run.would_add_count) + ' · 库跳过 ' + escapeHTML(run.skipped_library_count) + ' · 已订 ' + escapeHTML(run.skipped_existing_count) + '</td>'
-                + '<td class="text-right"><button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-pop-run-id="' + escapeHTML(run.id) + '">查看明细</button></td>'
+                + '<td class="text-right"><button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-pop-run-id="' + escapeHTML(run.id) + '">查看明细</button></td>'
                 + '</tr>';
         }).join('');
     }
@@ -811,7 +926,7 @@
                 byId('sc-pop-run-modal-meta').innerHTML = '<span class="sc-chip sc-chip-neutral">模式: ' + (run.dry_run ? 'Dry-Run' : '真实入库') + '</span>'
                     + '<span class="sc-chip sc-chip-primary">抓取: ' + escapeHTML(run.fetched_count) + '</span>'
                     + '<span class="sc-chip sc-chip-success">新增/预演: ' + escapeHTML((run.added_count || 0) + (run.would_add_count || 0)) + '</span>'
-                    + (run.error_message ? '<div class="w-full text-[11px] text-amber-600 dark:text-amber-400">来源告警：' + escapeHTML(run.error_message) + '</div>' : '');
+                    + (run.error_message ? '<div class="w-full text-[11px] sc-warn-text">来源告警：' + escapeHTML(run.error_message) + '</div>' : '');
             }
             const tbody = byId('sc-pop-run-items-tbody');
             if (tbody) {
@@ -941,8 +1056,16 @@
         if (!doc) return;
 
         doc.addEventListener('click', ev => {
+            if (ev.target && ev.target.classList && (ev.target.classList.contains('sc-modal-root') || ev.target.classList.contains('sc-drawer-root')) && ev.target.id) {
+                closeModal(ev.target.id);
+                return;
+            }
+
             const tabBtn = ev.target.closest ? ev.target.closest('[data-sc-tab]') : null;
             if (tabBtn) { switchTab(tabBtn.getAttribute('data-sc-tab')); return; }
+
+            const kpiBtn = ev.target.closest ? ev.target.closest('[data-sc-kpi]') : null;
+            if (kpiBtn) { applyKPIFilter(kpiBtn.getAttribute('data-sc-kpi')); return; }
 
             const mpModeBtn = ev.target.closest ? ev.target.closest('[data-sc-mp-mode]') : null;
             if (mpModeBtn) { switchMPMode(mpModeBtn.getAttribute('data-sc-mp-mode')); return; }
@@ -961,8 +1084,14 @@
                 if (action === 'edit' && item) openContentModal(item);
                 if (action === 'search') openSearchDrawer(id, false, '');
                 if (action === 'delete') {
-                    if (typeof global.confirm !== 'function' || global.confirm('确认删除订阅「' + (item ? item.title : id) + '」吗？')) {
-                        apiFetch('/contents/' + id, { method: 'DELETE' })
+                    confirmAction({
+                        type: 'danger',
+                        title: '删除订阅',
+                        message: '确认删除订阅「' + (item ? item.title : id) + '」吗？',
+                        confirmText: '确认删除',
+                    }).then(ok => {
+                        if (!ok) return;
+                        return apiFetch('/contents/' + id, { method: 'DELETE' })
                             .then(() => {
                                 state.selectedContentIDs.delete(id);
                                 const selectAll = byId('sc-select-all-contents');
@@ -970,9 +1099,8 @@
                                 syncBatchBar();
                                 notify('success', '已删除', '');
                                 loadContents();
-                            })
-                            .catch(err => notify('error', '删除失败', err.message));
-                    }
+                            });
+                    }).catch(err => notify('error', '删除失败', err.message));
                 }
                 return;
             }
@@ -997,11 +1125,16 @@
                     runRuleSandbox(false);
                 }
                 if (action === 'delete') {
-                    if (typeof global.confirm !== 'function' || global.confirm('确认删除规则模板「' + (tpl ? tpl.name : id) + '」吗？')) {
-                        apiFetch('/rule-templates/' + id, { method: 'DELETE' })
-                            .then(() => { notify('success', '已删除模板', ''); loadTemplates(); })
-                            .catch(err => notify('error', '删除失败', err.message));
-                    }
+                    confirmAction({
+                        type: 'danger',
+                        title: '删除规则模板',
+                        message: '确认删除规则模板「' + (tpl ? tpl.name : id) + '」吗？',
+                        confirmText: '确认删除',
+                    }).then(ok => {
+                        if (!ok) return;
+                        return apiFetch('/rule-templates/' + id, { method: 'DELETE' })
+                            .then(() => { notify('success', '已删除模板', ''); loadTemplates(); });
+                    }).catch(err => notify('error', '删除失败', err.message));
                 }
                 return;
             }
@@ -1027,11 +1160,16 @@
                 if (action === 'test' && site) testPTSite(site);
                 if (action === 'toggle' && site) togglePTSiteEnabled(site);
                 if (action === 'delete' && site) {
-                    if (typeof global.confirm !== 'function' || global.confirm('确认删除 PT 站点「' + site.name + '」吗？')) {
-                        apiFetch('/pt/sites/' + id, { method: 'DELETE' })
-                            .then(() => { notify('success', 'PT 站点已删除', ''); loadPTSites(); })
-                            .catch(err => notify('error', '删除站点失败', err.message));
-                    }
+                    confirmAction({
+                        type: 'danger',
+                        title: '删除 PT 站点',
+                        message: '确认删除 PT 站点「' + site.name + '」吗？',
+                        confirmText: '确认删除',
+                    }).then(ok => {
+                        if (!ok) return;
+                        return apiFetch('/pt/sites/' + id, { method: 'DELETE' })
+                            .then(() => { notify('success', 'PT 站点已删除', ''); loadPTSites(); });
+                    }).catch(err => notify('error', '删除站点失败', err.message));
                 }
                 return;
             }
@@ -1227,6 +1365,14 @@
             });
         }
 
+        doc.addEventListener('keydown', ev => {
+            if (!ev || ev.key !== 'Escape') return;
+            if (ev.defaultPrevented || isConfirmDialogOpen()) return;
+            if (closeTopModal() && typeof ev.preventDefault === 'function') {
+                ev.preventDefault();
+            }
+        });
+
         const qInput = byId('sc-filter-q');
         if (qInput) {
             let timer = null;
@@ -1388,7 +1534,7 @@
                     ? '<span class="sc-chip sc-chip-warning">演练 Dry-Run</span>'
                     : '<span class="sc-chip sc-chip-primary">真实推送</span>';
                 const matchesHTML = (d.matches || []).slice(0, 10).map(m => (
-                    '<div class="flex flex-wrap items-center justify-between gap-2 py-1 border-t border-gray-200/50 dark:border-white/10">'
+                    '<div class="flex flex-wrap items-center justify-between gap-2 py-1 sc-divider-top">'
                     + '<div class="min-w-0 truncate"><b>' + escapeHTML(m.site_name) + '</b> · ' + escapeHTML(m.torrent_title) + '</div>'
                     + '<div class="flex items-center gap-1.5">' + renderPTStatusBadge(m.status, m.dry_run) + '<span class="sc-muted">' + escapeHTML(m.message || '') + '</span></div>'
                     + '</div>'
@@ -1408,7 +1554,7 @@
             loadPTSites();
             loadPTHistory();
         } catch (err) {
-            if (box) box.innerHTML = '<div class="text-red-500 font-bold">' + escapeHTML(err.message) + '</div>';
+            if (box) box.innerHTML = '<div class="sc-danger-text font-bold">' + escapeHTML(err.message) + '</div>';
             notify('error', 'RSS 执行失败', err.message);
         }
     }
@@ -1440,13 +1586,13 @@
             const rssStatus = site.last_rss_status === 'ok'
                 ? '<span class="sc-chip sc-chip-success">成功 · ' + escapeHTML(site.last_rss_count || 0) + ' 条</span>'
                 : (site.last_rss_status === 'error'
-                    ? '<span class="sc-chip sc-chip-danger" title="' + escapeHTML(site.last_rss_error || '') + '">失败</span><div class="text-[11px] text-red-500 mt-1 truncate max-w-[220px]">' + escapeHTML(site.last_rss_error || '') + '</div>'
+                    ? '<span class="sc-chip sc-chip-danger" title="' + escapeHTML(site.last_rss_error || '') + '">失败</span><div class="text-[11px] sc-danger-text mt-1 sc-truncate-220">' + escapeHTML(site.last_rss_error || '') + '</div>'
                     : '<span class="sc-chip sc-chip-neutral">未运行</span>');
             return '<tr>'
                 + '<td><div class="font-black">' + escapeHTML(site.name) + '</div>'
                 + '<div class="text-[11px] sc-muted font-mono">' + escapeHTML(site.domain) + ' · ' + escapeHTML(site.adapter_type) + '</div></td>'
                 + '<td><div class="flex flex-wrap gap-1">' + credBadges + '</div>'
-                + (site.rss_url_masked ? '<div class="text-[11px] sc-muted font-mono truncate max-w-[260px] mt-1">' + escapeHTML(site.rss_url_masked) + '</div>' : '')
+                + (site.rss_url_masked ? '<div class="text-[11px] sc-muted font-mono sc-truncate-260 mt-1">' + escapeHTML(site.rss_url_masked) + '</div>' : '')
                 + '</td>'
                 + '<td><div class="flex flex-wrap gap-1">'
                 + (site.enabled ? '<span class="sc-chip sc-chip-success">已启用</span>' : '<span class="sc-chip sc-chip-neutral">已停用</span>')
@@ -1457,10 +1603,10 @@
                 + '</div></td>'
                 + '<td>' + rssStatus + '</td>'
                 + '<td class="text-right"><div class="inline-flex flex-wrap justify-end gap-1.5">'
-                + '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-pt-site-action="test" data-sc-id="' + escapeHTML(site.id) + '">测试</button>'
-                + '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-pt-site-action="edit" data-sc-id="' + escapeHTML(site.id) + '">编辑</button>'
-                + '<button type="button" class="sc-btn sc-btn-tonal sc-btn-sm" data-sc-pt-site-action="toggle" data-sc-id="' + escapeHTML(site.id) + '">' + (site.enabled ? '停用' : '启用') + '</button>'
-                + '<button type="button" class="sc-btn sc-btn-danger sc-btn-sm" data-sc-pt-site-action="delete" data-sc-id="' + escapeHTML(site.id) + '">删除</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-pt-site-action="test" data-sc-id="' + escapeHTML(site.id) + '">测试</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-pt-site-action="edit" data-sc-id="' + escapeHTML(site.id) + '">编辑</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-pt-site-action="toggle" data-sc-id="' + escapeHTML(site.id) + '">' + (site.enabled ? '停用' : '启用') + '</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-action-tone="danger" data-sc-pt-site-action="delete" data-sc-id="' + escapeHTML(site.id) + '">删除</button>'
                 + '</div></td>'
                 + '</tr>';
         }).join('');
@@ -1580,12 +1726,12 @@
                     + '<span class="sc-chip sc-chip-neutral">条目: ' + escapeHTML(d.item_count || 0) + '</span>'
                     + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(d.latency_ms || 0) + ' ms</span>'
                     + '</div>'
-                    + '<div class="text-[12px] ' + (d.ok ? 'sc-muted' : 'text-red-500 font-bold') + '">' + escapeHTML(d.message || '') + '</div>'
+                    + '<div class="text-xs ' + (d.ok ? 'sc-muted' : 'sc-danger-text font-bold') + '">' + escapeHTML(d.message || '') + '</div>'
                     + (samplesHTML ? '<div class="space-y-2">' + samplesHTML + '</div>' : '');
             }
             loadPTSites();
         } catch (err) {
-            if (body) body.innerHTML = '<div class="text-red-500 font-bold">' + escapeHTML(err.message) + '</div>';
+            if (body) body.innerHTML = '<div class="sc-danger-text font-bold">' + escapeHTML(err.message) + '</div>';
         }
     }
 
@@ -1711,7 +1857,7 @@
             state.ptSearchCandidates = Array.isArray(d.candidates) ? d.candidates : [];
             renderPTSearchResults(d);
         } catch (err) {
-            if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 text-red-500 font-bold">' + escapeHTML(err.message) + '</td></tr>';
+            if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 sc-danger-text font-bold">' + escapeHTML(err.message) + '</td></tr>';
             notify('error', '跨站搜种失败', err.message);
         }
     }
@@ -1740,7 +1886,7 @@
             const evalHTML = c.rule_matched
                 ? '<span class="sc-chip sc-chip-primary">评分 ' + escapeHTML(c.rule_score || 0) + '</span> '
                     + (c.matched_tags || []).slice(0, 4).map(t => '<span class="sc-chip sc-chip-neutral">' + escapeHTML(t) + '</span>').join(' ')
-                : '<span class="sc-chip sc-chip-danger">规则淘汰</span><div class="text-[11px] text-red-500 mt-1">' + escapeHTML(c.reject_reason || '') + '</div>';
+                : '<span class="sc-chip sc-chip-danger">规则淘汰</span><div class="text-[11px] sc-danger-text mt-1">' + escapeHTML(c.reject_reason || '') + '</div>';
             return '<tr>'
                 + '<td><div class="flex items-center gap-1.5"><span class="sc-chip sc-chip-neutral">' + escapeHTML(c.site_name) + '</span>'
                 + '<span class="font-bold">' + escapeHTML(c.title) + '</span></div>'
@@ -1750,8 +1896,8 @@
                 + '<div class="text-[11px] sc-muted mt-0.5">做种 ' + escapeHTML(c.seeders || 0) + ' · 吸血 ' + escapeHTML(c.leechers || 0) + '</div></td>'
                 + '<td>' + evalHTML + '</td>'
                 + '<td class="text-right"><div class="inline-flex flex-wrap justify-end gap-1.5">'
-                + '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-pt-push-idx="' + idx + '" data-sc-pt-push-dry="true">演练</button>'
-                + '<button type="button" class="sc-btn sc-btn-primary sc-btn-sm" data-sc-pt-push-idx="' + idx + '" data-sc-pt-push-dry="false">推送 qB</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-pt-push-idx="' + idx + '" data-sc-pt-push-dry="true">演练</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-pt-push-idx="' + idx + '" data-sc-pt-push-dry="false">推送 qB</button>'
                 + '</div></td>'
                 + '</tr>';
         }).join('');
@@ -1917,16 +2063,16 @@
                 ? creds.map(c => '<span class="sc-chip sc-chip-neutral">' + c + '</span>').join(' ')
                 : '<span class="text-[11px] sc-muted">未配置私有凭据</span>';
             const checkinBtn = caps.checkin
-                ? '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-rh-action="checkin" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-calendar-check"></i><span>签到</span></button>'
+                ? '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-rh-action="checkin" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-calendar-check"></i><span>签到</span></button>'
                 : '';
             return '<div class="sc-rh-provider-card ' + (p.enabled ? 'is-enabled' : '') + '">'
                 + '<div class="space-y-2">'
                 + '<div class="flex items-start justify-between gap-2">'
                 + '<div class="min-w-0">'
-                + '<div class="font-black text-[14px] truncate">' + escapeHTML(p.display_name || p.provider_key) + '</div>'
+                + '<div class="font-extrabold text-[14px] truncate">' + escapeHTML(p.display_name || p.provider_key) + '</div>'
                 + '<div class="text-[11px] font-mono sc-muted truncate">' + escapeHTML(p.base_url || '-') + '</div>'
                 + '</div>'
-                + '<button type="button" class="sc-btn ' + (p.enabled ? 'sc-btn-primary' : 'sc-btn-outlined') + ' sc-btn-sm shrink-0" data-sc-rh-action="toggle" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">'
+                + '<button type="button" class="ra-act-btn ' + (p.enabled ? 'ra-act-btn--solid-blue' : 'ra-act-btn--slate') + ' shrink-0" data-sc-rh-action="toggle" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">'
                 + (p.enabled ? '已启用' : '已停用') + '</button>'
                 + '</div>'
                 + '<div class="flex flex-wrap items-center gap-1.5">'
@@ -1935,11 +2081,11 @@
                 + (caps.requires_tmdb ? '<span class="sc-chip sc-chip-neutral">TMDB索引</span>' : '')
                 + '</div>'
                 + '<div class="flex flex-wrap gap-1">' + credHTML + '</div>'
-                + (p.last_error ? '<div class="text-[11px] text-red-500 line-clamp-2" title="' + escapeHTML(p.last_error) + '">' + escapeHTML(p.last_error) + '</div>' : '')
+                + (p.last_error ? '<div class="text-[11px] sc-danger-text line-clamp-2" title="' + escapeHTML(p.last_error) + '">' + escapeHTML(p.last_error) + '</div>' : '')
                 + '</div>'
-                + '<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-200/50 dark:border-white/10">'
-                + '<button type="button" class="sc-btn sc-btn-tonal sc-btn-sm" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
-                + '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试连通</span></button>'
+                + '<div class="flex flex-wrap items-center gap-1.5 pt-2 sc-divider-top">'
+                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试连通</span></button>'
                 + checkinBtn
                 + '</div>'
                 + '</div>';
@@ -2091,7 +2237,7 @@
             renderRHSearchResults(d);
             loadRHSnapshots();
         } catch (err) {
-            if (listBox) listBox.innerHTML = '<div class="py-6 text-center text-red-500 font-bold">' + escapeHTML(err.message) + '</div>';
+            if (listBox) listBox.innerHTML = '<div class="py-6 text-center sc-danger-text font-bold">' + escapeHTML(err.message) + '</div>';
             notify('error', '资源站检索失败', err.message);
         }
     }
@@ -2138,11 +2284,11 @@
                 : '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.link_type || 'other') + '</span>';
             const tagsHTML = (c.score_tags || []).slice(0, 5).map(t => '<span class="sc-chip sc-chip-neutral">' + escapeHTML(t) + '</span>').join(' ');
             const actionBtn = c.locked
-                ? '<button type="button" class="sc-btn sc-btn-tonal sc-btn-sm" data-sc-rh-unlock-idx="' + idx + '"><i class="fa-solid fa-unlock-keyhole"></i><span>解锁 (' + escapeHTML(c.credit_cost || 0) + ' 积分)</span></button>'
+                ? '<button type="button" class="ra-act-btn ra-act-btn--amber" data-sc-rh-unlock-idx="' + idx + '"><i class="fa-solid fa-unlock-keyhole"></i><span>解锁 (' + escapeHTML(c.credit_cost || 0) + ' 积分)</span></button>'
                 : (c.transferable
-                    ? '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-rh-transfer-idx="' + idx + '" data-sc-rh-transfer-dry="true">演练</button>'
-                      + '<button type="button" class="sc-btn sc-btn-primary sc-btn-sm" data-sc-rh-transfer-idx="' + idx + '" data-sc-rh-transfer-dry="false"><i class="fa-solid fa-cloud-arrow-up"></i><span>115 转存</span></button>'
-                    : '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" disabled title="非 115/magnet/ed2k 链接不支持直接转存">不可转存</button>');
+                    ? '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-rh-transfer-idx="' + idx + '" data-sc-rh-transfer-dry="true">演练</button>'
+                      + '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-rh-transfer-idx="' + idx + '" data-sc-rh-transfer-dry="false"><i class="fa-solid fa-cloud-arrow-up"></i><span>115 转存</span></button>'
+                    : '<button type="button" class="ra-act-btn ra-act-btn--slate" disabled title="非 115/magnet/ed2k 链接不支持直接转存">不可转存</button>');
             const metaLine = [
                 c.subgroup ? ('字幕组: ' + c.subgroup) : '',
                 c.size_text || (c.size_gb > 0 ? (c.size_gb.toFixed(2) + ' GB') : ''),
@@ -2280,7 +2426,7 @@
             + '<div class="text-[11px] font-mono sc-muted">' + escapeHTML((sn.created_at || '').slice(0, 19).replace('T', ' ')) + '</div></td>'
             + '<td><span class="sc-chip ' + (sn.status === 'ok' ? 'sc-chip-success' : 'sc-chip-neutral') + '">' + escapeHTML(sn.status || 'ok') + '</span>'
             + '<div class="text-[11px] sc-muted mt-1">' + escapeHTML(sn.message || '') + '</div></td>'
-            + '<td class="text-right"><button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-rh-snapshot-id="' + escapeHTML(sn.id) + '">明细</button></td>'
+            + '<td class="text-right"><button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-rh-snapshot-id="' + escapeHTML(sn.id) + '">明细</button></td>'
             + '</tr>'
         )).join('');
         if (!state.rhActiveSnapshot && state.rhSnapshots.length > 0) {
@@ -2311,13 +2457,13 @@
             box.innerHTML = '<div class="text-[12px] font-bold">快照 #' + escapeHTML(snap.id) + '</div><div class="text-[12px] sc-muted">本次检索无候选判定记录</div>';
             return;
         }
-        box.innerHTML = '<div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-gray-200/60 dark:border-white/10">'
+        box.innerHTML = '<div class="flex flex-wrap items-center justify-between gap-2 pb-2 sc-divider-bottom">'
             + '<div class="font-bold text-[13px]">快照 #' + escapeHTML(snap.id) + ' · ' + escapeHTML(snap.message || '') + '</div>'
             + '<span class="sc-chip sc-chip-neutral">共 ' + decisions.length + ' 条判定</span>'
             + '</div>'
-            + '<div class="space-y-1.5 max-h-72 overflow-y-auto">'
+            + '<div class="space-y-1 max-h-72 overflow-y-auto">'
             + decisions.map(d => (
-                '<div class="flex flex-wrap items-center justify-between gap-2 text-[12px] py-1.5 border-b border-gray-200/40 dark:border-white/5">'
+                '<div class="sc-snap-row">'
                 + '<div class="min-w-0 flex-1">'
                 + '<span class="sc-chip ' + (d.outcome === 'selected' ? 'sc-chip-success' : 'sc-chip-neutral') + ' mr-1.5">' + escapeHTML(d.outcome) + '</span>'
                 + '<span class="sc-chip sc-chip-primary mr-1.5">评分 ' + escapeHTML(d.score || 0) + '</span>'
@@ -2341,6 +2487,11 @@
         escapeHTML,
         splitCSV,
         parseSandboxLines,
+        confirmAction,
+        openModal,
+        closeModal,
+        closeTopModal,
+        applyKPIFilter,
         switchTab,
         switchMPMode,
         switchPTMPMode,
