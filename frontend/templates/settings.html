@@ -320,49 +320,23 @@
             </div>
         </div>
 
-        <div id="media-transfer" data-api="/api/system/transfer-settings" class="apple-card flex flex-col h-full p-5 md:p-6 scroll-mt-6">
-            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-5 flex items-center shrink-0">
-                <div class="w-8 h-8 rounded-lg bg-cyan-50 dark:bg-cyan-500/10 text-cyan-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-arrow-right-arrow-left text-sm"></i></div>
-                媒体转存
-            </h3>
-            <div class="flex-1 flex flex-col space-y-4">
-                <div class="rounded-2xl border border-cyan-100 dark:border-cyan-500/20 bg-cyan-50/70 dark:bg-cyan-500/5 p-4">
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div class="min-w-0">
-                            <div class="text-[12px] font-black text-gray-800 dark:text-gray-100 flex items-center gap-2">
-                                <i class="fa-solid fa-cloud-arrow-up text-cyan-500"></i>
-                                115 网盘转存
-                            </div>
-                            <p id="settings-cloud115-status" class="text-[11px] font-bold text-cyan-700 dark:text-cyan-300 mt-1.5">正在读取官方插件配置...</p>
-                            <p id="settings-cloud115-folder" class="text-[10px] text-gray-500 dark:text-gray-400 mt-1 break-all">默认目录：读取中</p>
-                        </div>
-                        <a href="/plugins" class="min-h-10 px-3.5 rounded-xl bg-white/90 dark:bg-white/5 border border-cyan-100 dark:border-cyan-500/20 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 inline-flex items-center justify-center gap-1.5 shrink-0">
-                            <i class="fa-solid fa-puzzle-piece"></i> 插件中心配置
-                        </a>
+        <div id="downloader-clients" class="apple-card flex flex-col h-full p-5 md:p-6 scroll-mt-24">
+            <div class="flex items-center justify-between gap-3 mb-5 shrink-0">
+                <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 flex items-center min-w-0">
+                    <div class="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-500/10 text-sky-500 flex items-center justify-center mr-3 shadow-sm shrink-0">
+                        <i class="fa-solid fa-cloud-arrow-down text-sm"></i>
                     </div>
-                </div>
-
-                <div>
-                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">CloudDrive2 地址</label>
-                    <input type="text" id="clouddrive_url" class="w-full px-4 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-cyan-500/50 outline-none transition-all placeholder-gray-400" placeholder="http://clouddrive:19798">
-                </div>
-                <div>
-                    <label class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">CloudDrive2 API Token</label>
-                    <div class="relative">
-                        <input type="password" id="clouddrive_token" class="w-full px-4 pr-10 py-3 rounded-xl border border-transparent bg-gray-100 hover:bg-gray-200 dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:bg-white dark:focus:bg-black/30 focus:ring-2 focus:ring-cyan-500/50 outline-none transition-all placeholder-gray-400" placeholder="留空保留当前 Token">
-                        <button type="button" onclick="toggleShow('clouddrive_token')" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-cyan-500 transition-colors flex items-center justify-center">
-                            <i id="icon-clouddrive_token" class="fa-solid fa-eye text-sm"></i>
-                        </button>
-                    </div>
-                    <p id="settings-clouddrive-token-status" class="text-[10px] text-gray-400 mt-1.5">当前：读取中</p>
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <button type="button" onclick="testCloudDriveConnectionV41(this)" class="min-h-11 flex items-center justify-center gap-2 px-4 py-3 bg-cyan-50 text-cyan-700 hover:bg-cyan-100 dark:bg-cyan-500/10 dark:text-cyan-300 dark:hover:bg-cyan-500/20 rounded-xl text-[12px] font-bold transition-all active:scale-95 border border-cyan-100 dark:border-cyan-500/20">
-                        <i class="fa-solid fa-plug"></i> 测试连接
-                    </button>
-                    <button type="button" onclick="saveTransferSettingsV41(this)" class="min-h-11 flex items-center justify-center gap-2 px-4 py-3 bg-cyan-500 hover:bg-cyan-600 text-white rounded-xl text-[12px] font-bold transition-all active:scale-95 shadow-sm">
-                        <i class="fa-solid fa-floppy-disk"></i> 保存媒体转存
-                    </button>
+                    <span class="truncate">下载器配置</span>
+                    <span id="settings-downloaders-count" class="ml-2 px-2 py-0.5 rounded-full bg-gray-100 dark:bg-white/10 text-[10px] font-bold text-gray-500 dark:text-gray-300 shrink-0">0 台</span>
+                </h3>
+                <button type="button" id="settings-downloaders-add-btn" data-dl-action="add" class="min-h-10 px-3 py-2 rounded-xl bg-sky-500 hover:bg-blue-600 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition-all active:scale-95 shrink-0">
+                    <i class="fa-solid fa-plus text-[11px]"></i>
+                    <span>新增下载器</span>
+                </button>
+            </div>
+            <div id="settings-downloaders-list" class="flex-1 flex flex-col space-y-3 overflow-y-auto max-h-[360px] mac-scrollbar pr-1">
+                <div class="text-center py-8 text-gray-400 text-[12px]">
+                    <i class="fa-solid fa-spinner fa-spin mr-1.5"></i> 正在加载下载器配置...
                 </div>
             </div>
         </div>
@@ -445,48 +419,6 @@
                         推荐使用 Header 方式传递 Token，更安全
                     </p>
                 </div>
-            </div>
-        </div>
-
-        <div class="apple-card flex flex-col h-full p-5 md:p-6">
-            <h3 class="text-[15px] font-bold text-gray-800 dark:text-gray-200 mb-5 flex items-center shrink-0">
-                <div class="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-500/10 text-rose-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-shield-halved text-sm"></i></div> 
-                附加安全事件订阅
-            </h3>
-            <div class="flex-1 flex flex-col justify-center space-y-4">
-                <label class="flex items-center justify-between p-3.5 border border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-[#2C2C2E] rounded-xl cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-all shadow-sm group">
-                    <div>
-                        <div class="text-[13px] font-bold text-gray-800 dark:text-gray-100 flex items-center gap-1.5">
-                            <i class="fa-solid fa-right-to-bracket text-gray-400 group-hover:text-rose-500 transition-colors"></i> 用户登录追踪
-                            <span class="setting-tip">
-                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
-                                <span class="setting-tooltip">开启后，用户登录时通过机器人推送登录状态、IP 归属地等信息</span>
-                            </span>
-                        </div>
-                        <div class="text-[10px] text-gray-500 mt-1">播报账号登录状态及 IP 归属地</div>
-                    </div>
-                    <div class="relative shrink-0 ml-3">
-                        <input type="checkbox" id="notify_user_login" class="sr-only peer">
-                        <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-rose-500"></div>
-                    </div>
-                </label>
-
-                <label class="flex items-center justify-between p-3.5 border border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-[#2C2C2E] rounded-xl cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-all shadow-sm group">
-                    <div>
-                        <div class="text-[13px] font-bold text-gray-800 dark:text-gray-100 flex items-center gap-1.5">
-                            <i class="fa-solid fa-trash-can text-gray-400 group-hover:text-rose-500 transition-colors"></i> 资源物理删除
-                            <span class="setting-tip">
-                                <i class="fa-solid fa-circle-question setting-tip-icon text-[12px]"></i>
-                                <span class="setting-tooltip">开启后，当媒体库中文件被删除时，通过机器人推送告警通知</span>
-                            </span>
-                        </div>
-                        <div class="text-[10px] text-gray-500 mt-1">当库内文件被删除时立即告警</div>
-                    </div>
-                    <div class="relative shrink-0 ml-3">
-                        <input type="checkbox" id="notify_item_deleted" class="sr-only peer">
-                        <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-rose-500"></div>
-                    </div>
-                </label>
             </div>
         </div>
 
@@ -1260,7 +1192,114 @@
     </div>
 </div>
 
-<script src="/static/js/settings-transfer-v41.js?v={{ asset_version }}"></script>
+<!-- 下载器配置弹窗 -->
+<div id="downloader-client-modal" data-app-modal role="dialog" aria-modal="true" aria-labelledby="downloader-modal-title" class="fixed inset-0 z-[200] hidden items-center justify-center bg-black/60 backdrop-blur-sm px-4 overflow-y-auto">
+    <div data-app-modal-surface class="bg-white dark:bg-[#1C1C1E] rounded-[28px] shadow-2xl w-full max-w-lg my-8 overflow-hidden border border-transparent dark:border-white/5 transform transition-all flex flex-col max-h-[90vh]">
+        <div class="p-6 md:p-6 pb-4 flex items-center justify-between border-b border-gray-100 dark:border-white/5 shrink-0">
+            <div class="flex items-center gap-3.5">
+                <div class="w-11 h-11 bg-sky-50 dark:bg-sky-500/10 rounded-2xl flex items-center justify-center text-sky-500 border border-sky-100 dark:border-white/10 shadow-sm">
+                    <i class="fa-solid fa-cloud-arrow-down text-lg"></i>
+                </div>
+                <div>
+                    <h3 id="downloader-modal-title" class="text-[17px] font-black text-gray-900 dark:text-white tracking-tight">新增下载器</h3>
+                    <p class="text-[10px] text-gray-400 uppercase font-bold tracking-widest mt-0.5">Downloader Client</p>
+                </div>
+            </div>
+            <button type="button" id="dl-client-close-btn" aria-label="关闭弹窗" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-[#2C2C2E] flex items-center justify-center text-gray-500 hover:text-red-500 transition-colors shadow-sm">
+                <i class="fa-solid fa-xmark text-sm"></i>
+            </button>
+        </div>
+
+        <form id="downloader-client-form" class="flex flex-col flex-1 min-h-0">
+            <div class="p-6 md:p-6 pt-5 space-y-4 overflow-y-auto mac-scrollbar flex-1">
+                <input type="hidden" id="dl-client-id" value="0">
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label for="dl-client-name" class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">名称</label>
+                        <input type="text" id="dl-client-name" required maxlength="64" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[13px] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all placeholder-gray-400" placeholder="例如：115 / qb4">
+                    </div>
+                    <div>
+                        <label for="dl-client-type" class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">客户端类型</label>
+                        <select id="dl-client-type" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[13px] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all">
+                            <option value="qbittorrent">qBittorrent</option>
+                            <option value="transmission">Transmission</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label for="dl-client-base-url" class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">访问地址 (Base URL)</label>
+                    <input type="url" id="dl-client-base-url" required class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all placeholder-gray-400" placeholder="http://qbittorrent:8080">
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label for="dl-client-username" class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">用户名</label>
+                        <input type="text" id="dl-client-username" autocomplete="off" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[13px] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all placeholder-gray-400" placeholder="例如：admin">
+                    </div>
+                    <div>
+                        <label for="dl-client-password" class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">密码</label>
+                        <div class="relative">
+                            <input type="password" id="dl-client-password" autocomplete="new-password" class="w-full px-4 pr-10 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[13px] font-mono text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all placeholder-gray-400" placeholder="输入登录密码（可选）">
+                            <button type="button" id="dl-client-password-toggle" aria-label="显示或隐藏密码" class="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 text-gray-400 hover:text-sky-500 transition-colors flex items-center justify-center">
+                                <i id="dl-client-password-icon" class="fa-solid fa-eye text-sm"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                <p id="dl-client-password-hint" class="hidden text-[11px] text-gray-400 pl-1">已保存加密密码；留空保留当前密码（修改访问地址后请重新输入密码）。</p>
+
+                <div>
+                    <label for="dl-client-category" class="block text-[11px] font-bold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wider pl-1">默认分类（可选）</label>
+                    <input type="text" id="dl-client-category" class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#2C2C2E] text-[13px] text-gray-800 dark:text-gray-100 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all placeholder-gray-400" placeholder="例如：mediahub">
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                    <label class="flex items-center justify-between p-3 rounded-xl border border-gray-100 dark:border-white/5 bg-gray-50/70 dark:bg-[#2C2C2E] cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors">
+                        <span class="text-[12px] font-bold text-gray-700 dark:text-gray-200">启用</span>
+                        <div class="relative shrink-0 ml-2">
+                            <input type="checkbox" id="dl-client-enabled" checked class="sr-only peer">
+                            <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+                        </div>
+                    </label>
+                    <label class="flex items-center justify-between p-3 rounded-xl border border-gray-100 dark:border-white/5 bg-gray-50/70 dark:bg-[#2C2C2E] cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors">
+                        <span class="text-[12px] font-bold text-gray-700 dark:text-gray-200">设为默认</span>
+                        <div class="relative shrink-0 ml-2">
+                            <input type="checkbox" id="dl-client-default" class="sr-only peer">
+                            <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
+                        </div>
+                    </label>
+                    <label class="flex items-center justify-between p-3 rounded-xl border border-gray-100 dark:border-white/5 bg-gray-50/70 dark:bg-[#2C2C2E] cursor-pointer hover:bg-gray-100 dark:hover:bg-[#3A3A3C] transition-colors">
+                        <span class="text-[12px] font-bold text-gray-700 dark:text-gray-200">校验 TLS</span>
+                        <div class="relative shrink-0 ml-2">
+                            <input type="checkbox" id="dl-client-verify-tls" class="sr-only peer">
+                            <div class="w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-teal-500"></div>
+                        </div>
+                    </label>
+                </div>
+            </div>
+
+            <div data-modal-actions class="px-6 md:px-6 py-4 border-t border-gray-100 dark:border-white/10 bg-gray-50/80 dark:bg-[#1C1C1E] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                <button type="button" id="dl-client-test-btn" class="min-h-10 px-4 py-2.5 rounded-xl bg-cyan-50 text-cyan-600 hover:bg-cyan-100 dark:bg-cyan-500/10 dark:text-cyan-300 dark:hover:bg-cyan-900/40 border border-cyan-100 dark:border-cyan-500/20 text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-all active:scale-95">
+                    <i class="fa-solid fa-plug"></i>
+                    <span>测试连接</span>
+                </button>
+                <div class="flex items-center gap-2.5 ml-auto">
+                    <button type="button" id="dl-client-cancel-btn" class="min-h-10 px-4 py-2.5 rounded-xl bg-gray-100 dark:bg-[#2C2C2E] text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-[#3A3A3C] border border-gray-200 dark:border-white/10 text-[12px] font-bold transition-all active:scale-95">
+                        取消
+                    </button>
+                    <button type="submit" id="dl-client-save-btn" class="min-h-10 px-5 py-2.5 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-[12px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm transition-all active:scale-95">
+                        <i class="fa-solid fa-check"></i>
+                        <span>保存</span>
+                    </button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script src="/static/js/settings-downloaders.js?v={{ asset_version }}"></script>
 <script src="/static/js/settings-extra.js?v={{ asset_version }}"></script>
 <script>
 (function () {

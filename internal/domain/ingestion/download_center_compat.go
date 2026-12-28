@@ -39,6 +39,32 @@ func validateDownloadClientURL(raw string) bool {
 	return u.Scheme == "http" || u.Scheme == "https"
 }
 
+func sameDownloadClientTarget(a, b string) bool {
+	ta := strings.TrimRight(strings.TrimSpace(a), "/")
+	tb := strings.TrimRight(strings.TrimSpace(b), "/")
+	if ta == "" || tb == "" {
+		return false
+	}
+	ua, err1 := url.Parse(ta)
+	ub, err2 := url.Parse(tb)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	userA := ""
+	if ua.User != nil {
+		userA = ua.User.String()
+	}
+	userB := ""
+	if ub.User != nil {
+		userB = ub.User.String()
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
+		strings.EqualFold(ua.Host, ub.Host) &&
+		strings.TrimRight(ua.Path, "/") == strings.TrimRight(ub.Path, "/") &&
+		ua.RawQuery == ub.RawQuery &&
+		userA == userB
+}
+
 func maskClientView(c DownloadClientConfig) map[string]any {
 	return map[string]any{
 		"id":               c.ID,
@@ -170,13 +196,39 @@ func (s *Service) handleTestClient(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "下载器 URL 不合法"})
 		return
 	}
+	ctype := strings.ToLower(strings.TrimSpace(body.ClientType))
+	if ctype == "" {
+		ctype = "qbittorrent"
+	}
+	if ctype != "qbittorrent" && ctype != "transmission" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "仅支持 qbittorrent 或 transmission"})
+		return
+	}
+	normalizedBaseURL := strings.TrimRight(baseURL, "/")
+	pw := body.Password
+	trimmedPW := strings.TrimSpace(pw)
+	if trimmedPW == "" || strings.HasPrefix(trimmedPW, "****") {
+		pw = ""
+		if body.ID > 0 {
+			if existingClients, err := s.resolveClients(r.Context(), false); err == nil {
+				for _, existing := range existingClients {
+					if existing.ID == body.ID {
+						if sameDownloadClientTarget(normalizedBaseURL, existing.BaseURL) {
+							pw = existing.Password
+						}
+						break
+					}
+				}
+			}
+		}
+	}
 	cfg := DownloadClientConfig{
 		ID:         body.ID,
 		Name:       strings.TrimSpace(body.Name),
-		ClientType: strings.ToLower(strings.TrimSpace(body.ClientType)),
-		BaseURL:    strings.TrimRight(baseURL, "/"),
+		ClientType: ctype,
+		BaseURL:    normalizedBaseURL,
 		Username:   strings.TrimSpace(body.Username),
-		Password:   body.Password,
+		Password:   pw,
 		VerifyTLS:  body.VerifyTLS,
 	}
 	if s.downloader == nil || s.forceDryRun {
@@ -192,7 +244,7 @@ func (s *Service) handleTestClient(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "error",
 			"ok":      false,
-			"message": "连接失败: " + sanitizeErrorMessage(err),
+			"message": "连接失败: " + sanitizeErrorMessage(err, cfg.Password),
 		})
 		return
 	}

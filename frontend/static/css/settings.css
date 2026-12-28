@@ -176,3 +176,18 @@
         from { opacity: 0; transform: translateY(-4px); }
         to { opacity: 1; transform: translateY(0); }
     }
+
+    /* === 下载器配置卡片锚点定位与高亮 === */
+    #downloader-clients {
+        content-visibility: visible;
+        scroll-margin-top: 5.5rem;
+    }
+    html.dl-anchor-focus .settings-card-grid > .apple-card {
+        content-visibility: visible;
+    }
+    #downloader-clients.dl-anchor-highlight {
+        box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.55), 0 12px 32px -8px rgba(14, 165, 233, 0.24);
+    }
+    html.dark #downloader-clients.dl-anchor-highlight {
+        box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.65), 0 12px 32px -8px rgba(14, 165, 233, 0.35);
+    }

@@ -19,7 +19,7 @@
         downloads: {
             title: '下载概览', subtitle: '实时传输速率、下载器状态与近期任务', kicker: 'Download overview',
             icon: 'fa-cloud-arrow-down', accent: '#0ea5e9', rgb: '14, 165, 233', periods: [],
-            links: [['/subscriptions', 'fa-rss', '订阅与 PT'], ['/settings', 'fa-sliders', '下载器配置']]
+            links: [['/subscriptions', 'fa-rss', '订阅与 PT'], ['/settings#downloader-clients', 'fa-sliders', '下载器配置']]
         },
         calendar: {
             title: '追剧日历', subtitle: '一周更新、入库状态与缺失剧集', kicker: 'Series calendar',
@@ -289,7 +289,7 @@
                 const typeLabel = String(c.type || '').toLowerCase() === 'transmission' ? 'Transmission' : 'qBittorrent';
                 return `<article class="detail-dl-client"><div class="detail-dl-client-head"><div class="min-w-0"><strong>${safe(c.name || typeLabel)}</strong><small>${safe(typeLabel)} · ${number(c.task_count)} 任务</small></div><span class="detail-pill ${statusCls}">${safe(statusLabel)}</span></div><div class="detail-dl-client-speeds font-mono"><span class="is-down"><i class="fa-solid fa-arrow-down"></i> ${safe(formatSpeedText(c.dl_speed))}</span><span class="is-up"><i class="fa-solid fa-arrow-up"></i> ${safe(formatSpeedText(c.up_speed))}</span></div>${c.error ? `<p class="detail-dl-client-err">${safe(c.error)}</p>` : ''}</article>`;
             }).join('')}</div>`
-            : empty('fa-plug', '暂未配置下载器', '前往系统设置配置 qBittorrent 或 Transmission 后即可查看实时速率');
+            : empty('fa-plug', '暂未配置下载器', '前往系统设置「下载器配置」添加 qBittorrent 或 Transmission 后即可查看实时速率');
 
         const tasksHtml = tasks.length
             ? `<div class="detail-list">${tasks.map(t => {

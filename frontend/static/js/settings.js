@@ -168,8 +168,10 @@ function applySettings(d) {
     document.getElementById('user_portal_url').value = d.user_portal_url || '';
     document.getElementById('register_redirect_to_community').checked = d.register_redirect_to_community === 'true';
 
-    document.getElementById('notify_user_login').checked = d.notify_user_login || false;
-    document.getElementById('notify_item_deleted').checked = d.notify_item_deleted || false;
+    const notifyUserLoginEl = document.getElementById('notify_user_login');
+    if (notifyUserLoginEl) notifyUserLoginEl.checked = d.notify_user_login || false;
+    const notifyItemDeletedEl = document.getElementById('notify_item_deleted');
+    if (notifyItemDeletedEl) notifyItemDeletedEl.checked = d.notify_item_deleted || false;
 
     // 天气数据源自定义下拉框
     const weatherSource = d.weather_source || 'wttr';
@@ -666,13 +668,16 @@ async function saveSettings() {
         user_portal_url: document.getElementById('user_portal_url').value,
         register_redirect_to_community: document.getElementById('register_redirect_to_community').checked ? 'true' : 'false',
         playback_data_mode: document.querySelector('input[name="playback_data_mode"]:checked')?.value || 'sqlite',
-        notify_user_login: document.getElementById('notify_user_login').checked,
-        notify_item_deleted: document.getElementById('notify_item_deleted').checked,
         weather_source: document.getElementById('weather_source').value,
         weather_qweather_key: getSensitiveValue('weather_qweather_key'),
         weather_qweather_host: document.getElementById('weather_qweather_host').value,
         weather_amap_key: getSensitiveValue('weather_amap_key')
     };
+
+    const notifyUserLoginEl = document.getElementById('notify_user_login');
+    if (notifyUserLoginEl) data.notify_user_login = notifyUserLoginEl.checked;
+    const notifyItemDeletedEl = document.getElementById('notify_item_deleted');
+    if (notifyItemDeletedEl) data.notify_item_deleted = notifyItemDeletedEl.checked;
 
     const btnBtn = document.getElementById('top-save-btn');
     const textSpan = document.getElementById('save-btn-text');
