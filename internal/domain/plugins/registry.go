@@ -1,8 +1,6 @@
 package plugins
 
-// builtinRegistry defines all built-in MediaHub plugins aligned with
-// docs/contract/routes-summary.md (legacy list; some plugins were removed).
-// re0_to_fcloudpan is permanently retired.
+// builtinRegistry defines all built-in MediaHub plugins.
 func builtinRegistry() []PluginDefinition {
 	return []PluginDefinition{
 		{
@@ -23,24 +21,6 @@ func builtinRegistry() []PluginDefinition {
 				"POST /api/plugins/cloud115/transfer",
 				"POST /api/plugins/cloud115/transfer_link",
 				"POST /api/plugins/cloud115/offline",
-			},
-		},
-		{
-			ID:          "emby_restart",
-			Name:        "Emby 自动重启",
-			Version:     "1.2.0",
-			Description: "定时重启 Emby 服务器，避免内存溢出，支持多台服务器",
-			Stage:       "Stage 2",
-			Category:    "ops",
-			Enabled:     true,
-			Retired:     false,
-			HasPanel:    true,
-			SecretKeys:  []string{"api_key"},
-			Routes: []string{
-				"GET /api/plugins/emby_restart/status",
-				"GET /api/plugins/emby_restart/config",
-				"POST /api/plugins/emby_restart/config",
-				"POST /api/plugins/emby_restart/trigger",
 			},
 		},
 		{
@@ -145,23 +125,6 @@ func builtinRegistry() []PluginDefinition {
 			},
 		},
 		{
-			ID:          "smart_collections",
-			Name:        "智能合集",
-			Version:     "2.0.0",
-			Description: "自定义合集管理，支持热播榜单、高分经典等多种类型自动维护（已移除）",
-			Stage:       "Stage 3",
-			Category:    "library",
-			Enabled:     false,
-			Retired:     true,
-			HasPanel:    false,
-			SecretKeys:  []string{"tmdb_api_key"},
-			Routes: []string{
-				"GET /api/plugins/smart_collections/list",
-				"GET /api/plugins/smart_collections/rules",
-				"POST /api/plugins/smart_collections/sync",
-			},
-		},
-		{
 			ID:          "tg_channel_monitor",
 			Name:        "TG 频道监控补缺",
 			Version:     "1.0.0",
@@ -219,17 +182,6 @@ func builtinRegistry() []PluginDefinition {
 				"POST /api/plugins/view_report/send",
 			},
 		},
-		{
-			ID:          "re0_to_fcloudpan",
-			Name:        "影巢→FCloudPan 转发（已下线）",
-			Version:     "overlay",
-			Description: "Studio/FCloudPan 私人版已停用并移除注册，永久归档禁止启用",
-			Stage:       "Stage 3 (Retired)",
-			Category:    "retired",
-			Enabled:     false,
-			Retired:     true,
-			HasPanel:    false,
-		},
 	}
 }
 
@@ -249,20 +201,6 @@ func defaultPluginConfig(pluginID string) map[string]any {
 			"relay_offline_cookie":           "",
 			"relay_offline_temp_dir":         "/临时离线中转",
 			"relay_offline_poll_timeout_sec": 90,
-		}
-	case "emby_restart":
-		return map[string]any{
-			"dry_run":          true,
-			"cron":             "0 4 * * *",
-			"auto_cron":        false,
-			"server_id":        "default",
-			"api_key":          "",
-			"restart_mode":     "disabled",
-			"restart_time":     "04:00",
-			"interval_days":    "3",
-			"restart_weekdays": "",
-			"restart_cron":     "0 4 * * *",
-			"servers":          []any{},
 		}
 	case "hhkan":
 		return map[string]any{
@@ -336,14 +274,6 @@ func defaultPluginConfig(pluginID string) map[string]any {
 			"upload_timeout_min": 40,
 			"cleanup_quark":      true,
 		}
-	case "smart_collections":
-		return map[string]any{
-			"dry_run":       true,
-			"auto_sync":     true,
-			"sync_interval": 6,
-			"cron":          "0 3 * * *",
-			"tmdb_api_key":  "",
-		}
 	case "tg_channel_monitor":
 		return map[string]any{
 			"dry_run":           false,
@@ -392,10 +322,6 @@ func defaultPluginConfig(pluginID string) map[string]any {
 			"top_content_limit": "10",
 			"exclude_types":     []any{"Audio", "MusicVideo"},
 			"exclude_libraries": []any{},
-		}
-	case "re0_to_fcloudpan":
-		return map[string]any{
-			"retired": true,
 		}
 	default:
 		return map[string]any{}

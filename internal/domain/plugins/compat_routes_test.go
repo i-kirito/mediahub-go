@@ -163,15 +163,13 @@ func TestCompatRoutes_All41Endpoints_SQLiteAndMemory(t *testing.T) {
 			assertStatusSuccess(t, "re0/rss/telegram/monitor", doJSONReq(t, r, http.MethodGet, "/api/plugins/re0-forwarder/rss/telegram/monitor", nil))
 			assertStatusSuccess(t, "re0/rss/telegram/preview", doJSONReq(t, r, http.MethodPost, "/api/plugins/re0-forwarder/rss/telegram/preview", map[string]any{"channel": "@test"}))
 
-			// ---- 6. smart_collections (1 endpoint) ----
-			createCol := doJSONReq(t, r, http.MethodPost, "/api/plugins/smart_collections/collection", map[string]any{
-				"name":        "Top SciFi",
-				"source_type": "tmdb_trending",
-				"min_rating":  8.0,
-				"enabled":     true,
-			})
-			assertStatusSuccess(t, "smart_collections create", createCol)
-			assertStatusSuccess(t, "smart_collections get one", doJSONReq(t, r, http.MethodGet, "/api/plugins/smart_collections/collection/1", nil))
+			// ---- 6. smart_collections removed -> 404 ----
+			if rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/smart_collections/collection", map[string]any{"name": "Top SciFi"}); rec.Code != http.StatusNotFound {
+				t.Fatalf("removed smart_collections create expected 404, got %d", rec.Code)
+			}
+			if rec := doJSONReq(t, r, http.MethodGet, "/api/plugins/smart_collections/collection/1", nil); rec.Code != http.StatusNotFound {
+				t.Fatalf("removed smart_collections get one expected 404, got %d", rec.Code)
+			}
 
 			// ---- 8. user_backup WebDAV (3 endpoints) ----
 			assertStatusSuccess(t, "user_backup/webdav_list", doJSONReq(t, r, http.MethodGet, "/api/plugins/user_backup/webdav_list", nil))

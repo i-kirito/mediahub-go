@@ -66,9 +66,6 @@ func (s *Service) mountCompatRoutes(r chi.Router) {
 	r.Post("/api/plugins/re0-forwarder/rss/stop", s.handleRe0RSSStop)
 	r.Post("/api/plugins/re0-forwarder/rss/telegram/preview", s.handleRe0RSSTelegramPreview)
 
-	// smart_collections (1)
-	r.Get("/api/plugins/smart_collections/collection/{id}", s.handleSmartCollectionGetOne)
-
 	// user_backup (3)
 	r.Get("/api/plugins/user_backup/webdav_list", s.handleUserBackupWebDAVList)
 	r.Post("/api/plugins/user_backup/webdav_download", s.handleUserBackupWebDAVDownload)
@@ -1323,55 +1320,6 @@ func (s *Service) handleRe0RSSTelegramPreview(w http.ResponseWriter, r *http.Req
 		"total":   0,
 		"message": "re0-forwarder 已下线归档，预览返回空列表",
 	})
-}
-
-// =========================================================================
-// 6. smart_collections single item getter (1 endpoint)
-// =========================================================================
-
-// GET /api/plugins/smart_collections/collection/{id}
-func (s *Service) handleSmartCollectionGetOne(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(strings.TrimSpace(chi.URLParam(r, "id")), 10, 64)
-	if err != nil || id <= 0 {
-		writeErrorJSON(w, http.StatusBadRequest, "invalid_argument", "invalid collection id")
-		return
-	}
-	rules, err := s.ListSmartCollections(r.Context())
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-	for _, rule := range rules {
-		if rule.ID == id {
-			detail := map[string]any{
-				"id":            rule.ID,
-				"name":          rule.Name,
-				"icon":          "fa-layer-group",
-				"icon_color":    "from-purple-500 to-pink-500",
-				"source_type":   rule.SourceType,
-				"source_config": rule.SourceConfig,
-				"min_rating":    rule.MinRating,
-				"update_mode":   rule.UpdateMode,
-				"enabled":       rule.Enabled,
-				"is_enabled":    rule.Enabled,
-				"last_sync":     rule.LastSyncAt,
-				"last_sync_at":  rule.LastSyncAt,
-				"last_count":    rule.LastCount,
-				"items":         []map[string]any{},
-				"created_at":    rule.CreatedAt,
-				"updated_at":    rule.UpdatedAt,
-			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"status":     "success",
-				"success":    true,
-				"data":       detail,
-				"collection": detail,
-				"rule":       rule,
-			})
-			return
-		}
-	}
-	writeDomainError(w, ErrNotFound)
 }
 
 // =========================================================================

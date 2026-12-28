@@ -698,7 +698,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	}
 
 	// Cross-origin CSRF attack on Stage 3 admin POST must return 403
-	csrfReq := httptest.NewRequest(http.MethodPost, "/api/plugins/emby_restart/trigger", strings.NewReader(`{}`))
+	csrfReq := httptest.NewRequest(http.MethodPost, "/api/plugins/quark115/submit", strings.NewReader(`{}`))
 	csrfReq.Host = "127.0.0.1:10317"
 	csrfReq.RemoteAddr = "127.0.0.1:41234"
 	csrfReq.Header.Set("Origin", "https://evil.attacker.invalid")
@@ -800,7 +800,7 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 
 	// ---- 3. Portal (:10308) physical isolation + user portal routes ----
 	for _, blocked := range []string{
-		"/api/plugins", "/api/plugins/emby_restart/status", "/api/audit/logs", "/api/risk/status",
+		"/api/plugins", "/api/plugins/quark115/status", "/api/audit/logs", "/api/risk/status",
 		"/api/insight/summary", "/api/db/health", "/api/db/restore",
 		"/api/users/list", "/api/invites/list",
 		"/api/manage/requests/list", "/api/manage/announcements", "/api/manage/feedback",
@@ -894,16 +894,66 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		t.Fatalf("portal unauth GET /api/stats/user_details expected 401 go, got %d (%q): %s", unauthStatsRR.Code, unauthStatsRR.Header().Get("X-MediaHub-Handler"), unauthStatsRR.Body.String())
 	}
 
-	// ---- 4. Plugins: retired re0_to_fcloudpan 403 + encrypted config at rest + DryRun ----
-	retireReq := httptest.NewRequest(http.MethodPost, "/api/plugins/re0_to_fcloudpan/enable", strings.NewReader(`{}`))
-	retireReq.Host = "127.0.0.1:10317"
-	retireReq.RemoteAddr = "127.0.0.1:41234"
-	retireReq.Header.Set("Origin", "http://127.0.0.1:10317")
-	retireReq.AddCookie(adminCookie)
-	retireRR := httptest.NewRecorder()
-	mainHandler.ServeHTTP(retireRR, retireReq)
-	if retireRR.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 enabling retired re0_to_fcloudpan, got %d (%s)", retireRR.Code, retireRR.Body.String())
+	// ---- 4. Plugins: removed plugins absent from list & return 404 + encrypted config at rest + DryRun ----
+	listPlugReq := httptest.NewRequest(http.MethodGet, "/api/plugins", nil)
+	listPlugReq.Host = "127.0.0.1:10317"
+	listPlugReq.RemoteAddr = "127.0.0.1:41234"
+	listPlugReq.AddCookie(adminCookie)
+	listPlugRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(listPlugRR, listPlugReq)
+	if listPlugRR.Code != http.StatusOK {
+		t.Fatalf("GET /api/plugins failed: %d (%s)", listPlugRR.Code, listPlugRR.Body.String())
+	}
+	for _, removedID := range []string{"emby_restart", "smart_collections", "re0_to_fcloudpan"} {
+		if strings.Contains(listPlugRR.Body.String(), `"`+removedID+`"`) {
+			t.Fatalf("GET /api/plugins must not contain removed plugin %q: %s", removedID, listPlugRR.Body.String())
+		}
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/plugins/re0_to_fcloudpan/enable"},
+		{http.MethodPost, "/api/plugins/emby_restart/enable"},
+		{http.MethodPost, "/api/plugins/smart_collections/enable"},
+		{http.MethodGet, "/api/plugin-center/panels/emby_restart"},
+		{http.MethodGet, "/api/plugin-center/panels/smart_collections"},
+		{http.MethodGet, "/api/plugin-center/panels/re0_to_fcloudpan"},
+	} {
+		rmReq := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+		rmReq.Host = "127.0.0.1:10317"
+		rmReq.RemoteAddr = "127.0.0.1:41234"
+		rmReq.Header.Set("Origin", "http://127.0.0.1:10317")
+		rmReq.AddCookie(adminCookie)
+		rmRR := httptest.NewRecorder()
+		mainHandler.ServeHTTP(rmRR, rmReq)
+		if rmRR.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 on removed plugin endpoint %s %s, got %d (%s)", tc.method, tc.path, rmRR.Code, rmRR.Body.String())
+		}
+	}
+	// Without legacy strangler proxy, removed plugin sub-routes cleanly return 404 from Go router.
+	standaloneDeps := deps
+	standaloneDeps.Strangler = nil
+	standaloneHandler := NewMainHandler(standaloneDeps)
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/plugins/emby_restart/status"},
+		{http.MethodPost, "/api/plugins/emby_restart/trigger"},
+		{http.MethodGet, "/api/plugins/smart_collections/list"},
+		{http.MethodGet, "/api/plugins/smart_collections/collection/1"},
+	} {
+		rmReq := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+		rmReq.Host = "127.0.0.1:10317"
+		rmReq.RemoteAddr = "127.0.0.1:41234"
+		rmReq.Header.Set("Origin", "http://127.0.0.1:10317")
+		rmReq.AddCookie(adminCookie)
+		rmRR := httptest.NewRecorder()
+		standaloneHandler.ServeHTTP(rmRR, rmReq)
+		if rmRR.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 on standalone Go router for %s %s, got %d (%s)", tc.method, tc.path, rmRR.Code, rmRR.Body.String())
+		}
 	}
 
 	// Save sensitive plugin config -> verify encrypted in DB and redacted in GET
@@ -935,7 +985,6 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		path string
 		body string
 	}{
-		{"/api/plugins/emby_restart/trigger", `{"mode":"manual","dry_run":false}`},
 		{"/api/plugins/quark115/submit", `{"share_url":"https://pan.quark.cn/s/abc12345","target_cid":"0","dry_run":false}`},
 		{"/api/risk/check", `{"dry_run":false}`},
 	} {

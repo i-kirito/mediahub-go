@@ -247,45 +247,6 @@
         </div>`;
     }
 
-    function renderRetiredArchiveSection(retiredList) {
-        if (!retiredList.length) return '';
-        const cards = retiredList.map(p => {
-            const safeId = escapeHtml(p.id);
-            return `
-            <div class="plugin-archive-card bg-white/80 dark:bg-[#1C1C1E]/80 rounded-2xl border border-gray-200/80 dark:border-white/5 p-4 flex flex-col gap-3">
-                <div class="flex items-start gap-3">
-                    <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-slate-400 to-slate-600 flex items-center justify-center shrink-0">
-                        <i class="fa-solid ${escapeHtml(p.icon || 'fa-box-archive')} text-white text-[15px]"></i>
-                    </div>
-                    <div class="flex-1 min-w-0">
-                        <div class="flex items-center gap-2 flex-wrap">
-                            <h4 class="text-[14px] font-bold text-gray-700 dark:text-gray-200 truncate">${escapeHtml(p.name)}</h4>
-                            <span class="text-[9px] font-bold px-2 py-0.5 rounded-full bg-gray-100 dark:bg-white/10 text-gray-500 dark:text-gray-400 shrink-0">已下线 · 已归档</span>
-                        </div>
-                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-1 leading-relaxed">${escapeHtml(p.description || '该插件已永久下线归档，历史数据保留只读。')}</p>
-                    </div>
-                </div>
-                <div class="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-white/5 text-[11px] text-gray-400">
-                    <span data-retired-id="${safeId}"><i class="fa-solid fa-lock mr-1"></i>禁止启用 · 仅保留历史归档</span>
-                    <label class="relative inline-flex items-center cursor-not-allowed opacity-50" title="已下线插件不可启用">
-                        <input type="checkbox" class="sr-only peer" disabled>
-                        <div class="w-10 h-5 bg-gray-200 rounded-full dark:bg-gray-700 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4"></div>
-                    </label>
-                </div>
-            </div>`;
-        }).join('');
-        return `
-        <div class="col-span-full mt-2">
-            <details class="rounded-2xl border border-gray-200/80 dark:border-white/5 bg-gray-50/70 dark:bg-black/20 p-4">
-                <summary class="cursor-pointer select-none flex items-center justify-between gap-2 text-[12px] font-bold text-gray-500 dark:text-gray-400">
-                    <span><i class="fa-solid fa-box-archive mr-2 text-gray-400"></i>已下线 / 已归档插件（${retiredList.length}）</span>
-                    <span class="text-[10px] font-normal text-gray-400">点击展开查看归档说明，历史数据不删库</span>
-                </summary>
-                <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 mt-4">${cards}</div>
-            </details>
-        </div>`;
-    }
-
     async function loadPlugins() {
         const grid = document.getElementById('plugins-grid');
         try {
@@ -301,8 +262,7 @@
                 return;
             }
             const activeList = res.data.filter(item => !item.retired);
-            const retiredList = res.data.filter(item => Boolean(item.retired));
-            grid.innerHTML = activeList.map(renderActivePluginCard).join('') + renderRetiredArchiveSection(retiredList);
+            grid.innerHTML = activeList.map(renderActivePluginCard).join('');
             _cachedPlugins = res.data;
 
             grid.querySelectorAll('[data-plugin-panel]').forEach(button => {

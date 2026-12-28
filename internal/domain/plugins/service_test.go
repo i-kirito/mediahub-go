@@ -231,10 +231,12 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	ctx := context.Background()
 	fixedNow := time.Date(2026, 12, 15, 5, 30, 0, 123456789, time.UTC)
 
-	// Simulate a legacy plugin_state table missing retired/updated_at before EnsureSchema runs.
+	// Simulate a legacy plugin_state table containing rows for removed plugins before EnsureSchema runs.
 	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS plugin_state (plugin_id TEXT PRIMARY KEY, enabled INTEGER DEFAULT 0, config TEXT DEFAULT '{}');
 		INSERT OR IGNORE INTO plugin_state (plugin_id, enabled, config) VALUES ('re0_to_fcloudpan', 1, '{}');
+		INSERT OR IGNORE INTO plugin_state (plugin_id, enabled, config) VALUES ('emby_restart', 1, '{}');
+		INSERT OR IGNORE INTO plugin_state (plugin_id, enabled, config) VALUES ('smart_collections', 1, '{}');
 	`); err != nil {
 		t.Fatalf("seed legacy plugin_state: %v", err)
 	}
@@ -263,41 +265,65 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if listResp.Total != 12 || len(listResp.Plugins) != 12 {
-		t.Fatalf("expected 12 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
+	if listResp.Total != 9 || len(listResp.Plugins) != 9 {
+		t.Fatalf("expected 9 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
 	}
 
+	removedSet := map[string]bool{
+		"emby_restart":      true,
+		"smart_collections": true,
+		"re0_to_fcloudpan":  true,
+	}
 	enabledCount := 0
-	var retiredPlugin *PluginDefinition
 	for i := range listResp.Plugins {
 		p := &listResp.Plugins[i]
+		if removedSet[p.ID] {
+			t.Fatalf("removed plugin %q must not appear in GET /api/plugins", p.ID)
+		}
+		if p.Retired {
+			t.Fatalf("unexpected retired plugin in builtin registry: %+v", p)
+		}
 		if p.Enabled {
 			enabledCount++
-		}
-		if p.ID == "re0_to_fcloudpan" {
-			retiredPlugin = p
 		}
 		if !sqliteTSPattern.MatchString(p.UpdatedAt) {
 			t.Fatalf("plugin %s updated_at %q does not match fixed-width SQLiteTimeLayout", p.ID, p.UpdatedAt)
 		}
 	}
-	if enabledCount != 8 {
-		t.Fatalf("expected 8 enabled plugins, got %d", enabledCount)
-	}
-	if retiredPlugin == nil || !retiredPlugin.Retired || retiredPlugin.Enabled {
-		t.Fatalf("expected re0_to_fcloudpan retired=true enabled=false, got %#v", retiredPlugin)
+	if enabledCount != 7 {
+		t.Fatalf("expected 7 enabled plugins, got %d", enabledCount)
 	}
 
-	// Attempt to enable retired plugin MUST fail with 403 plugin_retired.
-	enRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/re0_to_fcloudpan/enable", nil)
-	if enRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 enabling re0_to_fcloudpan, got %d body=%s", enRec.Code, enRec.Body.String())
+	// Removed plugins must return 404 on generic lifecycle/config/panel endpoints.
+	for pid := range removedSet {
+		if r := doJSONReq(t, router, http.MethodGet, "/api/plugins/"+pid, nil); r.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 getting removed plugin %s, got %d body=%s", pid, r.Code, r.Body.String())
+		}
+		if r := doJSONReq(t, router, http.MethodPost, "/api/plugins/"+pid+"/enable", nil); r.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 enabling removed plugin %s, got %d body=%s", pid, r.Code, r.Body.String())
+		}
+		if r := doJSONReq(t, router, http.MethodPost, "/api/plugins/"+pid+"/toggle", map[string]any{"enabled": true}); r.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 toggling removed plugin %s, got %d body=%s", pid, r.Code, r.Body.String())
+		}
+		if r := doJSONReq(t, router, http.MethodGet, "/api/plugin-center/panels/"+pid, nil); r.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 fetching removed panel %s, got %d body=%s", pid, r.Code, r.Body.String())
+		}
 	}
-	// Toggle to enable MUST also be blocked.
-	togRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/re0_to_fcloudpan/toggle", map[string]any{"enabled": true})
-	if togRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 toggling re0_to_fcloudpan, got %d body=%s", togRec.Code, togRec.Body.String())
+
+	// Generic Retired guard: a synthetic retired registry entry must still reject enable/toggle/config writes with 403.
+	svc.registryMap["synthetic_retired"] = PluginDefinition{
+		ID:      "synthetic_retired",
+		Name:    "Synthetic Retired",
+		Retired: true,
+		Enabled: false,
 	}
+	if enRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/synthetic_retired/enable", nil); enRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 enabling synthetic retired plugin, got %d body=%s", enRec.Code, enRec.Body.String())
+	}
+	if togRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/synthetic_retired/toggle", map[string]any{"enabled": true}); togRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 toggling synthetic retired plugin, got %d body=%s", togRec.Code, togRec.Body.String())
+	}
+	delete(svc.registryMap, "synthetic_retired")
 
 	// Non-retired plugin enable persists across service restarts.
 	if r := doJSONReq(t, router, http.MethodPost, "/api/plugins/notify_template/enable", nil); r.Code != http.StatusOK {
@@ -538,11 +564,10 @@ func TestUserBackup_PathTraversal_SymlinkEscape_AndConfirmDryRunGates(t *testing
 	}
 }
 
-func TestEmbyRestart_Quark115_TGMonitor_DryRunZeroExternalCalls_AndLiveFlow(t *testing.T) {
+func TestQuark115_TGMonitor_DryRunZeroExternalCalls_AndLiveFlow(t *testing.T) {
 	mgr := openTestDB(t)
 	ctx := context.Background()
 
-	emby := &fakeEmbyRestarter{}
 	c115 := &fakeCloud115{}
 	qk := &fakeQuark{}
 	cms := &fakeCMS{}
@@ -563,13 +588,13 @@ func TestEmbyRestart_Quark115_TGMonitor_DryRunZeroExternalCalls_AndLiveFlow(t *t
 		SleepFunc:            func(context.Context, time.Duration) error { return nil },
 	})
 
-	// 1. Forced DryRun service: ZERO external restarts, ZERO 115 transfers, ZERO CMS rebuilds.
+	// 1. Forced DryRun service: ZERO 115 transfers, ZERO CMS rebuilds.
 	drySvc := NewService(
 		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
 		WithSecretKey([]byte("test-key-32-bytes-long-enough-123")),
 		WithDryRun(true),
 		WithThrottle(bt),
-		WithEmbyRestarter(emby),
+		WithEmbyRestarter(&fakeEmbyRestarter{}),
 		WithCloud115Client(c115),
 		WithQuarkClient(qk),
 		WithCMSClient(cms),
@@ -578,13 +603,13 @@ func TestEmbyRestart_Quark115_TGMonitor_DryRunZeroExternalCalls_AndLiveFlow(t *t
 	)
 	dryRouter := drySvc.Routes()
 
-	// emby_restart under DryRun (even with dry_run: false in payload) MUST be blocked!
+	// Removed emby_restart endpoints MUST cleanly return 404.
 	erRec := doJSONReq(t, dryRouter, http.MethodPost, "/api/plugins/emby_restart/trigger", map[string]any{
 		"server_id": "prod-emby",
 		"dry_run":   false,
 	})
-	if erRec.Code != http.StatusOK || emby.restartCalls.Load() != 0 || !strings.Contains(erRec.Body.String(), `"blocked_by_dry_run":true`) {
-		t.Fatalf("expected emby_restart blocked under DryRun, got %d calls=%d body=%s", erRec.Code, emby.restartCalls.Load(), erRec.Body.String())
+	if erRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed emby_restart/trigger, got %d body=%s", erRec.Code, erRec.Body.String())
 	}
 
 	// quark115 submit under DryRun (even with dry_run: false) MUST create dry_run_preview job with zero transfers/CMS calls!
@@ -639,7 +664,7 @@ func TestEmbyRestart_Quark115_TGMonitor_DryRunZeroExternalCalls_AndLiveFlow(t *t
 		WithSecretKey([]byte("test-key-32-bytes-long-enough-123")),
 		WithDryRun(false),
 		WithThrottle(bt),
-		WithEmbyRestarter(emby),
+		WithEmbyRestarter(&fakeEmbyRestarter{}),
 		WithCloud115Client(c115),
 		WithQuarkClient(qk),
 		WithCMSClient(cms),
@@ -647,14 +672,6 @@ func TestEmbyRestart_Quark115_TGMonitor_DryRunZeroExternalCalls_AndLiveFlow(t *t
 		WithGapMatcher(fakeGapMatcher{}),
 	)
 	liveRouter := liveSvc.Routes()
-
-	erLive := doJSONReq(t, liveRouter, http.MethodPost, "/api/plugins/emby_restart/trigger", map[string]any{
-		"server_id": "prod-emby",
-		"dry_run":   false,
-	})
-	if erLive.Code != http.StatusOK || emby.restartCalls.Load() != 1 || emby.lastServerID != "prod-emby" {
-		t.Fatalf("expected live emby restart, got %d calls=%d body=%s", erLive.Code, emby.restartCalls.Load(), erLive.Body.String())
-	}
 
 	qkLive := doJSONReq(t, liveRouter, http.MethodPost, "/api/plugins/quark115/submit", map[string]any{
 		"share_url":  "https://pan.quark.cn/s/abc123",
@@ -667,19 +684,18 @@ func TestEmbyRestart_Quark115_TGMonitor_DryRunZeroExternalCalls_AndLiveFlow(t *t
 	}
 }
 
-func TestOtherPlugins_HDHive_NotifyTemplate_SmartCollections_ViewReport(t *testing.T) {
+func TestOtherPlugins_HDHive_NotifyTemplate_ViewReport(t *testing.T) {
 	mgr := openTestDB(t)
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 
 	hd := &fakeHDHive{}
 	notifier := &fakeNotifier{}
-	syncer := &fakeCollectionSyncer{}
 	svc := NewService(
 		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
 		WithClock(func() time.Time { return now }),
 		WithHDHiveClient(hd),
 		WithNotifier(notifier),
-		WithCollectionSyncer(syncer),
+		WithCollectionSyncer(&fakeCollectionSyncer{}),
 	)
 	router := svc.Routes()
 
@@ -720,40 +736,33 @@ func TestOtherPlugins_HDHive_NotifyTemplate_SmartCollections_ViewReport(t *testi
 		t.Fatalf("notify_template failed to escape HTML: %d %s", tplRec.Code, tplRec.Body.String())
 	}
 
-	// smart_collections is permanently retired: rule sync must be rejected as disabled.
-	ruleRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/smart_collections/rules", map[string]any{
-		"name":       "Top Rated Sci-Fi",
-		"min_rating": 8.0,
-		"enabled":    true,
-	})
-	if ruleRec.Code != http.StatusOK {
-		t.Fatalf("create smart_collection rule failed: %d %s", ruleRec.Code, ruleRec.Body.String())
-	}
-	syncRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/smart_collections/sync", map[string]any{})
-	if syncRec.Code != http.StatusConflict || syncer.syncCalls.Load() != 0 {
-		t.Fatalf("retired smart_collections sync should be blocked (409): %d calls=%d body=%s", syncRec.Code, syncer.syncCalls.Load(), syncRec.Body.String())
+	// Removed smart_collections and emby_restart endpoints must return 404.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/plugins/smart_collections/rules"},
+		{http.MethodPost, "/api/plugins/smart_collections/sync"},
+		{http.MethodGet, "/api/plugins/smart_collections/list"},
+		{http.MethodGet, "/api/plugins/emby_restart/status"},
+		{http.MethodGet, "/api/plugins/emby_restart/cron_explain?cron=0+4+*+*+*"},
+	} {
+		rec := doJSONReq(t, router, tc.method, tc.path, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("removed %s %s expected 404, got %d body=%s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
 	}
 
 	// Verify router mounts cleanly under chi with CSRF/admin wrapper pattern.
 	parent := chi.NewRouter()
 	svc.MountRoutes(parent)
 
-	// Verify cron_explain valid and invalid expressions.
-	cronOK := doJSONReq(t, router, http.MethodGet, "/api/plugins/emby_restart/cron_explain?cron=0+4+*+*+*", nil)
-	if cronOK.Code != http.StatusOK || !strings.Contains(cronOK.Body.String(), `"valid":true`) {
-		t.Fatalf("cron_explain valid failed: %d %s", cronOK.Code, cronOK.Body.String())
+	// Verify plugin logs query and clear on an active plugin.
+	logsRec := doJSONReq(t, router, http.MethodGet, "/api/plugins/view_report/logs", nil)
+	if logsRec.Code != http.StatusOK || !strings.Contains(logsRec.Body.String(), "weekly") {
+		t.Fatalf("expected view_report plugin logs, got %d %s", logsRec.Code, logsRec.Body.String())
 	}
-	cronBad := doJSONReq(t, router, http.MethodGet, "/api/plugins/emby_restart/cron_explain?cron=bad", nil)
-	if cronBad.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid cron, got %d", cronBad.Code)
-	}
-
-	// Verify plugin logs query and clear.
-	logsRec := doJSONReq(t, router, http.MethodGet, "/api/plugins/smart_collections/logs", nil)
-	if logsRec.Code != http.StatusOK || !strings.Contains(logsRec.Body.String(), "saved rule") {
-		t.Fatalf("expected plugin logs, got %d %s", logsRec.Code, logsRec.Body.String())
-	}
-	clrRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/smart_collections/logs/clear", nil)
+	clrRec := doJSONReq(t, router, http.MethodPost, "/api/plugins/view_report/logs/clear", nil)
 	if clrRec.Code != http.StatusOK {
 		t.Fatalf("clear logs failed: %d %s", clrRec.Code, clrRec.Body.String())
 	}

@@ -62,9 +62,10 @@ func WithBackupDir(dir string) Option {
 	}
 }
 
-// WithEmbyRestarter injects the Emby server restart client.
-func WithEmbyRestarter(c EmbyRestarter) Option {
-	return func(s *Service) { s.embyRestarter = c }
+// WithEmbyRestarter is a backward-compatible no-op stub kept so callers wiring
+// EmbyRestarter continue to compile cleanly after emby_restart removal.
+func WithEmbyRestarter(_ EmbyRestarter) Option {
+	return func(*Service) {}
 }
 
 // WithCloud115Client injects the 115 Cloud Drive client.
@@ -87,13 +88,9 @@ func WithQuarkCookieObserver(fn func(cookie string)) Option {
 	return func(s *Service) { s.quarkCookieObserver = fn }
 }
 
-// WithEmbyRestartHTTPClient injects an optional HTTP client used for custom emby_restart server calls.
-func WithEmbyRestartHTTPClient(c *http.Client) Option {
-	return func(s *Service) {
-		if c != nil {
-			s.embyRestartHTTPClient = c
-		}
-	}
+// WithEmbyRestartHTTPClient is a backward-compatible no-op stub kept after emby_restart removal.
+func WithEmbyRestartHTTPClient(_ *http.Client) Option {
+	return func(*Service) {}
 }
 
 // WithCMSClient injects the CMS .strm rebuild callback client.
@@ -133,9 +130,9 @@ func WithUserDirectory(d UserDirectory) Option {
 	return func(s *Service) { s.users = d }
 }
 
-// WithCollectionSyncer injects the smart collection syncer.
-func WithCollectionSyncer(c CollectionSyncer) Option {
-	return func(s *Service) { s.collections = c }
+// WithCollectionSyncer is a backward-compatible no-op stub kept after smart_collections removal.
+func WithCollectionSyncer(_ CollectionSyncer) Option {
+	return func(*Service) {}
 }
 
 // WithReportProvider injects the viewing report analytics provider.
@@ -190,8 +187,6 @@ type Service struct {
 	nowFn    func() time.Time
 	logger   *logx.Logger
 
-	embyRestarter          EmbyRestarter
-	embyRestartHTTPClient  *http.Client
 	cloud115               Cloud115Client
 	quark                  QuarkClient
 	cloud115CookieObserver func(cookie string)
@@ -213,7 +208,6 @@ type Service struct {
 	hdhiveOAuthHTTPClient  *http.Client
 	notifier               Notifier
 	users                  UserDirectory
-	collections            CollectionSyncer
 	reports                ReportProvider
 	libraryLister          func(ctx context.Context) ([]map[string]any, error)
 	serverTypeProvider     func(ctx context.Context) string
@@ -246,10 +240,9 @@ type Service struct {
 // NewService constructs a plugins Service. Zero-argument NewService() works in memory with safe DryRun defaults.
 func NewService(opts ...Option) *Service {
 	s := &Service{
-		nowFn:                 func() time.Time { return time.Now().UTC() },
-		registryMap:           make(map[string]PluginDefinition),
-		hhkanNative:           hhkan.NewNative(30 * time.Second),
-		embyRestartHTTPClient: &http.Client{Timeout: 10 * time.Second},
+		nowFn:       func() time.Time { return time.Now().UTC() },
+		registryMap: make(map[string]PluginDefinition),
+		hhkanNative: hhkan.NewNative(30 * time.Second),
 	}
 	s.aiying.lifetime, s.aiying.stop = context.WithCancel(context.Background())
 	s.aiying.engine = aiying.NewEngine(s.aiying.connections.Open)

@@ -49,11 +49,22 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode plugins: %v", err)
 	}
-	if list.Status != "success" || len(list.Data) != 12 || len(list.Plugins) != 12 || list.Total != 12 {
+	if list.Status != "success" || len(list.Data) != 9 || len(list.Plugins) != 9 || list.Total != 9 {
 		t.Fatalf("unexpected plugin list envelope: status=%s data=%d plugins=%d total=%d", list.Status, len(list.Data), len(list.Plugins), list.Total)
+	}
+	removedIDs := map[string]bool{
+		"emby_restart":      true,
+		"smart_collections": true,
+		"re0_to_fcloudpan":  true,
 	}
 	var quark *PluginDefinition
 	for i := range list.Data {
+		if removedIDs[list.Data[i].ID] {
+			t.Fatalf("removed plugin %q must not appear in GET /api/plugins", list.Data[i].ID)
+		}
+		if list.Data[i].Retired {
+			t.Fatalf("plugin %q unexpectedly marked retired", list.Data[i].ID)
+		}
 		if list.Data[i].ID == "quark115" {
 			quark = &list.Data[i]
 		}
@@ -119,6 +130,30 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown panel route = %d, want 404", rec.Code)
 	}
+	// Removed plugins and their panels/endpoints must cleanly return 404.
+	for _, removedPanel := range []string{"emby_restart", "smart_collections", "re0_to_fcloudpan"} {
+		rec = doJSONReq(t, router, http.MethodGet, "/api/plugin-center/panels/"+removedPanel, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("removed panel %q = %d, want 404", removedPanel, rec.Code)
+		}
+	}
+	for _, removedEp := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/plugins/emby_restart/status"},
+		{http.MethodGet, "/api/plugins/emby_restart/config"},
+		{http.MethodPost, "/api/plugins/emby_restart/trigger"},
+		{http.MethodGet, "/api/plugins/smart_collections/list"},
+		{http.MethodGet, "/api/plugins/smart_collections/collection/1"},
+		{http.MethodPost, "/api/plugins/smart_collections/sync"},
+		{http.MethodPost, "/api/plugins/re0_to_fcloudpan/enable"},
+	} {
+		rec = doJSONReq(t, router, removedEp.method, removedEp.path, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("removed endpoint %s %s = %d, want 404 (body=%s)", removedEp.method, removedEp.path, rec.Code, rec.Body.String())
+		}
+	}
 }
 
 func TestPluginCenterIconColorsExistInCompiledTailwind(t *testing.T) {
@@ -128,9 +163,6 @@ func TestPluginCenterIconColorsExistInCompiledTailwind(t *testing.T) {
 	}
 	css := string(cssBytes)
 	for id, meta := range pluginCenterCatalog {
-		if id == "re0_to_fcloudpan" {
-			continue
-		}
 		for _, cls := range strings.Fields(meta.iconColor) {
 			if !strings.Contains(css, "."+cls+"{") {
 				t.Errorf("plugin %q iconColor class %q is missing from frontend/static/css/tailwind.min.css", id, cls)

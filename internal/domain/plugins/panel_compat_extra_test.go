@@ -20,7 +20,7 @@ func TestAuthenticPluginConfigSchemasAndHideConfig(t *testing.T) {
 	}
 	r := svc.Routes()
 
-	// Verify hide_config for emby_restart, hdhive, user_backup.
+	// Verify hide_config for aiying, hdhive, user_backup.
 	listRec := doJSONReq(t, r, http.MethodGet, "/api/plugins", nil)
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/plugins status=%d", listRec.Code)
@@ -33,10 +33,9 @@ func TestAuthenticPluginConfigSchemasAndHideConfig(t *testing.T) {
 		t.Fatalf("decode plugins: %v", err)
 	}
 	hideExpected := map[string]bool{
-		"emby_restart": true,
-		"aiying":       true,
-		"hdhive":       true,
-		"user_backup":  true,
+		"aiying":      true,
+		"hdhive":      true,
+		"user_backup": true,
 	}
 	for _, p := range listResp.Data {
 		if wantHide, ok := hideExpected[p.ID]; ok {
@@ -48,14 +47,12 @@ func TestAuthenticPluginConfigSchemasAndHideConfig(t *testing.T) {
 		}
 	}
 
-	// Verify exact authentic legacy schema field keys for all 11 plugins.
+	// Verify exact authentic schema field keys for active built-in plugins.
 	expectedKeys := map[string][]string{
 		"cloud115":           {"cookie", "folders", "offline_folders", "auto_offline", "notify_enabled", "dry_run", "relay_offline_enabled", "relay_offline_cookie", "relay_offline_temp_dir", "relay_offline_poll_timeout_sec"},
-		"emby_restart":       {},
 		"hdhive":             {},
 		"notify_template":    {"style", "playback_start", "playback_stop", "library_new_episode", "library_new_item", "transfer_complete", "notify_enabled"},
 		"quark115":           {"quark_cookie", "cloud_root", "staging_dir", "segment_mb", "parallel", "upload_timeout_min", "cleanup_quark"},
-		"smart_collections":  {"sync_interval", "auto_sync"},
 		"tg_channel_monitor": {"channels", "interval_minutes", "proxy", "enable_115", "enable_quark", "prefer_115", "auto_new_enabled", "enable_wash", "auto_ingest", "initial_limit"},
 		"user_backup":        {},
 		"view_report":        {"top_users_limit", "top_content_limit", "exclude_types", "exclude_libraries"},
@@ -260,26 +257,24 @@ func TestPanelResponseShapes_All11Panels(t *testing.T) {
 
 	r := svc.Routes()
 
-	// 2. emby_restart: success:true + data.last_restart + history data[].time + cron_explain?expr=
-	rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/restart_single", map[string]any{"index": "0"})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"success":true`) {
-		t.Fatalf("emby_restart/restart_single failed: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = doJSONReq(t, r, http.MethodGet, "/api/plugins/emby_restart/status", nil)
-	if !strings.Contains(rec.Body.String(), `"success":true`) || !strings.Contains(rec.Body.String(), `"last_restart"`) {
-		t.Fatalf("emby_restart/status missing success/last_restart: %s", rec.Body.String())
-	}
-	rec = doJSONReq(t, r, http.MethodGet, "/api/plugins/emby_restart/history", nil)
-	if !strings.Contains(rec.Body.String(), `"success":true`) || !strings.Contains(rec.Body.String(), `"time":`) {
-		t.Fatalf("emby_restart/history missing success/time: %s", rec.Body.String())
-	}
-	rec = doJSONReq(t, r, http.MethodGet, "/api/plugins/emby_restart/cron_explain?expr=0+4+*+*+*", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"success":true`) || !strings.Contains(rec.Body.String(), `"description":`) {
-		t.Fatalf("emby_restart/cron_explain?expr failed: %d %s", rec.Code, rec.Body.String())
+	// 2. Removed emby_restart endpoints must return 404.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/plugins/emby_restart/restart_single"},
+		{http.MethodGet, "/api/plugins/emby_restart/status"},
+		{http.MethodGet, "/api/plugins/emby_restart/history"},
+		{http.MethodGet, "/api/plugins/emby_restart/cron_explain?expr=0+4+*+*+*"},
+	} {
+		rec := doJSONReq(t, r, tc.method, tc.path, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("removed %s %s expected 404, got %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
 	}
 
 	// 3. hdhive: dashboard data.settings + numeric account_id checkin
-	rec = doJSONReq(t, r, http.MethodGet, "/api/plugins/hdhive/dashboard", nil)
+	rec := doJSONReq(t, r, http.MethodGet, "/api/plugins/hdhive/dashboard", nil)
 	if !strings.Contains(rec.Body.String(), `"settings":{`) || !strings.Contains(rec.Body.String(), `"refreshing":[]`) {
 		t.Fatalf("hdhive/dashboard missing settings/refreshing: %s", rec.Body.String())
 	}
@@ -375,23 +370,19 @@ func TestPanelResponseShapes_All11Panels(t *testing.T) {
 		t.Fatalf("GET quark115/jobs missing items: %d %s", jobsList.Code, jobsList.Body.String())
 	}
 
-	// 7. smart_collections: is_enabled create + collections data + logs status/action
-	scRec := doJSONReq(t, r, http.MethodPost, "/api/plugins/smart_collections/collection", map[string]any{
-		"name":        "High Rated",
-		"source_type": "tmdb_movie_top_rated",
-		"min_rating":  8.0,
-		"is_enabled":  true,
-	})
-	if scRec.Code != http.StatusOK || !strings.Contains(scRec.Body.String(), `"is_enabled":true`) {
-		t.Fatalf("POST smart_collections/collection failed: %d %s", scRec.Code, scRec.Body.String())
-	}
-	scList := doJSONReq(t, r, http.MethodGet, "/api/plugins/smart_collections/collections", nil)
-	if !strings.Contains(scList.Body.String(), `"data":[`) || !strings.Contains(scList.Body.String(), `"item_count":0`) {
-		t.Fatalf("GET smart_collections/collections missing data/item_count: %s", scList.Body.String())
-	}
-	scLogs := doJSONReq(t, r, http.MethodGet, "/api/plugins/smart_collections/logs?limit=10", nil)
-	if scLogs.Code != http.StatusOK || !strings.Contains(scLogs.Body.String(), `"action":`) {
-		t.Fatalf("GET smart_collections/logs unexpected: %d %s", scLogs.Code, scLogs.Body.String())
+	// 7. Removed smart_collections endpoints must return 404.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/plugins/smart_collections/collection"},
+		{http.MethodGet, "/api/plugins/smart_collections/collections"},
+		{http.MethodGet, "/api/plugins/smart_collections/logs?limit=10"},
+	} {
+		scRec := doJSONReq(t, r, tc.method, tc.path, nil)
+		if scRec.Code != http.StatusNotFound {
+			t.Fatalf("removed %s %s expected 404, got %d %s", tc.method, tc.path, scRec.Code, scRec.Body.String())
+		}
 	}
 
 	// 8. tg_channel_monitor: status settings/summary, channels items, records items, logs items

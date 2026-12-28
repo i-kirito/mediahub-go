@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -82,69 +80,6 @@ func TestCloud115ConnectivityProbeAndClearSecret(t *testing.T) {
 	_ = json.Unmarshal(statusRec2.Body.Bytes(), &st2)
 	if st2["has_cookie"] != true || st2["relay_offline_configured"] != false || st2["relay_offline_active"] != false {
 		t.Fatalf("expected relay cleared and primary preserved, got %+v", st2)
-	}
-}
-
-func TestEmbyRestartFBZServerTypeAndServerSliceSecrets(t *testing.T) {
-	mgr := openTestDB(t)
-	emby := &fakeEmbyRestarter{}
-	svc := NewService(
-		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
-		WithSecretKey([]byte("audit-test-secret-key-32bytes!!!")),
-		WithDryRun(false),
-		WithEmbyRestarter(emby),
-		WithServerTypeProvider(func(context.Context) string { return "fbz" }),
-	)
-	if err := svc.EnsureSchema(context.Background()); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
-	}
-	r := svc.Routes()
-
-	stRec := doJSONReq(t, r, http.MethodGet, "/api/plugins/emby_restart/status", nil)
-	if stRec.Code != http.StatusOK {
-		t.Fatalf("GET emby_restart/status = %d body=%s", stRec.Code, stRec.Body.String())
-	}
-	var st map[string]any
-	_ = json.Unmarshal(stRec.Body.Bytes(), &st)
-	if st["server_type"] != "fbz" || st["server_supported"] != false {
-		t.Fatalf("expected fbz server_type & unsupported flag, got %+v", st)
-	}
-
-	// Live restart on default FBZ server must be rejected cleanly.
-	trigRec := doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/trigger", map[string]any{"dry_run": false})
-	if trigRec.Code != http.StatusBadRequest || emby.restartCalls.Load() != 0 {
-		t.Fatalf("expected FBZ live default restart rejected (400), got %d calls=%d body=%s", trigRec.Code, emby.restartCalls.Load(), trigRec.Body.String())
-	}
-
-	// Slice-of-maps server api_key encryption, redaction, and preserve-on-edit.
-	saveRec := doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/config", map[string]any{
-		"servers": []any{
-			map[string]any{"name": "Main", "host": "http://emby.local:8096", "api_key": "synthetic-server-api-key-123"},
-		},
-	})
-	if saveRec.Code != http.StatusOK {
-		t.Fatalf("save servers = %d body=%s", saveRec.Code, saveRec.Body.String())
-	}
-	if strings.Contains(saveRec.Body.String(), "synthetic-server-api-key-123") {
-		t.Fatalf("server api_key leaked in config response: %s", saveRec.Body.String())
-	}
-	// Editing server name without sending api_key must preserve existing encrypted api_key.
-	editRec := doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/config", map[string]any{
-		"servers": []any{
-			map[string]any{"name": "Main-Renamed", "host": "http://emby.local:8096"},
-		},
-	})
-	if editRec.Code != http.StatusOK {
-		t.Fatalf("edit server without api_key = %d body=%s", editRec.Code, editRec.Body.String())
-	}
-	var editResp struct {
-		Config struct {
-			Servers []map[string]any `json:"servers"`
-		} `json:"config"`
-	}
-	_ = json.Unmarshal(editRec.Body.Bytes(), &editResp)
-	if len(editResp.Config.Servers) != 1 || editResp.Config.Servers[0]["has_api_key"] != true {
-		t.Fatalf("expected preserved server api_key after edit, got %+v", editResp.Config.Servers)
 	}
 }
 
@@ -282,21 +217,24 @@ func TestUserBackupIncrementModeCompatAndRetiredPluginsNoPanel(t *testing.T) {
 		t.Fatalf("expected 200 restoring with mode=increment & confirm=true, got %d body=%s", okRestore.Code, okRestore.Body.String())
 	}
 
-	// Retired plugins (re0_to_fcloudpan, smart_collections) must never advertise a panel or allow enable/config write.
+	// Removed plugins (emby_restart, smart_collections, re0_to_fcloudpan) must be absent from GET /api/plugins and return 404 everywhere.
 	listRec := doJSONReq(t, r, http.MethodGet, "/api/plugins", nil)
 	var list struct {
 		Data []PluginDefinition `json:"data"`
 	}
 	_ = json.Unmarshal(listRec.Body.Bytes(), &list)
 	for _, p := range list.Data {
-		if p.ID == "re0_to_fcloudpan" || p.ID == "smart_collections" {
-			if !p.Retired || p.Enabled || p.HasPanel || p.Panel != nil {
-				t.Fatalf("retired plugin %s must have retired=true enabled=false panel=nil, got %+v", p.ID, p)
-			}
+		if p.ID == "emby_restart" || p.ID == "smart_collections" || p.ID == "re0_to_fcloudpan" {
+			t.Fatalf("removed plugin %s must not appear in GET /api/plugins", p.ID)
 		}
 	}
-	if rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/re0_to_fcloudpan/config", map[string]any{"retired": false}); rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 saving retired re0_to_fcloudpan config, got %d", rec.Code)
+	for _, pid := range []string{"emby_restart", "smart_collections", "re0_to_fcloudpan"} {
+		if rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/"+pid+"/config", map[string]any{"retired": false}); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 saving removed %s config, got %d", pid, rec.Code)
+		}
+		if rec := doJSONReq(t, r, http.MethodGet, "/api/plugin-center/panels/"+pid, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 loading removed %s panel, got %d", pid, rec.Code)
+		}
 	}
 	if rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/aiying/transfer", map[string]any{"slug": "invalid"}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on invalid aiying transfer slug, got %d", rec.Code)
@@ -464,111 +402,6 @@ func TestCloud115AndQuarkCookieObserverAndHydrateRuntimeCookies(t *testing.T) {
 	}
 	if !foundDryRun {
 		t.Fatalf("expected cloud115 schema to expose dry_run toggle defaulting to true, got %+v", cfgResp.Data.Schema)
-	}
-}
-
-func TestEmbyRestartCustomServersUnderFBZSingleAndBatch(t *testing.T) {
-	mgr := openTestDB(t)
-	ctx := context.Background()
-
-	var mu sync.Mutex
-	var srv1Tokens, srv2Tokens []string
-	srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/System/Restart" {
-			mu.Lock()
-			srv1Tokens = append(srv1Tokens, r.Header.Get("X-Emby-Token"))
-			mu.Unlock()
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv1.Close()
-
-	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/System/Restart" {
-			mu.Lock()
-			srv2Tokens = append(srv2Tokens, r.Header.Get("X-Emby-Token"))
-			mu.Unlock()
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv2.Close()
-
-	defaultEmby := &fakeEmbyRestarter{}
-	svc := NewService(
-		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
-		WithSecretKey([]byte("audit-r1-emby-test-secret-32byte")),
-		WithDryRun(false),
-		WithEmbyRestarter(defaultEmby),
-		WithEmbyRestartHTTPClient(srv1.Client()),
-		WithServerTypeProvider(func(context.Context) string { return "fbz" }),
-	)
-	if err := svc.EnsureSchema(ctx); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
-	}
-	r := svc.Routes()
-
-	// Without custom servers, default FBZ live restart is still blocked with 400.
-	if rec := doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/trigger", map[string]any{"dry_run": false}); rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 on FBZ default restart with no custom servers, got %d body=%s", rec.Code, rec.Body.String())
-	}
-
-	// Save two encrypted custom Emby/Jellyfin servers.
-	saveRec := doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/config", map[string]any{
-		"servers": []any{
-			map[string]any{"name": "Emby-Node-A", "host": srv1.URL, "api_key": "synthetic-emby-token-alpha"},
-			map[string]any{"name": "Jellyfin-Node-B", "host": srv2.URL, "api_key": "synthetic-emby-token-beta"},
-		},
-	})
-	if saveRec.Code != http.StatusOK {
-		t.Fatalf("save custom servers = %d body=%s", saveRec.Code, saveRec.Body.String())
-	}
-
-	// Single custom server live restart under FBZ must decrypt api_key and hit srv1 only.
-	singleRec := doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/restart_single", map[string]any{
-		"index":   0,
-		"dry_run": false,
-	})
-	if singleRec.Code != http.StatusOK {
-		t.Fatalf("restart_single = %d body=%s", singleRec.Code, singleRec.Body.String())
-	}
-	if defaultEmby.restartCalls.Load() != 0 {
-		t.Fatalf("default EmbyRestarter must not be called for custom server restart")
-	}
-	mu.Lock()
-	if len(srv1Tokens) != 1 || srv1Tokens[0] != "synthetic-emby-token-alpha" || len(srv2Tokens) != 0 {
-		mu.Unlock()
-		t.Fatalf("unexpected single restart calls: srv1=%v srv2=%v", srv1Tokens, srv2Tokens)
-	}
-	mu.Unlock()
-
-	// Out-of-range index returns 400.
-	if badIdx := doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/restart_single", map[string]any{
-		"index":   9,
-		"dry_run": false,
-	}); badIdx.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for out-of-range index, got %d body=%s", badIdx.Code, badIdx.Body.String())
-	}
-
-	// Batch restart under FBZ must call /System/Restart on every configured custom server.
-	batchRec := doJSONReq(t, r, http.MethodPost, "/api/plugins/emby_restart/restart", map[string]any{
-		"confirm": true,
-		"dry_run": false,
-	})
-	if batchRec.Code != http.StatusOK {
-		t.Fatalf("batch restart = %d body=%s", batchRec.Code, batchRec.Body.String())
-	}
-	if defaultEmby.restartCalls.Load() != 0 {
-		t.Fatalf("default EmbyRestarter must not be called for custom batch restart")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(srv1Tokens) != 2 || srv1Tokens[1] != "synthetic-emby-token-alpha" ||
-		len(srv2Tokens) != 1 || srv2Tokens[0] != "synthetic-emby-token-beta" {
-		t.Fatalf("unexpected batch restart calls: srv1=%v srv2=%v", srv1Tokens, srv2Tokens)
 	}
 }
 
