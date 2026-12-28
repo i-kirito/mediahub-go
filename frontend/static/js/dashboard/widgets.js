@@ -122,7 +122,7 @@ async function fetchSubscriptionsOverview() {
 
         setText('subs-kpi-active', active);
         setText('subs-kpi-total', total);
-        setText('subs-kpi-split', `${movies} · ${tv}`);
+        setText('subs-kpi-split', `${movies}/${tv}`);
         setText('subs-kpi-sites', `${sitesEnabled}/${sitesTotal}`);
 
         const pill = document.getElementById('subs-pt-pill');
@@ -146,7 +146,7 @@ async function fetchSubscriptionsOverview() {
         const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
 
         if (subs.length > 0) {
-            listEl.innerHTML = subs.slice(0, 3).map(item => {
+            listEl.innerHTML = subs.slice(0, 4).map(item => {
                 const isTV = String(item.media_type || '').toLowerCase() === 'tv';
                 const seasonNum = Number(item.season) || 0;
                 const yearNum = Number(item.year) || 0;
@@ -161,7 +161,7 @@ async function fetchSubscriptionsOverview() {
                 </div>`;
             }).join('');
         } else if (pushes.length > 0) {
-            listEl.innerHTML = pushes.slice(0, 3).map(hit => {
+            listEl.innerHTML = pushes.slice(0, 4).map(hit => {
                 const badge = formatDashPushBadge(hit.status, Boolean(hit.dry_run));
                 return `<div class="dash-bento-row">
                     <span class="dash-bento-row-dot is-emerald"></span>
@@ -228,7 +228,7 @@ async function fetchDownloadsOverview(forceRefresh = false) {
             return st === 'downloading' || st === 'stalled' || st === 'queued' || Number(t.dl_speed) > 0;
         });
 
-        const renderTaskRows = (items) => items.slice(0, 2).map(t => {
+        const renderTaskRows = (items) => items.slice(0, 4).map(t => {
             const pct = Math.max(0, Math.min(100, Math.round((Number(t.progress) || 0) * 10) / 10));
             const st = String(t.state || '').toLowerCase();
             const isSeeding = st === 'seeding' || st === 'completed';
@@ -250,7 +250,7 @@ async function fetchDownloadsOverview(forceRefresh = false) {
         } else if (tasks.length > 0) {
             listEl.innerHTML = renderTaskRows(tasks);
         } else if (pushes.length > 0) {
-            listEl.innerHTML = pushes.slice(0, 3).map(hit => {
+            listEl.innerHTML = pushes.slice(0, 4).map(hit => {
                 const badge = formatDashPushBadge(hit.status, Boolean(hit.dry_run));
                 return `<div class="dash-bento-row">
                     <span class="dash-bento-row-dot is-sky"></span>
@@ -260,7 +260,7 @@ async function fetchDownloadsOverview(forceRefresh = false) {
                 </div>`;
             }).join('');
         } else if (t115Items.length > 0) {
-            listEl.innerHTML = t115Items.slice(0, 3).map(item => {
+            listEl.innerHTML = t115Items.slice(0, 4).map(item => {
                 const st = String(item.status || 'pending');
                 const cls = st === 'completed' || st === 'success' ? 'is-emerald' : (st === 'failed' ? 'is-rose' : 'is-sky');
                 return `<div class="dash-bento-row">

@@ -84,9 +84,28 @@ html.dark .apple-card {
 }
 
 /* --- MediaHub Apple Bento：订阅概览 & 下载概览卡片 --- */
-.dash-bento-card {
-    gap: 10px;
-    padding: 18px 20px;
+.apple-card.dash-bento-card {
+    padding: 12px 16px 12px 22px;
+    gap: 6px;
+    justify-content: flex-start;
+    overflow: hidden;
+    container-type: inline-size;
+    container-name: dash-bento;
+}
+@media (min-width: 768px) {
+    .apple-card.dash-bento-card {
+        container-type: size;
+    }
+}
+.dash-bento-card > .widget-drag-handle {
+    left: 4px;
+    top: 14px;
+    width: 18px;
+    height: 26px;
+}
+.dash-bento-card.dashboard-detail-card::after {
+    display: none;
+    content: none;
 }
 .dash-bento-head {
     display: flex;
@@ -277,17 +296,17 @@ html.dark .dash-bento-refresh-btn:hover {
 .dash-subs-kpis {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
+    gap: 6px;
     flex-shrink: 0;
 }
 .dash-kpi-tile {
-    padding: 8px 10px;
-    border-radius: 12px;
+    padding: 6px 8px;
+    border-radius: 11px;
     background: #f4f6fa;
     border: 1px solid rgba(15, 23, 42, 0.05);
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
     min-width: 0;
 }
 html.dark .dash-kpi-tile {
@@ -304,9 +323,10 @@ html.dark .dash-kpi-tile {
 }
 html.dark .dash-kpi-label { color: #8e98aa; }
 .dash-kpi-val {
-    font-size: 16px;
+    font-size: clamp(12px, 3.2cqw, 15px);
     font-weight: 800;
     line-height: 1.2;
+    letter-spacing: -0.02em;
     color: #0f172a;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -383,7 +403,7 @@ html.dark .dash-status-chip.is-indigo { color: #a5b4fc; background: rgba(99, 102
 .dash-bento-list {
     display: flex;
     flex-direction: column;
-    justify-content: center;
+    justify-content: flex-start;
     gap: 5px;
     flex: 1;
     min-height: 0;
@@ -397,6 +417,7 @@ html.dark .dash-status-chip.is-indigo { color: #a5b4fc; background: rgba(99, 102
     border-radius: 9px;
     background: rgba(15, 23, 42, 0.025);
     min-width: 0;
+    flex-shrink: 0;
 }
 html.dark .dash-bento-row { background: rgba(255, 255, 255, 0.032); }
 .dash-bento-row-dot {
@@ -450,6 +471,7 @@ html.dark .dash-bento-empty { color: #647084; }
     border-radius: 10px;
     background: rgba(15, 23, 42, 0.025);
     min-width: 0;
+    flex-shrink: 0;
 }
 html.dark .dash-dl-task-row { background: rgba(255, 255, 255, 0.032); }
 .dash-dl-task-head {
@@ -485,10 +507,36 @@ html.dark .dash-dl-progress-track { background: rgba(255, 255, 255, 0.1); }
 .dash-dl-progress-fill.is-emerald { background: linear-gradient(90deg, #10b981, #34d399); }
 .dash-dl-progress-fill.is-amber { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
 
-@container (max-width: 360px) {
+@container dash-bento (max-width: 340px) {
     .dash-subs-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
     .dash-bento-link span { display: none; }
-    .dash-kpi-val { font-size: 14px; }
+    .dash-bento-link { padding: 0 7px; }
+}
+@container dash-bento (max-width: 340px) and (max-height: 220px) {
+    .dash-bento-list { display: none; }
+}
+@container dash-bento (max-height: 250px) {
+    .dash-bento-list > :nth-child(n+4) { display: none; }
+}
+@container dash-bento (max-height: 220px) {
+    .dash-kpi-tile { padding: 5px 8px; }
+    .dash-dl-bar { padding: 6px 10px; gap: 6px; }
+    .dash-bento-row { padding: 3px 8px; }
+    .dash-dl-task-row { padding: 4px 8px; gap: 3px; }
+    .dash-bento-list > :nth-child(n+3) { display: none; }
+}
+@container dash-bento (max-height: 180px) {
+    .dash-bento-list > :nth-child(n+2) { display: none; }
+}
+@container dash-bento (max-height: 152px) {
+    .dash-bento-list { display: none; }
+}
+@container dash-bento (min-height: 221px) {
+    .dash-bento-list {
+        overflow-y: auto;
+        scrollbar-width: none;
+    }
+    .dash-bento-list::-webkit-scrollbar { display: none; }
 }
 
 /* --- Container Query 响应式：本周入库汇总 --- */
@@ -1088,8 +1136,6 @@ html.dark .dash-fab:hover {
     .adaptive-grid-poster > * { width: 100px; }
     .adaptive-grid-lib > * { width: min(76vw, 240px); }
     .stat-card-mobile { padding: 16px; margin-bottom: 0; }
-    .dash-bento-card { padding-bottom: 34px; }
-    .dash-bento-head { padding-left: 26px; padding-right: 26px; }
     .dash-subs-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
     .widget-drag-handle { opacity: 1; }
     .apple-card h3 { font-size: 13px; }
