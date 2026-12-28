@@ -94,6 +94,13 @@ var defaultProviderSeeds = []defaultProviderSeed{
 		Mirrors:     []string{},
 		Priority:    80,
 	},
+	{
+		Key:         "dian115",
+		DisplayName: "癫影 (Dian115 · Cookie)",
+		BaseURL:     defaultDian115BaseURL,
+		Mirrors:     []string{},
+		Priority:    90,
+	},
 }
 
 func (st *store) EnsureSchema(ctx context.Context) error {

@@ -20,8 +20,8 @@ var (
 	ErrSSRFBlocked           = errors.New("目标地址触发 SSRF 安全策略拦截（禁止内网/回环地址或非 http/https 协议）")
 )
 
-// SupportedProviderKeys lists the 8 clean-room Phase 1B providers in display order.
-// Note: dian115 is explicitly NOT implemented due to closed SDK / anti-bot TLS spoofing redlines.
+// SupportedProviderKeys lists the 9 clean-room Phase 1B providers in display order.
+// Note: dian115 runs in pure-Go Cookie-only compliant mode without closed SDKs or anti-bot TLS spoofing.
 var SupportedProviderKeys = []string{
 	"mikan",
 	"guanying",
@@ -31,6 +31,7 @@ var SupportedProviderKeys = []string{
 	"juying",
 	"sidhub",
 	"gimy",
+	"dian115",
 }
 
 // Capabilities describes what actions a resource provider supports.

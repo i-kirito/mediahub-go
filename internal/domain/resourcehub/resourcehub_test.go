@@ -57,7 +57,7 @@ func newTestEnv(t *testing.T, secretKey []byte, extraOpts ...Option) (*Service, 
 	return svc, mgr, subSvc
 }
 
-func TestDefaultDisabledAndDian115Unimplemented(t *testing.T) {
+func TestDefaultDisabledAndDian115Seeded(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := newTestEnv(t, []byte("test-key-1"))
 
@@ -65,20 +65,40 @@ func TestDefaultDisabledAndDian115Unimplemented(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListProviders: %v", err)
 	}
-	if len(views) != 8 {
-		t.Fatalf("expected 8 providers, got %d", len(views))
+	if len(views) != 9 {
+		t.Fatalf("expected 9 providers, got %d", len(views))
 	}
+	foundDian115 := false
 	for _, v := range views {
 		if v.Enabled {
 			t.Fatalf("expected provider %s disabled by default", v.ProviderKey)
 		}
 		if v.ProviderKey == "dian115" {
-			t.Fatal("dian115 must not be seeded or enabled")
+			foundDian115 = true
+			if !v.Capabilities.RequiresCookie || !v.Capabilities.Search || !v.Capabilities.Ping || !v.Capabilities.Checkin || !v.Capabilities.Unlock {
+				t.Fatalf("unexpected dian115 capabilities: %+v", v.Capabilities)
+			}
 		}
 	}
+	if !foundDian115 {
+		t.Fatal("expected dian115 to be seeded disabled by default")
+	}
 
-	if _, err := svc.PingProvider(ctx, "dian115"); !errors.Is(err, ErrUnsupportedProvider) {
-		t.Fatalf("expected ErrUnsupportedProvider for dian115, got %v", err)
+	pingRes, err := svc.PingProvider(ctx, "dian115")
+	if err != nil {
+		t.Fatalf("PingProvider should return structured auth_required result without hard error, got err=%v", err)
+	}
+	if pingRes == nil || pingRes.OK || pingRes.Status != "auth_required" {
+		t.Fatalf("expected auth_required for dian115 without cookie, got %+v", pingRes)
+	}
+
+	// Direct provider Ping must wrap ErrAuthRequired when Cookie is missing.
+	p, err := svc.getProvider("dian115")
+	if err != nil {
+		t.Fatalf("getProvider(dian115): %v", err)
+	}
+	if _, err := p.Ping(ctx, ProviderConfig{}); !errors.Is(err, ErrAuthRequired) {
+		t.Fatalf("expected ErrAuthRequired for dian115 Ping without cookie, got %v", err)
 	}
 }
 

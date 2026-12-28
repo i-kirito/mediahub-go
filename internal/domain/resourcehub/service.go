@@ -19,7 +19,7 @@ import (
 // Option configures resourcehub.Service.
 type Option func(*Service)
 
-// Service orchestrates the 8 clean-room resource site providers, 115 batch link checking,
+// Service orchestrates the 9 clean-room resource site providers, 115 batch link checking,
 // whitelisted external link expansion, Phase 1A rule gating & scoring, selection snapshots,
 // and 115 transfer delegation + verification.
 type Service struct {
@@ -114,11 +114,11 @@ func With115SnapEndpointForTest(endpoint string) Option {
 	}
 }
 
-// NewService constructs a resourcehub Service with all 8 supported clean-room adapters registered.
+// NewService constructs a resourcehub Service with all 9 supported clean-room adapters registered.
 func NewService(opts ...Option) *Service {
 	s := &Service{
 		nowFn:     func() time.Time { return time.Now().UTC() },
-		providers: make(map[string]Provider, 8),
+		providers: make(map[string]Provider, 9),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -163,6 +163,7 @@ func NewService(opts ...Option) *Service {
 		newJuyingProvider(rt),
 		newSidhubProvider(rt),
 		newGimyProvider(rt),
+		newDian115Provider(rt),
 	}
 	for _, p := range builtIns {
 		s.providers[p.Key()] = p
@@ -182,9 +183,6 @@ func (s *Service) RegisterProvider(p Provider) {
 
 func (s *Service) getProvider(key string) (Provider, error) {
 	k := strings.ToLower(strings.TrimSpace(key))
-	if k == "dian115" {
-		return nil, fmt.Errorf("%w: dian115 暂未实现（不引入闭源 SDK 或反爬 TLS 伪装），保留扩展接口", ErrUnsupportedProvider)
-	}
 	s.mu.RLock()
 	p, ok := s.providers[k]
 	s.mu.RUnlock()
@@ -194,7 +192,7 @@ func (s *Service) getProvider(key string) (Provider, error) {
 	return p, nil
 }
 
-// EnsureSchema ensures Phase 1B tables and the 8 disabled-by-default provider rows exist.
+// EnsureSchema ensures Phase 1B tables and the 9 disabled-by-default provider rows exist.
 func (s *Service) EnsureSchema(ctx context.Context) error {
 	if s == nil || s.store == nil {
 		return nil
