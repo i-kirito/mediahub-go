@@ -459,11 +459,11 @@ test('P1-2/P1-4/P2 regression: empty slug disables transfer button, template mod
   assert.match(elements['sc-tmdb-search-results'].innerHTML, /TMDB 上游超时/);
 });
 
-test('Codex P2 regression: PT search subscription selector loads all pages beyond page 1 and preserves explicit empty site selection', async () => {
+test('Codex P2 regression: PT search subscription selector loads all pages beyond page 1 and blocks empty site selection with warning toast', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const ids = [
     'sc-pt-search-sub', 'sc-pt-search-keyword', 'sc-pt-search-free-only',
-    'sc-pt-search-status', 'sc-pt-search-tbody',
+    'sc-pt-search-media-type', 'sc-pt-search-status', 'sc-pt-search-tbody',
   ];
   const elements = {};
   ids.forEach(id => { elements[id] = makeElement(id); });
@@ -474,13 +474,14 @@ test('Codex P2 regression: PT search subscription selector loads all pages beyon
     getAttribute(attr) { return attr === 'data-sc-pt-search-site' ? '3' : ''; },
   };
   let capturedSearchBody = null;
+  const toasts = [];
 
   const ctx = {
     URLSearchParams,
     console,
     setTimeout,
     clearTimeout,
-    showToast() {},
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
     document: {
       readyState: 'complete',
       getElementById: id => elements[id] || null,
@@ -527,19 +528,41 @@ test('Codex P2 regression: PT search subscription selector loads all pages beyon
   assert.match(elements['sc-pt-search-sub'].innerHTML, /SubPage2-105 S02/);
 
   await sc.runPTSearch();
-  assert.ok(capturedSearchBody, 'expected /pt/search call');
-  assert.deepEqual(Array.from(capturedSearchBody.site_ids), []);
+  assert.equal(capturedSearchBody, null, 'empty site selection must not call /pt/search');
+  assert.ok(toasts.some(t => t.type === 'warning' && String(t.msg).includes('请至少选择一个 PT 站点')));
 });
 
-test('Subscription Center template, CSS and layout sidebar entry exist with 6 tabs and zero retired automation surface', () => {
+test('Subscription Center template, CSS and layout sidebar entry exist with 5 tabs and zero retired automation surface', () => {
   const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
   const js = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
   const layout = fs.readFileSync(path.join(__dirname, '../templates/layout.html'), 'utf8');
 
-  const expectedTabs = ['contents', 'templates', 'popular', 'mp-import', 'pt', 'providers'];
+  const expectedTabs = ['contents', 'templates', 'popular', 'pt', 'providers'];
   const actualTabs = [...tpl.matchAll(/data-sc-tab="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(actualTabs, expectedTabs, 'Subscription Center must render exactly the 6 active tabs');
+  assert.deepEqual(actualTabs, expectedTabs, 'Subscription Center must render exactly the 5 active tabs');
+  assert.doesNotMatch(tpl, /id="sc-panel-mp-import"/, 'standalone mp-import panel must be merged into sc-panel-templates');
+
+  // Merged 规则与导入 panel must contain both rule sandbox & MP import without literal backticks
+  const tplStart = tpl.indexOf('id="sc-panel-templates"');
+  const popStart = tpl.indexOf('id="sc-panel-popular"');
+  const mergedPanel = tpl.slice(tplStart, popStart);
+  assert.match(mergedPanel, /规则模板库/);
+  assert.match(mergedPanel, /id="sc-templates-count"/);
+  assert.match(mergedPanel, /id="sc-sandbox-template"/);
+  assert.match(mergedPanel, /id="sc-mp-mode-json"/);
+  assert.match(mergedPanel, /id="sc-mp-preview-section"/);
+  assert.doesNotMatch(mergedPanel, /`/, 'merged Rules & Import panel must not contain literal backticks');
+
+  // PT 资源搜索与下载 must be the FIRST card inside #sc-panel-pt
+  const ptStart = tpl.indexOf('id="sc-panel-pt"');
+  const provStart = tpl.indexOf('id="sc-panel-providers"');
+  const ptPanel = tpl.slice(ptStart, provStart);
+  const searchCardIdx = ptPanel.indexOf('id="sc-pt-search-card"');
+  const sitesCardIdx = ptPanel.indexOf('PT 站点管理');
+  const engineCardIdx = ptPanel.indexOf('原生 PT 订阅引擎');
+  assert.ok(searchCardIdx !== -1 && sitesCardIdx !== -1 && engineCardIdx !== -1);
+  assert.ok(searchCardIdx < sitesCardIdx && sitesCardIdx < engineCardIdx, 'PT search card must appear first in #sc-panel-pt');
 
   assert.doesNotMatch(tpl, /data-sc-tab="automation"/);
   assert.doesNotMatch(tpl, /<span>自动化<\/span>/);
@@ -1048,9 +1071,9 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
   assert.equal(transferBody.candidate.share_url, 'https://115.com/s/swok1?password=abcd');
 });
 
-test('Subscription Center 6-tab switching regression: all 6 tabs toggle cleanly and no retired automation exports remain', async () => {
+test('Subscription Center 5-tab switching regression: all 5 tabs toggle cleanly, mp-import aliases to templates, and no retired automation exports remain', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
-  const tabs = ['contents', 'templates', 'popular', 'mp-import', 'pt', 'providers'];
+  const tabs = ['contents', 'templates', 'popular', 'pt', 'providers'];
   const elements = { 'sc-root': makeElement('sc-root') };
   tabs.forEach(t => {
     elements['sc-panel-' + t] = makeElement('sc-panel-' + t, { classes: t === 'contents' ? [] : ['hidden'] });
@@ -1088,6 +1111,173 @@ test('Subscription Center 6-tab switching regression: all 6 tabs toggle cleanly 
       assert.equal(elements['sc-panel-' + other].classList.contains('hidden'), other !== tab);
     }
   }
+
+  // Legacy 'mp-import' alias MUST resolve to merged 'templates' tab
+  sc.switchTab('mp-import');
+  assert.equal(sc.state.activeTab, 'templates');
+  assert.equal(elements['sc-panel-templates'].classList.contains('hidden'), false);
+  assert.equal(elements['sc-panel-contents'].classList.contains('hidden'), true);
+});
+
+test('MP-Style UX overhaul: full-bleed poster cards, card-click modal with quick actions, and single-site PT search with filter/sort index fidelity', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const listeners = {};
+  const ids = [
+    'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers',
+    'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+    'sc-batch-bar', 'sc-batch-count', 'sc-select-all-contents', 'sc-select-all-grid',
+    'sc-content-modal', 'sc-content-modal-title', 'sc-content-edit-summary', 'sc-tmdb-search-box',
+    'sc-tmdb-search-results', 'sc-content-modal-edit-actions',
+    'sc-btn-modal-delete-content', 'sc-btn-modal-search-content', 'sc-btn-modal-pt-search',
+    'sc-f-id', 'sc-f-title', 'sc-f-original-title', 'sc-f-media-type', 'sc-f-tmdb-id', 'sc-f-year',
+    'sc-f-season', 'sc-f-start-episode', 'sc-f-total-episodes', 'sc-f-template-id', 'sc-f-status',
+    'sc-f-save-dir', 'sc-f-include-regex', 'sc-f-exclude-regex', 'sc-f-poster-path', 'sc-f-overview', 'sc-f-enabled',
+    'sc-templates-count', 'sc-templates-list',
+    'sc-pt-search-card', 'sc-pt-search-site-select', 'sc-pt-search-media-type', 'sc-pt-search-sub',
+    'sc-pt-search-keyword', 'sc-pt-search-free-only', 'sc-pt-site-selected-count',
+    'sc-pt-search-site-chips', 'sc-pt-search-status', 'sc-pt-result-controls',
+    'sc-pt-res-matched-only', 'sc-pt-res-free-only', 'sc-pt-res-filter', 'sc-pt-res-sort', 'sc-pt-res-count',
+    'sc-pt-push-client', 'sc-pt-push-save-path', 'sc-pt-push-category',
+    'sc-pt-search-tbody', 'sc-pt-sites-tbody', 'sc-pt-history-tbody',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-content-modal'].classList.add('hidden');
+  elements['sc-content-edit-summary'].classList.add('hidden');
+  elements['sc-content-modal-edit-actions'].classList.add('hidden');
+  elements['sc-panel-pt'].classList.add('hidden');
+
+  const siteCbs = [
+    { checked: true, getAttribute: a => (a === 'data-sc-pt-search-site' ? '11' : ''), closest: () => null },
+    { checked: true, getAttribute: a => (a === 'data-sc-pt-search-site' ? '22' : ''), closest: () => null },
+  ];
+
+  let capturedSearchReq = null;
+  let capturedPushReq = null;
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll(sel) {
+        if (sel === '[data-sc-pt-search-site]') return siteCbs;
+        return [];
+      },
+      addEventListener(type, fn) {
+        listeners[type] = listeners[type] || [];
+        listeners[type].push(fn);
+      },
+    },
+    async fetch(url, opts) {
+      if (url.endsWith('/pt/search')) {
+        capturedSearchReq = JSON.parse(opts.body);
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              site_statuses: [
+                { site_id: 11, site_name: 'M-Team', count: 2 },
+                { site_id: 22, site_name: 'HDHome', count: 1 },
+              ],
+              candidates: [
+                { site_id: 11, site_name: 'M-Team', torrent_id: 't0', title: 'Alpha.1080p.WEB.mkv', size_bytes: 5000000000, seeders: 10, leechers: 1, is_free: false, rule_matched: false, rule_score: 20, reject_reason: '分辨率低' },
+                { site_id: 11, site_name: 'M-Team', torrent_id: 't1', title: 'Beta.2160p.REMUX.mkv', size_bytes: 60000000000, seeders: 250, leechers: 3, is_free: true, rule_matched: true, rule_score: 95, matched_tags: ['2160p', 'REMUX'] },
+                { site_id: 22, site_name: 'HDHome', torrent_id: 't2', title: 'Gamma.2160p.BluRay.mkv', size_bytes: 40000000000, seeders: 80, leechers: 2, is_free: true, rule_matched: true, rule_score: 85, matched_tags: ['2160p'] },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/pt/push')) {
+        capturedPushReq = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', data: { status: 'pushed', message: 'ok' } }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+
+  // 1. MP-style poster card DOM (no .sc-poster-body / .sc-poster-actions, has data-sc-card-id, ep text, progress bar, conditional status pill)
+  sc.state.contents = [
+    { id: 101, title: '三体', media_type: 'tv', year: 2023, season: 1, start_episode: 1, total_episodes: 30, downloaded_episodes: [1, 2, 3, 4, 5, 6], poster_path: '/santi01.jpg', enabled: true, status: 'active', match_count: 6, source_tag: 'mp_import' },
+    { id: 102, title: '沙丘2', media_type: 'movie', year: 2024, poster_path: '/dune02.jpg', enabled: false, status: 'paused', match_count: 1, source_tag: 'manual' },
+  ];
+  sc.state.total = 2;
+  sc.renderContentsGrid();
+  const gridHTML = elements['sc-contents-grid'].innerHTML;
+  assert.doesNotMatch(gridHTML, /sc-poster-body/);
+  assert.doesNotMatch(gridHTML, /sc-poster-actions/);
+  assert.match(gridHTML, /data-sc-card-id="101"/);
+  assert.match(gridHTML, /class="sc-poster-ep-text">S01 · 6\/30 集<\/span>/);
+  assert.match(gridHTML, /class="sc-poster-progress"><span class="sc-poster-progress-bar" style="width:20%"><\/span><\/div>/);
+  assert.match(gridHTML, /class="sc-poster-ep-text">电影 · 2024<\/span>/);
+  assert.match(gridHTML, /class="sc-poster-status is-paused">已暂停<\/span>/);
+  assert.doesNotMatch(gridHTML, /sc-poster-status is-active/, 'active cards must omit top-right status pill');
+
+  // 2. Clicking card opens modal in edit mode with summary banner, hidden TMDB search, visible edit actions
+  const cardTarget = {
+    closest(sel) {
+      if (sel === '[data-sc-card-id]') return { getAttribute: () => '101' };
+      return null;
+    },
+  };
+  (listeners.click || []).forEach(fn => fn({ target: cardTarget }));
+  assert.equal(elements['sc-content-modal'].classList.contains('hidden'), false);
+  assert.equal(elements['sc-tmdb-search-box'].classList.contains('hidden'), true);
+  assert.equal(elements['sc-content-edit-summary'].classList.contains('hidden'), false);
+  assert.equal(elements['sc-content-modal-edit-actions'].classList.contains('hidden'), false);
+  assert.match(elements['sc-content-edit-summary'].innerHTML, /已更 6\/30 集/);
+  assert.equal(elements['sc-f-start-episode'].value, '1');
+  assert.equal(elements['sc-f-total-episodes'].value, '30');
+
+  // Opening add modal restores TMDB search and hides edit-only sections
+  sc.openContentModal(null);
+  assert.equal(elements['sc-tmdb-search-box'].classList.contains('hidden'), false);
+  assert.equal(elements['sc-content-edit-summary'].classList.contains('hidden'), true);
+  assert.equal(elements['sc-content-modal-edit-actions'].classList.contains('hidden'), true);
+
+  // 3. Single-site PT search sends site_ids: [22] and media_type: 'tv'
+  sc.state.ptSites = [
+    { id: 11, name: 'M-Team', domain: 'm-team.cc', adapter_type: 'mteam_v2', enabled: true, search_enabled: true },
+    { id: 22, name: 'HDHome', domain: 'hdhome.org', adapter_type: 'nexusphp', enabled: true, search_enabled: true },
+  ];
+  elements['sc-pt-search-keyword'].value = 'Dune';
+  elements['sc-pt-search-media-type'].value = 'tv';
+  await sc.selectOnlyPTSite(22, { autoSearch: true });
+  assert.ok(capturedSearchReq, 'single-site search must hit /pt/search');
+  assert.deepEqual(Array.from(capturedSearchReq.site_ids), [22]);
+  assert.equal(capturedSearchReq.media_type, 'tv');
+  assert.equal(elements['sc-pt-search-site-select'].value, 'site:22');
+
+  // 4. Client-side filter + sort preserves original candidate index when pushing to qB with override fields
+  elements['sc-pt-res-matched-only'].checked = true;
+  elements['sc-pt-res-sort'].value = 'size_asc';
+  sc.renderPTSearchResults(null);
+  assert.equal(elements['sc-pt-res-count'].textContent, '显示 2 / 3 条');
+  // Sorted size_asc: Gamma (origIdx=2, 40GB) comes BEFORE Beta (origIdx=1, 60GB)
+  const pushIdxs = [...elements['sc-pt-search-tbody'].innerHTML.matchAll(/data-sc-pt-push-idx="(\d+)"/g)].map(m => Number(m[1]));
+  assert.deepEqual(pushIdxs, [2, 1]);
+  assert.match(elements['sc-pt-search-tbody'].innerHTML, /推送到 qB/);
+
+  elements['sc-pt-push-client'].value = '5';
+  elements['sc-pt-push-save-path'].value = '/media/custom/';
+  elements['sc-pt-push-category'].value = 'tv-4k';
+  await sc.pushPTSearchCandidate(2, false);
+  assert.ok(capturedPushReq);
+  assert.equal(capturedPushReq.torrent_id, 't2');
+  assert.equal(capturedPushReq.client_id, 5);
+  assert.equal(capturedPushReq.save_path, '/media/custom/');
+  assert.equal(capturedPushReq.category, 'tv-4k');
+  assert.match(elements['sc-pt-search-tbody'].innerHTML, /已推送/);
 });
 
 test('Poster Wall view toggle persistence, poster_path normalization, and complete Dry-Run UI removal across Tabs 3/5/6', async () => {
