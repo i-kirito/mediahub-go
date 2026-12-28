@@ -209,6 +209,107 @@ func TestHandleTestClientRefusesStoredPasswordWhenURLChanged(t *testing.T) {
 	}
 }
 
+func TestHandleTestClientRefusesStoredPasswordOnEncodedSlashVariant(t *testing.T) {
+	dl := &recordingPingDownloader{}
+	_, r := newDownloadClientCompatTestRouter(t, dl, false)
+
+	saveClient := func(name, baseURL, secret string) int64 {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{
+			"name":        name,
+			"client_type": "qbittorrent",
+			"base_url":    baseURL,
+			"username":    "qbadmin",
+			"password":    secret,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/download-center/clients", bytes.NewReader(raw))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save client %s failed: code=%d body=%s", name, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Client struct {
+				ID int64 `json:"id"`
+			} `json:"client"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Client.ID <= 0 {
+			t.Fatalf("unexpected save response for %s: %s", name, rec.Body.String())
+		}
+		return resp.Client.ID
+	}
+
+	decodedID := saveClient("qb-decoded", "http://qbittorrent.local:8080/a/b", "DecodedPathSecret!")
+	encodedID := saveClient("qb-encoded", "http://qbittorrent.local:8080/a%2Fb", "EncodedPathSecret!")
+
+	// Encoded slash variants must NOT hydrate password stored for decoded slash path.
+	for _, variant := range []string{
+		"http://qbittorrent.local:8080/a%2Fb",
+		"http://qbittorrent.local:8080/a%2fb",
+		"http://qbittorrent.local:8080/a%2Fb/",
+	} {
+		dl.mu.Lock()
+		dl.pingedConfig = DownloadClientConfig{}
+		dl.mu.Unlock()
+
+		payload, _ := json.Marshal(map[string]any{
+			"id":          decodedID,
+			"client_type": "qbittorrent",
+			"base_url":    variant,
+			"username":    "qbadmin",
+			"password":    "",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/download-center/clients/test", bytes.NewReader(payload))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("test client for %s failed: code=%d body=%s", variant, rec.Code, rec.Body.String())
+		}
+		if dl.pingedConfig.Password != "" {
+			t.Fatalf("SECURITY VIOLATION: stored password hydrated for encoded slash variant %s", variant)
+		}
+	}
+
+	// Decoded slash path must NOT hydrate password stored for encoded slash path.
+	dl.mu.Lock()
+	dl.pingedConfig = DownloadClientConfig{}
+	dl.mu.Unlock()
+	revPayload, _ := json.Marshal(map[string]any{
+		"id":          encodedID,
+		"client_type": "qbittorrent",
+		"base_url":    "http://qbittorrent.local:8080/a/b",
+		"username":    "qbadmin",
+		"password":    "",
+	})
+	revReq := httptest.NewRequest(http.MethodPost, "/api/download-center/clients/test", bytes.NewReader(revPayload))
+	revRec := httptest.NewRecorder()
+	r.ServeHTTP(revRec, revReq)
+	if revRec.Code != http.StatusOK {
+		t.Fatalf("reverse encoded/decoded test failed: code=%d body=%s", revRec.Code, revRec.Body.String())
+	}
+	if dl.pingedConfig.Password != "" {
+		t.Fatalf("SECURITY VIOLATION: stored password hydrated for decoded slash variant")
+	}
+
+	// Exact same path (modulo trailing slash) still hydrates stored password.
+	dl.mu.Lock()
+	dl.pingedConfig = DownloadClientConfig{}
+	dl.mu.Unlock()
+	okPayload, _ := json.Marshal(map[string]any{
+		"id":          decodedID,
+		"client_type": "qbittorrent",
+		"base_url":    "http://qbittorrent.local:8080/a/b/",
+		"username":    "qbadmin",
+		"password":    "",
+	})
+	okReq := httptest.NewRequest(http.MethodPost, "/api/download-center/clients/test", bytes.NewReader(okPayload))
+	okRec := httptest.NewRecorder()
+	r.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK || dl.pingedConfig.Password != "DecodedPathSecret!" {
+		t.Fatalf("expected same path with trailing slash to hydrate password, code=%d pw=%q", okRec.Code, dl.pingedConfig.Password)
+	}
+}
+
 func TestDownloadClientsNeverExposePlaintextPassword(t *testing.T) {
 	_, r := newDownloadClientCompatTestRouter(t, &recordingPingDownloader{}, true)
 

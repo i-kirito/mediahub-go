@@ -246,7 +246,7 @@
         if (catEl) catEl.value = isEdit ? (client.default_category || '') : '';
         if (enabledEl) enabledEl.checked = isEdit ? client.enabled !== false : true;
         if (defaultEl) defaultEl.checked = isEdit ? Boolean(client.is_default) : clients.length === 0;
-        if (tlsEl) tlsEl.checked = isEdit ? Boolean(client.verify_tls) : false;
+        if (tlsEl) tlsEl.checked = isEdit ? Boolean(client.verify_tls) : true;
 
         resetPasswordVisibility();
         modal.classList.remove('hidden');

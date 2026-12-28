@@ -60,7 +60,7 @@ func sameDownloadClientTarget(a, b string) bool {
 	}
 	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
 		strings.EqualFold(ua.Host, ub.Host) &&
-		strings.TrimRight(ua.Path, "/") == strings.TrimRight(ub.Path, "/") &&
+		strings.TrimRight(ua.EscapedPath(), "/") == strings.TrimRight(ub.EscapedPath(), "/") &&
 		ua.RawQuery == ub.RawQuery &&
 		userA == userB
 }
