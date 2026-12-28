@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## v2.1.20 (2026-12-28)
+
+> 2.1.20 版本：彻底解决订阅中心（`/subscriptions`）滚动卡顿问题（PR #62），消除 96+ 并发 `backdrop-filter` 合成层风暴、优化隐藏全局 Toast 合成开销与 `app-runtime.js` 图片类变更全页重扫，实测滚动帧率由 28.3 FPS 提升至满帧 60.0 FPS。
+
+- **性能 · 订阅中心海报墙与页面滚动合成层优化（PR #62）** 移除海报墙卡片内勾选框、状态徽章与底部微角标共 96 处 `backdrop-filter: blur`，显式覆写吸顶工具栏 `.sc-toolbar` 的模糊与 `will-change: transform`，并在 `/subscriptions` 页面作用域内关闭吸顶顶栏、移动端底部 Dock、侧边栏底部及表格工具栏/表头的实时模糊改用高对比微透实色表面；将 `.sc-poster-card` 的 `content-visibility: auto` 替换为 `contain: layout style paint`，精简卡片阴影与悬停动效（移除滚动中频繁触发的 `translateY`、`box-shadow` 过渡与图片 `scale(1.03)`），GPU 合成层由 137 层降至 14–18 层，实测滚轮滑动稳定 60.0 FPS、零丢帧。
+- **性能 · 全局隐藏 Toast 与 `app-runtime.js` DOM 监听减负（PR #62）** `#global-toast.app-toast-card` 在隐藏态默认关闭 `backdrop-filter` 并设为 `visibility: hidden`（仅 `.is-visible` 展示态恢复毛玻璃与可见性），消除全站常驻不可见模糊层；优化 `app-runtime.js` 全局 `MutationObserver` 与 `scheduleDomSync`，跳过懒加载海报 `<img>` 切换 `is-loaded` 等非弹窗属性变更触发的全文档按钮/弹窗重扫，同时保留弹窗 `syncDialogs()` 与新增节点无障碍规范化行为。
+
 ## v2.1.19 (2026-12-28)
 
 > 2.1.19 版本：精简移除系统设置页「天气服务」卡片（PR #60），同时将订阅中心海报墙升级为 6–8 列紧凑排版并完成 TMDB 海报代理全链路加速（PR #60）。
