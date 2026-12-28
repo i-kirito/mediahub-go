@@ -8,7 +8,9 @@
     let activeDialog = null;
     let dialogOpener = null;
     let domSyncFrame = 0;
+    let domSyncNeedDialogs = false;
     const domSyncRoots = new Set();
+    const SKIP_SYNC_TAGS = new Set(['IMG', 'SVG', 'PATH', 'BR', 'HR', 'SOURCE', 'PICTURE', 'CIRCLE', 'RECT', 'LINE', 'POLYLINE', 'POLYGON']);
 
     function installAdminUxStyles() {
         const runtimeVersion = (() => {
@@ -461,14 +463,31 @@
         });
     }
 
-    function scheduleDomSync(root = document) {
-        domSyncRoots.add(root && root.isConnected !== false ? root : document);
+    function isDialogMutationTarget(node) {
+        if (!node || node.nodeType !== 1) return false;
+        if (node.matches?.('[data-app-modal], .fixed.inset-0')) return true;
+        if (activeDialog && (node === activeDialog || node.contains?.(activeDialog))) return true;
+        return Boolean(node.querySelector?.('[data-app-modal], .fixed.inset-0'));
+    }
+
+    function scheduleDomSync(root, needDialogs = false) {
+        if (root && root.isConnected !== false) {
+            domSyncRoots.add(root);
+        }
+        if (needDialogs) {
+            domSyncNeedDialogs = true;
+        }
+        if (!domSyncNeedDialogs && domSyncRoots.size === 0) return;
         if (domSyncFrame) return;
         domSyncFrame = window.requestAnimationFrame(() => {
             domSyncFrame = 0;
-            syncDialogs();
+            const shouldSyncDialogs = domSyncNeedDialogs;
+            domSyncNeedDialogs = false;
             const roots = Array.from(domSyncRoots);
             domSyncRoots.clear();
+            if (shouldSyncDialogs) {
+                syncDialogs();
+            }
             roots.forEach(candidate => {
                 normalizeActionSemantics(candidate);
                 normalizeAccessibility(candidate);
@@ -532,8 +551,34 @@
         normalizeActionSemantics();
         normalizeAccessibility();
         const observer = new MutationObserver(records => {
-            const addedRoot = records.flatMap(record => Array.from(record.addedNodes)).find(node => node.nodeType === 1);
-            scheduleDomSync(addedRoot || document);
+            let needDialogs = false;
+            const addedRoots = [];
+            for (const record of records) {
+                if (record.type === 'childList') {
+                    for (const node of record.addedNodes) {
+                        if (!node || node.nodeType !== 1) continue;
+                        if (isDialogMutationTarget(node) || node.closest?.('[data-app-modal], .fixed.inset-0')) {
+                            needDialogs = true;
+                        }
+                        if (!SKIP_SYNC_TAGS.has(node.tagName)) {
+                            addedRoots.push(node);
+                        }
+                    }
+                    for (const node of record.removedNodes) {
+                        if (!node || node.nodeType !== 1) continue;
+                        if (isDialogMutationTarget(node) || record.target?.closest?.('[data-app-modal], .fixed.inset-0')) {
+                            needDialogs = true;
+                        }
+                    }
+                } else if (record.type === 'attributes') {
+                    if (isDialogMutationTarget(record.target)) {
+                        needDialogs = true;
+                    }
+                }
+            }
+            if (!needDialogs && addedRoots.length === 0) return;
+            addedRoots.forEach(root => scheduleDomSync(root, false));
+            if (needDialogs) scheduleDomSync(null, true);
         });
         observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'x-show'], childList: true });
         syncDialogs();

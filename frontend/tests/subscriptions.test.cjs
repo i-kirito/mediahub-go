@@ -1207,3 +1207,249 @@ test('Poster Wall view toggle persistence, poster_path normalization, and comple
   }
   assert.equal(loadedClasses.has('is-loaded'), true);
 });
+
+test('Scroll compositor perf regression: subscriptions.css eliminates backdrop-filter blur, content-visibility, and hover transform thrash', () => {
+  const subCss = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+
+  // 1. Zero backdrop-filter: blur anywhere in subscriptions.css
+  assert.doesNotMatch(subCss, /backdrop-filter\s*:\s*blur\(/i, 'subscriptions.css must not contain backdrop-filter: blur(...)');
+
+  // 2. .sc-toolbar explicitly disables backdrop-filter and will-change
+  const toolbarMatch = subCss.match(/\.sc-toolbar\s*\{([^}]*)\}/);
+  assert.ok(toolbarMatch, '.sc-toolbar rule must exist');
+  assert.match(toolbarMatch[1], /backdrop-filter\s*:\s*none/);
+  assert.match(toolbarMatch[1], /-webkit-backdrop-filter\s*:\s*none/);
+  assert.match(toolbarMatch[1], /will-change\s*:\s*auto/);
+
+  // 3. Zero content-visibility: auto in subscriptions.css
+  assert.doesNotMatch(subCss, /content-visibility\s*:\s*auto/i, 'subscriptions.css must not use content-visibility: auto');
+
+  // 4. .sc-poster-card sets contain: layout style paint
+  const posterCardMatch = subCss.match(/\.sc-poster-card\s*\{([^}]*)\}/);
+  assert.ok(posterCardMatch, '.sc-poster-card rule must exist');
+  assert.match(posterCardMatch[1], /contain\s*:\s*layout\s+style\s+paint/);
+
+  // 5. .sc-poster-card:hover and .sc-poster-card:hover .sc-poster-img do not apply transform/scale
+  const hoverBlocks = [...subCss.matchAll(/\.sc-poster-card:hover(?:\s+\.sc-poster-img)?\s*\{([^}]*)\}/g)];
+  assert.ok(hoverBlocks.length > 0, 'expected .sc-poster-card:hover rule');
+  for (const m of hoverBlocks) {
+    assert.doesNotMatch(m[1], /\btransform\b|\bscale\(/i, 'hover rule must not apply transform or scale');
+  }
+  assert.doesNotMatch(subCss, /\.sc-poster-card:hover\s+\.sc-poster-img\s*\{/);
+
+  // 6. Page-scoped sticky header & table header disable backdrop-filter
+  const headerBlurMatch = subCss.match(/body:has\(#sc-root\)\s+header\s+\.apple-blur\s*\{([^}]*)\}/);
+  assert.ok(headerBlurMatch, 'body:has(#sc-root) header .apple-blur rule must exist');
+  assert.match(headerBlurMatch[1], /backdrop-filter\s*:\s*none/);
+  assert.match(headerBlurMatch[1], /-webkit-backdrop-filter\s*:\s*none/);
+
+  const tableThMatch = subCss.match(/\.sc-page\s+table\[data-app-table\]\s+thead\s+th\s*\{([^}]*)\}/);
+  assert.ok(tableThMatch, '.sc-page table[data-app-table] thead th rule must exist');
+  assert.match(tableThMatch[1], /backdrop-filter\s*:\s*none/);
+  assert.match(tableThMatch[1], /-webkit-backdrop-filter\s*:\s*none/);
+});
+
+test('Scroll compositor perf regression: layout.css hides #global-toast blur when inactive and restores when visible', () => {
+  const layoutCss = fs.readFileSync(path.join(__dirname, '../static/css/layout.css'), 'utf8');
+
+  const baseToastMatch = layoutCss.match(/#global-toast\.app-toast-card\s*\{([^}]*)\}/);
+  assert.ok(baseToastMatch, '#global-toast.app-toast-card rule must exist');
+  assert.match(baseToastMatch[1], /visibility\s*:\s*hidden/);
+  assert.match(baseToastMatch[1], /backdrop-filter\s*:\s*none/);
+  assert.match(baseToastMatch[1], /-webkit-backdrop-filter\s*:\s*none/);
+
+  const visibleToastMatch = layoutCss.match(/#global-toast\.app-toast-card\.is-visible\s*\{([^}]*)\}/);
+  assert.ok(visibleToastMatch, '#global-toast.app-toast-card.is-visible rule must exist');
+  assert.match(visibleToastMatch[1], /visibility\s*:\s*visible/);
+  assert.match(visibleToastMatch[1], /backdrop-filter\s*:\s*blur\(/);
+  assert.match(visibleToastMatch[1], /-webkit-backdrop-filter\s*:\s*blur\(/);
+});
+
+test('Scroll compositor perf regression: app-runtime.js MutationObserver ignores IMG class mutations and syncs modal attribute mutations', () => {
+  const runtimeSource = fs.readFileSync(path.join(__dirname, '../static/js/app-runtime.js'), 'utf8');
+
+  let observerCallback = null;
+  const rafQueue = [];
+  const docQueryAllCalls = [];
+  const docListeners = {};
+  const winListeners = {};
+  const docElementClasses = new Set();
+
+  function makeClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+      add(c) { set.add(c); },
+      remove(c) { set.delete(c); },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (set.has(c)) set.delete(c);
+          else set.add(c);
+        } else if (force) set.add(c);
+        else set.delete(c);
+      },
+      contains(c) { return set.has(c); },
+    };
+  }
+
+  const fakeHead = { appendChild() {} };
+  const fakeBody = { appendChild() {} };
+
+  const modalCloseBtn = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    disabled: false,
+    textContent: '',
+    attrs: { 'data-modal-close': '' },
+    getAttribute(k) { return this.attrs[k] || null; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+    removeAttribute(k) { delete this.attrs[k]; },
+    querySelector() { return null; },
+    focus() {},
+  };
+
+  const fakeModal = {
+    nodeType: 1,
+    tagName: 'DIV',
+    isConnected: true,
+    hidden: false,
+    dataset: {},
+    attrs: { 'data-app-modal': '' },
+    classList: makeClassList(['fixed', 'inset-0']),
+    children: [],
+    offsetWidth: 400,
+    matches(sel) { return sel.includes('[data-app-modal]') || sel.includes('.fixed.inset-0'); },
+    contains() { return false; },
+    closest() { return null; },
+    getAttribute(k) { return this.attrs[k] || null; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+    querySelector(sel) {
+      if (sel.includes('data-modal-close')) return modalCloseBtn;
+      if (sel.includes('button')) return modalCloseBtn;
+      return null;
+    },
+    querySelectorAll() { return [modalCloseBtn]; },
+  };
+
+  let modalVisible = false;
+
+  const mockDocument = {
+    currentScript: { src: 'http://localhost/static/js/app-runtime.js?v=1' },
+    head: fakeHead,
+    body: fakeBody,
+    activeElement: null,
+    hidden: false,
+    scrollingElement: { scrollTop: 0, scrollLeft: 0, addEventListener() {}, scrollTo() {} },
+    documentElement: { classList: makeClassList([...docElementClasses]) },
+    getElementById() { return null; },
+    createElement(tag) {
+      return {
+        tagName: String(tag).toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        classList: makeClassList(),
+        setAttribute() {},
+      };
+    },
+    querySelector() { return null; },
+    querySelectorAll(sel) {
+      docQueryAllCalls.push(sel);
+      if (sel === '[data-app-modal], .fixed.inset-0') {
+        return modalVisible ? [fakeModal] : [];
+      }
+      return [];
+    },
+    contains() { return true; },
+    addEventListener(type, fn) {
+      docListeners[type] = docListeners[type] || [];
+      docListeners[type].push(fn);
+    },
+  };
+
+  const ctx = {
+    URL,
+    console,
+    navigator: { onLine: true },
+    location: { href: 'http://localhost/subscriptions', origin: 'http://localhost', pathname: '/subscriptions', search: '' },
+    history: { scrollRestoration: 'auto' },
+    performance: { now: () => 0 },
+    sessionStorage: { getItem: () => null, setItem() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setTimeout(fn) { return 1; },
+    clearTimeout() {},
+    requestAnimationFrame(fn) {
+      rafQueue.push(fn);
+      return rafQueue.length;
+    },
+    getComputedStyle(el) {
+      if (el === fakeModal) {
+        return modalVisible
+          ? { display: 'flex', visibility: 'visible', opacity: '1' }
+          : { display: 'none', visibility: 'visible', opacity: '1' };
+      }
+      return { display: 'block', visibility: 'visible', opacity: '1' };
+    },
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    MutationObserver: class {
+      constructor(cb) { observerCallback = cb; }
+      observe() {}
+      disconnect() {}
+    },
+    addEventListener(type, fn) {
+      winListeners[type] = winListeners[type] || [];
+      winListeners[type].push(fn);
+    },
+    document: mockDocument,
+  };
+  ctx.window = ctx;
+
+  vm.runInNewContext(runtimeSource, ctx);
+
+  // Trigger DOMContentLoaded to install MutationObserver
+  (docListeners.DOMContentLoaded || []).forEach(fn => fn());
+  assert.equal(typeof observerCallback, 'function', 'MutationObserver must be installed on DOMContentLoaded');
+
+  // Clear initial DOMContentLoaded scan logs & queued rAFs
+  docQueryAllCalls.length = 0;
+  rafQueue.length = 0;
+
+  // 1. Firing an attributes mutation (class) on an IMG element must NOT schedule rAF or trigger full-document querySelectorAll scans
+  const fakeImg = {
+    nodeType: 1,
+    tagName: 'IMG',
+    isConnected: true,
+    matches() { return false; },
+    contains() { return false; },
+    querySelector() { return null; },
+  };
+  observerCallback([{
+    type: 'attributes',
+    attributeName: 'class',
+    target: fakeImg,
+    addedNodes: [],
+    removedNodes: [],
+  }]);
+  assert.equal(rafQueue.length, 0, 'IMG class mutation must not schedule requestAnimationFrame');
+  assert.equal(docQueryAllCalls.length, 0, 'IMG class mutation must not trigger document.querySelectorAll scans');
+
+  // 2. Firing an attributes mutation (class) on a modal element MUST schedule rAF and run syncDialogs()
+  modalVisible = true;
+  observerCallback([{
+    type: 'attributes',
+    attributeName: 'class',
+    target: fakeModal,
+    addedNodes: [],
+    removedNodes: [],
+  }]);
+  assert.equal(rafQueue.length, 1, 'Modal attribute mutation must schedule requestAnimationFrame');
+  const cb = rafQueue.shift();
+  cb();
+  assert.ok(
+    docQueryAllCalls.includes('[data-app-modal], .fixed.inset-0'),
+    'syncDialogs() must query [data-app-modal], .fixed.inset-0 when modal attribute mutates'
+  );
+  assert.equal(mockDocument.documentElement.classList.contains('app-modal-open'), true, 'syncDialogs() must add app-modal-open on html');
+  assert.equal(docQueryAllCalls.includes('button, a[role="button"]'), false, 'Modal attribute mutation alone must not rescan entire document action semantics');
+});

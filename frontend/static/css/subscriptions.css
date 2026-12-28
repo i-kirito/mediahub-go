@@ -358,9 +358,10 @@ html.dark .sc-kpi-card--amber.is-active {
     gap: 10px;
     padding: 11px 14px;
     border-radius: 18px;
-    background-color: var(--ra-elevated);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    background-color: var(--ra-card);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    will-change: auto;
     border: 1px solid var(--ra-border);
     box-shadow: var(--ra-shadow);
     min-width: 0;
@@ -1195,18 +1196,21 @@ html.dark .ra-act-btn--rose:hover:not(:disabled) {
     border-radius: 14px;
     background-color: var(--ra-card);
     border: 1px solid var(--ra-border);
-    box-shadow: var(--ra-shadow);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
     overflow: hidden;
     min-width: 0;
-    content-visibility: auto;
-    contain-intrinsic-size: 155px 295px;
-    transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+    contain: layout style paint;
+    transition: border-color 0.14s ease;
 }
 
-.sc-poster-card:hover {
-    transform: translateY(-2px);
-    border-color: var(--ra-border-strong);
-    box-shadow: var(--ra-shadow-hover);
+html.dark .sc-poster-card {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .sc-poster-card:hover {
+        border-color: var(--ra-border-strong);
+    }
 }
 
 .sc-poster-card.is-selected {
@@ -1269,15 +1273,11 @@ html.dark .sc-poster-fallback.is-tv {
     display: block;
     z-index: 1;
     opacity: 0;
-    transition: opacity 0.22s ease, transform 0.28s ease;
+    transition: opacity 0.16s ease;
 }
 
 .sc-poster-img.is-loaded {
     opacity: 1;
-}
-
-.sc-poster-card:hover .sc-poster-img {
-    transform: scale(1.03);
 }
 
 .sc-poster-scrim {
@@ -1299,9 +1299,7 @@ html.dark .sc-poster-fallback.is-tv {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: rgba(15, 23, 42, 0.48);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: rgba(15, 23, 42, 0.72);
     border: 1px solid rgba(255, 255, 255, 0.22);
     cursor: pointer;
 }
@@ -1328,22 +1326,19 @@ html.dark .sc-poster-fallback.is-tv {
     font-size: 9.5px;
     font-weight: 800;
     color: #ffffff;
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
     border: 1px solid rgba(255, 255, 255, 0.2);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
 }
 
 .sc-poster-status.is-active {
-    background: rgba(5, 150, 105, 0.86);
+    background: rgba(5, 150, 105, 0.94);
 }
 
 .sc-poster-status.is-paused {
-    background: rgba(217, 119, 6, 0.86);
+    background: rgba(217, 119, 6, 0.94);
 }
 
 .sc-poster-status.is-completed {
-    background: rgba(2, 132, 199, 0.88);
+    background: rgba(2, 132, 199, 0.94);
 }
 
 .sc-poster-bottom-pills {
@@ -1368,9 +1363,7 @@ html.dark .sc-poster-fallback.is-tv {
     font-size: 9.5px;
     font-weight: 700;
     color: #f8fafc;
-    background: rgba(15, 23, 42, 0.68);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: rgba(15, 23, 42, 0.80);
     border: 1px solid rgba(255, 255, 255, 0.16);
     white-space: nowrap;
 }
@@ -1784,6 +1777,46 @@ html.dark .sc-rh-clear-row {
     max-height: 100dvh;
     border-radius: 22px 0 0 22px;
     z-index: 10;
+}
+
+/* ==========================================================================
+   11. Page-Scoped Sticky Shell & Table Blur Elimination (/subscriptions)
+   ========================================================================== */
+body:has(#sc-root) header .apple-blur {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background-color: rgba(255, 255, 255, 0.96);
+}
+html.dark body:has(#sc-root) header .apple-blur {
+    background-color: rgba(28, 28, 30, 0.96);
+}
+body:has(#sc-root) .mobile-dock.apple-blur {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background-color: rgba(255, 255, 255, 0.96);
+}
+html.dark body:has(#sc-root) .mobile-dock.apple-blur {
+    background-color: rgba(44, 44, 46, 0.96);
+}
+body:has(#sc-root) .sidebar-footer-area {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+.sc-page .app-table-toolbar {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--ra-card);
+}
+html.dark .sc-page .app-table-toolbar {
+    background: var(--ra-card);
+}
+.sc-page table[data-app-table] thead th {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: #f8fafc;
+}
+html.dark .sc-page table[data-app-table] thead th {
+    background: #1c1c1e;
 }
 
 @media (max-width: 767px) {

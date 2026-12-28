@@ -142,8 +142,8 @@
     border-radius: 18px;
     border: 1px solid var(--toast-border);
     background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(22px) saturate(160%);
-    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     box-shadow: 0 12px 32px -10px rgba(15, 23, 42, 0.16), 0 2px 8px -2px rgba(15, 23, 42, 0.06);
     display: flex;
     align-items: flex-start;
@@ -151,8 +151,9 @@
     overflow: hidden;
     transform: translate(-50%, -24px) scale(0.97);
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
-    transition: transform 0.32s cubic-bezier(0.2, 0, 0, 1), opacity 0.24s ease;
+    transition: transform 0.32s cubic-bezier(0.2, 0, 0, 1), opacity 0.24s ease, visibility 0s linear 0.24s;
 }
 html.dark #global-toast.app-toast-card {
     background: rgba(28, 30, 36, 0.96);
@@ -167,7 +168,11 @@ html.dark #global-toast.app-toast-card {
 #global-toast.app-toast-card.is-visible {
     transform: translate(-50%, 0) scale(1);
     opacity: 1;
+    visibility: visible;
     pointer-events: auto;
+    backdrop-filter: blur(22px) saturate(160%);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    transition: transform 0.32s cubic-bezier(0.2, 0, 0, 1), opacity 0.24s ease, visibility 0s linear 0s;
 }
 #global-toast.app-toast-card::before {
     content: "";
@@ -369,8 +374,11 @@ html.dark .app-toast-close:hover {
 }
 @media (prefers-reduced-motion: reduce) {
     #global-toast.app-toast-card {
-        transition: opacity 0.12s ease;
+        transition: opacity 0.12s ease, visibility 0s linear 0.12s;
         transform: translate(-50%, 0);
+    }
+    #global-toast.app-toast-card.is-visible {
+        transition: opacity 0.12s ease, visibility 0s linear 0s;
     }
     .app-toast-progress {
         display: none;
