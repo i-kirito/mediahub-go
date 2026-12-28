@@ -692,16 +692,35 @@ func (a *EmbyAnalyticsAdapter) ResolveRecentPosters(ctx context.Context, itemIDs
 	if len(ids) == 0 {
 		return out, nil
 	}
+	const (
+		batchPosterTimeout    = 4 * time.Second
+		fallbackPosterMaxIDs  = 8
+		fallbackPosterTimeout = 2500 * time.Millisecond
+	)
 	var items []emby.MediaItem
+	needFallback := true
 	if batch, ok := a.client.(embyBatchItemGetter); ok {
-		if batchItems, err := batch.GetItemsByIDs(ctx, ids); err == nil {
+		batchCtx, cancel := context.WithTimeout(ctx, batchPosterTimeout)
+		batchItems, err := batch.GetItemsByIDs(batchCtx, ids)
+		cancel()
+		if err == nil {
 			items = batchItems
+			needFallback = false
 		}
 	}
-	if len(items) == 0 {
-		items = make([]emby.MediaItem, 0, len(ids))
-		for _, id := range ids {
-			if item, err := a.client.GetItemDetail(ctx, id); err == nil && item != nil {
+	if needFallback {
+		fallbackIDs := ids
+		if len(fallbackIDs) > fallbackPosterMaxIDs {
+			fallbackIDs = fallbackIDs[:fallbackPosterMaxIDs]
+		}
+		fallbackCtx, cancel := context.WithTimeout(ctx, fallbackPosterTimeout)
+		defer cancel()
+		items = make([]emby.MediaItem, 0, len(fallbackIDs))
+		for _, id := range fallbackIDs {
+			if fallbackCtx.Err() != nil {
+				break
+			}
+			if item, err := a.client.GetItemDetail(fallbackCtx, id); err == nil && item != nil {
 				items = append(items, *item)
 			}
 		}

@@ -566,29 +566,26 @@ func (s *Service) handleUserDetails(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Episodes report their own 16:9 still as Primary image; resolve to the
-	// series poster so portrait cards (top_fav, playback logs) are not cropped
-	// episode frames.
-	posterIDs := make([]string, 0, len(logs)+1)
-	if topFav != nil && strings.TrimSpace(topFav.ItemID) != "" {
-		posterIDs = append(posterIDs, topFav.ItemID)
-	}
-	for i := range logs {
-		if id := strings.TrimSpace(logs[i].ItemID); id != "" {
-			posterIDs = append(posterIDs, id)
-		}
-	}
-	if resolver, ok := s.emby.(RecentPosterResolver); ok && len(posterIDs) > 0 {
-		if posters, resolveErr := resolver.ResolveRecentPosters(ctx, posterIDs); resolveErr == nil {
-			for i := range logs {
-				if info, found := posters[strings.TrimSpace(logs[i].ItemID)]; found && strings.TrimSpace(info.PosterItemID) != "" {
-					logs[i].PosterID = info.PosterItemID
-					logs[i].SmartPoster = fmt.Sprintf("/api/proxy/smart_image?item_id=%s&type=Primary", url.QueryEscape(info.PosterItemID))
-				}
-			}
-			if topFav != nil {
-				if info, found := posters[strings.TrimSpace(topFav.ItemID)]; found && strings.TrimSpace(info.PosterItemID) != "" {
-					topFav.PosterID = info.PosterItemID
+	// Episodes report their own 16:9 still as Primary image; details.html only
+	// renders a poster for top_fav (not inside #logs-table-body), so resolve at
+	// most topFav.ItemID under a bounded 2s child timeout instead of fanning out
+	// across up to 100 playback log rows.
+	if resolver, ok := s.emby.(RecentPosterResolver); ok && topFav != nil && strings.TrimSpace(topFav.ItemID) != "" {
+		topFavID := strings.TrimSpace(topFav.ItemID)
+		resolveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		posters, resolveErr := resolver.ResolveRecentPosters(resolveCtx, []string{topFavID})
+		cancel()
+		if resolveErr == nil {
+			if info, found := posters[topFavID]; found && strings.TrimSpace(info.PosterItemID) != "" {
+				posterID := strings.TrimSpace(info.PosterItemID)
+				topFav.PosterID = posterID
+				smartPoster := fmt.Sprintf("/api/proxy/smart_image?item_id=%s&type=Primary", url.QueryEscape(posterID))
+				for i := range logs {
+					logID := strings.TrimSpace(logs[i].ItemID)
+					if logID == topFavID || (topFav.ItemName != "" && cleanMediaTitle(logs[i].ItemName) == topFav.ItemName) {
+						logs[i].PosterID = posterID
+						logs[i].SmartPoster = smartPoster
+					}
 				}
 			}
 		}

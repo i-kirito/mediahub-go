@@ -51,6 +51,10 @@ const (
 	// mediaHubUserAgent identifies MediaHub-Go to media servers / image hosts;
 	// Go's default Go-http-client UA is blocked by FBZ client admission rules.
 	mediaHubUserAgent = "MediaHub-Go/2.1.0"
+	// fbzAvatarMissTTL caches explicit FBZ 404 avatar misses briefly so repeated
+	// user list renders do not re-hit FBZ for accounts without custom avatars.
+	fbzAvatarMissTTL     = 60 * time.Second
+	maxAvatarMissEntries = 512
 )
 
 var (
@@ -180,6 +184,10 @@ type proxyPWAHandler struct {
 	smartMu   sync.Mutex
 	smartIDs  map[string]smartTitleTarget
 	smartGate chan struct{}
+
+	// Short-TTL negative cache for explicit FBZ 404 avatar misses.
+	avatarMissMu sync.Mutex
+	avatarMisses map[string]time.Time
 }
 
 // smartTitleTarget caches which Emby item a historical title resolves to.
@@ -200,6 +208,7 @@ func newProxyPWAHandler(deps Dependencies) *proxyPWAHandler {
 		imageFlights: make(map[string]*imageFlight),
 		smartIDs:     make(map[string]smartTitleTarget),
 		smartGate:    make(chan struct{}, 6),
+		avatarMisses: make(map[string]time.Time),
 		httpClient:   newImageClient(nil),
 		remoteImages: newRemoteImageClient(proxyURL),
 		pwaCfg: pwaConfigState{
@@ -1193,16 +1202,152 @@ func (h *proxyPWAHandler) handleProxyUserImagePath(w http.ResponseWriter, r *htt
 	h.serveUserImage(w, r, uid)
 }
 
+// formatCanonicalUUID normalizes a 36-char hyphenated UUID or a 32-char hex
+// UUID to lowercase canonical 8-4-4-4-12 format.
+func formatCanonicalUUID(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	isHex := func(b byte) bool {
+		return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+	}
+	switch len(s) {
+	case 36:
+		for i := 0; i < 36; i++ {
+			if i == 8 || i == 13 || i == 18 || i == 23 {
+				if s[i] != '-' {
+					return "", false
+				}
+				continue
+			}
+			if !isHex(s[i]) {
+				return "", false
+			}
+		}
+		return strings.ToLower(s), true
+	case 32:
+		for i := 0; i < 32; i++ {
+			if !isHex(s[i]) {
+				return "", false
+			}
+		}
+		lower := strings.ToLower(s)
+		return lower[0:8] + "-" + lower[8:12] + "-" + lower[12:16] + "-" + lower[16:20] + "-" + lower[20:32], true
+	default:
+		return "", false
+	}
+}
+
+func (h *proxyPWAHandler) isFBZMediaServer(r *http.Request) bool {
+	if h == nil {
+		return false
+	}
+	if h.deps.DB != nil && h.deps.DB.MediaHub != nil && h.deps.DB.MediaHub.Reader != nil {
+		ctx := context.Background()
+		if r != nil {
+			ctx = r.Context()
+		}
+		if st := StoredMediaServerType(ctx, h.deps.DB.MediaHub.Reader); st != "" {
+			return st == "fbz"
+		}
+	}
+	if h.deps.Templates != nil && h.deps.Templates.EmbyLinkStyleValue() == EmbyLinkStyleFBZ {
+		return true
+	}
+	if h.deps.Config != nil && NormalizeEmbyLinkStyle(h.deps.Config.EmbyLinkStyle) == EmbyLinkStyleFBZ {
+		return true
+	}
+	return false
+}
+
+func (h *proxyPWAHandler) isFBZAvatarMissCached(key string) bool {
+	h.avatarMissMu.Lock()
+	defer h.avatarMissMu.Unlock()
+	if h.avatarMisses == nil {
+		return false
+	}
+	exp, ok := h.avatarMisses[key]
+	if !ok {
+		return false
+	}
+	if time.Now().After(exp) {
+		delete(h.avatarMisses, key)
+		return false
+	}
+	return true
+}
+
+func (h *proxyPWAHandler) markFBZAvatarMiss(key string) {
+	h.avatarMissMu.Lock()
+	defer h.avatarMissMu.Unlock()
+	if h.avatarMisses == nil {
+		h.avatarMisses = make(map[string]time.Time)
+	}
+	now := time.Now()
+	if len(h.avatarMisses) >= maxAvatarMissEntries {
+		for k, exp := range h.avatarMisses {
+			if now.After(exp) {
+				delete(h.avatarMisses, k)
+			}
+		}
+		if len(h.avatarMisses) >= maxAvatarMissEntries {
+			n := 0
+			for k := range h.avatarMisses {
+				delete(h.avatarMisses, k)
+				n++
+				if n >= maxAvatarMissEntries/2 {
+					break
+				}
+			}
+		}
+	}
+	h.avatarMisses[key] = now.Add(fbzAvatarMissTTL)
+}
+
+func (h *proxyPWAHandler) clearFBZAvatarMisses() {
+	h.avatarMissMu.Lock()
+	h.avatarMisses = make(map[string]time.Time)
+	h.avatarMissMu.Unlock()
+}
+
 func (h *proxyPWAHandler) serveUserImage(w http.ResponseWriter, r *http.Request, userID string) {
 	if userID == "" || userID == "undefined" || userID == "null" || !safeEmbyIDRe.MatchString(userID) {
 		http.Redirect(w, r, defaultUserAvatarURL, http.StatusFound)
 		return
 	}
-	// Locally uploaded avatars take precedence. FBZ exposes no user images at
-	// all (PrimaryImageTag is null and /Users/{id}/Images/Primary returns 404),
-	// so MediaHub stores user uploads itself in kv_state.
+	// Locally uploaded avatars take precedence over media-server avatars.
 	if h.serveStoredUserAvatar(w, r, userID) {
 		return
+	}
+	canonical, isUUID := formatCanonicalUUID(userID)
+	if isUUID {
+		if canonical != userID && h.serveStoredUserAvatar(w, r, canonical) {
+			return
+		}
+		hexID := strings.ReplaceAll(canonical, "-", "")
+		if hexID != userID && hexID != canonical && h.serveStoredUserAvatar(w, r, hexID) {
+			return
+		}
+	}
+	isFBZ := h.isFBZMediaServer(r)
+	if isFBZ && isUUID {
+		missKey := "avatar:miss:" + canonical
+		if h.isFBZAvatarMissCached(missKey) {
+			http.Redirect(w, r, defaultUserAvatarURL, http.StatusFound)
+			return
+		}
+		fbzRel := fmt.Sprintf("/api/users/%s/avatar", url.PathEscape(canonical))
+		status := h.proxyEmbyImageStatus(w, r, "user:fbz:"+canonical, fbzRel)
+		if status == http.StatusOK {
+			return
+		}
+		if status == http.StatusNotFound {
+			h.markFBZAvatarMiss(missKey)
+			http.Redirect(w, r, defaultUserAvatarURL, http.StatusFound)
+			return
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			http.Redirect(w, r, defaultUserAvatarURL, http.StatusFound)
+			return
+		}
 	}
 	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 	if tag != "" && !safeEmbyIDRe.MatchString(tag) {
@@ -1263,6 +1408,7 @@ func (h *proxyPWAHandler) serveStoredUserAvatar(w http.ResponseWriter, r *http.R
 
 func (h *proxyPWAHandler) handleClearProxyCache(w http.ResponseWriter, r *http.Request) {
 	cleared := h.cache.clear()
+	h.clearFBZAvatarMisses()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"cleared": cleared,

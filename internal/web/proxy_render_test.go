@@ -2,10 +2,22 @@ package web
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"mediahub-go/internal/platform/config"
+	"mediahub-go/internal/platform/db"
+	"mediahub-go/migrations"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -146,5 +158,308 @@ func TestProxyTMDBPoster_UpstreamHitCacheAndMiss(t *testing.T) {
 	}
 	if cc := rec3.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("expected Cache-Control=no-store on 404, got %q", cc)
+	}
+}
+
+// minimalValidJPEG is a tiny valid JPEG payload recognized by http.DetectContentType.
+var minimalValidJPEG = []byte{
+	0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+	0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9,
+}
+
+func TestFormatCanonicalUUID(t *testing.T) {
+	tests := []struct {
+		in     string
+		want   string
+		wantOK bool
+	}{
+		{"ABCDEF01-2345-4678-89AB-CDEF01234567", "abcdef01-2345-4678-89ab-cdef01234567", true},
+		{"abcdef012345467889abcdef01234567", "abcdef01-2345-4678-89ab-cdef01234567", true},
+		{"ABCDEF012345467889ABCDEF01234567", "abcdef01-2345-4678-89ab-cdef01234567", true},
+		{"not-a-uuid", "", false},
+		{"abcdef01-2345-4678-89ab-cdef0123456g", "", false},
+		{"abcdef012345467889abcdef0123456", "", false},
+		{"", "", false},
+	}
+	for _, tc := range tests {
+		got, ok := formatCanonicalUUID(tc.in)
+		if ok != tc.wantOK || got != tc.want {
+			t.Fatalf("formatCanonicalUUID(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestProxyUserImage_FBZNativeAvatarHitAndNormalization(t *testing.T) {
+	const (
+		canonicalUUID = "11111111-2222-4333-8444-555555555555"
+		hexUUID       = "11111111222243338444555555555555"
+	)
+
+	var mu sync.Mutex
+	var requestedPaths []string
+	var lastUA, lastToken string
+
+	h := newProxyPWAHandler(Dependencies{
+		Config: &config.Config{
+			EmbyHost:      "http://mock-fbz.invalid",
+			EmbyAPIKey:    "test-token",
+			EmbyLinkStyle: "fbz",
+		},
+	})
+	h.httpClient = newImageClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		requestedPaths = append(requestedPaths, req.URL.Path)
+		lastUA = req.Header.Get("User-Agent")
+		lastToken = req.Header.Get("X-Emby-Token")
+		mu.Unlock()
+		if req.URL.Path == "/api/users/"+canonicalUUID+"/avatar" {
+			hdr := make(http.Header)
+			hdr.Set("Content-Type", "image/jpeg")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     hdr,
+				Body:       io.NopCloser(bytes.NewReader(minimalValidJPEG)),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusUnauthorized,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"error":"unauthorized"}`)),
+		}, nil
+	}))
+
+	router := chi.NewRouter()
+	h.mountPublicRoutes(router)
+
+	// 1. 36-char hyphenated UUID hits FBZ native /api/users/{uuid}/avatar.
+	rec1 := httptest.NewRecorder()
+	router.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/api/proxy/user_image/"+strings.ToUpper(canonicalUUID), nil))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("hyphenated UUID status = %d, want 200 (loc=%q)", rec1.Code, rec1.Header().Get("Location"))
+	}
+	if ct := rec1.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("Content-Type = %q, want image/jpeg", ct)
+	}
+	if lastUA != mediaHubUserAgent || lastToken != "test-token" {
+		t.Fatalf("headers UA=%q token=%q, want %q / test-token", lastUA, lastToken, mediaHubUserAgent)
+	}
+
+	// 2. 32-char hex UUID normalizes to the same canonical UUID and hits cache (no extra upstream call).
+	rec2 := httptest.NewRecorder()
+	router.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/proxy/user_image/"+strings.ToUpper(hexUUID), nil))
+	if rec2.Code != http.StatusOK || rec2.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("32-hex UUID status=%d ct=%q, want 200 image/jpeg", rec2.Code, rec2.Header().Get("Content-Type"))
+	}
+	if rec2.Header().Get("X-Proxy-Cache") != "HIT" {
+		t.Fatalf("32-hex UUID X-Proxy-Cache = %q, want HIT via canonical key", rec2.Header().Get("X-Proxy-Cache"))
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requestedPaths) != 1 || requestedPaths[0] != "/api/users/"+canonicalUUID+"/avatar" {
+		t.Fatalf("upstream paths = %v, want single /api/users/%s/avatar", requestedPaths, canonicalUUID)
+	}
+}
+
+func TestProxyUserImage_FBZ404NegativeCacheSkipsFallback(t *testing.T) {
+	const (
+		missingUUID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+		deniedUUID  = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+	)
+
+	var mu sync.Mutex
+	var requestedPaths []string
+
+	h := newProxyPWAHandler(Dependencies{
+		Config: &config.Config{
+			EmbyHost:      "http://mock-fbz.invalid",
+			EmbyAPIKey:    "test-token",
+			EmbyLinkStyle: "fbz",
+		},
+	})
+	h.httpClient = newImageClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		requestedPaths = append(requestedPaths, req.URL.Path)
+		mu.Unlock()
+		hdr := make(http.Header)
+		hdr.Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/api/users/" + missingUUID + "/avatar":
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     hdr,
+				Body:       io.NopCloser(strings.NewReader(`{"error":"not found"}`)),
+			}, nil
+		case "/api/users/" + deniedUUID + "/avatar":
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     hdr,
+				Body:       io.NopCloser(strings.NewReader(`{"error":"unauthorized"}`)),
+			}, nil
+		default:
+			t.Errorf("unexpected fallback request to %s", req.URL.Path)
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     hdr,
+				Body:       io.NopCloser(strings.NewReader(`{"error":"unauthorized"}`)),
+			}, nil
+		}
+	}))
+
+	router := chi.NewRouter()
+	h.mountPublicRoutes(router)
+
+	// First 404 redirects to default avatar and populates negative cache.
+	rec1 := httptest.NewRecorder()
+	router.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/api/proxy/user_image/"+missingUUID, nil))
+	if rec1.Code != http.StatusFound || rec1.Header().Get("Location") != defaultUserAvatarURL {
+		t.Fatalf("first 404 = %d loc=%q, want 302 %s", rec1.Code, rec1.Header().Get("Location"), defaultUserAvatarURL)
+	}
+
+	// Second request (even using 32-hex form) hits negative cache without calling FBZ again.
+	rec2 := httptest.NewRecorder()
+	router.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/proxy/user_image/"+strings.ReplaceAll(missingUUID, "-", ""), nil))
+	if rec2.Code != http.StatusFound || rec2.Header().Get("Location") != defaultUserAvatarURL {
+		t.Fatalf("cached 404 = %d loc=%q, want 302 %s", rec2.Code, rec2.Header().Get("Location"), defaultUserAvatarURL)
+	}
+
+	// 401 skips Emby /Users/.../Images/Primary fallback and redirects to default.
+	rec3 := httptest.NewRecorder()
+	router.ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/api/proxy/user_image/"+deniedUUID, nil))
+	if rec3.Code != http.StatusFound || rec3.Header().Get("Location") != defaultUserAvatarURL {
+		t.Fatalf("401 = %d loc=%q, want 302 %s", rec3.Code, rec3.Header().Get("Location"), defaultUserAvatarURL)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requestedPaths) != 2 {
+		t.Fatalf("upstream paths = %v, want exactly 2 calls (1x 404 + 1x 401, zero /Users fallback)", requestedPaths)
+	}
+}
+
+func TestProxyUserImage_NonFBZUsesEmbyPrimaryImage(t *testing.T) {
+	const embyUUID = "12345678-1234-4123-8123-1234567890ab"
+	var gotPath string
+
+	h := newProxyPWAHandler(Dependencies{
+		Config: &config.Config{
+			EmbyHost:      "http://mock-emby.invalid",
+			EmbyAPIKey:    "emby-key",
+			EmbyLinkStyle: "emby",
+		},
+	})
+	h.httpClient = newImageClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotPath = req.URL.RequestURI()
+		hdr := make(http.Header)
+		hdr.Set("Content-Type", "image/jpeg")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     hdr,
+			Body:       io.NopCloser(bytes.NewReader(minimalValidJPEG)),
+		}, nil
+	}))
+
+	router := chi.NewRouter()
+	h.mountPublicRoutes(router)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/proxy/user_image/"+embyUUID, nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("non-FBZ status=%d ct=%q, want 200 image/jpeg", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	want := "/Users/" + embyUUID + "/Images/Primary?width=200&height=200&mode=Crop&quality=90"
+	if gotPath != want {
+		t.Fatalf("non-FBZ upstream URI = %q, want %q", gotPath, want)
+	}
+}
+
+func TestProxyUserImage_LocalKVUploadTakesPriorityOverFBZ(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, db.Options{DataDir: t.TempDir(), MediaHubMigrations: migrations.MediaHubFS()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Persist server_type=fbz and a locally uploaded avatar keyed by canonical UUID.
+	const canonicalUUID = "22222222-3333-4444-8555-666666666666"
+	const hexUUID = "22222222333344448555666666666666"
+	avatarDataURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(minimalValidJPEG)
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := store.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?), (?, ?, ?)`,
+		legacySettingsKVKey, `{"server_type":"fbz"}`, now,
+		"avatar:"+canonicalUUID, fmt.Sprintf("%q", avatarDataURI), now,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	upstreamCalls := 0
+	h := newProxyPWAHandler(Dependencies{
+		DB: store,
+		Config: &config.Config{
+			EmbyHost:   "http://mock-fbz.invalid",
+			EmbyAPIKey: "fbz-key",
+		},
+	})
+	h.httpClient = newImageClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		upstreamCalls++
+		return nil, fmt.Errorf("upstream should not be called when local upload exists")
+	}))
+
+	router := chi.NewRouter()
+	h.mountPublicRoutes(router)
+
+	// Requesting via 32-hex ID should still find the canonical UUID upload in kv_state.
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/proxy/user_image/"+hexUUID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if rec.Header().Get("X-Avatar-Source") != "upload" || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("headers = %v, want X-Avatar-Source=upload & image/jpeg", rec.Header())
+	}
+	if upstreamCalls != 0 {
+		t.Fatalf("upstreamCalls = %d, want 0", upstreamCalls)
+	}
+}
+
+func TestProxyUserImage_InvalidOrTraversalIDRedirectsToDefault(t *testing.T) {
+	upstreamCalls := 0
+	h := newProxyPWAHandler(Dependencies{
+		Config: &config.Config{
+			EmbyHost:      "http://mock-fbz.invalid",
+			EmbyAPIKey:    "fbz-key",
+			EmbyLinkStyle: "fbz",
+		},
+	})
+	h.httpClient = newImageClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		upstreamCalls++
+		return nil, fmt.Errorf("upstream should not be called for invalid user IDs")
+	}))
+
+	router := chi.NewRouter()
+	h.mountPublicRoutes(router)
+
+	invalidTargets := []string{
+		"/api/proxy/user_image",
+		"/api/proxy/user_image?user_id=",
+		"/api/proxy/user_image?user_id=undefined",
+		"/api/proxy/user_image?user_id=null",
+		"/api/proxy/user_image?user_id=../etc/passwd",
+		"/api/proxy/user_image?user_id=foo/bar",
+		"/api/proxy/user_image?user_id=foo%20bar",
+		"/api/proxy/user_image/undefined",
+		"/api/proxy/user_image/null",
+	}
+	for _, target := range invalidTargets {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != defaultUserAvatarURL {
+			t.Fatalf("GET %s = %d loc=%q, want 302 %s", target, rec.Code, rec.Header().Get("Location"), defaultUserAvatarURL)
+		}
+	}
+	if upstreamCalls != 0 {
+		t.Fatalf("upstreamCalls = %d, want 0", upstreamCalls)
 	}
 }

@@ -391,7 +391,7 @@
                     <div class="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-desktop text-sm"></i></div> 硬件设备分布
                 </h3>
             </div>
-            <div class="insight-chart-stage relative flex-1 w-full min-h-[220px] flex items-center justify-center">
+            <div class="insight-chart-stage relative h-60 md:h-64 w-full flex items-center justify-center">
                 <canvas id="deviceChart"></canvas>
             </div>
         </div>
@@ -402,7 +402,7 @@
                     <div class="w-8 h-8 rounded-lg bg-fuchsia-50 dark:bg-fuchsia-500/10 text-fuchsia-500 flex items-center justify-center mr-3 shadow-sm"><i class="fa-solid fa-clapperboard text-sm"></i></div> 播放软件偏好
                 </h3>
             </div>
-            <div class="insight-chart-stage relative flex-1 w-full min-h-[220px] flex items-center justify-center">
+            <div class="insight-chart-stage relative h-60 md:h-64 w-full flex items-center justify-center">
                 <canvas id="clientChart"></canvas>
             </div>
         </div>
@@ -437,6 +437,9 @@
     let currentChartDim = 'month';
     let insightUserCount = 1;
     let latestDetailsData = null;
+    let selectedUserId = 'all';
+    let activeLoadSeq = 0;
+    let activeTrendSeq = 0;
 
     function escapeHtml(text) {
         if (!text) return '';
@@ -445,24 +448,36 @@
         return div.innerHTML;
     }
 
+    function normalizeUserId(id) {
+        return String(id || '').trim().toLowerCase().replace(/-/g, '');
+    }
+
     function getUrlParams() {
-        return new URLSearchParams(window.location.search).get('uid') || new URLSearchParams(window.location.search).get('user_id');
+        const params = new URLSearchParams(window.location.search);
+        return (params.get('uid') || params.get('user_id') || '').trim();
     }
 
     async function init() {
         await loadUsers();
         const targetUid = getUrlParams();
         if (targetUid) {
-            // 设置选中状态
+            const normTarget = normalizeUserId(targetUid);
             const items = document.querySelectorAll('.user-menu-item');
+            let matched = null;
             items.forEach(item => {
-                if (item.dataset.value === targetUid) {
-                    item.classList.add('active');
-                    document.getElementById('user-display').textContent = item.querySelector('span').textContent;
-                } else {
-                    item.classList.remove('active');
+                if (normalizeUserId(item.dataset.value) === normTarget) {
+                    matched = item;
                 }
             });
+            if (matched) {
+                items.forEach(item => item.classList.toggle('active', item === matched));
+                selectedUserId = matched.dataset.value;
+                document.getElementById('user-display').textContent = matched.querySelector('span').textContent;
+            } else {
+                items.forEach(item => item.classList.remove('active'));
+                selectedUserId = targetUid;
+                document.getElementById('user-display').textContent = targetUid;
+            }
         }
         changeUser();
         
@@ -482,11 +497,13 @@
     }
 
     function selectUser(value, label) {
+        selectedUserId = value || 'all';
         document.getElementById('user-display').textContent = label;
         
         // 更新选中状态
+        const normVal = normalizeUserId(selectedUserId);
         document.querySelectorAll('.user-menu-item').forEach(item => {
-            if (item.dataset.value === value) {
+            if (normalizeUserId(item.dataset.value) === normVal) {
                 item.classList.add('active');
             } else {
                 item.classList.remove('active');
@@ -525,9 +542,10 @@
     }
 
     async function changeUser() {
-        // 从当前选中项获取用户ID
+        const loadSeq = ++activeLoadSeq;
+        // 从当前选中项获取用户ID；若 URL 指定了未出现在菜单中的用户 ID，保留 selectedUserId
         const activeItem = document.querySelector('.user-menu-item.active');
-        const userId = activeItem ? activeItem.dataset.value : 'all';
+        const userId = activeItem ? activeItem.dataset.value : (selectedUserId || 'all');
         const selectText = document.getElementById('user-display').textContent;
         const loading = document.getElementById('loading');
         const content = document.getElementById('content-area');
@@ -545,7 +563,7 @@
             } else {
                 const cleanName = selectText;
                 nameEl.innerText = cleanName;
-                const userImgUrl = `/api/proxy/user_image/${userId}?v=${new Date().getTime()}`;
+                const userImgUrl = `/api/proxy/user_image/${encodeURIComponent(userId)}?v=${new Date().getTime()}`;
                 avatarContainer.innerHTML = `
                     <span class='text-indigo-500 text-3xl font-black drop-shadow-sm absolute z-0'>${window.AppRuntime.escapeHtml(cleanName.charAt(0).toUpperCase())}</span>
                     <img src="${userImgUrl}" class="w-full h-full object-cover absolute inset-0 z-10 opacity-0 transition-opacity duration-300" onload="this.style.opacity='1'" onerror="this.style.opacity='0'">
@@ -553,21 +571,28 @@
             }
 
             const newUrl = new URL(window.location);
+            newUrl.searchParams.delete('uid');
             if (userId === 'all') newUrl.searchParams.delete('user_id');
             else newUrl.searchParams.set('user_id', userId);
-            window.history.pushState({}, '', newUrl);
+            window.history.replaceState({}, '', newUrl);
 
-            const detailsData = await fetchUserDetails(userId === 'all' ? null : userId);
+            const targetUserParam = userId === 'all' ? null : userId;
+            const detailsData = await fetchUserDetails(targetUserParam);
+            if (loadSeq !== activeLoadSeq) return;
+
             latestDetailsData = detailsData;
             if (detailsData) {
-                if (userId === 'all') renderGroupComparison(detailsData, null);
-                else {
-                    const globalJson = await window.apiJson('/api/stats/user_details', { retries: 1, timeout: 20000 });
-                    renderGroupComparison(detailsData, globalJson.data);
+                applyUserDetails(detailsData);
+                if (!activeItem && userId !== 'all' && Array.isArray(detailsData.logs) && detailsData.logs.length > 0) {
+                    const resolvedName = (detailsData.logs[0].UserName || '').trim();
+                    if (resolvedName && resolvedName !== '未知用户' && nameEl.innerText === userId) {
+                        nameEl.innerText = resolvedName;
+                        document.getElementById('user-display').textContent = resolvedName;
+                    }
                 }
             }
-            fetchBadges(userId === 'all' ? null : userId);
 
+            // 首屏关键数据就绪后立即解除 loading 并渲染主图表
             loading.classList.add('hidden'); content.classList.remove('hidden');
 
             if (detailsData) {
@@ -576,8 +601,34 @@
                 renderDeviceChart(detailsData.devices);
                 renderClientChart(detailsData.clients);
             }
-            await initTrendChart(userId === 'all' ? null : userId, currentChartDim);
+
+            // 全服对比、成就徽章、趋势图并行异步加载，互不阻塞首屏渲染
+            if (detailsData) {
+                if (userId === 'all') {
+                    renderGroupComparison(detailsData, null);
+                } else {
+                    const cmpEl = document.getElementById('group-comparison');
+                    if (cmpEl) {
+                        cmpEl.innerHTML = '<div class="col-span-full text-center py-5 text-gray-400">正在加载全服对比基线…</div>';
+                    }
+                    window.apiJson('/api/stats/user_details', { retries: 1, timeout: 20000 })
+                        .then((globalJson) => {
+                            if (loadSeq !== activeLoadSeq) return;
+                            renderGroupComparison(detailsData, globalJson?.data || null);
+                        })
+                        .catch(() => {
+                            if (loadSeq !== activeLoadSeq) return;
+                            const el = document.getElementById('group-comparison');
+                            if (el) {
+                                el.innerHTML = '<div class="col-span-full text-center py-5 text-gray-400">全服基线暂时不可用</div>';
+                            }
+                        });
+                }
+            }
+            void fetchBadges(targetUserParam, loadSeq);
+            void initTrendChart(targetUserParam, currentChartDim, loadSeq);
         } catch (e) {
+            if (loadSeq !== activeLoadSeq) return;
             loading.classList.add('hidden'); content.classList.add('hidden'); errorPanel.classList.remove('hidden');
             document.getElementById('details-load-error-message').textContent = e.message || '请检查播放数据源后重试';
             window.AppRuntime.report('page_error', e.message || '数据洞察加载失败', { source:'details.changeUser', stack:e.stack });
@@ -592,13 +643,15 @@
             else { btn.className = "chart-btn px-4 py-1.5 rounded-lg transition text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white font-semibold border border-transparent"; }
         });
         const activeItem = document.querySelector('.user-menu-item.active');
-        const uid = activeItem ? activeItem.dataset.value : 'all';
-        initTrendChart(uid === 'all' ? null : uid, dim);
+        const uid = activeItem ? activeItem.dataset.value : (selectedUserId || 'all');
+        void initTrendChart(uid === 'all' ? null : uid, dim, activeLoadSeq);
     }
 
-    async function initTrendChart(userId, dimension = 'month') {
-        const ctx = document.getElementById('trendChart').getContext('2d');
-        if(charts.trend) charts.trend.destroy();
+    async function initTrendChart(userId, dimension = 'month', loadSeq = activeLoadSeq) {
+        const trendSeq = ++activeTrendSeq;
+        const canvas = document.getElementById('trendChart');
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
 
         const isDark = document.documentElement.classList.contains('dark');
         const gridColor = isDark ? '#2C2C2E' : '#f3f4f6';
@@ -606,14 +659,16 @@
 
         try {
             const endpoint = dimension === 'month' ? '/api/stats/monthly_stats' : '/api/stats/trend?dimension=day';
-            const query = userId ? `${endpoint.includes('?')?'&':'?'}user_id=${userId}` : '';
+            const query = userId ? `${endpoint.includes('?')?'&':'?'}user_id=${encodeURIComponent(userId)}` : '';
             const res = await fetch(`${endpoint}${query}`);
             const json = await res.json();
+            if (loadSeq !== activeLoadSeq || trendSeq !== activeTrendSeq) return;
             const data = json.data || {};
             const labels = Object.keys(data);
             const values = Object.values(data).map(v => Math.round(v/3600));
             renderInsightConclusion(values);
 
+            if(charts.trend) charts.trend.destroy();
             charts.trend = new Chart(ctx, {
                 type: 'bar',
                 data: { labels: labels.length ? labels : ['无'], datasets: [{ data: values.length ? values : [0], backgroundColor: isDark ? '#3b82f6' : '#007AFF', borderRadius: 6, barPercentage: 0.5 }] },
@@ -622,7 +677,9 @@
                     scales: { y: { beginAtZero: true, grid: { color: gridColor }, border:{display:false}, ticks:{color: textColor, font:{size:11}} }, x: { grid: { display: false }, ticks: { color: textColor, font: {family: 'monospace'}, maxRotation: 0 } } }
                 }
             });
-        } catch(e) {}
+        } catch(e) {
+            if (loadSeq !== activeLoadSeq || trendSeq !== activeTrendSeq) return;
+        }
     }
 
     function renderGroupComparison(current, global) {
@@ -693,12 +750,13 @@
         document.getElementById('kpi-peak-note').textContent = peak ? `该时段累计 ${peak[1]} 次播放` : '等待观影时段数据';
     }
 
-    async function fetchBadges(userId) {
+    async function fetchBadges(userId, loadSeq = activeLoadSeq) {
         const container = document.getElementById('badges-container');
         try {
-            const query = userId ? `?user_id=${userId}` : '';
+            const query = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
             const res = await fetch(`/api/stats/badges${query}`);
             const json = await res.json();
+            if (loadSeq !== activeLoadSeq) return;
             if (json.status === 'success' && json.data.length > 0) {
                 let html = '';
                 json.data.forEach(b => {
@@ -710,23 +768,27 @@
                 container.innerHTML = '<span class="text-gray-400 text-[13px] font-medium py-4"><i class="fa-solid fa-ghost mr-2 opacity-50"></i>数据不足，尚无特殊成就</span>';
                 document.getElementById('badge-summary').textContent = '继续积累观影记录，达成条件后会自动点亮成就';
             }
-        } catch(e){ document.getElementById('badge-summary').textContent = '成就数据暂时不可用'; }
+        } catch(e) {
+            if (loadSeq !== activeLoadSeq) return;
+            document.getElementById('badge-summary').textContent = '成就数据暂时不可用';
+        }
     }
 
     async function fetchUserDetails(userId) {
-            const query = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
-            const json = await window.apiJson(`/api/stats/user_details${query}`, { retries: 1, timeout: 20000 });
-            const d = json.data;
+        const query = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
+        const json = await window.apiJson(`/api/stats/user_details${query}`, { retries: 1, timeout: 20000 });
+        return json.data;
+    }
 
-                document.getElementById('hero-plays').innerText = d.overview.total_plays;
-                document.getElementById('hero-hours').innerText = Math.round(d.overview.total_duration / 3600);
-                document.getElementById('hero-avg').innerText = Math.round(d.overview.avg_duration / 60);
-                document.getElementById('hero-days').innerText = d.overview.account_age_days;
+    function applyUserDetails(d) {
+        document.getElementById('hero-plays').innerText = d.overview.total_plays;
+        document.getElementById('hero-hours').innerText = Math.round(d.overview.total_duration / 3600);
+        document.getElementById('hero-avg').innerText = Math.round(d.overview.avg_duration / 60);
+        document.getElementById('hero-days').innerText = d.overview.account_age_days;
 
-                renderPreference(d.preference);
-                renderTopFav(d.top_fav);
-                renderLogs(d.logs);
-                return d;
+        renderPreference(d.preference);
+        renderTopFav(d.top_fav);
+        renderLogs(d.logs);
     }
 
     function renderHourChart(dataObj) {
