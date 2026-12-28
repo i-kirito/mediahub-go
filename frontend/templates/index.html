@@ -3,7 +3,7 @@
 {% block head %}
 <script defer src="/static/vendor/chart/chart.umd.js?v=4.4.0"></script>
 <script defer src="/static/vendor/sortable/Sortable.min.js?v=1.15.0"></script>
-    <link rel="stylesheet" href="/static/css/dashboard.css?v=20261216-lib4">
+    <link rel="stylesheet" href="/static/css/dashboard.css?v=20261228-bento-subs-dl">
 {% endblock %}
 
 {% block content %}
@@ -20,40 +20,72 @@
                 <div class="flex justify-center items-center h-20 col-span-full"><i class="fa-solid fa-spinner fa-spin text-gray-300"></i></div>
             </div>
         </div>
-        {# -- 天气 -- #}
-        <div class="apple-card widget-item dashboard-detail-card stat-card-mobile relative flex flex-col justify-between min-h-[160px] group" data-id="widget-weather" data-default-size="1x3" data-dashboard-detail="weather">
+        {# -- 订阅概览 -- #}
+        <div class="apple-card widget-item dashboard-detail-card stat-card-mobile dash-bento-card relative flex flex-col justify-between min-h-[160px] group" data-id="widget-subscriptions" data-default-size="2x3" data-dashboard-detail="subscriptions">
             <div class="widget-drag-handle absolute top-3 left-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-30 cursor-grab active:cursor-grabbing opacity-0 group-hover:opacity-100"><i class="fa-solid fa-grip-vertical text-[12px]"></i></div>
-            <button onclick="toggleWidgetMenu(event, 'widget-weather')" class="widget-menu-btn absolute top-3 right-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-brand-500 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-20"><i class="fa-solid fa-ellipsis text-[12px]"></i></button>
-            <div class="absolute -top-8 -right-8 w-32 h-32 rounded-full bg-gradient-to-br from-sky-200/40 to-blue-300/20 dark:from-sky-600/15 dark:to-blue-700/10 blur-2xl weather-float"></div>
-            <div class="absolute -bottom-6 -left-6 w-24 h-24 rounded-full bg-gradient-to-tr from-amber-200/30 to-orange-200/20 dark:from-amber-600/10 dark:to-orange-600/5 blur-xl weather-float-slow"></div>
-            <div class="relative z-10 flex justify-between items-start">
-                <div class="flex flex-col">
-                    <h3 class="weather-greeting font-bold tracking-wide text-gray-800 dark:text-gray-200 flex items-center gap-2">
-                        <span id="weather-greeting" class="cursor-pointer hover:text-brand-500 transition-colors" onclick="setWeatherGreeting()" title="点击修改称呼">你好</span>
-                    </h3>
-                    <div class="weather-date text-[11px] text-gray-400 dark:text-gray-500 font-medium flex items-center gap-1 mt-0.5">
-                        <i class="fa-regular fa-calendar-days opacity-60 text-[9px]"></i> <span id="current-date">...</span>
-                    </div>
-                    <div class="flex items-center gap-2 mt-1">
-                        <div class="flex items-center gap-1.5 cursor-pointer group/loc" onclick="setWeatherCity()">
-                            <i class="fa-solid fa-location-dot text-brand-500 text-[10px]"></i>
-                            <span class="weather-location font-medium text-gray-500 group-hover/loc:text-brand-500 transition-colors" id="weather-city">点击设置地点</span>
-                        </div>
-                        <button onclick="refreshWeatherBtn(this)" class="w-5 h-5 flex items-center justify-center rounded-full hover:bg-gray-200/60 dark:hover:bg-white/10 transition-colors" title="刷新天气"><i class="fa-solid fa-arrows-rotate text-[9px] text-gray-400 hover:text-brand-500 transition-colors"></i></button>
-                    </div>
+            <button onclick="toggleWidgetMenu(event, 'widget-subscriptions')" class="widget-menu-btn absolute top-3 right-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-brand-500 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-20"><i class="fa-solid fa-ellipsis text-[12px]"></i></button>
+            <div class="dash-bento-head">
+                <div class="dash-bento-title-wrap">
+                    <span class="dash-bento-badge dash-bento-badge-indigo"><i class="fa-solid fa-rss"></i></span>
+                    <h3 class="dash-bento-title">订阅概览</h3>
+                    <span id="subs-pt-pill" class="dash-bento-pill is-neutral">加载中</span>
                 </div>
-                <div class="weather-emoji flex items-center justify-center drop-shadow-lg weather-icon-bounce" id="weather-icon">🌤️</div>
+                <a href="/subscriptions" onclick="event.stopPropagation()" class="dash-bento-link" title="前往订阅中心">
+                    <span>订阅中心</span><i class="fa-solid fa-arrow-up-right-from-square"></i>
+                </a>
             </div>
-            <div class="weather-gap relative z-10 flex items-end justify-between">
-                <div>
-                    <div class="weather-temp font-black tracking-tighter leading-none text-gray-900 dark:text-white font-mono" id="weather-temp">--°</div>
-                    <div class="weather-desc font-medium text-gray-500 mt-1" id="weather-desc">正在拉取气象数据...</div>
+            <div class="dash-subs-kpis">
+                <div class="dash-kpi-tile">
+                    <span class="dash-kpi-label">追更中</span>
+                    <strong id="subs-kpi-active" class="dash-kpi-val is-indigo font-mono">--</strong>
                 </div>
-                <div class="text-right flex flex-col items-end gap-1">
-                    <div class="flex items-center gap-1.5"><i class="fa-solid fa-droplet text-[9px] text-sky-400"></i><span class="weather-humidity-text font-bold text-gray-700 dark:text-gray-300 font-mono" id="weather-humidity">--%</span></div>
+                <div class="dash-kpi-tile">
+                    <span class="dash-kpi-label">总订阅</span>
+                    <strong id="subs-kpi-total" class="dash-kpi-val font-mono">--</strong>
+                </div>
+                <div class="dash-kpi-tile">
+                    <span class="dash-kpi-label">电影·剧集</span>
+                    <strong id="subs-kpi-split" class="dash-kpi-val font-mono">--</strong>
+                </div>
+                <div class="dash-kpi-tile">
+                    <span class="dash-kpi-label">活跃PT站</span>
+                    <strong id="subs-kpi-sites" class="dash-kpi-val font-mono">--</strong>
                 </div>
             </div>
-            <div id="weather-forecast" class="weather-forecast relative z-10 flex gap-2"></div>
+            <div id="subs-overview-list" class="dash-bento-list">
+                <div class="dash-bento-empty"><i class="fa-solid fa-spinner fa-spin"></i><span>正在加载订阅概览...</span></div>
+            </div>
+        </div>
+
+        {# -- 下载概览 -- #}
+        <div class="apple-card widget-item dashboard-detail-card stat-card-mobile dash-bento-card relative flex flex-col justify-between min-h-[160px] group" data-id="widget-downloads" data-default-size="2x3" data-dashboard-detail="downloads">
+            <div class="widget-drag-handle absolute top-3 left-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-30 cursor-grab active:cursor-grabbing opacity-0 group-hover:opacity-100"><i class="fa-solid fa-grip-vertical text-[12px]"></i></div>
+            <button onclick="toggleWidgetMenu(event, 'widget-downloads')" class="widget-menu-btn absolute top-3 right-3 w-7 h-7 flex items-center justify-center rounded-lg text-gray-300 dark:text-gray-600 hover:text-brand-500 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors z-20"><i class="fa-solid fa-ellipsis text-[12px]"></i></button>
+            <div class="dash-bento-head">
+                <div class="dash-bento-title-wrap">
+                    <span class="dash-bento-badge dash-bento-badge-sky"><i class="fa-solid fa-cloud-arrow-down"></i></span>
+                    <h3 class="dash-bento-title">下载概览</h3>
+                    <span id="dl-client-pill" class="dash-bento-pill is-neutral">检测中</span>
+                </div>
+                <button type="button" onclick="refreshDownloadsOverview(event)" class="dash-bento-refresh-btn" title="刷新下载概览" aria-label="刷新下载概览">
+                    <i id="dl-refresh-icon" class="fa-solid fa-arrows-rotate"></i>
+                </button>
+            </div>
+            <div class="dash-dl-bar">
+                <div class="dash-dl-speeds">
+                    <span class="dash-speed-item is-down"><i class="fa-solid fa-arrow-down"></i><strong id="dl-speed-down" class="font-mono">0 B/s</strong></span>
+                    <span class="dash-speed-item is-up"><i class="fa-solid fa-arrow-up"></i><strong id="dl-speed-up" class="font-mono">0 B/s</strong></span>
+                </div>
+                <div class="dash-dl-chips">
+                    <span class="dash-status-chip is-sky">下载中 <b id="dl-chip-downloading" class="font-mono">0</b></span>
+                    <span class="dash-status-chip is-emerald">做种 <b id="dl-chip-seeding" class="font-mono">0</b></span>
+                    <span class="dash-status-chip is-amber">暂停 <b id="dl-chip-paused" class="font-mono">0</b></span>
+                    <span class="dash-status-chip is-indigo">近期推种 <b id="dl-chip-pushes" class="font-mono">0</b></span>
+                </div>
+            </div>
+            <div id="dl-overview-list" class="dash-bento-list">
+                <div class="dash-bento-empty"><i class="fa-solid fa-spinner fa-spin"></i><span>正在加载下载状态...</span></div>
+            </div>
         </div>
 
         {# -- 服务器状态 -- #}
@@ -291,12 +323,12 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/dashboard/state.js?v=cardslim-20261209-v2"></script>
+<script src="/static/js/dashboard/state.js?v=20261228-bento-subs-dl"></script>
 <script src="/static/js/dashboard/utils.js?v={{ asset_version }}-authfix-20261218"></script>
 <script src="/static/js/dashboard/layout.js?v={{ asset_version }}-dashboard-scale-20261209"></script>
-<script src="/static/js/dashboard/widgets.js?v={{ asset_version }}-20261225-recentv7"></script>
+<script src="/static/js/dashboard/widgets.js?v={{ asset_version }}-20261225-recentv7-20261228-subsdl"></script>
 <script src="/static/js/dashboard/charts.js?v={{ asset_version }}-trendfix-20261216"></script>
-<script src="/static/js/dashboard/details.js?v={{ asset_version }}"></script>
-<script src="/static/js/dashboard/init.js?v={{ asset_version }}-fastp2-20261218"></script>
+<script src="/static/js/dashboard/details.js?v={{ asset_version }}-20261228-subs-dl"></script>
+<script src="/static/js/dashboard/init.js?v={{ asset_version }}-20261228-subs-dl"></script>
 <script>setEmbyConfig(window.EmbyLinks.base, window.EmbyLinks.serverId);</script>
 {% endblock %}

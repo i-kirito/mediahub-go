@@ -15,6 +15,8 @@ function cancelDashboardRequests() {
     }
     window.AppRuntime?.stopPoll('dashboard.system-monitor');
     window.AppRuntime?.stopPoll('dashboard.now-playing');
+    window.AppRuntime?.stopPoll('dashboard.subscriptions-overview');
+    window.AppRuntime?.stopPoll('dashboard.downloads-overview');
     if (window._dashboardStatsRetryTimer) clearTimeout(window._dashboardStatsRetryTimer);
     window._dashboardStatsRetryTimer = null;
     if (window._dashboardStatsPending) window._dashboardStatsPending = { library: false, added: false };
@@ -105,11 +107,11 @@ function resetDashboardLayout() {
 
 /* ---- 骨架屏渲染 ---- */
 function showSkeletons() {
-    // 天气骨架
-    const weatherTemp = document.getElementById('weather-temp');
-    const weatherDesc = document.getElementById('weather-desc');
-    if (weatherTemp) weatherTemp.innerHTML = '<span class="skeleton skeleton-text skeleton-text-xl inline-block" style="width:80px"></span>';
-    if (weatherDesc) weatherDesc.innerHTML = '<span class="skeleton skeleton-text inline-block" style="width:120px"></span>';
+    // 订阅概览 / 下载概览骨架
+    ['subs-kpi-active', 'subs-kpi-total', 'subs-kpi-split', 'subs-kpi-sites'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = '<span class="skeleton skeleton-text inline-block" style="width:36px"></span>';
+    });
 
     // 🔥 服务器状态不显示骨架屏，保持 --% 状态，等待 fetchSystemMonitor 更新
     // 因为 fetchSystemMonitor 会先从缓存读取，再后台刷新
@@ -492,8 +494,6 @@ function hasDataChanged(oldData, newData, keys) {
 async function init() {
     // 仪表盘聚合接口展示全站口径；恢复请求必须沿用同一范围。
     const dashboardStatsUserId = 'all';
-    // 🔥 日期显示（立即显示，不等待）
-    document.getElementById('current-date').textContent = new Date().toLocaleDateString('zh-CN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
     // 🔥 布局引擎异步初始化（不阻塞其他操作）
     Layout.init().then(() => Layout.setupResizeObserver()).catch(() => {});
@@ -580,18 +580,20 @@ async function init() {
     window.AppRuntime?.every('dashboard.system-monitor', fetchSystemMonitor, 30000, { silent: true, maxBackoff: 4 });
 
     // ===== 🔥 P2：非核心数据立即并行加载（不再人为延迟2秒） =====
-    // 这些接口本身均为毫秒级，此前延迟 2 秒会让天气/待处理/本周入库在刷新页面后明显慢半拍。
     if (!signal.aborted) {
-        fetchWeather().catch(() => {});
+        fetchSubscriptionsOverview().catch(() => {});
+        fetchDownloadsOverview().catch(() => {});
         fetchTodayCalendar().catch(() => {});
         fetchConnectivity().catch(() => {});
         fetchTasksHealth().catch(() => {});
         fetchAttention().catch(() => {});
         fetchAddedStats().catch(() => {});
 
-        // 🔥 正在热播：首次加载 + 10秒轮询
+        // 🔥 正在热播 + 订阅/下载概览：按共享运行时周期刷新（页面隐藏或离线自动暂停）
         fetchNowPlaying().catch(() => {});
         window.AppRuntime?.every('dashboard.now-playing', fetchNowPlaying, 10000, { silent: true, maxBackoff: 4 });
+        window.AppRuntime?.every('dashboard.subscriptions-overview', fetchSubscriptionsOverview, 60000, { silent: true, maxBackoff: 4 });
+        window.AppRuntime?.every('dashboard.downloads-overview', fetchDownloadsOverview, 15000, { silent: true, maxBackoff: 4 });
     }
 
     // ===== 🔥 P3：延迟加载海报列表（懒加载） =====

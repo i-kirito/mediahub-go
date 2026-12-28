@@ -556,21 +556,26 @@ func mountStage1Routes(r chi.Router, deps Dependencies) {
 			settingsCompat.mountAdminRoutes(admin)
 		})
 	}
-	if deps.Analytics != nil {
-		if deps.Auth != nil {
-			// Stage 1 site-wide analytics, dashboard layout, and watch history are admin-only.
-			r.Group(func(admin chi.Router) {
-				admin.Use(deps.Auth.CSRFMiddleware())
-				admin.Use(deps.Auth.AuthMiddleware())
-				admin.Use(deps.Auth.RequireAdminOrPermission())
+	dashboardOverview := newDashboardOverviewHandler(deps)
+	if deps.Auth != nil {
+		// Stage 1 site-wide analytics, dashboard layout, overview cards, and watch history are admin-only.
+		r.Group(func(admin chi.Router) {
+			admin.Use(deps.Auth.CSRFMiddleware())
+			admin.Use(deps.Auth.AuthMiddleware())
+			admin.Use(deps.Auth.RequireAdminOrPermission())
+			if deps.Analytics != nil {
 				deps.Analytics.MountRoutes(admin)
-			})
-		} else {
-			r.Group(func(admin chi.Router) {
-				admin.Use(authUnavailableMiddleware)
+			}
+			dashboardOverview.mountRoutes(admin)
+		})
+	} else {
+		r.Group(func(admin chi.Router) {
+			admin.Use(authUnavailableMiddleware)
+			if deps.Analytics != nil {
 				deps.Analytics.MountRoutes(admin)
-			})
-		}
+			}
+			dashboardOverview.mountRoutes(admin)
+		})
 	}
 	if deps.Notify != nil {
 		deps.Notify.MountWebhookRoute(r)

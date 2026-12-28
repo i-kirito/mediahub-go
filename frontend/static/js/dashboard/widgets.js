@@ -15,74 +15,6 @@ function withHomeThumb(url) {
     return url + (url.includes('?') ? '&' : '?') + HOME_THUMB_PARAMS;
 }
 
-/* ---- 自定义输入对话框 ---- */
-function showDashInputDialog(options) {
-    const { title = '输入', placeholder = '', defaultValue = '', onConfirm } = options;
-
-    // 创建遮罩层
-    const overlay = document.createElement('div');
-    overlay.className = 'fixed inset-0 z-[300] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4';
-    overlay.id = 'dash-input-dialog-overlay';
-
-    // 创建对话框
-    overlay.innerHTML = `
-        <div class="bg-white dark:bg-[#1C1C1E] rounded-2xl shadow-2xl w-full max-w-sm border border-gray-100 dark:border-white/10 transform transition-all duration-300 scale-95 opacity-0" id="dash-input-dialog-content">
-            <div class="px-6 py-4 border-b border-gray-100 dark:border-white/5">
-                <h3 class="text-[16px] font-bold text-gray-800 dark:text-gray-100">${escapeHtml(title)}</h3>
-            </div>
-            <div class="p-6">
-                <input type="text" id="dash-input-dialog-input" value="${escapeHtml(defaultValue)}" placeholder="${escapeHtml(placeholder)}" class="w-full px-4 py-3 rounded-xl border border-gray-200/80 dark:border-white/10 bg-gray-50 dark:bg-black/20 focus:ring-2 focus:ring-brand-500 outline-none text-[14px] transition-all shadow-sm dark:text-white">
-            </div>
-            <div class="px-6 py-4 border-t border-gray-100 dark:border-white/5 bg-gray-50/50 dark:bg-black/20 rounded-b-2xl flex justify-end gap-3">
-                <button id="dash-input-dialog-cancel" class="px-5 py-2.5 bg-gray-100 dark:bg-[#2C2C2E] text-gray-600 dark:text-gray-300 rounded-xl text-[13px] font-bold hover:bg-gray-200 dark:hover:bg-[#3A3A3C] transition-colors">取消</button>
-                <button id="dash-input-dialog-confirm" class="px-6 py-2.5 bg-brand-500 text-white rounded-xl text-[13px] font-bold hover:bg-brand-600 transition-colors shadow-md shadow-brand-500/20">确定</button>
-            </div>
-        </div>
-    `;
-
-    document.body.appendChild(overlay);
-
-    // 获取元素
-    const content = overlay.querySelector('#dash-input-dialog-content');
-    const input = overlay.querySelector('#dash-input-dialog-input');
-    const cancelBtn = overlay.querySelector('#dash-input-dialog-cancel');
-    const confirmBtn = overlay.querySelector('#dash-input-dialog-confirm');
-
-    // 动画进入
-    requestAnimationFrame(() => {
-        content.classList.remove('scale-95', 'opacity-0');
-        content.classList.add('scale-100', 'opacity-100');
-    });
-
-    // 聚焦输入框
-    setTimeout(() => input.focus(), 100);
-
-    // 关闭函数
-    const close = () => {
-        content.classList.remove('scale-100', 'opacity-100');
-        content.classList.add('scale-95', 'opacity-0');
-        setTimeout(() => overlay.remove(), 200);
-    };
-
-    // 事件绑定
-    cancelBtn.onclick = close;
-    confirmBtn.onclick = () => {
-        const value = input.value;
-        close();
-        if (onConfirm) onConfirm(value);
-    };
-    input.onkeydown = (e) => {
-        if (e.key === 'Enter') {
-            confirmBtn.click();
-        } else if (e.key === 'Escape') {
-            close();
-        }
-    };
-    overlay.onclick = (e) => {
-        if (e.target === overlay) close();
-    };
-}
-
 /* ---- 导航跳转 ---- */
 function isSafeLibraryOpenUrl(urlValue) {
     const raw = String(urlValue || '').trim();
@@ -138,242 +70,228 @@ function jumpToLibrary(libraryId) {
 }
 function jumpToUserInsight(userId) { window.location.href = `/details?uid=${userId}`; }
 
-/* ---- 天气(后端缓存,前端直接调用) ---- */
-let _weatherGreeting = '';  // 自定义问候语(从后端加载)
-let _weatherGreetingLoaded = false;  // 是否已加载
-
-function setWeatherCity() {
-    const current = localStorage.getItem('ep_weather_city') || '';
-    showDashInputDialog({
-        title: '设置城市',
-        placeholder: '请输入城市名(如:北京、上海、Tokyo)',
-        defaultValue: current,
-        onConfirm: (city) => {
-            if (city && city.trim() !== '') {
-                localStorage.setItem('ep_weather_city', city.trim());
-                // 强制刷新后端缓存
-                fetchJSON('/api/system/weather/refresh?city=' + encodeURIComponent(city.trim()), { method: 'POST' })
-                    .then(() => fetchWeather(true))
-                    .catch(() => fetchWeather(true));
-            }
-        }
-    });
-}
-
-function setWeatherGreeting() {
-    const current = _weatherGreeting || '';
-    showDashInputDialog({
-        title: '修改称呼',
-        placeholder: '请输入自定义称呼(如:主人、小明)',
-        defaultValue: current,
-        onConfirm: (name) => {
-            if (name !== null) {
-                _weatherGreeting = name.trim();
-                _weatherGreetingLoaded = true;
-                // 保存到后端配置
-                fetchJSON('/api/settings/weather_greeting', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ weather_greeting: _weatherGreeting })
-                }).then(() => {
-                    updateWeatherGreeting();
-                }).catch(() => {
-                    updateWeatherGreeting();
-                });
-            }
-        }
-    });
-}
-
-function updateWeatherGreeting() {
-    const hour = new Date().getHours();
-    let timeGreeting = '你好';
-    if (hour < 6) timeGreeting = '夜深了';
-    else if (hour < 12) timeGreeting = '早上好';
-    else if (hour < 18) timeGreeting = '下午好';
-    else timeGreeting = '晚上好';
-
-    const name = _weatherGreeting || '管家';
-    const greetingEl = document.getElementById('weather-greeting');
-    if (greetingEl) {
-        greetingEl.textContent = timeGreeting + ',' + name;
+/* ---- 订阅概览 & 下载概览格式化工具 ---- */
+function formatDashBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let val = n;
+    let idx = 0;
+    while (val >= 1024 && idx < units.length - 1) {
+        val /= 1024;
+        idx++;
     }
+    return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }
 
-// 从后端加载问候语配置
-// 使用公开只读子集 /api/settings/public，避免没有 settings 权限的子账号被 403。
-function loadWeatherGreeting() {
-    return fetchJSON('/api/settings/public').then(res => {
-        const data = res.data || res;
-        if (res.status === 'success' && data && data.weather_greeting) {
-            _weatherGreeting = data.weather_greeting;
-        }
-        _weatherGreetingLoaded = true;
-    }).catch(() => {
-        _weatherGreetingLoaded = true;
-    });
+function formatDashSpeed(bytesPerSec) {
+    return `${formatDashBytes(bytesPerSec)}/s`;
 }
 
-// 统一应用天气接口响应并写入本地缓存，避免刷新时重复请求。
-function applyWeatherPayload(json, city) {
-    if (!json || json.loading || !json.success || !json.data) return false;
-    const current = (json.data.current_condition || [])[0];
-    if (!current) return false;
-    const forecast = json.data.forecast || [];
-    applyWeatherData(current);
-    applyForecast(forecast);
-    localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify({ data: current, forecast, city, ts: Date.now() }));
-    return true;
+function formatDashPushBadge(status, dryRun) {
+    const s = String(status || '').toLowerCase();
+    if (s === 'pushed' && !dryRun) return { label: '已推种', cls: 'is-emerald' };
+    if (s === 'would_push' || dryRun) return { label: '模拟命中', cls: 'is-indigo' };
+    if (s === 'failed') return { label: '失败', cls: 'is-rose' };
+    if (s === 'skipped_in_library') return { label: '已在库', cls: 'is-neutral' };
+    if (s === 'skipped_duplicate') return { label: '已去重', cls: 'is-neutral' };
+    return { label: status || '记录', cls: 'is-neutral' };
 }
 
-// 刷新按钮(带动画)
-function refreshWeatherBtn(btn) {
-    const icon = btn.querySelector('i');
-    if (icon.classList.contains('animate-spin')) return;  // 防止重复点击
-
-    icon.classList.add('animate-spin');
-
-    // 强制刷新后端缓存，并直接使用刷新响应渲染，省去二次 GET。
-    const city = localStorage.getItem('ep_weather_city') || '北京';
-    fetchJSON('/api/system/weather/refresh?city=' + encodeURIComponent(city), { method: 'POST' })
-        .then(json => {
-            if (!applyWeatherPayload(json, city)) return fetchWeather(true);
-        })
-        .catch(() => fetchWeather(true))
-        .finally(() => {
-            setTimeout(() => {
-                icon.classList.remove('animate-spin');
-            }, 500);
-        });
-}
-
-const WEATHER_CACHE_KEY = 'ep_weather_cache_v3';
-const WEATHER_CACHE_TTL = 1800000; // 30分钟
-
-let _weatherRetryCount = 0;
-const _WEATHER_MAX_RETRIES = 3;
-
-function fetchWeather(forceRefresh = false) {
-    const city = localStorage.getItem('ep_weather_city') || '北京';
-    const cityEl = document.getElementById('weather-city');
-    if (cityEl) cityEl.textContent = city;
-
-    // 🔥 每次都重新加载问候语(确保跨设备同步)
-    loadWeatherGreeting().finally(() => {
-        updateWeatherGreeting();
-    });
-
-    // 🔥 先从 localStorage 缓存秒出，再后台刷新
-    if (!forceRefresh) {
-        try {
-            const cached = localStorage.getItem(WEATHER_CACHE_KEY);
-            if (cached) {
-                const { data, forecast, city: cachedCity, ts } = JSON.parse(cached);
-                if (data && cachedCity === city && Date.now() - ts < WEATHER_CACHE_TTL) {
-                    applyWeatherData(data);
-                    applyForecast(forecast || []);
-                    // 缓存有效，后台静默刷新
-                    _weatherBackgroundRefresh(city);
-                    return Promise.resolve();
-                }
-            }
-        } catch (e) {}
-    }
-
-    // 🔥 无缓存或强制刷新，走网络请求
-    return fetchJSON(`/api/system/weather?city=${encodeURIComponent(city)}`, { noCache: true })
-        .then(json => {
-            if (json.loading) {
-                if (_weatherRetryCount < _WEATHER_MAX_RETRIES) {
-                    _weatherRetryCount++;
-                    document.getElementById('weather-desc').textContent = '加载中...';
-                    setTimeout(() => fetchWeather(true), 3000);
-                } else {
-                    document.getElementById('weather-desc').textContent = '数据加载超时';
-                }
-                return;
-            }
-            _weatherRetryCount = 0;
-            if (!applyWeatherPayload(json, city)) throw new Error('no data');
-        })
-        .catch(() => { document.getElementById('weather-desc').textContent = '数据拉取失败'; });
-}
-
-function _weatherBackgroundRefresh(city) {
-    fetchJSON(`/api/system/weather?city=${encodeURIComponent(city)}`, { noCache: true })
-        .then(json => { applyWeatherPayload(json, city); })
-        .catch(() => {});
-}
-
-function translateWeatherDesc(raw) {
-    if (!raw) return '未知';
-    const s = raw.trim();
-    if (/[一-龥]/.test(s)) return s;
-    const lower = s.toLowerCase();
-    const map = {
-        'clear':'晴朗','sunny':'晴天','partly cloudy':'多云','partly clear':'多云',
-        'cloudy':'阴天','overcast':'阴天','mist':'薄雾','fog':'大雾',
-        'rain':'有雨','light rain':'小雨','moderate rain':'中雨','heavy rain':'大雨',
-        'torrential rain':'暴雨','drizzle':'毛毛雨','light drizzle':'毛毛雨',
-        'showers':'阵雨','rain shower':'阵雨','light rain shower':'小阵雨',
-        'moderate or heavy rain shower':'中到大阵雨','torrential rain shower':'暴雨',
-        'snow':'下雪','light snow':'小雪','moderate snow':'中雪','heavy snow':'大雪',
-        'blizzard':'暴风雪','sleet':'雨夹雪','light sleet':'小雨夹雪',
-        'ice pellets':'冰粒','freezing rain':'冻雨','freezing fog':'冻雾',
-        'thundery outbreaks':'雷阵雨','thunder':'雷阵雨','thunderstorm':'雷暴',
-        'patchy rain possible':'局部小雨','patchy light rain':'局部小雨',
-        'patchy light drizzle':'局部毛毛雨','patchy light snow':'局部小雪',
-        'patchy moderate snow':'局部中雪','patchy heavy snow':'局部大雪',
-        'moderate rain at times':'时有中雨','light freezing rain':'小冻雨',
-        'moderate or heavy freezing rain':'中到大冻雨','moderate or heavy sleet':'中到大雨夹雪',
-        'light snow showers':'小阵雪','moderate or heavy snow showers':'中到大阵雪',
-        'light sleet showers':'小雨夹雪阵雨','moderate or heavy sleet showers':'中到大雨夹雪阵雨'
+/* ---- 订阅概览卡片 ---- */
+async function fetchSubscriptionsOverview() {
+    const listEl = document.getElementById('subs-overview-list');
+    if (!listEl) return;
+    const setText = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(val);
     };
-    if (map[lower]) return map[lower];
-    if (lower.includes('thunder')) return '雷阵雨';
-    if (lower.includes('snow')) return '小雪';
-    if (lower.includes('sleet')) return '雨夹雪';
-    if (lower.includes('heavy rain') || lower.includes('torrential')) return '大雨';
-    if (lower.includes('rain') || lower.includes('drizzle')) return '小雨';
-    if (lower.includes('shower')) return '阵雨';
-    if (lower.includes('fog') || lower.includes('mist')) return '雾';
-    if (lower.includes('cloud') || lower.includes('overcast')) return '多云';
-    if (lower.includes('clear') || lower.includes('sunny')) return '晴天';
-    return s;
+    try {
+        const json = await fetchJSON('/api/dashboard/subscriptions', { noCache: true, signal: getDashboardSignal() });
+        if (!json || json.status !== 'success' || !json.data) {
+            listEl.innerHTML = '<div class="dash-bento-empty"><span>订阅数据暂不可用</span></div>';
+            return;
+        }
+        const d = json.data;
+        const active = Number(d.active) || 0;
+        const total = Number(d.total) || 0;
+        const movies = Number(d.movies) || 0;
+        const tv = Number(d.tv) || 0;
+        const sitesEnabled = Number(d.pt_sites_enabled) || 0;
+        const sitesTotal = Number(d.pt_sites_total) || 0;
+
+        setText('subs-kpi-active', active);
+        setText('subs-kpi-total', total);
+        setText('subs-kpi-split', `${movies} · ${tv}`);
+        setText('subs-kpi-sites', `${sitesEnabled}/${sitesTotal}`);
+
+        const pill = document.getElementById('subs-pt-pill');
+        if (pill) {
+            if (d.pt_rss_enabled && !d.pt_dry_run) {
+                pill.textContent = 'RSS 运行中';
+                pill.className = 'dash-bento-pill is-emerald';
+            } else if (d.pt_rss_enabled && d.pt_dry_run) {
+                pill.textContent = 'RSS 模拟';
+                pill.className = 'dash-bento-pill is-indigo';
+            } else if (d.pt_dry_run) {
+                pill.textContent = 'Dry-Run';
+                pill.className = 'dash-bento-pill is-neutral';
+            } else {
+                pill.textContent = 'RSS 待开启';
+                pill.className = 'dash-bento-pill is-neutral';
+            }
+        }
+
+        const subs = Array.isArray(d.subscriptions) ? d.subscriptions : [];
+        const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
+
+        if (subs.length > 0) {
+            listEl.innerHTML = subs.slice(0, 3).map(item => {
+                const isTV = String(item.media_type || '').toLowerCase() === 'tv';
+                const seasonNum = Number(item.season) || 0;
+                const yearNum = Number(item.year) || 0;
+                const typeChip = isTV
+                    ? (seasonNum > 0 ? `剧集 S${String(seasonNum).padStart(2, '0')}` : '剧集')
+                    : (yearNum > 0 ? `电影 ${yearNum}` : '电影');
+                return `<div class="dash-bento-row">
+                    <span class="dash-bento-row-dot is-indigo"></span>
+                    <span class="dash-bento-row-title">${escapeHtml(item.title || '未命名订阅')}</span>
+                    <span class="dash-bento-chip is-neutral">${escapeHtml(typeChip)}</span>
+                    <span class="dash-bento-chip is-indigo">追更中</span>
+                </div>`;
+            }).join('');
+        } else if (pushes.length > 0) {
+            listEl.innerHTML = pushes.slice(0, 3).map(hit => {
+                const badge = formatDashPushBadge(hit.status, Boolean(hit.dry_run));
+                return `<div class="dash-bento-row">
+                    <span class="dash-bento-row-dot is-emerald"></span>
+                    <span class="dash-bento-row-title">${escapeHtml(hit.title || '未命名种子')}</span>
+                    <span class="dash-bento-chip is-neutral">${escapeHtml(hit.site_name || 'PT')}</span>
+                    <span class="dash-bento-chip ${badge.cls}">${escapeHtml(badge.label)}</span>
+                </div>`;
+            }).join('');
+        } else {
+            listEl.innerHTML = '<div class="dash-bento-empty"><i class="fa-solid fa-rss"></i><span>暂无活跃订阅，点击右上角前往订阅中心</span></div>';
+        }
+    } catch (e) {
+        if (e && e.name !== 'AbortError') {
+            listEl.innerHTML = '<div class="dash-bento-empty"><span>订阅概览加载失败</span></div>';
+        }
+    }
 }
 
-function applyWeatherData(current) {
-    document.getElementById('weather-temp').textContent = current.temp_C + '°';
-    document.getElementById('weather-humidity').textContent = current.humidity + '%';
+/* ---- 下载概览卡片 ---- */
+async function fetchDownloadsOverview(forceRefresh = false) {
+    const listEl = document.getElementById('dl-overview-list');
+    if (!listEl) return;
+    const setText = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(val);
+    };
+    try {
+        const url = forceRefresh ? '/api/dashboard/downloads?refresh=1' : '/api/dashboard/downloads';
+        const json = await fetchJSON(url, { noCache: true, signal: getDashboardSignal() });
+        if (!json || json.status !== 'success' || !json.data) {
+            listEl.innerHTML = '<div class="dash-bento-empty"><span>下载状态暂不可用</span></div>';
+            return;
+        }
+        const d = json.data;
+        const configured = Number(d.configured_clients) || 0;
+        const online = Number(d.online_clients) || 0;
+        const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+        const pushes = Array.isArray(d.pt_pushes) ? d.pt_pushes : [];
+        const t115Items = Array.isArray(d.transfers_115?.items) ? d.transfers_115.items : [];
 
-    const rawZh = current.lang_zh && current.lang_zh[0] && current.lang_zh[0].value;
-    const rawEn = current.weatherDesc && current.weatherDesc[0] && current.weatherDesc[0].value;
-    // lang_zh 有时返回英文（wttr.in），必须验证是真中文才用
-    const desc = (rawZh && /[一-龥]/.test(rawZh)) ? rawZh : translateWeatherDesc(rawEn);
+        const pill = document.getElementById('dl-client-pill');
+        if (pill) {
+            if (configured === 0) {
+                pill.textContent = '未配置';
+                pill.className = 'dash-bento-pill is-neutral';
+            } else if (online > 0) {
+                pill.textContent = `${online}/${configured} 在线`;
+                pill.className = 'dash-bento-pill is-emerald';
+            } else {
+                pill.textContent = '离线';
+                pill.className = 'dash-bento-pill is-amber';
+            }
+        }
 
-    document.getElementById('weather-desc').textContent = desc;
-    document.getElementById('weather-icon').textContent = getWeatherIcon(desc);
+        setText('dl-speed-down', formatDashSpeed(d.dl_speed));
+        setText('dl-speed-up', formatDashSpeed(d.up_speed));
+        setText('dl-chip-downloading', Number(d.downloading) || 0);
+        setText('dl-chip-seeding', Number(d.seeding) || 0);
+        setText('dl-chip-paused', Number(d.paused) || 0);
+        setText('dl-chip-pushes', pushes.length);
+
+        const activeDownloads = tasks.filter(t => {
+            const st = String(t.state || '').toLowerCase();
+            return st === 'downloading' || st === 'stalled' || st === 'queued' || Number(t.dl_speed) > 0;
+        });
+
+        const renderTaskRows = (items) => items.slice(0, 2).map(t => {
+            const pct = Math.max(0, Math.min(100, Math.round((Number(t.progress) || 0) * 10) / 10));
+            const st = String(t.state || '').toLowerCase();
+            const isSeeding = st === 'seeding' || st === 'completed';
+            const fillCls = isSeeding ? 'is-emerald' : (st === 'paused' || st === 'stalled' ? 'is-amber' : 'is-sky');
+            const speedText = Number(t.dl_speed) > 0
+                ? `↓ ${formatDashSpeed(t.dl_speed)}`
+                : (Number(t.up_speed) > 0 ? `↑ ${formatDashSpeed(t.up_speed)}` : (isSeeding ? '做种中' : '等待中'));
+            return `<div class="dash-dl-task-row">
+                <div class="dash-dl-task-head">
+                    <span class="dash-bento-row-title">${escapeHtml(t.name || '未命名任务')}</span>
+                    <span class="dash-dl-task-meta font-mono">${escapeHtml(speedText)} · ${pct.toFixed(pct >= 100 ? 0 : 1)}%</span>
+                </div>
+                <div class="dash-dl-progress-track"><div class="dash-dl-progress-fill ${fillCls}" style="width:${pct}%"></div></div>
+            </div>`;
+        }).join('');
+
+        if (activeDownloads.length > 0) {
+            listEl.innerHTML = renderTaskRows(activeDownloads);
+        } else if (tasks.length > 0) {
+            listEl.innerHTML = renderTaskRows(tasks);
+        } else if (pushes.length > 0) {
+            listEl.innerHTML = pushes.slice(0, 3).map(hit => {
+                const badge = formatDashPushBadge(hit.status, Boolean(hit.dry_run));
+                return `<div class="dash-bento-row">
+                    <span class="dash-bento-row-dot is-sky"></span>
+                    <span class="dash-bento-row-title">${escapeHtml(hit.title || '未命名推种')}</span>
+                    <span class="dash-bento-chip is-neutral">${escapeHtml(hit.site_name || 'PT')}</span>
+                    <span class="dash-bento-chip ${badge.cls}">${escapeHtml(badge.label)}</span>
+                </div>`;
+            }).join('');
+        } else if (t115Items.length > 0) {
+            listEl.innerHTML = t115Items.slice(0, 3).map(item => {
+                const st = String(item.status || 'pending');
+                const cls = st === 'completed' || st === 'success' ? 'is-emerald' : (st === 'failed' ? 'is-rose' : 'is-sky');
+                return `<div class="dash-bento-row">
+                    <span class="dash-bento-row-dot is-emerald"></span>
+                    <span class="dash-bento-row-title">${escapeHtml(item.title || '115 转存')}</span>
+                    <span class="dash-bento-chip ${cls}">${escapeHtml(st)}</span>
+                </div>`;
+            }).join('');
+        } else if (configured === 0) {
+            listEl.innerHTML = '<div class="dash-bento-empty"><i class="fa-solid fa-plug"></i><span>暂未配置下载器，可在系统设置中接入</span></div>';
+        } else if (online === 0) {
+            listEl.innerHTML = '<div class="dash-bento-empty"><i class="fa-solid fa-circle-pause"></i><span>下载器当前离线，点击卡片查看详情</span></div>';
+        } else {
+            listEl.innerHTML = '<div class="dash-bento-empty"><i class="fa-solid fa-circle-check"></i><span>下载器空闲，当前暂无活动任务</span></div>';
+        }
+    } catch (e) {
+        if (e && e.name !== 'AbortError') {
+            listEl.innerHTML = '<div class="dash-bento-empty"><span>下载概览暂不可用</span></div>';
+        }
+    }
 }
 
-function applyForecast(forecast) {
-    const el = document.getElementById('weather-forecast');
-    if (!el) return;
-    if (!forecast || forecast.length === 0) { el.innerHTML = ''; return; }
-
-    const weekDays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-    const today = new Date().toISOString().slice(0, 10);
-
-    el.innerHTML = forecast.slice(0, 4).map((day, i) => {
-        const label = day.date === today ? '今天' : weekDays[new Date(day.date + 'T00:00:00').getDay()];
-        const icon = getWeatherIcon(day.desc);
-        const descText = translateWeatherDesc(day.desc);
-        return `<div class="weather-forecast-item">
-            <span class="weather-forecast-day text-gray-500 dark:text-gray-400">${label}</span>
-            <span class="weather-forecast-icon">${icon}</span>
-            <span class="weather-forecast-desc text-[10px] text-gray-400 dark:text-gray-500">${descText}</span>
-            <span class="weather-forecast-temp text-gray-800 dark:text-gray-200">${day.max}°/${day.min}°</span>
-        </div>`;
-    }).join('');
+function refreshDownloadsOverview(event) {
+    if (event) event.stopPropagation();
+    const icon = document.getElementById('dl-refresh-icon');
+    if (icon) icon.classList.add('fa-spin');
+    fetchDownloadsOverview(true).finally(() => {
+        setTimeout(() => {
+            if (icon) icon.classList.remove('fa-spin');
+        }, 450);
+    });
 }
 
 /* ---- 系统监控(缓存优先 + 后台刷新) ---- */
@@ -616,18 +534,6 @@ async function fetchLibraries() {
         localStorage.setItem(LIB_CACHE_KEY, JSON.stringify({ html, ts: Date.now() }));
         requestAnimationFrame(() => autoFitLibraryHeight());
     }, { checkFn: j => j.status === 'success' && j.data && j.data.length > 0, emptyText: '暂无媒体库' });
-}
-
-/* ---- 天气图标映射(补全) ---- */
-function getWeatherIcon(desc) {
-    const d = (desc || '').toLowerCase();
-    if (d.includes('rain') || d.includes('shower') || d.includes('drizzle') || d.includes('雨')) return '🌧️';
-    if (d.includes('clear') || d.includes('sunny') || d === '晴') return '☀️';
-    if (d.includes('cloud') || d.includes('overcast') || d.includes('多云') || d.includes('阴')) return '☁️';
-    if (d.includes('snow') || d.includes('sleet') || d.includes('雪')) return '❄️';
-    if (d.includes('雾') || d.includes('霾') || d.includes('fog') || d.includes('mist')) return '🌫️';
-    if (d.includes('雷') || d.includes('thunder')) return '⛈️';
-    return '🌤️';
 }
 
 /* ---- 最近入库(stale-while-revalidate 缓存) ---- */
@@ -1670,9 +1576,11 @@ window.setEmbyConfig = setEmbyConfig;
 window.jumpToEmby = jumpToEmby;
 window.jumpToLibrary = jumpToLibrary;
 window.jumpToUserInsight = jumpToUserInsight;
-window.setWeatherCity = setWeatherCity;
-window.fetchWeather = fetchWeather;
-window.getWeatherIcon = getWeatherIcon;
+window.fetchSubscriptionsOverview = fetchSubscriptionsOverview;
+window.fetchDownloadsOverview = fetchDownloadsOverview;
+window.refreshDownloadsOverview = refreshDownloadsOverview;
+window.formatDashBytes = formatDashBytes;
+window.formatDashSpeed = formatDashSpeed;
 window.fetchSystemMonitor = fetchSystemMonitor;
 window.fetchDashboardData = fetchDashboardData;
 window.fetchLibraries = fetchLibraries;

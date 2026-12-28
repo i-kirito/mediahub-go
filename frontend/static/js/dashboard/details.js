@@ -11,10 +11,15 @@
             icon: 'fa-layer-group', accent: '#3b82f6', rgb: '59, 130, 246', periods: [],
             links: [['/content', 'fa-ranking-star', '内容排行']]
         },
-        weather: {
-            title: '天气详情', subtitle: '当前天气、体感与未来预报', kicker: 'Local weather',
-            icon: 'fa-cloud-sun', accent: '#0ea5e9', rgb: '14, 165, 233', periods: [],
-            links: [['/settings', 'fa-location-dot', '天气设置']]
+        subscriptions: {
+            title: '订阅概览', subtitle: '追更状态、PT 站点与近期推送记录', kicker: 'Subscription overview',
+            icon: 'fa-rss', accent: '#4f46e5', rgb: '79, 70, 229', periods: [],
+            links: [['/subscriptions', 'fa-rss', '进入订阅中心']]
+        },
+        downloads: {
+            title: '下载概览', subtitle: '实时传输速率、下载器状态与近期任务', kicker: 'Download overview',
+            icon: 'fa-cloud-arrow-down', accent: '#0ea5e9', rgb: '14, 165, 233', periods: [],
+            links: [['/subscriptions', 'fa-rss', '订阅与 PT'], ['/settings', 'fa-sliders', '下载器配置']]
         },
         calendar: {
             title: '追剧日历', subtitle: '一周更新、入库状态与缺失剧集', kicker: 'Series calendar',
@@ -182,46 +187,145 @@
             <section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">最近入库</h3><span class="detail-section-note">最近 ${latest.length} 项</span></div>${posterStrip(latest)}</section>`;
     }
 
-    function weatherValue(current, ...keys) {
-        for (const key of keys) {
-            const value = current ? current[key] : undefined;
-            if (value !== undefined && value !== null && value !== '' && value !== '--') return value;
+    function formatBytesText(bytes) {
+        const n = finite(bytes);
+        if (n <= 0) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let val = n;
+        let idx = 0;
+        while (val >= 1024 && idx < units.length - 1) {
+            val /= 1024;
+            idx++;
         }
-        return '—';
+        return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
     }
 
-    async function loadWeather(force) {
-        const city = localStorage.getItem('ep_weather_city') || '北京';
-        let response = await get(`/api/system/weather?city=${encodeURIComponent(city)}`, force);
-        let payload = response && response.success ? response.data : null;
-        if (!payload) {
-            try {
-                const cached = JSON.parse(localStorage.getItem('ep_weather_cache_v3') || '{}');
-                if (cached.data && (!cached.city || cached.city === city)) payload = {current_condition:[cached.data], forecast:cached.forecast || []};
-            } catch (_) {}
-        }
-        if (!payload) return empty('fa-cloud-sun', '天气数据正在准备', '稍后刷新，或前往系统设置检查天气数据源');
-        const current = (payload.current_condition || [])[0] || {};
-        const forecast = Array.isArray(payload.forecast) ? payload.forecast : [];
-        const rawDesc = current.lang_zh?.[0]?.value || current.weatherDesc?.[0]?.value || '未知天气';
-        const desc = typeof translateWeatherDesc === 'function' ? translateWeatherDesc(rawDesc) : rawDesc;
-        const icon = typeof getWeatherIcon === 'function' ? getWeatherIcon(desc) : '🌤️';
-        const temp = weatherValue(current, 'temp_C');
-        const feels = weatherValue(current, 'FeelsLikeC', 'feelsLike');
-        const humidity = weatherValue(current, 'humidity');
-        const wind = weatherValue(current, 'windspeedKmph', 'windSpeed');
-        const windDir = weatherValue(current, 'winddir16Point', 'windDir');
-        const visibility = weatherValue(current, 'visibility');
-        const pressure = weatherValue(current, 'pressure');
-        const forecastHtml = forecast.length ? `<div class="detail-weather-forecast">${forecast.slice(0, 7).map((day, index) => {
-            const dayDesc = typeof translateWeatherDesc === 'function' ? translateWeatherDesc(day.desc || '') : (day.desc || '未知');
-            const dayIcon = typeof getWeatherIcon === 'function' ? getWeatherIcon(dayDesc) : '🌤️';
-            const date = day.date ? new Date(`${day.date}T00:00:00`) : null;
-            const label = index === 0 ? '今天' : date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString('zh-CN',{weekday:'short'}) : `第${index+1}天`;
-            return `<article class="detail-weather-day"><span>${safe(label)}</span><b>${safe(dayIcon)}</b><strong>${safe(day.max)}° <em>${safe(day.min)}°</em></strong><small>${safe(dayDesc)}</small></article>`;
-        }).join('')}</div>` : empty('fa-calendar-days','暂无天气预报','当前数据源只返回了实时天气');
-        return `<section class="detail-weather-hero"><div class="detail-weather-main"><span class="detail-weather-icon">${safe(icon)}</span><div><small>${safe(city)} · ${safe(desc)}</small><strong>${safe(temp)}°</strong><span>体感 ${safe(feels)}°</span></div></div><div class="detail-weather-summary">${kpi('fa-droplet','湿度',humidity === '—' ? '—' : `${humidity}%`,'空气湿润程度')}${kpi('fa-wind','风况',wind === '—' ? '—' : `${wind} km/h`,windDir === '—' ? '实时风速' : windDir)}${kpi('fa-eye','能见度',visibility === '—' ? '—' : `${visibility} km`,'当前观测')}${kpi('fa-gauge-high','气压',pressure === '—' ? '—' : `${pressure} hPa`,'海平面气压')}</div></section>
-            <section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">未来天气</h3><span class="detail-section-note">数据源提供的最新预报</span></div>${forecastHtml}</section>`;
+    function formatSpeedText(bytesPerSec) {
+        return `${formatBytesText(bytesPerSec)}/s`;
+    }
+
+    function ptPushStatusMeta(status, dryRun) {
+        const s = String(status || '').toLowerCase();
+        if (s === 'pushed' && !dryRun) return ['已推种', 'is-emerald'];
+        if (s === 'would_push' || dryRun) return ['模拟命中', 'is-indigo'];
+        if (s === 'failed') return ['推种失败', 'is-rose'];
+        if (s === 'skipped_in_library') return ['库中已有', 'is-neutral'];
+        if (s === 'skipped_duplicate') return ['已去重', 'is-neutral'];
+        return [status || '记录', 'is-neutral'];
+    }
+
+    function downloadStateMeta(stateName) {
+        const s = String(stateName || '').toLowerCase();
+        if (s === 'downloading') return ['下载中', 'is-sky'];
+        if (s === 'seeding') return ['做种中', 'is-emerald'];
+        if (s === 'paused') return ['已暂停', 'is-amber'];
+        if (s === 'completed') return ['已完成', 'is-indigo'];
+        if (s === 'stalled') return ['等待连接', 'is-amber'];
+        if (s === 'queued') return ['队列中', 'is-neutral'];
+        if (s === 'error') return ['异常', 'is-rose'];
+        return [stateName || '未知', 'is-neutral'];
+    }
+
+    async function loadSubscriptions(force) {
+        const response = await fetchJSON('/api/dashboard/subscriptions', { noCache: true });
+        const data = (response && response.data) || {};
+        const subs = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+        const pushes = Array.isArray(data.pt_pushes) ? data.pt_pushes : [];
+        const active = finite(data.active);
+        const total = finite(data.total);
+        const movies = finite(data.movies);
+        const tv = finite(data.tv);
+        const paused = finite(data.paused);
+        const completed = finite(data.completed);
+        const sitesEnabled = finite(data.pt_sites_enabled);
+        const sitesTotal = finite(data.pt_sites_total);
+        const rssState = data.pt_rss_enabled ? '运行中' : '未开启';
+        const rssMode = data.pt_dry_run ? 'Dry-Run 模拟模式' : '实推模式';
+
+        const subSourceLabel = (src) => {
+            if (src === 'popular') return '热门自动';
+            if (src === 'mp_import') return 'MP 导入';
+            return '手动添加';
+        };
+
+        const subsHtml = subs.length
+            ? `<div class="detail-list">${subs.map(item => {
+                const isTV = String(item.media_type || '').toLowerCase() === 'tv';
+                const tag = isTV
+                    ? (finite(item.season) > 0 ? `剧集 · S${String(finite(item.season)).padStart(2, '0')}` : '剧集')
+                    : (finite(item.year) > 0 ? `电影 · ${finite(item.year)}` : '电影');
+                const meta = `${tag} · ${subSourceLabel(item.source)}`;
+                return `<div class="detail-list-row"><span class="detail-list-icon"><i class="fa-solid ${isTV ? 'fa-tv' : 'fa-film'}"></i></span><span class="detail-list-main"><strong class="detail-list-title">${safe(item.title || '未命名订阅')}</strong><small class="detail-list-sub">${safe(meta)}</small></span><span class="detail-pill is-indigo">追更中</span></div>`;
+            }).join('')}</div>`
+            : empty('fa-rss', '暂无活跃订阅', '前往订阅中心添加电影或剧集后会自动展示');
+
+        const pushesHtml = pushes.length
+            ? `<div class="detail-list">${pushes.map(hit => {
+                const [badgeText, badgeCls] = ptPushStatusMeta(hit.status, Boolean(hit.dry_run));
+                const meta = `${hit.site_name || 'PT 站点'} · ${dateText(hit.created_at)}`;
+                return `<div class="detail-list-row"><span class="detail-list-icon"><i class="fa-solid fa-paper-plane"></i></span><span class="detail-list-main"><strong class="detail-list-title">${safe(hit.title || '未命名种子')}</strong><small class="detail-list-sub">${safe(meta)}</small></span><span class="detail-pill ${badgeCls}">${safe(badgeText)}</span></div>`;
+            }).join('')}</div>`
+            : empty('fa-bolt', '暂无 PT 推送记录', 'PT RSS 或搜索命中后会在这里记录');
+
+        return `<div class="detail-kpi-grid four">${kpi('fa-satellite-dish', '追更中', number(active), `共 ${number(total)} 条订阅`)}${kpi('fa-film', '电影 / 剧集', `${number(movies)} / ${number(tv)}`, `暂停 ${number(paused)} · 完成 ${number(completed)}`)}${kpi('fa-server', '活跃 PT 站', `${number(sitesEnabled)} / ${number(sitesTotal)}`, '已启用站点数量')}${kpi('fa-rss', 'PT RSS 引擎', rssState, rssMode)}</div>
+            <div class="detail-section-grid equal"><section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">近期活跃订阅</h3><span class="detail-section-note">最新 ${subs.length} 项</span></div>${subsHtml}</section>
+            <section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">近期 PT 推送命中</h3><span class="detail-section-note">最新 ${pushes.length} 条</span></div>${pushesHtml}</section></div>`;
+    }
+
+    async function loadDownloads(force) {
+        const url = force ? '/api/dashboard/downloads?refresh=1' : '/api/dashboard/downloads';
+        const response = await fetchJSON(url, { noCache: true });
+        const data = (response && response.data) || {};
+        const clients = Array.isArray(data.clients) ? data.clients : [];
+        const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+        const pushes = Array.isArray(data.pt_pushes) ? data.pt_pushes : [];
+        const t115 = data.transfers_115 || { total: 0, recent_24h: 0, items: [] };
+        const t115Items = Array.isArray(t115.items) ? t115.items : [];
+
+        const clientsHtml = clients.length
+            ? `<div class="detail-dl-clients">${clients.map(c => {
+                const statusLabel = !c.enabled ? '已禁用' : (c.online ? '在线' : '离线');
+                const statusCls = !c.enabled ? 'is-neutral' : (c.online ? 'is-emerald' : 'is-rose');
+                const typeLabel = String(c.type || '').toLowerCase() === 'transmission' ? 'Transmission' : 'qBittorrent';
+                return `<article class="detail-dl-client"><div class="detail-dl-client-head"><div class="min-w-0"><strong>${safe(c.name || typeLabel)}</strong><small>${safe(typeLabel)} · ${number(c.task_count)} 任务</small></div><span class="detail-pill ${statusCls}">${safe(statusLabel)}</span></div><div class="detail-dl-client-speeds font-mono"><span class="is-down"><i class="fa-solid fa-arrow-down"></i> ${safe(formatSpeedText(c.dl_speed))}</span><span class="is-up"><i class="fa-solid fa-arrow-up"></i> ${safe(formatSpeedText(c.up_speed))}</span></div>${c.error ? `<p class="detail-dl-client-err">${safe(c.error)}</p>` : ''}</article>`;
+            }).join('')}</div>`
+            : empty('fa-plug', '暂未配置下载器', '前往系统设置配置 qBittorrent 或 Transmission 后即可查看实时速率');
+
+        const tasksHtml = tasks.length
+            ? `<div class="detail-list">${tasks.map(t => {
+                const [stateLabel, stateCls] = downloadStateMeta(t.state);
+                const pct = Math.max(0, Math.min(100, Math.round(finite(t.progress) * 10) / 10));
+                const speedParts = [];
+                if (finite(t.dl_speed) > 0) speedParts.push(`↓ ${formatSpeedText(t.dl_speed)}`);
+                if (finite(t.up_speed) > 0) speedParts.push(`↑ ${formatSpeedText(t.up_speed)}`);
+                const subParts = [t.client_name || '下载器', formatBytesText(t.size)];
+                if (t.category) subParts.push(t.category);
+                if (speedParts.length) subParts.push(speedParts.join(' · '));
+                return `<article class="detail-dl-task"><div class="detail-dl-task-top"><strong class="detail-list-title">${safe(t.name || '未命名任务')}</strong><span class="detail-pill ${stateCls}">${safe(stateLabel)}</span></div><div class="detail-dl-task-meta"><span>${safe(subParts.join(' · '))}</span><b class="font-mono">${safe(pct.toFixed(pct >= 100 ? 0 : 1))}%</b></div><div class="detail-dl-progress"><i class="${stateCls}" style="width:${pct}%"></i></div></article>`;
+            }).join('')}</div>`
+            : empty('fa-cloud-arrow-down', '当前暂无活动下载任务', clients.length ? '下载器当前空闲，有新任务后会实时显示' : '配置下载器或启用 PT 推种后将在这里汇总');
+
+        const pushesHtml = pushes.length
+            ? `<div class="detail-list">${pushes.map(hit => {
+                const [badgeText, badgeCls] = ptPushStatusMeta(hit.status, Boolean(hit.dry_run));
+                const sub = `${hit.site_name || 'PT 站点'}${finite(hit.size_bytes) > 0 ? ' · ' + formatBytesText(hit.size_bytes) : ''} · ${dateText(hit.created_at)}`;
+                return `<div class="detail-list-row"><span class="detail-list-icon"><i class="fa-solid fa-paper-plane"></i></span><span class="detail-list-main"><strong class="detail-list-title">${safe(hit.title || '未命名种子')}</strong><small class="detail-list-sub">${safe(sub)}</small></span><span class="detail-pill ${badgeCls}">${safe(badgeText)}</span></div>`;
+            }).join('')}</div>`
+            : empty('fa-paper-plane', '暂无近期 PT 推种记录', '执行 PT 自动或手动推种后会显示历史记录');
+
+        const transfer115Section = t115Items.length
+            ? `<section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">近期 115 转存记录</h3><span class="detail-section-note">近 24h ${number(t115.recent_24h)} · 共 ${number(t115.total)} 条</span></div><div class="detail-list">${t115Items.map(item => {
+                const st = String(item.status || 'pending');
+                const cls = st === 'completed' || st === 'success' ? 'is-emerald' : (st === 'failed' ? 'is-rose' : 'is-sky');
+                const sub = `${item.processed_items || 0}/${item.total_items || 0} 项${item.dry_run ? ' · Dry-Run' : ''} · ${dateText(item.created_at)}`;
+                return `<div class="detail-list-row"><span class="detail-list-icon"><i class="fa-solid fa-cloud-arrow-up"></i></span><span class="detail-list-main"><strong class="detail-list-title">${safe(item.title || '115 转存任务')}</strong><small class="detail-list-sub">${safe(sub)}</small></span><span class="detail-pill ${cls}">${safe(st)}</span></div>`;
+            }).join('')}</div></section>`
+            : '';
+
+        return `<div class="detail-kpi-grid four">${kpi('fa-arrow-down', '实时下载', formatSpeedText(data.dl_speed), `下载中 ${number(data.downloading)} 项`)}${kpi('fa-arrow-up', '实时上传', formatSpeedText(data.up_speed), `做种中 ${number(data.seeding)} 项`)}${kpi('fa-list-check', '任务总数', number(data.total), `暂停 ${number(data.paused)} · 已完成 ${number(data.completed)}`)}${kpi('fa-server', '在线下载器', `${number(data.online_clients)} / ${number(data.configured_clients)}`, `近期推种 ${number(pushes.length)} 条`)}</div>
+            <section class="detail-section" style="margin-top:14px"><div class="detail-section-head"><h3 class="detail-section-title">下载器连接状态</h3><span class="detail-section-note">只读探测 · 5 秒缓存</span></div>${clientsHtml}</section>
+            <div class="detail-section-grid equal"><section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">活跃与近期任务</h3><span class="detail-section-note">Top ${tasks.length}</span></div>${tasksHtml}</section>
+            <section class="detail-section"><div class="detail-section-head"><h3 class="detail-section-title">近期 PT 推种历史</h3><span class="detail-section-note">最新 ${pushes.length} 条</span></div>${pushesHtml}</section></div>${transfer115Section}`;
     }
 
     async function loadOperations(period, force) {
@@ -360,9 +464,10 @@
                 html = calendar.html;
                 calendarUpdating = calendar.updating;
             }
+            else if (state.kind === 'subscriptions') html = await loadSubscriptions(force);
+            else if (state.kind === 'downloads') html = await loadDownloads(force);
             else if (state.kind === 'system') html = await loadSystem(force);
             else if (state.kind === 'added') html = await loadAdded(force);
-            else if (state.kind === 'weather') html = await loadWeather(force);
             else html = await loadNowPlaying(force);
             if (requestId !== state.requestId || !state.kind) return;
             body.innerHTML = html;
@@ -445,8 +550,9 @@
 
     function startPolling() {
         clearInterval(state.timer);
-        if (state.kind === 'system') state.timer = setInterval(() => render(true), 5000);
-        else if (state.kind === 'nowplaying') state.timer = setInterval(() => render(true), 10000);
+        if (state.kind === 'system') state.timer = setInterval(() => { if (!document.hidden) render(true); }, 5000);
+        else if (state.kind === 'nowplaying') state.timer = setInterval(() => { if (!document.hidden) render(true); }, 10000);
+        else if (state.kind === 'downloads') state.timer = setInterval(() => { if (!document.hidden) render(true); }, 10000);
     }
 
     function init() {

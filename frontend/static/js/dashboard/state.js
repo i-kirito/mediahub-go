@@ -17,7 +17,7 @@ const DashboardState = {
 
     /** 默认 widget 顺序 */
     defaultOrder: [
-        'widget-attention', 'widget-weather', 'widget-sysmon', 'widget-added-stats', 'widget-storage',
+        'widget-attention', 'widget-subscriptions', 'widget-downloads', 'widget-sysmon', 'widget-added-stats', 'widget-storage',
         'widget-stats', 'widget-library', 'widget-latest', 'widget-recent-play',
         'widget-trend', 'widget-top-users', 'widget-calendar', 'widget-quality',
         'widget-clients', 'widget-connectivity', 'widget-tasks', 'widget-nowplaying'
@@ -25,12 +25,75 @@ const DashboardState = {
 
     /** Widget 中文名映射 */
     widgetNames: {
-        'widget-attention': '今日待处理', 'widget-weather': '当地天气', 'widget-sysmon': '服务器监控', 'widget-added-stats': '入库汇总',
+        'widget-attention': '今日待处理', 'widget-subscriptions': '订阅概览', 'widget-downloads': '下载概览',
+        'widget-sysmon': '服务器监控', 'widget-added-stats': '入库汇总',
         'widget-storage': '媒体库储量', 'widget-stats': '核心运营指标', 'widget-library': '我的媒体库',
         'widget-latest': '最近入库媒体', 'widget-recent-play': '全站最近播放', 'widget-trend': '趋势追踪',
         'widget-top-users': '白金观影榜', 'widget-calendar': '今日追剧日历', 'widget-quality': '媒体库质量',
         'widget-clients': '终端分布', 'widget-connectivity': '外部服务', 'widget-tasks': '后台任务',
         'widget-nowplaying': '正在热播'
+    },
+
+    /** 自动迁移旧版天气卡片：原地替换为订阅概览 + 下载概览并清理残留配置 */
+    _migrateLegacyWeather(state, defaultSizes) {
+        if (!state || typeof state !== 'object') return false;
+        const LEGACY_ID = 'widget-weather';
+        const REPLACEMENTS = ['widget-subscriptions', 'widget-downloads'];
+        let changed = false;
+
+        if (!Array.isArray(state.order)) state.order = [...this.defaultOrder];
+        if (!state.visible || typeof state.visible !== 'object') state.visible = {};
+        if (!state.sizes || typeof state.sizes !== 'object') state.sizes = {};
+        if (!state.manualHeights || typeof state.manualHeights !== 'object') state.manualHeights = {};
+
+        const hadInOrder = state.order.includes(LEGACY_ID);
+        if (hadInOrder) {
+            const nextOrder = [];
+            const seen = new Set();
+            state.order.forEach(id => {
+                if (id === LEGACY_ID) {
+                    REPLACEMENTS.forEach(repId => {
+                        if (!seen.has(repId)) {
+                            seen.add(repId);
+                            nextOrder.push(repId);
+                        }
+                    });
+                } else if (!seen.has(id)) {
+                    seen.add(id);
+                    nextOrder.push(id);
+                }
+            });
+            state.order = nextOrder;
+            changed = true;
+        }
+
+        if (Object.prototype.hasOwnProperty.call(state.sizes, LEGACY_ID)) {
+            delete state.sizes[LEGACY_ID];
+            changed = true;
+        }
+        if (Object.prototype.hasOwnProperty.call(state.visible, LEGACY_ID)) {
+            delete state.visible[LEGACY_ID];
+            changed = true;
+        }
+        if (Object.prototype.hasOwnProperty.call(state.manualHeights, LEGACY_ID)) {
+            delete state.manualHeights[LEGACY_ID];
+            changed = true;
+        }
+
+        REPLACEMENTS.forEach(repId => {
+            if (!state.order.includes(repId)) {
+                state.order.push(repId);
+                changed = true;
+            }
+            if (state.sizes[repId] === undefined) {
+                state.sizes[repId] = (defaultSizes && defaultSizes[repId]) || '2x3';
+            }
+            if (state.visible[repId] === undefined) {
+                state.visible[repId] = true;
+            }
+        });
+
+        return changed;
     },
 
     /** 从服务端 / localStorage 加载状态 */
@@ -52,7 +115,10 @@ const DashboardState = {
             this.defaultOrder.forEach(id => saved.visible[id] = true);
         }
         if (!saved.sizes) saved.sizes = { ...defaultSizes };
+        if (!saved.visible || typeof saved.visible !== 'object') saved.visible = {};
         if (!saved.manualHeights || typeof saved.manualHeights !== 'object') saved.manualHeights = {};
+
+        let needsPersist = this._migrateLegacyWeather(saved, defaultSizes);
 
         const oldToNew = { '1x1': null, '2x1': null, '3x1': null, '4x1': null, '1x2': null, '2x2': null, '3x2': null, '4x2': null };
         this.defaultOrder.forEach(id => {
@@ -74,8 +140,13 @@ const DashboardState = {
             const json = await res.json();
             if (json.status === 'success' && json.data) {
                 this._state = { ...saved, ...json.data };
+                if (!this._state.sizes || typeof this._state.sizes !== 'object') this._state.sizes = { ...defaultSizes };
+                if (!this._state.visible || typeof this._state.visible !== 'object') this._state.visible = {};
                 if (!this._state.manualHeights || typeof this._state.manualHeights !== 'object') this._state.manualHeights = {};
                 this._serverLoaded = true;
+                if (this._migrateLegacyWeather(this._state, defaultSizes)) {
+                    needsPersist = true;
+                }
                 this.defaultOrder.forEach(id => {
                     if (this._state.sizes[id] === undefined) this._state.sizes[id] = defaultSizes[id] || '1x3';
                     if (!this._state.order.includes(id)) { this._state.order.push(id); this._state.visible[id] = true; }
@@ -85,7 +156,8 @@ const DashboardState = {
             }
         } catch (e) {}
 
-        if (this._migrateStatCardHeights()) this._persist();
+        if (this._migrateStatCardHeights()) needsPersist = true;
+        if (needsPersist) this._persist();
 
         return this._state;
     },
