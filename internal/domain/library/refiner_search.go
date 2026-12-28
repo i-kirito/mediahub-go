@@ -44,6 +44,7 @@ type RefinerNativeTransferRequest struct {
 	Magnet          string `json:"magnet"`
 	MagnetID        string `json:"magnet_id"`
 	TargetCID       string `json:"target_cid"`
+	ExactTargetCID  bool   `json:"exact_target_cid,omitempty"`
 	PanType         string `json:"pan_type"`
 	SkipSTRMRebuild bool   `json:"skip_strm_rebuild"`
 	DryRun          bool   `json:"dry_run"`

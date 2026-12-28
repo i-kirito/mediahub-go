@@ -281,6 +281,18 @@ func (s *Service) UpdateContent(ctx context.Context, id int64, req ContentUpsert
 	if strings.TrimSpace(req.SourceTag) == "" {
 		req.SourceTag = existing.SourceTag
 	}
+	// Preserve episode progress metadata when omitted by partial edit payloads (e.g. UI modal edits).
+	if req.StartEpisode == nil {
+		v := FlexInt(existing.StartEpisode)
+		req.StartEpisode = &v
+	}
+	if req.TotalEpisodes == nil {
+		v := FlexInt(existing.TotalEpisodes)
+		req.TotalEpisodes = &v
+	}
+	if req.DownloadedEpisodes == nil {
+		req.DownloadedEpisodes = append([]int(nil), existing.DownloadedEpisodes...)
+	}
 	sub, err := s.validateContentUpsert(ctx, req)
 	if err != nil {
 		return nil, err
@@ -333,7 +345,18 @@ func (s *Service) ImportBackup(ctx context.Context, req BackupImportRequest) (*B
 		return nil, fmt.Errorf("%w: 导入数据中未包含任何订阅条目", ErrInvalidArgument)
 	}
 
-	// Build template name -> ID map so exported templates resolve cleanly if referenced by name.
+	backupTpls := req.Templates
+	if len(backupTpls) == 0 && req.Backup != nil {
+		backupTpls = req.Backup.Templates
+	}
+
+	result := &BackupImportResult{
+		Mode:  mode,
+		Items: make([]ImportItemResult, 0, len(subs)),
+	}
+
+	// Load existing templates, then idempotently import/align any templates included in the backup
+	// so cross-instance restores preserve custom template references via oldID -> newID and name -> newID maps.
 	existingTpls, _ := s.store.ListRuleTemplates(ctx)
 	tplByName := make(map[string]int64, len(existingTpls))
 	tplByID := make(map[int64]bool, len(existingTpls))
@@ -341,10 +364,66 @@ func (s *Service) ImportBackup(ctx context.Context, req BackupImportRequest) (*B
 		tplByName[strings.ToLower(strings.TrimSpace(t.Name))] = t.ID
 		tplByID[t.ID] = true
 	}
+	oldToNewTplID := make(map[int64]int64, len(backupTpls))
 
-	result := &BackupImportResult{
-		Mode:  mode,
-		Items: make([]ImportItemResult, 0, len(subs)),
+	for _, bt := range backupTpls {
+		tName := strings.TrimSpace(bt.Name)
+		if tName == "" {
+			continue
+		}
+		tMT := strings.ToLower(strings.TrimSpace(bt.MediaType))
+		if tMT != "all" && tMT != "movie" && tMT != "tv" {
+			tMT = "all"
+		}
+		tInc := strings.TrimSpace(bt.IncludeRegex)
+		tExc := strings.TrimSpace(bt.ExcludeRegex)
+		if _, err := CompileRule(bt.RuleConfig, tInc, tExc); err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("模板 %s 规则无效: %s", tName, err.Error()))
+			continue
+		}
+		nameKey := strings.ToLower(tName)
+		if existingID, exists := tplByName[nameKey]; exists {
+			if mode == "upsert" {
+				if updatedTpl, uErr := s.store.UpdateRuleTemplate(ctx, existingID, RuleTemplate{
+					Name:         tName,
+					Description:  strings.TrimSpace(bt.Description),
+					IsDefault:    bt.IsDefault,
+					MediaType:    tMT,
+					RuleConfig:   bt.RuleConfig,
+					IncludeRegex: tInc,
+					ExcludeRegex: tExc,
+				}); uErr != nil {
+					result.Errors = append(result.Errors, fmt.Sprintf("模板 %s 更新失败: %s", tName, uErr.Error()))
+				} else if updatedTpl != nil {
+					result.TemplatesUpdated++
+					existingID = updatedTpl.ID
+				}
+			}
+			if bt.ID > 0 {
+				oldToNewTplID[bt.ID] = existingID
+			}
+			continue
+		}
+
+		createdTpl, cErr := s.store.CreateRuleTemplate(ctx, RuleTemplate{
+			Name:         tName,
+			Description:  strings.TrimSpace(bt.Description),
+			IsDefault:    bt.IsDefault,
+			MediaType:    tMT,
+			RuleConfig:   bt.RuleConfig,
+			IncludeRegex: tInc,
+			ExcludeRegex: tExc,
+		})
+		if cErr != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("模板 %s 导入失败: %s", tName, cErr.Error()))
+			continue
+		}
+		result.TemplatesAdded++
+		tplByName[nameKey] = createdTpl.ID
+		tplByID[createdTpl.ID] = true
+		if bt.ID > 0 {
+			oldToNewTplID[bt.ID] = createdTpl.ID
+		}
 	}
 
 	for _, raw := range subs {
@@ -373,14 +452,23 @@ func (s *Service) ImportBackup(ctx context.Context, req BackupImportRequest) (*B
 		}
 
 		var tplID *int64
-		if raw.RuleTemplateID != nil && tplByID[*raw.RuleTemplateID] {
-			v := *raw.RuleTemplateID
-			tplID = &v
-		} else if nameKey := strings.ToLower(strings.TrimSpace(raw.RuleTemplateName)); nameKey != "" {
-			if mappedID, ok := tplByName[nameKey]; ok {
+		if raw.RuleTemplateID != nil {
+			if mappedID, ok := oldToNewTplID[*raw.RuleTemplateID]; ok {
 				v := mappedID
 				tplID = &v
 			}
+		}
+		if tplID == nil {
+			if nameKey := strings.ToLower(strings.TrimSpace(raw.RuleTemplateName)); nameKey != "" {
+				if mappedID, ok := tplByName[nameKey]; ok {
+					v := mappedID
+					tplID = &v
+				}
+			}
+		}
+		if tplID == nil && raw.RuleTemplateID != nil && tplByID[*raw.RuleTemplateID] {
+			v := *raw.RuleTemplateID
+			tplID = &v
 		}
 
 		srcTag := strings.ToLower(strings.TrimSpace(raw.SourceTag))
@@ -526,6 +614,15 @@ func (s *Service) validateContentUpsert(ctx context.Context, req ContentUpsertRe
 		return ContentSubscription{}, fmt.Errorf("%w: status 仅支持 active / paused / completed", ErrInvalidArgument)
 	}
 
+	startEp := 0
+	if req.StartEpisode != nil {
+		startEp = int(*req.StartEpisode)
+	}
+	totalEp := 0
+	if req.TotalEpisodes != nil {
+		totalEp = int(*req.TotalEpisodes)
+	}
+
 	return ContentSubscription{
 		Title:              title,
 		OriginalTitle:      strings.TrimSpace(req.OriginalTitle),
@@ -536,8 +633,8 @@ func (s *Service) validateContentUpsert(ctx context.Context, req ContentUpsertRe
 		PosterPath:         strings.TrimSpace(req.PosterPath),
 		Overview:           strings.TrimSpace(req.Overview),
 		Season:             season,
-		StartEpisode:       int(req.StartEpisode),
-		TotalEpisodes:      int(req.TotalEpisodes),
+		StartEpisode:       startEp,
+		TotalEpisodes:      totalEp,
 		DownloadedEpisodes: nonNilIntSlice(req.DownloadedEpisodes),
 		RuleTemplateID:     req.RuleTemplateID,
 		IncludeRegex:       inc,
@@ -557,6 +654,11 @@ func (s *Service) GetPopularConfig(ctx context.Context) (*PopularConfig, error) 
 }
 
 func (s *Service) UpdatePopularConfig(ctx context.Context, cfg PopularConfig) (*PopularConfig, error) {
+	if expr := strings.TrimSpace(cfg.CronExpr); expr != "" {
+		if err := ValidatePopularCronExpr(expr); err != nil {
+			return nil, err
+		}
+	}
 	if cfg.DefaultMovieTemplateID != nil && *cfg.DefaultMovieTemplateID > 0 {
 		if _, err := s.store.GetRuleTemplate(ctx, *cfg.DefaultMovieTemplateID); err != nil {
 			return nil, fmt.Errorf("%w: 默认电影规则模板不存在", ErrInvalidArgument)

@@ -286,7 +286,7 @@ func NewRefinerNativeTransferer(
 			}
 			catLeaf := ""
 			tmdbFolder := ""
-			if req.MediaType != "" {
+			if !req.ExactTargetCID && req.MediaType != "" {
 				cid, catLeaf = pluginsSvc.ResolveCloud115CategoryCID(ctx, cid, req.MediaType)
 			}
 			if req.TMDBID > 0 && strings.TrimSpace(req.Title) != "" {
@@ -435,13 +435,17 @@ func NewRefinerNativeTransferer(
 
 		default: // hdhive
 			rebuildSTRM := !req.SkipSTRMRebuild
+			hdMediaType := req.MediaType
+			if req.ExactTargetCID && strings.TrimSpace(req.TargetCID) != "" {
+				hdMediaType = ""
+			}
 			out, err := pluginsSvc.TransferHDHiveManualAnchored(
 				ctx,
 				slug,
 				req.Title,
 				req.Year,
 				req.TargetCID,
-				req.MediaType,
+				hdMediaType,
 				req.TMDBID,
 				rebuildSTRM,
 				req.DryRun,

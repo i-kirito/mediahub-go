@@ -186,6 +186,68 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
   assert.ok(calls.some(c => c.url.endsWith('/mp-import/execute') && c.method === 'POST'));
 });
 
+test('P2-1 regression: editing an imported TV subscription in modal preserves episode progress fields', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const formIds = [
+    'sc-content-modal', 'sc-content-modal-title', 'sc-tmdb-search-results',
+    'sc-f-id', 'sc-f-title', 'sc-f-original-title', 'sc-f-media-type',
+    'sc-f-tmdb-id', 'sc-f-year', 'sc-f-season', 'sc-f-template-id',
+    'sc-f-status', 'sc-f-save-dir', 'sc-f-include-regex', 'sc-f-exclude-regex',
+    'sc-f-poster-path', 'sc-f-overview', 'sc-f-enabled',
+  ];
+  const elements = {};
+  formIds.forEach(id => { elements[id] = makeElement(id); });
+
+  let capturedPut = null;
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      if (opts && opts.method === 'PUT' && url.endsWith('/contents/42')) {
+        capturedPut = JSON.parse(opts.body);
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  sc.openContentModal({
+    id: 42,
+    title: '三体',
+    original_title: 'Three-Body',
+    media_type: 'tv',
+    tmdb_id: 136283,
+    imdb_id: 'tt20242042',
+    year: 2023,
+    season: 1,
+    start_episode: 4,
+    total_episodes: 30,
+    downloaded_episodes: [1, 2, 3, 4],
+    status: 'active',
+    enabled: true,
+  });
+  elements['sc-f-title'].value = '三体（更新标题）';
+  await sc.saveContentFromModal();
+
+  assert.ok(capturedPut, 'expected PUT /contents/42 to be called');
+  assert.equal(capturedPut.title, '三体（更新标题）');
+  assert.equal(capturedPut.imdb_id, 'tt20242042');
+  assert.equal(capturedPut.start_episode, 4);
+  assert.equal(capturedPut.total_episodes, 30);
+  assert.deepEqual(capturedPut.downloaded_episodes, [1, 2, 3, 4]);
+});
+
 test('Subscription Center template, CSS and layout sidebar entry exist without adding /downloads routes', () => {
   const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');

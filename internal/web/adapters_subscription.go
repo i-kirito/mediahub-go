@@ -124,7 +124,8 @@ func NewSubscriptionResourceSearcher(router *resources.MultiSourceRouter) subscr
 }
 
 // NewSubscriptionResourceTransferer reuses MediaHub's existing 115 transfer/offline
-// capabilities and routes files to /115转存/电影 or /115转存/剧集 by media type.
+// capabilities and routes files to save_dir_override when configured, or to
+// /115转存/电影 and /115转存/剧集 by media type otherwise.
 func NewSubscriptionResourceTransferer(
 	pluginsSvc *plugins.Service,
 	librarySvc *library.Service,
@@ -139,26 +140,53 @@ func NewSubscriptionResourceTransferer(
 		if req.Subscription.Year > 0 {
 			yearStr = strconv.Itoa(req.Subscription.Year)
 		}
-		targetPath := strings.TrimSpace(req.TargetPath)
-		if targetPath == "" {
-			targetPath = subscription.EffectiveSaveDirForMediaType(req.Subscription.MediaType, req.Subscription.SaveDirOverride)
+		defaultPath := subscription.EffectiveSaveDirForMediaType(req.Subscription.MediaType, "")
+		override := strings.TrimSpace(req.Subscription.SaveDirOverride)
+		if override == "" {
+			if tp := strings.TrimSpace(req.TargetPath); tp != "" && tp != defaultPath {
+				override = tp
+			}
 		}
+
+		targetPath := defaultPath
+		targetCID := ""
+		exactTargetCID := false
+		effectiveMediaType := strings.TrimSpace(req.Subscription.MediaType)
+
+		if override != "" {
+			provider := strings.ToLower(strings.TrimSpace(req.Candidate.Provider))
+			if provider == "aiying" {
+				return nil, fmt.Errorf("爱影资源暂不支持自定义 115 保存目录覆盖 (%s)，请清空 save_dir_override 或选择其他搜索源", override)
+			}
+			resolvedCID, resolvedPath, err := pluginsSvc.ResolveCloud115PathCID(ctx, override)
+			if err != nil {
+				return nil, fmt.Errorf("解析自定义 115 保存目录 %q 失败: %w", override, err)
+			}
+			targetCID = resolvedCID
+			targetPath = resolvedPath
+			exactTargetCID = true
+			effectiveMediaType = ""
+		}
+
 		res, err := native(ctx, library.RefinerNativeTransferRequest{
-			Provider:   strings.TrimSpace(req.Candidate.Provider),
-			ResourceID: strings.TrimSpace(req.Candidate.Slug),
-			Title:      strings.TrimSpace(req.Subscription.Title),
-			Year:       yearStr,
-			MediaType:  strings.TrimSpace(req.Subscription.MediaType),
-			TMDBID:     req.Subscription.TMDBID,
-			ShareURL:   strings.TrimSpace(req.Candidate.ShareURL),
-			Passcode:   strings.TrimSpace(req.Candidate.Passcode),
-			Magnet:     strings.TrimSpace(req.Candidate.Magnet),
-			MagnetID:   strings.TrimSpace(req.Candidate.MagnetID),
-			DryRun:     req.DryRun,
+			Provider:       strings.TrimSpace(req.Candidate.Provider),
+			ResourceID:     strings.TrimSpace(req.Candidate.Slug),
+			Title:          strings.TrimSpace(req.Subscription.Title),
+			Year:           yearStr,
+			MediaType:      effectiveMediaType,
+			TMDBID:         req.Subscription.TMDBID,
+			ShareURL:       strings.TrimSpace(req.Candidate.ShareURL),
+			Passcode:       strings.TrimSpace(req.Candidate.Passcode),
+			Magnet:         strings.TrimSpace(req.Candidate.Magnet),
+			MagnetID:       strings.TrimSpace(req.Candidate.MagnetID),
+			TargetCID:      targetCID,
+			ExactTargetCID: exactTargetCID,
+			DryRun:         req.DryRun,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("115 转存提交失败: %w", err)
 		}
+		actualCID := firstNonEmptyStr(res.TargetCID, targetCID)
 		return &subscription.TransferOutcome{
 			Triggered:  true,
 			Success:    true,
@@ -166,12 +194,13 @@ func NewSubscriptionResourceTransferer(
 			Provider:   res.Provider,
 			Candidate:  req.Candidate.Title,
 			TargetPath: targetPath,
-			TargetCID:  res.TargetCID,
+			TargetCID:  actualCID,
 			Message:    res.Message,
 			Details: map[string]any{
-				"category_leaf": res.CategoryLeaf,
-				"tmdb_folder":   res.TMDBFolder,
-				"strm_rebuilt":  res.StrmRebuilt,
+				"category_leaf":             res.CategoryLeaf,
+				"tmdb_folder":               res.TMDBFolder,
+				"strm_rebuilt":              res.StrmRebuilt,
+				"save_dir_override_applied": exactTargetCID,
 			},
 		}, nil
 	}

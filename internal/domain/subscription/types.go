@@ -177,9 +177,9 @@ type ContentUpsertRequest struct {
 	PosterPath         string      `json:"poster_path"`
 	Overview           string      `json:"overview"`
 	Season             FlexInt     `json:"season"`
-	StartEpisode       FlexInt     `json:"start_episode"`
-	TotalEpisodes      FlexInt     `json:"total_episodes"`
-	DownloadedEpisodes []int       `json:"downloaded_episodes"`
+	StartEpisode       *FlexInt    `json:"start_episode,omitempty"`
+	TotalEpisodes      *FlexInt    `json:"total_episodes,omitempty"`
+	DownloadedEpisodes []int       `json:"downloaded_episodes,omitempty"`
 	RuleTemplateID     *int64      `json:"rule_template_id"`
 	IncludeRegex       string      `json:"include_regex"`
 	ExcludeRegex       string      `json:"exclude_regex"`
@@ -211,9 +211,10 @@ type BackupPayload struct {
 	Subscriptions []ContentSubscription `json:"subscriptions"`
 }
 
-// BackupImportRequest imports subscriptions from a BackupPayload.
+// BackupImportRequest imports subscriptions and optional rule templates from a BackupPayload.
 type BackupImportRequest struct {
 	Mode          string                `json:"mode"` // skip_existing | upsert
+	Templates     []RuleTemplate        `json:"templates,omitempty"`
 	Subscriptions []ContentSubscription `json:"subscriptions,omitempty"`
 	Items         []ContentSubscription `json:"items,omitempty"`
 	Backup        *BackupPayload        `json:"backup,omitempty"`
@@ -221,13 +222,15 @@ type BackupImportRequest struct {
 
 // BackupImportResult reports import counts and per-item outcomes.
 type BackupImportResult struct {
-	Mode    string             `json:"mode"`
-	Added   int                `json:"added"`
-	Updated int                `json:"updated"`
-	Skipped int                `json:"skipped"`
-	Failed  int                `json:"failed"`
-	Errors  []string           `json:"errors,omitempty"`
-	Items   []ImportItemResult `json:"items,omitempty"`
+	Mode             string             `json:"mode"`
+	TemplatesAdded   int                `json:"templates_added,omitempty"`
+	TemplatesUpdated int                `json:"templates_updated,omitempty"`
+	Added            int                `json:"added"`
+	Updated          int                `json:"updated"`
+	Skipped          int                `json:"skipped"`
+	Failed           int                `json:"failed"`
+	Errors           []string           `json:"errors,omitempty"`
+	Items            []ImportItemResult `json:"items,omitempty"`
 }
 
 // ImportItemResult describes the outcome for a single imported subscription.

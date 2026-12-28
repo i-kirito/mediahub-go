@@ -943,8 +943,11 @@ func (st *Store) SavePopularConfig(ctx context.Context, cfg PopularConfig) (*Pop
 	if cfg.MaxAddPerRun > 100 {
 		cfg.MaxAddPerRun = 100
 	}
-	if strings.TrimSpace(cfg.CronExpr) == "" {
-		cfg.CronExpr = "0 */6 * * *"
+	cfg.CronExpr = strings.TrimSpace(cfg.CronExpr)
+	if cfg.CronExpr != "" {
+		if err := ValidatePopularCronExpr(cfg.CronExpr); err != nil {
+			return nil, err
+		}
 	}
 	sourcesBytes, err := json.Marshal(cfg.Sources)
 	if err != nil {

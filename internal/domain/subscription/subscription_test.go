@@ -621,3 +621,295 @@ func TestMPImportOfflineJSONLiveReadOnlyAndIdempotentExecute(t *testing.T) {
 		t.Fatalf("expected idempotent re-import added=0 skipped=2, got %+v", ex2.Data)
 	}
 }
+
+// P2-1 regression: partial PUT updates omitting episode metadata must preserve existing progress.
+func TestUpdateContentPreservesOmittedEpisodeMetadata(t *testing.T) {
+	svc, r, _ := newTestService(t)
+	ctx := context.Background()
+
+	startEp := FlexInt(3)
+	totalEp := FlexInt(24)
+	created, err := svc.CreateContent(ctx, ContentUpsertRequest{
+		Title:              "三体",
+		MediaType:          "tv",
+		TMDBID:             136283,
+		Year:               2023,
+		Season:             1,
+		StartEpisode:       &startEp,
+		TotalEpisodes:      &totalEp,
+		DownloadedEpisodes: []int{1, 2, 3},
+		SourceTag:          "mp_import",
+	})
+	if err != nil {
+		t.Fatalf("CreateContent: %v", err)
+	}
+
+	// Partial edit omitting start_episode, total_episodes, downloaded_episodes
+	putRec := doSubReq(t, r, http.MethodPut, "/api/subscription-center/contents/1", map[string]any{
+		"title":      "三体（修订）",
+		"media_type": "tv",
+		"tmdb_id":    136283,
+		"year":       2023,
+		"season":     1,
+		"status":     "active",
+		"enabled":    true,
+	})
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("partial PUT = %d: %s", putRec.Code, putRec.Body.String())
+	}
+	got, err := svc.GetContent(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetContent: %v", err)
+	}
+	if got.Title != "三体（修订）" || got.StartEpisode != 3 || got.TotalEpisodes != 24 || len(got.DownloadedEpisodes) != 3 {
+		t.Fatalf("expected episode metadata preserved (start=3 total=24 dl=[1 2 3]), got %+v", got)
+	}
+
+	// Explicit update overrides episode metadata as requested
+	putExplicit := doSubReq(t, r, http.MethodPut, "/api/subscription-center/contents/1", map[string]any{
+		"title":               "三体（修订）",
+		"media_type":          "tv",
+		"tmdb_id":             136283,
+		"year":                2023,
+		"season":              1,
+		"start_episode":       5,
+		"total_episodes":      30,
+		"downloaded_episodes": []int{1, 2, 3, 4, 5},
+		"status":              "active",
+		"enabled":             true,
+	})
+	if putExplicit.Code != http.StatusOK {
+		t.Fatalf("explicit PUT = %d: %s", putExplicit.Code, putExplicit.Body.String())
+	}
+	got2, _ := svc.GetContent(ctx, created.ID)
+	if got2.StartEpisode != 5 || got2.TotalEpisodes != 30 || len(got2.DownloadedEpisodes) != 5 {
+		t.Fatalf("expected explicit episode update applied, got %+v", got2)
+	}
+}
+
+// P2-2 regression: cross-instance backup restore must import custom templates and rebind subscriptions.
+func TestImportBackupRestoresCustomTemplatesAcrossInstances(t *testing.T) {
+	svcA, _, _ := newTestService(t)
+	ctx := context.Background()
+
+	customTpl, err := svcA.CreateRuleTemplate(ctx, RuleTemplateRequest{
+		Name:        "自定义杜比4K",
+		Description: "跨实例恢复测试模板",
+		MediaType:   "movie",
+		RuleConfig: &RuleConfig{
+			Resolutions:        []string{"2160p"},
+			HDRPreferred:       []string{"DoVi"},
+			AllowSingleISO:     boolPtr(true),
+			BlockDiscFragments: boolPtr(true),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateRuleTemplate on A: %v", err)
+	}
+	_, err = svcA.CreateContent(ctx, ContentUpsertRequest{
+		Title:          "沙丘2",
+		MediaType:      "movie",
+		TMDBID:         693134,
+		Year:           2024,
+		RuleTemplateID: &customTpl.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateContent on A: %v", err)
+	}
+	backup, err := svcA.ExportBackup(ctx)
+	if err != nil {
+		t.Fatalf("ExportBackup on A: %v", err)
+	}
+
+	// Simulate different target IDs on fresh Instance B by creating an unrelated template first
+	svcB, _, _ := newTestService(t)
+	_, err = svcB.CreateRuleTemplate(ctx, RuleTemplateRequest{Name: "占位模板", MediaType: "all"})
+	if err != nil {
+		t.Fatalf("seed placeholder template on B: %v", err)
+	}
+
+	impRes, err := svcB.ImportBackup(ctx, BackupImportRequest{
+		Mode:   "skip_existing",
+		Backup: backup,
+	})
+	if err != nil {
+		t.Fatalf("ImportBackup on B: %v", err)
+	}
+	if impRes.TemplatesAdded != 1 || impRes.Added != 1 {
+		t.Fatalf("expected templates_added=1 added=1, got %+v", impRes)
+	}
+	listB, err := svcB.ListContents(ctx, ContentFilter{})
+	if err != nil || len(listB.Items) != 1 {
+		t.Fatalf("ListContents on B: err=%v len=%d", err, len(listB.Items))
+	}
+	restored := listB.Items[0]
+	if restored.RuleTemplateID == nil || restored.RuleTemplateName != "自定义杜比4K" {
+		t.Fatalf("expected restored subscription bound to imported template 自定义杜比4K, got id=%v name=%q", restored.RuleTemplateID, restored.RuleTemplateName)
+	}
+	if *restored.RuleTemplateID == customTpl.ID {
+		// Because Instance B had a placeholder template at ID 3, new ID should be 4 != 3
+		t.Fatalf("expected remapped template ID != old ID %d, got %d", customTpl.ID, *restored.RuleTemplateID)
+	}
+}
+
+// P2-4 regression: invalid cron_expr returns HTTP 400; interval fallback fires on first tick.
+func TestPopularConfigCronValidationAndFirstTickIntervalFallback(t *testing.T) {
+	svc, r, _ := newTestService(t, WithChartProviders(
+		&TMDBChartProvider{APIKey: ""},
+	))
+	ctx := context.Background()
+
+	// 1. Invalid cron_expr rejected with HTTP 400
+	badRec := doSubReq(t, r, http.MethodPut, "/api/subscription-center/popular/config", map[string]any{
+		"enabled":          true,
+		"cron_expr":        "invalid-cron-expr",
+		"interval_minutes": 60,
+		"dry_run_default":  true,
+		"max_add_per_run":  5,
+		"sources":          DefaultPopularSourcesConfig(),
+	})
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cron_expr PUT = %d want 400 (body=%s)", badRec.Code, badRec.Body.String())
+	}
+
+	// 2. Empty cron_expr (interval-only mode) accepted and triggers on FIRST tick (lastRunAt zero)
+	okRec := doSubReq(t, r, http.MethodPut, "/api/subscription-center/popular/config", map[string]any{
+		"enabled":          true,
+		"cron_expr":        "",
+		"interval_minutes": 60,
+		"dry_run_default":  true,
+		"max_add_per_run":  5,
+		"sources":          PopularSourcesConfig{},
+	})
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("interval-only PUT = %d: %s", okRec.Code, okRec.Body.String())
+	}
+
+	var lastRunAt time.Time
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	svc.tickPopularScheduler(ctx, now, &lastRunAt)
+	if lastRunAt.IsZero() {
+		t.Fatal("expected interval fallback to trigger on first tick when lastRunAt is zero")
+	}
+	runs, err := svc.ListPopularRuns(ctx, 10)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("expected 1 scheduled run after first tick, got len=%d err=%v", len(runs), err)
+	}
+}
+
+// P2-5 regression: Douban items without year must recover year or be filtered when MinYear > 0.
+func TestDoubanYearRecoveryAndUnknownYearFilteredWhenMinYearSet(t *testing.T) {
+	doubanSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"subjects": []map[string]any{
+				{"id": "1", "title": "老片无年份", "rate": "8.8"},
+				{"id": "2", "title": "标题自带年份 (2025)", "rate": "8.5"},
+				{"id": "3", "title": "经典旧片TMDB补全", "rate": "9.0"},
+				{"id": "4", "title": "新片TMDB补全", "rate": "8.6"},
+			},
+		})
+	}))
+	defer doubanSrv.Close()
+
+	resolver := &stubTMDBResolver{
+		matches: map[string]*TMDBMetadataMatch{
+			"经典旧片TMDB补全": {TMDBID: 7001, MediaType: "movie", Title: "经典旧片TMDB补全", Year: 2012},
+			"新片TMDB补全":   {TMDBID: 7002, MediaType: "movie", Title: "新片TMDB补全", Year: 2024},
+		},
+	}
+
+	svc, _, _ := newTestService(t,
+		WithTMDBResolver(resolver),
+		WithChartProviders(&DoubanChartProvider{BaseURL: doubanSrv.URL, HTTPClient: doubanSrv.Client()}),
+	)
+	ctx := context.Background()
+
+	// Enable only douban_movie with MinYear = 2020
+	cfg := PopularConfig{
+		Enabled:                  false,
+		DryRunDefault:            true,
+		MaxAddPerRun:             10,
+		SkipInLibrary:            true,
+		SkipExistingSubscription: true,
+		Sources: PopularSourcesConfig{
+			DoubanMovie: PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 10},
+		},
+	}
+	if _, err := svc.UpdatePopularConfig(ctx, cfg); err != nil {
+		t.Fatalf("UpdatePopularConfig: %v", err)
+	}
+
+	dry := true
+	run, err := svc.RunPopularOnce(ctx, PopularRunRequest{DryRun: &dry})
+	if err != nil {
+		t.Fatalf("RunPopularOnce: %v", err)
+	}
+	if run.WouldAddCount != 2 || run.FilteredCount != 2 {
+		t.Fatalf("expected would_add=2 filtered=2, got %+v (items=%+v)", run, run.Items)
+	}
+
+	byTitle := map[string]PopularItem{}
+	for _, it := range run.Items {
+		byTitle[it.Title] = it
+	}
+	if byTitle["老片无年份"].Decision != "filtered" || !strings.Contains(byTitle["老片无年份"].Reason, "年份未知") {
+		t.Fatalf("unknown-year Douban item must be filtered when MinYear>0, got %+v", byTitle["老片无年份"])
+	}
+	if byTitle["标题自带年份 (2025)"].Decision != "would_add" || byTitle["标题自带年份 (2025)"].Year != 2025 {
+		t.Fatalf("title-year item should recover 2025 and pass, got %+v", byTitle["标题自带年份 (2025)"])
+	}
+	if byTitle["经典旧片TMDB补全"].Decision != "filtered" || byTitle["经典旧片TMDB补全"].Year != 2012 {
+		t.Fatalf("TMDB-recovered 2012 item must be filtered, got %+v", byTitle["经典旧片TMDB补全"])
+	}
+	if byTitle["新片TMDB补全"].Decision != "would_add" || byTitle["新片TMDB补全"].Year != 2024 {
+		t.Fatalf("TMDB-recovered 2024 item should pass, got %+v", byTitle["新片TMDB补全"])
+	}
+}
+
+type cancelOnFetchProvider struct {
+	cancel func()
+}
+
+func (p *cancelOnFetchProvider) Name() string               { return "tmdb" }
+func (p *cancelOnFetchProvider) Supports(key string) bool   { return key == "tmdb_trending_movie" }
+func (p *cancelOnFetchProvider) Fetch(ctx context.Context, _ string, _ int) ([]ChartItem, error) {
+	if p.cancel != nil {
+		p.cancel()
+	}
+	return nil, ctx.Err()
+}
+
+// P2-6 regression: canceling runCtx must still finalize popular_subscription_runs to a non-running terminal state.
+func TestPopularRunFinalizesWithDetachedContextOnCancellation(t *testing.T) {
+	baseCtx := context.Background()
+	runCtx, cancel := context.WithCancel(baseCtx)
+	defer cancel()
+
+	svc, _, _ := newTestService(t, WithChartProviders(&cancelOnFetchProvider{cancel: cancel}))
+	cfg := PopularConfig{
+		DryRunDefault: true,
+		MaxAddPerRun:  5,
+		Sources: PopularSourcesConfig{
+			TMDBTrendingMovie: PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 5},
+		},
+	}
+	if _, err := svc.UpdatePopularConfig(baseCtx, cfg); err != nil {
+		t.Fatalf("UpdatePopularConfig: %v", err)
+	}
+
+	dry := true
+	run, err := svc.RunPopularOnce(runCtx, PopularRunRequest{DryRun: &dry})
+	if err != nil {
+		t.Fatalf("RunPopularOnce must finalize cleanly after context cancellation, got err: %v", err)
+	}
+	if run.Status == "running" || run.FinishedAt == "" {
+		t.Fatalf("expected finalized non-running status with finished_at, got status=%q finished_at=%q", run.Status, run.FinishedAt)
+	}
+	persisted, err := svc.GetPopularRun(baseCtx, run.ID)
+	if err != nil {
+		t.Fatalf("GetPopularRun: %v", err)
+	}
+	if persisted.Status != "failed" || persisted.FinishedAt == "" || persisted.ErrorMessage == "" {
+		t.Fatalf("expected persisted failed run with error_message, got %+v", persisted)
+	}
+}

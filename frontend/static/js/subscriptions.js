@@ -28,6 +28,7 @@
         mpPreviewItems: [],
         mpSelectedKeys: new Set(),
         activeSearchSubID: 0,
+        editingContent: null,
     };
 
     function escapeHTML(val) {
@@ -239,6 +240,7 @@
     }
 
     function openContentModal(item) {
+        state.editingContent = item || null;
         const titleEl = byId('sc-content-modal-title');
         if (titleEl) titleEl.textContent = item ? '编辑内容订阅' : '添加内容订阅';
         const setVal = (id, v) => { const el = byId(id); if (el) el.value = v == null ? '' : String(v); };
@@ -266,6 +268,7 @@
     async function saveContentFromModal() {
         const id = Number(byId('sc-f-id') ? byId('sc-f-id').value : 0);
         const tplRaw = byId('sc-f-template-id') ? byId('sc-f-template-id').value : '';
+        const editing = (id > 0 && state.editingContent && state.editingContent.id === id) ? state.editingContent : null;
         const payload = {
             title: byId('sc-f-title').value.trim(),
             original_title: byId('sc-f-original-title').value.trim(),
@@ -282,6 +285,12 @@
             overview: byId('sc-f-overview').value.trim(),
             enabled: byId('sc-f-enabled').checked,
         };
+        if (editing) {
+            if (editing.imdb_id) payload.imdb_id = editing.imdb_id;
+            if (typeof editing.start_episode === 'number') payload.start_episode = editing.start_episode;
+            if (typeof editing.total_episodes === 'number') payload.total_episodes = editing.total_episodes;
+            if (Array.isArray(editing.downloaded_episodes)) payload.downloaded_episodes = editing.downloaded_episodes.slice();
+        }
         try {
             if (id > 0) {
                 await apiFetch('/contents/' + id, { method: 'PUT', body: payload });
@@ -290,6 +299,7 @@
                 await apiFetch('/contents', { method: 'POST', body: payload });
                 notify('success', '创建成功', '订阅已添加');
             }
+            state.editingContent = null;
             closeModal('sc-content-modal');
             await loadContents();
         } catch (err) {
@@ -1057,6 +1067,8 @@
         switchMPMode,
         loadTemplates,
         loadContents,
+        openContentModal,
+        saveContentFromModal,
         runRuleSandbox,
         loadPopularTab,
         previewMPImport,

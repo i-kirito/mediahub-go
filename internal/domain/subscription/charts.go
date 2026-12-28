@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -271,11 +272,13 @@ func (p *DoubanChartProvider) Fetch(ctx context.Context, sourceKey string, maxIt
 
 	var parsed struct {
 		Subjects []struct {
-			ID    string `json:"id"`
-			Title string `json:"title"`
-			Rate  string `json:"rate"`
-			Cover string `json:"cover"`
-			Year  string `json:"year"`
+			ID          string `json:"id"`
+			Title       string `json:"title"`
+			Rate        string `json:"rate"`
+			Cover       string `json:"cover"`
+			Year        string `json:"year"`
+			ReleaseDate string `json:"release_date"`
+			PubDate     string `json:"pubdate"`
 		} `json:"subjects"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -289,7 +292,10 @@ func (p *DoubanChartProvider) Fetch(ctx context.Context, sourceKey string, maxIt
 			continue
 		}
 		rating, _ := strconv.ParseFloat(strings.TrimSpace(s.Rate), 64)
-		year := parseYearFromDate(s.Year)
+		year := parseYearFromDate(firstNonEmpty(s.Year, s.ReleaseDate, s.PubDate))
+		if year == 0 {
+			year = extractYearFromTitle(title)
+		}
 		season := 0
 		if mediaType == "tv" {
 			season = 1
@@ -430,6 +436,16 @@ func BuildExternalHTTPClient(proxyURL string, timeout time.Duration) *http.Clien
 		Transport: tr,
 		Timeout:   timeout,
 	}
+}
+
+var titleYearRe = regexp.MustCompile(`[\(\[（]((?:19|20)\d{2})[\)\]）]`)
+
+func extractYearFromTitle(title string) int {
+	m := titleYearRe.FindStringSubmatch(strings.TrimSpace(title))
+	if len(m) != 2 {
+		return 0
+	}
+	return parseYearFromDate(m[1])
 }
 
 func parseYearFromDate(raw string) int {

@@ -258,6 +258,64 @@ func sanitizeCloud115FolderName(raw string) string {
 	return out
 }
 
+// ResolveCloud115PathCID resolves a 115 folder path (e.g. "/115转存/自定义") or
+// explicit numeric CID (e.g. "29182736") into a concrete target CID, creating
+// missing path segments from root ("0") when supported. Unlike category helpers,
+// this method returns an error rather than silently falling back to a default CID
+// so callers never report an override path that was not actually routed.
+func (s *Service) ResolveCloud115PathCID(ctx context.Context, pathOrCID string) (string, string, error) {
+	raw := strings.TrimSpace(pathOrCID)
+	if raw == "" {
+		return "", "", fmt.Errorf("115 保存目录不能为空")
+	}
+	if isNumericCloud115CID(raw) {
+		if raw == "0" {
+			return "", "", fmt.Errorf("无效的 115 目录 CID: 0")
+		}
+		return raw, raw, nil
+	}
+	normalized := strings.ReplaceAll(raw, "\\", "/")
+	parts := strings.Split(normalized, "/")
+	segments := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if seg == "." || seg == ".." {
+			return "", "", fmt.Errorf("非法 115 路径段: %q", seg)
+		}
+		segments = append(segments, seg)
+	}
+	if len(segments) == 0 {
+		return "", "", fmt.Errorf("无效的 115 保存路径: %q", pathOrCID)
+	}
+	if s == nil || s.cloud115 == nil || !s.cloud115.Configured() {
+		return "", "", fmt.Errorf("115 网盘未配置，无法解析自定义目录 %q", pathOrCID)
+	}
+	curCID := "0"
+	for _, seg := range segments {
+		nextCID, leaf := s.lookupOrCreateCategoryFolder(ctx, curCID, seg)
+		if leaf == "" || strings.TrimSpace(nextCID) == "" || nextCID == curCID {
+			return "", "", fmt.Errorf("无法在 115 中定位或创建目录段 %q (path=%q)", seg, "/"+strings.Join(segments, "/"))
+		}
+		curCID = strings.TrimSpace(nextCID)
+	}
+	return curCID, "/" + strings.Join(segments, "/"), nil
+}
+
+func isNumericCloud115CID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // ResolveCloud115TMDBFolderCID resolves or creates a "{Title} ({Year}) {tmdbid=X}"
 // subfolder under parentCID. Falls back safely to parentCID if tmdbID <= 0 or if
 // folder creation fails so transfers are never blocked.

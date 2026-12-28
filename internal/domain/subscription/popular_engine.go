@@ -9,6 +9,20 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
+var popularCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+
+// ValidatePopularCronExpr validates a standard 5-field cron expression for popular scheduling.
+func ValidatePopularCronExpr(expr string) error {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		return nil
+	}
+	if _, err := popularCronParser.Parse(trimmed); err != nil {
+		return fmt.Errorf("%w: cron_expr 表达式无效 (%s): %v", ErrInvalidArgument, trimmed, err)
+	}
+	return nil
+}
+
 type popularSourceEntry struct {
 	key string
 	cfg PopularSourceConfig
@@ -77,6 +91,10 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 		if !entry.cfg.Enabled {
 			continue
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			run.Warnings = append(run.Warnings, fmt.Sprintf("执行被取消或超时: %v", ctxErr))
+			break
+		}
 		enabledSources++
 		prov := s.findChartProvider(entry.key)
 		if prov == nil {
@@ -96,10 +114,17 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 			if s.logger != nil {
 				s.logger.Warn("popular chart fetch warning", "source", entry.key, "error", fErr.Error())
 			}
+			if ctx.Err() != nil {
+				break
+			}
 			continue
 		}
 
 		for _, ci := range fetched {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				run.Warnings = append(run.Warnings, fmt.Sprintf("执行被取消或超时: %v", ctxErr))
+				break
+			}
 			run.FetchedCount++
 			mt := normalizeMediaType(ci.MediaType)
 			season := ci.Season
@@ -151,12 +176,21 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 				items = append(items, pi)
 				continue
 			}
-			if entry.cfg.MinYear > 0 && ci.Year > 0 && ci.Year < entry.cfg.MinYear {
-				pi.Decision = "filtered"
-				pi.Reason = fmt.Sprintf("年份 %d 早于阈值 %d", ci.Year, entry.cfg.MinYear)
-				run.FilteredCount++
-				items = append(items, pi)
-				continue
+			if entry.cfg.MinYear > 0 {
+				if ci.Year <= 0 {
+					pi.Decision = "filtered"
+					pi.Reason = fmt.Sprintf("年份未知，无法满足最早年份阈值 %d", entry.cfg.MinYear)
+					run.FilteredCount++
+					items = append(items, pi)
+					continue
+				}
+				if ci.Year < entry.cfg.MinYear {
+					pi.Decision = "filtered"
+					pi.Reason = fmt.Sprintf("年份 %d 早于阈值 %d", ci.Year, entry.cfg.MinYear)
+					run.FilteredCount++
+					items = append(items, pi)
+					continue
+				}
 			}
 
 			// 2. Intra-run deduplication across multiple charts.
@@ -257,7 +291,17 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 		}
 	}
 
-	if len(run.Warnings) > 0 {
+	if ctx.Err() != nil {
+		if run.AddedCount == 0 && run.WouldAddCount == 0 {
+			run.Status = "failed"
+		} else {
+			run.Status = "partial"
+		}
+		if len(run.Warnings) == 0 {
+			run.Warnings = append(run.Warnings, fmt.Sprintf("执行被取消或超时: %v", ctx.Err()))
+		}
+		run.ErrorMessage = strings.Join(run.Warnings, "; ")
+	} else if len(run.Warnings) > 0 {
 		run.ErrorMessage = strings.Join(run.Warnings, "; ")
 		if enabledSources > 0 && failedSources == enabledSources && run.FetchedCount == 0 {
 			run.Status = "partial"
@@ -265,10 +309,15 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 			run.Status = "partial"
 		}
 	}
-	if err := s.store.FinishPopularRun(ctx, run, items); err != nil {
+
+	// Always finalize the run using a detached live context so cancellation/timeout
+	// never leaves a popular_subscription_runs row stuck in "running".
+	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelFinish()
+	if err := s.store.FinishPopularRun(finishCtx, run, items); err != nil {
 		return nil, err
 	}
-	saved, err := s.store.GetPopularRun(ctx, runID)
+	saved, err := s.store.GetPopularRun(finishCtx, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -346,9 +395,10 @@ func (s *Service) tickPopularScheduler(ctx context.Context, now time.Time, lastR
 	}
 
 	due := false
+	cronValid := false
 	if expr := strings.TrimSpace(cfg.CronExpr); expr != "" {
-		parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
-		if sched, pErr := parser.Parse(expr); pErr == nil {
+		if sched, pErr := popularCronParser.Parse(expr); pErr == nil {
+			cronValid = true
 			base := *lastRunAt
 			if base.IsZero() {
 				base = now.Add(-2 * time.Minute)
@@ -357,6 +407,11 @@ func (s *Service) tickPopularScheduler(ctx context.Context, now time.Time, lastR
 			if !next.After(now) {
 				due = true
 			}
+		}
+	}
+	if !due && !cronValid {
+		if lastRunAt.IsZero() || now.Sub(*lastRunAt) >= interval {
+			due = true
 		}
 	}
 	if !due && !lastRunAt.IsZero() && now.Sub(*lastRunAt) >= interval {
