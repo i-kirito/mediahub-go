@@ -1,5 +1,13 @@
 # MediaHub 更新日志
 
+## v2.1.13 (2026-12-28)
+
+> 2.1.13 版本：合入洁净室重构的统一内容订阅中心（PR #35）与原生 PT 订阅引擎（PR #37），并启用 GitHub Actions 云端 CI 与多架构镜像/静态二进制发布流水线（PR #36、PR #38）。
+
+- **新增 · 统一内容订阅中心与榜单自动订阅（PR #35）** 洁净室实现统一内容订阅管理、可复用规则模板与测试沙盒（默认放行单文件 ISO、拦截 BDMV/VIDEO_TS/.m2ts/.vob 多文件原盘碎片与赌博词）、TMDB/豆瓣/Bangumi 热门榜单自动订阅与 FBZ 库内去重、MoviePilot 订阅预览导入、多通道搜索与 115 目标目录直转闭环及 Material Design 3 管理界面。
+- **新增 · 原生 PT 订阅与站点管理引擎（PR #37）** 支持 AES-256-GCM 站点凭据加密存储、RSS 2.0/Atom 与 M-Team v2 / NexusPHP 站点适配、MoviePilot 活跃站点导入与只读状态快照、qBittorrent multipart 推种与跨源/分集防重，并完成跨站凭据/重定向剥离、SSRF 与单集追更防误跳过加固。
+- **工程 · GitHub Actions 云端 CI 与多架构发布流水线（PR #36、PR #38）** 新增自动化 Go Vet/Race Test/前端测试 CI 及 Tag 驱动的云端多架构镜像（GHCR + Docker Hub，含 `io.mediahub.version` / `io.mediahub.changelog_b64` 标签）与 Linux amd64/arm64 静态二进制 Release 资产发布流程。
+
 ## v2.1.12 (2026-12-28)
 
 > 2.1.12 版本：进一步加固 115 备用小号离线中转在「离线任务已存在」场景下的安全复用与同级目录防护（PR #32），杜绝误分享父目录或临时根目录，完善 10008 错误码识别与失败态优先判定。

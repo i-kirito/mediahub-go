@@ -50,7 +50,7 @@ import (
 )
 
 var (
-	version   = "2.1.12"
+	version   = "2.1.13"
 	commit    = "dev"
 	buildTime = "unknown"
 )
