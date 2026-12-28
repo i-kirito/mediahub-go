@@ -32,11 +32,17 @@ import (
 
 const (
 	maxProxyImageBytes   = 8 << 20 // 8 MiB per proxied poster
-	maxProxyCacheEntries = 256
+	maxProxyCacheEntries = 512
 	proxyCacheTTL        = 30 * time.Minute
 	// unversionedImageCacheTTL bounds how long artwork without a ?v= cache
 	// buster (library covers) is reused, so regenerated covers appear quickly.
 	unversionedImageCacheTTL = 5 * time.Minute
+	tmdbPosterMemCacheTTL    = 24 * time.Hour
+	tmdbPosterDiskCacheTTL   = 7 * 24 * time.Hour
+	tmdbPosterBrowserCache   = "private, max-age=604800, immutable"
+	maxTMDBPosterDiskFiles   = 2000
+	remoteMissTTL            = 10 * time.Minute
+	maxRemoteMissEntries     = 512
 	maxPWAIconUploadBytes    = 10 << 20 // 10 MiB
 	defaultImageMaxWidth     = 600
 	defaultImageQuality      = 85
@@ -175,6 +181,13 @@ type proxyPWAHandler struct {
 	imageMu      sync.Mutex
 	imageFlights map[string]*imageFlight
 
+	// Remote image single-flight deduplication, bounded 404 negative cache,
+	// and persistent TMDB poster disk-cache pruning lock.
+	remoteMu      sync.Mutex
+	remoteFlights map[string]*imageFlight
+	remoteMisses  map[string]time.Time
+	diskCacheMu   sync.Mutex
+
 	pwaMu  sync.RWMutex
 	pwaCfg pwaConfigState
 
@@ -203,10 +216,12 @@ func newProxyPWAHandler(deps Dependencies) *proxyPWAHandler {
 	}
 	h := &proxyPWAHandler{
 		deps:         deps,
-		cache:        newImageProxyCache(),
-		imageGate:    make(chan struct{}, 8),
-		imageFlights: make(map[string]*imageFlight),
-		smartIDs:     make(map[string]smartTitleTarget),
+		cache:         newImageProxyCache(),
+		imageGate:     make(chan struct{}, 8),
+		imageFlights:  make(map[string]*imageFlight),
+		remoteFlights: make(map[string]*imageFlight),
+		remoteMisses:  make(map[string]time.Time),
+		smartIDs:      make(map[string]smartTitleTarget),
 		smartGate:    make(chan struct{}, 6),
 		avatarMisses: make(map[string]time.Time),
 		httpClient:   newImageClient(nil),
@@ -233,6 +248,10 @@ func newImageClient(transport http.RoundTripper) *http.Client {
 
 func newRemoteImageClient(proxyURL string) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 64
+	transport.MaxIdleConnsPerHost = 24
+	transport.MaxConnsPerHost = 24
+	transport.IdleConnTimeout = 90 * time.Second
 	transport.Proxy = nil
 	if proxyURL != "" {
 		// The configured proxy is trusted to resolve the exact allowlisted host.
@@ -337,7 +356,14 @@ func (h *proxyPWAHandler) handleProxyTMDBPoster(w http.ResponseWriter, r *http.R
 		return
 	}
 	imageURL := "https://image.tmdb.org/t/p/" + size + posterPath
-	if !h.proxyRemoteImage(w, r, "tmdb-poster:"+size+":"+posterPath, imageURL) {
+	diskPath, _ := h.tmdbPosterDiskFilePath(size, posterPath)
+	status := h.proxyRemoteImageWithOptions(w, r, "tmdb-poster:"+size+":"+posterPath, imageURL, remoteImageOptions{
+		memTTL:           tmdbPosterMemCacheTTL,
+		cacheControl:     tmdbPosterBrowserCache,
+		diskPath:         diskPath,
+		negativeCache404: true,
+	})
+	if status != http.StatusOK {
 		w.Header().Set("Cache-Control", "no-store")
 		http.NotFound(w, r)
 	}
@@ -1153,43 +1179,338 @@ func (h *proxyPWAHandler) serveSmartTarget(w http.ResponseWriter, r *http.Reques
 	return h.proxyEmbyImage(w, r, "smart:"+itemID+":"+imgType+render.cache, rel)
 }
 
-// proxyRemoteImage downloads and caches an allowlisted remote image URL.
-func (h *proxyPWAHandler) proxyRemoteImage(w http.ResponseWriter, r *http.Request, cacheKey, imageURL string) bool {
-	if cached, ok := h.cache.get(cacheKey); ok {
-		writeProxyImage(w, cached, "HIT", "public, max-age=86400")
-		return true
+type remoteImageOptions struct {
+	memTTL           time.Duration
+	cacheControl     string
+	diskPath         string
+	negativeCache404 bool
+}
+
+func (h *proxyPWAHandler) tmdbPosterCacheDir() string {
+	if h == nil || h.deps.Config == nil || strings.TrimSpace(h.deps.Config.DataDir) == "" {
+		return ""
 	}
-	img, ok := h.fetchRemoteImage(r.Context(), imageURL)
+	return filepath.Join(strings.TrimSpace(h.deps.Config.DataDir), "tmdb_poster_cache")
+}
+
+func (h *proxyPWAHandler) tmdbPosterDiskFilePath(size, posterPath string) (string, bool) {
+	dir := h.tmdbPosterCacheDir()
+	if dir == "" {
+		return "", false
+	}
+	if size != "w185" && size != "w342" {
+		return "", false
+	}
+	if !safeTMDBPosterPathRe.MatchString(posterPath) {
+		return "", false
+	}
+	base := strings.TrimPrefix(posterPath, "/")
+	if base == "" || base == "." || base == ".." || base != filepath.Base(base) || strings.ContainsAny(base, `/\`) {
+		return "", false
+	}
+	cleanDir := filepath.Clean(dir)
+	full := filepath.Clean(filepath.Join(cleanDir, size+"_"+base))
+	if !strings.HasPrefix(full, cleanDir+string(filepath.Separator)) {
+		return "", false
+	}
+	return full, true
+}
+
+func readTMDBPosterDiskCache(fullPath string) (cachedImage, bool) {
+	info, err := os.Stat(fullPath)
+	if err != nil || info.IsDir() {
+		return cachedImage{}, false
+	}
+	if time.Since(info.ModTime()) > tmdbPosterDiskCacheTTL {
+		_ = os.Remove(fullPath)
+		return cachedImage{}, false
+	}
+	body, err := os.ReadFile(fullPath)
+	if err != nil || len(body) == 0 || len(body) > maxProxyImageBytes {
+		return cachedImage{}, false
+	}
+	ct := proxyImageMediaType(http.DetectContentType(body))
+	if ct == "" && matchesProxyImageType("image/avif", body) {
+		ct = "image/avif"
+	}
+	if ct == "" || !matchesProxyImageType(ct, body) {
+		_ = os.Remove(fullPath)
+		return cachedImage{}, false
+	}
+	return cachedImage{
+		contentType: ct,
+		body:        body,
+		expiresAt:   time.Now().Add(tmdbPosterMemCacheTTL),
+	}, true
+}
+
+func (h *proxyPWAHandler) writeTMDBPosterDiskCache(fullPath string, body []byte) {
+	if fullPath == "" || len(body) == 0 || len(body) > maxProxyImageBytes {
+		return
+	}
+	dir := filepath.Dir(fullPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".poster-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(body); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, fullPath); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	h.pruneTMDBPosterDiskCache(dir)
+}
+
+func (h *proxyPWAHandler) pruneTMDBPosterDiskCache(dir string) {
+	h.diskCacheMu.Lock()
+	defer h.diskCacheMu.Unlock()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type diskEntry struct {
+		path    string
+		modTime time.Time
+	}
+	var files []diskEntry
+	for _, ent := range entries {
+		if ent.IsDir() || strings.HasPrefix(ent.Name(), ".poster-") {
+			continue
+		}
+		info, err := ent.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, diskEntry{
+			path:    filepath.Join(dir, ent.Name()),
+			modTime: info.ModTime(),
+		})
+	}
+	if len(files) <= maxTMDBPosterDiskFiles {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].modTime.Before(files[j].modTime)
+	})
+	excess := len(files) - maxTMDBPosterDiskFiles
+	for i := 0; i < excess; i++ {
+		_ = os.Remove(files[i].path)
+	}
+}
+
+func (h *proxyPWAHandler) clearTMDBPosterDiskCache() int {
+	dir := h.tmdbPosterCacheDir()
+	if dir == "" {
+		return 0
+	}
+	h.diskCacheMu.Lock()
+	defer h.diskCacheMu.Unlock()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, ent.Name())); err == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+func (h *proxyPWAHandler) isRemoteMissLocked(key string) bool {
+	if h.remoteMisses == nil {
+		return false
+	}
+	exp, ok := h.remoteMisses[key]
 	if !ok {
 		return false
 	}
-	img.expiresAt = time.Now().Add(proxyCacheTTL)
-	h.cache.set(cacheKey, img)
-	writeProxyImage(w, img, "MISS", "public, max-age=86400")
+	if time.Now().After(exp) {
+		delete(h.remoteMisses, key)
+		return false
+	}
 	return true
 }
 
+func (h *proxyPWAHandler) isRemoteMissCached(key string) bool {
+	h.remoteMu.Lock()
+	defer h.remoteMu.Unlock()
+	return h.isRemoteMissLocked(key)
+}
+
+func (h *proxyPWAHandler) markRemoteMissLocked(key string) {
+	if h.remoteMisses == nil {
+		h.remoteMisses = make(map[string]time.Time)
+	}
+	now := time.Now()
+	if len(h.remoteMisses) >= maxRemoteMissEntries {
+		for k, exp := range h.remoteMisses {
+			if now.After(exp) {
+				delete(h.remoteMisses, k)
+			}
+		}
+		if len(h.remoteMisses) >= maxRemoteMissEntries {
+			n := 0
+			for k := range h.remoteMisses {
+				delete(h.remoteMisses, k)
+				n++
+				if n >= maxRemoteMissEntries/2 {
+					break
+				}
+			}
+		}
+	}
+	h.remoteMisses[key] = now.Add(remoteMissTTL)
+}
+
+func (h *proxyPWAHandler) clearRemoteMisses() {
+	h.remoteMu.Lock()
+	h.remoteMisses = make(map[string]time.Time)
+	h.remoteMu.Unlock()
+}
+
+// proxyRemoteImage downloads and caches an allowlisted remote image URL.
+func (h *proxyPWAHandler) proxyRemoteImage(w http.ResponseWriter, r *http.Request, cacheKey, imageURL string) bool {
+	return h.proxyRemoteImageWithOptions(w, r, cacheKey, imageURL, remoteImageOptions{
+		memTTL:       proxyCacheTTL,
+		cacheControl: "public, max-age=86400",
+	}) == http.StatusOK
+}
+
+func (h *proxyPWAHandler) proxyRemoteImageWithOptions(w http.ResponseWriter, r *http.Request, cacheKey, imageURL string, opts remoteImageOptions) int {
+	if r.Context().Err() != nil {
+		return 0
+	}
+	if opts.memTTL <= 0 {
+		opts.memTTL = proxyCacheTTL
+	}
+	if opts.cacheControl == "" {
+		opts.cacheControl = "public, max-age=86400"
+	}
+
+	if cached, ok := h.cache.get(cacheKey); ok {
+		writeProxyImage(w, cached, "HIT", opts.cacheControl)
+		return http.StatusOK
+	}
+	if opts.negativeCache404 && h.isRemoteMissCached(cacheKey) {
+		return http.StatusNotFound
+	}
+	if opts.diskPath != "" {
+		if diskImg, ok := readTMDBPosterDiskCache(opts.diskPath); ok {
+			diskImg.expiresAt = time.Now().Add(opts.memTTL)
+			h.cache.set(cacheKey, diskImg)
+			writeProxyImage(w, diskImg, "DISK", opts.cacheControl)
+			return http.StatusOK
+		}
+	}
+
+	h.remoteMu.Lock()
+	if cached, ok := h.cache.get(cacheKey); ok {
+		h.remoteMu.Unlock()
+		writeProxyImage(w, cached, "HIT", opts.cacheControl)
+		return http.StatusOK
+	}
+	if opts.negativeCache404 && h.isRemoteMissLocked(cacheKey) {
+		h.remoteMu.Unlock()
+		return http.StatusNotFound
+	}
+	if h.remoteFlights == nil {
+		h.remoteFlights = make(map[string]*imageFlight)
+	}
+	flight := h.remoteFlights[cacheKey]
+	if flight == nil {
+		ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+		flight = &imageFlight{done: make(chan struct{}), cancel: cancel}
+		h.remoteFlights[cacheKey] = flight
+		go func() {
+			defer cancel()
+			img, status := h.fetchRemoteImageStatus(ctx, imageURL)
+			if status == http.StatusOK {
+				img.expiresAt = time.Now().Add(opts.memTTL)
+				if opts.diskPath != "" {
+					h.writeTMDBPosterDiskCache(opts.diskPath, img.body)
+				}
+			}
+			h.remoteMu.Lock()
+			if h.remoteFlights[cacheKey] == flight {
+				if status == http.StatusOK {
+					h.cache.set(cacheKey, img)
+					delete(h.remoteMisses, cacheKey)
+				} else if status == http.StatusNotFound && opts.negativeCache404 {
+					h.markRemoteMissLocked(cacheKey)
+				}
+				delete(h.remoteFlights, cacheKey)
+			}
+			flight.image, flight.status = img, status
+			close(flight.done)
+			h.remoteMu.Unlock()
+		}()
+	}
+	flight.waiters++
+	h.remoteMu.Unlock()
+
+	select {
+	case <-r.Context().Done():
+		h.remoteMu.Lock()
+		flight.waiters--
+		if flight.waiters == 0 && h.remoteFlights[cacheKey] == flight {
+			delete(h.remoteFlights, cacheKey)
+			flight.cancel()
+		}
+		h.remoteMu.Unlock()
+		return 0
+	case <-flight.done:
+		if r.Context().Err() != nil {
+			return 0
+		}
+		if flight.status == http.StatusOK {
+			writeProxyImage(w, flight.image, "MISS", opts.cacheControl)
+		}
+		return flight.status
+	}
+}
+
 func (h *proxyPWAHandler) fetchRemoteImage(ctx context.Context, imageURL string) (cachedImage, bool) {
+	img, status := h.fetchRemoteImageStatus(ctx, imageURL)
+	return img, status == http.StatusOK
+}
+
+func (h *proxyPWAHandler) fetchRemoteImageStatus(ctx context.Context, imageURL string) (cachedImage, int) {
 	target, err := url.Parse(imageURL)
 	// TMDB is the existing remote artwork allowlist. Exact host matching also
 	// excludes IP literals, lookalike domains and relative redirects.
 	if err != nil || target.Scheme != "https" || target.User != nil ||
 		(target.Host != "image.tmdb.org" && target.Host != "image.tmdb.org:443") {
-		return cachedImage{}, false
+		return cachedImage{}, 0
 	}
 	// Build a fresh request without any headers or cookies from Emby or the browser.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
-		return cachedImage{}, false
+		return cachedImage{}, 0
 	}
 	req.Header.Set("User-Agent", mediaHubUserAgent)
 	resp, err := h.remoteImages.Do(req)
 	if err != nil {
-		return cachedImage{}, false
+		return cachedImage{}, 0
 	}
 	defer resp.Body.Close()
-	img, status := readProxyImage(resp)
-	return img, status == http.StatusOK
+	return readProxyImage(resp)
 }
 
 func (h *proxyPWAHandler) handleProxyUserImageQuery(w http.ResponseWriter, r *http.Request) {
@@ -1408,7 +1729,9 @@ func (h *proxyPWAHandler) serveStoredUserAvatar(w http.ResponseWriter, r *http.R
 
 func (h *proxyPWAHandler) handleClearProxyCache(w http.ResponseWriter, r *http.Request) {
 	cleared := h.cache.clear()
+	cleared += h.clearTMDBPosterDiskCache()
 	h.clearFBZAvatarMisses()
+	h.clearRemoteMisses()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"cleared": cleared,

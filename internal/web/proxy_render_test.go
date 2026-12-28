@@ -8,8 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,6 +144,9 @@ func TestProxyTMDBPoster_UpstreamHitCacheAndMiss(t *testing.T) {
 	if rec1.Header().Get("X-Proxy-Cache") != "MISS" {
 		t.Fatalf("expected X-Proxy-Cache=MISS, got %q", rec1.Header().Get("X-Proxy-Cache"))
 	}
+	if cc := rec1.Header().Get("Cache-Control"); cc != "private, max-age=604800, immutable" {
+		t.Fatalf("expected 7d immutable private Cache-Control on 200, got %q", cc)
+	}
 
 	// 2. Second identical request hits in-memory cache without calling upstream.
 	rec2 := httptest.NewRecorder()
@@ -148,6 +154,9 @@ func TestProxyTMDBPoster_UpstreamHitCacheAndMiss(t *testing.T) {
 	if rec2.Code != http.StatusOK || rec2.Header().Get("X-Proxy-Cache") != "HIT" || upstreamCalls != 1 {
 		t.Fatalf("expected cache HIT without second upstream call: code=%d cache=%q calls=%d",
 			rec2.Code, rec2.Header().Get("X-Proxy-Cache"), upstreamCalls)
+	}
+	if cc := rec2.Header().Get("Cache-Control"); cc != "private, max-age=604800, immutable" {
+		t.Fatalf("expected 7d immutable private Cache-Control on HIT, got %q", cc)
 	}
 
 	// 3. Upstream 404 returns 404 with Cache-Control: no-store.
@@ -158,6 +167,154 @@ func TestProxyTMDBPoster_UpstreamHitCacheAndMiss(t *testing.T) {
 	}
 	if cc := rec3.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("expected Cache-Control=no-store on 404, got %q", cc)
+	}
+}
+
+func TestProxyTMDBPoster_SingleFlightNegativeCacheAndDiskCache(t *testing.T) {
+	// Verify remote image client transport pooling configuration.
+	client := newRemoteImageClient("")
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", client.Transport)
+	}
+	if tr.MaxIdleConns != 64 || tr.MaxIdleConnsPerHost != 24 || tr.MaxConnsPerHost != 24 || tr.IdleConnTimeout != 90*time.Second {
+		t.Fatalf("unexpected transport pool config: maxIdle=%d maxIdlePerHost=%d maxPerHost=%d idleTimeout=%v",
+			tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.MaxConnsPerHost, tr.IdleConnTimeout)
+	}
+
+	dataDir := t.TempDir()
+	var upstreamCalls atomic.Int32
+	fetchStarted := make(chan struct{}, 1)
+	releaseFetch := make(chan struct{})
+
+	h := newProxyPWAHandler(Dependencies{
+		Config: &config.Config{DataDir: dataDir},
+	})
+	h.remoteImages = newImageClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		upstreamCalls.Add(1)
+		if req.URL.Path == "/t/p/w185/notFoundPoster88.jpg" {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(bytes.NewReader(nil)),
+			}, nil
+		}
+		select {
+		case fetchStarted <- struct{}{}:
+		default:
+		}
+		<-releaseFetch
+		hdr := make(http.Header)
+		hdr.Set("Content-Type", "image/jpeg")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     hdr,
+			Body:       io.NopCloser(bytes.NewReader(minimalValidJPEG)),
+		}, nil
+	}))
+
+	// 1. Concurrent single-flight deduplication: 8 goroutines -> exactly 1 upstream fetch.
+	const workers = 8
+	var wg sync.WaitGroup
+	codes := make([]int, workers)
+	cacheControls := make([]string, workers)
+	bodies := make([][]byte, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			h.handleProxyTMDBPoster(rec, httptest.NewRequest(http.MethodGet, "/api/proxy/tmdb_poster?path=/concurrentPoster77.jpg&size=w185", nil))
+			codes[idx] = rec.Code
+			cacheControls[idx] = rec.Header().Get("Cache-Control")
+			bodies[idx] = rec.Body.Bytes()
+		}(i)
+	}
+	<-fetchStarted
+	time.Sleep(20 * time.Millisecond)
+	close(releaseFetch)
+	wg.Wait()
+
+	if got := upstreamCalls.Load(); got != 1 {
+		t.Fatalf("single-flight expected exactly 1 upstream fetch, got %d", got)
+	}
+	for i := 0; i < workers; i++ {
+		if codes[i] != http.StatusOK {
+			t.Fatalf("worker %d expected 200, got %d", i, codes[i])
+		}
+		if cacheControls[i] != "private, max-age=604800, immutable" {
+			t.Fatalf("worker %d unexpected Cache-Control %q", i, cacheControls[i])
+		}
+		if !bytes.Equal(bodies[i], minimalValidJPEG) {
+			t.Fatalf("worker %d body mismatch", i)
+		}
+	}
+
+	// 2. Persistent disk cache: clear memory cache, next request hits disk with X-Proxy-Cache: DISK and 0 upstream calls.
+	h.cache.clear()
+	recDisk := httptest.NewRecorder()
+	h.handleProxyTMDBPoster(recDisk, httptest.NewRequest(http.MethodGet, "/api/proxy/tmdb_poster?path=/concurrentPoster77.jpg&size=w185", nil))
+	if recDisk.Code != http.StatusOK {
+		t.Fatalf("disk cache hit expected 200, got %d", recDisk.Code)
+	}
+	if recDisk.Header().Get("X-Proxy-Cache") != "DISK" {
+		t.Fatalf("expected X-Proxy-Cache=DISK, got %q", recDisk.Header().Get("X-Proxy-Cache"))
+	}
+	if recDisk.Header().Get("Cache-Control") != "private, max-age=604800, immutable" {
+		t.Fatalf("expected immutable private Cache-Control on DISK hit, got %q", recDisk.Header().Get("Cache-Control"))
+	}
+	if got := upstreamCalls.Load(); got != 1 {
+		t.Fatalf("disk cache hit should trigger 0 additional upstream fetches, total=%d", got)
+	}
+	if !bytes.Equal(recDisk.Body.Bytes(), minimalValidJPEG) {
+		t.Fatalf("disk cache body mismatch")
+	}
+
+	// Memory cache should be backfilled after disk hit.
+	recMem := httptest.NewRecorder()
+	h.handleProxyTMDBPoster(recMem, httptest.NewRequest(http.MethodGet, "/api/proxy/tmdb_poster?path=/concurrentPoster77.jpg&size=w185", nil))
+	if recMem.Code != http.StatusOK || recMem.Header().Get("X-Proxy-Cache") != "HIT" {
+		t.Fatalf("expected memory backfill HIT after DISK hit, got code=%d cache=%q", recMem.Code, recMem.Header().Get("X-Proxy-Cache"))
+	}
+
+	// 3. 404 negative cache: first 404 fetches upstream once, second 404 triggers 0 upstream fetches.
+	before404 := upstreamCalls.Load()
+	recMiss1 := httptest.NewRecorder()
+	h.handleProxyTMDBPoster(recMiss1, httptest.NewRequest(http.MethodGet, "/api/proxy/tmdb_poster?path=/notFoundPoster88.jpg&size=w185", nil))
+	if recMiss1.Code != http.StatusNotFound || recMiss1.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("first 404 = %d cc=%q, want 404 no-store", recMiss1.Code, recMiss1.Header().Get("Cache-Control"))
+	}
+	if upstreamCalls.Load() != before404+1 {
+		t.Fatalf("expected 1 upstream call on first 404, got %d", upstreamCalls.Load()-before404)
+	}
+
+	recMiss2 := httptest.NewRecorder()
+	h.handleProxyTMDBPoster(recMiss2, httptest.NewRequest(http.MethodGet, "/api/proxy/tmdb_poster?path=/notFoundPoster88.jpg&size=w185", nil))
+	if recMiss2.Code != http.StatusNotFound || recMiss2.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("second 404 = %d cc=%q, want 404 no-store", recMiss2.Code, recMiss2.Header().Get("Cache-Control"))
+	}
+	if upstreamCalls.Load() != before404+1 {
+		t.Fatalf("negative cache should prevent second upstream call, got delta=%d", upstreamCalls.Load()-before404)
+	}
+
+	// 4. handleClearProxyCache clears memory cache, disk cache files, and remote negative cache.
+	diskFile := filepath.Join(dataDir, "tmdb_poster_cache", "w185_concurrentPoster77.jpg")
+	if _, err := os.Stat(diskFile); err != nil {
+		t.Fatalf("expected disk cache file %s to exist before clear: %v", diskFile, err)
+	}
+	recClear := httptest.NewRecorder()
+	h.handleClearProxyCache(recClear, httptest.NewRequest(http.MethodPost, "/api/proxy/clear_cache", nil))
+	if recClear.Code != http.StatusOK {
+		t.Fatalf("clear cache expected 200, got %d", recClear.Code)
+	}
+	if _, err := os.Stat(diskFile); !os.IsNotExist(err) {
+		t.Fatalf("expected disk cache file %s to be deleted after clear, err=%v", diskFile, err)
+	}
+	// After clear, 404 negative cache should be cleared so next request hits upstream again.
+	recMiss3 := httptest.NewRecorder()
+	h.handleProxyTMDBPoster(recMiss3, httptest.NewRequest(http.MethodGet, "/api/proxy/tmdb_poster?path=/notFoundPoster88.jpg&size=w185", nil))
+	if recMiss3.Code != http.StatusNotFound || upstreamCalls.Load() != before404+2 {
+		t.Fatalf("expected negative cache reset after clear: code=%d calls=%d", recMiss3.Code, upstreamCalls.Load())
 	}
 }
 

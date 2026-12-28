@@ -281,7 +281,8 @@ test('SubscriptionCenter JS parses sandbox lines, escapes XSS, renders contents,
   assert.match(elements['sc-contents-tbody'].innerHTML, /\/115转存\/电影/);
   assert.match(elements['sc-contents-tbody'].innerHTML, /\/api\/proxy\/tmdb_poster\?path=%2Fdune2Poster\.jpg&amp;size=w185/);
   assert.doesNotMatch(elements['sc-contents-grid'].innerHTML, /<script>/);
-  assert.match(elements['sc-contents-grid'].innerHTML, /\/api\/proxy\/tmdb_poster\?path=%2Fdune2Poster\.jpg&amp;size=w342/);
+  assert.match(elements['sc-contents-grid'].innerHTML, /\/api\/proxy\/tmdb_poster\?path=%2Fdune2Poster\.jpg&amp;size=w185/);
+  assert.equal(sc.state.pageSize, 24);
   assert.equal(sc.state.viewMode, 'grid');
   assert.equal(elements['sc-contents-grid-wrap'].classList.contains('hidden'), false);
   assert.equal(elements['sc-contents-table-wrap'].classList.contains('hidden'), true);
@@ -1165,4 +1166,44 @@ test('Poster Wall view toggle persistence, poster_path normalization, and comple
   assert.equal(popCfg.dry_run_default, false);
   await sc.triggerPopularRun();
   assert.ok(popularRunBody && popularRunBody.dry_run === false);
+
+  // Compact poster wall priority & pageSize=24: first 6 eager+high, index 6+ lazy, all w185 + is-loaded
+  assert.equal(sc.state.pageSize, 24);
+  const loadedClasses = new Set();
+  const mockImgComplete = {
+    complete: true,
+    naturalWidth: 185,
+    classList: { add(c) { loadedClasses.add(c); } },
+  };
+  elements['sc-contents-grid'].querySelectorAll = sel => (sel === '.sc-poster-img' ? [mockImgComplete] : []);
+  sc.state.contents = Array.from({ length: 8 }, (_, idx) => ({
+    id: idx + 1,
+    title: 'PosterItem-' + (idx + 1),
+    media_type: idx % 2 === 0 ? 'movie' : 'tv',
+    year: 2025,
+    season: idx % 2 === 0 ? 0 : 1,
+    poster_path: '/posterFile0' + (idx + 1) + '.jpg',
+    source_tag: 'manual',
+    enabled: true,
+    status: 'active',
+    match_count: idx,
+  }));
+  sc.state.total = 8;
+  sc.renderContentsGrid();
+  const imgTags = [...elements['sc-contents-grid'].innerHTML.matchAll(/<img\b[^>]*class="sc-poster-img"[^>]*>/g)].map(m => m[0]);
+  assert.equal(imgTags.length, 8);
+  for (let i = 0; i < 6; i++) {
+    assert.match(imgTags[i], /size=w185/);
+    assert.match(imgTags[i], /loading="eager"/);
+    assert.match(imgTags[i], /fetchpriority="high"/);
+    assert.match(imgTags[i], /decoding="async"/);
+    assert.match(imgTags[i], /onload="this\.classList\.add\('is-loaded'\)"/);
+  }
+  for (let i = 6; i < 8; i++) {
+    assert.match(imgTags[i], /size=w185/);
+    assert.match(imgTags[i], /loading="lazy"/);
+    assert.doesNotMatch(imgTags[i], /fetchpriority="high"/);
+    assert.match(imgTags[i], /decoding="async"/);
+  }
+  assert.equal(loadedClasses.has('is-loaded'), true);
 });

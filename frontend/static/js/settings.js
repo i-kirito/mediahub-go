@@ -32,7 +32,7 @@ function toggleCustomSelect(id) {
 }
 
 function selectCustomOption(id, value, label) {
-    // 🔥 支持两种 id 格式：weather_source 和 weather-source
+    // 支持下划线和连字符两种 id 格式
     let input = document.getElementById(id);
     let display = document.getElementById(id + '-display');
     let menu = document.getElementById(id + '-menu');
@@ -134,16 +134,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 });
 
-function toggleQweatherHost() {
-    const src = document.getElementById('weather_source').value;
-    const qwKey = document.getElementById('qweather-key-row');
-    const qwHost = document.getElementById('qweather-host-row');
-    const amapKey = document.getElementById('amap-key-row');
-    if (qwKey) qwKey.style.display = src === 'qweather' ? '' : 'none';
-    if (qwHost) qwHost.style.display = src === 'qweather' ? '' : 'none';
-    if (amapKey) amapKey.style.display = src === 'amap' ? '' : 'none';
-}
-
 async function loadSettings() {
     try {
         const res = await ApiCache.fetch('/api/settings');
@@ -173,14 +163,6 @@ function applySettings(d) {
     const notifyItemDeletedEl = document.getElementById('notify_item_deleted');
     if (notifyItemDeletedEl) notifyItemDeletedEl.checked = d.notify_item_deleted || false;
 
-    // 天气数据源自定义下拉框
-    const weatherSource = d.weather_source || 'wttr';
-    const weatherLabels = {wttr: 'wttr.in（免费，无需Key）', qweather: '和风天气（免费注册获取Key）', amap: '高德天气（免费注册获取Key）'};
-    selectCustomOption('weather_source', weatherSource, weatherLabels[weatherSource]);
-
-    document.getElementById('weather_qweather_host').value = d.weather_qweather_host || '';
-    toggleQweatherHost();
-
     const srvType = d.server_type || 'emby';
     const srvRadio = document.querySelector(`input[name="server_type"][value="${srvType}"]`);
     if (srvRadio) srvRadio.checked = true;
@@ -203,9 +185,7 @@ function applySettings(d) {
         {key: 'emby_api_key', envKey: 'EMBY_API_KEY'},
         {key: 'tmdb_api_key', envKey: 'TMDB_API_KEY'},
         {key: 'moviepilot_token', envKey: 'MOVIEPILOT_TOKEN'},
-        {key: 'webhook_token', envKey: 'WEBHOOK_TOKEN'},
-        {key: 'weather_qweather_key', envKey: 'WEATHER_QWEATHER_KEY'},
-        {key: 'weather_amap_key', envKey: 'WEATHER_AMAP_KEY'}
+        {key: 'webhook_token', envKey: 'WEBHOOK_TOKEN'}
     ];
 
     sensitiveFields.forEach(field => {
@@ -667,11 +647,7 @@ async function saveSettings() {
         pulse_url: document.getElementById('pulse_url').value,
         user_portal_url: document.getElementById('user_portal_url').value,
         register_redirect_to_community: document.getElementById('register_redirect_to_community').checked ? 'true' : 'false',
-        playback_data_mode: document.querySelector('input[name="playback_data_mode"]:checked')?.value || 'sqlite',
-        weather_source: document.getElementById('weather_source').value,
-        weather_qweather_key: getSensitiveValue('weather_qweather_key'),
-        weather_qweather_host: document.getElementById('weather_qweather_host').value,
-        weather_amap_key: getSensitiveValue('weather_amap_key')
+        playback_data_mode: document.querySelector('input[name="playback_data_mode"]:checked')?.value || 'sqlite'
     };
 
     const notifyUserLoginEl = document.getElementById('notify_user_login');

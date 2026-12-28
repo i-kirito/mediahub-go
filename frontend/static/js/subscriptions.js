@@ -31,7 +31,7 @@
         activeTab: 'contents',
         viewMode: loadSavedViewMode(),
         page: 1,
-        pageSize: 20,
+        pageSize: 24,
         total: 0,
         contents: [],
         selectedContentIDs: new Set(),
@@ -112,7 +112,7 @@
     function posterProxyURL(rawPath, size) {
         const norm = normalizePosterPath(rawPath);
         if (!norm) return '';
-        const sz = size || 'w342';
+        const sz = size || 'w185';
         return '/api/proxy/tmdb_poster?path=' + encodeURIComponent(norm) + '&size=' + encodeURIComponent(sz);
     }
 
@@ -444,7 +444,7 @@
             return;
         }
         const srcMap = { manual: '手动', popular: '榜单', mp_import: 'MP导入' };
-        grid.innerHTML = state.contents.map(item => {
+        grid.innerHTML = state.contents.map((item, idx) => {
             const isSelected = state.selectedContentIDs.has(item.id);
             const checked = isSelected ? 'checked' : '';
             const isTV = item.media_type === 'tv';
@@ -456,9 +456,12 @@
             const mediaBadge = isTV
                 ? ('剧集' + (item.season > 0 ? ' S' + String(item.season).padStart(2, '0') : ''))
                 : '电影';
-            const posterURL = posterProxyURL(item.poster_path, 'w342');
+            const posterURL = posterProxyURL(item.poster_path, 'w185');
+            const imgLoadAttrs = idx < 6
+                ? 'loading="eager" fetchpriority="high" decoding="async"'
+                : 'loading="lazy" decoding="async"';
             const posterImgHTML = posterURL
-                ? '<img class="sc-poster-img" src="' + escapeHTML(posterURL) + '" loading="lazy" decoding="async" alt="' + escapeHTML(item.title) + '" onerror="this.remove()">'
+                ? '<img class="sc-poster-img" src="' + escapeHTML(posterURL) + '" ' + imgLoadAttrs + ' alt="' + escapeHTML(item.title) + '" onload="this.classList.add(\'is-loaded\')" onerror="this.remove()">'
                 : '';
             const tplName = item.rule_template_name || '默认规则模板';
             const saveDir = item.effective_save_dir || (isTV ? '/115转存/剧集' : '/115转存/电影');
@@ -504,6 +507,13 @@
                 + '</div>'
                 + '</article>';
         }).join('');
+        if (typeof grid.querySelectorAll === 'function') {
+            grid.querySelectorAll('.sc-poster-img').forEach(img => {
+                if (img.complete && img.naturalWidth > 0) {
+                    img.classList.add('is-loaded');
+                }
+            });
+        }
     }
 
     function renderContentsTable() {
@@ -539,7 +549,7 @@
             ].filter(Boolean).join(' · ');
             const thumbURL = posterProxyURL(item.poster_path, 'w185');
             const thumbImgHTML = thumbURL
-                ? '<img class="sc-table-thumb-img" src="' + escapeHTML(thumbURL) + '" loading="lazy" decoding="async" alt="" onerror="this.remove()">'
+                ? '<img class="sc-table-thumb-img" src="' + escapeHTML(thumbURL) + '" loading="lazy" decoding="async" alt="" onload="this.classList.add(\'is-loaded\')" onerror="this.remove()">'
                 : '';
             return '<tr>'
                 + '<td><input type="checkbox" data-sc-select-id="' + escapeHTML(item.id) + '" ' + checked + '></td>'
@@ -562,6 +572,13 @@
                 + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-action-tone="danger" data-sc-action="delete" data-sc-id="' + escapeHTML(item.id) + '">删除</button>'
                 + '</div></td></tr>';
         }).join('');
+        if (typeof tbody.querySelectorAll === 'function') {
+            tbody.querySelectorAll('.sc-table-thumb-img').forEach(img => {
+                if (img.complete && img.naturalWidth > 0) {
+                    img.classList.add('is-loaded');
+                }
+            });
+        }
         syncBatchBar();
     }
 
