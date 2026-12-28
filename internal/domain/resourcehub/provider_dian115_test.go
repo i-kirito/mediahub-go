@@ -1,6 +1,7 @@
 package resourcehub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -101,6 +102,51 @@ func TestDian115Ping(t *testing.T) {
 			t.Fatalf("expected ErrBlocked on Cloudflare 403, got %v", err)
 		}
 		if res == nil || res.OK || res.Status != "blocked" {
+			t.Fatalf("unexpected PingResult: %+v", res)
+		}
+	})
+
+	t.Run("ordinary 403 without challenge markers returns ErrAuthRequired", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"success":false,"message":"permission denied for this account"}`))
+		}))
+		defer srv.Close()
+
+		p := newDian115Provider(providerRuntime{allowPrivate: true})
+		res, err := p.Ping(ctx, ProviderConfig{
+			BaseURL: srv.URL,
+			Cookie:  "session=abc",
+		})
+		if !errors.Is(err, ErrAuthRequired) {
+			t.Fatalf("expected ErrAuthRequired on ordinary 403, got %v", err)
+		}
+		if errors.Is(err, ErrBlocked) {
+			t.Fatalf("ordinary 403 must not be classified as ErrBlocked: %v", err)
+		}
+		if res == nil || res.OK || res.Status != "auth_required" {
+			t.Fatalf("unexpected PingResult: %+v", res)
+		}
+	})
+
+	t.Run("geo-blocked 403 returns ErrRegionBlocked", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`<html><body>当前地区暂未提供服务</body></html>`))
+		}))
+		defer srv.Close()
+
+		p := newDian115Provider(providerRuntime{allowPrivate: true})
+		res, err := p.Ping(ctx, ProviderConfig{
+			BaseURL: srv.URL,
+			Cookie:  "session=abc",
+		})
+		if !errors.Is(err, ErrRegionBlocked) {
+			t.Fatalf("expected ErrRegionBlocked on geo-blocked 403, got %v", err)
+		}
+		if res == nil || res.OK || res.Status != "region_blocked" {
 			t.Fatalf("unexpected PingResult: %+v", res)
 		}
 	})
@@ -383,6 +429,48 @@ func TestDian115Checkin(t *testing.T) {
 			t.Fatalf("expected zero auto-retry (1 attempt), got %d", attempts.Load())
 		}
 	})
+
+	t.Run("truncated Checkin response returns ErrOutcomeUncertain", func(t *testing.T) {
+		var attempts atomic.Int32
+		oversized := append([]byte(`{"success":true,"padding":"`), bytes.Repeat([]byte("a"), defaultMaxBodyBytes+64)...)
+		oversized = append(oversized, []byte(`"}`)...)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(oversized)
+		}))
+		defer srv.Close()
+
+		p := newDian115Provider(providerRuntime{allowPrivate: true})
+		res, err := p.Checkin(ctx, ProviderConfig{BaseURL: srv.URL, Cookie: "session=ok"})
+		if !errors.Is(err, ErrOutcomeUncertain) {
+			t.Fatalf("expected ErrOutcomeUncertain on truncated Checkin response, got %v", err)
+		}
+		if res == nil || res.OK || !res.OutcomeUnknown || res.Status != "uncertain" {
+			t.Fatalf("unexpected CheckinResult: %+v", res)
+		}
+		if attempts.Load() != 1 {
+			t.Fatalf("expected zero auto-retry (1 attempt), got %d", attempts.Load())
+		}
+	})
+
+	t.Run("ordinary 403 on Checkin returns ErrAuthRequired instead of ErrBlocked", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"success":false,"message":"forbidden"}`))
+		}))
+		defer srv.Close()
+
+		p := newDian115Provider(providerRuntime{allowPrivate: true})
+		res, err := p.Checkin(ctx, ProviderConfig{BaseURL: srv.URL, Cookie: "session=ok"})
+		if !errors.Is(err, ErrAuthRequired) {
+			t.Fatalf("expected ErrAuthRequired on ordinary 403 Checkin, got %v", err)
+		}
+		if res == nil || res.OK || res.Status != "auth_required" {
+			t.Fatalf("unexpected CheckinResult: %+v", res)
+		}
+	})
 }
 
 func TestDian115Unlock(t *testing.T) {
@@ -521,6 +609,95 @@ func TestDian115Unlock(t *testing.T) {
 		})
 		if !errors.Is(err, ErrOutcomeUncertain) {
 			t.Fatalf("expected ErrOutcomeUncertain on 502, got %v", err)
+		}
+		if res == nil || res.OK || !res.OutcomeUnknown || res.Status != "uncertain" {
+			t.Fatalf("unexpected UnlockResult: %+v", res)
+		}
+		if attempts.Load() != 1 {
+			t.Fatalf("expected zero auto-retry (1 attempt), got %d", attempts.Load())
+		}
+	})
+
+	t.Run("missing unlock price fails closed without issuing POST", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"data":{"share_code":"sw3shouldnotrun"}}`))
+		}))
+		defer srv.Close()
+
+		p := newDian115Provider(providerRuntime{allowPrivate: true})
+		// Neither ExpectedCost nor req.Meta specifies cost or free unlock marker -> must reject even with cfg.MaxCredit=0 or >0.
+		for _, maxCred := range []int{0, 50} {
+			res, err := p.Unlock(ctx, ProviderConfig{
+				BaseURL:   srv.URL,
+				Cookie:    "session=ok",
+				MaxCredit: maxCred,
+			}, UnlockRequest{
+				Meta: map[string]any{"share_id": "sh_unknown_cost"},
+			})
+			if !errors.Is(err, ErrCreditLimitExceeded) {
+				t.Fatalf("maxCred=%d: expected ErrCreditLimitExceeded for unknown unlock cost, got %v", maxCred, err)
+			}
+			if res == nil || res.OK || res.Status != "credit_exceeded" {
+				t.Fatalf("maxCred=%d: unexpected UnlockResult: %+v", maxCred, res)
+			}
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("expected 0 POST requests when unlock price is missing, got %d", hits.Load())
+		}
+	})
+
+	t.Run("explicit free unlock or explicit zero cost succeeds with cfg.MaxCredit=0", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"data":{"share_code":"sw3free115","receive_code":"free"}}`))
+		}))
+		defer srv.Close()
+
+		p := newDian115Provider(providerRuntime{allowPrivate: true})
+		for name, meta := range map[string]map[string]any{
+			"dian_free_unlock": {"share_id": "sh_free_1", "dian_free_unlock": true},
+			"free_flag":        {"share_id": "sh_free_2", "free": true},
+			"explicit_zero":    {"share_id": "sh_free_3", "unlock_cost": 0},
+		} {
+			res, err := p.Unlock(ctx, ProviderConfig{
+				BaseURL:   srv.URL,
+				Cookie:    "session=ok",
+				MaxCredit: 0,
+			}, UnlockRequest{Meta: meta})
+			if err != nil {
+				t.Fatalf("%s: expected free unlock success, got %v", name, err)
+			}
+			if !res.OK || res.ShareURL != "https://115.com/s/sw3free115?password=free" {
+				t.Fatalf("%s: unexpected UnlockResult: %+v", name, res)
+			}
+		}
+	})
+
+	t.Run("truncated Unlock response returns ErrOutcomeUncertain", func(t *testing.T) {
+		var attempts atomic.Int32
+		oversized := append([]byte(`{"success":true,"data":{"share_code":"sw3trunc","pad":"`), bytes.Repeat([]byte("x"), defaultMaxBodyBytes+64)...)
+		oversized = append(oversized, []byte(`"}}`)...)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(oversized)
+		}))
+		defer srv.Close()
+
+		p := newDian115Provider(providerRuntime{allowPrivate: true})
+		res, err := p.Unlock(ctx, ProviderConfig{
+			BaseURL:   srv.URL,
+			Cookie:    "session=ok",
+			MaxCredit: 10,
+		}, UnlockRequest{
+			ExpectedCost: 2,
+			Meta:         map[string]any{"share_id": "sh_trunc"},
+		})
+		if !errors.Is(err, ErrOutcomeUncertain) {
+			t.Fatalf("expected ErrOutcomeUncertain on truncated Unlock response, got %v", err)
 		}
 		if res == nil || res.OK || !res.OutcomeUnknown || res.Status != "uncertain" {
 			t.Fatalf("unexpected UnlockResult: %+v", res)

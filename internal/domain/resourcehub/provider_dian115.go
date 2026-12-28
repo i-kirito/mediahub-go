@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -53,6 +52,19 @@ var (
 		"please log in",
 		"please login",
 		"login required",
+	}
+
+	dianRegionBlockedPhrases = []string{
+		"当前地区暂未提供服务",
+		"所在地区暂不可用",
+		"所在地区不支持",
+		"地区限制",
+		"not available in your region",
+		"not available in your country",
+		"geo-blocked",
+		"geoblocked",
+		"region blocked",
+		"region not supported",
 	}
 
 	dianSkipDetailSegments = map[string]struct{}{
@@ -164,7 +176,33 @@ func isDianBlocked(status int, body string, headers http.Header) bool {
 			return true
 		}
 	}
-	return status == http.StatusForbidden
+	return false
+}
+
+func isDianRegionBlocked(body string) bool {
+	lower := strings.ToLower(body)
+	for _, phrase := range dianRegionBlockedPhrases {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyDianHTTPFailure(status int, finalURL *url.URL, body string, headers http.Header, action string) error {
+	if isDianBlocked(status, body, headers) {
+		return fmt.Errorf("%w: 癫影%s触发人机验证或风控拦截（HTTP %d），请在浏览器通过验证后更新 Cookie", ErrBlocked, action, status)
+	}
+	if isDianRegionBlocked(body) {
+		return fmt.Errorf("%w: 癫影%s受地区限制（HTTP %d），请配置合适代理后重试", ErrRegionBlocked, action, status)
+	}
+	if isDianLoginRequired(status, finalURL, body) {
+		return fmt.Errorf("%w: 癫影 Cookie 已失效或未登录，无法%s，请重新从浏览器复制 Cookie", ErrAuthRequired, action)
+	}
+	if status == http.StatusForbidden {
+		return fmt.Errorf("%w: 癫影%s拒绝访问（HTTP 403，请检查账号权限或 Cookie 是否有效）", ErrAuthRequired, action)
+	}
+	return nil
 }
 
 func isDianLoginRequired(status int, finalURL *url.URL, body string) bool {
@@ -268,25 +306,14 @@ func (p *dian115Provider) Ping(ctx context.Context, cfg ProviderConfig) (*PingRe
 		if resp.Request != nil {
 			finalURL = resp.Request.URL
 		}
-		if isDianBlocked(resp.StatusCode, body, resp.Header) {
-			bErr := fmt.Errorf("%w: 癫影站点触发人机验证或风控拦截（HTTP %d），请在浏览器通过验证后更新 Cookie", ErrBlocked, resp.StatusCode)
+		if clsErr := classifyDianHTTPFailure(resp.StatusCode, finalURL, body, resp.Header, "连通性检测"); clsErr != nil {
 			return &PingResult{
 				Provider:  p.Key(),
 				OK:        false,
-				Status:    "blocked",
+				Status:    statusFromErr(clsErr),
 				LatencyMS: time.Since(start).Milliseconds(),
-				Message:   bErr.Error(),
-			}, bErr
-		}
-		if isDianLoginRequired(resp.StatusCode, finalURL, body) {
-			aErr := fmt.Errorf("%w: 癫影 Cookie 已失效或未登录，请重新从浏览器复制 Cookie", ErrAuthRequired)
-			return &PingResult{
-				Provider:  p.Key(),
-				OK:        false,
-				Status:    "auth_required",
-				LatencyMS: time.Since(start).Milliseconds(),
-				Message:   aErr.Error(),
-			}, aErr
+				Message:   clsErr.Error(),
+			}, clsErr
 		}
 		if resp.StatusCode >= 400 {
 			lastErr = fmt.Errorf("癫影返回 HTTP %d", resp.StatusCode)
@@ -406,13 +433,15 @@ func makeDianDirectCandidate(providerKey, title, sizeText, publishedAt, detailUR
 	return c, true
 }
 
-func makeDianLockedCandidate(providerKey, title, sizeText, publishedAt, detailURL, shareID, resourceID string, unlockCost int) Candidate {
+func makeDianLockedCandidate(providerKey, title, sizeText, publishedAt, detailURL, shareID, resourceID string, unlockCost int, hasCost bool) Candidate {
 	meta := map[string]any{
-		"share_id":    shareID,
-		"link_id":     shareID,
-		"unlock_cost": unlockCost,
-		"cost":        unlockCost,
-		"points":      unlockCost,
+		"share_id": shareID,
+		"link_id":  shareID,
+	}
+	if hasCost {
+		meta["unlock_cost"] = unlockCost
+		meta["cost"] = unlockCost
+		meta["points"] = unlockCost
 	}
 	if resourceID != "" {
 		meta["resource_id"] = resourceID
@@ -523,10 +552,21 @@ func (p *dian115Provider) parseJSONPayload(base *url.URL, raw []byte, fallbackTi
 			if !addedDirect {
 				shareID := stringifyAny(node["share_id"])
 				resourceID := stringifyAny(node["resource_id"])
-				unlockCost := maxInt(toIntAny(node["unlock_cost"]), maxInt(toIntAny(node["points"]), toIntAny(node["cost"])))
+				unlockCost := 0
+				hasCost := false
+				for _, ck := range []string{"unlock_cost", "points", "cost"} {
+					if rawVal, exists := node[ck]; exists {
+						if n, ok := parseExplicitCost(rawVal); ok {
+							hasCost = true
+							if n > unlockCost {
+								unlockCost = n
+							}
+						}
+					}
+				}
 				lockedFlag, _ := node["locked"].(bool)
 				if shareID != "" && (lockedFlag || unlockCost > 0 || fallbackDetailURL != "") {
-					cands = append(cands, makeDianLockedCandidate(p.Key(), title, sizeText, publishedAt, detailURL, shareID, resourceID, unlockCost))
+					cands = append(cands, makeDianLockedCandidate(p.Key(), title, sizeText, publishedAt, detailURL, shareID, resourceID, unlockCost, hasCost))
 				} else if detailURL != "" && detailURL != fallbackDetailURL && title != "" {
 					details = append(details, dianDetailTask{
 						title:       title,
@@ -672,7 +712,7 @@ func extractCardDate(card *html.Node, cardText string) string {
 	return dianDateRe.FindString(cardText)
 }
 
-func extractLockedMetaFromNode(root *html.Node, rawBody string) (shareID, resourceID string, unlockCost int) {
+func extractLockedMetaFromNode(root *html.Node, rawBody string) (shareID, resourceID string, unlockCost int, hasCost bool) {
 	if root != nil {
 		for _, n := range findNodes(root, func(n *html.Node) bool {
 			return n.Type == html.ElementNode && (getAttr(n, "data-share-id") != "" || getAttr(n, "data-resource-id") != "" || getAttr(n, "data-unlock-cost") != "" || getAttr(n, "data-points") != "" || getAttr(n, "data-cost") != "")
@@ -683,8 +723,13 @@ func extractLockedMetaFromNode(root *html.Node, rawBody string) (shareID, resour
 			if resourceID == "" {
 				resourceID = strings.TrimSpace(getAttr(n, "data-resource-id"))
 			}
-			if c := maxInt(toIntAny(getAttr(n, "data-unlock-cost")), maxInt(toIntAny(getAttr(n, "data-points")), toIntAny(getAttr(n, "data-cost")))); c > unlockCost {
-				unlockCost = c
+			for _, attr := range []string{"data-unlock-cost", "data-points", "data-cost"} {
+				if c, ok := parseExplicitCost(getAttr(n, attr)); ok {
+					hasCost = true
+					if c > unlockCost {
+						unlockCost = c
+					}
+				}
 			}
 		}
 	}
@@ -699,13 +744,16 @@ func extractLockedMetaFromNode(root *html.Node, rawBody string) (shareID, resour
 				resourceID = firstNonEmpty(m[1], m[2])
 			}
 		}
-		if unlockCost == 0 {
+		if !hasCost {
 			if m := dianUnlockCostJSONRe.FindStringSubmatch(rawBody); len(m) == 3 {
-				unlockCost, _ = strconv.Atoi(firstNonEmpty(m[1], m[2]))
+				if c, err := strconv.Atoi(firstNonEmpty(m[1], m[2])); err == nil && c >= 0 {
+					unlockCost = c
+					hasCost = true
+				}
 			}
 		}
 	}
-	return shareID, resourceID, unlockCost
+	return shareID, resourceID, unlockCost, hasCost
 }
 
 func (p *dian115Provider) parseHTMLSearch(base *url.URL, body string) ([]Candidate, []dianDetailTask) {
@@ -794,8 +842,8 @@ func (p *dian115Provider) parseHTMLSearch(base *url.URL, body string) ([]Candida
 			continue
 		}
 
-		if shareID, resourceID, cost := extractLockedMetaFromNode(card, ""); shareID != "" {
-			cands = append(cands, makeDianLockedCandidate(p.Key(), title, sizeText, publishedAt, "", shareID, resourceID, cost))
+		if shareID, resourceID, cost, hasCost := extractLockedMetaFromNode(card, ""); shareID != "" {
+			cands = append(cands, makeDianLockedCandidate(p.Key(), title, sizeText, publishedAt, "", shareID, resourceID, cost, hasCost))
 		}
 	}
 
@@ -830,11 +878,8 @@ func (p *dian115Provider) fetchDetailPage(ctx context.Context, client *http.Clie
 	if resp.Request != nil {
 		finalURL = resp.Request.URL
 	}
-	if isDianBlocked(resp.StatusCode, body, resp.Header) {
-		return nil, fmt.Errorf("%w: 癫影详情页触发人机验证拦截（HTTP %d）", ErrBlocked, resp.StatusCode)
-	}
-	if isDianLoginRequired(resp.StatusCode, finalURL, body) {
-		return nil, fmt.Errorf("%w: 癫影详情页需要登录", ErrAuthRequired)
+	if clsErr := classifyDianHTTPFailure(resp.StatusCode, finalURL, body, resp.Header, "详情页访问"); clsErr != nil {
+		return nil, clsErr
 	}
 	if resp.StatusCode >= 400 {
 		return nil, nil
@@ -881,8 +926,8 @@ func (p *dian115Provider) fetchDetailPage(ctx context.Context, client *http.Clie
 		return out, nil
 	}
 
-	if shareID, resourceID, unlockCost := extractLockedMetaFromNode(doc, body); shareID != "" {
-		out = append(out, makeDianLockedCandidate(p.Key(), task.title, task.sizeText, task.publishedAt, targetURL.String(), shareID, resourceID, unlockCost))
+	if shareID, resourceID, unlockCost, hasCost := extractLockedMetaFromNode(doc, body); shareID != "" {
+		out = append(out, makeDianLockedCandidate(p.Key(), task.title, task.sizeText, task.publishedAt, targetURL.String(), shareID, resourceID, unlockCost, hasCost))
 	}
 	return out, nil
 }
@@ -986,11 +1031,8 @@ func (p *dian115Provider) Search(ctx context.Context, cfg ProviderConfig, q Sear
 			if resp.Request != nil {
 				finalURL = resp.Request.URL
 			}
-			if isDianBlocked(resp.StatusCode, body, resp.Header) {
-				return nil, fmt.Errorf("%w: 癫影搜索触发人机验证或风控拦截（HTTP %d）", ErrBlocked, resp.StatusCode)
-			}
-			if isDianLoginRequired(resp.StatusCode, finalURL, body) {
-				return nil, fmt.Errorf("%w: 癫影 Cookie 已失效或未登录，请重新从浏览器复制 Cookie", ErrAuthRequired)
+			if clsErr := classifyDianHTTPFailure(resp.StatusCode, finalURL, body, resp.Header, "搜索"); clsErr != nil {
+				return nil, clsErr
 			}
 			if resp.StatusCode >= 400 {
 				lastErr = fmt.Errorf("癫影搜索返回 HTTP %d", resp.StatusCode)
@@ -1025,7 +1067,7 @@ func (p *dian115Provider) Search(ctx context.Context, cfg ProviderConfig, q Sear
 				followed++
 				detailCands, dErr := p.fetchDetailPage(ctx, client, base, cfg, dt)
 				if dErr != nil {
-					if errors.Is(dErr, ErrBlocked) || errors.Is(dErr, ErrAuthRequired) {
+					if errorsIsAuthOrBlocked(dErr) {
 						if len(cands) == 0 {
 							return nil, dErr
 						}
@@ -1107,10 +1149,20 @@ func (p *dian115Provider) Checkin(ctx context.Context, cfg ProviderConfig) (*Che
 			Message:        uErr.Error(),
 		}, uErr
 	}
-	raw, _, rErr := readBodyCapped(resp.Body, defaultMaxBodyBytes)
+	raw, truncated, rErr := readBodyCapped(resp.Body, defaultMaxBodyBytes)
 	resp.Body.Close()
 	if rErr != nil {
 		uErr := fmt.Errorf("%w: %s", ErrOutcomeUncertain, p.redactMsg(rErr.Error(), cfg))
+		return &CheckinResult{
+			Provider:       p.Key(),
+			OK:             false,
+			OutcomeUnknown: true,
+			Status:         "uncertain",
+			Message:        uErr.Error(),
+		}, uErr
+	}
+	if truncated {
+		uErr := fmt.Errorf("%w: 癫影签到响应体超过大小上限被截断，结果未知，已禁止自动重试", ErrOutcomeUncertain)
 		return &CheckinResult{
 			Provider:       p.Key(),
 			OK:             false,
@@ -1135,13 +1187,8 @@ func (p *dian115Provider) Checkin(ctx context.Context, cfg ProviderConfig) (*Che
 	if resp.Request != nil {
 		finalURL = resp.Request.URL
 	}
-	if isDianBlocked(resp.StatusCode, body, resp.Header) {
-		bErr := fmt.Errorf("%w: 癫影签到触发浏览器校验或风控拦截（HTTP %d）", ErrBlocked, resp.StatusCode)
-		return &CheckinResult{Provider: p.Key(), OK: false, Status: "blocked", Message: bErr.Error()}, bErr
-	}
-	if isDianLoginRequired(resp.StatusCode, finalURL, body) {
-		aErr := fmt.Errorf("%w: 癫影 Cookie 已失效或未登录，无法签到", ErrAuthRequired)
-		return &CheckinResult{Provider: p.Key(), OK: false, Status: "auth_required", Message: aErr.Error()}, aErr
+	if clsErr := classifyDianHTTPFailure(resp.StatusCode, finalURL, body, resp.Header, "签到"); clsErr != nil {
+		return &CheckinResult{Provider: p.Key(), OK: false, Status: statusFromErr(clsErr), Message: clsErr.Error()}, clsErr
 	}
 	if err := rejectUnexpectedHTML(resp.StatusCode, resp.Header, body); err != nil {
 		rErr := p.redact(err, cfg)
@@ -1239,18 +1286,42 @@ func (p *dian115Provider) Unlock(ctx context.Context, cfg ProviderConfig, req Un
 	shareID := firstNonEmpty(req.LinkID, req.SID, req.PostID)
 	resourceID := ""
 	metaCost := 0
+	hasExplicitMetaCost := false
+	explicitFree := req.UseDailyFree
 	if req.Meta != nil {
 		if shareID == "" {
 			shareID = firstNonEmpty(stringifyAny(req.Meta["share_id"]), stringifyAny(req.Meta["link_id"]))
 		}
 		resourceID = stringifyAny(req.Meta["resource_id"])
-		metaCost = maxInt(toIntAny(req.Meta["unlock_cost"]), maxInt(toIntAny(req.Meta["points"]), toIntAny(req.Meta["cost"])))
+		for _, k := range []string{"unlock_cost", "points", "cost"} {
+			if rawVal, exists := req.Meta[k]; exists {
+				if n, ok := parseExplicitCost(rawVal); ok {
+					hasExplicitMetaCost = true
+					if n > metaCost {
+						metaCost = n
+					}
+				}
+			}
+		}
+		if isTruthyBool(req.Meta["dian_free_unlock"]) || isTruthyBool(req.Meta["free"]) || isTruthyBool(req.Meta["already_unlocked"]) {
+			explicitFree = true
+		}
 	}
 	if shareID == "" {
 		return nil, fmt.Errorf("%w: 癫影解锁缺少 share_id", ErrInvalidArgument)
 	}
 
 	cost := maxInt(req.ExpectedCost, metaCost)
+	costKnown := req.ExpectedCost > 0 || hasExplicitMetaCost || explicitFree
+	if !costKnown {
+		return &UnlockResult{
+			Provider: p.Key(),
+			OK:       false,
+			Status:   "credit_exceeded",
+			Message:  fmt.Sprintf("%s（缺少明确解锁积分成本，出于安全默认拒绝自动解锁）", ErrCreditLimitExceeded.Error()),
+		}, ErrCreditLimitExceeded
+	}
+
 	effectiveLimit := effectiveMaxCredit(cfg, req)
 	if cost > 0 && cost > effectiveLimit {
 		return &UnlockResult{
@@ -1320,10 +1391,21 @@ func (p *dian115Provider) Unlock(ctx context.Context, cfg ProviderConfig, req Un
 			Message:        uErr.Error(),
 		}, uErr
 	}
-	raw, _, rErr := readBodyCapped(resp.Body, defaultMaxBodyBytes)
+	raw, truncated, rErr := readBodyCapped(resp.Body, defaultMaxBodyBytes)
 	resp.Body.Close()
 	if rErr != nil {
 		uErr := fmt.Errorf("%w: %s", ErrOutcomeUncertain, p.redactMsg(rErr.Error(), cfg))
+		return &UnlockResult{
+			Provider:       p.Key(),
+			OK:             false,
+			OutcomeUnknown: true,
+			Status:         "uncertain",
+			Cost:           cost,
+			Message:        uErr.Error(),
+		}, uErr
+	}
+	if truncated {
+		uErr := fmt.Errorf("%w: 癫影解锁响应体超过大小上限被截断，结果未知，已禁止自动重试", ErrOutcomeUncertain)
 		return &UnlockResult{
 			Provider:       p.Key(),
 			OK:             false,
@@ -1350,13 +1432,8 @@ func (p *dian115Provider) Unlock(ctx context.Context, cfg ProviderConfig, req Un
 	if resp.Request != nil {
 		finalURL = resp.Request.URL
 	}
-	if isDianBlocked(resp.StatusCode, body, resp.Header) {
-		bErr := fmt.Errorf("%w: 癫影解锁触发浏览器校验或风控拦截（HTTP %d）", ErrBlocked, resp.StatusCode)
-		return &UnlockResult{Provider: p.Key(), OK: false, Status: "blocked", Cost: cost, Message: bErr.Error()}, bErr
-	}
-	if isDianLoginRequired(resp.StatusCode, finalURL, body) {
-		aErr := fmt.Errorf("%w: 癫影 Cookie 已失效或未登录，无法解锁", ErrAuthRequired)
-		return &UnlockResult{Provider: p.Key(), OK: false, Status: "auth_required", Cost: cost, Message: aErr.Error()}, aErr
+	if clsErr := classifyDianHTTPFailure(resp.StatusCode, finalURL, body, resp.Header, "解锁"); clsErr != nil {
+		return &UnlockResult{Provider: p.Key(), OK: false, Status: statusFromErr(clsErr), Cost: cost, Message: clsErr.Error()}, clsErr
 	}
 	if err := rejectUnexpectedHTML(resp.StatusCode, resp.Header, body); err != nil {
 		rErr := p.redact(err, cfg)
@@ -1440,6 +1517,49 @@ func extractDianUnlockedLink(parsed map[string]any, rawBody string) (unlockedURL
 		}
 	}
 	return "", ""
+}
+
+func parseExplicitCost(v any) (int, bool) {
+	switch t := v.(type) {
+	case int:
+		if t >= 0 {
+			return t, true
+		}
+	case int64:
+		if t >= 0 {
+			return int(t), true
+		}
+	case float64:
+		if t >= 0 && t == float64(int(t)) {
+			return int(t), true
+		}
+	case string:
+		s := strings.TrimSpace(t)
+		if s == "" {
+			return 0, false
+		}
+		if n, err := strconv.Atoi(s); err == nil && n >= 0 {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+func isTruthyBool(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "true", "1", "yes":
+			return true
+		}
+	case int:
+		return t == 1
+	case float64:
+		return t == 1
+	}
+	return false
 }
 
 func maxInt(a, b int) int {
