@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## v2.1.18 (2026-12-28)
+
+> 2.1.18 版本：修复 FBZ 原生用户头像代理识别与观影榜跳转详情页 15s N+1 卡死（PR #57），同时升级订阅中心 Apple Bento 海报墙双视图并全面移除 Dry-Run 限制进入实测可用态（PR #58）。
+
+- **修复 · FBZ 原生用户头像代理与观影榜详情页秒开（PR #57）** `serveUserImage` 优先对接 FBZ 原生 `/api/users/{uuid}/avatar`（兼容 36 位连字符与 32 位 hex UUID 规范化，明确 404 增加 60s 短负缓存并跳过无效的 Emby `/Users/.../Images/Primary` 回退）；`EmbyAnalyticsAdapter.ResolveRecentPosters` 切断批量空返回后的串行 `GetItemDetail` N+1 回退（仅在无批量接口或报错时受限于最多 8 条 / `2.5s` 超时），`handleUserDetails` 仅解析 `top_fav` 单张海报（`2s` 超时）；`/details` 首屏非阻塞直出、增加防竞态序号与大小写/连字符无关 UUID 匹配，并将饼图容器固定为 `h-60 md:h-64` 消除高度抖动。
+- **美化 · 订阅中心 Apple Bento 海报墙与移除 Dry-Run（PR #58）** 「内容订阅」页签新增默认「海报墙」与「表格（行首缩略海报）」双视图切换（`localStorage` 持久化）并升级 4 枚语义微色差 KPI 卡与下拉控件；同步修复仪表盘白金观影榜头像因 `naturalWidth === naturalHeight` 误隐藏非正方形 FBZ 头像的问题。前后端全面移除 Dry-Run 开关、试运行按钮、筛选与仪表盘 `Dry-Run` 徽章（保留历史数据库列与 `would_push` 审计行不删库），缺省 `dry_run` 直接进入真实执行模式（后台定时轮询开关仍保持默认关闭防撞车）。
+
 ## v2.1.17 (2026-12-28)
 
 > 2.1.17 版本：全面美化仪表盘「订阅概览」与「下载概览」Apple Bento 双卡并新增管理员专用安全海报代理（PR #54），同时修复白金观影榜「未知用户」并按当前 FBZ 用户体系合并统计（PR #55）。
