@@ -34,6 +34,7 @@
         ptConfig: null,
         ptClients: [],
         ptSites: [],
+        ptAllSubscriptions: [],
         ptSnapshots: [],
         ptSearchCandidates: [],
         ptHistory: [],
@@ -131,6 +132,8 @@
             populatePTSearchSubscriptions();
             if (!state.ptLoaded) {
                 loadPTTab();
+            } else {
+                loadPTSubscriptionOptions();
             }
         }
     }
@@ -1103,7 +1106,8 @@
             }
             if (t.id === 'sc-pt-search-sub') {
                 const subId = Number(t.value || 0);
-                const sub = state.contents.find(c => c.id === subId);
+                const pool = state.ptAllSubscriptions.length ? state.ptAllSubscriptions : state.contents;
+                const sub = pool.find(c => c.id === subId);
                 if (sub && byId('sc-pt-search-keyword') && !byId('sc-pt-search-keyword').value.trim()) {
                     byId('sc-pt-search-keyword').value = sub.title || '';
                 }
@@ -1193,8 +1197,9 @@
         const sel = byId('sc-pt-search-sub');
         if (!sel) return;
         const prev = sel.value;
+        const list = state.ptAllSubscriptions.length ? state.ptAllSubscriptions : state.contents;
         let html = '<option value="">不绑定订阅（按默认高质量模板评分）</option>';
-        state.contents.forEach(sub => {
+        list.forEach(sub => {
             const seasonTag = sub.media_type === 'tv' && sub.season > 0 ? (' S' + String(sub.season).padStart(2, '0')) : '';
             html += '<option value="' + escapeHTML(sub.id) + '">' + escapeHTML(sub.title + seasonTag + (sub.year ? ' (' + sub.year + ')' : '')) + '</option>';
         });
@@ -1202,11 +1207,45 @@
         if (prev) sel.value = prev;
     }
 
+    async function loadPTSubscriptionOptions() {
+        const pageSize = 100;
+        const maxPages = 20;
+        const collected = [];
+        const seenIDs = new Set();
+        try {
+            for (let page = 1; page <= maxPages; page++) {
+                const params = new URLSearchParams();
+                params.set('page', String(page));
+                params.set('page_size', String(pageSize));
+                const res = await apiFetch('/contents?' + params.toString());
+                const data = res.data || res;
+                const items = Array.isArray(data.items) ? data.items : [];
+                const total = Number(data.total || 0);
+                items.forEach(it => {
+                    if (it && !seenIDs.has(it.id)) {
+                        seenIDs.add(it.id);
+                        collected.push(it);
+                    }
+                });
+                if (items.length < pageSize || (total > 0 && collected.length >= total)) {
+                    break;
+                }
+            }
+            if (collected.length > 0 || state.contents.length === 0) {
+                state.ptAllSubscriptions = collected;
+            }
+            populatePTSearchSubscriptions();
+        } catch (_) {
+            populatePTSearchSubscriptions();
+        }
+    }
+
     async function loadPTTab() {
         state.ptLoaded = true;
         await Promise.all([
             loadPTConfig(),
             loadPTSites(),
+            loadPTSubscriptionOptions(),
             loadPTSnapshots(),
             loadPTHistory(),
         ]);
@@ -1585,11 +1624,15 @@
         const subID = Number((byId('sc-pt-search-sub') && byId('sc-pt-search-sub').value) || 0);
         const keyword = (byId('sc-pt-search-keyword') && byId('sc-pt-search-keyword').value.trim()) || '';
         const freeOnly = Boolean(byId('sc-pt-search-free-only') && byId('sc-pt-search-free-only').checked);
-        const siteIDs = [];
+        let siteIDs;
         if (global.document && typeof global.document.querySelectorAll === 'function') {
-            global.document.querySelectorAll('[data-sc-pt-search-site]').forEach(cb => {
-                if (cb.checked) siteIDs.push(Number(cb.getAttribute('data-sc-pt-search-site')));
-            });
+            const checkboxes = Array.from(global.document.querySelectorAll('[data-sc-pt-search-site]'));
+            if (checkboxes.length > 0) {
+                siteIDs = [];
+                checkboxes.forEach(cb => {
+                    if (cb.checked) siteIDs.push(Number(cb.getAttribute('data-sc-pt-search-site')));
+                });
+            }
         }
         const tbody = byId('sc-pt-search-tbody');
         if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 sc-muted">正在并发跨站搜种中...</td></tr>';
@@ -1768,6 +1811,7 @@
         loadPTConfig,
         savePTConfig,
         loadPTSites,
+        loadPTSubscriptionOptions,
         openPTSiteModal,
         runPTRSS,
         runPTSearch,

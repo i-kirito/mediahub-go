@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -1410,5 +1411,705 @@ func TestP2_6_IndependentMoviePilotFallbackAndTemporaryURLSecurity(t *testing.T)
 	}
 	if leakTargetHits.Load() != 0 {
 		t.Fatalf("redirect target MUST receive 0 hits (X-API-KEY leak prevention), got %d", leakTargetHits.Load())
+	}
+}
+
+type fakeEpisodeLibraryChecker struct {
+	episodes map[string]string // "tmdbID:season:episode" -> title
+}
+
+func (f *fakeEpisodeLibraryChecker) IsEpisodeInLibrary(_ context.Context, tmdbID int64, season, episode int) (bool, string, error) {
+	if title, ok := f.episodes[fmt.Sprintf("%d:%d:%d", tmdbID, season, episode)]; ok {
+		return true, title, nil
+	}
+	return false, "", nil
+}
+
+func TestP1_2_SameSiteCredentialsRedirectScrubbingAndSchemeValidation(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+
+	torrentBytes := sampleBencodeTorrent("CrossSite.2024.2160p.mkv")
+	var externalGotCookie, externalGotAPIKey, externalGotAuth string
+	externalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		externalGotCookie = r.Header.Get("Cookie")
+		externalGotAPIKey = r.Header.Get("x-api-key")
+		externalGotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/x-bittorrent")
+		_, _ = w.Write(torrentBytes)
+	}))
+	defer externalServer.Close()
+
+	var sameSiteGotCookie, sameSiteGotAPIKey string
+	siteServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/same.torrent":
+			sameSiteGotCookie = r.Header.Get("Cookie")
+			sameSiteGotAPIKey = r.Header.Get("x-api-key")
+			w.Header().Set("Content-Type", "application/x-bittorrent")
+			_, _ = w.Write(torrentBytes)
+		case "/redirect-cross":
+			http.Redirect(w, r, externalServer.URL+"/file.torrent", http.StatusFound)
+		case "/redirect-bad-scheme":
+			w.Header().Set("Location", "file:///etc/passwd")
+			w.WriteHeader(http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer siteServer.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithHTTPClient(siteServer.Client()),
+	)
+	site := PTSite{
+		ID:          1,
+		Name:        "SiteA",
+		Domain:      NormalizeDomain(siteServer.URL),
+		SiteURL:     siteServer.URL,
+		AdapterType: AdapterMTeamV2,
+		Cookie:      "uid=1; pass=SITE_A_COOKIE_SECRET",
+		APIKey:      "SITE_A_API_KEY_SECRET",
+	}
+
+	// 1. Same-site download attaches Cookie and x-api-key.
+	if _, _, err := svc.FetchTorrentFile(ctx, site, siteServer.URL+"/same.torrent"); err != nil {
+		t.Fatalf("same-site FetchTorrentFile: %v", err)
+	}
+	if sameSiteGotCookie != site.Cookie || sameSiteGotAPIKey != site.APIKey {
+		t.Fatalf("expected same-site credentials attached, got cookie=%q apikey=%q", sameSiteGotCookie, sameSiteGotAPIKey)
+	}
+
+	// 2. Direct cross-site download MUST NOT attach Cookie or x-api-key.
+	externalGotCookie, externalGotAPIKey, externalGotAuth = "", "", ""
+	if _, _, err := svc.FetchTorrentFile(ctx, site, externalServer.URL+"/direct.torrent"); err != nil {
+		t.Fatalf("direct cross-site FetchTorrentFile: %v", err)
+	}
+	if externalGotCookie != "" || externalGotAPIKey != "" || externalGotAuth != "" {
+		t.Fatalf("direct cross-site request leaked credentials: cookie=%q apikey=%q auth=%q", externalGotCookie, externalGotAPIKey, externalGotAuth)
+	}
+
+	// 3. Cross-site 302 redirect MUST strip Cookie, Authorization, and x-api-key.
+	externalGotCookie, externalGotAPIKey, externalGotAuth = "", "", ""
+	if _, _, err := svc.FetchTorrentFile(ctx, site, siteServer.URL+"/redirect-cross"); err != nil {
+		t.Fatalf("cross-site redirect FetchTorrentFile: %v", err)
+	}
+	if externalGotCookie != "" || externalGotAPIKey != "" || externalGotAuth != "" {
+		t.Fatalf("cross-site redirect leaked credentials: cookie=%q apikey=%q auth=%q", externalGotCookie, externalGotAPIKey, externalGotAuth)
+	}
+
+	// 4. Non-http/https direct URLs and redirects MUST be rejected.
+	if _, _, err := svc.FetchTorrentFile(ctx, site, "file:///etc/passwd"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for file:// download URL, got %v", err)
+	}
+	badRSSSite := site
+	badRSSSite.RSSURL = "ftp://example.org/rss.xml"
+	if _, err := svc.FetchSiteRSS(ctx, badRSSSite); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for ftp:// RSS URL, got %v", err)
+	}
+	if _, _, err := svc.FetchTorrentFile(ctx, site, siteServer.URL+"/redirect-bad-scheme"); err == nil {
+		t.Fatal("expected error when redirecting to file:// scheme")
+	}
+
+	// 5. Subdomain matching for DNS domains: kp.m-team.cc belongs to m-team.cc, evil-m-team.cc does NOT.
+	dnsSite := PTSite{Domain: "m-team.cc", SiteURL: "https://kp.m-team.cc"}
+	uSub, _ := url.Parse("https://api.m-team.cc/api/torrent/search")
+	uEvil, _ := url.Parse("https://evil-m-team.cc/steal")
+	if !urlBelongsToSite(uSub, dnsSite) {
+		t.Fatal("expected subdomain api.m-team.cc to belong to m-team.cc")
+	}
+	if urlBelongsToSite(uEvil, dnsSite) {
+		t.Fatal("evil-m-team.cc MUST NOT match m-team.cc")
+	}
+}
+
+func TestP1_3_PreserveDomainAndCiphertextOnPartialUpdateAndDecryptFailure(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+
+	key1 := []byte("ptsub-original-key-0123456789abcdef")
+	svc1 := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, key1))
+
+	created, err := svc1.CreateSite(ctx, PTSiteUpsertRequest{
+		Name:        "M-Team",
+		Domain:      "m-team.cc",
+		SiteURL:     "https://kp.m-team.cc",
+		AdapterType: AdapterMTeamV2,
+		RSSURL:      "https://rss.m-team.cc/feed?passkey=ORIG_PK_123456",
+		Cookie:      "uid=1; pass=ORIG_COOKIE_123",
+		APIKey:      "ORIG_API_KEY_999",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	if created.Domain != "m-team.cc" {
+		t.Fatalf("expected domain=m-team.cc, got %q", created.Domain)
+	}
+
+	// 1. Partial update {enabled: false} MUST preserve domain="m-team.cc" (not overwrite to "kp.m-team.cc").
+	disabled := false
+	updated, err := svc1.UpdateSite(ctx, created.ID, PTSiteUpsertRequest{Enabled: &disabled})
+	if err != nil {
+		t.Fatalf("UpdateSite partial enabled=false: %v", err)
+	}
+	if updated.Domain != "m-team.cc" || updated.Enabled {
+		t.Fatalf("expected preserved domain=m-team.cc and enabled=false, got domain=%q enabled=%v", updated.Domain, updated.Enabled)
+	}
+
+	// Capture original raw encrypted columns from SQLite.
+	var origRSSEnc, origCookieEnc, origAPIKeyEnc string
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx,
+		`SELECT rss_url_enc, cookie_enc, api_key_enc FROM pt_sites WHERE id = ?`, created.ID,
+	).Scan(&origRSSEnc, &origCookieEnc, &origAPIKeyEnc); err != nil {
+		t.Fatalf("read original ciphertext: %v", err)
+	}
+
+	// 2. Open service with a DIFFERENT key (simulating decrypt failure):
+	//    - ToView() MUST still report has_*=true with masked placeholder.
+	//    - Partial update MUST preserve raw *_enc ciphertext verbatim in SQLite!
+	key2 := []byte("ptsub-rotated-wrong-key-9876543210")
+	svcWrongKey := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, key2))
+
+	views, err := svcWrongKey.ListSiteViews(ctx)
+	if err != nil || len(views) != 1 {
+		t.Fatalf("ListSiteViews under wrong key: len=%d err=%v", len(views), err)
+	}
+	if !views[0].HasRSSURL || !views[0].HasCookie || !views[0].HasAPIKey {
+		t.Fatalf("expected has_*=true even on decrypt failure, got %+v", views[0])
+	}
+	if views[0].RSSURLMasked != "****" || views[0].CookieMasked != "****" || views[0].APIKeyMasked != "****" {
+		t.Fatalf("expected masked placeholders on decrypt failure, got %+v", views[0])
+	}
+
+	enabledTrue := true
+	if _, err := svcWrongKey.UpdateSite(ctx, created.ID, PTSiteUpsertRequest{Name: "M-Team Renamed", Enabled: &enabledTrue}); err != nil {
+		t.Fatalf("UpdateSite under decrypt failure: %v", err)
+	}
+	var afterRSSEnc, afterCookieEnc, afterAPIKeyEnc string
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx,
+		`SELECT rss_url_enc, cookie_enc, api_key_enc FROM pt_sites WHERE id = ?`, created.ID,
+	).Scan(&afterRSSEnc, &afterCookieEnc, &afterAPIKeyEnc); err != nil {
+		t.Fatalf("read after ciphertext: %v", err)
+	}
+	if afterRSSEnc != origRSSEnc || afterCookieEnc != origCookieEnc || afterAPIKeyEnc != origAPIKeyEnc {
+		t.Fatalf("decrypt-failure partial update clobbered stored ciphertext!")
+	}
+}
+
+func TestP1_4_TVOngoingEpisodesNotBlockedBySeasonLibraryCheck(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	// Ongoing TV subscription with S01E01 already downloaded, 30 total episodes.
+	startEp := subscription.FlexInt(1)
+	totalEp := subscription.FlexInt(30)
+	_, err := subSvc.CreateContent(ctx, subscription.ContentUpsertRequest{
+		Title:              "三体",
+		OriginalTitle:      "Three-Body",
+		MediaType:          "tv",
+		TMDBID:             136283,
+		Year:               2023,
+		Season:             1,
+		StartEpisode:       &startEp,
+		TotalEpisodes:      &totalEp,
+		DownloadedEpisodes: []int{1},
+	})
+	if err != nil {
+		t.Fatalf("CreateContent tv: %v", err)
+	}
+
+	ptServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		xmlBody := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Three-Body.2023.S01E01.1080p.WEB-DL.HEVC.中字.mkv</title>
+    <guid>guid-tb-s01e01</guid>
+    <link>magnet:?xt=urn:btih:1010101010101010101010101010101010101010</link>
+  </item>
+  <item>
+    <title>Three-Body.2023.S01E02.1080p.WEB-DL.HEVC.中字.mkv</title>
+    <guid>guid-tb-s01e02</guid>
+    <link>magnet:?xt=urn:btih:2020202020202020202020202020202020202020</link>
+  </item>
+  <item>
+    <title>Three-Body.2023.S01E03.1080p.WEB-DL.HEVC.中字.mkv</title>
+    <guid>guid-tb-s01e03</guid>
+    <link>magnet:?xt=urn:btih:3030303030303030303030303030303030303030</link>
+  </item>
+</channel></rss>`
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(xmlBody))
+	}))
+	defer ptServer.Close()
+
+	var pushedMagnets []string
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/auth/login" {
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "sid-p1-4", Path: "/"})
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		if r.URL.Path == "/api/v2/torrents/add" {
+			_ = r.ParseForm()
+			pushedMagnets = append(pushedMagnets, r.FormValue("urls"))
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer qbServer.Close()
+
+	// Season-level libraryChecker says TMDB 136283 Season 1 IS in library (because S01E01 landed),
+	// while EpisodeLibraryChecker reports only S01E03 is in library.
+	// Expected: S01E01 skipped (in DownloadedEpisodes), S01E03 skipped (in EpisodeLibraryChecker),
+	// S01E02 MUST NOT be blocked by season-level IsInLibrary and MUST be pushed!
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithSubscriptionService(subSvc),
+		WithLibraryChecker(&fakeLibraryChecker{inLib: map[int64]string{136283: "三体 S01"}}),
+		WithEpisodeLibraryChecker(&fakeEpisodeLibraryChecker{episodes: map[string]string{"136283:1:3": "三体 S01E03"}}),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{{
+				ID: 1, Name: "115-qB", ClientType: "qbittorrent", BaseURL: qbServer.URL,
+				Username: "admin", Password: "pw", Enabled: true, IsDefault: true,
+			}},
+		}),
+		WithHTTPClient(ptServer.Client()),
+		WithQBHTTPClient(qbServer.Client()),
+	)
+	if _, err := svc.CreateSite(ctx, PTSiteUpsertRequest{
+		Name: "TVRSS", SiteURL: ptServer.URL, AdapterType: AdapterRSSGeneric, RSSURL: ptServer.URL + "/rss.xml",
+	}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	dryFalse := false
+	res, err := svc.RunRSS(ctx, RSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("RunRSS: %v", err)
+	}
+	if res.SkippedLibrary != 2 || res.PushedCount != 1 {
+		t.Fatalf("expected skipped_in_library=2 (E01+E03) and pushed=1 (E02), got %+v", res)
+	}
+	if len(pushedMagnets) != 1 || !strings.Contains(pushedMagnets[0], "2020202020202020202020202020202020202020") {
+		t.Fatalf("expected only S01E02 pushed, got %v", pushedMagnets)
+	}
+}
+
+func TestP1_5_MovieAndSeasonPackCrossSiteDedupeAndFailedPushRedaction(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	movieSub, err := subSvc.CreateContent(ctx, subscription.ContentUpsertRequest{
+		Title: "沙丘2", OriginalTitle: "Dune: Part Two", MediaType: "movie", TMDBID: 693134, Year: 2024,
+	})
+	if err != nil {
+		t.Fatalf("CreateContent movie: %v", err)
+	}
+	tvSub, err := subSvc.CreateContent(ctx, subscription.ContentUpsertRequest{
+		Title: "三体", OriginalTitle: "Three-Body", MediaType: "tv", TMDBID: 136283, Year: 2023, Season: 1,
+	})
+	if err != nil {
+		t.Fatalf("CreateContent tv: %v", err)
+	}
+
+	var qbUploads atomic.Int32
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/auth/login" {
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "sid-p1-5", Path: "/"})
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		if r.URL.Path == "/api/v2/torrents/add" {
+			qbUploads.Add(1)
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer qbServer.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithSubscriptionService(subSvc),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{{
+				ID: 1, Name: "115-qB", ClientType: "qbittorrent", BaseURL: qbServer.URL,
+				Username: "admin", Password: "QB_SECRET_PASSWORD_999", Enabled: true, IsDefault: true,
+			}},
+		}),
+		WithQBHTTPClient(qbServer.Client()),
+	)
+
+	dryFalse := false
+	// 1. Movie cross-site dedupe: Site 1 pushes movieSub (S0E0), Site 2 pushes different hash/guid for same movieSub -> skipped_duplicate!
+	mID := movieSub.ID
+	r1, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID: 1, SubscriptionID: &mID, Title: "Dune.Part.Two.2024.2160p.Site1.mkv",
+		MagnetURL: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", GUID: "site1-dune", DryRun: &dryFalse,
+	})
+	if err != nil || r1.Status != StatusPushed {
+		t.Fatalf("site1 movie push failed: %+v err=%v", r1, err)
+	}
+	r2, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID: 2, SubscriptionID: &mID, Title: "Dune.Part.Two.2024.2160p.Site2.mkv",
+		MagnetURL: "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", GUID: "site2-dune", DryRun: &dryFalse,
+	})
+	if err != nil || r2.Status != StatusSkippedDuplicate {
+		t.Fatalf("site2 movie cross-site push MUST be skipped_duplicate, got %+v err=%v", r2, err)
+	}
+
+	// 2. Full-season pack cross-site dedupe: Site 1 pushes tvSub (S1E0), Site 2 pushes different S1E0 pack -> skipped_duplicate!
+	tID := tvSub.ID
+	p1, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID: 1, SubscriptionID: &tID, Title: "Three-Body.2023.S01.Complete.2160p",
+		MagnetURL: "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc", GUID: "site1-pack", Season: 1, Episode: 0, DryRun: &dryFalse,
+	})
+	if err != nil || p1.Status != StatusPushed {
+		t.Fatalf("site1 season pack push failed: %+v err=%v", p1, err)
+	}
+	p2, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID: 2, SubscriptionID: &tID, Title: "Three-Body.2023.S01.Complete.1080p",
+		MagnetURL: "magnet:?xt=urn:btih:dddddddddddddddddddddddddddddddddddddddd", GUID: "site2-pack", Season: 1, Episode: 0, DryRun: &dryFalse,
+	})
+	if err != nil || p2.Status != StatusSkippedDuplicate {
+		t.Fatalf("site2 season pack cross-site push MUST be skipped_duplicate, got %+v err=%v", p2, err)
+	}
+	if qbUploads.Load() != 2 {
+		t.Fatalf("expected exactly 2 qB uploads total, got %d", qbUploads.Load())
+	}
+
+	// 3. recordFailedPush MUST redact site passkey/cookie/api_key and download URL secrets.
+	siteWithSecrets := &PTSite{
+		ID: 9, Name: "SecretPT",
+		RSSURL: "https://secret.pt/rss?passkey=FAIL_RSS_PASSKEY_111",
+		Cookie: "pass=FAIL_COOKIE_SECRET_222",
+		APIKey: "FAIL_APIKEY_SECRET_333",
+	}
+	failRes, err := svc.recordFailedPush(
+		ctx, siteWithSecrets,
+		PushRequest{Title: "FailItem", DownloadURL: "https://secret.pt/dl.php?passkey=FAIL_DL_PASSKEY_444"},
+		&siteWithSecrets.ID, siteWithSecrets.Name, "guid-fail", "", "/media/待上传/", "115", nil, "", "QB_PASS_555",
+		errors.New("upstream error with FAIL_RSS_PASSKEY_111 FAIL_COOKIE_SECRET_222 FAIL_APIKEY_SECRET_333 FAIL_DL_PASSKEY_444 QB_PASS_555"),
+	)
+	if err != nil {
+		t.Fatalf("recordFailedPush: %v", err)
+	}
+	for _, secret := range []string{"FAIL_RSS_PASSKEY_111", "FAIL_COOKIE_SECRET_222", "FAIL_APIKEY_SECRET_333", "FAIL_DL_PASSKEY_444", "QB_PASS_555"} {
+		if strings.Contains(failRes.Message, secret) || strings.Contains(failRes.History.Message, secret) {
+			t.Fatalf("recordFailedPush leaked secret %q in message: %q", secret, failRes.Message)
+		}
+	}
+}
+
+func TestP1_6_RSSDateNoFalsePositiveAndUTF8Truncation(t *testing.T) {
+	site := PTSite{ID: 1, Name: "MovieRSS", Domain: "movie.example", AdapterType: AdapterRSSGeneric}
+	longCN := strings.Repeat("中文简介测试内容", 70) // 560 runes (> 400)
+	rssXML := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.mkv</title>
+    <guid>guid-movie-date</guid>
+    <description>上映日期 03-08 与 12-28 特别版 [01-02] %s</description>
+    <enclosure url="https://movie.example/dl/1.torrent" length="64000000000" type="application/x-bittorrent" />
+  </item>
+  <item>
+    <title>Anime.Show [01-12] 1080p.HEVC</title>
+    <guid>guid-anime-range</guid>
+    <description>完结合集</description>
+    <enclosure url="https://movie.example/dl/2.torrent" length="12000000000" type="application/x-bittorrent" />
+  </item>
+</channel></rss>`, longCN)
+
+	items, err := ParseFeedXML([]byte(rssXML), site)
+	if err != nil {
+		t.Fatalf("ParseFeedXML: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(items))
+	}
+	// Movie with dates " 03-08 " / " 12-28 " and bracketed text in description MUST NOT be parsed as TV episode!
+	if items[0].Season != 0 || items[0].Episode != 0 || items[0].EpisodeEnd != 0 {
+		t.Fatalf("movie description dates falsely parsed as episode: S%dE%d-%d", items[0].Season, items[0].Episode, items[0].EpisodeEnd)
+	}
+	if !utf8.ValidString(items[0].Subtitle) || len([]rune(items[0].Subtitle)) > 400 {
+		t.Fatalf("cleanDescription corrupted UTF-8 or exceeded 400 runes: valid=%v runes=%d", utf8.ValidString(items[0].Subtitle), len([]rune(items[0].Subtitle)))
+	}
+	// Explicit bracketed range in title still parses properly.
+	if items[1].Season != 1 || items[1].Episode != 1 || items[1].EpisodeEnd != 12 {
+		t.Fatalf("expected title [01-12] -> S1E1-12, got S%dE%d-%d", items[1].Season, items[1].Episode, items[1].EpisodeEnd)
+	}
+}
+
+func TestP1_6_PureASCIIWordBoundaryMatching(t *testing.T) {
+	cases := []struct {
+		needle   string
+		haystack string
+		want     bool
+	}{
+		{"Heat", "Cheaters.2024.1080p.WEB-DL.mkv", false},
+		{"Flow", "Overflow.2024.1080p.WEB-DL.mkv", false},
+		{"Dark", "Afterdark.2024.2160p.REMUX.mkv", false},
+		{"Heat", "Heat.1995.2160p.UHD.BluRay.REMUX.mkv", true},
+		{"Flow", "Flow (2024) 2160p.WEB-DL.mkv", true},
+		{"Dark", "Dark.S01E01.2160p.NF.WEB-DL.mkv", true},
+		{"Three-Body", "Three.Body.2023.S01E02.1080p.mkv", true},
+		{"Three-Body", "Three Body 2023 S01E02 1080p.mkv", true},
+		{"Three-Body", "ThreeBody.2023.S01E02.1080p.mkv", true},
+		{"ThreeBody", "Three-Body.2023.S01E02.1080p.mkv", true},
+		{"Dune: Part Two", "Dune.Part.Two.2024.2160p.REMUX.mkv", true},
+		{"沙丘2", "沙丘2.2024.2160p.UHD.BluRay.mkv", true},
+	}
+	for _, tc := range cases {
+		if got := matchTitleInText(tc.needle, tc.haystack); got != tc.want {
+			t.Errorf("matchTitleInText(%q, %q) = %v want %v", tc.needle, tc.haystack, got, tc.want)
+		}
+	}
+}
+
+func TestP1_6_AntiBotMachinePayloadsAndBencodeSafety(t *testing.T) {
+	// 1. Valid 2xx JSON/XML/bencode payloads mentioning "not logged in" or "请先登录" MUST NOT false-positive.
+	jsonHeaders := http.Header{"Content-Type": []string{"application/json"}}
+	if err := detectAntiBotOrLogin(http.StatusOK, jsonHeaders, `{"code":"0","data":{"title":"Just a moment... 请先登录 not logged in"}}`, ""); err != nil {
+		t.Fatalf("valid 2xx JSON falsely flagged by detectAntiBotOrLogin: %v", err)
+	}
+	xmlHeaders := http.Header{"Content-Type": []string{"application/rss+xml"}}
+	if err := detectAntiBotOrLogin(http.StatusOK, xmlHeaders, `<?xml version="1.0"?><rss><channel><item><title>Just a moment... not logged in</title></item></channel></rss>`, ""); err != nil {
+		t.Fatalf("valid 2xx XML falsely flagged by detectAntiBotOrLogin: %v", err)
+	}
+	bencodeHeaders := http.Header{"Content-Type": []string{"application/x-bittorrent"}}
+	if err := detectAntiBotOrLogin(http.StatusOK, bencodeHeaders, string(sampleBencodeTorrent("Just a moment... 请先登录")), ""); err != nil {
+		t.Fatalf("valid 2xx bencode falsely flagged by detectAntiBotOrLogin: %v", err)
+	}
+
+	// 2. Integer-overflow bencode string length MUST NOT panic.
+	if _, _, ok := readBencodeString([]byte("9223372036854775807:abc"), 0); ok {
+		t.Fatal("expected readBencodeString to reject overflowing length")
+	}
+	if h := ExtractTorrentInfoHash([]byte("d4:info9223372036854775807:abce")); h != "" {
+		t.Fatalf("expected empty info_hash for malformed overflowing bencode, got %q", h)
+	}
+
+	// 3. Deeply nested bencode (> 64 levels) MUST be rejected safely without stack overflow.
+	deep := strings.Repeat("l", 80) + "i1e" + strings.Repeat("e", 80)
+	if _, ok := skipBencodeValue([]byte(deep), 0); ok {
+		t.Fatal("expected skipBencodeValue to reject nesting depth > 64")
+	}
+}
+
+func TestP1_6_QBittorrentHTMLRejectionAndUTF8Filename(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. sanitizeTorrentFilename preserves valid Chinese UTF-8 and .torrent suffix.
+	longTitle := strings.Repeat("沙丘第二部杜比视界蓝光原盘", 15) + ".torrent"
+	safe := sanitizeTorrentFilename(longTitle)
+	if !utf8.ValidString(safe) || !strings.HasSuffix(safe, ".torrent") {
+		t.Fatalf("invalid sanitized filename: valid=%v name=%q", utf8.ValidString(safe), safe)
+	}
+	if len([]rune(safe)) > 120 {
+		t.Fatalf("sanitized filename exceeded 120 runes: %d", len([]rune(safe)))
+	}
+
+	// 2. Reverse-proxy HTTP 200 text/html MUST be rejected on login, magnet, and torrent upload.
+	var loginHTML bool
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/auth/login" {
+			if loginHTML {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("<!DOCTYPE html><html><body>Reverse Proxy Login</body></html>"))
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: "sid-ok", Path: "/"})
+			_, _ = w.Write([]byte("Ok."))
+			return
+		}
+		if r.URL.Path == "/api/v2/torrents/add" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<html><body>Nginx 200 Login Page</body></html>"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer qbServer.Close()
+
+	pusher := NewQBPusher(qbServer.Client())
+	client := DownloadClientInfo{
+		ID: 1, Name: "ProxyQB", ClientType: "qbittorrent", BaseURL: qbServer.URL,
+		Username: "admin", Password: "pw", Enabled: true,
+	}
+
+	loginHTML = true
+	if err := pusher.AddMagnet(ctx, client, "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/media/待上传/", "115"); err == nil || !strings.Contains(err.Error(), "HTML") {
+		t.Fatalf("expected HTML rejection on login, got %v", err)
+	}
+
+	loginHTML = false
+	if err := pusher.AddMagnet(ctx, client, "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/media/待上传/", "115"); err == nil || !strings.Contains(err.Error(), "HTML") {
+		t.Fatalf("expected HTML rejection on AddMagnet, got %v", err)
+	}
+	if err := pusher.AddTorrentFile(ctx, client, "test.torrent", sampleBencodeTorrent("test"), "/media/待上传/", "115"); err == nil || !strings.Contains(err.Error(), "HTML") {
+		t.Fatalf("expected HTML rejection on AddTorrentFile, got %v", err)
+	}
+}
+
+func TestP1_6_ConfigPartialPatchAndAuthError502(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")))
+	r := chi.NewRouter()
+	svc.MountRoutes(r)
+
+	// 1. PUT /pt/config with partial body {"rss_enabled": true} MUST preserve dry_run_default=true and skip_in_library=true!
+	req := httptest.NewRequest(http.MethodPut, "/api/subscription-center/pt/config", strings.NewReader(`{"rss_enabled": true}`))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /pt/config = %d: %s", rec.Code, rec.Body.String())
+	}
+	cfg, err := svc.GetConfigView(ctx)
+	if err != nil {
+		t.Fatalf("GetConfigView: %v", err)
+	}
+	if !cfg.RSSEnabled || !cfg.DryRunDefault || !cfg.SkipInLibrary || cfg.DefaultSavePath != "/media/待上传/" || cfg.DefaultCategory != "115" {
+		t.Fatalf("partial PUT /pt/config reset omitted defaults: %+v", cfg.EngineConfig)
+	}
+
+	// 2. ErrSiteAuthRequired MUST map to HTTP 502 Bad Gateway (never 401 Unauthorized).
+	errRec := httptest.NewRecorder()
+	writePTError(errRec, fmt.Errorf("%w: cookie expired", ErrSiteAuthRequired))
+	if errRec.Code != http.StatusBadGateway {
+		t.Fatalf("ErrSiteAuthRequired mapped to HTTP %d, want 502 Bad Gateway", errRec.Code)
+	}
+}
+
+func TestCodexP1_ConfiguredMPClientDisablesRedirects(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+
+	var leakHits atomic.Int32
+	leakTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leakHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer leakTarget.Close()
+
+	cfgRedirServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, leakTarget.URL+"/steal", http.StatusFound)
+	}))
+	defer cfgRedirServer.Close()
+
+	cfgMP, err := moviepilot.NewClientWithOptions(moviepilot.Options{
+		BaseURL:    cfgRedirServer.URL,
+		Token:      "CFG_SECRET_TOKEN_NO_LEAK",
+		HTTPClient: cfgRedirServer.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewClientWithOptions: %v", err)
+	}
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithMoviePilotClient(cfgMP),
+	)
+
+	// No temporary base_url or token passed: MUST still disable redirects when reusing configured client!
+	if _, err := svc.ImportMPSites(ctx, MPImportSitesRequest{Mode: "api"}); err == nil {
+		t.Fatal("expected error when configured MoviePilot server returns 302 redirect")
+	}
+	if leakHits.Load() != 0 {
+		t.Fatalf("configured MP client leaked X-API-KEY via redirect (%d hits)", leakHits.Load())
+	}
+}
+
+func TestCodexP2_DuplicateLookupErrorFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+
+	var qbCalls atomic.Int32
+	qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		qbCalls.Add(1)
+		_, _ = w.Write([]byte("Ok."))
+	}))
+	defer qbServer.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{{
+				ID: 1, Name: "115-qB", ClientType: "qbittorrent", BaseURL: qbServer.URL, Enabled: true, IsDefault: true,
+			}},
+		}),
+		WithQBHTTPClient(qbServer.Client()),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	// Simulate DB failure on pt_dispatch_history lookup by dropping the table after EnsureSchema.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `DROP TABLE pt_dispatch_history`); err != nil {
+		t.Fatalf("drop pt_dispatch_history: %v", err)
+	}
+
+	dryFalse := false
+	if _, err := svc.PushCandidate(ctx, PushRequest{
+		SiteID:    1,
+		Title:     "FailClosed.2024.mkv",
+		MagnetURL: "magnet:?xt=urn:btih:ffffffffffffffffffffffffffffffffffffffff",
+		GUID:      "guid-fail-closed",
+		DryRun:    &dryFalse,
+	}); err == nil {
+		t.Fatal("expected PushCandidate to fail closed when IsDuplicatePush returns a DB error")
+	}
+	if qbCalls.Load() != 0 {
+		t.Fatalf("PushCandidate MUST NOT contact qBittorrent when duplicate check errors, got %d calls", qbCalls.Load())
+	}
+}
+
+func TestCodexP2_ExplicitEmptySiteIDsSearchesZeroSites(t *testing.T) {
+	ctx := context.Background()
+	mgr, _ := openTestDB(t)
+
+	var siteHits atomic.Int32
+	ptServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siteHits.Add(1)
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><rss version="2.0"><channel><item><title>Dune.2024.2160p.mkv</title><guid>g1</guid></item></channel></rss>`))
+	}))
+	defer ptServer.Close()
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-key-0123456789")),
+		WithHTTPClient(ptServer.Client()),
+	)
+	if _, err := svc.CreateSite(ctx, PTSiteUpsertRequest{
+		Name: "SearchSite", SiteURL: ptServer.URL, AdapterType: AdapterRSSGeneric, RSSURL: ptServer.URL + "/rss.xml",
+	}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	// 1. Explicit empty site_ids: [] MUST search 0 sites.
+	r := chi.NewRouter()
+	svc.MountRoutes(r)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/subscription-center/pt/search", strings.NewReader(`{"keyword":"Dune","site_ids":[]}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /pt/search explicit empty = %d: %s", rec.Code, rec.Body.String())
+	}
+	if siteHits.Load() != 0 {
+		t.Fatalf("explicit site_ids:[] MUST search 0 sites, got %d hits", siteHits.Load())
+	}
+
+	// 2. Omitted site_ids MUST search all enabled searchable sites.
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/subscription-center/pt/search", strings.NewReader(`{"keyword":"Dune"}`)))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("POST /pt/search omitted site_ids = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if siteHits.Load() != 1 {
+		t.Fatalf("omitted site_ids expected 1 hit, got %d", siteHits.Load())
 	}
 }

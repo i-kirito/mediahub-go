@@ -141,18 +141,29 @@ func matchTitleInText(needle, haystack string) bool {
 	if normNeedle == "" {
 		return false
 	}
-	normHay := normalizeMatchKey(haystack)
-	if normHay == "" {
-		return false
-	}
-	// For short pure-ASCII titles (<= 3 chars like "It", "Up", "Her"), require token-boundary match.
-	if len([]rune(normNeedle)) <= 3 && isPureASCII(normNeedle) {
-		tokens := tokenizeASCII(haystack)
-		for _, tok := range tokens {
-			if tok == normNeedle {
-				return true
+	// Enforce word-boundary token matching for ALL pure-ASCII titles (including 4+ char
+	// titles like "Heat", "Flow", "Dark") so they never false-match substrings such as
+	// "Cheaters", "Overflow", or "Afterdark", while still matching separator variants
+	// ("Three-Body" / "Three.Body" / "Three Body" / "ThreeBody").
+	if isPureASCII(normNeedle) {
+		hayTokens := tokenizeASCII(haystack)
+		for i := range hayTokens {
+			var sb strings.Builder
+			for j := i; j < len(hayTokens); j++ {
+				sb.WriteString(hayTokens[j])
+				joined := sb.String()
+				if joined == normNeedle {
+					return true
+				}
+				if len(joined) >= len(normNeedle) {
+					break
+				}
 			}
 		}
+		return false
+	}
+	normHay := normalizeMatchKey(haystack)
+	if normHay == "" {
 		return false
 	}
 	return strings.Contains(normHay, normNeedle)

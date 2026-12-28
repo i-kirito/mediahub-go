@@ -355,14 +355,29 @@ func (st *Store) scanSite(row rowScanner) (PTSite, error) {
 		v := mpID.Int64
 		s.MPSiteID = &v
 	}
-	if plain, ok := st.cipher.decrypt(rssEnc); ok {
-		s.RSSURL = plain
+	s.rawRSSURLEnc = rssEnc
+	s.rawCookieEnc = cookieEnc
+	s.rawAPIKeyEnc = apiKeyEnc
+	if strings.TrimSpace(rssEnc) != "" {
+		if plain, ok := st.cipher.decrypt(rssEnc); ok {
+			s.RSSURL = plain
+		} else {
+			s.rssURLDecryptErr = true
+		}
 	}
-	if plain, ok := st.cipher.decrypt(cookieEnc); ok {
-		s.Cookie = plain
+	if strings.TrimSpace(cookieEnc) != "" {
+		if plain, ok := st.cipher.decrypt(cookieEnc); ok {
+			s.Cookie = plain
+		} else {
+			s.cookieDecryptErr = true
+		}
 	}
-	if plain, ok := st.cipher.decrypt(apiKeyEnc); ok {
-		s.APIKey = plain
+	if strings.TrimSpace(apiKeyEnc) != "" {
+		if plain, ok := st.cipher.decrypt(apiKeyEnc); ok {
+			s.APIKey = plain
+		} else {
+			s.apiKeyDecryptErr = true
+		}
 	}
 	return s, nil
 }
@@ -474,19 +489,29 @@ func (st *Store) CreateSite(ctx context.Context, site PTSite) (*PTSite, error) {
 	return st.GetSite(ctx, id)
 }
 
+func (st *Store) resolveEncColumn(plain, rawEnc string) (string, error) {
+	if trimmed := strings.TrimSpace(plain); trimmed != "" {
+		return st.cipher.encrypt(trimmed)
+	}
+	if strings.TrimSpace(rawEnc) != "" {
+		return rawEnc, nil
+	}
+	return "", nil
+}
+
 func (st *Store) UpdateSite(ctx context.Context, id int64, site PTSite) (*PTSite, error) {
 	if err := st.ensureSchemaIfNeeded(ctx); err != nil {
 		return nil, err
 	}
-	rssEnc, err := st.cipher.encrypt(strings.TrimSpace(site.RSSURL))
+	rssEnc, err := st.resolveEncColumn(site.RSSURL, site.rawRSSURLEnc)
 	if err != nil {
 		return nil, err
 	}
-	cookieEnc, err := st.cipher.encrypt(strings.TrimSpace(site.Cookie))
+	cookieEnc, err := st.resolveEncColumn(site.Cookie, site.rawCookieEnc)
 	if err != nil {
 		return nil, err
 	}
-	apiKeyEnc, err := st.cipher.encrypt(strings.TrimSpace(site.APIKey))
+	apiKeyEnc, err := st.resolveEncColumn(site.APIKey, site.rawAPIKeyEnc)
 	if err != nil {
 		return nil, err
 	}
@@ -614,7 +639,7 @@ func (st *Store) IsDuplicatePush(ctx context.Context, subID *int64, infoHash, gu
 			return false, "", err
 		}
 	}
-	if subID != nil && *subID > 0 && season > 0 && episode > 0 {
+	if subID != nil && *subID > 0 {
 		var id int64
 		err := st.reader.QueryRowContext(ctx, `
 			SELECT id FROM pt_dispatch_history
@@ -622,7 +647,13 @@ func (st *Store) IsDuplicatePush(ctx context.Context, subID *int64, infoHash, gu
 			LIMIT 1
 		`, *subID, season, episode).Scan(&id)
 		if err == nil {
-			return true, fmt.Sprintf("订阅 #%d S%02dE%02d 已推送 (#%d)", *subID, season, episode, id), nil
+			if season > 0 && episode > 0 {
+				return true, fmt.Sprintf("订阅 #%d S%02dE%02d 已推送 (#%d)", *subID, season, episode, id), nil
+			}
+			if season > 0 {
+				return true, fmt.Sprintf("订阅 #%d 第 %d 季全季包已推送 (#%d)", *subID, season, id), nil
+			}
+			return true, fmt.Sprintf("订阅 #%d 已推送 (#%d)", *subID, id), nil
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, "", err

@@ -76,8 +76,8 @@ func (p *QBPusher) login(ctx context.Context, hc *http.Client, baseURL, username
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	if resp.StatusCode >= 400 || strings.EqualFold(strings.TrimSpace(string(body)), "Fails.") {
-		return fmt.Errorf("qBittorrent 登录认证失败 (HTTP %d)", resp.StatusCode)
+	if err := validateQBResponse("登录认证", resp, body, false); err != nil {
+		return err
 	}
 	return nil
 }
@@ -115,8 +115,8 @@ func (p *QBPusher) AddMagnet(ctx context.Context, client DownloadClientInfo, mag
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	if resp.StatusCode >= 400 || strings.EqualFold(strings.TrimSpace(string(body)), "Fails.") {
-		return fmt.Errorf("qBittorrent 拒绝磁链任务 (HTTP %d: %s)", resp.StatusCode, strings.TrimSpace(string(body)))
+	if err := validateQBResponse("推送磁链任务", resp, body, true); err != nil {
+		return err
 	}
 	return nil
 }
@@ -168,10 +168,29 @@ func (p *QBPusher) AddTorrentFile(ctx context.Context, client DownloadClientInfo
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	if resp.StatusCode >= 400 || strings.EqualFold(strings.TrimSpace(string(body)), "Fails.") {
-		return fmt.Errorf("qBittorrent 拒绝种子上传 (HTTP %d: %s)", resp.StatusCode, strings.TrimSpace(string(body)))
+	if err := validateQBResponse("上传种子文件", resp, body, true); err != nil {
+		return err
 	}
 	return nil
+}
+
+func validateQBResponse(action string, resp *http.Response, body []byte, allowEmpty bool) error {
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	trimmed := strings.TrimSpace(string(body))
+	lowerBody := strings.ToLower(trimmed)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("qBittorrent %s失败 (HTTP %d: %s)", action, resp.StatusCode, trimmed)
+	}
+	if strings.Contains(ct, "text/html") || strings.HasPrefix(lowerBody, "<!doctype") || strings.HasPrefix(lowerBody, "<html") {
+		return fmt.Errorf("qBittorrent %s返回了 HTML 页面（可能被反向代理或认证页拦截，HTTP %d）", action, resp.StatusCode)
+	}
+	if strings.EqualFold(trimmed, "Ok.") {
+		return nil
+	}
+	if allowEmpty && trimmed == "" {
+		return nil
+	}
+	return fmt.Errorf("qBittorrent %s返回异常响应 (HTTP %d: %s)", action, resp.StatusCode, trimmed)
 }
 
 func sanitizeTorrentFilename(raw string) string {
@@ -181,13 +200,19 @@ func sanitizeTorrentFilename(raw string) string {
 	}
 	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_")
 	s = replacer.Replace(s)
-	if len(s) > 120 {
-		s = s[:120]
+	lower := strings.ToLower(s)
+	if strings.HasSuffix(lower, ".torrent") {
+		s = s[:len(s)-len(".torrent")]
 	}
-	if !strings.HasSuffix(strings.ToLower(s), ".torrent") {
-		s += ".torrent"
+	runes := []rune(s)
+	const maxBaseRunes = 112
+	if len(runes) > maxBaseRunes {
+		s = string(runes[:maxBaseRunes])
 	}
-	return s
+	if strings.TrimSpace(s) == "" {
+		return "mediahub.torrent"
+	}
+	return s + ".torrent"
 }
 
 func selectQBClient(clients []DownloadClientInfo, requestedID *int64, defaultID *int64) (*DownloadClientInfo, error) {

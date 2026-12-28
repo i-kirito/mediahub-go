@@ -194,12 +194,15 @@ func (s *Service) ImportMPSites(ctx context.Context, req MPImportSitesRequest) (
 		merged.AdapterType = adapterType
 		if rssURL != "" {
 			merged.RSSURL = rssURL
+			merged.rawRSSURLEnc = ""
 		}
 		if cookie != "" {
 			merged.Cookie = cookie
+			merged.rawCookieEnc = ""
 		}
 		if apiKey != "" {
 			merged.APIKey = apiKey
+			merged.rawAPIKeyEnc = ""
 		}
 		if ua != "" {
 			merged.UserAgent = ua
@@ -443,8 +446,16 @@ func (s *Service) resolveMPGetter(baseURL, token string) (mpReadOnlyGetter, stri
 	b := strings.TrimSpace(baseURL)
 	t := strings.TrimSpace(token)
 
-	// No temporary overrides: use configured MoviePilot client directly.
+	// No temporary overrides: reuse configured MoviePilot client with redirects disabled
+	// so X-API-KEY / Authorization headers cannot leak on cross-host 3xx redirects.
 	if b == "" && t == "" {
+		if cfgClient, ok := s.moviepilot.(*moviepilot.HTTPClient); ok && cfgClient != nil && cfgClient.Configured() {
+			c, err := cfgClient.CloneNoRedirect("", "", s.mpHTTPClient)
+			if err != nil {
+				return nil, "", fmt.Errorf("%w: MoviePilot 连接参数无效: %v", ErrInvalidArgument, err)
+			}
+			return c, "", nil
+		}
 		if s.moviepilot != nil && s.moviepilot.Configured() {
 			if g, ok := s.moviepilot.(mpReadOnlyGetter); ok {
 				return g, "", nil
@@ -462,8 +473,6 @@ func (s *Service) resolveMPGetter(baseURL, token string) (mpReadOnlyGetter, stri
 		b = validated
 	}
 
-	noRedirClient := noRedirectMPHTTPClient(s.mpHTTPClient, 15*time.Second)
-
 	// Allow base_url and token to independently fall back to the configured MoviePilot client.
 	if cfgClient, ok := s.moviepilot.(*moviepilot.HTTPClient); ok && cfgClient != nil {
 		if b == "" && strings.TrimSpace(cfgClient.BaseURL()) == "" {
@@ -472,13 +481,14 @@ func (s *Service) resolveMPGetter(baseURL, token string) (mpReadOnlyGetter, stri
 		if t == "" && !cfgClient.HasToken() {
 			return nil, t, fmt.Errorf("%w: 未配置系统 MoviePilot API Token，请提供临时 token", ErrInvalidArgument)
 		}
-		c, err := cfgClient.CloneWithOverrides(b, t, noRedirClient)
+		c, err := cfgClient.CloneNoRedirect(b, t, s.mpHTTPClient)
 		if err != nil {
 			return nil, t, fmt.Errorf("%w: MoviePilot 连接参数无效: %v", ErrInvalidArgument, redactError(err, t))
 		}
 		return c, t, nil
 	}
 
+	noRedirClient := noRedirectMPHTTPClient(s.mpHTTPClient, 15*time.Second)
 	if b == "" && s.moviepilot != nil {
 		b = strings.TrimSpace(s.moviepilot.BaseURL())
 	}

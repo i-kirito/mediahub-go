@@ -448,6 +448,78 @@ test('P1-2/P1-4/P2 regression: empty slug disables transfer button, template mod
   assert.match(elements['sc-tmdb-search-results'].innerHTML, /TMDB 上游超时/);
 });
 
+test('Codex P2 regression: PT search subscription selector loads all pages beyond page 1 and preserves explicit empty site selection', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const ids = [
+    'sc-pt-search-sub', 'sc-pt-search-keyword', 'sc-pt-search-free-only',
+    'sc-pt-search-status', 'sc-pt-search-tbody',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-pt-search-keyword'].value = 'Dune';
+
+  const uncheckedCheckbox = {
+    checked: false,
+    getAttribute(attr) { return attr === 'data-sc-pt-search-site' ? '3' : ''; },
+  };
+  let capturedSearchBody = null;
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll(sel) {
+        if (sel === '[data-sc-pt-search-site]') return [uncheckedCheckbox];
+        return [];
+      },
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      if (url.includes('/contents?page=1&page_size=100')) {
+        const items = Array.from({ length: 100 }, (_, i) => ({
+          id: i + 1,
+          title: 'SubPage1-' + (i + 1),
+          media_type: 'movie',
+          year: 2024,
+        }));
+        return { ok: true, json: async () => ({ status: 'success', data: { total: 105, items } }) };
+      }
+      if (url.includes('/contents?page=2&page_size=100')) {
+        const items = Array.from({ length: 5 }, (_, i) => ({
+          id: 101 + i,
+          title: 'SubPage2-' + (101 + i),
+          media_type: 'tv',
+          season: 2,
+          year: 2025,
+        }));
+        return { ok: true, json: async () => ({ status: 'success', data: { total: 105, items } }) };
+      }
+      if (url.endsWith('/pt/search')) {
+        capturedSearchBody = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', data: { site_statuses: [], candidates: [] } }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  await sc.loadPTSubscriptionOptions();
+  assert.equal(sc.state.ptAllSubscriptions.length, 105);
+  assert.match(elements['sc-pt-search-sub'].innerHTML, /SubPage1-1/);
+  assert.match(elements['sc-pt-search-sub'].innerHTML, /SubPage2-105 S02/);
+
+  await sc.runPTSearch();
+  assert.ok(capturedSearchBody, 'expected /pt/search call');
+  assert.deepEqual(Array.from(capturedSearchBody.site_ids), []);
+});
+
 test('Subscription Center template, CSS and layout sidebar entry exist without adding /downloads routes', () => {
   const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');

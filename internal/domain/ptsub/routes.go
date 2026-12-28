@@ -48,12 +48,12 @@ func (s *Service) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
-	var cfg EngineConfig
-	if err := decodePTJSON(r, &cfg); err != nil {
+	var req EngineConfigUpdateRequest
+	if err := decodePTJSON(r, &req); err != nil {
 		writePTError(w, err)
 		return
 	}
-	updated, err := s.UpdateConfig(r.Context(), cfg)
+	updated, err := s.PatchConfig(r.Context(), req)
 	if err != nil {
 		writePTError(w, err)
 		return
@@ -357,7 +357,7 @@ func writePTError(w http.ResponseWriter, err error) {
 		code = http.StatusBadGateway
 		errKey = "anti_bot_blocked"
 	case errors.Is(err, ErrSiteAuthRequired):
-		code = http.StatusUnauthorized
+		code = http.StatusBadGateway
 		errKey = "site_auth_required"
 	}
 	writePTJSON(w, code, map[string]any{

@@ -246,15 +246,31 @@ func redactSecretsText(msg string, secrets ...string) string {
 		if escaped := url.QueryEscape(s); escaped != "" && escaped != s {
 			out = strings.ReplaceAll(out, escaped, logx.RedactedValue)
 		}
-		// If secret is an RSS URL, also redact its query param values (like passkey).
+		// If secret is a URL (HTTP/HTTPS or magnet), also redact sensitive query param values (like passkey/tr).
 		if u, err := url.Parse(s); err == nil && u.RawQuery != "" {
 			for k, vals := range u.Query() {
 				lk := strings.ToLower(k)
-				if _, sensitive := sensitiveQueryKeys[lk]; sensitive || strings.Contains(lk, "pass") || strings.Contains(lk, "key") || strings.Contains(lk, "token") {
+				if lk == "tr" || lk == "ws" || lk == "as" || lk == "xs" {
+					for _, trVal := range vals {
+						out = redactSecretsText(out, trVal)
+					}
+					continue
+				}
+				if _, sensitive := sensitiveQueryKeys[lk]; sensitive || strings.Contains(lk, "pass") || strings.Contains(lk, "key") || strings.Contains(lk, "token") || strings.Contains(lk, "secret") {
 					for _, v := range vals {
 						if len(v) >= 6 {
 							out = strings.ReplaceAll(out, v, logx.RedactedValue)
 						}
+					}
+				}
+			}
+		} else if strings.Contains(s, "=") {
+			// If secret is a Cookie header ("k1=v1; k2=v2"), also redact individual cookie values.
+			for _, part := range strings.Split(s, ";") {
+				if idx := strings.IndexByte(part, '='); idx > 0 {
+					val := strings.TrimSpace(part[idx+1:])
+					if len(val) >= 6 {
+						out = strings.ReplaceAll(out, val, logx.RedactedValue)
 					}
 				}
 			}

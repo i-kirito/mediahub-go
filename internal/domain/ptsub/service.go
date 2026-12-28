@@ -17,13 +17,19 @@ import (
 	"mediahub-go/internal/platform/logx"
 )
 
+// EpisodeLibraryChecker optionally checks whether a specific TV episode already exists in the media library.
+type EpisodeLibraryChecker interface {
+	IsEpisodeInLibrary(ctx context.Context, tmdbID int64, season, episode int) (exists bool, itemTitle string, err error)
+}
+
 // Service owns native PT site management, RSS/search subscription matching,
 // MoviePilot PT migration/snapshot sync, and qBittorrent dispatch.
 type Service struct {
-	store          *Store
-	subSvc         *subscription.Service
-	libraryChecker subscription.LibraryChecker
-	clients        DownloadClientProvider
+	store                 *Store
+	subSvc                *subscription.Service
+	libraryChecker        subscription.LibraryChecker
+	episodeLibraryChecker EpisodeLibraryChecker
+	clients               DownloadClientProvider
 	moviepilot     moviepilot.Client
 	mpHTTPClient   *http.Client
 	httpClient     *http.Client
@@ -65,6 +71,10 @@ func WithSubscriptionService(subSvc *subscription.Service) Option {
 
 func WithLibraryChecker(checker subscription.LibraryChecker) Option {
 	return func(s *Service) { s.libraryChecker = checker }
+}
+
+func WithEpisodeLibraryChecker(checker EpisodeLibraryChecker) Option {
+	return func(s *Service) { s.episodeLibraryChecker = checker }
 }
 
 func WithDownloadClientProvider(provider DownloadClientProvider) Option {
@@ -160,6 +170,43 @@ func (s *Service) UpdateConfig(ctx context.Context, cfg EngineConfig) (*EngineCo
 	return s.GetConfigView(ctx)
 }
 
+// PatchConfig applies a partial configuration update, preserving any omitted fields.
+func (s *Service) PatchConfig(ctx context.Context, req EngineConfigUpdateRequest) (*EngineConfigView, error) {
+	current, err := s.store.GetConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	merged := *current
+	if req.RSSEnabled != nil {
+		merged.RSSEnabled = *req.RSSEnabled
+	}
+	if req.RSSIntervalMinutes != nil {
+		merged.RSSIntervalMinutes = *req.RSSIntervalMinutes
+	}
+	if req.DryRunDefault != nil {
+		merged.DryRunDefault = *req.DryRunDefault
+	}
+	if req.DefaultClientID.Set {
+		merged.DefaultClientID = req.DefaultClientID.Value
+	}
+	if req.DefaultSavePath != nil {
+		merged.DefaultSavePath = strings.TrimSpace(*req.DefaultSavePath)
+	}
+	if req.DefaultCategory != nil {
+		merged.DefaultCategory = strings.TrimSpace(*req.DefaultCategory)
+	}
+	if req.PreferFreeOnly != nil {
+		merged.PreferFreeOnly = *req.PreferFreeOnly
+	}
+	if req.MaxPushPerTick != nil {
+		merged.MaxPushPerTick = *req.MaxPushPerTick
+	}
+	if req.SkipInLibrary != nil {
+		merged.SkipInLibrary = *req.SkipInLibrary
+	}
+	return s.UpdateConfig(ctx, merged)
+}
+
 // ---------------- PT Site CRUD & Test ----------------
 
 func (s *Service) ListSiteViews(ctx context.Context) ([]PTSiteView, error) {
@@ -209,13 +256,26 @@ func (s *Service) DeleteSite(ctx context.Context, id int64) error {
 }
 
 func buildSiteFromRequest(req PTSiteUpsertRequest, existing *PTSite) (PTSite, error) {
-	siteURL := strings.TrimRight(strings.TrimSpace(req.SiteURL), "/")
+	reqSiteURL := strings.TrimRight(strings.TrimSpace(req.SiteURL), "/")
+	siteURL := reqSiteURL
 	if siteURL == "" && existing != nil {
 		siteURL = existing.SiteURL
 	}
-	domain := NormalizeDomain(firstNonEmpty(req.Domain, siteURL))
-	if domain == "" && existing != nil {
-		domain = existing.Domain
+	reqDomain := strings.TrimSpace(req.Domain)
+	var domain string
+	if existing != nil {
+		// Strictly preserve existing.Domain unless the caller explicitly passed req.Domain
+		// or actually changed req.SiteURL relative to existing.SiteURL.
+		switch {
+		case reqDomain != "":
+			domain = NormalizeDomain(reqDomain)
+		case reqSiteURL != "" && !strings.EqualFold(reqSiteURL, strings.TrimRight(strings.TrimSpace(existing.SiteURL), "/")):
+			domain = NormalizeDomain(reqSiteURL)
+		default:
+			domain = existing.Domain
+		}
+	} else {
+		domain = NormalizeDomain(firstNonEmpty(reqDomain, siteURL))
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" && existing != nil {
@@ -237,25 +297,45 @@ func buildSiteFromRequest(req PTSiteUpsertRequest, existing *PTSite) (PTSite, er
 	adapterType := NormalizeAdapterType(adapterRaw, domain)
 
 	var rssURL, cookie, apiKey string
+	var rawRSS, rawCookie, rawAPIKey string
+	var rssDecErr, cookieDecErr, apiKeyDecErr bool
 	if existing != nil {
 		rssURL = existing.RSSURL
 		cookie = existing.Cookie
 		apiKey = existing.APIKey
+		rawRSS = existing.rawRSSURLEnc
+		rawCookie = existing.rawCookieEnc
+		rawAPIKey = existing.rawAPIKeyEnc
+		rssDecErr = existing.rssURLDecryptErr
+		cookieDecErr = existing.cookieDecryptErr
+		apiKeyDecErr = existing.apiKeyDecryptErr
 	}
 	if req.ClearRSSURL {
 		rssURL = ""
+		rawRSS = ""
+		rssDecErr = false
 	} else if !isPlaceholderSecret(req.RSSURL, rssURL) {
 		rssURL = strings.TrimSpace(req.RSSURL)
+		rawRSS = ""
+		rssDecErr = false
 	}
 	if req.ClearCookie {
 		cookie = ""
+		rawCookie = ""
+		cookieDecErr = false
 	} else if !isPlaceholderSecret(req.Cookie, cookie) {
 		cookie = strings.TrimSpace(req.Cookie)
+		rawCookie = ""
+		cookieDecErr = false
 	}
 	if req.ClearAPIKey {
 		apiKey = ""
+		rawAPIKey = ""
+		apiKeyDecErr = false
 	} else if !isPlaceholderSecret(req.APIKey, apiKey) {
 		apiKey = strings.TrimSpace(req.APIKey)
+		rawAPIKey = ""
+		apiKeyDecErr = false
 	}
 
 	ua := strings.TrimSpace(req.UserAgent)
@@ -297,20 +377,26 @@ func buildSiteFromRequest(req PTSiteUpsertRequest, existing *PTSite) (PTSite, er
 	}
 
 	return PTSite{
-		Name:          name,
-		Domain:        domain,
-		SiteURL:       siteURL,
-		AdapterType:   adapterType,
-		RSSURL:        rssURL,
-		Cookie:        cookie,
-		APIKey:        apiKey,
-		UserAgent:     ua,
-		ProxyEnabled:  proxyEnabled,
-		RSSEnabled:    rssEnabled,
-		SearchEnabled: searchEnabled,
-		Priority:      priority,
-		Enabled:       enabled,
-		MPSiteID:      mpSiteID,
+		Name:             name,
+		Domain:           domain,
+		SiteURL:          siteURL,
+		AdapterType:      adapterType,
+		RSSURL:           rssURL,
+		Cookie:           cookie,
+		APIKey:           apiKey,
+		UserAgent:        ua,
+		ProxyEnabled:     proxyEnabled,
+		RSSEnabled:       rssEnabled,
+		SearchEnabled:    searchEnabled,
+		Priority:         priority,
+		Enabled:          enabled,
+		MPSiteID:         mpSiteID,
+		rawRSSURLEnc:     rawRSS,
+		rawCookieEnc:     rawCookie,
+		rawAPIKeyEnc:     rawAPIKey,
+		rssURLDecryptErr: rssDecErr,
+		cookieDecryptErr: cookieDecErr,
+		apiKeyDecryptErr: apiKeyDecErr,
 	}, nil
 }
 
@@ -481,14 +567,10 @@ func (s *Service) RunRSS(ctx context.Context, req RSSRunRequest) (*RSSRunResult,
 			subID := sub.ID
 			siteID := site.ID
 
-			// In-library check (Emby / FBZ).
-			if cfg.SkipInLibrary && s.libraryChecker != nil && sub.TMDBID > 0 {
-				inLib, libTitle, lErr := s.libraryChecker.IsInLibrary(ctx, sub.MediaType, sub.TMDBID, sub.Season)
-				if lErr == nil && inLib {
-					msg := "媒体库已存在，跳过推送"
-					if libTitle != "" {
-						msg = fmt.Sprintf("媒体库已存在 (%s)，跳过推送", libTitle)
-					}
+			// In-library check: movies use LibraryChecker; ongoing TV episodes NEVER rely on
+			// season-level IsInLibrary (which only checks Series+Season existence and would skip S01E02+).
+			if cfg.SkipInLibrary {
+				if inLib, msg := s.isCandidateInLibrary(ctx, sub, cand); inLib {
 					_, _ = s.store.RecordDispatch(ctx, DispatchHistoryItem{
 						SubscriptionID: &subID,
 						SiteID:         &siteID,
@@ -549,6 +631,7 @@ func (s *Service) RunRSS(ctx context.Context, req RSSRunRequest) (*RSSRunResult,
 				DryRun:         &dryRun,
 			})
 			if pErr != nil {
+				cleanMsg := redactSecretsText(pErr.Error(), site.RSSURL, site.Cookie, site.APIKey, cand.DownloadURL, cand.MagnetURL)
 				result.FailedCount++
 				result.Matches = append(result.Matches, RSSMatchDetail{
 					SiteID:            site.ID,
@@ -561,7 +644,7 @@ func (s *Service) RunRSS(ctx context.Context, req RSSRunRequest) (*RSSRunResult,
 					Episode:           cand.Episode,
 					RuleScore:         match.Eval.Score,
 					Status:            StatusFailed,
-					Message:           pErr.Error(),
+					Message:           cleanMsg,
 					DryRun:            dryRun,
 				})
 				continue
@@ -677,6 +760,19 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 		}
 	}
 
+	// Distinguish omitted site_ids (nil -> all enabled searchable sites) from an explicit
+	// empty selection site_ids: [] (non-nil empty slice -> search zero sites).
+	if req.SiteIDs != nil && len(req.SiteIDs) == 0 {
+		return &SearchResult{
+			Keyword:        keyword,
+			SubscriptionID: req.SubscriptionID,
+			Total:          0,
+			MatchedCount:   0,
+			SiteStatuses:   []SiteSearchStatus{},
+			Candidates:     []TorrentCandidate{},
+		}, nil
+	}
+
 	allSites, err := s.store.ListSites(ctx)
 	if err != nil {
 		return nil, err
@@ -692,7 +788,7 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 		if !site.Enabled || !site.SearchEnabled {
 			continue
 		}
-		if len(siteFilter) > 0 {
+		if req.SiteIDs != nil {
 			if _, ok := siteFilter[site.ID]; !ok {
 				continue
 			}
@@ -858,8 +954,12 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 		defer s.dispatchMu.Unlock()
 	}
 
-	// Deduplication check before any network call or upload.
-	if dup, reason, dErr := s.store.IsDuplicatePush(ctx, req.SubscriptionID, infoHash, guid, req.Season, req.Episode); dErr == nil && dup {
+	// Deduplication check before any network call or upload (fail closed on DB errors).
+	dup, reason, dErr := s.store.IsDuplicatePush(ctx, req.SubscriptionID, infoHash, guid, req.Season, req.Episode)
+	if dErr != nil {
+		return nil, fmt.Errorf("防重查询失败，已中止推送以避免重复下载: %w", dErr)
+	}
+	if dup {
 		hist, _ := s.store.RecordDispatch(ctx, DispatchHistoryItem{
 			SubscriptionID: req.SubscriptionID,
 			SiteID:         siteIDPtr,
@@ -927,13 +1027,13 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 	if s.clients != nil {
 		list, cErr := s.clients.ListDownloadClients(ctx, false)
 		if cErr != nil {
-			return s.recordFailedPush(ctx, req, siteIDPtr, siteName, guid, infoHash, savePath, category, nil, "", fmt.Errorf("读取下载器配置失败: %w", cErr))
+			return s.recordFailedPush(ctx, site, req, siteIDPtr, siteName, guid, infoHash, savePath, category, nil, "", "", fmt.Errorf("读取下载器配置失败: %w", cErr))
 		}
 		clients = list
 	}
 	targetClient, selErr := selectQBClient(clients, req.ClientID, cfg.DefaultClientID)
 	if selErr != nil {
-		return s.recordFailedPush(ctx, req, siteIDPtr, siteName, guid, infoHash, savePath, category, nil, "", selErr)
+		return s.recordFailedPush(ctx, site, req, siteIDPtr, siteName, guid, infoHash, savePath, category, nil, "", "", selErr)
 	}
 	clientID := targetClient.ID
 
@@ -968,19 +1068,19 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 	if magnetURL == "" && downloadURL == "" && site != nil && site.AdapterType == AdapterMTeamV2 && strings.TrimSpace(req.TorrentID) != "" {
 		dlTokenURL, tErr := s.GenMTeamDlToken(ctx, *site, req.TorrentID)
 		if tErr != nil {
-			return s.recordFailedPush(ctx, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, tErr)
+			return s.recordFailedPush(ctx, site, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, targetClient.Password, tErr)
 		}
 		downloadURL = dlTokenURL
 	}
 
 	if magnetURL == "" && downloadURL == "" {
-		return s.recordFailedPush(ctx, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, errors.New("缺少有效的种子下载链接或磁力链接"))
+		return s.recordFailedPush(ctx, site, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, targetClient.Password, errors.New("缺少有效的种子下载链接或磁力链接"))
 	}
 
 	uploadMode := "magnet"
 	if magnetURL != "" && downloadURL == "" {
 		if err := s.qbPusher.AddMagnet(ctx, *targetClient, magnetURL, savePath, category); err != nil {
-			return s.recordFailedPush(ctx, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, err)
+			return s.recordFailedPush(ctx, site, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, targetClient.Password, err)
 		}
 	} else {
 		uploadMode = "torrent_file"
@@ -990,12 +1090,16 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 		}
 		torrentBytes, parsedHash, fErr := s.FetchTorrentFile(ctx, fetchSite, downloadURL)
 		if fErr != nil {
-			return s.recordFailedPush(ctx, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, fErr)
+			return s.recordFailedPush(ctx, site, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, targetClient.Password, fErr)
 		}
 		if infoHash == "" && parsedHash != "" {
 			infoHash = parsedHash
-			// Re-check dedupe now that we extracted the exact info_hash from the .torrent file!
-			if dup, reason, dErr := s.store.IsDuplicatePush(ctx, req.SubscriptionID, infoHash, guid, req.Season, req.Episode); dErr == nil && dup {
+			// Re-check dedupe now that we extracted the exact info_hash from the .torrent file (fail closed on DB errors).
+			dup2, reason2, dErr2 := s.store.IsDuplicatePush(ctx, req.SubscriptionID, infoHash, guid, req.Season, req.Episode)
+			if dErr2 != nil {
+				return nil, fmt.Errorf("防重二次查询失败，已中止推送以避免重复下载: %w", dErr2)
+			}
+			if dup2 {
 				hist, _ := s.store.RecordDispatch(ctx, DispatchHistoryItem{
 					SubscriptionID: req.SubscriptionID,
 					SiteID:         siteIDPtr,
@@ -1011,7 +1115,7 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 					TargetSavePath: savePath,
 					DryRun:         false,
 					Status:         StatusSkippedDuplicate,
-					Message:        "防重拦截: " + reason,
+					Message:        "防重拦截: " + reason2,
 				})
 				return &PushResult{
 					DryRun:         false,
@@ -1027,7 +1131,7 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 			}
 		}
 		if err := s.qbPusher.AddTorrentFile(ctx, *targetClient, title, torrentBytes, savePath, category); err != nil {
-			return s.recordFailedPush(ctx, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, err)
+			return s.recordFailedPush(ctx, site, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, targetClient.Password, err)
 		}
 	}
 
@@ -1095,16 +1199,108 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 	}, nil
 }
 
+func (s *Service) isCandidateInLibrary(ctx context.Context, sub subscription.ContentSubscription, cand TorrentCandidate) (bool, string) {
+	mt := strings.ToLower(strings.TrimSpace(sub.MediaType))
+	if mt != "tv" {
+		if s.libraryChecker == nil || sub.TMDBID <= 0 {
+			return false, ""
+		}
+		inLib, libTitle, err := s.libraryChecker.IsInLibrary(ctx, sub.MediaType, sub.TMDBID, 0)
+		if err != nil || !inLib {
+			return false, ""
+		}
+		if libTitle != "" {
+			return true, fmt.Sprintf("媒体库已存在 (%s)，跳过推送", libTitle)
+		}
+		return true, "媒体库已存在，跳过推送"
+	}
+
+	effSeason := cand.Season
+	if effSeason <= 0 {
+		effSeason = sub.Season
+	}
+	if effSeason <= 0 {
+		effSeason = 1
+	}
+
+	downloaded := make(map[int]struct{}, len(sub.DownloadedEpisodes))
+	for _, ep := range sub.DownloadedEpisodes {
+		if ep > 0 {
+			downloaded[ep] = struct{}{}
+		}
+	}
+	epChecker := s.episodeLibraryChecker
+	if epChecker == nil && s.libraryChecker != nil {
+		if c, ok := s.libraryChecker.(EpisodeLibraryChecker); ok {
+			epChecker = c
+		}
+	}
+
+	// TV single episode: NEVER use season-level IsInLibrary (would falsely skip S01E02+ after S01E01 lands).
+	if cand.Episode > 0 && (cand.EpisodeEnd <= 0 || cand.EpisodeEnd <= cand.Episode) {
+		if _, ok := downloaded[cand.Episode]; ok {
+			return true, fmt.Sprintf("订阅已记录包含 S%02dE%02d，跳过推送", effSeason, cand.Episode)
+		}
+		if epChecker != nil && sub.TMDBID > 0 {
+			if exists, libTitle, err := epChecker.IsEpisodeInLibrary(ctx, sub.TMDBID, effSeason, cand.Episode); err == nil && exists {
+				if libTitle != "" {
+					return true, fmt.Sprintf("媒体库已存在 S%02dE%02d (%s)，跳过推送", effSeason, cand.Episode, libTitle)
+				}
+				return true, fmt.Sprintf("媒体库已存在 S%02dE%02d，跳过推送", effSeason, cand.Episode)
+			}
+		}
+		return false, ""
+	}
+
+	// TV multi-episode range: only skip if every episode in the range is already present.
+	if cand.Episode > 0 && cand.EpisodeEnd > cand.Episode {
+		for ep := cand.Episode; ep <= cand.EpisodeEnd; ep++ {
+			if _, ok := downloaded[ep]; ok {
+				continue
+			}
+			if epChecker != nil && sub.TMDBID > 0 {
+				if exists, _, err := epChecker.IsEpisodeInLibrary(ctx, sub.TMDBID, effSeason, ep); err == nil && exists {
+					continue
+				}
+			}
+			return false, ""
+		}
+		return true, fmt.Sprintf("媒体库已包含 S%02dE%02d-E%02d 全部集数，跳过推送", effSeason, cand.Episode, cand.EpisodeEnd)
+	}
+
+	// TV full-season pack: do not skip based on season-level IsInLibrary while episodes are still missing.
+	isCompleted := strings.EqualFold(strings.TrimSpace(sub.Status), "completed") ||
+		(sub.TotalEpisodes > 0 && len(downloaded) >= sub.TotalEpisodes)
+	if !isCompleted {
+		return false, ""
+	}
+	if s.libraryChecker != nil && sub.TMDBID > 0 {
+		if inLib, libTitle, err := s.libraryChecker.IsInLibrary(ctx, "tv", sub.TMDBID, effSeason); err == nil && inLib {
+			if libTitle != "" {
+				return true, fmt.Sprintf("媒体库已完整收录 (%s)，跳过推送", libTitle)
+			}
+			return true, "媒体库已完整收录，跳过推送"
+		}
+	}
+	return false, ""
+}
+
 func (s *Service) recordFailedPush(
 	ctx context.Context,
+	site *PTSite,
 	req PushRequest,
 	siteID *int64,
 	siteName, guid, infoHash, savePath, category string,
 	clientID *int64,
 	clientName string,
+	clientPassword string,
 	pushErr error,
 ) (*PushResult, error) {
-	msg := pushErr.Error()
+	secrets := []string{req.DownloadURL, req.MagnetURL, req.GUID, clientPassword}
+	if site != nil {
+		secrets = append(secrets, site.RSSURL, site.Cookie, site.APIKey)
+	}
+	msg := redactSecretsText(pushErr.Error(), secrets...)
 	hist, _ := s.store.RecordDispatch(ctx, DispatchHistoryItem{
 		SubscriptionID: req.SubscriptionID,
 		SiteID:         siteID,

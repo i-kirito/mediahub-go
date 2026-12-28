@@ -185,6 +185,45 @@ type EngineConfigView struct {
 	DownloadClients []DownloadClientInfo `json:"download_clients"`
 }
 
+// OptionalInt64 distinguishes an omitted JSON field from an explicit null or integer value.
+type OptionalInt64 struct {
+	Set   bool
+	Value *int64
+}
+
+func (o *OptionalInt64) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		o.Value = nil
+		return nil
+	}
+	var v int64
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v <= 0 {
+		o.Value = nil
+		return nil
+	}
+	o.Value = &v
+	return nil
+}
+
+// EngineConfigUpdateRequest supports true partial updates on PUT /pt/config.
+// Omitted fields preserve their currently persisted values.
+type EngineConfigUpdateRequest struct {
+	RSSEnabled         *bool         `json:"rss_enabled"`
+	RSSIntervalMinutes *int          `json:"rss_interval_minutes"`
+	DryRunDefault      *bool         `json:"dry_run_default"`
+	DefaultClientID    OptionalInt64 `json:"default_client_id"`
+	DefaultSavePath    *string       `json:"default_save_path"`
+	DefaultCategory    *string       `json:"default_category"`
+	PreferFreeOnly     *bool         `json:"prefer_free_only"`
+	MaxPushPerTick     *int          `json:"max_push_per_tick"`
+	SkipInLibrary      *bool         `json:"skip_in_library"`
+}
+
 // PTSite represents an internal pt_sites row with decrypted credentials (never serialized directly).
 type PTSite struct {
 	ID            int64  `json:"id"`
@@ -208,6 +247,14 @@ type PTSite struct {
 	LastRSSCount  int    `json:"last_rss_count"`
 	CreatedAt     string `json:"created_at"`
 	UpdatedAt     string `json:"updated_at"`
+
+	// Unexported raw ciphertext and decrypt-failure flags preserved across partial updates.
+	rawRSSURLEnc     string
+	rawCookieEnc     string
+	rawAPIKeyEnc     string
+	rssURLDecryptErr bool
+	cookieDecryptErr bool
+	apiKeyDecryptErr bool
 }
 
 // PTSiteView is the redacted API response representation of a PT site.
@@ -241,18 +288,35 @@ type PTSiteView struct {
 
 // ToView converts an internal PTSite into a strictly redacted PTSiteView.
 func (s PTSite) ToView() PTSiteView {
+	hasRSS := strings.TrimSpace(s.RSSURL) != "" || strings.TrimSpace(s.rawRSSURLEnc) != ""
+	hasCookie := strings.TrimSpace(s.Cookie) != "" || strings.TrimSpace(s.rawCookieEnc) != ""
+	hasAPIKey := strings.TrimSpace(s.APIKey) != "" || strings.TrimSpace(s.rawAPIKeyEnc) != ""
+
+	rssMasked := maskRSSURL(s.RSSURL)
+	if rssMasked == "" && hasRSS {
+		rssMasked = "****"
+	}
+	cookieMasked := maskSecret(s.Cookie)
+	if cookieMasked == "" && hasCookie {
+		cookieMasked = "****"
+	}
+	apiKeyMasked := maskSecret(s.APIKey)
+	if apiKeyMasked == "" && hasAPIKey {
+		apiKeyMasked = "****"
+	}
+
 	return PTSiteView{
 		ID:            s.ID,
 		Name:          s.Name,
 		Domain:        s.Domain,
 		SiteURL:       s.SiteURL,
 		AdapterType:   s.AdapterType,
-		HasRSSURL:     strings.TrimSpace(s.RSSURL) != "",
-		HasCookie:     strings.TrimSpace(s.Cookie) != "",
-		HasAPIKey:     strings.TrimSpace(s.APIKey) != "",
-		RSSURLMasked:  maskRSSURL(s.RSSURL),
-		CookieMasked:  maskSecret(s.Cookie),
-		APIKeyMasked:  maskSecret(s.APIKey),
+		HasRSSURL:     hasRSS,
+		HasCookie:     hasCookie,
+		HasAPIKey:     hasAPIKey,
+		RSSURLMasked:  rssMasked,
+		CookieMasked:  cookieMasked,
+		APIKeyMasked:  apiKeyMasked,
 		UserAgent:     s.UserAgent,
 		ProxyEnabled:  s.ProxyEnabled,
 		RSSEnabled:    s.RSSEnabled,

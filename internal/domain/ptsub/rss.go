@@ -24,7 +24,7 @@ var (
 	epOnlyRe        = regexp.MustCompile(`(?i)\b(?:EP|E)(\d{1,3})(?:\s*[-~]\s*(?:EP|E)?(\d{1,3}))?\b`)
 	cnSeasonEpRe    = regexp.MustCompile(`第\s*(\d{1,2})\s*季\s*第\s*(\d{1,3})\s*[集话話]`)
 	cnEpOnlyRe      = regexp.MustCompile(`第\s*(\d{1,3})(?:\s*[-~至到]\s*(\d{1,3}))?\s*[集话話]`)
-	bracketRangeRe  = regexp.MustCompile(`[\[\(【\s](\d{2,3})\s*[-~]\s*(\d{2,3})[\]\)】\s]`)
+	bracketRangeRe  = regexp.MustCompile(`[\[\(【](\d{2,3})\s*[-~]\s*(\d{2,3})[\]\)】]`)
 	htmlTagStripRe  = regexp.MustCompile(`<[^>]+>`)
 )
 
@@ -315,7 +315,10 @@ func enrichCandidateMetadata(cand *TorrentCandidate, extraTexts ...string) {
 		}
 	}
 	if cand.Season == 0 && cand.Episode == 0 {
-		s, ep, epEnd := ParseSeasonEpisode(cand.Title + " " + cand.Subtitle)
+		s, ep, epEnd := ParseSeasonEpisode(cand.Title)
+		if s == 0 && ep == 0 && strings.TrimSpace(cand.Subtitle) != "" {
+			s, ep, epEnd = ParseExplicitSeasonEpisode(cand.Subtitle)
+		}
 		cand.Season = s
 		cand.Episode = ep
 		cand.EpisodeEnd = epEnd
@@ -388,8 +391,9 @@ func DetectDiscount(texts ...string) (label string, isFree bool, is2xFree bool) 
 	return "", false, false
 }
 
-// ParseSeasonEpisode extracts season and episode numbers (including ranges like 01-12 or S01E02-E05).
-func ParseSeasonEpisode(text string) (season int, episode int, epEnd int) {
+// ParseExplicitSeasonEpisode extracts only explicit season/episode markers (S01E02, 第1季第2集, EP03, 第04集)
+// without applying loose bracketed ranges, suitable for movie/torrent descriptions.
+func ParseExplicitSeasonEpisode(text string) (season int, episode int, epEnd int) {
 	if m := seasonEpRangeRe.FindStringSubmatch(text); len(m) >= 3 {
 		season, _ = strconv.Atoi(m[1])
 		episode, _ = strconv.Atoi(m[2])
@@ -424,6 +428,15 @@ func ParseSeasonEpisode(text string) (season int, episode int, epEnd int) {
 		if season == 0 {
 			season = 1
 		}
+		return season, episode, epEnd
+	}
+	return season, episode, epEnd
+}
+
+// ParseSeasonEpisode extracts season and episode numbers (including bracketed ranges like [01-12] or S01E02-E05).
+func ParseSeasonEpisode(text string) (season int, episode int, epEnd int) {
+	season, episode, epEnd = ParseExplicitSeasonEpisode(text)
+	if episode > 0 {
 		return season, episode, epEnd
 	}
 	if m := bracketRangeRe.FindStringSubmatch(text); len(m) == 3 {
@@ -466,8 +479,9 @@ func ParseSizeBytes(text string) int64 {
 func cleanDescription(raw string) string {
 	s := htmlTagStripRe.ReplaceAllString(raw, " ")
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 400 {
-		s = s[:400]
+	runes := []rune(s)
+	if len(runes) > 400 {
+		s = string(runes[:400])
 	}
 	return strings.TrimSpace(s)
 }

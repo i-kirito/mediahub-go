@@ -6,9 +6,11 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -22,6 +24,8 @@ const (
 	defaultSiteUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	maxFeedResponseBytes = 8 << 20 // 8 MiB
 	maxHTMLResponseBytes = 4 << 20 // 4 MiB
+	maxSiteRedirects     = 10
+	maxBencodeDepth      = 64
 )
 
 var (
@@ -29,23 +33,133 @@ var (
 	idQueryRe    = regexp.MustCompile(`[?&]id=([0-9]+)`)
 )
 
-func (s *Service) httpClientForSite(site PTSite, timeout time.Duration) *http.Client {
-	if s != nil && s.httpClient != nil {
-		return s.httpClient
+// validateHTTPURL enforces that outbound PT site URLs strictly use http or https with a non-empty host.
+func validateHTTPURL(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("%w: URL 格式无效", ErrInvalidArgument)
 	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("%w: 仅支持 http 或 https 协议的 URL", ErrInvalidArgument)
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return nil, fmt.Errorf("%w: URL 缺少有效主机名", ErrInvalidArgument)
+	}
+	return u, nil
+}
+
+func isIPHost(host string) bool {
+	_, err := netip.ParseAddr(strings.TrimSpace(host))
+	return err == nil
+}
+
+func matchSiteHostOrSubdomain(targetHost, targetPort, allowedHost, allowedPort string) bool {
+	th := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(targetHost), "."))
+	ah := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(allowedHost), "."))
+	if th == "" || ah == "" {
+		return false
+	}
+	if isIPHost(ah) {
+		if th != ah {
+			return false
+		}
+		if allowedPort != "" {
+			return targetPort == allowedPort
+		}
+		return true
+	}
+	return th == ah || strings.HasSuffix(th, "."+ah)
+}
+
+// urlBelongsToSite reports whether target belongs to site (matching site.Domain / subdomain,
+// or matching site.SiteURL / site.RSSURL host; IP hosts enforce port equality when configured).
+func urlBelongsToSite(target *url.URL, site PTSite) bool {
+	if target == nil {
+		return false
+	}
+	tHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(target.Hostname()), "."))
+	if tHost == "" {
+		return false
+	}
+	tPort := target.Port()
+
+	// Check explicit SiteURL and RSSURL first (preserving port for IP-literal hosts).
+	hasExplicitIPPort := false
+	for _, rawRef := range []string{site.SiteURL, site.RSSURL} {
+		if strings.TrimSpace(rawRef) == "" {
+			continue
+		}
+		u, err := url.Parse(strings.TrimSpace(rawRef))
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		refHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+		refPort := u.Port()
+		if isIPHost(refHost) && refPort != "" {
+			hasExplicitIPPort = true
+		}
+		if matchSiteHostOrSubdomain(tHost, tPort, refHost, refPort) {
+			return true
+		}
+	}
+
+	siteDomain := NormalizeDomain(site.Domain)
+	if siteDomain != "" {
+		// When site.Domain is an IP literal and SiteURL/RSSURL already specifies a port,
+		// do not match arbitrary ports on that IP.
+		if isIPHost(siteDomain) && hasExplicitIPPort {
+			return false
+		}
+		if matchSiteHostOrSubdomain(tHost, tPort, siteDomain, "") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) httpClientForSite(site PTSite, timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if site.ProxyEnabled && s != nil && strings.TrimSpace(s.proxyURL) != "" {
-		if u, err := url.Parse(strings.TrimSpace(s.proxyURL)); err == nil && u.Scheme != "" && u.Host != "" {
-			tr.Proxy = http.ProxyURL(u)
+	var hc http.Client
+	if s != nil && s.httpClient != nil {
+		hc = *s.httpClient
+	} else {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		if site.ProxyEnabled && s != nil && strings.TrimSpace(s.proxyURL) != "" {
+			if u, err := url.Parse(strings.TrimSpace(s.proxyURL)); err == nil && u.Scheme != "" && u.Host != "" {
+				tr.Proxy = http.ProxyURL(u)
+			}
+		}
+		hc = http.Client{
+			Timeout:   timeout,
+			Transport: tr,
 		}
 	}
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: tr,
+	if hc.Timeout <= 0 {
+		hc.Timeout = timeout
 	}
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxSiteRedirects {
+			return errors.New("重定向次数超过安全上限")
+		}
+		if req.URL == nil {
+			return fmt.Errorf("%w: 重定向目标 URL 无效", ErrInvalidArgument)
+		}
+		scheme := strings.ToLower(strings.TrimSpace(req.URL.Scheme))
+		if (scheme != "http" && scheme != "https") || strings.TrimSpace(req.URL.Hostname()) == "" {
+			return fmt.Errorf("%w: 拒绝重定向至非 http/https 地址", ErrInvalidArgument)
+		}
+		if !urlBelongsToSite(req.URL, site) {
+			req.Header.Del("Cookie")
+			req.Header.Del("Authorization")
+			req.Header.Del("x-api-key")
+		}
+		return nil
+	}
+	return &hc
 }
 
 func effectiveUA(site PTSite) string {
@@ -57,6 +171,9 @@ func effectiveUA(site PTSite) string {
 
 func applySiteHeaders(req *http.Request, site PTSite, includeAPIKey bool) {
 	req.Header.Set("User-Agent", effectiveUA(site))
+	if req.URL == nil || !urlBelongsToSite(req.URL, site) {
+		return
+	}
 	if c := strings.TrimSpace(site.Cookie); c != "" {
 		req.Header.Set("Cookie", c)
 	}
@@ -67,6 +184,41 @@ func applySiteHeaders(req *http.Request, site PTSite, includeAPIKey bool) {
 	}
 }
 
+func isLikelyNonHTMLMachinePayload(headers http.Header, body string) bool {
+	ct := ""
+	if headers != nil {
+		ct = strings.ToLower(strings.TrimSpace(headers.Get("Content-Type")))
+	}
+	if strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml") {
+		return false
+	}
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return false
+	}
+	// Strip UTF-8 BOM if present.
+	trimmed = strings.TrimPrefix(trimmed, "\uFEFF")
+	// Valid JSON object or array
+	if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
+		return true
+	}
+	// Valid RSS / Atom / Torznab XML
+	lowerHead := strings.ToLower(trimmed)
+	if strings.HasPrefix(lowerHead, "<?xml") || strings.HasPrefix(lowerHead, "<rss") || strings.HasPrefix(lowerHead, "<feed") {
+		return true
+	}
+	// Valid bencode torrent dictionary (non-HTML content type or starts with bencode key like d8:announce / d4:info)
+	if len(body) >= 4 && body[0] == 'd' {
+		if strings.Contains(ct, "bittorrent") || strings.Contains(ct, "octet-stream") {
+			return true
+		}
+		if _, _, ok := readBencodeString([]byte(body), 1); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // detectAntiBotOrLogin checks HTTP status, headers, and body for Cloudflare / anti-bot challenges or login redirects.
 // Per security & compliance rules, we NEVER attempt to bypass anti-bot protections; we fail clearly in Chinese.
 func detectAntiBotOrLogin(statusCode int, headers http.Header, body string, finalURL string) error {
@@ -75,6 +227,16 @@ func detectAntiBotOrLogin(statusCode int, headers http.Header, body string, fina
 			return fmt.Errorf("%w（检测到 cf-mitigated: challenge，暂不支持自动绕过）", ErrAntiBotBlocked)
 		}
 	}
+	lowerURL := strings.ToLower(finalURL)
+	if strings.Contains(lowerURL, "/login.php") || strings.Contains(lowerURL, "/takelogin.php") {
+		return fmt.Errorf("%w（被重定向至登录页）", ErrSiteAuthRequired)
+	}
+	// Avoid false positives on valid HTTP 2xx JSON/XML/bencode payloads whose torrent titles/descriptions
+	// happen to contain phrases like "not logged in", "请先登录", or "just a moment...".
+	if statusCode >= 200 && statusCode < 300 && isLikelyNonHTMLMachinePayload(headers, body) {
+		return nil
+	}
+
 	lower := strings.ToLower(body)
 	if strings.Contains(lower, "cf-chl-") ||
 		strings.Contains(lower, "just a moment...") ||
@@ -86,10 +248,6 @@ func detectAntiBotOrLogin(statusCode int, headers http.Header, body string, fina
 		return fmt.Errorf("%w（检测到 Cloudflare / 验证码拦截，暂不支持自动绕过，请检查代理或稍后重试）", ErrAntiBotBlocked)
 	}
 
-	lowerURL := strings.ToLower(finalURL)
-	if strings.Contains(lowerURL, "/login.php") || strings.Contains(lowerURL, "/takelogin.php") {
-		return fmt.Errorf("%w（被重定向至登录页）", ErrSiteAuthRequired)
-	}
 	if strings.Contains(lower, "takelogin.php") ||
 		(strings.Contains(lower, "login.php") && strings.Contains(lower, "password")) ||
 		strings.Contains(lower, "请先登录") ||
@@ -111,6 +269,9 @@ func (s *Service) FetchSiteRSS(ctx context.Context, site PTSite) ([]TorrentCandi
 	rssURL := strings.TrimSpace(site.RSSURL)
 	if rssURL == "" {
 		return nil, fmt.Errorf("%w: 站点 %s 未配置 RSS 地址", ErrInvalidArgument, site.Name)
+	}
+	if _, err := validateHTTPURL(rssURL); err != nil {
+		return nil, err
 	}
 	hc := s.httpClientForSite(site, 20*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rssURL, nil)
@@ -186,6 +347,9 @@ func (s *Service) searchMTeamV2(ctx context.Context, site PTSite, keyword, media
 	if base == "" {
 		return nil, fmt.Errorf("%w: 站点 %s 未配置 site_url", ErrInvalidArgument, site.Name)
 	}
+	if _, err := validateHTTPURL(base); err != nil {
+		return nil, err
+	}
 	apiKey := strings.TrimSpace(site.APIKey)
 	if apiKey == "" {
 		return nil, fmt.Errorf("%w: M-Team v2 站点 %s 未配置 API Key (x-api-key)", ErrSiteAuthRequired, site.Name)
@@ -213,8 +377,7 @@ func (s *Service) searchMTeamV2(ctx context.Context, site PTSite, keyword, media
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", effectiveUA(site))
-	req.Header.Set("x-api-key", apiKey)
+	applySiteHeaders(req, site, true)
 
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -341,6 +504,9 @@ func (s *Service) GenMTeamDlToken(ctx context.Context, site PTSite, torrentID st
 	if base == "" || tid == "" {
 		return "", fmt.Errorf("%w: 缺少站点地址或 torrent_id", ErrInvalidArgument)
 	}
+	if _, err := validateHTTPURL(base); err != nil {
+		return "", err
+	}
 	if apiKey == "" {
 		return "", fmt.Errorf("%w: M-Team v2 站点缺少 API Key", ErrSiteAuthRequired)
 	}
@@ -355,8 +521,7 @@ func (s *Service) GenMTeamDlToken(ctx context.Context, site PTSite, torrentID st
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", effectiveUA(site))
-	req.Header.Set("x-api-key", apiKey)
+	applySiteHeaders(req, site, true)
 
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -399,6 +564,9 @@ func (s *Service) searchNexusPHP(ctx context.Context, site PTSite, keyword strin
 	base := strings.TrimRight(strings.TrimSpace(site.SiteURL), "/")
 	if base == "" {
 		return nil, fmt.Errorf("%w: 站点 %s 未配置 site_url", ErrInvalidArgument, site.Name)
+	}
+	if _, err := validateHTTPURL(base); err != nil {
+		return nil, err
 	}
 	searchURL := base + "/torrents.php?search=" + url.QueryEscape(strings.TrimSpace(keyword))
 	hc := s.httpClientForSite(site, 20*time.Second)
@@ -599,9 +767,9 @@ func (s *Service) searchTorznab(ctx context.Context, site PTSite, keyword string
 	if base == "" {
 		return nil, fmt.Errorf("%w: Torznab 站点 %s 未配置 site_url", ErrInvalidArgument, site.Name)
 	}
-	u, err := url.Parse(base)
+	u, err := validateHTTPURL(base)
 	if err != nil {
-		return nil, fmt.Errorf("%w: 无效的 Torznab 地址", ErrInvalidArgument)
+		return nil, err
 	}
 	q := u.Query()
 	q.Set("t", "search")
@@ -643,6 +811,9 @@ func (s *Service) FetchTorrentFile(ctx context.Context, site PTSite, downloadURL
 	target := strings.TrimSpace(downloadURL)
 	if target == "" {
 		return nil, "", fmt.Errorf("%w: 缺少种子下载链接", ErrInvalidArgument)
+	}
+	if _, err := validateHTTPURL(target); err != nil {
+		return nil, "", err
 	}
 	hc := s.httpClientForSite(site, 30*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -724,24 +895,28 @@ func ExtractTorrentInfoHash(bencode []byte) string {
 }
 
 func readBencodeString(b []byte, pos int) (string, int, bool) {
+	if pos < 0 || pos >= len(b) {
+		return "", 0, false
+	}
 	colon := bytes.IndexByte(b[pos:], ':')
 	if colon <= 0 {
 		return "", 0, false
 	}
 	n, err := strconv.Atoi(string(b[pos : pos+colon]))
-	if err != nil || n < 0 {
-		return "", 0, false
-	}
 	start := pos + colon + 1
-	end := start + n
-	if end > len(b) {
+	if err != nil || n < 0 || n > len(b)-start {
 		return "", 0, false
 	}
+	end := start + n
 	return string(b[start:end]), end, true
 }
 
 func skipBencodeValue(b []byte, pos int) (int, bool) {
-	if pos >= len(b) {
+	return skipBencodeValueDepth(b, pos, 0)
+}
+
+func skipBencodeValueDepth(b []byte, pos, depth int) (int, bool) {
+	if depth > maxBencodeDepth || pos < 0 || pos >= len(b) {
 		return 0, false
 	}
 	switch b[pos] {
@@ -755,7 +930,7 @@ func skipBencodeValue(b []byte, pos int) (int, bool) {
 		p := pos + 1
 		for p < len(b) && b[p] != 'e' {
 			var ok bool
-			p, ok = skipBencodeValue(b, p)
+			p, ok = skipBencodeValueDepth(b, p, depth+1)
 			if !ok {
 				return 0, false
 			}
@@ -772,7 +947,7 @@ func skipBencodeValue(b []byte, pos int) (int, bool) {
 			if !ok {
 				return 0, false
 			}
-			p, ok = skipBencodeValue(b, p)
+			p, ok = skipBencodeValueDepth(b, p, depth+1)
 			if !ok {
 				return 0, false
 			}

@@ -143,6 +143,17 @@ func (c *HTTPClient) HasToken() bool {
 // CloneWithOverrides creates a derived HTTPClient inheriting baseURL and/or token from c
 // whenever the corresponding override argument is empty.
 func (c *HTTPClient) CloneWithOverrides(baseURL, token string, httpClient *http.Client) (*HTTPClient, error) {
+	return c.cloneInternal(baseURL, token, httpClient, false)
+}
+
+// CloneNoRedirect creates a derived HTTPClient that disables HTTP 3xx redirect following
+// (preventing X-API-KEY / Authorization leakage across redirects) while inheriting
+// baseURL, token, and transport settings when overrides are empty.
+func (c *HTTPClient) CloneNoRedirect(baseURL, token string, httpClient *http.Client) (*HTTPClient, error) {
+	return c.cloneInternal(baseURL, token, httpClient, true)
+}
+
+func (c *HTTPClient) cloneInternal(baseURL, token string, httpClient *http.Client, noRedirect bool) (*HTTPClient, error) {
 	effBase := strings.TrimSpace(baseURL)
 	effToken := strings.TrimSpace(token)
 	var proxyURL string
@@ -160,8 +171,20 @@ func (c *HTTPClient) CloneWithOverrides(baseURL, token string, httpClient *http.
 		logger = c.logger
 		healthPath = c.healthPath
 		nowFn = c.nowFn
+		if httpClient == nil && c.httpClient != nil {
+			cloned := *c.httpClient
+			httpClient = &cloned
+		}
+	}
+	if noRedirect {
 		if httpClient == nil {
-			httpClient = c.httpClient
+			httpClient = &http.Client{Timeout: DefaultTimeout}
+		} else {
+			cloned := *httpClient
+			httpClient = &cloned
+		}
+		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
 		}
 	}
 	return NewClientWithOptions(Options{
