@@ -39,6 +39,11 @@
         ptSearchCandidates: [],
         ptHistory: [],
         ptMPMode: 'json',
+        rhLoaded: false,
+        rhProviders: [],
+        rhCandidates: [],
+        rhSnapshots: [],
+        rhActiveSnapshot: null,
     };
 
     function escapeHTML(val) {
@@ -113,7 +118,7 @@
 
     function switchTab(tab) {
         state.activeTab = tab;
-        const panels = ['contents', 'templates', 'popular', 'mp-import', 'pt'];
+        const panels = ['contents', 'templates', 'popular', 'mp-import', 'pt', 'providers'];
         panels.forEach(name => {
             const p = byId('sc-panel-' + name);
             if (p) p.classList.toggle('hidden', name !== tab);
@@ -132,6 +137,14 @@
             populatePTSearchSubscriptions();
             if (!state.ptLoaded) {
                 loadPTTab();
+            } else {
+                loadPTSubscriptionOptions();
+            }
+        }
+        if (tab === 'providers') {
+            populateRHSearchSubscriptions();
+            if (!state.rhLoaded) {
+                loadProvidersTab();
             } else {
                 loadPTSubscriptionOptions();
             }
@@ -1031,6 +1044,38 @@
                 return;
             }
 
+            const rhProvAct = ev.target.closest ? ev.target.closest('[data-sc-rh-action]') : null;
+            if (rhProvAct) {
+                const action = rhProvAct.getAttribute('data-sc-rh-action');
+                const key = rhProvAct.getAttribute('data-sc-rh-key') || '';
+                const prov = state.rhProviders.find(p => p.provider_key === key);
+                if (action === 'config' && prov) openRHProviderModal(prov);
+                if (action === 'toggle' && prov) toggleRHProviderEnabled(prov);
+                if (action === 'ping' && prov) pingRHProvider(prov);
+                if (action === 'checkin' && prov) checkinRHProvider(prov);
+                return;
+            }
+
+            const rhUnlockBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-unlock-idx]') : null;
+            if (rhUnlockBtn) {
+                unlockRHCandidate(Number(rhUnlockBtn.getAttribute('data-sc-rh-unlock-idx')));
+                return;
+            }
+
+            const rhTransferBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-transfer-idx]') : null;
+            if (rhTransferBtn) {
+                const idx = Number(rhTransferBtn.getAttribute('data-sc-rh-transfer-idx'));
+                const dry = rhTransferBtn.getAttribute('data-sc-rh-transfer-dry') === 'true';
+                transferRHCandidate(idx, dry);
+                return;
+            }
+
+            const rhSnapBtn = ev.target.closest ? ev.target.closest('[data-sc-rh-snapshot-id]') : null;
+            if (rhSnapBtn) {
+                viewRHSnapshotDetail(Number(rhSnapBtn.getAttribute('data-sc-rh-snapshot-id')));
+                return;
+            }
+
             const tmdbPick = ev.target.closest ? ev.target.closest('[data-sc-tmdb-pick]') : null;
             if (tmdbPick) {
                 const box = byId('sc-tmdb-search-results');
@@ -1113,6 +1158,15 @@
                 }
                 return;
             }
+            if (t.id === 'sc-rh-search-sub') {
+                const subId = Number(t.value || 0);
+                const pool = state.ptAllSubscriptions.length ? state.ptAllSubscriptions : state.contents;
+                const sub = pool.find(c => c.id === subId);
+                if (sub && byId('sc-rh-search-keyword') && !byId('sc-rh-search-keyword').value.trim()) {
+                    byId('sc-rh-search-keyword').value = sub.title || '';
+                }
+                return;
+            }
         });
 
         const onClick = (id, fn) => { const el = byId(id); if (el) el.addEventListener('click', fn); };
@@ -1159,6 +1213,11 @@
         onClick('sc-btn-pt-sync-snapshot', syncPTSnapshot);
         onClick('sc-btn-pt-search', runPTSearch);
         onClick('sc-btn-pt-refresh-history', loadPTHistory);
+        onClick('sc-btn-rh-refresh', loadRHProviders);
+        onClick('sc-btn-rh-save-provider', saveRHProviderFromModal);
+        onClick('sc-btn-rh-search', runRHSearch);
+        onClick('sc-btn-rh-check115', check115ForCurrentResults);
+        onClick('sc-btn-rh-refresh-snapshots', loadRHSnapshots);
 
         const contentForm = byId('sc-content-form');
         if (contentForm) {
@@ -1235,8 +1294,10 @@
                 state.ptAllSubscriptions = collected;
             }
             populatePTSearchSubscriptions();
+            populateRHSearchSubscriptions();
         } catch (_) {
             populatePTSearchSubscriptions();
+            populateRHSearchSubscriptions();
         }
     }
 
@@ -1781,6 +1842,494 @@
         }).join('');
     }
 
+    // ==================== Tab 6: Resource Providers (SubX Phase 1B) ====================
+
+    function populateRHSearchSubscriptions() {
+        const sel = byId('sc-rh-search-sub');
+        if (!sel) return;
+        const prev = sel.value;
+        const list = state.ptAllSubscriptions.length ? state.ptAllSubscriptions : state.contents;
+        let html = '<option value="">不绑定订阅（按默认 Phase 1A 规则门控）</option>';
+        list.forEach(sub => {
+            const seasonTag = sub.media_type === 'tv' && sub.season > 0 ? (' S' + String(sub.season).padStart(2, '0')) : '';
+            const tmdbTag = sub.tmdb_id > 0 ? (' · TMDB:' + sub.tmdb_id) : '';
+            html += '<option value="' + escapeHTML(sub.id) + '">' + escapeHTML(sub.title + seasonTag + (sub.year ? ' (' + sub.year + ')' : '') + tmdbTag) + '</option>';
+        });
+        sel.innerHTML = html;
+        if (prev) sel.value = prev;
+    }
+
+    async function loadProvidersTab() {
+        state.rhLoaded = true;
+        await Promise.all([
+            loadRHProviders(),
+            loadPTSubscriptionOptions(),
+            loadRHSnapshots(),
+        ]);
+    }
+
+    async function loadRHProviders() {
+        try {
+            const res = await apiFetch('/providers');
+            state.rhProviders = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
+            renderRHProviders();
+            renderRHProviderChips();
+        } catch (err) {
+            notify('error', '加载资源站列表失败', err.message);
+        }
+    }
+
+    function renderRHStatusBadge(status) {
+        switch (status) {
+            case 'ok':
+            case 'already_checked':
+                return '<span class="sc-chip sc-chip-success">' + escapeHTML(status === 'already_checked' ? '已签到' : '正常') + '</span>';
+            case 'blocked':
+                return '<span class="sc-chip sc-chip-danger">CF/验证拦截</span>';
+            case 'auth_required':
+                return '<span class="sc-chip sc-chip-warning">需凭据/Cookie</span>';
+            case 'region_blocked':
+                return '<span class="sc-chip sc-chip-warning">地区受限</span>';
+            case 'uncertain':
+                return '<span class="sc-chip sc-chip-warning">结果未知</span>';
+            case 'error':
+                return '<span class="sc-chip sc-chip-danger">异常</span>';
+            default:
+                return '<span class="sc-chip sc-chip-neutral">未检测</span>';
+        }
+    }
+
+    function renderRHProviders() {
+        const grid = byId('sc-rh-providers-grid');
+        if (!grid) return;
+        if (!state.rhProviders.length) {
+            grid.innerHTML = '<div class="col-span-full py-8 text-center sc-muted">暂无资源站配置</div>';
+            return;
+        }
+        grid.innerHTML = state.rhProviders.map(p => {
+            const caps = p.capabilities || {};
+            const creds = [];
+            if (p.has_cookie) creds.push('Cookie ' + escapeHTML(p.cookie_masked || '****'));
+            if (p.has_password) creds.push('密码已配');
+            if (p.has_api_id || p.has_api_key) creds.push('Dev API 已配');
+            if (p.has_app_token) creds.push('Token 已配');
+            const credHTML = creds.length
+                ? creds.map(c => '<span class="sc-chip sc-chip-neutral">' + c + '</span>').join(' ')
+                : '<span class="text-[11px] sc-muted">未配置私有凭据</span>';
+            const checkinBtn = caps.checkin
+                ? '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-rh-action="checkin" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-calendar-check"></i><span>签到</span></button>'
+                : '';
+            return '<div class="sc-rh-provider-card ' + (p.enabled ? 'is-enabled' : '') + '">'
+                + '<div class="space-y-2">'
+                + '<div class="flex items-start justify-between gap-2">'
+                + '<div class="min-w-0">'
+                + '<div class="font-black text-[14px] truncate">' + escapeHTML(p.display_name || p.provider_key) + '</div>'
+                + '<div class="text-[11px] font-mono sc-muted truncate">' + escapeHTML(p.base_url || '-') + '</div>'
+                + '</div>'
+                + '<button type="button" class="sc-btn ' + (p.enabled ? 'sc-btn-primary' : 'sc-btn-outlined') + ' sc-btn-sm shrink-0" data-sc-rh-action="toggle" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">'
+                + (p.enabled ? '已启用' : '已停用') + '</button>'
+                + '</div>'
+                + '<div class="flex flex-wrap items-center gap-1.5">'
+                + renderRHStatusBadge(p.last_status)
+                + (p.max_credit > 0 ? '<span class="sc-chip sc-chip-primary">上限 ' + escapeHTML(p.max_credit) + ' 积分</span>' : '')
+                + (caps.requires_tmdb ? '<span class="sc-chip sc-chip-neutral">TMDB索引</span>' : '')
+                + '</div>'
+                + '<div class="flex flex-wrap gap-1">' + credHTML + '</div>'
+                + (p.last_error ? '<div class="text-[11px] text-red-500 line-clamp-2" title="' + escapeHTML(p.last_error) + '">' + escapeHTML(p.last_error) + '</div>' : '')
+                + '</div>'
+                + '<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-200/50 dark:border-white/10">'
+                + '<button type="button" class="sc-btn sc-btn-tonal sc-btn-sm" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+                + '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试连通</span></button>'
+                + checkinBtn
+                + '</div>'
+                + '</div>';
+        }).join('');
+    }
+
+    function renderRHProviderChips() {
+        const box = byId('sc-rh-search-provider-chips');
+        if (!box) return;
+        if (!state.rhProviders.length) {
+            box.innerHTML = '';
+            return;
+        }
+        box.innerHTML = state.rhProviders.map(p => (
+            '<label class="sc-site-chip-check">'
+            + '<input type="checkbox" data-sc-rh-search-provider="' + escapeHTML(p.provider_key) + '" ' + (p.enabled ? 'checked' : '') + '> '
+            + '<span>' + escapeHTML(p.display_name || p.provider_key) + '</span>'
+            + '</label>'
+        )).join('');
+    }
+
+    function openRHProviderModal(prov) {
+        if (!prov) return;
+        const setVal = (id, v) => { const el = byId(id); if (el) el.value = v == null ? '' : String(v); };
+        const setChk = (id, v) => { const el = byId(id); if (el) el.checked = Boolean(v); };
+        const setText = (id, v) => { const el = byId(id); if (el) el.textContent = v || ''; };
+
+        setText('sc-rh-modal-title', '配置资源站 · ' + (prov.display_name || prov.provider_key));
+        setVal('sc-rh-f-key', prov.provider_key);
+        setVal('sc-rh-f-base-url', prov.base_url || '');
+        setVal('sc-rh-f-mirrors', Array.isArray(prov.mirror_urls) ? prov.mirror_urls.join('\n') : '');
+        setVal('sc-rh-f-proxy-url', prov.proxy_url || '');
+        setVal('sc-rh-f-username', prov.username || '');
+        setVal('sc-rh-f-priority', prov.priority != null ? prov.priority : 100);
+        setVal('sc-rh-f-max-credit', prov.max_credit != null ? prov.max_credit : 0);
+        setChk('sc-rh-f-enabled', prov.enabled);
+
+        // NEVER backfill plaintext credentials; reset inputs and clear checkboxes
+        ['sc-rh-f-cookie', 'sc-rh-f-password', 'sc-rh-f-api-id', 'sc-rh-f-api-key', 'sc-rh-f-app-token'].forEach(id => setVal(id, ''));
+        ['sc-rh-f-clear-cookie', 'sc-rh-f-clear-password', 'sc-rh-f-clear-api-id', 'sc-rh-f-clear-api-key', 'sc-rh-f-clear-app-token'].forEach(id => setChk(id, false));
+
+        setText('sc-rh-f-cookie-hint', prov.has_cookie ? ('当前已配置（脱敏）：' + (prov.cookie_masked || '****')) : '当前未配置');
+        setText('sc-rh-f-password-hint', prov.has_password ? ('当前已配置（脱敏）：' + (prov.password_masked || '****')) : '当前未配置');
+        setText('sc-rh-f-api-id-hint', prov.has_api_id ? ('当前已配置（脱敏）：' + (prov.api_id_masked || '****')) : '当前未配置');
+        setText('sc-rh-f-api-key-hint', prov.has_api_key ? ('当前已配置（脱敏）：' + (prov.api_key_masked || '****')) : '当前未配置');
+        setText('sc-rh-f-app-token-hint', prov.has_app_token ? ('当前已配置（脱敏）：' + (prov.app_token_masked || '****')) : '当前未配置');
+        openModal('sc-rh-provider-modal');
+    }
+
+    async function saveRHProviderFromModal() {
+        const key = (byId('sc-rh-f-key') && byId('sc-rh-f-key').value.trim()) || '';
+        if (!key) return;
+        const payload = {
+            enabled: Boolean(byId('sc-rh-f-enabled') && byId('sc-rh-f-enabled').checked),
+            base_url: (byId('sc-rh-f-base-url') && byId('sc-rh-f-base-url').value.trim()) || '',
+            mirror_urls: splitCSV(byId('sc-rh-f-mirrors') ? byId('sc-rh-f-mirrors').value : ''),
+            proxy_url: (byId('sc-rh-f-proxy-url') && byId('sc-rh-f-proxy-url').value.trim()) || '',
+            username: (byId('sc-rh-f-username') && byId('sc-rh-f-username').value.trim()) || '',
+            priority: Number((byId('sc-rh-f-priority') && byId('sc-rh-f-priority').value) || 100),
+            max_credit: Number((byId('sc-rh-f-max-credit') && byId('sc-rh-f-max-credit').value) || 0),
+            cookie: (byId('sc-rh-f-cookie') && byId('sc-rh-f-cookie').value.trim()) || '',
+            clear_cookie: Boolean(byId('sc-rh-f-clear-cookie') && byId('sc-rh-f-clear-cookie').checked),
+            password: (byId('sc-rh-f-password') && byId('sc-rh-f-password').value.trim()) || '',
+            clear_password: Boolean(byId('sc-rh-f-clear-password') && byId('sc-rh-f-clear-password').checked),
+            api_id: (byId('sc-rh-f-api-id') && byId('sc-rh-f-api-id').value.trim()) || '',
+            clear_api_id: Boolean(byId('sc-rh-f-clear-api-id') && byId('sc-rh-f-clear-api-id').checked),
+            api_key: (byId('sc-rh-f-api-key') && byId('sc-rh-f-api-key').value.trim()) || '',
+            clear_api_key: Boolean(byId('sc-rh-f-clear-api-key') && byId('sc-rh-f-clear-api-key').checked),
+            app_token: (byId('sc-rh-f-app-token') && byId('sc-rh-f-app-token').value.trim()) || '',
+            clear_app_token: Boolean(byId('sc-rh-f-clear-app-token') && byId('sc-rh-f-clear-app-token').checked),
+        };
+        try {
+            await apiFetch('/providers/' + encodeURIComponent(key), { method: 'PUT', body: payload });
+            notify('success', '资源站配置已保存', key);
+            closeModal('sc-rh-provider-modal');
+            loadRHProviders();
+        } catch (err) {
+            notify('error', '保存资源站配置失败', err.message);
+        }
+    }
+
+    async function toggleRHProviderEnabled(prov) {
+        try {
+            await apiFetch('/providers/' + encodeURIComponent(prov.provider_key), {
+                method: 'PUT',
+                body: { enabled: !prov.enabled },
+            });
+            notify('success', prov.enabled ? '已停用资源站' : '已启用资源站', prov.display_name || prov.provider_key);
+            loadRHProviders();
+        } catch (err) {
+            notify('error', '切换资源站状态失败', err.message);
+        }
+    }
+
+    async function pingRHProvider(prov) {
+        try {
+            const res = await apiFetch('/providers/' + encodeURIComponent(prov.provider_key) + '/ping', { method: 'POST' });
+            const d = res.data || {};
+            notify(d.ok ? 'success' : 'warning', (prov.display_name || prov.provider_key) + ' 连通测试', d.message || (d.ok ? '连通正常' : '连通失败'));
+            loadRHProviders();
+        } catch (err) {
+            notify('error', '测试连通失败', err.message);
+            loadRHProviders();
+        }
+    }
+
+    async function checkinRHProvider(prov) {
+        try {
+            const res = await apiFetch('/providers/' + encodeURIComponent(prov.provider_key) + '/checkin', { method: 'POST' });
+            const d = res.data || {};
+            notify(d.ok ? 'success' : 'warning', (prov.display_name || prov.provider_key) + ' 签到结果', d.message || d.status);
+            loadRHProviders();
+        } catch (err) {
+            notify('error', '签到失败', err.message);
+            loadRHProviders();
+        }
+    }
+
+    async function runRHSearch() {
+        const subID = Number((byId('sc-rh-search-sub') && byId('sc-rh-search-sub').value) || 0);
+        const keyword = (byId('sc-rh-search-keyword') && byId('sc-rh-search-keyword').value.trim()) || '';
+        const verify115 = Boolean(byId('sc-rh-search-verify115') && byId('sc-rh-search-verify115').checked);
+        const expandLinks = Boolean(byId('sc-rh-search-expand') && byId('sc-rh-search-expand').checked);
+
+        let providers = [];
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            const cbs = Array.from(global.document.querySelectorAll('[data-sc-rh-search-provider]'));
+            cbs.forEach(cb => {
+                if (cb.checked) providers.push(cb.getAttribute('data-sc-rh-search-provider'));
+            });
+        }
+        const listBox = byId('sc-rh-results-list');
+        if (listBox) listBox.innerHTML = '<div class="py-8 text-center sc-muted">正在并发检索资源站并套用 Phase 1A 规则门控...</div>';
+
+        try {
+            const res = await apiFetch('/providers/search', {
+                method: 'POST',
+                body: {
+                    keyword,
+                    subscription_id: subID || undefined,
+                    providers: providers.length ? providers : undefined,
+                    verify_115: verify115,
+                    expand_external_links: expandLinks,
+                    save_snapshot: true,
+                },
+            });
+            const d = res.data || {};
+            state.rhCandidates = Array.isArray(d.candidates) ? d.candidates : [];
+            renderRHSearchResults(d);
+            loadRHSnapshots();
+        } catch (err) {
+            if (listBox) listBox.innerHTML = '<div class="py-6 text-center text-red-500 font-bold">' + escapeHTML(err.message) + '</div>';
+            notify('error', '资源站检索失败', err.message);
+        }
+    }
+
+    function render115StatusBadge(status, msg) {
+        if (!status) return '';
+        const title = msg ? (' title="' + escapeHTML(msg) + '"') : '';
+        switch (status) {
+            case 'valid':
+                return '<span class="sc-chip sc-chip-success"' + title + '>115 有效</span>';
+            case 'invalid':
+                return '<span class="sc-chip sc-chip-danger"' + title + '>115 失效</span>';
+            case 'unknown':
+                return '<span class="sc-chip sc-chip-warning"' + title + '>115 未知</span>';
+            case 'unsupported':
+                return '<span class="sc-chip sc-chip-neutral"' + title + '>非115分享</span>';
+            default:
+                return '<span class="sc-chip sc-chip-neutral"' + title + '>' + escapeHTML(status) + '</span>';
+        }
+    }
+
+    function renderRHSearchResults(data) {
+        const stBox = byId('sc-rh-search-status');
+        if (stBox && data && Array.isArray(data.provider_statuses)) {
+            stBox.classList.toggle('hidden', data.provider_statuses.length === 0);
+            stBox.innerHTML = data.provider_statuses.map(st => {
+                const cls = st.status === 'ok' ? 'sc-chip-success' : (st.status === 'blocked' ? 'sc-chip-danger' : 'sc-chip-warning');
+                const label = st.status === 'ok' ? (st.count + ' 条') : (st.message || st.status);
+                return '<span class="sc-chip ' + cls + '" title="' + escapeHTML(st.message || '') + '">' + escapeHTML(st.provider + ': ' + label) + '</span>';
+            }).join('');
+        }
+        const box = byId('sc-rh-results-list');
+        if (!box) return;
+        if (!state.rhCandidates.length) {
+            box.innerHTML = '<div class="py-8 text-center sc-muted text-[13px]">未检索到匹配候选资源</div>';
+            return;
+        }
+        box.innerHTML = state.rhCandidates.map((c, idx) => {
+            const ruleBadge = c.rule_matched
+                ? '<span class="sc-chip sc-chip-success">规则通过</span>'
+                : '<span class="sc-chip sc-chip-danger" title="' + escapeHTML(c.rule_reject || '') + '">规则拦截: ' + escapeHTML(c.rule_reject || '未命中') + '</span>';
+            const linkBadge = c.locked
+                ? '<span class="sc-chip sc-chip-warning">需解锁 (' + escapeHTML(c.credit_cost || 0) + ' 积分)</span>'
+                : '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.link_type || 'other') + '</span>';
+            const tagsHTML = (c.score_tags || []).slice(0, 5).map(t => '<span class="sc-chip sc-chip-neutral">' + escapeHTML(t) + '</span>').join(' ');
+            const actionBtn = c.locked
+                ? '<button type="button" class="sc-btn sc-btn-tonal sc-btn-sm" data-sc-rh-unlock-idx="' + idx + '"><i class="fa-solid fa-unlock-keyhole"></i><span>解锁 (' + escapeHTML(c.credit_cost || 0) + ' 积分)</span></button>'
+                : (c.transferable
+                    ? '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-rh-transfer-idx="' + idx + '" data-sc-rh-transfer-dry="true">演练</button>'
+                      + '<button type="button" class="sc-btn sc-btn-primary sc-btn-sm" data-sc-rh-transfer-idx="' + idx + '" data-sc-rh-transfer-dry="false"><i class="fa-solid fa-cloud-arrow-up"></i><span>115 转存</span></button>'
+                    : '<button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" disabled title="非 115/magnet/ed2k 链接不支持直接转存">不可转存</button>');
+            const metaLine = [
+                c.subgroup ? ('字幕组: ' + c.subgroup) : '',
+                c.size_text || (c.size_gb > 0 ? (c.size_gb.toFixed(2) + ' GB') : ''),
+                c.published_at || '',
+            ].filter(Boolean).join(' · ');
+            return '<div class="sc-rh-result-card">'
+                + '<div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">'
+                + '<div class="min-w-0 space-y-1.5">'
+                + '<div class="flex flex-wrap items-center gap-1.5">'
+                + '<span class="sc-chip sc-chip-primary">评分 ' + escapeHTML(c.score || 0) + '</span>'
+                + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.provider) + '</span>'
+                + linkBadge
+                + ruleBadge
+                + render115StatusBadge(c.check_115_status, c.check_115_message)
+                + '</div>'
+                + '<div class="font-bold text-[14px] break-all">' + escapeHTML(c.title) + '</div>'
+                + (metaLine ? '<div class="text-[11px] sc-muted">' + escapeHTML(metaLine) + '</div>' : '')
+                + (tagsHTML ? '<div class="flex flex-wrap gap-1">' + tagsHTML + '</div>' : '')
+                + '</div>'
+                + '<div class="flex flex-wrap items-center gap-1.5 shrink-0">' + actionBtn + '</div>'
+                + '</div>'
+                + '</div>';
+        }).join('');
+    }
+
+    async function check115ForCurrentResults() {
+        const urls = [];
+        const seen = new Set();
+        state.rhCandidates.forEach(c => {
+            const u = c.share_url || c.url || '';
+            if (u && !seen.has(u)) {
+                seen.add(u);
+                urls.push(u);
+            }
+        });
+        if (!urls.length) {
+            notify('warning', '无可验活链接', '请先执行多站搜索');
+            return;
+        }
+        try {
+            const res = await apiFetch('/providers/check-115', { method: 'POST', body: { urls } });
+            const list = (res.data && Array.isArray(res.data.results)) ? res.data.results : (Array.isArray(res.results) ? res.results : []);
+            const map = {};
+            list.forEach(item => { map[item.url] = item; });
+            state.rhCandidates.forEach(c => {
+                const u = c.share_url || c.url || '';
+                if (u && map[u]) {
+                    c.check_115_status = map[u].status;
+                    c.check_115_message = map[u].message || '';
+                }
+            });
+            renderRHSearchResults(null);
+            const validCount = list.filter(i => i.status === 'valid').length;
+            notify('success', '批量 115 验活完成', '有效 ' + validCount + ' / ' + list.length);
+        } catch (err) {
+            notify('error', '批量验活失败', err.message);
+        }
+    }
+
+    async function unlockRHCandidate(idx) {
+        const c = state.rhCandidates[idx];
+        if (!c || !c.locked) return;
+        const meta = c.unlock_meta || {};
+        try {
+            const res = await apiFetch('/providers/' + encodeURIComponent(c.provider) + '/unlock', {
+                method: 'POST',
+                body: {
+                    link_id: meta.link_id || '',
+                    detail_url: meta.detail_url || c.detail_url || '',
+                    post_id: meta.post_id || '',
+                    resource_index: Number(meta.resource_index || 0),
+                    url_index: Number(meta.url_index || 0),
+                    role_index: Number(meta.role_index || 0),
+                    expected_cost: Number(c.credit_cost || meta.cost || meta.points || 0),
+                    meta,
+                },
+            });
+            const d = res.data || {};
+            if (d.ok && (d.share_url || d.url)) {
+                c.locked = false;
+                c.url = d.share_url || d.url;
+                c.share_url = d.share_url || d.url;
+                c.passcode = d.passcode || '';
+                c.link_type = c.url.indexOf('magnet:') === 0 ? 'magnet' : (c.url.indexOf('ed2k:') === 0 ? 'ed2k' : '115');
+                c.transferable = true;
+                renderRHSearchResults(null);
+                notify('success', '资源解锁成功', d.message || '现在可直接触发 115 转存');
+            } else {
+                notify('warning', '解锁未完成', d.message || d.status || '');
+            }
+        } catch (err) {
+            notify('error', '资源解锁失败', err.message);
+        }
+    }
+
+    async function transferRHCandidate(idx, dryRun) {
+        const c = state.rhCandidates[idx];
+        if (!c) return;
+        const subID = Number((byId('sc-rh-search-sub') && byId('sc-rh-search-sub').value) || 0);
+        try {
+            const res = await apiFetch('/providers/transfer', {
+                method: 'POST',
+                body: {
+                    subscription_id: subID || undefined,
+                    title: c.title,
+                    dry_run: Boolean(dryRun),
+                    candidate: c,
+                },
+            });
+            const d = res.data || {};
+            notify('success', dryRun ? '转存演练完成' : '已提交 115 转存', d.message || d.target_path || '');
+        } catch (err) {
+            notify('error', '115 转存失败', err.message);
+        }
+    }
+
+    async function loadRHSnapshots() {
+        try {
+            const res = await apiFetch('/providers/snapshots?limit=20');
+            state.rhSnapshots = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
+            renderRHSnapshots();
+        } catch (_) {}
+    }
+
+    function renderRHSnapshots() {
+        const tbody = byId('sc-rh-snapshots-tbody');
+        if (!tbody) return;
+        if (!state.rhSnapshots.length) {
+            tbody.innerHTML = '<tr><td colspan="3" class="text-center py-6 sc-muted">暂无择优决策快照</td></tr>';
+            return;
+        }
+        tbody.innerHTML = state.rhSnapshots.map(sn => (
+            '<tr>'
+            + '<td><div class="font-bold text-[12px]">#' + escapeHTML(sn.id) + (sn.subscription_id > 0 ? (' · 订阅 #' + escapeHTML(sn.subscription_id)) : '') + '</div>'
+            + '<div class="text-[11px] font-mono sc-muted">' + escapeHTML((sn.created_at || '').slice(0, 19).replace('T', ' ')) + '</div></td>'
+            + '<td><span class="sc-chip ' + (sn.status === 'ok' ? 'sc-chip-success' : 'sc-chip-neutral') + '">' + escapeHTML(sn.status || 'ok') + '</span>'
+            + '<div class="text-[11px] sc-muted mt-1">' + escapeHTML(sn.message || '') + '</div></td>'
+            + '<td class="text-right"><button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-rh-snapshot-id="' + escapeHTML(sn.id) + '">明细</button></td>'
+            + '</tr>'
+        )).join('');
+        if (!state.rhActiveSnapshot && state.rhSnapshots.length > 0) {
+            renderRHSnapshotDetail(state.rhSnapshots[0]);
+        }
+    }
+
+    async function viewRHSnapshotDetail(id) {
+        const local = state.rhSnapshots.find(s => s.id === id);
+        if (local && Array.isArray(local.decisions)) {
+            renderRHSnapshotDetail(local);
+            return;
+        }
+        try {
+            const res = await apiFetch('/providers/snapshots/' + id);
+            if (res.data) renderRHSnapshotDetail(res.data);
+        } catch (err) {
+            notify('error', '加载快照明细失败', err.message);
+        }
+    }
+
+    function renderRHSnapshotDetail(snap) {
+        state.rhActiveSnapshot = snap;
+        const box = byId('sc-rh-snapshot-detail');
+        if (!box) return;
+        const decisions = Array.isArray(snap.decisions) ? snap.decisions : [];
+        if (!decisions.length) {
+            box.innerHTML = '<div class="text-[12px] font-bold">快照 #' + escapeHTML(snap.id) + '</div><div class="text-[12px] sc-muted">本次检索无候选判定记录</div>';
+            return;
+        }
+        box.innerHTML = '<div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-gray-200/60 dark:border-white/10">'
+            + '<div class="font-bold text-[13px]">快照 #' + escapeHTML(snap.id) + ' · ' + escapeHTML(snap.message || '') + '</div>'
+            + '<span class="sc-chip sc-chip-neutral">共 ' + decisions.length + ' 条判定</span>'
+            + '</div>'
+            + '<div class="space-y-1.5 max-h-72 overflow-y-auto">'
+            + decisions.map(d => (
+                '<div class="flex flex-wrap items-center justify-between gap-2 text-[12px] py-1.5 border-b border-gray-200/40 dark:border-white/5">'
+                + '<div class="min-w-0 flex-1">'
+                + '<span class="sc-chip ' + (d.outcome === 'selected' ? 'sc-chip-success' : 'sc-chip-neutral') + ' mr-1.5">' + escapeHTML(d.outcome) + '</span>'
+                + '<span class="sc-chip sc-chip-primary mr-1.5">评分 ' + escapeHTML(d.score || 0) + '</span>'
+                + '<span class="font-bold">' + escapeHTML(d.title) + '</span>'
+                + '<span class="text-[11px] sc-muted ml-1.5">(' + escapeHTML(d.source) + ')</span>'
+                + '</div>'
+                + '<div class="text-[11px] sc-muted">' + escapeHTML(d.reason || '') + '</div>'
+                + '</div>'
+            )).join('')
+            + '</div>';
+    }
+
     async function init() {
         bindEvents();
         await loadTemplates();
@@ -1819,6 +2368,19 @@
         loadPTHistory,
         importMPSites,
         syncPTSnapshot,
+        loadProvidersTab,
+        loadRHProviders,
+        openRHProviderModal,
+        saveRHProviderFromModal,
+        toggleRHProviderEnabled,
+        pingRHProvider,
+        checkinRHProvider,
+        runRHSearch,
+        check115ForCurrentResults,
+        unlockRHCandidate,
+        transferRHCandidate,
+        loadRHSnapshots,
+        viewRHSnapshotDetail,
         formatBytesHuman,
         init,
     };

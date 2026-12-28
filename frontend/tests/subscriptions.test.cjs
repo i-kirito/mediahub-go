@@ -530,9 +530,202 @@ test('Subscription Center template, CSS and layout sidebar entry exist without a
   assert.match(tpl, /data-sc-tab="popular"/);
   assert.match(tpl, /data-sc-tab="mp-import"/);
   assert.match(tpl, /data-sc-tab="pt"/);
+  assert.match(tpl, /data-sc-tab="providers"/);
   assert.match(tpl, /subscriptions\.js/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /--sc-surface-low/);
+  assert.match(css, /\.sc-rh-provider-card/);
   assert.match(css, /\.dark\s*\{/);
   assert.match(layout, /href="\/subscriptions"/);
+});
+
+test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, search/115-check/unlock/transfer, snapshots', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const ids = [
+    'sc-panel-providers', 'sc-rh-providers-grid', 'sc-rh-search-sub', 'sc-rh-search-keyword',
+    'sc-rh-search-verify115', 'sc-rh-search-expand', 'sc-rh-search-provider-chips',
+    'sc-rh-search-status', 'sc-rh-results-list', 'sc-rh-snapshots-tbody', 'sc-rh-snapshot-detail',
+    'sc-rh-provider-modal', 'sc-rh-modal-title', 'sc-rh-f-key', 'sc-rh-f-base-url', 'sc-rh-f-mirrors',
+    'sc-rh-f-proxy-url', 'sc-rh-f-username', 'sc-rh-f-priority', 'sc-rh-f-max-credit', 'sc-rh-f-enabled',
+    'sc-rh-f-cookie', 'sc-rh-f-password', 'sc-rh-f-api-id', 'sc-rh-f-api-key', 'sc-rh-f-app-token',
+    'sc-rh-f-clear-cookie', 'sc-rh-f-clear-password', 'sc-rh-f-clear-api-id', 'sc-rh-f-clear-api-key', 'sc-rh-f-clear-app-token',
+    'sc-rh-f-cookie-hint', 'sc-rh-f-password-hint', 'sc-rh-f-api-id-hint', 'sc-rh-f-api-key-hint', 'sc-rh-f-app-token-hint',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-rh-search-keyword'].value = 'Dune 2';
+
+  let putBody = null;
+  let transferBody = null;
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      if (url.endsWith('/providers') && (!opts || !opts.method || opts.method === 'GET')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [{
+              provider_key: 'framehdr',
+              display_name: '帧影 (FrameHDR)',
+              enabled: true,
+              base_url: 'https://framehdr.com/',
+              mirror_urls: [],
+              priority: 40,
+              max_credit: 20,
+              has_cookie: true,
+              cookie_masked: 'si****99',
+              capabilities: { search: true, ping: true, checkin: true, unlock: true },
+              last_status: 'ok',
+            }],
+          }),
+        };
+      }
+      if (url.includes('/contents?page=1&page_size=100')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { total: 1, items: [{ id: 12, title: '沙丘2', media_type: 'movie', tmdb_id: 693134, year: 2024 }] },
+          }),
+        };
+      }
+      if (url.endsWith('/providers/framehdr') && opts && opts.method === 'PUT') {
+        putBody = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+      }
+      if (url.endsWith('/providers/search')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              provider_statuses: [{ provider: 'framehdr', status: 'ok', count: 2 }],
+              candidates: [
+                {
+                  id: 'c1',
+                  provider: 'framehdr',
+                  title: 'Dune 2 4K REMUX <img src=x>',
+                  link_type: '115',
+                  share_url: 'https://115.com/s/swok1?password=abcd',
+                  transferable: true,
+                  locked: false,
+                  score: 140,
+                  score_tags: ['4K/2160P', 'REMUX'],
+                  rule_matched: true,
+                },
+                {
+                  id: 'c2',
+                  provider: 'framehdr',
+                  title: 'Dune 2 Locked',
+                  link_type: 'locked',
+                  transferable: false,
+                  locked: true,
+                  credit_cost: 10,
+                  unlock_meta: { link_id: '202', detail_url: 'https://framehdr.com/detail.php?id=1' },
+                  score: 80,
+                  rule_matched: true,
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/providers/check-115')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { results: [{ url: 'https://115.com/s/swok1?password=abcd', status: 'valid', message: '链接有效' }] },
+          }),
+        };
+      }
+      if (url.endsWith('/providers/framehdr/unlock')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { ok: true, share_url: 'https://115.com/s/swunlocked?password=uk11', passcode: 'uk11' },
+          }),
+        };
+      }
+      if (url.endsWith('/providers/transfer')) {
+        transferBody = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', data: { success: true, target_path: '/115转存/电影' } }) };
+      }
+      if (url.includes('/providers/snapshots')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: [{
+              id: 5,
+              subscription_id: 12,
+              status: 'ok',
+              message: '命中 2 条',
+              created_at: '2026-12-28T12:00:00Z',
+              decisions: [
+                { title: 'Dune 2 4K REMUX', source: 'framehdr', outcome: 'selected', reason: '择优命中', score: 140 },
+                { title: 'Bad/BDMV/00001.m2ts', source: 'mikan', outcome: 'skipped', reason: '命中原盘碎片规则', score: 0 },
+              ],
+            }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  await sc.loadProvidersTab();
+
+  // Provider card + subscription selector + snapshot viewer rendered
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /帧影/);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /测试连通/);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /签到/);
+  assert.match(elements['sc-rh-search-sub'].innerHTML, /沙丘2.*TMDB:693134/);
+  assert.match(elements['sc-rh-snapshots-tbody'].innerHTML, /#5/);
+  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, /selected/);
+  assert.match(elements['sc-rh-snapshot-detail'].innerHTML, /skipped/);
+
+  // Masked config modal leaves credential inputs blank & submits explicit clear_cookie
+  sc.openRHProviderModal(sc.state.rhProviders[0]);
+  assert.equal(elements['sc-rh-f-cookie'].value, '');
+  assert.match(elements['sc-rh-f-cookie-hint'].textContent, /si\*\*\*\*99/);
+  elements['sc-rh-f-clear-cookie'].checked = true;
+  await sc.saveRHProviderFromModal();
+  assert.equal(putBody.clear_cookie, true);
+
+  // Search renders escaped title, score, rule-gate badge, locked unlock button
+  await sc.runRHSearch();
+  assert.doesNotMatch(elements['sc-rh-results-list'].innerHTML, /<img src=x>/);
+  assert.match(elements['sc-rh-results-list'].innerHTML, /评分 140/);
+  assert.match(elements['sc-rh-results-list'].innerHTML, /规则通过/);
+  assert.match(elements['sc-rh-results-list'].innerHTML, /解锁 \(10 积分\)/);
+
+  // Batch 115 check updates badge to valid
+  await sc.check115ForCurrentResults();
+  assert.match(elements['sc-rh-results-list'].innerHTML, /115 有效/);
+
+  // Unlock updates locked candidate in place to transferable 115 link
+  await sc.unlockRHCandidate(1);
+  assert.equal(sc.state.rhCandidates[1].locked, false);
+  assert.equal(sc.state.rhCandidates[1].share_url, 'https://115.com/s/swunlocked?password=uk11');
+
+  // Transfer sends candidate to /providers/transfer
+  await sc.transferRHCandidate(0, true);
+  assert.ok(transferBody && transferBody.dry_run === true);
+  assert.equal(transferBody.candidate.share_url, 'https://115.com/s/swok1?password=abcd');
 });

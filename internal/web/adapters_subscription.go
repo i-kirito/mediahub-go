@@ -11,8 +11,10 @@ import (
 	"mediahub-go/internal/domain/library"
 	"mediahub-go/internal/domain/plugins"
 	"mediahub-go/internal/domain/ptsub"
+	"mediahub-go/internal/domain/resourcehub"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
+	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/tmdb"
 )
 
@@ -289,6 +291,41 @@ func (a *PTDownloadClientAdapter) ListDownloadClients(ctx context.Context, enabl
 			IsDefault:       c.IsDefault,
 			VerifyTLS:       c.VerifyTLS,
 			DefaultCategory: c.DefaultCategory,
+		})
+	}
+	return out, nil
+}
+
+// ResourceHubCloud115Lister bridges cloud115.Client.ListFiles to resourcehub.CloudFileLister
+// for post-transfer ShareTransferVerifier / OfflineTransferVerifier checks.
+type ResourceHubCloud115Lister struct {
+	client cloud115.Client
+}
+
+// NewResourceHubCloud115Lister wraps cloud115.Client for Phase 1B transfer verification.
+func NewResourceHubCloud115Lister(client cloud115.Client) *ResourceHubCloud115Lister {
+	if client == nil {
+		return nil
+	}
+	return &ResourceHubCloud115Lister{client: client}
+}
+
+func (l *ResourceHubCloud115Lister) ListTargetFiles(ctx context.Context, targetCID string, limit int) ([]resourcehub.CloudFileEntry, error) {
+	if l == nil || l.client == nil || !l.client.Configured() {
+		return nil, nil
+	}
+	entries, err := l.client.ListFiles(ctx, targetCID, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]resourcehub.CloudFileEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, resourcehub.CloudFileEntry{
+			FileID:   e.FileID,
+			Name:     e.Name,
+			Size:     e.Size,
+			PickCode: e.PickCode,
+			IsDir:    e.IsDir,
 		})
 	}
 	return out, nil

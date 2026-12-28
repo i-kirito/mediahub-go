@@ -25,6 +25,7 @@ import (
 	"mediahub-go/internal/domain/ops"
 	"mediahub-go/internal/domain/plugins"
 	"mediahub-go/internal/domain/ptsub"
+	"mediahub-go/internal/domain/resourcehub"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/domain/sysops"
@@ -1032,6 +1033,29 @@ func run() error {
 	ptsubSvc.StartScheduler(ctx)
 	defer ptsubSvc.StopScheduler()
 
+	// Initialize SubX Phase 1B Resource Providers Hub (8 clean-room resource sites, 115 batch checker, snapshots, verifiers).
+	resourceHubSecretKey := authSvc.DeriveKey("resourcehub-provider-credentials")
+	rhTransferer := web.NewSubscriptionResourceTransferer(
+		pluginsSvc,
+		librarySvc,
+		web.NewHHKanMagnetByIDResolver(pluginsSvc),
+	)
+	rhCloudLister := web.NewResourceHubCloud115Lister(cloud115Client)
+	resourceHubSvc := resourcehub.NewService(
+		resourcehub.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer, resourceHubSecretKey),
+		resourcehub.WithSubscriptionService(subscriptionSvc),
+		resourcehub.WithResourceTransferer(rhTransferer),
+		resourcehub.WithTransferVerifiers(
+			resourcehub.NewShareTransferVerifier(rhCloudLister, 3, 1500*time.Millisecond),
+			resourcehub.NewOfflineTransferVerifier(rhCloudLister, nil, 3, 1500*time.Millisecond),
+		),
+		resourcehub.WithProxyURL(cfg.ProxyURL),
+		resourcehub.WithLogger(logger.Logger),
+	)
+	if err := resourceHubSvc.EnsureSchema(ctx); err != nil {
+		return fmt.Errorf("ensure resourcehub schema: %w", err)
+	}
+
 	// 6. Schedule daily telemetry.db TTL cleanup + PRAGMA incremental_vacuum (03:30 daily).
 	scheduler := cron.New()
 	if _, err := scheduler.AddFunc("30 3 * * *", func() {
@@ -1100,6 +1124,7 @@ func run() error {
 		SysOps:         sysopsSvc,
 		Subscription:   subscriptionSvc,
 		PTSub:          ptsubSvc,
+		ResourceHub:    resourceHubSvc,
 	}
 
 	cleanupBackground := func() {

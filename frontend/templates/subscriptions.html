@@ -36,6 +36,9 @@
             <button type="button" class="sc-tab-btn" data-sc-tab="pt" role="tab" aria-selected="false">
                 <i class="fa-solid fa-magnet"></i><span>PT 订阅与站点</span>
             </button>
+            <button type="button" class="sc-tab-btn" data-sc-tab="providers" role="tab" aria-selected="false">
+                <i class="fa-solid fa-globe"></i><span>资源站</span>
+            </button>
         </div>
     </section>
 
@@ -650,6 +653,110 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
             </div>
         </div>
     </section>
+
+    <!-- ==================== TAB 6: 资源站 (SubX Phase 1B) ==================== -->
+    <section id="sc-panel-providers" class="hidden space-y-4">
+        <!-- Provider Status Cards Grid -->
+        <div class="sc-surface-card p-4 sm:p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-[16px] font-black flex items-center gap-2">
+                        <i class="fa-solid fa-layer-group"></i><span>多源资源站配置与状态</span>
+                    </h2>
+                    <p class="text-[12px] sc-muted">洁净室原生适配 8 个资源站（全部默认关闭，凭据 AES-256-GCM 加密存储且绝不回显明文；遇站方验证仅提示不绕过）</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="sc-btn-rh-refresh" class="sc-btn sc-btn-outlined sc-btn-sm">
+                        <i class="fa-solid fa-rotate"></i><span>刷新状态</span>
+                    </button>
+                </div>
+            </div>
+            <div id="sc-rh-providers-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+                <div class="col-span-full py-8 text-center sc-muted text-[13px]">正在加载资源站列表...</div>
+            </div>
+        </div>
+
+        <!-- Aggregated Multi-Provider Search -->
+        <div class="sc-surface-card p-4 sm:p-5 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                    <h3 class="text-[15px] font-black flex items-center gap-2">
+                        <i class="fa-solid fa-magnifying-glass"></i><span>聚合多站检索与 115 验活</span>
+                    </h3>
+                    <p class="text-[12px] sc-muted">自动叠加 Phase 1A 规则门控（放行单文件 .iso、拦截 /BDMV/ 碎片与赌博广告词）与多源择优评分，支持一键 115 转存</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="sc-btn-rh-check115" class="sc-btn sc-btn-tonal sc-btn-sm">
+                        <i class="fa-solid fa-shield-check"></i><span>验活 115</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                <div class="md:col-span-4">
+                    <label class="block text-[11px] font-bold sc-muted mb-1">绑定内容订阅（可选，加载完整订阅列表与规则）</label>
+                    <select id="sc-rh-search-sub" class="sc-select"></select>
+                </div>
+                <div class="md:col-span-4">
+                    <label class="block text-[11px] font-bold sc-muted mb-1">搜索关键词</label>
+                    <input id="sc-rh-search-keyword" type="search" class="sc-input sc-input-pill" placeholder="输入片名、番剧名或英文标题...">
+                </div>
+                <div class="md:col-span-4 flex flex-wrap items-center gap-3">
+                    <label class="inline-flex items-center gap-1.5 text-[12px] font-bold cursor-pointer">
+                        <input id="sc-rh-search-verify115" type="checkbox"> 检索后自动验活 115
+                    </label>
+                    <label class="inline-flex items-center gap-1.5 text-[12px] font-bold cursor-pointer">
+                        <input id="sc-rh-search-expand" type="checkbox"> 展开白名单外链
+                    </label>
+                    <button type="button" id="sc-btn-rh-search" class="sc-btn sc-btn-primary sc-btn-sm ml-auto">
+                        <i class="fa-solid fa-search"></i><span>多站搜索</span>
+                    </button>
+                </div>
+            </div>
+
+            <div id="sc-rh-search-provider-chips" class="flex flex-wrap gap-2 text-[12px]"></div>
+            <div id="sc-rh-search-status" class="hidden flex flex-wrap gap-2 text-[12px]"></div>
+            <div id="sc-rh-results-list" class="space-y-2.5">
+                <div class="py-8 text-center sc-muted text-[13px]">启用至少一个资源站或勾选站点标签后，输入关键词点击「多站搜索」</div>
+            </div>
+        </div>
+
+        <!-- Selection Snapshot Viewer -->
+        <div id="sc-rh-snapshots-panel" class="sc-surface-card p-4 sm:p-5 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                    <h3 class="text-[15px] font-black flex items-center gap-2">
+                        <i class="fa-solid fa-clock-rotate-left"></i><span>择优决策快照（Selection Snapshots）</span>
+                    </h3>
+                    <p class="text-[12px] sc-muted">回溯每次检索中各候选资源的选中（selected）与淘汰（skipped）原因及评分排序</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="sc-btn-rh-refresh-snapshots" class="sc-btn sc-btn-outlined sc-btn-sm">
+                        <i class="fa-solid fa-rotate"></i><span>刷新快照</span>
+                    </button>
+                </div>
+            </div>
+            <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+                <div class="xl:col-span-5 overflow-x-auto">
+                    <table class="sc-table">
+                        <thead>
+                            <tr>
+                                <th>快照 / 时间</th>
+                                <th>状态 / 摘要</th>
+                                <th class="text-right">查看</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sc-rh-snapshots-tbody">
+                            <tr><td colspan="3" class="text-center py-6 sc-muted">暂无择优决策快照</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div id="sc-rh-snapshot-detail" class="xl:col-span-7 sc-surface-tonal p-4 space-y-2.5">
+                    <div class="text-[12px] sc-muted">点击左侧快照条目查看详细的 selected / skipped 判定记录</div>
+                </div>
+            </div>
+        </div>
+    </section>
 </div>
 
 <!-- ==================== MODAL: 添加 / 编辑内容订阅 ==================== -->
@@ -1042,6 +1149,103 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
         <div class="px-6 py-3.5 border-t border-gray-200/70 dark:border-white/10 flex justify-end gap-2">
             <button type="button" class="sc-btn sc-btn-outlined" data-sc-close-modal="sc-pt-mp-import-modal">关闭</button>
             <button type="button" id="sc-btn-pt-mp-import-run" class="sc-btn sc-btn-primary">开始导入站点</button>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== MODAL: 资源站脱敏配置 ==================== -->
+<div id="sc-rh-provider-modal" class="sc-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sc-rh-modal-title">
+    <div class="sc-modal-dialog">
+        <div class="px-6 py-4 border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between">
+            <h3 id="sc-rh-modal-title" class="text-[17px] font-black">配置资源站</h3>
+            <button type="button" class="sc-btn sc-btn-outlined sc-btn-sm" data-sc-close-modal="sc-rh-provider-modal"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-6 overflow-y-auto space-y-3">
+            <input type="hidden" id="sc-rh-f-key">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">站点主地址 (base_url)</label>
+                    <input id="sc-rh-f-base-url" type="url" class="sc-input font-mono text-[12px]" placeholder="https://example.com/">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">专属代理 URL（可选，仅支持 http/https）</label>
+                    <input id="sc-rh-f-proxy-url" type="url" class="sc-input font-mono text-[12px]" placeholder="留空使用全局代理">
+                </div>
+            </div>
+            <div>
+                <label class="block text-[11px] font-bold sc-muted mb-1">备用镜像地址（逗号或换行分隔）</label>
+                <textarea id="sc-rh-f-mirrors" rows="2" class="sc-textarea font-mono text-[12px]" placeholder="可选，每行一个 https:// 镜像地址"></textarea>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">用户名 (username)</label>
+                    <input id="sc-rh-f-username" type="text" class="sc-input" placeholder="可选">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">优先级（越小越优先）</label>
+                    <input id="sc-rh-f-priority" type="number" min="0" max="9999" class="sc-input" value="100">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold sc-muted mb-1">解锁积分上限 (max_credit)</label>
+                    <input id="sc-rh-f-max-credit" type="number" min="0" class="sc-input" value="0">
+                </div>
+            </div>
+
+            <div class="sc-surface-tonal p-3.5 space-y-3">
+                <div class="text-[12px] font-bold flex items-center gap-1.5">
+                    <i class="fa-solid fa-lock"></i><span>加密凭据（留空保持原密文不变；勾选清除才清空；绝不回填明文）</span>
+                </div>
+                <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <label class="text-[11px] font-bold sc-muted">Cookie</label>
+                        <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-rh-f-clear-cookie" type="checkbox"> 清空 Cookie</label>
+                    </div>
+                    <input id="sc-rh-f-cookie" type="password" autocomplete="off" class="sc-input font-mono text-[12px]" placeholder="留空保持不变">
+                    <div id="sc-rh-f-cookie-hint" class="text-[11px] sc-muted mt-1"></div>
+                </div>
+                <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <label class="text-[11px] font-bold sc-muted">账号密码 (password)</label>
+                        <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-rh-f-clear-password" type="checkbox"> 清空密码</label>
+                    </div>
+                    <input id="sc-rh-f-password" type="password" autocomplete="off" class="sc-input font-mono text-[12px]" placeholder="留空保持不变">
+                    <div id="sc-rh-f-password-hint" class="text-[11px] sc-muted mt-1"></div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <div class="flex items-center justify-between gap-2 mb-1">
+                            <label class="text-[11px] font-bold sc-muted">API ID / app_id（聚影用户自配）</label>
+                            <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-rh-f-clear-api-id" type="checkbox"> 清空</label>
+                        </div>
+                        <input id="sc-rh-f-api-id" type="password" autocomplete="off" class="sc-input font-mono text-[12px]" placeholder="留空保持不变">
+                        <div id="sc-rh-f-api-id-hint" class="text-[11px] sc-muted mt-1"></div>
+                    </div>
+                    <div>
+                        <div class="flex items-center justify-between gap-2 mb-1">
+                            <label class="text-[11px] font-bold sc-muted">API Key / app_key（聚影用户自配）</label>
+                            <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-rh-f-clear-api-key" type="checkbox"> 清空</label>
+                        </div>
+                        <input id="sc-rh-f-api-key" type="password" autocomplete="off" class="sc-input font-mono text-[12px]" placeholder="留空保持不变">
+                        <div id="sc-rh-f-api-key-hint" class="text-[11px] sc-muted mt-1"></div>
+                    </div>
+                </div>
+                <div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <label class="text-[11px] font-bold sc-muted">App Token (x-app-user-token)</label>
+                        <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-rh-f-clear-app-token" type="checkbox"> 清空 Token</label>
+                    </div>
+                    <input id="sc-rh-f-app-token" type="password" autocomplete="off" class="sc-input font-mono text-[12px]" placeholder="留空保持不变">
+                    <div id="sc-rh-f-app-token-hint" class="text-[11px] sc-muted mt-1"></div>
+                </div>
+            </div>
+
+            <label class="inline-flex items-center gap-2 text-[13px] font-bold cursor-pointer pt-1">
+                <input id="sc-rh-f-enabled" type="checkbox"> 启用该资源站参与聚合搜索
+            </label>
+        </div>
+        <div class="px-6 py-3.5 border-t border-gray-200/70 dark:border-white/10 flex justify-end gap-2">
+            <button type="button" class="sc-btn sc-btn-outlined" data-sc-close-modal="sc-rh-provider-modal">取消</button>
+            <button type="button" id="sc-btn-rh-save-provider" class="sc-btn sc-btn-primary">保存配置</button>
         </div>
     </div>
 </div>

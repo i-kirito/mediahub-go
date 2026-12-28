@@ -417,6 +417,57 @@
     background: var(--sc-surface-container);
 }
 
+/* Phase 1B Resource Providers (M3 Tonal Cards) */
+.sc-rh-provider-card {
+    background: var(--sc-surface-low);
+    border: 1px solid var(--sc-outline-variant);
+    border-radius: 20px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    transition: background-color 180ms var(--sc-motion), border-color 180ms var(--sc-motion);
+}
+
+.dark .sc-rh-provider-card {
+    background: var(--sc-surface-container);
+}
+
+.sc-rh-provider-card.is-enabled {
+    border-color: color-mix(in srgb, var(--sc-primary) 55%, var(--sc-outline-variant));
+}
+
+.sc-rh-result-card {
+    background: var(--sc-surface-low);
+    border: 1px solid var(--sc-outline-variant);
+    border-radius: 18px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: background-color 180ms var(--sc-motion);
+}
+
+.dark .sc-rh-result-card {
+    background: var(--sc-surface-container);
+}
+
+.sc-rh-result-card:hover {
+    background: color-mix(in srgb, var(--sc-on-surface) 4%, var(--sc-surface-low));
+}
+
+.dark .sc-rh-result-card:hover {
+    background: color-mix(in srgb, var(--sc-on-surface) 4%, var(--sc-surface-container));
+}
+
+.sc-rh-clear-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--sc-error);
+}
+
 @media (max-width: 767px) {
     .sc-tabs-rail {
         width: 100%;

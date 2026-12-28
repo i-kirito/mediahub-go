@@ -478,8 +478,8 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 	if buildMap["version"] != "2.0.0-stage3" || stage1Map["app_version"] != "2.0.0-stage3" {
 		t.Fatalf("version mismatch: build=%v stage1=%v", buildMap["version"], stage1Map["app_version"])
 	}
-	if dbMap["mediahub"].(map[string]any)["schema_version"] != "0006" {
-		t.Fatalf("expected mediahub schema_version=0006, got %v", dbMap["mediahub"])
+	if dbMap["mediahub"].(map[string]any)["schema_version"] != "0007" {
+		t.Fatalf("expected mediahub schema_version=0007, got %v", dbMap["mediahub"])
 	}
 	if dbMap["telemetry"].(map[string]any)["schema_version"] != "0002" {
 		t.Fatalf("expected telemetry schema_version=0002, got %v", dbMap["telemetry"])

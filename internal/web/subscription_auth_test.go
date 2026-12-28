@@ -13,6 +13,7 @@ import (
 
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/domain/ptsub"
+	"mediahub-go/internal/domain/resourcehub"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/platform/db"
@@ -74,6 +75,14 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		t.Fatalf("ptSvc.EnsureSchema: %v", err)
 	}
 
+	rhSvc := resourcehub.NewService(
+		resourcehub.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, authSvc.DeriveKey("resourcehub-provider-credentials")),
+		resourcehub.WithSubscriptionService(subSvc),
+	)
+	if err := rhSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("rhSvc.EnsureSchema: %v", err)
+	}
+
 	tplEngine := NewTemplateEngine(TemplateEngineOptions{
 		TemplateDirs: []string{filepath.Join("..", "..", "frontend", "templates")},
 		AppVersion:   "2.1.12-test",
@@ -85,6 +94,7 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		Templates:    tplEngine,
 		Subscription: subSvc,
 		PTSub:        ptSvc,
+		ResourceHub:  rhSvc,
 	}
 	mainHandler := NewMainHandler(deps)
 	portalHandler := NewPortalHandler(deps)
@@ -129,6 +139,17 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		{http.MethodPost, "/api/subscription-center/pt/search"},
 		{http.MethodPost, "/api/subscription-center/pt/push"},
 		{http.MethodGet, "/api/subscription-center/pt/history"},
+		// Phase 1B Resource Providers endpoints
+		{http.MethodGet, "/api/subscription-center/providers"},
+		{http.MethodPut, "/api/subscription-center/providers/mikan"},
+		{http.MethodPost, "/api/subscription-center/providers/mikan/ping"},
+		{http.MethodPost, "/api/subscription-center/providers/mikan/checkin"},
+		{http.MethodPost, "/api/subscription-center/providers/framehdr/unlock"},
+		{http.MethodPost, "/api/subscription-center/providers/search"},
+		{http.MethodPost, "/api/subscription-center/providers/check-115"},
+		{http.MethodPost, "/api/subscription-center/providers/transfer"},
+		{http.MethodGet, "/api/subscription-center/providers/snapshots"},
+		{http.MethodGet, "/api/subscription-center/providers/snapshots/1"},
 	}
 
 	// 1. Unauthenticated requests to every new API endpoint MUST return 401 or 403.
@@ -143,7 +164,7 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 	}
 
 	// 2. Portal listener MUST NEVER expose /api/subscription-center/* or /subscriptions (404).
-	for _, path := range []string{"/subscriptions", "/api/subscription-center/contents", "/api/subscription-center/rule-templates", "/api/subscription-center/pt/config", "/api/subscription-center/pt/sites", "/api/subscription-center/pt/history"} {
+	for _, path := range []string{"/subscriptions", "/api/subscription-center/contents", "/api/subscription-center/rule-templates", "/api/subscription-center/pt/config", "/api/subscription-center/pt/sites", "/api/subscription-center/pt/history", "/api/subscription-center/providers", "/api/subscription-center/providers/snapshots"} {
 		req := httptest.NewRequest(http.MethodGet, "http://portal.local"+path, nil)
 		rec := httptest.NewRecorder()
 		portalHandler.ServeHTTP(rec, req)
@@ -194,6 +215,14 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 	mainHandler.ServeHTTP(ptCfgRec, ptCfgReq)
 	if ptCfgRec.Code != http.StatusOK {
 		t.Fatalf("admin GET /api/subscription-center/pt/config = %d: %s", ptCfgRec.Code, ptCfgRec.Body.String())
+	}
+
+	rhReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/api/subscription-center/providers", nil)
+	rhReq.AddCookie(cookie)
+	rhRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(rhRec, rhReq)
+	if rhRec.Code != http.StatusOK {
+		t.Fatalf("admin GET /api/subscription-center/providers = %d: %s", rhRec.Code, rhRec.Body.String())
 	}
 
 	// 4. P1-5 regression: regular portal user (role="user") MUST be rejected on /subscriptions (307) & /api/subscription-center/* (403).
