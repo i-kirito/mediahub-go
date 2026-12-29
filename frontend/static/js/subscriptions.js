@@ -370,6 +370,9 @@
                 btn.setAttribute('aria-selected', active ? 'true' : 'false');
             });
         }
+        if (resolvedTab === 'templates' && !state.autoConfig) {
+            loadAutoRunner();
+        }
         if (resolvedTab === 'popular' && !state.popularConfig) {
             loadPopularTab();
         }
@@ -428,9 +431,12 @@
             state.autoConfig = res.data;
             enabled.checked = Boolean(state.autoConfig.enabled);
             enabled.disabled = false;
-            byId('sc-auto-interval').value = state.autoConfig.interval_minutes;
-            byId('sc-auto-limit').value = state.autoConfig.max_per_run;
-            byId('sc-auto-cooldown').value = state.autoConfig.cooldown_minutes;
+            const intervalEl = byId('sc-auto-interval');
+            const limitEl = byId('sc-auto-limit');
+            const cooldownEl = byId('sc-auto-cooldown');
+            if (intervalEl) intervalEl.value = state.autoConfig.interval_minutes;
+            if (limitEl) limitEl.value = state.autoConfig.max_per_run;
+            if (cooldownEl) cooldownEl.value = state.autoConfig.cooldown_minutes;
         } catch (err) {
             notify('error', '加载巡检设置失败', err.message);
         }
@@ -4216,6 +4222,9 @@
         switchMPMode,
         switchPTMPMode,
         loadTemplates,
+        loadAutoRunner,
+        saveAutoRunner,
+        runAutoRunner,
         loadContents,
         refreshContentsFromButton,
         openContentModal,

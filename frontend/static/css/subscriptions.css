@@ -3186,43 +3186,95 @@ html.dark .sc-table-thumb-fallback.is-tv {
     transform: rotate(180deg);
 }
 
-.sc-auto-toolbar,
-.sc-auto-fields,
-.sc-source-setting,
+/* 115 Auto Patrol Bento Card (Moved to Tab 2: 规则与导入) */
+.sc-card.sc-auto-patrol-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px;
+    background: linear-gradient(155deg, rgba(16, 185, 129, 0.055) 0%, var(--ra-card) 58%);
+    border-color: rgba(16, 185, 129, 0.16);
+}
+
+html.dark .sc-card.sc-auto-patrol-card {
+    background: linear-gradient(155deg, rgba(16, 185, 129, 0.11) 0%, var(--ra-card) 62%);
+    border-color: rgba(52, 211, 153, 0.22);
+}
+
+.sc-card.sc-auto-patrol-card:has(#sc-auto-enabled:checked) {
+    border-color: rgba(16, 185, 129, 0.36);
+}
+
+html.dark .sc-card.sc-auto-patrol-card:has(#sc-auto-enabled:checked) {
+    border-color: rgba(52, 211, 153, 0.4);
+}
+
+.sc-auto-patrol-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px 16px;
+    min-width: 0;
+}
+
 .sc-auto-switch {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
-.sc-auto-toolbar {
-    padding-top: 10px;
-    gap: 8px 12px;
-}
-
-.sc-auto-switch {
-    gap: 8px;
-    font-size: 12px;
-    font-weight: 700;
+    justify-content: space-between;
+    gap: 11px;
+    flex: 1 1 320px;
+    min-width: 0;
+    padding: 9px 12px 9px 10px;
+    border-radius: 14px;
+    background-color: var(--ra-subtle);
+    border: 1px solid var(--ra-border);
     color: var(--ra-text-1);
     cursor: pointer;
     user-select: none;
-    white-space: nowrap;
+    transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.sc-auto-switch:hover {
+    background-color: var(--ra-subtle-hover);
+    border-color: var(--ra-border-strong);
+}
+
+.sc-auto-switch:has(input:checked) {
+    background-color: rgba(16, 185, 129, 0.075);
+    border-color: rgba(16, 185, 129, 0.3);
+}
+
+html.dark .sc-auto-switch:has(input:checked) {
+    background-color: rgba(16, 185, 129, 0.14);
+    border-color: rgba(52, 211, 153, 0.34);
+}
+
+.sc-auto-switch-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.sc-auto-switch-copy .sc-card-title,
+.sc-auto-switch-copy .sc-card-sub {
+    display: block;
 }
 
 .sc-auto-switch input[type="checkbox"] {
     position: relative;
     appearance: none;
     -webkit-appearance: none;
-    width: 34px;
-    height: 20px;
+    width: 38px;
+    height: 22px;
     border-radius: 9999px;
-    background-color: rgba(148, 163, 184, 0.34);
-    border: 1px solid var(--ra-border);
+    background-color: rgba(148, 163, 184, 0.36);
+    border: 1px solid rgba(100, 116, 139, 0.22);
     cursor: pointer;
     flex-shrink: 0;
-    transition: background-color 0.16s ease, border-color 0.16s ease;
+    margin: 0;
+    transition: background-color 0.18s ease, border-color 0.18s ease;
 }
 
 html.dark .sc-auto-switch input[type="checkbox"] {
@@ -3235,12 +3287,12 @@ html.dark .sc-auto-switch input[type="checkbox"] {
     position: absolute;
     top: 2px;
     left: 2px;
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
     border-radius: 9999px;
     background-color: #ffffff;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.22);
-    transition: transform 0.16s ease;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+    transition: transform 0.18s cubic-bezier(0.2, 0, 0, 1);
 }
 
 .sc-auto-switch input[type="checkbox"]:checked {
@@ -3254,7 +3306,7 @@ html.dark .sc-auto-switch input[type="checkbox"]:checked {
 }
 
 .sc-auto-switch input[type="checkbox"]:checked::after {
-    transform: translateX(14px);
+    transform: translateX(16px);
 }
 
 .sc-auto-switch input[type="checkbox"]:focus-visible {
@@ -3267,67 +3319,111 @@ html.dark .sc-auto-switch input[type="checkbox"]:checked {
     cursor: not-allowed;
 }
 
-.sc-auto-settings {
-    display: inline-flex;
-    flex-direction: column;
-}
-
-.sc-auto-settings[open] {
-    flex-basis: 100%;
-    order: 4;
-}
-
-.sc-auto-settings summary {
-    display: inline-flex;
+.sc-auto-patrol-actions {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 5px;
-    height: 28px;
-    padding: 0 11px;
-    border-radius: 9999px;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.sc-auto-settings {
+    border-radius: 14px;
     background-color: var(--ra-subtle);
     border: 1px solid var(--ra-border);
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--ra-text-2);
+    padding: 9px 12px;
+    transition: border-color 0.15s ease;
+}
+
+.sc-auto-settings:hover {
+    border-color: var(--ra-border-strong);
+}
+
+.sc-auto-settings-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     cursor: pointer;
     list-style: none;
-    width: fit-content;
-    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-.sc-auto-settings summary::-webkit-details-marker {
-    display: none;
-}
-
-.sc-auto-settings summary:hover {
-    background-color: var(--ra-subtle-hover);
-    border-color: var(--ra-border-strong);
     color: var(--ra-text-1);
 }
 
-.sc-auto-fields {
-    margin-top: 8px;
-    padding: 10px 12px;
-    border-radius: 12px;
-    background-color: var(--ra-subtle);
-    border: 1px solid var(--ra-border);
-    gap: 8px 12px;
+.sc-auto-settings-summary::-webkit-details-marker {
+    display: none;
 }
 
-.sc-auto-fields label {
+.sc-auto-settings-title {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 700;
     color: var(--ra-text-2);
 }
 
+.sc-auto-settings-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 9999px;
+    background-color: var(--ra-card);
+    border: 1px solid var(--ra-border);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--ra-text-3);
+    flex-shrink: 0;
+}
+
+.sc-auto-settings-chevron {
+    font-size: 9px;
+    transition: transform 0.16s ease;
+}
+
+.sc-auto-settings[open] .sc-auto-settings-chevron {
+    transform: rotate(180deg);
+}
+
+.sc-auto-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px 12px;
+    align-items: end;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--ra-divider);
+}
+
+@media (min-width: 560px) {
+    .sc-auto-fields {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (min-width: 768px) {
+    .sc-auto-fields {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+    }
+}
+
+.sc-auto-field {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
 .sc-auto-fields input {
-    width: 72px;
-    height: 30px;
-    padding: 0 8px;
-    text-align: center;
+    background-color: var(--ra-card);
+    font-variant-numeric: tabular-nums;
+}
+
+.sc-auto-fields-action {
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
 }
 
 .sc-library-progress {
@@ -3361,6 +3457,7 @@ html.dark .sc-auto-switch input[type="checkbox"]:checked {
 
 .sc-source-setting {
     display: inline-flex;
+    align-items: center;
     flex-wrap: nowrap;
     gap: 5px;
     font-size: 11.5px;
@@ -3773,9 +3870,23 @@ html.dark .sc-page table[data-app-table] thead th {
     .sc-card.sc-quick-actions-card {
         padding: 13px 14px;
     }
+    .sc-card.sc-auto-patrol-card {
+        padding: 13px 14px;
+    }
     .sc-quick-actions-card .sc-toolbar-actions {
         margin-left: 0;
         width: 100%;
+        justify-content: flex-start;
+    }
+    .sc-auto-patrol-actions {
+        margin-left: 0;
+        width: 100%;
+        justify-content: flex-start;
+    }
+    .sc-auto-switch {
+        flex-basis: 100%;
+    }
+    .sc-auto-fields-action {
         justify-content: flex-start;
     }
     .sc-drawer-root {
@@ -3826,6 +3937,11 @@ html.dark .sc-page table[data-app-table] thead th {
     .sc-pt-free-toggle input[type="checkbox"],
     .sc-pt-free-toggle input[type="checkbox"]::after,
     .sc-pt-details-chevron,
+    .sc-auto-switch,
+    .sc-auto-switch input[type="checkbox"],
+    .sc-auto-switch input[type="checkbox"]::after,
+    .sc-auto-settings,
+    .sc-auto-settings-chevron,
     .sc-rh-status-toggle,
     .sc-site-chip-check,
     .sc-site-pill,
