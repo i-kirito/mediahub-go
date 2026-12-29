@@ -78,6 +78,15 @@ var (
 	ErrInvalidRule          = errors.New("subscription: invalid rule")
 	ErrPopularRunInProgress = errors.New("subscription: popular run already in progress")
 	ErrAutoRunInProgress    = errors.New("115 巡检正在运行")
+	ErrFBZNotConfigured     = errors.New("FBZ 尚未配置，请先在系统设置中配置媒体服地址与 API Key")
+	ErrFBZUnavailable       = errors.New("FBZ 排行榜服务暂不可用")
+)
+
+const (
+	// PopularMaxFetchLimit matches FBZ /api/rankings hard upper bound (1..100).
+	PopularMaxFetchLimit = 100
+	// DefaultPopularChartMaxItems is the default per-chart fetch count when unspecified.
+	DefaultPopularChartMaxItems = 20
 )
 
 // FlexInt parses either JSON numbers or numeric strings (e.g. "2024" or 2024) into an int.
@@ -452,17 +461,90 @@ type PopularSourceConfig struct {
 	MaxItems  int     `json:"max_items"`
 }
 
-// PopularSourcesConfig holds all chart provider toggles & filters.
-type PopularSourcesConfig struct {
-	TMDBTrendingMovie PopularSourceConfig `json:"tmdb_trending_movie"`
-	TMDBTrendingTV    PopularSourceConfig `json:"tmdb_trending_tv"`
-	TMDBPopularMovie  PopularSourceConfig `json:"tmdb_popular_movie"`
-	TMDBPopularTV     PopularSourceConfig `json:"tmdb_popular_tv"`
-	TMDBOnTheAirTV    PopularSourceConfig `json:"tmdb_on_the_air_tv"`
-	DoubanMovie       PopularSourceConfig `json:"douban_movie"`
-	DoubanTV          PopularSourceConfig `json:"douban_tv"`
-	DoubanAnimation   PopularSourceConfig `json:"douban_animation"`
-	BangumiCalendar   PopularSourceConfig `json:"bangumi_calendar"`
+// PopularSourcesConfig maps dynamic FBZ chartKey -> per-chart thresholds & enablement.
+type PopularSourcesConfig map[string]PopularSourceConfig
+
+// FBZRankingChart represents one dynamically discovered external ranking chart from FBZ.
+type FBZRankingChart struct {
+	ChartKey     string `json:"chart_key"`
+	Name         string `json:"name"`
+	SourcePlugin string `json:"source_plugin"`
+	Description  string `json:"description"`
+	Kind         string `json:"kind"` // movie | tv | mixed
+	RawKind      string `json:"raw_kind,omitempty"`
+	Icon         string `json:"icon"`
+	ItemCount    int    `json:"item_count"`
+	SyncedAt     string `json:"synced_at"`
+}
+
+// FBZRankingItem represents a single entry fetched from an FBZ external ranking chart.
+type FBZRankingItem struct {
+	Rank           int
+	ChartRank      int
+	ID             string
+	LibraryID      string
+	ItemType       string
+	DetailType     string
+	Title          string
+	OriginalTitle  string
+	Year           int
+	Rating         float64
+	OfficialRating string
+	Poster         string
+	Backdrop       string
+	Genres         []string
+	IsAdult        bool
+	InLibrary      bool
+	TMDBID         int64
+	DoubanID       string
+}
+
+// FBZRankingSyncResult mirrors FBZ POST /api/rankings/charts/sync.
+type FBZRankingSyncResult struct {
+	ChartsUpdated  int `json:"charts_updated"`
+	EntriesWritten int `json:"entries_written"`
+}
+
+// PopularChartEntry merges live FBZ chart metadata with saved MediaHub auto-subscription settings.
+type PopularChartEntry struct {
+	FBZRankingChart
+	Config PopularSourceConfig `json:"config"`
+}
+
+// PopularChartsCatalog is returned by GET /api/subscription-center/popular/charts.
+type PopularChartsCatalog struct {
+	FBZConfigured bool                `json:"fbz_configured"`
+	FBZAvailable  bool                `json:"fbz_available"`
+	FBZError      string              `json:"fbz_error,omitempty"`
+	Cached        bool                `json:"cached"`
+	FetchedAt     string              `json:"fetched_at,omitempty"`
+	LimitMax      int                 `json:"limit_max"`
+	Charts        []PopularChartEntry `json:"charts"`
+	Config        *PopularConfig      `json:"config"`
+}
+
+// PopularChartToggleRequest persists a single FBZ chart toggle and optional thresholds.
+type PopularChartToggleRequest struct {
+	ChartKey            string   `json:"chart_key"`
+	Enabled             bool     `json:"enabled"`
+	MinRating           *float64 `json:"min_rating,omitempty"`
+	MinYear             *int     `json:"min_year,omitempty"`
+	MaxItems            *int     `json:"max_items,omitempty"`
+	AutoEnableScheduler *bool    `json:"auto_enable_scheduler,omitempty"`
+}
+
+// PopularChartToggleResponse reports the persisted chart toggle and updated global config.
+type PopularChartToggleResponse struct {
+	ChartKey             string              `json:"chart_key"`
+	Source               PopularSourceConfig `json:"source"`
+	Config               *PopularConfig      `json:"config"`
+	AutoEnabledScheduler bool                `json:"auto_enabled_scheduler"`
+}
+
+// PopularChartsSyncResponse returns upstream FBZ sync counts along with the refreshed catalog.
+type PopularChartsSyncResponse struct {
+	Sync    *FBZRankingSyncResult `json:"sync"`
+	Catalog *PopularChartsCatalog `json:"catalog"`
 }
 
 // PopularConfig represents the singleton popular_subscription_configs row.
@@ -595,17 +677,7 @@ func EffectiveSaveDirForMediaType(mediaType, override string) string {
 	return DefaultMovieSaveDir
 }
 
-// DefaultPopularSourcesConfig returns sensible default chart source settings.
+// DefaultPopularSourcesConfig returns an empty map; charts are loaded dynamically from FBZ.
 func DefaultPopularSourcesConfig() PopularSourcesConfig {
-	return PopularSourcesConfig{
-		TMDBTrendingMovie: PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 10},
-		TMDBTrendingTV:    PopularSourceConfig{Enabled: true, MinRating: 7.2, MinYear: 2020, MaxItems: 10},
-		TMDBPopularMovie:  PopularSourceConfig{Enabled: false, MinRating: 7.0, MinYear: 2020, MaxItems: 10},
-		TMDBPopularTV:     PopularSourceConfig{Enabled: false, MinRating: 7.2, MinYear: 2020, MaxItems: 10},
-		TMDBOnTheAirTV:    PopularSourceConfig{Enabled: false, MinRating: 7.0, MinYear: 2022, MaxItems: 10},
-		DoubanMovie:       PopularSourceConfig{Enabled: true, MinRating: 7.2, MinYear: 2020, MaxItems: 10},
-		DoubanTV:          PopularSourceConfig{Enabled: true, MinRating: 7.5, MinYear: 2020, MaxItems: 10},
-		DoubanAnimation:   PopularSourceConfig{Enabled: false, MinRating: 7.5, MinYear: 2020, MaxItems: 10},
-		BangumiCalendar:   PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2022, MaxItems: 10},
-	}
+	return PopularSourcesConfig{}
 }

@@ -392,57 +392,6 @@ func TestSearchContentScoringAndExplicitAutoTransfer(t *testing.T) {
 }
 
 func TestPopularEngineProvidersDedupeDryRunAndSingleFlightLock(t *testing.T) {
-	// Mock TMDB server
-	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/trending/movie/week":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"results": []map[string]any{
-					{"id": 1001, "title": "新片Alpha", "release_date": "2025-02-01", "vote_average": 8.4},
-					{"id": 1002, "title": "库内已有电影", "release_date": "2024-06-01", "vote_average": 8.1},
-					{"id": 1003, "title": "低分电影", "release_date": "2025-01-01", "vote_average": 4.2},
-				},
-			})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
-		}
-	}))
-	defer tmdbSrv.Close()
-
-	// Mock Douban server: movie returns 403 anti-bot, tv succeeds
-	doubanSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("type") == "movie" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"subjects": []map[string]any{
-				{"id": "d1", "title": "豆瓣高分剧", "rate": "8.9", "year": "2025"},
-			},
-		})
-	}))
-	defer doubanSrv.Close()
-
-	// Mock Bangumi server: checks User-Agent header
-	var gotBGMUA string
-	bgmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotBGMUA = r.Header.Get("User-Agent")
-		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{
-				"items": []map[string]any{
-					{
-						"id":       99,
-						"name":     "Sousou no Frieren",
-						"name_cn":  "葬送的芙莉莲",
-						"air_date": "2025-01-10",
-						"rating":   map[string]any{"score": 9.1},
-					},
-				},
-			},
-		})
-	}))
-	defer bgmSrv.Close()
-
 	libChecker := &stubLibraryChecker{existing: map[int64]string{1002: "库内已有电影"}}
 	resolver := &stubTMDBResolver{
 		matches: map[string]*TMDBMetadataMatch{
@@ -454,15 +403,51 @@ func TestPopularEngineProvidersDedupeDryRunAndSingleFlightLock(t *testing.T) {
 		WithLibraryChecker(libChecker),
 		WithTMDBResolver(resolver),
 		WithChartProviders(
-			&TMDBChartProvider{APIKey: "fake-key", BaseURL: tmdbSrv.URL, HTTPClient: tmdbSrv.Client()},
-			&DoubanChartProvider{BaseURL: doubanSrv.URL, HTTPClient: doubanSrv.Client()},
-			&BangumiChartProvider{BaseURL: bgmSrv.URL, HTTPClient: bgmSrv.Client()},
+			&stubChartProvider{
+				sourceKey: "fbz_movies_hot",
+				items: []ChartItem{
+					{Source: "fbz_movies_hot", MediaType: "movie", TMDBID: 1001, Title: "新片Alpha", Year: 2025, Rating: 8.4},
+					{Source: "fbz_movies_hot", MediaType: "movie", TMDBID: 1002, Title: "库内已有电影", Year: 2024, Rating: 8.1},
+					{Source: "fbz_movies_hot", MediaType: "movie", TMDBID: 1003, Title: "低分电影", Year: 2025, Rating: 4.2},
+				},
+			},
+			&failingChartProvider{source: "fbz_broken_chart"},
+			&stubChartProvider{
+				sourceKey: "fbz_tv_hot",
+				items: []ChartItem{
+					{Source: "fbz_tv_hot", MediaType: "tv", Title: "高分剧集测试", Year: 2025, Rating: 8.9, Season: 1},
+				},
+			},
+			&stubChartProvider{
+				sourceKey: "bangumi_today",
+				items: []ChartItem{
+					{Source: "bangumi_today", MediaType: "tv", Title: "葬送的芙莉莲", Year: 2025, Rating: 9.1, Season: 1},
+				},
+			},
 		),
 	)
 	ctx := context.Background()
 
+	_, err := svc.UpdatePopularConfig(ctx, PopularConfig{
+		Enabled:                  true,
+		CronExpr:                 "0 */6 * * *",
+		IntervalMinutes:          360,
+		MaxAddPerRun:             10,
+		SkipInLibrary:            true,
+		SkipExistingSubscription: true,
+		Sources: PopularSourcesConfig{
+			"fbz_movies_hot":   {Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 10},
+			"fbz_broken_chart": {Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 10},
+			"fbz_tv_hot":       {Enabled: true, MinRating: 7.5, MinYear: 2020, MaxItems: 10},
+			"bangumi_today":    {Enabled: true, MinRating: 7.0, MinYear: 2022, MaxItems: 10},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdatePopularConfig: %v", err)
+	}
+
 	// Pre-create one subscription so skip_existing is exercised
-	_, err := svc.CreateContent(ctx, ContentUpsertRequest{
+	_, err = svc.CreateContent(ctx, ContentUpsertRequest{
 		Title: "葬送的芙莉莲", MediaType: "tv", TMDBID: 209867, Year: 2025, Season: 1,
 	})
 	if err != nil {
@@ -475,14 +460,11 @@ func TestPopularEngineProvidersDedupeDryRunAndSingleFlightLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunPopularOnce dry: %v", err)
 	}
-	if !strings.Contains(gotBGMUA, "MediaHub-Go") {
-		t.Fatalf("expected Bangumi User-Agent to include MediaHub-Go, got %q", gotBGMUA)
-	}
 	if runDry.WouldAddCount != 2 || runDry.AddedCount != 0 || runDry.SkippedLibraryCount != 1 || runDry.SkippedExistingCount != 1 || runDry.FilteredCount != 1 {
 		t.Fatalf("unexpected dry run counts: %+v", runDry)
 	}
-	if runDry.ErrorMessage == "" || !strings.Contains(runDry.ErrorMessage, "douban_movie") {
-		t.Fatalf("expected partial warning for douban_movie 403, got %q", runDry.ErrorMessage)
+	if runDry.ErrorMessage == "" || !strings.Contains(runDry.ErrorMessage, "fbz_broken_chart") {
+		t.Fatalf("expected partial warning for fbz_broken_chart, got %q", runDry.ErrorMessage)
 	}
 	listAfterDry, _ := svc.ListContents(ctx, ContentFilter{})
 	if listAfterDry.Total != 1 {
@@ -506,16 +488,19 @@ func TestPopularEngineProvidersDedupeDryRunAndSingleFlightLock(t *testing.T) {
 	blockCh := make(chan struct{})
 	startedCh := make(chan struct{})
 	var startOnce sync.Once
-	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		startOnce.Do(func() { close(startedCh) })
-		<-blockCh
-		_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
-	}))
-	defer slowSrv.Close()
+	slowProv := &blockingChartProvider{
+		sourceKey: "fbz_slow_chart",
+		onStart:   func() { startOnce.Do(func() { close(startedCh) }) },
+		blockCh:   blockCh,
+	}
 
-	svcSlow, _, _ := newTestService(t, WithChartProviders(
-		&TMDBChartProvider{APIKey: "k", BaseURL: slowSrv.URL, HTTPClient: slowSrv.Client()},
-	))
+	svcSlow, _, _ := newTestService(t, WithChartProviders(slowProv))
+	_, _ = svcSlow.UpdatePopularConfig(ctx, PopularConfig{
+		MaxAddPerRun: 5,
+		Sources: PopularSourcesConfig{
+			"fbz_slow_chart": {Enabled: true, MaxItems: 5},
+		},
+	})
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -533,6 +518,22 @@ func TestPopularEngineProvidersDedupeDryRunAndSingleFlightLock(t *testing.T) {
 	}
 	close(blockCh)
 	wg.Wait()
+}
+
+type blockingChartProvider struct {
+	sourceKey string
+	onStart   func()
+	blockCh   <-chan struct{}
+}
+
+func (b *blockingChartProvider) Name() string             { return "blocking" }
+func (b *blockingChartProvider) Supports(key string) bool { return key == b.sourceKey }
+func (b *blockingChartProvider) Fetch(_ context.Context, _ string, _ int) ([]ChartItem, error) {
+	if b.onStart != nil {
+		b.onStart()
+	}
+	<-b.blockCh
+	return nil, nil
 }
 
 func TestMPImportOfflineJSONLiveReadOnlyAndIdempotentExecute(t *testing.T) {
@@ -756,9 +757,7 @@ func TestImportBackupRestoresCustomTemplatesAcrossInstances(t *testing.T) {
 
 // P2-4 regression: invalid cron_expr returns HTTP 400; interval fallback fires on first tick.
 func TestPopularConfigCronValidationAndFirstTickIntervalFallback(t *testing.T) {
-	svc, r, _ := newTestService(t, WithChartProviders(
-		&TMDBChartProvider{APIKey: ""},
-	))
+	svc, r, _ := newTestService(t)
 	ctx := context.Background()
 
 	// 1. Invalid cron_expr rejected with HTTP 400
@@ -799,19 +798,19 @@ func TestPopularConfigCronValidationAndFirstTickIntervalFallback(t *testing.T) {
 	}
 }
 
-// P2-5 regression: Douban items without year must recover year or be filtered when MinYear > 0.
-func TestDoubanYearRecoveryAndUnknownYearFilteredWhenMinYearSet(t *testing.T) {
-	doubanSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"subjects": []map[string]any{
-				{"id": "1", "title": "老片无年份", "rate": "8.8"},
-				{"id": "2", "title": "标题自带年份 (2025)", "rate": "8.5"},
-				{"id": "3", "title": "经典旧片TMDB补全", "rate": "9.0"},
-				{"id": "4", "title": "新片TMDB补全", "rate": "8.6"},
+// P2-5 regression: items without year must recover year or be filtered when MinYear > 0.
+func TestFBZYearRecoveryAndUnknownYearFilteredWhenMinYearSet(t *testing.T) {
+	fbzClient := &stubFBZRankingsClient{
+		configured: true,
+		itemsByChart: map[string][]FBZRankingItem{
+			"douban_hot_movies": {
+				{Title: "老片无年份", DetailType: "movie", Rating: 8.8},
+				{Title: "标题自带年份 (2025)", DetailType: "movie", Rating: 8.5},
+				{Title: "经典旧片TMDB补全", DetailType: "movie", Rating: 9.0},
+				{Title: "新片TMDB补全", DetailType: "movie", Rating: 8.6},
 			},
-		})
-	}))
-	defer doubanSrv.Close()
+		},
+	}
 
 	resolver := &stubTMDBResolver{
 		matches: map[string]*TMDBMetadataMatch{
@@ -822,11 +821,11 @@ func TestDoubanYearRecoveryAndUnknownYearFilteredWhenMinYearSet(t *testing.T) {
 
 	svc, _, _ := newTestService(t,
 		WithTMDBResolver(resolver),
-		WithChartProviders(&DoubanChartProvider{BaseURL: doubanSrv.URL, HTTPClient: doubanSrv.Client()}),
+		WithFBZRankingsClient(fbzClient),
 	)
 	ctx := context.Background()
 
-	// Enable only douban_movie with MinYear = 2020
+	// Enable only douban_hot_movies with MinYear = 2020
 	cfg := PopularConfig{
 		Enabled:                  false,
 		DryRunDefault:            true,
@@ -834,7 +833,7 @@ func TestDoubanYearRecoveryAndUnknownYearFilteredWhenMinYearSet(t *testing.T) {
 		SkipInLibrary:            true,
 		SkipExistingSubscription: true,
 		Sources: PopularSourcesConfig{
-			DoubanMovie: PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 10},
+			"douban_hot_movies": {Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 10},
 		},
 	}
 	if _, err := svc.UpdatePopularConfig(ctx, cfg); err != nil {
@@ -855,7 +854,7 @@ func TestDoubanYearRecoveryAndUnknownYearFilteredWhenMinYearSet(t *testing.T) {
 		byTitle[it.Title] = it
 	}
 	if byTitle["老片无年份"].Decision != "filtered" || !strings.Contains(byTitle["老片无年份"].Reason, "年份未知") {
-		t.Fatalf("unknown-year Douban item must be filtered when MinYear>0, got %+v", byTitle["老片无年份"])
+		t.Fatalf("unknown-year item must be filtered when MinYear>0, got %+v", byTitle["老片无年份"])
 	}
 	if byTitle["标题自带年份 (2025)"].Decision != "would_add" || byTitle["标题自带年份 (2025)"].Year != 2025 {
 		t.Fatalf("title-year item should recover 2025 and pass, got %+v", byTitle["标题自带年份 (2025)"])
@@ -872,8 +871,8 @@ type cancelOnFetchProvider struct {
 	cancel func()
 }
 
-func (p *cancelOnFetchProvider) Name() string               { return "tmdb" }
-func (p *cancelOnFetchProvider) Supports(key string) bool   { return key == "tmdb_trending_movie" }
+func (p *cancelOnFetchProvider) Name() string             { return "fbz" }
+func (p *cancelOnFetchProvider) Supports(key string) bool { return key == "fbz_cancel_chart" }
 func (p *cancelOnFetchProvider) Fetch(ctx context.Context, _ string, _ int) ([]ChartItem, error) {
 	if p.cancel != nil {
 		p.cancel()
@@ -892,7 +891,7 @@ func TestPopularRunFinalizesWithDetachedContextOnCancellation(t *testing.T) {
 		DryRunDefault: true,
 		MaxAddPerRun:  5,
 		Sources: PopularSourcesConfig{
-			TMDBTrendingMovie: PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 5},
+			"fbz_cancel_chart": {Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 5},
 		},
 	}
 	if _, err := svc.UpdatePopularConfig(baseCtx, cfg); err != nil {
@@ -1084,7 +1083,7 @@ func (p *failingChartProvider) Fetch(_ context.Context, _ string, _ int) ([]Char
 // and TV items never inherit DefaultMovieTemplateID when DefaultTVTemplateID is nil.
 func TestP1_3_PopularSchedulerCronOnlyAllFailedStatusAndStrictTVTemplate(t *testing.T) {
 	// 1. Valid cron must NOT be triggered by shorter interval_minutes when cron is not due
-	svcCron, _, _ := newTestService(t, WithChartProviders(&TMDBChartProvider{APIKey: ""}))
+	svcCron, _, _ := newTestService(t)
 	ctx := context.Background()
 	_, err := svcCron.UpdatePopularConfig(ctx, PopularConfig{
 		Enabled:         true,
@@ -1105,12 +1104,12 @@ func TestP1_3_PopularSchedulerCronOnlyAllFailedStatusAndStrictTVTemplate(t *test
 	}
 
 	// 2. All enabled sources failing with 0 fetched items must produce status="failed" (not "partial")
-	svcFail, _, _ := newTestService(t, WithChartProviders(&failingChartProvider{source: "tmdb_trending_movie"}))
+	svcFail, _, _ := newTestService(t, WithChartProviders(&failingChartProvider{source: "fbz_failing_chart"}))
 	_, err = svcFail.UpdatePopularConfig(ctx, PopularConfig{
 		DryRunDefault: true,
 		MaxAddPerRun:  5,
 		Sources: PopularSourcesConfig{
-			TMDBTrendingMovie: PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 5},
+			"fbz_failing_chart": {Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 5},
 		},
 	})
 	if err != nil {
@@ -1126,18 +1125,14 @@ func TestP1_3_PopularSchedulerCronOnlyAllFailedStatusAndStrictTVTemplate(t *test
 	}
 
 	// 3. TV popular item must NOT inherit DefaultMovieTemplateID when DefaultTVTemplateID is nil
-	tmdbTV := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"results": []map[string]any{
-				{"id": 99001, "name": "纯剧集测试", "first_air_date": "2025-03-01", "vote_average": 8.8},
+	svcTV, _, _ := newTestService(t, WithFBZRankingsClient(&stubFBZRankingsClient{
+		configured: true,
+		itemsByChart: map[string][]FBZRankingItem{
+			"fbz_tv_trending": {
+				{TMDBID: 99001, Title: "纯剧集测试", ItemType: "series", DetailType: "tv", Year: 2025, Rating: 8.8},
 			},
-		})
+		},
 	}))
-	defer tmdbTV.Close()
-
-	svcTV, _, _ := newTestService(t, WithChartProviders(
-		&TMDBChartProvider{APIKey: "k", BaseURL: tmdbTV.URL, HTTPClient: tmdbTV.Client()},
-	))
 	movieTpl, err := svcTV.CreateRuleTemplate(ctx, RuleTemplateRequest{Name: "仅电影模板", MediaType: "movie"})
 	if err != nil {
 		t.Fatalf("create movie tpl: %v", err)
@@ -1148,7 +1143,7 @@ func TestP1_3_PopularSchedulerCronOnlyAllFailedStatusAndStrictTVTemplate(t *test
 		DefaultMovieTemplateID: &movieTpl.ID,
 		DefaultTVTemplateID:    nil,
 		Sources: PopularSourcesConfig{
-			TMDBTrendingTV: PopularSourceConfig{Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 5},
+			"fbz_tv_trending": {Enabled: true, MinRating: 7.0, MinYear: 2020, MaxItems: 5},
 		},
 	})
 	if err != nil {
@@ -1421,7 +1416,7 @@ func TestPopularEngine_TMDBEnrichmentPrefersTMDBPosterOverExternalURL(t *testing
 		Enabled:      true,
 		MaxAddPerRun: 10,
 		Sources: PopularSourcesConfig{
-			DoubanMovie: PopularSourceConfig{Enabled: true, MaxItems: 10},
+			"douban_movie": {Enabled: true, MaxItems: 10},
 		},
 	})
 	if err != nil {
@@ -1456,70 +1451,26 @@ func TestPopularEngine_TMDBEnrichmentPrefersTMDBPosterOverExternalURL(t *testing
 	}
 }
 
-func TestBangumiChartProvider_NormalizesHTTPPosterURL(t *testing.T) {
-	bgmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{
-				"items": []map[string]any{
-					{
-						"id":       1,
-						"name":     "Anime A",
-						"name_cn":  "番剧HTTP升级",
-						"air_date": "2026-04-01",
-						"images": map[string]any{
-							"large": "http://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg",
-						},
-					},
-					{
-						"id":       2,
-						"name":     "Anime B",
-						"name_cn":  "番剧端口80升级",
-						"air_date": "2026-04-02",
-						"images": map[string]any{
-							"common": "http://LAIN.BGM.TV:80/pic/cover/c/0a/ff/998877_xy-1.jpg",
-						},
-					},
-					{
-						"id":       3,
-						"name":     "Anime C",
-						"name_cn":  "番剧非80端口不误改",
-						"air_date": "2026-04-03",
-						"images": map[string]any{
-							"large": "http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg",
-						},
-					},
-					{
-						"id":       4,
-						"name":     "Anime D",
-						"name_cn":  "番剧非白名单域名不误改",
-						"air_date": "2026-04-04",
-						"images": map[string]any{
-							"medium": "http://evil.example/pic/cover/l/8f/2a/123456_AbCdE.jpg",
-						},
-					},
-				},
-			},
+func TestFBZPosterNormalization_UpgradesBangumiHTTPAndProxiesRelativePaths(t *testing.T) {
+	cases := []struct {
+		name      string
+		poster    string
+		itemID    string
+		inLibrary bool
+		want      string
+	}{
+		{"bangumi_http", "http://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg", "", false, "https://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg"},
+		{"bangumi_http_80", "http://LAIN.BGM.TV:80/pic/cover/c/0a/ff/998877_xy-1.jpg", "", false, "https://lain.bgm.tv/pic/cover/c/0a/ff/998877_xy-1.jpg"},
+		{"bangumi_non80", "http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg", "", false, "http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg"},
+		{"fbz_relative_primary", "/Items/uuid-1234/Images/Primary?api_key=leak", "uuid-1234", true, "/api/proxy/image/uuid-1234/primary"},
+		{"fbz_in_lib_empty_poster", "", "uuid-5678", true, "/api/proxy/image/uuid-5678/primary"},
+		{"tmdb_single_file", "/abcDEF1234.jpg", "", false, "/abcDEF1234.jpg"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NormalizeFBZPosterPath(tc.poster, tc.itemID, tc.inLibrary); got != tc.want {
+				t.Fatalf("NormalizeFBZPosterPath(%q, %q, %v) = %q, want %q", tc.poster, tc.itemID, tc.inLibrary, got, tc.want)
+			}
 		})
-	}))
-	defer bgmSrv.Close()
-
-	prov := &BangumiChartProvider{BaseURL: bgmSrv.URL, HTTPClient: bgmSrv.Client()}
-	items, err := prov.Fetch(context.Background(), "bangumi_calendar", 10)
-	if err != nil {
-		t.Fatalf("BangumiChartProvider.Fetch: %v", err)
-	}
-	if len(items) != 4 {
-		t.Fatalf("expected 4 items, got %d", len(items))
-	}
-	wantPosters := []string{
-		"https://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg",
-		"https://lain.bgm.tv/pic/cover/c/0a/ff/998877_xy-1.jpg",
-		"http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg",
-		"http://evil.example/pic/cover/l/8f/2a/123456_AbCdE.jpg",
-	}
-	for i, want := range wantPosters {
-		if items[i].PosterPath != want {
-			t.Fatalf("item[%d] (%s) PosterPath = %q, want %q", i, items[i].Title, items[i].PosterPath, want)
-		}
 	}
 }

@@ -29,14 +29,23 @@ type Service struct {
 	resourceSearcher   ResourceSearchFunc
 	resourceTransferer ResourceTransferFunc
 	unifiedPipeline    *UnifiedResourcePipeline
+	fbzRankings        FBZRankingsClient
 	chartProviders     []ChartProvider
 	logger             *logx.Logger
 	nowFn              func() time.Time
 
-	popularRunning atomic.Bool
-	schedMu        sync.Mutex
-	schedCancel    context.CancelFunc
-	schedDone      chan struct{}
+	popularRunning       atomic.Bool
+	popularCfgMu         sync.Mutex
+	fbzChartsCacheMu     sync.Mutex
+	fbzChartsCache       []FBZRankingChart
+	fbzChartsCacheAt     time.Time
+	fbzChartsCacheLoaded bool
+	fbzChartsCacheTTL    time.Duration
+	schedMu              sync.Mutex
+	schedCancel          context.CancelFunc
+	schedDone            chan struct{}
+	schedReloadCh        chan struct{}
+	schedReloadCount     atomic.Int64
 
 	searchCacheMu sync.Mutex
 	searchCache   map[int64]searchCacheEntry
@@ -92,21 +101,16 @@ func WithChartProviders(providers ...ChartProvider) Option {
 	}
 }
 
-func WithDefaultChartProviders(tmdbAPIKey, proxyURL string) Option {
+func WithFBZRankingsClient(client FBZRankingsClient) Option {
 	return func(s *Service) {
-		extClient := BuildExternalHTTPClient(proxyURL, 12*time.Second)
-		directClient := &http.Client{Timeout: 10 * time.Second}
-		s.chartProviders = []ChartProvider{
-			&TMDBChartProvider{
-				APIKey:     strings.TrimSpace(tmdbAPIKey),
-				HTTPClient: extClient,
-			},
-			&DoubanChartProvider{
-				HTTPClient: directClient,
-			},
-			&BangumiChartProvider{
-				HTTPClient: extClient,
-			},
+		s.fbzRankings = client
+	}
+}
+
+func WithFBZChartsCacheTTL(ttl time.Duration) Option {
+	return func(s *Service) {
+		if ttl > 0 {
+			s.fbzChartsCacheTTL = ttl
 		}
 	}
 }
@@ -129,18 +133,17 @@ func WithNowFunc(fn func() time.Time) Option {
 // NewService constructs a Subscription Center Service.
 func NewService(opts ...Option) *Service {
 	svc := &Service{
-		nowFn:          func() time.Time { return time.Now().UTC() },
-		libraryWake:    make(chan struct{}, 1),
-		requestWake:    make(chan struct{}, 1),
-		autoManualWake: make(chan struct{}, 1),
+		nowFn:             func() time.Time { return time.Now().UTC() },
+		fbzChartsCacheTTL: defaultFBZChartsCacheTTL,
+		schedReloadCh:     make(chan struct{}, 1),
+		libraryWake:       make(chan struct{}, 1),
+		requestWake:       make(chan struct{}, 1),
+		autoManualWake:    make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(svc)
 		}
-	}
-	if len(svc.chartProviders) == 0 {
-		WithDefaultChartProviders("", "")(svc)
 	}
 	return svc
 }
@@ -767,7 +770,14 @@ func (s *Service) UpdatePopularConfig(ctx context.Context, cfg PopularConfig) (*
 			return nil, fmt.Errorf("%w: 默认剧集规则模板不存在", ErrInvalidArgument)
 		}
 	}
-	return s.store.SavePopularConfig(ctx, cfg)
+	s.popularCfgMu.Lock()
+	saved, err := s.store.SavePopularConfig(ctx, cfg)
+	s.popularCfgMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	s.ReloadPopularScheduler()
+	return saved, nil
 }
 
 func (s *Service) ListPopularRuns(ctx context.Context, limit int) ([]PopularRun, error) {

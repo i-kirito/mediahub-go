@@ -1004,12 +1004,12 @@ func run() error {
 	// Wire the hhkan plugin into 全局搜索 as an extra "resources" group.
 	sysopsSvc.AttachResourceSearchers(web.NewHHKanGlobalSearchAdapter(pluginsSvc))
 
-	// Initialize Phase 1A Subscription Center (content subscriptions, rule engine, popular charts, MP import).
+	// Initialize Phase 1A Subscription Center (content subscriptions, rule engine, FBZ popular charts, MP import).
 	subscriptionSvc := subscription.NewService(
 		subscription.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
 		subscription.WithLibraryChecker(web.NewSubscriptionLibraryAdapter(embyCommunityChecker)),
 		subscription.WithTMDBResolver(web.NewSubscriptionTMDBAdapter(tmdbClient)),
-		subscription.WithDefaultChartProviders(cfg.TMDBAPIKey, cfg.ProxyURL),
+		subscription.WithFBZRankingsClient(web.NewSubscriptionFBZRankingsAdapter(embyClient)),
 		subscription.WithMoviePilotClient(moviepilotClient),
 		subscription.WithLogger(logger),
 	)
