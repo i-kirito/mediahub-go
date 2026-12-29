@@ -832,7 +832,13 @@ func (s *Service) handleGapUnignore(w http.ResponseWriter, r *http.Request) {
 		case "perfect":
 			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, body.ID)
 		default:
+			var seriesID string
+			var seasonNumber int
+			err := s.dbReader.QueryRowContext(r.Context(), `SELECT series_id, season_number FROM gap_records WHERE id = ?`, body.ID).Scan(&seriesID, &seasonNumber)
 			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ?`, body.ID)
+			if err == nil && seasonNumber < 0 && strings.TrimSpace(seriesID) != "" {
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, strings.TrimSpace(seriesID))
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已恢复监控"})

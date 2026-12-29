@@ -318,12 +318,43 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		t.Fatal("missing sub_admin session cookie")
 	}
 
-	subPageReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/subscriptions", nil)
+	// Sub-admin with ["all"] may open /subscriptions?tab=gaps|requests, but ALL /api/subscription-center/* APIs remain strictly 403.
+	subPageReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/subscriptions?tab=gaps", nil)
 	subPageReq.AddCookie(subCookie)
 	subPageRec := httptest.NewRecorder()
 	mainHandler.ServeHTTP(subPageRec, subPageReq)
-	if subPageRec.Code != http.StatusForbidden {
-		t.Fatalf("sub_admin(all) GET /subscriptions = %d want 403", subPageRec.Code)
+	if subPageRec.Code != http.StatusOK {
+		t.Fatalf("sub_admin(all) GET /subscriptions?tab=gaps = %d want 200", subPageRec.Code)
+	}
+	// Sub-admin without subscriptions/gaps/requests permissions MUST get 403 on /subscriptions and its tabs.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx,
+		`INSERT INTO local_users (id, username, password_hash, role, is_enabled, permissions) VALUES (8, 'dashsub', ?, 'sub_admin', 1, '["dashboard"]')`,
+		string(subHash)); err != nil {
+		t.Fatalf("seed dashsub local_user: %v", err)
+	}
+	dashLoginBody, _ := json.Marshal(map[string]string{"username": "dashsub", "password": "subadmin-pass-123"})
+	dashLoginReq := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/login", bytes.NewReader(dashLoginBody))
+	dashLoginReq.Header.Set("Content-Type", "application/json")
+	dashLoginRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(dashLoginRec, dashLoginReq)
+	var dashCookie *http.Cookie
+	for _, c := range dashLoginRec.Result().Cookies() {
+		if c.Name == auth.DefaultSessionCookieName {
+			dashCookie = c
+			break
+		}
+	}
+	if dashCookie == nil {
+		t.Fatal("missing dashsub session cookie")
+	}
+	for _, path := range []string{"/subscriptions", "/subscriptions?tab=gaps", "/subscriptions?tab=requests", "/subscriptions?tab=providers"} {
+		dashReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local"+path, nil)
+		dashReq.AddCookie(dashCookie)
+		dashRec := httptest.NewRecorder()
+		mainHandler.ServeHTTP(dashRec, dashReq)
+		if dashRec.Code != http.StatusForbidden {
+			t.Fatalf("sub_admin(dashboard) GET %s = %d want 403", path, dashRec.Code)
+		}
 	}
 	for _, ep := range endpoints {
 		req := httptest.NewRequest(ep.method, "http://mediahub.local"+ep.path, bytes.NewBufferString(`{}`))

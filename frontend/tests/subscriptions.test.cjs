@@ -2544,3 +2544,152 @@ test('Phase 2 regression: lazy-loaded 库内缺集 tab (24/page), promote/fill/i
   }
   assert.ok(envReq.calls.some(c => c.url === '/api/manage/requests/batch' && c.body && c.body.action === 'delete'));
 });
+
+test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, contents reload, unignore type/whole-series, quick-import approve, Season 0 & policy bounds', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+
+  // P2-2: Policy input bounds match backend validation (10..1440 min, 1..50 series)
+  assert.match(tpl, /id="sc-gaps-cfg-interval"[^>]*min="10"[^>]*max="1440"/);
+  assert.match(tpl, /id="sc-gaps-cfg-max-series"[^>]*min="1"[^>]*max="50"/);
+
+  const makeEnv = (opts) => {
+    const ids = [
+      'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps',
+      'sc-subs-view-body', 'sc-requests-view-body', 'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+      'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge', 'sc-requests-tab-badge',
+      'sc-gaps-kpi-series', 'sc-gaps-kpi-episodes', 'sc-gaps-kpi-waiting', 'sc-gaps-kpi-nores',
+      'sc-gaps-filter-q', 'sc-gaps-filter-status', 'sc-gaps-autofill-enabled', 'sc-gaps-tbody',
+      'sc-gaps-count-pill', 'sc-gaps-page-info', 'sc-gaps-page-prev', 'sc-gaps-page-next',
+      'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours', 'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
+      'sc-req-filter-q', 'sc-req-filter-status', 'sc-req-count-pill', 'sc-req-page-info', 'sc-req-page-prev', 'sc-req-page-next', 'sc-requests-tbody',
+    ];
+    const elements = {};
+    ids.forEach(id => { elements[id] = makeElement(id); });
+    ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps', 'sc-requests-view-body'].forEach(id => {
+      elements[id].classList.add('hidden');
+    });
+    elements['sc-gaps-filter-status'].value = 'all';
+    elements['sc-req-filter-status'].value = 'all';
+    elements['sc-gaps-cfg-interval'].value = '5';
+    elements['sc-gaps-cfg-max-series'].value = '99';
+
+    const tabBtns = ['contents', 'templates', 'popular', 'pt', 'providers', 'gaps'].map(t => {
+      const el = makeElement('tab-' + t);
+      el.getAttribute = a => (a === 'data-sc-tab' ? t : '');
+      return el;
+    });
+    const modeBtns = ['subs', 'requests'].map(m => {
+      const el = makeElement('mode-' + m);
+      el.getAttribute = a => (a === 'data-sc-contents-mode' ? m : '');
+      return el;
+    });
+
+    const calls = [];
+    const ctx = {
+      URLSearchParams,
+      console,
+      setTimeout,
+      clearTimeout,
+      location: { search: opts.search || '' },
+      __EP_NAV_IS_ADMIN: opts.isAdmin,
+      __EP_NAV_PERMISSIONS: opts.perms,
+      showToast() {},
+      async showConfirm() { return true; },
+      document: {
+        readyState: 'complete',
+        getElementById: id => elements[id] || null,
+        querySelectorAll(sel) {
+          if (sel === '[data-sc-tab]') return tabBtns;
+          if (sel === '[data-sc-contents-mode="subs"]') return [modeBtns[0]];
+          if (sel === '[data-sc-contents-mode]') return modeBtns;
+          return [];
+        },
+        addEventListener() {},
+      },
+      async fetch(url, fOpts) {
+        const method = (fOpts && fOpts.method) || 'GET';
+        const body = fOpts && fOpts.body ? JSON.parse(fOpts.body) : null;
+        calls.push({ url, method, body });
+        if (url === '/api/gaps/scan/progress') {
+          return { ok: true, json: async () => ({ status: 'success', data: { results: [
+            { series_id: 'sp-0', series_name: '特典番外剧', tmdb_id: '500', gaps: [{ season: 0, episode: 1, status: 0 }] },
+          ] } }) };
+        }
+        if (url === '/api/gaps/auto-fill') {
+          return { ok: true, json: async () => ({ status: 'success', data: { enabled: false, jobs: [] } }) };
+        }
+        if (url === '/api/gaps/auto-fill/status') {
+          return { ok: true, json: async () => ({ status: 'success', data: { config: { enabled: true, interval_minutes: 30, max_series_per_run: 10 } } }) };
+        }
+        if (url === '/api/gaps/config') {
+          return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+        }
+        if (url === '/api/gaps/ignores') {
+          return { ok: true, json: async () => ({ status: 'success', data: [
+            { id: 'perf-9', series_id: 'perf-9', series_name: '完美剧', type: 'perfect', target: '完美标记' },
+            { id: 88, series_id: 'whole-9', series_name: '整剧忽略', type: 'record', target: '全剧集' },
+          ] }) };
+        }
+        if (url.startsWith('/api/manage/requests?')) {
+          return { ok: true, json: async () => ({ status: 'success', total: 1, counts: { '0': 1 }, data: [
+            { id: 99, tmdb_id: 12345, season: 2, media_type: 'tv', title: '秒传剧集', status: 0, is_quick_import: true, quick_submission_id: 555 },
+          ] }) };
+        }
+        return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
+      },
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(jsSource, ctx);
+    return { ctx, elements, calls, tabBtns, modeBtns };
+  };
+
+  // 1. P1-1: sub_admin with only ['gaps'] skips admin endpoints, hides admin tabs & promote button, defaults to gaps
+  const subEnv = makeEnv({ isAdmin: false, perms: ['gaps'], search: '' });
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(subEnv.ctx.SubscriptionCenter.state.activeTab, 'gaps');
+  assert.equal(subEnv.calls.some(c => c.url.includes('/api/subscription-center/')), false, 'sub_admin must not call admin subscription-center APIs on init');
+  assert.equal(subEnv.tabBtns.find(b => b.id === 'tab-providers').classList.contains('hidden'), true);
+  assert.doesNotMatch(subEnv.elements['sc-gaps-tbody'].innerHTML, /data-sc-gap-action="promote"/, 'promote button must be hidden for sub_admin');
+  // P2-2: Season 0 must render S00, not S01!
+  assert.match(subEnv.elements['sc-gaps-tbody'].innerHTML, />S00</);
+  assert.doesNotMatch(subEnv.elements['sc-gaps-tbody'].innerHTML, />S01</);
+  // P1-2: autoCfg.enabled=true but afData.enabled=false -> switch reflects real effective state (false)
+  assert.equal(subEnv.elements['sc-gaps-autofill-enabled'].checked, false);
+
+  // 2. P1-2 & P2-2: toggleGapAutoFillEnabled & saveGapPolicy sync /api/gaps/auto-fill/toggle-all and clamp 10..1440 / 1..50
+  await subEnv.ctx.SubscriptionCenter.toggleGapAutoFillEnabled(true);
+  assert.ok(subEnv.calls.some(c => c.url === '/api/gaps/auto-fill/toggle-all' && c.body && c.body.enabled === true));
+  subEnv.elements['sc-gaps-cfg-interval'].value = '5';
+  subEnv.elements['sc-gaps-cfg-max-series'].value = '99';
+  await subEnv.ctx.SubscriptionCenter.saveGapPolicy();
+  const savedCfg = subEnv.calls.filter(c => c.url === '/api/gaps/auto-fill/config').pop();
+  assert.equal(savedCfg.body.interval_minutes, 10, 'interval_minutes must be clamped to >= 10');
+  assert.equal(savedCfg.body.max_series_per_run, 50, 'max_series_per_run must be clamped to <= 50');
+
+  // 3. P1-4: unignoreGapItem passes type:'perfect' for perfect records & calls /api/gaps/ignore/delete for 全剧集
+  await subEnv.ctx.SubscriptionCenter.unignoreGapItem('perf-9', '完美标记', '完美剧', 'perfect', 'perf-9');
+  assert.ok(subEnv.calls.some(c => c.url === '/api/gaps/unignore' && c.body && c.body.id === 'perf-9' && c.body.type === 'perfect'));
+  await subEnv.ctx.SubscriptionCenter.unignoreGapItem(88, '全剧集', '整剧忽略', 'record', 'whole-9');
+  assert.ok(subEnv.calls.some(c => c.url === '/api/gaps/ignore/delete' && c.body && c.body.id === 'whole-9' && c.body.target === '全剧集'));
+
+  // 4. P1-3: Admin opens ?tab=gaps then switches back to contents -> triggers loadContents()
+  const adminEnv = makeEnv({ isAdmin: true, perms: ['all'], search: '?tab=gaps' });
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(adminEnv.ctx.SubscriptionCenter.state.contentsLoaded, false);
+  adminEnv.ctx.SubscriptionCenter.switchTab('contents');
+  await new Promise(r => setImmediate(r));
+  assert.ok(adminEnv.calls.some(c => c.url.includes('/api/subscription-center/contents?')), 'switching back from ?tab=gaps to contents must trigger loadContents()');
+  assert.equal(adminEnv.ctx.SubscriptionCenter.state.contentsLoaded, true);
+
+  // 5. P1-6: Approving is_quick_import request calls /quick-import-approve with event_id instead of /status
+  const reqEnv = makeEnv({ isAdmin: true, perms: ['all'], search: '?tab=requests' });
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.match(reqEnv.elements['sc-requests-tbody'].innerHTML, /data-sc-req-quick-id="555"/);
+  await reqEnv.ctx.SubscriptionCenter.updateRequestTicketStatus(99, 1, '秒传剧集');
+  assert.ok(reqEnv.calls.some(c => c.url === '/api/manage/requests/12345/2/quick-import-approve' && c.body && c.body.event_id === 555));
+  assert.equal(reqEnv.calls.some(c => c.url === '/api/manage/requests/99/status'), false, 'quick-import approve must not fall back to generic /status');
+});

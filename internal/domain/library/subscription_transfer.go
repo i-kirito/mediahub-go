@@ -65,6 +65,10 @@ func (s *Service) WithSubscriptionTransfer(ctx context.Context, mark GapTransfer
 			} else {
 				finalizeErr = writeGapTransferMark(writeCtx, s.dbWriter, *previous)
 			}
+			if strings.HasPrefix(key, "hhkan:") {
+				_, delErr := s.dbWriter.ExecContext(writeCtx, "DELETE FROM gap_hhkan_submissions WHERE resource_key = ?", key)
+				finalizeErr = errors.Join(finalizeErr, delErr)
+			}
 		} else if submitted {
 			_, finalizeErr = s.dbWriter.ExecContext(writeCtx, "UPDATE gap_transfer_marks SET status = 'subscription_waiting', updated_at = ? WHERE resource_key = ?",
 				s.nowFn().UTC().Format(time.RFC3339Nano), key)
@@ -128,6 +132,16 @@ func (s *Service) reserveSubscriptionTransfer(ctx context.Context, mark GapTrans
 	}
 	if hhkanReserved > 0 {
 		return nil, ErrSubscriptionTransferReserved
+	}
+	if strings.HasPrefix(mark.ResourceKey, "hhkan:") && len(mark.EpisodeNumbers) > 1 && mark.SeriesID != "" && mark.SeasonNumber > 0 {
+		res, err := tx.ExecContext(ctx, `INSERT INTO gap_hhkan_submissions (resource_key, series_id, season_number, is_pack)
+			VALUES (?, ?, ?, 1) ON CONFLICT DO NOTHING`, mark.ResourceKey, mark.SeriesID, mark.SeasonNumber)
+		if err != nil {
+			return nil, err
+		}
+		if rowsAffected, rErr := res.RowsAffected(); rErr != nil || rowsAffected == 0 {
+			return nil, ErrSubscriptionTransferReserved
+		}
 	}
 	now := s.nowFn().UTC().Format(time.RFC3339Nano)
 	mark.CreatedAt, mark.UpdatedAt, mark.Status, mark.ResponseJSON = now, now, "subscription_pending", "{}"

@@ -798,7 +798,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 		providers = append(providers, resources.TG)
 	}
 	for _, provider := range providers {
-		if provider == resources.TGMonitor && run.tgAmbiguousTitles[resources.TGTitleKey(q.Title)] {
+		if (provider == resources.TGMonitor || provider == resources.HHKan) && run.tgAmbiguousTitles[resources.TGTitleKey(q.Title)] {
 			continue
 		}
 		q.Episodes = gapReadyEpisodes(ready)

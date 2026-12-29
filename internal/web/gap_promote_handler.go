@@ -10,29 +10,23 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"mediahub-go/internal/domain/library"
 	"mediahub-go/internal/domain/subscription"
 )
 
 var safePromoteSeriesIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 type gapPromoteHTTPRequest struct {
-	Season        int    `json:"season"`
-	TMDBID        int64  `json:"tmdb_id"`
-	Title         string `json:"title"`
-	OriginalTitle string `json:"original_title"`
-	Year          int    `json:"year"`
-	PosterPath    string `json:"poster_path"`
-	Overview      string `json:"overview"`
-	TotalEpisodes int    `json:"total_episodes"`
+	Season int `json:"season"`
 }
 
 func newGapPromoteHandler(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if deps.Subscription == nil {
+		if deps.Subscription == nil || deps.Library == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"status":  "error",
 				"code":    "subscription_unavailable",
-				"message": "订阅中心服务未启用",
+				"message": "订阅中心或媒体库服务未启用",
 			})
 			return
 		}
@@ -48,9 +42,14 @@ func newGapPromoteHandler(deps Dependencies) http.HandlerFunc {
 
 		var body gapPromoteHTTPRequest
 		if r.Body != nil {
-			dec := json.NewDecoder(io.LimitReader(r.Body, 32<<10))
-			if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-				writeJSON(w, http.StatusBadRequest, map[string]any{
+			r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+				code := http.StatusBadRequest
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					code = http.StatusRequestEntityTooLarge
+				}
+				writeJSON(w, code, map[string]any{
 					"status":  "error",
 					"code":    "invalid_json",
 					"message": "请求参数格式错误",
@@ -58,49 +57,54 @@ func newGapPromoteHandler(deps Dependencies) http.HandlerFunc {
 				return
 			}
 		}
-		if body.Season < 0 || body.Season > 999 || body.TMDBID < 0 || body.Year < 0 || body.Year > 2100 || body.TotalEpisodes < 0 {
+		if body.Season < 0 || body.Season > 999 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{
 				"status":  "error",
 				"code":    "invalid_argument",
-				"message": "季号、TMDB ID、年份或集数参数无效",
+				"message": "季号参数无效",
 			})
 			return
 		}
 
-		promoteReq := subscription.GapPromoteRequest{
-			SeriesID:      seriesID,
-			Title:         strings.TrimSpace(body.Title),
-			OriginalTitle: strings.TrimSpace(body.OriginalTitle),
-			TMDBID:        body.TMDBID,
-			Year:          body.Year,
-			Season:        body.Season,
-			PosterPath:    strings.TrimSpace(body.PosterPath),
-			Overview:      strings.TrimSpace(body.Overview),
-			TotalEpisodes: body.TotalEpisodes,
+		// Strictly resolve authoritative server-side metadata; never accept client-spoofed
+		// title, tmdb_id, year, poster_path, or overview.
+		meta, err := deps.Library.ResolveGapSeriesMetadata(r.Context(), seriesID, body.Season)
+		if err != nil {
+			switch {
+			case errors.Is(err, library.ErrNotFound):
+				writeJSON(w, http.StatusNotFound, map[string]any{
+					"status":  "error",
+					"code":    "series_not_found",
+					"message": "未找到对应的库内缺集剧集记录",
+				})
+			case errors.Is(err, library.ErrInvalidArgument):
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"status":  "error",
+					"code":    "invalid_series_id",
+					"message": "无效的剧集标识",
+				})
+			default:
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"status":  "error",
+					"code":    "metadata_lookup_failed",
+					"message": "读取剧集元数据失败",
+				})
+			}
+			return
 		}
 
-		// Authoritative server-side library/FBZ metadata takes precedence over caller fields.
-		if deps.Library != nil {
-			if meta, err := deps.Library.ResolveGapSeriesMetadata(r.Context(), seriesID, body.Season); err == nil && meta != nil {
-				if meta.Title != "" {
-					promoteReq.Title = meta.Title
-				}
-				if meta.OriginalTitle != "" {
-					promoteReq.OriginalTitle = meta.OriginalTitle
-				}
-				if meta.TMDBID > 0 {
-					promoteReq.TMDBID = meta.TMDBID
-				}
-				if meta.Year > 0 {
-					promoteReq.Year = meta.Year
-				}
-				if meta.Season > 0 && (body.Season <= 0 || meta.Season == body.Season) {
-					promoteReq.Season = meta.Season
-				}
-				if meta.TotalEpisodes > 0 {
-					promoteReq.TotalEpisodes = meta.TotalEpisodes
-				}
-			}
+		season := meta.Season
+		if body.Season > 0 {
+			season = body.Season
+		}
+		promoteReq := subscription.GapPromoteRequest{
+			SeriesID:      seriesID,
+			Title:         meta.Title,
+			OriginalTitle: meta.OriginalTitle,
+			TMDBID:        meta.TMDBID,
+			Year:          meta.Year,
+			Season:        season,
+			TotalEpisodes: meta.TotalEpisodes,
 		}
 
 		sub, created, err := deps.Subscription.PromoteGapSubscription(r.Context(), promoteReq)

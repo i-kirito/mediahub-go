@@ -340,15 +340,30 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 		data.PTPushes = queryRecentPTPushes(ctx, reader, dashboardMaxSubPTPushes)
 
 		// 6. Lightweight library gap summary (pure SQLite / memory, zero remote network I/O).
-		var gapSeries, gapEpisodes int
-		if err := reader.QueryRowContext(ctx, `
-			SELECT COUNT(DISTINCT series_id), COUNT(*)
-			FROM gap_records
-			WHERE status = 0 AND season_number >= 0 AND episode_number > 0
-			  AND series_id NOT IN (SELECT series_id FROM gap_records WHERE status IN (1, 2) AND (season_number < 0 OR episode_number < 0))
-		`).Scan(&gapSeries, &gapEpisodes); err == nil {
-			data.GapSeriesCount = gapSeries
-			data.GapMissingEpisodes = gapEpisodes
+		if h.deps.Library != nil {
+			if summary, err := h.deps.Library.CachedGapSummary(ctx); err == nil {
+				data.GapSeriesCount = summary.SeriesCount
+				data.GapMissingEpisodes = summary.MissingEpisodes
+			}
+		} else {
+			var gapSeries, gapEpisodes int
+			if err := reader.QueryRowContext(ctx, `
+				SELECT COUNT(DISTINCT g.series_id), COUNT(*)
+				FROM gap_records g
+				WHERE g.status = 0 AND g.season_number >= 0 AND g.episode_number > 0
+				  AND NOT EXISTS (
+					SELECT 1 FROM gap_records b
+					WHERE b.series_id = g.series_id AND b.status IN (1, 2)
+					  AND (b.season_number < 0 OR b.episode_number < 0)
+				  )
+				  AND NOT EXISTS (
+					SELECT 1 FROM gap_perfect_series p
+					WHERE p.series_id = g.series_id
+				  )
+			`).Scan(&gapSeries, &gapEpisodes); err == nil {
+				data.GapSeriesCount = gapSeries
+				data.GapMissingEpisodes = gapEpisodes
+			}
 		}
 		var autofillCfgRaw string
 		if err := reader.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = 'gaps_auto_fill_worker_config'`).Scan(&autofillCfgRaw); err == nil && strings.TrimSpace(autofillCfgRaw) != "" {

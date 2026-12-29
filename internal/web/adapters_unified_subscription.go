@@ -83,9 +83,13 @@ func (p unifiedSubscriptionAdapter) searchHHKanGap(ctx context.Context, q resour
 	var rows []map[string]any
 	probes := 0
 	for _, release := range catalog.Releases {
+		isPack := len(release.Episodes) > 1
 		if release.Resolve == nil || release.Season != q.Season || len(release.Episodes) == 0 ||
-			len(release.Episodes) > 1 && !catalog.AllowPack ||
+			isPack && !catalog.AllowPack ||
 			slices.ContainsFunc(release.Episodes, func(ep int) bool { return !slices.Contains(q.Episodes, ep) }) {
+			continue
+		}
+		if p.hhkanReleaseMarked(ctx, q.SeriesID, q.Season, release.MagnetID, isPack) {
 			continue
 		}
 		if probes >= catalog.ProbeMax {
@@ -107,6 +111,25 @@ func (p unifiedSubscriptionAdapter) searchHHKanGap(ctx context.Context, q resour
 		return nil, resources.Reason(err)
 	}
 	return rows, ""
+}
+
+func (p unifiedSubscriptionAdapter) hhkanReleaseMarked(ctx context.Context, seriesID string, season int, magnetID string, isPack bool) bool {
+	if p.db == nil {
+		return false
+	}
+	if strings.TrimSpace(magnetID) != "" {
+		var cnt int
+		if err := p.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_transfer_marks WHERE resource_key = ? AND status != 'failed'`, "hhkan:mid:"+strings.TrimSpace(magnetID)).Scan(&cnt); err == nil && cnt > 0 {
+			return true
+		}
+	}
+	if isPack && strings.TrimSpace(seriesID) != "" && season > 0 {
+		var cnt int
+		if err := p.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_hhkan_submissions WHERE series_id = ? AND season_number = ? AND is_pack = 1`, strings.TrimSpace(seriesID), season).Scan(&cnt); err == nil && cnt > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (p unifiedSubscriptionAdapter) gapCoverage(q resources.Query, provider string, row map[string]any) ([]int, bool) {

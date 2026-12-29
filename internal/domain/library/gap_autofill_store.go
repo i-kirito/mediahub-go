@@ -128,7 +128,122 @@ func (s *Service) ResolveGapSeriesMetadata(ctx context.Context, seriesID string,
 		}
 	}
 
+	if len(matchingRows) == 0 && meta.Title == "" && meta.TMDBID == 0 {
+		return nil, ErrNotFound
+	}
 	return meta, nil
+}
+
+// GapOverviewSummary is a lightweight, zero-network summary of open library gaps.
+type GapOverviewSummary struct {
+	SeriesCount     int
+	MissingEpisodes int
+}
+
+// CachedGapSummary computes open gap series & episode counts purely from memory/SQLite
+// without issuing remote HTTP calls, supporting both fbz_native and self_scan modes.
+func (s *Service) CachedGapSummary(ctx context.Context) (GapOverviewSummary, error) {
+	if s == nil || s.dbReader == nil {
+		return GapOverviewSummary{}, nil
+	}
+	blockedSeries := make(map[string]bool)
+	blockedEpisodes := make(map[gapEpisodeKey]bool)
+	if rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id, season_number, episode_number FROM gap_records WHERE status IN (1, 2) AND series_id IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var sid string
+			var sn, ep int
+			if rows.Scan(&sid, &sn, &ep) == nil && sid != "" {
+				if sn < 0 || ep < 0 {
+					blockedSeries[sid] = true
+				} else {
+					blockedEpisodes[gapEpisodeKey{sid, sn, ep}] = true
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	if rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id FROM gap_perfect_series WHERE series_id IS NOT NULL`); err == nil {
+		for rows.Next() {
+			var sid string
+			if rows.Scan(&sid) == nil && sid != "" {
+				blockedSeries[sid] = true
+			}
+		}
+		_ = rows.Close()
+	}
+
+	if s.nativeGaps(ctx) {
+		s.fbzCache.mu.Lock()
+		cached := slices.Clone(s.fbzCache.rows)
+		s.fbzCache.mu.Unlock()
+		seriesSet := make(map[string]struct{})
+		episodes := 0
+		for _, rec := range cached {
+			if rec.Status != 0 || rec.SeasonNumber < 0 || rec.EpisodeNumber <= 0 || rec.SeriesID == "" {
+				continue
+			}
+			if blockedSeries[rec.SeriesID] || blockedEpisodes[episodeKey(rec)] {
+				continue
+			}
+			seriesSet[rec.SeriesID] = struct{}{}
+			episodes++
+		}
+		return GapOverviewSummary{SeriesCount: len(seriesSet), MissingEpisodes: episodes}, nil
+	}
+
+	var seriesCount, missingEpisodes int
+	err := s.dbReader.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT g.series_id), COUNT(*)
+		FROM gap_records g
+		WHERE g.status = 0 AND g.season_number >= 0 AND g.episode_number > 0
+		  AND NOT EXISTS (
+			SELECT 1 FROM gap_records b
+			WHERE b.series_id = g.series_id AND b.status IN (1, 2)
+			  AND (b.season_number < 0 OR b.episode_number < 0)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM gap_perfect_series p
+			WHERE p.series_id = g.series_id
+		  )
+	`).Scan(&seriesCount, &missingEpisodes)
+	if err == nil && (seriesCount > 0 || missingEpisodes > 0) {
+		return GapOverviewSummary{SeriesCount: seriesCount, MissingEpisodes: missingEpisodes}, nil
+	}
+
+	if legacy := s.loadLegacyGapCacheResults(ctx); len(legacy) > 0 {
+		seriesSet := make(map[string]struct{})
+		episodes := 0
+		for _, item := range legacy {
+			sid, _ := item["series_id"].(string)
+			if sid == "" || blockedSeries[sid] {
+				continue
+			}
+			gaps, _ := item["gaps"].([]any)
+			count := 0
+			for _, raw := range gaps {
+				gm, _ := raw.(map[string]any)
+				if gm == nil {
+					continue
+				}
+				st, _ := gm["status"].(float64)
+				sn, _ := gm["season"].(float64)
+				ep, _ := gm["episode"].(float64)
+				if int(st) != 0 || int(sn) < 0 || int(ep) <= 0 {
+					continue
+				}
+				if blockedEpisodes[gapEpisodeKey{sid, int(sn), int(ep)}] {
+					continue
+				}
+				count++
+			}
+			if count > 0 {
+				seriesSet[sid] = struct{}{}
+				episodes += count
+			}
+		}
+		return GapOverviewSummary{SeriesCount: len(seriesSet), MissingEpisodes: episodes}, nil
+	}
+	return GapOverviewSummary{}, nil
 }
 
 func gapRowsTMDBID(rows []GapRecord) int {

@@ -138,12 +138,30 @@ func TestGapPromoteEndpointAuthoritativeMetadataIdempotentAndAuth(t *testing.T) 
 		t.Fatalf("admin promote cross-origin = %d want 403: %s", recBadOrigin.Code, recBadOrigin.Body.String())
 	}
 
-	// 3. Admin promote with conflicting client title/tmdb_id must trust server metadata.
+	// 2b. Unknown series_id MUST return 404 Not Found even when client supplies spoofed metadata.
+	unknownBody, _ := json.Marshal(map[string]any{
+		"season":  1,
+		"tmdb_id": 888888,
+		"title":   "SpoofedUnknownSeries",
+		"year":    2026,
+	})
+	reqUnknown := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/subscription-center/gaps/nonexistent-999/promote", bytes.NewReader(unknownBody))
+	reqUnknown.Header.Set("Content-Type", "application/json")
+	reqUnknown.Header.Set("Origin", "http://mediahub.local")
+	reqUnknown.AddCookie(adminCookie)
+	recUnknown := httptest.NewRecorder()
+	handler.ServeHTTP(recUnknown, reqUnknown)
+	if recUnknown.Code != http.StatusNotFound {
+		t.Fatalf("unknown series_id promote = %d want 404: %s", recUnknown.Code, recUnknown.Body.String())
+	}
+
+	// 3. Admin promote with conflicting client title/tmdb_id/year/poster_path must strictly ignore client metadata.
 	bodyBytes, _ := json.Marshal(map[string]any{
-		"season":  2,
-		"tmdb_id": 999999,
-		"title":   "ClientSpoofedTitle",
-		"year":    2012,
+		"season":      2,
+		"tmdb_id":     999999,
+		"title":       "ClientSpoofedTitle",
+		"year":        2012,
+		"poster_path": "/spoofed.jpg",
 	})
 	req := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/subscription-center/gaps/series-42/promote", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
@@ -167,6 +185,9 @@ func TestGapPromoteEndpointAuthoritativeMetadataIdempotentAndAuth(t *testing.T) 
 	}
 	if resp.Data.Title != "权力的游戏" || resp.Data.TMDBID != 1399 || resp.Data.Season != 2 {
 		t.Fatalf("expected server-authoritative metadata, got %+v", resp.Data)
+	}
+	if resp.Data.Year != 0 || resp.Data.PosterPath != "" {
+		t.Fatalf("client-spoofed year/poster_path must be ignored, got year=%d poster=%q", resp.Data.Year, resp.Data.PosterPath)
 	}
 	if resp.Data.SourceTag != "gap_autofill" || !resp.Data.Enabled || resp.Data.Status != "active" {
 		t.Fatalf("expected active gap_autofill subscription, got %+v", resp.Data)
@@ -406,6 +427,7 @@ func TestLegacyGapsAndRequestsAdminRedirectAndAuthFiveScenarios(t *testing.T) {
 	subNoPerm := &auth.Principal{UserID: "local:20", Username: "noperm", Role: "sub_admin", AuthSource: "local", Permissions: []string{"dashboard"}}
 	subGaps := &auth.Principal{UserID: "local:21", Username: "subgaps", Role: "sub_admin", AuthSource: "local", Permissions: []string{"gaps"}}
 	subReqs := &auth.Principal{UserID: "local:22", Username: "subreqs", Role: "sub_admin", AuthSource: "local", Permissions: []string{"requests_approve"}}
+	subReqAdmin := &auth.Principal{UserID: "local:23", Username: "subreqadm", Role: "sub_admin", AuthSource: "local", Permissions: []string{"requests_admin"}}
 	admin := &auth.Principal{UserID: "local-admin", Username: "admin", Role: "admin", AuthSource: "local"}
 
 	cases := []struct {
@@ -461,6 +483,69 @@ func TestLegacyGapsAndRequestsAdminRedirectAndAuthFiveScenarios(t *testing.T) {
 				t.Fatalf("%s body missing %q: %s", tc.name, tc.wantTemplate, rec.Body.String())
 			}
 		})
+	}
+
+	// Follow 302 Location & verify per-tab sub_admin gating (P1-1 regression).
+	followCases := []struct {
+		name      string
+		principal *auth.Principal
+		startPath string
+		wantLoc   string
+		denied    []string
+		emptyLoc  string
+	}{
+		{
+			name:      "sub_gaps_follow",
+			principal: subGaps,
+			startPath: "/gaps",
+			wantLoc:   "/subscriptions?tab=gaps",
+			emptyLoc:  "/subscriptions?tab=gaps",
+			denied:    []string{"/subscriptions?tab=requests", "/subscriptions?tab=contents", "/subscriptions?tab=templates", "/subscriptions?tab=popular", "/subscriptions?tab=pt", "/subscriptions?tab=providers"},
+		},
+		{
+			name:      "sub_reqs_approve_follow",
+			principal: subReqs,
+			startPath: "/requests_admin",
+			wantLoc:   "/subscriptions?tab=requests",
+			emptyLoc:  "/subscriptions?tab=requests",
+			denied:    []string{"/subscriptions?tab=gaps", "/subscriptions?tab=contents", "/subscriptions?tab=providers"},
+		},
+		{
+			name:      "sub_reqs_admin_follow",
+			principal: subReqAdmin,
+			startPath: "/requests_admin",
+			wantLoc:   "/subscriptions?tab=requests",
+			emptyLoc:  "/subscriptions?tab=requests",
+			denied:    []string{"/subscriptions?tab=gaps", "/subscriptions?tab=templates"},
+		},
+	}
+	for _, fc := range followCases {
+		t.Run(fc.name, func(t *testing.T) {
+			rec := doPageRequest(r, http.MethodGet, fc.startPath, fc.principal)
+			if rec.Code != http.StatusFound || rec.Header().Get("Location") != fc.wantLoc {
+				t.Fatalf("%s start GET %s = %d loc=%q want 302 %q", fc.name, fc.startPath, rec.Code, rec.Header().Get("Location"), fc.wantLoc)
+			}
+			followed := doPageRequest(r, http.MethodGet, rec.Header().Get("Location"), fc.principal)
+			if followed.Code != http.StatusOK {
+				t.Fatalf("%s followed GET %s = %d want 200", fc.name, fc.wantLoc, followed.Code)
+			}
+			emptyRec := doPageRequest(r, http.MethodGet, "/subscriptions", fc.principal)
+			if emptyRec.Code != http.StatusFound || emptyRec.Header().Get("Location") != fc.emptyLoc {
+				t.Fatalf("%s GET /subscriptions = %d loc=%q want 302 %q", fc.name, emptyRec.Code, emptyRec.Header().Get("Location"), fc.emptyLoc)
+			}
+			for _, deniedPath := range fc.denied {
+				dRec := doPageRequest(r, http.MethodGet, deniedPath, fc.principal)
+				if dRec.Code != http.StatusForbidden {
+					t.Fatalf("%s GET %s = %d want 403", fc.name, deniedPath, dRec.Code)
+				}
+			}
+		})
+	}
+	for _, deniedPath := range []string{"/subscriptions", "/subscriptions?tab=gaps", "/subscriptions?tab=requests"} {
+		dRec := doPageRequest(r, http.MethodGet, deniedPath, subNoPerm)
+		if dRec.Code != http.StatusForbidden {
+			t.Fatalf("subNoPerm GET %s = %d want 403", deniedPath, dRec.Code)
+		}
 	}
 }
 
@@ -522,5 +607,208 @@ func TestDashboardSubscriptionsOverviewIncludesGapSummary(t *testing.T) {
 	}
 	if payload.Data.GapSeriesCount != 2 || payload.Data.GapMissingEpisodes != 3 || !payload.Data.GapAutoFillEnabled {
 		t.Fatalf("unexpected gap summary: %+v", payload.Data)
+	}
+
+	// P2-1 regression: gap_perfect_series must also be excluded from dashboard summary.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO gap_perfect_series (series_id, series_name) VALUES ('s2', '剧集B')
+	`); err != nil {
+		t.Fatalf("seed gap_perfect_series: %v", err)
+	}
+	rec2 := httptest.NewRecorder()
+	h.handleSubscriptions(rec2, httptest.NewRequest(http.MethodGet, "/api/dashboard/subscriptions", nil))
+	var payload2 struct {
+		Data dashboardSubscriptionsData `json:"data"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &payload2); err != nil {
+		t.Fatalf("unmarshal dashboard subscriptions 2: %v", err)
+	}
+	if payload2.Data.GapSeriesCount != 1 || payload2.Data.GapMissingEpisodes != 2 {
+		t.Fatalf("expected gap_perfect_series s2 excluded (1 series / 2 eps), got %+v", payload2.Data)
+	}
+}
+
+func TestGapUnignoreWholeSeriesAndPerfectSeriesCleanup(t *testing.T) {
+	ctx := context.Background()
+	mgr := openP2TestDB(t)
+	libSvc := library.NewService(library.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := libSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("library schema: %v", err)
+	}
+	localAuth := true
+	authSvc, err := auth.NewService(ctx, auth.ServiceConfig{
+		DB:                 mgr.MediaHub,
+		JWTSecret:          "unignore-test-secret-0123456789abcdef",
+		LocalAuthEnabled:   &localAuth,
+		LocalAdminUsername: "admin",
+		LocalAdminPassword: "admin-test-password",
+	})
+	if err != nil {
+		t.Fatalf("auth.NewService: %v", err)
+	}
+	h := NewMainHandler(Dependencies{DB: mgr, Auth: authSvc, Library: libSvc})
+	admCookie := loginTestCookie(t, h, "admin", "admin-test-password")
+
+	// Seed a gap_perfect_series row and a whole-series ignored series (status=1 episode rows + season=-1 marker).
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO gap_perfect_series (series_id, series_name) VALUES ('perf-1', '完美剧');
+		INSERT INTO gap_records (series_id, series_name, season_number, episode_number, status, created_at)
+		VALUES
+			('ign-1', '整剧忽略测试', 1, 1, 1, '2026-12-29T00:00:00Z'),
+			('ign-1', '整剧忽略测试', 1, 2, 1, '2026-12-29T00:00:00Z'),
+			('ign-1', '整剧忽略测试', -1, -1, 1, '2026-12-29T00:00:00Z');
+	`); err != nil {
+		t.Fatalf("seed ignore fixtures: %v", err)
+	}
+	var markerID int64
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT id FROM gap_records WHERE series_id='ign-1' AND season_number=-1`).Scan(&markerID); err != nil {
+		t.Fatalf("query marker id: %v", err)
+	}
+
+	// 1. Unignore type="perfect" deletes gap_perfect_series.
+	reqPerf := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/gaps/unignore", strings.NewReader(`{"id":"perf-1","type":"perfect"}`))
+	reqPerf.Header.Set("Content-Type", "application/json")
+	reqPerf.Header.Set("Origin", "http://mediahub.local")
+	reqPerf.AddCookie(admCookie)
+	recPerf := httptest.NewRecorder()
+	h.ServeHTTP(recPerf, reqPerf)
+	if recPerf.Code != http.StatusOK {
+		t.Fatalf("unignore perfect = %d: %s", recPerf.Code, recPerf.Body.String())
+	}
+	var perfCount int
+	_ = mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_perfect_series WHERE series_id='perf-1'`).Scan(&perfCount)
+	if perfCount != 0 {
+		t.Fatalf("expected gap_perfect_series deleted, got count=%d", perfCount)
+	}
+
+	// 2. Unignore type="record" on season_number=-1 marker cleans ALL status=1 rows for ign-1.
+	bodyRec, _ := json.Marshal(map[string]any{"id": markerID, "type": "record"})
+	reqRec := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/gaps/unignore", bytes.NewReader(bodyRec))
+	reqRec.Header.Set("Content-Type", "application/json")
+	reqRec.Header.Set("Origin", "http://mediahub.local")
+	reqRec.AddCookie(admCookie)
+	recRec := httptest.NewRecorder()
+	h.ServeHTTP(recRec, reqRec)
+	if recRec.Code != http.StatusOK {
+		t.Fatalf("unignore record = %d: %s", recRec.Code, recRec.Body.String())
+	}
+	var remainCount int
+	_ = mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_records WHERE series_id='ign-1' AND status=1`).Scan(&remainCount)
+	if remainCount != 0 {
+		t.Fatalf("expected all status=1 rows for ign-1 cleaned, got remain=%d", remainCount)
+	}
+}
+
+type stubHDHiveSearchClient struct {
+	items []plugins.HDHiveSearchItem
+}
+
+func (s *stubHDHiveSearchClient) Configured() bool { return true }
+func (s *stubHDHiveSearchClient) Search(_ context.Context, _ plugins.HDHiveSearchRequest) ([]plugins.HDHiveSearchItem, error) {
+	return s.items, nil
+}
+func (s *stubHDHiveSearchClient) Checkin(_ context.Context, _, _ string) (*plugins.HDHiveCheckinOutcome, error) {
+	return &plugins.HDHiveCheckinOutcome{Success: true}, nil
+}
+func (s *stubHDHiveSearchClient) Unlock(_ context.Context, req plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
+	return &plugins.HDHiveUnlockOutcome{Success: true, ShareURL: "https://115.com/s/hd" + req.Slug, PointsCost: 0}, nil
+}
+
+func TestHDHiveUnifiedMaxCreditOverridesLegacyLimitAndHHKanPackLedger(t *testing.T) {
+	ctx := context.Background()
+	mgr := openP2TestDB(t)
+	secretKey := []byte("0123456789abcdef0123456789abcdef")
+
+	hdClient := &stubHDHiveSearchClient{
+		items: []plugins.HDHiveSearchItem{
+			{Slug: "cost-15", Title: "Show S01E01 2160p", PointsCost: 15, Raw: map[string]any{"pan_type": "115", "unlock_points": 15}},
+			{Slug: "cost-25", Title: "Show S01E02 2160p", PointsCost: 25, Raw: map[string]any{"pan_type": "115", "unlock_points": 25}},
+		},
+	}
+	pluginsSvc := plugins.NewService(
+		plugins.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		plugins.WithSecretKey(secretKey),
+		plugins.WithHDHiveClient(hdClient),
+		plugins.WithDryRun(false),
+	)
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("plugins schema: %v", err)
+	}
+	enabled := true
+	for _, id := range []string{"cloud115", "hdhive"} {
+		if _, err := pluginsSvc.TogglePlugin(ctx, id, &enabled); err != nil {
+			t.Fatalf("enable %s: %v", id, err)
+		}
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false}, "test"); err != nil {
+		t.Fatalf("save cloud115 config: %v", err)
+	}
+	// Legacy plugin limit is 0, but unified source controller sets MaxUnlockPoints = 20.
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "hdhive", map[string]any{
+		"dry_run":              false,
+		"unlock_limit_enabled": true,
+		"unlock_points_limit":  0,
+	}, "test"); err != nil {
+		t.Fatalf("save hdhive config: %v", err)
+	}
+	max20 := 20
+	rows, err := pluginsSvc.SearchHDHiveResources(ctx, resources.Query{
+		Automatic:       true,
+		Title:           "Show",
+		MediaType:       "tv",
+		TMDBID:          12345,
+		Season:          1,
+		MaxUnlockPoints: &max20,
+	})
+	if err != nil {
+		t.Fatalf("SearchHDHiveResources: %v", err)
+	}
+	if len(rows) != 1 || rows[0]["slug"] != "cost-15" {
+		t.Fatalf("expected unified MaxUnlockPoints=20 to admit cost-15 and block cost-25 despite legacy limit=0, got %+v", rows)
+	}
+
+	// P2-3: multi-episode hhkan transfer writes gap_hhkan_submissions(is_pack=1) and blocks duplicate pack.
+	libSvc := library.NewService(library.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := libSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("library schema: %v", err)
+	}
+	libSvc.StartGapAutoFillWorker(ctx)
+	defer libSvc.StopGapAutoFillWorker()
+
+	mark1 := library.GapTransferMark{
+		ResourceKey:    "hhkan:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		ResourceTitle:  "Pack 1",
+		SeriesID:       "s-pack",
+		SeriesName:     "Pack Show",
+		SeasonNumber:   1,
+		EpisodeNumbers: []int{1, 2, 3},
+	}
+	if err := libSvc.WithSubscriptionTransfer(ctx, mark1, 12345, []string{"hhkan:mid:m1"}, func(context.Context, func(string, []string) error) (bool, bool, error) {
+		return true, false, nil
+	}); err != nil {
+		t.Fatalf("first pack reservation failed: %v", err)
+	}
+	var packCount int
+	if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_hhkan_submissions WHERE series_id='s-pack' AND season_number=1 AND is_pack=1`).Scan(&packCount); err != nil || packCount != 1 {
+		t.Fatalf("expected gap_hhkan_submissions pack lock recorded, count=%d err=%v", packCount, err)
+	}
+	// Second pack for same (series_id, season) with a different magnet MUST be rejected.
+	mark2 := library.GapTransferMark{
+		ResourceKey:    "hhkan:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		ResourceTitle:  "Pack 2",
+		SeriesID:       "s-pack",
+		SeriesName:     "Pack Show",
+		SeasonNumber:   1,
+		EpisodeNumbers: []int{4, 5},
+	}
+	if err := libSvc.WithSubscriptionTransfer(ctx, mark2, 12345, []string{"hhkan:mid:m2"}, func(context.Context, func(string, []string) error) (bool, bool, error) {
+		return true, false, nil
+	}); err == nil {
+		t.Fatalf("expected second hhkan pack for same (series_id, season) to be blocked by gap_hhkan_submissions unique pack lock")
+	}
+	// Verify pre-probe filter skips marked pack without wasting ProbeMax.
+	adapter := unifiedSubscriptionAdapter{db: mgr.MediaHub.Reader}
+	if !adapter.hhkanReleaseMarked(ctx, "s-pack", 1, "m-other", true) {
+		t.Fatalf("expected hhkanReleaseMarked to detect existing season pack before probing")
 	}
 }

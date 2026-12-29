@@ -180,6 +180,9 @@ func TestRealLayoutNavPermissionsForMediahub(t *testing.T) {
 	if !strings.Contains(body, `href="/subscriptions"`) {
 		t.Fatalf("consolidated /subscriptions nav link must appear in layout.html")
 	}
+	if strings.Contains(linkClass("/subscriptions"), "hidden") {
+		t.Fatalf("subscriptions nav unexpectedly hidden for mediahub (holds gaps/requests_admin): %s", linkClass("/subscriptions"))
+	}
 	if strings.Contains(linkClass("/refine"), "hidden") {
 		t.Fatalf("refine nav unexpectedly hidden for mediahub: %s", linkClass("/refine"))
 	}
@@ -283,12 +286,28 @@ func TestRealTemplatesRenderForAllPages(t *testing.T) {
 			t.Fatalf("admin render %s = %d: %s", targetPath, rec.Code, rec.Body.String())
 		}
 		want := http.StatusForbidden
-		if len(rt.Permissions) == 0 || (!rt.AdminOnly && auth.SubAdminHasPage(mediahub, rt.Permissions...)) {
+		if rt.Path == "/subscriptions" {
+			want = http.StatusFound
+		} else if len(rt.Permissions) == 0 || (!rt.AdminOnly && auth.SubAdminHasPage(mediahub, rt.Permissions...)) {
 			want = http.StatusOK
 		}
 		rec = doPageRequest(r, http.MethodGet, targetPath, mediahub)
 		if rec.Code != want {
 			t.Fatalf("mediahub render %s = %d want %d: %s", targetPath, rec.Code, want, rec.Body.String())
+		}
+		if rt.Path == "/subscriptions" {
+			for _, allowedTab := range []string{"/subscriptions?tab=gaps", "/subscriptions?tab=requests"} {
+				tabRec := doPageRequest(r, http.MethodGet, allowedTab, mediahub)
+				if tabRec.Code != http.StatusOK {
+					t.Fatalf("mediahub render %s = %d want 200", allowedTab, tabRec.Code)
+				}
+			}
+			for _, deniedTab := range []string{"/subscriptions?tab=contents", "/subscriptions?tab=providers"} {
+				tabRec := doPageRequest(r, http.MethodGet, deniedTab, mediahub)
+				if tabRec.Code != http.StatusForbidden {
+					t.Fatalf("mediahub render %s = %d want 403", deniedTab, tabRec.Code)
+				}
+			}
 		}
 		if rt.Path == "/refine" {
 			body := rec.Body.String()

@@ -70,7 +70,7 @@ var Stage23PageRoutes = []Stage1PageRoute{
 	{Path: "/refiner", Template: "refine_items.html", ActivePage: "refine", Permissions: []string{"refine", "insight"}, Title: "画质与洗版"},
 	{Path: "/downloads", Template: "downloads.html", ActivePage: "downloads", Permissions: []string{"downloads"}, Title: "下载中心"},
 	{Path: "/calendar", Template: "calendar.html", ActivePage: "calendar", Permissions: []string{"calendar"}, Title: "追剧日历"},
-	{Path: "/subscriptions", Template: "subscriptions.html", ActivePage: "subscriptions", Permissions: []string{"subscriptions"}, AdminOnly: true, Title: "订阅中心"},
+	{Path: "/subscriptions", Template: "subscriptions.html", ActivePage: "subscriptions", Permissions: []string{"subscriptions", "gaps", "requests_admin", "requests_approve"}, Title: "订阅中心"},
 	{Path: "/plugins", Template: "plugins.html", ActivePage: "plugins", Permissions: []string{"plugins"}, Title: "插件中心", AdminOnly: true},
 	{Path: "/requests_admin", Template: "requests_admin.html", ActivePage: "requests_admin", Permissions: []string{"requests_admin", "requests_approve"}, Title: "求片管理"},
 	{Path: "/points", Template: "points.html", ActivePage: "points", Permissions: []string{"points"}, Title: "积分中心"},
@@ -535,6 +535,44 @@ func (e *TemplateEngine) MountStage23PagesWithAuth(
 				if !subAdminPageAllowed(req, rt) {
 					http.Error(w, "无此页面权限", http.StatusForbidden)
 					return
+				}
+				if rt.Path == "/subscriptions" {
+					if p, ok := auth.PrincipalFromContext(req.Context()); ok && isLocalSubAdmin(p) {
+						tab := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("tab")))
+						hasFull := auth.SubAdminHasPage(p, "subscriptions")
+						hasGaps := hasFull || auth.SubAdminHasPage(p, "gaps")
+						hasReqs := hasFull || auth.SubAdminHasPage(p, "requests_admin", "requests_approve")
+						switch tab {
+						case "gaps":
+							if !hasGaps {
+								http.Error(w, "无此页面权限", http.StatusForbidden)
+								return
+							}
+						case "requests":
+							if !hasReqs {
+								http.Error(w, "无此页面权限", http.StatusForbidden)
+								return
+							}
+						case "":
+							if !hasFull {
+								if hasGaps {
+									redirectLegacyPageToSubscriptions(w, req, "gaps")
+									return
+								}
+								if hasReqs {
+									redirectLegacyPageToSubscriptions(w, req, "requests")
+									return
+								}
+								http.Error(w, "无此页面权限", http.StatusForbidden)
+								return
+							}
+						default:
+							if !hasFull {
+								http.Error(w, "无此页面权限", http.StatusForbidden)
+								return
+							}
+						}
+					}
 				}
 				if (rt.Path == "/gaps" || rt.Path == "/requests_admin") && strings.TrimSpace(req.URL.Query().Get("legacy")) != "1" {
 					tab := "gaps"

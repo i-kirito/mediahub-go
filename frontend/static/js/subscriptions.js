@@ -111,6 +111,7 @@
         rhSnapshots: [],
         rhActiveSnapshot: null,
         openModalStack: [],
+        contentsLoaded: false,
         contentsMode: 'subs',
         gapsLoaded: false,
         gapsPage: 1,
@@ -369,13 +370,48 @@
         return loadContents();
     }
 
+    function getNavAccess() {
+        const isAdmin = global.__EP_NAV_IS_ADMIN === undefined ? true : Boolean(global.__EP_NAV_IS_ADMIN);
+        const perms = Array.isArray(global.__EP_NAV_PERMISSIONS) ? global.__EP_NAV_PERMISSIONS : [];
+        const hasPerm = key => isAdmin || perms.includes('all') || perms.includes(key) || perms.some(p => String(p).indexOf(key + ':') === 0);
+        const hasSubscriptions = isAdmin || hasPerm('subscriptions');
+        const hasGaps = hasSubscriptions || hasPerm('gaps');
+        const hasRequests = hasSubscriptions || hasPerm('requests_admin') || hasPerm('requests_approve');
+        return { isAdmin, hasSubscriptions, hasGaps, hasRequests };
+    }
+
+    function applyNavPermissionsUI() {
+        const access = getNavAccess();
+        if (access.hasSubscriptions || !global.document || typeof global.document.querySelectorAll !== 'function') {
+            return;
+        }
+        const adminTabs = new Set(['templates', 'popular', 'pt', 'providers']);
+        global.document.querySelectorAll('[data-sc-tab]').forEach(btn => {
+            const tab = btn.getAttribute('data-sc-tab');
+            if (adminTabs.has(tab)) btn.classList.add('hidden');
+            if (tab === 'contents' && !access.hasRequests) btn.classList.add('hidden');
+            if (tab === 'gaps' && !access.hasGaps) btn.classList.add('hidden');
+        });
+        global.document.querySelectorAll('[data-sc-jump-tab="providers"]').forEach(btn => btn.classList.add('hidden'));
+        global.document.querySelectorAll('[data-sc-contents-mode="subs"]').forEach(btn => btn.classList.add('hidden'));
+        const subsBody = byId('sc-subs-view-body');
+        if (subsBody) subsBody.classList.add('hidden');
+    }
+
     function switchTab(tab) {
+        const access = getNavAccess();
         if (tab === 'requests') {
+            if (!access.hasRequests) return;
             switchTab('contents');
             setContentsMode('requests');
             return;
         }
         const resolvedTab = tab === 'mp-import' ? 'templates' : tab;
+        if (!access.hasSubscriptions) {
+            if (resolvedTab === 'gaps' && !access.hasGaps) return;
+            if (resolvedTab === 'contents' && !access.hasRequests) return;
+            if (resolvedTab !== 'gaps' && resolvedTab !== 'contents') return;
+        }
         state.activeTab = resolvedTab;
         const panels = ['contents', 'templates', 'popular', 'pt', 'providers', 'gaps'];
         panels.forEach(name => {
@@ -388,6 +424,11 @@
                 btn.classList.toggle('is-active', active);
                 btn.setAttribute('aria-selected', active ? 'true' : 'false');
             });
+        }
+        if (resolvedTab === 'contents' && !access.hasSubscriptions && access.hasRequests) {
+            setContentsMode('requests');
+        } else if (resolvedTab === 'contents' && state.contentsMode === 'subs' && !state.contentsLoaded && access.hasSubscriptions) {
+            loadContents();
         }
         if (resolvedTab === 'popular' && !state.popularConfig) {
             loadPopularTab();
@@ -518,6 +559,7 @@
         try {
             const res = await apiFetch('/contents?' + params.toString());
             const data = res.data || res;
+            state.contentsLoaded = true;
             state.contents = Array.isArray(data.items) ? data.items : [];
             state.total = Number(data.total || 0);
             renderContentStats(data.stats || {});
@@ -1592,7 +1634,8 @@
                 else if (action === 'unignore') {
                     const igID = gapActBtn.getAttribute('data-sc-gap-ignore-id') || '';
                     const igTarget = gapActBtn.getAttribute('data-sc-gap-ignore-target') || '';
-                    unignoreGapItem(igID, igTarget, title);
+                    const igType = gapActBtn.getAttribute('data-sc-gap-ignore-type') || 'record';
+                    unignoreGapItem(igID, igTarget, title, igType, seriesID);
                 }
                 return;
             }
@@ -1604,8 +1647,9 @@
                 const tmdbID = Number(reqActBtn.getAttribute('data-sc-req-tmdb') || 0);
                 const season = Number(reqActBtn.getAttribute('data-sc-req-season') || 0);
                 const title = reqActBtn.getAttribute('data-sc-req-title') || '';
+                const quickID = Number(reqActBtn.getAttribute('data-sc-req-quick-id') || 0);
                 if (action === 'delete') deleteRequestTicket(id, tmdbID, season, title);
-                else updateRequestTicketStatus(id, Number(action), title);
+                else updateRequestTicketStatus(id, Number(action), title, { tmdbID, season, quickSubmissionID: quickID });
                 return;
             }
 
@@ -4460,7 +4504,7 @@
             }
 
             const afSwitch = byId('sc-gaps-autofill-enabled');
-            if (afSwitch) afSwitch.checked = Boolean(autoCfg.enabled);
+            if (afSwitch) afSwitch.checked = Boolean(autoCfg.enabled && afData.enabled !== false);
             const autoScanEl = byId('sc-gaps-cfg-auto-scan');
             if (autoScanEl) autoScanEl.checked = Boolean(gapCfg.auto_scan_enabled);
             const scanHrsEl = byId('sc-gaps-cfg-scan-hours');
@@ -4519,7 +4563,7 @@
                 + '<td><span class="sc-ep-preview">' + escapeHTML(it.target || '整剧忽略') + '</span></td>'
                 + '<td><span class="sc-chip sc-chip-neutral">已忽略</span></td>'
                 + '<td class="text-right"><div class="sc-gaps-row-actions">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-gap-action="unignore" data-sc-gap-ignore-id="' + escapeHTML(it.id || it.series_id || '') + '" data-sc-gap-ignore-target="' + escapeHTML(it.target || 'series') + '" data-sc-gap-title="' + escapeHTML(it.series_name || '') + '">恢复</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-gap-action="unignore" data-sc-gap-ignore-id="' + escapeHTML(it.id || it.series_id || '') + '" data-sc-gap-ignore-target="' + escapeHTML(it.target || 'series') + '" data-sc-gap-ignore-type="' + escapeHTML(it.type || 'record') + '" data-sc-gap-series="' + escapeHTML(it.series_id || '') + '" data-sc-gap-title="' + escapeHTML(it.series_name || '') + '">恢复</button>'
                 + '</div></td>'
                 + '</tr>'
             )).join('');
@@ -4555,9 +4599,11 @@
             return;
         }
 
+        const canPromote = getNavAccess().isAdmin;
         tbody.innerHTML = slice.map(it => {
             const st = gapStatusMeta(it.status);
-            const seasonTag = 'S' + String(it.season || 1).padStart(2, '0');
+            const seasonNum = Number.isFinite(Number(it.season)) ? Number(it.season) : 1;
+            const seasonTag = 'S' + String(seasonNum).padStart(2, '0');
             const epText = formatEpisodeRanges(it.episodes);
             const epCount = Array.isArray(it.episodes) ? it.episodes.length : 0;
             const provName = it.provider ? (RESOURCE_SOURCE_LABELS[it.provider] || it.provider) : '';
@@ -4574,8 +4620,8 @@
                 + (cooldownText || it.last_message ? '<div class="text-xs sc-muted mt-1">' + escapeHTML([cooldownText, it.last_message].filter(Boolean).join(' · ')) + '</div>' : '')
                 + '</td>'
                 + '<td class="text-right"><div class="sc-gaps-row-actions">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-gap-action="fill" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(it.season) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">补集</button>'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-gap-action="promote" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(it.season) + '" data-sc-gap-tmdb="' + escapeHTML(it.tmdb_id || 0) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">升格订阅</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-gap-action="fill" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(seasonNum) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">补集</button>'
+                + (canPromote ? ('<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-gap-action="promote" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(seasonNum) + '" data-sc-gap-tmdb="' + escapeHTML(it.tmdb_id || 0) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">升格订阅</button>') : '')
                 + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-gap-action="ignore" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">忽略</button>'
                 + '</div></td>'
                 + '</tr>';
@@ -4616,17 +4662,16 @@
 
     async function promoteGapSeries(seriesID, season, tmdbID, title) {
         if (!seriesID) return;
+        const seasonNum = Number.isFinite(Number(season)) ? Number(season) : 1;
         try {
             const res = await apiFetch('/gaps/' + encodeURIComponent(seriesID) + '/promote', {
                 method: 'POST',
                 body: {
-                    season: Number(season) || 1,
-                    tmdb_id: Number(tmdbID) || 0,
-                    title: String(title || ''),
+                    season: seasonNum,
                 },
             });
             notify('success', '已升格为高优订阅', res.message || ('「' + (title || seriesID) + '」已加入主海报墙'));
-            loadContents();
+            if (getNavAccess().hasSubscriptions) loadContents();
         } catch (err) {
             notify('error', '升格订阅失败', err.message);
         }
@@ -4654,7 +4699,7 @@
         }
     }
 
-    async function unignoreGapItem(id, target, title) {
+    async function unignoreGapItem(id, target, title, type, seriesID) {
         const ok = await confirmAction({
             type: 'warning',
             title: '恢复缺集监控',
@@ -4662,11 +4707,24 @@
             confirmText: '确认恢复',
         });
         if (!ok) return;
+        const normType = String(type || 'record').toLowerCase();
         try {
-            await rawFetch('/api/gaps/unignore', {
-                method: 'POST',
-                body: { id: id, target: target || 'series' },
-            });
+            if (normType === 'perfect') {
+                await rawFetch('/api/gaps/unignore', {
+                    method: 'POST',
+                    body: { id: id, type: 'perfect' },
+                });
+            } else if (String(target || '') === '全剧集') {
+                await rawFetch('/api/gaps/ignore/delete', {
+                    method: 'POST',
+                    body: { id: seriesID || id, target: '全剧集' },
+                });
+            } else {
+                await rawFetch('/api/gaps/unignore', {
+                    method: 'POST',
+                    body: { id: id, type: normType || 'record' },
+                });
+            }
             notify('success', '已恢复缺集监控', title || '');
             await Promise.all([loadGapsIgnored(), loadGapsTab({ force: true })]);
         } catch (err) {
@@ -4675,14 +4733,18 @@
     }
 
     async function toggleGapAutoFillEnabled(enabled) {
-        const nextCfg = Object.assign({}, state.gapsAutoConfig || {}, { enabled: Boolean(enabled) });
+        const flag = Boolean(enabled);
+        const nextCfg = Object.assign({}, state.gapsAutoConfig || {}, { enabled: flag });
         try {
-            const res = await rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextCfg });
+            const [res] = await Promise.all([
+                rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextCfg }),
+                rawFetch('/api/gaps/auto-fill/toggle-all', { method: 'POST', body: { enabled: flag } }),
+            ]);
             state.gapsAutoConfig = (res && res.data) || nextCfg;
-            notify('success', enabled ? '自动补集已开启' : '自动补集已暂停', '');
+            notify('success', flag ? '自动补集已开启' : '自动补集已暂停', '');
         } catch (err) {
             const sw = byId('sc-gaps-autofill-enabled');
-            if (sw) sw.checked = !enabled;
+            if (sw) sw.checked = !flag;
             notify('error', '切换自动补集失败', err.message);
         }
     }
@@ -4690,8 +4752,8 @@
     async function saveGapPolicy() {
         const autoScan = Boolean(byId('sc-gaps-cfg-auto-scan') && byId('sc-gaps-cfg-auto-scan').checked);
         const scanHours = Math.max(1, Number((byId('sc-gaps-cfg-scan-hours') && byId('sc-gaps-cfg-scan-hours').value) || 12));
-        const intervalMin = Math.max(5, Number((byId('sc-gaps-cfg-interval') && byId('sc-gaps-cfg-interval').value) || 30));
-        const maxSeries = Math.max(1, Number((byId('sc-gaps-cfg-max-series') && byId('sc-gaps-cfg-max-series').value) || 10));
+        const intervalMin = Math.min(1440, Math.max(10, Number((byId('sc-gaps-cfg-interval') && byId('sc-gaps-cfg-interval').value) || 30)));
+        const maxSeries = Math.min(50, Math.max(1, Number((byId('sc-gaps-cfg-max-series') && byId('sc-gaps-cfg-max-series').value) || 10)));
         const targetCID = String((byId('sc-gaps-cfg-target-cid') && byId('sc-gaps-cfg-target-cid').value) || '').trim();
         const enabled = Boolean(byId('sc-gaps-autofill-enabled') && byId('sc-gaps-autofill-enabled').checked);
 
@@ -4703,6 +4765,7 @@
             });
             const [afRes] = await Promise.all([
                 rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextAutoCfg }),
+                rawFetch('/api/gaps/auto-fill/toggle-all', { method: 'POST', body: { enabled: enabled } }),
                 rawFetch('/api/gaps/config', {
                     method: 'POST',
                     body: {
@@ -4720,7 +4783,8 @@
     }
 
     function setContentsMode(mode) {
-        const next = mode === 'requests' ? 'requests' : 'subs';
+        const access = getNavAccess();
+        const next = (!access.hasSubscriptions && access.hasRequests) ? 'requests' : (mode === 'requests' ? 'requests' : 'subs');
         state.contentsMode = next;
         const subsBody = byId('sc-subs-view-body');
         const reqBody = byId('sc-requests-view-body');
@@ -4735,6 +4799,8 @@
         }
         if (next === 'requests' && !state.requestsLoaded) {
             loadRequestsTab();
+        } else if (next === 'subs' && !state.contentsLoaded && access.hasSubscriptions) {
+            loadContents();
         }
     }
 
@@ -4813,9 +4879,10 @@
             const reqID = Number(item.id) || 0;
             const tmdbID = Number(item.tmdb_id) || 0;
             const season = Number(item.season) || 0;
+            const quickID = (item.is_quick_import && Number(item.quick_submission_id) > 0) ? Number(item.quick_submission_id) : 0;
             const titleText = String(item.title || ('TMDB-' + tmdbID));
             return '<tr>'
-                + '<td><div class="font-bold text-xs">' + escapeHTML(titleText) + '</div>'
+                + '<td><div class="font-bold text-xs">' + escapeHTML(titleText) + (quickID > 0 ? ' <span class="sc-chip sc-chip-info ml-1.5">115 秒传</span>' : '') + '</div>'
                 + '<div class="text-xs sc-muted mt-1">' + escapeHTML(metaLine) + '</div></td>'
                 + '<td><div class="text-xs font-bold">' + escapeHTML(requester) + '</div>'
                 + '<div class="text-xs sc-muted font-mono mt-1">' + escapeHTML(created) + '</div></td>'
@@ -4823,7 +4890,7 @@
                 + (item.reject_reason ? '<div class="text-xs sc-muted mt-1">' + escapeHTML(item.reject_reason) + '</div>' : '')
                 + '</td>'
                 + '<td class="text-right"><div class="sc-req-row-actions">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-req-action="1" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">批准</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-req-action="1" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-tmdb="' + escapeHTML(tmdbID) + '" data-sc-req-season="' + escapeHTML(season) + '"' + (quickID > 0 ? (' data-sc-req-quick-id="' + escapeHTML(quickID) + '"') : '') + ' data-sc-req-title="' + escapeHTML(titleText) + '">' + (quickID > 0 ? '批准秒传' : '批准') + '</button>'
                 + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-req-action="4" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">转人工</button>'
                 + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-req-action="2" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">人工完结</button>'
                 + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-req-action="0" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">重置待审</button>'
@@ -4834,10 +4901,17 @@
         }).join('');
     }
 
-    async function updateRequestTicketStatus(id, targetStatus, title) {
+    async function updateRequestTicketStatus(id, targetStatus, title, meta) {
         if (!id) return;
+        const found = (state.requestsItems || []).find(it => Number(it.id) === Number(id));
+        const tmdbID = Number((meta && meta.tmdbID) || (found && found.tmdb_id) || 0);
+        const season = Number((meta && meta.season) || (found && found.season) || 0);
+        const quickID = Number((meta && meta.quickSubmissionID) || (found && found.is_quick_import && found.quick_submission_id) || 0);
+        const isQuickApprove = Number(targetStatus) === 1 && quickID > 0 && tmdbID > 0;
         const metaMap = {
-            1: { title: '批准求片工单', msg: '批准「' + (title || id) + '」将桥接至订阅中心并立即唤醒 115 检索，确认执行？', confirmText: '确认批准', type: 'warning' },
+            1: isQuickApprove
+                ? { title: '批准 115 秒传工单', msg: '确认批准「' + (title || id) + '」的 115 秒传分享并执行转存入库？', confirmText: '确认批准秒传', type: 'warning' }
+                : { title: '批准求片工单', msg: '批准「' + (title || id) + '」将桥接至订阅中心并立即唤醒 115 检索，确认执行？', confirmText: '确认批准', type: 'warning' },
             3: { title: '拒绝求片工单', msg: '确认拒绝「' + (title || id) + '」吗？', confirmText: '确认拒绝', type: 'danger' },
             4: { title: '转为人工处理', msg: '将「' + (title || id) + '」转为人工处理（status=4）将解除订阅中心自动托管，确认执行？', confirmText: '确认转人工', type: 'warning' },
             2: { title: '标记人工完结', msg: '将「' + (title || id) + '」标记为已完成（status=2）将解除自动托管，确认执行？', confirmText: '确认完结', type: 'warning' },
@@ -4852,13 +4926,20 @@
         });
         if (!ok) return;
         try {
-            await rawFetch('/api/manage/requests/' + encodeURIComponent(id) + '/status', {
-                method: 'POST',
-                body: { status: Number(targetStatus) },
-            });
+            if (isQuickApprove) {
+                await rawFetch('/api/manage/requests/' + encodeURIComponent(tmdbID) + '/' + encodeURIComponent(season || 0) + '/quick-import-approve', {
+                    method: 'POST',
+                    body: { event_id: quickID },
+                });
+            } else {
+                await rawFetch('/api/manage/requests/' + encodeURIComponent(id) + '/status', {
+                    method: 'POST',
+                    body: { status: Number(targetStatus) },
+                });
+            }
             notify('success', cfg.title + '成功', title || '');
             await loadRequestsTab();
-            if (Number(targetStatus) === 1 || Number(targetStatus) === 4 || Number(targetStatus) === 2 || Number(targetStatus) === 0) {
+            if (getNavAccess().hasSubscriptions && (Number(targetStatus) === 1 || Number(targetStatus) === 4 || Number(targetStatus) === 2 || Number(targetStatus) === 0)) {
                 loadContents();
             }
         } catch (err) {
@@ -4889,6 +4970,8 @@
     async function init() {
         bindEvents();
         setViewMode(state.viewMode, false);
+        applyNavPermissionsUI();
+        const access = getNavAccess();
         let initialTab = '';
         let initialSearch = '';
         let initialFilter = '';
@@ -4900,6 +4983,28 @@
                 initialFilter = String(params.get('filter') || '').trim();
             }
         } catch (_) {}
+        if (!access.hasSubscriptions) {
+            if (initialTab === 'gaps' && access.hasGaps) {
+                if (initialSearch && byId('sc-gaps-filter-q')) byId('sc-gaps-filter-q').value = initialSearch;
+                switchTab('gaps');
+                return;
+            }
+            if (initialTab === 'requests' && access.hasRequests) {
+                if (initialSearch && byId('sc-req-filter-q')) byId('sc-req-filter-q').value = initialSearch;
+                if (initialFilter && byId('sc-req-filter-status')) byId('sc-req-filter-status').value = initialFilter;
+                switchTab('requests');
+                return;
+            }
+            if (access.hasGaps) {
+                if (initialSearch && byId('sc-gaps-filter-q')) byId('sc-gaps-filter-q').value = initialSearch;
+                switchTab('gaps');
+            } else if (access.hasRequests) {
+                if (initialSearch && byId('sc-req-filter-q')) byId('sc-req-filter-q').value = initialSearch;
+                if (initialFilter && byId('sc-req-filter-status')) byId('sc-req-filter-status').value = initialFilter;
+                switchTab('requests');
+            }
+            return;
+        }
         await Promise.all([loadTemplates(), loadAutoRunner()]);
         if (initialTab === 'gaps') {
             if (initialSearch && byId('sc-gaps-filter-q')) byId('sc-gaps-filter-q').value = initialSearch;
