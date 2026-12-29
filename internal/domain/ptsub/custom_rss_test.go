@@ -1223,11 +1223,20 @@ func TestInspectLibraryStateZeroRuleBaselineAndSeasonEpisodesFallback(t *testing
 	ctx := context.Background()
 	libInsp := &fakeLibraryInspector{
 		inv: map[string]*LibraryInventory{
-			// TV 101: Ep1 has score 0 (plain filename), Ep2 has score 1200 (2160p WEB-DL) -> minRule must stay 0!
+			// TV 101: Ep1 has unreadable plain filename (score 0), Ep2 has 2160p WEB-DL ->
+			// allReadable is false so Exists=true while Priority/UpgradePriority/BestProfile must stay nil!
 			"tv:101": {
 				Exists: true,
 				Files: []LibraryMediaFile{
 					{Name: "Show.S01E01.mkv", Label: "Show.S01E01.mkv", Season: 1, Episode: 1},
+					{Name: "Show.S01E02.2160p.WEB-DL.mkv", Label: "Show.S01E02.2160p.WEB-DL.mkv", Season: 1, Episode: 2},
+				},
+			},
+			// TV 103: Both Ep1 (720p, score 200) and Ep2 (2160p WEB-DL, score 1200) are readable -> min baseline must stay 200!
+			"tv:103": {
+				Exists: true,
+				Files: []LibraryMediaFile{
+					{Name: "Show.S01E01.720p.mkv", Label: "Show.S01E01.720p.mkv", Season: 1, Episode: 1},
 					{Name: "Show.S01E02.2160p.WEB-DL.mkv", Label: "Show.S01E02.2160p.WEB-DL.mkv", Season: 1, Episode: 2},
 				},
 			},
@@ -1244,8 +1253,12 @@ func TestInspectLibraryStateZeroRuleBaselineAndSeasonEpisodesFallback(t *testing
 	// Run multiple iterations to eliminate Go map iteration order luck
 	for i := 0; i < 20; i++ {
 		st := svc.inspectLibraryState(ctx, "tv", 101, 1, []int{1, 2}, "", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "tv:tmdb:101:S01:E01-E02")
-		if !st.Exists || st.Priority == nil || *st.Priority != 0 {
-			t.Fatalf("iter %d: expected zero rule baseline preserved (Priority=0), got exists=%v pri=%v", i, st.Exists, st.Priority)
+		if !st.Exists || st.Priority != nil || st.UpgradePriority != nil || st.BestProfile != nil {
+			t.Fatalf("iter %d: expected unreadable episode to keep Exists=true and nil baseline, got exists=%v pri=%v up=%v prof=%v", i, st.Exists, st.Priority, st.UpgradePriority, st.BestProfile)
+		}
+		stMin := svc.inspectLibraryState(ctx, "tv", 103, 1, []int{1, 2}, "", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "tv:tmdb:103:S01:E01-E02")
+		if !stMin.Exists || stMin.Priority == nil || *stMin.Priority != 200 || stMin.UpgradePriority == nil || *stMin.UpgradePriority != 200 {
+			t.Fatalf("iter %d: expected readable min baseline 200 preserved, got exists=%v pri=%v up=%v", i, stMin.Exists, stMin.Priority, stMin.UpgradePriority)
 		}
 	}
 
@@ -1322,4 +1335,677 @@ func TestCustomRSSHistoryDryRunPruning(t *testing.T) {
 	if dryRes.Total != 30 || realRes.Total != 30 {
 		t.Fatalf("expected 30 dry and 30 real after PruneCustomRSSHistory(30), got dry=%d real=%d", dryRes.Total, realRes.Total)
 	}
+}
+
+
+// ---------------- 6. Oracle v2.1.27 Parity Regression Tests ----------------
+
+type fakeIDRecognizer struct {
+	fuzzyCalls int
+	idCalls    int
+	byQuery    map[string]*RecognizedMedia
+	byID       map[string]*RecognizedMedia
+}
+
+func (f *fakeIDRecognizer) RecognizeMedia(_ context.Context, title, _ string, _ int) (*RecognizedMedia, error) {
+	f.fuzzyCalls++
+	if r, ok := f.byQuery[strings.ToLower(strings.TrimSpace(title))]; ok {
+		return r, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeIDRecognizer) RecognizeMediaByID(_ context.Context, mediaType string, tmdbID int64) (*RecognizedMedia, error) {
+	f.idCalls++
+	key := fmt.Sprintf("%s:%d", strings.ToLower(mediaType), tmdbID)
+	if r, ok := f.byID[key]; ok {
+		return r, nil
+	}
+	return nil, nil
+}
+
+func TestQualityWashUnreadableSTRMSkipExistsAndClearsStalePending(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	var qbAdded atomic.Int32
+	qbSrv := newMockQBServer(t, nil, &qbAdded)
+
+	var currentXML atomic.Value
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/dl/") {
+			_, _ = w.Write(sampleBencodeTorrent(r.URL.Path))
+			return
+		}
+		_, _ = w.Write([]byte(currentXML.Load().(string)))
+	}))
+	t.Cleanup(rssSrv.Close)
+
+	recog := &fakeRecognizer{
+		byQuery: map[string]*RecognizedMedia{
+			"unprobed show":  {TMDBID: 50001, MediaType: "tv", Title: "未探针剧集", Year: 2025},
+			"unprobed movie": {TMDBID: 50002, MediaType: "movie", Title: "未探针电影", Year: 2025},
+			"probed show":    {TMDBID: 50003, MediaType: "tv", Title: "已探针剧集", Year: 2025},
+		},
+	}
+	libInsp := &fakeLibraryInspector{
+		inv: map[string]*LibraryInventory{
+			"tv:50001": {
+				Exists:         true,
+				Title:          "未探针剧集",
+				SeasonEpisodes: map[int][]int{1: {1, 2}},
+				Files: []LibraryMediaFile{
+					{Path: "/nas/tv/S01E01.strm", Name: "S01E01.strm", Label: "S01E01.strm", IsSTRM: true, Season: 1, Episode: 1},
+					{Path: "/nas/tv/S01E02.strm", Name: "S01E02.strm", Label: "S01E02.strm", IsSTRM: true, Season: 1, Episode: 2},
+				},
+			},
+			"movie:50002": {
+				Exists: true,
+				Title:  "未探针电影",
+				Files: []LibraryMediaFile{
+					{Path: "/nas/movies/Unprobed.Movie.2025.strm", Name: "Unprobed.Movie.2025.strm", Label: "Unprobed.Movie.2025.strm", IsSTRM: true},
+				},
+			},
+			"tv:50003": {
+				Exists:         true,
+				Title:          "已探针剧集",
+				SeasonEpisodes: map[int][]int{1: {1}},
+				Files: []LibraryMediaFile{
+					// Probed via MediaStreams -> readable 1080p H264 baseline
+					{Path: "/nas/tv/Probed.S01E01.strm", Name: "Probed.S01E01.strm", Label: "Probed.S01E01.strm 1080p H264", IsSTRM: true, Season: 1, Episode: 1},
+				},
+			},
+		},
+	}
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-secret-key-32-bytes-long!!!")),
+		WithSubscriptionService(subSvc),
+		WithMediaRecognizer(recog),
+		WithLibraryBaselineInspector(libInsp),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{{ID: 1, Name: "qb", ClientType: "qbittorrent", BaseURL: qbSrv.URL, Enabled: true, IsDefault: true}},
+		}),
+	)
+	_ = svc.EnsureSchema(ctx)
+
+	urlStr := rssSrv.URL + "/feed"
+	useFilter := false
+	pol := DefaultQualityWashPolicy()
+	task, err := svc.CreateCustomRSSTask(ctx, CustomRSSTaskUpsertRequest{
+		Name:      "Unreadable Baseline Parity Test",
+		Mode:      CustomRSSModeQualityWash,
+		RSSURLs:   &urlStr,
+		UseFilter: &useFilter,
+		Policy:    &pol,
+	})
+	if err != nil {
+		t.Fatalf("CreateCustomRSSTask: %v", err)
+	}
+
+	// Seed a stale pending pool for tv:tmdb:50001:S01:E01 to verify skip_exists clears it instead of re-deferring!
+	if err := svc.store.UpsertCustomRSSRecord(ctx, CustomRSSRecord{
+		TaskID:              task.ID,
+		MediaKey:            "tv:tmdb:50001:S01:E01",
+		Title:               "未探针剧集 S01E01",
+		TMDBID:              50001,
+		MediaType:           "tv",
+		Season:              1,
+		BestPriority:        -1,
+		BestUpgradePriority: -1,
+		LastAction:          CustomActionDeferred,
+		Pending: &PendingPool{
+			SchemaVersion: PendingSchemaVersion,
+			MediaKey:      "tv:tmdb:50001:S01:E01",
+			State:         "waiting",
+			Missed:        1,
+			Candidates: []PendingCandidateSnapshot{{
+				ItemKey:         "stale-ik",
+				ReleaseKey:      "stale-rk",
+				TorrentTitle:    "Unprobed.Show.S01E01.2160p.WEB-DL.HEVC-GrpA",
+				Enclosure:       rssSrv.URL + "/dl/stale",
+				UpgradePriority: 1280,
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("seed stale pending: %v", err)
+	}
+
+	currentXML.Store(buildRSSXML(
+		rssItemXML("Unprobed.Show.S01E01.2160p.WEB-DL.HEVC-GrpA", "", rssSrv.URL+"/dl/u-s1e1", 4<<30, "g-u1"),
+		rssItemXML("Unprobed.Show.S01.2160p.WEB-DL.HEVC-GrpA", "", rssSrv.URL+"/dl/u-s1all", 20<<30, "g-u-all"),
+		rssItemXML("Unprobed.Movie.2025.2160p.WEB-DL.HEVC-GrpA", "", rssSrv.URL+"/dl/u-mv", 15<<30, "g-u-mv"),
+		rssItemXML("Probed.Show.S01E01.2160p.NF.WEB-DL.DoVi.HEVC-GrpA", "", rssSrv.URL+"/dl/p-s1e1-1", 5<<30, "g-p1"),
+		rssItemXML("Probed.Show.S01E01.2160p.NF.WEB-DL.DoVi.HDR10.HEVC-NTb", "", rssSrv.URL+"/dl/p-s1e1-2", 6<<30, "g-p2"),
+	))
+
+	dryFalse := false
+	res, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("RunCustomRSSTask: %v", err)
+	}
+
+	byKey := make(map[string]CustomRSSDecision)
+	for _, d := range res.Decisions {
+		byKey[d.MediaKey] = d
+	}
+
+	for _, key := range []string{"tv:tmdb:50001:S01:E01", "tv:tmdb:50001:S01:ALL", "movie:tmdb:50002:4k"} {
+		d, ok := byKey[key]
+		if !ok {
+			t.Fatalf("expected decision for %s, got decisions=%+v", key, res.Decisions)
+		}
+		if d.Action != CustomActionSkipExists {
+			t.Errorf("expected %s to hit skip_exists (not deferred/download), got action=%q msg=%q", key, d.Action, d.Message)
+		}
+	}
+
+	// Probed TV .strm (1080p H264) MUST still be upgraded to 2160p DoVi!
+	if d, ok := byKey["tv:tmdb:50003:S01:E01"]; !ok || d.Action != CustomActionUpgrade || !d.Downloaded {
+		t.Errorf("expected probed TV .strm to upgrade and download, got %+v", d)
+	}
+	if qbAdded.Load() != 1 {
+		t.Errorf("expected exactly 1 download (probed show upgrade only), got %d", qbAdded.Load())
+	}
+
+	// Verify stale pending pool was cleared on tv:tmdb:50001:S01:E01
+	recs, err := svc.store.LoadAllCustomRSSRecordsMap(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("LoadAllCustomRSSRecordsMap: %v", err)
+	}
+	if rec := recs["tv:tmdb:50001:S01:E01"]; rec.Pending != nil {
+		t.Errorf("expected stale pending pool to be cleared on skip_exists, got %+v", rec.Pending)
+	}
+}
+
+func TestQualityWashExplicitTMDBIDFromDescription(t *testing.T) {
+	// 1) Unit check ParseReleaseMeta extracts both tv and movie explicit TMDB URLs
+	mTV := ParseReleaseMeta("The.Leopard.2025.S01E01.2160p.NF.WEB-DL.HEVC-GrpA", "豹 https://www.themoviedb.org/tv/255661")
+	if mTV.ExplicitTMDBID != 255661 || mTV.ExplicitMediaType != "tv" || mTV.MediaType != "tv" {
+		t.Fatalf("expected explicit tv/255661, got %+v", mTV)
+	}
+	mMV := ParseReleaseMeta("Some.Title.2025.2160p.WEB-DL.HEVC", "详情：https://themoviedb.org/movie/987654?language=zh-CN")
+	if mMV.ExplicitTMDBID != 987654 || mMV.ExplicitMediaType != "movie" || mMV.MediaType != "movie" {
+		t.Fatalf("expected explicit movie/987654, got %+v", mMV)
+	}
+
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(buildRSSXML(
+			rssItemXML(
+				"The.Leopard.2025.S01E01.2160p.NF.WEB-DL.HEVC-GrpA",
+				"豹 2025 https://www.themoviedb.org/tv/255661",
+				"http://"+r.Host+"/dl/leopard-s1e1",
+				5<<30,
+				"guid-leopard-1",
+			),
+			rssItemXML(
+				"Signal.2026.S02E01.2160p.WEB-DL.HEVC-GrpB",
+				"信号 第二季 https://www.themoviedb.org/tv/65733",
+				"http://"+r.Host+"/dl/signal-s2e1",
+				4<<30,
+				"guid-signal-1",
+			),
+		)))
+	}))
+	t.Cleanup(rssSrv.Close)
+
+	// Case A: fuzzy-only recognizer that would return WRONG IDs (30014 / 321931) if ever called!
+	fuzzyWrong := &fakeRecognizer{
+		byQuery: map[string]*RecognizedMedia{
+			"the leopard": {TMDBID: 30014, MediaType: "movie", Title: "旧版豹", Year: 1980},
+			"signal":      {TMDBID: 321931, MediaType: "tv", Title: "同名错剧", Year: 2026},
+		},
+	}
+	svcA := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-secret-key-32-bytes-long!!!")),
+		WithSubscriptionService(subSvc),
+		WithMediaRecognizer(fuzzyWrong),
+	)
+	_ = svcA.EnsureSchema(ctx)
+	urlStr := rssSrv.URL + "/feed"
+	useFilter := false
+	pol := DefaultQualityWashPolicy()
+	pol.PriorSeasonGate = false
+	taskA, err := svcA.CreateCustomRSSTask(ctx, CustomRSSTaskUpsertRequest{
+		Name: "Explicit TMDB Lock A", Mode: CustomRSSModeQualityWash, RSSURLs: &urlStr, UseFilter: &useFilter, Policy: &pol,
+	})
+	if err != nil {
+		t.Fatalf("CreateCustomRSSTask A: %v", err)
+	}
+	dryTrue := true
+	resA, err := svcA.RunCustomRSSTask(ctx, taskA.ID, CustomRSSRunRequest{DryRun: &dryTrue})
+	if err != nil {
+		t.Fatalf("RunCustomRSSTask A: %v", err)
+	}
+	keysA := map[string]bool{}
+	for _, d := range resA.Decisions {
+		keysA[d.MediaKey] = true
+	}
+	if !keysA["tv:tmdb:255661:S01:E01"] || !keysA["tv:tmdb:65733:S02:E01"] {
+		t.Fatalf("expected locked explicit TMDB keys without fuzzy overwrite, got %+v", resA.Decisions)
+	}
+
+	// Case B: MediaIDRecognizer resolves localized title/year via RecognizeMediaByID without fuzzy call
+	idRec := &fakeIDRecognizer{
+		byQuery: map[string]*RecognizedMedia{
+			"the leopard": {TMDBID: 30014, MediaType: "movie", Title: "错片", Year: 1980},
+		},
+		byID: map[string]*RecognizedMedia{
+			"tv:255661": {TMDBID: 255661, MediaType: "tv", Title: "豹", Year: 2025},
+			"tv:65733":  {TMDBID: 65733, MediaType: "tv", Title: "信号", Year: 2016},
+		},
+	}
+	svcB := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-secret-key-32-bytes-long!!!")),
+		WithSubscriptionService(subSvc),
+		WithMediaRecognizer(idRec),
+	)
+	resB, err := svcB.RunCustomRSSTask(ctx, taskA.ID, CustomRSSRunRequest{DryRun: &dryTrue})
+	if err != nil {
+		t.Fatalf("RunCustomRSSTask B: %v", err)
+	}
+	if idRec.fuzzyCalls != 0 {
+		t.Errorf("expected 0 fuzzy RecognizeMedia calls when explicit TMDB URL present, got %d", idRec.fuzzyCalls)
+	}
+	if idRec.idCalls != 2 {
+		t.Errorf("expected 2 RecognizeMediaByID calls, got %d", idRec.idCalls)
+	}
+	foundLeopard := false
+	for _, d := range resB.Decisions {
+		if d.MediaKey == "tv:tmdb:255661:S01:E01" && strings.Contains(d.Title, "豹 (2025)") {
+			foundLeopard = true
+		}
+	}
+	if !foundLeopard {
+		t.Errorf("expected localized title '豹 (2025)' for tv:tmdb:255661:S01:E01, got %+v", resB.Decisions)
+	}
+}
+
+func TestMPImportedPendingReleaseKeyNormalizationAndRuntimeFallback(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	var qbAdded atomic.Int32
+	qbSrv := newMockQBServer(t, nil, &qbAdded)
+
+	const torrentTitle = "Legacy.MP.Show.2025.S01E01.2160p.WEB-DL.HEVC-GrpX"
+	const sizeBytes int64 = 5 << 30
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/dl/") {
+			_, _ = w.Write(sampleBencodeTorrent(r.URL.Path))
+			return
+		}
+		_, _ = w.Write([]byte(buildRSSXML(
+			rssItemXML(torrentTitle, "https://www.themoviedb.org/tv/346235", "http://"+r.Host+"/dl/mp346235?passkey=ROTATED", sizeBytes, "guid-346235-rot"),
+		)))
+	}))
+	t.Cleanup(rssSrv.Close)
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-secret-key-32-bytes-long!!!")),
+		WithSubscriptionService(subSvc),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{{ID: 1, Name: "qb", ClientType: "qbittorrent", BaseURL: qbSrv.URL, Enabled: true, IsDefault: true}},
+		}),
+	)
+	_ = svc.EnsureSchema(ctx)
+
+	urlStr := rssSrv.URL + "/feed"
+	useFilter := false
+	pol := DefaultQualityWashPolicy()
+	task, err := svc.CreateCustomRSSTask(ctx, CustomRSSTaskUpsertRequest{
+		Name: "MP Pending ReleaseKey Parity", Mode: CustomRSSModeQualityWash, RSSURLs: &urlStr, UseFilter: &useFilter, Policy: &pol,
+	})
+	if err != nil {
+		t.Fatalf("CreateCustomRSSTask: %v", err)
+	}
+
+	// Part A: ImportCustomRSSMPState normalizes ReleaseKey, ItemKey, InitialReleaseKey, and merges SeenItemKeys
+	impPayload := CustomRSSImportMPStateRequest{
+		Records: map[string]json.RawMessage{
+			"电视剧:346235:S01:E01": json.RawMessage(fmt.Sprintf(`{
+				"media_key": "电视剧:346235:S01:E01",
+				"title": "Legacy MP Show S01E01",
+				"type": "电视剧",
+				"tmdbid": 346235,
+				"last_action": "deferred",
+				"pending": {
+					"schema_version": 2,
+					"state": "waiting",
+					"missed": 0,
+					"initial_release_key": "old-mp-legacy-rk-hash",
+					"seen_item_keys": ["old-seen-key"],
+					"candidates": [{
+						"item_key": "old-mp-legacy-ik-hash",
+						"release_key": "old-mp-legacy-rk-hash",
+						"torrent_title": %q,
+						"enclosure": "https://pt.example.com/dl/346235?passkey=OLD",
+						"link": "https://pt.example.com/details?id=346235",
+						"size": %d,
+						"upgrade_priority": 1280
+					}]
+				}
+			}`, torrentTitle, sizeBytes)),
+		},
+	}
+	impRes, err := svc.ImportCustomRSSMPState(ctx, task.ID, impPayload)
+	if err != nil {
+		t.Fatalf("ImportCustomRSSMPState: %v", err)
+	}
+	if impRes.RecordsImported != 1 {
+		t.Fatalf("expected 1 imported record, got %+v", impRes)
+	}
+
+	expectedRK := ComputeReleaseKey(torrentTitle, sizeBytes, "https://pt.example.com/dl/346235?passkey=OLD", "https://pt.example.com/details?id=346235")
+	expectedIK := computeItemKey(torrentTitle, "https://pt.example.com/dl/346235?passkey=OLD", "https://pt.example.com/details?id=346235")
+
+	recs, err := svc.store.LoadAllCustomRSSRecordsMap(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("LoadAllCustomRSSRecordsMap: %v", err)
+	}
+	impRec := recs["tv:tmdb:346235:S01:E01"]
+	if impRec.Pending == nil || len(impRec.Pending.Candidates) != 1 {
+		t.Fatalf("expected normalized pending pool, got %+v", impRec.Pending)
+	}
+	if impRec.Pending.Candidates[0].ReleaseKey != expectedRK {
+		t.Errorf("expected normalized ReleaseKey %q, got %q", expectedRK, impRec.Pending.Candidates[0].ReleaseKey)
+	}
+	if impRec.Pending.Candidates[0].ItemKey != expectedIK {
+		t.Errorf("expected normalized ItemKey %q, got %q", expectedIK, impRec.Pending.Candidates[0].ItemKey)
+	}
+	if impRec.Pending.InitialReleaseKey != expectedRK {
+		t.Errorf("expected InitialReleaseKey %q, got %q", expectedRK, impRec.Pending.InitialReleaseKey)
+	}
+	hasOldIK, hasNewIK := false, false
+	for _, k := range impRec.Pending.SeenItemKeys {
+		if k == "old-mp-legacy-ik-hash" {
+			hasOldIK = true
+		}
+		if k == expectedIK {
+			hasNewIK = true
+		}
+	}
+	if !hasOldIK || !hasNewIK {
+		t.Errorf("expected SeenItemKeys to preserve old and new item_key, got %v", impRec.Pending.SeenItemKeys)
+	}
+
+	// Re-import must remain idempotent
+	impRes2, err := svc.ImportCustomRSSMPState(ctx, task.ID, impPayload)
+	if err != nil || impRes2.RecordsImported != 0 || impRes2.RecordsSkipped != 1 {
+		t.Fatalf("expected idempotent re-import (0 imported, 1 skipped), got %+v err=%v", impRes2, err)
+	}
+
+	// Part B: Runtime fallback on already-persisted legacy DB row (un-normalized MP hash in Oracle DB!)
+	if err := svc.store.UpsertCustomRSSRecord(ctx, CustomRSSRecord{
+		TaskID:              task.ID,
+		MediaKey:            "tv:tmdb:346235:S01:E01",
+		Title:               "Legacy MP Show S01E01",
+		TMDBID:              346235,
+		MediaType:           "tv",
+		Season:              1,
+		BestPriority:        -1,
+		BestUpgradePriority: -1,
+		LastAction:          CustomActionDeferred,
+		Pending: &PendingPool{
+			SchemaVersion:     PendingSchemaVersion,
+			MediaKey:          "tv:tmdb:346235:S01:E01",
+			State:             "waiting",
+			Missed:            0,
+			InitialReleaseKey: "oracle-unnormalized-mp-hash",
+			Candidates: []PendingCandidateSnapshot{{
+				ItemKey:         "oracle-ik",
+				ReleaseKey:      "oracle-unnormalized-mp-hash",
+				TorrentTitle:    torrentTitle,
+				Enclosure:       rssSrv.URL + "/dl/mp346235?passkey=OLD",
+				SizeBytes:       sizeBytes,
+				UpgradePriority: 1280,
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("seed legacy oracle pending record: %v", err)
+	}
+
+	// Round 2: Same release hits again -> MUST be treated as repeatsPendingRel (missed=1, still waiting, 0 downloads!)
+	dryFalse := false
+	r2, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("Round 2 failed: %v", err)
+	}
+	if r2.DownloadedCount != 0 || r2.DeferredCount != 1 || qbAdded.Load() != 0 {
+		t.Fatalf("Round 2 expected 1 deferred and 0 downloaded (NOT premature 2-release trigger), got %+v (qb=%d)", r2, qbAdded.Load())
+	}
+	recsAfterR2, _ := svc.store.LoadAllCustomRSSRecordsMap(ctx, task.ID)
+	p2 := recsAfterR2["tv:tmdb:346235:S01:E01"].Pending
+	if p2 == nil || len(p2.Candidates) != 1 || p2.State != "waiting" || p2.Missed != 1 {
+		t.Fatalf("Round 2 expected single merged candidate in waiting state with missed=1, got %+v", p2)
+	}
+
+	// Round 3: Same release hits a 3rd time -> triggers 3rd-round fallback download!
+	r3, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("Round 3 failed: %v", err)
+	}
+	if r3.DownloadedCount != 1 || qbAdded.Load() != 1 {
+		t.Fatalf("Round 3 expected 3rd-round fallback download (1), got %+v (qb=%d)", r3, qbAdded.Load())
+	}
+}
+
+func TestMovieDualVersionNoResolutionWithQualityTagMarksExists(t *testing.T) {
+	ctx := context.Background()
+	pol := DefaultQualityWashPolicy()
+	pol.MovieDualVersion = true
+
+	libInsp := &fakeLibraryInspector{
+		inv: map[string]*LibraryInventory{
+			"movie:71001": {
+				Exists: true,
+				Title:  "Movie 2025",
+				Files: []LibraryMediaFile{
+					{Path: "/nas/movies/Movie.2025.REMUX.strm", Name: "Movie.2025.REMUX.strm", Label: "Movie.2025.REMUX.strm", IsSTRM: true},
+				},
+			},
+			"movie:71002": {
+				Exists: true,
+				Title:  "Movie 1080p",
+				Files: []LibraryMediaFile{
+					{Path: "/nas/movies/Movie.2025.1080p.WEB-DL.mkv", Name: "Movie.2025.1080p.WEB-DL.mkv", Label: "Movie.2025.1080p.WEB-DL.mkv", SizeBytes: 10 << 30},
+				},
+			},
+			"movie:71003": {
+				Exists: true,
+				Title:  "Movie 720p",
+				Files: []LibraryMediaFile{
+					{Path: "/nas/movies/Movie.2025.720p.WEB-DL.mkv", Name: "Movie.2025.720p.WEB-DL.mkv", Label: "Movie.2025.720p.WEB-DL.mkv", SizeBytes: 4 << 30},
+				},
+			},
+		},
+	}
+
+	svc := NewService(WithLibraryBaselineInspector(libInsp))
+
+	// No resolution but REMUX present -> must mark Exists=true with nil quality baseline (skip_exists)
+	stRemux := svc.inspectLibraryState(ctx, "movie", 71001, 0, nil, "4k", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "movie:tmdb:71001:4k")
+	if !stRemux.Exists {
+		t.Fatalf("expected st.Exists=true for Movie.2025.REMUX.strm in 4k slot, got %+v", stRemux)
+	}
+	if stRemux.BestProfile != nil || stRemux.UpgradePriority != nil || stRemux.Priority != nil {
+		t.Fatalf("expected nil quality baseline for resolution-less REMUX movie, got %+v", stRemux)
+	}
+
+	// Known 1080p in library -> dual-slot 4k must stay Exists=false so independent 4K download is allowed
+	st1080 := svc.inspectLibraryState(ctx, "movie", 71002, 0, nil, "4k", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "movie:tmdb:71002:4k")
+	if st1080.Exists {
+		t.Fatalf("expected st.Exists=false for 4k slot when only 1080p exists in dual-version mode, got %+v", st1080)
+	}
+
+	// Known 720p in library -> 1080p slot must stay Exists=false so normal upgrade is allowed
+	st720 := svc.inspectLibraryState(ctx, "movie", 71003, 0, nil, "1080p", pol, nil, false, map[string]*LibraryInventory{}, map[string]*libraryState{}, "movie:tmdb:71003:1080p")
+	if st720.Exists {
+		t.Fatalf("expected st.Exists=false for 1080p slot when only 720p exists, got %+v", st720)
+	}
+}
+
+func TestPendingPoolDedupStateFirstSeenAndInitialReleaseKey(t *testing.T) {
+	const dupTitle = "Dedup.Show.2025.S01E01.2160p.WEB-DL.HEVC-GrpA"
+	const otherTitle = "Dedup.Show.2025.S01E01.2160p.WEB-DL.HEVC-GrpB"
+	const sizeA int64 = 5 << 30
+	const sizeB int64 = 6 << 30
+	const tEarly = "2026-01-01T00:00:00Z"
+	const tLate = "2026-01-02T00:00:00Z"
+
+	t.Run("normalizeImportedPendingPool resets ready on dedup collapse and keeps earliest FirstSeen", func(t *testing.T) {
+		pool := &PendingPool{
+			SchemaVersion:     PendingSchemaVersion,
+			MediaKey:          "tv:tmdb:81001:S01:E01",
+			State:             "ready",
+			InitialReleaseKey: "legacy-rk-2",
+			Candidates: []PendingCandidateSnapshot{
+				{
+					ItemKey:         "ik-1",
+					ReleaseKey:      "legacy-rk-1",
+					TorrentTitle:    dupTitle,
+					Enclosure:       "https://pt.example.com/dl/1?passkey=A",
+					SizeBytes:       sizeA,
+					UpgradePriority: 2000,
+					FirstSeen:       tLate,
+				},
+				{
+					ItemKey:         "ik-2",
+					ReleaseKey:      "legacy-rk-2",
+					TorrentTitle:    dupTitle,
+					Enclosure:       "https://pt.example.com/dl/1?passkey=B",
+					SizeBytes:       sizeA,
+					UpgradePriority: 1000,
+					FirstSeen:       tEarly,
+				},
+			},
+		}
+
+		got := normalizeImportedPendingPool(pool, pool.MediaKey, DefaultPendingMaxItemKeys)
+		if got == nil || len(got.Candidates) != 1 {
+			t.Fatalf("expected 1 deduplicated candidate, got %+v", got)
+		}
+		if got.State != "waiting" {
+			t.Errorf("expected State reset to waiting after collapsing >=2 candidates to 1, got %q", got.State)
+		}
+		if got.Candidates[0].UpgradePriority != 2000 {
+			t.Errorf("expected higher-ranked candidate (UpgradePriority=2000) to win, got %+v", got.Candidates[0])
+		}
+		if got.Candidates[0].FirstSeen != tEarly {
+			t.Errorf("expected earliest FirstSeen=%q preserved when higher-ranked prev had later FirstSeen, got %q", tEarly, got.Candidates[0].FirstSeen)
+		}
+	})
+
+	t.Run("normalizeImportedPendingPool maps InitialReleaseKey to matching non-first candidate and falls back when unmapped", func(t *testing.T) {
+		pool := &PendingPool{
+			SchemaVersion:     PendingSchemaVersion,
+			MediaKey:          "tv:tmdb:81002:S01:E01",
+			State:             "ready",
+			InitialReleaseKey: "legacy-rk-second",
+			Candidates: []PendingCandidateSnapshot{
+				{
+					ItemKey:      "ik-first",
+					ReleaseKey:   "legacy-rk-first",
+					TorrentTitle: dupTitle,
+					Enclosure:    "https://pt.example.com/dl/first",
+					SizeBytes:    sizeA,
+				},
+				{
+					ItemKey:      "ik-second",
+					ReleaseKey:   "legacy-rk-second",
+					TorrentTitle: otherTitle,
+					Enclosure:    "https://pt.example.com/dl/second",
+					SizeBytes:    sizeB,
+				},
+			},
+		}
+
+		got := normalizeImportedPendingPool(pool, pool.MediaKey, DefaultPendingMaxItemKeys)
+		wantSecondRK := ComputeReleaseKey(otherTitle, sizeB, "https://pt.example.com/dl/second", "")
+		if got == nil || len(got.Candidates) != 2 {
+			t.Fatalf("expected 2 distinct candidates, got %+v", got)
+		}
+		if got.InitialReleaseKey != wantSecondRK {
+			t.Errorf("expected InitialReleaseKey mapped to second candidate %q, got %q", wantSecondRK, got.InitialReleaseKey)
+		}
+
+		// Unmapped InitialReleaseKey falls back to Candidates[0].ReleaseKey
+		poolUnmapped := *pool
+		poolUnmapped.InitialReleaseKey = "legacy-rk-missing"
+		gotFallback := normalizeImportedPendingPool(&poolUnmapped, pool.MediaKey, DefaultPendingMaxItemKeys)
+		wantFirstRK := ComputeReleaseKey(dupTitle, sizeA, "https://pt.example.com/dl/first", "")
+		if gotFallback.InitialReleaseKey != wantFirstRK {
+			t.Errorf("expected unmapped InitialReleaseKey fallback to first candidate %q, got %q", wantFirstRK, gotFallback.InitialReleaseKey)
+		}
+	})
+
+	t.Run("mergePendingPool resets ready on dedup collapse, preserves earliest FirstSeen, and keeps single-candidate ready retry", func(t *testing.T) {
+		svc := NewService()
+		pol := DefaultQualityWashPolicy()
+
+		// (a) + (b): existing has State=ready with 2 duplicate candidates (higher rank has later FirstSeen) -> collapses to 1, resets to waiting, keeps earlier FirstSeen
+		existingDup := &PendingPool{
+			SchemaVersion: PendingSchemaVersion,
+			MediaKey:      "tv:tmdb:81003:S01:E01",
+			State:         "ready",
+			Candidates: []PendingCandidateSnapshot{
+				{
+					ItemKey:         "ik-a",
+					ReleaseKey:      "old-rk-a",
+					TorrentTitle:    dupTitle,
+					Enclosure:       "https://pt.example.com/dl/a",
+					SizeBytes:       sizeA,
+					UpgradePriority: 2000,
+					FirstSeen:       tLate,
+				},
+				{
+					ItemKey:         "ik-b",
+					ReleaseKey:      "old-rk-b",
+					TorrentTitle:    dupTitle,
+					Enclosure:       "https://pt.example.com/dl/b",
+					SizeBytes:       sizeA,
+					UpgradePriority: 1000,
+					FirstSeen:       tEarly,
+				},
+			},
+		}
+		mergedDup := svc.mergePendingPool(existingDup, nil, existingDup.MediaKey, pol)
+		if len(mergedDup.Candidates) != 1 {
+			t.Fatalf("expected 1 merged candidate, got %+v", mergedDup.Candidates)
+		}
+		if mergedDup.State != "waiting" {
+			t.Errorf("expected mergePendingPool to reset State to waiting after >=2 collapsed to 1, got %q", mergedDup.State)
+		}
+		if mergedDup.Candidates[0].UpgradePriority != 2000 {
+			t.Errorf("expected higher-ranked candidate (UpgradePriority=2000) to win, got %+v", mergedDup.Candidates[0])
+		}
+		if mergedDup.Candidates[0].FirstSeen != tEarly {
+			t.Errorf("expected earliest FirstSeen=%q preserved in mergePendingPool, got %q", tEarly, mergedDup.Candidates[0].FirstSeen)
+		}
+
+		// Download failure retry preservation: len(existing.Candidates)==1 && existing.State=="ready" MUST stay "ready"
+		existingRetry := &PendingPool{
+			SchemaVersion: PendingSchemaVersion,
+			MediaKey:      "tv:tmdb:81004:S01:E01",
+			State:         "ready",
+			Candidates: []PendingCandidateSnapshot{
+				{
+					ItemKey:         "ik-retry",
+					ReleaseKey:      ComputeReleaseKey(dupTitle, sizeA, "https://pt.example.com/dl/retry", ""),
+					TorrentTitle:    dupTitle,
+					Enclosure:       "https://pt.example.com/dl/retry",
+					SizeBytes:       sizeA,
+					UpgradePriority: 1500,
+					FirstSeen:       tEarly,
+				},
+			},
+		}
+		mergedRetry := svc.mergePendingPool(existingRetry, nil, existingRetry.MediaKey, pol)
+		if len(mergedRetry.Candidates) != 1 || mergedRetry.State != "ready" {
+			t.Errorf("expected single-candidate ready pool (download retry) to preserve State=ready, got len=%d state=%q", len(mergedRetry.Candidates), mergedRetry.State)
+		}
+	})
 }
