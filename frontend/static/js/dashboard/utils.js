@@ -245,9 +245,18 @@ const SAFE_DASH_EMBY_ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 const SAFE_DASH_TMDB_FILE_RE = /^\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i;
 const SAFE_DASH_TMDB_ABS_RE = /^https?:\/\/image\.tmdb\.org(?::443)?\/t\/p\/[A-Za-z0-9_]{1,24}(\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp))$/i;
 const SAFE_DASH_FBZ_IMG_RE = /^\/Items\/([A-Za-z0-9_.-]{1,128})\/Images\/Primary(?:[/?].*)?$/i;
+const SAFE_DASH_PROXY_IMG_RE = /^\/api\/proxy\/image\/([A-Za-z0-9_.-]{1,128})\/primary$/i;
+const SAFE_DASH_STATIC_ASSET_RE = /^\/static\/[A-Za-z0-9_./-]+\.(?:png|jpg|jpeg|webp|svg|ico)$/i;
 const SAFE_DASH_DOUBAN_HOST_RE = /^img[1-9]\.doubanio\.com$/;
 const SAFE_DASH_DOUBAN_PATH_RE = /^\/view\/photo\/[A-Za-z0-9_-]{1,40}\/public\/p[0-9]{4,16}\.(?:jpg|jpeg|png|webp)$/i;
 const SAFE_DASH_BGM_PATH_RE = /^\/pic\/cover\/[lcmsg]\/[0-9a-f]{2}\/[0-9a-f]{2}\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i;
+
+function isSafeDashboardItemId(value) {
+    if (value === null || value === undefined || typeof value === 'boolean') return false;
+    const id = String(value).trim();
+    if (!id || id === '0' || id === '.' || id === '..' || id.includes('..')) return false;
+    return SAFE_DASH_EMBY_ID_RE.test(id);
+}
 
 function normalizeDashboardExternalPosterUrl(rawUrl) {
     const s = String(rawUrl == null ? '' : rawUrl).trim();
@@ -291,14 +300,63 @@ function resolveDashboardPosterUrl(rawPath, size = 'w185') {
     if (!s) return '';
     const safeSize = size === 'w342' ? 'w342' : 'w185';
 
-    // Internal MediaHub proxy or static asset paths pass through untouched (never wrap in tmdb_poster).
-    if ((s.startsWith('/api/proxy/') || s.startsWith('/static/')) && !s.includes('..') && !/[\s\\]/.test(s)) {
-        return s;
+    // Strict allowlist for internal MediaHub proxy or static asset paths.
+    if (s.startsWith('/api/proxy/') || s.startsWith('/static/')) {
+        if (s.includes('..') || /[\s\\#]/.test(s) || s.startsWith('//')) return '';
+        const qIdx = s.indexOf('?');
+        const rawPathPart = qIdx === -1 ? s : s.slice(0, qIdx);
+        if (/(?:%2e|%2f)/i.test(rawPathPart) || rawPathPart.includes('..') || rawPathPart.includes('//')) {
+            return '';
+        }
+        let parsed;
+        try {
+            parsed = new URL(s, 'https://hub.local');
+        } catch (_) {
+            return '';
+        }
+        if (parsed.origin !== 'https://hub.local' || parsed.hash) return '';
+        const pathname = parsed.pathname;
+        if (/(?:%2e|%2f)/i.test(pathname) || pathname.includes('..') || pathname.includes('//')) {
+            return '';
+        }
+        const imgMatch = SAFE_DASH_PROXY_IMG_RE.exec(pathname);
+        if (imgMatch) {
+            if (!isSafeDashboardItemId(imgMatch[1])) return '';
+            const base = `/api/proxy/image/${encodeURIComponent(imgMatch[1])}/primary`;
+            if (qIdx === -1) return base;
+            const keys = [...parsed.searchParams.keys()];
+            if (keys.length === 1 && keys[0] === 'v') {
+                const v = String(parsed.searchParams.get('v') || '').trim();
+                if (isSafeDashboardItemId(v)) return `${base}?v=${encodeURIComponent(v)}`;
+            }
+            return '';
+        }
+        if (pathname === '/api/proxy/tmdb_poster') {
+            const p = String(parsed.searchParams.get('path') || '').trim();
+            if (SAFE_DASH_TMDB_FILE_RE.test(p)) {
+                return `/api/proxy/tmdb_poster?path=${encodeURIComponent(p)}&size=${encodeURIComponent(safeSize)}`;
+            }
+            return '';
+        }
+        if (pathname === '/api/proxy/external_poster') {
+            const extUrl = normalizeDashboardExternalPosterUrl(parsed.searchParams.get('url') || '');
+            if (extUrl) {
+                return `/api/proxy/external_poster?url=${encodeURIComponent(extUrl)}`;
+            }
+            return '';
+        }
+        if (pathname.startsWith('/static/')) {
+            if (qIdx !== -1 || parsed.search) return '';
+            if (SAFE_DASH_STATIC_ASSET_RE.test(pathname)) return pathname;
+            return '';
+        }
+        return '';
     }
 
     // Raw FBZ / Emby item primary image path -> MediaHub image proxy.
     const fbzRel = SAFE_DASH_FBZ_IMG_RE.exec(s);
     if (fbzRel) {
+        if (!isSafeDashboardItemId(fbzRel[1])) return '';
         return `/api/proxy/image/${encodeURIComponent(fbzRel[1])}/primary`;
     }
 
@@ -324,7 +382,7 @@ function resolveDashboardPosterUrl(rawPath, size = 'w185') {
         try {
             const parsed = new URL(s);
             const fbzAbs = SAFE_DASH_FBZ_IMG_RE.exec(parsed.pathname);
-            if (fbzAbs) {
+            if (fbzAbs && isSafeDashboardItemId(fbzAbs[1])) {
                 return `/api/proxy/image/${encodeURIComponent(fbzAbs[1])}/primary`;
             }
         } catch (_) {}
@@ -336,9 +394,7 @@ function resolveDashboardPosterUrl(rawPath, size = 'w185') {
 function normalizeCalendarPosterSeriesId(item) {
     if (!item || typeof item !== 'object') return '';
     for (const candidate of [item.emby_series_id, item.series_id, item.emby_id, item.emby_item_id]) {
-        if (candidate === null || candidate === undefined || typeof candidate === 'boolean') continue;
-        const id = String(candidate).trim();
-        if (id && id !== '0' && SAFE_DASH_EMBY_ID_RE.test(id)) return id;
+        if (isSafeDashboardItemId(candidate)) return String(candidate).trim();
     }
     return '';
 }
@@ -357,8 +413,8 @@ function resolveCalendarPosterSources(item, options = {}) {
     const isInLibrary = Boolean(obj.in_library) || status === 'ready' || status === 'in_library';
 
     const ordered = isInLibrary
-        ? [explicitUrl, seriesProxyUrl, pathUrl]
-        : [explicitUrl, pathUrl, seriesProxyUrl];
+        ? [seriesProxyUrl, explicitUrl, pathUrl]
+        : [pathUrl, explicitUrl, seriesProxyUrl];
 
     const candidates = [];
     for (const url of ordered) {

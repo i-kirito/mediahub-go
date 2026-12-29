@@ -28,11 +28,11 @@ func TestWeeklyCalendarLegacyFieldsFromCache(t *testing.T) {
 	}{
 		{
 			id: "s1_1_5", seriesID: "s1", airDate: "2026-12-16", status: "today", season: 1, episode: 5,
-			dataJSON: `{"series_name":"Test Anime","series_id":"s1","tmdb_id":"100","ep_name":"第 5 集","season":1,"episode":5,"air_date":"2026-12-16","status":"today","poster_path":"/p5.jpg","overview":"","series_overview":"Series overview"}`,
+			dataJSON: `{"series_name":"Test Anime","series_id":"s1","tmdb_id":"100","ep_name":"第 5 集","season":1,"episode":5,"air_date":"2026-12-16","status":"today","poster_path":"/poster5.jpg","overview":"","series_overview":"Series overview"}`,
 		},
 		{
 			id: "s1_1_6", seriesID: "s1", airDate: "2026-12-17", status: "upcoming", season: 1, episode: 6,
-			dataJSON: `{"series_name":"Test Anime","series_id":"s1","tmdb_id":"100","ep_name":"第 6 集","season":1,"episode":6,"air_date":"2026-12-17","status":"upcoming","poster_path":"/p6.jpg"}`,
+			dataJSON: `{"series_name":"Test Anime","series_id":"s1","tmdb_id":"100","ep_name":"第 6 集","season":1,"episode":6,"air_date":"2026-12-17","status":"upcoming","poster_path":"/poster6.jpg"}`,
 		},
 		{
 			id: "emby-dup", seriesID: "s1", airDate: "2026-12-16", status: "in_library", season: 1, episode: 5,
@@ -81,7 +81,7 @@ func TestWeeklyCalendarLegacyFieldsFromCache(t *testing.T) {
 		t.Fatalf("expected deduped single episode item, items=%d episodes=%d", len(wed.Items), len(wed.Episodes))
 	}
 	item := wed.Items[0]
-	if item.SeriesName != "Test Anime" || item.Episode != 5 || item.PosterPath != "/p5.jpg" || item.SeriesOverview != "Series overview" || item.Status != "today" {
+	if item.SeriesName != "Test Anime" || item.Episode != 5 || item.PosterPath != "/poster5.jpg" || item.SeriesOverview != "Series overview" || item.Status != "today" {
 		t.Fatalf("unexpected calendar item mapping: %+v", item)
 	}
 	if len(item.CalendarEpisodes) != 1 || item.CalendarEpisodes[0] != 5 {
@@ -100,7 +100,7 @@ func TestWeeklyCalendarLegacyFieldsFromCache(t *testing.T) {
 	if compact.Status != "success" || len(compact.Days) != 1 || !compact.Days[0].IsToday || compact.Total != 1 {
 		t.Fatalf("unexpected compact calendar response: %+v", compact)
 	}
-	if got := compact.Days[0].Items[0]; got.SeriesName != "Test Anime" || got.Season != 1 || got.Episode != 5 || got.Status != "today" || got.PosterPath != "/p5.jpg" {
+	if got := compact.Days[0].Items[0]; got.SeriesName != "Test Anime" || got.Season != 1 || got.Episode != 5 || got.Status != "today" || got.PosterPath != "/poster5.jpg" {
 		t.Fatalf("unexpected compact calendar item: %+v", got)
 	}
 	if compactRec.Body.Len() >= rec.Body.Len() {
@@ -470,5 +470,148 @@ func TestWeeklyCalendarPosterURLAndBackfill(t *testing.T) {
 	gotToday := compact.Days[0].Items[0]
 	if !gotToday.InLibrary || gotToday.PosterURL != "/api/proxy/image/"+fbzUUIDA+"/primary" || gotToday.PosterPath != "/synthPosterA1.jpg" {
 		t.Fatalf("unexpected compact today poster fields: %+v", gotToday)
+	}
+}
+
+func TestSanitizeCalendarPosterPathStrictWhitelistAndTraversalRejection(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		// Rejected traversal, invalid IDs, arbitrary proxy paths, and short TMDB paths
+		{"/Items/../Images/Primary", ""},
+		{"/Items/./Images/Primary", ""},
+		{"/Items/0/Images/Primary", ""},
+		{"/Items/foo..bar/Images/Primary", ""},
+		{"https://emby.local/Items/../Images/Primary", ""},
+		{"https://emby.local/Items/0/Images/Primary", ""},
+		{"/api/proxy/image/../primary", ""},
+		{"/api/proxy/image/./primary", ""},
+		{"/api/proxy/image/0/primary", ""},
+		{"/api/proxy/image/foo..bar/primary", ""},
+		{"/api/proxy/image/%2e%2e/primary", ""},
+		{"/api/proxy/image/fbz-item-9/primary?evil=1", ""},
+		{"/api/proxy/clear_cache", ""},
+		{"/api/proxy/external_poster?url=http://evil.example/x.jpg", ""},
+		{"/api/proxy/tmdb_poster?path=%2Fa.jpg&size=w342", ""},
+		{"/static/img/../secret.png", ""},
+		{"/static/img/%2e%2e/secret.png", ""},
+		{"/static/js/app.js", ""},
+		{"/a.jpg", ""},
+		{"http://evil.example/bad.jpg", ""},
+
+		// Allowed strict internal paths and normalized external URLs
+		{"/api/proxy/image/fbz-item-9/primary", "/api/proxy/image/fbz-item-9/primary"},
+		{"/api/proxy/image/fbz-item-9/primary?v=tag1", "/api/proxy/image/fbz-item-9/primary?v=tag1"},
+		{"/api/proxy/tmdb_poster?path=%2Fabcde.jpg&size=w342", "/api/proxy/tmdb_poster?path=%2Fabcde.jpg&size=w342"},
+		{"/api/proxy/tmdb_poster?path=%2Fabcde.jpg&size=original", "/api/proxy/tmdb_poster?path=%2Fabcde.jpg&size=w185"},
+		{
+			"/api/proxy/external_poster?url=http%3A%2F%2Flain.bgm.tv%2Fpic%2Fcover%2Fl%2F8f%2F2a%2F123456_AbCdE.jpg",
+			"/api/proxy/external_poster?url=https%3A%2F%2Flain.bgm.tv%2Fpic%2Fcover%2Fl%2F8f%2F2a%2F123456_AbCdE.jpg",
+		},
+		{"/static/img/demo.png", "/static/img/demo.png"},
+		{"/abcde.jpg", "/abcde.jpg"},
+	}
+
+	for _, tc := range cases {
+		if got := sanitizeCalendarPosterPath(tc.raw); got != tc.want {
+			t.Fatalf("sanitizeCalendarPosterPath(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	if got := calendarSeriesProxyURL(".."); got != "" {
+		t.Fatalf("calendarSeriesProxyURL(..) = %q, want empty", got)
+	}
+	if got := calendarSeriesProxyURL("."); got != "" {
+		t.Fatalf("calendarSeriesProxyURL(.) = %q, want empty", got)
+	}
+	if got := calendarSeriesProxyURL("foo..bar"); got != "" {
+		t.Fatalf("calendarSeriesProxyURL(foo..bar) = %q, want empty", got)
+	}
+}
+
+func TestWeeklyCalendarSanitizesDirtyPosterPathBeforeBackfill(t *testing.T) {
+	mgr := openTestDB(t)
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	if _, err := mgr.MediaHub.Writer.ExecContext(t.Context(), `
+		CREATE TABLE IF NOT EXISTS content_subscriptions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			title TEXT NOT NULL,
+			original_title TEXT NOT NULL DEFAULT '',
+			media_type TEXT NOT NULL DEFAULT 'tv',
+			tmdb_id INTEGER NOT NULL DEFAULT 0,
+			poster_path TEXT NOT NULL DEFAULT '',
+			overview TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE IF NOT EXISTS media_requests (
+			tmdb_id INTEGER,
+			media_type TEXT,
+			title TEXT,
+			poster_path TEXT,
+			series_id TEXT DEFAULT '',
+			updated_at TEXT DEFAULT ''
+		);
+	`); err != nil {
+		t.Fatalf("create backfill tables: %v", err)
+	}
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithClock(func() time.Time { return now }),
+	)
+	if err := svc.EnsureSchema(t.Context()); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	// Seed real posters in content_subscriptions for backfill recovery.
+	if _, err := mgr.MediaHub.Writer.ExecContext(t.Context(),
+		`INSERT INTO content_subscriptions (title, media_type, tmdb_id, poster_path, updated_at) VALUES
+		 ('Dirty External Show', 'tv', 91001, '/recoveredExt01.jpg', '2026-12-16T00:00:00Z'),
+		 ('Dirty Short Show', 'tv', 91002, '/recoveredShort02.jpg', '2026-12-16T00:00:00Z')`,
+	); err != nil {
+		t.Fatalf("seed subscriptions: %v", err)
+	}
+
+	// Seed current-week cache entries with dirty poster_path values.
+	dirtyRows := []struct {
+		id, airDate, data string
+		ep                int
+	}{
+		{
+			id: "dirty_ext_1", airDate: "2026-12-16", ep: 1,
+			data: `{"series_name":"Dirty External Show","tmdb_id":"91001","season":1,"episode":1,"air_date":"2026-12-16","status":"today","poster_path":"http://evil.example/bad.jpg"}`,
+		},
+		{
+			id: "dirty_short_2", airDate: "2026-12-17", ep: 2,
+			data: `{"series_name":"Dirty Short Show","tmdb_id":"91002","season":1,"episode":2,"air_date":"2026-12-17","status":"upcoming","poster_path":"/a.jpg"}`,
+		},
+	}
+	for _, row := range dirtyRows {
+		if _, err := mgr.MediaHub.Writer.ExecContext(t.Context(),
+			`INSERT INTO tv_calendar_cache (id, series_id, season, episode, air_date, status, data_json) VALUES (?, '', 1, ?, ?, 'upcoming', ?)`,
+			row.id, row.ep, row.airDate, row.data,
+		); err != nil {
+			t.Fatalf("seed dirty row %s: %v", row.id, err)
+		}
+	}
+
+	resp, err := svc.GetWeeklyCalendar(t.Context(), "2026-12-14", true)
+	if err != nil {
+		t.Fatalf("GetWeeklyCalendar: %v", err)
+	}
+	byName := make(map[string]CalendarEntry, len(resp.Items))
+	for _, it := range resp.Items {
+		byName[it.SeriesName] = it
+	}
+
+	gotExt := byName["Dirty External Show"]
+	if gotExt.PosterPath != "/recoveredExt01.jpg" || gotExt.PosterURL != "/api/proxy/tmdb_poster?path=%2FrecoveredExt01.jpg&size=w185" {
+		t.Fatalf("Dirty External Show was not cleaned and backfilled: %+v", gotExt)
+	}
+	gotShort := byName["Dirty Short Show"]
+	if gotShort.PosterPath != "/recoveredShort02.jpg" || gotShort.PosterURL != "/api/proxy/tmdb_poster?path=%2FrecoveredShort02.jpg&size=w185" {
+		t.Fatalf("Dirty Short Show was not cleaned and backfilled: %+v", gotShort)
 	}
 }

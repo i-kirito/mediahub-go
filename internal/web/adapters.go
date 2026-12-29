@@ -2770,18 +2770,27 @@ func (a *OpsCalendarAdapter) GetWeeklyCalendar(ctx context.Context, weekStart, w
 				}
 			}
 		}
-		seriesID := strings.TrimSpace(it.SeriesID)
-		if seriesID == "" {
-			seriesID = strings.TrimSpace(it.PrimaryImageItemID)
+		isSafeOpsEmbyID := func(raw string) bool {
+			v := strings.TrimSpace(raw)
+			if v == "" || v == "0" || v == "." || v == ".." || strings.Contains(v, "..") {
+				return false
+			}
+			return safeEmbyIDRe.MatchString(v)
 		}
-		if seriesID == "" {
-			seriesID = strings.TrimSpace(it.ParentID)
+		seriesID := ""
+		for _, cand := range []string{it.SeriesID, it.PrimaryImageItemID, it.ParentID} {
+			if v := strings.TrimSpace(cand); isSafeOpsEmbyID(v) {
+				seriesID = v
+				break
+			}
 		}
 		if seriesID == "" && strings.EqualFold(strings.TrimSpace(it.Type), "Series") {
-			seriesID = strings.TrimSpace(it.ID)
+			if v := strings.TrimSpace(it.ID); isSafeOpsEmbyID(v) {
+				seriesID = v
+			}
 		}
 		posterURL := ""
-		if seriesID != "" && safeEmbyIDRe.MatchString(seriesID) {
+		if isSafeOpsEmbyID(seriesID) {
 			posterURL = "/api/proxy/image/" + url.PathEscape(seriesID) + "/primary"
 		}
 		out = append(out, ops.CalendarEntry{

@@ -863,24 +863,112 @@ func firstNonEmptyCalendar(values ...string) string {
 }
 
 var (
-	safeCalendarSeriesIDRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
-	safeCalendarTMDBPathRe  = regexp.MustCompile(`(?i)^/[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$`)
-	safeCalendarAnyTMDBRe   = regexp.MustCompile(`(?i)^/[A-Za-z0-9_-]{1,80}\.(jpg|jpeg|png|webp)$`)
-	safeCalendarTMDBSizeRe  = regexp.MustCompile(`^[A-Za-z0-9_]{1,24}$`)
-	safeCalendarFBZImageRe  = regexp.MustCompile(`(?i)^/Items/([A-Za-z0-9_.-]{1,128})/Images/Primary(?:[/?].*)?$`)
-	safeCalendarDoubanHost  = regexp.MustCompile(`^img[1-9]\.doubanio\.com$`)
-	safeCalendarDoubanPath  = regexp.MustCompile(`(?i)^/view/photo/[A-Za-z0-9_-]{1,40}/public/p[0-9]{4,16}\.(jpg|jpeg|png|webp)$`)
-	safeCalendarBangumiPath = regexp.MustCompile(`(?i)^/pic/cover/[lcmsg]/[0-9a-f]{2}/[0-9a-f]{2}/[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$`)
+	safeCalendarSeriesIDRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	safeCalendarTMDBPathRe    = regexp.MustCompile(`(?i)^/[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$`)
+	safeCalendarTMDBSizeRe    = regexp.MustCompile(`^[A-Za-z0-9_]{1,24}$`)
+	safeCalendarFBZImageRe    = regexp.MustCompile(`(?i)^/Items/([A-Za-z0-9_.-]{1,128})/Images/Primary(?:[/?].*)?$`)
+	safeCalendarProxyImageRe  = regexp.MustCompile(`(?i)^/api/proxy/image/([A-Za-z0-9_.-]{1,128})/primary$`)
+	safeCalendarStaticAssetRe = regexp.MustCompile(`(?i)^/static/[A-Za-z0-9_./-]+\.(png|jpg|jpeg|webp|svg|ico)$`)
+	safeCalendarDoubanHost    = regexp.MustCompile(`^img[1-9]\.doubanio\.com$`)
+	safeCalendarDoubanPath    = regexp.MustCompile(`(?i)^/view/photo/[A-Za-z0-9_-]{1,40}/public/p[0-9]{4,16}\.(jpg|jpeg|png|webp)$`)
+	safeCalendarBangumiPath   = regexp.MustCompile(`(?i)^/pic/cover/[lcmsg]/[0-9a-f]{2}/[0-9a-f]{2}/[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$`)
 )
 
-func isSafeInternalPosterPath(s string) bool {
-	if !strings.HasPrefix(s, "/api/proxy/") && !strings.HasPrefix(s, "/static/") {
+func isSafeCalendarItemID(id string) bool {
+	sid := strings.TrimSpace(id)
+	if sid == "" || sid == "0" || sid == "." || sid == ".." || strings.Contains(sid, "..") {
 		return false
 	}
-	if strings.Contains(s, "..") || strings.ContainsAny(s, " \t\r\n\\") {
-		return false
+	return safeCalendarSeriesIDRe.MatchString(sid)
+}
+
+func hasEncodedPathTraversal(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f")
+}
+
+func sanitizeSafeInternalPosterPath(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") {
+		return "", false
 	}
-	return true
+	if strings.Contains(s, "..") || strings.ContainsAny(s, " \t\r\n\\#") {
+		return "", false
+	}
+	rawPathPart := s
+	if qIdx := strings.IndexByte(s, '?'); qIdx >= 0 {
+		rawPathPart = s[:qIdx]
+	}
+	if strings.Contains(rawPathPart, "..") || strings.Contains(rawPathPart, "//") || hasEncodedPathTraversal(rawPathPart) {
+		return "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Fragment != "" {
+		return "", false
+	}
+	if strings.Contains(u.Path, "..") || strings.Contains(u.Path, "//") || hasEncodedPathTraversal(u.Path) ||
+		strings.Contains(u.RawPath, "..") || strings.Contains(u.RawPath, "//") || hasEncodedPathTraversal(u.RawPath) {
+		return "", false
+	}
+
+	if m := safeCalendarProxyImageRe.FindStringSubmatch(u.Path); len(m) == 2 {
+		if !isSafeCalendarItemID(m[1]) {
+			return "", false
+		}
+		base := "/api/proxy/image/" + url.PathEscape(m[1]) + "/primary"
+		if u.RawQuery == "" && !u.ForceQuery {
+			return base, true
+		}
+		q, qErr := url.ParseQuery(u.RawQuery)
+		if qErr != nil || len(q) != 1 {
+			return "", false
+		}
+		vals, ok := q["v"]
+		if !ok || len(vals) != 1 || !isSafeCalendarItemID(vals[0]) {
+			return "", false
+		}
+		return base + "?v=" + url.QueryEscape(strings.TrimSpace(vals[0])), true
+	}
+
+	if u.Path == "/api/proxy/tmdb_poster" {
+		q, qErr := url.ParseQuery(u.RawQuery)
+		if qErr != nil {
+			return "", false
+		}
+		p := strings.TrimSpace(q.Get("path"))
+		if !safeCalendarTMDBPathRe.MatchString(p) {
+			return "", false
+		}
+		size := strings.TrimSpace(q.Get("size"))
+		if size != "w342" {
+			size = "w185"
+		}
+		return "/api/proxy/tmdb_poster?path=" + url.QueryEscape(p) + "&size=" + size, true
+	}
+
+	if u.Path == "/api/proxy/external_poster" {
+		q, qErr := url.ParseQuery(u.RawQuery)
+		if qErr != nil {
+			return "", false
+		}
+		ext, ok := normalizeCalendarExternalPosterURL(q.Get("url"))
+		if !ok {
+			return "", false
+		}
+		return "/api/proxy/external_poster?url=" + url.QueryEscape(ext), true
+	}
+
+	if strings.HasPrefix(u.Path, "/static/") {
+		if u.RawQuery != "" || u.ForceQuery {
+			return "", false
+		}
+		if !safeCalendarStaticAssetRe.MatchString(u.Path) {
+			return "", false
+		}
+		return u.Path, true
+	}
+
+	return "", false
 }
 
 func normalizeCalendarExternalPosterURL(raw string) (string, bool) {
@@ -935,21 +1023,29 @@ func sanitizeCalendarPosterPath(raw string) string {
 	if s == "" {
 		return ""
 	}
-	if isSafeInternalPosterPath(s) {
-		return s
+	if clean, ok := sanitizeSafeInternalPosterPath(s); ok {
+		return clean
 	}
 	if m := safeCalendarFBZImageRe.FindStringSubmatch(s); len(m) == 2 {
+		if !isSafeCalendarItemID(m[1]) {
+			return ""
+		}
 		return "/api/proxy/image/" + url.PathEscape(m[1]) + "/primary"
 	}
-	if safeCalendarAnyTMDBRe.MatchString(s) {
+	if safeCalendarTMDBPathRe.MatchString(s) {
 		return s
 	}
 	if ext, ok := normalizeCalendarExternalPosterURL(s); ok {
 		return ext
 	}
 	if u, err := url.Parse(s); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil {
-		if m := safeCalendarFBZImageRe.FindStringSubmatch(u.Path); len(m) == 2 {
-			return "/api/proxy/image/" + url.PathEscape(m[1]) + "/primary"
+		if !hasEncodedPathTraversal(u.RawPath) {
+			if m := safeCalendarFBZImageRe.FindStringSubmatch(u.Path); len(m) == 2 {
+				if !isSafeCalendarItemID(m[1]) {
+					return ""
+				}
+				return "/api/proxy/image/" + url.PathEscape(m[1]) + "/primary"
+			}
 		}
 		host := strings.ToLower(u.Hostname())
 		if (host == "image.tmdb.org") && strings.HasPrefix(u.Path, "/t/p/") && u.RawQuery == "" && u.Fragment == "" {
@@ -967,7 +1063,7 @@ func sanitizeCalendarPosterPath(raw string) string {
 
 func calendarSeriesProxyURL(seriesID string) string {
 	sid := strings.TrimSpace(seriesID)
-	if sid == "" || sid == "0" || !safeCalendarSeriesIDRe.MatchString(sid) {
+	if !isSafeCalendarItemID(sid) {
 		return ""
 	}
 	return "/api/proxy/image/" + url.PathEscape(sid) + "/primary"
@@ -978,8 +1074,8 @@ func calendarPosterPathToProxyURL(raw string) string {
 	if s == "" {
 		return ""
 	}
-	if isSafeInternalPosterPath(s) {
-		return s
+	if clean, ok := sanitizeSafeInternalPosterPath(s); ok {
+		return clean
 	}
 	if safeCalendarTMDBPathRe.MatchString(s) {
 		return "/api/proxy/tmdb_poster?path=" + url.QueryEscape(s) + "&size=w185"
@@ -1161,9 +1257,9 @@ func (s *Service) buildWeeklyCalendar(ctx context.Context, weekStart, weekEnd st
 
 	needPosterBackfill := false
 	for i := range merged {
+		merged[i].PosterPath = sanitizeCalendarPosterPath(merged[i].PosterPath)
 		if strings.TrimSpace(merged[i].PosterPath) == "" {
 			needPosterBackfill = true
-			break
 		}
 	}
 	if needPosterBackfill && s.store != nil {

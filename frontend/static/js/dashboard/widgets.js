@@ -15,6 +15,143 @@ function withHomeThumb(url) {
     return url + (url.includes('?') ? '&' : '?') + HOME_THUMB_PARAMS;
 }
 
+const SAFE_WIDGET_EMBY_ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+const SAFE_WIDGET_TMDB_FILE_RE = /^\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i;
+const SAFE_WIDGET_TMDB_ABS_RE = /^https?:\/\/image\.tmdb\.org(?::443)?\/t\/p\/[A-Za-z0-9_]{1,24}(\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp))$/i;
+const SAFE_WIDGET_FBZ_IMG_RE = /^\/Items\/([A-Za-z0-9_.-]{1,128})\/Images\/Primary(?:[/?].*)?$/i;
+const SAFE_WIDGET_PROXY_IMG_RE = /^\/api\/proxy\/image\/([A-Za-z0-9_.-]{1,128})\/primary$/i;
+const SAFE_WIDGET_STATIC_ASSET_RE = /^\/static\/[A-Za-z0-9_./-]+\.(?:png|jpg|jpeg|webp|svg|ico)$/i;
+const SAFE_WIDGET_DOUBAN_HOST_RE = /^img[1-9]\.doubanio\.com$/;
+const SAFE_WIDGET_DOUBAN_PATH_RE = /^\/view\/photo\/[A-Za-z0-9_-]{1,40}\/public\/p[0-9]{4,16}\.(?:jpg|jpeg|png|webp)$/i;
+const SAFE_WIDGET_BGM_PATH_RE = /^\/pic\/cover\/[lcmsg]\/[0-9a-f]{2}\/[0-9a-f]{2}\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i;
+
+function isSafeWidgetItemId(value) {
+    if (value === null || value === undefined || typeof value === 'boolean') return false;
+    const id = String(value).trim();
+    if (!id || id === '0' || id === '.' || id === '..' || id.includes('..')) return false;
+    return SAFE_WIDGET_EMBY_ID_RE.test(id);
+}
+
+function normalizeWidgetExternalPosterUrl(rawUrl) {
+    const s = String(rawUrl == null ? '' : rawUrl).trim();
+    if (!s || /[?#\\@%\s]/.test(s)) return '';
+    let isHttp = false;
+    let rest = '';
+    if (s.startsWith('https://')) {
+        rest = s.slice(8);
+    } else if (s.startsWith('http://')) {
+        rest = s.slice(7);
+        isHttp = true;
+    } else {
+        return '';
+    }
+    if (!rest || rest.includes('//') || rest.includes('..')) return '';
+    const slash = rest.indexOf('/');
+    if (slash <= 0) return '';
+    let authority = rest.slice(0, slash).toLowerCase();
+    const pathname = rest.slice(slash);
+    if (isHttp) {
+        if (authority.endsWith(':80')) authority = authority.slice(0, -3);
+        if (!authority || authority.includes(':')) return '';
+        if (authority === 'lain.bgm.tv' && SAFE_WIDGET_BGM_PATH_RE.test(pathname)) {
+            return `https://${authority}${pathname}`;
+        }
+        return '';
+    }
+    if (authority.endsWith(':443')) authority = authority.slice(0, -4);
+    if (!authority || authority.includes(':')) return '';
+    if (SAFE_WIDGET_DOUBAN_HOST_RE.test(authority) && SAFE_WIDGET_DOUBAN_PATH_RE.test(pathname)) {
+        return `https://${authority}${pathname}`;
+    }
+    if (authority === 'lain.bgm.tv' && SAFE_WIDGET_BGM_PATH_RE.test(pathname)) {
+        return `https://${authority}${pathname}`;
+    }
+    return '';
+}
+
+function resolveWidgetPosterFallback(rawPath, size = 'w185') {
+    const s = String(rawPath == null ? '' : rawPath).trim();
+    if (!s) return '';
+    const safeSize = size === 'w342' ? 'w342' : 'w185';
+    if (s.startsWith('/api/proxy/') || s.startsWith('/static/')) {
+        if (s.includes('..') || /[\s\\#]/.test(s) || s.startsWith('//')) return '';
+        const qIdx = s.indexOf('?');
+        const rawPathPart = qIdx === -1 ? s : s.slice(0, qIdx);
+        if (/(?:%2e|%2f)/i.test(rawPathPart) || rawPathPart.includes('..') || rawPathPart.includes('//')) {
+            return '';
+        }
+        let parsed;
+        try {
+            parsed = new URL(s, 'https://hub.local');
+        } catch (_) {
+            return '';
+        }
+        if (parsed.origin !== 'https://hub.local' || parsed.hash) return '';
+        const pathname = parsed.pathname;
+        if (/(?:%2e|%2f)/i.test(pathname) || pathname.includes('..') || pathname.includes('//')) {
+            return '';
+        }
+        const imgMatch = SAFE_WIDGET_PROXY_IMG_RE.exec(pathname);
+        if (imgMatch) {
+            if (!isSafeWidgetItemId(imgMatch[1])) return '';
+            const base = `/api/proxy/image/${encodeURIComponent(imgMatch[1])}/primary`;
+            if (qIdx === -1) return base;
+            const keys = [...parsed.searchParams.keys()];
+            if (keys.length === 1 && keys[0] === 'v') {
+                const v = String(parsed.searchParams.get('v') || '').trim();
+                if (isSafeWidgetItemId(v)) return `${base}?v=${encodeURIComponent(v)}`;
+            }
+            return '';
+        }
+        if (pathname === '/api/proxy/tmdb_poster') {
+            const p = String(parsed.searchParams.get('path') || '').trim();
+            if (SAFE_WIDGET_TMDB_FILE_RE.test(p)) {
+                return `/api/proxy/tmdb_poster?path=${encodeURIComponent(p)}&size=${encodeURIComponent(safeSize)}`;
+            }
+            return '';
+        }
+        if (pathname === '/api/proxy/external_poster') {
+            const extUrl = normalizeWidgetExternalPosterUrl(parsed.searchParams.get('url') || '');
+            if (extUrl) {
+                return `/api/proxy/external_poster?url=${encodeURIComponent(extUrl)}`;
+            }
+            return '';
+        }
+        if (pathname.startsWith('/static/')) {
+            if (qIdx !== -1 || parsed.search) return '';
+            if (SAFE_WIDGET_STATIC_ASSET_RE.test(pathname)) return pathname;
+            return '';
+        }
+        return '';
+    }
+    const fbzRel = SAFE_WIDGET_FBZ_IMG_RE.exec(s);
+    if (fbzRel) {
+        if (!isSafeWidgetItemId(fbzRel[1])) return '';
+        return `/api/proxy/image/${encodeURIComponent(fbzRel[1])}/primary`;
+    }
+    if (SAFE_WIDGET_TMDB_FILE_RE.test(s)) {
+        return `/api/proxy/tmdb_poster?path=${encodeURIComponent(s)}&size=${encodeURIComponent(safeSize)}`;
+    }
+    const tmdbAbs = SAFE_WIDGET_TMDB_ABS_RE.exec(s);
+    if (tmdbAbs) {
+        return `/api/proxy/tmdb_poster?path=${encodeURIComponent(tmdbAbs[1])}&size=${encodeURIComponent(safeSize)}`;
+    }
+    const extUrl = normalizeWidgetExternalPosterUrl(s);
+    if (extUrl) {
+        return `/api/proxy/external_poster?url=${encodeURIComponent(extUrl)}`;
+    }
+    if (s.startsWith('http://') || s.startsWith('https://')) {
+        try {
+            const parsed = new URL(s);
+            const fbzAbs = SAFE_WIDGET_FBZ_IMG_RE.exec(parsed.pathname);
+            if (fbzAbs && isSafeWidgetItemId(fbzAbs[1])) {
+                return `/api/proxy/image/${encodeURIComponent(fbzAbs[1])}/primary`;
+            }
+        } catch (_) {}
+    }
+    return '';
+}
+
 /* ---- 导航跳转 ---- */
 function isSafeLibraryOpenUrl(urlValue) {
     const raw = String(urlValue || '').trim();
@@ -315,12 +452,8 @@ async function fetchSubscriptionsOverview() {
                 let posterSrc = '';
                 if (typeof window.resolveDashboardPosterUrl === 'function') {
                     posterSrc = window.resolveDashboardPosterUrl(rawPoster, 'w185');
-                } else if (rawPoster.startsWith('/api/proxy/') || rawPoster.startsWith('/static/')) {
-                    posterSrc = rawPoster;
-                } else if (/^\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i.test(rawPoster)) {
-                    posterSrc = `/api/proxy/tmdb_poster?path=${encodeURIComponent(rawPoster)}&size=w185`;
-                } else if (rawPoster.startsWith('https://')) {
-                    posterSrc = `/api/proxy/external_poster?url=${encodeURIComponent(rawPoster)}`;
+                } else {
+                    posterSrc = resolveWidgetPosterFallback(rawPoster, 'w185');
                 }
                 const posterImg = posterSrc
                     ? `<img src="${escapeHtml(posterSrc)}" loading="lazy" decoding="async" alt="" onerror="this.onerror=null;this.remove()">`
@@ -1466,7 +1599,13 @@ async function fetchTodayCalendar(poll = false) {
             const resolved = typeof window.resolveCalendarPosterSources === 'function'
                 ? window.resolveCalendarPosterSources(ep, { size: 'w185', fallbackImg: '/static/img/logo-app-2.png' })
                 : (() => {
-                    const sid = String(ep.emby_series_id || ep.series_id || ep.emby_id || '').trim();
+                    let sid = '';
+                    for (const c of [ep.emby_series_id, ep.series_id, ep.emby_id, ep.emby_item_id]) {
+                        if (isSafeWidgetItemId(c)) {
+                            sid = String(c).trim();
+                            break;
+                        }
+                    }
                     const p = sid ? `/api/proxy/image/${encodeURIComponent(sid)}/primary` : '';
                     return p ? { primary: p, fallback: '', hasPoster: true } : { primary: '/static/img/logo-app-2.png', fallback: '', hasPoster: false };
                 })();

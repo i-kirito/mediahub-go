@@ -437,6 +437,241 @@ test('full calendar page (calendar.html) resolves FBZ/Emby, TMDB w342, external 
   const empty = ctx.resolveCalendarPoster({ status: 'upcoming', poster_path: '' });
   assert.equal(empty.primary, '/static/img/logo-app-2.png');
   assert.equal(empty.hasPoster, false);
+
+  // Un-ingested show with backend w185 poster_url + poster_path + series_id keeps w342 primary and series_id fallback
+  const w342WithFallback = ctx.resolveCalendarPoster({
+    status: 'missing',
+    in_library: false,
+    poster_path: '/synthPoster01.jpg',
+    poster_url: '/api/proxy/tmdb_poster?path=%2FsynthPoster01.jpg&size=w185',
+    series_id: '42001',
+  });
+  assert.equal(w342WithFallback.primary, '/api/proxy/tmdb_poster?path=%2FsynthPoster01.jpg&size=w342');
+  assert.equal(w342WithFallback.fallback, '/api/proxy/image/42001/primary');
+  assert.equal(w342WithFallback.hasPoster, true);
+
+  // In-library show with stale TMDB poster_url prioritizes media-server proxy image over TMDB
+  const inLibPriority = ctx.resolveCalendarPoster({
+    series_id: fbzUUID,
+    status: 'ready',
+    in_library: true,
+    poster_url: '/api/proxy/tmdb_poster?path=%2FsynthPoster01.jpg&size=w185',
+    poster_path: '/synthPoster01.jpg',
+  });
+  assert.equal(inLibPriority.primary, `/api/proxy/image/${fbzUUID}/primary`);
+  assert.equal(inLibPriority.fallback, '/api/proxy/tmdb_poster?path=%2FsynthPoster01.jpg&size=w342');
+  assert.equal(inLibPriority.hasPoster, true);
+
+  // mergeCalendarDayItems: un-ingested (TMDB poster_url) merged with in-library (UUID series_id + proxy poster_url)
+  const mergedItems = ctx.mergeCalendarDayItems([
+    {
+      series_name: 'Merge Priority Show',
+      tmdb_id: '88001',
+      series_id: '42001',
+      season: 1,
+      episode: 5,
+      air_date: '2026-12-16',
+      status: 'upcoming',
+      in_library: false,
+      poster_path: '/synthMerge01.jpg',
+      poster_url: '/api/proxy/tmdb_poster?path=%2FsynthMerge01.jpg&size=w185',
+    },
+    {
+      series_name: 'Merge Priority Show',
+      series_id: fbzUUID,
+      season: 1,
+      episode: 5,
+      air_date: '2026-12-16',
+      status: 'ready',
+      in_library: true,
+      poster_url: `/api/proxy/image/${fbzUUID}/primary`,
+    },
+  ]);
+  assert.equal(mergedItems.length, 1);
+  assert.equal(mergedItems[0].series_id, fbzUUID);
+  assert.equal(mergedItems[0].poster_url, `/api/proxy/image/${fbzUUID}/primary`);
+  const mergedPoster = ctx.resolveCalendarPoster(mergedItems[0]);
+  assert.equal(mergedPoster.primary, `/api/proxy/image/${fbzUUID}/primary`);
+  assert.equal(mergedPoster.fallback, '/api/proxy/tmdb_poster?path=%2FsynthMerge01.jpg&size=w342');
+});
+
+test('all frontend poster resolvers (utils.js, details.js fallback, widgets.js fallback, calendar.html) reject traversal/non-allowlisted paths and accept valid encoded proxy URLs', async () => {
+  const { ctx: calCtx } = createCalendarPageContext();
+  const dashCtx = createDashboardContext({ fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({}) }) });
+
+  const badUrls = [
+    '/api/proxy/image/../primary',
+    '/api/proxy/image/./primary',
+    '/api/proxy/image/0/primary',
+    '/api/proxy/image/foo..bar/primary',
+    '/api/proxy/image/%2e%2e/primary',
+    '/api/proxy/image/valid-id/primary?evil=1',
+    '/api/proxy/clear_cache',
+    '/Items/../Images/Primary',
+    '/Items/./Images/Primary',
+    '/Items/0/Images/Primary',
+    '/Items/foo..bar/Images/Primary',
+    'https://emby.local/Items/../Images/Primary',
+    'https://emby.local/Items/0/Images/Primary',
+    '/api/proxy/external_poster?url=http://evil.example/x.jpg',
+    '/api/proxy/tmdb_poster?path=%2Fa.jpg&size=w185',
+    '/static/img/../secret.png',
+    '/static/img/%2e%2e/secret.png',
+    '/static/js/app.js',
+  ];
+
+  const validTmdbEncoded = '/api/proxy/tmdb_poster?path=%2FsynthValid01.jpg&size=w185';
+  const validBgmEncoded = '/api/proxy/external_poster?url=' + encodeURIComponent('http://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg');
+  const expectedBgmUpgraded = '/api/proxy/external_poster?url=' + encodeURIComponent('https://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg');
+
+  for (const bad of badUrls) {
+    assert.equal(dashCtx.resolveDashboardPosterUrl(bad, 'w185'), '', `utils.js must reject ${bad}`);
+    assert.equal(calCtx.resolveCalendarPosterPathToUrl(bad, 'w342'), '', `calendar.html must reject ${bad}`);
+    assert.equal(dashCtx.resolveWidgetPosterFallback(bad, 'w185'), '', `widgets.js fallback must reject ${bad}`);
+  }
+
+  // Valid encoded proxy URLs pass and normalize size / upgrade http->https
+  assert.equal(dashCtx.resolveDashboardPosterUrl(validTmdbEncoded, 'w185'), '/api/proxy/tmdb_poster?path=%2FsynthValid01.jpg&size=w185');
+  assert.equal(calCtx.resolveCalendarPosterPathToUrl(validTmdbEncoded, 'w342'), '/api/proxy/tmdb_poster?path=%2FsynthValid01.jpg&size=w342');
+  assert.equal(dashCtx.resolveWidgetPosterFallback(validTmdbEncoded, 'w185'), '/api/proxy/tmdb_poster?path=%2FsynthValid01.jpg&size=w185');
+
+  assert.equal(dashCtx.resolveDashboardPosterUrl(validBgmEncoded, 'w185'), expectedBgmUpgraded);
+  assert.equal(calCtx.resolveCalendarPosterPathToUrl(validBgmEncoded, 'w342'), expectedBgmUpgraded);
+  assert.equal(dashCtx.resolveWidgetPosterFallback(validBgmEncoded, 'w185'), expectedBgmUpgraded);
+
+  // Reject unsafe series_id values (., .., 0, foo..bar) across utils.js and calendar.html
+  for (const badId of ['..', '.', '0', 'foo..bar']) {
+    const dashRes = dashCtx.resolveCalendarPosterSources({ series_id: badId, status: 'ready', in_library: true, poster_path: '' });
+    assert.equal(dashRes.hasPoster, false, `utils.js must reject series_id=${badId}`);
+    const calRes = calCtx.resolveCalendarPoster({ series_id: badId, status: 'ready', in_library: true, poster_path: '' });
+    assert.equal(calRes.hasPoster, false, `calendar.html must reject series_id=${badId}`);
+  }
+
+  // Verify details.js fallback path (when window.resolveDashboardPosterUrl / resolveCalendarPosterSources are absent)
+  const detailsCode = fs.readFileSync(DETAILS_PATH, 'utf8');
+  const modalEls = {};
+  for (const id of [
+    'dashboard-detail-modal', 'dashboard-detail-panel', 'dashboard-detail-body',
+    'dashboard-detail-refresh', 'dashboard-detail-periods', 'dashboard-detail-footer',
+    'dashboard-detail-icon', 'dashboard-detail-title', 'dashboard-detail-subtitle',
+    'dashboard-detail-kicker', 'dashboard-detail-updated',
+  ]) {
+    modalEls[id] = makeEl(id);
+  }
+  const detailFallbackCtx = {
+    console,
+    URL,
+    URLSearchParams,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    requestAnimationFrame: fn => fn(),
+    document: {
+      readyState: 'complete',
+      hidden: false,
+      activeElement: null,
+      body: { style: { overflow: '' }, appendChild() {} },
+      getElementById: id => modalEls[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      createElement: () => makeEl('tmp'),
+    },
+    escapeHtml: s => String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])),
+    fetchJSON: async () => ({
+      status: 'success',
+      date_range: '12/14 - 12/20',
+      days: [{
+        date: '2026-12-16',
+        weekday_cn: '周三',
+        is_today: true,
+        items: [
+          { series_id: '..', series_name: 'Bad ID Show', season: 1, episode: 1, status: 'ready', in_library: true, poster_url: '/api/proxy/clear_cache', poster_path: '/Items/../Images/Primary' },
+          { series_id: '42001', series_name: 'InLib Priority Show', season: 1, episode: 2, status: 'ready', in_library: true, poster_url: validTmdbEncoded, poster_path: '/synthValid01.jpg' },
+          { series_id: '', series_name: 'Bgm Encoded Show', season: 1, episode: 3, status: 'upcoming', in_library: false, poster_url: validBgmEncoded },
+        ],
+      }],
+    }),
+  };
+  detailFallbackCtx.window = detailFallbackCtx;
+  vm.createContext(detailFallbackCtx);
+  vm.runInContext(detailsCode, detailFallbackCtx, { filename: 'dashboard/details.js' });
+  detailFallbackCtx.openDashboardDetail('calendar', makeEl('card'));
+  await new Promise(resolve => setImmediate(resolve));
+  const detailHtml = modalEls['dashboard-detail-body'].innerHTML;
+  assert.doesNotMatch(detailHtml, /clear_cache/, 'details.js fallback must reject /api/proxy/clear_cache');
+  assert.doesNotMatch(detailHtml, /\/api\/proxy\/image\/\.\./, 'details.js fallback must reject .. series_id');
+  assert.match(detailHtml, /src="\/api\/proxy\/image\/42001\/primary"/, 'details.js fallback must prioritize in-library series_id proxy');
+  assert.match(detailHtml, /src="\/api\/proxy\/external_poster\?url=https%3A%2F%2Flain\.bgm\.tv%2F/, 'details.js fallback must allow upgraded Bangumi external_poster');
+
+  // Verify widgets.js fallback paths (without window.resolveDashboardPosterUrl / resolveCalendarPosterSources)
+  const widgetsCode = fs.readFileSync(WIDGETS_PATH, 'utf8');
+  const widgetCalEl = makeEl('calendar-today-container');
+  const widgetSubsEl = makeEl('subs-overview-list');
+  const widgetFallbackCtx = {
+    console,
+    URL,
+    URLSearchParams,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    document: {
+      hidden: false,
+      getElementById: id => ({
+        'calendar-today-container': widgetCalEl,
+        'subs-overview-list': widgetSubsEl,
+        'subs-kpi-active': makeEl('subs-kpi-active'),
+        'subs-kpi-total': makeEl('subs-kpi-total'),
+        'subs-kpi-split': makeEl('subs-kpi-split'),
+        'subs-kpi-sites': makeEl('subs-kpi-sites'),
+        'subs-kpi-sites-tile': makeEl('subs-kpi-sites-tile'),
+        'subs-pt-pill': makeEl('subs-pt-pill'),
+        'subs-gap-pill': makeEl('subs-gap-pill'),
+      }[id] || null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    getDashboardSignal: () => ({ aborted: false }),
+    escapeHtml: s => String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])),
+    fetchJSON: async url => {
+      if (String(url).startsWith('/api/calendar/weekly')) {
+        return {
+          status: 'success',
+          days: [{
+            date: '2026-12-16',
+            is_today: true,
+            items: [
+              { series_id: '..', emby_id: '.', series_name: 'Unsafe Fallback Ep', season: 1, episode: 1, status: 'ready' },
+              { series_id: '0', emby_id: '42009', series_name: 'Safe Fallback Ep', season: 1, episode: 2, status: 'ready' },
+            ],
+          }],
+        };
+      }
+      return {
+        status: 'success',
+        data: {
+          active: 3, total: 3, movies: 1, tv: 2,
+          subscriptions: [
+            { id: 1, title: 'Evil Proxy Sub', media_type: 'tv', season: 1, poster_path: '/api/proxy/clear_cache' },
+            { id: 2, title: 'Evil Ext Sub', media_type: 'tv', season: 1, poster_path: 'https://evil.example/a.jpg' },
+            { id: 3, title: 'Valid Bgm Sub', media_type: 'tv', season: 1, poster_path: 'http://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg' },
+          ],
+          pt_pushes: [],
+        },
+      };
+    },
+  };
+  widgetFallbackCtx.window = widgetFallbackCtx;
+  vm.createContext(widgetFallbackCtx);
+  vm.runInContext(widgetsCode, widgetFallbackCtx, { filename: 'dashboard/widgets.js' });
+  await widgetFallbackCtx.fetchTodayCalendar();
+  assert.doesNotMatch(widgetCalEl.innerHTML, /\/api\/proxy\/image\/\.\./, 'widgets.js calendar fallback must reject ..');
+  assert.match(widgetCalEl.innerHTML, /data-calendar-src="\/api\/proxy\/image\/42009\/primary\?w=240&amp;q=70"/, 'widgets.js calendar fallback must skip 0 and pick safe emby_id');
+  await widgetFallbackCtx.fetchSubscriptionsOverview();
+  assert.doesNotMatch(widgetSubsEl.innerHTML, /clear_cache/, 'widgets.js subs fallback must reject /api/proxy/clear_cache');
+  assert.doesNotMatch(widgetSubsEl.innerHTML, /evil\.example/, 'widgets.js subs fallback must reject untrusted https host');
+  assert.match(widgetSubsEl.innerHTML, /src="\/api\/proxy\/external_poster\?url=https%3A%2F%2Flain\.bgm\.tv%2F/, 'widgets.js subs fallback must allow upgraded Bangumi URL');
 });
 
 test('CSS audit: CSS MISSING 0, zero active backdrop-filter across dashboard.css, index.html & calendar.html, and cache-busting bumped', () => {

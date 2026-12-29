@@ -81,16 +81,30 @@ func normalizeDashboardTMDBPosterPath(raw string) string {
 }
 
 var (
+	safeDashboardImageIDRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 	safeDashboardProxyImageRe = regexp.MustCompile(`(?i)^/api/proxy/image/([A-Za-z0-9_.-]{1,128})/primary$`)
 	safeDashboardFBZPrimaryRe = regexp.MustCompile(`(?i)^/Items/([A-Za-z0-9_.-]{1,128})/Images/Primary(?:[/?].*)?$`)
 )
 
+func isSafeDashboardImageID(id string) bool {
+	if id == "" || id == "0" || id == "." || id == ".." || strings.Contains(id, "..") {
+		return false
+	}
+	return safeDashboardImageIDRe.MatchString(id)
+}
+
 func normalizeDashboardPosterPath(raw string) string {
 	s := strings.TrimSpace(raw)
 	if m := safeDashboardProxyImageRe.FindStringSubmatch(s); len(m) == 2 {
+		if !isSafeDashboardImageID(m[1]) {
+			return ""
+		}
 		return "/api/proxy/image/" + url.PathEscape(m[1]) + "/primary"
 	}
 	if m := safeDashboardFBZPrimaryRe.FindStringSubmatch(s); len(m) == 2 {
+		if !isSafeDashboardImageID(m[1]) {
+			return ""
+		}
 		return "/api/proxy/image/" + url.PathEscape(m[1]) + "/primary"
 	}
 	if tmdbPath := normalizeDashboardTMDBPosterPath(s); tmdbPath != "" {
