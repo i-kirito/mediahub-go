@@ -692,6 +692,11 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                             <span>制作组</span>
                             <span class="sc-mp-dim-badge hidden" data-sc-mp-badge="releaseGroup">0</span>
                         </button>
+                        <button type="button" id="sc-pt-mp-missing-btn" class="sc-mp-dim-pill sc-mp-dim-pill--missing" data-sc-mp-missing-toggle="true" aria-pressed="false">
+                            <i class="fa-solid fa-list-check sc-mp-dim-ico" aria-hidden="true"></i>
+                            <span>仅看还差集</span>
+                            <span class="sc-mp-dim-badge hidden" data-sc-mp-badge="missing">0</span>
+                        </button>
                         <button type="button" id="sc-pt-mp-all-btn" class="sc-mp-dim-pill sc-mp-dim-pill--all" data-sc-mp-dim="all" aria-expanded="false">
                             <i class="fa-solid fa-sliders sc-mp-dim-ico" aria-hidden="true"></i>
                             <span>综合筛选</span>
@@ -699,6 +704,9 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                         </button>
                     </div>
                 </div>
+
+                <!-- Missing Episode Context Banner -->
+                <div id="sc-pt-missing-banner" class="hidden sc-mp-missing-banner"></div>
 
                 <!-- Active Selected Filter Tags Bar -->
                 <div id="sc-pt-mp-active-bar" class="hidden sc-mp-active-bar">
@@ -740,6 +748,9 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                         </label>
                         <label class="sc-check-inline">
                             <input id="sc-pt-res-free-only" type="checkbox"><span>仅看免费</span>
+                        </label>
+                        <label class="sc-check-inline">
+                            <input id="sc-pt-res-missing-only" type="checkbox"><span>仅看还差集</span>
                         </label>
                         <select id="sc-pt-res-sort" class="hidden" aria-hidden="true" tabindex="-1">
                             <option value="default">默认</option>
@@ -1058,7 +1069,29 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                 </div>
             </div>
 
-            <div id="sc-rh-search-provider-chips" class="flex flex-wrap gap-2 text-xs"></div>
+            <div id="sc-rh-selection-toolbar" class="sc-rh-selection-toolbar">
+                <div class="sc-rh-selection-left">
+                    <span class="sc-site-scope-label">检索站点</span>
+                    <span id="sc-rh-selected-count" class="sc-chip sc-chip-neutral">已选 0 / 0 站 · 可用 0 站</span>
+                    <span id="sc-rh-unsaved-badge" class="sc-chip sc-chip-warning hidden">未保存</span>
+                    <div class="sc-site-preset-btns">
+                        <button type="button" class="sc-mini-btn" data-sc-rh-preset="all">全选</button>
+                        <button type="button" class="sc-mini-btn" data-sc-rh-preset="usable">仅选可用</button>
+                        <button type="button" class="sc-mini-btn" data-sc-rh-preset="clear">清空</button>
+                    </div>
+                </div>
+                <div class="sc-rh-selection-right">
+                    <button type="button" id="sc-btn-rh-verify-selected" class="ra-act-btn ra-act-btn--slate">
+                        <i class="fa-solid fa-plug-circle-check"></i><span>验证选中站点</span>
+                    </button>
+                    <button type="button" id="sc-btn-rh-save-selection" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                        <i class="fa-solid fa-floppy-disk text-xs"></i><span>保存勾选</span>
+                    </button>
+                </div>
+            </div>
+
+            <div id="sc-rh-search-provider-chips" class="sc-rh-chips-list flex flex-wrap gap-2 text-xs"></div>
+            <div id="sc-rh-verify-summary" class="hidden sc-rh-verify-summary"></div>
             <div id="sc-rh-search-status" class="hidden flex flex-wrap gap-2 text-xs"></div>
             <div id="sc-rh-results-list" class="space-y-2.5">
                 <div class="py-8 text-center sc-muted text-xs">启用至少一个资源站或勾选站点标签后，输入关键词点击「多站搜索」</div>
