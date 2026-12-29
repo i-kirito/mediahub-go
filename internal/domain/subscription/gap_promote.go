@@ -40,17 +40,14 @@ func (s *Service) PromoteGapSubscription(ctx context.Context, req GapPromoteRequ
 	if tmdbID < 0 {
 		return nil, false, fmt.Errorf("%w: tmdb_id 不能为负数", ErrInvalidArgument)
 	}
-	if season < 0 || season > 999 {
-		return nil, false, fmt.Errorf("%w: 季号必须在 0-999 之间", ErrInvalidArgument)
+	if season <= 0 || season > 999 {
+		return nil, false, fmt.Errorf("%w: 季号必须为 1-999 的正季（不支持 S00 特别篇）", ErrInvalidArgument)
 	}
 	if year < 0 || year > 2100 {
 		return nil, false, fmt.Errorf("%w: 年份格式无效", ErrInvalidArgument)
 	}
 	if totalEpisodes < 0 || totalEpisodes > 10000 {
 		return nil, false, fmt.Errorf("%w: 总集数超出合理范围", ErrInvalidArgument)
-	}
-	if season == 0 {
-		season = 1
 	}
 
 	// Best-effort TMDB enrichment when poster/overview/year/tmdb_id is missing.

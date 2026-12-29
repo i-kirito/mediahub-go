@@ -195,7 +195,7 @@ func (s *Service) beginGapAutoFillRun() (context.Context, func(), error) {
 		return nil, nil, errGapAutoFillBusy
 	}
 	w.runDone = make(chan struct{})
-	return context.WithValue(w.root, gapRunSlotKey{}, w.runDone), func() {
+	return context.WithValue(w.root, gapRunSlotKey{}, gapRunSlotOwner{svc: s, done: w.runDone}), func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		close(w.runDone)
@@ -203,9 +203,36 @@ func (s *Service) beginGapAutoFillRun() (context.Context, func(), error) {
 	}, nil
 }
 
+type gapRunSlotOwner struct {
+	svc  *Service
+	done chan struct{}
+}
+
+func (s *Service) ownsGapRunSlot(ctx context.Context) bool {
+	if s == nil || ctx == nil {
+		return false
+	}
+	owner, ok := ctx.Value(gapRunSlotKey{}).(gapRunSlotOwner)
+	if !ok || owner.svc != s || owner.done == nil {
+		return false
+	}
+	s.autoFill.mu.Lock()
+	owns := owner.done == s.autoFill.runDone
+	s.autoFill.mu.Unlock()
+	return owns
+}
+
 // WithGapRunSlot queues subscription work behind the current gap or subscription
-// run. The channel signals completion without holding the mutex during I/O.
+// run. Same-owner re-entrant calls run immediately without waiting on themselves,
+// and the channel signals completion without holding the mutex during I/O.
 func (s *Service) WithGapRunSlot(ctx context.Context, run func(context.Context)) error {
+	if s.ownsGapRunSlot(ctx) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		run(ctx)
+		return ctx.Err()
+	}
 	for {
 		root, finish, err := s.beginGapAutoFillRun()
 		if err == nil {
@@ -601,10 +628,12 @@ func (s *Service) inspectGapAutoFillSelection(ctx context.Context, cfg gapAutoFi
 			}
 		}
 		var year int
+		var originalTitle string
 		if pipeline != nil && !run.DryRun && s.emby != nil {
 			detailCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			if item, err := s.emby.GetItemDetail(detailCtx, id); err == nil && item != nil {
 				year = item.ProductionYear
+				originalTitle = strings.TrimSpace(item.OriginalTitle)
 				for _, season := range seasons {
 					if idsBySeason[season] == 0 {
 						idsBySeason[season] = extractTMDBID(item.ProviderIDs)
@@ -618,7 +647,7 @@ func (s *Service) inspectGapAutoFillSelection(ctx context.Context, cfg gapAutoFi
 				run.SubscriptionSeasons++
 				continue
 			}
-			if err := s.fillGapSeason(ctx, cfg, run, show.seasons[season], native, present, states, marks, markKeys, hdhiveMarks, providers, idsBySeason[season], year); err != nil {
+			if err := s.fillGapSeason(ctx, cfg, run, show.seasons[season], native, present, states, marks, markKeys, hdhiveMarks, providers, idsBySeason[season], year, originalTitle); err != nil {
 				return err
 			}
 		}
@@ -656,7 +685,7 @@ func gapManualMark(marks []GapTransferMark, row GapRecord) bool {
 
 func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, rows []GapRecord, native bool,
 	present map[gapEpisodeKey]bool, states map[gapEpisodeKey]gapAutoFillState, marks []GapTransferMark, markKeys map[string]bool,
-	hdhiveMarks map[string]GapTransferMark, unifiedProviders []string, tmdbID, year int) error {
+	hdhiveMarks map[string]GapTransferMark, unifiedProviders []string, tmdbID, year int, originalTitle string) error {
 	now := s.nowFn()
 	ready := map[int]GapRecord{}
 	updates := map[gapEpisodeKey]gapAutoFillState{}
@@ -717,7 +746,7 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	if native && tmdbID <= 0 {
 		tmdbID = s.fbzSeriesTMDBID(ctx, base.SeriesID)
 	}
-	q := resources.Query{Automatic: true, Title: base.SeriesName, TMDBID: tmdbID, Year: year, SeriesID: base.SeriesID, MediaType: "tv",
+	q := resources.Query{Automatic: true, Title: base.SeriesName, OriginalTitle: originalTitle, TMDBID: tmdbID, Year: year, SeriesID: base.SeriesID, MediaType: "tv",
 		Season: base.SeasonNumber, Limit: 20}
 	if pipeline == nil && s.autoFill.hdhivePointsLimit != nil {
 		q.MaxUnlockPoints = s.autoFill.hdhivePointsLimit(ctx)

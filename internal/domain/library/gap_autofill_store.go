@@ -23,13 +23,14 @@ func isGapSeasonOwned(owned map[gapSubscriptionKey]bool, tmdbID, season int) boo
 
 // GapSeriesMetadata holds server-authoritative metadata resolved for a gap series.
 type GapSeriesMetadata struct {
-	SeriesID      string `json:"series_id"`
-	Title         string `json:"title"`
-	OriginalTitle string `json:"original_title"`
-	TMDBID        int64  `json:"tmdb_id"`
-	Year          int    `json:"year"`
-	Season        int    `json:"season"`
-	TotalEpisodes int    `json:"total_episodes"`
+	SeriesID       string `json:"series_id"`
+	Title          string `json:"title"`
+	OriginalTitle  string `json:"original_title"`
+	TMDBID         int64  `json:"tmdb_id"`
+	Year           int    `json:"year"`
+	Season         int    `json:"season"`
+	MissingSeasons []int  `json:"missing_seasons,omitempty"`
+	TotalEpisodes  int    `json:"total_episodes"`
 }
 
 // ResolveGapSeriesMetadata resolves authoritative metadata for a series from local
@@ -76,8 +77,7 @@ func (s *Service) ResolveGapSeriesMetadata(ctx context.Context, seriesID string,
 		}
 	}
 
-	var lowestSeason int
-	var hasRequestedSeason bool
+	seenSeasons := make(map[int]struct{})
 	for _, rec := range matchingRows {
 		if meta.Title == "" && strings.TrimSpace(rec.SeriesName) != "" {
 			meta.Title = strings.TrimSpace(rec.SeriesName)
@@ -87,19 +87,18 @@ func (s *Service) ResolveGapSeriesMetadata(ctx context.Context, seriesID string,
 				meta.TMDBID = id
 			}
 		}
-		if rec.SeasonNumber > 0 {
-			if lowestSeason == 0 || rec.SeasonNumber < lowestSeason {
-				lowestSeason = rec.SeasonNumber
-			}
-			if requestedSeason > 0 && rec.SeasonNumber == requestedSeason {
-				hasRequestedSeason = true
+		if rec.Status == 0 && rec.SeasonNumber > 0 && rec.EpisodeNumber > 0 {
+			if _, ok := seenSeasons[rec.SeasonNumber]; !ok {
+				seenSeasons[rec.SeasonNumber] = struct{}{}
+				meta.MissingSeasons = append(meta.MissingSeasons, rec.SeasonNumber)
 			}
 		}
 	}
-	if requestedSeason > 0 && (hasRequestedSeason || lowestSeason == 0) {
+	slices.Sort(meta.MissingSeasons)
+	if requestedSeason > 0 && slices.Contains(meta.MissingSeasons, requestedSeason) {
 		meta.Season = requestedSeason
-	} else if lowestSeason > 0 {
-		meta.Season = lowestSeason
+	} else if len(meta.MissingSeasons) > 0 {
+		meta.Season = meta.MissingSeasons[0]
 	}
 
 	if s.emby != nil {

@@ -834,8 +834,8 @@ func (s *Service) handleGapUnignore(w http.ResponseWriter, r *http.Request) {
 		default:
 			var seriesID string
 			var seasonNumber int
-			err := s.dbReader.QueryRowContext(r.Context(), `SELECT series_id, season_number FROM gap_records WHERE id = ?`, body.ID).Scan(&seriesID, &seasonNumber)
-			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ?`, body.ID)
+			err := s.dbReader.QueryRowContext(r.Context(), `SELECT series_id, season_number FROM gap_records WHERE id = ? AND status = 1`, body.ID).Scan(&seriesID, &seasonNumber)
+			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ? AND status = 1`, body.ID)
 			if err == nil && seasonNumber < 0 && strings.TrimSpace(seriesID) != "" {
 				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, strings.TrimSpace(seriesID))
 			}
@@ -861,7 +861,13 @@ func (s *Service) handleGapUnignoreBatch(w http.ResponseWriter, r *http.Request)
 			if strings.EqualFold(strings.TrimSpace(it.Type), "perfect") {
 				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, it.ID)
 			} else {
-				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ?`, it.ID)
+				var seriesID string
+				var seasonNumber int
+				err := s.dbReader.QueryRowContext(r.Context(), `SELECT series_id, season_number FROM gap_records WHERE id = ? AND status = 1`, it.ID).Scan(&seriesID, &seasonNumber)
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ? AND status = 1`, it.ID)
+				if err == nil && seasonNumber < 0 && strings.TrimSpace(seriesID) != "" {
+					_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, strings.TrimSpace(seriesID))
+				}
 			}
 		}
 	}
@@ -879,9 +885,9 @@ func (s *Service) handleGapIgnoreDelete(w http.ResponseWriter, r *http.Request) 
 	}
 	if s.dbWriter != nil {
 		if strings.TrimSpace(body.Target) == "全剧集" {
-			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ?`, body.ID)
+			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, body.ID)
 		} else {
-			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ?`, body.ID)
+			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ? AND status = 1`, body.ID)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已删除忽略记录"})
@@ -901,9 +907,9 @@ func (s *Service) handleGapIgnoreBatchDelete(w http.ResponseWriter, r *http.Requ
 	if s.dbWriter != nil {
 		for _, it := range body.Items {
 			if strings.TrimSpace(it.Target) == "全剧集" {
-				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ?`, it.ID)
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, it.ID)
 			} else {
-				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ?`, it.ID)
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ? AND status = 1`, it.ID)
 			}
 		}
 	}

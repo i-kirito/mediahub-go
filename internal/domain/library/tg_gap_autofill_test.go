@@ -299,3 +299,60 @@ func TestTGMonitorMarksInvalidShareAsFailed(t *testing.T) {
 		t.Fatalf("definitive preflight left a write reservation: %+v %v", marks, err)
 	}
 }
+
+func TestTGGapResolvesMissingTMDBIDBeforeCheckingActiveSubscriptions(t *testing.T) {
+	ctx := context.Background()
+	row := gapFixtureRecord("series-no-tmdb", 1, "")
+	row.TMDBID = ""
+	s, emby, _ := gapWorkerFixture(t, row)
+	emby.items = append(emby.items, EmbyMediaItem{
+		ID:             "series-no-tmdb",
+		Name:           row.SeriesName,
+		Type:           "Series",
+		ProductionYear: 2025,
+		ProviderIDs:    map[string]string{"Tmdb": "88888"},
+	})
+	if _, err := s.dbWriter.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS content_subscriptions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			title TEXT NOT NULL,
+			media_type TEXT NOT NULL,
+			tmdb_id INTEGER NOT NULL DEFAULT 0,
+			season INTEGER NOT NULL DEFAULT 0,
+			source_tag TEXT NOT NULL DEFAULT 'manual',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			status TEXT NOT NULL DEFAULT 'active',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO content_subscriptions (title, media_type, tmdb_id, season, source_tag, enabled, status, created_at, updated_at)
+		VALUES ('剧名', 'tv', 88888, 1, 'manual', 1, 'active', '2026-12-29T00:00:00Z', '2026-12-29T00:00:00Z');
+	`); err != nil {
+		t.Fatalf("seed content_subscriptions: %v", err)
+	}
+
+	var pipelineTransfers int
+	s.AttachGapResourcePipeline(GapResourcePipeline{
+		Sources: func(context.Context) ([]string, error) { return []string{resources.TGMonitor}, nil },
+		Transfer: func(context.Context, resources.Query, string, map[string]any, []int) (map[string]any, error) {
+			pipelineTransfers++
+			return map[string]any{"transferred": true}, nil
+		},
+	})
+
+	drive := &gapTGDrive{}
+	p := setupGapTG(t, s, &gapTGFeed{posts: []plugins.TGChannelMessage{
+		tgGapPost(1, "剧名 S01E01", "https://115.com/s/subowned1"),
+	}}, drive)
+	s.StartGapAutoFillWorker(ctx)
+	defer s.StopGapAutoFillWorker()
+
+	result, err := p.ScanTGChannels(ctx, plugins.TGScanRequest{})
+	if err != nil {
+		t.Fatalf("ScanTGChannels: %v", err)
+	}
+	if result.Transferred != 0 || len(drive.episodes) != 0 || pipelineTransfers != 0 {
+		t.Fatalf("TG gap autofill must resolve missing TMDB ID from Emby and skip active subscription season, got transferred=%d episodes=%v pipelineTransfers=%d",
+			result.Transferred, drive.episodes, pipelineTransfers)
+	}
+}

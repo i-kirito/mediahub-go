@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/library"
@@ -79,8 +80,14 @@ func (p unifiedSubscriptionAdapter) searchHHKanGap(ctx context.Context, q resour
 	if err != nil && len(catalog.Releases) == 0 {
 		return nil, resources.Reason(err)
 	}
+	return p.collectHHKanGapRows(ctx, q, query, catalog, err)
+}
+
+func (p unifiedSubscriptionAdapter) collectHHKanGapRows(ctx context.Context, q resources.Query, query resources.HHKanGapQuery, catalog resources.HHKanGapCatalog, err error) ([]map[string]any, resources.Code) {
 	slices.SortStableFunc(catalog.Releases, func(a, b resources.HHKanGapRelease) int { return len(a.Episodes) - len(b.Episodes) })
 	var rows []map[string]any
+	seenMID := make(map[string]struct{})
+	seenOfflineKey := make(map[string]struct{})
 	probes := 0
 	for _, release := range catalog.Releases {
 		isPack := len(release.Episodes) > 1
@@ -89,11 +96,20 @@ func (p unifiedSubscriptionAdapter) searchHHKanGap(ctx context.Context, q resour
 			slices.ContainsFunc(release.Episodes, func(ep int) bool { return !slices.Contains(q.Episodes, ep) }) {
 			continue
 		}
-		if p.hhkanReleaseMarked(ctx, q.SeriesID, q.Season, release.MagnetID, isPack) {
+		mid := strings.TrimSpace(release.MagnetID)
+		if mid != "" {
+			if _, dup := seenMID[mid]; dup {
+				continue
+			}
+		}
+		if p.hhkanReleaseMarked(ctx, q.SeriesID, q.Season, mid, isPack) {
 			continue
 		}
 		if probes >= catalog.ProbeMax {
 			break
+		}
+		if mid != "" {
+			seenMID[mid] = struct{}{}
 		}
 		probes++
 		name, link, detailErr := release.Resolve(ctx)
@@ -101,11 +117,16 @@ func (p unifiedSubscriptionAdapter) searchHHKanGap(ctx context.Context, q resour
 			err = detailErr
 			continue
 		}
-		if resources.HHKanOfflineKey(link) == "" || name != "" && !release.MatchesDetail(query, name) || !release.MatchesLinkName(query, link) {
+		offlineKey := resources.HHKanOfflineKey(link)
+		if offlineKey == "" || name != "" && !release.MatchesDetail(query, name) || !release.MatchesLinkName(query, link) {
 			continue
 		}
-		rows = append(rows, map[string]any{"provider": resources.HHKan, "slug": resources.HHKanOfflineKey(link),
-			"title": firstNonEmptyStr(name, q.Title), "magnet": link, "magnet_id": release.MagnetID, "episode_numbers": release.Episodes})
+		if _, dup := seenOfflineKey[offlineKey]; dup {
+			continue
+		}
+		seenOfflineKey[offlineKey] = struct{}{}
+		rows = append(rows, map[string]any{"provider": resources.HHKan, "slug": offlineKey,
+			"title": firstNonEmptyStr(name, q.Title), "magnet": link, "magnet_id": mid, "episode_numbers": release.Episodes})
 	}
 	if err != nil && len(rows) == 0 {
 		return nil, resources.Reason(err)
@@ -158,6 +179,9 @@ func (p unifiedSubscriptionAdapter) gapCoverage(q resources.Query, provider stri
 	if year, _ := strconv.Atoi(strVal(row["year"])); year > 0 && q.Year > 0 && q.Year != year {
 		return nil, false
 	}
+	if !gapCandidateMatchesTarget(q, row, c.Title, c.Remark) {
+		return nil, false
+	}
 	coverage := resources.ParseEpisodeCoverage(c.Title+" "+c.Remark, q.Season)
 	if coverage.HasOtherSeasonOnly {
 		return nil, false
@@ -166,6 +190,177 @@ func (p unifiedSubscriptionAdapter) gapCoverage(q resources.Query, provider stri
 		return coverage.Episodes, allGapEpisodes(coverage.Episodes, q.Episodes)
 	}
 	return coverage.Episodes, len(coverage.Episodes) > 0 || coverage.IsFullSeason
+}
+
+func extractPositiveTMDBID(raw any) int {
+	switch v := raw.(type) {
+	case int:
+		if v > 0 {
+			return v
+		}
+	case int64:
+		if v > 0 {
+			return int(v)
+		}
+	case float64:
+		if v > 0 && v == float64(int(v)) {
+			return int(v)
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n > 0 {
+			return int(n)
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func gapCandidateMatchesTarget(q resources.Query, row map[string]any, title, remark string) bool {
+	candTMDBID := extractPositiveTMDBID(row["tmdb_id"])
+	if candTMDBID == 0 {
+		if meta, ok := row["unlock_meta"].(map[string]any); ok {
+			candTMDBID = extractPositiveTMDBID(meta["tmdb_id"])
+		}
+	}
+	if candTMDBID > 0 {
+		if q.TMDBID > 0 {
+			return candTMDBID == q.TMDBID
+		}
+	}
+	targets := make([]string, 0, 2+len(q.Aliases))
+	if t := strings.TrimSpace(q.Title); t != "" {
+		targets = append(targets, t)
+	}
+	if ot := strings.TrimSpace(q.OriginalTitle); ot != "" {
+		targets = append(targets, ot)
+	}
+	for _, a := range q.Aliases {
+		if trimmed := strings.TrimSpace(a); trimmed != "" {
+			targets = append(targets, trimmed)
+		}
+	}
+	if len(targets) == 0 {
+		return false
+	}
+	candTexts := make([]string, 0, 2)
+	if t := strings.TrimSpace(title); t != "" {
+		candTexts = append(candTexts, t)
+	}
+	if r := strings.TrimSpace(remark); r != "" {
+		candTexts = append(candTexts, r)
+	}
+	if len(candTexts) == 0 {
+		return false
+	}
+	for _, target := range targets {
+		for _, cand := range candTexts {
+			if gapTitleMatchesCandidate(target, cand) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeGapTitleTokens(raw string) []string {
+	var tokens []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+		}
+	}
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return tokens
+}
+
+func hasNonASCII(s string) bool {
+	for _, r := range s {
+		if r > 127 {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIILetterOrDigit(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+func isCJKRune(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
+func gapTitleMatchesCandidate(target, candidate string) bool {
+	targetTokens := normalizeGapTitleTokens(target)
+	candTokens := normalizeGapTitleTokens(candidate)
+	if len(targetTokens) == 0 || len(candTokens) == 0 {
+		return false
+	}
+	// Exact contiguous token-sequence match works for both ASCII and CJK titles.
+	if len(targetTokens) <= len(candTokens) {
+		for i := 0; i <= len(candTokens)-len(targetTokens); i++ {
+			matched := true
+			for j := range targetTokens {
+				if candTokens[i+j] != targetTokens[j] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return true
+			}
+		}
+	}
+	// For CJK titles that may be concatenated with season/quality tags (e.g. "黑镜S01E01" or "三体第一季"),
+	// match compact form only at safe CJK boundaries (never matching "黑暗荣耀" inside "新黑暗荣耀传").
+	compactTarget := strings.Join(targetTokens, "")
+	if !hasNonASCII(compactTarget) {
+		return false
+	}
+	targetRunes := []rune(compactTarget)
+	if len(targetRunes) < 2 {
+		return false
+	}
+	for _, tok := range candTokens {
+		if tok == compactTarget {
+			return true
+		}
+		tokRunes := []rune(tok)
+		if len(tokRunes) <= len(targetRunes) {
+			continue
+		}
+		for start := 0; start <= len(tokRunes)-len(targetRunes); start++ {
+			match := true
+			for k := range targetRunes {
+				if tokRunes[start+k] != targetRunes[k] {
+					match = false
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+			end := start + len(targetRunes)
+			leftOK := start == 0 || !isCJKRune(tokRunes[start-1])
+			rightOK := end == len(tokRunes) || isASCIILetterOrDigit(tokRunes[end]) || tokRunes[end] == '第' || tokRunes[end] == '全'
+			if leftOK && rightOK {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func allGapEpisodes(episodes, missing []int) bool {
@@ -279,14 +474,18 @@ func (p unifiedSubscriptionAdapter) searchSite(ctx context.Context, src resource
 		case "magnet", "ed2k":
 			offline = firstNonEmptyStr(offline, c.URL)
 		}
-		rows = append(rows, map[string]any{
+		row := map[string]any{
 			"provider": src.Key, "slug": src.Key + ":" + c.ID, "title": c.Title, "remark": c.Filename,
 			"year": c.Year,
 			"share_url": share, "magnet": offline, "passcode": c.Passcode, "pan_type": c.LinkType,
 			"size_gb": c.SizeGB, "share_size": c.SizeText, "locked": c.Locked, "is_unlocked": !c.Locked,
 			"unlock_meta": c.UnlockMeta, "unlock_points": c.CreditCost, "detail_url": c.DetailURL,
 			"check_115_status": c.Check115Status, "check_115_message": c.Check115Message,
-		})
+		}
+		if tid := extractPositiveTMDBID(c.UnlockMeta["tmdb_id"]); tid > 0 {
+			row["tmdb_id"] = tid
+		}
+		rows = append(rows, row)
 		if q.Limit > 0 && len(rows) >= q.Limit {
 			break
 		}
@@ -372,13 +571,28 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 	var result map[string]any
 	targetPath := req.TargetPath
 	err = p.library.WithSubscriptionTransfer(ctx, mark, sub.TMDBID, aliases, func(ctx context.Context, reserveResolved func(string, []string) error) (bool, bool, error) {
+		// Validate target CID configuration BEFORE any paid unlock so an invalid CID
+		// can never consume site credits or HDHive points.
+		if _, _, _, preErr := p.validateTargetBase(ctx, sub, offline != ""); preErr != nil {
+			return false, true, fmt.Errorf("%w: %v", resources.ErrTransferNotStarted, preErr)
+		}
+		var createdAnchorParent, createdAnchorCID string
 		resolveTarget := func(ctx context.Context) (string, error) {
-			cid, path, err := p.target(ctx, sub, offline != "")
+			cid, path, anchorParent, anchorCID, err := p.targetWithCreated(ctx, sub, offline != "")
 			if err != nil {
 				return "", fmt.Errorf("%w: %v", resources.ErrTransferNotStarted, err)
 			}
 			targetPath = path
+			if anchorCID != "" {
+				createdAnchorParent, createdAnchorCID = anchorParent, anchorCID
+			}
 			return cid, nil
+		}
+		cleanupCreatedAnchor := func() {
+			if createdAnchorCID != "" && p.plugins != nil {
+				p.plugins.CleanupEmptyCloud115Folder(ctx, createdAnchorParent, createdAnchorCID)
+				createdAnchorParent, createdAnchorCID = "", ""
+			}
 		}
 		paid := false
 		if c.Locked && c.Provider != resources.HDHive {
@@ -408,10 +622,12 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 		}
 		result, err = p.send(ctx, req, src, share, offline, passcode, resolveTarget)
 		if err != nil {
+			cleanupCreatedAnchor()
 			reason := resources.Reason(err)
 			unsent := errors.Is(err, resources.ErrTransferNotStarted) || errors.Is(err, resources.ErrTransferRejected) ||
 				errors.Is(err, cloud115.ErrOfflineRequestNotSent) || errors.Is(err, cloud115.ErrOfflineNotSubmitted) ||
 				errors.Is(err, plugins.ErrPluginDisabled) || errors.Is(err, plugins.ErrDependencyNotConfigured) ||
+				errors.Is(err, plugins.ErrShareMissingTargetEpisodes) || errors.Is(err, plugins.ErrInvalidArgument) ||
 				reason == resources.PointsExceeded || reason == resources.InsufficientPoints
 			if unsent && !paid {
 				return false, true, fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, err)
@@ -419,9 +635,11 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 			return false, false, errors.New("115 提交结果待核验")
 		}
 		if result["dry_run"] == true {
+			cleanupCreatedAnchor()
 			return false, !paid, nil
 		}
 		if result["transferred"] != true && result["submitted"] != true {
+			cleanupCreatedAnchor()
 			return false, false, errors.New("115 未返回明确提交回执")
 		}
 		return true, false, nil
@@ -504,53 +722,112 @@ func subscriptionResourceKeys(c subscription.SearchCandidate, share, offline str
 	return "", nil
 }
 
-func (p unifiedSubscriptionAdapter) target(ctx context.Context, sub subscription.ContentSubscription, offline bool) (string, string, error) {
+// decodeGapConfigCID parses a value stored in gap_config (which saveGapSettings
+// JSON-encodes as string/number/null) while remaining backward-compatible with
+// legacy unquoted raw strings. Empty string, null, and "0" normalize to "".
+func decodeGapConfigCID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var decoded string
+		if err := json.Unmarshal([]byte(trimmed), &decoded); err == nil {
+			trimmed = strings.TrimSpace(decoded)
+		}
+	} else {
+		var num json.Number
+		dec := json.NewDecoder(strings.NewReader(trimmed))
+		dec.UseNumber()
+		if err := dec.Decode(&num); err == nil {
+			trimmed = strings.TrimSpace(num.String())
+		}
+	}
+	if trimmed == "" || trimmed == "0" {
+		return ""
+	}
+	return trimmed
+}
+
+func (p unifiedSubscriptionAdapter) validateTargetBase(ctx context.Context, sub subscription.ContentSubscription, offline bool) (string, string, bool, error) {
 	if path := strings.TrimSpace(sub.SaveDirOverride); path != "" {
-		return p.plugins.ResolveCloud115PathCID(ctx, path)
+		normalized := strings.ReplaceAll(path, "\\", "/")
+		if _, err := strconv.ParseUint(path, 10, 64); err == nil {
+			if path == "0" {
+				return "", "", false, errors.New("无效的 115 目录 CID: 0")
+			}
+			return path, path, false, nil
+		}
+		segments := 0
+		for _, seg := range strings.Split(normalized, "/") {
+			seg = strings.TrimSpace(seg)
+			if seg == "" {
+				continue
+			}
+			if seg == "." || seg == ".." {
+				return "", "", false, fmt.Errorf("非法 115 路径段: %q", seg)
+			}
+			segments++
+		}
+		if segments == 0 {
+			return "", "", false, fmt.Errorf("无效的 115 保存路径: %q", path)
+		}
+		return "", path, false, nil
 	}
 	isTV := strings.EqualFold(strings.TrimSpace(sub.MediaType), "tv")
-	var gapCID, requestCID string
+	var rawGapCID, requestCID string
 	if p.db != nil {
 		var gapErr error
 		if isTV {
-			gapErr = p.db.QueryRowContext(ctx, "SELECT value FROM gap_config WHERE key = 'cloud115_target_cid'").Scan(&gapCID)
+			gapErr = p.db.QueryRowContext(ctx, "SELECT value FROM gap_config WHERE key = 'cloud115_target_cid'").Scan(&rawGapCID)
 		}
 		requestErr := p.db.QueryRowContext(ctx, "SELECT COALESCE(json_extract(config, '$.target_cid'), '') FROM request_auto_settings WHERE id = 1").Scan(&requestCID)
 		for _, err := range []error{gapErr, requestErr} {
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return "", "", err
+			if err != nil && !errors.Is(err, sql.ErrNoRows) && !strings.Contains(err.Error(), "no such table") {
+				return "", "", false, err
 			}
 		}
 	}
-	gapCID, requestCID = strings.TrimSpace(gapCID), strings.TrimSpace(requestCID)
-	if gapCID == "0" {
-		gapCID = ""
-	}
-	if requestCID == "0" {
-		requestCID = ""
-	}
+	gapCID := decodeGapConfigCID(rawGapCID)
+	requestCID = decodeGapConfigCID(requestCID)
 	cid := firstNonEmptyStr(gapCID, requestCID)
 	fromGapCID := gapCID != ""
 	if sub.SourceTag == "request" {
 		cid = firstNonEmptyStr(requestCID, gapCID)
 		fromGapCID = requestCID == "" && gapCID != ""
 	}
-	var path string
-	if cid != "" && cid != "0" {
+	if cid != "" {
 		if _, err := strconv.ParseUint(cid, 10, 64); err != nil {
-			return "", "", errors.New("配置的 115 转存目录 CID 无效")
+			return "", "", false, errors.New("配置的 115 转存目录 CID 无效")
 		}
-		path = "115 CID " + cid
-	} else {
-		var err error
-		cid, path, err = p.plugins.Cloud115CallbackTarget(ctx, offline)
-		if err != nil || cid == "" || cid == "0" {
-			cid, path, err = p.plugins.Cloud115CallbackTarget(ctx, false)
-		}
-		if err != nil || cid == "" || cid == "0" {
-			return "", "", errors.New("未配置有效的 115 转存目录")
-		}
-		path = firstNonEmptyStr(path, "115 CID "+cid)
+		return cid, "115 CID " + cid, fromGapCID, nil
+	}
+	var path string
+	var err error
+	cid, path, err = p.plugins.Cloud115CallbackTarget(ctx, offline)
+	if err != nil || cid == "" || cid == "0" {
+		cid, path, err = p.plugins.Cloud115CallbackTarget(ctx, false)
+	}
+	if err != nil || cid == "" || cid == "0" {
+		return "", "", false, errors.New("未配置有效的 115 转存目录")
+	}
+	path = firstNonEmptyStr(path, "115 CID "+cid)
+	return cid, path, false, nil
+}
+
+func (p unifiedSubscriptionAdapter) target(ctx context.Context, sub subscription.ContentSubscription, offline bool) (string, string, error) {
+	cid, path, _, _, err := p.targetWithCreated(ctx, sub, offline)
+	return cid, path, err
+}
+
+func (p unifiedSubscriptionAdapter) targetWithCreated(ctx context.Context, sub subscription.ContentSubscription, offline bool) (string, string, string, string, error) {
+	if path := strings.TrimSpace(sub.SaveDirOverride); path != "" {
+		cid, resolvedPath, err := p.plugins.ResolveCloud115PathCID(ctx, path)
+		return cid, resolvedPath, "", "", err
+	}
+	cid, path, fromGapCID, err := p.validateTargetBase(ctx, sub, offline)
+	if err != nil {
+		return "", "", "", "", err
 	}
 	if !fromGapCID {
 		if categoryCID, name := p.plugins.ResolveCloud115CategoryCID(ctx, cid, sub.MediaType); name != "" {
@@ -558,17 +835,22 @@ func (p unifiedSubscriptionAdapter) target(ctx context.Context, sub subscription
 			path = path + " / " + name
 		}
 	}
+	var createdAnchorParent, createdAnchorCID string
 	if sub.TMDBID > 0 && strings.TrimSpace(sub.Title) != "" {
 		year := ""
 		if sub.Year > 0 {
 			year = strconv.Itoa(sub.Year)
 		}
-		if tmdbCID, folder := p.plugins.ResolveCloud115TMDBFolderCID(ctx, cid, sub.Title, year, sub.TMDBID); folder != "" {
+		parentCID := cid
+		if tmdbCID, folder, created := p.plugins.ResolveCloud115TMDBFolderCIDWithCreated(ctx, parentCID, sub.Title, year, sub.TMDBID); folder != "" {
 			cid = tmdbCID
 			path = path + " / " + folder
+			if created {
+				createdAnchorParent, createdAnchorCID = parentCID, tmdbCID
+			}
 		}
 	}
-	return cid, path, nil
+	return cid, path, createdAnchorParent, createdAnchorCID, nil
 }
 
 func (p unifiedSubscriptionAdapter) unlock(ctx context.Context, c subscription.SearchCandidate, cap int) (*resourcehub.UnlockResult, error) {
@@ -594,6 +876,9 @@ func (p unifiedSubscriptionAdapter) send(ctx context.Context, req subscription.T
 	if offline != "" {
 		if resources.HHKanOfflineKey(offline) == "" {
 			return nil, resources.ErrTransferNotStarted
+		}
+		if def, pErr := p.plugins.GetPlugin(ctx, "cloud115"); pErr != nil || !def.Enabled {
+			return nil, plugins.ErrPluginDisabled
 		}
 		cid, err := resolveTarget(ctx)
 		if err != nil {

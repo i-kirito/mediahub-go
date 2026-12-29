@@ -3786,11 +3786,12 @@ test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, conten
   assert.equal(savedCfg.body.interval_minutes, 10, 'interval_minutes must be clamped to >= 10');
   assert.equal(savedCfg.body.max_series_per_run, 50, 'max_series_per_run must be clamped to <= 50');
 
-  // 3. P1-4: unignoreGapItem passes type:'perfect' for perfect records & calls /api/gaps/ignore/delete for 全剧集
+  // 3. P1-4 / Codex P1-3: unignoreGapItem passes type:'perfect' for perfect records & calls /api/gaps/unignore (never /ignore/delete) for 全剧集
   await subEnv.ctx.SubscriptionCenter.unignoreGapItem('perf-9', '完美标记', '完美剧', 'perfect', 'perf-9');
   assert.ok(subEnv.calls.some(c => c.url === '/api/gaps/unignore' && c.body && c.body.id === 'perf-9' && c.body.type === 'perfect'));
   await subEnv.ctx.SubscriptionCenter.unignoreGapItem(88, '全剧集', '整剧忽略', 'record', 'whole-9');
-  assert.ok(subEnv.calls.some(c => c.url === '/api/gaps/ignore/delete' && c.body && c.body.id === 'whole-9' && c.body.target === '全剧集'));
+  assert.ok(subEnv.calls.some(c => c.url === '/api/gaps/unignore' && c.body && c.body.id === 88 && c.body.type === 'record'));
+  assert.equal(subEnv.calls.some(c => c.url === '/api/gaps/ignore/delete'), false, 'whole-series unignore must never call /api/gaps/ignore/delete');
 
   // 4. P1-3: Admin opens ?tab=gaps then switches back to contents -> triggers loadContents()
   const adminEnv = makeEnv({ isAdmin: true, perms: ['all'], search: '?tab=gaps' });
@@ -3830,4 +3831,139 @@ test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, conten
   assert.equal(subAllEnv.elements['sc-requests-view-body'].classList.contains('hidden'), false);
   assert.ok(subAllEnv.calls.some(c => c.url.startsWith('/api/manage/requests?')));
   assert.equal(subAllEnv.calls.some(c => c.url.includes('/api/subscription-center/')), false, 'sub_admin(all) switching between gaps and requests must never call /api/subscription-center/*');
+});
+
+test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pagination state, P2-7 delete=0 warning, P2-8 partial toggle/save sync', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  const ids = [
+    'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps',
+    'sc-subs-view-body', 'sc-requests-view-body', 'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+    'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge', 'sc-requests-tab-badge',
+    'sc-gaps-kpi-series', 'sc-gaps-kpi-episodes', 'sc-gaps-kpi-waiting', 'sc-gaps-kpi-nores',
+    'sc-gaps-filter-q', 'sc-gaps-filter-status', 'sc-gaps-autofill-enabled', 'sc-gaps-tbody',
+    'sc-gaps-count-pill', 'sc-gaps-page-info', 'sc-gaps-page-prev', 'sc-gaps-page-next',
+    'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours', 'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
+    'sc-req-filter-q', 'sc-req-filter-status', 'sc-req-count-pill', 'sc-req-page-info', 'sc-req-page-prev', 'sc-req-page-next', 'sc-requests-tbody',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps', 'sc-requests-view-body'].forEach(id => {
+    elements[id].classList.add('hidden');
+  });
+  elements['sc-gaps-filter-status'].value = 'all';
+  elements['sc-req-filter-status'].value = 'all';
+
+  const calls = [];
+  const toasts = [];
+  let failToggleAll = false;
+  let serverToggleEnabled = false;
+  const gapSeries30 = Array.from({ length: 30 }, (_, idx) => ({
+    series_id: 's-' + (idx + 1),
+    series_name: idx === 0 ? '特典剧集' : ('正季剧集-' + (idx + 1)),
+    tmdb_id: String(2000 + idx),
+    gaps: [{ season: idx === 0 ? 0 : 1, episode: 1, status: 0 }],
+  }));
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    location: { search: '?tab=gaps' },
+    __EP_NAV_IS_ADMIN: true,
+    __EP_NAV_PERMISSIONS: ['all'],
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
+    async showConfirm() { return true; },
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, method, body });
+      if (url === '/api/gaps/scan/progress') {
+        return { ok: true, json: async () => ({ status: 'success', data: { results: gapSeries30 } }) };
+      }
+      if (url === '/api/gaps/auto-fill') {
+        return { ok: true, json: async () => ({ status: 'success', data: { enabled: serverToggleEnabled, jobs: [] } }) };
+      }
+      if (url === '/api/gaps/auto-fill/status') {
+        return { ok: true, json: async () => ({ status: 'success', data: { config: { enabled: true, interval_minutes: 30, max_series_per_run: 10 } } }) };
+      }
+      if (url === '/api/gaps/config') {
+        return { ok: true, json: async () => ({ status: 'success', data: { auto_scan_enabled: true, cache_interval_hours: 12, cloud115_target_cid: '' } }) };
+      }
+      if (url === '/api/gaps/auto-fill/toggle-all' && failToggleAll) {
+        return { ok: false, status: 500, json: async () => ({ status: 'error', message: 'toggle-all 写入失败' }) };
+      }
+      if (url === '/api/manage/requests/batch') {
+        return { ok: true, json: async () => ({ status: 'success', deleted: 0, message: '无匹配工单' }) };
+      }
+      if (url.startsWith('/api/manage/requests?')) {
+        return { ok: true, json: async () => ({ status: 'success', total: 0, counts: {}, data: [] }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+
+  // 1. P1-4: Admin sees S00 row with disabled promote button, and promoteGapSeries(0) warns without POSTing.
+  assert.match(elements['sc-gaps-tbody'].innerHTML, /data-sc-gap-action="promote" disabled[^>]*data-sc-gap-series="s-1"[^>]*>不支持升格<\/button>/);
+  assert.match(elements['sc-gaps-tbody'].innerHTML, /data-sc-gap-action="promote" data-sc-gap-series="s-2"[^>]*>升格订阅<\/button>/);
+  toasts.length = 0;
+  await sc.promoteGapSeries('s-1', 0, 2000, '特典剧集');
+  assert.equal(calls.some(c => c.url.includes('/promote')), false, 'S00 promote must be blocked on client without POSTing');
+  assert.ok(toasts.some(t => t.type === 'warning'), 'S00 promote must emit a warning toast');
+
+  // 2. P2-6: Main list (30 items) has next enabled on page 1; switching to ignored list with 1 item MUST disable prev & next.
+  assert.equal(elements['sc-gaps-page-prev'].disabled, true);
+  assert.equal(elements['sc-gaps-page-next'].disabled, false);
+  sc.state.gapsIgnoredItems = [{ id: 1, series_id: 'ig-1', series_name: '忽略剧', target: '全剧集', type: 'record' }];
+  elements['sc-gaps-filter-status'].value = 'ignored';
+  sc.renderGapsTable();
+  assert.equal(elements['sc-gaps-page-prev'].disabled, true);
+  assert.equal(elements['sc-gaps-page-next'].disabled, true, 'ignored list with 1 item must disable next button instead of keeping stale false');
+
+  // With 30 ignored items, page 1 enables next; page 2 enables prev and disables next.
+  sc.state.gapsIgnoredItems = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, series_id: 'ig-' + i, series_name: '忽略-' + i, target: '全剧集', type: 'record' }));
+  sc.state.gapsPage = 1;
+  sc.renderGapsTable();
+  assert.equal(elements['sc-gaps-page-prev'].disabled, true);
+  assert.equal(elements['sc-gaps-page-next'].disabled, false);
+  sc.state.gapsPage = 2;
+  sc.renderGapsTable();
+  assert.equal(elements['sc-gaps-page-prev'].disabled, false);
+  assert.equal(elements['sc-gaps-page-next'].disabled, true);
+
+  // 3. P2-7: deleteRequestTicket when backend returns deleted=0 emits warning toast (never success).
+  toasts.length = 0;
+  await sc.deleteRequestTicket(77, 1234, 1, '已消失工单');
+  assert.equal(toasts.some(t => t.type === 'success'), false, 'deleted=0 must never show success toast');
+  assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('未删除')), 'deleted=0 must emit warning toast');
+
+  // 4. P2-8: Partial failure on toggleGapAutoFillEnabled & saveGapPolicy reloads authoritative state and warns (never reports full success).
+  failToggleAll = true;
+  serverToggleEnabled = false;
+  elements['sc-gaps-autofill-enabled'].checked = true;
+  toasts.length = 0;
+  await sc.toggleGapAutoFillEnabled(true);
+  assert.equal(toasts.some(t => t.type === 'success'), false, 'partial failure on toggle must never emit success toast');
+  assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('部分同步失败')));
+  assert.equal(elements['sc-gaps-autofill-enabled'].checked, false, 'switch must be synced back to authoritative backend state');
+
+  toasts.length = 0;
+  elements['sc-gaps-autofill-enabled'].checked = true;
+  await sc.saveGapPolicy();
+  assert.equal(toasts.some(t => t.type === 'success'), false, 'partial failure on saveGapPolicy must never emit success toast');
+  assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('部分保存失败')));
+  assert.equal(elements['sc-gaps-autofill-enabled'].checked, false, 'saveGapPolicy partial failure must resync switch from backend');
 });

@@ -25,6 +25,13 @@ type fakeSelectiveCloud115 struct {
 	lastFileIDs     []string
 	foldersByParent map[string][]Cloud115Folder
 	createdFolders  []string
+	deletedFolders  []string
+	transferErr     error
+}
+
+func (f *fakeSelectiveCloud115) DeleteFiles(_ context.Context, _ string, fileIDs []string) error {
+	f.deletedFolders = append(f.deletedFolders, fileIDs...)
+	return nil
 }
 
 func (f *fakeSelectiveCloud115) ListFolders(_ context.Context, parentCID string) ([]Cloud115Folder, error) {
@@ -84,6 +91,9 @@ func (f *fakeSelectiveCloud115) TransferShareFiles(_ context.Context, shareURL, 
 	f.lastPasscode = passcode
 	f.lastTargetCID = targetCID
 	f.lastFileIDs = slices.Clone(fileIDs)
+	if f.transferErr != nil {
+		return nil, f.transferErr
+	}
 	return &Cloud115TransferResult{Success: true, SavePath: targetCID}, nil
 }
 
@@ -423,5 +433,95 @@ func TestHDHiveGapRepeatUnlockPreventionAllowsFutureNewlyAiredEpisodes(t *testin
 	}
 	if !slices.Equal(drive.lastFileIDs, []string{"fid_15", "fid_16"}) {
 		t.Fatalf("step 3 transferred %v, want [fid_15 fid_16]", drive.lastFileIDs)
+	}
+}
+
+func TestTransferCloud115LinkPreChecksBeforeAnchorAndCleansUpNewlyCreatedEmptyAnchorOnFailure(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Pre-check failure (RequireTargetEpisodes misses E09) MUST NOT create TMDB anchor folder.
+	snaps := map[string][]cloud115.ShareSnapItem{
+		"swanchor:0": {
+			{Name: "Show.S01E01.mkv", FileID: "fid_01"},
+		},
+	}
+	drive := &fakeSelectiveCloud115{
+		snaps: snaps,
+		foldersByParent: map[string][]Cloud115Folder{
+			"123": {{CID: "123/剧集", ParentCID: "123", Name: "剧集"}},
+		},
+	}
+	s := newShareFilterTestService(t, &fakeHDHive{}, drive)
+	rebuild := false
+	_, err := s.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:              "https://115.com/s/swanchor",
+		TargetCID:             "123",
+		MediaType:             "tv",
+		TMDBID:                55501,
+		Title:                 "测试剧",
+		Year:                  "2026",
+		TargetSeason:          1,
+		TargetEpisodes:        []int{9},
+		RequireTargetEpisodes: true,
+		RebuildSTRM:           &rebuild,
+	})
+	if !errors.Is(err, ErrShareMissingTargetEpisodes) {
+		t.Fatalf("expected ErrShareMissingTargetEpisodes, got %v", err)
+	}
+	if len(drive.createdFolders) != 0 {
+		t.Fatalf("must not create TMDB anchor folder when pre-check fails, created=%v", drive.createdFolders)
+	}
+
+	// 2. TransferShareFiles fails AFTER creating a new TMDB anchor folder -> newly created empty folder is cleaned up.
+	drive.transferErr = errors.New("115 share receive failed")
+	_, err = s.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:              "https://115.com/s/swanchor",
+		TargetCID:             "123",
+		MediaType:             "tv",
+		TMDBID:                55501,
+		Title:                 "测试剧",
+		Year:                  "2026",
+		TargetSeason:          1,
+		TargetEpisodes:        []int{1},
+		RequireTargetEpisodes: true,
+		RebuildSTRM:           &rebuild,
+	})
+	if err == nil {
+		t.Fatalf("expected transfer failure")
+	}
+	wantAnchor := "123/测试剧 (2026) {tmdbid=55501}"
+	if !slices.Contains(drive.createdFolders, wantAnchor) {
+		t.Fatalf("expected anchor %q created, got %v", wantAnchor, drive.createdFolders)
+	}
+	if !slices.Contains(drive.deletedFolders, wantAnchor) {
+		t.Fatalf("expected newly created empty anchor %q deleted on failure, deleted=%v", wantAnchor, drive.deletedFolders)
+	}
+
+	// 3. Pre-existing TMDB anchor folder MUST NEVER be deleted on transfer failure.
+	existingDrive := &fakeSelectiveCloud115{
+		snaps: snaps,
+		foldersByParent: map[string][]Cloud115Folder{
+			"123": {{CID: "pre-existing-anchor", ParentCID: "123", Name: "测试剧 (2026) {tmdbid=55501}"}},
+		},
+		transferErr: errors.New("115 share receive failed"),
+	}
+	s2 := newShareFilterTestService(t, &fakeHDHive{}, existingDrive)
+	_, err = s2.TransferCloud115Link(ctx, Cloud115TransferRequest{
+		ShareURL:              "https://115.com/s/swanchor",
+		TargetCID:             "123",
+		MediaType:             "tv",
+		TMDBID:                55501,
+		Title:                 "测试剧",
+		Year:                  "2026",
+		TargetSeason:          1,
+		TargetEpisodes:        []int{1},
+		RequireTargetEpisodes: true,
+		RebuildSTRM:           &rebuild,
+	})
+	if err == nil {
+		t.Fatalf("expected transfer failure on pre-existing anchor")
+	}
+	if len(existingDrive.deletedFolders) != 0 {
+		t.Fatalf("pre-existing anchor folder must NEVER be deleted on failure, deleted=%v", existingDrive.deletedFolders)
 	}
 }

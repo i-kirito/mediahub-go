@@ -3553,6 +3553,25 @@ func (a *Cloud115PluginAdapter) CreateFolder(ctx context.Context, name, parentCI
 	return a.client.CreateFolder(ctx, name, parentCID)
 }
 
+func (a *Cloud115PluginAdapter) DeleteFiles(ctx context.Context, parentCID string, fileIDs []string) error {
+	if !a.Configured() {
+		return cloud115.ErrNotConfigured
+	}
+	if a.dryRun || a.client.DryRun() {
+		return cloud115.ErrDryRun
+	}
+	if deleter, ok := a.client.(interface {
+		DeleteFiles(ctx context.Context, parentCID string, fileIDs []string) error
+	}); ok {
+		return deleter.DeleteFiles(ctx, parentCID, fileIDs)
+	}
+	_, err := a.client.SafeDelete(ctx, cloud115.DeleteRequest{
+		FileIDs:   fileIDs,
+		ParentCID: parentCID,
+	})
+	return err
+}
+
 func (a *Cloud115PluginAdapter) SearchFolder(ctx context.Context, name, parentCID string) (string, error) {
 	if !a.Configured() {
 		return "", cloud115.ErrNotConfigured

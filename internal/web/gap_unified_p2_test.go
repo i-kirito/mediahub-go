@@ -216,6 +216,63 @@ func TestGapPromoteEndpointAuthoritativeMetadataIdempotentAndAuth(t *testing.T) 
 	if resp2.Created || resp2.Data.ID != resp.Data.ID {
 		t.Fatalf("expected idempotent update on ID %d, got created=%v id=%d", resp.Data.ID, resp2.Created, resp2.Data.ID)
 	}
+
+	// 5. P1-4 regressions:
+	// 5a. Explicit season: 0 (S00 specials) MUST return 400 Bad Request.
+	reqZero := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/subscription-center/gaps/series-42/promote", strings.NewReader(`{"season":0}`))
+	reqZero.Header.Set("Content-Type", "application/json")
+	reqZero.Header.Set("Origin", "http://mediahub.local")
+	reqZero.AddCookie(adminCookie)
+	recZero := httptest.NewRecorder()
+	handler.ServeHTTP(recZero, reqZero)
+	if recZero.Code != http.StatusBadRequest {
+		t.Fatalf("promote season=0 = %d want 400: %s", recZero.Code, recZero.Body.String())
+	}
+
+	// 5b. Non-existent positive season (season=9 when only season=2 exists) MUST return 400 Bad Request.
+	reqMissingSeason := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/subscription-center/gaps/series-42/promote", strings.NewReader(`{"season":9}`))
+	reqMissingSeason.Header.Set("Content-Type", "application/json")
+	reqMissingSeason.Header.Set("Origin", "http://mediahub.local")
+	reqMissingSeason.AddCookie(adminCookie)
+	recMissingSeason := httptest.NewRecorder()
+	handler.ServeHTTP(recMissingSeason, reqMissingSeason)
+	if recMissingSeason.Code != http.StatusBadRequest {
+		t.Fatalf("promote non-existent season=9 = %d want 400: %s", recMissingSeason.Code, recMissingSeason.Body.String())
+	}
+
+	// 5c. Omitted season deterministically picks lowest real positive season (2).
+	reqOmitted := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/subscription-center/gaps/series-42/promote", strings.NewReader(`{}`))
+	reqOmitted.Header.Set("Content-Type", "application/json")
+	reqOmitted.Header.Set("Origin", "http://mediahub.local")
+	reqOmitted.AddCookie(adminCookie)
+	recOmitted := httptest.NewRecorder()
+	handler.ServeHTTP(recOmitted, reqOmitted)
+	if recOmitted.Code != http.StatusOK {
+		t.Fatalf("promote omitted season = %d want 200: %s", recOmitted.Code, recOmitted.Body.String())
+	}
+	var respOmitted struct {
+		Data subscription.ContentSubscription `json:"data"`
+	}
+	if err := json.Unmarshal(recOmitted.Body.Bytes(), &respOmitted); err != nil || respOmitted.Data.Season != 2 {
+		t.Fatalf("omitted season should pick deterministic positive season 2, got %+v err=%v", respOmitted.Data, err)
+	}
+
+	// 5d. Series with ONLY S00 specials MUST return 400 Bad Request even when season is omitted.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO gap_records (series_id, series_name, tmdb_id, season_number, episode_number, status, created_at)
+		VALUES ('series-s00-only', '纯特别篇剧', '2400', 0, 1, 0, '2026-12-29T00:00:00Z')
+	`); err != nil {
+		t.Fatalf("seed s00-only series: %v", err)
+	}
+	reqS00Only := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/subscription-center/gaps/series-s00-only/promote", strings.NewReader(`{}`))
+	reqS00Only.Header.Set("Content-Type", "application/json")
+	reqS00Only.Header.Set("Origin", "http://mediahub.local")
+	reqS00Only.AddCookie(adminCookie)
+	recS00Only := httptest.NewRecorder()
+	handler.ServeHTTP(recS00Only, reqS00Only)
+	if recS00Only.Code != http.StatusBadRequest {
+		t.Fatalf("promote s00-only series = %d want 400: %s", recS00Only.Code, recS00Only.Body.String())
+	}
 }
 
 func TestGapRunSlotSerializesGapAndSubscriptionWithoutDeadlock(t *testing.T) {
@@ -255,6 +312,21 @@ func TestGapRunSlotSerializesGapAndSubscriptionWithoutDeadlock(t *testing.T) {
 	wg.Wait()
 	if maxOverlap.Load() != 1 {
 		t.Fatalf("expected strictly serialized execution (maxOverlap=1), got %d", maxOverlap.Load())
+	}
+
+	// P2-1: Re-entrant WithGapRunSlot with the same slot context MUST NOT deadlock on itself.
+	reentered := false
+	if err := libSvc.WithGapRunSlot(ctx, func(outerCtx context.Context) {
+		if err := libSvc.WithGapRunSlot(outerCtx, func(innerCtx context.Context) {
+			reentered = true
+		}); err != nil {
+			t.Errorf("nested WithGapRunSlot failed: %v", err)
+		}
+	}); err != nil {
+		t.Fatalf("outer WithGapRunSlot failed: %v", err)
+	}
+	if !reentered {
+		t.Fatalf("expected nested WithGapRunSlot callback to execute")
 	}
 }
 
@@ -672,14 +744,18 @@ func TestGapUnignoreWholeSeriesAndPerfectSeriesCleanup(t *testing.T) {
 	h := NewMainHandler(Dependencies{DB: mgr, Auth: authSvc, Library: libSvc})
 	admCookie := loginTestCookie(t, h, "admin", "admin-test-password")
 
-	// Seed a gap_perfect_series row and a whole-series ignored series (status=1 episode rows + season=-1 marker).
+	// Seed a gap_perfect_series row and a whole-series ignored series (status=1 episode rows + season=-1 marker)
+	// plus an active status=0 episode row to prove P1-3 never deletes active records.
 	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
 		INSERT INTO gap_perfect_series (series_id, series_name) VALUES ('perf-1', '完美剧');
 		INSERT INTO gap_records (series_id, series_name, season_number, episode_number, status, created_at)
 		VALUES
 			('ign-1', '整剧忽略测试', 1, 1, 1, '2026-12-29T00:00:00Z'),
 			('ign-1', '整剧忽略测试', 1, 2, 1, '2026-12-29T00:00:00Z'),
-			('ign-1', '整剧忽略测试', -1, -1, 1, '2026-12-29T00:00:00Z');
+			('ign-1', '整剧忽略测试', 1, 3, 0, '2026-12-29T00:00:00Z'),
+			('ign-1', '整剧忽略测试', -1, -1, 1, '2026-12-29T00:00:00Z'),
+			('ign-del', '删除忽略测试', -1, -1, 1, '2026-12-29T00:00:00Z'),
+			('ign-del', '删除忽略测试', 1, 5, 0, '2026-12-29T00:00:00Z');
 	`); err != nil {
 		t.Fatalf("seed ignore fixtures: %v", err)
 	}
@@ -715,10 +791,28 @@ func TestGapUnignoreWholeSeriesAndPerfectSeriesCleanup(t *testing.T) {
 	if recRec.Code != http.StatusOK {
 		t.Fatalf("unignore record = %d: %s", recRec.Code, recRec.Body.String())
 	}
-	var remainCount int
+	var remainCount, activeCount int
 	_ = mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_records WHERE series_id='ign-1' AND status=1`).Scan(&remainCount)
-	if remainCount != 0 {
-		t.Fatalf("expected all status=1 rows for ign-1 cleaned, got remain=%d", remainCount)
+	_ = mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_records WHERE series_id='ign-1' AND status=0`).Scan(&activeCount)
+	if remainCount != 0 || activeCount != 1 {
+		t.Fatalf("expected all status=1 rows cleaned and status=0 preserved for ign-1, got status1=%d status0=%d", remainCount, activeCount)
+	}
+
+	// 3. P1-3: /api/gaps/ignore/delete target="全剧集" MUST also preserve status=0 active rows.
+	reqDel := httptest.NewRequest(http.MethodPost, "http://mediahub.local/api/gaps/ignore/delete", strings.NewReader(`{"id":"ign-del","target":"全剧集"}`))
+	reqDel.Header.Set("Content-Type", "application/json")
+	reqDel.Header.Set("Origin", "http://mediahub.local")
+	reqDel.AddCookie(admCookie)
+	recDel := httptest.NewRecorder()
+	h.ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("ignore/delete = %d: %s", recDel.Code, recDel.Body.String())
+	}
+	var delIgn1, delAct0 int
+	_ = mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_records WHERE series_id='ign-del' AND status=1`).Scan(&delIgn1)
+	_ = mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_records WHERE series_id='ign-del' AND status=0`).Scan(&delAct0)
+	if delIgn1 != 0 || delAct0 != 1 {
+		t.Fatalf("ignore/delete must delete only status=1 rows and preserve status=0, got status1=%d status0=%d", delIgn1, delAct0)
 	}
 }
 
@@ -829,9 +923,210 @@ func TestHDHiveUnifiedMaxCreditOverridesLegacyLimitAndHHKanPackLedger(t *testing
 	}); err == nil {
 		t.Fatalf("expected second hhkan pack for same (series_id, season) to be blocked by gap_hhkan_submissions unique pack lock")
 	}
-	// Verify pre-probe filter skips marked pack without wasting ProbeMax.
+	// Verify pre-probe filter skips marked pack AND persisted hhkan:mid: alias (P2-3) without wasting ProbeMax.
 	adapter := unifiedSubscriptionAdapter{db: mgr.MediaHub.Reader}
 	if !adapter.hhkanReleaseMarked(ctx, "s-pack", 1, "m-other", true) {
 		t.Fatalf("expected hhkanReleaseMarked to detect existing season pack before probing")
+	}
+	if !adapter.hhkanReleaseMarked(ctx, "s-other", 2, "m1", false) {
+		t.Fatalf("expected hhkanReleaseMarked to detect persisted hhkan:mid:m1 alias mark before probing")
+	}
+
+	// Verify in-run MagnetID dedupe does not probe duplicate MID twice or waste ProbeMax.
+	var probeCalls int
+	resolveFn := func(name, link string) func(context.Context) (string, string, error) {
+		return func(context.Context) (string, string, error) {
+			probeCalls++
+			return name, link, nil
+		}
+	}
+	qHH := resources.Query{SeriesID: "s-inrun", Title: "黑镜", Season: 1, Episodes: []int{1, 2}}
+	hhQuery := resources.HHKanGapQuery{Title: "黑镜", Season: 1}
+	hhRows, hhCode := adapter.collectHHKanGapRows(ctx, qHH, hhQuery, resources.HHKanGapCatalog{
+		ProbeMax: 2,
+		Releases: []resources.HHKanGapRelease{
+			{MagnetID: "m1", Season: 1, Episodes: []int{1}, Resolve: resolveFn("黑镜.S01E01", "magnet:?xt=urn:btih:1111111111111111111111111111111111111111")},
+			{MagnetID: "m-dup", Season: 1, Episodes: []int{1}, Resolve: resolveFn("黑镜.S01E01", "magnet:?xt=urn:btih:2222222222222222222222222222222222222222")},
+			{MagnetID: "m-dup", Season: 1, Episodes: []int{1}, Resolve: resolveFn("黑镜.S01E01", "magnet:?xt=urn:btih:2222222222222222222222222222222222222222")},
+			{MagnetID: "m-ep2", Season: 1, Episodes: []int{2}, Resolve: resolveFn("黑镜.S01E02", "magnet:?xt=urn:btih:3333333333333333333333333333333333333333")},
+		},
+	}, nil)
+	if hhCode != "" || probeCalls != 2 || len(hhRows) != 2 {
+		t.Fatalf("expected persisted m1 skipped + duplicate m-dup deduped in-run (2 probes, 2 rows), got code=%q probes=%d rows=%d", hhCode, probeCalls, len(hhRows))
+	}
+}
+
+func TestGapConfigCIDJSONDecodeAndPreUnlockValidation(t *testing.T) {
+	ctx := context.Background()
+	mgr := openP2TestDB(t)
+	secretKey := []byte("0123456789abcdef0123456789abcdef")
+
+	stub115 := &stubSubCloud115Client{
+		folders: map[string][]plugins.Cloud115Folder{
+			"0":   {{CID: "100", Name: "115转存"}},
+			"100": {{CID: "101", Name: "电影"}, {CID: "102", Name: "剧集"}},
+		},
+	}
+	var unlockCount atomic.Int32
+	stubHive := &stubHDHiveUnlockCounter{onUnlock: func() { unlockCount.Add(1) }}
+	pluginsSvc := plugins.NewService(
+		plugins.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		plugins.WithSecretKey(secretKey),
+		plugins.WithCloud115Client(stub115),
+		plugins.WithHDHiveClient(stubHive),
+		plugins.WithDryRun(false),
+	)
+	if err := pluginsSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("plugins schema: %v", err)
+	}
+	enabled := true
+	for _, id := range []string{"cloud115", "hdhive"} {
+		if _, err := pluginsSvc.TogglePlugin(ctx, id, &enabled); err != nil {
+			t.Fatalf("enable %s: %v", id, err)
+		}
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "100"}, "test"); err != nil {
+		t.Fatalf("save cloud115: %v", err)
+	}
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "hdhive", map[string]any{"dry_run": false, "unlock_points_limit": 50, "unlock_rate_count": 20}, "test"); err != nil {
+		t.Fatalf("save hdhive: %v", err)
+	}
+	libSvc := library.NewService(library.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := libSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("library schema: %v", err)
+	}
+	hubSvc := resourcehub.NewService(resourcehub.WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, secretKey))
+	if err := hubSvc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("resourcehub schema: %v", err)
+	}
+	adapter := unifiedSubscriptionAdapter{hub: hubSvc, plugins: pluginsSvc, library: libSvc, db: mgr.MediaHub.Reader}
+	sub := subscription.ContentSubscription{Title: "测试剧", MediaType: "tv", TMDBID: 1234, Season: 1, SourceTag: "gap_autofill"}
+
+	setGapCID := func(raw string) {
+		t.Helper()
+		_, err := mgr.MediaHub.Writer.ExecContext(ctx, `INSERT INTO gap_config(key, value) VALUES('cloud115_target_cid', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, raw)
+		if err != nil {
+			t.Fatalf("set gap_config %q: %v", raw, err)
+		}
+	}
+
+	// 1. JSON-encoded empty string `""` falls back smoothly to cloud115 default target_cid ("100").
+	setGapCID(`""`)
+	cid, _, fromGap, err := adapter.validateTargetBase(ctx, sub, false)
+	if err != nil || cid != "100" || fromGap {
+		t.Fatalf("JSON empty string must fall back to default CID 100, got cid=%q fromGap=%v err=%v", cid, fromGap, err)
+	}
+
+	// 2. JSON-encoded numeric string `"12345"` decodes cleanly to "12345".
+	setGapCID(`"12345"`)
+	cid, _, fromGap, err = adapter.validateTargetBase(ctx, sub, false)
+	if err != nil || cid != "12345" || !fromGap {
+		t.Fatalf("JSON quoted CID must decode to 12345, got cid=%q fromGap=%v err=%v", cid, fromGap, err)
+	}
+
+	// 3. Legacy raw unquoted string `12345` decodes cleanly to "12345".
+	setGapCID(`12345`)
+	cid, _, fromGap, err = adapter.validateTargetBase(ctx, sub, false)
+	if err != nil || cid != "12345" || !fromGap {
+		t.Fatalf("legacy raw CID must decode to 12345, got cid=%q fromGap=%v err=%v", cid, fromGap, err)
+	}
+
+	// 4. Invalid non-numeric CID `"not-a-cid"` MUST fail BEFORE paid unlock (0 unlocks executed).
+	setGapCID(`"not-a-cid"`)
+	libSvc.StartGapAutoFillWorker(ctx)
+	defer libSvc.StopGapAutoFillWorker()
+	// Allow paid hdhive unlock in unified source settings so the ONLY blocker is target CID validation.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE subscription_legacy_sources SET max_credit = 50 WHERE source_key = 'hdhive'`); err != nil {
+		t.Fatalf("update hdhive max_credit: %v", err)
+	}
+	_, err = adapter.transfer(ctx, subscription.TransferRequest{
+		GapSeriesID:  "s-bad-cid",
+		Automatic:    true,
+		Subscription: sub,
+		Candidate: subscription.SearchCandidate{
+			Provider:     resources.HDHive,
+			Slug:         "hd-paid-bad-cid",
+			Title:        "测试剧 S01E01",
+			Episodes:     []int{1},
+			Locked:       true,
+			UnlockPoints: 5,
+		},
+	})
+	if err == nil {
+		t.Fatalf("expected invalid CID to reject transfer")
+	}
+	if unlockCount.Load() != 0 {
+		t.Fatalf("paid unlock MUST NOT be called when target CID is invalid, got unlockCount=%d", unlockCount.Load())
+	}
+}
+
+type stubHDHiveUnlockCounter struct {
+	onUnlock func()
+}
+
+func (s *stubHDHiveUnlockCounter) Configured() bool { return true }
+func (s *stubHDHiveUnlockCounter) Search(_ context.Context, _ plugins.HDHiveSearchRequest) ([]plugins.HDHiveSearchItem, error) {
+	return nil, nil
+}
+func (s *stubHDHiveUnlockCounter) Checkin(_ context.Context, _, _ string) (*plugins.HDHiveCheckinOutcome, error) {
+	return &plugins.HDHiveCheckinOutcome{Success: true}, nil
+}
+func (s *stubHDHiveUnlockCounter) Unlock(_ context.Context, req plugins.HDHiveUnlockRequest) (*plugins.HDHiveUnlockOutcome, error) {
+	if s.onUnlock != nil {
+		s.onUnlock()
+	}
+	return &plugins.HDHiveUnlockOutcome{Success: true, ShareURL: "https://115.com/s/hd" + req.Slug}, nil
+}
+
+func TestResourceHubGapCoverageRequiresPositiveTitleOrTMDBMatch(t *testing.T) {
+	adapter := unifiedSubscriptionAdapter{}
+	q := resources.Query{
+		Title:         "黑镜",
+		OriginalTitle: "Black Mirror",
+		Aliases:       []string{"黑镜子"},
+		TMDBID:        42009,
+		Year:          2025,
+		Season:        1,
+		Episodes:      []int{1, 2},
+	}
+
+	// 1. Different show with identical year/season/episode MUST be rejected.
+	if eps, ok := adapter.gapCoverage(q, "sidhub", map[string]any{
+		"slug":  "sidhub:wrong-show",
+		"title": "完全不同的剧 S01E01 2025 1080p",
+		"year":  "2025",
+	}); ok || len(eps) != 0 {
+		t.Fatalf("different show with same year/season/ep must be rejected, got eps=%v ok=%v", eps, ok)
+	}
+
+	// 2. Candidate with mismatched non-zero TMDB ID MUST be rejected even if title matches.
+	if eps, ok := adapter.gapCoverage(q, "sidhub", map[string]any{
+		"slug":    "sidhub:wrong-tmdb",
+		"title":   "黑镜 S01E01 2025",
+		"tmdb_id": 99999,
+		"year":    "2025",
+	}); ok || len(eps) != 0 {
+		t.Fatalf("candidate with mismatched TMDB ID must be rejected, got eps=%v ok=%v", eps, ok)
+	}
+
+	// 3. Candidate with matching TMDB ID is accepted.
+	if eps, ok := adapter.gapCoverage(q, "sidhub", map[string]any{
+		"slug":    "sidhub:good-tmdb",
+		"title":   "Alternative Localized Name S01E01",
+		"tmdb_id": 42009,
+		"year":    "2025",
+	}); !ok || len(eps) != 1 || eps[0] != 1 {
+		t.Fatalf("candidate with matching TMDB ID must pass, got eps=%v ok=%v", eps, ok)
+	}
+
+	// 4. Candidate matching normalized CJK title, English OriginalTitle, or Alias passes.
+	for _, title := range []string{"黑镜 S01E02 2160p", "Black.Mirror.S01E02.1080p.WEB-DL", "黑镜子.S01E02"} {
+		if eps, ok := adapter.gapCoverage(q, "sidhub", map[string]any{
+			"slug":  "sidhub:good-title",
+			"title": title,
+			"year":  "2025",
+		}); !ok || len(eps) != 1 || eps[0] != 2 {
+			t.Fatalf("expected title %q to match target, got eps=%v ok=%v", title, eps, ok)
+		}
 	}
 }

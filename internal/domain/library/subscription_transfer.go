@@ -20,37 +20,43 @@ var ErrSubscriptionTransferReserved = errors.New("该资源或目标集数已提
 // and journals the canonical resource identity before an unlock or transfer.
 func (s *Service) WithSubscriptionTransfer(ctx context.Context, mark GapTransferMark, tmdbID int64, aliases []string,
 	send func(context.Context, func(string, []string) error) (submitted, definitelyUnsent bool, err error)) error {
-	s.autoFill.mu.Lock()
-	slot, _ := ctx.Value(gapRunSlotKey{}).(chan struct{})
-	ownsSlot := slot != nil && slot == s.autoFill.runDone
-	s.autoFill.mu.Unlock()
-	if !ownsSlot {
+	if !s.ownsGapRunSlot(ctx) {
 		root, release, err := s.beginGapAutoFillRun()
 		if err != nil {
 			return fmt.Errorf("%w: 缺集补齐正在使用 115 转存通道", resources.ErrTransferNotStarted)
 		}
 		defer release()
-		runCtx, cancel := context.WithCancel(ctx)
+		runCtx, cancel := context.WithCancel(context.WithValue(ctx, gapRunSlotKey{}, root.Value(gapRunSlotKey{})))
 		defer cancel()
 		stop := context.AfterFunc(root, cancel)
 		defer stop()
 		ctx = runCtx
 	}
 
-	previous, err := s.reserveSubscriptionTransfer(ctx, mark, tmdbID, aliases)
+	previous, extraHeld, err := s.reserveSubscriptionTransfer(ctx, mark, tmdbID, aliases)
 	if err != nil {
 		return err
 	}
 	held := map[string]*GapTransferMark{mark.ResourceKey: previous}
+	for _, aliasKey := range extraHeld {
+		if _, exists := held[aliasKey]; !exists {
+			held[aliasKey] = nil
+		}
+	}
 	reserveResolved := func(key string, aliases []string) error {
 		if _, exists := held[key]; exists {
 			return nil
 		}
 		resolved := mark
 		resolved.ResourceKey = key
-		prev, err := s.reserveSubscriptionTransfer(ctx, resolved, tmdbID, aliases)
+		prev, extra, err := s.reserveSubscriptionTransfer(ctx, resolved, tmdbID, aliases)
 		if err == nil {
 			held[key] = prev
+			for _, aliasKey := range extra {
+				if _, exists := held[aliasKey]; !exists {
+					held[aliasKey] = nil
+				}
+			}
 		}
 		return err
 	}
@@ -78,13 +84,13 @@ func (s *Service) WithSubscriptionTransfer(ctx context.Context, mark GapTransfer
 	return errors.Join(sendErr, err)
 }
 
-func (s *Service) reserveSubscriptionTransfer(ctx context.Context, mark GapTransferMark, tmdbID int64, aliases []string) (*GapTransferMark, error) {
+func (s *Service) reserveSubscriptionTransfer(ctx context.Context, mark GapTransferMark, tmdbID int64, aliases []string) (*GapTransferMark, []string, error) {
 	if mark.ResourceKey == "" {
-		return nil, resources.ErrTransferNotStarted
+		return nil, nil, resources.ErrTransferNotStarted
 	}
 	tx, err := s.dbWriter.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tx.Rollback()
 	if mark.SeriesID == "" && tmdbID > 0 && mark.SeasonNumber > 0 {
@@ -92,7 +98,7 @@ func (s *Service) reserveSubscriptionTransfer(ctx context.Context, mark GapTrans
 		mark.SeriesID = "tmdb:" + id
 		if err := tx.QueryRowContext(ctx, `SELECT series_id FROM gap_records WHERE tmdb_id = ? AND season_number = ? LIMIT 1`,
 			id, mark.SeasonNumber).Scan(&mark.SeriesID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	keys := append([]string{mark.ResourceKey}, aliases...)
@@ -111,15 +117,15 @@ func (s *Service) reserveSubscriptionTransfer(ctx context.Context, mark GapTrans
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := json.Unmarshal([]byte(episodes), &existing.EpisodeNumbers); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		mutable := !strings.HasPrefix(key, "hhkan:") && !strings.HasPrefix(key, "unlock:") && existing.Status != "subscription_pending"
 		if !mutable || len(existing.EpisodeNumbers) == 0 || len(mark.EpisodeNumbers) == 0 ||
 			slices.ContainsFunc(mark.EpisodeNumbers, func(ep int) bool { return slices.Contains(existing.EpisodeNumbers, ep) }) {
-			return nil, ErrSubscriptionTransferReserved
+			return nil, nil, ErrSubscriptionTransferReserved
 		}
 		if key == mark.ResourceKey {
 			prev = &existing
@@ -128,25 +134,42 @@ func (s *Service) reserveSubscriptionTransfer(ctx context.Context, mark GapTrans
 	}
 	var hhkanReserved int
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM gap_hhkan_submissions WHERE resource_key = ?", mark.ResourceKey).Scan(&hhkanReserved); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if hhkanReserved > 0 {
-		return nil, ErrSubscriptionTransferReserved
+		return nil, nil, ErrSubscriptionTransferReserved
 	}
 	if strings.HasPrefix(mark.ResourceKey, "hhkan:") && len(mark.EpisodeNumbers) > 1 && mark.SeriesID != "" && mark.SeasonNumber > 0 {
 		res, err := tx.ExecContext(ctx, `INSERT INTO gap_hhkan_submissions (resource_key, series_id, season_number, is_pack)
 			VALUES (?, ?, ?, 1) ON CONFLICT DO NOTHING`, mark.ResourceKey, mark.SeriesID, mark.SeasonNumber)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if rowsAffected, rErr := res.RowsAffected(); rErr != nil || rowsAffected == 0 {
-			return nil, ErrSubscriptionTransferReserved
+			return nil, nil, ErrSubscriptionTransferReserved
 		}
 	}
 	now := s.nowFn().UTC().Format(time.RFC3339Nano)
 	mark.CreatedAt, mark.UpdatedAt, mark.Status, mark.ResponseJSON = now, now, "subscription_pending", "{}"
 	if err := writeGapTransferMark(ctx, tx, mark); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return prev, tx.Commit()
+	var persistedAliases []string
+	if strings.HasPrefix(mark.ResourceKey, "hhkan:") {
+		seenAlias := map[string]bool{mark.ResourceKey: true}
+		for _, alias := range aliases {
+			alias = strings.TrimSpace(alias)
+			if !strings.HasPrefix(alias, "hhkan:mid:") || seenAlias[alias] {
+				continue
+			}
+			seenAlias[alias] = true
+			aliasMark := mark
+			aliasMark.ResourceKey = alias
+			if err := writeGapTransferMark(ctx, tx, aliasMark); err != nil {
+				return nil, nil, err
+			}
+			persistedAliases = append(persistedAliases, alias)
+		}
+	}
+	return prev, persistedAliases, tx.Commit()
 }

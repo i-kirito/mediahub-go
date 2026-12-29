@@ -5601,6 +5601,13 @@
         }
     }
 
+    function syncGapsPager(page, totalPages, countText, infoText) {
+        if (byId('sc-gaps-count-pill')) byId('sc-gaps-count-pill').textContent = countText;
+        if (byId('sc-gaps-page-info')) byId('sc-gaps-page-info').textContent = infoText;
+        if (byId('sc-gaps-page-prev')) byId('sc-gaps-page-prev').disabled = page <= 1;
+        if (byId('sc-gaps-page-next')) byId('sc-gaps-page-next').disabled = page >= totalPages;
+    }
+
     function renderGapsTable() {
         const tbody = byId('sc-gaps-tbody');
         if (!tbody) return;
@@ -5617,8 +5624,12 @@
             if (state.gapsPage > totalPages) state.gapsPage = totalPages;
             const start = (state.gapsPage - 1) * state.gapsPageSize;
             const slice = ignored.slice(start, start + state.gapsPageSize);
-            if (byId('sc-gaps-count-pill')) byId('sc-gaps-count-pill').textContent = '已忽略 ' + total + ' 条';
-            if (byId('sc-gaps-page-info')) byId('sc-gaps-page-info').textContent = '第 ' + state.gapsPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条';
+            syncGapsPager(
+                state.gapsPage,
+                totalPages,
+                '已忽略 ' + total + ' 条',
+                '第 ' + state.gapsPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条'
+            );
             if (!slice.length) {
                 tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无已忽略的缺集记录</td></tr>';
                 return;
@@ -5656,10 +5667,12 @@
         const start = (state.gapsPage - 1) * state.gapsPageSize;
         const slice = filtered.slice(start, start + state.gapsPageSize);
 
-        if (byId('sc-gaps-count-pill')) byId('sc-gaps-count-pill').textContent = '共 ' + total + ' 条';
-        if (byId('sc-gaps-page-info')) byId('sc-gaps-page-info').textContent = '第 ' + state.gapsPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条（每页 ' + state.gapsPageSize + ' 条）';
-        if (byId('sc-gaps-page-prev')) byId('sc-gaps-page-prev').disabled = state.gapsPage <= 1;
-        if (byId('sc-gaps-page-next')) byId('sc-gaps-page-next').disabled = state.gapsPage >= totalPages;
+        syncGapsPager(
+            state.gapsPage,
+            totalPages,
+            '共 ' + total + ' 条',
+            '第 ' + state.gapsPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条（每页 ' + state.gapsPageSize + ' 条）'
+        );
 
         if (!slice.length) {
             tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">当前筛选条件下暂无缺集剧集</td></tr>';
@@ -5671,6 +5684,7 @@
             const st = gapStatusMeta(it.status);
             const seasonNum = Number.isFinite(Number(it.season)) ? Number(it.season) : 1;
             const seasonTag = 'S' + String(seasonNum).padStart(2, '0');
+            const isSpecialSeason = seasonNum <= 0;
             const epText = formatGapEpisodeRanges(it.episodes);
             const epCount = Array.isArray(it.episodes) ? it.episodes.length : 0;
             const provName = it.provider ? (RESOURCE_SOURCE_LABELS[it.provider] || it.provider) : '';
@@ -5688,7 +5702,9 @@
                 + '</td>'
                 + '<td class="text-right"><div class="sc-gaps-row-actions">'
                 + '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-gap-action="fill" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(seasonNum) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">补集</button>'
-                + (canPromote ? ('<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-gap-action="promote" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(seasonNum) + '" data-sc-gap-tmdb="' + escapeHTML(it.tmdb_id || 0) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">升格订阅</button>') : '')
+                + (canPromote ? (isSpecialSeason
+                    ? '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-gap-action="promote" disabled title="特别篇 (S00) 不支持升格为剧集订阅" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(seasonNum) + '" data-sc-gap-tmdb="' + escapeHTML(it.tmdb_id || 0) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">不支持升格</button>'
+                    : '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-gap-action="promote" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(seasonNum) + '" data-sc-gap-tmdb="' + escapeHTML(it.tmdb_id || 0) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">升格订阅</button>') : '')
                 + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-gap-action="ignore" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">忽略</button>'
                 + '</div></td>'
                 + '</tr>';
@@ -5730,6 +5746,10 @@
     async function promoteGapSeries(seriesID, season, tmdbID, title) {
         if (!seriesID) return;
         const seasonNum = Number.isFinite(Number(season)) ? Number(season) : 1;
+        if (!Number.isInteger(seasonNum) || seasonNum <= 0) {
+            notify('warning', '特别篇不支持升格', 'S00 特别篇不支持升格为剧集追更订阅，请选择正季（S01 及以上）');
+            return;
+        }
         try {
             const res = await apiFetch('/gaps/' + encodeURIComponent(seriesID) + '/promote', {
                 method: 'POST',
@@ -5776,22 +5796,10 @@
         if (!ok) return;
         const normType = String(type || 'record').toLowerCase();
         try {
-            if (normType === 'perfect') {
-                await rawFetch('/api/gaps/unignore', {
-                    method: 'POST',
-                    body: { id: id, type: 'perfect' },
-                });
-            } else if (String(target || '') === '全剧集') {
-                await rawFetch('/api/gaps/ignore/delete', {
-                    method: 'POST',
-                    body: { id: seriesID || id, target: '全剧集' },
-                });
-            } else {
-                await rawFetch('/api/gaps/unignore', {
-                    method: 'POST',
-                    body: { id: id, type: normType || 'record' },
-                });
-            }
+            await rawFetch('/api/gaps/unignore', {
+                method: 'POST',
+                body: { id: id, type: normType === 'perfect' ? 'perfect' : (normType || 'record') },
+            });
             notify('success', '已恢复缺集监控', title || '');
             await Promise.all([loadGapsIgnored(), loadGapsTab({ force: true })]);
         } catch (err) {
@@ -5802,17 +5810,25 @@
     async function toggleGapAutoFillEnabled(enabled) {
         const flag = Boolean(enabled);
         const nextCfg = Object.assign({}, state.gapsAutoConfig || {}, { enabled: flag });
-        try {
-            const [res] = await Promise.all([
-                rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextCfg }),
-                rawFetch('/api/gaps/auto-fill/toggle-all', { method: 'POST', body: { enabled: flag } }),
-            ]);
-            state.gapsAutoConfig = (res && res.data) || nextCfg;
+        const [cfgRes, toggleRes] = await Promise.allSettled([
+            rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextCfg }),
+            rawFetch('/api/gaps/auto-fill/toggle-all', { method: 'POST', body: { enabled: flag } }),
+        ]);
+        const cfgOK = cfgRes.status === 'fulfilled';
+        const toggleOK = toggleRes.status === 'fulfilled';
+        if (cfgOK && toggleOK) {
+            state.gapsAutoConfig = (cfgRes.value && cfgRes.value.data) || nextCfg;
             notify('success', flag ? '自动补集已开启' : '自动补集已暂停', '');
-        } catch (err) {
-            const sw = byId('sc-gaps-autofill-enabled');
-            if (sw) sw.checked = !flag;
-            notify('error', '切换自动补集失败', err.message);
+            return;
+        }
+        const errMsgs = [];
+        if (!cfgOK) errMsgs.push((cfgRes.reason && cfgRes.reason.message) || '补集配置写入失败');
+        if (!toggleOK) errMsgs.push((toggleRes.reason && toggleRes.reason.message) || '全量补集开关同步失败');
+        await loadGapsTab({ force: true });
+        if (cfgOK || toggleOK) {
+            notify('warning', '自动补集状态部分同步失败，已按后端状态刷新', errMsgs.join('；'));
+        } else {
+            notify('error', '切换自动补集失败', errMsgs.join('；'));
         }
     }
 
@@ -5824,28 +5840,38 @@
         const targetCID = String((byId('sc-gaps-cfg-target-cid') && byId('sc-gaps-cfg-target-cid').value) || '').trim();
         const enabled = Boolean(byId('sc-gaps-autofill-enabled') && byId('sc-gaps-autofill-enabled').checked);
 
-        try {
-            const nextAutoCfg = Object.assign({}, state.gapsAutoConfig || {}, {
-                enabled: enabled,
-                interval_minutes: intervalMin,
-                max_series_per_run: maxSeries,
-            });
-            const [afRes] = await Promise.all([
-                rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextAutoCfg }),
-                rawFetch('/api/gaps/auto-fill/toggle-all', { method: 'POST', body: { enabled: enabled } }),
-                rawFetch('/api/gaps/config', {
-                    method: 'POST',
-                    body: {
-                        auto_scan_enabled: autoScan,
-                        cache_interval_hours: scanHours,
-                        cloud115_target_cid: targetCID,
-                    },
-                }),
-            ]);
-            state.gapsAutoConfig = (afRes && afRes.data) || nextAutoCfg;
+        const nextAutoCfg = Object.assign({}, state.gapsAutoConfig || {}, {
+            enabled: enabled,
+            interval_minutes: intervalMin,
+            max_series_per_run: maxSeries,
+        });
+        const [afRes, toggleRes, gapCfgRes] = await Promise.allSettled([
+            rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextAutoCfg }),
+            rawFetch('/api/gaps/auto-fill/toggle-all', { method: 'POST', body: { enabled: enabled } }),
+            rawFetch('/api/gaps/config', {
+                method: 'POST',
+                body: {
+                    auto_scan_enabled: autoScan,
+                    cache_interval_hours: scanHours,
+                    cloud115_target_cid: targetCID,
+                },
+            }),
+        ]);
+        const okCount = [afRes, toggleRes, gapCfgRes].filter(r => r.status === 'fulfilled').length;
+        if (okCount === 3) {
+            state.gapsAutoConfig = (afRes.value && afRes.value.data) || nextAutoCfg;
             notify('success', '补集策略已保存', '检索源与优先级继续由【资源源总控】统一驱动');
-        } catch (err) {
-            notify('error', '保存补集策略失败', err.message);
+            return;
+        }
+        const errMsgs = [];
+        if (afRes.status === 'rejected') errMsgs.push((afRes.reason && afRes.reason.message) || '补集策略写入失败');
+        if (toggleRes.status === 'rejected') errMsgs.push((toggleRes.reason && toggleRes.reason.message) || '补集总开关同步失败');
+        if (gapCfgRes.status === 'rejected') errMsgs.push((gapCfgRes.reason && gapCfgRes.reason.message) || '扫描与目录配置写入失败');
+        await loadGapsTab({ force: true });
+        if (okCount > 0) {
+            notify('warning', '补集策略部分保存失败，已按后端状态刷新', errMsgs.join('；'));
+        } else {
+            notify('error', '保存补集策略失败', errMsgs.join('；'));
         }
     }
 
@@ -6023,11 +6049,18 @@
         });
         if (!ok) return;
         try {
-            await rawFetch('/api/manage/requests/batch', {
+            const res = await rawFetch('/api/manage/requests/batch', {
                 method: 'POST',
                 body: { action: 'delete', items: [{ id: Number(id) || 0, tmdb_id: Number(tmdbID) || 0, season: Number(season) || 0 }] },
             });
-            notify('success', '求片工单已删除', title || '');
+            const deletedCount = res && res.deleted !== undefined
+                ? Number(res.deleted)
+                : (res && res.data && res.data.deleted !== undefined ? Number(res.data.deleted) : null);
+            if (deletedCount !== null && deletedCount <= 0) {
+                notify('warning', '未删除任何求片工单', (res && res.message) || '目标工单可能已不存在或无权删除');
+            } else {
+                notify('success', '求片工单已删除', title || '');
+            }
             await loadRequestsTab();
         } catch (err) {
             notify('error', '删除工单失败', err.message);

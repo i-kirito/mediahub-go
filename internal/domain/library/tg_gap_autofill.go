@@ -76,6 +76,15 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 	if tmdbID == 0 && s.nativeGaps(ctx) {
 		tmdbID = s.fbzSeriesTMDBID(ctx, match.SeriesID)
 	}
+	var detailItem *EmbyMediaItem
+	if tmdbID == 0 && s.emby != nil {
+		detailCtx, cancelDetail := context.WithTimeout(ctx, 8*time.Second)
+		if item, err := s.emby.GetItemDetail(detailCtx, match.SeriesID); err == nil && item != nil {
+			detailItem = item
+			tmdbID = extractTMDBID(item.ProviderIDs)
+		}
+		cancelDetail()
+	}
 	owned, err := s.activeGapSubscriptions(ctx)
 	if err != nil {
 		return resources.TGGapDeferred, err
@@ -130,6 +139,10 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 	}
 	run := gapAutoFillRun{fromTGMonitor: true}
 	q := resources.Query{Title: match.SeriesName, SeriesID: match.SeriesID, Season: match.SeasonNumber, TMDBID: tmdbID, MediaType: "tv"}
+	if detailItem != nil {
+		q.Year = detailItem.ProductionYear
+		q.OriginalTitle = strings.TrimSpace(detailItem.OriginalTitle)
+	}
 	provider, candidate := resources.TG, map[string]any{"tg_release": release}
 	if pipeline := s.autoFill.pipeline; pipeline != nil {
 		providers, err := pipeline.Sources(ctx)
@@ -139,10 +152,21 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 		if !slices.Contains(providers, resources.TGMonitor) {
 			return resources.TGGapMatched, nil
 		}
-		if s.emby != nil {
-			if item, err := s.emby.GetItemDetail(ctx, match.SeriesID); err == nil && item != nil {
+		if detailItem == nil && s.emby != nil {
+			detailCtx, cancelDetail := context.WithTimeout(ctx, 8*time.Second)
+			if item, err := s.emby.GetItemDetail(detailCtx, match.SeriesID); err == nil && item != nil {
+				detailItem = item
 				q.Year = item.ProductionYear
+				q.OriginalTitle = strings.TrimSpace(item.OriginalTitle)
+				if q.TMDBID == 0 {
+					q.TMDBID = extractTMDBID(item.ProviderIDs)
+					if isGapSeasonOwned(owned, q.TMDBID, match.SeasonNumber) {
+						cancelDetail()
+						return resources.TGGapMatched, nil
+					}
+				}
 			}
+			cancelDetail()
 		}
 		provider = resources.TGMonitor
 		candidate = map[string]any{"provider": provider, "slug": tgGapKey(release), "title": release.Title,

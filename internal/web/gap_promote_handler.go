@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -17,7 +18,7 @@ import (
 var safePromoteSeriesIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 type gapPromoteHTTPRequest struct {
-	Season int `json:"season"`
+	Season *int `json:"season"`
 }
 
 func newGapPromoteHandler(deps Dependencies) http.HandlerFunc {
@@ -57,18 +58,30 @@ func newGapPromoteHandler(deps Dependencies) http.HandlerFunc {
 				return
 			}
 		}
-		if body.Season < 0 || body.Season > 999 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"status":  "error",
-				"code":    "invalid_argument",
-				"message": "季号参数无效",
-			})
-			return
+		requestedSeason := 0
+		if body.Season != nil {
+			if *body.Season == 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"status":  "error",
+					"code":    "invalid_argument",
+					"message": "特别篇 (S00) 不支持升格为剧集订阅，请选择正季",
+				})
+				return
+			}
+			if *body.Season < 0 || *body.Season > 999 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"status":  "error",
+					"code":    "invalid_argument",
+					"message": "季号参数无效",
+				})
+				return
+			}
+			requestedSeason = *body.Season
 		}
 
 		// Strictly resolve authoritative server-side metadata; never accept client-spoofed
 		// title, tmdb_id, year, poster_path, or overview.
-		meta, err := deps.Library.ResolveGapSeriesMetadata(r.Context(), seriesID, body.Season)
+		meta, err := deps.Library.ResolveGapSeriesMetadata(r.Context(), seriesID, requestedSeason)
 		if err != nil {
 			switch {
 			case errors.Is(err, library.ErrNotFound):
@@ -93,9 +106,25 @@ func newGapPromoteHandler(deps Dependencies) http.HandlerFunc {
 			return
 		}
 
-		season := meta.Season
-		if body.Season > 0 {
-			season = body.Season
+		if len(meta.MissingSeasons) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"status":  "error",
+				"code":    "invalid_argument",
+				"message": "该剧集暂无可升格的正季缺集（不支持仅 S00 特别篇升格）",
+			})
+			return
+		}
+		season := meta.MissingSeasons[0]
+		if body.Season != nil {
+			if !slices.Contains(meta.MissingSeasons, *body.Season) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"status":  "error",
+					"code":    "invalid_argument",
+					"message": "指定季号不在该剧集的真实缺集季列表中",
+				})
+				return
+			}
+			season = *body.Season
 		}
 		promoteReq := subscription.GapPromoteRequest{
 			SeriesID:      seriesID,
