@@ -234,23 +234,6 @@
             .filter(Boolean);
     }
 
-    function parseSandboxLines(text) {
-        return String(text || '')
-            .split(/\r?\n/)
-            .map(line => line.trim())
-            .filter(Boolean)
-            .map(line => {
-                const parts = line.split('|');
-                const title = (parts[0] || '').trim();
-                const sizeGB = parts.length > 1 ? parseFloat(parts[1]) : 0;
-                return {
-                    title,
-                    filename: title,
-                    size_gb: Number.isFinite(sizeGB) && sizeGB > 0 ? sizeGB : 0,
-                };
-            });
-    }
-
     function notify(type, title, msg) {
         if (typeof global.showToast === 'function') {
             global.showToast(type, title, msg || '');
@@ -505,7 +488,6 @@
         const selectIds = [
             'sc-f-template-id',
             'sc-batch-template-select',
-            'sc-sandbox-template',
             'sc-pop-movie-tpl',
             'sc-pop-tv-tpl',
             'sc-mp-target-template',
@@ -514,17 +496,13 @@
             const el = byId(id);
             if (!el) return;
             const prev = el.value;
-            const placeholder = id === 'sc-sandbox-template' ? '不使用模板（仅测自定义正则）' : '使用默认规则模板';
-            let html = '<option value="">' + escapeHTML(placeholder) + '</option>';
+            let html = '<option value="">' + escapeHTML('使用默认规则模板') + '</option>';
             state.templates.forEach(tpl => {
                 const tag = tpl.is_default ? ' [默认]' : '';
                 html += '<option value="' + escapeHTML(tpl.id) + '">' + escapeHTML(tpl.name + tag) + '</option>';
             });
             el.innerHTML = html;
             if (prev) el.value = prev;
-            if (id === 'sc-sandbox-template' && !el.value && state.templates.length > 0) {
-                el.value = String(state.templates[0].id);
-            }
         });
     }
 
@@ -1261,7 +1239,7 @@
         bodyEl.innerHTML = html;
     }
 
-    // ==================== Tab 2: Rule Templates & Sandbox ====================
+    // ==================== Tab 2: Rule Templates ====================
 
     async function loadTemplates() {
         try {
@@ -1280,7 +1258,7 @@
         const container = byId('sc-templates-list');
         if (!container) return;
         if (state.templates.length === 0) {
-            container.innerHTML = '<div class="py-8 text-center sc-muted text-[13px]">暂无规则模板</div>';
+            container.innerHTML = '<div class="sc-tpl-empty py-8 text-center sc-muted text-[13px]">暂无规则模板</div>';
             return;
         }
         const mediaMap = { all: '全部', tv: '剧集', movie: '电影' };
@@ -1307,7 +1285,6 @@
                 + (discOn ? '<span class="sc-chip sc-chip-success"><i class="fa-solid fa-circle-check text-[10px]" aria-hidden="true"></i>防原盘目录碎片</span>' : '')
                 + resTags + '</div>'
                 + '<div class="sc-tpl-card-foot">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet sc-tpl-act-pill" data-sc-tpl-action="sandbox" data-sc-id="' + escapeHTML(tpl.id) + '"><i class="fa-solid fa-flask text-[10px]"></i><span>沙盒试跑</span></button>'
                 + '<button type="button" class="ra-act-btn ra-act-btn--slate sc-tpl-act-pill" data-sc-tpl-action="edit" data-sc-id="' + escapeHTML(tpl.id) + '">编辑</button>'
                 + '<button type="button" class="ra-act-btn ra-act-btn--rose sc-tpl-act-pill" data-action-tone="danger" data-sc-tpl-action="delete" data-sc-id="' + escapeHTML(tpl.id) + '">删除</button>'
                 + '</div></div>';
@@ -1375,47 +1352,6 @@
             await loadTemplates();
         } catch (err) {
             notify('error', '保存规则模板失败', err.message);
-        }
-    }
-
-    async function runRuleSandbox(compileOnly) {
-        const tplRaw = byId('sc-sandbox-template') ? byId('sc-sandbox-template').value : '';
-        const body = {
-            template_id: tplRaw ? Number(tplRaw) : null,
-            include_regex: byId('sc-sandbox-include-regex') ? byId('sc-sandbox-include-regex').value.trim() : '',
-            exclude_regex: byId('sc-sandbox-exclude-regex') ? byId('sc-sandbox-exclude-regex').value.trim() : '',
-        };
-        const summaryEl = byId('sc-sandbox-summary');
-        const resultsEl = byId('sc-sandbox-results');
-        try {
-            if (compileOnly) {
-                await apiFetch('/rule-templates/compile', { method: 'POST', body });
-                if (summaryEl) summaryEl.textContent = '规则编译校验通过';
-                notify('success', '编译成功', '规则配置与正则表达式语法合法');
-                return;
-            }
-            body.samples = parseSandboxLines(byId('sc-sandbox-samples') ? byId('sc-sandbox-samples').value : '');
-            const res = await apiFetch('/rule-templates/test', { method: 'POST', body });
-            const d = res.data || {};
-            if (summaryEl) summaryEl.textContent = '命中 ' + (d.matched_count || 0) + ' / ' + (d.total || 0);
-            if (resultsEl) {
-                resultsEl.innerHTML = (d.results || []).map(r => {
-                    const badge = r.matched
-                        ? '<span class="sc-chip sc-chip-success">命中 · 评分 ' + escapeHTML(r.score) + '</span>'
-                        : '<span class="sc-chip sc-chip-danger">拦截</span>';
-                    const tags = (r.matched_tags || []).map(t => '<span class="sc-chip sc-chip-primary">' + escapeHTML(t) + '</span>').join(' ');
-                    return '<div class="sc-surface-tonal p-3 space-y-1.5">'
-                        + '<div class="flex items-start justify-between gap-2">'
-                        + '<span class="font-mono text-[12px] font-bold break-all">' + escapeHTML(r.title) + '</span>'
-                        + '<span class="shrink-0">' + badge + '</span></div>'
-                        + (tags ? '<div class="flex flex-wrap gap-1">' + tags + '</div>' : '')
-                        + (r.reject_reason ? '<div class="text-[11px] sc-danger-text">' + escapeHTML(r.reject_reason) + '</div>' : '')
-                        + '</div>';
-                }).join('');
-            }
-        } catch (err) {
-            if (summaryEl) summaryEl.textContent = '校验失败: ' + err.message;
-            notify('error', '规则校验失败', err.message);
         }
     }
 
@@ -1764,10 +1700,6 @@
                 const id = Number(tplAction.getAttribute('data-sc-id'));
                 const tpl = state.templates.find(t => t.id === id);
                 if (action === 'edit' && tpl) openTemplateModal(tpl);
-                if (action === 'sandbox') {
-                    if (byId('sc-sandbox-template')) byId('sc-sandbox-template').value = String(id);
-                    runRuleSandbox(false);
-                }
                 if (action === 'delete') {
                     confirmAction({
                         type: 'danger',
@@ -2206,8 +2138,6 @@
         onClick('sc-page-next', () => { if (state.page * state.pageSize < state.total) { state.page++; loadContents(); } });
         onClick('sc-btn-add-template', () => openTemplateModal(null));
         onClick('sc-btn-save-template', saveTemplateFromModal);
-        onClick('sc-btn-sandbox-compile', () => runRuleSandbox(true));
-        onClick('sc-btn-sandbox-run', () => runRuleSandbox(false));
         onClick('sc-btn-popular-save', savePopularConfig);
         onClick('sc-btn-popular-run', () => triggerPopularRun());
         onClick('sc-btn-popular-refresh-runs', loadPopularTab);
@@ -6080,7 +6010,6 @@
         renderContentsGrid,
         renderContentsTable,
         splitCSV,
-        parseSandboxLines,
         confirmAction,
         openModal,
         closeModal,
@@ -6103,7 +6032,6 @@
         openTemplateModal,
         renderSearchCandidates,
         searchTMDBForModal,
-        runRuleSandbox,
         loadPopularTab,
         collectPopularConfig,
         triggerPopularRun,
