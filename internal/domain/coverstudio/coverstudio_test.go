@@ -316,25 +316,31 @@ func buildMinimalCJKTestTTF(runes []rune) []byte {
 	}
 	numGlyphs := len(uniq) + 1 // gid 0 = .notdef, gids 1..N = runes
 
-	// Build simple TrueType glyph outline: solid 700x700 rectangle (clockwise outer contour).
-	// Points: (120,100) -> (120,800) -> (820,800) -> (820,100)
-	makeRectGlyph := func() []byte {
+	// Build simple TrueType glyph outline with per-glyph geometric variation so
+	// different characters of identical length render distinct pixels even without
+	// host OS CJK fonts.
+	makeRectGlyph := func(gid int) []byte {
+		xMin := int16(80 + (gid%5)*25)
+		xMax := int16(860 - ((gid/2)%4)*30)
+		yMin := int16(90 + ((gid/3)%4)*25)
+		yMax := int16(820 - (gid%4)*30)
+		w := xMax - xMin
+		h := yMax - yMin
+
 		var g bytes.Buffer
-		_ = binary.Write(&g, binary.BigEndian, int16(1))   // numberOfContours
-		_ = binary.Write(&g, binary.BigEndian, int16(120)) // xMin
-		_ = binary.Write(&g, binary.BigEndian, int16(100)) // yMin
-		_ = binary.Write(&g, binary.BigEndian, int16(820)) // xMax
-		_ = binary.Write(&g, binary.BigEndian, int16(800)) // yMax
-		_ = binary.Write(&g, binary.BigEndian, uint16(3))  // endPtsOfContours[0] = 3 (4 points)
-		_ = binary.Write(&g, binary.BigEndian, uint16(0))  // instructionLength = 0
+		_ = binary.Write(&g, binary.BigEndian, int16(1)) // numberOfContours
+		_ = binary.Write(&g, binary.BigEndian, xMin)
+		_ = binary.Write(&g, binary.BigEndian, yMin)
+		_ = binary.Write(&g, binary.BigEndian, xMax)
+		_ = binary.Write(&g, binary.BigEndian, yMax)
+		_ = binary.Write(&g, binary.BigEndian, uint16(3)) // endPtsOfContours[0] = 3 (4 points)
+		_ = binary.Write(&g, binary.BigEndian, uint16(0)) // instructionLength = 0
 		// Flags: bit 0 = on-curve (0x01); 16-bit signed deltas for X and Y.
 		g.Write([]byte{0x01, 0x01, 0x01, 0x01})
-		// xCoordinates deltas: +120, 0, +700, 0
-		for _, dx := range []int16{120, 0, 700, 0} {
+		for _, dx := range []int16{xMin, 0, w, 0} {
 			_ = binary.Write(&g, binary.BigEndian, dx)
 		}
-		// yCoordinates deltas: +100, +700, 0, -700
-		for _, dy := range []int16{100, 700, 0, -700} {
+		for _, dy := range []int16{yMin, h, 0, -h} {
 			_ = binary.Write(&g, binary.BigEndian, dy)
 		}
 		for g.Len()%4 != 0 {
@@ -345,10 +351,9 @@ func buildMinimalCJKTestTTF(runes []rune) []byte {
 
 	// glyf + loca (indexToLocFormat = 1 -> 32-bit offsets)
 	var glyfBuf, locaBuf bytes.Buffer
-	glyphData := makeRectGlyph()
 	for gid := 0; gid < numGlyphs; gid++ {
 		_ = binary.Write(&locaBuf, binary.BigEndian, uint32(glyfBuf.Len()))
-		glyfBuf.Write(glyphData)
+		glyfBuf.Write(makeRectGlyph(gid))
 	}
 	_ = binary.Write(&locaBuf, binary.BigEndian, uint32(glyfBuf.Len()))
 
@@ -825,6 +830,25 @@ func TestBatchGenerateUsesRealLibraryNamesForDefaultAndSharedTemplate(t *testing
 	gw := newFakeGateway(true)
 	svc, _ := openTestService(t, gw)
 	ctx := context.Background()
+
+	// Deterministically inject a synthesized CJK TrueType font without scanning host
+	// system fonts so same-length Chinese titles ("合成剧集库" vs "模板旧标题")
+	// never collapse to identical .notdef boxes on minimal Linux CI runners.
+	fontDir := filepath.Join(t.TempDir(), "fonts")
+	if err := os.MkdirAll(fontDir, 0o755); err != nil {
+		t.Fatalf("mkdir fontDir: %v", err)
+	}
+	cjkTTF := buildMinimalCJKTestTTF([]rune{
+		'影', '剧', '中', '文', '封', '面', '工', '坊',
+		'合', '成', '电', '库', '集', '精', '选', '模', '板', '旧', '标', '题',
+	})
+	if err := os.WriteFile(filepath.Join(fontDir, "batch-test-cjk.ttf"), cjkTTF, 0o644); err != nil {
+		t.Fatalf("write batch-test-cjk.ttf: %v", err)
+	}
+	svc.fonts = newFontManagerWithoutSystemFonts(fontDir)
+	if !svc.fonts.HasCJKFont() {
+		t.Fatalf("expected injected synthetic CJK font to be active without host fonts")
+	}
 
 	// 1. Batch generate without saved projects must use each library's real name, not "精选影库".
 	job, err := svc.StartGenerateJob(ctx, GenerateRequest{
