@@ -33,52 +33,98 @@ type GapSeriesMetadata struct {
 	TotalEpisodes  int    `json:"total_episodes"`
 }
 
-// ResolveGapSeriesMetadata resolves authoritative metadata for a series from local
-// gap_records, FBZ gap cache, and Emby/FBZ item detail before falling back to caller input.
+// ResolveGapSeriesMetadata resolves authoritative metadata for a series strictly
+// from the active gap mode (fbz_native vs self_scan) using the same filtered
+// active gap set as /api/gaps (excluding gap_records status IN (1,2) and
+// gap_perfect_series).
 func (s *Service) ResolveGapSeriesMetadata(ctx context.Context, seriesID string, requestedSeason int) (*GapSeriesMetadata, error) {
 	seriesID = strings.TrimSpace(seriesID)
 	if !safeGapIDRe.MatchString(seriesID) {
 		return nil, ErrInvalidArgument
 	}
 	meta := &GapSeriesMetadata{SeriesID: seriesID}
-	var matchingRows []GapRecord
+	var activeRows []GapRecord
 
-	if s.dbReader != nil {
-		rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id, series_name, tmdb_id, season_number, episode_number, status
-			FROM gap_records WHERE series_id = ? ORDER BY season_number ASC, episode_number ASC`, seriesID)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var rec GapRecord
-				if scanErr := rows.Scan(&rec.SeriesID, &rec.SeriesName, &rec.TMDBID, &rec.SeasonNumber, &rec.EpisodeNumber, &rec.Status); scanErr == nil {
-					matchingRows = append(matchingRows, rec)
-				}
-			}
-		}
-	}
-
-	if len(matchingRows) == 0 {
+	if s.nativeGaps(ctx) {
 		s.fbzCache.mu.Lock()
 		cached := slices.Clone(s.fbzCache.rows)
 		s.fbzCache.mu.Unlock()
+		var raw []GapRecord
 		for _, rec := range cached {
 			if rec.SeriesID == seriesID {
-				matchingRows = append(matchingRows, rec)
+				raw = append(raw, rec)
 			}
 		}
-		if len(matchingRows) == 0 && s.nativeGaps(ctx) {
+		if len(raw) == 0 && len(cached) == 0 {
 			if fbzRows, _, _, err := s.rawFBZGaps(ctx, false); err == nil {
 				for _, rec := range fbzRows {
 					if rec.SeriesID == seriesID {
-						matchingRows = append(matchingRows, rec)
+						raw = append(raw, rec)
 					}
 				}
 			}
 		}
+		for _, rec := range s.filterFBZIgnored(ctx, raw) {
+			if rec.Status == 0 && rec.SeasonNumber >= 0 && rec.EpisodeNumber > 0 {
+				activeRows = append(activeRows, rec)
+			}
+		}
+	} else {
+		var raw []GapRecord
+		if s.dbReader != nil {
+			rows, err := s.dbReader.QueryContext(ctx, `SELECT series_id, series_name, tmdb_id, season_number, episode_number, status
+				FROM gap_records WHERE series_id = ? AND status = 0 AND season_number >= 0 AND episode_number > 0
+				ORDER BY season_number ASC, episode_number ASC`, seriesID)
+			if err == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var rec GapRecord
+					if scanErr := rows.Scan(&rec.SeriesID, &rec.SeriesName, &rec.TMDBID, &rec.SeasonNumber, &rec.EpisodeNumber, &rec.Status); scanErr == nil {
+						raw = append(raw, rec)
+					}
+				}
+			}
+		}
+		if len(raw) == 0 {
+			for _, item := range s.loadLegacyGapCacheResults(ctx) {
+				sid, _ := item["series_id"].(string)
+				if strings.TrimSpace(sid) != seriesID {
+					continue
+				}
+				sname, _ := item["series_name"].(string)
+				tmdbStr, _ := item["tmdb_id"].(string)
+				gaps, _ := item["gaps"].([]any)
+				for _, gRaw := range gaps {
+					gm, _ := gRaw.(map[string]any)
+					if gm == nil {
+						continue
+					}
+					st, _ := gm["status"].(float64)
+					sn, _ := gm["season"].(float64)
+					ep, _ := gm["episode"].(float64)
+					if int(st) != 0 || int(sn) < 0 || int(ep) <= 0 {
+						continue
+					}
+					raw = append(raw, GapRecord{
+						SeriesID:      seriesID,
+						SeriesName:    strings.TrimSpace(sname),
+						TMDBID:        strings.TrimSpace(tmdbStr),
+						SeasonNumber:  int(sn),
+						EpisodeNumber: int(ep),
+						Status:        0,
+					})
+				}
+			}
+		}
+		activeRows = s.filterFBZIgnored(ctx, raw)
+	}
+
+	if len(activeRows) == 0 {
+		return nil, ErrNotFound
 	}
 
 	seenSeasons := make(map[int]struct{})
-	for _, rec := range matchingRows {
+	for _, rec := range activeRows {
 		if meta.Title == "" && strings.TrimSpace(rec.SeriesName) != "" {
 			meta.Title = strings.TrimSpace(rec.SeriesName)
 		}
@@ -127,9 +173,6 @@ func (s *Service) ResolveGapSeriesMetadata(ctx context.Context, seriesID string,
 		}
 	}
 
-	if len(matchingRows) == 0 && meta.Title == "" && meta.TMDBID == 0 {
-		return nil, ErrNotFound
-	}
 	return meta, nil
 }
 

@@ -3857,6 +3857,7 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
   const calls = [];
   const toasts = [];
   let failToggleAll = false;
+  let failAutoFillStatusRead = false;
   let serverToggleEnabled = false;
   const gapSeries30 = Array.from({ length: 30 }, (_, idx) => ({
     series_id: 's-' + (idx + 1),
@@ -3892,6 +3893,9 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
         return { ok: true, json: async () => ({ status: 'success', data: { enabled: serverToggleEnabled, jobs: [] } }) };
       }
       if (url === '/api/gaps/auto-fill/status') {
+        if (failAutoFillStatusRead) {
+          return { ok: false, status: 503, json: async () => ({ status: 'error', message: 'auto-fill status 读取失败' }) };
+        }
         return { ok: true, json: async () => ({ status: 'success', data: { config: { enabled: true, interval_minutes: 30, max_series_per_run: 10 } } }) };
       }
       if (url === '/api/gaps/config') {
@@ -3966,4 +3970,14 @@ test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pag
   assert.equal(toasts.some(t => t.type === 'success'), false, 'partial failure on saveGapPolicy must never emit success toast');
   assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('部分保存失败')));
   assert.equal(elements['sc-gaps-autofill-enabled'].checked, false, 'saveGapPolicy partial failure must resync switch from backend');
+
+  // 5. P2-8: When authoritative re-read (/api/gaps/auto-fill/status) fails, NEVER swallow error, fabricate false, or claim refreshed.
+  failAutoFillStatusRead = true;
+  elements['sc-gaps-autofill-enabled'].checked = true;
+  toasts.length = 0;
+  await sc.toggleGapAutoFillEnabled(true);
+  assert.equal(sc.state.gapsSwitchStateUnknown, true, 'failed authoritative re-read must mark switch state unknown');
+  assert.equal(elements['sc-gaps-autofill-enabled'].checked, true, 'failed authoritative re-read must not fabricate false state');
+  assert.equal(toasts.some(t => t.title.includes('已按后端状态刷新')), false, 'must not claim refreshed when re-read failed');
+  assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('当前状态未知')), 'must warn user that current switch state is unknown');
 });

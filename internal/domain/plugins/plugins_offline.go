@@ -123,7 +123,7 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 			relayRes, relayErr := s.runCloud115RelayOffline(ctx, relayCfg, offlineURL, targetCID, req, dryRun)
 			if relayErr != nil {
 				s.store.appendLog(ctx, "cloud115", "error", fmt.Sprintf("relay offline fallback failed cid=%s: %v", targetCID, relayErr))
-				if createdAnchorCID != "" {
+				if createdAnchorCID != "" && IsDefinitePreSubmitTransferError(relayErr) {
 					s.CleanupEmptyCloud115Folder(ctx, createdAnchorParent, createdAnchorCID)
 				}
 				return nil, relayErr
@@ -133,7 +133,7 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 		}
 	}
 	if err != nil {
-		if createdAnchorCID != "" {
+		if createdAnchorCID != "" && IsDefinitePreSubmitTransferError(err) {
 			s.CleanupEmptyCloud115Folder(ctx, createdAnchorParent, createdAnchorCID)
 		}
 		return nil, err
@@ -142,9 +142,6 @@ func (s *Service) TransferCloud115Offline(ctx context.Context, req Cloud115Offli
 		return map[string]any{"status": "success", "dry_run": true, "submitted": false, "target_cid": targetCID, "executed_at": nowStr}, nil
 	}
 	if res["ok"] != true {
-		if createdAnchorCID != "" {
-			s.CleanupEmptyCloud115Folder(ctx, createdAnchorParent, createdAnchorCID)
-		}
 		return nil, errors.New("115 未确认离线任务")
 	}
 	relayed, _ := res["relayed"].(bool)

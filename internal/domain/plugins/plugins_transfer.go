@@ -979,11 +979,12 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 		if isRateLimitErr(err) {
 			s.throttle.RecordRateLimit(0, err.Error())
 		}
-		cleanupCreatedFolders()
+		if IsDefinitePreSubmitTransferError(err) {
+			cleanupCreatedFolders()
+		}
 		return nil, err
 	}
 	if res == nil || !res.Success {
-		cleanupCreatedFolders()
 		return nil, errors.New("115 未确认转存")
 	}
 	s.throttle.RecordSuccess()

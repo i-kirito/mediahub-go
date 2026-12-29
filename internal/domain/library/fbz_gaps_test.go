@@ -3,9 +3,11 @@ package library
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -388,5 +390,84 @@ func TestGapAutoFillToggleFailsClosedOnWriteOrReadError(t *testing.T) {
 	var raw string
 	if err := svc.dbReader.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = 'gaps_auto_fill'`).Scan(&raw); err != nil || raw != "{corrupt" {
 		t.Fatalf("corrupt kv_state was unexpectedly modified: raw=%q err=%v", raw, err)
+	}
+}
+
+func TestResolveGapSeriesMetadataRespectsActiveModeAndFiltersIgnored(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. fbz_native mode: local ignored gap_records row (S01E01 status=1) MUST NOT shadow FBZ active S02E03 gap;
+	// whole-series ignore or gap_perfect_series MUST exclude the series (ErrNotFound).
+	fbzServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/admin/missing-episodes/summary":
+			fmt.Fprint(w, `{"totalMissing":2,"affectedSeriesCount":2,"libraries":[{"id":"L1","name":"TV"}]}`)
+		case "/api/admin/missing-episodes":
+			fmt.Fprint(w, `{"items":[
+				{"seriesId":"S-FBZ","seriesTitle":"Severance","seasonNumber":2,"episodeNumber":3,"status":"missing","tmdbId":95396},
+				{"seriesId":"S-FBZ-IGN","seriesTitle":"IgnoredFBZ","seasonNumber":1,"episodeNumber":1,"status":"missing","tmdbId":95397}
+			]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fbzServer.Close()
+
+	mgr := openTestDB(t)
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithFBZMissingClient(emby.NewClient(fbzServer.URL+"/emby", "fixture-key", 0)),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.saveGapSettings(ctx, map[string]any{"gap_data_source": "fbz_native"}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a local ignored episode row for S-FBZ (S01E01 status=1) AND a whole-series ignore for S-FBZ-IGN.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO gap_records (series_id, series_name, tmdb_id, season_number, episode_number, status, created_at)
+		VALUES
+			('S-FBZ', 'StaleLocalName', '111', 1, 1, 1, '2026-12-29T00:00:00Z'),
+			('S-FBZ-IGN', 'IgnoredFBZ', '95397', -1, -1, 1, '2026-12-29T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	meta, err := svc.ResolveGapSeriesMetadata(ctx, "S-FBZ", 0)
+	if err != nil {
+		t.Fatalf("fbz_native ResolveGapSeriesMetadata(S-FBZ) failed: %v", err)
+	}
+	if meta.Title != "Severance" || meta.TMDBID != 95396 || !slices.Equal(meta.MissingSeasons, []int{2}) {
+		t.Fatalf("expected FBZ active season [2] unshadowed by local ignored row, got %+v", meta)
+	}
+	if _, err := svc.ResolveGapSeriesMetadata(ctx, "S-FBZ-IGN", 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("fbz_native whole-series ignored must return ErrNotFound, got %v", err)
+	}
+
+	// 2. self_scan mode: ignored (status=1), completed (status=2), whole-series ignored, and gap_perfect_series
+	// MUST ALL return ErrNotFound; only active unfiltered status=0 seasons remain promotable.
+	if err := svc.saveGapSettings(ctx, map[string]any{"gap_data_source": "self_scan"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO gap_records (series_id, series_name, tmdb_id, season_number, episode_number, status, created_at)
+		VALUES
+			('S-DONE', 'CompletedShow', '301', 1, 1, 2, '2026-12-29T00:00:00Z'),
+			('S-PERF', 'PerfectShow', '302', 1, 2, 0, '2026-12-29T00:00:00Z'),
+			('S-ACTIVE', 'ActiveShow', '303', 1, 4, 1, '2026-12-29T00:00:00Z'),
+			('S-ACTIVE', 'ActiveShow', '303', 3, 2, 0, '2026-12-29T00:00:00Z');
+		INSERT INTO gap_perfect_series (series_id, series_name) VALUES ('S-PERF', 'PerfectShow');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for _, blockedID := range []string{"S-FBZ", "S-DONE", "S-PERF"} {
+		if _, err := svc.ResolveGapSeriesMetadata(ctx, blockedID, 0); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("self_scan blocked series %s must return ErrNotFound, got %v", blockedID, err)
+		}
+	}
+	activeMeta, err := svc.ResolveGapSeriesMetadata(ctx, "S-ACTIVE", 0)
+	if err != nil || !slices.Equal(activeMeta.MissingSeasons, []int{3}) {
+		t.Fatalf("self_scan S-ACTIVE should only include active season [3], got meta=%+v err=%v", activeMeta, err)
 	}
 }

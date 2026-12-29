@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -302,62 +303,118 @@ func isCJKRune(r rune) bool {
 	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 }
 
-func gapTitleMatchesCandidate(target, candidate string) bool {
-	targetTokens := normalizeGapTitleTokens(target)
-	candTokens := normalizeGapTitleTokens(candidate)
-	if len(targetTokens) == 0 || len(candTokens) == 0 {
-		return false
+var (
+	gapLeadingTagRe = regexp.MustCompile(`^(?:\s*(?:\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）))+\s*`)
+	gapReleaseCutRe = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(【（/])(?:s\d{1,2}(?:\s*[-~]\s*s?\d{1,2})?(?:e\d{1,4}(?:\s*[-~]\s*e?\d{1,4})?)?|season\s*\d{1,2}|ep?\d{1,4}|(?:19|20)\d{2}(?:$|[\s._\-\]\)】）])|2160p|1080[pi]|720p|480p|4k|uhd|hdr10\+?|hdr|dovi|dv|web-?dl|webrip|bluray|blu-ray|bdrip|remux|hdtv|hevc|x265|h\.?265|x264|h\.?264|av1|aac|ddp|dts|atmos|flac|10bit|8bit|complete|mkv|mp4|iso)|第[一二三四五六七八九十百0-9]+[季部集话話]|全\s*\d+\s*[集话話]|[\[\(【（]\s*(?:19|20)\d{2}\s*[\]\)】）]|[\[\(【（]\s*(?:中字|中文字幕|双语|国语|粤语|简繁|内封|外挂|高码|完结|连载|合集|全集|4k|2160p|1080p|720p)`)
+	gapCJKSeasonCutRe = regexp.MustCompile(`(?i)[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}](s\d{1,2}(?:e\d{1,4})?|ep?\d{1,4}|2160p|1080p|720p|4k)`)
+	gapTrailingBracketRe = regexp.MustCompile(`(?:\s*(?:\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）))+\s*$`)
+)
+
+func normalizeGapExactKey(raw string) string {
+	tokens := normalizeGapTitleTokens(raw)
+	if len(tokens) == 0 {
+		return ""
 	}
-	// Exact contiguous token-sequence match works for both ASCII and CJK titles.
-	if len(targetTokens) <= len(candTokens) {
-		for i := 0; i <= len(candTokens)-len(targetTokens); i++ {
-			matched := true
-			for j := range targetTokens {
-				if candTokens[i+j] != targetTokens[j] {
-					matched = false
+	return strings.Join(tokens, " ")
+}
+
+func extractGapBaseTitles(candidate string) []string {
+	s := strings.TrimSpace(candidate)
+	if s == "" {
+		return nil
+	}
+	// Strip leading fansub/group bracket tags such as "[SubGroup]" or "【字幕组】".
+	s = gapLeadingTagRe.ReplaceAllString(s, "")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	// Strip file extension if present.
+	for _, ext := range []string{".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".rmvb", ".mov"} {
+		if strings.HasSuffix(strings.ToLower(s), ext) {
+			s = strings.TrimSpace(s[:len(s)-len(ext)])
+		}
+	}
+	// Truncate at earliest release/season/year/quality suffix boundary.
+	cut := len(s)
+	if loc := gapReleaseCutRe.FindStringIndex(s); loc != nil && loc[0] > 0 && loc[0] < cut {
+		cut = loc[0]
+	}
+	if loc := gapCJKSeasonCutRe.FindStringSubmatchIndex(s); loc != nil && len(loc) >= 4 && loc[2] > 0 && loc[2] < cut {
+		cut = loc[2]
+	}
+	base := strings.TrimSpace(s[:cut])
+	base = strings.TrimRight(base, " ._-[([【（:/|-")
+	base = gapTrailingBracketRe.ReplaceAllString(base, "")
+	base = strings.TrimSpace(strings.TrimRight(base, " ._-[([【（:/|-"))
+	if base == "" {
+		return nil
+	}
+	out := []string{base}
+	// Explicit bilingual delimiters ("黑镜 / Black Mirror", "黑镜 | Black Mirror").
+	for _, sep := range []string{" / ", "/", " | ", "|"} {
+		if strings.Contains(base, sep) {
+			for _, part := range strings.Split(base, sep) {
+				if p := strings.TrimSpace(part); p != "" {
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	// Bilingual space-separated "中文名 English Title" (split only at CJK <-> ASCII script boundary).
+	runes := []rune(base)
+	splitIdx := -1
+	for i := 0; i < len(runes)-1; i++ {
+		if isCJKRune(runes[i]) && (unicode.IsSpace(runes[i+1]) || runes[i+1] == '.' || runes[i+1] == '_') {
+			j := i + 1
+			for j < len(runes) && (unicode.IsSpace(runes[j]) || runes[j] == '.' || runes[j] == '_') {
+				j++
+			}
+			if j < len(runes) && isASCIILetterOrDigit(runes[j]) {
+				restHasCJK := false
+				for _, r := range runes[j:] {
+					if isCJKRune(r) {
+						restHasCJK = true
+						break
+					}
+				}
+				if !restHasCJK {
+					splitIdx = i + 1
 					break
 				}
 			}
-			if matched {
-				return true
-			}
 		}
 	}
-	// For CJK titles that may be concatenated with season/quality tags (e.g. "黑镜S01E01" or "三体第一季"),
-	// match compact form only at safe CJK boundaries (never matching "黑暗荣耀" inside "新黑暗荣耀传").
-	compactTarget := strings.Join(targetTokens, "")
-	if !hasNonASCII(compactTarget) {
-		return false
-	}
-	targetRunes := []rune(compactTarget)
-	if len(targetRunes) < 2 {
-		return false
-	}
-	for _, tok := range candTokens {
-		if tok == compactTarget {
-			return true
+	if splitIdx > 0 {
+		left := strings.TrimSpace(string(runes[:splitIdx]))
+		right := strings.TrimSpace(strings.TrimLeft(string(runes[splitIdx:]), " ._"))
+		if left != "" {
+			out = append(out, left)
 		}
-		tokRunes := []rune(tok)
-		if len(tokRunes) <= len(targetRunes) {
+		if right != "" {
+			out = append(out, right)
+		}
+	}
+	return out
+}
+
+func gapTitleMatchesCandidate(target, candidate string) bool {
+	targetKey := normalizeGapExactKey(target)
+	if targetKey == "" {
+		return false
+	}
+	targetCompact := strings.ReplaceAll(targetKey, " ", "")
+	targetHasNonASCII := hasNonASCII(targetCompact)
+	for _, base := range extractGapBaseTitles(candidate) {
+		candKey := normalizeGapExactKey(base)
+		if candKey == "" {
 			continue
 		}
-		for start := 0; start <= len(tokRunes)-len(targetRunes); start++ {
-			match := true
-			for k := range targetRunes {
-				if tokRunes[start+k] != targetRunes[k] {
-					match = false
-					break
-				}
-			}
-			if !match {
-				continue
-			}
-			end := start + len(targetRunes)
-			leftOK := start == 0 || !isCJKRune(tokRunes[start-1])
-			rightOK := end == len(tokRunes) || isASCIILetterOrDigit(tokRunes[end]) || tokRunes[end] == '第' || tokRunes[end] == '全'
-			if leftOK && rightOK {
-				return true
-			}
+		if candKey == targetKey {
+			return true
+		}
+		if targetHasNonASCII && hasNonASCII(candKey) && strings.ReplaceAll(candKey, " ", "") == targetCompact {
+			return true
 		}
 	}
 	return false
@@ -622,13 +679,10 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 		}
 		result, err = p.send(ctx, req, src, share, offline, passcode, resolveTarget)
 		if err != nil {
-			cleanupCreatedAnchor()
-			reason := resources.Reason(err)
-			unsent := errors.Is(err, resources.ErrTransferNotStarted) || errors.Is(err, resources.ErrTransferRejected) ||
-				errors.Is(err, cloud115.ErrOfflineRequestNotSent) || errors.Is(err, cloud115.ErrOfflineNotSubmitted) ||
-				errors.Is(err, plugins.ErrPluginDisabled) || errors.Is(err, plugins.ErrDependencyNotConfigured) ||
-				errors.Is(err, plugins.ErrShareMissingTargetEpisodes) || errors.Is(err, plugins.ErrInvalidArgument) ||
-				reason == resources.PointsExceeded || reason == resources.InsufficientPoints
+			unsent := plugins.IsDefinitePreSubmitTransferError(err)
+			if unsent {
+				cleanupCreatedAnchor()
+			}
 			if unsent && !paid {
 				return false, true, fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, err)
 			}
@@ -639,7 +693,6 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 			return false, !paid, nil
 		}
 		if result["transferred"] != true && result["submitted"] != true {
-			cleanupCreatedAnchor()
 			return false, false, errors.New("115 未返回明确提交回执")
 		}
 		return true, false, nil
@@ -722,41 +775,46 @@ func subscriptionResourceKeys(c subscription.SearchCandidate, share, offline str
 	return "", nil
 }
 
-// decodeGapConfigCID parses a value stored in gap_config (which saveGapSettings
-// JSON-encodes as string/number/null) while remaining backward-compatible with
-// legacy unquoted raw strings. Empty string, null, and "0" normalize to "".
-func decodeGapConfigCID(raw string) string {
+var strictDigitsOnlyRe = regexp.MustCompile(`^[0-9]+$`)
+
+// parseStrictPositiveCID decodes a value stored in gap_config/request_auto_settings
+// (JSON string/number/null or legacy unquoted string) and requires the entire
+// trimmed string to match ^[0-9]+$ with a positive uint64 value.
+// Returns (cid, set, err): empty string, null, and "0" normalize to ("", false, nil).
+func parseStrictPositiveCID(raw string) (string, bool, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "null" {
-		return ""
+		return "", false, nil
 	}
 	if strings.HasPrefix(trimmed, "\"") {
 		var decoded string
-		if err := json.Unmarshal([]byte(trimmed), &decoded); err == nil {
-			trimmed = strings.TrimSpace(decoded)
+		if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+			return "", false, errors.New("配置的 115 转存目录 CID 无效")
 		}
-	} else {
-		var num json.Number
-		dec := json.NewDecoder(strings.NewReader(trimmed))
-		dec.UseNumber()
-		if err := dec.Decode(&num); err == nil {
-			trimmed = strings.TrimSpace(num.String())
-		}
+		trimmed = strings.TrimSpace(decoded)
 	}
 	if trimmed == "" || trimmed == "0" {
-		return ""
+		return "", false, nil
 	}
-	return trimmed
+	if !strictDigitsOnlyRe.MatchString(trimmed) {
+		return "", false, errors.New("配置的 115 转存目录 CID 无效")
+	}
+	val, err := strconv.ParseUint(trimmed, 10, 64)
+	if err != nil || val == 0 {
+		return "", false, errors.New("配置的 115 转存目录 CID 无效")
+	}
+	return trimmed, true, nil
 }
 
 func (p unifiedSubscriptionAdapter) validateTargetBase(ctx context.Context, sub subscription.ContentSubscription, offline bool) (string, string, bool, error) {
 	if path := strings.TrimSpace(sub.SaveDirOverride); path != "" {
 		normalized := strings.ReplaceAll(path, "\\", "/")
-		if _, err := strconv.ParseUint(path, 10, 64); err == nil {
-			if path == "0" {
+		if strictDigitsOnlyRe.MatchString(path) {
+			cid, set, err := parseStrictPositiveCID(path)
+			if err != nil || !set {
 				return "", "", false, errors.New("无效的 115 目录 CID: 0")
 			}
-			return path, path, false, nil
+			return cid, cid, false, nil
 		}
 		segments := 0
 		for _, seg := range strings.Split(normalized, "/") {
@@ -775,44 +833,73 @@ func (p unifiedSubscriptionAdapter) validateTargetBase(ctx context.Context, sub 
 		return "", path, false, nil
 	}
 	isTV := strings.EqualFold(strings.TrimSpace(sub.MediaType), "tv")
-	var rawGapCID, requestCID string
+	var rawGapCID, rawRequestCID string
 	if p.db != nil {
 		var gapErr error
 		if isTV {
 			gapErr = p.db.QueryRowContext(ctx, "SELECT value FROM gap_config WHERE key = 'cloud115_target_cid'").Scan(&rawGapCID)
 		}
-		requestErr := p.db.QueryRowContext(ctx, "SELECT COALESCE(json_extract(config, '$.target_cid'), '') FROM request_auto_settings WHERE id = 1").Scan(&requestCID)
+		requestErr := p.db.QueryRowContext(ctx, "SELECT COALESCE(json_extract(config, '$.target_cid'), '') FROM request_auto_settings WHERE id = 1").Scan(&rawRequestCID)
 		for _, err := range []error{gapErr, requestErr} {
 			if err != nil && !errors.Is(err, sql.ErrNoRows) && !strings.Contains(err.Error(), "no such table") {
 				return "", "", false, err
 			}
 		}
 	}
-	gapCID := decodeGapConfigCID(rawGapCID)
-	requestCID = decodeGapConfigCID(requestCID)
-	cid := firstNonEmptyStr(gapCID, requestCID)
-	fromGapCID := gapCID != ""
+	gapCID, hasGapCID, gapParseErr := parseStrictPositiveCID(rawGapCID)
+	requestCID, hasRequestCID, reqParseErr := parseStrictPositiveCID(rawRequestCID)
+
+	var cid string
+	var fromGapCID bool
 	if sub.SourceTag == "request" {
-		cid = firstNonEmptyStr(requestCID, gapCID)
-		fromGapCID = requestCID == "" && gapCID != ""
+		if reqParseErr != nil {
+			return "", "", false, reqParseErr
+		}
+		if hasRequestCID {
+			cid = requestCID
+		} else {
+			if gapParseErr != nil {
+				return "", "", false, gapParseErr
+			}
+			if hasGapCID {
+				cid = gapCID
+				fromGapCID = true
+			}
+		}
+	} else {
+		if gapParseErr != nil {
+			return "", "", false, gapParseErr
+		}
+		if hasGapCID {
+			cid = gapCID
+			fromGapCID = true
+		} else {
+			if reqParseErr != nil {
+				return "", "", false, reqParseErr
+			}
+			if hasRequestCID {
+				cid = requestCID
+			}
+		}
 	}
 	if cid != "" {
-		if _, err := strconv.ParseUint(cid, 10, 64); err != nil {
-			return "", "", false, errors.New("配置的 115 转存目录 CID 无效")
-		}
 		return cid, "115 CID " + cid, fromGapCID, nil
 	}
 	var path string
 	var err error
 	cid, path, err = p.plugins.Cloud115CallbackTarget(ctx, offline)
-	if err != nil || cid == "" || cid == "0" {
+	if err != nil || strings.TrimSpace(cid) == "" || strings.TrimSpace(cid) == "0" {
 		cid, path, err = p.plugins.Cloud115CallbackTarget(ctx, false)
 	}
-	if err != nil || cid == "" || cid == "0" {
+	if err != nil {
 		return "", "", false, errors.New("未配置有效的 115 转存目录")
 	}
-	path = firstNonEmptyStr(path, "115 CID "+cid)
-	return cid, path, false, nil
+	validCID, set, parseErr := parseStrictPositiveCID(cid)
+	if parseErr != nil || !set {
+		return "", "", false, errors.New("未配置有效的 115 转存目录")
+	}
+	path = firstNonEmptyStr(path, "115 CID "+validCID)
+	return validCID, path, false, nil
 }
 
 func (p unifiedSubscriptionAdapter) target(ctx context.Context, sub subscription.ContentSubscription, offline bool) (string, string, error) {

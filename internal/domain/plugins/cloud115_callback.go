@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
+	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/gateway/cloud115"
 )
 
@@ -25,9 +27,47 @@ type Cloud115FolderSearcher interface {
 
 // Cloud115FolderDeleter is an optional capability interface on Cloud115Client
 // used to safely roll back a newly created empty anchor/season folder when a
-// transfer fails before any file is received or enqueued.
+// transfer definitely failed before any file was received or enqueued.
 type Cloud115FolderDeleter interface {
 	DeleteFiles(ctx context.Context, parentCID string, fileIDs []string) error
+}
+
+// Cloud115FileLister is an optional capability interface on Cloud115Client that
+// lists all directory entries (both files and subdirectories) so empty-folder
+// cleanup never mistakes a file-only folder for an empty folder.
+type Cloud115FileLister interface {
+	ListFiles(ctx context.Context, cid string, limit int) ([]cloud115.FileEntry, error)
+}
+
+// IsDefinitePreSubmitTransferError reports whether err is a deterministic
+// pre-submission/pre-receive failure where 115 could not have accepted files.
+// Timeouts, context cancellations, and ambiguous/unknown receipts ALWAYS return false.
+func IsDefinitePreSubmitTransferError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return false
+	}
+	if errors.Is(err, resources.ErrTransferNotStarted) ||
+		errors.Is(err, resources.ErrTransferRejected) ||
+		errors.Is(err, cloud115.ErrOfflineRequestNotSent) ||
+		errors.Is(err, cloud115.ErrOfflineNotSubmitted) ||
+		errors.Is(err, cloud115.ErrNotConfigured) ||
+		errors.Is(err, cloud115.ErrDryRun) ||
+		errors.Is(err, cloud115.ErrInvalidArgument) ||
+		errors.Is(err, ErrPluginDisabled) ||
+		errors.Is(err, ErrDependencyNotConfigured) ||
+		errors.Is(err, ErrInvalidArgument) ||
+		errors.Is(err, ErrShareMissingTargetEpisodes) {
+		return true
+	}
+	reason := resources.Reason(err)
+	return reason == resources.PointsExceeded || reason == resources.InsufficientPoints
 }
 
 type cloud115CatEntry struct {
@@ -353,9 +393,10 @@ func (s *Service) ResolveCloud115TMDBFolderCIDWithCreated(ctx context.Context, p
 }
 
 // CleanupEmptyCloud115Folder safely removes a folder that was newly created
-// during the current operation when the subsequent transfer/offline step fails
-// before receiving or enqueuing any files. Pre-existing or non-empty folders
-// are never removed.
+// during the current operation ONLY when the caller confirmed a definite
+// pre-submit failure AND a full directory listing (checking BOTH files and
+// subdirectories) proves files == 0 && subdirs == 0 && err == nil.
+// Pre-existing, non-empty, or unverifiable folders are never removed.
 func (s *Service) CleanupEmptyCloud115Folder(ctx context.Context, parentCID, folderCID string) {
 	parentCID = strings.TrimSpace(parentCID)
 	folderCID = strings.TrimSpace(folderCID)
@@ -367,17 +408,19 @@ func (s *Service) CleanupEmptyCloud115Folder(ctx context.Context, parentCID, fol
 	if !ok {
 		return
 	}
+	// Require full file+subdir listing capability; never rely on ListFolders alone.
+	fileLister, ok := s.cloud115.(Cloud115FileLister)
+	if !ok {
+		return
+	}
 	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	// Check both files and subfolders when supported so we never delete a non-empty folder.
-	if fileLister, ok := s.cloud115.(interface {
-		ListFiles(ctx context.Context, cid string, limit int) ([]cloud115.FileEntry, error)
-	}); ok {
-		entries, err := fileLister.ListFiles(cleanCtx, folderCID, 1)
-		if err != nil || len(entries) > 0 {
-			return
-		}
-	} else if folders, err := s.cloud115.ListFolders(cleanCtx, folderCID); err != nil || len(folders) > 0 {
+	entries, err := fileLister.ListFiles(cleanCtx, folderCID, 1)
+	if err != nil || len(entries) > 0 {
+		return
+	}
+	folders, fErr := s.cloud115.ListFolders(cleanCtx, folderCID)
+	if fErr != nil || len(folders) > 0 {
 		return
 	}
 	_ = deleter.DeleteFiles(cleanCtx, parentCID, []string{folderCID})

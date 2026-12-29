@@ -5532,22 +5532,32 @@
             tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">正在懒加载库内缺集数据...</td></tr>';
         }
         try {
-            const [progRes, afRes, statusRes, cfgRes] = await Promise.all([
+            const [progSettled, afSettled, statusSettled, cfgSettled] = await Promise.allSettled([
                 rawFetch('/api/gaps/scan/progress'),
-                rawFetch('/api/gaps/auto-fill').catch(() => ({ data: {} })),
-                rawFetch('/api/gaps/auto-fill/status').catch(() => ({ data: {} })),
-                rawFetch('/api/gaps/config').catch(() => ({ data: {} })),
+                rawFetch('/api/gaps/auto-fill'),
+                rawFetch('/api/gaps/auto-fill/status'),
+                rawFetch('/api/gaps/config'),
             ]);
+            if (progSettled.status !== 'fulfilled') {
+                throw progSettled.reason || new Error('加载缺集进度失败');
+            }
+            const progRes = progSettled.value;
+            const afOK = afSettled.status === 'fulfilled';
+            const statusOK = statusSettled.status === 'fulfilled';
+            const cfgOK = cfgSettled.status === 'fulfilled';
+            const switchSynced = afOK && statusOK;
+
             const progData = (progRes && progRes.data) || {};
-            const afData = (afRes && afRes.data) || {};
-            const statusData = (statusRes && statusRes.data) || {};
-            const gapCfg = (cfgRes && cfgRes.data) || {};
+            const afData = afOK && afSettled.value && afSettled.value.data ? afSettled.value.data : {};
+            const statusData = statusOK && statusSettled.value && statusSettled.value.data ? statusSettled.value.data : {};
+            const gapCfg = cfgOK && cfgSettled.value && cfgSettled.value.data ? cfgSettled.value.data : {};
             const autoCfg = statusData.config || {};
 
             state.gapsLoaded = true;
-            state.gapsConfig = gapCfg;
-            state.gapsAutoConfig = autoCfg;
-            state.gapsAllItems = buildGapSeasonRows(progData.results || [], afData.jobs || []);
+            if (cfgOK) state.gapsConfig = gapCfg;
+            if (statusOK) state.gapsAutoConfig = autoCfg;
+            state.gapsSwitchStateUnknown = !switchSynced;
+            state.gapsAllItems = buildGapSeasonRows(progData.results || [], afOK ? (afData.jobs || []) : []);
 
             const uniqueSeries = new Set(state.gapsAllItems.map(it => it.series_id)).size;
             const totalEpisodes = state.gapsAllItems.reduce((sum, it) => sum + (Array.isArray(it.episodes) ? it.episodes.length : 0), 0);
@@ -5571,23 +5581,39 @@
             }
 
             const afSwitch = byId('sc-gaps-autofill-enabled');
-            if (afSwitch) afSwitch.checked = Boolean(autoCfg.enabled && afData.enabled !== false);
-            const autoScanEl = byId('sc-gaps-cfg-auto-scan');
-            if (autoScanEl) autoScanEl.checked = Boolean(gapCfg.auto_scan_enabled);
-            const scanHrsEl = byId('sc-gaps-cfg-scan-hours');
-            if (scanHrsEl && gapCfg.cache_interval_hours != null) scanHrsEl.value = String(gapCfg.cache_interval_hours);
-            const intervalEl = byId('sc-gaps-cfg-interval');
-            if (intervalEl && autoCfg.interval_minutes != null) intervalEl.value = String(autoCfg.interval_minutes);
-            const maxSeriesEl = byId('sc-gaps-cfg-max-series');
-            if (maxSeriesEl && autoCfg.max_series_per_run != null) maxSeriesEl.value = String(autoCfg.max_series_per_run);
-            const targetCidEl = byId('sc-gaps-cfg-target-cid');
-            if (targetCidEl) targetCidEl.value = String(gapCfg.cloud115_target_cid || '');
+            if (afSwitch && switchSynced) {
+                afSwitch.checked = Boolean(autoCfg.enabled && afData.enabled !== false);
+                afSwitch.indeterminate = false;
+            }
+            if (cfgOK) {
+                const autoScanEl = byId('sc-gaps-cfg-auto-scan');
+                if (autoScanEl) autoScanEl.checked = Boolean(gapCfg.auto_scan_enabled);
+                const scanHrsEl = byId('sc-gaps-cfg-scan-hours');
+                if (scanHrsEl && gapCfg.cache_interval_hours != null) scanHrsEl.value = String(gapCfg.cache_interval_hours);
+                const targetCidEl = byId('sc-gaps-cfg-target-cid');
+                if (targetCidEl) targetCidEl.value = String(gapCfg.cloud115_target_cid || '');
+            }
+            if (statusOK) {
+                const intervalEl = byId('sc-gaps-cfg-interval');
+                if (intervalEl && autoCfg.interval_minutes != null) intervalEl.value = String(autoCfg.interval_minutes);
+                const maxSeriesEl = byId('sc-gaps-cfg-max-series');
+                if (maxSeriesEl && autoCfg.max_series_per_run != null) maxSeriesEl.value = String(autoCfg.max_series_per_run);
+            }
 
             renderGapsTable();
-            if (opts && opts.toast) notify('success', '缺集列表已刷新', '共 ' + uniqueSeries + ' 部剧集存在缺集');
+            if (opts && opts.toast) {
+                if (!switchSynced) {
+                    notify('warning', '自动补集开关状态刷新失败（当前状态未知）', '共 ' + uniqueSeries + ' 部剧集存在缺集，请稍后重试刷新');
+                } else {
+                    notify('success', '缺集列表已刷新', '共 ' + uniqueSeries + ' 部剧集存在缺集');
+                }
+            }
+            return { ok: true, switchSynced, cfgOK };
         } catch (err) {
+            state.gapsSwitchStateUnknown = true;
             if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">' + escapeHTML(err.message || '加载缺集失败') + '</td></tr>';
             notify('error', '加载库内缺集失败', err.message);
+            return { ok: false, switchSynced: false, cfgOK: false };
         }
     }
 
@@ -5824,11 +5850,15 @@
         const errMsgs = [];
         if (!cfgOK) errMsgs.push((cfgRes.reason && cfgRes.reason.message) || '补集配置写入失败');
         if (!toggleOK) errMsgs.push((toggleRes.reason && toggleRes.reason.message) || '全量补集开关同步失败');
-        await loadGapsTab({ force: true });
-        if (cfgOK || toggleOK) {
-            notify('warning', '自动补集状态部分同步失败，已按后端状态刷新', errMsgs.join('；'));
+        const reloadRes = await loadGapsTab({ force: true });
+        if (reloadRes && reloadRes.switchSynced) {
+            if (cfgOK || toggleOK) {
+                notify('warning', '自动补集状态部分同步失败，已按后端状态刷新', errMsgs.join('；'));
+            } else {
+                notify('error', '切换自动补集失败', errMsgs.join('；'));
+            }
         } else {
-            notify('error', '切换自动补集失败', errMsgs.join('；'));
+            notify('warning', '自动补集开关刷新失败，当前状态未知', errMsgs.join('；'));
         }
     }
 
@@ -5867,11 +5897,15 @@
         if (afRes.status === 'rejected') errMsgs.push((afRes.reason && afRes.reason.message) || '补集策略写入失败');
         if (toggleRes.status === 'rejected') errMsgs.push((toggleRes.reason && toggleRes.reason.message) || '补集总开关同步失败');
         if (gapCfgRes.status === 'rejected') errMsgs.push((gapCfgRes.reason && gapCfgRes.reason.message) || '扫描与目录配置写入失败');
-        await loadGapsTab({ force: true });
-        if (okCount > 0) {
-            notify('warning', '补集策略部分保存失败，已按后端状态刷新', errMsgs.join('；'));
+        const reloadRes = await loadGapsTab({ force: true });
+        if (reloadRes && reloadRes.switchSynced) {
+            if (okCount > 0) {
+                notify('warning', '补集策略部分保存失败，已按后端状态刷新', errMsgs.join('；'));
+            } else {
+                notify('error', '保存补集策略失败', errMsgs.join('；'));
+            }
         } else {
-            notify('error', '保存补集策略失败', errMsgs.join('；'));
+            notify('warning', '补集策略保存失败且状态刷新失败，当前状态未知', errMsgs.join('；'));
         }
     }
 

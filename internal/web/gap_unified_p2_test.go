@@ -1031,21 +1031,49 @@ func TestGapConfigCIDJSONDecodeAndPreUnlockValidation(t *testing.T) {
 		t.Fatalf("legacy raw CID must decode to 12345, got cid=%q fromGap=%v err=%v", cid, fromGap, err)
 	}
 
-	// 4. Invalid non-numeric CID `"not-a-cid"` MUST fail BEFORE paid unlock (0 unlocks executed).
-	setGapCID(`"not-a-cid"`)
+	// 4. Invalid CIDs ("123abc", JSON "\"123abc\"", negative, and invalid fallback default CID)
+	// MUST all fail BEFORE paid unlock (0 unlocks executed).
 	libSvc.StartGapAutoFillWorker(ctx)
 	defer libSvc.StopGapAutoFillWorker()
 	// Allow paid hdhive unlock in unified source settings so the ONLY blocker is target CID validation.
 	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE subscription_legacy_sources SET max_credit = 50 WHERE source_key = 'hdhive'`); err != nil {
 		t.Fatalf("update hdhive max_credit: %v", err)
 	}
+	for _, badRaw := range []string{`"not-a-cid"`, `123abc`, `"123abc"`, `"-42"`} {
+		setGapCID(badRaw)
+		_, err = adapter.transfer(ctx, subscription.TransferRequest{
+			GapSeriesID:  "s-bad-cid",
+			Automatic:    true,
+			Subscription: sub,
+			Candidate: subscription.SearchCandidate{
+				Provider:     resources.HDHive,
+				Slug:         "hd-paid-bad-" + badRaw,
+				Title:        "测试剧 S01E01",
+				Episodes:     []int{1},
+				Locked:       true,
+				UnlockPoints: 5,
+			},
+		})
+		if err == nil {
+			t.Fatalf("expected invalid CID %s to reject transfer", badRaw)
+		}
+		if unlockCount.Load() != 0 {
+			t.Fatalf("paid unlock MUST NOT be called for invalid CID %s, got unlockCount=%d", badRaw, unlockCount.Load())
+		}
+	}
+
+	// 5. Custom CID empty `""` with INVALID fallback default cloud115.target_cid MUST also fail before paid unlock.
+	setGapCID(`""`)
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "123abc"}, "test"); err != nil {
+		t.Fatalf("save bad default cloud115 target_cid: %v", err)
+	}
 	_, err = adapter.transfer(ctx, subscription.TransferRequest{
-		GapSeriesID:  "s-bad-cid",
+		GapSeriesID:  "s-bad-fallback-cid",
 		Automatic:    true,
 		Subscription: sub,
 		Candidate: subscription.SearchCandidate{
 			Provider:     resources.HDHive,
-			Slug:         "hd-paid-bad-cid",
+			Slug:         "hd-paid-bad-fallback",
 			Title:        "测试剧 S01E01",
 			Episodes:     []int{1},
 			Locked:       true,
@@ -1053,10 +1081,19 @@ func TestGapConfigCIDJSONDecodeAndPreUnlockValidation(t *testing.T) {
 		},
 	})
 	if err == nil {
-		t.Fatalf("expected invalid CID to reject transfer")
+		t.Fatalf("expected invalid fallback default CID to reject transfer")
 	}
 	if unlockCount.Load() != 0 {
-		t.Fatalf("paid unlock MUST NOT be called when target CID is invalid, got unlockCount=%d", unlockCount.Load())
+		t.Fatalf("paid unlock MUST NOT be called when fallback default CID is invalid, got unlockCount=%d", unlockCount.Load())
+	}
+
+	// 6. Restoring valid fallback default CID ("100") with empty custom CID passes validateTargetBase cleanly.
+	if _, err := pluginsSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false, "target_cid": "100"}, "test"); err != nil {
+		t.Fatalf("restore valid default cloud115 target_cid: %v", err)
+	}
+	cid, _, fromGap, err = adapter.validateTargetBase(ctx, sub, false)
+	if err != nil || cid != "100" || fromGap {
+		t.Fatalf("valid fallback CID 100 should pass validation, got cid=%q fromGap=%v err=%v", cid, fromGap, err)
 	}
 }
 
@@ -1119,8 +1156,13 @@ func TestResourceHubGapCoverageRequiresPositiveTitleOrTMDBMatch(t *testing.T) {
 		t.Fatalf("candidate with matching TMDB ID must pass, got eps=%v ok=%v", eps, ok)
 	}
 
-	// 4. Candidate matching normalized CJK title, English OriginalTitle, or Alias passes.
-	for _, title := range []string{"黑镜 S01E02 2160p", "Black.Mirror.S01E02.1080p.WEB-DL", "黑镜子.S01E02"} {
+	// 4. Candidate matching normalized CJK title, English OriginalTitle, Alias, or bilingual split passes.
+	for _, title := range []string{
+		"黑镜 S01E02 2160p",
+		"Black.Mirror.S01E02.1080p.WEB-DL",
+		"黑镜子.S01E02",
+		"[GM-Team] 黑镜 / Black Mirror S01E02 [2025][1080p]",
+	} {
 		if eps, ok := adapter.gapCoverage(q, "sidhub", map[string]any{
 			"slug":  "sidhub:good-title",
 			"title": title,
@@ -1128,5 +1170,32 @@ func TestResourceHubGapCoverageRequiresPositiveTitleOrTMDBMatch(t *testing.T) {
 		}); !ok || len(eps) != 1 || eps[0] != 2 {
 			t.Fatalf("expected title %q to match target, got eps=%v ok=%v", title, eps, ok)
 		}
+	}
+
+	// 5. P1-2 strict full-name match: target "Dark" MUST reject prefix collision "Dark Matter S01E01 2024 2160p WEB-DL"
+	// (even with matching/unset year) and accept "Dark S01E01 2017 1080p BluRay".
+	qDark := resources.Query{
+		Title:    "Dark",
+		TMDBID:   70523,
+		Season:   1,
+		Episodes: []int{1},
+	}
+	for _, badTitle := range []string{
+		"Dark Matter S01E01 2024 2160p WEB-DL",
+		"Dark Matter S01E01 2017 1080p BluRay",
+		"Darkness S01E01 2017 1080p",
+	} {
+		if eps, ok := adapter.gapCoverage(qDark, "sidhub", map[string]any{
+			"slug":  "sidhub:dark-wrong",
+			"title": badTitle,
+		}); ok || len(eps) != 0 {
+			t.Fatalf("target Dark must reject %q, got eps=%v ok=%v", badTitle, eps, ok)
+		}
+	}
+	if eps, ok := adapter.gapCoverage(qDark, "sidhub", map[string]any{
+		"slug":  "sidhub:dark-right",
+		"title": "Dark S01E01 2017 1080p BluRay",
+	}); !ok || len(eps) != 1 || eps[0] != 1 {
+		t.Fatalf("target Dark must accept exact base title release, got eps=%v ok=%v", eps, ok)
 	}
 }
