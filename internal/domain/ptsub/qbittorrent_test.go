@@ -443,6 +443,201 @@ func TestQBPusher_Conflict409Verification(t *testing.T) {
 			t.Fatalf("expected 0 torrents/info calls for unparseable hash, got %d", infoHits.Load())
 		}
 	})
+
+	t.Run("409 pure v2 magnet queries 40-char torrent ID and enforces full infohash_v2 match", func(t *testing.T) {
+		v2Hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		v2TorrentID := v2Hash[:40]
+		v2Magnet := "magnet:?xt=urn:btmh:1220" + strings.ToUpper(v2Hash) + "&dn=PureV2"
+
+		subCases := []struct {
+			name        string
+			respInfoV2  string
+			wantAlready bool
+		}{
+			{
+				name:        "exact infohash_v2 match",
+				respInfoV2:  v2Hash,
+				wantAlready: true,
+			},
+			{
+				name:        "same 40-char prefix but mismatched infohash_v2 fails closed",
+				respInfoV2:  v2TorrentID + "ffffffffffffffffffffffff",
+				wantAlready: false,
+			},
+			{
+				name:        "same 40-char prefix but empty infohash_v2 fails closed",
+				respInfoV2:  "",
+				wantAlready: false,
+			},
+		}
+
+		for _, sc := range subCases {
+			t.Run(sc.name, func(t *testing.T) {
+				var gotHashes atomic.Value
+				var infoCalls atomic.Int32
+
+				qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/api/v2/auth/login":
+						w.WriteHeader(http.StatusNoContent)
+					case "/api/v2/torrents/add":
+						w.WriteHeader(http.StatusConflict)
+						_, _ = w.Write([]byte("Conflict"))
+					case "/api/v2/torrents/info":
+						infoCalls.Add(1)
+						q := r.URL.Query().Get("hashes")
+						gotHashes.Store(q)
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusOK)
+						if q == v2TorrentID {
+							_ = json.NewEncoder(w).Encode([]map[string]string{{
+								"hash":        v2TorrentID,
+								"infohash_v1": "",
+								"infohash_v2": sc.respInfoV2,
+							}})
+							return
+						}
+						_, _ = w.Write([]byte(`[]`))
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer qbServer.Close()
+
+				pusher := NewQBPusher(qbServer.Client())
+				client := DownloadClientInfo{
+					ID: 1, Name: "QB530", ClientType: "qbittorrent", BaseURL: qbServer.URL,
+					Username: "admin", Password: "pw", Enabled: true,
+				}
+
+				err := pusher.AddMagnet(ctx, client, v2Magnet, "/downloads", "115")
+				if infoCalls.Load() != 1 {
+					t.Fatalf("expected 1 torrents/info call, got %d", infoCalls.Load())
+				}
+				if got := gotHashes.Load().(string); got != v2TorrentID {
+					t.Fatalf("torrents/info hashes = %q (len=%d), want strictly 40-char %q", got, len(got), v2TorrentID)
+				}
+				if sc.wantAlready {
+					if !errors.Is(err, ErrTorrentAlreadyInClient) {
+						t.Fatalf("want ErrTorrentAlreadyInClient, got %v", err)
+					}
+					if !strings.Contains(err.Error(), v2Hash) {
+						t.Fatalf("expected matched full v2 hash in error, got %v", err)
+					}
+				} else {
+					if err == nil || errors.Is(err, ErrTorrentAlreadyInClient) || !strings.Contains(err.Error(), "409") {
+						t.Fatalf("expected fail-closed 409 error, got %v", err)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("409 hybrid magnet includes v2 truncated ID in query and returns ErrTorrentAlreadyInClient", func(t *testing.T) {
+		v1Hash := "1111111111222222222233333333334444444444"
+		v2Hash := "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee111111112222222233333333"
+		v2TorrentID := v2Hash[:40]
+		hybridMagnet := "magnet:?xt=urn:btih:" + v1Hash + "&xt=urn:btmh:1220" + v2Hash + "&dn=Hybrid"
+
+		var gotHashes atomic.Value
+		var infoCalls atomic.Int32
+
+		qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2/auth/login":
+				w.WriteHeader(http.StatusNoContent)
+			case "/api/v2/torrents/add":
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte("Conflict"))
+			case "/api/v2/torrents/info":
+				infoCalls.Add(1)
+				q := r.URL.Query().Get("hashes")
+				gotHashes.Store(q)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				matchedV2ID := false
+				for _, part := range strings.Split(q, "|") {
+					if part == v2TorrentID {
+						matchedV2ID = true
+						break
+					}
+				}
+				if matchedV2ID {
+					_ = json.NewEncoder(w).Encode([]map[string]string{{
+						"hash":        v2TorrentID,
+						"infohash_v1": v1Hash,
+						"infohash_v2": v2Hash,
+					}})
+					return
+				}
+				_, _ = w.Write([]byte(`[]`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer qbServer.Close()
+
+		pusher := NewQBPusher(qbServer.Client())
+		client := DownloadClientInfo{
+			ID: 1, Name: "QB530", ClientType: "qbittorrent", BaseURL: qbServer.URL,
+			Username: "admin", Password: "pw", Enabled: true,
+		}
+
+		err := pusher.AddMagnet(ctx, client, hybridMagnet, "/downloads", "115")
+		if !errors.Is(err, ErrTorrentAlreadyInClient) {
+			t.Fatalf("AddMagnet(hybrid): want ErrTorrentAlreadyInClient, got %v", err)
+		}
+		if infoCalls.Load() != 1 {
+			t.Fatalf("expected 1 torrents/info call, got %d", infoCalls.Load())
+		}
+		got := gotHashes.Load().(string)
+		if !strings.Contains(got, v2TorrentID) || got != v1Hash+"|"+v2TorrentID {
+			t.Fatalf("torrents/info hashes = %q, want %q containing v2[:40]", got, v1Hash+"|"+v2TorrentID)
+		}
+	})
+
+	t.Run("409 invalid 64-char urn:btih magnet skips torrents/info and fails closed", func(t *testing.T) {
+		invalidBtih64 := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		badMagnet := "magnet:?xt=urn:btih:" + invalidBtih64 + "&dn=InvalidBtih64"
+
+		var infoHits atomic.Int32
+		qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2/auth/login":
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("Ok."))
+			case "/api/v2/torrents/add":
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte("Conflict"))
+			case "/api/v2/torrents/info":
+				infoHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode([]map[string]string{{
+					"hash":        invalidBtih64[:40],
+					"infohash_v1": "",
+					"infohash_v2": invalidBtih64,
+				}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer qbServer.Close()
+
+		pusher := NewQBPusher(qbServer.Client())
+		client := DownloadClientInfo{
+			ID: 1, Name: "QB530", ClientType: "qbittorrent", BaseURL: qbServer.URL,
+			Username: "admin", Password: "pw", Enabled: true,
+		}
+
+		err := pusher.AddMagnet(ctx, client, badMagnet, "/downloads", "115")
+		if err == nil || errors.Is(err, ErrTorrentAlreadyInClient) || !strings.Contains(err.Error(), "409") {
+			t.Fatalf("expected fail-closed 409 error for 64-char urn:btih, got %v", err)
+		}
+		if infoHits.Load() != 0 {
+			t.Fatalf("expected 0 torrents/info calls for invalid 64-char urn:btih, got %d", infoHits.Load())
+		}
+	})
 }
 
 func TestService_PushTorrent_QB409DuplicateAndFailClosed(t *testing.T) {

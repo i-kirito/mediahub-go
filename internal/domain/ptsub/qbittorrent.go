@@ -126,8 +126,10 @@ func (p *QBPusher) AddMagnet(ctx context.Context, client DownloadClientInfo, mag
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusConflict {
-		if infoHash := extractMagnetInfoHash(magnetURL); infoHash != "" && p.hasTorrentInClient(ctx, hc, baseURL, infoHash) {
-			return fmt.Errorf("%w (info_hash=%s)", ErrTorrentAlreadyInClient, infoHash)
+		if hashes := extractMagnetInfoHashes(magnetURL); len(hashes) > 0 {
+			if matchedHash, ok := p.hasTorrentInClient(ctx, hc, baseURL, hashes...); ok {
+				return fmt.Errorf("%w (info_hash=%s)", ErrTorrentAlreadyInClient, matchedHash)
+			}
 		}
 	}
 	if err := validateQBAddResponse("推送磁链任务", resp, body); err != nil {
@@ -184,8 +186,10 @@ func (p *QBPusher) AddTorrentFile(ctx context.Context, client DownloadClientInfo
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusConflict {
-		if infoHash := strings.ToLower(strings.TrimSpace(ExtractTorrentInfoHash(torrentBytes))); isValidHexHash(infoHash) && p.hasTorrentInClient(ctx, hc, baseURL, infoHash) {
-			return fmt.Errorf("%w (info_hash=%s)", ErrTorrentAlreadyInClient, infoHash)
+		if infoHash := strings.ToLower(strings.TrimSpace(ExtractTorrentInfoHash(torrentBytes))); isValidHexHash(infoHash) {
+			if matchedHash, ok := p.hasTorrentInClient(ctx, hc, baseURL, infoHash); ok {
+				return fmt.Errorf("%w (info_hash=%s)", ErrTorrentAlreadyInClient, matchedHash)
+			}
 		}
 	}
 	if err := validateQBAddResponse("上传种子文件", resp, body); err != nil {
@@ -267,46 +271,79 @@ type qbTorrentInfoItem struct {
 	InfoHashV2 string `json:"infohash_v2"`
 }
 
-func (p *QBPusher) hasTorrentInClient(ctx context.Context, hc *http.Client, baseURL, infoHash string) bool {
-	lowerHash := strings.ToLower(strings.TrimSpace(infoHash))
-	if !isValidHexHash(lowerHash) {
-		return false
+func (p *QBPusher) hasTorrentInClient(ctx context.Context, hc *http.Client, baseURL string, infoHashes ...string) (string, bool) {
+	candidates := make([]string, 0, len(infoHashes))
+	seenCand := make(map[string]struct{}, len(infoHashes))
+	queryIDs := make([]string, 0, len(infoHashes))
+	seenQueryID := make(map[string]struct{}, len(infoHashes))
+
+	for _, raw := range infoHashes {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if !isValidHexHash(h) {
+			continue
+		}
+		if _, exists := seenCand[h]; !exists {
+			seenCand[h] = struct{}{}
+			candidates = append(candidates, h)
+		}
+		qid := h
+		if len(qid) == 64 {
+			qid = qid[:40]
+		}
+		if _, exists := seenQueryID[qid]; !exists {
+			seenQueryID[qid] = struct{}{}
+			queryIDs = append(queryIDs, qid)
+		}
 	}
-	reqURL := baseURL + "/api/v2/torrents/info?hashes=" + url.QueryEscape(lowerHash)
+	if len(candidates) == 0 || len(queryIDs) == 0 {
+		return "", false
+	}
+
+	reqURL := baseURL + "/api/v2/torrents/info?hashes=" + url.QueryEscape(strings.Join(queryIDs, "|"))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return false
+		return "", false
 	}
 	req.Header.Set("Referer", baseURL)
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return false
+		return "", false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return "", false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, qbTorrentsInfoMaxBytes))
 	if err != nil {
-		return false
+		return "", false
 	}
 	trimmed := strings.TrimSpace(string(body))
 	if trimmed == "" || !strings.HasPrefix(trimmed, "[") {
-		return false
+		return "", false
 	}
 	var items []qbTorrentInfoItem
 	if err := json.Unmarshal([]byte(trimmed), &items); err != nil || len(items) == 0 {
-		return false
+		return "", false
 	}
 	for _, it := range items {
-		if strings.EqualFold(strings.TrimSpace(it.Hash), lowerHash) ||
-			strings.EqualFold(strings.TrimSpace(it.InfoHashV1), lowerHash) ||
-			strings.EqualFold(strings.TrimSpace(it.InfoHashV2), lowerHash) {
-			return true
+		itemHash := strings.TrimSpace(it.Hash)
+		itemV1 := strings.TrimSpace(it.InfoHashV1)
+		itemV2 := strings.TrimSpace(it.InfoHashV2)
+		for _, cand := range candidates {
+			switch len(cand) {
+			case 64:
+				if strings.EqualFold(itemV2, cand) {
+					return cand, true
+				}
+			case 40:
+				if strings.EqualFold(itemHash, cand) || strings.EqualFold(itemV1, cand) {
+					return cand, true
+				}
+			}
 		}
 	}
-	return false
+	return "", false
 }
 
 func isValidHexHash(h string) bool {
@@ -322,16 +359,16 @@ func isValidHexHash(h string) bool {
 	return true
 }
 
-func extractMagnetInfoHash(magnetURL string) string {
+func extractMagnetInfoHashes(magnetURL string) []string {
 	trimmed := strings.TrimSpace(magnetURL)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
-		return ""
+		return nil
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || !strings.EqualFold(u.Scheme, "magnet") {
-		return ""
+		return nil
 	}
-	var v2Hash string
+	var v1Hash, v2Hash string
 	for k, vals := range u.Query() {
 		if !strings.EqualFold(k, "xt") {
 			continue
@@ -341,25 +378,45 @@ func extractMagnetInfoHash(magnetURL string) string {
 			lowerXT := strings.ToLower(rawXT)
 			switch {
 			case strings.HasPrefix(lowerXT, "urn:btih:"):
-				val := strings.TrimSpace(rawXT[len("urn:btih:"):])
-				if isValidHexHash(val) {
-					return strings.ToLower(val)
+				if v1Hash != "" {
+					continue
 				}
-				if len(val) == 32 {
-					decoded := CanonicalizeInfoHash(val)
-					if isValidHexHash(decoded) {
-						return strings.ToLower(decoded)
+				val := strings.TrimSpace(rawXT[len("urn:btih:"):])
+				if len(val) == 40 && isValidHexHash(val) {
+					v1Hash = strings.ToLower(val)
+				} else if len(val) == 32 {
+					decoded := strings.ToLower(CanonicalizeInfoHash(val))
+					if len(decoded) == 40 && isValidHexHash(decoded) {
+						v1Hash = decoded
 					}
 				}
 			case strings.HasPrefix(lowerXT, "urn:btmh:1220"):
+				if v2Hash != "" {
+					continue
+				}
 				val := strings.TrimSpace(rawXT[len("urn:btmh:1220"):])
-				if len(val) == 64 && isValidHexHash(val) && v2Hash == "" {
+				if len(val) == 64 && isValidHexHash(val) {
 					v2Hash = strings.ToLower(val)
 				}
 			}
 		}
 	}
-	return v2Hash
+	hashes := make([]string, 0, 2)
+	if v1Hash != "" {
+		hashes = append(hashes, v1Hash)
+	}
+	if v2Hash != "" && v2Hash != v1Hash {
+		hashes = append(hashes, v2Hash)
+	}
+	return hashes
+}
+
+func extractMagnetInfoHash(magnetURL string) string {
+	hashes := extractMagnetInfoHashes(magnetURL)
+	if len(hashes) == 0 {
+		return ""
+	}
+	return hashes[0]
 }
 
 func validateQBResponse(action string, resp *http.Response, body []byte, allowEmpty bool) error {
