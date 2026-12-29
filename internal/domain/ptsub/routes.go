@@ -23,6 +23,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 		pt.Put("/sites/{id}", s.handleUpdateSite)
 		pt.Delete("/sites/{id}", s.handleDeleteSite)
 		pt.Post("/sites/{id}/test", s.handleTestSite)
+		pt.Get("/sites/{id}/icon", s.handleGetSiteIcon)
 
 		pt.Post("/import-mp-sites", s.handleImportMPSites)
 		pt.Get("/mp-snapshot", s.handleGetMPSnapshot)
@@ -68,16 +69,44 @@ func (s *Service) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleListSites(w http.ResponseWriter, r *http.Request) {
-	items, err := s.ListSiteViews(r.Context())
+	items, summary, err := s.ListSiteViewsWithSummary(r.Context())
 	if err != nil {
 		writePTError(w, err)
 		return
 	}
 	writePTJSON(w, http.StatusOK, map[string]any{
-		"status": "success",
-		"data":   items,
-		"items":  items,
+		"status":  "success",
+		"data":    items,
+		"items":   items,
+		"summary": summary,
 	})
+}
+
+func (s *Service) handleGetSiteIcon(w http.ResponseWriter, r *http.Request) {
+	id, ok := parsePTID(w, r, "id")
+	if !ok {
+		return
+	}
+	icon, err := s.GetSiteIcon(r.Context(), id)
+	if err != nil {
+		writePTError(w, err)
+		return
+	}
+	if icon == nil || len(icon.Data) == 0 || !isAllowedSiteIconMIME(icon.MIME) {
+		writePTError(w, ErrNotFound)
+		return
+	}
+	etag := `"` + icon.SHA256 + `"`
+	w.Header().Set("Content-Type", icon.MIME)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("ETag", etag)
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(icon.Data)
 }
 
 func (s *Service) handleCreateSite(w http.ResponseWriter, r *http.Request) {

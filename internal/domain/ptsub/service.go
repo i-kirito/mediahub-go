@@ -231,16 +231,140 @@ func (s *Service) PatchConfig(ctx context.Context, req EngineConfigUpdateRequest
 
 // ---------------- PT Site CRUD & Test ----------------
 
-func (s *Service) ListSiteViews(ctx context.Context) ([]PTSiteView, error) {
+func snapshotToStatsView(sn PTSiteSnapshot) PTSiteStatsView {
+	return PTSiteStatsView{
+		HasData:          sn.HasData,
+		UploadBytes:      sn.UploadBytes,
+		DownloadBytes:    sn.DownloadBytes,
+		Ratio:            sn.Ratio,
+		RatioInfinite:    sn.RatioInfinite,
+		Bonus:            sn.Bonus,
+		Seeding:          sn.Seeding,
+		SeedingSizeBytes: sn.SeedingSizeBytes,
+		Leeching:         sn.Leeching,
+		MessageUnread:    sn.MessageUnread,
+		Username:         sn.Username,
+		UserLevel:        sn.UserLevel,
+		JoinAt:           sn.JoinAt,
+		UpdatedAtRemote:  sn.UpdatedAtRemote,
+		SyncedAt:         sn.SyncedAt,
+		Error:            sn.Error,
+	}
+}
+
+func (s *Service) enrichSiteViews(ctx context.Context, sites []PTSite) ([]PTSiteView, PTSiteListSummary) {
+	snapByMPID := make(map[int64]PTSiteSnapshot)
+	snapByDomain := make(map[string]PTSiteSnapshot)
+	if snaps, err := s.store.ListSiteSnapshots(ctx); err == nil {
+		for _, sn := range snaps {
+			if sn.MPSiteID > 0 {
+				snapByMPID[sn.MPSiteID] = sn
+			}
+			if d := NormalizeDomain(sn.Domain); d != "" {
+				if existing, ok := snapByDomain[d]; !ok || (!existing.HasData && sn.HasData) || sn.SyncedAt > existing.SyncedAt {
+					snapByDomain[d] = sn
+				}
+			}
+		}
+	}
+
+	iconByDomain := make(map[string]PTSiteIconMeta)
+	iconByMPID := make(map[int64]PTSiteIconMeta)
+	if metas, err := s.store.ListSiteIconMeta(ctx); err == nil {
+		for _, m := range metas {
+			if !isAllowedSiteIconMIME(m.MIME) {
+				continue
+			}
+			if d := NormalizeDomain(m.Domain); d != "" {
+				iconByDomain[d] = m
+			}
+			if m.MPSiteID > 0 {
+				iconByMPID[m.MPSiteID] = m
+			}
+		}
+	}
+
+	views := make([]PTSiteView, 0, len(sites))
+	summary := PTSiteListSummary{
+		TotalSites: len(sites),
+	}
+
+	for _, site := range sites {
+		v := site.ToView()
+		normDomain := NormalizeDomain(site.Domain)
+
+		// Match snapshot by mp_site_id > 0 first, fallback to normalized domain.
+		var matchedSnap PTSiteSnapshot
+		hasSnap := false
+		if site.MPSiteID != nil && *site.MPSiteID > 0 {
+			if sn, ok := snapByMPID[*site.MPSiteID]; ok {
+				matchedSnap = sn
+				hasSnap = true
+			}
+		}
+		if !hasSnap && normDomain != "" {
+			if sn, ok := snapByDomain[normDomain]; ok {
+				matchedSnap = sn
+				hasSnap = true
+			}
+		}
+		if hasSnap {
+			v.Stats = snapshotToStatsView(matchedSnap)
+		}
+
+		// Match cached raster icon by normalized domain first, fallback to mp_site_id > 0.
+		var matchedIcon PTSiteIconMeta
+		hasIcon := false
+		if normDomain != "" {
+			if meta, ok := iconByDomain[normDomain]; ok {
+				matchedIcon = meta
+				hasIcon = true
+			}
+		}
+		if !hasIcon && site.MPSiteID != nil && *site.MPSiteID > 0 {
+			if meta, ok := iconByMPID[*site.MPSiteID]; ok {
+				matchedIcon = meta
+				hasIcon = true
+			}
+		}
+		if hasIcon {
+			v.HasIcon = true
+			v.IconURL = fmt.Sprintf("/api/subscription-center/pt/sites/%d/icon?v=%s", site.ID, siteIconVersionSuffix(matchedIcon.SHA256))
+		}
+
+		if site.Enabled {
+			summary.EnabledSites++
+		} else {
+			summary.DisabledSites++
+		}
+		if site.ProxyEnabled {
+			summary.ProxySites++
+		}
+		summary.TotalUploadBytes += v.Stats.UploadBytes
+		summary.TotalDownloadBytes += v.Stats.DownloadBytes
+		summary.TotalSeeding += v.Stats.Seeding
+		summary.TotalSeedingSizeBytes += v.Stats.SeedingSizeBytes
+		if v.Stats.SyncedAt > summary.LastSyncedAt {
+			summary.LastSyncedAt = v.Stats.SyncedAt
+		}
+
+		views = append(views, v)
+	}
+	return views, summary
+}
+
+func (s *Service) ListSiteViewsWithSummary(ctx context.Context) ([]PTSiteView, PTSiteListSummary, error) {
 	sites, err := s.store.ListSites(ctx)
 	if err != nil {
-		return nil, err
+		return nil, PTSiteListSummary{}, err
 	}
-	views := make([]PTSiteView, 0, len(sites))
-	for _, site := range sites {
-		views = append(views, site.ToView())
-	}
-	return views, nil
+	views, summary := s.enrichSiteViews(ctx, sites)
+	return views, summary, nil
+}
+
+func (s *Service) ListSiteViews(ctx context.Context) ([]PTSiteView, error) {
+	views, _, err := s.ListSiteViewsWithSummary(ctx)
+	return views, err
 }
 
 func (s *Service) CreateSite(ctx context.Context, req PTSiteUpsertRequest) (*PTSiteView, error) {
@@ -252,7 +376,8 @@ func (s *Service) CreateSite(ctx context.Context, req PTSiteUpsertRequest) (*PTS
 	if err != nil {
 		return nil, err
 	}
-	view := created.ToView()
+	views, _ := s.enrichSiteViews(ctx, []PTSite{*created})
+	view := views[0]
 	return &view, nil
 }
 
@@ -269,7 +394,8 @@ func (s *Service) UpdateSite(ctx context.Context, id int64, req PTSiteUpsertRequ
 	if err != nil {
 		return nil, err
 	}
-	view := updated.ToView()
+	views, _ := s.enrichSiteViews(ctx, []PTSite{*updated})
+	view := views[0]
 	return &view, nil
 }
 

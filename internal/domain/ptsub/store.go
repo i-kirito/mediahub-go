@@ -101,6 +101,15 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 			synced_at TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_pt_site_snapshots_domain ON pt_site_snapshots (domain)`,
+		`CREATE TABLE IF NOT EXISTS pt_site_icons (
+			domain TEXT PRIMARY KEY,
+			mp_site_id INTEGER NOT NULL DEFAULT 0,
+			mime TEXT NOT NULL,
+			data BLOB NOT NULL,
+			sha256 TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_pt_site_icons_mp_site_id ON pt_site_icons (mp_site_id) WHERE mp_site_id > 0`,
 		`CREATE TABLE IF NOT EXISTS pt_rss_seen (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			site_id INTEGER NOT NULL,
@@ -491,11 +500,11 @@ func (st *Store) CreateSite(ctx context.Context, site PTSite) (*PTSite, error) {
 }
 
 func (st *Store) resolveEncColumn(plain, rawEnc string) (string, error) {
-	if trimmed := strings.TrimSpace(plain); trimmed != "" {
-		return st.cipher.encrypt(trimmed)
-	}
 	if strings.TrimSpace(rawEnc) != "" {
 		return rawEnc, nil
+	}
+	if trimmed := strings.TrimSpace(plain); trimmed != "" {
+		return st.cipher.encrypt(trimmed)
 	}
 	return "", nil
 }
@@ -890,6 +899,103 @@ func (st *Store) ListSiteSnapshots(ctx context.Context) ([]PTSiteSnapshot, error
 		sn.RatioInfinite = ratioInfInt != 0
 		sn.HasData = hasDataInt != 0
 		out = append(out, sn)
+	}
+	return out, rows.Err()
+}
+
+// ---------------- PT Site Icons ----------------
+
+func (st *Store) UpsertSiteIcon(ctx context.Context, icon PTSiteIcon) error {
+	if err := st.ensureSchemaIfNeeded(ctx); err != nil {
+		return err
+	}
+	domain := NormalizeDomain(icon.Domain)
+	if domain == "" || len(icon.Data) == 0 || strings.TrimSpace(icon.MIME) == "" || strings.TrimSpace(icon.SHA256) == "" {
+		return fmt.Errorf("%w: invalid site icon payload", ErrInvalidArgument)
+	}
+	updatedAt := strings.TrimSpace(icon.UpdatedAt)
+	if updatedAt == "" {
+		updatedAt = st.nowText()
+	}
+	_, err := st.writer.ExecContext(ctx, `
+		INSERT INTO pt_site_icons (domain, mp_site_id, mime, data, sha256, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(domain) DO UPDATE SET
+			mp_site_id = excluded.mp_site_id,
+			mime = excluded.mime,
+			data = excluded.data,
+			sha256 = excluded.sha256,
+			updated_at = excluded.updated_at
+	`, domain, icon.MPSiteID, strings.TrimSpace(icon.MIME), icon.Data, strings.TrimSpace(icon.SHA256), updatedAt)
+	return err
+}
+
+func (st *Store) GetSiteIconByDomain(ctx context.Context, domain string) (*PTSiteIcon, error) {
+	if err := st.ensureSchemaIfNeeded(ctx); err != nil {
+		return nil, err
+	}
+	norm := NormalizeDomain(domain)
+	if norm == "" {
+		return nil, ErrNotFound
+	}
+	var icon PTSiteIcon
+	err := st.reader.QueryRowContext(ctx, `
+		SELECT domain, mp_site_id, mime, data, sha256, updated_at
+		FROM pt_site_icons
+		WHERE domain = ?
+	`, norm).Scan(&icon.Domain, &icon.MPSiteID, &icon.MIME, &icon.Data, &icon.SHA256, &icon.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &icon, nil
+}
+
+func (st *Store) GetSiteIconByMPSiteID(ctx context.Context, mpSiteID int64) (*PTSiteIcon, error) {
+	if err := st.ensureSchemaIfNeeded(ctx); err != nil {
+		return nil, err
+	}
+	if mpSiteID <= 0 {
+		return nil, ErrNotFound
+	}
+	var icon PTSiteIcon
+	err := st.reader.QueryRowContext(ctx, `
+		SELECT domain, mp_site_id, mime, data, sha256, updated_at
+		FROM pt_site_icons
+		WHERE mp_site_id = ?
+		ORDER BY updated_at DESC
+		LIMIT 1
+	`, mpSiteID).Scan(&icon.Domain, &icon.MPSiteID, &icon.MIME, &icon.Data, &icon.SHA256, &icon.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &icon, nil
+}
+
+func (st *Store) ListSiteIconMeta(ctx context.Context) ([]PTSiteIconMeta, error) {
+	if err := st.ensureSchemaIfNeeded(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := st.reader.QueryContext(ctx, `
+		SELECT domain, mp_site_id, mime, sha256, updated_at
+		FROM pt_site_icons
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]PTSiteIconMeta, 0)
+	for rows.Next() {
+		var m PTSiteIconMeta
+		if err := rows.Scan(&m.Domain, &m.MPSiteID, &m.MIME, &m.SHA256, &m.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
 	}
 	return out, rows.Err()
 }

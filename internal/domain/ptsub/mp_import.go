@@ -62,6 +62,14 @@ type rawMPSiteUserData struct {
 	ErrMsg        string      `json:"err_msg"`
 }
 
+// SyncFromMoviePilot syncs PT sites (and optionally stats and icons) from MoviePilot API.
+func (s *Service) SyncFromMoviePilot(ctx context.Context, req MPImportSitesRequest) (*MPImportSitesResult, error) {
+	if strings.TrimSpace(req.Mode) == "" {
+		req.Mode = "api"
+	}
+	return s.ImportMPSites(ctx, req)
+}
+
 // ImportMPSites imports PT sites from offline MoviePilot JSON or a read-only MoviePilot API call.
 // Temporary tokens are kept strictly in memory, NEVER persisted, logged, or echoed.
 func (s *Service) ImportMPSites(ctx context.Context, req MPImportSitesRequest) (*MPImportSitesResult, error) {
@@ -75,6 +83,8 @@ func (s *Service) ImportMPSites(ctx context.Context, req MPImportSitesRequest) (
 	}
 
 	var rawSites []rawMPSite
+	var getter mpReadOnlyGetter
+	var tempToken string
 	res := &MPImportSitesResult{
 		Items: []MPImportedSiteSummary{},
 	}
@@ -90,7 +100,8 @@ func (s *Service) ImportMPSites(ctx context.Context, req MPImportSitesRequest) (
 
 	case "api":
 		res.Source = "moviepilot_api"
-		getter, tempToken, err := s.resolveMPGetter(req.BaseURL, req.Token)
+		var err error
+		getter, tempToken, err = s.resolveMPGetter(req.BaseURL, req.Token)
 		if err != nil {
 			return nil, err
 		}
@@ -108,6 +119,7 @@ func (s *Service) ImportMPSites(ctx context.Context, req MPImportSitesRequest) (
 		return nil, fmt.Errorf("%w: 不支持的导入模式 %q（仅支持 json 或 api）", ErrInvalidArgument, req.Mode)
 	}
 
+	iconTargets := make([]iconSyncTarget, 0, len(rawSites))
 	for _, raw := range rawSites {
 		siteURL := firstNonEmpty(raw.URL, raw.SiteURL)
 		domain := NormalizeDomain(firstNonEmpty(raw.Domain, siteURL))
@@ -134,6 +146,10 @@ func (s *Service) ImportMPSites(ctx context.Context, req MPImportSitesRequest) (
 		} else if raw.Enabled != nil {
 			enabled = bool(*raw.Enabled)
 		}
+		if !enabled && !req.IncludeInactive {
+			res.Skipped++
+			continue
+		}
 		priority := int(raw.Pri)
 		if priority <= 0 {
 			priority = int(raw.Priority)
@@ -145,6 +161,7 @@ func (s *Service) ImportMPSites(ctx context.Context, req MPImportSitesRequest) (
 		if raw.ID > 0 {
 			v := int64(raw.ID)
 			mpIDPtr = &v
+			iconTargets = append(iconTargets, iconSyncTarget{Domain: domain, MPSiteID: v})
 		}
 		adapterType := NormalizeAdapterType(raw.AdapterType, domain)
 
@@ -233,11 +250,30 @@ func (s *Service) ImportMPSites(ctx context.Context, req MPImportSitesRequest) (
 			HasAPIKey:   strings.TrimSpace(updated.APIKey) != "",
 		})
 	}
+
+	if mode == "api" && getter != nil {
+		if req.SyncStats {
+			count, sErr := s.syncSnapshotsFromMPSites(ctx, getter, tempToken, rawSites)
+			if sErr != nil {
+				res.StatsError = redactError(sErr, tempToken).Error()
+			} else {
+				res.StatsSynced = count
+			}
+		}
+		if req.SyncIcons {
+			iconStats := s.syncSiteIconsFromMP(ctx, getter, iconTargets, req.ForceIcons)
+			res.IconsSynced = iconStats.Synced
+			res.IconsSkipped = iconStats.Skipped
+			res.IconsFailed = iconStats.Failed
+		}
+	}
+
 	return res, nil
 }
 
 // SyncMPSnapshot performs strictly read-only GET requests to MP /api/v1/site/ and
-// /api/v1/site/userdata/latest, merging and persisting results into pt_site_snapshots.
+// /api/v1/site/userdata/latest, merging and persisting results into pt_site_snapshots,
+// and optionally caching validated site icons into pt_site_icons.
 func (s *Service) SyncMPSnapshot(ctx context.Context, req MPSnapshotSyncRequest) (*MPSnapshotResponse, error) {
 	getter, tempToken, err := s.resolveMPGetter(req.BaseURL, req.Token)
 	if err != nil {
@@ -252,16 +288,73 @@ func (s *Service) SyncMPSnapshot(ctx context.Context, req MPSnapshotSyncRequest)
 		return nil, redactError(fmt.Errorf("解析 MoviePilot 站点清单失败: %w", err), tempToken)
 	}
 
+	if _, err := s.syncSnapshotsFromMPSites(ctx, getter, tempToken, sites); err != nil {
+		return nil, err
+	}
+
+	var iconStats iconSyncStats
+	if req.SyncIcons == nil || *req.SyncIcons {
+		targets := s.resolveIconTargetsForSnapshotSync(ctx, sites, req.SiteID)
+		iconStats = s.syncSiteIconsFromMP(ctx, getter, targets, req.ForceIcons)
+	}
+
+	resp, err := s.ListMPSnapshots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp.IconsSynced = iconStats.Synced
+	resp.IconsSkipped = iconStats.Skipped
+	resp.IconsFailed = iconStats.Failed
+	return resp, nil
+}
+
+func (s *Service) resolveIconTargetsForSnapshotSync(ctx context.Context, mpSites []rawMPSite, siteID int64) []iconSyncTarget {
+	if siteID > 0 {
+		localSite, err := s.store.GetSite(ctx, siteID)
+		if err != nil || localSite == nil {
+			return nil
+		}
+		if localSite.MPSiteID != nil && *localSite.MPSiteID > 0 {
+			return []iconSyncTarget{{Domain: localSite.Domain, MPSiteID: *localSite.MPSiteID}}
+		}
+		localNorm := NormalizeDomain(localSite.Domain)
+		for _, ms := range mpSites {
+			if ms.ID <= 0 {
+				continue
+			}
+			d := NormalizeDomain(firstNonEmpty(ms.Domain, ms.URL, ms.SiteURL))
+			if d != "" && d == localNorm {
+				return []iconSyncTarget{{Domain: d, MPSiteID: int64(ms.ID)}}
+			}
+		}
+		return nil
+	}
+
+	targets := make([]iconSyncTarget, 0, len(mpSites))
+	for _, ms := range mpSites {
+		if ms.ID <= 0 {
+			continue
+		}
+		d := NormalizeDomain(firstNonEmpty(ms.Domain, ms.URL, ms.SiteURL))
+		if d == "" {
+			continue
+		}
+		targets = append(targets, iconSyncTarget{Domain: d, MPSiteID: int64(ms.ID)})
+	}
+	return targets
+}
+
+func (s *Service) syncSnapshotsFromMPSites(ctx context.Context, getter mpReadOnlyGetter, tempToken string, sites []rawMPSite) (int, error) {
 	userdataRaw, udErr := getter.DoReadOnlyGet(ctx, "/api/v1/site/userdata/latest")
 	if udErr != nil {
-		return nil, redactError(fmt.Errorf("拉取 MoviePilot 站点统计快照失败（已保留上次成功快照）: %w", udErr), tempToken)
+		return 0, redactError(fmt.Errorf("拉取 MoviePilot 站点统计快照失败（已保留上次成功快照）: %w", udErr), tempToken)
 	}
 	if len(bytes.TrimSpace(userdataRaw)) == 0 {
-		return nil, fmt.Errorf("MoviePilot 站点统计接口返回空数据（已保留上次成功快照）")
+		return 0, fmt.Errorf("MoviePilot 站点统计接口返回空数据（已保留上次成功快照）")
 	}
 	udList, dErr := decodeMPUserDataPayload(userdataRaw)
 	if dErr != nil {
-		return nil, redactError(fmt.Errorf("解析 MoviePilot 站点统计快照失败（已保留上次成功快照）: %w", dErr), tempToken)
+		return 0, redactError(fmt.Errorf("解析 MoviePilot 站点统计快照失败（已保留上次成功快照）: %w", dErr), tempToken)
 	}
 
 	userdataByDomain := make(map[string]rawMPSiteUserData, len(udList))
@@ -362,9 +455,9 @@ func (s *Service) SyncMPSnapshot(ctx context.Context, req MPSnapshotSyncRequest)
 	}
 
 	if err := s.store.UpsertSiteSnapshots(ctx, snaps); err != nil {
-		return nil, err
+		return 0, err
 	}
-	return s.ListMPSnapshots(ctx)
+	return len(snaps), nil
 }
 
 func (s *Service) ListMPSnapshots(ctx context.Context) (*MPSnapshotResponse, error) {
