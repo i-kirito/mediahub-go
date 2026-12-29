@@ -37,9 +37,12 @@ func (s *Service) MountRoutes(r chi.Router) {
 		sc.Put("/rule-templates/{id}", s.handleUpdateRuleTemplate)
 		sc.Delete("/rule-templates/{id}", s.handleDeleteRuleTemplate)
 
-		// Popular chart auto-subscription engine
+		// Popular chart auto-subscription engine (dynamic FBZ external rankings)
 		sc.Get("/popular/config", s.handleGetPopularConfig)
 		sc.Put("/popular/config", s.handleUpdatePopularConfig)
+		sc.Get("/popular/charts", s.handleListPopularCharts)
+		sc.Post("/popular/charts/toggle", s.handleTogglePopularChart)
+		sc.Post("/popular/charts/sync", s.handleSyncPopularCharts)
 		sc.Post("/popular/run", s.handleRunPopular)
 		sc.Get("/popular/runs", s.handleListPopularRuns)
 		sc.Get("/popular/runs/{id}", s.handleGetPopularRun)
@@ -405,6 +408,50 @@ func (s *Service) handleUpdatePopularConfig(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Service) handleListPopularCharts(w http.ResponseWriter, r *http.Request) {
+	rawRefresh := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
+	forceRefresh := rawRefresh == "1" || rawRefresh == "true" || rawRefresh == "yes"
+	catalog, err := s.ListPopularCharts(r.Context(), forceRefresh)
+	if err != nil {
+		writeSubError(w, err)
+		return
+	}
+	writeSubJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   catalog,
+	})
+}
+
+func (s *Service) handleTogglePopularChart(w http.ResponseWriter, r *http.Request) {
+	var req PopularChartToggleRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeSubError(w, err)
+		return
+	}
+	res, err := s.TogglePopularChart(r.Context(), req)
+	if err != nil {
+		writeSubError(w, err)
+		return
+	}
+	writeSubJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"data":   res,
+	})
+}
+
+func (s *Service) handleSyncPopularCharts(w http.ResponseWriter, r *http.Request) {
+	res, err := s.SyncFBZPopularCharts(r.Context())
+	if err != nil {
+		writeSubError(w, err)
+		return
+	}
+	writeSubJSON(w, http.StatusOK, map[string]any{
+		"status":  "success",
+		"data":    res,
+		"message": "已触发 FBZ 外部榜单同步",
+	})
+}
+
 func (s *Service) handleRunPopular(w http.ResponseWriter, r *http.Request) {
 	var req PopularRunRequest
 	if err := decodeOptionalJSONBody(r, &req); err != nil {
@@ -553,6 +600,12 @@ func writeSubError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrAutoRunInProgress):
 		code = http.StatusConflict
 		errKey = "auto_run_in_progress"
+	case errors.Is(err, ErrFBZNotConfigured):
+		code = http.StatusBadRequest
+		errKey = "fbz_not_configured"
+	case errors.Is(err, ErrFBZUnavailable):
+		code = http.StatusBadGateway
+		errKey = "fbz_unavailable"
 	}
 	writeSubJSON(w, code, map[string]any{
 		"status":  "error",

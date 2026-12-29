@@ -572,7 +572,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 5 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v6/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v7/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -685,9 +685,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v5');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v6');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v5 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v6 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -2118,8 +2118,24 @@ test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpo
       if (url.endsWith('/rule-templates')) {
         return { ok: true, json: async () => ({ status: 'success', data: [{ id: 1, name: 'Default 4K', media_type: 'all', is_default: true, rule_config: { resolutions: ['2160p'], allow_single_iso: true, block_disc_fragments: true } }] }) };
       }
-      if (url.endsWith('/popular/config')) {
-        return { ok: true, json: async () => ({ status: 'success', data: { enabled: false, sources: { tmdb_trending_movie: { enabled: true, min_rating: 7.5, min_year: 2022, max_items: 12 } } } }) };
+      if (url.includes('/popular/charts')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              fbz_configured: true,
+              fbz_available: true,
+              limit_max: 100,
+              charts: [
+                { chart_key: 'fbz_hot_movies', name: 'FBZ 热门电影', source_plugin: 'tmdb', kind: 'movie', item_count: 50, config: { enabled: true, min_rating: 7.5, min_year: 2022, max_items: 12 } },
+                { chart_key: 'fbz_hot_tv', name: 'FBZ 热门剧集', source_plugin: 'douban', kind: 'tv', item_count: 40, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
+                { chart_key: 'fbz_mixed', name: 'FBZ 综合热榜', source_plugin: 'bangumi', kind: 'mixed', item_count: 30, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
+              ],
+              config: { enabled: true, sources: { fbz_hot_movies: { enabled: true, min_rating: 7.5, min_year: 2022, max_items: 12 } } },
+            },
+          }),
+        };
       }
       if (url.endsWith('/popular/runs')) {
         return { ok: true, json: async () => ({ status: 'success', data: [] }) };
@@ -2166,9 +2182,9 @@ test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpo
   assert.match(elements['sc-templates-list'].innerHTML, /sc-tpl-card sc-tpl-item is-default/);
   assert.match(elements['sc-templates-list'].innerHTML, /sc-chip-indigo/);
   assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-source-card/);
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-brand-pill--tmdb/);
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-brand-pill--douban/);
-  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-brand-pill--bangumi/);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-kind-pill--movie/);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-kind-pill--tv/);
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /sc-kind-pill--mixed/);
   assert.match(elements['sc-pt-sites-tbody'].innerHTML, /sc-status-dot is-on/);
   assert.match(elements['sc-pt-sites-tbody'].innerHTML, /sc-pt-site-actions/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-monogram sc-rh-monogram--0/);
@@ -4259,4 +4275,415 @@ test('External poster whitelist (Douban & Bangumi) & proxy URL routing in subscr
   assert.ok(tbodyHTML.includes('/api/proxy/external_poster?url=' + encodeURIComponent(bgmJpg)));
   assert.ok(tbodyHTML.includes('/api/proxy/tmdb_poster?path=%2FtmdbPoster99.jpg&amp;size=w185'));
   assert.equal(tbodyHTML.includes('evil.example'), false);
+});
+
+test('FBZ dynamic popular rankings: renders live charts without hardcoded defaults, filters/searches, instant toggle auto-enables scheduler with CSRF, and degrades gracefully', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const tplHtml = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const cssSource = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+
+  // 1. No hardcoded legacy popular chart copy or POPULAR_SOURCES_META remains
+  assert.doesNotMatch(tplHtml, /支持 TMDB、豆瓣热门、Bangumi 放送表/);
+  assert.match(tplHtml, /实时获取 FBZ 排行榜榜单/);
+  assert.doesNotMatch(jsSource, /POPULAR_SOURCES_META/);
+
+  // 2. Zero active backdrop-filter declarations in subscriptions.css
+  const activeBackdrop = [...cssSource.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)]
+    .map(m => m[1].trim())
+    .filter(v => v.toLowerCase() !== 'none');
+  assert.deepEqual(activeBackdrop, [], 'subscriptions.css must have zero active backdrop-filter');
+
+  const ids = [
+    'sc-pop-enabled', 'sc-pop-skip-lib', 'sc-pop-skip-exist',
+    'sc-pop-cron', 'sc-pop-interval', 'sc-pop-max-add',
+    'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
+    'sc-pop-catalog-meta', 'sc-pop-filter-pills', 'sc-pop-chart-search',
+    'sc-pop-sources-grid', 'sc-pop-runs-tbody', 'sc-btn-popular-sync-charts',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+
+  const calls = [];
+  const toasts = [];
+  let fbzAvailable = true;
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
+    document: {
+      readyState: 'complete',
+      cookie: 'ep_csrf=test-csrf-token-7788',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      calls.push({ url, method: (opts && opts.method) || 'GET', headers: (opts && opts.headers) || {}, body: opts && opts.body });
+      if (url.includes('/popular/charts') && (!opts || !opts.method || opts.method === 'GET')) {
+        if (!fbzAvailable) {
+          return {
+            ok: true,
+            json: async () => ({
+              status: 'success',
+              data: {
+                fbz_configured: true,
+                fbz_available: false,
+                fbz_error: '连接 FBZ 超时',
+                limit_max: 100,
+                charts: [],
+                config: { enabled: false, cron_expr: '0 */6 * * *', interval_minutes: 360, max_add_per_run: 10, skip_in_library: true, skip_existing_subscription: true, sources: {} },
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              fbz_configured: true,
+              fbz_available: true,
+              cached: false,
+              fetched_at: '2026-12-29T10:00:00Z',
+              limit_max: 100,
+              charts: [
+                {
+                  chart_key: 'fbz_hot_movies',
+                  name: '热门电影榜 <script>alert(1)</script>',
+                  source_plugin: 'tmdb_plugin',
+                  description: '本周热映电影',
+                  kind: 'movie',
+                  item_count: 50,
+                  synced_at: '2026-12-29T09:30:00Z',
+                  config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 },
+                },
+                {
+                  chart_key: 'bangumi_today',
+                  name: 'Bangumi 今日放送',
+                  source_plugin: 'bangumi_plugin',
+                  description: '每日新番',
+                  kind: 'tv',
+                  item_count: 24,
+                  synced_at: '2026-12-29T09:30:00Z',
+                  config: { enabled: false, min_rating: 7.5, min_year: 2024, max_items: 30 },
+                },
+                {
+                  chart_key: 'fbz_all_mix',
+                  name: '全站热播综合',
+                  source_plugin: 'mix_plugin',
+                  description: '影剧综合榜单',
+                  kind: 'mixed',
+                  item_count: 80,
+                  synced_at: '2026-12-29T09:30:00Z',
+                  config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 },
+                },
+              ],
+              config: {
+                enabled: false,
+                cron_expr: '0 */6 * * *',
+                interval_minutes: 360,
+                max_add_per_run: 10,
+                skip_in_library: true,
+                skip_existing_subscription: true,
+                sources: {},
+              },
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/popular/charts/toggle')) {
+        const parsed = JSON.parse(opts.body);
+        const autoEnabled = parsed.enabled && parsed.auto_enable_scheduler;
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              chart_key: parsed.chart_key,
+              auto_enabled_scheduler: Boolean(autoEnabled),
+              source: {
+                enabled: parsed.enabled,
+                min_rating: parsed.min_rating || 0,
+                min_year: parsed.min_year || 0,
+                max_items: parsed.max_items || 20,
+              },
+              config: {
+                enabled: parsed.enabled ? true : true,
+                cron_expr: '0 */6 * * *',
+                interval_minutes: 360,
+                max_add_per_run: 10,
+                skip_in_library: true,
+                skip_existing_subscription: true,
+                sources: {
+                  [parsed.chart_key]: {
+                    enabled: parsed.enabled,
+                    min_rating: parsed.min_rating || 0,
+                    min_year: parsed.min_year || 0,
+                    max_items: parsed.max_items || 20,
+                  },
+                },
+              },
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/popular/config') && opts && opts.method === 'PUT') {
+        const parsed = JSON.parse(opts.body);
+        return { ok: true, json: async () => ({ status: 'success', data: parsed }) };
+      }
+      if (url.includes('/popular/runs')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+
+  // Poster proxy must map FBZ relative primary paths without leaking api_key
+  assert.equal(sc.posterProxyURL('/Items/abc-123/Images/Primary?api_key=secret', 'w185'), '/api/proxy/image/abc-123/primary');
+  assert.equal(sc.posterProxyURL('/api/proxy/image/abc-123/primary', 'w185'), '/api/proxy/image/abc-123/primary');
+
+  // Load dynamic FBZ charts
+  await sc.loadPopularTab(false);
+  const gridHTML = elements['sc-pop-sources-grid'].innerHTML;
+  assert.match(gridHTML, /data-sc-source-card="fbz_hot_movies"/);
+  assert.match(gridHTML, /data-sc-source-card="bangumi_today"/);
+  assert.match(gridHTML, /max="100"/);
+  assert.doesNotMatch(gridHTML, /<script>/, 'chart names must be XSS-escaped');
+  assert.match(gridHTML, /&lt;script&gt;/);
+  assert.doesNotMatch(gridHTML, /tmdb_trending_movie/, 'legacy hardcoded default charts must not appear');
+
+  // Filter & search
+  sc.setPopularFilter('tv');
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /bangumi_today/);
+  assert.doesNotMatch(elements['sc-pop-sources-grid'].innerHTML, /fbz_hot_movies/);
+  sc.setPopularFilter('all');
+  sc.setPopularSearch('综合');
+  assert.match(elements['sc-pop-sources-grid'].innerHTML, /fbz_all_mix/);
+  assert.doesNotMatch(elements['sc-pop-sources-grid'].innerHTML, /bangumi_today/);
+  sc.setPopularSearch('');
+
+  // Turning ON a chart switch persists immediately with X-CSRF-Token and auto-enables #sc-pop-enabled
+  const mockSwitch = { checked: true, disabled: false };
+  await sc.togglePopularChart('bangumi_today', true, mockSwitch);
+  const toggleCall = calls.find(c => c.url.endsWith('/popular/charts/toggle') && c.method === 'POST');
+  assert.ok(toggleCall, 'togglePopularChart must POST /popular/charts/toggle');
+  assert.equal(toggleCall.headers['X-CSRF-Token'], 'test-csrf-token-7788', 'write request must include X-CSRF-Token');
+  assert.equal(elements['sc-pop-enabled'].checked, true, 'enabling first chart must sync #sc-pop-enabled to checked');
+  assert.ok(toasts.some(t => t.type === 'success' && String(t.msg).includes('并已自动启用定时订阅')));
+
+  // Turning OFF a chart switch persists immediately with clear toast
+  await sc.togglePopularChart('bangumi_today', false, mockSwitch);
+  assert.ok(toasts.some(t => t.type === 'info' && String(t.msg).includes('已关闭')));
+
+  // Turning OFF top #sc-pop-enabled persists via PUT /popular/config with X-CSRF-Token
+  elements['sc-pop-enabled'].checked = false;
+  await sc.togglePopularGlobalEnabled(false, elements['sc-pop-enabled']);
+  const putCall = calls.find(c => c.url.endsWith('/popular/config') && c.method === 'PUT');
+  assert.ok(putCall && putCall.headers['X-CSRF-Token'] === 'test-csrf-token-7788');
+
+  // FBZ unavailable degrades gracefully with retry button and NO fallback to hardcoded default charts
+  fbzAvailable = false;
+  await sc.loadPopularTab(true);
+  const degradedHTML = elements['sc-pop-sources-grid'].innerHTML;
+  assert.match(degradedHTML, /连接 FBZ 超时/);
+  assert.match(degradedHTML, /data-sc-pop-retry-charts/);
+  assert.doesNotMatch(degradedHTML, /tmdb_trending_movie/);
+});
+
+test('PR #94 P1 regression: concurrent togglePopularChart out-of-order responses and in-flight rerender checkbox recovery', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const ids = [
+    'sc-pop-enabled', 'sc-pop-skip-lib', 'sc-pop-skip-exist',
+    'sc-pop-cron', 'sc-pop-interval', 'sc-pop-max-add',
+    'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
+    'sc-pop-catalog-meta', 'sc-pop-filter-pills', 'sc-pop-chart-search',
+    'sc-pop-sources-grid', 'sc-pop-runs-tbody', 'sc-btn-popular-sync-charts',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+
+  // Track active card/checkbox nodes rebuilt whenever sc-pop-sources-grid.innerHTML is updated.
+  let activeCards = [];
+  let activeCheckboxes = [];
+  const gridEl = elements['sc-pop-sources-grid'];
+  let rawGridHTML = '';
+  Object.defineProperty(gridEl, 'innerHTML', {
+    get() { return rawGridHTML; },
+    set(html) {
+      rawGridHTML = String(html || '');
+      activeCards = [];
+      activeCheckboxes = [];
+      const cardRe = /<div class="sc-source-card" data-sc-source-card="([^"]+)">([\s\S]*?)<\/div><\/div>/g;
+      let m;
+      while ((m = cardRe.exec(rawGridHTML)) !== null) {
+        const key = m[1];
+        const body = m[2];
+        const inputMatch = body.match(/<input type="checkbox" data-sc-src-field="enabled"[^>]*>/);
+        const inputTag = inputMatch ? inputMatch[0] : '';
+        const cb = {
+          checked: /\bchecked\b/.test(inputTag),
+          disabled: /\bdisabled\b/.test(inputTag),
+          getAttribute(attr) { return attr === 'data-sc-chart-key' ? key : ''; },
+        };
+        activeCheckboxes.push(cb);
+        activeCards.push({
+          getAttribute(attr) { return attr === 'data-sc-source-card' ? key : ''; },
+          querySelector(sel) {
+            if (sel === '[data-sc-src-field="enabled"]') return cb;
+            return null;
+          },
+        });
+      }
+    },
+  });
+
+  const pendingToggles = new Map();
+  const makeDeferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      cookie: 'ep_csrf=test-csrf-token',
+      getElementById: id => elements[id] || null,
+      querySelectorAll(sel) {
+        if (sel === '[data-sc-source-card]') return activeCards;
+        if (sel === '[data-sc-source-card] input[data-sc-src-field="enabled"]') return activeCheckboxes;
+        return [];
+      },
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      if (url.endsWith('/popular/charts/toggle')) {
+        const parsed = JSON.parse(opts.body);
+        const d = makeDeferred();
+        pendingToggles.set(parsed.chart_key, { deferred: d, parsed });
+        return d.promise;
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  sc.state.popularCatalog = { fbz_configured: true, fbz_available: true, limit_max: 100 };
+  sc.state.popularCharts = [
+    { chart_key: 'chart_a', name: '榜单 A', kind: 'movie', item_count: 20, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
+    { chart_key: 'chart_b', name: '榜单 B', kind: 'tv', item_count: 20, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
+    { chart_key: 'chart_c', name: '榜单 C', kind: 'mixed', item_count: 20, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
+  ];
+  sc.state.popularConfig = {
+    enabled: false,
+    cron_expr: '0 */6 * * *',
+    interval_minutes: 360,
+    max_add_per_run: 10,
+    skip_in_library: true,
+    skip_existing_subscription: true,
+    sources: {},
+  };
+  sc.renderPopularConfig();
+
+  // 1. Concurrent toggles: chart_b resolves first, chart_a resolves later with a stale config snapshot lacking chart_b.
+  const cbA1 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_a');
+  const cbB1 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_b');
+  cbA1.checked = true;
+  cbB1.checked = true;
+  const pA = sc.togglePopularChart('chart_a', true, cbA1);
+  const pB = sc.togglePopularChart('chart_b', true, cbB1);
+
+  assert.ok(pendingToggles.has('chart_a') && pendingToggles.has('chart_b'));
+
+  // Trigger in-flight rerender producing brand-new checkbox DOM instances (initially disabled: true).
+  sc.renderPopularChartsGrid();
+  const cbA2 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_a');
+  const cbB2 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_b');
+  assert.notEqual(cbA2, cbA1, 'rerender must produce a new checkbox instance for chart_a');
+  assert.equal(cbA2.disabled, true, 'in-flight rerendered checkbox for chart_a must start disabled');
+  assert.equal(cbB2.disabled, true, 'in-flight rerendered checkbox for chart_b must start disabled');
+
+  // Resolve chart_b FIRST
+  pendingToggles.get('chart_b').deferred.resolve({
+    ok: true,
+    json: async () => ({
+      status: 'success',
+      data: {
+        chart_key: 'chart_b',
+        auto_enabled_scheduler: true,
+        source: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 },
+        config: {
+          enabled: true,
+          sources: { chart_b: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 } },
+        },
+      },
+    }),
+  });
+  await pB;
+
+  // Resolve chart_a SECOND with stale config snapshot that does NOT contain chart_b
+  pendingToggles.get('chart_a').deferred.resolve({
+    ok: true,
+    json: async () => ({
+      status: 'success',
+      data: {
+        chart_key: 'chart_a',
+        auto_enabled_scheduler: true,
+        source: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 },
+        config: {
+          enabled: false,
+          sources: { chart_a: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 } },
+        },
+      },
+    }),
+  });
+  await pA;
+
+  // Both chart_a and chart_b must remain enabled in state AND collectPopularConfig(),
+  // and rerendered checkboxes must be unlocked (disabled === false) and checked === true.
+  assert.equal(sc.state.popularConfig.sources.chart_a.enabled, true);
+  assert.equal(sc.state.popularConfig.sources.chart_b.enabled, true);
+  assert.equal(sc.state.popularConfig.enabled, true, 'stale response must not regress top-level enabled');
+  assert.equal(cbA2.disabled, false, 'rerendered chart_a checkbox must be re-enabled on settle');
+  assert.equal(cbA2.checked, true, 'rerendered chart_a checkbox must be checked on success');
+  assert.equal(cbB2.disabled, false, 'rerendered chart_b checkbox must be re-enabled on settle');
+  assert.equal(cbB2.checked, true, 'rerendered chart_b checkbox must be checked on success');
+
+  const collected = sc.collectPopularConfig();
+  assert.equal(collected.sources.chart_a.enabled, true);
+  assert.equal(collected.sources.chart_b.enabled, true);
+
+  // 2. Failure path with in-flight rerender: new checkbox must roll back to checked === false and disabled === false.
+  const cbC1 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_c');
+  cbC1.checked = true;
+  const pC = sc.togglePopularChart('chart_c', true, cbC1);
+  sc.renderPopularChartsGrid();
+  const cbC2 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_c');
+  assert.equal(cbC2.disabled, true);
+
+  pendingToggles.get('chart_c').deferred.resolve({
+    ok: false,
+    status: 500,
+    json: async () => ({ status: 'error', message: '服务器保存失败' }),
+  });
+  await pC;
+
+  assert.equal(cbC2.disabled, false, 'rerendered chart_c checkbox must be re-enabled on failure');
+  assert.equal(cbC2.checked, false, 'rerendered chart_c checkbox must roll back to unchecked on failure');
+  assert.equal(cbC1.disabled, false);
+  assert.equal(cbC1.checked, false);
 });

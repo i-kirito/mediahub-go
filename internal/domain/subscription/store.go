@@ -167,6 +167,9 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 	if err := st.ensurePopularConfigRow(ctx); err != nil {
 		return err
 	}
+	if err := st.migrateLegacyPopularSources(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -983,6 +986,109 @@ func scanContentSubscription(row rowScanner) (ContentSubscription, error) {
 
 // ---------------- Popular Config & Runs ----------------
 
+const migrationPopularSourcesToFBZ = "202612_popular_sources_fbz_v1"
+
+var legacyHardcodedPopularSourceKeys = map[string]struct{}{
+	"tmdb_trending_movie": {},
+	"tmdb_trending_tv":    {},
+	"tmdb_popular_movie":  {},
+	"tmdb_popular_tv":     {},
+	"tmdb_on_the_air_tv":  {},
+	"douban_movie":        {},
+	"douban_tv":           {},
+	"douban_animation":    {},
+	"bangumi_calendar":    {},
+}
+
+func (st *Store) migrateLegacyPopularSources(ctx context.Context) error {
+	tx, err := st.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var applied int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM subscription_migrations WHERE name = ?`, migrationPopularSourcesToFBZ).Scan(&applied); err != nil {
+		return fmt.Errorf("check popular fbz migration: %w", err)
+	}
+	if applied > 0 {
+		return nil
+	}
+
+	var rawSources string
+	err = tx.QueryRowContext(ctx, `SELECT sources_json FROM popular_subscription_configs WHERE id = 1`).Scan(&rawSources)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read popular sources for migration: %w", err)
+	}
+	now := st.nowText()
+	if err == nil {
+		trimmed := strings.TrimSpace(rawSources)
+		if trimmed != "" && trimmed != "{}" {
+			parsed := make(map[string]PopularSourceConfig)
+			cleaned := make(PopularSourcesConfig)
+			if uErr := json.Unmarshal([]byte(trimmed), &parsed); uErr == nil {
+				for k, v := range parsed {
+					key := strings.TrimSpace(k)
+					if key == "" {
+						continue
+					}
+					if _, isLegacy := legacyHardcodedPopularSourceKeys[key]; isLegacy {
+						continue
+					}
+					cleaned[key] = normalizeSinglePopularSource(v)
+				}
+			}
+			encoded, mErr := json.Marshal(cleaned)
+			if mErr != nil {
+				return mErr
+			}
+			if _, uErr := tx.ExecContext(ctx, `
+				UPDATE popular_subscription_configs
+				SET sources_json = ?, updated_at = ?
+				WHERE id = 1
+			`, string(encoded), now); uErr != nil {
+				return fmt.Errorf("migrate legacy popular sources: %w", uErr)
+			}
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO subscription_migrations (name, applied_at) VALUES (?, ?)
+	`, migrationPopularSourcesToFBZ, now); err != nil {
+		return fmt.Errorf("record popular fbz migration: %w", err)
+	}
+	return tx.Commit()
+}
+
+func normalizeSinglePopularSource(src PopularSourceConfig) PopularSourceConfig {
+	if src.MinRating < 0 {
+		src.MinRating = 0
+	}
+	if src.MinRating > 10 {
+		src.MinRating = 10
+	}
+	if src.MinYear < 0 {
+		src.MinYear = 0
+	}
+	if src.MinYear > 2100 {
+		src.MinYear = 2100
+	}
+	src.MaxItems = clampPopularMaxItems(src.MaxItems)
+	return src
+}
+
+func normalizePopularSources(in PopularSourcesConfig) PopularSourcesConfig {
+	out := make(PopularSourcesConfig, len(in))
+	for rawKey, src := range in {
+		key := strings.TrimSpace(rawKey)
+		if key == "" {
+			continue
+		}
+		out[key] = normalizeSinglePopularSource(src)
+	}
+	return out
+}
+
 func (st *Store) GetPopularConfig(ctx context.Context) (*PopularConfig, error) {
 	var cfg PopularConfig
 	var enabledInt, dryInt, skipLibInt, skipExistInt int
@@ -1019,9 +1125,12 @@ func (st *Store) GetPopularConfig(ctx context.Context) (*PopularConfig, error) {
 		v := tvTpl.Int64
 		cfg.DefaultTVTemplateID = &v
 	}
-	cfg.Sources = DefaultPopularSourcesConfig()
-	if strings.TrimSpace(sourcesJSON) != "" && strings.TrimSpace(sourcesJSON) != "{}" {
-		_ = json.Unmarshal([]byte(sourcesJSON), &cfg.Sources)
+	cfg.Sources = make(PopularSourcesConfig)
+	if trimmed := strings.TrimSpace(sourcesJSON); trimmed != "" && trimmed != "{}" {
+		raw := make(PopularSourcesConfig)
+		if uErr := json.Unmarshal([]byte(trimmed), &raw); uErr == nil {
+			cfg.Sources = normalizePopularSources(raw)
+		}
 	}
 	return &cfg, nil
 }
@@ -1042,6 +1151,7 @@ func (st *Store) SavePopularConfig(ctx context.Context, cfg PopularConfig) (*Pop
 			return nil, err
 		}
 	}
+	cfg.Sources = normalizePopularSources(cfg.Sources)
 	sourcesBytes, err := json.Marshal(cfg.Sources)
 	if err != nil {
 		return nil, err

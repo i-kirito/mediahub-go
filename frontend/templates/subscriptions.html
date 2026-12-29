@@ -5,7 +5,7 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v5">
+<link rel="stylesheet" href="/static/css/subscriptions.css?v={{ asset_version }}-bento-v6">
 {% endblock %}
 
 {% block content %}
@@ -423,10 +423,16 @@
                     <span class="sc-card-icon sc-card-icon--amber"><i class="fa-solid fa-fire"></i></span>
                     <div class="min-w-0">
                         <h2 class="sc-card-title">榜单自动订阅引擎</h2>
-                        <p class="sc-card-sub">支持 TMDB、豆瓣热门、Bangumi 放送表，自动过滤评分/年份并跳过媒体库与已有订阅（定时抓取默认关闭，可随时手动执行入库）</p>
+                        <p class="sc-card-sub">实时获取 FBZ 排行榜榜单，在此处打开任意榜单开关即可自动订阅；支持按评分、年份与抓取上限（1–100）过滤，并自动跳过媒体库已有、已有订阅与 R18 内容</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">
+                    <button type="button" id="sc-btn-popular-refresh-charts" class="ra-head-btn ra-btn-sm">
+                        <i class="fa-solid fa-arrows-rotate text-xs"></i><span>刷新 FBZ 榜单</span>
+                    </button>
+                    <button type="button" id="sc-btn-popular-sync-charts" class="ra-head-btn ra-btn-sm">
+                        <i class="fa-solid fa-cloud-arrow-down text-xs"></i><span>同步 FBZ 榜单</span>
+                    </button>
                     <button type="button" id="sc-btn-popular-save" class="ra-act-btn ra-act-btn--violet">
                         <i class="fa-solid fa-floppy-disk"></i><span>保存配置</span>
                     </button>
@@ -440,14 +446,14 @@
                 <label class="sc-toggle-card">
                     <div>
                         <div class="text-xs font-bold">启用定时自动订阅</div>
-                        <div class="text-[11px] sc-muted mt-0.5">默认关闭，开启后按计划自动抓取入库</div>
+                        <div class="text-[11px] sc-muted mt-0.5">打开任意榜单开关时将自动开启；手动关闭可暂停定时调度并保留已选榜单</div>
                     </div>
                     <input id="sc-pop-enabled" type="checkbox">
                 </label>
                 <label class="sc-toggle-card">
                     <div>
                         <div class="text-xs font-bold">跳过媒体库已有</div>
-                        <div class="text-[11px] sc-muted mt-0.5">复用 FBZ / Emby 库内查重</div>
+                        <div class="text-[11px] sc-muted mt-0.5">优先使用 FBZ 库内标记并兜底查重</div>
                     </div>
                     <input id="sc-pop-skip-lib" type="checkbox" checked>
                 </label>
@@ -485,8 +491,26 @@
                 </div>
             </div>
 
-            <div class="sc-sources-shell">
-                <h3 class="sc-section-label">榜单数据源与阈值配置</h3>
+            <div class="sc-sources-shell space-y-3">
+                <div class="sc-pop-sources-head">
+                    <div>
+                        <h3 class="sc-section-label">FBZ 排行榜榜单（打开即可自动订阅）</h3>
+                        <div id="sc-pop-catalog-meta" class="sc-pop-meta-strip">正在从 FBZ 获取实时榜单目录...</div>
+                    </div>
+                </div>
+                <div class="sc-pop-toolbar">
+                    <div id="sc-pop-filter-pills" class="sc-pop-filter-pills" role="group" aria-label="FBZ 榜单筛选">
+                        <button type="button" class="sc-pop-filter-btn is-active" data-sc-pop-filter="all">全部</button>
+                        <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="enabled">已开启 (0)</button>
+                        <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="movie">电影</button>
+                        <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="tv">剧集</button>
+                        <button type="button" class="sc-pop-filter-btn" data-sc-pop-filter="mixed">综合</button>
+                    </div>
+                    <div class="sc-pop-search-wrap">
+                        <i class="fa-solid fa-magnifying-glass sc-pop-search-icon" aria-hidden="true"></i>
+                        <input id="sc-pop-chart-search" type="search" class="sc-input sc-input--sm sc-pop-search-input" placeholder="搜索 FBZ 榜单名称 / 插件 / 简介..." autocomplete="off">
+                    </div>
+                </div>
                 <div id="sc-pop-sources-grid" class="sc-sources-grid"></div>
             </div>
         </div>
@@ -1702,6 +1726,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v6"></script>
+<script src="/static/js/subscriptions.js?v={{ asset_version }}-bento-v7"></script>
 <script src="/static/js/pt-custom-rss.js?v={{ asset_version }}-crss-v1"></script>
 {% endblock %}

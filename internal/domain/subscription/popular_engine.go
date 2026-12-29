@@ -3,11 +3,14 @@ package subscription
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/robfig/cron/v3"
 )
+
+const defaultFBZChartsCacheTTL = 60 * time.Second
 
 var popularCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
@@ -16,7 +19,7 @@ func isTMDBPosterPath(raw string) bool {
 	if s == "" {
 		return false
 	}
-	if strings.HasPrefix(s, "/") {
+	if safeTMDBSingleFileRe.MatchString(s) {
 		return true
 	}
 	lower := strings.ToLower(s)
@@ -41,17 +44,213 @@ type popularSourceEntry struct {
 }
 
 func orderedPopularSources(s PopularSourcesConfig) []popularSourceEntry {
-	return []popularSourceEntry{
-		{key: "tmdb_trending_movie", cfg: s.TMDBTrendingMovie},
-		{key: "tmdb_trending_tv", cfg: s.TMDBTrendingTV},
-		{key: "tmdb_popular_movie", cfg: s.TMDBPopularMovie},
-		{key: "tmdb_popular_tv", cfg: s.TMDBPopularTV},
-		{key: "tmdb_on_the_air_tv", cfg: s.TMDBOnTheAirTV},
-		{key: "douban_movie", cfg: s.DoubanMovie},
-		{key: "douban_tv", cfg: s.DoubanTV},
-		{key: "douban_animation", cfg: s.DoubanAnimation},
-		{key: "bangumi_calendar", cfg: s.BangumiCalendar},
+	if len(s) == 0 {
+		return nil
 	}
+	keys := make([]string, 0, len(s))
+	for k := range s {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]popularSourceEntry, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, popularSourceEntry{key: k, cfg: s[k]})
+	}
+	return out
+}
+
+// ListPopularCharts loads the live FBZ external ranking chart catalog (with short TTL cache
+// unless forceRefresh is true) and merges it with saved MediaHub per-chart settings.
+// When FBZ is unconfigured or unreachable, it degrades gracefully without falling back to
+// hardcoded default charts.
+func (s *Service) ListPopularCharts(ctx context.Context, forceRefresh bool) (*PopularChartsCatalog, error) {
+	cfg, err := s.store.GetPopularConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	catalog := &PopularChartsCatalog{
+		FBZConfigured: s.fbzRankings != nil && s.fbzRankings.Configured(),
+		FBZAvailable:  false,
+		LimitMax:      PopularMaxFetchLimit,
+		Charts:        []PopularChartEntry{},
+		Config:        cfg,
+	}
+	if !catalog.FBZConfigured {
+		catalog.FBZError = ErrFBZNotConfigured.Error()
+		return catalog, nil
+	}
+
+	ttl := s.fbzChartsCacheTTL
+	if ttl <= 0 {
+		ttl = defaultFBZChartsCacheTTL
+	}
+	now := s.nowFn().UTC()
+
+	var rawCharts []FBZRankingChart
+	var fetchedAt time.Time
+	fromCache := false
+
+	if !forceRefresh {
+		s.fbzChartsCacheMu.Lock()
+		if s.fbzChartsCacheLoaded && now.Sub(s.fbzChartsCacheAt) < ttl {
+			rawCharts = append([]FBZRankingChart(nil), s.fbzChartsCache...)
+			fetchedAt = s.fbzChartsCacheAt
+			fromCache = true
+		}
+		s.fbzChartsCacheMu.Unlock()
+	}
+
+	if !fromCache {
+		fetched, fErr := s.fbzRankings.ListExternalRankingCharts(ctx)
+		if fErr != nil {
+			cleanErr := redactChartError(fErr, "")
+			catalog.FBZError = fmt.Sprintf("获取 FBZ 排行榜失败: %s", cleanErr.Error())
+			return catalog, nil
+		}
+		rawCharts = make([]FBZRankingChart, 0, len(fetched))
+		for _, ch := range fetched {
+			key := strings.TrimSpace(ch.ChartKey)
+			if key == "" {
+				continue
+			}
+			ch.ChartKey = key
+			ch.Name = firstNonEmpty(ch.Name, key)
+			ch.RawKind = strings.TrimSpace(ch.Kind)
+			ch.Kind = NormalizeFBZChartKind(ch.Kind)
+			ch.SourcePlugin = strings.TrimSpace(ch.SourcePlugin)
+			ch.Description = strings.TrimSpace(ch.Description)
+			ch.Icon = strings.TrimSpace(ch.Icon)
+			ch.SyncedAt = strings.TrimSpace(ch.SyncedAt)
+			rawCharts = append(rawCharts, ch)
+		}
+		fetchedAt = s.nowFn().UTC()
+		s.fbzChartsCacheMu.Lock()
+		s.fbzChartsCache = append([]FBZRankingChart(nil), rawCharts...)
+		s.fbzChartsCacheAt = fetchedAt
+		s.fbzChartsCacheLoaded = true
+		s.fbzChartsCacheMu.Unlock()
+	}
+
+	entries := make([]PopularChartEntry, 0, len(rawCharts))
+	for _, ch := range rawCharts {
+		srcCfg, exists := cfg.Sources[ch.ChartKey]
+		if !exists {
+			srcCfg = PopularSourceConfig{
+				Enabled:   false,
+				MinRating: 0,
+				MinYear:   0,
+				MaxItems:  DefaultPopularChartMaxItems,
+			}
+		} else {
+			srcCfg = normalizeSinglePopularSource(srcCfg)
+		}
+		entries = append(entries, PopularChartEntry{
+			FBZRankingChart: ch,
+			Config:          srcCfg,
+		})
+	}
+
+	catalog.FBZAvailable = true
+	catalog.Cached = fromCache
+	if !fetchedAt.IsZero() {
+		catalog.FetchedAt = fetchedAt.UTC().Format(time.RFC3339)
+	}
+	catalog.Charts = entries
+	return catalog, nil
+}
+
+// InvalidateFBZChartsCache clears the short-TTL in-memory chart catalog cache.
+func (s *Service) InvalidateFBZChartsCache() {
+	s.fbzChartsCacheMu.Lock()
+	s.fbzChartsCache = nil
+	s.fbzChartsCacheAt = time.Time{}
+	s.fbzChartsCacheLoaded = false
+	s.fbzChartsCacheMu.Unlock()
+}
+
+// TogglePopularChart atomically persists a single FBZ chart's enabled switch (and optional thresholds).
+// When enabling a chart while the global popular scheduler is disabled (and auto_enable_scheduler is not false),
+// it automatically enables the global scheduler and triggers a live scheduler reload.
+func (s *Service) TogglePopularChart(ctx context.Context, req PopularChartToggleRequest) (*PopularChartToggleResponse, error) {
+	key := strings.TrimSpace(req.ChartKey)
+	if key == "" {
+		return nil, fmt.Errorf("%w: chart_key 不能为空", ErrInvalidArgument)
+	}
+
+	s.popularCfgMu.Lock()
+	defer s.popularCfgMu.Unlock()
+
+	cfg, err := s.store.GetPopularConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Sources == nil {
+		cfg.Sources = make(PopularSourcesConfig)
+	}
+
+	srcCfg, exists := cfg.Sources[key]
+	if !exists {
+		srcCfg = PopularSourceConfig{
+			Enabled:   false,
+			MinRating: 0,
+			MinYear:   0,
+			MaxItems:  DefaultPopularChartMaxItems,
+		}
+	}
+	srcCfg.Enabled = req.Enabled
+	if req.MinRating != nil {
+		srcCfg.MinRating = *req.MinRating
+	}
+	if req.MinYear != nil {
+		srcCfg.MinYear = *req.MinYear
+	}
+	if req.MaxItems != nil {
+		srcCfg.MaxItems = *req.MaxItems
+	}
+	srcCfg = normalizeSinglePopularSource(srcCfg)
+	cfg.Sources[key] = srcCfg
+
+	autoEnabled := false
+	shouldAutoEnable := req.AutoEnableScheduler == nil || *req.AutoEnableScheduler
+	if req.Enabled && shouldAutoEnable && !cfg.Enabled {
+		cfg.Enabled = true
+		autoEnabled = true
+	}
+
+	saved, err := s.store.SavePopularConfig(ctx, *cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.ReloadPopularScheduler()
+
+	return &PopularChartToggleResponse{
+		ChartKey:             key,
+		Source:               saved.Sources[key],
+		Config:               saved,
+		AutoEnabledScheduler: autoEnabled,
+	}, nil
+}
+
+// SyncFBZPopularCharts triggers upstream FBZ POST /api/rankings/charts/sync,
+// invalidates the catalog cache, and returns fresh sync stats + catalog.
+func (s *Service) SyncFBZPopularCharts(ctx context.Context) (*PopularChartsSyncResponse, error) {
+	if s.fbzRankings == nil || !s.fbzRankings.Configured() {
+		return nil, ErrFBZNotConfigured
+	}
+	syncRes, err := s.fbzRankings.SyncExternalRankingCharts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrFBZUnavailable, redactChartError(err, "").Error())
+	}
+	s.InvalidateFBZChartsCache()
+	catalog, err := s.ListPopularCharts(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	return &PopularChartsSyncResponse{
+		Sync:    syncRes,
+		Catalog: catalog,
+	}, nil
 }
 
 // RunPopularOnce executes one popular-chart evaluation cycle under an in-process single-flight lock.
@@ -111,20 +310,17 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 		prov := s.findChartProvider(entry.key)
 		if prov == nil {
 			failedSources++
-			run.Warnings = append(run.Warnings, fmt.Sprintf("%s: 未找到数据源提供者", entry.key))
+			run.Warnings = append(run.Warnings, fmt.Sprintf("%s: FBZ 排行榜未配置，无法抓取", entry.key))
 			continue
 		}
-		fetchLimit := entry.cfg.MaxItems
-		if fetchLimit <= 0 {
-			fetchLimit = 10
-		}
+		fetchLimit := clampPopularMaxItems(entry.cfg.MaxItems)
 		fetched, fErr := prov.Fetch(ctx, entry.key, fetchLimit)
 		if fErr != nil {
 			failedSources++
-			warn := fmt.Sprintf("%s: %s", entry.key, fErr.Error())
+			warn := fmt.Sprintf("%s: %s", entry.key, redactChartError(fErr, "").Error())
 			run.Warnings = append(run.Warnings, warn)
 			if s.logger != nil {
-				s.logger.Warn("popular chart fetch warning", "source", entry.key, "error", fErr.Error())
+				s.logger.Warn("popular chart fetch warning", "source", entry.key, "error", redactChartError(fErr, "").Error())
 			}
 			if ctx.Err() != nil {
 				break
@@ -146,14 +342,41 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 				season = 1
 			}
 
-			// Optional TMDB enrichment for Douban / Bangumi items lacking TMDBID.
-			if ci.TMDBID <= 0 && s.tmdbResolver != nil {
-				if match, mErr := s.tmdbResolver.ResolveByTitle(ctx, ci.Title, mt, ci.Year); mErr == nil && match != nil && match.TMDBID > 0 {
+			// 0. R18 / adult safety guard: always skip adult entries before any enrichment or insert.
+			if ci.IsAdult {
+				pi := PopularItem{
+					RunID:     runID,
+					Source:    entry.key,
+					MediaType: mt,
+					TMDBID:    ci.TMDBID,
+					Title:     strings.TrimSpace(ci.Title),
+					Year:      ci.Year,
+					Rating:    ci.Rating,
+					Season:    season,
+					Decision:  "filtered",
+					Reason:    "已拦截 R18 / 成人内容",
+					CreatedAt: s.nowFn().UTC().Format(time.RFC3339Nano),
+				}
+				run.FilteredCount++
+				items = append(items, pi)
+				continue
+			}
+
+			// Optional TMDB enrichment for FBZ items lacking TMDBID (e.g. douban_* / bangumi_today).
+			needTMDBEnrich := ci.TMDBID <= 0 && s.tmdbResolver != nil && !(ci.InLibrary && cfg.SkipInLibrary && (entry.cfg.MinYear == 0 || ci.Year > 0))
+			if needTMDBEnrich {
+				match, mErr := s.tmdbResolver.ResolveByTitle(ctx, ci.Title, mt, ci.Year)
+				if (mErr != nil || match == nil || match.TMDBID <= 0) && strings.TrimSpace(ci.OriginalTitle) != "" && !strings.EqualFold(strings.TrimSpace(ci.OriginalTitle), strings.TrimSpace(ci.Title)) {
+					match, mErr = s.tmdbResolver.ResolveByTitle(ctx, ci.OriginalTitle, mt, ci.Year)
+				}
+				if mErr == nil && match != nil && match.TMDBID > 0 {
 					ci.TMDBID = match.TMDBID
 					if match.MediaType != "" {
 						mt = normalizeMediaType(match.MediaType)
 						if mt == "movie" {
 							season = 0
+						} else if season <= 0 {
+							season = 1
 						}
 					}
 					if ci.Year == 0 && match.Year > 0 {
@@ -230,20 +453,30 @@ func (s *Service) RunPopularOnce(ctx context.Context, req PopularRunRequest) (*P
 			}
 
 			// 4. Emby / FBZ in-library deduplication.
-			if cfg.SkipInLibrary && s.libraryChecker != nil && ci.TMDBID > 0 {
-				inLib, libTitle, lErr := s.libraryChecker.IsInLibrary(ctx, mt, ci.TMDBID, season)
-				if lErr != nil {
-					run.Warnings = append(run.Warnings, fmt.Sprintf("库内查重异常 (%s): %s", ci.Title, lErr.Error()))
-				} else if inLib {
+			// Trust FBZ inLibrary=true directly first, and keep MediaHub libraryChecker as fallback.
+			if cfg.SkipInLibrary {
+				if ci.InLibrary {
 					pi.Decision = "skipped_in_library"
-					if libTitle != "" {
-						pi.Reason = fmt.Sprintf("媒体库已存在: %s", libTitle)
-					} else {
-						pi.Reason = "媒体库已存在该条目"
-					}
+					pi.Reason = "FBZ 媒体库已存在该条目"
 					run.SkippedLibraryCount++
 					items = append(items, pi)
 					continue
+				}
+				if s.libraryChecker != nil && ci.TMDBID > 0 {
+					inLib, libTitle, lErr := s.libraryChecker.IsInLibrary(ctx, mt, ci.TMDBID, season)
+					if lErr != nil {
+						run.Warnings = append(run.Warnings, fmt.Sprintf("库内查重异常 (%s): %s", ci.Title, lErr.Error()))
+					} else if inLib {
+						pi.Decision = "skipped_in_library"
+						if libTitle != "" {
+							pi.Reason = fmt.Sprintf("媒体库已存在: %s", libTitle)
+						} else {
+							pi.Reason = "媒体库已存在该条目"
+						}
+						run.SkippedLibraryCount++
+						items = append(items, pi)
+						continue
+					}
 				}
 			}
 
@@ -345,6 +578,9 @@ func (s *Service) findChartProvider(sourceKey string) ChartProvider {
 			return prov
 		}
 	}
+	if s.fbzRankings != nil {
+		return &FBZChartProvider{Client: s.fbzRankings}
+	}
 	return nil
 }
 
@@ -353,6 +589,49 @@ func chartDedupeKey(mediaType string, tmdbID int64, season int, title string, ye
 		return fmt.Sprintf("tmdb:%s:%d:%d", mediaType, tmdbID, season)
 	}
 	return fmt.Sprintf("title:%s:%s:%d:%d", mediaType, NormalizeTitleKey(title), year, season)
+}
+
+// ReloadPopularScheduler notifies the running popular-subscription scheduler loop
+// to immediately pick up configuration changes without races.
+func (s *Service) ReloadPopularScheduler() {
+	if s == nil {
+		return
+	}
+	s.schedReloadCount.Add(1)
+	if s.schedReloadCh != nil {
+		select {
+		case s.schedReloadCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// PopularSchedulerReloadCount returns how many times ReloadPopularScheduler has been triggered.
+func (s *Service) PopularSchedulerReloadCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.schedReloadCount.Load()
+}
+
+func shouldResetPopularLastRun(prevEnabled bool, prevCron string, next *PopularConfig) bool {
+	if next == nil {
+		return false
+	}
+	return next.CronExpr != prevCron || (next.Enabled && !prevEnabled)
+}
+
+func applyPopularSchedulerReload(cfg *PopularConfig, lastRunAt *time.Time, lastEnabled *bool, lastCronExpr *string) bool {
+	if cfg == nil {
+		return false
+	}
+	reset := shouldResetPopularLastRun(*lastEnabled, *lastCronExpr, cfg)
+	if reset && lastRunAt != nil {
+		*lastRunAt = time.Time{}
+	}
+	*lastCronExpr = cfg.CronExpr
+	*lastEnabled = cfg.Enabled
+	return reset
 }
 
 // StartScheduler starts the background popular-subscription scheduler loop.
@@ -371,12 +650,34 @@ func (s *Service) StartScheduler(ctx context.Context) {
 		ticker := time.NewTicker(1 * time.Minute)
 		defer ticker.Stop()
 		var lastRunAt time.Time
+		var lastCronExpr string
+		var lastEnabled bool
+		if initCfg, err := s.store.GetPopularConfig(runCtx); err == nil && initCfg != nil {
+			lastCronExpr = initCfg.CronExpr
+			lastEnabled = initCfg.Enabled
+		}
 		for {
 			select {
 			case <-runCtx.Done():
 				return
+			case <-s.schedReloadCh:
+				cfg, err := s.store.GetPopularConfig(runCtx)
+				if err == nil && cfg != nil {
+					applyPopularSchedulerReload(cfg, &lastRunAt, &lastEnabled, &lastCronExpr)
+					if s.logger != nil {
+						s.logger.Info("popular subscription scheduler reloaded",
+							"enabled", cfg.Enabled,
+							"cron_expr", cfg.CronExpr,
+							"interval_minutes", cfg.IntervalMinutes,
+						)
+					}
+				}
 			case now := <-ticker.C:
-				s.tickPopularScheduler(runCtx, now.In(time.Local), &lastRunAt)
+				cfg, err := s.store.GetPopularConfig(runCtx)
+				if err == nil && cfg != nil {
+					applyPopularSchedulerReload(cfg, &lastRunAt, &lastEnabled, &lastCronExpr)
+					s.tickPopularSchedulerWithConfig(runCtx, now.In(time.Local), cfg, &lastRunAt)
+				}
 			}
 		}
 	}()
@@ -400,7 +701,14 @@ func (s *Service) StopScheduler() {
 
 func (s *Service) tickPopularScheduler(ctx context.Context, now time.Time, lastRunAt *time.Time) {
 	cfg, err := s.store.GetPopularConfig(ctx)
-	if err != nil || cfg == nil || !cfg.Enabled {
+	if err != nil || cfg == nil {
+		return
+	}
+	s.tickPopularSchedulerWithConfig(ctx, now, cfg, lastRunAt)
+}
+
+func (s *Service) tickPopularSchedulerWithConfig(ctx context.Context, now time.Time, cfg *PopularConfig, lastRunAt *time.Time) {
+	if cfg == nil || !cfg.Enabled {
 		return
 	}
 	interval := time.Duration(cfg.IntervalMinutes) * time.Minute
