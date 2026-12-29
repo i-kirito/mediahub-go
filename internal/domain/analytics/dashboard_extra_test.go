@@ -1,6 +1,18 @@
 package analytics
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+)
 
 func TestAggregateLatestMediaItemsMergesSeriesAndEpisodes(t *testing.T) {
 	items := []RecentMediaItem{
@@ -90,5 +102,232 @@ func TestAggregateLatestMediaItemsMergesSeriesAndEpisodes(t *testing.T) {
 	// 3. Movie preserved as Movie
 	if got[2].ID != "m-999" || got[2].Type != "Movie" || got[2].Name != "沙丘" || got[2].ImageTag != "movie-poster-tag" {
 		t.Errorf("unexpected item[2]: %+v", got[2])
+	}
+}
+
+type fakeFastLibrariesEmby struct {
+	mu                sync.Mutex
+	libs              []LibraryInfo
+	libsErr           error
+	getLibrariesCalls atomic.Int32
+	getCountsCalls    atomic.Int32
+	getRecentCalls    atomic.Int32
+	getSessionsCalls  atomic.Int32
+	getUsersCalls     atomic.Int32
+	pingCalls         atomic.Int32
+}
+
+var (
+	_ EmbyProvider        = (*fakeFastLibrariesEmby)(nil)
+	_ LibraryListProvider = (*fakeFastLibrariesEmby)(nil)
+)
+
+func (f *fakeFastLibrariesEmby) GetLibraries(ctx context.Context) ([]LibraryInfo, error) {
+	f.getLibrariesCalls.Add(1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.libsErr != nil {
+		return nil, f.libsErr
+	}
+	cp := make([]LibraryInfo, len(f.libs))
+	copy(cp, f.libs)
+	return cp, nil
+}
+
+func (f *fakeFastLibrariesEmby) GetLibraryCounts(ctx context.Context) (LibraryCounts, error) {
+	f.getCountsCalls.Add(1)
+	return LibraryCounts{}, nil
+}
+
+func (f *fakeFastLibrariesEmby) GetUserCount(ctx context.Context) (int, error) {
+	f.getUsersCalls.Add(1)
+	return 0, nil
+}
+
+func (f *fakeFastLibrariesEmby) GetActiveSessions(ctx context.Context) ([]ActiveSession, error) {
+	f.getSessionsCalls.Add(1)
+	return nil, nil
+}
+
+func (f *fakeFastLibrariesEmby) GetRecentlyAdded(ctx context.Context, limit int) ([]RecentMediaItem, error) {
+	f.getRecentCalls.Add(1)
+	return nil, nil
+}
+
+func (f *fakeFastLibrariesEmby) Ping(ctx context.Context) error {
+	f.pingCalls.Add(1)
+	return nil
+}
+
+type fakeLegacyEmbyOnly struct {
+	countsCalls atomic.Int32
+	libs        []LibraryInfo
+}
+
+var _ EmbyProvider = (*fakeLegacyEmbyOnly)(nil)
+
+func (f *fakeLegacyEmbyOnly) GetLibraryCounts(ctx context.Context) (LibraryCounts, error) {
+	f.countsCalls.Add(1)
+	return LibraryCounts{
+		Movies:    10,
+		Libraries: f.libs,
+	}, nil
+}
+
+func (f *fakeLegacyEmbyOnly) GetUserCount(ctx context.Context) (int, error) { return 2, nil }
+func (f *fakeLegacyEmbyOnly) GetActiveSessions(ctx context.Context) ([]ActiveSession, error) {
+	return []ActiveSession{}, nil
+}
+func (f *fakeLegacyEmbyOnly) GetRecentlyAdded(ctx context.Context, limit int) ([]RecentMediaItem, error) {
+	return []RecentMediaItem{}, nil
+}
+func (f *fakeLegacyEmbyOnly) Ping(ctx context.Context) error { return nil }
+
+func TestHandleLibrariesUsesLibraryListProviderCachingRefreshAndStaleFallback(t *testing.T) {
+	var nowMu sync.Mutex
+	currentTime := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return currentTime
+	}
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		currentTime = currentTime.Add(d)
+		nowMu.Unlock()
+	}
+
+	fake := &fakeFastLibrariesEmby{
+		libs: []LibraryInfo{
+			{ID: "lib-1", Name: "电影", Type: "movies"},
+			{ID: "lib-2", Name: "杂项", Type: ""},
+		},
+	}
+
+	svc := NewService(
+		WithEmbyProvider(fake),
+		WithClock(clock),
+	)
+	router := chi.NewRouter()
+	svc.MountRoutes(router)
+
+	doGet := func(target string) (string, []LegacyLibraryBrief) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", target, rec.Code, rec.Body.String())
+		}
+		var payload struct {
+			Status string               `json:"status"`
+			Data   []LegacyLibraryBrief `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode response: %v (body=%s)", err, rec.Body.String())
+		}
+		return payload.Status, payload.Data
+	}
+
+	// 1. Cold load uses LibraryListProvider exclusively; zero heavy overview calls.
+	status, libs := doGet("/api/stats/libraries")
+	if status != "success" {
+		t.Fatalf("status=%q, want success", status)
+	}
+	if len(libs) != 2 || libs[0].ID != "lib-1" || libs[0].Name != "电影" || libs[0].CollectionType != "movies" {
+		t.Fatalf("unexpected libraries payload: %+v", libs)
+	}
+	if libs[1].ID != "lib-2" || libs[1].CollectionType != "unknown" {
+		t.Fatalf("expected empty CollectionType normalized to unknown, got %+v", libs[1])
+	}
+	if got := fake.getLibrariesCalls.Load(); got != 1 {
+		t.Fatalf("GetLibraries calls=%d, want 1", got)
+	}
+	if fake.getCountsCalls.Load() != 0 || fake.getRecentCalls.Load() != 0 ||
+		fake.getSessionsCalls.Load() != 0 || fake.getUsersCalls.Load() != 0 || fake.pingCalls.Load() != 0 {
+		t.Fatalf("unexpected heavy Emby calls: counts=%d recent=%d sessions=%d users=%d ping=%d",
+			fake.getCountsCalls.Load(), fake.getRecentCalls.Load(),
+			fake.getSessionsCalls.Load(), fake.getUsersCalls.Load(), fake.pingCalls.Load())
+	}
+
+	// 2. Subsequent requests within 10 minutes (including past 30s defaultCacheTTL) hit cache.
+	_, _ = doGet("/api/stats/libraries")
+	advance(45 * time.Second)
+	_, _ = doGet("/api/stats/libraries")
+	advance(9 * time.Minute)
+	status, libs = doGet("/api/stats/libraries")
+	if status != "success" || len(libs) != 2 {
+		t.Fatalf("cached response invalid: status=%q libs=%+v", status, libs)
+	}
+	if got := fake.getLibrariesCalls.Load(); got != 1 {
+		t.Fatalf("expected 10m cache hit (calls=1), got %d", got)
+	}
+
+	// 3. ?refresh=1 forces bypass and updates cached snapshot.
+	fake.mu.Lock()
+	fake.libs = []LibraryInfo{
+		{ID: "lib-1", Name: "电影", Type: "movies"},
+		{ID: "lib-2", Name: "剧集", Type: "tvshows"},
+		{ID: "lib-3", Name: "动漫", Type: "tvshows"},
+	}
+	fake.mu.Unlock()
+
+	status, libs = doGet("/api/stats/libraries?refresh=1")
+	if status != "success" || len(libs) != 3 || libs[2].ID != "lib-3" {
+		t.Fatalf("refresh response invalid: status=%q libs=%+v", status, libs)
+	}
+	if got := fake.getLibrariesCalls.Load(); got != 2 {
+		t.Fatalf("expected refresh to invoke upstream (calls=2), got %d", got)
+	}
+
+	// 4. After 10m TTL expires, transient upstream error falls back to stale cache.
+	advance(10*time.Minute + time.Second)
+	fake.mu.Lock()
+	fake.libsErr = errors.New("upstream timeout")
+	fake.mu.Unlock()
+
+	status, libs = doGet("/api/stats/libraries")
+	if status != "success" || len(libs) != 3 || libs[2].ID != "lib-3" {
+		t.Fatalf("expected stale cache fallback on error, got status=%q libs=%+v", status, libs)
+	}
+	if got := fake.getLibrariesCalls.Load(); got != 3 {
+		t.Fatalf("expected expired request to attempt upstream (calls=3), got %d", got)
+	}
+
+	// Heavy overview methods must still have 0 calls throughout.
+	if fake.getCountsCalls.Load() != 0 || fake.getRecentCalls.Load() != 0 ||
+		fake.getSessionsCalls.Load() != 0 || fake.getUsersCalls.Load() != 0 {
+		t.Fatalf("heavy methods were unexpectedly invoked")
+	}
+}
+
+func TestHandleLibrariesFallbackToOverviewWhenProviderDoesNotImplementLibraryList(t *testing.T) {
+	legacy := &fakeLegacyEmbyOnly{
+		libs: []LibraryInfo{
+			{ID: "old-1", Name: "经典电影", Type: "movies", ItemCount: 10},
+		},
+	}
+	svc := NewService(WithEmbyProvider(legacy))
+	router := chi.NewRouter()
+	svc.MountRoutes(router)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/stats/libraries", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Status string               `json:"status"`
+		Data   []LegacyLibraryBrief `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if payload.Status != "success" || len(payload.Data) != 1 || payload.Data[0].ID != "old-1" || payload.Data[0].Name != "经典电影" {
+		t.Fatalf("unexpected fallback payload: %+v", payload)
+	}
+	if legacy.countsCalls.Load() != 1 {
+		t.Fatalf("expected legacy fallback to call GetLibraryCounts once, got %d", legacy.countsCalls.Load())
 	}
 }
