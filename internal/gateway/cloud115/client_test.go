@@ -1030,10 +1030,17 @@ func TestCloud115IsDirStrictlyEmpty(t *testing.T) {
 		t.Fatalf("canceled ctx must not issue HTTP request, hits=%d", hits.Load())
 	}
 
-	// 2. Strictly empty response (state=true, count=0, data=[]).
-	respBody.Store(`{"state":true,"count":0,"data":[]}`)
-	if empty, err := c.IsDirStrictlyEmpty(context.Background(), "555"); err != nil || !empty {
-		t.Fatalf("expected strictly empty true, got empty=%v err=%v", empty, err)
+	// 2. Strictly empty response accepts ONLY the 4 exact whitelisted state tokens: true, 1, "1", "true".
+	for _, okBody := range []string{
+		`{"state":true,"count":0,"data":[]}`,
+		`{"state":1,"count":0,"data":[]}`,
+		`{"state":"1","count":0,"data":[]}`,
+		`{"state":"true","count":0,"data":[]}`,
+	} {
+		respBody.Store(okBody)
+		if empty, err := c.IsDirStrictlyEmpty(context.Background(), "555"); err != nil || !empty {
+			t.Fatalf("expected strictly empty true for %s, got empty=%v err=%v", okBody, empty, err)
+		}
 	}
 
 	// 3. count > 0 MUST return non-empty even if data is empty.
@@ -1059,6 +1066,11 @@ func TestCloud115IsDirStrictlyEmpty(t *testing.T) {
 		`{"state":{},"count":0,"data":[]}`,
 		`{"state":[],"count":0,"data":[]}`,
 		`{"state":"unknown","count":0,"data":[]}`,
+		`{"state":" TRUE ","count":0,"data":[]}`,
+		`{"state":" 1 ","count":0,"data":[]}`,
+		`{"state":"TRUE","count":0,"data":[]}`,
+		`{"state":1.0000000000000001,"count":0,"data":[]}`,
+		`{"state":1.0,"count":0,"data":[]}`,
 		`{"state":null,"count":0,"data":[]}`,
 		`{"state":0,"count":0,"data":[]}`,
 		`{"state":"","count":0,"data":[]}`,

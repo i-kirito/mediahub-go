@@ -1,6 +1,7 @@
 package cloud115
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -391,23 +392,14 @@ func (c *HTTPClient) IsDirStrictlyEmpty(ctx context.Context, cid string) (bool, 
 	return c.decodeStrictEmptyDir("/files", body)
 }
 
-func isStrictCloud115StateTrue(state any) bool {
-	switch v := state.(type) {
-	case bool:
-		return v
-	case float64:
-		return v == 1
-	case string:
-		s := strings.TrimSpace(v)
-		return s == "1" || strings.EqualFold(s, "true")
-	default:
-		return false
-	}
+func isStrictCloud115StateToken(raw json.RawMessage) bool {
+	tok := string(bytes.TrimSpace(raw))
+	return tok == "true" || tok == "1" || tok == `"1"` || tok == `"true"`
 }
 
 func (c *HTTPClient) decodeStrictEmptyDir(path string, body []byte) (bool, error) {
 	var raw struct {
-		State   any             `json:"state"`
+		State   json.RawMessage `json:"state"`
 		ErrNo   int             `json:"errNo"`
 		Errno   int             `json:"errno"`
 		Error   string          `json:"error"`
@@ -418,11 +410,15 @@ func (c *HTTPClient) decodeStrictEmptyDir(path string, body []byte) (bool, error
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return false, c.sanitizeError(fmt.Errorf("cloud115: decode %s strict empty response: %w", path, err))
 	}
-	if err := c.checkAPIState(http.MethodGet, path, http.StatusOK, nil, raw.State, firstNonZero(raw.ErrNo, raw.Errno), firstNonEmpty(raw.Error, raw.Message), false); err != nil {
+	var stateAny any
+	if len(raw.State) > 0 {
+		_ = json.Unmarshal(raw.State, &stateAny)
+	}
+	if err := c.checkAPIState(http.MethodGet, path, http.StatusOK, nil, stateAny, firstNonZero(raw.ErrNo, raw.Errno), firstNonEmpty(raw.Error, raw.Message), false); err != nil {
 		return false, err
 	}
-	if !isStrictCloud115StateTrue(raw.State) {
-		return false, fmt.Errorf("cloud115: %s response has non-success state %T", path, raw.State)
+	if !isStrictCloud115StateToken(raw.State) {
+		return false, fmt.Errorf("cloud115: %s response has non-whitelisted state %q", path, string(bytes.TrimSpace(raw.State)))
 	}
 	trimmedData := strings.TrimSpace(string(raw.Data))
 	if !strings.HasPrefix(trimmedData, "[") {
