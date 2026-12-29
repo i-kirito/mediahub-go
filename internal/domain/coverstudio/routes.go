@@ -1,0 +1,572 @@
+package coverstudio
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+)
+
+const (
+	maxJSONBodyBytes = 2 << 20 // 2 MiB for JSON requests
+)
+
+// MountRoutes registers all /api/plugins/cover_studio/* endpoints.
+// The caller (internal/web/router.go) wraps this group with CSRFMiddleware,
+// AuthMiddleware, and RequireAdmin.
+func (s *Service) MountRoutes(r chi.Router) {
+	r.Get("/api/plugins/cover_studio/status", s.handleStatus)
+	r.Get("/api/plugins/cover_studio/catalog", s.handleCatalog)
+	r.Get("/api/plugins/cover_studio/libraries", s.handleListLibraries)
+
+	r.Get("/api/plugins/cover_studio/projects", s.handleListProjects)
+	r.Put("/api/plugins/cover_studio/projects", s.handleSaveProject)
+	r.Put("/api/plugins/cover_studio/projects/{library_id}", s.handleSaveProject)
+	r.Delete("/api/plugins/cover_studio/projects", s.handleDeleteProject)
+	r.Delete("/api/plugins/cover_studio/projects/{library_id}", s.handleDeleteProject)
+
+	r.Get("/api/plugins/cover_studio/templates", s.handleListTemplates)
+	r.Post("/api/plugins/cover_studio/templates", s.handleCreateTemplate)
+	r.Put("/api/plugins/cover_studio/templates/{id}", s.handleUpdateTemplate)
+	r.Delete("/api/plugins/cover_studio/templates/{id}", s.handleDeleteTemplate)
+	r.Post("/api/plugins/cover_studio/templates/import", s.handleImportTemplate)
+	r.Get("/api/plugins/cover_studio/templates/{id}/export", s.handleExportTemplate)
+
+	r.Get("/api/plugins/cover_studio/assets", s.handleListAssets)
+	r.Post("/api/plugins/cover_studio/assets", s.handleUploadAsset)
+	r.Post("/api/plugins/cover_studio/assets/import-media", s.handleImportMediaAssets)
+	r.Get("/api/plugins/cover_studio/assets/{id}", s.handleGetAsset)
+	r.Delete("/api/plugins/cover_studio/assets/{id}", s.handleDeleteAsset)
+
+	r.Get("/api/plugins/cover_studio/fonts", s.handleListFonts)
+	r.Post("/api/plugins/cover_studio/fonts", s.handleUploadFont)
+	r.Delete("/api/plugins/cover_studio/fonts/{id}", s.handleDeleteFont)
+
+	r.Post("/api/plugins/cover_studio/preview", s.handlePreview)
+	r.Post("/api/plugins/cover_studio/generate", s.handleGenerate)
+
+	r.Get("/api/plugins/cover_studio/jobs", s.handleListJobs)
+	r.Post("/api/plugins/cover_studio/jobs/{id}/cancel", s.handleCancelJob)
+	r.Get("/api/plugins/cover_studio/jobs/{id}/download", s.handleDownloadJob)
+
+	r.Get("/api/plugins/cover_studio/schedules", s.handleListSchedules)
+	r.Post("/api/plugins/cover_studio/schedules", s.handleCreateSchedule)
+	r.Put("/api/plugins/cover_studio/schedules/{id}", s.handleUpdateSchedule)
+	r.Delete("/api/plugins/cover_studio/schedules/{id}", s.handleDeleteSchedule)
+
+	r.Get("/api/plugins/cover_studio/history", s.handleListHistory)
+	r.Get("/api/plugins/cover_studio/history/{id}/image", s.handleGetHistoryImage)
+	r.Get("/api/plugins/cover_studio/backups", s.handleListBackups)
+	r.Post("/api/plugins/cover_studio/backups/{id}/restore", s.handleRestoreBackup)
+}
+
+// Routes returns a standalone chi.Router mounted with all Cover Studio routes (for unit tests).
+func (s *Service) Routes() chi.Router {
+	r := chi.NewRouter()
+	s.MountRoutes(r)
+	return r
+}
+
+func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, s.Status(r.Context()))
+}
+
+func (s *Service) handleCatalog(w http.ResponseWriter, _ *http.Request) {
+	writeOK(w, Catalog())
+}
+
+func (s *Service) handleListLibraries(w http.ResponseWriter, r *http.Request) {
+	libs, err := s.ListLibraries(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, libs)
+}
+
+func (s *Service) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	items, err := s.ListProjects(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, items)
+}
+
+func (s *Service) handleSaveProject(w http.ResponseWriter, r *http.Request) {
+	var p Project
+	if err := decodeJSON(w, r, &p, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if paramID := strings.TrimSpace(chi.URLParam(r, "library_id")); paramID != "" {
+		p.LibraryID = paramID
+	}
+	saved, err := s.SaveProject(r.Context(), p)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, saved)
+}
+
+func (s *Service) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	libID := strings.TrimSpace(chi.URLParam(r, "library_id"))
+	if libID == "" {
+		libID = strings.TrimSpace(r.URL.Query().Get("library_id"))
+	}
+	if err := s.DeleteProject(r.Context(), libID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"deleted": true, "library_id": libID})
+}
+
+func (s *Service) handleListTemplates(w http.ResponseWriter, r *http.Request) {
+	items, err := s.ListTemplates(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, items)
+}
+
+func (s *Service) handleCreateTemplate(w http.ResponseWriter, r *http.Request) {
+	var t Template
+	if err := decodeJSON(w, r, &t, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	saved, err := s.CreateTemplate(r.Context(), t)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, saved)
+}
+
+func (s *Service) handleUpdateTemplate(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	var t Template
+	if err := decodeJSON(w, r, &t, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	saved, err := s.UpdateTemplate(r.Context(), id, t)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, saved)
+}
+
+func (s *Service) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if err := s.DeleteTemplate(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"deleted": true, "id": id})
+}
+
+func (s *Service) handleImportTemplate(w http.ResponseWriter, r *http.Request) {
+	body := http.MaxBytesReader(w, r.Body, 512<<10)
+	defer body.Close()
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		writeErr(w, ErrPayloadTooLarge)
+		return
+	}
+	saved, err := s.ImportTemplate(r.Context(), raw)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, saved)
+}
+
+func (s *Service) handleExportTemplate(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	env, err := s.ExportTemplate(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="cover-template-`+sanitizeDisplayName(id, "export")+`.json"`)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(env)
+}
+
+func (s *Service) handleListAssets(w http.ResponseWriter, r *http.Request) {
+	libID := strings.TrimSpace(r.URL.Query().Get("library_id"))
+	items, err := s.ListAssets(r.Context(), libID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, items)
+}
+
+func (s *Service) handleUploadAsset(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxAssetUploadBytes+512<<10)
+	if err := r.ParseMultipartForm(MaxAssetUploadBytes); err != nil {
+		writeErr(w, ErrPayloadTooLarge)
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, ErrInvalidArgument)
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, MaxAssetUploadBytes+1))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(data) > MaxAssetUploadBytes {
+		writeErr(w, ErrPayloadTooLarge)
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	if name == "" && header != nil {
+		name = header.Filename
+	}
+	category := r.FormValue("category")
+	libraryID := r.FormValue("library_id")
+	saved, err := s.UploadAsset(r.Context(), name, category, libraryID, data)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, saved)
+}
+
+func (s *Service) handleImportMediaAssets(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		LibraryID string `json:"library_id"`
+		Limit     int    `json:"limit"`
+	}
+	if err := decodeJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	items, err := s.ImportMediaAssets(r.Context(), req.LibraryID, req.Limit)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, items)
+}
+
+func (s *Service) handleGetAsset(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	raw, a, err := s.GetAssetBytes(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", a.MimeType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Service) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if err := s.DeleteAsset(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"deleted": true, "id": id})
+}
+
+func (s *Service) handleListFonts(w http.ResponseWriter, r *http.Request) {
+	data, err := s.ListFonts(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleUploadFont(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxFontUploadBytes+512<<10)
+	if err := r.ParseMultipartForm(MaxFontUploadBytes); err != nil {
+		writeErr(w, ErrPayloadTooLarge)
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, ErrInvalidArgument)
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, MaxFontUploadBytes+1))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(data) > MaxFontUploadBytes {
+		writeErr(w, ErrPayloadTooLarge)
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	if name == "" && header != nil {
+		name = header.Filename
+	}
+	saved, err := s.UploadFont(r.Context(), name, data)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, saved)
+}
+
+func (s *Service) handleDeleteFont(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if err := s.DeleteFont(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"deleted": true, "id": id})
+}
+
+func (s *Service) handlePreview(w http.ResponseWriter, r *http.Request) {
+	var req RenderRequest
+	if err := decodeJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	res, err := s.RenderPreview(r.Context(), req)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", res.MimeType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(res.Data)))
+	w.Header().Set("X-Cover-Width", strconv.Itoa(res.Width))
+	w.Header().Set("X-Cover-Height", strconv.Itoa(res.Height))
+	w.Header().Set("X-Cover-Frames", strconv.Itoa(res.Frames))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(res.Data)
+}
+
+func (s *Service) handleGenerate(w http.ResponseWriter, r *http.Request) {
+	var req GenerateRequest
+	if err := decodeJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	job, err := s.StartGenerateJob(r.Context(), req, "")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, job)
+}
+
+func (s *Service) handleListJobs(w http.ResponseWriter, r *http.Request) {
+	items, err := s.ListJobs(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, items)
+}
+
+func (s *Service) handleCancelJob(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	job, err := s.CancelJob(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, job)
+}
+
+func (s *Service) handleDownloadJob(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	raw, hist, err := s.DownloadJobOutput(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ext := mimeToExt(hist.MimeType)
+	if ext == "" {
+		ext = "png"
+	}
+	w.Header().Set("Content-Type", hist.MimeType)
+	w.Header().Set("Content-Disposition", `attachment; filename="cover-`+sanitizeDisplayName(hist.LibraryID, "output")+`.`+ext+`"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Service) handleListSchedules(w http.ResponseWriter, r *http.Request) {
+	items, err := s.ListSchedules(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, items)
+}
+
+func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
+	var sc Schedule
+	if err := decodeJSON(w, r, &sc, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	sc.ID = ""
+	saved, err := s.SaveSchedule(r.Context(), sc)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, saved)
+}
+
+func (s *Service) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	var sc Schedule
+	if err := decodeJSON(w, r, &sc, maxJSONBodyBytes); err != nil {
+		writeErr(w, err)
+		return
+	}
+	sc.ID = id
+	saved, err := s.SaveSchedule(r.Context(), sc)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, saved)
+}
+
+func (s *Service) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if err := s.DeleteSchedule(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"deleted": true, "id": id})
+}
+
+func (s *Service) handleListHistory(w http.ResponseWriter, r *http.Request) {
+	items, err := s.ListHistory(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, items)
+}
+
+func (s *Service) handleGetHistoryImage(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	raw, hist, err := s.GetHistoryImage(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", hist.MimeType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Service) handleListBackups(w http.ResponseWriter, r *http.Request) {
+	items, err := s.ListBackups(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, items)
+}
+
+func (s *Service) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	b, target, err := s.RestoreBackup(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, map[string]any{
+		"backup":        b,
+		"upload_target": target,
+		"restored":      true,
+	})
+}
+
+// ---------------- HTTP Helpers ----------------
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
+	body := http.MaxBytesReader(w, r.Body, maxBytes)
+	defer body.Close()
+	dec := json.NewDecoder(body)
+	if err := dec.Decode(dst); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return ErrPayloadTooLarge
+		}
+		return ErrInvalidArgument
+	}
+	return nil
+}
+
+func writeOK(w http.ResponseWriter, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status":  "success",
+		"success": true,
+		"data":    data,
+	})
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	errCode := "internal_error"
+	switch {
+	case errors.Is(err, ErrNotFound):
+		code = http.StatusNotFound
+		errCode = "not_found"
+	case errors.Is(err, ErrInvalidArgument), errors.Is(err, ErrJobNotCancellable):
+		code = http.StatusBadRequest
+		errCode = "invalid_argument"
+	case errors.Is(err, ErrUnsupportedMedia):
+		code = http.StatusUnsupportedMediaType
+		errCode = "unsupported_media_type"
+	case errors.Is(err, ErrPayloadTooLarge):
+		code = http.StatusRequestEntityTooLarge
+		errCode = "payload_too_large"
+	case errors.Is(err, ErrPathTraversal):
+		code = http.StatusForbidden
+		errCode = "path_traversal"
+	case errors.Is(err, ErrGatewayNotReady):
+		code = http.StatusServiceUnavailable
+		errCode = "gateway_not_configured"
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status":  "error",
+		"success": false,
+		"code":    errCode,
+		"message": err.Error(),
+	})
+}

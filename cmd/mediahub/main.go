@@ -19,6 +19,7 @@ import (
 	"mediahub-go/internal/domain/analytics"
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/domain/community"
+	"mediahub-go/internal/domain/coverstudio"
 	"mediahub-go/internal/domain/ingestion"
 	"mediahub-go/internal/domain/library"
 	"mediahub-go/internal/domain/notify"
@@ -1108,6 +1109,24 @@ func run() error {
 	})
 	defer subscriptionSvc.StopContentAutoScheduler()
 
+	// Initialize Cover Studio plugin service (FBZ dynamic covers + SubX Cover Studio).
+	coverStudioSvc := coverstudio.NewService(
+		coverstudio.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer),
+		coverstudio.WithDataDir(cfg.DataDir),
+		coverstudio.WithMediaGateway(coverstudio.NewEmbyMediaGateway(embyClient, func(sCtx context.Context) string {
+			if st := web.StoredMediaServerType(sCtx, dbMgr.MediaHub.Reader); st != "" {
+				return st
+			}
+			return string(mediaLinkStyle)
+		})),
+		coverstudio.WithLogger(logger),
+	)
+	if err := coverStudioSvc.EnsureSchema(ctx); err != nil {
+		return fmt.Errorf("ensure cover_studio schema: %w", err)
+	}
+	coverStudioSvc.StartScheduler(ctx)
+	defer coverStudioSvc.StopScheduler()
+
 	// 6. Schedule daily telemetry.db TTL cleanup + PRAGMA incremental_vacuum (03:30 daily).
 	scheduler := cron.New()
 	if _, err := scheduler.AddFunc("30 3 * * *", func() {
@@ -1177,10 +1196,12 @@ func run() error {
 		Subscription:   subscriptionSvc,
 		PTSub:          ptsubSvc,
 		ResourceHub:    resourceHubSvc,
+		CoverStudio:    coverStudioSvc,
 	}
 
 	cleanupBackground := func() {
 		cancelRun()
+		coverStudioSvc.StopScheduler()
 		ptsubSvc.StopScheduler()
 		subscriptionSvc.StopScheduler()
 		pluginsSvc.StopTGChannelMonitor()
@@ -1293,6 +1314,7 @@ func run() error {
 	}
 
 	cancelRun()
+	coverStudioSvc.StopScheduler()
 	ptsubSvc.StopScheduler()
 	subscriptionSvc.StopScheduler()
 	pluginsSvc.StopTGChannelMonitor()

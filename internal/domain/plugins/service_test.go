@@ -265,8 +265,8 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if listResp.Total != 8 || len(listResp.Plugins) != 8 {
-		t.Fatalf("expected 8 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
+	if listResp.Total != 9 || len(listResp.Plugins) != 9 {
+		t.Fatalf("expected 9 plugins, got total=%d len=%d", listResp.Total, len(listResp.Plugins))
 	}
 
 	removedSet := map[string]bool{
@@ -291,8 +291,8 @@ func TestRegistryPlugins_RetiredBlocked_AndSchemaIdempotent(t *testing.T) {
 			t.Fatalf("plugin %s updated_at %q does not match fixed-width SQLiteTimeLayout", p.ID, p.UpdatedAt)
 		}
 	}
-	if enabledCount != 7 {
-		t.Fatalf("expected 7 enabled plugins, got %d", enabledCount)
+	if enabledCount != 8 {
+		t.Fatalf("expected 8 enabled plugins, got %d", enabledCount)
 	}
 
 	// Removed plugins must return 404 on generic lifecycle/config/panel endpoints.

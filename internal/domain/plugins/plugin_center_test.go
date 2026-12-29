@@ -49,7 +49,7 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode plugins: %v", err)
 	}
-	if list.Status != "success" || len(list.Data) != 8 || len(list.Plugins) != 8 || list.Total != 8 {
+	if list.Status != "success" || len(list.Data) != 9 || len(list.Plugins) != 9 || list.Total != 9 {
 		t.Fatalf("unexpected plugin list envelope: status=%s data=%d plugins=%d total=%d", list.Status, len(list.Data), len(list.Plugins), list.Total)
 	}
 	removedIDs := map[string]bool{
@@ -83,10 +83,18 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 		t.Fatalf("quark115 runtime incomplete: %+v", quark.Runtime)
 	}
 	// Plugins without bundled panel assets must not advertise a panel.
-	for _, p := range list.Data {
+	var coverStudio *PluginDefinition
+	for i := range list.Data {
+		p := list.Data[i]
 		if p.ID == "cloud115" && p.Panel != nil {
 			t.Fatalf("cloud115 should not expose panel metadata without template assets: %+v", p.Panel)
 		}
+		if p.ID == "cover_studio" {
+			coverStudio = &list.Data[i]
+		}
+	}
+	if coverStudio == nil || coverStudio.Panel == nil || coverStudio.Panel.Script != "/static/js/cover-studio.js" || coverStudio.Panel.Style != "/static/css/cover-studio.css" {
+		t.Fatalf("cover_studio panel metadata incomplete: %+v", coverStudio)
 	}
 
 	// Config endpoint provides legacy data.schema + data.values.

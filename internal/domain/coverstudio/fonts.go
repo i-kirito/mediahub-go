@@ -1,0 +1,611 @@
+package coverstudio
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"io/fs"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/font/sfnt"
+	"golang.org/x/image/math/fixed"
+)
+
+type loadedFont struct {
+	Record FontRecord
+	Parsed *opentype.Font
+}
+
+// FontManager discovers system fonts (Alpine / Linux / macOS) and user-uploaded
+// fonts, parses TTF/OTF/TTC via pure-Go opentype, and renders CJK+Latin text
+// cleanly without tofu boxes.
+type FontManager struct {
+	mu          sync.RWMutex
+	userDir     string
+	systemFonts []*loadedFont
+	userFonts   map[string]*loadedFont
+	cjkSans     *loadedFont
+	cjkSerif    *loadedFont
+	latinSans   *loadedFont
+	latinBold   *loadedFont
+	latinSerif  *loadedFont
+}
+
+// NewFontManager creates a FontManager and performs initial system + custom font discovery.
+func NewFontManager(userDir string) *FontManager {
+	fm := &FontManager{
+		userDir:   strings.TrimSpace(userDir),
+		userFonts: make(map[string]*loadedFont),
+	}
+	fm.Discover()
+	return fm
+}
+
+// ValidateFontBytes checks SFNT/TTC magic bytes and parses the font via pure Go opentype.
+func ValidateFontBytes(data []byte) (format string, hasCJK bool, parsed *opentype.Font, err error) {
+	if len(data) < 12 {
+		return "", false, nil, fmt.Errorf("%w: font file too small", ErrUnsupportedMedia)
+	}
+	if len(data) > MaxFontUploadBytes {
+		return "", false, nil, ErrPayloadTooLarge
+	}
+	head := string(data[:4])
+	switch {
+	case data[0] == 0x00 && data[1] == 0x01 && data[2] == 0x00 && data[3] == 0x00, head == "true":
+		format = "ttf"
+		parsed, err = opentype.Parse(data)
+	case head == "OTTO":
+		format = "otf"
+		parsed, err = opentype.Parse(data)
+	case head == "ttcf":
+		format = "ttc"
+		parsed, err = parseBestFromCollection(data)
+	default:
+		return "", false, nil, fmt.Errorf("%w: invalid SFNT/TTC font header", ErrUnsupportedMedia)
+	}
+	if err != nil || parsed == nil {
+		return "", false, nil, fmt.Errorf("%w: parse font failed: %v", ErrUnsupportedMedia, err)
+	}
+	return format, fontHasCJK(parsed), parsed, nil
+}
+
+func parseBestFromCollection(data []byte) (*opentype.Font, error) {
+	col, err := opentype.ParseCollection(data)
+	if err != nil {
+		return nil, err
+	}
+	n := col.NumFonts()
+	if n == 0 {
+		return nil, fmt.Errorf("empty font collection")
+	}
+	var first *opentype.Font
+	for i := 0; i < n; i++ {
+		f, err := col.Font(i)
+		if err != nil || f == nil {
+			continue
+		}
+		if first == nil {
+			first = f
+		}
+		if fontHasCJK(f) {
+			return f, nil
+		}
+	}
+	if first == nil {
+		return nil, fmt.Errorf("no valid subfont in collection")
+	}
+	return first, nil
+}
+
+func fontHasCJK(f *opentype.Font) bool {
+	if f == nil {
+		return false
+	}
+	var buf sfnt.Buffer
+	probes := []rune{'影', '剧', '中', '文', '封', '面'}
+	hits := 0
+	for _, r := range probes {
+		idx, err := f.GlyphIndex(&buf, r)
+		if err == nil && idx != 0 {
+			hits++
+		}
+	}
+	return hits >= 4
+}
+
+func fontHasRune(f *opentype.Font, r rune) bool {
+	if f == nil {
+		return false
+	}
+	var buf sfnt.Buffer
+	idx, err := f.GlyphIndex(&buf, r)
+	return err == nil && idx != 0
+}
+
+// Discover scans standard Alpine/Linux/macOS directories and user font storage.
+func (fm *FontManager) Discover() {
+	candidates := []string{
+		// Alpine 3.21 & Linux CJK + DejaVu fonts
+		"/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+		"/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+		"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+		"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+		"/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+		"/usr/share/fonts/dejavu/DejaVuSans.ttf",
+		"/usr/share/fonts/dejavu/DejaVuSerif-Bold.ttf",
+		"/usr/share/fonts/dejavu/DejaVuSerif.ttf",
+		// macOS CJK & Latin fonts
+		"/System/Library/Fonts/PingFang.ttc",
+		"/System/Library/Fonts/STHeiti Medium.ttc",
+		"/System/Library/Fonts/STHeiti Light.ttc",
+		"/System/Library/Fonts/Hiragino Sans GB.ttc",
+		"/System/Library/Fonts/Supplemental/Songti.ttc",
+		"/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+		"/System/Library/Fonts/Avenir Next.ttc",
+		"/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+		"/System/Library/Fonts/Supplemental/Arial.ttf",
+		"/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
+	}
+
+	seen := make(map[string]bool)
+	var discovered []*loadedFont
+
+	tryLoad := func(p string) {
+		p = filepath.Clean(p)
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		fi, err := os.Stat(p)
+		if err != nil || fi.IsDir() || fi.Size() <= 0 || fi.Size() > 48<<20 {
+			return
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		var parsed *opentype.Font
+		var format string
+		switch ext {
+		case ".ttf":
+			format = "ttf"
+			parsed, err = opentype.Parse(raw)
+		case ".otf":
+			format = "otf"
+			parsed, err = opentype.Parse(raw)
+		case ".ttc", ".otc":
+			format = "ttc"
+			parsed, err = parseBestFromCollection(raw)
+		default:
+			return
+		}
+		if err != nil || parsed == nil {
+			return
+		}
+		base := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+		hasCJK := fontHasCJK(parsed)
+		lf := &loadedFont{
+			Record: FontRecord{
+				ID:        "sys:" + strings.ToLower(strings.ReplaceAll(base, " ", "_")),
+				Name:      base,
+				Family:    base,
+				Source:    "system",
+				Format:    format,
+				HasCJK:    hasCJK,
+				SizeBytes: fi.Size(),
+				Path:      p,
+			},
+			Parsed: parsed,
+		}
+		discovered = append(discovered, lf)
+	}
+
+	for _, c := range candidates {
+		tryLoad(c)
+	}
+	// Additional recursive scan of /usr/share/fonts (bounded) for Linux containers
+	// with alternative font packages.
+	if len(discovered) < 4 {
+		_ = filepath.WalkDir("/usr/share/fonts", func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			ext := strings.ToLower(filepath.Ext(path))
+			if ext == ".ttf" || ext == ".otf" || ext == ".ttc" {
+				tryLoad(path)
+				if len(discovered) >= 16 {
+					return fs.SkipAll
+				}
+			}
+			return nil
+		})
+	}
+
+	fm.mu.Lock()
+	defer fm.mu.Unlock()
+	fm.systemFonts = discovered
+	fm.cjkSans = nil
+	fm.cjkSerif = nil
+	fm.latinSans = nil
+	fm.latinBold = nil
+	fm.latinSerif = nil
+
+	for _, lf := range discovered {
+		lname := strings.ToLower(lf.Record.Name)
+		if lf.Record.HasCJK {
+			if strings.Contains(lname, "song") || strings.Contains(lname, "serif") || strings.Contains(lname, "kai") {
+				if fm.cjkSerif == nil {
+					fm.cjkSerif = lf
+				}
+			} else if fm.cjkSans == nil {
+				fm.cjkSans = lf
+			}
+		} else {
+			if strings.Contains(lname, "serif") || strings.Contains(lname, "georgia") {
+				if fm.latinSerif == nil {
+					fm.latinSerif = lf
+				}
+			} else if strings.Contains(lname, "bold") {
+				if fm.latinBold == nil {
+					fm.latinBold = lf
+				}
+			} else if fm.latinSans == nil {
+				fm.latinSans = lf
+			}
+		}
+	}
+	if fm.cjkSans == nil {
+		fm.cjkSans = fm.cjkSerif
+	}
+	if fm.cjkSerif == nil {
+		fm.cjkSerif = fm.cjkSans
+	}
+	if fm.latinBold == nil {
+		fm.latinBold = fm.latinSans
+	}
+	if fm.latinSans == nil {
+		fm.latinSans = fm.cjkSans
+	}
+	if fm.latinSerif == nil {
+		fm.latinSerif = fm.cjkSerif
+	}
+}
+
+// RegisterUserFont registers a parsed user-uploaded font by ID.
+func (fm *FontManager) RegisterUserFont(rec FontRecord, parsed *opentype.Font) {
+	if fm == nil || parsed == nil || rec.ID == "" {
+		return
+	}
+	fm.mu.Lock()
+	fm.userFonts[rec.ID] = &loadedFont{Record: rec, Parsed: parsed}
+	fm.mu.Unlock()
+}
+
+// RemoveUserFont removes an uploaded font from the runtime cache.
+func (fm *FontManager) RemoveUserFont(id string) {
+	if fm == nil {
+		return
+	}
+	fm.mu.Lock()
+	delete(fm.userFonts, id)
+	fm.mu.Unlock()
+}
+
+// SystemFonts returns metadata for all discovered system fonts.
+func (fm *FontManager) SystemFonts() []FontRecord {
+	fm.mu.RLock()
+	defer fm.mu.RUnlock()
+	out := make([]FontRecord, 0, len(fm.systemFonts))
+	for _, lf := range fm.systemFonts {
+		out = append(out, lf.Record)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// HasCJKFont reports whether at least one CJK-capable font is available.
+func (fm *FontManager) HasCJKFont() bool {
+	fm.mu.RLock()
+	defer fm.mu.RUnlock()
+	if fm.cjkSans != nil || fm.cjkSerif != nil {
+		return true
+	}
+	for _, uf := range fm.userFonts {
+		if uf.Record.HasCJK {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveFontChain returns (primary, cjkFallback, latinFallback, presetSpec).
+func (fm *FontManager) resolveFontChain(fontKey string) (*opentype.Font, *opentype.Font, *opentype.Font, FontPresetSpec) {
+	fm.mu.RLock()
+	defer fm.mu.RUnlock()
+
+	key := strings.TrimSpace(fontKey)
+	preset := LookupFontPreset(key)
+
+	var cjkFB *opentype.Font
+	if fm.cjkSans != nil {
+		cjkFB = fm.cjkSans.Parsed
+	}
+	var latinFB *opentype.Font
+	if fm.latinSans != nil {
+		latinFB = fm.latinSans.Parsed
+	}
+
+	if uf, ok := fm.userFonts[key]; ok && uf.Parsed != nil {
+		return uf.Parsed, cjkFB, latinFB, preset
+	}
+
+	var primary *opentype.Font
+	switch preset.StyleHint {
+	case "serif", "ink":
+		if fm.cjkSerif != nil {
+			primary = fm.cjkSerif.Parsed
+			cjkFB = fm.cjkSerif.Parsed
+		} else if fm.latinSerif != nil {
+			primary = fm.latinSerif.Parsed
+		}
+	case "bold", "condensed", "brush":
+		if fm.cjkSans != nil {
+			primary = fm.cjkSans.Parsed
+		}
+		if fm.latinBold != nil {
+			latinFB = fm.latinBold.Parsed
+		}
+	default:
+		if fm.cjkSans != nil {
+			primary = fm.cjkSans.Parsed
+		} else if fm.latinSans != nil {
+			primary = fm.latinSans.Parsed
+		}
+	}
+	if primary == nil {
+		primary = cjkFB
+	}
+	if primary == nil {
+		primary = latinFB
+	}
+	return primary, cjkFB, latinFB, preset
+}
+
+type textDrawOptions struct {
+	FontKey       string
+	Size          float64
+	Color         color.NRGBA
+	Weight        int
+	LetterSpacing float64
+	ShadowAlpha   float64
+	StrokeColor   color.NRGBA
+	StrokeWidth   float64
+	Align         string // left, center, right
+	MaxWidth      float64
+}
+
+func (fm *FontManager) openFace(f *opentype.Font, size float64) font.Face {
+	if f == nil {
+		return basicfont.Face7x13
+	}
+	if size < 8 {
+		size = 8
+	}
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{
+		Size:    size,
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		return basicfont.Face7x13
+	}
+	return face
+}
+
+// MeasureTextWidth returns the rendered pixel width of text with preset spacing.
+func (fm *FontManager) MeasureTextWidth(text string, opts textDrawOptions) float64 {
+	if text == "" {
+		return 0
+	}
+	primary, cjkFB, latinFB, preset := fm.resolveFontChain(opts.FontKey)
+	size := opts.Size
+	if size <= 0 {
+		size = 48
+	}
+	spacing := opts.LetterSpacing
+	if spacing == 0 {
+		spacing = preset.LetterSpacing
+	}
+	pFace := fm.openFace(primary, size)
+	defer closeIfCloser(pFace)
+	var cFace, lFace font.Face
+	if cjkFB != nil && cjkFB != primary {
+		cFace = fm.openFace(cjkFB, size)
+		defer closeIfCloser(cFace)
+	}
+	if latinFB != nil && latinFB != primary && latinFB != cjkFB {
+		lFace = fm.openFace(latinFB, size)
+		defer closeIfCloser(lFace)
+	}
+
+	var width float64
+	runes := []rune(text)
+	for i, r := range runes {
+		f := pickFaceForRune(r, primary, cjkFB, latinFB, pFace, cFace, lFace)
+		adv, ok := f.GlyphAdvance(r)
+		if !ok {
+			adv = fixed.I(int(size * 0.6))
+		}
+		width += float64(adv) / 64.0
+		if i < len(runes)-1 {
+			width += spacing
+		}
+	}
+	return width
+}
+
+// DrawText renders rich CJK+Latin text onto dst with auto font fallback, synthetic
+// weight thickening, letter spacing, drop shadow, and optional outline stroke.
+func (fm *FontManager) DrawText(dst *image.RGBA, text string, x, y float64, opts textDrawOptions) {
+	if dst == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	primary, cjkFB, latinFB, preset := fm.resolveFontChain(opts.FontKey)
+	size := opts.Size
+	if size <= 0 {
+		size = 48
+	}
+	weight := opts.Weight
+	if weight <= 0 {
+		weight = preset.Weight
+	}
+	spacing := opts.LetterSpacing
+	if spacing == 0 {
+		spacing = preset.LetterSpacing
+	}
+
+	// Shrink font slightly if MaxWidth is enforced and text overflows.
+	if opts.MaxWidth > 40 {
+		w := fm.MeasureTextWidth(text, opts)
+		if w > opts.MaxWidth && w > 0 {
+			scale := opts.MaxWidth / w
+			if scale < 0.45 {
+				scale = 0.45
+			}
+			size *= scale
+			spacing *= scale
+		}
+	}
+
+	pFace := fm.openFace(primary, size)
+	defer closeIfCloser(pFace)
+	var cFace, lFace font.Face
+	if cjkFB != nil && cjkFB != primary {
+		cFace = fm.openFace(cjkFB, size)
+		defer closeIfCloser(cFace)
+	}
+	if latinFB != nil && latinFB != primary && latinFB != cjkFB {
+		lFace = fm.openFace(latinFB, size)
+		defer closeIfCloser(lFace)
+	}
+
+	runes := []rune(text)
+	totalW := 0.0
+	advances := make([]float64, len(runes))
+	faces := make([]font.Face, len(runes))
+	for i, r := range runes {
+		f := pickFaceForRune(r, primary, cjkFB, latinFB, pFace, cFace, lFace)
+		faces[i] = f
+		adv, ok := f.GlyphAdvance(r)
+		if !ok {
+			adv = fixed.I(int(size * 0.6))
+		}
+		advances[i] = float64(adv) / 64.0
+		totalW += advances[i]
+		if i < len(runes)-1 {
+			totalW += spacing
+		}
+	}
+
+	startX := x
+	switch strings.ToLower(strings.TrimSpace(opts.Align)) {
+	case "center":
+		startX = x - totalW/2
+	case "right":
+		startX = x - totalW
+	}
+
+	renderPass := func(dx, dy float64, col color.NRGBA) {
+		if col.A == 0 {
+			return
+		}
+		src := image.NewUniform(col)
+		curX := startX + dx
+		for i, r := range runes {
+			d := &font.Drawer{
+				Dst:  dst,
+				Src:  src,
+				Face: faces[i],
+				Dot:  fixed.Point26_6{X: fixed.Int26_6(math.Round(curX * 64)), Y: fixed.Int26_6(math.Round((y + dy) * 64))},
+			}
+			d.DrawString(string(r))
+			curX += advances[i] + spacing
+		}
+	}
+
+	// 1. Soft multi-offset drop shadow.
+	if opts.ShadowAlpha > 0 {
+		sAlpha := uint8(clampFloat(opts.ShadowAlpha, 0, 1) * 185)
+		sCol := color.NRGBA{R: 0, G: 0, B: 0, A: sAlpha}
+		off := math.Max(2, size*0.04)
+		renderPass(off, off*1.1, sCol)
+		renderPass(off*0.5, off*0.6, color.NRGBA{R: 0, G: 0, B: 0, A: sAlpha / 2})
+	}
+
+	// 2. Optional outline stroke.
+	if opts.StrokeWidth > 0 && opts.StrokeColor.A > 0 {
+		sw := opts.StrokeWidth
+		for angle := 0.0; angle < 2*math.Pi; angle += math.Pi / 4 {
+			renderPass(math.Cos(angle)*sw, math.Sin(angle)*sw, opts.StrokeColor)
+		}
+	}
+
+	// 3. Main fill + synthetic faux-bold passes for heavy weights (>= 700).
+	renderPass(0, 0, opts.Color)
+	if weight >= 700 {
+		delta := math.Max(1.0, size*0.015)
+		renderPass(delta, 0, opts.Color)
+		if weight >= 800 {
+			renderPass(0, delta*0.8, opts.Color)
+			renderPass(delta, delta*0.8, opts.Color)
+		}
+		if weight >= 900 {
+			renderPass(-delta*0.6, 0, opts.Color)
+		}
+	}
+}
+
+func pickFaceForRune(
+	r rune,
+	primary, cjkFB, latinFB *opentype.Font,
+	pFace, cFace, lFace font.Face,
+) font.Face {
+	if primary != nil && fontHasRune(primary, r) {
+		return pFace
+	}
+	if cjkFB != nil && cFace != nil && fontHasRune(cjkFB, r) {
+		return cFace
+	}
+	if latinFB != nil && lFace != nil && fontHasRune(latinFB, r) {
+		return lFace
+	}
+	return pFace
+}
+
+func closeIfCloser(f font.Face) {
+	if f == nil || f == basicfont.Face7x13 {
+		return
+	}
+	_ = f.Close()
+}
+
+// DrawTextMask draws white glyphs onto a transparent alpha mask (used by FBZ 404 cutout).
+func (fm *FontManager) DrawTextMask(width, height int, text string, x, y float64, opts textDrawOptions) *image.RGBA {
+	mask := image.NewRGBA(image.Rect(0, 0, width, height))
+	draw.Draw(mask, mask.Bounds(), image.Transparent, image.Point{}, draw.Src)
+	opts.Color = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	opts.ShadowAlpha = 0
+	fm.DrawText(mask, text, x, y, opts)
+	return mask
+}

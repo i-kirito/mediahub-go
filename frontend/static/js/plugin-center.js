@@ -4,7 +4,7 @@
     let _currentConfigValues = {};
     const _pendingSecretClears = new Set();
 
-    const PLUGIN_ASSET_VERSION = String(window.EMBYPULSE_PLUGIN_CONFIG?.version || 'dev') + '-plugins-audit-v2';
+    const PLUGIN_ASSET_VERSION = String(window.EMBYPULSE_PLUGIN_CONFIG?.version || 'dev') + '-cover-studio-v1';
 
     // Explicit allowlist keeps server metadata from becoming arbitrary CSS classes and
     // also makes every dynamic hover class visible to Tailwind's build-time scanner.
@@ -49,8 +49,11 @@
             const extension = type === 'script' ? 'js' : 'css';
             const directory = type === 'script' ? 'js' : 'css';
             const expectedPath = `/static/${directory}/plugin-panels/${pluginId}.${extension}`;
+            const standalonePath = pluginId === 'cover_studio'
+                ? `/static/${directory}/cover-studio.${extension}`
+                : null;
             const url = new URL(assetPath, window.location.origin);
-            if (url.origin !== window.location.origin || url.pathname !== expectedPath) {
+            if (url.origin !== window.location.origin || (url.pathname !== expectedPath && url.pathname !== standalonePath)) {
                 throw new Error('插件资源路径未通过安全校验');
             }
             url.searchParams.set('v', PLUGIN_ASSET_VERSION);
