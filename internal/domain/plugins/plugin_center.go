@@ -30,7 +30,6 @@ var pluginCenterCatalog = map[string]pluginCenterMeta{
 	aiyingID:             {icon: "fa-magnifying-glass", iconColor: "from-cyan-500 to-indigo-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, hideConfig: true},
 	"cloud115":           {icon: "fa-cloud-arrow-down", iconColor: "from-blue-500 to-cyan-500", author: "EmbyPulse", permissions: []string{"后台接口", "115 转存"}},
 	"hdhive":             {icon: "fa-clapperboard", iconColor: "from-emerald-500 to-teal-500", author: "EmbyPulse", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板", hideConfig: true},
-	"hhkan":              {icon: "fa-magnet", iconColor: "from-amber-500 to-orange-500", author: "MediaHub", permissions: []string{"后台接口", "磁力搜索"}},
 	"notify_template":    {icon: "fa-palette", iconColor: "from-rose-500 to-orange-500", author: "EmbyPulse", permissions: []string{"后台接口"}},
 	"quark115":           {icon: "fa-right-left", iconColor: "from-blue-500 to-cyan-500", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
 	"tg_channel_monitor": {icon: "fa-tower-broadcast", iconColor: "from-teal-500 to-blue-600", author: "MediaHub", permissions: []string{"后台接口", "管理面板"}, panel: true, panelButton: "面板"},
@@ -334,68 +333,6 @@ func pluginConfigSchema(def PluginDefinition, values map[string]any) []map[strin
 
 	case "hdhive", "user_backup", aiyingID:
 		return []map[string]any{}
-
-	case "hhkan":
-		raw = []map[string]any{
-			{
-				"key":         "default_limit",
-				"label":       "默认搜索条数",
-				"type":        "number",
-				"placeholder": "20",
-				"default":     "20",
-				"hint":        "单次搜索返回的条目上限（1–50）",
-			},
-			{
-				"key":         "probe_max",
-				"label":       "默认探测磁力数",
-				"type":        "number",
-				"placeholder": "5",
-				"default":     "5",
-				"hint":        "自动补集每部剧最多解析此数量的磁力，最多 8 条",
-			},
-			{
-				"key":         "timeout_seconds",
-				"label":       "请求超时（秒）",
-				"type":        "number",
-				"placeholder": "30",
-				"default":     "30",
-			},
-			{
-				"key":         "offline_target_cid",
-				"label":       "115 离线目录覆盖（可选）",
-				"type":        "text",
-				"placeholder": "留空则自动复用 115 网盘插件全局目录",
-				"hint":        "建议留空，自动沿用「115 网盘转存」插件配置的全局目录及电影/剧集子目录",
-			},
-			{
-				"key":     "offline_dry_run",
-				"label":   "离线仅演练（Dry Run）",
-				"type":    "toggle",
-				"default": false,
-				"hint":    "关闭时跟随全局 115 设置真实提交离线任务；开启时仅预览不实际提交",
-			},
-			{
-				"key":     "allow_whole_season",
-				"label":   "自动补集允许多集包",
-				"type":    "toggle",
-				"default": false,
-				"hint":    "优先单集。仅接受季号和集数范围明确、覆盖集全部待补的多集包",
-			},
-			{
-				"key":         "base_url",
-				"label":       "外部后端地址（可选）",
-				"type":        "text",
-				"placeholder": "留空使用内置协议直连（推荐）",
-				"hint":        "已内置好好看协议，无需单独部署 sidecar；仅在需要转发到自定义服务时填写",
-			},
-			{
-				"key":         "token",
-				"label":       "外部后端访问令牌（可选）",
-				"type":        "password",
-				"placeholder": "未启用外部后端鉴权可留空",
-				"hint":        "仅在配置了自定义外部后端地址且启用了 Bearer 令牌鉴权时填写，AES-GCM 加密存储",
-			},
-		}
 
 	case "notify_template":
 		defaults := defaultPluginConfig("notify_template")

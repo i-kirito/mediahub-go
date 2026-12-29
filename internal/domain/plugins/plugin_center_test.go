@@ -49,13 +49,14 @@ func TestPluginCenterListConfigLogsAndPanelShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode plugins: %v", err)
 	}
-	if list.Status != "success" || len(list.Data) != 9 || len(list.Plugins) != 9 || list.Total != 9 {
+	if list.Status != "success" || len(list.Data) != 8 || len(list.Plugins) != 8 || list.Total != 8 {
 		t.Fatalf("unexpected plugin list envelope: status=%s data=%d plugins=%d total=%d", list.Status, len(list.Data), len(list.Plugins), list.Total)
 	}
 	removedIDs := map[string]bool{
 		"emby_restart":      true,
 		"smart_collections": true,
 		"re0_to_fcloudpan":  true,
+		"hhkan":             true,
 	}
 	var quark *PluginDefinition
 	for i := range list.Data {

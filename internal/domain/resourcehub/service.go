@@ -23,8 +23,9 @@ type Option func(*Service)
 // whitelisted external link expansion, Phase 1A rule gating & scoring, selection snapshots,
 // and 115 transfer delegation + verification.
 type Service struct {
-	store           *store
-	subSvc          *subscription.Service
+	store                 *store
+	legacyPluginSecretKey []byte
+	subSvc                *subscription.Service
 	transferer      subscription.ResourceTransferFunc
 	unifiedTransfer bool
 	shareVerifier   *ShareTransferVerifier
@@ -53,6 +54,16 @@ func (s *Service) AttachUnifiedTransferer(fn subscription.ResourceTransferFunc) 
 func WithDB(reader, writer *sql.DB, secretKey []byte) Option {
 	return func(s *Service) {
 		s.store = newStore(reader, writer, secretKey, s.nowFn)
+	}
+}
+
+// WithLegacyPluginSecretKey injects the legacy plugins-config secret key so EnsureSchema
+// can decrypt and re-encrypt historical hhkan enc:v1: tokens into resourcehub's own key.
+func WithLegacyPluginSecretKey(key []byte) Option {
+	return func(s *Service) {
+		if len(key) > 0 {
+			s.legacyPluginSecretKey = append([]byte(nil), key...)
+		}
 	}
 }
 
@@ -122,11 +133,11 @@ func With115SnapEndpointForTest(endpoint string) Option {
 	}
 }
 
-// NewService constructs a resourcehub Service with all 9 supported clean-room adapters registered.
+// NewService constructs a resourcehub Service with all 10 supported clean-room adapters registered.
 func NewService(opts ...Option) *Service {
 	s := &Service{
 		nowFn:     func() time.Time { return time.Now().UTC() },
-		providers: make(map[string]Provider, 9),
+		providers: make(map[string]Provider, 10),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -146,6 +157,9 @@ func NewService(opts ...Option) *Service {
 	}
 	if s.store != nil {
 		s.store.nowFn = s.nowFn
+		if len(s.legacyPluginSecretKey) > 0 {
+			s.store.legacyPluginCipher = newSecretCipher(s.legacyPluginSecretKey)
+		}
 	}
 
 	rt := providerRuntime{
@@ -163,6 +177,7 @@ func NewService(opts ...Option) *Service {
 	}
 
 	builtIns := []Provider{
+		newHHKanProvider(rt),
 		newMikanProvider(rt),
 		newGuanyingProvider(rt),
 		newWN4KProvider(rt),
@@ -239,6 +254,7 @@ func (s *Service) UpdateProvider(ctx context.Context, key string, req ProviderCo
 	}
 	k := p.Key()
 
+	// hhkan explicitly allows empty base_url (built-in native Go protocol); non-empty URLs still enforce scheme & SSRF validation.
 	if req.BaseURL != nil && strings.TrimSpace(*req.BaseURL) != "" {
 		u, err := ValidateExternalURL(*req.BaseURL, s.allowPrivate)
 		if err != nil {
@@ -247,6 +263,9 @@ func (s *Service) UpdateProvider(ctx context.Context, key string, req ProviderCo
 		if err := s.validateProviderSpecificURL(k, u); err != nil {
 			return nil, err
 		}
+	}
+	if k == "hhkan" && req.Extra != nil {
+		req.Extra = normalizeHHKanExtraMap(req.Extra)
 	}
 	if req.HasMirrorURLs || req.MirrorURLs != nil {
 		for _, m := range req.MirrorURLs {
@@ -765,6 +784,30 @@ func (s *Service) TransferCandidate(ctx context.Context, req ProviderTransferReq
 		}
 	}
 	return res, nil
+}
+
+// GetHHKanRuntimeConfig exposes hhkan's decrypted, clamped runtime config from resource_provider_configs
+// as the single source of truth for plugins.Service (global search, gap autofill, multi-source search).
+func (s *Service) GetHHKanRuntimeConfig(ctx context.Context) (HHKanRuntimeConfig, error) {
+	if s == nil || s.store == nil {
+		return HHKanRuntimeConfig{OfflineDryRun: true}, ErrInvalidArgument
+	}
+	cfg, err := s.store.GetConfig(ctx, "hhkan")
+	if err != nil {
+		return HHKanRuntimeConfig{OfflineDryRun: true}, err
+	}
+	extra := parseHHKanExtra(cfg.Extra)
+	return HHKanRuntimeConfig{
+		Enabled:          cfg.Enabled,
+		BaseURL:          strings.TrimSpace(cfg.BaseURL),
+		Token:            cfg.AppToken,
+		DefaultLimit:     extra.DefaultLimit,
+		ProbeMax:         extra.ProbeMax,
+		TimeoutSeconds:   extra.TimeoutSeconds,
+		OfflineTargetCID: extra.OfflineTargetCID,
+		OfflineDryRun:    extra.OfflineDryRun,
+		AllowWholeSeason: extra.AllowWholeSeason,
+	}, nil
 }
 
 // ListSnapshots lists persisted selection snapshots.

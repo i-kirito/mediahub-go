@@ -1853,7 +1853,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
             <input type="hidden" id="sc-rh-f-key">
             <div class="sc-form-grid-2">
                 <div>
-                    <label class="sc-field-label" for="sc-rh-f-base-url">站点主地址 (base_url)</label>
+                    <label id="sc-rh-f-base-url-label" class="sc-field-label" for="sc-rh-f-base-url">站点主地址 (base_url)</label>
                     <input id="sc-rh-f-base-url" type="url" class="sc-input font-mono" placeholder="https://example.com/">
                 </div>
                 <div>
@@ -1861,12 +1861,12 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     <input id="sc-rh-f-proxy-url" type="url" class="sc-input font-mono" placeholder="留空使用全局代理">
                 </div>
             </div>
-            <div>
+            <div id="sc-rh-wrap-mirrors">
                 <label class="sc-field-label" for="sc-rh-f-mirrors">备用镜像地址（逗号或换行分隔）</label>
                 <textarea id="sc-rh-f-mirrors" rows="2" class="sc-textarea font-mono text-xs" placeholder="可选，每行一个 https:// 镜像地址"></textarea>
             </div>
             <div class="sc-form-grid-3">
-                <div>
+                <div id="sc-rh-wrap-username">
                     <label class="sc-field-label" for="sc-rh-f-username">用户名 (username)</label>
                     <input id="sc-rh-f-username" type="text" class="sc-input" placeholder="可选">
                 </div>
@@ -1874,9 +1874,41 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     <label class="sc-field-label" for="sc-rh-f-priority">优先级（越小越优先）</label>
                     <input id="sc-rh-f-priority" type="number" min="0" max="9999" class="sc-input" value="100">
                 </div>
-                <div>
+                <div id="sc-rh-wrap-max-credit">
                     <label class="sc-field-label" for="sc-rh-f-max-credit">解锁积分上限 (max_credit)</label>
                     <input id="sc-rh-f-max-credit" type="number" min="0" class="sc-input" value="0">
+                </div>
+            </div>
+
+            <div id="sc-rh-hhkan-fields" class="hidden sc-surface-tonal space-y-3">
+                <div class="text-xs font-bold flex items-center gap-1.5">
+                    <i class="fa-solid fa-magnet"></i><span>好好看 (HHKan) 专属参数</span>
+                </div>
+                <div class="sc-form-grid-3">
+                    <div>
+                        <label class="sc-field-label" for="sc-rh-f-hhkan-limit">默认搜索条数</label>
+                        <input id="sc-rh-f-hhkan-limit" type="number" min="1" max="50" class="sc-input" value="20">
+                    </div>
+                    <div>
+                        <label class="sc-field-label" for="sc-rh-f-hhkan-probe-max">默认探测磁力数</label>
+                        <input id="sc-rh-f-hhkan-probe-max" type="number" min="1" max="50" class="sc-input" value="5">
+                    </div>
+                    <div>
+                        <label class="sc-field-label" for="sc-rh-f-hhkan-timeout">请求超时（秒）</label>
+                        <input id="sc-rh-f-hhkan-timeout" type="number" min="5" max="120" class="sc-input" value="30">
+                    </div>
+                </div>
+                <div>
+                    <label class="sc-field-label" for="sc-rh-f-hhkan-cid">115 离线目录覆盖（可选）</label>
+                    <input id="sc-rh-f-hhkan-cid" type="text" class="sc-input font-mono" placeholder="留空自动复用全局 115 目录">
+                </div>
+                <div class="sc-form-grid-2">
+                    <label class="sc-check-inline">
+                        <input id="sc-rh-f-hhkan-dry-run" type="checkbox"><span>离线仅演练（Dry Run）</span>
+                    </label>
+                    <label class="sc-check-inline">
+                        <input id="sc-rh-f-hhkan-whole-season" type="checkbox"><span>自动补集允许多集包</span>
+                    </label>
                 </div>
             </div>
 
@@ -1884,7 +1916,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                 <div class="text-xs font-bold flex items-center gap-1.5">
                     <i class="fa-solid fa-lock"></i><span>加密凭据（留空保持原密文不变；勾选清除才清空；绝不回填明文）</span>
                 </div>
-                <div>
+                <div id="sc-rh-wrap-cookie">
                     <div class="flex items-center justify-between gap-2 mb-1">
                         <label class="text-[11px] font-bold sc-muted" for="sc-rh-f-cookie">Cookie</label>
                         <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-rh-f-clear-cookie" type="checkbox"><span>清空 Cookie</span></label>
@@ -1892,7 +1924,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     <input id="sc-rh-f-cookie" type="password" autocomplete="off" class="sc-input font-mono" placeholder="留空保持不变">
                     <div id="sc-rh-f-cookie-hint" class="text-[11px] sc-muted mt-1"></div>
                 </div>
-                <div>
+                <div id="sc-rh-wrap-password">
                     <div class="flex items-center justify-between gap-2 mb-1">
                         <label class="text-[11px] font-bold sc-muted" for="sc-rh-f-password">账号密码 (password)</label>
                         <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-rh-f-clear-password" type="checkbox"><span>清空密码</span></label>
@@ -1900,7 +1932,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     <input id="sc-rh-f-password" type="password" autocomplete="off" class="sc-input font-mono" placeholder="留空保持不变">
                     <div id="sc-rh-f-password-hint" class="text-[11px] sc-muted mt-1"></div>
                 </div>
-                <div class="sc-form-grid-2">
+                <div id="sc-rh-wrap-api-creds" class="sc-form-grid-2">
                     <div>
                         <div class="flex items-center justify-between gap-2 mb-1">
                             <label class="text-[11px] font-bold sc-muted" for="sc-rh-f-api-id">API ID / app_id（聚影用户自配）</label>
@@ -1920,7 +1952,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                 </div>
                 <div>
                     <div class="flex items-center justify-between gap-2 mb-1">
-                        <label class="text-[11px] font-bold sc-muted" for="sc-rh-f-app-token">App Token (x-app-user-token)</label>
+                        <label id="sc-rh-f-app-token-label" class="text-[11px] font-bold sc-muted" for="sc-rh-f-app-token">App Token (x-app-user-token)</label>
                         <label class="sc-rh-clear-row text-[11px] font-bold cursor-pointer"><input id="sc-rh-f-clear-app-token" type="checkbox"><span>清空 Token</span></label>
                     </div>
                     <input id="sc-rh-f-app-token" type="password" autocomplete="off" class="sc-input font-mono" placeholder="留空保持不变">

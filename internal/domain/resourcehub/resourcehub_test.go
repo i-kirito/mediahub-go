@@ -65,10 +65,11 @@ func TestDefaultSiteEnablementAndDian115Seed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListProviders: %v", err)
 	}
-	if len(views) != 9 {
-		t.Fatalf("expected 9 providers, got %d", len(views))
+	if len(views) != 10 {
+		t.Fatalf("expected 10 providers, got %d", len(views))
 	}
 	foundDian115 := false
+	foundHHKan := false
 	for _, v := range views {
 		if v.Enabled != (v.ProviderKey == "sidhub") {
 			t.Fatalf("provider %s has unexpected default enabled=%v", v.ProviderKey, v.Enabled)
@@ -79,9 +80,18 @@ func TestDefaultSiteEnablementAndDian115Seed(t *testing.T) {
 				t.Fatalf("unexpected dian115 capabilities: %+v", v.Capabilities)
 			}
 		}
+		if v.ProviderKey == "hhkan" {
+			foundHHKan = true
+			if v.BaseURL != "" || v.Priority != 50 || !v.Capabilities.Search || !v.Capabilities.Ping || !v.Capabilities.SupportsMagnet {
+				t.Fatalf("unexpected hhkan seed view: %+v", v)
+			}
+		}
 	}
 	if !foundDian115 {
 		t.Fatal("expected dian115 to be seeded disabled by default")
+	}
+	if !foundHHKan {
+		t.Fatal("expected hhkan to be seeded disabled by default")
 	}
 
 	pingRes, err := svc.PingProvider(ctx, "dian115")
@@ -109,10 +119,13 @@ func TestUnifiedSourcesShareProviderSettingsAndKeepExplicitDisable(t *testing.T)
 	if err != nil || len(items) != 13 {
 		t.Fatalf("unified sources: %d items, %v", len(items), err)
 	}
-	for i, key := range []string{"aiying", "hdhive", "tg_monitor", "sidhub", "hhkan"} {
+	for i, key := range []string{"aiying", "hdhive", "tg_monitor", "sidhub"} {
 		if items[i].Key != key || items[i].Priority != (i+1)*10 || !items[i].Enabled || items[i].MaxCredit != 0 {
 			t.Fatalf("source %d: %+v", i, items[i])
 		}
+	}
+	if items[4].Key != "hhkan" || items[4].Priority != 50 || items[4].Legacy || items[4].Enabled {
+		t.Fatalf("source 4 (hhkan): %+v", items[4])
 	}
 	disabled := false
 	priority := 7

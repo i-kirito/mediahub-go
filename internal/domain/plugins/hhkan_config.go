@@ -7,7 +7,43 @@ import (
 	"strings"
 )
 
+func (s *Service) hhkanRuntimeConfig(ctx context.Context) (HHKanRuntimeConfig, bool, error) {
+	fn := s.getHHKanConfigProvider()
+	if fn == nil {
+		return HHKanRuntimeConfig{}, false, nil
+	}
+	rc, err := fn(ctx)
+	return rc, true, err
+}
+
 func (s *Service) hhkanConfig(ctx context.Context) map[string]any {
+	if rc, injected, err := s.hhkanRuntimeConfig(ctx); injected {
+		if err != nil {
+			return nil
+		}
+		limit := rc.DefaultLimit
+		if limit <= 0 {
+			limit = 20
+		}
+		probeMax := rc.ProbeMax
+		if probeMax <= 0 {
+			probeMax = 5
+		}
+		timeoutSec := rc.TimeoutSeconds
+		if timeoutSec <= 0 {
+			timeoutSec = 30
+		}
+		return map[string]any{
+			"base_url":           strings.TrimSpace(rc.BaseURL),
+			"token":              rc.Token,
+			"default_limit":      limit,
+			"probe_max":          probeMax,
+			"timeout_seconds":    timeoutSec,
+			"offline_target_cid": strings.TrimSpace(rc.OfflineTargetCID),
+			"offline_dry_run":    rc.OfflineDryRun,
+			"allow_whole_season": rc.AllowWholeSeason,
+		}
+	}
 	row, err := s.store.getRawConfig(ctx, "hhkan")
 	if err != nil || row.incomplete {
 		return nil

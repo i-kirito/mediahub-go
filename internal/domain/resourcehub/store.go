@@ -11,10 +11,11 @@ import (
 )
 
 type store struct {
-	reader *sql.DB
-	writer *sql.DB
-	cipher secretCipher
-	nowFn  func() time.Time
+	reader             *sql.DB
+	writer             *sql.DB
+	cipher             secretCipher
+	legacyPluginCipher secretCipher
+	nowFn              func() time.Time
 }
 
 func newStore(reader, writer *sql.DB, secretKey []byte, nowFn func() time.Time) *store {
@@ -38,6 +39,13 @@ type defaultProviderSeed struct {
 }
 
 var defaultProviderSeeds = []defaultProviderSeed{
+	{
+		Key:         "hhkan",
+		DisplayName: "好好看 (HHKan)",
+		BaseURL:     "",
+		Mirrors:     []string{},
+		Priority:    50,
+	},
 	{
 		Key:         "mikan",
 		DisplayName: "蜜柑计划 (Mikan)",
@@ -617,6 +625,9 @@ func toConfigView(cfg ProviderConfig, caps Capabilities) ProviderConfigView {
 	extra := cfg.Extra
 	if extra == nil {
 		extra = map[string]any{}
+	}
+	if cfg.ProviderKey == "hhkan" {
+		extra = parseHHKanExtra(extra).toMap()
 	}
 	return ProviderConfigView{
 		ProviderKey:       cfg.ProviderKey,

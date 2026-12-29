@@ -1044,6 +1044,7 @@ func run() error {
 	rhCloudLister := web.NewResourceHubCloud115Lister(cloud115Client)
 	resourceHubSvc := resourcehub.NewService(
 		resourcehub.WithDB(dbMgr.MediaHub.Reader, dbMgr.MediaHub.Writer, resourceHubSecretKey),
+		resourcehub.WithLegacyPluginSecretKey(pluginsSecretKey),
 		resourcehub.WithSubscriptionService(subscriptionSvc),
 		resourcehub.WithTransferVerifiers(
 			resourcehub.NewShareTransferVerifier(rhCloudLister, 3, 1500*time.Millisecond),
@@ -1055,6 +1056,23 @@ func run() error {
 	if err := resourceHubSvc.EnsureSchema(ctx); err != nil {
 		return fmt.Errorf("ensure resourcehub schema: %w", err)
 	}
+	pluginsSvc.SetHHKanConfigProvider(func(pCtx context.Context) (plugins.HHKanRuntimeConfig, error) {
+		rc, err := resourceHubSvc.GetHHKanRuntimeConfig(pCtx)
+		if err != nil {
+			return plugins.HHKanRuntimeConfig{OfflineDryRun: true}, err
+		}
+		return plugins.HHKanRuntimeConfig{
+			Enabled:          rc.Enabled,
+			BaseURL:          rc.BaseURL,
+			Token:            rc.Token,
+			DefaultLimit:     rc.DefaultLimit,
+			ProbeMax:         rc.ProbeMax,
+			TimeoutSeconds:   rc.TimeoutSeconds,
+			OfflineTargetCID: rc.OfflineTargetCID,
+			OfflineDryRun:    rc.OfflineDryRun,
+			AllowWholeSeason: rc.AllowWholeSeason,
+		}, nil
+	})
 	unifiedPipeline := web.NewUnifiedResourcePipeline(
 		resourceRouter, resourceHubSvc, pluginsSvc, librarySvc, dbMgr.MediaHub.Reader,
 	)

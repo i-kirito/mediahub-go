@@ -1299,7 +1299,7 @@ test('Poster Wall view toggle persistence, poster_path normalization, and comple
   assert.doesNotMatch(tpl, /id="sc-btn-pt-rss-dryrun"/);
   assert.doesNotMatch(tpl, /id="sc-pt-hist-dryrun"/);
   assert.doesNotMatch(tpl, /<option value="would_push">/);
-  assert.doesNotMatch(tpl, /Dry-Run/i);
+  assert.doesNotMatch(tpl.replace(/sc-rh-f-hhkan-dry-run/g, ''), /Dry-Run/i);
 
   const storage = {};
   const elements = {
@@ -2286,7 +2286,7 @@ test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, p
     { key: 'hdhive', name: '影巢', enabled: true, priority: 20, max_credit: 50, legacy: true },
     { key: 'tg_monitor', name: 'TG', enabled: true, priority: 30, max_credit: 0, legacy: true },
     { key: 'sidhub', name: 'SidHub', enabled: true, priority: 40, max_credit: 0, legacy: false },
-    { key: 'hhkan', name: '好好看', enabled: true, priority: 50, max_credit: 0, legacy: true },
+    { key: 'hhkan', name: '好好看 (HHKan)', enabled: true, priority: 50, max_credit: 0, legacy: false },
     { key: 'mikan', name: '蜜柑计划', enabled: false, priority: 60, max_credit: 0, legacy: false },
     { key: 'dian115', name: '癫影 (Dian115)', enabled: false, priority: 70, max_credit: 0, legacy: false },
     { key: 'guanying', name: '观影', enabled: false, priority: 80, max_credit: 0, legacy: false },
@@ -2394,11 +2394,12 @@ test('PR #70 + PR #72 fusion regression: Tab 1 source filter, 115 auto-runner, p
   await sc.loadRHProviders();
   const provHTML = elements['sc-rh-providers-grid'].innerHTML;
   const cardCount = (provHTML.match(/class="sc-rh-provider-card/g) || []).length;
-  assert.equal(cardCount, 13, 'Tab 5 must render all 13 unified sources (4 legacy + 9 new)');
+  assert.equal(cardCount, 13, 'Tab 5 must render all 13 unified sources (3 legacy + 10 native)');
   assert.match(provHTML, /href="\/plugins"[^>]*>在插件中心配置<\/a>/);
   assert.match(provHTML, /data-sc-source-credit/);
   assert.match(provHTML, /data-sc-rh-action="priority" data-sc-rh-key="hdhive"/);
   assert.match(provHTML, /data-sc-rh-action="config" data-sc-rh-key="framehdr"/);
+  assert.match(provHTML, /data-sc-rh-action="config" data-sc-rh-key="hhkan"/, 'hhkan is now a native resourcehub provider with config button');
   assert.doesNotMatch(provHTML, /data-sc-rh-action="config" data-sc-rh-key="aiying"/, 'legacy source must not render config button');
 
   const fakeBtn = { disabled: false };
@@ -3523,6 +3524,194 @@ test('PR #75 Review P2-1/P2-2 regression: ping/modal/source preserveSelection, r
   assert.equal(elements['sc-pt-search-sub'].value, '302');
   assert.equal(elements['sc-pt-search-keyword'].value, '剧集B');
   assert.match(elements['sc-pt-missing-banner'].innerHTML, /追更比对：剧集B S02 · 已入库 5\/20 集 · 还差 15 集（E06-E20）/);
+});
+
+test('HHKan resourcehub migration regression: chip & card render, dedicated modal 6-param roundtrip, empty base_url allowed, field visibility restore, CSS audit MISSING 0 & zero active backdrop-filter', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  // 1. Template carries #sc-rh-hhkan-fields and all 6 hhkan inputs + wrapper IDs
+  for (const id of [
+    'sc-rh-hhkan-fields', 'sc-rh-f-hhkan-limit', 'sc-rh-f-hhkan-probe-max', 'sc-rh-f-hhkan-timeout',
+    'sc-rh-f-hhkan-cid', 'sc-rh-f-hhkan-dry-run', 'sc-rh-f-hhkan-whole-season',
+    'sc-rh-f-base-url-label', 'sc-rh-f-app-token-label',
+    'sc-rh-wrap-mirrors', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit',
+    'sc-rh-wrap-cookie', 'sc-rh-wrap-password', 'sc-rh-wrap-api-creds',
+  ]) {
+    assert.ok(tpl.includes(`id="${id}"`), `Expected #${id} in subscriptions.html`);
+  }
+
+  // 2. Zero active backdrop-filter in subscriptions.css and CSS class completeness (MISSING 0 for sc-* classes)
+  const bfMatches = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)];
+  for (const m of bfMatches) {
+    assert.equal(m[1].trim().toLowerCase(), 'none', `subscriptions.css must not use active backdrop-filter: ${m[0]}`);
+  }
+  const scClassesUsed = new Set();
+  for (const m of tpl.matchAll(/\b(sc-[a-z0-9_-]+)\b/g)) {
+    const cls = m[1];
+    if (!cls.startsWith('sc-panel-') && !cls.startsWith('sc-tab-') && !cls.startsWith('sc-btn-') && !cls.startsWith('sc-f-') && !cls.startsWith('sc-rh-f-') && !cls.startsWith('sc-rh-wrap-') && !cls.startsWith('sc-rh-hhkan-') && !cls.startsWith('sc-pt-f-') && !cls.startsWith('sc-pt-mp-') && !cls.startsWith('sc-pt-test-') && !cls.startsWith('sc-filter-') && !cls.startsWith('sc-content-') && !cls.startsWith('sc-batch-') && !cls.startsWith('sc-auto-') && !cls.startsWith('sc-pop-') && !cls.startsWith('sc-tpl-f-') && !cls.startsWith('sc-search-') && !cls.startsWith('sc-backup-') && !cls.startsWith('sc-tmdb-') && !cls.startsWith('sc-root') && !cls.startsWith('sc-kpi-') && !cls.startsWith('sc-contents-') && !cls.startsWith('sc-templates-') && !cls.startsWith('sc-pt-sites-') && !cls.startsWith('sc-pt-rss-') && !cls.startsWith('sc-pt-history-') && !cls.startsWith('sc-pt-custom-') && !cls.startsWith('sc-rh-modal-') && !cls.startsWith('sc-rh-providers-') && !cls.startsWith('sc-rh-search-') && !cls.startsWith('sc-rh-selected-') && !cls.startsWith('sc-rh-unsaved-') && !cls.startsWith('sc-rh-results-') && !cls.startsWith('sc-rh-snapshots-') && !cls.startsWith('sc-rh-snapshot-')) {
+      scClassesUsed.add(cls);
+    }
+  }
+  // Check actual class="..." attributes in Modal 8 & Tab 5 against subscriptions.css / requests-admin.css / tailwind
+  const modal8Start = tpl.indexOf('id="sc-rh-provider-modal"');
+  const modal8End = tpl.indexOf('id="sc-pt-test-modal"', modal8Start);
+  const modal8Html = tpl.slice(modal8Start, modal8End);
+  for (const attr of modal8Html.matchAll(/class="([^"]+)"/g)) {
+    for (const token of attr[1].split(/\s+/).filter(Boolean)) {
+      if (token.startsWith('sc-')) {
+        assert.ok(css.includes('.' + token), `Modal 8 class .${token} must be defined in subscriptions.css`);
+      }
+    }
+  }
+
+  // 3. Runtime test: chip & card render, modal open/save roundtrip with empty base_url, restore for non-hhkan provider
+  const ids = [
+    'sc-rh-providers-grid', 'sc-rh-search-provider-chips', 'sc-rh-selected-count', 'sc-rh-unsaved-badge',
+    'sc-rh-verify-summary', 'sc-rh-provider-modal', 'sc-rh-modal-title', 'sc-rh-f-key',
+    'sc-rh-f-base-url', 'sc-rh-f-base-url-label', 'sc-rh-f-mirrors', 'sc-rh-f-proxy-url',
+    'sc-rh-f-username', 'sc-rh-f-priority', 'sc-rh-f-max-credit', 'sc-rh-f-enabled',
+    'sc-rh-f-cookie', 'sc-rh-f-password', 'sc-rh-f-api-id', 'sc-rh-f-api-key', 'sc-rh-f-app-token',
+    'sc-rh-f-app-token-label',
+    'sc-rh-f-clear-cookie', 'sc-rh-f-clear-password', 'sc-rh-f-clear-api-id', 'sc-rh-f-clear-api-key', 'sc-rh-f-clear-app-token',
+    'sc-rh-f-cookie-hint', 'sc-rh-f-password-hint', 'sc-rh-f-api-id-hint', 'sc-rh-f-api-key-hint', 'sc-rh-f-app-token-hint',
+    'sc-rh-hhkan-fields', 'sc-rh-f-hhkan-limit', 'sc-rh-f-hhkan-probe-max', 'sc-rh-f-hhkan-timeout',
+    'sc-rh-f-hhkan-cid', 'sc-rh-f-hhkan-dry-run', 'sc-rh-f-hhkan-whole-season',
+    'sc-rh-wrap-mirrors', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit',
+    'sc-rh-wrap-cookie', 'sc-rh-wrap-password', 'sc-rh-wrap-api-creds',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-rh-hhkan-fields'].classList.add('hidden');
+
+  let savedKey = '';
+  let savedBody = null;
+  const hhkanProv = {
+    provider_key: 'hhkan',
+    display_name: '好好看 (HHKan)',
+    enabled: true,
+    base_url: '',
+    priority: 50,
+    max_credit: 0,
+    has_app_token: true,
+    app_token_masked: 'to****en',
+    capabilities: { search: true, ping: true, checkin: false, unlock: false, supports_magnet: true, supports_115: false },
+    extra: {
+      default_limit: 30,
+      probe_max: 7,
+      timeout_seconds: 45,
+      offline_target_cid: '115888',
+      offline_dry_run: true,
+      allow_whole_season: true,
+    },
+    last_status: 'ok',
+  };
+  const mikanProv = {
+    provider_key: 'mikan',
+    display_name: '蜜柑计划 (Mikan)',
+    enabled: false,
+    base_url: 'https://mikanani.me/',
+    priority: 60,
+    max_credit: 0,
+    capabilities: { search: true, ping: true },
+    extra: {},
+  };
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      if (url.endsWith('/sources') && method === 'GET') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            items: [
+              { key: 'hhkan', name: '好好看 (HHKan)', enabled: hhkanProv.enabled, priority: 50, max_credit: 0, legacy: false },
+              { key: 'mikan', name: '蜜柑计划 (Mikan)', enabled: mikanProv.enabled, priority: 60, max_credit: 0, legacy: false },
+            ],
+          }),
+        };
+      }
+      if (url.endsWith('/providers') && method === 'GET') {
+        return { ok: true, json: async () => ({ status: 'success', data: [hhkanProv, mikanProv] }) };
+      }
+      if (url.includes('/providers/') && method === 'PUT') {
+        savedKey = url.split('/providers/')[1];
+        savedBody = body;
+        return { ok: true, json: async () => ({ status: 'success', data: Object.assign({}, hhkanProv, body) }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  const sc = ctx.SubscriptionCenter;
+
+  await sc.loadRHProviders();
+  // hhkan renders in top chips and provider cards with native config/ping actions
+  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /data-sc-rh-chip="hhkan"/);
+  assert.match(elements['sc-rh-search-provider-chips'].innerHTML, /好好看 \(HHKan\)/);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /data-sc-rh-action="config" data-sc-rh-key="hhkan"/);
+  assert.match(elements['sc-rh-providers-grid'].innerHTML, /内置协议直连/);
+
+  // Open modal for hhkan: dedicated fields visible, irrelevant fields hidden, labels updated, 6 params backfilled
+  sc.openRHProviderModal(hhkanProv);
+  assert.equal(elements['sc-rh-hhkan-fields'].classList.contains('hidden'), false);
+  for (const hiddenWrap of ['sc-rh-wrap-mirrors', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit', 'sc-rh-wrap-cookie', 'sc-rh-wrap-password', 'sc-rh-wrap-api-creds']) {
+    assert.equal(elements[hiddenWrap].classList.contains('hidden'), true, `${hiddenWrap} must be hidden for hhkan`);
+  }
+  assert.equal(elements['sc-rh-f-base-url-label'].textContent, '外部后端地址（可选，留空直连内置好好看协议）');
+  assert.equal(elements['sc-rh-f-app-token-label'].textContent, '外部后端访问令牌（可选，AES-GCM 加密存储）');
+  assert.equal(elements['sc-rh-f-base-url'].value, '');
+  assert.equal(elements['sc-rh-f-hhkan-limit'].value, '30');
+  assert.equal(elements['sc-rh-f-hhkan-probe-max'].value, '7');
+  assert.equal(elements['sc-rh-f-hhkan-timeout'].value, '45');
+  assert.equal(elements['sc-rh-f-hhkan-cid'].value, '115888');
+  assert.equal(elements['sc-rh-f-hhkan-dry-run'].checked, true);
+  assert.equal(elements['sc-rh-f-hhkan-whole-season'].checked, true);
+
+  // Edit 6 params + keep empty base_url, then save
+  elements['sc-rh-f-base-url'].value = '';
+  elements['sc-rh-f-hhkan-limit'].value = '25';
+  elements['sc-rh-f-hhkan-probe-max'].value = '6';
+  elements['sc-rh-f-hhkan-timeout'].value = '60';
+  elements['sc-rh-f-hhkan-cid'].value = '999000';
+  elements['sc-rh-f-hhkan-dry-run'].checked = false;
+  elements['sc-rh-f-hhkan-whole-season'].checked = true;
+  await sc.saveRHProviderFromModal();
+
+  assert.equal(savedKey, 'hhkan');
+  assert.equal(savedBody.base_url, '');
+  assert.deepEqual(savedBody.extra, {
+    default_limit: 25,
+    probe_max: 6,
+    timeout_seconds: 60,
+    offline_target_cid: '999000',
+    offline_dry_run: false,
+    allow_whole_season: true,
+  });
+
+  // Open modal for another provider (mikan): restores all original fields & hides #sc-rh-hhkan-fields
+  sc.openRHProviderModal(mikanProv);
+  assert.equal(elements['sc-rh-hhkan-fields'].classList.contains('hidden'), true);
+  for (const visibleWrap of ['sc-rh-wrap-mirrors', 'sc-rh-wrap-username', 'sc-rh-wrap-max-credit', 'sc-rh-wrap-cookie', 'sc-rh-wrap-password', 'sc-rh-wrap-api-creds']) {
+    assert.equal(elements[visibleWrap].classList.contains('hidden'), false, `${visibleWrap} must be restored for non-hhkan`);
+  }
+  assert.equal(elements['sc-rh-f-base-url-label'].textContent, '站点主地址 (base_url)');
+  assert.equal(elements['sc-rh-f-app-token-label'].textContent, 'App Token (x-app-user-token)');
 });
 
 test('Phase 2 regression: lazy-loaded 库内缺集 tab (24/page), promote/fill/ignore, and 求片工单 quick-approval (?tab=requests) with XSS & showConfirm guards', async () => {

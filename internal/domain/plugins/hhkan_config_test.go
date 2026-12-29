@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,13 +20,34 @@ const hhkanFixtureMagnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef
 func configureHHKanGapTest(t *testing.T, svc *Service, hhkan, cloud map[string]any) {
 	t.Helper()
 	ctx := context.Background()
-	for name, cfg := range map[string]map[string]any{"hhkan": hhkan, "cloud115": cloud} {
-		if _, err := svc.EnablePlugin(ctx, name); err != nil {
+	if _, err := svc.EnablePlugin(ctx, "cloud115"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SavePluginConfig(ctx, "cloud115", cloud, "test"); err != nil {
+		t.Fatal(err)
+	}
+	// Seed legacy plugin_state / plugin_configs directly for fallback-path tests (hhkan is no longer in builtinRegistry).
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if svc.store.writer != nil {
+		if _, err := svc.store.writer.ExecContext(ctx, `
+			INSERT OR REPLACE INTO plugin_state (plugin_id, enabled, config, retired, updated_at)
+			VALUES ('hhkan', 1, '{}', 0, '2026-01-01 00:00:00')
+		`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.SavePluginConfig(ctx, name, cfg, "test"); err != nil {
+	} else {
+		if _, err := svc.store.setPluginEnabled(ctx, "hhkan", true); err != nil {
 			t.Fatal(err)
 		}
+	}
+	merged := defaultPluginConfig("hhkan")
+	for k, v := range hhkan {
+		merged[k] = v
+	}
+	if _, err := svc.store.saveRawConfig(ctx, "hhkan", merged, "test"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -153,7 +175,9 @@ func TestHHKanOfflineDryRunFailsClosed(t *testing.T) {
 				t.Fatalf("wrong panel receipt %+v err=%v", receipt, err)
 			}
 			if tc.corrupt {
-				if _, err := svc.SavePluginConfig(ctx, "hhkan", map[string]any{"offline_dry_run": false}, "test"); err != nil {
+				repaired := defaultPluginConfig("hhkan")
+				repaired["offline_dry_run"] = false
+				if _, err := svc.store.saveRawConfig(ctx, "hhkan", repaired, "test"); err != nil {
 					t.Fatalf("could not repair config: %v", err)
 				}
 				if hhkanOfflineDryRun(svc.hhkanConfig(ctx)) {
@@ -199,6 +223,138 @@ func TestHHKanGapSourceRequiresUsableCloud115(t *testing.T) {
 			source, err := svc.HHKanGapSource(ctx)
 			if err != nil || (source != nil) != tc.wantSource {
 				t.Fatalf("source available=%v err=%v, want available=%v", source != nil, err, tc.wantSource)
+			}
+		})
+	}
+}
+
+func TestHHKanConfigProviderOverridesLegacyState(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(WithCloud115Client(&fakeOfflineCloud115{}))
+	t.Cleanup(svc.CloseAiying)
+
+	// Without provider and without legacy state, hhkan is disabled.
+	if ok, err := svc.HHKanEnabled(ctx); ok || err != ErrPluginDisabled {
+		t.Fatalf("expected ErrPluginDisabled without config, got (%v, %v)", ok, err)
+	}
+
+	// Inject resourcehub-backed runtime config.
+	var enabled atomic.Bool
+	enabled.Store(true)
+	var dryRun atomic.Bool
+	dryRun.Store(true)
+	svc.SetHHKanConfigProvider(func(context.Context) (HHKanRuntimeConfig, error) {
+		return HHKanRuntimeConfig{
+			Enabled:          enabled.Load(),
+			BaseURL:          "",
+			Token:            "tok-from-rh",
+			DefaultLimit:     15,
+			ProbeMax:         4,
+			TimeoutSeconds:   45,
+			OfflineTargetCID: "777",
+			OfflineDryRun:    dryRun.Load(),
+			AllowWholeSeason: true,
+		}, nil
+	})
+
+	if ok, err := svc.HHKanEnabled(ctx); err != nil || !ok {
+		t.Fatalf("expected hhkan enabled from provider, got (%v, %v)", ok, err)
+	}
+	if !svc.IsAutomaticSourceOfflineDryRun(ctx, resources.HHKan) {
+		t.Fatal("expected offline_dry_run=true from provider")
+	}
+	st := svc.HHKanStatus(ctx)
+	if st["enabled"] != true || st["mode"] != "builtin" || st["offline_target_cid"] != "777" || st["offline_dry_run"] != true {
+		t.Fatalf("unexpected HHKanStatus: %+v", st)
+	}
+
+	// Flip dryRun=false & enabled=false dynamically via provider.
+	dryRun.Store(false)
+	if svc.IsAutomaticSourceOfflineDryRun(ctx, resources.HHKan) {
+		t.Fatal("expected offline_dry_run=false after provider update")
+	}
+	enabled.Store(false)
+	if ok, err := svc.HHKanEnabled(ctx); ok || err != ErrPluginDisabled {
+		t.Fatalf("expected ErrPluginDisabled when provider disables hhkan, got (%v, %v)", ok, err)
+	}
+}
+
+func TestHHKanProviderErrorAndTOCTOUNoNilPanic(t *testing.T) {
+	ctx := context.Background()
+	errProvider := errors.New("provider transient db error")
+
+	svc := NewService()
+	t.Cleanup(svc.CloseAiying)
+
+	var calls atomic.Int32
+	svc.SetHHKanConfigProvider(func(context.Context) (HHKanRuntimeConfig, error) {
+		calls.Add(1)
+		return HHKanRuntimeConfig{}, errProvider
+	})
+
+	if _, err := svc.HHKanSearch(ctx, "沙丘", 10); !errors.Is(err, errProvider) {
+		t.Fatalf("HHKanSearch err = %v, want %v", err, errProvider)
+	}
+	if _, err := svc.HHKanBTByVod(ctx, "v1"); !errors.Is(err, errProvider) {
+		t.Fatalf("HHKanBTByVod err = %v, want %v", err, errProvider)
+	}
+	if _, err := svc.HHKanMagnetByID(ctx, "m1"); !errors.Is(err, errProvider) {
+		t.Fatalf("HHKanMagnetByID err = %v, want %v", err, errProvider)
+	}
+	if _, err := svc.HHKanBT(ctx, 0); !errors.Is(err, errProvider) {
+		t.Fatalf("HHKanBT err = %v, want %v", err, errProvider)
+	}
+	if _, err := svc.HHKanMagnet(ctx, 0, 0); !errors.Is(err, errProvider) {
+		t.Fatalf("HHKanMagnet err = %v, want %v", err, errProvider)
+	}
+	if got := calls.Load(); got != 5 {
+		t.Fatalf("expected 1 provider read per call (5 total), got %d", got)
+	}
+
+	// Simulate TOCTOU: provider succeeds on first read, fails on second read.
+	// Because each method performs a single config read, the first call succeeds without panicking
+	// and the second call cleanly returns the error without nil dereference.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search":
+			_, _ = w.Write([]byte(`{"items":[{"i":0,"vodId":"v1","title":"沙丘"}]}`))
+		case "/bt":
+			_, _ = w.Write([]byte(`{"title":"沙丘","has_bt":true,"count":1,"bt_items":[{"j":0,"magnetId":"m1","name":"Dune.mkv"}]}`))
+		case "/magnet":
+			_, _ = w.Write([]byte(`{"name":"Dune.mkv","magnet":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{"HHKanSearch", func() error { _, err := svc.HHKanSearch(ctx, "沙丘", 5); return err }},
+		{"HHKanBTByVod", func() error { _, err := svc.HHKanBTByVod(ctx, "v1"); return err }},
+		{"HHKanMagnetByID", func() error { _, err := svc.HHKanMagnetByID(ctx, "m1"); return err }},
+		{"HHKanBT", func() error { _, err := svc.HHKanBT(ctx, 0); return err }},
+		{"HHKanMagnet", func() error { _, err := svc.HHKanMagnet(ctx, 0, 0); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var n atomic.Int32
+			svc.SetHHKanConfigProvider(func(context.Context) (HHKanRuntimeConfig, error) {
+				if n.Add(1) == 1 {
+					return HHKanRuntimeConfig{Enabled: true, BaseURL: srv.URL, TimeoutSeconds: 10}, nil
+				}
+				return HHKanRuntimeConfig{}, errProvider
+			})
+			if err := tc.call(); err != nil {
+				t.Fatalf("first call failed (expected single provider read): %v", err)
+			}
+			if got := n.Load(); got != 1 {
+				t.Fatalf("first call read provider %d times, want 1", got)
+			}
+			if err := tc.call(); !errors.Is(err, errProvider) {
+				t.Fatalf("second call err = %v, want %v", err, errProvider)
 			}
 		})
 	}

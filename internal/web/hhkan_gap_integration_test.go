@@ -116,17 +116,23 @@ func TestHHKanGapUsesFBZSeriesOriginalTitleThroughOfflineSubmission(t *testing.T
 	pluginSvc := plugins.NewService(plugins.WithDB(reader, writer), plugins.WithDryRun(false),
 		plugins.WithCloud115Client(NewCloud115PluginAdapter(cloudClient, false)))
 	t.Cleanup(pluginSvc.CloseAiying)
-	for id, config := range map[string]map[string]any{
-		"hhkan":    {"base_url": upstream.URL, "offline_target_cid": "987", "offline_dry_run": false},
-		"cloud115": {"dry_run": false},
-	} {
-		if _, err := pluginSvc.EnablePlugin(ctx, id); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pluginSvc.SavePluginConfig(ctx, id, config, "test"); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := pluginSvc.EnablePlugin(ctx, "cloud115"); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := pluginSvc.SavePluginConfig(ctx, "cloud115", map[string]any{"dry_run": false}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	pluginSvc.SetHHKanConfigProvider(func(context.Context) (plugins.HHKanRuntimeConfig, error) {
+		return plugins.HHKanRuntimeConfig{
+			Enabled:          true,
+			BaseURL:          upstream.URL,
+			DefaultLimit:     20,
+			ProbeMax:         5,
+			TimeoutSeconds:   30,
+			OfflineTargetCID: "987",
+			OfflineDryRun:    false,
+		}, nil
+	})
 
 	svc := library.NewService(library.WithDB(reader, writer), library.WithEmbyClient(NewEmbyLibraryAdapter(embyClient)))
 	if err := svc.EnsureSchema(ctx); err != nil {

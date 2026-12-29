@@ -2,10 +2,13 @@ package resourcehub
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -23,11 +26,10 @@ var legacySources = []SourceSettings{
 	{Key: "aiying", Name: "爱影", Enabled: true, Priority: 10, Legacy: true},
 	{Key: "hdhive", Name: "影巢", Enabled: true, Priority: 20, Legacy: true},
 	{Key: "tg_monitor", Name: "TG", Enabled: true, Priority: 30, Legacy: true},
-	{Key: "hhkan", Name: "好好看", Enabled: true, Priority: 50, Legacy: true},
 }
 
 var defaultSitePriority = map[string]int{
-	"sidhub": 40, "mikan": 60, "dian115": 70, "guanying": 80, "wn4k": 90,
+	"sidhub": 40, "hhkan": 50, "mikan": 60, "dian115": 70, "guanying": 80, "wn4k": 90,
 	"framehdr": 100, "quanyibao": 110, "juying": 120, "gimy": 130,
 }
 
@@ -66,7 +68,190 @@ func (st *store) ensureSourceSettings(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := st.migrateLegacyHHKanTx(ctx, tx); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func isNoSuchTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "no such table")
+}
+
+// migrateLegacyHHKanTx idempotently migrates hhkan settings from subscription_legacy_sources
+// and plugin_state/plugin_configs into resource_provider_configs, then removes any legacy
+// subscription_legacy_sources row for hhkan so ListSources() never returns duplicates.
+func (st *store) migrateLegacyHHKanTx(ctx context.Context, tx *sql.Tx) error {
+	var (
+		hasLegacy       bool
+		legacyEnabled   bool
+		legacyPriority  = defaultSitePriority["hhkan"]
+		legacyMaxCredit int
+	)
+	var legEnInt int
+	err := tx.QueryRowContext(ctx, `
+		SELECT enabled, priority, max_credit
+		FROM subscription_legacy_sources
+		WHERE source_key = 'hhkan'
+	`).Scan(&legEnInt, &legacyPriority, &legacyMaxCredit)
+	if err == nil {
+		hasLegacy = true
+		legacyEnabled = legEnInt != 0
+	} else if !errors.Is(err, sql.ErrNoRows) && !isNoSuchTableErr(err) {
+		return fmt.Errorf("resourcehub migrate hhkan legacy read: %w", err)
+	}
+
+	var (
+		hasPluginState bool
+		pluginEnabled  bool
+		mergedCfg      = map[string]any{}
+		hasStateCfg    bool
+	)
+	var psEnInt int
+	var psCfgJSON string
+	err = tx.QueryRowContext(ctx, `
+		SELECT enabled, COALESCE(config, '')
+		FROM plugin_state
+		WHERE plugin_id = 'hhkan'
+	`).Scan(&psEnInt, &psCfgJSON)
+	if err == nil {
+		hasPluginState = true
+		pluginEnabled = psEnInt != 0
+		if strings.TrimSpace(psCfgJSON) != "" {
+			var m map[string]any
+			if json.Unmarshal([]byte(psCfgJSON), &m) == nil && len(m) > 0 {
+				hasStateCfg = true
+				for k, v := range m {
+					mergedCfg[k] = v
+				}
+			}
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) && !isNoSuchTableErr(err) {
+		return fmt.Errorf("resourcehub migrate hhkan plugin_state read: %w", err)
+	}
+
+	var (
+		hasPluginCfg bool
+		pcCfgJSON    string
+		pcUpdatedBy  string
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT COALESCE(config_json, ''), COALESCE(updated_by, '')
+		FROM plugin_configs
+		WHERE plugin_id = 'hhkan'
+	`).Scan(&pcCfgJSON, &pcUpdatedBy)
+	if err == nil {
+		hasPluginCfg = true
+		if strings.TrimSpace(pcCfgJSON) != "" {
+			var m map[string]any
+			if json.Unmarshal([]byte(pcCfgJSON), &m) == nil && m != nil {
+				if strings.EqualFold(strings.TrimSpace(pcUpdatedBy), "system") && hasStateCfg {
+					for k, v := range m {
+						if _, exists := mergedCfg[k]; !exists {
+							mergedCfg[k] = v
+						}
+					}
+				} else {
+					for k, v := range m {
+						mergedCfg[k] = v
+					}
+				}
+			}
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) && !isNoSuchTableErr(err) {
+		return fmt.Errorf("resourcehub migrate hhkan plugin_configs read: %w", err)
+	}
+
+	// Only write into resource_provider_configs when hhkan row is newly seeded / unmodified (created_at == updated_at).
+	var createdAt, updatedAt string
+	rowErr := tx.QueryRowContext(ctx, `
+		SELECT created_at, updated_at
+		FROM resource_provider_configs
+		WHERE provider_key = 'hhkan'
+	`).Scan(&createdAt, &updatedAt)
+	if rowErr == nil && createdAt == updatedAt && (hasLegacy || hasPluginState || hasPluginCfg) {
+		migratedEnabled := false
+		switch {
+		case hasPluginState && hasLegacy:
+			migratedEnabled = pluginEnabled && legacyEnabled
+		case hasPluginState:
+			migratedEnabled = pluginEnabled
+		case hasLegacy:
+			migratedEnabled = legacyEnabled
+		}
+
+		rawBase, _ := mergedCfg["base_url"].(string)
+		migratedBase := normalizeHHKanBaseURL(rawBase)
+		extra := parseHHKanExtra(mergedCfg)
+		extraJSON, _ := json.Marshal(extra.toMap())
+
+		var appTokenEnc string
+		if rawTok, _ := mergedCfg["token"].(string); strings.TrimSpace(rawTok) != "" {
+			tok := strings.TrimSpace(rawTok)
+			switch {
+			case strings.HasPrefix(tok, encPrefix):
+				// Prefer decrypting with the legacy plugins-config key; fall back to resourcehub's cipher.
+				var (
+					plain     string
+					decrypted bool
+				)
+				if st.legacyPluginCipher.hasKey {
+					if p, ok := st.legacyPluginCipher.decrypt(tok); ok && strings.TrimSpace(p) != "" {
+						plain = strings.TrimSpace(p)
+						decrypted = true
+					}
+				}
+				if !decrypted {
+					if p, ok := st.cipher.decrypt(tok); ok && strings.TrimSpace(p) != "" {
+						plain = strings.TrimSpace(p)
+						decrypted = true
+					}
+				}
+				if decrypted {
+					if enc, encErr := st.cipher.encrypt(plain); encErr == nil {
+						appTokenEnc = enc
+					}
+				}
+			case strings.HasPrefix(tok, "ENC2:"):
+				// Legacy Python ciphertext cannot be decrypted by resourcehub key; skip safely.
+			default:
+				if enc, encErr := st.cipher.encrypt(tok); encErr == nil {
+					appTokenEnc = enc
+				}
+			}
+		}
+
+		enabledInt := 0
+		if migratedEnabled {
+			enabledInt = 1
+		}
+		migratedAt := st.nowFn().Format(time.RFC3339Nano)
+		if migratedAt == createdAt {
+			migratedAt = st.nowFn().Add(time.Nanosecond).Format(time.RFC3339Nano)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE resource_provider_configs
+			SET enabled = ?,
+			    priority = ?,
+			    max_credit = ?,
+			    base_url = ?,
+			    app_token_enc = CASE WHEN ? != '' THEN ? ELSE app_token_enc END,
+			    extra_json = ?,
+			    updated_at = ?
+			WHERE provider_key = 'hhkan' AND created_at = updated_at
+		`, enabledInt, legacyPriority, legacyMaxCredit, migratedBase, appTokenEnc, appTokenEnc, string(extraJSON), migratedAt); err != nil {
+			return fmt.Errorf("resourcehub migrate hhkan update: %w", err)
+		}
+	}
+
+	// Always purge any legacy subscription_legacy_sources row for hhkan so ListSources() never duplicates it.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM subscription_legacy_sources WHERE source_key = 'hhkan'`); err != nil && !isNoSuchTableErr(err) {
+		return fmt.Errorf("resourcehub purge legacy hhkan source: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) ListSources(ctx context.Context) ([]SourceSettings, error) {

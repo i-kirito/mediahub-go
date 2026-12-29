@@ -44,6 +44,28 @@ func New(baseURL, token string, timeout time.Duration) *Client {
 	return NewWithNative(baseURL, token, timeout, nil)
 }
 
+// NewWithHTTPClient creates a Client using the provided http.Client for external
+// sidecar requests (falling back to the built-in native client when baseURL selects
+// builtin mode). When hc is nil in sidecar mode, a default http.Client with timeout is used.
+func NewWithHTTPClient(baseURL, token string, timeout time.Duration, hc *http.Client) *Client {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if isBuiltinBaseURL(trimmed) {
+		return NewWithNative(baseURL, token, timeout, nil)
+	}
+	if hc == nil {
+		hc = &http.Client{Timeout: timeout}
+	}
+	return &Client{
+		baseURL: trimmed,
+		token:   strings.TrimSpace(token),
+		timeout: timeout,
+		http:    hc,
+	}
+}
+
 // NewWithNative creates a Client sharing an optional NativeClient instance so
 // stateful index-based calls (/search -> /bt?i= -> /magnet?j=) keep state
 // across requests while stateless vodId/magnetId calls remain fully concurrent.
