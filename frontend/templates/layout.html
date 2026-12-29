@@ -182,11 +182,12 @@
                 var _parsedSidebarW = _rawSidebarW !== null && _rawSidebarW !== '' ? parseFloat(_rawSidebarW) : NaN;
                 if (Number.isFinite(_parsedSidebarW)) {
                     var _rawZoom = parseFloat(localStorage.getItem('ep_page_zoom'));
-                    var _zoom = Number.isFinite(_rawZoom) ? Math.min(1.5, Math.max(0.75, _rawZoom)) : 1;
+                    var _zoom = Number.isFinite(_rawZoom) ? Math.min(1.25, Math.max(0.60, _rawZoom)) : 1;
                     var _maxSidebarW = Math.max(180, Math.min(380, Math.floor((window.innerWidth / _zoom) * 0.45)));
                     var _clampedSidebarW = Math.round(Math.max(180, Math.min(_maxSidebarW, _parsedSidebarW)));
                     document.documentElement.style.setProperty('--desktop-sidebar-width', _clampedSidebarW + 'px');
-                    document.documentElement.classList.toggle('sidebar-narrow', _clampedSidebarW < 205);
+                    document.documentElement.classList.toggle('sidebar-compact', _clampedSidebarW <= 225);
+                    document.documentElement.classList.toggle('sidebar-narrow', _clampedSidebarW <= 215);
                 }
             }
         } catch (_) {}
@@ -197,11 +198,7 @@
         }
     </script>
 <link rel="stylesheet" href="/static/css/layout.css?v={{ asset_version }}-20261223-toast">
-<link rel="stylesheet" href="/static/css/layout-beta.css?v={{ asset_version }}-sidebar-resize">
-    <style id="mediahub-sidebar-brand-fix">
-        /* Keep the collapse control beside the brand instead of covering Hub. */
-        .desktop-sidebar .sidebar-toggle-btn { right: -0.5rem !important; }
-    </style>
+<link rel="stylesheet" href="/static/css/layout-beta.css?v={{ asset_version }}-sidebar-resize-narrow">
     <style id="private-admin-ui">
         /* Private Emby admin: remove public store and upgrade affordances. */
         a[href="/points"], .sidebar-pro-upgrade, #pro-modal, #modal-pro, #pro-activation-modal,
@@ -900,7 +897,7 @@
     </script>
 
     <!-- 即时导航反馈：点击瞬间显示加载状态，消除移动端"卡顿感" -->
-<link rel="stylesheet" href="/static/css/layout-extra.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/static/css/layout-extra.css?v={{ asset_version }}-sidebar-narrow">
     <div id="nav-loading-bar"></div>
 <script src="/static/js/layout-navigation.js?v={{ asset_version }}"></script>
     
@@ -2466,7 +2463,7 @@
     <!-- 链接预加载：hover/touch 时 prefetch，加速页面跳转 -->
 <script src="/static/js/layout-prefetch.js?v={{ asset_version }}"></script>
 <script src="/static/js/update-guide.js?v={{ asset_version }}-release-20261218"></script>
-<script src="/static/js/layout-beta.js?v={{ asset_version }}-sidebar-resize"></script>
+<script src="/static/js/layout-beta.js?v={{ asset_version }}-sidebar-resize-narrow"></script>
     </div>
     <!-- /#ep-zoom-shell：壳外仅保留浏览器/扩展注入到 body 的浮层，不参与缩放 -->
 </body>

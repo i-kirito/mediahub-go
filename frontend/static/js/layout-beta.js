@@ -4,7 +4,8 @@
     const MIN_WIDTH = 180;
     const MAX_WIDTH = 380;
     const DEFAULT_WIDTH = 240;
-    const NARROW_THRESHOLD = 205;
+    const COMPACT_THRESHOLD = 225;
+    const NARROW_THRESHOLD = 215;
     const EXPAND_DRAG_THRESHOLD = 18;
     const KEYBOARD_STEP = 16;
 
@@ -93,8 +94,10 @@
             if (document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === 'function') {
                 document.documentElement.style.setProperty('--desktop-sidebar-width', clamped + 'px');
             }
-            document.documentElement.classList.toggle('sidebar-narrow', clamped < NARROW_THRESHOLD);
+            document.documentElement.classList.toggle('sidebar-compact', clamped <= COMPACT_THRESHOLD);
+            document.documentElement.classList.toggle('sidebar-narrow', clamped <= NARROW_THRESHOLD);
         } else {
+            document.documentElement.classList.remove('sidebar-compact');
             document.documentElement.classList.remove('sidebar-narrow');
         }
 
