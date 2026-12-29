@@ -244,8 +244,9 @@ func (s *Service) inspectSubscription(ctx context.Context, sub ContentSubscripti
 }
 
 func (s *Service) completeSubscription(ctx context.Context, id int64) error {
-	_, err := s.store.writer.ExecContext(ctx, `UPDATE content_subscriptions SET status = 'completed',
-		last_error = '', next_check_at = '', updated_at = ? WHERE id = ? AND status = 'active'`, s.store.nowText(), id)
+	_, err := s.store.writer.ExecContext(ctx, `UPDATE content_subscriptions SET status = ?, enabled = 0,
+		last_error = '', next_check_at = '', updated_at = ? WHERE id = ? AND status = ?`,
+		StatusWashPending, s.store.nowText(), id, StatusActive)
 	return err
 }
 
@@ -324,7 +325,7 @@ func (s *Service) runContentAuto(ctx context.Context, requestsOnly bool) (int, e
 
 func (s *Service) runContentOnce(ctx context.Context, id int64, cfg AutoRunnerConfig) error {
 	sub, err := s.store.GetContent(ctx, id)
-	if err != nil || !sub.Enabled || sub.Status != "active" {
+	if err != nil || !sub.Enabled || sub.Status != StatusActive {
 		return err
 	}
 	inv, err := s.inspectSubscription(ctx, *sub)
@@ -436,7 +437,7 @@ func (s *Service) reportCompletedRequests(ctx context.Context) error {
 	defer s.requestReportMu.Unlock()
 	rows, err := s.store.reader.QueryContext(ctx, `SELECT l.external_ref FROM subscription_request_links l
 		JOIN content_subscriptions c ON c.id = l.subscription_id
-		GROUP BY l.external_ref HAVING MIN(c.status = 'completed' OR l.ready = 1) = 1 AND MIN(l.fulfilled) = 0`)
+		GROUP BY l.external_ref HAVING MIN(c.status IN ('completed', 'wash_pending') OR l.ready = 1) = 1 AND MIN(l.fulfilled) = 0`)
 	if err != nil {
 		return err
 	}

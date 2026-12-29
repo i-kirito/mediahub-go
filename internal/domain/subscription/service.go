@@ -308,7 +308,7 @@ func (s *Service) ListActiveContents(ctx context.Context) ([]ContentSubscription
 	}
 	out := make([]ContentSubscription, 0, len(all))
 	for _, sub := range all {
-		if sub.Enabled && strings.EqualFold(strings.TrimSpace(sub.Status), "active") {
+		if sub.Enabled && strings.EqualFold(strings.TrimSpace(sub.Status), StatusActive) {
 			out = append(out, sub)
 		}
 	}
@@ -543,31 +543,33 @@ func (s *Service) ImportBackup(ctx context.Context, req BackupImportRequest) (*B
 			srcTag = "manual"
 		}
 		status := strings.ToLower(strings.TrimSpace(raw.Status))
-		if status != "active" && status != "paused" && status != "completed" {
+		if !IsValidContentStatus(status) {
 			status = ""
 		}
 		enabled := raw.Enabled
 		if !raw.enabledSet && !raw.Enabled {
 			// JSON omitted "enabled" (or Go literal left default): infer from status to avoid enabled=false,status=active contradiction.
 			switch status {
-			case "paused", "completed":
+			case StatusPaused, StatusWashPending, StatusCompleted:
 				enabled = false
 			default:
 				enabled = true
 				if status == "" {
-					status = "active"
+					status = StatusActive
 				}
 			}
 		} else {
 			if status == "" {
 				if enabled {
-					status = "active"
+					status = StatusActive
 				} else {
-					status = "paused"
+					status = StatusPaused
 				}
-			} else if !enabled && status == "active" {
+			} else if !enabled && status == StatusActive {
 				// Prevent contradictory enabled=false + status="active" state on import.
-				status = "paused"
+				status = StatusPaused
+			} else if status == StatusWashPending || status == StatusCompleted {
+				enabled = false
 			}
 		}
 
@@ -689,20 +691,25 @@ func (s *Service) validateContentUpsert(ctx context.Context, req ContentUpsertRe
 		return ContentSubscription{}, fmt.Errorf("%w: source_tag 仅支持 manual / popular / mp_import / request / gap_autofill", ErrInvalidArgument)
 	}
 
+	status := strings.ToLower(strings.TrimSpace(req.Status))
+	if status != "" && !IsValidContentStatus(status) {
+		return ContentSubscription{}, fmt.Errorf("%w: status 仅支持 active / paused / wash_pending / completed", ErrInvalidArgument)
+	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
+	} else if status == StatusPaused || status == StatusWashPending || status == StatusCompleted {
+		enabled = false
 	}
-	status := strings.ToLower(strings.TrimSpace(req.Status))
 	if status == "" {
 		if enabled {
-			status = "active"
+			status = StatusActive
 		} else {
-			status = "paused"
+			status = StatusPaused
 		}
 	}
-	if status != "active" && status != "paused" && status != "completed" {
-		return ContentSubscription{}, fmt.Errorf("%w: status 仅支持 active / paused / completed", ErrInvalidArgument)
+	if status == StatusWashPending || status == StatusCompleted {
+		enabled = false
 	}
 
 	startEp := 0

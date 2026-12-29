@@ -327,6 +327,7 @@
             let active = false;
             if (kind === 'all') active = isAll;
             else if (kind === 'active') active = status === 'active';
+            else if (kind === 'wash_pending') active = status === 'wash_pending';
             else if (kind === 'movie') active = mt === 'movie';
             else if (kind === 'tv') active = mt === 'tv';
             btn.classList.toggle('is-active', active);
@@ -345,6 +346,8 @@
             if (srcEl) srcEl.value = '';
         } else if (kind === 'active') {
             if (stEl) stEl.value = stEl.value === 'active' ? '' : 'active';
+        } else if (kind === 'wash_pending') {
+            if (stEl) stEl.value = stEl.value === 'wash_pending' ? '' : 'wash_pending';
         } else if (kind === 'movie') {
             if (mtEl) mtEl.value = mtEl.value === 'movie' ? '' : 'movie';
         } else if (kind === 'tv') {
@@ -538,6 +541,7 @@
         };
         set('sc-stat-total', stats.total);
         set('sc-stat-active', stats.active);
+        set('sc-stat-wash-pending', stats.wash_pending);
         set('sc-stat-movies', stats.movies);
         set('sc-stat-tv', stats.tv_shows);
     }
@@ -594,14 +598,17 @@
             const isSelected = state.selectedContentIDs.has(item.id);
             const checked = isSelected ? 'checked' : '';
             const isTV = item.media_type === 'tv';
+            const isWashPending = item.status === 'wash_pending';
             const isCompleted = item.status === 'completed';
-            const isActive = !isCompleted && Boolean(item.enabled) && item.status === 'active';
+            const isActive = !isCompleted && !isWashPending && Boolean(item.enabled) && item.status === 'active';
             const isWaiting = isActive && !isTV && Boolean(item.last_provider);
-            const dotCls = isCompleted ? 'is-completed' : (isActive ? 'is-active' : 'is-paused');
-            const statusPillHTML = isCompleted
-                ? '<span class="sc-poster-status is-completed">已完成</span>'
-                : (!isActive ? '<span class="sc-poster-status is-paused">已暂停</span>'
-                    : (isWaiting ? '<span class="sc-poster-status">待入库</span>' : ''));
+            const dotCls = isWashPending ? 'is-wash-pending' : (isCompleted ? 'is-completed' : (isActive ? 'is-active' : 'is-paused'));
+            const statusPillHTML = isWashPending
+                ? '<span class="sc-poster-status is-wash-pending">待洗版</span>'
+                : (isCompleted
+                    ? '<span class="sc-poster-status is-completed">已完成</span>'
+                    : (!isActive ? '<span class="sc-poster-status is-paused">已暂停</span>'
+                        : (isWaiting ? '<span class="sc-poster-status">待入库</span>' : '')));
             const posterURL = posterProxyURL(item.poster_path, 'w185');
             const imgLoadAttrs = idx < 6
                 ? 'loading="eager" fetchpriority="high" decoding="async"'
@@ -626,7 +633,7 @@
             let progressHTML = '';
             if (isTV && totalEps > 0) {
                 const pct = Math.max(0, Math.min(100, Math.round((dlEps / totalEps) * 100)));
-                const isDone = pct >= 100 || isCompleted;
+                const isDone = pct >= 100 || isCompleted || isWashPending;
                 progressHTML = '<div class="sc-poster-progress" role="progressbar" aria-label="已入库集数" aria-valuemax="' + escapeHTML(totalEps) + '" aria-valuenow="' + escapeHTML(Math.min(dlEps, totalEps)) + '"><span class="sc-poster-progress-bar' + (isDone ? ' is-done' : '') + '" style="width:' + pct + '%"></span></div>';
             }
 
@@ -682,11 +689,13 @@
                 ? '<span class="sc-chip sc-chip-primary">剧集' + (item.season > 0 ? ' S' + escapeHTML(item.season) : '') + '</span>'
                 : '<span class="sc-chip sc-chip-neutral">电影</span>';
             const srcChip = '<span class="sc-chip sc-chip-neutral">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || item.source_tag) + '</span>';
-            const statusChip = item.status === 'completed'
-                ? '<span class="sc-chip sc-chip-success">已完成</span>'
-                : (item.enabled && item.status === 'active'
-                    ? '<span class="sc-chip sc-chip-success">' + (isTV ? '追更中' : (item.last_provider ? '待入库' : '已启用')) + '</span>'
-                    : '<span class="sc-chip sc-chip-warning">已暂停</span>');
+            const statusChip = item.status === 'wash_pending'
+                ? '<span class="sc-chip sc-chip-wash">待洗版</span>'
+                : (item.status === 'completed'
+                    ? '<span class="sc-chip sc-chip-success">已完成</span>'
+                    : (item.enabled && item.status === 'active'
+                        ? '<span class="sc-chip sc-chip-success">' + (isTV ? '追更中' : (item.last_provider ? '待入库' : '已启用')) + '</span>'
+                        : '<span class="sc-chip sc-chip-warning">已暂停</span>'));
             const metaLine = [
                 item.year > 0 ? String(item.year) : '',
                 item.tmdb_id > 0 ? 'TMDB:' + item.tmdb_id : '',
@@ -764,7 +773,7 @@
             + '</div>'
             + (isTV && totalEps > 0 ? '<progress class="sc-library-progress" aria-label="已入库集数" value="' + escapeHTML(dlEps) + '" max="' + escapeHTML(totalEps) + '"></progress>' : '')
             + (item.requester_name ? '<div class="text-[11px] sc-muted">申请人 ' + escapeHTML(item.requester_name) + '</div>' : '')
-            + (item.last_provider && item.status !== 'completed' ? '<div class="text-[11px] sc-muted">最近提交 · ' + escapeHTML(RESOURCE_SOURCE_LABELS[item.last_provider] || item.last_provider) + '</div>' : '')
+            + (item.last_provider && item.status !== 'completed' && item.status !== 'wash_pending' ? '<div class="text-[11px] sc-muted">最近提交 · ' + escapeHTML(RESOURCE_SOURCE_LABELS[item.last_provider] || item.last_provider) + '</div>' : '')
             + '<div class="sc-edit-summary-dir font-mono" title="' + escapeHTML(saveDir) + '">' + escapeHTML(saveDir) + '</div>'
             + '</div>';
         box.classList.remove('hidden');
@@ -1857,7 +1866,13 @@
             }
             if (t.id === 'sc-filter-media-type' || t.id === 'sc-filter-status' || t.id === 'sc-filter-source') {
                 state.page = 1;
+                syncKPIActiveState();
                 loadContents();
+                return;
+            }
+            if (t.id === 'sc-f-status') {
+                const en = byId('sc-f-enabled');
+                if (en) en.checked = t.value === 'active';
                 return;
             }
             if (t.id === 'sc-backup-file' || t.id === 'sc-mp-json-file' || t.id === 'sc-pt-mp-json-file') {
