@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -2008,4 +2009,160 @@ func TestPendingPoolDedupStateFirstSeenAndInitialReleaseKey(t *testing.T) {
 			t.Errorf("expected single-candidate ready pool (download retry) to preserve State=ready, got len=%d state=%q", len(mergedRetry.Candidates), mergedRetry.State)
 		}
 	})
+}
+
+// ---------------- 11. v2.1.29 Regression Tests: HTML TMDB Link & Unknown-Source Lateral Wash ----------------
+
+func TestParseFeedXMLPreservesHTMLTMDBLinkAndStripsQuery(t *testing.T) {
+	t.Run("short HTML description with query params and extra path", func(t *testing.T) {
+		desc := `<p><a href="https://www.themoviedb.org/tv/225399/season/1?language=zh-CN&amp;api_key=secret">TMDB</a> · 豹 The Leopard (2025)</p>`
+		xmlPayload := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>The.Leopard.2025.S01E01.2160p.NF.WEB-DL.H265-ADWeb</title><description><![CDATA[%s]]></description><enclosure url="https://pt.example.com/dl/1" length="4294967296" type="application/x-bittorrent"/><guid>g-leopard-short</guid></item></channel></rss>`, desc)
+
+		items, err := ParseFeedXML([]byte(xmlPayload), PTSite{Name: "test-site"})
+		if err != nil {
+			t.Fatalf("ParseFeedXML failed: %v", err)
+		}
+		if len(items) != 1 {
+			t.Fatalf("expected 1 item, got %d", len(items))
+		}
+		sub := items[0].Subtitle
+		wantURL := "https://www.themoviedb.org/tv/225399"
+		if !strings.Contains(sub, wantURL) {
+			t.Fatalf("expected Subtitle to contain canonical TMDB URL %q, got %q", wantURL, sub)
+		}
+		for _, forbidden := range []string{"language=zh-CN", "api_key=secret", "/season/1"} {
+			if strings.Contains(sub, forbidden) {
+				t.Errorf("expected Subtitle not to leak %q, got %q", forbidden, sub)
+			}
+		}
+		if rc := utf8.RuneCountInString(sub); rc > 400 {
+			t.Errorf("expected Subtitle <= 400 runes, got %d", rc)
+		}
+
+		meta := ParseReleaseMeta(items[0].Title, sub)
+		if meta.ExplicitTMDBID != 225399 || meta.ExplicitMediaType != "tv" {
+			t.Fatalf("expected ParseReleaseMeta to lock tv/225399, got id=%d type=%q", meta.ExplicitTMDBID, meta.ExplicitMediaType)
+		}
+	})
+
+	t.Run("long HTML description exceeding 400 runes preserves intact canonical TMDB URL", func(t *testing.T) {
+		longIntro := strings.Repeat("这是一段很长的剧集简介正文内容，用于验证超过四百字符时不会把显式链接截断。", 15)
+		desc := fmt.Sprintf(`<p><a href="https://www.themoviedb.org/TV/225399?utm_source=pt">TMDB</a> · %s</p>`, longIntro)
+		xmlPayload := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>The.Leopard.2025.S01E02.2160p.NF.WEB-DL.H265-ADWeb</title><description><![CDATA[%s]]></description><enclosure url="https://pt.example.com/dl/2" length="4294967296" type="application/x-bittorrent"/><guid>g-leopard-long</guid></item></channel></rss>`, desc)
+
+		items, err := ParseFeedXML([]byte(xmlPayload), PTSite{Name: "test-site"})
+		if err != nil {
+			t.Fatalf("ParseFeedXML failed: %v", err)
+		}
+		if len(items) != 1 {
+			t.Fatalf("expected 1 item, got %d", len(items))
+		}
+		sub := items[0].Subtitle
+		wantURL := "https://www.themoviedb.org/tv/225399"
+		if !strings.HasSuffix(sub, wantURL) {
+			t.Fatalf("expected long Subtitle to end with canonical TMDB URL %q, got %q", wantURL, sub)
+		}
+		if strings.Contains(sub, "utm_source") {
+			t.Errorf("expected no query leak in long Subtitle, got %q", sub)
+		}
+		if rc := utf8.RuneCountInString(sub); rc > 400 {
+			t.Errorf("expected long Subtitle <= 400 runes, got %d", rc)
+		}
+
+		meta := ParseReleaseMeta(items[0].Title, sub)
+		if meta.ExplicitTMDBID != 225399 || meta.ExplicitMediaType != "tv" {
+			t.Fatalf("expected ParseReleaseMeta to lock tv/225399 on long description, got id=%d type=%q", meta.ExplicitTMDBID, meta.ExplicitMediaType)
+		}
+	})
+}
+
+func TestAnalyzeQualityWebGroupRecognitionAndUnknownSourceLateralWash(t *testing.T) {
+	// 1) Common WEB groups / streaming platform tags recognized as webdl (SourceRank == 4)
+	webCases := []string{
+		"Running Man - S01E687 - 1080p.H264.AAC.friDay@UBWEB.mkv",
+		"Show.S01E01.1080p.H264.AAC-HHWEB.mkv",
+		"Show.S01E01.1080p.H264.AAC-PTerWEB.mkv",
+		"Show.S01E01.1080p.H264.AAC-ADWeb.mkv",
+		"Show.S01E01.1080p.H264.AAC-HDSWEB.mkv",
+		"Show.S01E01.1080p.H264.AAC-HDHWEB.mkv",
+		"Show.S01E01.1080p.H264.AAC-FROGWeb.mkv",
+		"Show.S01E01.1080p.H264.AAC-MWeb.mkv",
+		"Show.S01E01.1080p.Viu.H264.AAC.mkv",
+		"Show.S01E01.1080p.KKTV.H264.AAC.mkv",
+		"Show.S01E01.1080p.MyVideo.H264.AAC.mkv",
+		"Show.S01E01.1080p.LineTV.H264.AAC.mkv",
+		"Show.S01E01.1080p.B-Global.H264.AAC.mkv",
+	}
+	for _, title := range webCases {
+		q := AnalyzeQuality(title, 0)
+		if q.SourceTier != "webdl" || q.SourceRank != 4 {
+			t.Errorf("AnalyzeQuality(%q): expected SourceTier=webdl SourceRank=4, got tier=%q rank=%d", title, q.SourceTier, q.SourceRank)
+		}
+	}
+
+	// 2) Unknown-source lateral wash block & legitimate upgrade allowlist
+	pol := DefaultQualityWashPolicy()
+	base1080 := AnalyzeQuality("飞出个未来 - S07E01 - 1080p.H264.DDP 5.1.mkv", 0)
+	if base1080.ResolutionTier != 3 || base1080.SourceRank != 0 {
+		t.Fatalf("expected 1080p unknown-source baseline, got res=%d src=%d", base1080.ResolutionTier, base1080.SourceRank)
+	}
+
+	const wantBlockMsg = "不符合洗版策略：同分辨率库内来源未知，非更高分辨率/HDR或BluRay/REMUX不重复洗版"
+
+	// Blocked: same-resolution 1080p WEB-DL SDR
+	candWeb1080 := AnalyzeQuality("Futurama.S07E01.1080p.DSNP.WEB-DL.H264.AAC-ADWeb", 0)
+	if reason := WashPolicyBlockReason(pol, candWeb1080, candWeb1080.Score, &base1080, false, base1080.Score); reason != wantBlockMsg {
+		t.Errorf("expected lateral 1080p WEB-DL blocked with %q, got %q", wantBlockMsg, reason)
+	}
+
+	// Allowed: higher resolution (2160p WEB-DL)
+	candWeb2160 := AnalyzeQuality("Futurama.S07E01.2160p.DSNP.WEB-DL.H265.AAC-ADWeb", 0)
+	if reason := WashPolicyBlockReason(pol, candWeb2160, candWeb2160.Score, &base1080, false, base1080.Score); reason != "" {
+		t.Errorf("expected 1080p(unknown) -> 2160p WEB-DL allowed, got blocked: %q", reason)
+	}
+
+	// Allowed: same-resolution BluRay (SourceRank == 5)
+	candBluRay1080 := AnalyzeQuality("Futurama.S07E01.1080p.BluRay.x264.DTS-CHD", 0)
+	if reason := WashPolicyBlockReason(pol, candBluRay1080, candBluRay1080.Score, &base1080, false, base1080.Score); reason != "" {
+		t.Errorf("expected 1080p(unknown) -> 1080p BluRay allowed, got blocked: %q", reason)
+	}
+
+	// Allowed: same-resolution REMUX (SourceRank == 6)
+	candRemux1080 := AnalyzeQuality("Futurama.S07E01.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-FraMeSToR", 0)
+	if reason := WashPolicyBlockReason(pol, candRemux1080, candRemux1080.Score, &base1080, false, base1080.Score); reason != "" {
+		t.Errorf("expected 1080p(unknown) -> 1080p REMUX allowed, got blocked: %q", reason)
+	}
+
+	// Allowed: same-resolution HDR10 and DoVi upgrades
+	candHDR10 := AnalyzeQuality("Futurama.S07E01.1080p.DSNP.WEB-DL.HDR10.H265.DDP5.1-ADWeb", 0)
+	if reason := WashPolicyBlockReason(pol, candHDR10, candHDR10.Score, &base1080, false, base1080.Score); reason != "" {
+		t.Errorf("expected 1080p(unknown) -> 1080p HDR10 allowed, got blocked: %q", reason)
+	}
+	candDoVi := AnalyzeQuality("Futurama.S07E01.1080p.DSNP.WEB-DL.DoVi.H265.DDP5.1-ADWeb", 0)
+	if reason := WashPolicyBlockReason(pol, candDoVi, candDoVi.Score, &base1080, false, base1080.Score); reason != "" {
+		t.Errorf("expected 1080p(unknown) -> 1080p DoVi allowed, got blocked: %q", reason)
+	}
+
+	// Allowed: 2160p SDR (unknown) -> 2160p HDR10 / DoVi
+	base2160SDR := AnalyzeQuality("Movie.2025.2160p.H265.DDP5.1.mkv", 0)
+	if base2160SDR.ResolutionTier != 4 || base2160SDR.SourceRank != 0 || base2160SDR.HDRTier != 0 {
+		t.Fatalf("expected 2160p SDR unknown baseline, got %+v", base2160SDR)
+	}
+	cand2160HDR := AnalyzeQuality("Movie.2025.2160p.NF.WEB-DL.HDR10.H265-ADWeb", 0)
+	if reason := WashPolicyBlockReason(pol, cand2160HDR, cand2160HDR.Score, &base2160SDR, false, base2160SDR.Score); reason != "" {
+		t.Errorf("expected 2160p SDR(unknown) -> 2160p HDR10 allowed, got blocked: %q", reason)
+	}
+	cand2160DV := AnalyzeQuality("Movie.2025.2160p.NF.WEB-DL.DoVi.H265-ADWeb", 0)
+	if reason := WashPolicyBlockReason(pol, cand2160DV, cand2160DV.Score, &base2160SDR, false, base2160SDR.Score); reason != "" {
+		t.Errorf("expected 2160p SDR(unknown) -> 2160p DoVi allowed, got blocked: %q", reason)
+	}
+
+	// Allowed: 720p (unknown) -> 1080p WEB-DL
+	base720 := AnalyzeQuality("Show - S01E01 - 720p.H264.AAC.mkv", 0)
+	if base720.ResolutionTier != 2 || base720.SourceRank != 0 {
+		t.Fatalf("expected 720p unknown baseline, got %+v", base720)
+	}
+	if reason := WashPolicyBlockReason(pol, candWeb1080, candWeb1080.Score, &base720, false, base720.Score); reason != "" {
+		t.Errorf("expected 720p(unknown) -> 1080p WEB-DL allowed, got blocked: %q", reason)
+	}
 }
