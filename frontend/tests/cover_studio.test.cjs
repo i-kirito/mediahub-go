@@ -219,3 +219,132 @@ test('cover-studio.js registers with PluginPanelLoader, escapes XSS, sends CSRF,
   void batchBtn;
   void confirmCalls;
 });
+
+test('cover-studio.js renderPreview guards out-of-order responses and closeModal aborts in-flight preview and clears timer', async () => {
+  const js = fs.readFileSync(JS_PATH, 'utf8');
+  const elements = {};
+  const makeEl = (id) => {
+    const classes = new Set();
+    const el = {
+      id,
+      value: '',
+      checked: false,
+      type: 'text',
+      src: '',
+      innerHTML: '',
+      textContent: '',
+      dataset: {},
+      className: '',
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) classes.has(c) ? classes.delete(c) : classes.add(c);
+          else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+      },
+      addEventListener() {},
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    };
+    elements[id] = el;
+    return el;
+  };
+
+  makeEl('cover-studio-modal');
+  for (const id of [
+    'cs-preview-loading', 'cs-preview-img', 'cs-preview-meta',
+    'cs-notice-bar', 'cs-notice-text', 'cs-title-text', 'cs-format-select',
+  ]) {
+    makeEl(id);
+  }
+  elements['cs-preview-loading'].classList.add('hidden');
+
+  let blobSeq = 0;
+  const revokedUrls = [];
+  const clearedTimers = [];
+  const pendingPreviews = [];
+
+  const ctx = {
+    console,
+    AbortController,
+    URL: {
+      createObjectURL: (blob) => `blob:preview-${blob.id}`,
+      revokeObjectURL: (url) => { revokedUrls.push(url); },
+    },
+    structuredClone: v => JSON.parse(JSON.stringify(v)),
+    setTimeout: () => 42,
+    clearTimeout: (id) => { clearedTimers.push(id); },
+    document: {
+      cookie: '',
+      body: { classList: { add() {}, remove() {} } },
+      getElementById: id => elements[id] || null,
+      querySelector: () => null,
+      addEventListener() {},
+    },
+    fetch(url, opts = {}) {
+      if (url.endsWith('/preview')) {
+        return new Promise((resolve, reject) => {
+          pendingPreviews.push({ signal: opts.signal, resolve, reject });
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, async json() { return { status: 'success', success: true, data: {} }; } });
+    },
+  };
+  ctx.window = ctx;
+
+  vm.runInNewContext(js, ctx);
+  const panel = ctx.window.CoverStudioPanel;
+
+  // Start slow request #1, then fast request #2.
+  const p1 = panel.renderPreview();
+  const p2 = panel.renderPreview();
+  assert.equal(pendingPreviews.length, 2);
+  assert.equal(pendingPreviews[0].signal.aborted, true, 'first in-flight preview must be aborted when newer preview starts');
+  assert.equal(pendingPreviews[1].signal.aborted, false);
+
+  // Resolve #2 first (newer response).
+  const id2 = ++blobSeq;
+  pendingPreviews[1].resolve({
+    ok: true,
+    status: 200,
+    headers: new Map([['Content-Type', 'image/png'], ['X-Cover-Width', '1280'], ['X-Cover-Height', '720'], ['X-Cover-Frames', '1']]),
+    async blob() { return { id: id2, size: 1024, type: 'image/png' }; },
+  });
+  await p2;
+  assert.equal(elements['cs-preview-img'].src, `blob:preview-${id2}`);
+  assert.equal(elements['cs-preview-loading'].classList.contains('hidden'), true);
+  assert.equal(panel.state.rendering, false);
+
+  // Resolve stale #1 afterwards (simulating out-of-order network response): must NOT overwrite #2.
+  const id1 = ++blobSeq;
+  pendingPreviews[0].resolve({
+    ok: true,
+    status: 200,
+    headers: new Map([['Content-Type', 'image/gif'], ['X-Cover-Width', '960'], ['X-Cover-Height', '540'], ['X-Cover-Frames', '12']]),
+    async blob() { return { id: id1, size: 8192, type: 'image/gif' }; },
+  });
+  await p1;
+  assert.equal(elements['cs-preview-img'].src, `blob:preview-${id2}`, 'stale response must not overwrite newer preview');
+  assert.deepEqual(revokedUrls, [], 'stale response must not revoke newer preview object URL');
+
+  // Start #3 and closeModal while in-flight + with pending debounce timer.
+  panel.state.previewTimer = 99;
+  const p3 = panel.renderPreview();
+  assert.equal(pendingPreviews.length, 3);
+  assert.equal(elements['cs-preview-loading'].classList.contains('hidden'), false);
+
+  panel.close();
+  assert.ok(clearedTimers.includes(99), 'closeModal must clear pending previewTimer');
+  assert.equal(pendingPreviews[2].signal.aborted, true, 'closeModal must abort in-flight preview request');
+  assert.equal(elements['cs-preview-loading'].classList.contains('hidden'), true);
+  assert.equal(panel.state.rendering, false);
+
+  const abortErr = new Error('aborted');
+  abortErr.name = 'AbortError';
+  pendingPreviews[2].reject(abortErr);
+  await p3;
+  assert.equal(elements['cs-notice-text'].textContent, '', 'AbortError must be silently ignored');
+});

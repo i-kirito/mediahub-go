@@ -1,6 +1,7 @@
 package coverstudio
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -11,6 +12,17 @@ import (
 
 // RenderFBZ renders one of the 8 FBZ dynamic/static compositions.
 func RenderFBZ(fm *FontManager, req RenderRequest) (*RenderResult, error) {
+	return RenderFBZContext(context.Background(), fm, req)
+}
+
+// RenderFBZContext renders one of the 8 FBZ compositions while honoring ctx cancellation.
+func RenderFBZContext(ctx context.Context, fm *FontManager, req RenderRequest) (*RenderResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	d := NormalizeDesign(req.Design)
 	spec, ok := NormalizeFBZStyle(d.FBZStyle)
 	if !ok {
@@ -64,11 +76,17 @@ func RenderFBZ(fm *FontManager, req RenderRequest) (*RenderResult, error) {
 
 	frames := make([]*image.RGBA, frameCount)
 	for f := 0; f < frameCount; f++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		t := 0.0
 		if frameCount > 1 {
 			t = float64(f) / float64(frameCount)
 		}
 		frames[f] = renderFBZFrame(fm, spec, d, w, h, t, title, subtitle, badgeText, bgImg, posters)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	if d.Animated || d.Format == "gif" {
@@ -233,8 +251,12 @@ func renderFBZFrame(
 		// Bold left typography + IMAX accent bar.
 		FillRoundedRect(dst, int(float64(w)*0.07), int(float64(h)*0.33), max(int(88*scaleY), 32), max(int(8*scaleY), 4), 4, accent, color.NRGBA{}, 0)
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.07, float64(h)*0.27, d.Badge, scaleY, "left")
+		titleFont := strings.TrimSpace(d.Title.Font)
+		if titleFont == "" || titleFont == "auto" {
+			titleFont = "heavy"
+		}
 		fm.DrawText(dst, title, float64(w)*0.07, float64(h)*0.50, textDrawOptions{
-			FontKey: "heavy", Size: float64(d.Title.Size) * 1.08 * scaleY, Color: titleCol,
+			FontKey: titleFont, Size: float64(d.Title.Size) * 1.08 * scaleY, Color: titleCol,
 			Weight: 900, LetterSpacing: 2 * scaleY, ShadowAlpha: 0.9, Align: "left", MaxWidth: float64(w) * 0.52,
 		})
 		fm.DrawText(dst, subtitle, float64(w)*0.072, float64(h)*0.61, textDrawOptions{

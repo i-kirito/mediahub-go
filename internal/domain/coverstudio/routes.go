@@ -178,7 +178,12 @@ func (s *Service) handleImportTemplate(w http.ResponseWriter, r *http.Request) {
 	defer body.Close()
 	raw, err := io.ReadAll(body)
 	if err != nil {
-		writeErr(w, ErrPayloadTooLarge)
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeErr(w, ErrPayloadTooLarge)
+		} else {
+			writeErr(w, ErrInvalidArgument)
+		}
 		return
 	}
 	saved, err := s.ImportTemplate(r.Context(), raw)
@@ -197,7 +202,7 @@ func (s *Service) handleExportTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="cover-template-`+sanitizeDisplayName(id, "export")+`.json"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="cover-template-`+sanitizeHeaderFilename(id, "export")+`.json"`)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(env)
@@ -215,8 +220,19 @@ func (s *Service) handleListAssets(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleUploadAsset(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, MaxAssetUploadBytes+512<<10)
-	if err := r.ParseMultipartForm(MaxAssetUploadBytes); err != nil {
-		writeErr(w, ErrPayloadTooLarge)
+	err := r.ParseMultipartForm(MaxAssetUploadBytes)
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeErr(w, ErrPayloadTooLarge)
+		} else {
+			writeErr(w, ErrInvalidArgument)
+		}
 		return
 	}
 	file, header, err := r.FormFile("file")
@@ -300,8 +316,19 @@ func (s *Service) handleListFonts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleUploadFont(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, MaxFontUploadBytes+512<<10)
-	if err := r.ParseMultipartForm(MaxFontUploadBytes); err != nil {
-		writeErr(w, ErrPayloadTooLarge)
+	err := r.ParseMultipartForm(MaxFontUploadBytes)
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeErr(w, ErrPayloadTooLarge)
+		} else {
+			writeErr(w, ErrInvalidArgument)
+		}
 		return
 	}
 	file, header, err := r.FormFile("file")
@@ -407,7 +434,7 @@ func (s *Service) handleDownloadJob(w http.ResponseWriter, r *http.Request) {
 		ext = "png"
 	}
 	w.Header().Set("Content-Type", hist.MimeType)
-	w.Header().Set("Content-Disposition", `attachment; filename="cover-`+sanitizeDisplayName(hist.LibraryID, "output")+`.`+ext+`"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="cover-`+sanitizeHeaderFilename(hist.LibraryID, "output")+`.`+ext+`"`)
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)

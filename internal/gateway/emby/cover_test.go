@@ -54,6 +54,15 @@ func TestUploadLibraryCoverFBZAndEmbyFallback(t *testing.T) {
 		t.Fatalf("imageDataUrl=%q, want %q", fbzGotDataURL, wantPrefix)
 	}
 
+	// 1b. 32-char undashed hex library ID is normalized to dashed UUID for FBZ admin route.
+	target, err = fbzClient.UploadLibraryCover(context.Background(), "0123456789abcdef0123456789abcdef", pngSample, "image/png", true)
+	if err != nil {
+		t.Fatalf("UploadLibraryCover(fbz hex uuid): %v", err)
+	}
+	if target != "fbz" || fbzGotPath != "/api/admin/libraries/01234567-89ab-cdef-0123-456789abcdef/cover" {
+		t.Fatalf("expected normalized dashed UUID path, got target=%q path=%q", target, fbzGotPath)
+	}
+
 	// 2. Standard Emby server (FBZ admin route returns 404) falls back to POST /Items/{id}/Images/Primary.
 	var embyGotPath, embyGotCT, embyGotBody string
 	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

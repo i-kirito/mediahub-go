@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -477,7 +478,7 @@ func (s *Service) DeleteFont(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	s.fonts.RemoveUserFont(rec.ID)
+	s.fonts.RemoveUserFontByFilename(rec.ID, rec.Filename)
 	return nil
 }
 
@@ -538,10 +539,13 @@ func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (*Render
 		}
 	}
 
-	if d.Mode == "fbz" {
-		return RenderFBZ(s.fonts, req)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return RenderSubX(s.fonts, req)
+	if d.Mode == "fbz" {
+		return RenderFBZContext(ctx, s.fonts, req)
+	}
+	return RenderSubXContext(ctx, s.fonts, req)
 }
 
 // ---------------- Async Generation Jobs, History & Backups ----------------
@@ -622,6 +626,15 @@ func (s *Service) StartGenerateJob(ctx context.Context, req GenerateRequest, kin
 }
 
 func (s *Service) runGenerateJob(ctx context.Context, job Job, req GenerateRequest) {
+	markCancelled := func() {
+		job.Status = "cancelled"
+		job.FinishedAt = s.nowFn().UTC().Format(SQLiteTimeLayout)
+		_, _ = s.store.SaveJob(context.Background(), job)
+	}
+	if ctx.Err() != nil {
+		markCancelled()
+		return
+	}
 	job.Status = "running"
 	_, _ = s.store.SaveJob(context.Background(), job)
 
@@ -643,9 +656,7 @@ func (s *Service) runGenerateJob(ctx context.Context, job Job, req GenerateReque
 
 	for _, libID := range job.LibraryIDs {
 		if ctx.Err() != nil {
-			job.Status = "cancelled"
-			job.FinishedAt = s.nowFn().UTC().Format(SQLiteTimeLayout)
-			_, _ = s.store.SaveJob(context.Background(), job)
+			markCancelled()
 			return
 		}
 
@@ -659,17 +670,24 @@ func (s *Service) runGenerateJob(ctx context.Context, job Job, req GenerateReque
 		}
 
 		design := DefaultDesign()
+		usedDefault := false
+		fromTemplate := false
 		if req.Design != nil {
 			design = NormalizeDesign(*req.Design)
 		} else if tplDesign != nil {
 			design = NormalizeDesign(*tplDesign)
+			fromTemplate = true
 		} else if proj, err := s.store.GetProject(ctx, libID); err == nil {
 			design = NormalizeDesign(proj.Design)
 			if libName == "" {
 				libName = proj.LibraryName
 			}
+		} else {
+			usedDefault = true
 		}
-		if strings.TrimSpace(design.Title.Text) == "" && libName != "" {
+		if (usedDefault || (fromTemplate && len(job.LibraryIDs) > 1)) && libName != "" {
+			design.Title.Text = libName
+		} else if strings.TrimSpace(design.Title.Text) == "" && libName != "" {
 			design.Title.Text = libName
 		}
 
@@ -680,11 +698,19 @@ func (s *Service) runGenerateJob(ctx context.Context, job Job, req GenerateReque
 			Design:      design,
 		})
 		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				markCancelled()
+				return
+			}
 			job.DoneCount++
 			job.FailedCount++
 			job.LastError = err.Error()
 			_, _ = s.store.SaveJob(context.Background(), job)
 			continue
+		}
+		if ctx.Err() != nil {
+			markCancelled()
+			return
 		}
 
 		uploadTarget := ""
@@ -712,8 +738,16 @@ func (s *Service) runGenerateJob(ctx context.Context, job Job, req GenerateReque
 					}
 				}
 			}
+			if ctx.Err() != nil {
+				markCancelled()
+				return
+			}
 			target, uErr := s.gateway.UploadLibraryCover(ctx, libID, res.Data, res.MimeType)
 			if uErr != nil {
+				if ctx.Err() != nil || errors.Is(uErr, context.Canceled) || errors.Is(uErr, context.DeadlineExceeded) {
+					markCancelled()
+					return
+				}
 				job.DoneCount++
 				job.FailedCount++
 				job.LastError = uErr.Error()
@@ -761,6 +795,10 @@ func (s *Service) runGenerateJob(ctx context.Context, job Job, req GenerateReque
 		_, _ = s.store.SaveJob(context.Background(), job)
 	}
 
+	if ctx.Err() != nil {
+		markCancelled()
+		return
+	}
 	if job.FailedCount > 0 && job.SuccessCount == 0 {
 		job.Status = "failed"
 	} else {
@@ -841,7 +879,33 @@ func (s *Service) RestoreBackup(ctx context.Context, id string) (BackupRecord, s
 	if err != nil {
 		return BackupRecord{}, "", err
 	}
-	target, err := s.gateway.UploadLibraryCover(ctx, b.LibraryID, raw, b.MimeType)
+	uploadBytes := raw
+	uploadMime := strings.ToLower(strings.TrimSpace(b.MimeType))
+	if idx := strings.Index(uploadMime, ";"); idx >= 0 {
+		uploadMime = strings.TrimSpace(uploadMime[:idx])
+	}
+	switch uploadMime {
+	case "image/png", "image/jpeg", "image/jpg", "image/gif":
+		// Supported directly by FBZ/Emby cover upload APIs.
+	default:
+		img, _, dErr := DecodeImage(raw)
+		if dErr != nil {
+			return BackupRecord{}, "", dErr
+		}
+		encBytes, encMime, eErr := EncodeStatic(img, "png")
+		if eErr != nil {
+			return BackupRecord{}, "", eErr
+		}
+		if len(encBytes) > MaxCoverBytes {
+			encBytes, encMime, eErr = EncodeStatic(img, "jpeg")
+			if eErr != nil {
+				return BackupRecord{}, "", eErr
+			}
+		}
+		uploadBytes = encBytes
+		uploadMime = encMime
+	}
+	target, err := s.gateway.UploadLibraryCover(ctx, b.LibraryID, uploadBytes, uploadMime)
 	if err != nil {
 		return BackupRecord{}, "", err
 	}
@@ -987,15 +1051,16 @@ func (s *Service) executeSchedule(sc Schedule) {
 		TemplateID:    sc.TemplateID,
 		ApplyToServer: sc.ApplyToServer,
 	}, "schedule")
-	sc.LastRunAt = s.nowFn().UTC().Format(SQLiteTimeLayout)
+	lastRunAt := s.nowFn().UTC().Format(SQLiteTimeLayout)
+	lastStatus := ""
+	lastError := ""
 	if err != nil {
-		sc.LastStatus = "failed"
-		sc.LastError = err.Error()
+		lastStatus = "failed"
+		lastError = err.Error()
 	} else {
-		sc.LastStatus = "triggered:" + job.ID
-		sc.LastError = ""
+		lastStatus = "triggered:" + job.ID
 	}
-	_, _ = s.store.SaveSchedule(context.Background(), sc)
+	_ = s.store.UpdateScheduleRunStatus(context.Background(), sc.ID, lastRunAt, lastStatus, lastError)
 }
 
 func mimeToExt(mime string) string {
@@ -1023,4 +1088,24 @@ func sanitizeDisplayName(raw, fallback string) string {
 		base = string([]rune(base)[:80])
 	}
 	return base
+}
+
+func sanitizeHeaderFilename(raw, fallback string) string {
+	s := strings.TrimSpace(raw)
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			b.WriteByte(c)
+		}
+	}
+	out := strings.Trim(b.String(), ".")
+	if len(out) > 64 {
+		out = strings.Trim(out[:64], ".")
+	}
+	if out == "" {
+		return fallback
+	}
+	return out
 }

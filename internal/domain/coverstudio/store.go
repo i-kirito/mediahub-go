@@ -719,6 +719,12 @@ func (s *Store) SaveJob(ctx context.Context, j Job) (Job, error) {
 	}
 	if s.writer == nil {
 		s.memMu.Lock()
+		if existing, ok := s.memJobs[j.ID]; ok && existing.Status == "cancelled" {
+			j.Status = "cancelled"
+			if existing.FinishedAt != "" {
+				j.FinishedAt = existing.FinishedAt
+			}
+		}
 		s.memJobs[j.ID] = j
 		s.memMu.Unlock()
 		return j, nil
@@ -735,7 +741,7 @@ func (s *Store) SaveJob(ctx context.Context, j Job) (Job, error) {
 			last_error, output_mime, output_history_id, created_at, updated_at, finished_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			status = excluded.status,
+			status = CASE WHEN cover_studio_jobs.status = 'cancelled' THEN 'cancelled' ELSE excluded.status END,
 			done_count = excluded.done_count,
 			success_count = excluded.success_count,
 			failed_count = excluded.failed_count,
@@ -743,7 +749,7 @@ func (s *Store) SaveJob(ctx context.Context, j Job) (Job, error) {
 			output_mime = excluded.output_mime,
 			output_history_id = excluded.output_history_id,
 			updated_at = excluded.updated_at,
-			finished_at = excluded.finished_at`,
+			finished_at = CASE WHEN cover_studio_jobs.status = 'cancelled' AND cover_studio_jobs.finished_at != '' THEN cover_studio_jobs.finished_at ELSE excluded.finished_at END`,
 		j.ID, j.Kind, j.Status, string(libsRaw), applyInt,
 		j.TotalCount, j.DoneCount, j.SuccessCount, j.FailedCount,
 		j.LastError, j.OutputMime, j.OutputHistoryID, j.CreatedAt, j.UpdatedAt, j.FinishedAt)
@@ -912,6 +918,32 @@ func (s *Store) SaveSchedule(ctx context.Context, sc Schedule) (Schedule, error)
 		sc.ID, sc.Name, sc.CronExpr, sc.Timezone, string(libsRaw), sc.TemplateID,
 		applyInt, enInt, sc.LastRunAt, sc.LastStatus, sc.LastError, sc.CreatedAt, sc.UpdatedAt)
 	return sc, err
+}
+
+func (s *Store) UpdateScheduleRunStatus(ctx context.Context, id, lastRunAt, lastStatus, lastError string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ErrInvalidArgument
+	}
+	now := s.nowStr()
+	if s.writer == nil {
+		s.memMu.Lock()
+		if cur, ok := s.memSchedules[id]; ok {
+			cur.LastRunAt = lastRunAt
+			cur.LastStatus = lastStatus
+			cur.LastError = lastError
+			cur.UpdatedAt = now
+			s.memSchedules[id] = cur
+		}
+		s.memMu.Unlock()
+		return nil
+	}
+	_, err := s.writer.ExecContext(ctx, `
+		UPDATE cover_studio_schedules
+		SET last_run_at = ?, last_status = ?, last_error = ?, updated_at = ?
+		WHERE id = ?`,
+		lastRunAt, lastStatus, lastError, now, id)
+	return err
 }
 
 func (s *Store) DeleteSchedule(ctx context.Context, id string) error {

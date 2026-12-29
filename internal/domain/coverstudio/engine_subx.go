@@ -1,6 +1,7 @@
 package coverstudio
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"image/draw"
@@ -12,6 +13,17 @@ import (
 // (poster-wall, diagonal, fan, stack, minimal, filmstrip, spotlight, banner),
 // supporting static PNG/JPEG as well as optional subtle GIF animation.
 func RenderSubX(fm *FontManager, req RenderRequest) (*RenderResult, error) {
+	return RenderSubXContext(context.Background(), fm, req)
+}
+
+// RenderSubXContext renders a Design Schema v1 composition while honoring ctx cancellation.
+func RenderSubXContext(ctx context.Context, fm *FontManager, req RenderRequest) (*RenderResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	d := NormalizeDesign(req.Design)
 	// Apply curated theme defaults only when background colors were not customized
 	// or caller specified ThemeID explicitly with zeroed fields.
@@ -64,11 +76,17 @@ func RenderSubX(fm *FontManager, req RenderRequest) (*RenderResult, error) {
 
 	frames := make([]*image.RGBA, frameCount)
 	for f := 0; f < frameCount; f++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		phase := 0.0
 		if frameCount > 1 {
 			phase = float64(f) / float64(frameCount)
 		}
 		frames[f] = renderSubXFrame(fm, d, w, h, phase, title, subtitle, badgeText, bgImg, posters)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	if d.Animated || d.Format == "gif" {

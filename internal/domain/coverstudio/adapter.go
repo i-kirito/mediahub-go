@@ -35,6 +35,10 @@ func (g *EmbyMediaGateway) IsFBZ(ctx context.Context) bool {
 	return false
 }
 
+func normalizeLibraryIDKey(id string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(id)), "-", "")
+}
+
 func (g *EmbyMediaGateway) ListLibraries(ctx context.Context) ([]MediaLibrary, error) {
 	if !g.Configured() {
 		return nil, ErrGatewayNotReady
@@ -48,7 +52,9 @@ func (g *EmbyMediaGateway) ListLibraries(ctx context.Context) ([]MediaLibrary, e
 	if g.IsFBZ(ctx) {
 		if adminLibs, aErr := g.client.GetAdminLibraries(ctx); aErr == nil {
 			for _, al := range adminLibs {
-				adminCounts[strings.TrimSpace(al.ID)] = al.ItemCount
+				if key := normalizeLibraryIDKey(al.ID); key != "" {
+					adminCounts[key] = al.ItemCount
+				}
 			}
 		}
 	}
@@ -62,7 +68,7 @@ func (g *EmbyMediaGateway) ListLibraries(ctx context.Context) ([]MediaLibrary, e
 		if id == "" {
 			continue
 		}
-		cnt := adminCounts[id]
+		cnt := adminCounts[normalizeLibraryIDKey(id)]
 		if cnt == 0 {
 			if c, cErr := g.client.GetLibraryFolderTotal(ctx, id); cErr == nil {
 				cnt = c

@@ -195,7 +195,7 @@ func (c *HTTPClient) UploadLibraryCover(ctx context.Context, libraryID string, d
 		payload := map[string]string{
 			"imageDataUrl": "data:" + mt + ";base64," + b64,
 		}
-		fbzPath := "/api/admin/libraries/" + url.PathEscape(id) + "/cover"
+		fbzPath := "/api/admin/libraries/" + url.PathEscape(normalizeFBZUUID(id)) + "/cover"
 		if _, err := root.doRaw(ctx, http.MethodPost, fbzPath, nil, payload, true); err == nil {
 			return "fbz", nil
 		} else {

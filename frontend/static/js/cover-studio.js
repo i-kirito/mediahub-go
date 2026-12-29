@@ -23,6 +23,8 @@
         previewBlob: null,
         previewMime: 'image/png',
         previewTimer: null,
+        previewSeq: 0,
+        previewAbortController: null,
         rendering: false,
     };
 
@@ -366,6 +368,14 @@
 
     async function renderPreview() {
         readDesignFromControls();
+        const seq = ++state.previewSeq;
+        if (state.previewAbortController) {
+            try { state.previewAbortController.abort(); } catch (_) {}
+            state.previewAbortController = null;
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        state.previewAbortController = controller;
+
         const loading = document.getElementById('cs-preview-loading');
         const img = document.getElementById('cs-preview-img');
         const meta = document.getElementById('cs-preview-meta');
@@ -373,7 +383,7 @@
         state.rendering = true;
         try {
             const lib = currentLibrary();
-            const res = await apiRequest('/preview', {
+            const reqOpts = {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -383,8 +393,11 @@
                     design: state.design,
                 }),
                 rawResponse: true,
-            });
+            };
+            if (controller) reqOpts.signal = controller.signal;
+            const res = await apiRequest('/preview', reqOpts);
             const blob = await res.blob();
+            if (seq !== state.previewSeq) return;
             if (state.previewObjectUrl) URL.revokeObjectURL(state.previewObjectUrl);
             state.previewBlob = blob;
             state.previewMime = res.headers.get('Content-Type') || blob.type || 'image/png';
@@ -397,10 +410,16 @@
                 meta.textContent = `${state.design.mode.toUpperCase()} · ${w}×${h} · ${f} 帧 · ${state.previewMime} · ${formatBytes(blob.size)}`;
             }
         } catch (err) {
+            if (err?.name === 'AbortError' || seq !== state.previewSeq) return;
             showNotice('error', '预览渲染失败：' + (err.message || '未知错误'));
         } finally {
-            state.rendering = false;
-            if (loading) loading.classList.add('hidden');
+            if (seq === state.previewSeq) {
+                if (state.previewAbortController === controller) {
+                    state.previewAbortController = null;
+                }
+                state.rendering = false;
+                if (loading) loading.classList.add('hidden');
+            }
         }
     }
 
@@ -1011,6 +1030,15 @@
     }
 
     function closeModal() {
+        clearTimeout(state.previewTimer);
+        state.previewTimer = null;
+        state.previewSeq++;
+        if (state.previewAbortController) {
+            try { state.previewAbortController.abort(); } catch (_) {}
+            state.previewAbortController = null;
+        }
+        state.rendering = false;
+        document.getElementById('cs-preview-loading')?.classList.add('hidden');
         modal.classList.add('hidden');
         document.body?.classList?.remove('cs-panel-open');
     }

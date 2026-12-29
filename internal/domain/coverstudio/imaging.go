@@ -19,10 +19,22 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+const (
+	maxImageDimension = 8192
+	maxImagePixels    = 32_000_000
+)
+
 // DecodeImage decodes PNG, JPEG, GIF, or WebP bytes into an RGBA image.
 func DecodeImage(data []byte) (*image.RGBA, string, error) {
 	if len(data) == 0 {
 		return nil, "", fmt.Errorf("%w: empty image", ErrInvalidArgument)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: decode image config: %v", ErrUnsupportedMedia, err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDimension || cfg.Height > maxImageDimension || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return nil, "", fmt.Errorf("%w: image dimensions %dx%d exceed safe limits", ErrPayloadTooLarge, cfg.Width, cfg.Height)
 	}
 	img, format, err := image.Decode(bytes.NewReader(data))
 	if err != nil {

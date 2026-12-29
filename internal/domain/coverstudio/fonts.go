@@ -292,7 +292,18 @@ func (fm *FontManager) Discover() {
 	defer fm.mu.Unlock()
 	fm.systemFonts = discovered
 	for _, lf := range dirUserFonts {
-		if _, exists := fm.userFonts[lf.Record.ID]; !exists {
+		if _, exists := fm.userFonts[lf.Record.ID]; exists {
+			continue
+		}
+		baseName := filepath.Base(lf.Record.Path)
+		dup := false
+		for _, existing := range fm.userFonts {
+			if existing != nil && (strings.TrimSpace(existing.Record.Filename) == baseName || (existing.Record.Path != "" && filepath.Base(existing.Record.Path) == baseName)) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
 			fm.userFonts[lf.Record.ID] = lf
 		}
 	}
@@ -373,6 +384,13 @@ func (fm *FontManager) RegisterUserFont(rec FontRecord, parsed *opentype.Font) {
 		return
 	}
 	fm.mu.Lock()
+	if fname := strings.TrimSpace(rec.Filename); fname != "" {
+		for id, uf := range fm.userFonts {
+			if strings.HasPrefix(id, "user:") && uf != nil && filepath.Base(uf.Record.Path) == fname {
+				delete(fm.userFonts, id)
+			}
+		}
+	}
 	fm.userFonts[rec.ID] = &loadedFont{Record: rec, Parsed: parsed}
 	fm.rebuildFallbackChainLocked()
 	fm.mu.Unlock()
@@ -380,11 +398,37 @@ func (fm *FontManager) RegisterUserFont(rec FontRecord, parsed *opentype.Font) {
 
 // RemoveUserFont removes an uploaded font from the runtime cache.
 func (fm *FontManager) RemoveUserFont(id string) {
+	fm.RemoveUserFontByFilename(id, "")
+}
+
+// RemoveUserFontByFilename removes an uploaded font by ID and purges any
+// pre-scanned "user:*" entry matching filename, then rebuilds the fallback chain.
+func (fm *FontManager) RemoveUserFontByFilename(id, filename string) {
 	if fm == nil {
 		return
 	}
 	fm.mu.Lock()
-	delete(fm.userFonts, id)
+	fname := strings.TrimSpace(filename)
+	if existing, ok := fm.userFonts[id]; ok {
+		if fname == "" && existing != nil {
+			if existing.Record.Filename != "" {
+				fname = strings.TrimSpace(existing.Record.Filename)
+			} else if existing.Record.Path != "" {
+				fname = filepath.Base(existing.Record.Path)
+			}
+		}
+		delete(fm.userFonts, id)
+	}
+	if fname != "" {
+		for k, uf := range fm.userFonts {
+			if uf == nil {
+				continue
+			}
+			if (strings.HasPrefix(k, "user:") && filepath.Base(uf.Record.Path) == fname) || strings.TrimSpace(uf.Record.Filename) == fname {
+				delete(fm.userFonts, k)
+			}
+		}
+	}
 	fm.rebuildFallbackChainLocked()
 	fm.mu.Unlock()
 }
