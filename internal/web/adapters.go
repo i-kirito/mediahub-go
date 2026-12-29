@@ -4203,10 +4203,77 @@ type PTMediaRecognizerAdapter struct {
 }
 
 var _ ptsub.MediaRecognizer = (*PTMediaRecognizerAdapter)(nil)
+var _ ptsub.MediaIDRecognizer = (*PTMediaRecognizerAdapter)(nil)
 
 // NewPTMediaRecognizerAdapter constructs a TMDB recognition adapter for ptsub custom RSS tasks.
 func NewPTMediaRecognizerAdapter(client tmdb.Client) *PTMediaRecognizerAdapter {
 	return &PTMediaRecognizerAdapter{client: client}
+}
+
+func (a *PTMediaRecognizerAdapter) RecognizeMediaByID(ctx context.Context, mediaType string, tmdbID int64) (*ptsub.RecognizedMedia, error) {
+	if a == nil || a.client == nil || !a.client.Configured() || tmdbID <= 0 {
+		return nil, nil
+	}
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	detailCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	switch mt {
+	case "tv", "series":
+		tvDetail, err := a.client.GetTV(detailCtx, int(tmdbID))
+		if err != nil || tvDetail == nil {
+			return nil, err
+		}
+		y := 0
+		if d := strings.TrimSpace(tvDetail.FirstAirDate); len(d) >= 4 {
+			y, _ = strconv.Atoi(d[:4])
+		}
+		rec := &ptsub.RecognizedMedia{
+			TMDBID:          tmdbID,
+			MediaType:       "tv",
+			Title:           strings.TrimSpace(tvDetail.Name),
+			OriginalTitle:   strings.TrimSpace(tvDetail.OriginalName),
+			Year:            y,
+			PosterPath:      strings.TrimSpace(tvDetail.PosterPath),
+			Overview:        strings.TrimSpace(tvDetail.Overview),
+			NumberOfSeasons: tvDetail.NumberOfSeasons,
+		}
+		if rec.Title == "" {
+			rec.Title = rec.OriginalTitle
+		}
+		for _, sn := range tvDetail.Seasons {
+			rec.Seasons = append(rec.Seasons, ptsub.RecognizedSeason{
+				SeasonNumber: sn.SeasonNumber,
+				Name:         sn.Name,
+				AirDate:      sn.AirDate,
+				EpisodeCount: sn.EpisodeCount,
+			})
+		}
+		return rec, nil
+	case "movie":
+		mvDetail, err := a.client.GetMovie(detailCtx, int(tmdbID))
+		if err != nil || mvDetail == nil {
+			return nil, err
+		}
+		y := 0
+		if d := strings.TrimSpace(mvDetail.ReleaseDate); len(d) >= 4 {
+			y, _ = strconv.Atoi(d[:4])
+		}
+		title := strings.TrimSpace(mvDetail.Title)
+		if title == "" {
+			title = strings.TrimSpace(mvDetail.OriginalTitle)
+		}
+		return &ptsub.RecognizedMedia{
+			TMDBID:        tmdbID,
+			MediaType:     "movie",
+			Title:         title,
+			OriginalTitle: strings.TrimSpace(mvDetail.OriginalTitle),
+			Year:          y,
+			PosterPath:    strings.TrimSpace(mvDetail.PosterPath),
+			Overview:      strings.TrimSpace(mvDetail.Overview),
+		}, nil
+	default:
+		return nil, nil
+	}
 }
 
 func (a *PTMediaRecognizerAdapter) RecognizeMedia(ctx context.Context, title, mediaType string, year int) (*ptsub.RecognizedMedia, error) {
@@ -4455,22 +4522,99 @@ func buildBaselineFile(rawPath, fallbackName string, sizeBytes int64, streams []
 			}
 		}
 	}
-	// Supplement stream metadata when filename alone lacks resolution/HDR hints.
+	// Supplement stream metadata when filename/STRM label lacks resolution, HDR/DoVi, or codec hints.
+	baseLabel := strings.Join(parts, " ")
+	baseProf := ptsub.AnalyzeQuality(baseLabel, 0)
+	baseLower := strings.ToLower(baseLabel)
+	hasCodecInBase := strings.Contains(baseLower, "hevc") || strings.Contains(baseLower, "h265") ||
+		strings.Contains(baseLower, "h.265") || strings.Contains(baseLower, "x265") ||
+		strings.Contains(baseLower, "h264") || strings.Contains(baseLower, "h.264") ||
+		strings.Contains(baseLower, "x264") || strings.Contains(baseLower, "avc") ||
+		strings.Contains(baseLower, "av1")
+
+	seenExtra := make(map[string]struct{})
+	addTag := func(tag string) {
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			return
+		}
+		key := strings.ToLower(tag)
+		if _, dup := seenExtra[key]; dup {
+			return
+		}
+		seenExtra[key] = struct{}{}
+		parts = append(parts, tag)
+	}
+
+	addedRes := baseProf.ResolutionTier > 0
+	addedHDR := baseProf.HDRTier > 0
+	addedCodec := hasCodecInBase
+
 	for _, st := range streams {
-		if strings.EqualFold(st.Type, "Video") {
-			if st.Width >= 3800 || st.Height >= 2100 {
-				parts = append(parts, "2160p")
-			} else if st.Width >= 1900 || st.Height >= 1000 {
-				parts = append(parts, "1080p")
-			} else if st.Width >= 1200 || st.Height >= 700 {
-				parts = append(parts, "720p")
+		if !strings.EqualFold(st.Type, "Video") {
+			continue
+		}
+		if !addedRes {
+			switch {
+			case st.Width >= 3800 || st.Height >= 2100:
+				addTag("2160p")
+				addedRes = true
+			case st.Width >= 1900 || st.Height >= 1000:
+				addTag("1080p")
+				addedRes = true
+			case st.Width >= 1200 || st.Height >= 700:
+				addTag("720p")
+				addedRes = true
+			case st.Height > 0 && st.Height < 700:
+				addTag("480p")
+				addedRes = true
 			}
-			if vr := strings.TrimSpace(st.VideoRange); vr != "" && !strings.EqualFold(vr, "SDR") {
-				parts = append(parts, vr)
+		}
+		if !addedHDR {
+			vr := strings.ToLower(strings.TrimSpace(st.VideoRange))
+			dtLower := strings.ToLower(strings.TrimSpace(st.DisplayTitle))
+			combinedHDR := vr + " " + dtLower
+			hasDV := strings.Contains(combinedHDR, "dovi") || strings.Contains(combinedHDR, "dolby vision") || strings.Contains(combinedHDR, "dolbyvision")
+			hasHDR10Plus := strings.Contains(combinedHDR, "hdr10+") || strings.Contains(combinedHDR, "hdr10plus")
+			hasHLG := strings.Contains(combinedHDR, "hlg")
+			hasHDR := strings.Contains(combinedHDR, "hdr") || strings.Contains(combinedHDR, "pq10") || strings.Contains(combinedHDR, "vivid")
+			if hasDV {
+				addTag("DV")
+				if hasHDR10Plus {
+					addTag("HDR10+")
+				} else if hasHDR {
+					addTag("HDR10")
+				}
+				addedHDR = true
+			} else if hasHDR10Plus {
+				addTag("HDR10+")
+				addedHDR = true
+			} else if hasHLG {
+				addTag("HLG")
+				addedHDR = true
+			} else if vr != "" && vr != "sdr" {
+				addTag("HDR10")
+				addedHDR = true
+			} else if hasHDR {
+				addTag("HDR10")
+				addedHDR = true
 			}
-			if dt := strings.TrimSpace(st.DisplayTitle); dt != "" {
-				parts = append(parts, dt)
+		}
+		if !addedCodec {
+			switch strings.ToLower(strings.TrimSpace(st.Codec)) {
+			case "hevc", "h265", "h.265", "x265":
+				addTag("HEVC")
+				addedCodec = true
+			case "h264", "avc", "h.264", "x264":
+				addTag("H264")
+				addedCodec = true
+			case "av1":
+				addTag("AV1")
+				addedCodec = true
 			}
+		}
+		if dt := strings.TrimSpace(st.DisplayTitle); dt != "" && !strings.Contains(baseLower, strings.ToLower(dt)) {
+			addTag(dt)
 		}
 	}
 

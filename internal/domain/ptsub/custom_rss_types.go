@@ -73,6 +73,11 @@ type MediaRecognizer interface {
 	RecognizeMedia(ctx context.Context, title, mediaType string, year int) (*RecognizedMedia, error)
 }
 
+// MediaIDRecognizer optionally resolves exact metadata by explicit TMDB ID and media type.
+type MediaIDRecognizer interface {
+	RecognizeMediaByID(ctx context.Context, mediaType string, tmdbID int64) (*RecognizedMedia, error)
+}
+
 // LibraryMediaFile represents a media file or STRM entry discovered in FBZ/Emby.
 type LibraryMediaFile struct {
 	Path      string `json:"path,omitempty"`

@@ -26,8 +26,9 @@ var (
 	releaseCutRe     = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(（])(?:2160p|1080p|1080i|720p|576p|480p|4k|uhd|blu-?ray|remux|web-?dl|webrip|hdtv|dvdrip|hevc|avc|h\.?26[45]|x26[45]|s\d{1,4}(?:e\d{1,3})?|ep?\d{1,3}|complete|第\s*\d+\s*[季集话話])`)
 	bracketPrefixRe  = regexp.MustCompile(`^\s*(?:[\[【\(（][^\]】\)）]{1,40}[\]】\)）]\s*)+`)
 	cnTitleHintRe    = regexp.MustCompile(`[\p{Han}]{2,}[^\s\[\]\|/]*`)
-	tvSeasonOnlyRe   = regexp.MustCompile(`(?i)S(\d{1,2})`)
-	cnSeasonOnlyRe   = regexp.MustCompile(`第\s*(\d{1,2})\s*季`)
+	tvSeasonOnlyRe    = regexp.MustCompile(`(?i)S(\d{1,2})`)
+	cnSeasonOnlyRe    = regexp.MustCompile(`第\s*(\d{1,2})\s*季`)
+	explicitTMDBURLRe = regexp.MustCompile(`(?i)themoviedb\.org/(movie|tv)/(\d+)`)
 )
 
 // ---------------- Task CRUD & Validation ----------------
@@ -440,15 +441,17 @@ func (s *Service) RunCustomRSSTask(ctx context.Context, taskID int64, req Custom
 // ---------------- Release Metadata & Helper Functions ----------------
 
 type ReleaseMeta struct {
-	RawTitle      string
-	QueryTitle    string
-	AltTitle      string
-	Year          int
-	MediaType     string // "movie" | "tv"
-	BeginSeason   int
-	EndSeason     int
-	Episodes      []int
-	RawYearSeason int
+	RawTitle          string
+	QueryTitle        string
+	AltTitle          string
+	Year              int
+	MediaType         string // "movie" | "tv"
+	BeginSeason       int
+	EndSeason         int
+	Episodes          []int
+	RawYearSeason     int
+	ExplicitTMDBID    int64
+	ExplicitMediaType string // "movie" | "tv" | ""
 }
 
 // ParseReleaseMeta extracts normalized media name, year, type, season, and episode list from a torrent title/description.
@@ -459,6 +462,19 @@ func ParseReleaseMeta(title, description string) ReleaseMeta {
 	}
 	if meta.RawTitle == "" {
 		return meta
+	}
+
+	// Extract explicit TMDB URL from RSS description (or title) first to avoid ambiguous title mismatches.
+	if m := explicitTMDBURLRe.FindStringSubmatch(description); len(m) == 3 {
+		if id, err := strconv.ParseInt(m[2], 10, 64); err == nil && id > 0 {
+			meta.ExplicitTMDBID = id
+			meta.ExplicitMediaType = strings.ToLower(m[1])
+		}
+	} else if m := explicitTMDBURLRe.FindStringSubmatch(meta.RawTitle); len(m) == 3 {
+		if id, err := strconv.ParseInt(m[2], 10, 64); err == nil && id > 0 {
+			meta.ExplicitTMDBID = id
+			meta.ExplicitMediaType = strings.ToLower(m[1])
+		}
 	}
 
 	// Detect explicit 4-digit year-season marker like S2025 or S2025E03 before standard parsing.
@@ -554,6 +570,10 @@ func ParseReleaseMeta(title, description string) ReleaseMeta {
 		if m := cnTitleHintRe.FindString(description); m != "" {
 			meta.AltTitle = strings.TrimSpace(m)
 		}
+	}
+	// Explicit TMDB media type takes precedence over heuristic movie/tv inference.
+	if meta.ExplicitTMDBID > 0 && meta.ExplicitMediaType != "" {
+		meta.MediaType = meta.ExplicitMediaType
 	}
 	return meta
 }
@@ -965,6 +985,69 @@ func mergeItemKeys(existing []string, extra []string, maxLen int) []string {
 	return out
 }
 
+func canonicalSnapshotReleaseKey(snap PendingCandidateSnapshot) string {
+	if strings.TrimSpace(snap.TorrentTitle) != "" {
+		return ComputeReleaseKey(snap.TorrentTitle, snap.SizeBytes, snap.Enclosure, snap.Link)
+	}
+	return strings.TrimSpace(snap.ReleaseKey)
+}
+
+func normalizeImportedPendingPool(pool *PendingPool, mediaKey string, maxItemKeys int) *PendingPool {
+	if pool == nil || len(pool.Candidates) == 0 {
+		return nil
+	}
+	if maxItemKeys <= 0 {
+		maxItemKeys = DefaultPendingMaxItemKeys
+	}
+	cp := *pool
+	if mediaKey != "" {
+		cp.MediaKey = mediaKey
+	}
+	seenKeys := append([]string(nil), cp.SeenItemKeys...)
+	byRel := make(map[string]PendingCandidateSnapshot, len(cp.Candidates))
+	order := make([]string, 0, len(cp.Candidates))
+	for _, snap := range cp.Candidates {
+		if oldIK := strings.TrimSpace(snap.ItemKey); oldIK != "" {
+			seenKeys = append(seenKeys, oldIK)
+		}
+		newRK := ComputeReleaseKey(snap.TorrentTitle, snap.SizeBytes, snap.Enclosure, snap.Link)
+		newIK := computeItemKey(snap.TorrentTitle, snap.Enclosure, snap.Link)
+		snap.ReleaseKey = newRK
+		snap.ItemKey = newIK
+		seenKeys = append(seenKeys, newIK)
+		if prev, exists := byRel[newRK]; exists {
+			if prev.FirstSeen != "" && (snap.FirstSeen == "" || prev.FirstSeen < snap.FirstSeen) {
+				snap.FirstSeen = prev.FirstSeen
+			}
+			if compareRankTuple(prev.UpgradePriority, prev.Priority, prev.Seeders, prev.SizeBytes,
+				snap.UpgradePriority, snap.Priority, snap.Seeders, snap.SizeBytes) > 0 {
+				snap = prev
+			}
+			byRel[newRK] = snap
+		} else {
+			byRel[newRK] = snap
+			order = append(order, newRK)
+		}
+	}
+	normalizedCands := make([]PendingCandidateSnapshot, 0, len(order))
+	for _, rk := range order {
+		normalizedCands = append(normalizedCands, byRel[rk])
+	}
+	cp.Candidates = normalizedCands
+	if len(cp.Candidates) > 0 {
+		cp.InitialReleaseKey = cp.Candidates[0].ReleaseKey
+	}
+	cp.SeenItemKeys = mergeItemKeys(nil, seenKeys, maxItemKeys)
+	if cp.State != "waiting" && cp.State != "ready" {
+		if len(cp.Candidates) >= 2 {
+			cp.State = "ready"
+		} else {
+			cp.State = "waiting"
+		}
+	}
+	return &cp
+}
+
 func (s *Service) mergePendingPool(existing *PendingPool, cands []*washCandidate, mediaKey string, policy QualityWashPolicy) *PendingPool {
 	now := s.nowFn().UTC().Format(time.RFC3339Nano)
 	pool := &PendingPool{
@@ -992,14 +1075,33 @@ func (s *Service) mergePendingPool(existing *PendingPool, cands []*washCandidate
 	}
 
 	byRel := make(map[string]PendingCandidateSnapshot)
+	titleToZeroSizeKey := make(map[string]string)
 	if existing != nil {
 		for _, snap := range existing.Candidates {
-			rk := snap.ReleaseKey
+			origRK := strings.TrimSpace(snap.ReleaseKey)
+			rk := canonicalSnapshotReleaseKey(snap)
 			if rk == "" {
 				rk = ComputeReleaseKey(snap.TorrentTitle, snap.SizeBytes, snap.Enclosure, snap.Link)
-				snap.ReleaseKey = rk
+			}
+			if origRK != "" && pool.InitialReleaseKey == origRK {
+				pool.InitialReleaseKey = rk
+			}
+			snap.ReleaseKey = rk
+			if prev, exists := byRel[rk]; exists {
+				if prev.FirstSeen != "" && (snap.FirstSeen == "" || prev.FirstSeen < snap.FirstSeen) {
+					snap.FirstSeen = prev.FirstSeen
+				}
+				if compareRankTuple(prev.UpgradePriority, prev.Priority, prev.Seeders, prev.SizeBytes,
+					snap.UpgradePriority, snap.Priority, snap.Seeders, snap.SizeBytes) > 0 {
+					snap = prev
+				}
 			}
 			byRel[rk] = snap
+			if snap.SizeBytes == 0 {
+				if nt := normalizeReleaseTitle(snap.TorrentTitle); nt != "" {
+					titleToZeroSizeKey[nt] = rk
+				}
+			}
 		}
 	}
 	extraKeys := make([]string, 0, len(cands))
@@ -1027,6 +1129,22 @@ func (s *Service) mergePendingPool(existing *PendingPool, cands []*washCandidate
 		}
 		if prev, ok := byRel[c.ReleaseKey]; ok && prev.FirstSeen != "" {
 			snap.FirstSeen = prev.FirstSeen
+		} else if c.SizeBytes > 0 {
+			// Also reconcile legacy MP snapshot whose SizeBytes was 0 against the same release title.
+			if nt := normalizeReleaseTitle(c.TorrentTitle); nt != "" {
+				if oldRK, hasZero := titleToZeroSizeKey[nt]; hasZero && oldRK != c.ReleaseKey {
+					if prev, ok := byRel[oldRK]; ok {
+						if prev.FirstSeen != "" {
+							snap.FirstSeen = prev.FirstSeen
+						}
+						delete(byRel, oldRK)
+						if pool.InitialReleaseKey == oldRK {
+							pool.InitialReleaseKey = c.ReleaseKey
+						}
+					}
+					delete(titleToZeroSizeKey, nt)
+				}
+			}
 		}
 		byRel[c.ReleaseKey] = snap
 		if pool.InitialReleaseKey == "" {
@@ -1123,6 +1241,12 @@ type libraryState struct {
 	SeasonEpisodes  map[int]map[int]struct{}
 }
 
+// hasReadableQualityBaseline reports whether a library file's quality profile carries at least one
+// genuine quality signal (resolution, source, REMUX/disc, or HDR) rather than an unprobed bare filename.
+func hasReadableQualityBaseline(prof QualityProfile) bool {
+	return prof.Score > 0 && (prof.ResolutionTier > 0 || prof.SourceRank > 0 || prof.IsRemuxOrDisc || prof.HDRTier > 0)
+}
+
 func (s *Service) inspectLibraryState(
 	ctx context.Context,
 	mediaType string,
@@ -1201,20 +1325,22 @@ func (s *Service) inspectLibraryState(
 			}
 			sf.eps = pm.Episodes
 		}
-		if useFilter && compiledRule != nil {
-			ev := compiledRule.Evaluate(subscription.RuleTestSample{
-				Title:     label,
-				Filename:  label,
-				SizeBytes: sz,
-				SizeGB:    float64(sz) / math.Pow(1024, 3),
-			})
-			if ev.Matched {
-				sc := ev.Score
-				sf.pri = &sc
+		if hasReadableQualityBaseline(prof) {
+			if useFilter && compiledRule != nil {
+				ev := compiledRule.Evaluate(subscription.RuleTestSample{
+					Title:     label,
+					Filename:  label,
+					SizeBytes: sz,
+					SizeGB:    float64(sz) / math.Pow(1024, 3),
+				})
+				if ev.Matched {
+					sc := ev.Score
+					sf.pri = &sc
+				}
+			} else {
+				fp := FallbackPriority(label, "", 0)
+				sf.pri = &fp
 			}
-		} else {
-			fp := FallbackPriority(label, "", 0)
-			sf.pri = &fp
 		}
 		return sf
 	}
@@ -1315,11 +1441,15 @@ func (s *Service) inspectLibraryState(
 				if allFound {
 					first := true
 					allRemux := true
+					allReadable := true
 					var minQual scoredFile
 					allRuleMatched := true
 					var minRule *int
 					for ep := range targetEpSet {
 						q := byEpQual[ep]
+						if !hasReadableQualityBaseline(q.profile) {
+							allReadable = false
+						}
 						if first || q.upPri < minQual.upPri {
 							minQual = q
 							first = false
@@ -1336,16 +1466,18 @@ func (s *Service) inspectLibraryState(
 							allRuleMatched = false
 						}
 					}
-					up := minQual.upPri
-					pCopy := minQual.profile
-					st.UpgradePriority = &up
-					st.BestTitle = minQual.title
-					st.BestSize = minQual.size
-					st.BestProfile = &pCopy
-					st.HasRemux = allRemux
-					if allRuleMatched && minRule != nil {
-						rp := *minRule
-						st.Priority = &rp
+					if allReadable && hasReadableQualityBaseline(minQual.profile) {
+						up := minQual.upPri
+						pCopy := minQual.profile
+						st.UpgradePriority = &up
+						st.BestTitle = minQual.title
+						st.BestSize = minQual.size
+						st.BestProfile = &pCopy
+						st.HasRemux = allRemux
+						if allRuleMatched && minRule != nil {
+							rp := *minRule
+							st.Priority = &rp
+						}
 					}
 				} else if eps, ok := st.SeasonEpisodes[targetSeason]; ok && len(eps) > 0 {
 					allInSeason := true
@@ -1361,8 +1493,12 @@ func (s *Service) inspectLibraryState(
 				st.Exists = true
 				minQual := sameSeason[0]
 				allRemux := true
+				allReadable := true
 				var minRule *int
 				for _, sf := range sameSeason {
+					if !hasReadableQualityBaseline(sf.profile) {
+						allReadable = false
+					}
 					if sf.upPri < minQual.upPri {
 						minQual = sf
 					}
@@ -1374,21 +1510,27 @@ func (s *Service) inspectLibraryState(
 						minRule = &v
 					}
 				}
-				up := minQual.upPri
-				pCopy := minQual.profile
-				st.UpgradePriority = &up
-				st.BestTitle = minQual.title
-				st.BestSize = minQual.size
-				st.BestProfile = &pCopy
-				st.HasRemux = allRemux
-				st.Priority = minRule
+				if allReadable && hasReadableQualityBaseline(minQual.profile) {
+					up := minQual.upPri
+					pCopy := minQual.profile
+					st.UpgradePriority = &up
+					st.BestTitle = minQual.title
+					st.BestSize = minQual.size
+					st.BestProfile = &pCopy
+					st.HasRemux = allRemux
+					st.Priority = minRule
+				}
 			} else if eps, ok := st.SeasonEpisodes[targetSeason]; ok && len(eps) > 0 {
 				st.Exists = true
 			}
 		} else {
 			// Movie
 			relevant := make([]scoredFile, 0, len(scored))
+			hasAnyReadable := false
 			for _, sf := range scored {
+				if hasReadableQualityBaseline(sf.profile) {
+					hasAnyReadable = true
+				}
 				if policy.MovieDualVersion && (targetSlot == "4k" || targetSlot == "1080p") {
 					if sf.profile.ResolutionSlot != targetSlot {
 						continue
@@ -1398,32 +1540,41 @@ func (s *Service) inspectLibraryState(
 			}
 			if len(relevant) > 0 {
 				st.Exists = true
-				bestQ := relevant[0]
-				var bestR *scoredFile
-				for i := range relevant {
-					sf := relevant[i]
-					if sf.profile.IsRemuxOrDisc {
-						st.HasRemux = true
-					}
-					if sf.upPri > bestQ.upPri {
-						bestQ = sf
-					}
-					if sf.pri != nil && (bestR == nil || *sf.pri > *bestR.pri) {
-						cp := sf
-						bestR = &cp
+				readable := make([]scoredFile, 0, len(relevant))
+				for _, sf := range relevant {
+					if hasReadableQualityBaseline(sf.profile) {
+						readable = append(readable, sf)
 					}
 				}
-				up := bestQ.upPri
-				pCopy := bestQ.profile
-				st.UpgradePriority = &up
-				st.BestTitle = bestQ.title
-				st.BestSize = bestQ.size
-				st.BestProfile = &pCopy
-				if bestR != nil {
-					rp := *bestR.pri
-					st.Priority = &rp
+				if len(readable) > 0 {
+					bestQ := readable[0]
+					var bestR *scoredFile
+					for i := range readable {
+						sf := readable[i]
+						if sf.profile.IsRemuxOrDisc {
+							st.HasRemux = true
+						}
+						if sf.upPri > bestQ.upPri {
+							bestQ = sf
+						}
+						if sf.pri != nil && (bestR == nil || *sf.pri > *bestR.pri) {
+							cp := sf
+							bestR = &cp
+						}
+					}
+					up := bestQ.upPri
+					pCopy := bestQ.profile
+					st.UpgradePriority = &up
+					st.BestTitle = bestQ.title
+					st.BestSize = bestQ.size
+					st.BestProfile = &pCopy
+					if bestR != nil {
+						rp := *bestR.pri
+						st.Priority = &rp
+					}
 				}
-			} else if inv.Exists && len(scored) == 0 {
+			} else if inv.Exists && (len(scored) == 0 || !hasAnyReadable) {
+				// Movie exists in library but all files are unprobed/unreadable (unknown resolution slot).
 				st.Exists = true
 			}
 		}
@@ -1933,16 +2084,31 @@ func (s *Service) runQualityWashTask(
 		}
 
 		if deferActive && pending != nil && len(pending.Candidates) > 0 {
-			knownRelKeys := make(map[string]struct{}, len(pending.Candidates))
+			knownRelKeys := make(map[string]struct{}, len(pending.Candidates)*2)
+			knownZeroSizeTitles := make(map[string]struct{})
 			for _, c := range pending.Candidates {
 				if c.ReleaseKey != "" {
 					knownRelKeys[c.ReleaseKey] = struct{}{}
+				}
+				if strings.TrimSpace(c.TorrentTitle) != "" {
+					knownRelKeys[ComputeReleaseKey(c.TorrentTitle, c.SizeBytes, c.Enclosure, c.Link)] = struct{}{}
+					if c.SizeBytes == 0 {
+						if nt := normalizeReleaseTitle(c.TorrentTitle); nt != "" {
+							knownZeroSizeTitles[nt] = struct{}{}
+						}
+					}
 				}
 			}
 			hasNewRel := false
 			repeatsPendingRel := false
 			for _, c := range rssCands {
-				if _, known := knownRelKeys[c.ReleaseKey]; known {
+				_, known := knownRelKeys[c.ReleaseKey]
+				if !known && len(knownZeroSizeTitles) > 0 {
+					if nt := normalizeReleaseTitle(c.TorrentTitle); nt != "" {
+						_, known = knownZeroSizeTitles[nt]
+					}
+				}
+				if known {
 					repeatsPendingRel = true
 				} else {
 					hasNewRel = true
@@ -1985,8 +2151,9 @@ func (s *Service) runQualityWashTask(
 			if pendingPoolReady {
 				poolBest := pickBestSnapshot(pending.Candidates)
 				if poolBest != nil {
+					poolBestCanon := canonicalSnapshotReleaseKey(*poolBest)
 					for _, c := range currentCands {
-						if c.ReleaseKey == poolBest.ReleaseKey {
+						if c.ReleaseKey == poolBest.ReleaseKey || (poolBestCanon != "" && c.ReleaseKey == poolBestCanon) {
 							best = c
 							break
 						}
@@ -2200,6 +2367,13 @@ func (s *Service) runQualityWashTask(
 
 		if action == CustomActionSkipPolicy {
 			// Never defer hard-gate rejected items
+		} else if !shouldDownload && (action == CustomActionSkipExists || action == CustomActionSkipLower || action == CustomActionSkipPriorSeason) {
+			// Never turn explicit skip decisions back into deferred.
+			// Clear stale pending pool when library already exists or covers the pending candidate.
+			if action == CustomActionSkipExists || pendingCovered {
+				record.Pending = nil
+				pending = nil
+			}
 		} else if pendingCovered {
 			record.Pending = nil
 			pending = nil
@@ -3032,9 +3206,11 @@ func (s *Service) runCustomSubscribeTask(
 // ImportCustomRSSMPState idempotently imports MoviePilot RssQualitySubscribe/RssSubscribe
 // plugindata (records map + history list), preserving pending pools & quality baselines.
 func (s *Service) ImportCustomRSSMPState(ctx context.Context, taskID int64, req CustomRSSImportMPStateRequest) (*CustomRSSImportMPStateResult, error) {
-	if _, err := s.store.GetCustomRSSTask(ctx, taskID); err != nil {
+	task, err := s.store.GetCustomRSSTask(ctx, taskID)
+	if err != nil {
 		return nil, err
 	}
+	maxItemKeys := task.Policy.Normalized().PendingMaxItemKeys
 	res := &CustomRSSImportMPStateResult{TaskID: taskID}
 
 	existingRecs, err := s.store.LoadAllCustomRSSRecordsMap(ctx, taskID)
@@ -3101,16 +3277,16 @@ func (s *Service) ImportCustomRSSMPState(ctx context.Context, taskID int64, req 
 		rec.Extra = sanitizeRecordExtra(rec.Extra)
 		if rawPending, ok := obj["pending"]; ok && rawPending != nil {
 			if b, mErr := json.Marshal(rawPending); mErr == nil {
-				rec.Pending = parseMPPending(b, canonicalKey)
+				rec.Pending = normalizeImportedPendingPool(parseMPPending(b, canonicalKey), canonicalKey, maxItemKeys)
 			}
 		}
 
-		// Idempotent merge: skip if identical record already exists with same or newer state.
+		// Idempotent merge: skip if identical record already exists with same normalized pending keys.
 		if prev, exists := existingRecs[canonicalKey]; exists {
 			if prev.BestTorrentTitle == rec.BestTorrentTitle &&
 				prev.BestUpgradePriority == rec.BestUpgradePriority &&
 				prev.LastAction == rec.LastAction &&
-				(prev.Pending == nil) == (rec.Pending == nil) {
+				pendingPoolsEquivalent(prev.Pending, rec.Pending) {
 				res.RecordsSkipped++
 				continue
 			}
@@ -3323,7 +3499,55 @@ func parseMPPending(raw []byte, mediaKey string) *PendingPool {
 
 // ---------------- Internal Support Helpers ----------------
 
+func pendingPoolsEquivalent(a, b *PendingPool) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.InitialReleaseKey != b.InitialReleaseKey || len(a.Candidates) != len(b.Candidates) {
+		return false
+	}
+	for i := range a.Candidates {
+		if a.Candidates[i].ReleaseKey != b.Candidates[i].ReleaseKey ||
+			a.Candidates[i].ItemKey != b.Candidates[i].ItemKey {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) recognizeMediaCached(ctx context.Context, meta ReleaseMeta, cache map[string]*RecognizedMedia) *RecognizedMedia {
+	if meta.ExplicitTMDBID > 0 {
+		mt := meta.ExplicitMediaType
+		if mt == "" {
+			mt = meta.MediaType
+		}
+		cacheKey := fmt.Sprintf("id:%s:%d", mt, meta.ExplicitTMDBID)
+		if cached, ok := cache[cacheKey]; ok {
+			return cached
+		}
+		var rec *RecognizedMedia
+		if idRec, ok := s.mediaRecognizer.(MediaIDRecognizer); ok && idRec != nil {
+			if loaded, err := idRec.RecognizeMediaByID(ctx, mt, meta.ExplicitTMDBID); err == nil && loaded != nil {
+				cp := *loaded
+				cp.TMDBID = meta.ExplicitTMDBID
+				cp.MediaType = mt
+				rec = &cp
+			}
+		}
+		if rec == nil {
+			// Lock explicit TMDB ID & media type; never fall back to fuzzy title search.
+			rec = &RecognizedMedia{
+				TMDBID:    meta.ExplicitTMDBID,
+				MediaType: mt,
+				Year:      meta.Year,
+			}
+		}
+		cache[cacheKey] = rec
+		return rec
+	}
 	if s.mediaRecognizer == nil {
 		return nil
 	}
