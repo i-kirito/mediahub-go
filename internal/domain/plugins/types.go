@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -467,6 +468,8 @@ type ViewReportPayload struct {
 
 // Cloud115TransferRequest transfers a 115 share link to a destination CID.
 type Cloud115TransferRequest struct {
+	ResolveTarget         func(context.Context) (string, error) `json:"-"`
+	RequireTargetEpisodes bool                                  `json:"-"`
 	ShareURL       string   `json:"share_url"`
 	Passcode       string   `json:"passcode,omitempty"`
 	TargetCID      string   `json:"target_cid"`

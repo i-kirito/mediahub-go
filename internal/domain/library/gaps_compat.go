@@ -584,18 +584,37 @@ func (s *Service) handleGapGetAutoFill(w http.ResponseWriter, r *http.Request) {
 						enabled, _ = state["_all"].(bool)
 					}
 					job = map[string]any{"series_id": row.SeriesID, "series_name": row.SeriesName,
+						"tmdb_id": row.TMDBID,
 						"season_number": row.SeasonNumber, "library_name": row.LibraryName, "view_state": "current",
-						"enabled": enabled, "registered": false, "episodes": []int{}, "status": "waiting"}
+						"enabled": enabled, "registered": false, "episodes": []int{}, "status": "waiting",
+						"provider": "", "cooldown_until": int64(0)}
 					jobs[key] = job
 					ordered = append(ordered, job)
 				}
+				if job["tmdb_id"] == "" && row.TMDBID != "" {
+					job["tmdb_id"] = row.TMDBID
+				}
 				job["episodes"] = append(job["episodes"].([]int), row.EpisodeNumber)
+				if ep.provider != "" && job["provider"] == "" {
+					job["provider"] = ep.provider
+				}
+				if prevUntil, _ := job["cooldown_until"].(int64); ep.until > prevUntil {
+					job["cooldown_until"] = ep.until
+				}
 				blocked := ep.status == gapManual || ep.status == gapHHKanPending
 				if blocked || (ep.status == gapWaiting && job["status"] != "blocked") {
 					job["registered"] = true
 					job["status"] = ep.status
+					if ep.provider != "" {
+						job["provider"] = ep.provider
+					}
 					if blocked {
 						job["status"], job["last_message"] = "blocked", ep.detail
+					}
+				} else if ep.status == gapNoResource && job["status"] == "waiting" {
+					job["status"] = gapNoResource
+					if ep.detail != "" {
+						job["last_message"] = ep.detail
 					}
 				}
 			}

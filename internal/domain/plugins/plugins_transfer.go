@@ -866,7 +866,7 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 		return nil, fmt.Errorf("%w: share_url is required", ErrInvalidArgument)
 	}
 	targetCID := strings.TrimSpace(req.TargetCID)
-	usedDefaultTarget := targetCID == "" || targetCID == "0"
+	usedDefaultTarget := req.ResolveTarget == nil && (targetCID == "" || targetCID == "0")
 	if usedDefaultTarget {
 		if resolved, _, tErr := s.cloud115Target(ctx, false); tErr == nil && strings.TrimSpace(resolved) != "" {
 			targetCID = strings.TrimSpace(resolved)
@@ -905,6 +905,7 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 	}
 	fileIDs := cleanShareFileIDs(req.FileIDs)
 	var matchedEpisodes []int
+	var needsSeasonFolder bool
 	selector, hasSelector := s.cloud115.(Cloud115ShareSelector)
 	if len(fileIDs) == 0 && hasSelector && req.TargetSeason > 0 && len(req.TargetEpisodes) > 0 && !strings.EqualFold(strings.TrimSpace(req.MediaType), "movie") {
 		sel, selErr := SelectShareEpisodeFileIDs(ctx, selector, shareURL, strings.TrimSpace(req.Passcode), req.TargetSeason, req.TargetEpisodes)
@@ -918,12 +919,22 @@ func (s *Service) TransferCloud115Link(ctx context.Context, req Cloud115Transfer
 			if len(sel.FileIDs) > 0 {
 				fileIDs = sel.FileIDs
 				matchedEpisodes = sel.MatchedEpisodes
-				if sel.NeedsSeasonFolder && targetCID != "" && targetCID != "0" {
-					if seasonCID, seasonName := s.lookupOrCreateCategoryFolder(ctx, targetCID, fmt.Sprintf("Season %d", req.TargetSeason)); seasonName != "" && seasonCID != "" {
-						targetCID = seasonCID
-					}
-				}
+				needsSeasonFolder = sel.NeedsSeasonFolder
 			}
+		}
+	}
+	if req.RequireTargetEpisodes && (!hasSelector || len(fileIDs) == 0 || len(matchedEpisodes) != len(req.TargetEpisodes)) {
+		return nil, ErrShareMissingTargetEpisodes
+	}
+	if req.ResolveTarget != nil {
+		targetCID, err = req.ResolveTarget(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if needsSeasonFolder && targetCID != "" && targetCID != "0" {
+		if seasonCID, seasonName := s.lookupOrCreateCategoryFolder(ctx, targetCID, fmt.Sprintf("Season %d", req.TargetSeason)); seasonName != "" && seasonCID != "" {
+			targetCID = seasonCID
 		}
 	}
 	if err := s.throttle.Acquire(ctx); err != nil {

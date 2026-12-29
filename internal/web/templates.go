@@ -536,6 +536,14 @@ func (e *TemplateEngine) MountStage23PagesWithAuth(
 					http.Error(w, "无此页面权限", http.StatusForbidden)
 					return
 				}
+				if (rt.Path == "/gaps" || rt.Path == "/requests_admin") && strings.TrimSpace(req.URL.Query().Get("legacy")) != "1" {
+					tab := "gaps"
+					if rt.Path == "/requests_admin" {
+						tab = "requests"
+					}
+					redirectLegacyPageToSubscriptions(w, req, tab)
+					return
+				}
 				e.RenderPage(w, req, rt.Template, map[string]any{
 					"active_page": rt.ActivePage,
 					"page_title":  rt.Title,
@@ -1253,6 +1261,32 @@ func redirectInsightToRefine(w http.ResponseWriter, req *http.Request) {
 	target := u.RequestURI()
 	if !strings.HasPrefix(target, "/refine") || strings.HasPrefix(target, "//") {
 		target = "/refine"
+	}
+	http.Redirect(w, req, target, http.StatusFound)
+}
+
+// redirectLegacyPageToSubscriptions issues a safe in-site 302 redirect from legacy
+// /gaps and /requests_admin pages to /subscriptions?tab=<tab>, preserving safe query
+// parameters while strictly anchoring the destination path to "/subscriptions".
+func redirectLegacyPageToSubscriptions(w http.ResponseWriter, req *http.Request, tab string) {
+	q := url.Values{}
+	if req != nil && req.URL != nil && req.URL.RawQuery != "" {
+		if parsed, err := url.ParseQuery(req.URL.RawQuery); err == nil {
+			for k, vals := range parsed {
+				if k == "legacy" || k == "tab" {
+					continue
+				}
+				for _, v := range vals {
+					q.Add(k, v)
+				}
+			}
+		}
+	}
+	q.Set("tab", tab)
+	u := url.URL{Path: "/subscriptions", RawQuery: q.Encode()}
+	target := u.RequestURI()
+	if !strings.HasPrefix(target, "/subscriptions?") || strings.HasPrefix(target, "//") {
+		target = "/subscriptions?tab=" + url.QueryEscape(tab)
 	}
 	http.Redirect(w, req, target, http.StatusFound)
 }

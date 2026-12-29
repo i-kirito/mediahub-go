@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/library"
 	"mediahub-go/internal/domain/plugins"
 	"mediahub-go/internal/domain/resourcehub"
@@ -26,6 +27,138 @@ import (
 func NewUnifiedResourcePipeline(router *resources.MultiSourceRouter, hub *resourcehub.Service, pluginsSvc *plugins.Service, librarySvc *library.Service, db *sql.DB) subscription.UnifiedResourcePipeline {
 	p := unifiedSubscriptionAdapter{router: router, hub: hub, plugins: pluginsSvc, library: librarySvc, db: db}
 	return subscription.UnifiedResourcePipeline{Search: p.search, Transfer: p.transfer}
+}
+
+func NewGapResourcePipeline(router *resources.MultiSourceRouter, hub *resourcehub.Service, pluginsSvc *plugins.Service, librarySvc *library.Service, db *sql.DB) library.GapResourcePipeline {
+	p := unifiedSubscriptionAdapter{router: router, hub: hub, plugins: pluginsSvc, library: librarySvc, db: db}
+	return library.GapResourcePipeline{
+		Sources: func(ctx context.Context) ([]string, error) {
+			sources, err := p.hub.ListSources(ctx)
+			var keys []string
+			for _, src := range sources {
+				if src.Enabled {
+					keys = append(keys, src.Key)
+				}
+			}
+			return keys, err
+		},
+		Search: func(ctx context.Context, q resources.Query, provider string) ([]map[string]any, resources.Code) {
+			src, err := p.enabledSource(ctx, provider)
+			if err != nil {
+				return nil, resourceSourceReason(err)
+			}
+			if provider == resources.HHKan {
+				return p.searchHHKanGap(ctx, q)
+			}
+			return p.searchSource(ctx, src, q)
+		},
+		Coverage: p.gapCoverage,
+		Transfer: p.transferGap,
+	}
+}
+
+func resourceSourceReason(err error) resources.Code {
+	if errors.Is(err, resources.ErrTransferNotStarted) {
+		return resources.Disabled
+	}
+	return resources.Reason(err)
+}
+
+func (p unifiedSubscriptionAdapter) searchHHKanGap(ctx context.Context, q resources.Query) ([]map[string]any, resources.Code) {
+	search, err := p.plugins.HHKanGapSource(ctx)
+	if err != nil {
+		return nil, resources.Reason(err)
+	}
+	if search == nil {
+		return nil, resources.Disabled
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	query := resources.HHKanGapQuery{Title: q.Title, Year: q.Year, Season: q.Season}
+	catalog, err := search(ctx, query)
+	if err != nil && len(catalog.Releases) == 0 {
+		return nil, resources.Reason(err)
+	}
+	slices.SortStableFunc(catalog.Releases, func(a, b resources.HHKanGapRelease) int { return len(a.Episodes) - len(b.Episodes) })
+	var rows []map[string]any
+	probes := 0
+	for _, release := range catalog.Releases {
+		if release.Resolve == nil || release.Season != q.Season || len(release.Episodes) == 0 ||
+			len(release.Episodes) > 1 && !catalog.AllowPack ||
+			slices.ContainsFunc(release.Episodes, func(ep int) bool { return !slices.Contains(q.Episodes, ep) }) {
+			continue
+		}
+		if probes >= catalog.ProbeMax {
+			break
+		}
+		probes++
+		name, link, detailErr := release.Resolve(ctx)
+		if detailErr != nil {
+			err = detailErr
+			continue
+		}
+		if resources.HHKanOfflineKey(link) == "" || name != "" && !release.MatchesDetail(query, name) || !release.MatchesLinkName(query, link) {
+			continue
+		}
+		rows = append(rows, map[string]any{"provider": resources.HHKan, "slug": resources.HHKanOfflineKey(link),
+			"title": firstNonEmptyStr(name, q.Title), "magnet": link, "magnet_id": release.MagnetID, "episode_numbers": release.Episodes})
+	}
+	if err != nil && len(rows) == 0 {
+		return nil, resources.Reason(err)
+	}
+	return rows, ""
+}
+
+func (p unifiedSubscriptionAdapter) gapCoverage(q resources.Query, provider string, row map[string]any) ([]int, bool) {
+	c := subscription.CandidateFromResource(row)
+	if c.Slug == "" || q.Season <= 0 {
+		return nil, false
+	}
+	switch provider {
+	case resources.Aiying:
+		actual, ok := p.plugins.AiyingCandidate(c.Slug)
+		if !ok || actual.Season != q.Season {
+			return nil, false
+		}
+		episodes := actual.Episodes
+		if len(episodes) == 0 && actual.Through > 0 && actual.Kind != "ed2k" {
+			episodes = slices.DeleteFunc(slices.Clone(q.Episodes), func(ep int) bool { return ep > actual.Through })
+			return episodes, len(episodes) > 0
+		}
+		return episodes, actual.Kind != "ed2k" || allGapEpisodes(episodes, q.Episodes)
+	case resources.HDHive:
+		return community.HDHiveGapCoverage(q, row)
+	case resources.HHKan:
+		episodes, _ := row["episode_numbers"].([]int)
+		return episodes, allGapEpisodes(episodes, q.Episodes)
+	}
+	if year, _ := strconv.Atoi(strVal(row["year"])); year > 0 && q.Year > 0 && q.Year != year {
+		return nil, false
+	}
+	coverage := resources.ParseEpisodeCoverage(c.Title+" "+c.Remark, q.Season)
+	if coverage.HasOtherSeasonOnly {
+		return nil, false
+	}
+	if c.Magnet != "" {
+		return coverage.Episodes, allGapEpisodes(coverage.Episodes, q.Episodes)
+	}
+	return coverage.Episodes, len(coverage.Episodes) > 0 || coverage.IsFullSeason
+}
+
+func allGapEpisodes(episodes, missing []int) bool {
+	return len(episodes) > 0 && !slices.ContainsFunc(episodes, func(ep int) bool { return !slices.Contains(missing, ep) })
+}
+
+func (p unifiedSubscriptionAdapter) transferGap(ctx context.Context, q resources.Query, provider string, row map[string]any, episodes []int) (map[string]any, error) {
+	c := subscription.CandidateFromResource(row)
+	c.Provider, c.Episodes = provider, episodes
+	out, err := p.transfer(ctx, subscription.TransferRequest{GapSeriesID: q.SeriesID, Automatic: true, Candidate: c,
+		Subscription: subscription.ContentSubscription{TMDBID: int64(q.TMDBID), Title: q.Title, Year: q.Year,
+			MediaType: "tv", Season: q.Season, SourceTag: "gap_autofill"}})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"transferred": out.Success && !out.DryRun, "dry_run": out.DryRun}, nil
 }
 
 type unifiedSubscriptionAdapter struct {
@@ -125,6 +258,7 @@ func (p unifiedSubscriptionAdapter) searchSite(ctx context.Context, src resource
 		}
 		rows = append(rows, map[string]any{
 			"provider": src.Key, "slug": src.Key + ":" + c.ID, "title": c.Title, "remark": c.Filename,
+			"year": c.Year,
 			"share_url": share, "magnet": offline, "passcode": c.Passcode, "pan_type": c.LinkType,
 			"size_gb": c.SizeGB, "share_size": c.SizeText, "locked": c.Locked, "is_unlocked": !c.Locked,
 			"unlock_meta": c.UnlockMeta, "unlock_points": c.CreditCost, "detail_url": c.DetailURL,
@@ -151,6 +285,9 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 	if req.Subscription.SourceTag == "request" {
 		ctx = cloud115.WithTransferSource(ctx, "subscription_request")
 	}
+	if req.GapSeriesID != "" {
+		ctx = cloud115.WithTransferSource(ctx, "gap_autofill")
+	}
 	c := req.Candidate
 	sub := req.Subscription
 	src := resourcehub.SourceSettings{Key: c.Provider}
@@ -163,6 +300,10 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 	}
 	if req.DryRun || p.plugins.IsCloud115DryRun(ctx) {
 		return &subscription.TransferOutcome{Triggered: true, Success: true, DryRun: true, Provider: c.Provider, Candidate: c.Title, TargetPath: req.TargetPath, Message: "模拟执行"}, nil
+	}
+	strictGap := req.Automatic && sub.SourceTag == "gap_autofill" && sub.MediaType == "tv"
+	if c.Locked && c.Provider != resources.HDHive && (src.MaxCredit <= 0 || c.UnlockPoints < 0 || c.UnlockPoints > src.MaxCredit) {
+		return nil, resources.PointsExceeded
 	}
 	if req.Automatic && (c.Provider == resources.HHKan || c.ProviderData["resource_kind"] == "ed2k") &&
 		p.plugins.IsAutomaticSourceOfflineDryRun(ctx, c.Provider) {
@@ -193,25 +334,31 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 	if req.Automatic && sub.MediaType == "tv" && isQuarkCandidate(c.PanType, share) {
 		return nil, fmt.Errorf("%w: 夸克桥接暂不支持按缺集自动筛选文件", resources.ErrTransferNotStarted)
 	}
+	if strictGap && (sub.Season <= 0 || len(c.Episodes) == 0) {
+		return nil, resources.ErrTransferNotStarted
+	}
+	if strictGap && c.Provider != resources.HDHive && share != "" && !p.validShare(ctx, share, passcode) {
+		return nil, fmt.Errorf("%w: 115 分享暂未确认有效", resources.ErrTransferNotStarted)
+	}
 	key, aliases := subscriptionResourceKeys(c, share, offline, sub.Season)
 	if key == "" {
 		return nil, fmt.Errorf("%w: 未找到可用 115 分享或离线链接", resources.ErrTransferNotStarted)
 	}
-	mark := library.GapTransferMark{ResourceKey: key, ResourceTitle: c.Title, SeriesName: sub.Title,
+	mark := library.GapTransferMark{ResourceKey: key, ResourceTitle: c.Title, SeriesID: req.GapSeriesID, SeriesName: sub.Title,
 		SeasonNumber: sub.Season, EpisodeNumbers: c.Episodes}
 	var result map[string]any
 	targetPath := req.TargetPath
 	err = p.library.WithSubscriptionTransfer(ctx, mark, sub.TMDBID, aliases, func(ctx context.Context, reserveResolved func(string, []string) error) (bool, bool, error) {
-		cid, path, err := p.target(ctx, sub, offline != "")
-		if err != nil {
-			return false, true, fmt.Errorf("%w: %v", resources.ErrTransferNotStarted, err)
-		}
-		targetPath = path
-		paid := false
-		if c.Locked {
-			if src.MaxCredit <= 0 || c.UnlockPoints < 0 || c.UnlockPoints > src.MaxCredit {
-				return false, true, resources.PointsExceeded
+		resolveTarget := func(ctx context.Context) (string, error) {
+			cid, path, err := p.target(ctx, sub, offline != "")
+			if err != nil {
+				return "", fmt.Errorf("%w: %v", resources.ErrTransferNotStarted, err)
 			}
+			targetPath = path
+			return cid, nil
+		}
+		paid := false
+		if c.Locked && c.Provider != resources.HDHive {
 			unlocked, unlockErr := p.unlock(ctx, c, src.MaxCredit)
 			if unlockErr != nil {
 				return false, false, unlockErr
@@ -222,8 +369,7 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 				offline = unlocked.URL
 			default:
 				share, passcode = firstNonEmptyStr(unlocked.ShareURL, unlocked.URL), unlocked.Passcode
-				results := p.hub.Check115Links(ctx, []string{resourcehub.ShareURLFor115Check(share, passcode)})
-				if len(results) != 1 || results[0].Status != "valid" {
+				if !p.validShare(ctx, share, passcode) {
 					return false, false, errors.New("资源已解锁，115 分享暂未确认有效")
 				}
 			}
@@ -237,7 +383,7 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 				return false, false, err
 			}
 		}
-		result, err = p.send(ctx, req, src, cid, share, offline, passcode)
+		result, err = p.send(ctx, req, src, share, offline, passcode, resolveTarget)
 		if err != nil {
 			reason := resources.Reason(err)
 			unsent := errors.Is(err, resources.ErrTransferNotStarted) || errors.Is(err, resources.ErrTransferRejected) ||
@@ -245,7 +391,7 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 				errors.Is(err, plugins.ErrPluginDisabled) || errors.Is(err, plugins.ErrDependencyNotConfigured) ||
 				reason == resources.PointsExceeded || reason == resources.InsufficientPoints
 			if unsent && !paid {
-				return false, true, fmt.Errorf("%w: %v", resources.ErrTransferNotStarted, err)
+				return false, true, fmt.Errorf("%w: %w", resources.ErrTransferNotStarted, err)
 			}
 			return false, false, errors.New("115 提交结果待核验")
 		}
@@ -272,6 +418,11 @@ func (p unifiedSubscriptionAdapter) transfer(ctx context.Context, req subscripti
 		Triggered: true, Success: true, DryRun: isDry, Provider: c.Provider, Candidate: c.Title,
 		TargetPath: targetPath, TargetCID: targetCID, Details: details, Message: "已提交 115，等待媒体库入库",
 	}, nil
+}
+
+func (p unifiedSubscriptionAdapter) validShare(ctx context.Context, share, passcode string) bool {
+	results := p.hub.Check115Links(ctx, []string{resourcehub.ShareURLFor115Check(share, passcode)})
+	return len(results) == 1 && results[0].Status == "valid"
 }
 
 func (p unifiedSubscriptionAdapter) enabledSource(ctx context.Context, key string) (resourcehub.SourceSettings, error) {
@@ -414,17 +565,30 @@ func (p unifiedSubscriptionAdapter) unlock(ctx context.Context, c subscription.S
 	return unlocked, nil
 }
 
-func (p unifiedSubscriptionAdapter) send(ctx context.Context, req subscription.TransferRequest, src resourcehub.SourceSettings, cid, share, offline, passcode string) (map[string]any, error) {
+func (p unifiedSubscriptionAdapter) send(ctx context.Context, req subscription.TransferRequest, src resourcehub.SourceSettings, share, offline, passcode string, resolveTarget func(context.Context) (string, error)) (map[string]any, error) {
 	c, sub := req.Candidate, req.Subscription
+	strictGap := req.Automatic && sub.SourceTag == "gap_autofill" && sub.MediaType == "tv"
 	if offline != "" {
+		if resources.HHKanOfflineKey(offline) == "" {
+			return nil, resources.ErrTransferNotStarted
+		}
+		cid, err := resolveTarget(ctx)
+		if err != nil {
+			return nil, err
+		}
 		return p.plugins.TransferCloud115Offline(ctx, plugins.Cloud115OfflineRequest{URL: offline, TargetCID: cid})
 	}
-	if share != "" {
+	if share != "" && !(strictGap && c.Provider == resources.HDHive) {
 		if c.Provider == resources.TGMonitor && isQuarkCandidate(c.PanType, share) {
+			cid, err := resolveTarget(ctx)
+			if err != nil {
+				return nil, err
+			}
 			return NewTGShareTransferer(p.plugins)(ctx, share, passcode, cid, sub.MediaType, sub.Title, req.DryRun)
 		}
 		rebuild := false
-		shareReq := plugins.Cloud115TransferRequest{ShareURL: share, Passcode: passcode, TargetCID: cid, MediaType: sub.MediaType, RebuildSTRM: &rebuild}
+		shareReq := plugins.Cloud115TransferRequest{ShareURL: share, Passcode: passcode, MediaType: sub.MediaType,
+			RebuildSTRM: &rebuild, ResolveTarget: resolveTarget, RequireTargetEpisodes: strictGap}
 		if req.Automatic && sub.MediaType == "tv" {
 			shareReq.TargetSeason, shareReq.TargetEpisodes = sub.Season, c.Episodes
 		}
@@ -447,6 +611,16 @@ func (p unifiedSubscriptionAdapter) send(ctx context.Context, req subscription.T
 		}
 		if _, hasPoints := row["unlock_points"]; !hasPoints && c.UnlockPoints > 0 {
 			row["unlock_points"] = c.UnlockPoints
+		}
+		if strictGap {
+			if share != "" {
+				row["share_url"], row["access_code"] = share, passcode
+			}
+			return p.plugins.TransferHDHiveSubscriptionTo(ctx, row, src.MaxCredit, resolveTarget)
+		}
+		cid, err := resolveTarget(ctx)
+		if err != nil {
+			return nil, err
 		}
 		return p.plugins.TransferHDHiveSubscription(ctx, row, cid, src.MaxCredit, req.Automatic)
 	}

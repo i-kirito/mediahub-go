@@ -62,6 +62,8 @@ type gapAutoFillRun struct {
 	HDHive                   int       `json:"hdhive"`
 	TG                       int       `json:"tg"`
 	HHKan                    int       `json:"hhkan"`
+	OtherSources             int       `json:"other_sources"`
+	SubscriptionSeasons      int       `json:"subscription_seasons_skipped"`
 	Waiting                  int       `json:"waiting_library"`
 	NoResource               int       `json:"no_resource"`
 	Manual                   int       `json:"manual_required"`
@@ -92,6 +94,19 @@ type gapAutoFillWorker struct {
 	hhkanSource       func(context.Context) (resources.HHKanGapSearch, error)
 	transferHHKan     func(context.Context, string) (map[string]any, error)
 	hhkanIngest       func(string)
+	pipeline          *GapResourcePipeline
+}
+
+// GapResourcePipeline uses the subscription center's source order and transfer path.
+type GapResourcePipeline struct {
+	Sources  func(context.Context) ([]string, error)
+	Search   func(context.Context, resources.Query, string) ([]map[string]any, resources.Code)
+	Coverage func(resources.Query, string, map[string]any) ([]int, bool)
+	Transfer func(context.Context, resources.Query, string, map[string]any, []int) (map[string]any, error)
+}
+
+func (s *Service) AttachGapResourcePipeline(p GapResourcePipeline) {
+	s.autoFill.pipeline = &p
 }
 
 // AttachGapAutoFill wires the provider and notification adapters before startup.
@@ -154,13 +169,11 @@ func (s *Service) gapAutoFillLoop(ctx context.Context, done chan struct{}, wake 
 				w.mu.Lock()
 				w.next = time.Time{}
 				w.mu.Unlock()
-				cfg, err := s.loadGapAutoFillConfig(ctx)
-				if err == nil && cfg.Enabled {
-					if runCtx, finish, err := s.beginGapAutoFillRun(); err == nil {
+				_ = s.WithGapRunSlot(ctx, func(runCtx context.Context) {
+					if cfg, err := s.loadGapAutoFillConfig(runCtx); err == nil && cfg.Enabled {
 						s.executeGapAutoFill(runCtx, cfg, false)
-						finish()
 					}
-				}
+				})
 			}
 		}
 		timer.Stop()
@@ -168,6 +181,8 @@ func (s *Service) gapAutoFillLoop(ctx context.Context, done chan struct{}, wake 
 }
 
 var errGapAutoFillBusy = errors.New("已有一轮缺集巡检正在运行")
+
+type gapRunSlotKey struct{}
 
 func (s *Service) beginGapAutoFillRun() (context.Context, func(), error) {
 	w := &s.autoFill
@@ -180,7 +195,7 @@ func (s *Service) beginGapAutoFillRun() (context.Context, func(), error) {
 		return nil, nil, errGapAutoFillBusy
 	}
 	w.runDone = make(chan struct{})
-	return w.root, func() {
+	return context.WithValue(w.root, gapRunSlotKey{}, w.runDone), func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		close(w.runDone)
@@ -188,9 +203,45 @@ func (s *Service) beginGapAutoFillRun() (context.Context, func(), error) {
 	}, nil
 }
 
+// WithGapRunSlot queues subscription work behind the current gap or subscription
+// run. The channel signals completion without holding the mutex during I/O.
+func (s *Service) WithGapRunSlot(ctx context.Context, run func(context.Context)) error {
+	for {
+		root, finish, err := s.beginGapAutoFillRun()
+		if err == nil {
+			defer finish()
+			runCtx, cancel := context.WithCancel(context.WithValue(ctx, gapRunSlotKey{}, root.Value(gapRunSlotKey{})))
+			defer cancel()
+			stop := context.AfterFunc(root, cancel)
+			defer stop()
+			if runCtx.Err() != nil {
+				return runCtx.Err()
+			}
+			run(runCtx)
+			return runCtx.Err()
+		}
+		if !errors.Is(err, errGapAutoFillBusy) {
+			return err
+		}
+		s.autoFill.mu.Lock()
+		done := s.autoFill.runDone
+		s.autoFill.mu.Unlock()
+		if done != nil {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+}
+
 func (s *Service) gapAutoFillDryRun(ctx context.Context, requested bool) bool {
 	if requested || s.dryRun || (s.aiyingTransfers != nil && s.aiyingTransfers.IsCloud115DryRun(ctx)) {
 		return true
+	}
+	if s.autoFill.pipeline != nil {
+		return false
 	}
 	router := s.resourceRouter
 	if router == nil || s.autoFill.hdhiveDryRun == nil || !s.autoFill.hdhiveDryRun(ctx) {
@@ -221,9 +272,13 @@ func (s *Service) gapAutoFillDryRun(ctx context.Context, requested bool) bool {
 }
 
 func (s *Service) executeGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, dry bool) gapAutoFillRun {
+	return s.executeGapAutoFillSelection(ctx, cfg, dry, "", nil)
+}
+
+func (s *Service) executeGapAutoFillSelection(ctx context.Context, cfg gapAutoFillConfig, dry bool, seriesID string, season *int) gapAutoFillRun {
 	dry = s.gapAutoFillDryRun(ctx, dry)
 	run := gapAutoFillRun{Started: s.nowFn().UTC(), DryRun: dry}
-	if err := s.inspectGapAutoFill(ctx, cfg, &run); err != nil {
+	if err := s.inspectGapAutoFillSelection(ctx, cfg, &run, seriesID, season); err != nil {
 		run.Error = "巡检未完成，请检查缺集数据、服务器连接与数据库"
 		if errors.Is(err, errGapCacheEmpty) {
 			run.Error = errGapCacheEmpty.Error()
@@ -256,7 +311,7 @@ func (s *Service) executeGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 
 // The scheduled and manual paths hold the run slot through notification and history writes.
 func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun) {
-	progress := run.Aiying+run.HDHive+run.TG+run.HHKan+run.Waiting+run.Manual > 0
+	progress := run.Aiying+run.HDHive+run.TG+run.HHKan+run.OtherSources+run.Waiting+run.Manual > 0
 	notify := cfg.NotifyEnabled && s.autoFill.notify != nil
 	if !progress && (!notify || run.Limit == "") {
 		return
@@ -297,6 +352,9 @@ func (s *Service) notifyGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	defer cancelNotice()
 	message := fmt.Sprintf("缺集巡检：检查 %d 部，爱影转存 %d 次，影巢转存 %d 次，TG 转存 %d 次，好好看离线 %d 次，%d 集待入库，%d 集需人工核对。",
 		run.Series, run.Aiying, run.HDHive, run.TG, run.HHKan, run.Waiting, run.Manual)
+	if run.OtherSources > 0 {
+		message += fmt.Sprintf("其他资源源转存 %d 次。", run.OtherSources)
+	}
 	if run.Limit == resources.HDHive+":"+string(resources.InsufficientPoints) {
 		message += "部分资源因影巢积分不足已跳过付费解锁（仅尝试免费资源）。"
 	} else if run.Limit != "" {
@@ -342,7 +400,20 @@ type gapAutoFillSeries struct {
 }
 
 func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun) error {
-	if !run.DryRun && s.autoFill.tgSource != nil && s.autoFill.transferTG != nil {
+	return s.inspectGapAutoFillSelection(ctx, cfg, run, "", nil)
+}
+
+func (s *Service) inspectGapAutoFillSelection(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, seriesID string, selectedSeason *int) error {
+	pipeline := s.autoFill.pipeline
+	var providers []string
+	if pipeline != nil && !run.DryRun {
+		var err error
+		providers, err = pipeline.Sources(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if pipeline == nil && !run.DryRun && s.autoFill.tgSource != nil && s.autoFill.transferTG != nil {
 		search, err := s.autoFill.tgSource(ctx)
 		if err != nil {
 			search = func(context.Context, resources.Query) ([]map[string]any, error) { return nil, resources.Failed }
@@ -358,7 +429,7 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 	if err != nil {
 		return err
 	}
-	if run.tgSearch != nil {
+	if run.tgSearch != nil || pipeline != nil {
 		run.tgAmbiguousTitles = map[string]bool{}
 		idsByTitle := map[string]string{}
 		for _, row := range rows {
@@ -369,7 +440,13 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 			idsByTitle[title] = row.SeriesID
 		}
 	}
-	s.prepareHHKanGapRun(ctx, run, rows)
+	if pipeline == nil {
+		s.prepareHHKanGapRun(ctx, run, rows)
+	}
+	owned, err := s.activeGapSubscriptions(ctx)
+	if err != nil {
+		return err
+	}
 	states, err := s.gapAutoFillStates(ctx)
 	if err != nil {
 		return err
@@ -402,7 +479,10 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 		if !explicit {
 			active = enabled["_all"]
 		}
-		if !active || !safeGapIDRe.MatchString(row.SeriesID) || row.SeasonNumber < 0 || row.EpisodeNumber < 1 {
+		if seriesID != "" && (row.SeriesID != seriesID || selectedSeason != nil && row.SeasonNumber != *selectedSeason) {
+			continue
+		}
+		if (!active && seriesID == "") || !safeGapIDRe.MatchString(row.SeriesID) || row.SeasonNumber < 0 || row.EpisodeNumber < 1 {
 			continue
 		}
 		if series[row.SeriesID] == nil {
@@ -414,6 +494,9 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 
 	if !run.DryRun {
 		for key, state := range states {
+			if seriesID != "" && (key.series != seriesID || selectedSeason != nil && key.season != *selectedSeason) {
+				continue
+			}
 			if seen[key] || (state.status != gapWaiting && state.status != gapManual && state.status != gapHHKanPending) {
 				continue
 			}
@@ -429,7 +512,7 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	if !run.DryRun {
+	if !run.DryRun && seriesID == "" {
 		start, _ := slices.BinarySearch(ids, s.autoFill.cursor)
 		if start < len(ids) && ids[start] == s.autoFill.cursor {
 			start++
@@ -445,6 +528,8 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 		}
 		show := series[id]
 		var seasons []int
+		idsBySeason := make(map[int]int, len(show.seasons))
+		var nativeID int
 		for season, seasonRows := range show.seasons {
 			if slices.ContainsFunc(seasonRows, func(row GapRecord) bool {
 				st := states[episodeKey(row)]
@@ -458,6 +543,18 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 				return gapCandidate(row, run.Started) && !gapManualMark(marks, row) && st.status != gapCompleted &&
 					(st.status == gapManual || st.until <= run.Started.Unix())
 			}) {
+				tmdbID := gapRowsTMDBID(seasonRows)
+				if tmdbID == 0 && native && len(owned) > 0 {
+					if nativeID == 0 {
+						nativeID = s.fbzSeriesTMDBID(ctx, id)
+					}
+					tmdbID = nativeID
+				}
+				if isGapSeasonOwned(owned, tmdbID, season) {
+					run.SubscriptionSeasons++
+					continue
+				}
+				idsBySeason[season] = tmdbID
 				seasons = append(seasons, season)
 			}
 		}
@@ -465,7 +562,7 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 			continue
 		}
 		if !run.halt {
-			if !run.DryRun {
+			if !run.DryRun && seriesID == "" {
 				s.autoFill.cursor = id
 			}
 			run.Series++
@@ -503,8 +600,25 @@ func (s *Service) inspectGapAutoFill(ctx context.Context, cfg gapAutoFillConfig,
 				continue
 			}
 		}
+		var year int
+		if pipeline != nil && !run.DryRun && s.emby != nil {
+			detailCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			if item, err := s.emby.GetItemDetail(detailCtx, id); err == nil && item != nil {
+				year = item.ProductionYear
+				for _, season := range seasons {
+					if idsBySeason[season] == 0 {
+						idsBySeason[season] = extractTMDBID(item.ProviderIDs)
+					}
+				}
+			}
+			cancel()
+		}
 		for _, season := range seasons {
-			if err := s.fillGapSeason(ctx, cfg, run, show.seasons[season], native, present, states, marks, markKeys, hdhiveMarks); err != nil {
+			if isGapSeasonOwned(owned, idsBySeason[season], season) {
+				run.SubscriptionSeasons++
+				continue
+			}
+			if err := s.fillGapSeason(ctx, cfg, run, show.seasons[season], native, present, states, marks, markKeys, hdhiveMarks, providers, idsBySeason[season], year); err != nil {
 				return err
 			}
 		}
@@ -542,13 +656,12 @@ func gapManualMark(marks []GapTransferMark, row GapRecord) bool {
 
 func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run *gapAutoFillRun, rows []GapRecord, native bool,
 	present map[gapEpisodeKey]bool, states map[gapEpisodeKey]gapAutoFillState, marks []GapTransferMark, markKeys map[string]bool,
-	hdhiveMarks map[string]GapTransferMark) error {
+	hdhiveMarks map[string]GapTransferMark, unifiedProviders []string, tmdbID, year int) error {
 	now := s.nowFn()
 	ready := map[int]GapRecord{}
 	updates := map[gapEpisodeKey]gapAutoFillState{}
 	blockPack := false
 	var latest time.Time
-	var tmdbID int
 	for _, row := range rows {
 		k := episodeKey(row)
 		st := states[k]
@@ -596,26 +709,37 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	if len(ready) == 0 || run.halt {
 		return nil
 	}
-	if s.resourceRouter == nil {
+	pipeline := s.autoFill.pipeline
+	if pipeline == nil && s.resourceRouter == nil {
 		return ErrDependencyNotConfigured
 	}
 	base := rows[0]
 	if native && tmdbID <= 0 {
 		tmdbID = s.fbzSeriesTMDBID(ctx, base.SeriesID)
 	}
-	q := resources.Query{Automatic: true, Title: base.SeriesName, TMDBID: tmdbID, SeriesID: base.SeriesID, MediaType: "tv",
+	q := resources.Query{Automatic: true, Title: base.SeriesName, TMDBID: tmdbID, Year: year, SeriesID: base.SeriesID, MediaType: "tv",
 		Season: base.SeasonNumber, Limit: 20}
-	if s.autoFill.hdhivePointsLimit != nil {
+	if pipeline == nil && s.autoFill.hdhivePointsLimit != nil {
 		q.MaxUnlockPoints = s.autoFill.hdhivePointsLimit(ctx)
 	}
 
-	router := *s.resourceRouter
+	var router resources.MultiSourceRouter
+	if pipeline == nil {
+		router = *s.resourceRouter
+	}
 	if s.autoFill.transferHDHive == nil || s.autoFill.hdhiveCoverage == nil || (s.autoFill.hdhiveDryRun != nil && s.autoFill.hdhiveDryRun(ctx)) {
 		router.HDHive = nil
 	}
 	// A transfer uses the whole resource. Recheck its coverage after each submission
 	// so neither explicit overlaps nor unbounded packs can duplicate a held episode.
 	coverage := func(provider string, query resources.Query, item map[string]any) []int {
+		if pipeline != nil {
+			explicit, ok := pipeline.Coverage(query, provider, item)
+			if !ok {
+				return nil
+			}
+			return gapCoverage(explicit, ready, query.Episodes, present, query, blockPack)
+		}
 		if provider == resources.TG {
 			release, ok := item["tg_release"].(resources.TGRelease)
 			if !ok || !release.Matches(q.Title, q.Season, release.Episode) || tgGapKey(release) == "" ||
@@ -666,15 +790,23 @@ func (s *Service) fillGapSeason(ctx context.Context, cfg gapAutoFillConfig, run 
 	searched, usable, transient, searchFailed, allBlocked := false, false, false, false, true
 	var limit string
 	var noResourceDetail string
-	providers := router.OrderedProviders(ctx)
+	providers := unifiedProviders
+	if pipeline == nil {
+		providers = router.OrderedProviders(ctx)
+	}
 	if run.tgSearch != nil && !run.tgAmbiguousTitles[resources.TGTitleKey(q.Title)] {
 		providers = append(providers, resources.TG)
 	}
 	for _, provider := range providers {
+		if provider == resources.TGMonitor && run.tgAmbiguousTitles[resources.TGTitleKey(q.Title)] {
+			continue
+		}
 		q.Episodes = gapReadyEpisodes(ready)
 		var items []map[string]any
 		var reason resources.Code
-		if provider == resources.TG {
+		if pipeline != nil {
+			items, reason = pipeline.Search(ctx, q, provider)
+		} else if provider == resources.TG {
 			var err error
 			items, err = run.tgSearch(ctx, q)
 			if err != nil {
@@ -877,13 +1009,16 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 	if !run.fromTGMonitor {
 		ctx = cloud115.WithTransferSource(ctx, "gap_autofill")
 	}
-	switch provider {
-	case resources.Aiying:
+	unified := s.autoFill.pipeline != nil
+	switch {
+	case unified:
+		receipt, err = s.autoFill.pipeline.Transfer(ctx, q, provider, item, coverage)
+	case provider == resources.Aiying:
 		if c, ok := s.aiyingTransfers.AiyingCandidate(slug); ok {
 			markKeys[aiyingTransferKey(c)] = true
 		}
 		receipt, err = s.transferAiyingResource(ctx, slug, false, true)
-	case resources.HDHive:
+	case provider == resources.HDHive:
 		key := hdhiveGapKey(slug)
 		if hdhiveMarks != nil {
 			prevHDHiveMark, hadPrevHDHiveMark = hdhiveMarks[key]
@@ -915,7 +1050,7 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 			reqItem["target_episodes"] = slices.Clone(coverage)
 			receipt, err = s.autoFill.transferHDHive(ctx, reqItem)
 		}
-	case resources.TG:
+	case provider == resources.TG:
 		release := item["tg_release"].(resources.TGRelease)
 		tgMark = CreateTransferMarkRequest{ResourceKey: tgGapKey(release), ResourceTitle: "TG 自动补集",
 			SeriesID: q.SeriesID, SeriesName: q.Title, SeasonNumber: q.Season, EpisodeNumbers: coverage, Status: "autofill_tg_pending"}
@@ -931,8 +1066,13 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 		reason = resources.Reason(err)
 	}
 	insufficientPoints := provider == resources.HDHive && reason == resources.InsufficientPoints
+	if errors.Is(err, ErrSubscriptionTransferReserved) {
+		// The shared journal owns the transfer. Leave the episodes eligible for library reconciliation.
+		err = resources.ErrTransferNotStarted
+		reason = resources.NoMatch
+	}
 	if errors.Is(err, resources.ErrTransferNotStarted) || reason == resources.PointsExceeded || insufficientPoints || reason.IsThrottle() || receipt["dry_run"] == true {
-		if provider == resources.HDHive {
+		if !unified && provider == resources.HDHive {
 			key := hdhiveGapKey(slug)
 			if hadPrevHDHiveMark {
 				restored, rErr := s.CreateTransferMark(writeCtx, CreateTransferMarkRequest{
@@ -956,7 +1096,7 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 				}
 			}
 		}
-		if provider == resources.TG {
+		if !unified && provider == resources.TG {
 			if err := s.DeleteTransferMark(writeCtx, tgMark.ResourceKey); err != nil {
 				return false, "", err
 			}
@@ -989,12 +1129,18 @@ func (s *Service) submitGapAutoFill(ctx context.Context, cfg gapAutoFillConfig, 
 		run.Aiying++
 	case resources.HDHive:
 		run.HDHive++
+	case resources.HHKan:
+		run.HHKan++
+	case resources.TGMonitor:
+		run.TG++
 	case resources.TG:
 		tgMark.Status = "autofill_transferred"
 		if _, err := s.CreateTransferMark(writeCtx, tgMark); err != nil {
 			return true, "", err
 		}
 		run.TG++
+	default:
+		run.OtherSources++
 	}
 	affected, err := s.setGapAutoFillStates(writeCtx, updates, false)
 	if err != nil {

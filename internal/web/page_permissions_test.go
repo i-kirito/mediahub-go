@@ -71,10 +71,16 @@ func TestSubAdminPagePermissionEnforcement(t *testing.T) {
 	}
 	admin := &auth.Principal{UserID: "local-admin", Username: "admin", Role: "admin", AuthSource: "local"}
 
-	for _, path := range []string{"/", "/content", "/gaps", "/refine", "/refiner", "/requests_admin", "/about"} {
+	for _, path := range []string{"/", "/content", "/gaps?legacy=1", "/refine", "/refiner", "/requests_admin?legacy=1", "/about"} {
 		if rec := doPageRequest(r, http.MethodGet, path, mediahub); rec.Code != http.StatusOK {
 			t.Fatalf("mediahub GET %s = %d want 200", path, rec.Code)
 		}
+	}
+	if rec := doPageRequest(r, http.MethodGet, "/gaps", mediahub); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/subscriptions?tab=gaps" {
+		t.Fatalf("mediahub GET /gaps = %d Location=%q want 302 /subscriptions?tab=gaps", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := doPageRequest(r, http.MethodGet, "/requests_admin", mediahub); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/subscriptions?tab=requests" {
+		t.Fatalf("mediahub GET /requests_admin = %d Location=%q want 302 /subscriptions?tab=requests", rec.Code, rec.Header().Get("Location"))
 	}
 	// Legacy /insight redirects 302 Found to /refine (including safe query pass-through and open-redirect defense).
 	if rec := doPageRequest(r, http.MethodGet, "/insight", mediahub); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/refine" {
@@ -101,13 +107,19 @@ func TestSubAdminPagePermissionEnforcement(t *testing.T) {
 	if rec := doPageRequest(r, http.MethodGet, "/operations", admin); rec.Code != http.StatusNotFound {
 		t.Fatalf("retired GET /operations = %d want 404", rec.Code)
 	}
-	// A sub-admin with only requests_approve can still open the ticket hall.
+	// A sub-admin with only requests_approve can open the ticket hall (302 to subscriptions?tab=requests, or 200 with ?legacy=1).
 	approver := &auth.Principal{UserID: "local:3", Username: "approver", Role: "sub_admin", AuthSource: "local", Permissions: []string{"requests_approve"}}
-	if rec := doPageRequest(r, http.MethodGet, "/requests_admin", approver); rec.Code != http.StatusOK {
-		t.Fatalf("approver GET /requests_admin = %d want 200", rec.Code)
+	if rec := doPageRequest(r, http.MethodGet, "/requests_admin", approver); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/subscriptions?tab=requests" {
+		t.Fatalf("approver GET /requests_admin = %d Location=%q want 302 /subscriptions?tab=requests", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := doPageRequest(r, http.MethodGet, "/requests_admin?legacy=1", approver); rec.Code != http.StatusOK {
+		t.Fatalf("approver GET /requests_admin?legacy=1 = %d want 200", rec.Code)
 	}
 	if rec := doPageRequest(r, http.MethodGet, "/gaps", approver); rec.Code != http.StatusForbidden {
 		t.Fatalf("approver GET /gaps = %d want 403", rec.Code)
+	}
+	if rec := doPageRequest(r, http.MethodGet, "/gaps?legacy=1", approver); rec.Code != http.StatusForbidden {
+		t.Fatalf("approver GET /gaps?legacy=1 = %d want 403", rec.Code)
 	}
 	// /plugins is AdminOnly and stays closed to non-admin accounts even with the
 	// plugins permission (API scope is handled separately by subAdminRouteRules).
@@ -153,8 +165,8 @@ func TestRealLayoutNavPermissionsForMediahub(t *testing.T) {
 		}
 		return m[1]
 	}
-	if strings.Contains(linkClass("/requests_admin"), "hidden") {
-		t.Fatalf("requests_admin nav unexpectedly hidden for mediahub: %s", linkClass("/requests_admin"))
+	if strings.Contains(body, `href="/requests_admin"`) {
+		t.Fatalf("consolidated /requests_admin nav link must not appear in layout.html sidebar")
 	}
 	if strings.Contains(body, `href="/operations"`) {
 		t.Fatalf("retired /operations nav link must not appear in layout.html")
@@ -162,8 +174,11 @@ func TestRealLayoutNavPermissionsForMediahub(t *testing.T) {
 	if !strings.Contains(linkClass("/settings"), "hidden") {
 		t.Fatalf("settings nav should be hidden for mediahub: %s", linkClass("/settings"))
 	}
-	if strings.Contains(linkClass("/gaps"), "hidden") {
-		t.Fatalf("gaps nav unexpectedly hidden for mediahub: %s", linkClass("/gaps"))
+	if strings.Contains(body, `href="/gaps"`) {
+		t.Fatalf("consolidated /gaps nav link must not appear in layout.html sidebar")
+	}
+	if !strings.Contains(body, `href="/subscriptions"`) {
+		t.Fatalf("consolidated /subscriptions nav link must appear in layout.html")
 	}
 	if strings.Contains(linkClass("/refine"), "hidden") {
 		t.Fatalf("refine nav unexpectedly hidden for mediahub: %s", linkClass("/refine"))
@@ -259,17 +274,21 @@ func TestRealTemplatesRenderForAllPages(t *testing.T) {
 		if rt.Path == "/login" {
 			continue
 		}
-		rec := doPageRequest(r, http.MethodGet, rt.Path, admin)
+		targetPath := rt.Path
+		if rt.Path == "/gaps" || rt.Path == "/requests_admin" {
+			targetPath = rt.Path + "?legacy=1"
+		}
+		rec := doPageRequest(r, http.MethodGet, targetPath, admin)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("admin render %s = %d: %s", rt.Path, rec.Code, rec.Body.String())
+			t.Fatalf("admin render %s = %d: %s", targetPath, rec.Code, rec.Body.String())
 		}
 		want := http.StatusForbidden
 		if len(rt.Permissions) == 0 || (!rt.AdminOnly && auth.SubAdminHasPage(mediahub, rt.Permissions...)) {
 			want = http.StatusOK
 		}
-		rec = doPageRequest(r, http.MethodGet, rt.Path, mediahub)
+		rec = doPageRequest(r, http.MethodGet, targetPath, mediahub)
 		if rec.Code != want {
-			t.Fatalf("mediahub render %s = %d want %d: %s", rt.Path, rec.Code, want, rec.Body.String())
+			t.Fatalf("mediahub render %s = %d want %d: %s", targetPath, rec.Code, want, rec.Body.String())
 		}
 		if rt.Path == "/refine" {
 			body := rec.Body.String()

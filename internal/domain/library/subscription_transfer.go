@@ -20,15 +20,22 @@ var ErrSubscriptionTransferReserved = errors.New("该资源或目标集数已提
 // and journals the canonical resource identity before an unlock or transfer.
 func (s *Service) WithSubscriptionTransfer(ctx context.Context, mark GapTransferMark, tmdbID int64, aliases []string,
 	send func(context.Context, func(string, []string) error) (submitted, definitelyUnsent bool, err error)) error {
-	root, release, err := s.beginGapAutoFillRun()
-	if err != nil {
-		return fmt.Errorf("%w: 缺集补齐正在使用 115 转存通道", resources.ErrTransferNotStarted)
+	s.autoFill.mu.Lock()
+	slot, _ := ctx.Value(gapRunSlotKey{}).(chan struct{})
+	ownsSlot := slot != nil && slot == s.autoFill.runDone
+	s.autoFill.mu.Unlock()
+	if !ownsSlot {
+		root, release, err := s.beginGapAutoFillRun()
+		if err != nil {
+			return fmt.Errorf("%w: 缺集补齐正在使用 115 转存通道", resources.ErrTransferNotStarted)
+		}
+		defer release()
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(root, cancel)
+		defer stop()
+		ctx = runCtx
 	}
-	defer release()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(root, cancel)
-	defer stop()
 
 	previous, err := s.reserveSubscriptionTransfer(ctx, mark, tmdbID, aliases)
 	if err != nil {
@@ -76,7 +83,7 @@ func (s *Service) reserveSubscriptionTransfer(ctx context.Context, mark GapTrans
 		return nil, err
 	}
 	defer tx.Rollback()
-	if tmdbID > 0 && mark.SeasonNumber > 0 {
+	if mark.SeriesID == "" && tmdbID > 0 && mark.SeasonNumber > 0 {
 		id := strconv.FormatInt(tmdbID, 10)
 		mark.SeriesID = "tmdb:" + id
 		if err := tx.QueryRowContext(ctx, `SELECT series_id FROM gap_records WHERE tmdb_id = ? AND season_number = ? LIMIT 1`,

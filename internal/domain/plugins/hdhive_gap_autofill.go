@@ -101,14 +101,18 @@ func (s *Service) checkGapUnlockRate(ctx context.Context) error {
 
 // TransferHDHiveGap transfers only a worker-vetted candidate and requires an explicit 115 receipt.
 func (s *Service) TransferHDHiveGap(ctx context.Context, row map[string]any) (map[string]any, error) {
-	return s.transferHDHiveGap(ctx, row, "", nil, true)
+	return s.transferHDHiveGap(ctx, row, "", nil, true, nil)
 }
 
 func (s *Service) TransferHDHiveSubscription(ctx context.Context, row map[string]any, targetCID string, maxCredit int, automatic bool) (map[string]any, error) {
-	return s.transferHDHiveGap(ctx, row, targetCID, &maxCredit, automatic)
+	return s.transferHDHiveGap(ctx, row, targetCID, &maxCredit, automatic, nil)
 }
 
-func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, targetCID string, maxCredit *int, automatic bool) (map[string]any, error) {
+func (s *Service) TransferHDHiveSubscriptionTo(ctx context.Context, row map[string]any, maxCredit int, resolveTarget func(context.Context) (string, error)) (map[string]any, error) {
+	return s.transferHDHiveGap(ctx, row, "", &maxCredit, true, resolveTarget)
+}
+
+func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, targetCID string, maxCredit *int, automatic bool, resolveTarget func(context.Context) (string, error)) (map[string]any, error) {
 	s.gapUnlockMu.Lock()
 	defer s.gapUnlockMu.Unlock()
 	if s.HDHiveGapDryRun(ctx) {
@@ -125,10 +129,10 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 	}
 	cid := strings.TrimSpace(targetCID)
 	var err error
-	if cid == "" {
+	if cid == "" && resolveTarget == nil {
 		cid, _, err = s.cloud115Target(ctx, false)
 	}
-	if err != nil || cid == "" || cid == "0" {
+	if err != nil || resolveTarget == nil && (cid == "" || cid == "0") {
 		return nil, resources.ErrTransferNotStarted
 	}
 	mediaType, _ := row["media_type"].(string)
@@ -142,6 +146,9 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 	targetSeason, targetEpisodes := parseGapTargetEpisodes(row)
 	if targetSeason > 0 && len(targetEpisodes) > 0 && !strings.EqualFold(mediaType, "movie") {
 		remaining, lErr := s.store.filterUntransferredHDHiveGapEpisodes(ctx, slug, targetSeason, targetEpisodes)
+		if resolveTarget != nil && (lErr != nil || len(remaining) != len(targetEpisodes)) {
+			return nil, resources.ErrTransferNotStarted
+		}
 		if lErr == nil {
 			if len(remaining) == 0 {
 				return nil, resources.ErrTransferNotStarted
@@ -167,6 +174,9 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 			return nil, resources.ErrTransferNotStarted
 		}
 		if share == nil {
+			if resolveTarget != nil {
+				return nil, fmt.Errorf("%w: Symedia 未提供可按集筛选的 115 分享", resources.ErrTransferNotStarted)
+			}
 			res, ingErr := s.ingestSymediaGap(ctx, row, slug, title, cid)
 			if ingErr == nil && res["transferred"] == true && targetSeason > 0 && len(targetEpisodes) > 0 && !strings.EqualFold(mediaType, "movie") {
 				writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -178,7 +188,7 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 	} else if share == nil {
 		if !alreadyUnlocked {
 			points, known := symediaHDHiveUnlockCost(row)
-			if !s.gapUnlockPointsAllowed(ctx, known, points) {
+			if maxCredit == nil && !s.gapUnlockPointsAllowed(ctx, known, points) {
 				return nil, resources.PointsExceeded
 			}
 			if s.hdhivePaidUnlockBlocked() && !(known && points == 0) {
@@ -193,10 +203,11 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 		return nil, resources.ErrTransferNotStarted
 	}
 	categoryLeaf := ""
-	if targetCID == "" {
+	if targetCID == "" && resolveTarget == nil {
 		cid, categoryLeaf = s.ResolveCloud115CategoryCID(ctx, cid, mediaType)
 	}
-	if source != "symedia" && share == nil {
+	unlockedHere := source != "symedia" && share == nil
+	if unlockedHere {
 		if _, err = s.store.addHDHiveUnlock(ctx, HDHiveUnlockRecord{Slug: slug, Title: title, Status: gapUnlockAttempt}); err != nil {
 			return nil, resources.ErrTransferNotStarted
 		}
@@ -216,7 +227,7 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 	if share == nil {
 		return nil, resources.Failed
 	}
-	if tmdbID, _ := hdhiveNumber(row["tmdb_id"]); tmdbID > 0 && targetCID == "" {
+	if tmdbID, _ := hdhiveNumber(row["tmdb_id"]); tmdbID > 0 && targetCID == "" && resolveTarget == nil {
 		anchorTitle, _ := row["media_title"].(string)
 		if strings.TrimSpace(anchorTitle) == "" {
 			anchorTitle = title
@@ -231,8 +242,12 @@ func (s *Service) transferHDHiveGap(ctx context.Context, row map[string]any, tar
 		MediaType:      mediaType,
 		TargetSeason:   targetSeason,
 		TargetEpisodes: targetEpisodes,
+		ResolveTarget: resolveTarget, RequireTargetEpisodes: resolveTarget != nil,
 	})
 	if err != nil {
+		if unlockedHere && resolveTarget != nil {
+			return nil, errors.New("影巢已解锁，115 分享或目标集未确认")
+		}
 		return nil, err
 	}
 	if res != nil && res["transferred"] == true && res["dry_run"] != true && targetSeason > 0 && len(targetEpisodes) > 0 && !strings.EqualFold(mediaType, "movie") {

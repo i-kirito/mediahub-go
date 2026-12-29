@@ -443,10 +443,17 @@ func mountStage3Routes(r chi.Router, deps Dependencies) {
 				admin.Use(deps.Auth.RequireAdminOrPermission())
 				deps.Subscription.MountRoutes(admin)
 			})
+			r.Group(func(adminOnly chi.Router) {
+				adminOnly.Use(deps.Auth.CSRFMiddleware())
+				adminOnly.Use(deps.Auth.AuthMiddleware())
+				adminOnly.Use(deps.Auth.RequireAdmin())
+				adminOnly.Post("/api/subscription-center/gaps/{series_id}/promote", newGapPromoteHandler(deps))
+			})
 		} else {
 			r.Group(func(guarded chi.Router) {
 				guarded.Use(authUnavailableMiddleware)
 				deps.Subscription.MountRoutes(guarded)
+				guarded.Post("/api/subscription-center/gaps/{series_id}/promote", newGapPromoteHandler(deps))
 			})
 		}
 	}

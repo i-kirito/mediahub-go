@@ -38,12 +38,31 @@
                 <button type="button" class="sc-tab-btn" data-sc-tab="providers" role="tab" aria-selected="false">
                     <i class="fa-solid fa-globe text-xs"></i><span>资源源总控</span>
                 </button>
+                <button type="button" class="sc-tab-btn" data-sc-tab="gaps" role="tab" aria-selected="false">
+                    <i class="fa-solid fa-puzzle-piece text-xs"></i><span>库内缺集</span>
+                    <span id="sc-gaps-tab-badge" class="sc-tab-badge hidden">0</span>
+                </button>
             </div>
         </header>
     </div>
 
     <!-- ==================== TAB 1: 内容订阅 ==================== -->
     <section id="sc-panel-contents" class="space-y-4">
+        <!-- Lightweight View Switcher: 全部订阅 / 求片工单 -->
+        <div class="sc-contents-mode-bar">
+            <div class="sc-sub-seg" role="tablist" aria-label="内容与求片视图切换">
+                <button type="button" class="sc-tab-btn is-active" data-sc-contents-mode="subs" role="tab" aria-selected="true">
+                    <i class="fa-solid fa-bookmark text-xs"></i><span>全部订阅</span>
+                </button>
+                <button type="button" class="sc-tab-btn" data-sc-contents-mode="requests" role="tab" aria-selected="false">
+                    <i class="fa-solid fa-clapperboard text-xs"></i><span>求片工单</span>
+                    <span id="sc-requests-tab-badge" class="sc-tab-badge hidden">0</span>
+                </button>
+            </div>
+            <span class="sc-muted text-xs">支持在订阅中心一站完成求片审批、转人工与 115 追更联动</span>
+        </div>
+
+        <div id="sc-subs-view-body" class="space-y-4">
         <!-- 4-Column Container-Aware Bento KPI Strip (Click to filter / reset) -->
         <div class="sc-kpi-shell">
             <section class="ra-kpi-grid ra-kpi-grid--4 sc-kpi-grid" aria-label="内容订阅概览">
@@ -215,6 +234,67 @@
                 <div class="flex items-center gap-2">
                     <button type="button" id="sc-page-prev" class="ra-act-btn ra-act-btn--slate">上一页</button>
                     <button type="button" id="sc-page-next" class="ra-act-btn ra-act-btn--slate">下一页</button>
+                </div>
+            </div>
+        </div>
+        </div>
+
+        <!-- Requests Ticket Quick-Approval View (?tab=requests) -->
+        <div id="sc-requests-view-body" class="hidden space-y-4">
+            <div class="ra-toolbar sc-toolbar sc-req-toolbar">
+                <div class="sc-req-filter-row">
+                    <div class="sc-search-wrap sc-filter-search-cell">
+                        <i class="fa-solid fa-magnifying-glass sc-search-icon" aria-hidden="true"></i>
+                        <input id="sc-req-filter-q" type="search" class="ra-search-input" placeholder="搜索片名 / 申请人 / TMDB ID...">
+                    </div>
+                    <select id="sc-req-filter-status" class="ra-select" aria-label="按工单状态筛选">
+                        <option value="all">全部工单</option>
+                        <option value="0">待审批</option>
+                        <option value="1">已批准 / 处理中</option>
+                        <option value="7">等待入库</option>
+                        <option value="4">已转人工</option>
+                        <option value="8">追更中</option>
+                        <option value="2">已完成</option>
+                        <option value="3">已拒绝</option>
+                    </select>
+                    <button type="button" id="sc-btn-req-refresh" class="ra-head-btn ra-btn-sm">
+                        <i class="fa-solid fa-rotate text-xs"></i><span>刷新工单</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="apple-card sc-card space-y-3">
+                <div class="sc-card-head">
+                    <div class="sc-card-title-wrap">
+                        <span class="sc-card-icon sc-card-icon--indigo"><i class="fa-solid fa-clapperboard"></i></span>
+                        <div class="min-w-0">
+                            <h3 class="sc-card-title">求片工单快捷管理</h3>
+                            <p class="sc-card-sub">批准后自动桥接至订阅中心并立刻唤醒 115 检索；转人工 / 人工完结 / 重置待审会自动解除托管</p>
+                        </div>
+                    </div>
+                    <span id="sc-req-count-pill" class="sc-chip sc-chip-neutral">共 0 条</span>
+                </div>
+                <div class="sc-table-wrap" data-app-table-scroll>
+                    <table class="sc-table">
+                        <thead>
+                            <tr>
+                                <th>片名 / 元数据</th>
+                                <th>申请人与时间</th>
+                                <th>当前状态</th>
+                                <th class="text-right">快捷审批与操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sc-requests-tbody">
+                            <tr><td colspan="4" class="text-center py-8 sc-muted">切换至求片工单后自动加载...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="sc-pager-row">
+                    <span id="sc-req-page-info">共 0 条</span>
+                    <div class="flex items-center gap-2">
+                        <button type="button" id="sc-req-page-prev" class="ra-act-btn ra-act-btn--slate">上一页</button>
+                        <button type="button" id="sc-req-page-next" class="ra-act-btn ra-act-btn--slate">下一页</button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1057,6 +1137,175 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                     </div>
                 </div>
             </div>
+        </div>
+    </section>
+
+    <!-- ==================== TAB 6: 库内缺集 (?tab=gaps) ==================== -->
+    <section id="sc-panel-gaps" class="hidden space-y-4">
+        <div class="sc-kpi-shell">
+            <section class="ra-kpi-grid ra-kpi-grid--4 sc-kpi-grid" aria-label="库内缺集概览">
+                <div class="ra-kpi-card sc-kpi-card sc-kpi-card--indigo">
+                    <div class="ra-kpi-top">
+                        <span class="ra-kpi-label">缺集剧集数</span>
+                        <span class="ra-kpi-icon ra-kpi-icon--indigo"><i class="fa-solid fa-tv"></i></span>
+                    </div>
+                    <div class="ra-kpi-bottom">
+                        <span id="sc-gaps-kpi-series" class="ra-kpi-val">0</span>
+                        <span class="ra-kpi-sub">部存在缺集</span>
+                    </div>
+                </div>
+                <div class="ra-kpi-card sc-kpi-card sc-kpi-card--amber">
+                    <div class="ra-kpi-top">
+                        <span class="ra-kpi-label">总缺集数</span>
+                        <span class="ra-kpi-icon ra-kpi-icon--amber"><i class="fa-solid fa-puzzle-piece"></i></span>
+                    </div>
+                    <div class="ra-kpi-bottom">
+                        <span id="sc-gaps-kpi-episodes" class="ra-kpi-val">0</span>
+                        <span class="ra-kpi-sub">集待补齐</span>
+                    </div>
+                </div>
+                <div class="ra-kpi-card sc-kpi-card sc-kpi-card--emerald">
+                    <div class="ra-kpi-top">
+                        <span class="ra-kpi-label">等待入库</span>
+                        <span class="ra-kpi-icon ra-kpi-icon--emerald"><i class="fa-solid fa-cloud-arrow-down"></i></span>
+                    </div>
+                    <div class="ra-kpi-bottom">
+                        <span id="sc-gaps-kpi-waiting" class="ra-kpi-val">0</span>
+                        <span class="ra-kpi-sub">已转存 115</span>
+                    </div>
+                </div>
+                <div class="ra-kpi-card sc-kpi-card sc-kpi-card--sky">
+                    <div class="ra-kpi-top">
+                        <span class="ra-kpi-label">无资源冷却</span>
+                        <span class="ra-kpi-icon ra-kpi-icon--blue"><i class="fa-solid fa-hourglass-half"></i></span>
+                    </div>
+                    <div class="ra-kpi-bottom">
+                        <span id="sc-gaps-kpi-nores" class="ra-kpi-val">0</span>
+                        <span class="ra-kpi-sub">退避等待复扫</span>
+                    </div>
+                </div>
+            </section>
+        </div>
+
+        <div class="ra-toolbar sc-toolbar sc-gaps-toolbar">
+            <div class="sc-gaps-filter-row">
+                <div class="sc-search-wrap sc-filter-search-cell">
+                    <i class="fa-solid fa-magnifying-glass sc-search-icon" aria-hidden="true"></i>
+                    <input id="sc-gaps-filter-q" type="search" class="ra-search-input" placeholder="搜索缺集剧名 / 媒体库 / TMDB ID...">
+                </div>
+                <select id="sc-gaps-filter-status" class="ra-select" aria-label="按缺集状态筛选">
+                    <option value="all">全部缺集</option>
+                    <option value="missing">缺集中</option>
+                    <option value="waiting_library">等待入库</option>
+                    <option value="no_resource">无资源冷却</option>
+                    <option value="ignored">已忽略</option>
+                </select>
+            </div>
+            <div class="sc-gaps-action-row sc-divider-top">
+                <label class="sc-auto-switch">
+                    <input id="sc-gaps-autofill-enabled" type="checkbox" role="switch">
+                    <span>自动补集开关</span>
+                </label>
+                <div class="flex flex-wrap items-center gap-2 ml-auto">
+                    <button type="button" id="sc-btn-gaps-refresh" class="ra-head-btn ra-btn-sm">
+                        <i class="fa-solid fa-rotate text-xs"></i><span>刷新列表</span>
+                    </button>
+                    <button type="button" id="sc-btn-gaps-scan" class="ra-head-btn ra-btn-sm">
+                        <i class="fa-solid fa-radar text-xs"></i><span>立即扫描</span>
+                    </button>
+                    <button type="button" id="sc-btn-gaps-run" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                        <i class="fa-solid fa-play text-xs"></i><span>立即补一轮</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="apple-card sc-card space-y-3">
+            <div class="sc-card-head">
+                <div class="sc-card-title-wrap">
+                    <span class="sc-card-icon sc-card-icon--indigo"><i class="fa-solid fa-puzzle-piece"></i></span>
+                    <div class="min-w-0">
+                        <h3 class="sc-card-title">库内缺集清单</h3>
+                        <p class="sc-card-sub">按每页 24 条懒加载分页展示，不灌入主海报墙；重点剧集可一键升格为高优订阅</p>
+                    </div>
+                </div>
+                <span id="sc-gaps-count-pill" class="sc-chip sc-chip-neutral">共 0 条</span>
+            </div>
+            <div class="sc-table-wrap" data-app-table-scroll>
+                <table class="sc-table">
+                    <thead>
+                        <tr>
+                            <th>剧名 / 季号</th>
+                            <th>缺失集号预览</th>
+                            <th>状态 / 最近源 / 冷却时间</th>
+                            <th class="text-right">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sc-gaps-tbody">
+                        <tr><td colspan="4" class="text-center py-8 sc-muted">切入「库内缺集」后自动加载...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="sc-pager-row">
+                <span id="sc-gaps-page-info">共 0 条</span>
+                <div class="flex items-center gap-2">
+                    <button type="button" id="sc-gaps-page-prev" class="ra-act-btn ra-act-btn--slate">上一页</button>
+                    <button type="button" id="sc-gaps-page-next" class="ra-act-btn ra-act-btn--slate">下一页</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Collapsible Gap Auto-Fill Policy Section -->
+        <div class="apple-card sc-card">
+            <details id="sc-gaps-policy-details" class="sc-pt-details">
+                <summary class="sc-pt-details-summary">
+                    <span class="font-bold text-xs flex items-center gap-2">
+                        <i class="fa-solid fa-sliders"></i><span>补集策略与 115 目录设置</span>
+                    </span>
+                    <span class="sc-pt-details-toggle"><span>展开 / 收起</span><i class="fa-solid fa-chevron-down sc-pt-details-chevron" aria-hidden="true"></i></span>
+                </summary>
+                <div class="pt-3 space-y-3">
+                    <div class="sc-gaps-source-banner">
+                        <div class="min-w-0">
+                            <div class="text-xs font-bold">检索源与优先级已由【资源源总控】统一管理</div>
+                            <div class="text-[11px] sc-muted mt-0.5">缺集自动补齐复用统一 13 源开关、优先级与积分门控，并与订阅中心错峰串行防重。</div>
+                        </div>
+                        <button type="button" data-sc-jump-tab="providers" class="ra-act-btn ra-act-btn--violet shrink-0">
+                            <i class="fa-solid fa-globe"></i><span>前往资源源总控</span>
+                        </button>
+                    </div>
+                    <div class="sc-gaps-policy-grid">
+                        <label class="sc-toggle-card">
+                            <div>
+                                <div class="text-xs font-bold">启用定时缺集扫描</div>
+                                <div class="text-[11px] sc-muted mt-0.5">按扫描间隔更新库内缺集清单</div>
+                            </div>
+                            <input id="sc-gaps-cfg-auto-scan" type="checkbox">
+                        </label>
+                        <div>
+                            <label class="sc-field-label" for="sc-gaps-cfg-scan-hours">扫描间隔（小时）</label>
+                            <input id="sc-gaps-cfg-scan-hours" type="number" min="1" max="168" class="sc-input" value="12">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-gaps-cfg-interval">补集巡检间隔（分钟）</label>
+                            <input id="sc-gaps-cfg-interval" type="number" min="5" max="1440" class="sc-input" value="30">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-gaps-cfg-max-series">每轮补集部数上限</label>
+                            <input id="sc-gaps-cfg-max-series" type="number" min="1" max="100" class="sc-input" value="10">
+                        </div>
+                        <div>
+                            <label class="sc-field-label" for="sc-gaps-cfg-target-cid">115 目标目录 CID（可选）</label>
+                            <input id="sc-gaps-cfg-target-cid" type="text" class="sc-input font-mono" placeholder="留空复用默认剧集转存目录">
+                        </div>
+                    </div>
+                    <div class="flex justify-end">
+                        <button type="button" id="sc-btn-gaps-save-policy" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                            <i class="fa-solid fa-floppy-disk text-xs"></i><span>保存补集策略</span>
+                        </button>
+                    </div>
+                </div>
+            </details>
         </div>
     </section>
 

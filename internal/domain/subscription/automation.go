@@ -27,6 +27,7 @@ type SeasonInventory struct {
 }
 
 type AutoRunnerHandlers struct {
+	WithRunSlot     func(context.Context, func(context.Context)) error
 	MovieInLibrary  func(context.Context, int64) (bool, error)
 	SeasonInventory func(context.Context, int64, int) (SeasonInventory, error)
 	SyncRequests    func(context.Context) error
@@ -83,16 +84,26 @@ func (s *Service) StartContentAutoScheduler(ctx context.Context, handlers AutoRu
 					continue
 				}
 				last = s.nowFn()
-				s.runScheduledContentCheck(ctx, cfg)
+				s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.runScheduledContentCheck(runCtx, cfg) })
 			case <-s.libraryWake:
-				s.reconcileOnWake(ctx, false)
+				s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.reconcileOnWake(runCtx, false) })
 			case <-s.requestWake:
-				s.runOnWake(ctx, true)
+				s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.runOnWake(runCtx, true) })
 			case <-s.autoManualWake:
-				s.runOnWake(ctx, false)
+				s.withAutoRunSlot(ctx, func(runCtx context.Context) { s.runOnWake(runCtx, false) })
 			}
 		}
 	}()
+}
+
+func (s *Service) withAutoRunSlot(ctx context.Context, run func(context.Context)) {
+	if s.autoHandlers.WithRunSlot == nil {
+		run(ctx)
+		return
+	}
+	if err := s.autoHandlers.WithRunSlot(ctx, run); err != nil && ctx.Err() == nil && s.logger != nil {
+		s.logger.Warn("订阅巡检通道不可用", "error", err)
+	}
 }
 
 func (s *Service) StopContentAutoScheduler() {
@@ -140,7 +151,7 @@ func (s *Service) runOnWake(ctx context.Context, requestsOnly bool) {
 }
 
 func (s *Service) activeContentIDs(ctx context.Context, due, requestsOnly bool, limit int) ([]int64, error) {
-	query := `SELECT id FROM content_subscriptions WHERE enabled = 1 AND status = 'active' AND source_tag != 'gap_autofill'`
+	query := `SELECT id FROM content_subscriptions WHERE enabled = 1 AND status = 'active'`
 	var args []any
 	if requestsOnly {
 		query += " AND source_tag = 'request'"

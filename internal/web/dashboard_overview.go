@@ -105,19 +105,22 @@ type dashboardPTPush struct {
 }
 
 type dashboardSubscriptionsData struct {
-	Total          int                `json:"total"`
-	Active         int                `json:"active"`
-	Paused         int                `json:"paused"`
-	Completed      int                `json:"completed"`
-	Movies         int                `json:"movies"`
-	TV             int                `json:"tv"`
-	PTSitesTotal   int                `json:"pt_sites_total"`
-	PTSitesEnabled int                `json:"pt_sites_enabled"`
-	PTRSSEnabled   bool               `json:"pt_rss_enabled"`
-	PTDryRun       bool               `json:"pt_dry_run"`
-	Subscriptions  []dashboardSubItem `json:"subscriptions"`
-	PTPushes       []dashboardPTPush  `json:"pt_pushes"`
-	UpdatedAt      string             `json:"updated_at"`
+	Total              int                `json:"total"`
+	Active             int                `json:"active"`
+	Paused             int                `json:"paused"`
+	Completed          int                `json:"completed"`
+	Movies             int                `json:"movies"`
+	TV                 int                `json:"tv"`
+	PTSitesTotal       int                `json:"pt_sites_total"`
+	PTSitesEnabled     int                `json:"pt_sites_enabled"`
+	PTRSSEnabled       bool               `json:"pt_rss_enabled"`
+	PTDryRun           bool               `json:"pt_dry_run"`
+	GapSeriesCount     int                `json:"gap_series_count"`
+	GapMissingEpisodes int                `json:"gap_missing_episodes"`
+	GapAutoFillEnabled bool               `json:"gap_autofill_enabled"`
+	Subscriptions      []dashboardSubItem `json:"subscriptions"`
+	PTPushes           []dashboardPTPush  `json:"pt_pushes"`
+	UpdatedAt          string             `json:"updated_at"`
 }
 
 type dashboardDownloadClient struct {
@@ -335,6 +338,27 @@ func (h *dashboardOverviewHandler) handleSubscriptions(w http.ResponseWriter, r 
 
 		// 5. Latest 5 PT push hits.
 		data.PTPushes = queryRecentPTPushes(ctx, reader, dashboardMaxSubPTPushes)
+
+		// 6. Lightweight library gap summary (pure SQLite / memory, zero remote network I/O).
+		var gapSeries, gapEpisodes int
+		if err := reader.QueryRowContext(ctx, `
+			SELECT COUNT(DISTINCT series_id), COUNT(*)
+			FROM gap_records
+			WHERE status = 0 AND season_number >= 0 AND episode_number > 0
+			  AND series_id NOT IN (SELECT series_id FROM gap_records WHERE status IN (1, 2) AND (season_number < 0 OR episode_number < 0))
+		`).Scan(&gapSeries, &gapEpisodes); err == nil {
+			data.GapSeriesCount = gapSeries
+			data.GapMissingEpisodes = gapEpisodes
+		}
+		var autofillCfgRaw string
+		if err := reader.QueryRowContext(ctx, `SELECT value_json FROM kv_state WHERE key = 'gaps_auto_fill_worker_config'`).Scan(&autofillCfgRaw); err == nil && strings.TrimSpace(autofillCfgRaw) != "" {
+			var afCfg struct {
+				Enabled bool `json:"enabled"`
+			}
+			if json.Unmarshal([]byte(autofillCfgRaw), &afCfg) == nil {
+				data.GapAutoFillEnabled = afCfg.Enabled
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

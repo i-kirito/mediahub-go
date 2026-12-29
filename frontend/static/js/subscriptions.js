@@ -111,6 +111,20 @@
         rhSnapshots: [],
         rhActiveSnapshot: null,
         openModalStack: [],
+        contentsMode: 'subs',
+        gapsLoaded: false,
+        gapsPage: 1,
+        gapsPageSize: 24,
+        gapsAllItems: [],
+        gapsIgnoredItems: [],
+        gapsConfig: null,
+        gapsAutoConfig: null,
+        requestsLoaded: false,
+        requestsPage: 1,
+        requestsPageSize: 24,
+        requestsTotal: 0,
+        requestsItems: [],
+        requestsCounts: {},
     };
 
     const MODAL_IDS = [
@@ -356,9 +370,14 @@
     }
 
     function switchTab(tab) {
+        if (tab === 'requests') {
+            switchTab('contents');
+            setContentsMode('requests');
+            return;
+        }
         const resolvedTab = tab === 'mp-import' ? 'templates' : tab;
         state.activeTab = resolvedTab;
-        const panels = ['contents', 'templates', 'popular', 'pt', 'providers'];
+        const panels = ['contents', 'templates', 'popular', 'pt', 'providers', 'gaps'];
         panels.forEach(name => {
             const p = byId('sc-panel-' + name);
             if (p) p.classList.toggle('hidden', name !== resolvedTab);
@@ -388,6 +407,9 @@
             } else {
                 loadPTSubscriptionOptions();
             }
+        }
+        if (resolvedTab === 'gaps' && !state.gapsLoaded) {
+            loadGapsTab();
         }
     }
 
@@ -1551,6 +1573,42 @@
             const tabBtn = ev.target.closest ? ev.target.closest('[data-sc-tab]') : null;
             if (tabBtn) { switchTab(tabBtn.getAttribute('data-sc-tab')); return; }
 
+            const jumpTabBtn = ev.target.closest ? ev.target.closest('[data-sc-jump-tab]') : null;
+            if (jumpTabBtn) { switchTab(jumpTabBtn.getAttribute('data-sc-jump-tab')); return; }
+
+            const contentsModeBtn = ev.target.closest ? ev.target.closest('[data-sc-contents-mode]') : null;
+            if (contentsModeBtn) { setContentsMode(contentsModeBtn.getAttribute('data-sc-contents-mode')); return; }
+
+            const gapActBtn = ev.target.closest ? ev.target.closest('[data-sc-gap-action]') : null;
+            if (gapActBtn) {
+                const action = gapActBtn.getAttribute('data-sc-gap-action');
+                const seriesID = gapActBtn.getAttribute('data-sc-gap-series') || '';
+                const season = Number(gapActBtn.getAttribute('data-sc-gap-season') || 0);
+                const tmdbID = Number(gapActBtn.getAttribute('data-sc-gap-tmdb') || 0);
+                const title = gapActBtn.getAttribute('data-sc-gap-title') || '';
+                if (action === 'fill') fillSingleGapSeries(seriesID, season);
+                else if (action === 'promote') promoteGapSeries(seriesID, season, tmdbID, title);
+                else if (action === 'ignore') ignoreGapSeries(seriesID, title);
+                else if (action === 'unignore') {
+                    const igID = gapActBtn.getAttribute('data-sc-gap-ignore-id') || '';
+                    const igTarget = gapActBtn.getAttribute('data-sc-gap-ignore-target') || '';
+                    unignoreGapItem(igID, igTarget, title);
+                }
+                return;
+            }
+
+            const reqActBtn = ev.target.closest ? ev.target.closest('[data-sc-req-action]') : null;
+            if (reqActBtn) {
+                const action = reqActBtn.getAttribute('data-sc-req-action');
+                const id = Number(reqActBtn.getAttribute('data-sc-req-id') || 0);
+                const tmdbID = Number(reqActBtn.getAttribute('data-sc-req-tmdb') || 0);
+                const season = Number(reqActBtn.getAttribute('data-sc-req-season') || 0);
+                const title = reqActBtn.getAttribute('data-sc-req-title') || '';
+                if (action === 'delete') deleteRequestTicket(id, tmdbID, season, title);
+                else updateRequestTicketStatus(id, Number(action), title);
+                return;
+            }
+
             const viewBtn = ev.target.closest ? ev.target.closest('[data-sc-view]') : null;
             if (viewBtn) { setViewMode(viewBtn.getAttribute('data-sc-view')); return; }
 
@@ -1922,9 +1980,53 @@
                 }
                 return;
             }
+            if (t.id === 'sc-gaps-filter-status') {
+                state.gapsPage = 1;
+                if (t.value === 'ignored' && state.gapsIgnoredItems.length === 0) {
+                    loadGapsIgnored();
+                } else {
+                    renderGapsTable();
+                }
+                return;
+            }
+            if (t.id === 'sc-gaps-autofill-enabled') {
+                toggleGapAutoFillEnabled(Boolean(t.checked));
+                return;
+            }
+            if (t.id === 'sc-req-filter-status') {
+                state.requestsPage = 1;
+                loadRequestsTab();
+                return;
+            }
         });
 
+        const gapsSearchInput = byId('sc-gaps-filter-q');
+        if (gapsSearchInput && typeof gapsSearchInput.addEventListener === 'function') {
+            let gapsTimer = null;
+            gapsSearchInput.addEventListener('input', () => {
+                clearTimeout(gapsTimer);
+                gapsTimer = setTimeout(() => { state.gapsPage = 1; renderGapsTable(); }, 200);
+            });
+        }
+        const reqSearchInput = byId('sc-req-filter-q');
+        if (reqSearchInput && typeof reqSearchInput.addEventListener === 'function') {
+            let reqTimer = null;
+            reqSearchInput.addEventListener('input', () => {
+                clearTimeout(reqTimer);
+                reqTimer = setTimeout(() => { state.requestsPage = 1; loadRequestsTab(); }, 250);
+            });
+        }
+
         const onClick = (id, fn) => { const el = byId(id); if (el) el.addEventListener('click', fn); };
+        onClick('sc-btn-gaps-refresh', () => loadGapsTab({ force: true, toast: true }));
+        onClick('sc-btn-gaps-scan', triggerGapScan);
+        onClick('sc-btn-gaps-run', triggerGapAutoFillRun);
+        onClick('sc-btn-gaps-save-policy', saveGapPolicy);
+        onClick('sc-gaps-page-prev', () => { if (state.gapsPage > 1) { state.gapsPage--; renderGapsTable(); } });
+        onClick('sc-gaps-page-next', () => { state.gapsPage++; renderGapsTable(); });
+        onClick('sc-btn-req-refresh', () => loadRequestsTab({ toast: true }));
+        onClick('sc-req-page-prev', () => { if (state.requestsPage > 1) { state.requestsPage--; loadRequestsTab(); } });
+        onClick('sc-req-page-next', () => { if (state.requestsPage * state.requestsPageSize < state.requestsTotal) { state.requestsPage++; loadRequestsTab(); } });
         onClick('sc-btn-refresh-contents', refreshContentsFromButton);
         onClick('sc-btn-add-content', () => openContentModal(null));
         onClick('sc-btn-save-content', saveContentFromModal);
@@ -4189,10 +4291,630 @@
     }
 
 
+    // ==================== Phase 2: Gaps Tab (Lazy-Loaded) & Requests Ticket Management ====================
+
+    async function rawFetch(url, options) {
+        const opts = Object.assign({ method: 'GET', headers: {} }, options || {});
+        if (opts.body && typeof opts.body === 'object') {
+            opts.headers['Content-Type'] = 'application/json';
+            opts.body = JSON.stringify(opts.body);
+        }
+        const res = await fetch(url, opts);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status === 'error') {
+            throw new Error(data.message || data.error || ('请求失败 (' + res.status + ')'));
+        }
+        return data;
+    }
+
+    function formatEpisodeRanges(eps) {
+        const nums = [...new Set((Array.isArray(eps) ? eps : []).map(n => Number(n)).filter(n => Number.isFinite(n) && n > 0))].sort((a, b) => a - b);
+        if (!nums.length) return '暂无缺集';
+        const parts = [];
+        let start = nums[0];
+        let prev = nums[0];
+        const fmt = n => 'E' + String(n).padStart(2, '0');
+        for (let i = 1; i < nums.length; i++) {
+            if (nums[i] === prev + 1) {
+                prev = nums[i];
+            } else {
+                parts.push(start === prev ? fmt(start) : (fmt(start) + '-' + fmt(prev)));
+                start = nums[i];
+                prev = nums[i];
+            }
+        }
+        parts.push(start === prev ? fmt(start) : (fmt(start) + '-' + fmt(prev)));
+        return parts.join(', ');
+    }
+
+    function formatCooldownUntil(ts) {
+        const unix = Number(ts) || 0;
+        if (unix <= 0) return '就绪';
+        const d = new Date(unix * 1000);
+        if (Number.isNaN(d.getTime())) return '冷却中';
+        const pad = n => String(n).padStart(2, '0');
+        return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+    }
+
+    function gapStatusMeta(status) {
+        switch (String(status || '').toLowerCase()) {
+            case 'waiting_library':
+                return { label: '等待入库', cls: 'sc-chip-success' };
+            case 'no_resource':
+                return { label: '无资源冷却', cls: 'sc-chip-amber' };
+            case 'blocked':
+            case 'manual_required':
+                return { label: '需人工核对', cls: 'sc-chip-danger' };
+            case 'ignored':
+                return { label: '已忽略', cls: 'sc-chip-neutral' };
+            default:
+                return { label: '缺集中', cls: 'sc-chip-primary' };
+        }
+    }
+
+    function buildGapSeasonRows(scanResults, autoFillJobs) {
+        const jobMap = new Map();
+        (Array.isArray(autoFillJobs) ? autoFillJobs : []).forEach(job => {
+            const key = String(job.series_id || '') + ':' + String(Number(job.season_number) || 0);
+            jobMap.set(key, job);
+        });
+        const rows = [];
+        const seen = new Set();
+        (Array.isArray(scanResults) ? scanResults : []).forEach(series => {
+            const sid = String(series.series_id || '').trim();
+            const sName = String(series.series_name || '未命名剧集');
+            const tmdbID = Number(series.tmdb_id) || 0;
+            const libName = String(series.library_name || '');
+            const bySeason = new Map();
+            (Array.isArray(series.gaps) ? series.gaps : []).forEach(g => {
+                const sn = Number(g.season) || 0;
+                const ep = Number(g.episode) || 0;
+                if (sn < 0 || ep <= 0 || Number(g.status) !== 0) return;
+                if (!bySeason.has(sn)) bySeason.set(sn, []);
+                bySeason.get(sn).push(ep);
+            });
+            [...bySeason.entries()].sort((a, b) => a[0] - b[0]).forEach(([sn, eps]) => {
+                const key = sid + ':' + sn;
+                seen.add(key);
+                const job = jobMap.get(key) || {};
+                const rawStatus = String(job.status || 'missing');
+                const normStatus = rawStatus === 'waiting' ? 'missing' : rawStatus;
+                rows.push({
+                    series_id: sid,
+                    series_name: sName,
+                    tmdb_id: tmdbID || (Number(job.tmdb_id) || 0),
+                    library_name: libName || String(job.library_name || ''),
+                    season: sn,
+                    episodes: eps,
+                    status: normStatus,
+                    provider: String(job.provider || ''),
+                    cooldown_until: Number(job.cooldown_until) || 0,
+                    last_message: String(job.last_message || ''),
+                });
+            });
+        });
+        (Array.isArray(autoFillJobs) ? autoFillJobs : []).forEach(job => {
+            const sid = String(job.series_id || '').trim();
+            const sn = Number(job.season_number) || 0;
+            const key = sid + ':' + sn;
+            if (!sid || seen.has(key)) return;
+            const rawStatus = String(job.status || 'missing');
+            rows.push({
+                series_id: sid,
+                series_name: String(job.series_name || '未命名剧集'),
+                tmdb_id: Number(job.tmdb_id) || 0,
+                library_name: String(job.library_name || ''),
+                season: sn,
+                episodes: Array.isArray(job.episodes) ? job.episodes : [],
+                status: rawStatus === 'waiting' ? 'missing' : rawStatus,
+                provider: String(job.provider || ''),
+                cooldown_until: Number(job.cooldown_until) || 0,
+                last_message: String(job.last_message || ''),
+            });
+        });
+        return rows;
+    }
+
+    async function loadGapsTab(opts) {
+        const tbody = byId('sc-gaps-tbody');
+        if (tbody && !state.gapsLoaded) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">正在懒加载库内缺集数据...</td></tr>';
+        }
+        try {
+            const [progRes, afRes, statusRes, cfgRes] = await Promise.all([
+                rawFetch('/api/gaps/scan/progress'),
+                rawFetch('/api/gaps/auto-fill').catch(() => ({ data: {} })),
+                rawFetch('/api/gaps/auto-fill/status').catch(() => ({ data: {} })),
+                rawFetch('/api/gaps/config').catch(() => ({ data: {} })),
+            ]);
+            const progData = (progRes && progRes.data) || {};
+            const afData = (afRes && afRes.data) || {};
+            const statusData = (statusRes && statusRes.data) || {};
+            const gapCfg = (cfgRes && cfgRes.data) || {};
+            const autoCfg = statusData.config || {};
+
+            state.gapsLoaded = true;
+            state.gapsConfig = gapCfg;
+            state.gapsAutoConfig = autoCfg;
+            state.gapsAllItems = buildGapSeasonRows(progData.results || [], afData.jobs || []);
+
+            const uniqueSeries = new Set(state.gapsAllItems.map(it => it.series_id)).size;
+            const totalEpisodes = state.gapsAllItems.reduce((sum, it) => sum + (Array.isArray(it.episodes) ? it.episodes.length : 0), 0);
+            const waitingCount = state.gapsAllItems.filter(it => it.status === 'waiting_library').length;
+            const noResCount = state.gapsAllItems.filter(it => it.status === 'no_resource').length;
+
+            const setText = (id, v) => { const el = byId(id); if (el) el.textContent = String(v); };
+            setText('sc-gaps-kpi-series', uniqueSeries);
+            setText('sc-gaps-kpi-episodes', totalEpisodes);
+            setText('sc-gaps-kpi-waiting', waitingCount);
+            setText('sc-gaps-kpi-nores', noResCount);
+
+            const tabBadge = byId('sc-gaps-tab-badge');
+            if (tabBadge) {
+                if (uniqueSeries > 0) {
+                    tabBadge.textContent = String(uniqueSeries);
+                    tabBadge.classList.remove('hidden');
+                } else {
+                    tabBadge.classList.add('hidden');
+                }
+            }
+
+            const afSwitch = byId('sc-gaps-autofill-enabled');
+            if (afSwitch) afSwitch.checked = Boolean(autoCfg.enabled);
+            const autoScanEl = byId('sc-gaps-cfg-auto-scan');
+            if (autoScanEl) autoScanEl.checked = Boolean(gapCfg.auto_scan_enabled);
+            const scanHrsEl = byId('sc-gaps-cfg-scan-hours');
+            if (scanHrsEl && gapCfg.cache_interval_hours != null) scanHrsEl.value = String(gapCfg.cache_interval_hours);
+            const intervalEl = byId('sc-gaps-cfg-interval');
+            if (intervalEl && autoCfg.interval_minutes != null) intervalEl.value = String(autoCfg.interval_minutes);
+            const maxSeriesEl = byId('sc-gaps-cfg-max-series');
+            if (maxSeriesEl && autoCfg.max_series_per_run != null) maxSeriesEl.value = String(autoCfg.max_series_per_run);
+            const targetCidEl = byId('sc-gaps-cfg-target-cid');
+            if (targetCidEl) targetCidEl.value = String(gapCfg.cloud115_target_cid || '');
+
+            renderGapsTable();
+            if (opts && opts.toast) notify('success', '缺集列表已刷新', '共 ' + uniqueSeries + ' 部剧集存在缺集');
+        } catch (err) {
+            if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">' + escapeHTML(err.message || '加载缺集失败') + '</td></tr>';
+            notify('error', '加载库内缺集失败', err.message);
+        }
+    }
+
+    async function loadGapsIgnored() {
+        try {
+            const res = await rawFetch('/api/gaps/ignores');
+            state.gapsIgnoredItems = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
+            renderGapsTable();
+        } catch (err) {
+            notify('error', '加载忽略列表失败', err.message);
+        }
+    }
+
+    function renderGapsTable() {
+        const tbody = byId('sc-gaps-tbody');
+        if (!tbody) return;
+        const kw = String((byId('sc-gaps-filter-q') && byId('sc-gaps-filter-q').value) || '').trim().toLowerCase();
+        const statusFilter = String((byId('sc-gaps-filter-status') && byId('sc-gaps-filter-status').value) || 'all');
+
+        if (statusFilter === 'ignored') {
+            let ignored = state.gapsIgnoredItems.slice();
+            if (kw) {
+                ignored = ignored.filter(it => String(it.series_name || '').toLowerCase().includes(kw) || String(it.series_id || '').toLowerCase().includes(kw));
+            }
+            const total = ignored.length;
+            const totalPages = Math.max(1, Math.ceil(total / state.gapsPageSize));
+            if (state.gapsPage > totalPages) state.gapsPage = totalPages;
+            const start = (state.gapsPage - 1) * state.gapsPageSize;
+            const slice = ignored.slice(start, start + state.gapsPageSize);
+            if (byId('sc-gaps-count-pill')) byId('sc-gaps-count-pill').textContent = '已忽略 ' + total + ' 条';
+            if (byId('sc-gaps-page-info')) byId('sc-gaps-page-info').textContent = '第 ' + state.gapsPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条';
+            if (!slice.length) {
+                tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">暂无已忽略的缺集记录</td></tr>';
+                return;
+            }
+            tbody.innerHTML = slice.map(it => (
+                '<tr>'
+                + '<td><div class="font-bold text-xs">' + escapeHTML(it.series_name || '未命名剧集') + '</div>'
+                + '<div class="text-xs sc-muted font-mono">' + escapeHTML(it.series_id || '') + '</div></td>'
+                + '<td><span class="sc-ep-preview">' + escapeHTML(it.target || '整剧忽略') + '</span></td>'
+                + '<td><span class="sc-chip sc-chip-neutral">已忽略</span></td>'
+                + '<td class="text-right"><div class="sc-gaps-row-actions">'
+                + '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-gap-action="unignore" data-sc-gap-ignore-id="' + escapeHTML(it.id || it.series_id || '') + '" data-sc-gap-ignore-target="' + escapeHTML(it.target || 'series') + '" data-sc-gap-title="' + escapeHTML(it.series_name || '') + '">恢复</button>'
+                + '</div></td>'
+                + '</tr>'
+            )).join('');
+            return;
+        }
+
+        let filtered = state.gapsAllItems.slice();
+        if (statusFilter && statusFilter !== 'all') {
+            filtered = filtered.filter(it => it.status === statusFilter);
+        }
+        if (kw) {
+            filtered = filtered.filter(it => (
+                String(it.series_name || '').toLowerCase().includes(kw)
+                || String(it.library_name || '').toLowerCase().includes(kw)
+                || String(it.tmdb_id || '').includes(kw)
+                || String(it.series_id || '').toLowerCase().includes(kw)
+            ));
+        }
+
+        const total = filtered.length;
+        const totalPages = Math.max(1, Math.ceil(total / state.gapsPageSize));
+        if (state.gapsPage > totalPages) state.gapsPage = totalPages;
+        const start = (state.gapsPage - 1) * state.gapsPageSize;
+        const slice = filtered.slice(start, start + state.gapsPageSize);
+
+        if (byId('sc-gaps-count-pill')) byId('sc-gaps-count-pill').textContent = '共 ' + total + ' 条';
+        if (byId('sc-gaps-page-info')) byId('sc-gaps-page-info').textContent = '第 ' + state.gapsPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条（每页 ' + state.gapsPageSize + ' 条）';
+        if (byId('sc-gaps-page-prev')) byId('sc-gaps-page-prev').disabled = state.gapsPage <= 1;
+        if (byId('sc-gaps-page-next')) byId('sc-gaps-page-next').disabled = state.gapsPage >= totalPages;
+
+        if (!slice.length) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">当前筛选条件下暂无缺集剧集</td></tr>';
+            return;
+        }
+
+        tbody.innerHTML = slice.map(it => {
+            const st = gapStatusMeta(it.status);
+            const seasonTag = 'S' + String(it.season || 1).padStart(2, '0');
+            const epText = formatEpisodeRanges(it.episodes);
+            const epCount = Array.isArray(it.episodes) ? it.episodes.length : 0;
+            const provName = it.provider ? (RESOURCE_SOURCE_LABELS[it.provider] || it.provider) : '';
+            const cooldownText = it.cooldown_until > 0 ? ('冷却至 ' + formatCooldownUntil(it.cooldown_until)) : '';
+            const metaLine = [it.library_name, it.tmdb_id > 0 ? ('TMDB ' + it.tmdb_id) : ''].filter(Boolean).join(' · ');
+            return '<tr>'
+                + '<td><div class="font-bold text-xs">' + escapeHTML(it.series_name) + ' <span class="sc-chip sc-chip-primary ml-1.5">' + escapeHTML(seasonTag) + '</span></div>'
+                + (metaLine ? '<div class="text-xs sc-muted mt-1">' + escapeHTML(metaLine) + '</div>' : '') + '</td>'
+                + '<td><div class="sc-ep-preview">' + escapeHTML(epText) + '</div>'
+                + '<div class="text-xs sc-muted mt-1">共缺 ' + escapeHTML(epCount) + ' 集</div></td>'
+                + '<td><div class="flex flex-wrap items-center gap-2"><span class="sc-chip ' + st.cls + '">' + escapeHTML(st.label) + '</span>'
+                + (provName ? '<span class="sc-chip sc-chip-neutral">' + escapeHTML(provName) + '</span>' : '')
+                + '</div>'
+                + (cooldownText || it.last_message ? '<div class="text-xs sc-muted mt-1">' + escapeHTML([cooldownText, it.last_message].filter(Boolean).join(' · ')) + '</div>' : '')
+                + '</td>'
+                + '<td class="text-right"><div class="sc-gaps-row-actions">'
+                + '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-gap-action="fill" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(it.season) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">补集</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-gap-action="promote" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-season="' + escapeHTML(it.season) + '" data-sc-gap-tmdb="' + escapeHTML(it.tmdb_id || 0) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">升格订阅</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-gap-action="ignore" data-sc-gap-series="' + escapeHTML(it.series_id) + '" data-sc-gap-title="' + escapeHTML(it.series_name) + '">忽略</button>'
+                + '</div></td>'
+                + '</tr>';
+        }).join('');
+    }
+
+    async function triggerGapScan() {
+        try {
+            const res = await rawFetch('/api/gaps/scan/start', { method: 'POST', body: {} });
+            notify('success', '缺集扫描已触发', res.message || '正在更新库内缺集清单');
+            await loadGapsTab({ force: true });
+        } catch (err) {
+            notify('error', '触发缺集扫描失败', err.message);
+        }
+    }
+
+    async function triggerGapAutoFillRun() {
+        try {
+            await rawFetch('/api/gaps/auto-fill/run', { method: 'POST', body: { dry_run: false } });
+            notify('success', '已启动一轮缺集补齐', '统一 13 源流水线将在后台巡检并防重转存');
+        } catch (err) {
+            notify('error', '触发补集失败', err.message);
+        }
+    }
+
+    async function fillSingleGapSeries(seriesID, season) {
+        if (!seriesID) return;
+        try {
+            await rawFetch('/api/gaps/auto-fill/run', {
+                method: 'POST',
+                body: { dry_run: false, series_id: seriesID, season: Number(season) || 0 },
+            });
+            notify('success', '已发起单剧补集', '正在通过统一资源源流水线检索缺失集数');
+        } catch (err) {
+            notify('error', '单剧补集启动失败', err.message);
+        }
+    }
+
+    async function promoteGapSeries(seriesID, season, tmdbID, title) {
+        if (!seriesID) return;
+        try {
+            const res = await apiFetch('/gaps/' + encodeURIComponent(seriesID) + '/promote', {
+                method: 'POST',
+                body: {
+                    season: Number(season) || 1,
+                    tmdb_id: Number(tmdbID) || 0,
+                    title: String(title || ''),
+                },
+            });
+            notify('success', '已升格为高优订阅', res.message || ('「' + (title || seriesID) + '」已加入主海报墙'));
+            loadContents();
+        } catch (err) {
+            notify('error', '升格订阅失败', err.message);
+        }
+    }
+
+    async function ignoreGapSeries(seriesID, seriesName) {
+        if (!seriesID) return;
+        const ok = await confirmAction({
+            type: 'warning',
+            title: '忽略缺集剧集',
+            message: '确认忽略「' + (seriesName || seriesID) + '」的缺集记录吗？（后续可在已忽略筛选中恢复）',
+            confirmText: '确认忽略',
+        });
+        if (!ok) return;
+        try {
+            await rawFetch('/api/gaps/ignore/series', {
+                method: 'POST',
+                body: { series_id: seriesID, series_name: seriesName || '' },
+            });
+            notify('success', '已忽略该剧集', seriesName || seriesID);
+            state.gapsIgnoredItems = [];
+            await loadGapsTab({ force: true });
+        } catch (err) {
+            notify('error', '忽略剧集失败', err.message);
+        }
+    }
+
+    async function unignoreGapItem(id, target, title) {
+        const ok = await confirmAction({
+            type: 'warning',
+            title: '恢复缺集监控',
+            message: '确认恢复「' + (title || id) + '」的缺集监控吗？',
+            confirmText: '确认恢复',
+        });
+        if (!ok) return;
+        try {
+            await rawFetch('/api/gaps/unignore', {
+                method: 'POST',
+                body: { id: id, target: target || 'series' },
+            });
+            notify('success', '已恢复缺集监控', title || '');
+            await Promise.all([loadGapsIgnored(), loadGapsTab({ force: true })]);
+        } catch (err) {
+            notify('error', '恢复失败', err.message);
+        }
+    }
+
+    async function toggleGapAutoFillEnabled(enabled) {
+        const nextCfg = Object.assign({}, state.gapsAutoConfig || {}, { enabled: Boolean(enabled) });
+        try {
+            const res = await rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextCfg });
+            state.gapsAutoConfig = (res && res.data) || nextCfg;
+            notify('success', enabled ? '自动补集已开启' : '自动补集已暂停', '');
+        } catch (err) {
+            const sw = byId('sc-gaps-autofill-enabled');
+            if (sw) sw.checked = !enabled;
+            notify('error', '切换自动补集失败', err.message);
+        }
+    }
+
+    async function saveGapPolicy() {
+        const autoScan = Boolean(byId('sc-gaps-cfg-auto-scan') && byId('sc-gaps-cfg-auto-scan').checked);
+        const scanHours = Math.max(1, Number((byId('sc-gaps-cfg-scan-hours') && byId('sc-gaps-cfg-scan-hours').value) || 12));
+        const intervalMin = Math.max(5, Number((byId('sc-gaps-cfg-interval') && byId('sc-gaps-cfg-interval').value) || 30));
+        const maxSeries = Math.max(1, Number((byId('sc-gaps-cfg-max-series') && byId('sc-gaps-cfg-max-series').value) || 10));
+        const targetCID = String((byId('sc-gaps-cfg-target-cid') && byId('sc-gaps-cfg-target-cid').value) || '').trim();
+        const enabled = Boolean(byId('sc-gaps-autofill-enabled') && byId('sc-gaps-autofill-enabled').checked);
+
+        try {
+            const nextAutoCfg = Object.assign({}, state.gapsAutoConfig || {}, {
+                enabled: enabled,
+                interval_minutes: intervalMin,
+                max_series_per_run: maxSeries,
+            });
+            const [afRes] = await Promise.all([
+                rawFetch('/api/gaps/auto-fill/config', { method: 'POST', body: nextAutoCfg }),
+                rawFetch('/api/gaps/config', {
+                    method: 'POST',
+                    body: {
+                        auto_scan_enabled: autoScan,
+                        cache_interval_hours: scanHours,
+                        cloud115_target_cid: targetCID,
+                    },
+                }),
+            ]);
+            state.gapsAutoConfig = (afRes && afRes.data) || nextAutoCfg;
+            notify('success', '补集策略已保存', '检索源与优先级继续由【资源源总控】统一驱动');
+        } catch (err) {
+            notify('error', '保存补集策略失败', err.message);
+        }
+    }
+
+    function setContentsMode(mode) {
+        const next = mode === 'requests' ? 'requests' : 'subs';
+        state.contentsMode = next;
+        const subsBody = byId('sc-subs-view-body');
+        const reqBody = byId('sc-requests-view-body');
+        if (subsBody) subsBody.classList.toggle('hidden', next !== 'subs');
+        if (reqBody) reqBody.classList.toggle('hidden', next !== 'requests');
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            global.document.querySelectorAll('[data-sc-contents-mode]').forEach(btn => {
+                const active = btn.getAttribute('data-sc-contents-mode') === next;
+                btn.classList.toggle('is-active', active);
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+        }
+        if (next === 'requests' && !state.requestsLoaded) {
+            loadRequestsTab();
+        }
+    }
+
+    function requestTicketStatusMeta(status) {
+        switch (Number(status)) {
+            case 0: return { label: '待审批', cls: 'sc-chip-amber' };
+            case 1: return { label: '已批准 / 检索中', cls: 'sc-chip-primary' };
+            case 2: return { label: '已完成', cls: 'sc-chip-success' };
+            case 3: return { label: '已拒绝', cls: 'sc-chip-danger' };
+            case 4: return { label: '已转人工', cls: 'sc-chip-info' };
+            case 7: return { label: '等待入库', cls: 'sc-chip-success' };
+            case 8: return { label: '追更中', cls: 'sc-chip-primary' };
+            default: return { label: '未知状态', cls: 'sc-chip-neutral' };
+        }
+    }
+
+    async function loadRequestsTab(opts) {
+        const tbody = byId('sc-requests-tbody');
+        if (tbody && !state.requestsLoaded) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">正在加载求片工单...</td></tr>';
+        }
+        const statusFilter = String((byId('sc-req-filter-status') && byId('sc-req-filter-status').value) || 'all');
+        const q = String((byId('sc-req-filter-q') && byId('sc-req-filter-q').value) || '').trim();
+        const params = new URLSearchParams();
+        params.set('page', String(state.requestsPage));
+        params.set('page_size', String(state.requestsPageSize));
+        if (statusFilter && statusFilter !== 'all') params.set('status_filter', statusFilter);
+        if (q) params.set('search', q);
+
+        try {
+            const res = await rawFetch('/api/manage/requests?' + params.toString());
+            state.requestsLoaded = true;
+            state.requestsItems = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
+            state.requestsTotal = Number(res.total) || state.requestsItems.length;
+            state.requestsCounts = res.counts || {};
+            const attentionCount = (Number(state.requestsCounts['0']) || 0) + (Number(state.requestsCounts['4']) || 0);
+            const badge = byId('sc-requests-tab-badge');
+            if (badge) {
+                if (attentionCount > 0) {
+                    badge.textContent = String(attentionCount);
+                    badge.classList.remove('hidden');
+                } else {
+                    badge.classList.add('hidden');
+                }
+            }
+            renderRequestsTable();
+            if (opts && opts.toast) notify('success', '求片工单已刷新', '共 ' + state.requestsTotal + ' 条');
+        } catch (err) {
+            if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">' + escapeHTML(err.message || '加载求片工单失败') + '</td></tr>';
+            notify('error', '加载求片工单失败', err.message);
+        }
+    }
+
+    function renderRequestsTable() {
+        const tbody = byId('sc-requests-tbody');
+        if (!tbody) return;
+        const total = state.requestsTotal;
+        const totalPages = Math.max(1, Math.ceil(total / state.requestsPageSize));
+        if (byId('sc-req-count-pill')) byId('sc-req-count-pill').textContent = '共 ' + total + ' 条';
+        if (byId('sc-req-page-info')) byId('sc-req-page-info').textContent = '第 ' + state.requestsPage + ' / ' + totalPages + ' 页 · 共 ' + total + ' 条';
+        if (byId('sc-req-page-prev')) byId('sc-req-page-prev').disabled = state.requestsPage <= 1;
+        if (byId('sc-req-page-next')) byId('sc-req-page-next').disabled = state.requestsPage * state.requestsPageSize >= total;
+
+        if (!state.requestsItems.length) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 sc-muted">当前筛选条件下暂无求片工单</td></tr>';
+            return;
+        }
+        tbody.innerHTML = state.requestsItems.map(item => {
+            const st = requestTicketStatusMeta(item.status);
+            const isTV = String(item.media_type || '').toLowerCase() === 'tv';
+            const typeTag = isTV ? ('剧集' + (Number(item.season) > 0 ? (' S' + String(item.season).padStart(2, '0')) : '')) : '电影';
+            const requester = item.requested_by_name || item.requester_name || item.username || '用户';
+            const created = String(item.created_at || '').slice(0, 16).replace('T', ' ');
+            const epInfo = item.episodes ? ('集数：' + item.episodes) : '';
+            const metaLine = [typeTag, item.year ? String(item.year) : '', item.tmdb_id ? ('TMDB ' + item.tmdb_id) : '', epInfo].filter(Boolean).join(' · ');
+            const reqID = Number(item.id) || 0;
+            const tmdbID = Number(item.tmdb_id) || 0;
+            const season = Number(item.season) || 0;
+            const titleText = String(item.title || ('TMDB-' + tmdbID));
+            return '<tr>'
+                + '<td><div class="font-bold text-xs">' + escapeHTML(titleText) + '</div>'
+                + '<div class="text-xs sc-muted mt-1">' + escapeHTML(metaLine) + '</div></td>'
+                + '<td><div class="text-xs font-bold">' + escapeHTML(requester) + '</div>'
+                + '<div class="text-xs sc-muted font-mono mt-1">' + escapeHTML(created) + '</div></td>'
+                + '<td><span class="sc-chip ' + st.cls + '">' + escapeHTML(st.label) + '</span>'
+                + (item.reject_reason ? '<div class="text-xs sc-muted mt-1">' + escapeHTML(item.reject_reason) + '</div>' : '')
+                + '</td>'
+                + '<td class="text-right"><div class="sc-req-row-actions">'
+                + '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-req-action="1" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">批准</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-req-action="4" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">转人工</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-req-action="2" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">人工完结</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-req-action="0" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">重置待审</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-sc-req-action="3" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-title="' + escapeHTML(titleText) + '">拒绝</button>'
+                + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-sc-req-action="delete" data-sc-req-id="' + escapeHTML(reqID) + '" data-sc-req-tmdb="' + escapeHTML(tmdbID) + '" data-sc-req-season="' + escapeHTML(season) + '" data-sc-req-title="' + escapeHTML(titleText) + '">删除</button>'
+                + '</div></td>'
+                + '</tr>';
+        }).join('');
+    }
+
+    async function updateRequestTicketStatus(id, targetStatus, title) {
+        if (!id) return;
+        const metaMap = {
+            1: { title: '批准求片工单', msg: '批准「' + (title || id) + '」将桥接至订阅中心并立即唤醒 115 检索，确认执行？', confirmText: '确认批准', type: 'warning' },
+            3: { title: '拒绝求片工单', msg: '确认拒绝「' + (title || id) + '」吗？', confirmText: '确认拒绝', type: 'danger' },
+            4: { title: '转为人工处理', msg: '将「' + (title || id) + '」转为人工处理（status=4）将解除订阅中心自动托管，确认执行？', confirmText: '确认转人工', type: 'warning' },
+            2: { title: '标记人工完结', msg: '将「' + (title || id) + '」标记为已完成（status=2）将解除自动托管，确认执行？', confirmText: '确认完结', type: 'warning' },
+            0: { title: '重置为待审批', msg: '将「' + (title || id) + '」重置为待审批（status=0）将解除自动托管，确认执行？', confirmText: '确认重置', type: 'warning' },
+        };
+        const cfg = metaMap[targetStatus] || { title: '更新工单状态', msg: '确认更新工单状态？', confirmText: '确定', type: 'warning' };
+        const ok = await confirmAction({
+            type: cfg.type,
+            title: cfg.title,
+            message: cfg.msg,
+            confirmText: cfg.confirmText,
+        });
+        if (!ok) return;
+        try {
+            await rawFetch('/api/manage/requests/' + encodeURIComponent(id) + '/status', {
+                method: 'POST',
+                body: { status: Number(targetStatus) },
+            });
+            notify('success', cfg.title + '成功', title || '');
+            await loadRequestsTab();
+            if (Number(targetStatus) === 1 || Number(targetStatus) === 4 || Number(targetStatus) === 2 || Number(targetStatus) === 0) {
+                loadContents();
+            }
+        } catch (err) {
+            notify('error', cfg.title + '失败', err.message);
+        }
+    }
+
+    async function deleteRequestTicket(id, tmdbID, season, title) {
+        const ok = await confirmAction({
+            type: 'danger',
+            title: '删除求片工单',
+            message: '确认永久删除求片工单「' + (title || id) + '」吗？',
+            confirmText: '确认删除',
+        });
+        if (!ok) return;
+        try {
+            await rawFetch('/api/manage/requests/batch', {
+                method: 'POST',
+                body: { action: 'delete', items: [{ id: Number(id) || 0, tmdb_id: Number(tmdbID) || 0, season: Number(season) || 0 }] },
+            });
+            notify('success', '求片工单已删除', title || '');
+            await loadRequestsTab();
+        } catch (err) {
+            notify('error', '删除工单失败', err.message);
+        }
+    }
+
     async function init() {
         bindEvents();
         setViewMode(state.viewMode, false);
+        let initialTab = '';
+        let initialSearch = '';
+        let initialFilter = '';
+        try {
+            if (global.location && typeof global.location.search === 'string' && global.location.search) {
+                const params = new URLSearchParams(global.location.search);
+                initialTab = String(params.get('tab') || '').trim().toLowerCase();
+                initialSearch = String(params.get('search') || '').trim();
+                initialFilter = String(params.get('filter') || '').trim();
+            }
+        } catch (_) {}
         await Promise.all([loadTemplates(), loadAutoRunner()]);
+        if (initialTab === 'gaps') {
+            if (initialSearch && byId('sc-gaps-filter-q')) byId('sc-gaps-filter-q').value = initialSearch;
+            switchTab('gaps');
+            return;
+        }
+        if (initialTab === 'requests') {
+            if (initialSearch && byId('sc-req-filter-q')) byId('sc-req-filter-q').value = initialSearch;
+            if (initialFilter && byId('sc-req-filter-status')) byId('sc-req-filter-status').value = initialFilter;
+            switchTab('requests');
+            return;
+        }
+        if (['templates', 'popular', 'pt', 'providers', 'mp-import'].includes(initialTab)) {
+            switchTab(initialTab);
+        }
         await loadContents();
     }
 
@@ -4282,6 +5004,23 @@
         loadRHSnapshots,
         viewRHSnapshotDetail,
         formatBytesHuman,
+        formatEpisodeRanges,
+        loadGapsTab,
+        loadGapsIgnored,
+        renderGapsTable,
+        triggerGapScan,
+        triggerGapAutoFillRun,
+        fillSingleGapSeries,
+        promoteGapSeries,
+        ignoreGapSeries,
+        unignoreGapItem,
+        toggleGapAutoFillEnabled,
+        saveGapPolicy,
+        setContentsMode,
+        loadRequestsTab,
+        renderRequestsTable,
+        updateRequestTicketStatus,
+        deleteRequestTicket,
         init,
     };
 

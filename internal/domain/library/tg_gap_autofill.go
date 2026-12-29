@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ func tgGapKey(release resources.TGRelease) string {
 // ProcessTGMonitorGap applies the same inventory check and durable episode
 // reservation as gap autofill, under the shared run lock.
 func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGRelease, dry bool) (resources.TGGapStatus, error) {
-	if s.autoFill.transferTG == nil || tgGapKey(release) == "" {
+	if (s.autoFill.transferTG == nil && s.autoFill.pipeline == nil) || tgGapKey(release) == "" {
 		return "", nil
 	}
 	if !dry {
@@ -40,7 +41,7 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 			return "", err
 		}
 		defer finish()
-		runCtx, cancel := context.WithCancel(ctx)
+		runCtx, cancel := context.WithCancel(context.WithValue(ctx, gapRunSlotKey{}, root.Value(gapRunSlotKey{})))
 		defer cancel()
 		stop := context.AfterFunc(root, cancel)
 		defer stop()
@@ -69,6 +70,17 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 		return "", nil
 	}
 	if dry {
+		return resources.TGGapMatched, nil
+	}
+	tmdbID := gapRowsTMDBID([]GapRecord{match})
+	if tmdbID == 0 && s.nativeGaps(ctx) {
+		tmdbID = s.fbzSeriesTMDBID(ctx, match.SeriesID)
+	}
+	owned, err := s.activeGapSubscriptions(ctx)
+	if err != nil {
+		return resources.TGGapDeferred, err
+	}
+	if isGapSeasonOwned(owned, tmdbID, match.SeasonNumber) {
 		return resources.TGGapMatched, nil
 	}
 	cfg, err := s.loadGapAutoFillConfig(ctx)
@@ -117,8 +129,26 @@ func (s *Service) ProcessTGMonitorGap(ctx context.Context, release resources.TGR
 		states[key] = state
 	}
 	run := gapAutoFillRun{fromTGMonitor: true}
-	q := resources.Query{Title: match.SeriesName, SeriesID: match.SeriesID, Season: match.SeasonNumber}
-	_, issue, err := s.submitGapAutoFill(ctx, cfg, &run, q, resources.TG, map[string]any{"tg_release": release}, []int{match.EpisodeNumber},
+	q := resources.Query{Title: match.SeriesName, SeriesID: match.SeriesID, Season: match.SeasonNumber, TMDBID: tmdbID, MediaType: "tv"}
+	provider, candidate := resources.TG, map[string]any{"tg_release": release}
+	if pipeline := s.autoFill.pipeline; pipeline != nil {
+		providers, err := pipeline.Sources(ctx)
+		if err != nil {
+			return resources.TGGapDeferred, err
+		}
+		if !slices.Contains(providers, resources.TGMonitor) {
+			return resources.TGGapMatched, nil
+		}
+		if s.emby != nil {
+			if item, err := s.emby.GetItemDetail(ctx, match.SeriesID); err == nil && item != nil {
+				q.Year = item.ProductionYear
+			}
+		}
+		provider = resources.TGMonitor
+		candidate = map[string]any{"provider": provider, "slug": tgGapKey(release), "title": release.Title,
+			"share_url": release.ShareURL}
+	}
+	_, issue, err := s.submitGapAutoFill(ctx, cfg, &run, q, provider, candidate, []int{match.EpisodeNumber},
 		map[int]GapRecord{match.EpisodeNumber: match}, states, map[string]bool{}, nil)
 	if err != nil {
 		return "", err
