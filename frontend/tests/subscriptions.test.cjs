@@ -909,6 +909,12 @@ test('Phase 1B 资源站 tab: provider cards, masked modal + explicit clear, sea
       addEventListener() {},
     },
     async fetch(url, opts) {
+      if (url.endsWith('/sources')) {
+        return { ok: true, json: async () => ({ status: 'success', items: [
+          { key: 'aiying', name: '爱影', enabled: true, priority: 10, legacy: true },
+          { key: 'framehdr', name: '帧影 (FrameHDR)', enabled: true, priority: 40, max_credit: 20 },
+        ] }) };
+      }
       if (url.endsWith('/providers') && (!opts || !opts.method || opts.method === 'GET')) {
         return {
           ok: true,
@@ -1218,7 +1224,7 @@ test('MP-Style UX overhaul: full-bleed poster cards, card-click modal with quick
   assert.doesNotMatch(gridHTML, /sc-poster-actions/);
   assert.match(gridHTML, /data-sc-card-id="101"/);
   assert.match(gridHTML, /class="sc-poster-ep-text">S01 · 6\/30 集<\/span>/);
-  assert.match(gridHTML, /class="sc-poster-progress"><span class="sc-poster-progress-bar" style="width:20%"><\/span><\/div>/);
+  assert.match(gridHTML, /class="sc-poster-progress" role="progressbar"[^>]*aria-valuemax="30" aria-valuenow="6"><span class="sc-poster-progress-bar" style="width:20%"><\/span><\/div>/);
   assert.match(gridHTML, /class="sc-poster-ep-text">电影 · 2024<\/span>/);
   assert.match(gridHTML, /class="sc-poster-status is-paused">已暂停<\/span>/);
   assert.doesNotMatch(gridHTML, /sc-poster-status is-active/, 'active cards must omit top-right status pill');
@@ -1235,7 +1241,7 @@ test('MP-Style UX overhaul: full-bleed poster cards, card-click modal with quick
   assert.equal(elements['sc-tmdb-search-box'].classList.contains('hidden'), true);
   assert.equal(elements['sc-content-edit-summary'].classList.contains('hidden'), false);
   assert.equal(elements['sc-content-modal-edit-actions'].classList.contains('hidden'), false);
-  assert.match(elements['sc-content-edit-summary'].innerHTML, /已更 6\/30 集/);
+  assert.match(elements['sc-content-edit-summary'].innerHTML, /已入库 6\/30 集/);
   assert.equal(elements['sc-f-start-episode'].value, '1');
   assert.equal(elements['sc-f-total-episodes'].value, '30');
 

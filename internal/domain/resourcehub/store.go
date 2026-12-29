@@ -163,7 +163,7 @@ func (st *store) EnsureSchema(ctx context.Context) error {
 			return fmt.Errorf("resourcehub seed provider %s: %w", seed.Key, err)
 		}
 	}
-	return nil
+	return st.ensureSourceSettings(ctx)
 }
 
 func (st *store) readDB() *sql.DB {

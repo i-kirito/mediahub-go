@@ -17,6 +17,7 @@ import (
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/domain/notify"
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/platform/db"
 	"mediahub-go/migrations"
@@ -136,6 +137,48 @@ func runFBZFixture(t *testing.T, s *Service, dry bool) fbzSyncRun {
 func fbzMovie(id, status string, tmdb int64) emby.FBZRequest {
 	return emby.FBZRequest{ID: id, MediaType: "movie", TMDBID: tmdb, Status: status, Title: "Fixture",
 		Year: 2026, RequesterUsername: "<tester>", PosterURL: "https://image.tmdb.org/t/p/w200/fixture.png"}
+}
+
+func TestFBZApprovalBridgesOnceAndSuppressesLegacyTransfer(t *testing.T) {
+	ctx := context.Background()
+	svc, fixture, _ := newFBZSyncFixture(t)
+	subscriptions := subscription.NewService(subscription.WithDB(svc.store.reader, svc.store.writer))
+	if err := subscriptions.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	svc.AttachSubscriptionRequests(subscriptions)
+	fixture.requests = []emby.FBZRequest{fbzMovie("synthetic-native", "approved", 8642)}
+	svc.AttachResourceRouter(&resources.MultiSourceRouter{
+		Aiying: func(context.Context, resources.Query) ([]map[string]any, error) {
+			t.Fatal("legacy FBZ search ran for a bridged approval")
+			return nil, nil
+		},
+		HDHive: func(context.Context, resources.Query) ([]map[string]any, error) {
+			t.Fatal("legacy FBZ search ran for a bridged approval")
+			return nil, nil
+		},
+	}, nil)
+	for range 2 {
+		runFBZFixture(t, svc, false)
+	}
+	rows, err := subscriptions.ListContents(ctx, subscription.ContentFilter{SourceTag: "request"})
+	if err != nil || rows.Total != 1 || rows.Items[0].ExternalRef != "fbz:synthetic-native" {
+		t.Fatalf("unexpected subscription bridge result: %+v, %v", rows, err)
+	}
+	sub := rows.Items[0]
+	if err := svc.MarkSubscriptionRequestTransferred(ctx, sub, subscription.TransferOutcome{Provider: "sidhub", TargetCID: "43"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := fbzState(t, svc, "synthetic-native"); st.FBZStatus != "processing" || st.LocalStatus != "waiting_library" {
+		t.Fatalf("FBZ processing was not mirrored: %+v", st)
+	}
+	if err := svc.FulfillSubscriptionRequest(ctx, sub.ExternalRef); err != nil {
+		t.Fatal(err)
+	}
+	req, err := svc.store.getRequestByTarget(ctx, 8642, 0, "")
+	if err != nil || req.Status != RequestStatusCompleted || fixture.requests[0].Status != "fulfilled" {
+		t.Fatalf("FBZ completion was not mirrored to the hall ticket: %+v, %v, %+v", req, err, fixture.requests)
+	}
 }
 
 func waitForFBZArrivals(t *testing.T, s *Service) {

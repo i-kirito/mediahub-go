@@ -536,6 +536,9 @@ func (s *Service) transitionRequestToFollowingIfOngoing(ctx context.Context, req
 // maybeKeepTVRequestFollowing keeps an FBZ-native TV ticket in RequestStatusFollowing (8)
 // after FBZ marks a single episode-batch request fulfilled while the season is still airing.
 func (s *Service) maybeKeepTVRequestFollowing(ctx context.Context, tmdbID int64, season int, title, source string) {
+	if s.subscriptionOwnsRequest(ctx, tmdbID, "tv", season) {
+		return
+	}
 	if s == nil || !s.store.hasSQL() || tmdbID <= 0 {
 		return
 	}
@@ -617,6 +620,9 @@ func (s *Service) checkFollowingRequestNow(ctx context.Context, tmdbID int64, se
 }
 
 func (s *Service) processFollowingRequest(ctx context.Context, req MediaRequest, force bool) bool {
+	if s.subscriptionOwnsRequest(ctx, req.TMDBID, req.MediaType, req.Season) {
+		return false
+	}
 	now := s.nowFn()
 	nowStr := formatSQLiteTime(now)
 	prev, hasPrev := s.getFollowState(ctx, req.TMDBID, req.Season)

@@ -77,7 +77,11 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 			exclude_regex TEXT NOT NULL DEFAULT '',
 			rule_config_json TEXT NOT NULL DEFAULT '{}',
 			save_dir_override TEXT NOT NULL DEFAULT '',
-			source_tag TEXT NOT NULL DEFAULT 'manual' CHECK(source_tag IN ('manual', 'popular', 'mp_import')),
+			source_tag TEXT NOT NULL DEFAULT 'manual' CHECK(source_tag IN ('manual', 'popular', 'mp_import', 'request', 'gap_autofill')),
+			external_ref TEXT NOT NULL DEFAULT '',
+			next_check_at TEXT NOT NULL DEFAULT '',
+			last_provider TEXT NOT NULL DEFAULT '',
+			requester_name TEXT NOT NULL DEFAULT '',
 			enabled INTEGER NOT NULL DEFAULT 1,
 			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'completed')),
 			last_checked_at TEXT NOT NULL DEFAULT '',
@@ -151,6 +155,10 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 		if _, err := st.writer.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("subscription schema exec: %w", err)
 		}
+	}
+
+	if err := st.ensureAutomationSchema(ctx); err != nil {
+		return err
 	}
 
 	if err := st.seedPresetTemplatesIfEmpty(ctx); err != nil {
@@ -508,7 +516,7 @@ func findDuplicateContentWithQueryer(ctx context.Context, q sqlQueryer, mediaTyp
 			SELECT c.id, c.title, c.original_title, c.media_type, c.tmdb_id, c.imdb_id, c.year,
 				c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 				c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
-				c.save_dir_override, c.source_tag, c.enabled, c.status,
+				c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
 				c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 			FROM content_subscriptions c
 			LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
@@ -533,7 +541,7 @@ func findDuplicateContentWithQueryer(ctx context.Context, q sqlQueryer, mediaTyp
 		SELECT c.id, c.title, c.original_title, c.media_type, c.tmdb_id, c.imdb_id, c.year,
 			c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 			c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
-			c.save_dir_override, c.source_tag, c.enabled, c.status,
+			c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
 			c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 		FROM content_subscriptions c
 		LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
@@ -583,7 +591,7 @@ func (st *Store) ListContents(ctx context.Context, f ContentFilter) (*ContentLis
 			where = append(where, "c.enabled = 0")
 		}
 	}
-	if src := strings.ToLower(strings.TrimSpace(f.SourceTag)); src == "manual" || src == "popular" || src == "mp_import" {
+	if src := strings.ToLower(strings.TrimSpace(f.SourceTag)); validContentSource(src) {
 		where = append(where, "c.source_tag = ?")
 		args = append(args, src)
 	}
@@ -614,7 +622,7 @@ func (st *Store) ListContents(ctx context.Context, f ContentFilter) (*ContentLis
 		SELECT c.id, c.title, c.original_title, c.media_type, c.tmdb_id, c.imdb_id, c.year,
 			c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 			c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
-			c.save_dir_override, c.source_tag, c.enabled, c.status,
+			c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
 			c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 		FROM content_subscriptions c
 		LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
@@ -650,7 +658,7 @@ func (st *Store) ListAllContents(ctx context.Context) ([]ContentSubscription, er
 		SELECT c.id, c.title, c.original_title, c.media_type, c.tmdb_id, c.imdb_id, c.year,
 			c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 			c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
-			c.save_dir_override, c.source_tag, c.enabled, c.status,
+			c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
 			c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 		FROM content_subscriptions c
 		LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
@@ -691,7 +699,7 @@ func (st *Store) GetContent(ctx context.Context, id int64) (*ContentSubscription
 		SELECT c.id, c.title, c.original_title, c.media_type, c.tmdb_id, c.imdb_id, c.year,
 			c.poster_path, c.overview, c.season, c.start_episode, c.total_episodes, c.downloaded_episodes_json,
 			c.rule_template_id, COALESCE(t.name, ''), c.include_regex, c.exclude_regex, c.rule_config_json,
-			c.save_dir_override, c.source_tag, c.enabled, c.status,
+			c.save_dir_override, c.source_tag, c.enabled, c.status, c.external_ref, c.next_check_at, c.last_provider, c.requester_name,
 			c.last_checked_at, c.last_matched_at, c.last_error, c.match_count, c.fail_count, c.created_at, c.updated_at
 		FROM content_subscriptions c
 		LEFT JOIN subscription_rule_templates t ON t.id = c.rule_template_id
@@ -911,7 +919,7 @@ func scanContentSubscription(row rowScanner) (ContentSubscription, error) {
 		&sub.ID, &sub.Title, &sub.OriginalTitle, &sub.MediaType, &sub.TMDBID, &sub.IMDBID, &sub.Year,
 		&sub.PosterPath, &sub.Overview, &sub.Season, &sub.StartEpisode, &sub.TotalEpisodes, &dlJSON,
 		&tplID, &sub.RuleTemplateName, &sub.IncludeRegex, &sub.ExcludeRegex, &rcJSON,
-		&sub.SaveDirOverride, &sub.SourceTag, &enabledInt, &sub.Status,
+		&sub.SaveDirOverride, &sub.SourceTag, &enabledInt, &sub.Status, &sub.ExternalRef, &sub.NextCheckAt, &sub.LastProvider, &sub.RequesterName,
 		&sub.LastCheckedAt, &sub.LastMatchedAt, &sub.LastError, &sub.MatchCount, &sub.FailCount,
 		&sub.CreatedAt, &sub.UpdatedAt,
 	)

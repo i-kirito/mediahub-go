@@ -330,3 +330,31 @@ func (l *ResourceHubCloud115Lister) ListTargetFiles(ctx context.Context, targetC
 	}
 	return out, nil
 }
+
+func (l *ResourceHubCloud115Lister) ListOfflineTasks(ctx context.Context) ([]resourcehub.OfflineTaskEntry, error) {
+	if l == nil {
+		return nil, nil
+	}
+	client, ok := l.client.(interface {
+		ListOfflineTasks(context.Context, int) ([]cloud115.OfflineTask, error)
+	})
+	if !ok || !l.client.Configured() {
+		return nil, nil
+	}
+	var out []resourcehub.OfflineTaskEntry
+	for page := 1; page <= 3; page++ {
+		items, err := client.ListOfflineTasks(ctx, page)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			break
+		}
+		for _, row := range items {
+			out = append(out, resourcehub.OfflineTaskEntry{
+				InfoHash: row.InfoHash, Name: row.Name, URL: row.URL, Status: row.Status, Percent: row.PercentDone, FileID: row.FileID,
+			})
+		}
+	}
+	return out, nil
+}

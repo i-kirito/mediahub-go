@@ -12,6 +12,7 @@ import (
 
 	"mediahub-go/internal/domain/auth"
 	"mediahub-go/internal/domain/resources"
+	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/gateway/telegram"
 	"mediahub-go/internal/platform/config"
@@ -258,6 +259,8 @@ func WithNotifyReloader(fn func(ctx context.Context, settings map[string]any, bl
 // Service implements the MediaHub community portal, requests, announcements,
 // user inbox/feedback, MOMO code search/unlock/push, and points/checkin domain.
 type Service struct {
+	subscriptionRequests *subscription.Service
+
 	fbzSync           fbzSyncWorker
 	transferPatrol    transferMismatchPatrol
 	ongoingFollow     ongoingFollowRuntime
@@ -671,6 +674,11 @@ func (s *Service) UpdateRequestStatus(ctx context.Context, rawID string, input U
 	updated, err := s.store.UpdateRequestStatus(ctx, rawID, status, strings.TrimSpace(input.RejectReason), strings.TrimSpace(input.AssigneeID), strings.TrimSpace(input.AssigneeName))
 	if err != nil {
 		return nil, err
+	}
+	if status == RequestStatusApproved || status == RequestStatusRejected {
+		if err := s.bridgePortalApproval(ctx, *updated); err != nil {
+			return updated, err
+		}
 	}
 	if updated.RequestedBy != "" {
 		title := fmt.Sprintf("求片状态更新：%s", updated.Title)

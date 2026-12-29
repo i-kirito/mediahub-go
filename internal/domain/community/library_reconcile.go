@@ -19,6 +19,10 @@ func (s *Service) completeRequestInLibrary(ctx context.Context, req MediaRequest
 	if err := s.store.ensureSchemaIfNeeded(ctx); err != nil {
 		return false
 	}
+	if s.subscriptionOwnsRequest(ctx, req.TMDBID, req.MediaType, req.Season) {
+		s.subscriptionRequests.NotifyLibraryAdded()
+		return false
+	}
 
 	// Keep ongoing/airing TV requests in RequestStatusFollowing (8) instead of
 	// closing to completed (2) when the current season still has unaired or missing episodes.

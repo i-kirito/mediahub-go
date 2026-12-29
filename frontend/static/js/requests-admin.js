@@ -217,6 +217,7 @@ function requestAutoStatusMeta(status) {
         processing: ['处理中', 'text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/10'],
         mp_subscribed: ['等待 MP 入库', 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10'],
         hdhive_queued: ['影巢处理中', 'text-purple-600 dark:text-purple-300 bg-purple-50 dark:bg-purple-500/10'],
+        subscription_managed: ['订阅中心巡检', 'text-purple-600 dark:text-purple-300 bg-purple-50 dark:bg-purple-500/10'],
         waiting_library: ['等待入库', 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10'],
         manual_required: ['已转人工', 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10'],
         completed: ['已完成', 'text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-white/10'],
@@ -1767,7 +1768,7 @@ document.addEventListener('keydown', event => {
             quickApprovalDisabled(item) {
                 return Boolean(this.quickApprovalBusy[this.requestRowKey(item)]) ||
                     ['queued','processing','uncertain','conflict','waiting_library'].includes(item.quick_approval?.status) ||
-                    ['queued','processing','hdhive_queued','mp_subscribed','waiting_library'].includes(item.auto_job?.status);
+                    ['queued','processing','hdhive_queued','mp_subscribed','subscription_managed','waiting_library'].includes(item.auto_job?.status);
             },
 
             requestRowKey(item) {
@@ -1881,6 +1882,7 @@ document.addEventListener('keydown', event => {
                     queued: '自动接单排队中',
                     processing: '自动匹配资源中',
                     hdhive_queued: '影巢解锁转存中',
+                    subscription_managed: '已交由订阅中心巡检',
                     waiting_library: '等待媒体入库',
                     mp_subscribed: 'MoviePilot 已订阅',
                     manual_required: '需要人工处理',

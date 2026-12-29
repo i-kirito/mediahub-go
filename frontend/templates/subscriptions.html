@@ -36,7 +36,7 @@
                     <i class="fa-solid fa-magnet text-xs"></i><span>PT 订阅与站点</span>
                 </button>
                 <button type="button" class="sc-tab-btn" data-sc-tab="providers" role="tab" aria-selected="false">
-                    <i class="fa-solid fa-globe text-xs"></i><span>资源站</span>
+                    <i class="fa-solid fa-globe text-xs"></i><span>资源源总控</span>
                 </button>
             </div>
         </header>
@@ -111,8 +111,9 @@
                     </select>
                     <select id="sc-filter-source" class="ra-select" aria-label="按订阅来源筛选">
                         <option value="">全部来源</option>
-                        <option value="manual">手动添加</option>
-                        <option value="popular">榜单自动</option>
+                        <option value="request">求片</option>
+                        <option value="manual">手动</option>
+                        <option value="popular">榜单</option>
                         <option value="mp_import">MP 导入</option>
                     </select>
                 </div>
@@ -130,6 +131,25 @@
                         <i class="fa-solid fa-plus text-xs"></i><span>添加订阅</span>
                     </button>
                 </div>
+            </div>
+
+            <div class="sc-auto-toolbar sc-divider-top">
+                <label class="sc-auto-switch">
+                    <input id="sc-auto-enabled" type="checkbox" role="switch" disabled>
+                    <span>115 自动巡检</span>
+                </label>
+                <details class="sc-auto-settings">
+                    <summary>巡检设置</summary>
+                    <div class="sc-auto-fields">
+                        <label>间隔（分钟）<input id="sc-auto-interval" type="number" min="1" max="1440" class="sc-input" value="30"></label>
+                        <label>单轮上限<input id="sc-auto-limit" type="number" min="1" max="100" class="sc-input" value="10"></label>
+                        <label>冷却（分钟）<input id="sc-auto-cooldown" type="number" min="1" max="10080" class="sc-input" value="120"></label>
+                        <button type="button" id="sc-auto-save" class="ra-head-btn ra-btn-sm">保存设置</button>
+                    </div>
+                </details>
+                <button type="button" id="sc-auto-run" class="ra-head-btn ra-btn-sm">
+                    <i class="fa-solid fa-play text-xs" aria-hidden="true"></i><span>立即巡检</span>
+                </button>
             </div>
 
             <!-- Segmented Batch Action Bar -->
@@ -911,7 +931,7 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
         </div>
     </section>
 
-    <!-- ==================== TAB 6: 资源站 (SubX Phase 1B) ==================== -->
+    <!-- ==================== TAB 5: 资源源总控 ==================== -->
     <section id="sc-panel-providers" class="hidden space-y-4">
         <!-- Provider Status Cards Grid -->
         <div class="apple-card sc-card space-y-4">
@@ -919,8 +939,8 @@ Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DoVi.HEVC.中字.mkv | 64.2
                 <div class="sc-card-title-wrap">
                     <span class="sc-card-icon sc-card-icon--blue"><i class="fa-solid fa-layer-group"></i></span>
                     <div class="min-w-0">
-                        <h2 class="sc-card-title">多源资源站配置与状态</h2>
-                        <p class="sc-card-sub">洁净室原生适配 8 个资源站（全部默认关闭，凭据 AES-256-GCM 加密存储且绝不回显明文；遇站方验证仅提示不绕过）</p>
+                        <h2 class="sc-card-title">资源源总控</h2>
+                        <p class="sc-card-sub">优先级数值越小，自动巡检越先尝试。</p>
                     </div>
                 </div>
                 <div class="sc-card-actions">

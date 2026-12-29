@@ -572,7 +572,9 @@ func TestCloud115CreateOfflineTaskSignFlow(t *testing.T) {
 		t.Fatalf("NewClientWithOptions: %v", err)
 	}
 	raw := "ed2k://|file|Big.Buck.2010.1080p.x264.mkv|1234567890|0123456789ABCDEF0123456789ABCDEF|/"
-	res, err := client.CreateOfflineTask(context.Background(), OfflineTaskRequest{URL: raw, TargetCID: "42"})
+	var notified string
+	client.SetTransferSuccessObserver(func(source string) { notified = source })
+	res, err := client.CreateOfflineTask(WithTransferSource(context.Background(), "subscription_request"), OfflineTaskRequest{URL: raw, TargetCID: "42"})
 	if err != nil {
 		t.Fatalf("CreateOfflineTask: %v", err)
 	}
@@ -581,6 +583,9 @@ func TestCloud115CreateOfflineTaskSignFlow(t *testing.T) {
 	}
 	if !res.OK || res.DryRun {
 		t.Fatalf("expected live success result, got %+v", res)
+	}
+	if notified != "subscription_request" {
+		t.Fatalf("offline receipt did not notify the organizer: %q", notified)
 	}
 	if res.URL != raw {
 		t.Fatalf("normalized url = %q, want %q", res.URL, raw)

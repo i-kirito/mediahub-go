@@ -108,7 +108,8 @@ func ValidateProxyURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: 不支持的代理协议", ErrSSRFBlocked)
 	}
 	host := normalizeHost(u.Hostname())
-	if !validProxyHost(host) || strings.HasSuffix(u.Host, ":") ||
+	ip, _ := netip.ParseAddr(host)
+	if !validProxyHost(host) || strings.HasPrefix(u.Host, "[") && !ip.Is6() || strings.HasSuffix(u.Host, ":") ||
 		(u.Path != "" && u.Path != "/") || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return nil, fmt.Errorf("%w: 代理 URL 需要有效的主机和端口", ErrInvalidArgument)
 	}
@@ -117,7 +118,6 @@ func ValidateProxyURL(raw string) (*url.URL, error) {
 			return nil, fmt.Errorf("%w: 代理端口无效", ErrInvalidArgument)
 		}
 	}
-	ip, _ := netip.ParseAddr(host)
 	if host == "metadata" || host == "metadata.google.internal" || host == "instance-data" ||
 		host == "instance-data.ec2.internal" || isMetadataAddr(ip) {
 		return nil, fmt.Errorf("%w: 禁止使用云元数据代理", ErrSSRFBlocked)
@@ -191,6 +191,7 @@ func proxyDialContext(proxyURL *url.URL) func(context.Context, string, string) (
 type validatedTransport struct {
 	http.RoundTripper
 	allowPrivate bool
+	proxied      bool
 }
 
 func (t validatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -199,6 +200,20 @@ func (t validatedTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	if _, err := ValidateExternalURL(req.URL.String(), t.allowPrivate); err != nil {
 		return nil, err
+	}
+	if t.proxied && !t.allowPrivate {
+		host := req.URL.Hostname()
+		if _, err := netip.ParseAddr(host); err != nil {
+			ips, err := net.DefaultResolver.LookupNetIP(req.Context(), "ip", host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("%w: 无法核验代理请求目标的 DNS", ErrSSRFBlocked)
+			}
+			for _, ip := range ips {
+				if isBlockedAddr(ip) {
+					return nil, fmt.Errorf("%w: 代理请求目标解析至受限 IP", ErrSSRFBlocked)
+				}
+			}
+		}
 	}
 	return t.RoundTripper.RoundTrip(req)
 }
@@ -367,7 +382,7 @@ func buildSafeHTTPClient(opts httpClientOptions) (*http.Client, error) {
 	} else if proxyURL != nil {
 		return nil, fmt.Errorf("%w: 当前 HTTP transport 不支持配置代理", ErrInvalidArgument)
 	}
-	hc.Transport = validatedTransport{RoundTripper: hc.Transport, allowPrivate: opts.AllowPrivate}
+	hc.Transport = validatedTransport{RoundTripper: hc.Transport, allowPrivate: opts.AllowPrivate, proxied: proxyURL != nil}
 
 	if hc.Timeout <= 0 {
 		hc.Timeout = timeout

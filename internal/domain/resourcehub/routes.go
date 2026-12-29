@@ -14,6 +14,8 @@ import (
 // MountRoutes registers all Phase 1B Resource Providers admin endpoints under /api/subscription-center/providers.
 // Caller MUST wrap this router group with CSRF + Auth + RequireAdmin middleware.
 func (s *Service) MountRoutes(r chi.Router) {
+	r.Get("/api/subscription-center/sources", s.handleSources)
+	r.Put("/api/subscription-center/sources", s.handleSources)
 	r.Get("/api/subscription-center/providers", s.handleListProviders)
 	r.Route("/api/subscription-center/providers", func(p chi.Router) {
 		p.Get("/", s.handleListProviders)

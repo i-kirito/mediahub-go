@@ -1000,6 +1000,7 @@ func (c *HTTPClient) CreateOfflineTask(ctx context.Context, req OfflineTaskReque
 	}
 	c.throttle.RecordSuccess()
 
+	c.notifyTransferSuccess(ctx)
 	return &OfflineTaskResult{
 		OK:        true,
 		DryRun:    false,

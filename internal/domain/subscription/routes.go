@@ -25,6 +25,9 @@ func (s *Service) MountRoutes(r chi.Router) {
 		sc.Put("/contents/{id}", s.handleUpdateContent)
 		sc.Delete("/contents/{id}", s.handleDeleteContent)
 		sc.Post("/contents/{id}/search", s.handleSearchContent)
+		sc.Get("/auto-runner/config", s.handleAutoRunnerConfig)
+		sc.Put("/auto-runner/config", s.handleAutoRunnerConfig)
+		sc.Post("/auto-runner/run", s.handleAutoRunnerRun)
 
 		// Rule templates & sandbox compiler
 		sc.Get("/rule-templates", s.handleListRuleTemplates)
@@ -45,6 +48,33 @@ func (s *Service) MountRoutes(r chi.Router) {
 		sc.Post("/mp-import/preview", s.handleMPImportPreview)
 		sc.Post("/mp-import/execute", s.handleMPImportExecute)
 	})
+}
+
+func (s *Service) handleAutoRunnerConfig(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.GetAutoRunnerConfig(r.Context())
+	if err == nil && r.Method == http.MethodPut {
+		if err = decodeJSONBody(r, &cfg); err == nil {
+			cfg, err = s.UpdateAutoRunnerConfig(r.Context(), cfg)
+		}
+	}
+	if err != nil {
+		writeSubError(w, err)
+		return
+	}
+	writeSubJSON(w, http.StatusOK, map[string]any{"status": "success", "data": cfg})
+}
+
+func (s *Service) handleAutoRunnerRun(w http.ResponseWriter, r *http.Request) {
+	if s.autoRunning.Load() {
+		writeSubError(w, ErrAutoRunInProgress)
+		return
+	}
+	select {
+	case s.autoManualWake <- struct{}{}:
+		writeSubJSON(w, http.StatusAccepted, map[string]any{"status": "success", "queued": true})
+	default:
+		writeSubError(w, ErrAutoRunInProgress)
+	}
 }
 
 func (s *Service) handleListContents(w http.ResponseWriter, r *http.Request) {
@@ -518,6 +548,9 @@ func writeSubError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrPopularRunInProgress):
 		code = http.StatusConflict
 		errKey = "popular_run_in_progress"
+	case errors.Is(err, ErrAutoRunInProgress):
+		code = http.StatusConflict
+		errKey = "auto_run_in_progress"
 	}
 	writeSubJSON(w, code, map[string]any{
 		"status":  "error",

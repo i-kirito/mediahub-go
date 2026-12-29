@@ -95,14 +95,14 @@ type fbzSyncWorker struct {
 	runMu sync.Mutex
 	mu    sync.Mutex
 	// Cancellation and completion also cover runs initiated by handlers.
-	ctx             context.Context
-	cancel          context.CancelFunc
-	done            chan struct{}
-	wake            chan struct{}
-	stopped         bool
-	running         bool
-	last            time.Time
-	next            time.Time
+	ctx              context.Context
+	cancel           context.CancelFunc
+	done             chan struct{}
+	wake             chan struct{}
+	stopped          bool
+	running          bool
+	last             time.Time
+	next             time.Time
 	arrivals         chan fbzLibraryArrival
 	arrivalsDone     chan struct{}
 	pendingArrivals  map[fbzLibraryArrival]struct{}
@@ -421,6 +421,10 @@ func (s *Service) runFBZSync(ctx context.Context, dry bool, trigger string, arri
 	if trigger == "webhook" {
 		var liveByID map[string]emby.FBZRequest
 		for i := range webhookTargets {
+			st := &webhookTargets[i]
+			if s.subscriptionOwnsRequest(ctx, st.Request.TMDBID, st.Request.MediaType, st.ticketSeason) {
+				continue
+			}
 			if err := s.checkFBZInventoryAndFulfill(ctx, cfg, &webhookTargets[i], &run, &liveByID); err != nil {
 				return run, err
 			}
@@ -531,6 +535,9 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 		if err := s.saveFBZRequest(ctx, &st); err != nil {
 			return nil, err
 		}
+		if err := s.bridgeFBZApproval(ctx, st); err != nil {
+			return nil, err
+		}
 		if st.MediaHubRequestID != 0 && req.MediaType == "tv" && req.Status == "fulfilled" && !wasFulfilled {
 			s.maybeKeepTVRequestFollowing(ctx, req.TMDBID, st.ticketSeason, req.Title, "fbz_fulfilled")
 		}
@@ -555,6 +562,14 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 	var liveByID map[string]emby.FBZRequest
 	for i := range active {
 		st := &active[i]
+		if s.subscriptionOwnsRequest(ctx, st.Request.TMDBID, st.Request.MediaType, st.ticketSeason) {
+			if st.TransferTarget != "" && st.LocalStatus == "waiting_library" && st.FBZStatus == "approved" {
+				if err := s.markFBZProcessing(ctx, st, run); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
 		missing, err := w.client.FBZRequestMissingSeasons(ctx, st.Request)
 		if err != nil {
 			if err := s.recordFBZInventoryError(ctx, st, run, err); err != nil {

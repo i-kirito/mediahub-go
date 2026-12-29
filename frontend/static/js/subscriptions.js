@@ -3,6 +3,8 @@
 
     const API_BASE = '/api/subscription-center';
     const VIEW_MODE_STORAGE_KEY = 'mh_subs_view_mode_v1';
+    const CONTENT_SOURCE_LABELS = { request: '求片', manual: '手动', popular: '榜单', mp_import: 'MP 导入', gap_autofill: '缺集补齐' };
+    const RESOURCE_SOURCE_LABELS = { aiying: '爱影', hdhive: '影巢', tg_monitor: 'TG', hhkan: '好好看' };
     const SAFE_POSTER_FILE_RE = /^[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$/i;
     const SAFE_POSTER_SIZE_RE = /^[A-Za-z0-9_]{1,24}$/;
     const PT_MP_DIMENSIONS = [
@@ -103,6 +105,8 @@
         ptMPMode: 'json',
         rhLoaded: false,
         rhProviders: [],
+        sources: [],
+        autoConfig: null,
         rhCandidates: [],
         rhSnapshots: [],
         rhActiveSnapshot: null,
@@ -416,6 +420,65 @@
 
     // ==================== Tab 1: Content Subscriptions ====================
 
+    async function loadAutoRunner() {
+        const enabled = byId('sc-auto-enabled');
+        if (!enabled) return;
+        try {
+            const res = await apiFetch('/auto-runner/config');
+            state.autoConfig = res.data;
+            enabled.checked = Boolean(state.autoConfig.enabled);
+            enabled.disabled = false;
+            byId('sc-auto-interval').value = state.autoConfig.interval_minutes;
+            byId('sc-auto-limit').value = state.autoConfig.max_per_run;
+            byId('sc-auto-cooldown').value = state.autoConfig.cooldown_minutes;
+        } catch (err) {
+            notify('error', '加载巡检设置失败', err.message);
+        }
+    }
+
+    async function saveAutoRunner(toggleOnly) {
+        const enabled = byId('sc-auto-enabled');
+        const save = byId('sc-auto-save');
+        if (!state.autoConfig || enabled.disabled) return;
+        enabled.disabled = true;
+        save.disabled = true;
+        const body = toggleOnly ? { enabled: enabled.checked } : {
+            enabled: enabled.checked,
+            interval_minutes: Number(byId('sc-auto-interval').value),
+            max_per_run: Number(byId('sc-auto-limit').value),
+            cooldown_minutes: Number(byId('sc-auto-cooldown').value),
+        };
+        try {
+            const res = await apiFetch('/auto-runner/config', { method: 'PUT', body });
+            state.autoConfig = res.data;
+            notify('success', '巡检设置已保存', '');
+        } catch (err) {
+            enabled.checked = Boolean(state.autoConfig.enabled);
+            notify('error', '保存巡检设置失败', err.message);
+        } finally {
+            enabled.disabled = false;
+            save.disabled = false;
+        }
+    }
+
+    async function runAutoRunner() {
+        const button = byId('sc-auto-run');
+        if (!button || button.disabled) return;
+        const label = button.querySelector('span');
+        button.disabled = true;
+        if (label) label.textContent = '巡检中…';
+        try {
+            await apiFetch('/auto-runner/run', { method: 'POST' });
+            notify('success', '已启动后台巡检', '');
+        } catch (err) {
+            notify('error', '巡检未完成', err.message);
+        } finally {
+            await loadContents();
+            button.disabled = false;
+            if (label) label.textContent = '立即巡检';
+        }
+    }
+
     async function loadContents() {
         const q = byId('sc-filter-q') ? byId('sc-filter-q').value.trim() : '';
         const mt = byId('sc-filter-media-type') ? byId('sc-filter-media-type').value : '';
@@ -508,10 +571,12 @@
             const isTV = item.media_type === 'tv';
             const isCompleted = item.status === 'completed';
             const isActive = !isCompleted && Boolean(item.enabled) && item.status === 'active';
+            const isWaiting = isActive && !isTV && Boolean(item.last_provider);
             const dotCls = isCompleted ? 'is-completed' : (isActive ? 'is-active' : 'is-paused');
             const statusPillHTML = isCompleted
                 ? '<span class="sc-poster-status is-completed">已完成</span>'
-                : (!isActive ? '<span class="sc-poster-status is-paused">已暂停</span>' : '');
+                : (!isActive ? '<span class="sc-poster-status is-paused">已暂停</span>'
+                    : (isWaiting ? '<span class="sc-poster-status">待入库</span>' : ''));
             const posterURL = posterProxyURL(item.poster_path, 'w185');
             const imgLoadAttrs = idx < 6
                 ? 'loading="eager" fetchpriority="high" decoding="async"'
@@ -537,7 +602,7 @@
             if (isTV && totalEps > 0) {
                 const pct = Math.max(0, Math.min(100, Math.round((dlEps / totalEps) * 100)));
                 const isDone = pct >= 100 || isCompleted;
-                progressHTML = '<div class="sc-poster-progress"><span class="sc-poster-progress-bar' + (isDone ? ' is-done' : '') + '" style="width:' + pct + '%"></span></div>';
+                progressHTML = '<div class="sc-poster-progress" role="progressbar" aria-label="已入库集数" aria-valuemax="' + escapeHTML(totalEps) + '" aria-valuenow="' + escapeHTML(Math.min(dlEps, totalEps)) + '"><span class="sc-poster-progress-bar' + (isDone ? ' is-done' : '') + '" style="width:' + pct + '%"></span></div>';
             }
 
             return '<article class="sc-poster-card' + (isSelected ? ' is-selected' : '') + '" data-sc-card-id="' + escapeHTML(item.id) + '" role="button" tabindex="0" aria-label="编辑订阅 ' + escapeHTML(item.title) + '">'
@@ -555,6 +620,7 @@
                 + '<div class="sc-poster-title" title="' + escapeHTML(item.title) + '">' + escapeHTML(item.title) + '</div>'
                 + '<div class="sc-poster-ep-row">'
                 + '<span class="sc-poster-ep-text">' + escapeHTML(epText) + '</span>'
+                + '<span class="sc-poster-source">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || '手动') + '</span>'
                 + '<span class="sc-poster-dot ' + dotCls + '" aria-hidden="true"></span>'
                 + '</div>'
                 + '</div>'
@@ -590,12 +656,11 @@
             const mtChip = isTV
                 ? '<span class="sc-chip sc-chip-primary">剧集' + (item.season > 0 ? ' S' + escapeHTML(item.season) : '') + '</span>'
                 : '<span class="sc-chip sc-chip-neutral">电影</span>';
-            const srcMap = { manual: '手动', popular: '榜单', mp_import: 'MP导入' };
-            const srcChip = '<span class="sc-chip sc-chip-neutral">' + escapeHTML(srcMap[item.source_tag] || item.source_tag) + '</span>';
+            const srcChip = '<span class="sc-chip sc-chip-neutral">' + escapeHTML(CONTENT_SOURCE_LABELS[item.source_tag] || item.source_tag) + '</span>';
             const statusChip = item.status === 'completed'
                 ? '<span class="sc-chip sc-chip-success">已完成</span>'
                 : (item.enabled && item.status === 'active'
-                    ? '<span class="sc-chip sc-chip-success">追更中</span>'
+                    ? '<span class="sc-chip sc-chip-success">' + (isTV ? '追更中' : (item.last_provider ? '待入库' : '已启用')) + '</span>'
                     : '<span class="sc-chip sc-chip-warning">已暂停</span>');
             const metaLine = [
                 item.year > 0 ? String(item.year) : '',
@@ -657,8 +722,7 @@
         const dlEps = Array.isArray(item.downloaded_episodes)
             ? item.downloaded_episodes.length
             : (item.downloaded_episodes != null && Number.isFinite(Number(item.downloaded_episodes)) ? Number(item.downloaded_episodes) : 0);
-        const srcMap = { manual: '手动', popular: '榜单', mp_import: 'MP导入' };
-        const srcLabel = srcMap[item.source_tag] || item.source_tag || '手动';
+        const srcLabel = CONTENT_SOURCE_LABELS[item.source_tag] || item.source_tag || '手动';
         const saveDir = item.effective_save_dir || (isTV ? '/115转存/剧集' : '/115转存/电影');
 
         box.innerHTML = '<div class="sc-edit-summary-thumb">'
@@ -669,10 +733,13 @@
             + '<div class="sc-edit-summary-title" title="' + escapeHTML(item.title) + '">' + escapeHTML(item.title) + '</div>'
             + '<div class="sc-edit-summary-meta">'
             + '<span class="sc-chip sc-chip-primary">' + escapeHTML(typeParts.join(' · ')) + '</span>'
-            + (isTV && totalEps > 0 ? '<span class="sc-chip sc-chip-success">已更 ' + escapeHTML(dlEps) + '/' + escapeHTML(totalEps) + ' 集</span>' : '')
+            + (isTV && totalEps > 0 ? '<span class="sc-chip sc-chip-success">已入库 ' + escapeHTML(dlEps) + '/' + escapeHTML(totalEps) + ' 集</span>' : '')
             + '<span class="sc-chip sc-chip-neutral">命中 ' + escapeHTML(item.match_count || 0) + '</span>'
             + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(srcLabel) + '</span>'
             + '</div>'
+            + (isTV && totalEps > 0 ? '<progress class="sc-library-progress" aria-label="已入库集数" value="' + escapeHTML(dlEps) + '" max="' + escapeHTML(totalEps) + '"></progress>' : '')
+            + (item.requester_name ? '<div class="text-[11px] sc-muted">申请人 ' + escapeHTML(item.requester_name) + '</div>' : '')
+            + (item.last_provider && item.status !== 'completed' ? '<div class="text-[11px] sc-muted">最近提交 · ' + escapeHTML(RESOURCE_SOURCE_LABELS[item.last_provider] || item.last_provider) + '</div>' : '')
             + '<div class="sc-edit-summary-dir font-mono" title="' + escapeHTML(saveDir) + '">' + escapeHTML(saveDir) + '</div>'
             + '</div>';
         box.classList.remove('hidden');
@@ -943,7 +1010,7 @@
         const subEl = byId('sc-drawer-subtitle');
         const bodyEl = byId('sc-drawer-body');
         if (titleEl) titleEl.textContent = '候选搜索 · ' + (sub ? sub.title : ('#' + subID));
-        if (subEl) subEl.textContent = autoTransfer ? '正在提交 115 转存...' : '正在并发检索可用资源源并执行规则过滤打分...';
+        if (subEl) subEl.textContent = autoTransfer ? '正在提交 115 转存...' : '正在检索已启用的资源源...';
         if (bodyEl && !autoTransfer) {
             bodyEl.innerHTML = '<div class="py-10 text-center sc-muted">正在搜索候选资源...</div>';
         }
@@ -961,7 +1028,8 @@
             const res = await apiFetch('/contents/' + subID + '/search', { method: 'POST', body: reqBody });
             const d = res.data || {};
             if (subEl) {
-                subEl.textContent = '目标目录: ' + (d.save_dir || '-') + ' · 命中 ' + (d.matched_count || 0) + ' / 共 ' + (d.total_candidates || 0) + ' 条';
+                const targetPath = (d.transfer && d.transfer.target_path) || d.save_dir || '-';
+                subEl.textContent = '目标目录: ' + targetPath + ' · 命中 ' + (d.matched_count || 0) + ' / 共 ' + (d.total_candidates || 0) + ' 条';
             }
             if (d.transfer) {
                 notify(d.transfer.success ? 'success' : 'error', d.transfer.success ? '115 转存已提交' : '115 转存未成功', d.transfer.message || d.transfer.error || '');
@@ -993,8 +1061,18 @@
                 + '<div class="text-[12px] font-bold mt-1">' + escapeHTML(data.transfer.message || data.transfer.error || '') + '</div>'
                 + '<div class="text-[11px] sc-muted font-mono">目标目录: ' + escapeHTML(data.transfer.target_path || '') + '</div></div>';
         }
+        if (!Number(data.matched_count) && !cands.some(c => c.matched)) {
+            const reasonLabels = { no_match: '无匹配', disabled: '未启用', unauthorized: '未授权', timeout: '超时', search_failed: '搜索失败', points_exceeded: '超过积分上限', auth_required: '缺少凭据', blocked: '站点验证拦截', error: '搜索失败' };
+            const sources = Array.isArray(data.attempted_providers) ? data.attempted_providers : [];
+            const reasons = data.provider_reasons || {};
+            html += '<div class="sc-surface-tonal space-y-2"><div class="font-bold text-[13px]">没有可转存的匹配资源</div>'
+                + '<div class="flex flex-wrap gap-1.5">' + sources.map(key => {
+                    const reason = reasons[key];
+                    return '<span class="sc-chip sc-chip-neutral">' + escapeHTML(RESOURCE_SOURCE_LABELS[key] || key)
+                        + ' · ' + escapeHTML(reasonLabels[reason] || reason || '未通过规则') + '</span>';
+                }).join('') + (sources.length ? '' : '<span class="sc-muted text-[12px]">没有启用的可用资源源</span>') + '</div></div>';
+        }
         if (cands.length === 0) {
-            html += '<div class="py-10 text-center sc-muted text-[13px]">未检索到候选资源（可在插件中心配置 HDHive / 好好看 / TG 频道源）</div>';
             bodyEl.innerHTML = html;
             return;
         }
@@ -1004,15 +1082,17 @@
                 ? '<span class="sc-chip sc-chip-success">命中 · 评分 ' + escapeHTML(c.score) + '</span>'
                 : '<span class="sc-chip sc-chip-danger">淘汰</span>';
             const slug = String(c.slug || '').trim();
-            const transferBtnHtml = slug
+            const transferBtnHtml = slug && c.matched
                 ? '<button type="button" class="ra-act-btn ra-act-btn--solid-blue" data-sc-transfer-slug="' + escapeHTML(slug) + '"><i class="fa-solid fa-cloud-arrow-up"></i><span>手动转存至 115</span></button>'
-                : '<button type="button" class="ra-act-btn ra-act-btn--slate" disabled title="该候选缺少资源标识，无法触发转存"><i class="fa-solid fa-ban"></i><span>缺少标识</span></button>';
+                : (!slug ? '<button type="button" class="ra-act-btn ra-act-btn--slate" disabled title="该候选缺少资源标识，无法触发转存">缺少标识</button>' : '');
             return '<div class="sc-surface-tonal space-y-2">'
                 + '<div class="flex items-start justify-between gap-2">'
                 + '<div class="font-bold text-[13px] break-all">' + escapeHTML(c.title) + '</div>'
                 + '<div class="shrink-0">' + stateBadge + '</div></div>'
                 + '<div class="flex flex-wrap items-center gap-1.5 text-[11px]">'
-                + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.provider || 'source') + '</span>'
+                + '<span class="sc-chip sc-chip-neutral">' + escapeHTML(RESOURCE_SOURCE_LABELS[c.provider] || c.provider || '来源未知') + '</span>'
+                + render115StatusBadge(c.check_115_status, c.check_115_message)
+                + (c.locked ? '<span class="sc-chip sc-chip-warning">解锁 ' + escapeHTML(c.unlock_points || 0) + ' 积分</span>' : '')
                 + (c.share_size ? '<span class="sc-chip sc-chip-neutral">' + escapeHTML(c.share_size) + '</span>' : '')
                 + tags + '</div>'
                 + (c.reject_reason ? '<div class="text-[11px] sc-danger-text">淘汰原因：' + escapeHTML(c.reject_reason) + '</div>' : '')
@@ -1643,8 +1723,19 @@
                 const action = rhProvAct.getAttribute('data-sc-rh-action');
                 const key = rhProvAct.getAttribute('data-sc-rh-key') || '';
                 const prov = state.rhProviders.find(p => p.provider_key === key);
+                const source = state.sources.find(p => p.key === key);
                 if (action === 'config' && prov) openRHProviderModal(prov);
-                if (action === 'toggle' && prov) toggleRHProviderEnabled(prov);
+                if (action === 'toggle' && source) saveSourceSettings(rhProvAct, { key, enabled: !source.enabled });
+                if (action === 'priority' && source) {
+                    const card = rhProvAct.closest('.sc-rh-provider-card');
+                    const priority = card.querySelector('[data-sc-source-priority]');
+                    const credit = card.querySelector('[data-sc-source-credit]');
+                    if (priority.reportValidity() && (!credit || credit.reportValidity())) {
+                        const body = { key, priority: Number(priority.value) };
+                        if (credit) body.max_credit = Number(credit.value);
+                        saveSourceSettings(rhProvAct, body);
+                    }
+                }
                 if (action === 'ping' && prov) pingRHProvider(prov);
                 if (action === 'checkin' && prov) checkinRHProvider(prov);
                 return;
@@ -1863,6 +1954,10 @@
         onClick('sc-pt-mp-clear-all', resetPTMPFilters);
         onClick('sc-pt-mp-reset-all', resetPTMPFilters);
         onClick('sc-pt-mp-close-all', closePTMPPopover);
+        onClick('sc-auto-save', () => saveAutoRunner(false));
+        onClick('sc-auto-run', runAutoRunner);
+        const autoSwitch = byId('sc-auto-enabled');
+        if (autoSwitch) autoSwitch.addEventListener('change', () => saveAutoRunner(true));
         onClick('sc-btn-rh-refresh', loadRHProviders);
         onClick('sc-btn-rh-save-provider', saveRHProviderFromModal);
         onClick('sc-btn-rh-search', runRHSearch);
@@ -3542,8 +3637,9 @@
 
     async function loadRHProviders() {
         try {
-            const res = await apiFetch('/providers');
+            const [res, settings] = await Promise.all([apiFetch('/providers'), apiFetch('/sources')]);
             state.rhProviders = Array.isArray(res.data) ? res.data : (Array.isArray(res.items) ? res.items : []);
+            state.sources = Array.isArray(settings.items) ? settings.items : [];
             renderRHProviders();
             renderRHProviderChips();
         } catch (err) {
@@ -3574,18 +3670,22 @@
     function renderRHProviders() {
         const grid = byId('sc-rh-providers-grid');
         if (!grid) return;
-        if (!state.rhProviders.length) {
+        if (!state.sources.length) {
             grid.innerHTML = '<div class="col-span-full py-8 text-center sc-muted">暂无资源站配置</div>';
             return;
         }
-        grid.innerHTML = state.rhProviders.map(p => {
+        const providers = new Map(state.rhProviders.map(p => [p.provider_key, p]));
+        grid.innerHTML = state.sources.map(source => {
+            const p = Object.assign({}, providers.get(source.key), {
+                provider_key: source.key, display_name: source.name, enabled: source.enabled, max_credit: source.max_credit,
+            });
             const caps = p.capabilities || {};
             const creds = [];
             if (p.has_cookie) creds.push('Cookie ' + escapeHTML(p.cookie_masked || '****'));
             if (p.has_password) creds.push('密码已配');
             if (p.has_api_id || p.has_api_key) creds.push('Dev API 已配');
             if (p.has_app_token) creds.push('Token 已配');
-            const credHTML = creds.length
+            const credHTML = source.legacy ? '<a href="/plugins" class="text-[11px] font-bold">在插件中心配置</a>' : creds.length
                 ? creds.map(c => '<span class="sc-chip sc-chip-neutral">' + c + '</span>').join(' ')
                 : '<span class="text-[11px] sc-muted">未配置私有凭据</span>';
             const checkinBtn = caps.checkin
@@ -3596,13 +3696,13 @@
                 + '<div class="flex items-start justify-between gap-2">'
                 + '<div class="min-w-0">'
                 + '<div class="font-extrabold text-[14px] truncate">' + escapeHTML(p.display_name || p.provider_key) + '</div>'
-                + '<div class="text-[11px] font-mono sc-muted truncate">' + escapeHTML(p.base_url || '-') + '</div>'
+                + (p.base_url ? '<div class="text-[11px] font-mono sc-muted truncate">' + escapeHTML(p.base_url) + '</div>' : '')
                 + '</div>'
                 + '<button type="button" class="ra-act-btn ' + (p.enabled ? 'ra-act-btn--solid-blue' : 'ra-act-btn--slate') + ' shrink-0" data-sc-rh-action="toggle" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">'
                 + (p.enabled ? '已启用' : '已停用') + '</button>'
                 + '</div>'
                 + '<div class="flex flex-wrap items-center gap-1.5">'
-                + renderRHStatusBadge(p.last_status)
+                + (source.legacy ? '' : renderRHStatusBadge(p.last_status))
                 + (p.max_credit > 0 ? '<span class="sc-chip sc-chip-primary">上限 ' + escapeHTML(p.max_credit) + ' 积分</span>' : '')
                 + (caps.requires_tmdb ? '<span class="sc-chip sc-chip-neutral">TMDB索引</span>' : '')
                 + '</div>'
@@ -3610,9 +3710,13 @@
                 + (p.last_error ? '<div class="text-[11px] sc-danger-text line-clamp-2" title="' + escapeHTML(p.last_error) + '">' + escapeHTML(p.last_error) + '</div>' : '')
                 + '</div>'
                 + '<div class="flex flex-wrap items-center gap-1.5 pt-2 sc-divider-top">'
-                + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
+                + '<label class="sc-source-setting">优先级 <input class="sc-input sc-input--sm" type="number" required min="0" max="9999" data-sc-source-priority value="' + escapeHTML(source.priority) + '"></label>'
+                + (source.key === 'hdhive' ? '<label class="sc-source-setting">积分上限 <input class="sc-input sc-input--sm" type="number" required min="0" data-sc-source-credit value="' + escapeHTML(source.max_credit) + '"></label>' : '')
+                + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-rh-action="priority" data-sc-rh-key="' + escapeHTML(p.provider_key) + '">保存</button>'
+                + (source.legacy ? '' : (
+                '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-rh-action="config" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-sliders"></i><span>配置</span></button>'
                 + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-rh-action="ping" data-sc-rh-key="' + escapeHTML(p.provider_key) + '"><i class="fa-solid fa-plug"></i><span>测试连通</span></button>'
-                + checkinBtn
+                + checkinBtn))
                 + '</div>'
                 + '</div>';
         }).join('');
@@ -3693,16 +3797,16 @@
         }
     }
 
-    async function toggleRHProviderEnabled(prov) {
+    async function saveSourceSettings(button, body) {
+        button.disabled = true;
         try {
-            await apiFetch('/providers/' + encodeURIComponent(prov.provider_key), {
-                method: 'PUT',
-                body: { enabled: !prov.enabled },
-            });
-            notify('success', prov.enabled ? '已停用资源站' : '已启用资源站', prov.display_name || prov.provider_key);
-            loadRHProviders();
+            await apiFetch('/sources', { method: 'PUT', body });
+            await loadRHProviders();
+            notify('success', '资源源设置已保存', '');
         } catch (err) {
-            notify('error', '切换资源站状态失败', err.message);
+            notify('error', '保存资源源设置失败', err.message);
+        } finally {
+            button.disabled = false;
         }
     }
 
@@ -4005,7 +4109,7 @@
     async function init() {
         bindEvents();
         setViewMode(state.viewMode, false);
-        await loadTemplates();
+        await Promise.all([loadTemplates(), loadAutoRunner()]);
         await loadContents();
     }
 
@@ -4084,7 +4188,7 @@
         loadRHProviders,
         openRHProviderModal,
         saveRHProviderFromModal,
-        toggleRHProviderEnabled,
+        saveSourceSettings,
         pingRHProvider,
         checkinRHProvider,
         runRHSearch,
