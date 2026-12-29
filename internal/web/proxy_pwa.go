@@ -353,29 +353,46 @@ func (h *proxyPWAHandler) mountAdminRoutes(admin chi.Router) {
 
 func normalizeExternalPosterURL(raw string) (canonicalURL, referer, userAgent string, ok bool) {
 	s := strings.TrimSpace(raw)
-	if !strings.HasPrefix(s, "https://") {
+	var afterScheme string
+	var isHTTP bool
+	switch {
+	case strings.HasPrefix(s, "https://"):
+		afterScheme = strings.TrimPrefix(s, "https://")
+	case strings.HasPrefix(s, "http://"):
+		afterScheme = strings.TrimPrefix(s, "http://")
+		isHTTP = true
+	default:
 		return "", "", "", false
 	}
 	if strings.ContainsAny(s, "?#\\@% \t\r\n") {
 		return "", "", "", false
 	}
-	afterScheme := strings.TrimPrefix(s, "https://")
 	if afterScheme == "" || strings.Contains(afterScheme, "//") || strings.Contains(afterScheme, "..") {
 		return "", "", "", false
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
+		return "", "", "", false
+	}
+	if (isHTTP && u.Scheme != "http") || (!isHTTP && u.Scheme != "https") {
 		return "", "", "", false
 	}
 	if strings.HasSuffix(u.Host, ":") {
 		return "", "", "", false
 	}
-	if port := u.Port(); port != "" && port != "443" {
-		return "", "", "", false
-	}
+	port := u.Port()
 	host := strings.ToLower(u.Hostname())
 	path := u.Path
 	if host == "" || path == "" || strings.Contains(path, "..") || strings.Contains(path, "//") || strings.Contains(path, "\\") {
+		return "", "", "", false
+	}
+	if isHTTP {
+		if (port != "" && port != "80") || host != "lain.bgm.tv" || !safeBangumiPosterPathRe.MatchString(path) {
+			return "", "", "", false
+		}
+		return "https://" + host + path, "", "", true
+	}
+	if port != "" && port != "443" {
 		return "", "", "", false
 	}
 	if safeDoubanPosterHostRe.MatchString(host) && safeDoubanPosterPathRe.MatchString(path) {

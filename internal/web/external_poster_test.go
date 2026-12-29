@@ -72,6 +72,20 @@ func TestNormalizeExternalPosterURL(t *testing.T) {
 			wantRef:   "",
 			wantHasUA: false,
 		},
+		{
+			name:      "bangumi http upgraded to https",
+			raw:       "http://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+			wantURL:   "https://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+			wantRef:   "",
+			wantHasUA: false,
+		},
+		{
+			name:      "bangumi uppercase http with port 80 upgraded to https",
+			raw:       "http://LAIN.BGM.TV:80/pic/cover/c/0a/ff/998877_xy-1.png",
+			wantURL:   "https://lain.bgm.tv/pic/cover/c/0a/ff/998877_xy-1.png",
+			wantRef:   "",
+			wantHasUA: false,
+		},
 	}
 
 	for _, tc := range validCases {
@@ -100,7 +114,9 @@ func TestNormalizeExternalPosterURL(t *testing.T) {
 		"   ",
 		"/abcDEF1234.jpg",
 		"http://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg",
-		"http://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+		"http://lain.bgm.tv:443/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+		"http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+		"https://lain.bgm.tv:80/pic/cover/l/8f/2a/123456_AbCdE.jpg",
 		"https://img0.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg",
 		"https://img10.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg",
 		"https://evil.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg",
@@ -166,6 +182,9 @@ func TestProxyExternalPoster_AuthPortalAndValidation(t *testing.T) {
 		"https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg#frag",
 		"https://img3.doubanio.com/view/photo/s_ratio_poster/public/../public/p2912345678.jpg",
 		"https://lain.bgm.tv:8443/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+		"http://lain.bgm.tv:443/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+		"http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+		"https://lain.bgm.tv:80/pic/cover/l/8f/2a/123456_AbCdE.jpg",
 		"https://127.0.0.1/pic/cover/l/8f/2a/123456_AbCdE.jpg",
 		"https://image.tmdb.org/t/p/w185/abcDEF1234.jpg",
 	}
@@ -257,10 +276,19 @@ func TestProxyExternalPoster_HeadersRefererCachingAndNoHeaderLeak(t *testing.T) 
 		t.Fatalf("bangumi proxy expected 200 image/jpeg, got %d %q", rec2.Code, rec2.Header().Get("Content-Type"))
 	}
 
+	// 3. Bangumi HTTP URL is upgraded to HTTPS before upstream fetch.
+	bgmHTTPURL := "http://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg"
+	req3 := httptest.NewRequest(http.MethodGet, "/api/proxy/external_poster?url="+url.QueryEscape(bgmHTTPURL), nil)
+	rec3 := httptest.NewRecorder()
+	h.handleProxyExternalPoster(rec3, req3)
+	if rec3.Code != http.StatusOK || rec3.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("bangumi http proxy expected 200 image/jpeg, got %d %q", rec3.Code, rec3.Header().Get("Content-Type"))
+	}
+
 	mu.Lock()
 	defer mu.Unlock()
-	if len(gotRequests) != 2 {
-		t.Fatalf("expected exactly 2 upstream calls, got %d", len(gotRequests))
+	if len(gotRequests) != 3 {
+		t.Fatalf("expected exactly 3 upstream calls, got %d", len(gotRequests))
 	}
 	dReq := gotRequests[0]
 	if dReq.Header.Get("Referer") != doubanPosterReferer {
@@ -282,6 +310,17 @@ func TestProxyExternalPoster_HeadersRefererCachingAndNoHeaderLeak(t *testing.T) 
 	}
 	if bReq.Header.Get("Cookie") != "" || bReq.Header.Get("Authorization") != "" {
 		t.Fatalf("bangumi leaked sensitive headers: cookie=%q auth=%q", bReq.Header.Get("Cookie"), bReq.Header.Get("Authorization"))
+	}
+
+	bHTTPReq := gotRequests[2]
+	if bHTTPReq.URL.Scheme != "https" || bHTTPReq.URL.Host != "lain.bgm.tv" || bHTTPReq.URL.Path != "/pic/cover/l/44/89/707667_JL0l8.jpg" {
+		t.Fatalf("bangumi http input must fetch via https, got %q", bHTTPReq.URL.String())
+	}
+	if bHTTPReq.Header.Get("Referer") != "" {
+		t.Fatalf("bangumi http Referer = %q, want empty", bHTTPReq.Header.Get("Referer"))
+	}
+	if bHTTPReq.Header.Get("User-Agent") != mediaHubUserAgent {
+		t.Fatalf("bangumi http UA = %q, want %q", bHTTPReq.Header.Get("User-Agent"), mediaHubUserAgent)
 	}
 }
 

@@ -187,18 +187,37 @@
 
     function normalizeExternalPosterURL(raw) {
         const s = String(raw == null ? '' : raw).trim();
-        if (!s || !s.startsWith('https://')) return '';
+        if (!s) return '';
+        let isHTTP = false;
+        let afterScheme = '';
+        if (s.startsWith('https://')) {
+            afterScheme = s.slice('https://'.length);
+        } else if (s.startsWith('http://')) {
+            isHTTP = true;
+            afterScheme = s.slice('http://'.length);
+        } else {
+            return '';
+        }
         if (/[?#\\@%\s]/.test(s)) return '';
-        const afterScheme = s.slice('https://'.length);
         if (!afterScheme || afterScheme.includes('//') || afterScheme.includes('..')) return '';
         const slash = afterScheme.indexOf('/');
         if (slash <= 0) return '';
         let authority = afterScheme.slice(0, slash).toLowerCase();
+        const path = afterScheme.slice(slash);
+        if (isHTTP) {
+            if (authority.endsWith(':80')) {
+                authority = authority.slice(0, -3);
+            }
+            if (!authority || authority.includes(':')) return '';
+            if (authority === 'lain.bgm.tv' && SAFE_BANGUMI_POSTER_PATH_RE.test(path)) {
+                return 'https://' + authority + path;
+            }
+            return '';
+        }
         if (authority.endsWith(':443')) {
             authority = authority.slice(0, -4);
         }
         if (!authority || authority.includes(':')) return '';
-        const path = afterScheme.slice(slash);
         if (SAFE_DOUBAN_POSTER_HOST_RE.test(authority) && SAFE_DOUBAN_POSTER_PATH_RE.test(path)) {
             return 'https://' + authority + path;
         }

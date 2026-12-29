@@ -409,7 +409,7 @@ func (p *BangumiChartProvider) Fetch(ctx context.Context, sourceKey string, maxI
 				OriginalTitle: strings.TrimSpace(it.Name),
 				Year:          parseYearFromDate(it.AirDate),
 				Rating:        it.Rating.Score,
-				PosterPath:    firstNonEmpty(it.Images.Large, it.Images.Common, it.Images.Medium),
+				PosterPath:    normalizeBangumiPosterURL(firstNonEmpty(it.Images.Large, it.Images.Common, it.Images.Medium)),
 				Overview:      strings.TrimSpace(it.Summary),
 				Season:        1,
 			})
@@ -419,6 +419,30 @@ func (p *BangumiChartProvider) Fetch(ctx context.Context, sourceKey string, maxI
 		}
 	}
 	return out, nil
+}
+
+func normalizeBangumiPosterURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return s
+	}
+	if u.Scheme != "http" || u.User != nil || !strings.EqualFold(u.Hostname(), "lain.bgm.tv") {
+		return s
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return s
+	}
+	if port := u.Port(); port != "" && port != "80" {
+		return s
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || u.Path == "" {
+		return s
+	}
+	return "https://lain.bgm.tv" + u.Path
 }
 
 // BuildExternalHTTPClient creates an HTTP client using optional forward proxyURL (for TMDB/Bangumi).

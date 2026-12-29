@@ -1455,3 +1455,71 @@ func TestPopularEngine_TMDBEnrichmentPrefersTMDBPosterOverExternalURL(t *testing
 		t.Fatalf("expected TMDB poster filled for empty poster, got %q", got)
 	}
 }
+
+func TestBangumiChartProvider_NormalizesHTTPPosterURL(t *testing.T) {
+	bgmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"items": []map[string]any{
+					{
+						"id":       1,
+						"name":     "Anime A",
+						"name_cn":  "番剧HTTP升级",
+						"air_date": "2026-04-01",
+						"images": map[string]any{
+							"large": "http://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg",
+						},
+					},
+					{
+						"id":       2,
+						"name":     "Anime B",
+						"name_cn":  "番剧端口80升级",
+						"air_date": "2026-04-02",
+						"images": map[string]any{
+							"common": "http://LAIN.BGM.TV:80/pic/cover/c/0a/ff/998877_xy-1.jpg",
+						},
+					},
+					{
+						"id":       3,
+						"name":     "Anime C",
+						"name_cn":  "番剧非80端口不误改",
+						"air_date": "2026-04-03",
+						"images": map[string]any{
+							"large": "http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+						},
+					},
+					{
+						"id":       4,
+						"name":     "Anime D",
+						"name_cn":  "番剧非白名单域名不误改",
+						"air_date": "2026-04-04",
+						"images": map[string]any{
+							"medium": "http://evil.example/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer bgmSrv.Close()
+
+	prov := &BangumiChartProvider{BaseURL: bgmSrv.URL, HTTPClient: bgmSrv.Client()}
+	items, err := prov.Fetch(context.Background(), "bangumi_calendar", 10)
+	if err != nil {
+		t.Fatalf("BangumiChartProvider.Fetch: %v", err)
+	}
+	if len(items) != 4 {
+		t.Fatalf("expected 4 items, got %d", len(items))
+	}
+	wantPosters := []string{
+		"https://lain.bgm.tv/pic/cover/l/44/89/707667_JL0l8.jpg",
+		"https://lain.bgm.tv/pic/cover/c/0a/ff/998877_xy-1.jpg",
+		"http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+		"http://evil.example/pic/cover/l/8f/2a/123456_AbCdE.jpg",
+	}
+	for i, want := range wantPosters {
+		if items[i].PosterPath != want {
+			t.Fatalf("item[%d] (%s) PosterPath = %q, want %q", i, items[i].Title, items[i].PosterPath, want)
+		}
+	}
+}

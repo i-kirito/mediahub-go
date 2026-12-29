@@ -4169,24 +4169,30 @@ test('External poster whitelist (Douban & Bangumi) & proxy URL routing in subscr
   assert.equal(sc.normalizePosterPath('https://image.tmdb.org/t/p/w500/kyeqWdyUXW608qlYkRqosgbbJyK.jpg'), '/kyeqWdyUXW608qlYkRqosgbbJyK.jpg');
   assert.equal(sc.normalizePosterPath('https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg'), '');
 
-  // 2. Valid Douban (img3/img9, .jpg/.webp, :443) and Bangumi (lain.bgm.tv)
+  // 2. Valid Douban (img3/img9, .jpg/.webp, :443) and Bangumi (lain.bgm.tv https & http upgraded to https)
   const doubanJpg = 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg';
   const doubanWebp = 'https://img9.doubanio.com/view/photo/l/public/p2987654321.webp';
   const douban443 = 'https://IMG3.DOUBANIO.COM:443/view/photo/s_ratio_poster/public/p2912345678.JPG';
   const bgmJpg = 'https://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg';
   const bgmPng = 'https://LAIN.BGM.TV:443/pic/cover/c/0a/ff/654321_xy.png';
+  const bgmHttpJpg = 'http://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg';
+  const bgmHttpPort80Png = 'http://LAIN.BGM.TV:80/pic/cover/c/0a/ff/654321_xy.png';
 
   assert.equal(sc.normalizeExternalPosterURL(doubanJpg), doubanJpg);
   assert.equal(sc.normalizeExternalPosterURL(doubanWebp), doubanWebp);
   assert.equal(sc.normalizeExternalPosterURL(douban443), 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.JPG');
   assert.equal(sc.normalizeExternalPosterURL(bgmJpg), bgmJpg);
   assert.equal(sc.normalizeExternalPosterURL(bgmPng), 'https://lain.bgm.tv/pic/cover/c/0a/ff/654321_xy.png');
+  assert.equal(sc.normalizeExternalPosterURL(bgmHttpJpg), bgmJpg);
+  assert.equal(sc.normalizeExternalPosterURL(bgmHttpPort80Png), 'https://lain.bgm.tv/pic/cover/c/0a/ff/654321_xy.png');
 
-  // 3. Rejects malicious domains, HTTP, userinfo, query, fragment, traversal, double slash, backslash, non-443 port, percent-encoding
+  // 3. Rejects malicious domains, non-Bangumi HTTP, mismatched ports, userinfo, query, fragment, traversal, double slash, backslash, percent-encoding
   const badExternal = [
     '',
     'http://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg',
-    'http://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg',
+    'http://lain.bgm.tv:443/pic/cover/l/8f/2a/123456_AbCdE.jpg',
+    'http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg',
+    'https://lain.bgm.tv:80/pic/cover/l/8f/2a/123456_AbCdE.jpg',
     'https://evil.example/view/photo/s_ratio_poster/public/p2912345678.jpg',
     'https://img0.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg',
     'https://img10.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg',
@@ -4220,6 +4226,14 @@ test('External poster whitelist (Douban & Bangumi) & proxy URL routing in subscr
   assert.equal(
     sc.posterProxyURL(bgmJpg, 'w185'),
     '/api/proxy/external_poster?url=' + encodeURIComponent(bgmJpg)
+  );
+  assert.equal(
+    sc.posterProxyURL(bgmHttpJpg, 'w185'),
+    '/api/proxy/external_poster?url=' + encodeURIComponent(bgmJpg)
+  );
+  assert.equal(
+    sc.posterProxyURL(bgmHttpPort80Png, 'w185'),
+    '/api/proxy/external_poster?url=' + encodeURIComponent('https://lain.bgm.tv/pic/cover/c/0a/ff/654321_xy.png')
   );
   assert.equal(sc.posterProxyURL('https://evil.example/a.jpg', 'w185'), '');
 
