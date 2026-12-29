@@ -374,7 +374,7 @@
         const isAdmin = global.__EP_NAV_IS_ADMIN === undefined ? true : Boolean(global.__EP_NAV_IS_ADMIN);
         const perms = Array.isArray(global.__EP_NAV_PERMISSIONS) ? global.__EP_NAV_PERMISSIONS : [];
         const hasPerm = key => isAdmin || perms.includes('all') || perms.includes(key) || perms.some(p => String(p).indexOf(key + ':') === 0);
-        const hasSubscriptions = isAdmin || hasPerm('subscriptions');
+        const hasSubscriptions = isAdmin;
         const hasGaps = hasSubscriptions || hasPerm('gaps');
         const hasRequests = hasSubscriptions || hasPerm('requests_admin') || hasPerm('requests_approve');
         return { isAdmin, hasSubscriptions, hasGaps, hasRequests };

@@ -2692,4 +2692,24 @@ test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, conten
   await reqEnv.ctx.SubscriptionCenter.updateRequestTicketStatus(99, 1, '秒传剧集');
   assert.ok(reqEnv.calls.some(c => c.url === '/api/manage/requests/12345/2/quick-import-approve' && c.body && c.body.event_id === 555));
   assert.equal(reqEnv.calls.some(c => c.url === '/api/manage/requests/99/status'), false, 'quick-import approve must not fall back to generic /status');
+
+  // 6. P2-R1 regression: sub_admin with permissions=['all'] MUST NOT call /api/subscription-center/*,
+  // hides admin tabs & promote button, and can switch smoothly between gaps and requests views.
+  const subAllEnv = makeEnv({ isAdmin: false, perms: ['all'], search: '?tab=gaps' });
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(subAllEnv.ctx.SubscriptionCenter.state.activeTab, 'gaps');
+  assert.equal(subAllEnv.calls.some(c => c.url.includes('/api/subscription-center/')), false, 'sub_admin(all) must never call /api/subscription-center/* on init');
+  for (const hiddenTab of ['templates', 'popular', 'pt', 'providers']) {
+    assert.equal(subAllEnv.tabBtns.find(b => b.id === 'tab-' + hiddenTab).classList.contains('hidden'), true, `tab ${hiddenTab} must be hidden for sub_admin(all)`);
+  }
+  assert.equal(subAllEnv.modeBtns.find(b => b.id === 'mode-subs').classList.contains('hidden'), true, 'subs mode button must be hidden for sub_admin(all)');
+  assert.doesNotMatch(subAllEnv.elements['sc-gaps-tbody'].innerHTML, /data-sc-gap-action="promote"/, 'promote button must be hidden for sub_admin(all)');
+  // Switching to requests view works cleanly without touching admin APIs
+  subAllEnv.ctx.SubscriptionCenter.switchTab('requests');
+  await new Promise(r => setImmediate(r));
+  assert.equal(subAllEnv.ctx.SubscriptionCenter.state.contentsMode, 'requests');
+  assert.equal(subAllEnv.elements['sc-requests-view-body'].classList.contains('hidden'), false);
+  assert.ok(subAllEnv.calls.some(c => c.url.startsWith('/api/manage/requests?')));
+  assert.equal(subAllEnv.calls.some(c => c.url.includes('/api/subscription-center/')), false, 'sub_admin(all) switching between gaps and requests must never call /api/subscription-center/*');
 });

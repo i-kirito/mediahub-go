@@ -547,6 +547,29 @@ func TestLegacyGapsAndRequestsAdminRedirectAndAuthFiveScenarios(t *testing.T) {
 			t.Fatalf("subNoPerm GET %s = %d want 403", deniedPath, dRec.Code)
 		}
 	}
+
+	// P2-R1 regression: sub_admin(["all"]) MUST NOT access admin-only subscription tabs;
+	// bare /subscriptions redirects 302 -> /subscriptions?tab=gaps, ?tab=gaps|requests return 200,
+	// and explicit admin tabs (?tab=providers|contents|templates|popular|pt) return 403.
+	subAll := &auth.Principal{UserID: "local:24", Username: "suball", Role: "sub_admin", AuthSource: "local", Permissions: []string{"all"}}
+	t.Run("sub_all_scoped_to_gaps_and_requests", func(t *testing.T) {
+		bareRec := doPageRequest(r, http.MethodGet, "/subscriptions", subAll)
+		if bareRec.Code != http.StatusFound || bareRec.Header().Get("Location") != "/subscriptions?tab=gaps" {
+			t.Fatalf("sub_admin(all) GET /subscriptions = %d loc=%q want 302 /subscriptions?tab=gaps", bareRec.Code, bareRec.Header().Get("Location"))
+		}
+		for _, allowed := range []string{"/subscriptions?tab=gaps", "/subscriptions?tab=requests"} {
+			okRec := doPageRequest(r, http.MethodGet, allowed, subAll)
+			if okRec.Code != http.StatusOK {
+				t.Fatalf("sub_admin(all) GET %s = %d want 200", allowed, okRec.Code)
+			}
+		}
+		for _, denied := range []string{"/subscriptions?tab=providers", "/subscriptions?tab=contents", "/subscriptions?tab=templates", "/subscriptions?tab=popular", "/subscriptions?tab=pt"} {
+			denyRec := doPageRequest(r, http.MethodGet, denied, subAll)
+			if denyRec.Code != http.StatusForbidden {
+				t.Fatalf("sub_admin(all) GET %s = %d want 403", denied, denyRec.Code)
+			}
+		}
+	})
 }
 
 func newStage23TestRouter(eng *TemplateEngine) http.Handler {

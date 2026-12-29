@@ -539,9 +539,8 @@ func (e *TemplateEngine) MountStage23PagesWithAuth(
 				if rt.Path == "/subscriptions" {
 					if p, ok := auth.PrincipalFromContext(req.Context()); ok && isLocalSubAdmin(p) {
 						tab := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("tab")))
-						hasFull := auth.SubAdminHasPage(p, "subscriptions")
-						hasGaps := hasFull || auth.SubAdminHasPage(p, "gaps")
-						hasReqs := hasFull || auth.SubAdminHasPage(p, "requests_admin", "requests_approve")
+						hasGaps := auth.SubAdminHasPage(p, "gaps")
+						hasReqs := auth.SubAdminHasPage(p, "requests_admin", "requests_approve")
 						switch tab {
 						case "gaps":
 							if !hasGaps {
@@ -554,23 +553,19 @@ func (e *TemplateEngine) MountStage23PagesWithAuth(
 								return
 							}
 						case "":
-							if !hasFull {
-								if hasGaps {
-									redirectLegacyPageToSubscriptions(w, req, "gaps")
-									return
-								}
-								if hasReqs {
-									redirectLegacyPageToSubscriptions(w, req, "requests")
-									return
-								}
-								http.Error(w, "无此页面权限", http.StatusForbidden)
+							if hasGaps {
+								redirectLegacyPageToSubscriptions(w, req, "gaps")
 								return
 							}
+							if hasReqs {
+								redirectLegacyPageToSubscriptions(w, req, "requests")
+								return
+							}
+							http.Error(w, "无此页面权限", http.StatusForbidden)
+							return
 						default:
-							if !hasFull {
-								http.Error(w, "无此页面权限", http.StatusForbidden)
-								return
-							}
+							http.Error(w, "无此页面权限", http.StatusForbidden)
+							return
 						}
 					}
 				}
