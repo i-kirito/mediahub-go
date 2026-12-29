@@ -731,7 +731,7 @@ document.addEventListener('keydown', event => {
             _resizeHandler: null,
             currentPage: 1,
             requestTotal: 0,
-            requestCounts: { all: 0, new: 0, update: 0, overdue: 0, '0': 0, '1': 0, '2': 0, '3': 0, '4': 0, '7': 0 },
+            requestCounts: { all: 0, new: 0, update: 0, overdue: 0, '0': 0, '1': 0, '2': 0, '3': 0, '4': 0, '7': 0, '8': 0 },
             requestLoadSeq: 0,
             requestInFlight: false,
             requestAbort: null,
@@ -780,8 +780,8 @@ document.addEventListener('keydown', event => {
                     this.searchQuery = urlParams.get('search').slice(0, 80);
                 }
                 const initFilter = String(urlParams.get('filter') || '').trim();
-                if (['all', 'new', 'update', 'overdue', '0', '1', '2', '3', '4', '7'].includes(initFilter)) {
-                    this.filterStatus = initFilter;
+                if (['all', 'new', 'update', 'overdue', '0', '1', '2', '3', '4', '7', '8'].includes(initFilter)) {
+                    this.filterStatus = /^\d+$/.test(initFilter) ? Number(initFilter) : initFilter;
                 }
                 this._lastAutoViewportW = window.innerWidth || 0;
                 this._lastAutoViewportH = window.innerHeight || 0;
@@ -1514,7 +1514,7 @@ document.addEventListener('keydown', event => {
                         this.requestTotal = Number(data.total || 0);
                         this.requestCounts = {
                             all: 0, new: 0, update: 0, overdue: 0,
-                            '0': 0, '1': 0, '2': 0, '3': 0, '4': 0, '7': 0,
+                            '0': 0, '1': 0, '2': 0, '3': 0, '4': 0, '7': 0, '8': 0,
                             ...(data.counts || {}),
                         };
                         const maxPage = Math.ceil(this.requestTotal / this.pageSize) || 1;
