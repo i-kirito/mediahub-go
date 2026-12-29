@@ -4139,6 +4139,7 @@ test('PR #80 autofix regressions: unknown-switch saveGapPolicy guard, targetCID/
 
 test('Default active filter and latest-updated sort: template markup, initial load, total KPI reset, explicit URL overrides, and sort switching', async () => {
   const html = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
 
   // 1. Template defaults: active KPI card carries is-active (not all), #sc-filter-status defaults to active, #sc-filter-sort defaults to updated_desc
@@ -4146,6 +4147,25 @@ test('Default active filter and latest-updated sort: template markup, initial lo
   assert.match(html, /class="ra-kpi-card sc-kpi-card sc-kpi-card--emerald is-active" data-sc-kpi="active"/);
   assert.match(html, /id="sc-filter-status"[\s\S]*?<option value="active" selected>追更中 \(active\)<\/option>/);
   assert.match(html, /id="sc-filter-sort"[\s\S]*?<option value="updated_desc" selected>最新更新<\/option>/);
+
+  const sortSelectMatch = html.match(/<select[^>]*id="sc-filter-sort"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(sortSelectMatch, 'template must render #sc-filter-sort select');
+  const sortOptionValues = Array.from(sortSelectMatch[1].matchAll(/<option\b[^>]*\bvalue="([^"]*)"/g), m => m[1]);
+  assert.deepEqual(sortOptionValues, [
+    'updated_desc',
+    'updated_asc',
+    'created_desc',
+    'created_asc',
+    'matched_desc',
+    'title_asc',
+  ]);
+
+  const filterSelectRuleMatch = css.match(/\.sc-filter-grid\s*>\s*\.ra-select\s*\{([^}]*)\}/);
+  assert.ok(filterSelectRuleMatch, 'subscriptions.css must define .sc-filter-grid > .ra-select');
+  const filterSelectRuleBody = filterSelectRuleMatch[1];
+  assert.match(filterSelectRuleBody, /width\s*:\s*100%\s*;/);
+  assert.match(filterSelectRuleBody, /min-width\s*:\s*0\s*;/);
+  assert.doesNotMatch(filterSelectRuleBody, /backdrop-filter/i);
 
   async function bootWithSearch(search) {
     const docListeners = {};
@@ -4163,6 +4183,19 @@ test('Default active filter and latest-updated sort: template markup, initial lo
     const elements = {};
     ids.forEach(id => { elements[id] = makeElement(id); });
     elements['sc-batch-bar'].classList.add('hidden');
+    const validSortOptionSet = new Set(sortOptionValues);
+    let currentSortValue = sortOptionValues[0] || '';
+    Object.defineProperty(elements['sc-filter-sort'], 'value', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return currentSortValue;
+      },
+      set(next) {
+        const normalized = String(next == null ? '' : next);
+        currentSortValue = validSortOptionSet.has(normalized) ? normalized : '';
+      },
+    });
 
     const contentCalls = [];
     const ctx = {
@@ -4301,4 +4334,21 @@ test('Default active filter and latest-updated sort: template markup, initial lo
   const invalidParams = new URL('http://local' + invalidEnv.contentCalls[0]).searchParams;
   assert.equal(invalidParams.get('status'), 'active');
   assert.equal(invalidParams.get('sort'), 'updated_desc');
+
+  // 8. Explicit URL query ?sort=updated_asc and ?sort=created_asc select real template options and forward to API
+  const updatedAscEnv = await bootWithSearch('?sort=updated_asc');
+  assert.equal(updatedAscEnv.elements['sc-filter-sort'].value, 'updated_asc');
+  const updatedAscParams = new URL('http://local' + updatedAscEnv.contentCalls[0]).searchParams;
+  assert.equal(updatedAscParams.get('status'), 'active');
+  assert.equal(updatedAscParams.get('sort'), 'updated_asc');
+
+  const createdAscEnv = await bootWithSearch('?sort=created_asc');
+  assert.equal(createdAscEnv.elements['sc-filter-sort'].value, 'created_asc');
+  const createdAscParams = new URL('http://local' + createdAscEnv.contentCalls[0]).searchParams;
+  assert.equal(createdAscParams.get('status'), 'active');
+  assert.equal(createdAscParams.get('sort'), 'created_asc');
+
+  // Verify browser-like <select> constraint: assigning a value absent from template options clears value to ''
+  createdAscEnv.elements['sc-filter-sort'].value = 'missing_template_option';
+  assert.equal(createdAscEnv.elements['sc-filter-sort'].value, '');
 });
