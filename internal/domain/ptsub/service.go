@@ -1101,7 +1101,13 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 
 	uploadMode := "magnet"
 	if magnetURL != "" && downloadURL == "" {
+		if infoHash == "" {
+			infoHash = extractMagnetInfoHash(magnetURL)
+		}
 		if err := s.qbPusher.AddMagnet(ctx, *targetClient, magnetURL, savePath, category); err != nil {
+			if errors.Is(err, ErrTorrentAlreadyInClient) {
+				return s.recordClientDuplicatePush(ctx, req, siteIDPtr, siteName, title, guid, infoHash, savePath, category, uploadMode, &clientID, targetClient.Name)
+			}
 			return s.recordFailedPush(ctx, site, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, targetClient.Password, err)
 		}
 	} else {
@@ -1153,6 +1159,9 @@ func (s *Service) dispatchCandidate(ctx context.Context, cfg *EngineConfig, site
 			}
 		}
 		if err := s.qbPusher.AddTorrentFile(ctx, *targetClient, title, torrentBytes, savePath, category); err != nil {
+			if errors.Is(err, ErrTorrentAlreadyInClient) {
+				return s.recordClientDuplicatePush(ctx, req, siteIDPtr, siteName, title, guid, infoHash, savePath, category, uploadMode, &clientID, targetClient.Name)
+			}
 			return s.recordFailedPush(ctx, site, req, siteIDPtr, siteName, guid, infoHash, savePath, category, &clientID, targetClient.Name, targetClient.Password, err)
 		}
 	}
@@ -1305,6 +1314,54 @@ func (s *Service) isCandidateInLibrary(ctx context.Context, sub subscription.Con
 		}
 	}
 	return false, ""
+}
+
+func (s *Service) recordClientDuplicatePush(
+	ctx context.Context,
+	req PushRequest,
+	siteID *int64,
+	siteName, title, guid, infoHash, savePath, category, uploadMode string,
+	clientID *int64,
+	clientName string,
+) (*PushResult, error) {
+	const dupMsg = "qBittorrent 中已存在相同种子，已跳过重复推送"
+	infoHash = CanonicalizeInfoHash(infoHash)
+	hist, err := s.store.RecordDispatch(ctx, DispatchHistoryItem{
+		SubscriptionID: req.SubscriptionID,
+		SiteID:         siteID,
+		SiteName:       siteName,
+		TorrentTitle:   title,
+		TorrentGUID:    guid,
+		InfoHash:       infoHash,
+		SizeBytes:      req.SizeBytes,
+		Season:         req.Season,
+		Episode:        req.Episode,
+		RuleScore:      req.RuleScore,
+		TargetClientID: clientID,
+		TargetSavePath: savePath,
+		DryRun:         false,
+		Status:         StatusSkippedDuplicate,
+		Message:        dupMsg,
+	})
+	if err != nil && !isUniqueErr(err) {
+		return nil, err
+	}
+	msg := hist.Message
+	if msg == "" {
+		msg = dupMsg
+	}
+	return &PushResult{
+		DryRun:         false,
+		Status:         StatusSkippedDuplicate,
+		Message:        msg,
+		TargetClientID: clientID,
+		TargetClient:   clientName,
+		SavePath:       savePath,
+		Category:       category,
+		UploadMode:     uploadMode,
+		InfoHash:       infoHash,
+		History:        hist,
+	}, nil
 }
 
 func (s *Service) recordFailedPush(

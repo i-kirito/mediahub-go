@@ -2166,3 +2166,173 @@ func TestAnalyzeQualityWebGroupRecognitionAndUnknownSourceLateralWash(t *testing
 		t.Errorf("expected 720p(unknown) -> 1080p WEB-DL allowed, got blocked: %q", reason)
 	}
 }
+
+func TestCustomRSS_QB53JSONAnd409DuplicateStopRetryLoop(t *testing.T) {
+	ctx := context.Background()
+	mgr, subSvc := openTestDB(t)
+
+	bodyTorrent := sampleBencodeTorrent("The.Body.2012")
+	bodyHash := ExtractTorrentInfoHash(bodyTorrent)
+	stoneTorrent := sampleBencodeTorrent("Dr.STONE.S04E01")
+	stoneHash := ExtractTorrentInfoHash(stoneTorrent)
+
+	var qbAddCalls atomic.Int32
+	var qbMode atomic.Value
+	qbMode.Store("json_ok")
+
+	qbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "QBT_SID", Value: "sid-v53", Path: "/"})
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/v2/torrents/add":
+			qbAddCalls.Add(1)
+			switch qbMode.Load().(string) {
+			case "json_ok":
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"added_torrent_ids":["` + bodyHash + `"],"failure_count":0,"pending_count":0,"success_count":1}`))
+			case "conflict_dup":
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte("Conflict"))
+			}
+		case "/api/v2/torrents/info":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			hashes := r.URL.Query().Get("hashes")
+			if hashes == stoneHash {
+				_ = json.NewEncoder(w).Encode([]map[string]string{{"hash": stoneHash}})
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(qbSrv.Close)
+
+	var currentXML atomic.Value
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dl/the-body.torrent":
+			_, _ = w.Write(bodyTorrent)
+		case "/dl/dr-stone.torrent":
+			_, _ = w.Write(stoneTorrent)
+		default:
+			_, _ = w.Write([]byte(currentXML.Load().(string)))
+		}
+	}))
+	t.Cleanup(rssSrv.Close)
+
+	recog := &fakeRecognizer{
+		byQuery: map[string]*RecognizedMedia{
+			"the body": {TMDBID: 158011, MediaType: "movie", Title: "The Body", Year: 2012},
+			"dr.stone": {TMDBID: 86031, MediaType: "tv", Title: "Dr.STONE", Year: 2019},
+			"dr stone": {TMDBID: 86031, MediaType: "tv", Title: "Dr.STONE", Year: 2019},
+		},
+	}
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer, []byte("test-secret-key-32-bytes-long!!!")),
+		WithSubscriptionService(subSvc),
+		WithMediaRecognizer(recog),
+		WithDownloadClientProvider(&staticClientsProvider{
+			clients: []DownloadClientInfo{{
+				ID: 1, Name: "qb115-oracle", ClientType: "qbittorrent", BaseURL: qbSrv.URL,
+				Username: "admin", Password: "pw", Enabled: true, IsDefault: true,
+			}},
+		}),
+	)
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	feedURL := rssSrv.URL + "/feed"
+	useFilter := false
+	pol := DefaultQualityWashPolicy()
+	pol.WaitNextHit = false
+	pol.PriorSeasonGate = false
+	task, err := svc.CreateCustomRSSTask(ctx, CustomRSSTaskUpsertRequest{
+		Name:      "qB53 Regression Task",
+		Mode:      CustomRSSModeQualityWash,
+		RSSURLs:   &feedURL,
+		UseFilter: &useFilter,
+		Policy:    &pol,
+	})
+	if err != nil {
+		t.Fatalf("CreateCustomRSSTask: %v", err)
+	}
+	dryFalse := false
+
+	// 1) qB v5.3.0 JSON success response marks record downloaded and does not retry on next run.
+	itemBody := rssItemXML("The.Body.2012.1080p.BluRay.x264-Grp", "", rssSrv.URL+"/dl/the-body.torrent", 10<<30, "guid-the-body")
+	currentXML.Store(buildRSSXML(itemBody))
+	qbMode.Store("json_ok")
+
+	r1, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("round 1 (v5.3 JSON): %v", err)
+	}
+	if r1.DownloadedCount != 1 || r1.FailedCount != 0 || qbAddCalls.Load() != 1 {
+		t.Fatalf("round 1 unexpected result: %+v (qbAddCalls=%d)", r1, qbAddCalls.Load())
+	}
+
+	// Re-run with same RSS item -> already recorded in pt_custom_rss_records, zero new qB calls.
+	r2, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("round 2 (v5.3 JSON repeat): %v", err)
+	}
+	if r2.DownloadedCount != 0 || r2.FailedCount != 0 || qbAddCalls.Load() != 1 {
+		t.Fatalf("round 2 should skip already-recorded item without calling qB: %+v (qbAddCalls=%d)", r2, qbAddCalls.Load())
+	}
+
+	// 2) qB v5.3.0 HTTP 409 Conflict + matching torrents/info records StatusSkippedDuplicate,
+	// persists pt_custom_rss_records, and terminates the 30-minute retry loop on subsequent runs.
+	itemStone := rssItemXML("Dr.STONE.S04E01.1080p.WEB-DL.H264-Grp", "", rssSrv.URL+"/dl/dr-stone.torrent", 2<<30, "guid-dr-stone")
+	currentXML.Store(buildRSSXML(itemBody, itemStone))
+	qbMode.Store("conflict_dup")
+
+	r3, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("round 3 (409 dup): %v", err)
+	}
+	if r3.DownloadedCount != 1 || r3.FailedCount != 0 || qbAddCalls.Load() != 2 {
+		t.Fatalf("round 3 expected 409 verified duplicate to count as handled (downloaded=1, failed=0, qbAddCalls=2), got %+v (qbAddCalls=%d)", r3, qbAddCalls.Load())
+	}
+
+	// Next scheduled run with same RSS item -> MUST NOT retry qB!
+	r4, err := svc.RunCustomRSSTask(ctx, task.ID, CustomRSSRunRequest{DryRun: &dryFalse})
+	if err != nil {
+		t.Fatalf("round 4 (409 dup repeat): %v", err)
+	}
+	if r4.DownloadedCount != 0 || r4.FailedCount != 0 || qbAddCalls.Load() != 2 {
+		t.Fatalf("round 4 should NOT retry after 409 duplicate persisted record: %+v (qbAddCalls=%d)", r4, qbAddCalls.Load())
+	}
+
+	// Verify pt_custom_rss_records has both items recorded and pt_dispatch_history has pushed + skipped_duplicate.
+	records, err := svc.store.ListCustomRSSRecords(ctx, task.ID, CustomRSSRecordsFilter{Limit: 20})
+	if err != nil {
+		t.Fatalf("ListCustomRSSRecords: %v", err)
+	}
+	if len(records) < 2 {
+		t.Fatalf("expected at least 2 persisted custom RSS records, got %d", len(records))
+	}
+	hist, err := svc.ListHistory(ctx, HistoryFilter{Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("ListHistory: %v", err)
+	}
+	var gotPushed, gotDup, gotFailed int
+	for _, it := range hist.Items {
+		switch it.Status {
+		case StatusPushed:
+			gotPushed++
+		case StatusSkippedDuplicate:
+			gotDup++
+		case StatusFailed:
+			gotFailed++
+		}
+	}
+	if gotPushed != 1 || gotDup != 1 || gotFailed != 0 {
+		t.Fatalf("dispatch history = (pushed=%d, skipped_duplicate=%d, failed=%d), want (1, 1, 0)", gotPushed, gotDup, gotFailed)
+	}
+}
