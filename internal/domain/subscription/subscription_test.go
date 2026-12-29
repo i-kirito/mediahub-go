@@ -1463,6 +1463,8 @@ func TestFBZPosterNormalization_UpgradesBangumiHTTPAndProxiesRelativePaths(t *te
 		{"bangumi_http_80", "http://LAIN.BGM.TV:80/pic/cover/c/0a/ff/998877_xy-1.jpg", "", false, "https://lain.bgm.tv/pic/cover/c/0a/ff/998877_xy-1.jpg"},
 		{"bangumi_non80", "http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg", "", false, "http://lain.bgm.tv:8080/pic/cover/l/8f/2a/123456_AbCdE.jpg"},
 		{"fbz_relative_primary", "/Items/uuid-1234/Images/Primary?api_key=leak", "uuid-1234", true, "/api/proxy/image/uuid-1234/primary"},
+		{"fbz_abs_primary", "https://fbz.example/Items/uuid-9999/Images/Primary?API_KEY=secret", "", false, "/api/proxy/image/uuid-9999/primary"},
+		{"douban_strip_sensitive_params", "https://img1.doubanio.com/view/photo/s_ratio_poster/public/p123456.jpg?API_KEY=secret&access_token=abc", "", false, "https://img1.doubanio.com/view/photo/s_ratio_poster/public/p123456.jpg"},
 		{"fbz_in_lib_empty_poster", "", "uuid-5678", true, "/api/proxy/image/uuid-5678/primary"},
 		{"tmdb_single_file", "/abcDEF1234.jpg", "", false, "/abcDEF1234.jpg"},
 	}

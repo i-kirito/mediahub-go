@@ -614,6 +614,26 @@ func (s *Service) PopularSchedulerReloadCount() int64 {
 	return s.schedReloadCount.Load()
 }
 
+func shouldResetPopularLastRun(prevEnabled bool, prevCron string, next *PopularConfig) bool {
+	if next == nil {
+		return false
+	}
+	return next.CronExpr != prevCron || (next.Enabled && !prevEnabled)
+}
+
+func applyPopularSchedulerReload(cfg *PopularConfig, lastRunAt *time.Time, lastEnabled *bool, lastCronExpr *string) bool {
+	if cfg == nil {
+		return false
+	}
+	reset := shouldResetPopularLastRun(*lastEnabled, *lastCronExpr, cfg)
+	if reset && lastRunAt != nil {
+		*lastRunAt = time.Time{}
+	}
+	*lastCronExpr = cfg.CronExpr
+	*lastEnabled = cfg.Enabled
+	return reset
+}
+
 // StartScheduler starts the background popular-subscription scheduler loop.
 // When popular_subscription_configs.enabled is false (the default), it performs no runs.
 func (s *Service) StartScheduler(ctx context.Context) {
@@ -632,6 +652,10 @@ func (s *Service) StartScheduler(ctx context.Context) {
 		var lastRunAt time.Time
 		var lastCronExpr string
 		var lastEnabled bool
+		if initCfg, err := s.store.GetPopularConfig(runCtx); err == nil && initCfg != nil {
+			lastCronExpr = initCfg.CronExpr
+			lastEnabled = initCfg.Enabled
+		}
 		for {
 			select {
 			case <-runCtx.Done():
@@ -639,11 +663,7 @@ func (s *Service) StartScheduler(ctx context.Context) {
 			case <-s.schedReloadCh:
 				cfg, err := s.store.GetPopularConfig(runCtx)
 				if err == nil && cfg != nil {
-					if cfg.CronExpr != lastCronExpr || (cfg.Enabled && !lastEnabled) {
-						lastRunAt = time.Time{}
-					}
-					lastCronExpr = cfg.CronExpr
-					lastEnabled = cfg.Enabled
+					applyPopularSchedulerReload(cfg, &lastRunAt, &lastEnabled, &lastCronExpr)
 					if s.logger != nil {
 						s.logger.Info("popular subscription scheduler reloaded",
 							"enabled", cfg.Enabled,
@@ -653,7 +673,11 @@ func (s *Service) StartScheduler(ctx context.Context) {
 					}
 				}
 			case now := <-ticker.C:
-				s.tickPopularScheduler(runCtx, now.In(time.Local), &lastRunAt)
+				cfg, err := s.store.GetPopularConfig(runCtx)
+				if err == nil && cfg != nil {
+					applyPopularSchedulerReload(cfg, &lastRunAt, &lastEnabled, &lastCronExpr)
+					s.tickPopularSchedulerWithConfig(runCtx, now.In(time.Local), cfg, &lastRunAt)
+				}
 			}
 		}
 	}()
@@ -677,7 +701,14 @@ func (s *Service) StopScheduler() {
 
 func (s *Service) tickPopularScheduler(ctx context.Context, now time.Time, lastRunAt *time.Time) {
 	cfg, err := s.store.GetPopularConfig(ctx)
-	if err != nil || cfg == nil || !cfg.Enabled {
+	if err != nil || cfg == nil {
+		return
+	}
+	s.tickPopularSchedulerWithConfig(ctx, now, cfg, lastRunAt)
+}
+
+func (s *Service) tickPopularSchedulerWithConfig(ctx context.Context, now time.Time, cfg *PopularConfig, lastRunAt *time.Time) {
+	if cfg == nil || !cfg.Enabled {
 		return
 	}
 	interval := time.Duration(cfg.IntervalMinutes) * time.Minute

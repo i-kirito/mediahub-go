@@ -212,3 +212,78 @@ func TestFBZRankingsErrorsRedirectsAndUnconfigured(t *testing.T) {
 		t.Fatal("redirect target must never be contacted")
 	}
 }
+
+func TestFBZRankingsTimeoutNotTruncatedByClientDefault(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(120 * time.Millisecond)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == fbzRankingsPath:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tab":             "external",
+				"chartKey":        "slow_chart",
+				"availableCharts": []any{},
+				"items": []map[string]any{
+					{
+						"rank":       1,
+						"itemType":   "movie",
+						"detailType": "movie",
+						"title":      "慢查询测试影片",
+						"year":       2026,
+						"rating":     8.4,
+						"tmdbId":     "123456",
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == fbzRankingsSyncPath:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"chartsUpdated":  12,
+				"entriesWritten": 420,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// Default HTTPClient timeout (50ms) is shorter than server latency (120ms);
+	// fbzRankingsCall must rely on its own 15s/30s context timeout instead.
+	client := NewClient(srv.URL, "secret", 50*time.Millisecond)
+	ctx := context.Background()
+
+	resp, err := client.FetchExternalRankings(ctx, "slow_chart", 10)
+	if err != nil {
+		t.Fatalf("FetchExternalRankings must not be truncated by 50ms client timeout: %v", err)
+	}
+	if len(resp.Items) != 1 || resp.Items[0].Title != "慢查询测试影片" {
+		t.Fatalf("unexpected rankings response: %+v", resp)
+	}
+
+	syncRes, err := client.SyncExternalRankingCharts(ctx)
+	if err != nil {
+		t.Fatalf("SyncExternalRankingCharts must not be truncated by 50ms client timeout: %v", err)
+	}
+	if syncRes.ChartsUpdated != 12 || syncRes.EntriesWritten != 420 {
+		t.Fatalf("unexpected sync result: %+v", syncRes)
+	}
+}
+
+func TestFBZRankingsRejectsMismatchedUpstreamChartKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tab":             "external",
+			"chartKey":        "other_chart",
+			"availableCharts": []any{},
+			"items":           []any{},
+		})
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "secret", 2*time.Second)
+	_, err := client.FetchExternalRankings(context.Background(), "deleted_chart", 10)
+	if err == nil {
+		t.Fatal("expected error when upstream silently falls back to a different chartKey")
+	}
+	if !strings.Contains(err.Error(), "deleted_chart") || !strings.Contains(err.Error(), "other_chart") {
+		t.Fatalf("expected error to mention requested and returned chart keys, got: %v", err)
+	}
+}

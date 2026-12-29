@@ -4496,3 +4496,194 @@ test('FBZ dynamic popular rankings: renders live charts without hardcoded defaul
   assert.match(degradedHTML, /data-sc-pop-retry-charts/);
   assert.doesNotMatch(degradedHTML, /tmdb_trending_movie/);
 });
+
+test('PR #94 P1 regression: concurrent togglePopularChart out-of-order responses and in-flight rerender checkbox recovery', async () => {
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+  const ids = [
+    'sc-pop-enabled', 'sc-pop-skip-lib', 'sc-pop-skip-exist',
+    'sc-pop-cron', 'sc-pop-interval', 'sc-pop-max-add',
+    'sc-pop-movie-tpl', 'sc-pop-tv-tpl',
+    'sc-pop-catalog-meta', 'sc-pop-filter-pills', 'sc-pop-chart-search',
+    'sc-pop-sources-grid', 'sc-pop-runs-tbody', 'sc-btn-popular-sync-charts',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+
+  // Track active card/checkbox nodes rebuilt whenever sc-pop-sources-grid.innerHTML is updated.
+  let activeCards = [];
+  let activeCheckboxes = [];
+  const gridEl = elements['sc-pop-sources-grid'];
+  let rawGridHTML = '';
+  Object.defineProperty(gridEl, 'innerHTML', {
+    get() { return rawGridHTML; },
+    set(html) {
+      rawGridHTML = String(html || '');
+      activeCards = [];
+      activeCheckboxes = [];
+      const cardRe = /<div class="sc-source-card" data-sc-source-card="([^"]+)">([\s\S]*?)<\/div><\/div>/g;
+      let m;
+      while ((m = cardRe.exec(rawGridHTML)) !== null) {
+        const key = m[1];
+        const body = m[2];
+        const inputMatch = body.match(/<input type="checkbox" data-sc-src-field="enabled"[^>]*>/);
+        const inputTag = inputMatch ? inputMatch[0] : '';
+        const cb = {
+          checked: /\bchecked\b/.test(inputTag),
+          disabled: /\bdisabled\b/.test(inputTag),
+          getAttribute(attr) { return attr === 'data-sc-chart-key' ? key : ''; },
+        };
+        activeCheckboxes.push(cb);
+        activeCards.push({
+          getAttribute(attr) { return attr === 'data-sc-source-card' ? key : ''; },
+          querySelector(sel) {
+            if (sel === '[data-sc-src-field="enabled"]') return cb;
+            return null;
+          },
+        });
+      }
+    },
+  });
+
+  const pendingToggles = new Map();
+  const makeDeferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      cookie: 'ep_csrf=test-csrf-token',
+      getElementById: id => elements[id] || null,
+      querySelectorAll(sel) {
+        if (sel === '[data-sc-source-card]') return activeCards;
+        if (sel === '[data-sc-source-card] input[data-sc-src-field="enabled"]') return activeCheckboxes;
+        return [];
+      },
+      addEventListener() {},
+    },
+    async fetch(url, opts) {
+      if (url.endsWith('/popular/charts/toggle')) {
+        const parsed = JSON.parse(opts.body);
+        const d = makeDeferred();
+        pendingToggles.set(parsed.chart_key, { deferred: d, parsed });
+        return d.promise;
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+
+  const sc = ctx.SubscriptionCenter;
+  sc.state.popularCatalog = { fbz_configured: true, fbz_available: true, limit_max: 100 };
+  sc.state.popularCharts = [
+    { chart_key: 'chart_a', name: '榜单 A', kind: 'movie', item_count: 20, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
+    { chart_key: 'chart_b', name: '榜单 B', kind: 'tv', item_count: 20, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
+    { chart_key: 'chart_c', name: '榜单 C', kind: 'mixed', item_count: 20, config: { enabled: false, min_rating: 0, min_year: 0, max_items: 20 } },
+  ];
+  sc.state.popularConfig = {
+    enabled: false,
+    cron_expr: '0 */6 * * *',
+    interval_minutes: 360,
+    max_add_per_run: 10,
+    skip_in_library: true,
+    skip_existing_subscription: true,
+    sources: {},
+  };
+  sc.renderPopularConfig();
+
+  // 1. Concurrent toggles: chart_b resolves first, chart_a resolves later with a stale config snapshot lacking chart_b.
+  const cbA1 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_a');
+  const cbB1 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_b');
+  cbA1.checked = true;
+  cbB1.checked = true;
+  const pA = sc.togglePopularChart('chart_a', true, cbA1);
+  const pB = sc.togglePopularChart('chart_b', true, cbB1);
+
+  assert.ok(pendingToggles.has('chart_a') && pendingToggles.has('chart_b'));
+
+  // Trigger in-flight rerender producing brand-new checkbox DOM instances (initially disabled: true).
+  sc.renderPopularChartsGrid();
+  const cbA2 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_a');
+  const cbB2 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_b');
+  assert.notEqual(cbA2, cbA1, 'rerender must produce a new checkbox instance for chart_a');
+  assert.equal(cbA2.disabled, true, 'in-flight rerendered checkbox for chart_a must start disabled');
+  assert.equal(cbB2.disabled, true, 'in-flight rerendered checkbox for chart_b must start disabled');
+
+  // Resolve chart_b FIRST
+  pendingToggles.get('chart_b').deferred.resolve({
+    ok: true,
+    json: async () => ({
+      status: 'success',
+      data: {
+        chart_key: 'chart_b',
+        auto_enabled_scheduler: true,
+        source: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 },
+        config: {
+          enabled: true,
+          sources: { chart_b: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 } },
+        },
+      },
+    }),
+  });
+  await pB;
+
+  // Resolve chart_a SECOND with stale config snapshot that does NOT contain chart_b
+  pendingToggles.get('chart_a').deferred.resolve({
+    ok: true,
+    json: async () => ({
+      status: 'success',
+      data: {
+        chart_key: 'chart_a',
+        auto_enabled_scheduler: true,
+        source: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 },
+        config: {
+          enabled: false,
+          sources: { chart_a: { enabled: true, min_rating: 0, min_year: 0, max_items: 20 } },
+        },
+      },
+    }),
+  });
+  await pA;
+
+  // Both chart_a and chart_b must remain enabled in state AND collectPopularConfig(),
+  // and rerendered checkboxes must be unlocked (disabled === false) and checked === true.
+  assert.equal(sc.state.popularConfig.sources.chart_a.enabled, true);
+  assert.equal(sc.state.popularConfig.sources.chart_b.enabled, true);
+  assert.equal(sc.state.popularConfig.enabled, true, 'stale response must not regress top-level enabled');
+  assert.equal(cbA2.disabled, false, 'rerendered chart_a checkbox must be re-enabled on settle');
+  assert.equal(cbA2.checked, true, 'rerendered chart_a checkbox must be checked on success');
+  assert.equal(cbB2.disabled, false, 'rerendered chart_b checkbox must be re-enabled on settle');
+  assert.equal(cbB2.checked, true, 'rerendered chart_b checkbox must be checked on success');
+
+  const collected = sc.collectPopularConfig();
+  assert.equal(collected.sources.chart_a.enabled, true);
+  assert.equal(collected.sources.chart_b.enabled, true);
+
+  // 2. Failure path with in-flight rerender: new checkbox must roll back to checked === false and disabled === false.
+  const cbC1 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_c');
+  cbC1.checked = true;
+  const pC = sc.togglePopularChart('chart_c', true, cbC1);
+  sc.renderPopularChartsGrid();
+  const cbC2 = activeCheckboxes.find(c => c.getAttribute('data-sc-chart-key') === 'chart_c');
+  assert.equal(cbC2.disabled, true);
+
+  pendingToggles.get('chart_c').deferred.resolve({
+    ok: false,
+    status: 500,
+    json: async () => ({ status: 'error', message: '服务器保存失败' }),
+  });
+  await pC;
+
+  assert.equal(cbC2.disabled, false, 'rerendered chart_c checkbox must be re-enabled on failure');
+  assert.equal(cbC2.checked, false, 'rerendered chart_c checkbox must roll back to unchecked on failure');
+  assert.equal(cbC1.disabled, false);
+  assert.equal(cbC1.checked, false);
+});

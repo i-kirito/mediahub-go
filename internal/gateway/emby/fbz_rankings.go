@@ -195,6 +195,9 @@ func (c *HTTPClient) fbzRankingsCall(ctx context.Context, timeout time.Duration,
 	// FBZ native API lives at application root (outside /emby) and must never
 	// follow redirects that could forward X-Emby-Token to another origin.
 	root := c.fbzNoRedirect(strings.TrimSuffix(c.baseURL, "/emby"))
+	if root.httpClient != nil {
+		root.httpClient.Timeout = 0
+	}
 	return root.doRaw(callCtx, method, path, query, body, true)
 }
 
@@ -233,6 +236,9 @@ func (c *HTTPClient) FetchExternalRankings(ctx context.Context, chartKey string,
 	var resp FBZExternalRankingsResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("解析 FBZ 排行榜响应失败: %w", err)
+	}
+	if key != "" && strings.TrimSpace(resp.ChartKey) != "" && !strings.EqualFold(strings.TrimSpace(resp.ChartKey), key) {
+		return nil, fmt.Errorf("FBZ 排行榜 %q 不存在或已变更（上游返回 %q）", key, strings.TrimSpace(resp.ChartKey))
 	}
 	if resp.AvailableCharts == nil {
 		resp.AvailableCharts = []FBZRankingChartMeta{}

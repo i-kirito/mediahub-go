@@ -85,6 +85,7 @@
         popularSearch: '',
         popularLoading: false,
         popularLoadSeq: 0,
+        popularMutationSeq: 0,
         popularAbortCtrl: null,
         popularTogglingKeys: new Set(),
         popularGlobalSaving: false,
@@ -1465,7 +1466,7 @@
     }
 
     function popularChartNameMap() {
-        const map = {};
+        const map = Object.create(null);
         (state.popularCharts || []).forEach(ch => {
             if (ch && ch.chart_key) map[ch.chart_key] = ch.name || ch.chart_key;
         });
@@ -1750,6 +1751,27 @@
         };
     }
 
+    function syncChartToggleCheckboxDOM(chartKey, fallbackInputEl, enabled, disabled) {
+        const seen = new Set();
+        if (fallbackInputEl) {
+            seen.add(fallbackInputEl);
+            if (typeof enabled === 'boolean') fallbackInputEl.checked = enabled;
+            if (typeof disabled === 'boolean') fallbackInputEl.disabled = disabled;
+        }
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            const nodes = global.document.querySelectorAll('[data-sc-source-card] input[data-sc-src-field="enabled"]');
+            if (nodes && typeof nodes.forEach === 'function') {
+                nodes.forEach(el => {
+                    if (!el || seen.has(el) || typeof el.getAttribute !== 'function') return;
+                    if (el.getAttribute('data-sc-chart-key') !== chartKey) return;
+                    seen.add(el);
+                    if (typeof enabled === 'boolean') el.checked = enabled;
+                    if (typeof disabled === 'boolean') el.disabled = disabled;
+                });
+            }
+        }
+    }
+
     async function togglePopularChart(chartKey, nextEnabled, inputEl) {
         const key = String(chartKey || '').trim();
         if (!key) return;
@@ -1757,13 +1779,14 @@
             if (inputEl) inputEl.checked = !nextEnabled;
             return;
         }
+        const mutSeq = ++state.popularMutationSeq;
         const chart = (state.popularCharts || []).find(c => c.chart_key === key);
         const chartName = (chart && chart.name) ? chart.name : key;
         const cardEl = inputEl && typeof inputEl.closest === 'function' ? inputEl.closest('[data-sc-source-card]') : null;
         const thresholds = readCardThresholds(key, cardEl);
 
         state.popularTogglingKeys.add(key);
-        if (inputEl) inputEl.disabled = true;
+        syncChartToggleCheckboxDOM(key, inputEl, undefined, true);
         try {
             const res = await apiFetch('/popular/charts/toggle', {
                 method: 'POST',
@@ -1777,17 +1800,25 @@
                 },
             });
             const data = res.data || {};
-            if (data.config) {
-                state.popularConfig = data.config;
-            } else {
-                if (!state.popularConfig) state.popularConfig = { sources: {} };
-                if (!state.popularConfig.sources) state.popularConfig.sources = {};
-                state.popularConfig.sources[key] = Object.assign({ enabled: !!nextEnabled }, thresholds);
+            if (!state.popularConfig || typeof state.popularConfig !== 'object') {
+                state.popularConfig = { sources: {} };
             }
-            if (chart && data.source) {
-                chart.config = Object.assign({}, data.source);
+            if (!state.popularConfig.sources || typeof state.popularConfig.sources !== 'object') {
+                state.popularConfig.sources = {};
             }
-            if (byId('sc-pop-enabled')) {
+            const nextSource = (data.source && typeof data.source === 'object')
+                ? Object.assign({}, data.source)
+                : Object.assign({ enabled: !!nextEnabled }, thresholds);
+            state.popularConfig.sources[key] = nextSource;
+            if (data.config && typeof data.config === 'object' && mutSeq === state.popularMutationSeq) {
+                const topFields = Object.assign({}, data.config);
+                delete topFields.sources;
+                Object.assign(state.popularConfig, topFields);
+            }
+            if (chart) {
+                chart.config = Object.assign({}, nextSource);
+            }
+            if (mutSeq === state.popularMutationSeq && byId('sc-pop-enabled')) {
                 byId('sc-pop-enabled').checked = !!(state.popularConfig && state.popularConfig.enabled);
             }
             renderPopularCatalogMeta();
@@ -1805,11 +1836,13 @@
                 notify('info', '已关闭榜单', '已关闭「' + chartName + '」自动订阅');
             }
         } catch (err) {
-            if (inputEl) inputEl.checked = !nextEnabled;
+            const rollbackEnabled = getPopularSourceState(key, chart && chart.config).enabled;
+            syncChartToggleCheckboxDOM(key, inputEl, rollbackEnabled, false);
             notify('error', '切换榜单开关失败', err ? err.message : '');
         } finally {
             state.popularTogglingKeys.delete(key);
-            if (inputEl) inputEl.disabled = false;
+            const finalEnabled = getPopularSourceState(key, chart && chart.config).enabled;
+            syncChartToggleCheckboxDOM(key, inputEl, finalEnabled, false);
         }
     }
 
@@ -1818,15 +1851,19 @@
             if (inputEl) inputEl.checked = !nextEnabled;
             return;
         }
+        const mutSeq = ++state.popularMutationSeq;
         state.popularGlobalSaving = true;
         if (inputEl) inputEl.disabled = true;
         try {
             const payload = collectPopularConfig();
             payload.enabled = !!nextEnabled;
             const res = await apiFetch('/popular/config', { method: 'PUT', body: payload });
-            state.popularConfig = res.data || payload;
-            if (byId('sc-pop-enabled')) byId('sc-pop-enabled').checked = !!state.popularConfig.enabled;
-            if (state.popularConfig.enabled) {
+            const nextCfg = res.data || payload;
+            if (mutSeq === state.popularMutationSeq) {
+                state.popularConfig = nextCfg;
+                if (byId('sc-pop-enabled')) byId('sc-pop-enabled').checked = !!state.popularConfig.enabled;
+            }
+            if (nextCfg.enabled) {
                 notify('success', '定时订阅已启用', '将按计划自动抓取已开启的 FBZ 榜单');
             } else {
                 notify('info', '定时订阅已暂停', '已暂停定时调度，已开启的榜单清单已保留');
@@ -1849,6 +1886,12 @@
             const res = await apiFetch('/popular/charts/sync', { method: 'POST', body: {} });
             const data = res.data || {};
             if (data.catalog) {
+                ++state.popularLoadSeq;
+                if (state.popularAbortCtrl && typeof state.popularAbortCtrl.abort === 'function') {
+                    try { state.popularAbortCtrl.abort(); } catch (_) {}
+                }
+                state.popularAbortCtrl = null;
+                state.popularLoading = false;
                 state.popularCatalog = data.catalog;
                 state.popularCharts = Array.isArray(data.catalog.charts) ? data.catalog.charts : [];
                 if (data.catalog.config) state.popularConfig = data.catalog.config;
@@ -1905,9 +1948,12 @@
     }
 
     async function savePopularConfig() {
+        const mutSeq = ++state.popularMutationSeq;
         try {
             const res = await apiFetch('/popular/config', { method: 'PUT', body: collectPopularConfig() });
-            state.popularConfig = res.data;
+            if (mutSeq === state.popularMutationSeq && res.data) {
+                state.popularConfig = res.data;
+            }
             renderPopularCatalogMeta();
             renderPopularFilterPills();
             notify('success', '保存成功', '榜单自动订阅配置已更新');

@@ -632,3 +632,72 @@ func TestPopularChartToggleAutoEnablesAndReloadsSchedulerRaceFree(t *testing.T) 
 		t.Fatalf("unexpected state after disabling c1: %+v", resOff)
 	}
 }
+
+func TestPopularSchedulerReloadLastRunResetPolicy(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	ctx := context.Background()
+
+	// Seed scheduler as already enabled with a fixed cron expression.
+	initCfg, err := svc.UpdatePopularConfig(ctx, PopularConfig{
+		Enabled:         true,
+		CronExpr:        "0 */6 * * *",
+		IntervalMinutes: 360,
+		MaxAddPerRun:    10,
+		Sources: PopularSourcesConfig{
+			"chart_a": {Enabled: true, MaxItems: 20},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdatePopularConfig: %v", err)
+	}
+
+	lastEnabled := initCfg.Enabled
+	lastCron := initCfg.CronExpr
+	originalRunAt := time.Date(2026, 12, 29, 6, 0, 0, 0, time.Local)
+	lastRunAt := originalRunAt
+
+	// 1. Toggling a single chart while already enabled and keeping cron_expr unchanged must NOT reset lastRunAt.
+	toggled, err := svc.TogglePopularChart(ctx, PopularChartToggleRequest{
+		ChartKey: "chart_b",
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("TogglePopularChart: %v", err)
+	}
+	if shouldResetPopularLastRun(lastEnabled, lastCron, toggled.Config) {
+		t.Fatal("shouldResetPopularLastRun must return false when enabled and cron_expr are unchanged")
+	}
+	if reset := applyPopularSchedulerReload(toggled.Config, &lastRunAt, &lastEnabled, &lastCron); reset || !lastRunAt.Equal(originalRunAt) {
+		t.Fatalf("toggling single chart must preserve lastRunAt=%v, got reset=%v lastRunAt=%v", originalRunAt, reset, lastRunAt)
+	}
+
+	// 2. Changing cron_expr MUST reset lastRunAt.
+	nextCronCfg := *toggled.Config
+	nextCronCfg.CronExpr = "0 */4 * * *"
+	if !shouldResetPopularLastRun(lastEnabled, lastCron, &nextCronCfg) {
+		t.Fatal("shouldResetPopularLastRun must return true when cron_expr changes")
+	}
+	if reset := applyPopularSchedulerReload(&nextCronCfg, &lastRunAt, &lastEnabled, &lastCron); !reset || !lastRunAt.IsZero() {
+		t.Fatalf("changing cron_expr must reset lastRunAt, got reset=%v lastRunAt=%v", reset, lastRunAt)
+	}
+	if lastCron != "0 */4 * * *" {
+		t.Fatalf("expected lastCron updated to 0 */4 * * *, got %q", lastCron)
+	}
+
+	// 3. Disabling does not reset lastRunAt; re-enabling (false -> true) MUST reset lastRunAt.
+	lastRunAt = originalRunAt
+	disabledCfg := nextCronCfg
+	disabledCfg.Enabled = false
+	if reset := applyPopularSchedulerReload(&disabledCfg, &lastRunAt, &lastEnabled, &lastCron); reset || !lastRunAt.Equal(originalRunAt) || lastEnabled {
+		t.Fatalf("disabling scheduler should keep lastRunAt and mark lastEnabled=false, got reset=%v lastRunAt=%v lastEnabled=%v", reset, lastRunAt, lastEnabled)
+	}
+
+	reenabledCfg := disabledCfg
+	reenabledCfg.Enabled = true
+	if !shouldResetPopularLastRun(lastEnabled, lastCron, &reenabledCfg) {
+		t.Fatal("shouldResetPopularLastRun must return true on enabled false -> true transition")
+	}
+	if reset := applyPopularSchedulerReload(&reenabledCfg, &lastRunAt, &lastEnabled, &lastCron); !reset || !lastRunAt.IsZero() || !lastEnabled {
+		t.Fatalf("re-enabling scheduler must reset lastRunAt and mark lastEnabled=true, got reset=%v lastRunAt=%v lastEnabled=%v", reset, lastRunAt, lastEnabled)
+	}
+}

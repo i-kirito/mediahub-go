@@ -159,12 +159,17 @@ func NormalizeFBZPosterPath(poster, itemID string, inLibrary bool) string {
 	}
 	normalized := normalizeBangumiPosterURL(raw)
 	if u, err := url.Parse(normalized); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		if m := fbzPrimaryImagePathRe.FindStringSubmatch(u.Path); len(m) == 2 {
+			return "/api/proxy/image/" + m[1] + "/primary"
+		}
 		if u.RawQuery != "" {
 			q := u.Query()
-			q.Del("api_key")
-			q.Del("ApiKey")
-			q.Del("X-Emby-Token")
-			q.Del("token")
+			for k := range q {
+				switch strings.ToLower(k) {
+				case "api_key", "apikey", "x-emby-token", "token", "access_token":
+					q.Del(k)
+				}
+			}
 			u.RawQuery = q.Encode()
 			normalized = u.String()
 		}
