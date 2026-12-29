@@ -206,9 +206,8 @@ type Service struct {
 	recentItems     []RecentMediaItem
 	recentFetchedAt time.Time
 
-	libsMu       sync.RWMutex
-	libsCached   []LibraryInfo
-	libsCachedAt time.Time
+	libsMu     sync.RWMutex
+	libsCached []LibraryInfo
 }
 
 // NewService constructs an analytics domain Service.
@@ -304,7 +303,6 @@ func (s *Service) InvalidateCache() {
 	s.initMu.Unlock()
 	s.libsMu.Lock()
 	s.libsCached = nil
-	s.libsCachedAt = time.Time{}
 	s.libsMu.Unlock()
 }
 
@@ -451,20 +449,10 @@ func cloneLibraries(src []LibraryInfo) []LibraryInfo {
 // the heavy GetOverview aggregation. Results are cached for 10 minutes with singleflight
 // deduplication and stale-cache fallback on transient upstream errors.
 func (s *Service) GetLibraries(ctx context.Context, forceRefresh bool) ([]LibraryInfo, error) {
-	if s == nil {
+	if s == nil || s.emby == nil {
 		return []LibraryInfo{}, nil
 	}
 	if lp, ok := s.emby.(LibraryListProvider); ok && lp != nil {
-		if !forceRefresh {
-			s.libsMu.RLock()
-			if len(s.libsCached) > 0 && s.now().UTC().Sub(s.libsCachedAt) < librariesCacheTTL {
-				cp := cloneLibraries(s.libsCached)
-				s.libsMu.RUnlock()
-				return cp, nil
-			}
-			s.libsMu.RUnlock()
-		}
-
 		raw, _, err := s.cache.GetOrLoadDynamic(ctx, "libraries", forceRefresh, func(v any) time.Duration {
 			if libs, ok := v.([]LibraryInfo); ok && len(libs) == 0 {
 				return librariesEmptyTTL
@@ -479,7 +467,6 @@ func (s *Service) GetLibraries(ctx context.Context, forceRefresh bool) ([]Librar
 			if len(cp) > 0 {
 				s.libsMu.Lock()
 				s.libsCached = cloneLibraries(cp)
-				s.libsCachedAt = s.now().UTC()
 				s.libsMu.Unlock()
 			}
 			return cp, nil

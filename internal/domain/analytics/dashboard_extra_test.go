@@ -331,3 +331,173 @@ func TestHandleLibrariesFallbackToOverviewWhenProviderDoesNotImplementLibraryLis
 		t.Fatalf("expected legacy fallback to call GetLibraryCounts once, got %d", legacy.countsCalls.Load())
 	}
 }
+
+func TestHandleLibrariesEmptyRefreshRespectsEmptyTTLAndRecovers(t *testing.T) {
+	var nowMu sync.Mutex
+	currentTime := time.Date(2026, 4, 2, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return currentTime
+	}
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		currentTime = currentTime.Add(d)
+		nowMu.Unlock()
+	}
+
+	fake := &fakeFastLibrariesEmby{
+		libs: []LibraryInfo{
+			{ID: "lib-1", Name: "电影", Type: "movies"},
+		},
+	}
+
+	svc := NewService(
+		WithEmbyProvider(fake),
+		WithClock(clock),
+	)
+	router := chi.NewRouter()
+	svc.MountRoutes(router)
+
+	doGet := func(target string) (string, []LegacyLibraryBrief) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", target, rec.Code, rec.Body.String())
+		}
+		var payload struct {
+			Status string               `json:"status"`
+			Data   []LegacyLibraryBrief `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode response: %v (body=%s)", err, rec.Body.String())
+		}
+		return payload.Status, payload.Data
+	}
+
+	// 1. Warm cache with non-empty libraries.
+	status, libs := doGet("/api/stats/libraries")
+	if status != "success" || len(libs) != 1 || libs[0].ID != "lib-1" {
+		t.Fatalf("warm load failed: status=%q libs=%+v", status, libs)
+	}
+	if got := fake.getLibrariesCalls.Load(); got != 1 {
+		t.Fatalf("warm load calls=%d, want 1", got)
+	}
+
+	// 2. Upstream starts returning empty slice; ?refresh=1 must return empty list.
+	fake.mu.Lock()
+	fake.libs = []LibraryInfo{}
+	fake.mu.Unlock()
+
+	status, libs = doGet("/api/stats/libraries?refresh=1")
+	if status != "success" || len(libs) != 0 {
+		t.Fatalf("empty refresh response invalid: status=%q libs=%+v", status, libs)
+	}
+	if got := fake.getLibrariesCalls.Load(); got != 2 {
+		t.Fatalf("empty refresh calls=%d, want 2", got)
+	}
+
+	// 3. Within librariesEmptyTTL (5s), non-refresh request must serve cached empty list
+	// without shadowing by stale libsCached or hitting upstream again.
+	advance(1 * time.Second)
+	status, libs = doGet("/api/stats/libraries")
+	if status != "success" || len(libs) != 0 {
+		t.Fatalf("cached empty response invalid: status=%q libs=%+v", status, libs)
+	}
+	if got := fake.getLibrariesCalls.Load(); got != 2 {
+		t.Fatalf("expected empty TTL cache hit (calls=2), got %d", got)
+	}
+
+	// 4. After librariesEmptyTTL expires (cumulative 6s > 5s), upstream is retried and recovers.
+	advance(5 * time.Second)
+	fake.mu.Lock()
+	fake.libs = []LibraryInfo{
+		{ID: "lib-new", Name: "新剧集", Type: "tvshows"},
+	}
+	fake.mu.Unlock()
+
+	status, libs = doGet("/api/stats/libraries")
+	if status != "success" || len(libs) != 1 || libs[0].ID != "lib-new" || libs[0].Name != "新剧集" {
+		t.Fatalf("recovered response invalid: status=%q libs=%+v", status, libs)
+	}
+	if got := fake.getLibrariesCalls.Load(); got != 3 {
+		t.Fatalf("expected upstream retry after empty TTL expiry (calls=3), got %d", got)
+	}
+}
+
+type countingPlaybackReader struct {
+	totalsCalls  atomic.Int32
+	trendCalls   atomic.Int32
+	moviesCalls  atomic.Int32
+	usersCalls   atomic.Int32
+	clientsCalls atomic.Int32
+	historyCalls atomic.Int32
+}
+
+var _ PlaybackReader = (*countingPlaybackReader)(nil)
+
+func (c *countingPlaybackReader) GetPlaybackTotals(ctx context.Context, since time.Time) (PlaybackTotals, error) {
+	c.totalsCalls.Add(1)
+	return PlaybackTotals{}, nil
+}
+
+func (c *countingPlaybackReader) GetPlaybackTrend(ctx context.Context, days int) ([]TrendPoint, error) {
+	c.trendCalls.Add(1)
+	return nil, nil
+}
+
+func (c *countingPlaybackReader) GetTopMovies(ctx context.Context, days int, limit int) ([]TopItemStat, error) {
+	c.moviesCalls.Add(1)
+	return nil, nil
+}
+
+func (c *countingPlaybackReader) GetTopUsers(ctx context.Context, days int, limit int) ([]TopUserStat, error) {
+	c.usersCalls.Add(1)
+	return nil, nil
+}
+
+func (c *countingPlaybackReader) GetClientStats(ctx context.Context, days int, limit int) ([]ClientStat, error) {
+	c.clientsCalls.Add(1)
+	return nil, nil
+}
+
+func (c *countingPlaybackReader) GetRecentHistory(ctx context.Context, limit int, offset int, userID string, search string) ([]PlaybackHistoryItem, int, error) {
+	c.historyCalls.Add(1)
+	return nil, 0, nil
+}
+
+func TestHandleLibrariesNilEmbyShortCircuitsWithoutOverview(t *testing.T) {
+	playback := &countingPlaybackReader{}
+	svc := NewService(WithPlaybackReader(playback))
+	router := chi.NewRouter()
+	svc.MountRoutes(router)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/stats/libraries", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Status string               `json:"status"`
+		Data   []LegacyLibraryBrief `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v (body=%s)", err, rec.Body.String())
+	}
+	if payload.Status != "success" || len(payload.Data) != 0 {
+		t.Fatalf("unexpected response for nil emby: status=%q data=%+v", payload.Status, payload.Data)
+	}
+	if playback.totalsCalls.Load() != 0 ||
+		playback.trendCalls.Load() != 0 ||
+		playback.moviesCalls.Load() != 0 ||
+		playback.usersCalls.Load() != 0 ||
+		playback.clientsCalls.Load() != 0 ||
+		playback.historyCalls.Load() != 0 {
+		t.Fatalf("expected zero PlaybackReader calls when emby is nil, got totals=%d trend=%d movies=%d users=%d clients=%d history=%d",
+			playback.totalsCalls.Load(), playback.trendCalls.Load(), playback.moviesCalls.Load(),
+			playback.usersCalls.Load(), playback.clientsCalls.Load(), playback.historyCalls.Load())
+	}
+}
