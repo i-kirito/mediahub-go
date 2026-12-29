@@ -278,15 +278,17 @@ func (s *Service) handleGapScanProgress(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"data": map[string]any{
-			"is_scanning":   s.gapScanActive.Load(),
-			"progress":      100,
-			"processed":     processed,
-			"total":         len(results),
-			"results":       results,
-			"results_count": len(results),
-			"summary":       summary,
-			"current_item":  "",
-			"meta":          meta,
+			"is_scanning":          s.gapScanActive.Load(),
+			"progress":             100,
+			"processed":            processed,
+			"total":                len(results),
+			"results":              results,
+			"results_count":        len(results),
+			"summary":              summary,
+			"current_item":         "",
+			"meta":                 meta,
+			"gap_data_source":      s.effectiveGapDataSource(r.Context()),
+			"fbz_native_available": s.fbzClientAvailable(),
 		},
 	})
 }
@@ -476,16 +478,19 @@ func (s *Service) handleGapRefreshSeries(w http.ResponseWriter, r *http.Request)
 // ---------------- Config & Libraries ----------------
 
 func (s *Service) handleGapGetConfig(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	cfg := map[string]any{
-		"gap_data_source":       selfScan,
-		"resource_source_order": resources.DefaultOrder,
-		"excluded_libraries":    []string{},
-		"cache_interval_hours":  12,
-		"auto_scan_enabled":     false,
+		"gap_data_source":         s.effectiveGapDataSource(ctx),
+		"default_gap_data_source": s.defaultGapDataSource(ctx),
+		"fbz_native_available":    s.fbzClientAvailable(),
+		"resource_source_order":   resources.DefaultOrder,
+		"excluded_libraries":      []string{},
+		"cache_interval_hours":    12,
+		"auto_scan_enabled":       false,
 	}
 	if s.dbReader != nil {
-		_ = s.ensureGapsCompatSchema(r.Context())
-		if rows, err := s.dbReader.QueryContext(r.Context(), `SELECT key, COALESCE(value, '') FROM gap_config`); err == nil {
+		_ = s.ensureGapsCompatSchema(ctx)
+		if rows, err := s.dbReader.QueryContext(ctx, `SELECT key, COALESCE(value, '') FROM gap_config`); err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var k, v string
@@ -500,6 +505,9 @@ func (s *Service) handleGapGetConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	cfg["gap_data_source"] = s.effectiveGapDataSource(ctx)
+	cfg["default_gap_data_source"] = s.defaultGapDataSource(ctx)
+	cfg["fbz_native_available"] = s.fbzClientAvailable()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"data":   cfg,
@@ -527,16 +535,64 @@ func (s *Service) handleGapSaveConfig(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusInternalServerError, "gap_config_write", "无法保存缺集配置")
 		return
 	}
+	if _, changed := body["gap_data_source"]; changed {
+		s.invalidateFBZCache()
+	}
+	respData := make(map[string]any, len(body)+2)
+	for k, v := range body {
+		respData[k] = v
+	}
+	respData["gap_data_source"] = s.effectiveGapDataSource(r.Context())
+	respData["fbz_native_available"] = s.fbzClientAvailable()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"message": "配置已保存",
+		"data":    respData,
 	})
 }
 
 func (s *Service) handleGapLibraries(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	libs := []map[string]any{}
-	if s.emby != nil && s.emby.Configured() {
-		if vfs, err := s.emby.GetVirtualFolders(r.Context()); err == nil {
+	if s.nativeGaps(ctx) && s.fbzClientAvailable() {
+		var summary emby.FBZMissingSummary
+		var err error
+		s.fbzCache.mu.Lock()
+		cachedHasLibs := len(s.fbzCache.summary.Libraries) > 0 && s.nowFn().Sub(s.fbzCache.fetched) < fbzCacheTTL
+		if cachedHasLibs {
+			summary = s.fbzCache.summary
+		}
+		s.fbzCache.mu.Unlock()
+		if !cachedHasLibs {
+			sumCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			summary, err = s.fbz.FBZMissingSummary(sumCtx)
+			cancel()
+		}
+		if err == nil && len(summary.Libraries) > 0 {
+			for _, lib := range summary.Libraries {
+				libID := strings.TrimSpace(firstNonEmptyString(string(lib.LibraryID), string(lib.ID)))
+				if libID == "" {
+					continue
+				}
+				libType := strings.ToLower(strings.TrimSpace(lib.LibraryType))
+				if (libType == "movies" || libType == "movie" || libType == "music" || libType == "books") && lib.TotalSeriesCount == 0 && lib.MissingCount == 0 {
+					continue
+				}
+				libs = append(libs, map[string]any{
+					"id":                    libID,
+					"name":                  firstNonEmptyString(lib.LibraryName, lib.Name, libID),
+					"collection_type":       firstNonEmptyString(lib.LibraryType, "tvshows"),
+					"media_kind":            "tv",
+					"series_count":          lib.TotalSeriesCount,
+					"missing_count":         lib.MissingCount,
+					"affected_series_count": lib.AffectedSeriesCount,
+					"last_detected_at":      lib.LastDetectedAt,
+				})
+			}
+		}
+	}
+	if len(libs) == 0 && s.emby != nil && s.emby.Configured() {
+		if vfs, err := s.emby.GetVirtualFolders(ctx); err == nil {
 			for _, vf := range vfs {
 				libs = append(libs, map[string]any{
 					"id":              vf.ID,
@@ -699,16 +755,20 @@ func (s *Service) handleGapListIgnores(w http.ResponseWriter, r *http.Request) {
 				var season, ep int
 				if rows.Scan(&id, &sid, &sname, &season, &ep, &createdAt) == nil {
 					target := "全剧集"
-					if season >= 0 {
-						target = "S" + strconv.Itoa(season) + "E" + strconv.Itoa(ep)
+					if season >= 0 && ep == 0 {
+						target = fmt.Sprintf("S%02d 整季", season)
+					} else if season >= 0 && ep > 0 {
+						target = fmt.Sprintf("S%02dE%02d", season, ep)
 					}
 					items = append(items, map[string]any{
-						"type":        "record",
-						"id":          id,
-						"series_id":   sid,
-						"series_name": sname,
-						"target":      target,
-						"time":        createdAt,
+						"type":           "record",
+						"id":             id,
+						"series_id":      sid,
+						"series_name":    sname,
+						"season_number":  season,
+						"episode_number": ep,
+						"target":         target,
+						"time":           createdAt,
 					})
 				}
 			}
@@ -751,6 +811,12 @@ func (s *Service) handleGapIgnore(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.dbWriter != nil {
 		sid := strings.TrimSpace(body.SeriesID)
+		if body.SeasonNumber >= 0 && body.EpisodeNumber == 0 {
+			_, _ = s.dbWriter.ExecContext(r.Context(),
+				`UPDATE gap_records SET status = 1 WHERE series_id = ? AND season_number = ?`,
+				sid, body.SeasonNumber,
+			)
+		}
 		res, _ := s.dbWriter.ExecContext(r.Context(),
 			`UPDATE gap_records SET status = 1 WHERE series_id = ? AND season_number = ? AND episode_number = ?`,
 			sid, body.SeasonNumber, body.EpisodeNumber,
@@ -764,7 +830,11 @@ func (s *Service) handleGapIgnore(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已忽略该缺集"})
+	msg := "已忽略该缺集"
+	if body.SeasonNumber >= 0 && body.EpisodeNumber == 0 {
+		msg = fmt.Sprintf("已忽略 S%02d 整季", body.SeasonNumber)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": msg})
 }
 
 func (s *Service) handleGapIgnoreSeries(w http.ResponseWriter, r *http.Request) {
@@ -817,6 +887,28 @@ func (s *Service) handleGapIgnoreBatchSeries(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": affected, "message": "批量忽略完成"})
 }
 
+func (s *Service) deleteIgnoredRecordByID(ctx context.Context, id any) {
+	if s.dbWriter == nil || id == nil {
+		return
+	}
+	var seriesID string
+	var seasonNumber, episodeNumber int
+	err := s.dbReader.QueryRowContext(ctx, `SELECT COALESCE(series_id, ''), COALESCE(season_number, 0), COALESCE(episode_number, 0) FROM gap_records WHERE id = ? AND status = 1`, id).Scan(&seriesID, &seasonNumber, &episodeNumber)
+	_, _ = s.dbWriter.ExecContext(ctx, `DELETE FROM gap_records WHERE id = ? AND status = 1`, id)
+	if err != nil {
+		return
+	}
+	seriesID = strings.TrimSpace(seriesID)
+	if seriesID == "" {
+		return
+	}
+	if seasonNumber < 0 || episodeNumber < 0 {
+		_, _ = s.dbWriter.ExecContext(ctx, `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, seriesID)
+	} else if episodeNumber == 0 {
+		_, _ = s.dbWriter.ExecContext(ctx, `DELETE FROM gap_records WHERE series_id = ? AND season_number = ? AND status = 1`, seriesID, seasonNumber)
+	}
+}
+
 func (s *Service) handleGapUnignore(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Type string `json:"type"`
@@ -832,13 +924,7 @@ func (s *Service) handleGapUnignore(w http.ResponseWriter, r *http.Request) {
 		case "perfect":
 			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, body.ID)
 		default:
-			var seriesID string
-			var seasonNumber int
-			err := s.dbReader.QueryRowContext(r.Context(), `SELECT series_id, season_number FROM gap_records WHERE id = ? AND status = 1`, body.ID).Scan(&seriesID, &seasonNumber)
-			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ? AND status = 1`, body.ID)
-			if err == nil && seasonNumber < 0 && strings.TrimSpace(seriesID) != "" {
-				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, strings.TrimSpace(seriesID))
-			}
+			s.deleteIgnoredRecordByID(r.Context(), body.ID)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已恢复监控"})
@@ -850,28 +936,30 @@ func (s *Service) handleGapUnignoreBatch(w http.ResponseWriter, r *http.Request)
 			Type string `json:"type"`
 			ID   any    `json:"id"`
 		} `json:"items"`
+		IDs []any `json:"ids"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Items) == 0 {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (len(body.Items) == 0 && len(body.IDs) == 0) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "缺少 items 参数"})
 		return
 	}
+	affected := 0
 	if s.dbWriter != nil {
 		_ = s.ensureGapsCompatSchema(r.Context())
 		for _, it := range body.Items {
 			if strings.EqualFold(strings.TrimSpace(it.Type), "perfect") {
 				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, it.ID)
 			} else {
-				var seriesID string
-				var seasonNumber int
-				err := s.dbReader.QueryRowContext(r.Context(), `SELECT series_id, season_number FROM gap_records WHERE id = ? AND status = 1`, it.ID).Scan(&seriesID, &seasonNumber)
-				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ? AND status = 1`, it.ID)
-				if err == nil && seasonNumber < 0 && strings.TrimSpace(seriesID) != "" {
-					_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, strings.TrimSpace(seriesID))
-				}
+				s.deleteIgnoredRecordByID(r.Context(), it.ID)
 			}
+			affected++
+		}
+		for _, id := range body.IDs {
+			s.deleteIgnoredRecordByID(r.Context(), id)
+			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, id)
+			affected++
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": len(body.Items), "message": "批量恢复完成"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": affected, "message": "批量恢复完成"})
 }
 
 func (s *Service) handleGapIgnoreDelete(w http.ResponseWriter, r *http.Request) {
@@ -885,9 +973,10 @@ func (s *Service) handleGapIgnoreDelete(w http.ResponseWriter, r *http.Request) 
 	}
 	if s.dbWriter != nil {
 		if strings.TrimSpace(body.Target) == "全剧集" {
+			s.deleteIgnoredRecordByID(r.Context(), body.ID)
 			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, body.ID)
 		} else {
-			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ? AND status = 1`, body.ID)
+			s.deleteIgnoredRecordByID(r.Context(), body.ID)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已删除忽略记录"})
@@ -899,21 +988,30 @@ func (s *Service) handleGapIgnoreBatchDelete(w http.ResponseWriter, r *http.Requ
 			ID     any    `json:"id"`
 			Target string `json:"target"`
 		} `json:"items"`
+		IDs []any `json:"ids"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Items) == 0 {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (len(body.Items) == 0 && len(body.IDs) == 0) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "message": "缺少 items 参数"})
 		return
 	}
+	affected := 0
 	if s.dbWriter != nil {
 		for _, it := range body.Items {
 			if strings.TrimSpace(it.Target) == "全剧集" {
+				s.deleteIgnoredRecordByID(r.Context(), it.ID)
 				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, it.ID)
 			} else {
-				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE id = ? AND status = 1`, it.ID)
+				s.deleteIgnoredRecordByID(r.Context(), it.ID)
 			}
+			affected++
+		}
+		for _, id := range body.IDs {
+			s.deleteIgnoredRecordByID(r.Context(), id)
+			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, id)
+			affected++
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": len(body.Items), "message": "批量删除完成"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": affected, "message": "批量删除完成"})
 }
 
 // ---------------- Episode Groups ----------------

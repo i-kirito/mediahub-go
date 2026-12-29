@@ -11,7 +11,7 @@
 <script src="/static/js/gap-episode-groups.js?v={{ asset_version }}-tmdb-group-safe-json-v594"></script>
 
 <link rel="stylesheet" href="/static/css/requests-admin.css?v={{ asset_version }}-20261223-full">
-<link rel="stylesheet" href="/static/css/gaps-bento.css?v={{ asset_version }}-20261223-full">
+<link rel="stylesheet" href="/static/css/gaps-bento.css?v={{ asset_version }}-20261229-fbz">
 {% endblock %}
 
 {% block content %}
@@ -32,15 +32,48 @@
                         <span class="w-1.5 h-1.5 rounded-full" :class="isScanning ? 'bg-indigo-500 animate-pulse' : 'bg-emerald-500'"></span>
                         <span x-text="statusHint || '空闲'"></span>
                     </span>
+                    <span id="gaps-source-badge"
+                          class="gaps-source-pill"
+                          :class="gapDataSource === 'fbz_native' ? 'gaps-source-pill--fbz' : 'gaps-source-pill--self'">
+                        <i class="fa-solid text-[10px]" :class="gapDataSource === 'fbz_native' ? 'fa-bolt' : 'fa-radar'"></i>
+                        <span x-text="gapDataSource === 'fbz_native' ? 'FBZ 原生缺集' : 'MediaHub 自扫描'"></span>
+                    </span>
                     <span x-show="libraryCount > 0"
                           class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-gray-100 dark:bg-white/5 text-gray-500 dark:text-gray-400"
                           x-text="'媒体库 ' + libraryCount"></span>
                 </div>
-                <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">剧集缺集与电影系列缺片 · 四源自动补集与精准截胡</p>
+                <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium truncate">剧集缺集与电影系列缺片 · 115 多源自动补集与精准截胡</p>
             </div>
         </div>
 
         <div class="gaps-header-actions">
+            <div class="gaps-source-seg" role="group" aria-label="缺集数据源切换">
+                <button type="button"
+                        id="gaps-source-btn-fbz"
+                        @click="switchGapDataSource('fbz_native')"
+                        :disabled="gapSourceSwitching || !fbzNativeAvailable"
+                        :aria-disabled="(gapSourceSwitching || !fbzNativeAvailable) ? 'true' : null"
+                        :aria-pressed="gapDataSource === 'fbz_native'"
+                        :title="fbzNativeAvailable ? '使用 FBZ 原生缺集接口' : '当前未配置 FBZ 原生缺集客户端'"
+                        class="gaps-source-btn"
+                        :class="gapDataSource === 'fbz_native' ? 'is-active' : ''">
+                    <i class="fa-solid fa-bolt text-[11px]"></i>
+                    <span>FBZ 原生</span>
+                </button>
+                <button type="button"
+                        id="gaps-source-btn-self"
+                        @click="switchGapDataSource('self_scan')"
+                        :disabled="gapSourceSwitching"
+                        :aria-disabled="gapSourceSwitching ? 'true' : null"
+                        :aria-pressed="gapDataSource === 'self_scan'"
+                        title="使用 MediaHub 自扫描缺集"
+                        class="gaps-source-btn"
+                        :class="gapDataSource === 'self_scan' ? 'is-active' : ''">
+                    <i class="fa-solid fa-radar text-[11px]"></i>
+                    <span>自扫描</span>
+                </button>
+            </div>
+
             <button @click="openAutoFillPanel()" type="button"
                     class="ra-head-btn"
                     :title="autoFillButtonTitle()"
@@ -62,6 +95,12 @@
                 <span>引擎配置</span>
             </button>
 
+            <button x-show="gapDataSource === 'fbz_native'" x-cloak @click="refreshGapCache()" :disabled="gapCacheRefreshing || isScanning" type="button"
+                    class="ra-head-btn" title="清除缓存并强制拉取最新 FBZ 缺集">
+                <i class="fa-solid fa-rotate text-xs text-emerald-500" :class="gapCacheRefreshing ? 'fa-spin' : ''"></i>
+                <span>刷新缓存</span>
+            </button>
+
             <button x-show="isScanning" x-cloak @click="stopScan()" type="button" class="ra-head-btn ra-head-btn--alert">
                 <i class="fa-solid fa-stop text-xs"></i>
                 <span>停止扫描</span>
@@ -71,7 +110,7 @@
                     class="ra-head-btn ra-head-btn--primary gaps-scan-btn disabled:opacity-55 disabled:cursor-not-allowed">
                 <i x-show="!isScanning" class="fa-solid fa-satellite-dish text-xs"></i>
                 <i x-show="isScanning" class="fa-solid fa-circle-notch fa-spin text-xs"></i>
-                <span x-text="isScanning ? '扫描中...' : '重新扫描'"></span>
+                <span x-text="isScanning ? '扫描中...' : (gapDataSource === 'fbz_native' ? '触发 FBZ 扫描' : '重新扫描')"></span>
             </button>
         </div>
     </header>
@@ -262,7 +301,7 @@
                                    class="absolute top-1.5 left-1.5 z-30 cursor-pointer transition-all duration-200"
                                    :class="selectedSeries.includes(series.series_id) ? 'opacity-100 scale-100' : 'opacity-0 scale-90 group-hover/poster:opacity-100 group-hover/poster:scale-100'">
                                 <input type="checkbox" :value="series.series_id" x-model="selectedSeries" class="hidden peer">
-                                <div class="w-5 h-5 rounded-md border-[1.5px] border-white/90 bg-black/40 backdrop-blur-md peer-checked:bg-indigo-500 peer-checked:border-indigo-500 flex items-center justify-center transition-all">
+                                <div class="w-5 h-5 rounded-md border-[1.5px] border-white/90 bg-black/55 peer-checked:bg-indigo-500 peer-checked:border-indigo-500 flex items-center justify-center transition-all">
                                     <i class="fa-solid fa-check text-white text-[10px] opacity-0 peer-checked:opacity-100 transition-opacity"></i>
                                 </div>
                             </label>
@@ -508,7 +547,7 @@
     </div>
 
     <!-- 自动补季/集面板 -->
-    <div x-show="autoFillPanel.open" class="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm" x-cloak>
+    <div x-show="autoFillPanel.open" class="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60" x-cloak>
         <div class="absolute inset-0" @click="closeAutoFillPanel()"></div>
         <div class="relative w-full mx-auto overflow-hidden rounded-t-[24px] sm:rounded-[24px] bg-white dark:bg-[#1C1C1E] border border-transparent dark:border-white/5 shadow-2xl flex flex-col"
              style="width:min(100%,520px);max-height:68vh"
@@ -533,7 +572,7 @@
                 </div>
             </div>
 
-            <div class="flex flex-col gap-2 p-3 bg-white/80 dark:bg-[#1C1C1E]/80 border-b border-gray-100 dark:border-white/5 sticky z-10 backdrop-blur-xl shrink-0 shadow-sm">
+            <div class="flex flex-col gap-2 p-3 bg-white dark:bg-[#1C1C1E] border-b border-gray-100 dark:border-white/5 sticky z-10 shrink-0 shadow-sm">
                 <div class="relative">
                     <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-gray-400">
                         <i class="fa-solid fa-magnifying-glass text-xs"></i>
@@ -575,7 +614,8 @@
                     <p x-show="workerError || workerPreview" role="status" class="break-words" x-text="workerError || workerPreview"></p>
                     <details>
                         <summary class="cursor-pointer font-semibold">巡检设置</summary>
-                        <form x-show="workerConfig" @submit.prevent="saveWorkerConfig()" class="mt-2 grid grid-cols-2 gap-2">
+                        <template x-if="workerConfig">
+                        <form @submit.prevent="saveWorkerConfig()" class="mt-2 grid grid-cols-2 gap-2">
                             <label class="flex items-center gap-2"><input type="checkbox" x-model="workerConfig.enabled">开启定时巡检</label>
                             <label class="flex items-center gap-2"><input type="checkbox" x-model="workerConfig.notify_enabled">企微通知</label>
                             <template x-for="field in workerFields" :key="field.key">
@@ -586,6 +626,7 @@
                             </template>
                             <button type="submit" :disabled="workerBusy" class="col-span-2 justify-self-start rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">保存设置</button>
                         </form>
+                        </template>
                     </details>
                     <div class="flex flex-wrap gap-2">
                         <button type="button" @click="runWorker(true)" :disabled="!workerStatus.config || workerBusy || workerStatus.running" class="gap-worker-dry-run rounded-lg px-3 py-1.5 font-semibold disabled:opacity-50">模拟预演（Dry-Run）</button>
@@ -734,7 +775,7 @@
     </div>
 
     <!-- TMDB 剧集组设置 -->
-    <div x-show="episodeGroupModal.open" class="fixed inset-0 z-[125] flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-sm" x-cloak>
+    <div x-show="episodeGroupModal.open" class="fixed inset-0 z-[125] flex items-center justify-center p-3 sm:p-6 bg-black/60" x-cloak>
         <div @click.away="closeEpisodeGroupModal()" class="bg-white dark:bg-[#1C1C1E] rounded-[26px] shadow-2xl w-full max-w-2xl flex flex-col overflow-hidden border border-white/60 dark:border-white/10" style="max-height: calc(100dvh - 1.5rem);" x-transition:enter="transition ease-out duration-300" x-transition:enter-start="opacity-0 translate-y-6 scale-95" x-transition:enter-end="opacity-100 translate-y-0 scale-100">
             <div class="px-5 sm:px-6 py-4 sm:py-5 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gradient-to-r from-violet-50/80 to-indigo-50/60 dark:from-violet-500/10 dark:to-indigo-500/5 shrink-0">
                 <div class="min-w-0">
@@ -800,7 +841,7 @@
 
 
     <!-- 模态框：固定定位，无需 x-teleport -->
-    <div x-show="configModal.open" class="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" x-cloak>
+    <div x-show="configModal.open" class="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60" x-cloak>
         <div @click.away="closeConfigModal()" class="bg-white dark:bg-[#1C1C1E] rounded-[24px] shadow-2xl w-full max-w-md flex flex-col overflow-hidden border border-transparent dark:border-white/5" x-transition:enter="transition ease-out duration-300" x-transition:enter-start="opacity-0 translate-y-10 scale-95" x-transition:enter-end="opacity-100 translate-y-0 scale-100">
             <input type="text" style="display:none;" aria-hidden="true" autocomplete="username">
             <input type="password" style="display:none;" aria-hidden="true" autocomplete="current-password">
@@ -888,7 +929,7 @@
         </div>
     </div>
 
-    <div x-show="ignoreModal.open" class="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" x-cloak>
+    <div x-show="ignoreModal.open" class="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60" x-cloak>
         <div @click.away="closeIgnoreModal()" class="bg-white dark:bg-[#1C1C1E] rounded-[24px] shadow-2xl w-full max-w-2xl flex flex-col max-h-[85vh] overflow-hidden relative border border-transparent dark:border-white/5" x-transition:enter="transition ease-out duration-300" x-transition:enter-start="opacity-0 translate-y-10 scale-95" x-transition:enter-end="opacity-100 translate-y-0 scale-100">
             <div class="p-5 border-b border-gray-100 dark:border-white/5 flex justify-between items-center bg-gray-50/50 dark:bg-black/10 z-20 sticky top-0 shrink-0">
                 <h3 class="font-black text-gray-900 dark:text-white flex items-center gap-2 text-[17px]">
@@ -897,7 +938,7 @@
                 <button @click="closeIgnoreModal()" class="text-gray-400 hover:text-rose-500 transition w-8 h-8 flex items-center justify-center bg-gray-100 dark:bg-[#2C2C2E] rounded-full shadow-sm"><i class="fa-solid fa-xmark text-sm"></i></button>
             </div>
             
-            <div class="flex flex-col gap-2 p-3 bg-white/80 dark:bg-[#1C1C1E]/80 border-b border-gray-100 dark:border-white/5 sticky z-10 backdrop-blur-xl shrink-0 shadow-sm">
+            <div class="flex flex-col gap-2 p-3 bg-white dark:bg-[#1C1C1E] border-b border-gray-100 dark:border-white/5 sticky z-10 shrink-0 shadow-sm">
                 <!-- 搜索框 -->
                 <div class="relative">
                     <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-gray-400">
@@ -976,7 +1017,7 @@
         </div>
     </div>
 
-    <div x-show="resolver.open" class="fixed inset-0 z-[100] flex items-end md:items-center justify-center p-0 md:p-4 bg-black/60 backdrop-blur-sm" x-cloak>
+    <div x-show="resolver.open" class="fixed inset-0 z-[100] flex items-end md:items-center justify-center p-0 md:p-4 bg-black/60" x-cloak>
         <div class="absolute inset-0" @click="requestCloseResolver()"></div>
         <div x-show="resolver.open" x-transition:enter="transition ease-out duration-300" x-transition:enter-start="opacity-0 translate-y-full md:translate-y-10 scale-95" x-transition:enter-end="opacity-100 translate-y-0 scale-100" 
              class="relative w-full md:w-[700px] max-h-[90vh] bg-white dark:bg-[#1C1C1E] md:rounded-[24px] rounded-t-[32px] overflow-hidden shadow-2xl flex flex-col border border-transparent dark:border-white/5">
@@ -1321,7 +1362,7 @@
 
     <!-- 来源选择弹窗 -->
     <div x-show="showSourceModal" x-cloak x-transition:enter="transition ease-out duration-200" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" x-transition:leave="transition ease-in duration-150" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0" class="fixed inset-0 z-[120] flex items-center justify-center p-4">
-        <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" @click="cancelSourceSelection()"></div>
+        <div class="absolute inset-0 bg-black/50" @click="cancelSourceSelection()"></div>
         <div class="relative bg-white dark:bg-[#1C1C1E] rounded-2xl shadow-2xl w-full max-w-sm p-6 z-10">
             <h3 class="text-lg font-bold text-gray-900 dark:text-white" x-text="pendingSearch.mediaType === 'movie' ? '选择电影补片来源' : '选择数据来源'"></h3>
             <p x-show="movieBatch.active" x-cloak class="mt-2 mb-4 text-[12px] leading-5 text-gray-500 dark:text-gray-400">
@@ -1352,7 +1393,7 @@
 
     <!-- 夸克链接解锁结果，保留手动复制兜底 -->
     <div x-show="quarkLinkModal.open" x-cloak x-transition class="fixed inset-0 z-[131] flex items-center justify-center p-4">
-        <div class="absolute inset-0 bg-black/55 backdrop-blur-sm" @click="quarkLinkModal.open = false"></div>
+        <div class="absolute inset-0 bg-black/55" @click="quarkLinkModal.open = false"></div>
         <div class="relative w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl dark:bg-[#1C1C1E]">
             <div class="flex items-center gap-2 text-base font-black text-gray-900 dark:text-white">
                 <i class="fa-solid fa-circle-check text-emerald-500"></i>
@@ -1409,7 +1450,7 @@
 
     <!-- 文件夹选择弹窗 -->
     <div x-show="folderModalOpen" x-transition:enter="transition ease-out duration-200" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" x-transition:leave="transition ease-in duration-150" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0" class="fixed inset-0 z-[110] flex items-center justify-center p-4">
-        <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" @click="cancelFolderSelect()"></div>
+        <div class="absolute inset-0 bg-black/50" @click="cancelFolderSelect()"></div>
         <div class="relative bg-white dark:bg-[#1C1C1E] rounded-2xl shadow-2xl w-full max-w-sm p-6 z-10">
             <h3 class="text-lg font-bold text-gray-900 dark:text-white mb-4">选择115转存文件夹</h3>
             <div class="space-y-2 max-h-[60vh] overflow-y-auto">
@@ -1511,6 +1552,10 @@ document.addEventListener('alpine:init', () => {
         isScanning: false, hasScanned: false,
         scanProgress: 0, scanProcessed: 0, scanTotal: 0, scanItem: '等待启航...',
         statusHint: '空闲',
+        gapDataSource: 'self_scan',
+        fbzNativeAvailable: false,
+        gapSourceSwitching: false,
+        gapCacheRefreshing: false,
         scanVerificationHint: '',
         scanUnverifiedSeries: [],
         stats: { series_count: 0, gap_count: 0, processed: 0, library_count: 0, pipeline_pending_count: 0 },
@@ -1835,9 +1880,16 @@ document.addEventListener('alpine:init', () => {
 
         async bootstrapEngineMeta() {
             try {
-                const res = await fetch(`/api/gaps/config?_t=${Date.now()}`);
+                const res = await fetch(`/api/gaps/config?_t=${Date.now()}`, { cache: 'no-store' });
                 const data = await res.json();
                 if (data.status === 'success' && data.data) {
+                    if (data.data.gap_data_source) {
+                        this.gapDataSource = String(data.data.gap_data_source);
+                        this.configModal.gap_data_source = this.gapDataSource;
+                    }
+                    if (typeof data.data.fbz_native_available === 'boolean') {
+                        this.fbzNativeAvailable = data.data.fbz_native_available;
+                    }
                     const embyUrl = data.data.emby_host || data.data.emby_url || '';
                     if (embyUrl) this.embyBase = String(embyUrl).replace(/\/$/, '');
                     if (typeof globalEmbyServerId !== 'undefined' && globalEmbyServerId) {
@@ -1848,6 +1900,62 @@ document.addEventListener('alpine:init', () => {
                     this.hydrateEmbyUrls();
                 }
             } catch (e) {}
+        },
+
+        async switchGapDataSource(source) {
+            if (source !== 'fbz_native' && source !== 'self_scan') return;
+            if (source === this.gapDataSource || this.gapSourceSwitching) return;
+            if (source === 'fbz_native' && !this.fbzNativeAvailable) {
+                this.showToast('warning', 'FBZ 原生缺集不可用', '请先配置 FBZ 媒体服务器地址与管理员 API Key');
+                return;
+            }
+            this.gapSourceSwitching = true;
+            try {
+                const res = await fetch('/api/gaps/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ gap_data_source: source })
+                });
+                const saved = await res.json();
+                if (!res.ok || saved.status !== 'success') {
+                    throw new Error(saved.message || saved.error || '切换数据源失败');
+                }
+                const effective = saved.data?.gap_data_source || source;
+                this.gapDataSource = effective;
+                this.configModal.gap_data_source = effective;
+                this.autoFillGapSource = effective;
+                this._lastResultsFingerprint = '';
+                this._lastResultsRevision = '';
+                this._resetGapPagination();
+                this.activeLibrary = '';
+                this.showToast('success', '数据源已切换', effective === 'fbz_native' ? '当前使用 FBZ 原生缺集' : '当前使用 MediaHub 自扫描');
+                await this.checkStatus(true);
+                await this.loadAutoFillJobs();
+            } catch (e) {
+                this.showToast('error', '切换失败', e.message || '网络请求异常');
+            } finally {
+                this.gapSourceSwitching = false;
+            }
+        },
+
+        async refreshGapCache() {
+            if (this.gapCacheRefreshing || this.isScanning) return;
+            this.gapCacheRefreshing = true;
+            try {
+                this._lastResultsFingerprint = '';
+                this._lastResultsRevision = '';
+                const response = await this._fetchGapProgress(true, true);
+                if (response && response.data) {
+                    const state = response.data;
+                    this._lastResultsRevision = this._gapRevision(state);
+                    this._lastResultsFingerprint = this._resultFingerprint(state.results || []);
+                    this.applyProgressState(state);
+                    this.showToast('success', '缓存已刷新', '已拉取最新 FBZ 原生缺集');
+                    await this.loadAutoFillJobs();
+                }
+            } finally {
+                this.gapCacheRefreshing = false;
+            }
         },
 
         _loadFromCache() {
@@ -3056,16 +3164,19 @@ document.addEventListener('alpine:init', () => {
             if (!confirmed) return;
 
             const items = this.ignoreModal.items.filter(item => this.ignoreSelectedItems.includes(item.id + '_' + item.target));
+            const payloadItems = items.map(item => ({ id: item.id, type: item.type || 'record', target: item.target || '' }));
             const ids = items.map(item => String(item.id)).filter(Boolean);
 
             try {
                 const res = await fetch('/api/gaps/unignore/batch', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ ids })
+                    body: JSON.stringify({ items: payloadItems, ids })
                 });
                 if ((await res.json()).status === 'success') {
                     this.showToast('success', '恢复成功', `已恢复 ${items.length} 项`);
+                    this._lastResultsFingerprint = '';
+                    await this.checkStatus();
                 }
             } catch(e) { this.showToast('error', '批量恢复失败'); }
 
@@ -3090,16 +3201,19 @@ document.addEventListener('alpine:init', () => {
             if (!confirmed) return;
 
             const items = this.ignoreModal.items.filter(item => this.ignoreSelectedItems.includes(item.id + '_' + item.target));
+            const payloadItems = items.map(item => ({ id: item.id, target: item.target || '' }));
             const ids = items.map(item => String(item.id)).filter(Boolean);
 
             try {
                 const res = await fetch('/api/gaps/ignore/batch_delete', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ ids })
+                    body: JSON.stringify({ items: payloadItems, ids })
                 });
                 if ((await res.json()).status === 'success') {
                     this.showToast('success', '删除成功', `已删除 ${items.length} 项`);
+                    this._lastResultsFingerprint = '';
+                    await this.checkStatus();
                 }
             } catch(e) { this.showToast('error', '批量删除失败'); }
 
@@ -3125,6 +3239,8 @@ document.addEventListener('alpine:init', () => {
                 await fetch('/api/gaps/ignore/delete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: item.id, target: item.target }) });
                 this.ignoreModal.items = this.ignoreModal.items.filter(i => !(i.id === item.id && i.target === item.target));
                 this.ignoreSelectedItems = this.ignoreSelectedItems.filter(k => !k.startsWith(item.id + '_'));
+                this._lastResultsFingerprint = '';
+                await this.checkStatus();
             } catch(e) { this.showToast('error', '删除失败'); }
         },
 
@@ -3160,9 +3276,10 @@ document.addEventListener('alpine:init', () => {
             }, 15000);
         },
 
-        async _fetchGapProgress(reportError = false) {
+        async _fetchGapProgress(reportError = false, forceRefresh = false) {
             try {
-                const res = await fetch('/api/gaps/scan/progress?_t=' + Date.now(), { cache: 'no-store' });
+                const qs = forceRefresh ? `refresh=1&_t=${Date.now()}` : `_t=${Date.now()}`;
+                const res = await fetch('/api/gaps/scan/progress?' + qs, { cache: 'no-store' });
                 const data = await res.json();
                 if (!res.ok && reportError) this.showToast('error', '缺集读取失败', data.message || '服务器响应异常');
                 return res.ok && data.status === 'success' ? data : null;
@@ -3256,6 +3373,10 @@ document.addEventListener('alpine:init', () => {
                         : [];
                     this.configModal.cache_interval_hours = String(configData.data.cache_interval_hours || 6);
                     this.configModal.gap_data_source = configData.data.gap_data_source || 'self_scan';
+                    this.gapDataSource = this.configModal.gap_data_source;
+                    if (typeof configData.data.fbz_native_available === 'boolean') {
+                        this.fbzNativeAvailable = configData.data.fbz_native_available;
+                    }
                     this.configModal.resource_source_order = configData.data.resource_source_order || 'hdhive_then_aiying';
                     const embyUrl = configData.data.emby_host || configData.data.emby_url || '';
                     if (embyUrl) this.embyBase = String(embyUrl).replace(/\/$/, '');
@@ -3296,16 +3417,26 @@ document.addEventListener('alpine:init', () => {
                 if (Array.isArray(saved.data?.excluded_libraries)) {
                     this.configModal.excludedLibraries = saved.data.excluded_libraries.map(value => String(value ?? '')).filter(Boolean);
                 }
+                if (saved.data?.gap_data_source) {
+                    this.gapDataSource = String(saved.data.gap_data_source);
+                    this.configModal.gap_data_source = this.gapDataSource;
+                    this.autoFillGapSource = this.gapDataSource;
+                }
+                if (typeof saved.data?.fbz_native_available === 'boolean') {
+                    this.fbzNativeAvailable = saved.data.fbz_native_available;
+                }
                 this.configModal.cache_interval_hours = String(saved.data?.cache_interval_hours || this.configModal.cache_interval_hours);
+                this._lastResultsFingerprint = '';
+                this._lastResultsRevision = '';
                 this.closeConfigModal();
                 this.showToast('success', '保存成功');
-                await this.checkStatus();
+                await this.checkStatus(true);
                 await this.loadAutoFillJobs();
             } catch(e) { this.showToast('error', '保存失败', e.message); }
         },
 
-        async checkStatus() {
-            const response = await this._fetchGapProgress(true);
+        async checkStatus(forceRefresh = false) {
+            const response = await this._fetchGapProgress(true, forceRefresh);
             if (!response) return;
             const state = response.data || {};
             this._lastResultsRevision = this._gapRevision(state);
@@ -3319,7 +3450,7 @@ document.addEventListener('alpine:init', () => {
                 this.startPolling();
             } else if (Array.isArray(state.results)) {
                 const fingerprint = this._resultFingerprint(state.results || []);
-                if (fingerprint === this._lastResultsFingerprint) {
+                if (!forceRefresh && fingerprint === this._lastResultsFingerprint) {
                     this.applyProgressState({ ...state, results: undefined });
                     return;
                 }
@@ -3344,7 +3475,15 @@ document.addEventListener('alpine:init', () => {
             try {
                 const res = await fetch('/api/gaps/scan/start', { method: 'POST' });
                 const data = await res.json();
-                if (data.status === 'success') {
+                if (res.ok && data.status === 'success') {
+                    if (this.gapDataSource === 'fbz_native') {
+                        this._lastResultsFingerprint = '';
+                        this._lastResultsRevision = '';
+                        this.showToast('success', 'FBZ 原生缺集已刷新', data.message || '已触发 FBZ 缺集扫描并更新列表');
+                        await this.checkStatus(true);
+                        await this.loadAutoFillJobs();
+                        return;
+                    }
                     this.isScanning = true;
                     this.scanItem = '准备扫描';
                     this.statusHint = '准备扫描';
@@ -3353,7 +3492,7 @@ document.addEventListener('alpine:init', () => {
                     // Keep previous cards visible until the first live snapshot arrives.
                     this.startPolling();
                 } else {
-                    this.showToast('error', '启动失败', data.message);
+                    this.showToast('error', '启动失败', data.message || '服务器响应异常');
                 }
             } catch(e) { this.showToast('error', '网络请求异常', '无法连接到服务器'); }
         },
@@ -3551,6 +3690,13 @@ document.addEventListener('alpine:init', () => {
 
         applyProgressState(state) {
             if (!state) return;
+            if (state.gap_data_source) {
+                this.gapDataSource = String(state.gap_data_source);
+                this.configModal.gap_data_source = this.gapDataSource;
+            }
+            if (typeof state.fbz_native_available === 'boolean') {
+                this.fbzNativeAvailable = state.fbz_native_available;
+            }
             this.isScanning = !!state.is_scanning;
             this.scanProgress = state.progress || 0;
             this.scanProcessed = state.processed || 0;
@@ -4006,6 +4152,8 @@ document.addEventListener('alpine:init', () => {
                 const res = await fetch('/api/gaps/unignore', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: item.id, type: item.type }) });
                 if ((await res.json()).status === 'success') {
                     this.ignoreModal.items = this.ignoreModal.items.filter(i => !(i.id === item.id && i.target === item.target));
+                    this._lastResultsFingerprint = '';
+                    await this.checkStatus();
                 }
             } catch(e) { this.showToast('error', '恢复失败'); }
         },

@@ -525,15 +525,15 @@ test('Codex P2 regression: PT search subscription selector loads all pages beyon
   assert.ok(toasts.some(t => t.type === 'warning' && String(t.msg).includes('请至少选择一个 PT 站点')));
 });
 
-test('Subscription Center template, CSS and layout sidebar entry exist with 6 tabs and zero retired automation surface', () => {
+test('Subscription Center template, CSS and layout sidebar entry exist with 5 tabs and zero retired automation surface', () => {
   const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
   const js = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
   const layout = fs.readFileSync(path.join(__dirname, '../templates/layout.html'), 'utf8');
 
-  const expectedTabs = ['contents', 'templates', 'popular', 'pt', 'providers', 'gaps'];
+  const expectedTabs = ['contents', 'templates', 'popular', 'pt', 'providers'];
   const actualTabs = [...tpl.matchAll(/data-sc-tab="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(actualTabs, expectedTabs, 'Subscription Center must render exactly the 6 active tabs');
+  assert.deepEqual(actualTabs, expectedTabs, 'Subscription Center must render exactly the 5 active tabs');
   assert.doesNotMatch(tpl, /id="sc-panel-mp-import"/, 'standalone mp-import panel must be merged into sc-panel-templates');
 
   // Merged 规则与导入 panel must contain adaptive rule templates card & MP import without rule sandbox or literal backticks
@@ -572,7 +572,7 @@ test('Subscription Center template, CSS and layout sidebar entry exist with 6 ta
   assert.equal(js.includes(retiredApi), false, 'retired automation API must be absent from JS');
   assert.doesNotMatch(js, /['"`]\/automation\//);
 
-  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v4/);
+  assert.match(tpl, /subscriptions\.js\?v=\{\{\s*asset_version\s*\}\}-bento-v5/);
   assert.doesNotMatch(tpl, /\/api\/download-center/);
   assert.match(css, /var\(--ra-card\)/);
   assert.match(css, /var\(--ra-subtle\)/);
@@ -685,9 +685,9 @@ test('Apple Bento rewrite regression: CSS load order, zero missing CSS classes, 
 
   // 1. requests-admin.css MUST be loaded BEFORE subscriptions.css
   const raIdx = tpl.indexOf('/static/css/requests-admin.css?v={{ asset_version }}-20261223-full');
-  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v4');
+  const subIdx = tpl.indexOf('/static/css/subscriptions.css?v={{ asset_version }}-bento-v5');
   assert.ok(raIdx !== -1, 'requests-admin.css link must exist');
-  assert.ok(subIdx !== -1, 'subscriptions.css bento-v4 link must exist');
+  assert.ok(subIdx !== -1, 'subscriptions.css bento-v5 link must exist');
   assert.ok(raIdx < subIdx, 'requests-admin.css must be loaded before subscriptions.css');
 
   // 2. Zero missing Tailwind/CSS classes across subscriptions.html and subscriptions.js
@@ -2222,9 +2222,9 @@ test('PR #72 Carbon P2 regression: CSS cascade specificity, code-textarea orderi
   assert.match(css, /html\.dark\s+\.sc-pt-free-toggle\s+input\[type="checkbox"\]:checked\s*\{[^}]*background-color\s*:\s*#10b981[^}]*border-color\s*:\s*#34d399/);
   assert.match(css, /\.sc-pt-free-toggle\s+input\[type="checkbox"\]:focus-visible\s*\{[^}]*outline\s*:\s*2px\s+solid\s+#6366f1[^}]*outline-offset\s*:\s*2px/);
 
-  // P2-4: all .sc-pt-details blocks (2 in Tab 4 + 1 in Tab 6) use unified .sc-pt-details-toggle capsule with chevron
+  // P2-4: all .sc-pt-details blocks (2 in Tab 4) use unified .sc-pt-details-toggle capsule with chevron
   const detailsToggles = tpl.match(/class="sc-pt-details-toggle"><span>展开 \/ 收起<\/span><i class="fa-solid fa-chevron-down sc-pt-details-chevron" aria-hidden="true"><\/i><\/span>/g) || [];
-  assert.equal(detailsToggles.length, 3, 'all .sc-pt-details summaries must use .sc-pt-details-toggle with rotating chevron');
+  assert.equal(detailsToggles.length, 2, 'all .sc-pt-details summaries must use .sc-pt-details-toggle with rotating chevron');
   assert.doesNotMatch(tpl, /点击展开\/收起/, 'legacy plain text toggle hint must be replaced');
 });
 
@@ -3712,151 +3712,34 @@ test('HHKan resourcehub migration regression: chip & card render, dedicated moda
   assert.equal(elements['sc-rh-f-app-token-label'].textContent, 'App Token (x-app-user-token)');
 });
 
-test('Phase 2 regression: lazy-loaded 库内缺集 tab (24/page), promote/fill/ignore, and merged requests tab removed from subscriptions center', async () => {
+test('Standalone /gaps & /requests_admin restored: merged gaps and requests tabs removed from subscriptions center', async () => {
   const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
   const tplSource = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const cssSource = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
 
   assert.doesNotMatch(tplSource, /data-sc-contents-mode="requests"/, 'merged requests mode switcher must be removed from subscriptions.html');
   assert.doesNotMatch(tplSource, /id="sc-requests-view-body"/, 'merged requests panel must be removed from subscriptions.html');
   assert.doesNotMatch(tplSource, /id="sc-requests-tbody"/, 'merged requests table must be removed from subscriptions.html');
-  assert.match(tplSource, /data-sc-tab="gaps"/, '库内缺集 tab must remain in subscriptions.html');
-  assert.match(tplSource, /id="sc-panel-gaps"/, '库内缺集 panel must remain in subscriptions.html');
-
-  const buildMockEnv = (searchQuery) => {
-    const ids = [
-      'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps',
-      'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
-      'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge',
-      'sc-gaps-kpi-series', 'sc-gaps-kpi-episodes', 'sc-gaps-kpi-waiting', 'sc-gaps-kpi-nores',
-      'sc-gaps-filter-q', 'sc-gaps-filter-status', 'sc-gaps-autofill-enabled', 'sc-gaps-tbody',
-      'sc-gaps-count-pill', 'sc-gaps-page-info', 'sc-gaps-page-prev', 'sc-gaps-page-next',
-      'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours', 'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
-    ];
-    const elements = {};
-    ids.forEach(id => { elements[id] = makeElement(id); });
-    ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps'].forEach(id => {
-      elements[id].classList.add('hidden');
-    });
-    elements['sc-gaps-filter-status'].value = 'all';
-
-    const calls = [];
-    const confirmCalls = [];
-    const gapSeriesFixtures = Array.from({ length: 30 }, (_, idx) => ({
-      series_id: 's-' + (idx + 1),
-      series_name: idx === 0 ? '黑镜 <img src=x onerror=alert(1)>' : ('缺集测试剧-' + (idx + 1)),
-      tmdb_id: String(1000 + idx),
-      library_name: '剧集库',
-      gaps: [
-        { season: 1, episode: 1, status: 0 },
-        { season: 1, episode: 2, status: 0 },
-        { season: 1, episode: 4, status: 0 },
-      ],
-    }));
-
-    const ctx = {
-      URLSearchParams,
-      console,
-      setTimeout,
-      clearTimeout,
-      location: { search: searchQuery || '' },
-      showToast() {},
-      async showConfirm(opts) {
-        confirmCalls.push(opts);
-        return true;
-      },
-      document: {
-        readyState: 'complete',
-        getElementById: id => elements[id] || null,
-        querySelectorAll: () => [],
-        addEventListener() {},
-      },
-      async fetch(url, opts) {
-        const method = (opts && opts.method) || 'GET';
-        const body = opts && opts.body ? JSON.parse(opts.body) : null;
-        calls.push({ url, method, body });
-        if (url === '/api/gaps/scan/progress') {
-          return { ok: true, json: async () => ({ status: 'success', data: { results: gapSeriesFixtures } }) };
-        }
-        if (url === '/api/gaps/auto-fill') {
-          return { ok: true, json: async () => ({ status: 'success', data: { enabled: true, jobs: [
-            { series_id: 's-1', season_number: 1, status: 'waiting_library', provider: 'sidhub', episodes: [1, 2, 4] },
-            { series_id: 's-2', season_number: 1, status: 'no_resource', provider: 'hdhive', cooldown_until: 1798500000, episodes: [1, 2, 4] },
-          ] } }) };
-        }
-        if (url === '/api/gaps/auto-fill/status') {
-          return { ok: true, json: async () => ({ status: 'success', data: { config: { enabled: true, interval_minutes: 30, max_series_per_run: 10 } } }) };
-        }
-        if (url === '/api/gaps/config') {
-          return { ok: true, json: async () => ({ status: 'success', data: { auto_scan_enabled: true, cache_interval_hours: 12, cloud115_target_cid: '888' } }) };
-        }
-        return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
-      },
-    };
-    ctx.window = ctx;
-    vm.runInNewContext(jsSource, ctx);
-    return { ctx, elements, calls, confirmCalls };
-  };
-
-  // 1. Default /subscriptions init MUST NOT fetch /api/gaps/* or /api/manage/requests (strict lazy load)
-  const envDefault = buildMockEnv('');
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
-  assert.equal(envDefault.calls.some(c => c.url.startsWith('/api/gaps')), false, 'default Tab 1 load must not fetch /api/gaps/*');
-  assert.equal(envDefault.calls.some(c => c.url.startsWith('/api/manage/requests')), false, 'default Tab 1 load must not fetch /api/manage/requests');
-
-  // 2. ?tab=gaps lazy-loads gaps, paginates 24/page (not all 30 rows in DOM), escapes XSS, promotes, fills, ignores via showConfirm
-  const envGaps = buildMockEnv('?tab=gaps');
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
-  const scGaps = envGaps.ctx.SubscriptionCenter;
-  assert.equal(scGaps.state.activeTab, 'gaps');
-  assert.equal(envGaps.elements['sc-panel-gaps'].classList.contains('hidden'), false);
-  assert.equal(envGaps.elements['sc-gaps-kpi-series'].textContent, '30');
-  assert.equal(envGaps.elements['sc-gaps-kpi-episodes'].textContent, '90');
-  assert.equal(envGaps.elements['sc-gaps-kpi-waiting'].textContent, '1');
-  assert.equal(envGaps.elements['sc-gaps-kpi-nores'].textContent, '1');
-  const renderedGapRows = (envGaps.elements['sc-gaps-tbody'].innerHTML.match(/<tr>/g) || []).length;
-  assert.equal(renderedGapRows, 24, 'gaps table must paginate at 24 rows per page');
-  assert.doesNotMatch(envGaps.elements['sc-gaps-tbody'].innerHTML, /<img src=x/, 'gap series title must be XSS-escaped');
-  assert.match(envGaps.elements['sc-gaps-tbody'].innerHTML, /E01-E02, E04/);
-
-  await scGaps.promoteGapSeries('s-1', 1, 1000, '黑镜');
-  assert.ok(envGaps.calls.some(c => c.url === '/api/subscription-center/gaps/s-1/promote' && c.method === 'POST'));
-  await scGaps.fillSingleGapSeries('s-1', 1);
-  assert.ok(envGaps.calls.some(c => c.url === '/api/gaps/auto-fill/run' && c.body && c.body.series_id === 's-1'));
-  await scGaps.ignoreGapSeries('s-1', '黑镜');
-  assert.equal(envGaps.confirmCalls.length, 1);
-  assert.ok(envGaps.calls.some(c => c.url === '/api/gaps/ignore/series' && c.body && c.body.series_id === 's-1'));
-});
-
-test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, contents reload, unignore type/whole-series, Season 0 & policy bounds', async () => {
-  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
-  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
-
-  // P2-2: Policy input bounds match backend validation (10..1440 min, 1..50 series)
-  assert.match(tpl, /id="sc-gaps-cfg-interval"[^>]*min="10"[^>]*max="1440"/);
-  assert.match(tpl, /id="sc-gaps-cfg-max-series"[^>]*min="1"[^>]*max="50"/);
+  assert.doesNotMatch(tplSource, /data-sc-tab="gaps"/, 'merged gaps tab button must be removed from subscriptions.html');
+  assert.doesNotMatch(tplSource, /id="sc-panel-gaps"/, 'merged gaps panel must be removed from subscriptions.html');
+  assert.doesNotMatch(tplSource, /id="sc-gaps-tbody"/, 'merged gaps table must be removed from subscriptions.html');
+  assert.doesNotMatch(jsSource, /\/api\/gaps\//, 'subscriptions.js must not call /api/gaps/* endpoints');
+  assert.doesNotMatch(jsSource, /\/api\/manage\/requests/, 'subscriptions.js must not call /api/manage/requests endpoints');
+  assert.doesNotMatch(cssSource, /\.sc-gaps-toolbar\b/, 'removed gaps tab CSS must be cleaned from subscriptions.css');
 
   const makeEnv = (opts) => {
     const ids = [
-      'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps',
+      'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers',
       'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
-      'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge',
-      'sc-gaps-kpi-series', 'sc-gaps-kpi-episodes', 'sc-gaps-kpi-waiting', 'sc-gaps-kpi-nores',
-      'sc-gaps-filter-q', 'sc-gaps-filter-status', 'sc-gaps-autofill-enabled', 'sc-gaps-tbody',
-      'sc-gaps-count-pill', 'sc-gaps-page-info', 'sc-gaps-page-prev', 'sc-gaps-page-next',
-      'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours', 'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
+      'sc-batch-bar', 'sc-batch-count',
     ];
     const elements = {};
     ids.forEach(id => { elements[id] = makeElement(id); });
-    ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps'].forEach(id => {
+    ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers'].forEach(id => {
       elements[id].classList.add('hidden');
     });
-    elements['sc-gaps-filter-status'].value = 'all';
-    elements['sc-gaps-cfg-interval'].value = '5';
-    elements['sc-gaps-cfg-max-series'].value = '99';
 
-    const tabBtns = ['contents', 'templates', 'popular', 'pt', 'providers', 'gaps'].map(t => {
+    const tabBtns = ['contents', 'templates', 'popular', 'pt', 'providers'].map(t => {
       const el = makeElement('tab-' + t);
       el.getAttribute = a => (a === 'data-sc-tab' ? t : '');
       return el;
@@ -3886,26 +3769,6 @@ test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, conten
         const method = (fOpts && fOpts.method) || 'GET';
         const body = fOpts && fOpts.body ? JSON.parse(fOpts.body) : null;
         calls.push({ url, method, body });
-        if (url === '/api/gaps/scan/progress') {
-          return { ok: true, json: async () => ({ status: 'success', data: { results: [
-            { series_id: 'sp-0', series_name: '特典番外剧', tmdb_id: '500', gaps: [{ season: 0, episode: 1, status: 0 }] },
-          ] } }) };
-        }
-        if (url === '/api/gaps/auto-fill') {
-          return { ok: true, json: async () => ({ status: 'success', data: { enabled: false, jobs: [] } }) };
-        }
-        if (url === '/api/gaps/auto-fill/status') {
-          return { ok: true, json: async () => ({ status: 'success', data: { config: { enabled: true, interval_minutes: 30, max_series_per_run: 10 } } }) };
-        }
-        if (url === '/api/gaps/config') {
-          return { ok: true, json: async () => ({ status: 'success', data: {} }) };
-        }
-        if (url === '/api/gaps/ignores') {
-          return { ok: true, json: async () => ({ status: 'success', data: [
-            { id: 'perf-9', series_id: 'perf-9', series_name: '完美剧', type: 'perfect', target: '完美标记' },
-            { id: 88, series_id: 'whole-9', series_name: '整剧忽略', type: 'record', target: '全剧集' },
-          ] }) };
-        }
         return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
       },
     };
@@ -3914,325 +3777,29 @@ test('Carbon P1/P2 review regressions: sub_admin gating, toggle-all sync, conten
     return { ctx, elements, calls, tabBtns };
   };
 
-  // 1. P1-1: sub_admin with only ['gaps'] skips admin endpoints, hides admin tabs & promote button, defaults to gaps
-  const subEnv = makeEnv({ isAdmin: false, perms: ['gaps'], search: '' });
+  // 1. Default admin /subscriptions init loads contents without touching /api/gaps/* or /api/manage/requests
+  const adminEnv = makeEnv({ isAdmin: true, perms: ['all'], search: '' });
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
-  assert.equal(subEnv.ctx.SubscriptionCenter.state.activeTab, 'gaps');
-  assert.equal(subEnv.calls.some(c => c.url.includes('/api/subscription-center/')), false, 'sub_admin must not call admin subscription-center APIs on init');
-  assert.equal(subEnv.tabBtns.find(b => b.id === 'tab-contents').classList.contains('hidden'), true);
-  assert.equal(subEnv.tabBtns.find(b => b.id === 'tab-providers').classList.contains('hidden'), true);
-  assert.doesNotMatch(subEnv.elements['sc-gaps-tbody'].innerHTML, /data-sc-gap-action="promote"/, 'promote button must be hidden for sub_admin');
-  // P2-2: Season 0 must render S00, not S01!
-  assert.match(subEnv.elements['sc-gaps-tbody'].innerHTML, />S00</);
-  assert.doesNotMatch(subEnv.elements['sc-gaps-tbody'].innerHTML, />S01</);
-  // P1-2: autoCfg.enabled=true but afData.enabled=false -> switch reflects real effective state (false)
-  assert.equal(subEnv.elements['sc-gaps-autofill-enabled'].checked, false);
+  assert.equal(adminEnv.ctx.SubscriptionCenter.state.activeTab, 'contents');
+  assert.equal(adminEnv.calls.some(c => c.url.startsWith('/api/gaps')), false);
+  assert.equal(adminEnv.calls.some(c => c.url.startsWith('/api/manage/requests')), false);
 
-  // 2. P1-2 & P2-2: toggleGapAutoFillEnabled & saveGapPolicy sync /api/gaps/auto-fill/toggle-all and clamp 10..1440 / 1..50
-  await subEnv.ctx.SubscriptionCenter.toggleGapAutoFillEnabled(true);
-  assert.ok(subEnv.calls.some(c => c.url === '/api/gaps/auto-fill/toggle-all' && c.body && c.body.enabled === true));
-  subEnv.elements['sc-gaps-cfg-interval'].value = '5';
-  subEnv.elements['sc-gaps-cfg-max-series'].value = '99';
-  await subEnv.ctx.SubscriptionCenter.saveGapPolicy();
-  const savedCfg = subEnv.calls.filter(c => c.url === '/api/gaps/auto-fill/config').pop();
-  assert.equal(savedCfg.body.interval_minutes, 10, 'interval_minutes must be clamped to >= 10');
-  assert.equal(savedCfg.body.max_series_per_run, 50, 'max_series_per_run must be clamped to <= 50');
+  // 2. Switching to removed 'gaps' or 'requests' tabs is a safe no-op
+  adminEnv.ctx.SubscriptionCenter.switchTab('gaps');
+  adminEnv.ctx.SubscriptionCenter.switchTab('requests');
+  assert.equal(adminEnv.ctx.SubscriptionCenter.state.activeTab, 'contents');
 
-  // 3. P1-4 / Codex P1-3: unignoreGapItem passes type:'perfect' for perfect records & calls /api/gaps/unignore (never /ignore/delete) for 全剧集
-  await subEnv.ctx.SubscriptionCenter.unignoreGapItem('perf-9', '完美标记', '完美剧', 'perfect', 'perf-9');
-  assert.ok(subEnv.calls.some(c => c.url === '/api/gaps/unignore' && c.body && c.body.id === 'perf-9' && c.body.type === 'perfect'));
-  await subEnv.ctx.SubscriptionCenter.unignoreGapItem(88, '全剧集', '整剧忽略', 'record', 'whole-9');
-  assert.ok(subEnv.calls.some(c => c.url === '/api/gaps/unignore' && c.body && c.body.id === 88 && c.body.type === 'record'));
-  assert.equal(subEnv.calls.some(c => c.url === '/api/gaps/ignore/delete'), false, 'whole-series unignore must never call /api/gaps/ignore/delete');
-
-  // 4. P1-3: Admin opens ?tab=gaps then switches back to contents -> triggers loadContents()
-  const adminEnv = makeEnv({ isAdmin: true, perms: ['all'], search: '?tab=gaps' });
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
-  assert.equal(adminEnv.ctx.SubscriptionCenter.state.contentsLoaded, false);
-  adminEnv.ctx.SubscriptionCenter.switchTab('contents');
-  await new Promise(r => setImmediate(r));
-  assert.ok(adminEnv.calls.some(c => c.url.includes('/api/subscription-center/contents?')), 'switching back from ?tab=gaps to contents must trigger loadContents()');
-  assert.equal(adminEnv.ctx.SubscriptionCenter.state.contentsLoaded, true);
-
-  // 5. sub_admin with only ['requests_admin'] hides all subscription tabs including gaps and fetches nothing
-  const reqOnlySubEnv = makeEnv({ isAdmin: false, perms: ['requests_admin'], search: '' });
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
-  assert.equal(reqOnlySubEnv.calls.length, 0, 'requests_admin-only sub_admin must not fetch subscriptions or gaps APIs');
-  for (const hiddenTab of ['contents', 'templates', 'popular', 'pt', 'providers', 'gaps']) {
-    assert.equal(reqOnlySubEnv.tabBtns.find(b => b.id === 'tab-' + hiddenTab).classList.contains('hidden'), true, `tab ${hiddenTab} must be hidden for requests_admin-only sub_admin`);
+  // 3. sub_admin (even with ['gaps'] or ['all']) sees all subscription tabs hidden and triggers zero subscription-center fetches
+  for (const perms of [['gaps'], ['requests_admin'], ['all']]) {
+    const subEnv = makeEnv({ isAdmin: false, perms, search: '' });
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(subEnv.calls.length, 0, `sub_admin(${perms.join(',')}) must issue zero fetches on /subscriptions`);
+    for (const hiddenTab of ['contents', 'templates', 'popular', 'pt', 'providers']) {
+      assert.equal(subEnv.tabBtns.find(b => b.id === 'tab-' + hiddenTab).classList.contains('hidden'), true);
+    }
   }
-
-  // 6. P2-R1 regression: sub_admin with permissions=['all'] MUST NOT call /api/subscription-center/*,
-  // hides all admin tabs (including contents) & promote button, and stays scoped to gaps only.
-  const subAllEnv = makeEnv({ isAdmin: false, perms: ['all'], search: '?tab=gaps' });
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
-  assert.equal(subAllEnv.ctx.SubscriptionCenter.state.activeTab, 'gaps');
-  assert.equal(subAllEnv.calls.some(c => c.url.includes('/api/subscription-center/')), false, 'sub_admin(all) must never call /api/subscription-center/* on init');
-  for (const hiddenTab of ['contents', 'templates', 'popular', 'pt', 'providers']) {
-    assert.equal(subAllEnv.tabBtns.find(b => b.id === 'tab-' + hiddenTab).classList.contains('hidden'), true, `tab ${hiddenTab} must be hidden for sub_admin(all)`);
-  }
-  assert.doesNotMatch(subAllEnv.elements['sc-gaps-tbody'].innerHTML, /data-sc-gap-action="promote"/, 'promote button must be hidden for sub_admin(all)');
-  subAllEnv.ctx.SubscriptionCenter.switchTab('requests');
-  await new Promise(r => setImmediate(r));
-  assert.equal(subAllEnv.ctx.SubscriptionCenter.state.activeTab, 'gaps', 'removed requests tab must not switch away from gaps');
-  assert.equal(subAllEnv.calls.some(c => c.url.startsWith('/api/manage/requests')), false, 'subscriptions.js must not call /api/manage/requests');
-});
-
-test('Codex final audit regressions: P1-4 S00 promote disabled, P2-6 ignored pagination state, P2-8 partial toggle/save sync', async () => {
-  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
-
-  const ids = [
-    'sc-root', 'sc-panel-contents', 'sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps',
-    'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
-    'sc-batch-bar', 'sc-batch-count', 'sc-gaps-tab-badge',
-    'sc-gaps-kpi-series', 'sc-gaps-kpi-episodes', 'sc-gaps-kpi-waiting', 'sc-gaps-kpi-nores',
-    'sc-gaps-filter-q', 'sc-gaps-filter-status', 'sc-gaps-autofill-enabled', 'sc-gaps-tbody',
-    'sc-gaps-count-pill', 'sc-gaps-page-info', 'sc-gaps-page-prev', 'sc-gaps-page-next',
-    'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours', 'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
-  ];
-  const elements = {};
-  ids.forEach(id => { elements[id] = makeElement(id); });
-  ['sc-panel-templates', 'sc-panel-popular', 'sc-panel-pt', 'sc-panel-providers', 'sc-panel-gaps'].forEach(id => {
-    elements[id].classList.add('hidden');
-  });
-  elements['sc-gaps-filter-status'].value = 'all';
-
-  const calls = [];
-  const toasts = [];
-  let failToggleAll = false;
-  let failAutoFillStatusRead = false;
-  let autoFillReadMode = 'normal'; // normal | bad_json | missing_enabled
-  let serverToggleEnabled = false;
-  const gapSeries30 = Array.from({ length: 30 }, (_, idx) => ({
-    series_id: 's-' + (idx + 1),
-    series_name: idx === 0 ? '特典剧集' : ('正季剧集-' + (idx + 1)),
-    tmdb_id: String(2000 + idx),
-    gaps: [{ season: idx === 0 ? 0 : 1, episode: 1, status: 0 }],
-  }));
-
-  const ctx = {
-    URLSearchParams,
-    console,
-    setTimeout,
-    clearTimeout,
-    location: { search: '?tab=gaps' },
-    __EP_NAV_IS_ADMIN: true,
-    __EP_NAV_PERMISSIONS: ['all'],
-    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
-    async showConfirm() { return true; },
-    document: {
-      readyState: 'complete',
-      getElementById: id => elements[id] || null,
-      querySelectorAll: () => [],
-      addEventListener() {},
-    },
-    async fetch(url, opts) {
-      const method = (opts && opts.method) || 'GET';
-      const body = opts && opts.body ? JSON.parse(opts.body) : null;
-      calls.push({ url, method, body });
-      if (url === '/api/gaps/scan/progress') {
-        return { ok: true, json: async () => ({ status: 'success', data: { results: gapSeries30 } }) };
-      }
-      if (url === '/api/gaps/auto-fill') {
-        if (autoFillReadMode === 'bad_json') {
-          return { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token < in JSON'); } };
-        }
-        if (autoFillReadMode === 'missing_enabled') {
-          return { ok: true, status: 200, json: async () => ({ status: 'success', data: { jobs: [] } }) };
-        }
-        return { ok: true, json: async () => ({ status: 'success', data: { enabled: serverToggleEnabled, jobs: [] } }) };
-      }
-      if (url === '/api/gaps/auto-fill/status') {
-        if (failAutoFillStatusRead) {
-          return { ok: false, status: 503, json: async () => ({ status: 'error', message: 'auto-fill status 读取失败' }) };
-        }
-        return { ok: true, json: async () => ({ status: 'success', data: { config: { enabled: true, interval_minutes: 30, max_series_per_run: 10 } } }) };
-      }
-      if (url === '/api/gaps/config') {
-        return { ok: true, json: async () => ({ status: 'success', data: { auto_scan_enabled: true, cache_interval_hours: 12, cloud115_target_cid: '' } }) };
-      }
-      if (url === '/api/gaps/auto-fill/toggle-all' && failToggleAll) {
-        return { ok: false, status: 500, json: async () => ({ status: 'error', message: 'toggle-all 写入失败' }) };
-      }
-      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
-    },
-  };
-  ctx.window = ctx;
-  vm.runInNewContext(jsSource, ctx);
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
-
-  const sc = ctx.SubscriptionCenter;
-
-  // 1. P1-4: Admin sees S00 row with disabled promote button, and promoteGapSeries(0) warns without POSTing.
-  assert.match(elements['sc-gaps-tbody'].innerHTML, /data-sc-gap-action="promote" disabled[^>]*data-sc-gap-series="s-1"[^>]*>不支持升格<\/button>/);
-  assert.match(elements['sc-gaps-tbody'].innerHTML, /data-sc-gap-action="promote" data-sc-gap-series="s-2"[^>]*>升格订阅<\/button>/);
-  toasts.length = 0;
-  await sc.promoteGapSeries('s-1', 0, 2000, '特典剧集');
-  assert.equal(calls.some(c => c.url.includes('/promote')), false, 'S00 promote must be blocked on client without POSTing');
-  assert.ok(toasts.some(t => t.type === 'warning'), 'S00 promote must emit a warning toast');
-
-  // 2. P2-6: Main list (30 items) has next enabled on page 1; switching to ignored list with 1 item MUST disable prev & next.
-  assert.equal(elements['sc-gaps-page-prev'].disabled, true);
-  assert.equal(elements['sc-gaps-page-next'].disabled, false);
-  sc.state.gapsIgnoredItems = [{ id: 1, series_id: 'ig-1', series_name: '忽略剧', target: '全剧集', type: 'record' }];
-  elements['sc-gaps-filter-status'].value = 'ignored';
-  sc.renderGapsTable();
-  assert.equal(elements['sc-gaps-page-prev'].disabled, true);
-  assert.equal(elements['sc-gaps-page-next'].disabled, true, 'ignored list with 1 item must disable next button instead of keeping stale false');
-
-  // With 30 ignored items, page 1 enables next; page 2 enables prev and disables next.
-  sc.state.gapsIgnoredItems = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, series_id: 'ig-' + i, series_name: '忽略-' + i, target: '全剧集', type: 'record' }));
-  sc.state.gapsPage = 1;
-  sc.renderGapsTable();
-  assert.equal(elements['sc-gaps-page-prev'].disabled, true);
-  assert.equal(elements['sc-gaps-page-next'].disabled, false);
-  sc.state.gapsPage = 2;
-  sc.renderGapsTable();
-  assert.equal(elements['sc-gaps-page-prev'].disabled, false);
-  assert.equal(elements['sc-gaps-page-next'].disabled, true);
-
-  // 3. P2-8: Partial failure on toggleGapAutoFillEnabled & saveGapPolicy reloads authoritative state and warns (never reports full success).
-  failToggleAll = true;
-  serverToggleEnabled = false;
-  elements['sc-gaps-autofill-enabled'].checked = true;
-  toasts.length = 0;
-  await sc.toggleGapAutoFillEnabled(true);
-  assert.equal(toasts.some(t => t.type === 'success'), false, 'partial failure on toggle must never emit success toast');
-  assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('部分同步失败')));
-  assert.equal(elements['sc-gaps-autofill-enabled'].checked, false, 'switch must be synced back to authoritative backend state');
-
-  toasts.length = 0;
-  elements['sc-gaps-autofill-enabled'].checked = true;
-  await sc.saveGapPolicy();
-  assert.equal(toasts.some(t => t.type === 'success'), false, 'partial failure on saveGapPolicy must never emit success toast');
-  assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('部分保存失败')));
-  assert.equal(elements['sc-gaps-autofill-enabled'].checked, false, 'saveGapPolicy partial failure must resync switch from backend');
-
-  // 4. P2-8: When authoritative re-read (/api/gaps/auto-fill/status) fails, NEVER swallow error, fabricate false, or claim refreshed.
-  failAutoFillStatusRead = true;
-  elements['sc-gaps-autofill-enabled'].checked = true;
-  toasts.length = 0;
-  await sc.toggleGapAutoFillEnabled(true);
-  assert.equal(sc.state.gapsSwitchStateUnknown, true, 'failed authoritative re-read must mark switch state unknown');
-  assert.equal(elements['sc-gaps-autofill-enabled'].checked, true, 'failed authoritative re-read must not fabricate false state');
-  assert.equal(toasts.some(t => t.title.includes('已按后端状态刷新')), false, 'must not claim refreshed when re-read failed');
-  assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('当前状态未知')), 'must warn user that current switch state is unknown');
-
-  // 5. P2-8b: HTTP 200 invalid JSON OR missing boolean enabled field MUST also refuse to claim refreshed or fabricate switch state.
-  failAutoFillStatusRead = false;
-  for (const mode of ['bad_json', 'missing_enabled']) {
-    autoFillReadMode = mode;
-    elements['sc-gaps-autofill-enabled'].checked = true;
-    toasts.length = 0;
-    await sc.toggleGapAutoFillEnabled(true);
-    assert.equal(sc.state.gapsSwitchStateUnknown, true, `mode=${mode} must mark switch state unknown`);
-    assert.equal(elements['sc-gaps-autofill-enabled'].checked, true, `mode=${mode} must keep prior switch value without fabricating false`);
-    assert.equal(toasts.some(t => t.title.includes('已按后端状态刷新')), false, `mode=${mode} must not claim refreshed`);
-    assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('当前状态未知')), `mode=${mode} must warn unknown state`);
-  }
-});
-
-test('PR #80 autofix regressions: unknown-switch saveGapPolicy guard, targetCID/scanHours bounds, and toggle clear unknown', async () => {
-  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
-  const ids = [
-    'sc-root', 'sc-panel-contents', 'sc-panel-gaps',
-    'sc-gaps-autofill-enabled', 'sc-gaps-cfg-auto-scan', 'sc-gaps-cfg-scan-hours',
-    'sc-gaps-cfg-interval', 'sc-gaps-cfg-max-series', 'sc-gaps-cfg-target-cid',
-    'sc-gaps-tbody', 'sc-gaps-filter-q', 'sc-gaps-filter-status',
-  ];
-  const elements = {};
-  ids.forEach(id => { elements[id] = makeElement(id); });
-  elements['sc-gaps-filter-status'].value = 'all';
-
-  const calls = [];
-  const toasts = [];
-  const ctx = {
-    URLSearchParams,
-    console,
-    setTimeout,
-    clearTimeout,
-    location: { search: '' },
-    __EP_NAV_IS_ADMIN: true,
-    __EP_NAV_PERMISSIONS: ['all'],
-    showToast(type, title, msg) { toasts.push({ type, title, msg }); },
-    async showConfirm() { return true; },
-    document: {
-      readyState: 'complete',
-      getElementById: id => elements[id] || null,
-      querySelectorAll: () => [],
-      addEventListener() {},
-    },
-    async fetch(url, opts) {
-      const method = (opts && opts.method) || 'GET';
-      const body = opts && opts.body ? JSON.parse(opts.body) : null;
-      calls.push({ url, method, body });
-      if (url === '/api/gaps/auto-fill/config' && method === 'POST') {
-        return { ok: true, json: async () => ({ status: 'success', data: Object.assign({ enabled: true }, body) }) };
-      }
-      return { ok: true, json: async () => ({ status: 'success', data: { items: [], total: 0, stats: {} } }) };
-    },
-  };
-  ctx.window = ctx;
-  vm.runInNewContext(jsSource, ctx);
-  await new Promise(r => setImmediate(r));
-  const sc = ctx.SubscriptionCenter;
-
-  // 1. Unknown switch state + checkbox=false: saveGapPolicy must NOT call toggle-all and must omit `enabled` from /api/gaps/auto-fill/config.
-  calls.length = 0;
-  toasts.length = 0;
-  sc.state.gapsSwitchStateUnknown = true;
-  sc.state.gapsAutoConfig = { enabled: true, interval_minutes: 30, max_series_per_run: 10 };
-  elements['sc-gaps-autofill-enabled'].checked = false;
-  elements['sc-gaps-cfg-auto-scan'].checked = true;
-  elements['sc-gaps-cfg-scan-hours'].value = '24';
-  elements['sc-gaps-cfg-interval'].value = '45';
-  elements['sc-gaps-cfg-max-series'].value = '15';
-  elements['sc-gaps-cfg-target-cid'].value = '123456';
-  await sc.saveGapPolicy();
-
-  assert.equal(calls.some(c => c.url === '/api/gaps/auto-fill/toggle-all'), false, 'unknown switch state must never POST toggle-all');
-  const afCall = calls.find(c => c.url === '/api/gaps/auto-fill/config' && c.method === 'POST');
-  assert.ok(afCall, 'expected POST /api/gaps/auto-fill/config');
-  assert.equal(Object.prototype.hasOwnProperty.call(afCall.body, 'enabled'), false, 'config body must omit enabled when switch state is unknown');
-  assert.equal(afCall.body.interval_minutes, 45);
-  assert.equal(afCall.body.max_series_per_run, 15);
-  assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('未修改未知状态的自动补集开关')));
-
-  // 2. Invalid targetCID ('abc', '0') must warn and issue zero POST requests.
-  for (const badCID of ['abc', '0', '-12', '123abc']) {
-    calls.length = 0;
-    toasts.length = 0;
-    elements['sc-gaps-cfg-target-cid'].value = badCID;
-    await sc.saveGapPolicy();
-    assert.equal(calls.filter(c => c.method === 'POST').length, 0, `invalid targetCID=${badCID} must not send any POST`);
-    assert.ok(toasts.some(t => t.type === 'warning' && t.title.includes('CID')), `invalid targetCID=${badCID} must emit warning toast`);
-  }
-
-  // 3. scanHours clamping: '999' -> 168, 'abc' -> 12.
-  elements['sc-gaps-cfg-target-cid'].value = '';
-  elements['sc-gaps-cfg-scan-hours'].value = '999';
-  calls.length = 0;
-  await sc.saveGapPolicy();
-  const gapCfg999 = calls.find(c => c.url === '/api/gaps/config' && c.method === 'POST');
-  assert.ok(gapCfg999);
-  assert.equal(gapCfg999.body.cache_interval_hours, 168);
-
-  elements['sc-gaps-cfg-scan-hours'].value = 'abc';
-  calls.length = 0;
-  await sc.saveGapPolicy();
-  const gapCfgNaN = calls.find(c => c.url === '/api/gaps/config' && c.method === 'POST');
-  assert.ok(gapCfgNaN);
-  assert.equal(gapCfgNaN.body.cache_interval_hours, 12);
-
-  // 4. Manual toggleGapAutoFillEnabled(true) succeeding on both writes resets gapsSwitchStateUnknown = false.
-  sc.state.gapsSwitchStateUnknown = true;
-  await sc.toggleGapAutoFillEnabled(true);
-  assert.equal(sc.state.gapsSwitchStateUnknown, false, 'successful toggleGapAutoFillEnabled must clear gapsSwitchStateUnknown');
 });
 
 test('Default active filter and latest-updated sort: template markup, initial load, total KPI reset, explicit URL overrides, and sort switching', async () => {

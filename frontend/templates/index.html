@@ -29,7 +29,7 @@
                     <span class="dash-bento-badge dash-bento-badge-indigo"><i class="fa-solid fa-rss"></i></span>
                     <h3 class="dash-bento-title">订阅概览</h3>
                     <span id="subs-pt-pill" class="dash-bento-pill is-neutral">加载中</span>
-                    <a id="subs-gap-pill" href="/subscriptions?tab=gaps" onclick="event.stopPropagation()" class="dash-bento-pill is-amber hidden" title="查看库内缺集与自动补集"></a>
+                    <a id="subs-gap-pill" href="/gaps" onclick="event.stopPropagation()" class="dash-bento-pill is-amber hidden" title="查看缺失管理与自动补集"></a>
                 </div>
                 <a href="/subscriptions" onclick="event.stopPropagation()" class="dash-bento-link" title="前往订阅中心">
                     <span>订阅中心</span><i class="fa-solid fa-arrow-up-right-from-square"></i>
@@ -341,7 +341,7 @@
 <script src="/static/js/dashboard/layout.js?v={{ asset_version }}-dashboard-scale-20261209"></script>
 <script src="/static/js/dashboard/widgets.js?v={{ asset_version }}-20261225-recentv7-20261228-subsdl-b2x3-p2-req"></script>
 <script src="/static/js/dashboard/charts.js?v={{ asset_version }}-trendfix-20261216"></script>
-<script src="/static/js/dashboard/details.js?v={{ asset_version }}-20261228-subs-dl-b2x3-p2"></script>
+<script src="/static/js/dashboard/details.js?v={{ asset_version }}-20261229-gaps"></script>
 <script src="/static/js/dashboard/init.js?v={{ asset_version }}-20261228-subs-dl"></script>
 <script>setEmbyConfig(window.EmbyLinks.base, window.EmbyLinks.serverId);</script>
 {% endblock %}

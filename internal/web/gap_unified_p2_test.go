@@ -524,19 +524,21 @@ func TestLegacyGapsAndRequestsAdminRedirectAndAuthFiveScenarios(t *testing.T) {
 		{"sub_noperm_gaps_legacy", "/gaps?legacy=1", subNoPerm, http.StatusForbidden, "", ""},
 		{"sub_noperm_reqs", "/requests_admin", subNoPerm, http.StatusForbidden, "", ""},
 		{"sub_noperm_reqs_legacy", "/requests_admin?legacy=1", subNoPerm, http.StatusForbidden, "", ""},
-		// 4. sub_admin with permission -> /gaps redirects 302 to /subscriptions?tab=gaps; /requests_admin renders 200 directly
-		{"sub_gaps_redirect", "/gaps", subGaps, http.StatusFound, "/subscriptions?tab=gaps", ""},
+		// 4. sub_admin with permission -> /gaps and /requests_admin render 200 directly; legacy bookmarks redirect 302
+		{"sub_gaps_direct", "/gaps", subGaps, http.StatusOK, "", `data-template="gaps.html"`},
 		{"sub_gaps_legacy", "/gaps?legacy=1", subGaps, http.StatusOK, "", `data-template="gaps.html"`},
+		{"sub_gaps_bookmark_redirect", "/subscriptions?tab=gaps&search=Demo&legacy=1", subGaps, http.StatusFound, "/gaps?search=Demo", ""},
 		{"sub_gaps_denied_reqs", "/requests_admin", subGaps, http.StatusForbidden, "", ""},
 		{"sub_reqs_direct", "/requests_admin?filter=7", subReqs, http.StatusOK, "", `data-template="requests_admin.html"`},
 		{"sub_reqs_legacy_param_still_renders", "/requests_admin?legacy=1", subReqs, http.StatusOK, "", `data-template="requests_admin.html"`},
 		{"sub_reqs_bookmark_redirect", "/subscriptions?tab=requests&filter=7", subReqs, http.StatusFound, "/requests_admin?filter=7", ""},
-		// 5. admin -> /gaps redirects 302 to /subscriptions?tab=gaps; /requests_admin renders 200 directly; /subscriptions?tab=requests redirects 302 to /requests_admin
-		{"admin_gaps_redirect", "/gaps?search=Severance", admin, http.StatusFound, "/subscriptions?search=Severance&tab=gaps", ""},
+		// 5. admin -> /gaps and /requests_admin render 200 directly; /subscriptions?tab=gaps|requests redirect 302 safely
+		{"admin_gaps_direct", "/gaps?search=ShowA", admin, http.StatusOK, "", `data-template="gaps.html"`},
 		{"admin_gaps_legacy", "/gaps?legacy=1", admin, http.StatusOK, "", `data-template="gaps.html"`},
+		{"admin_gaps_bookmark_redirect", "/subscriptions?tab=gaps&search=ShowA&legacy=1", admin, http.StatusFound, "/gaps?search=ShowA", ""},
 		{"admin_reqs_direct", "/requests_admin", admin, http.StatusOK, "", `data-template="requests_admin.html"`},
-		{"admin_reqs_bookmark_redirect", "/subscriptions?tab=requests&search=Severance", admin, http.StatusFound, "/requests_admin?search=Severance", ""},
-		{"admin_open_redirect_guard", "/gaps?//evil.example=1&tab=evil", admin, http.StatusFound, "", ""},
+		{"admin_reqs_bookmark_redirect", "/subscriptions?tab=requests&search=ShowA", admin, http.StatusFound, "/requests_admin?search=ShowA", ""},
+		{"admin_gaps_open_redirect_guard", "/subscriptions?tab=gaps&//evil.example=1&legacy=1", admin, http.StatusFound, "", ""},
 		{"admin_reqs_open_redirect_guard", "/subscriptions?tab=requests&//evil.example=1", admin, http.StatusFound, "", ""},
 	}
 	for _, tc := range cases {
@@ -548,10 +550,10 @@ func TestLegacyGapsAndRequestsAdminRedirectAndAuthFiveScenarios(t *testing.T) {
 			if tc.wantLocation != "" && rec.Header().Get("Location") != tc.wantLocation {
 				t.Fatalf("%s Location = %q want %q", tc.name, rec.Header().Get("Location"), tc.wantLocation)
 			}
-			if tc.name == "admin_open_redirect_guard" {
+			if tc.name == "admin_gaps_open_redirect_guard" {
 				loc := rec.Header().Get("Location")
-				if !strings.HasPrefix(loc, "/subscriptions?") || !strings.Contains(loc, "tab=gaps") || strings.HasPrefix(loc, "//") {
-					t.Fatalf("open redirect guard failed: %q", loc)
+				if !strings.HasPrefix(loc, "/gaps?") || strings.Contains(loc, "tab=") || strings.Contains(loc, "legacy=") || strings.HasPrefix(loc, "//") {
+					t.Fatalf("gaps bookmark open redirect guard failed: %q", loc)
 				}
 			}
 			if tc.name == "admin_reqs_open_redirect_guard" {
@@ -566,21 +568,21 @@ func TestLegacyGapsAndRequestsAdminRedirectAndAuthFiveScenarios(t *testing.T) {
 		})
 	}
 
-	// Follow 302 Location & verify strict per-tab sub_admin gating between gaps and requests_admin.
+	// Follow 302 Location & verify strict isolation between standalone /gaps, /requests_admin, and admin-only /subscriptions.
 	t.Run("sub_gaps_follow", func(t *testing.T) {
-		rec := doPageRequest(r, http.MethodGet, "/gaps", subGaps)
-		if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/subscriptions?tab=gaps" {
-			t.Fatalf("sub_gaps start GET /gaps = %d loc=%q want 302 /subscriptions?tab=gaps", rec.Code, rec.Header().Get("Location"))
+		directRec := doPageRequest(r, http.MethodGet, "/gaps", subGaps)
+		if directRec.Code != http.StatusOK || !strings.Contains(directRec.Body.String(), `data-template="gaps.html"`) {
+			t.Fatalf("sub_gaps GET /gaps = %d want 200 gaps.html", directRec.Code)
 		}
-		followed := doPageRequest(r, http.MethodGet, rec.Header().Get("Location"), subGaps)
+		bookmarkRec := doPageRequest(r, http.MethodGet, "/subscriptions?tab=gaps", subGaps)
+		if bookmarkRec.Code != http.StatusFound || bookmarkRec.Header().Get("Location") != "/gaps" {
+			t.Fatalf("sub_gaps GET /subscriptions?tab=gaps = %d loc=%q want 302 /gaps", bookmarkRec.Code, bookmarkRec.Header().Get("Location"))
+		}
+		followed := doPageRequest(r, http.MethodGet, bookmarkRec.Header().Get("Location"), subGaps)
 		if followed.Code != http.StatusOK {
-			t.Fatalf("sub_gaps followed GET /subscriptions?tab=gaps = %d want 200", followed.Code)
+			t.Fatalf("sub_gaps followed GET /gaps = %d want 200", followed.Code)
 		}
-		emptyRec := doPageRequest(r, http.MethodGet, "/subscriptions", subGaps)
-		if emptyRec.Code != http.StatusFound || emptyRec.Header().Get("Location") != "/subscriptions?tab=gaps" {
-			t.Fatalf("sub_gaps GET /subscriptions = %d loc=%q want 302 /subscriptions?tab=gaps", emptyRec.Code, emptyRec.Header().Get("Location"))
-		}
-		for _, deniedPath := range []string{"/subscriptions?tab=requests", "/subscriptions?tab=contents", "/subscriptions?tab=templates", "/subscriptions?tab=popular", "/subscriptions?tab=pt", "/subscriptions?tab=providers", "/requests_admin"} {
+		for _, deniedPath := range []string{"/subscriptions", "/subscriptions?tab=requests", "/subscriptions?tab=contents", "/subscriptions?tab=templates", "/subscriptions?tab=popular", "/subscriptions?tab=pt", "/subscriptions?tab=providers", "/requests_admin"} {
 			dRec := doPageRequest(r, http.MethodGet, deniedPath, subGaps)
 			if dRec.Code != http.StatusForbidden {
 				t.Fatalf("sub_gaps GET %s = %d want 403", deniedPath, dRec.Code)
@@ -623,17 +625,18 @@ func TestLegacyGapsAndRequestsAdminRedirectAndAuthFiveScenarios(t *testing.T) {
 		}
 	}
 
-	// P2-R1 regression: sub_admin(["all"]) MUST NOT access admin-only subscription tabs;
-	// bare /subscriptions redirects 302 -> /subscriptions?tab=gaps, ?tab=gaps returns 200,
-	// ?tab=requests redirects 302 -> /requests_admin (200), and explicit admin tabs return 403.
+	// P2-R1 regression: sub_admin(["all"]) MUST NOT access admin-only /subscriptions (403 on bare and all admin tabs),
+	// while standalone /gaps and /requests_admin return 200 and legacy ?tab=gaps / ?tab=requests bookmarks redirect 302.
 	subAll := &auth.Principal{UserID: "local:24", Username: "suball", Role: "sub_admin", AuthSource: "local", Permissions: []string{"all"}}
-	t.Run("sub_all_scoped_to_gaps_and_standalone_requests", func(t *testing.T) {
-		bareRec := doPageRequest(r, http.MethodGet, "/subscriptions", subAll)
-		if bareRec.Code != http.StatusFound || bareRec.Header().Get("Location") != "/subscriptions?tab=gaps" {
-			t.Fatalf("sub_admin(all) GET /subscriptions = %d loc=%q want 302 /subscriptions?tab=gaps", bareRec.Code, bareRec.Header().Get("Location"))
+	t.Run("sub_all_scoped_to_standalone_gaps_and_requests", func(t *testing.T) {
+		if bareRec := doPageRequest(r, http.MethodGet, "/subscriptions", subAll); bareRec.Code != http.StatusForbidden {
+			t.Fatalf("sub_admin(all) GET /subscriptions = %d want 403", bareRec.Code)
 		}
-		if okRec := doPageRequest(r, http.MethodGet, "/subscriptions?tab=gaps", subAll); okRec.Code != http.StatusOK {
-			t.Fatalf("sub_admin(all) GET /subscriptions?tab=gaps = %d want 200", okRec.Code)
+		if gapsBookmark := doPageRequest(r, http.MethodGet, "/subscriptions?tab=gaps", subAll); gapsBookmark.Code != http.StatusFound || gapsBookmark.Header().Get("Location") != "/gaps" {
+			t.Fatalf("sub_admin(all) GET /subscriptions?tab=gaps = %d loc=%q want 302 /gaps", gapsBookmark.Code, gapsBookmark.Header().Get("Location"))
+		}
+		if standaloneGaps := doPageRequest(r, http.MethodGet, "/gaps", subAll); standaloneGaps.Code != http.StatusOK {
+			t.Fatalf("sub_admin(all) GET /gaps = %d want 200", standaloneGaps.Code)
 		}
 		if reqRec := doPageRequest(r, http.MethodGet, "/subscriptions?tab=requests", subAll); reqRec.Code != http.StatusFound || reqRec.Header().Get("Location") != "/requests_admin" {
 			t.Fatalf("sub_admin(all) GET /subscriptions?tab=requests = %d loc=%q want 302 /requests_admin", reqRec.Code, reqRec.Header().Get("Location"))

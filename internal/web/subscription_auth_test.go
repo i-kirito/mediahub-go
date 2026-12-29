@@ -318,14 +318,29 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		t.Fatal("missing sub_admin session cookie")
 	}
 
-	// Sub-admin with ["all"] may open /subscriptions?tab=gaps (and ?tab=requests redirects 302 -> /requests_admin),
+	// Sub-admin with ["all"] gets 403 on /subscriptions (AdminOnly), 302 -> /gaps on ?tab=gaps,
+	// 302 -> /requests_admin on ?tab=requests, 200 on standalone /gaps and /requests_admin,
 	// while ALL /api/subscription-center/* APIs remain strictly 403.
+	subBareReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/subscriptions", nil)
+	subBareReq.AddCookie(subCookie)
+	subBareRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(subBareRec, subBareReq)
+	if subBareRec.Code != http.StatusForbidden {
+		t.Fatalf("sub_admin(all) GET /subscriptions = %d want 403", subBareRec.Code)
+	}
 	subPageReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/subscriptions?tab=gaps", nil)
 	subPageReq.AddCookie(subCookie)
 	subPageRec := httptest.NewRecorder()
 	mainHandler.ServeHTTP(subPageRec, subPageReq)
-	if subPageRec.Code != http.StatusOK {
-		t.Fatalf("sub_admin(all) GET /subscriptions?tab=gaps = %d want 200", subPageRec.Code)
+	if subPageRec.Code != http.StatusFound || subPageRec.Header().Get("Location") != "/gaps" {
+		t.Fatalf("sub_admin(all) GET /subscriptions?tab=gaps = %d loc=%q want 302 /gaps", subPageRec.Code, subPageRec.Header().Get("Location"))
+	}
+	subGapsDirectReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/gaps", nil)
+	subGapsDirectReq.AddCookie(subCookie)
+	subGapsDirectRec := httptest.NewRecorder()
+	mainHandler.ServeHTTP(subGapsDirectRec, subGapsDirectReq)
+	if subGapsDirectRec.Code != http.StatusOK {
+		t.Fatalf("sub_admin(all) GET /gaps = %d want 200", subGapsDirectRec.Code)
 	}
 	subReqTabReq := httptest.NewRequest(http.MethodGet, "http://mediahub.local/subscriptions?tab=requests", nil)
 	subReqTabReq.AddCookie(subCookie)

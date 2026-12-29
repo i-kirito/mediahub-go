@@ -642,8 +642,10 @@ func TestStage3EndToEndWiringAuthPortalSecurityAndDryRun(t *testing.T) {
 		path string
 		want int
 	}{
-		{"/gaps", http.StatusFound},
+		{"/gaps", http.StatusOK},
 		{"/gaps?legacy=1", http.StatusOK},
+		{"/subscriptions", http.StatusForbidden},
+		{"/subscriptions?tab=gaps", http.StatusFound},
 		{"/requests_admin", http.StatusOK},
 		{"/subscriptions?tab=requests", http.StatusFound},
 		{"/content", http.StatusOK},
