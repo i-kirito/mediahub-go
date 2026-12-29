@@ -1875,6 +1875,14 @@
                 if (en) en.checked = t.value === 'active';
                 return;
             }
+            if (t.id === 'sc-f-enabled') {
+                const st = byId('sc-f-status');
+                if (st) {
+                    if (t.checked && st.value !== 'active') st.value = 'active';
+                    else if (!t.checked && st.value === 'active') st.value = 'paused';
+                }
+                return;
+            }
             if (t.id === 'sc-backup-file' || t.id === 'sc-mp-json-file' || t.id === 'sc-pt-mp-json-file') {
                 const file = t.files && t.files[0];
                 if (!file) return;

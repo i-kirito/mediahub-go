@@ -808,13 +808,16 @@ func (st *Store) UpdateContent(ctx context.Context, id int64, sub ContentSubscri
 		SET title = ?, original_title = ?, media_type = ?, tmdb_id = ?, imdb_id = ?, year = ?,
 			poster_path = ?, overview = ?, season = ?, start_episode = ?, total_episodes = ?,
 			downloaded_episodes_json = ?, rule_template_id = ?, include_regex = ?, exclude_regex = ?,
-			rule_config_json = ?, save_dir_override = ?, source_tag = ?, enabled = ?, status = ?, updated_at = ?
+			rule_config_json = ?, save_dir_override = ?, source_tag = ?, enabled = ?, status = ?,
+			next_check_at = CASE WHEN ? = 'active' AND ? = 1 THEN next_check_at ELSE '' END,
+			updated_at = ?
 		WHERE id = ?
 	`,
 		sub.Title, sub.OriginalTitle, sub.MediaType, sub.TMDBID, sub.IMDBID, sub.Year,
 		sub.PosterPath, sub.Overview, sub.Season, sub.StartEpisode, sub.TotalEpisodes,
 		string(dlJSON), tplID, sub.IncludeRegex, sub.ExcludeRegex,
-		string(rcJSON), sub.SaveDirOverride, sub.SourceTag, enabledInt, sub.Status, now, id,
+		string(rcJSON), sub.SaveDirOverride, sub.SourceTag, enabledInt, sub.Status,
+		sub.Status, enabledInt, now, id,
 	)
 	if err != nil {
 		if isUniqueConstraintErr(err) {

@@ -114,9 +114,74 @@ func TestCompletedToWashPendingMigrationIdempotentAndPreservesFKLinks(t *testing
 	}
 }
 
+func TestUpgradeSchemaIgnoresUnrelatedOrphanedForeignKeys(t *testing.T) {
+	ctx := context.Background()
+	svc, _, mgr := newTestService(t)
+	writer := mgr.MediaHub.Writer
+
+	var currentDDL string
+	if err := writer.QueryRowContext(ctx, "SELECT sql FROM sqlite_schema WHERE name = 'content_subscriptions'").Scan(&currentDDL); err != nil {
+		t.Fatal(err)
+	}
+	legacyDDL := strings.Replace(
+		currentDDL,
+		"status IN ('active', 'paused', 'wash_pending', 'completed')",
+		"status IN ('active', 'paused', 'completed')",
+		1,
+	)
+
+	conn, err := writer.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	for _, stmt := range []string{
+		"PRAGMA foreign_keys = OFF",
+		"DROP TABLE IF EXISTS subscription_migrations",
+		"DROP TABLE IF EXISTS subscription_request_links",
+		"DROP TABLE content_subscriptions",
+		legacyDDL,
+		`CREATE TABLE subscription_request_links (
+			external_ref TEXT NOT NULL,
+			subscription_id INTEGER NOT NULL REFERENCES content_subscriptions(id) ON DELETE CASCADE,
+			episodes_json TEXT NOT NULL DEFAULT '[]',
+			ready INTEGER NOT NULL DEFAULT 0,
+			fulfilled INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (external_ref, subscription_id)
+		)`,
+		`INSERT INTO content_subscriptions (id, title, media_type, tmdb_id, season, source_tag, enabled, status)
+			VALUES (21, 'Legacy Active With Unrelated Orphan', 'tv', 91201, 1, 'request', 1, 'active')`,
+		`INSERT INTO subscription_request_links (external_ref, subscription_id, episodes_json, ready, fulfilled)
+			VALUES ('portal:201', 21, '[1]', 0, 0)`,
+		`INSERT INTO popular_subscription_items (run_id, source, media_type, tmdb_id, title)
+			VALUES (999999, 'tmdb_trending_movie', 'movie', 999999, 'Orphaned Popular Item')`,
+		"PRAGMA foreign_keys = ON",
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("setup stmt %q: %v", stmt, err)
+		}
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema should succeed despite unrelated table FK orphan: %v", err)
+	}
+
+	var linkCount int
+	if err := mgr.MediaHub.Reader.QueryRowContext(
+		ctx,
+		"SELECT COUNT(*) FROM subscription_request_links WHERE external_ref = 'portal:201' AND subscription_id = 21",
+	).Scan(&linkCount); err != nil || linkCount != 1 {
+		t.Fatalf("expected subscription_request_links preserved across upgrade, got count=%d err=%v", linkCount, err)
+	}
+}
+
 func TestWashPendingCRUDFilterStatsAndBatchOperations(t *testing.T) {
 	ctx := context.Background()
-	svc, r, _ := newTestService(t)
+	svc, r, mgr := newTestService(t)
 
 	// 1. Create items across all 4 statuses via HTTP API.
 	create := func(payload map[string]any) ContentSubscription {
@@ -173,7 +238,10 @@ func TestWashPendingCRUDFilterStatsAndBatchOperations(t *testing.T) {
 		t.Fatalf("unexpected ContentStats: %+v", st)
 	}
 
-	// 3. Edit update: switch active -> wash_pending -> active via PUT.
+	// 3. Edit update: switch active (with pending next_check_at) -> wash_pending clears next_check_at.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `UPDATE content_subscriptions SET next_check_at = '2026-12-30T12:00:00Z' WHERE id = ?`, activeSub.ID); err != nil {
+		t.Fatalf("seed next_check_at: %v", err)
+	}
 	putWash := doSubReq(t, r, http.MethodPut, "/api/subscription-center/contents/"+strconv.FormatInt(activeSub.ID, 10), map[string]any{
 		"title":      activeSub.Title,
 		"media_type": activeSub.MediaType,
@@ -186,8 +254,8 @@ func TestWashPendingCRUDFilterStatsAndBatchOperations(t *testing.T) {
 		t.Fatalf("PUT wash_pending = %d: %s", putWash.Code, putWash.Body.String())
 	}
 	reloaded, err := svc.GetContent(ctx, activeSub.ID)
-	if err != nil || reloaded.Status != StatusWashPending || reloaded.Enabled {
-		t.Fatalf("PUT to wash_pending did not apply cleanly: %+v err=%v", reloaded, err)
+	if err != nil || reloaded.Status != StatusWashPending || reloaded.Enabled || reloaded.NextCheckAt != "" {
+		t.Fatalf("PUT to wash_pending did not clear enabled/next_check_at cleanly: %+v err=%v", reloaded, err)
 	}
 
 	// 4. Batch action: move pausedSub & doneSub to wash_pending, then re-enable washSub via batch enable.

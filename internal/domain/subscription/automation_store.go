@@ -109,7 +109,9 @@ func (st *Store) upgradeContentSubscriptionsSchema(
 	defer conn.Close()
 
 	var fkEnabled int
-	_ = conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkEnabled)
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkEnabled); err != nil {
+		return fmt.Errorf("query foreign_keys pragma: %w", err)
+	}
 	if fkEnabled != 0 {
 		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
 			return fmt.Errorf("disable foreign_keys for content_subscriptions rebuild: %w", err)
@@ -144,16 +146,44 @@ func (st *Store) upgradeContentSubscriptionsSchema(
 		return err
 	}
 
-	rows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check")
-	if err != nil {
-		return fmt.Errorf("foreign_key_check after content_subscriptions rebuild: %w", err)
-	}
-	hasFKViolation := rows.Next()
-	_ = rows.Close()
-	if hasFKViolation {
-		return fmt.Errorf("content_subscriptions rebuild violated foreign key constraints")
+	if err := checkContentSubscriptionForeignKeys(ctx, tx); err != nil {
+		return err
 	}
 	return tx.Commit()
+}
+
+func checkContentSubscriptionForeignKeys(ctx context.Context, tx *sql.Tx) error {
+	tables := []string{"content_subscriptions"}
+	var hasRequestLinks int
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1) FROM sqlite_schema WHERE type = 'table' AND name = 'subscription_request_links'`,
+	).Scan(&hasRequestLinks); err != nil {
+		return fmt.Errorf("check subscription_request_links table existence: %w", err)
+	}
+	if hasRequestLinks > 0 {
+		tables = append(tables, "subscription_request_links")
+	}
+
+	for _, table := range tables {
+		rows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check("+table+")")
+		if err != nil {
+			return fmt.Errorf("foreign_key_check(%s) after content_subscriptions rebuild: %w", table, err)
+		}
+		hasFKViolation := rows.Next()
+		rowsErr := rows.Err()
+		closeErr := rows.Close()
+		if rowsErr != nil {
+			return fmt.Errorf("foreign_key_check(%s) rows error: %w", table, rowsErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("foreign_key_check(%s) close rows: %w", table, closeErr)
+		}
+		if hasFKViolation {
+			return fmt.Errorf("content_subscriptions rebuild violated foreign key constraints on %s", table)
+		}
+	}
+	return nil
 }
 
 func (st *Store) migrateCompletedToWashPendingTx(ctx context.Context, tx *sql.Tx) error {

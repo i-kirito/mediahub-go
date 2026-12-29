@@ -2605,8 +2605,10 @@ test('Wash queue (待洗版) full alignment: 5-card KPI grid, dropdown bidirecti
   assert.match(css, /html\.dark\s+\.sc-poster-status\.is-wash-pending\b/);
   assert.match(css, /html\.dark\s+\.sc-poster-dot\.is-wash-pending\b/);
   assert.match(css, /\.ra-kpi-grid\.sc-kpi-grid\s*>\s*\.sc-kpi-card:first-child\s*\{[^}]*grid-column\s*:\s*1\s*\/\s*-1/);
-  assert.match(css, /@container\s+sc-kpi\s*\(min-width:\s*640px\)\s*and\s*\(max-width:\s*999px\)[\s\S]*?repeat\(6,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(css, /@container\s+sc-kpi\s*\(min-width:\s*640px\)\s*and\s*\(max-width:\s*999\.98px\)[\s\S]*?repeat\(6,\s*minmax\(0,\s*1fr\)\)/);
   assert.match(css, /@container\s+sc-kpi\s*\(min-width:\s*1000px\)[\s\S]*?repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(css, /@container\s+sc-kpi\s*\(min-width:\s*1000px\)[\s\S]*?\.ra-kpi-grid\.sc-kpi-grid\s*>\s*\.sc-kpi-card:first-child\s*\{[^}]*grid-column\s*:\s*auto/);
+  assert.match(css, /@container\s+sc-kpi\s*\(max-width:\s*460px\)\s*\{[\s\S]*?\.ra-kpi-grid\.sc-kpi-grid\s*\{[^}]*gap\s*:\s*8px/);
 
   const bfMatches = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)];
   for (const m of bfMatches) {
@@ -2759,10 +2761,18 @@ test('Wash queue (待洗版) full alignment: 5-card KPI grid, dropdown bidirecti
   assert.equal(washKpiBtn.classList.contains('is-active'), true);
   assert.equal(allKpiBtn.classList.contains('is-active'), false);
 
-  // Edit modal: opens wash_pending item with echoed value, and changing active -> wash_pending syncs enabled=false and PUTs wash_pending
+  // Edit modal: opens wash_pending item with echoed value, supports bidirectional enabled<->status sync, and changing active -> wash_pending syncs enabled=false and PUTs wash_pending
   ctx.SubscriptionCenter.openContentModal(sampleItems[0]);
   assert.equal(elements['sc-f-status'].value, 'wash_pending');
   assert.equal(elements['sc-f-enabled'].checked, false);
+
+  elements['sc-f-enabled'].checked = true;
+  changeHandlers.forEach(fn => fn({ target: elements['sc-f-enabled'] }));
+  assert.equal(elements['sc-f-status'].value, 'active');
+
+  elements['sc-f-enabled'].checked = false;
+  changeHandlers.forEach(fn => fn({ target: elements['sc-f-enabled'] }));
+  assert.equal(elements['sc-f-status'].value, 'paused');
 
   ctx.SubscriptionCenter.openContentModal(sampleItems[1]);
   assert.equal(elements['sc-f-status'].value, 'active');

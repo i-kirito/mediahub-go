@@ -381,7 +381,7 @@ html.dark .sc-kpi-icon--violet {
     gap: 4px 8px;
 }
 
-@container sc-kpi (min-width: 640px) and (max-width: 999px) {
+@container sc-kpi (min-width: 640px) and (max-width: 999.98px) {
     .ra-kpi-grid.sc-kpi-grid {
         grid-template-columns: repeat(6, minmax(0, 1fr));
         gap: 12px;
@@ -399,13 +399,14 @@ html.dark .sc-kpi-icon--violet {
         grid-template-columns: repeat(5, minmax(0, 1fr));
         gap: 12px;
     }
-    .ra-kpi-grid.sc-kpi-grid > .sc-kpi-card {
+    .ra-kpi-grid.sc-kpi-grid > .sc-kpi-card,
+    .ra-kpi-grid.sc-kpi-grid > .sc-kpi-card:first-child {
         grid-column: auto;
     }
 }
 
 @container sc-kpi (max-width: 460px) {
-    .sc-kpi-grid {
+    .ra-kpi-grid.sc-kpi-grid {
         gap: 8px;
     }
     .sc-kpi-grid .ra-kpi-card {
