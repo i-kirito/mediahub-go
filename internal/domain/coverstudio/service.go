@@ -76,7 +76,32 @@ type Service struct {
 	schedCancel context.CancelFunc
 	schedLoc    *time.Location
 	cronParser  cron.Parser
+
+	posterCacheMu sync.Mutex
+	posterCache   map[string]cachedLibraryPosters
+
+	previewCacheMu    sync.Mutex
+	previewCache      map[string]cachedPreviewArtifact
+	previewCacheBytes int64
 }
+
+type cachedLibraryPosters struct {
+	posters   [][]byte
+	fetchedAt time.Time
+}
+
+type cachedPreviewArtifact struct {
+	result    *RenderResult
+	createdAt time.Time
+}
+
+const (
+	libraryPosterCacheTTL    = 5 * time.Minute
+	libraryPosterCacheMax    = 24
+	previewArtifactCacheTTL  = 5 * time.Minute
+	previewArtifactCacheMax  = 24
+	previewArtifactMaxBytes  = 32 << 20
+)
 
 // NewService constructs a Cover Studio Service.
 func NewService(opts ...Option) *Service {
@@ -85,10 +110,12 @@ func NewService(opts ...Option) *Service {
 		loc = time.FixedZone("CST", 8*3600)
 	}
 	s := &Service{
-		nowFn:      func() time.Time { return time.Now().UTC() },
-		jobCancels: make(map[string]context.CancelFunc),
-		schedLoc:   loc,
-		cronParser: cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow),
+		nowFn:        func() time.Time { return time.Now().UTC() },
+		jobCancels:   make(map[string]context.CancelFunc),
+		schedLoc:     loc,
+		cronParser:   cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow),
+		posterCache:  make(map[string]cachedLibraryPosters),
+		previewCache: make(map[string]cachedPreviewArtifact),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -408,6 +435,9 @@ func (s *Service) ImportMediaAssets(ctx context.Context, libraryID string, limit
 		}
 		imported = append(imported, a)
 	}
+	if len(imported) > 0 {
+		s.invalidatePosterCache(libID)
+	}
 	return imported, nil
 }
 
@@ -484,6 +514,183 @@ func (s *Service) DeleteFont(ctx context.Context, id string) error {
 
 // ---------------- Rendering & Preview ----------------
 
+func (s *Service) invalidatePosterCache(libraryID string) {
+	if s == nil {
+		return
+	}
+	key := strings.TrimSpace(libraryID)
+	s.posterCacheMu.Lock()
+	if key == "" {
+		clear(s.posterCache)
+	} else {
+		delete(s.posterCache, key)
+	}
+	s.posterCacheMu.Unlock()
+}
+
+func (s *Service) fetchLibraryPostersCached(ctx context.Context, libraryID string, refresh bool) [][]byte {
+	key := strings.TrimSpace(libraryID)
+	if key == "" || s.gateway == nil || !s.gateway.Configured() {
+		return nil
+	}
+	now := s.nowFn()
+	if !refresh {
+		s.posterCacheMu.Lock()
+		if entry, ok := s.posterCache[key]; ok && now.Sub(entry.fetchedAt) < libraryPosterCacheTTL {
+			out := make([][]byte, len(entry.posters))
+			copy(out, entry.posters)
+			s.posterCacheMu.Unlock()
+			return out
+		}
+		s.posterCacheMu.Unlock()
+	}
+
+	fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	refs, err := s.gateway.ListLibraryPosterRefs(fetchCtx, key, 8)
+	if err != nil || len(refs) == 0 {
+		return nil
+	}
+
+	// Fetch up to 8 item posters concurrently (4 workers, bounded per-image timeout)
+	// so cold previews return in ~1s instead of hitting an 8s serial waterfall.
+	results := make([][]byte, len(refs))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, ref := range refs {
+		idx := i
+		r := ref
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-fetchCtx.Done():
+				return
+			}
+			itemCtx, itemCancel := context.WithTimeout(fetchCtx, 3500*time.Millisecond)
+			defer itemCancel()
+			if raw, _, fErr := s.gateway.FetchItemImage(itemCtx, r.ItemID, r.ImagePath, 600); fErr == nil && len(raw) > 0 {
+				results[idx] = raw
+			}
+		}()
+	}
+	wg.Wait()
+
+	posters := make([][]byte, 0, len(results))
+	for _, raw := range results {
+		if len(raw) > 0 {
+			posters = append(posters, raw)
+		}
+	}
+	if len(posters) > 0 {
+		s.posterCacheMu.Lock()
+		if len(s.posterCache) >= libraryPosterCacheMax {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range s.posterCache {
+				if oldestKey == "" || v.fetchedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.fetchedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(s.posterCache, oldestKey)
+			}
+		}
+		cached := make([][]byte, len(posters))
+		copy(cached, posters)
+		s.posterCache[key] = cachedLibraryPosters{posters: cached, fetchedAt: now}
+		s.posterCacheMu.Unlock()
+	}
+	return posters
+}
+
+// StorePreviewArtifact saves a rendered preview in a bounded in-memory TTL cache
+// and returns an unguessable token served via GET /api/plugins/cover_studio/preview/{token}.
+func (s *Service) StorePreviewArtifact(res *RenderResult) string {
+	if s == nil || res == nil || len(res.Data) == 0 {
+		return ""
+	}
+	now := s.nowFn()
+	token := strings.ReplaceAll(uuid.NewString(), "-", "")
+	s.previewCacheMu.Lock()
+	defer s.previewCacheMu.Unlock()
+
+	for k, v := range s.previewCache {
+		if now.Sub(v.createdAt) >= previewArtifactCacheTTL {
+			s.previewCacheBytes -= int64(len(v.result.Data))
+			delete(s.previewCache, k)
+		}
+	}
+	for len(s.previewCache) >= previewArtifactCacheMax ||
+		(len(s.previewCache) > 0 && s.previewCacheBytes+int64(len(res.Data)) > previewArtifactMaxBytes) {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, v := range s.previewCache {
+			if oldestKey == "" || v.createdAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.createdAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		s.previewCacheBytes -= int64(len(s.previewCache[oldestKey].result.Data))
+		delete(s.previewCache, oldestKey)
+	}
+	s.previewCache[token] = cachedPreviewArtifact{
+		result:    res,
+		createdAt: now,
+	}
+	s.previewCacheBytes += int64(len(res.Data))
+	return token
+}
+
+// GetPreviewArtifact retrieves a previously rendered preview by token.
+func (s *Service) GetPreviewArtifact(token string) (*RenderResult, bool) {
+	if s == nil {
+		return nil, false
+	}
+	key := strings.TrimSpace(token)
+	if key == "" {
+		return nil, false
+	}
+	now := s.nowFn()
+	s.previewCacheMu.Lock()
+	defer s.previewCacheMu.Unlock()
+	entry, ok := s.previewCache[key]
+	if !ok {
+		return nil, false
+	}
+	if now.Sub(entry.createdAt) >= previewArtifactCacheTTL {
+		s.previewCacheBytes -= int64(len(entry.result.Data))
+		delete(s.previewCache, key)
+		return nil, false
+	}
+	return entry.result, true
+}
+
+// FetchCurrentLibraryCover retrieves the library's current live cover from FBZ/Emby.
+func (s *Service) FetchCurrentLibraryCover(ctx context.Context, libraryID string) ([]byte, string, error) {
+	if s.gateway == nil || !s.gateway.Configured() {
+		return nil, "", ErrGatewayNotReady
+	}
+	libID := strings.TrimSpace(libraryID)
+	if libID == "" {
+		return nil, "", fmt.Errorf("%w: library_id is required", ErrInvalidArgument)
+	}
+	raw, mimeType, err := s.gateway.FetchLibraryCover(ctx, libID)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(raw) == 0 {
+		return nil, "", ErrNotFound
+	}
+	return raw, mimeType, nil
+}
+
 // RenderPreview renders a cover synchronously using uploaded/imported assets,
 // live media server posters (when available), or geometric placeholder posters.
 func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (*RenderResult, error) {
@@ -492,9 +699,11 @@ func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (*Render
 
 	// Resolve item count if badge.auto_count is requested and not supplied.
 	if req.ItemCount <= 0 && d.Badge.AutoCount && req.LibraryID != "" && s.gateway != nil && s.gateway.Configured() {
-		if cnt, err := s.gateway.GetLibraryItemCount(ctx, req.LibraryID); err == nil && cnt > 0 {
+		cntCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		if cnt, err := s.gateway.GetLibraryItemCount(cntCtx, req.LibraryID); err == nil && cnt > 0 {
 			req.ItemCount = cnt
 		}
+		cancel()
 	}
 
 	// Load custom background asset if configured.
@@ -504,12 +713,25 @@ func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (*Render
 		}
 	}
 
-	// Gather posters: explicit asset_ids -> library-scoped saved assets -> live media server posters -> placeholders.
-	if len(req.PosterBytes) == 0 {
+	// Gather posters: explicit asset_ids -> (live media refresh when requested) -> library-scoped saved assets -> cached/concurrent live media server posters -> placeholders.
+	posterSource := "placeholder"
+	if len(req.PosterBytes) > 0 {
+		posterSource = "custom"
+	}
+	if len(req.PosterBytes) == 0 && len(d.Posters.AssetIDs) > 0 {
 		for _, aid := range d.Posters.AssetIDs {
 			if raw, _, err := s.GetAssetBytes(ctx, aid); err == nil {
 				req.PosterBytes = append(req.PosterBytes, raw)
 			}
+		}
+		if len(req.PosterBytes) > 0 {
+			posterSource = "custom"
+		}
+	}
+	if len(req.PosterBytes) == 0 && req.RefreshPosters && req.LibraryID != "" && s.gateway != nil && s.gateway.Configured() {
+		if fetched := s.fetchLibraryPostersCached(ctx, req.LibraryID, true); len(fetched) > 0 {
+			req.PosterBytes = fetched
+			posterSource = "media"
 		}
 	}
 	if len(req.PosterBytes) == 0 && req.LibraryID != "" {
@@ -526,26 +748,35 @@ func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (*Render
 				}
 			}
 		}
+		if len(req.PosterBytes) > 0 {
+			posterSource = "assets"
+		}
 	}
-	if len(req.PosterBytes) == 0 && req.LibraryID != "" && s.gateway != nil && s.gateway.Configured() {
-		fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		if refs, err := s.gateway.ListLibraryPosterRefs(fetchCtx, req.LibraryID, 8); err == nil {
-			for _, ref := range refs {
-				if raw, _, fErr := s.gateway.FetchItemImage(fetchCtx, ref.ItemID, ref.ImagePath, 600); fErr == nil && len(raw) > 0 {
-					req.PosterBytes = append(req.PosterBytes, raw)
-				}
-			}
+	if len(req.PosterBytes) == 0 && !req.RefreshPosters && req.LibraryID != "" && s.gateway != nil && s.gateway.Configured() {
+		if fetched := s.fetchLibraryPostersCached(ctx, req.LibraryID, false); len(fetched) > 0 {
+			req.PosterBytes = fetched
+			posterSource = "media"
 		}
 	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	var (
+		res *RenderResult
+		err error
+	)
 	if d.Mode == "fbz" {
-		return RenderFBZContext(ctx, s.fonts, req)
+		res, err = RenderFBZContext(ctx, s.fonts, req)
+	} else {
+		res, err = RenderSubXContext(ctx, s.fonts, req)
 	}
-	return RenderSubXContext(ctx, s.fonts, req)
+	if err != nil {
+		return nil, err
+	}
+	res.PosterSource = posterSource
+	res.PosterCount = len(req.PosterBytes)
+	return res, nil
 }
 
 // ---------------- Async Generation Jobs, History & Backups ----------------
@@ -866,6 +1097,18 @@ func (s *Service) ListBackups(ctx context.Context) ([]BackupRecord, error) {
 	return s.store.ListBackups(ctx, 60)
 }
 
+func (s *Service) GetBackupImage(ctx context.Context, id string) ([]byte, BackupRecord, error) {
+	b, err := s.store.GetBackup(ctx, id)
+	if err != nil {
+		return nil, BackupRecord{}, err
+	}
+	raw, err := s.store.ReadBlob("backups", b.Filename)
+	if err != nil {
+		return nil, BackupRecord{}, err
+	}
+	return raw, *b, nil
+}
+
 // RestoreBackup writes a previously backed-up cover back to FBZ/Emby.
 func (s *Service) RestoreBackup(ctx context.Context, id string) (BackupRecord, string, error) {
 	if s.gateway == nil || !s.gateway.Configured() {
@@ -973,6 +1216,37 @@ func (s *Service) DeleteSchedule(ctx context.Context, id string) error {
 	}
 	s.reloadScheduler()
 	return nil
+}
+
+// RunScheduleNow immediately executes a saved schedule and returns the created Job.
+func (s *Service) RunScheduleNow(ctx context.Context, id string) (Job, error) {
+	schedules, err := s.store.ListSchedules(ctx)
+	if err != nil {
+		return Job{}, err
+	}
+	var target *Schedule
+	for i := range schedules {
+		if schedules[i].ID == strings.TrimSpace(id) {
+			sc := schedules[i]
+			target = &sc
+			break
+		}
+	}
+	if target == nil {
+		return Job{}, ErrNotFound
+	}
+	job, err := s.StartGenerateJob(ctx, GenerateRequest{
+		LibraryIDs:    target.LibraryIDs,
+		TemplateID:    target.TemplateID,
+		ApplyToServer: target.ApplyToServer,
+	}, "schedule")
+	lastRunAt := s.nowFn().UTC().Format(SQLiteTimeLayout)
+	if err != nil {
+		_ = s.store.UpdateScheduleRunStatus(context.Background(), target.ID, lastRunAt, "failed", err.Error())
+		return Job{}, err
+	}
+	_ = s.store.UpdateScheduleRunStatus(context.Background(), target.ID, lastRunAt, "triggered:"+job.ID, "")
+	return job, nil
 }
 
 // StartScheduler starts the Asia/Shanghai robfig/cron scheduler and loads persisted schedules.

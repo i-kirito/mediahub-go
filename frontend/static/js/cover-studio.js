@@ -7,6 +7,7 @@
 
     const state = {
         activeTab: 'studio',
+        gatewayReady: false,
         catalog: { fbz_styles: [], subx_layouts: [], curated_themes: [], font_presets: [] },
         libraries: [],
         projects: new Map(),
@@ -19,12 +20,21 @@
         backups: [],
         selectedLibraryId: '',
         design: defaultDesign(),
+        previewUrl: '',
         previewObjectUrl: null,
         previewBlob: null,
         previewMime: 'image/png',
         previewTimer: null,
         previewSeq: 0,
         previewAbortController: null,
+        previewImageCleanup: null,
+        coverLoadSeq: 0,
+        jobPollTimer: null,
+        loadingJobs: false,
+        jobPollFailures: 0,
+        lastBackupsSig: '',
+        lastHistorySig: '',
+        hadActiveJobs: false,
         rendering: false,
     };
 
@@ -140,6 +150,194 @@
         if (state.activeTab === 'history') loadJobsHistoryBackups();
     }
 
+    function setPreviewLoading(visible, text) {
+        const loading = document.getElementById('cs-preview-loading');
+        if (!loading) return;
+        const label = document.getElementById('cs-preview-loading-text');
+        if (label && text) label.textContent = text;
+        loading.classList.toggle('hidden', !visible);
+        loading.hidden = !visible;
+    }
+
+    function setPreviewError(message) {
+        const box = document.getElementById('cs-preview-error');
+        const txt = document.getElementById('cs-preview-error-text');
+        const show = Boolean(message);
+        if (txt && show) txt.textContent = message;
+        if (box) {
+            box.classList.toggle('hidden', !show);
+            box.hidden = !show;
+        }
+    }
+
+    function updatePosterSelectionBadge() {
+        const ids = Array.isArray(state.design.posters?.asset_ids) ? state.design.posters.asset_ids : [];
+        const pill = document.getElementById('cs-poster-selection-pill');
+        const clearBtn = document.getElementById('cs-clear-posters-btn');
+        if (pill) {
+            pill.textContent = ids.length > 0 ? `自选 ${ids.length} 张海报` : '自动海报';
+            pill.className = 'cs-pill ' + (ids.length > 0 ? 'cs-pill-ok' : 'cs-pill-info');
+        }
+        if (clearBtn) {
+            clearBtn.classList.toggle('hidden', ids.length === 0);
+        }
+    }
+
+    function loadCurrentLibraryCover() {
+        const loadSeq = (state.coverLoadSeq || 0) + 1;
+        state.coverLoadSeq = loadSeq;
+        const img = document.getElementById('cs-current-cover-img');
+        const empty = document.getElementById('cs-current-cover-empty');
+        const titleEl = document.getElementById('cs-current-cover-title');
+        const subEl = document.getElementById('cs-current-cover-sub');
+        const lib = currentLibrary();
+        if (titleEl) {
+            titleEl.textContent = `${lib.name || '当前媒体库'} · 现有封面`;
+        }
+        if (!img || !empty) return;
+        if (!state.gatewayReady || !lib.id || lib.id === 'preview-offline') {
+            img.onload = null;
+            img.onerror = null;
+            img.classList.add('hidden');
+            img.removeAttribute?.('src');
+            empty.textContent = state.gatewayReady ? '暂无现有封面' : '离线预览模式';
+            empty.classList.remove('hidden');
+            if (subEl) subEl.textContent = state.gatewayReady ? '应用新封面时将自动备份旧封面' : '未连接媒体服务器，仅本地预览与下载';
+            return;
+        }
+        const coverUrl = `${API_BASE}/libraries/${encodeURIComponent(lib.id)}/cover?t=${Date.now()}`;
+        if (typeof img.addEventListener === 'function') {
+            img.onload = () => {
+                if (loadSeq !== state.coverLoadSeq) return;
+                if (img.naturalWidth > 0) {
+                    img.classList.remove('hidden');
+                    empty.classList.add('hidden');
+                    if (subEl) subEl.textContent = `当前线上封面 (${img.naturalWidth}×${img.naturalHeight}) · 覆盖前自动备份`;
+                } else {
+                    img.classList.add('hidden');
+                    empty.textContent = '暂无现有封面';
+                    empty.classList.remove('hidden');
+                }
+            };
+            img.onerror = () => {
+                if (loadSeq !== state.coverLoadSeq) return;
+                img.classList.add('hidden');
+                empty.textContent = '暂无现有封面';
+                empty.classList.remove('hidden');
+                if (subEl) subEl.textContent = '当前媒体库尚未设置封面，可直接生成应用';
+            };
+        }
+        img.src = coverUrl;
+    }
+
+    function formatPosterSourceLabel(source, count) {
+        const n = Number(count || 0);
+        switch (String(source || '').toLowerCase()) {
+            case 'media': return n > 0 ? `真实海报 ${n} 张` : '真实海报';
+            case 'custom': return n > 0 ? `自选素材 ${n} 张` : '自选素材';
+            case 'assets': return n > 0 ? `库素材 ${n} 张` : '库素材';
+            case 'placeholder': return '内置艺术占位';
+            default: return '';
+        }
+    }
+
+    function blobToDataUrl(blob) {
+        return new Promise((resolve, reject) => {
+            if (typeof FileReader !== 'function' || !blob) {
+                reject(new Error('浏览器不支持 DataURL 回退'));
+                return;
+            }
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('读取预览图片数据失败'));
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    function clearPreviewImageCleanup() {
+        if (typeof state.previewImageCleanup === 'function') {
+            const fn = state.previewImageCleanup;
+            state.previewImageCleanup = null;
+            try { fn(); } catch (_) {}
+        }
+    }
+
+    function loadImageElement(img, src, fallbackBlob, seq) {
+        if (!img) return Promise.resolve();
+        // Lightweight unit-test DOM mocks do not dispatch real browser load events.
+        if (typeof img.addEventListener !== 'function' || typeof window.Image !== 'function') {
+            img.src = src;
+            img.classList?.remove('cs-preview-hidden');
+            return Promise.resolve();
+        }
+        const trySrc = (candidateSrc) => new Promise((resolve, reject) => {
+            clearPreviewImageCleanup();
+            let settled = false;
+            const cleanup = () => {
+                clearTimeout(timer);
+                img.removeEventListener('load', onLoad);
+                img.removeEventListener('error', onError);
+                if (state.previewImageCleanup === cleanup) {
+                    state.previewImageCleanup = null;
+                }
+                if (!settled) {
+                    settled = true;
+                    resolve();
+                }
+            };
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error('预览图片解码超时'));
+            }, 15000);
+            const onLoad = () => {
+                if (settled) return;
+                const currentAttr = typeof img.getAttribute === 'function' ? img.getAttribute('src') : null;
+                if (currentAttr && currentAttr !== candidateSrc) {
+                    return;
+                }
+                settled = true;
+                cleanup();
+                if (seq !== state.previewSeq) {
+                    resolve();
+                    return;
+                }
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    img.classList?.remove('cs-preview-hidden');
+                    resolve();
+                } else {
+                    reject(new Error('预览图片尺寸为空'));
+                }
+            };
+            const onError = () => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error('浏览器未能解码预览图片'));
+            };
+            const prevRawSrc = img.src;
+            const prevSrc = img.getAttribute?.('src') ?? prevRawSrc;
+            state.previewImageCleanup = cleanup;
+            img.addEventListener('load', onLoad);
+            img.addEventListener('error', onError);
+            img.src = candidateSrc;
+            if ((candidateSrc === prevSrc || candidateSrc === prevRawSrc) && img.complete && img.naturalWidth > 0) {
+                onLoad();
+            }
+        });
+
+        return trySrc(src).catch(async (err) => {
+            if (seq !== state.previewSeq) return;
+            if (fallbackBlob && typeof src === 'string' && !src.startsWith('data:')) {
+                const dataUrl = await blobToDataUrl(fallbackBlob);
+                if (seq !== state.previewSeq) return;
+                return trySrc(dataUrl);
+            }
+            throw err;
+        });
+    }
+
     function syncControlsFromDesign() {
         const d = state.design;
         modal.querySelectorAll('[data-cs-mode]').forEach(btn => {
@@ -189,6 +387,15 @@
         setVal('cs-frames-input', d.frames || 16);
         setVal('cs-fps-input', d.fps || 10);
 
+        const isAnim = Boolean(d.animated || d.format === 'gif');
+        ['cs-res-select', 'cs-frames-input', 'cs-fps-input'].forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.disabled = !isAnim;
+            el.closest?.('.cs-field')?.classList?.toggle('cs-is-dimmed', !isAnim);
+        });
+
+        updatePosterSelectionBadge();
         renderPickers();
     }
 
@@ -361,14 +568,16 @@
         };
     }
 
-    function schedulePreview() {
+    function schedulePreview(delayMs = 220) {
         clearTimeout(state.previewTimer);
-        state.previewTimer = setTimeout(() => renderPreview(), 220);
+        state.previewTimer = setTimeout(() => renderPreview(), delayMs);
     }
 
-    async function renderPreview() {
+    async function renderPreview(opts = {}) {
         readDesignFromControls();
+        const refreshPosters = Boolean(opts && opts.refreshPosters);
         const seq = ++state.previewSeq;
+        clearPreviewImageCleanup();
         if (state.previewAbortController) {
             try { state.previewAbortController.abort(); } catch (_) {}
             state.previewAbortController = null;
@@ -376,11 +585,30 @@
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         state.previewAbortController = controller;
 
-        const loading = document.getElementById('cs-preview-loading');
         const img = document.getElementById('cs-preview-img');
         const meta = document.getElementById('cs-preview-meta');
-        if (loading) loading.classList.remove('hidden');
+        const isGif = Boolean(state.design.animated || state.design.format === 'gif');
+        setPreviewError('');
+        setPreviewLoading(true, isGif ? '正在服务端渲染动态 GIF 封面…' : '正在服务端渲染封面…');
         state.rendering = true;
+
+        const timeoutMs = isGif ? 45000 : 25000;
+        let timedOut = false;
+        const fetchTimeout = controller ? setTimeout(() => {
+            timedOut = true;
+            try { controller.abort(); } catch (_) {}
+        }, timeoutMs) : null;
+
+        let nextObjectUrl = null;
+        let committedObjectUrl = false;
+        const revokePendingObjectUrl = () => {
+            if (nextObjectUrl && !committedObjectUrl) {
+                const pendingUrl = nextObjectUrl;
+                nextObjectUrl = null;
+                try { URL.revokeObjectURL(pendingUrl); } catch (_) {}
+            }
+        };
+
         try {
             const lib = currentLibrary();
             const reqOpts = {
@@ -391,50 +619,155 @@
                     library_name: lib.name,
                     item_count: Number(lib.item_count || 0),
                     design: state.design,
+                    preview_mode: 'fast',
+                    refresh_posters: refreshPosters,
                 }),
                 rawResponse: true,
             };
             if (controller) reqOpts.signal = controller.signal;
-            const res = await apiRequest('/preview', reqOpts);
-            const blob = await res.blob();
+            const res = await apiRequest('/preview?delivery=url', reqOpts);
             if (seq !== state.previewSeq) return;
-            if (state.previewObjectUrl) URL.revokeObjectURL(state.previewObjectUrl);
-            state.previewBlob = blob;
-            state.previewMime = res.headers.get('Content-Type') || blob.type || 'image/png';
-            state.previewObjectUrl = URL.createObjectURL(blob);
-            if (img) img.src = state.previewObjectUrl;
-            const w = res.headers.get('X-Cover-Width') || state.design.width;
-            const h = res.headers.get('X-Cover-Height') || state.design.height;
-            const f = res.headers.get('X-Cover-Frames') || '1';
+
+            const ct = String(res.headers?.get?.('Content-Type') || '').toLowerCase();
+            let nextSrc = '';
+            let nextPreviewUrl = '';
+            let nextBlob = null;
+            let nextMime = 'image/png';
+            let w = state.design.width;
+            let h = state.design.height;
+            let f = '1';
+            let sizeBytes = 0;
+            let posterSource = '';
+            let posterCount = 0;
+
+            if (ct.includes('application/json')) {
+                const payload = await res.json();
+                if (seq !== state.previewSeq) return;
+                if (!(payload && (payload.status === 'success' || payload.success === true) && payload.data?.preview_url)) {
+                    throw new Error(payload?.message || payload?.error || '服务端未返回有效预览地址');
+                }
+                const info = payload.data;
+                nextSrc = String(info.preview_url);
+                nextPreviewUrl = nextSrc;
+                nextMime = info.mime_type || 'image/png';
+                w = info.width || w;
+                h = info.height || h;
+                f = String(info.frames || 1);
+                sizeBytes = Number(info.size_bytes || 0);
+                posterSource = info.poster_source || '';
+                posterCount = Number(info.poster_count || 0);
+            } else if (!ct || ct.startsWith('image/')) {
+                const headerUrl = res.headers?.get?.('X-Cover-Preview-URL') || '';
+                nextMime = res.headers?.get?.('Content-Type') || 'image/png';
+                w = res.headers?.get?.('X-Cover-Width') || w;
+                h = res.headers?.get?.('X-Cover-Height') || h;
+                f = res.headers?.get?.('X-Cover-Frames') || '1';
+                posterSource = res.headers?.get?.('X-Cover-Poster-Source') || '';
+                posterCount = Number(res.headers?.get?.('X-Cover-Poster-Count') || 0);
+                nextBlob = await res.blob();
+                if (seq !== state.previewSeq) return;
+                if (nextBlob && typeof nextBlob.size === 'number' && nextBlob.size === 0) {
+                    throw new Error('服务端返回了空图像数据');
+                }
+                sizeBytes = Number(nextBlob?.size || 0);
+                if (headerUrl) {
+                    nextSrc = headerUrl;
+                    nextPreviewUrl = headerUrl;
+                } else {
+                    nextObjectUrl = URL.createObjectURL(nextBlob);
+                    nextSrc = nextObjectUrl;
+                    nextPreviewUrl = '';
+                }
+            } else {
+                throw new Error(`服务端返回了非图像内容 (${ct || 'unknown'})`);
+            }
+
+            const prevObjectUrl = state.previewObjectUrl;
+            await loadImageElement(img, nextSrc, nextBlob, seq);
+            if (seq !== state.previewSeq) {
+                revokePendingObjectUrl();
+                return;
+            }
+            state.previewUrl = nextPreviewUrl;
+            state.previewObjectUrl = nextObjectUrl;
+            state.previewBlob = nextBlob;
+            state.previewMime = nextMime;
+            committedObjectUrl = true;
+            if (prevObjectUrl && prevObjectUrl !== nextObjectUrl) {
+                try { URL.revokeObjectURL(prevObjectUrl); } catch (_) {}
+            }
+
             if (meta) {
-                meta.textContent = `${state.design.mode.toUpperCase()} · ${w}×${h} · ${f} 帧 · ${state.previewMime} · ${formatBytes(blob.size)}`;
+                const srcLabel = formatPosterSourceLabel(posterSource, posterCount);
+                const parts = [
+                    state.design.mode.toUpperCase(),
+                    `${w}×${h}`,
+                    `${f} 帧`,
+                    nextMime,
+                    sizeBytes > 0 ? formatBytes(sizeBytes) : '',
+                    srcLabel,
+                ].filter(Boolean);
+                meta.textContent = parts.join(' · ');
             }
         } catch (err) {
-            if (err?.name === 'AbortError' || seq !== state.previewSeq) return;
-            showNotice('error', '预览渲染失败：' + (err.message || '未知错误'));
+            revokePendingObjectUrl();
+            if (seq !== state.previewSeq) return;
+            if (err?.name === 'AbortError' && !timedOut) return;
+            const msg = timedOut
+                ? `预览渲染超时（>${Math.round(timeoutMs / 1000)}s），请尝试切换静态格式或重试`
+                : (err?.message || '未知错误');
+            setPreviewError('预览渲染失败：' + msg);
+            showNotice('error', '预览渲染失败：' + msg);
         } finally {
+            revokePendingObjectUrl();
+            if (fetchTimeout) clearTimeout(fetchTimeout);
             if (seq === state.previewSeq) {
                 if (state.previewAbortController === controller) {
                     state.previewAbortController = null;
                 }
                 state.rendering = false;
-                if (loading) loading.classList.add('hidden');
+                setPreviewLoading(false);
             }
         }
     }
 
     function downloadPreview() {
-        if (!state.previewBlob) {
+        const href = state.previewUrl
+            ? `${state.previewUrl}${state.previewUrl.includes('?') ? '&' : '?'}download=1`
+            : state.previewObjectUrl;
+        if (!href) {
             showNotice('info', '请先生成预览后再下载');
             return;
         }
         const ext = state.previewMime.includes('gif') ? 'gif' : (state.previewMime.includes('jpeg') ? 'jpg' : 'png');
         const a = document.createElement('a');
-        a.href = state.previewObjectUrl;
+        a.href = href;
         a.download = `cover-${currentLibrary().id || 'preview'}.${ext}`;
         document.body.appendChild(a);
         a.click();
         a.remove();
+    }
+
+    async function resetCurrentProject() {
+        const lib = currentLibrary();
+        const ok = await confirmAction('重置当前库封面配置', `确定将「${lib.name}」的封面设计恢复为默认配置吗？`);
+        if (!ok) return;
+        try {
+            if (state.projects.has(lib.id)) {
+                await apiRequest(`/projects/${encodeURIComponent(lib.id)}`, { method: 'DELETE' });
+                state.projects.delete(lib.id);
+                const foundLib = state.libraries.find(l => l.id === lib.id);
+                if (foundLib) foundLib.has_project = false;
+                renderLibrarySelector();
+            }
+            state.design = defaultDesign();
+            if (lib.name) state.design.title.text = lib.name;
+            syncControlsFromDesign();
+            await renderPreview();
+            showNotice('success', `已重置「${lib.name}」的封面设计`);
+        } catch (err) {
+            showNotice('error', '重置配置失败：' + err.message);
+        }
     }
 
     async function saveProject() {
@@ -451,6 +784,9 @@
                 }),
             });
             state.projects.set(saved.library_id, saved);
+            const foundLib = state.libraries.find(l => l.id === saved.library_id);
+            if (foundLib) foundLib.has_project = true;
+            renderLibrarySelector();
             showNotice('success', `已保存「${lib.name}」的封面项目配置`);
         } catch (err) {
             showNotice('error', '保存配置失败：' + err.message);
@@ -474,7 +810,8 @@
                 body: JSON.stringify(payload),
             });
             showNotice('success', `已提交异步生成任务 #${job.id.slice(0, 8)}（共 ${job.total_count} 个库），可在「任务与恢复」查看进度`);
-            setTimeout(() => loadJobsHistoryBackups(), 900);
+            startJobPolling();
+            loadJobsHistoryBackups();
         } catch (err) {
             showNotice('error', '提交生成任务失败：' + err.message);
         }
@@ -543,18 +880,41 @@
                 box.innerHTML = `<div class="cs-empty-state">暂无素材，可上传本地图片或从当前媒体库一键拉取海报</div>`;
                 return;
             }
-            box.innerHTML = state.assets.map(a => `
+            const selectedPosters = new Set(Array.isArray(state.design.posters?.asset_ids) ? state.design.posters.asset_ids : []);
+            box.innerHTML = state.assets.map(a => {
+                const isSelectedPoster = selectedPosters.has(a.id);
+                return `
                 <div class="cs-media-card">
                     <img class="cs-media-thumb" src="${API_BASE}/assets/${encodeURIComponent(a.id)}" alt="${escapeHtml(a.name)}" loading="lazy">
                     <div class="cs-media-body">
                         <div class="cs-media-name" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</div>
                         <div class="cs-media-meta">${a.width}×${a.height} · ${formatBytes(a.size_bytes)}</div>
                         <div class="cs-btn-group">
+                            <button type="button" data-cs-asset-poster="${escapeHtml(a.id)}" class="cs-btn ${isSelectedPoster ? 'cs-btn-primary' : 'cs-btn-secondary'} cs-btn-sm">${isSelectedPoster ? '已选海报' : '加入海报'}</button>
                             <button type="button" data-cs-asset-bg="${escapeHtml(a.id)}" class="cs-btn cs-btn-secondary cs-btn-sm">设为背景</button>
                             <button type="button" data-cs-asset-del="${escapeHtml(a.id)}" class="cs-btn cs-btn-danger cs-btn-sm">删除</button>
                         </div>
                     </div>
-                </div>`).join('');
+                </div>`;
+            }).join('');
+            box.querySelectorAll('[data-cs-asset-poster]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const id = btn.dataset.csAssetPoster;
+                    const cur = Array.isArray(state.design.posters.asset_ids) ? [...state.design.posters.asset_ids] : [];
+                    const idx = cur.indexOf(id);
+                    if (idx >= 0) {
+                        cur.splice(idx, 1);
+                        showNotice('info', '已从自选海报槽移出');
+                    } else {
+                        cur.push(id);
+                        showNotice('success', `已加入海报槽（当前共 ${cur.length} 张）`);
+                    }
+                    state.design.posters.asset_ids = cur;
+                    updatePosterSelectionBadge();
+                    loadAssets();
+                    schedulePreview(120);
+                });
+            });
             box.querySelectorAll('[data-cs-asset-bg]').forEach(btn => {
                 btn.addEventListener('click', () => {
                     state.design.background.asset_id = btn.dataset.csAssetBg;
@@ -568,10 +928,24 @@
                 btn.addEventListener('click', async () => {
                     const ok = await confirmAction('删除素材', '确定删除该图片素材吗？');
                     if (!ok) return;
+                    const delId = btn.dataset.csAssetDel;
                     try {
-                        await apiRequest(`/assets/${encodeURIComponent(btn.dataset.csAssetDel)}`, { method: 'DELETE' });
+                        await apiRequest(`/assets/${encodeURIComponent(delId)}`, { method: 'DELETE' });
+                        let affectedDesign = false;
+                        if (Array.isArray(state.design.posters?.asset_ids) && state.design.posters.asset_ids.includes(delId)) {
+                            state.design.posters.asset_ids = state.design.posters.asset_ids.filter(id => id !== delId);
+                            affectedDesign = true;
+                        }
+                        if (state.design.background?.asset_id === delId) {
+                            state.design.background.asset_id = '';
+                            affectedDesign = true;
+                        }
+                        updatePosterSelectionBadge();
                         showNotice('success', '素材已删除');
                         loadAssets();
+                        if (affectedDesign) {
+                            schedulePreview(120);
+                        }
                     } catch (err) {
                         showNotice('error', err.message);
                     }
@@ -660,18 +1034,40 @@
                 box.innerHTML = `<div class="cs-empty-state">暂无定时封面刷新计划</div>`;
                 return;
             }
-            box.innerHTML = state.schedules.map(sc => `
+            box.innerHTML = state.schedules.map(sc => {
+                const scopeLabel = Array.isArray(sc.library_ids) && sc.library_ids.length > 0
+                    ? `指定 ${sc.library_ids.length} 个库`
+                    : '全部媒体库';
+                const lastRunInfo = sc.last_run_at
+                    ? ` · 上次 ${escapeHtml(sc.last_run_at.slice(0, 19).replace('T', ' '))} (${escapeHtml(sc.last_status || 'ok')})`
+                    : '';
+                return `
                 <div class="cs-list-item">
                     <div class="cs-item-main">
                         <div class="cs-style-name">${escapeHtml(sc.name)}</div>
-                        <div class="cs-media-meta">Cron: <span class="cs-mono">${escapeHtml(sc.cron_expr)}</span> (${escapeHtml(sc.timezone || 'Asia/Shanghai')}) ${sc.next_run_at ? '· 下次 ' + escapeHtml(sc.next_run_at) : ''}</div>
+                        <div class="cs-media-meta">Cron: <span class="cs-mono">${escapeHtml(sc.cron_expr)}</span> · ${escapeHtml(scopeLabel)} · ${sc.apply_to_server ? '自动回写服务器' : '仅生成存档'}${sc.next_run_at ? ' · 下次 ' + escapeHtml(sc.next_run_at.slice(0, 19).replace('T', ' ')) : ''}${lastRunInfo}${sc.last_error ? ' · 错误: ' + escapeHtml(sc.last_error) : ''}</div>
                     </div>
                     <div class="cs-btn-group">
                         <span class="cs-pill ${sc.enabled ? 'cs-pill-ok' : 'cs-pill-warn'}">${sc.enabled ? '已启用' : '已暂停'}</span>
+                        <button type="button" data-cs-sched-run="${escapeHtml(sc.id)}" class="cs-btn cs-btn-primary cs-btn-sm">立即执行</button>
                         <button type="button" data-cs-sched-toggle="${escapeHtml(sc.id)}" class="cs-btn cs-btn-secondary cs-btn-sm">${sc.enabled ? '暂停' : '启用'}</button>
                         <button type="button" data-cs-sched-del="${escapeHtml(sc.id)}" class="cs-btn cs-btn-danger cs-btn-sm">删除</button>
                     </div>
-                </div>`).join('');
+                </div>`;
+            }).join('');
+            box.querySelectorAll('[data-cs-sched-run]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    try {
+                        const job = await apiRequest(`/schedules/${encodeURIComponent(btn.dataset.csSchedRun)}/run`, { method: 'POST' });
+                        showNotice('success', `已立即触发定时任务，生成任务 #${job.id.slice(0, 8)}（共 ${job.total_count} 个库）`);
+                        startJobPolling();
+                        loadSchedules();
+                        loadJobsHistoryBackups();
+                    } catch (err) {
+                        showNotice('error', '立即执行失败：' + err.message);
+                    }
+                });
+            });
             box.querySelectorAll('[data-cs-sched-toggle]').forEach(btn => {
                 btn.addEventListener('click', async () => {
                     const cur = state.schedules.find(x => x.id === btn.dataset.csSchedToggle);
@@ -706,26 +1102,64 @@
         }
     }
 
+    function stopJobPolling() {
+        if (state.jobPollTimer) {
+            clearInterval(state.jobPollTimer);
+            state.jobPollTimer = null;
+        }
+    }
+
+    function startJobPolling() {
+        state.hadActiveJobs = true;
+        if (state.jobPollTimer) return;
+        state.jobPollFailures = 0;
+        state.jobPollTimer = setInterval(() => {
+            if (modal.classList.contains('hidden')) {
+                stopJobPolling();
+                return;
+            }
+            if (state.loadingJobs) return;
+            loadJobsHistoryBackups();
+        }, 1500);
+    }
+
     async function loadJobsHistoryBackups() {
+        if (state.loadingJobs) return;
+        state.loadingJobs = true;
         try {
             const [jobs, history, backups] = await Promise.all([
                 apiRequest('/jobs'),
                 apiRequest('/history'),
                 apiRequest('/backups'),
             ]);
+            state.jobPollFailures = 0;
             state.jobs = jobs || [];
             state.history = history || [];
             state.backups = backups || [];
 
+            const hasActive = state.jobs.some(j => j.status === 'pending' || j.status === 'running');
+            if (hasActive) {
+                startJobPolling();
+            } else if (state.hadActiveJobs) {
+                state.hadActiveJobs = false;
+                stopJobPolling();
+                loadCurrentLibraryCover();
+            }
+
             const jobsBox = document.getElementById('cs-jobs-list');
             if (jobsBox) {
                 jobsBox.innerHTML = state.jobs.length ? state.jobs.map(j => {
-                    const cls = j.status === 'succeeded' ? 'cs-pill-ok' : (j.status === 'failed' ? 'cs-pill-err' : 'cs-pill-info');
+                    const cls = j.status === 'succeeded' ? 'cs-pill-ok' : (j.status === 'failed' ? 'cs-pill-err' : (j.status === 'cancelled' ? 'cs-pill-warn' : 'cs-pill-info'));
+                    const pct = j.total_count > 0 ? Math.min(100, Math.round((Number(j.done_count || 0) / Number(j.total_count)) * 100)) : 0;
+                    const progressHtml = (j.status === 'pending' || j.status === 'running')
+                        ? `<div class="cs-progress-track"><div class="cs-progress-fill" style="width:${pct}%"></div></div>`
+                        : '';
                     return `
                     <div class="cs-list-item">
                         <div class="cs-item-main">
                             <div class="cs-style-name">#${escapeHtml(j.id.slice(0, 8))} · ${escapeHtml(j.kind)} (${j.done_count}/${j.total_count})</div>
                             <div class="cs-media-meta">成功 ${j.success_count} · 失败 ${j.failed_count}${j.last_error ? ' · ' + escapeHtml(j.last_error) : ''}</div>
+                            ${progressHtml}
                         </div>
                         <div class="cs-btn-group">
                             <span class="cs-pill ${cls}">${escapeHtml(j.status)}</span>
@@ -746,13 +1180,18 @@
                 });
             }
 
+            const backupsSig = state.backups.length
+                ? state.backups.map(b => `${b.id}:${b.restored_at || ''}:${b.size_bytes || 0}`).join('|')
+                : '__empty__';
             const backupsBox = document.getElementById('cs-backups-list');
-            if (backupsBox) {
+            if (backupsBox && (backupsSig !== state.lastBackupsSig || !backupsBox.innerHTML)) {
+                state.lastBackupsSig = backupsSig;
                 backupsBox.innerHTML = state.backups.length ? state.backups.map(b => `
                     <div class="cs-list-item">
+                        <img class="cs-backup-thumb" src="${API_BASE}/backups/${encodeURIComponent(b.id)}/image" alt="${escapeHtml(b.library_name || b.library_id)}" loading="lazy">
                         <div class="cs-item-main">
                             <div class="cs-style-name">${escapeHtml(b.library_name || b.library_id)}</div>
-                            <div class="cs-media-meta">${escapeHtml(b.mime_type)} · ${formatBytes(b.size_bytes)} · ${escapeHtml((b.created_at || '').slice(0, 19).replace('T', ' '))}</div>
+                            <div class="cs-media-meta">${escapeHtml(b.mime_type)} · ${formatBytes(b.size_bytes)} · ${escapeHtml((b.created_at || '').slice(0, 19).replace('T', ' '))}${b.restored_at ? ' · 已恢复' : ''}</div>
                         </div>
                         <button type="button" data-cs-backup-restore="${escapeHtml(b.id)}" class="cs-btn cs-btn-primary cs-btn-sm">一键恢复</button>
                     </div>`).join('') : `<div class="cs-empty-state">暂无旧封面备份（应用新封面覆盖前将自动备份）</div>`;
@@ -763,6 +1202,7 @@
                         try {
                             await apiRequest(`/backups/${encodeURIComponent(btn.dataset.csBackupRestore)}/restore`, { method: 'POST' });
                             showNotice('success', '已成功将旧封面恢复至媒体服务器');
+                            loadCurrentLibraryCover();
                             loadJobsHistoryBackups();
                         } catch (err) {
                             showNotice('error', '恢复失败：' + err.message);
@@ -771,23 +1211,38 @@
                 });
             }
 
+            const historySig = state.history.length
+                ? state.history.map(h => `${h.id}:${h.applied ? 1 : 0}:${h.size_bytes || 0}`).join('|')
+                : '__empty__';
             const histBox = document.getElementById('cs-history-grid');
-            if (histBox) {
+            if (histBox && (historySig !== state.lastHistorySig || !histBox.innerHTML)) {
+                state.lastHistorySig = historySig;
                 histBox.innerHTML = state.history.length ? state.history.map(h => `
                     <div class="cs-media-card">
                         <img class="cs-media-thumb" src="${API_BASE}/history/${encodeURIComponent(h.id)}/image" alt="${escapeHtml(h.library_name || h.library_id)}" loading="lazy">
                         <div class="cs-media-body">
                             <div class="cs-media-name">${escapeHtml(h.library_name || h.library_id)}</div>
-                            <div class="cs-media-meta">${escapeHtml(h.mode.toUpperCase())} · ${escapeHtml(h.style_or_layout)} · ${formatBytes(h.size_bytes)}</div>
+                            <div class="cs-media-meta">${escapeHtml(h.mode.toUpperCase())} · ${escapeHtml(h.style_or_layout)} · ${formatBytes(h.size_bytes)}${h.applied ? ' · 已应用' : ''}</div>
+                            <div class="cs-btn-group">
+                                <a href="${API_BASE}/history/${encodeURIComponent(h.id)}/image?download=1" class="cs-btn cs-btn-secondary cs-btn-sm">下载原图</a>
+                            </div>
                         </div>
                     </div>`).join('') : `<div class="cs-empty-state">暂无渲染历史</div>`;
             }
         } catch (err) {
+            state.jobPollFailures = (state.jobPollFailures || 0) + 1;
+            if (state.jobPollFailures >= 3) {
+                stopJobPolling();
+            }
             showNotice('error', '加载任务历史失败：' + err.message);
+        } finally {
+            state.loadingJobs = false;
         }
     }
 
     async function loadInitialData() {
+        setPreviewLoading(true, '正在加载媒体库与配置…');
+        setPreviewError('');
         try {
             const [status, catalog, libraries, projects, assets, fonts] = await Promise.all([
                 apiRequest('/status'),
@@ -797,6 +1252,7 @@
                 apiRequest('/assets').catch(() => []),
                 apiRequest('/fonts').catch(() => ({ presets: [], system: [], uploads: [], has_cjk: false })),
             ]);
+            state.gatewayReady = Boolean(status && status.gateway_ready);
             state.catalog = catalog || state.catalog;
             state.libraries = Array.isArray(libraries) ? libraries : [];
             state.projects.clear();
@@ -806,14 +1262,16 @@
 
             const pill = document.getElementById('cs-status-pill');
             if (pill && status) {
-                pill.textContent = status.gateway_ready
+                const cjkTag = status.has_cjk_font ? '' : ' · 缺中文字体';
+                pill.textContent = (status.gateway_ready
                     ? `${String(status.media_server_type || 'emby').toUpperCase()} 已连接`
-                    : '离线预览模式';
-                pill.className = 'cs-pill ' + (status.gateway_ready ? 'cs-pill-ok' : 'cs-pill-info');
+                    : '离线预览模式') + cjkTag;
+                pill.className = 'cs-pill ' + (!status.has_cjk_font ? 'cs-pill-warn' : (status.gateway_ready ? 'cs-pill-ok' : 'cs-pill-info'));
             }
             renderLibrarySelector();
             renderFontOptions();
             renderBackgroundAssetOptions();
+            loadCurrentLibraryCover();
 
             const savedProj = state.projects.get(state.selectedLibraryId);
             if (savedProj && savedProj.design) {
@@ -825,6 +1283,8 @@
             syncControlsFromDesign();
             await renderPreview();
         } catch (err) {
+            setPreviewLoading(false);
+            setPreviewError('初始化封面工坊失败：' + (err.message || '未知错误'));
             showNotice('error', '初始化封面工坊失败：' + err.message);
         }
     }
@@ -833,9 +1293,18 @@
         document.getElementById('cs-close-btn')?.addEventListener('click', closeModal);
         document.getElementById('cs-notice-close')?.addEventListener('click', hideNotice);
         document.getElementById('cs-refresh-btn')?.addEventListener('click', () => loadInitialData());
+        document.getElementById('cs-refresh-posters-btn')?.addEventListener('click', () => renderPreview({ refreshPosters: true }));
         document.getElementById('cs-render-btn')?.addEventListener('click', () => renderPreview());
+        document.getElementById('cs-retry-preview-btn')?.addEventListener('click', () => renderPreview());
         document.getElementById('cs-download-btn')?.addEventListener('click', downloadPreview);
         document.getElementById('cs-save-project-btn')?.addEventListener('click', saveProject);
+        document.getElementById('cs-reset-project-btn')?.addEventListener('click', resetCurrentProject);
+        document.getElementById('cs-clear-posters-btn')?.addEventListener('click', () => {
+            state.design.posters.asset_ids = [];
+            updatePosterSelectionBadge();
+            schedulePreview(80);
+            showNotice('info', '已恢复自动拉取媒体库海报');
+        });
         document.getElementById('cs-apply-one-btn')?.addEventListener('click', () => triggerGenerate(false));
         document.getElementById('cs-apply-all-btn')?.addEventListener('click', () => triggerGenerate(true));
         document.getElementById('cs-reload-history-btn')?.addEventListener('click', loadJobsHistoryBackups);
@@ -866,18 +1335,23 @@
                 state.design.title.text = lib.name || '精选影库';
             }
             syncControlsFromDesign();
+            loadCurrentLibraryCover();
             schedulePreview();
         });
 
         document.getElementById('cs-animated-toggle')?.addEventListener('change', e => {
             const fmtSel = document.getElementById('cs-format-select');
             if (fmtSel) fmtSel.value = e.target.checked ? 'gif' : 'png';
+            readDesignFromControls();
+            syncControlsFromDesign();
             schedulePreview();
         });
 
         document.getElementById('cs-format-select')?.addEventListener('change', e => {
             const anim = document.getElementById('cs-animated-toggle');
             if (anim) anim.checked = e.target.value === 'gif';
+            readDesignFromControls();
+            syncControlsFromDesign();
             schedulePreview();
         });
 
@@ -891,7 +1365,12 @@
             'cs-poster-gap', 'cs-poster-radius', 'cs-poster-rotation', 'cs-poster-scale',
             'cs-frames-input', 'cs-fps-input',
         ].forEach(id => {
-            document.getElementById(id)?.addEventListener('change', schedulePreview);
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.addEventListener('change', () => schedulePreview(160));
+            if (el.tagName === 'INPUT' && (el.type === 'text' || el.type === 'number' || el.type === 'color')) {
+                el.addEventListener('input', () => schedulePreview(380));
+            }
         });
 
         // Templates save & JSON import
@@ -1001,12 +1480,16 @@
             const name = document.getElementById('cs-sched-name')?.value?.trim();
             const cronExpr = document.getElementById('cs-sched-cron')?.value?.trim();
             const applyToServer = Boolean(document.getElementById('cs-sched-apply')?.checked);
+            const scope = document.getElementById('cs-sched-scope')?.value || 'all';
+            const libraryIds = (scope === 'current' && state.selectedLibraryId && state.selectedLibraryId !== 'preview-offline')
+                ? [state.selectedLibraryId]
+                : [];
             if (!name || !cronExpr) return;
             try {
                 await apiRequest('/schedules', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name, cron_expr: cronExpr, apply_to_server: applyToServer, enabled: true }),
+                    body: JSON.stringify({ name, cron_expr: cronExpr, library_ids: libraryIds, apply_to_server: applyToServer, enabled: true }),
                 });
                 document.getElementById('cs-sched-name').value = '';
                 showNotice('success', '定时封面刷新任务已添加');
@@ -1032,13 +1515,15 @@
     function closeModal() {
         clearTimeout(state.previewTimer);
         state.previewTimer = null;
+        stopJobPolling();
         state.previewSeq++;
+        clearPreviewImageCleanup();
         if (state.previewAbortController) {
             try { state.previewAbortController.abort(); } catch (_) {}
             state.previewAbortController = null;
         }
         state.rendering = false;
-        document.getElementById('cs-preview-loading')?.classList.add('hidden');
+        setPreviewLoading(false);
         modal.classList.add('hidden');
         document.body?.classList?.remove('cs-panel-open');
     }

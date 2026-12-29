@@ -22,6 +22,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Get("/api/plugins/cover_studio/status", s.handleStatus)
 	r.Get("/api/plugins/cover_studio/catalog", s.handleCatalog)
 	r.Get("/api/plugins/cover_studio/libraries", s.handleListLibraries)
+	r.Get("/api/plugins/cover_studio/libraries/{library_id}/cover", s.handleGetLibraryCover)
 
 	r.Get("/api/plugins/cover_studio/projects", s.handleListProjects)
 	r.Put("/api/plugins/cover_studio/projects", s.handleSaveProject)
@@ -47,6 +48,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Delete("/api/plugins/cover_studio/fonts/{id}", s.handleDeleteFont)
 
 	r.Post("/api/plugins/cover_studio/preview", s.handlePreview)
+	r.Get("/api/plugins/cover_studio/preview/{token}", s.handleGetPreviewArtifact)
 	r.Post("/api/plugins/cover_studio/generate", s.handleGenerate)
 
 	r.Get("/api/plugins/cover_studio/jobs", s.handleListJobs)
@@ -56,11 +58,13 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Get("/api/plugins/cover_studio/schedules", s.handleListSchedules)
 	r.Post("/api/plugins/cover_studio/schedules", s.handleCreateSchedule)
 	r.Put("/api/plugins/cover_studio/schedules/{id}", s.handleUpdateSchedule)
+	r.Post("/api/plugins/cover_studio/schedules/{id}/run", s.handleRunSchedule)
 	r.Delete("/api/plugins/cover_studio/schedules/{id}", s.handleDeleteSchedule)
 
 	r.Get("/api/plugins/cover_studio/history", s.handleListHistory)
 	r.Get("/api/plugins/cover_studio/history/{id}/image", s.handleGetHistoryImage)
 	r.Get("/api/plugins/cover_studio/backups", s.handleListBackups)
+	r.Get("/api/plugins/cover_studio/backups/{id}/image", s.handleGetBackupImage)
 	r.Post("/api/plugins/cover_studio/backups/{id}/restore", s.handleRestoreBackup)
 }
 
@@ -86,6 +90,22 @@ func (s *Service) handleListLibraries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, libs)
+}
+
+func (s *Service) handleGetLibraryCover(w http.ResponseWriter, r *http.Request) {
+	libID := strings.TrimSpace(chi.URLParam(r, "library_id"))
+	raw, mimeType, err := s.FetchCurrentLibraryCover(r.Context(), libID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.Header().Set("Cache-Control", "private, max-age=60")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func (s *Service) handleListProjects(w http.ResponseWriter, r *http.Request) {
@@ -378,13 +398,62 @@ func (s *Service) handlePreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	token := s.StorePreviewArtifact(res)
+	previewURL := ""
+	if token != "" {
+		previewURL = "/api/plugins/cover_studio/preview/" + token
+	}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("delivery")), "url") && previewURL != "" {
+		writeOK(w, map[string]any{
+			"preview_url":   previewURL,
+			"mime_type":     res.MimeType,
+			"format":        res.Format,
+			"width":         res.Width,
+			"height":        res.Height,
+			"frames":        res.Frames,
+			"size_bytes":    len(res.Data),
+			"downgraded":    res.Downgraded,
+			"poster_source": res.PosterSource,
+			"poster_count":  res.PosterCount,
+		})
+		return
+	}
 	w.Header().Set("Content-Type", res.MimeType)
 	w.Header().Set("Content-Length", strconv.Itoa(len(res.Data)))
 	w.Header().Set("X-Cover-Width", strconv.Itoa(res.Width))
 	w.Header().Set("X-Cover-Height", strconv.Itoa(res.Height))
 	w.Header().Set("X-Cover-Frames", strconv.Itoa(res.Frames))
+	w.Header().Set("X-Cover-Poster-Source", res.PosterSource)
+	w.Header().Set("X-Cover-Poster-Count", strconv.Itoa(res.PosterCount))
+	w.Header().Set("X-Cover-Downgraded", strconv.FormatBool(res.Downgraded))
+	if previewURL != "" {
+		w.Header().Set("X-Cover-Preview-URL", previewURL)
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(res.Data)
+}
+
+func (s *Service) handleGetPreviewArtifact(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(chi.URLParam(r, "token"))
+	res, ok := s.GetPreviewArtifact(token)
+	if !ok || res == nil || len(res.Data) == 0 {
+		writeErr(w, ErrNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", res.MimeType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(res.Data)))
+	if r.URL.Query().Get("download") == "1" {
+		ext := mimeToExt(res.MimeType)
+		if ext == "" {
+			ext = "png"
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="cover-preview.`+ext+`"`)
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(res.Data)
 }
@@ -481,6 +550,16 @@ func (s *Service) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, saved)
 }
 
+func (s *Service) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	job, err := s.RunScheduleNow(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, job)
+}
+
 func (s *Service) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if err := s.DeleteSchedule(r.Context(), id); err != nil {
@@ -508,8 +587,16 @@ func (s *Service) handleGetHistoryImage(w http.ResponseWriter, r *http.Request) 
 	}
 	w.Header().Set("Content-Type", hist.MimeType)
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	if r.URL.Query().Get("download") == "1" {
+		ext := mimeToExt(hist.MimeType)
+		if ext == "" {
+			ext = "png"
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="cover-`+sanitizeHeaderFilename(hist.LibraryID, "history")+`.`+ext+`"`)
+	}
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
@@ -521,6 +608,22 @@ func (s *Service) handleListBackups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, items)
+}
+
+func (s *Service) handleGetBackupImage(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	raw, b, err := s.GetBackupImage(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", b.MimeType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func (s *Service) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {

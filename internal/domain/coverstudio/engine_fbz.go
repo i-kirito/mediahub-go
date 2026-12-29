@@ -7,7 +7,9 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"runtime"
 	"strings"
+	"sync"
 )
 
 // RenderFBZ renders one of the 8 FBZ dynamic/static compositions.
@@ -29,13 +31,17 @@ func RenderFBZContext(ctx context.Context, fm *FontManager, req RenderRequest) (
 		spec = FBZStyles()[1] // fbz_imax
 	}
 
+	fastPreview := strings.EqualFold(strings.TrimSpace(req.PreviewMode), "fast")
 	w, h := d.Width, d.Height
 	if d.Animated || d.Format == "gif" {
-		if d.Resolution == "540p" {
+		if fastPreview || d.Resolution == "540p" {
 			w, h = 960, 540
 		} else {
 			w, h = 1280, 720
 		}
+	} else if fastPreview && w > 1280 {
+		h = max(int(math.Round(float64(h)*1280.0/float64(w))), 180)
+		w = 1280
 	}
 
 	title := strings.TrimSpace(d.Title.Text)
@@ -55,7 +61,7 @@ func RenderFBZContext(ctx context.Context, fm *FontManager, req RenderRequest) (
 	var bgImg *image.RGBA
 	if len(req.BgBytes) > 0 {
 		if dec, _, err := DecodeImage(req.BgBytes); err == nil {
-			bgImg = SmartCrop(dec, w, h, !d.Animated)
+			bgImg = SmartCrop(dec, w, h, !d.Animated && !fastPreview)
 			if d.Background.Blur > 0 {
 				bgImg = FastBlur(bgImg, d.Background.Blur)
 			}
@@ -69,21 +75,48 @@ func RenderFBZContext(ctx context.Context, fm *FontManager, req RenderRequest) (
 	frameCount := 1
 	if d.Animated || d.Format == "gif" {
 		frameCount = d.Frames
+		if fastPreview && frameCount > 10 {
+			frameCount = 10
+		}
 		if frameCount < 4 {
 			frameCount = 4
 		}
 	}
 
+	// Precompute per-frame-invariant poster crops/blurs so multi-frame GIF rendering
+	// avoids redundant Sobel saliency crops and blurs on every single frame.
+	cache := newFBZFrameCache(spec, d, w, h, posters, frameCount, bgImg != nil)
+
 	frames := make([]*image.RGBA, frameCount)
-	for f := 0; f < frameCount; f++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	if frameCount <= 1 {
+		frames[0] = renderFBZFrame(fm, spec, d, w, h, 0, title, subtitle, badgeText, bgImg, posters, cache)
+	} else {
+		workers := min(runtime.NumCPU(), 4)
+		sem := make(chan struct{}, max(workers, 1))
+		var wg sync.WaitGroup
+		for f := 0; f < frameCount; f++ {
+			if err := ctx.Err(); err != nil {
+				wg.Wait()
+				return nil, err
+			}
+			idx := f
+			t := float64(idx) / float64(frameCount)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				frames[idx] = renderFBZFrame(fm, spec, d, w, h, t, title, subtitle, badgeText, bgImg, posters, cache)
+			}()
 		}
-		t := 0.0
-		if frameCount > 1 {
-			t = float64(f) / float64(frameCount)
-		}
-		frames[f] = renderFBZFrame(fm, spec, d, w, h, t, title, subtitle, badgeText, bgImg, posters)
+		wg.Wait()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -170,6 +203,154 @@ func paintFBZBase(dst *image.RGBA, d DesignSchema, bgImg *image.RGBA) {
 	c1 := ParseHexColor(d.Background.Color, color.NRGBA{15, 23, 42, 255})
 	c2 := ParseHexColor(d.Background.Color2, color.NRGBA{30, 27, 75, 255})
 	FillGradient(dst, c1, c2, d.Background.Direction)
+	if math.Abs(d.Background.Brightness-1.0) > 0.02 {
+		AdjustBrightness(dst, d.Background.Brightness)
+	}
+}
+
+type fbzFrameCache struct {
+	fullHero     []*image.RGBA
+	blurBackdrop []*image.RGBA
+	cardCrops    []*image.RGBA
+	thumbCrops   []*image.RGBA
+	trailerHero  []*image.RGBA
+}
+
+func newFBZFrameCache(spec FBZStyleSpec, d DesignSchema, w, h int, posters []*image.RGBA, frameCount int, hasCustomBg bool) *fbzFrameCache {
+	c := &fbzFrameCache{}
+	scaleY := float64(h) / float64(DefaultCanvasHeight)
+	n := len(posters)
+	if n == 0 {
+		return c
+	}
+	switch spec.ID {
+	case "fbz_prologue":
+		cols := 6
+		gap := max(int(14*scaleY), 6)
+		stripW := (w - gap*(cols+1)) / cols
+		cardH := int(float64(h) * 0.86)
+		c.cardCrops = make([]*image.RGBA, n)
+		for i, p := range posters {
+			c.cardCrops[i] = SmartCrop(p, stripW, cardH, false)
+		}
+	case "fbz_imax":
+		cardW := int(float64(w) * 0.24)
+		cardH := int(float64(cardW) * 1.44)
+		if !hasCustomBg {
+			c.fullHero = make([]*image.RGBA, n)
+		}
+		c.cardCrops = make([]*image.RGBA, n)
+		bright := 0.82 * clampFloat(d.Background.Brightness, 0.3, 1.8)
+		if frameCount <= 1 {
+			if !hasCustomBg {
+				hero := SmartCrop(posters[0], w, h, false)
+				AdjustBrightness(hero, bright)
+				c.fullHero[0] = hero
+			}
+			nextIdx := 1 % n
+			c.cardCrops[nextIdx] = SmartCrop(posters[nextIdx], cardW, cardH, false)
+		} else {
+			for i, p := range posters {
+				if !hasCustomBg {
+					hero := SmartCrop(p, w, h, false)
+					AdjustBrightness(hero, bright)
+					c.fullHero[i] = hero
+				}
+				c.cardCrops[i] = SmartCrop(p, cardW, cardH, false)
+			}
+		}
+	case "fbz_404":
+		c.fullHero = make([]*image.RGBA, n)
+		if frameCount <= 1 {
+			c.fullHero[0] = SmartCrop(posters[0], w, h, false)
+		} else {
+			for i, p := range posters {
+				c.fullHero[i] = SmartCrop(p, w, h, false)
+			}
+		}
+	case "fbz_trailer":
+		tw := int(float64(w) * 0.66)
+		c.trailerHero = make([]*image.RGBA, n)
+		if frameCount <= 1 {
+			c.trailerHero[0] = SmartCrop(posters[0], tw, h, false)
+		} else {
+			for i, p := range posters {
+				c.trailerHero[i] = SmartCrop(p, tw, h, false)
+			}
+		}
+	case "fbz_surround":
+		cardW := int(float64(w) * 0.19)
+		cardH := int(float64(cardW) * 1.48)
+		c.cardCrops = make([]*image.RGBA, n)
+		for i, p := range posters {
+			c.cardCrops[i] = SmartCrop(p, cardW, cardH, false)
+		}
+	case "fbz_depth":
+		cardW := int(float64(w) * 0.25)
+		cardH := int(float64(cardW) * 1.46)
+		c.cardCrops = make([]*image.RGBA, n)
+		for i, p := range posters {
+			c.cardCrops[i] = SmartCrop(p, cardW, cardH, false)
+		}
+	case "fbz_detail":
+		mainW := int(float64(w) * 0.20)
+		mainH := int(float64(mainW) * 1.46)
+		thumbW := int(float64(w) * 0.145)
+		thumbH := int(float64(thumbW) * 0.62)
+		blurRad := d.Background.Blur
+		if blurRad <= 0 {
+			blurRad = 14
+		}
+		if !hasCustomBg {
+			c.blurBackdrop = make([]*image.RGBA, n)
+		}
+		c.cardCrops = make([]*image.RGBA, n)
+		c.thumbCrops = make([]*image.RGBA, n)
+		bright := 0.44 * clampFloat(d.Background.Brightness, 0.3, 1.8)
+		for i, p := range posters {
+			c.thumbCrops[i] = SmartCrop(p, thumbW, thumbH, false)
+			if frameCount <= 1 && i != 0 {
+				continue
+			}
+			if !hasCustomBg {
+				bg := FastBlur(SmartCrop(p, w, h, false), blurRad)
+				AdjustBrightness(bg, bright)
+				c.blurBackdrop[i] = bg
+			}
+			c.cardCrops[i] = SmartCrop(p, mainW, mainH, false)
+		}
+	default: // fbz_fan
+		cardW := int(float64(w) * 0.17)
+		cardH := int(float64(cardW) * 1.48)
+		c.cardCrops = make([]*image.RGBA, n)
+		for i, p := range posters {
+			c.cardCrops[i] = SmartCrop(p, cardW, cardH, false)
+		}
+	}
+	return c
+}
+
+func resolveFBZOverlay(d OverlayConfig, defColor string, defOpacity float64, defDir string, defVignette float64) OverlayConfig {
+	def := DefaultDesign().Overlay
+	out := OverlayConfig{
+		Color:     defColor,
+		Opacity:   defOpacity,
+		Direction: defDir,
+		Vignette:  defVignette,
+	}
+	if strings.TrimSpace(d.Color) != "" && !strings.EqualFold(strings.TrimSpace(d.Color), def.Color) {
+		out.Color = d.Color
+	}
+	if math.Abs(d.Opacity-def.Opacity) > 0.01 {
+		out.Opacity = d.Opacity
+	}
+	if strings.TrimSpace(d.Direction) != "" && !strings.EqualFold(strings.TrimSpace(d.Direction), def.Direction) {
+		out.Direction = d.Direction
+	}
+	if math.Abs(d.Vignette-def.Vignette) > 0.01 {
+		out.Vignette = d.Vignette
+	}
+	return out
 }
 
 func renderFBZFrame(
@@ -181,12 +362,25 @@ func renderFBZFrame(
 	title, subtitle, badgeText string,
 	bgImg *image.RGBA,
 	posters []*image.RGBA,
+	cache *fbzFrameCache,
 ) *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	accent := ParseHexColor(spec.Accent, color.NRGBA{99, 102, 241, 255})
 	titleCol := ParseHexColor(d.Title.Color, color.NRGBA{255, 255, 255, 255})
 	subCol := ParseHexColor(d.Subtitle.Color, color.NRGBA{203, 213, 225, 255})
 	scaleY := float64(h) / float64(DefaultCanvasHeight)
+	titleVisible := d.Title.Visible == nil || *d.Title.Visible
+	subVisible := (d.Subtitle.Visible == nil || *d.Subtitle.Visible) && subtitle != ""
+	titleWeight := d.Title.Weight
+	if titleWeight <= 0 {
+		titleWeight = 800
+	}
+	titleShadow := d.Title.Shadow
+	if titleShadow <= 0 {
+		titleShadow = 0.85
+	}
+	cardRad := max(int(float64(d.Posters.Radius)*scaleY), 6)
+	cardOp := clampFloat(d.Posters.Opacity, 0.2, 1.0)
 
 	switch spec.ID {
 	case "fbz_prologue":
@@ -204,49 +398,58 @@ func renderFBZFrame(
 			wave := math.Sin(2*math.Pi*(t+float64(i)*0.16)) * float64(h) * 0.045
 			cardH := int(float64(h) * 0.86)
 			y := (h-cardH)/2 + int(wave)
-			crop := SmartCrop(posters[idx], stripW, cardH, false)
+			crop := cache.cardCrops[idx]
 			if frac > 0.7 && i == 0 {
-				AdjustBrightness(crop, 0.88+0.12*(1-frac))
+				clone := ToRGBA(crop)
+				AdjustBrightness(clone, 0.88+0.12*(1-frac))
+				crop = clone
 			}
-			rounded := RoundCardImage(crop, max(int(16*scaleY), 6), 0.94)
+			rounded := RoundCardImage(crop, cardRad, 0.94*cardOp)
 			draw.Draw(dst, image.Rect(x, y, x+stripW, y+cardH), rounded, image.Point{}, draw.Over)
 		}
-		ApplyOverlayScrim(dst, OverlayConfig{Color: "#060812", Opacity: 0.62, Direction: "bottom", Vignette: 0.52})
+		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#060812", 0.62, "bottom", 0.52))
 		fade := 0.72 + 0.28*math.Sin(t*2*math.Pi)
 		tCol := titleCol
 		tCol.A = clampUint8(float64(tCol.A) * fade)
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.5, float64(h)*0.68, d.Badge, scaleY, "center")
-		fm.DrawText(dst, title, float64(w)*0.5, float64(h)*0.81, textDrawOptions{
-			FontKey: d.Title.Font, Size: float64(d.Title.Size) * scaleY, Color: tCol,
-			Weight: 800, LetterSpacing: 3 * scaleY, ShadowAlpha: 0.85, Align: "center", MaxWidth: float64(w) * 0.86,
-		})
-		fm.DrawText(dst, subtitle, float64(w)*0.5, float64(h)*0.89, textDrawOptions{
-			FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * scaleY, Color: subCol,
-			Weight: 600, LetterSpacing: 5 * scaleY, ShadowAlpha: 0.6, Align: "center", MaxWidth: float64(w) * 0.8,
-		})
+		if titleVisible {
+			fm.DrawText(dst, title, float64(w)*0.5, float64(h)*0.81, textDrawOptions{
+				FontKey: d.Title.Font, Size: float64(d.Title.Size) * scaleY, Color: tCol,
+				Weight: titleWeight, LetterSpacing: math.Max(d.Title.LetterSpacing, 2) * scaleY, ShadowAlpha: titleShadow, Align: "center", MaxWidth: float64(w) * 0.86,
+			})
+		}
+		if subVisible {
+			fm.DrawText(dst, subtitle, float64(w)*0.5, float64(h)*0.89, textDrawOptions{
+				FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * scaleY, Color: subCol,
+				Weight: 600, LetterSpacing: 5 * scaleY, ShadowAlpha: 0.6, Align: "center", MaxWidth: float64(w) * 0.8,
+			})
+		}
 
 	case "fbz_imax":
-		// 2. 巨幕: 4-slot full-bleed hero backdrop + bold title + corner glass card sliding up
+		// 2. 巨幕: 4-slot full-bleed hero backdrop + bold title + floating spotlight poster card
 		heroIdx := int(math.Floor(t*float64(len(posters)))) % len(posters)
 		nextIdx := (heroIdx + 1) % len(posters)
-		hero := SmartCrop(posters[heroIdx], w, h, false)
-		AdjustBrightness(hero, 0.82)
-		draw.Draw(dst, dst.Bounds(), hero, image.Point{}, draw.Src)
-		ApplyOverlayScrim(dst, OverlayConfig{Color: "#070912", Opacity: 0.74, Direction: "left", Vignette: 0.55})
+		if bgImg != nil {
+			draw.Draw(dst, dst.Bounds(), bgImg, image.Point{}, draw.Src)
+		} else {
+			draw.Draw(dst, dst.Bounds(), cache.fullHero[heroIdx], image.Point{}, draw.Src)
+		}
+		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#070912", 0.74, "left", 0.55))
 
-		// Corner glass-styled preview card sliding upward smoothly.
+		// Subtle luminous spotlight behind the floating card so it pops cleanly.
 		localT := math.Mod(t*float64(len(posters)), 1.0)
 		slide := math.Sin(localT * math.Pi)
 		cardW := int(float64(w) * 0.24)
 		cardH := int(float64(cardW) * 1.44)
-		cx := int(float64(w)*0.72) - 10
-		cy := int(float64(h)*0.52) + int((1-slide)*float64(h)*0.07)
-		// Glass frame backing.
-		pad := max(int(16*scaleY), 8)
-		FillRoundedRect(dst, cx-cardW/2-pad, cy-cardH/2-pad, cardW+pad*2, cardH+pad*2, max(int(26*scaleY), 12),
-			color.NRGBA{255, 255, 255, 32}, color.NRGBA{255, 255, 255, 92}, 2)
-		cardCrop := SmartCrop(posters[nextIdx], cardW, cardH, false)
-		CompositeCard(dst, cardCrop, float64(cx), float64(cy), -3.5, 1.0, 0.98, max(int(18*scaleY), 8))
+		cx := float64(w)*0.73 - 10
+		cy := float64(h)*0.51 + (1-slide)*float64(h)*0.055
+		// Render aligned luminous backing card with identical angle as the poster card.
+		pad := max(int(12*scaleY), 6)
+		frame := image.NewRGBA(image.Rect(0, 0, cardW+pad*2, cardH+pad*2))
+		FillRoundedRect(frame, 0, 0, cardW+pad*2, cardH+pad*2, cardRad+pad/2,
+			color.NRGBA{255, 255, 255, 26}, color.NRGBA{255, 255, 255, 96}, 2)
+		CompositeCard(dst, frame, cx, cy, -3.5, 1.0, 0.92, cardRad+pad/2)
+		CompositeCard(dst, cache.cardCrops[nextIdx], cx, cy, -3.5, 1.0, 0.98*cardOp, cardRad)
 
 		// Bold left typography + IMAX accent bar.
 		FillRoundedRect(dst, int(float64(w)*0.07), int(float64(h)*0.33), max(int(88*scaleY), 32), max(int(8*scaleY), 4), 4, accent, color.NRGBA{}, 0)
@@ -255,20 +458,29 @@ func renderFBZFrame(
 		if titleFont == "" || titleFont == "auto" {
 			titleFont = "heavy"
 		}
-		fm.DrawText(dst, title, float64(w)*0.07, float64(h)*0.50, textDrawOptions{
-			FontKey: titleFont, Size: float64(d.Title.Size) * 1.08 * scaleY, Color: titleCol,
-			Weight: 900, LetterSpacing: 2 * scaleY, ShadowAlpha: 0.9, Align: "left", MaxWidth: float64(w) * 0.52,
-		})
-		fm.DrawText(dst, subtitle, float64(w)*0.072, float64(h)*0.61, textDrawOptions{
-			FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * scaleY, Color: subCol,
-			Weight: 600, LetterSpacing: 5 * scaleY, ShadowAlpha: 0.65, Align: "left", MaxWidth: float64(w) * 0.5,
-		})
+		if titleVisible {
+			fm.DrawText(dst, title, float64(w)*0.07, float64(h)*0.50, textDrawOptions{
+				FontKey: titleFont, Size: float64(d.Title.Size) * 1.08 * scaleY, Color: titleCol,
+				Weight: max(titleWeight, 800), LetterSpacing: d.Title.LetterSpacing * scaleY, ShadowAlpha: titleShadow, Align: "left", MaxWidth: float64(w) * 0.52,
+			})
+		}
+		if subVisible {
+			fm.DrawText(dst, subtitle, float64(w)*0.072, float64(h)*0.61, textDrawOptions{
+				FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * scaleY, Color: subCol,
+				Weight: 600, LetterSpacing: 5 * scaleY, ShadowAlpha: 0.65, Align: "left", MaxWidth: float64(w) * 0.5,
+			})
+		}
 
 	case "fbz_404":
-		// 3. 404: pure black backdrop, giant "404" cutout showing poster through + signal glitch flash to full image
-		draw.Draw(dst, dst.Bounds(), image.NewUniform(color.RGBA{8, 8, 12, 255}), image.Point{}, draw.Src)
+		// 3. 404: pure black (or custom bg) backdrop, giant "404" cutout showing poster through + signal glitch flash
+		if bgImg != nil {
+			draw.Draw(dst, dst.Bounds(), bgImg, image.Point{}, draw.Src)
+			ApplyOverlayScrim(dst, OverlayConfig{Color: "#050509", Opacity: 0.72, Direction: "full", Vignette: 0.5})
+		} else {
+			draw.Draw(dst, dst.Bounds(), image.NewUniform(color.RGBA{8, 8, 12, 255}), image.Point{}, draw.Src)
+		}
 		idx := int(math.Floor(t*float64(len(posters)))) % len(posters)
-		hero := SmartCrop(posters[idx], w, h, false)
+		hero := cache.fullHero[idx]
 		flashWindow := math.Mod(t*4.0, 1.0)
 		if flashWindow > 0.78 {
 			// Signal glitch flash revealing full hero with horizontal scanlines.
@@ -303,21 +515,26 @@ func renderFBZFrame(
 			barY := int(float64(h) * (0.2 + 0.6*math.Mod(t*3.7, 1.0)))
 			FillRoundedRect(dst, 0, barY, w, max(int(4*scaleY), 2), 0, color.NRGBA{239, 68, 68, 120}, color.NRGBA{}, 0)
 		}
-		ApplyOverlayScrim(dst, OverlayConfig{Color: "#000000", Opacity: 0.32, Direction: "bottom", Vignette: 0.4})
-		fm.DrawText(dst, title, float64(w)*0.5, float64(h)*0.84, textDrawOptions{
-			FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.72 * scaleY, Color: titleCol,
-			Weight: 800, LetterSpacing: 4 * scaleY, ShadowAlpha: 0.85, Align: "center", MaxWidth: float64(w) * 0.84,
-		})
-		fm.DrawText(dst, subtitle, float64(w)*0.5, float64(h)*0.91, textDrawOptions{
-			FontKey: "wide", Size: float64(d.Subtitle.Size) * 0.85 * scaleY, Color: accent,
-			Weight: 700, LetterSpacing: 5 * scaleY, Align: "center", MaxWidth: float64(w) * 0.75,
-		})
+		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#000000", 0.32, "bottom", 0.4))
+		drawBadgePill(fm, dst, badgeText, float64(w)*0.5, float64(h)*0.14, d.Badge, scaleY, "center")
+		if titleVisible {
+			fm.DrawText(dst, title, float64(w)*0.5, float64(h)*0.84, textDrawOptions{
+				FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.72 * scaleY, Color: titleCol,
+				Weight: titleWeight, LetterSpacing: math.Max(d.Title.LetterSpacing, 3) * scaleY, ShadowAlpha: titleShadow, Align: "center", MaxWidth: float64(w) * 0.84,
+			})
+		}
+		if subVisible {
+			fm.DrawText(dst, subtitle, float64(w)*0.5, float64(h)*0.91, textDrawOptions{
+				FontKey: "wide", Size: float64(d.Subtitle.Size) * 0.85 * scaleY, Color: accent,
+				Weight: 700, LetterSpacing: 5 * scaleY, Align: "center", MaxWidth: float64(w) * 0.75,
+			})
+		}
 
 	case "fbz_trailer":
 		// 4. 预告: right parallelogram hero + bottom-left diagonal ticks lighting up sequentially
 		paintFBZBase(dst, d, bgImg)
 		idx := int(math.Floor(t*float64(len(posters)))) % len(posters)
-		hero := SmartCrop(posters[idx], int(float64(w)*0.66), h, false)
+		hero := cache.trailerHero[idx]
 		// Paint clipped parallelogram on right half.
 		skew := float64(h) * 0.16
 		leftTop := float64(w) * 0.44
@@ -370,21 +587,23 @@ func renderFBZFrame(
 		}
 
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.07, float64(h)*0.27, d.Badge, scaleY, "left")
-		fm.DrawText(dst, title, float64(w)*0.07, float64(h)*0.48, textDrawOptions{
-			FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.92 * scaleY, Color: titleCol,
-			Weight: 800, ShadowAlpha: 0.85, Align: "left", MaxWidth: float64(w) * 0.34,
-		})
-		fm.DrawText(dst, subtitle, float64(w)*0.07, float64(h)*0.58, textDrawOptions{
-			FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * 0.9 * scaleY, Color: subCol,
-			Weight: 600, LetterSpacing: 4 * scaleY, Align: "left", MaxWidth: float64(w) * 0.34,
-		})
+		if titleVisible {
+			fm.DrawText(dst, title, float64(w)*0.07, float64(h)*0.48, textDrawOptions{
+				FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.92 * scaleY, Color: titleCol,
+				Weight: titleWeight, LetterSpacing: d.Title.LetterSpacing * scaleY, ShadowAlpha: titleShadow, Align: "left", MaxWidth: float64(w) * 0.34,
+			})
+		}
+		if subVisible {
+			fm.DrawText(dst, subtitle, float64(w)*0.07, float64(h)*0.58, textDrawOptions{
+				FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * 0.9 * scaleY, Color: subCol,
+				Weight: 600, LetterSpacing: 4 * scaleY, Align: "left", MaxWidth: float64(w) * 0.34,
+			})
+		}
 
 	case "fbz_surround":
 		// 5. 环幕: 6-slot curved panoramic arc rotating smoothly + centered title
 		paintFBZBase(dst, d, bgImg)
 		n := len(posters)
-		cardW := int(float64(w) * 0.19)
-		cardH := int(float64(cardW) * 1.48)
 		type item struct {
 			idx   int
 			z     float64
@@ -411,27 +630,28 @@ func renderFBZFrame(
 			}
 		}
 		for _, it := range items {
-			crop := SmartCrop(posters[it.idx], cardW, cardH, false)
-			op := 0.55 + 0.45*(it.z+1)/2
-			CompositeCard(dst, crop, it.x, it.y, it.angle, it.scale, op, max(int(18*scaleY), 8))
+			op := (0.55 + 0.45*(it.z+1)/2) * cardOp
+			CompositeCard(dst, cache.cardCrops[it.idx], it.x, it.y, it.angle, it.scale, op, cardRad)
 		}
-		ApplyOverlayScrim(dst, OverlayConfig{Color: "#060812", Opacity: 0.55, Direction: "bottom", Vignette: 0.48})
+		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#060812", 0.55, "bottom", 0.48))
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.5, float64(h)*0.72, d.Badge, scaleY, "center")
-		fm.DrawText(dst, title, float64(w)*0.5, float64(h)*0.84, textDrawOptions{
-			FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.92 * scaleY, Color: titleCol,
-			Weight: 800, LetterSpacing: 3 * scaleY, ShadowAlpha: 0.9, Align: "center", MaxWidth: float64(w) * 0.82,
-		})
-		fm.DrawText(dst, subtitle, float64(w)*0.5, float64(h)*0.91, textDrawOptions{
-			FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * 0.85 * scaleY, Color: subCol,
-			Weight: 600, LetterSpacing: 5 * scaleY, Align: "center", MaxWidth: float64(w) * 0.78,
-		})
+		if titleVisible {
+			fm.DrawText(dst, title, float64(w)*0.5, float64(h)*0.84, textDrawOptions{
+				FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.92 * scaleY, Color: titleCol,
+				Weight: titleWeight, LetterSpacing: math.Max(d.Title.LetterSpacing, 2) * scaleY, ShadowAlpha: titleShadow, Align: "center", MaxWidth: float64(w) * 0.82,
+			})
+		}
+		if subVisible {
+			fm.DrawText(dst, subtitle, float64(w)*0.5, float64(h)*0.91, textDrawOptions{
+				FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * 0.85 * scaleY, Color: subCol,
+				Weight: 600, LetterSpacing: 5 * scaleY, Align: "center", MaxWidth: float64(w) * 0.78,
+			})
+		}
 
 	case "fbz_depth":
 		// 6. 景深: 5-slot receding stacked cards, front card flying toward camera
 		paintFBZBase(dst, d, bgImg)
 		n := len(posters)
-		cardW := int(float64(w) * 0.25)
-		cardH := int(float64(cardW) * 1.46)
 		cycle := t * float64(n)
 		baseIdx := int(math.Floor(cycle)) % n
 		prog := cycle - math.Floor(cycle)
@@ -447,47 +667,54 @@ func renderFBZFrame(
 			}
 			cx := float64(w)*0.68 - effDepth*float64(w)*0.055
 			cy := float64(h)*0.52 - effDepth*float64(h)*0.025
-			op := clampFloat(1.0-effDepth*0.15, 0.25, 1.0)
+			op := clampFloat(1.0-effDepth*0.15, 0.25, 1.0) * cardOp
 			if effDepth < 0 {
-				op = clampFloat(1.0-(-effDepth)*1.15, 0, 1)
+				op = clampFloat(1.0-(-effDepth)*1.15, 0, 1) * cardOp
 			}
-			crop := SmartCrop(posters[idx], cardW, cardH, false)
-			CompositeCard(dst, crop, cx, cy, -6+effDepth*2.5, sc, op, max(int(20*scaleY), 10))
+			CompositeCard(dst, cache.cardCrops[idx], cx, cy, -6+effDepth*2.5, sc, op, cardRad)
 		}
-		ApplyOverlayScrim(dst, OverlayConfig{Color: "#080A16", Opacity: 0.58, Direction: "left", Vignette: 0.4})
+		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#080A16", 0.58, "left", 0.4))
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.07, float64(h)*0.30, d.Badge, scaleY, "left")
-		fm.DrawText(dst, title, float64(w)*0.07, float64(h)*0.50, textDrawOptions{
-			FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.95 * scaleY, Color: titleCol,
-			Weight: 800, ShadowAlpha: 0.85, Align: "left", MaxWidth: float64(w) * 0.42,
-		})
-		fm.DrawText(dst, subtitle, float64(w)*0.07, float64(h)*0.60, textDrawOptions{
-			FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * 0.9 * scaleY, Color: subCol,
-			Weight: 600, LetterSpacing: 4 * scaleY, Align: "left", MaxWidth: float64(w) * 0.42,
-		})
+		if titleVisible {
+			fm.DrawText(dst, title, float64(w)*0.07, float64(h)*0.50, textDrawOptions{
+				FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.95 * scaleY, Color: titleCol,
+				Weight: titleWeight, LetterSpacing: d.Title.LetterSpacing * scaleY, ShadowAlpha: titleShadow, Align: "left", MaxWidth: float64(w) * 0.42,
+			})
+		}
+		if subVisible {
+			fm.DrawText(dst, subtitle, float64(w)*0.07, float64(h)*0.60, textDrawOptions{
+				FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * 0.9 * scaleY, Color: subCol,
+				Weight: 600, LetterSpacing: 4 * scaleY, Align: "left", MaxWidth: float64(w) * 0.42,
+			})
+		}
 
 	case "fbz_detail":
 		// 7. 详情: blurred backdrop + featured poster card + right title & play button + bottom thumbnail strip shifting left
 		idx := int(math.Floor(t*float64(len(posters)))) % len(posters)
-		blurBG := FastBlur(SmartCrop(posters[idx], w, h, false), 14)
-		AdjustBrightness(blurBG, 0.42)
-		draw.Draw(dst, dst.Bounds(), blurBG, image.Point{}, draw.Src)
+		if bgImg != nil {
+			draw.Draw(dst, dst.Bounds(), bgImg, image.Point{}, draw.Src)
+		} else {
+			draw.Draw(dst, dst.Bounds(), cache.blurBackdrop[idx], image.Point{}, draw.Src)
+		}
+		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#090B14", 0.35, "left", 0.35))
 
 		// Featured poster on left-upper area.
-		mainW := int(float64(w) * 0.20)
-		mainH := int(float64(mainW) * 1.46)
-		mainCrop := SmartCrop(posters[idx], mainW, mainH, false)
-		CompositeCard(dst, mainCrop, float64(w)*0.18, float64(h)*0.38, 0, 1.0, 0.99, max(int(20*scaleY), 10))
+		CompositeCard(dst, cache.cardCrops[idx], float64(w)*0.18, float64(h)*0.38, 0, 1.0, 0.99*cardOp, cardRad)
 
 		// Right side title + play button pill.
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.33, float64(h)*0.21, d.Badge, scaleY, "left")
-		fm.DrawText(dst, title, float64(w)*0.33, float64(h)*0.37, textDrawOptions{
-			FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.85 * scaleY, Color: titleCol,
-			Weight: 800, ShadowAlpha: 0.85, Align: "left", MaxWidth: float64(w) * 0.60,
-		})
-		fm.DrawText(dst, subtitle, float64(w)*0.33, float64(h)*0.46, textDrawOptions{
-			FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * 0.85 * scaleY, Color: subCol,
-			Weight: 600, LetterSpacing: 3 * scaleY, Align: "left", MaxWidth: float64(w) * 0.58,
-		})
+		if titleVisible {
+			fm.DrawText(dst, title, float64(w)*0.33, float64(h)*0.37, textDrawOptions{
+				FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.85 * scaleY, Color: titleCol,
+				Weight: titleWeight, LetterSpacing: d.Title.LetterSpacing * scaleY, ShadowAlpha: titleShadow, Align: "left", MaxWidth: float64(w) * 0.60,
+			})
+		}
+		if subVisible {
+			fm.DrawText(dst, subtitle, float64(w)*0.33, float64(h)*0.46, textDrawOptions{
+				FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * 0.85 * scaleY, Color: subCol,
+				Weight: 600, LetterSpacing: 3 * scaleY, Align: "left", MaxWidth: float64(w) * 0.58,
+			})
+		}
 		// Play CTA button.
 		btnX, btnY := int(float64(w)*0.33), int(float64(h)*0.52)
 		btnW, btnH := max(int(180*scaleY), 96), max(int(54*scaleY), 30)
@@ -504,13 +731,11 @@ func renderFBZFrame(
 		shiftPx := int(t * float64(len(posters)) * float64(stride))
 		baseY := int(float64(h) * 0.74)
 		for i := 0; i < len(posters)+2; i++ {
-			p := posters[i%len(posters)]
 			tx := int(float64(w)*0.07) + i*stride - (shiftPx % (len(posters) * stride))
 			if tx+thumbW < 0 || tx > w {
 				continue
 			}
-			crop := SmartCrop(p, thumbW, thumbH, false)
-			rounded := RoundCardImage(crop, max(int(12*scaleY), 6), 0.94)
+			rounded := RoundCardImage(cache.thumbCrops[i%len(posters)], max(int(12*scaleY), 6), 0.94*cardOp)
 			draw.Draw(dst, image.Rect(tx, baseY, tx+thumbW, baseY+thumbH), rounded, image.Point{}, draw.Over)
 		}
 
@@ -518,8 +743,6 @@ func renderFBZFrame(
 		// 8. 扇面: 8-slot vertical posters arranged along a grand circular fan with elastic bounce
 		paintFBZBase(dst, d, bgImg)
 		n := len(posters)
-		cardW := int(float64(w) * 0.17)
-		cardH := int(float64(cardW) * 1.48)
 		pivotX := float64(w) * 0.66
 		pivotY := float64(h) * 1.24
 		radius := float64(h) * 0.76
@@ -531,19 +754,22 @@ func renderFBZFrame(
 			rad := deg * math.Pi / 180.0
 			cx := pivotX + math.Sin(rad)*radius
 			cy := pivotY - math.Cos(rad)*radius
-			crop := SmartCrop(posters[i], cardW, cardH, false)
-			CompositeCard(dst, crop, cx, cy, deg, 1.0, 0.97, max(int(16*scaleY), 8))
+			CompositeCard(dst, cache.cardCrops[i], cx, cy, deg, 1.0, 0.97*cardOp, cardRad)
 		}
-		ApplyOverlayScrim(dst, OverlayConfig{Color: "#080A14", Opacity: 0.68, Direction: "left", Vignette: 0.45})
+		ApplyOverlayScrim(dst, resolveFBZOverlay(d.Overlay, "#080A14", 0.68, "left", 0.45))
 		drawBadgePill(fm, dst, badgeText, float64(w)*0.07, float64(h)*0.29, d.Badge, scaleY, "left")
-		fm.DrawText(dst, title, float64(w)*0.07, float64(h)*0.50, textDrawOptions{
-			FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.95 * scaleY, Color: titleCol,
-			Weight: 800, ShadowAlpha: 0.88, Align: "left", MaxWidth: float64(w) * 0.44,
-		})
-		fm.DrawText(dst, subtitle, float64(w)*0.07, float64(h)*0.60, textDrawOptions{
-			FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * 0.9 * scaleY, Color: subCol,
-			Weight: 600, LetterSpacing: 4 * scaleY, Align: "left", MaxWidth: float64(w) * 0.42,
-		})
+		if titleVisible {
+			fm.DrawText(dst, title, float64(w)*0.07, float64(h)*0.50, textDrawOptions{
+				FontKey: d.Title.Font, Size: float64(d.Title.Size) * 0.95 * scaleY, Color: titleCol,
+				Weight: titleWeight, LetterSpacing: d.Title.LetterSpacing * scaleY, ShadowAlpha: titleShadow, Align: "left", MaxWidth: float64(w) * 0.44,
+			})
+		}
+		if subVisible {
+			fm.DrawText(dst, subtitle, float64(w)*0.07, float64(h)*0.60, textDrawOptions{
+				FontKey: d.Subtitle.Font, Size: float64(d.Subtitle.Size) * 0.9 * scaleY, Color: subCol,
+				Weight: 600, LetterSpacing: 4 * scaleY, Align: "left", MaxWidth: float64(w) * 0.42,
+			})
+		}
 	}
 
 	return dst

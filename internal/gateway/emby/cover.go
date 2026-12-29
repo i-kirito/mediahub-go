@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -125,9 +126,33 @@ func (c *HTTPClient) FetchItemImageByPath(ctx context.Context, itemID, imagePath
 		q.Set("quality", "90")
 	}
 	reqPath := "/Items/" + url.PathEscape(id) + "/Images/" + strings.Join(escapedSegs, "/")
-	raw, err := c.doRawLimited(ctx, http.MethodGet, reqPath, q, nil, true, MaxLibraryCoverBytes)
+	req, err := c.newRequest(ctx, http.MethodGet, reqPath, q, nil, true)
 	if err != nil {
 		return nil, "", err
+	}
+	// Request image media types explicitly rather than application/json so FBZ/Emby
+	// and upstream CDNs negotiate raster formats cleanly.
+	req.Header.Set("Accept", "image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.5")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, defaultMaxErrorBodyBytes))
+		return nil, "", &APIError{
+			StatusCode: resp.StatusCode,
+			Method:     http.MethodGet,
+			Path:       reqPath,
+			Message:    string(errBody),
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(MaxLibraryCoverBytes)+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("emby: read image body: %w", err)
+	}
+	if len(raw) > MaxLibraryCoverBytes {
+		return nil, "", ErrResponseBodyTooLarge
 	}
 	if len(raw) == 0 {
 		return nil, "", fmt.Errorf("emby: empty image body for item %s", id)
@@ -190,8 +215,18 @@ func (c *HTTPClient) UploadLibraryCover(ctx context.Context, libraryID string, d
 	}
 	b64 := base64.StdEncoding.EncodeToString(data)
 
+	uploadTimeout := c.httpClient.Timeout
+	if uploadTimeout < 30*time.Second {
+		uploadTimeout = 30 * time.Second
+	}
+
 	if isFBZ {
 		root := c.fbzNoRedirect(strings.TrimSuffix(c.baseURL, "/emby"))
+		if root.httpClient.Timeout < uploadTimeout {
+			hc := *root.httpClient
+			hc.Timeout = uploadTimeout
+			root.httpClient = &hc
+		}
 		payload := map[string]string{
 			"imageDataUrl": "data:" + mt + ";base64," + b64,
 		}
@@ -221,7 +256,9 @@ func (c *HTTPClient) UploadLibraryCover(ctx context.Context, libraryID string, d
 	if c.apiKey != "" {
 		req.Header.Set("X-Emby-Token", c.apiKey)
 	}
-	resp, err := c.httpClient.Do(req)
+	uploadClient := *c.httpClient
+	uploadClient.Timeout = uploadTimeout
+	resp, err := uploadClient.Do(req)
 	if err != nil {
 		return "", err
 	}
