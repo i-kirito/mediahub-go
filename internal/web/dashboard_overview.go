@@ -80,11 +80,23 @@ func normalizeDashboardTMDBPosterPath(raw string) string {
 	return normalizeExt(filePath)
 }
 
+var (
+	safeDashboardProxyImageRe = regexp.MustCompile(`(?i)^/api/proxy/image/([A-Za-z0-9_.-]{1,128})/primary$`)
+	safeDashboardFBZPrimaryRe = regexp.MustCompile(`(?i)^/Items/([A-Za-z0-9_.-]{1,128})/Images/Primary(?:[/?].*)?$`)
+)
+
 func normalizeDashboardPosterPath(raw string) string {
-	if tmdbPath := normalizeDashboardTMDBPosterPath(raw); tmdbPath != "" {
+	s := strings.TrimSpace(raw)
+	if m := safeDashboardProxyImageRe.FindStringSubmatch(s); len(m) == 2 {
+		return "/api/proxy/image/" + url.PathEscape(m[1]) + "/primary"
+	}
+	if m := safeDashboardFBZPrimaryRe.FindStringSubmatch(s); len(m) == 2 {
+		return "/api/proxy/image/" + url.PathEscape(m[1]) + "/primary"
+	}
+	if tmdbPath := normalizeDashboardTMDBPosterPath(s); tmdbPath != "" {
 		return tmdbPath
 	}
-	if extURL, _, _, ok := normalizeExternalPosterURL(raw); ok {
+	if extURL, _, _, ok := normalizeExternalPosterURL(s); ok {
 		return extURL
 	}
 	return ""

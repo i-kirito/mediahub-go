@@ -62,6 +62,7 @@ function makeElement(id, extra = {}) {
     className: '',
     src: '',
     offsetHeight: 0,
+    dataset: {},
     classList: makeClassList(),
     ...extra,
   };
@@ -142,14 +143,20 @@ test('inline script compiles cleanly and scoped CSS defines hover glass, reduced
   // Verify JS syntax parses cleanly via vm.Script
   assert.doesNotThrow(() => new vm.Script(scriptSrc, { filename: 'calendar.inline.js' }));
 
-  // Verify key scoped CSS rules exist
+  // Verify key scoped CSS rules exist and zero active backdrop-filter remains
   assert.match(styleSrc, /@media\s*\(min-width:\s*768px\)\s*and\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)/);
   assert.match(styleSrc, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
   assert.match(styleSrc, /\.cal-hover-overlay[\s\S]*?pointer-events:\s*none;/);
-  assert.match(styleSrc, /\.cal-hover-overlay[\s\S]*?backdrop-filter:\s*blur\(10px\)/);
+  assert.match(styleSrc, /\.cal-hover-overlay[\s\S]*?backdrop-filter:\s*none;/);
   assert.match(styleSrc, /\.cal-hover-title[\s\S]*?-webkit-line-clamp:\s*2;/);
   assert.match(styleSrc, /\.cal-hover-desc[\s\S]*?-webkit-line-clamp:\s*3;/);
   assert.match(styleSrc, /\.cal-card:hover\s+\.cal-poster-meta-hide/);
+
+  const activeBackdrop = [...styleSrc.matchAll(/(?:-webkit-)?backdrop-filter\s*:\s*([^;!}]+)/gi)]
+    .map(m => m[1].trim().toLowerCase())
+    .filter(v => v !== 'none');
+  assert.deepEqual(activeBackdrop, [], `calendar.html must have zero active backdrop-filter, found: ${activeBackdrop.join(', ')}`);
+  assert.doesNotMatch(html, /\bbackdrop-blur\b/, 'calendar.html must not use backdrop-blur utility classes');
 
   // Verify every Tailwind/custom class in generateCardHtml and buildMergedEpisodesModalHtml exists
   const cardFnStart = html.indexOf('function generateCardHtml');

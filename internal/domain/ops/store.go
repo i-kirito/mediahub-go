@@ -444,6 +444,158 @@ func (s *Store) LoadCalendarRange(ctx context.Context, weekStart, weekEnd string
 	return out, rows.Err()
 }
 
+// CalendarPosterMeta holds lightweight metadata used to backfill missing calendar posters
+// without N+1 queries.
+type CalendarPosterMeta struct {
+	SeriesID       string
+	TMDBID         string
+	PosterPath     string
+	SeriesOverview string
+}
+
+// CalendarPosterBackfill indexes historical calendar rows, subscriptions, and media requests
+// for O(1) in-memory lookup during weekly calendar aggregation.
+type CalendarPosterBackfill struct {
+	BySeriesID map[string]CalendarPosterMeta
+	ByTMDBID   map[string]CalendarPosterMeta
+	ByName     map[string]CalendarPosterMeta
+}
+
+func (b *CalendarPosterBackfill) record(seriesID, tmdbID, name, origName, posterPath, overview string) {
+	posterPath = sanitizeCalendarPosterPath(posterPath)
+	overview = strings.TrimSpace(overview)
+	tmdbID = strings.TrimSpace(tmdbID)
+	if tmdbID == "0" {
+		tmdbID = ""
+	}
+	seriesID = strings.TrimSpace(seriesID)
+	if posterPath == "" && overview == "" && tmdbID == "" {
+		return
+	}
+	meta := CalendarPosterMeta{
+		SeriesID:       seriesID,
+		TMDBID:         tmdbID,
+		PosterPath:     posterPath,
+		SeriesOverview: overview,
+	}
+	mergeMeta := func(m map[string]CalendarPosterMeta, key string) {
+		if key == "" {
+			return
+		}
+		prev, ok := m[key]
+		if !ok {
+			m[key] = meta
+			return
+		}
+		if prev.PosterPath == "" && meta.PosterPath != "" {
+			prev.PosterPath = meta.PosterPath
+		}
+		if prev.TMDBID == "" && meta.TMDBID != "" {
+			prev.TMDBID = meta.TMDBID
+		}
+		if prev.SeriesOverview == "" && meta.SeriesOverview != "" {
+			prev.SeriesOverview = meta.SeriesOverview
+		}
+		if prev.SeriesID == "" && meta.SeriesID != "" {
+			prev.SeriesID = meta.SeriesID
+		}
+		m[key] = prev
+	}
+	mergeMeta(b.BySeriesID, seriesID)
+	mergeMeta(b.ByTMDBID, tmdbID)
+	mergeMeta(b.ByName, normalizeCalendarSeriesNameKey(name))
+	mergeMeta(b.ByName, normalizeCalendarSeriesNameKey(origName))
+}
+
+// LoadCalendarPosterBackfill performs bounded batched reads from local SQLite tables
+// (tv_calendar_cache, content_subscriptions, media_requests) to backfill missing calendar posters
+// without issuing N+1 queries or external network calls.
+func (s *Store) LoadCalendarPosterBackfill(ctx context.Context) CalendarPosterBackfill {
+	out := CalendarPosterBackfill{
+		BySeriesID: make(map[string]CalendarPosterMeta),
+		ByTMDBID:   make(map[string]CalendarPosterMeta),
+		ByName:     make(map[string]CalendarPosterMeta),
+	}
+	if s == nil {
+		return out
+	}
+	if s.reader == nil {
+		s.memMu.RLock()
+		for _, e := range s.memCalendar {
+			out.record(e.SeriesID, e.TMDBID, e.SeriesName, "", e.PosterPath, e.SeriesOverview)
+		}
+		s.memMu.RUnlock()
+		return out
+	}
+	if err := s.ensureSchemaIfNeeded(ctx); err != nil {
+		return out
+	}
+
+	// 1. Historical tv_calendar_cache rows across other weeks.
+	if rows, err := s.reader.QueryContext(
+		ctx,
+		`SELECT COALESCE(series_id,''), COALESCE(data_json,'')
+		 FROM tv_calendar_cache
+		 WHERE data_json LIKE '%"poster_path":"/%' OR data_json LIKE '%"poster_path":"http%'
+		 ORDER BY air_date DESC
+		 LIMIT 1000`,
+	); err == nil {
+		for rows.Next() {
+			var seriesID, raw string
+			if err := rows.Scan(&seriesID, &raw); err != nil {
+				continue
+			}
+			var e CalendarEntry
+			if json.Unmarshal([]byte(raw), &e) == nil {
+				sid := firstNonEmptyCalendar(e.SeriesID, seriesID)
+				out.record(sid, e.TMDBID, e.SeriesName, "", e.PosterPath, e.SeriesOverview)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	// 2. Active/historical TV subscriptions (table may not exist in lightweight unit tests).
+	if rows, err := s.reader.QueryContext(
+		ctx,
+		`SELECT COALESCE(CAST(tmdb_id AS TEXT), ''), COALESCE(title, ''), COALESCE(original_title, ''),
+		        COALESCE(poster_path, ''), COALESCE(overview, '')
+		 FROM content_subscriptions
+		 WHERE media_type = 'tv' AND poster_path <> ''
+		 ORDER BY updated_at DESC
+		 LIMIT 1000`,
+	); err == nil {
+		for rows.Next() {
+			var tmdbID, title, origTitle, posterPath, overview string
+			if err := rows.Scan(&tmdbID, &title, &origTitle, &posterPath, &overview); err != nil {
+				continue
+			}
+			out.record("", tmdbID, title, origTitle, posterPath, overview)
+		}
+		_ = rows.Close()
+	}
+
+	// 3. TV media requests (table may not exist in lightweight unit tests).
+	if rows, err := s.reader.QueryContext(
+		ctx,
+		`SELECT COALESCE(CAST(tmdb_id AS TEXT), ''), COALESCE(series_id, ''), COALESCE(title, ''), COALESCE(poster_path, '')
+		 FROM media_requests
+		 WHERE media_type = 'tv' AND poster_path <> ''
+		 ORDER BY updated_at DESC
+		 LIMIT 1000`,
+	); err == nil {
+		for rows.Next() {
+			var tmdbID, seriesID, title, posterPath string
+			if err := rows.Scan(&tmdbID, &seriesID, &title, &posterPath); err != nil {
+				continue
+			}
+			out.record(seriesID, tmdbID, title, "", posterPath, "")
+		}
+		_ = rows.Close()
+	}
+
+	return out
+}
+
 // LoadTaskStates returns all persisted task state records keyed by task_id.
 func (s *Store) LoadTaskStates(ctx context.Context) (map[string]taskStateRecord, error) {
 	if s.reader == nil {

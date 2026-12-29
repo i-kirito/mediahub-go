@@ -275,4 +275,200 @@ func TestWeeklyCalendarMergesLegacyCacheWithFBZLiveBySeriesName(t *testing.T) {
 	if brandNew.Status != "ready" || brandNew.SeriesID != fbzUUID2 || brandNew.PosterPath != "" {
 		t.Fatalf("unexpected brand new FBZ entry: %+v", brandNew)
 	}
+	if brandNew.PosterURL != "/api/proxy/image/"+fbzUUID2+"/primary" {
+		t.Fatalf("expected brandNew.PosterURL to point at FBZ proxy image, got %q", brandNew.PosterURL)
+	}
+}
+
+func TestWeeklyCalendarPosterURLAndBackfill(t *testing.T) {
+	mgr := openTestDB(t)
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	// Create content_subscriptions & media_requests tables to verify batched local backfill (zero N+1).
+	if _, err := mgr.MediaHub.Writer.ExecContext(t.Context(), `
+		CREATE TABLE IF NOT EXISTS content_subscriptions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			title TEXT NOT NULL,
+			original_title TEXT NOT NULL DEFAULT '',
+			media_type TEXT NOT NULL DEFAULT 'tv',
+			tmdb_id INTEGER NOT NULL DEFAULT 0,
+			poster_path TEXT NOT NULL DEFAULT '',
+			overview TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE IF NOT EXISTS media_requests (
+			tmdb_id INTEGER,
+			media_type TEXT,
+			title TEXT,
+			poster_path TEXT,
+			series_id TEXT DEFAULT '',
+			updated_at TEXT DEFAULT ''
+		);
+	`); err != nil {
+		t.Fatalf("create backfill tables: %v", err)
+	}
+
+	fbzUUIDA := "11111111-2222-3333-4444-555555555551"
+	embyIDB := "42001"
+	cal := &fakeCalendarProvider{
+		entries: []CalendarEntry{
+			// In-library FBZ UUID show with empty poster_path; subscription has TMDB poster_path.
+			{
+				ID:         "ep-synth-a",
+				SeriesID:   fbzUUIDA,
+				SeriesName: "Synthetic Show A",
+				Season:     1,
+				Episode:    3,
+				AirDate:    "2026-12-16",
+				Status:     "in_library",
+				InLibrary:  true,
+			},
+			// In-library Emby numeric ID show; historical cache (prior week) has TMDB poster_path.
+			{
+				ID:         "ep-synth-b",
+				SeriesID:   embyIDB,
+				SeriesName: "Synthetic Show B",
+				Season:     2,
+				Episode:    4,
+				AirDate:    "2026-12-17",
+				Status:     "in_library",
+				InLibrary:  true,
+			},
+		},
+	}
+
+	svc := NewService(
+		WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer),
+		WithClock(func() time.Time { return now }),
+		WithCalendarProvider(cal),
+	)
+	if err := svc.EnsureSchema(t.Context()); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+
+	// Seed backfill sources & current-week non-in-library entries.
+	if _, err := mgr.MediaHub.Writer.ExecContext(t.Context(),
+		`INSERT INTO content_subscriptions (title, original_title, media_type, tmdb_id, poster_path, overview, updated_at)
+		 VALUES (?, ?, 'tv', 90001, '/synthPosterA1.jpg', 'Synthetic A overview', '2026-12-16T00:00:00Z')`,
+		"Synthetic Show A", "Synthetic A Orig",
+	); err != nil {
+		t.Fatalf("seed subscription: %v", err)
+	}
+
+	// Prior-week tv_calendar_cache row (outside 2026-12-14..2026-12-20) for Synthetic Show B.
+	if _, err := mgr.MediaHub.Writer.ExecContext(t.Context(),
+		`INSERT INTO tv_calendar_cache (id, series_id, season, episode, air_date, status, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		"emby_b_prev", embyIDB, 2, 3, "2026-12-09", "ready",
+		`{"series_name":"Synthetic Show B","series_id":"42001","tmdb_id":"90002","season":2,"episode":3,"air_date":"2026-12-09","status":"ready","poster_path":"/synthPosterB2.jpg","series_overview":"Synthetic B overview"}`,
+	); err != nil {
+		t.Fatalf("seed prior-week cache: %v", err)
+	}
+
+	// Current-week un-ingested shows: TMDB, Bangumi HTTP, Douban HTTPS, and already-proxied FBZ path.
+	seedRows := []struct {
+		id, sid, airDate, status, data string
+		ep                             int
+	}{
+		{
+			id: "tmdb_missing_1", sid: "", airDate: "2026-12-15", status: "missing", ep: 1,
+			data: `{"series_name":"Synthetic Show C","tmdb_id":"90003","season":1,"episode":1,"air_date":"2026-12-15","status":"missing","poster_path":"/synthPosterC3.jpg"}`,
+		},
+		{
+			id: "bgm_upcoming_1", sid: "", airDate: "2026-12-18", status: "upcoming", ep: 2,
+			data: `{"series_name":"Synthetic Show D","tmdb_id":"90004","season":1,"episode":2,"air_date":"2026-12-18","status":"upcoming","poster_path":"http://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg"}`,
+		},
+		{
+			id: "douban_upcoming_1", sid: "", airDate: "2026-12-18", status: "upcoming", ep: 3,
+			data: `{"series_name":"Synthetic Show E","tmdb_id":"90005","season":1,"episode":3,"air_date":"2026-12-18","status":"upcoming","poster_path":"https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2912345678.jpg"}`,
+		},
+		{
+			id: "proxy_pass_1", sid: "", airDate: "2026-12-19", status: "upcoming", ep: 1,
+			data: `{"series_name":"Synthetic Show F","tmdb_id":"90006","season":1,"episode":1,"air_date":"2026-12-19","status":"upcoming","poster_path":"/api/proxy/image/fbz-item-9/primary"}`,
+		},
+	}
+	for _, row := range seedRows {
+		if _, err := mgr.MediaHub.Writer.ExecContext(t.Context(),
+			`INSERT INTO tv_calendar_cache (id, series_id, season, episode, air_date, status, data_json) VALUES (?, ?, 1, ?, ?, ?, ?)`,
+			row.id, row.sid, row.ep, row.airDate, row.status, row.data,
+		); err != nil {
+			t.Fatalf("seed row %s: %v", row.id, err)
+		}
+	}
+
+	r := chi.NewRouter()
+	svc.MountUserRoutes(r)
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/calendar/weekly", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/calendar/weekly = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp WeeklyCalendarResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode weekly response: %v", err)
+	}
+	byName := make(map[string]CalendarEntry, len(resp.Items))
+	for _, it := range resp.Items {
+		byName[it.SeriesName] = it
+	}
+
+	// 1. In-library FBZ UUID show: primary PosterURL uses FBZ image proxy, TMDB poster_path backfilled from content_subscriptions.
+	showA := byName["Synthetic Show A"]
+	if showA.PosterURL != "/api/proxy/image/"+fbzUUIDA+"/primary" {
+		t.Fatalf("Synthetic Show A PosterURL = %q, want FBZ proxy", showA.PosterURL)
+	}
+	if showA.PosterPath != "/synthPosterA1.jpg" || showA.TMDBID != "90001" {
+		t.Fatalf("Synthetic Show A backfill failed: poster_path=%q tmdb_id=%q", showA.PosterPath, showA.TMDBID)
+	}
+
+	// 2. In-library Emby numeric ID show: primary PosterURL uses Emby image proxy, TMDB poster_path backfilled from prior-week cache.
+	showB := byName["Synthetic Show B"]
+	if showB.PosterURL != "/api/proxy/image/42001/primary" || showB.PosterPath != "/synthPosterB2.jpg" {
+		t.Fatalf("Synthetic Show B mismatch: poster_url=%q poster_path=%q", showB.PosterURL, showB.PosterPath)
+	}
+
+	// 3. Un-ingested missing TMDB show: PosterURL routes through /api/proxy/tmdb_poster.
+	showC := byName["Synthetic Show C"]
+	if showC.PosterURL != "/api/proxy/tmdb_poster?path=%2FsynthPosterC3.jpg&size=w185" {
+		t.Fatalf("Synthetic Show C PosterURL = %q, want tmdb_poster proxy", showC.PosterURL)
+	}
+
+	// 4. Bangumi http:// upgraded to https:// and routed through /api/proxy/external_poster.
+	showD := byName["Synthetic Show D"]
+	if showD.PosterPath != "https://lain.bgm.tv/pic/cover/l/8f/2a/123456_AbCdE.jpg" {
+		t.Fatalf("Synthetic Show D PosterPath not upgraded to https: %q", showD.PosterPath)
+	}
+	if !strings.HasPrefix(showD.PosterURL, "/api/proxy/external_poster?url=https%3A%2F%2Flain.bgm.tv%2F") {
+		t.Fatalf("Synthetic Show D PosterURL = %q, want external_poster proxy", showD.PosterURL)
+	}
+
+	// 5. Douban https:// routed through /api/proxy/external_poster.
+	showE := byName["Synthetic Show E"]
+	if !strings.HasPrefix(showE.PosterURL, "/api/proxy/external_poster?url=https%3A%2F%2Fimg3.doubanio.com%2F") {
+		t.Fatalf("Synthetic Show E PosterURL = %q, want external_poster proxy", showE.PosterURL)
+	}
+
+	// 6. Existing /api/proxy/image/... path passes through untouched and is never wrapped in tmdb_poster.
+	showF := byName["Synthetic Show F"]
+	if showF.PosterURL != "/api/proxy/image/fbz-item-9/primary" {
+		t.Fatalf("Synthetic Show F PosterURL = %q, want passthrough proxy path", showF.PosterURL)
+	}
+
+	// 7. Compact today response includes PosterURL & InLibrary for Synthetic Show A.
+	compactRec := httptest.NewRecorder()
+	r.ServeHTTP(compactRec, httptest.NewRequest(http.MethodGet, "/api/calendar/weekly?compact=1", nil))
+	if compactRec.Code != http.StatusOK {
+		t.Fatalf("GET compact = %d: %s", compactRec.Code, compactRec.Body.String())
+	}
+	var compact WeeklyCalendarCompactResponse
+	if err := json.Unmarshal(compactRec.Body.Bytes(), &compact); err != nil {
+		t.Fatalf("decode compact: %v", err)
+	}
+	if len(compact.Days) != 1 || len(compact.Days[0].Items) != 1 {
+		t.Fatalf("expected 1 today compact item, got %+v", compact.Days)
+	}
+	gotToday := compact.Days[0].Items[0]
+	if !gotToday.InLibrary || gotToday.PosterURL != "/api/proxy/image/"+fbzUUIDA+"/primary" || gotToday.PosterPath != "/synthPosterA1.jpg" {
+		t.Fatalf("unexpected compact today poster fields: %+v", gotToday)
+	}
 }

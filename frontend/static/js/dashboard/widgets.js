@@ -309,15 +309,21 @@ async function fetchSubscriptionsOverview() {
                 if (yearNum > 0) metaParts.push(String(yearNum));
                 if (totalEps > 0) metaParts.push(`${dlEps}/${totalEps}`);
 
-                const posterPath = typeof item.poster_path === 'string' ? item.poster_path.trim() : '';
+                const rawPoster = (typeof item.poster_url === 'string' && item.poster_url.trim())
+                    ? item.poster_url.trim()
+                    : (typeof item.poster_path === 'string' ? item.poster_path.trim() : '');
                 let posterSrc = '';
-                if (posterPath.startsWith('/')) {
-                    posterSrc = `/api/proxy/tmdb_poster?path=${encodeURIComponent(posterPath)}&size=w185`;
-                } else if (posterPath.startsWith('https://')) {
-                    posterSrc = `/api/proxy/external_poster?url=${encodeURIComponent(posterPath)}`;
+                if (typeof window.resolveDashboardPosterUrl === 'function') {
+                    posterSrc = window.resolveDashboardPosterUrl(rawPoster, 'w185');
+                } else if (rawPoster.startsWith('/api/proxy/') || rawPoster.startsWith('/static/')) {
+                    posterSrc = rawPoster;
+                } else if (/^\/[A-Za-z0-9_-]{4,80}\.(?:jpg|jpeg|png|webp)$/i.test(rawPoster)) {
+                    posterSrc = `/api/proxy/tmdb_poster?path=${encodeURIComponent(rawPoster)}&size=w185`;
+                } else if (rawPoster.startsWith('https://')) {
+                    posterSrc = `/api/proxy/external_poster?url=${encodeURIComponent(rawPoster)}`;
                 }
                 const posterImg = posterSrc
-                    ? `<img src="${escapeHtml(posterSrc)}" loading="lazy" decoding="async" alt="" onerror="this.remove()">`
+                    ? `<img src="${escapeHtml(posterSrc)}" loading="lazy" decoding="async" alt="" onerror="this.onerror=null;this.remove()">`
                     : '';
                 const titleText = item.title || '未命名订阅';
 
@@ -784,19 +790,19 @@ function buildLatestHtml(data) {
             const seasonLabel = item.SeasonIndex != null ? `S${String(item.SeasonIndex).padStart(2,'0')}` : '';
             // 多集入库:显示 +N 徽章,标题显示完整集数范围
             if (epCount > 1 && epMin != null && epMax != null) {
-                badge = `<span class="absolute top-1.5 right-1.5 bg-brand-500/90 backdrop-blur-sm text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md shadow-sm z-10 pointer-events-none">+${epCount}</span>`;
+                badge = `<span class="absolute top-1.5 right-1.5 bg-brand-500/95 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md shadow-sm z-10 pointer-events-none">+${epCount}</span>`;
                 titleSuffix = `<span class="text-[10px] text-gray-400 dark:text-gray-500 ml-1 font-mono">${seasonLabel}E${String(epMin).padStart(2,'0')}-E${String(epMax).padStart(2,'0')}</span>`;
             } else if (epMin != null) {
                 // 单集或连续集
                 if (epMin === epMax || epCount === 1) {
-                    badge = `<span class="absolute top-1.5 right-1.5 bg-black/60 backdrop-blur-sm text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md shadow-sm z-10 pointer-events-none">${seasonLabel}E${String(epMin).padStart(2,'0')}</span>`;
+                    badge = `<span class="absolute top-1.5 right-1.5 bg-black/75 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md shadow-sm z-10 pointer-events-none">${seasonLabel}E${String(epMin).padStart(2,'0')}</span>`;
                 } else if (epMax != null) {
-                    badge = `<span class="absolute top-1.5 right-1.5 bg-black/60 backdrop-blur-sm text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md shadow-sm z-10 pointer-events-none">${seasonLabel}E${String(epMin).padStart(2,'0')}-${String(epMax).padStart(2,'0')}</span>`;
+                    badge = `<span class="absolute top-1.5 right-1.5 bg-black/75 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md shadow-sm z-10 pointer-events-none">${seasonLabel}E${String(epMin).padStart(2,'0')}-${String(epMax).padStart(2,'0')}</span>`;
                     titleSuffix = `<span class="text-[10px] text-gray-400 dark:text-gray-500 ml-1 font-mono">${seasonLabel}E${String(epMin).padStart(2,'0')}-E${String(epMax).padStart(2,'0')}</span>`;
                 }
             } else if (item.SeasonIndex != null) {
                 // 只有季信息
-                badge = `<span class="absolute top-1.5 right-1.5 bg-black/60 backdrop-blur-sm text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md shadow-sm z-10 pointer-events-none">S${String(item.SeasonIndex).padStart(2,'0')}</span>`;
+                badge = `<span class="absolute top-1.5 right-1.5 bg-black/75 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md shadow-sm z-10 pointer-events-none">S${String(item.SeasonIndex).padStart(2,'0')}</span>`;
             }
             if (item.SeriesName) {
                 title = item.SeriesName;
@@ -1350,7 +1356,7 @@ function retryCalendarPoster(image) {
         image.onerror = null;
         image.onload = null;
         image.dataset.calendarState = 'fallback';
-        image.src = '/static/img/logo-app-320.png';
+        image.src = '/static/img/logo-app-2.png';
         releaseCalendarPoster(image);
         return;
     }
@@ -1457,12 +1463,21 @@ async function fetchTodayCalendar(poll = false) {
             const stMap = { ready: { cls: 'bg-emerald-500', label: '已入库' }, missing: { cls: 'bg-red-500', label: '缺失' }, today: { cls: 'bg-amber-500', label: '今日' }, upcoming: { cls: 'bg-gray-400', label: '待播' } };
             const s = stMap[ep.status] || stMap.upcoming;
             const epNum = typeof ep.episode === 'string' ? `E${ep.episode}` : `E${String(ep.episode).padStart(2,'0')}`;
-            const seriesId = String(ep.series_id || '').trim();
-            const poster = seriesId ? withHomeThumb(`/api/proxy/smart_image?item_id=${encodeURIComponent(seriesId)}&name=${encodeURIComponent(ep.series_name || '')}&type=Primary&v=${encodeURIComponent('calendar:' + (ep.poster_path || ''))}`) : '';
+            const resolved = typeof window.resolveCalendarPosterSources === 'function'
+                ? window.resolveCalendarPosterSources(ep, { size: 'w185', fallbackImg: '/static/img/logo-app-2.png' })
+                : (() => {
+                    const sid = String(ep.emby_series_id || ep.series_id || ep.emby_id || '').trim();
+                    const p = sid ? `/api/proxy/image/${encodeURIComponent(sid)}/primary` : '';
+                    return p ? { primary: p, fallback: '', hasPoster: true } : { primary: '/static/img/logo-app-2.png', fallback: '', hasPoster: false };
+                })();
+            const maybeThumb = url => (url && (url.startsWith('/api/proxy/image/') || url.startsWith('/api/proxy/smart_image')))
+                ? withHomeThumb(url)
+                : url;
+            const primaryPoster = resolved.hasPoster ? maybeThumb(resolved.primary) : '';
+            const fallbackPoster = resolved.fallback ? maybeThumb(resolved.fallback) : '';
             const posterPlaceholder = 'data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%271%27 height=%271%27%3E%3Crect width=%271%27 height=%271%27 fill=%27%23e5e7eb%27/%3E%3C/svg%3E';
-            const tmdbPoster = /^\/[A-Za-z0-9._~!$&'()*+,;=:@%\/-]+$/.test(ep.poster_path || '') ? 'https://image.tmdb.org/t/p/w185' + ep.poster_path : '';
             html += `<div class="flex items-center gap-3 p-2 rounded-xl hover:bg-gray-50 dark:hover:bg-white/5 transition-colors">
-                <div class="cal-poster rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-800 shrink-0 shadow-sm"><img src="${poster ? posterPlaceholder : '/static/img/logo-app-320.png'}" data-calendar-src="${poster}" data-calendar-state="${poster ? 'pending' : 'fallback'}" data-calendar-tmdb="${tmdbPoster}" alt="${escapeHtml(ep.series_name)}" class="w-full h-full object-cover" decoding="async"></div>
+                <div class="cal-poster rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-800 shrink-0 shadow-sm"><img src="${primaryPoster ? posterPlaceholder : '/static/img/logo-app-2.png'}" data-calendar-src="${escapeHtml(primaryPoster)}" data-calendar-state="${primaryPoster ? 'pending' : 'fallback'}" data-calendar-tmdb="${escapeHtml(fallbackPoster)}" alt="${escapeHtml(ep.series_name)}" class="w-full h-full object-cover" decoding="async"></div>
                 <div class="flex-1 min-w-0">
                     <p class="cal-series-name font-semibold text-gray-800 dark:text-gray-200 truncate">${escapeHtml(ep.series_name)}</p>
                     <p class="cal-ep-num text-gray-500 mt-0.5">S${String(ep.season).padStart(2,'0')}${epNum}</p>
