@@ -1068,6 +1068,7 @@ func run() error {
 	communitySvc.StartAutoDispatcher(ctx)
 	defer communitySvc.StopAutoDispatcher()
 	subscriptionSvc.StartContentAutoScheduler(ctx, subscription.AutoRunnerHandlers{
+		MovieInLibrary:  web.NewSubscriptionLibraryAdapter(embyCommunityChecker).MovieInLibrary,
 		SeasonInventory: web.NewSubscriptionSeasonInventory(web.NewTMDBSeasonCounterAdapter(tmdbClient), embyClient),
 		SyncRequests:    communitySvc.BridgeExistingSubscriptionRequests,
 		RequestComplete: communitySvc.FulfillSubscriptionRequest,

@@ -397,6 +397,9 @@ func (s *Service) enqueueAutoDispatchRequest(ctx context.Context, req MediaReque
 	if req.Status == RequestStatusCompleted || req.Status == RequestStatusRejected || req.Status == 7 {
 		return nil, false, nil
 	}
+	if s.subscriptionRequests != nil && req.Status == 4 {
+		return nil, false, nil
+	}
 	if s.subscriptionOwnsRequest(ctx, req.TMDBID, req.MediaType, req.Season) {
 		s.subscriptionRequests.WakeRequestSubscriptions()
 		return nil, false, nil
@@ -576,6 +579,12 @@ func (s *Service) processAutoDispatchJob(ctx context.Context, job *AutoRequestJo
 	if req.Status == RequestStatusRejected {
 		job.Status = "cancelled"
 		job.Details["current_stage"] = "工单已拒绝，取消自动接单"
+		s.updateAutoJobFull(ctx, job)
+		return
+	}
+	if s.subscriptionRequests != nil && req.Status == 4 {
+		job.Status = "manual_required"
+		job.Details["current_stage"] = "工单已转人工，停止自动接单"
 		s.updateAutoJobFull(ctx, job)
 		return
 	}
@@ -1051,7 +1060,11 @@ func (s *Service) mirrorFBZAutoDispatch(ctx context.Context, tmdbID int64, seaso
 	}
 	defer end()
 
-	states, err := s.readFBZRequests(opCtx, "WHERE tmdb_id=? AND ticket_season=? AND "+fbzOwnedTicket, tmdbID, season)
+	ticketFilter := fbzOwnedTicket
+	if s.subscriptionRequests != nil {
+		ticketFilter = fbzAutomaticTicket + " AND local_status != 'manual_required'"
+	}
+	states, err := s.readFBZRequests(opCtx, "WHERE tmdb_id=? AND ticket_season=? AND "+ticketFilter, tmdbID, season)
 	if err != nil || len(states) == 0 {
 		return
 	}

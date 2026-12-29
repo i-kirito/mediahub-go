@@ -27,6 +27,7 @@ type SeasonInventory struct {
 }
 
 type AutoRunnerHandlers struct {
+	MovieInLibrary  func(context.Context, int64) (bool, error)
 	SeasonInventory func(context.Context, int64, int) (SeasonInventory, error)
 	SyncRequests    func(context.Context) error
 	RequestComplete func(context.Context, string) error
@@ -82,17 +83,9 @@ func (s *Service) StartContentAutoScheduler(ctx context.Context, handlers AutoRu
 					continue
 				}
 				last = s.nowFn()
-				if s.autoHandlers.SyncRequests != nil {
-					if err := s.autoHandlers.SyncRequests(ctx); err != nil && s.logger != nil {
-						s.logger.Warn("求片订阅同步失败", "error", err)
-					}
-				}
-				s.reconcileOnWake(ctx)
-				if cfg.Enabled {
-					s.runOnWake(ctx, false)
-				}
+				s.runScheduledContentCheck(ctx, cfg)
 			case <-s.libraryWake:
-				s.reconcileOnWake(ctx)
+				s.reconcileOnWake(ctx, false)
 			case <-s.requestWake:
 				s.runOnWake(ctx, true)
 			case <-s.autoManualWake:
@@ -124,8 +117,18 @@ func (s *Service) WakeRequestSubscriptions() {
 	}
 }
 
-func (s *Service) reconcileOnWake(ctx context.Context) {
-	if err := s.ReconcileSubscriptionsWithLibrary(ctx); err != nil && ctx.Err() == nil && s.logger != nil {
+func (s *Service) runScheduledContentCheck(ctx context.Context, cfg AutoRunnerConfig) {
+	if s.autoHandlers.SyncRequests != nil {
+		if err := s.autoHandlers.SyncRequests(ctx); err != nil && s.logger != nil {
+			s.logger.Warn("求片订阅同步失败", "error", err)
+		}
+	}
+	s.reconcileOnWake(ctx, !cfg.Enabled)
+	s.runOnWake(ctx, !cfg.Enabled)
+}
+
+func (s *Service) reconcileOnWake(ctx context.Context, requestsOnly bool) {
+	if err := s.reconcileSubscriptionsWithLibrary(ctx, requestsOnly); err != nil && ctx.Err() == nil && s.logger != nil {
 		s.logger.Warn("订阅入库核销失败", "error", err)
 	}
 }
@@ -170,14 +173,14 @@ func (s *Service) activeContentIDs(ctx context.Context, due, requestsOnly bool, 
 func (s *Service) inspectSubscription(ctx context.Context, sub ContentSubscription) (libraryInspection, error) {
 	var result libraryInspection
 	if sub.TMDBID <= 0 {
-		return result, nil
+		return result, errors.New("缺少 TMDB ID，无法核对媒体库")
 	}
 	if sub.MediaType == "movie" {
-		if s.libraryChecker == nil {
+		if s.autoHandlers.MovieInLibrary == nil {
 			return result, fmt.Errorf("未配置 FBZ/Emby 媒体库")
 		}
 		var err error
-		result.complete, _, err = s.libraryChecker.IsInLibrary(ctx, sub.MediaType, sub.TMDBID, 0)
+		result.complete, err = s.autoHandlers.MovieInLibrary(ctx, sub.TMDBID)
 		return result, err
 	}
 	if s.autoHandlers.SeasonInventory == nil || sub.Season <= 0 {
@@ -249,9 +252,13 @@ func (s *Service) completeSubscription(ctx context.Context, id int64) error {
 // ReconcileSubscriptionsWithLibrary updates actual inventory and completes
 // series only when their requested endpoints are present.
 func (s *Service) ReconcileSubscriptionsWithLibrary(ctx context.Context) error {
+	return s.reconcileSubscriptionsWithLibrary(ctx, false)
+}
+
+func (s *Service) reconcileSubscriptionsWithLibrary(ctx context.Context, requestsOnly bool) error {
 	s.reconcileMu.Lock()
 	defer s.reconcileMu.Unlock()
-	ids, err := s.activeContentIDs(ctx, false, false, 0)
+	ids, err := s.activeContentIDs(ctx, false, requestsOnly, 0)
 	if err != nil {
 		return err
 	}
@@ -328,7 +335,7 @@ func (s *Service) runContentOnce(ctx context.Context, id int64, cfg AutoRunnerCo
 	matched := false
 	switch {
 	case err != nil:
-		detail = "入库核对失败，等待下轮巡检"
+		detail = "入库核对失败：" + err.Error()
 	case sub.MediaType == "tv" && len(inv.missing) == 0:
 		detail = "暂无已开播的缺失集数"
 	default:
@@ -499,14 +506,25 @@ func (s *Service) BridgeRequestSubscriptions(ctx context.Context, entries []Requ
 
 func (s *Service) OwnsRequest(ctx context.Context, tmdbID int64, mediaType string, season int) (bool, error) {
 	var owned bool
-	if mediaType == "tv" {
-		season = max(1, season)
-	}
+	mediaType, season = NormalizeRequestMediaType(mediaType, season)
 	err := s.store.reader.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM content_subscriptions c
 		JOIN subscription_request_links l ON l.subscription_id = c.id
 		WHERE c.tmdb_id = ? AND c.media_type = ? AND c.season = ? AND c.source_tag = 'request')`,
 		tmdbID, mediaType, season).Scan(&owned)
 	return owned, err
+}
+
+// NormalizeRequestMediaType maps hall request types and seasons to a subscription identity.
+func NormalizeRequestMediaType(mediaType string, season int) (string, int) {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "tv", "series", "show", "episode":
+		return "tv", max(1, season)
+	case "":
+		if season > 0 {
+			return "tv", season
+		}
+	}
+	return "movie", 0
 }
 
 func (s *Service) CancelRequestSubscription(ctx context.Context, ref string) error {
@@ -522,6 +540,12 @@ func (s *Service) CancelRequestSubscription(ctx context.Context, ref string) err
 		s.store.nowText(), ref, ref); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE content_subscriptions SET external_ref = COALESCE((
+		SELECT MIN(external_ref) FROM subscription_request_links WHERE subscription_id = content_subscriptions.id AND external_ref != ?
+	), '') WHERE external_ref = ? AND id IN (SELECT subscription_id FROM subscription_request_links WHERE external_ref = ?)`,
+		ref, ref, ref); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM subscription_request_links WHERE external_ref = ?", ref); err != nil {
 		return err
 	}
@@ -529,14 +553,10 @@ func (s *Service) CancelRequestSubscription(ctx context.Context, ref string) err
 }
 
 func (s *Service) bridgeRequestSubscription(ctx context.Context, tx *sql.Tx, entry RequestSubscription) (bool, error) {
-	if entry.ExternalRef == "" || entry.TMDBID < 1 || entry.Title == "" || entry.MediaType != "movie" && entry.MediaType != "tv" {
+	if entry.ExternalRef == "" || entry.TMDBID < 1 || entry.Title == "" {
 		return false, ErrInvalidArgument
 	}
-	if entry.MediaType == "tv" {
-		entry.Season = max(1, entry.Season)
-	} else {
-		entry.Season = 0
-	}
+	entry.MediaType, entry.Season = NormalizeRequestMediaType(entry.MediaType, entry.Season)
 	now := s.store.nowText()
 	next := ""
 	if entry.Waiting {
@@ -548,7 +568,7 @@ func (s *Service) bridgeRequestSubscription(ctx context.Context, tx *sql.Tx, ent
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'request', ?, ?, (SELECT id FROM subscription_rule_templates WHERE is_default = 1
 			AND media_type IN (?, 'all') ORDER BY (media_type = ?) DESC, id LIMIT 1), ?, ?, ?)
 		ON CONFLICT(media_type, tmdb_id, season) WHERE tmdb_id > 0 DO UPDATE SET
-			source_tag = 'request', external_ref = CASE WHEN external_ref = '' THEN excluded.external_ref ELSE external_ref END,
+			source_tag = 'request',
 			requester_name = CASE WHEN requester_name = '' THEN excluded.requester_name ELSE requester_name END
 		RETURNING id`, entry.Title, entry.OriginalTitle, entry.PosterPath, entry.Overview, entry.MediaType, entry.TMDBID, entry.Season, entry.Year,
 		entry.ExternalRef, entry.RequesterName, entry.MediaType, entry.MediaType, next, now, now).Scan(&id)
@@ -566,7 +586,8 @@ func (s *Service) bridgeRequestSubscription(ctx context.Context, tx *sql.Tx, ent
 	if err != nil || count == 0 {
 		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE content_subscriptions SET status = CASE WHEN status = 'completed' THEN 'active' ELSE status END,
-		next_check_at = ?, updated_at = ? WHERE id = ?`, next, now, id)
+	_, err = tx.ExecContext(ctx, `UPDATE content_subscriptions SET enabled = 1, status = 'active',
+		external_ref = CASE WHEN external_ref = '' THEN ? ELSE external_ref END, next_check_at = ?, updated_at = ? WHERE id = ?`,
+		entry.ExternalRef, next, now, id)
 	return err == nil, err
 }

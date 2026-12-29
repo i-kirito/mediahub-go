@@ -535,12 +535,6 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 		if err := s.saveFBZRequest(ctx, &st); err != nil {
 			return nil, err
 		}
-		if err := s.bridgeFBZApproval(ctx, st); err != nil {
-			return nil, err
-		}
-		if st.MediaHubRequestID != 0 && req.MediaType == "tv" && req.Status == "fulfilled" && !wasFulfilled {
-			s.maybeKeepTVRequestFollowing(ctx, req.TMDBID, st.ticketSeason, req.Title, "fbz_fulfilled")
-		}
 		run.Synced++
 		if st.MediaHubRequestID == 0 {
 			run.Errors++
@@ -548,7 +542,21 @@ func (s *Service) syncFBZRequests(ctx context.Context, cfg fbzSyncConfig, run *f
 				run.Manual++
 				s.notifyFBZ(ctx, cfg, run, "求片需人工处理：《"+st.Request.Title+"》 "+st.LastError)
 			}
+		}
+		if s.subscriptionRequests != nil && fbzSubscriptionIsolated(st) {
+			if err := s.subscriptionRequests.CancelRequestSubscription(ctx, "fbz:"+st.FBZRequestID); err != nil {
+				return nil, err
+			}
 			continue
+		}
+		if st.MediaHubRequestID == 0 {
+			continue
+		}
+		if err := s.bridgeFBZApproval(ctx, st); err != nil {
+			return nil, err
+		}
+		if req.MediaType == "tv" && req.Status == "fulfilled" && !wasFulfilled {
+			s.maybeKeepTVRequestFollowing(ctx, req.TMDBID, st.ticketSeason, req.Title, "fbz_fulfilled")
 		}
 		if !st.ticketManual && st.AdminIntent == "" && (st.FBZStatus == "approved" || st.FBZStatus == "processing") {
 			active = append(active, st)

@@ -32,7 +32,7 @@ func (s *Service) bridgeFBZApproval(ctx context.Context, st fbzRequestState) err
 		return nil
 	}
 	ref := "fbz:" + st.FBZRequestID
-	if st.FBZStatus == "rejected" || st.FBZStatus == "cancelled" {
+	if st.FBZStatus == "rejected" || st.FBZStatus == "cancelled" || fbzSubscriptionIsolated(st) {
 		return s.subscriptionRequests.CancelRequestSubscription(ctx, ref)
 	}
 	if st.FBZStatus != "approved" && st.FBZStatus != "processing" || st.AdminIntent == "rejected" {
@@ -58,9 +58,35 @@ func (s *Service) bridgeFBZApproval(ctx context.Context, st fbzRequestState) err
 	return s.subscriptionRequests.BridgeRequestSubscriptions(ctx, entries)
 }
 
+func fbzSubscriptionIsolated(st fbzRequestState) bool {
+	return st.MediaHubRequestID == 0 || st.ticketManual || st.LocalStatus == "manual_required"
+}
+
+func (s *Service) cancelManualSubscriptionLinks(ctx context.Context, req MediaRequest) error {
+	if s.subscriptionRequests == nil || !s.store.hasSQL() || req.ID <= 0 {
+		return nil
+	}
+	if err := s.subscriptionRequests.CancelRequestSubscription(ctx, fmt.Sprintf("portal:%d", req.ID)); err != nil {
+		return err
+	}
+	states, err := s.readFBZRequests(ctx, "WHERE mediahub_request_id=? AND "+fbzOwnedTicket, req.ID)
+	if err != nil {
+		return err
+	}
+	for _, st := range states {
+		if err := s.subscriptionRequests.CancelRequestSubscription(ctx, "fbz:"+st.FBZRequestID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) bridgePortalApproval(ctx context.Context, req MediaRequest) error {
 	if s.subscriptionRequests == nil || !s.store.hasSQL() || req.ID <= 0 {
 		return nil
+	}
+	if req.Status == 4 {
+		return s.cancelManualSubscriptionLinks(ctx, req)
 	}
 	var native bool
 	if err := s.store.reader.QueryRowContext(ctx, "SELECT COALESCE(fbz_native, 0) FROM media_requests WHERE rowid = ?", req.ID).Scan(&native); err != nil {
@@ -73,7 +99,7 @@ func (s *Service) bridgePortalApproval(ctx context.Context, req MediaRequest) er
 	if req.Status == RequestStatusRejected {
 		return s.subscriptionRequests.CancelRequestSubscription(ctx, ref)
 	}
-	if req.Status != RequestStatusApproved && req.Status != RequestStatusFollowing && req.Status != 7 && req.Status != 4 {
+	if req.Status != RequestStatusApproved && req.Status != RequestStatusFollowing && req.Status != 7 {
 		return nil
 	}
 	// Quick-import submissions carry a user-provided share and keep their existing approval flow.
@@ -90,7 +116,8 @@ func (s *Service) bridgePortalApproval(ctx context.Context, req MediaRequest) er
 		return nil
 	}
 	year, _ := strconv.Atoi(req.Year)
-	episodes := resources.ParseEpisodeCoverage(req.Episodes, max(1, req.Season)).Episodes
+	mediaType, season := subscription.NormalizeRequestMediaType(req.MediaType, req.Season)
+	episodes := resources.ParseEpisodeCoverage(req.Episodes, season).Episodes
 	if len(episodes) == 0 && req.Episodes != "" {
 		for _, field := range strings.FieldsFunc(req.Episodes, func(r rune) bool { return r == ',' || r == '，' || r == ' ' }) {
 			if number, err := strconv.Atoi(field); err == nil && number > 0 {
@@ -99,9 +126,9 @@ func (s *Service) bridgePortalApproval(ctx context.Context, req MediaRequest) er
 		}
 	}
 	return s.subscriptionRequests.BridgeRequestSubscriptions(ctx, []subscription.RequestSubscription{{
-		ExternalRef: ref, RequesterName: req.RequestedByName, Title: firstNonEmptyStr(req.Title, fmt.Sprintf("TMDB-%d", req.TMDBID)), MediaType: normalizeQuickMediaType(req.MediaType),
+		ExternalRef: ref, RequesterName: req.RequestedByName, Title: firstNonEmptyStr(req.Title, fmt.Sprintf("TMDB-%d", req.TMDBID)), MediaType: mediaType,
 		PosterPath: req.PosterPath, Overview: req.Overview,
-		TMDBID: req.TMDBID, Season: req.Season, Year: year, Episodes: episodes, Waiting: req.Status == 7 || req.Status == 4,
+		TMDBID: req.TMDBID, Season: season, Year: year, Episodes: episodes, Waiting: req.Status == 7,
 	}})
 }
 
@@ -109,7 +136,10 @@ func (s *Service) BridgeExistingSubscriptionRequests(ctx context.Context) error 
 	if s.subscriptionRequests == nil {
 		return nil
 	}
-	states, err := s.readFBZRequests(ctx, "WHERE fbz_status IN ('approved','processing')")
+	if err := s.cancelIsolatedSubscriptionLinks(ctx); err != nil {
+		return err
+	}
+	states, err := s.readFBZRequests(ctx, "WHERE fbz_status IN ('approved','processing') AND "+fbzAutomaticTicket+" AND local_status != 'manual_required'")
 	if err != nil {
 		return err
 	}
@@ -119,7 +149,7 @@ func (s *Service) BridgeExistingSubscriptionRequests(ctx context.Context) error 
 		}
 	}
 	rows, err := s.store.reader.QueryContext(ctx, `SELECT rowid, tmdb_id, season FROM media_requests
-		WHERE COALESCE(fbz_native, 0) = 0 AND tmdb_id > 0 AND status IN (1,4,7,8)`)
+		WHERE COALESCE(fbz_native, 0) = 0 AND tmdb_id > 0 AND status IN (1,7,8)`)
 	if err != nil {
 		return err
 	}
@@ -158,6 +188,36 @@ func (s *Service) BridgeExistingSubscriptionRequests(ctx context.Context) error 
 	return nil
 }
 
+// Remove links persisted before the manual-isolation rules were applied.
+func (s *Service) cancelIsolatedSubscriptionLinks(ctx context.Context) error {
+	rows, err := s.store.reader.QueryContext(ctx, `SELECT DISTINCT external_ref FROM subscription_request_links
+		WHERE external_ref IN (SELECT 'portal:' || rowid FROM media_requests WHERE status = 4)
+		   OR external_ref IN (SELECT 'fbz:' || fbz_request_id FROM fbz_request_sync_state
+			WHERE local_status = 'manual_required' OR NOT `+fbzAutomaticTicket+`) `)
+	if err != nil {
+		return err
+	}
+	var refs []string
+	for rows.Next() {
+		var ref string
+		if err := rows.Scan(&ref); err != nil {
+			rows.Close()
+			return err
+		}
+		refs = append(refs, ref)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		if err := s.subscriptionRequests.CancelRequestSubscription(ctx, ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) FulfillSubscriptionRequest(ctx context.Context, ref string) error {
 	if id, ok := strings.CutPrefix(ref, "fbz:"); ok {
 		if s.fbzSync.client == nil || s.dryRun {
@@ -168,9 +228,12 @@ func (s *Service) FulfillSubscriptionRequest(ctx context.Context, ref string) er
 			return err
 		}
 		defer end()
-		states, err := s.readFBZRequests(ctx, "WHERE fbz_request_id = ?", id)
-		if err != nil || len(states) == 0 {
-			return errors.Join(err, ErrNotFound)
+		states, err := s.readFBZRequests(ctx, "WHERE fbz_request_id = ? AND "+fbzAutomaticTicket+" AND local_status != 'manual_required'", id)
+		if err != nil {
+			return err
+		}
+		if len(states) == 0 {
+			return nil
 		}
 		st := &states[0]
 		cfg, err := s.fbzConfig(ctx)
@@ -201,7 +264,7 @@ func (s *Service) FulfillSubscriptionRequest(ctx context.Context, ref string) er
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	if err != nil || status == RequestStatusRejected {
+	if err != nil || status == RequestStatusRejected || status == 4 {
 		return err
 	}
 	if status != RequestStatusCompleted {
@@ -213,7 +276,10 @@ func (s *Service) FulfillSubscriptionRequest(ctx context.Context, ref string) er
 }
 
 func (s *Service) MarkSubscriptionRequestTransferred(ctx context.Context, sub subscription.ContentSubscription, hit subscription.TransferOutcome) error {
-	if err := s.MarkRequestWaitingLibrary(ctx, sub.TMDBID, sub.Season); err != nil {
+	if !s.subscriptionOwnsRequest(ctx, sub.TMDBID, sub.MediaType, sub.Season) {
+		return nil
+	}
+	if err := s.markRequestWaitingLibrary(ctx, sub.TMDBID, sub.Season, false); err != nil {
 		return err
 	}
 	s.mirrorFBZAutoDispatch(ctx, sub.TMDBID, sub.Season, hit.Provider, hit.TargetCID, true)

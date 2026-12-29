@@ -675,7 +675,7 @@ func (s *Service) UpdateRequestStatus(ctx context.Context, rawID string, input U
 	if err != nil {
 		return nil, err
 	}
-	if status == RequestStatusApproved || status == RequestStatusRejected {
+	if status == RequestStatusApproved || status == RequestStatusRejected || status == 4 {
 		if err := s.bridgePortalApproval(ctx, *updated); err != nil {
 			return updated, err
 		}

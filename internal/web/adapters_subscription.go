@@ -15,6 +15,7 @@ import (
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/gateway/emby"
 	"mediahub-go/internal/gateway/tmdb"
 )
 
@@ -26,6 +27,14 @@ type SubscriptionLibraryAdapter struct {
 // NewSubscriptionLibraryAdapter creates an Emby/FBZ in-library checker for Subscription Center.
 func NewSubscriptionLibraryAdapter(emby *EmbyCommunityAdapter) *SubscriptionLibraryAdapter {
 	return &SubscriptionLibraryAdapter{emby: emby}
+}
+
+func (a *SubscriptionLibraryAdapter) MovieInLibrary(ctx context.Context, tmdbID int64) (bool, error) {
+	if a == nil || a.emby == nil || a.emby.client == nil || !a.emby.client.Configured() {
+		return false, emby.ErrNotConfigured
+	}
+	exists, _, err := a.IsInLibrary(ctx, "movie", tmdbID, 0)
+	return exists, err
 }
 
 func (a *SubscriptionLibraryAdapter) IsInLibrary(ctx context.Context, mediaType string, tmdbID int64, season int) (bool, string, error) {

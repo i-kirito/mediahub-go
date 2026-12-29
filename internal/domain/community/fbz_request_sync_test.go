@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -178,6 +179,116 @@ func TestFBZApprovalBridgesOnceAndSuppressesLegacyTransfer(t *testing.T) {
 	req, err := svc.store.getRequestByTarget(ctx, 8642, 0, "")
 	if err != nil || req.Status != RequestStatusCompleted || fixture.requests[0].Status != "fulfilled" {
 		t.Fatalf("FBZ completion was not mirrored to the hall ticket: %+v, %v, %+v", req, err, fixture.requests)
+	}
+}
+
+func TestSubscriptionBridgeIsolatesManualAndConflictingRequests(t *testing.T) {
+	ctx := context.Background()
+	s, f, _ := newFBZSyncFixture(t)
+	subscriptions := subscription.NewService(subscription.WithDB(s.store.reader, s.store.writer))
+	if err := subscriptions.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.AttachSubscriptionRequests(subscriptions)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := s.store.writer.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO media_requests(tmdb_id, title, media_type, status) VALUES
+		(81, 'Source conflict', 'movie', 4), (82, 'Manual portal', 'movie', 4),
+		(84, 'Approved portal', 'movie', 1)`)
+	f.requests = []emby.FBZRequest{fbzMovie("conflict", "approved", 81), fbzMovie("approved-native", "approved", 83)}
+	runFBZFixture(t, s, false)
+	if st := fbzState(t, s, "conflict"); st.MediaHubRequestID != 0 || st.LocalStatus != "manual_required" {
+		t.Fatalf("missing persisted FBZ source conflict: %+v", st)
+	}
+	if !reflect.DeepEqual(f.calls, []string{"list"}) {
+		t.Fatalf("legacy FBZ dispatch inspected a managed or isolated request: %v", f.calls)
+	}
+	if err := s.BridgeExistingSubscriptionRequests(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, first := range []int64{81, 82} {
+		if s.subscriptionOwnsRequest(ctx, first, "movie", 0) {
+			t.Fatalf("isolated request %d was bridged", first)
+		}
+	}
+	list, err := subscriptions.ListContents(ctx, subscription.ContentFilter{SourceTag: "request"})
+	if err != nil || list.Total != 2 {
+		t.Fatalf("invalid startup cards: %+v, %v", list, err)
+	}
+	for _, item := range list.Items {
+		id := fmt.Sprintf("%d:0", item.TMDBID)
+		if _, err := s.adminUpdateRequestStatus(ctx, id, UpdateRequestStatusInput{Status: 4}); err != nil {
+			t.Fatal(err)
+		}
+		if s.subscriptionOwnsRequest(ctx, item.TMDBID, "movie", 0) {
+			t.Fatalf("manual action retained ownership for %s", id)
+		}
+		if err := s.MarkSubscriptionRequestTransferred(ctx, item, subscription.TransferOutcome{Provider: "sidhub"}); err != nil {
+			t.Fatal(err)
+		}
+		req, err := s.store.getRequestByTarget(ctx, item.TMDBID, 0, "")
+		if err != nil || req.Status != 4 {
+			t.Fatalf("late transfer changed manual status: %+v, %v", req, err)
+		}
+		if _, queued, err := s.enqueueAutoDispatchRequest(ctx, *req, "fixture", "", false); err != nil || queued {
+			t.Fatalf("manual request was enqueued: %v, %v", queued, err)
+		}
+	}
+	// Emulate a stale link written by the previous version before startup.
+	if err := subscriptions.BridgeRequestSubscriptions(ctx, []subscription.RequestSubscription{
+		{ExternalRef: "fbz:conflict", Title: "Conflict", MediaType: "movie", TMDBID: 81},
+		{ExternalRef: "fbz:approved-native", Title: "Manual native", MediaType: "movie", TMDBID: 83},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BridgeExistingSubscriptionRequests(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runFBZFixture(t, s, false)
+	for id := int64(81); id <= 84; id++ {
+		if s.subscriptionOwnsRequest(ctx, id, "movie", 0) {
+			t.Fatalf("isolated request %d retained or recovered a link", id)
+		}
+	}
+}
+
+func TestPortalRequestBridgeNormalizesMediaIdentity(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := newFBZSyncFixture(t)
+	subscriptions := subscription.NewService(subscription.WithDB(s.store.reader, s.store.writer))
+	if err := subscriptions.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.AttachSubscriptionRequests(subscriptions)
+	for i, tc := range []struct {
+		raw    string
+		season int
+		want   string
+	}{
+		{"TV", 1, "tv"}, {"Movie", 0, "movie"}, {"series", 1, "tv"},
+		{"", 0, "movie"}, {"", 1, "tv"}, {" show ", 0, "tv"}, {"Episode", 1, "tv"},
+	} {
+		id := int64(850 + i)
+		if _, err := s.store.writer.ExecContext(ctx, "INSERT INTO media_requests(tmdb_id, title, media_type, season) VALUES (?, 'Fixture', ?, ?)", id, tc.raw, tc.season); err != nil {
+			t.Fatal(err)
+		}
+		key := fmt.Sprintf("%d:%d", id, tc.season)
+		if _, err := s.UpdateRequestStatus(ctx, key, UpdateRequestStatusInput{Status: RequestStatusApproved}); err != nil {
+			t.Fatal(err)
+		}
+		if !s.subscriptionOwnsRequest(ctx, id, tc.raw, tc.season) || !s.subscriptionOwnsRequest(ctx, id, tc.want, tc.season) {
+			t.Fatalf("raw or canonical identity lost ownership for %q season %d", tc.raw, tc.season)
+		}
+		if _, err := s.UpdateRequestStatus(ctx, key, UpdateRequestStatusInput{Status: RequestStatusRejected}); err != nil {
+			t.Fatal(err)
+		}
+		if s.subscriptionOwnsRequest(ctx, id, tc.raw, tc.season) || s.subscriptionOwnsRequest(ctx, id, tc.want, tc.season) {
+			t.Fatalf("cancelled identity retained ownership for %q season %d", tc.raw, tc.season)
+		}
 	}
 }
 

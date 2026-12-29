@@ -13,13 +13,14 @@ import (
 	"sync"
 	"time"
 
-	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/library"
 	"mediahub-go/internal/domain/plugins"
 	"mediahub-go/internal/domain/resourcehub"
 	"mediahub-go/internal/domain/resources"
 	"mediahub-go/internal/domain/subscription"
 	"mediahub-go/internal/gateway/cloud115"
+	"mediahub-go/internal/gateway/emby"
+	"mediahub-go/internal/gateway/tmdb"
 )
 
 func NewUnifiedResourcePipeline(router *resources.MultiSourceRouter, hub *resourcehub.Service, pluginsSvc *plugins.Service, librarySvc *library.Service, db *sql.DB) subscription.UnifiedResourcePipeline {
@@ -418,22 +419,29 @@ func (p unifiedSubscriptionAdapter) send(ctx context.Context, req subscription.T
 	return nil, resources.ErrTransferNotStarted
 }
 
-func NewSubscriptionSeasonInventory(tv community.OngoingTVProvider, embyClient community.OngoingEpisodeResolutionProvider) func(context.Context, int64, int) (subscription.SeasonInventory, error) {
+func NewSubscriptionSeasonInventory(tv *TMDBSeasonCounterAdapter, embyClient *emby.HTTPClient) func(context.Context, int64, int) (subscription.SeasonInventory, error) {
 	return func(ctx context.Context, tmdbID int64, season int) (subscription.SeasonInventory, error) {
+		if embyClient == nil || !embyClient.Configured() {
+			return subscription.SeasonInventory{}, emby.ErrNotConfigured
+		}
+		if tv == nil || tv.client == nil || !tv.client.Configured() {
+			return subscription.SeasonInventory{}, tmdb.ErrNotConfigured
+		}
 		heights, err := embyClient.PresentSeasonEpisodeHeights(ctx, tmdbID, season)
 		if err != nil {
 			return subscription.SeasonInventory{}, err
 		}
-		progress, err := tv.TVSeasonProgress(ctx, tmdbID, season)
+		progress, err := tv.tvSeasonProgress(ctx, tmdbID, season, true)
 		if err != nil {
 			return subscription.SeasonInventory{}, err
 		}
-		out := subscription.SeasonInventory{Heights: heights}
+		if progress == nil {
+			return subscription.SeasonInventory{}, errors.New("TMDB 未返回剧集进度")
+		}
+		out := subscription.SeasonInventory{Heights: heights, Aired: progress.AiredEpisodes, Total: progress.TotalEpisodes,
+			Ended: progress.IsEnded && !progress.HasFutureEpisodes}
 		for episode := range heights {
 			out.Present = append(out.Present, episode)
-		}
-		if progress != nil {
-			out.Aired, out.Total, out.Ended = progress.AiredEpisodes, progress.TotalEpisodes, progress.IsEnded && !progress.HasFutureEpisodes
 		}
 		return out, nil
 	}
