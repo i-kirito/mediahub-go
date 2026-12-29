@@ -52,6 +52,7 @@ type Service struct {
 
 	autoHandlers      AutoRunnerHandlers
 	autoRunning       atomic.Bool
+	washRunning       atomic.Bool
 	autoRetryRequests atomic.Bool
 	autoCancel        context.CancelFunc
 	autoDone          chan struct{}
@@ -335,6 +336,7 @@ func (s *Service) CreateContent(ctx context.Context, req ContentUpsertRequest) (
 	if err != nil {
 		return nil, err
 	}
+	convergeCompleteTVSubscription(&sub)
 	return s.store.CreateContent(ctx, sub)
 }
 
@@ -367,7 +369,40 @@ func (s *Service) UpdateContent(ctx context.Context, id int64, req ContentUpsert
 	if err != nil {
 		return nil, err
 	}
+	convergeCompleteTVSubscription(&sub)
 	return s.store.UpdateContent(ctx, id, sub)
+}
+
+// isTVEpisodesComplete reports whether downloaded covers every episode in
+// max(1, startEp)..totalEp when totalEp > 0.
+func isTVEpisodesComplete(startEp, totalEp int, downloaded []int) bool {
+	if totalEp <= 0 || len(downloaded) == 0 {
+		return false
+	}
+	start := max(1, startEp)
+	if totalEp < start {
+		return false
+	}
+	seen := make(map[int]struct{}, len(downloaded))
+	for _, ep := range downloaded {
+		if ep >= start && ep <= totalEp {
+			seen[ep] = struct{}{}
+		}
+	}
+	return len(seen) == totalEp-start+1
+}
+
+// convergeCompleteTVSubscription moves an active TV subscription whose episodes
+// are already complete into wash_pending (disabled), leaving paused/completed untouched.
+func convergeCompleteTVSubscription(sub *ContentSubscription) {
+	if sub == nil || sub.MediaType != "tv" || sub.Status != StatusActive {
+		return
+	}
+	if isTVEpisodesComplete(sub.StartEpisode, sub.TotalEpisodes, sub.DownloadedEpisodes) {
+		sub.Status = StatusWashPending
+		sub.Enabled = false
+		sub.NextCheckAt = ""
+	}
 }
 
 func (s *Service) DeleteContent(ctx context.Context, id int64) error {
@@ -598,6 +633,7 @@ func (s *Service) ImportBackup(ctx context.Context, req BackupImportRequest) (*B
 			Enabled:            enabled,
 			Status:             status,
 		}
+		convergeCompleteTVSubscription(&cleanSub)
 
 		dup, err := s.store.FindDuplicateContent(ctx, mt, raw.TMDBID, season, title, raw.Year, 0)
 		if err != nil {

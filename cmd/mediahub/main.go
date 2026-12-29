@@ -1102,7 +1102,9 @@ func run() error {
 	subscriptionSvc.StartContentAutoScheduler(ctx, subscription.AutoRunnerHandlers{
 		WithRunSlot:     librarySvc.WithGapRunSlot,
 		MovieInLibrary:  web.NewSubscriptionLibraryAdapter(embyCommunityChecker).MovieInLibrary,
+		MovieQuality:    web.NewSubscriptionMovieQuality(embyClient),
 		SeasonInventory: web.NewSubscriptionSeasonInventory(web.NewTMDBSeasonCounterAdapter(tmdbClient), embyClient),
+		WashPTSearch:    web.NewSubscriptionWashPTHandler(ptsubSvc),
 		SyncRequests:    communitySvc.BridgeExistingSubscriptionRequests,
 		RequestComplete: communitySvc.FulfillSubscriptionRequest,
 		RequestTransfer: communitySvc.MarkSubscriptionRequestTransferred,

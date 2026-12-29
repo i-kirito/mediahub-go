@@ -114,6 +114,9 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 		{http.MethodGet, "/api/subscription-center/auto-runner/config"},
 		{http.MethodPut, "/api/subscription-center/auto-runner/config"},
 		{http.MethodPost, "/api/subscription-center/auto-runner/run"},
+		{http.MethodGet, "/api/subscription-center/wash/config"},
+		{http.MethodPut, "/api/subscription-center/wash/config"},
+		{http.MethodPost, "/api/subscription-center/wash/run"},
 		{http.MethodGet, "/api/subscription-center/rule-templates"},
 		{http.MethodPost, "/api/subscription-center/rule-templates"},
 		{http.MethodPut, "/api/subscription-center/rule-templates/1"},
@@ -174,7 +177,7 @@ func TestSubscriptionCenterAuthAndPortalIsolation(t *testing.T) {
 	}
 
 	// 2. Portal listener MUST NEVER expose /api/subscription-center/* or /subscriptions (404).
-	for _, path := range []string{"/subscriptions", "/api/subscription-center/contents", "/api/subscription-center/gaps/series-1/promote", "/api/subscription-center/rule-templates", "/api/subscription-center/popular/charts", "/api/subscription-center/popular/charts/toggle", "/api/subscription-center/popular/charts/sync", "/api/subscription-center/pt/config", "/api/subscription-center/pt/sites", "/api/subscription-center/pt/sites/1/icon", "/api/subscription-center/pt/history", "/api/subscription-center/providers", "/api/subscription-center/providers/snapshots"} {
+	for _, path := range []string{"/subscriptions", "/api/subscription-center/contents", "/api/subscription-center/wash/config", "/api/subscription-center/wash/run", "/api/subscription-center/gaps/series-1/promote", "/api/subscription-center/rule-templates", "/api/subscription-center/popular/charts", "/api/subscription-center/popular/charts/toggle", "/api/subscription-center/popular/charts/sync", "/api/subscription-center/pt/config", "/api/subscription-center/pt/sites", "/api/subscription-center/pt/sites/1/icon", "/api/subscription-center/pt/history", "/api/subscription-center/providers", "/api/subscription-center/providers/snapshots"} {
 		req := httptest.NewRequest(http.MethodGet, "http://portal.local"+path, nil)
 		rec := httptest.NewRecorder()
 		portalHandler.ServeHTTP(rec, req)

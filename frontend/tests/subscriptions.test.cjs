@@ -5102,3 +5102,253 @@ test('PR #97 regression: popover outside click closes over filter/card controls,
   assert.equal(detachedBtn.disabled, false, 'original button must be re-enabled on failure');
   assert.equal(liveProxyBtn.disabled, false, 'live DOM button in #sc-pt-sites-grid must be re-enabled on failure');
 });
+
+test('Wash strategy Bento card, wash_pending quick actions, CSS completeness & zero active backdrop-filter', async () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  // 1. Template markup checks inside Tab 1 (#sc-panel-contents)
+  const contentsStart = tpl.indexOf('id="sc-panel-contents"');
+  const templatesStart = tpl.indexOf('id="sc-panel-templates"');
+  const contentsPanel = tpl.slice(contentsStart, templatesStart);
+  for (const id of [
+    'sc-wash-card', 'sc-wash-toggle-btn', 'sc-wash-body', 'sc-wash-target-quality',
+    'sc-wash-enabled', 'sc-wash-interval', 'sc-wash-max-per-run',
+    'sc-wash-save-btn', 'sc-wash-dryrun-btn', 'sc-wash-run-btn', 'sc-wash-result-banner',
+  ]) {
+    assert.ok(contentsPanel.includes(`id="${id}"`), `#sc-panel-contents must contain #${id}`);
+  }
+  for (const src of ['cloud', 'pt', 'cloud_first', 'pt_first']) {
+    assert.ok(contentsPanel.includes(`data-sc-wash-source="${src}"`), `wash card must include source option ${src}`);
+  }
+  for (const tq of ['4k', '4k_remux', '1080p_remux', 'any_higher']) {
+    assert.ok(contentsPanel.includes(`value="${tq}"`), `wash card must include target_quality option ${tq}`);
+  }
+
+  // 2. CSS audit: ZERO active non-none backdrop-filter & all new sc-wash-* / sc-poster-wash-* classes defined
+  const bfMatches = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)];
+  for (const m of bfMatches) {
+    assert.equal(m[1].trim().toLowerCase(), 'none', `subscriptions.css must not use active backdrop-filter: ${m[0]}`);
+  }
+  for (const cls of [
+    'sc-card-icon--violet', 'sc-wash-card', 'sc-wash-head', 'sc-wash-summary-pills',
+    'sc-wash-toggle-btn', 'sc-wash-toggle-chevron', 'sc-wash-body', 'sc-wash-row',
+    'sc-wash-field-block', 'sc-wash-seg', 'sc-wash-seg-btn', 'sc-wash-controls-row',
+    'sc-wash-switch', 'sc-wash-switch-copy', 'sc-wash-num-field', 'sc-wash-actions',
+    'sc-wash-result-banner', 'sc-poster-wash-actions', 'sc-poster-wash-btn',
+    'sc-poster-wash-btn--primary', 'sc-poster-wash-btn--done',
+  ]) {
+    assert.ok(css.includes('.' + cls), `subscriptions.css must define .${cls}`);
+  }
+
+  // 3. Runtime lifecycle: loadWashConfig, switch source, save PUT /wash/config, wash_pending auto-expand, card wash-now & mark-completed
+  const elements = {};
+  const makeEl = (id, init = {}) => {
+    const classes = new Set(init.classes || []);
+    const attrs = Object.assign({}, init.attrs || {});
+    const listeners = {};
+    const el = {
+      id,
+      value: init.value != null ? init.value : '',
+      checked: Boolean(init.checked),
+      disabled: false,
+      textContent: '',
+      innerHTML: '',
+      classList: {
+        add: (...c) => c.forEach(x => classes.add(x)),
+        remove: (...c) => c.forEach(x => classes.delete(x)),
+        toggle: (c, force) => {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+        contains: c => classes.has(c),
+      },
+      getAttribute: k => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+      trigger: (ev, payload = {}) => (listeners[ev] || []).forEach(fn => fn(Object.assign({ target: el }, payload))),
+      querySelectorAll: () => [],
+    };
+    if (id) elements[id] = el;
+    return el;
+  };
+
+  makeEl('sc-root');
+  makeEl('sc-panel-contents');
+  makeEl('sc-filter-q');
+  makeEl('sc-filter-media-type');
+  makeEl('sc-filter-status', { value: 'active' });
+  makeEl('sc-filter-source');
+  makeEl('sc-filter-sort', { value: 'updated_desc' });
+  makeEl('sc-contents-grid');
+  makeEl('sc-contents-tbody');
+  makeEl('sc-contents-page-info');
+  makeEl('sc-contents-count-pill');
+  makeEl('sc-batch-bar', { classes: ['hidden'] });
+  makeEl('sc-batch-count');
+  makeEl('sc-wash-card');
+  makeEl('sc-wash-toggle-btn', { attrs: { 'aria-expanded': 'false' } });
+  makeEl('sc-wash-body', { classes: ['hidden'] });
+  makeEl('sc-wash-target-quality', { value: '4k' });
+  makeEl('sc-wash-enabled', { checked: false });
+  makeEl('sc-wash-interval', { value: '180' });
+  makeEl('sc-wash-max-per-run', { value: '10' });
+  makeEl('sc-wash-summary-source');
+  makeEl('sc-wash-summary-quality');
+  makeEl('sc-wash-summary-auto');
+  makeEl('sc-wash-save-btn');
+  makeEl('sc-wash-dryrun-btn');
+  makeEl('sc-wash-run-btn');
+  makeEl('sc-wash-result-banner', { classes: ['hidden'] });
+
+  const sourceBtns = ['cloud', 'pt', 'cloud_first', 'pt_first'].map(src => makeEl('wash-src-' + src, {
+    classes: src === 'cloud_first' ? ['is-active'] : [],
+    attrs: { 'data-sc-wash-source': src, 'aria-checked': src === 'cloud_first' ? 'true' : 'false' },
+  }));
+  const kpiBtns = ['all', 'active', 'wash_pending', 'movie', 'tv'].map(kind => makeEl('kpi-' + kind, {
+    attrs: { 'data-sc-kpi': kind },
+  }));
+
+  const apiCalls = [];
+  const toasts = [];
+  const washConfigStore = {
+    enabled: false,
+    source: 'cloud_first',
+    target_quality: '4k',
+    interval_minutes: 180,
+    max_per_run: 10,
+  };
+  const contentsList = [
+    { id: 343, title: '心诉', media_type: 'tv', tmdb_id: 279405, season: 1, total_episodes: 30, downloaded_episodes: Array.from({ length: 30 }, (_, i) => i + 1), status: 'wash_pending', enabled: false, source_tag: 'mp_import' },
+    { id: 344, title: '追更中剧集', media_type: 'tv', tmdb_id: 279406, season: 1, total_episodes: 24, downloaded_episodes: [1, 2], status: 'active', enabled: true, source_tag: 'manual' },
+  ];
+
+  const docListeners = {};
+  const ctx = vm.createContext({
+    console,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    __EP_NAV_IS_ADMIN: true,
+    location: { search: '' },
+    showToast: (type, title, msg) => toasts.push({ type, title, msg }),
+    fetch: async (url, opts) => {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      apiCalls.push({ url, method, body });
+      if (url.endsWith('/wash/config') && method === 'GET') {
+        return { ok: true, json: async () => ({ status: 'success', data: Object.assign({}, washConfigStore) }) };
+      }
+      if (url.endsWith('/wash/config') && method === 'PUT') {
+        Object.assign(washConfigStore, body);
+        return { ok: true, json: async () => ({ status: 'success', data: Object.assign({}, washConfigStore) }) };
+      }
+      if (url.endsWith('/wash/run') && method === 'POST') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              dry_run: Boolean(body && body.dry_run),
+              source: (body && body.source_override) || washConfigStore.source,
+              target_quality: washConfigStore.target_quality,
+              processed: 1,
+              washed_count: body && body.dry_run ? 0 : 1,
+              would_wash_count: body && body.dry_run ? 1 : 0,
+              satisfied_count: 0,
+              no_match_count: 0,
+              skipped_count: 0,
+              error_count: 0,
+              items: [{ subscription_id: 343, title: '心诉', action: body && body.dry_run ? 'would_wash' : 'washed', source: 'pt', provider: 'PT-Alpha', candidate_title: '心诉 S01 2160p' }],
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/contents/batch') && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: { action: body.action, affected: 1 } }) };
+      }
+      if (url.includes('/contents?')) {
+        const isWash = url.includes('status=wash_pending');
+        const items = isWash ? [contentsList[0]] : contentsList;
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: { items, total: items.length, page: 1, page_size: 24, stats: { total: 2, active: 1, paused: 0, wash_pending: 1, completed: 0, movies: 0, tv_shows: 2 } },
+          }),
+        };
+      }
+      if (url.endsWith('/rule-templates')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+    document: {
+      readyState: 'complete',
+      cookie: 'ep_csrf=test-csrf-token',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: sel => {
+        if (sel === '[data-sc-wash-source]') return sourceBtns;
+        if (sel === '[data-sc-kpi]') return kpiBtns;
+        return [];
+      },
+      addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+    },
+  });
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  vm.runInContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const sc = ctx.SubscriptionCenter;
+  assert.ok(apiCalls.some(c => c.url.endsWith('/wash/config') && c.method === 'GET'), 'init must fetch GET /wash/config');
+  assert.equal(elements['sc-wash-body'].classList.contains('hidden'), true, 'wash card starts collapsed on active view');
+
+  // Switching KPI to wash_pending highlights and auto-expands wash settings card, and renders quick action buttons
+  await sc.applyKPIFilter('wash_pending');
+  assert.equal(elements['sc-wash-card'].classList.contains('is-highlighted'), true, 'wash card highlighted when viewing wash_pending');
+  assert.equal(elements['sc-wash-body'].classList.contains('hidden'), false, 'wash card auto-expands when viewing wash_pending');
+  assert.ok(elements['sc-contents-grid'].innerHTML.includes('data-sc-action="wash-now"'), 'wash_pending poster card must render 立即洗版 button');
+  assert.ok(elements['sc-contents-grid'].innerHTML.includes('data-sc-action="mark-completed"'), 'wash_pending poster card must render 标记已完成 button');
+  assert.ok(elements['sc-contents-tbody'].innerHTML.includes('data-sc-action="wash-now"'), 'wash_pending table row must render 立即洗版 button');
+
+  // Switch source to pt_first, change target_quality, enable auto, save -> PUT /wash/config
+  sc.selectWashSource('pt_first');
+  elements['sc-wash-target-quality'].value = '4k_remux';
+  elements['sc-wash-enabled'].checked = true;
+  elements['sc-wash-interval'].value = '90';
+  elements['sc-wash-max-per-run'].value = '15';
+  await sc.saveWashConfig();
+  const putWash = apiCalls.find(c => c.url.endsWith('/wash/config') && c.method === 'PUT');
+  assert.ok(putWash, 'saveWashConfig must PUT /wash/config');
+  assert.deepEqual(putWash.body, {
+    enabled: true,
+    source: 'pt_first',
+    target_quality: '4k_remux',
+    interval_minutes: 90,
+    max_per_run: 15,
+  });
+  assert.equal(elements['sc-wash-summary-source'].textContent, 'PT 优先');
+  assert.equal(elements['sc-wash-summary-quality'].textContent, '4K 原盘/REMUX');
+
+  // Dry-run & single-card wash-now & mark-completed
+  await sc.runWashBatch(true);
+  const dryCall = apiCalls.find(c => c.url.endsWith('/wash/run') && c.body && c.body.dry_run === true);
+  assert.ok(dryCall, 'runWashBatch(true) must POST /wash/run with dry_run:true');
+  assert.equal(elements['sc-wash-result-banner'].classList.contains('hidden'), false);
+
+  await sc.runWashForSubscription(343, null);
+  const singleCall = apiCalls.find(c => c.url.endsWith('/wash/run') && c.body && c.body.subscription_id === 343);
+  assert.ok(singleCall, 'runWashForSubscription must POST /wash/run with subscription_id');
+  assert.ok(toasts.some(t => t.title === '心诉' && t.msg.includes('PT-Alpha')), 'wash toast must show hit provider');
+
+  await sc.markSubscriptionCompleted(343, null);
+  const doneCall = apiCalls.find(c => c.url.endsWith('/contents/batch') && c.body && c.body.action === 'set_status' && c.body.status === 'completed');
+  assert.ok(doneCall && doneCall.body.ids[0] === 343, 'markSubscriptionCompleted must POST /contents/batch set_status completed');
+});

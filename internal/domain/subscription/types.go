@@ -18,6 +18,32 @@ const (
 	StatusCompleted   = "completed"
 )
 
+// Wash source strategy values.
+const (
+	WashSourceCloud      = "cloud"
+	WashSourcePT         = "pt"
+	WashSourceCloudFirst = "cloud_first"
+	WashSourcePTFirst    = "pt_first"
+)
+
+// Wash target quality values.
+const (
+	WashQuality4K         = "4k"
+	WashQuality4KRemux    = "4k_remux"
+	WashQuality1080pRemux = "1080p_remux"
+	WashQualityAnyHigher  = "any_higher"
+)
+
+// Wash item outcome actions.
+const (
+	WashActionAlreadySatisfied = "already_satisfied"
+	WashActionWouldWash        = "would_wash"
+	WashActionWashed           = "washed"
+	WashActionSkipped          = "skipped"
+	WashActionNoMatch          = "no_match"
+	WashActionError            = "error"
+)
+
 // Content subscription sort keys (strictly whitelisted in store.go).
 const (
 	SortUpdatedDesc = "updated_desc"
@@ -78,6 +104,7 @@ var (
 	ErrInvalidRule          = errors.New("subscription: invalid rule")
 	ErrPopularRunInProgress = errors.New("subscription: popular run already in progress")
 	ErrAutoRunInProgress    = errors.New("115 巡检正在运行")
+	ErrWashRunInProgress    = errors.New("洗版任务正在运行")
 	ErrFBZNotConfigured     = errors.New("FBZ 尚未配置，请先在系统设置中配置媒体服地址与 API Key")
 	ErrFBZUnavailable       = errors.New("FBZ 排行榜服务暂不可用")
 )
@@ -383,12 +410,13 @@ type RuleEvalResult struct {
 
 // SearchContentRequest triggers a manual or auto-transfer search for a subscription.
 type SearchContentRequest struct {
-	AutoTransfer  bool     `json:"auto_transfer"`
-	DryRun        bool     `json:"dry_run"`
-	Providers     []string `json:"providers,omitempty"`
-	Limit         int      `json:"limit,omitempty"`
-	CandidateSlug string   `json:"candidate_slug,omitempty"`
-	inspection    *libraryInspection
+	AutoTransfer      bool     `json:"auto_transfer"`
+	DryRun            bool     `json:"dry_run"`
+	Providers         []string `json:"providers,omitempty"`
+	Limit             int      `json:"limit,omitempty"`
+	CandidateSlug     string   `json:"candidate_slug,omitempty"`
+	inspection        *libraryInspection
+	skipRecordOutcome bool
 }
 
 // SearchCandidate represents a single scored search candidate returned for a subscription.
@@ -625,10 +653,11 @@ type MPPreviewItem struct {
 	TMDBID            int64  `json:"tmdb_id"`
 	IMDBID            string `json:"imdb_id,omitempty"`
 	Year              int    `json:"year"`
-	Season            int    `json:"season"`
-	StartEpisode      int    `json:"start_episode"`
-	TotalEpisodes     int    `json:"total_episodes"`
-	PosterPath        string `json:"poster_path,omitempty"`
+	Season             int    `json:"season"`
+	StartEpisode       int    `json:"start_episode"`
+	TotalEpisodes      int    `json:"total_episodes"`
+	DownloadedEpisodes []int  `json:"downloaded_episodes,omitempty"`
+	PosterPath         string `json:"poster_path,omitempty"`
 	Overview          string `json:"overview,omitempty"`
 	IncludeRegex      string `json:"include_regex,omitempty"`
 	ExcludeRegex      string `json:"exclude_regex,omitempty"`
@@ -680,4 +709,67 @@ func EffectiveSaveDirForMediaType(mediaType, override string) string {
 // DefaultPopularSourcesConfig returns an empty map; charts are loaded dynamically from FBZ.
 func DefaultPopularSourcesConfig() PopularSourcesConfig {
 	return PopularSourcesConfig{}
+}
+
+// WashConfig holds the singleton wash-upgrade strategy stored in subscription_wash_config.
+type WashConfig struct {
+	Enabled         bool   `json:"enabled"`
+	Source          string `json:"source"`
+	TargetQuality   string `json:"target_quality"`
+	IntervalMinutes int    `json:"interval_minutes"`
+	MaxPerRun       int    `json:"max_per_run"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+// LibraryQuality reports inspected video quality of a movie in Emby/FBZ.
+type LibraryQuality struct {
+	Exists    bool
+	MinHeight int
+	MaxHeight int
+	IsRemux   bool
+	Label     string
+}
+
+// WashChannelOutcome reports a single channel (cloud or pt) wash attempt result.
+type WashChannelOutcome struct {
+	Matched        bool
+	Washed         bool
+	WouldWash      bool
+	Skipped        bool
+	Provider       string
+	CandidateTitle string
+	Message        string
+}
+
+// WashRunRequest triggers a manual or single-item wash run.
+type WashRunRequest struct {
+	SubscriptionID int64  `json:"subscription_id,omitempty"`
+	SourceOverride string `json:"source_override,omitempty"`
+	DryRun         bool   `json:"dry_run,omitempty"`
+}
+
+// WashItemResult describes the outcome for a single wash_pending subscription.
+type WashItemResult struct {
+	SubscriptionID int64  `json:"subscription_id"`
+	Title          string `json:"title"`
+	Action         string `json:"action"` // already_satisfied | would_wash | washed | skipped | no_match | error
+	Provider       string `json:"provider,omitempty"`
+	Source         string `json:"source,omitempty"`
+	CandidateTitle string `json:"candidate_title,omitempty"`
+	Message        string `json:"message,omitempty"`
+}
+
+// WashRunResult summarizes a wash execution run.
+type WashRunResult struct {
+	DryRun         bool             `json:"dry_run"`
+	Source         string           `json:"source"`
+	TargetQuality  string           `json:"target_quality"`
+	Processed      int              `json:"processed"`
+	WashedCount    int              `json:"washed_count"`
+	WouldWashCount int              `json:"would_wash_count"`
+	SatisfiedCount int              `json:"satisfied_count"`
+	NoMatchCount   int              `json:"no_match_count"`
+	SkippedCount   int              `json:"skipped_count"`
+	ErrorCount     int              `json:"error_count"`
+	Items          []WashItemResult `json:"items"`
 }

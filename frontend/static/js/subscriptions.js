@@ -16,6 +16,9 @@
     const RH_PREFS_STORAGE_KEY = 'mh_subs_rh_prefs_v1';
     const CONTENT_SOURCE_LABELS = { request: '求片', manual: '手动', popular: '榜单', mp_import: 'MP 导入', gap_autofill: '缺集补齐' };
     const RESOURCE_SOURCE_LABELS = { aiying: '爱影', hdhive: '影巢', tg_monitor: 'TG', hhkan: '好好看' };
+    const WASH_SOURCE_LABELS = { cloud: '仅网盘 (115)', pt: '仅 PT', cloud_first: '网盘优先', pt_first: 'PT 优先' };
+    const WASH_QUALITY_LABELS = { '4k': '4K (2160p)', '4k_remux': '4K 原盘/REMUX', '1080p_remux': '1080p+ 高码率', 'any_higher': '任意更高画质' };
+    const WASH_ACTION_LABELS = { already_satisfied: '已达目标画质', would_wash: '预演命中', washed: '已提交洗版', skipped: '已跳过', no_match: '暂无更高画质候选', error: '洗版失败' };
     const SAFE_POSTER_FILE_RE = /^[A-Za-z0-9_-]{4,80}\.(jpg|jpeg|png|webp)$/i;
     const SAFE_POSTER_SIZE_RE = /^[A-Za-z0-9_]{1,24}$/;
     const SAFE_DOUBAN_POSTER_HOST_RE = /^img[1-9]\.doubanio\.com$/;
@@ -140,6 +143,10 @@
         rhVerifyInFlight: 0,
         sources: [],
         autoConfig: null,
+        washConfig: null,
+        washDraftSource: 'cloud_first',
+        washPanelOpen: false,
+        washRunning: false,
         rhCandidates: [],
         rhSnapshots: [],
         rhActiveSnapshot: null,
@@ -456,6 +463,7 @@
             else if (kind === 'tv') active = mt === 'tv';
             btn.classList.toggle('is-active', active);
         });
+        syncWashCardFocus(false);
     }
 
     function applyKPIFilter(kind) {
@@ -486,6 +494,9 @@
         }
         state.page = 1;
         syncKPIActiveState();
+        if (state.contentStatus === 'wash_pending') {
+            syncWashCardFocus(true);
+        }
         return loadContents();
     }
 
@@ -643,6 +654,223 @@
             await loadContents();
             button.disabled = false;
             if (label) label.textContent = '立即巡检';
+        }
+    }
+
+    function setWashPanelOpen(open) {
+        state.washPanelOpen = Boolean(open);
+        const body = byId('sc-wash-body');
+        const toggleBtn = byId('sc-wash-toggle-btn');
+        if (body && body.classList) {
+            body.classList.toggle('hidden', !state.washPanelOpen);
+        }
+        if (toggleBtn && typeof toggleBtn.setAttribute === 'function') {
+            toggleBtn.setAttribute('aria-expanded', state.washPanelOpen ? 'true' : 'false');
+        }
+        if (state.washPanelOpen && !state.washConfig) {
+            loadWashConfig();
+        }
+    }
+
+    function syncWashCardFocus(autoExpand) {
+        const card = byId('sc-wash-card');
+        if (!card) return;
+        const stEl = byId('sc-filter-status');
+        const curStatus = stEl ? stEl.value : state.contentStatus;
+        const isWashView = curStatus === 'wash_pending';
+        if (card.classList) {
+            card.classList.toggle('is-highlighted', isWashView);
+        }
+        if (autoExpand && isWashView && !state.washPanelOpen) {
+            setWashPanelOpen(true);
+        }
+    }
+
+    function selectWashSource(source) {
+        const val = Object.prototype.hasOwnProperty.call(WASH_SOURCE_LABELS, source) ? source : 'cloud_first';
+        state.washDraftSource = val;
+        if (global.document && typeof global.document.querySelectorAll === 'function') {
+            global.document.querySelectorAll('[data-sc-wash-source]').forEach(btn => {
+                const active = btn.getAttribute('data-sc-wash-source') === val;
+                if (btn.classList) btn.classList.toggle('is-active', active);
+                if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+        }
+        const sumSource = byId('sc-wash-summary-source');
+        if (sumSource) sumSource.textContent = WASH_SOURCE_LABELS[val] || val;
+    }
+
+    function renderWashConfig(cfg) {
+        const c = Object.assign({
+            enabled: false,
+            source: 'cloud_first',
+            target_quality: '4k',
+            interval_minutes: 180,
+            max_per_run: 10,
+        }, cfg || {});
+        selectWashSource(c.source);
+        const qEl = byId('sc-wash-target-quality');
+        if (qEl) qEl.value = c.target_quality || '4k';
+        const enEl = byId('sc-wash-enabled');
+        if (enEl) enEl.checked = Boolean(c.enabled);
+        const ivEl = byId('sc-wash-interval');
+        if (ivEl) ivEl.value = String(c.interval_minutes || 180);
+        const maxEl = byId('sc-wash-max-per-run');
+        if (maxEl) maxEl.value = String(c.max_per_run || 10);
+
+        const sumSource = byId('sc-wash-summary-source');
+        if (sumSource) sumSource.textContent = WASH_SOURCE_LABELS[c.source] || c.source;
+        const sumQuality = byId('sc-wash-summary-quality');
+        if (sumQuality) sumQuality.textContent = WASH_QUALITY_LABELS[c.target_quality] || c.target_quality;
+        const sumAuto = byId('sc-wash-summary-auto');
+        if (sumAuto) {
+            sumAuto.textContent = c.enabled ? ('每 ' + c.interval_minutes + ' 分钟自动') : '手动触发';
+            if (sumAuto.classList) {
+                sumAuto.classList.toggle('sc-chip-success', Boolean(c.enabled));
+                sumAuto.classList.toggle('sc-chip-neutral', !c.enabled);
+            }
+        }
+    }
+
+    async function loadWashConfig() {
+        const card = byId('sc-wash-card');
+        if (!card) return;
+        try {
+            const res = await apiFetch('/wash/config');
+            state.washConfig = res.data || null;
+            renderWashConfig(state.washConfig);
+        } catch (err) {
+            notify('error', '加载洗版设置失败', err.message);
+        }
+    }
+
+    function collectWashConfigDraft() {
+        const qEl = byId('sc-wash-target-quality');
+        const enEl = byId('sc-wash-enabled');
+        const ivEl = byId('sc-wash-interval');
+        const maxEl = byId('sc-wash-max-per-run');
+        return {
+            enabled: Boolean(enEl && enEl.checked),
+            source: state.washDraftSource || 'cloud_first',
+            target_quality: (qEl && qEl.value) || '4k',
+            interval_minutes: Number(ivEl ? ivEl.value : 180),
+            max_per_run: Number(maxEl ? maxEl.value : 10),
+        };
+    }
+
+    async function saveWashConfig() {
+        const saveBtn = byId('sc-wash-save-btn');
+        if (saveBtn) saveBtn.disabled = true;
+        try {
+            const body = collectWashConfigDraft();
+            const res = await apiFetch('/wash/config', { method: 'PUT', body });
+            state.washConfig = res.data || body;
+            renderWashConfig(state.washConfig);
+            notify('success', '洗版策略已保存', (WASH_SOURCE_LABELS[state.washConfig.source] || state.washConfig.source) + ' · ' + (WASH_QUALITY_LABELS[state.washConfig.target_quality] || state.washConfig.target_quality));
+        } catch (err) {
+            notify('error', '保存洗版设置失败', err.message);
+        } finally {
+            if (saveBtn) saveBtn.disabled = false;
+        }
+    }
+
+    function formatWashSingleSummary(item) {
+        if (!item) return '未返回洗版结果';
+        const srcTag = item.source === 'cloud' ? '网盘' : (item.source === 'pt' ? 'PT' : '');
+        const prov = item.provider ? (srcTag ? (srcTag + '/' + item.provider) : item.provider) : srcTag;
+        const head = WASH_ACTION_LABELS[item.action] || item.action || '完成';
+        const parts = [head];
+        if (prov) parts.push('来源：' + prov);
+        if (item.candidate_title) parts.push(item.candidate_title);
+        else if (item.message) parts.push(item.message);
+        return parts.join(' · ');
+    }
+
+    async function runWashBatch(dryRun) {
+        if (state.washRunning) return;
+        const btn = byId(dryRun ? 'sc-wash-dryrun-btn' : 'sc-wash-run-btn');
+        const banner = byId('sc-wash-result-banner');
+        state.washRunning = true;
+        if (btn) btn.disabled = true;
+        try {
+            const res = await apiFetch('/wash/run', {
+                method: 'POST',
+                body: {
+                    dry_run: Boolean(dryRun),
+                    source_override: state.washDraftSource || undefined,
+                },
+            });
+            const d = res.data || {};
+            const modeLabel = dryRun ? '洗版预演' : '洗版执行';
+            const summary = d.processed === 0
+                ? '当前没有待洗版订阅'
+                : ('处理 ' + (d.processed || 0) + ' 条：'
+                    + (dryRun ? ('命中 ' + (d.would_wash_count || 0)) : ('已提交 ' + (d.washed_count || 0)))
+                    + ' · 已达标 ' + (d.satisfied_count || 0)
+                    + ' · 无匹配 ' + (d.no_match_count || 0)
+                    + (d.skipped_count ? (' · 跳过 ' + d.skipped_count) : '')
+                    + (d.error_count ? (' · 失败 ' + d.error_count) : ''));
+            if (banner) {
+                banner.textContent = modeLabel + '完成 · ' + summary;
+                if (banner.classList) banner.classList.remove('hidden');
+            }
+            notify(d.error_count > 0 ? 'warning' : 'success', modeLabel + '完成', summary);
+            if (!dryRun) {
+                await loadContents();
+            }
+        } catch (err) {
+            notify('error', dryRun ? '预演试跑失败' : '立即洗版失败', err.message);
+        } finally {
+            state.washRunning = false;
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function runWashForSubscription(id, triggerBtn) {
+        if (!id) return;
+        if (triggerBtn) triggerBtn.disabled = true;
+        try {
+            const res = await apiFetch('/wash/run', {
+                method: 'POST',
+                body: {
+                    subscription_id: id,
+                    source_override: state.washDraftSource || undefined,
+                    dry_run: false,
+                },
+            });
+            const d = res.data || {};
+            const first = Array.isArray(d.items) && d.items.length > 0 ? d.items[0] : null;
+            const detail = formatWashSingleSummary(first);
+            const toastType = !first ? 'info'
+                : (first.action === 'washed' || first.action === 'already_satisfied' ? 'success'
+                    : (first.action === 'error' ? 'error' : 'warning'));
+            notify(toastType, (first && first.title ? first.title : '洗版结果'), detail);
+            await loadContents();
+        } catch (err) {
+            notify('error', '洗版失败', err.message);
+        } finally {
+            if (triggerBtn) triggerBtn.disabled = false;
+        }
+    }
+
+    async function markSubscriptionCompleted(id, triggerBtn) {
+        if (!id) return;
+        if (triggerBtn) triggerBtn.disabled = true;
+        try {
+            await apiFetch('/contents/batch', {
+                method: 'POST',
+                body: {
+                    action: 'set_status',
+                    status: 'completed',
+                    ids: [id],
+                },
+            });
+            notify('success', '已标记为已完成', '');
+            await loadContents();
+        } catch (err) {
+            notify('error', '标记已完成失败', err.message);
+        } finally {
+            if (triggerBtn) triggerBtn.disabled = false;
         }
     }
 
@@ -812,6 +1040,12 @@
             if (hasEpProgress) {
                 progressHTML = '<div class="sc-poster-progress" role="progressbar" aria-label="已入库集数" aria-valuemax="' + escapeHTML(totalEps) + '" aria-valuenow="' + escapeHTML(Math.min(dlEps, totalEps)) + '"><span class="sc-poster-progress-bar' + (isDone ? ' is-done' : '') + '" style="width:' + pct + '%"></span></div>';
             }
+            const washActionsHTML = isWashPending
+                ? '<div class="sc-poster-wash-actions">'
+                    + '<button type="button" class="sc-poster-wash-btn sc-poster-wash-btn--primary" data-sc-action="wash-now" data-sc-id="' + escapeHTML(item.id) + '"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>立即洗版</span></button>'
+                    + '<button type="button" class="sc-poster-wash-btn sc-poster-wash-btn--done" data-sc-action="mark-completed" data-sc-id="' + escapeHTML(item.id) + '"><i class="fa-solid fa-check" aria-hidden="true"></i><span>标记已完成</span></button>'
+                    + '</div>'
+                : '';
 
             return '<article class="sc-poster-card' + (isSelected ? ' is-selected' : '') + '" data-sc-card-id="' + escapeHTML(item.id) + '" role="button" tabindex="0" aria-label="编辑订阅 ' + escapeHTML(item.title) + '">'
                 + '<div class="sc-poster-media">'
@@ -834,6 +1068,7 @@
                 + '</div>'
                 + progressHTML
                 + '</div>'
+                + washActionsHTML
                 + '</article>';
         }).join('');
         if (typeof grid.querySelectorAll === 'function') {
@@ -897,6 +1132,10 @@
                 + '<div class="text-[11px] sc-muted font-mono mt-0.5">' + escapeHTML(item.effective_save_dir || (isTV ? '/115转存/剧集' : '/115转存/电影')) + '</div></td>'
                 + '<td><div class="flex items-center gap-1.5">' + statusChip + '<span class="text-[11px] sc-muted">命中 ' + escapeHTML(item.match_count || 0) + '</span></div></td>'
                 + '<td class="text-right"><div class="inline-flex flex-wrap justify-end gap-1.5">'
+                + (item.status === 'wash_pending'
+                    ? '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-action="wash-now" data-sc-id="' + escapeHTML(item.id) + '"><i class="fa-solid fa-wand-magic-sparkles"></i><span>立即洗版</span></button>'
+                      + '<button type="button" class="ra-act-btn ra-act-btn--emerald" data-sc-action="mark-completed" data-sc-id="' + escapeHTML(item.id) + '"><i class="fa-solid fa-check"></i><span>标记已完成</span></button>'
+                    : '')
                 + '<button type="button" class="ra-act-btn ra-act-btn--violet" data-sc-action="search" data-sc-id="' + escapeHTML(item.id) + '"><i class="fa-solid fa-magnifying-glass"></i><span>搜索</span></button>'
                 + '<button type="button" class="ra-act-btn ra-act-btn--slate" data-sc-action="edit" data-sc-id="' + escapeHTML(item.id) + '">编辑</button>'
                 + '<button type="button" class="ra-act-btn ra-act-btn--rose" data-action-tone="danger" data-sc-action="delete" data-sc-id="' + escapeHTML(item.id) + '">删除</button>'
@@ -2173,11 +2412,19 @@
             const batchBtn = ev.target.closest ? ev.target.closest('[data-sc-batch]') : null;
             if (batchBtn) { runBatchContents(batchBtn.getAttribute('data-sc-batch')); return; }
 
+            const washSourceBtn = ev.target.closest ? ev.target.closest('[data-sc-wash-source]') : null;
+            if (washSourceBtn) {
+                selectWashSource(washSourceBtn.getAttribute('data-sc-wash-source') || 'cloud_first');
+                return;
+            }
+
             const rowAction = ev.target.closest ? ev.target.closest('[data-sc-action]') : null;
             if (rowAction) {
                 const action = rowAction.getAttribute('data-sc-action');
                 const id = Number(rowAction.getAttribute('data-sc-id'));
                 const item = state.contents.find(c => c.id === id);
+                if (action === 'wash-now') runWashForSubscription(id, rowAction);
+                if (action === 'mark-completed') markSubscriptionCompleted(id, rowAction);
                 if (action === 'edit' && item) openContentModal(item);
                 if (action === 'search') openSearchDrawer(id, false, '');
                 if (action === 'delete') deleteContentSubscription(item || id, false);
@@ -2544,6 +2791,9 @@
                 }
                 state.page = 1;
                 syncKPIActiveState();
+                if (t.id === 'sc-filter-status' && t.value === 'wash_pending') {
+                    syncWashCardFocus(true);
+                }
                 loadContents();
                 return;
             }
@@ -2690,6 +2940,10 @@
             jumpToPTSearchForSubscription(item);
         });
         onClick('sc-btn-tmdb-search', searchTMDBForModal);
+        onClick('sc-wash-toggle-btn', () => setWashPanelOpen(!state.washPanelOpen));
+        onClick('sc-wash-save-btn', saveWashConfig);
+        onClick('sc-wash-dryrun-btn', () => runWashBatch(true));
+        onClick('sc-wash-run-btn', () => runWashBatch(false));
         onClick('sc-btn-export-backup', exportBackupJSON);
         onClick('sc-btn-open-import', () => openModal('sc-backup-import-modal'));
         onClick('sc-btn-confirm-import', importBackupJSON);
@@ -6471,6 +6725,9 @@
         const sortEl = byId('sc-filter-sort');
         if (sortEl) sortEl.value = initialContentFilters.sort;
         syncKPIActiveState();
+        if (state.contentStatus === 'wash_pending') {
+            syncWashCardFocus(true);
+        }
 
         if (!access.hasSubscriptions) {
             return;
@@ -6494,7 +6751,7 @@
         if (targetTab && (VALID_TABS.has(targetTab) || targetTab === 'mp-import') && targetTab !== 'contents') {
             switchTab(targetTab);
         }
-        await Promise.all([loadTemplates(), loadAutoRunner()]);
+        await Promise.all([loadTemplates(), loadAutoRunner(), loadWashConfig()]);
         await loadContents();
     }
 
@@ -6523,6 +6780,13 @@
         loadAutoRunner,
         saveAutoRunner,
         runAutoRunner,
+        loadWashConfig,
+        saveWashConfig,
+        selectWashSource,
+        setWashPanelOpen,
+        runWashBatch,
+        runWashForSubscription,
+        markSubscriptionCompleted,
         loadContents,
         refreshContentsFromButton,
         openContentModal,

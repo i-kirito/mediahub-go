@@ -26,10 +26,11 @@ type rawMPSubscribeRecord struct {
 	IMDBID        string  `json:"imdbid"`
 	IMDBIDAlt     string  `json:"imdb_id"`
 	Season        FlexInt `json:"season"`
-	StartEpisode  FlexInt `json:"start_episode"`
-	TotalEpisode  FlexInt `json:"total_episode"`
-	TotalEpisodes FlexInt `json:"total_episodes"`
-	Poster        string  `json:"poster"`
+	StartEpisode       FlexInt `json:"start_episode"`
+	TotalEpisode       FlexInt `json:"total_episode"`
+	TotalEpisodes      FlexInt `json:"total_episodes"`
+	DownloadedEpisodes []int   `json:"downloaded_episodes"`
+	Poster             string  `json:"poster"`
 	PosterPath    string  `json:"poster_path"`
 	Description   string  `json:"description"`
 	Overview      string  `json:"overview"`
@@ -175,10 +176,11 @@ func (s *Service) PreviewMPImport(ctx context.Context, req MPImportPreviewReques
 			TMDBID:          tmdbID,
 			IMDBID:          firstNonEmpty(rec.IMDBID, rec.IMDBIDAlt),
 			Year:            int(rec.Year),
-			Season:          season,
-			StartEpisode:    int(rec.StartEpisode),
-			TotalEpisodes:   totalEp,
-			PosterPath:      firstNonEmpty(rec.PosterPath, rec.Poster),
+			Season:             season,
+			StartEpisode:       int(rec.StartEpisode),
+			TotalEpisodes:      totalEp,
+			DownloadedEpisodes: nonNilIntSlice(rec.DownloadedEpisodes),
+			PosterPath:         firstNonEmpty(rec.PosterPath, rec.Poster),
 			Overview:        firstNonEmpty(rec.Overview, rec.Description),
 			IncludeRegex:    firstNonEmpty(rec.IncludeRegex, rec.Include),
 			ExcludeRegex:    firstNonEmpty(rec.ExcludeRegex, rec.Exclude),
@@ -273,7 +275,7 @@ func (s *Service) ExecuteMPImport(ctx context.Context, req MPImportExecuteReques
 		}
 
 		itemStatus, itemEnabled := resolveMPImportStatus(item.MPState, defaultEnabled)
-		created, err := s.store.CreateContent(ctx, ContentSubscription{
+		newSub := ContentSubscription{
 			Title:              title,
 			OriginalTitle:      strings.TrimSpace(item.OriginalTitle),
 			MediaType:          mt,
@@ -285,7 +287,7 @@ func (s *Service) ExecuteMPImport(ctx context.Context, req MPImportExecuteReques
 			Season:             season,
 			StartEpisode:       item.StartEpisode,
 			TotalEpisodes:      item.TotalEpisodes,
-			DownloadedEpisodes: []int{},
+			DownloadedEpisodes: nonNilIntSlice(item.DownloadedEpisodes),
 			RuleTemplateID:     req.RuleTemplateID,
 			IncludeRegex:       incRe,
 			ExcludeRegex:       excRe,
@@ -293,7 +295,9 @@ func (s *Service) ExecuteMPImport(ctx context.Context, req MPImportExecuteReques
 			SourceTag:          "mp_import",
 			Enabled:            itemEnabled,
 			Status:             itemStatus,
-		})
+		}
+		convergeCompleteTVSubscription(&newSub)
+		created, err := s.store.CreateContent(ctx, newSub)
 		if err != nil {
 			res.Failed++
 			res.Items = append(res.Items, ImportItemResult{
