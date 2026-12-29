@@ -29,20 +29,27 @@ type Service struct {
 	subSvc                *subscription.Service
 	libraryChecker        subscription.LibraryChecker
 	episodeLibraryChecker EpisodeLibraryChecker
+	mediaRecognizer       MediaRecognizer
+	libraryInspector      LibraryBaselineInspector
+	customRSSNotifier     CustomRSSNotifier
 	clients               DownloadClientProvider
-	moviepilot     moviepilot.Client
-	mpHTTPClient   *http.Client
-	httpClient     *http.Client
-	qbPusher       *QBPusher
-	proxyURL       string
-	logger         *logx.Logger
-	nowFn          func() time.Time
+	moviepilot            moviepilot.Client
+	mpHTTPClient          *http.Client
+	httpClient            *http.Client
+	qbPusher              *QBPusher
+	proxyURL              string
+	logger                *logx.Logger
+	nowFn                 func() time.Time
 
-	rssRunning atomic.Bool
-	dispatchMu sync.Mutex
-	schedMu    sync.Mutex
-	schedCancel context.CancelFunc
-	schedDone  chan struct{}
+	rssRunning        atomic.Bool
+	dispatchMu        sync.Mutex
+	schedMu           sync.Mutex
+	schedCancel       context.CancelFunc
+	schedDone         chan struct{}
+	schedWG           sync.WaitGroup
+	customTaskMu      sync.Mutex
+	customTaskRunning map[int64]bool
+	customTaskLastMin map[int64]string
 
 	// Bounded in-memory cache mapping (siteID:guid) -> raw download/magnet URLs
 	// so API search responses never leak passkeys while manual push still works.
@@ -75,6 +82,18 @@ func WithLibraryChecker(checker subscription.LibraryChecker) Option {
 
 func WithEpisodeLibraryChecker(checker EpisodeLibraryChecker) Option {
 	return func(s *Service) { s.episodeLibraryChecker = checker }
+}
+
+func WithMediaRecognizer(recognizer MediaRecognizer) Option {
+	return func(s *Service) { s.mediaRecognizer = recognizer }
+}
+
+func WithLibraryBaselineInspector(inspector LibraryBaselineInspector) Option {
+	return func(s *Service) { s.libraryInspector = inspector }
+}
+
+func WithCustomRSSNotifier(notifier CustomRSSNotifier) Option {
+	return func(s *Service) { s.customRSSNotifier = notifier }
 }
 
 func WithDownloadClientProvider(provider DownloadClientProvider) Option {
@@ -138,7 +157,10 @@ func (s *Service) EnsureSchema(ctx context.Context) error {
 	if s == nil || s.store == nil {
 		return nil
 	}
-	return s.store.EnsureSchema(ctx)
+	if err := s.store.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	return s.store.EnsureCustomRSSSchema(ctx)
 }
 
 // ---------------- Engine Config ----------------
@@ -1348,11 +1370,15 @@ func (s *Service) StartScheduler(ctx context.Context) {
 		return
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	s.schedCancel = cancel
-	s.schedDone = make(chan struct{})
+	s.schedDone = done
 	go func() {
-		defer close(s.schedDone)
-		ticker := time.NewTicker(1 * time.Minute)
+		defer func() {
+			s.schedWG.Wait()
+			close(done)
+		}()
+		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
 		var lastRunAt time.Time
 		for {
@@ -1383,6 +1409,24 @@ func (s *Service) StopScheduler() {
 }
 
 func (s *Service) tickRSSScheduler(ctx context.Context, now time.Time, lastRunAt *time.Time) {
+	// Dispatch independently enabled custom RSS & quality-wash tasks asynchronously on their 5-field Asia/Shanghai cron.
+	for _, task := range s.collectDueCustomRSSTasks(ctx, now) {
+		t := task
+		s.schedWG.Add(1)
+		go func() {
+			defer s.schedWG.Done()
+			runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			defer cancel()
+			dry := false
+			if _, err := s.RunCustomRSSTask(runCtx, t.ID, CustomRSSRunRequest{
+				DryRun:      &dry,
+				TriggerMode: "scheduled",
+			}); err != nil && !errors.Is(err, ErrRSSRunInProgress) && s.logger != nil {
+				s.logger.Warn("scheduled custom RSS task failed", "task_id", t.ID, "name", t.Name, "error", err.Error())
+			}
+		}()
+	}
+
 	cfg, err := s.store.GetConfig(ctx)
 	if err != nil || cfg == nil || !cfg.RSSEnabled {
 		return
