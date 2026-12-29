@@ -1986,9 +1986,9 @@ test('Subscription Center action buttons moved to Tab 2 (规则与导入) and Ta
     assert.equal(aboveSplit.includes(`id="${btnId}"`), true, `#sc-panel-templates must contain #${btnId} above .sc-split-shell`);
   }
 
-  // 3. CSS defines .sc-quick-actions-card without active backdrop-filter
-  const quickCardCss = css.match(/\.sc-quick-actions-card\s*\{([^}]*)\}/);
-  assert.ok(quickCardCss, '.sc-quick-actions-card CSS rule must exist');
+  // 3. CSS defines .sc-card.sc-quick-actions-card without active backdrop-filter
+  const quickCardCss = css.match(/\.sc-card\.sc-quick-actions-card\s*\{([^}]*)\}/);
+  assert.ok(quickCardCss, '.sc-card.sc-quick-actions-card CSS rule must exist');
   assert.match(quickCardCss[1], /backdrop-filter\s*:\s*none/);
   assert.match(quickCardCss[1], /-webkit-backdrop-filter\s*:\s*none/);
 
@@ -2158,4 +2158,55 @@ test('Apple Bento Tabs 2-5 polish regression: header glow, lowered Bento breakpo
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-monogram sc-rh-monogram--8/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-status-toggle is-on/);
   assert.match(elements['sc-rh-providers-grid'].innerHTML, /sc-rh-card-actions/);
+});
+
+test('PR #72 Carbon P2 regression: CSS cascade specificity, code-textarea ordering, PT free toggle dark/focus-visible, and unified PT details toggles', () => {
+  const tpl = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+
+  // P2-1: .sc-card.sc-quick-actions-card beats later .sc-card on desktop, dark mode, and mobile
+  const quickCardDesktop = css.match(/(^|\n)\.sc-card\.sc-quick-actions-card\s*\{([^}]*)\}/);
+  assert.ok(quickCardDesktop, '.sc-card.sc-quick-actions-card desktop rule must exist');
+  assert.match(quickCardDesktop[2], /padding\s*:\s*14px\s+16px/);
+  assert.match(quickCardDesktop[2], /border-color\s*:\s*rgba\(99,\s*102,\s*241,\s*0\.16\)/);
+  assert.match(quickCardDesktop[2], /backdrop-filter\s*:\s*none/);
+  assert.match(quickCardDesktop[2], /-webkit-backdrop-filter\s*:\s*none/);
+  assert.match(css, /html\.dark\s+\.sc-card\.sc-quick-actions-card\s*\{[^}]*border-color\s*:\s*rgba\(129,\s*140,\s*248,\s*0\.22\)/);
+  const mobileMediaIdx = css.indexOf('@media (max-width: 767px)');
+  assert.ok(mobileMediaIdx !== -1, '@media (max-width: 767px) block must exist');
+  const mobileCss = css.slice(mobileMediaIdx);
+  assert.match(mobileCss, /\.sc-card\.sc-quick-actions-card\s*\{[^}]*padding\s*:\s*13px\s+14px/);
+
+  // P2-2: .sc-input.sc-source-metric-input beats later .sc-input and .sc-input--sm while staying before .sc-input:focus
+  const metricInputMatch = css.match(/\.sc-input\.sc-source-metric-input\s*\{([^}]*)\}/);
+  assert.ok(metricInputMatch, '.sc-input.sc-source-metric-input rule must exist');
+  assert.match(metricInputMatch[1], /height\s*:\s*28px/);
+  assert.match(metricInputMatch[1], /padding\s*:\s*0\s+7px/);
+  assert.match(metricInputMatch[1], /border-radius\s*:\s*7px/);
+  assert.match(metricInputMatch[1], /background-color\s*:\s*var\(--ra-card\)/);
+  assert.match(metricInputMatch[1], /font-weight\s*:\s*700/);
+  const metricInputIdx = css.indexOf('.sc-input.sc-source-metric-input {');
+  const inputFocusIdx = css.indexOf('.sc-input:focus,');
+  assert.ok(metricInputIdx !== -1 && inputFocusIdx !== -1 && metricInputIdx < inputFocusIdx, '.sc-input.sc-source-metric-input must precede .sc-input:focus');
+
+  // P2-3: .sc-code-textarea appears after .sc-textarea so line-height: 1.58 wins, and before .sc-textarea:focus
+  const textareaIdx = css.indexOf('.sc-textarea {\n');
+  const codeTextareaIdx = css.indexOf('.sc-code-textarea {\n');
+  const textareaFocusIdx = css.indexOf('.sc-textarea:focus {');
+  assert.ok(textareaIdx !== -1 && codeTextareaIdx !== -1 && textareaFocusIdx !== -1);
+  assert.ok(textareaIdx < codeTextareaIdx, '.sc-code-textarea must be placed after .sc-textarea');
+  assert.ok(codeTextareaIdx < textareaFocusIdx, '.sc-code-textarea must precede .sc-textarea:focus');
+  const codeTextareaMatch = css.match(/\.sc-code-textarea\s*\{([^}]*)\}/);
+  assert.ok(codeTextareaMatch);
+  assert.match(codeTextareaMatch[1], /line-height\s*:\s*1\.58/);
+
+  // P2-4: .sc-pt-free-toggle checkbox dark track, dark checked border, and keyboard :focus-visible ring
+  assert.match(css, /html\.dark\s+\.sc-pt-free-toggle\s+input\[type="checkbox"\]\s*\{[^}]*background-color\s*:\s*rgba\(148,\s*163,\s*184,\s*0\.24\)[^}]*border-color\s*:\s*rgba\(255,\s*255,\s*255,\s*0\.12\)/);
+  assert.match(css, /html\.dark\s+\.sc-pt-free-toggle\s+input\[type="checkbox"\]:checked\s*\{[^}]*background-color\s*:\s*#10b981[^}]*border-color\s*:\s*#34d399/);
+  assert.match(css, /\.sc-pt-free-toggle\s+input\[type="checkbox"\]:focus-visible\s*\{[^}]*outline\s*:\s*2px\s+solid\s+#6366f1[^}]*outline-offset\s*:\s*2px/);
+
+  // P2-4: both .sc-pt-details blocks in Tab 4 use unified .sc-pt-details-toggle capsule with chevron
+  const detailsToggles = tpl.match(/class="sc-pt-details-toggle"><span>展开 \/ 收起<\/span><i class="fa-solid fa-chevron-down sc-pt-details-chevron" aria-hidden="true"><\/i><\/span>/g) || [];
+  assert.equal(detailsToggles.length, 2, 'both .sc-pt-details summaries must use .sc-pt-details-toggle with rotating chevron');
+  assert.doesNotMatch(tpl, /点击展开\/收起/, 'legacy plain text toggle hint must be replaced');
 });

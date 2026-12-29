@@ -458,7 +458,7 @@ html.dark .sc-kpi-card--amber.is-active {
 }
 
 /* Quick Actions & JSON Backup Card (Moved to Tab 2: 规则与导入) */
-.sc-quick-actions-card {
+.sc-card.sc-quick-actions-card {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -471,7 +471,7 @@ html.dark .sc-kpi-card--amber.is-active {
     -webkit-backdrop-filter: none;
 }
 
-html.dark .sc-quick-actions-card {
+html.dark .sc-card.sc-quick-actions-card {
     background: linear-gradient(155deg, rgba(99, 102, 241, 0.12) 0%, var(--ra-card) 62%);
     border-color: rgba(129, 140, 248, 0.22);
 }
@@ -933,7 +933,7 @@ html.dark .sc-brand-pill--bangumi {
     white-space: nowrap;
 }
 
-.sc-source-metric-input {
+.sc-input.sc-source-metric-input {
     height: 28px;
     padding: 0 7px;
     border-radius: 7px;
@@ -1030,19 +1030,6 @@ html.dark .sc-brand-pill--bangumi {
     height: 36px;
 }
 
-.sc-code-textarea {
-    padding: 10px 12px;
-    line-height: 1.58;
-    border-radius: 12px;
-    background-color: rgba(15, 23, 42, 0.032);
-    border-color: var(--ra-border-strong);
-}
-
-html.dark .sc-code-textarea {
-    background-color: rgba(0, 0, 0, 0.28);
-    border-color: rgba(255, 255, 255, 0.1);
-}
-
 .sc-select,
 .sc-toolbar .ra-select {
     cursor: pointer;
@@ -1070,6 +1057,19 @@ html.dark .sc-toolbar .ra-select {
     display: block;
     resize: vertical;
     line-height: 1.5;
+}
+
+.sc-code-textarea {
+    padding: 10px 12px;
+    line-height: 1.58;
+    border-radius: 12px;
+    background-color: rgba(15, 23, 42, 0.032);
+    border-color: var(--ra-border-strong);
+}
+
+html.dark .sc-code-textarea {
+    background-color: rgba(0, 0, 0, 0.28);
+    border-color: rgba(255, 255, 255, 0.1);
 }
 
 .sc-input::placeholder,
@@ -2018,6 +2018,11 @@ html.dark .sc-pt-free-toggle:has(input:checked) {
     transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 
+html.dark .sc-pt-free-toggle input[type="checkbox"] {
+    background-color: rgba(148, 163, 184, 0.24);
+    border-color: rgba(255, 255, 255, 0.12);
+}
+
 .sc-pt-free-toggle input[type="checkbox"]::after {
     content: "";
     position: absolute;
@@ -2036,8 +2041,18 @@ html.dark .sc-pt-free-toggle:has(input:checked) {
     border-color: #059669;
 }
 
+html.dark .sc-pt-free-toggle input[type="checkbox"]:checked {
+    background-color: #10b981;
+    border-color: #34d399;
+}
+
 .sc-pt-free-toggle input[type="checkbox"]:checked::after {
     transform: translateX(12px);
+}
+
+.sc-pt-free-toggle input[type="checkbox"]:focus-visible {
+    outline: 2px solid #6366f1;
+    outline-offset: 2px;
 }
 
 .sc-pt-search-actions .sc-pt-search-cta {
@@ -3536,7 +3551,7 @@ html.dark .sc-page table[data-app-table] thead th {
         padding: 14px 15px;
         border-radius: 16px;
     }
-    .sc-quick-actions-card {
+    .sc-card.sc-quick-actions-card {
         padding: 13px 14px;
     }
     .sc-quick-actions-card .sc-toolbar-actions {
