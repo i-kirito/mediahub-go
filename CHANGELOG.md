@@ -1,5 +1,12 @@
 # MediaHub 更新日志
 
+## [2.1.33] - 2026-12-29
+
+> 2.1.33 版本：新增管理员严格白名单与防 SSRF 外部海报代理接口 `GET /api/proxy/external_poster`，恢复豆瓣与 Bangumi 封面正常加载且保留 TMDB 优先（PR #91）；适配 qBittorrent v5.3+ 推种 JSON 成功响应与 `HTTP 409 Conflict` 只读去重核验，终止自定义 RSS 30 分钟循环失败（PR #92）。
+
+- **新增 · 豆瓣与 Bangumi 外部海报代理（PR #91）**：新增管理员严格白名单与防 SSRF 外部海报代理接口 `GET /api/proxy/external_poster`（放行 `img[1-9].doubanio.com` 携带 Referer 与 `lain.bgm.tv` 封面并自动将 `http://lain.bgm.tv` 规范化升级为 `https://`，禁重定向、拨号期私网拦截、带内存与磁盘缓存并接入 `clear_cache`），同步更新订阅中心海报墙、仪表盘卡片/详情浮窗与热门引擎，恢复豆瓣与 Bangumi 封面正常加载且保留 TMDB 优先。
+- **修复 · qBittorrent v5.3+ 推种兼容与 HTTP 409 去重（PR #92）**：适配 qBittorrent v5.3+ `/api/v2/torrents/add` JSON 成功响应（校验 `failure_count == 0` 且含新增/挂起成功计数，异常严格 fail-closed），遇到 `HTTP 409 Conflict` 时复用同一会话只读核验 `/api/v2/torrents/info`（兼容 BitTorrent v1/v2 与混合磁链 `infohash`），确认客户端已存在后记为重复跳过并同步自定义 RSS 状态，终止 30 分钟循环失败。
+
 ## [2.1.32] - 2026-12-29
 
 > 2.1.32 版本：恢复独立「缺失管理」（`/gaps`）桌面侧边栏、移动端导航、全局搜索与仪表盘入口，取消默认跳往 `/subscriptions?tab=gaps` 并从订阅中心移出合并页签（保留 `/subscriptions?tab=gaps` 安全 302 跳转至 `/gaps` 并收紧 `/subscriptions` 管理员权限）；完整对齐并默认启用 FBZ 原生缺集对接（`fbz_native`），补齐分页游标保护、数据源切换、FBZ 库 UUID 排除过滤、显式扫描与缓存强制刷新、单集/整季批量忽略恢复，并清理 `gaps` 相关页面全部活跃 `backdrop-filter`（PR #90）。
