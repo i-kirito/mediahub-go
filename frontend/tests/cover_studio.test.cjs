@@ -533,3 +533,228 @@ test('cover-studio.js supports URL-delivery preview, blob->dataURL fallback on i
   assert.equal(elements['cs-preview-error'].hidden, false);
   assert.match(elements['cs-preview-error-text'].textContent, /render failed/);
 });
+
+test('cover-studio.js commits preview state atomically, revokes failed ObjectURLs, and cleans up superseded image listeners', async () => {
+  const js = fs.readFileSync(JS_PATH, 'utf8');
+  const elements = {};
+  const makeEl = (id) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const el = {
+      id,
+      value: '',
+      checked: false,
+      type: 'text',
+      hidden: false,
+      complete: false,
+      naturalWidth: 0,
+      naturalHeight: 0,
+      _src: '',
+      _attrSrc: null,
+      get src() { return this._src; },
+      set src(v) {
+        this._src = v;
+        this._attrSrc = v;
+        if (typeof this.onSrcAssigned === 'function') this.onSrcAssigned(v);
+      },
+      getAttribute(name) {
+        return name === 'src' ? this._attrSrc : null;
+      },
+      removeAttribute(name) {
+        if (name === 'src') {
+          this._src = '';
+          this._attrSrc = null;
+        }
+      },
+      innerHTML: '',
+      textContent: '',
+      dataset: {},
+      className: '',
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) classes.has(c) ? classes.delete(c) : classes.add(c);
+          else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+      },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      removeEventListener(ev, fn) {
+        if (!listeners.has(ev)) return;
+        listeners.set(ev, listeners.get(ev).filter(x => x !== fn));
+      },
+      listenerCount(ev) {
+        return (listeners.get(ev) || []).length;
+      },
+      emit(ev) {
+        const list = [...(listeners.get(ev) || [])];
+        list.forEach(fn => fn());
+      },
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    };
+    elements[id] = el;
+    return el;
+  };
+
+  makeEl('cover-studio-modal');
+  for (const id of [
+    'cs-preview-loading', 'cs-preview-loading-text', 'cs-preview-error', 'cs-preview-error-text',
+    'cs-preview-img', 'cs-preview-meta', 'cs-notice-bar', 'cs-notice-text', 'cs-title-text', 'cs-format-select',
+  ]) {
+    makeEl(id);
+  }
+
+  const revokedUrls = [];
+  let blobCounter = 0;
+  let fetchMode = 'url-good';
+
+  const ctx = {
+    console,
+    Image: function () {},
+    AbortController,
+    URL: {
+      createObjectURL: () => `blob:obj-${++blobCounter}`,
+      revokeObjectURL: (u) => { revokedUrls.push(u); },
+    },
+    structuredClone: v => JSON.parse(JSON.stringify(v)),
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval() {},
+    document: {
+      cookie: '',
+      body: { classList: { add() {}, remove() {} } },
+      getElementById: id => elements[id] || null,
+      querySelector: () => null,
+      addEventListener() {},
+    },
+    async fetch(url) {
+      if (!url.includes('/preview')) {
+        return { ok: true, status: 200, async json() { return { status: 'success', success: true, data: {} }; } };
+      }
+      if (fetchMode === 'url-good') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['Content-Type', 'application/json']]),
+          async json() {
+            return {
+              status: 'success',
+              data: {
+                preview_url: '/api/plugins/cover_studio/preview/tok-good',
+                mime_type: 'image/png',
+                width: 1280,
+                height: 720,
+                frames: 1,
+                size_bytes: 10240,
+              },
+            };
+          },
+        };
+      }
+      if (fetchMode === 'blob-bad-decode') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['Content-Type', 'image/gif'], ['X-Cover-Width', '960'], ['X-Cover-Height', '540'], ['X-Cover-Frames', '8']]),
+          async blob() { return { size: 8192, type: 'image/gif' }; },
+        };
+      }
+      if (fetchMode === 'blob-hang') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['Content-Type', 'image/png'], ['X-Cover-Width', '1280'], ['X-Cover-Height', '720'], ['X-Cover-Frames', '1']]),
+          async blob() { return { size: 2048, type: 'image/png' }; },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['Content-Type', 'application/json']]),
+        async json() {
+          return {
+            status: 'success',
+            data: {
+              preview_url: '/api/plugins/cover_studio/preview/tok-second',
+              mime_type: 'image/jpeg',
+              width: 1280,
+              height: 720,
+              frames: 1,
+              size_bytes: 20480,
+            },
+          };
+        },
+      };
+    },
+  };
+  ctx.window = ctx;
+
+  const img = elements['cs-preview-img'];
+  let deferLoadFor = null;
+  img.onSrcAssigned = (v) => {
+    if (v === deferLoadFor) return;
+    setTimeout(() => {
+      if (v.startsWith('blob:')) {
+        img.naturalWidth = 0;
+        img.naturalHeight = 0;
+        img.emit('error');
+      } else {
+        img.complete = true;
+        img.naturalWidth = 1280;
+        img.naturalHeight = 720;
+        img.emit('load');
+      }
+    }, 0);
+  };
+
+  vm.runInNewContext(js, ctx);
+  const panel = ctx.window.CoverStudioPanel;
+
+  // 1. Initial URL preview succeeds and commits state.
+  fetchMode = 'url-good';
+  await panel.renderPreview();
+  assert.equal(panel.state.previewUrl, '/api/plugins/cover_studio/preview/tok-good');
+  assert.equal(panel.state.previewMime, 'image/png');
+  assert.equal(panel.state.previewImageCleanup, null);
+
+  // 2. Subsequent blob preview fails image decoding (no FileReader fallback):
+  //    previous committed state must remain intact and failed ObjectURL must be revoked.
+  fetchMode = 'blob-bad-decode';
+  await panel.renderPreview();
+  assert.equal(panel.state.previewUrl, '/api/plugins/cover_studio/preview/tok-good', 'failed decode must not overwrite prior previewUrl');
+  assert.equal(panel.state.previewMime, 'image/png', 'failed decode must not overwrite prior previewMime');
+  assert.ok(revokedUrls.includes('blob:obj-1'), 'failed ObjectURL must be revoked immediately');
+  assert.equal(panel.state.previewImageCleanup, null);
+
+  // 3. Concurrent renderPreview: first image stays pending while second starts;
+  //    first cleanup must be revoked immediately and never interfere with second result.
+  deferLoadFor = 'blob:obj-2';
+  fetchMode = 'blob-hang';
+  const p1 = panel.renderPreview();
+  // Wait a microtask tick so p1 reaches loadImageElement and registers previewImageCleanup.
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(typeof panel.state.previewImageCleanup, 'function', 'first pending load must register previewImageCleanup');
+  assert.equal(img.listenerCount('load'), 1);
+  assert.equal(img.listenerCount('error'), 1);
+
+  const firstCleanup = panel.state.previewImageCleanup;
+  fetchMode = 'url-second';
+  deferLoadFor = null;
+  const p2 = panel.renderPreview();
+  assert.notEqual(panel.state.previewImageCleanup, firstCleanup, 'second renderPreview must clear previous previewImageCleanup immediately');
+  assert.equal(img.listenerCount('load'), 0, 'previous image load listener must be detached before second fetch completes');
+
+  await Promise.all([p1, p2]);
+  assert.ok(revokedUrls.includes('blob:obj-2'), 'superseded ObjectURL must be revoked');
+  assert.equal(panel.state.previewUrl, '/api/plugins/cover_studio/preview/tok-second');
+  assert.equal(panel.state.previewMime, 'image/jpeg');
+  assert.equal(img.src, '/api/plugins/cover_studio/preview/tok-second');
+  assert.equal(panel.state.previewImageCleanup, null);
+});

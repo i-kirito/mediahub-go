@@ -713,7 +713,7 @@ func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (*Render
 		}
 	}
 
-	// Gather posters: explicit asset_ids -> library-scoped saved assets -> cached/concurrent live media server posters -> placeholders.
+	// Gather posters: explicit asset_ids -> (live media refresh when requested) -> library-scoped saved assets -> cached/concurrent live media server posters -> placeholders.
 	posterSource := "placeholder"
 	if len(req.PosterBytes) > 0 {
 		posterSource = "custom"
@@ -726,6 +726,12 @@ func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (*Render
 		}
 		if len(req.PosterBytes) > 0 {
 			posterSource = "custom"
+		}
+	}
+	if len(req.PosterBytes) == 0 && req.RefreshPosters && req.LibraryID != "" && s.gateway != nil && s.gateway.Configured() {
+		if fetched := s.fetchLibraryPostersCached(ctx, req.LibraryID, true); len(fetched) > 0 {
+			req.PosterBytes = fetched
+			posterSource = "media"
 		}
 	}
 	if len(req.PosterBytes) == 0 && req.LibraryID != "" {
@@ -746,8 +752,8 @@ func (s *Service) RenderPreview(ctx context.Context, req RenderRequest) (*Render
 			posterSource = "assets"
 		}
 	}
-	if len(req.PosterBytes) == 0 && req.LibraryID != "" && s.gateway != nil && s.gateway.Configured() {
-		if fetched := s.fetchLibraryPostersCached(ctx, req.LibraryID, req.RefreshPosters); len(fetched) > 0 {
+	if len(req.PosterBytes) == 0 && !req.RefreshPosters && req.LibraryID != "" && s.gateway != nil && s.gateway.Configured() {
+		if fetched := s.fetchLibraryPostersCached(ctx, req.LibraryID, false); len(fetched) > 0 {
 			req.PosterBytes = fetched
 			posterSource = "media"
 		}

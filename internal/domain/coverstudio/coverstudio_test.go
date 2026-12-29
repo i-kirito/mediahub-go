@@ -1569,3 +1569,225 @@ func (c *countingPosterGateway) FetchItemImage(ctx context.Context, itemID, imag
 	c.mu.Unlock()
 	return c.fakeMediaGateway.FetchItemImage(ctx, itemID, imagePath, maxWidth)
 }
+
+func TestRepackSFNTRejectsAmplificationAndDeduplicatesTTCOffsets(t *testing.T) {
+	// 1. Overlapping table offsets causing totalPayload > len(data) + numTables*4 must be rejected.
+	const numTables = 8
+	const payloadLen = 4096
+	dirEnd := 12 + numTables*16
+	malformedTTF := make([]byte, dirEnd+payloadLen)
+	binary.BigEndian.PutUint32(malformedTTF[0:4], 0x00010000)
+	binary.BigEndian.PutUint16(malformedTTF[4:6], numTables)
+	for i := 0; i < numTables; i++ {
+		recOff := 12 + i*16
+		copy(malformedTTF[recOff:recOff+4], []byte{'t', '0', '0', byte('0' + i)})
+		binary.BigEndian.PutUint32(malformedTTF[recOff+8:recOff+12], uint32(dirEnd))
+		binary.BigEndian.PutUint32(malformedTTF[recOff+12:recOff+16], uint32(payloadLen))
+	}
+	if repacked, ok := repackSFNTAtOffset(malformedTTF, 0); ok || repacked != nil {
+		t.Fatalf("expected overlapping-table TTF to be rejected, got ok=%v len=%d", ok, len(repacked))
+	}
+	if _, _, _, err := ValidateFontBytes(malformedTTF); err == nil {
+		t.Fatalf("expected ValidateFontBytes to reject overlapping-table TTF")
+	}
+
+	// Wrap the same overlapping-table subfont inside a TTC header.
+	malformedTTC := make([]byte, 16+len(malformedTTF))
+	copy(malformedTTC[0:4], "ttcf")
+	binary.BigEndian.PutUint32(malformedTTC[4:8], 0x00010000)
+	binary.BigEndian.PutUint32(malformedTTC[8:12], 1)
+	binary.BigEndian.PutUint32(malformedTTC[12:16], 16)
+	copy(malformedTTC[16:], malformedTTF)
+	for i := 0; i < numTables; i++ {
+		recOff := 16 + 12 + i*16
+		binary.BigEndian.PutUint32(malformedTTC[recOff+8:recOff+12], uint32(16+dirEnd))
+	}
+	if repacked, ok := repackSFNTAtOffset(malformedTTC, 16); ok || repacked != nil {
+		t.Fatalf("expected overlapping-table TTC subfont to be rejected, got ok=%v len=%d", ok, len(repacked))
+	}
+	if _, _, _, err := ValidateFontBytes(malformedTTC); err == nil {
+		t.Fatalf("expected ValidateFontBytes to reject overlapping-table TTC")
+	}
+
+	// 2. Duplicate table tags and out-of-bounds table records must be rejected.
+	dupTagTTF := make([]byte, 12+2*16+16)
+	binary.BigEndian.PutUint32(dupTagTTF[0:4], 0x00010000)
+	binary.BigEndian.PutUint16(dupTagTTF[4:6], 2)
+	copy(dupTagTTF[12:16], "head")
+	binary.BigEndian.PutUint32(dupTagTTF[20:24], 44)
+	binary.BigEndian.PutUint32(dupTagTTF[24:28], 8)
+	copy(dupTagTTF[28:32], "head")
+	binary.BigEndian.PutUint32(dupTagTTF[36:40], 52)
+	binary.BigEndian.PutUint32(dupTagTTF[40:44], 8)
+	if _, ok := repackSFNTAtOffset(dupTagTTF, 0); ok {
+		t.Fatalf("expected duplicate table tag SFNT to be rejected")
+	}
+
+	oobTTF := make([]byte, 12+2*16+16)
+	binary.BigEndian.PutUint32(oobTTF[0:4], 0x00010000)
+	binary.BigEndian.PutUint16(oobTTF[4:6], 2)
+	copy(oobTTF[12:16], "head")
+	binary.BigEndian.PutUint32(oobTTF[20:24], 44)
+	binary.BigEndian.PutUint32(oobTTF[24:28], 8)
+	copy(oobTTF[28:32], "maxp")
+	binary.BigEndian.PutUint32(oobTTF[36:40], 9999)
+	binary.BigEndian.PutUint32(oobTTF[40:44], 8)
+	if _, ok := repackSFNTAtOffset(oobTTF, 0); ok {
+		t.Fatalf("expected out-of-bounds table SFNT to be rejected")
+	}
+
+	// 3. Duplicate subfont offsets in TTC must be deduplicated and capped at 32.
+	dupOnlyTTC := make([]byte, 12+64*4+64)
+	copy(dupOnlyTTC[0:4], "ttcf")
+	binary.BigEndian.PutUint32(dupOnlyTTC[4:8], 0x00010000)
+	binary.BigEndian.PutUint32(dupOnlyTTC[8:12], 64)
+	for i := 0; i < 64; i++ {
+		binary.BigEndian.PutUint32(dupOnlyTTC[12+i*4:16+i*4], 12+64*4)
+	}
+	gotDup := readTTCSubfontOffsets(dupOnlyTTC)
+	if len(gotDup) != 1 || gotDup[0] != 12+64*4 {
+		t.Fatalf("expected 1 deduplicated offset, got %v", gotDup)
+	}
+
+	manyUniqueTTC := make([]byte, 12+80*4+80*16)
+	copy(manyUniqueTTC[0:4], "ttcf")
+	binary.BigEndian.PutUint32(manyUniqueTTC[4:8], 0x00010000)
+	binary.BigEndian.PutUint32(manyUniqueTTC[8:12], 80)
+	baseOff := 12 + 80*4
+	for i := 0; i < 80; i++ {
+		off := baseOff + (i%50)*16
+		binary.BigEndian.PutUint32(manyUniqueTTC[12+i*4:16+i*4], uint32(off))
+	}
+	gotCapped := readTTCSubfontOffsets(manyUniqueTTC)
+	if len(gotCapped) != maxTTCRepackOffsets {
+		t.Fatalf("expected capped %d unique offsets, got %d", maxTTCRepackOffsets, len(gotCapped))
+	}
+	seen := make(map[int]bool, len(gotCapped))
+	for _, off := range gotCapped {
+		if seen[off] {
+			t.Fatalf("duplicate offset %d in %v", off, gotCapped)
+		}
+		seen[off] = true
+	}
+}
+
+func TestRefreshPostersPrioritizesMediaServerOverLibraryAssets(t *testing.T) {
+	var posterFetches int
+	gw := newFakeGateway(true)
+	gw.libraries = []MediaLibrary{
+		{ID: "lib-cinema", Name: "4K 影院", ItemCount: 48},
+	}
+	countingGW := &countingPosterGateway{fakeMediaGateway: gw, fetches: &posterFetches}
+	svc, _ := openTestService(t, countingGW)
+	ctx := context.Background()
+
+	// Seed a library-scoped poster asset.
+	assetPNG := makeSyntheticPNG(200, 300, color.RGBA{180, 60, 90, 255})
+	if _, err := svc.UploadAsset(ctx, "saved-poster.png", "poster", "lib-cinema", assetPNG); err != nil {
+		t.Fatalf("UploadAsset: %v", err)
+	}
+
+	d := DefaultDesign()
+	d.Mode = "fbz"
+	d.FBZStyle = "fbz_imax"
+	d.Width = 480
+	d.Height = 270
+	d.Animated = false
+	d.Format = "png"
+
+	// Without refresh_posters, existing library poster assets take precedence.
+	resAssets, err := svc.RenderPreview(ctx, RenderRequest{
+		LibraryID:      "lib-cinema",
+		LibraryName:    "4K 影院",
+		Design:         d,
+		RefreshPosters: false,
+	})
+	if err != nil {
+		t.Fatalf("RenderPreview(default): %v", err)
+	}
+	if resAssets.PosterSource != "assets" || posterFetches != 0 {
+		t.Fatalf("expected saved assets without gateway fetch, got source=%q fetches=%d", resAssets.PosterSource, posterFetches)
+	}
+
+	// With refresh_posters=true, live media server posters are refreshed and returned.
+	resRefresh, err := svc.RenderPreview(ctx, RenderRequest{
+		LibraryID:      "lib-cinema",
+		LibraryName:    "4K 影院",
+		Design:         d,
+		RefreshPosters: true,
+	})
+	if err != nil {
+		t.Fatalf("RenderPreview(refresh_posters=true): %v", err)
+	}
+	if resRefresh.PosterSource != "media" || posterFetches != 4 {
+		t.Fatalf("expected live media refresh (source=media, fetches=4), got source=%q fetches=%d", resRefresh.PosterSource, posterFetches)
+	}
+}
+
+func TestFBZStaticAndCustomBackgroundCacheNoPanic(t *testing.T) {
+	fm := NewFontManager("")
+	posters := [][]byte{
+		makeSyntheticPNG(200, 300, color.RGBA{40, 100, 200, 255}),
+		makeSyntheticPNG(200, 300, color.RGBA{200, 80, 60, 255}),
+		makeSyntheticPNG(200, 300, color.RGBA{60, 180, 110, 255}),
+		makeSyntheticPNG(200, 300, color.RGBA{180, 140, 40, 255}),
+	}
+	customBg := makeSyntheticPNG(480, 270, color.RGBA{20, 30, 50, 255})
+
+	for _, styleID := range []string{"fbz_imax", "fbz_detail", "fbz_404", "fbz_trailer"} {
+		for _, withBg := range []bool{false, true} {
+			d := DefaultDesign()
+			d.Mode = "fbz"
+			d.FBZStyle = styleID
+			d.Width = 480
+			d.Height = 270
+			d.Animated = false
+			d.Format = "png"
+			d.Title.Text = "静态测试"
+
+			req := RenderRequest{
+				Design:      d,
+				PosterBytes: posters,
+			}
+			if withBg {
+				req.BgBytes = customBg
+			}
+			res, err := RenderFBZ(fm, req)
+			if err != nil {
+				t.Fatalf("RenderFBZ(%s, withBg=%v): %v", styleID, withBg, err)
+			}
+			if _, err := png.Decode(bytes.NewReader(res.Data)); err != nil {
+				t.Fatalf("invalid PNG for %s (withBg=%v): %v", styleID, withBg, err)
+			}
+		}
+	}
+
+	// Verify frame cache skips unused backdrops in static/custom-bg mode.
+	decoded := decodeOrFallbackPosters(fm, posters, 4, "测试")
+	imaxSpec, _ := NormalizeFBZStyle("fbz_imax")
+	imaxCacheBg := newFBZFrameCache(imaxSpec, DefaultDesign(), 480, 270, decoded, 1, true)
+	if imaxCacheBg.fullHero != nil {
+		t.Fatalf("expected fbz_imax with custom bg to skip fullHero allocation")
+	}
+	if imaxCacheBg.cardCrops[1] == nil || imaxCacheBg.cardCrops[0] != nil {
+		t.Fatalf("expected fbz_imax static cache to only populate cardCrops[1%%n]")
+	}
+
+	detailSpec, _ := NormalizeFBZStyle("fbz_detail")
+	detailCacheStatic := newFBZFrameCache(detailSpec, DefaultDesign(), 480, 270, decoded, 1, false)
+	if detailCacheStatic.blurBackdrop[0] == nil || detailCacheStatic.blurBackdrop[1] != nil {
+		t.Fatalf("expected fbz_detail static cache to only blur index 0")
+	}
+	if detailCacheStatic.cardCrops[0] == nil || detailCacheStatic.cardCrops[1] != nil {
+		t.Fatalf("expected fbz_detail static cache to only crop main card index 0")
+	}
+	for i, th := range detailCacheStatic.thumbCrops {
+		if th == nil {
+			t.Fatalf("expected fbz_detail thumbCrops[%d] to be populated", i)
+		}
+	}
+	detailCacheBg := newFBZFrameCache(detailSpec, DefaultDesign(), 480, 270, decoded, 1, true)
+	if detailCacheBg.blurBackdrop != nil {
+		t.Fatalf("expected fbz_detail with custom bg to skip blurBackdrop allocation")
+	}
+}

@@ -85,7 +85,7 @@ func RenderFBZContext(ctx context.Context, fm *FontManager, req RenderRequest) (
 
 	// Precompute per-frame-invariant poster crops/blurs so multi-frame GIF rendering
 	// avoids redundant Sobel saliency crops and blurs on every single frame.
-	cache := newFBZFrameCache(spec, d, w, h, posters)
+	cache := newFBZFrameCache(spec, d, w, h, posters, frameCount, bgImg != nil)
 
 	frames := make([]*image.RGBA, frameCount)
 	if frameCount <= 1 {
@@ -216,10 +216,13 @@ type fbzFrameCache struct {
 	trailerHero  []*image.RGBA
 }
 
-func newFBZFrameCache(spec FBZStyleSpec, d DesignSchema, w, h int, posters []*image.RGBA) *fbzFrameCache {
+func newFBZFrameCache(spec FBZStyleSpec, d DesignSchema, w, h int, posters []*image.RGBA, frameCount int, hasCustomBg bool) *fbzFrameCache {
 	c := &fbzFrameCache{}
 	scaleY := float64(h) / float64(DefaultCanvasHeight)
 	n := len(posters)
+	if n == 0 {
+		return c
+	}
 	switch spec.ID {
 	case "fbz_prologue":
 		cols := 6
@@ -233,25 +236,47 @@ func newFBZFrameCache(spec FBZStyleSpec, d DesignSchema, w, h int, posters []*im
 	case "fbz_imax":
 		cardW := int(float64(w) * 0.24)
 		cardH := int(float64(cardW) * 1.44)
-		c.fullHero = make([]*image.RGBA, n)
+		if !hasCustomBg {
+			c.fullHero = make([]*image.RGBA, n)
+		}
 		c.cardCrops = make([]*image.RGBA, n)
-		for i, p := range posters {
-			hero := SmartCrop(p, w, h, false)
-			bright := 0.82 * clampFloat(d.Background.Brightness, 0.3, 1.8)
-			AdjustBrightness(hero, bright)
-			c.fullHero[i] = hero
-			c.cardCrops[i] = SmartCrop(p, cardW, cardH, false)
+		bright := 0.82 * clampFloat(d.Background.Brightness, 0.3, 1.8)
+		if frameCount <= 1 {
+			if !hasCustomBg {
+				hero := SmartCrop(posters[0], w, h, false)
+				AdjustBrightness(hero, bright)
+				c.fullHero[0] = hero
+			}
+			nextIdx := 1 % n
+			c.cardCrops[nextIdx] = SmartCrop(posters[nextIdx], cardW, cardH, false)
+		} else {
+			for i, p := range posters {
+				if !hasCustomBg {
+					hero := SmartCrop(p, w, h, false)
+					AdjustBrightness(hero, bright)
+					c.fullHero[i] = hero
+				}
+				c.cardCrops[i] = SmartCrop(p, cardW, cardH, false)
+			}
 		}
 	case "fbz_404":
 		c.fullHero = make([]*image.RGBA, n)
-		for i, p := range posters {
-			c.fullHero[i] = SmartCrop(p, w, h, false)
+		if frameCount <= 1 {
+			c.fullHero[0] = SmartCrop(posters[0], w, h, false)
+		} else {
+			for i, p := range posters {
+				c.fullHero[i] = SmartCrop(p, w, h, false)
+			}
 		}
 	case "fbz_trailer":
 		tw := int(float64(w) * 0.66)
 		c.trailerHero = make([]*image.RGBA, n)
-		for i, p := range posters {
-			c.trailerHero[i] = SmartCrop(p, tw, h, false)
+		if frameCount <= 1 {
+			c.trailerHero[0] = SmartCrop(posters[0], tw, h, false)
+		} else {
+			for i, p := range posters {
+				c.trailerHero[i] = SmartCrop(p, tw, h, false)
+			}
 		}
 	case "fbz_surround":
 		cardW := int(float64(w) * 0.19)
@@ -276,15 +301,23 @@ func newFBZFrameCache(spec FBZStyleSpec, d DesignSchema, w, h int, posters []*im
 		if blurRad <= 0 {
 			blurRad = 14
 		}
-		c.blurBackdrop = make([]*image.RGBA, n)
+		if !hasCustomBg {
+			c.blurBackdrop = make([]*image.RGBA, n)
+		}
 		c.cardCrops = make([]*image.RGBA, n)
 		c.thumbCrops = make([]*image.RGBA, n)
+		bright := 0.44 * clampFloat(d.Background.Brightness, 0.3, 1.8)
 		for i, p := range posters {
-			bg := FastBlur(SmartCrop(p, w, h, false), blurRad)
-			AdjustBrightness(bg, 0.44*clampFloat(d.Background.Brightness, 0.3, 1.8))
-			c.blurBackdrop[i] = bg
-			c.cardCrops[i] = SmartCrop(p, mainW, mainH, false)
 			c.thumbCrops[i] = SmartCrop(p, thumbW, thumbH, false)
+			if frameCount <= 1 && i != 0 {
+				continue
+			}
+			if !hasCustomBg {
+				bg := FastBlur(SmartCrop(p, w, h, false), blurRad)
+				AdjustBrightness(bg, bright)
+				c.blurBackdrop[i] = bg
+			}
+			c.cardCrops[i] = SmartCrop(p, mainW, mainH, false)
 		}
 	default: // fbz_fan
 		cardW := int(float64(w) * 0.17)

@@ -111,11 +111,13 @@ func parseSFNTWithAlignmentFallback(data []byte) (*opentype.Font, error) {
 func parseBestFromCollection(data []byte) (*opentype.Font, error) {
 	col, err := opentype.ParseCollection(data)
 	var first *opentype.Font
+	hadParseErr := err != nil || col == nil
 	if err == nil && col != nil {
 		n := col.NumFonts()
 		for i := 0; i < n; i++ {
 			f, fErr := col.Font(i)
 			if fErr != nil || f == nil {
+				hadParseErr = true
 				continue
 			}
 			if first == nil {
@@ -132,21 +134,23 @@ func parseBestFromCollection(data []byte) (*opentype.Font, error) {
 	// "sfnt: invalid table offset". Repacking each subfont into a clean
 	// 4-byte-aligned standalone SFNT buffer allows pure-Go opentype.Parse
 	// to load full CJK outlines cleanly with zero CGO.
-	if offsets := readTTCSubfontOffsets(data); len(offsets) > 0 {
-		for _, off := range offsets {
-			repacked, ok := repackSFNTAtOffset(data, off)
-			if !ok {
-				continue
-			}
-			f, fErr := opentype.Parse(repacked)
-			if fErr != nil || f == nil {
-				continue
-			}
-			if first == nil {
-				first = f
-			}
-			if fontHasCJK(f) {
-				return f, nil
+	if hadParseErr || first == nil {
+		if offsets := readTTCSubfontOffsets(data); len(offsets) > 0 {
+			for _, off := range offsets {
+				repacked, ok := repackSFNTAtOffset(data, off)
+				if !ok {
+					continue
+				}
+				f, fErr := opentype.Parse(repacked)
+				if fErr != nil || f == nil {
+					continue
+				}
+				if first == nil {
+					first = f
+				}
+				if fontHasCJK(f) {
+					return f, nil
+				}
 			}
 		}
 	}
@@ -159,6 +163,8 @@ func parseBestFromCollection(data []byte) (*opentype.Font, error) {
 	return first, nil
 }
 
+const maxTTCRepackOffsets = 32
+
 func readTTCSubfontOffsets(data []byte) []int {
 	if len(data) < 16 || string(data[:4]) != "ttcf" {
 		return nil
@@ -170,10 +176,12 @@ func readTTCSubfontOffsets(data []byte) []int {
 	if 12+n*4 > len(data) {
 		return nil
 	}
-	offsets := make([]int, 0, n)
-	for i := 0; i < n; i++ {
+	offsets := make([]int, 0, min(n, maxTTCRepackOffsets))
+	seen := make(map[int]bool, n)
+	for i := 0; i < n && len(offsets) < maxTTCRepackOffsets; i++ {
 		off := int(binary.BigEndian.Uint32(data[12+i*4 : 16+i*4]))
-		if off >= 12 && off+12 <= len(data) {
+		if off >= 12 && off+12 <= len(data) && !seen[off] {
+			seen[off] = true
 			offsets = append(offsets, off)
 		}
 	}
@@ -210,26 +218,36 @@ func repackSFNTAtOffset(data []byte, baseOffset int) ([]byte, bool) {
 		length   int
 	}
 	tables := make([]tblRec, 0, numTables)
+	seenTags := make(map[[4]byte]bool, numTables)
+	maxAllowed := min(len(data)+numTables*4, 64<<20)
 	totalPayload := 0
 	for i := 0; i < numTables; i++ {
 		recOff := baseOffset + 12 + i*16
 		var tag [4]byte
 		copy(tag[:], data[recOff:recOff+4])
+		if seenTags[tag] {
+			return nil, false
+		}
+		seenTags[tag] = true
 		csum := binary.BigEndian.Uint32(data[recOff+4 : recOff+8])
 		tOff := int(binary.BigEndian.Uint32(data[recOff+8 : recOff+12]))
 		tLen := int(binary.BigEndian.Uint32(data[recOff+12 : recOff+16]))
 		if tLen <= 0 || tOff < 0 || tOff > len(data) || tLen > len(data)-tOff {
-			continue
+			return nil, false
 		}
+		padded := (tLen + 3) &^ 3
+		if padded < tLen || padded > maxAllowed-totalPayload {
+			return nil, false
+		}
+		totalPayload += padded
 		tables = append(tables, tblRec{
 			tag:      tag,
 			checksum: csum,
 			srcOff:   tOff,
 			length:   tLen,
 		})
-		totalPayload += (tLen + 3) &^ 3
 	}
-	if len(tables) == 0 || totalPayload <= 0 || totalPayload > 64<<20 {
+	if len(tables) == 0 || totalPayload <= 0 || totalPayload > maxAllowed {
 		return nil, false
 	}
 

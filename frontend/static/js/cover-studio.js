@@ -27,7 +27,13 @@
         previewTimer: null,
         previewSeq: 0,
         previewAbortController: null,
+        previewImageCleanup: null,
+        coverLoadSeq: 0,
         jobPollTimer: null,
+        loadingJobs: false,
+        jobPollFailures: 0,
+        lastBackupsSig: '',
+        lastHistorySig: '',
         hadActiveJobs: false,
         rendering: false,
     };
@@ -178,6 +184,8 @@
     }
 
     function loadCurrentLibraryCover() {
+        const loadSeq = (state.coverLoadSeq || 0) + 1;
+        state.coverLoadSeq = loadSeq;
         const img = document.getElementById('cs-current-cover-img');
         const empty = document.getElementById('cs-current-cover-empty');
         const titleEl = document.getElementById('cs-current-cover-title');
@@ -188,6 +196,8 @@
         }
         if (!img || !empty) return;
         if (!state.gatewayReady || !lib.id || lib.id === 'preview-offline') {
+            img.onload = null;
+            img.onerror = null;
             img.classList.add('hidden');
             img.removeAttribute?.('src');
             empty.textContent = state.gatewayReady ? '暂无现有封面' : '离线预览模式';
@@ -198,6 +208,7 @@
         const coverUrl = `${API_BASE}/libraries/${encodeURIComponent(lib.id)}/cover?t=${Date.now()}`;
         if (typeof img.addEventListener === 'function') {
             img.onload = () => {
+                if (loadSeq !== state.coverLoadSeq) return;
                 if (img.naturalWidth > 0) {
                     img.classList.remove('hidden');
                     empty.classList.add('hidden');
@@ -209,6 +220,7 @@
                 }
             };
             img.onerror = () => {
+                if (loadSeq !== state.coverLoadSeq) return;
                 img.classList.add('hidden');
                 empty.textContent = '暂无现有封面';
                 empty.classList.remove('hidden');
@@ -242,6 +254,14 @@
         });
     }
 
+    function clearPreviewImageCleanup() {
+        if (typeof state.previewImageCleanup === 'function') {
+            const fn = state.previewImageCleanup;
+            state.previewImageCleanup = null;
+            try { fn(); } catch (_) {}
+        }
+    }
+
     function loadImageElement(img, src, fallbackBlob, seq) {
         if (!img) return Promise.resolve();
         // Lightweight unit-test DOM mocks do not dispatch real browser load events.
@@ -251,20 +271,32 @@
             return Promise.resolve();
         }
         const trySrc = (candidateSrc) => new Promise((resolve, reject) => {
+            clearPreviewImageCleanup();
             let settled = false;
+            const cleanup = () => {
+                clearTimeout(timer);
+                img.removeEventListener('load', onLoad);
+                img.removeEventListener('error', onError);
+                if (state.previewImageCleanup === cleanup) {
+                    state.previewImageCleanup = null;
+                }
+                if (!settled) {
+                    settled = true;
+                    resolve();
+                }
+            };
             const timer = setTimeout(() => {
                 if (settled) return;
                 settled = true;
                 cleanup();
                 reject(new Error('预览图片解码超时'));
             }, 15000);
-            const cleanup = () => {
-                clearTimeout(timer);
-                img.removeEventListener('load', onLoad);
-                img.removeEventListener('error', onError);
-            };
             const onLoad = () => {
                 if (settled) return;
+                const currentAttr = typeof img.getAttribute === 'function' ? img.getAttribute('src') : null;
+                if (currentAttr && currentAttr !== candidateSrc) {
+                    return;
+                }
                 settled = true;
                 cleanup();
                 if (seq !== state.previewSeq) {
@@ -284,11 +316,13 @@
                 cleanup();
                 reject(new Error('浏览器未能解码预览图片'));
             };
-            const prevSrc = img.src;
-            img.addEventListener('load', onLoad, { once: true });
-            img.addEventListener('error', onError, { once: true });
+            const prevRawSrc = img.src;
+            const prevSrc = img.getAttribute?.('src') ?? prevRawSrc;
+            state.previewImageCleanup = cleanup;
+            img.addEventListener('load', onLoad);
+            img.addEventListener('error', onError);
             img.src = candidateSrc;
-            if (candidateSrc === prevSrc && img.complete && img.naturalWidth > 0) {
+            if ((candidateSrc === prevSrc || candidateSrc === prevRawSrc) && img.complete && img.naturalWidth > 0) {
                 onLoad();
             }
         });
@@ -543,6 +577,7 @@
         readDesignFromControls();
         const refreshPosters = Boolean(opts && opts.refreshPosters);
         const seq = ++state.previewSeq;
+        clearPreviewImageCleanup();
         if (state.previewAbortController) {
             try { state.previewAbortController.abort(); } catch (_) {}
             state.previewAbortController = null;
@@ -563,6 +598,16 @@
             timedOut = true;
             try { controller.abort(); } catch (_) {}
         }, timeoutMs) : null;
+
+        let nextObjectUrl = null;
+        let committedObjectUrl = false;
+        const revokePendingObjectUrl = () => {
+            if (nextObjectUrl && !committedObjectUrl) {
+                const pendingUrl = nextObjectUrl;
+                nextObjectUrl = null;
+                try { URL.revokeObjectURL(pendingUrl); } catch (_) {}
+            }
+        };
 
         try {
             const lib = currentLibrary();
@@ -585,8 +630,8 @@
 
             const ct = String(res.headers?.get?.('Content-Type') || '').toLowerCase();
             let nextSrc = '';
+            let nextPreviewUrl = '';
             let nextBlob = null;
-            let nextObjectUrl = null;
             let nextMime = 'image/png';
             let w = state.design.width;
             let h = state.design.height;
@@ -603,6 +648,7 @@
                 }
                 const info = payload.data;
                 nextSrc = String(info.preview_url);
+                nextPreviewUrl = nextSrc;
                 nextMime = info.mime_type || 'image/png';
                 w = info.width || w;
                 h = info.height || h;
@@ -610,7 +656,6 @@
                 sizeBytes = Number(info.size_bytes || 0);
                 posterSource = info.poster_source || '';
                 posterCount = Number(info.poster_count || 0);
-                state.previewUrl = nextSrc;
             } else if (!ct || ct.startsWith('image/')) {
                 const headerUrl = res.headers?.get?.('X-Cover-Preview-URL') || '';
                 nextMime = res.headers?.get?.('Content-Type') || 'image/png';
@@ -627,11 +672,11 @@
                 sizeBytes = Number(nextBlob?.size || 0);
                 if (headerUrl) {
                     nextSrc = headerUrl;
-                    state.previewUrl = headerUrl;
+                    nextPreviewUrl = headerUrl;
                 } else {
                     nextObjectUrl = URL.createObjectURL(nextBlob);
                     nextSrc = nextObjectUrl;
-                    state.previewUrl = '';
+                    nextPreviewUrl = '';
                 }
             } else {
                 throw new Error(`服务端返回了非图像内容 (${ct || 'unknown'})`);
@@ -640,15 +685,17 @@
             const prevObjectUrl = state.previewObjectUrl;
             await loadImageElement(img, nextSrc, nextBlob, seq);
             if (seq !== state.previewSeq) {
-                if (nextObjectUrl) URL.revokeObjectURL(nextObjectUrl);
+                revokePendingObjectUrl();
                 return;
             }
-            if (prevObjectUrl && prevObjectUrl !== nextObjectUrl) {
-                try { URL.revokeObjectURL(prevObjectUrl); } catch (_) {}
-            }
+            state.previewUrl = nextPreviewUrl;
             state.previewObjectUrl = nextObjectUrl;
             state.previewBlob = nextBlob;
             state.previewMime = nextMime;
+            committedObjectUrl = true;
+            if (prevObjectUrl && prevObjectUrl !== nextObjectUrl) {
+                try { URL.revokeObjectURL(prevObjectUrl); } catch (_) {}
+            }
 
             if (meta) {
                 const srcLabel = formatPosterSourceLabel(posterSource, posterCount);
@@ -663,6 +710,7 @@
                 meta.textContent = parts.join(' · ');
             }
         } catch (err) {
+            revokePendingObjectUrl();
             if (seq !== state.previewSeq) return;
             if (err?.name === 'AbortError' && !timedOut) return;
             const msg = timedOut
@@ -671,6 +719,7 @@
             setPreviewError('预览渲染失败：' + msg);
             showNotice('error', '预览渲染失败：' + msg);
         } finally {
+            revokePendingObjectUrl();
             if (fetchTimeout) clearTimeout(fetchTimeout);
             if (seq === state.previewSeq) {
                 if (state.previewAbortController === controller) {
@@ -879,10 +928,24 @@
                 btn.addEventListener('click', async () => {
                     const ok = await confirmAction('删除素材', '确定删除该图片素材吗？');
                     if (!ok) return;
+                    const delId = btn.dataset.csAssetDel;
                     try {
-                        await apiRequest(`/assets/${encodeURIComponent(btn.dataset.csAssetDel)}`, { method: 'DELETE' });
+                        await apiRequest(`/assets/${encodeURIComponent(delId)}`, { method: 'DELETE' });
+                        let affectedDesign = false;
+                        if (Array.isArray(state.design.posters?.asset_ids) && state.design.posters.asset_ids.includes(delId)) {
+                            state.design.posters.asset_ids = state.design.posters.asset_ids.filter(id => id !== delId);
+                            affectedDesign = true;
+                        }
+                        if (state.design.background?.asset_id === delId) {
+                            state.design.background.asset_id = '';
+                            affectedDesign = true;
+                        }
+                        updatePosterSelectionBadge();
                         showNotice('success', '素材已删除');
                         loadAssets();
+                        if (affectedDesign) {
+                            schedulePreview(120);
+                        }
                     } catch (err) {
                         showNotice('error', err.message);
                     }
@@ -1049,22 +1112,27 @@
     function startJobPolling() {
         state.hadActiveJobs = true;
         if (state.jobPollTimer) return;
+        state.jobPollFailures = 0;
         state.jobPollTimer = setInterval(() => {
             if (modal.classList.contains('hidden')) {
                 stopJobPolling();
                 return;
             }
+            if (state.loadingJobs) return;
             loadJobsHistoryBackups();
         }, 1500);
     }
 
     async function loadJobsHistoryBackups() {
+        if (state.loadingJobs) return;
+        state.loadingJobs = true;
         try {
             const [jobs, history, backups] = await Promise.all([
                 apiRequest('/jobs'),
                 apiRequest('/history'),
                 apiRequest('/backups'),
             ]);
+            state.jobPollFailures = 0;
             state.jobs = jobs || [];
             state.history = history || [];
             state.backups = backups || [];
@@ -1112,8 +1180,12 @@
                 });
             }
 
+            const backupsSig = state.backups.length
+                ? state.backups.map(b => `${b.id}:${b.restored_at || ''}:${b.size_bytes || 0}`).join('|')
+                : '__empty__';
             const backupsBox = document.getElementById('cs-backups-list');
-            if (backupsBox) {
+            if (backupsBox && (backupsSig !== state.lastBackupsSig || !backupsBox.innerHTML)) {
+                state.lastBackupsSig = backupsSig;
                 backupsBox.innerHTML = state.backups.length ? state.backups.map(b => `
                     <div class="cs-list-item">
                         <img class="cs-backup-thumb" src="${API_BASE}/backups/${encodeURIComponent(b.id)}/image" alt="${escapeHtml(b.library_name || b.library_id)}" loading="lazy">
@@ -1139,8 +1211,12 @@
                 });
             }
 
+            const historySig = state.history.length
+                ? state.history.map(h => `${h.id}:${h.applied ? 1 : 0}:${h.size_bytes || 0}`).join('|')
+                : '__empty__';
             const histBox = document.getElementById('cs-history-grid');
-            if (histBox) {
+            if (histBox && (historySig !== state.lastHistorySig || !histBox.innerHTML)) {
+                state.lastHistorySig = historySig;
                 histBox.innerHTML = state.history.length ? state.history.map(h => `
                     <div class="cs-media-card">
                         <img class="cs-media-thumb" src="${API_BASE}/history/${encodeURIComponent(h.id)}/image" alt="${escapeHtml(h.library_name || h.library_id)}" loading="lazy">
@@ -1154,7 +1230,13 @@
                     </div>`).join('') : `<div class="cs-empty-state">暂无渲染历史</div>`;
             }
         } catch (err) {
+            state.jobPollFailures = (state.jobPollFailures || 0) + 1;
+            if (state.jobPollFailures >= 3) {
+                stopJobPolling();
+            }
             showNotice('error', '加载任务历史失败：' + err.message);
+        } finally {
+            state.loadingJobs = false;
         }
     }
 
@@ -1435,6 +1517,7 @@
         state.previewTimer = null;
         stopJobPolling();
         state.previewSeq++;
+        clearPreviewImageCleanup();
         if (state.previewAbortController) {
             try { state.previewAbortController.abort(); } catch (_) {}
             state.previewAbortController = null;
