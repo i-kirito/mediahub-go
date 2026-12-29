@@ -252,15 +252,16 @@
         window.__EP_NAV_PERMISSIONS = Array.isArray(userPermissions) ? userPermissions.slice() : [];
         window.__EP_NAV_IS_ADMIN = !!isAdmin;
         
-        // admin 或 拥有 all 权限的用户显示全部菜单
-        if (isAdmin || userPermissions.includes('all')) {
+        // 仅 admin 显示全部菜单；非 admin 即使持有 all 权限也不得显示 AdminOnly 菜单项
+        if (isAdmin) {
             return;
         }
-        
+        var ADMIN_ONLY_PERMS = ['subscriptions', 'plugins'];
+
         // 子账号：隐藏无权限的菜单项
         function hideNavItems() {
             Object.keys(PERM_NAV_MAP).forEach(function(perm) {
-                if (!effectivePermissions.includes(perm)) {
+                if (ADMIN_ONLY_PERMS.includes(perm) || (!effectivePermissions.includes('all') && !effectivePermissions.includes(perm))) {
                     var selectors = PERM_NAV_MAP[perm].split(', ');
                     selectors.forEach(function(sel) {
                         var navItems = document.querySelectorAll(sel);

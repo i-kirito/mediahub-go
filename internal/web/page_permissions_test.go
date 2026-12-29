@@ -206,6 +206,72 @@ func TestRealLayoutNavPermissionsForMediahub(t *testing.T) {
 	}
 }
 
+func TestRealLayoutNavHidesAdminOnlyLinksForSubAdminWithAll(t *testing.T) {
+	eng := NewTemplateEngine(TemplateEngineOptions{
+		TemplateDirs: []string{filepath.Join("..", "..", "frontend", "templates")},
+		HotReload:    false,
+		AppVersion:   "2.0.15",
+	})
+	hasToken := func(classAttr, want string) bool {
+		for _, tok := range strings.Fields(classAttr) {
+			if tok == want {
+				return true
+			}
+		}
+		return false
+	}
+	renderFor := func(p *auth.Principal) string {
+		req := httptest.NewRequest(http.MethodGet, "http://mediahub.local/", nil)
+		req = req.WithContext(auth.WithPrincipal(req.Context(), p))
+		rec := httptest.NewRecorder()
+		eng.RenderPage(rec, req, "index.html", map[string]any{"active_page": "dashboard", "page_title": "仪表盘"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("index render = %d: %s", rec.Code, rec.Body.String()[:min(500, rec.Body.Len())])
+		}
+		return rec.Body.String()
+	}
+
+	subAll := &auth.Principal{
+		UserID: "local:8", Username: "sub_all", Role: "sub_admin", AuthSource: "local",
+		Permissions: []string{"all"},
+	}
+	subBody := renderFor(subAll)
+	reSubs := regexp.MustCompile(`<a href="/subscriptions" class="([^"]*nav-item[^"]*)"`)
+	subsMatches := reSubs.FindAllStringSubmatch(subBody, -1)
+	if len(subsMatches) < 2 {
+		t.Fatalf("expected desktop + mobile /subscriptions nav links, found %d", len(subsMatches))
+	}
+	for i, m := range subsMatches {
+		if !hasToken(m[1], "hidden") {
+			t.Fatalf("/subscriptions nav #%d must be hidden for sub_admin([all]): %q", i, m[1])
+		}
+	}
+	for _, visibleHref := range []string{"/gaps", "/requests_admin"} {
+		re := regexp.MustCompile(`<a href="` + regexp.QuoteMeta(visibleHref) + `" class="([^"]*nav-item[^"]*)"`)
+		matches := re.FindAllStringSubmatch(subBody, -1)
+		if len(matches) < 2 {
+			t.Fatalf("expected desktop + mobile %s nav links, found %d", visibleHref, len(matches))
+		}
+		for i, m := range matches {
+			if hasToken(m[1], "hidden") {
+				t.Fatalf("%s nav #%d unexpectedly hidden for sub_admin([all]): %q", visibleHref, i, m[1])
+			}
+		}
+	}
+
+	admin := &auth.Principal{UserID: "local-admin", Username: "admin", Role: "admin", AuthSource: "local"}
+	adminBody := renderFor(admin)
+	adminSubsMatches := reSubs.FindAllStringSubmatch(adminBody, -1)
+	if len(adminSubsMatches) < 2 {
+		t.Fatalf("expected desktop + mobile /subscriptions nav links for admin, found %d", len(adminSubsMatches))
+	}
+	for i, m := range adminSubsMatches {
+		if hasToken(m[1], "hidden") {
+			t.Fatalf("/subscriptions nav #%d unexpectedly hidden for admin: %q", i, m[1])
+		}
+	}
+}
+
 func TestRealLayoutNavPermissionsHiddenClassTokenSeparation(t *testing.T) {
 	eng := NewTemplateEngine(TemplateEngineOptions{
 		TemplateDirs: []string{filepath.Join("..", "..", "frontend", "templates")},

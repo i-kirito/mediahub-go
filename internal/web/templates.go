@@ -779,6 +779,15 @@ func filterToJSON(in *pongo2.Value, param *pongo2.Value) (*pongo2.Value, *pongo2
 	return pongo2.AsSafeValue(safeStr), nil
 }
 
+func isAdminOnlyNavPerm(perm string) bool {
+	switch strings.TrimSpace(perm) {
+	case "subscriptions", "plugins":
+		return true
+	default:
+		return false
+	}
+}
+
 // navPermissionClassHelper implements the nav_permission_class global helper.
 // Returns "" when allowed, or "hidden" when the current user lacks the requested permission.
 // Supports calling as:
@@ -819,6 +828,9 @@ func navPermissionClassHelper(ctx *pongo2.ExecutionContext, args ...*pongo2.Valu
 	if permSource == nil {
 		return pongo2.AsValue("")
 	}
+	if isAdminOnlyNavPerm(perm) {
+		return pongo2.AsValue("hidden")
+	}
 	if hasPermission(permSource, perm) {
 		return pongo2.AsValue("")
 	}
@@ -853,7 +865,7 @@ func navPermissionClassAnyHelper(ctx *pongo2.ExecutionContext, args ...*pongo2.V
 	}
 	for _, arg := range args {
 		perm := strings.TrimSpace(arg.String())
-		if perm != "" && hasPermission(permSource, perm) {
+		if perm != "" && !isAdminOnlyNavPerm(perm) && hasPermission(permSource, perm) {
 			return pongo2.AsValue("")
 		}
 	}

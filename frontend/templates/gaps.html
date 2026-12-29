@@ -982,13 +982,13 @@
                         <div class="flex-1 min-w-0">
                             <div class="text-[13px] sm:text-[14px] font-bold text-gray-800 dark:text-gray-200 mb-1.5 truncate" x-text="item.series_name"></div>
                             <div class="text-[10px] flex flex-wrap gap-2 items-center">
-                                <template x-if="item.type === 'series'">
-                                    <span class="px-2 py-0.5 rounded-md font-black bg-gray-100 text-gray-600 dark:bg-[#3A3A3C] dark:text-gray-300 border border-gray-200/50 dark:border-white/5 flex items-center gap-1 shadow-sm"><i class="fa-solid fa-ban"></i> 屏蔽全剧</span>
+                                <template x-if="ignoreItemScope(item) === 'series'">
+                                    <span class="px-2 py-0.5 rounded-md font-black bg-gray-100 text-gray-600 dark:bg-[#3A3A3C] dark:text-gray-300 border border-gray-200/50 dark:border-white/5 flex items-center gap-1 shadow-sm"><i class="fa-solid" :class="item.type === 'perfect' ? 'fa-circle-check' : 'fa-ban'"></i> <span x-text="item.type === 'perfect' ? '已完结/无缺集' : '屏蔽全剧'"></span></span>
                                 </template>
-                                <template x-if="item.type === 'season'">
+                                <template x-if="ignoreItemScope(item) === 'season'">
                                     <span class="px-2 py-0.5 rounded-md font-black bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400 border border-amber-200/50 dark:border-amber-500/20 flex items-center gap-1 shadow-sm"><i class="fa-solid fa-layer-group"></i> <span x-text="`屏蔽 S${String(item.season_number || 0).padStart(2, '0')}`"></span></span>
                                 </template>
-                                <template x-if="item.type === 'episode'">
+                                <template x-if="ignoreItemScope(item) === 'episode'">
                                     <span class="px-2 py-0.5 rounded-md font-black bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400 border border-rose-200/50 dark:border-rose-500/20 flex items-center gap-1 shadow-sm"><i class="fa-solid fa-eye-slash"></i> <span x-text="`S${String(item.season_number || 0).padStart(2, '0')}E${String(item.episode_number || 0).padStart(2, '0')}`"></span></span>
                                 </template>
 
@@ -3100,19 +3100,44 @@ document.addEventListener('alpine:init', () => {
             }
         },
 
+        ignoreItemScope(item) {
+            const rawType = String(item?.type || '').toLowerCase();
+            if (rawType === 'series' || rawType === 'season' || rawType === 'episode') {
+                return rawType;
+            }
+            if (rawType === 'perfect') {
+                return 'series';
+            }
+            const hasSeason = item?.season_number !== undefined && item?.season_number !== null && item?.season_number !== '';
+            const hasEpisode = item?.episode_number !== undefined && item?.episode_number !== null && item?.episode_number !== '';
+            if (hasSeason && hasEpisode) {
+                const season = Number(item.season_number);
+                const episode = Number(item.episode_number);
+                if (Number.isFinite(season) && Number.isFinite(episode)) {
+                    if (season < 0 || episode < 0) return 'series';
+                    if (episode === 0) return 'season';
+                    return 'episode';
+                }
+            }
+            const target = String(item?.target || '').trim();
+            if (target === '全剧集' || target === '已完结/无缺集') return 'series';
+            if (target.includes('整季')) return 'season';
+            return 'episode';
+        },
+
         // 🔥 过滤与分页后的忽略列表（防卡顿 + 搜索）
         get filteredIgnoreItems() {
             let items = this.ignoreModal.items;
 
             // 按分类过滤
             if (['series', 'season', 'episode'].includes(this.ignoreFilter)) {
-                items = items.filter(i => i.type === this.ignoreFilter);
+                items = items.filter(i => this.ignoreItemScope(i) === this.ignoreFilter);
             }
 
             // 按搜索关键词过滤
             if (this.ignoreSearchQuery) {
                 const q = this.ignoreSearchQuery.toLowerCase();
-                items = items.filter(i => i.series_name.toLowerCase().includes(q));
+                items = items.filter(i => (i.series_name || '').toLowerCase().includes(q));
             }
 
             return items;
@@ -3165,13 +3190,12 @@ document.addEventListener('alpine:init', () => {
 
             const items = this.ignoreModal.items.filter(item => this.ignoreSelectedItems.includes(item.id + '_' + item.target));
             const payloadItems = items.map(item => ({ id: item.id, type: item.type || 'record', target: item.target || '' }));
-            const ids = items.map(item => String(item.id)).filter(Boolean);
 
             try {
                 const res = await fetch('/api/gaps/unignore/batch', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ items: payloadItems, ids })
+                    body: JSON.stringify({ items: payloadItems })
                 });
                 if ((await res.json()).status === 'success') {
                     this.showToast('success', '恢复成功', `已恢复 ${items.length} 项`);
@@ -3201,14 +3225,13 @@ document.addEventListener('alpine:init', () => {
             if (!confirmed) return;
 
             const items = this.ignoreModal.items.filter(item => this.ignoreSelectedItems.includes(item.id + '_' + item.target));
-            const payloadItems = items.map(item => ({ id: item.id, target: item.target || '' }));
-            const ids = items.map(item => String(item.id)).filter(Boolean);
+            const payloadItems = items.map(item => ({ id: item.id, type: item.type || 'record', target: item.target || '' }));
 
             try {
                 const res = await fetch('/api/gaps/ignore/batch_delete', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ items: payloadItems, ids })
+                    body: JSON.stringify({ items: payloadItems })
                 });
                 if ((await res.json()).status === 'success') {
                     this.showToast('success', '删除成功', `已删除 ${items.length} 项`);
@@ -3236,7 +3259,7 @@ document.addEventListener('alpine:init', () => {
             });
             if (!confirmed) return;
             try {
-                await fetch('/api/gaps/ignore/delete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: item.id, target: item.target }) });
+                await fetch('/api/gaps/ignore/delete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: item.id, type: item.type || 'record', target: item.target }) });
                 this.ignoreModal.items = this.ignoreModal.items.filter(i => !(i.id === item.id && i.target === item.target));
                 this.ignoreSelectedItems = this.ignoreSelectedItems.filter(k => !k.startsWith(item.id + '_'));
                 this._lastResultsFingerprint = '';
@@ -3470,17 +3493,24 @@ document.addEventListener('alpine:init', () => {
         },
 
         async startScan() {
+            if (this.isScanning) return;
             this._resetGapPagination();
             this.selectedSeries = [];
+            this.isScanning = true;
+            if (this.gapDataSource === 'fbz_native') {
+                this.statusHint = '正在触发 FBZ 扫描...';
+            }
             try {
                 const res = await fetch('/api/gaps/scan/start', { method: 'POST' });
                 const data = await res.json();
                 if (res.ok && data.status === 'success') {
                     if (this.gapDataSource === 'fbz_native') {
+                        this.isScanning = false;
+                        this.statusHint = '空闲';
                         this._lastResultsFingerprint = '';
                         this._lastResultsRevision = '';
                         this.showToast('success', 'FBZ 原生缺集已刷新', data.message || '已触发 FBZ 缺集扫描并更新列表');
-                        await this.checkStatus(true);
+                        await this.checkStatus(false);
                         await this.loadAutoFillJobs();
                         return;
                     }
@@ -3492,9 +3522,15 @@ document.addEventListener('alpine:init', () => {
                     // Keep previous cards visible until the first live snapshot arrives.
                     this.startPolling();
                 } else {
+                    this.isScanning = false;
+                    this.statusHint = '空闲';
                     this.showToast('error', '启动失败', data.message || '服务器响应异常');
                 }
-            } catch(e) { this.showToast('error', '网络请求异常', '无法连接到服务器'); }
+            } catch(e) {
+                this.isScanning = false;
+                this.statusHint = '空闲';
+                this.showToast('error', '网络请求异常', '无法连接到服务器');
+            }
         },
 
         startPolling() {

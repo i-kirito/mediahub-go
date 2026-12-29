@@ -61,3 +61,75 @@ test('gaps.html and gaps-bento.css enforce FBZ data source switcher and zero act
     .filter(v => v.toLowerCase() !== 'none');
   assert.deepEqual(backdropDecls, [], `expected zero active backdrop-filter in gaps-bento.css, found: ${backdropDecls.join(', ')}`);
 });
+
+test('gaps.html ignoreItemScope classifies record/perfect ignores and startScan locks without double refresh', () => {
+  const gapsHtml = fs.readFileSync(path.join(__dirname, '../templates/gaps.html'), 'utf8');
+
+  const fnMatch = gapsHtml.match(/ignoreItemScope\(item\) \{[\s\S]*?\n        \},/);
+  assert.ok(fnMatch, 'ignoreItemScope must exist in gaps.html');
+  const ctx = {};
+  vm.runInNewContext(`const helpers = { ${fnMatch[0]} }; ignoreItemScope = helpers.ignoreItemScope;`, ctx);
+
+  assert.equal(ctx.ignoreItemScope({ type: 'record', season_number: -1, episode_number: -1, target: '全剧集' }), 'series');
+  assert.equal(ctx.ignoreItemScope({ type: 'record', season_number: 2, episode_number: 0, target: 'S02 整季' }), 'season');
+  assert.equal(ctx.ignoreItemScope({ type: 'record', season_number: 1, episode_number: 2, target: 'S01E02' }), 'episode');
+  assert.equal(ctx.ignoreItemScope({ type: 'perfect', id: 'S9', target: '已完结/无缺集' }), 'series');
+  assert.equal(ctx.ignoreItemScope({ type: 'record', target: '全剧集' }), 'series');
+  assert.equal(ctx.ignoreItemScope({ type: 'record', target: 'S03 整季' }), 'season');
+  assert.equal(ctx.ignoreItemScope({ type: 'record', target: 'S01E05' }), 'episode');
+  assert.equal(ctx.ignoreItemScope({ type: 'series' }), 'series');
+  assert.equal(ctx.ignoreItemScope({ type: 'season' }), 'season');
+  assert.equal(ctx.ignoreItemScope({ type: 'episode' }), 'episode');
+
+  assert.match(gapsHtml, /this\.ignoreItemScope\(i\) === this\.ignoreFilter/);
+  assert.match(gapsHtml, /x-if="ignoreItemScope\(item\) === 'series'"/);
+  assert.match(gapsHtml, /x-if="ignoreItemScope\(item\) === 'season'"/);
+  assert.match(gapsHtml, /x-if="ignoreItemScope\(item\) === 'episode'"/);
+
+  // Batch unignore/delete send items only (without redundant ids) and include type.
+  assert.doesNotMatch(gapsHtml, /JSON\.stringify\(\{\s*items:\s*payloadItems,\s*ids\s*\}\)/);
+  assert.match(gapsHtml, /body:\s*JSON\.stringify\(\{\s*id:\s*item\.id,\s*type:\s*item\.type \|\| 'record',\s*target:\s*item\.target\s*\}\)/);
+
+  // startScan prevents re-entry and avoids triggering checkStatus(true) after fbz_native scan.
+  const scanMatch = gapsHtml.match(/async startScan\(\) \{[\s\S]*?\n        \},/);
+  assert.ok(scanMatch, 'startScan must exist in gaps.html');
+  assert.match(scanMatch[0], /if \(this\.isScanning\) return;/);
+  assert.match(scanMatch[0], /await this\.checkStatus\(false\);/);
+  assert.doesNotMatch(scanMatch[0], /await this\.checkStatus\(true\);/);
+});
+
+test('layout.html and layout-mobile-nav.js hide AdminOnly subscriptions/plugins for non-admin with ["all"]', () => {
+  const layout = fs.readFileSync(path.join(__dirname, '../templates/layout.html'), 'utf8');
+  const mobileNav = fs.readFileSync(path.join(__dirname, '../static/js/layout-mobile-nav.js'), 'utf8');
+
+  const navScriptMatch = layout.match(/const PERM_NAV_MAP = \{[\s\S]*?hideNavItems\(\);/);
+  assert.ok(navScriptMatch, 'layout nav permission script must exist');
+  assert.doesNotMatch(navScriptMatch[0], /if \(isAdmin \|\| userPermissions\.includes\('all'\)\)/);
+  assert.match(navScriptMatch[0], /ADMIN_ONLY_PERMS/);
+
+  const runMobileNav = (isAdmin, permissions) => {
+    const container = { innerHTML: '', classList: { remove() {} } };
+    const ctx = {
+      document: { getElementById: () => container },
+      localStorage: { getItem: () => JSON.stringify(['subscriptions', 'gaps', 'requests_admin']) },
+      location: { pathname: '/' },
+      window: { __EP_NAV_IS_ADMIN: isAdmin, __EP_NAV_PERMISSIONS: permissions },
+    };
+    vm.runInNewContext(mobileNav, ctx);
+    return container.innerHTML;
+  };
+
+  const subAllHtml = runMobileNav(false, ['all']);
+  assert.doesNotMatch(subAllHtml, /href="\/subscriptions"/);
+  assert.match(subAllHtml, /href="\/gaps"/);
+  assert.match(subAllHtml, /href="\/requests_admin"/);
+
+  const subSubsHtml = runMobileNav(false, ['subscriptions', 'gaps']);
+  assert.doesNotMatch(subSubsHtml, /href="\/subscriptions"/);
+  assert.match(subSubsHtml, /href="\/gaps"/);
+
+  const adminHtml = runMobileNav(true, []);
+  assert.match(adminHtml, /href="\/subscriptions"/);
+  assert.match(adminHtml, /href="\/gaps"/);
+  assert.match(adminHtml, /href="\/requests_admin"/);
+});

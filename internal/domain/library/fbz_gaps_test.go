@@ -858,3 +858,114 @@ func TestFBZNativeDefaultFallbackContractExcludedUUIDsAndSeasonIgnore(t *testing
 		t.Fatalf("self_scan CachedGapSummary on empty local gap_records want 0/0, got %+v", sumSelf)
 	}
 }
+
+func TestGapIgnoreBatchAndDeleteAvoidCrossTableDeletionAndDoubleCount(t *testing.T) {
+	ctx := context.Background()
+	mgr := openTestDB(t)
+	svc := NewService(WithDB(mgr.MediaHub.Reader, mgr.MediaHub.Writer))
+	if err := svc.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ensureGapsCompatSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed colliding numeric IDs across gap_records.id and gap_perfect_series.series_id,
+	// plus a gap_records row whose series_id numerically matches another row's id.
+	if _, err := mgr.MediaHub.Writer.ExecContext(ctx, `
+		INSERT INTO gap_records (id, series_id, series_name, season_number, episode_number, status, created_at) VALUES
+			(42, 'S-REC-42', 'Show 42', 1, 2, 1, '2026-12-29T00:00:00Z'),
+			(123, 'S-REC-123', 'Show 123', 2, 1, 1, '2026-12-29T00:00:00Z'),
+			(200, 'S-WHOLE', 'Whole Show', -1, -1, 1, '2026-12-29T00:00:00Z'),
+			(999, '200', 'Numeric Series 200', 1, 5, 1, '2026-12-29T00:00:00Z');
+		INSERT INTO gap_perfect_series (series_id, tmdb_id, series_name, marked_at) VALUES
+			('42', '4200', 'Perfect Series 42', '2026-12-29T00:00:00Z'),
+			('123', '12300', 'Perfect Series 123', '2026-12-29T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	router := svc.Routes()
+	doReq := func(path, payload string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload)))
+		return rec
+	}
+	countRecord := func(id int64) int {
+		var n int
+		if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_records WHERE id = ? AND status = 1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	countPerfect := func(seriesID string) int {
+		var n int
+		if err := mgr.MediaHub.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM gap_perfect_series WHERE series_id = ?`, seriesID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// 1. POST /api/gaps/unignore/batch with both items and ids MUST process only items:
+	// affected == len(items), and colliding gap_perfect_series('42', '123') & gap_records(123) remain intact.
+	rec := doReq("/api/gaps/unignore/batch", `{"items":[{"id":42,"type":"record"}],"ids":[42,"123"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unignore/batch = %d: %s", rec.Code, rec.Body.String())
+	}
+	var batchResp struct {
+		Status   string `json:"status"`
+		Affected int    `json:"affected"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &batchResp); err != nil {
+		t.Fatal(err)
+	}
+	if batchResp.Affected != 1 {
+		t.Fatalf("unignore/batch affected = %d want 1 (body=%s)", batchResp.Affected, rec.Body.String())
+	}
+	if countRecord(42) != 0 || countRecord(123) != 1 || countPerfect("42") != 1 || countPerfect("123") != 1 {
+		t.Fatalf("unignore/batch cross-table corruption: rec42=%d rec123=%d perf42=%d perf123=%d",
+			countRecord(42), countRecord(123), countPerfect("42"), countPerfect("123"))
+	}
+
+	// 2. POST /api/gaps/ignore/delete for type=perfect deletes only gap_perfect_series('123'), leaving gap_records(123) intact.
+	if rec := doReq("/api/gaps/ignore/delete", `{"id":"123","type":"perfect","target":"已完结/无缺集"}`); rec.Code != http.StatusOK {
+		t.Fatalf("ignore/delete perfect = %d: %s", rec.Code, rec.Body.String())
+	}
+	if countPerfect("123") != 0 || countRecord(123) != 1 {
+		t.Fatalf("ignore/delete perfect corrupted gap_records: perf123=%d rec123=%d", countPerfect("123"), countRecord(123))
+	}
+
+	// 3. POST /api/gaps/ignore/delete for type=record target=全剧集 deletes id=200 without also deleting series_id='200' (id=999).
+	if rec := doReq("/api/gaps/ignore/delete", `{"id":200,"type":"record","target":"全剧集"}`); rec.Code != http.StatusOK {
+		t.Fatalf("ignore/delete record = %d: %s", rec.Code, rec.Body.String())
+	}
+	if countRecord(200) != 0 || countRecord(999) != 1 {
+		t.Fatalf("ignore/delete record target=全剧集 corrupted numeric series_id='200': rec200=%d rec999=%d", countRecord(200), countRecord(999))
+	}
+
+	// 4. POST /api/gaps/ignore/batch_delete with both items (perfect + record) and ids MUST process only items without double-counting or cross-table deletion.
+	rec = doReq("/api/gaps/ignore/batch_delete", `{"items":[{"id":"42","type":"perfect","target":"已完结/无缺集"},{"id":123,"type":"record","target":"S02E01"}],"ids":["42",123,999]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ignore/batch_delete = %d: %s", rec.Code, rec.Body.String())
+	}
+	batchResp.Affected = 0
+	if err := json.Unmarshal(rec.Body.Bytes(), &batchResp); err != nil {
+		t.Fatal(err)
+	}
+	if batchResp.Affected != 2 {
+		t.Fatalf("ignore/batch_delete affected = %d want 2 (body=%s)", batchResp.Affected, rec.Body.String())
+	}
+	if countPerfect("42") != 0 || countRecord(123) != 0 || countRecord(999) != 1 {
+		t.Fatalf("ignore/batch_delete mismatch: perf42=%d rec123=%d rec999=%d", countPerfect("42"), countRecord(123), countRecord(999))
+	}
+
+	// 5. deleteIgnoredRecordByID must tolerate nil dbReader without panicking.
+	writerOnlySvc := NewService(WithDB(nil, mgr.MediaHub.Writer))
+	if !writerOnlySvc.deleteIgnoredRecordByID(ctx, 999) {
+		t.Fatal("deleteIgnoredRecordByID with nil dbReader should report true when row is deleted")
+	}
+	if countRecord(999) != 0 {
+		t.Fatalf("expected record 999 deleted by writerOnlySvc, count=%d", countRecord(999))
+	}
+}

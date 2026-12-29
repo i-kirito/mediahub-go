@@ -887,26 +887,36 @@ func (s *Service) handleGapIgnoreBatchSeries(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": affected, "message": "批量忽略完成"})
 }
 
-func (s *Service) deleteIgnoredRecordByID(ctx context.Context, id any) {
+func (s *Service) deleteIgnoredRecordByID(ctx context.Context, id any) bool {
 	if s.dbWriter == nil || id == nil {
-		return
+		return false
 	}
 	var seriesID string
 	var seasonNumber, episodeNumber int
-	err := s.dbReader.QueryRowContext(ctx, `SELECT COALESCE(series_id, ''), COALESCE(season_number, 0), COALESCE(episode_number, 0) FROM gap_records WHERE id = ? AND status = 1`, id).Scan(&seriesID, &seasonNumber, &episodeNumber)
-	_, _ = s.dbWriter.ExecContext(ctx, `DELETE FROM gap_records WHERE id = ? AND status = 1`, id)
-	if err != nil {
-		return
+	hasMeta := false
+	if s.dbReader != nil {
+		hasMeta = s.dbReader.QueryRowContext(ctx, `SELECT COALESCE(series_id, ''), COALESCE(season_number, 0), COALESCE(episode_number, 0) FROM gap_records WHERE id = ? AND status = 1`, id).Scan(&seriesID, &seasonNumber, &episodeNumber) == nil
+	}
+	res, _ := s.dbWriter.ExecContext(ctx, `DELETE FROM gap_records WHERE id = ? AND status = 1`, id)
+	deleted := false
+	if res != nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			deleted = true
+		}
+	}
+	if !hasMeta {
+		return deleted
 	}
 	seriesID = strings.TrimSpace(seriesID)
 	if seriesID == "" {
-		return
+		return deleted
 	}
 	if seasonNumber < 0 || episodeNumber < 0 {
 		_, _ = s.dbWriter.ExecContext(ctx, `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, seriesID)
 	} else if episodeNumber == 0 {
 		_, _ = s.dbWriter.ExecContext(ctx, `DELETE FROM gap_records WHERE series_id = ? AND season_number = ? AND status = 1`, seriesID, seasonNumber)
 	}
+	return deleted
 }
 
 func (s *Service) handleGapUnignore(w http.ResponseWriter, r *http.Request) {
@@ -945,18 +955,21 @@ func (s *Service) handleGapUnignoreBatch(w http.ResponseWriter, r *http.Request)
 	affected := 0
 	if s.dbWriter != nil {
 		_ = s.ensureGapsCompatSchema(r.Context())
-		for _, it := range body.Items {
-			if strings.EqualFold(strings.TrimSpace(it.Type), "perfect") {
-				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, it.ID)
-			} else {
-				s.deleteIgnoredRecordByID(r.Context(), it.ID)
+		if len(body.Items) > 0 {
+			for _, it := range body.Items {
+				if strings.EqualFold(strings.TrimSpace(it.Type), "perfect") {
+					_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, it.ID)
+				} else {
+					s.deleteIgnoredRecordByID(r.Context(), it.ID)
+				}
+				affected++
 			}
-			affected++
-		}
-		for _, id := range body.IDs {
-			s.deleteIgnoredRecordByID(r.Context(), id)
-			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, id)
-			affected++
+		} else {
+			for _, id := range body.IDs {
+				s.deleteIgnoredRecordByID(r.Context(), id)
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, id)
+				affected++
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": affected, "message": "批量恢复完成"})
@@ -964,6 +977,7 @@ func (s *Service) handleGapUnignoreBatch(w http.ResponseWriter, r *http.Request)
 
 func (s *Service) handleGapIgnoreDelete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		Type   string `json:"type"`
 		ID     any    `json:"id"`
 		Target string `json:"target"`
 	}
@@ -972,11 +986,14 @@ func (s *Service) handleGapIgnoreDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if s.dbWriter != nil {
-		if strings.TrimSpace(body.Target) == "全剧集" {
-			s.deleteIgnoredRecordByID(r.Context(), body.ID)
-			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, body.ID)
+		_ = s.ensureGapsCompatSchema(r.Context())
+		if strings.EqualFold(strings.TrimSpace(body.Type), "perfect") {
+			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, body.ID)
 		} else {
-			s.deleteIgnoredRecordByID(r.Context(), body.ID)
+			deleted := s.deleteIgnoredRecordByID(r.Context(), body.ID)
+			if strings.TrimSpace(body.Target) == "全剧集" && !deleted {
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, body.ID)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "message": "已删除忽略记录"})
@@ -985,6 +1002,7 @@ func (s *Service) handleGapIgnoreDelete(w http.ResponseWriter, r *http.Request) 
 func (s *Service) handleGapIgnoreBatchDelete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Items []struct {
+			Type   string `json:"type"`
 			ID     any    `json:"id"`
 			Target string `json:"target"`
 		} `json:"items"`
@@ -996,19 +1014,25 @@ func (s *Service) handleGapIgnoreBatchDelete(w http.ResponseWriter, r *http.Requ
 	}
 	affected := 0
 	if s.dbWriter != nil {
-		for _, it := range body.Items {
-			if strings.TrimSpace(it.Target) == "全剧集" {
-				s.deleteIgnoredRecordByID(r.Context(), it.ID)
-				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, it.ID)
-			} else {
-				s.deleteIgnoredRecordByID(r.Context(), it.ID)
+		_ = s.ensureGapsCompatSchema(r.Context())
+		if len(body.Items) > 0 {
+			for _, it := range body.Items {
+				if strings.EqualFold(strings.TrimSpace(it.Type), "perfect") {
+					_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, it.ID)
+				} else {
+					deleted := s.deleteIgnoredRecordByID(r.Context(), it.ID)
+					if strings.TrimSpace(it.Target) == "全剧集" && !deleted {
+						_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_records WHERE series_id = ? AND status = 1`, it.ID)
+					}
+				}
+				affected++
 			}
-			affected++
-		}
-		for _, id := range body.IDs {
-			s.deleteIgnoredRecordByID(r.Context(), id)
-			_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, id)
-			affected++
+		} else {
+			for _, id := range body.IDs {
+				s.deleteIgnoredRecordByID(r.Context(), id)
+				_, _ = s.dbWriter.ExecContext(r.Context(), `DELETE FROM gap_perfect_series WHERE series_id = ?`, id)
+				affected++
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "success", "affected": affected, "message": "批量删除完成"})
