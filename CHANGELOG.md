@@ -1,5 +1,13 @@
 # MediaHub 更新日志
 
+## [2.1.34] - 2026-12-29
+
+> 2.1.34 版本：内置「封面工坊」插件（`cover_studio`），提供纯 Go 零 CGO 双引擎封面渲染（FBZ 动态/静态引擎 + SubX Cover Studio 引擎）、直接复用 MediaHub 媒体服务器凭据并优先走 FBZ 原生封面上传接口自动回退 Emby/Jellyfin，以及 `/plugins` 独立 Apple Bento 浅/深双主题面板（PR #93）。
+
+- **新增 · 纯 Go 零 CGO 双引擎封面渲染（PR #93）**：内置「封面工坊」插件（`cover_studio`），原生适配 `linux/amd64` + `linux/arm64`，容器镜像内置 `font-wqy-zenhei` 与 `font-dejavu` 中英文字体并支持 9 套字体预设及自定义 TTF/OTF 上传；融合 FBZ 动态/静态引擎（8 款构图，支持静态 PNG/JPEG 与严格 `<= 8 MiB` 自适应 256 色抖动动态 GIF）与 SubX Cover Studio 引擎（8 款布局 × 16 套精选主题与 Design Schema v1、自动统计条目数角标及离线几何占位兜底）。
+- **新增 · 复用凭据自动回退上传与定时备份回滚（PR #93）**：直接复用 MediaHub 现有媒体服务器客户端与加密凭据，优先走 FBZ 原生封面上传接口并自动回退标准 Emby/Jellyfin 接口；支持单库持久化配置、实时预览/下载/批量应用、模板保存与 JSON 导入导出、自定义素材上传、5 段 `Asia/Shanghai` Cron 定时刷新，以及覆盖前自动备份旧封面与一键回滚。
+- **新增 · `/plugins` 独立「封面工坊」面板（PR #93）**：新增 `/plugins` 独立 Apple Bento 浅/深双主题「封面工坊」面板（`cover-studio.js`/`cover-studio.css`/`cover_studio.html`），零活跃 `backdrop-filter` 与零水平溢出。
+
 ## [2.1.33] - 2026-12-29
 
 > 2.1.33 版本：新增管理员严格白名单与防 SSRF 外部海报代理接口 `GET /api/proxy/external_poster`，恢复豆瓣与 Bangumi 封面正常加载且保留 TMDB 优先（PR #91）；适配 qBittorrent v5.3+ 推种 JSON 成功响应与 `HTTP 409 Conflict` 只读去重核验，终止自定义 RSS 30 分钟循环失败（PR #92）。
