@@ -83,7 +83,7 @@ func (st *Store) EnsureSchema(ctx context.Context) error {
 			last_provider TEXT NOT NULL DEFAULT '',
 			requester_name TEXT NOT NULL DEFAULT '',
 			enabled INTEGER NOT NULL DEFAULT 1,
-			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'completed')),
+			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'wash_pending', 'completed')),
 			last_checked_at TEXT NOT NULL DEFAULT '',
 			last_matched_at TEXT NOT NULL DEFAULT '',
 			last_error TEXT NOT NULL DEFAULT '',
@@ -580,7 +580,7 @@ func (st *Store) ListContents(ctx context.Context, f ContentFilter) (*ContentLis
 		where = append(where, "c.media_type = ?")
 		args = append(args, mt)
 	}
-	if status := strings.ToLower(strings.TrimSpace(f.Status)); status == "active" || status == "paused" || status == "completed" {
+	if status := strings.ToLower(strings.TrimSpace(f.Status)); IsValidContentStatus(status) {
 		where = append(where, "c.status = ?")
 		args = append(args, status)
 	}
@@ -686,11 +686,12 @@ func (st *Store) ContentStats(ctx context.Context) (ContentStats, error) {
 			COUNT(1),
 			COALESCE(SUM(CASE WHEN status = 'active' AND enabled = 1 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN status = 'paused' OR (status = 'active' AND enabled = 0) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'wash_pending' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN media_type = 'movie' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN media_type = 'tv' THEN 1 ELSE 0 END), 0)
 		FROM content_subscriptions
-	`).Scan(&stats.Total, &stats.Active, &stats.Paused, &stats.Completed, &stats.Movies, &stats.TVShows)
+	`).Scan(&stats.Total, &stats.Active, &stats.Paused, &stats.WashPending, &stats.Completed, &stats.Movies, &stats.TVShows)
 	return stats, err
 }
 
@@ -807,13 +808,16 @@ func (st *Store) UpdateContent(ctx context.Context, id int64, sub ContentSubscri
 		SET title = ?, original_title = ?, media_type = ?, tmdb_id = ?, imdb_id = ?, year = ?,
 			poster_path = ?, overview = ?, season = ?, start_episode = ?, total_episodes = ?,
 			downloaded_episodes_json = ?, rule_template_id = ?, include_regex = ?, exclude_regex = ?,
-			rule_config_json = ?, save_dir_override = ?, source_tag = ?, enabled = ?, status = ?, updated_at = ?
+			rule_config_json = ?, save_dir_override = ?, source_tag = ?, enabled = ?, status = ?,
+			next_check_at = CASE WHEN ? = 'active' AND ? = 1 THEN next_check_at ELSE '' END,
+			updated_at = ?
 		WHERE id = ?
 	`,
 		sub.Title, sub.OriginalTitle, sub.MediaType, sub.TMDBID, sub.IMDBID, sub.Year,
 		sub.PosterPath, sub.Overview, sub.Season, sub.StartEpisode, sub.TotalEpisodes,
 		string(dlJSON), tplID, sub.IncludeRegex, sub.ExcludeRegex,
-		string(rcJSON), sub.SaveDirOverride, sub.SourceTag, enabledInt, sub.Status, now, id,
+		string(rcJSON), sub.SaveDirOverride, sub.SourceTag, enabledInt, sub.Status,
+		sub.Status, enabledInt, now, id,
 	)
 	if err != nil {
 		if isUniqueConstraintErr(err) {
@@ -884,10 +888,25 @@ func (st *Store) BatchContents(ctx context.Context, req BatchContentRequest) (*B
 	switch action {
 	case "enable":
 		args := append([]any{now}, idArgs...)
-		res, err = st.writer.ExecContext(ctx, `UPDATE content_subscriptions SET enabled = 1, status = CASE WHEN status = 'paused' THEN 'active' ELSE status END, updated_at = ? WHERE id IN `+inClause, args...)
+		res, err = st.writer.ExecContext(ctx, `UPDATE content_subscriptions SET enabled = 1, status = 'active', updated_at = ? WHERE id IN `+inClause, args...)
 	case "pause":
 		args := append([]any{now}, idArgs...)
-		res, err = st.writer.ExecContext(ctx, `UPDATE content_subscriptions SET enabled = 0, status = CASE WHEN status = 'active' THEN 'paused' ELSE status END, updated_at = ? WHERE id IN `+inClause, args...)
+		res, err = st.writer.ExecContext(ctx, `UPDATE content_subscriptions SET enabled = 0, status = CASE WHEN status = 'active' THEN 'paused' ELSE status END, next_check_at = '', updated_at = ? WHERE id IN `+inClause, args...)
+	case StatusWashPending:
+		args := append([]any{StatusWashPending, now}, idArgs...)
+		res, err = st.writer.ExecContext(ctx, `UPDATE content_subscriptions SET enabled = 0, status = ?, next_check_at = '', updated_at = ? WHERE id IN `+inClause, args...)
+	case "set_status":
+		targetStatus := strings.ToLower(strings.TrimSpace(req.Status))
+		if !IsValidContentStatus(targetStatus) {
+			return nil, fmt.Errorf("%w: status 仅支持 active / paused / wash_pending / completed", ErrInvalidArgument)
+		}
+		if targetStatus == StatusActive {
+			args := append([]any{StatusActive, now}, idArgs...)
+			res, err = st.writer.ExecContext(ctx, `UPDATE content_subscriptions SET enabled = 1, status = ?, updated_at = ? WHERE id IN `+inClause, args...)
+		} else {
+			args := append([]any{targetStatus, now}, idArgs...)
+			res, err = st.writer.ExecContext(ctx, `UPDATE content_subscriptions SET enabled = 0, status = ?, next_check_at = '', updated_at = ? WHERE id IN `+inClause, args...)
+		}
 	case "apply_template":
 		var tplArg any
 		if req.RuleTemplateID != nil && *req.RuleTemplateID > 0 {

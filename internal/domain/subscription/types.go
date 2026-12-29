@@ -10,6 +10,24 @@ import (
 // DomainName identifies the subscription center domain slice.
 const DomainName = "subscription"
 
+// Content subscription status values.
+const (
+	StatusActive      = "active"
+	StatusPaused      = "paused"
+	StatusWashPending = "wash_pending"
+	StatusCompleted   = "completed"
+)
+
+// IsValidContentStatus reports whether status is a recognized content subscription status.
+func IsValidContentStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case StatusActive, StatusPaused, StatusWashPending, StatusCompleted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Default 115 categorized save paths (download-center is permanently removed).
 const (
 	DefaultMovieSaveDir = "/115转存/电影"
@@ -132,7 +150,7 @@ type ContentSubscription struct {
 	RequesterName      string     `json:"requester_name,omitempty"`
 	Enabled            bool       `json:"enabled"`
 	enabledSet         bool
-	Status             string `json:"status"` // active | paused | completed
+	Status             string `json:"status"` // active | paused | wash_pending | completed
 	LastCheckedAt      string `json:"last_checked_at"`
 	LastMatchedAt      string `json:"last_matched_at"`
 	LastError          string `json:"last_error"`
@@ -186,12 +204,13 @@ type ContentListResult struct {
 
 // ContentStats summarizes subscription counts for dashboard chips.
 type ContentStats struct {
-	Total     int `json:"total"`
-	Active    int `json:"active"`
-	Paused    int `json:"paused"`
-	Completed int `json:"completed"`
-	Movies    int `json:"movies"`
-	TVShows   int `json:"tv_shows"`
+	Total       int `json:"total"`
+	Active      int `json:"active"`
+	Paused      int `json:"paused"`
+	WashPending int `json:"wash_pending"`
+	Completed   int `json:"completed"`
+	Movies      int `json:"movies"`
+	TVShows     int `json:"tv_shows"`
 }
 
 // ContentUpsertRequest creates or updates a content subscription.
@@ -220,7 +239,8 @@ type ContentUpsertRequest struct {
 
 // BatchContentRequest operates on multiple content subscriptions at once.
 type BatchContentRequest struct {
-	Action         string  `json:"action"` // enable | pause | apply_template | delete
+	Action         string  `json:"action"` // enable | pause | wash_pending | set_status | apply_template | delete
+	Status         string  `json:"status,omitempty"`
 	IDs            []int64 `json:"ids"`
 	RuleTemplateID *int64  `json:"rule_template_id,omitempty"`
 }

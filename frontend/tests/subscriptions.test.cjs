@@ -2570,3 +2570,229 @@ test('115 auto patrol moved from #sc-panel-contents to #sc-panel-templates with 
   assert.equal(elements['sc-auto-run'].disabled, false);
   assert.equal(runLabel.textContent, '立即巡检');
 });
+
+test('Wash queue (待洗版) full alignment: 5-card KPI grid, dropdown bidirectional sync, poster/table badges, modal status switch, batch action, CSS completeness & zero active backdrop-filter', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '../templates/subscriptions.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../static/css/subscriptions.css'), 'utf8');
+  const raCss = fs.readFileSync(path.join(__dirname, '../static/css/requests-admin.css'), 'utf8');
+  const jsSource = fs.readFileSync(path.join(__dirname, '../static/js/subscriptions.js'), 'utf8');
+
+  // 1. HTML structure: 5 KPI cards including 待洗版, filter dropdown, edit modal dropdown, and batch button
+  const kpiMatches = [...html.matchAll(/data-sc-kpi="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(kpiMatches, ['all', 'active', 'wash_pending', 'movie', 'tv']);
+  assert.match(html, /class="ra-kpi-grid sc-kpi-grid"/);
+  assert.doesNotMatch(html, /ra-kpi-grid--4/);
+  assert.match(html, /data-sc-kpi="wash_pending"[\s\S]*?待洗版[\s\S]*?fa-wand-magic-sparkles[\s\S]*?id="sc-stat-wash-pending"[\s\S]*?筛选待洗版/);
+  assert.match(html, /id="sc-filter-status"[\s\S]*?<option value="wash_pending">待洗版 \(wash_pending\)<\/option>/);
+  assert.match(html, /id="sc-f-status"[\s\S]*?<option value="wash_pending">待洗版 \(wash_pending\)<\/option>/);
+  assert.match(html, /id="sc-batch-bar"[\s\S]*?data-sc-batch="wash_pending"[^>]*class="ra-act-btn ra-act-btn--violet"[\s\S]*?移至待洗版/);
+
+  // 2. CSS completeness (light + dark themes), responsive 5-card grid without orphan gaps, and zero active backdrop-filter
+  const combinedCss = css + '\n' + raCss;
+  for (const cls of [
+    'sc-kpi-card--violet',
+    'sc-kpi-icon--violet',
+    'sc-chip-wash',
+    'sc-poster-status.is-wash-pending',
+    'sc-poster-dot.is-wash-pending',
+    'ra-act-btn--violet',
+  ]) {
+    assert.ok(combinedCss.includes('.' + cls), `missing CSS definition for .${cls}`);
+  }
+  assert.match(css, /html\.dark\s+\.sc-kpi-card--violet\b/);
+  assert.match(css, /html\.dark\s+\.sc-kpi-icon--violet\b/);
+  assert.match(css, /html\.dark\s+\.sc-chip-wash\b/);
+  assert.match(css, /html\.dark\s+\.sc-poster-status\.is-wash-pending\b/);
+  assert.match(css, /html\.dark\s+\.sc-poster-dot\.is-wash-pending\b/);
+  assert.match(css, /\.ra-kpi-grid\.sc-kpi-grid\s*>\s*\.sc-kpi-card:first-child\s*\{[^}]*grid-column\s*:\s*1\s*\/\s*-1/);
+  assert.match(css, /@container\s+sc-kpi\s*\(min-width:\s*640px\)\s*and\s*\(max-width:\s*999\.98px\)[\s\S]*?repeat\(6,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(css, /@container\s+sc-kpi\s*\(min-width:\s*1000px\)[\s\S]*?repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(css, /@container\s+sc-kpi\s*\(min-width:\s*1000px\)[\s\S]*?\.ra-kpi-grid\.sc-kpi-grid\s*>\s*\.sc-kpi-card:first-child\s*\{[^}]*grid-column\s*:\s*auto/);
+  assert.match(css, /@container\s+sc-kpi\s*\(max-width:\s*460px\)\s*\{[\s\S]*?\.ra-kpi-grid\.sc-kpi-grid\s*\{[^}]*gap\s*:\s*8px/);
+
+  const bfMatches = [...css.matchAll(/backdrop-filter\s*:\s*([^;]+);/gi)];
+  for (const m of bfMatches) {
+    assert.equal(m[1].trim().toLowerCase(), 'none', `subscriptions.css must not use active backdrop-filter: ${m[0]}`);
+  }
+
+  // 3. Interactive runtime test: KPI <-> status dropdown bidirectional sync, poster/table badges, modal switch & batch wash_pending
+  const docListeners = {};
+  const kpiBtns = ['all', 'active', 'wash_pending', 'movie', 'tv'].map(kind => {
+    const btn = makeElement('kpi-' + kind, { classes: kind === 'all' ? ['is-active'] : [] });
+    btn.getAttribute = attr => (attr === 'data-sc-kpi' ? kind : '');
+    return btn;
+  });
+
+  const ids = [
+    'sc-root', 'sc-stat-total', 'sc-stat-active', 'sc-stat-wash-pending', 'sc-stat-movies', 'sc-stat-tv',
+    'sc-filter-q', 'sc-filter-media-type', 'sc-filter-status', 'sc-filter-source',
+    'sc-contents-grid', 'sc-contents-tbody', 'sc-contents-page-info', 'sc-contents-count-pill',
+    'sc-batch-bar', 'sc-batch-count', 'sc-select-all-contents', 'sc-select-all-grid',
+    'sc-content-modal', 'sc-content-modal-title', 'sc-content-edit-summary', 'sc-tmdb-search-box',
+    'sc-tmdb-search-results', 'sc-content-modal-edit-actions',
+    'sc-f-id', 'sc-f-title', 'sc-f-original-title', 'sc-f-media-type', 'sc-f-tmdb-id', 'sc-f-year',
+    'sc-f-season', 'sc-f-start-episode', 'sc-f-total-episodes', 'sc-f-template-id', 'sc-f-status',
+    'sc-f-save-dir', 'sc-f-include-regex', 'sc-f-exclude-regex', 'sc-f-poster-path', 'sc-f-overview', 'sc-f-enabled',
+  ];
+  const elements = {};
+  ids.forEach(id => { elements[id] = makeElement(id); });
+  elements['sc-batch-bar'].classList.add('hidden');
+  elements['sc-content-modal'].classList.add('hidden');
+
+  const sampleItems = [
+    {
+      id: 201,
+      title: 'Synthetic Wash Movie',
+      media_type: 'movie',
+      tmdb_id: 95001,
+      year: 2024,
+      season: 0,
+      source_tag: 'manual',
+      enabled: false,
+      status: 'wash_pending',
+      match_count: 3,
+      effective_save_dir: '/115转存/电影',
+      downloaded_episodes: [],
+    },
+    {
+      id: 202,
+      title: 'Synthetic Active Series',
+      media_type: 'tv',
+      tmdb_id: 95002,
+      year: 2025,
+      season: 1,
+      total_episodes: 10,
+      downloaded_episodes: [1, 2],
+      source_tag: 'request',
+      enabled: true,
+      status: 'active',
+      match_count: 1,
+      effective_save_dir: '/115转存/剧集',
+    },
+  ];
+
+  const apiCalls = [];
+  const ctx = {
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    showToast() {},
+    document: {
+      readyState: 'complete',
+      getElementById: id => elements[id] || null,
+      querySelectorAll: sel => (sel === '[data-sc-kpi]' ? kpiBtns : []),
+      addEventListener(type, fn) {
+        docListeners[type] = docListeners[type] || [];
+        docListeners[type].push(fn);
+      },
+    },
+    async fetch(url, opts) {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      apiCalls.push({ url, method, body });
+      if (url.startsWith('/api/subscription-center/contents?')) {
+        const u = new URL('http://local' + url);
+        const st = u.searchParams.get('status') || '';
+        const items = st ? sampleItems.filter(it => it.status === st) : sampleItems;
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            data: {
+              items,
+              total: items.length,
+              page: 1,
+              page_size: 24,
+              stats: { total: 2, active: 1, paused: 0, wash_pending: 1, completed: 0, movies: 1, tv_shows: 1 },
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/subscription-center/contents/202') && method === 'PUT') {
+        return { ok: true, json: async () => ({ status: 'success', data: Object.assign({}, sampleItems[1], body) }) };
+      }
+      if (url === '/api/subscription-center/contents/batch' && method === 'POST') {
+        return { ok: true, json: async () => ({ status: 'success', data: { action: body.action, affected: body.ids.length } }) };
+      }
+      if (url.includes('/rule-templates')) {
+        return { ok: true, json: async () => ({ status: 'success', data: [] }) };
+      }
+      return { ok: true, json: async () => ({ status: 'success', data: {} }) };
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(jsSource, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // Verify KPI counter renders wash_pending stat
+  assert.equal(elements['sc-stat-wash-pending'].textContent, '1');
+  assert.equal(elements['sc-stat-total'].textContent, '2');
+
+  // Verify poster card and table view render 待洗版 badges
+  assert.match(elements['sc-contents-grid'].innerHTML, /class="sc-poster-status is-wash-pending">待洗版<\/span>/);
+  assert.match(elements['sc-contents-grid'].innerHTML, /class="sc-poster-dot is-wash-pending"/);
+  assert.match(elements['sc-contents-tbody'].innerHTML, /class="sc-chip sc-chip-wash">待洗版<\/span>/);
+
+  // Bidirectional sync A: clicking wash_pending KPI card updates #sc-filter-status, highlights card, and queries ?status=wash_pending
+  const washKpiBtn = kpiBtns.find(b => b.id === 'kpi-wash_pending');
+  const allKpiBtn = kpiBtns.find(b => b.id === 'kpi-all');
+  const clickHandlers = docListeners.click || [];
+  clickHandlers.forEach(fn => fn({ target: { closest: sel => (sel === '[data-sc-kpi]' ? washKpiBtn : null) } }));
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(elements['sc-filter-status'].value, 'wash_pending');
+  assert.equal(washKpiBtn.classList.contains('is-active'), true);
+  assert.equal(allKpiBtn.classList.contains('is-active'), false);
+  assert.ok(apiCalls.some(c => c.url.includes('status=wash_pending')));
+
+  // Bidirectional sync B: changing #sc-filter-status to '' restores 'all' KPI active state, then back to 'wash_pending' re-highlights wash KPI
+  const changeHandlers = docListeners.change || [];
+  elements['sc-filter-status'].value = '';
+  changeHandlers.forEach(fn => fn({ target: elements['sc-filter-status'] }));
+  await new Promise(r => setImmediate(r));
+  assert.equal(washKpiBtn.classList.contains('is-active'), false);
+  assert.equal(allKpiBtn.classList.contains('is-active'), true);
+
+  elements['sc-filter-status'].value = 'wash_pending';
+  changeHandlers.forEach(fn => fn({ target: elements['sc-filter-status'] }));
+  await new Promise(r => setImmediate(r));
+  assert.equal(washKpiBtn.classList.contains('is-active'), true);
+  assert.equal(allKpiBtn.classList.contains('is-active'), false);
+
+  // Edit modal: opens wash_pending item with echoed value, supports bidirectional enabled<->status sync, and changing active -> wash_pending syncs enabled=false and PUTs wash_pending
+  ctx.SubscriptionCenter.openContentModal(sampleItems[0]);
+  assert.equal(elements['sc-f-status'].value, 'wash_pending');
+  assert.equal(elements['sc-f-enabled'].checked, false);
+
+  elements['sc-f-enabled'].checked = true;
+  changeHandlers.forEach(fn => fn({ target: elements['sc-f-enabled'] }));
+  assert.equal(elements['sc-f-status'].value, 'active');
+
+  elements['sc-f-enabled'].checked = false;
+  changeHandlers.forEach(fn => fn({ target: elements['sc-f-enabled'] }));
+  assert.equal(elements['sc-f-status'].value, 'paused');
+
+  ctx.SubscriptionCenter.openContentModal(sampleItems[1]);
+  assert.equal(elements['sc-f-status'].value, 'active');
+  assert.equal(elements['sc-f-enabled'].checked, true);
+  elements['sc-f-status'].value = 'wash_pending';
+  changeHandlers.forEach(fn => fn({ target: elements['sc-f-status'] }));
+  assert.equal(elements['sc-f-enabled'].checked, false);
+  await ctx.SubscriptionCenter.saveContentFromModal();
+  const putCall = apiCalls.find(c => c.url === '/api/subscription-center/contents/202' && c.method === 'PUT');
+  assert.ok(putCall, 'expected PUT /contents/202');
+  assert.equal(putCall.body.status, 'wash_pending');
+  assert.equal(putCall.body.enabled, false);
+
+  // Batch action: clicking [data-sc-batch="wash_pending"] sends POST /contents/batch with action='wash_pending'
+  ctx.SubscriptionCenter.state.selectedContentIDs.add(202);
+  const fakeBatchBtn = { getAttribute: attr => (attr === 'data-sc-batch' ? 'wash_pending' : '') };
+  clickHandlers.forEach(fn => fn({ target: { closest: sel => (sel === '[data-sc-batch]' ? fakeBatchBtn : null) } }));
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  const batchCall = apiCalls.find(c => c.url === '/api/subscription-center/contents/batch' && c.method === 'POST');
+  assert.ok(batchCall, 'expected POST /contents/batch');
+  assert.deepEqual(batchCall.body, { action: 'wash_pending', ids: [202] });
+});

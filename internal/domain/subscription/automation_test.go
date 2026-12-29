@@ -58,7 +58,7 @@ func TestSubscriptionSourceMigrationPreservesRowsIndexesSequence(t *testing.T) {
 }
 
 func TestNewRequestReactivatesCardWithoutReapplyingUnchangedApproval(t *testing.T) {
-	for _, previous := range []string{"cancelled", "paused", "completed"} {
+	for _, previous := range []string{"cancelled", StatusPaused, StatusWashPending, StatusCompleted} {
 		t.Run(previous, func(t *testing.T) {
 			ctx := context.Background()
 			svc, _, mgr := newTestService(t)
@@ -113,8 +113,8 @@ func TestNewRequestReactivatesCardWithoutReapplyingUnchangedApproval(t *testing.
 			if err := svc.ReconcileSubscriptionsWithLibrary(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if row, err = svc.GetContent(ctx, id); err != nil || row.Status != "completed" || !slices.Contains(fulfilled, request.ExternalRef) {
-				t.Fatalf("reactivated card did not reconcile: %+v, %v, %v", row, fulfilled, err)
+			if row, err = svc.GetContent(ctx, id); err != nil || row.Status != StatusWashPending || row.Enabled || !slices.Contains(fulfilled, request.ExternalRef) {
+				t.Fatalf("reactivated card did not reconcile into wash_pending: %+v, %v, %v", row, fulfilled, err)
 			}
 		})
 	}
@@ -288,8 +288,8 @@ func TestRequestSubscriptionRunnerPrioritizesAiredTargetsAndFulfillment(t *testi
 			t.Fatal(err)
 		}
 	}
-	if sub, err = svc.GetContent(ctx, id); err != nil || sub.Status != "completed" || fulfilled != 1 {
-		t.Fatalf("targeted episodes did not fulfill exactly once: %+v, %d, %v", sub, fulfilled, err)
+	if sub, err = svc.GetContent(ctx, id); err != nil || sub.Status != StatusWashPending || sub.Enabled || fulfilled != 1 {
+		t.Fatalf("targeted episodes did not fulfill into wash_pending exactly once: %+v, %d, %v", sub, fulfilled, err)
 	}
 	if sub, err = svc.GetContent(ctx, manual.ID); err != nil || sub.Status != "active" {
 		t.Fatalf("ongoing whole-season subscription completed early: %+v, %v", sub, err)

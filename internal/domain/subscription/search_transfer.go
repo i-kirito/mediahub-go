@@ -340,7 +340,7 @@ func (s *Service) SearchContent(ctx context.Context, id int64, req SearchContent
 		if err != nil {
 			return nil, err
 		}
-		if !live.Enabled || live.Status != "active" || live.TMDBID != sub.TMDBID ||
+		if !live.Enabled || live.Status != StatusActive || live.TMDBID != sub.TMDBID ||
 			live.Season != sub.Season || live.MediaType != sub.MediaType || live.UpdatedAt != sub.UpdatedAt {
 			return resp, nil
 		}
