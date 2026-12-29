@@ -26,6 +26,7 @@ var (
 	cnEpOnlyRe      = regexp.MustCompile(`第\s*(\d{1,3})(?:\s*[-~至到]\s*(\d{1,3}))?\s*[集话話]`)
 	bracketRangeRe  = regexp.MustCompile(`[\[\(【](\d{2,3})\s*[-~]\s*(\d{2,3})[\]\)】]`)
 	htmlTagStripRe  = regexp.MustCompile(`<[^>]+>`)
+	descTMDBLinkRe  = regexp.MustCompile(`(?i)themoviedb\.org/(movie|tv)/(\d+)`)
 )
 
 // ParseFeedXML parses both RSS 2.0 (including Torznab attributes) and Atom feeds.
@@ -477,11 +478,54 @@ func ParseSizeBytes(text string) int64 {
 }
 
 func cleanDescription(raw string) string {
+	const maxDescRunes = 400
+
+	// Extract explicit TMDB link BEFORE stripping HTML tags (e.g. <a href="https://www.themoviedb.org/tv/225399">TMDB</a>)
+	// and rebuild strictly as canonical URL without query parameters or extra paths.
+	var canonicalTMDB string
+	if m := descTMDBLinkRe.FindStringSubmatch(raw); len(m) == 3 {
+		canonicalTMDB = "https://www.themoviedb.org/" + strings.ToLower(m[1]) + "/" + m[2]
+	}
+
 	s := htmlTagStripRe.ReplaceAllString(raw, " ")
 	s = strings.Join(strings.Fields(s), " ")
 	runes := []rune(s)
-	if len(runes) > 400 {
-		s = string(runes[:400])
+
+	if canonicalTMDB == "" {
+		if len(runes) > maxDescRunes {
+			s = string(runes[:maxDescRunes])
+		}
+		return strings.TrimSpace(s)
 	}
-	return strings.TrimSpace(s)
+
+	truncated := s
+	if len(runes) > maxDescRunes {
+		truncated = string(runes[:maxDescRunes])
+	}
+	if m := descTMDBLinkRe.FindStringSubmatch(truncated); len(m) == 3 {
+		foundCanon := "https://www.themoviedb.org/" + strings.ToLower(m[1]) + "/" + m[2]
+		if foundCanon == canonicalTMDB && strings.Contains(strings.ToLower(truncated), canonicalTMDB) {
+			return strings.TrimSpace(truncated)
+		}
+	}
+
+	tmdbRunes := []rune(canonicalTMDB)
+	if len(tmdbRunes) >= maxDescRunes {
+		return string(tmdbRunes[:maxDescRunes])
+	}
+	if len(runes) == 0 {
+		return canonicalTMDB
+	}
+	maxPrefix := maxDescRunes - len(tmdbRunes) - 1
+	if maxPrefix <= 0 {
+		return canonicalTMDB
+	}
+	if len(runes) > maxPrefix {
+		runes = runes[:maxPrefix]
+	}
+	prefix := strings.TrimSpace(string(runes))
+	if prefix == "" {
+		return canonicalTMDB
+	}
+	return prefix + " " + canonicalTMDB
 }

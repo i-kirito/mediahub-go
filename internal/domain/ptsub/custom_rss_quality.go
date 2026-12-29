@@ -129,6 +129,7 @@ var (
 	qSrcDiscCNRe      = regexp.MustCompile(`蓝光原盘|原盘`)
 	qSrcBluRayRe      = regexp.MustCompile(`(?i)(?:blu-?ray|bdrip|brrip|uhdrip)`)
 	qSrcWebDLRe       = regexp.MustCompile(`(?i)(?:web-?dl|webdl|(?:atvp|aptv|nf|netflix|amzn|amazon|dsnp|disney\+?|hmax|hbomax|bcore|bravia[\s._-]*core|cr|crunchyroll)[\s._-]+web)`)
+	qSrcWebGroupRe    = regexp.MustCompile(`(?i)(?:UBWEB|HHWEB|PTerWEB|ADWeb|HDSWEB|HDHWEB|FROGWeb|MWeb|friDay|Viu|KKTV|MyVideo|LineTV|B-Global)`)
 	qPremiumWebTokRe  = regexp.MustCompile(`(?i)(?:atvp|aptv|apple[\s._-]*tv\+?|nf|netflix|amzn|amazon|dsnp|disney\+?|hmax|hbomax|bcore|bravia[\s._-]*core)`)
 	qPremiumWebMaxRe  = regexp.MustCompile(`(?i)max[\s._-]+web`)
 	qSrcWebRipRe      = regexp.MustCompile(`(?i)web-?rip`)
@@ -254,7 +255,7 @@ func AnalyzeQuality(title string, sizeBytes int64) QualityProfile {
 		sourceTier = "bluray"
 		sourceRank = 5
 		score += 260
-	case hasAlphaNumBoundedMatch(qSrcWebDLRe, text):
+	case hasAlphaNumBoundedMatch(qSrcWebDLRe, text) || hasAlphaNumBoundedMatch(qSrcWebGroupRe, text):
 		sourceTier = "webdl"
 		sourceRank = 4
 		score += 200
@@ -606,6 +607,15 @@ func WashPolicyBlockReason(
 				bLabel = "HDR"
 			}
 			return fmt.Sprintf("不符合洗版策略：画质低于库内现有版本(%s > SDR)", bLabel)
+		}
+	}
+
+	// 3b) Same-resolution unknown-source lateral wash guard:
+	// when library item has known resolution but unknown source (SourceRank==0, e.g. FBZ-organized filename
+	// without literal WEB-DL), block lateral same-resolution non-BluRay/non-REMUX re-downloads unless HDR improves.
+	if baseline != nil && baseRes > 0 && baseSrc == 0 {
+		if cand.ResolutionTier == baseRes && cand.HDRTier <= baseHDR && cand.SourceRank <= 4 {
+			return "不符合洗版策略：同分辨率库内来源未知，非更高分辨率/HDR或BluRay/REMUX不重复洗版"
 		}
 	}
 
