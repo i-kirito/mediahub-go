@@ -129,7 +129,7 @@ var (
 	qSrcDiscCNRe      = regexp.MustCompile(`蓝光原盘|原盘`)
 	qSrcBluRayRe      = regexp.MustCompile(`(?i)(?:blu-?ray|bdrip|brrip|uhdrip)`)
 	qSrcWebDLRe       = regexp.MustCompile(`(?i)(?:web-?dl|webdl|(?:atvp|aptv|nf|netflix|amzn|amazon|dsnp|disney\+?|hmax|hbomax|bcore|bravia[\s._-]*core|cr|crunchyroll)[\s._-]+web)`)
-	qSrcWebGroupRe    = regexp.MustCompile(`(?i)(?:UBWEB|HHWEB|PTerWEB|ADWeb|HDSWEB|HDHWEB|FROGWeb|MWeb|friDay|Viu|KKTV|MyVideo|LineTV|B-Global)`)
+	qSrcWebGroupRe    = regexp.MustCompile(`(?i)(?:UBWEB|HHWEB|PTerWEB|ADWeb|HDSWEB|HDHWEB|FROGWeb|MWeb|(?-i:friDay)|Viu|KKTV|MyVideo|LineTV|B-Global)`)
 	qPremiumWebTokRe  = regexp.MustCompile(`(?i)(?:atvp|aptv|apple[\s._-]*tv\+?|nf|netflix|amzn|amazon|dsnp|disney\+?|hmax|hbomax|bcore|bravia[\s._-]*core)`)
 	qPremiumWebMaxRe  = regexp.MustCompile(`(?i)max[\s._-]+web`)
 	qSrcWebRipRe      = regexp.MustCompile(`(?i)web-?rip`)
@@ -255,7 +255,7 @@ func AnalyzeQuality(title string, sizeBytes int64) QualityProfile {
 		sourceTier = "bluray"
 		sourceRank = 5
 		score += 260
-	case hasAlphaNumBoundedMatch(qSrcWebDLRe, text) || hasAlphaNumBoundedMatch(qSrcWebGroupRe, text):
+	case hasAlphaNumBoundedMatch(qSrcWebDLRe, text):
 		sourceTier = "webdl"
 		sourceRank = 4
 		score += 200
@@ -274,6 +274,13 @@ func AnalyzeQuality(title string, sizeBytes int64) QualityProfile {
 		sourceTier = "dvdrip"
 		sourceRank = 1
 		score += 30
+	case hasAlphaNumBoundedMatch(qSrcWebGroupRe, text):
+		sourceTier = "webdl"
+		sourceRank = 4
+		score += 200
+		if hasAlphaNumBoundedMatch(qPremiumWebTokRe, text) || hasLeftAlphaNumBoundedMatch(qPremiumWebMaxRe, text) {
+			score += 25
+		}
 	}
 
 	// 3) Dynamic range (DoVi+HDR > DoVi > HDR10+ > HDR10/Vivid > HLG > SDR)

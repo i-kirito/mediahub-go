@@ -2074,12 +2074,96 @@ func TestParseFeedXMLPreservesHTMLTMDBLinkAndStripsQuery(t *testing.T) {
 			t.Fatalf("expected ParseReleaseMeta to lock tv/225399 on long description, got id=%d type=%q", meta.ExplicitTMDBID, meta.ExplicitMediaType)
 		}
 	})
+
+	t.Run("plain text non-canonical TMDB URLs near rune 335 are not truncated mid-ID", func(t *testing.T) {
+		cases := []struct {
+			name string
+			url  string
+		}{
+			{name: "without www", url: "https://themoviedb.org/tv/225399"},
+			{name: "http scheme", url: "http://www.themoviedb.org/tv/225399"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				desc := strings.Repeat("a", 335) + " " + tc.url + " " + strings.Repeat("b", 10)
+				xmlPayload := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>The.Leopard.2025.S01E03.2160p.NF.WEB-DL.H265-ADWeb</title><description><![CDATA[%s]]></description><enclosure url="https://pt.example.com/dl/3" length="4294967296" type="application/x-bittorrent"/><guid>g-leopard-plain-335</guid></item></channel></rss>`, desc)
+
+				items, err := ParseFeedXML([]byte(xmlPayload), PTSite{Name: "test-site"})
+				if err != nil {
+					t.Fatalf("ParseFeedXML failed: %v", err)
+				}
+				if len(items) != 1 {
+					t.Fatalf("expected 1 item, got %d", len(items))
+				}
+				sub := items[0].Subtitle
+				if rc := utf8.RuneCountInString(sub); rc > 400 {
+					t.Errorf("expected Subtitle <= 400 runes, got %d", rc)
+				}
+				meta := ParseReleaseMeta(items[0].Title, sub)
+				if meta.ExplicitTMDBID != 225399 || meta.ExplicitMediaType != "tv" {
+					t.Fatalf("expected ParseReleaseMeta to lock tv/225399 (not truncated ID), got id=%d type=%q sub=%q", meta.ExplicitTMDBID, meta.ExplicitMediaType, sub)
+				}
+			})
+		}
+	})
+
+	t.Run("plain text non-www TMDB URL crossing 400-rune boundary falls back to canonical suffix", func(t *testing.T) {
+		for _, padLen := range []int{370, 385} {
+			desc := strings.Repeat("a", padLen) + " https://themoviedb.org/tv/225399"
+			xmlPayload := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>The.Leopard.2025.S01E04.2160p.NF.WEB-DL.H265-ADWeb</title><description><![CDATA[%s]]></description><enclosure url="https://pt.example.com/dl/4" length="4294967296" type="application/x-bittorrent"/><guid>g-leopard-plain-boundary-%d</guid></item></channel></rss>`, desc, padLen)
+
+			items, err := ParseFeedXML([]byte(xmlPayload), PTSite{Name: "test-site"})
+			if err != nil {
+				t.Fatalf("pad=%d: ParseFeedXML failed: %v", padLen, err)
+			}
+			if len(items) != 1 {
+				t.Fatalf("pad=%d: expected 1 item, got %d", padLen, len(items))
+			}
+			sub := items[0].Subtitle
+			wantURL := "https://www.themoviedb.org/tv/225399"
+			if rc := utf8.RuneCountInString(sub); rc > 400 {
+				t.Errorf("pad=%d: expected Subtitle <= 400 runes, got %d", padLen, rc)
+			}
+			if !strings.HasSuffix(sub, wantURL) {
+				t.Fatalf("pad=%d: expected Subtitle to end with %q, got %q", padLen, wantURL, sub)
+			}
+			meta := ParseReleaseMeta(items[0].Title, sub)
+			if meta.ExplicitTMDBID != 225399 || meta.ExplicitMediaType != "tv" {
+				t.Fatalf("pad=%d: expected ParseReleaseMeta to lock tv/225399, got id=%d type=%q sub=%q", padLen, meta.ExplicitTMDBID, meta.ExplicitMediaType, sub)
+			}
+		}
+	})
+
+	t.Run("HTML primary TMDB link wins over conflicting body TMDB link", func(t *testing.T) {
+		desc := `<p><a href="https://www.themoviedb.org/tv/225399">TMDB</a> · 相关推荐 https://www.themoviedb.org/movie/111111 欢迎观看</p>`
+		xmlPayload := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>The.Leopard.2025.S01E05.2160p.NF.WEB-DL.H265-ADWeb</title><description><![CDATA[%s]]></description><enclosure url="https://pt.example.com/dl/5" length="4294967296" type="application/x-bittorrent"/><guid>g-leopard-conflict</guid></item></channel></rss>`, desc)
+
+		items, err := ParseFeedXML([]byte(xmlPayload), PTSite{Name: "test-site"})
+		if err != nil {
+			t.Fatalf("ParseFeedXML failed: %v", err)
+		}
+		if len(items) != 1 {
+			t.Fatalf("expected 1 item, got %d", len(items))
+		}
+		sub := items[0].Subtitle
+		if rc := utf8.RuneCountInString(sub); rc > 400 {
+			t.Errorf("expected Subtitle <= 400 runes, got %d", rc)
+		}
+		if strings.Contains(sub, "movie/111111") {
+			t.Errorf("expected conflicting body TMDB link stripped, got %q", sub)
+		}
+		meta := ParseReleaseMeta(items[0].Title, sub)
+		if meta.ExplicitTMDBID != 225399 || meta.ExplicitMediaType != "tv" {
+			t.Fatalf("expected ParseReleaseMeta to lock primary tv/225399, got id=%d type=%q sub=%q", meta.ExplicitTMDBID, meta.ExplicitMediaType, sub)
+		}
+	})
 }
 
 func TestAnalyzeQualityWebGroupRecognitionAndUnknownSourceLateralWash(t *testing.T) {
 	// 1) Common WEB groups / streaming platform tags recognized as webdl (SourceRank == 4)
 	webCases := []string{
 		"Running Man - S01E687 - 1080p.H264.AAC.friDay@UBWEB.mkv",
+		"Show.S01E01.1080p.friDay.H264.AAC.mkv",
 		"Show.S01E01.1080p.H264.AAC-HHWEB.mkv",
 		"Show.S01E01.1080p.H264.AAC-PTerWEB.mkv",
 		"Show.S01E01.1080p.H264.AAC-ADWeb.mkv",
@@ -2097,6 +2181,25 @@ func TestAnalyzeQualityWebGroupRecognitionAndUnknownSourceLateralWash(t *testing
 		q := AnalyzeQuality(title, 0)
 		if q.SourceTier != "webdl" || q.SourceRank != 4 {
 			t.Errorf("AnalyzeQuality(%q): expected SourceTier=webdl SourceRank=4, got tier=%q rank=%d", title, q.SourceTier, q.SourceRank)
+		}
+	}
+
+	// 1b) English "Friday" titles must NOT match case-sensitive friDay, and explicit WEBRip/HDTV must outrank WEB group fallback
+	nonWebDLCases := []struct {
+		title    string
+		wantTier string
+		wantRank int
+	}{
+		{title: "Friday.1995.1080p.H264.AAC.mkv", wantTier: "unknown", wantRank: 0},
+		{title: "Friday.Night.Lights.S01E01.1080p.HDTV.x264.mkv", wantTier: "hdtv", wantRank: 2},
+		{title: "Freaky.Friday.2003.1080p.WEBRip.x264.mkv", wantTier: "webrip", wantRank: 3},
+		{title: "Show.S01E01.1080p.WEBRip.H264-ADWeb.mkv", wantTier: "webrip", wantRank: 3},
+		{title: "Show.S01E01.1080p.HDTV.H264-HHWEB.mkv", wantTier: "hdtv", wantRank: 2},
+	}
+	for _, tc := range nonWebDLCases {
+		q := AnalyzeQuality(tc.title, 0)
+		if q.SourceTier != tc.wantTier || q.SourceRank != tc.wantRank {
+			t.Errorf("AnalyzeQuality(%q): expected SourceTier=%q SourceRank=%d, got tier=%q rank=%d", tc.title, tc.wantTier, tc.wantRank, q.SourceTier, q.SourceRank)
 		}
 	}
 

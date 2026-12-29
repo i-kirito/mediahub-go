@@ -14,19 +14,20 @@ import (
 )
 
 var (
-	btihHexRe       = regexp.MustCompile(`(?i)btih:([a-f0-9]{40})`)
-	btihBase32Re    = regexp.MustCompile(`(?i)btih:([a-z2-7]{32})`)
-	humanSizeRe     = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib)\b`)
-	discount2xRe    = regexp.MustCompile(`(?i)(2x[\s._-]*free|_2x_free|free[\s._-]*2x|2x免费|2倍免费|双倍免费)`)
-	discountFreeRe  = regexp.MustCompile(`(?i)(\[free\]|\(free\)|\bfree\b|免费下载|免费种|免费)`)
-	seasonEpRangeRe = regexp.MustCompile(`(?i)\bS(\d{1,2})[\s._-]*E(\d{1,3})(?:\s*[-~]\s*E?(\d{1,3}))?\b`)
-	seasonOnlyRe    = regexp.MustCompile(`(?i)\bS(\d{1,2})\b`)
-	epOnlyRe        = regexp.MustCompile(`(?i)\b(?:EP|E)(\d{1,3})(?:\s*[-~]\s*(?:EP|E)?(\d{1,3}))?\b`)
-	cnSeasonEpRe    = regexp.MustCompile(`第\s*(\d{1,2})\s*季\s*第\s*(\d{1,3})\s*[集话話]`)
-	cnEpOnlyRe      = regexp.MustCompile(`第\s*(\d{1,3})(?:\s*[-~至到]\s*(\d{1,3}))?\s*[集话話]`)
-	bracketRangeRe  = regexp.MustCompile(`[\[\(【](\d{2,3})\s*[-~]\s*(\d{2,3})[\]\)】]`)
-	htmlTagStripRe  = regexp.MustCompile(`<[^>]+>`)
-	descTMDBLinkRe  = regexp.MustCompile(`(?i)themoviedb\.org/(movie|tv)/(\d+)`)
+	btihHexRe         = regexp.MustCompile(`(?i)btih:([a-f0-9]{40})`)
+	btihBase32Re      = regexp.MustCompile(`(?i)btih:([a-z2-7]{32})`)
+	humanSizeRe       = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib)\b`)
+	discount2xRe      = regexp.MustCompile(`(?i)(2x[\s._-]*free|_2x_free|free[\s._-]*2x|2x免费|2倍免费|双倍免费)`)
+	discountFreeRe    = regexp.MustCompile(`(?i)(\[free\]|\(free\)|\bfree\b|免费下载|免费种|免费)`)
+	seasonEpRangeRe   = regexp.MustCompile(`(?i)\bS(\d{1,2})[\s._-]*E(\d{1,3})(?:\s*[-~]\s*E?(\d{1,3}))?\b`)
+	seasonOnlyRe      = regexp.MustCompile(`(?i)\bS(\d{1,2})\b`)
+	epOnlyRe          = regexp.MustCompile(`(?i)\b(?:EP|E)(\d{1,3})(?:\s*[-~]\s*(?:EP|E)?(\d{1,3}))?\b`)
+	cnSeasonEpRe      = regexp.MustCompile(`第\s*(\d{1,2})\s*季\s*第\s*(\d{1,3})\s*[集话話]`)
+	cnEpOnlyRe        = regexp.MustCompile(`第\s*(\d{1,3})(?:\s*[-~至到]\s*(\d{1,3}))?\s*[集话話]`)
+	bracketRangeRe    = regexp.MustCompile(`[\[\(【](\d{2,3})\s*[-~]\s*(\d{2,3})[\]\)】]`)
+	htmlTagStripRe    = regexp.MustCompile(`<[^>]+>`)
+	descTMDBLinkRe    = regexp.MustCompile(`(?i)themoviedb\.org/(movie|tv)/(\d+)`)
+	descTMDBFullURLRe = regexp.MustCompile(`(?i)(?:https?://)?(?:[a-z0-9-]+\.)*themoviedb\.org/(?:movie|tv)/[^\s\)\]>}"'，。、；]*`)
 )
 
 // ParseFeedXML parses both RSS 2.0 (including Torznab attributes) and Atom feeds.
@@ -504,7 +505,7 @@ func cleanDescription(raw string) string {
 	}
 	if m := descTMDBLinkRe.FindStringSubmatch(truncated); len(m) == 3 {
 		foundCanon := "https://www.themoviedb.org/" + strings.ToLower(m[1]) + "/" + m[2]
-		if foundCanon == canonicalTMDB && strings.Contains(strings.ToLower(truncated), canonicalTMDB) {
+		if foundCanon == canonicalTMDB {
 			return strings.TrimSpace(truncated)
 		}
 	}
@@ -513,17 +514,19 @@ func cleanDescription(raw string) string {
 	if len(tmdbRunes) >= maxDescRunes {
 		return string(tmdbRunes[:maxDescRunes])
 	}
-	if len(runes) == 0 {
+	cleaned := strings.Join(strings.Fields(descTMDBFullURLRe.ReplaceAllString(s, " ")), " ")
+	cleanedRunes := []rune(cleaned)
+	if len(cleanedRunes) == 0 {
 		return canonicalTMDB
 	}
 	maxPrefix := maxDescRunes - len(tmdbRunes) - 1
 	if maxPrefix <= 0 {
 		return canonicalTMDB
 	}
-	if len(runes) > maxPrefix {
-		runes = runes[:maxPrefix]
+	if len(cleanedRunes) > maxPrefix {
+		cleanedRunes = cleanedRunes[:maxPrefix]
 	}
-	prefix := strings.TrimSpace(string(runes))
+	prefix := strings.TrimSpace(string(cleanedRunes))
 	if prefix == "" {
 		return canonicalTMDB
 	}
