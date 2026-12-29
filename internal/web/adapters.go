@@ -25,8 +25,10 @@ import (
 	"mediahub-go/internal/domain/community"
 	"mediahub-go/internal/domain/ingestion"
 	"mediahub-go/internal/domain/library"
+	"mediahub-go/internal/domain/notify"
 	"mediahub-go/internal/domain/ops"
 	"mediahub-go/internal/domain/plugins"
+	"mediahub-go/internal/domain/ptsub"
 	"mediahub-go/internal/domain/sysops"
 	"mediahub-go/internal/gateway/cloud115"
 	"mediahub-go/internal/gateway/cms"
@@ -4104,4 +4106,342 @@ func (a *DBManagerSysOpsAdapter) TelemetryDB() sysops.DBHandle {
 		Reader: a.mgr.Telemetry.Reader,
 		Writer: a.mgr.Telemetry.Writer,
 	}
+}
+
+// ---------------- PT Custom RSS & Quality Wash Adapters ----------------
+
+// PTMediaRecognizerAdapter bridges tmdb.Client to ptsub.MediaRecognizer,
+// enriching TV matches with season metadata for year-season normalization (S2025 -> S01).
+type PTMediaRecognizerAdapter struct {
+	client tmdb.Client
+}
+
+var _ ptsub.MediaRecognizer = (*PTMediaRecognizerAdapter)(nil)
+
+// NewPTMediaRecognizerAdapter constructs a TMDB recognition adapter for ptsub custom RSS tasks.
+func NewPTMediaRecognizerAdapter(client tmdb.Client) *PTMediaRecognizerAdapter {
+	return &PTMediaRecognizerAdapter{client: client}
+}
+
+func (a *PTMediaRecognizerAdapter) RecognizeMedia(ctx context.Context, title, mediaType string, year int) (*ptsub.RecognizedMedia, error) {
+	if a == nil || a.client == nil || !a.client.Configured() {
+		return nil, nil
+	}
+	q := strings.TrimSpace(title)
+	if q == "" {
+		return nil, nil
+	}
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	searchOnce := func(useYear bool) (*tmdb.SearchResponse, error) {
+		var opts []tmdb.SearchOption
+		if useYear && year > 0 {
+			opts = append(opts, tmdb.WithYear(year))
+		}
+		switch mt {
+		case "movie":
+			return a.client.SearchMovie(ctx, q, 1, opts...)
+		case "tv":
+			return a.client.SearchTV(ctx, q, 1, opts...)
+		default:
+			return a.client.SearchMulti(ctx, q, 1, opts...)
+		}
+	}
+	res, err := searchOnce(true)
+	if (err != nil || res == nil || len(res.Results) == 0) && year > 0 {
+		res, err = searchOnce(false)
+	}
+	if err != nil || res == nil || len(res.Results) == 0 {
+		return nil, err
+	}
+	for _, item := range res.Results {
+		if item.ID <= 0 {
+			continue
+		}
+		itemMT := strings.ToLower(strings.TrimSpace(item.MediaType))
+		if itemMT == "person" {
+			continue
+		}
+		if itemMT == "" {
+			if mt == "tv" {
+				itemMT = "tv"
+			} else {
+				itemMT = "movie"
+			}
+		}
+		y := 0
+		dateStr := strings.TrimSpace(item.ReleaseDate)
+		if dateStr == "" {
+			dateStr = strings.TrimSpace(item.FirstAirDate)
+		}
+		if len(dateStr) >= 4 {
+			y, _ = strconv.Atoi(dateStr[:4])
+		}
+		orig := strings.TrimSpace(item.OriginalTitle)
+		if orig == "" {
+			orig = strings.TrimSpace(item.OriginalName)
+		}
+		rec := &ptsub.RecognizedMedia{
+			TMDBID:        int64(item.ID),
+			MediaType:     itemMT,
+			Title:         item.DisplayTitle(),
+			OriginalTitle: orig,
+			Year:          y,
+			PosterPath:    strings.TrimSpace(item.PosterPath),
+			Overview:      strings.TrimSpace(item.Overview),
+		}
+		if itemMT == "tv" {
+			detailCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			tvDetail, dErr := a.client.GetTV(detailCtx, item.ID)
+			cancel()
+			if dErr == nil && tvDetail != nil {
+				rec.NumberOfSeasons = tvDetail.NumberOfSeasons
+				for _, sn := range tvDetail.Seasons {
+					rec.Seasons = append(rec.Seasons, ptsub.RecognizedSeason{
+						SeasonNumber: sn.SeasonNumber,
+						Name:         sn.Name,
+						AirDate:      sn.AirDate,
+						EpisodeCount: sn.EpisodeCount,
+					})
+				}
+			}
+		}
+		return rec, nil
+	}
+	return nil, nil
+}
+
+// PTLibraryBaselineAdapter bridges emby.Client (FBZ/Emby) to ptsub.LibraryBaselineInspector,
+// returning media file paths/quality labels and TV season/episode coverage.
+type PTLibraryBaselineAdapter struct {
+	client emby.Client
+}
+
+var _ ptsub.LibraryBaselineInspector = (*PTLibraryBaselineAdapter)(nil)
+
+// NewPTLibraryBaselineAdapter constructs an FBZ/Emby baseline & season-episode inspector for ptsub.
+func NewPTLibraryBaselineAdapter(client emby.Client) *PTLibraryBaselineAdapter {
+	return &PTLibraryBaselineAdapter{client: client}
+}
+
+func (a *PTLibraryBaselineAdapter) InspectLibraryMedia(ctx context.Context, mediaType string, tmdbID int64) (*ptsub.LibraryInventory, error) {
+	if a == nil || a.client == nil || !a.client.Configured() || tmdbID <= 0 {
+		return nil, nil
+	}
+	wantID := strconv.FormatInt(tmdbID, 10)
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	inv := &ptsub.LibraryInventory{
+		SeasonEpisodes: make(map[int][]int),
+	}
+
+	if mt == "tv" || mt == "series" {
+		seriesItems, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
+			IncludeTypes:        []string{"Series"},
+			Recursive:           true,
+			AnyProviderIdEquals: "tmdb." + wantID,
+			Limit:               20,
+			Fields:              "ProviderIds,ParentId",
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, ser := range seriesItems {
+			if strings.EqualFold(ser.LocationType, "Virtual") || extractEmbyTMDBID(ser.ProviderIDs) != wantID {
+				continue
+			}
+			inv.Exists = true
+			if inv.Title == "" {
+				inv.Title = ser.Name
+			}
+			eps, epErr := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
+				ParentID:     ser.ID,
+				IncludeTypes: []string{"Episode"},
+				Recursive:    true,
+				Limit:        500,
+				Fields:       "Path,MediaSources,MediaStreams",
+			})
+			if epErr != nil {
+				continue
+			}
+			seasonSet := make(map[int]map[int]struct{})
+			for _, ep := range eps {
+				if strings.EqualFold(ep.LocationType, "Virtual") {
+					continue
+				}
+				sn := ep.ParentIndexNumber
+				en := ep.IndexNumber
+				if sn > 0 && en > 0 {
+					if seasonSet[sn] == nil {
+						seasonSet[sn] = make(map[int]struct{})
+					}
+					seasonSet[sn][en] = struct{}{}
+				}
+				inv.Files = append(inv.Files, embyItemToBaselineFile(ep, sn, en))
+			}
+			for sn, epMap := range seasonSet {
+				list := make([]int, 0, len(epMap))
+				for en := range epMap {
+					list = append(list, en)
+				}
+				sort.Ints(list)
+				inv.SeasonEpisodes[sn] = list
+			}
+		}
+		return inv, nil
+	}
+
+	movieItems, err := a.client.QueryItems(queryCtx, emby.ItemQueryOptions{
+		IncludeTypes:        []string{"Movie"},
+		Recursive:           true,
+		AnyProviderIdEquals: "tmdb." + wantID,
+		Limit:               20,
+		Fields:              "ProviderIds,Path,MediaSources,MediaStreams",
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, mv := range movieItems {
+		if strings.EqualFold(mv.LocationType, "Virtual") || extractEmbyTMDBID(mv.ProviderIDs) != wantID {
+			continue
+		}
+		inv.Exists = true
+		if inv.Title == "" {
+			inv.Title = mv.Name
+		}
+		inv.Files = append(inv.Files, embyItemToBaselineFile(mv, 0, 0))
+	}
+	return inv, nil
+}
+
+func embyItemToBaselineFile(item emby.MediaItem, season, episode int) ptsub.LibraryMediaFile {
+	rawPath := strings.TrimSpace(item.Path)
+	var sizeBytes int64
+	if len(item.MediaSources) > 0 {
+		if rawPath == "" {
+			rawPath = strings.TrimSpace(item.MediaSources[0].Path)
+		}
+		sizeBytes = item.MediaSources[0].Size
+	}
+	baseName := strings.TrimSpace(filepath.Base(rawPath))
+	if baseName == "" || baseName == "." || baseName == "/" {
+		baseName = strings.TrimSpace(item.Name)
+	}
+	isSTRM := strings.HasSuffix(strings.ToLower(rawPath), ".strm") || strings.HasSuffix(strings.ToLower(baseName), ".strm")
+
+	parts := []string{}
+	if baseName != "" {
+		parts = append(parts, baseName)
+	}
+	if isSTRM && rawPath != "" {
+		if data, err := os.ReadFile(rawPath); err == nil {
+			if firstLine := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0]); firstLine != "" {
+				if extracted := extractSTRMTargetFileName(firstLine); extracted != "" {
+					parts = append(parts, extracted)
+				}
+			}
+		}
+	}
+	// Supplement stream metadata when filename alone lacks resolution/HDR hints.
+	streams := item.MediaStreams
+	if len(streams) == 0 && len(item.MediaSources) > 0 {
+		streams = item.MediaSources[0].MediaStreams
+	}
+	for _, st := range streams {
+		if strings.EqualFold(st.Type, "Video") {
+			if st.Width >= 3800 || st.Height >= 2100 {
+				parts = append(parts, "2160p")
+			} else if st.Width >= 1900 || st.Height >= 1000 {
+				parts = append(parts, "1080p")
+			} else if st.Width >= 1200 || st.Height >= 700 {
+				parts = append(parts, "720p")
+			}
+			if vr := strings.TrimSpace(st.VideoRange); vr != "" && !strings.EqualFold(vr, "SDR") {
+				parts = append(parts, vr)
+			}
+			if dt := strings.TrimSpace(st.DisplayTitle); dt != "" {
+				parts = append(parts, dt)
+			}
+		}
+	}
+
+	return ptsub.LibraryMediaFile{
+		Path:      rawPath,
+		Name:      baseName,
+		Label:     strings.Join(parts, " "),
+		SizeBytes: sizeBytes,
+		IsSTRM:    isSTRM,
+		Season:    season,
+		Episode:   episode,
+	}
+}
+
+func extractSTRMTargetFileName(target string) string {
+	u, err := url.Parse(strings.TrimSpace(target))
+	if err != nil {
+		return ""
+	}
+	if rawQ, qErr := url.QueryUnescape(strings.TrimSpace(u.RawQuery)); qErr == nil && rawQ != "" {
+		if !strings.Contains(rawQ, "=") {
+			name := filepath.Base(strings.TrimLeft(rawQ, "/"))
+			if isVideoExt(name) {
+				return name
+			}
+		}
+		for _, vals := range u.Query() {
+			for _, v := range vals {
+				name := filepath.Base(strings.TrimLeft(strings.TrimSpace(v), "/"))
+				if isVideoExt(name) {
+					return name
+				}
+			}
+		}
+	}
+	if p, pErr := url.PathUnescape(u.Path); pErr == nil && p != "" {
+		name := filepath.Base(p)
+		if isVideoExt(name) {
+			return name
+		}
+	}
+	return ""
+}
+
+func isVideoExt(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".mov", ".wmv", ".webm", ".flv":
+		return true
+	default:
+		return false
+	}
+}
+
+// PTCustomRSSNotifierAdapter bridges notify.Service to ptsub.CustomRSSNotifier.
+type PTCustomRSSNotifierAdapter struct {
+	notifySvc *notify.Service
+}
+
+var _ ptsub.CustomRSSNotifier = (*PTCustomRSSNotifierAdapter)(nil)
+
+// NewPTCustomRSSNotifierAdapter constructs a notification adapter for ptsub custom RSS tasks.
+func NewPTCustomRSSNotifierAdapter(notifySvc *notify.Service) *PTCustomRSSNotifierAdapter {
+	return &PTCustomRSSNotifierAdapter{notifySvc: notifySvc}
+}
+
+func (a *PTCustomRSSNotifierAdapter) SendCustomRSSNotice(ctx context.Context, title, body string, _ bool) error {
+	if a == nil || a.notifySvc == nil || !a.notifySvc.HasActiveChannel() {
+		return nil
+	}
+	text := strings.TrimSpace(body)
+	if t := strings.TrimSpace(title); t != "" {
+		if text != "" {
+			text = t + "\n" + text
+		} else {
+			text = t
+		}
+	}
+	if text == "" {
+		return nil
+	}
+	return a.notifySvc.SendTransferNotice(ctx, text)
 }

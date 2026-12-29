@@ -32,6 +32,8 @@ func (s *Service) MountRoutes(r chi.Router) {
 		pt.Post("/search", s.handleSearch)
 		pt.Post("/push", s.handlePush)
 		pt.Get("/history", s.handleListHistory)
+
+		s.mountCustomRSSRoutes(pt)
 	})
 }
 
