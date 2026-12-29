@@ -1941,3 +1941,62 @@ func TestAllFBZStylesProduceMovingGIF(t *testing.T) {
 		verifyMovingGIF("subx/"+layout, res)
 	}
 }
+
+func TestFBZDetailMarqueeFillsRightEdgeAndPrologueCacheHeightMatches(t *testing.T) {
+	fm := NewFontManager("")
+	// Use vivid blue-channel posters (B=255 constant in makeSyntheticPNG) against a dark background (B=10).
+	brightPoster := makeSyntheticPNG(240, 360, color.RGBA{60, 120, 255, 255})
+	darkBg := makeSyntheticPNG(768, 432, color.RGBA{5, 5, 10, 255})
+	posters := [][]byte{brightPoster, brightPoster, brightPoster, brightPoster, brightPoster, brightPoster}
+	decoded := decodeOrFallbackPosters(fm, posters, 6, "测试")
+
+	// 1. Regression for P2: fbz_prologue cache crop height must equal int(float64(h)*0.84) so bottom corners are never clipped.
+	prologueSpec, ok := NormalizeFBZStyle("fbz_prologue")
+	if !ok {
+		t.Fatalf("missing fbz_prologue spec")
+	}
+	w, h := 768, 432
+	prologueCache := newFBZFrameCache(prologueSpec, DefaultDesign(), w, h, decoded, 12, false)
+	wantH := int(float64(h) * 0.84)
+	for i, crop := range prologueCache.cardCrops {
+		if crop == nil || crop.Bounds().Dy() != wantH {
+			gotH := 0
+			if crop != nil {
+				gotH = crop.Bounds().Dy()
+			}
+			t.Fatalf("fbz_prologue cache.cardCrops[%d] height=%d, want %d", i, gotH, wantH)
+		}
+	}
+
+	// 2. Regression for P1: fbz_detail bottom thumbnail marquee must cover the right edge across late frames (no 35%-40% blank gap).
+	detailSpec, ok := NormalizeFBZStyle("fbz_detail")
+	if !ok {
+		t.Fatalf("missing fbz_detail spec")
+	}
+	d := DefaultDesign()
+	d.Mode = "fbz"
+	d.FBZStyle = detailSpec.ID
+	bgImg, _, err := DecodeImage(darkBg)
+	if err != nil {
+		t.Fatalf("decode dark bg: %v", err)
+	}
+	detailCache := newFBZFrameCache(detailSpec, d, w, h, decoded, 12, true)
+	baseY := int(float64(h) * 0.74)
+	thumbH := int(float64(int(float64(w)*0.145)) * 0.62)
+	sampleY := baseY + thumbH/2
+
+	for _, phase := range []float64{0.65, 0.75, 0.85, 0.95} {
+		frame := renderFBZFrame(fm, detailSpec, d, w, h, phase, "详情测试", "DETAIL", "", bgImg, decoded, detailCache)
+		// Count vivid thumbnail pixels (B > 180) across the rightmost 25% of the bottom thumbnail row.
+		brightRight := 0
+		for x := int(float64(w) * 0.75); x < w-4; x++ {
+			o := frame.PixOffset(x, sampleY)
+			if frame.Pix[o+2] > 180 {
+				brightRight++
+			}
+		}
+		if brightRight < 80 {
+			t.Fatalf("fbz_detail t=%.2f has blank right gap on thumbnail strip: only %d vivid pixels in rightmost 25%%", phase, brightRight)
+		}
+	}
+}

@@ -59,13 +59,15 @@ test('Zero active backdrop-filter across cover-studio.css and cover_studio.html'
   assert.doesNotMatch(html, /\bbackdrop-blur\b|backdrop-filter/i, 'cover_studio.html must not use backdrop-blur or backdrop-filter');
 });
 
-test('plugins.html bumps cover-studio-v3 cache-busting tag and plugin-center.js allowlists standalone cover-studio assets', () => {
+test('plugins.html and plugin-center.js share clean cover-studio-v3 cache-busting tag and allowlist standalone cover-studio assets', () => {
   const tpl = fs.readFileSync(PLUGINS_HTML_PATH, 'utf8');
   const loader = fs.readFileSync(PLUGIN_CENTER_JS_PATH, 'utf8');
 
-  assert.match(tpl, /EMBYPULSE_PLUGIN_CONFIG.*cover-studio-v3/);
+  assert.match(tpl, /EMBYPULSE_PLUGIN_CONFIG\s*=\s*\{\s*version:\s*\{\{\s*asset_version\s*\|\s*tojson\s*\}\}\s*\}/);
+  assert.doesNotMatch(tpl, /EMBYPULSE_PLUGIN_CONFIG.*cover-studio-v3/);
   assert.match(tpl, /plugin-center\.js\?v=.*cover-studio-v3/);
-  assert.match(loader, /PLUGIN_ASSET_VERSION/);
+  assert.match(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v3/);
+  assert.doesNotMatch(loader, /PLUGIN_ASSET_VERSION.*cover-studio-v2/);
   assert.match(loader, /cover_studio/);
   assert.match(loader, /\/static\/\$\{directory\}\/cover-studio\.\$\{extension\}/);
 });
@@ -948,4 +950,199 @@ test('cover-studio.js defaults to animated GIF in FBZ mode, switches inspector s
   elements['cs-frames-input'].dispatch('input');
   assert.equal(elements['cs-frames-val'].textContent, '20 帧');
   assert.equal(panel.state.design.frames, 20);
+});
+
+test('PR #98 review regressions: slider precision/bounds, stage topbar & mobile caption clearance, quick-poster empty full-span, same-mode SubX GIF guard, and hidden text layer sync', async () => {
+  const html = fs.readFileSync(HTML_PATH, 'utf8');
+  const css = fs.readFileSync(CSS_PATH, 'utf8');
+  const js = fs.readFileSync(JS_PATH, 'utf8');
+
+  // 1. P1: Sliders use 0.01/1 precision and match NormalizeDesign() bounds so 0.62/0.42/saved values are never snapped or clipped.
+  const expectRange = (id, attrs) => {
+    const m = html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
+    assert.ok(m, `missing range input #${id}`);
+    for (const [k, v] of Object.entries(attrs)) {
+      assert.match(m[0], new RegExp(`\\b${k}="${v.replace('.', '\\.')}"`), `#${id} expected ${k}="${v}" in ${m[0]}`);
+    }
+  };
+  expectRange('cs-overlay-opacity', { min: '0', max: '1', step: '0.01', value: '0.62' });
+  expectRange('cs-overlay-vignette', { min: '0', max: '1', step: '0.01', value: '0.42' });
+  expectRange('cs-poster-opacity', { min: '0.01', max: '1', step: '0.01', value: '0.96' });
+  expectRange('cs-title-size', { min: '36', max: '260', step: '1' });
+  expectRange('cs-subtitle-size', { min: '18', max: '120', step: '1' });
+  expectRange('cs-frames-input', { min: '4', max: '30', step: '1' });
+  expectRange('cs-fps-input', { min: '4', max: '20', step: '1' });
+  expectRange('cs-poster-radius', { min: '0', max: '80', step: '1' });
+  expectRange('cs-poster-gap', { min: '0', max: '80', step: '1' });
+  expectRange('cs-poster-scale', { min: '0.4', max: '1.8', step: '0.01' });
+  expectRange('cs-poster-rotation', { min: '-45', max: '45', step: '1' });
+  expectRange('cs-bg-brightness', { min: '0.2', max: '2.0', step: '0.01' });
+  expectRange('cs-title-shadow', { min: '0', max: '1', step: '0.01' });
+
+  // 2. P2: Unified flex .cs-stage-topbar wraps pill & right controls; mobile caption raised to bottom: 42px; empty state spans 1 / -1.
+  assert.match(html, /<div class="cs-stage-topbar">[\s\S]*id="cs-motion-pill"[\s\S]*class="cs-stage-overlay-right"[\s\S]*<\/div>/);
+  assert.match(css, /\.cs-stage-topbar\s*\{[^}]*display:\s*flex;/);
+  assert.match(css, /@media\s*\(max-width:\s*680px\)[\s\S]*\.cs-current-cover-caption\s*\{[^}]*bottom:\s*42px;/);
+  assert.match(css, /\.cs-span-full\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;/);
+  assert.match(js, /cs-empty-state cs-span-full/);
+
+  // 3. P2: Clicking SubX mode again while SubX animated GIF is ON must NOT reset to PNG,
+  //    and syncControlsFromDesign() must merge getLayerVisible() so hidden text layers stay hidden.
+  const elements = {};
+  const selectorBuckets = {
+    '[data-cs-mode]': [],
+  };
+  const makeEl = (id, extra = {}) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const el = {
+      id,
+      value: '',
+      checked: false,
+      disabled: false,
+      type: 'text',
+      tagName: 'INPUT',
+      style: {},
+      src: '',
+      innerHTML: '',
+      textContent: '',
+      dataset: {},
+      className: '',
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) classes.has(c) ? classes.delete(c) : classes.add(c);
+          else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+      },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatch(ev, payload = {}) {
+        (listeners.get(ev) || []).forEach(fn => fn({ target: el, preventDefault() {}, ...payload }));
+      },
+      closest: () => null,
+      querySelectorAll: (sel) => selectorBuckets[sel] || [],
+      querySelector: () => null,
+      ...extra,
+    };
+    if (id) elements[id] = el;
+    return el;
+  };
+
+  makeEl('cover-studio-modal');
+  for (const id of [
+    'cs-status-pill', 'cs-notice-bar', 'cs-notice-text', 'cs-preview-loading',
+    'cs-preview-img', 'cs-preview-meta', 'cs-motion-dot', 'cs-motion-pill-text',
+    'cs-library-select', 'cs-fbz-panel', 'cs-subx-panel', 'cs-quick-poster-strip',
+  ]) {
+    makeEl(id);
+  }
+  makeEl('cs-animated-toggle', { type: 'checkbox', checked: false });
+  makeEl('cs-format-select', { tagName: 'SELECT', value: 'png' });
+  makeEl('cs-layer-title', { type: 'checkbox', checked: true });
+  makeEl('cs-layer-subtitle', { type: 'checkbox', checked: true });
+  makeEl('cs-layer-badge', { type: 'checkbox', checked: true });
+  makeEl('cs-layer-posters', { type: 'checkbox', checked: true });
+  makeEl('cs-layer-overlay', { type: 'checkbox', checked: true });
+
+  for (const mode of ['fbz', 'subx']) {
+    selectorBuckets['[data-cs-mode]'].push(makeEl('', { dataset: { csMode: mode } }));
+  }
+
+  const savedProjectWithHiddenLayers = {
+    library_id: 'lib-hidden',
+    library_name: '隐藏层测试库',
+    design: {
+      version: 1,
+      mode: 'subx',
+      layout: 'minimal',
+      format: 'png',
+      animated: false,
+      title: { text: '主标题' },
+      subtitle: { text: '副标题' },
+      badge: { text: '角标' },
+      layers: [
+        { id: 'background', kind: 'background', visible: true },
+        { id: 'posters', kind: 'posters', visible: true },
+        { id: 'overlay', kind: 'overlay', visible: true },
+        { id: 'title', kind: 'title', visible: false },
+        { id: 'subtitle', kind: 'subtitle', visible: false },
+        { id: 'badge', kind: 'badge', visible: false },
+      ],
+    },
+  };
+
+  let lastPreviewBody = null;
+  const ctx = {
+    console,
+    AbortController,
+    URL: { createObjectURL: () => 'blob:ok', revokeObjectURL() {} },
+    structuredClone: v => JSON.parse(JSON.stringify(v)),
+    setTimeout: () => 1,
+    clearTimeout() {},
+    document: {
+      cookie: '',
+      body: { classList: { add() {}, remove() {} } },
+      getElementById: id => elements[id] || null,
+      querySelector: () => null,
+      addEventListener() {},
+    },
+    async fetch(url, opts = {}) {
+      if (url.includes('/preview')) {
+        lastPreviewBody = JSON.parse(opts.body);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['Content-Type', 'application/json']]),
+          async json() {
+            return { status: 'success', data: { preview_url: '/api/plugins/cover_studio/preview/tok', mime_type: 'image/png', width: 1280, height: 720, frames: 1 } };
+          },
+        };
+      }
+      const data = url.endsWith('/status')
+        ? { gateway_ready: true, media_server_type: 'fbz', has_cjk_font: true }
+        : url.endsWith('/catalog')
+          ? { fbz_styles: [], subx_layouts: [], curated_themes: [], font_presets: [] }
+          : url.endsWith('/libraries')
+            ? [{ id: 'lib-hidden', name: '隐藏层测试库', item_count: 10 }]
+            : url.endsWith('/projects')
+              ? [savedProjectWithHiddenLayers]
+              : url.endsWith('/fonts')
+                ? { presets: [], system: [], uploads: [], has_cjk: true }
+                : [];
+      return { ok: true, status: 200, async json() { return { status: 'success', data }; } };
+    },
+  };
+  ctx.window = ctx;
+
+  vm.runInNewContext(js, ctx);
+  const panel = ctx.window.CoverStudioPanel;
+  await panel.open();
+
+  // Hidden text layers from template/project layers[] must stay unchecked and NOT be re-enabled by readDesignFromControls().
+  assert.equal(elements['cs-layer-title'].checked, false, 'hidden title layer must stay unchecked');
+  assert.equal(elements['cs-layer-subtitle'].checked, false, 'hidden subtitle layer must stay unchecked');
+  assert.equal(elements['cs-layer-badge'].checked, false, 'hidden badge layer must stay unchecked');
+  assert.equal(lastPreviewBody.design.title.visible, false, 'hidden title layer must remain false in rendered payload');
+  assert.equal(lastPreviewBody.design.subtitle.visible, false, 'hidden subtitle layer must remain false in rendered payload');
+  assert.equal(lastPreviewBody.design.badge.visible, false, 'hidden badge layer must remain false in rendered payload');
+
+  // Empty quick poster strip uses full-span class.
+  assert.match(elements['cs-quick-poster-strip'].innerHTML, /cs-span-full/);
+
+  // Enable animated GIF in SubX mode, then click SubX mode button again: must keep animated=true & format='gif'.
+  elements['cs-animated-toggle'].checked = true;
+  elements['cs-animated-toggle'].dispatch('change');
+  assert.equal(panel.state.design.mode, 'subx');
+  assert.equal(panel.state.design.animated, true);
+  assert.equal(panel.state.design.format, 'gif');
+  selectorBuckets['[data-cs-mode]'][1].dispatch('click');
+  assert.equal(panel.state.design.mode, 'subx');
+  assert.equal(panel.state.design.animated, true, 'repeated click on active SubX mode must not reset animated GIF');
+  assert.equal(panel.state.design.format, 'gif', 'repeated click on active SubX mode must keep gif format');
 });

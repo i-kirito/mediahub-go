@@ -542,9 +542,9 @@
         setVal('cs-frames-input', d.frames || 16);
         setVal('cs-fps-input', d.fps || 10);
 
-        setVal('cs-layer-title', d.title?.visible !== false);
-        setVal('cs-layer-subtitle', d.subtitle?.visible !== false);
-        setVal('cs-layer-badge', d.badge?.visible !== false);
+        setVal('cs-layer-title', d.title?.visible !== false && getLayerVisible('title'));
+        setVal('cs-layer-subtitle', d.subtitle?.visible !== false && getLayerVisible('subtitle'));
+        setVal('cs-layer-badge', d.badge?.visible !== false && getLayerVisible('badge'));
         setVal('cs-layer-posters', getLayerVisible('posters'));
         setVal('cs-layer-overlay', getLayerVisible('overlay'));
 
@@ -836,7 +836,7 @@
         if (!strip) return;
         const posterAssets = (state.assets || []).filter(a => a.category !== 'background').slice(0, 12);
         if (!posterAssets.length) {
-            strip.innerHTML = `<div class="cs-empty-state cs-span-2">暂无已入库素材，可前往「素材库」上传或拉取当前库海报</div>`;
+            strip.innerHTML = `<div class="cs-empty-state cs-span-full">暂无已入库素材，可前往「素材库」上传或拉取当前库海报</div>`;
             return;
         }
         const selected = new Set(Array.isArray(state.design.posters?.asset_ids) ? state.design.posters.asset_ids : []);
@@ -1708,6 +1708,7 @@
         modal.querySelectorAll('[data-cs-mode]').forEach(btn => {
             btn.addEventListener('click', () => {
                 const nextMode = btn.dataset.csMode;
+                if (nextMode === state.design.mode) return;
                 state.design.mode = nextMode;
                 if (nextMode === 'fbz') {
                     if (!state.fbzStaticOptOut) {

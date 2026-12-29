@@ -230,7 +230,7 @@ func newFBZFrameCache(spec FBZStyleSpec, d DesignSchema, w, h int, posters []*im
 		cols := 6
 		gap := max(int(14*scaleY), 6)
 		stripW := (w - gap*(cols+1)) / cols
-		cardH := int(float64(h) * 0.86)
+		cardH := int(float64(h) * 0.84)
 		c.cardCrops = make([]*image.RGBA, n)
 		for i, p := range posters {
 			c.cardCrops[i] = SmartCrop(p, stripW, cardH, false)
@@ -825,7 +825,8 @@ func renderFBZFrame(
 		totalCycle := len(posters) * stride
 		shiftPx := int(math.Round(t * float64(totalCycle)))
 		baseY := int(float64(h) * 0.74)
-		for i := -1; i < len(posters)+3; i++ {
+		maxIdx := len(posters) + w/max(stride, 1) + 2
+		for i := -1; i <= maxIdx; i++ {
 			tx := int(float64(w)*0.07) + i*stride - (shiftPx % totalCycle)
 			if tx+thumbW < 0 || tx > w {
 				continue

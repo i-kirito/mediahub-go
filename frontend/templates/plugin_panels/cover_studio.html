@@ -69,22 +69,25 @@
 
                             <!-- 16:9 影院实时监看舞台 -->
                             <div class="cs-stage-frame">
-                                <!-- 左上悬浮：实时动效状态胶囊 -->
-                                <div id="cs-motion-pill" class="cs-stage-pill-left" role="status" aria-live="polite">
-                                    <span id="cs-motion-dot" class="cs-live-dot is-live"></span>
-                                    <span id="cs-motion-pill-text">动态 GIF · 16帧 · 10fps</span>
-                                </div>
-
-                                <!-- 右上悬浮：视图切换 + 快捷操作 -->
-                                <div class="cs-stage-overlay-right">
-                                    <div class="cs-stage-view-switch" role="tablist" aria-label="预览视图切换">
-                                        <button type="button" data-cs-stage-view="preview" class="cs-stage-view-btn is-active">实时渲染预览</button>
-                                        <button type="button" data-cs-stage-view="current" class="cs-stage-view-btn">当前库现有封面</button>
+                                <!-- 顶部悬浮控制条（统一 flex 容器避免窄宽桌面重叠） -->
+                                <div class="cs-stage-topbar">
+                                    <!-- 左上悬浮：实时动效状态胶囊 -->
+                                    <div id="cs-motion-pill" class="cs-stage-pill-left" role="status" aria-live="polite">
+                                        <span id="cs-motion-dot" class="cs-live-dot is-live"></span>
+                                        <span id="cs-motion-pill-text">动态 GIF · 16帧 · 10fps</span>
                                     </div>
-                                    <div class="cs-stage-actions">
-                                        <button type="button" id="cs-refresh-posters-btn" class="cs-stage-btn" title="重新拉取库海报"><i class="fa-solid fa-shuffle"></i><span>换海报</span></button>
-                                        <button type="button" id="cs-render-btn" class="cs-stage-btn" title="立即重新渲染"><i class="fa-solid fa-rotate-right"></i><span>重绘</span></button>
-                                        <button type="button" id="cs-download-btn" class="cs-stage-btn" title="下载当前预览"><i class="fa-solid fa-download"></i><span>下载</span></button>
+
+                                    <!-- 右上悬浮：视图切换 + 快捷操作 -->
+                                    <div class="cs-stage-overlay-right">
+                                        <div class="cs-stage-view-switch" role="tablist" aria-label="预览视图切换">
+                                            <button type="button" data-cs-stage-view="preview" class="cs-stage-view-btn is-active">实时渲染预览</button>
+                                            <button type="button" data-cs-stage-view="current" class="cs-stage-view-btn">当前库现有封面</button>
+                                        </div>
+                                        <div class="cs-stage-actions">
+                                            <button type="button" id="cs-refresh-posters-btn" class="cs-stage-btn" title="重新拉取库海报"><i class="fa-solid fa-shuffle"></i><span>换海报</span></button>
+                                            <button type="button" id="cs-render-btn" class="cs-stage-btn" title="立即重新渲染"><i class="fa-solid fa-rotate-right"></i><span>重绘</span></button>
+                                            <button type="button" id="cs-download-btn" class="cs-stage-btn" title="下载当前预览"><i class="fa-solid fa-download"></i><span>下载</span></button>
+                                        </div>
                                     </div>
                                 </div>
 
@@ -195,14 +198,14 @@
                                                 <label for="cs-frames-input" class="cs-label">GIF 帧数</label>
                                                 <span id="cs-frames-val" class="cs-val-pill">16 帧</span>
                                             </div>
-                                            <input id="cs-frames-input" type="range" min="6" max="24" step="1" value="16" class="cs-range">
+                                            <input id="cs-frames-input" type="range" min="4" max="30" step="1" value="16" class="cs-range">
                                         </div>
                                         <div class="cs-slider-field" data-cs-anim-field="true">
                                             <div class="cs-slider-head">
                                                 <label for="cs-fps-input" class="cs-label">GIF 帧率 (FPS)</label>
                                                 <span id="cs-fps-val" class="cs-val-pill">10 FPS</span>
                                             </div>
-                                            <input id="cs-fps-input" type="range" min="4" max="18" step="1" value="10" class="cs-range">
+                                            <input id="cs-fps-input" type="range" min="4" max="20" step="1" value="10" class="cs-range">
                                         </div>
                                     </div>
                                 </div>
@@ -217,28 +220,28 @@
                                                 <label for="cs-poster-radius" class="cs-label">卡片圆角</label>
                                                 <span id="cs-poster-radius-val" class="cs-val-pill">20 px</span>
                                             </div>
-                                            <input id="cs-poster-radius" type="range" min="0" max="60" step="1" value="20" class="cs-range">
+                                            <input id="cs-poster-radius" type="range" min="0" max="80" step="1" value="20" class="cs-range">
                                         </div>
                                         <div class="cs-slider-field">
                                             <div class="cs-slider-head">
                                                 <label for="cs-poster-opacity" class="cs-label">海报不透明度</label>
                                                 <span id="cs-poster-opacity-val" class="cs-val-pill">96%</span>
                                             </div>
-                                            <input id="cs-poster-opacity" type="range" min="0.2" max="1" step="0.02" value="0.96" class="cs-range">
+                                            <input id="cs-poster-opacity" type="range" min="0.01" max="1" step="0.01" value="0.96" class="cs-range">
                                         </div>
                                         <div class="cs-slider-field">
                                             <div class="cs-slider-head">
                                                 <label for="cs-poster-gap" class="cs-label">海报间隙</label>
                                                 <span id="cs-poster-gap-val" class="cs-val-pill">22 px</span>
                                             </div>
-                                            <input id="cs-poster-gap" type="range" min="0" max="60" step="1" value="22" class="cs-range">
+                                            <input id="cs-poster-gap" type="range" min="0" max="80" step="1" value="22" class="cs-range">
                                         </div>
                                         <div class="cs-slider-field">
                                             <div class="cs-slider-head">
                                                 <label for="cs-poster-scale" class="cs-label">缩放比例</label>
                                                 <span id="cs-poster-scale-val" class="cs-val-pill">1.00×</span>
                                             </div>
-                                            <input id="cs-poster-scale" type="range" min="0.5" max="1.6" step="0.05" value="1.0" class="cs-range">
+                                            <input id="cs-poster-scale" type="range" min="0.4" max="1.8" step="0.01" value="1.0" class="cs-range">
                                         </div>
                                         <div class="cs-slider-field">
                                             <div class="cs-slider-head">
@@ -259,7 +262,7 @@
                                                 <label for="cs-poster-rotation" class="cs-label">倾斜旋转角度</label>
                                                 <span id="cs-poster-rotation-val" class="cs-val-pill">-10°</span>
                                             </div>
-                                            <input id="cs-poster-rotation" type="range" min="-35" max="35" step="1" value="-10" class="cs-range">
+                                            <input id="cs-poster-rotation" type="range" min="-45" max="45" step="1" value="-10" class="cs-range">
                                         </div>
                                     </div>
                                 </div>
@@ -341,28 +344,28 @@
                                                 <label for="cs-title-size" class="cs-label">主标题字号</label>
                                                 <span id="cs-title-size-val" class="cs-val-pill">124 px</span>
                                             </div>
-                                            <input id="cs-title-size" type="range" min="48" max="220" step="2" value="124" class="cs-range">
+                                            <input id="cs-title-size" type="range" min="36" max="260" step="1" value="124" class="cs-range">
                                         </div>
                                         <div class="cs-slider-field">
                                             <div class="cs-slider-head">
                                                 <label for="cs-subtitle-size" class="cs-label">副标题字号</label>
                                                 <span id="cs-subtitle-size-val" class="cs-val-pill">38 px</span>
                                             </div>
-                                            <input id="cs-subtitle-size" type="range" min="20" max="88" step="1" value="38" class="cs-range">
+                                            <input id="cs-subtitle-size" type="range" min="18" max="120" step="1" value="38" class="cs-range">
                                         </div>
                                         <div class="cs-slider-field">
                                             <div class="cs-slider-head">
                                                 <label for="cs-title-spacing" class="cs-label">标题字距</label>
                                                 <span id="cs-title-spacing-val" class="cs-val-pill">2.0</span>
                                             </div>
-                                            <input id="cs-title-spacing" type="range" min="-2" max="24" step="0.5" value="2" class="cs-range">
+                                            <input id="cs-title-spacing" type="range" min="-4" max="30" step="0.5" value="2" class="cs-range">
                                         </div>
                                         <div class="cs-slider-field">
                                             <div class="cs-slider-head">
                                                 <label for="cs-title-shadow" class="cs-label">阴影强度</label>
                                                 <span id="cs-title-shadow-val" class="cs-val-pill">0.75</span>
                                             </div>
-                                            <input id="cs-title-shadow" type="range" min="0" max="1" step="0.05" value="0.75" class="cs-range">
+                                            <input id="cs-title-shadow" type="range" min="0" max="1" step="0.01" value="0.75" class="cs-range">
                                         </div>
                                     </div>
                                 </div>
@@ -516,21 +519,21 @@
                                                 <label for="cs-bg-brightness" class="cs-label">画面亮度</label>
                                                 <span id="cs-bg-brightness-val" class="cs-val-pill">1.00×</span>
                                             </div>
-                                            <input id="cs-bg-brightness" type="range" min="0.2" max="2.0" step="0.05" value="1.0" class="cs-range">
+                                            <input id="cs-bg-brightness" type="range" min="0.2" max="2.0" step="0.01" value="1.0" class="cs-range">
                                         </div>
                                         <div class="cs-slider-field">
                                             <div class="cs-slider-head">
                                                 <label for="cs-overlay-opacity" class="cs-label">遮罩不透明度</label>
                                                 <span id="cs-overlay-opacity-val" class="cs-val-pill">62%</span>
                                             </div>
-                                            <input id="cs-overlay-opacity" type="range" min="0" max="1" step="0.05" value="0.62" class="cs-range">
+                                            <input id="cs-overlay-opacity" type="range" min="0" max="1" step="0.01" value="0.62" class="cs-range">
                                         </div>
                                         <div class="cs-slider-field">
                                             <div class="cs-slider-head">
                                                 <label for="cs-overlay-vignette" class="cs-label">暗角强度</label>
                                                 <span id="cs-overlay-vignette-val" class="cs-val-pill">42%</span>
                                             </div>
-                                            <input id="cs-overlay-vignette" type="range" min="0" max="1" step="0.05" value="0.42" class="cs-range">
+                                            <input id="cs-overlay-vignette" type="range" min="0" max="1" step="0.01" value="0.42" class="cs-range">
                                         </div>
                                     </div>
                                 </div>
