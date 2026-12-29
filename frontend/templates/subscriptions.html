@@ -120,26 +120,6 @@
                 </div>
             </div>
 
-            <div class="sc-auto-toolbar sc-divider-top">
-                <label class="sc-auto-switch">
-                    <input id="sc-auto-enabled" type="checkbox" role="switch" disabled>
-                    <span>115 自动巡检</span>
-                </label>
-                <span class="sc-muted text-xs">已审批求片持续跟进。开启后也定时巡检手动、榜单和导入订阅。</span>
-                <details class="sc-auto-settings">
-                    <summary>巡检设置</summary>
-                    <div class="sc-auto-fields">
-                        <label>间隔（分钟）<input id="sc-auto-interval" type="number" min="1" max="1440" class="sc-input" value="30"></label>
-                        <label>单轮上限<input id="sc-auto-limit" type="number" min="1" max="100" class="sc-input" value="10"></label>
-                        <label>冷却（分钟）<input id="sc-auto-cooldown" type="number" min="1" max="10080" class="sc-input" value="120"></label>
-                        <button type="button" id="sc-auto-save" class="ra-head-btn ra-btn-sm">保存设置</button>
-                    </div>
-                </details>
-                <button type="button" id="sc-auto-run" class="ra-head-btn ra-btn-sm">
-                    <i class="fa-solid fa-play text-xs" aria-hidden="true"></i><span>立即巡检</span>
-                </button>
-            </div>
-
             <!-- Segmented Batch Action Bar -->
             <div id="sc-batch-bar" class="hidden sc-batch-bar">
                 <div class="sc-batch-info">
@@ -245,6 +225,57 @@
                     <i class="fa-solid fa-plus text-xs"></i><span>添加订阅</span>
                 </button>
             </div>
+        </div>
+
+        <!-- 115 Auto Patrol Card (Moved from 内容订阅) -->
+        <div class="apple-card sc-card sc-auto-patrol-card">
+            <div class="sc-auto-patrol-head">
+                <label class="sc-auto-switch">
+                    <span class="sc-card-icon sc-card-icon--emerald"><i class="fa-solid fa-satellite-dish" aria-hidden="true"></i></span>
+                    <span class="sc-auto-switch-copy">
+                        <span class="sc-card-title">115 自动巡检</span>
+                        <span class="sc-card-sub">已审批求片持续跟进。开启后也定时巡检手动、榜单和导入订阅。</span>
+                    </span>
+                    <input id="sc-auto-enabled" type="checkbox" role="switch" disabled>
+                </label>
+                <div class="sc-auto-patrol-actions">
+                    <button type="button" id="sc-auto-run" class="ra-head-btn ra-btn-sm">
+                        <i class="fa-solid fa-play text-xs" aria-hidden="true"></i><span>立即巡检</span>
+                    </button>
+                </div>
+            </div>
+
+            <details class="sc-auto-settings">
+                <summary class="sc-auto-settings-summary">
+                    <span class="sc-auto-settings-title">
+                        <i class="fa-solid fa-sliders text-xs" aria-hidden="true"></i>
+                        <span>巡检设置</span>
+                    </span>
+                    <span class="sc-auto-settings-toggle">
+                        <span>展开 / 收起</span>
+                        <i class="fa-solid fa-chevron-down sc-auto-settings-chevron" aria-hidden="true"></i>
+                    </span>
+                </summary>
+                <div class="sc-auto-fields">
+                    <label class="sc-auto-field">
+                        <span class="sc-field-label">间隔（分钟）</span>
+                        <input id="sc-auto-interval" type="number" min="1" max="1440" class="sc-input sc-input--sm" value="30">
+                    </label>
+                    <label class="sc-auto-field">
+                        <span class="sc-field-label">单轮上限</span>
+                        <input id="sc-auto-limit" type="number" min="1" max="100" class="sc-input sc-input--sm" value="10">
+                    </label>
+                    <label class="sc-auto-field">
+                        <span class="sc-field-label">冷却（分钟）</span>
+                        <input id="sc-auto-cooldown" type="number" min="1" max="10080" class="sc-input sc-input--sm" value="120">
+                    </label>
+                    <div class="sc-auto-fields-action">
+                        <button type="button" id="sc-auto-save" class="ra-head-btn ra-head-btn--primary ra-btn-sm">
+                            <i class="fa-solid fa-floppy-disk text-xs" aria-hidden="true"></i><span>保存设置</span>
+                        </button>
+                    </div>
+                </div>
+            </details>
         </div>
 
         <div class="sc-split-shell">
